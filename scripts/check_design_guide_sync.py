@@ -3,11 +3,13 @@
 
 Validates:
 1. `SKILL.md` stays within the 80-line lightweight router budget.
-2. All local relative Markdown links and `<unbound-ui-root>/...` references
+2. Required reference docs (including `references/visual-restraint-and-badges.md`)
+   exist and every `references/*.md` file is routed from `SKILL.md`.
+3. All local relative Markdown links and `<unbound-ui-root>/...` references
    resolve to existing files in this repository.
-3. Every PascalCase control name referenced in `references/control-selection.md`
-   exists in `WidgetCatalogId::winui3_name` inside
-   `crates/unbound-widgets/src/canonical.rs`.
+4. Every PascalCase control name referenced in `references/control-selection.md`
+   and `references/visual-restraint-and-badges.md` exists in
+   `WidgetCatalogId::winui3_name` inside `crates/unbound-widgets/src/canonical.rs`.
 """
 
 from __future__ import annotations
@@ -19,15 +21,36 @@ import sys
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 SKILL_DIR = REPO_ROOT / ".agents" / "skills" / "unbound-ui-design-guide"
 SKILL_MD = SKILL_DIR / "SKILL.md"
-CONTROL_SELECTION_MD = SKILL_DIR / "references" / "control-selection.md"
+REFERENCES_DIR = SKILL_DIR / "references"
+CONTROL_SELECTION_MD = REFERENCES_DIR / "control-selection.md"
+VISUAL_RESTRAINT_MD = REFERENCES_DIR / "visual-restraint-and-badges.md"
+SETTINGS_PATTERNS_MD = (
+    REPO_ROOT
+    / ".agents"
+    / "skills"
+    / "win11-settings-design"
+    / "references"
+    / "component-patterns.md"
+)
 CANONICAL_RS = REPO_ROOT / "crates" / "unbound-widgets" / "src" / "canonical.rs"
 
 MAX_SKILL_LINES = 80
 
-# Non-control PascalCase terms legitimately appearing in backticks inside control-selection.md
+REQUIRED_REFERENCES = (
+    CONTROL_SELECTION_MD,
+    VISUAL_RESTRAINT_MD,
+)
+
+CONTROL_CHECK_DOCS = (
+    CONTROL_SELECTION_MD,
+    VISUAL_RESTRAINT_MD,
+)
+
+# Non-control PascalCase terms legitimately appearing in backticks inside reference docs
 NON_CONTROL_TERMS = {
     "Accent",
     "Acrylic",
+    "BadgeDesc",
     "Balanced",
     "Compact",
     "Ctrl",
@@ -37,8 +60,10 @@ NON_CONTROL_TERMS = {
     "Fluent",
     "Mica",
     "OverflowStrategy",
+    "PerfStatusBarItemDesc",
     "Ribbon",
     "ScrollPersistence",
+    "ShieldDesc",
     "Solid",
     "Spacious",
     "WinUI",
@@ -76,11 +101,37 @@ def check_skill_line_limit(errors: list[str]) -> None:
         )
 
 
+def check_required_references_and_routing(errors: list[str]) -> None:
+    for ref_path in REQUIRED_REFERENCES:
+        if not ref_path.is_file():
+            errors.append(
+                f"Missing required design-guide reference: {ref_path.relative_to(REPO_ROOT)}"
+            )
+
+    if not SKILL_MD.is_file() or not REFERENCES_DIR.is_dir():
+        return
+
+    skill_text = SKILL_MD.read_text(encoding="utf-8")
+    routed_targets = {
+        match.group(1).strip().split("#", 1)[0]
+        for match in re.finditer(r"\[[^\]]+\]\(([^)]+)\)", skill_text)
+    }
+
+    for ref_path in sorted(REFERENCES_DIR.glob("*.md")):
+        rel_from_skill = ref_path.relative_to(SKILL_DIR).as_posix()
+        if rel_from_skill not in routed_targets:
+            errors.append(
+                f"{SKILL_MD.relative_to(REPO_ROOT)} does not route reference `{rel_from_skill}`."
+            )
+
+
 def check_links(errors: list[str]) -> None:
     md_files = sorted(SKILL_DIR.rglob("*.md"))
     if not md_files:
         errors.append(f"No Markdown files found under {SKILL_DIR.relative_to(REPO_ROOT)}")
         return
+    if SETTINGS_PATTERNS_MD.is_file():
+        md_files.append(SETTINGS_PATTERNS_MD)
 
     md_link_re = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
     root_ref_re = re.compile(r"`<unbound-ui-root>/([^`]+)`")
@@ -110,52 +161,55 @@ def check_links(errors: list[str]) -> None:
 
 
 def check_control_names(errors: list[str]) -> None:
-    if not CONTROL_SELECTION_MD.is_file():
-        errors.append(
-            f"Missing control selection reference: {CONTROL_SELECTION_MD.relative_to(REPO_ROOT)}"
-        )
-        return
-
     canonical_controls = extract_canonical_controls(CANONICAL_RS)
-    text = CONTROL_SELECTION_MD.read_text(encoding="utf-8")
-
     # Match inline code spans like `ToggleSwitch` or `StepBar / MorphingWizard`
     code_span_re = re.compile(r"`([^`\n]+)`")
-    pascal_re = re.compile(r"^[A-Z][A-Za-z0-9]*(?:\s*/\s*[A-Z][A-Za-z0-9]*)*(?:\s+[A-Z][A-Za-z0-9]*)*$")
+    pascal_re = re.compile(
+        r"^[A-Z][A-Za-z0-9]*(?:\s*/\s*[A-Z][A-Za-z0-9]*)*(?:\s+[A-Z][A-Za-z0-9]*)*$"
+    )
 
-    unknown: set[str] = set()
-    matched_controls: set[str] = set()
-
-    for match in code_span_re.finditer(text):
-        token = match.group(1).strip()
-        if not token or token in NON_CONTROL_TERMS:
+    for doc_path in CONTROL_CHECK_DOCS:
+        if not doc_path.is_file():
+            errors.append(
+                f"Missing control-checked reference: {doc_path.relative_to(REPO_ROOT)}"
+            )
             continue
-        # Ignore file paths, Rust paths, or pixel/keyboard literals
-        if any(ch in token for ch in (".", "\\", "<", ">", "::", "(")):
-            continue
-        if token in canonical_controls:
-            matched_controls.add(token)
-            continue
-        if pascal_re.match(token):
-            unknown.add(token)
 
-    if unknown:
-        sorted_unknown = ", ".join(sorted(unknown))
-        errors.append(
-            f"{CONTROL_SELECTION_MD.relative_to(REPO_ROOT)} references control name(s) "
-            f"not found in canonical.rs: {sorted_unknown}"
-        )
+        text = doc_path.read_text(encoding="utf-8")
+        unknown: set[str] = set()
+        matched_controls: set[str] = set()
 
-    if not matched_controls:
-        errors.append(
-            f"{CONTROL_SELECTION_MD.relative_to(REPO_ROOT)} did not reference any "
-            f"recognized canonical.rs controls."
-        )
+        for match in code_span_re.finditer(text):
+            token = match.group(1).strip()
+            if not token or token in NON_CONTROL_TERMS:
+                continue
+            # Ignore file paths, Rust paths, or pixel/keyboard literals
+            if any(ch in token for ch in (".", "\\", "<", ">", "::", "(")):
+                continue
+            if token in canonical_controls:
+                matched_controls.add(token)
+                continue
+            if pascal_re.match(token):
+                unknown.add(token)
+
+        if unknown:
+            sorted_unknown = ", ".join(sorted(unknown))
+            errors.append(
+                f"{doc_path.relative_to(REPO_ROOT)} references control name(s) "
+                f"not found in canonical.rs: {sorted_unknown}"
+            )
+
+        if not matched_controls:
+            errors.append(
+                f"{doc_path.relative_to(REPO_ROOT)} did not reference any "
+                f"recognized canonical.rs controls."
+            )
 
 
 def main() -> int:
     errors: list[str] = []
     check_skill_line_limit(errors)
+    check_required_references_and_routing(errors)
     check_links(errors)
     check_control_names(errors)
 
@@ -167,9 +221,11 @@ def main() -> int:
 
     canonical_count = len(extract_canonical_controls(CANONICAL_RS))
     skill_lines = len(SKILL_MD.read_text(encoding="utf-8").splitlines())
+    ref_count = len(list(REFERENCES_DIR.glob("*.md")))
     print(
         f"unbound-ui-design-guide sync check PASSED "
         f"(SKILL.md: {skill_lines}/{MAX_SKILL_LINES} lines; "
+        f"references routed: {ref_count}; "
         f"canonical.rs controls indexed: {canonical_count})."
     )
     return 0

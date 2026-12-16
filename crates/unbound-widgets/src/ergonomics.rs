@@ -15,7 +15,7 @@ use crate::address_bar::{
     emit_address_bar_with_dropdown,
 };
 use crate::alert::{AlertDesc, Severity, emit_alert};
-use crate::badge::{BadgeDesc, emit_badge};
+use crate::badge::{BADGE_FONT_SIZE, BADGE_MAX_HEIGHT, BADGE_PADDING, BadgeDesc, emit_badge};
 use crate::banner::{BannerDesc, emit_banner};
 use crate::button::{ButtonDesc, ButtonSize, ButtonVariant, emit_button};
 use crate::callout::{CalloutDesc, CalloutState, emit_callout_with_glyphs};
@@ -2538,13 +2538,14 @@ impl UiWidget for BadgeDesc {
     type State = ();
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        let measured = text_ctx.measure_line(&self.text, 11.5, 500);
-        let dot_extra = if self.dot { 12.0 } else { 0.0 };
+        let measured = text_ctx.measure_line(&self.text, BADGE_FONT_SIZE, 500);
+        let pad_x = BADGE_PADDING.0 + BADGE_PADDING.2;
+        let dot_extra = if self.dot { 10.0 } else { 0.0 };
         Vec2::new(
-            (measured.x + 18.0 + dot_extra)
+            (measured.x + pad_x + dot_extra)
                 .max(self.rect.width())
-                .max(22.0),
-            self.rect.height().max(22.0),
+                .max(BADGE_MAX_HEIGHT),
+            self.rect.height().max(BADGE_MAX_HEIGHT),
         )
     }
 
@@ -2574,7 +2575,7 @@ impl UiWidget for BadgeDesc {
         let glyphs = text_ctx.shape_line(
             &desc.text,
             text_r,
-            11.5,
+            BADGE_FONT_SIZE,
             500,
             AlignX::Center,
             AlignY::Middle,

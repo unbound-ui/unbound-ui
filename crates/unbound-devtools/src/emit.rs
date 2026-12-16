@@ -3249,7 +3249,7 @@ fn emit_toolbar(
         right_cursor = box_rect.origin.x - gap;
     }
 
-    // 5. 瞬态 Copied 提示胶囊（紧凑柔和主色，有足够弹性空间时显示）。
+    // 5. 瞬态 Copied 提示标签（4px 圆角中性柔底 + 微描边，有足够弹性空间时显示）。
     if let Some((msg, ttl)) = state.copy_feedback.as_ref()
         && *ttl > 0
         && !msg.is_empty()
@@ -3260,8 +3260,8 @@ fn emit_toolbar(
             let pill_h = (icon_btn_h - 4.0).max(16.0);
             let pill_y = toolbar_rect.origin.y + (toolbar_rect.size.y - pill_h) * 0.5;
             let pill_rect = Rect::new(pill_x, pill_y, pill_w, pill_h);
-            let badge_desc = BadgeDesc::new(pill_rect, msg).variant(BadgeVariant::Primary);
-            emit_native_badge(out, emitter, &badge_desc, msg, 10.5, 600, z_bg + 2);
+            let badge_desc = BadgeDesc::new(pill_rect, msg).subtle_rect();
+            emit_native_badge(out, emitter, &badge_desc, msg, 10.5, 500, z_bg + 2);
             right_cursor = pill_rect.origin.x - gap;
         }
     }
@@ -4585,7 +4585,7 @@ fn emit_styles_tab(
             );
             let reset_desc = ButtonDesc::new(reset_rect, strings.clear_overrides)
                 .with_variant(ButtonVariant::Subtle)
-                .with_radius(3.0);
+                .with_radius(4.0);
             emit_native_button_with_tokens(
                 out,
                 emitter,
@@ -4824,7 +4824,7 @@ fn emit_styles_tab(
         let copy_label = if copied { strings.copied } else { strings.copy };
         let copy_desc = ButtonDesc::new(copy_rect, copy_label)
             .with_variant(ButtonVariant::Secondary)
-            .with_radius(3.0);
+            .with_radius(4.0);
         emit_native_button(
             out,
             emitter,
@@ -4853,7 +4853,7 @@ fn emit_styles_tab(
         };
         let summary_desc = ButtonDesc::new(summary_rect, summary_label)
             .with_variant(ButtonVariant::Secondary)
-            .with_radius(3.0);
+            .with_radius(4.0);
         emit_native_button(
             out,
             emitter,
@@ -5715,7 +5715,7 @@ fn emit_events_and_health_tab(
                     let jump_key = devtools_event_jump_key(orig_idx);
                     let jump_desc = ButtonDesc::new(jump_rect, strings.inspect_target)
                         .with_variant(ButtonVariant::Secondary)
-                        .with_radius(3.0);
+                        .with_radius(4.0);
                     let mut jump_tokens = soft_primary_button_tokens();
                     jump_tokens.border = Token::PRIMARY;
                     emit_native_button_with_tokens(
@@ -6044,7 +6044,7 @@ fn emit_breadcrumb_bar(
         let crumb_key = devtools_breadcrumb_node_key(node_idx);
         let crumb_desc = ButtonDesc::new(btn_rect, "")
             .with_variant(ButtonVariant::Subtle)
-            .with_radius(3.0);
+            .with_radius(4.0);
         let hovered = state.hovered_key == Some(crumb_key);
         if is_selected {
             emit_native_button_with_tokens(

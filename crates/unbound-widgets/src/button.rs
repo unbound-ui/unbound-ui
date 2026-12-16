@@ -457,20 +457,46 @@ impl ButtonDesc {
             .selected(active)
     }
 
-    /// 胶囊筛选按钮（如命令面板分类、通信通道筛选器）。
+    /// 胶囊筛选按钮（已弃用，收敛为 `4px` 圆角 + `PRIMARY_SOFT` 柔底指示样式以闭环 ADR-0127）。
+    ///
+    /// 新代码请迁移至 `Segmented`（横向分组筛选）或 [`ButtonDesc::list_item`]（单选列表）。
+    #[deprecated(
+        note = "Prefer Segmented for filter groups or ButtonDesc::list_item for single-select lists (ADR-0127)."
+    )]
     #[must_use]
     pub fn pill_filter(label: impl Into<String>, active: bool) -> Self {
+        let slot = if active {
+            ButtonTokens {
+                fill: Token::PRIMARY_SOFT,
+                fill_hover: Token::CONTROL_HOVER,
+                fill_pressed: Token::SURFACE_SUNKEN,
+                fill_disabled: Token::DISABLED,
+                border: Token::CONTROL_STROKE,
+                label: Token::TEXT_PRIMARY,
+                label_disabled: Token::ON_DISABLED,
+                focus_ring: Token::FOCUS_RING,
+            }
+        } else {
+            ButtonTokens {
+                fill: Token::NONE,
+                fill_hover: Token::CONTROL_HOVER,
+                fill_pressed: Token::SURFACE_SUNKEN,
+                fill_disabled: Token::NONE,
+                border: Token::CONTROL_STROKE_SUBTLE,
+                label: Token::TEXT_SECONDARY,
+                label_disabled: Token::ON_DISABLED,
+                focus_ring: Token::FOCUS_RING,
+            }
+        };
         Self::new(Rect::ZERO, label)
-            .with_variant(if active {
-                ButtonVariant::Primary
-            } else {
-                ButtonVariant::Secondary
-            })
+            .with_variant(ButtonVariant::Subtle)
             .with_size(ButtonSize::Sm)
             .with_shadow(0.0)
-            .with_radius(11.0)
+            .with_radius(4.0)
             .with_font_size(11.5)
             .selected(active)
+            .with_selection_indicator(true)
+            .with_tokens(slot)
     }
 
     /// 单选列表项（WinUI `ListViewItem` 选中态）。
@@ -1150,7 +1176,10 @@ pub fn emit_button_with_tokens(
 
     let hit = (!blocked).then(|| {
         HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
-            .with_shape(Shape::Rounded { radii, corner_n: 2.0 })
+            .with_shape(Shape::Rounded {
+                radii,
+                corner_n: 2.0,
+            })
             .with_cursor(CursorKind::Pointer)
     });
     let a11y_label = {
@@ -1611,7 +1640,17 @@ mod tests {
         assert_eq!(nav.radius, 4.0);
         assert_eq!(desc().compact().radius, 4.0);
         assert_eq!(ButtonDesc::icon_btn("X").radius, 4.0);
-        assert_eq!(ButtonDesc::pill_filter("All", true).radius, 11.0);
+        #[expect(deprecated)]
+        {
+            let active_filter = ButtonDesc::pill_filter("All", true);
+            assert_eq!(active_filter.radius, 4.0);
+            assert!(active_filter.show_selection_indicator);
+            assert_eq!(active_filter.tokens().fill, Token::PRIMARY_SOFT);
+            assert_eq!(active_filter.tokens().label, Token::TEXT_PRIMARY);
+            let inactive_filter = ButtonDesc::pill_filter("All", false);
+            assert_eq!(inactive_filter.radius, 4.0);
+            assert_eq!(inactive_filter.tokens().fill, Token::NONE);
+        }
     }
 
     #[test]
@@ -1731,8 +1770,18 @@ mod tests {
         assert!(state.phase() > 0.0);
 
         // 相位变化时图元数与载荷数严格恒定（兼容 Tier 2），仅旋转弧中角更新。
-        let out0 = emit_button(1, &loading_btn.clone().with_loading_phase(0.0), ControlState::default(), &mut []);
-        let out1 = emit_button(1, &loading_btn.clone().with_loading_phase(state.phase()), ControlState::default(), &mut []);
+        let out0 = emit_button(
+            1,
+            &loading_btn.clone().with_loading_phase(0.0),
+            ControlState::default(),
+            &mut [],
+        );
+        let out1 = emit_button(
+            1,
+            &loading_btn.clone().with_loading_phase(state.phase()),
+            ControlState::default(),
+            &mut [],
+        );
         assert_eq!(out0.primitives.len(), out1.primitives.len());
         assert_eq!(out0.payloads.len(), out1.payloads.len());
         let arc_count = out0
