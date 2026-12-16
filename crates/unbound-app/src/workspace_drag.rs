@@ -5,7 +5,7 @@
 //! 1. **单一权威实时停靠状态机（[`LiveTabDragSession`]）**：
 //!    - 同组与跨组标签栏重排/吸回严格 `0ms` 即时改树；
 //!    - 超出撕出阈值立即拆出 100% 不透明无激活真窗跟随光标，试停期间隐藏复用而非销毁交换链；
-//!    - 内容区四边分屏、中心合入与 `Alt` 嵌套按 `DragPolicy::live_dock_dwell_ms`（默认 `80ms`，可配 `0ms`）
+//!    - 内容区全域四象限分屏与 `Alt` 嵌套按 `DragPolicy::live_dock_dwell_ms`（默认 `80ms`，可配 `0ms`）
 //!      叠加 `12dp` 退出滞回带与冻结 `BaselineHitSnapshot` 实时改树；
 //!    - 整窗标题栏拖拽经由 [`WorkspaceDragCoordinator::begin_live_whole_window_drag`] 直接合流。
 //! 2. **`16ms` 异常中断看门狗（[`DragWatchdog`]）**：

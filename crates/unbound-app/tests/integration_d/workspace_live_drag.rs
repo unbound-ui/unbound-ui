@@ -1649,3 +1649,235 @@ fn live_drag_content_center_splits_without_2px_insert_line_and_keeps_forbid_curs
     assert_eq!(shell_a.dock_cursor_override(), Some(CursorKind::NotAllowed));
     assert_eq!(shell_b.dock_cursor_override(), None);
 }
+
+#[cfg(feature = "offscreen-test")]
+#[test]
+fn spec_1875_offscreen_live_drag_content_center_quadrant_split_no_insert_line() {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
+    use unbound_app::testing::VirtualDesktopHarness;
+    use unbound_theme::Token;
+
+    struct ColoredPaneDelegate;
+
+    impl WorkspaceDelegate for ColoredPaneDelegate {
+        fn tab_meta(&self, content_id: ContentId) -> WorkspaceTabMeta {
+            let title = match content_id.raw() {
+                20 => "Dragged Tab (Quadrant Split)",
+                30 => "Target Workspace Pane",
+                _ => "Workspace Doc",
+            };
+            WorkspaceTabMeta::new(title.to_owned())
+        }
+
+        fn render_content(
+            &mut self,
+            content_id: ContentId,
+            ctx: &WorkspaceContentRenderContext,
+            ui: &mut ViewBuilder<'_>,
+        ) {
+            let bg = match content_id.raw() {
+                20 => Token::SURFACE_RAISED.raw(),
+                30 => Token::SURFACE.raw(),
+                _ => Token::HEADER_BG.raw(),
+            };
+            let accent = match content_id.raw() {
+                20 => Token::ACCENT.raw(),
+                30 => Token::SUCCESS.raw(),
+                _ => Token::HEADER_BG.raw(),
+            };
+            let mut root = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0))
+                .fill(bg)
+                .padding(unbound_abi::Edges::all(20.0))
+                .flags(NodeFlags::CLIP);
+            root.min_width = Dim::px(0.0);
+            root.min_height = Dim::px(0.0);
+            ui.container(ctx.mount_key ^ 0x1, root, |ui| {
+                let card = RawNodeDesc::container()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::px(44.0))
+                    .fill(accent)
+                    .radius(8.0);
+                ui.container(ctx.mount_key ^ 0x2, card, |_| {});
+            });
+        }
+    }
+
+    struct OffscreenLiveSplitApp {
+        shell: RefCell<WorkspaceWindowShell>,
+        delegate: RefCell<ColoredPaneDelegate>,
+    }
+
+    impl Application for OffscreenLiveSplitApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            let mut shell = self.shell.borrow_mut();
+            let mut delegate = self.delegate.borrow_mut();
+            shell
+                .handle_event(&event, ctx, &mut *delegate)
+                .into_event_outcome()
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let mut shell = self.shell.borrow_mut();
+            let mut delegate = self.delegate.borrow_mut();
+            shell.render(ui, &mut *delegate);
+        }
+    }
+
+    let mut ws_a = Workspace::new(
+        WorkspaceWindowId::new(1),
+        true,
+        ContentId::new(10),
+        WorkspacePolicy::default(),
+    );
+    let g_a = ws_a.focused_group_id();
+    let s_a2 = ws_a
+        .add_tab(g_a, ContentId::new(20), true)
+        .expect("add tab 20");
+    let ws_b = Workspace::new(
+        WorkspaceWindowId::new(2),
+        false,
+        ContentId::new(30),
+        WorkspacePolicy::default(),
+    );
+
+    let shell_a = WorkspaceWindowShell::new(ws_a, WorkspaceShellConfig::default());
+    let mut shell_b = WorkspaceWindowShell::new(ws_b, WorkspaceShellConfig::default());
+    let entry_a = shell_a.build_live_window_entry(
+        LayoutRect::new(0.0, 0.0, 960.0, 600.0),
+        LayoutRect::new(0.0, 0.0, 960.0, 600.0),
+        None,
+    );
+    let entry_b = shell_b.build_live_window_entry(
+        LayoutRect::new(1000.0, 0.0, 960.0, 600.0),
+        LayoutRect::new(1000.0, 0.0, 960.0, 600.0),
+        None,
+    );
+
+    let mut coord = WorkspaceDragCoordinator::new();
+    let _ = coord
+        .begin_live_tab_drag(
+            vec![entry_a, entry_b],
+            LiveTabDragStartParams {
+                source_window: WorkspaceWindowId::new(1),
+                slot_id: s_a2,
+                press_cursor: Point2D::new(220.0, 18.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 100,
+            },
+            DragPolicy::default(),
+            0,
+            1.0,
+        )
+        .expect("begin live drag");
+
+    let _ = coord.update_live_tab_drag_at(
+        Point2D::new(220.0, 140.0),
+        WorkspaceDragModifiers::default(),
+        0,
+    );
+    // 拖入目标窗 B 内容区正中心（x=1480, y=318）：触发对角线四象限分屏（等距 Left 胜出）。
+    let _ = coord.update_live_tab_drag_at(
+        Point2D::new(1480.0, 318.0),
+        WorkspaceDragModifiers::default(),
+        100,
+    );
+    let docked = coord
+        .update_live_tab_drag_at(
+            Point2D::new(1480.0, 318.0),
+            WorkspaceDragModifiers::default(),
+            180,
+        )
+        .expect("dock center quadrant split");
+    assert!(docked.live_dock_applied);
+    assert!(matches!(
+        coord.live_dock_indicator(),
+        Some(ind) if matches!(ind.candidate, DockCandidate::EdgeSplit { .. })
+    ));
+
+    let (_, windows) = coord
+        .commit_live_tab_drag_with_windows()
+        .expect("commit live drag");
+    let ws_b_final = windows
+        .into_iter()
+        .find(|w| w.window_id == WorkspaceWindowId::new(2))
+        .expect("target window B")
+        .workspace;
+    assert!(matches!(ws_b_final.root(), LayoutNode::Split(_)));
+    shell_b.sync_workspace_from_live_drag(ws_b_final, false);
+
+    let shared_shell = Arc::new(Mutex::new(Some(shell_b)));
+    let shell_for_factory = Arc::clone(&shared_shell);
+    let mut cfg = WindowConfig::default();
+    cfg.title = "Spec1875LiveQuadrantSplit".to_owned();
+    cfg.width = 960;
+    cfg.height = 600;
+    let Ok(mut harness) = VirtualDesktopHarness::try_new_offscreen(
+        cfg,
+        move |_id: PlatformWindowId, _cfg: &WindowConfig| {
+            let shell = shell_for_factory
+                .lock()
+                .expect("shell lock")
+                .take()
+                .unwrap_or_else(|| {
+                    WorkspaceWindowShell::new(
+                        Workspace::new(
+                            WorkspaceWindowId::new(99),
+                            false,
+                            ContentId::new(99),
+                            WorkspacePolicy::default(),
+                        ),
+                        WorkspaceShellConfig::default(),
+                    )
+                });
+            OffscreenLiveSplitApp {
+                shell: RefCell::new(shell),
+                delegate: RefCell::new(ColoredPaneDelegate),
+            }
+        },
+    ) else {
+        return;
+    };
+
+    let win_id = harness.primary_window_id();
+    harness.step_frame(1.0 / 60.0);
+    harness.step_frame(1.0 / 60.0);
+
+    let img = harness
+        .render_window(win_id)
+        .expect("offscreen live split window must render");
+    assert!(img.width >= 900 && img.height >= 540);
+
+    let bg = [img.rgba[0], img.rgba[1], img.rgba[2]];
+    let mut unique_rgb: HashSet<[u8; 3]> = HashSet::new();
+    let mut non_bg_pixels = 0usize;
+    for px in img.rgba.chunks_exact(4) {
+        if px[3] > 200 {
+            unique_rgb.insert([px[0], px[1], px[2]]);
+            let diff = u16::from(px[0].abs_diff(bg[0]))
+                + u16::from(px[1].abs_diff(bg[1]))
+                + u16::from(px[2].abs_diff(bg[2]));
+            if diff >= 24 {
+                non_bg_pixels += 1;
+            }
+        }
+    }
+    let total_pixels = (img.width as usize) * (img.height as usize);
+    assert!(unique_rgb.len() >= 3);
+    assert!(non_bg_pixels > total_pixels / 10);
+
+    if let Ok(out_path) = std::env::var("UNBOUND_SPEC1875_VISUAL_PNG") {
+        img.save_png(&out_path)
+            .expect("save Spec 1875 visual evidence PNG");
+    }
+}

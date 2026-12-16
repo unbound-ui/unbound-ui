@@ -36,10 +36,10 @@ use crate::workspace::Workspace;
 /// 默认标签栏即时吸回上下磁吸容差（单位：dp）。
 pub const DEFAULT_TAB_REATTACH_MARGIN_DP: f64 = 8.0;
 
-/// 实时试停期间四边分屏、中心合入与 `Alt` 嵌套的默认退出滞回带宽度（单位：dp）。
+/// 实时试停期间内容区四象限分屏与 `Alt` 嵌套的默认退出滞回带宽度（单位：dp）。
 pub const DEFAULT_LIVE_DOCK_EXIT_HYSTERESIS_DP: f64 = 12.0;
 
-/// 实时试停期间四边分屏、中心合入与 `Alt` 嵌套的默认防掠过迟滞时长（单位：毫秒）。
+/// 实时试停期间内容区四象限分屏与 `Alt` 嵌套的默认防掠过迟滞时长（单位：毫秒）。
 pub const DEFAULT_LIVE_DOCK_DWELL_MS: u64 = 80;
 
 /// 参与浏览器式实时拆窗/吸回会话的单个窗口状态。
@@ -143,7 +143,7 @@ pub enum LiveTabDragPhase {
         insert_index: usize,
         /// 当前标签栏逻辑矩形（用于脱离阈值与滞回计算）。
         tab_bar_rect: LayoutRect,
-        /// 当前所在标签栏是否为垂直标签栏（决定主轴镜像方向与 2px 插入线方向）。
+        /// 当前所在标签栏是否为垂直标签栏（决定主轴镜像方向）。
         is_vertical: bool,
     },
     /// 已拆出为 100% 不透明独立真窗口（或正在拖动单标签整窗），锚定光标实时跟随或在目标窗实时试停。
@@ -158,7 +158,7 @@ pub enum LiveTabDragPhase {
         window_bounds: LayoutRect,
         /// 是否为临时拆出的新窗口（`false` 表示拖动原有的单标签窗口本身）。
         is_ephemeral_window: bool,
-        /// 当前在目标窗口内容区激活的实时停靠落点描述（四边分屏 / 中心合入 / `Alt` 嵌套）。
+        /// 当前在目标窗口内容区激活的实时停靠落点描述（四象限分屏 / `Alt` 嵌套）。
         hover_indicator: Option<LiveDockIndicator>,
     },
 }
@@ -229,7 +229,7 @@ pub enum LiveTabDragAction {
         active_window_id: WindowId,
         slot_id: SlotId,
     },
-    /// 在边缘分屏、中心合入或 `Alt` 嵌套试停激活时松手：固化目标窗布局并统一销毁临时真窗。
+    /// 在内容区四象限分屏或 `Alt` 嵌套试停激活时松手：固化目标窗布局并统一销毁临时真窗。
     CommittedEdgeOrNestDock {
         destroyed_window_id: WindowId,
         target_window_id: WindowId,
@@ -386,7 +386,7 @@ struct SlowDragStripBaseline {
 /// 浏览器式实时 Tab 拆窗、即时吸回与无预览实时试停状态机。
 ///
 /// 持有参与拖拽的全部窗口工作区与几何矩形（按 Z 序从顶到底排列），在单次按住鼠标期间
-/// 支持无限次 `AttachedInTabStrip ↔ DetachedLiveWindow` 与跨窗四边分屏/中心合入/`Alt` 嵌套试停往返，
+/// 支持无限次 `AttachedInTabStrip ↔ DetachedLiveWindow` 与跨窗内容区四象限分屏/`Alt` 嵌套试停往返，
 /// 并在任意时刻支持原子无损回滚。
 #[derive(Clone, Debug)]
 pub struct LiveTabDragSession {
@@ -425,7 +425,7 @@ pub struct LiveTabDragSession {
     unwrapped_nested_meta: Option<UnwrappedNestedMeta>,
     /// 外部注入的当前帧 OS 顶层窗口 Z 序命中约束。
     os_topmost_hint: OsTopmostWindowHint,
-    /// 四边分屏、中心合入与 `Alt` 嵌套防掠过迟滞时长（毫秒，默认 `80`）。
+    /// 内容区四象限分屏与 `Alt` 嵌套防掠过迟滞时长（毫秒，默认 `80`）。
     live_dock_dwell_ms: u64,
     /// 实时试停退出滞回带宽度（dp，默认 `12.0`）。
     live_dock_exit_hysteresis_dp: f64,
@@ -797,7 +797,7 @@ impl LiveTabDragSession {
         })
     }
 
-    /// 配置实时试停四边分屏、中心合入与 `Alt` 嵌套的防掠过迟滞时长（毫秒）。
+    /// 配置实时试停内容区四象限分屏与 `Alt` 嵌套的防掠过迟滞时长（毫秒）。
     #[must_use]
     pub const fn with_live_dock_dwell_ms(mut self, dwell_ms: u64) -> Self {
         self.live_dock_dwell_ms = dwell_ms;
