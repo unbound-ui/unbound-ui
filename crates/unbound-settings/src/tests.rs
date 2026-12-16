@@ -8046,8 +8046,8 @@ fn prompts_and_behavior_single_click_cooldown_defaults_roundtrips_and_syncs_cont
 #[test]
 fn appearance_tab_sizing_legacy_json_compat_and_sanitize() {
     use unbound_theme::{
-        DEFAULT_TAB_FIXED_WIDTH, DEFAULT_TAB_MAX_WIDTH, DEFAULT_TAB_MIN_WIDTH,
-        MAX_TAB_FIXED_WIDTH, MIN_TAB_FIXED_WIDTH, TabSizingSettings, TabWidthModePreference,
+        DEFAULT_TAB_FIXED_WIDTH, DEFAULT_TAB_MAX_WIDTH, DEFAULT_TAB_MIN_WIDTH, MAX_TAB_FIXED_WIDTH,
+        MIN_TAB_FIXED_WIDTH, TabSizingSettings, TabWidthModePreference,
     };
 
     // 历史 JSON 缺失 tab_sizing 字段时必须安全回退为默认值（Adaptive / 140 / 100 / 240）。
@@ -8157,9 +8157,8 @@ fn appearance_tab_sizing_view_conditional_slider_and_decoder() {
     use unbound_theme::TabWidthModePreference;
 
     use super::{
-        NoopSettingsHooks, SETTINGS_SELECT_TAB_WIDTH_MODE_KEY,
-        SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY, SettingsActionDecoder, SettingsViewConfig,
-        render_settings_view,
+        NoopSettingsHooks, SETTINGS_SELECT_TAB_WIDTH_MODE_KEY, SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY,
+        SettingsActionDecoder, SettingsViewConfig, render_settings_view,
     };
 
     const ROOT_KEY: u64 = 0x5E77_9720;
@@ -8268,7 +8267,10 @@ fn appearance_tab_sizing_view_conditional_slider_and_decoder() {
         &mut view_state,
         &registry,
     );
-    assert_eq!(decoded_slider, Some(SettingsEvent::TabFixedWidthChanged(200.0)));
+    assert_eq!(
+        decoded_slider,
+        Some(SettingsEvent::TabFixedWidthChanged(200.0))
+    );
 }
 
 #[test]
@@ -8311,4 +8313,34 @@ fn appearance_tab_sizing_search_keywords_and_five_locale_i18n() {
             );
         }
     }
+}
+
+#[test]
+fn apply_settings_to_context_syncs_tab_sizing() {
+    let mut state = SettingsState::default();
+    state.appearance.tab_sizing = unbound_theme::TabSizingSettings {
+        mode: unbound_theme::TabWidthModePreference::Fixed,
+        fixed_width: 190.0,
+        min_width: 110.0,
+        max_width: 260.0,
+    };
+    let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 720.0));
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert_eq!(
+        ctx.tab_sizing(),
+        unbound_theme::TabSizingSettings {
+            mode: unbound_theme::TabWidthModePreference::Fixed,
+            fixed_width: 190.0,
+            min_width: 110.0,
+            max_width: 260.0,
+        }
+    );
+
+    // 非法越界值应通过 sanitize 安全钳制后同步至 AppContext。
+    state.appearance.tab_sizing.fixed_width = 999.0;
+    super::event::apply_settings_to_context(&state, &mut ctx, false, None);
+    assert_eq!(
+        ctx.tab_sizing().fixed_width,
+        unbound_theme::MAX_TAB_FIXED_WIDTH
+    );
 }

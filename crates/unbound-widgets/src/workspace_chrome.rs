@@ -2588,10 +2588,8 @@ impl UiWidget for WorkspaceDockingPreviewWidget {
                     0.0,
                     inner_z,
                 );
-                inner_stroke.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
-                    inner_z,
-                    (opacity * 0.85).clamp(0.0, 1.0),
-                );
+                inner_stroke.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(inner_z, (opacity * 0.85).clamp(0.0, 1.0));
                 out.primitives.push(inner_stroke);
             }
         }
@@ -3827,7 +3825,9 @@ mod tests {
             false,
         );
         assert!(ultra_narrow.is_overflowing);
-        assert!((ultra_narrow.effective_tab_width - ultra_narrow.viewport_rect.size.x).abs() < 1e-4);
+        assert!(
+            (ultra_narrow.effective_tab_width - ultra_narrow.viewport_rect.size.x).abs() < 1e-4
+        );
         assert!((ultra_narrow.tab_rects[0].size.x - WORKSPACE_PINNED_TAB_WIDTH).abs() < 1e-4);
     }
 
@@ -3847,7 +3847,8 @@ mod tests {
 
         // 四向 50% 分屏预览：Token::ACCENT_SOFT 填充 + 2.0dp Token::ACCENT 外描边，位于 L2 z=620。
         let split_widget = WorkspaceDockingPreviewWidget::new(half_right, false, 1.0);
-        let split_out = split_widget.emit_laid_out(1, viewport, ControlState::default(), &(), &mut ctx);
+        let split_out =
+            split_widget.emit_laid_out(1, viewport, ControlState::default(), &(), &mut ctx);
         assert!(split_out.hit.is_none());
         assert_eq!(split_out.primitives.len(), 2);
         assert_eq!(
@@ -3869,7 +3870,8 @@ mod tests {
 
         // `Alt` 嵌套模式：额外叠加 2.0dp 内缩双层内描边。
         let nest_widget = WorkspaceDockingPreviewWidget::new(half_right, true, 1.0);
-        let nest_out = nest_widget.emit_laid_out(2, viewport, ControlState::default(), &(), &mut ctx);
+        let nest_out =
+            nest_widget.emit_laid_out(2, viewport, ControlState::default(), &(), &mut ctx);
         assert_eq!(nest_out.primitives.len(), 3);
         assert_eq!(
             nest_out.primitives[2].border_token_or_tex,
@@ -3895,8 +3897,10 @@ mod tests {
             }),
             false,
         );
-        assert!(motion.step(0.120, false) == false);
-        let (r0, _, a0) = motion.current_render_state().expect("visible after fade in");
+        assert!(!motion.step(0.120, false));
+        let (r0, _, a0) = motion
+            .current_render_state()
+            .expect("visible after fade in");
         assert!((a0 - 1.0).abs() < 1e-4);
         assert!((r0.origin.x - 0.0).abs() < 1e-4);
 

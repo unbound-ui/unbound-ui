@@ -160,7 +160,7 @@ pub enum SnapshotTabWidthMode {
 }
 
 /// 从 `Workspace` 推导确定性几何快照时使用的布局度量参数。
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotLayoutMetrics {
     /// 顶层标签组顶部标签条高度（单位：dp，默认 `36.0`）。
     pub tab_bar_height_dp: f64,
@@ -193,9 +193,12 @@ pub struct SnapshotLayoutMetrics {
     /// 是否为标签条末尾 `+` 新建按钮预留宽度（`28 + 4 = 32dp`）。
     #[serde(default)]
     pub allow_add_tab: bool,
-    /// 水平标签条当前滚动偏移（单位：dp，默认 `0.0`），确保滚动后拖拽命中矩形与渲染 1:1 对齐。
+    /// 水平标签条默认滚动偏移（单位：dp，默认 `0.0`），当 `group_tab_scroll_x_dp` 未登记目标组时作为回退值。
     #[serde(default)]
     pub tab_scroll_x_dp: f32,
+    /// 按标签组 `NodeId` 独立记录的水平滚动偏移映射（单位：dp），避免分屏下单个聚焦组偏移广播污染未聚焦 Pane。
+    #[serde(default)]
+    pub group_tab_scroll_x_dp: std::collections::HashMap<NodeId, f32>,
     /// 垂直标签栏展开或折叠宽度（单位：dp，默认 `0.0` 表示自动从 `WorkspacePolicy` 推导）。
     #[serde(default)]
     pub vertical_strip_width_dp: f32,
@@ -216,8 +219,20 @@ impl Default for SnapshotLayoutMetrics {
             pinned_tab_width_dp: default_pinned_tab_width_dp(),
             allow_add_tab: false,
             tab_scroll_x_dp: 0.0,
+            group_tab_scroll_x_dp: std::collections::HashMap::new(),
             vertical_strip_width_dp: 0.0,
         }
+    }
+}
+
+impl SnapshotLayoutMetrics {
+    /// 查询指定标签组 `group_id` 的水平滚动偏移（dp）：优先使用 `group_tab_scroll_x_dp`，未命中时回退至 `tab_scroll_x_dp`。
+    #[must_use]
+    pub fn tab_scroll_x_for_group(&self, group_id: NodeId) -> f32 {
+        self.group_tab_scroll_x_dp
+            .get(&group_id)
+            .copied()
+            .unwrap_or(self.tab_scroll_x_dp)
     }
 }
 
@@ -1663,8 +1678,9 @@ fn collect_active_group_snapshots(
                     + divider_w
                     + (regular_count as f64) * effective_regular_w;
                 let max_scroll_x = (total_content_w - viewport_w).max(0.0);
-                let raw_scroll = if ctx.metrics.tab_scroll_x_dp.is_finite() {
-                    f64::from(ctx.metrics.tab_scroll_x_dp)
+                let group_scroll = ctx.metrics.tab_scroll_x_for_group(group.id);
+                let raw_scroll = if group_scroll.is_finite() {
+                    f64::from(group_scroll)
                 } else {
                     0.0
                 };
@@ -1678,7 +1694,8 @@ fn collect_active_group_snapshots(
                     } else {
                         effective_regular_w
                     };
-                    let rect = LayoutRect::new(x_cursor, tab_bar_rect.y, item_w, tab_bar_rect.height);
+                    let rect =
+                        LayoutRect::new(x_cursor, tab_bar_rect.y, item_w, tab_bar_rect.height);
                     x_cursor += item_w;
                     if pinned_divider_after_index == Some(index) {
                         x_cursor += divider_w;
@@ -3198,7 +3215,8 @@ mod tests {
     #[test]
     fn snapshot_layout_metrics_fixed_mode_narrow_pane_and_scroll_align_hit_rects() {
         let (mut ws, g0, slots) = make_workspace_with_tabs(&[1, 2, 3, 4]);
-        ws.set_tab_pinned(g0, slots[0], true).expect("pin first tab");
+        ws.set_tab_pinned(g0, slots[0], true)
+            .expect("pin first tab");
 
         let bounds = LayoutRect::new(0.0, 0.0, 320.0, 480.0);
         let metrics = SnapshotLayoutMetrics {
@@ -3209,7 +3227,7 @@ mod tests {
             tab_scroll_x_dp: 60.0,
             ..SnapshotLayoutMetrics::default()
         };
-        let snap = BaselineHitSnapshot::from_workspace(&ws, bounds, metrics);
+        let snap = BaselineHitSnapshot::from_workspace(&ws, bounds, metrics.clone());
         let g0_snap = snap.find_group(WindowId(1), g0).expect("g0 snap");
 
         // 视口宽度 = 320 - 32(+) - 32(overflow) = 256 >= 140，普通标签锁定 140dp，Pinned 保持 56dp。
@@ -3225,7 +3243,7 @@ mod tests {
         let ultra_narrow = LayoutRect::new(0.0, 0.0, 150.0, 480.0);
         let narrow_snap = BaselineHitSnapshot::from_workspace(&ws, ultra_narrow, metrics);
         let narrow_g0 = narrow_snap.find_group(WindowId(1), g0).expect("narrow g0");
-        // viewport_w = 150 - 32 - 32 = 86 < 140
+        // 超窄视口可用宽度 viewport_w = 150 - 32 - 32 = 86 < 140，普通标签安全钳制至 86dp。
         assert!((narrow_g0.tab_cards[0].rect.width - 56.0).abs() < 1e-6);
         assert!((narrow_g0.tab_cards[1].rect.width - 86.0).abs() < 1e-6);
     }
@@ -3233,7 +3251,8 @@ mod tests {
     #[test]
     fn snapshot_layout_metrics_adaptive_mode_respects_min_width_and_pinned_tab_width() {
         let (mut ws, g0, slots) = make_workspace_with_tabs(&[1, 2, 3, 4, 5]);
-        ws.set_tab_pinned(g0, slots[0], true).expect("pin first tab");
+        ws.set_tab_pinned(g0, slots[0], true)
+            .expect("pin first tab");
 
         // 窄分屏 280dp 下 1 个 Pinned + 4 个普通标签：普通标签硬守 min_width = 100dp 绝不压扁。
         let bounds = LayoutRect::new(0.0, 0.0, 280.0, 480.0);
@@ -3251,5 +3270,49 @@ mod tests {
         for card in &g0_snap.tab_cards[1..] {
             assert!((card.rect.width - 100.0).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn snapshot_layout_metrics_isolates_scroll_x_per_split_pane() {
+        let (mut ws, left_group, _left_slots) = make_workspace_with_tabs(&[1, 2, 3, 4]);
+        let (right_group, _, _) = ws
+            .split_group(left_group, SplitDirection::Right, ContentId(901))
+            .expect("split right pane");
+        ws.add_tab(right_group, ContentId(902), false)
+            .expect("add right tab 2");
+        ws.add_tab(right_group, ContentId(903), false)
+            .expect("add right tab 3");
+        ws.add_tab(right_group, ContentId(904), false)
+            .expect("add right tab 4");
+
+        // 左右分屏各 320dp：左 Pane 滚动 80dp，右 Pane 保持 0dp；两 Pane 命中矩形必须严格隔离。
+        let bounds = LayoutRect::new(0.0, 0.0, 640.0, 480.0);
+        let mut group_scroll = std::collections::HashMap::new();
+        group_scroll.insert(left_group, 80.0);
+        group_scroll.insert(right_group, 0.0);
+        let metrics = SnapshotLayoutMetrics {
+            tab_width_mode: SnapshotTabWidthMode::Fixed,
+            tab_fixed_width_dp: 140.0,
+            allow_add_tab: true,
+            tab_scroll_x_dp: 0.0,
+            group_tab_scroll_x_dp: group_scroll,
+            ..SnapshotLayoutMetrics::default()
+        };
+        let snap = BaselineHitSnapshot::from_workspace(&ws, bounds, metrics);
+        let left_snap = snap
+            .find_group(WindowId(1), left_group)
+            .expect("left pane snap");
+        let right_snap = snap
+            .find_group(WindowId(1), right_group)
+            .expect("right pane snap");
+
+        assert!(
+            (left_snap.tab_cards[0].rect.x - (left_snap.tab_bar_rect.x - 80.0)).abs() < 1e-6,
+            "left pane must apply its own 80dp scroll_x"
+        );
+        assert!(
+            (right_snap.tab_cards[0].rect.x - right_snap.tab_bar_rect.x).abs() < 1e-6,
+            "right pane must stay at 0dp scroll_x without inheriting left pane scroll"
+        );
     }
 }

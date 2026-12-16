@@ -66,14 +66,13 @@ pub use unbound_settings::{
     SettingsSidebarSurface, SettingsSidebarZone, SettingsState, SettingsStrings,
     SettingsViewBuilderExt, SettingsViewConfig, SettingsViewState, SidebarEntry, SidebarFooterItem,
     SidebarProjection, TAB_FIXED_WIDTH_UI_STEP_DP, UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS,
-    UI_SCALE_PRESETS, UpdateChannel,
-    UpdateDeltaSummary, UpdateDownloadLinks, UpdateInstallCapability, UpdatePhaseState,
-    UpdateSettingsState, UpdateVerificationLevel, apply_event, apply_settings_to_context,
-    backdrop_preference_to_window_backdrop, decode_action_key, encode_action_key,
-    expand_path_template, format_hex_rgb, mirror_rule_key_hash, mirror_rule_section_key,
-    parse_hex_rgb, render_settings_preview_card, render_settings_view,
-    render_theme_preview_card_selector, sanitize_backdrop_strength, sanitize_release_notes_groups,
-    sanitize_release_notes_line, sanitize_release_notes_markdown,
+    UI_SCALE_PRESETS, UpdateChannel, UpdateDeltaSummary, UpdateDownloadLinks,
+    UpdateInstallCapability, UpdatePhaseState, UpdateSettingsState, UpdateVerificationLevel,
+    apply_event, apply_settings_to_context, backdrop_preference_to_window_backdrop,
+    decode_action_key, encode_action_key, expand_path_template, format_hex_rgb,
+    mirror_rule_key_hash, mirror_rule_section_key, parse_hex_rgb, render_settings_preview_card,
+    render_settings_view, render_theme_preview_card_selector, sanitize_backdrop_strength,
+    sanitize_release_notes_groups, sanitize_release_notes_line, sanitize_release_notes_markdown,
     settings_mirror_rule_expander_key, settings_mirror_rule_expander_key_for_id,
     settings_mirror_rule_hosts_input_key, settings_mirror_rule_mode_select_key,
     settings_mirror_rule_mode_select_key_for_id, settings_mirror_rule_name_input_key,
@@ -83,17 +82,17 @@ pub use unbound_settings::{
 pub use unbound_theme::{
     AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, CalendarDate, CornerContext,
     CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
-    DEFAULT_BACKGROUND_BLUR_STRENGTH, DateComponentOrder, DateFormatPreference,
-    DateTimeFormatSettings, DateTimeFormatter, DateTimeParts, DateTimeRegionPolicy, FontSettings,
-    MAX_BACKGROUND_BLUR_RADIUS, MotionCategorySettings, MotionCategorySettingsMap, MotionSettings,
-    OutlineMetrics, OutlineSettings, ParsedRfc3339, ReducedMotionMode, ResolvedCorner,
-    ResolvedDateTimeFormat, SecondsOverride, SurfaceOverride, SurfaceRecipe, SurfaceRole,
-    DEFAULT_TAB_FIXED_WIDTH, DEFAULT_TAB_MAX_WIDTH, DEFAULT_TAB_MIN_WIDTH, MAX_TAB_FIXED_WIDTH,
-    MIN_TAB_FIXED_WIDTH, SurfaceStyle, SystemDateTimeFormat, TabSizingSettings,
-    TabWidthModePreference, ThemePreference, TimeClockPreference,
-    TimeSecondsPreference, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, WallTime, Weekday,
-    WindowCornerTier, background_blur_radius, compute_readability_scrim,
-    compute_readability_scrim_for_surface, resolve_effective_backdrop_preference,
+    DEFAULT_BACKGROUND_BLUR_STRENGTH, DEFAULT_TAB_FIXED_WIDTH, DEFAULT_TAB_MAX_WIDTH,
+    DEFAULT_TAB_MIN_WIDTH, DateComponentOrder, DateFormatPreference, DateTimeFormatSettings,
+    DateTimeFormatter, DateTimeParts, DateTimeRegionPolicy, FontSettings,
+    MAX_BACKGROUND_BLUR_RADIUS, MAX_TAB_FIXED_WIDTH, MIN_TAB_FIXED_WIDTH, MotionCategorySettings,
+    MotionCategorySettingsMap, MotionSettings, OutlineMetrics, OutlineSettings, ParsedRfc3339,
+    ReducedMotionMode, ResolvedCorner, ResolvedDateTimeFormat, SecondsOverride, SurfaceOverride,
+    SurfaceRecipe, SurfaceRole, SurfaceStyle, SystemDateTimeFormat, TabSizingSettings,
+    TabWidthModePreference, ThemePreference, TimeClockPreference, TimeSecondsPreference,
+    WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, WallTime, Weekday, WindowCornerTier,
+    background_blur_radius, compute_readability_scrim, compute_readability_scrim_for_surface,
+    resolve_effective_backdrop_preference,
 };
 pub use unbound_widgets::{
     CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH, CornerPreviewDesc, SettingsPreviewCardDesc,
@@ -200,6 +199,7 @@ pub fn apply_settings_to_facade_context(
     ctx.set_theme(effective_theme);
     ctx.set_surface_style(state.appearance.surface_style);
     ctx.set_corner_settings(state.appearance.corner);
+    ctx.set_tab_sizing(state.appearance.tab_sizing);
     let target_backdrop =
         state.effective_window_backdrop(effective_theme, ctx.transparency_enabled());
     ctx.set_backdrop(BackdropPreference::from_window_backdrop(Some(
@@ -819,5 +819,56 @@ mod tests {
         assert_eq!(rt.single_click_cooldown_ms(), 90);
         assert_eq!(rt.context().single_click_cooldown_ms(), 90);
         assert_eq!(rt.app().ui_context().single_click_cooldown_ms(), 90);
+    }
+
+    #[test]
+    fn apply_settings_to_facade_context_syncs_tab_sizing() {
+        struct TabSizingSyncApp {
+            state: SettingsState,
+            synced: bool,
+            observed_tab_sizing: super::TabSizingSettings,
+        }
+
+        impl UnboundApp for TabSizingSyncApp {
+            fn title(&self) -> &str {
+                "TabSizingSync"
+            }
+
+            fn on_pointer_move(&mut self, ctx: &mut AppContext, _x: f32, _y: f32) {
+                if !self.synced {
+                    self.synced = true;
+                    apply_settings_to_facade_context(&self.state, ctx, true);
+                    self.observed_tab_sizing = ctx.tab_sizing();
+                }
+            }
+
+            fn draw(&mut self, _ctx: &AppContext, _canvas: &mut UiCanvas<'_>) {}
+        }
+
+        let expected = super::TabSizingSettings {
+            mode: super::TabWidthModePreference::Fixed,
+            fixed_width: 180.0,
+            min_width: 100.0,
+            max_width: 240.0,
+        };
+        let mut state = SettingsState::default();
+        state.appearance.tab_sizing = expected;
+
+        let adapter = FacadeAppAdapter::new(
+            AppConfig::default(),
+            TabSizingSyncApp {
+                state,
+                synced: false,
+                observed_tab_sizing: super::TabSizingSettings::default(),
+            },
+        );
+        let mut rt = unbound_app::AppRuntime::new(adapter, Vec2::new(800.0, 600.0));
+        let _ = rt.dispatch(unbound_app::AppEvent::PointerMove {
+            pos: Vec2::new(10.0, 10.0),
+            hovered: None,
+        });
+
+        assert_eq!(rt.context().tab_sizing(), expected);
+        assert_eq!(rt.app().ui_context().tab_sizing(), expected);
     }
 }

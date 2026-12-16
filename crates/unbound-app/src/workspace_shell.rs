@@ -41,11 +41,10 @@ use unbound_widgets::{
     VERTICAL_STRIP_COLLAPSED_WIDTH, VerticalTabStripHoverState, VerticalTabStripLayout,
     VerticalTabStripWidget, WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH,
     WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim,
-    WorkspaceDockingPreviewMotionState, WorkspaceDockingPreviewSpec,
-    WorkspaceDockingPreviewWidget, WorkspacePaneFrameWidget, WorkspaceSpaceEditMode,
-    WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget,
-    WorkspaceTabColorGroupTag, WorkspaceTabStripLayout, WorkspaceTabStripWidget,
-    WorkspaceTabVisualItem, WorkspaceZLayer,
+    WorkspaceDockingPreviewMotionState, WorkspaceDockingPreviewSpec, WorkspaceDockingPreviewWidget,
+    WorkspacePaneFrameWidget, WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry,
+    WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget, WorkspaceTabColorGroupTag,
+    WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
     collect_recently_closed_entries, compute_fused_title_bar_layout, format_unnamed_nested_title,
     tab_actions_flyout_action_node, tab_actions_flyout_item_node, tab_actions_flyout_overlay_node,
     tab_actions_flyout_scroll_node, tab_actions_flyout_search_node, vertical_tab_pin_toggle_node,
@@ -70,10 +69,9 @@ use unbound_workspace::{
     LiveTabDragStep, LiveWindowEntry, NodeId as WorkspaceNodeId, OpenSpaceInNewWindowOutcome,
     Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId, SlowDragDropOutcome,
     SlowDragGroupIntent, SlowDragGroupStateMachine, SlowDragHoverTarget, SnapshotLayoutMetrics,
-    SnapshotTabWidthMode,
-    SplitDirection, SplitNode, SplitOrientation, SwitchSpaceInPlaceOutcome, TabGroupColor,
-    TabGroupNode, TabSlotKind, TabStripMainAxis, WindowId as WorkspaceWindowId, WorkAreaRect,
-    Workspace, WorkspaceCommand, WorkspaceHibernationState, WorkspaceLifecycleEvent,
+    SnapshotTabWidthMode, SplitDirection, SplitNode, SplitOrientation, SwitchSpaceInPlaceOutcome,
+    TabGroupColor, TabGroupNode, TabSlotKind, TabStripMainAxis, WindowId as WorkspaceWindowId,
+    WorkAreaRect, Workspace, WorkspaceCommand, WorkspaceHibernationState, WorkspaceLifecycleEvent,
     WorkspaceLifecycleTransition, WorkspaceSpaceError, WorkspaceSpaceIcon, WorkspaceSpaceId,
     WorkspaceSpaceManager, resolve_restore_plan,
 };
@@ -545,6 +543,11 @@ pub struct WorkspaceWindowShell {
     docking_overlay_active: bool,
     /// 目标窗 L2 分屏预览叠加层 `120ms` 矩形插值与淡入淡出动效状态机。
     docking_preview_motion: WorkspaceDockingPreviewMotionState,
+    /// 上次步进 L2 分屏预览动效时的全局时钟（秒），独立于 `last_clock_secs`，
+    /// 避免 `handle_event` 先更新 `last_clock_secs` 导致同帧 `render_with_overlay` 算出 `0.0` 步长。
+    last_docking_preview_clock_secs: Option<f64>,
+    /// 按当前全局圆角上下文解析的 `CornerRole::Overlay` 逻辑圆角半径（供 L2 分屏预览动态缩放）。
+    overlay_corner_radius: f32,
     /// 当前是否处于禁止停靠悬停态（驱动 `CursorKind::NotAllowed` 光标覆写，不渲染半透明红框）。
     dock_forbid_cursor_active: bool,
     hover_preview_suppressed_override: bool,
@@ -660,6 +663,8 @@ impl WorkspaceWindowShell {
             modal_active: false,
             docking_overlay_active: false,
             docking_preview_motion: WorkspaceDockingPreviewMotionState::default(),
+            last_docking_preview_clock_secs: None,
+            overlay_corner_radius: unbound_theme::CornerRole::Overlay.base_radius(),
             dock_forbid_cursor_active: false,
             hover_preview_suppressed_override: false,
             overflow_menu_group: None,
@@ -1628,7 +1633,11 @@ impl WorkspaceWindowShell {
             TabWidthModePreference::Adaptive => SnapshotTabWidthMode::Adaptive,
             TabWidthModePreference::Fixed => SnapshotTabWidthMode::Fixed,
         };
-        let focused_scroll_x = self.tab_scroll_offset(self.workspace.focused_group_id());
+        let mut group_tab_scroll_x_dp =
+            std::collections::HashMap::with_capacity(self.tab_scroll_offsets.len());
+        for (&group_id, &offset) in &self.tab_scroll_offsets {
+            group_tab_scroll_x_dp.insert(group_id, offset);
+        }
         SnapshotLayoutMetrics {
             tab_bar_height_dp,
             nested_inset_dp: 0.0,
@@ -1641,7 +1650,8 @@ impl WorkspaceWindowShell {
             tab_max_width_dp: tab_sizing.max_width,
             pinned_tab_width_dp: WORKSPACE_PINNED_TAB_WIDTH,
             allow_add_tab: self.config.allow_add_tab,
-            tab_scroll_x_dp: focused_scroll_x,
+            tab_scroll_x_dp: 0.0,
+            group_tab_scroll_x_dp,
             vertical_strip_width_dp: self.workspace.policy().effective_vertical_strip_width_dp(),
         }
     }
@@ -1873,6 +1883,13 @@ impl WorkspaceWindowShell {
 
         self.clock_ms = (ctx.time.max(0.0) * 1000.0).round() as u64;
         self.window_scale_factor = ctx.effective_scale();
+        self.overlay_corner_radius = ctx
+            .corner_context()
+            .resolve_role(unbound_theme::CornerRole::Overlay)
+            .radii[0];
+        if !self.docking_preview_motion.is_active() {
+            self.last_docking_preview_clock_secs = Some(ctx.time);
+        }
 
         match event {
             AppEvent::Tick { dt } => {
@@ -1883,6 +1900,20 @@ impl WorkspaceWindowShell {
                 }
                 if self.advance_vertical_hover(dt_ms) {
                     outcome.dirty |= DirtyFlags::PAINT;
+                }
+                if self.docking_preview_motion.is_active() {
+                    let prev_state = self.docking_preview_motion.current_render_state();
+                    let still_animating = self
+                        .docking_preview_motion
+                        .step(*dt, ctx.motion_policy().reduced_motion);
+                    self.last_docking_preview_clock_secs = Some(ctx.time);
+                    if still_animating
+                        || self.docking_preview_motion.current_render_state() != prev_state
+                    {
+                        outcome.dirty |= DirtyFlags::PAINT;
+                    }
+                } else {
+                    self.last_docking_preview_clock_secs = Some(ctx.time);
                 }
                 if let Some(session) = self.tab_drag
                     && session.dragging
@@ -3159,9 +3190,10 @@ impl WorkspaceWindowShell {
         render_overlay: impl FnOnce(&mut ViewBuilder<'_>),
     ) {
         self.flush_pending_split_commits();
-        let frame_dt_secs = self
-            .last_clock_secs
+        let preview_dt_secs = self
+            .last_docking_preview_clock_secs
             .map_or(0.0, |prev| (ui.ctx.elapsed_secs - prev).max(0.0) as f32);
+        self.last_docking_preview_clock_secs = Some(ui.ctx.elapsed_secs);
         let _ = self.sync_chrome_collapse_clock(ui.ctx.elapsed_secs);
         self.strip_rects.clear();
         self.multi_split_bounds.clear();
@@ -3762,7 +3794,7 @@ impl WorkspaceWindowShell {
             let reduced_motion = root_ui.ctx.motion_policy.reduced_motion;
             let _ = self
                 .docking_preview_motion
-                .step(frame_dt_secs, reduced_motion);
+                .step(preview_dt_secs, reduced_motion);
             if let Some((preview_rect, is_nest, preview_opacity)) =
                 self.docking_preview_motion.current_render_state()
             {
@@ -3785,7 +3817,8 @@ impl WorkspaceWindowShell {
                 root_ui.add_with_layout(
                     mix_key(shell_root_key, 0x444F_434B),
                     dock_overlay_desc,
-                    WorkspaceDockingPreviewWidget::new(preview_rect, is_nest, preview_opacity),
+                    WorkspaceDockingPreviewWidget::new(preview_rect, is_nest, preview_opacity)
+                        .with_corner_radius(self.overlay_corner_radius),
                 );
             }
 

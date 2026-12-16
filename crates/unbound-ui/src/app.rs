@@ -530,6 +530,7 @@ enum PendingContextOp {
         normal_bounds: Option<unbound_platform::ScreenRect>,
     },
     SetCornerSettings(unbound_theme::CornerSettings),
+    SetTabSizing(unbound_theme::TabSizingSettings),
     SetCornerPreference(unbound_platform::WindowCornerPreference),
     SetBackdrop(BackdropPreference),
     SetBackdropStrength(f32),
@@ -553,6 +554,7 @@ pub struct AppContext {
     transparency_enabled: bool,
     surface_style: unbound_theme::SurfaceStyle,
     corner_settings: unbound_theme::CornerSettings,
+    tab_sizing: unbound_theme::TabSizingSettings,
     pending_corner_preference: Option<unbound_platform::WindowCornerPreference>,
     motion_policy: unbound_app::MotionPolicy,
     loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy,
@@ -1001,6 +1003,23 @@ impl AppContext {
             .push(PendingContextOp::SetCornerSettings(settings));
     }
 
+    /// 读取当前全局工作区标签页宽度偏好设置。
+    #[must_use]
+    pub const fn tab_sizing(&self) -> unbound_theme::TabSizingSettings {
+        self.tab_sizing
+    }
+
+    /// 设置全局工作区标签页宽度偏好（自动清洗非法值并入队同步至运行时上下文）。
+    pub fn set_tab_sizing(&mut self, settings: unbound_theme::TabSizingSettings) {
+        let sanitized = settings.sanitized();
+        if self.tab_sizing != sanitized {
+            self.tab_sizing = sanitized;
+            self.dirty = true;
+        }
+        self.pending_ops
+            .push(PendingContextOp::SetTabSizing(sanitized));
+    }
+
     /// 显式入队原生窗口圆角偏好变更。
     pub fn set_corner_preference(&mut self, preference: unbound_platform::WindowCornerPreference) {
         self.pending_corner_preference = Some(preference);
@@ -1275,6 +1294,7 @@ impl AppContext {
             transparency_enabled: true,
             surface_style: unbound_theme::SurfaceStyle::Acrylic,
             corner_settings: unbound_theme::CornerSettings::default(),
+            tab_sizing: unbound_theme::TabSizingSettings::default(),
             pending_corner_preference: None,
             motion_policy: unbound_app::MotionPolicy::normal(),
             loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
@@ -4446,6 +4466,7 @@ fn run_app_headless<A: UnboundApp>(
         transparency_enabled: true,
         surface_style: unbound_theme::SurfaceStyle::Acrylic,
         corner_settings: unbound_theme::CornerSettings::default(),
+        tab_sizing: unbound_theme::TabSizingSettings::default(),
         pending_corner_preference: None,
         motion_policy: unbound_app::MotionPolicy::reduced(),
         loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
@@ -4767,6 +4788,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         transparency_enabled: true,
         surface_style: unbound_theme::SurfaceStyle::Acrylic,
         corner_settings: unbound_theme::CornerSettings::default(),
+        tab_sizing: unbound_theme::TabSizingSettings::default(),
         pending_corner_preference: None,
         motion_policy: unbound_app::MotionPolicy::normal(),
         loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
@@ -4921,6 +4943,7 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
             transparency_enabled: true,
             surface_style: unbound_theme::SurfaceStyle::Acrylic,
             corner_settings: unbound_theme::CornerSettings::default(),
+            tab_sizing: unbound_theme::TabSizingSettings::default(),
             pending_corner_preference: None,
             motion_policy: unbound_app::MotionPolicy::normal(),
             loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
@@ -4988,6 +5011,7 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
         self.ui_ctx.transparency_enabled = rt_ctx.transparency_enabled();
         self.ui_ctx.surface_style = rt_ctx.surface_style();
         self.ui_ctx.corner_settings = rt_ctx.corner_settings();
+        self.ui_ctx.tab_sizing = rt_ctx.tab_sizing();
         self.ui_ctx.backdrop = BackdropPreference::from_window_backdrop(rt_ctx.backdrop());
         self.ui_ctx.backdrop_strength = rt_ctx.backdrop_strength();
         self.ui_ctx.motion_policy = rt_ctx.motion_policy();
@@ -5059,6 +5083,9 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
                 }
                 PendingContextOp::SetCornerSettings(settings) => {
                     rt_ctx.set_corner_settings(settings);
+                }
+                PendingContextOp::SetTabSizing(settings) => {
+                    rt_ctx.set_tab_sizing(settings);
                 }
                 PendingContextOp::SetCornerPreference(pref) => {
                     rt_ctx.set_corner_preference(pref);
@@ -5270,6 +5297,7 @@ mod tests {
             transparency_enabled: true,
             surface_style: unbound_theme::SurfaceStyle::Acrylic,
             corner_settings: unbound_theme::CornerSettings::default(),
+            tab_sizing: unbound_theme::TabSizingSettings::default(),
             pending_corner_preference: None,
             motion_policy: unbound_app::MotionPolicy::reduced(),
             loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),
@@ -5622,6 +5650,7 @@ mod tests {
             transparency_enabled: true,
             surface_style: unbound_theme::SurfaceStyle::Acrylic,
             corner_settings: unbound_theme::CornerSettings::default(),
+            tab_sizing: unbound_theme::TabSizingSettings::default(),
             pending_corner_preference: None,
             motion_policy: unbound_app::MotionPolicy::reduced(),
             loading_feedback_policy: unbound_theme::LoadingFeedbackPolicy::default(),

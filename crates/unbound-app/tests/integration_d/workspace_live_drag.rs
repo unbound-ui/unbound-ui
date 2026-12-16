@@ -1280,7 +1280,12 @@ fn regression_589_whole_window_live_drag_host_sync_commit_and_cancel() {
         host.window_shell(win_a).unwrap().workspace().root(),
         ContentId::new(20)
     ));
-    assert!(host.window_shell(win_a).unwrap().active_docking_preview_spec().is_some());
+    assert!(
+        host.window_shell(win_a)
+            .unwrap()
+            .active_docking_preview_spec()
+            .is_some()
+    );
     assert!(host.is_window_visible(win_b));
     assert!((host.window_visual_opacity(win_b) - 0.65).abs() < 1e-3);
     let _ = host.sync_to_coordinator(&mut mw);
@@ -1290,7 +1295,12 @@ fn regression_589_whole_window_live_drag_host_sync_commit_and_cancel() {
         host.window_shell(win_a).unwrap().workspace().root(),
         ContentId::new(20)
     ));
-    assert!(host.window_shell(win_a).unwrap().active_docking_preview_spec().is_none());
+    assert!(
+        host.window_shell(win_a)
+            .unwrap()
+            .active_docking_preview_spec()
+            .is_none()
+    );
     assert!(host.is_window_visible(win_b));
     assert!((host.window_visual_opacity(win_b) - 1.0).abs() < 1e-3);
     let _ = host.sync_to_coordinator(&mut mw);
@@ -1990,7 +2000,12 @@ fn spec_1970_matrix_tab_drag_tab_bar_0ms_merge_and_content_deferred_split_same_a
     .with_drag_policy(DragPolicy::default())
     .with_drag_probe(Arc::new(Spec1970UnconstrainedProbe));
     host.bind_platform_window(win_a, PlatformWindowId(1), Some(0x1101));
-    host.register_window(win_b, ws_b, LayoutRect::new(900.0, 0.0, 800.0, 600.0), false);
+    host.register_window(
+        win_b,
+        ws_b,
+        LayoutRect::new(900.0, 0.0, 800.0, 600.0),
+        false,
+    );
     host.bind_platform_window(win_b, PlatformWindowId(2), Some(0x1102));
 
     // 1. 同窗 Tab 拖拽：撕出 -> 回到 A 标签栏 0ms 实时合入 -> 再次撕出悬停 A 内容区右缘预览 -> 撒手原子分屏。
@@ -2078,9 +2093,7 @@ fn spec_1970_matrix_tab_drag_tab_bar_0ms_merge_and_content_deferred_split_same_a
             .active_docking_preview_spec()
             .is_some()
     );
-    assert!(
-        (host.window_visual_opacity(detached_2) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3
-    );
+    assert!((host.window_visual_opacity(detached_2) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3);
     let dim_cmds = host.drain_window_commands();
     assert!(dim_cmds.iter().any(|c| matches!(
         c,
@@ -2097,7 +2110,9 @@ fn spec_1970_matrix_tab_drag_tab_bar_0ms_merge_and_content_deferred_split_same_a
         .workspace()
         .undo_stack()
         .undo_len();
-    let commit_same = host.commit_drag().expect("commit same-window deferred split");
+    let commit_same = host
+        .commit_drag()
+        .expect("commit same-window deferred split");
     assert!(matches!(
         commit_same.action,
         LiveTabDragAction::CommittedEdgeOrNestDock {
@@ -2310,7 +2325,9 @@ fn spec_1970_matrix_whole_window_drag_single_group_and_split_subtree_tab_bar_and
             .root(),
         ContentId::new(20)
     ));
-    let _ = host.commit_drag().expect("commit single whole-window merge");
+    let _ = host
+        .commit_drag()
+        .expect("commit single whole-window merge");
     assert!(host.pending_deferred_recycles().contains(&win_single));
     let _ = host.flush_deferred_recycles();
 
@@ -2434,10 +2451,19 @@ fn spec_1970_anti_preemption_pass_outer_content_into_nested_inner_tab_bar_0ms_me
     let (ws_a, slots_a) = make_workspace(1, true, &[101, 102]);
 
     // 构造带嵌套工作台的目标窗 B：外层组拥有 1 个激活的嵌套工作台槽位，内层拥有独立 tab_bar_rect。
-    let mut ws_b = Workspace::new(win_b, false, ContentId::new(201), WorkspacePolicy::default());
+    let mut ws_b = Workspace::new(
+        win_b,
+        false,
+        ContentId::new(201),
+        WorkspacePolicy::default(),
+    );
     let outer_gid = ws_b.focused_group_id();
     let (nested_slot, inner_gid) = ws_b
-        .create_nested_workbench(outer_gid, vec![ContentId::new(202)], Some("Inner".to_owned()))
+        .create_nested_workbench(
+            outer_gid,
+            vec![ContentId::new(202)],
+            Some("Inner".to_owned()),
+        )
         .expect("create nested workbench");
     ws_b.activate_tab(outer_gid, nested_slot)
         .expect("activate nested workbench");
@@ -2505,9 +2531,7 @@ fn spec_1970_anti_preemption_pass_outer_content_into_nested_inner_tab_bar_0ms_me
             .active_docking_preview_spec()
             .is_some()
     );
-    assert!(
-        (host.window_visual_opacity(detached_id) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3
-    );
+    assert!((host.window_visual_opacity(detached_id) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3);
 
     // 2. 零延时（+0ms）从内容区穿行进入嵌套内层窗格 tab_bar_rect：必须 0ms 清除预览并实时合入内层标签栏！
     let inner_bar_pt = Point2D::new(inner_bar.x + 60.0, inner_bar.y + inner_bar.height * 0.5);
@@ -2560,7 +2584,12 @@ fn spec_1970_alt_nest_preview_and_release_atomic_commit_with_opacity_restore() {
     .with_drag_policy(DragPolicy::default())
     .with_drag_probe(Arc::new(Spec1970UnconstrainedProbe));
     host.bind_platform_window(win_a, PlatformWindowId(1), Some(0x4101));
-    host.register_window(win_b, ws_b, LayoutRect::new(900.0, 0.0, 800.0, 600.0), false);
+    host.register_window(
+        win_b,
+        ws_b,
+        LayoutRect::new(900.0, 0.0, 800.0, 600.0),
+        false,
+    );
     host.bind_platform_window(win_b, PlatformWindowId(2), Some(0x4102));
 
     let undo_b_before = host
@@ -2662,7 +2691,12 @@ fn spec_1970_cancel_leave_and_accepts_dock_drop_flip_zero_dirty_tree_and_undo() 
     .with_drag_policy(DragPolicy::default())
     .with_drag_probe(Arc::new(Spec1970UnconstrainedProbe));
     host.bind_platform_window(win_a, PlatformWindowId(1), Some(0x5101));
-    host.register_window(win_b, ws_b, LayoutRect::new(900.0, 0.0, 800.0, 600.0), false);
+    host.register_window(
+        win_b,
+        ws_b,
+        LayoutRect::new(900.0, 0.0, 800.0, 600.0),
+        false,
+    );
     host.bind_platform_window(win_b, PlatformWindowId(2), Some(0x5102));
 
     let root_a_before = host
@@ -2825,9 +2859,15 @@ fn spec_1970_split_narrow_pane_tab_width_adaptive_fixed_pinned_and_hit_snapshot_
     let left_gid = ws.focused_group_id();
     let pinned_slot = ws.root().find_group(left_gid).expect("left group").slots[0].id;
     let _ = ws.set_tab_pinned(left_gid, pinned_slot, true);
-    let _ = ws.add_tab(left_gid, ContentId::new(2), false).expect("tab 2");
-    let _ = ws.add_tab(left_gid, ContentId::new(3), false).expect("tab 3");
-    let _ = ws.add_tab(left_gid, ContentId::new(4), false).expect("tab 4");
+    let _ = ws
+        .add_tab(left_gid, ContentId::new(2), false)
+        .expect("tab 2");
+    let _ = ws
+        .add_tab(left_gid, ContentId::new(3), false)
+        .expect("tab 3");
+    let _ = ws
+        .add_tab(left_gid, ContentId::new(4), false)
+        .expect("tab 4");
     let _ = ws
         .split_group(left_gid, SplitDirection::Right, ContentId::new(5))
         .expect("split right");
@@ -2878,7 +2918,10 @@ fn spec_1970_split_narrow_pane_tab_width_adaptive_fixed_pinned_and_hit_snapshot_
     host.set_tab_sizing(adaptive);
     let shell = host.window_shell(win_id).expect("shell");
     let metrics_adaptive = shell.snapshot_layout_metrics();
-    assert_eq!(metrics_adaptive.tab_width_mode, SnapshotTabWidthMode::Adaptive);
+    assert_eq!(
+        metrics_adaptive.tab_width_mode,
+        SnapshotTabWidthMode::Adaptive
+    );
     assert!((metrics_adaptive.tab_min_width_dp - 100.0).abs() < 1e-4);
 
     let snap_adaptive =
@@ -3003,13 +3046,16 @@ fn spec_1970_l2_docking_overlay_fluent2_preview_primitives_and_offscreen_render(
         "split preview must emit exactly 2 Fluent 2 primitives at L2 z=620..=621"
     );
     assert!(
-        split_l2.iter().any(|p| p.depth_u16() == 620
-            && p.fill_token_or_uv == u32::from(Token::ACCENT_SOFT.raw())),
+        split_l2
+            .iter()
+            .any(|p| p.depth_u16() == 620
+                && p.fill_token_or_uv == u32::from(Token::ACCENT_SOFT.raw())),
         "L2 z=620 fill primitive must use Token::ACCENT_SOFT"
     );
     assert!(
-        split_l2.iter().any(|p| p.depth_u16() == 621
-            && p.border_token_or_tex == u32::from(Token::ACCENT.raw())),
+        split_l2.iter().any(
+            |p| p.depth_u16() == 621 && p.border_token_or_tex == u32::from(Token::ACCENT.raw())
+        ),
         "L2 z=621 stroke primitive must use Token::ACCENT"
     );
 
@@ -3038,8 +3084,9 @@ fn spec_1970_l2_docking_overlay_fluent2_preview_primitives_and_offscreen_render(
         "Alt nest preview must emit 3 Fluent 2 primitives including inner stroke at z=622"
     );
     assert!(
-        nest_l2.iter().any(|p| p.depth_u16() == 622
-            && p.border_token_or_tex == u32::from(Token::ACCENT.raw())),
+        nest_l2.iter().any(
+            |p| p.depth_u16() == 622 && p.border_token_or_tex == u32::from(Token::ACCENT.raw())
+        ),
         "L2 z=622 inner nest stroke must use Token::ACCENT"
     );
 
@@ -3136,4 +3183,133 @@ fn spec_1970_l2_docking_overlay_fluent2_preview_primitives_and_offscreen_render(
             );
         }
     }
+}
+
+#[test]
+fn l2_docking_preview_fades_in_and_interpolates_under_default_motion_on_tick() {
+    use unbound_widgets::WorkspaceDockingPreviewSpec;
+
+    let (ws, _) = make_workspace(1, true, &[10]);
+    let mut rt = AppRuntime::new(ShellHostApp::new(ws), Vec2::new(800.0, 600.0));
+    rt.frame(0.0);
+
+    // 默认 reduced_motion = false：设置右半屏预览目标后，尚未推进 Tick 时不透明度仍为 0.0。
+    let right_rect = Rect::new(400.0, 36.0, 400.0, 564.0);
+    rt.app()
+        .shell
+        .borrow_mut()
+        .set_docking_preview_target(Some(WorkspaceDockingPreviewSpec {
+            rect: right_rect,
+            is_nest: false,
+        }));
+    let (_, _, initial_alpha) = rt
+        .app()
+        .shell
+        .borrow()
+        .active_docking_preview_spec()
+        .expect("preview target should be active immediately");
+    assert!(
+        initial_alpha <= 0.001,
+        "before first Tick under reduced_motion=false, opacity starts at 0.0"
+    );
+
+    // 推进 40ms 真实 Tick（约 1/3 的 120ms 淡入时长）：无需手动 invalidate，Tick 必须主动标脏并驱动 L2 预览重绘。
+    let tick_and_render = |rt: &mut AppRuntime<ShellHostApp>, dt: f32| {
+        let dirty = rt.tick(dt);
+        assert!(
+            dirty.contains(unbound_app::DirtyFlags::PAINT),
+            "active docking preview Tick must mark DirtyFlags::PAINT"
+        );
+        rt.frame(0.0);
+    };
+    tick_and_render(&mut rt, 0.04);
+    let (_, _, mid_alpha) = rt
+        .app()
+        .shell
+        .borrow()
+        .active_docking_preview_spec()
+        .expect("preview target should remain active mid-fade");
+    assert!(
+        mid_alpha > 0.2 && mid_alpha < 0.9,
+        "40ms Tick must advance fade-in opacity into (0.2, 0.9), got {mid_alpha}"
+    );
+    let mid_l2_count = rt
+        .host_primitives()
+        .iter()
+        .filter(|p| (620..=622).contains(&p.depth_u16()))
+        .count();
+    assert_eq!(
+        mid_l2_count, 2,
+        "reduced_motion=false mid-fade frame must emit L2 Fluent 2 fill + stroke primitives"
+    );
+
+    // 继续推进两次 50ms Tick（累计 140ms >= 120ms）：不透明度应收敛至 1.0。
+    tick_and_render(&mut rt, 0.05);
+    tick_and_render(&mut rt, 0.05);
+    let (_, _, full_alpha) = rt
+        .app()
+        .shell
+        .borrow()
+        .active_docking_preview_spec()
+        .expect("preview target should remain active at steady state");
+    assert!(
+        (full_alpha - 1.0).abs() < 1e-4,
+        "after >=120ms of Tick frames, opacity must converge to 1.0, got {full_alpha}"
+    );
+
+    // 切换象限至左半屏并推进 40ms：预览矩形应处于 400 -> 0 的中间插值态（绝非 0ms 瞬切也绝非静止不动）。
+    let left_rect = Rect::new(0.0, 36.0, 400.0, 564.0);
+    rt.app()
+        .shell
+        .borrow_mut()
+        .set_docking_preview_target(Some(WorkspaceDockingPreviewSpec {
+            rect: left_rect,
+            is_nest: false,
+        }));
+    tick_and_render(&mut rt, 0.04);
+    let (interp_rect, _, _) = rt
+        .app()
+        .shell
+        .borrow()
+        .active_docking_preview_spec()
+        .expect("preview target should interpolate between quadrants");
+    assert!(
+        interp_rect.origin.x > 10.0 && interp_rect.origin.x < 390.0,
+        "40ms quadrant switch should smoothly interpolate origin.x between 0 and 400, got {}",
+        interp_rect.origin.x
+    );
+
+    // 推进剩余时长收敛到左半屏，随后清除目标并经 140ms Tick 平滑淡出至 0 图元。
+    tick_and_render(&mut rt, 0.10);
+    let (settled_rect, _, _) = rt
+        .app()
+        .shell
+        .borrow()
+        .active_docking_preview_spec()
+        .expect("preview target should settle on left quadrant");
+    assert!(
+        settled_rect.origin.x.abs() < 1e-3,
+        "after >=120ms, quadrant rect should converge to 0.0, got {}",
+        settled_rect.origin.x
+    );
+
+    rt.app().shell.borrow_mut().set_docking_preview_target(None);
+    tick_and_render(&mut rt, 0.05);
+    tick_and_render(&mut rt, 0.10);
+    assert!(
+        rt.app()
+            .shell
+            .borrow()
+            .active_docking_preview_spec()
+            .is_none()
+    );
+    let faded_l2_count = rt
+        .host_primitives()
+        .iter()
+        .filter(|p| (620..=622).contains(&p.depth_u16()))
+        .count();
+    assert_eq!(
+        faded_l2_count, 0,
+        "after fade-out completes, L2 preview primitives must return to 0"
+    );
 }

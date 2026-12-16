@@ -883,6 +883,7 @@ pub fn apply_settings_to_context(
     let target_backdrop = state.effective_window_backdrop(ctx.theme, ctx.transparency_enabled());
     ctx.set_surface_style(state.appearance.surface_style);
     ctx.set_corner_settings(state.appearance.corner);
+    ctx.set_tab_sizing(state.appearance.tab_sizing);
     ctx.set_outline_settings(state.appearance.outline_focus.to_theme_outline());
     ctx.set_focus_visual_policy(
         state

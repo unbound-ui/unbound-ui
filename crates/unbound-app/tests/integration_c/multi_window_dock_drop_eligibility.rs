@@ -528,13 +528,23 @@ fn workspace_drag_coordinator_live_tab_drag_blocks_reject_window_and_no_penetrat
     let bounds_bc = LayoutRect::new(700.0, 0.0, 600.0, 500.0);
     let metrics = SnapshotLayoutMetrics::default();
 
-    let desc_a =
-        WorkspaceWindowDescriptor::new(WorkspaceWindowId::new(1), true, bounds_a, ws_a, metrics)
-            .with_native_handle(Some(4001));
-    let desc_b =
-        WorkspaceWindowDescriptor::new(WorkspaceWindowId::new(2), false, bounds_bc, ws_b, metrics)
-            .with_native_handle(Some(4002))
-            .with_accepts_dock_drop(false);
+    let desc_a = WorkspaceWindowDescriptor::new(
+        WorkspaceWindowId::new(1),
+        true,
+        bounds_a,
+        ws_a,
+        metrics.clone(),
+    )
+    .with_native_handle(Some(4001));
+    let desc_b = WorkspaceWindowDescriptor::new(
+        WorkspaceWindowId::new(2),
+        false,
+        bounds_bc,
+        ws_b,
+        metrics.clone(),
+    )
+    .with_native_handle(Some(4002))
+    .with_accepts_dock_drop(false);
     let desc_c =
         WorkspaceWindowDescriptor::new(WorkspaceWindowId::new(3), false, bounds_bc, ws_c, metrics)
             .with_native_handle(Some(4003));
@@ -704,8 +714,14 @@ fn workspace_drag_coordinator_empty_target_hwnds_still_probes_opaque_reject_wind
     let bounds_b = LayoutRect::new(700.0, 0.0, 600.0, 500.0);
     let metrics = SnapshotLayoutMetrics::default();
 
-    let entry_a = LiveWindowEntry::new(WorkspaceWindowId::new(1), true, bounds_a, ws_a, metrics)
-        .with_native_handle(Some(5001));
+    let entry_a = LiveWindowEntry::new(
+        WorkspaceWindowId::new(1),
+        true,
+        bounds_a,
+        ws_a,
+        metrics.clone(),
+    )
+    .with_native_handle(Some(5001));
     // 唯一非源窗口 B 为实体拒收窗（candidate_handles 为空，但存在 opaque_reject_handles）。
     let entry_b = LiveWindowEntry::new(WorkspaceWindowId::new(2), false, bounds_b, ws_b, metrics)
         .with_native_handle(Some(5002))
@@ -774,11 +790,23 @@ fn workspace_drag_coordinator_live_whole_window_drag_blocks_reject_window_and_no
     let bounds_bc = LayoutRect::new(600.0, 0.0, 700.0, 500.0);
     let metrics = SnapshotLayoutMetrics::default();
 
-    let entry_a = LiveWindowEntry::new(WorkspaceWindowId::new(1), false, bounds_a, ws_a, metrics)
-        .with_native_handle(Some(6001));
-    let entry_b = LiveWindowEntry::new(WorkspaceWindowId::new(2), false, bounds_bc, ws_b, metrics)
-        .with_native_handle(Some(6002))
-        .with_accepts_dock_drop(false);
+    let entry_a = LiveWindowEntry::new(
+        WorkspaceWindowId::new(1),
+        false,
+        bounds_a,
+        ws_a,
+        metrics.clone(),
+    )
+    .with_native_handle(Some(6001));
+    let entry_b = LiveWindowEntry::new(
+        WorkspaceWindowId::new(2),
+        false,
+        bounds_bc,
+        ws_b,
+        metrics.clone(),
+    )
+    .with_native_handle(Some(6002))
+    .with_accepts_dock_drop(false);
     let entry_c = LiveWindowEntry::new(WorkspaceWindowId::new(3), true, bounds_bc, ws_c, metrics)
         .with_native_handle(Some(6003));
 
@@ -848,7 +876,13 @@ fn stationary_hover_reverts_live_dock_and_commit_guard_prevents_merge_on_dynamic
     let bounds_b = LayoutRect::new(700.0, 0.0, 600.0, 500.0);
     let metrics = SnapshotLayoutMetrics::default();
 
-    let entry_a = LiveWindowEntry::new(WorkspaceWindowId::new(1), true, bounds_a, ws_a, metrics);
+    let entry_a = LiveWindowEntry::new(
+        WorkspaceWindowId::new(1),
+        true,
+        bounds_a,
+        ws_a,
+        metrics.clone(),
+    );
     let entry_b = LiveWindowEntry::new(WorkspaceWindowId::new(2), false, bounds_b, ws_b, metrics);
 
     let mut coord = WorkspaceDragCoordinator::new();

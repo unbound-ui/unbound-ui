@@ -2964,7 +2964,9 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         set_x11_click_through(&conn, window, true);
                     } else {
                         let restored = if fallback_alpha_u8 < 255 {
-                            Some(((u64::from(fallback_alpha_u8) * u64::from(u32::MAX)) / 255) as u32)
+                            Some(
+                                ((u64::from(fallback_alpha_u8) * u64::from(u32::MAX)) / 255) as u32,
+                            )
                         } else {
                             None
                         };

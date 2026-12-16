@@ -1469,7 +1469,7 @@ fn dock_session_os_topmost_hint_short_circuits_external_and_locks_app_window() {
     let bounds = LayoutRect::new(0.0, 0.0, 800.0, 600.0);
     let metrics = SnapshotLayoutMetrics::default();
 
-    let snap_a = BaselineHitSnapshot::from_workspace(&ws_a, bounds, metrics)
+    let snap_a = BaselineHitSnapshot::from_workspace(&ws_a, bounds, metrics.clone())
         .windows
         .into_iter()
         .next()

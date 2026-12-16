@@ -329,6 +329,21 @@ impl From<WorkspaceError> for LiveTabDragError {
 }
 
 /// 冻结目标窗口快照后的单次热区探测结果。
+/// 整窗拖入目标窗标签栏磁吸带时的内部合入参数包。
+struct WholeWindowTabBarDockInput {
+    live_window_id: WindowId,
+    group_id: NodeId,
+    slot_id: SlotId,
+    new_bounds: LayoutRect,
+    is_ephemeral_window: bool,
+    target_window_id: WindowId,
+    target_group_id: NodeId,
+    insert_index: usize,
+    target_tab_bar_rect: LayoutRect,
+    hidden_windows: Vec<WindowId>,
+    shown_windows: Vec<WindowId>,
+}
+
 enum FrozenHoverHit {
     ReattachTabStrip {
         target_window_id: WindowId,
@@ -1354,7 +1369,7 @@ impl LiveTabDragSession {
         let singleton_degraded = self.duplicate_requested && self.is_singleton;
 
         let source_normal = self.windows[src_idx].normal_bounds;
-        let source_metrics = self.windows[src_idx].metrics;
+        let source_metrics = self.windows[src_idx].metrics.clone();
         let source_policy = self.windows[src_idx].workspace.policy().clone();
 
         let (detached_slots, detached_cg, mut lifecycle_events, source_became_empty) =
@@ -1754,46 +1769,21 @@ impl LiveTabDragSession {
                     self.active_content_preview = None;
                     self.pending_dwell = None;
                     if self.whole_window_drag {
-                        let tab_bar_indicator = LiveDockIndicator {
-                            target_window_id,
-                            target_group_id,
-                            candidate: DockCandidate::TabBarInsert {
-                                window_id: target_window_id,
+                        return self.apply_whole_window_tab_bar_live_dock(
+                            WholeWindowTabBarDockInput {
+                                live_window_id,
+                                group_id,
+                                slot_id,
+                                new_bounds,
+                                is_ephemeral_window,
+                                target_window_id,
                                 target_group_id,
                                 insert_index,
+                                target_tab_bar_rect,
+                                hidden_windows,
+                                shown_windows,
                             },
-                            indicator_rect: target_tab_bar_rect,
-                            is_nest: false,
-                        };
-                        let lifecycle_events = self.apply_live_dock_on_frozen_target(
-                            &tab_bar_indicator,
-                            live_window_id,
-                            slot_id,
-                            &mut hidden_windows,
-                            &mut shown_windows,
-                        )?;
-                        let next_phase = LiveTabDragPhase::DetachedLiveWindow {
-                            live_window_id,
-                            group_id,
-                            slot_id,
-                            window_bounds: new_bounds,
-                            is_ephemeral_window,
-                            hover_indicator: Some(tab_bar_indicator.clone()),
-                        };
-                        self.phase = Some(next_phase.clone());
-                        let mut step = LiveTabDragStep::new(
-                            LiveTabDragAction::MovedLiveWindow {
-                                window_id: live_window_id,
-                                new_bounds,
-                                indicator: Some(tab_bar_indicator),
-                            },
-                            Some(next_phase),
-                            lifecycle_events,
                         );
-                        step.hidden_windows = hidden_windows;
-                        step.shown_windows = shown_windows;
-                        step.live_dock_applied = true;
-                        return Ok(step);
                     }
                     self.frozen_target = None;
                     return self.reattach_into_tab_strip(
@@ -1890,46 +1880,19 @@ impl LiveTabDragSession {
                 self.active_content_preview = None;
                 self.pending_dwell = None;
                 if self.whole_window_drag {
-                    let tab_bar_indicator = LiveDockIndicator {
-                        target_window_id,
-                        target_group_id,
-                        candidate: DockCandidate::TabBarInsert {
-                            window_id: target_window_id,
-                            target_group_id,
-                            insert_index,
-                        },
-                        indicator_rect: target_tab_bar_rect,
-                        is_nest: false,
-                    };
-                    let lifecycle_events = self.apply_live_dock_on_frozen_target(
-                        &tab_bar_indicator,
-                        live_window_id,
-                        slot_id,
-                        &mut hidden_windows,
-                        &mut shown_windows,
-                    )?;
-                    let next_phase = LiveTabDragPhase::DetachedLiveWindow {
+                    return self.apply_whole_window_tab_bar_live_dock(WholeWindowTabBarDockInput {
                         live_window_id,
                         group_id,
                         slot_id,
-                        window_bounds: new_bounds,
+                        new_bounds,
                         is_ephemeral_window,
-                        hover_indicator: Some(tab_bar_indicator.clone()),
-                    };
-                    self.phase = Some(next_phase.clone());
-                    let mut step = LiveTabDragStep::new(
-                        LiveTabDragAction::MovedLiveWindow {
-                            window_id: live_window_id,
-                            new_bounds,
-                            indicator: Some(tab_bar_indicator),
-                        },
-                        Some(next_phase),
-                        lifecycle_events,
-                    );
-                    step.hidden_windows = hidden_windows;
-                    step.shown_windows = shown_windows;
-                    step.live_dock_applied = true;
-                    return Ok(step);
+                        target_window_id,
+                        target_group_id,
+                        insert_index,
+                        target_tab_bar_rect,
+                        hidden_windows,
+                        shown_windows,
+                    });
                 }
                 self.revert_active_live_dock(&mut shown_windows);
                 self.frozen_target = None;
@@ -2169,8 +2132,11 @@ impl LiveTabDragSession {
         else {
             return Err(LiveTabDragError::WindowNotFound(target_window_id));
         };
-        let snapshot =
-            BaselineHitSnapshot::from_workspace(&target.workspace, target.bounds, target.metrics);
+        let snapshot = BaselineHitSnapshot::from_workspace(
+            &target.workspace,
+            target.bounds,
+            target.metrics.clone(),
+        );
         self.frozen_target = Some(FrozenTargetState {
             window_id: target_window_id,
             window_bounds: target.bounds,
@@ -2408,6 +2374,53 @@ impl LiveTabDragSession {
             .cloned()
             .ok_or(LiveTabDragError::SlotNotFound(slot_id))?;
         Ok(DetachedDockPayload::SingleSlot(slot))
+    }
+
+    /// 整窗拖入目标窗标签栏磁吸带时，立即执行 `0ms` 实时合入并返回更新后的拖拽步进结果。
+    fn apply_whole_window_tab_bar_live_dock(
+        &mut self,
+        mut input: WholeWindowTabBarDockInput,
+    ) -> Result<LiveTabDragStep, LiveTabDragError> {
+        let tab_bar_indicator = LiveDockIndicator {
+            target_window_id: input.target_window_id,
+            target_group_id: input.target_group_id,
+            candidate: DockCandidate::TabBarInsert {
+                window_id: input.target_window_id,
+                target_group_id: input.target_group_id,
+                insert_index: input.insert_index,
+            },
+            indicator_rect: input.target_tab_bar_rect,
+            is_nest: false,
+        };
+        let lifecycle_events = self.apply_live_dock_on_frozen_target(
+            &tab_bar_indicator,
+            input.live_window_id,
+            input.slot_id,
+            &mut input.hidden_windows,
+            &mut input.shown_windows,
+        )?;
+        let next_phase = LiveTabDragPhase::DetachedLiveWindow {
+            live_window_id: input.live_window_id,
+            group_id: input.group_id,
+            slot_id: input.slot_id,
+            window_bounds: input.new_bounds,
+            is_ephemeral_window: input.is_ephemeral_window,
+            hover_indicator: Some(tab_bar_indicator.clone()),
+        };
+        self.phase = Some(next_phase.clone());
+        let mut step = LiveTabDragStep::new(
+            LiveTabDragAction::MovedLiveWindow {
+                window_id: input.live_window_id,
+                new_bounds: input.new_bounds,
+                indicator: Some(tab_bar_indicator),
+            },
+            Some(next_phase),
+            lifecycle_events,
+        );
+        step.hidden_windows = input.hidden_windows;
+        step.shown_windows = input.shown_windows;
+        step.live_dock_applied = true;
+        Ok(step)
     }
 
     fn apply_live_dock_on_frozen_target(
@@ -3359,7 +3372,7 @@ fn dock_edge_to_split_direction(edge: DockEdge) -> SplitDirection {
 
 fn capture_window_snapshot(entry: &LiveWindowEntry) -> crate::docking::WindowHitSnapshot {
     let baseline =
-        BaselineHitSnapshot::from_workspace(&entry.workspace, entry.bounds, entry.metrics);
+        BaselineHitSnapshot::from_workspace(&entry.workspace, entry.bounds, entry.metrics.clone());
     baseline
         .windows
         .into_iter()
@@ -7053,31 +7066,15 @@ mod tests {
 
     #[test]
     fn deferred_content_preview_commit_handles_all_four_edges_and_alt_nest_for_tab_and_whole_window()
-    {
+     {
         assert!((PREVIEW_DRAGGED_WINDOW_ALPHA - 0.65).abs() < f32::EPSILON);
 
         // A. 单标签拆窗覆盖四向 EdgeSplit（Left/Right/Top/Bottom）+ Alt Nest，预览期零改树、commit 原子写入。
         let cases = [
-            (
-                Point2D::new(940.0, 318.0),
-                false,
-                Some(DockEdge::Left),
-            ),
-            (
-                Point2D::new(1660.0, 318.0),
-                false,
-                Some(DockEdge::Right),
-            ),
-            (
-                Point2D::new(1300.0, 60.0),
-                false,
-                Some(DockEdge::Top),
-            ),
-            (
-                Point2D::new(1300.0, 580.0),
-                false,
-                Some(DockEdge::Bottom),
-            ),
+            (Point2D::new(940.0, 318.0), false, Some(DockEdge::Left)),
+            (Point2D::new(1660.0, 318.0), false, Some(DockEdge::Right)),
+            (Point2D::new(1300.0, 60.0), false, Some(DockEdge::Top)),
+            (Point2D::new(1300.0, 580.0), false, Some(DockEdge::Bottom)),
             (Point2D::new(1300.0, 318.0), true, None),
         ];
 
@@ -7149,7 +7146,10 @@ mod tests {
             let committed = session.commit().expect("commit preview");
             assert!(!committed.dim_dragged_window);
             assert_eq!(committed.destroyed_windows, vec![temp_wid]);
-            let ws_b = &session.window(WindowId::new(2)).expect("win B committed").workspace;
+            let ws_b = &session
+                .window(WindowId::new(2))
+                .expect("win B committed")
+                .workspace;
             assert_eq!(ws_b.undo_stack().undo_len(), 1);
             if let Some(edge) = expected_edge {
                 assert!(matches!(

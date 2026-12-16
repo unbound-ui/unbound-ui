@@ -15,10 +15,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashMap;
+use unbound_math::Rect;
 use unbound_platform::{
     PlatformDragProbe, WindowConfig, WindowId as PlatformWindowId, WindowLaunchToken, WindowRole,
 };
-use unbound_math::Rect;
 use unbound_theme::TabSizingSettings;
 use unbound_widgets::WorkspaceDockingPreviewSpec;
 use unbound_workspace::{
@@ -1070,21 +1070,23 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             ..
         }) = &step.phase
         {
-            self.windows.get(&indicator.target_window_id).map(|target_win| {
-                let local_rect = Rect::new(
-                    (indicator.indicator_rect.x - target_win.bounds.x) as f32,
-                    (indicator.indicator_rect.y - target_win.bounds.y) as f32,
-                    indicator.indicator_rect.width as f32,
-                    indicator.indicator_rect.height as f32,
-                );
-                (
-                    indicator.target_window_id,
-                    WorkspaceDockingPreviewSpec {
-                        rect: local_rect,
-                        is_nest: indicator.is_nest,
-                    },
-                )
-            })
+            self.windows
+                .get(&indicator.target_window_id)
+                .map(|target_win| {
+                    let local_rect = Rect::new(
+                        (indicator.indicator_rect.x - target_win.bounds.x) as f32,
+                        (indicator.indicator_rect.y - target_win.bounds.y) as f32,
+                        indicator.indicator_rect.width as f32,
+                        indicator.indicator_rect.height as f32,
+                    );
+                    (
+                        indicator.target_window_id,
+                        WorkspaceDockingPreviewSpec {
+                            rect: local_rect,
+                            is_nest: indicator.is_nest,
+                        },
+                    )
+                })
         } else {
             None
         };
@@ -1102,7 +1104,8 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
 
     fn clear_all_docking_previews(&mut self) {
         for win in self.windows.values_mut() {
-            win.shell.set_docking_preview_target_with_reduced_motion(None, true);
+            win.shell
+                .set_docking_preview_target_with_reduced_motion(None, true);
         }
     }
 
@@ -1768,7 +1771,12 @@ mod tests {
         );
         assert!(host.is_window_visible(win2));
         assert!((host.window_visual_opacity(win2) - PREVIEW_DRAGGED_WINDOW_ALPHA).abs() < 1e-3);
-        assert!(host.window_shell(win1).unwrap().active_docking_preview_spec().is_some());
+        assert!(
+            host.window_shell(win1)
+                .unwrap()
+                .active_docking_preview_spec()
+                .is_some()
+        );
 
         let mut esc_input = WatchdogTickInput::healthy(64);
         esc_input.escape_pressed = true;
@@ -1779,7 +1787,12 @@ mod tests {
         );
         assert!(host.is_window_visible(win2));
         assert!((host.window_visual_opacity(win2) - 1.0).abs() < 1e-3);
-        assert!(host.window_shell(win1).unwrap().active_docking_preview_spec().is_none());
+        assert!(
+            host.window_shell(win1)
+                .unwrap()
+                .active_docking_preview_spec()
+                .is_none()
+        );
         assert!(!workspace_has_content(
             host.window_shell(win1).unwrap().workspace(),
             ContentId::new(201),

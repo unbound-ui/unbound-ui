@@ -696,7 +696,8 @@ fn l1_full_continuous_drag_cycle_tear_out_reattach_redetach_80ms_split_12dp_exit
         "exiting 12dp hysteresis must clear L2 docking preview on win2"
     );
     assert!(
-        rig.host.is_window_visible(temp2) && (rig.host.window_visual_opacity(temp2) - 1.0).abs() < 1e-3,
+        rig.host.is_window_visible(temp2)
+            && (rig.host.window_visual_opacity(temp2) - 1.0).abs() < 1e-3,
         "exiting 12dp hysteresis must restore ephemeral window opacity to 1.0"
     );
     let _ = rig.flush_commands();

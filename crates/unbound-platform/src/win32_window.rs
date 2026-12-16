@@ -3331,7 +3331,11 @@ mod tests {
         );
 
         // 4. 退出视觉隐身且同步恢复不透明度 255（1.0）：必须干净剥离 WS_EX_LAYERED 与 WS_EX_TRANSPARENT。
-        let _ = sm.set_opacity_u8(255, base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT, None);
+        let _ = sm.set_opacity_u8(
+            255,
+            base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT,
+            None,
+        );
         let exit = sm.set_stealth(
             false,
             base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT,
