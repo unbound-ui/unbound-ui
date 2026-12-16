@@ -1078,16 +1078,7 @@ impl BackdropBlurPipeline {
                 vk::AccessFlags2::TRANSFER_READ,
                 false,
             ),
-            image_barrier(
-                ext_image,
-                vk::ImageLayout::UNDEFINED,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                vk::PipelineStageFlags2::TOP_OF_PIPE,
-                vk::AccessFlags2::NONE,
-                vk::PipelineStageFlags2::TRANSFER,
-                vk::AccessFlags2::TRANSFER_WRITE,
-                false,
-            ),
+            external_scratch_copy_init_barrier(ext_image),
         ];
         let copy_region = [vk::ImageCopy::default()
             .src_subresource(vk::ImageSubresourceLayers {
@@ -1227,16 +1218,7 @@ impl BackdropBlurPipeline {
                 vk::AccessFlags2::SHADER_SAMPLED_READ,
                 false,
             ),
-            image_barrier(
-                ext_image,
-                vk::ImageLayout::UNDEFINED,
-                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                vk::PipelineStageFlags2::TOP_OF_PIPE,
-                vk::AccessFlags2::NONE,
-                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                false,
-            ),
+            external_srgb_premul_resolve_init_barrier(ext_image),
         ];
         let resolve_push = SrgbPremulResolvePush {
             nominal_backdrop_linear,
@@ -2350,12 +2332,51 @@ pub(crate) struct BackdropScratchInfo {
     pub active_this_frame: bool,
 }
 
+/// 构造 `finish_frame_scratch_copy` 路径下外部交换链图像的初始布局转换屏障。
+///
+/// `src_stage` 对齐队列提交信号量等待的 `TRANSFER` 阶段，确保 `UNDEFINED -> TRANSFER_DST_OPTIMAL`
+/// 布局转换严格发生在 `image_available` 就绪之后，消除 `SYNC-HAZARD-WRITE-AFTER-PRESENT`。
+pub(crate) fn external_scratch_copy_init_barrier(
+    ext_image: vk::Image,
+) -> vk::ImageMemoryBarrier2<'static> {
+    image_barrier(
+        ext_image,
+        vk::ImageLayout::UNDEFINED,
+        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+        vk::PipelineStageFlags2::TRANSFER,
+        vk::AccessFlags2::NONE,
+        vk::PipelineStageFlags2::TRANSFER,
+        vk::AccessFlags2::TRANSFER_WRITE,
+        false,
+    )
+}
+
+/// 构造 `finish_frame_srgb_premul_resolve` 路径下外部交换链图像的初始布局转换屏障。
+///
+/// `src_stage` 对齐队列提交信号量等待的 `COLOR_ATTACHMENT_OUTPUT` 阶段，确保
+/// `UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL` 布局转换严格发生在 `image_available` 就绪之后。
+pub(crate) fn external_srgb_premul_resolve_init_barrier(
+    ext_image: vk::Image,
+) -> vk::ImageMemoryBarrier2<'static> {
+    image_barrier(
+        ext_image,
+        vk::ImageLayout::UNDEFINED,
+        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+        vk::AccessFlags2::NONE,
+        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+        false,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         BackdropBlurPipeline, BackdropBlurPyramidKey, BackdropBlurStats, BackdropRequest,
         BlurTargets, MAX_BACKDROP_TIERS, backdrop_blur_plan, backdrop_overlay_split_tiers,
         backdrop_overlay_split_z, blur_bucket_dim, blur_uv_rect, capped_blur_output_extent,
+        external_scratch_copy_init_barrier, external_srgb_premul_resolve_init_barrier,
         plan_frame_backdrop_stats, plan_tier_backdrop_pyramids,
     };
     use crate::texture_blur::{TextureBlurParams, TextureBlurPlan};
@@ -2917,5 +2938,54 @@ mod tests {
         }
         assert_eq!(pipeline.vram_bytes(), 0);
         gpu.destroy();
+    }
+
+    #[test]
+    fn external_swapchain_initial_barriers_match_semaphore_wait_stages() {
+        use ash::vk;
+
+        let ext_image = <vk::Image as vk::Handle>::from_raw(0x1962);
+
+        let scratch_copy = external_scratch_copy_init_barrier(ext_image);
+        assert_eq!(scratch_copy.image, ext_image);
+        assert_eq!(scratch_copy.old_layout, vk::ImageLayout::UNDEFINED);
+        assert_eq!(
+            scratch_copy.new_layout,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL
+        );
+        assert_eq!(
+            scratch_copy.src_stage_mask,
+            vk::PipelineStageFlags2::TRANSFER
+        );
+        assert_eq!(scratch_copy.src_access_mask, vk::AccessFlags2::NONE);
+        assert_eq!(
+            scratch_copy.dst_stage_mask,
+            vk::PipelineStageFlags2::TRANSFER
+        );
+        assert_eq!(
+            scratch_copy.dst_access_mask,
+            vk::AccessFlags2::TRANSFER_WRITE
+        );
+
+        let resolve = external_srgb_premul_resolve_init_barrier(ext_image);
+        assert_eq!(resolve.image, ext_image);
+        assert_eq!(resolve.old_layout, vk::ImageLayout::UNDEFINED);
+        assert_eq!(
+            resolve.new_layout,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+        );
+        assert_eq!(
+            resolve.src_stage_mask,
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+        );
+        assert_eq!(resolve.src_access_mask, vk::AccessFlags2::NONE);
+        assert_eq!(
+            resolve.dst_stage_mask,
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+        );
+        assert_eq!(
+            resolve.dst_access_mask,
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
+        );
     }
 }

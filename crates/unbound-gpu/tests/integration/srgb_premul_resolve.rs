@@ -314,21 +314,35 @@ fn pixel_at(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
 fn resolve_predicate_enables_only_for_transparent_premultiplied_windows() {
     assert!(should_enable_srgb_premul_resolve(
         0.0,
-        CompositeAlphaMode::PreMultiplied
+        CompositeAlphaMode::PreMultiplied,
+        true
     ));
     assert!(should_enable_srgb_premul_resolve(
         0.5,
-        CompositeAlphaMode::PreMultiplied
+        CompositeAlphaMode::PreMultiplied,
+        true
     ));
     // 不透明窗口零开销绕过。
     assert!(!should_enable_srgb_premul_resolve(
         1.0,
-        CompositeAlphaMode::PreMultiplied
+        CompositeAlphaMode::PreMultiplied,
+        true
     ));
     // 不支持 PRE_MULTIPLIED 的平台（协商回退至 Opaque）零开销绕过。
     let unsupported = CompositeAlphaMode::PreMultiplied.resolve(false);
     assert_eq!(unsupported, CompositeAlphaMode::Opaque);
-    assert!(!should_enable_srgb_premul_resolve(0.0, unsupported));
+    assert!(!should_enable_srgb_premul_resolve(0.0, unsupported, true));
+    // 设备不支持 independentBlend 时安全降级绕过，避免多附件独立混合状态校验违规。
+    assert!(!should_enable_srgb_premul_resolve(
+        0.0,
+        CompositeAlphaMode::PreMultiplied,
+        false
+    ));
+    assert!(!should_enable_srgb_premul_resolve(
+        0.5,
+        CompositeAlphaMode::PreMultiplied,
+        false
+    ));
 }
 
 #[test]

@@ -372,14 +372,19 @@ impl DepthAttachment {
 
 /// 判定透明预乘合成窗口是否需要启用条件化 sRGB-Premul Resolve Pass。
 ///
-/// 仅当 `clear_alpha < 1.0` 且 `composite_alpha == CompositeAlphaMode::PreMultiplied` 时返回 `true`；
-/// 不透明窗口与不支持 `PRE_MULTIPLIED` 的平台自动绕过，保持零额外开销。
+/// 仅当设备支持 `independentBlend`、`clear_alpha < 1.0` 且
+/// `composite_alpha == CompositeAlphaMode::PreMultiplied` 时返回 `true`；
+/// 不透明窗口、不支持 `PRE_MULTIPLIED` 的平台或缺少 `independentBlend` 特性的设备自动绕过，
+/// 避免多附件独立混合状态违反 `VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605`。
 #[must_use]
 pub fn should_enable_srgb_premul_resolve(
     clear_alpha: f32,
     composite_alpha: crate::swapchain::CompositeAlphaMode,
+    independent_blend: bool,
 ) -> bool {
-    clear_alpha < 1.0 && composite_alpha == crate::swapchain::CompositeAlphaMode::PreMultiplied
+    independent_blend
+        && clear_alpha < 1.0
+        && composite_alpha == crate::swapchain::CompositeAlphaMode::PreMultiplied
 }
 
 /// 渲染器执行单个图层 Pass 所需的全部输入数据。
@@ -964,6 +969,67 @@ pub(crate) fn image_barrier(
                 .level_count(1)
                 .layer_count(1),
         )
+}
+
+/// 构造借用外部交换链图像提交时等待 `image_available` 信号量的同步信息。
+///
+/// 交换链写入路径同时涵盖图形颜色附件输出（直绘 / `srgb_premul_resolve`）与传输拷贝
+/// （`finish_frame_scratch_copy`），等待阶段须同时覆盖 `COLOR_ATTACHMENT_OUTPUT` 与 `TRANSFER`，
+/// 避免传输写入早于 `image_available` 就绪触发 `SYNC-HAZARD-WRITE-AFTER-PRESENT`。
+#[must_use]
+pub(crate) fn external_ready_wait_info(
+    external_ready: vk::Semaphore,
+) -> Option<vk::SemaphoreSubmitInfo<'static>> {
+    if external_ready == vk::Semaphore::null() {
+        return None;
+    }
+    Some(
+        vk::SemaphoreSubmitInfo::default()
+            .semaphore(external_ready)
+            .value(0)
+            .stage_mask(
+                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+                    | vk::PipelineStageFlags2::TRANSFER,
+            ),
+    )
+}
+
+/// 构造 `begin_rendering` 首 Pass 清屏时的颜色附件初始布局转换屏障。
+///
+/// - 离屏中转附件（`using_scratch == true`）：前序帧末可能刚完成片元采样（Resolve）或传输拷贝，
+///   以 `FRAGMENT_SHADER | TRANSFER` 隔开读写冲突（WAR）；
+/// - 直绘外部交换链图像（`using_scratch == false && is_external_color == true`）：从 `UNDEFINED`
+///   转至 `COLOR_ATTACHMENT_OPTIMAL`，`src_stage` 对齐信号量等待的 `COLOR_ATTACHMENT_OUTPUT`，
+///   防止布局转换提前于 `image_available` 就绪；
+/// - 内部离屏目标：沿用 `target_layout` 与 `TOP_OF_PIPE`。
+pub(crate) fn begin_rendering_clear_color_barrier(
+    target_color: vk::Image,
+    target_layout: vk::ImageLayout,
+    using_scratch: bool,
+    is_external_color: bool,
+) -> vk::ImageMemoryBarrier2<'static> {
+    let old_layout = if !using_scratch && is_external_color {
+        vk::ImageLayout::UNDEFINED
+    } else {
+        target_layout
+    };
+    let src_stage = if using_scratch {
+        vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::TRANSFER
+    } else if is_external_color {
+        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+    } else {
+        vk::PipelineStageFlags2::TOP_OF_PIPE
+    };
+    image_barrier(
+        target_color,
+        old_layout,
+        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+        src_stage,
+        vk::AccessFlags2::NONE,
+        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+        false,
+    )
 }
 
 impl RenderTarget {
@@ -1952,12 +2018,17 @@ impl Renderer {
 
     /// 判定当前外接渲染目标是否启用条件化透明预乘 sRGB Resolve Pass。
     ///
-    /// 仅当 `clear_alpha < 1.0` 且 `external_composite_alpha == CompositeAlphaMode::PreMultiplied`
-    /// 时返回 `true`，不透明窗口与不支持 `PRE_MULTIPLIED` 的平台自动零开销绕过。
+    /// 仅当设备支持 `independentBlend`、`clear_alpha < 1.0` 且
+    /// `external_composite_alpha == CompositeAlphaMode::PreMultiplied` 时返回 `true`，
+    /// 不透明窗口、不支持 `PRE_MULTIPLIED` 的平台或缺少 `independentBlend` 特性的设备自动零开销绕过。
     #[must_use]
     pub(crate) fn needs_srgb_premul_resolve(&self) -> bool {
         self.external_color.is_some()
-            && should_enable_srgb_premul_resolve(self.clear_alpha, self.external_composite_alpha)
+            && should_enable_srgb_premul_resolve(
+                self.clear_alpha,
+                self.external_composite_alpha,
+                self.gpu.features.independent_blend,
+            )
     }
 
     /// 按当前 alpha 从主题表面原色重算预乘清屏色。
@@ -2841,21 +2912,16 @@ impl Renderer {
                     1
                 };
                 // 若为借用的交换链图像，须等待呈现引擎交出所有权。等待数组置于栈上，零堆分配。
-                let wait_info = vk::SemaphoreSubmitInfo::default()
-                    .semaphore(self.external_ready)
-                    .value(0)
-                    .stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT);
-                let wait_infos: [vk::SemaphoreSubmitInfo; 1] =
-                    if self.external_ready == vk::Semaphore::null() {
-                        [vk::SemaphoreSubmitInfo::default()]
+                let (wait_infos, wait_count) =
+                    if let Some(wait_info) = external_ready_wait_info(self.external_ready) {
+                        ([wait_info], 1)
                     } else {
-                        [wait_info]
+                        ([vk::SemaphoreSubmitInfo::default()], 0)
                     };
-                let wait_count = u32::from(self.external_ready != vk::Semaphore::null());
                 let command_infos = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
                 let submit = vk::SubmitInfo2::default()
                     .command_buffer_infos(&command_infos)
-                    .wait_semaphore_infos(&wait_infos[..wait_count as usize])
+                    .wait_semaphore_infos(&wait_infos[..wait_count])
                     .signal_semaphore_infos(&signal_infos[..signal_count]);
                 gpu.device.reset_fences(&[fence])?;
                 gpu.submit_graphics_queue2(&[submit], fence)?;
@@ -7625,7 +7691,11 @@ impl Renderer {
             theme_changed: self.last_theme_generation != self.lut_generation
                 || self.last_clear_color != self.clear_color,
             backdrop_active: !scene.backdrops.is_empty()
-                || should_enable_srgb_premul_resolve(self.clear_alpha, acquired.composite_alpha),
+                || should_enable_srgb_premul_resolve(
+                    self.clear_alpha,
+                    acquired.composite_alpha,
+                    self.gpu.features.independent_blend,
+                ),
             custom_viewport_active: self.custom_viewport.has_active_passes(),
             canvas_layer_active: scene.canvas_primitive_count > 0,
             alpha_erase_active: self.external_alpha_erase,
@@ -8968,27 +9038,11 @@ impl Renderer {
                     false,
                 )]
             } else if clear_color {
-                let old_layout = if scratch_info.is_none() && self.external_color.is_some() {
-                    vk::ImageLayout::UNDEFINED
-                } else {
-                    target_layout
-                };
-                // 复用离屏中转附件时，前序帧末可能刚完成片元采样（Resolve）或传输拷贝，
-                // 以执行依赖隔开读写冲突（WAR）防止校验层报错。
-                let src_stage = if scratch_info.is_some() {
-                    vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::TRANSFER
-                } else {
-                    vk::PipelineStageFlags2::TOP_OF_PIPE
-                };
-                [image_barrier(
+                [begin_rendering_clear_color_barrier(
                     target_color,
-                    old_layout,
-                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                    src_stage,
-                    vk::AccessFlags2::NONE,
-                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                    false,
+                    target_layout,
+                    scratch_info.is_some(),
+                    self.external_color.is_some(),
                 )]
             } else {
                 [image_barrier(
@@ -14086,5 +14140,77 @@ mod tests {
         main_r.retire_shared_snapshot_texture(small.texture);
         main_r.destroy();
         sample_r.destroy();
+    }
+
+    #[test]
+    fn external_ready_wait_info_covers_color_attachment_and_transfer_stages() {
+        assert!(external_ready_wait_info(vk::Semaphore::null()).is_none());
+
+        let sem = <vk::Semaphore as vk::Handle>::from_raw(0x1960);
+        let wait = external_ready_wait_info(sem)
+            .expect("non-null external_ready semaphore must build wait info");
+        assert_eq!(wait.semaphore, sem);
+        assert_eq!(wait.value, 0);
+        assert_eq!(
+            wait.stage_mask,
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags2::TRANSFER
+        );
+    }
+
+    #[test]
+    fn begin_rendering_clear_color_barrier_aligns_external_swapchain_src_stage() {
+        let img = <vk::Image as vk::Handle>::from_raw(0x1961);
+
+        // 直绘外部交换链图像：src_stage 须对齐信号量等待的 COLOR_ATTACHMENT_OUTPUT，旧布局为 UNDEFINED。
+        let direct_external =
+            begin_rendering_clear_color_barrier(img, vk::ImageLayout::PRESENT_SRC_KHR, false, true);
+        assert_eq!(direct_external.image, img);
+        assert_eq!(direct_external.old_layout, vk::ImageLayout::UNDEFINED);
+        assert_eq!(
+            direct_external.new_layout,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+        );
+        assert_eq!(
+            direct_external.src_stage_mask,
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+        );
+        assert_eq!(direct_external.src_access_mask, vk::AccessFlags2::NONE);
+        assert_eq!(
+            direct_external.dst_stage_mask,
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+        );
+        assert_eq!(
+            direct_external.dst_access_mask,
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
+        );
+
+        // 离屏中转附件：保留既有 FRAGMENT_SHADER | TRANSFER 的 WAR 同步屏障。
+        let scratch = begin_rendering_clear_color_barrier(
+            img,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            true,
+            true,
+        );
+        assert_eq!(
+            scratch.old_layout,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+        );
+        assert_eq!(
+            scratch.src_stage_mask,
+            vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::TRANSFER
+        );
+
+        // 内部离屏目标：维持 TOP_OF_PIPE 与 target_layout。
+        let offscreen = begin_rendering_clear_color_barrier(
+            img,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            false,
+            false,
+        );
+        assert_eq!(offscreen.old_layout, vk::ImageLayout::TRANSFER_SRC_OPTIMAL);
+        assert_eq!(
+            offscreen.src_stage_mask,
+            vk::PipelineStageFlags2::TOP_OF_PIPE
+        );
     }
 }

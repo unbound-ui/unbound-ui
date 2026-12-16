@@ -8,7 +8,7 @@ use unbound_asset::{AssetId, AtlasPageId};
 use unbound_gpu::atlas::AtlasSet;
 use unbound_gpu::data::PassLayer;
 use unbound_gpu::debug::{is_device_lost, recover_with};
-use unbound_gpu::device::{Gpu, GpuConfig};
+use unbound_gpu::device::{Gpu, GpuConfig, detect_rtss_vulkan_layer_loaded};
 use unbound_gpu::surface::{AcquireOutcome, Surface, Swapchain};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
 use unbound_gpu::{Camera, Renderer, SceneUpload};
@@ -2388,7 +2388,7 @@ impl<A: Application> WindowedRunner<A> {
             renderer.destroy();
         }
 
-        if crate::multi_window::detect_rtss_vulkan_layer_loaded() {
+        if detect_rtss_vulkan_layer_loaded() {
             let frame = self.runtime.frame_count();
             let (summary, detail) = crate::multi_window::rtss_recovery_abort_messages(None);
             log::error!("[unbound-app] {summary} ({detail})");
@@ -2465,7 +2465,7 @@ impl<A: Application> WindowedRunner<A> {
                 log::warn!("[unbound-app] GPU recovered successfully after {attempts} attempt(s).");
                 crate::multi_window::record_gpu_runtime_metadata(
                     renderer.gpu.device_name(),
-                    crate::multi_window::detect_rtss_vulkan_layer_loaded(),
+                    detect_rtss_vulkan_layer_loaded(),
                 );
                 crate::crash::record_breadcrumb(
                     self.runtime.frame_count(),
@@ -2818,7 +2818,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         };
         crate::multi_window::record_gpu_runtime_metadata(
             gpu.device_name(),
-            crate::multi_window::detect_rtss_vulkan_layer_loaded(),
+            detect_rtss_vulkan_layer_loaded(),
         );
         self.startup_trace
             .set_pipeline_cache_hit(gpu.pipeline_cache_hit());

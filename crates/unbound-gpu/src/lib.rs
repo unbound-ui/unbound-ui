@@ -117,15 +117,17 @@ pub use debug::{
 };
 pub use deferred_destroy::DeferredDestroyQueue;
 pub use device::{
-    Buffer, CompressedTextureBackend, CompressedTextureCapabilities, DeviceExtensionResolution,
-    Gpu, GpuConfig, GpuError, GpuFeatures, GpuInitDiagnostics, GpuVramTelemetry,
-    InstanceExtensionResolution, MemoryKind, PhysicalDeviceLuid, StartupUploadBatch, TestGpuMode,
-    Timeline, VramBudgetAvailability, Win32ExternalSyncCapabilities, build_gpu_vram_telemetry,
+    Buffer, CONSERVATIVE_RECOVERY_STRIPPED_PRESENT_EXTENSIONS, CompressedTextureBackend,
+    CompressedTextureCapabilities, DeviceExtensionResolution, Gpu, GpuConfig, GpuError,
+    GpuFeatures, GpuInitDiagnostics, GpuVramTelemetry, InstanceExtensionResolution, MemoryKind,
+    PhysicalDeviceLuid, RTSS_VULKAN_LAYER_MODULE, StartupUploadBatch, TestGpuMode, Timeline,
+    VramBudgetAvailability, Win32ExternalSyncCapabilities,
+    apply_rtss_startup_present_extension_demotion, build_gpu_vram_telemetry,
     build_gpu_vram_telemetry_with_device_kind, choose_external_memory_type, create_headless_gpu,
-    explain_vk_result, filter_instance_extensions, is_13_backport_device_extension,
-    is_l3_required_from_env, is_optional_device_extension, is_optional_instance_extension,
-    last_init_diagnostics, resolve_device_extensions, sum_device_local_heap_bytes,
-    try_headless_gpu,
+    detect_rtss_vulkan_layer_loaded, explain_vk_result, filter_instance_extensions,
+    is_13_backport_device_extension, is_l3_required_from_env, is_optional_device_extension,
+    is_optional_instance_extension, last_init_diagnostics, resolve_device_extensions,
+    strip_optional_present_extensions, sum_device_local_heap_bytes, try_headless_gpu,
 };
 pub use frame::{
     BackdropBlurPyramidKey, BackdropBlurStats, BackdropPyramidGroup, BackdropRequest, Camera,
