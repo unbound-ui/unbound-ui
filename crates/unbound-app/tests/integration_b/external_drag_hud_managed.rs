@@ -263,3 +263,146 @@ fn set_waker_wires_external_drag_probe_and_poll_async_dirties_stationary_hover()
     let layout = build_drag_hud_layout(&spec);
     assert_eq!(layout.primary_label, "Folder: WiredFolder");
 }
+
+#[test]
+fn dual_track_carrier_uses_in_window_acrylic_overlay_and_falls_back_to_translucent_ghost_outside() {
+    let mut rt = AppRuntime::new(ManagedHudTestApp, Vec2::new(800.0, 600.0));
+    let _ = rt.step_logic_frame(0.016);
+
+    // 1. 光标位于主窗视口内：走主窗内联浮层（ZBand::TopMost + 零命中穿透），产出真实亚克力背板模糊。
+    let _ = rt.notify_inbound_drag_event(InboundDragEvent {
+        phase: InboundDragPhase::Hover,
+        pos: Some((200.0, 180.0)),
+        negotiated_effect: DropEffect::Copy,
+        payload: PlatformDragPayload::from_url("https://example.com/docs"),
+        ..InboundDragEvent::default()
+    });
+    let _ = rt.step_logic_frame(0.016);
+    assert_eq!(
+        rt.active_managed_external_drag_hud_carrier(),
+        Some(DragHudCarrier::InWindowOverlay)
+    );
+    assert_eq!(rt.scene().backdrops.len(), 1);
+    assert_eq!(rt.scene().backdrops[0].preset, AcrylicPreset::Transient);
+    assert!(
+        rt.scene()
+            .primitives
+            .iter()
+            .any(|p| unbound_abi::ZBand::classify(p.depth_u16()) == unbound_abi::ZBand::TopMost),
+        "in-window drag HUD must render in ZBand::TopMost"
+    );
+    assert!(
+        rt.scene().regions.is_empty(),
+        "in-window drag HUD must stay strictly pointer-through with zero hit regions"
+    );
+    assert!(
+        !rt.drain_window_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, WindowCommand::SyncDragProxyComposite { .. })),
+        "in-window hover must not spawn GhostPurpose::DragProxy"
+    );
+
+    // 2. 光标拖出至主窗视口外：切换至 GhostPurpose::DragProxy，主窗内联浮层与背板模糊归零。
+    let _ = rt.notify_inbound_drag_event(InboundDragEvent {
+        phase: InboundDragPhase::Hover,
+        pos: Some((920.0, 180.0)),
+        negotiated_effect: DropEffect::Copy,
+        payload: PlatformDragPayload::from_url("https://example.com/docs"),
+        ..InboundDragEvent::default()
+    });
+    let _ = rt.step_logic_frame(0.016);
+    assert_eq!(
+        rt.active_managed_external_drag_hud_carrier(),
+        Some(DragHudCarrier::GhostDragProxy)
+    );
+    assert!(
+        rt.scene().backdrops.is_empty(),
+        "out-of-window fallback must clear main-window drag backdrop"
+    );
+    let cmds = rt.drain_window_commands();
+    let ghost_content = cmds
+        .into_iter()
+        .find_map(|cmd| match cmd {
+            WindowCommand::SyncDragProxyComposite {
+                visible, content, ..
+            } => {
+                assert!(visible);
+                Some(content)
+            }
+            _ => None,
+        })
+        .expect("out-of-window hover must emit SyncDragProxyComposite for GhostPurpose::DragProxy");
+
+    // 3. 在透明 GhostPurpose::DragProxy 运行时内渲染该内容：必须降级为 SurfaceStyle::Translucent（0 Acrylic backdrop）。
+    let mut ghost_rt = AppRuntime::new(ManagedHudTestApp, Vec2::new(320.0, 80.0));
+    ghost_rt.set_drag_proxy_content(Some(ghost_content));
+    let _ = ghost_rt.step_logic_frame(0.016);
+    assert!(
+        ghost_rt.scene().backdrops.is_empty(),
+        "GhostPurpose::DragProxy must degrade to SurfaceStyle::Translucent with 0 acrylic backdrops"
+    );
+    assert!(
+        !ghost_rt.scene().primitives.is_empty(),
+        "GhostPurpose::DragProxy must still render translucent HUD primitives"
+    );
+
+    // 4. 光标移回主窗视口内：自动关闭幽灵窗并恢复主窗内联亚克力浮层。
+    let _ = rt.notify_inbound_drag_event(InboundDragEvent {
+        phase: InboundDragPhase::Hover,
+        pos: Some((300.0, 220.0)),
+        negotiated_effect: DropEffect::Copy,
+        payload: PlatformDragPayload::from_url("https://example.com/docs"),
+        ..InboundDragEvent::default()
+    });
+    let _ = rt.step_logic_frame(0.016);
+    assert_eq!(
+        rt.active_managed_external_drag_hud_carrier(),
+        Some(DragHudCarrier::InWindowOverlay)
+    );
+    assert_eq!(rt.scene().backdrops.len(), 1);
+    assert!(
+        rt.drain_window_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, WindowCommand::CloseDragProxyGhost)),
+        "returning inside viewport must close GhostPurpose::DragProxy"
+    );
+}
+
+#[test]
+fn empty_hover_payload_degrades_safely_and_cancels_stale_file_probe() {
+    let tmp = TestTempDir::new("empty_hover");
+    let file = tmp.path().join("sample.txt");
+    std::fs::write(&file, b"hi").expect("write");
+
+    let mut rt = AppRuntime::new(ManagedHudTestApp, Vec2::new(800.0, 600.0));
+    let _ = rt.notify_inbound_drag_event(InboundDragEvent {
+        phase: InboundDragPhase::Hover,
+        pos: Some((150.0, 150.0)),
+        negotiated_effect: DropEffect::Copy,
+        payload: PlatformDragPayload::from_files(vec![file]),
+        ..InboundDragEvent::default()
+    });
+    let _ = rt.step_logic_frame(0.016);
+
+    // 切到空载荷悬停（例如 Linux Wayland/X11 FileHover 空路径列表）：必须安全降级并取消旧探盘。
+    let _ = rt.notify_inbound_drag_event(InboundDragEvent {
+        phase: InboundDragPhase::Hover,
+        pos: Some((180.0, 160.0)),
+        negotiated_effect: DropEffect::Copy,
+        payload: PlatformDragPayload::default(),
+        ..InboundDragEvent::default()
+    });
+    let _ = rt.step_logic_frame(0.016);
+
+    assert!(rt.external_drag_probe_handle().try_snapshot().is_none());
+    let (spec, _) = rt
+        .active_managed_external_drag_hud_spec()
+        .expect("empty hover must degrade to generic import hint");
+    assert!(matches!(
+        spec.inner_spec(),
+        unbound_widgets::DragFeedbackHudSpec::InboundExternalDrag {
+            hint: ExternalDropHint::ElevatedGenericImport,
+            ..
+        }
+    ));
+}

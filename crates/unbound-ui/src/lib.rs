@@ -115,7 +115,7 @@ pub use welcome::{
 
 pub use unbound_app::{
     A11yAction, A11yActions, AUTO_LOCALE_TAG, ActiveLeaseInfo, ByteBudgetLru, CategoryMotionPolicy,
-    DeferredExternalDropValidation, ENTER_INITIAL_SCALE, EXIT_TARGET_SCALE,
+    DeferredExternalDropValidation, DragHudCarrier, ENTER_INITIAL_SCALE, EXIT_TARGET_SCALE,
     EXTERNAL_DRAG_PROBE_BUDGET, EXTERNAL_DRAG_PROBE_MAX_ITEMS, Edges, ExitingLayoutItem,
     ExternalDragHudContext, ExternalDragHudOverride, ExternalDragProbeCoordinator,
     ExternalDragProbeHandle, ExternalDragProbeSnapshot, ExternalPathKind, ExternalPathProbeEntry,
