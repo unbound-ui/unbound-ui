@@ -26,6 +26,7 @@ mod multi_window_dock_drop_eligibility;
 mod multi_window_ghost_purpose;
 mod notice_family_copy_and_center;
 mod notice_host_contract;
+mod overlay_motion;
 mod overlay_portal_channel_l3;
 mod paint_only_intrinsic_relayout;
 mod post_layout_and_bc7_readiness;

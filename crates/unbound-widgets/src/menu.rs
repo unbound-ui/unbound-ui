@@ -21,7 +21,7 @@ use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
 use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::icon_renderer::IconDrawCommand;
 use crate::kbd::{KbdSize, KbdVariant};
-use crate::overlay::OverlayEntry;
+use crate::overlay::{OverlayEntry, OverlayMotionKind};
 use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::scroll::{
     ScrollBarDesc, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
@@ -1253,6 +1253,8 @@ pub struct MenuDesc {
     backdrop_blur: f32,
     /// 可选的局部表面材质覆写（ADR-0085；默认 `None`，跟随全局 `SurfaceStyle`）。
     pub surface_override: Option<SurfaceOverride>,
+    /// 菜单入场动效语义（默认 [`OverlayMotionKind::None`]，保证一级右键菜单与系统托盘菜单 0ms 瞬显）。
+    pub motion: OverlayMotionKind,
 }
 
 impl MenuDesc {
@@ -1271,6 +1273,7 @@ impl MenuDesc {
             compact_separators: false,
             backdrop_blur: MENU_BACKDROP_BLUR,
             surface_override: None,
+            motion: OverlayMotionKind::None,
         }
     }
 
@@ -1290,6 +1293,7 @@ impl MenuDesc {
             compact_separators: true,
             backdrop_blur: MENU_BACKDROP_BLUR,
             surface_override: None,
+            motion: OverlayMotionKind::None,
         }
     }
 
@@ -1324,6 +1328,13 @@ impl MenuDesc {
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
+        self
+    }
+
+    /// 覆写菜单入场动效语义（例如左键触发的下拉菜单显式开启 [`OverlayMotionKind::PopupSlide`]）。
+    #[must_use]
+    pub const fn with_motion(mut self, motion: OverlayMotionKind) -> Self {
+        self.motion = motion;
         self
     }
 
@@ -4346,6 +4357,22 @@ mod tests {
                 .abs()
                 < 1e-4
         );
+    }
+
+    #[test]
+    fn menu_desc_defaults_to_none_motion_and_supports_with_motion() {
+        let items = vec![MenuItem::action("Open")];
+        let basic = MenuDesc::new(Rect::new(0.0, 0.0, 200.0, 0.0), items.clone());
+        assert_eq!(basic.motion, OverlayMotionKind::None);
+
+        let ctx = MenuDesc::context_menu(Rect::new(0.0, 0.0, 200.0, 0.0), items);
+        assert_eq!(ctx.motion, OverlayMotionKind::None);
+
+        let slide = ctx.clone().with_motion(OverlayMotionKind::PopupSlide);
+        assert_eq!(slide.motion, OverlayMotionKind::PopupSlide);
+
+        let fade = ctx.with_motion(OverlayMotionKind::Fade);
+        assert_eq!(fade.motion, OverlayMotionKind::Fade);
     }
 }
 

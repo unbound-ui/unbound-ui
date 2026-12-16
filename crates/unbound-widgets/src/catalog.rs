@@ -53,11 +53,12 @@ use crate::{
     address_bar_dropdown_overlay_key, emit_address_bar, emit_address_bar_chrome,
     emit_address_bar_chrome_with_shaper, emit_address_bar_dropdown_text_layer,
     emit_address_bar_dropdown_text_overlay, emit_address_bar_dropdown_text_overlay_runs,
-    emit_address_bar_text_layer, emit_address_bar_text_layer_with_runs,
-    emit_address_bar_with_dropdown, emit_address_bar_with_dropdown_and_shaper,
-    emit_address_bar_with_visual, emit_generic_data_table, emit_pipeline_view, emit_query_builder,
-    emit_schema_form, emit_shortcut_bar, emit_task_hud, emit_task_hud_overlay,
-    emit_tree_row_divider, layout_form, layout_tags, parse_markdown,
+    emit_address_bar_dropdown_text_overlay_runs_with_placement, emit_address_bar_text_layer,
+    emit_address_bar_text_layer_with_runs, emit_address_bar_with_dropdown,
+    emit_address_bar_with_dropdown_and_shaper, emit_address_bar_with_visual,
+    emit_generic_data_table, emit_pipeline_view, emit_query_builder, emit_schema_form,
+    emit_shortcut_bar, emit_task_hud, emit_task_hud_overlay, emit_tree_row_divider, layout_form,
+    layout_tags, parse_markdown,
 };
 
 struct ProbeImageResolver;
@@ -1254,6 +1255,14 @@ where
                 popup_rect,
                 None,
                 &mut popup_glyphs,
+            );
+            let _popup_placed = crate::combobox::emit_combobox_popup_with_placement(
+                &desc,
+                &combo,
+                popup_rect,
+                crate::Placement::BottomStart,
+                None,
+                &mut Vec::new(),
             );
             merge_output(&mut out, popup);
             out
@@ -3645,6 +3654,14 @@ where
                 &[],
                 false,
             );
+            let _dropdown_text_overlay_runs_placed =
+                emit_address_bar_dropdown_text_overlay_runs_with_placement(
+                    address_bar_dropdown_overlay_key(node),
+                    desc.rect,
+                    crate::Placement::BottomStart,
+                    &[],
+                    false,
+                );
             let _with_dropdown = emit_address_bar_with_dropdown(
                 node,
                 &desc,

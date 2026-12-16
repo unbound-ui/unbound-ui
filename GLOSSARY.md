@@ -1848,3 +1848,9 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 **声明式标签悬停预览卡片（`TabHoverPreviewCardDesc` / `TabPreviewMedia`）**：
 严格经 `SurfaceChrome::overlay` 与非阻断 `OverlaySurface::floating_chrome` 渲染的声明式预览卡片控件（受 `scripts/check_overlay_hygiene.py` 静态门禁守卫），自动响应四档 `SurfaceStyle` 与 `reduced_motion` 零延迟瞬切契约；内置 **L1 主帧热快照 → L2 静态 SDR 外部纹理零拷贝 → L3 结构化元数据兜底卡（图标 + 标题 + 摘要）**三层自动退化，结构性杜绝纹理缺失或 `Pending` 态呈现纯黑占位块，并经 `TabPreviewHostMode::FloatingHostOverflow` 与 `GhostPurpose::PreviewPopup` 预留池化原生透明溢出浮窗扩展口。
 *避免使用*：手写 `Token::OVERLAY_BG`/`Token::SURFACE_RAISED` 或独立 `BackdropRequest`、在纹理未就绪时渲染黑色占位框
+
+## 瞬态弹层与下拉菜单滑出入场动效（ADR-0123 / ADR-0126 / Spec #1896）
+
+**弹层滑出运行时（`OverlayMotionRuntime` / `PopupSlideMotion`）**：
+由 `unbound-anim::PopupSlideMotion`（纯数值、定长 `Copy`、显式接收 `MotionCategory::Movement` 与 `MotionPolicy`，对应语义令牌 `MotionToken::PopupSlideEnter` = `150ms` / `EasingToken::Decelerate`）与 `unbound-app::OverlayMotionRuntime` 共同构成的唯一弹层入场动效运行时。按确定性 `panel_key` 追踪 6 条下拉与右键二级+级联子菜单管线，采用「锚点侧单边裁剪揭示（其余三边外扩 `32dp` 阴影保护边距）+ 轻位移（`min(12dp, h * 0.25)`）+ 淡入」模型；贴底翻转 `Placement::Top*` 自动镜像为 `SlideEdge::FromBottom`，一级右键菜单（默认 `OverlayMotionKind::None`）与关闭退场保持 0ms 瞬切，同键高度变化不重播，全程走 Tier 1 ZeroLayout 零重排且命中热区恒定保持终态矩形。
+*避免使用*：在各下拉控件内手写局部 `Tween` 或计时器、动画期间临时降级 `SurfaceStyle::Solid`、关闭时引入延迟卸载 Ghost 状态

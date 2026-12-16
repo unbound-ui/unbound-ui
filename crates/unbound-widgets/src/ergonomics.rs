@@ -7873,7 +7873,59 @@ impl UiWidget for crate::combobox::ComboboxDesc {
             AlignX::Left,
             AlignY::Middle,
         );
-        crate::combobox::emit_combobox_trigger(node, &desc, state, control, &mut glyphs)
+        let mut out =
+            crate::combobox::emit_combobox_trigger(node, &desc, state, control, &mut glyphs);
+        if state.is_open() && !control.disabled && !state.filtered().is_empty() {
+            let viewport = desc
+                .viewport
+                .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+                .unwrap_or_else(|| {
+                    Rect::new(0.0, 0.0, rect.max().x.max(1280.0), rect.max().y.max(800.0))
+                });
+            let placed = desc.placed_popup(viewport);
+            let popup = placed.rect;
+            let list_x = popup.origin.x + 12.0;
+            let list_w = (popup.width() - 24.0).max(16.0);
+            let row_h = crate::combobox::COMBO_ROW;
+            let pad_y = crate::combobox::COMBO_PADDING;
+            let mut popup_glyphs = Vec::new();
+            for (pos, &item_idx) in state.filtered().iter().enumerate() {
+                let row_rect = Rect::new(
+                    list_x,
+                    popup.origin.y + pad_y + pos as f32 * row_h,
+                    list_w,
+                    row_h,
+                );
+                if row_rect.origin.y >= popup.max().y {
+                    break;
+                }
+                if let Some(item) = desc.items.get(item_idx) {
+                    popup_glyphs.extend(text_ctx.shape_line_ellipsized(
+                        &item.label,
+                        row_rect,
+                        13.0,
+                        400,
+                        AlignX::Left,
+                        AlignY::Middle,
+                    ));
+                }
+            }
+            let mut popup_out = crate::combobox::emit_combobox_popup_with_placement(
+                &desc,
+                state,
+                popup,
+                placed.chosen_placement,
+                None,
+                &mut popup_glyphs,
+            );
+            let per_node_overlay_key = node ^ 0x4342_4F56_0001u64;
+            for overlay in &mut popup_out.overlays {
+                overlay.key = per_node_overlay_key;
+            }
+            out.overlays.extend(popup_out.overlays);
+            out.scroll_areas.extend(popup_out.scroll_areas);
+        }
+        out
     }
 }
 

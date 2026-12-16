@@ -448,6 +448,25 @@ impl<A: Application> AppRuntime<A> {
                 );
             }
             tsb_out
+        } else if let Some(combo_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::ComboboxDesc>()
+        {
+            if combo_desc.viewport.is_none()
+                && self.ctx.viewport.x > 0.0
+                && self.ctx.viewport.y > 0.0
+            {
+                let mut resolved = combo_desc.clone();
+                resolved.viewport = Some(unbound_math::Rect::new(
+                    0.0,
+                    0.0,
+                    self.ctx.viewport.x,
+                    self.ctx.viewport.y,
+                ));
+                resolved.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
+            } else {
+                widget.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
+            }
         } else {
             widget.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
         };
@@ -502,6 +521,8 @@ impl<A: Application> AppRuntime<A> {
                 self.collector.active_z_guard(),
             )
         });
+        self.overlay_motion
+            .apply_to_widget_overlays(&mut output, self.ctx.motion_policy);
         push_resolved_widget_output(
             &mut self.collector,
             entry.key,

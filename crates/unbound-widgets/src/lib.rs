@@ -873,9 +873,10 @@ pub use address_bar::{
     compute_text_edit_visual_with_blink, emit_address_bar, emit_address_bar_chrome,
     emit_address_bar_chrome_with_shaper, emit_address_bar_dropdown_text_layer,
     emit_address_bar_dropdown_text_overlay, emit_address_bar_dropdown_text_overlay_runs,
-    emit_address_bar_text_layer, emit_address_bar_text_layer_with_runs,
-    emit_address_bar_with_dropdown, emit_address_bar_with_dropdown_and_shaper,
-    emit_address_bar_with_visual, resolve_address_bar_segment_hit, resolve_address_bar_sub_node,
+    emit_address_bar_dropdown_text_overlay_runs_with_placement, emit_address_bar_text_layer,
+    emit_address_bar_text_layer_with_runs, emit_address_bar_with_dropdown,
+    emit_address_bar_with_dropdown_and_shaper, emit_address_bar_with_visual,
+    resolve_address_bar_segment_hit, resolve_address_bar_sub_node,
 };
 pub use copy_button::{
     COPY_BUTTON_GUTTER_WIDTH, COPY_BUTTON_HIT_SIZE, COPY_BUTTON_ICON_SIZE, COPY_BUTTON_LABEL_GAP,
@@ -1209,7 +1210,7 @@ pub use color_swatch::{
 };
 pub use combobox::{
     ComboItem, ComboboxDesc, ComboboxKey, ComboboxOutcome, ComboboxState, emit_combobox_popup,
-    emit_combobox_trigger,
+    emit_combobox_popup_with_placement, emit_combobox_trigger,
 };
 pub use command_palette::{
     Command, CommandPaletteDesc, CommandPaletteState, CommandPaletteTokens, MatchKind,
@@ -2254,6 +2255,12 @@ pub struct OverlaySurface {
     pub nested_level: u8,
     /// 浮层内部聚焦控件声明的焦点视觉规格（收集时渲染在当前浮层所属 `ZBand` 切片顶槽）。
     pub focus_visual: Option<FocusVisualSpec>,
+    /// 浮层入场动效语义（默认 [`crate::overlay::OverlayMotionKind::None`]；仅 [`crate::overlay::OverlayMotionKind::PopupSlide`] 由运行时驱动滑出）。
+    pub motion: crate::overlay::OverlayMotionKind,
+    /// 浮层经自适应定位后的最终落位方向（供 `Placement::Top*` 自动镜像为从底边向上滑出）。
+    pub placement: Option<crate::overlay::Placement>,
+    /// 由应用运行时注入的当帧滑出入场采样（默认 `None`，表示无活跃滑出过渡）。
+    pub slide_sample: Option<unbound_anim::PopupSlideSample>,
 }
 
 impl Default for OverlaySurface {
@@ -2274,6 +2281,9 @@ impl Default for OverlaySurface {
             clip_to_bounds: true,
             nested_level: 0,
             focus_visual: None,
+            motion: crate::overlay::OverlayMotionKind::None,
+            placement: None,
+            slide_sample: None,
         }
     }
 }
@@ -2307,6 +2317,27 @@ impl OverlaySurface {
     #[must_use]
     pub fn menu(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::Menu, bounds)
+    }
+
+    /// 设置浮层入场动效语义。
+    #[must_use]
+    pub const fn with_motion(mut self, motion: crate::overlay::OverlayMotionKind) -> Self {
+        self.motion = motion;
+        self
+    }
+
+    /// 记录浮层经自适应定位后的最终落位方向（供滑出动效推导接入锚点边）。
+    #[must_use]
+    pub const fn with_placement(mut self, placement: crate::overlay::Placement) -> Self {
+        self.placement = Some(placement);
+        self
+    }
+
+    /// 注入当帧滑出入场采样（仅影响视觉图元、裁剪与毛玻璃背板，绝不偏移命中热区）。
+    #[must_use]
+    pub const fn with_slide_sample(mut self, sample: unbound_anim::PopupSlideSample) -> Self {
+        self.slide_sample = Some(sample);
+        self
     }
 
     /// 创建锚定弹板类浮层表面（落入 [`ZBand::Popup`]）。
@@ -2513,6 +2544,9 @@ impl OverlaySurface {
             clip_to_bounds: true,
             nested_level: 0,
             focus_visual: output.focus_visual,
+            motion: OverlayMotionKind::None,
+            placement: None,
+            slide_sample: None,
         }
     }
 
@@ -3153,8 +3187,8 @@ pub struct SceneCollector {
     focus_adorner_spans: FxHashMap<u64, (u32, u32)>,
     /// 各控件收集时的 Focus Adorner 与增量更新上下文（供 `update_owner_primitives` 同步重算）。
     focus_adorner_contexts: FxHashMap<u64, FocusAdornerContext>,
-    /// 当前激活的变换作用域：`(transform index, cumulative translation)`。
-    transform_stack: Vec<(u32, unbound_math::Affine2)>,
+    /// 当前激活的变换作用域栈（分别维护视觉累积仿射与命中测试累积仿射，支持纯视觉动画不偏移命中热区）。
+    transform_stack: Vec<TransformStackEntry>,
     /// 当前激活的不透明度作用域栈（按嵌套层累乘后的归一化值 `0.0..=1.0`）。
     opacity_stack: Vec<f32>,
     /// 可选视口逻辑矩形（供浮层边界参考）。
@@ -3177,12 +3211,21 @@ pub struct SceneCollector {
     z_band_overflows: Vec<ZBandOverflowRecord>,
 }
 
-/// 裁剪作用域栈条目：记录裁剪表索引、屏幕空间有效边界及裁剪语义类别。
+/// 裁剪作用域栈条目：记录裁剪表索引、屏幕空间有效视觉边界、命中测试有效裁剪边界及裁剪语义类别。
 #[derive(Copy, Clone, Debug)]
 struct ClipStackEntry {
     index: u32,
     bounds: Rect,
+    hit_bounds: Option<Rect>,
     kind: ClipKind,
+}
+
+/// 变换作用域栈条目：记录变换表索引、视觉累积仿射与命中测试累积仿射（纯视觉变换不污染 `hit_affine`）。
+#[derive(Copy, Clone, Debug)]
+struct TransformStackEntry {
+    index: u32,
+    visual_affine: unbound_math::Affine2,
+    hit_affine: Option<unbound_math::Affine2>,
 }
 
 /// 单个控件收集时的 Focus Adorner 与局部增量更新上下文。
@@ -3608,7 +3651,23 @@ impl SceneCollector {
     }
 
     /// 追加已由 [`SurfaceChrome::resolve`] 应用过圆角上下文的背板模糊请求，避免二次缩放。
+    ///
+    /// 自动应用当前变换作用域偏移/仿射、与当前裁剪栈有效视口区域求交（裁空则跳过提交）、
+    /// 乘算当前作用域不透明度，并在存在激活 `ZBand` 上界守卫时执行钳制。
     fn push_resolved_backdrop(&mut self, mut request: BackdropRequest) {
+        if let Some(entry) = self.transform_stack.last().copied() {
+            request.rect = entry.visual_affine.transform_rect_bounds(&request.rect);
+        }
+        if let Some(entry) = self.clip_stack.last().copied() {
+            request.rect = request.rect.intersect(&entry.bounds);
+        }
+        if request.rect.is_empty() {
+            return;
+        }
+        let active_opacity = self.current_opacity();
+        if active_opacity < 0.9999 {
+            request.opacity = (request.opacity * active_opacity).clamp(0.0, 1.0);
+        }
         if let Some((z_base, band)) = self.active_z_guard {
             request.z = self.clamp_z_for_guard(request.node, z_base, band, request.z);
         }
@@ -3979,19 +4038,52 @@ impl SceneCollector {
         self.push_clip_with_kind(node, world_bounds, ClipKind::ScrollViewport)
     }
 
+    /// 开启纯视觉裁剪作用域（仅作用于图元、毛玻璃背板与焦点装饰，绝不裁切 `HitRegion`），
+    /// 适用于弹层滑出等纯视觉入场动画，配合 [`Self::pop_clip`] 平衡出栈。
+    pub fn push_visual_clip(&mut self, node: GpuClipNode, world_bounds: Rect) -> u32 {
+        self.push_clip_internal(node, world_bounds, ClipKind::Layout, false)
+    }
+
     /// 按显式 [`ClipKind`] 开启裁剪作用域，直至调用 [`Self::pop_clip`]。
     pub fn push_clip_with_kind(
+        &mut self,
+        node: GpuClipNode,
+        world_bounds: Rect,
+        kind: ClipKind,
+    ) -> u32 {
+        self.push_clip_internal(node, world_bounds, kind, true)
+    }
+
+    fn push_clip_internal(
         &mut self,
         mut node: GpuClipNode,
         world_bounds: Rect,
         kind: ClipKind,
+        affects_hit: bool,
     ) -> u32 {
         apply_corner_to_clip(&mut node, self.corner_context);
         let mut bounds = world_bounds;
-        if let Some(&(_, affine)) = self.transform_stack.last() {
-            node = transform_clip_node(node, &affine);
-            bounds = affine.transform_rect_bounds(&bounds);
+        if let Some(entry) = self.transform_stack.last().copied() {
+            node = transform_clip_node(node, &entry.visual_affine);
+            bounds = entry.visual_affine.transform_rect_bounds(&bounds);
         }
+        let parent_hit_bounds = self.clip_stack.last().and_then(|entry| entry.hit_bounds);
+        let hit_bounds = if affects_hit {
+            let own_hit = match self
+                .transform_stack
+                .last()
+                .and_then(|entry| entry.hit_affine)
+            {
+                Some(affine) => affine.transform_rect_bounds(&world_bounds),
+                None => world_bounds,
+            };
+            Some(match parent_hit_bounds {
+                Some(parent) => own_hit.intersect(&parent),
+                None => own_hit,
+            })
+        } else {
+            parent_hit_bounds
+        };
         if let Some(&parent_entry) = self.clip_stack.last() {
             let parent_idx = parent_entry.index;
             let parent_bounds = parent_entry.bounds;
@@ -4031,6 +4123,7 @@ impl SceneCollector {
         self.clip_stack.push(ClipStackEntry {
             index,
             bounds,
+            hit_bounds,
             kind,
         });
         if kind == ClipKind::ScrollViewport {
@@ -4065,20 +4158,45 @@ impl SceneCollector {
     /// 作用域平移量为所有激活作用域之和，因此子节点只需引用最内层变换索引。
     /// 表的槽位 `0` 始终为单位变换。
     pub fn push_transform(&mut self, transform: GpuTransform) -> u32 {
+        self.push_transform_internal(transform, true)
+    }
+
+    /// 开启纯视觉变换作用域（仅平移/变换图元、毛玻璃背板与嵌套视觉裁剪，绝不偏移 `HitRegion`），
+    /// 适用于弹层滑出等纯视觉过渡动画，配合 [`Self::pop_transform`] 平衡出栈。
+    pub fn push_visual_transform(&mut self, transform: GpuTransform) -> u32 {
+        self.push_transform_internal(transform, false)
+    }
+
+    fn push_transform_internal(&mut self, transform: GpuTransform, affects_hit: bool) -> u32 {
         if self.transforms.is_empty() {
             self.transforms.push(GpuTransform::IDENTITY);
         }
         let flags = transform.flags;
-        let composed = if let Some(&(_, parent_affine)) = self.transform_stack.last() {
-            parent_affine.then(&transform.to_affine())
+        let local_affine = transform.to_affine();
+        let parent = self.transform_stack.last().copied();
+        let visual_affine = if let Some(parent_entry) = parent {
+            parent_entry.visual_affine.then(&local_affine)
         } else {
-            transform.to_affine()
+            local_affine
         };
-        let mut gpu = GpuTransform::from_affine(composed);
+        let parent_hit = parent.and_then(|entry| entry.hit_affine);
+        let hit_affine = if affects_hit {
+            Some(match parent_hit {
+                Some(parent_affine) => parent_affine.then(&local_affine),
+                None => local_affine,
+            })
+        } else {
+            parent_hit
+        };
+        let mut gpu = GpuTransform::from_affine(visual_affine);
         gpu.flags = flags;
         let index = u32::try_from(self.transforms.len()).unwrap_or(CLIP_NONE - 1);
         self.transforms.push(gpu);
-        self.transform_stack.push((index, composed));
+        self.transform_stack.push(TransformStackEntry {
+            index,
+            visual_affine,
+            hit_affine,
+        });
         index
     }
 
@@ -4114,7 +4232,8 @@ impl SceneCollector {
     pub fn active_offset(&self) -> Vec2 {
         self.transform_stack
             .last()
-            .map_or(Vec2::ZERO, |&(_, affine)| Vec2::new(affine.tx, affine.ty))
+            .and_then(|entry| entry.hit_affine)
+            .map_or(Vec2::ZERO, |affine| Vec2::new(affine.tx, affine.ty))
     }
 
     /// Return the composed 2D affine transform of the active transform scope.
@@ -4122,7 +4241,7 @@ impl SceneCollector {
     pub fn active_transform(&self) -> unbound_math::Affine2 {
         self.transform_stack
             .last()
-            .map_or(unbound_math::Affine2::IDENTITY, |&(_, affine)| affine)
+            .map_or(unbound_math::Affine2::IDENTITY, |entry| entry.visual_affine)
     }
 
     /// 追加单个控件的输出，并预留固定数量的图元槽位，使动态字形串不会导致后续控件的区间偏移。
@@ -4149,7 +4268,11 @@ impl SceneCollector {
     /// 注册一个由框架底层基础设施托管的可滚动区域（自动应用当前变换与裁剪上下文）。
     pub fn register_scroll_area(&mut self, mut desc: ScrollableArea) {
         if desc.layer != unbound_input::PORTAL_LAYER {
-            if let Some((_, affine)) = self.transform_stack.last().copied() {
+            if let Some(affine) = self
+                .transform_stack
+                .last()
+                .and_then(|entry| entry.hit_affine)
+            {
                 desc.viewport = affine.transform_rect_bounds(&desc.viewport);
                 if let Some(host) = desc.scrollbar_host_rect {
                     desc.scrollbar_host_rect = Some(affine.transform_rect_bounds(&host));
@@ -4296,7 +4419,7 @@ impl SceneCollector {
     /// 当前激活变换栈顶的变换表索引（无变换时返回 `0`，即单位变换）。
     #[must_use]
     pub fn active_transform_index(&self) -> u32 {
-        self.transform_stack.last().map_or(0, |&(idx, _)| idx)
+        self.transform_stack.last().map_or(0, |entry| entry.index)
     }
 
     /// 当前激活不透明度栈的累乘不透明度。
@@ -4506,7 +4629,10 @@ impl SceneCollector {
     pub fn push_with_owner(&mut self, span_key: u64, owner_key: u64, mut output: WidgetOutput) {
         let active_opacity = self.current_opacity();
         let scale_opacity = active_opacity < 0.9999;
-        let active_transform = self.transform_stack.last().copied();
+        let active_transform = self
+            .transform_stack
+            .last()
+            .map(|entry| (entry.index, entry.visual_affine));
         let active_transform_idx = active_transform.map(|(idx, _)| idx);
 
         let local_transform_base = if output.transforms.is_empty() {
@@ -4633,10 +4759,7 @@ impl SceneCollector {
                         &mut max_z,
                     );
                 }
-                if let Some(mut backdrop) = resolved.backdrop {
-                    if let Some((_, affine)) = active_transform {
-                        backdrop.rect = affine.transform_rect_bounds(&backdrop.rect);
-                    }
+                if let Some(backdrop) = resolved.backdrop {
                     self.push_resolved_backdrop(backdrop);
                 }
             }
@@ -4932,6 +5055,17 @@ impl SceneCollector {
         if has_delta {
             overlay.bounds = overlay.bounds.translate(delta);
         }
+        let slide_sample = overlay.slide_sample;
+        let slide_offset = slide_sample.map_or(Vec2::ZERO, |s| s.offset);
+        let visual_delta = delta + slide_offset;
+        let has_visual_delta = visual_delta.x.abs() > 1e-4 || visual_delta.y.abs() > 1e-4;
+        let visual_opacity = slide_sample.map_or(active_opacity, |s| {
+            (active_opacity * s.opacity).clamp(0.0, 1.0)
+        });
+        let slide_clip_rect = slide_sample
+            .and_then(|s| s.clip_rect)
+            .map(|r| if has_delta { r.translate(delta) } else { r });
+        let slide_clip_node = slide_clip_rect.map(|r| GpuClipNode::from_aabb(r.to_min_max_array()));
 
         let overlay_z = self.allocate_overlay_z(
             overlay.key,
@@ -4961,28 +5095,32 @@ impl SceneCollector {
             }
         }
 
-        // 2. 裁剪逃逸：完全忽略祖先 `self.clip_stack`，仅重定位浮层自身局部裁剪与可选 `bounds` 自裁剪。
+        // 2. 裁剪逃逸：完全忽略祖先 `self.clip_stack`，仅重定位浮层自身局部裁剪、可选 `bounds` 自裁剪与滑出阴影保护裁剪。
         let local_clip_base = if overlay.clips.is_empty() {
             None
         } else {
             let base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
             for mut clip in overlay.clips {
                 apply_corner_to_clip(&mut clip, self.corner_context);
-                if has_delta {
-                    clip.aabb_clip[0] += delta.x;
-                    clip.aabb_clip[1] += delta.y;
-                    clip.aabb_clip[2] += delta.x;
-                    clip.aabb_clip[3] += delta.y;
+                if has_visual_delta {
+                    clip.aabb_clip[0] += visual_delta.x;
+                    clip.aabb_clip[1] += visual_delta.y;
+                    clip.aabb_clip[2] += visual_delta.x;
+                    clip.aabb_clip[3] += visual_delta.y;
                     if is_finite_rounded_clip(clip.rounded_clip_0) {
-                        clip.rounded_clip_0[0] += delta.x;
-                        clip.rounded_clip_0[1] += delta.y;
+                        clip.rounded_clip_0[0] += visual_delta.x;
+                        clip.rounded_clip_0[1] += visual_delta.y;
                     }
                     if is_finite_rounded_clip(clip.rounded_clip_1) {
-                        clip.rounded_clip_1[0] += delta.x;
-                        clip.rounded_clip_1[1] += delta.y;
+                        clip.rounded_clip_1[0] += visual_delta.x;
+                        clip.rounded_clip_1[1] += visual_delta.y;
                     }
                 }
-                self.clips.push(clip);
+                let final_clip = match slide_clip_node {
+                    Some(ref sc) => intersect_clip_nodes(sc, &clip),
+                    None => clip,
+                };
+                self.clips.push(final_clip);
             }
             Some(base)
         };
@@ -4990,24 +5128,37 @@ impl SceneCollector {
             && overlay.bounds.width() > 0.0
             && overlay.bounds.height() > 0.0
         {
+            let moving_bounds = if slide_sample.is_some() {
+                overlay.bounds.translate(slide_offset)
+            } else {
+                overlay.bounds
+            };
+            let clipped_bounds = match slide_clip_rect {
+                Some(sc) => moving_bounds.intersect(&sc),
+                None => moving_bounds,
+            };
             let idx = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
             self.clips.push(GpuClipNode::from_aabb([
-                overlay.bounds.min().x,
-                overlay.bounds.min().y,
-                overlay.bounds.max().x,
-                overlay.bounds.max().y,
+                clipped_bounds.min().x,
+                clipped_bounds.min().y,
+                clipped_bounds.max().x,
+                clipped_bounds.max().y,
             ]));
+            Some(idx)
+        } else if let Some(sc) = slide_clip_node {
+            let idx = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
+            self.clips.push(sc);
             Some(idx)
         } else {
             None
         };
 
-        // 3. 重定位图元：局部相对深度叠加至 `overlay_z`，继承 `active_opacity`，清除祖先变换索引并重定位 payload。
+        // 3. 重定位图元：局部相对深度叠加至 `overlay_z`，继承 `visual_opacity`，清除祖先变换索引并重定位 payload。
         let payload_base = u32::try_from(self.payloads.len()).unwrap_or(u32::MAX);
         for primitive in &mut overlay.primitives {
-            if has_delta {
-                primitive.local_pos[0] += delta.x;
-                primitive.local_pos[1] += delta.y;
+            if has_visual_delta {
+                primitive.local_pos[0] += visual_delta.x;
+                primitive.local_pos[1] += visual_delta.y;
             }
             primitive.transform_idx = 0;
             if primitive.clip_idx == CLIP_NONE {
@@ -5019,8 +5170,8 @@ impl SceneCollector {
             }
             let raw_abs_z = overlay_z.saturating_add(primitive.depth_u16());
             let abs_z = self.clamp_z_for_base(overlay.key, overlay_z, raw_abs_z);
-            let scaled_opacity = if active_opacity < 0.9999 {
-                (primitive.opacity() * active_opacity).clamp(0.0, 1.0)
+            let scaled_opacity = if visual_opacity < 0.9999 {
+                (primitive.opacity() * visual_opacity).clamp(0.0, 1.0)
             } else {
                 primitive.opacity()
             };
@@ -5042,14 +5193,14 @@ impl SceneCollector {
                     scroll_clip: self_clip_idx.map(|idx| (idx, overlay.bounds)),
                     active_clip_idx: self_clip_idx,
                     active_transform_idx: None,
-                    active_transform: if has_delta {
-                        Some(unbound_math::Affine2::translation(delta))
+                    active_transform: if has_visual_delta {
+                        Some(unbound_math::Affine2::translation(visual_delta))
                     } else {
                         None
                     },
                     z_inner: slice_max.saturating_sub(1),
                     z_outer: slice_max,
-                    opacity: active_opacity,
+                    opacity: visual_opacity,
                 };
                 let adorner_prims = build_focus_adorner_primitives_in_context(
                     focus_spec,
@@ -5108,19 +5259,36 @@ impl SceneCollector {
             self.regions.push(hit);
         }
 
-        // 5. 毛玻璃背板同步：自动将 `backdrop.z` 覆写为 `overlay_z`，保证 `backdrop_overlay_split_z` 精准对齐。
+        // 5. 毛玻璃背板同步：遵循 ADR-0060 逃逸祖先裁剪栈，应用活跃偏移与滑出位移、可选 `overlay.bounds`
+        // 与滑出阴影保护裁剪求交（裁空则跳过提交）及透明度乘算，并将 `backdrop.z` 覆写为 `overlay_z` 以精准对齐切分点。
         if let Some(mut backdrop) = overlay.backdrop {
             if had_explicit_backdrop {
                 apply_corner_to_backdrop(&mut backdrop, self.corner_context);
             }
-            if has_delta {
-                backdrop.rect = backdrop.rect.translate(delta);
+            if has_visual_delta {
+                backdrop.rect = backdrop.rect.translate(visual_delta);
             }
-            if active_opacity < 0.9999 {
-                backdrop.opacity = (backdrop.opacity * active_opacity).clamp(0.0, 1.0);
+            if overlay.clip_to_bounds
+                && overlay.bounds.width() > 0.0
+                && overlay.bounds.height() > 0.0
+            {
+                let moving_bounds = if slide_sample.is_some() {
+                    overlay.bounds.translate(slide_offset)
+                } else {
+                    overlay.bounds
+                };
+                backdrop.rect = backdrop.rect.intersect(&moving_bounds);
             }
-            backdrop.z = self.clamp_z_for_base(overlay.key, overlay_z, overlay_z);
-            self.backdrops.push(backdrop);
+            if let Some(sc) = slide_clip_rect {
+                backdrop.rect = backdrop.rect.intersect(&sc);
+            }
+            if !backdrop.rect.is_empty() {
+                if visual_opacity < 0.9999 {
+                    backdrop.opacity = (backdrop.opacity * visual_opacity).clamp(0.0, 1.0);
+                }
+                backdrop.z = self.clamp_z_for_base(overlay.key, overlay_z, overlay_z);
+                self.backdrops.push(backdrop);
+            }
         }
 
         // 6. 浮层语义节点与焦点顺序（脱离祖先裁剪）。
@@ -5173,14 +5341,17 @@ impl SceneCollector {
 
     /// 将当前激活的变换与裁剪作用域折叠进命中区域边界。
     fn scope_hit(&self, hit: &mut HitRegion) {
-        if let Some(&(_, affine)) = self.transform_stack.last() {
+        if let Some(affine) = self
+            .transform_stack
+            .last()
+            .and_then(|entry| entry.hit_affine)
+        {
             hit.bounds = affine.transform_rect_bounds(&hit.bounds);
             if let Some(clip) = hit.clip.as_mut() {
                 clip.rect = affine.transform_rect_bounds(&clip.rect);
             }
         }
-        if let Some(entry) = self.clip_stack.last().copied() {
-            let clip_rect = entry.bounds;
+        if let Some(clip_rect) = self.clip_stack.last().and_then(|entry| entry.hit_bounds) {
             hit.bounds = hit.bounds.intersect(&clip_rect);
             hit.clip = Some(match hit.clip.take() {
                 Some(existing) => ClipRect {
@@ -6996,5 +7167,205 @@ mod tests {
         );
         assert_eq!(exempt.rounded_clip_0, finite_0);
         assert_eq!(exempt.rounded_clip_1, finite_1);
+    }
+
+    #[test]
+    fn push_backdrop_applies_transform_clip_intersection_and_opacity() {
+        let mut collector = SceneCollector::new(1);
+        let clip_bounds = Rect::new(50.0, 100.0, 200.0, 150.0);
+        collector.push_clip(
+            GpuClipNode::from_aabb(clip_bounds.to_min_max_array()),
+            clip_bounds,
+        );
+        let mut tf = GpuTransform::IDENTITY;
+        tf.translation = [10.0, -20.0];
+        collector.push_transform(tf);
+        collector.push_opacity(0.5);
+        collector.push_opacity(0.8);
+
+        let mut req =
+            BackdropRequest::new(101, Rect::new(30.0, 100.0, 180.0, 100.0), 24.0).expect("valid");
+        req.opacity = 0.5;
+        collector.push_backdrop(req);
+
+        assert_eq!(collector.backdrops.len(), 1);
+        let pushed = collector.backdrops[0];
+        // 平移后为 (40..220, 80..180)，与裁剪区 (50..250, 100..250) 求交得 (50..220, 100..180)。
+        assert_eq!(pushed.rect, Rect::new(50.0, 100.0, 170.0, 80.0));
+        // 原始不透明度 0.5 乘以嵌套累积透明度 (0.5 * 0.8 = 0.4) 得 0.2。
+        assert!((pushed.opacity - 0.2).abs() < 1e-5);
+
+        collector.pop_opacity();
+        collector.pop_opacity();
+        collector.pop_transform();
+        collector.pop_clip();
+    }
+
+    #[test]
+    fn push_backdrop_skips_when_clipped_empty_or_touching_edge() {
+        let mut collector = SceneCollector::new(1);
+        let clip_bounds = Rect::new(50.0, 100.0, 200.0, 150.0);
+        collector.push_clip(
+            GpuClipNode::from_aabb(clip_bounds.to_min_max_array()),
+            clip_bounds,
+        );
+        let mut tf = GpuTransform::IDENTITY;
+        tf.translation = [0.0, -60.0];
+        collector.push_transform(tf);
+
+        // 平移后 y 为 40..90，与裁剪区 y=100..250 完全分离，应跳过提交。
+        let disjoint =
+            BackdropRequest::new(201, Rect::new(60.0, 100.0, 100.0, 50.0), 20.0).expect("valid");
+        collector.push_backdrop(disjoint);
+
+        // 平移后 y 为 40..100，仅与裁剪区顶边相触（交集高度为 0），应跳过提交。
+        let touching =
+            BackdropRequest::new(202, Rect::new(60.0, 100.0, 100.0, 60.0), 20.0).expect("valid");
+        collector.push_backdrop(touching);
+
+        assert!(collector.backdrops.is_empty());
+
+        collector.pop_transform();
+        collector.pop_clip();
+    }
+
+    #[test]
+    fn push_surface_chrome_backdrop_avoids_double_transform_and_syncs_clip_opacity() {
+        let mut collector = SceneCollector::new(1);
+        let clip_bounds = Rect::new(100.0, 100.0, 200.0, 120.0);
+        collector.push_clip(
+            GpuClipNode::from_aabb(clip_bounds.to_min_max_array()),
+            clip_bounds,
+        );
+        let mut tf = GpuTransform::IDENTITY;
+        tf.translation = [0.0, -12.0];
+        collector.push_transform(tf);
+        collector.push_opacity(0.6);
+
+        let mut out = WidgetOutput::default();
+        out.surfaces.push(SurfaceChrome::overlay(
+            Rect::new(100.0, 100.0, 160.0, 100.0),
+            900,
+        ));
+        collector.push(301, out);
+
+        assert_eq!(collector.backdrops.len(), 1);
+        let pushed = collector.backdrops[0];
+        // 仅平移一次得 (100..260, 88..188)，与裁剪区 (100..300, 100..220) 求交得 (100..260, 100..188)。
+        assert_eq!(pushed.rect, Rect::new(100.0, 100.0, 160.0, 88.0));
+        assert!((pushed.opacity - 0.6).abs() < 1e-5);
+
+        collector.pop_opacity();
+        collector.pop_transform();
+        collector.pop_clip();
+    }
+
+    #[test]
+    fn push_overlay_surface_backdrop_applies_offset_bounds_clip_opacity_and_skips_empty() {
+        let mut collector = SceneCollector::new(1);
+        // 祖先窄裁剪区用于验证 ADR-0060 浮层背板逃逸祖先裁剪，仅受自身 `overlay.bounds` 约束。
+        let tiny_ancestor_clip = Rect::new(0.0, 0.0, 20.0, 20.0);
+        collector.push_clip(
+            GpuClipNode::from_aabb(tiny_ancestor_clip.to_min_max_array()),
+            tiny_ancestor_clip,
+        );
+        let mut tf = GpuTransform::IDENTITY;
+        tf.translation = [15.0, -12.0];
+        collector.push_transform(tf);
+        collector.push_opacity(0.25);
+
+        // 1. 部分相交场景：背板超出 `overlay.bounds` 顶边，应用偏移后与平移后的 `overlay.bounds` 求交并乘算透明度。
+        let overlay_bounds = Rect::new(100.0, 100.0, 160.0, 100.0);
+        let oversized_backdrop_rect = Rect::new(100.0, 80.0, 160.0, 100.0);
+        let mut backdrop = BackdropRequest::new(401, oversized_backdrop_rect, 24.0).expect("valid");
+        backdrop.opacity = 0.8;
+        let overlay = OverlaySurface::popover(401, overlay_bounds).with_backdrop(backdrop);
+        let mut host = WidgetOutput::default();
+        host.overlays.push(overlay);
+        collector.push(400, host);
+
+        assert_eq!(collector.backdrops.len(), 1);
+        let pushed = collector.backdrops[0];
+        // 平移后 overlay.bounds 为 (115..275, 88..188)，backdrop 为 (115..275, 68..168)，求交得 (115..275, 88..168)。
+        assert_eq!(pushed.rect, Rect::new(115.0, 88.0, 160.0, 80.0));
+        // 原始不透明度 0.8 乘以作用域透明度 0.25 得 0.2。
+        assert!((pushed.opacity - 0.2).abs() < 1e-5);
+        assert_eq!(
+            pushed.z,
+            collector
+                .allocated_overlay_z(401)
+                .expect("allocated overlay z")
+        );
+
+        // 2. 裁空边界场景：背板完全落在 `overlay.bounds` 之外且 `clip_to_bounds = true`，应跳过提交。
+        let outside_backdrop =
+            BackdropRequest::new(402, Rect::new(100.0, 20.0, 160.0, 60.0), 24.0).expect("valid");
+        let outside_overlay =
+            OverlaySurface::popover(402, overlay_bounds).with_backdrop(outside_backdrop);
+        let mut host_empty = WidgetOutput::default();
+        host_empty.overlays.push(outside_overlay);
+        collector.push(403, host_empty);
+        assert_eq!(collector.backdrops.len(), 1);
+
+        // 3. 零不透明度边界场景：透明度钳制为 0.0。
+        collector.push_opacity(0.0);
+        let zero_backdrop = BackdropRequest::new(404, overlay_bounds, 24.0).expect("valid");
+        let zero_overlay =
+            OverlaySurface::popover(404, overlay_bounds).with_backdrop(zero_backdrop);
+        let mut host_zero = WidgetOutput::default();
+        host_zero.overlays.push(zero_overlay);
+        collector.push(405, host_zero);
+        assert_eq!(collector.backdrops.len(), 2);
+        assert_eq!(collector.backdrops[1].opacity, 0.0);
+
+        collector.pop_opacity();
+        collector.pop_opacity();
+        collector.pop_transform();
+        collector.pop_clip();
+    }
+
+    #[test]
+    fn visual_clip_and_transform_sync_backdrop_without_drifting_hit_region() {
+        let mut collector = SceneCollector::new(1);
+        let panel_rect = Rect::new(80.0, 120.0, 200.0, 160.0);
+        let shadow_clip = Rect::new(48.0, 120.0, 264.0, 192.0);
+        collector.push_visual_clip(
+            GpuClipNode::from_aabb(shadow_clip.to_min_max_array()),
+            shadow_clip,
+        );
+        collector.push_visual_transform(GpuTransform::from_affine(
+            unbound_math::Affine2::translation(Vec2::new(0.0, -12.0)),
+        ));
+        collector.push_opacity(0.5);
+
+        // 内部嵌套常规容器裁剪（模拟 Select / 溢出菜单的 `NodeFlags::CLIP`）：
+        // 视觉裁剪随平移与锚点边求交，而命中裁剪保持终态落位矩形不变。
+        collector.push_clip(
+            GpuClipNode::from_aabb(panel_rect.to_min_max_array()),
+            panel_rect,
+        );
+        let item_rect = Rect::new(80.0, 240.0, 200.0, 40.0);
+        let out = WidgetOutput {
+            hit: Some(HitRegion::new(501, 2, 100, item_rect)),
+            ..Default::default()
+        };
+        collector.push(501, out);
+        let backdrop = BackdropRequest::new(500, panel_rect, 24.0).expect("valid backdrop");
+        collector.push_backdrop(backdrop);
+
+        collector.pop_clip();
+        collector.pop_opacity();
+        collector.pop_transform();
+        collector.pop_clip();
+
+        assert_eq!(collector.regions.len(), 1);
+        assert_eq!(collector.regions[0].bounds, item_rect);
+        assert_eq!(collector.backdrops.len(), 1);
+        // 背板向上平移 12dp 并与顶边 y=120 求交，高度收缩 12dp 且透明度减半。
+        assert_eq!(
+            collector.backdrops[0].rect,
+            Rect::new(80.0, 120.0, 200.0, 148.0)
+        );
+        assert!((collector.backdrops[0].opacity - 0.5).abs() < 1e-5);
     }
 }

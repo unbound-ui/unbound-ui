@@ -416,6 +416,7 @@ impl ViewBuilder<'_> {
             auto_focus_scope: None,
             resizable: None,
             z_band_override: (desc.z_band == ZBand::TopMost).then_some(ZBand::TopMost),
+            motion: unbound_widgets::OverlayMotionKind::None,
         });
 
         Some(overlay_node)

@@ -860,6 +860,7 @@ pub(crate) struct PendingFlyoutPlacement {
     pub(crate) auto_focus_scope: Option<unbound_input::ScopeId>,
     pub(crate) resizable: Option<ResizableSpec>,
     pub(crate) z_band_override: Option<unbound_abi::ZBand>,
+    pub(crate) motion: OverlayMotionKind,
 }
 
 impl PendingFlyoutPlacement {
@@ -1572,6 +1573,22 @@ impl<'a> ViewBuilder<'a> {
         );
 
         let pending_start = self.pending.len();
+        let use_popup_slide = desc.motion == OverlayMotionKind::PopupSlide;
+        if use_popup_slide {
+            self.pending.push(PendingWidget {
+                key: mix_flyout_key(
+                    effective_key,
+                    crate::overlay_motion::POPUP_SLIDE_SCOPE_BEGIN_SALT,
+                ),
+                node: overlay_node,
+                spec: WidgetSpec::PopupSlideScopeBegin {
+                    panel_key: effective_key,
+                    panel_rect: Rect::ZERO,
+                    edge: unbound_anim::SlideEdge::FromTop,
+                },
+                z_base: initial_z,
+            });
+        }
         // 先插入 `SurfaceChrome::overlay` 底板，确保其位于全部子内容之前发射。
         let initial_override = desc.resolve_surface_override(0, is_popup_resizing);
         let chrome = SurfaceChrome::overlay(Rect::ZERO, initial_z)
@@ -1626,6 +1643,17 @@ impl<'a> ViewBuilder<'a> {
                 z_base: initial_z,
             });
         }
+        if use_popup_slide {
+            self.pending.push(PendingWidget {
+                key: mix_flyout_key(
+                    effective_key,
+                    crate::overlay_motion::POPUP_SLIDE_SCOPE_END_SALT,
+                ),
+                node: overlay_node,
+                spec: WidgetSpec::PopupSlideScopeEnd,
+                z_base: initial_z,
+            });
+        }
         let pending_end = self.pending.len();
 
         self.depth = depth_saved;
@@ -1660,6 +1688,7 @@ impl<'a> ViewBuilder<'a> {
                 .flatten(),
             resizable: desc.resizable,
             z_band_override: None,
+            motion: desc.motion,
         });
 
         overlay_node

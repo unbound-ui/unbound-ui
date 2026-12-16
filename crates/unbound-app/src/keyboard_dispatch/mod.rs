@@ -883,7 +883,31 @@ impl<A: Application> AppRuntime<A> {
                         .is_some_and(|fk| self.is_node_descendant_of_overlay(fk, modal_key)),
                     crate::overlay_manager::OverlayEscapeResult::PassThrough => false,
                 };
-                if !overlay_preempts_text_input
+                // 若顶层可退栈浮层是直接锚定在当前聚焦输入控件上的附着型 Popover，
+                // 须遵循三段降级：先由非空输入控件（如 SearchBox）消费首次 Escape 清空文本，
+                // 未消费时再回落由顶层浮层退栈关闭；其余外部浮层与强模态仍优先拦截。
+                let focused_is_attached_popover_anchor = match (escape_peek, focused_raw) {
+                    (
+                        crate::overlay_manager::OverlayEscapeResult::Dismissed(top_overlay),
+                        Some(fk),
+                    ) => {
+                        let host_key = self
+                            .resolve_mounted_widget_route(fk)
+                            .map(|route| route.host_key);
+                        self.overlays.stack().entries().iter().any(|entry| {
+                            entry.node == top_overlay
+                                && entry.kind == unbound_widgets::OverlayKind::Popover
+                                && (entry.lifecycle_anchor == Some(fk)
+                                    || entry.geometry_anchor == Some(fk)
+                                    || host_key.is_some_and(|hk| {
+                                        entry.lifecycle_anchor == Some(hk)
+                                            || entry.geometry_anchor == Some(hk)
+                                    }))
+                        })
+                    }
+                    _ => false,
+                };
+                if (!overlay_preempts_text_input || focused_is_attached_popover_anchor)
                     && self.ctx.is_text_input_active()
                     && let Some(focused_key) = focused_raw
                     && let Some(route) = self.resolve_mounted_widget_route(focused_key)

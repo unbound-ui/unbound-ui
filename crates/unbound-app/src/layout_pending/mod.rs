@@ -547,10 +547,14 @@ impl<A: Application> AppRuntime<A> {
             self.exploded_raw_canvas_tags.clear();
             self.exploded_raw_region_tags.clear();
         }
+        self.overlay_motion.begin_frame();
         let pending = core::mem::take(&mut self.pending);
         let mut active_transform_nodes: Vec<NodeId> = Vec::new();
         let mut active_lt_scopes: Vec<(u64, Vec2)> = Vec::new();
         let mut active_lt_items: Vec<ActiveLayoutTransitionItemEmit> = Vec::new();
+        let mut active_popup_slide_scopes: Vec<
+            Option<crate::overlay_motion::PopupSlideScopeGuard>,
+        > = Vec::new();
         let mut pending_slot_shields: Vec<(u64, Rect)> = Vec::new();
         for (entry_idx, entry) in pending.iter().enumerate() {
             // `AutoSuspended` 挂起浮层整棵子树（含作用域、滚动区、底板与子控件）彻底跳过发射与命中注册。
@@ -563,6 +567,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::TransformScopeEnd
                     | WidgetSpec::OpacityScopeBegin { .. }
                     | WidgetSpec::OpacityScopeEnd
+                    | WidgetSpec::PopupSlideScopeBegin { .. }
+                    | WidgetSpec::PopupSlideScopeEnd
                     | WidgetSpec::ClipScopeBegin { .. }
                     | WidgetSpec::ClipScopeEnd
                     | WidgetSpec::ScrollScopeBegin(_)
@@ -607,6 +613,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::TransformScopeEnd
                     | WidgetSpec::OpacityScopeBegin { .. }
                     | WidgetSpec::OpacityScopeEnd
+                    | WidgetSpec::PopupSlideScopeBegin { .. }
+                    | WidgetSpec::PopupSlideScopeEnd
                     | WidgetSpec::ClipScopeBegin { .. }
                     | WidgetSpec::ClipScopeEnd
                     | WidgetSpec::ScrollScopeBegin(_)
@@ -675,6 +683,32 @@ impl<A: Application> AppRuntime<A> {
                 }
                 WidgetSpec::OpacityScopeEnd => {
                     self.collector.pop_opacity();
+                }
+                WidgetSpec::PopupSlideScopeBegin {
+                    panel_key,
+                    panel_rect,
+                    edge,
+                } => {
+                    let effective_rect = if panel_rect.width() > 0.0 && panel_rect.height() > 0.0 {
+                        *panel_rect
+                    } else {
+                        rect
+                    };
+                    let guard = self
+                        .overlay_motion
+                        .sample_or_start(*panel_key, effective_rect, *edge, self.ctx.motion_policy)
+                        .map(|sample| {
+                            crate::overlay_motion::push_popup_slide_scope(
+                                &mut self.collector,
+                                sample,
+                            )
+                        });
+                    active_popup_slide_scopes.push(guard);
+                }
+                WidgetSpec::PopupSlideScopeEnd => {
+                    if let Some(Some(guard)) = active_popup_slide_scopes.pop() {
+                        guard.pop(&mut self.collector);
+                    }
                 }
                 WidgetSpec::LayoutTransitionScopeBegin { scope_key, .. } => {
                     active_lt_scopes.push((*scope_key, rect.origin));
@@ -854,7 +888,10 @@ impl<A: Application> AppRuntime<A> {
         }
         self.collector.set_active_z_guard(None);
         self.layout_transitions.end_reconcile_frame();
-        if self.layout_transitions.has_active_animations() {
+        self.overlay_motion.end_frame();
+        if self.layout_transitions.has_active_animations()
+            || self.overlay_motion.has_active_animations()
+        {
             self.animation_demand
                 .borrow_mut()
                 .request(crate::AnimationDemand::Continuous);

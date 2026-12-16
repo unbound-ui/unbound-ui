@@ -20,6 +20,7 @@ use unbound_math::Vec2;
 
 pub mod collapsible_pane;
 pub mod layout_transition;
+pub mod popup_slide;
 pub mod tokens;
 
 pub use collapsible_pane::{CollapsiblePaneAnimator, CollapsiblePaneTransition};
@@ -28,6 +29,10 @@ pub use layout_transition::{
     LayoutItemTransform, LayoutTransitionAxis, LayoutTransitionKind, LayoutTransitionOptions,
     LayoutTransitionState, LayoutTransitionStepResult, MAX_ANIMATED_ITEMS, MAX_STAGGER_SECS,
     OFFSCREEN_SLIDE_DISTANCE_DP,
+};
+pub use popup_slide::{
+    POPUP_SLIDE_BASE_OFFSET_DP, POPUP_SLIDE_MAX_HEIGHT_RATIO, POPUP_SLIDE_SHADOW_BLEED_DP,
+    PopupSlideMotion, PopupSlideSample, SlideEdge, clamped_slide_distance, shadow_safe_clip_rect,
 };
 pub use tokens::{
     CategoryMotionPolicy, DurationToken, EasingToken, MAX_SPEED_SCALE, MIN_SPEED_SCALE,

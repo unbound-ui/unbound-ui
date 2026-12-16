@@ -335,6 +335,8 @@ impl<A: Application> AppRuntime<A> {
         let assignments = assign_non_overlapping_flyout_tiers(&batch_inputs);
         let mut node_batch_map: FxHashMap<NodeId, (u16, Option<SurfaceOverride>)> =
             FxHashMap::default();
+        let mut popup_slide_map: FxHashMap<u64, (Rect, unbound_anim::SlideEdge)> =
+            FxHashMap::default();
         let mut topmost_tier: u16 = 0;
         for ((p, final_rect, chosen_anchored_placement), assign) in
             active_surviving.iter().zip(assignments.iter())
@@ -361,6 +363,17 @@ impl<A: Application> AppRuntime<A> {
                 _ => assign.batched_z,
             };
             node_batch_map.insert(p.overlay_node, (final_batched_z, resolved_override));
+            if p.motion == unbound_widgets::OverlayMotionKind::PopupSlide {
+                popup_slide_map.insert(
+                    p.overlay_key,
+                    (
+                        *final_rect,
+                        crate::overlay_motion::slide_edge_from_placement(
+                            *chosen_anchored_placement,
+                        ),
+                    ),
+                );
+            }
 
             // 挂载可拖拽调尺寸边/角热区，并将 hit_owners 归属到浮层根节点保证 Light-Dismiss 子树保护。
             if p.kind != OverlayKind::Tooltip
@@ -416,6 +429,16 @@ impl<A: Application> AppRuntime<A> {
                 WidgetSpec::SurfaceChrome(chrome) => {
                     chrome.z = batched_z;
                     chrome.surface_override = resolved_override;
+                }
+                WidgetSpec::PopupSlideScopeBegin {
+                    panel_key,
+                    panel_rect,
+                    edge,
+                } => {
+                    if let Some(&(resolved_rect, resolved_edge)) = popup_slide_map.get(panel_key) {
+                        *panel_rect = resolved_rect;
+                        *edge = resolved_edge;
+                    }
                 }
                 // `BoxSurface`、`InteractiveHit` 与 `BoxOutline` 在构建期已预烘焙 `prev_z_base`，
                 // 非重叠 Flyout 合批回写 `z_base` 后必须按相对偏移同步重基准，

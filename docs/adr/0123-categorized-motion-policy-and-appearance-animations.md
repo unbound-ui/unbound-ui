@@ -16,7 +16,7 @@
 ## Decision
 
 1. **五分类正交动效体系（`unbound-anim::MotionCategory`）**
-   - `Movement`：空间位移与转场（页面滑动/入场/下钻、声明式可折叠分栏/侧栏、托管 `Drawer`、`SettingsExpander`、导航轨/标签指示条弹簧、树形箭头旋转与子树展开折叠、避让位移、跨窗停靠预览、2D 视口过渡）。
+   - `Movement`：空间位移与转场（页面滑动/入场/下钻、声明式可折叠分栏/侧栏、托管 `Drawer`、`SettingsExpander`、导航轨/标签指示条弹簧、树形箭头旋转与子树展开折叠、避让位移、跨窗停靠预览、2D 视口过渡、瞬态下拉弹层与右键级联子菜单 `PopupSlide` / `MotionToken::PopupSlideEnter`）。
    - `SurfaceFade`：显隐与材质过渡（Toast、缩放 OSD、闲置自动隐藏 HUD、透明图层交叉淡变、树形子树与懒加载骨架淡变、启动页淡出、主题 Oklab LUT 颜色过渡、后景材质叠化）。
    - `Scrolling`：平滑滚动与惯性（`ScrollState` 平滑滚动、惯性甩动、滚动条显隐过渡）。
    - `Decorative`：装饰与循环动效（骨架屏扫光、加载环、不确定进度条、动态矢量图标）。关闭时严格遵守 `ADR-0107` 停止 Tier 2 连续保活并降级为静态呈现，不得隐藏控件本身。

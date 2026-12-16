@@ -276,15 +276,38 @@ impl<A: Application> AppRuntime<A> {
             sub_hit.layer = unbound_input::PORTAL_LAYER;
             sub_hit.z = sub_hit.z.saturating_add(u32::from(entry.z_base));
         }
-        push_resolved_widget_output(
-            &mut self.collector,
-            entry.key,
-            out,
-            &mut self.icon_atlas,
-            &mut text_ctx,
-            raster_scale,
-            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
-        );
+        let high_contrast = self.ctx.theme == unbound_theme::ThemeKind::HighContrast;
+        if desc.motion == unbound_widgets::OverlayMotionKind::PopupSlide {
+            crate::overlay_motion::with_popup_slide_scope(
+                &mut self.overlay_motion,
+                &mut self.collector,
+                self.ctx.motion_policy,
+                entry.key,
+                desc.rect,
+                unbound_anim::SlideEdge::FromTop,
+                |collector| {
+                    push_resolved_widget_output(
+                        collector,
+                        entry.key,
+                        out,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                        high_contrast,
+                    );
+                },
+            );
+        } else {
+            push_resolved_widget_output(
+                &mut self.collector,
+                entry.key,
+                out,
+                &mut self.icon_atlas,
+                &mut text_ctx,
+                raster_scale,
+                high_contrast,
+            );
+        }
 
         let tooltip_delay_ms = unbound_widgets::TOOLTIP_DELAY_MS as u64;
         let quick_actions: Vec<ActiveContextMenuQuickActionMeta> = desc
@@ -427,16 +450,28 @@ impl<A: Application> AppRuntime<A> {
                 sub_hit.layer = unbound_input::PORTAL_LAYER;
                 sub_hit.z = sub_hit.z.saturating_add(u32::from(entry.z_base));
             }
-            // 将级联子菜单面板与子项热区归属至根菜单节点，确保轻关闭不会误判子菜单为外部点击。
-            push_resolved_widget_output_with_owner(
+            // 二级及更深层级联子菜单默认统一启用 `PopupSlide` + `SlideEdge::FromTop` 滑出动效，
+            // 并将面板与子项热区归属至根菜单节点，确保轻关闭不会误判子菜单为外部点击。
+            let sub_high_contrast = self.ctx.theme == unbound_theme::ThemeKind::HighContrast;
+            crate::overlay_motion::with_popup_slide_scope(
+                &mut self.overlay_motion,
                 &mut self.collector,
+                self.ctx.motion_policy,
                 panel_key,
-                entry.key,
-                sub_out,
-                &mut self.icon_atlas,
-                &mut text_ctx,
-                raster_scale,
-                self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
+                sub_desc.rect,
+                unbound_anim::SlideEdge::FromTop,
+                |collector| {
+                    push_resolved_widget_output_with_owner(
+                        collector,
+                        panel_key,
+                        entry.key,
+                        sub_out,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        raster_scale,
+                        sub_high_contrast,
+                    );
+                },
             );
             levels.push(ActiveContextMenuLevel {
                 panel_key,

@@ -490,6 +490,8 @@ impl InputDropdownState {
 pub struct InputDropdownLayout {
     /// 一级下拉浮层整体外框矩形。
     pub popup_rect: Rect,
+    /// 自适应定位最终选定的落位方向（供滑出动效推导接入锚点边）。
+    pub chosen_placement: Placement,
     /// 列表可视滚动视口矩形。
     pub list_viewport: Rect,
     /// 底部 Footer 整体矩形（不含 1px 分隔线；隐藏时为 `None`）。
@@ -601,23 +603,26 @@ pub fn compute_input_dropdown_layout(desc: &InputDropdownDesc) -> InputDropdownL
     let min_h = (row_h * 3.0 + pad * 2.0 + footer_total_h).min(desired_h);
     let desired_w = desc.anchor_rect.width().max(200.0);
 
-    let popup_rect = if desc.viewport_rect.is_empty() {
-        Rect::new(
-            desc.anchor_rect.origin.x,
-            desc.anchor_rect.max().y + POPUP_GAP,
-            desired_w,
-            desired_h,
+    let (popup_rect, chosen_placement) = if desc.viewport_rect.is_empty() {
+        (
+            Rect::new(
+                desc.anchor_rect.origin.x,
+                desc.anchor_rect.max().y + POPUP_GAP,
+                desired_w,
+                desired_h,
+            ),
+            Placement::BottomStart,
         )
     } else {
-        place_adaptive_popup(
+        let placed = place_adaptive_popup(
             desc.anchor_rect,
             Vec2::new(desired_w, desired_h),
             Vec2::new(desired_w.min(200.0), min_h),
             desc.viewport_rect,
             Placement::BottomStart,
             TOOLTIP_VIEWPORT_MARGIN,
-        )
-        .rect
+        );
+        (placed.rect, placed.chosen_placement)
     };
     let list_h = (popup_rect.height() - pad * 2.0 - footer_total_h).max(0.0);
     let list_viewport = Rect::new(
@@ -666,6 +671,7 @@ pub fn compute_input_dropdown_layout(desc: &InputDropdownDesc) -> InputDropdownL
             .filter(|r| !r.is_empty());
         InputDropdownLayout {
             popup_rect,
+            chosen_placement,
             list_viewport,
             footer_rect: Some(footer_rect),
             footer_divider_rect: Some(footer_divider_rect),
@@ -676,6 +682,7 @@ pub fn compute_input_dropdown_layout(desc: &InputDropdownDesc) -> InputDropdownL
     } else {
         InputDropdownLayout {
             popup_rect,
+            chosen_placement,
             list_viewport,
             footer_rect: None,
             footer_divider_rect: None,
@@ -1018,8 +1025,10 @@ where
         .with_radius(desc.style.corner_radius)
         .with_shadow(desc.style.shadow_blur)
         .with_override_opt(effective_override);
-    let mut overlay =
-        OverlaySurface::popover(overlay_key, layout.popup_rect).with_surface_chrome(chrome);
+    let mut overlay = OverlaySurface::popover(overlay_key, layout.popup_rect)
+        .with_surface_chrome(chrome)
+        .with_motion(crate::overlay::OverlayMotionKind::PopupSlide)
+        .with_placement(layout.chosen_placement);
     overlay.hits.push(
         HitRegion::new(overlay_key, CONTROL_LAYER, 0, layout.popup_rect)
             .with_cursor(CursorKind::Default),

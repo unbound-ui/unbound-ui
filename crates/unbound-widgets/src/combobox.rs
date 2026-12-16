@@ -15,7 +15,7 @@ use unbound_text::GlyphQuad;
 use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_theme::Token;
 
-use crate::overlay::{Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
+use crate::overlay::{OverlayMotionKind, PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
 use crate::primitive::{chevron_down_strokes, glyphs as emit_glyphs, outlined, surface};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
@@ -90,6 +90,8 @@ pub struct ComboboxDesc {
     pub z: u16,
     /// 可选局部表面材质覆写逃生舱（ADR-0085）。
     pub surface_override: Option<SurfaceOverride>,
+    /// 可选外部逻辑视口矩形；声明式运行时会自动注入当前窗口真实视口，供弹出列表贴底翻转判定。
+    pub viewport: Option<Rect>,
 }
 
 impl ComboboxDesc {
@@ -105,6 +107,7 @@ impl ComboboxDesc {
             disabled: false,
             z: 740,
             surface_override: None,
+            viewport: None,
         }
     }
 
@@ -112,6 +115,13 @@ impl ComboboxDesc {
     #[must_use]
     pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
         self.surface_override = Some(surface_override);
+        self
+    }
+
+    /// 显式指定用于弹出列表自适应定位与贴底翻转判定的逻辑视口矩形。
+    #[must_use]
+    pub const fn with_viewport(mut self, viewport: Rect) -> Self {
+        self.viewport = Some(viewport);
         self
     }
 
@@ -133,9 +143,9 @@ impl ComboboxDesc {
         Vec2::new(self.rect.size.x, rows * COMBO_ROW + COMBO_PADDING * 2.0)
     }
 
-    /// 按窗口可用高度自适应放置弹出列表，并约束在 `viewport` 安全边距内。
+    /// 按窗口可用高度自适应放置弹出列表，返回含最终落位方向的完整 [`PlacedPopup`]。
     #[must_use]
-    pub fn popup_rect(&self, viewport: Rect) -> Rect {
+    pub fn placed_popup(&self, viewport: Rect) -> PlacedPopup {
         let natural = self.popup_size();
         let min_h = (COMBO_ROW * 3.0 + COMBO_PADDING * 2.0).min(natural.y);
         place_adaptive_popup(
@@ -146,7 +156,12 @@ impl ComboboxDesc {
             Placement::BottomStart,
             TOOLTIP_VIEWPORT_MARGIN,
         )
-        .rect
+    }
+
+    /// 按窗口可用高度自适应放置弹出列表，并约束在 `viewport` 安全边距内。
+    #[must_use]
+    pub fn popup_rect(&self, viewport: Rect) -> Rect {
+        self.placed_popup(viewport).rect
     }
 }
 
@@ -757,13 +772,36 @@ pub fn emit_combobox_popup(
     hovered: Option<usize>,
     glyphs: &mut [GlyphQuad],
 ) -> WidgetOutput {
+    emit_combobox_popup_with_placement(
+        desc,
+        state,
+        popup,
+        Placement::BottomStart,
+        hovered,
+        glyphs,
+    )
+}
+
+/// 携带自适应落位方向发射组合框弹出列表，供运行时按翻转方向镜像滑出动效。
+#[must_use]
+pub fn emit_combobox_popup_with_placement(
+    desc: &ComboboxDesc,
+    state: &ComboboxState,
+    popup: Rect,
+    placement: Placement,
+    hovered: Option<usize>,
+    glyphs: &mut [GlyphQuad],
+) -> WidgetOutput {
     let overlay_key = 0x4342_4F56_0001u64;
     let chrome = SurfaceChrome::overlay(popup, 0)
         .with_node(overlay_key)
         .with_radius(COMBO_POPUP_RADIUS)
         .with_shadow(crate::overlay::ACRYLIC_OVERLAY_SHADOW)
         .with_override_opt(desc.surface_override);
-    let mut overlay = crate::OverlaySurface::menu(overlay_key, popup).with_surface_chrome(chrome);
+    let mut overlay = crate::OverlaySurface::menu(overlay_key, popup)
+        .with_surface_chrome(chrome)
+        .with_motion(OverlayMotionKind::PopupSlide)
+        .with_placement(placement);
 
     let list_viewport = Rect::new(
         popup.origin.x + COMBO_ROW_INSET,

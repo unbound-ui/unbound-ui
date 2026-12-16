@@ -3784,26 +3784,31 @@ impl WorkspaceWindowShell {
                         TOOLTIP_VIEWPORT_MARGIN,
                     );
                     let entry = OverlayEntry::menu(popup_key, anchor_key, placed.rect);
+                    let slide_edge = crate::overlay_motion::slide_edge_from_placement(Some(
+                        placed.chosen_placement,
+                    ));
 
-                    root_ui.overlay_layer(popup_key, entry, |menu_ui| {
-                        let list_desc = RawNodeDesc::container()
-                            .width(Dim::percent(100.0))
-                            .padding(Edges::all(pad))
-                            .gap(row_gap);
-                        menu_ui.adaptive_scroll_view_with(
-                            mix_key(popup_key, 1),
-                            list_desc,
-                            ScrollPersistence::Ephemeral,
-                            |list| {
-                                for item in &items {
-                                    let item_key =
-                                        workspace_overflow_item_node(group_key, item.slot_id);
-                                    let btn =
-                                        ButtonDesc::list_item(item.title.clone(), item.active);
-                                    list.button(item_key, btn);
-                                }
-                            },
-                        );
+                    root_ui.popup_slide_scope(popup_key, placed.rect, slide_edge, |scope_ui| {
+                        scope_ui.overlay_layer(popup_key, entry, |menu_ui| {
+                            let list_desc = RawNodeDesc::container()
+                                .width(Dim::percent(100.0))
+                                .padding(Edges::all(pad))
+                                .gap(row_gap);
+                            menu_ui.adaptive_scroll_view_with(
+                                mix_key(popup_key, 1),
+                                list_desc,
+                                ScrollPersistence::Ephemeral,
+                                |list| {
+                                    for item in &items {
+                                        let item_key =
+                                            workspace_overflow_item_node(group_key, item.slot_id);
+                                        let btn =
+                                            ButtonDesc::list_item(item.title.clone(), item.active);
+                                        list.button(item_key, btn);
+                                    }
+                                },
+                            );
+                        });
                     });
                 }
             }

@@ -2110,7 +2110,10 @@ fn emit_dropdown_overlay<F>(
         .with_node(overlay_key)
         .with_radius(SEARCH_BOX_POPUP_RADIUS)
         .with_shadow(ACRYLIC_OVERLAY_SHADOW);
-    let mut overlay = OverlaySurface::popover(overlay_key, popup_rect).with_surface_chrome(chrome);
+    let mut overlay = OverlaySurface::popover(overlay_key, popup_rect)
+        .with_surface_chrome(chrome)
+        .with_motion(crate::overlay::OverlayMotionKind::PopupSlide)
+        .with_placement(placed.chosen_placement);
 
     let list_viewport = Rect::new(
         popup_rect.origin.x + SEARCH_BOX_POPUP_PADDING,
