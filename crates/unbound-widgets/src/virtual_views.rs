@@ -25,7 +25,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::WidgetOutput;
+use crate::{PointerPhase, WidgetOutput};
 use crate::primitive::{glyphs, surface};
 use crate::scroll::ScrollViewDesc;
 
@@ -569,6 +569,8 @@ pub struct VirtualRowTokens {
     pub row: Token,
     /// 悬停行表面背景。
     pub hover: Token,
+    /// 按下行表面背景。
+    pub pressed: Token,
     /// 选中行表面背景。
     pub selected: Token,
     /// 行文本。
@@ -582,10 +584,11 @@ impl VirtualRowTokens {
     #[must_use]
     pub fn standard() -> Self {
         Self {
-            // 常态行背景透明透出父级底板，仅在悬停/选中态绘制薄纱，保留图元槽位。
+            // 常态行背景透明透出父级底板，仅在悬停/按下/选中态绘制薄纱，保留图元槽位。
             row: Token::NONE,
             hover: Token::HOVER,
-            selected: Token::HOVER,
+            pressed: Token::PRESSED,
+            selected: Token::NAV_SELECTED,
             text: Token::TEXT_PRIMARY,
             rule: Token::DIVIDER,
         }
@@ -602,14 +605,31 @@ pub fn emit_virtual_row(
     tokens: VirtualRowTokens,
     z: u16,
 ) -> WidgetOutput {
+    let phase = if hovered {
+        PointerPhase::Hovered
+    } else {
+        PointerPhase::Idle
+    };
+    emit_virtual_row_with_phase(rect, row_glyphs, selected, phase, tokens, z)
+}
+
+/// 输出带完整指针阶段（Idle / Hovered / Pressed）反馈的单个虚拟行。
+#[must_use]
+pub fn emit_virtual_row_with_phase(
+    rect: Rect,
+    row_glyphs: &[GlyphQuad],
+    selected: bool,
+    phase: PointerPhase,
+    tokens: VirtualRowTokens,
+    z: u16,
+) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(3 + row_glyphs.len());
     let mut payloads = Vec::with_capacity(row_glyphs.len());
-    let fill = if selected {
-        tokens.selected
-    } else if hovered {
-        tokens.hover
-    } else {
-        tokens.row
+    let fill = match phase {
+        PointerPhase::Pressed => tokens.pressed,
+        PointerPhase::Hovered if !selected => tokens.hover,
+        _ if selected => tokens.selected,
+        _ => tokens.row,
     };
     primitives.push(surface(rect, 0.0, fill, z));
     primitives.push(line(
@@ -751,6 +771,30 @@ mod tests {
         let a11y = output.a11y.expect("virtual row must emit a11y node");
         assert_eq!(a11y.role, Role::ListItem);
         assert!(!a11y.label.is_empty());
+    }
+
+    #[test]
+    fn virtual_row_emits_distinct_hover_pressed_selected_tokens_with_constant_shape() {
+        let rect = Rect::new(0.0, 0.0, 240.0, 40.0);
+        let tokens = VirtualRowTokens::standard();
+        let idle = emit_virtual_row_with_phase(rect, &[], false, PointerPhase::Idle, tokens, 10);
+        let hovered =
+            emit_virtual_row_with_phase(rect, &[], false, PointerPhase::Hovered, tokens, 10);
+        let pressed =
+            emit_virtual_row_with_phase(rect, &[], false, PointerPhase::Pressed, tokens, 10);
+        let selected =
+            emit_virtual_row_with_phase(rect, &[], true, PointerPhase::Idle, tokens, 10);
+
+        assert_eq!(idle.primitives.len(), hovered.primitives.len());
+        assert_eq!(idle.primitives.len(), pressed.primitives.len());
+        assert_eq!(idle.primitives.len(), selected.primitives.len());
+        assert_eq!(idle.primitives[0].fill_token_or_uv, u32::from(Token::NONE.raw()));
+        assert_eq!(hovered.primitives[0].fill_token_or_uv, u32::from(Token::HOVER.raw()));
+        assert_eq!(pressed.primitives[0].fill_token_or_uv, u32::from(Token::PRESSED.raw()));
+        assert_eq!(
+            selected.primitives[0].fill_token_or_uv,
+            u32::from(Token::NAV_SELECTED.raw())
+        );
     }
 
     #[test]

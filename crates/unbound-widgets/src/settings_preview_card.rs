@@ -1542,8 +1542,8 @@ mod tests {
             rect,
         );
 
-        // 索引 6=微型窗口主体，14=窗口阴影，15=顶部高光，16=浮层阴影，17=浮层主体。
-        assert!(acrylic.primitives[6].opacity() < 0.9);
+        // 索引 6=微型窗口主体（Card 角色由令牌自带 alpha，图元 opacity=1.0），14=窗口阴影，15=顶部高光，16=浮层阴影，17=浮层主体（Overlay）。
+        assert!((acrylic.primitives[6].opacity() - 1.0).abs() < 0.02);
         assert!(acrylic.primitives[14].opacity() > 0.0);
         assert_eq!(acrylic.primitives[15].opacity(), 0.0);
         assert!(acrylic.primitives[17].opacity() < 0.9);
@@ -1553,7 +1553,7 @@ mod tests {
         assert_eq!(solid.primitives[15].opacity(), 0.0);
         assert!((solid.primitives[17].opacity() - 1.0).abs() < 0.02);
 
-        assert!(translucent.primitives[6].opacity() < 0.9);
+        assert!((translucent.primitives[6].opacity() - 1.0).abs() < 0.02);
         assert!(translucent.primitives[14].opacity() > 0.0);
         assert_eq!(translucent.primitives[15].opacity(), 0.0);
         assert!(translucent.primitives[17].opacity() < 0.9);
@@ -1578,9 +1578,11 @@ mod tests {
                 .with_transparency(true),
             rect,
         );
-        // 索引 6 对应微型应用窗口卡片主体。
+        // 索引 6 对应微型应用窗口卡片主体（Card 角色图元 opacity 保持 1.0）；索引 17 对应浮层主体（Overlay 随透明度切换）。
         assert!((opaque.primitives[6].opacity() - 1.0).abs() < 0.02);
-        assert!(translucent.primitives[6].opacity() < 0.9);
+        assert!((translucent.primitives[6].opacity() - 1.0).abs() < 0.02);
+        assert!((opaque.primitives[17].opacity() - 1.0).abs() < 0.02);
+        assert!(translucent.primitives[17].opacity() < 0.9);
     }
 
     #[test]

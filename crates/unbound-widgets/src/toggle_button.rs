@@ -135,7 +135,7 @@ pub fn emit_toggle_button_with_glyphs(
     } else if control.phase == PointerPhase::Pressed {
         // ToggleButtonBackgroundPressed = ControlFillColorTertiary；
         // ToggleButtonBorderBrushPressed = ControlStrokeColorDefault。
-        (Token::SURFACE_SUNKEN, Token::CONTROL_STROKE)
+        (Token::CONTROL_PRESSED, Token::CONTROL_STROKE)
     } else if control.phase == PointerPhase::Hovered {
         // ToggleButtonBackgroundPointerOver = ControlFillColorSecondary。
         (Token::CONTROL_HOVER, Token::CONTROL_STROKE)

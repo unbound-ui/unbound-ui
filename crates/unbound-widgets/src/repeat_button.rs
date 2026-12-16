@@ -1,7 +1,7 @@
 //! RepeatButton：按住后持续触发的按钮。
 //!
 //! 视觉与标准 [`crate::button::Button`] 完全一致（4px 圆角、32px 标准高度、
-//! `CONTROL_FILL` / `CONTROL_HOVER` / `SURFACE_SUNKEN` 三态），差异只在行为：
+//! `CONTROL_FILL` / `CONTROL_HOVER` / `CONTROL_PRESSED` 三态），差异只在行为：
 //! 按下后先等待 `repeat_delay_ms`，随后每隔 `repeat_interval_ms` 触发一次。
 //! 节奏计算是描述符上的纯函数，便于在没有时钟的测试里直接验证。
 
@@ -232,7 +232,7 @@ pub fn emit_repeat_button(
     let fill = if disabled {
         Token::CONTROL_DISABLED_BG
     } else if control.phase == PointerPhase::Pressed || held {
-        Token::SURFACE_SUNKEN
+        Token::CONTROL_PRESSED
     } else if control.phase == PointerPhase::Hovered {
         Token::CONTROL_HOVER
     } else {

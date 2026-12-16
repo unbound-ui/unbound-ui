@@ -794,12 +794,9 @@ pub fn emit_settings_card(
     } else {
         (Token::CARD_BG, Token::CARD_BORDER)
     };
-    let hover_edge_opacity =
-        if desc.is_click_enabled && !disabled && control.phase == PointerPhase::Hovered {
-            1.0
-        } else {
-            0.0
-        };
+    // 单表面所有权（ADR-0132）：外框已携带 1px `CARD_BORDER` / `CARD_BORDER_HOVER` 描边，
+    // 顶/底边线保留 0 透明度占位图元以维持 24 态 `stable_shape` 图元数恒定，避免同像素双叠变黑。
+    let hover_edge_opacity = 0.0;
 
     let mut primitives = Vec::with_capacity(
         16 + header_glyphs.len() + description_glyphs.len() + action_glyphs.len(),
@@ -1128,7 +1125,7 @@ mod tests {
         assert_eq!(out.surfaces.len(), 1);
         assert_eq!(out.surfaces[0].role, SurfaceRole::Card);
 
-        // Acrylic：0 常驻模糊 Pass + 半透明底板（不再叠加 1px 顶部微高光白线）
+        // Acrylic：0 常驻模糊 Pass + 由 CARD_BG 令牌自带 alpha（ADR-0128 图元 opacity 为 1.0，不再叠加 1px 顶部微高光白线）
         let mut acrylic = SceneCollector::new(0);
         acrylic.set_surface_context(SurfaceContext {
             theme: ThemeKind::Dark,
@@ -1138,7 +1135,7 @@ mod tests {
         });
         acrylic.push(10, out.clone());
         assert!(acrylic.backdrops.is_empty());
-        assert!(acrylic.primitives[0].opacity() < 1.0);
+        assert_eq!(acrylic.primitives[0].opacity(), 1.0);
         assert!(
             acrylic
                 .primitives
@@ -1291,9 +1288,10 @@ mod tests {
             hovered.primitives[1].fill_token_or_uv,
             u32::from(Token::CARD_BORDER_HOVER_BOTTOM.raw())
         );
+        // 悬停顶/底边线保持 0 透明度占位，消除与外框同像素双叠变黑。
         assert_eq!(idle.primitives[0].z_and_opacity & 0xFFFF, 0);
-        assert_eq!(hovered.primitives[0].z_and_opacity & 0xFFFF, 0xFFFF);
-        assert_eq!(hovered.primitives[1].z_and_opacity & 0xFFFF, 0xFFFF);
+        assert_eq!(hovered.primitives[0].z_and_opacity & 0xFFFF, 0);
+        assert_eq!(hovered.primitives[1].z_and_opacity & 0xFFFF, 0);
         assert_eq!(pressed.primitives[0].z_and_opacity & 0xFFFF, 0);
 
         // 24 态 stable_shape 图元数严格恒定。

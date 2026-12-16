@@ -167,6 +167,7 @@ pub fn emit_items_view(
     let z = desc.z;
     let disabled = control.disabled || desc.disabled;
     let hovered = !disabled && control.phase == PointerPhase::Hovered;
+    let pressed = !disabled && control.phase == PointerPhase::Pressed;
 
     let mut primitives = Vec::with_capacity(3 + desc.items * 2 + item_glyphs.len());
     let mut payloads = Vec::with_capacity(item_glyphs.len());
@@ -206,8 +207,10 @@ pub fn emit_items_view(
                 Token::CONTROL_DISABLED_BG
             } else if selected {
                 Token::PRIMARY_SOFT
+            } else if pressed {
+                Token::PRESSED
             } else if hovered {
-                Token::CONTROL_HOVER
+                Token::HOVER
             } else {
                 Token::CARD_BG
             },
@@ -388,5 +391,37 @@ mod tests {
             unbound_gpu::data::PrimType::Stroke
         );
         assert_eq!(idle_outline.opacity(), 0.0);
+    }
+
+    #[test]
+    fn items_view_hover_and_pressed_use_calibrated_subtle_tokens() {
+        let desc = ItemsViewDesc::new(Rect::new(0.0, 0.0, 260.0, 140.0), 4);
+        let hovered = emit_items_view(
+            1,
+            &desc,
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &mut [],
+        );
+        let pressed = emit_items_view(
+            1,
+            &desc,
+            ControlState {
+                phase: PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+            &mut [],
+        );
+        assert_eq!(hovered.primitives.len(), pressed.primitives.len());
+        assert_eq!(
+            hovered.primitives[1].fill_token_or_uv,
+            u32::from(Token::HOVER.raw())
+        );
+        assert_eq!(
+            pressed.primitives[1].fill_token_or_uv,
+            u32::from(Token::PRESSED.raw())
+        );
     }
 }
