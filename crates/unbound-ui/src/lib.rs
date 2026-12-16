@@ -673,14 +673,9 @@ mod a11y_facade_tests {
                 variant: super::IconVariant::Regular,
             },
             super::IconLayerColor::Foreground,
-            super::RigLayerMotion {
-                waveform: super::RigWaveform::PingPong,
-                pivot: super::Vec2::new(0.5, 0.5),
-                translate_peak: super::Vec2::ZERO,
-                rotation_peak_rad: 0.2,
-                scale_delta_peak: super::Vec2::ZERO,
-                phase_offset: 0.0,
-            },
+            super::RigLayerMotion::STATIC
+                .with_rotation_rad(0.2)
+                .with_waveform(super::RigWaveform::PingPong),
         )]);
         let layered = rig.evaluate(0.5);
         assert_eq!(layered.layers.len(), 1);

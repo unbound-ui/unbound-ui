@@ -17,7 +17,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_anim::{
     IconHoverBudgetManager, IconMotionEvent, IconMotionOverride, IconMotionSample,
     IconMotionSlotKey, IconMotionSpec, IconMotionTier, MotionCategory, MotionPolicy,
-    OneShotTrigger,
+    OneShotTrigger, RotationExemption,
 };
 use unbound_gpu::data::{GpuTransform, TRANSFORM_ANIMATED_BIT, TRANSFORM_INDEX_MASK};
 use unbound_icons::{
@@ -384,6 +384,9 @@ impl IconMotionController {
             let eff_spec = match binding.override_mode {
                 IconMotionOverride::Disabled => None,
                 IconMotionOverride::Default => binding.slot.clamp_spec(binding.spec),
+                IconMotionOverride::Profile(profile) => {
+                    binding.slot.clamp_spec(profile.default_spec())
+                }
                 IconMotionOverride::Preset(preset) => {
                     binding.slot.clamp_spec(preset.default_spec())
                 }
@@ -430,9 +433,9 @@ impl IconMotionController {
                 .secondary_spec
                 .and_then(|sec| match binding.override_mode {
                     IconMotionOverride::Disabled => None,
-                    IconMotionOverride::Default | IconMotionOverride::Preset(_) => {
-                        binding.slot.clamp_spec(sec)
-                    }
+                    IconMotionOverride::Default
+                    | IconMotionOverride::Profile(_)
+                    | IconMotionOverride::Preset(_) => binding.slot.clamp_spec(sec),
                 });
             let sec_key =
                 IconMotionSlotKey::new(owner_node_key, binding.slot_id ^ SECONDARY_SLOT_BIT);
@@ -686,13 +689,13 @@ impl IconMotionController {
                         continue;
                     }
                     IconMotionRig::Layered(rig_spec) => {
-                        let is_state_morph = matches!(eff_spec, IconMotionSpec::StateMorph { .. });
+                        let exemption = RotationExemption::for_spec_and_profile(eff_spec, None);
                         let layered = evaluate_clamped_layered_rig(
                             rig_spec,
                             outcome.progress,
                             cmd.rect.width().min(cmd.rect.height()),
                             max_tier,
-                            is_state_morph,
+                            exemption,
                         );
                         cmd.source = IconSource::Layered(layered);
                         // 若父容器有变换，为子层合成提供父变换索引；否则保持 0，由 IconEmitContext 按需仅给动层压入变换。
@@ -718,9 +721,9 @@ impl IconMotionController {
             }
 
             // Tier A：经槽位 `max_tier` 硬钳制后压入 1 条组合 `GpuTransform` 写回 `cmd.transform_idx`。
-            let is_state_morph = matches!(eff_spec, IconMotionSpec::StateMorph { .. });
+            let exemption = RotationExemption::for_spec_and_profile(eff_spec, None);
             let sample = evaluate_tier_a_sample(eff_spec, max_tier, outcome.progress);
-            let clamped = max_tier.clamp_sample(sample, is_state_morph);
+            let clamped = max_tier.clamp_sample(sample, exemption);
             if is_sample_identity(clamped) {
                 cmd.transform_idx = 0;
                 continue;
@@ -840,7 +843,7 @@ fn evaluate_clamped_layered_rig(
     progress: f32,
     icon_side_dp: f32,
     max_tier: IconMotionTier,
-    state_morph_exempt: bool,
+    exemption: RotationExemption,
 ) -> LayeredIconSource {
     let mut layered = rig_spec.to_layered_source(progress);
     let side = icon_side_dp.max(1.0);
@@ -855,8 +858,7 @@ fn evaluate_clamped_layered_rig(
         let clamped_dp = max_tier.clamp_translate_dp(delta_dp);
         layer.transform = IconLayerTransform {
             translate: Vec2::new(clamped_dp.x / side, clamped_dp.y / side),
-            rotation_rad: max_tier
-                .clamp_rotation_rad(layer.transform.rotation_rad, state_morph_exempt),
+            rotation_rad: max_tier.clamp_rotation_rad(layer.transform.rotation_rad, exemption),
             scale_xy: max_tier.clamp_scale_xy(layer.transform.scale_xy),
             pivot: layer.transform.pivot,
         };

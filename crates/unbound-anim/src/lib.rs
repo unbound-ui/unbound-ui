@@ -28,11 +28,12 @@ pub use collapsible_pane::{CollapsiblePaneAnimator, CollapsiblePaneTransition};
 pub use icon_motion::{
     AmbientLoopKind, COOLDOWN_LONG_MS, COOLDOWN_STANDARD_MS, CooldownToken, DWELL_SHORT_MS,
     DWELL_STANDARD_MS, DwellToken, ENTER_DELAY_INTENT_MS, ENTER_DELAY_MICRO_MS, EnterDelayToken,
-    IconHoverBudgetManager, IconMotionEvent, IconMotionLimits, IconMotionOverride, IconMotionPhase,
-    IconMotionSample, IconMotionSlot, IconMotionSlotKey, IconMotionSpec, IconMotionState,
-    IconMotionStepOutcome, IconMotionTier, InterruptPolicy, LoopCapToken,
-    MAX_CONCURRENT_HOVER_ICONS, MAX_HOVER_LOOP_CYCLES, MAX_HOVER_LOOP_SECS, MorphTrigger,
-    OneShotPlayback, OneShotTrigger, SemanticIconMotion, TriggerPriority, effective_exit_duration,
+    FlipAxis, IconHoverBudgetManager, IconMotionEvent, IconMotionLimits, IconMotionOverride,
+    IconMotionPhase, IconMotionProfile, IconMotionSample, IconMotionSlot, IconMotionSlotKey,
+    IconMotionSpec, IconMotionState, IconMotionStepOutcome, IconMotionTier, InterruptPolicy,
+    LoopCapToken, MAX_CONCURRENT_HOVER_ICONS, MAX_HOVER_LOOP_CYCLES, MAX_HOVER_LOOP_SECS,
+    MorphTrigger, NudgeDirection, OneShotPlayback, OneShotTrigger, RotationDirection,
+    RotationExemption, SemanticIconMotion, TriggerPriority, effective_exit_duration,
 };
 pub use layout_transition::{
     ENTER_INITIAL_SCALE, EXIT_TARGET_SCALE, ExitingLayoutItem, LayoutEnterHint, LayoutItemSnapshot,

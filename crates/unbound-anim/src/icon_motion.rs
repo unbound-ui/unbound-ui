@@ -49,8 +49,358 @@ pub const COOLDOWN_LONG_MS: u32 = 700;
 /// `StateMorph` 临界阻尼弹簧无量纲收敛时间常数（`(1 + ωt)e^(-ωt) <= 0.005` 对应 `ωt ≈ 7.4`）。
 const CRITICALLY_DAMPED_SETTLE_OMEGA_T: f32 = 7.4;
 
-/// M2 方向状态旋转（如展开/折叠箭头 `90°` / `180°`）允许的最大豁免角度（度）。
-const STATE_MORPH_MAX_ROTATION_DEG: f32 = 180.0;
+/// 图标旋转角度的结构化豁免档位（ADR-0134）。
+///
+/// - M0 / M1 始终强制 `0°` 铁律，忽略任何豁免；
+/// - M2 / M3 在 [`Self::None`] 下维持 `12°` / `25°` 硬钳制；
+/// - 仅对 `StateMorph` 与显式旋转类 `OneShot::PlayOnce` 按档位放行 `90°` / `180°` / `360°`。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RotationExemption {
+    /// 无豁免：遵循当前档位常规角度上限（M2 `12°` / M3 `25°`）。
+    #[default]
+    None,
+    /// 放行至 `±90°`（如 `QuarterTurn` 或 90° 展开指示器）。
+    Quarter90,
+    /// 放行至 `±180°`（如 `HalfTurn` 或 180° 状态旋转）。
+    Half180,
+    /// 放行至 `±360°`（如 `Spin` 单次整圈旋转）。
+    Full360,
+}
+
+impl RotationExemption {
+    /// 返回该豁免档位对应的最大允许旋转角度（度）；[`Self::None`] 返回 `0.0`。
+    #[must_use]
+    pub const fn max_deg(self) -> f32 {
+        match self {
+            Self::None => 0.0,
+            Self::Quarter90 => 90.0,
+            Self::Half180 => 180.0,
+            Self::Full360 => 360.0,
+        }
+    }
+
+    /// 依据 [`IconMotionSpec`] 与可选 [`IconMotionProfile`] 计算合法的结构化旋转豁免档位。
+    ///
+    /// 严格守住 ADR-0134 边界：
+    /// - `StateMorph`：默认放行 [`Self::Half180`]（90° / 180° 状态旋转）；
+    /// - `OneShot::PlayOnce`：仅当显式指定旋转类预设（`QuarterTurn` / `HalfTurn` / `Spin`）时放行对应档位；
+    /// - `OneShot::PingPong`、`AmbientLoop` 及非旋转预设一律返回 [`Self::None`]。
+    #[must_use]
+    pub const fn for_spec_and_profile(
+        spec: IconMotionSpec,
+        profile: Option<IconMotionProfile>,
+    ) -> Self {
+        match spec {
+            IconMotionSpec::StateMorph { .. } => Self::Half180,
+            IconMotionSpec::OneShot {
+                playback: OneShotPlayback::PlayOnce,
+                ..
+            } => match profile {
+                Some(p) => p.rotation_exemption(),
+                None => Self::None,
+            },
+            IconMotionSpec::OneShot {
+                playback: OneShotPlayback::PingPong,
+                ..
+            }
+            | IconMotionSpec::AmbientLoop { .. } => Self::None,
+        }
+    }
+}
+
+/// 旋转方向（用于 [`IconMotionProfile::Spin`] / `HalfTurn` / `QuarterTurn`）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RotationDirection {
+    /// 顺时针旋转（正向角度）。
+    #[default]
+    Clockwise,
+    /// 逆时针旋转（负向角度）。
+    CounterClockwise,
+}
+
+impl RotationDirection {
+    /// 返回旋转方向符号（顺时针 `+1.0`，逆时针 `-1.0`）。
+    #[must_use]
+    pub const fn sign(self) -> f32 {
+        match self {
+            Self::Clockwise => 1.0,
+            Self::CounterClockwise => -1.0,
+        }
+    }
+}
+
+/// 四向轻推方向（用于 [`IconMotionProfile::Nudge`]）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum NudgeDirection {
+    /// 向左轻推（`-X`）。
+    Left,
+    /// 向右轻推（`+X`）。
+    Right,
+    /// 向上轻推（`-Y`）。
+    Up,
+    /// 向下轻推（`+Y`）。
+    Down,
+}
+
+impl NudgeDirection {
+    /// 返回单位方向向量。
+    #[must_use]
+    pub const fn unit_vec(self) -> Vec2 {
+        match self {
+            Self::Left => Vec2::new(-1.0, 0.0),
+            Self::Right => Vec2::new(1.0, 0.0),
+            Self::Up => Vec2::new(0.0, -1.0),
+            Self::Down => Vec2::new(0.0, 1.0),
+        }
+    }
+}
+
+/// 镜像翻转轴向（用于 [`IconMotionProfile::Flip`]）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FlipAxis {
+    /// 水平翻转（沿 Y 轴镜像，缩放 X 轴）。
+    #[default]
+    Horizontal,
+    /// 垂直翻转（沿 X 轴镜像，缩放 Y 轴）。
+    Vertical,
+}
+
+/// Tier A 通用几何动作预设族（纯数据 `Copy`，与触发生命周期 [`IconMotionSpec`] 正交解耦）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum IconMotionProfile {
+    /// 默认轻浮微缩（向上微抬 + 轻缩放）。
+    #[default]
+    Lift,
+    /// 弹性微弹（轻压蓄力后上弹回落）。
+    Bounce,
+    /// 单次 360° 旋转（`OneShot::PlayOnce`，按方向顺/逆时针整圈回正）。
+    Spin { direction: RotationDirection },
+    /// 单次 ±180° 半圈翻转旋转（`OneShot::PlayOnce`）。
+    HalfTurn { direction: RotationDirection },
+    /// 单次 ±90° 四分之一圈旋转（`OneShot::PlayOnce`）。
+    QuarterTurn { direction: RotationDirection },
+    /// 阻尼轻摇摆（绕中心左右往返轻摆）。
+    Wiggle,
+    /// 四向轻推（沿指定方向轻移后回位）。
+    Nudge { direction: NudgeDirection },
+    /// 轴向缩放镜像翻转（沿指定轴收窄再展开）。
+    Flip { axis: FlipAxis },
+    /// 微脉冲缩放（中心轻度呼吸放大回位）。
+    PulseScale,
+}
+
+impl IconMotionProfile {
+    /// 返回该几何动作预设对应的结构化旋转豁免档位。
+    #[must_use]
+    pub const fn rotation_exemption(self) -> RotationExemption {
+        match self {
+            Self::Spin { .. } => RotationExemption::Full360,
+            Self::HalfTurn { .. } => RotationExemption::Half180,
+            Self::QuarterTurn { .. } => RotationExemption::Quarter90,
+            Self::Lift
+            | Self::Bounce
+            | Self::Wiggle
+            | Self::Nudge { .. }
+            | Self::Flip { .. }
+            | Self::PulseScale => RotationExemption::None,
+        }
+    }
+
+    /// 返回该几何动作预设的建议最低动效档位。
+    #[must_use]
+    pub const fn recommended_tier(self) -> IconMotionTier {
+        match self {
+            Self::Lift | Self::Nudge { .. } | Self::PulseScale => IconMotionTier::M2,
+            Self::Bounce
+            | Self::Spin { .. }
+            | Self::HalfTurn { .. }
+            | Self::QuarterTurn { .. }
+            | Self::Wiggle
+            | Self::Flip { .. } => IconMotionTier::M3,
+        }
+    }
+
+    /// 返回该几何动作预设对应的默认触发生命周期 [`IconMotionSpec`]。
+    ///
+    /// - 旋转类预设固定采用 `OneShot::PlayOnce`，以便在运行期合法命中 [`RotationExemption`]；
+    /// - 非旋转类预设采用有界 `OneShot`（往返或首尾归零包络），绝不产生无界循环。
+    #[must_use]
+    pub const fn default_spec(self) -> IconMotionSpec {
+        match self {
+            Self::Lift => IconMotionSpec::OneShot {
+                category: MotionCategory::Decorative,
+                trigger: OneShotTrigger::HoverEnter,
+                playback: OneShotPlayback::PingPong,
+                duration: DurationToken::Quick,
+                easing: EasingToken::FastOutSlowIn,
+                enter_delay: EnterDelayToken::None,
+                cooldown: CooldownToken::Standard,
+                interrupt: InterruptPolicy::FinishCurrent,
+            },
+            Self::Bounce | Self::Wiggle => IconMotionSpec::OneShot {
+                category: MotionCategory::Decorative,
+                trigger: OneShotTrigger::HoverEnter,
+                playback: OneShotPlayback::PlayOnce,
+                duration: DurationToken::Medium,
+                easing: EasingToken::Linear,
+                enter_delay: EnterDelayToken::Micro,
+                cooldown: CooldownToken::Standard,
+                interrupt: InterruptPolicy::FinishCurrent,
+            },
+            Self::Spin { .. } | Self::HalfTurn { .. } => IconMotionSpec::OneShot {
+                category: MotionCategory::Decorative,
+                trigger: OneShotTrigger::HoverEnter,
+                playback: OneShotPlayback::PlayOnce,
+                duration: DurationToken::Medium,
+                easing: EasingToken::FastOutSlowIn,
+                enter_delay: EnterDelayToken::Micro,
+                cooldown: CooldownToken::Standard,
+                interrupt: InterruptPolicy::FinishCurrent,
+            },
+            Self::QuarterTurn { .. } => IconMotionSpec::OneShot {
+                category: MotionCategory::Decorative,
+                trigger: OneShotTrigger::HoverEnter,
+                playback: OneShotPlayback::PlayOnce,
+                duration: DurationToken::Short,
+                easing: EasingToken::FastOutSlowIn,
+                enter_delay: EnterDelayToken::Micro,
+                cooldown: CooldownToken::Standard,
+                interrupt: InterruptPolicy::FinishCurrent,
+            },
+            Self::Nudge { .. } | Self::Flip { .. } | Self::PulseScale => IconMotionSpec::OneShot {
+                category: MotionCategory::Decorative,
+                trigger: OneShotTrigger::HoverEnter,
+                playback: OneShotPlayback::PingPong,
+                duration: DurationToken::Short,
+                easing: EasingToken::FastOutSlowIn,
+                enter_delay: EnterDelayToken::Micro,
+                cooldown: CooldownToken::Standard,
+                interrupt: InterruptPolicy::FinishCurrent,
+            },
+        }
+    }
+
+    /// 在归一化进度 `progress ∈ [0.0, 1.0]` 与指定档位上求值受钳制的 [`IconMotionSample`]。
+    ///
+    /// - `M0`、非有限进度或 `progress <= 0.0` 恒返回 [`IconMotionSample::IDENTITY`]；
+    /// - 输出自动经过 `tier.clamp_sample(..., self.rotation_exemption())` 硬钳制。
+    #[must_use]
+    pub fn evaluate(self, progress: f32, tier: IconMotionTier) -> IconMotionSample {
+        if matches!(tier, IconMotionTier::M0) || !progress.is_finite() {
+            return IconMotionSample::IDENTITY;
+        }
+        let p = progress.clamp(0.0, 1.0);
+        if p <= 1e-4 {
+            return IconMotionSample::IDENTITY;
+        }
+        let is_m1 = matches!(tier, IconMotionTier::M1);
+        let raw = match self {
+            Self::Lift => {
+                let (dy, ds) = if is_m1 { (-0.75, 0.03) } else { (-1.5, 0.06) };
+                IconMotionSample {
+                    translate_dp: Vec2::new(0.0, dy * p),
+                    scale_xy: Vec2::new(1.0 + ds * p, 1.0 + ds * p),
+                    rotation_deg: 0.0,
+                    overshoot: 0.0,
+                }
+            }
+            Self::Bounce => {
+                if p >= 1.0 {
+                    IconMotionSample::IDENTITY
+                } else {
+                    // 前 25% 微压蓄力，后 75% 弹性上跳回落，首尾严格归零。
+                    let (amp_y, amp_s) = if is_m1 { (0.8, 0.03) } else { (2.0, 0.07) };
+                    let (dy, sx, sy) = if p < 0.25 {
+                        let s = (std::f32::consts::PI * (p / 0.25)).sin();
+                        (
+                            amp_y * 0.25 * s,
+                            1.0 + amp_s * 0.5 * s,
+                            1.0 - amp_s * 0.6 * s,
+                        )
+                    } else {
+                        let s = (std::f32::consts::PI * ((p - 0.25) / 0.75)).sin();
+                        (-amp_y * s, 1.0 - amp_s * 0.3 * s, 1.0 + amp_s * s)
+                    };
+                    IconMotionSample {
+                        translate_dp: Vec2::new(0.0, dy),
+                        scale_xy: Vec2::new(sx, sy),
+                        rotation_deg: 0.0,
+                        overshoot: if is_m1 { 0.0 } else { 0.06 },
+                    }
+                }
+            }
+            Self::Spin { direction } => IconMotionSample {
+                translate_dp: Vec2::ZERO,
+                scale_xy: Vec2::ONE,
+                rotation_deg: direction.sign() * 360.0 * p,
+                overshoot: 0.0,
+            },
+            Self::HalfTurn { direction } => IconMotionSample {
+                translate_dp: Vec2::ZERO,
+                scale_xy: Vec2::ONE,
+                rotation_deg: direction.sign() * 180.0 * p,
+                overshoot: 0.0,
+            },
+            Self::QuarterTurn { direction } => IconMotionSample {
+                translate_dp: Vec2::ZERO,
+                scale_xy: Vec2::ONE,
+                rotation_deg: direction.sign() * 90.0 * p,
+                overshoot: 0.0,
+            },
+            Self::Wiggle => {
+                if p >= 1.0 {
+                    IconMotionSample::IDENTITY
+                } else {
+                    let peak_deg = match tier {
+                        IconMotionTier::M0 | IconMotionTier::M1 => 0.0,
+                        IconMotionTier::M2 => 10.0,
+                        IconMotionTier::M3 | IconMotionTier::M4 => 16.0,
+                    };
+                    let wave = (std::f32::consts::TAU * p).sin() * (1.0 - 0.35 * p);
+                    IconMotionSample {
+                        translate_dp: Vec2::ZERO,
+                        scale_xy: Vec2::ONE,
+                        rotation_deg: peak_deg * wave,
+                        overshoot: 0.0,
+                    }
+                }
+            }
+            Self::Nudge { direction } => {
+                let dist = if is_m1 { 0.8 } else { 1.8 };
+                let dir = direction.unit_vec();
+                IconMotionSample {
+                    translate_dp: Vec2::new(dir.x * dist * p, dir.y * dist * p),
+                    scale_xy: Vec2::ONE,
+                    rotation_deg: 0.0,
+                    overshoot: 0.0,
+                }
+            }
+            Self::Flip { axis } => {
+                let shrink = if is_m1 { 0.04 } else { 0.08 };
+                let scale_xy = match axis {
+                    FlipAxis::Horizontal => Vec2::new(1.0 - shrink * p, 1.0),
+                    FlipAxis::Vertical => Vec2::new(1.0, 1.0 - shrink * p),
+                };
+                IconMotionSample {
+                    translate_dp: Vec2::ZERO,
+                    scale_xy,
+                    rotation_deg: 0.0,
+                    overshoot: 0.0,
+                }
+            }
+            Self::PulseScale => {
+                let ds = if is_m1 { 0.035 } else { 0.07 };
+                IconMotionSample {
+                    translate_dp: Vec2::ZERO,
+                    scale_xy: Vec2::new(1.0 + ds * p, 1.0 + ds * p),
+                    rotation_deg: 0.0,
+                    overshoot: 0.0,
+                }
+            }
+        };
+        tier.clamp_sample(raw, self.rotation_exemption())
+    }
+}
 
 /// 图标微动效分级克制矩阵（M0–M4）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -211,20 +561,20 @@ impl IconMotionTier {
         Vec2::new(self.clamp_scale(scale.x), self.clamp_scale(scale.y))
     }
 
-    /// 硬钳制旋转角度（度）；`state_morph_exempt == true` 时对 M2/M3 的 `90°`/`180°` 状态旋转豁免。
+    /// 硬钳制旋转角度（度）。
+    ///
+    /// - M0 / M1 始终维持 `0°` 铁律（忽略任何豁免档位）；
+    /// - M2 / M3 在 [`RotationExemption::None`] 下维持 `12°` / `25°` 硬钳制，仅在合法结构化豁免下放行至对应角度上限；
+    /// - M4 不设单向角度截断（供真实业务进行态连续旋转）。
     #[must_use]
-    pub fn clamp_rotation_deg(self, deg: f32, state_morph_exempt: bool) -> f32 {
+    pub fn clamp_rotation_deg(self, deg: f32, exemption: RotationExemption) -> f32 {
         if !deg.is_finite() {
             return 0.0;
         }
         match self {
             Self::M0 | Self::M1 => 0.0,
             Self::M2 | Self::M3 => {
-                let max_deg = if state_morph_exempt {
-                    STATE_MORPH_MAX_ROTATION_DEG
-                } else {
-                    self.limits().max_rotation_deg
-                };
+                let max_deg = self.limits().max_rotation_deg.max(exemption.max_deg());
                 deg.clamp(-max_deg, max_deg)
             }
             Self::M4 => deg,
@@ -233,11 +583,11 @@ impl IconMotionTier {
 
     /// 硬钳制旋转角度（弧度）。
     #[must_use]
-    pub fn clamp_rotation_rad(self, rad: f32, state_morph_exempt: bool) -> f32 {
+    pub fn clamp_rotation_rad(self, rad: f32, exemption: RotationExemption) -> f32 {
         if !rad.is_finite() {
             return 0.0;
         }
-        self.clamp_rotation_deg(rad.to_degrees(), state_morph_exempt)
+        self.clamp_rotation_deg(rad.to_degrees(), exemption)
             .to_radians()
     }
 
@@ -276,12 +626,12 @@ impl IconMotionTier {
     pub fn clamp_sample(
         self,
         sample: IconMotionSample,
-        state_morph_exempt: bool,
+        exemption: RotationExemption,
     ) -> IconMotionSample {
         IconMotionSample {
             translate_dp: self.clamp_translate_dp(sample.translate_dp),
             scale_xy: self.clamp_scale_xy(sample.scale_xy),
-            rotation_deg: self.clamp_rotation_deg(sample.rotation_deg, state_morph_exempt),
+            rotation_deg: self.clamp_rotation_deg(sample.rotation_deg, exemption),
             overshoot: self.clamp_overshoot(sample.overshoot),
         }
     }
@@ -409,7 +759,7 @@ impl SemanticIconMotion {
     }
 }
 
-/// 可交互控件面向业务侧暴露的收窄动效覆写枚举。
+/// 可交互控件面向业务侧暴露的收窄动效覆写枚举（纯 `Copy`，零堆分配）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum IconMotionOverride {
     /// 遵循控件槽位默认动效策略。
@@ -417,6 +767,8 @@ pub enum IconMotionOverride {
     Default,
     /// 显式禁用该图标槽位的微动效（静默归零）。
     Disabled,
+    /// 指定 Tier A 通用几何动作预设族（受槽位 `max_tier` 与 [`RotationExemption`] 硬钳制）。
+    Profile(IconMotionProfile),
     /// 指定受槽位 `max_tier` 封顶裁切的语义预设。
     Preset(SemanticIconMotion),
 }
@@ -533,12 +885,13 @@ impl IconMotionSlot {
         if self.is_silent() {
             return None;
         }
-        let chosen = match override_mode {
-            IconMotionOverride::Default => default_preset,
+        let spec = match override_mode {
+            IconMotionOverride::Default => default_preset.default_spec(),
             IconMotionOverride::Disabled => return None,
-            IconMotionOverride::Preset(preset) => preset,
+            IconMotionOverride::Profile(profile) => profile.default_spec(),
+            IconMotionOverride::Preset(preset) => preset.default_spec(),
         };
-        self.clamp_spec(chosen.default_spec())
+        self.clamp_spec(spec)
     }
 }
 
@@ -2182,16 +2535,16 @@ mod tests {
             overshoot: 0.35,
         };
 
-        // M0：全维度归零
-        let m0 = IconMotionTier::M0.clamp_sample(extreme, true);
+        // M0：全维度归零（即使传入 Full360 豁免也严格归零）
+        let m0 = IconMotionTier::M0.clamp_sample(extreme, RotationExemption::Full360);
         assert_eq!(m0, IconMotionSample::IDENTITY);
         assert_eq!(
             IconMotionTier::M0.clamp_duration(DurationToken::Slow, true),
             DurationToken::Instant
         );
 
-        // M1：<= 1.0dp, 0.95..=1.04, 0°, 0% 过冲, <= Quick (90ms)
-        let m1 = IconMotionTier::M1.clamp_sample(extreme, true);
+        // M1：<= 1.0dp, 0.95..=1.04, 0°（即使传入 Full360 豁免也维持 0° 铁律）, 0% 过冲, <= Quick (90ms)
+        let m1 = IconMotionTier::M1.clamp_sample(extreme, RotationExemption::Full360);
         assert!((m1.translate_dp.length() - 1.0).abs() < 1e-5);
         assert_eq!(m1.scale_xy, Vec2::new(0.95, 1.04));
         assert_eq!(m1.rotation_deg, 0.0);
@@ -2201,8 +2554,8 @@ mod tests {
             DurationToken::Quick
         );
 
-        // M2：<= 2.0dp, 0.92..=1.08, 非豁免 <= 12° / StateMorph 豁免 90°/180°, 0% 过冲
-        let m2_normal = IconMotionTier::M2.clamp_sample(extreme, false);
+        // M2：<= 2.0dp, 0.92..=1.08, 非豁免 <= 12° / Half180 豁免放行 90°/180°, 0% 过冲
+        let m2_normal = IconMotionTier::M2.clamp_sample(extreme, RotationExemption::None);
         assert!((m2_normal.translate_dp.length() - 2.0).abs() < 1e-5);
         assert_eq!(m2_normal.scale_xy, Vec2::new(0.92, 1.08));
         assert_eq!(m2_normal.rotation_deg, 12.0);
@@ -2215,11 +2568,11 @@ mod tests {
             IconMotionTier::M2.clamp_duration(DurationToken::Slow, true),
             DurationToken::Medium
         );
-        let m2_morph = IconMotionTier::M2.clamp_sample(extreme, true);
+        let m2_morph = IconMotionTier::M2.clamp_sample(extreme, RotationExemption::Half180);
         assert_eq!(m2_morph.rotation_deg, 90.0);
 
         // M3：<= 2.5dp, <= 25°, 过冲 <= 8%, <= Medium (180ms)
-        let m3 = IconMotionTier::M3.clamp_sample(extreme, false);
+        let m3 = IconMotionTier::M3.clamp_sample(extreme, RotationExemption::None);
         assert!((m3.translate_dp.length() - 2.5).abs() < 1e-5);
         assert_eq!(m3.rotation_deg, 25.0);
         assert_eq!(m3.overshoot, 0.08);
@@ -2236,7 +2589,7 @@ mod tests {
             overshoot: f32::INFINITY,
         };
         assert_eq!(
-            IconMotionTier::M3.clamp_sample(nan_sample, false),
+            IconMotionTier::M3.clamp_sample(nan_sample, RotationExemption::None),
             IconMotionSample::IDENTITY
         );
     }
@@ -2831,5 +3184,223 @@ mod tests {
         assert_eq!(state.phase(), IconMotionPhase::Idle);
         assert!(!o3.is_animating);
         assert_eq!(o3.wake_after, None);
+    }
+
+    #[test]
+    fn icon_motion_protocol_types_are_strictly_copy() {
+        const fn assert_copy<T: Copy>() {}
+        assert_copy::<RotationExemption>();
+        assert_copy::<RotationDirection>();
+        assert_copy::<NudgeDirection>();
+        assert_copy::<FlipAxis>();
+        assert_copy::<IconMotionProfile>();
+        assert_copy::<IconMotionOverride>();
+        assert_copy::<IconMotionSlot>();
+        assert_copy::<IconMotionSpec>();
+    }
+
+    #[test]
+    fn structured_rotation_exemption_enforces_tier_and_spec_boundaries() {
+        // M0/M1 即使传入 Full360 也必须严格归零 0°
+        for tier in [IconMotionTier::M0, IconMotionTier::M1] {
+            for exemption in [
+                RotationExemption::None,
+                RotationExemption::Quarter90,
+                RotationExemption::Half180,
+                RotationExemption::Full360,
+            ] {
+                assert_eq!(tier.clamp_rotation_deg(360.0, exemption), 0.0);
+                assert_eq!(tier.clamp_rotation_deg(-180.0, exemption), 0.0);
+            }
+        }
+
+        // M2/M3 无豁免保持 12°/25° 硬钳制，结构化豁免精准放行 90°/180°/360°
+        assert_eq!(
+            IconMotionTier::M2.clamp_rotation_deg(45.0, RotationExemption::None),
+            12.0
+        );
+        assert_eq!(
+            IconMotionTier::M3.clamp_rotation_deg(-45.0, RotationExemption::None),
+            -25.0
+        );
+        assert_eq!(
+            IconMotionTier::M2.clamp_rotation_deg(120.0, RotationExemption::Quarter90),
+            90.0
+        );
+        assert_eq!(
+            IconMotionTier::M3.clamp_rotation_deg(-270.0, RotationExemption::Half180),
+            -180.0
+        );
+        assert_eq!(
+            IconMotionTier::M3.clamp_rotation_deg(400.0, RotationExemption::Full360),
+            360.0
+        );
+        assert_eq!(
+            IconMotionTier::M2.clamp_rotation_deg(-400.0, RotationExemption::Full360),
+            -360.0
+        );
+
+        // 仅 StateMorph 与显式旋转类 OneShot::PlayOnce 可获豁免；PingPong/AmbientLoop/非旋转预设恒为 None
+        let state_morph = SemanticIconMotion::ExpandRotate.default_spec();
+        assert_eq!(
+            RotationExemption::for_spec_and_profile(state_morph, None),
+            RotationExemption::Half180
+        );
+
+        let spin_profile = IconMotionProfile::Spin {
+            direction: RotationDirection::Clockwise,
+        };
+        assert_eq!(
+            RotationExemption::for_spec_and_profile(
+                spin_profile.default_spec(),
+                Some(spin_profile)
+            ),
+            RotationExemption::Full360
+        );
+        let half_profile = IconMotionProfile::HalfTurn {
+            direction: RotationDirection::CounterClockwise,
+        };
+        assert_eq!(
+            RotationExemption::for_spec_and_profile(
+                half_profile.default_spec(),
+                Some(half_profile)
+            ),
+            RotationExemption::Half180
+        );
+        let quarter_profile = IconMotionProfile::QuarterTurn {
+            direction: RotationDirection::Clockwise,
+        };
+        assert_eq!(
+            RotationExemption::for_spec_and_profile(
+                quarter_profile.default_spec(),
+                Some(quarter_profile)
+            ),
+            RotationExemption::Quarter90
+        );
+
+        // PingPong 即使配合 Spin profile 也不得放行旋转豁免
+        let ping_pong_spec = SemanticIconMotion::ButtonLift.default_spec();
+        assert_eq!(
+            RotationExemption::for_spec_and_profile(ping_pong_spec, Some(spin_profile)),
+            RotationExemption::None
+        );
+        // HoverDwellLoop 严禁放行旋转豁免
+        let dwell_loop = SemanticIconMotion::HoverDwellPulse.default_spec();
+        assert_eq!(
+            RotationExemption::for_spec_and_profile(dwell_loop, Some(spin_profile)),
+            RotationExemption::None
+        );
+        // 非旋转 OneShot::PlayOnce（如 Wiggle / Bounce）返回 None
+        assert_eq!(
+            RotationExemption::for_spec_and_profile(
+                IconMotionProfile::Wiggle.default_spec(),
+                Some(IconMotionProfile::Wiggle)
+            ),
+            RotationExemption::None
+        );
+    }
+
+    #[test]
+    fn icon_motion_profile_covers_directions_axes_and_override_resolution() {
+        // 旋转预设区分顺/逆时针并按豁免放行至目标角度
+        let cw_spin = IconMotionProfile::Spin {
+            direction: RotationDirection::Clockwise,
+        }
+        .evaluate(1.0, IconMotionTier::M3);
+        let ccw_spin = IconMotionProfile::Spin {
+            direction: RotationDirection::CounterClockwise,
+        }
+        .evaluate(1.0, IconMotionTier::M3);
+        assert_eq!(cw_spin.rotation_deg, 360.0);
+        assert_eq!(ccw_spin.rotation_deg, -360.0);
+
+        let ccw_half = IconMotionProfile::HalfTurn {
+            direction: RotationDirection::CounterClockwise,
+        }
+        .evaluate(1.0, IconMotionTier::M3);
+        assert_eq!(ccw_half.rotation_deg, -180.0);
+
+        let cw_quarter = IconMotionProfile::QuarterTurn {
+            direction: RotationDirection::Clockwise,
+        }
+        .evaluate(1.0, IconMotionTier::M2);
+        assert_eq!(cw_quarter.rotation_deg, 90.0);
+
+        // 四向轻推符号正确且 M0 恒归零
+        for (dir, expected_sign) in [
+            (NudgeDirection::Left, Vec2::new(-1.0, 0.0)),
+            (NudgeDirection::Right, Vec2::new(1.0, 0.0)),
+            (NudgeDirection::Up, Vec2::new(0.0, -1.0)),
+            (NudgeDirection::Down, Vec2::new(0.0, 1.0)),
+        ] {
+            let s = IconMotionProfile::Nudge { direction: dir }.evaluate(1.0, IconMotionTier::M2);
+            assert!(
+                s.translate_dp.x * expected_sign.x + s.translate_dp.y * expected_sign.y > 0.5,
+                "nudge {dir:?} must move along its axis: {:?}",
+                s.translate_dp
+            );
+            assert_eq!(
+                IconMotionProfile::Nudge { direction: dir }.evaluate(1.0, IconMotionTier::M0),
+                IconMotionSample::IDENTITY
+            );
+        }
+
+        // Flip 双轴独立缩放
+        let flip_h = IconMotionProfile::Flip {
+            axis: FlipAxis::Horizontal,
+        }
+        .evaluate(1.0, IconMotionTier::M2);
+        assert!(flip_h.scale_xy.x < 1.0 && (flip_h.scale_xy.y - 1.0).abs() < 1e-6);
+        let flip_v = IconMotionProfile::Flip {
+            axis: FlipAxis::Vertical,
+        }
+        .evaluate(1.0, IconMotionTier::M2);
+        assert!(flip_v.scale_xy.y < 1.0 && (flip_v.scale_xy.x - 1.0).abs() < 1e-6);
+
+        // Bounce 与 Wiggle 在 p=0.0 和 p=1.0 严格归零恒等
+        for profile in [IconMotionProfile::Bounce, IconMotionProfile::Wiggle] {
+            assert_eq!(
+                profile.evaluate(0.0, IconMotionTier::M3),
+                IconMotionSample::IDENTITY
+            );
+            assert_eq!(
+                profile.evaluate(1.0, IconMotionTier::M3),
+                IconMotionSample::IDENTITY
+            );
+            assert_ne!(
+                profile.evaluate(0.35, IconMotionTier::M3),
+                IconMotionSample::IDENTITY
+            );
+        }
+
+        // IconMotionOverride::Profile 受 IconMotionSlot 封顶裁切
+        let m0_slot = IconMotionSlot::new(IconMotionTier::M0);
+        assert_eq!(
+            m0_slot.resolve_override(
+                SemanticIconMotion::ButtonLift,
+                IconMotionOverride::Profile(IconMotionProfile::Spin {
+                    direction: RotationDirection::Clockwise,
+                })
+            ),
+            None
+        );
+        let m2_slot = IconMotionSlot::new(IconMotionTier::M2);
+        let resolved = m2_slot
+            .resolve_override(
+                SemanticIconMotion::ButtonLift,
+                IconMotionOverride::Profile(IconMotionProfile::Spin {
+                    direction: RotationDirection::Clockwise,
+                }),
+            )
+            .expect("Spin profile on M2 slot should clamp duration to Short");
+        match resolved {
+            IconMotionSpec::OneShot {
+                playback, duration, ..
+            } => {
+                assert_eq!(playback, OneShotPlayback::PlayOnce);
+                assert_eq!(duration, DurationToken::Short);
+            }
+            other => panic!("expected OneShot::PlayOnce, got {other:?}"),
+        }
     }
 }
