@@ -435,7 +435,12 @@ pub use crate::flyout::{
     assign_non_overlapping_flyout_tiers,
 };
 pub use crate::rasterize_drag_snapshot_composite;
-pub use unbound_gpu::{SharedSnapshotTexture, SnapshotFeather, compute_snapshot_physical_size};
+pub use unbound_gpu::{
+    MAX_PREVIEW_SNAPSHOT_HEIGHT, MAX_PREVIEW_SNAPSHOT_WIDTH, PostFrameRoiCaptureRequest,
+    PostFrameRoiCaptureResult, SharedSnapshotTexture, SnapshotFeather, clamp_roi_physical,
+    compute_roi_blit_target_size, compute_snapshot_physical_size,
+    compute_two_step_intermediate_size, needs_two_step_roi_blit,
+};
 pub use unbound_widgets::{
     DEFAULT_FEATHER_EXTENT_DP, DEFAULT_MAX_MULTI_SELECT_SAMPLES, DEFAULT_SNAPSHOT_ENVELOPE_SIZE,
     DRAG_COMPOSITE_CURSOR_OFFSET, DRAG_COMPOSITE_HUD_GAP_DP, DRAG_COMPOSITE_SHADOW_PAD_DP,

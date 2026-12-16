@@ -463,6 +463,9 @@ struct ExternalTextureRecord {
     width: u32,
     height: u32,
     srgb: bool,
+    /// 底层 Vulkan 图像是否为硬件 sRGB 格式（如 `SharedSnapshotTexture` 的 `B8G8R8A8_SRGB`）。
+    /// 为 `true` 时着色器采样已由硬件完成 `sRGB → Linear` 解码，发射图元须全局透传 `IMAGE_FLAG_LINEAR_SOURCE`。
+    hardware_srgb: bool,
     format: ExternalTextureFormat,
     mip_levels: u32,
     filter: ExternalTextureFilter,
@@ -1386,6 +1389,7 @@ impl AssetHub {
                     width,
                     height,
                     srgb,
+                    hardware_srgb: false,
                     format: ExternalTextureFormat::Rgba8Unorm,
                     mip_levels: 1,
                     filter,
@@ -1421,6 +1425,7 @@ impl AssetHub {
                     width,
                     height,
                     srgb,
+                    hardware_srgb: false,
                     format: ExternalTextureFormat::Rgba8Unorm,
                     mip_levels: 1,
                     filter,
@@ -1441,6 +1446,7 @@ impl AssetHub {
                 width,
                 height,
                 srgb,
+                hardware_srgb: false,
                 format: ExternalTextureFormat::Rgba8Unorm,
                 mip_levels: 1,
                 filter,
@@ -1496,6 +1502,7 @@ impl AssetHub {
                     width: desc.width,
                     height: desc.height,
                     srgb: desc.srgb,
+                    hardware_srgb: false,
                     format: desc.format,
                     mip_levels: desc.mip_levels,
                     filter: desc.filter,
@@ -1531,6 +1538,7 @@ impl AssetHub {
                     width: desc.width,
                     height: desc.height,
                     srgb: desc.srgb,
+                    hardware_srgb: false,
                     format: desc.format,
                     mip_levels: desc.mip_levels,
                     filter: desc.filter,
@@ -1550,6 +1558,7 @@ impl AssetHub {
                 width: desc.width,
                 height: desc.height,
                 srgb: desc.srgb,
+                hardware_srgb: false,
                 format: desc.format,
                 mip_levels: desc.mip_levels,
                 filter: desc.filter,
@@ -1588,6 +1597,7 @@ impl AssetHub {
                     width: desc.width,
                     height: desc.height,
                     srgb: desc.srgb,
+                    hardware_srgb: false,
                     format: desc.format,
                     mip_levels: desc.mip_levels,
                     filter: desc.filter,
@@ -1645,6 +1655,7 @@ impl AssetHub {
                     width,
                     height,
                     srgb,
+                    hardware_srgb: false,
                     format: ExternalTextureFormat::Rgba8Unorm,
                     mip_levels: 1,
                     filter,
@@ -1664,6 +1675,7 @@ impl AssetHub {
                 width,
                 height,
                 srgb,
+                hardware_srgb: false,
                 format: ExternalTextureFormat::Rgba8Unorm,
                 mip_levels: 1,
                 filter,
@@ -1795,6 +1807,7 @@ impl AssetHub {
                     width: desc.width,
                     height: desc.height,
                     srgb: desc.srgb,
+                    hardware_srgb: false,
                     format: desc.format,
                     mip_levels: desc.mip_levels,
                     filter: desc.filter,
@@ -1814,6 +1827,7 @@ impl AssetHub {
                 width: desc.width,
                 height: desc.height,
                 srgb: desc.srgb,
+                hardware_srgb: false,
                 format: desc.format,
                 mip_levels: desc.mip_levels,
                 filter: desc.filter,
@@ -1845,6 +1859,7 @@ impl AssetHub {
                     width: desc.width,
                     height: desc.height,
                     srgb: desc.srgb,
+                    hardware_srgb: false,
                     format: desc.format,
                     mip_levels: desc.mip_levels,
                     filter: desc.filter,
@@ -1993,6 +2008,7 @@ impl AssetHub {
                     width: desc.width,
                     height: desc.height,
                     srgb: false,
+                    hardware_srgb: false,
                     format: ExternalTextureFormat::Rgba8Unorm,
                     mip_levels: desc.mip_levels,
                     filter: ExternalTextureFilter::Linear,
@@ -2012,6 +2028,7 @@ impl AssetHub {
                 width: desc.width,
                 height: desc.height,
                 srgb: false,
+                hardware_srgb: false,
                 format: ExternalTextureFormat::Rgba8Unorm,
                 mip_levels: desc.mip_levels,
                 filter: ExternalTextureFilter::Linear,
@@ -2045,6 +2062,7 @@ impl AssetHub {
                     width,
                     height,
                     srgb: false,
+                    hardware_srgb: false,
                     format: ExternalTextureFormat::Rgba8Unorm,
                     mip_levels: 1,
                     filter: ExternalTextureFilter::Linear,
@@ -2064,6 +2082,7 @@ impl AssetHub {
                 width,
                 height,
                 srgb: false,
+                hardware_srgb: false,
                 format: ExternalTextureFormat::Rgba8Unorm,
                 mip_levels: 1,
                 filter: ExternalTextureFilter::Linear,
@@ -2117,6 +2136,7 @@ impl AssetHub {
                 width,
                 height,
                 srgb: true,
+                hardware_srgb: true,
                 format: ExternalTextureFormat::Rgba8Unorm,
                 mip_levels: 1,
                 filter: ExternalTextureFilter::Linear,
@@ -2479,6 +2499,17 @@ impl AssetHub {
             self.external_texture_format(handle),
             Some(ExternalTextureFormat::Rgba16Float | ExternalTextureFormat::R32Float)
         )
+    }
+
+    /// 判断外部纹理是否为硬件 sRGB 格式（如 `SharedSnapshotTexture` 的 `B8G8R8A8_SRGB`）。
+    ///
+    /// 为 `true` 时，Vulkan 采样硬件已完成 `sRGB → Linear` 解码，图元发射层必须透传
+    /// `IMAGE_FLAG_LINEAR_SOURCE` 以避免片元着色器二次 `srgb_to_linear` 压暗。
+    #[must_use]
+    pub fn external_texture_is_hardware_srgb(&self, handle: ExternalTextureHandle) -> bool {
+        self.external_textures
+            .get(&handle)
+            .is_some_and(|r| r.hardware_srgb)
     }
 
     /// 取出并清空本帧待由窗口运行器执行的外部纹理 GPU 操作队列。
@@ -3948,6 +3979,7 @@ mod tests {
                 width: 7680,
                 height: 4320,
                 srgb: false,
+                hardware_srgb: false,
                 format: ExternalTextureFormat::Rgba16Float,
                 mip_levels: 1,
                 filter: ExternalTextureFilter::Linear,

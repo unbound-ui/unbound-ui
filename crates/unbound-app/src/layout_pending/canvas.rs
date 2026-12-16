@@ -157,6 +157,7 @@ impl<A: Application> AppRuntime<A> {
         let output = if needs_asset_resolve {
             let mut resolved = Vec::with_capacity(commands.len());
             let mut linear_float_slots = Vec::new();
+            let mut hardware_srgb_slots = Vec::new();
             for cmd in commands {
                 match cmd {
                     Draw2dCommand::ExternalImage {
@@ -178,6 +179,9 @@ impl<A: Application> AppRuntime<A> {
                         {
                             if self.asset_hub.external_texture_is_linear_float(ext_handle) {
                                 linear_float_slots.push(slot);
+                            }
+                            if self.asset_hub.external_texture_is_hardware_srgb(ext_handle) {
+                                hardware_srgb_slots.push(slot);
                             }
                             resolved.push(Draw2dCommand::ExternalImage {
                                 rect: *img_rect,
@@ -252,14 +256,21 @@ impl<A: Application> AppRuntime<A> {
                 *chunk_id,
                 &mut text_ctx,
             );
-            if !linear_float_slots.is_empty() {
+            if !linear_float_slots.is_empty() || !hardware_srgb_slots.is_empty() {
                 for prim in &out.primitives {
-                    if prim.prim_type() == unbound_gpu::data::PrimType::Image
-                        && linear_float_slots.contains(&prim.border_token_or_tex)
-                    {
-                        if let Some(payload) = out.payloads.get_mut(prim.extra_payload_idx as usize)
+                    if prim.prim_type() == unbound_gpu::data::PrimType::Image {
+                        let is_lf = linear_float_slots.contains(&prim.border_token_or_tex);
+                        let is_hw_srgb = hardware_srgb_slots.contains(&prim.border_token_or_tex);
+                        if (is_lf || is_hw_srgb)
+                            && let Some(payload) =
+                                out.payloads.get_mut(prim.extra_payload_idx as usize)
                         {
-                            *payload = payload.with_image_linear_input(true);
+                            if is_lf {
+                                *payload = payload.with_image_linear_input(true);
+                            }
+                            if is_hw_srgb {
+                                *payload = payload.with_image_linear_source(true);
+                            }
                         }
                     }
                 }

@@ -59,6 +59,177 @@ pub fn compute_snapshot_physical_size(logical_size: [f32; 2], dpi_scale: f32) ->
     (w, h)
 }
 
+/// 主帧后 ROI GPU Blit 降采样捕获最大目标物理宽度（像素）。
+pub const MAX_PREVIEW_SNAPSHOT_WIDTH: u32 = 512;
+
+/// 主帧后 ROI GPU Blit 降采样捕获最大目标物理高度（像素）。
+pub const MAX_PREVIEW_SNAPSHOT_HEIGHT: u32 = 320;
+
+/// 将请求物理像素 ROI `[x, y, width, height]` 夹紧至主帧实际颜色附件边界 `(src_w, src_h)` 内。
+///
+/// 当源附件任一维度为 `0` 时返回 `None`；否则保证返回的宽、高至少为 `1` 且完全落在附件范围内。
+#[must_use]
+pub fn clamp_roi_physical(roi: [u32; 4], src_extent: (u32, u32)) -> Option<[u32; 4]> {
+    let (src_w, src_h) = src_extent;
+    if src_w == 0 || src_h == 0 {
+        return None;
+    }
+    let x0 = roi[0].min(src_w.saturating_sub(1));
+    let y0 = roi[1].min(src_h.saturating_sub(1));
+    let x1 = roi[0]
+        .saturating_add(roi[2].max(1))
+        .min(src_w)
+        .max(x0.saturating_add(1));
+    let y1 = roi[1]
+        .saturating_add(roi[3].max(1))
+        .min(src_h)
+        .max(y0.saturating_add(1));
+    Some([x0, y0, x1 - x0, y1 - y0])
+}
+
+/// 计算主帧后 ROI GPU Blit 降采样捕获的目标物理尺寸 `(dst_w, dst_h)`。
+///
+/// * 保持源 ROI 纵横比；
+/// * 目标尺寸自动封顶不超过 `max_size` 且强制不超过 `512×320`；
+/// * 仅降采样不放大（源 ROI 小于上限时保留原尺寸，最小 `1×1`）。
+#[must_use]
+pub fn compute_roi_blit_target_size(src_roi_size: (u32, u32), max_size: (u32, u32)) -> (u32, u32) {
+    let cap_w = max_size.0.clamp(1, MAX_PREVIEW_SNAPSHOT_WIDTH);
+    let cap_h = max_size.1.clamp(1, MAX_PREVIEW_SNAPSHOT_HEIGHT);
+    let sw = src_roi_size.0.max(1);
+    let sh = src_roi_size.1.max(1);
+    if sw <= cap_w && sh <= cap_h {
+        return (sw, sh);
+    }
+    let scale = (f64::from(cap_w) / f64::from(sw)).min(f64::from(cap_h) / f64::from(sh));
+    let dst_w = (f64::from(sw) * scale).round().clamp(1.0, f64::from(cap_w)) as u32;
+    let dst_h = (f64::from(sh) * scale).round().clamp(1.0, f64::from(cap_h)) as u32;
+    (dst_w, dst_h)
+}
+
+/// 判断源 ROI 降采样至目标尺寸是否需要两步线性 Blit 抗混叠。
+///
+/// 当源 ROI 宽度或高度超过对应目标尺寸的 `2×`（即长边缩放比 `> 2.0`）时返回 `true`。
+#[must_use]
+pub const fn needs_two_step_roi_blit(src_roi_size: (u32, u32), dst_size: (u32, u32)) -> bool {
+    src_roi_size.0 > dst_size.0.saturating_mul(2) || src_roi_size.1 > dst_size.1.saturating_mul(2)
+}
+
+/// 计算两步线性 Blit 降采样的中间过渡纹理物理尺寸 `(mid_w, mid_h)`。
+///
+/// 取目标尺寸的 `2×` 并夹紧至源 ROI 尺寸，使第二步恰好执行 `2:1` 均匀双线性滤波，
+/// 同时将瞬态中间纹理封顶在 `<= 1024×640` 物理像素以内。
+#[must_use]
+pub fn compute_two_step_intermediate_size(
+    src_roi_size: (u32, u32),
+    dst_size: (u32, u32),
+) -> (u32, u32) {
+    let src_w = src_roi_size.0.max(1);
+    let src_h = src_roi_size.1.max(1);
+    let dst_w = dst_size.0.max(1);
+    let dst_h = dst_size.1.max(1);
+    let mid_w = dst_w.saturating_mul(2).min(src_w).max(dst_w);
+    let mid_h = dst_h.saturating_mul(2).min(src_h).max(dst_h);
+    (mid_w, mid_h)
+}
+
+/// 主帧后 ROI GPU Blit 降采样捕获请求。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct PostFrameRoiCaptureRequest {
+    /// 源 ROI 物理像素矩形 `[x, y, width, height]`（超出主帧颜色附件时自动夹紧）。
+    pub roi_physical: [u32; 4],
+    /// 目标最大物理尺寸 `(max_w, max_h)`（自动封顶 `<= 512×320`）。
+    pub max_target_size: (u32, u32),
+    /// 写入产物 [`SharedSnapshotTexture::logical_size`] 的逻辑尺寸（dp）。
+    pub logical_size: [f32; 2],
+    /// 写入产物 [`SharedSnapshotTexture::dpi_scale`] 的 DPI 缩放倍率。
+    pub dpi_scale: f32,
+}
+
+impl PostFrameRoiCaptureRequest {
+    /// 以物理像素 ROI `[x, y, width, height]` 构造主帧后捕获请求（默认封顶 `512×320`）。
+    #[must_use]
+    pub fn from_physical_rect(roi_physical: [u32; 4], dpi_scale: f32) -> Self {
+        let scale = if dpi_scale.is_finite() {
+            dpi_scale.clamp(0.5, 4.0)
+        } else {
+            1.0
+        };
+        let logical_w = (roi_physical[2].max(1) as f32) / scale;
+        let logical_h = (roi_physical[3].max(1) as f32) / scale;
+        Self {
+            roi_physical,
+            max_target_size: (MAX_PREVIEW_SNAPSHOT_WIDTH, MAX_PREVIEW_SNAPSHOT_HEIGHT),
+            logical_size: [logical_w, logical_h],
+            dpi_scale: scale,
+        }
+    }
+
+    /// 以逻辑像素 ROI `[x, y, width, height]`（dp）与 DPI 倍率构造主帧后捕获请求。
+    #[must_use]
+    pub fn from_logical_rect(roi_logical: [f32; 4], dpi_scale: f32) -> Self {
+        let scale = if dpi_scale.is_finite() {
+            dpi_scale.clamp(0.5, 4.0)
+        } else {
+            1.0
+        };
+        let x = if roi_logical[0].is_finite() {
+            (roi_logical[0].max(0.0) * scale).floor().max(0.0) as u32
+        } else {
+            0
+        };
+        let y = if roi_logical[1].is_finite() {
+            (roi_logical[1].max(0.0) * scale).floor().max(0.0) as u32
+        } else {
+            0
+        };
+        let w = if roi_logical[2].is_finite() {
+            (roi_logical[2].max(1.0) * scale).ceil().max(1.0) as u32
+        } else {
+            1
+        };
+        let h = if roi_logical[3].is_finite() {
+            (roi_logical[3].max(1.0) * scale).ceil().max(1.0) as u32
+        } else {
+            1
+        };
+        let logical_w = if roi_logical[2].is_finite() {
+            roi_logical[2].max(1.0)
+        } else {
+            1.0
+        };
+        let logical_h = if roi_logical[3].is_finite() {
+            roi_logical[3].max(1.0)
+        } else {
+            1.0
+        };
+        Self {
+            roi_physical: [x, y, w, h],
+            max_target_size: (MAX_PREVIEW_SNAPSHOT_WIDTH, MAX_PREVIEW_SNAPSHOT_HEIGHT),
+            logical_size: [logical_w, logical_h],
+            dpi_scale: scale,
+        }
+    }
+
+    /// 覆盖目标最大物理尺寸（仍受全局 `512×320` 硬顶约束）。
+    #[must_use]
+    pub const fn with_max_target_size(mut self, max_w: u32, max_h: u32) -> Self {
+        self.max_target_size = (max_w, max_h);
+        self
+    }
+}
+
+/// 主帧后 ROI GPU Blit 降采样捕获结果。
+#[derive(Debug)]
+pub struct PostFrameRoiCaptureResult {
+    /// 最终处于 `SHADER_READ_ONLY_OPTIMAL` 布局的共享快照纹理（`COLOR_FORMAT` 硬件 sRGB）。
+    pub texture: SharedSnapshotTexture,
+    /// 实际夹紧后的源物理像素 ROI `[x, y, width, height]`。
+    pub clamped_roi_physical: [u32; 4],
+    /// 本次捕获是否触发了两步线性 Blit 降采样（源 ROI 宽或高 `> 2×` 目标尺寸）。
+    pub used_two_step_blit: bool,
+}
+
 /// Raw Vulkan handles owned by a [`SharedSnapshotTexture`] for deferred destruction.
 #[derive(Debug)]
 pub(crate) struct SharedSnapshotGpuResources {
@@ -223,7 +394,12 @@ impl Drop for SharedSnapshotTexture {
 
 #[cfg(test)]
 mod tests {
-    use super::{SnapshotFeather, compute_snapshot_physical_size};
+    use super::{
+        MAX_PREVIEW_SNAPSHOT_HEIGHT, MAX_PREVIEW_SNAPSHOT_WIDTH, PostFrameRoiCaptureRequest,
+        SnapshotFeather, clamp_roi_physical, compute_roi_blit_target_size,
+        compute_snapshot_physical_size, compute_two_step_intermediate_size,
+        needs_two_step_roi_blit,
+    };
 
     #[test]
     fn snapshot_feather_is_empty_check() {
@@ -255,5 +431,60 @@ mod tests {
             (630, 480)
         );
         assert_eq!(compute_snapshot_physical_size([0.0, -5.0], 1.0), (1, 1));
+    }
+
+    #[test]
+    fn compute_roi_blit_target_size_preserves_aspect_and_caps_512x320() {
+        // 16:10 高分屏整窗降采样封顶 512x320。
+        assert_eq!(
+            compute_roi_blit_target_size(
+                (2560, 1600),
+                (MAX_PREVIEW_SNAPSHOT_WIDTH, MAX_PREVIEW_SNAPSHOT_HEIGHT)
+            ),
+            (512, 320)
+        );
+        // 16:9 保持纵横比。
+        assert_eq!(
+            compute_roi_blit_target_size((1920, 1080), (1024, 1024)),
+            (512, 288)
+        );
+        // 竖屏按高封顶保持纵横比。
+        assert_eq!(
+            compute_roi_blit_target_size((800, 1200), (512, 320)),
+            (213, 320)
+        );
+        // 小于上限不放大。
+        assert_eq!(
+            compute_roi_blit_target_size((240, 150), (512, 320)),
+            (240, 150)
+        );
+    }
+
+    #[test]
+    fn two_step_roi_blit_threshold_and_intermediate_size() {
+        assert!(!needs_two_step_roi_blit((1024, 640), (512, 320)));
+        assert!(needs_two_step_roi_blit((1025, 640), (512, 320)));
+        assert!(needs_two_step_roi_blit((1024, 641), (512, 320)));
+        assert_eq!(
+            compute_two_step_intermediate_size((2560, 1600), (512, 320)),
+            (1024, 640)
+        );
+        assert_eq!(
+            compute_two_step_intermediate_size((1920, 1080), (512, 288)),
+            (1024, 576)
+        );
+    }
+
+    #[test]
+    fn clamp_roi_physical_and_logical_request_conversion() {
+        assert_eq!(
+            clamp_roi_physical([100, 50, 900, 800], (640, 480)),
+            Some([100, 50, 540, 430])
+        );
+        assert_eq!(clamp_roi_physical([0, 0, 10, 10], (0, 480)), None);
+        let req = PostFrameRoiCaptureRequest::from_logical_rect([10.0, 20.0, 400.0, 250.0], 1.5);
+        assert_eq!(req.roi_physical, [15, 30, 600, 375]);
+        assert_eq!(req.max_target_size, (512, 320));
+        assert_eq!(req.logical_size, [400.0, 250.0]);
     }
 }

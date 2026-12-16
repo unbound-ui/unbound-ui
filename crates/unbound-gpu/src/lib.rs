@@ -137,7 +137,12 @@ pub use pool::{PersistentPool, PoolHandle, PoolStats, ScatterPatch};
 pub use quarantine::{EpochQuarantine, QuarantinedBlock};
 pub use ring::TransientRing;
 pub use sdf::SdfPipeline;
-pub use snapshot::{SharedSnapshotTexture, SnapshotFeather, compute_snapshot_physical_size};
+pub use snapshot::{
+    MAX_PREVIEW_SNAPSHOT_HEIGHT, MAX_PREVIEW_SNAPSHOT_WIDTH, PostFrameRoiCaptureRequest,
+    PostFrameRoiCaptureResult, SharedSnapshotTexture, SnapshotFeather, clamp_roi_physical,
+    compute_roi_blit_target_size, compute_snapshot_physical_size,
+    compute_two_step_intermediate_size, needs_two_step_roi_blit,
+};
 pub use sort::SortKey;
 pub use staging_policy::{
     AdaptiveStagingTracker, DEFAULT_MIN_RESIDENT_BYTES, DEFAULT_ONESHOT_THRESHOLD_BYTES,

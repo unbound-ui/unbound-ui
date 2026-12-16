@@ -143,6 +143,7 @@ impl<A: Application> AppRuntime<A> {
         };
         let resolved_slot = self.asset_hub.external_texture_slot(ext.handle);
         let is_linear_float = self.asset_hub.external_texture_is_linear_float(ext.handle);
+        let is_hardware_srgb = self.asset_hub.external_texture_is_hardware_srgb(ext.handle);
         let display_slot = resolved_slot.map(|(slot, w, h)| {
             if !ext.blur.is_passthrough() {
                 let generation = self.asset_hub.source_slot_generation(slot);
@@ -208,9 +209,14 @@ impl<A: Application> AppRuntime<A> {
                 let prim_start = self.collector.primitives.len();
                 let payload_start = self.collector.payloads.len();
                 self.collector.push_tiled_image(entry.key, &tiled_desc);
-                if is_linear_float {
+                if is_linear_float || is_hardware_srgb {
                     for payload in &mut self.collector.payloads[payload_start..] {
-                        *payload = payload.with_image_linear_input(true);
+                        if is_linear_float {
+                            *payload = payload.with_image_linear_input(true);
+                        }
+                        if is_hardware_srgb {
+                            *payload = payload.with_image_linear_source(true);
+                        }
                     }
                 }
                 if !ext.blur.is_passthrough() {
@@ -247,13 +253,18 @@ impl<A: Application> AppRuntime<A> {
         desc.hdr_inspector = ext.hdr_inspector;
         let mut out =
             unbound_widgets::emit_image_with_assets(entry.key, &desc, state, &self.asset_hub);
-        if is_linear_float {
+        if is_linear_float || is_hardware_srgb {
             for primitive in &out.primitives {
                 if primitive.prim_type() == PrimType::Image {
                     if let Some(payload) =
                         out.payloads.get_mut(primitive.extra_payload_idx as usize)
                     {
-                        *payload = payload.with_image_linear_input(true);
+                        if is_linear_float {
+                            *payload = payload.with_image_linear_input(true);
+                        }
+                        if is_hardware_srgb {
+                            *payload = payload.with_image_linear_source(true);
+                        }
                     }
                 }
             }

@@ -1312,6 +1312,26 @@ impl GpuPayload {
         (self.flags & IMAGE_FLAG_LINEAR_INPUT) != 0
     }
 
+    /// 为图像载荷附加或清除硬件线性源标志（置位 [`IMAGE_FLAG_LINEAR_SOURCE`]，
+    /// 跳过片元着色器 `srgb_to_linear` 软件解码，用于 `*_SRGB` 硬件纹理与线性数据源）。
+    #[inline]
+    #[must_use]
+    pub const fn with_image_linear_source(mut self, linear_source: bool) -> Self {
+        if linear_source {
+            self.flags |= IMAGE_FLAG_LINEAR_SOURCE;
+        } else {
+            self.flags &= !IMAGE_FLAG_LINEAR_SOURCE;
+        }
+        self
+    }
+
+    /// 判断图像载荷是否启用了硬件线性源标志（[`IMAGE_FLAG_LINEAR_SOURCE`]）。
+    #[inline]
+    #[must_use]
+    pub const fn image_linear_source(&self) -> bool {
+        (self.flags & IMAGE_FLAG_LINEAR_SOURCE) != 0
+    }
+
     /// 为图像载荷写入 24B 贴图检视器参数（值域重映射、曝光 EV、Gamma 与显式 Mip 层级）。
     #[inline]
     #[must_use]
@@ -2300,6 +2320,23 @@ mod tests {
         assert_eq!(IMAGE_FLAG_LINEAR_INPUT & IMAGE_FLAG_INSPECTOR_PARAMS, 0);
         assert_eq!(IMAGE_FLAG_INSPECTOR_PARAMS & IMAGE_FLAG_SUBRECT_TILE, 0);
         assert_eq!(IMAGE_FLAG_LINEAR_SOURCE & IMAGE_FLAG_SUBRECT_TILE, 0);
+        let base = GpuPayload::image_sampled(
+            [0.0, 0.0],
+            [1.0, 1.0],
+            ImageChannelMask::Rgba,
+            true,
+            ExternalTextureFilter::Linear,
+            false,
+        );
+        assert!(!base.image_linear_source());
+        let with_linear = base.with_image_linear_source(true);
+        assert!(with_linear.image_linear_source());
+        assert_ne!(with_linear.flags & IMAGE_FLAG_LINEAR_SOURCE, 0);
+        assert!(
+            !with_linear
+                .with_image_linear_source(false)
+                .image_linear_source()
+        );
 
         let subrect_pl = GpuPayload::image_sampled(
             [0.25, 0.25],
