@@ -3,7 +3,7 @@
 **Status**: accepted (amended by #1825 / #1826 / #1829)
 
 - **关联议题**：#1630（四分类初版）、#1631–#1634；#1825（五分类修订与集合布局过渡主 Spec）、#1826、#1829
-- **演进关系**：演进 `ADR-0037`（两级动效令牌与 `MotionPolicy`）、`ADR-0079`（模块化 Win11 设置系统）、`ADR-0107`（Tier 2 装饰动画保活），并与 `ADR-0128`（集合布局过渡 FLIP 与声明式对称可折叠面板托管架构）协同；持久化契约遵循 `ADR-0062`
+- **演进关系**：演进 `ADR-0037`（两级动效令牌与 `MotionPolicy`）、`ADR-0079`（模块化 Win11 设置系统）、`ADR-0107`（Tier 2 装饰动画保活），并与 `ADR-0129`（集合布局过渡 FLIP 与声明式对称可折叠面板托管架构）协同；持久化契约遵循 `ADR-0062`
 
 ## Context
 
@@ -19,7 +19,7 @@
    - `SurfaceFade`：显隐与材质过渡（Toast、缩放 OSD、闲置自动隐藏 HUD、透明图层交叉淡变、启动页淡出、主题 Oklab LUT 颜色过渡、后景材质叠化）。
    - `Scrolling`：平滑滚动与惯性（`ScrollState` 平滑滚动、惯性甩动、滚动条显隐过渡）。
    - `Decorative`：装饰与循环动效（骨架屏扫光、加载环、不确定进度条、动态矢量图标）。关闭时严格遵守 `ADR-0107` 停止 Tier 2 连续保活并降级为静态呈现，不得隐藏控件本身。
-   - `LayoutTransition`：集合布局重排过渡（排序、过滤、搜索触发的 FLIP 位置/尺寸逆变换插值及关联新进/退场 Ghost 淡变，详见 `ADR-0128`）。单开关统一治理同一过渡内的位移、尺寸与淡变，默认 `enabled = true`。
+   - `LayoutTransition`：集合布局重排过渡（排序、过滤、搜索触发的 FLIP 位置/尺寸逆变换插值及关联新进/退场 Ghost 淡变，详见 `ADR-0129`）。单开关统一治理同一过渡内的位移、尺寸与淡变，默认 `enabled = true`。
 
 2. **开关与速度解耦、定长 `Copy` 策略与非乘法覆写**
    - `MotionPolicy` 持有 `{ enabled: bool, reduced_motion: bool, speed_scale: f32, categories: [CategoryMotionPolicy; 5] }`，保持 `Copy` 零堆分配，适配 `UiWidget::tick(..., policy: MotionPolicy)`。

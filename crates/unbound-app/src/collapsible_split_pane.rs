@@ -1,4 +1,4 @@
-//! 声明式对称可折叠分栏与侧栏的几何计算与运行时托管状态（ADR-0037、ADR-0107、ADR-0110、ADR-0128）。
+//! 声明式对称可折叠分栏与侧栏的几何计算与运行时托管状态（ADR-0037、ADR-0107、ADR-0110、ADR-0129）。
 //!
 //! - 几何层 [`compute_collapsible_split_geometry`] 对称支持 [`SplitSide::First`]（左/上）与
 //!   [`SplitSide::Second`]（右/下，内层定宽且 `inner_axial_offset = 0.0` 贴紧分隔条裁切展开）以及

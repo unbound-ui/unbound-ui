@@ -1765,7 +1765,7 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 检查视图在窗口无关 `InputArbiter` 中遵循的严格全序 `Esc` 降级链路：① 取消活跃 IME `Preedit` 而不失焦搜索框 → ② 取消活跃 `PressedKeySession` → ③ 关闭顶层 `DevToolsOverlaySession` 并恢复 `Return-Focus`（`StrongModal` 时吞没防穿透）→ ④ 聚焦 DevTools 搜索框时有文本先清空、空文本失焦退回当前面板主容器 → ⑤ 退出 `Pick Mode` → ⑥ 兜底退出 3D 爆炸视图。
 *避免使用*：在 Step 1 提前抢跑吞掉 `Esc`、或单次 `Esc` 越级同时关菜单并失焦甚至直接退出爆炸视图
 
-## 集合布局过渡与声明式对称可折叠面板（ADR-0123 / ADR-0128 / Spec #1825）
+## 集合布局过渡与声明式对称可折叠面板（ADR-0123 / ADR-0129 / Spec #1825）
 
 **五分类正交动效策略（`MotionCategory`）**：
 `unbound-anim::MotionPolicy` 采用的定长 `Copy` 零堆分配正交动效治理体系，包含 `Movement`（空间位移与转场）、`SurfaceFade`（显隐与材质过渡）、`Scrolling`（平滑滚动与惯性）、`Decorative`（装饰与循环动效）及 `LayoutTransition`（集合布局重排过渡）五个独立分类；支持总开关、减弱动态效果（`reduced_motion`）与单分类非乘法倍速覆写，经 `AppContext::apply_motion_settings` 单一闭环注入全系统。

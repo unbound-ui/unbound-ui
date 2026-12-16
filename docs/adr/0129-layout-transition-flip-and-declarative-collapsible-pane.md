@@ -1,4 +1,4 @@
-# ADR 0128：集合布局过渡（FLIP + 只读 Ghost）与声明式对称可折叠面板托管架构
+# ADR 0129：集合布局过渡（FLIP + 只读 Ghost）与声明式对称可折叠面板托管架构
 
 **Status**: accepted
 

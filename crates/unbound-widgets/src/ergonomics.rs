@@ -10269,6 +10269,7 @@ impl UiWidget for crate::list_box::ListBoxDesc {
                     button: *button,
                 },
             ),
+            // shortcut-gate: allow: 转发至 ListBoxState 内部列表项键盘导航与选中状态机
             WidgetInputEvent::KeyDown(chord) => state.handle_key_event(&desc, chord),
             _ => false,
         };

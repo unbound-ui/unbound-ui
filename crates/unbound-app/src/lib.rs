@@ -14421,7 +14421,7 @@ impl<'a> ViewBuilder<'a> {
 
     /// 查询由运行时自动托管的可折叠分栏或侧栏当前是否处于活跃过渡态。
     ///
-    /// 供外层列表/网格视图在侧栏推挤过渡期抑制 FLIP 重排或延迟调度缩略图（ADR-0128）。
+    /// 供外层列表/网格视图在侧栏推挤过渡期抑制 FLIP 重排或延迟调度缩略图（ADR-0129）。
     #[must_use]
     pub fn is_pane_transitioning(&self, key: u64) -> bool {
         let effective_key = if !self.key_scope.is_root() && key != 0 {
@@ -14435,7 +14435,7 @@ impl<'a> ViewBuilder<'a> {
             .is_some_and(CollapsiblePaneRuntimeState::is_transitioning)
     }
 
-    /// 声明式对称可折叠分栏容器（运行时自动托管 [`CollapsiblePaneRuntimeState`]，ADR-0128）。
+    /// 声明式对称可折叠分栏容器（运行时自动托管 [`CollapsiblePaneRuntimeState`]，ADR-0129）。
     ///
     /// - 对称支持 [`unbound_widgets::SplitSide::First`]（左/上）与 [`unbound_widgets::SplitSide::Second`]
     ///   （右/下，内层定宽且 `inner_axial_offset = 0.0` 贴紧分隔条零回流裁切展开）；
@@ -14585,7 +14585,7 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式非分栏通用可折叠侧栏（支持 `Push` 推挤与 `Overlay` 贴边覆盖两种模式，ADR-0128）。
+    /// 声明式非分栏通用可折叠侧栏（支持 `Push` 推挤与 `Overlay` 贴边覆盖两种模式，ADR-0129）。
     ///
     /// 复用 [`CollapsiblePaneRuntimeState`] 与 `AppRuntime` 全自动步进、ADR-0107 保活停表及
     /// `ScopedFreeze` 后台自动吸附终态，支持四边方向（`Left`/`Right`/`Top`/`Bottom`）与
@@ -29948,7 +29948,7 @@ impl<A: Application> AppRuntime<A> {
                 if button == PointerButton::Left {
                     // 若按下命中了分隔条热区或子占位节点（如 `spacer_key`），记录挂载的 `SplitPane` 控件键，
                     // 确保后续不冒泡的 `DragStart` / `Drag` / `Up` 稳定路由到该分栏控件；
-                    // 若该分栏正处于可折叠面板过渡期，由运行时就地抢占并立即吸附至展开终态（ADR-0128）。
+                    // 若该分栏正处于可折叠面板过渡期，由运行时就地抢占并立即吸附至展开终态（ADR-0129）。
                     self.active_split_drag =
                         self.find_dragging_split_pane(&self.last_pointer_down_path);
                     if let Some(split_key) = self.active_split_drag {

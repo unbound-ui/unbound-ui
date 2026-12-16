@@ -32,6 +32,7 @@ INFRASTRUCTURE_MODULES = frozenset(
         "ergonomics",
         "i18n",
         "inventory",
+        "layout_transition",
         "overlay",
         "primitive",
         "reorder",
