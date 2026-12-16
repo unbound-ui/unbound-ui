@@ -63,7 +63,7 @@ fn context_menu_row_center<A: Application>(
     let panel = levels
         .get(level)
         .copied()
-        .unwrap_or_else(|| panic!("上下文菜单第 {level} 层面板矩形应存在"));
+        .unwrap_or_else(|| panic!("context menu level {level} panel rect should exist"));
     Vec2::new(
         panel.center().x,
         panel.origin.y
@@ -173,7 +173,7 @@ fn context_menu_root_is_instant_and_nested_submenus_slide_with_tier1_zero_layout
     assert!(!harness.runtime().has_active_animations());
     assert!(
         non_zero_slide_tys(harness.runtime()).is_empty(),
-        "一级右键菜单默认配置不得注入滑出位移变换"
+        "level-1 context menu default must not inject slide transform"
     );
 
     // 2. 悬停一级菜单第 0 行（Branch A）-> 0ms 即时展开二级子菜单并启动 SlideFromTop。
@@ -184,7 +184,7 @@ fn context_menu_root_is_instant_and_nested_submenus_slide_with_tier1_zero_layout
     let frame0_tys = non_zero_slide_tys(harness.runtime());
     assert!(
         frame0_tys.iter().any(|&ty| ty < -1.0),
-        "二级子菜单首帧应施加负向 Y 偏移（SlideFromTop），实际变换: {frame0_tys:?}"
+        "level-2 submenu first frame should apply negative Y offset (SlideFromTop), got: {frame0_tys:?}"
     );
 
     // 3. 中帧步进：严格仅标 DirtyFlags::PAINT（零 LAYOUT）且命中 Tier1ZeroLayout，毛玻璃透明度在 (0, 1)。
@@ -197,21 +197,21 @@ fn context_menu_root_is_instant_and_nested_submenus_slide_with_tier1_zero_layout
     let mid_tys = non_zero_slide_tys(harness.runtime());
     assert!(
         mid_tys.iter().any(|&ty| ty > -12.0 && ty < 0.0),
-        "二级子菜单中帧位移应平滑衰减至 (-12, 0)，实际: {mid_tys:?}"
+        "level-2 submenu mid-frame offset should ease into (-12, 0), got: {mid_tys:?}"
     );
     assert!(
         report_mid
             .backdrops
             .iter()
             .any(|b| b.opacity > 0.0 && b.opacity < 1.0),
-        "二级子菜单中帧毛玻璃背板应同步调制透明度"
+        "level-2 submenu mid-frame backdrop should modulate opacity"
     );
 
     // 4. 悬停二级子菜单第 0 行（Deep Sub）-> 展开三级级联子菜单并从 t = 0 启动 SlideFromTop。
     assert_eq!(
         harness.runtime().context_menu_level_rects(MENU_KEY).len(),
         2,
-        "二级子菜单应已展开"
+        "level-2 submenu should be expanded"
     );
     let sub2_row0_center = context_menu_row_center(harness.runtime(), MENU_KEY, 1, 0);
     let _ = harness.runtime_mut().pointer_move(sub2_row0_center);
@@ -220,12 +220,12 @@ fn context_menu_root_is_instant_and_nested_submenus_slide_with_tier1_zero_layout
     assert_eq!(
         harness.runtime().context_menu_level_rects(MENU_KEY).len(),
         3,
-        "三级级联子菜单应成功展开"
+        "level-3 cascading submenu should be expanded"
     );
     let sub3_tys = non_zero_slide_tys(harness.runtime());
     assert!(
         sub3_tys.iter().any(|&ty| ty <= -11.5),
-        "三级级联子菜单首帧应以满额负偏移起播，实际: {sub3_tys:?}"
+        "level-3 submenu first frame should start with full negative offset, got: {sub3_tys:?}"
     );
 
     // 5. 通过 TestClock 确定性推进 >= 150ms -> 全部子菜单精确收敛停表，继续 tick 归 DirtyFlags::NONE。
@@ -263,14 +263,14 @@ fn context_menu_sibling_submenu_switch_replays_new_and_clears_old() {
     let switch_tys = non_zero_slide_tys(harness.runtime());
     assert!(
         switch_tys.iter().any(|&ty| ty <= -11.5),
-        "同级切换至新二级子菜单 B 应从 t = 0 满额位移起播，实际: {switch_tys:?}"
+        "switching to sibling submenu B should start from t=0 full offset, got: {switch_tys:?}"
     );
 
     // 推进 100ms（距 A 起播已 180ms > 150ms，但距 B 起播仅 100ms < 150ms）-> B 必须仍处于活跃态。
     let _ = harness.advance_ms(100);
     assert!(
         harness.runtime().has_active_overlay_motions(),
-        "子菜单 B 仅推进 100ms 时应仍未收敛"
+        "submenu B should still be animating after 100ms"
     );
 
     // 再推进 60ms（累计 160ms > 150ms）-> 精确收敛且停表归 NONE。
@@ -293,7 +293,7 @@ fn context_menu_root_with_explicit_popup_slide_animates_and_converges() {
         non_zero_slide_tys(harness.runtime())
             .iter()
             .any(|&ty| ty < -1.0),
-        "显式启用 PopupSlide 的左键根菜单应从顶边向下滑出"
+        "root menu with explicit PopupSlide should slide from top"
     );
 
     let dirty_mid = harness.runtime_mut().tick(0.05);
@@ -369,7 +369,7 @@ fn flyout_popup_slide_flips_from_bottom_and_exempts_fade_and_none() {
     let top_tys = non_zero_slide_tys(harness.runtime());
     assert!(
         top_tys.iter().any(|&ty| ty < -1.0),
-        "常规向下展开的 Flyout 应为 SlideFromTop（负偏移），实际: {top_tys:?}"
+        "downward Flyout should use SlideFromTop (negative offset), got: {top_tys:?}"
     );
     let dirty_mid = harness.runtime_mut().tick(0.06);
     assert!(dirty_mid.contains(DirtyFlags::PAINT));
@@ -396,7 +396,7 @@ fn flyout_popup_slide_flips_from_bottom_and_exempts_fade_and_none() {
     let bottom_tys = non_zero_slide_tys(flipped.runtime());
     assert!(
         bottom_tys.iter().any(|&ty| ty > 1.0),
-        "贴底翻转至 Placement::Top* 的 Flyout 应镜像为 SlideFromBottom（正偏移），实际: {bottom_tys:?}"
+        "bottom-flipped Flyout (Placement::Top*) should mirror to SlideFromBottom, got: {bottom_tys:?}"
     );
 
     // 3. Flyout(None / Fade) 严禁误触发滑出位移与裁剪。
@@ -486,7 +486,7 @@ fn select_popup_slides_down_and_flips_from_bottom_near_viewport_bottom() {
         non_zero_slide_tys(top_h.runtime())
             .iter()
             .any(|&ty| ty < -1.0),
-        "常规 Select 应触发 SlideFromTop（负偏移）"
+        "default Select should trigger SlideFromTop (negative offset)"
     );
     let dirty_mid = top_h.runtime_mut().tick(0.05);
     assert!(dirty_mid.contains(DirtyFlags::PAINT));
@@ -519,7 +519,7 @@ fn select_popup_slides_down_and_flips_from_bottom_near_viewport_bottom() {
     let bottom_tys = non_zero_slide_tys(bottom_h.runtime());
     assert!(
         bottom_tys.iter().any(|&ty| ty > 1.0),
-        "贴底翻转的 Select 应镜像为 SlideFromBottom（正偏移），实际: {bottom_tys:?}"
+        "bottom-flipped Select should mirror to SlideFromBottom, got: {bottom_tys:?}"
     );
 }
 
@@ -706,7 +706,7 @@ fn combobox_search_box_and_input_dropdown_slide_and_flip_from_bottom() {
     let _ = harness.step_frame(0.0);
     assert!(
         harness.runtime().has_active_overlay_motions(),
-        "SearchBox 建议下拉展开应激活 PopupSlide"
+        "SearchBox suggestions dropdown should activate PopupSlide"
     );
     let _ = harness.advance_ms(170);
     assert!(!harness.runtime().has_active_overlay_motions());
@@ -751,7 +751,7 @@ fn combobox_search_box_and_input_dropdown_slide_and_flip_from_bottom() {
             .backdrops
             .iter()
             .any(|b| b.opacity > 0.0 && b.opacity < 1.0),
-        "贴底翻转的 InputDropdown 中帧毛玻璃背板应同步调制透明度"
+        "bottom-flipped InputDropdown mid-frame backdrop should modulate opacity"
     );
     let _ = dd_up.advance_ms(120);
     assert!(!dd_up.runtime().has_active_overlay_motions());
@@ -830,7 +830,7 @@ fn combobox_near_bottom_flips_to_top_start_and_slides_from_bottom() {
         .copied()
         .unwrap_or_else(|| {
             panic!(
-                "贴底翻转的 Combobox 中帧背板应同步调制透明度，实际: {:?}",
+                "bottom-flipped Combobox mid-frame backdrop should modulate opacity, got: {:?}",
                 rep_mid.backdrops
             )
         });
@@ -845,13 +845,13 @@ fn combobox_near_bottom_flips_to_top_start_and_slides_from_bottom() {
         .copied()
         .unwrap_or_else(|| {
             panic!(
-                "贴底翻转的声明式 Combobox 应落位于触发器上方（Placement::TopStart），触发器: {combo_rect:?}，实际背板: {:?}",
+                "bottom-flipped Combobox should place above trigger (TopStart), trigger: {combo_rect:?}, backdrop: {:?}",
                 rep_final.backdrops
             )
         });
     assert!(
         mid_backdrop.rect.origin.y > final_backdrop.rect.origin.y + 0.5,
-        "贴底翻转的 Combobox 应镜像为 SlideFromBottom（中帧起点位于终态下方并向上滑入），中帧: {:?}，终态: {:?}",
+        "bottom-flipped Combobox should mirror to SlideFromBottom, mid: {:?}, settled: {:?}",
         mid_backdrop.rect,
         final_backdrop.rect
     );
@@ -897,7 +897,7 @@ fn address_bar_dropdown_slides_and_converges_without_layout() {
     let _ = harness.step_frame(0.0);
     assert!(
         harness.runtime().has_active_overlay_motions(),
-        "AddressBar 历史下拉展开应激活 PopupSlide"
+        "AddressBar history dropdown should activate PopupSlide"
     );
 
     let dirty_mid = harness.runtime_mut().tick(0.05);
@@ -1005,7 +1005,7 @@ fn settings_overflow_menu_and_workspace_shell_flyout_slide() {
         non_zero_slide_tys(harness.runtime())
             .iter()
             .any(|&ty| ty < -1.0),
-        "settings::overflow_menu 常规展开应为 SlideFromTop"
+        "settings::overflow_menu default expansion should use SlideFromTop"
     );
     assert!(
         harness
@@ -1039,7 +1039,7 @@ fn settings_overflow_menu_and_workspace_shell_flyout_slide() {
         non_zero_slide_tys(flipped.runtime())
             .iter()
             .any(|&ty| ty > 1.0),
-        "贴底翻转的 settings::overflow_menu 应镜像为 SlideFromBottom（正偏移）"
+        "bottom-flipped settings::overflow_menu should mirror to SlideFromBottom"
     );
 
     // 3. WorkspaceShell 标签操作浮层（TabActionsFlyoutWidget）接入 PopupSlide 并收敛。
@@ -1055,7 +1055,7 @@ fn settings_overflow_menu_and_workspace_shell_flyout_slide() {
     let _ = ws.step_frame(0.0);
     assert!(
         ws.runtime().has_active_overlay_motions(),
-        "WorkspaceShell TabActionsFlyout 展开应激活 PopupSlide"
+        "WorkspaceShell TabActionsFlyout expansion should activate PopupSlide"
     );
     let _ = ws.advance_ms(170);
     assert!(!ws.runtime().has_active_overlay_motions());
@@ -1101,7 +1101,7 @@ fn live_filter_and_lazy_submenu_height_change_never_replays_animation() {
     let _ = harness.step_frame(0.0);
     assert!(
         !harness.runtime().has_active_overlay_motions(),
-        "实时过滤改变面板高度时绝不得重播入场动画"
+        "live filtering panel height change must not replay entrance animation"
     );
 
     // Part B：懒加载右键二级子菜单从 `Loading...` 占位回填真实多行条目（同 panel_key）绝不重播动画。
@@ -1136,12 +1136,12 @@ fn live_filter_and_lazy_submenu_height_change_never_replays_animation() {
             MenuItem::action("Loaded 4"),
         ],
     );
-    assert!(patched, "patch_submenu 应成功回填懒加载子菜单项");
+    assert!(patched, "patch_submenu should populate lazy-loaded submenu items");
     lazy_h.runtime_mut().invalidate();
     let _ = lazy_h.step_frame(0.0);
     assert!(
         !lazy_h.runtime().has_active_overlay_motions(),
-        "懒加载子菜单从 Loading 回填真实项时绝不得重播入场动画"
+        "lazy submenu loading-to-items patch must not replay entrance animation"
     );
 }
 
@@ -1175,12 +1175,12 @@ fn mid_frame_hit_testing_targets_settled_rect_without_drift() {
     let frame0_opt_bounds = harness
         .runtime()
         .widget_rect(last_opt_key)
-        .expect("首帧最后一项 Select 选项矩形应存在");
+        .expect("first-frame last Select option rect should exist");
     assert!(
         non_zero_slide_tys(harness.runtime())
             .iter()
             .any(|&ty| ty <= -11.5),
-        "首帧应处于满额 -12dp 视觉偏移"
+        "first frame should be at full -12dp visual offset"
     );
     // 推进至中帧（视觉仍处于显著负向偏移），对比终态矩形恒定且真实点击底边内侧 3px 精准命中。
     let _ = harness.runtime_mut().tick(0.02);
@@ -1189,15 +1189,15 @@ fn mid_frame_hit_testing_targets_settled_rect_without_drift() {
     let mid_tys = non_zero_slide_tys(harness.runtime());
     assert!(
         mid_tys.iter().any(|&ty| ty < -3.5),
-        "中帧视觉变换仍应处于 >3.5px 负偏移（大于底边 3px 点击余量），实际: {mid_tys:?}"
+        "mid-frame visual offset should remain >3.5px negative, got: {mid_tys:?}"
     );
     let mid_opt_bounds = harness
         .runtime()
         .widget_rect(last_opt_key)
-        .expect("中帧最后一项 Select 选项矩形应存在");
+        .expect("mid-frame last Select option rect should exist");
     assert_eq!(
         frame0_opt_bounds, mid_opt_bounds,
-        "动画过渡期间选项落位矩形必须恒定无漂移"
+        "option layout rect must stay stationary during slide animation"
     );
 
     // 点击最后一项终态矩形底部内侧 3px 处：必须精准命中并 0ms 瞬切关闭弹层。
@@ -1212,11 +1212,11 @@ fn mid_frame_hit_testing_targets_settled_rect_without_drift() {
     assert_eq!(
         harness.runtime().app().last_selected_node,
         Some(last_opt_key),
-        "中帧点击终态落位矩形底边 3px 处必须命中目标选项"
+        "mid-frame click near settled rect bottom edge must hit target option"
     );
     assert!(
         !harness.runtime().has_active_overlay_motions(),
-        "选中关闭后应 0ms 瞬切停表"
+        "selecting and closing should stop animation immediately at 0ms"
     );
 }
 
@@ -1335,15 +1335,15 @@ fn motion_policy_snap_and_category_isolation_matrix() {
         let _ = harness.step_frame(0.0);
         assert!(
             !harness.runtime().has_active_overlay_motions(),
-            "策略 {label} 下应 0ms 瞬切且零活跃浮层动画"
+            "policy {label} should snap in 0ms with zero active overlay motions"
         );
         assert!(
             !harness.runtime().has_active_animations(),
-            "策略 {label} 下不得保持动画唤醒"
+            "policy {label} must not keep animation loop active"
         );
         assert!(
             non_zero_slide_tys(harness.runtime()).is_empty(),
-            "策略 {label} 下不得注入滑出位移变换"
+            "policy {label} must not inject slide transform"
         );
     }
 
@@ -1365,7 +1365,7 @@ fn motion_policy_snap_and_category_isolation_matrix() {
     let _ = harness.step_frame(0.0);
     assert!(
         harness.runtime().has_active_overlay_motions(),
-        "仅关闭 SurfaceFade 时 Movement 分类的 PopupSlide 仍应正常滑出"
+        "PopupSlide (Movement) should still animate when only SurfaceFade is disabled"
     );
     assert!(
         non_zero_slide_tys(harness.runtime())
