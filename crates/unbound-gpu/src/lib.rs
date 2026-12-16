@@ -145,7 +145,8 @@ pub use quarantine::{EpochQuarantine, QuarantinedBlock};
 pub use ring::TransientRing;
 pub use sdf::SdfPipeline;
 pub use snapshot::{
-    MAX_PREVIEW_SNAPSHOT_HEIGHT, MAX_PREVIEW_SNAPSHOT_WIDTH, PostFrameRoiCaptureRequest,
+    DEFAULT_PRE_OVERLAY_Z_CUTOFF, MAX_PREVIEW_SNAPSHOT_HEIGHT, MAX_PREVIEW_SNAPSHOT_WIDTH,
+    MAX_RECYCLED_SNAPSHOT_BYTES, MAX_RECYCLED_SNAPSHOT_COUNT, PostFrameRoiCaptureRequest,
     PostFrameRoiCaptureResult, SharedSnapshotTexture, SnapshotFeather, clamp_roi_physical,
     compute_roi_blit_target_size, compute_snapshot_physical_size,
     compute_two_step_intermediate_size, needs_two_step_roi_blit,

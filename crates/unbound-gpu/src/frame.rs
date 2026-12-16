@@ -71,6 +71,33 @@ const INITIAL_STAGING_BYTES: u64 = 256 << 10;
 pub const MAX_DRAW_RUNS: u32 = 16;
 /// 单帧内允许的 `cull → sort → indirect` 多 Pass 独立计数器切片上限（覆盖 Canvas + 多段 Backdrop + Overlay）。
 pub(crate) const MAX_PASSES_PER_FRAME: usize = 8;
+
+/// 将毛玻璃背板正 `split_z` 切点与预浮层 ROI 捕获截断深度 `roi_cutoff` 去重升序归并。
+///
+/// 最坏单帧 Pass 数：`Canvas(1) + Tiers(4) + Cutoff(1) + Top(1) = 7 <= MAX_PASSES_PER_FRAME(8)`。
+#[must_use]
+pub(crate) fn merge_z_split_points(
+    backdrop_tiers: &[u16],
+    roi_cutoff: Option<u16>,
+) -> ([u16; MAX_BACKDROP_TIERS + 1], usize) {
+    let mut points = [0u16; MAX_BACKDROP_TIERS + 1];
+    let mut count = 0usize;
+    for &z in backdrop_tiers.iter().take(MAX_BACKDROP_TIERS) {
+        if z > 0 && !points[..count].contains(&z) {
+            points[count] = z;
+            count += 1;
+        }
+    }
+    if let Some(cutoff) = roi_cutoff.filter(|&z| z > 0)
+        && !points[..count].contains(&cutoff)
+        && count < points.len()
+    {
+        points[count] = cutoff;
+        count += 1;
+    }
+    points[..count].sort_unstable();
+    (points, count)
+}
 /// 写入命令缓冲区的阶段时间戳标记数量。
 /// 瞬态上传环按需扩容的绝对总字节上限（256 MiB），防止异常场景无限占用宿主可见显存。
 const MAX_TRANSIENT_RING_BYTES: u64 = 256 << 20;
@@ -851,8 +878,18 @@ pub struct Renderer {
     external_color: Option<(vk::Image, vk::ImageView, u32, u32)>,
     /// 按需扩容退役的旧瞬态上传环缓冲延迟销毁队列（保护在飞帧 BDA 读取）。
     deferred_ring_destroys: DeferredDestroyQueue<Buffer>,
-    /// Deferred destruction queue for retired offscreen `SharedSnapshotTexture` resources.
-    retired_snapshots: DeferredDestroyQueue<crate::snapshot::SharedSnapshotGpuResources>,
+    /// 待在飞帧围栏退役的离屏 `SharedSnapshotTexture` 资源队列（退役后按策略回池或销毁）。
+    retired_snapshots: DeferredDestroyQueue<crate::snapshot::RetiredSnapshotEntry>,
+    /// 围栏退役后的同尺寸快照纹理有界回收池（硬顶 `<= 4` 项且 `<= 2.5 MiB`）。
+    recycled_snapshots: crate::snapshot::RecycledSnapshotPool,
+    /// 两步线性 ROI Blit 降采样持久化中间纹理（懒分配单队列复用，`<= 1024×640` / `<= 2.5 MiB`）。
+    roi_mid_scratch: Option<crate::snapshot::SharedSnapshotGpuResources>,
+    /// 快照回收池清理世代号（`purge_snapshot_recycle_pool` 时递增，阻断旧在飞纹理退役后回池）。
+    snapshot_recycle_epoch: u64,
+    /// 累计通过 `vkAllocateMemory` 分配的 ROI 快照及中间 Scratch 纹理次数（只读诊断计数）。
+    snapshot_gpu_alloc_count: u64,
+    /// 累计从围栏退役回收池零分配复用快照纹理的命中次数（只读诊断计数）。
+    snapshot_recycle_hit_count: u64,
     /// Whether `external_color` should be transitioned to `SHADER_READ_ONLY_OPTIMAL` at frame end.
     external_shader_read_only: bool,
     /// Whether `external_color` should be cleared on the first render pass (`false` for LOAD feather pass).
@@ -1470,6 +1507,11 @@ impl Renderer {
             external_color: None,
             deferred_ring_destroys: DeferredDestroyQueue::new(),
             retired_snapshots: DeferredDestroyQueue::new(),
+            recycled_snapshots: crate::snapshot::RecycledSnapshotPool::default(),
+            roi_mid_scratch: None,
+            snapshot_recycle_epoch: 0,
+            snapshot_gpu_alloc_count: 0,
+            snapshot_recycle_hit_count: 0,
             external_shader_read_only: false,
             external_clear_color_attachment: true,
             external_alpha_erase: false,
@@ -2186,6 +2228,7 @@ impl Renderer {
             self.target = Some(RenderTarget::new(&self.gpu, width, height)?);
         }
         self.ensure_depth_size(width, height)?;
+        self.purge_snapshot_recycle_pool();
         self.offscreen_rendered = false;
         self.last_target_extent = None;
         self.offscreen_preserved_generation = None;
@@ -2704,8 +2747,16 @@ impl Renderer {
                 let _ = self.pipelines.unbind_external_texture(&self.gpu, slot);
                 self.external_slots.release(slot);
             });
+        let recycle_epoch = self.snapshot_recycle_epoch;
+        let recycled_snapshots = &mut self.recycled_snapshots;
         self.retired_snapshots
-            .drain_ready_with(completed_generation, |res| res.destroy_now());
+            .drain_ready_with(completed_generation, |entry| {
+                if entry.recyclable && entry.recycle_epoch == recycle_epoch {
+                    recycled_snapshots.push_or_destroy(entry.resources);
+                } else {
+                    entry.resources.destroy_now();
+                }
+            });
         self.custom_viewport.promote_pending_attachments(
             &self.gpu,
             &self.pipelines,
@@ -2780,9 +2831,15 @@ impl Renderer {
         self.stats.bytes_uploaded = upload.bytes;
 
         let ssbo_only_reupload = self.offscreen_preserved_generation == Some(scene.generation);
+        let roi_capture_needs_full_redraw = self.pending_roi_capture.is_some_and(|req| {
+            let needs_mirror =
+                self.external_color.is_some() && !self.external_supports_transfer_src;
+            needs_mirror || req.max_z_cutoff.is_some()
+        });
         let guards = crate::damage::PartialRedrawGuards {
             scene_diff_whole: (upload.full_upload && !ssbo_only_reupload)
                 || self.exploded_active_plan.is_some()
+                || roi_capture_needs_full_redraw
                 || self
                     .replay_diagnostic_override
                     .unwrap_or(self.live_diagnostic_mode)
@@ -2924,7 +2981,12 @@ impl Renderer {
                     .wait_semaphore_infos(&wait_infos[..wait_count])
                     .signal_semaphore_infos(&signal_infos[..signal_count]);
                 gpu.device.reset_fences(&[fence])?;
-                gpu.submit_graphics_queue2(&[submit], fence)?;
+                if let Err(err) = gpu.submit_graphics_queue2(&[submit], fence) {
+                    if matches!(err, GpuError::DeviceLost) {
+                        self.purge_snapshot_recycle_pool();
+                    }
+                    return Err(err);
+                }
             }
         }
         self.frames[frame_slot].timeline_value = timeline_value;
@@ -3871,17 +3933,29 @@ impl Renderer {
             }
         }
 
+        let roi_cutoff = self.pending_roi_capture.and_then(|req| req.max_z_cutoff);
+        if roi_cutoff == Some(0) && color_cleared {
+            self.record_post_frame_roi_capture_if_pending(cmd, frame_slot, root_event_id)?;
+        }
+
         if ui_count > 0 || !color_cleared {
             let clear_first = !color_cleared;
             let emit_marks = !color_cleared;
             let (tiers, tier_count) = backdrop_overlay_split_tiers(scene.backdrops);
-            if tier_count > 0 {
-                // 多段后景切分（ADR-0067）：按去重升序 `split_z` 逐段绘制下层并执行亚克力合成，
-                // 单层浮层帧仅 1 段，与原两趟绘制 Pass 数完全一致。
+            let active_roi_cutoff = roi_cutoff.filter(|&z| z > 0);
+            let (split_points, split_count) =
+                merge_z_split_points(&tiers[..tier_count], active_roi_cutoff);
+            if split_count > 0 {
+                // 多段后景切分（ADR-0067）与预浮层 ROI 截断切点归并（ADR-0133）：
+                // 按去重升序切点逐段绘制，严格在 `z < cutoff` 的 `UiPass` 与 `split_z < cutoff` 的
+                // `BackdropComposite` 完成后、且在 `BackdropComposite(split_z >= cutoff)` 与
+                // `UiPass(z >= cutoff)` 执行之前插入预浮层 ROI Blit。
                 let mut prev_z = 0u32;
-                for (idx, &tier_z) in tiers[..tier_count].iter().enumerate() {
+                let last_backdrop_tier = (tier_count > 0).then(|| tiers[tier_count - 1]);
+                for (idx, &split_z) in split_points[..split_count].iter().enumerate() {
                     let is_first = idx == 0;
-                    let is_last_tier = idx + 1 == tier_count;
+                    let has_backdrop_tier = tiers[..tier_count].contains(&split_z);
+                    let is_last_tier = last_backdrop_tier == Some(split_z);
                     let pass_index = self.record_cull_sort_indirect(
                         cmd,
                         scene,
@@ -3891,18 +3965,18 @@ impl Renderer {
                         ui_count,
                         frame_slot,
                         prev_z,
-                        u32::from(tier_z),
+                        u32::from(split_z),
                         emit_marks && is_first,
                     )?;
                     let ui_scope = self.begin_capture_scope(
                         cmd,
                         frame_slot,
                         root_event_id,
-                        format!("UiPass(pass={pass_index},z={prev_z}..{tier_z})"),
+                        format!("UiPass(pass={pass_index},z={prev_z}..{split_z})"),
                         crate::capture::PassEventKind::UiPass {
                             pass_index: pass_index as u32,
                             min_z: prev_z,
-                            max_z: u32::from(tier_z),
+                            max_z: u32::from(split_z),
                         },
                         vk::PipelineStageFlags::TOP_OF_PIPE,
                         vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
@@ -3923,34 +3997,44 @@ impl Renderer {
                     self.end_capture_scope(cmd, frame_slot, ui_scope);
                     last_graphics_event_id = ui_scope.map(|(id, _)| id);
 
-                    self.capture_backdrop_pre_anchor_if_inspect(
-                        cmd,
-                        frame_slot,
-                        tier_z,
-                        last_graphics_event_id,
-                    )?;
-                    let bd_scope = self.begin_capture_scope(
-                        cmd,
-                        frame_slot,
-                        root_event_id,
-                        format!("BackdropComposite(split_z={tier_z})"),
-                        crate::capture::PassEventKind::BackdropComposite { split_z: tier_z },
-                        vk::PipelineStageFlags::COMPUTE_SHADER,
-                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                        0,
-                        0,
-                    );
-                    self.record_backdrop_for_tier(
-                        cmd,
-                        scene,
-                        (active_graphics.backdrop_erase, active_graphics.backdrop),
-                        frame_slot,
-                        tier_z,
-                        is_last_tier,
-                    )?;
-                    self.end_capture_scope(cmd, frame_slot, bd_scope);
+                    if active_roi_cutoff == Some(split_z) {
+                        self.record_post_frame_roi_capture_if_pending(
+                            cmd,
+                            frame_slot,
+                            root_event_id,
+                        )?;
+                    }
+
+                    if has_backdrop_tier {
+                        self.capture_backdrop_pre_anchor_if_inspect(
+                            cmd,
+                            frame_slot,
+                            split_z,
+                            last_graphics_event_id,
+                        )?;
+                        let bd_scope = self.begin_capture_scope(
+                            cmd,
+                            frame_slot,
+                            root_event_id,
+                            format!("BackdropComposite(split_z={split_z})"),
+                            crate::capture::PassEventKind::BackdropComposite { split_z },
+                            vk::PipelineStageFlags::COMPUTE_SHADER,
+                            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                            0,
+                            0,
+                        );
+                        self.record_backdrop_for_tier(
+                            cmd,
+                            scene,
+                            (active_graphics.backdrop_erase, active_graphics.backdrop),
+                            frame_slot,
+                            split_z,
+                            is_last_tier,
+                        )?;
+                        self.end_capture_scope(cmd, frame_slot, bd_scope);
+                    }
                     self.record_pass_reuse_barrier(cmd);
-                    prev_z = u32::from(tier_z);
+                    prev_z = u32::from(split_z);
                 }
 
                 // 顶层浮层 Pass（z >= 末段 split_z，叠在最高层亚克力背板之上）
@@ -4101,6 +4185,9 @@ impl Renderer {
                 }
             }
         } else if !scene.backdrops.is_empty() {
+            if roi_cutoff.is_some() {
+                self.record_post_frame_roi_capture_if_pending(cmd, frame_slot, root_event_id)?;
+            }
             self.capture_backdrop_pre_anchor_if_inspect(
                 cmd,
                 frame_slot,
@@ -4483,13 +4570,8 @@ impl Renderer {
         let [roi_x, roi_y, roi_w, roi_h] = clamped_roi;
         let (dst_w, dst_h) =
             crate::snapshot::compute_roi_blit_target_size((roi_w, roi_h), req.max_target_size);
-        let dst_tex = crate::snapshot::SharedSnapshotTexture::allocate(
-            Arc::clone(&self.gpu),
-            dst_w,
-            dst_h,
-            req.logical_size,
-            req.dpi_scale,
-        )?;
+        let dst_tex =
+            self.acquire_or_allocate_dst_snapshot(dst_w, dst_h, req.logical_size, req.dpi_scale)?;
         let used_two_step =
             crate::snapshot::needs_two_step_roi_blit((roi_w, roi_h), (dst_w, dst_h));
 
@@ -4520,21 +4602,17 @@ impl Renderer {
         };
         let restore_dst_stage = vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
             | vk::PipelineStageFlags2::TRANSFER
-            | vk::PipelineStageFlags2::FRAGMENT_SHADER;
-        let restore_dst_access = vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
+            | vk::PipelineStageFlags2::FRAGMENT_SHADER
+            | vk::PipelineStageFlags2::COMPUTE_SHADER;
+        let restore_dst_access = vk::AccessFlags2::COLOR_ATTACHMENT_READ
+            | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
             | vk::AccessFlags2::TRANSFER_READ
             | vk::AccessFlags2::SHADER_SAMPLED_READ;
 
         if used_two_step {
             let (mid_w, mid_h) =
                 crate::snapshot::compute_two_step_intermediate_size((roi_w, roi_h), (dst_w, dst_h));
-            let mid_tex = crate::snapshot::SharedSnapshotTexture::allocate(
-                Arc::clone(&self.gpu),
-                mid_w,
-                mid_h,
-                req.logical_size,
-                req.dpi_scale,
-            )?;
+            let mid_image = self.acquire_or_allocate_mid_scratch(mid_w, mid_h)?;
             let mid_x1 = i32::try_from(mid_w).unwrap_or(i32::MAX);
             let mid_y1 = i32::try_from(mid_h).unwrap_or(i32::MAX);
 
@@ -4549,12 +4627,14 @@ impl Renderer {
                     vk::AccessFlags2::TRANSFER_READ,
                     false,
                 ),
+                // 持久化 `mid_tex` 单队列复用：每次 step1 前施加显式 `TRANSFER_READ -> TRANSFER_WRITE`
+                // 内存与布局屏障（`UNDEFINED -> TRANSFER_DST_OPTIMAL`），杜绝跨帧写读竞争。
                 image_barrier(
-                    mid_tex.image(),
+                    mid_image,
                     vk::ImageLayout::UNDEFINED,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    vk::PipelineStageFlags2::TOP_OF_PIPE,
-                    vk::AccessFlags2::NONE,
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_READ,
                     vk::PipelineStageFlags2::TRANSFER,
                     vk::AccessFlags2::TRANSFER_WRITE,
                     false,
@@ -4585,7 +4665,7 @@ impl Renderer {
                 ])];
             let pre_step2 = [
                 image_barrier(
-                    mid_tex.image(),
+                    mid_image,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                     vk::PipelineStageFlags2::TRANSFER,
@@ -4645,9 +4725,9 @@ impl Renderer {
                 false,
             )];
 
-            // SAFETY: `cmd` 由本帧独占；`src_image` 已具备 `TRANSFER_SRC`，`mid_tex` 与 `dst_tex`
-            // 均由本函数新分配且具备 `TRANSFER_SRC | TRANSFER_DST | SAMPLED`，完成后 `src_image`
-            // 恢复原布局、`dst_tex` 收敛至 `SHADER_READ_ONLY_OPTIMAL`，`mid_tex` 延后销毁。
+            // SAFETY: `cmd` 由本帧独占；`src_image` 已具备 `TRANSFER_SRC`，持久化 `mid_image` 与
+            // 围栏退役复用或新分配的 `dst_tex` 均具备 `TRANSFER_SRC | TRANSFER_DST | SAMPLED`，
+            // 完成后 `src_image` 恢复原布局、`dst_tex` 收敛至 `SHADER_READ_ONLY_OPTIMAL`。
             unsafe {
                 self.gpu.device.cmd_pipeline_barrier2(
                     cmd,
@@ -4657,7 +4737,7 @@ impl Renderer {
                     cmd,
                     src_image,
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    mid_tex.image(),
+                    mid_image,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     &step1_region,
                     vk::Filter::LINEAR,
@@ -4668,7 +4748,7 @@ impl Renderer {
                 );
                 self.gpu.device.cmd_blit_image(
                     cmd,
-                    mid_tex.image(),
+                    mid_image,
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                     dst_tex.image(),
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
@@ -4680,7 +4760,6 @@ impl Renderer {
                     &vk::DependencyInfo::default().image_memory_barriers(&post_step2),
                 );
             }
-            self.retire_shared_snapshot_texture(mid_tex);
         } else {
             let pre_blit = [
                 image_barrier(
@@ -4781,6 +4860,133 @@ impl Renderer {
             used_two_step_blit: used_two_step,
         });
         Ok(())
+    }
+
+    /// 优先从围栏退役回收池按尺寸弹出目标快照纹理，未命中时执行新分配并递增诊断计数。
+    fn acquire_or_allocate_dst_snapshot(
+        &mut self,
+        dst_w: u32,
+        dst_h: u32,
+        logical_size: [f32; 2],
+        dpi_scale: f32,
+    ) -> Result<crate::snapshot::SharedSnapshotTexture, GpuError> {
+        if let Some(recycled) = self.recycled_snapshots.acquire(dst_w, dst_h, COLOR_FORMAT) {
+            self.snapshot_recycle_hit_count = self.snapshot_recycle_hit_count.saturating_add(1);
+            return Ok(
+                crate::snapshot::SharedSnapshotTexture::from_recycled_resources(
+                    recycled,
+                    logical_size,
+                    dpi_scale,
+                ),
+            );
+        }
+        let tex = crate::snapshot::SharedSnapshotTexture::allocate(
+            Arc::clone(&self.gpu),
+            dst_w,
+            dst_h,
+            logical_size,
+            dpi_scale,
+        )?;
+        self.snapshot_gpu_alloc_count = self.snapshot_gpu_alloc_count.saturating_add(1);
+        Ok(tex)
+    }
+
+    /// 获取或懒分配两步线性降采样持久化中间纹理；尺寸变更时旧纹理经延迟队列退役销毁（不回池）。
+    fn acquire_or_allocate_mid_scratch(
+        &mut self,
+        mid_w: u32,
+        mid_h: u32,
+    ) -> Result<vk::Image, GpuError> {
+        if let Some(existing) = &self.roi_mid_scratch
+            && existing.width() == mid_w
+            && existing.height() == mid_h
+            && existing.format() == COLOR_FORMAT
+        {
+            return Ok(existing.image());
+        }
+        if let Some(old_mid) = self.roi_mid_scratch.take() {
+            let frames_in_flight = u32::try_from(self.frames.len()).unwrap_or(2);
+            self.retired_snapshots.defer(
+                self.frame_index,
+                frames_in_flight,
+                crate::snapshot::RetiredSnapshotEntry {
+                    resources: old_mid,
+                    recyclable: false,
+                    recycle_epoch: self.snapshot_recycle_epoch,
+                },
+            );
+        }
+        let res = crate::snapshot::SharedSnapshotGpuResources::allocate(
+            Arc::clone(&self.gpu),
+            mid_w,
+            mid_h,
+        )?;
+        let image = res.image();
+        self.roi_mid_scratch = Some(res);
+        self.snapshot_gpu_alloc_count = self.snapshot_gpu_alloc_count.saturating_add(1);
+        Ok(image)
+    }
+
+    /// 立即清空快照回收池与持久两步降采样 Scratch，并递增清理世代阻断旧在飞纹理回池（ADR-0133 1 帧归零）。
+    ///
+    /// * 回收池中全部已围栏退役的空闲纹理立刻销毁，驻留字节数即时归零；
+    /// * 持久 `mid_tex` Scratch 立即摘除并移交 `DeferredDestroyQueue` 随当帧围栏退役销毁（不回池）；
+    /// * 仍在飞的已退役快照纹理在围栏到期后直接销毁而不再进入回收池。
+    pub fn purge_snapshot_recycle_pool(&mut self) {
+        self.snapshot_recycle_epoch = self.snapshot_recycle_epoch.wrapping_add(1);
+        self.recycled_snapshots.clear_and_destroy();
+        if let Some(old_mid) = self.roi_mid_scratch.take() {
+            let frames_in_flight = u32::try_from(self.frames.len()).unwrap_or(2);
+            self.retired_snapshots.defer(
+                self.frame_index,
+                frames_in_flight,
+                crate::snapshot::RetiredSnapshotEntry {
+                    resources: old_mid,
+                    recyclable: false,
+                    recycle_epoch: self.snapshot_recycle_epoch,
+                },
+            );
+        }
+    }
+
+    /// 累计为 ROI 快照目标与持久两步降采样 Scratch 执行的 GPU 内存分配次数（只读诊断计数）。
+    #[must_use]
+    pub const fn snapshot_gpu_alloc_count(&self) -> u64 {
+        self.snapshot_gpu_alloc_count
+    }
+
+    /// 累计从围栏退役回收池零分配复用快照纹理的命中次数（只读诊断计数）。
+    #[must_use]
+    pub const fn snapshot_recycle_hit_count(&self) -> u64 {
+        self.snapshot_recycle_hit_count
+    }
+
+    /// 返回当前围栏退役快照回收池驻留的总显存字节数（硬顶 `<= 2.5 MiB`）。
+    #[must_use]
+    pub const fn snapshot_recycle_pool_bytes(&self) -> u64 {
+        self.recycled_snapshots.total_bytes()
+    }
+
+    /// 返回当前围栏退役快照回收池驻留的纹理条目数（硬顶 `<= 4`）。
+    #[must_use]
+    pub fn snapshot_recycle_pool_len(&self) -> usize {
+        self.recycled_snapshots.len()
+    }
+
+    /// 返回当前持久两步降采样中间纹理 `mid_tex` 占用的显存字节数（`<= 2.5 MiB`）。
+    #[must_use]
+    pub fn snapshot_mid_scratch_bytes(&self) -> u64 {
+        self.roi_mid_scratch.as_ref().map_or(
+            0,
+            crate::snapshot::SharedSnapshotGpuResources::allocation_bytes,
+        )
+    }
+
+    /// 返回快照回收池与持久两步降采样中间纹理合计占用的显存字节数（计入 `GpuMemoryLedger`）。
+    #[must_use]
+    pub fn snapshot_recycle_and_scratch_bytes(&self) -> u64 {
+        self.snapshot_recycle_pool_bytes()
+            .saturating_add(self.snapshot_mid_scratch_bytes())
     }
 
     /// 背景虚化池累计创建的图像数量（稳态帧复用全部槽位，该计数不再增长）。
@@ -5989,7 +6195,10 @@ impl Renderer {
             image_atlas_bytes,
             tile_atlas_bytes: self.tile_atlas.vram_bytes(),
             bc7_atlas_bytes: self.bc7_atlas.vram_bytes(),
-            external_texture_bytes: self.external_textures.vram_bytes(),
+            external_texture_bytes: self
+                .external_textures
+                .vram_bytes()
+                .saturating_add(self.snapshot_recycle_and_scratch_bytes()),
             custom_viewport_bytes: self.custom_viewport.vram_bytes(),
             backdrop_blur_bytes: self.backdrop_blur.vram_bytes(),
             video_surface_bytes: self.video.vram_bytes(),
@@ -7678,9 +7887,13 @@ impl Renderer {
         let (width, height) = swapchain.extent();
         let was_rendered = swapchain.damage_ring().is_image_rendered(acquired.index);
         let ssbo_only_reupload = self.offscreen_preserved_generation == Some(scene.generation);
+        let roi_capture_needs_full_redraw = self
+            .pending_roi_capture
+            .is_some_and(|req| !swapchain.supports_transfer_src() || req.max_z_cutoff.is_some());
         let pre_guards = crate::damage::PartialRedrawGuards {
             scene_diff_whole: (self.generation.needs_full(scene.generation) && !ssbo_only_reupload)
                 || self.exploded_view.is_some()
+                || roi_capture_needs_full_redraw
                 || self
                     .replay_diagnostic_override
                     .unwrap_or(self.live_diagnostic_mode)
@@ -8008,8 +8221,15 @@ impl Renderer {
     ) {
         if let Some(res) = tex.take_resources() {
             let frames_in_flight = u32::try_from(self.frames.len()).unwrap_or(2);
-            self.retired_snapshots
-                .defer(self.frame_index, frames_in_flight, res);
+            self.retired_snapshots.defer(
+                self.frame_index,
+                frames_in_flight,
+                crate::snapshot::RetiredSnapshotEntry {
+                    resources: res,
+                    recyclable: true,
+                    recycle_epoch: self.snapshot_recycle_epoch,
+                },
+            );
         }
     }
 
@@ -10840,8 +11060,12 @@ impl Renderer {
             if let Some(old) = this.completed_roi_capture.take() {
                 this.retire_shared_snapshot_texture(old.texture);
             }
-            this.retired_snapshots.drain_all_with(|res| {
-                res.destroy_now();
+            this.recycled_snapshots.clear_and_destroy();
+            if let Some(mid) = this.roi_mid_scratch.take() {
+                mid.destroy_now();
+            }
+            this.retired_snapshots.drain_all_with(|entry| {
+                entry.resources.destroy_now();
             });
             this.deferred_ring_destroys.drain_all_with(|buffer| {
                 this.gpu.destroy_buffer(&buffer);
@@ -14155,6 +14379,28 @@ mod tests {
             wait.stage_mask,
             vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags2::TRANSFER
         );
+    }
+
+    #[test]
+    fn merge_z_split_points_deduplicates_sorts_and_respects_pass_budget() {
+        // 无毛玻璃背板时仅插入预浮层截断切点 1000。
+        let (pts, count) = super::merge_z_split_points(&[], Some(1000));
+        assert_eq!(&pts[..count], &[1000]);
+
+        // 与同值 BackdropRequest.split_z=1000 自动去重合并，不增加额外 Pass。
+        let (pts, count) = super::merge_z_split_points(&[200, 1000, 50_000], Some(1000));
+        assert_eq!(&pts[..count], &[200, 1000, 50_000]);
+
+        // 最坏 4 段毛玻璃 + 1 个不重合截断点 = 5 个切点，单帧总 Pass 数 Canvas(1)+5+Top(1)=7 <= 8。
+        let (pts, count) = super::merge_z_split_points(&[200, 1200, 10_000, 50_000], Some(1000));
+        assert_eq!(&pts[..count], &[200, 1000, 1200, 10_000, 50_000]);
+        assert!(count + 2 <= super::MAX_PASSES_PER_FRAME);
+
+        // `None` 与 `Some(0)` 不引入额外正切点。
+        let (pts, count) = super::merge_z_split_points(&[500], None);
+        assert_eq!(&pts[..count], &[500]);
+        let (pts, count) = super::merge_z_split_points(&[500], Some(0));
+        assert_eq!(&pts[..count], &[500]);
     }
 
     #[test]
