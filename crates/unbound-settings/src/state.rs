@@ -12,7 +12,7 @@ use unbound_theme::{
     AccentBrand, BackgroundSettings, CornerSettings, DEFAULT_OUTLINE_OUTSET_GAP,
     DEFAULT_OUTLINE_PRIMARY_WIDTH, DateTimeFormatSettings, FontSettings, LoadingFeedbackSettings,
     MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings, OutlineMetrics, OutlineSettings, SurfaceStyle,
-    ThemeKind, ThemePreference,
+    TabSizingSettings, ThemeKind, ThemePreference,
 };
 
 pub use super::install_artifacts::{
@@ -229,6 +229,9 @@ pub struct AppearanceSettings {
     pub backdrop_strength: f32,
     /// 是否在标题栏与窗口边框上着色强调色（默认 `false`）。
     pub show_accent_on_title_bar: bool,
+    /// 工作区标签宽度模式与尺寸约束配置（默认自适应模式）。
+    #[serde(default)]
+    pub tab_sizing: TabSizingSettings,
 }
 
 impl Default for AppearanceSettings {
@@ -243,11 +246,18 @@ impl Default for AppearanceSettings {
             backdrop: BackdropPreferenceKind::Mica,
             backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
             show_accent_on_title_bar: false,
+            tab_sizing: TabSizingSettings::default(),
         }
     }
 }
 
 impl AppearanceSettings {
+    /// 就地规范化外观设置中的受控数值字段（包含后景强度与标签宽度约束）。
+    pub fn sanitize(&mut self) {
+        self.backdrop_strength = sanitize_backdrop_strength(self.backdrop_strength);
+        self.tab_sizing.sanitize();
+    }
+
     /// 返回规范化后的后景效果强度（非有限值回退 `1.0`，其余钳制到 `0.0..=1.0`）。
     #[must_use]
     pub fn effective_backdrop_strength(&self) -> f32 {

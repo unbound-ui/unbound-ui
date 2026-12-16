@@ -12,9 +12,9 @@ use unbound_math::Rect;
 use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};
 use unbound_theme::{
     BackgroundSettings, CornerPreset, CornerRadiusScale, DEFAULT_LOADING_FEEDBACK_DELAY_MS,
-    DEFAULT_OUTLINE_OUTSET_GAP, DEFAULT_OUTLINE_PRIMARY_WIDTH, DateTimeFormatSettings,
-    FontSettings, LoadingFeedbackSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings,
-    SurfaceStyle, ThemePreference,
+    DEFAULT_OUTLINE_OUTSET_GAP, DEFAULT_OUTLINE_PRIMARY_WIDTH, DEFAULT_TAB_FIXED_WIDTH,
+    DateTimeFormatSettings, FontSettings, LoadingFeedbackSettings, MAX_APP_ZOOM, MIN_APP_ZOOM,
+    MotionSettings, SurfaceStyle, TabSizingSettings, TabWidthModePreference, ThemePreference,
 };
 use unbound_widgets::{
     PageTransitionState, PageTransitionTransform, PersistKey, ReorderableListController,
@@ -84,6 +84,12 @@ pub enum SettingsEvent {
     BackdropStrengthChanged(f32),
     /// 切换是否在标题栏与窗口边框上显示强调色。
     ShowAccentOnTitleBarChanged(bool),
+    /// 切换工作区标签宽度排布模式（自适应 `Adaptive` / 固定宽度 `Fixed`）。
+    TabWidthModeChanged(TabWidthModePreference),
+    /// 调整固定宽度模式下的目标标签宽度（逻辑像素，自动钳制到 `100.0..=280.0`，非有限值回退 `140.0`）。
+    TabFixedWidthChanged(f32),
+    /// 整体更新工作区标签宽度与尺寸约束配置（自动执行 `sanitize()` 规范化）。
+    TabSizingChanged(TabSizingSettings),
     /// 更新窗口背景个性化配置。
     BackgroundChanged(BackgroundSettings),
     /// 请求宿主弹出系统文件对话框以选择背景图片（零阻塞 I/O 契约）。
@@ -327,6 +333,8 @@ pub struct SettingsViewState {
     pub backdrop_strength_input: f32,
     /// 全局加载占位延迟滑块的最新瞬态值缓冲（毫秒，`0..=1000`）。
     pub loading_delay_ms_input: u32,
+    /// 固定标签宽度滑块的最新瞬态值缓冲（逻辑像素，`100.0..=280.0`）。
+    pub tab_fixed_width_input: f32,
     /// URL 镜像重写规则列表的正交可重排控制器（ADR-0122）。
     pub mirror_reorder: ReorderableListController,
     /// 各镜像规则匹配域名输入框的原始文本缓冲（按 `rule.id` 索引，避免输入逗号时被提前标准化覆盖）。
@@ -402,6 +410,7 @@ impl Default for SettingsViewState {
             outline_outset_gap_input: DEFAULT_OUTLINE_OUTSET_GAP,
             backdrop_strength_input: DEFAULT_BACKDROP_STRENGTH,
             loading_delay_ms_input: DEFAULT_LOADING_FEEDBACK_DELAY_MS,
+            tab_fixed_width_input: DEFAULT_TAB_FIXED_WIDTH,
             mirror_reorder: ReorderableListController::new(),
             mirror_hosts_inputs: BTreeMap::new(),
             last_deleted_mirror_rule: None,
@@ -633,6 +642,17 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
         }
         SettingsEvent::ShowAccentOnTitleBarChanged(show) => {
             state.appearance.show_accent_on_title_bar = *show;
+        }
+        SettingsEvent::TabWidthModeChanged(mode) => {
+            state.appearance.tab_sizing.mode = *mode;
+            state.appearance.tab_sizing.sanitize();
+        }
+        SettingsEvent::TabFixedWidthChanged(width) => {
+            state.appearance.tab_sizing.fixed_width = *width;
+            state.appearance.tab_sizing.sanitize();
+        }
+        SettingsEvent::TabSizingChanged(sizing) => {
+            state.appearance.tab_sizing = sizing.sanitized();
         }
         SettingsEvent::BackgroundChanged(background) => {
             state.background = background.clone();
