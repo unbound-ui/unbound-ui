@@ -17,6 +17,7 @@ mod pipeline_cache_and_pool;
 mod replay_diag_1498;
 mod sharp_corner_scroll_clip_1864;
 mod srgb_premul_resolve;
+mod tab_hover_preview_roi_blit;
 mod tile_atlas_contract;
 mod transform_camera_origin;
 mod uui_1830_indep_regression;

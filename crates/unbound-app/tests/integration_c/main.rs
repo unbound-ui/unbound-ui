@@ -31,6 +31,7 @@ mod paint_only_intrinsic_relayout;
 mod post_layout_and_bc7_readiness;
 mod runtime_headless;
 mod settings_and_select;
+mod tab_hover_preview_1905;
 mod text_zoom_layout;
 mod transform_obb_rdrag;
 mod video_surface;

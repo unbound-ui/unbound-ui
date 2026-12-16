@@ -525,6 +525,7 @@ impl<A: Application> OffscreenTestHarness<A> {
                 let size = old_renderer.size();
                 let _ = old_renderer.wait_all_in_flight_and_unbind_preview();
                 self.runtime.clear_bound_frame_preview_slots();
+                self.runtime.on_snapshot_pool_device_lost();
                 let _ = self
                     .runtime
                     .render_captures_mut()
@@ -570,6 +571,7 @@ impl<A: Application> OffscreenTestHarness<A> {
             self.renderer.as_mut(),
             &self.viewport_pass_factories,
         );
+        self.runtime.on_snapshot_pool_device_recovered();
         Ok(())
     }
 
