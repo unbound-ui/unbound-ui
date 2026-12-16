@@ -442,7 +442,7 @@ fn collapsible_split_pane_reduced_motion_and_movement_disabled_snap_immediately(
     assert_eq!(step_frame(&mut rt, 1.0 / 60.0), DirtyFlags::NONE);
 
     // 仅关闭 Movement 分类同样 0ms 瞬切。
-    let no_movement = MotionPolicy::default().with_category(
+    let no_movement = MotionPolicy::normal().with_category(
         MotionCategory::Movement,
         unbound_anim::CategoryMotionPolicy::new(false, 1.0),
     );

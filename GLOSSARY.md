@@ -1804,11 +1804,11 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 ## 强制显式动效分层、全局加载延迟与 TreeView 过渡（ADR-0024 / ADR-0115 / ADR-0123 / Spec #1885）
 
 **编译期显式动效边界（Compile-Time Explicit Motion Boundary）**：
-通过移除 `MotionPolicy: Default`、移除无分类策略方法、将 `Spring::step` / `Spring2::step` 收窄为 `pub(crate)` 并清理隐式回退 `MotionPolicy::normal()` 的控件/主题步进包装，在 Rust 类型系统层面强制所有动效调用显式声明 `MotionCategory` 与 `MotionPolicy`（零兼容层），彻底杜绝绕过四分类治理与减弱动效契约的隐式逃生口。
-*避免使用*：为向后兼容保留隐式 `MotionPolicy::normal()` 包装函数，或绕过 `step_with_policy` 直接手写裸弹簧积分
+通过移除 `MotionPolicy: Default`、移除无分类策略方法、将 `Spring::step` / `Spring2::step` 收窄为 `pub(crate)` 并清理隐式回退 `MotionPolicy::normal()` 的控件/主题步进包装，在 Rust 类型系统层面强制所有动效调用显式声明 `MotionCategory` 与 `MotionPolicy`（零兼容层），彻底杜绝绕过五分类治理与减弱动效契约的隐式逃生口。
+*避免使用*：为向后兼容保留隐式 `MotionPolicy::normal()` 包装函数，或绕过 `step_with_category` 直接手写裸弹簧积分
 
 **全局加载延迟策略（`LoadingFeedbackSettings` / `LoadingFeedbackPolicy`）**：
-由 `unbound-anim::LoadingFeedbackPolicy`（`Copy` 纯值，`delay_ms` / `min_visible_ms` 钳制于 `0..=2000ms`，默认 `250ms` / `200ms`）、`unbound-theme::LoadingFeedbackSettings`（持久化配置）与 `AppContext::apply_loading_feedback_settings` 构成的框架级单一加载延迟闭环；设置中心「提示与行为（`PromptsAndBehavior`）」仅暴露 1 个用户可见的「加载延迟（`0..=1000ms`，步长 `50ms`）」滑块，内部统一驱动 `LoadingGateConfig::from_policy` 与内置控件的延迟占位行为。
+由 `unbound-theme::LoadingFeedbackPolicy`（`Copy` 纯值，`delay_ms` / `min_visible_ms` 钳制于 `0..=2000ms`，默认 `250ms` / `200ms`）、`unbound-theme::LoadingFeedbackSettings`（持久化配置）与 `AppContext::apply_loading_feedback_settings` 构成的框架级单一加载延迟闭环；设置中心「提示与行为（`PromptsAndBehavior`）」仅暴露 1 个用户可见的「加载延迟（`0..=1000ms`，步长 `50ms`）」滑块，内部统一驱动 `LoadingGateConfig::from_policy` 与内置控件的延迟占位行为。
 *避免使用*：在业务页散落硬编码 `250ms` 延迟常量，或在设置页同时暴露 `min_visible_ms` 等内部防闪烁参数
 
 **稀疏子树过渡与原生延迟骨架行（Sparse `SubtreeTransition` & Virtual Tree Skeleton Rows）**：

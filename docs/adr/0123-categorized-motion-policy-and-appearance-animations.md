@@ -1,6 +1,6 @@
 # ADR 0123：五分类动效策略模型、运行时单一注入闭环与外观「动画」折叠块
 
-**Status**: accepted (amended by #1825 / #1826 / #1829)
+**Status**: accepted (amended by #1825 / #1826 / #1829 / #1885)
 
 - **关联议题**：#1630（四分类初版）、#1631–#1634；#1825（五分类修订与集合布局过渡主 Spec）、#1826、#1829；2026-12-16 演进收紧：#1885（主 Spec）、#1886、#1888
 - **演进关系**：演进 `ADR-0037`（两级动效令牌与 `MotionPolicy`）、`ADR-0079`（模块化 Win11 设置系统）、`ADR-0107`（Tier 2 装饰动画保活），并与 `ADR-0129`（集合布局过渡 FLIP 与声明式对称可折叠面板托管架构）协同；持久化契约遵循 `ADR-0062`
@@ -43,9 +43,9 @@
    - `SettingsSearchIndex` 索引全部动效与五分类（含列表/集合重排过渡）中英文关键词，命中后自动路由至 `Appearance` 并展开高亮 `appearance.animations` 与目标子行。
 
 5. **编译期强制显式传入 `MotionCategory` 与 `MotionPolicy`（零兼容层收紧，Spec #1885 / #1886 / #1888）**
-   - **清除无分类 `MotionPolicy` 方法与 `Default` 逃生口**：直接移除 `MotionPolicy::should_snap`、`effective_duration`、`scale_dt` 与 `impl Default for MotionPolicy`，调用方必须显式声明 `MotionCategory`（`should_snap_for` / `effective_duration_for` / `scale_dt_for`）或通过 `MotionPolicy::normal()` / 运行时注入显式构造策略。
-   - **收窄裸弹簧步进入口**：将 `Spring::step` 与 `Spring2::step` 收窄为 `pub(crate)`，对外仅暴露显式接收 `(dt, category, policy)` 的 `step_with_policy` 及其语义化高层原语；全仓零兼容壳。
-   - **移除隐式 `MotionPolicy::normal()` 控件与主题包装**：清理 14 处隐式吞掉策略参数的旧版 `advance` / `tick` / `step` 包装入口（涵盖 `ThemeTransition`、`ToastHostState`、`ScaleOsdState`、`AccordionState`、`CollapsibleState`、`NavigationRailState`、`TabBarState`、`TreeViewState` 等），所有外部步进调用点必须显式传入 `MotionPolicy`。
+   - **清除无分类 `MotionPolicy` 方法与 `Default` 逃生口**：直接移除 `MotionPolicy::{should_snap, effective_duration, effective_duration_with_essential, effective_dt}`、`DurationToken::effective_secs`、`Channel::category` 与 `impl Default for MotionPolicy`，调用方必须显式声明 `MotionCategory`（`should_snap_for` / `effective_duration_for` / `effective_dt_for`）或通过 `MotionPolicy::normal()` / 运行时注入显式构造策略。
+   - **收窄裸弹簧步进入口**：将 `Spring::step` 与 `Spring2::step` 收窄为 `pub(crate)`，删除 `Spring::step_with_policy` / `Spring2::step_with_policy`，对外仅暴露显式接收 `(dt, policy, category)` 的 `step_with_category` 及其语义化高层原语；全仓零兼容壳。
+   - **移除隐式 `MotionPolicy::normal()` 控件与主题包装**：清理隐式吞掉策略参数的旧版 `advance` / `tick` / `step` 包装入口（涵盖 `AccordionState`、`AvoidanceRectAnimator`、`CollapsibleState`、`ProgressState`、`ScrollState`、`SmoothWheelHandler`、`SkeletonState`、`LoadingGateState`、`TreeViewState`、`ThemeTransition`、`ViewportCamera2D`、`TableState`、`TextAreaState`），所有外部步进调用点必须显式传入 `MotionPolicy`。
    - **多分类正交降级典范（`TreeView`）**：`TreeView` 同时消费 `Movement`（箭头旋转 + 子树高度揭示与兄弟让位）、`SurfaceFade`（子树淡入与懒加载骨架 CrossFade）与 `Decorative`（骨架扫光流光），三类策略严格正交：单独关闭 `Movement` 时保留 `SurfaceFade` 淡入，单独关闭 `SurfaceFade` 时保留 `Movement` 位移，单独关闭 `Decorative` 时骨架静止呈现并停掉 Tier 2 连续保活。
 
 ## Consequences

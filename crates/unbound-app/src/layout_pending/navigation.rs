@@ -16,6 +16,40 @@ use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_widgets::ControlState;
 
+/// 计算并塑形树形行标签文本（供常规可见行与折叠快照行共享，消除重复截断与排版逻辑）。
+fn shape_tree_row_label(
+    desc: &unbound_widgets::TreeViewDesc,
+    row: &unbound_widgets::TreeViewRow,
+    raw_label: &str,
+    has_icon: bool,
+    has_trailing_icon: bool,
+    font_size: f32,
+    text_ctx: &mut unbound_widgets::TextCtx<'_>,
+) -> Vec<unbound_text::GlyphQuad> {
+    let label_x = unbound_widgets::tree_row_label_x(desc, row.row.depth, has_icon);
+    let avail_width =
+        unbound_widgets::tree_row_label_max_width(desc, row.row.depth, has_icon, has_trailing_icon);
+    let elided = unbound_widgets::elide_text_with_measure(
+        raw_label,
+        avail_width,
+        unbound_widgets::ElideMode::End,
+        |candidate| text_ctx.measure_line(candidate, font_size, 400).x,
+    );
+    let label_rect = Rect::new(label_x, row.rect.origin.y, avail_width, row.rect.height());
+    if avail_width > 0.0 && !elided.display.is_empty() {
+        text_ctx.shape_line(
+            &elided.display,
+            label_rect,
+            font_size,
+            400,
+            unbound_widgets::AlignX::Left,
+            unbound_widgets::AlignY::Middle,
+        )
+    } else {
+        Vec::new()
+    }
+}
+
 impl<A: Application> AppRuntime<A> {
     /// 发射虚拟树形视图及其可见行与内置滚动条。
     #[inline(never)]
@@ -163,32 +197,15 @@ impl<A: Application> AppRuntime<A> {
                 .label
                 .clone()
                 .unwrap_or_else(|| format!("Node {}", row.row.id));
-            let label_x = unbound_widgets::tree_row_label_x(&desc, row.row.depth, has_icon);
-            let avail_width = unbound_widgets::tree_row_label_max_width(
+            let label = shape_tree_row_label(
                 &desc,
-                row.row.depth,
+                &row,
+                &raw_label,
                 has_icon,
                 snap.options.trailing_icon.is_some(),
+                font_size,
+                &mut text_ctx,
             );
-            let elided = unbound_widgets::elide_text_with_measure(
-                &raw_label,
-                avail_width,
-                unbound_widgets::ElideMode::End,
-                |candidate| text_ctx.measure_line(candidate, font_size, 400).x,
-            );
-            let label_rect = Rect::new(label_x, row.rect.origin.y, avail_width, row.rect.height());
-            let label = if avail_width > 0.0 && !elided.display.is_empty() {
-                text_ctx.shape_line(
-                    &elided.display,
-                    label_rect,
-                    font_size,
-                    400,
-                    unbound_widgets::AlignX::Left,
-                    unbound_widgets::AlignY::Middle,
-                )
-            } else {
-                Vec::new()
-            };
             let toggle_key = unbound_widgets::tree_toggle_node(row.row.id);
             // 单行悬停与按压态：将展开箭头子热区 `tree_toggle_node(row.row.id)` 归属到所属行，
             // 避免鼠标移入展开箭头时整行高亮闪烁消失，同时兼容业务层手动设置的 `hovered_row`。
@@ -316,32 +333,15 @@ impl<A: Application> AppRuntime<A> {
                 .label
                 .clone()
                 .unwrap_or_else(|| format!("Node {}", row.row.id));
-            let label_x = unbound_widgets::tree_row_label_x(&desc, row.row.depth, has_icon);
-            let avail_width = unbound_widgets::tree_row_label_max_width(
+            let label = shape_tree_row_label(
                 &desc,
-                row.row.depth,
+                &row,
+                &raw_label,
                 has_icon,
                 snap.options.trailing_icon.is_some(),
+                font_size,
+                &mut text_ctx,
             );
-            let elided = unbound_widgets::elide_text_with_measure(
-                &raw_label,
-                avail_width,
-                unbound_widgets::ElideMode::End,
-                |candidate| text_ctx.measure_line(candidate, font_size, 400).x,
-            );
-            let label_rect = Rect::new(label_x, row.rect.origin.y, avail_width, row.rect.height());
-            let label = if avail_width > 0.0 && !elided.display.is_empty() {
-                text_ctx.shape_line(
-                    &elided.display,
-                    label_rect,
-                    font_size,
-                    400,
-                    unbound_widgets::AlignX::Left,
-                    unbound_widgets::AlignY::Middle,
-                )
-            } else {
-                Vec::new()
-            };
             let clip_rect = Rect::new(
                 desc.rect.origin.x,
                 desc.rect.origin.y + snap.clip_content_y_range.0 - effective_scroll_y,
@@ -352,10 +352,7 @@ impl<A: Application> AppRuntime<A> {
                 &desc,
                 &row,
                 resolved_icon,
-                snap.options
-                    .clone()
-                    .with_opacity(snap.options.opacity.min(snap.opacity))
-                    .with_clip_rect(Some(clip_rect)),
+                snap.options.clone().with_clip_rect(Some(clip_rect)),
                 false,
                 ControlState::default(),
                 &label,

@@ -5649,8 +5649,6 @@ pub struct TreeViewCollapsingRowSnapshot {
     row: unbound_world::TreeRow,
     /// 该行在内容空间中的纵向起始偏移。
     y_offset: f32,
-    /// 折叠淡出不透明度（`0.0..=1.0`）。
-    opacity: f32,
     /// 内容空间下的裁剪纵向区间 `(min_y, max_y)`。
     clip_content_y_range: (f32, f32),
     /// 行前置图标槽配置。
@@ -11020,7 +11018,6 @@ impl<'a> ViewBuilder<'a> {
                 TreeViewCollapsingRowSnapshot {
                     row: c.row,
                     y_offset: c.content_y,
-                    opacity: c.opacity,
                     clip_content_y_range: c.clip_content_y_range,
                     icon: state.row_icon(id),
                     label: state.row_label(id).map(str::to_owned),

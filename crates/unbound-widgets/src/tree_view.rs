@@ -1875,6 +1875,36 @@ impl TreeViewState {
         self.row_render_effect_internal(desc, item, rh, clamped_scroll_y)
     }
 
+    /// 按父节点在 `self.order` 中的索引升序缓存当前所有活跃子树过渡与加载门控的父节点下标。
+    fn active_effect_parent_indices(&self) -> Vec<usize> {
+        let mut active_parents: Vec<usize> = self
+            .subtree_transitions
+            .keys()
+            .chain(self.loading_gates.keys())
+            .filter_map(|&pid| self.order.iter().position(|r| r.id == pid))
+            .collect();
+        active_parents.sort_unstable();
+        active_parents.dedup();
+        active_parents
+    }
+
+    /// 计算当前活跃展开过渡可能引发的最大向上让位幅度（天然受各过渡 `capped_height` 之和封顶，严格 O(V)）。
+    fn max_upward_effect_shift(&self, active_parents: &[usize]) -> f32 {
+        let mut max_shift = 0.0f32;
+        for &parent_idx in active_parents {
+            let parent_id = self.order[parent_idx].id;
+            if let Some(transition) = self.subtree_transitions.get(&parent_id)
+                && transition.expanding
+            {
+                let hp = transition.height_progress();
+                let h = transition.capped_height * hp;
+                max_shift += (transition.capped_height - h).max(0.0)
+                    + ((1.0 - hp) * TREE_SUBTREE_SLIDE_OFFSET_Y.abs()).max(0.0);
+            }
+        }
+        max_shift
+    }
+
     fn row_render_effect_internal(
         &self,
         desc: &TreeViewDesc,
@@ -1885,20 +1915,25 @@ impl TreeViewState {
         if self.subtree_transitions.is_empty() && self.loading_gates.is_empty() {
             return TreeRowRenderEffect::default();
         }
+        let active_parents = self.active_effect_parent_indices();
+        self.row_render_effect_with_parents(desc, item, row_height, clamped_scroll_y, &active_parents)
+    }
+
+    fn row_render_effect_with_parents(
+        &self,
+        desc: &TreeViewDesc,
+        item: usize,
+        row_height: f32,
+        clamped_scroll_y: f32,
+        active_parents: &[usize],
+    ) -> TreeRowRenderEffect {
+        if active_parents.is_empty() {
+            return TreeRowRenderEffect::default();
+        }
         let mut disp_y = 0.0f32;
         let mut slide_dy = 0.0f32;
         let mut opacity = 1.0f32;
         let mut clip_range: Option<(f32, f32)> = None;
-
-        // 先按父节点索引升序收集活跃子树与骨架窗口，确保嵌套偏移累计顺序确定。
-        let mut active_parents: Vec<usize> = self
-            .subtree_transitions
-            .keys()
-            .chain(self.loading_gates.keys())
-            .filter_map(|&pid| self.order.iter().position(|r| r.id == pid))
-            .collect();
-        active_parents.sort_unstable();
-        active_parents.dedup();
 
         // 记录每个活跃父节点在应用其之前祖先让位后的累计偏移，供裁剪窗顶部对齐。
         let mut cumulative_disp_before_parent = 0.0f32;
@@ -1906,7 +1941,7 @@ impl TreeViewState {
             .motion_policy
             .should_snap_for(MotionCategory::Movement, false);
 
-        for parent_idx in active_parents {
+        for &parent_idx in active_parents {
             let parent_id = self.order[parent_idx].id;
             let range = self.subtree_range_in_order(parent_idx);
             let parent_bottom_content = self.item_y_with_row_height(parent_idx, row_height)
@@ -2001,6 +2036,7 @@ impl TreeViewState {
         let rh = desc.row_height;
         let scroll_desc = self.effective_scroll_desc(desc);
         let clamped_scroll_y = scroll_desc.clamp_offset(self.scroll.offset()).y;
+        let active_parents = self.active_effect_parent_indices();
         let mut out = Vec::new();
 
         for (&parent_id, transition) in &self.subtree_transitions {
@@ -2010,8 +2046,13 @@ impl TreeViewState {
             let Some(parent_idx) = self.order.iter().position(|r| r.id == parent_id) else {
                 continue;
             };
-            let parent_effect =
-                self.row_render_effect_internal(desc, parent_idx, rh, clamped_scroll_y);
+            let parent_effect = self.row_render_effect_with_parents(
+                desc,
+                parent_idx,
+                rh,
+                clamped_scroll_y,
+                &active_parents,
+            );
             let parent_bottom_content =
                 self.item_y_with_row_height(parent_idx, rh) + rh + parent_effect.y_offset;
             let h = transition.capped_height * transition.height_progress();
@@ -2053,6 +2094,7 @@ impl TreeViewState {
         let rh = desc.row_height;
         let scroll_desc = self.effective_scroll_desc(desc);
         let clamped_scroll_y = scroll_desc.clamp_offset(self.scroll.offset()).y;
+        let active_parents = self.active_effect_parent_indices();
         let mut out = Vec::new();
 
         for (&parent_id, gate) in &self.loading_gates {
@@ -2063,8 +2105,13 @@ impl TreeViewState {
                 continue;
             };
             let parent_row = self.order[parent_idx];
-            let parent_effect =
-                self.row_render_effect_internal(desc, parent_idx, rh, clamped_scroll_y);
+            let parent_effect = self.row_render_effect_with_parents(
+                desc,
+                parent_idx,
+                rh,
+                clamped_scroll_y,
+                &active_parents,
+            );
             let parent_bottom_content =
                 self.item_y_with_row_height(parent_idx, rh) + rh + parent_effect.y_offset;
             let opacity = gate.placeholder_opacity();
@@ -2440,8 +2487,21 @@ impl TreeViewState {
         }
         let scroll_desc = self.effective_scroll_desc(desc);
         let clamped_scroll_y = scroll_desc.clamp_offset(self.scroll.offset()).y;
-        self.last_window = self.tree.update(clamped_scroll_y, desc.rect.size.y);
         let has_effects = !self.subtree_transitions.is_empty() || !self.loading_gates.is_empty();
+        // 仅在活跃过渡/加载门控存在时一次性缓存父节点索引与最大向上让位幅度，
+        // 避免每行重复线性扫描 `self.order` 并确保双分支均严格维持 O(V) 视口裁剪。
+        let active_parents = if has_effects {
+            self.active_effect_parent_indices()
+        } else {
+            Vec::new()
+        };
+        let max_upward_shift = if has_effects {
+            self.max_upward_effect_shift(&active_parents)
+        } else {
+            0.0
+        };
+        let query_height = desc.rect.size.y + max_upward_shift;
+        self.last_window = self.tree.update(clamped_scroll_y, query_height);
         if self.row_dividers_before.is_empty() || self.divider_prefix_sums.is_empty() {
             let mut out = Vec::with_capacity(self.tree.slot_count());
             for slot in 0..self.tree.slot_count() {
@@ -2450,8 +2510,14 @@ impl TreeViewState {
                     continue;
                 };
                 let effect_dy = if has_effects {
-                    self.row_render_effect_internal(desc, item, desc.row_height, clamped_scroll_y)
-                        .y_offset
+                    self.row_render_effect_with_parents(
+                        desc,
+                        item,
+                        desc.row_height,
+                        clamped_scroll_y,
+                        &active_parents,
+                    )
+                    .y_offset
                 } else {
                     0.0
                 };
@@ -2488,21 +2554,25 @@ impl TreeViewState {
         for item in lo..self.order.len() {
             let row_top = item as f32 * row_height
                 + self.divider_prefix_sums[item] as f32 * TREE_DIVIDER_HEIGHT;
+            let unshifted_y = origin_y + row_top - clamped_scroll_y;
+            if unshifted_y > max_y + max_upward_shift {
+                break;
+            }
             let effect_dy = if has_effects {
-                self.row_render_effect_internal(desc, item, row_height, clamped_scroll_y)
-                    .y_offset
+                self.row_render_effect_with_parents(
+                    desc,
+                    item,
+                    row_height,
+                    clamped_scroll_y,
+                    &active_parents,
+                )
+                .y_offset
             } else {
                 0.0
             };
-            let y = origin_y + row_top + effect_dy - clamped_scroll_y;
+            let y = unshifted_y + effect_dy;
             let rect = Rect::new(desc.rect.origin.x, y, desc.rect.size.x, row_height);
-            if rect.max().y < origin_y {
-                continue;
-            }
-            if rect.origin.y > max_y {
-                if !has_effects {
-                    break;
-                }
+            if rect.max().y < origin_y || rect.origin.y > max_y {
                 continue;
             }
             out.push(TreeViewRow {
@@ -6046,5 +6116,56 @@ mod tests {
             "Decorative disabled skeleton must emit static solid blocks with zero shimmer payloads"
         );
     }
-}
 
+    #[test]
+    fn tree_view_rows_preserves_upward_shifted_siblings_and_ov_clipping() {
+        let normal = MotionPolicy::normal();
+        let viewport_h = TREE_ROW * 6.0;
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, viewport_h));
+
+        // 1. 无分隔线分支：展开大子树（8 行 > 视口 6 行）前半段，下方兄弟行因向上让位进入视口底部时不得缺席。
+        let mut no_div = TreeViewState::new(TREE_ROW);
+        let roots = [root(1), root(2), root(3)];
+        let children = |id: u64| -> Vec<TreeRow> {
+            if id == 1 {
+                (100..108).map(|cid| TreeRow::new(cid, 1, false)).collect()
+            } else {
+                Vec::new()
+            }
+        };
+        no_div.rebuild(&roots, children);
+        no_div.set_viewport_height(viewport_h);
+        assert!(no_div.set_expanded(1, true, &roots, children));
+        // 刚展开时 height_progress ≈ 0，兄弟行 2 与 3 向上让位进入视口内。
+        let visible_no_div = no_div.rows(&desc);
+        assert!(
+            visible_no_div.iter().any(|r| r.row.id == 2),
+            "upward-shifted sibling row 2 must remain visible in viewport during early expand"
+        );
+        assert!(
+            visible_no_div.iter().any(|r| r.row.id == 3),
+            "upward-shifted sibling row 3 must remain visible in viewport during early expand"
+        );
+
+        // 2. 含分隔线分支：大树（2000 行）在活跃展开过渡期严格 O(V) 裁剪且不漏绘让位兄弟行。
+        let mut with_div = TreeViewState::new(TREE_ROW);
+        let big_roots: Vec<TreeRow> = (1..=2000u64)
+            .map(|id| TreeRow::new(id, 0, id == 1))
+            .collect();
+        with_div.set_row_divider_before(2, true);
+        with_div.rebuild(&big_roots, children);
+        with_div.set_viewport_height(viewport_h);
+        assert!(with_div.set_expanded(1, true, &big_roots, children));
+        let _ = with_div.step_animations(0.016, normal);
+        let visible_with_div = with_div.rows(&desc);
+        assert!(
+            visible_with_div.len() <= desc.visible_capacity() + 12,
+            "divider branch with active transition must stay O(V), got {} rows",
+            visible_with_div.len()
+        );
+        assert!(
+            visible_with_div.iter().any(|r| r.row.id == 2),
+            "divider branch must preserve upward-shifted sibling row 2"
+        );
+    }
+}

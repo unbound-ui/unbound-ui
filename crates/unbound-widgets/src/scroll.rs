@@ -2709,22 +2709,6 @@ impl SmoothWheelHandler {
             || self.velocity.abs() >= DEFAULT_SMOOTH_WHEEL_EPSILON
     }
 
-    /// 推进单帧阻尼弹簧步进（返回是否仍在运动）。
-    pub fn tick(&mut self, dt: f32) -> bool {
-        self.tick_with_config(dt, SmoothWheelConfig::default())
-    }
-
-    /// 推进单帧步进并尊重 `reduced_motion`（为 `true` 时直接吸附至目标并返回 `false`）。
-    pub fn tick_with_motion(&mut self, dt: f32, reduced_motion: bool) -> bool {
-        self.tick_with_config(
-            dt,
-            SmoothWheelConfig {
-                reduced_motion,
-                ..SmoothWheelConfig::default()
-            },
-        )
-    }
-
     /// 按 [`MotionPolicy`] 的 `Scrolling` 分类推进单帧步进。
     pub fn tick_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
         self.tick_with_config(dt, SmoothWheelConfig::default().with_motion_policy(policy))
@@ -3976,7 +3960,7 @@ mod tests {
         single.push_wheel_delta_with_motion(240.0, 0.0, 1000.0, true);
         assert_eq!(single.current, 240.0);
         assert_eq!(single.velocity, 0.0);
-        assert!(!single.tick_with_motion(1.0 / 60.0, true));
+        assert!(!single.tick_with_policy(1.0 / 60.0, MotionPolicy::reduced()));
 
         let mut dual = SmoothWheel2D::with_config(Vec2::ZERO, SmoothWheelConfig::reduced_motion());
         dual.push_wheel_delta(Vec2::new(150.0, 280.0), Vec2::ZERO, Vec2::new(500.0, 500.0));
@@ -4079,7 +4063,7 @@ mod tests {
         let mut h = SmoothWheelHandler::new(0.0);
         h.target = 500.0;
         for _ in 0..40 {
-            let _ = h.tick(0.05);
+            let _ = h.tick_with_policy(0.05, MotionPolicy::normal());
             assert!(h.current.is_finite() && h.velocity.is_finite());
             assert!(
                 h.current >= -1e-3 && h.current <= 500.5,

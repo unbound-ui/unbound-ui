@@ -2,7 +2,7 @@
 
 - **状态**：已采纳（2026-12-14；2026-12-16 演进补充全局加载延迟策略与 `TreeView` 原生骨架行）
 - **关联工单**：`unbound-ui/unbound-ui#1618`、`#1619`、`#1620`、`#1885`、`#1887`、`#1888`
-- **关联 ADR**：ADR-0024（虚拟化导航 `TreeView` 契约）、ADR-0037（动效令牌与 `MotionPolicy`）、ADR-0062（`ScrollPersistence` 与延迟滚动恢复）、ADR-0107（声明式动画保活与局部重绘）、ADR-0110（内容切换宿主与 `LoadingGateState`）、ADR-0123（四分类动效策略与强制显式传入）
+- **关联 ADR**：ADR-0024（虚拟化导航 `TreeView` 契约）、ADR-0037（动效令牌与 `MotionPolicy`）、ADR-0062（`ScrollPersistence` 与延迟滚动恢复）、ADR-0107（声明式动画保活与局部重绘）、ADR-0110（内容切换宿主与 `LoadingGateState`）、ADR-0123（五分类动效策略与强制显式传入）
 
 ## 背景
 
@@ -54,11 +54,10 @@ ADR-0110 已在 `unbound-widgets` 与 `unbound-app` 中建立了通用骨架预�
 ### 5. 全局加载延迟策略与设置中心单一注入闭环（Spec #1885 / #1887）
 
 - **纯值运行时策略与持久化设置**：
-  - `unbound-anim` 提供 `LoadingFeedbackPolicy { delay_ms: u32, min_visible_ms: u32 }`（默认 `250ms` / `200ms`，构造与解析统一钳制至 `0..=2000ms`），与 `LoadingGateConfig::from_policy` 无损映射；
-  - `unbound-theme` 提供 `LoadingFeedbackSettings`（支持 `serde(default)` 持久化与 `resolve_policy()`）；
+  - `unbound-theme` 提供 `LoadingFeedbackPolicy { delay_ms: u32, min_visible_ms: u32 }`（`Copy` 纯值，默认 `250ms` / `200ms`，构造与解析统一钳制至 `0..=2000ms`，与 `LoadingGateConfig::from_policy` 无损映射）以及 `LoadingFeedbackSettings`（支持 `serde(default)` 持久化与 `resolve_policy()`）；
   - `unbound-app` 以 `AppContext::apply_loading_feedback_settings`（及 `AppRuntime` / `MultiWindowCoordinator` 代理）作为唯一运行时注入入口，同时通过 `AppContext::loading_feedback_policy()` 向所有加载宿主与内置控件广播当前全局策略。
 - **设置中心单一用户控件（`PromptsAndBehavior`）**：
-  - 在内置「提示与行为（`PromptsAndBehavior`）」模块内仅暴露 1 个用户可见控件——**加载延迟（`Loading Delay`）** `Slider`（`0..=1000ms`、步长 `50ms`、默认 `250ms`，`0ms` 显示为即时显示语义，覆盖 5 语种文案并接入 `SettingsSearchIndex`），将防闪烁 `min_visible_ms` 保留为框架内部参数，避免向用户暴露冗余技术旋钮。
+  - 在内置「提示与行为（`PromptsAndBehavior`）」模块内仅暴露 1 个用户可见控件——**加载延迟（`Loading Delay`）** `Slider`（`0..=1000ms`、步长 `50ms`、默认 `250ms`，数值标签按 `"{effective_delay_ms} ms"` 渲染，`0 ms` 即零延迟立即显示占位，覆盖 5 语种文案并接入 `SettingsSearchIndex`），将防闪烁 `min_visible_ms` 保留为框架内部参数，避免向用户暴露冗余技术旋钮。
 
 ### 6. `TreeView` 原生延迟骨架行与零等待取消契约（Spec #1885 / #1888）
 

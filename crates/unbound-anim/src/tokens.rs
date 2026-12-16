@@ -809,9 +809,13 @@ mod tests {
             MotionCategory::LayoutTransition,
             CategoryMotionPolicy::new(true, 2.0),
         );
-        let mut tween =
-            Tween::with_duration(0.0, 100.0, DurationToken::Short, EasingToken::FastOutSlowIn)
-                .with_category(MotionCategory::LayoutTransition);
+        let mut tween = Tween::with_duration(
+            0.0,
+            100.0,
+            DurationToken::Short,
+            EasingToken::FastOutSlowIn,
+            MotionCategory::LayoutTransition,
+        );
         assert!(tween.step(0.03, fast));
         assert!(tween.value() > 0.0 && tween.value() < 100.0);
         assert!(!tween.step(0.03, fast));

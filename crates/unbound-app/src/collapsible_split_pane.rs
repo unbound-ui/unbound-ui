@@ -776,7 +776,7 @@ mod tests {
         // 2. 过渡中途：Second 内层定宽、inner_axial_offset 恒为 0.0，分隔条紧贴 Second 左缘。
         let mut mid = CollapsiblePaneAnimator::settled(0.0);
         mid.expand();
-        let _ = mid.step(0.09, MotionPolicy::default());
+        let _ = mid.step(0.09, MotionPolicy::normal());
         let gm = compute_collapsible_split_geometry(&desc, ratio, &mid, cfg);
         assert!(gm.mount_collapsible && gm.mount_first && gm.mount_second);
         assert!(gm.transitioning);
@@ -824,7 +824,7 @@ mod tests {
         let first_cfg = CollapsibleSplitConfig::new(SplitSide::First).with_collapsed_extent(48.0);
         let mut anim = CollapsiblePaneAnimator::settled(0.0);
         anim.expand();
-        let _ = anim.step(0.09, MotionPolicy::default());
+        let _ = anim.step(0.09, MotionPolicy::normal());
         let gm = compute_collapsible_split_geometry(&desc, 0.35, &anim, first_cfg);
         assert!(gm.transitioning);
         assert!(gm.slot_extent > 48.0 && gm.slot_extent < gm.target_extent);
@@ -835,7 +835,7 @@ mod tests {
     #[test]
     fn runtime_state_handles_appear_toggle_snap_and_preempt() {
         let mut rt_state = CollapsiblePaneRuntimeState::default();
-        let policy = MotionPolicy::default();
+        let policy = MotionPolicy::normal();
 
         // 首次挂载 appear_on_mount = true 触发 Appear。
         let opts = CollapsiblePaneOptions::new().with_appear_on_mount(true);

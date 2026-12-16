@@ -11,9 +11,8 @@ use unbound_math::color::Color;
 use unbound_theme::{
     AccentBrand, BackgroundSettings, CornerSettings, DEFAULT_OUTLINE_OUTSET_GAP,
     DEFAULT_OUTLINE_PRIMARY_WIDTH, DateTimeFormatSettings, FontSettings, LoadingFeedbackSettings,
-    MAX_APP_ZOOM,
-    MIN_APP_ZOOM, MotionSettings, OutlineMetrics, OutlineSettings, SurfaceStyle, ThemeKind,
-    ThemePreference,
+    MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings, OutlineMetrics, OutlineSettings, SurfaceStyle,
+    ThemeKind, ThemePreference,
 };
 
 use super::module::BuiltinSettingsModule;
