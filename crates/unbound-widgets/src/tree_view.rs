@@ -239,9 +239,12 @@ impl TreeRowOptions {
     /// 配置展开/折叠箭头的显式旋转角度（度，`0.0..=90.0`；非有限值自动忽略）。
     #[must_use]
     pub fn with_chevron_angle_deg(mut self, angle_deg: Option<f32>) -> Self {
-        self.chevron_angle_deg = angle_deg
-            .filter(|a| a.is_finite())
-            .map(|a| a.clamp(TREE_CHEVRON_COLLAPSED_ANGLE_DEG, TREE_CHEVRON_EXPANDED_ANGLE_DEG));
+        self.chevron_angle_deg = angle_deg.filter(|a| a.is_finite()).map(|a| {
+            a.clamp(
+                TREE_CHEVRON_COLLAPSED_ANGLE_DEG,
+                TREE_CHEVRON_EXPANDED_ANGLE_DEG,
+            )
+        });
         self
     }
 
@@ -1330,17 +1333,14 @@ impl TreeViewState {
         } else {
             TREE_CHEVRON_COLLAPSED_ANGLE_DEG
         };
-        let current = self
-            .chevron_animations
-            .get(&occurrence_key)
-            .map_or(
-                if expanded {
-                    TREE_CHEVRON_COLLAPSED_ANGLE_DEG
-                } else {
-                    TREE_CHEVRON_EXPANDED_ANGLE_DEG
-                },
-                Tween::value,
-            );
+        let current = self.chevron_animations.get(&occurrence_key).map_or(
+            if expanded {
+                TREE_CHEVRON_COLLAPSED_ANGLE_DEG
+            } else {
+                TREE_CHEVRON_EXPANDED_ANGLE_DEG
+            },
+            Tween::value,
+        );
         let travel = (target - current).abs();
         if travel <= f32::EPSILON {
             self.chevron_animations.remove(&occurrence_key);
@@ -2366,9 +2366,7 @@ impl TreeViewState {
                 self.focus_parent_or_collapse(roots, children_of)
             }
             unbound_input::KeyName::Named("Enter" | "Space")
-            | unbound_input::KeyName::Char(' ') => {
-                self.focused.is_some_and(|id| self.activate(id))
-            }
+            | unbound_input::KeyName::Char(' ') => self.focused.is_some_and(|id| self.activate(id)),
             _ => false,
         }
     }
@@ -2540,8 +2538,8 @@ impl TreeViewState {
         let mut hi = self.order.len();
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let row_top =
-                mid as f32 * row_height + self.divider_prefix_sums[mid] as f32 * TREE_DIVIDER_HEIGHT;
+            let row_top = mid as f32 * row_height
+                + self.divider_prefix_sums[mid] as f32 * TREE_DIVIDER_HEIGHT;
             let y = origin_y + row_top - clamped_scroll_y;
             if y + row_height < origin_y {
                 lo = mid + 1;
@@ -2706,7 +2704,8 @@ impl TreeViewTokens {
     #[must_use]
     pub fn standard() -> Self {
         Self {
-            background: Token::SURFACE,
+            // 标准态默认透明透出父级底板，保留背景图元槽位以守住 24 态恒定图元数。
+            background: Token::NONE,
             row: Token::NONE,
             row_hover: Token::HOVER, // TreeViewItemBackgroundPointerOver = SubtleFillColorSecondary
             row_selected: Token::HOVER, // TreeViewItemBackgroundSelected = SubtleFillColorSecondary
@@ -3267,13 +3266,16 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         &mut primitives,
         &mut payloads,
     );
-    let focus_visual = (control.focus_visible && !disabled)
-        .then(|| crate::FocusVisualSpec::standard(rect, 4.0));
+    let focus_visual =
+        (control.focus_visible && !disabled).then(|| crate::FocusVisualSpec::standard(rect, 4.0));
 
     // 行命中区位于 `desc.z + 1`，严格高于视口背景（`desc.z`），低于展开箭头（`desc.z + 2`）与滚动条（`desc.z + 5`）。
     let hit = (!disabled).then(|| {
         HitRegion::new(row.row.id, CONTROL_LAYER, u32::from(row_z), rect)
-            .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
+            .with_shape(Shape::Rounded {
+                radii: [4.0; 4],
+                corner_n: 2.0,
+            })
             .with_cursor(CursorKind::Pointer)
     });
     let row_label = options
@@ -5132,7 +5134,10 @@ mod tests {
             drop_outline.border_token_or_tex,
             u32::from(tokens.drop_target_border.raw())
         );
-        assert_eq!(drop_outline.border_width, unbound_math::f16::f32_to_f16(2.0));
+        assert_eq!(
+            drop_outline.border_width,
+            unbound_math::f16::f32_to_f16(2.0)
+        );
         assert!((drop_outline.opacity() - 1.0).abs() < 0.01);
         assert!((drop_outline.local_pos[0] - (row2_bg.origin.x - 2.0)).abs() < 1e-3);
         assert!((drop_outline.local_pos[1] - (row2_bg.origin.y - 2.0)).abs() < 1e-3);

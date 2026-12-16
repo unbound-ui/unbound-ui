@@ -193,7 +193,7 @@ pub struct TitleBarChrome {
     pub show_bottom_divider: bool,
     /// 是否启用透明背景（Mica 等窗口级后景生效时设为 `true`，不铺实底）。
     pub transparent_background: bool,
-    /// 非透明态使用的背景令牌（默认 `Token::SURFACE`；可通过 [`Self::with_theme_lut`] 按当前主题 `HEADER_BG` 透明度动态解析）。
+    /// 非透明态使用的背景令牌（默认 `Token::HEADER_BG`；通过 [`Self::with_theme_lut`] 解析时仅在 `HEADER_BG` 非透明时保留，透明主题下归零为 `Token::NONE`）。
     pub solid_background_token: Token,
     /// 左侧固定非拖拽内容槽预留宽度（逻辑像素）。
     pub left_reserved_width: f32,
@@ -245,7 +245,7 @@ impl TitleBarChrome {
             focused,
             show_bottom_divider: desc.show_bottom_divider,
             transparent_background: desc.resolve_transparent(backdrop_active),
-            solid_background_token: Token::SURFACE,
+            solid_background_token: Token::HEADER_BG,
             left_reserved_width: desc.left_reserved_width.max(0.0),
             right_reserved_width: desc.right_reserved_width.max(0.0),
             caption_reserved_width: caption.total_width(),
@@ -255,18 +255,19 @@ impl TitleBarChrome {
 
     /// 按当前主题 LUT 解析非透明标题栏应使用的背景令牌。
     ///
-    /// 优先采用 `Token::HEADER_BG`；若当前主题中 `HEADER_BG` 为全透明（`a <= 0.001`，
-    /// 例如默认 Mica 主题），自动回退为不透明的 `Token::SURFACE`，避免无系统后景时露出纯黑条。
+    /// 仅当当前主题的 `Token::HEADER_BG` 自身非透明（`a > 0.001`，如高对比度主题）时
+    /// 绘制实色底板；若 `HEADER_BG` 为全透明（`a <= 0.001`），直接返回 `Token::NONE`，
+    /// 不再回退填充与窗口清屏底色重复的 `Token::SURFACE`。
     #[must_use]
     pub fn resolve_solid_background_token(lut: &ThemeLut) -> Token {
         if lut.color(Token::HEADER_BG).a <= 0.001 {
-            Token::SURFACE
+            Token::NONE
         } else {
             Token::HEADER_BG
         }
     }
 
-    /// 结合当前主题 LUT 同步非透明背景令牌（`HEADER_BG` 透明时自动回退为 `Token::SURFACE`）。
+    /// 结合当前主题 LUT 同步非透明背景令牌（`HEADER_BG` 透明时归零为 `Token::NONE`）。
     #[must_use]
     pub fn with_theme_lut(mut self, lut: &ThemeLut) -> Self {
         self.solid_background_token = Self::resolve_solid_background_token(lut);
@@ -367,7 +368,7 @@ impl UiWidget for TitleBarChrome {
         );
         bg_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
             TITLE_BAR_CHROME_Z,
-            if self.transparent_background {
+            if self.transparent_background || bg_token == Token::NONE {
                 0.0
             } else {
                 1.0
@@ -1979,28 +1980,37 @@ mod tests {
     }
 
     #[test]
-    fn title_bar_chrome_falls_back_to_surface_when_header_bg_is_transparent_and_emits_a11y() {
+    fn title_bar_chrome_skips_surface_fallback_when_header_bg_is_transparent_and_emits_a11y() {
         let mut engine = unbound_text::TextEngine::new();
         let mut cache = unbound_text::GlyphCache::new();
         let mut font = text_ctx(&mut engine, &mut cache);
         let rect = Rect::new(0.0, 0.0, 900.0, TITLE_BAR_HEIGHT);
 
-        // 标准深色主题中 HEADER_BG 的 alpha 为 0，非透明标题栏必须回退为 Token::SURFACE。
+        // 标准深/浅色主题中 HEADER_BG 的 alpha 为 0，不再回退填充 Token::SURFACE，而是归零为 Token::NONE。
         let theme_set = unbound_theme::ThemeSet::standard();
-        let dark_lut = ThemeLut::from_palette(theme_set.palette(unbound_theme::ThemeKind::Dark));
-        assert!(dark_lut.color(Token::HEADER_BG).a <= 0.001);
-        assert_eq!(
-            TitleBarChrome::resolve_solid_background_token(&dark_lut),
-            Token::SURFACE
-        );
+        for kind in [
+            unbound_theme::ThemeKind::Dark,
+            unbound_theme::ThemeKind::Light,
+        ] {
+            let lut = ThemeLut::from_palette(theme_set.palette(kind));
+            assert!(lut.color(Token::HEADER_BG).a <= 0.001);
+            assert_eq!(
+                TitleBarChrome::resolve_solid_background_token(&lut),
+                Token::NONE
+            );
 
+            let chrome = TitleBarChrome::new(true).with_theme_lut(&lut);
+            let out = chrome.emit_laid_out(1, rect, ControlState::default(), &(), &mut font);
+            assert_eq!(
+                out.primitives[0].fill_token_or_uv,
+                u32::from(Token::NONE.raw())
+            );
+            assert_eq!(out.primitives[0].opacity(), 0.0);
+        }
+
+        let dark_lut = ThemeLut::from_palette(theme_set.palette(unbound_theme::ThemeKind::Dark));
         let dark_chrome = TitleBarChrome::new(true).with_theme_lut(&dark_lut);
         let dark_out = dark_chrome.emit_laid_out(1, rect, ControlState::default(), &(), &mut font);
-        assert_eq!(
-            dark_out.primitives[0].fill_token_or_uv,
-            u32::from(Token::SURFACE.raw())
-        );
-        assert_eq!(dark_out.primitives[0].opacity(), 1.0);
 
         // 标题栏必须发射 Role::TitleBar 无障碍节点以便辅助技术与 Agent 发现。
         let a11y = dark_out

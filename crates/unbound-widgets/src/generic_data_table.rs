@@ -4,13 +4,13 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
-use unbound_text::search::{SearchConfig, SearchField, SearchMatcher};
 use unbound_text::GlyphQuad;
+use unbound_text::search::{SearchConfig, SearchField, SearchMatcher};
 use unbound_theme::Token;
 
-use crate::marquee::{rects_strictly_intersect, MarqueeMode, MarqueeSession};
+use crate::marquee::{MarqueeMode, MarqueeSession, rects_strictly_intersect};
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
-use crate::scroll::{emit_scrollbar, ScrollBarDesc, ScrollPointerEvent};
+use crate::scroll::{ScrollBarDesc, ScrollPointerEvent, emit_scrollbar};
 use crate::search_box::SearchBoxState;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -1069,8 +1069,8 @@ pub fn emit_generic_data_table(
     } else {
         Token::CARD_BORDER
     };
-    // 表格外框圆角对齐 WinUI `ControlCornerRadius = 4`。
-    primitives.push(outlined(r, 4.0, Token::SURFACE, outer_border, 1.0, 0.0, z));
+    // 表格外框圆角对齐 WinUI `ControlCornerRadius = 4`；外框填充透明透出父级底板，保留 1px 描边。
+    primitives.push(outlined(r, 4.0, Token::NONE, outer_border, 1.0, 0.0, z));
 
     // 表头栏：高度对齐 WinUI `TableViewRowMinHeightMedium = 32`，
     // 圆角对齐 `TableViewHeaderSingleCornerRadius = 4`。
@@ -1120,7 +1120,8 @@ pub fn emit_generic_data_table(
         } else if slot_idx % 2 == 1 {
             Token::SURFACE_SUNKEN
         } else {
-            Token::SURFACE
+            // 偶数行透明透出父级底板，与奇数行 `SURFACE_SUNKEN` 形成清晰斑马纹并消除自嵌套同色叠压。
+            Token::NONE
         };
         primitives.push(surface(row_r, 4.0, fill, z + 1));
         // 行底格线：1px `DIVIDER`，对应 WinUI `TabularSurfaceGridLine`。
@@ -1318,8 +1319,8 @@ mod tests {
     #[test]
     fn generic_data_table_overlay_scrollbar_stays_in_body_rect_and_emits_only_on_overflow() {
         use crate::scroll::{
-            scrollbar_thumb_node, scrollbar_track_node, ScrollbarAxis, SCROLLBAR_THUMB_IDLE_WIDTH,
-            SCROLLBAR_THUMB_WIDTH,
+            SCROLLBAR_THUMB_IDLE_WIDTH, SCROLLBAR_THUMB_WIDTH, ScrollbarAxis, scrollbar_thumb_node,
+            scrollbar_track_node,
         };
         use unbound_math::Vec2;
 
@@ -1456,8 +1457,8 @@ mod tests {
     }
 
     #[test]
-    fn generic_data_table_row_click_does_not_start_marquee_and_blank_marquee_tracks_scroll_modifiers_and_cancel(
-    ) {
+    fn generic_data_table_row_click_does_not_start_marquee_and_blank_marquee_tracks_scroll_modifiers_and_cancel()
+     {
         let cols = vec![
             DataColumnSpec::new("id", "ID", 100.0),
             DataColumnSpec::new("name", "Name", 200.0),

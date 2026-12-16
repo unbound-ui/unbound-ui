@@ -1050,7 +1050,10 @@ impl TabsState {
     /// 设置全局 [`MotionPolicy`]；当 `Movement` 分类需瞬切时立即吸附指示器弹簧至目标值。
     pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
         self.motion_policy = policy;
-        if self.motion_policy.should_snap_for(MotionCategory::Movement, false) {
+        if self
+            .motion_policy
+            .should_snap_for(MotionCategory::Movement, false)
+        {
             let target_x = self.indicator_x.target;
             let target_w = self.indicator_w.target;
             self.indicator_x.snap_to(target_x);
@@ -1063,7 +1066,11 @@ impl TabsState {
     /// 每帧在 [`Self::advance`] 或 [`Self::advance_with_policy`] 之前调用一次；调用方读取
     /// [`Self::is_animating`] 以决定是否需要下一帧。
     pub fn sync(&mut self, desc: &TabsDesc) {
-        if !self.initialised || self.motion_policy.should_snap_for(MotionCategory::Movement, false) {
+        if !self.initialised
+            || self
+                .motion_policy
+                .should_snap_for(MotionCategory::Movement, false)
+        {
             self.snap(desc);
             return;
         }
@@ -1201,8 +1208,8 @@ impl TabsTokens {
     #[must_use]
     pub fn standard() -> Self {
         Self {
-            // `TabViewBackground` 透明，这里用页面底色 `SolidBackgroundFillColorBase` 承接。
-            strip: Token::SURFACE,
+            // `TabViewBackground` 保持透明以遵守单一底板所有权（保留背景图元槽位以守住 24 态恒定图元数）。
+            strip: Token::NONE,
             // `TabViewBorderBrush` = CardStrokeColorDefault。
             border: Token::CARD_BORDER,
             tab: Token::NONE,
@@ -1313,9 +1320,7 @@ pub fn emit_tabs_strip(desc: &TabsDesc, state: &TabsState, tokens: TabsTokens) -
         primitives,
         payloads: Vec::new(),
         hit: None,
-        a11y: Some(
-            A11yNode::new(Role::TabList, "Tabs", desc.rect).with_size_of_set(desc.count()),
-        ),
+        a11y: Some(A11yNode::new(Role::TabList, "Tabs", desc.rect).with_size_of_set(desc.count())),
         focusable: false,
         ..Default::default()
     }
@@ -1565,12 +1570,14 @@ pub fn emit_tab(
         &mut primitives,
         &mut payloads,
     );
-    let focus_visual = (control.focus_visible)
-        .then(|| crate::FocusVisualSpec::standard(rect, 1.0));
+    let focus_visual = (control.focus_visible).then(|| crate::FocusVisualSpec::standard(rect, 1.0));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(item.id, CONTROL_LAYER, u32::from(desc.z), rect)
-            .with_shape(Shape::Rounded { radii: hit_radii, corner_n: 2.0 })
+            .with_shape(Shape::Rounded {
+                radii: hit_radii,
+                corner_n: 2.0,
+            })
             .with_cursor(CursorKind::Pointer)
     });
     let tab_label = if item.title.trim().is_empty() {
@@ -1686,12 +1693,14 @@ pub fn emit_tab_close(
             &mut payloads,
         );
     }
-    let focus_visual = (control.focus_visible)
-        .then(|| crate::FocusVisualSpec::standard(rect, 3.0));
+    let focus_visual = (control.focus_visible).then(|| crate::FocusVisualSpec::standard(rect, 3.0));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(close_z), rect)
-            .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
+            .with_shape(Shape::Rounded {
+                radii: [4.0; 4],
+                corner_n: 2.0,
+            })
             .with_cursor(CursorKind::Pointer)
     });
     let title = desc
@@ -1796,8 +1805,7 @@ fn emit_tabs_add_scrolled(
         color,
         desc.z,
     ));
-    let focus_visual = (control.focus_visible)
-        .then(|| crate::FocusVisualSpec::standard(rect, 3.0));
+    let focus_visual = (control.focus_visible).then(|| crate::FocusVisualSpec::standard(rect, 3.0));
 
     let hit_radii = if desc.add_dropdown {
         [4.0, 0.0, 0.0, 4.0]
@@ -1806,7 +1814,10 @@ fn emit_tabs_add_scrolled(
     };
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
-            .with_shape(Shape::Rounded { radii: hit_radii, corner_n: 2.0 })
+            .with_shape(Shape::Rounded {
+                radii: hit_radii,
+                corner_n: 2.0,
+            })
             .with_cursor(CursorKind::Pointer)
     });
     WidgetOutput {
@@ -1923,8 +1934,7 @@ pub fn emit_tabs_add_dropdown(
     ));
 
     // 4. 键盘焦点环（始终发射以保持 24 态图元数恒定）。
-    let focus_visual = (control.focus_visible)
-        .then(|| crate::FocusVisualSpec::standard(rect, 3.0));
+    let focus_visual = (control.focus_visible).then(|| crate::FocusVisualSpec::standard(rect, 3.0));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
@@ -2112,8 +2122,7 @@ pub fn emit_tabs_with_split_add_control_states(
     let fallback_hit_rect = match desc.style {
         TabViewStyle::Standard => Some(desc.rect),
         TabViewStyle::ShellChrome => {
-            let content_w =
-                (shell_content_right - desc.rect.origin.x).clamp(0.0, desc.rect.size.x);
+            let content_w = (shell_content_right - desc.rect.origin.x).clamp(0.0, desc.rect.size.x);
             (content_w > 0.0 && desc.rect.size.y > 0.0).then(|| {
                 Rect::new(
                     desc.rect.origin.x,
@@ -3214,9 +3223,12 @@ mod tests {
             caret_blink_visible: true,
         };
         let tabs_key = 9002u64;
-        let desc = TabsDesc::new(Rect::new(0.0, 0.0, 720.0, TAB_STRIP_HEIGHT), &["One", "Two"])
-            .with_addable(false)
-            .with_style(TabViewStyle::Standard);
+        let desc = TabsDesc::new(
+            Rect::new(0.0, 0.0, 720.0, TAB_STRIP_HEIGHT),
+            &["One", "Two"],
+        )
+        .with_addable(false)
+        .with_style(TabViewStyle::Standard);
         let state = TabsState::new(0);
         let out = emit_tabs_with_split_add_control_states(
             tabs_key,
@@ -3250,7 +3262,14 @@ mod tests {
         assert_eq!(strip_a11y.role, Role::TabList);
         assert_eq!(strip_a11y.size_of_set, Some(2));
 
-        let tab = emit_tab(&desc, &state, 1, ControlState::default(), &[], TabsTokens::standard());
+        let tab = emit_tab(
+            &desc,
+            &state,
+            1,
+            ControlState::default(),
+            &[],
+            TabsTokens::standard(),
+        );
         let tab_a11y = tab.a11y.expect("tab a11y");
         assert_eq!(tab_a11y.role, Role::Tab);
         assert_eq!(tab_a11y.pos_in_set, Some(2));
@@ -3275,7 +3294,10 @@ mod tests {
 
         // 恰好停留在 36dp 阈值边界上（40 + 36 = 76）：不触发脱离事件。
         let at_edge = Vec2::new(tab1_center.x, desc.rect.max().y + TAB_TEAR_OFF_THRESHOLD);
-        assert_eq!(desc.handle_pointer_move(&mut state, at_edge, win_bounds), None);
+        assert_eq!(
+            desc.handle_pointer_move(&mut state, at_edge, win_bounds),
+            None
+        );
         assert!(state.dragging.is_some_and(|d| !d.detached));
 
         // 越过 36dp 脱离阈值（40 + 36.5 = 76.5）：瞬间即时发射 TearOffThresholdCrossed。
@@ -3295,7 +3317,10 @@ mod tests {
 
         // 持续在阈值外移动不得重复刷屏发射 TearOffThresholdCrossed。
         let further = Vec2::new(tab1_center.x + 12.0, crossed.y + 24.0);
-        assert_eq!(desc.handle_pointer_move(&mut state, further, win_bounds), None);
+        assert_eq!(
+            desc.handle_pointer_move(&mut state, further, win_bounds),
+            None
+        );
 
         // 拖回阈值内后再次越过阈值，应再次触发 TearOffThresholdCrossed。
         assert_eq!(
@@ -3412,7 +3437,9 @@ mod tests {
         assert_eq!(std_desc.tab_anchor_node(tabs_key, 999), None);
 
         // 第三个标签起始 X = 10 + 280 = 290，总宽 140 在 310 右边界处裁剪为 20px 可见宽度。
-        let gamma_clipped = std_desc.tab_anchor_rect(303, 0.0).expect("partially visible tab");
+        let gamma_clipped = std_desc
+            .tab_anchor_rect(303, 0.0)
+            .expect("partially visible tab");
         assert!((gamma_clipped.origin.x - 290.0).abs() < 1e-4);
         assert!((gamma_clipped.size.x - 20.0).abs() < 1e-4);
         assert!((gamma_clipped.origin.y - 20.0).abs() < 1e-4);
@@ -3452,7 +3479,9 @@ mod tests {
             shell_desc.tab_anchor_node(tabs_key, 11),
             Some(tab_item_node(tabs_key, 0))
         );
-        let one_rect = shell_desc.tab_anchor_rect(11, 0.0).expect("first shell tab");
+        let one_rect = shell_desc
+            .tab_anchor_rect(11, 0.0)
+            .expect("first shell tab");
         assert!((one_rect.origin.x - TAB_SHELL_LEFT_INSET).abs() < 1e-4);
         assert!((one_rect.origin.y - TAB_SHELL_TOP_INSET).abs() < 1e-4);
         assert!((one_rect.size.y - TAB_SHELL_ITEM_HEIGHT).abs() < 1e-4);

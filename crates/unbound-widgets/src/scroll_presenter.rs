@@ -1,7 +1,7 @@
 //! 纯视口滚动呈现器（`ScrollPresenter`）。
 //!
 //! 对齐 WinUI 3 `ScrollPresenter`：作为无内置滚动条的纯视口内容承载容器，
-//! 支持基于缩放因子的内容排版，并在 24 态下维持恒定图元数。
+//! 默认透明无边框（可经 `show_card_chrome` 按需开启卡片底板与边框），支持基于缩放因子的内容排版，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
@@ -34,6 +34,8 @@ pub struct ScrollPresenterDesc {
     pub items: Vec<String>,
     /// 视口内容缩放因子（`0.25..=4.0`）。
     pub zoom_factor: f32,
+    /// 是否显式绘制卡片底板与外边框（默认 `false`，保持纯视口容器透明无边框）。
+    pub show_card_chrome: bool,
     /// 基础绘制顺序键。
     pub z: f32,
 }
@@ -46,8 +48,16 @@ impl ScrollPresenterDesc {
             rect,
             items,
             zoom_factor: 1.0,
+            show_card_chrome: false,
             z: 100.0,
         }
+    }
+
+    /// 设置是否显式绘制卡片底板与外边框（默认 `false`）。
+    #[must_use]
+    pub const fn with_card_chrome(mut self, show: bool) -> Self {
+        self.show_card_chrome = show;
+        self
     }
 
     /// 设置视口缩放因子（自动钳制到 `0.25..=4.0`）。
@@ -107,19 +117,25 @@ pub fn emit_scroll_presenter_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
     let hovered = !disabled && state.phase == PointerPhase::Hovered;
     let pressed = !disabled && state.phase == PointerPhase::Pressed;
 
-    let viewport_bg = if disabled {
-        Token::CONTROL_DISABLED_BG
+    let (viewport_bg, viewport_border, viewport_border_width) = if desc.show_card_chrome {
+        let bg = if disabled {
+            Token::CONTROL_DISABLED_BG
+        } else {
+            Token::CARD_BG
+        };
+        let border = if disabled {
+            Token::CONTROL_DISABLED_BORDER
+        } else if state.selected {
+            Token::PRIMARY
+        } else if hovered || pressed {
+            Token::INPUT_BORDER_HOVER
+        } else {
+            Token::CARD_BORDER
+        };
+        (bg, border, 1.0)
     } else {
-        Token::CARD_BG
-    };
-    let viewport_border = if disabled {
-        Token::CONTROL_DISABLED_BORDER
-    } else if state.selected {
-        Token::PRIMARY
-    } else if hovered || pressed {
-        Token::INPUT_BORDER_HOVER
-    } else {
-        Token::CARD_BORDER
+        // 纯视口滚动容器默认透明无边框，保留外框图元槽位以维持 24 态恒定图元数。
+        (Token::NONE, Token::NONE, 0.0)
     };
     let row_bg = if disabled {
         Token::CONTROL_DISABLED_BG
@@ -147,7 +163,7 @@ pub fn emit_scroll_presenter_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
         VIEWPORT_RADIUS,
         viewport_bg,
         viewport_border,
-        1.0,
+        viewport_border_width,
         0.0,
         base_z,
     ));
@@ -219,14 +235,49 @@ pub fn emit_scroll_presenter_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
 mod tests {
     use unbound_math::Rect;
 
-    use crate::scroll_presenter::{emit_scroll_presenter, ScrollPresenterDesc};
+    use crate::scroll_presenter::{ScrollPresenterDesc, emit_scroll_presenter};
     use crate::{ControlState, PointerPhase};
 
     #[test]
     fn default_parity_has_three_rows_and_unit_zoom() {
         let desc = ScrollPresenterDesc::default_parity(Rect::new(0.0, 0.0, 220.0, 108.0));
-        assert_eq!(desc.items, vec!["Viewport Row 1", "Viewport Row 2", "Viewport Row 3"]);
+        assert_eq!(
+            desc.items,
+            vec!["Viewport Row 1", "Viewport Row 2", "Viewport Row 3"]
+        );
         assert_eq!(desc.zoom_factor, 1.0);
+        assert!(!desc.show_card_chrome);
+    }
+
+    #[test]
+    fn scroll_presenter_is_transparent_by_default_and_supports_card_chrome_opt_in() {
+        use unbound_theme::Token;
+
+        let rect = Rect::new(0.0, 0.0, 220.0, 108.0);
+        let default_desc = ScrollPresenterDesc::default_parity(rect);
+        let default_out = emit_scroll_presenter(1, &default_desc, ControlState::default());
+        assert_eq!(
+            default_out.primitives[0].fill_token_or_uv,
+            u32::from(Token::NONE.raw())
+        );
+        assert_eq!(
+            default_out.primitives[0].border_token_or_tex,
+            u32::from(Token::NONE.raw())
+        );
+        assert_eq!(default_out.primitives[0].border_width(), 0.0);
+
+        let card_desc = default_desc.with_card_chrome(true);
+        let card_out = emit_scroll_presenter(1, &card_desc, ControlState::default());
+        assert_eq!(card_out.primitives.len(), default_out.primitives.len());
+        assert_eq!(
+            card_out.primitives[0].fill_token_or_uv,
+            u32::from(Token::CARD_BG.raw())
+        );
+        assert_eq!(
+            card_out.primitives[0].border_token_or_tex,
+            u32::from(Token::CARD_BORDER.raw())
+        );
+        assert_eq!(card_out.primitives[0].border_width(), 1.0);
     }
 
     #[test]
