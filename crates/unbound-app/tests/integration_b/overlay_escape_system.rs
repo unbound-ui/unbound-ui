@@ -1071,7 +1071,7 @@ fn window_overlay_and_tooltip_first_click_dispatches_click_immediately() {
             _ctx: &mut AppContext,
         ) -> EventOutcome {
             match event {
-                AppEvent::Click { node, .. } => {
+                AppEvent::Click { node, .. } if node == BTN_KEY => {
                     self.clicks.push(node);
                     EventOutcome::new(DirtyFlags::NONE)
                 }
@@ -1206,7 +1206,9 @@ fn modal_button_with_tooltip_first_click_dispatches_click_immediately() {
             _ctx: &mut AppContext,
         ) -> EventOutcome {
             if let AppEvent::Click { node, .. } = event {
-                self.clicks.push(node);
+                if node == MODAL_BTN_KEY || node == BG_BTN_KEY {
+                    self.clicks.push(node);
+                }
             }
             EventOutcome::new(DirtyFlags::NONE)
         }
@@ -1331,7 +1333,7 @@ fn non_pass_through_popover_outside_first_click_still_consumes_without_clicking_
             _ctx: &mut AppContext,
         ) -> EventOutcome {
             match event {
-                AppEvent::Click { node, .. } => {
+                AppEvent::Click { node, .. } if node == BTN_KEY => {
                     self.clicks.push(node);
                     EventOutcome::new(DirtyFlags::NONE)
                 }

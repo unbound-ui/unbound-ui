@@ -2,7 +2,7 @@
 
 **Status**: accepted
 
-- **关联议题**：#1825（主 Spec）、#1826（五分类动效策略）、#1827（FLIP 布局过渡引擎）、#1828（内置集合与搜索控件接入）、#1829（声明式对称可折叠面板重构与 `Drawer` 动效接入）
+- **关联议题**：#1825（主 Spec）、#1826（五分类动效策略）、#1827（FLIP 布局过渡引擎）、#1828（内置集合与搜索控件接入）、#1829（声明式对称可折叠面板重构与 `Drawer` 动效接入）、#1935（`TreeView` 互斥抑制）、#1982 / #1987（默认禁用非等比尺寸插值、`SettingsExpander` 首帧测量与互斥抑制）
 - **演进关系**：演进 `ADR-0037`（两级动效令牌与 `CollapsiblePaneAnimator`）、`ADR-0056`（帧预算）、`ADR-0057`（变换感知裁剪）、`ADR-0107`（声明式动画保活与静息零唤醒）、`ADR-0110`（`ScopedFreeze` 作用域保活）与 `ADR-0123`（五分类正交动效策略）；与 `ADR-0122` / `ADR-0125` 拖拽重排契约协同
 
 ## Context
@@ -24,7 +24,7 @@
 2. **`unbound-app` 声明式边界与 `layout_pending` 局部坐标采样（Tier 1 ZeroLayout）**
    - 在 `ViewBuilder` 提供声明式容器边界 `layout_transition_scope(scope_key, config, ...)` 与稳定业务键条目标记 `layout_transition_item(item_key, ...)`；
    - 严禁使用裸 `NodeId`、虚拟滚动槽位下标或视觉序号作为 `item_key`；
-   - 在 `solve_pending_layout` 之后、图元发射之前，按**容器局部坐标（自动扣除 `ScrollScope` / `VirtualViewport` 的 `scroll_offset`）**完成 `First / Last / Invert` 采样，计算包含位置与非等比尺寸的 `GpuTransform` 逆变换及 `Opacity` 并注入 `SceneCollector`（自动复用 `ADR-0057` 变换感知裁剪）；
+   - 在 `solve_pending_layout` 之后、图元发射之前，按**容器局部坐标（自动扣除 `ScrollScope` / `VirtualViewport` 的 `scroll_offset`）**完成 `First / Last / Invert` 采样，计算 `GpuTransform` 逆变换及 `Opacity` 并注入 `SceneCollector`（自动复用 `ADR-0057` 变换感知裁剪）；`LayoutTransitionOptions::default()` 与 `LayoutTransitionConfig::new()` **默认关闭非等比尺寸插值（`enable_size_interpolation = false`）**，仅执行纯位移 Translate FLIP，彻底杜绝可展开卡片与文字在高度变化时发生 `scale_y` 拉伸变形；仅对确需变形插值的纯色块/占位容器保留 `.with_size_interpolation(true)` 显式 opt-in；
    - 后续过渡帧仅标记 `DirtyFlags::PAINT`（CPU Tier 1 ZeroLayout），绝不置位 `force_rebuild` 或触发 Taffy 重排，与 `ViewBuilder::memo` 100% 兼容。
 
 3. **只读 Ghost 退场、视口外滑入与性能硬上限**
@@ -37,7 +37,7 @@
      - `dataset_epoch` 变化（切换目录、翻页、切换视图模式等整批数据集替换）自动 `snap_baseline()` 0ms 瞬切；
      - `suppressed == true` 同步最新基线并跳过/中止补间（用于容器 Resize、侧栏推挤过渡期经 `is_pane_transitioning` 联动、异步尺寸回填与框选冻结等场景）；
    - 框架自动扣除滚动偏移防止滚动误触，并自动绑定 `ADR-0125` `ReorderDragSession` 与 `ADR-0122` `ReorderableList` 拖拽/落位提交帧，确保手动拖拽重排 100% 0ms 瞬切；
-   - **控件自有过渡活跃期显式互斥抑制契约（Spec #1935）**：当内置集合控件自身正运行原生局部过渡动画（如 `TreeView` 的活跃 `SubtreeTransition`，涵盖子树展开、折叠与 `collapsing_rows` 退场期）时，向 `WidgetLayoutTransitionSnapshot.suppression` 注入显式抑制信号，令 `LayoutTransitionRuntime` 执行 0ms 静态基线对齐（绝不触发 `Reorder` 弹簧、绝不生成重复的退出 Ghost），由控件自有过渡单一拥有该段动画；当自有过渡非活跃（如树筛选/重排或 `MotionCategory::Movement` 关闭瞬切）时，FLIP 仍按本 ADR 契约正常接管。
+   - **控件自有过渡活跃期显式互斥抑制契约（Spec #1935 / #1982 #1987）**：当内置集合控件或声明式折叠卡片自身正运行原生局部过渡动画（如 `TreeView` 的活跃 `SubtreeTransition`，涵盖子树展开、折叠与 `collapsing_rows` 退场期；以及 `ViewBuilder::settings_expander` 的 `SettingsExpanderAnimState` 活跃展开/折叠过渡与最终收敛落位帧）时，分别经 `WidgetLayoutTransitionSnapshot.suppression` 或 `WidgetSpec::LayoutTransitionSuppress` 向所在 `LayoutTransitionScope` 注入显式 `ReorderSuppressionSignal`，令 `LayoutTransitionRuntime` 执行 0ms 静态基线对齐（绝不触发 `Reorder` 弹簧、绝不生成重复的退出 Ghost、绝不对展开卡及下方兄弟卡片产生 `scale_y` 拉伸或二次滞后抖动），由控件自有过渡单一拥有该段动画；同时 `ViewBuilder::settings_expander` 在首次展开且 `measured_body_height == 0.0` 时以 `0px` 裁切壳挂载 `flex_shrink = 0.0` 内容容器完成 Taffy 自然高度测量，根治首帧全展后再骤缩跳变；当自有过渡非活跃（如筛选/排序重排或 `MotionCategory::Movement` 关闭瞬切）时，FLIP 仍按本 ADR 契约正常接管。
 
 ### 二、声明式对称可折叠分栏 / 侧栏与 `Drawer` 运行时托管架构
 

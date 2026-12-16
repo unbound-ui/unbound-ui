@@ -6967,6 +6967,8 @@ pub enum WidgetSpec {
     LayoutTransitionItemEnd {
         item_key: u64,
     },
+    /// 向当前所有包裹的声明式 FLIP 布局过渡作用域注入内部互斥抑制信号（如 `SettingsExpander` 活跃展开/折叠期，ADR-0129）。
+    LayoutTransitionSuppress(unbound_widgets::layout_transition::ReorderSuppressionSignal),
     /// 声明式视频表面控件（未就绪或被驱逐时绘制受控圆角占位图元，就绪后采样绑定槽位）。
     VideoSurface(VideoSurfaceDesc),
     SettingsPreviewCard(unbound_widgets::SettingsPreviewCardDesc),
@@ -9357,6 +9359,7 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::LayoutTransitionScopeEnd { .. }
             | WidgetSpec::LayoutTransitionItemBegin { .. }
             | WidgetSpec::LayoutTransitionItemEnd { .. }
+            | WidgetSpec::LayoutTransitionSuppress(_)
             | WidgetSpec::CanvasTileLayer { .. } => None,
         };
         if let Some(size) = intrinsic {
@@ -30096,6 +30099,7 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::LayoutTransitionScopeEnd { .. }
                     | WidgetSpec::LayoutTransitionItemBegin { .. }
                     | WidgetSpec::LayoutTransitionItemEnd { .. }
+                    | WidgetSpec::LayoutTransitionSuppress(_)
                     | WidgetSpec::CanvasTileLayer { .. } => None,
                 };
                 if let Some(size) = intrinsic {
@@ -36426,12 +36430,11 @@ mod tests {
 
         impl Application for TabsActionApp {
             type State = ();
-            fn state(&self) -> &() {
-                &()
-            }
+            fn init(&mut self, _ctx: &mut AppContext) {}
             fn reduce(
                 &mut self,
-                _event: &AppEvent,
+                _state: &mut Self::State,
+                _event: AppEvent,
                 _ctx: &mut AppContext,
             ) -> EventOutcome {
                 EventOutcome::new(DirtyFlags::NONE)
@@ -36451,7 +36454,7 @@ mod tests {
                 TabStripAction::tab_list_dropdown("New tab options"),
                 TabStripAction::icon_button(
                     ACTION_SPLIT_ID,
-                    WidgetIcon::Fluent(FluentIcon::PanelLeft),
+                    WidgetIcon::fluent(FluentIcon::PanelLeft),
                     "Split view",
                 ),
             ]);

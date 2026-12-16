@@ -25,7 +25,7 @@ use crate::shell::{WidgetIcon, push_icon_badge_command, push_widget_icon_command
 use crate::switch::CONTROL_LAYER;
 use crate::tab_strip_actions::{
     TAB_STRIP_ACTION_BUTTON_WIDTH, TAB_STRIP_ACTION_DIVIDER_GAP, TAB_STRIP_ACTION_DIVIDER_H,
-    TAB_STRIP_ACTION_DIVIDER_W, TAB_STRIP_ACTION_GAP, TAB_STRIP_ACTION_RADIUS, TabStripAction,
+    TAB_STRIP_ACTION_DIVIDER_W, TAB_STRIP_ACTION_GAP, TabStripAction,
     TabStripActionButtonSpec, emit_tab_strip_action_button, emit_tab_strip_divider,
 };
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -2472,6 +2472,7 @@ pub fn emit_tabs_with_control_states(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TAB_STRIP_ACTION_RADIUS;
     use unbound_icons::IconSource;
 
     fn desc() -> TabsDesc {
@@ -3993,7 +3994,7 @@ mod tests {
         .with_style(TabViewStyle::ShellChrome)
         .with_leading_actions(vec![TabStripAction::fluent_icon_button(
             LIST_ACTION_ID,
-            FluentIcon::Navigation,
+            FluentIcon::ChevronDown,
             "Toggle sidebar",
         )])
         .with_trailing_actions(vec![

@@ -147,7 +147,7 @@ fn reorder_and_size_flip_uses_tier1_zero_layout_and_memo_compatible() {
         DemoItem::new(20, 200.0, 40.0),
         DemoItem::new(30, 200.0, 40.0),
     ];
-    let mut rt = make_runtime(items, LayoutTransitionConfig::new(), true);
+    let mut rt = make_runtime(items, LayoutTransitionConfig::new().with_size_interpolation(true), true);
 
     // 首帧挂载：不误播 FLIP，建立基线与 memo 缓存。
     let _ = rt.frame(1.0 / 60.0);
@@ -619,4 +619,206 @@ fn disabled_exit_short_circuits_ghost_capture_while_preserving_reorder_flip() {
     assert!(rt.has_active_layout_transitions());
     assert_eq!(rt.active_layout_transition_ghost_count(SCOPE_KEY), 0);
     assert_eq!(rt.active_layout_transition_item_count(SCOPE_KEY), 2);
+}
+
+
+#[test]
+fn layout_transition_config_defaults_disable_size_interpolation_and_allow_opt_in() {
+    let default_cfg = LayoutTransitionConfig::new();
+    assert!(
+        !default_cfg.options.enable_size_interpolation,
+        "LayoutTransitionConfig::new() must default enable_size_interpolation to false (#1987)"
+    );
+    let opt_in = default_cfg.with_size_interpolation(true);
+    assert!(opt_in.options.enable_size_interpolation);
+}
+
+const EXPANDER_SCOPE_KEY: u64 = 0xE49A_5C00;
+const EXPANDER_ITEM_A: u64 = 0xE49A_1001;
+const EXPANDER_ITEM_B: u64 = 0xE49A_1002;
+const EXPANDER_KEY_A: u64 = 0xE49A_2001;
+const EXPANDER_KEY_B: u64 = 0xE49A_2002;
+
+struct ExpanderInFlipState {
+    order: Vec<u64>,
+    expanded_a: bool,
+}
+
+struct ExpanderInFlipApp;
+
+impl Application for ExpanderInFlipApp {
+    type State = ExpanderInFlipState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        ExpanderInFlipState {
+            order: vec![EXPANDER_ITEM_A, EXPANDER_ITEM_B],
+            expanded_a: false,
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+        let scope_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::px(420.0))
+            .gap(8.0);
+        view.layout_transition_scope_with_desc(
+            EXPANDER_SCOPE_KEY,
+            scope_desc,
+            LayoutTransitionConfig::new(),
+            |list_ui| {
+                for &item_id in &state.order {
+                    let item_desc = RawNodeDesc::container()
+                        .column()
+                        .width(Dim::percent(100.0));
+                    list_ui.layout_transition_item_with_desc(item_id, item_desc, |item_ui| {
+                        let (exp_key, title, is_exp) = if item_id == EXPANDER_ITEM_A {
+                            (EXPANDER_KEY_A, "Group A", state.expanded_a)
+                        } else {
+                            (EXPANDER_KEY_B, "Group B", false)
+                        };
+                        item_ui.settings_expander(
+                            exp_key,
+                            None,
+                            title,
+                            "Subtitle",
+                            is_exp,
+                            |card| {
+                                card.row(0x101, "Action 1", "Desc 1", |_, _| {});
+                                card.row(0x102, "Action 2", "Desc 2", |_, _| {});
+                                card.row(0x103, "Action 3", "Desc 3", |_, _| {});
+                            },
+                        );
+                    });
+                }
+            },
+        );
+    }
+}
+
+#[test]
+fn settings_expander_first_expand_avoids_full_height_jump_and_suppresses_enclosing_flip() {
+    let mut rt = AppRuntime::new(ExpanderInFlipApp, Vec2::new(480.0, 720.0));
+    rt.set_motion_policy(MotionPolicy::normal());
+
+    // Frame 0: 初始折叠基线。
+    let _ = rt.frame(1.0 / 60.0);
+    let collapsed_h = rt
+        .widget_rect(EXPANDER_ITEM_A)
+        .expect("item A rect must exist")
+        .size
+        .y;
+    assert!(collapsed_h > 30.0 && collapsed_h < 100.0);
+    assert!(!rt.has_active_layout_transitions());
+
+    // Frame 1: 首次展开（此时 measured_body_height == 0.0）。
+    // 首帧高度绝不可直接跳变至全展高度，且外层 FLIP 必须被互斥抑制（零活跃项、零 scale_y 拉伸）。
+    rt.state_mut().expanded_a = true;
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    let frame1_h = rt
+        .widget_rect(EXPANDER_ITEM_A)
+        .expect("item A rect on frame 1")
+        .size
+        .y;
+    assert!(
+        frame1_h <= collapsed_h + 4.0,
+        "first expand frame 1 must not jump to full expanded height: collapsed={collapsed_h}, frame1={frame1_h}"
+    );
+    assert_eq!(
+        rt.active_layout_transition_item_count(EXPANDER_SCOPE_KEY),
+        0,
+        "active SettingsExpander transition must suppress enclosing LayoutTransitionScope on frame 1"
+    );
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "enclosing LayoutTransitionScope must remain suppressed during expander frame 1"
+    );
+
+    // 推进整个 180ms 展开过程：高度单调递增（绝不回弹骤缩），且全程（含最终收敛帧）外层 FLIP 保持抑制。
+    let mut prev_h = frame1_h;
+    for step_idx in 0..20 {
+        let _ = rt.frame(0.016);
+        let h = rt
+            .widget_rect(EXPANDER_ITEM_A)
+            .expect("item A rect during expand")
+            .size
+            .y;
+        assert!(
+            h + 0.5 >= prev_h,
+            "expander height must grow monotonically without drop-back at step {step_idx}: prev={prev_h}, now={h}"
+        );
+        assert_eq!(
+            rt.active_layout_transition_item_count(EXPANDER_SCOPE_KEY),
+            0,
+            "enclosing FLIP must stay suppressed during expand step {step_idx}"
+        );
+        prev_h = h;
+    }
+    assert!(
+        prev_h > collapsed_h + 100.0,
+        "expander must settle at full expanded height: collapsed={collapsed_h}, settled={prev_h}"
+    );
+    assert!(!rt.has_active_animations());
+    assert!(!rt.has_active_layout_transitions());
+
+    // 展开完全收敛后执行列表重排：外层 FLIP 必须恢复正常纯位移过渡（无 scale_y 拉伸）。
+    rt.state_mut().order = vec![EXPANDER_ITEM_B, EXPANDER_ITEM_A];
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.has_active_layout_transitions(),
+        "settled list reorder must still trigger FLIP translate transitions"
+    );
+    assert_eq!(
+        rt.active_layout_transition_item_count(EXPANDER_SCOPE_KEY),
+        2
+    );
+    for tx in &rt.scene().transforms {
+        // Pure translation FLIP: m00 (scale_x) == 1.0, m11 (scale_y) == 1.0
+        assert!(
+            (tx.linear[0] - 1.0).abs() < 1e-4 && (tx.linear[3] - 1.0).abs() < 1e-4,
+            "default FLIP reorder must not apply non-uniform scale distortion: {tx:?}"
+        );
+    }
+
+    // 收敛后再折叠，确认折叠全过程同样不触发外层 FLIP。
+    for _ in 0..20 {
+        let _ = rt.frame(0.016);
+    }
+    assert!(!rt.has_active_layout_transitions());
+
+    rt.state_mut().expanded_a = false;
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.active_layout_transition_item_count(EXPANDER_SCOPE_KEY),
+        0,
+        "collapse start must suppress enclosing FLIP"
+    );
+    for step_idx in 0..20 {
+        let _ = rt.frame(0.016);
+        assert_eq!(
+            rt.active_layout_transition_item_count(EXPANDER_SCOPE_KEY),
+            0,
+            "enclosing FLIP must stay suppressed during collapse step {step_idx}"
+        );
+    }
+    let final_h = rt
+        .widget_rect(EXPANDER_ITEM_A)
+        .expect("item A rect after collapse")
+        .size
+        .y;
+    assert!(
+        (final_h - collapsed_h).abs() < 1.5,
+        "expander must return to collapsed height: expected={collapsed_h}, got={final_h}"
+    );
 }

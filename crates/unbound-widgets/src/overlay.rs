@@ -1744,14 +1744,19 @@ impl OverlayStack {
         visible.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
 
         let mut result = OutsideCascadeCloseResult::default();
+        let mut hit_barrier = false;
         for (idx, _) in visible {
             let entry = &self.entries[idx];
             if entry.kind == OverlayKind::Tooltip {
                 result.closed_nodes.push(entry.node);
                 continue;
             }
+            if hit_barrier {
+                continue;
+            }
             if !entry.kind.light_dismiss() || entry.bounds.contains_point(point) {
-                break;
+                hit_barrier = true;
+                continue;
             }
             result.closed_nodes.push(entry.node);
             result.closed_non_tooltip = true;

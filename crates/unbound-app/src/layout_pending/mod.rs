@@ -234,6 +234,7 @@ struct PendingLayoutTransitionScopeSample {
     scroll_ratio: Option<f64>,
     viewport_local_rect: Rect,
     items: Vec<unbound_anim::LayoutItemSnapshot>,
+    internal_suppression: unbound_widgets::layout_transition::ReorderSuppressionSignal,
 }
 
 impl<A: Application> AppRuntime<A> {
@@ -354,6 +355,8 @@ impl<A: Application> AppRuntime<A> {
                         scroll_ratio,
                         viewport_local_rect,
                         items: Vec::new(),
+                        internal_suppression:
+                            unbound_widgets::layout_transition::ReorderSuppressionSignal::none(),
                     });
                 }
                 WidgetSpec::LayoutTransitionItemBegin {
@@ -384,6 +387,12 @@ impl<A: Application> AppRuntime<A> {
                         );
                     }
                 }
+                WidgetSpec::LayoutTransitionSuppress(signal) => {
+                    for active_scope in &mut scope_stack {
+                        active_scope.internal_suppression =
+                            active_scope.internal_suppression.combine(*signal);
+                    }
+                }
                 WidgetSpec::LayoutTransitionScopeEnd { scope_key } => {
                     if let Some(pos) = scope_stack.iter().rposition(|s| s.scope_key == *scope_key) {
                         let sample = scope_stack.remove(pos);
@@ -396,7 +405,7 @@ impl<A: Application> AppRuntime<A> {
                             sample.main_axis_auto,
                             sample.scroll_offset,
                             sample.scroll_ratio,
-                            unbound_widgets::layout_transition::ReorderSuppressionSignal::none(),
+                            sample.internal_suppression,
                             &sample.items,
                             policy,
                         );
@@ -418,7 +427,7 @@ impl<A: Application> AppRuntime<A> {
                 sample.main_axis_auto,
                 sample.scroll_offset,
                 sample.scroll_ratio,
-                unbound_widgets::layout_transition::ReorderSuppressionSignal::none(),
+                sample.internal_suppression,
                 &sample.items,
                 policy,
             );
@@ -581,6 +590,7 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::LayoutTransitionScopeEnd { .. }
                     | WidgetSpec::LayoutTransitionItemBegin { .. }
                     | WidgetSpec::LayoutTransitionItemEnd { .. }
+                    | WidgetSpec::LayoutTransitionSuppress(_)
             );
             if !is_scope_entry
                 && (hidden_node_ids.contains(&entry.node) || hidden_node_keys.contains(&entry.key))
@@ -627,6 +637,7 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::LayoutTransitionScopeEnd { .. }
                     | WidgetSpec::LayoutTransitionItemBegin { .. }
                     | WidgetSpec::LayoutTransitionItemEnd { .. }
+                    | WidgetSpec::LayoutTransitionSuppress(_)
             );
             let node_transform_pushed =
                 if !is_scope_spec && !active_transform_nodes.contains(&entry.node) {
@@ -710,6 +721,7 @@ impl<A: Application> AppRuntime<A> {
                         guard.pop(&mut self.collector);
                     }
                 }
+                WidgetSpec::LayoutTransitionSuppress(_) => {}
                 WidgetSpec::LayoutTransitionScopeBegin { scope_key, .. } => {
                     active_lt_scopes.push((*scope_key, rect.origin));
                 }

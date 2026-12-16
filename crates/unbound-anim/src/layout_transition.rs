@@ -86,7 +86,8 @@ pub struct LayoutTransitionOptions {
     pub enable_enter: bool,
     /// 是否启用退场条目 Ghost 过渡（默认 `true`）。
     pub enable_exit: bool,
-    /// 是否启用非等比尺寸插值（默认 `true`）。
+    /// 是否启用非等比尺寸插值（默认 `false`：仅执行纯位移 Translate FLIP，避免卡片/文本拉伸变形；
+    /// 需显式 opt-in 开启）。
     pub enable_size_interpolation: bool,
 }
 
@@ -100,7 +101,7 @@ impl Default for LayoutTransitionOptions {
             offscreen_slide_dp: OFFSCREEN_SLIDE_DISTANCE_DP,
             enable_enter: true,
             enable_exit: true,
-            enable_size_interpolation: true,
+            enable_size_interpolation: false,
         }
     }
 }
@@ -1098,10 +1099,65 @@ mod tests {
     }
 
     #[test]
+    fn default_options_disable_size_interpolation_and_avoid_scale_distortion() {
+        let default_opts = LayoutTransitionOptions::default();
+        assert!(
+            !default_opts.enable_size_interpolation,
+            "LayoutTransitionOptions::default() must disable non-uniform size interpolation by default"
+        );
+
+        let mut st = LayoutTransitionState::new();
+        let policy = MotionPolicy::normal();
+
+        // 1. 纯尺寸变化（位置未变）：默认不触发 FLIP 缩放变形。
+        st.reconcile(
+            &[LayoutItemSnapshot::new(
+                1,
+                rect(0.0, 0.0, 320.0, 64.0),
+                true,
+            )],
+            default_opts,
+            policy,
+        );
+        st.reconcile(
+            &[LayoutItemSnapshot::new(
+                1,
+                rect(0.0, 0.0, 320.0, 220.0),
+                true,
+            )],
+            default_opts,
+            policy,
+        );
+        assert!(
+            !st.is_animating(),
+            "pure size growth must not trigger FLIP scale distortion under default options"
+        );
+
+        // 2. 位置与尺寸同时变化：默认仅执行纯位移 Translate FLIP，scale_x/scale_y 恒为 1.0。
+        st.reconcile(
+            &[LayoutItemSnapshot::new(
+                1,
+                rect(0.0, 120.0, 320.0, 96.0),
+                true,
+            )],
+            default_opts,
+            policy,
+        );
+        assert!(st.is_animating());
+        let t0 = st.item_transform(1).expect("position change should animate");
+        assert!((t0.offset_y - (-120.0)).abs() < 1e-3);
+        assert!((t0.scale_x - 1.0).abs() < 1e-4);
+        assert!((t0.scale_y - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
     fn position_and_non_uniform_size_flip_interpolates_and_settles() {
         let mut st = LayoutTransitionState::new();
         let policy = MotionPolicy::normal();
-        let opts = LayoutTransitionOptions::default();
+        let opts = LayoutTransitionOptions {
+            enable_size_interpolation: true,
+            ..LayoutTransitionOptions::default()
+        };
 
         // First: (0, 0, 100, 40)
         st.reconcile(

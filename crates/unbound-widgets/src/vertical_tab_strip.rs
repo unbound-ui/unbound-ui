@@ -994,7 +994,7 @@ impl VerticalTabStripWidget {
             let menu_key = vertical_tab_workspace_menu_node(self.group_key);
             let menu_phase = if self.pressed_workspace_menu_button {
                 PointerPhase::Pressed
-            } else if self.hovered_workspace_menu_button {
+            } else if self.hovered_workspace_menu_button || self.focused_workspace_menu_button {
                 PointerPhase::Hovered
             } else {
                 PointerPhase::Idle
@@ -2999,9 +2999,10 @@ mod tests {
         assert!((menu_r.origin.y - pin_r.origin.y).abs() < 0.01);
         assert!(menu_r.origin.x < pin_r.origin.x);
 
+        let hover_fill = u32::from(ButtonVariant::Icon.tokens().fill_hover.raw());
         let has_menu_hover_fill = |out: &WidgetOutput| {
             out.primitives.iter().any(|p| {
-                p.fill_token_or_uv == u32::from(Token::HOVER.raw())
+                p.fill_token_or_uv == hover_fill
                     && (p.local_pos[0] - menu_r.origin.x).abs() < 0.01
                     && (p.local_pos[1] - menu_r.origin.y).abs() < 0.01
                     && (p.size[0] - menu_r.size.x).abs() < 0.01
@@ -3051,7 +3052,7 @@ mod tests {
         let mut widget = VerticalTabStripWidget::new(group_key, vec![])
             .with_header_actions(vec![TabStripAction::fluent_icon_button(
                 HDR_ID,
-                FluentIcon::Navigation,
+                FluentIcon::ChevronDown,
                 "Header action",
             )])
             .with_footer_actions(vec![TabStripAction::fluent_icon_button(
@@ -3059,6 +3060,7 @@ mod tests {
                 FluentIcon::PanelLeft,
                 "Footer action",
             )]);
+        widget.transparent_background = true;
         widget.pressed_add_button = true;
         widget.pressed_workspace_menu_button = true;
         let hdr_key = vertical_tab_header_action_node(group_key, HDR_ID);
