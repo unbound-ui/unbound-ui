@@ -1,4 +1,4 @@
-//! Showcase 帧级同色背景重叠门禁回归测试（ADR-0129 / #1874）。
+//! Showcase 帧级同色背景重叠门禁回归测试（ADR-0132 / #1874）。
 //!
 //! 直接复用 `unbound_app::testing::assert_frame_no_same_color_surface_overlap` 跨仓门禁，
 //! 在 Dark / Light 双主题下逐页审计真实 Showcase 场景，拦截任意大面积同色不透明底板叠压回归。

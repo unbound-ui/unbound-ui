@@ -1,4 +1,4 @@
-//! 帧级同色背景重叠检测断言工具（ADR-0129 跨仓自动化防回归门禁）。
+//! 帧级同色背景重叠检测断言工具（ADR-0132 跨仓自动化防回归门禁）。
 //!
 //! 供上游 `unbound-ui` Showcase 回归测试与下游桌面应用（如 `dunting`）集成测试共用：
 //! 在无头运行时单帧场景（[`AppRuntime::scene`]）或原始 [`GpuPrimitiveInstance`] 图元流上，
@@ -142,7 +142,7 @@ impl fmt::Display for SameColorSurfaceOverlap {
 pub struct SurfaceOverlapReport {
     /// 纳入审计的大面积可见背景表面数量。
     pub checked_surfaces: usize,
-    /// 本帧按 ADR-0129 透明占位豁免规则跳过的纯占位图元数量。
+    /// 本帧按 ADR-0132 透明占位豁免规则跳过的纯占位图元数量。
     pub filtered_placeholders: usize,
     /// 检测到的同色背景叠压违例列表。
     pub overlaps: Vec<SameColorSurfaceOverlap>,

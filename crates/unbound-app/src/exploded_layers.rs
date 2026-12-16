@@ -47,7 +47,7 @@ pub struct ExplodedLayerInfo {
     pub display_name: Option<String>,
     /// 代表节点语义路径。
     pub tree_path: Option<String>,
-    /// 真实可见同色背景叠压诊断告警（ADR-0129）：不因层内含子图元或已触发视觉归并而静默遮瑕。
+    /// 真实可见同色背景叠压诊断告警（ADR-0132）：不因层内含子图元或已触发视觉归并而静默遮瑕。
     pub same_color_overlap_warning: Option<String>,
     /// 与当前层发生同色背景叠压的更低层号（若存在）。
     pub overlap_source_layer: Option<u16>,
@@ -87,7 +87,7 @@ pub fn analyze_exploded_layers(
     let host_area = (host_viewport_size.x.max(0.0) * host_viewport_size.y.max(0.0)).max(1.0);
     let mut accum: FxHashMap<u16, LayerAccum> = FxHashMap::default();
     let mut accumulate = |prim: &GpuPrimitiveInstance, layer: u16| {
-        // ADR-0129 透明占位图元豁免：过滤 `Token::NONE` / `opacity <= 0.001` 等不可见纯占位图元，
+        // ADR-0132 透明占位图元豁免：过滤 `Token::NONE` / `opacity <= 0.001` 等不可见纯占位图元，
         // 不计入有效图元计数，也不生成纯占位图层节点。
         if is_transparent_placeholder_primitive(prim, palette) {
             return;
@@ -199,7 +199,7 @@ struct LayerAccum {
     mixed_background: bool,
 }
 
-/// 判定图元是否为不可见的纯透明占位图元（用于 24 态恒定图元数槽位保留，ADR-0129）。
+/// 判定图元是否为不可见的纯透明占位图元（用于 24 态恒定图元数槽位保留，ADR-0132）。
 ///
 /// 满足以下任一条件即视为纯透明占位图元：
 /// 1. `prim.opacity() <= 0.001`；
@@ -409,7 +409,7 @@ pub fn merge_redundant_backgrounds(
         if let Some(src) = info.overlap_source_layer {
             info.overlap_source_layer = Some(resolve(src));
         }
-        // 视觉归并后仍保留显式诊断告警，防止静默遮瑕（ADR-0129）。
+        // 视觉归并后仍保留显式诊断告警，防止静默遮瑕（ADR-0132）。
         if let Some(&count) = merged_counts.get(&info.layer) {
             if info.same_color_overlap_warning.is_none() {
                 info.same_color_overlap_warning = Some(format!(

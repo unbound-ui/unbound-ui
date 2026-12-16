@@ -2151,7 +2151,7 @@ pub struct WorkspacePaneFrameWidget {
     pub nesting_depth: usize,
     /// 当前窗格是否处于聚焦态。
     pub focused: bool,
-    /// 当前工作区是否处于多窗格分屏态（`depth == 0` 且为 `false` 时跳过面板底板，由内部页面独占底板，ADR-0129）。
+    /// 当前工作区是否处于多窗格分屏态（`depth == 0` 且为 `false` 时跳过面板底板，由内部页面独占底板，ADR-0132）。
     pub is_split: bool,
     /// 图元基准深度。
     pub z: u16,
@@ -2172,7 +2172,7 @@ impl WorkspacePaneFrameWidget {
         }
     }
 
-    /// 声明当前窗格是否处于多窗格分屏布局中（ADR-0129）。
+    /// 声明当前窗格是否处于多窗格分屏布局中（ADR-0132）。
     #[must_use]
     pub const fn with_split(mut self, is_split: bool) -> Self {
         self.is_split = is_split;
@@ -2207,7 +2207,7 @@ impl UiWidget for WorkspacePaneFrameWidget {
             return out;
         }
         let metrics = NestedFrameMetrics::resolve(self.nesting_depth, 0.0, 0.0);
-        // 单一底板所有权（ADR-0129）：`depth == 0` 且单窗格（非分屏）时跳过 `SurfaceChrome::panel`
+        // 单一底板所有权（ADR-0132）：`depth == 0` 且单窗格（非分屏）时跳过 `SurfaceChrome::panel`
         // 全幅底板与 `AcrylicPreset::Pane` 模糊，由内部页面独占底板；仅在多窗格分屏或 `depth > 0`
         // 嵌套时绘制区分层级的语义底板与静态恒宽 1.0px 结构边。
         if self.is_split || self.nesting_depth > 0 {
