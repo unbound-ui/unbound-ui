@@ -32,6 +32,7 @@ layout(location = 8) flat in uvec2 v_misc;
 layout(location = 9) flat in vec2 v_chunk_base;
 
 layout(location = 0) out vec4 out_color;
+layout(location = 1) out vec4 out_glyph_w;
 
 // 类型标志位，镜像 Rust 侧 `PrimFlags`（字的第 16..31 位在此变为 0..15 位）。
 // 第 0..2 位为子元素顺序，同时用于构成 64 位排序键的低字节。`FLAG_*` 位定义在
@@ -80,11 +81,10 @@ bool glyph_on_dark_surface(vec3 text_rgb, uint flags) {
 float glyph_alpha(float a, bool light_text) {
     float c = clamp(a, 0.0, 1.0);
     // WinUI 3（Direct2D / DirectWrite 灰度抗锯齿）采用伽马校正线性混合：
-    // 深色浅字严格冻结 pow(c, 1.05) 以守住深色 TextParity 零回归底线；
-    // 浅底深字在透明预乘 Resolve 统一感知曲线后采用无分支温和补强 k=0.85，
-    // 消除浅色卡片内黑字偏细发虚观感。
+    // 深色浅字严格冻结 pow(c, 1.05)，浅底深字恢复 #460 标定基线 k=0.55；
+    // 透明预乘窗口下由 glyph_weight MRT + 比例线性等效 Resolve 统一收口。
     // 曲线只在这一处施加，避免与图集构建叠加放大圆角切点边缘。
-    return light_text ? pow(c, 1.05) : c + 0.85 * c * (1.0 - c);
+    return light_text ? pow(c, 1.05) : c + 0.55 * c * (1.0 - c);
 }
 
 // ---------------------------------------------------------------------------
@@ -1182,7 +1182,10 @@ void main() {
     // 因为可见几何体不会出现 `alpha == 0`，且该早退是高度可预测的分支。
     if (alpha <= 0.0) {
         out_color = vec4(0.0);
+        out_glyph_w = vec4(0.0);
         return;
     }
     out_color = vec4(rgb, alpha);
+    bool is_glyph_weight = (prim_type == PRIM_GLYPH) || ((flags & FLAG_MSDF) != 0u);
+    out_glyph_w = vec4(is_glyph_weight ? alpha : 0.0, 0.0, 0.0, alpha);
 }

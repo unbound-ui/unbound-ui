@@ -3410,6 +3410,7 @@ impl Renderer {
             self.external_color_format,
             has_backdrops,
             has_backdrops || inspect_needs_mirror || roi_capture_needs_mirror || needs_resolve,
+            needs_resolve,
             self.frame_index,
             frames_in_flight,
         )?;
@@ -3540,13 +3541,18 @@ impl Renderer {
         } else {
             COLOR_FORMAT
         };
+        let has_glyph_weight = self.backdrop_blur.is_using_glyph_weight();
         if let Some(plan) = self.exploded_active_plan.take() {
-            let exploded_pipes = self
-                .pipelines
-                .ensure_exploded_pipelines(&self.gpu, active_format)?;
-            let overlay_graphics = self
-                .pipelines
-                .graphics_tier0_for_format(&self.gpu, active_format)?;
+            let exploded_pipes = self.pipelines.ensure_exploded_pipelines_for_target(
+                &self.gpu,
+                active_format,
+                has_glyph_weight,
+            )?;
+            let overlay_graphics = self.pipelines.graphics_tier0_for_target(
+                &self.gpu,
+                active_format,
+                has_glyph_weight,
+            )?;
 
             if !plan.freeze_custom_viewports {
                 self.custom_viewport.record_passes(
@@ -3658,7 +3664,11 @@ impl Renderer {
                 if self.backdrop_blur.is_using_scratch() && self.needs_srgb_premul_resolve() {
                     Some(
                         self.pipelines
-                            .ensure_tier1_graphics_for_format(&self.gpu, active_format)?
+                            .ensure_tier1_graphics_for_target(
+                                &self.gpu,
+                                active_format,
+                                has_glyph_weight,
+                            )?
                             .srgb_premul_resolve,
                     )
                 } else {
@@ -3674,21 +3684,25 @@ impl Renderer {
             || !scene.backdrops.is_empty()
             || self.needs_srgb_premul_resolve()
         {
-            self.pipelines
-                .ensure_tier1_graphics_for_format(&self.gpu, active_format)?
+            self.pipelines.ensure_tier1_graphics_for_target(
+                &self.gpu,
+                active_format,
+                has_glyph_weight,
+            )?
         } else {
             self.pipelines
-                .graphics_tier0_for_format(&self.gpu, active_format)?
+                .graphics_tier0_for_target(&self.gpu, active_format, has_glyph_weight)?
         };
         let effective_diag = self
             .replay_diagnostic_override
             .unwrap_or(self.live_diagnostic_mode);
         self.active_diagnostic_pipelines =
             if crate::diagnostic_pipelines::mode_requires_diagnostic_pipelines(effective_diag) {
-                Some(
-                    self.pipelines
-                        .ensure_diagnostic_pipelines(&self.gpu, active_format)?,
-                )
+                Some(self.pipelines.ensure_diagnostic_pipelines_for_target(
+                    &self.gpu,
+                    active_format,
+                    has_glyph_weight,
+                )?)
             } else {
                 None
             };
@@ -4104,6 +4118,7 @@ impl Renderer {
                     self.external_color,
                     self.external_present,
                     self.external_shader_read_only && !defer_shader_read,
+                    self.surface_color,
                 )?;
                 self.end_capture_scope(cmd, frame_slot, resolve_scope);
                 if !self.external_present
@@ -9008,6 +9023,39 @@ impl Renderer {
                 cmd,
                 &vk::DependencyInfo::default().image_memory_barriers(&depth_ready),
             );
+            let gw_info = self.backdrop_blur.active_glyph_weight_info();
+            if let Some((gw_image, _, gw_layout)) = gw_info {
+                let gw_barrier = if clear_color {
+                    [image_barrier(
+                        gw_image,
+                        gw_layout,
+                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                        vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                        vk::AccessFlags2::NONE,
+                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                        false,
+                    )]
+                } else {
+                    [image_barrier(
+                        gw_image,
+                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                        vk::AccessFlags2::COLOR_ATTACHMENT_READ
+                            | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                        false,
+                    )]
+                };
+                device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&gw_barrier),
+                );
+                self.backdrop_blur
+                    .set_glyph_weight_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+            }
             if scratch_info.is_some() {
                 self.backdrop_blur
                     .set_scratch_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
@@ -9022,6 +9070,11 @@ impl Renderer {
                     float32: self.clear_color,
                 },
             }];
+            let gw_clear = vk::ClearValue {
+                color: vk::ClearColorValue {
+                    float32: [0.0, 0.0, 0.0, 0.0],
+                },
+            };
             let depth_clear = vk::ClearValue {
                 depth_stencil: vk::ClearDepthStencilValue {
                     // 反向 Z：远平面为 0。
@@ -9029,16 +9082,26 @@ impl Renderer {
                     stencil: 0,
                 },
             };
-            let color_attachment = [vk::RenderingAttachmentInfo::default()
-                .image_view(color_view)
-                .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .load_op(if clear_color && partial_damage.is_none() {
-                    vk::AttachmentLoadOp::CLEAR
-                } else {
-                    vk::AttachmentLoadOp::LOAD
-                })
-                .store_op(vk::AttachmentStoreOp::STORE)
-                .clear_value(clear[0])];
+            let color_load_op = if clear_color && partial_damage.is_none() {
+                vk::AttachmentLoadOp::CLEAR
+            } else {
+                vk::AttachmentLoadOp::LOAD
+            };
+            let color_attachments = [
+                vk::RenderingAttachmentInfo::default()
+                    .image_view(color_view)
+                    .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .load_op(color_load_op)
+                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .clear_value(clear[0]),
+                vk::RenderingAttachmentInfo::default()
+                    .image_view(gw_info.map_or(vk::ImageView::null(), |(_, view, _)| view))
+                    .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .load_op(color_load_op)
+                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .clear_value(gw_clear),
+            ];
+            let attachment_count = if gw_info.is_some() { 2 } else { 1 };
             let depth_attachment = vk::RenderingAttachmentInfo::default()
                 .image_view(depth_slot.view)
                 .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
@@ -9064,7 +9127,7 @@ impl Renderer {
                 &vk::RenderingInfo::default()
                     .render_area(area)
                     .layer_count(1)
-                    .color_attachments(&color_attachment)
+                    .color_attachments(&color_attachments[..attachment_count])
                     .depth_attachment(&depth_attachment),
             );
             // 防重影局部清屏：在 LOAD_OP_LOAD 通道内仅清屏脏区颜色与深度，消除半透明与预乘 Alpha 残影。

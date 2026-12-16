@@ -1710,6 +1710,19 @@ impl BackdropCompositePush {
     pub const SIZE: u32 = core::mem::size_of::<Self>() as u32;
 }
 
+/// 透明预乘 Resolve Pass 的 Push Constant（16 字节，ADR-0128）。
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct SrgbPremulResolvePush {
+    /// 当前主题的名义线性背板参考色（来自 `Renderer::surface_color`）。
+    pub nominal_backdrop_linear: [f32; 4],
+}
+
+impl SrgbPremulResolvePush {
+    /// sRGB-Premul Resolve Push Constant 大小契约（16 字节）。
+    pub const SIZE: u32 = core::mem::size_of::<Self>() as u32;
+}
+
 /// 单个增量散布补丁，内存布局与 `scatter.comp` 兼容。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Pod, Zeroable)]

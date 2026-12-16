@@ -245,6 +245,9 @@ pub struct DummyTexture {
 }
 
 /// 爆炸视图按需懒编译的 3D 渲染管线集合（关闭爆炸视图时永不编译）。
+/// 透明预乘 Resolve 路径的 `R8_UNORM` 字形权重 MRT 附件格式（ADR-0128）。
+pub(crate) const GLYPH_WEIGHT_FORMAT: vk::Format = vk::Format::R8_UNORM;
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ExplodedPipelineSet {
     /// 3D 透视 Uber 图形管线（`depth_test = false, depth_write = false`，复用 `graphics_layout`）。
@@ -262,7 +265,7 @@ struct ExplodedPipelineCache {
     indirect_single: vk::Pipeline,
     exploded_vert: vk::ShaderModule,
     exploded_frag: vk::ShaderModule,
-    by_format: Vec<(vk::Format, vk::Pipeline)>,
+    by_format: Vec<((vk::Format, bool), vk::Pipeline)>,
 }
 
 impl ExplodedPipelineCache {
@@ -450,7 +453,7 @@ impl<T> Default for Tier1Slot<T> {
 #[derive(Default)]
 struct Tier1GraphicsMap {
     destroyed: bool,
-    by_format: std::collections::HashMap<vk::Format, Tier1GraphicsPipelines>,
+    by_format: std::collections::HashMap<(vk::Format, bool), Tier1GraphicsPipelines>,
 }
 
 /// 线程安全的 Tier 1 管线懒编译注册表。
@@ -633,18 +636,23 @@ impl Tier1PipelineRegistry {
         Ok(pipeline)
     }
 
-    fn get_tier1_graphics(&self, format: vk::Format) -> Option<Tier1GraphicsPipelines> {
+    fn get_tier1_graphics(
+        &self,
+        format: vk::Format,
+        has_glyph_weight: bool,
+    ) -> Option<Tier1GraphicsPipelines> {
         let guard = self.graphics.lock().unwrap_or_else(|e| e.into_inner());
         if guard.destroyed {
             return None;
         }
-        guard.by_format.get(&format).copied()
+        guard.by_format.get(&(format, has_glyph_weight)).copied()
     }
 
     fn ensure_tier1_graphics(
         &self,
         gpu: &Gpu,
         format: vk::Format,
+        has_glyph_weight: bool,
     ) -> Result<Tier1GraphicsPipelines, GpuError> {
         let mut guard = self.graphics.lock().unwrap_or_else(|e| e.into_inner());
         if guard.destroyed {
@@ -656,7 +664,8 @@ impl Tier1PipelineRegistry {
                 srgb_premul_resolve: vk::Pipeline::null(),
             });
         }
-        if let Some(&cached) = guard.by_format.get(&format) {
+        let key = (format, has_glyph_weight);
+        if let Some(&cached) = guard.by_format.get(&key) {
             return Ok(cached);
         }
         // SAFETY: 布局、着色器模块与管线缓存均存活，且持锁期间未销毁。
@@ -668,9 +677,10 @@ impl Tier1PipelineRegistry {
                 self.blur_layout,
                 &self.graphics_shaders,
                 format,
+                has_glyph_weight,
             )?
         };
-        guard.by_format.insert(format, built);
+        guard.by_format.insert(key, built);
         self.compile_count
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         Ok(built)
@@ -681,7 +691,7 @@ impl Tier1PipelineRegistry {
         let _ = self.ensure_video_convert(gpu)?;
         let _ = self.ensure_mtsdf_pack(gpu)?;
         if color_format != vk::Format::UNDEFINED {
-            let _ = self.ensure_tier1_graphics(gpu, color_format)?;
+            let _ = self.ensure_tier1_graphics(gpu, color_format, false)?;
         }
         let _ = gpu.flush_pipeline_cache();
         Ok(())
@@ -811,6 +821,8 @@ pub struct Pipelines {
     graphics_shaders: GraphicsShaderModules,
     /// 按颜色附件格式懒缓存的 Tier 0 窗口图形管线变体（仅 2 条：`uber_normal` + `opaque_core`）。
     format_cache: FormatPipelineCache<Tier0GraphicsPipelines>,
+    /// 透明预乘 Resolve MRT 路径（`[color_format, R8_UNORM]`）懒缓存的 Tier 0 图形管线。
+    tier0_mrt_cache: std::collections::HashMap<vk::Format, Tier0GraphicsPipelines>,
     /// 线程安全的 Tier 1 管线懒编译与后台预热注册表。
     tier1: std::sync::Arc<Tier1PipelineRegistry>,
     /// 默认线性过滤 + 边缘钳制采样器（`LINEAR` + `CLAMP_TO_EDGE`）。
@@ -1024,6 +1036,12 @@ impl Pipelines {
                 .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
                 .descriptor_count(1)
                 .stage_flags(vk::ShaderStageFlags::COMPUTE),
+            // 透明预乘 Resolve Pass 采样 `R8_UNORM` 字形权重附件（binding 2）。
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(2)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
         ];
         let blur_set_layout = device
             .create_descriptor_set_layout(
@@ -1101,6 +1119,7 @@ impl Pipelines {
                 graphics_layout,
                 &graphics_shaders,
                 fmt,
+                false,
             )?;
             (
                 tier0.uber_normal,
@@ -1139,7 +1158,7 @@ impl Pipelines {
         let blur_pool_sizes = [
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .descriptor_count(blur_pool_capacity),
+                .descriptor_count(blur_pool_capacity * 2),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_IMAGE)
                 .descriptor_count(blur_pool_capacity),
@@ -1268,6 +1287,7 @@ impl Pipelines {
             video_convert,
             graphics_shaders,
             format_cache,
+            tier0_mrt_cache: std::collections::HashMap::new(),
             tier1,
             sampler,
             sampler_nearest,
@@ -1564,7 +1584,7 @@ impl Pipelines {
                     let sizes = [
                         vk::DescriptorPoolSize::default()
                             .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                            .descriptor_count(cap),
+                            .descriptor_count(cap * 2),
                         vk::DescriptorPoolSize::default()
                             .ty(vk::DescriptorType::STORAGE_IMAGE)
                             .descriptor_count(cap),
@@ -1663,6 +1683,43 @@ impl Pipelines {
             .update_descriptor_sets(core::slice::from_ref(&write), &[]);
     }
 
+    /// 更新透明预乘 Resolve Pass 的双采样器描述符集（binding 0 颜色缓冲 + binding 2 `R8_UNORM` 字形权重缓冲）。
+    ///
+    /// # Safety
+    /// 该描述符集当前不得被任何在飞帧使用。
+    pub unsafe fn update_srgb_premul_resolve_set(
+        &self,
+        gpu: &Gpu,
+        frame_slot: usize,
+        index: usize,
+        source_view: vk::ImageView,
+        glyph_weight_view: vk::ImageView,
+    ) {
+        let source = vk::DescriptorImageInfo::default()
+            .sampler(self.sampler_nearest)
+            .image_view(source_view)
+            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+        let glyph_w = vk::DescriptorImageInfo::default()
+            .sampler(self.sampler_nearest)
+            .image_view(glyph_weight_view)
+            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+        let slot = frame_slot % self.blur_sets.len().max(1);
+        let set = self.blur_sets[slot][index];
+        let writes = [
+            vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(0)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .image_info(core::slice::from_ref(&source)),
+            vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(2)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .image_info(core::slice::from_ref(&glyph_w)),
+        ];
+        gpu.device.update_descriptor_sets(&writes, &[]);
+    }
+
     /// 按需懒编译 4 条模糊计算管线（`blur_down`、`blur_up`、`backdrop_blur_down`、`backdrop_blur_up`）
     /// 并同步更新对应公开字段句柄。
     ///
@@ -1707,21 +1764,62 @@ impl Pipelines {
         gpu: &Gpu,
         format: vk::Format,
     ) -> Result<GraphicsPipelineSet, GpuError> {
+        self.graphics_tier0_for_target(gpu, format, false)
+    }
+
+    /// 按颜色附件格式与 MRT 字形权重状态确保 Tier 0 图形管线集（`uber_normal` + `opaque_core`）已编译。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 管线编译错误。
+    pub(crate) fn graphics_tier0_for_target(
+        &mut self,
+        gpu: &Gpu,
+        format: vk::Format,
+        has_glyph_weight: bool,
+    ) -> Result<GraphicsPipelineSet, GpuError> {
         let graphics_layout = self.graphics_layout;
         let shaders = &self.graphics_shaders;
         let cache = gpu.pipeline_cache();
-        let was_empty = self.format_cache.default_set().is_none();
-        let tier0 = self.format_cache.get_or_try_insert_with(format, |fmt| {
-            // SAFETY: 布局、着色器模块与管线缓存均存活且在 `destroy` 前有效。
-            unsafe {
-                build_tier0_graphics_pipelines(&gpu.device, cache, graphics_layout, shaders, fmt)
+        let tier0 = if has_glyph_weight {
+            if let Some(&cached) = self.tier0_mrt_cache.get(&format) {
+                cached
+            } else {
+                // SAFETY: 布局、着色器模块与管线缓存均存活且在 `destroy` 前有效。
+                let built = unsafe {
+                    build_tier0_graphics_pipelines(
+                        &gpu.device,
+                        cache,
+                        graphics_layout,
+                        shaders,
+                        format,
+                        true,
+                    )?
+                };
+                self.tier0_mrt_cache.insert(format, built);
+                built
             }
-        })?;
-        if was_empty {
-            self.uber_normal = tier0.uber_normal;
-            self.opaque_core = tier0.opaque_core;
-        }
-        let tier1 = self.tier1.get_tier1_graphics(format);
+        } else {
+            let was_empty = self.format_cache.default_set().is_none();
+            let built = self.format_cache.get_or_try_insert_with(format, |fmt| {
+                // SAFETY: 布局、着色器模块与管线缓存均存活且在 `destroy` 前有效。
+                unsafe {
+                    build_tier0_graphics_pipelines(
+                        &gpu.device,
+                        cache,
+                        graphics_layout,
+                        shaders,
+                        fmt,
+                        false,
+                    )
+                }
+            })?;
+            if was_empty {
+                self.uber_normal = built.uber_normal;
+                self.opaque_core = built.opaque_core;
+            }
+            built
+        };
+        let tier1 = self.tier1.get_tier1_graphics(format, has_glyph_weight);
         Ok(GraphicsPipelineSet {
             uber_normal: tier0.uber_normal,
             uber_additive: tier1.map_or(vk::Pipeline::null(), |t| t.uber_additive),
@@ -1742,14 +1840,29 @@ impl Pipelines {
         gpu: &Gpu,
         format: vk::Format,
     ) -> Result<GraphicsPipelineSet, GpuError> {
-        let mut set = self.graphics_tier0_for_format(gpu, format)?;
-        let tier1 = self.tier1.ensure_tier1_graphics(gpu, format)?;
+        self.ensure_tier1_graphics_for_target(gpu, format, false)
+    }
+
+    /// 按颜色附件格式与 MRT 字形权重状态确保完整图形管线（Tier 0 + Tier 1）均已编译。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 管线编译错误。
+    pub(crate) fn ensure_tier1_graphics_for_target(
+        &mut self,
+        gpu: &Gpu,
+        format: vk::Format,
+        has_glyph_weight: bool,
+    ) -> Result<GraphicsPipelineSet, GpuError> {
+        let mut set = self.graphics_tier0_for_target(gpu, format, has_glyph_weight)?;
+        let tier1 = self
+            .tier1
+            .ensure_tier1_graphics(gpu, format, has_glyph_weight)?;
         set.uber_additive = tier1.uber_additive;
         set.uber_alpha_erase = tier1.uber_alpha_erase;
         set.backdrop_erase = tier1.backdrop_erase;
         set.backdrop = tier1.backdrop;
         set.srgb_premul_resolve = tier1.srgb_premul_resolve;
-        if format == self.format_cache.default_format() {
+        if !has_glyph_weight && format == self.format_cache.default_format() {
             self.uber_additive = tier1.uber_additive;
             self.uber_alpha_erase = tier1.uber_alpha_erase;
             self.backdrop_erase = tier1.backdrop_erase;
@@ -1839,7 +1952,7 @@ impl Pipelines {
     /// 返回指定格式的 Tier 1 图形管线组是否已编译。
     #[must_use]
     pub fn is_tier1_graphics_compiled(&self, format: vk::Format) -> bool {
-        self.tier1.get_tier1_graphics(format).is_some()
+        self.tier1.get_tier1_graphics(format, false).is_some()
     }
 
     /// 返回累计执行的 Tier 1 管线组实际编译次数（用于并发去重测试断言）。
@@ -1866,16 +1979,29 @@ impl Pipelines {
         gpu: &Gpu,
         format: vk::Format,
     ) -> Result<crate::diagnostic_pipelines::DiagnosticPipelineSet, GpuError> {
+        self.ensure_diagnostic_pipelines_for_target(gpu, format, false)
+    }
+
+    /// 懒编译并获取指定颜色附件格式与 MRT 字形权重状态的 4 条诊断图形管线。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 着色器模块或管线编译错误。
+    pub(crate) fn ensure_diagnostic_pipelines_for_target(
+        &self,
+        gpu: &Gpu,
+        format: vk::Format,
+        has_glyph_weight: bool,
+    ) -> Result<crate::diagnostic_pipelines::DiagnosticPipelineSet, GpuError> {
         let mut guard = self.diagnostic.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(diag) = guard.as_mut() {
-            return diag.ensure_for_format(gpu, self.graphics_layout, format);
+            return diag.ensure_for_target(gpu, self.graphics_layout, format, has_glyph_weight);
         }
         let mut diag = crate::diagnostic_pipelines::DiagnosticPipelines::new(
             gpu,
             self.graphics_layout,
-            Some(format),
+            if has_glyph_weight { None } else { Some(format) },
         )?;
-        let set = diag.ensure_for_format(gpu, self.graphics_layout, format)?;
+        let set = diag.ensure_for_target(gpu, self.graphics_layout, format, has_glyph_weight)?;
         *guard = Some(diag);
         Ok(set)
     }
@@ -1896,6 +2022,19 @@ impl Pipelines {
         &self,
         gpu: &Gpu,
         color_format: vk::Format,
+    ) -> Result<ExplodedPipelineSet, GpuError> {
+        self.ensure_exploded_pipelines_for_target(gpu, color_format, false)
+    }
+
+    /// 按颜色附件格式与 MRT 字形权重状态按需懒编译爆炸视图 3D 管线集。
+    ///
+    /// # Errors
+    /// 透传着色器解码或 Vulkan 管线编译错误。
+    pub(crate) fn ensure_exploded_pipelines_for_target(
+        &self,
+        gpu: &Gpu,
+        color_format: vk::Format,
+        has_glyph_weight: bool,
     ) -> Result<ExplodedPipelineSet, GpuError> {
         let mut guard = self.exploded.lock().unwrap_or_else(|e| e.into_inner());
         let device = &gpu.device;
@@ -1935,7 +2074,8 @@ impl Pipelines {
             guard.indirect_single = built[1];
         }
 
-        if let Some(&(_, pipe)) = guard.by_format.iter().find(|(fmt, _)| *fmt == color_format) {
+        let key = (color_format, has_glyph_weight);
+        if let Some(&(_, pipe)) = guard.by_format.iter().find(|(k, _)| *k == key) {
             return Ok(ExplodedPipelineSet {
                 exploded_uber: pipe,
                 cull_exploded: guard.cull_exploded,
@@ -1959,9 +2099,10 @@ impl Pipelines {
                 guard.exploded_vert,
                 guard.exploded_frag,
                 color_format,
+                has_glyph_weight,
             )?
         };
-        guard.by_format.push((color_format, exploded_uber));
+        guard.by_format.push((key, exploded_uber));
         Ok(ExplodedPipelineSet {
             exploded_uber,
             cull_exploded: guard.cull_exploded,
@@ -2003,6 +2144,14 @@ impl Pipelines {
             }
         }
         for (_, variant) in self.format_cache.variants() {
+            if variant.uber_normal != vk::Pipeline::null() {
+                device.destroy_pipeline(variant.uber_normal, None);
+            }
+            if variant.opaque_core != vk::Pipeline::null() {
+                device.destroy_pipeline(variant.opaque_core, None);
+            }
+        }
+        for variant in self.tier0_mrt_cache.values() {
             if variant.uber_normal != vk::Pipeline::null() {
                 device.destroy_pipeline(variant.uber_normal, None);
             }
@@ -2052,6 +2201,34 @@ impl Pipelines {
 ///
 /// 关键配置：关闭硬件深度测试与写入（`depth_test_enable = false, depth_write_enable = false`），
 /// 由 64 位距离+层内序 GPU 基数排序保证 360° 正反视角严格 Painter's Order 混合。
+/// 构造字形权重 MRT 附件（location = 1，`R8_UNORM`）的标准混合状态：
+/// `dst_w = src_w + dst_w * (1 - src_a)`，仅写入 R 通道。
+fn glyph_weight_blend_state() -> vk::PipelineColorBlendAttachmentState {
+    vk::PipelineColorBlendAttachmentState::default()
+        .blend_enable(true)
+        .src_color_blend_factor(vk::BlendFactor::ONE)
+        .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+        .color_blend_op(vk::BlendOp::ADD)
+        .src_alpha_blend_factor(vk::BlendFactor::ONE)
+        .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+        .alpha_blend_op(vk::BlendOp::ADD)
+        .color_write_mask(vk::ColorComponentFlags::R)
+}
+
+/// 构造字形权重 MRT 附件的纯衰减混合状态（用于 `backdrop_erase` 与 `uber_alpha_erase`）：
+/// `dst_w = dst_w * (1 - src_a)`，仅写入 R 通道。
+fn glyph_weight_erase_blend_state() -> vk::PipelineColorBlendAttachmentState {
+    vk::PipelineColorBlendAttachmentState::default()
+        .blend_enable(true)
+        .src_color_blend_factor(vk::BlendFactor::ZERO)
+        .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+        .color_blend_op(vk::BlendOp::ADD)
+        .src_alpha_blend_factor(vk::BlendFactor::ZERO)
+        .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+        .alpha_blend_op(vk::BlendOp::ADD)
+        .color_write_mask(vk::ColorComponentFlags::R)
+}
+
 unsafe fn build_exploded_graphics_pipeline(
     device: &ash::Device,
     cache: vk::PipelineCache,
@@ -2059,6 +2236,7 @@ unsafe fn build_exploded_graphics_pipeline(
     vert: vk::ShaderModule,
     frag: vk::ShaderModule,
     color_format: vk::Format,
+    has_glyph_weight: bool,
 ) -> Result<vk::Pipeline, GpuError> {
     let stages = [
         vk::PipelineShaderStageCreateInfo::default()
@@ -2093,22 +2271,26 @@ unsafe fn build_exploded_graphics_pipeline(
         .stencil_test_enable(false);
     let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
     let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-    let color_formats = [color_format];
+    let attachment_count = if has_glyph_weight { 2 } else { 1 };
+    let color_formats = [color_format, GLYPH_WEIGHT_FORMAT];
     let mut rendering = vk::PipelineRenderingCreateInfo::default()
-        .color_attachment_formats(&color_formats)
+        .color_attachment_formats(&color_formats[..attachment_count])
         .depth_attachment_format(DEPTH_FORMAT);
-    let alpha_blend = [vk::PipelineColorBlendAttachmentState::default()
-        .blend_enable(true)
-        .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
-        .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-        .color_blend_op(vk::BlendOp::ADD)
-        .src_alpha_blend_factor(vk::BlendFactor::ONE)
-        .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-        .alpha_blend_op(vk::BlendOp::ADD)
-        .color_write_mask(vk::ColorComponentFlags::RGBA)];
+    let alpha_blend = [
+        vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+            .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ONE)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .alpha_blend_op(vk::BlendOp::ADD)
+            .color_write_mask(vk::ColorComponentFlags::RGBA),
+        glyph_weight_blend_state(),
+    ];
     let color_blend = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
-        .attachments(&alpha_blend);
+        .attachments(&alpha_blend[..attachment_count]);
 
     // SAFETY: 着色器模块、布局与管线缓存均有效。
     let pipelines = unsafe {
@@ -2140,6 +2322,7 @@ unsafe fn build_tier0_graphics_pipelines(
     graphics_layout: vk::PipelineLayout,
     shaders: &GraphicsShaderModules,
     color_format: vk::Format,
+    has_glyph_weight: bool,
 ) -> Result<Tier0GraphicsPipelines, GpuError> {
     let uber_stages = [
         vk::PipelineShaderStageCreateInfo::default()
@@ -2196,34 +2379,43 @@ unsafe fn build_tier0_graphics_pipelines(
     let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
     let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
 
-    let color_formats = [color_format];
+    let attachment_count = if has_glyph_weight { 2 } else { 1 };
+    let color_formats = [color_format, GLYPH_WEIGHT_FORMAT];
     let mut uber_rendering = vk::PipelineRenderingCreateInfo::default()
-        .color_attachment_formats(&color_formats)
+        .color_attachment_formats(&color_formats[..attachment_count])
         .depth_attachment_format(DEPTH_FORMAT);
     let mut depth_only_rendering = vk::PipelineRenderingCreateInfo::default()
-        .color_attachment_formats(&color_formats)
+        .color_attachment_formats(&color_formats[..attachment_count])
         .depth_attachment_format(DEPTH_FORMAT);
 
-    let alpha_blend = [vk::PipelineColorBlendAttachmentState::default()
-        .blend_enable(true)
-        .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
-        .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-        .color_blend_op(vk::BlendOp::ADD)
-        .src_alpha_blend_factor(vk::BlendFactor::ONE)
-        .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-        .alpha_blend_op(vk::BlendOp::ADD)
-        .color_write_mask(vk::ColorComponentFlags::RGBA)];
+    let alpha_blend = [
+        vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+            .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ONE)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .alpha_blend_op(vk::BlendOp::ADD)
+            .color_write_mask(vk::ColorComponentFlags::RGBA),
+        glyph_weight_blend_state(),
+    ];
     let color_blend = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
-        .attachments(&alpha_blend);
+        .attachments(&alpha_blend[..attachment_count]);
 
-    // 不透明预 Pass 仍须声明与所属动态渲染 Pass 相同的附件格式，屏蔽颜色写入掩码以纯深度写入。
-    let masked_attachment = [vk::PipelineColorBlendAttachmentState::default()
-        .blend_enable(false)
-        .color_write_mask(vk::ColorComponentFlags::empty())];
+    // 不透明预 Pass 仍须声明与所属动态渲染 Pass 相同的附件格式，屏蔽所有颜色/权重写入掩码以纯深度写入。
+    let masked_attachments = [
+        vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(false)
+            .color_write_mask(vk::ColorComponentFlags::empty()),
+        vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(false)
+            .color_write_mask(vk::ColorComponentFlags::empty()),
+    ];
     let no_blend = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
-        .attachments(&masked_attachment);
+        .attachments(&masked_attachments[..attachment_count]);
 
     let pipelines = device
         .create_graphics_pipelines(
@@ -2272,6 +2464,7 @@ unsafe fn build_tier1_graphics_pipelines(
     blur_layout: vk::PipelineLayout,
     shaders: &GraphicsShaderModules,
     color_format: vk::Format,
+    has_glyph_weight: bool,
 ) -> Result<Tier1GraphicsPipelines, GpuError> {
     let uber_stages = [
         vk::PipelineShaderStageCreateInfo::default()
@@ -2311,46 +2504,67 @@ unsafe fn build_tier1_graphics_pipelines(
     let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
     let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
 
-    let color_formats = [color_format];
+    let attachment_count = if has_glyph_weight { 2 } else { 1 };
+    let color_formats = [color_format, GLYPH_WEIGHT_FORMAT];
+    let resolve_formats = [color_format];
     let mut additive_rendering = vk::PipelineRenderingCreateInfo::default()
-        .color_attachment_formats(&color_formats)
+        .color_attachment_formats(&color_formats[..attachment_count])
         .depth_attachment_format(DEPTH_FORMAT);
     let mut alpha_erase_rendering = vk::PipelineRenderingCreateInfo::default()
-        .color_attachment_formats(&color_formats)
+        .color_attachment_formats(&color_formats[..attachment_count])
         .depth_attachment_format(DEPTH_FORMAT);
-    let mut backdrop_erase_rendering =
-        vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
-    let mut backdrop_composite_rendering =
-        vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
+    let mut backdrop_erase_rendering = vk::PipelineRenderingCreateInfo::default()
+        .color_attachment_formats(&color_formats[..attachment_count]);
+    let mut backdrop_composite_rendering = vk::PipelineRenderingCreateInfo::default()
+        .color_attachment_formats(&color_formats[..attachment_count]);
+    // sRGB-Premul Resolve 始终绘制至单附件外部交换链图像。
     let mut srgb_premul_resolve_rendering =
-        vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
+        vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&resolve_formats);
 
-    let additive_blends = [vk::PipelineColorBlendAttachmentState::default()
-        .blend_enable(true)
-        .src_color_blend_factor(vk::BlendFactor::ONE)
-        .dst_color_blend_factor(vk::BlendFactor::ONE)
-        .color_blend_op(vk::BlendOp::ADD)
-        .src_alpha_blend_factor(vk::BlendFactor::ONE)
-        .dst_alpha_blend_factor(vk::BlendFactor::ONE)
-        .alpha_blend_op(vk::BlendOp::ADD)
-        .color_write_mask(vk::ColorComponentFlags::RGBA)];
+    let additive_blends = [
+        vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::ONE)
+            .dst_color_blend_factor(vk::BlendFactor::ONE)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ONE)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE)
+            .alpha_blend_op(vk::BlendOp::ADD)
+            .color_write_mask(vk::ColorComponentFlags::RGBA),
+        glyph_weight_blend_state(),
+    ];
     let color_blend_additive = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
-        .attachments(&additive_blends);
+        .attachments(&additive_blends[..attachment_count]);
 
-    // 边缘羽化擦除混合：保留目标 RGB，仅将目标 Alpha 乘以 (1 - src_alpha)。
-    let alpha_erase_blends = [vk::PipelineColorBlendAttachmentState::default()
-        .blend_enable(true)
-        .src_color_blend_factor(vk::BlendFactor::ZERO)
-        .dst_color_blend_factor(vk::BlendFactor::ONE)
-        .color_blend_op(vk::BlendOp::ADD)
-        .src_alpha_blend_factor(vk::BlendFactor::ZERO)
-        .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-        .alpha_blend_op(vk::BlendOp::ADD)
-        .color_write_mask(vk::ColorComponentFlags::A)];
+    // 后景合成 Pass 2（`backdrop_composite`）：Pass 1 已将底层字形权重衰减/清零，
+    // Pass 2 仅叠加亚克力自身非字形色彩，因此附件 1 屏蔽写掩码不污染字形权重。
+    let backdrop_composite_blends = [
+        additive_blends[0],
+        vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(false)
+            .color_write_mask(vk::ColorComponentFlags::empty()),
+    ];
+    let color_blend_backdrop_composite = vk::PipelineColorBlendStateCreateInfo::default()
+        .logic_op_enable(false)
+        .attachments(&backdrop_composite_blends[..attachment_count]);
+
+    // 边缘羽化擦除混合：保留目标 RGB，仅将目标 Alpha 与字形权重乘以 (1 - src_alpha)。
+    let alpha_erase_blends = [
+        vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::ZERO)
+            .dst_color_blend_factor(vk::BlendFactor::ONE)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ZERO)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .alpha_blend_op(vk::BlendOp::ADD)
+            .color_write_mask(vk::ColorComponentFlags::A),
+        glyph_weight_erase_blend_state(),
+    ];
     let color_blend_alpha_erase = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
-        .attachments(&alpha_erase_blends);
+        .attachments(&alpha_erase_blends[..attachment_count]);
 
     const BACKDROP_PASS_COMPOSITE: u32 = 0;
     const BACKDROP_PASS_ERASE: u32 = 1;
@@ -2368,18 +2582,21 @@ unsafe fn build_tier1_graphics_pipelines(
         .map_entries(&backdrop_spec_entries)
         .data(&composite_spec_data);
 
-    let backdrop_erase_blends = [vk::PipelineColorBlendAttachmentState::default()
-        .blend_enable(true)
-        .src_color_blend_factor(vk::BlendFactor::ZERO)
-        .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-        .color_blend_op(vk::BlendOp::ADD)
-        .src_alpha_blend_factor(vk::BlendFactor::ZERO)
-        .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-        .alpha_blend_op(vk::BlendOp::ADD)
-        .color_write_mask(vk::ColorComponentFlags::RGBA)];
+    let backdrop_erase_blends = [
+        vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::ZERO)
+            .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ZERO)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .alpha_blend_op(vk::BlendOp::ADD)
+            .color_write_mask(vk::ColorComponentFlags::RGBA),
+        glyph_weight_erase_blend_state(),
+    ];
     let color_blend_backdrop_erase = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
-        .attachments(&backdrop_erase_blends);
+        .attachments(&backdrop_erase_blends[..attachment_count]);
 
     let backdrop_erase_stages = [
         vk::PipelineShaderStageCreateInfo::default()
@@ -2468,7 +2685,7 @@ unsafe fn build_tier1_graphics_pipelines(
                     .rasterization_state(&raster)
                     .multisample_state(&multisample)
                     .depth_stencil_state(&no_depth)
-                    .color_blend_state(&color_blend_additive)
+                    .color_blend_state(&color_blend_backdrop_composite)
                     .dynamic_state(&dynamic)
                     .layout(blur_layout)
                     .push_next(&mut backdrop_composite_rendering),

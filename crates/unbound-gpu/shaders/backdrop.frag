@@ -29,6 +29,7 @@ layout(set = 0, binding = 0) uniform sampler2D u_blurred;
 
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 out_color;
+layout(location = 1) out vec4 out_glyph_w;
 
 layout(push_constant) uniform BackdropCompositePush {
     // 物理像素矩形：(x, y, width, height)。
@@ -125,6 +126,8 @@ void main() {
 
     if (BACKDROP_PASS_MODE == BACKDROP_PASS_ERASE) {
         out_color = vec4(0.0, 0.0, 0.0, eff_cov);
+        // 同步按 `1 - eff_cov` 衰减或清零底层字形权重，防止被亚克力覆盖的底层文字权重泄露。
+        out_glyph_w = vec4(0.0, 0.0, 0.0, eff_cov);
         return;
     }
 
@@ -138,6 +141,7 @@ void main() {
 
     if (tint_op <= 0.0 && lum_op <= 0.0 && noise_op <= 0.0 && sat <= 0.0) {
         out_color = texel * eff_cov;
+        out_glyph_w = vec4(0.0);
         return;
     }
 
@@ -182,4 +186,5 @@ void main() {
     float effective_alpha = mix(translucent_alpha, 1.0, bg_cov);
     float out_alpha = effective_alpha * eff_cov;
     out_color = vec4(srgb_to_linear(final_srgb) * out_alpha, out_alpha);
+    out_glyph_w = vec4(0.0);
 }
