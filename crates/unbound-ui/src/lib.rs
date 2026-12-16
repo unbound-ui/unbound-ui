@@ -23,6 +23,7 @@ pub mod welcome;
 
 pub use unbound_app::console_capture as console;
 pub use unbound_app::console_capture::ConsoleCaptureConfig;
+pub use unbound_app::date_time;
 pub use unbound_app::icon;
 pub use unbound_app::scale_osd;
 pub use unbound_app::splash;
@@ -50,16 +51,18 @@ pub use navigation::{
 pub use settings::{
     AccentBrand, AccentMode, AppearanceSettings, BackdropPreferenceKind, BackgroundFit,
     BackgroundMode, BackgroundSettings, BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY,
-    CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH, CornerPreviewDesc, DEFAULT_BACKDROP_STRENGTH,
-    DEFAULT_BACKGROUND_BLUR_STRENGTH, DEFAULT_SETTINGS_SIDEBAR_WIDTH, DisplaySettings,
-    FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY, FontSettings, JsonSettingsStore, LanguageSettings, Locale,
-    LocaleOption, LocalizedText, MAX_BACKGROUND_BLUR_RADIUS, MotionCategorySettings,
-    MotionCategorySettingsMap, MotionSettings, NARROW_SETTINGS_SIDEBAR_WIDTH,
-    NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
-    PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY, PROMPT_ID_WINDOW_CLOSE, PreviewBackdropVisual,
-    PromptActionOption, PromptDecisionError, PromptDecisionRecord, PromptDecisionRegistry,
-    PromptDecisionStore, PromptDescriptor, PromptDisplayPlacement, PromptSuppressionScope,
-    PromptsAndBehaviorSettings, ReducedMotionMode, SETTINGS_BREADCRUMB_HEADER_KEY,
+    CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH, CalendarDate, CornerPreviewDesc,
+    DEFAULT_BACKDROP_STRENGTH, DEFAULT_BACKGROUND_BLUR_STRENGTH, DEFAULT_SETTINGS_SIDEBAR_WIDTH,
+    DateComponentOrder, DateFormatPreference, DateTimeFormatSettings, DateTimeFormatter,
+    DateTimeParts, DateTimeRegionPolicy, DisplaySettings, FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY,
+    FontSettings, JsonSettingsStore, LanguageSettings, Locale, LocaleOption, LocalizedText,
+    MAX_BACKGROUND_BLUR_RADIUS, MotionCategorySettings, MotionCategorySettingsMap, MotionSettings,
+    NARROW_SETTINGS_SIDEBAR_WIDTH, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, PROMPT_ACTION_ASK,
+    PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
+    PROMPT_ID_WINDOW_CLOSE, ParsedRfc3339, PreviewBackdropVisual, PromptActionOption,
+    PromptDecisionError, PromptDecisionRecord, PromptDecisionRegistry, PromptDecisionStore,
+    PromptDescriptor, PromptDisplayPlacement, PromptSuppressionScope, PromptsAndBehaviorSettings,
+    ReducedMotionMode, ResolvedDateTimeFormat, SETTINGS_BREADCRUMB_HEADER_KEY,
     SETTINGS_DEVTOOLS_OPEN_KEY, SETTINGS_EXPANDER_ANIMATIONS_KEY, SETTINGS_EXPANDER_CORNER_KEY,
     SETTINGS_PAGE_TRANSITION_KEY, SETTINGS_PROMPT_CLEAR_ALL_KEY, SETTINGS_SEARCH_DROPDOWN_KEY,
     SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY, SETTINGS_SEARCH_INPUT_KEY,
@@ -67,8 +70,8 @@ pub use settings::{
     SETTINGS_SELECT_DEVTOOLS_POLICY_KEY, SETTINGS_SELECT_WINDOW_CLOSE_KEY,
     SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS, SETTINGS_SIDEBAR_NARROW_WIDTH_BREAKPOINT,
     SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, SETTINGS_SLIDER_CORNER_N_KEY,
-    SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY, SettingsActionDecoder, SettingsBadge, SettingsCard,
-    SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy, SettingsEvent,
+    SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY, SecondsOverride, SettingsActionDecoder, SettingsBadge,
+    SettingsCard, SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy, SettingsEvent,
     SettingsExpandableListItem, SettingsExpanderBody, SettingsExtensionSlot, SettingsHeroHeader,
     SettingsIconSlot, SettingsIconSlotWidget, SettingsItemMeta, SettingsKeyOutcome,
     SettingsListItemCard, SettingsListToolbar, SettingsModuleDescriptor, SettingsModuleId,
@@ -76,8 +79,9 @@ pub use settings::{
     SettingsRegistry, SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex,
     SettingsSearchResultMode, SettingsSection, SettingsSidebarSurface, SettingsSidebarZone,
     SettingsState, SettingsStrings, SettingsUpdateHero, SettingsViewBuilderExt, SettingsViewConfig,
-    SettingsViewState, SidebarEntry, SidebarFooterItem, SidebarProjection, ThemeModeToggleDesc,
-    WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, apply_event, apply_settings_to_context,
+    SettingsViewState, SidebarEntry, SidebarFooterItem, SidebarProjection, SystemDateTimeFormat,
+    ThemeModeToggleDesc, TimeClockPreference, TimeSecondsPreference, WIN11_ACCENT_PALETTE,
+    WIN11_SOLID_BACKGROUND_PALETTE, WallTime, Weekday, apply_event, apply_settings_to_context,
     apply_settings_to_facade_context, background_blur_radius, compute_readability_scrim,
     compute_readability_scrim_for_surface, emit_corner_preview, format_settings_metadata,
     render_settings_preview_card, render_settings_view, render_theme_preview_card_selector,
@@ -261,6 +265,18 @@ pub use json_ui_state_store::JsonUiStateStore;
 pub use unbound_app::avoidance_session::{
     AvoidanceSession, AvoidanceSessionConfig, AvoidanceSessionOutput, DEFAULT_SIDE_STICKINESS_DP,
     DEFAULT_UPGRADE_COOLDOWN_MS, DEFAULT_UPGRADE_MARGIN_DP, DragBarrierSnapshot,
+};
+pub use unbound_app::date_time::{
+    PlatformDateOrder, PlatformDateTimeFormat, PlatformDateTimeParts, am_pm_labels,
+    civil_date_time_from_unix_secs, current_local_date_time, date_time_parts_from_platform,
+    date_time_parts_to_platform, format_rfc3339_local, format_rfc3339_local_with,
+    format_system_time, format_system_time_with, format_unix_timestamp, format_unix_timestamp_with,
+    global_date_time_format, global_date_time_format_fingerprint, local_date_time_from_unix_secs,
+    month_long_name, month_short_name, parse_datetime_format_override, parse_iso8601_date,
+    parse_posix_date_time_format, parse_posix_time_locale_env, parse_rfc3339,
+    parse_win32_date_time_format, platform_system_date_time_format, probe_system_date_time_format,
+    set_global_date_time_format, system_date_time_format_from_platform, weekday_long_name,
+    weekday_short_name,
 };
 pub use unbound_app::floating_surface::{DEFAULT_FLOATING_SURFACE_GAP, FloatingSurfaceDesc};
 pub use unbound_app::flyout::{
@@ -515,6 +531,40 @@ mod reexport_tests {
         );
         let _preferred: Vec<String> = super::system_preferred_locales();
         let _primary: Option<String> = super::system_locale_tag();
+    }
+
+    #[test]
+    fn facade_reexports_date_time_format_models_and_formatters() {
+        let settings = super::DateTimeFormatSettings {
+            region_policy: super::DateTimeRegionPolicy::FollowAppLanguage,
+            date_format: super::DateFormatPreference::Iso8601,
+            clock_format: super::TimeClockPreference::Hour24,
+            seconds_display: super::TimeSecondsPreference::Show,
+        };
+        let resolved = super::ResolvedDateTimeFormat::resolve(
+            settings,
+            super::Locale::EnUs,
+            super::SystemDateTimeFormat::from_locale(super::Locale::EnUs),
+        );
+        let date = super::CalendarDate::new(2026, 12, 16).expect("valid date");
+        let time = super::WallTime::new(14, 30, 5).expect("valid time");
+        assert_eq!(resolved.formatter().format_date(date), "2026-12-16");
+        assert_eq!(
+            resolved
+                .formatter()
+                .format_time(time, super::SecondsOverride::FollowPreference),
+            "14:30:05"
+        );
+        assert_eq!(
+            super::format_rfc3339_local_with(
+                &resolved,
+                "2026-12-16T14:30:05",
+                super::SecondsOverride::ForceHide,
+            ),
+            Some("2026-12-16 14:30".to_owned())
+        );
+        let _sys = super::probe_system_date_time_format();
+        let _global_fp = super::global_date_time_format_fingerprint();
     }
 }
 

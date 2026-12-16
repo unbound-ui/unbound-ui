@@ -10,7 +10,10 @@ use unbound_gpu::data::{PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, KeyChord, KeyName, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
-use unbound_theme::Token;
+use unbound_theme::{
+    CalendarDate, DateComponentOrder, DateTimeFormatter, ResolvedDateTimeFormat, Token,
+    global_date_time_format,
+};
 
 use crate::date_picker::days_in_month;
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, instance, outlined, surface};
@@ -105,15 +108,40 @@ pub enum DatePickerColumnOrder {
     MonthDayYear,
     /// 年月日顺序：`[Year, Month, Day]`，按 WinUI `78* : 132* : 78*` 权重分配列宽。
     YearMonthDay,
+    /// 日月年顺序：`[Day, Month, Year]`（德法欧陆习惯），三列等宽且全居中。
+    DayMonthYear,
 }
 
 impl DatePickerColumnOrder {
+    /// 从统一日期时间格式器的 [`DateComponentOrder`] 推导滚轮列序。
+    #[must_use]
+    pub const fn from_date_component_order(order: DateComponentOrder) -> Self {
+        match order {
+            DateComponentOrder::YearMonthDay => Self::YearMonthDay,
+            DateComponentOrder::MonthDayYear => Self::MonthDayYear,
+            DateComponentOrder::DayMonthYear => Self::DayMonthYear,
+        }
+    }
+
+    /// 从已解析的 [`ResolvedDateTimeFormat`] 自动推导滚轮列序。
+    #[must_use]
+    pub const fn from_resolved_format(resolved: &ResolvedDateTimeFormat) -> Self {
+        Self::from_date_component_order(resolved.date_order())
+    }
+
+    /// 按全局当前生效日期格式自动推导滚轮列序。
+    #[must_use]
+    pub fn from_global_format() -> Self {
+        Self::from_resolved_format(&global_date_time_format())
+    }
+
     /// 按当前列序返回三列排列。
     #[must_use]
     pub const fn columns(self) -> [WheelColumn; DATE_PICKER_WHEEL_COLUMNS] {
         match self {
             Self::MonthDayYear => [WheelColumn::Month, WheelColumn::Day, WheelColumn::Year],
             Self::YearMonthDay => [WheelColumn::Year, WheelColumn::Month, WheelColumn::Day],
+            Self::DayMonthYear => [WheelColumn::Day, WheelColumn::Month, WheelColumn::Year],
         }
     }
 
@@ -127,7 +155,16 @@ impl DatePickerColumnOrder {
             (Self::YearMonthDay, WheelColumn::Year) => 0,
             (Self::YearMonthDay, WheelColumn::Month) => 1,
             (Self::YearMonthDay, WheelColumn::Day) => 2,
+            (Self::DayMonthYear, WheelColumn::Day) => 0,
+            (Self::DayMonthYear, WheelColumn::Month) => 1,
+            (Self::DayMonthYear, WheelColumn::Year) => 2,
         }
+    }
+}
+
+impl From<DateComponentOrder> for DatePickerColumnOrder {
+    fn from(order: DateComponentOrder) -> Self {
+        Self::from_date_component_order(order)
     }
 }
 
@@ -171,7 +208,7 @@ pub struct DatePickerWheelDesc {
 }
 
 impl DatePickerWheelDesc {
-    /// 使用默认度量创建滚轮日期选择器。
+    /// 使用默认度量创建滚轮日期选择器（列序自动跟随全局当前生效日期格式）。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
         Self {
@@ -179,7 +216,7 @@ impl DatePickerWheelDesc {
             label: String::new(),
             disabled: false,
             z: 710,
-            column_order: DatePickerColumnOrder::MonthDayYear,
+            column_order: DatePickerColumnOrder::from_global_format(),
             month_format: DatePickerMonthFormat::FullName,
         }
     }
@@ -195,6 +232,13 @@ impl DatePickerWheelDesc {
     #[must_use]
     pub fn with_column_order(mut self, column_order: DatePickerColumnOrder) -> Self {
         self.column_order = column_order;
+        self
+    }
+
+    /// 按指定的 [`ResolvedDateTimeFormat`] 自动推导并设置列排列顺序。
+    #[must_use]
+    pub fn with_resolved_format(mut self, resolved: &ResolvedDateTimeFormat) -> Self {
+        self.column_order = DatePickerColumnOrder::from_resolved_format(resolved);
         self
     }
 
@@ -232,10 +276,10 @@ impl DatePickerWheelDesc {
     pub fn trigger_column_rect(&self, column: WheelColumn) -> Rect {
         let trigger = self.trigger_rect();
         match self.column_order {
-            DatePickerColumnOrder::MonthDayYear => {
+            DatePickerColumnOrder::MonthDayYear | DatePickerColumnOrder::DayMonthYear => {
                 let col_w = trigger.size.x / DATE_PICKER_WHEEL_COLUMNS as f32;
                 Rect::new(
-                    trigger.origin.x + column.index() as f32 * col_w,
+                    trigger.origin.x + self.column_order.slot_index(column) as f32 * col_w,
                     trigger.origin.y,
                     col_w,
                     trigger.size.y,
@@ -263,7 +307,7 @@ impl DatePickerWheelDesc {
         let trigger = self.trigger_rect();
         let visual_h = trigger.size.y.min(DATE_PICKER_WHEEL_VISUAL_TRIGGER_HEIGHT);
         let x = match self.column_order {
-            DatePickerColumnOrder::MonthDayYear => {
+            DatePickerColumnOrder::MonthDayYear | DatePickerColumnOrder::DayMonthYear => {
                 let col_w = trigger.size.x / DATE_PICKER_WHEEL_COLUMNS as f32;
                 trigger.origin.x + (index + 1) as f32 * col_w - 0.5
             }
@@ -483,10 +527,26 @@ impl DatePickerWheelState {
         self.selected(column).to_string()
     }
 
-    /// ISO 日期字符串 `YYYY-MM-DD`。
+    /// ISO 日期字符串 `YYYY-MM-DD`（稳定序列化契约）。
     #[must_use]
     pub fn to_iso(&self) -> String {
         format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+
+    /// 使用指定的 [`DateTimeFormatter`] 格式化当前滚轮日期展示文本。
+    #[must_use]
+    pub fn format_display(&self, formatter: &DateTimeFormatter) -> String {
+        formatter.format_date(CalendarDate {
+            year: self.year,
+            month: self.month,
+            day: self.day,
+        })
+    }
+
+    /// 按全局当前生效 [`DateTimeFormatter`] 格式化当前滚轮日期展示文本。
+    #[must_use]
+    pub fn format_global(&self) -> String {
+        self.format_display(&DateTimeFormatter::from_global())
     }
 
     /// 按列步进 `delta` 行。
@@ -886,7 +946,9 @@ impl UiWidget for DatePickerWheelDesc {
                     WheelColumn::Year => state.year.to_string(),
                 };
                 let (text_rect, font_size, align_x) = match desc.column_order {
-                    DatePickerColumnOrder::MonthDayYear => (col_r, 13.0, AlignX::Center),
+                    DatePickerColumnOrder::MonthDayYear | DatePickerColumnOrder::DayMonthYear => {
+                        (col_r, 13.0, AlignX::Center)
+                    }
                     DatePickerColumnOrder::YearMonthDay => {
                         let visual_h = col_r.size.y.min(DATE_PICKER_WHEEL_VISUAL_TRIGGER_HEIGHT);
                         // 参考图墨迹在 y25..34，`Middle` 居中落在 26..35，整体低 1px，故基准上移 1px。
@@ -1096,5 +1158,78 @@ mod tests {
             DatePickerMonthFormat::NumericTwoDigits.format_month(12),
             "12"
         );
+    }
+
+    #[test]
+    fn day_month_year_order_and_global_format_derivation() {
+        use unbound_theme::{
+            DateFormatPreference, DateTimeFormatSettings, DateTimeRegionPolicy, Locale,
+            SystemDateTimeFormat, set_global_date_time_format,
+        };
+
+        let _guard = crate::date_picker::date_time_test_guard::GlobalDateTimeFormatGuard::acquire();
+
+        assert_eq!(
+            DatePickerColumnOrder::from(DateComponentOrder::DayMonthYear),
+            DatePickerColumnOrder::DayMonthYear
+        );
+        assert_eq!(
+            DatePickerColumnOrder::DayMonthYear.columns(),
+            [WheelColumn::Day, WheelColumn::Month, WheelColumn::Year]
+        );
+        assert_eq!(
+            DatePickerColumnOrder::DayMonthYear.slot_index(WheelColumn::Day),
+            0
+        );
+        assert_eq!(
+            DatePickerColumnOrder::DayMonthYear.slot_index(WheelColumn::Month),
+            1
+        );
+        assert_eq!(
+            DatePickerColumnOrder::DayMonthYear.slot_index(WheelColumn::Year),
+            2
+        );
+
+        let dmy_resolved = ResolvedDateTimeFormat::resolve(
+            DateTimeFormatSettings {
+                region_policy: DateTimeRegionPolicy::FollowAppLanguage,
+                date_format: DateFormatPreference::DmyDot,
+                ..DateTimeFormatSettings::default()
+            },
+            Locale::DeDe,
+            SystemDateTimeFormat::from_locale(Locale::DeDe),
+        );
+        set_global_date_time_format(dmy_resolved);
+
+        let auto_desc = DatePickerWheelDesc::new(Rect::new(0.0, 0.0, 300.0, 32.0));
+        assert_eq!(auto_desc.column_order, DatePickerColumnOrder::DayMonthYear);
+        assert_eq!(
+            auto_desc.trigger_column_rect(WheelColumn::Day),
+            Rect::new(0.0, 0.0, 100.0, 32.0)
+        );
+        assert_eq!(
+            auto_desc.trigger_column_rect(WheelColumn::Month),
+            Rect::new(100.0, 0.0, 100.0, 32.0)
+        );
+        assert_eq!(
+            auto_desc.trigger_column_rect(WheelColumn::Year),
+            Rect::new(200.0, 0.0, 100.0, 32.0)
+        );
+
+        let wheel = DatePickerWheelState::new(2026, 12, 16);
+        assert_eq!(wheel.to_iso(), "2026-12-16");
+        assert_eq!(wheel.format_global(), "16.12.2026");
+
+        let ymd_resolved = ResolvedDateTimeFormat::resolve(
+            DateTimeFormatSettings {
+                region_policy: DateTimeRegionPolicy::FollowAppLanguage,
+                date_format: DateFormatPreference::Iso8601,
+                ..DateTimeFormatSettings::default()
+            },
+            Locale::ZhCn,
+            SystemDateTimeFormat::from_locale(Locale::ZhCn),
+        );
+        let ymd_desc = auto_desc.with_resolved_format(&ymd_resolved);
+        assert_eq!(ymd_desc.column_order, DatePickerColumnOrder::YearMonthDay);
     }
 }

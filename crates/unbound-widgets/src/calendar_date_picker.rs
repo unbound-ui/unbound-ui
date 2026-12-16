@@ -10,7 +10,7 @@ use unbound_gpu::data::{PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, KeyChord, KeyName, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
-use unbound_theme::Token;
+use unbound_theme::{DateTimeFormatter, Token};
 
 use crate::date_picker::{
     CalendarSelectionMode, CalendarState, DatePickerDesc, NaiveDate, emit_calendar_view,
@@ -278,10 +278,18 @@ impl CalendarDatePickerState {
         self.open = false;
     }
 
-    /// 已选日期的 ISO 文本；未选择时为空串。
+    /// 已选日期按全局生效 [`DateTimeFormatter`] 格式化后的展示文本；未选择时为空串。
     #[must_use]
     pub fn selected_text(&self) -> String {
-        self.date.map(NaiveDate::to_iso).unwrap_or_default()
+        self.selected_text_with(&DateTimeFormatter::from_global())
+    }
+
+    /// 使用指定的 [`DateTimeFormatter`] 格式化已选日期展示文本；未选择时为空串。
+    #[must_use]
+    pub fn selected_text_with(&self, formatter: &DateTimeFormatter) -> String {
+        self.date
+            .map(|date| date.format_display(formatter))
+            .unwrap_or_default()
     }
 
     /// 处理统一命令系统的下拉展开/收起命令（`DROPDOWN_OPEN` / `DROPDOWN_CLOSE`）。
@@ -428,8 +436,8 @@ impl UiWidget for CalendarDatePickerDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        let text = if let Some(date) = state.date {
-            date.to_iso()
+        let text = if state.date.is_some() {
+            state.selected_text()
         } else {
             desc.placeholder.clone()
         };
@@ -449,7 +457,7 @@ impl UiWidget for CalendarDatePickerDesc {
         );
         // WinUI CalendarDatePicker 日期数字采用等宽表格式步进；Segoe UI Variable Text
         // 默认比例数字 '1' 步进偏窄约 2px，导致 '1' 及后续字符整体左移。
-        if state.date.is_some() && glyphs.len() == text.len() {
+        if state.date.is_some() && text.is_ascii() && glyphs.len() == text.len() {
             let mut shift = 0.0_f32;
             for (ch, quad) in text.bytes().zip(glyphs.iter_mut()) {
                 if ch == b'1' {
@@ -761,17 +769,44 @@ mod tests {
     }
 
     #[test]
-    fn the_a11y_value_reports_the_selected_iso_date() {
-        let out = emit_calendar_date_picker(
-            1,
-            &desc(),
-            &CalendarDatePickerState::with_date(date()),
-            ControlState::default(),
-            &mut [],
+    fn the_a11y_value_reports_the_selected_formatted_date() {
+        use unbound_theme::{
+            DateFormatPreference, DateTimeFormatSettings, DateTimeRegionPolicy, Locale,
+            ResolvedDateTimeFormat, SystemDateTimeFormat, set_global_date_time_format,
+        };
+
+        let _guard = crate::date_picker::date_time_test_guard::GlobalDateTimeFormatGuard::acquire();
+        let iso_resolved = ResolvedDateTimeFormat::resolve(
+            DateTimeFormatSettings {
+                region_policy: DateTimeRegionPolicy::FollowAppLanguage,
+                date_format: DateFormatPreference::Iso8601,
+                ..DateTimeFormatSettings::default()
+            },
+            Locale::EnUs,
+            SystemDateTimeFormat::from_locale(Locale::EnUs),
         );
+        set_global_date_time_format(iso_resolved);
+
+        let state = CalendarDatePickerState::with_date(date());
+        let out = emit_calendar_date_picker(1, &desc(), &state, ControlState::default(), &mut []);
         assert_eq!(out.a11y.expect("reachable").value, "2024-03-15");
         assert_eq!(out.sub_hits.len(), 1);
         assert_eq!(out.sub_hits[0].node, calendar_icon_node(1));
+
+        let dmy_resolved = ResolvedDateTimeFormat::resolve(
+            DateTimeFormatSettings {
+                region_policy: DateTimeRegionPolicy::FollowAppLanguage,
+                date_format: DateFormatPreference::DmyDot,
+                ..DateTimeFormatSettings::default()
+            },
+            Locale::DeDe,
+            SystemDateTimeFormat::from_locale(Locale::DeDe),
+        );
+        assert_eq!(state.selected_text_with(&dmy_resolved.formatter()), "15.03.2024");
+        set_global_date_time_format(dmy_resolved);
+        let out_dmy =
+            emit_calendar_date_picker(1, &desc(), &state, ControlState::default(), &mut []);
+        assert_eq!(out_dmy.a11y.expect("reachable").value, "15.03.2024");
     }
 
     #[test]

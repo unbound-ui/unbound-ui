@@ -296,17 +296,34 @@ impl I18nBundle {
         grouped
     }
 
-    /// 按当前激活区域格式化日历日期。
+    /// 按当前激活区域与统一日期时间格式器格式化日历日期。
+    ///
+    /// 保持旧签名兼容，内部委托至 [`crate::date_time::DateTimeFormatter`]：
+    /// - 当全局区域策略为 [`crate::date_time::DateTimeRegionPolicy::FollowAppLanguage`] 时，
+    ///   以当前资源包激活语种解析格式；
+    /// - 当全局区域策略为 [`crate::date_time::DateTimeRegionPolicy::FollowSystem`] 时，
+    ///   直接复用全局已解析格式。
     #[must_use]
     pub fn format_date(&self, year: i32, month: u8, day: u8) -> String {
-        let lower = self.active.to_ascii_lowercase();
-        if lower.starts_with("zh") || lower.starts_with("ja") {
-            format!("{year:04}年{month:02}月{day:02}日")
-        } else if lower.starts_with("en-us") || lower == "en" {
-            format!("{month:02}/{day:02}/{year:04}")
-        } else {
-            format!("{day:02}/{month:02}/{year:04}")
-        }
+        let date = crate::date_time::CalendarDate::new(year, month, day).unwrap_or(
+            crate::date_time::CalendarDate {
+                year,
+                month: month.clamp(1, 12),
+                day: day.clamp(1, 31),
+            },
+        );
+        let global = crate::date_time::global_date_time_format();
+        let resolved = match global.settings().region_policy {
+            crate::date_time::DateTimeRegionPolicy::FollowAppLanguage => {
+                crate::date_time::ResolvedDateTimeFormat::resolve(
+                    global.settings(),
+                    self.active_locale_enum(),
+                    global.system_snapshot().clone(),
+                )
+            }
+            crate::date_time::DateTimeRegionPolicy::FollowSystem => global,
+        };
+        resolved.formatter().format_date(date)
     }
 }
 
@@ -328,6 +345,11 @@ mod tests {
 
     #[test]
     fn i18n_switches_locales_interpolates_formats_and_flips_rtl() {
+        let _guard = crate::date_time::test_support::GlobalDateTimeFormatGuard::acquire();
+        crate::date_time::set_global_date_time_format(
+            crate::date_time::ResolvedDateTimeFormat::from_locale(Locale::EnUs),
+        );
+
         let mut bundle = I18nBundle::new("en-US");
         bundle.register_locale("en-US", &[("greeting", "Hello, {name}!"), ("save", "Save")]);
         bundle.register_locale("zh-CN", &[("greeting", "你好，{name}！")]);
@@ -346,12 +368,76 @@ mod tests {
             "你好，Alice！"
         );
         assert_eq!(bundle.t("save"), "Save"); // 回退到 en-US
-        assert_eq!(bundle.format_date(2026, 11, 13), "2026年11月13日");
+        assert_eq!(bundle.format_date(2026, 11, 13), "2026/11/13");
+
+        bundle.set_locale("fr-FR");
+        assert_eq!(bundle.format_date(2026, 11, 13), "13/11/2026");
 
         bundle.set_locale("ar-SA");
         assert!(bundle.is_rtl());
         assert_eq!(bundle.direction(), LayoutDirection::Rtl);
-        assert_eq!(bundle.format_date(2026, 11, 13), "13/11/2026");
+    }
+
+    #[test]
+    fn i18n_format_date_delegates_to_unified_formatter_and_tracks_preferences() {
+        let _guard = crate::date_time::test_support::GlobalDateTimeFormatGuard::acquire();
+
+        let mut bundle = I18nBundle::with_locale(Locale::ZhCn);
+        let iso_settings = crate::date_time::DateTimeFormatSettings {
+            region_policy: crate::date_time::DateTimeRegionPolicy::FollowAppLanguage,
+            date_format: crate::date_time::DateFormatPreference::Iso8601,
+            ..crate::date_time::DateTimeFormatSettings::default()
+        };
+        crate::date_time::set_global_date_time_format(
+            crate::date_time::ResolvedDateTimeFormat::resolve(
+                iso_settings,
+                Locale::ZhCn,
+                crate::date_time::SystemDateTimeFormat::from_locale(Locale::EnUs),
+            ),
+        );
+        assert_eq!(bundle.format_date(2026, 11, 13), "2026-11-13");
+
+        // FollowSystem 策略下直接沿用系统区域快照（德语点分日.月.年）。
+        let sys_de = crate::date_time::SystemDateTimeFormat::from_locale(Locale::DeDe);
+        crate::date_time::set_global_date_time_format(
+            crate::date_time::ResolvedDateTimeFormat::resolve(
+                crate::date_time::DateTimeFormatSettings::default(),
+                Locale::ZhCn,
+                sys_de,
+            ),
+        );
+        assert_eq!(bundle.format_date(2026, 11, 13), "13.11.2026");
+
+        // FollowAppLanguage + LocalizedLong 应按资源包激活语种输出长日期。
+        let long_settings = crate::date_time::DateTimeFormatSettings {
+            region_policy: crate::date_time::DateTimeRegionPolicy::FollowAppLanguage,
+            date_format: crate::date_time::DateFormatPreference::LocalizedLong,
+            ..crate::date_time::DateTimeFormatSettings::default()
+        };
+        crate::date_time::set_global_date_time_format(
+            crate::date_time::ResolvedDateTimeFormat::resolve(
+                long_settings,
+                Locale::EnUs,
+                crate::date_time::SystemDateTimeFormat::from_locale(Locale::EnUs),
+            ),
+        );
+        bundle.set_locale_enum(Locale::ZhCn);
+        assert_eq!(bundle.format_date(2026, 11, 13), "2026年11月13日 星期五");
+
+        // FollowAppLanguage + LocalizedMedium 不含星期名。
+        let medium_settings = crate::date_time::DateTimeFormatSettings {
+            region_policy: crate::date_time::DateTimeRegionPolicy::FollowAppLanguage,
+            date_format: crate::date_time::DateFormatPreference::LocalizedMedium,
+            ..crate::date_time::DateTimeFormatSettings::default()
+        };
+        crate::date_time::set_global_date_time_format(
+            crate::date_time::ResolvedDateTimeFormat::resolve(
+                medium_settings,
+                Locale::ZhCn,
+                crate::date_time::SystemDateTimeFormat::from_locale(Locale::EnUs),
+            ),
+        );
+        assert_eq!(bundle.format_date(2026, 11, 13), "2026年11月13日");
     }
 
     #[test]

@@ -10,7 +10,7 @@ use unbound_a11y::A11yNode;
 use unbound_input::{HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
-use unbound_theme::Token;
+use unbound_theme::{DateTimeFormatter, SecondsOverride, Token, WallTime};
 
 use crate::primitive::{arc_stroke, curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
@@ -45,21 +45,47 @@ pub struct AnalogClockDesc {
 }
 
 impl AnalogClockDesc {
-    /// 创建模拟表盘时钟描述符。
+    /// 创建模拟表盘时钟描述符（默认数字角标遵循全局生效 [`DateTimeFormatter`]）。
     #[must_use]
     pub fn new(rect: Rect, hour: u8, minute: u8, second: u8) -> Self {
         let h = hour % 24;
         let m = minute % 60;
         let s = second % 60;
+        let digital_label = DateTimeFormatter::from_global().format_time(
+            WallTime {
+                hour: h,
+                minute: m,
+                second: s,
+            },
+            SecondsOverride::FollowPreference,
+        );
         Self {
             rect,
             hour: h,
             minute: m,
             second: s,
-            digital_label: format!("{h:02}:{m:02}"),
+            digital_label,
             label: "AnalogClock".to_owned(),
             z: 710.0,
         }
+    }
+
+    /// 按指定的 [`DateTimeFormatter`] 与 [`SecondsOverride`] 格式化底部数字时间角标。
+    #[must_use]
+    pub fn with_formatted_digital_label(
+        mut self,
+        formatter: &DateTimeFormatter,
+        seconds_override: SecondsOverride,
+    ) -> Self {
+        self.digital_label = formatter.format_time(
+            WallTime {
+                hour: self.hour,
+                minute: self.minute,
+                second: self.second,
+            },
+            seconds_override,
+        );
+        self
     }
 
     /// 设置自定义数字角标文本。
@@ -355,5 +381,44 @@ mod tests {
         }
         assert_eq!(counts.len(), 24);
         assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
+    }
+
+    #[test]
+    fn default_digital_label_follows_global_formatter() {
+        use unbound_theme::{
+            DateTimeFormatSettings, DateTimeRegionPolicy, Locale, ResolvedDateTimeFormat,
+            SecondsOverride, SystemDateTimeFormat, TimeClockPreference, TimeSecondsPreference,
+            set_global_date_time_format,
+        };
+
+        let _guard = crate::date_picker::date_time_test_guard::GlobalDateTimeFormatGuard::acquire();
+
+        let h24_sec = ResolvedDateTimeFormat::resolve(
+            DateTimeFormatSettings {
+                region_policy: DateTimeRegionPolicy::FollowAppLanguage,
+                clock_format: TimeClockPreference::Hour24,
+                seconds_display: TimeSecondsPreference::Show,
+                ..DateTimeFormatSettings::default()
+            },
+            Locale::EnUs,
+            SystemDateTimeFormat::from_locale(Locale::EnUs),
+        );
+        set_global_date_time_format(h24_sec);
+        let clock = AnalogClockDesc::new(Rect::new(0.0, 0.0, 112.0, 112.0), 14, 30, 5);
+        assert_eq!(clock.digital_label, "14:30:05");
+
+        let h12_hide = ResolvedDateTimeFormat::resolve(
+            DateTimeFormatSettings {
+                region_policy: DateTimeRegionPolicy::FollowAppLanguage,
+                clock_format: TimeClockPreference::Hour12,
+                seconds_display: TimeSecondsPreference::Hide,
+                ..DateTimeFormatSettings::default()
+            },
+            Locale::EnUs,
+            SystemDateTimeFormat::from_locale(Locale::EnUs),
+        );
+        let clock_12 =
+            clock.with_formatted_digital_label(&h12_hide.formatter(), SecondsOverride::FollowPreference);
+        assert_eq!(clock_12.digital_label, "2:30 PM");
     }
 }

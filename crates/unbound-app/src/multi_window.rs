@@ -7548,6 +7548,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 window.request_redraw();
                 tray_appearance_sync = Some(true);
             }
+            PlatformEvent::LocaleFormatChanged => {
+                if ctx.runtime.notify_locale_format_changed() != DirtyFlags::NONE {
+                    window.request_redraw();
+                }
+            }
             PlatformEvent::FileHover(ev) => {
                 if self.drag_arbitrator.allows_file_drop_zone() {
                     let external = unbound_workspace::ActiveDragKind::DataDrag {

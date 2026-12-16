@@ -22,9 +22,10 @@ use unbound_settings::{
     MirrorProbeStatus, MirrorRewriteMode, MirrorRoutingMode as SettingsMirrorRoutingMode,
     MirrorRuleView, NetworkProfileMode as SettingsNetworkProfileMode, NetworkSettingsState,
     ProxyMode as SettingsProxyMode, ProxyProtocol as SettingsProxyProtocol, ProxySettingsView,
-    SettingsEvent, SettingsState, UpdateChannel, UpdateDeltaSummary,
-    UpdateDownloadLinks as SettingsDownloadLinks, UpdateInstallCapability, UpdatePhaseState,
-    UpdateSettingsState, UpdateVerificationLevel, apply_event,
+    ResolvedDateTimeFormat, SecondsOverride, SettingsEvent, SettingsState, UpdateChannel,
+    UpdateDeltaSummary, UpdateDownloadLinks as SettingsDownloadLinks, UpdateInstallCapability,
+    UpdatePhaseState, UpdateSettingsState, UpdateVerificationLevel, apply_event,
+    format_rfc3339_local_with, global_date_time_format,
 };
 use unbound_updater::signature::Ed25519ManifestVerifier;
 
@@ -54,6 +55,22 @@ use unbound_updater::progress::{
 /// 默认只读受管安装目录的外部更新提示文案。
 pub const DEFAULT_MANAGED_READONLY_HINT: &str =
     "Installed in a read-only or package-managed directory. Download the latest package manually.";
+
+/// 使用指定的 [`ResolvedDateTimeFormat`] 按本地时区格式化更新时间戳（RFC3339 / ISO-8601）；
+/// 若输入为空或非标准格式则优雅回退至原串（绝不 panic）。
+#[must_use]
+pub fn format_updater_timestamp_with(resolved: &ResolvedDateTimeFormat, raw: &str) -> String {
+    format_rfc3339_local_with(resolved, raw, SecondsOverride::FollowPreference)
+        .unwrap_or_else(|| raw.to_owned())
+}
+
+/// 按全局当前生效格式与本地时区格式化更新时间戳（RFC3339 / ISO-8601）；
+/// 解析失败时优雅回退至原串（绝不 panic）。
+#[must_use]
+pub fn format_updater_timestamp(raw: &str) -> String {
+    let resolved = global_date_time_format();
+    format_updater_timestamp_with(&resolved, raw)
+}
 
 /// 应用级更新运行时配置（下游宿主仅需填写此配置即可零样板接入完整更新闭环）。
 #[derive(Clone)]
@@ -1123,7 +1140,8 @@ impl AppUpdaterRuntime {
                     let delta = map_delta_metrics(&summary.delta);
                     guard.updates.download_links = map_download_links(&summary.download_links);
                     guard.updates.active_delta = Some(delta);
-                    guard.updates.last_checked_display = Some(summary.published_at.clone());
+                    let formatted_published_at = format_updater_timestamp(&summary.published_at);
+                    guard.updates.last_checked_display = Some(formatted_published_at.clone());
                     guard.active_target_version = Some(summary.target_version.clone());
 
                     if !summary.update_available {
@@ -1142,7 +1160,7 @@ impl AppUpdaterRuntime {
                     } else {
                         guard.updates.phase = UpdatePhaseState::Available {
                             target_version: summary.target_version.clone(),
-                            published_date: Some(summary.published_at.clone()),
+                            published_date: Some(formatted_published_at),
                             delta,
                             release_notes: Vec::new(),
                             raw_release_notes: None,
@@ -1857,6 +1875,17 @@ impl AppUpdaterRuntime {
         let prev_local_sha = settings.updates.local_package_sha256.clone();
 
         settings.updates = guard.updates.clone();
+        if let Some(ref last_check) = guard.last_check {
+            let formatted = format_updater_timestamp(&last_check.published_at);
+            settings.updates.last_checked_display = Some(formatted.clone());
+            if let UpdatePhaseState::Available {
+                ref mut published_date,
+                ..
+            } = settings.updates.phase
+            {
+                *published_date = Some(formatted);
+            }
+        }
         settings.updates.release_notes_expanded = prev_notes_expanded;
         if prev_manual_expanded.is_some() {
             settings.updates.manual_download_expanded = prev_manual_expanded;
@@ -2834,5 +2863,54 @@ mod tests {
             .expect_err("must fail closed when signature verifier is absent");
         assert!(err.to_string().contains("signature verifier"));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn updater_timestamp_formats_iso_and_rfc3339_with_graceful_fallback() {
+        use unbound_settings::{
+            DateFormatPreference, DateTimeFormatSettings, DateTimeRegionPolicy, Locale,
+            SystemDateTimeFormat, TimeClockPreference, TimeSecondsPreference,
+            local_date_time_from_unix_secs,
+        };
+
+        let resolved = ResolvedDateTimeFormat::resolve(
+            DateTimeFormatSettings {
+                region_policy: DateTimeRegionPolicy::FollowAppLanguage,
+                date_format: DateFormatPreference::DmyDot,
+                clock_format: TimeClockPreference::Hour24,
+                seconds_display: TimeSecondsPreference::Hide,
+            },
+            Locale::DeDe,
+            SystemDateTimeFormat::from_locale(Locale::DeDe),
+        );
+
+        // 纯 ISO 日期按生效日期格式输出。
+        assert_eq!(
+            format_updater_timestamp_with(&resolved, "2026-12-16"),
+            "16.12.2026"
+        );
+        // 无时区偏移壁钟时间按生效日期时间格式输出。
+        assert_eq!(
+            format_updater_timestamp_with(&resolved, "2026-12-16T14:30:05"),
+            "16.12.2026 14:30"
+        );
+        // 带 UTC 时区偏移的 RFC3339 换算至本地时区后格式化。
+        let expected_utc = local_date_time_from_unix_secs(1_765_843_200)
+            .map(|parts| {
+                resolved
+                    .formatter()
+                    .format_date_time(parts, SecondsOverride::FollowPreference)
+            })
+            .expect("local conversion should succeed");
+        assert_eq!(
+            format_updater_timestamp_with(&resolved, "2025-12-16T00:00:00Z"),
+            expected_utc
+        );
+        // 非标准或空字符串安全回退原串，绝不 panic。
+        assert_eq!(
+            format_updater_timestamp_with(&resolved, "not-a-date"),
+            "not-a-date"
+        );
+        assert_eq!(format_updater_timestamp_with(&resolved, ""), "");
     }
 }

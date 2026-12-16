@@ -24,11 +24,13 @@ use unbound_input::{
 use unbound_math::{Color, Rect, Vec2};
 use unbound_text::TextStyle;
 use unbound_theme::{
-    AccentBrand, BackgroundFit, BackgroundMode, CornerPreset, CornerRadiusScale, CornerRole,
+    AccentBrand, BackgroundFit, BackgroundMode, CalendarDate, CornerPreset, CornerRadiusScale,
+    CornerRole, DateFormatPreference, DateTimeFormatSettings, DateTimeParts, DateTimeRegionPolicy,
     FontSettings, MAX_APP_ZOOM, MAX_OUTLINE_OUTSET_GAP, MAX_OUTLINE_PRIMARY_WIDTH, MIN_APP_ZOOM,
     MIN_OUTLINE_OUTSET_GAP, MIN_OUTLINE_PRIMARY_WIDTH, MotionSettings, ReducedMotionMode,
-    SurfaceStyle, ThemeKind, ThemePreference, Token, WIN11_ACCENT_PALETTE,
-    WIN11_SOLID_BACKGROUND_PALETTE, step_ui_scale, typography,
+    ResolvedDateTimeFormat, SecondsOverride, SurfaceStyle, SystemDateTimeFormat, ThemeKind,
+    ThemePreference, TimeClockPreference, TimeSecondsPreference, Token, WIN11_ACCENT_PALETTE,
+    WIN11_SOLID_BACKGROUND_PALETTE, WallTime, step_ui_scale, typography,
 };
 use unbound_widgets::primitive::{instance, outlined};
 use unbound_widgets::reorder::{DropPlacement, REORDER_INSERTION_LINE_THICKNESS_DP};
@@ -292,6 +294,16 @@ pub const SETTINGS_SELECT_MIRROR_PRESET_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 29 << 16);
 /// 焦点环显示策略下拉选择框确定性键（`Auto` 仅键盘触发 / `Always` 始终显示）。
 pub const SETTINGS_SELECT_FOCUS_POLICY_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 35 << 16);
+/// 日期与时间区域格式策略下拉选择框确定性键。
+pub const SETTINGS_SELECT_DATE_TIME_REGION_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 36 << 16);
+/// 日期显示格式预设下拉选择框确定性键。
+pub const SETTINGS_SELECT_DATE_FORMAT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 37 << 16);
+/// 时间 12/24 小时制下拉选择框确定性键。
+pub const SETTINGS_SELECT_CLOCK_FORMAT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 38 << 16);
+/// 时间秒数显示偏好下拉选择框确定性键。
+pub const SETTINGS_SELECT_SECONDS_DISPLAY_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 39 << 16);
 /// URL 镜像重写规则正交可重排容器确定性节点键。
 pub const SETTINGS_MIRROR_RULES_LIST_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 100);
 /// 撤销删除最后一条镜像规则按钮确定性键。
@@ -627,6 +639,10 @@ pub struct SettingsViewConfig<'a> {
     pub sidebar_reorder_scope: Option<UiStateScope>,
     /// 是否允许网络模块 `MirrorRule` 列表拖拽排序与键盘重排（默认 `true`）。
     pub allow_mirror_rule_reorder: bool,
+    /// 可选日期与时间实时预览确定性注入时间点（`None` 时读取当前本地系统时间；无头测试传入固定时间确保 100% 确定）。
+    pub preview_date_time: Option<DateTimeParts>,
+    /// 可选操作系统日期时间格式快照（`None` 时优先复用已初始化全局快照，否则实时探测操作系统快照）。
+    pub system_date_time_format: Option<SystemDateTimeFormat>,
 }
 
 impl Default for SettingsViewConfig<'_> {
@@ -656,6 +672,8 @@ impl Default for SettingsViewConfig<'_> {
             allow_sidebar_reorder: true,
             sidebar_reorder_scope: None,
             allow_mirror_rule_reorder: true,
+            preview_date_time: None,
+            system_date_time_format: None,
         }
     }
 }
@@ -737,6 +755,23 @@ impl<'a> SettingsViewConfig<'a> {
     #[must_use]
     pub const fn with_system_reduced_motion(mut self, enabled: bool) -> Self {
         self.system_reduced_motion = Some(enabled);
+        self
+    }
+
+    /// 注入日期与时间实时预览卡使用的确定性时间点（用于无头测试与视觉快照回归）。
+    #[must_use]
+    pub const fn with_preview_date_time(mut self, preview_date_time: DateTimeParts) -> Self {
+        self.preview_date_time = Some(preview_date_time);
+        self
+    }
+
+    /// 注入操作系统日期时间格式快照（用于与 `AppContext::system_date_time_format()` 保持单一事实源或无头测试）。
+    #[must_use]
+    pub fn with_system_date_time_format(
+        mut self,
+        system_date_time_format: SystemDateTimeFormat,
+    ) -> Self {
+        self.system_date_time_format = Some(system_date_time_format);
         self
     }
 
@@ -1678,6 +1713,38 @@ impl SettingsActionDecoder {
         if let Some(idx) = match_idx(SETTINGS_SELECT_LOCALE_KEY, registry.locales().len()) {
             let option = registry.locales().get(idx)?;
             return Some(SettingsEvent::LocaleChanged(option.tag.clone()));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_DATE_TIME_REGION_KEY,
+            DateTimeRegionPolicy::ALL.len(),
+        ) {
+            let mut dt = state.language.date_time;
+            dt.region_policy = DateTimeRegionPolicy::from_index(idx);
+            return Some(SettingsEvent::DateTimeFormatChanged(dt));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_DATE_FORMAT_KEY,
+            DateFormatPreference::ALL.len(),
+        ) {
+            let mut dt = state.language.date_time;
+            dt.date_format = DateFormatPreference::from_index(idx);
+            return Some(SettingsEvent::DateTimeFormatChanged(dt));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_CLOCK_FORMAT_KEY,
+            TimeClockPreference::ALL.len(),
+        ) {
+            let mut dt = state.language.date_time;
+            dt.clock_format = TimeClockPreference::from_index(idx);
+            return Some(SettingsEvent::DateTimeFormatChanged(dt));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_SECONDS_DISPLAY_KEY,
+            TimeSecondsPreference::ALL.len(),
+        ) {
+            let mut dt = state.language.date_time;
+            dt.seconds_display = TimeSecondsPreference::from_index(idx);
+            return Some(SettingsEvent::DateTimeFormatChanged(dt));
         }
         if let Some(idx) = match_idx(
             SETTINGS_SELECT_ANIM_SPEED_KEY,
@@ -4412,7 +4479,9 @@ pub(crate) fn render_builtin_module_cards_with_hooks(
             render_display_module(col, root_key, state, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::Language => {
-            render_language_module(col, root_key, state, view_state, registry, &strings, hooks);
+            render_language_module(
+                col, root_key, config, state, view_state, registry, &strings, hooks,
+            );
         }
         BuiltinSettingsModule::Network => {
             render_network_module(col, root_key, state, view_state, &strings, hooks);
@@ -6356,10 +6425,80 @@ fn render_display_module(
     );
 }
 
-/// 渲染「语言与区域（Language）」内置模块（Win11 下拉选择框）。
+/// 返回日期格式预设对应的本地化标签。
+const fn date_format_label(pref: DateFormatPreference, strings: &SettingsStrings) -> &'static str {
+    match pref {
+        DateFormatPreference::System => strings.date_format_system,
+        DateFormatPreference::Iso8601 => strings.date_format_iso8601,
+        DateFormatPreference::YmdSlash => strings.date_format_ymd_slash,
+        DateFormatPreference::YmdDot => strings.date_format_ymd_dot,
+        DateFormatPreference::MdySlash => strings.date_format_mdy_slash,
+        DateFormatPreference::DmySlash => strings.date_format_dmy_slash,
+        DateFormatPreference::DmyDot => strings.date_format_dmy_dot,
+        DateFormatPreference::DmyDash => strings.date_format_dmy_dash,
+        DateFormatPreference::LocalizedShort => strings.date_format_localized_short,
+        DateFormatPreference::LocalizedMedium => strings.date_format_localized_medium,
+        DateFormatPreference::LocalizedLong => strings.date_format_localized_long,
+    }
+}
+
+/// 构造日期时间实时预览卡的来源摘要副标题（展示当前生效策略与底层区域标签/短日期模式）。
+fn format_date_time_preview_source(
+    resolved: &ResolvedDateTimeFormat,
+    strings: &SettingsStrings,
+) -> String {
+    match resolved.settings().region_policy {
+        DateTimeRegionPolicy::FollowSystem => {
+            let snap = resolved.system_snapshot();
+            let tag = if snap.locale_tag.trim().is_empty() {
+                resolved.effective_locale().tag()
+            } else {
+                snap.locale_tag.trim()
+            };
+            if let Some(pat) = snap
+                .short_date_pattern
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                format!(
+                    "{} ({tag} · {pat})",
+                    strings.date_time_preview_source_system
+                )
+            } else {
+                format!("{} ({tag})", strings.date_time_preview_source_system)
+            }
+        }
+        DateTimeRegionPolicy::FollowAppLanguage => {
+            format!(
+                "{} ({})",
+                strings.date_time_preview_source_app,
+                resolved.effective_locale().tag()
+            )
+        }
+    }
+}
+
+/// 下拉选项示例使用的规范化下午参考时间点（`2026-12-16 14:30:05`，月/日互异且区分 12/24 小时制与秒数）。
+const DATE_TIME_OPTION_SAMPLE: DateTimeParts = DateTimeParts::new(
+    CalendarDate {
+        year: 2026,
+        month: 12,
+        day: 16,
+    },
+    WallTime {
+        hour: 14,
+        minute: 30,
+        second: 5,
+    },
+);
+
+/// 渲染「语言与区域（Language）」内置模块：顶节「显示语言」+「日期与时间格式」分节（实时预览 + 四维配置卡）。
+#[expect(clippy::too_many_arguments)]
 fn render_language_module(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
+    config: &SettingsViewConfig<'_>,
     state: &SettingsState,
     view_state: &SettingsViewState,
     registry: &SettingsRegistry,
@@ -6367,7 +6506,9 @@ fn render_language_module(
     hooks: &mut dyn SettingsRenderHooks,
 ) {
     let mod_key = mix_key(root_key, 0x1a19_0000);
-    let hl_locale = view_state.highlighted_item_id.as_deref() == Some("language.locale");
+    let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
+
+    // 顶节：显示语言卡组（L3 单色 Globe 图标，静态承载卡）。
     col.settings_card_group(mix_key(mod_key, 0x10), |group| {
         let locales = registry.locales();
         let options: Vec<String> = locales
@@ -6393,7 +6534,7 @@ fn render_language_module(
             SettingsIconSlot::fluent(FluentIcon::Globe),
             strings.display_language_label,
             "",
-            hl_locale,
+            hl("language.locale"),
             |right, _| {
                 let mut desc = SelectDesc::new(Rect::ZERO, options);
                 desc.initial_selection = Some(selected);
@@ -6409,6 +6550,223 @@ fn render_language_module(
             },
         );
     });
+
+    // 第二节：日期与时间格式（顶部 L4 无图标实时预览摘要卡 + 下方 4 张 L3 单色静态承载卡）。
+    let app_locale = if state
+        .language
+        .locale_tag
+        .eq_ignore_ascii_case(unbound_app::i18n::AUTO_LOCALE_TAG)
+    {
+        config.locale
+    } else {
+        Locale::resolve_tag_or_system(&state.language.locale_tag)
+    };
+    let system_snapshot = if let Some(snapshot) = config.system_date_time_format.clone() {
+        snapshot
+    } else if unbound_app::is_global_date_time_format_initialized() {
+        unbound_app::global_date_time_format()
+            .system_snapshot()
+            .clone()
+    } else {
+        unbound_app::probe_system_date_time_format()
+    };
+    let dt_settings = state.language.date_time;
+    let resolved =
+        ResolvedDateTimeFormat::resolve(dt_settings, app_locale, system_snapshot.clone());
+    let formatter = resolved.formatter();
+    let preview_parts = config
+        .preview_date_time
+        .unwrap_or_else(unbound_app::current_local_date_time);
+    let formatted_date = formatter.format_date(preview_parts.date);
+    let formatted_time =
+        formatter.format_time(preview_parts.time, SecondsOverride::FollowPreference);
+    let formatted_full =
+        formatter.format_date_time(preview_parts, SecondsOverride::FollowPreference);
+    let source_summary = format_date_time_preview_source(&resolved, strings);
+
+    col.settings_section(
+        mix_key(mod_key, 0x20),
+        strings.date_time_section_title,
+        |sec| {
+            // 顶部 L4 无图标实时预览摘要卡（严格遵守 win11-settings-design，无空白图标缩进）。
+            sec.full_width_card(
+                mix_key(mod_key, 0x200),
+                SettingsIconSlot::ExplicitlyIconless,
+                strings.date_time_preview_title,
+                source_summary,
+                |body, body_key| {
+                    body.col_stretch(mix_key(body_key, 0x01), 4.0, |rows| {
+                        rows.text_primary_wrap(
+                            mix_key(body_key, 0x02),
+                            format!("{}: {formatted_full}", strings.date_time_preview_full_label),
+                            TextStyle::sized(typography::font_size::BODY),
+                        );
+                        rows.text_muted_wrap(
+                            mix_key(body_key, 0x03),
+                            format!(
+                                "{}: {formatted_date}  ·  {}: {formatted_time}",
+                                strings.date_time_preview_date_label,
+                                strings.date_time_preview_time_label,
+                            ),
+                            TextStyle::sized(typography::font_size::CAPTION),
+                        );
+                    });
+                },
+            );
+
+            // 1. 区域格式策略（跟随系统 / 跟随应用语言）。
+            let region_options = vec![
+                strings.date_time_region_follow_system.to_owned(),
+                strings.date_time_region_follow_app.to_owned(),
+            ];
+            let region_selected = dt_settings.region_policy.index();
+            sec.card_highlighted(
+                mix_key(mod_key, 0x201),
+                SettingsIconSlot::fluent(FluentIcon::Globe),
+                strings.date_time_region_policy_label,
+                strings.date_time_region_policy_description,
+                hl("language.date_time.region_policy"),
+                |right, _| {
+                    let mut desc = SelectDesc::new(Rect::ZERO, region_options);
+                    desc.initial_selection = Some(region_selected);
+                    right.unscoped(|ui| {
+                        ui.select_action(SETTINGS_SELECT_DATE_TIME_REGION_KEY, desc, move |idx| {
+                            let mut next = dt_settings;
+                            next.region_policy = DateTimeRegionPolicy::from_index(idx);
+                            SettingsEvent::DateTimeFormatChanged(next)
+                        });
+                    });
+                },
+            );
+
+            // 2. 日期格式（11 个预设，每个下拉项附当前生效区域下的直观示例）。
+            let date_options: Vec<String> = DateFormatPreference::ALL
+                .into_iter()
+                .map(|pref| {
+                    let candidate = DateTimeFormatSettings {
+                        date_format: pref,
+                        ..dt_settings
+                    };
+                    let sample = ResolvedDateTimeFormat::resolve(
+                        candidate,
+                        app_locale,
+                        system_snapshot.clone(),
+                    )
+                    .formatter()
+                    .format_date(DATE_TIME_OPTION_SAMPLE.date);
+                    format!("{} ({sample})", date_format_label(pref, strings))
+                })
+                .collect();
+            let date_selected = dt_settings.date_format.index();
+            sec.card_highlighted(
+                mix_key(mod_key, 0x202),
+                SettingsIconSlot::fluent(FluentIcon::Calendar),
+                strings.date_time_date_format_label,
+                strings.date_time_date_format_description,
+                hl("language.date_time.date_format"),
+                |right, _| {
+                    let mut desc = SelectDesc::new(Rect::ZERO, date_options);
+                    desc.initial_selection = Some(date_selected);
+                    right.unscoped(|ui| {
+                        ui.select_action(SETTINGS_SELECT_DATE_FORMAT_KEY, desc, move |idx| {
+                            let mut next = dt_settings;
+                            next.date_format = DateFormatPreference::from_index(idx);
+                            SettingsEvent::DateTimeFormatChanged(next)
+                        });
+                    });
+                },
+            );
+
+            // 3. 时间制式（跟随系统 / 24 小时制 / 12 小时制，附直观示例）。
+            let clock_options: Vec<String> = TimeClockPreference::ALL
+                .into_iter()
+                .map(|pref| {
+                    let label = match pref {
+                        TimeClockPreference::System => strings.clock_format_system,
+                        TimeClockPreference::Hour24 => strings.clock_format_24h,
+                        TimeClockPreference::Hour12 => strings.clock_format_12h,
+                    };
+                    let candidate = DateTimeFormatSettings {
+                        clock_format: pref,
+                        ..dt_settings
+                    };
+                    let sample = ResolvedDateTimeFormat::resolve(
+                        candidate,
+                        app_locale,
+                        system_snapshot.clone(),
+                    )
+                    .formatter()
+                    .format_time(DATE_TIME_OPTION_SAMPLE.time, SecondsOverride::ForceHide);
+                    format!("{label} ({sample})")
+                })
+                .collect();
+            let clock_selected = dt_settings.clock_format.index();
+            sec.card_highlighted(
+                mix_key(mod_key, 0x203),
+                SettingsIconSlot::fluent(FluentIcon::Clock),
+                strings.date_time_clock_format_label,
+                strings.date_time_clock_format_description,
+                hl("language.date_time.clock_format"),
+                |right, _| {
+                    let mut desc = SelectDesc::new(Rect::ZERO, clock_options);
+                    desc.initial_selection = Some(clock_selected);
+                    right.unscoped(|ui| {
+                        ui.select_action(SETTINGS_SELECT_CLOCK_FORMAT_KEY, desc, move |idx| {
+                            let mut next = dt_settings;
+                            next.clock_format = TimeClockPreference::from_index(idx);
+                            SettingsEvent::DateTimeFormatChanged(next)
+                        });
+                    });
+                },
+            );
+
+            // 4. 秒数显示（跟随系统 / 显示秒数 / 隐藏秒数，附直观示例）。
+            let seconds_options: Vec<String> = TimeSecondsPreference::ALL
+                .into_iter()
+                .map(|pref| {
+                    let label = match pref {
+                        TimeSecondsPreference::System => strings.seconds_display_system,
+                        TimeSecondsPreference::Show => strings.seconds_display_show,
+                        TimeSecondsPreference::Hide => strings.seconds_display_hide,
+                    };
+                    let candidate = DateTimeFormatSettings {
+                        seconds_display: pref,
+                        ..dt_settings
+                    };
+                    let sample = ResolvedDateTimeFormat::resolve(
+                        candidate,
+                        app_locale,
+                        system_snapshot.clone(),
+                    )
+                    .formatter()
+                    .format_time(
+                        DATE_TIME_OPTION_SAMPLE.time,
+                        SecondsOverride::FollowPreference,
+                    );
+                    format!("{label} ({sample})")
+                })
+                .collect();
+            let seconds_selected = dt_settings.seconds_display.index();
+            sec.card_highlighted(
+                mix_key(mod_key, 0x204),
+                SettingsIconSlot::fluent(FluentIcon::History),
+                strings.date_time_seconds_display_label,
+                strings.date_time_seconds_display_description,
+                hl("language.date_time.seconds_display"),
+                |right, _| {
+                    let mut desc = SelectDesc::new(Rect::ZERO, seconds_options);
+                    desc.initial_selection = Some(seconds_selected);
+                    right.unscoped(|ui| {
+                        ui.select_action(SETTINGS_SELECT_SECONDS_DISPLAY_KEY, desc, move |idx| {
+                            let mut next = dt_settings;
+                            next.seconds_display = TimeSecondsPreference::from_index(idx);
+                            SettingsEvent::DateTimeFormatChanged(next)
+                        });
+                    });
+                },
+            );
+        },
+    );
 
     hooks.render_slot(
         col,

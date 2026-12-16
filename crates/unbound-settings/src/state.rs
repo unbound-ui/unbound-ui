@@ -10,8 +10,9 @@ use unbound_input::FocusVisualPolicy;
 use unbound_math::color::Color;
 use unbound_theme::{
     AccentBrand, BackgroundSettings, CornerSettings, DEFAULT_OUTLINE_OUTSET_GAP,
-    DEFAULT_OUTLINE_PRIMARY_WIDTH, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings,
-    OutlineMetrics, OutlineSettings, SurfaceStyle, ThemeKind, ThemePreference,
+    DEFAULT_OUTLINE_PRIMARY_WIDTH, DateTimeFormatSettings, FontSettings, MAX_APP_ZOOM,
+    MIN_APP_ZOOM, MotionSettings, OutlineMetrics, OutlineSettings, SurfaceStyle, ThemeKind,
+    ThemePreference,
 };
 
 use super::module::BuiltinSettingsModule;
@@ -292,12 +293,16 @@ impl DisplaySettings {
 pub struct LanguageSettings {
     /// 当前选中的语言标签（默认 `"auto"` 跟随系统，或标准 BCP-47 标签如 `"en-US"`、`"zh-CN"`）。
     pub locale_tag: String,
+    /// 日期与时间显示格式配置（四维正交纯数据模型；历史配置缺失该字段时无损回退默认跟随系统）。
+    #[serde(default)]
+    pub date_time: DateTimeFormatSettings,
 }
 
 impl Default for LanguageSettings {
     fn default() -> Self {
         Self {
             locale_tag: DEFAULT_LOCALE_TAG.to_owned(),
+            date_time: DateTimeFormatSettings::default(),
         }
     }
 }

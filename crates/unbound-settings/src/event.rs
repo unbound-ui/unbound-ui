@@ -12,8 +12,8 @@ use unbound_math::Rect;
 use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};
 use unbound_theme::{
     BackgroundSettings, CornerPreset, CornerRadiusScale, DEFAULT_OUTLINE_OUTSET_GAP,
-    DEFAULT_OUTLINE_PRIMARY_WIDTH, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings,
-    SurfaceStyle, ThemePreference,
+    DEFAULT_OUTLINE_PRIMARY_WIDTH, DateTimeFormatSettings, FontSettings, MAX_APP_ZOOM,
+    MIN_APP_ZOOM, MotionSettings, SurfaceStyle, ThemePreference,
 };
 use unbound_widgets::{
     PageTransitionState, PageTransitionTransform, PersistKey, ReorderableListController,
@@ -96,6 +96,8 @@ pub enum SettingsEvent {
     FontChanged(FontSettings),
     /// 变更当前显示语言的 BCP-47 标签。
     LocaleChanged(String),
+    /// 变更日期与时间显示格式配置（四维正交设置整体归约）。
+    DateTimeFormatChanged(DateTimeFormatSettings),
     /// 变更动效速度、减弱动态效果与平滑滚动配置。
     MotionChanged(MotionSettings),
 
@@ -626,6 +628,9 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
                 state.language.locale_tag = trimmed.to_owned();
             }
         }
+        SettingsEvent::DateTimeFormatChanged(date_time) => {
+            state.language.date_time = *date_time;
+        }
         SettingsEvent::MotionChanged(motion) => {
             state.motion = motion.clone();
         }
@@ -721,4 +726,5 @@ pub fn apply_settings_to_context(
     let _ = ctx.set_font_scale(state.display.font.clamped_scale());
     ctx.apply_motion_settings(&state.motion);
     ctx.set_devtools_policy(state.prompts_and_behavior.devtools_policy);
+    let _ = ctx.set_date_time_format_settings(state.language.date_time);
 }

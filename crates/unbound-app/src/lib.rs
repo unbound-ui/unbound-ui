@@ -100,6 +100,23 @@ pub mod control_plane_types;
 pub mod crash;
 #[cfg(feature = "control-plane")]
 pub mod ctl;
+pub mod date_time;
+pub use date_time::{
+    CalendarDate, DateComponentOrder, DateFormatPreference, DateTimeFormatSettings,
+    DateTimeFormatter, DateTimeParts, DateTimeRegionPolicy, ParsedRfc3339, PlatformDateOrder,
+    PlatformDateTimeFormat, PlatformDateTimeParts, ResolvedDateTimeFormat, SecondsOverride,
+    SystemDateTimeFormat, TimeClockPreference, TimeSecondsPreference, WallTime, Weekday,
+    am_pm_labels, civil_date_time_from_unix_secs, current_local_date_time,
+    date_time_parts_from_platform, date_time_parts_to_platform, format_rfc3339_local,
+    format_rfc3339_local_with, format_system_time, format_system_time_with, format_unix_timestamp,
+    format_unix_timestamp_with, global_date_time_format, global_date_time_format_fingerprint,
+    is_global_date_time_format_initialized, local_date_time_from_unix_secs, month_long_name,
+    month_short_name, parse_datetime_format_override, parse_iso8601_date,
+    parse_posix_date_time_format, parse_posix_time_locale_env, parse_rfc3339,
+    parse_win32_date_time_format, platform_system_date_time_format, probe_system_date_time_format,
+    set_global_date_time_format, system_date_time_format_from_platform, weekday_long_name,
+    weekday_short_name,
+};
 mod dialogs;
 pub use dialogs::{
     AlertDialogAction, AlertDialogCheckbox, AlertDialogDesc, AlertDialogSeverity, AlertFocus,
@@ -2382,6 +2399,12 @@ pub struct AppContext {
     scale_osd: scale_osd::ManagedScaleOsd,
     /// 应用内建的国际化资源包与当前语言区域（默认 `en-US`）。
     pub i18n: Rc<RefCell<I18nBundle>>,
+    /// 用户日期与时间格式四维设置（区域策略、日期样式、时钟制式、秒数显示）。
+    date_time_format_settings: DateTimeFormatSettings,
+    /// 操作系统原生日期与时间格式快照（由启动探测与 `"intl"` 热刷新维护）。
+    system_date_time_format: SystemDateTimeFormat,
+    /// 结合用户设置、应用语种与系统快照解析后的当前生效日期时间格式。
+    resolved_date_time_format: ResolvedDateTimeFormat,
     /// 东亚文字显式绑定的系统字体族（`None` 表示按文本内容自动判定）。
     ///
     /// 界面语言切换时必须同步：简中 / 繁中 / 日文 / 韩文的汉字字形各不相同，
@@ -2588,6 +2611,13 @@ impl AppContext {
     /// 构造默认应用上下文（供测试与扩展设置系统 crate 复用）。
     #[must_use]
     pub fn new(viewport: Vec2) -> Self {
+        let date_time_format_settings = DateTimeFormatSettings::default();
+        let system_date_time_format = crate::date_time::probe_system_date_time_format();
+        let resolved_date_time_format = ResolvedDateTimeFormat::resolve(
+            date_time_format_settings,
+            Locale::EnUs,
+            system_date_time_format.clone(),
+        );
         Self {
             viewport,
             theme: ThemeKind::Dark,
@@ -2650,6 +2680,9 @@ impl AppContext {
             scale_osd_remaining: 0.0,
             scale_osd: scale_osd::ManagedScaleOsd::new(),
             i18n: Rc::new(RefCell::new(I18nBundle::with_locale(Locale::EnUs))),
+            date_time_format_settings,
+            system_date_time_format,
+            resolved_date_time_format,
             cjk_family: None,
             ui_font_family: None,
             mono_font_family: None,
@@ -2988,6 +3021,7 @@ impl AppContext {
     /// 切换当前激活的语言区域（支持传入 `"en-US"` / `"zh-CN"` 等标签）。
     pub fn set_locale(&mut self, locale: impl Into<String>) {
         self.i18n.borrow_mut().set_locale(locale);
+        let _ = self.recompute_date_time_format();
     }
 
     /// 指定东亚文字使用的系统字体族。
@@ -3007,6 +3041,141 @@ impl AppContext {
     /// 通过强类型 [`Locale`] 枚举切换当前激活的语言区域。
     pub fn set_locale_enum(&mut self, locale: Locale) {
         self.i18n.borrow_mut().set_locale_enum(locale);
+        let _ = self.recompute_date_time_format();
+    }
+
+    /// 重新解析当前生效日期时间格式并同步至全局共享格式状态，返回指纹是否发生变化。
+    fn recompute_date_time_format(&mut self) -> bool {
+        let app_locale = self.locale();
+        let next = ResolvedDateTimeFormat::resolve(
+            self.date_time_format_settings,
+            app_locale,
+            self.system_date_time_format.clone(),
+        );
+        let changed = next.fingerprint() != self.resolved_date_time_format.fingerprint();
+        self.resolved_date_time_format = next.clone();
+        set_global_date_time_format(next);
+        changed
+    }
+
+    /// 获取当前日期与时间格式四维设置。
+    #[must_use]
+    pub const fn date_time_format_settings(&self) -> DateTimeFormatSettings {
+        self.date_time_format_settings
+    }
+
+    /// 更新用户日期与时间格式四维设置并同步全局格式器；返回生效指纹是否变化。
+    pub fn set_date_time_format_settings(&mut self, settings: DateTimeFormatSettings) -> bool {
+        self.date_time_format_settings = settings;
+        self.recompute_date_time_format()
+    }
+
+    /// 获取当前缓存的操作系统原生日期时间格式快照。
+    #[must_use]
+    pub const fn system_date_time_format(&self) -> &SystemDateTimeFormat {
+        &self.system_date_time_format
+    }
+
+    /// 显式注入操作系统日期时间格式快照并同步全局格式器（供热刷新与确定性测试使用）；返回生效指纹是否变化。
+    pub fn set_system_date_time_format(&mut self, snapshot: SystemDateTimeFormat) -> bool {
+        self.system_date_time_format = snapshot;
+        self.recompute_date_time_format()
+    }
+
+    /// 重新探测操作系统原生日期时间格式并刷新生效快照与全局格式器；返回生效指纹是否变化。
+    pub fn refresh_system_date_time_format(&mut self) -> bool {
+        let snapshot = crate::date_time::probe_system_date_time_format();
+        self.set_system_date_time_format(snapshot)
+    }
+
+    /// 获取当前已解析生效的 [`ResolvedDateTimeFormat`]。
+    #[must_use]
+    pub const fn resolved_date_time_format(&self) -> &ResolvedDateTimeFormat {
+        &self.resolved_date_time_format
+    }
+
+    /// 获取当前生效日期时间格式的确定性 64 位指纹（供 [`ViewContext`] 与 [`MemoContextStamp`] 消费）。
+    #[must_use]
+    pub const fn date_time_format_fingerprint(&self) -> u64 {
+        self.resolved_date_time_format.fingerprint()
+    }
+
+    /// 基于当前上下文生效格式构造 [`DateTimeFormatter`]。
+    #[must_use]
+    pub fn date_time_formatter(&self) -> DateTimeFormatter {
+        self.resolved_date_time_format.formatter()
+    }
+
+    /// 按当前上下文生效格式格式化日期。
+    #[must_use]
+    pub fn format_date(&self, date: CalendarDate) -> String {
+        self.date_time_formatter().format_date(date)
+    }
+
+    /// 按当前上下文生效格式格式化挂钟时间。
+    #[must_use]
+    pub fn format_time(&self, time: WallTime, seconds_override: SecondsOverride) -> String {
+        self.date_time_formatter()
+            .format_time(time, seconds_override)
+    }
+
+    /// 按当前上下文生效格式格式化日期时间组合。
+    #[must_use]
+    pub fn format_date_time(
+        &self,
+        parts: DateTimeParts,
+        seconds_override: SecondsOverride,
+    ) -> String {
+        self.date_time_formatter()
+            .format_date_time(parts, seconds_override)
+    }
+
+    /// 按当前上下文生效格式格式化日期区间。
+    #[must_use]
+    pub fn format_date_range(&self, start: CalendarDate, end: CalendarDate) -> String {
+        self.date_time_formatter().format_date_range(start, end)
+    }
+
+    /// 按当前上下文生效格式与操作系统本地时区格式化 Unix 秒级时间戳。
+    #[must_use]
+    pub fn format_unix_timestamp(
+        &self,
+        unix_secs: i64,
+        seconds_override: SecondsOverride,
+    ) -> Option<String> {
+        crate::date_time::format_unix_timestamp_with(
+            &self.resolved_date_time_format,
+            unix_secs,
+            seconds_override,
+        )
+    }
+
+    /// 按当前上下文生效格式与操作系统本地时区格式化 [`std::time::SystemTime`]。
+    #[must_use]
+    pub fn format_system_time(
+        &self,
+        time: std::time::SystemTime,
+        seconds_override: SecondsOverride,
+    ) -> Option<String> {
+        crate::date_time::format_system_time_with(
+            &self.resolved_date_time_format,
+            time,
+            seconds_override,
+        )
+    }
+
+    /// 按当前上下文生效格式与操作系统本地时区解析并格式化 RFC3339 / ISO-8601 字符串。
+    #[must_use]
+    pub fn format_rfc3339_local(
+        &self,
+        input: &str,
+        seconds_override: SecondsOverride,
+    ) -> Option<String> {
+        crate::date_time::format_rfc3339_local_with(
+            &self.resolved_date_time_format,
+            input,
+            seconds_override,
+        )
     }
 
     /// 按键翻译文本，若未命中则回退至 fallback 语言或原键名。
@@ -5322,6 +5491,8 @@ pub struct ViewContext {
     pub locale: Locale,
     /// 当前激活区域的阅读布局方向（LTR / RTL）。
     pub direction: LayoutDirection,
+    /// 当前生效日期时间格式指纹（ADR-0130，参与 [`MemoContextStamp`] 自动缓存失效）。
+    pub date_time_format_fingerprint: u64,
     /// 当前操作系统 DPI 缩放比例。
     pub os_scale: f32,
     /// 自运行时启动以来累计流逝时间（秒），与 [`AppContext::time`] 同步。
@@ -20459,6 +20630,7 @@ impl<A: Application> AppRuntime<A> {
             active_caption_buttons_width: 0.0,
             locale: self.ctx.i18n.borrow().active_locale_enum(),
             direction: self.ctx.i18n.borrow().direction(),
+            date_time_format_fingerprint: self.ctx.date_time_format_fingerprint(),
             os_scale: self.ctx.os_scale,
             elapsed_secs: self.time,
             ui_scale: self.ctx.ui_scale,
@@ -24030,6 +24202,43 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
+    /// 更新用户日期与时间格式设置；仅当生效指纹变化时标记布局/文本/重绘脏标志并自动令 `memo` 失效。
+    pub fn set_date_time_format_settings(
+        &mut self,
+        settings: DateTimeFormatSettings,
+    ) -> DirtyFlags {
+        if self.ctx.set_date_time_format_settings(settings) {
+            let flags = DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::TEXT;
+            self.mark(flags);
+            flags
+        } else {
+            DirtyFlags::NONE
+        }
+    }
+
+    /// 显式注入操作系统日期时间格式快照；仅当生效指纹变化时标记脏标志并自动令 `memo` 失效。
+    pub fn set_system_date_time_format(&mut self, snapshot: SystemDateTimeFormat) -> DirtyFlags {
+        if self.ctx.set_system_date_time_format(snapshot) {
+            let flags = DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::TEXT;
+            self.mark(flags);
+            flags
+        } else {
+            DirtyFlags::NONE
+        }
+    }
+
+    /// 响应操作系统区域/日期时间格式变更事件（如 Win32 `WM_SETTINGCHANGE("intl")`），
+    /// 重新探测系统格式并在生效指纹变化时触发重绘与 `memo` 自动失效。
+    pub fn notify_locale_format_changed(&mut self) -> DirtyFlags {
+        if self.ctx.refresh_system_date_time_format() {
+            let flags = DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::TEXT;
+            self.mark(flags);
+            flags
+        } else {
+            DirtyFlags::NONE
+        }
+    }
+
     /// 应用是否声明跟随操作系统明暗设置。
     #[must_use]
     pub const fn follows_system_theme(&self) -> bool {
@@ -25429,6 +25638,7 @@ impl<A: Application> AppRuntime<A> {
                 active_caption_buttons_width: self.ctx.active_caption_buttons_width,
                 locale: self.ctx.i18n.borrow().active_locale_enum(),
                 direction: self.ctx.i18n.borrow().direction(),
+                date_time_format_fingerprint: self.ctx.date_time_format_fingerprint(),
                 os_scale: self.ctx.os_scale,
                 elapsed_secs: self.time,
                 ui_scale: self.ctx.ui_scale,
