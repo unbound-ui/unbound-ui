@@ -47,6 +47,115 @@ pub fn clamp(v: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+/// 无 panic 安全的浮点数钳制原语。
+///
+/// 与标准库 [`f32::clamp`] 不同，本函数绝不因 `min > max` 或 `NaN` 触发 panic，
+/// 且在任何输入组合下均返回有限浮点数：
+/// - 当 `min` 与 `max` 均非 `NaN` 且 `min > max` 时，视为可用空间上限不足，直接收敛至 `max`；
+/// - 当 `val` 为 `NaN` 时，优先回退到有效下界，若边界均非有限则回退为 `0.0`；
+/// - 当 `val` 为 `±Inf` 时，按有效有限边界截断，边界非有限时回退为 `0.0`；
+/// - 当 `min` 或 `max` 为 `NaN` 时忽略该无效边界，仅应用另一侧有效边界。
+#[inline]
+#[must_use]
+pub fn clamp_safe(val: f32, min: f32, max: f32) -> f32 {
+    let has_min = !min.is_nan();
+    let has_max = !max.is_nan();
+
+    let (lo, hi) = match (has_min, has_max) {
+        (true, true) => {
+            if min > max {
+                (max, max)
+            } else {
+                (min, max)
+            }
+        }
+        (true, false) => (min, f32::INFINITY),
+        (false, true) => (f32::NEG_INFINITY, max),
+        (false, false) => {
+            return if val.is_finite() { val } else { 0.0 };
+        }
+    };
+
+    if val.is_nan() {
+        if lo.is_finite() {
+            return lo;
+        }
+        if hi.is_finite() {
+            return hi;
+        }
+        return 0.0;
+    }
+
+    let clamped = if val < lo {
+        lo
+    } else if val > hi {
+        hi
+    } else {
+        val
+    };
+
+    if clamped.is_finite() {
+        clamped
+    } else if lo.is_finite() {
+        lo
+    } else if hi.is_finite() {
+        hi
+    } else {
+        0.0
+    }
+}
+
+/// [`clamp_safe`] 的 `f64` 版本，供表单数值字段与高精度外部范围校验使用。
+#[inline]
+#[must_use]
+pub fn clamp_safe_f64(val: f64, min: f64, max: f64) -> f64 {
+    let has_min = !min.is_nan();
+    let has_max = !max.is_nan();
+
+    let (lo, hi) = match (has_min, has_max) {
+        (true, true) => {
+            if min > max {
+                (max, max)
+            } else {
+                (min, max)
+            }
+        }
+        (true, false) => (min, f64::INFINITY),
+        (false, true) => (f64::NEG_INFINITY, max),
+        (false, false) => {
+            return if val.is_finite() { val } else { 0.0 };
+        }
+    };
+
+    if val.is_nan() {
+        if lo.is_finite() {
+            return lo;
+        }
+        if hi.is_finite() {
+            return hi;
+        }
+        return 0.0;
+    }
+
+    let clamped = if val < lo {
+        lo
+    } else if val > hi {
+        hi
+    } else {
+        val
+    };
+
+    if clamped.is_finite() {
+        clamped
+    } else if lo.is_finite() {
+        lo
+    } else if hi.is_finite() {
+        hi
+    } else {
+        0.0
+    }
+}
+
 /// 纯线性插值：当 `t` 超出 `0..=1` 时不限制过冲——弹簧动画依赖过冲，
 /// 因此此处保留朴素线性插值。
 #[inline]
@@ -119,5 +228,65 @@ mod tests {
     fn chunk_constants_are_consistent() {
         assert_eq!(CHUNK_SIZE * INV_CHUNK_SIZE, 1.0);
         assert_eq!(CHUNK_SIZE, 4096.0);
+    }
+
+    #[test]
+    fn clamp_safe_handles_normal_and_inverted_ranges() {
+        assert_eq!(clamp_safe(5.0, 0.0, 10.0), 5.0);
+        assert_eq!(clamp_safe(-2.0, 0.0, 10.0), 0.0);
+        assert_eq!(clamp_safe(18.0, 0.0, 10.0), 10.0);
+
+        // `min > max` 时不 panic，并尊重可用上限 `max`。
+        assert_eq!(clamp_safe(50.0, 40.0, 36.0), 36.0);
+        assert_eq!(clamp_safe(10.0, 40.0, 36.0), 36.0);
+        assert_eq!(clamp_safe(38.0, 40.0, 36.0), 36.0);
+    }
+
+    #[test]
+    fn clamp_safe_handles_nan_and_infinities_without_panicking() {
+        assert_eq!(clamp_safe(f32::NAN, 10.0, 20.0), 10.0);
+        assert_eq!(clamp_safe(f32::NAN, 40.0, 36.0), 36.0);
+        assert_eq!(clamp_safe(f32::NAN, f32::NEG_INFINITY, 20.0), 20.0);
+        assert_eq!(clamp_safe(f32::NAN, f32::NAN, f32::NAN), 0.0);
+
+        assert_eq!(clamp_safe(f32::INFINITY, 10.0, 20.0), 20.0);
+        assert_eq!(clamp_safe(f32::NEG_INFINITY, 10.0, 20.0), 10.0);
+        assert_eq!(clamp_safe(f32::INFINITY, 10.0, f32::INFINITY), 10.0);
+        assert_eq!(clamp_safe(f32::NEG_INFINITY, f32::NEG_INFINITY, 20.0), 20.0);
+        assert_eq!(
+            clamp_safe(f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY),
+            0.0
+        );
+
+        assert_eq!(clamp_safe(5.0, f32::NAN, 10.0), 5.0);
+        assert_eq!(clamp_safe(15.0, f32::NAN, 10.0), 10.0);
+        assert_eq!(clamp_safe(5.0, 10.0, f32::NAN), 10.0);
+        assert_eq!(clamp_safe(5.0, f32::NAN, f32::NAN), 5.0);
+
+        // 穷举非有限组合均返回有限值。
+        let samples = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -10.0, 0.0, 10.0];
+        for &v in &samples {
+            for &lo in &samples {
+                for &hi in &samples {
+                    assert!(
+                        clamp_safe(v, lo, hi).is_finite(),
+                        "clamp_safe({v}, {lo}, {hi}) must be finite"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clamp_safe_f64_handles_inverted_and_non_finite_bounds() {
+        assert_eq!(clamp_safe_f64(5.0, 0.0, 10.0), 5.0);
+        assert_eq!(clamp_safe_f64(50.0, 100.0, 10.0), 10.0);
+        assert_eq!(clamp_safe_f64(f64::NAN, 10.0, 20.0), 10.0);
+        assert_eq!(clamp_safe_f64(f64::INFINITY, 10.0, 20.0), 20.0);
+        assert_eq!(clamp_safe_f64(f64::NEG_INFINITY, 10.0, 20.0), 10.0);
+        assert_eq!(
+            clamp_safe_f64(f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY),
+            0.0
+        );
     }
 }

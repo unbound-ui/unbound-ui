@@ -14,7 +14,7 @@ use unbound_input::{
     CursorKind, FocusId, FocusNode, FocusScope, HitRegion, RovingOrientation, RovingPolicy,
     ScopeId, TabNavigationMode,
 };
-use unbound_math::{Rect, Vec2, f16};
+use unbound_math::{Rect, Vec2, clamp_safe, f16};
 use unbound_text::SpanColor;
 use unbound_theme::Token;
 
@@ -560,7 +560,8 @@ impl VerticalTabStripLayout {
                         } else {
                             tag.title.trim().chars().count()
                         };
-                        let pill_w = ((display_len as f32) * 7.2 + 30.0).clamp(40.0, max_pill_w);
+                        let pill_w =
+                            clamp_safe((display_len as f32) * 7.2 + 30.0, 40.0, max_pill_w);
                         let pill_h = 22.0_f32.min(header_raw.size.y);
                         let pill_y = header_raw.origin.y + (header_raw.size.y - pill_h) * 0.5;
                         let pill_r = clip_rect_vertical(

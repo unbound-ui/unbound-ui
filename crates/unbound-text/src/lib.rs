@@ -31,6 +31,7 @@ pub mod capabilities;
 pub mod composite;
 #[cfg(all(windows, feature = "backend-directwrite"))]
 pub mod directwrite;
+pub(crate) mod directwrite_guard;
 pub mod glyph;
 pub mod pinyin;
 pub mod pinyin_data;
