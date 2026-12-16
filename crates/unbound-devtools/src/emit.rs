@@ -4585,7 +4585,7 @@ fn emit_styles_tab(
             );
             let reset_desc = ButtonDesc::new(reset_rect, strings.clear_overrides)
                 .with_variant(ButtonVariant::Subtle)
-                .with_radius(3.0);
+                .with_radius(4.0);
             emit_native_button_with_tokens(
                 out,
                 emitter,
@@ -4824,7 +4824,7 @@ fn emit_styles_tab(
         let copy_label = if copied { strings.copied } else { strings.copy };
         let copy_desc = ButtonDesc::new(copy_rect, copy_label)
             .with_variant(ButtonVariant::Secondary)
-            .with_radius(3.0);
+            .with_radius(4.0);
         emit_native_button(
             out,
             emitter,
@@ -4853,7 +4853,7 @@ fn emit_styles_tab(
         };
         let summary_desc = ButtonDesc::new(summary_rect, summary_label)
             .with_variant(ButtonVariant::Secondary)
-            .with_radius(3.0);
+            .with_radius(4.0);
         emit_native_button(
             out,
             emitter,
@@ -5715,7 +5715,7 @@ fn emit_events_and_health_tab(
                     let jump_key = devtools_event_jump_key(orig_idx);
                     let jump_desc = ButtonDesc::new(jump_rect, strings.inspect_target)
                         .with_variant(ButtonVariant::Secondary)
-                        .with_radius(3.0);
+                        .with_radius(4.0);
                     let mut jump_tokens = soft_primary_button_tokens();
                     jump_tokens.border = Token::PRIMARY;
                     emit_native_button_with_tokens(
@@ -6044,7 +6044,7 @@ fn emit_breadcrumb_bar(
         let crumb_key = devtools_breadcrumb_node_key(node_idx);
         let crumb_desc = ButtonDesc::new(btn_rect, "")
             .with_variant(ButtonVariant::Subtle)
-            .with_radius(3.0);
+            .with_radius(4.0);
         let hovered = state.hovered_key == Some(crumb_key);
         if is_selected {
             emit_native_button_with_tokens(

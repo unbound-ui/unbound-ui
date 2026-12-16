@@ -1640,7 +1640,7 @@ mod tests {
         assert_eq!(nav.radius, 4.0);
         assert_eq!(desc().compact().radius, 4.0);
         assert_eq!(ButtonDesc::icon_btn("X").radius, 4.0);
-        #[allow(deprecated)]
+        #[expect(deprecated)]
         {
             let active_filter = ButtonDesc::pill_filter("All", true);
             assert_eq!(active_filter.radius, 4.0);

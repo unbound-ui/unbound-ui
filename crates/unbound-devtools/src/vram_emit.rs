@@ -2734,7 +2734,7 @@ fn emit_vram_list_pane(
                     .with_variant(ButtonVariant::Secondary)
                     .with_radius(4.0);
                 let mut tokens = soft_primary_button_tokens();
-                tokens.border = Token::PRIMARY;
+                tokens.border = Token::CONTROL_STROKE_SUBTLE;
                 emit_native_button_with_tokens(
                     out,
                     emitter,

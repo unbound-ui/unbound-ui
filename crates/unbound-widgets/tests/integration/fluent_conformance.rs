@@ -16,9 +16,201 @@ use std::path::PathBuf;
 use unbound_widgets::WidgetCatalogId;
 use unbound_widgets::canonical::{ControlClass, EXCLUSIVE_COUNT};
 
-/// 去掉单元测试区段，避免把测试里的示意数值当成生产样式。
-fn production_source(source: &str) -> &str {
-    source.split("#[cfg(test)]").next().unwrap_or(source)
+/// 跳过注释、字符串与字符字面量，返回推进后的字节下标。
+fn skip_non_code(source: &str, mut i: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let n = bytes.len();
+    if i >= n {
+        return None;
+    }
+    // 单行注释
+    if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+        i += 2;
+        while i < n && bytes[i] != b'\n' {
+            i += 1;
+        }
+        return Some(i);
+    }
+    // 块注释（支持嵌套）
+    if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+        let mut depth = 1usize;
+        i += 2;
+        while i < n && depth > 0 {
+            if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                depth += 1;
+                i += 2;
+            } else if i + 1 < n && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                depth -= 1;
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        return Some(i);
+    }
+    // 原始字符串 r#"..."# / br#"..."#
+    let raw_start = if bytes[i] == b'r' {
+        Some(i + 1)
+    } else if i + 1 < n && bytes[i] == b'b' && bytes[i + 1] == b'r' {
+        Some(i + 2)
+    } else {
+        None
+    };
+    if let Some(mut j) = raw_start {
+        let mut hashes = 0usize;
+        while j < n && bytes[j] == b'#' {
+            hashes += 1;
+            j += 1;
+        }
+        if j < n && bytes[j] == b'"' {
+            j += 1;
+            while j < n {
+                if bytes[j] == b'"' {
+                    let mut matched = 0usize;
+                    while matched < hashes && j + 1 + matched < n && bytes[j + 1 + matched] == b'#'
+                    {
+                        matched += 1;
+                    }
+                    if matched == hashes {
+                        return Some(j + 1 + hashes);
+                    }
+                }
+                j += 1;
+            }
+            return Some(n);
+        }
+    }
+    // 普通字符串 "..." / b"..."
+    let str_start = if bytes[i] == b'"' {
+        Some(i + 1)
+    } else if i + 1 < n && bytes[i] == b'b' && bytes[i + 1] == b'"' {
+        Some(i + 2)
+    } else {
+        None
+    };
+    if let Some(mut j) = str_start {
+        while j < n {
+            if bytes[j] == b'\\' {
+                j += 2;
+            } else if bytes[j] == b'"' {
+                return Some(j + 1);
+            } else {
+                j += 1;
+            }
+        }
+        return Some(n);
+    }
+    // 字符字面量 'x' / '\x' / b'x'（避开生命周期标注）
+    let char_start = if bytes[i] == b'\'' {
+        Some(i + 1)
+    } else if i + 1 < n && bytes[i] == b'b' && bytes[i + 1] == b'\'' {
+        Some(i + 2)
+    } else {
+        None
+    };
+    if let Some(j) = char_start {
+        if j < n && bytes[j] == b'\\' {
+            let mut k = j + 2;
+            while k < n && k <= j + 10 {
+                if bytes[k] == b'\'' {
+                    return Some(k + 1);
+                }
+                k += 1;
+            }
+        } else if let Some(ch) = source.get(j..).and_then(|rest| rest.chars().next()) {
+            let next = j + ch.len_utf8();
+            if ch != '\'' && ch != '\n' && next < n && bytes[next] == b'\'' {
+                return Some(next + 1);
+            }
+        }
+    }
+    None
+}
+
+/// 按大括号块层级跳过每个 `#[cfg(test)]` 模块或条目，保留其余生产源码，
+/// 避免文件中部的单函数 `#[cfg(test)]` 测试探针截断后半段生产代码。
+fn production_source(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0usize;
+
+    while i < n {
+        if let Some(next) = skip_non_code(source, i) {
+            out.push_str(&source[i..next]);
+            i = next;
+            continue;
+        }
+        if bytes[i..].starts_with(b"#[cfg(test)]") {
+            i += b"#[cfg(test)]".len();
+            let mut brace_depth = 0usize;
+            let mut bracket_depth = 0usize;
+            let mut paren_depth = 0usize;
+            let mut seen_brace = false;
+            while i < n {
+                if let Some(next) = skip_non_code(source, i) {
+                    for &b in &bytes[i..next] {
+                        if b == b'\n' {
+                            out.push('\n');
+                        }
+                    }
+                    i = next;
+                    continue;
+                }
+                match bytes[i] {
+                    b'{' => {
+                        brace_depth += 1;
+                        seen_brace = true;
+                        i += 1;
+                    }
+                    b'}' => {
+                        brace_depth = brace_depth.saturating_sub(1);
+                        i += 1;
+                        if seen_brace && brace_depth == 0 {
+                            break;
+                        }
+                    }
+                    b'[' => {
+                        bracket_depth += 1;
+                        i += 1;
+                    }
+                    b']' => {
+                        bracket_depth = bracket_depth.saturating_sub(1);
+                        i += 1;
+                    }
+                    b'(' => {
+                        paren_depth += 1;
+                        i += 1;
+                    }
+                    b')' => {
+                        paren_depth = paren_depth.saturating_sub(1);
+                        i += 1;
+                    }
+                    b';' if !seen_brace
+                        && brace_depth == 0
+                        && bracket_depth == 0
+                        && paren_depth == 0 =>
+                    {
+                        i += 1;
+                        break;
+                    }
+                    b'\n' => {
+                        out.push('\n');
+                        i += 1;
+                    }
+                    _ => {
+                        i += 1;
+                    }
+                }
+            }
+            continue;
+        }
+        let ch = source[i..].chars().next().expect("valid utf-8 boundary");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
 }
 
 /// 提取形如 `radius: 12.0`、`.with_radius(6.0)` 与 `.radius(6.0)` 的字面量。
@@ -41,6 +233,43 @@ fn radius_literals(source: &str) -> Vec<&str> {
         }
     }
     literals
+}
+
+#[test]
+fn production_source_skips_mid_file_cfg_test_items_without_truncating_tail() {
+    let sample = r#"
+fn before() {
+    let _ = desc.with_radius(4.0);
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn test_probe() -> [u8; 2] {
+    let _ = "{";
+    let _ = desc.with_radius(3.0);
+    [0, 1]
+}
+
+fn after() {
+    let _ = desc.with_radius(3.0);
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod inline_tests {
+    fn dummy() {
+        let _ = desc.with_radius(13.0);
+    }
+}
+"#;
+    let prod = production_source(sample);
+    assert!(prod.contains("fn before()"));
+    assert!(!prod.contains("fn test_probe"));
+    assert!(prod.contains("fn after()"));
+    assert!(!prod.contains("mod inline_tests"));
+    assert_eq!(radius_literals(&prod), vec!["4.0", "3.0"]);
 }
 
 #[test]
@@ -101,7 +330,7 @@ fn exclusive_controls_never_hardcode_colors_or_off_ladder_radii() {
             {
                 failures.push(format!("{}: hardcoded color constructor", path.display()));
             }
-            for literal in radius_literals(source) {
+            for literal in radius_literals(&source) {
                 // 统一补齐小数形式后比较：`0` 与 `0.0` 等价，`4.0` 与 `4` 等价。
                 let normalized = literal.trim_end_matches(".0");
                 if normalized != "0" && normalized != "4" && normalized != "8" {
@@ -179,7 +408,7 @@ fn settings_and_devtools_forbid_pill_filter_and_off_ladder_radii() {
                     path.display()
                 ));
             }
-            for literal in radius_literals(prod) {
+            for literal in radius_literals(&prod) {
                 let normalized = literal.trim_end_matches(".0");
                 if forbidden_radii.contains(&normalized) {
                     failures.push(format!(

@@ -4584,7 +4584,7 @@ pub fn render_theme_preview_card_selector(
                                 let mut inner = RawNodeDesc::container()
                                     .width(Dim::px(6.0))
                                     .height(Dim::px(6.0))
-                                    .radius(3.0)
+                                    .radius(4.0)
                                     .fill_token(u32::from(Token::ON_PRIMARY.raw()))
                                     .opacity(if selected { 1.0 } else { 0.0 })
                                     .pointer_through();
