@@ -1325,6 +1325,14 @@ mod win32 {
         if busy {
             return;
         }
+        struct ModalBusyResetGuard;
+        impl Drop for ModalBusyResetGuard {
+            fn drop(&mut self) {
+                MODAL_FRAME_BUSY.with(|flag| flag.set(false));
+            }
+        }
+        let _busy_guard = ModalBusyResetGuard;
+
         MODAL_LAST_FRAME.with(|slot| slot.set(Some(now)));
         let cb_ptr = MODAL_FRAME_CALLBACK.with(std::cell::Cell::get);
         if let Some(ptr) = cb_ptr {
@@ -1333,7 +1341,6 @@ mod win32 {
                 (*ptr)(hwnd);
             }
         }
-        MODAL_FRAME_BUSY.with(|flag| flag.set(false));
     }
 
     pub(super) fn enable_per_monitor_v2_dpi() {
@@ -1802,6 +1809,23 @@ mod win32 {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        crate::crash_guard::guard_ffi_callback(
+            "wnd_proc",
+            || format!("hwnd=0x{:X} msg=0x{msg:04X}", hwnd.0 as usize),
+            || {
+                // SAFETY: 参数由 Win32 消息分发器直接传入，转发至内部处理函数。
+                unsafe { wnd_proc_inner(hwnd, msg, wparam, lparam) }
+            },
+            || {
+                // 模态缩放或拖拽循环中捕获 panic 后投递 `WM_CANCELMODE`，促使其立即退出并回到主循环上报。
+                // SAFETY: `PostMessageW` 异步投递标准取消模态消息，无重入风险。
+                let _ = unsafe { PostMessageW(Some(hwnd), WM_CANCELMODE, WPARAM(0), LPARAM(0)) };
+                LRESULT(0)
+            },
+        )
+    }
+
+    unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if msg == WM_NCCREATE {
             let cs = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
             if !cs.lpCreateParams.is_null() {
@@ -3834,6 +3858,7 @@ mod win32 {
                         DispatchMessageW(&msg);
                     }
                 }
+                crate::crash_guard::propagate_pending_ffi_panic();
                 if modal_exit {
                     break 'main_loop;
                 }

@@ -1046,12 +1046,19 @@ pub(crate) mod win32_monitors {
         _clip_rect: *mut RECT,
         lparam: LPARAM,
     ) -> BOOL {
-        if let Some(area) = query_hmonitor(hmonitor) {
-            // SAFETY: `lparam` 由 `all_monitors` 传入当前栈帧有效 `Vec<MonitorWorkArea>` 指针。
-            let list = unsafe { &mut *(lparam.0 as *mut Vec<MonitorWorkArea>) };
-            list.push(area);
-        }
-        BOOL(1)
+        crate::crash_guard::guard_ffi_callback(
+            "enum_monitor_proc",
+            || format!("hmonitor=0x{:X}", hmonitor.0 as usize),
+            || {
+                if let Some(area) = query_hmonitor(hmonitor) {
+                    // SAFETY: `lparam` 由 `all_monitors` 传入当前栈帧有效 `Vec<MonitorWorkArea>` 指针。
+                    let list = unsafe { &mut *(lparam.0 as *mut Vec<MonitorWorkArea>) };
+                    list.push(area);
+                }
+                BOOL(1)
+            },
+            || BOOL(0),
+        )
     }
 
     pub(crate) fn all_monitors() -> Vec<MonitorWorkArea> {

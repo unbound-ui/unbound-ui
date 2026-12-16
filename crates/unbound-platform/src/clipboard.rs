@@ -1867,10 +1867,18 @@ mod win32 {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        if msg == WM_CLIPBOARD_STA_CMD {
-            return LRESULT(0);
-        }
-        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        crate::crash_guard::guard_ffi_callback(
+            "sta_clipboard_wnd_proc",
+            || format!("hwnd=0x{:X} msg=0x{msg:04X}", hwnd.0 as usize),
+            || {
+                if msg == WM_CLIPBOARD_STA_CMD {
+                    return LRESULT(0);
+                }
+                // SAFETY: 其余 STA 隐藏窗消息交给系统默认窗口过程处理。
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            },
+            || LRESULT(0),
+        )
     }
 
     fn execute_sta_cmd(cmd: StaClipboardCmd) {

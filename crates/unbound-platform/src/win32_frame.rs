@@ -658,6 +658,27 @@ pub(crate) mod win32 {
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
+        uid: usize,
+        ref_data: usize,
+    ) -> LRESULT {
+        crate::crash_guard::guard_ffi_callback(
+            "custom_frame_subclass_proc",
+            || format!("hwnd=0x{:X} msg=0x{msg:04X}", hwnd.0 as usize),
+            || {
+                // SAFETY: 参数由 Win32 子类化链传入，转发至内部处理函数。
+                unsafe {
+                    custom_frame_subclass_proc_inner(hwnd, msg, wparam, lparam, uid, ref_data)
+                }
+            },
+            || LRESULT(0),
+        )
+    }
+
+    unsafe fn custom_frame_subclass_proc_inner(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
         _uid: usize,
         ref_data: usize,
     ) -> LRESULT {
