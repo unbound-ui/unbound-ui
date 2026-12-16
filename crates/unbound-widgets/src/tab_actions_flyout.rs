@@ -29,7 +29,10 @@ use unbound_theme::Token;
 use unbound_workspace::{ClosedEntry, ClosedTabHistory};
 
 use crate::icon_renderer::IconDrawCommand;
-use crate::overlay::{AnchoredFlyoutFrame, AnchoredFlyoutStyle, FixedRowVirtualWindow, Placement};
+use crate::overlay::{
+    AnchoredFlyoutFrame, AnchoredFlyoutStyle, FixedRowVirtualWindow, OverlayPaddingPreset,
+    Placement,
+};
 use crate::primitive::{glyphs, glyphs_colored, instance, surface, surface_colored};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc};
 use crate::search_box::{
@@ -37,6 +40,7 @@ use crate::search_box::{
     SearchBoxOutcome, SearchBoxState, SearchBoxVisual, emit_search_box, reduce_search_box,
 };
 use crate::shortcut_hint::{ShortcutHintDesc, emit_shortcut_hint};
+use crate::surface_chrome::OverlayElevationTier;
 use crate::text_input::TextInputVisual;
 use crate::workspace_chrome::WorkspaceTabColorGroupTag;
 use crate::{
@@ -1126,9 +1130,8 @@ impl UiWidget for TabActionsFlyoutWidget {
 #[must_use]
 fn tab_actions_flyout_style() -> AnchoredFlyoutStyle {
     AnchoredFlyoutStyle::default()
-        .with_corner_radius(TAB_ACTIONS_FLYOUT_RADIUS)
-        .with_padding(TAB_ACTIONS_FLYOUT_PADDING)
-        .with_blur_radius(TAB_ACTIONS_FLYOUT_BLUR)
+        .with_padding_preset(OverlayPaddingPreset::Compact)
+        .with_elevation(OverlayElevationTier::Flyout)
 }
 
 #[allow(clippy::too_many_arguments)]

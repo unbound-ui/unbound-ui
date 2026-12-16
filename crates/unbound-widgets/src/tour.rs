@@ -9,14 +9,12 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{glyphs, outlined, surface};
-use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 气泡圆角。对齐 WinUI `OverlayCornerRadius = 8`（TeachingTip / Flyout 浮层）。
 const TOUR_BUBBLE_RADIUS: f32 = 8.0;
-/// 气泡海拔阴影模糊半径。
-const TOUR_BUBBLE_SHADOW: f32 = 16.0;
 /// 气泡内容内边距。WinUI `TeachingTipContentMargin` 为 12，此处统一到 Fluent 2 浮层的 16px 档。
 const TOUR_BUBBLE_PADDING: f32 = 16.0;
 /// 主按钮高度。对齐 WinUI 按钮的 `MinHeight = 32`（`DefaultButtonStyle`）。
@@ -214,7 +212,7 @@ pub fn emit_tour(
     let bubble_chrome = SurfaceChrome::overlay(bubble_r, desc.z + 2)
         .with_node(node)
         .with_radius(TOUR_BUBBLE_RADIUS)
-        .with_shadow(TOUR_BUBBLE_SHADOW)
+        .with_elevation(OverlayElevationTier::Flyout)
         .with_override_opt(desc.surface_override);
 
     let button_y = bubble_r.max().y - TOUR_BUBBLE_PADDING - TOUR_BUTTON_HEIGHT;

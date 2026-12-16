@@ -207,8 +207,8 @@ pub use shell::{
     push_widget_icon_command_with_opacity,
 };
 pub use surface_chrome::{
-    ResolvedSurfaceChrome, SurfaceChrome, SurfaceContext, SurfaceOverride, SurfaceRecipe,
-    SurfaceRole, SurfaceStyle,
+    OverlayElevationTier, ResolvedSurfaceChrome, SurfaceChrome, SurfaceContext, SurfaceOverride,
+    SurfaceRecipe, SurfaceRole, SurfaceStyle,
 };
 pub use surface_fill::{
     CheckerboardDesc, GradientDirection, GradientSurfaceDesc, checkerboard_cell_parity,
@@ -1724,6 +1724,7 @@ pub use path_picker::{
     evaluate_path_status, format_extension_list, normalize_accept_extensions, normalize_path_input,
     path_matches_accept_extensions, resolve_path_picker_compact, validate_path,
 };
+#[expect(deprecated)]
 pub use popup::{PopupDesc, emit_popup, emit_popup_with_shaper};
 pub use radio_buttons::{
     RadioButtonsDesc, emit_radio_buttons, emit_radio_buttons_with_shaper, reduce_radio_buttons_key,

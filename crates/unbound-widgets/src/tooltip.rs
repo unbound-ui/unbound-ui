@@ -32,7 +32,7 @@ use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::overlay::{place_tooltip_in_window, OverlayEntry, PlacedPopup, Placement, POPUP_GAP};
 use crate::primitive::glyphs as emit_glyphs;
-use crate::surface_chrome::SurfaceChrome;
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::shortcut_hint::{
     emit_shortcut_hint, emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc,
     ShortcutHintLayout,
@@ -47,7 +47,7 @@ pub const TOOLTIP_WARMUP_MS: f32 = 300.0;
 /// 自动换行后工具提示的最大宽度。对齐 WinUI `ToolTipMaxWidth = 320`。
 pub const TOOLTIP_MAX_WIDTH: f32 = 320.0;
 /// 工具提示轻量阴影模糊半径（逻辑像素），轻于 `Popover`（24px）与 `HoverCard`（22px）。
-pub const TOOLTIP_SHADOW: f32 = 8.0;
+pub const TOOLTIP_SHADOW: f32 = OverlayElevationTier::Tooltip.shadow_radius();
 /// 气泡圆角半径。对齐 WinUI `ControlCornerRadius = 4` 与 `parity` 基线。
 pub const TOOLTIP_RADIUS: f32 = 4.0;
 /// 气泡外描边宽度（逻辑像素）。对齐 WinUI 3 `SurfaceStroke`（1px 微描边）。
@@ -1357,7 +1357,7 @@ fn emit_tooltip_shell_only(
     let chrome = SurfaceChrome::overlay(rect, desc.z)
         .with_node(node)
         .with_radius(desc.radius)
-        .with_shadow(TOOLTIP_SHADOW)
+        .with_elevation(OverlayElevationTier::Tooltip)
         .with_border_width(TOOLTIP_BORDER_WIDTH);
 
     let a11y = unbound_a11y::A11yNode::new(Role::Tooltip, desc.a11y_label(), rect)

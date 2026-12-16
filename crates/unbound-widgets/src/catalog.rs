@@ -4781,8 +4781,11 @@ where
             crate::frame::emit_frame_with_shaper(node, &desc, state, &mut shape)
         }
         WidgetCatalogId::Popup => {
-            let desc = crate::popup::PopupDesc::default_parity(rect);
-            crate::popup::emit_popup_with_shaper(node, &desc, state, &mut shape)
+            #[expect(deprecated)]
+            {
+                let desc = crate::popup::PopupDesc::default_parity(rect);
+                crate::popup::emit_popup_with_shaper(node, &desc, state, &mut shape)
+            }
         }
         WidgetCatalogId::TitleBar => {
             let desc = crate::title_bar_widget::TitleBarWidgetDesc::default_parity(rect);

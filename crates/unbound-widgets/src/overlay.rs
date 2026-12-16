@@ -556,8 +556,9 @@ pub const ACRYLIC_SURFACE_GLAZE_OPACITY: f32 = 0.08;
 /// 应用内亚克力浮层标准圆角半径（对齐 WinUI 3 `OverlayCornerRadius = 8`）。
 pub const ACRYLIC_OVERLAY_RADIUS: f32 = 8.0;
 
-/// 应用内亚克力浮层标准海拔阴影半径（对齐 WinUI 3 `FlyoutElevation`）。
-pub const ACRYLIC_OVERLAY_SHADOW: f32 = 20.0;
+/// 应用内亚克力浮层标准海拔阴影半径（对齐 `OverlayElevationTier::Island` = `20.0dp`）。
+pub const ACRYLIC_OVERLAY_SHADOW: f32 =
+    unbound_theme::OverlayElevationTier::Island.shadow_radius();
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BackdropRequest {
@@ -745,24 +746,16 @@ pub const ANCHORED_FLYOUT_DEFAULT_BLUR: f32 = 16.0;
 pub const ANCHORED_FLYOUT_DEFAULT_SURFACE_OPACITY: f32 = 0.94;
 
 /// 锚定亚克力浮层壳（[`AnchoredFlyoutFrame`]）的视觉与布局样式配置。
-#[derive(Copy, Clone, Debug, PartialEq)]
+///
+/// 圆角固定为 `8.0dp`（[`ACRYLIC_OVERLAY_RADIUS`]），模糊与底板材质统一由全局 `SurfaceStyle`
+/// 与 [`unbound_theme::SurfaceOverride`] 解析；不暴露裸圆角、裸阴影或裸模糊半径覆写，
+/// 统一通过 [`OverlayPaddingPreset`] 与 [`unbound_theme::OverlayElevationTier`] 声明语义密度与海拔阶梯。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct AnchoredFlyoutStyle {
-    /// 浮层圆角半径（逻辑像素，默认对齐 [`ACRYLIC_OVERLAY_RADIUS`] = `8.0`）。
-    pub corner_radius: f32,
-    /// 浮层四边内边距（逻辑像素，默认 `8.0`）。
-    pub padding: f32,
-    /// 应用内亚克力模糊半径（逻辑像素，默认 `16.0`；`<= 0.0` 时不发射背板模糊请求）。
-    pub blur_radius: f32,
-    /// 浮层底板填充令牌（默认 [`unbound_theme::Token::OVERLAY_BG`]）。
-    pub fill_token: unbound_theme::Token,
-    /// 浮层外框描边令牌（默认 [`unbound_theme::Token::CARD_BORDER`]）。
-    pub border_token: unbound_theme::Token,
-    /// 浮层底板描边宽度（逻辑像素，默认 `1.0`）。
-    pub border_width: f32,
-    /// 浮层底板海拔阴影模糊半径（逻辑像素，默认 `0.0`；大于 `0.0` 时在底板下方发射阴影图元）。
-    pub shadow_blur: f32,
-    /// 浮层底板不透明度（默认 `0.94`）。
-    pub surface_opacity: f32,
+    /// 浮层三档语义内边距（默认 [`OverlayPaddingPreset::Compact`]）。
+    pub padding: OverlayPaddingPreset,
+    /// 浮层五档解析阴影海拔阶梯（默认 [`unbound_theme::OverlayElevationTier::Flyout`] = `24.0dp`）。
+    pub elevation: unbound_theme::OverlayElevationTier,
     /// 可选的局部表面材质覆写（ADR-0085；默认 `None`，跟随全局 `SurfaceStyle`）。
     pub surface_override: Option<unbound_theme::SurfaceOverride>,
 }
@@ -770,45 +763,28 @@ pub struct AnchoredFlyoutStyle {
 impl Default for AnchoredFlyoutStyle {
     fn default() -> Self {
         Self {
-            corner_radius: ACRYLIC_OVERLAY_RADIUS,
-            padding: 8.0,
-            blur_radius: ANCHORED_FLYOUT_DEFAULT_BLUR,
-            fill_token: unbound_theme::Token::OVERLAY_BG,
-            border_token: unbound_theme::Token::CARD_BORDER,
-            border_width: 1.0,
-            shadow_blur: 0.0,
-            surface_opacity: ANCHORED_FLYOUT_DEFAULT_SURFACE_OPACITY,
+            padding: OverlayPaddingPreset::Compact,
+            elevation: unbound_theme::OverlayElevationTier::Flyout,
             surface_override: None,
         }
     }
 }
 
 impl AnchoredFlyoutStyle {
-    /// 设置浮层圆角半径。
+    /// 设置浮层三档语义内边距预设。
     #[must_use]
-    pub const fn with_corner_radius(mut self, corner_radius: f32) -> Self {
-        self.corner_radius = corner_radius;
-        self
-    }
-
-    /// 设置浮层四边内边距。
-    #[must_use]
-    pub const fn with_padding(mut self, padding: f32) -> Self {
+    pub const fn with_padding_preset(mut self, padding: OverlayPaddingPreset) -> Self {
         self.padding = padding;
         self
     }
 
-    /// 设置应用内亚克力模糊半径。
+    /// 设置浮层五档解析阴影海拔阶梯。
     #[must_use]
-    pub const fn with_blur_radius(mut self, blur_radius: f32) -> Self {
-        self.blur_radius = blur_radius;
-        self
-    }
-
-    /// 设置底板海拔阴影模糊半径（大于 `0.0` 时在底板下方发射 `PrimType::Shadow`）。
-    #[must_use]
-    pub const fn with_shadow_blur(mut self, shadow_blur: f32) -> Self {
-        self.shadow_blur = shadow_blur;
+    pub const fn with_elevation(
+        mut self,
+        elevation: unbound_theme::OverlayElevationTier,
+    ) -> Self {
+        self.elevation = elevation;
         self
     }
 
@@ -820,6 +796,18 @@ impl AnchoredFlyoutStyle {
     ) -> Self {
         self.surface_override = Some(surface_override);
         self
+    }
+
+    /// 返回固定的浮层外框圆角半径（`8.0dp`）。
+    #[must_use]
+    pub const fn corner_radius(&self) -> f32 {
+        ACRYLIC_OVERLAY_RADIUS
+    }
+
+    /// 返回按 [`Self::elevation`] 推导的标准解析阴影模糊半径（逻辑像素）。
+    #[must_use]
+    pub const fn shadow_radius(&self) -> f32 {
+        self.elevation.shadow_radius()
     }
 }
 
@@ -882,17 +870,35 @@ impl AnchoredFlyoutFrame {
         Self::from_placed(placed, style)
     }
 
-    /// 基于已计算好的 [`PlacedPopup`] 与样式推导内容区，内边距按半宽/半高钳制且宽高下限对称归零。
+    /// 基于已计算好的 [`PlacedPopup`] 与语义内边距推导内容区，极端窄高下按比例安全钳制且宽高下限归零。
     #[must_use]
     fn from_placed(placed: PlacedPopup, style: AnchoredFlyoutStyle) -> Self {
-        let pad = style.padding.max(0.0);
-        let pad_x = pad.min(placed.rect.width().max(0.0) * 0.5);
-        let pad_y = pad.min(placed.rect.height().max(0.0) * 0.5);
+        let edges = style.padding.to_edges();
+        let w = placed.rect.width().max(0.0);
+        let h = placed.rect.height().max(0.0);
+        let left = edges.left.max(0.0);
+        let right = edges.right.max(0.0);
+        let top = edges.top.max(0.0);
+        let bottom = edges.bottom.max(0.0);
+        let total_x = left + right;
+        let (pad_l, pad_r) = if total_x > w && total_x > 0.0 {
+            let scale = w / total_x;
+            (left * scale, right * scale)
+        } else {
+            (left, right)
+        };
+        let total_y = top + bottom;
+        let (pad_t, pad_b) = if total_y > h && total_y > 0.0 {
+            let scale = h / total_y;
+            (top * scale, bottom * scale)
+        } else {
+            (top, bottom)
+        };
         let inner_rect = Rect::new(
-            placed.rect.origin.x + pad_x,
-            placed.rect.origin.y + pad_y,
-            (placed.rect.width() - pad_x * 2.0).max(0.0),
-            (placed.rect.height() - pad_y * 2.0).max(0.0),
+            placed.rect.origin.x + pad_l,
+            placed.rect.origin.y + pad_t,
+            (w - pad_l - pad_r).max(0.0),
+            (h - pad_t - pad_b).max(0.0),
         );
         Self {
             placed,
@@ -911,16 +917,11 @@ impl AnchoredFlyoutFrame {
     #[must_use]
     pub fn build_popover_surface(&self, overlay_key: u64) -> crate::OverlaySurface {
         let popup_rect = self.placed.rect;
-        let effective_override = self.style.surface_override.or_else(|| {
-            (self.style.blur_radius <= 0.0).then_some(unbound_theme::SurfaceOverride::Style(
-                unbound_theme::SurfaceStyle::Solid,
-            ))
-        });
         let chrome = crate::surface_chrome::SurfaceChrome::overlay(popup_rect, 0)
             .with_node(overlay_key)
-            .with_radius(self.style.corner_radius)
-            .with_shadow(self.style.shadow_blur)
-            .with_override_opt(effective_override);
+            .with_radius(self.style.corner_radius())
+            .with_elevation(self.style.elevation)
+            .with_override_opt(self.style.surface_override);
         crate::OverlaySurface::popover(overlay_key, popup_rect)
             .with_surface_chrome(chrome)
             .with_motion(OverlayMotionKind::PopupSlide)
@@ -2885,7 +2886,14 @@ mod tests {
         let vp = viewport();
         // 锚点紧贴窗口底边，BottomStart 向下展开必然溢出，应自动翻转至 TopStart 并保持在视口内。
         let anchor = Rect::new(40.0, 680.0, 32.0, 28.0);
-        let style = AnchoredFlyoutStyle::default().with_shadow_blur(ACRYLIC_OVERLAY_SHADOW);
+        let style = AnchoredFlyoutStyle::default();
+        assert_eq!(style.padding, OverlayPaddingPreset::Compact);
+        assert_eq!(
+            style.elevation,
+            unbound_theme::OverlayElevationTier::Flyout
+        );
+        assert_eq!(style.corner_radius(), ACRYLIC_OVERLAY_RADIUS);
+        assert_eq!(style.shadow_radius(), 24.0);
         let frame = AnchoredFlyoutFrame::place(
             anchor,
             Vec2::new(336.0, 240.0),
@@ -2896,17 +2904,17 @@ mod tests {
 
         assert_eq!(frame.placed.chosen_placement, Placement::TopStart);
         assert_contained(frame.popup_rect(), vp);
-        assert!((frame.inner_rect.origin.x - (frame.popup_rect().origin.x + 8.0)).abs() < 0.01);
-        assert!((frame.inner_rect.width() - (frame.popup_rect().width() - 16.0)).abs() < 0.01);
+        assert!((frame.inner_rect.origin.x - (frame.popup_rect().origin.x + 4.0)).abs() < 0.01);
+        assert!((frame.inner_rect.width() - (frame.popup_rect().width() - 8.0)).abs() < 0.01);
 
         let surface = frame.build_popover_surface(0xCAFE);
         assert_eq!(surface.key, 0xCAFE);
         assert_eq!(surface.kind, OverlayKind::Popover);
         assert_eq!(surface.bounds, frame.popup_rect());
-        assert!(
-            surface.surface_chrome.is_some(),
-            "anchored flyout must attach Overlay SurfaceChrome"
-        );
+        let chrome = surface
+            .surface_chrome
+            .expect("anchored flyout must attach Overlay SurfaceChrome");
+        assert_eq!(chrome.elevation_shadow, 24.0);
 
         let mut collector = crate::SceneCollector::new(0);
         let mut wrap = crate::WidgetOutput::default();
@@ -2917,8 +2925,8 @@ mod tests {
             collector.backdrops[0].corner_radii,
             [ACRYLIC_OVERLAY_RADIUS; 4]
         );
-        // 经 SceneCollector 展开为 1 个统一 SDF RoundedRect 图元（同时携带阴影、底板与描边）。
-        assert_eq!(collector.primitives.len(), 1);
+        // 经 SceneCollector 展开为 2 个图元（主底板 RoundedRect + 1px 顶部微高光）。
+        assert_eq!(collector.primitives.len(), 2);
         assert_eq!(
             collector.primitives[0].prim_type(),
             unbound_gpu::data::PrimType::RoundedRect
@@ -3205,16 +3213,16 @@ mod tests {
 
     #[test]
     fn anchored_flyout_frame_narrow_width_clamps_inner_rect_to_zero_without_overflow() {
-        let style = AnchoredFlyoutStyle::default(); // padding = 8.0
-        // 窄外框（宽 32px，双侧 padding 16px）：inner_rect 宽度应为 16px，不再被旧下限 40px 撑破。
+        let style = AnchoredFlyoutStyle::default(); // Compact: 四周 4.0dp
+        // 窄外框（宽 32px，双侧 padding 8px）：inner_rect 宽度应为 24px，高度 16px。
         let narrow = AnchoredFlyoutFrame::from_rect(Rect::new(10.0, 20.0, 32.0, 24.0), style);
-        assert!((narrow.inner_rect.width() - 16.0).abs() < 1e-3);
-        assert!((narrow.inner_rect.height() - 8.0).abs() < 1e-3);
+        assert!((narrow.inner_rect.width() - 24.0).abs() < 1e-3);
+        assert!((narrow.inner_rect.height() - 16.0).abs() < 1e-3);
         assert!(narrow.inner_rect.max().x <= narrow.popup_rect().max().x + 1e-3);
         assert!(narrow.inner_rect.max().y <= narrow.popup_rect().max().y + 1e-3);
 
-        // 极窄外框（宽 10px < 双侧 padding 16px）：inner_rect 宽度对称归零，不越出外框边界。
-        let ultra_narrow = AnchoredFlyoutFrame::from_rect(Rect::new(10.0, 20.0, 10.0, 10.0), style);
+        // 极窄外框（宽 6px < 双侧 padding 8px）：inner_rect 宽度对称归零，不越出外框边界。
+        let ultra_narrow = AnchoredFlyoutFrame::from_rect(Rect::new(10.0, 20.0, 6.0, 6.0), style);
         assert!((ultra_narrow.inner_rect.width() - 0.0).abs() < 1e-3);
         assert!((ultra_narrow.inner_rect.height() - 0.0).abs() < 1e-3);
         assert!(ultra_narrow.inner_rect.origin.x >= ultra_narrow.popup_rect().origin.x - 1e-3);
@@ -3222,12 +3230,15 @@ mod tests {
         assert!(ultra_narrow.inner_rect.origin.y >= ultra_narrow.popup_rect().origin.y - 1e-3);
         assert!(ultra_narrow.inner_rect.max().y <= ultra_narrow.popup_rect().max().y + 1e-3);
 
-        // 极端窄宽外框（宽 4px < 单侧 padding 8px）：内边距钳制至半宽，inner_rect 仍严格包含于 popup_rect 内。
-        let sub_padding = AnchoredFlyoutFrame::from_rect(Rect::new(10.0, 20.0, 4.0, 4.0), style);
+        // Comfortable 档（左 16 / 右 14 / 上下 12）在极端窄宽外框下按比例钳制，仍严格包含于 popup_rect 内。
+        let comfortable =
+            AnchoredFlyoutStyle::default().with_padding_preset(OverlayPaddingPreset::Comfortable);
+        let sub_padding =
+            AnchoredFlyoutFrame::from_rect(Rect::new(10.0, 20.0, 15.0, 12.0), comfortable);
         assert!((sub_padding.inner_rect.width() - 0.0).abs() < 1e-3);
         assert!((sub_padding.inner_rect.height() - 0.0).abs() < 1e-3);
-        assert!((sub_padding.inner_rect.origin.x - 12.0).abs() < 1e-3);
-        assert!((sub_padding.inner_rect.origin.y - 22.0).abs() < 1e-3);
+        assert!((sub_padding.inner_rect.origin.x - 18.0).abs() < 1e-3);
+        assert!((sub_padding.inner_rect.origin.y - 26.0).abs() < 1e-3);
         assert!(sub_padding.inner_rect.origin.x >= sub_padding.popup_rect().origin.x - 1e-3);
         assert!(sub_padding.inner_rect.max().x <= sub_padding.popup_rect().max().x + 1e-3);
         assert!(sub_padding.inner_rect.origin.y >= sub_padding.popup_rect().origin.y - 1e-3);
@@ -3601,9 +3612,10 @@ mod tests {
                 collector.push(110, out.output);
             }
             "anchored_flyout" => {
-                let mut style =
-                    AnchoredFlyoutStyle::default().with_shadow_blur(ACRYLIC_OVERLAY_SHADOW);
-                style.surface_override = override_opt;
+                let style = AnchoredFlyoutStyle {
+                    surface_override: override_opt,
+                    ..AnchoredFlyoutStyle::default()
+                };
                 let frame = AnchoredFlyoutFrame::place(
                     anchor,
                     Vec2::new(240.0, 140.0),
@@ -3641,7 +3653,8 @@ mod tests {
         use unbound_theme::{SurfaceStyle, ThemeKind, Token};
 
         for kind in ALL_OVERLAY_CASES {
-            // 1. Acrylic：产出 Transient 档毛玻璃背板请求与半透明釉面填充。
+            let is_dialog = matches!(kind, "alert_dialog" | "modal");
+            // 1. Acrylic：普通浮层产出 Transient 毛玻璃背板，Modal/AlertDialog 保持 0 模糊实底。
             let acrylic = collect_overlay_case(
                 kind,
                 crate::surface_chrome::SurfaceContext {
@@ -3652,19 +3665,33 @@ mod tests {
                 },
                 None,
             );
-            assert_eq!(
-                acrylic.backdrops.len(),
-                1,
-                "{kind}: Acrylic must emit exactly 1 BackdropRequest"
-            );
-            assert_eq!(acrylic.backdrops[0].preset, AcrylicPreset::Transient);
-            assert!(
-                acrylic.primitives.iter().any(|p| {
-                    p.fill_token_or_uv == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
-                        && p.opacity() < 0.5
-                }),
-                "{kind}: Acrylic must emit translucent ACRYLIC_TINT_TRANSIENT fill"
-            );
+            if is_dialog {
+                assert!(
+                    acrylic.backdrops.is_empty(),
+                    "{kind}: Dialog role must emit 0 BackdropRequests even under Acrylic"
+                );
+                assert!(
+                    acrylic.primitives.iter().any(|p| {
+                        p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                            && (p.opacity() - 1.0).abs() < 0.01
+                    }),
+                    "{kind}: Dialog role must emit opaque ACRYLIC_FALLBACK fill"
+                );
+            } else {
+                assert_eq!(
+                    acrylic.backdrops.len(),
+                    1,
+                    "{kind}: Acrylic must emit exactly 1 BackdropRequest"
+                );
+                assert_eq!(acrylic.backdrops[0].preset, AcrylicPreset::Transient);
+                assert!(
+                    acrylic.primitives.iter().any(|p| {
+                        p.fill_token_or_uv == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
+                            && p.opacity() < 0.5
+                    }),
+                    "{kind}: Acrylic must emit translucent ACRYLIC_TINT_TRANSIENT fill"
+                );
+            }
 
             // 2. Solid：0 毛玻璃请求，全不透明 ACRYLIC_FALLBACK + FLYOUT_STROKE。
             let solid = collect_overlay_case(
@@ -3704,14 +3731,24 @@ mod tests {
                 translucent.backdrops.is_empty(),
                 "{kind}: Translucent must emit 0 BackdropRequests"
             );
-            assert!(
-                translucent.primitives.iter().any(|p| {
-                    p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
-                        && p.opacity() > 0.70
-                        && p.opacity() < 0.95
-                }),
-                "{kind}: Translucent must emit frosted ACRYLIC_FALLBACK fill"
-            );
+            if is_dialog {
+                assert!(
+                    translucent.primitives.iter().any(|p| {
+                        p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                            && (p.opacity() - 1.0).abs() < 0.01
+                    }),
+                    "{kind}: Dialog role must remain opaque under Translucent"
+                );
+            } else {
+                assert!(
+                    translucent.primitives.iter().any(|p| {
+                        p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                            && p.opacity() > 0.70
+                            && p.opacity() < 0.95
+                    }),
+                    "{kind}: Translucent must emit frosted ACRYLIC_FALLBACK fill"
+                );
+            }
 
             // 4. Flat：0 毛玻璃请求，全不透明实色 + CARD_BORDER + 0 阴影图元。
             let flat = collect_overlay_case(
@@ -3832,14 +3869,25 @@ mod tests {
                 locked_translucent.backdrops.is_empty(),
                 "{kind}: SurfaceOverride::Style(Translucent) must emit 0 BackdropRequests"
             );
-            assert!(
-                locked_translucent.primitives.iter().any(|p| {
-                    p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
-                        && p.opacity() > 0.5
-                        && p.opacity() < 1.0
-                }),
-                "{kind}: SurfaceOverride::Style(Translucent) must emit translucent ACRYLIC_FALLBACK"
-            );
+            let is_dialog = matches!(kind, "alert_dialog" | "modal");
+            if is_dialog {
+                assert!(
+                    locked_translucent.primitives.iter().any(|p| {
+                        p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                            && (p.opacity() - 1.0).abs() < 0.01
+                    }),
+                    "{kind}: Dialog role must stay opaque even with Translucent override"
+                );
+            } else {
+                assert!(
+                    locked_translucent.primitives.iter().any(|p| {
+                        p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                            && p.opacity() > 0.5
+                            && p.opacity() < 1.0
+                    }),
+                    "{kind}: SurfaceOverride::Style(Translucent) must emit translucent ACRYLIC_FALLBACK"
+                );
+            }
 
             // 3. 高对比度下即使显式锁定 Acrylic 也必须强制降级为不透明纯色且无模糊请求。
             let locked_hc = collect_overlay_case(
@@ -3982,5 +4030,216 @@ mod tests {
             assert_eq!(degraded.enter_duration_ms, 0);
             assert_eq!(degraded.exit_duration_ms, 0);
         }
+    }
+
+    #[test]
+    fn official_overlay_widgets_follow_five_tier_elevation_contract() {
+        use unbound_theme::OverlayElevationTier;
+
+        let vp = viewport();
+        let anchor = Rect::new(120.0, 120.0, 120.0, 32.0);
+
+        // 1. Tooltip (8dp): ToolTip
+        let tip = crate::tooltip::TooltipDesc::labeled(anchor, vp, "Hint");
+        let (tip_out, _) =
+            crate::tooltip::emit_tooltip(1, 0, &tip, crate::ControlState::default());
+        assert_eq!(
+            tip_out.surfaces[0].elevation_shadow,
+            OverlayElevationTier::Tooltip.shadow_radius()
+        );
+
+        // 2. Menu (18dp): MenuFlyout / ContextMenu / Select / ComboBox / CommandBarFlyout / Notice
+        let menu_desc = crate::menu::MenuDesc::context_menu(
+            Rect::new(40.0, 40.0, 180.0, 80.0),
+            vec![crate::menu::MenuItem::action("Open")],
+        );
+        let (menu_out, _) = crate::menu::emit_menu(
+            2,
+            1,
+            &menu_desc,
+            &crate::menu::MenuState::new(),
+            crate::ControlState::default(),
+        );
+        assert_eq!(
+            menu_out.surfaces[0].elevation_shadow,
+            OverlayElevationTier::Menu.shadow_radius()
+        );
+
+        let cbf_desc = crate::command_bar_flyout::CommandBarFlyoutDesc::new(Rect::new(
+            40.0, 40.0, 160.0, 40.0,
+        ));
+        let cbf_out = crate::command_bar_flyout::emit_command_bar_flyout(
+            3,
+            &cbf_desc,
+            crate::ControlState::default(),
+            &mut [],
+        );
+        assert_eq!(
+            cbf_out.surfaces[0].elevation_shadow,
+            OverlayElevationTier::Menu.shadow_radius()
+        );
+
+        let notice = crate::notice::NoticeEntry::standard_card(1, "Saved", "All changes saved.");
+        let notice_out = crate::notice::emit_notice(
+            4,
+            &notice,
+            Rect::new(900.0, 600.0, 320.0, 72.0),
+            &crate::notice::NoticeGlyphSet::default(),
+            crate::ControlState::default(),
+            crate::notice::NoticeRenderOptions::default(),
+        );
+        assert_eq!(
+            notice_out.output.overlays[0]
+                .surface_chrome
+                .expect("notice chrome")
+                .elevation_shadow,
+            OverlayElevationTier::Menu.shadow_radius()
+        );
+
+        // 3. Island (20dp): CanvasToolbar / TaskHud / ScaleOsd / DragFeedbackHud
+        let task_desc =
+            crate::task_hud::TaskHudDesc::new(Rect::new(20.0, 20.0, 280.0, 72.0), Vec::new());
+        let task_out = crate::task_hud::emit_task_hud(
+            5,
+            &task_desc,
+            crate::ControlState::default(),
+            &[],
+        );
+        assert_eq!(
+            task_out.surfaces[0].elevation_shadow,
+            OverlayElevationTier::Island.shadow_radius()
+        );
+
+        let mut osd_desc = crate::scale_osd::ScaleOsdDesc::new(vp, 1.0);
+        osd_desc.visible = true;
+        osd_desc.opacity = 1.0;
+        let osd_out = crate::scale_osd::emit_scale_osd(
+            6,
+            &osd_desc,
+            crate::ControlState::default(),
+            &[],
+        );
+        assert_eq!(
+            osd_out.overlays[0]
+                .surface_chrome
+                .expect("scale osd chrome")
+                .elevation_shadow,
+            OverlayElevationTier::Island.shadow_radius()
+        );
+
+        // 4. Flyout (24dp): Popover / Popconfirm / TeachingTip / Tour / CommandPalette / AnchoredFlyout
+        let pop_desc = crate::popover::PopoverDesc::new(anchor, vp, Vec2::new(200.0, 100.0));
+        let pop_out =
+            crate::popover::emit_popover(7, 1, &pop_desc, crate::ControlState::default());
+        assert_eq!(
+            pop_out.output.surfaces[0].elevation_shadow,
+            OverlayElevationTier::Flyout.shadow_radius()
+        );
+
+        let popconfirm_desc = crate::popconfirm::PopconfirmDesc::new(
+            Rect::new(40.0, 40.0, 240.0, 110.0),
+            "Delete?",
+        );
+        let popconfirm_out = crate::popconfirm::emit_popconfirm(
+            8,
+            &popconfirm_desc,
+            crate::ControlState::default(),
+            &[],
+        );
+        assert_eq!(
+            popconfirm_out.surfaces[0].elevation_shadow,
+            OverlayElevationTier::Flyout.shadow_radius()
+        );
+
+        let tip_desc = crate::teaching_tip::TeachingTipDesc::new(
+            Rect::new(40.0, 40.0, 280.0, 120.0),
+            "Tip",
+            "Body",
+        );
+        let tip_widget_out = crate::teaching_tip::emit_teaching_tip(
+            9,
+            &tip_desc,
+            crate::ControlState::default(),
+            &mut [],
+        );
+        assert_eq!(
+            tip_widget_out.surfaces[0].elevation_shadow,
+            OverlayElevationTier::Flyout.shadow_radius()
+        );
+
+        let tour_desc = crate::tour::TourDesc::new(vp, anchor, "Step 1");
+        let tour_out = crate::tour::emit_tour(
+            10,
+            &tour_desc,
+            crate::ControlState::default(),
+            &[],
+        );
+        assert_eq!(
+            tour_out.surfaces[0].elevation_shadow,
+            OverlayElevationTier::Flyout.shadow_radius()
+        );
+
+        let palette_desc =
+            crate::command_palette::CommandPaletteDesc::new(Rect::new(300.0, 80.0, 560.0, 320.0));
+        let palette_state = crate::command_palette::CommandPaletteState::new(Vec::new());
+        let palette_out = crate::command_palette::emit_command_palette(
+            &palette_desc,
+            &palette_state,
+            crate::command_palette::CommandPaletteTokens::standard(),
+        );
+        assert_eq!(
+            palette_out.surfaces[0].elevation_shadow,
+            OverlayElevationTier::Flyout.shadow_radius()
+        );
+
+        // 5. Modal (40dp): Modal / AlertDialog (Dialog 实底) & Drawer (Overlay 亚克力)
+        let modal_out = crate::modal::emit_modal(
+            11,
+            vp,
+            &crate::modal::ModalDesc::new(Rect::new(360.0, 180.0, 440.0, 260.0)),
+            unbound_input::ScopeId::from_raw(11),
+            crate::ControlState::default(),
+        );
+        assert_eq!(modal_out.output.surfaces[0].role, crate::SurfaceRole::Dialog);
+        assert_eq!(
+            modal_out.output.surfaces[0].elevation_shadow,
+            OverlayElevationTier::Modal.shadow_radius()
+        );
+
+        let alert_out = crate::alert_dialog::emit_alert_dialog(
+            12,
+            vp,
+            &crate::alert_dialog::AlertDialogDesc::new(
+                Rect::new(380.0, 200.0, 400.0, 180.0),
+                "Confirm",
+            ),
+            &[],
+            crate::ControlState::default(),
+        );
+        let alert_chrome = alert_out.output.overlays[0]
+            .surface_chrome
+            .expect("alert dialog chrome");
+        assert_eq!(alert_chrome.role, crate::SurfaceRole::Dialog);
+        assert_eq!(
+            alert_chrome.elevation_shadow,
+            OverlayElevationTier::Modal.shadow_radius()
+        );
+
+        let drawer_out = crate::drawer::emit_drawer(
+            13,
+            &crate::drawer::DrawerDesc::new(vp, crate::drawer::DrawerSide::Right, 320.0),
+            &crate::drawer::DrawerState::new(true),
+            unbound_input::ScopeId::from_raw(13),
+            &[],
+            crate::ControlState::default(),
+        );
+        assert_eq!(
+            drawer_out.output.surfaces[0].role,
+            crate::SurfaceRole::Overlay
+        );
+        assert_eq!(
+            drawer_out.output.surfaces[0].elevation_shadow,
+            OverlayElevationTier::Modal.shadow_radius()
+        );
     }
 }

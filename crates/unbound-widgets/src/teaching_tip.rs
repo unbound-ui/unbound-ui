@@ -12,7 +12,7 @@ use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
 
 use crate::button::BUTTON_LAYER;
 use crate::primitive::{glyphs as emit_glyphs, outlined};
-use crate::surface_chrome::SurfaceChrome;
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 卡片圆角。对齐 WinUI `OverlayCornerRadius = 8`（TeachingTip 的 CornerRadius）。
@@ -24,7 +24,7 @@ pub const TEACHING_TIP_BUTTON_HEIGHT: f32 = 28.0;
 /// 关闭按钮边长。
 pub const TEACHING_TIP_CLOSE: f32 = 16.0;
 /// 引导气泡阴影模糊半径。对齐 WinUI 3 `FlyoutElevation`（24px 解析阴影）。
-pub const TEACHING_TIP_SHADOW: f32 = 24.0;
+pub const TEACHING_TIP_SHADOW: f32 = OverlayElevationTier::Flyout.shadow_radius();
 /// 引导气泡外描边厚度。对齐 WinUI 3 `SurfaceStroke`（1px 微描边）。
 pub const TEACHING_TIP_BORDER_WIDTH: f32 = 1.0;
 
@@ -213,7 +213,7 @@ pub fn emit_teaching_tip(
     let mut chrome = SurfaceChrome::overlay(rect, z)
         .with_node(node)
         .with_radius(desc.radius)
-        .with_shadow(TEACHING_TIP_SHADOW)
+        .with_elevation(OverlayElevationTier::Flyout)
         .with_border_width(TEACHING_TIP_BORDER_WIDTH);
     if disabled {
         chrome = chrome

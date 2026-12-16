@@ -28,7 +28,7 @@ use crate::scroll::{
 };
 use crate::shell::{WidgetIcon, icon_motion_active_loop, icon_motion_m1_dense, push_widget_icon_command, push_widget_icon_command_with_motion};
 use crate::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint};
-use crate::surface_chrome::SurfaceChrome;
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
 
 /// 菜单的命中测试层级。
@@ -69,7 +69,7 @@ pub const MENU_CHECK_ICON_SIZE: f32 = 12.0;
 /// 菜单分隔线行高度（`9px`，居中绘制 `1px` `Token::DIVIDER`）。
 pub const MENU_SEPARATOR_HEIGHT: f32 = 9.0;
 /// 菜单浮层海拔阴影模糊半径。对齐 WinUI 3 `FlyoutElevation` / `MenuFlyout`（18px 解析阴影）。
-pub const MENU_SHADOW: f32 = 18.0;
+pub const MENU_SHADOW: f32 = OverlayElevationTier::Menu.shadow_radius();
 /// 菜单浮层圆角半径。对齐 WinUI `OverlayCornerRadius = 8`（MenuFlyoutPresenter 标准圆角）。
 pub const MENU_RADIUS: f32 = 8.0;
 /// 菜单浮层外描边厚度。对齐 WinUI `SurfaceStrokeColorFlyout`（1px 微描边）。
@@ -2084,7 +2084,7 @@ pub fn emit_menu_with_rows_and_quick_actions(
     let panel_chrome = SurfaceChrome::overlay(rect, desc.z)
         .with_node(node)
         .with_radius(desc.radius)
-        .with_shadow(MENU_SHADOW)
+        .with_elevation(OverlayElevationTier::Menu)
         .with_override_opt(effective_override);
     out = out.with_surface(panel_chrome);
 

@@ -492,7 +492,8 @@ mod tests {
         assert!(output.overlays[0].surface_chrome.is_some());
         let mut collector = crate::SceneCollector::new(0);
         collector.push(9, output);
-        assert_eq!(collector.primitives.len(), 1);
+        // 亚克力浮层底板 + 1px 顶部微高光（#2000）。
+        assert_eq!(collector.primitives.len(), 2);
         assert_eq!(collector.backdrops.len(), 1);
     }
 

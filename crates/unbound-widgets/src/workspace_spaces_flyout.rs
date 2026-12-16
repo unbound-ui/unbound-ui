@@ -22,9 +22,13 @@ use crate::icon_renderer::IconDrawCommand;
 use crate::inline_editable_text::{
     EditTrigger, InlineEditableTextDesc, InlineEditableTextState, emit_inline_editable_text,
 };
-use crate::overlay::{AnchoredFlyoutFrame, AnchoredFlyoutStyle, FixedRowVirtualWindow, Placement};
+use crate::overlay::{
+    AnchoredFlyoutFrame, AnchoredFlyoutStyle, FixedRowVirtualWindow, OverlayPaddingPreset,
+    Placement,
+};
 use crate::primitive::{glyphs, outlined, surface};
 use crate::shell::{icon_motion_action, icon_motion_m1_dense};
+use crate::surface_chrome::OverlayElevationTier;
 use crate::{
     AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
     WidgetReduceCtx, WidgetReduceOutcome,
@@ -995,9 +999,8 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
 #[must_use]
 fn workspace_spaces_flyout_style() -> AnchoredFlyoutStyle {
     AnchoredFlyoutStyle::default()
-        .with_corner_radius(WORKSPACE_SPACES_FLYOUT_RADIUS)
-        .with_padding(WORKSPACE_SPACES_FLYOUT_PADDING)
-        .with_blur_radius(WORKSPACE_SPACES_FLYOUT_BLUR)
+        .with_padding_preset(OverlayPaddingPreset::Compact)
+        .with_elevation(OverlayElevationTier::Flyout)
 }
 
 #[cfg(test)]

@@ -18,7 +18,7 @@ use unbound_theme::Token;
 use crate::overlay::{OverlayMotionKind, PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
 use crate::primitive::{chevron_down_strokes, glyphs as emit_glyphs, outlined, surface};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
-use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, reduce_text_input,
@@ -68,8 +68,8 @@ const COMBO_POPUP_RADIUS: f32 = 8.0;
 /// 弹出列表项左右内缩。对齐 WinUI `ComboBoxItem` 模板的 `Margin="5,2,5,2"`。
 const COMBO_ROW_INSET: f32 = 5.0;
 
-/// 弹出列表项圆角。对齐 WinUI `ComboBoxItemCornerRadius = 3`。
-const COMBO_ITEM_RADIUS: f32 = 3.0;
+/// 弹出列表项圆角。严格遵循 `8dp / 4dp` 2:1 嵌套几何规范（统一为 `4.0dp`）。
+const COMBO_ITEM_RADIUS: f32 = 4.0;
 
 /// 组合框的纯描述符。
 #[derive(Clone, Debug, PartialEq)]
@@ -796,7 +796,7 @@ pub fn emit_combobox_popup_with_placement(
     let chrome = SurfaceChrome::overlay(popup, 0)
         .with_node(overlay_key)
         .with_radius(COMBO_POPUP_RADIUS)
-        .with_shadow(crate::overlay::ACRYLIC_OVERLAY_SHADOW)
+        .with_elevation(OverlayElevationTier::Menu)
         .with_override_opt(desc.surface_override);
     let mut overlay = crate::OverlaySurface::menu(overlay_key, popup)
         .with_surface_chrome(chrome)
@@ -1073,7 +1073,8 @@ mod tests {
         assert_eq!(output.overlays[0].a11y[0].1.role, Role::ListBox);
         let mut collector = crate::SceneCollector::new(0);
         collector.push(1, output);
-        assert_eq!(collector.primitives.len(), 1 + state.filtered().len());
+        // 面板底板 + 1px 顶部微高光（#2000）+ 每个可见选项行。
+        assert_eq!(collector.primitives.len(), 2 + state.filtered().len());
         assert_eq!(collector.backdrops.len(), 1);
     }
 
@@ -1264,5 +1265,32 @@ mod tests {
             u32::from(Token::OUTLINE_STRONG.raw())
         );
         assert!(kb_focused.focus_visual.is_some());
+    }
+
+    #[test]
+    fn combobox_popup_uses_menu_elevation_and_8dp_4dp_nested_geometry() {
+        let d = desc();
+        let mut s = ComboboxState::new(&d);
+        s.open(&d);
+        let popup = Rect::new(40.0, 76.0, 200.0, 140.0);
+        let out = emit_combobox_popup(&d, &s, popup, Some(0), &mut []);
+        assert_eq!(out.overlays.len(), 1);
+        let ov = &out.overlays[0];
+        let chrome = ov
+            .surface_chrome
+            .expect("ComboBox popup must attach SurfaceChrome::overlay");
+        assert_eq!(chrome.corner_radii, [8.0; 4]);
+        assert_eq!(
+            chrome.elevation_shadow,
+            OverlayElevationTier::Menu.shadow_radius()
+        );
+
+        // 列表内项圆角统一为 `4.0dp`（不再是历史 `3.0dp`）。
+        let item_prim = ov
+            .primitives
+            .iter()
+            .find(|p| (p.size[1] - COMBO_ROW).abs() < 0.01)
+            .expect("combobox item row primitive");
+        assert_eq!(crate::f16::unpack_radii(item_prim.corner_radii), [4.0; 4]);
     }
 }
