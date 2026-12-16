@@ -1759,7 +1759,7 @@ impl WorkspaceDragCoordinator {
             .and_then(LiveTabDragSession::phase)
     }
 
-    /// 返回当前目标窗口内部的极简边缘分屏 / 中心合入 / `Alt` 嵌套落点描述（无任何预览遮罩）。
+    /// 返回当前目标窗口内部的内容区四向分屏 / `Alt` 嵌套落点描述（无任何预览遮罩）。
     #[must_use]
     pub fn live_dock_indicator(&self) -> Option<&LiveDockIndicator> {
         match self.live_tab_drag_phase()? {
@@ -1768,14 +1768,6 @@ impl WorkspaceDragCoordinator {
             } => hover_indicator.as_ref(),
             LiveTabDragPhase::AttachedInTabStrip { .. } => None,
         }
-    }
-
-    /// 返回当前贴附态标签栏内的 `2px` 插入线逻辑矩形（垂直栏返回水平 `2px` 插入线）。
-    #[must_use]
-    pub fn live_insert_indicator(&self) -> Option<LayoutRect> {
-        self.live_tab_drag
-            .as_ref()
-            .and_then(LiveTabDragSession::insert_indicator_rect)
     }
 
     /// 当前是否正处于实时停靠拖拽中。

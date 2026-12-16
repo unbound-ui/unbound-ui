@@ -614,8 +614,6 @@ pub struct WorkspaceWindowShell {
     dark_mode: bool,
     /// 垂直标签栏右边缘调宽拖拽状态 `(start_x, start_width_dp)`。
     vertical_resize_drag: Option<(f32, f32)>,
-    /// 垂直标签栏内拖拽重排/吸回时显示的水平 `2px` 插入线 Y 坐标。
-    vertical_insert_indicator_y: Option<f32>,
     /// 本帧已渲染的垂直标签栏布局快照。
     last_vertical_strip_layout: Option<VerticalTabStripLayout>,
     /// 左上角「标签操作与跨空间搜索」浮层状态机。
@@ -644,8 +642,6 @@ pub struct WorkspaceWindowShell {
     detached_live_windows: Vec<LiveWindowEntry>,
     /// 当前窗口真实有效缩放因子（由 `AppContext::effective_scale()` 注入，杜绝 `1.0` 硬编码）。
     window_scale_factor: f32,
-    /// 当前实时拖拽标签栏内 `2px` 插入线逻辑矩形（仅作视觉位置提示，零区域预览框与零 HUD）。
-    live_insert_indicator: Option<LayoutRect>,
 }
 
 impl WorkspaceWindowShell {
@@ -702,7 +698,6 @@ impl WorkspaceWindowShell {
             group_merge_preview: None,
             dark_mode: false,
             vertical_resize_drag: None,
-            vertical_insert_indicator_y: None,
             last_vertical_strip_layout: None,
             tab_actions_flyout: TabActionsFlyoutState::new(),
             external_space_tabs: Vec::new(),
@@ -717,7 +712,6 @@ impl WorkspaceWindowShell {
             pending_drag_commands: Vec::new(),
             detached_live_windows: Vec::new(),
             window_scale_factor: 1.0,
-            live_insert_indicator: None,
         }
     }
 
@@ -781,12 +775,6 @@ impl WorkspaceWindowShell {
     #[must_use]
     pub const fn group_merge_preview(&self) -> Option<(u64, [u8; 4])> {
         self.group_merge_preview
-    }
-
-    /// 返回当前垂直标签栏拖拽重排时的水平 `2px` 插入线 Y 坐标。
-    #[must_use]
-    pub const fn vertical_insert_indicator_y(&self) -> Option<f32> {
-        self.vertical_insert_indicator_y
     }
 
     /// 返回色彩组「重命名与配色」气泡浮层使用的稳定组件键（对齐 `ColorGroupEditorPopoverWidget`）。
@@ -906,12 +894,6 @@ impl WorkspaceWindowShell {
         self.window_scale_factor
     }
 
-    /// 查询当前实时拖拽标签栏内 `2px` 插入线逻辑矩形（若有）。
-    #[must_use]
-    pub const fn live_insert_indicator(&self) -> Option<LayoutRect> {
-        self.live_insert_indicator
-    }
-
     /// 构造供 [`unbound_workspace::LiveTabDragSession`] 使用的完整 [`LiveWindowEntry`]。
     #[must_use]
     pub fn build_live_window_entry(
@@ -931,20 +913,9 @@ impl WorkspaceWindowShell {
         .with_native_handle(native_handle)
     }
 
-    /// 由多窗宿主在每步实时拖拽、提交或回滚后将最新 `Workspace` 与 `2px` 插入线回写至本窗口壳。
-    pub fn sync_workspace_from_live_drag(
-        &mut self,
-        workspace: Workspace,
-        insert_indicator: Option<LayoutRect>,
-        forbid_cursor: bool,
-    ) {
+    /// 由多窗宿主在每步实时拖拽、提交或回滚后将最新 `Workspace` 与禁止态光标回写至本窗口壳。
+    pub fn sync_workspace_from_live_drag(&mut self, workspace: Workspace, forbid_cursor: bool) {
         self.workspace = workspace;
-        self.live_insert_indicator = insert_indicator;
-        self.vertical_insert_indicator_y = if self.workspace.policy().vertical_tabs {
-            insert_indicator.map(|rect| rect.y as f32)
-        } else {
-            None
-        };
         self.dock_forbid_cursor_active = forbid_cursor;
     }
 
@@ -1162,7 +1133,6 @@ impl WorkspaceWindowShell {
                 self.group_merge_preview = None;
                 self.vertical_hover_state.force_close();
                 self.vertical_resize_drag = None;
-                self.vertical_insert_indicator_y = None;
                 self.overflow_menu_group = None;
                 let _ = self
                     .context_menu
@@ -3267,7 +3237,6 @@ impl WorkspaceWindowShell {
                                 v_widget.allow_add = self.config.allow_add_tab;
                                 v_widget.show_top_slot = true;
                                 v_widget.show_pin_toggle = true;
-                                v_widget.insert_indicator_y = self.vertical_insert_indicator_y;
                                 v_widget.hovered_slot_id = self.hovered_vertical_slot_id;
                                 v_widget.hovered_add_button = self.hovered_vertical_add_button;
                                 v_widget.hovered_workspace_menu_button =
@@ -3464,7 +3433,6 @@ impl WorkspaceWindowShell {
                                 v_widget.allow_add = self.config.allow_add_tab;
                                 v_widget.show_top_slot = true;
                                 v_widget.show_pin_toggle = true;
-                                v_widget.insert_indicator_y = self.vertical_insert_indicator_y;
                                 v_widget.hovered_slot_id = self.hovered_vertical_slot_id;
                                 v_widget.hovered_add_button = self.hovered_vertical_add_button;
                                 v_widget.hovered_workspace_menu_button =
@@ -3739,27 +3707,9 @@ impl WorkspaceWindowShell {
             }
 
             // ----------------------------------------------------------------
-            // L2：无预览实时停靠模式已彻底移除半透明 Dock 区域色块与预览边框，
-            //     仅在标签栏内保留 2px 主题色插入线，禁止态由 `CursorKind::NotAllowed` 表达。
+            // L2：无预览实时停靠模式已彻底移除半透明 Dock 区域色块、预览边框与标签栏 2px 插入线，
+            //     完全由真实工作区布局实时让位表达落点，禁止态由系统 `CursorKind::NotAllowed` 表达。
             // ----------------------------------------------------------------
-            if !vertical_tabs
-                && let Some(ind) = self.live_insert_indicator
-                && ind.width > 0.0
-                && ind.height > 0.0
-            {
-                let ind_desc = RawNodeDesc::container()
-                    .absolute()
-                    .bounds(
-                        ind.x as f32,
-                        ind.y as f32,
-                        ind.width as f32,
-                        ind.height as f32,
-                    )
-                    .fill(u32::from(Token::PRIMARY.raw()))
-                    .radius(1.0)
-                    .z_index(i32::from(WorkspaceZLayer::DockingOverlay.z_base()));
-                root_ui.container(mix_key(shell_root_key, 0x4C49_4E44), ind_desc, |_| {});
-            }
 
             // ----------------------------------------------------------------
             // L3：WindowContentOverlay（位于 L0/L1/L2 之上、L4 窗口控制钮之下）
@@ -4934,7 +4884,7 @@ impl WorkspaceWindowShell {
         group_id: WorkspaceNodeId,
         pos: Vec2,
         is_vertical: bool,
-    ) -> (Option<SlowDragHoverTarget>, Option<f32>) {
+    ) -> Option<SlowDragHoverTarget> {
         if !self.slow_drag_baseline_slots.is_empty() {
             if is_vertical {
                 if let Some(v_layout) = self.last_vertical_strip_layout.as_ref() {
@@ -4942,20 +4892,15 @@ impl WorkspaceWindowShell {
                     if pos.x < v_layout.bounds.origin.x - tear_margin
                         || pos.x > v_layout.bounds.max().x + tear_margin
                     {
-                        return (None, None);
+                        return None;
                     }
                 }
                 for (target, rect) in &self.slow_drag_baseline_slots {
                     if pos.y >= rect.origin.y && pos.y <= rect.max().y {
-                        let indicator_y = if pos.y < rect.origin.y + rect.size.y * 0.5 {
-                            rect.origin.y
-                        } else {
-                            rect.max().y
-                        };
-                        return (Some(*target), Some(indicator_y));
+                        return Some(*target);
                     }
                 }
-                return (None, None);
+                return None;
             }
             for (target, rect) in &self.slow_drag_baseline_slots {
                 if pos.x >= rect.origin.x
@@ -4963,24 +4908,20 @@ impl WorkspaceWindowShell {
                     && pos.y >= rect.origin.y - 12.0
                     && pos.y <= rect.max().y + 12.0
                 {
-                    return (Some(*target), None);
+                    return Some(*target);
                 }
             }
-            return (None, None);
+            return None;
         }
-        let Some(group) = self.workspace.root().find_group(group_id) else {
-            return (None, None);
-        };
+        let group = self.workspace.root().find_group(group_id)?;
         if is_vertical {
-            let Some(v_layout) = self.last_vertical_strip_layout.as_ref() else {
-                return (None, None);
-            };
+            let v_layout = self.last_vertical_strip_layout.as_ref()?;
             // 垂直栏主轴镜像：横向偏离超 36dp 视作离开垂直栏（交由坐标协调器执行实时拆窗）。
             let tear_margin = 36.0;
             if pos.x < v_layout.bounds.origin.x - tear_margin
                 || pos.x > v_layout.bounds.max().x + tear_margin
             {
-                return (None, None);
+                return None;
             }
             for (idx, (slot, rect)) in group
                 .slots
@@ -4992,25 +4933,17 @@ impl WorkspaceWindowShell {
                     continue;
                 }
                 if pos.y >= rect.origin.y && pos.y <= rect.max().y {
-                    let indicator_y = if pos.y < rect.origin.y + rect.size.y * 0.5 {
-                        rect.origin.y
-                    } else {
-                        rect.max().y
-                    };
-                    return (
-                        Some(SlowDragHoverTarget {
-                            slot_id: slot.id,
-                            pinned: slot.pinned,
-                            color_group_id: slot.color_group_id,
-                            main_axis_start: rect.origin.y,
-                            main_axis_extent: rect.size.y,
-                            slot_index: idx,
-                        }),
-                        Some(indicator_y),
-                    );
+                    return Some(SlowDragHoverTarget {
+                        slot_id: slot.id,
+                        pinned: slot.pinned,
+                        color_group_id: slot.color_group_id,
+                        main_axis_start: rect.origin.y,
+                        main_axis_extent: rect.size.y,
+                        slot_index: idx,
+                    });
                 }
             }
-            return (None, None);
+            return None;
         }
 
         if let Some(fused) = self.last_fused_layout.as_ref()
@@ -5030,21 +4963,18 @@ impl WorkspaceWindowShell {
                     && pos.y >= rect.origin.y - 12.0
                     && pos.y <= rect.max().y + 12.0
                 {
-                    return (
-                        Some(SlowDragHoverTarget {
-                            slot_id: slot.id,
-                            pinned: slot.pinned,
-                            color_group_id: slot.color_group_id,
-                            main_axis_start: rect.origin.x,
-                            main_axis_extent: rect.size.x,
-                            slot_index: idx,
-                        }),
-                        None,
-                    );
+                    return Some(SlowDragHoverTarget {
+                        slot_id: slot.id,
+                        pinned: slot.pinned,
+                        color_group_id: slot.color_group_id,
+                        main_axis_start: rect.origin.x,
+                        main_axis_extent: rect.size.x,
+                        slot_index: idx,
+                    });
                 }
             }
         }
-        (None, None)
+        None
     }
 
     fn step_slow_drag_group_preview(
@@ -5054,11 +4984,7 @@ impl WorkspaceWindowShell {
         is_vertical: bool,
     ) -> bool {
         let prev_preview = self.group_merge_preview;
-        let prev_indicator = self.vertical_insert_indicator_y;
-
-        let (hovered_target, indicator_y) =
-            self.resolve_slow_drag_hover_target(group_id, pos, is_vertical);
-        self.vertical_insert_indicator_y = if is_vertical { indicator_y } else { None };
+        let hovered_target = self.resolve_slow_drag_hover_target(group_id, pos, is_vertical);
 
         let next_preview = if let Some(sm) = self.slow_drag_group_sm.as_mut() {
             match sm.update(pos.x, pos.y, hovered_target, self.clock_ms) {
@@ -5092,7 +5018,6 @@ impl WorkspaceWindowShell {
         };
         self.group_merge_preview = next_preview;
         self.group_merge_preview != prev_preview
-            || self.vertical_insert_indicator_y != prev_indicator
     }
 
     fn resolve_add_button_node(&self, node: u64) -> Option<WorkspaceNodeId> {
@@ -5384,7 +5309,6 @@ impl WorkspaceWindowShell {
             .take()
             .and_then(|sm| sm.resolve_drop());
         self.group_merge_preview = None;
-        self.vertical_insert_indicator_y = None;
         self.docking_overlay_active = false;
         self.dock_forbid_cursor_active = false;
         let was_pinned = self.live_drag_slot_pinned;
@@ -5530,7 +5454,6 @@ impl WorkspaceWindowShell {
         self.slow_drag_group_sm = None;
         self.slow_drag_baseline_slots.clear();
         self.group_merge_preview = None;
-        self.vertical_insert_indicator_y = None;
         self.docking_overlay_active = false;
         self.dock_forbid_cursor_active = false;
         self.live_drag_nest_level_step = 0;
@@ -7616,8 +7539,7 @@ mod tests {
             &mut ctx,
             &mut delegate,
         );
-        // 刚进入中心区未满 400ms：有水平 2px 插入线，尚无成组色环预览。
-        assert!(shell.vertical_insert_indicator_y().is_some());
+        // 刚进入中心区未满 400ms：尚无成组色环预览（垂直标签栏已彻底移除 2px 插入线）。
         assert!(shell.group_merge_preview().is_none());
 
         // 推进 450ms：进入成组预览态（色环与预设组色 1:1 对齐）。
