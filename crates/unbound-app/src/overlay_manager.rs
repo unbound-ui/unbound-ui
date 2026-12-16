@@ -546,6 +546,35 @@ impl OverlayManager {
             .is_some_and(|entry| entry.kind == OverlayKind::Popover)
     }
 
+    /// 预览按默认 [`OverlayEscapeFilter::TransientOnly`] 按下 `Escape` 时将被关闭的最顶层浮层节点键与层级角色。
+    ///
+    /// 当栈顶存在 [`EscapePolicy::StrongModal`] 强模态时返回 `None`，严禁向下穿透命中底层浮层。
+    #[must_use]
+    pub fn top_escape_dismissible_kind(&self) -> Option<(u64, OverlayLayerKind)> {
+        match self
+            .hub
+            .peek_escape_outcome(OverlayEscapeFilter::TransientOnly)
+        {
+            OverlayHubEscapeOutcome::SwallowedByStrongModal(_) => return None,
+            OverlayHubEscapeOutcome::Dismiss(entry) => return Some((entry.id, entry.kind)),
+            OverlayHubEscapeOutcome::PassThrough => {}
+        }
+        for entry in self.stack.entries().iter().rev() {
+            if self.hub.contains(entry.node) {
+                continue;
+            }
+            if entry.kind == OverlayKind::Modal
+                && matches!(entry.escape_policy, EscapePolicy::StrongModal)
+            {
+                return None;
+            }
+            if entry.kind.escape_closes() {
+                return Some((entry.node, OverlayLayerKind::from(entry.kind)));
+            }
+        }
+        None
+    }
+
     /// 判断顶层是否存在可按 `Escape` 关闭的浮层，且当前聚焦节点不在该顶层浮层子树内。
     ///
     /// 返回 `true` 表示运行时应在焦点链冒泡之前直接由 `OverlayManager` 拦截并退栈，
@@ -559,6 +588,37 @@ impl OverlayManager {
         let Some(top_layer) = self.top_escape_dismissible_layer() else {
             return false;
         };
+        let Some(focused_key) = focused else {
+            return true;
+        };
+        if focused_key == top_layer {
+            return false;
+        }
+        !is_descendant_fn(focused_key, top_layer)
+    }
+
+    /// 判断顶层是否存在应抢占底层编辑态文本输入框 `Escape` 的浮层（`Modal` / `ContextMenu` / `Transient`），
+    /// 且当前聚焦节点不在该顶层浮层子树内。
+    ///
+    /// 与 [`Self::has_escape_dismissible_above_focus`] 的边界差异：
+    /// * `Modal` / `ContextMenu` / `Transient` 悬于背景工作区之上，必须优先于底层编辑态文本框退栈（#1865）；
+    /// * 非模态轻关闭 `Popup`（`Popover` / 输入框附着下拉候选）保留「IME → 聚焦输入框清空/退出编辑 → 浮层退栈」
+    ///   三段降级契约：若底层输入框消费 `Escape` 则保持浮层打开，未消费时再由外层直接退栈关闭。
+    #[must_use]
+    pub fn has_escape_preempting_overlay_above_focus(
+        &self,
+        focused: Option<u64>,
+        is_descendant_fn: impl FnOnce(u64, u64) -> bool,
+    ) -> bool {
+        let Some((top_layer, kind)) = self.top_escape_dismissible_kind() else {
+            return false;
+        };
+        if !matches!(
+            kind,
+            OverlayLayerKind::Modal | OverlayLayerKind::ContextMenu | OverlayLayerKind::Transient
+        ) {
+            return false;
+        }
         let Some(focused_key) = focused else {
             return true;
         };
@@ -1337,6 +1397,28 @@ mod tests {
             manager.has_escape_dismissible_above_focus(Some(MODAL_INPUT), |focused, top| focused
                 == MODAL_INPUT
                 && top == MODAL_KEY)
+        );
+        assert!(
+            manager.has_escape_preempting_overlay_above_focus(Some(MODAL_INPUT), |focused, top| {
+                focused == MODAL_INPUT && top == MODAL_KEY
+            }),
+            "ContextMenu above focused input must preempt background text input Escape"
+        );
+
+        // 非模态轻关闭 Popover 位于栈顶时：仍可按 Esc 关闭，但不抢占底层编辑态输入框的三段降级。
+        const POPOVER_KEY: u64 = 5006;
+        manager.open(
+            OverlayEntry::popover(POPOVER_KEY, BG_INPUT, Rect::new(40.0, 80.0, 220.0, 120.0)),
+            &mut focus,
+        );
+        assert_eq!(
+            manager.top_escape_dismissible_kind(),
+            Some((POPOVER_KEY, OverlayLayerKind::Popup))
+        );
+        assert!(manager.has_escape_dismissible_above_focus(Some(BG_INPUT), |_, _| false));
+        assert!(
+            !manager.has_escape_preempting_overlay_above_focus(Some(BG_INPUT), |_, _| false),
+            "non-modal Popup must preserve focused text input 3-stage Escape downgrade"
         );
     }
 
