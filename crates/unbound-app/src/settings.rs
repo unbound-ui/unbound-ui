@@ -1302,7 +1302,7 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         } else {
             raw_key
         };
-        let is_pressed = self.view.ctx.pressed == Some(effective_key);
+        let is_pressed = self.view.ctx.is_pressed(effective_key);
         let is_hovered = self.view.ctx.is_hovered(effective_key);
 
         let bg_token = if is_pressed {
@@ -2966,7 +2966,7 @@ impl<'a> ViewBuilder<'a> {
         } else {
             key
         };
-        let is_pressed = self.ctx.pressed == Some(effective_key);
+        let is_pressed = self.ctx.is_pressed(effective_key);
         let is_hovered = self.ctx.is_hovered(effective_key);
 
         let body_inner_key = mix_key(key, 0xe49a_b0d7);

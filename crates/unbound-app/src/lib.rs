@@ -2476,6 +2476,8 @@ pub struct AppContext {
     pub hovered_ancestors: Vec<u64>,
     /// 当前按下的节点。
     pub pressed: Option<u64>,
+    /// 因声明式祖先交互冒泡而同步进入按下态的同层祖先节点列表（不含顶层 `pressed` 自身，严格尊重 `STOP_POINTER_BUBBLE` 边界）。
+    pub pressed_ancestors: Vec<u64>,
     /// 请求的光标样式。
     pub cursor: CursorKind,
     /// 上一次指针位置。
@@ -2603,6 +2605,7 @@ impl core::fmt::Debug for AppContext {
             .field("hovered", &self.hovered)
             .field("hovered_ancestors", &self.hovered_ancestors)
             .field("pressed", &self.pressed)
+            .field("pressed_ancestors", &self.pressed_ancestors)
             .field("cursor", &self.cursor)
             .field("pointer", &self.pointer)
             .field("modifiers", &self.modifiers)
@@ -2741,6 +2744,7 @@ impl AppContext {
             hovered: None,
             hovered_ancestors: Vec::new(),
             pressed: None,
+            pressed_ancestors: Vec::new(),
             cursor: CursorKind::Pointer,
             pointer: Vec2::ZERO,
             modifiers: Modifiers::default(),
@@ -2912,6 +2916,12 @@ impl AppContext {
     #[must_use]
     pub fn is_hovered(&self, key: u64) -> bool {
         self.hovered == Some(key) || self.hovered_ancestors.contains(&key)
+    }
+
+    /// 判断 `key` 当前是否处于按下态（直接命中或通过同层祖先交互冒泡点亮，尊重 `STOP_POINTER_BUBBLE`）。
+    #[must_use]
+    pub fn is_pressed(&self, key: u64) -> bool {
+        self.pressed == Some(key) || self.pressed_ancestors.contains(&key)
     }
 
     /// 沿上一帧布局父链 O(depth) 回溯，判定当前顶层 `hovered` 节点是否严格落在 `root_key` 子树内。
@@ -5547,6 +5557,10 @@ pub struct ViewContext {
     pub hovered_ancestors_len: u8,
     /// 当前按下的节点。
     pub pressed: Option<u64>,
+    /// 因声明式祖先交互冒泡而同步进入按下态的同层祖先节点槽位（有效前缀长度为 `pressed_ancestors_len`）。
+    pub pressed_ancestors: [u64; 8],
+    /// `pressed_ancestors` 中的有效条目数。
+    pub pressed_ancestors_len: u8,
     /// 当前聚焦的节点。
     pub focused: Option<u64>,
     /// 是否应绘制焦点环。
@@ -5650,6 +5664,19 @@ impl ViewContext {
     #[must_use]
     pub fn is_hovered(&self, key: u64) -> bool {
         self.hovered == Some(key) || self.hovered_ancestors().contains(&key)
+    }
+
+    /// 返回因声明式祖先交互冒泡而同步进入按下态的同层祖先节点切片。
+    #[must_use]
+    pub fn pressed_ancestors(&self) -> &[u64] {
+        let len = usize::from(self.pressed_ancestors_len).min(self.pressed_ancestors.len());
+        &self.pressed_ancestors[..len]
+    }
+
+    /// 判断 `key` 当前是否处于按下态（直接命中或通过同层祖先交互冒泡点亮，尊重 `STOP_POINTER_BUBBLE`）。
+    #[must_use]
+    pub fn is_pressed(&self, key: u64) -> bool {
+        self.pressed == Some(key) || self.pressed_ancestors().contains(&key)
     }
 
     /// 基于悬停 / 按下 / 聚焦解析出的键控控件状态。
@@ -14114,8 +14141,8 @@ impl<'a> ViewBuilder<'a> {
         } else {
             raw_key
         };
-        let is_hovered = self.ctx.hovered == Some(effective_key);
-        let is_pressed = self.ctx.pressed == Some(effective_key);
+        let is_hovered = self.ctx.is_hovered(effective_key);
+        let is_pressed = self.ctx.is_pressed(effective_key);
 
         let mut tab_actions = A11yActions::single(A11yAction::Click);
         tab_actions.insert(A11yAction::Focus);
@@ -14132,7 +14159,8 @@ impl<'a> ViewBuilder<'a> {
             .padding(unbound_abi::Edges::ltrb(0.0, 0.0, 12.0, 0.0))
             .gap(9.0)
             .radius(unbound_theme::CornerRole::Nav.base_radius())
-            .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE | NodeFlags::CLIP);
+            .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE | NodeFlags::CLIP)
+            .receive_ancestor_hover();
         item_desc.min_width = Dim::px(0.0);
         item_desc.flex_shrink = 0.0;
 
@@ -14235,7 +14263,7 @@ impl<'a> ViewBuilder<'a> {
             raw_key
         };
         let is_hovered = self.ctx.is_hovered(effective_key);
-        let is_pressed = self.ctx.pressed == Some(effective_key);
+        let is_pressed = self.ctx.is_pressed(effective_key);
 
         let mut card_actions = A11yActions::single(A11yAction::Click);
         card_actions.insert(A11yAction::Focus);
@@ -22659,6 +22687,7 @@ impl<A: Application> AppRuntime<A> {
                     self.ctx.hovered = None;
                     self.ctx.hovered_ancestors.clear();
                     self.ctx.pressed = None;
+                    self.ctx.pressed_ancestors.clear();
                     self.ctx.cursor = auto_scroll_cursor::auto_scroll_cursor_kind(
                         axes,
                         unbound_widgets::AutoScrollDirection::Center,
@@ -25857,6 +25886,9 @@ impl<A: Application> AppRuntime<A> {
             let hovered_ancestors_len = router_ancestors.len().min(hovered_ancestors.len());
             hovered_ancestors[..hovered_ancestors_len]
                 .copy_from_slice(&router_ancestors[..hovered_ancestors_len]);
+            let effective_pressed = self.effective_pressed_node();
+            let (pressed_ancestors, pressed_ancestors_len) =
+                self.pressed_ancestors_for(effective_pressed);
             let view_ctx = ViewContext {
                 viewport: self.ctx.viewport,
                 theme: self.ctx.theme,
@@ -25867,7 +25899,9 @@ impl<A: Application> AppRuntime<A> {
                 hovered: self.router.hover(),
                 hovered_ancestors,
                 hovered_ancestors_len: hovered_ancestors_len as u8,
-                pressed: self.effective_pressed_node(),
+                pressed: effective_pressed,
+                pressed_ancestors,
+                pressed_ancestors_len,
                 focused: self.ctx.focused_raw(),
                 focus_visible: self.ctx.focus_visual_active && self.ctx.window_focused,
                 force: self.force_rebuild,
@@ -33363,12 +33397,45 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
+    /// 沿逻辑父链收集与 `receive_ancestor_hover` 对称的同层按压冒泡祖先节点（严格尊重 `STOP_POINTER_BUBBLE` 与浮层边界）。
+    fn pressed_ancestors_for(&self, pressed: Option<u64>) -> ([u64; 8], u8) {
+        let mut out = [0u64; 8];
+        let Some(pressed_key) = pressed else {
+            return (out, 0);
+        };
+        if unbound_devtools::is_devtools_key(pressed_key) {
+            return (out, 0);
+        }
+        let mut len = 0usize;
+        for ancestor in self.ancestors_of(pressed_key).into_iter().skip(1) {
+            if len >= out.len() {
+                break;
+            }
+            if unbound_devtools::is_devtools_key(ancestor) {
+                continue;
+            }
+            let opted_in = self
+                .node_keys
+                .get(&ancestor)
+                .copied()
+                .or_else(|| self.world.find_key(ancestor))
+                .and_then(|id| self.world.get(id))
+                .is_some_and(|data| data.desc.has(NodeFlags::RECEIVE_ANCESTOR_HOVER));
+            if opted_in {
+                out[len] = ancestor;
+                len += 1;
+            }
+        }
+        (out, len as u8)
+    }
+
     fn sync_router_context(&mut self) {
         self.sync_pointer_cooldown_from_context();
         if let Some(session) = self.auto_scroll {
             self.ctx.hovered = None;
             self.ctx.hovered_ancestors.clear();
             self.ctx.pressed = None;
+            self.ctx.pressed_ancestors.clear();
             self.ctx.cursor =
                 auto_scroll_cursor::auto_scroll_cursor_kind(session.axes, session.direction);
             return;
@@ -33380,6 +33447,7 @@ impl<A: Application> AppRuntime<A> {
                     self.ctx.hovered = None;
                     self.ctx.hovered_ancestors.clear();
                     self.ctx.pressed = None;
+                    self.ctx.pressed_ancestors.clear();
                     self.ctx.cursor = match dock {
                         unbound_devtools::DevToolsDockSide::Right
                         | unbound_devtools::DevToolsDockSide::Left => CursorKind::ResizeEastWest,
@@ -33392,6 +33460,7 @@ impl<A: Application> AppRuntime<A> {
                     self.ctx.hovered = None;
                     self.ctx.hovered_ancestors.clear();
                     self.ctx.pressed = None;
+                    self.ctx.pressed_ancestors.clear();
                     self.ctx.cursor = if dock.is_horizontal_split() {
                         CursorKind::ResizeEastWest
                     } else {
@@ -33427,6 +33496,7 @@ impl<A: Application> AppRuntime<A> {
                 self.ctx.hovered = None;
                 self.ctx.hovered_ancestors.clear();
                 self.ctx.pressed = None;
+                self.ctx.pressed_ancestors.clear();
                 self.ctx.cursor = CursorKind::Crosshair;
                 return;
             }
@@ -33444,6 +33514,12 @@ impl<A: Application> AppRuntime<A> {
                 .filter(|&k| !unbound_devtools::is_devtools_key(k)),
         );
         self.ctx.pressed = self.effective_pressed_node();
+        let (pressed_ancestors, pressed_ancestors_len) =
+            self.pressed_ancestors_for(self.ctx.pressed);
+        self.ctx.pressed_ancestors.clear();
+        self.ctx
+            .pressed_ancestors
+            .extend_from_slice(&pressed_ancestors[..usize::from(pressed_ancestors_len)]);
         if let Some(resize_cursor) = self.popup_resize_session.active_cursor() {
             self.app_cursor_override = Some(resize_cursor);
             self.ctx.cursor = resize_cursor;

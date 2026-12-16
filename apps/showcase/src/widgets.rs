@@ -116,43 +116,15 @@ fn carrier_variant(variant: ButtonVariant) -> EngineButtonVariant {
 
 /// 各展厅变体绘制时使用的颜色槽位。
 ///
-/// 这些槽位与手绘按钮完全一致，从而保证迁移后的页面像素级一致：
-/// 引擎自身的默认值在三处有所不同（Primary 的边框、所有的 `label_disabled`、
-/// 以及 Secondary 的禁用填充），此处予以覆盖。
-///
+/// 标准变体（`Primary` / `Secondary` / `Subtle` / `Icon`）直接委托给引擎权威源
+/// [`EngineButtonVariant::tokens`]，避免展厅胶水与框架令牌漂移；仅首屏渐变专用变体保留局部覆写。
 fn button_tokens(variant: ButtonVariant) -> ButtonTokens {
     let focus_ring = Token::FOCUS_RING;
     match variant {
-        ButtonVariant::Primary => ButtonTokens {
-            fill: Token::PRIMARY,
-            fill_hover: Token::PRIMARY_HOVER,
-            fill_pressed: Token::PRIMARY_PRESSED,
-            fill_disabled: Token::DISABLED,
-            border: Token::NONE,
-            label: Token::ON_PRIMARY,
-            label_disabled: Token::TEXT_SECONDARY,
-            focus_ring,
-        },
-        ButtonVariant::Secondary => ButtonTokens {
-            fill: Token::CARD_BG,
-            fill_hover: Token::CONTROL_HOVER,
-            fill_pressed: Token::CONTROL_HOVER,
-            fill_disabled: Token::CARD_BG,
-            border: Token::CARD_BORDER,
-            label: Token::TEXT_PRIMARY,
-            label_disabled: Token::TEXT_SECONDARY,
-            focus_ring,
-        },
-        ButtonVariant::Subtle | ButtonVariant::Icon => ButtonTokens {
-            fill: Token::NONE,
-            fill_hover: Token::CONTROL_HOVER,
-            fill_pressed: Token::NAV_SELECTED,
-            fill_disabled: Token::NONE,
-            border: Token::NONE,
-            label: Token::PRIMARY,
-            label_disabled: Token::TEXT_SECONDARY,
-            focus_ring,
-        },
+        ButtonVariant::Primary
+        | ButtonVariant::Secondary
+        | ButtonVariant::Subtle
+        | ButtonVariant::Icon => carrier_variant(variant).tokens(),
         ButtonVariant::OnHero => ButtonTokens {
             fill: Token::ON_HERO,
             fill_hover: Token::ON_HERO,
@@ -882,4 +854,21 @@ pub fn glyph_count(quads: &[unbound_text::GlyphQuad]) -> usize {
 #[must_use]
 pub fn demo_id(page: u8, card: u8, part: u16) -> u64 {
     crate::target::id(Target::Demo(page, card, part))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_button_tokens_delegate_to_engine_variant() {
+        for (showcase_var, engine_var) in [
+            (ButtonVariant::Primary, EngineButtonVariant::Primary),
+            (ButtonVariant::Secondary, EngineButtonVariant::Secondary),
+            (ButtonVariant::Subtle, EngineButtonVariant::Subtle),
+            (ButtonVariant::Icon, EngineButtonVariant::Icon),
+        ] {
+            assert_eq!(button_tokens(showcase_var), engine_var.tokens());
+        }
+    }
 }

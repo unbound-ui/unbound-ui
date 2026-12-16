@@ -82,7 +82,7 @@ pub(crate) fn apply_transparent_mica_srgb_calibration(kind: ThemeKind, entries: 
             entries[Token::CONTROL_HOVER.index()] = c(255, 255, 255, 26);
             entries[Token::CONTROL_PRESSED.index()] = c(0, 0, 0, 16);
             entries[Token::CONTROL_DISABLED_BORDER.index()] = c(255, 255, 255, 10);
-            entries[Token::NAV_HOVER.index()] = c(255, 255, 255, 12);
+            entries[Token::NAV_HOVER.index()] = c(255, 255, 255, 15);
             entries[Token::NAV_SELECTED.index()] = c(255, 255, 255, 14);
             entries[Token::CARD_BG.index()] = c(255, 255, 255, 13);
             entries[Token::CARD_BG_HOVER.index()] = c(255, 255, 255, 20);
@@ -265,7 +265,7 @@ pub fn dark() -> Palette {
         // 标题栏与导航面板不另加底色：Win11 的导航窗格本身就是云母。
         (Token::HEADER_BG, c(32, 32, 32, 0)),
         (Token::NAV_BG, c(32, 32, 32, 0)),
-        (Token::NAV_HOVER, c(255, 255, 255, veil(12))),
+        (Token::NAV_HOVER, c(255, 255, 255, veil(15))),
         // 侧边栏选中态在 #202020 上线性混合至 #2D2D2D（Δ=+12.8），透明 Mica 下另由 mica_veil 校准。
         (Token::NAV_SELECTED, c(255, 255, 255, 3)),
         (Token::NAV_TEXT, c(255, 255, 255, 255)),
@@ -1192,7 +1192,7 @@ mod tests {
             (Token::CONTROL_PRESSED, 30.0, 2.0),
             (Token::HOVER, 45.0, 2.0),
             (Token::PRESSED, 41.0, 2.0),
-            (Token::NAV_HOVER, 42.0, 2.0),
+            (Token::NAV_HOVER, 45.0, 2.0),
             (Token::NAV_SELECTED, 45.0, 2.0),
             (Token::CARD_BORDER_HOVER, 48.0, 2.0),
             (Token::CARD_BORDER_HOVER_TOP, 52.5, 2.0),
@@ -1220,5 +1220,37 @@ mod tests {
                 && dark_op.color(Token::CONTROL_PRESSED).a < 1.0
         );
         assert_eq!(dark_mc.color(Token::CONTROL_PRESSED), c(0, 0, 0, 16));
+
+        // 深色（不透明 + 透明 Mica）下 NAV_HOVER 与 PRESSED 必须保持严格 8-bit 灰度单调性，防止量化碰撞。
+        for base_u8 in [32u8, 37u8] {
+            let bg = c(base_u8, base_u8, base_u8, 255);
+            let op_hover = opaque_srgb(dark_op.color(Token::NAV_HOVER), bg);
+            let op_pressed = opaque_srgb(dark_op.color(Token::PRESSED), bg);
+            assert!(
+                op_hover > op_pressed && op_pressed > f32::from(base_u8),
+                "dark opaque NAV_HOVER ({op_hover:.2}) > PRESSED ({op_pressed:.2}) > base ({base_u8})"
+            );
+            assert!(
+                (op_hover.round() as u8) > (op_pressed.round() as u8)
+                    && (op_pressed.round() as u8) > base_u8,
+                "dark opaque 8-bit monotonicity failed on base {base_u8}: hover={}, pressed={}",
+                op_hover.round() as u8,
+                op_pressed.round() as u8
+            );
+
+            let mc_hover = mica_srgb(dark_mc.color(Token::NAV_HOVER), f32::from(base_u8));
+            let mc_pressed = mica_srgb(dark_mc.color(Token::PRESSED), f32::from(base_u8));
+            assert!(
+                mc_hover > mc_pressed && mc_pressed > f32::from(base_u8),
+                "dark mica NAV_HOVER ({mc_hover:.2}) > PRESSED ({mc_pressed:.2}) > base ({base_u8})"
+            );
+            assert!(
+                (mc_hover.round() as u8) > (mc_pressed.round() as u8)
+                    && (mc_pressed.round() as u8) > base_u8,
+                "dark mica 8-bit monotonicity failed on base {base_u8}: hover={}, pressed={}",
+                mc_hover.round() as u8,
+                mc_pressed.round() as u8
+            );
+        }
     }
 }

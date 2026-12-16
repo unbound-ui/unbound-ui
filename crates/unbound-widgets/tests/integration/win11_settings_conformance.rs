@@ -643,7 +643,7 @@ fn four_quadrant_opaque_and_transparent_mica_rgb_tolerance_and_card_zero_attenua
         (Token::CONTROL_PRESSED, 30.0, 2.0),
         (Token::HOVER, 45.0, 2.0),
         (Token::PRESSED, 41.0, 2.0),
-        (Token::NAV_HOVER, 42.0, 2.0),
+        (Token::NAV_HOVER, 45.0, 2.0),
         (Token::NAV_SELECTED, 45.0, 2.0),
         (Token::CARD_BORDER_HOVER, 48.0, 2.0),
         (Token::CONTROL_STROKE, 52.5, 2.0),
@@ -662,6 +662,25 @@ fn four_quadrant_opaque_and_transparent_mica_rgb_tolerance_and_card_zero_attenua
         assert!(
             (op_v - mc_v).abs() <= 2.0,
             "dark opaque vs mica drift for {tok:?}: op={op_v:.2}, mica={mc_v:.2}"
+        );
+    }
+
+    // 深色（不透明 + 透明 Mica）下 NAV_HOVER 与 PRESSED 必须保持严格 8-bit 单调性（杜绝 u8 量化碰撞）。
+    for base_u8 in [32u8, 37u8] {
+        let bg = Color::from_srgb8(base_u8, base_u8, base_u8, 255);
+        let op_hover = opaque_srgb(dark_op.color(Token::NAV_HOVER), bg);
+        let op_pressed = opaque_srgb(dark_op.color(Token::PRESSED), bg);
+        assert!(
+            (op_hover.round() as u8) > (op_pressed.round() as u8)
+                && (op_pressed.round() as u8) > base_u8,
+            "dark opaque NAV_HOVER/PRESSED 8-bit monotonicity failed on base {base_u8}: hover={op_hover:.2}, pressed={op_pressed:.2}"
+        );
+        let mc_hover = mica_srgb(dark_mc.color(Token::NAV_HOVER), f32::from(base_u8));
+        let mc_pressed = mica_srgb(dark_mc.color(Token::PRESSED), f32::from(base_u8));
+        assert!(
+            (mc_hover.round() as u8) > (mc_pressed.round() as u8)
+                && (mc_pressed.round() as u8) > base_u8,
+            "dark mica NAV_HOVER/PRESSED 8-bit monotonicity failed on base {base_u8}: hover={mc_hover:.2}, pressed={mc_pressed:.2}"
         );
     }
 
