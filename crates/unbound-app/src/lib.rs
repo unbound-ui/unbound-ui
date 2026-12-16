@@ -17389,7 +17389,7 @@ struct NativePopupAnchorSuppress {
     dismissed_at: f64,
 }
 
-/// 单窗、多窗与离屏测试宿主对称暴露的帧前渲染上下文（ADR-0131）。
+/// 单窗、多窗与离屏测试宿主对称暴露的帧前渲染上下文（ADR-0133）。
 ///
 /// 统一承载当前窗口 [`AppRuntime`] 与 GPU 渲染器就绪标记，供应用层在帧前钩子中
 /// 调度主帧后 ROI GPU Blit 捕获请求，全程严禁暴露裸渲染器或 Vulkan 句柄。
@@ -17489,7 +17489,7 @@ pub struct AppRuntime<A: Application> {
     glyph_cache: GlyphCache,
     icon_atlas: unbound_icons::IconAtlas,
     asset_hub: AssetHub,
-    /// 可选挂接的进程级跨窗共享托管快照缓存池窗口绑定器（ADR-0131）。
+    /// 可选挂接的进程级跨窗共享托管快照缓存池窗口绑定器（ADR-0133）。
     snapshot_cache_pool: Option<WindowSnapshotPoolBinding>,
     /// 本帧待向渲染器排入的主帧后 ROI Blit 捕获票据。
     pending_post_frame_roi_capture: Option<PostFrameRoiCaptureTicket>,
@@ -20559,7 +20559,7 @@ impl<A: Application> AppRuntime<A> {
         rasterize_drag_snapshot_composite(renderer, &composite, dpi_scale).map(Some)
     }
 
-    /// 挂接进程级跨窗共享托管 [`SnapshotCachePool`]（ADR-0131）。
+    /// 挂接进程级跨窗共享托管 [`SnapshotCachePool`]（ADR-0133）。
     ///
     /// 若此前已挂接其他快照池，会先释放本窗口在旧池上的全部 Bindless 槽位。
     pub fn attach_snapshot_cache_pool(&mut self, pool: SnapshotCachePool) {
@@ -20637,12 +20637,18 @@ impl<A: Application> AppRuntime<A> {
         &mut self,
         ticket: PostFrameRoiCaptureTicket,
         result: unbound_gpu::PostFrameRoiCaptureResult,
+        renderer: &mut unbound_gpu::Renderer,
     ) -> Option<SnapshotInsertOutcome> {
         if let Some(binding) = self.snapshot_cache_pool.as_ref() {
             let pool = binding.pool();
-            if ticket.purge_epoch != pool.purge_epoch()
-                || ticket.env.device_epoch != pool.device_epoch()
-            {
+            if ticket.env.device_epoch != pool.device_epoch() {
+                // 旧设备已销毁，直接丢弃旧设备纹理而不送入新设备渲染器延迟销毁队列。
+                return Some(SnapshotInsertOutcome::RejectedStaleDevice);
+            }
+            if ticket.purge_epoch != pool.purge_epoch() {
+                // 同设备发生 purge_all() 时本帧 Blit 命令仍在 GPU 队列在飞，
+                // 必须经 `DeferredDestroyQueue` 按 `frames_in_flight` 延迟销毁。
+                renderer.retire_shared_snapshot_texture(result.texture);
                 return Some(SnapshotInsertOutcome::RejectedStaleDevice);
             }
             let outcome = pool.insert_or_overwrite(
@@ -20651,7 +20657,11 @@ impl<A: Application> AppRuntime<A> {
                 ticket.content_revision,
                 ticket.env,
             );
+            pool.flush_retired_to_renderer(renderer);
             return Some(outcome);
+        }
+        if let Some((_, old)) = self.completed_post_frame_roi_capture.take() {
+            renderer.retire_shared_snapshot_texture(old.texture);
         }
         self.completed_post_frame_roi_capture = Some((ticket, result));
         None

@@ -1827,7 +1827,7 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 `TreeViewState` 仅针对活跃展开/折叠父节点维护稀疏 `subtree_transitions`（`ExpanderExpand` 180ms + `OverlayEnter` 120ms / `PanelCollapse` 160ms，按 `capped_height` 与 `<= visible_capacity + 2` 视口快照预算截断，支持中途比例折返与 `Movement`/`SurfaceFade`/`Decorative` 三层正交降级）以及稀疏节点级 `loading_gates`（在 `expanded && !is_loaded && is_loading` 越过全局 `delay_ms` 后虚拟投影 3 条等高 `emit_tree_skeleton_row` 骨架行，绝不污染 `order`，配合 `step_tree_view_animations_dirty` 与 `next_discrete_wake_ms()` 守卫 0-FPS 静默期与零等待折叠取消）。
 *避免使用*：为整棵虚拟树预分配每行动画对象、对大子树施加逐行交错延迟、或把骨架占位写进真实节点列表 `order`
 
-## 主帧后 ROI GPU Blit 悬停预览与托管快照缓存池（ADR-0131 / Spec #1901）
+## 主帧后 ROI GPU Blit 悬停预览与托管快照缓存池（ADR-0133 / Spec #1901）
 
 **主帧后 ROI GPU Blit 快照（Post-Frame ROI GPU Blit Snapshot）**：
 在主帧最终合成 Color Attachment 提交后，按目标内容区 ROI 直接执行 GPU-to-GPU 线性降采样 Blit（物理尺寸硬封顶 `<= 512×320`，`> 2×` 缩放自动两步线性降采样）生成的 `SharedSnapshotTexture`；全程零二次布局、零 `app.view()` 重入、零 CPU 像素回读，天然覆盖 `Canvas`、`CustomViewport` 与滚动态，并由 `AssetHub` 全局透传 `IMAGE_FLAG_LINEAR_SOURCE` 消除硬件 sRGB 二次伽马压暗。

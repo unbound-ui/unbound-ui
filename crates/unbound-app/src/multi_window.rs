@@ -1048,7 +1048,7 @@ pub type WindowCreatedHook = Box<dyn FnMut(WindowId, &NativeWindow) + 'static>;
 /// 并需要触发视图失效与下一帧唤醒。
 pub type BeforeRenderHook<A> = Box<dyn FnMut(WindowId, &mut AppRuntime<A>) -> DirtyFlags + 'static>;
 
-/// 携带帧前渲染上下文（[`crate::BeforeRenderContext`]）的回调钩子（ADR-0131）。
+/// 携带帧前渲染上下文（[`crate::BeforeRenderContext`]）的回调钩子（ADR-0133）。
 pub type BeforeRenderContextHook<A> =
     Box<dyn FnMut(WindowId, &mut crate::BeforeRenderContext<'_, A>) -> DirtyFlags + 'static>;
 
@@ -5168,6 +5168,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
         match result {
             Ok(()) => {
+                for slot in self.registry.iter_mut() {
+                    slot.context.runtime.on_snapshot_pool_device_recovered();
+                }
                 crate::crash::record_breadcrumb(
                     origin.frame,
                     "gpu_recovery",
@@ -8699,9 +8702,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 if let Some(ticket) = pending_roi_ticket
                                     && let Some(roi_result) = renderer.take_post_frame_roi_capture()
                                 {
-                                    let _ = ctx
-                                        .runtime
-                                        .finish_post_frame_roi_capture(ticket, roi_result);
+                                    let _ = ctx.runtime.finish_post_frame_roi_capture(
+                                        ticket, roi_result, renderer,
+                                    );
                                 }
                                 present_damage = dmg;
                                 ctx.frame_dropped = false;

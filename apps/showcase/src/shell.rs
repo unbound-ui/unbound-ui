@@ -2358,6 +2358,15 @@ impl GalleryApp {
             self.state.bump();
         }
         let tooltip_pending = self.tooltip.delay().is_some() && !self.tooltip.visible();
+        if !self.is_tab_view_active() {
+            self.state.sandbox.tab_hover_preview_enabled.set(false);
+            self.state.sandbox.tab_hover_preview_card_node.set(None);
+            self.state
+                .sandbox
+                .tab_hover_preview_targets
+                .borrow_mut()
+                .clear();
+        }
         let tab_preview_transition = if self.state.sandbox.tab_hover_preview_enabled.get() {
             let targets = self.state.sandbox.tab_hover_preview_targets.borrow();
             if targets.is_empty() {
@@ -2404,6 +2413,13 @@ impl GalleryApp {
             || tab_preview_transition.needs_tick
             || custom_vp_moving;
         (any_moving, layout_moving)
+    }
+
+    /// 当前是否正处于 `TabView` 组件详情页。
+    #[must_use]
+    pub fn is_tab_view_active(&self) -> bool {
+        self.state.active_page == PageId::Components
+            && self.state.active_component == Some(WidgetCatalogId::TabView)
     }
 
     /// 当前是否正处于 `CustomViewport` 组件详情页。

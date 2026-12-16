@@ -1658,6 +1658,11 @@ pub struct DragCompositeLayout {
 pub enum DragPreviewSource<'a> {
     /// External GPU texture slot (e.g. a [`SharedSnapshotTexture`](unbound_gpu::SharedSnapshotTexture)
     /// registered via `Renderer::register_external_texture`).
+    ///
+    /// # Color-Space Contract
+    /// Only hardware sRGB (`B8G8R8A8_SRGB`) textures are accepted here: `emit_drag_composite`
+    /// unconditionally sets `IMAGE_FLAG_LINEAR_SOURCE` so the fragment shader skips a second
+    /// `srgb_to_linear` decode. Passing a non-sRGB texture would brighten the drag preview.
     Texture {
         /// External texture bindless slot returned by `register_external_texture`.
         tex_slot: u32,

@@ -1,4 +1,4 @@
-//! 标签悬停预览会话（[`HoverPreviewSession`]）与声明式预览卡片（[`TabHoverPreviewCardDesc`]）（ADR-0131）。
+//! 标签悬停预览会话（[`HoverPreviewSession`]）与声明式预览卡片（[`TabHoverPreviewCardDesc`]）（ADR-0133）。
 //!
 //! 本模块提供框架层通用、零业务耦合的标签悬停预览闭环：
 //! 1. **托管悬停会话 [`HoverPreviewSession`]**：
@@ -581,7 +581,7 @@ impl HoverPreviewSession {
     }
 }
 
-/// 预览卡片当前生效的三层呈现分级（ADR-0131）。
+/// 预览卡片当前生效的三层呈现分级（ADR-0133）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TabPreviewTier {
     /// L1：主帧后 ROI GPU Blit 捕获的激活态热快照。

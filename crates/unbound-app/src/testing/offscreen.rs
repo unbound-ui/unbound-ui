@@ -934,9 +934,9 @@ impl<A: Application> OffscreenTestHarness<A> {
             if let Some(ticket) = pending_roi_ticket
                 && let Some(roi_result) = renderer.take_post_frame_roi_capture()
             {
-                let _ = self
-                    .runtime
-                    .finish_post_frame_roi_capture(ticket, roi_result);
+                let _ =
+                    self.runtime
+                        .finish_post_frame_roi_capture(ticket, roi_result, &mut renderer);
             }
             self.last_gpu_render_damage = renderer.last_frame_render_damage();
             self.last_gpu_full_redraw_reason = renderer.last_frame_full_redraw_reason();

@@ -318,7 +318,7 @@ pub enum ExternalTextureState {
     Released,
 }
 
-/// L2 静态标准 SDR 外部纹理零拷贝预览槽位（ADR-0131）。
+/// L2 静态标准 SDR 外部纹理零拷贝预览槽位（ADR-0133）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct StaticSdrPreviewSlot {
     /// 对应托管外部纹理逻辑句柄。
@@ -2528,7 +2528,7 @@ impl AssetHub {
             .is_some_and(|r| r.hardware_srgb)
     }
 
-    /// 查询 L2 静态标准 SDR 外部纹理的零拷贝 Bindless 预览槽位（ADR-0131）。
+    /// 查询 L2 静态标准 SDR 外部纹理的零拷贝 Bindless 预览槽位（ADR-0133）。
     ///
     /// 仅当句柄处于 [`ExternalTextureState::Ready`] 且像素格式为标准 8-bit SDR
     /// （`Rgba8Unorm` / `Bgra8Unorm`）时返回 `Some`；HDR（`Rgba16Float` / `R32Float`）与

@@ -4359,8 +4359,10 @@ impl Renderer {
         &mut self,
         request: crate::snapshot::PostFrameRoiCaptureRequest,
     ) {
+        if let Some(old) = self.completed_roi_capture.take() {
+            self.retire_shared_snapshot_texture(old.texture);
+        }
         self.pending_roi_capture = Some(request);
-        self.completed_roi_capture = None;
     }
 
     /// 取消尚未执行的主帧后 ROI GPU Blit 捕获预约。
@@ -4689,6 +4691,9 @@ impl Renderer {
         }
 
         self.end_capture_scope(cmd, frame_slot, blit_scope);
+        if let Some(old) = self.completed_roi_capture.take() {
+            self.retire_shared_snapshot_texture(old.texture);
+        }
         self.completed_roi_capture = Some(crate::snapshot::PostFrameRoiCaptureResult {
             texture: dst_tex,
             clamped_roi_physical: clamped_roi,
@@ -7923,6 +7928,12 @@ impl Renderer {
         }
     }
 
+    /// 返回当前仍在 `DeferredDestroyQueue` 中等待 GPU 帧栅栏退役的快照纹理数量。
+    #[must_use]
+    pub fn retired_snapshot_count(&self) -> usize {
+        self.retired_snapshots.len()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_external(
         &mut self,
@@ -10709,6 +10720,9 @@ impl Renderer {
                 depth.destroy(&this.gpu);
             });
             this.backdrop_blur.destroy_scratch(&this.gpu);
+            if let Some(old) = this.completed_roi_capture.take() {
+                this.retire_shared_snapshot_texture(old.texture);
+            }
             this.retired_snapshots.drain_all_with(|res| {
                 res.destroy_now();
             });

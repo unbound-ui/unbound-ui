@@ -4099,9 +4099,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                         && let Some(roi_result) =
                                             renderer.take_post_frame_roi_capture()
                                     {
-                                        let _ = self
-                                            .runtime
-                                            .finish_post_frame_roi_capture(ticket, roi_result);
+                                        let _ = self.runtime.finish_post_frame_roi_capture(
+                                            ticket, roi_result, renderer,
+                                        );
                                     }
                                     present_damage = dmg;
                                     self.frame_dropped = false;

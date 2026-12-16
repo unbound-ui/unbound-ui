@@ -606,7 +606,7 @@ impl FloatingWindowSpec {
         spec
     }
 
-    /// 构造悬停预览溢出原生透明浮窗专用规格（用途固定为 [`GhostPurpose::PreviewPopup`]，ADR-0131 预留扩展口）。
+    /// 构造悬停预览溢出原生透明浮窗专用规格（用途固定为 [`GhostPurpose::PreviewPopup`]，ADR-0133 预留扩展口）。
     #[must_use]
     pub fn preview_popup_ghost(
         title: impl Into<String>,

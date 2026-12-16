@@ -713,7 +713,7 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         Some(tip),
     );
 
-    // 真实活内容标签悬停预览交互闭环（ADR-0131）：
+    // 真实活内容标签悬停预览交互闭环（ADR-0133）：
     // 注册每个标签主节点及关闭按钮子节点，确保移至 × 按钮不闪烁、移入预览卡保活。
     let hover_preview_enabled = ctx.knob_on(7) && !state.disabled;
     let card_node = ctx.part(250);

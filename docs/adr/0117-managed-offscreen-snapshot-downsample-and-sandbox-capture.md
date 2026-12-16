@@ -1,8 +1,8 @@
 # ADR-0117：托管离屏缩略图降采样、稳定纹理槽原位覆写与隔离沙盒捕获契约
 
-- **状态**：部分取代（2026-12-16 修订：第 3 节主窗子树离屏捕获、只读隔离 `ViewBuilder` 沙盒捕获及第 5 节 `OffscreenSnapshotHost` 已被 **ADR-0131** 主帧后 ROI GPU Blit 架构取代并彻底移除；第 1、2、4 节中面向 **ADR-0105 `DragProxy`** 的 `capture_element_snapshot`、`rasterize_primitives_offscreen_supersampled`、托管纹理槽原位覆写纯 `PAINT` 契约及标签稳定锚点/稳态查询完整保留并继续生效）
+- **状态**：部分取代（2026-12-16 修订：第 3 节主窗子树离屏捕获、只读隔离 `ViewBuilder` 沙盒捕获及第 5 节 `OffscreenSnapshotHost` 已被 **ADR-0133** 主帧后 ROI GPU Blit 架构取代并彻底移除；第 1、2、4 节中面向 **ADR-0105 `DragProxy`** 的 `capture_element_snapshot`、`rasterize_primitives_offscreen_supersampled`、托管纹理槽原位覆写纯 `PAINT` 契约及标签稳定锚点/稳态查询完整保留并继续生效）
 - **关联工单**：`unbound-ui/unbound-ui#1640`（父 Spec）、`#1641`、`#1642`、`#1643`、`#1750`（增量补齐 Spec）、`#1751`
-- **关联 ADR**：ADR-0105、ADR-0107、**ADR-0131**（部分取代）
+- **关联 ADR**：ADR-0105、ADR-0107、**ADR-0133**（部分取代）
 - **编号说明**：父 Spec `#1640` 原规划顺延编号为 `0114`，因 `0114-unified-declarative-settings-center-and-extension-architecture.md` 已先期占用，按 `docs/adr/` 连续编号顺延定号为 `ADR-0117`。
 
 ## 背景
@@ -35,7 +35,7 @@
   - `WindowHostCore` 与 `OffscreenTestHarness` 在原位覆写时不调用 `invalidate()`，仅触发 `invalidate_paint()`；
   - `AppRuntime::frame` 消费 `dirty_in_place_external_handles` 并扫描引用该槽位的 `PrimType::Image` 图元，将精确物理像素包围盒并入 `damage_rect`，在保持 `CpuRedrawTier::Tier1ZeroLayout`（零布局重排）的同时精准命中 GPU `PartialRedraw`。
 
-### 3. 主窗 `Scene` 子树捕获与只读隔离离屏 `ViewBuilder` 沙盒（`#1642`）【已由 ADR-0131 取代并移除】
+### 3. 主窗 `Scene` 子树捕获与只读隔离离屏 `ViewBuilder` 沙盒（`#1642`）【已由 ADR-0133 取代并移除】
 
 - **主窗子树降采样捕获**：`AppRuntime::capture_subtree_snapshot_offscreen` 基于 `capture_element_snapshot` 直接从最近帧 `SceneCollector` 与 `World` 提取目标宿主容器键子树并执行 GPU 超采降采样，绝不二次触发 `app.view()`。
 - **只读隔离沙盒**：`AppRuntime::build_offscreen_sandbox_snapshot` 与 `capture_offscreen_sandbox_snapshot` 通过临时隔离的 `World`、`SceneCollector`、`LayoutSolver`、`WidgetStateStore`、`FocusManager`、`OverlayManager`、`AssetHub` 与事件通道运行声明式视图与 `layout_pending(true)`，并在返回前完整还原主运行时状态；`AppState` 仅以不可变 `&A::State` 传入，严禁修改主 `WidgetStateStore`、焦点状态、悬停命中树或触发主 `AssetHub` 懒加载。
@@ -45,7 +45,7 @@
 - `TabsDesc` 与 `VerticalTabStripWidget` 暴露基于稳定标签 ID 的单项锚点键与可视矩形查询，同时保留原有索引键向后兼容；
 - `VerticalTabStripWidget` 与 `VerticalTabStripHoverState` 暴露折叠态 `120ms` 展开动画完成后的稳态判定接口，供上层抑制过渡期冲突弹卡并精准锚定预览浮层。
 
-### 5. 真窗受管离屏快照宿主 `OffscreenSnapshotHost<'a>` 与沙盒图集同步（`#1751`）【宿主路径已由 ADR-0131 取代并移除，富内容提示与待绑纹理唤醒契约保留】
+### 5. 真窗受管离屏快照宿主 `OffscreenSnapshotHost<'a>` 与沙盒图集同步（`#1751`）【宿主路径已由 ADR-0133 取代并移除，富内容提示与待绑纹理唤醒契约保留】
 
 - **对称受管帧前上下文**：新增窄封装句柄 `OffscreenSnapshotHost<'a>`（内部托管 `&mut unbound_gpu::Renderer`，严禁向外暴露裸 `Renderer` 或 Vulkan 句柄），仅暴露 `capture_subtree_offscreen` 与 `capture_sandbox_offscreen` 两项受管能力；由 `BeforeRenderContext<'a, A>` 统一承载当前 `AppRuntime<A>` 与 `Option<OffscreenSnapshotHost<'a>>`，在单窗宿主（`WindowedRunner::with_on_before_render_context` / `run_windowed_with_before_render_context`）、多窗宿主（`MultiWindowConfig::with_on_before_render_context` / `MultiWindowCoordinator::with_on_before_render_context`）与离屏测试宿主（`OffscreenTestHarness::with_on_before_render_context`）对称暴露。
 - **沙盒只读 `AssetHub` 视图**：`AppRuntime::build_offscreen_sandbox_snapshot` 期间通过 `AssetHub::readonly_sandbox_view` 为沙盒 `ViewBuilder` 提供主资产中心的只读查询视图，允许查询已有外部纹理就绪态（`external_texture_slot` / `external_texture_state` 等）与已驻留图集元数据，但所有写操作与队列均落于临时沙盒实例并在返回时销毁，绝不污染主资产表。

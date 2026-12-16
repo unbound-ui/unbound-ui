@@ -648,3 +648,74 @@ fn drag_proxy_offscreen_snapshot_preserves_color_with_and_without_scratch() {
 
     renderer.destroy();
 }
+
+/// 场景 5（P0-1 回归）：上一帧 `completed_roi_capture` 未被消费时再次调用
+/// `request_post_frame_roi_capture`，旧在飞纹理必须进入 `DeferredDestroyQueue`
+/// 延迟退役，严禁直接 drop 触发同步 `destroy_now()`。
+#[test]
+fn request_post_frame_roi_capture_retires_unconsumed_texture_via_deferred_queue() {
+    let _guard = gpu_test_guard();
+    let width = 256u32;
+    let height = 160u32;
+    let Some(mut renderer) = create_renderer_with_lut(width, height) else {
+        eprintln!("[skip] no Vulkan device available");
+        return;
+    };
+
+    let prims = [solid_rect(0.0, 0.0, 256.0, 160.0, TOKEN_DARK_GRAY, 1)];
+    let transforms = [GpuTransform::IDENTITY];
+    let render_one = |renderer: &mut Renderer, generation: u64| {
+        let scene = SceneUpload {
+            primitives: &prims,
+            transforms: &transforms,
+            clips: &[],
+            payloads: &[],
+            generation,
+            camera: Camera::ui((width as f32, height as f32), 1.0),
+            key_prefix: (PassLayer::Ui as u64) << 56,
+            dirty_ranges: &[],
+            aux_changed: true,
+            backdrops: &[],
+            canvas_camera: None,
+            canvas_primitive_count: 0,
+        };
+        renderer.render(&scene).expect("render frame");
+    };
+
+    // 帧 1：预约并执行主帧后 ROI Blit，但故意不调用 `take_post_frame_roi_capture`。
+    renderer.request_post_frame_roi_capture(PostFrameRoiCaptureRequest::from_physical_rect(
+        [0, 0, width, height],
+        1.0,
+    ));
+    render_one(&mut renderer, 1);
+
+    let retired_before = renderer.retired_snapshot_count();
+    // 再次预约捕获：未消费的上一帧纹理必须进入 `DeferredDestroyQueue` 而非同步销毁。
+    renderer.request_post_frame_roi_capture(PostFrameRoiCaptureRequest::from_physical_rect(
+        [0, 0, width, height],
+        1.0,
+    ));
+    assert_eq!(
+        renderer.retired_snapshot_count(),
+        retired_before + 1,
+        "overwriting unconsumed completed_roi_capture must enqueue old texture into DeferredDestroyQueue"
+    );
+
+    render_one(&mut renderer, 2);
+    let captured = renderer
+        .take_post_frame_roi_capture()
+        .expect("second ROI capture result must be present");
+    renderer.retire_shared_snapshot_texture(captured.texture);
+
+    // 推进若干帧确保延迟销毁队列全部安全排空。
+    for frame_gen in 3..=6 {
+        render_one(&mut renderer, frame_gen);
+    }
+    assert_eq!(
+        renderer.retired_snapshot_count(),
+        0,
+        "DeferredDestroyQueue must drain retired textures after frames_in_flight"
+    );
+
+    renderer.destroy();
+}

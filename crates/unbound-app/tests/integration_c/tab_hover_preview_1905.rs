@@ -1023,3 +1023,70 @@ fn drag_proxy_capture_element_snapshot_end_to_end_color_fidelity() {
         "DragProxy capture_element_snapshot color fidelity",
     );
 }
+
+/// 场景 6（P0-1 回归）：同设备内发生 `purge_all()` 导致 `purge_epoch` 失配时，
+/// `finish_post_frame_roi_capture` 必须将在飞 ROI 纹理交由 `DeferredDestroyQueue` 延迟退役，
+/// 严禁早退直接 drop 触发同步 `destroy_now()`。
+#[test]
+fn purge_epoch_mismatch_retires_in_flight_roi_texture_via_deferred_queue() {
+    let mut harness = match OffscreenTestHarness::try_new(DeviceLostPreviewApp, 480, 240) {
+        Ok(h) => h,
+        Err(OffscreenInitError::NoVulkanDevice(_)) => {
+            eprintln!("[skip] no Vulkan device available");
+            return;
+        }
+        Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+    };
+
+    let pool = SnapshotCachePool::with_defaults();
+    let key = SnapshotCacheKey::new(99);
+    harness
+        .runtime_mut()
+        .attach_snapshot_cache_pool(pool.clone());
+
+    let env = SnapshotEnvironment::from_window_metrics(1, 1.0, [480.0, 240.0], pool.device_epoch());
+    let stale_purge_epoch = pool.purge_epoch();
+    harness
+        .runtime_mut()
+        .request_post_frame_roi_capture(PostFrameRoiCaptureTicket {
+            key,
+            content_revision: 1,
+            request: PostFrameRoiCaptureRequest::from_physical_rect([16, 16, 200, 160], 1.0),
+            env,
+            purge_epoch: stale_purge_epoch,
+            scheduled_at_ms: 100.0,
+        });
+
+    // 模拟同帧内并发/跨窗触发 `purge_all()`，递增 `purge_epoch` 但保持同一 `device_epoch`。
+    let _ = pool.purge_all();
+    assert_ne!(pool.purge_epoch(), stale_purge_epoch);
+
+    let _ = harness
+        .render_frame(1.0 / 60.0)
+        .expect("render frame with mismatched purge_epoch");
+
+    assert_eq!(
+        pool.used_slots(),
+        0,
+        "mismatched purge_epoch capture must not be inserted into pool"
+    );
+    {
+        let (_, renderer_opt) = harness.runtime_and_renderer_mut();
+        let retired = renderer_opt.expect("renderer").retired_snapshot_count();
+        assert!(
+            retired >= 1,
+            "in-flight ROI texture on purge_epoch mismatch must enter DeferredDestroyQueue, got {retired}"
+        );
+    }
+
+    // 推进后续帧确认延迟销毁队列按 `frames_in_flight` 安全排空。
+    for _ in 0..4 {
+        let _ = harness.render_frame(1.0 / 60.0).expect("drain frame");
+    }
+    let (_, renderer_opt) = harness.runtime_and_renderer_mut();
+    assert_eq!(
+        renderer_opt.expect("renderer").retired_snapshot_count(),
+        0,
+        "DeferredDestroyQueue must drain after subsequent frames"
+    );
+}
