@@ -1153,6 +1153,9 @@ impl AtlasSet {
         if total == 0 {
             return Ok(());
         }
+        crate::breadcrumb::GpuPhaseBreadcrumb::record(
+            crate::breadcrumb::GpuPhaseBreadcrumb::AtlasUploadBegin,
+        );
 
         // 2. 在录制拷贝命令前，确保本批次涉及的所有 `(kind, layer)` 图集页均已按需分配，
         //    并捕获每页的独立 `vk::Image` 句柄与当前布局。
@@ -1392,6 +1395,9 @@ impl AtlasSet {
             unsafe { gpu.destroy_buffer(&tmp) };
         }
         end_res?;
+        crate::breadcrumb::GpuPhaseBreadcrumb::record(
+            crate::breadcrumb::GpuPhaseBreadcrumb::AtlasUploadEnd,
+        );
         state.sync_upload_count = state.sync_upload_count.saturating_add(1);
 
         // 至此所有涉及的图集页均已处于着色器可读状态。
@@ -1493,6 +1499,9 @@ impl AtlasSet {
             state.pending_uploads.clear();
             return Ok(());
         }
+        crate::breadcrumb::GpuPhaseBreadcrumb::record(
+            crate::breadcrumb::GpuPhaseBreadcrumb::AtlasUploadBegin,
+        );
 
         let mut page_targets: Vec<(AtlasKind, u32, vk::Image, vk::ImageLayout)> =
             Vec::with_capacity(layers.len());
@@ -1731,6 +1740,9 @@ impl AtlasSet {
                 tmp,
             );
         }
+        crate::breadcrumb::GpuPhaseBreadcrumb::record(
+            crate::breadcrumb::GpuPhaseBreadcrumb::AtlasUploadEnd,
+        );
         Ok(())
     }
 
@@ -1906,6 +1918,9 @@ impl AtlasSet {
         if total == 0 {
             return Ok(());
         }
+        crate::breadcrumb::GpuPhaseBreadcrumb::record(
+            crate::breadcrumb::GpuPhaseBreadcrumb::AtlasUploadBegin,
+        );
 
         let mut page_targets: Vec<(AtlasKind, u32, vk::Image, vk::ImageLayout)> =
             Vec::with_capacity(layers.len());
@@ -2064,6 +2079,9 @@ impl AtlasSet {
             self.get(kind)
                 .set_layout(layer, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
         }
+        crate::breadcrumb::GpuPhaseBreadcrumb::record(
+            crate::breadcrumb::GpuPhaseBreadcrumb::AtlasUploadEnd,
+        );
         Ok(())
     }
 
