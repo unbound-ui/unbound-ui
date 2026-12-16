@@ -77,14 +77,17 @@ pub use unbound_settings::{
     settings_prompt_decision_select_key, validate_mirror_target, window_close_prompt_descriptor,
 };
 pub use unbound_theme::{
-    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, CornerContext, CornerOverride,
-    CornerPreset, CornerRadiusScale, CornerRole, CornerSettings, DEFAULT_BACKGROUND_BLUR_STRENGTH,
-    FontSettings, MAX_BACKGROUND_BLUR_RADIUS, MotionCategorySettings, MotionCategorySettingsMap,
-    MotionSettings, OutlineMetrics, OutlineSettings, ReducedMotionMode, ResolvedCorner,
-    SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle, ThemePreference,
-    WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, WindowCornerTier, background_blur_radius,
-    compute_readability_scrim, compute_readability_scrim_for_surface,
-    resolve_effective_backdrop_preference,
+    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, CalendarDate, CornerContext,
+    CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
+    DEFAULT_BACKGROUND_BLUR_STRENGTH, DateComponentOrder, DateFormatPreference,
+    DateTimeFormatSettings, DateTimeFormatter, DateTimeParts, DateTimeRegionPolicy, FontSettings,
+    MAX_BACKGROUND_BLUR_RADIUS, MotionCategorySettings, MotionCategorySettingsMap, MotionSettings,
+    OutlineMetrics, OutlineSettings, ParsedRfc3339, ReducedMotionMode, ResolvedCorner,
+    ResolvedDateTimeFormat, SecondsOverride, SurfaceOverride, SurfaceRecipe, SurfaceRole,
+    SurfaceStyle, SystemDateTimeFormat, ThemePreference, TimeClockPreference,
+    TimeSecondsPreference, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, WallTime, Weekday,
+    WindowCornerTier, background_blur_radius, compute_readability_scrim,
+    compute_readability_scrim_for_surface, resolve_effective_backdrop_preference,
 };
 pub use unbound_widgets::{
     CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH, CornerPreviewDesc, SettingsPreviewCardDesc,
@@ -157,8 +160,8 @@ impl JsonSettingsStore {
     }
 }
 
-/// 将 [`SettingsState`] 中的主题、表面材质、圆角、有效窗口后景材质、后景效果强度与界面缩放
-/// 统一同步至门面 [`AppContext`]（非 `FollowDesktop` 或高对比度下自动挂起窗口后景，不篡改持久化值）。
+/// 将 [`SettingsState`] 中的主题、表面材质、圆角、有效窗口后景材质、后景效果强度、界面缩放与日期时间格式
+/// 统一同步至门面 [`AppContext`] 与全局格式器（非 `FollowDesktop` 或高对比度下自动挂起窗口后景，不篡改持久化值）。
 pub fn apply_settings_to_facade_context(
     state: &SettingsState,
     ctx: &mut AppContext,
@@ -175,6 +178,12 @@ pub fn apply_settings_to_facade_context(
     )));
     ctx.set_backdrop_strength(state.appearance.effective_backdrop_strength());
     let _ = ctx.set_ui_scale(state.display.clamped_ui_scale());
+
+    let app_locale = Locale::resolve_tag_or_system(&state.language.locale_tag);
+    let system_snapshot = unbound_app::probe_system_date_time_format();
+    let resolved =
+        ResolvedDateTimeFormat::resolve(state.language.date_time, app_locale, system_snapshot);
+    unbound_app::set_global_date_time_format(resolved);
 }
 
 #[cfg(test)]

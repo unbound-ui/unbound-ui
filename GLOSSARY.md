@@ -1786,3 +1786,17 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 **声明式可折叠侧栏（`CollapsibleSidePane` / `ViewBuilder::collapsible_side_pane`）**：
 复用 `CollapsiblePaneRuntimeState` 与 `AppRuntime` 自动步进的非分栏通用侧栏容器，支持四边方向（`DrawerSide::{Left, Right, Top, Bottom}`）、`CollapsiblePaneMode::{Push, Overlay}` 两种布局模式与 `collapsed_extent > 0.0` 紧凑图标条，并与接入 `MotionPolicy` 的托管 `Drawer`（`ViewBuilder::drawer` / `DrawerState::step_with_policy`）共同构成统一受动效策略治理的侧边面板体系。
 *避免使用*：通过布尔条件硬切挂载/卸载侧边栏或绕过 `MotionPolicy` 硬编码弹簧步进
+
+## 日期与时间显示格式及统一格式器（ADR-0129 / Spec #1850）
+
+**四维正交日期时间格式设置（`DateTimeFormatSettings`）**：
+位于 `unbound-theme` 并挂载于 `LanguageSettings::date_time` 的纯数据可序列化设置模型（全部字段具备 `#[serde(default)]` 向后兼容保证，零磁盘 I/O），由区域格式策略（`DateTimeRegionPolicy`：`FollowSystem` / `FollowAppLanguage`）、11 种日期预设（`DateFormatPreference`）、时间小时制（`TimeClockPreference`：`System` / `Hour24` / `Hour12`）与秒数显隐（`TimeSecondsPreference`：`System` / `Show` / `Hide`）四个正交维度构成；任一维度显式选定非 `System` 值即覆写该维度，仅处于 `System` 时回退至 `region_policy` 驱动的解析基线。
+*避免使用*：在业务层手写硬编码 ISO/24h 格式分支、引入用户手写自由格式模板串
+
+**操作系统原生日期时间格式快照（`SystemDateTimeFormat`）**：
+由 `unbound-platform` 零新增第三方依赖只读探测操作系统原生日期与时间格式（Windows 走 `GetLocaleInfoEx` 并监听 `WM_SETTINGCHANGE("intl")` 去重热刷新，Unix 走 `LC_TIME` 与 `libc::nl_langinfo`，支持 `UNBOUND_DATETIME_FORMAT` 最高优先级测试覆写，畸形格式串安全降级零 panic）后，经 `unbound-app` 桥接注入 `unbound-theme` 的只读结构化快照，保持底层兄弟 crate 互不依赖。
+*避免使用*：仅靠语言标签静态猜表而忽略 OS 自定义 24 小时制/日期格式、在 `unbound-theme` 直接引入平台 FFI 依赖
+
+**统一日期时间格式器与已解析格式（`DateTimeFormatter` / `ResolvedDateTimeFormat`）**：
+结合 `DateTimeFormatSettings`、当前应用 `Locale` 与 `SystemDateTimeFormat` 解析出的生效格式状态及其零依赖统一格式器，穷尽覆盖 `Locale` 全部 7 个变体的月名、星期名、AM/PM 本地化文案与 `SecondsOverride` 场景级秒数覆写；`ResolvedDateTimeFormat` 预计算确定性 64 位 FNV-1a 指纹并经 `ViewContext::date_time_format_fingerprint` 纳入 `MemoContextStamp`，在设置变更或系统区域热刷新时于下一帧 O(1) 自动击穿 `ViewBuilder::memo` 缓存，同时联动内置日期时间控件、更新器时间戳与运行时本地时区格式化门面。
+*避免使用*：在各控件与业务页面重复引入外部时间库或手工维护 memo 版本号、破坏 `NaiveDate::to_iso()` 稳定序列化契约

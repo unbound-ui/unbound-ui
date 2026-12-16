@@ -395,6 +395,12 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
         },
         language: super::LanguageSettings {
             locale_tag: "ja-JP".to_owned(),
+            date_time: super::DateTimeFormatSettings {
+                region_policy: super::DateTimeRegionPolicy::FollowAppLanguage,
+                date_format: super::DateFormatPreference::YmdSlash,
+                clock_format: super::TimeClockPreference::Hour24,
+                seconds_display: super::TimeSecondsPreference::Show,
+            },
         },
         motion: {
             let mut m = MotionSettings {
@@ -7187,6 +7193,395 @@ fn settings_and_full_page_search_preserve_bottom_inset_at_max_scroll() {
         (s_bottom_inset - 32.0).abs() < 1.0,
         "full-page search results at max_offset must preserve 32px bottom inset, got {s_bottom_inset}"
     );
+}
+
+#[test]
+fn language_settings_legacy_json_without_date_time_defaults_and_resets_cleanly() {
+    // 历史配置仅含 `locale_tag`、缺失 `date_time` 字段时无损回退默认跟随系统。
+    let legacy_lang: super::LanguageSettings =
+        serde_json::from_str(r#"{"locale_tag":"zh-CN"}"#).expect("legacy LanguageSettings JSON");
+    assert_eq!(legacy_lang.locale_tag, "zh-CN");
+    assert_eq!(
+        legacy_lang.date_time,
+        super::DateTimeFormatSettings::default()
+    );
+
+    let legacy_state: SettingsState =
+        serde_json::from_str(r#"{"language":{"locale_tag":"ja-JP"}}"#)
+            .expect("legacy SettingsState JSON");
+    assert_eq!(legacy_state.language.locale_tag, "ja-JP");
+    assert_eq!(
+        legacy_state.language.date_time,
+        super::DateTimeFormatSettings::default()
+    );
+
+    // 通过 SettingsEvent::DateTimeFormatChanged 归约并验证 Language 模块一键重置。
+    let mut state = legacy_state;
+    let custom = super::DateTimeFormatSettings {
+        region_policy: super::DateTimeRegionPolicy::FollowAppLanguage,
+        date_format: super::DateFormatPreference::DmyDot,
+        clock_format: super::TimeClockPreference::Hour12,
+        seconds_display: super::TimeSecondsPreference::Show,
+    };
+    apply_event(&mut state, &SettingsEvent::DateTimeFormatChanged(custom));
+    assert_eq!(state.language.date_time, custom);
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Language)),
+    );
+    assert_eq!(
+        state.language.locale_tag,
+        unbound_app::i18n::AUTO_LOCALE_TAG
+    );
+    assert_eq!(
+        state.language.date_time,
+        super::DateTimeFormatSettings::default()
+    );
+}
+
+#[test]
+fn apply_settings_to_context_syncs_date_time_format_and_global_state() {
+    use unbound_app::{
+        AppContext, global_date_time_format, global_date_time_format_fingerprint,
+        set_global_date_time_format,
+    };
+    use unbound_math::Vec2;
+
+    struct RestoreGlobalFormat(unbound_theme::ResolvedDateTimeFormat);
+    impl Drop for RestoreGlobalFormat {
+        fn drop(&mut self) {
+            set_global_date_time_format(self.0.clone());
+        }
+    }
+    let _restore = RestoreGlobalFormat(global_date_time_format());
+
+    let mut ctx = AppContext::new(Vec2::new(800.0, 600.0));
+    let mut state = SettingsState::default();
+    let custom = super::DateTimeFormatSettings {
+        region_policy: super::DateTimeRegionPolicy::FollowAppLanguage,
+        date_format: super::DateFormatPreference::Iso8601,
+        clock_format: super::TimeClockPreference::Hour24,
+        seconds_display: super::TimeSecondsPreference::Show,
+    };
+    apply_event(&mut state, &SettingsEvent::DateTimeFormatChanged(custom));
+    super::apply_settings_to_context(&state, &mut ctx, true, None);
+
+    assert_eq!(ctx.date_time_format_settings(), custom);
+    assert_eq!(
+        global_date_time_format_fingerprint(),
+        ctx.date_time_format_fingerprint()
+    );
+}
+
+#[test]
+fn date_time_select_actions_decode_all_four_dimensions() {
+    use unbound_app::settings::select_option_key;
+
+    let registry = SettingsRegistry::with_default_modules();
+    let mut view_state = SettingsViewState::default();
+    let mut state = SettingsState::default();
+
+    let ev_region = super::SettingsActionDecoder::decode(
+        select_option_key(
+            super::SETTINGS_SELECT_DATE_TIME_REGION_KEY,
+            super::DateTimeRegionPolicy::FollowAppLanguage.index(),
+        ),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(
+        ev_region,
+        Some(SettingsEvent::DateTimeFormatChanged(
+            super::DateTimeFormatSettings {
+                region_policy: super::DateTimeRegionPolicy::FollowAppLanguage,
+                ..super::DateTimeFormatSettings::default()
+            }
+        ))
+    );
+    if let Some(ev) = ev_region {
+        apply_event(&mut state, &ev);
+    }
+
+    let ev_date = super::SettingsActionDecoder::decode(
+        select_option_key(
+            super::SETTINGS_SELECT_DATE_FORMAT_KEY,
+            super::DateFormatPreference::DmyDash.index(),
+        ),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(
+        ev_date,
+        Some(SettingsEvent::DateTimeFormatChanged(
+            super::DateTimeFormatSettings {
+                region_policy: super::DateTimeRegionPolicy::FollowAppLanguage,
+                date_format: super::DateFormatPreference::DmyDash,
+                ..super::DateTimeFormatSettings::default()
+            }
+        ))
+    );
+    if let Some(ev) = ev_date {
+        apply_event(&mut state, &ev);
+    }
+
+    let ev_clock = super::SettingsActionDecoder::decode(
+        select_option_key(
+            super::SETTINGS_SELECT_CLOCK_FORMAT_KEY,
+            super::TimeClockPreference::Hour12.index(),
+        ),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(
+        ev_clock,
+        Some(SettingsEvent::DateTimeFormatChanged(
+            super::DateTimeFormatSettings {
+                region_policy: super::DateTimeRegionPolicy::FollowAppLanguage,
+                date_format: super::DateFormatPreference::DmyDash,
+                clock_format: super::TimeClockPreference::Hour12,
+                seconds_display: super::TimeSecondsPreference::System,
+            }
+        ))
+    );
+    if let Some(ev) = ev_clock {
+        apply_event(&mut state, &ev);
+    }
+
+    let ev_seconds = super::SettingsActionDecoder::decode(
+        select_option_key(
+            super::SETTINGS_SELECT_SECONDS_DISPLAY_KEY,
+            super::TimeSecondsPreference::Show.index(),
+        ),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(
+        ev_seconds,
+        Some(SettingsEvent::DateTimeFormatChanged(
+            super::DateTimeFormatSettings {
+                region_policy: super::DateTimeRegionPolicy::FollowAppLanguage,
+                date_format: super::DateFormatPreference::DmyDash,
+                clock_format: super::TimeClockPreference::Hour12,
+                seconds_display: super::TimeSecondsPreference::Show,
+            }
+        ))
+    );
+}
+
+#[test]
+fn date_time_settings_search_hits_multilingual_and_pinyin_queries() {
+    let registry = SettingsRegistry::with_default_modules();
+
+    let cases = [
+        (
+            "date format",
+            Locale::EnUs,
+            "language.date_time.date_format",
+        ),
+        ("日期格式", Locale::ZhCn, "language.date_time.date_format"),
+        ("riqigeshi", Locale::ZhCn, "language.date_time.date_format"),
+        ("日付の形式", Locale::JaJp, "language.date_time.date_format"),
+        ("날짜 형식", Locale::KoKr, "language.date_time.date_format"),
+        ("24-hour", Locale::EnUs, "language.date_time.clock_format"),
+        ("时间制式", Locale::ZhCn, "language.date_time.clock_format"),
+        (
+            "shijianzhishi",
+            Locale::ZhCn,
+            "language.date_time.clock_format",
+        ),
+        (
+            "seconds",
+            Locale::EnUs,
+            "language.date_time.seconds_display",
+        ),
+        (
+            "秒数显示",
+            Locale::ZhCn,
+            "language.date_time.seconds_display",
+        ),
+        (
+            "miaoshuxianshi",
+            Locale::ZhCn,
+            "language.date_time.seconds_display",
+        ),
+        (
+            "regional format",
+            Locale::EnUs,
+            "language.date_time.region_policy",
+        ),
+        (
+            "区域格式策略",
+            Locale::ZhCn,
+            "language.date_time.region_policy",
+        ),
+        (
+            "quyugeshicelue",
+            Locale::ZhCn,
+            "language.date_time.region_policy",
+        ),
+    ];
+
+    for (query, locale, expected_id) in cases {
+        let hits = SettingsSearchIndex::search(&registry, query, locale, 10);
+        assert!(
+            hits.iter().any(|h| h.item_id == expected_id),
+            "query `{query}` ({locale:?}) must match `{expected_id}`, got: {hits:?}"
+        );
+    }
+}
+
+#[test]
+fn date_time_strings_non_empty_across_all_five_locales() {
+    for locale in Locale::ALL {
+        let s = SettingsStrings::for_locale(locale);
+        let fields = [
+            s.date_time_section_title,
+            s.date_time_preview_title,
+            s.date_time_preview_date_label,
+            s.date_time_preview_time_label,
+            s.date_time_preview_full_label,
+            s.date_time_preview_source_system,
+            s.date_time_preview_source_app,
+            s.date_time_region_policy_label,
+            s.date_time_region_policy_description,
+            s.date_time_region_follow_system,
+            s.date_time_region_follow_app,
+            s.date_time_date_format_label,
+            s.date_time_date_format_description,
+            s.date_format_system,
+            s.date_format_iso8601,
+            s.date_format_ymd_slash,
+            s.date_format_ymd_dot,
+            s.date_format_mdy_slash,
+            s.date_format_dmy_slash,
+            s.date_format_dmy_dot,
+            s.date_format_dmy_dash,
+            s.date_format_localized_short,
+            s.date_format_localized_medium,
+            s.date_format_localized_long,
+            s.date_time_clock_format_label,
+            s.date_time_clock_format_description,
+            s.clock_format_system,
+            s.clock_format_24h,
+            s.clock_format_12h,
+            s.date_time_seconds_display_label,
+            s.date_time_seconds_display_description,
+            s.seconds_display_system,
+            s.seconds_display_show,
+            s.seconds_display_hide,
+        ];
+        for text in fields {
+            assert!(
+                !text.trim().is_empty(),
+                "date/time SettingsStrings field must not be empty for {locale:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn language_module_date_time_dual_viewport_headless_layout_invariants_and_deterministic_preview() {
+    use unbound_app::testing::check_headless_layout_invariants;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    };
+    use unbound_math::Vec2;
+
+    struct LanguageDateTimeApp {
+        locale: Locale,
+        preview_dt: super::DateTimeParts,
+        date_time: super::DateTimeFormatSettings,
+        view_state: SettingsViewState,
+    }
+
+    impl Application for LanguageDateTimeApp {
+        type State = (SettingsState, SettingsRegistry);
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            let mut settings = SettingsState::default();
+            settings.language.date_time = self.date_time;
+            self.view_state.active_module =
+                SettingsModuleId::Builtin(BuiltinSettingsModule::Language);
+            (settings, SettingsRegistry::with_default_modules())
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg =
+                super::SettingsViewConfig::new(self.locale).with_preview_date_time(self.preview_dt);
+            super::render_settings_view(
+                ui,
+                0x5E77_1854,
+                &cfg,
+                &state.0,
+                &mut self.view_state,
+                &state.1,
+                &mut super::NoopSettingsHooks,
+            );
+        }
+    }
+
+    let fixed_dt = super::DateTimeParts::from_ymd_hms(2026, 12, 16, 14, 30, 5)
+        .expect("fixed preview datetime must be valid");
+    let custom_dt = super::DateTimeFormatSettings {
+        region_policy: super::DateTimeRegionPolicy::FollowAppLanguage,
+        date_format: super::DateFormatPreference::LocalizedLong,
+        clock_format: super::TimeClockPreference::Hour12,
+        seconds_display: super::TimeSecondsPreference::Show,
+    };
+
+    for viewport in [Vec2::new(640.0, 900.0), Vec2::new(1280.0, 900.0)] {
+        let mut rt = AppRuntime::new(
+            LanguageDateTimeApp {
+                locale: Locale::EnUs,
+                preview_dt: fixed_dt,
+                date_time: custom_dt,
+                view_state: SettingsViewState::default(),
+            },
+            viewport,
+        );
+        let _ = rt.frame(0.0);
+        let _ = rt.frame(1.0 / 60.0);
+
+        let report = check_headless_layout_invariants(&rt);
+        report.assert_ok();
+        assert!(
+            report.checked_cards >= 5,
+            "Language module at {}px must check display language + preview + 4 date/time cards, got {}",
+            viewport.x,
+            report.checked_cards
+        );
+
+        for select_key in [
+            super::SETTINGS_SELECT_LOCALE_KEY,
+            super::SETTINGS_SELECT_DATE_TIME_REGION_KEY,
+            super::SETTINGS_SELECT_DATE_FORMAT_KEY,
+            super::SETTINGS_SELECT_CLOCK_FORMAT_KEY,
+            super::SETTINGS_SELECT_SECONDS_DISPLAY_KEY,
+        ] {
+            let rect = rt.widget_rect(select_key).unwrap_or_else(|| {
+                panic!("select key {select_key:#x} missing at {}px", viewport.x)
+            });
+            assert!(
+                rect.size.x > 0.0 && rect.size.y > 0.0,
+                "select key {select_key:#x} must have positive geometry at {}px, got {rect:?}",
+                viewport.x
+            );
+        }
+    }
 }
 
 #[test]

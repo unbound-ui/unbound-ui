@@ -63,6 +63,8 @@ pub struct MemoContextStamp {
     pub locale: Locale,
     /// 当前阅读布局方向（LTR / RTL）。
     pub direction: LayoutDirection,
+    /// 当前生效日期时间格式指纹（ADR-0129，设置或系统 `"intl"` 热刷新时自动触发缓存失效）。
+    pub date_time_format_fingerprint: u64,
     /// 当前有效缩放因子位模式（`f32::to_bits`）。
     pub effective_scale_bits: u32,
     /// 当前全局字体缩放因子位模式（`f32::to_bits`）。
@@ -98,6 +100,7 @@ impl MemoContextStamp {
             theme_transition_remaining_bits: ctx.theme_transition_remaining_secs.to_bits(),
             locale: ctx.locale,
             direction: ctx.direction,
+            date_time_format_fingerprint: ctx.date_time_format_fingerprint,
             effective_scale_bits: ctx.effective_scale.to_bits(),
             font_scale_bits: ctx.font_scale.to_bits(),
             window_focused: ctx.window_focused,

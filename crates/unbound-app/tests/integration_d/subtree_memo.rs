@@ -569,3 +569,71 @@ fn memo_auto_keys_ephemeral_zero_key_nodes() {
     assert_eq!(runtime.memo_stats().hits, 2);
     assert_eq!(runtime.world().len(), world_nodes_frame1);
 }
+
+#[test]
+fn memo_invalidates_on_date_time_format_settings_and_system_refresh() {
+    use unbound_app::{
+        DateFormatPreference, DateTimeFormatSettings, DateTimeRegionPolicy, Locale,
+        SystemDateTimeFormat, TimeClockPreference, TimeSecondsPreference,
+    };
+
+    let builds = Arc::new(AtomicUsize::new(0));
+    let last_hit = Arc::new(AtomicUsize::new(0));
+    let app = BasicMemoApp {
+        builds: Arc::clone(&builds),
+        last_hit: Arc::clone(&last_hit),
+    };
+    let mut runtime = AppRuntime::new(app, Vec2::new(600.0, 400.0));
+
+    // 先固定为已知系统快照，避免依赖宿主操作系统区域配置。
+    let initial_sys = SystemDateTimeFormat::from_locale(Locale::EnUs);
+    let _ = runtime.set_system_date_time_format(initial_sys);
+
+    // 第 1 帧：首帧构建。
+    let _ = runtime.frame(0.016);
+    assert_eq!(builds.load(Ordering::Relaxed), 1);
+    assert_eq!(last_hit.load(Ordering::Relaxed), 0);
+
+    // 第 2 帧：日期时间格式未变更 -> O(1) 命中缓存。
+    runtime.invalidate_paint();
+    let _ = runtime.frame(0.016);
+    assert_eq!(builds.load(Ordering::Relaxed), 1);
+    assert_eq!(last_hit.load(Ordering::Relaxed), 1);
+
+    // 第 3 帧：修改用户日期时间四维设置 -> MemoContextStamp 指纹变化并自动失效重建。
+    let custom_settings = DateTimeFormatSettings {
+        region_policy: DateTimeRegionPolicy::FollowSystem,
+        date_format: DateFormatPreference::Iso8601,
+        clock_format: TimeClockPreference::Hour24,
+        seconds_display: TimeSecondsPreference::Show,
+    };
+    let dirty_settings = runtime.set_date_time_format_settings(custom_settings);
+    assert_ne!(dirty_settings, DirtyFlags::NONE);
+    let _ = runtime.frame(0.016);
+    assert_eq!(builds.load(Ordering::Relaxed), 2);
+    assert_eq!(last_hit.load(Ordering::Relaxed), 0);
+
+    // 第 4 帧：再次稳态重绘 -> 命中新指纹缓存。
+    runtime.invalidate_paint();
+    let _ = runtime.frame(0.016);
+    assert_eq!(builds.load(Ordering::Relaxed), 2);
+    assert_eq!(last_hit.load(Ordering::Relaxed), 1);
+
+    // 第 5 帧：模拟操作系统 "intl" 热刷新（切换至德语系统快照）-> 自动触发失效重建。
+    let de_sys = SystemDateTimeFormat::from_locale(Locale::DeDe);
+    let dirty_refresh = runtime.set_system_date_time_format(de_sys.clone());
+    assert_ne!(dirty_refresh, DirtyFlags::NONE);
+    let _ = runtime.frame(0.016);
+    assert_eq!(builds.load(Ordering::Relaxed), 3);
+    assert_eq!(last_hit.load(Ordering::Relaxed), 0);
+
+    // 第 6 帧：重复写入相同系统快照 -> 返回 DirtyFlags::NONE 且稳态帧继续命中缓存。
+    assert_eq!(
+        runtime.set_system_date_time_format(de_sys),
+        DirtyFlags::NONE
+    );
+    runtime.invalidate_paint();
+    let _ = runtime.frame(0.016);
+    assert_eq!(builds.load(Ordering::Relaxed), 3);
+    assert_eq!(last_hit.load(Ordering::Relaxed), 1);
+}

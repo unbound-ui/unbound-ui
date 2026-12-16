@@ -946,6 +946,8 @@ pub enum PlatformEvent {
     SystemAccentChanged { color: [u8; 4] },
     /// 操作系统透明效果开关发生变化（如 Windows `EnableTransparency`）。
     TransparencyChanged { enabled: bool },
+    /// 操作系统区域或日期时间格式偏好发生变化（如 Windows `WM_SETTINGCHANGE` 携带 `"intl"`）。
+    LocaleFormatChanged,
     /// 操作系统桌面壁纸发生变化（如 Windows `SPI_SETDESKWALLPAPER`）。
     WallpaperChanged,
     /// 显示器拓扑、分辨率或旋转方向发生变化（如 Windows `WM_DISPLAYCHANGE`）。
@@ -1320,6 +1322,9 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
         }
         PlatformEvent::TransparencyChanged { enabled } => {
             out.push(PlatformEvent::TransparencyChanged { enabled: *enabled });
+        }
+        PlatformEvent::LocaleFormatChanged => {
+            out.push(PlatformEvent::LocaleFormatChanged);
         }
         PlatformEvent::WallpaperChanged => {
             out.push(PlatformEvent::WallpaperChanged);
@@ -2125,5 +2130,8 @@ mod tests {
 
         let wall = PlatformEvent::WallpaperChanged;
         assert_eq!(apply(&mut state, &wall, now), vec![wall]);
+
+        let locale_fmt = PlatformEvent::LocaleFormatChanged;
+        assert_eq!(apply(&mut state, &locale_fmt, now), vec![locale_fmt]);
     }
 }

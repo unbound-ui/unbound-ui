@@ -2,6 +2,9 @@
 //! lang-allow: bilingual showcase labels and widget API snippets
 
 use unbound_math::Rect;
+use unbound_theme::{
+    DateTimeFormatter, SecondsOverride, TimeClockPreference, TimeSecondsPreference, WallTime,
+};
 use unbound_widgets::analog_clock::{AnalogClockDesc, emit_analog_clock_with_shaper};
 use unbound_widgets::calendar_date_picker::{
     CALENDAR_DATE_PICKER_HEIGHT, CALENDAR_DATE_PICKER_PANEL_WIDTH, CalendarDatePickerDesc,
@@ -43,7 +46,11 @@ const KNOBS_DATE_RANGE_PICKER: &[KnobSpec] = &[
 const KNOBS_DATE_PICKER: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
     KnobSpec::toggle("Open Flyout", true),
-    KnobSpec::segmented("ColumnOrder", &["M / D / Y", "Y / M / D"], 0),
+    KnobSpec::segmented(
+        "ColumnOrder",
+        &["Auto", "M / D / Y", "Y / M / D", "D / M / Y"],
+        0,
+    ),
     KnobSpec::segmented("MonthFormat", &["Full Name", "Numeric"], 0),
     KnobSpec::slider("Day Offset", -15.0, 15.0, 1.0, 0.0, "d"),
 ];
@@ -64,8 +71,8 @@ const KNOBS_CALENDAR_DATE_PICKER: &[KnobSpec] = &[
 /// `TimePicker`（时分秒选择器）专属属性旋钮。
 const KNOBS_TIME_PICKER: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
-    KnobSpec::toggle("24h Format", true),
-    KnobSpec::toggle("Show Seconds", true),
+    KnobSpec::segmented("Clock", &["Auto", "24h", "12h"], 0),
+    KnobSpec::segmented("Seconds", &["Auto", "Show", "Hide"], 0),
     KnobSpec::segmented("Active Column", &["Hour", "Minute", "Second"], 0),
     KnobSpec::slider("Hour", 0.0, 23.0, 1.0, 14.0, "h"),
     KnobSpec::slider("Minute", 0.0, 59.0, 5.0, 30.0, "m"),
@@ -110,7 +117,7 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
         ),
         WidgetCatalogId::DatePicker => Some(
             "let desc = DatePickerWheelDesc::new(rect)\n\
-                 .with_column_order(DatePickerColumnOrder::MonthDayYear)\n\
+                 .with_column_order(DatePickerColumnOrder::from_global_format())\n\
                  .with_month_format(DatePickerMonthFormat::FullName);\n\
              let state = DatePickerWheelState::new(2026, 11, 24).with_open(true);\n\
              emit_date_picker_wheel(node, &desc, &state, control, &mut glyphs);",
@@ -123,12 +130,13 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
              UiWidget::emit_laid_out(&desc, node, rect, control, &state, &mut text_ctx);",
         ),
         WidgetCatalogId::TimePicker => Some(
-            "let desc = TimePickerDesc::new(rect, TimeValue::new(14, 30, 0));\n\
+            "let desc = TimePickerDesc::new(rect, TimeValue::new(14, 30, 0))\n\
+                 .with_clock_format(TimeClockPreference::System)\n\
+                 .with_seconds_display(TimeSecondsPreference::System);\n\
              emit_time_picker(node, &desc, control, &glyphs);",
         ),
         WidgetCatalogId::AnalogClock => Some(
-            "let desc = AnalogClockDesc::new(rect, 10, 10, 30)\n\
-                 .with_digital_label(\"10:10\");\n\
+            "let desc = AnalogClockDesc::new(rect, 10, 10, 30);\n\
              emit_analog_clock_with_shaper(node, &desc, control, |s, pos, sz| shape(s, pos, sz));",
         ),
         _ => None,
@@ -183,12 +191,13 @@ fn calendar_stage_rect(stage: Rect) -> Rect {
 /// 渲染 `CalendarView` 真实交互日历。
 fn render_calendar_view(ctx: &mut DemoCtx<'_, '_>) -> bool {
     let id = WidgetCatalogId::CalendarView;
+    let formatter = DateTimeFormatter::from_global();
     let cal = &ctx.state.sandbox.calendar_view;
     let status = match cal.mode {
         CalendarSelectionMode::Range => cal
             .range()
-            .map(|(a, b)| format!("{} .. {}", a.to_iso(), b.to_iso()))
-            .or_else(|| cal.selected.map(|d| d.to_iso())),
+            .map(|(a, b)| formatter.format_date_range(a.to_calendar_date(), b.to_calendar_date()))
+            .or_else(|| cal.selected.map(|d| d.format_display(&formatter))),
         CalendarSelectionMode::Multiple => {
             if cal.selected_dates.is_empty() {
                 None
@@ -196,7 +205,7 @@ fn render_calendar_view(ctx: &mut DemoCtx<'_, '_>) -> bool {
                 Some(format!("{} selected", cal.selected_dates.len()))
             }
         }
-        CalendarSelectionMode::Single => cal.selected.map(|d| d.to_iso()),
+        CalendarSelectionMode::Single => cal.selected.map(|d| d.format_display(&formatter)),
         CalendarSelectionMode::None => Some("ReadOnly".to_owned()),
     };
     let stage = prepare_stage(ctx, id, status.as_deref());
@@ -238,10 +247,15 @@ fn render_date_range_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
         cal_state.blackout_dates.clear();
     }
 
+    let formatter = DateTimeFormatter::from_global();
     let range_text = cal_state
         .range()
-        .map(|(a, b)| format!("{} .. {}", a.to_iso(), b.to_iso()))
-        .or_else(|| cal_state.selected.map(|s| format!("Start: {}", s.to_iso())));
+        .map(|(a, b)| formatter.format_date_range(a.to_calendar_date(), b.to_calendar_date()))
+        .or_else(|| {
+            cal_state
+                .selected
+                .map(|s| format!("Start: {}", s.format_display(&formatter)))
+        });
     let stage = prepare_stage(ctx, id, range_text.as_deref());
 
     let cal_rect = calendar_stage_rect(stage);
@@ -268,10 +282,11 @@ fn render_date_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
     let id = WidgetCatalogId::DatePicker;
     let disabled = ctx.knob_on(0);
     let open = ctx.knob_on(1);
-    let column_order = if ctx.knob(2) > 0.5 {
-        DatePickerColumnOrder::YearMonthDay
-    } else {
-        DatePickerColumnOrder::MonthDayYear
+    let column_order = match ctx.knob(2).round() as i32 {
+        1 => DatePickerColumnOrder::MonthDayYear,
+        2 => DatePickerColumnOrder::YearMonthDay,
+        3 => DatePickerColumnOrder::DayMonthYear,
+        _ => DatePickerColumnOrder::from_global_format(),
     };
     let month_format = if ctx.knob(3) > 0.5 {
         DatePickerMonthFormat::NumericTwoDigits
@@ -285,8 +300,8 @@ fn render_date_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
         wheel.advance(WheelColumn::Day, day_offset);
     }
 
-    let iso = wheel.to_iso();
-    let stage = prepare_stage(ctx, id, Some(&iso));
+    let formatted = wheel.format_global();
+    let stage = prepare_stage(ctx, id, Some(&formatted));
 
     let trigger_w = stage.size.x.clamp(240.0, 300.0);
     let trigger_x = stage.origin.x + ((stage.size.x - trigger_w) * 0.5).max(0.0);
@@ -393,10 +408,11 @@ fn render_calendar_date_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
         picker.collapse();
     }
 
-    let date_label = picker
-        .date
-        .map(|d| d.to_iso())
-        .unwrap_or_else(|| "Empty".to_owned());
+    let date_label = if picker.date.is_some() {
+        picker.selected_text()
+    } else {
+        "Empty".to_owned()
+    };
     let status = if picker.open {
         format!("{date_label} • Open")
     } else {
@@ -444,47 +460,27 @@ fn render_calendar_date_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
 fn render_time_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
     let id = WidgetCatalogId::TimePicker;
     let disabled = ctx.knob_on(0);
-    let use_24h = ctx.knob_on(1);
-    let show_seconds = ctx.knob_on(2);
+    let clock_format = match ctx.knob(1).round() as i32 {
+        1 => TimeClockPreference::Hour24,
+        2 => TimeClockPreference::Hour12,
+        _ => TimeClockPreference::System,
+    };
+    let seconds_display = match ctx.knob(2).round() as i32 {
+        1 => TimeSecondsPreference::Show,
+        2 => TimeSecondsPreference::Hide,
+        _ => TimeSecondsPreference::System,
+    };
     let active_col = (ctx.knob(3).round().max(0.0) as usize) % 3;
     let hour = (ctx.knob(4).round().clamp(0.0, 23.0)) as u8;
     let minute = (ctx.knob(5).round().clamp(0.0, 59.0)) as u8;
     let second = 0_u8;
 
     let value = TimeValue::new(hour, minute, second);
-    let display_hour = if use_24h {
-        format!("{hour:02}")
-    } else {
-        let h12 = match hour % 12 {
-            0 => 12,
-            h => h,
-        };
-        format!("{h12:02}")
-    };
-    let display_minute = format!("{minute:02}");
-    let display_third = if show_seconds {
-        format!("{second:02}")
-    } else if use_24h {
-        "--".to_owned()
-    } else if hour < 12 {
-        "AM".to_owned()
-    } else {
-        "PM".to_owned()
-    };
-    let status = if use_24h {
-        if show_seconds {
-            value.format_hms()
-        } else {
-            format!("{display_hour}:{display_minute}")
-        }
-    } else {
-        let period = if hour < 12 { "AM" } else { "PM" };
-        if show_seconds {
-            format!("{display_hour}:{display_minute}:{second:02} {period}")
-        } else {
-            format!("{display_hour}:{display_minute} {period}")
-        }
-    };
+    let preview_desc = TimePickerDesc::new(Rect::ZERO, value)
+        .with_clock_format(clock_format)
+        .with_seconds_display(seconds_display);
+    let status = preview_desc.display_value();
+    let [display_hour, display_minute, display_third] = preview_desc.column_labels();
     let stage = prepare_stage(ctx, id, Some(&status));
 
     let ctrl_w = stage.size.x.clamp(200.0, 240.0);
@@ -496,6 +492,8 @@ fn render_time_picker(ctx: &mut DemoCtx<'_, '_>) -> bool {
     let desc = TimePickerDesc {
         active_column: active_col,
         ..TimePickerDesc::new(ctrl_rect, value)
+            .with_clock_format(clock_format)
+            .with_seconds_display(seconds_display)
     };
 
     let gap = 6.0;
@@ -539,7 +537,14 @@ fn render_analog_clock(ctx: &mut DemoCtx<'_, '_>) -> bool {
     let minute = (ctx.knob(3).round().clamp(0.0, 59.0)) as u8;
     let second = (ctx.knob(4).round().clamp(0.0, 59.0)) as u8;
 
-    let label_time = format!("{hour:02}:{minute:02}:{second:02}");
+    let label_time = DateTimeFormatter::from_global().format_time(
+        WallTime {
+            hour,
+            minute,
+            second,
+        },
+        SecondsOverride::FollowPreference,
+    );
     let stage = prepare_stage(ctx, id, Some(&label_time));
 
     let side = stage.size.x.min(stage.size.y).clamp(120.0, 180.0);
@@ -547,13 +552,10 @@ fn render_analog_clock(ctx: &mut DemoCtx<'_, '_>) -> bool {
     let clock_y = stage.origin.y + ((stage.size.y - side) * 0.5).max(0.0);
     let clock_rect = Rect::new(clock_x, clock_y, side, side);
 
-    let digital_label = if show_digital {
-        format!("{hour:02}:{minute:02}")
-    } else {
-        String::new()
-    };
-    let desc =
-        AnalogClockDesc::new(clock_rect, hour, minute, second).with_digital_label(digital_label);
+    let mut desc = AnalogClockDesc::new(clock_rect, hour, minute, second);
+    if !show_digital {
+        desc = desc.with_digital_label("");
+    }
 
     let node = ctx.part(1);
     let mut control = ctx.canvas.control_state(node, disabled, false);

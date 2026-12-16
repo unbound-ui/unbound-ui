@@ -496,6 +496,7 @@ fn sync_all_settings_to_showcase(state: &mut GalleryState, ctx: &mut AppContext)
     let parsed_locale = Locale::resolve_tag_or_system(&state.settings_state.language.locale_tag);
     state.apply_resolved_locale(parsed_locale);
     ctx.set_locale_enum(parsed_locale);
+    let _ = ctx.set_date_time_format_settings(state.settings_state.language.date_time);
 
     apply_motion_to_context(&state.settings_state.motion, ctx);
     ctx.set_devtools_policy(state.settings_state.prompts_and_behavior.devtools_policy);
@@ -565,6 +566,9 @@ pub fn apply_settings_event_to_showcase(
             let parsed = Locale::resolve_tag_or_system(tag);
             state.apply_resolved_locale(parsed);
             ctx.set_locale_enum(parsed);
+        }
+        SettingsEvent::DateTimeFormatChanged(dt) => {
+            let _ = ctx.set_date_time_format_settings(*dt);
         }
         SettingsEvent::MotionChanged(motion) => {
             apply_motion_to_context(motion, ctx);

@@ -3373,6 +3373,11 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 window.request_redraw();
                 self.sync_open_tray_menu_appearance(true);
             }
+            PlatformEvent::LocaleFormatChanged => {
+                if self.runtime.notify_locale_format_changed() != DirtyFlags::NONE {
+                    window.request_redraw();
+                }
+            }
             PlatformEvent::FileHover(ev) => {
                 let pos = ev.pos.map(|(x, y)| Vec2::new(x, y));
                 let mods = translate_modifiers(ev.modifiers);

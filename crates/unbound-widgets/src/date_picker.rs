@@ -98,10 +98,32 @@ impl NaiveDate {
         Some(Self { year, month, day })
     }
 
-    /// ISO 格式字符串表示 `YYYY-MM-DD`。
+    /// ISO 格式字符串表示 `YYYY-MM-DD`（稳定序列化契约，不受用户显示格式偏好影响）。
     #[must_use]
     pub fn to_iso(self) -> String {
         format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+
+    /// 无损转换为 `unbound_theme::CalendarDate`。
+    #[must_use]
+    pub const fn to_calendar_date(self) -> unbound_theme::CalendarDate {
+        unbound_theme::CalendarDate {
+            year: self.year,
+            month: self.month,
+            day: self.day,
+        }
+    }
+
+    /// 使用指定的 [`unbound_theme::DateTimeFormatter`] 格式化日期展示文本。
+    #[must_use]
+    pub fn format_display(self, formatter: &unbound_theme::DateTimeFormatter) -> String {
+        formatter.format_date(self.to_calendar_date())
+    }
+
+    /// 按全局当前生效的 [`unbound_theme::DateTimeFormatter`] 格式化日期展示文本。
+    #[must_use]
+    pub fn format_global(self) -> String {
+        self.format_display(&unbound_theme::DateTimeFormatter::from_global())
     }
 
     /// 解析 `YYYY-MM-DD`。
@@ -2770,5 +2792,64 @@ mod tests {
             output.hit.as_ref().map(|hit| hit.cursor),
             Some(Some(CursorKind::Pointer))
         );
+    }
+
+    #[test]
+    fn naive_date_keeps_iso_contract_while_formatting_display() {
+        use unbound_theme::{
+            DateFormatPreference, DateTimeFormatSettings, DateTimeRegionPolicy, Locale,
+            ResolvedDateTimeFormat, SystemDateTimeFormat,
+        };
+
+        let d = date(2026, 12, 16);
+        assert_eq!(d.to_iso(), "2026-12-16");
+
+        let dmy = ResolvedDateTimeFormat::resolve(
+            DateTimeFormatSettings {
+                region_policy: DateTimeRegionPolicy::FollowAppLanguage,
+                date_format: DateFormatPreference::DmyDot,
+                ..DateTimeFormatSettings::default()
+            },
+            Locale::DeDe,
+            SystemDateTimeFormat::from_locale(Locale::DeDe),
+        );
+        assert_eq!(d.format_display(&dmy.formatter()), "16.12.2026");
+        assert_eq!(d.to_iso(), "2026-12-16");
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod date_time_test_guard {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    use unbound_theme::{
+        ResolvedDateTimeFormat, global_date_time_format, set_global_date_time_format,
+    };
+
+    static GLOBAL_DATE_TIME_LOCK: Mutex<()> = Mutex::new(());
+
+    /// 串行化修改全局日期时间格式的 RAII 守卫，离开作用域自动恢复原值。
+    pub(crate) struct GlobalDateTimeFormatGuard {
+        _lock: MutexGuard<'static, ()>,
+        previous: ResolvedDateTimeFormat,
+    }
+
+    impl GlobalDateTimeFormatGuard {
+        pub(crate) fn acquire() -> Self {
+            let lock = GLOBAL_DATE_TIME_LOCK
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let previous = global_date_time_format();
+            Self {
+                _lock: lock,
+                previous,
+            }
+        }
+    }
+
+    impl Drop for GlobalDateTimeFormatGuard {
+        fn drop(&mut self) {
+            set_global_date_time_format(self.previous.clone());
+        }
     }
 }

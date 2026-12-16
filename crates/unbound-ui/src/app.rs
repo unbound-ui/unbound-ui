@@ -3661,6 +3661,22 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 }
                 Flow::Continue
             }
+            PlatformEvent::LocaleFormatChanged => {
+                let snapshot = unbound_app::probe_system_date_time_format();
+                let current = unbound_app::global_date_time_format();
+                let next = unbound_app::ResolvedDateTimeFormat::resolve(
+                    current.settings(),
+                    unbound_app::global_locale(),
+                    snapshot,
+                );
+                if next.fingerprint() != current.fingerprint() {
+                    unbound_app::set_global_date_time_format(next);
+                    self.ctx.dirty = true;
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                }
+                Flow::Continue
+            }
             PlatformEvent::ModifiersChanged(mods) => {
                 self.modifiers = mods;
                 Flow::Continue

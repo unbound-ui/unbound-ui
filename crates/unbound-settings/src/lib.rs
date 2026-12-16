@@ -61,12 +61,21 @@ pub use state::{
     sanitize_backdrop_strength, validate_mirror_target,
 };
 pub use unbound_app::DevToolsPolicy;
+pub use unbound_app::date_time::{
+    ResolvedDateTimeFormat, SecondsOverride, SystemDateTimeFormat, format_rfc3339_local_with,
+    global_date_time_format, local_date_time_from_unix_secs,
+};
+pub use unbound_app::i18n::Locale;
 pub use unbound_app::prompt_decisions::{
     PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
     PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY, PROMPT_ID_WINDOW_CLOSE, PromptActionOption,
     PromptDecisionError, PromptDecisionRecord, PromptDecisionRegistry, PromptDecisionStore,
     PromptDescriptor, PromptDisplayPlacement, PromptSuppressionScope,
     window_close_prompt_descriptor,
+};
+pub use unbound_theme::{
+    DateFormatPreference, DateTimeFormatSettings, DateTimeParts, DateTimeRegionPolicy,
+    TimeClockPreference, TimeSecondsPreference,
 };
 pub use unbound_widgets::PreviewBackdropVisual;
 pub use view::{
@@ -83,25 +92,27 @@ pub use view::{
     SETTINGS_PROMPT_CLEAR_ALL_KEY, SETTINGS_PROXY_BYPASS_INPUT_KEY, SETTINGS_PROXY_HOST_INPUT_KEY,
     SETTINGS_PROXY_PORT_INPUT_KEY, SETTINGS_SEARCH_DROPDOWN_KEY,
     SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY, SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SELECT_ANIM_SPEED_KEY,
-    SETTINGS_SELECT_BACKDROP_KEY, SETTINGS_SELECT_BG_BLUR_KEY, SETTINGS_SELECT_CORNER_PRESET_KEY,
-    SETTINGS_SELECT_CORNER_SCALE_KEY, SETTINGS_SELECT_DEVTOOLS_POLICY_KEY,
-    SETTINGS_SELECT_FOCUS_POLICY_KEY, SETTINGS_SELECT_MIRROR_PRESET_KEY,
+    SETTINGS_SELECT_BACKDROP_KEY, SETTINGS_SELECT_BG_BLUR_KEY, SETTINGS_SELECT_CLOCK_FORMAT_KEY,
+    SETTINGS_SELECT_CORNER_PRESET_KEY, SETTINGS_SELECT_CORNER_SCALE_KEY,
+    SETTINGS_SELECT_DATE_FORMAT_KEY, SETTINGS_SELECT_DATE_TIME_REGION_KEY,
+    SETTINGS_SELECT_DEVTOOLS_POLICY_KEY, SETTINGS_SELECT_FOCUS_POLICY_KEY,
+    SETTINGS_SELECT_LOCALE_KEY, SETTINGS_SELECT_MIRROR_PRESET_KEY,
     SETTINGS_SELECT_MIRROR_ROUTING_KEY, SETTINGS_SELECT_NETWORK_PROFILE_KEY,
     SETTINGS_SELECT_NETWORK_TIMEOUT_KEY, SETTINGS_SELECT_PROXY_MODE_KEY,
     SETTINGS_SELECT_PROXY_PROTOCOL_KEY, SETTINGS_SELECT_REDUCED_MOTION_KEY,
-    SETTINGS_SELECT_SURFACE_STYLE_KEY, SETTINGS_SELECT_UPDATE_CHANNEL_KEY,
-    SETTINGS_SELECT_WINDOW_CLOSE_KEY, SETTINGS_SIDEBAR_NARROW_WIDTH_BREAKPOINT,
-    SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, SETTINGS_SLIDER_CORNER_N_KEY,
-    SETTINGS_SLIDER_OUTLINE_GAP_KEY, SETTINGS_SLIDER_OUTLINE_WIDTH_KEY,
-    SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY, SETTINGS_THEME_CARD_DARK_KEY,
-    SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY, SETTINGS_THEME_CARD_LIGHT_KEY,
-    SETTINGS_THEME_CARD_SYSTEM_KEY, SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
-    SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
-    SettingsBadge, SettingsExtensionSlot, SettingsKeyOutcome, SettingsRenderHooks,
-    SettingsSearchResultMode, SettingsSidebarSurface, SettingsViewBuilderExt, SettingsViewConfig,
-    UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS, UI_SCALE_PRESETS, decode_action_key,
-    encode_action_key, format_hex_rgb, mirror_rule_key_hash, mirror_rule_section_key,
-    parse_hex_rgb, render_settings_preview_card, render_settings_view,
+    SETTINGS_SELECT_SECONDS_DISPLAY_KEY, SETTINGS_SELECT_SURFACE_STYLE_KEY,
+    SETTINGS_SELECT_UPDATE_CHANNEL_KEY, SETTINGS_SELECT_WINDOW_CLOSE_KEY,
+    SETTINGS_SIDEBAR_NARROW_WIDTH_BREAKPOINT, SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY,
+    SETTINGS_SLIDER_CORNER_N_KEY, SETTINGS_SLIDER_OUTLINE_GAP_KEY,
+    SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY,
+    SETTINGS_THEME_CARD_DARK_KEY, SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY,
+    SETTINGS_THEME_CARD_LIGHT_KEY, SETTINGS_THEME_CARD_SYSTEM_KEY,
+    SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY, SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
+    SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder, SettingsBadge, SettingsExtensionSlot,
+    SettingsKeyOutcome, SettingsRenderHooks, SettingsSearchResultMode, SettingsSidebarSurface,
+    SettingsViewBuilderExt, SettingsViewConfig, UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS,
+    UI_SCALE_PRESETS, decode_action_key, encode_action_key, format_hex_rgb, mirror_rule_key_hash,
+    mirror_rule_section_key, parse_hex_rgb, render_settings_preview_card, render_settings_view,
     render_theme_preview_card_selector, settings_mirror_rule_expander_key,
     settings_mirror_rule_expander_key_for_id, settings_mirror_rule_hosts_input_key,
     settings_mirror_rule_mode_select_key, settings_mirror_rule_mode_select_key_for_id,

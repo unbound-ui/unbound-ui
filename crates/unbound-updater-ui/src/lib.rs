@@ -8,8 +8,9 @@ pub mod runtime;
 pub use runtime::{
     AppUpdaterConfig, AppUpdaterRuntime, BridgeEventOutcome, BridgeHostAction,
     DEFAULT_MANAGED_READONLY_HINT, DefaultUpdaterBackend, UpdateBannerSnapshot,
-    UpdateSettingsBridge, UpdateStatusBadgeSnapshot, UpdaterBackend, map_delta_metrics,
-    map_download_links, map_install_capability, network_settings_to_profile,
-    profile_to_network_settings, project_badge_snapshot, project_banner_snapshot,
+    UpdateSettingsBridge, UpdateStatusBadgeSnapshot, UpdaterBackend, format_updater_timestamp,
+    format_updater_timestamp_with, map_delta_metrics, map_download_links, map_install_capability,
+    network_settings_to_profile, profile_to_network_settings, project_badge_snapshot,
+    project_banner_snapshot,
 };
 pub use unbound_updater::*;

@@ -801,6 +801,30 @@ pub(crate) fn should_emit_wallpaper_changed_for_message(
     }
 }
 
+/// 判定系统消息是否涉及操作系统区域或日期时间格式变更。
+///
+/// 当收到 `WM_SETTINGCHANGE`（`0x001A`）且 `lparam` 区域名为 `"intl"`（忽略 ASCII 大小写）时返回 `true`。
+#[must_use]
+pub fn should_check_locale_format_for_message(msg: u32, setting_area: Option<&str>) -> bool {
+    const WM_SETTINGCHANGE_ID: u32 = 0x001A;
+    msg == WM_SETTINGCHANGE_ID && setting_area.is_some_and(|s| s.eq_ignore_ascii_case("intl"))
+}
+
+/// 比较最新系统日期时间格式快照与缓存快照，仅在实际发生变化时更新缓存并返回 `true`。
+///
+/// 用于 `WM_SETTINGCHANGE("intl")` 去重防抖，避免 Windows 连续广播多次 `"intl"` 时触发冗余刷新。
+#[must_use]
+pub fn update_cached_date_time_format(
+    cached: &mut Option<crate::system_date_time::PlatformDateTimeFormat>,
+    current: crate::system_date_time::PlatformDateTimeFormat,
+) -> bool {
+    if cached.as_ref() == Some(&current) {
+        return false;
+    }
+    *cached = Some(current);
+    true
+}
+
 /// Win32 `WM_WTSSESSION_CHANGE` 会话通知常量：`WTS_CONSOLE_DISCONNECT`。
 pub const WIN32_WTS_CONSOLE_DISCONNECT: usize = 0x2;
 /// Win32 `WM_WTSSESSION_CHANGE` 会话通知常量：`WTS_REMOTE_DISCONNECT`。
@@ -1666,6 +1690,8 @@ mod win32 {
         last_system_accent: std::cell::Cell<Option<[u8; 4]>>,
         /// 缓存的系统高对比度模式状态，用于 `WM_THEMECHANGED` 去重防抖。
         last_high_contrast: std::cell::Cell<Option<bool>>,
+        /// 缓存的系统日期时间格式快照，用于 `WM_SETTINGCHANGE("intl")` 去重防抖。
+        last_date_time_format: RefCell<Option<crate::system_date_time::PlatformDateTimeFormat>>,
         /// 缓存的窗口所在显示器句柄（`HMONITOR`），用于 `WM_MOVE` / `WM_WINDOWPOSCHANGED` 跨屏检测。
         last_monitor: std::cell::Cell<isize>,
         is_ghost: bool,
@@ -2345,6 +2371,16 @@ mod win32 {
                     {
                         data.last_system_accent.set(Some(color));
                         events.push(PlatformEvent::SystemAccentChanged { color });
+                    }
+                }
+                if super::should_check_locale_format_for_message(msg, area.as_deref()) {
+                    let current = crate::system_date_time::system_date_time_format();
+                    if super::update_cached_date_time_format(
+                        &mut data.last_date_time_format.borrow_mut(),
+                        current,
+                    ) {
+                        events.push(PlatformEvent::LocaleFormatChanged);
+                        data.redraw_requested.store(true, Ordering::Release);
                     }
                 }
                 drop(events);
@@ -3072,6 +3108,9 @@ mod win32 {
                 crate::system_accent::read_system_accent_srgb8(),
             ),
             last_high_contrast: std::cell::Cell::new(Some(is_system_high_contrast())),
+            last_date_time_format: RefCell::new(Some(
+                crate::system_date_time::system_date_time_format(),
+            )),
             last_monitor: std::cell::Cell::new(0),
             is_ghost: config.role == crate::floating::WindowRole::Ghost,
             mouse_down_inside: std::cell::Cell::new(false),
@@ -3472,6 +3511,9 @@ mod win32 {
                 crate::system_accent::read_system_accent_srgb8(),
             ),
             last_high_contrast: std::cell::Cell::new(Some(is_system_high_contrast())),
+            last_date_time_format: RefCell::new(Some(
+                crate::system_date_time::system_date_time_format(),
+            )),
             last_monitor: std::cell::Cell::new(0),
             is_ghost: true,
             mouse_down_inside: std::cell::Cell::new(false),
@@ -4979,6 +5021,46 @@ mod style_tests {
             Some("ImmersiveColorSet"),
         ));
         assert!(!should_emit_wallpaper_changed_for_message(0x000F, 0, None));
+    }
+
+    #[test]
+    fn wm_settingchange_intl_matches_case_insensitively_and_deduplicates_snapshots() {
+        const WM_SETTINGCHANGE_ID: u32 = 0x001A;
+
+        assert!(should_check_locale_format_for_message(
+            WM_SETTINGCHANGE_ID,
+            Some("intl"),
+        ));
+        assert!(should_check_locale_format_for_message(
+            WM_SETTINGCHANGE_ID,
+            Some("INTL"),
+        ));
+        assert!(should_check_locale_format_for_message(
+            WM_SETTINGCHANGE_ID,
+            Some("Intl"),
+        ));
+        assert!(!should_check_locale_format_for_message(
+            WM_SETTINGCHANGE_ID,
+            Some("ImmersiveColorSet"),
+        ));
+        assert!(!should_check_locale_format_for_message(
+            WM_SETTINGCHANGE_ID,
+            None,
+        ));
+        assert!(!should_check_locale_format_for_message(
+            0x0015,
+            Some("intl"),
+        ));
+
+        let iso = crate::system_date_time::PlatformDateTimeFormat::default();
+        let us =
+            crate::system_date_time::PlatformDateTimeFormat::fallback_for_locale(Some("en-US"));
+        let mut cache = None;
+        // 首次写入触发变更通知；连续相同快照被去重防抖；格式变化时再次触发。
+        assert!(update_cached_date_time_format(&mut cache, iso.clone()));
+        assert!(!update_cached_date_time_format(&mut cache, iso));
+        assert!(update_cached_date_time_format(&mut cache, us.clone()));
+        assert!(!update_cached_date_time_format(&mut cache, us));
     }
 
     #[test]

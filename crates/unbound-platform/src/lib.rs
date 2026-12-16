@@ -49,6 +49,7 @@ pub mod resize;
 pub mod screen_capture;
 pub mod stdio_capture;
 pub mod system_accent;
+pub mod system_date_time;
 pub mod system_locale;
 pub mod telemetry;
 pub mod tray;
@@ -81,7 +82,8 @@ pub use backend::{
     WIN32_WTS_SESSION_LOCK, WIN32_WTS_SESSION_LOGOFF, WIN32_WTS_SESSION_UNLOCK,
     Win32SizeTransition, apply_floating_live_sync, classify_power_broadcast,
     classify_wts_session_change, enqueue_win32_size_event, is_alt_space_sys_command,
-    should_suppress_mouse_leave, should_swallow_sys_command, should_swallow_sys_key_up,
+    should_check_locale_format_for_message, should_suppress_mouse_leave,
+    should_swallow_sys_command, should_swallow_sys_key_up, update_cached_date_time_format,
 };
 pub use child_window_host::{
     ActiveChildSnapshot, AirspaceCoordinationPlan, AirspaceSyncAction, ChildAirspaceCoordinator,
@@ -226,6 +228,12 @@ pub use system_accent::{
     DEFAULT_SYSTEM_ACCENT_SRGB, SystemAccentPalette, decode_abgr_accent, decode_argb_colorization,
     read_system_accent_color, read_system_accent_palette, read_system_accent_srgb8,
     system_accent_color,
+};
+pub use system_date_time::{
+    PlatformDateOrder, PlatformDateTimeFormat, PlatformDateTimeParts,
+    civil_date_time_from_unix_secs, current_local_date_time, local_date_time_from_unix_secs,
+    parse_datetime_format_override, parse_posix_date_time_format, parse_posix_time_locale_env,
+    parse_win32_date_time_format, system_date_time_format,
 };
 pub use system_locale::{
     normalize_locale_tag, parse_posix_locale_env, system_locale_tag, system_preferred_locales,
