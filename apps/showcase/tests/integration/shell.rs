@@ -3553,7 +3553,7 @@ fn nav_view_scrollbar_supports_hover_expand_track_page_thumb_drag_and_compact_au
             .primitives
             .iter()
             .find(|p| {
-                p.fill_token_or_uv == u32::from(Token::CONTROL_TRACK_STROKE.raw())
+                p.fill_token_or_uv == u32::from(Token::SCROLLBAR_THUMB.raw())
                     && p.local_pos[0] >= track.origin.x - 0.5
                     && p.local_pos[0] + p.size[0] <= track.max().x + 0.5
                     && p.local_pos[1] >= track.origin.y - 0.5

@@ -53,6 +53,9 @@ pub(crate) fn apply_z_base(mut out: WidgetOutput, z_base: u16) -> WidgetOutput {
         for cmd in &mut out.icons {
             cmd.options.z = cmd.options.z.saturating_add(z_base);
         }
+        for surface in &mut out.surfaces {
+            surface.z = surface.z.saturating_add(z_base);
+        }
         if let Some(hit) = out.hit.as_mut() {
             if is_portal {
                 hit.layer = unbound_input::PORTAL_LAYER;
