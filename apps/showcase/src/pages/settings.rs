@@ -23,6 +23,7 @@ use unbound_theme::{
     CornerRole, ThemeKind, ThemePreference, Token, resolve_effective_backdrop_preference,
     typography,
 };
+use unbound_installer_bridge::{InstallArtifactsBridgeOutcome, InstallArtifactsSettingsBridge};
 use unbound_updater_ui::{BridgeEventOutcome, BridgeHostAction};
 use unbound_widgets::SwitchDesc;
 
@@ -622,6 +623,11 @@ pub fn apply_settings_event_to_showcase(
         | SettingsEvent::WindowCloseBehaviorChanged(_)
         | SettingsEvent::DevToolsOpenRequested
         | SettingsEvent::BrowseVideoRequested
+        | SettingsEvent::InstallArtifactRefresh
+        | SettingsEvent::InstallArtifactSetEnabled { .. }
+        | SettingsEvent::InstallArtifactRepair { .. }
+        | SettingsEvent::InstallArtifactApplyBatch { .. }
+        | SettingsEvent::InstallArtifactDiscardPending
         | SettingsEvent::ModuleNavigated { .. } => {}
     }
     state.bump();
@@ -684,19 +690,21 @@ pub fn handle_settings_drag(
     state: &mut GalleryState,
     ctx: &mut AppContext,
     updater: &mut ShowcaseUpdater,
+    install_artifacts: &InstallArtifactsSettingsBridge,
 ) -> SettingsClickOutcome {
     if !SettingsActionDecoder::is_draggable_control_key(node) {
         return SettingsClickOutcome::NotHandled;
     }
-    handle_settings_click(node, state, ctx, updater)
+    handle_settings_click(node, state, ctx, updater, install_artifacts)
 }
 
-/// 处理设置页面内控件的点击动作（含扩展行插槽、自定义模块、内置设置事件与真实更新桥接）。
+/// 处理设置页面内控件的点击动作（含扩展行插槽、自定义模块、内置设置事件、安装产物与真实更新桥接）。
 pub fn handle_settings_click(
     node: u64,
     state: &mut GalleryState,
     ctx: &mut AppContext,
     updater: &mut ShowcaseUpdater,
+    install_artifacts: &InstallArtifactsSettingsBridge,
 ) -> SettingsClickOutcome {
     match node {
         ACTION_EXTRA_PIXEL_SNAP => {
@@ -747,6 +755,12 @@ pub fn handle_settings_click(
     };
 
     if let Some(event) = decoded {
+        if install_artifacts.handle_event(&event, &mut state.settings_state)
+            == InstallArtifactsBridgeOutcome::Handled
+        {
+            state.bump();
+            return SettingsClickOutcome::Handled;
+        }
         match updater.handle_settings_event(&event, &mut state.settings_state) {
             BridgeEventOutcome::Handled => {
                 state.bump();
@@ -885,11 +899,20 @@ mod tests {
         let mut state = GalleryState::default();
         let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
         let mut updater = ShowcaseUpdater::new_default();
+        let install_artifacts = InstallArtifactsSettingsBridge::from_config(
+            unbound_installer_bridge::InstallArtifactsConfig::new(),
+        );
 
         // 非拖拽型开关不得在 Drag 事件中误触发状态翻转。
         let prev_pixel_snap = state.pixel_snap;
         assert_eq!(
-            handle_settings_drag(ACTION_EXTRA_PIXEL_SNAP, &mut state, &mut ctx, &mut updater),
+            handle_settings_drag(
+                ACTION_EXTRA_PIXEL_SNAP,
+                &mut state,
+                &mut ctx,
+                &mut updater,
+                &install_artifacts,
+            ),
             SettingsClickOutcome::NotHandled
         );
         assert_eq!(state.pixel_snap, prev_pixel_snap);
@@ -902,6 +925,7 @@ mod tests {
                 &mut state,
                 &mut ctx,
                 &mut updater,
+                &install_artifacts,
             ),
             SettingsClickOutcome::Handled
         );
@@ -916,6 +940,7 @@ mod tests {
                 &mut state,
                 &mut ctx,
                 &mut updater,
+                &install_artifacts,
             ),
             SettingsClickOutcome::Handled
         );
@@ -994,6 +1019,9 @@ mod tests {
         let mut state = GalleryState::default();
         let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
         let mut updater = ShowcaseUpdater::new_default();
+        let install_artifacts = InstallArtifactsSettingsBridge::from_config(
+            unbound_installer_bridge::InstallArtifactsConfig::new(),
+        );
 
         let zh_ev = SettingsEvent::LocaleChanged("zh-CN".to_owned());
         apply_event(&mut state.settings_state, &zh_ev);
@@ -1007,6 +1035,7 @@ mod tests {
                 &mut state,
                 &mut ctx,
                 &mut updater,
+                &install_artifacts,
             ),
             SettingsClickOutcome::Handled
         );
@@ -1019,6 +1048,7 @@ mod tests {
                 &mut state,
                 &mut ctx,
                 &mut updater,
+                &install_artifacts,
             ),
             SettingsClickOutcome::Handled
         );
@@ -1113,5 +1143,80 @@ mod tests {
         );
         assert_eq!(state.locale, expected_system);
         assert_eq!(ctx.locale(), expected_system);
+    }
+
+    #[test]
+    fn showcase_install_artifacts_hidden_by_default_and_activated_via_bridge() {
+        use std::time::Duration;
+
+        use crate::pages::components::install_artifacts_sandbox::{
+            InstallArtifactsSandboxBackend, InstallArtifactsSandboxPreset,
+        };
+        use unbound_settings::{InstallArtifactStatus, SidebarEntry};
+
+        // 1. 默认开发态/便携态：`Installation` 条件内置模块自动隐藏，不污染侧栏。
+        let mut state = GalleryState::default();
+        let default_proj = state
+            .settings_registry
+            .project_sidebar_for_state(Locale::EnUs, &state.settings_state);
+        assert!(
+            !default_proj.entries.iter().any(|entry| matches!(
+                entry,
+                SidebarEntry::Item {
+                    module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Installation),
+                    ..
+                }
+            )),
+            "Installation module must stay hidden in dev/portable mode"
+        );
+
+        // 2. 注入模拟安装态桥接器后自动激活，并通过统一 handle_settings_click 闭环切换产物。
+        let bridge = InstallArtifactsSandboxBackend::new(
+            InstallArtifactsSandboxPreset::PerUser,
+            false,
+        )
+        .into_bridge();
+        assert!(bridge.start_probe());
+        assert!(bridge.wait_idle(Duration::from_secs(2)));
+        bridge.sync(&mut state.settings_state);
+
+        let installed_proj = state
+            .settings_registry
+            .project_sidebar_for_state(Locale::EnUs, &state.settings_state);
+        assert!(
+            installed_proj.entries.iter().any(|entry| matches!(
+                entry,
+                SidebarEntry::Item {
+                    module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Installation),
+                    ..
+                }
+            )),
+            "Installation module must appear once runtime reports available artifacts"
+        );
+
+        let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+        let mut updater = ShowcaseUpdater::new_default();
+        let path_idx = state
+            .settings_state
+            .install_artifacts
+            .artifacts
+            .iter()
+            .position(|a| a.id == "path.entry")
+            .expect("path.entry artifact index");
+        let toggle_key = unbound_settings::settings_install_artifact_toggle_key(path_idx);
+        assert_eq!(
+            handle_settings_click(toggle_key, &mut state, &mut ctx, &mut updater, &bridge),
+            SettingsClickOutcome::Handled
+        );
+        assert!(bridge.wait_idle(Duration::from_secs(2)));
+        bridge.sync(&mut state.settings_state);
+        assert_eq!(
+            state
+                .settings_state
+                .install_artifacts
+                .find_artifact("path.entry")
+                .map(|a| a.state),
+            Some(InstallArtifactStatus::Present)
+        );
     }
 }

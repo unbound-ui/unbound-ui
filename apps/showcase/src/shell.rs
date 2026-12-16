@@ -385,6 +385,14 @@ pub struct GalleryApp {
     pub updater: crate::updater::ShowcaseUpdater,
     /// 主壳层更新状态徽标下载环动画相位（`0.0..1.0`）。
     pub(crate) updater_badge_phase: f32,
+    /// 主壳层真实安装产物运行时桥接器（严格独立于 `Components` 页安装产物沙箱）。
+    pub install_artifacts: unbound_installer_bridge::InstallArtifactsSettingsBridge,
+    /// 已同步至 `SettingsState` 的最近安装产物运行时版本号。
+    pub(crate) install_artifacts_revision: u64,
+    /// 安装产物切页防抖刷新单调时钟起点。
+    pub(crate) install_artifacts_clock: std::time::Instant,
+    /// 是否由 CLI `--install-artifacts-preview` 锁定模拟预览态（防止启动探针覆写预置草稿）。
+    pub(crate) install_artifacts_preview_locked: bool,
     /// 由点击、导航或无障碍动作引发的焦点请求。
     ///
     /// 运行时拥有焦点管理器，因此外壳仅记录请求并在归约后交出。
@@ -511,6 +519,10 @@ impl GalleryApp {
         state.text_render.report = labels.cache.report();
         let mut updater = crate::updater::ShowcaseUpdater::new_default();
         let _ = updater.sync_to_settings(&mut state.settings_state);
+        let install_artifacts = unbound_installer_bridge::InstallArtifactsSettingsBridge::from_config(
+            unbound_installer_bridge::InstallArtifactsConfig::new(),
+        );
+        let install_artifacts_revision = install_artifacts.revision();
         // 保留默认桌面视口用于初始化 NavigationView 展开态，但跳过构造期冗余 1280×800 Taffy 预布局；
         // 首帧按真实窗口视口执行一次 Taffy 求值即可。
         let init_viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
@@ -617,6 +629,10 @@ impl GalleryApp {
             emitted_widgets: rustc_hash::FxHashSet::default(),
             updater,
             updater_badge_phase: 0.0,
+            install_artifacts,
+            install_artifacts_revision,
+            install_artifacts_clock: std::time::Instant::now(),
+            install_artifacts_preview_locked: false,
             pending_focus: None,
             pending_blur: false,
             menu: unbound_widgets::context_menu::ContextMenuState::default(),
@@ -1386,6 +1402,70 @@ impl GalleryApp {
     pub fn set_updater_startup_auto_check(&mut self, enabled: bool) {
         let updated = self.updater.clone().with_startup_auto_check(enabled);
         self.updater = updated;
+    }
+
+    /// 替换主壳层的安装产物运行时桥接器（供确定性测试或 CLI 视觉预览使用）。
+    pub fn set_install_artifacts_bridge(
+        &mut self,
+        bridge: unbound_installer_bridge::InstallArtifactsSettingsBridge,
+    ) {
+        bridge.sync(&mut self.state.settings_state);
+        self.install_artifacts_revision = bridge.revision();
+        self.install_artifacts = bridge;
+        self.state.bump();
+    }
+
+    /// 若后台安装产物运行时版本号已推进，同步投影至 [`SettingsState::install_artifacts`]。
+    pub fn sync_install_artifacts_to_settings(&mut self) -> bool {
+        let rev = self.install_artifacts.revision();
+        if rev == self.install_artifacts_revision {
+            return false;
+        }
+        self.install_artifacts.sync(&mut self.state.settings_state);
+        self.install_artifacts_revision = rev;
+        self.state.bump();
+        true
+    }
+
+    /// 按 CLI `--install-artifacts-preview` 预设注入隔离的安装产物模拟态并直达设置页。
+    pub fn apply_install_artifacts_preview(
+        &mut self,
+        preset: crate::pages::components::install_artifacts_sandbox::InstallArtifactsSandboxPreset,
+        simulate_uac_cancel: bool,
+    ) {
+        use crate::pages::components::install_artifacts_sandbox::{
+            InstallArtifactsSandboxBackend, InstallArtifactsSandboxPreset,
+        };
+        let bridge = InstallArtifactsSandboxBackend::new(preset, simulate_uac_cancel).into_bridge();
+        let _ = bridge.start_probe();
+        let _ = bridge.wait_idle(std::time::Duration::from_secs(2));
+        if matches!(preset, InstallArtifactsSandboxPreset::WindowsPerMachine) {
+            bridge.runtime().stage_toggle("shortcut.start_menu", true);
+            bridge.runtime().stage_repair("file.associations");
+            if simulate_uac_cancel {
+                let pending = bridge.runtime().snapshot().pending_operations_vec();
+                let _ = bridge.runtime().apply_operations(pending);
+                let _ = bridge.wait_idle(std::time::Duration::from_secs(2));
+            }
+        }
+        self.install_artifacts_preview_locked = true;
+        self.set_install_artifacts_bridge(bridge);
+        self.state.active_page = PageId::Settings;
+        self.state.settings_view_state.active_module = if matches!(
+            preset,
+            InstallArtifactsSandboxPreset::Unavailable
+        ) {
+            unbound_settings::SettingsModuleId::Builtin(
+                unbound_settings::BuiltinSettingsModule::Appearance,
+            )
+        } else {
+            unbound_settings::SettingsModuleId::Builtin(
+                unbound_settings::BuiltinSettingsModule::Installation,
+            )
+        };
+        self.state.content_scroll = 0.0;
+        self.sync_settings_nav_pane_collapse(self.layout.viewport);
+        self.state.bump();
     }
 
     /// 导航至设置页的内置 `Updates` 模块。

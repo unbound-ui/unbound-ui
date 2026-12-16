@@ -288,6 +288,19 @@ const KNOBS_SETTINGS_CARD: &[KnobSpec] = &[
     KnobSpec::toggle("Click Enabled", true),
     KnobSpec::toggle("Action Icon", true),
     KnobSpec::toggle("Disabled", false),
+    KnobSpec::segmented("Mode", &["SettingsCard", "Install Artifacts"], 0),
+    KnobSpec::segmented(
+        "Artifacts Preset",
+        &[
+            "Unavailable",
+            "PerUser",
+            "Win PerMachine",
+            "Linux PerMachine",
+            "Unknown Ext",
+        ],
+        1,
+    ),
+    KnobSpec::toggle("Simulate UAC Cancel", false),
 ];
 
 const KNOBS_ASPECT_RATIO_BOX: &[KnobSpec] = &[
@@ -2172,6 +2185,25 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         }
 
         WidgetCatalogId::SettingsCard => {
+            if ctx.knob(3).round().clamp(0.0, 1.0) as usize == 1 {
+                let disabled = ctx.knob_on(2);
+                let preset_idx = ctx.knob(4).round().clamp(0.0, 4.0) as usize;
+                let preset =
+                    super::install_artifacts_sandbox::InstallArtifactsSandboxPreset::from_segment(
+                        preset_idx,
+                    );
+                let simulate_uac_cancel = ctx.knob_on(5);
+                super::install_artifacts_sandbox::render_install_artifacts_sandbox(
+                    ctx,
+                    id,
+                    node,
+                    stage,
+                    preset,
+                    simulate_uac_cancel,
+                    disabled,
+                );
+                return true;
+            }
             let click_enabled = ctx.knob_on(0);
             let show_icon = ctx.knob_on(1);
             let disabled = ctx.knob_on(2);
