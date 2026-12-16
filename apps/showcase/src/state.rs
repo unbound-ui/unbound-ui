@@ -2268,6 +2268,14 @@ pub struct ComponentSandboxState {
     pub tab_view_tabs: Vec<String>,
     /// `TabView` 新增标签的递增编号。
     pub tab_view_next_id: usize,
+    /// `TabView` 悬停预览托管会话（400ms 延迟、300ms 同组零延迟切换、关闭按钮归属与移入卡片保活）。
+    pub tab_hover_preview: RefCell<unbound_widgets::HoverPreviewSession>,
+    /// 最近一帧 `TabView` 构造的标签悬停预览目标列表（供帧循环实时驱动）。
+    pub tab_hover_preview_targets: RefCell<Vec<unbound_widgets::HoverPreviewTarget>>,
+    /// 最近一帧 `TabView` 悬停预览浮层卡片命中节点键（用于 Interactive Bridge 保活）。
+    pub tab_hover_preview_card_node: Cell<Option<u64>>,
+    /// `TabView` 悬停预览开关状态（与 `HoverPreview` 旋钮实时同步）。
+    pub tab_hover_preview_enabled: Cell<bool>,
     /// `NavigationView` 演示窗格的展开/折叠状态。
     pub nav_demo_pane_open: bool,
     /// `AddressBar` 演示当前激活的路径段深度（兼容字段）。
@@ -2384,6 +2392,10 @@ impl Default for ComponentSandboxState {
             stage_rects: RefCell::new(HashMap::new()),
             tab_view_tabs: vec!["One".to_owned(), "Two".to_owned(), "Three".to_owned()],
             tab_view_next_id: 4,
+            tab_hover_preview: RefCell::new(unbound_widgets::HoverPreviewSession::new()),
+            tab_hover_preview_targets: RefCell::new(Vec::new()),
+            tab_hover_preview_card_node: Cell::new(None),
+            tab_hover_preview_enabled: Cell::new(true),
             nav_demo_pane_open: true,
             address_bar_depth: initial_segments.len(),
             address_bar_history: vec![initial_segments.clone()],

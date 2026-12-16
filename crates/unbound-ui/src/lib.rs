@@ -293,6 +293,17 @@ pub use unbound_app::idle_auto_hide::{
     IdleAutoHideSuppressors,
 };
 pub use unbound_app::{
+    ActiveCaptureInput, ActivePreviewCaptureConfig, ActivePreviewCaptureScheduler,
+    CaptureScheduleDecision, CaptureSkipReason, DEFAULT_ACTIVE_HOVER_OR_PLAYBACK_MIN_INTERVAL_MS,
+    DEFAULT_ACTIVE_STABLE_DELAY_MS, DEFAULT_DIRTY_CAPTURE_MIN_INTERVAL_MS,
+    DEFAULT_SNAPSHOT_POOL_MAX_BYTES, MAX_SNAPSHOT_POOL_SLOTS, MemoryPressureBudgetCallback,
+    PostFrameRoiCaptureTicket, PreviewCaptureGate, ResolvedPreviewTexture, ResolvedSnapshotHandle,
+    SNAPSHOT_BYTES_PER_PIXEL, SnapshotCacheHit, SnapshotCacheKey, SnapshotCachePool,
+    SnapshotCachePoolConfig, SnapshotCachePoolStats, SnapshotEntryStatus, SnapshotEnvironment,
+    SnapshotInsertOutcome, StaticSdrPreviewSlot, WindowSnapshotPoolBinding,
+    WindowSnapshotSyncReport, dpi_scale_to_bucket, resolve_tab_preview_media, viewport_to_bucket,
+};
+pub use unbound_app::{
     ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
     DEFAULT_RESIZE_EDGE_THICKNESS_DP, LinearOrderNode, LinearOrderOverlay,
     PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedPopupSize, PersistedReorderLayout,
@@ -316,6 +327,14 @@ pub use unbound_app::{
 pub use unbound_widgets::PersistKey;
 pub use unbound_widgets::overlay::{
     OverlayKind, OverlayMotionKind, OverlayPaddingPreset, ResolvedOverlayMotion,
+};
+pub use unbound_widgets::tab_hover_preview::{
+    HoverPreviewPhase, HoverPreviewSession, HoverPreviewSessionConfig, HoverPreviewStepInput,
+    HoverPreviewTarget, HoverPreviewTransition, TAB_HOVER_PREVIEW_BRIDGE_GRACE_MS,
+    TAB_HOVER_PREVIEW_DELAY_MS, TAB_HOVER_PREVIEW_WARMUP_MS, TAB_PREVIEW_CARD_IMAGE_HEIGHT,
+    TAB_PREVIEW_CARD_PADDING, TAB_PREVIEW_CARD_RADIUS, TAB_PREVIEW_CARD_SHADOW,
+    TAB_PREVIEW_CARD_WIDTH, TabHoverPreviewCardDesc, TabHoverPreviewCardLayout, TabPreviewHostMode,
+    TabPreviewMedia, TabPreviewTier, emit_tab_hover_preview_card,
 };
 
 #[cfg(test)]

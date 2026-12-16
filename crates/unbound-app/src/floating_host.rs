@@ -606,6 +606,30 @@ impl FloatingWindowSpec {
         spec
     }
 
+    /// 构造悬停预览溢出原生透明浮窗专用规格（用途固定为 [`GhostPurpose::PreviewPopup`]，ADR-0133 预留扩展口）。
+    #[must_use]
+    pub fn preview_popup_ghost(
+        title: impl Into<String>,
+        width: u32,
+        height: u32,
+        screen_pos: (i32, i32),
+    ) -> Self {
+        let mut spec = Self::ghost_with_purpose(
+            title,
+            width.max(1),
+            height.max(1),
+            GhostPurpose::PreviewPopup,
+        );
+        spec.config.position = WindowPosition::Physical {
+            x: screen_pos.0,
+            y: screen_pos.1,
+        };
+        spec.config.visible = false;
+        spec.config.backdrop = Some(WindowBackdropMaterial::Acrylic);
+        spec.config.ghost_purpose = Some(GhostPurpose::PreviewPopup);
+        spec
+    }
+
     /// 构造默认悬浮浮岛（`FloatingIsland`）规格：无边框、预乘 Alpha、置顶可拖拽且不抢焦点。
     #[must_use]
     pub fn floating_island(title: impl Into<String>, width: u32, height: u32) -> Self {

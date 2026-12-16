@@ -2358,12 +2358,68 @@ impl GalleryApp {
             self.state.bump();
         }
         let tooltip_pending = self.tooltip.delay().is_some() && !self.tooltip.visible();
-        let layout_moving = nav_moving || demo_moving || curtain_moving || tooltip_changed;
+        if !self.is_tab_view_active() {
+            self.state.sandbox.tab_hover_preview_enabled.set(false);
+            self.state.sandbox.tab_hover_preview_card_node.set(None);
+            self.state
+                .sandbox
+                .tab_hover_preview_targets
+                .borrow_mut()
+                .clear();
+        }
+        let tab_preview_transition = if self.state.sandbox.tab_hover_preview_enabled.get() {
+            let targets = self.state.sandbox.tab_hover_preview_targets.borrow();
+            if targets.is_empty() {
+                self.state.sandbox.tab_hover_preview.borrow_mut().dismiss();
+                unbound_widgets::HoverPreviewTransition::default()
+            } else {
+                let pointer_over_card = self
+                    .state
+                    .sandbox
+                    .tab_hover_preview_card_node
+                    .get()
+                    .is_some_and(|card_node| self.last_hover == Some(card_node));
+                self.state.sandbox.tab_hover_preview.borrow_mut().step(
+                    unbound_widgets::HoverPreviewStepInput::new(
+                        self.last_hover,
+                        &targets,
+                        (dt * 1000.0).max(0.0),
+                    )
+                    .with_pointer_over_card(pointer_over_card),
+                )
+            }
+        } else {
+            self.state
+                .sandbox
+                .tab_hover_preview
+                .borrow_mut()
+                .dismiss_and_clear_warmup();
+            unbound_widgets::HoverPreviewTransition::default()
+        };
+        if tab_preview_transition.needs_repaint() {
+            self.state.bump();
+        }
+        let layout_moving = nav_moving
+            || demo_moving
+            || curtain_moving
+            || tooltip_changed
+            || tab_preview_transition.needs_repaint();
         if nav_moving || content_moving || demo_moving || curtain_moving || custom_vp_moving {
             self.state.bump();
         }
-        let any_moving = layout_moving || content_moving || tooltip_pending || custom_vp_moving;
+        let any_moving = layout_moving
+            || content_moving
+            || tooltip_pending
+            || tab_preview_transition.needs_tick
+            || custom_vp_moving;
         (any_moving, layout_moving)
+    }
+
+    /// 当前是否正处于 `TabView` 组件详情页。
+    #[must_use]
+    pub fn is_tab_view_active(&self) -> bool {
+        self.state.active_page == PageId::Components
+            && self.state.active_component == Some(WidgetCatalogId::TabView)
     }
 
     /// 当前是否正处于 `CustomViewport` 组件详情页。

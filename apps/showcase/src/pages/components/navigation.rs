@@ -3,7 +3,7 @@
 
 use accesskit::Role;
 use unbound_app::{ContentPageSpec, ContentTransitionHostDesc, MountPolicy};
-use unbound_icons::FluentIcon;
+use unbound_icons::{FluentIcon, IconSource};
 use unbound_math::Rect;
 use unbound_widgets::address_bar::{
     ADDRESS_BAR_HEIGHT, AddressBarChromeStyle, AddressBarDesc, AddressBarState,
@@ -34,7 +34,10 @@ use unbound_widgets::tabs::{
 };
 use unbound_widgets::text_input::TextEditState;
 use unbound_widgets::title_bar_widget::{TitleBarWidgetDesc, emit_title_bar_widget_with_shaper};
-use unbound_widgets::{ControlState, PointerPhase, WidgetCatalogId, WidgetOutput};
+use unbound_widgets::{
+    ControlState, HoverPreviewTarget, Placement, PointerPhase, TabHoverPreviewCardDesc,
+    TabPreviewMedia, WidgetCatalogId, WidgetOutput, emit_tab_hover_preview_card,
+};
 
 use crate::canvas::{AlignX, AlignY};
 use crate::pages::{DemoCtx, KnobSpec};
@@ -60,6 +63,7 @@ const KNOBS_TAB_VIEW: &[KnobSpec] = &[
     KnobSpec::toggle("Addable", true),
     KnobSpec::segmented("Transition", &["SingleEnter", "DualSlide", "CrossFade"], 0),
     KnobSpec::segmented("MountPolicy", &["LazyKeepAlive", "Eager", "LazyUnmount"], 0),
+    KnobSpec::toggle("HoverPreview", true),
 ];
 
 const KNOBS_PIVOT: &[KnobSpec] = &[
@@ -669,8 +673,8 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         ),
     };
     let tip = locale.pick(
-        "Tip: Click a tab to switch · Click + to add · Click × to close",
-        "提示：点击标签切换内容 · 点击 + 新增标签 · 点击 × 关闭标签",
+        "Tip: Hover a tab (400ms) for live preview · Slide across tabs for 0ms switch · Click + / × to add or close",
+        "提示：悬停标签 400ms 查看实时预览卡 · 同组滑动零延迟切换 · 点击 + / × 新增或关闭标签",
     );
     let prev_tab = active.checked_sub(1);
     let inferred_dir = desc.infer_transition(prev_tab, active);
@@ -708,6 +712,96 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         ],
         Some(tip),
     );
+
+    // 真实活内容标签悬停预览交互闭环（ADR-0133）：
+    // 注册每个标签主节点及关闭按钮子节点，确保移至 × 按钮不闪烁、移入预览卡保活。
+    let hover_preview_enabled = ctx.knob_on(7) && !state.disabled;
+    let card_node = ctx.part(250);
+    ctx.state
+        .sandbox
+        .tab_hover_preview_enabled
+        .set(hover_preview_enabled);
+    ctx.state
+        .sandbox
+        .tab_hover_preview_card_node
+        .set(Some(card_node));
+    {
+        let mut targets = ctx.state.sandbox.tab_hover_preview_targets.borrow_mut();
+        targets.clear();
+        for idx in 0..desc.count() {
+            let tab_part = ctx.part(10 + idx as u16);
+            let close_part = ctx.part(100 + idx as u16);
+            targets.push(
+                HoverPreviewTarget::new(node, idx as u64, tab_part).with_owned_node(close_part),
+            );
+        }
+    }
+
+    if hover_preview_enabled {
+        let active_preview = ctx.state.sandbox.tab_hover_preview.borrow().active_tab();
+        if let Some((group_id, tab_id)) = active_preview {
+            let preview_idx = tab_id as usize;
+            if group_id == node && preview_idx < desc.count() {
+                let preview_title = title_refs.get(preview_idx).copied().unwrap_or("Tab");
+                let (live_title, live_summary, live_icon) = match preview_title {
+                    "One" => (
+                        locale.pick("Tab One — Dashboard", "标签 One — 概览面板"),
+                        locale.pick(
+                            "Primary workspace summary with pinned metrics and quick actions.",
+                            "主工作区概览，展示关键指标与常用快捷操作。",
+                        ),
+                        FluentIcon::Grid,
+                    ),
+                    "Two" => (
+                        locale.pick("Tab Two — Activity Log", "标签 Two — 活动日志"),
+                        locale.pick(
+                            "Chronological stream of build events, warnings, and shader reloads.",
+                            "按时间顺序展示构建事件、告警与着色器热重载记录。",
+                        ),
+                        FluentIcon::Bolt,
+                    ),
+                    "Three" => (
+                        locale.pick("Tab Three — Configuration", "标签 Three — 项目配置"),
+                        locale.pick(
+                            "Workspace flags, feature toggles, and target backend overrides.",
+                            "工作区开关、特性标记与目标后端覆盖项。",
+                        ),
+                        FluentIcon::Sliders,
+                    ),
+                    _ => (
+                        locale.pick("Dynamic Tab Document", "动态新建标签页"),
+                        locale.pick(
+                            "Live interactive tab created via the + button.",
+                            "通过 + 按钮动态创建的真实交互标签页。",
+                        ),
+                        FluentIcon::Documents,
+                    ),
+                };
+                let badge = if preview_idx == active {
+                    locale.pick("Active", "当前激活")
+                } else {
+                    locale.pick("Metadata", "元数据卡")
+                };
+                let anchor_rect = desc.tab_rect(preview_idx, 0.0);
+                let anchor_part = ctx.part(10 + preview_idx as u16);
+                let card_desc =
+                    TabHoverPreviewCardDesc::new(anchor_rect, ctx.canvas.viewport, live_title)
+                        .with_placement(Placement::BottomStart)
+                        .with_subtitle(live_summary)
+                        .with_badge(badge)
+                        .with_icon(IconSource::fluent(live_icon))
+                        .with_media(TabPreviewMedia::MetadataFallback);
+                let mut preview_text_ctx = ctx.canvas.text_ctx(1);
+                let (card_out, _entry, _layout) = emit_tab_hover_preview_card(
+                    card_node,
+                    anchor_part,
+                    &card_desc,
+                    &mut preview_text_ctx,
+                );
+                ctx.canvas.widget_output(id, card_node, &card_out);
+            }
+        }
+    }
 }
 
 fn render_pivot(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {

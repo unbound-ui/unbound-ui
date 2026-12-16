@@ -1,12 +1,14 @@
 //! lang-allow: 中文注释与文档
 //! 常用图元、应用契约、描述符与运行时类型重导出。
 
+pub use crate::BeforeRenderContext;
 pub use crate::DragProxyContent;
 pub use crate::appearance::{
     AppearanceCaps, AppearanceDiff, AppearanceIntent, BackdropChannel, WindowAppearance,
     apply_appearance_diff_to_platform, apply_appearance_diff_to_window, backdrop_channel_request,
     dwm_material_to_platform,
 };
+pub use crate::assets::StaticSdrPreviewSlot;
 pub use crate::backdrop::{MICA_READY_EVENT_ID, MicaBackdrop, is_mica_ready_event};
 pub use crate::collapsible_split_pane::{
     CollapsiblePaneMode, CollapsiblePaneOptions, CollapsiblePaneRuntimeState,
@@ -78,6 +80,17 @@ pub use crate::settings::{
     format_settings_metadata, overflow_menu_item_key, overflow_menu_popup_key,
     reduce_reorderable_list_event, select_option_key, select_popup_key,
 };
+pub use crate::snapshot_cache_pool::{
+    ActiveCaptureInput, ActivePreviewCaptureConfig, ActivePreviewCaptureScheduler,
+    CaptureScheduleDecision, CaptureSkipReason, DEFAULT_ACTIVE_HOVER_OR_PLAYBACK_MIN_INTERVAL_MS,
+    DEFAULT_ACTIVE_STABLE_DELAY_MS, DEFAULT_DIRTY_CAPTURE_MIN_INTERVAL_MS,
+    DEFAULT_SNAPSHOT_POOL_MAX_BYTES, MAX_SNAPSHOT_POOL_SLOTS, MemoryPressureBudgetCallback,
+    PostFrameRoiCaptureTicket, PreviewCaptureGate, ResolvedPreviewTexture, ResolvedSnapshotHandle,
+    SNAPSHOT_BYTES_PER_PIXEL, SnapshotCacheHit, SnapshotCacheKey, SnapshotCachePool,
+    SnapshotCachePoolConfig, SnapshotCachePoolStats, SnapshotEntryStatus, SnapshotEnvironment,
+    SnapshotInsertOutcome, WindowSnapshotPoolBinding, WindowSnapshotSyncReport,
+    dpi_scale_to_bucket, resolve_tab_preview_media, viewport_to_bucket,
+};
 pub use crate::splash::{
     SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, SplashTickResult,
     StartupHandle, WakeHandle,
@@ -140,12 +153,19 @@ pub use crate::{
     global_locale, mix_key, set_global_locale, should_exit_windowless, toast_host_item_key,
     tour_widget_key, ui_key,
 };
-pub use crate::{BeforeRenderContext, OffscreenSnapshotHost};
 pub use unbound_anim::{
     CollapsiblePaneAnimator, CollapsiblePaneTransition, ENTER_INITIAL_SCALE, EXIT_TARGET_SCALE,
     ExitingLayoutItem, LayoutEnterHint, LayoutItemSnapshot, LayoutItemTransform,
     LayoutTransitionAxis, LayoutTransitionKind, LayoutTransitionOptions, LayoutTransitionState,
     LayoutTransitionStepResult, MAX_ANIMATED_ITEMS, MAX_STAGGER_SECS, OFFSCREEN_SLIDE_DISTANCE_DP,
+};
+pub use unbound_widgets::tab_hover_preview::{
+    HoverPreviewPhase, HoverPreviewSession, HoverPreviewSessionConfig, HoverPreviewStepInput,
+    HoverPreviewTarget, HoverPreviewTransition, TAB_HOVER_PREVIEW_BRIDGE_GRACE_MS,
+    TAB_HOVER_PREVIEW_DELAY_MS, TAB_HOVER_PREVIEW_WARMUP_MS, TAB_PREVIEW_CARD_IMAGE_HEIGHT,
+    TAB_PREVIEW_CARD_PADDING, TAB_PREVIEW_CARD_RADIUS, TAB_PREVIEW_CARD_SHADOW,
+    TAB_PREVIEW_CARD_WIDTH, TabHoverPreviewCardDesc, TabHoverPreviewCardLayout, TabPreviewHostMode,
+    TabPreviewMedia, TabPreviewTier, emit_tab_hover_preview_card,
 };
 
 pub use accesskit::{Live, Role, Toggled};
@@ -435,7 +455,12 @@ pub use crate::flyout::{
     assign_non_overlapping_flyout_tiers,
 };
 pub use crate::rasterize_drag_snapshot_composite;
-pub use unbound_gpu::{SharedSnapshotTexture, SnapshotFeather, compute_snapshot_physical_size};
+pub use unbound_gpu::{
+    MAX_PREVIEW_SNAPSHOT_HEIGHT, MAX_PREVIEW_SNAPSHOT_WIDTH, PostFrameRoiCaptureRequest,
+    PostFrameRoiCaptureResult, SharedSnapshotTexture, SnapshotFeather, clamp_roi_physical,
+    compute_roi_blit_target_size, compute_snapshot_physical_size,
+    compute_two_step_intermediate_size, needs_two_step_roi_blit,
+};
 pub use unbound_widgets::{
     DEFAULT_FEATHER_EXTENT_DP, DEFAULT_MAX_MULTI_SELECT_SAMPLES, DEFAULT_SNAPSHOT_ENVELOPE_SIZE,
     DRAG_COMPOSITE_CURSOR_OFFSET, DRAG_COMPOSITE_HUD_GAP_DP, DRAG_COMPOSITE_SHADOW_PAD_DP,

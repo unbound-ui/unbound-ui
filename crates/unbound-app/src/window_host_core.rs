@@ -341,8 +341,10 @@ pub(crate) struct WindowGpuOpsContext<'a, A: Application> {
     pub(crate) runtime: &'a mut AppRuntime<A>,
     pub(crate) renderer: &'a mut Option<Renderer>,
     pub(crate) external_gpu_slots: &'a mut ExternalGpuSlotMap,
-    pub(crate) bound_snapshots:
-        &'a mut FxHashMap<ExternalTextureHandle, unbound_gpu::SharedSnapshotTexture>,
+    pub(crate) bound_snapshots: &'a mut FxHashMap<
+        ExternalTextureHandle,
+        std::sync::Arc<unbound_gpu::SharedSnapshotTexture>,
+    >,
     pub(crate) blur_tracker: &'a mut unbound_gpu::TextureBlurSlotTracker,
     pub(crate) bc7_fallback_pages: &'a mut FxHashMap<AtlasPageId, (u32, Vec<u8>)>,
     pub(crate) bc7_fallback_standalone: &'a mut FxHashMap<AssetId, u32>,
@@ -825,7 +827,9 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                                 if let Some(old_snap) =
                                     self.bound_snapshots.insert(handle, snapshot)
                                 {
-                                    renderer.retire_shared_snapshot_texture(old_snap);
+                                    crate::snapshot_cache_pool::SnapshotCachePool::retire_arc_to_renderer(
+                            renderer, old_snap,
+                        );
                                 }
                                 for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
                                     let _ = renderer.release_external_texture(blur_slot);
@@ -839,7 +843,7 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                                 needs_paint_only = true;
                             }
                             Err(error) => {
-                                renderer.retire_shared_snapshot_texture(snapshot);
+                                crate::snapshot_cache_pool::SnapshotCachePool::retire_arc_to_renderer(renderer, snapshot);
                                 eprintln!(
                                     "[unbound-app] Could not rebind snapshot texture {handle:?} (slot {slot}): {error:?}"
                                 );
@@ -872,7 +876,9 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                                 if let Some(old_snap) =
                                     self.bound_snapshots.insert(handle, snapshot)
                                 {
-                                    renderer.retire_shared_snapshot_texture(old_snap);
+                                    crate::snapshot_cache_pool::SnapshotCachePool::retire_arc_to_renderer(
+                            renderer, old_snap,
+                        );
                                 }
                                 self.runtime
                                     .asset_hub_mut()
@@ -880,7 +886,7 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                                 needs_redraw = true;
                             }
                             Err(error) => {
-                                renderer.retire_shared_snapshot_texture(snapshot);
+                                crate::snapshot_cache_pool::SnapshotCachePool::retire_arc_to_renderer(renderer, snapshot);
                                 eprintln!(
                                     "[unbound-app] Could not register snapshot texture {handle:?} ({width}x{height}): {error:?}"
                                 );
@@ -898,7 +904,9 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                 }
                 ManagedExternalTextureOp::Release { handle } => {
                     if let Some(old_snap) = self.bound_snapshots.remove(&handle) {
-                        renderer.retire_shared_snapshot_texture(old_snap);
+                        crate::snapshot_cache_pool::SnapshotCachePool::retire_arc_to_renderer(
+                            renderer, old_snap,
+                        );
                     }
                     if let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.remove(&handle) {
                         for blur_slot in self.blur_tracker.remove_all_for_source(slot) {

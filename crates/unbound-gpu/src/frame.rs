@@ -856,6 +856,10 @@ pub struct Renderer {
     external_alpha_erase: bool,
     /// 可选离屏超采线性降采样目标 `(dst_image, dst_width, dst_height)`。
     external_blit_target: Option<(vk::Image, u32, u32)>,
+    /// 待在当前主帧最终合成后执行的 ROI GPU Blit 降采样捕获请求。
+    pending_roi_capture: Option<crate::snapshot::PostFrameRoiCaptureRequest>,
+    /// 最近一次主帧后 ROI GPU Blit 降采样捕获产物。
+    completed_roi_capture: Option<crate::snapshot::PostFrameRoiCaptureResult>,
     /// 借用颜色附件的像素格式（默认 [`COLOR_FORMAT`]，窗口交换链可回退为 `R8G8B8A8_SRGB`）。
     external_color_format: vk::Format,
     /// 借用颜色附件的透明合成模式（仅 `PreMultiplied` 且 `clear_alpha < 1.0` 时启用 Resolve Pass）。
@@ -1404,6 +1408,8 @@ impl Renderer {
             external_clear_color_attachment: true,
             external_alpha_erase: false,
             external_blit_target: None,
+            pending_roi_capture: None,
+            completed_roi_capture: None,
             external_color_format: COLOR_FORMAT,
             external_composite_alpha: crate::swapchain::CompositeAlphaMode::Opaque,
             external_present: false,
@@ -3393,6 +3399,9 @@ impl Renderer {
         let inspect_needs_mirror = self.active_frame_capture_mode.captures_rt()
             && self.external_color.is_some()
             && !self.external_supports_transfer_src;
+        let roi_capture_needs_mirror = self.pending_roi_capture.is_some()
+            && self.external_color.is_some()
+            && !self.external_supports_transfer_src;
         let needs_resolve = self.needs_srgb_premul_resolve();
         let has_backdrops = !scene.backdrops.is_empty();
         self.backdrop_blur.begin_frame(
@@ -3400,7 +3409,7 @@ impl Renderer {
             self.external_color,
             self.external_color_format,
             has_backdrops,
-            has_backdrops || inspect_needs_mirror || needs_resolve,
+            has_backdrops || inspect_needs_mirror || roi_capture_needs_mirror || needs_resolve,
             self.frame_index,
             frames_in_flight,
         )?;
@@ -3641,102 +3650,21 @@ impl Renderer {
                 self.end_rendering(cmd);
             }
 
-            // 帧末最终颜色目标截存（位于 PRESENT_SRC_KHR 转换及离屏镜像回拷之前）。
+            // 帧末最终颜色目标截存与主帧后 ROI GPU Blit 降采样捕获（位于 PRESENT_SRC_KHR 转换及离屏镜像回拷之前）。
             self.capture_final_color_if_inspect(cmd, frame_slot, root_event_id)?;
+            self.record_post_frame_roi_capture_if_pending(cmd, frame_slot, root_event_id)?;
 
-            if self.backdrop_blur.is_using_scratch() {
-                if self.needs_srgb_premul_resolve() {
-                    let resolve_pipe = self
-                        .pipelines
-                        .ensure_tier1_graphics_for_format(&self.gpu, active_format)?
-                        .srgb_premul_resolve;
-                    let resolve_scope = self.begin_capture_scope(
-                        cmd,
-                        frame_slot,
-                        root_event_id,
-                        "SrgbPremulResolve".to_string(),
-                        crate::capture::PassEventKind::PresentBlit,
-                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                        0,
-                        0,
-                    );
-                    self.backdrop_blur.finish_frame_srgb_premul_resolve(
-                        &self.gpu,
-                        cmd,
-                        &mut self.pipelines,
-                        resolve_pipe,
-                        frame_slot,
-                        self.external_color,
-                        self.external_present,
-                        self.external_shader_read_only,
-                    )?;
-                    self.end_capture_scope(cmd, frame_slot, resolve_scope);
+            let resolve_pipe =
+                if self.backdrop_blur.is_using_scratch() && self.needs_srgb_premul_resolve() {
+                    Some(
+                        self.pipelines
+                            .ensure_tier1_graphics_for_format(&self.gpu, active_format)?
+                            .srgb_premul_resolve,
+                    )
                 } else {
-                    let blit_scope = self.begin_capture_scope(
-                        cmd,
-                        frame_slot,
-                        root_event_id,
-                        "PresentBlit".to_string(),
-                        crate::capture::PassEventKind::PresentBlit,
-                        vk::PipelineStageFlags::TRANSFER,
-                        vk::PipelineStageFlags::TRANSFER,
-                        0,
-                        0,
-                    );
-                    self.backdrop_blur.finish_frame_scratch_copy(
-                        &self.gpu,
-                        cmd,
-                        self.external_color,
-                        self.external_present,
-                    );
-                    self.end_capture_scope(cmd, frame_slot, blit_scope);
-                    if !self.external_present
-                        && let (true, Some((image, _, _, _))) =
-                            (self.external_shader_read_only, self.external_color)
-                    {
-                        let to_read = [image_barrier(
-                            image,
-                            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                            vk::PipelineStageFlags2::FRAGMENT_SHADER,
-                            vk::AccessFlags2::SHADER_SAMPLED_READ,
-                            false,
-                        )];
-                        // SAFETY: 同上。
-                        unsafe {
-                            self.gpu.device.cmd_pipeline_barrier2(
-                                cmd,
-                                &vk::DependencyInfo::default().image_memory_barriers(&to_read),
-                            );
-                        }
-                    }
-                }
-            } else if let (true, Some((image, _, _, _))) =
-                (self.external_present, self.external_color)
-            {
-                let to_present = [image_barrier(
-                    image,
-                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                    vk::ImageLayout::PRESENT_SRC_KHR,
-                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                    vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
-                    vk::AccessFlags2::NONE,
-                    false,
-                )];
-                // SAFETY: 向自有命令缓冲区录制；图像刚绘制完成且在呈现前由本帧独占。
-                unsafe {
-                    self.gpu.device.cmd_pipeline_barrier2(
-                        cmd,
-                        &vk::DependencyInfo::default().image_memory_barriers(&to_present),
-                    );
-                }
-            } else if let Some((image, _, ext_w, ext_h)) = self.external_color {
-                self.record_external_snapshot_finalize(cmd, image, ext_w, ext_h);
-            }
+                    None
+                };
+            self.finish_frame_color_output(cmd, frame_slot, root_event_id, resolve_pipe)?;
             self.backdrop_blur.release_frame_pool_handles();
             self.end_capture_scope(cmd, frame_slot, root_scope);
             return Ok(());
@@ -4119,11 +4047,41 @@ impl Renderer {
             self.end_capture_scope(cmd, frame_slot, bd_scope);
         }
 
-        // 帧末最终颜色目标截存（位于 PRESENT_SRC_KHR 转换及离屏镜像回拷之前）。
+        // 帧末最终颜色目标截存与主帧后 ROI GPU Blit 降采样捕获（位于 PRESENT_SRC_KHR 转换及离屏镜像回拷之前）。
         self.capture_final_color_if_inspect(cmd, frame_slot, root_event_id)?;
+        self.record_post_frame_roi_capture_if_pending(cmd, frame_slot, root_event_id)?;
 
+        self.finish_frame_color_output(
+            cmd,
+            frame_slot,
+            root_event_id,
+            Some(active_graphics.srgb_premul_resolve),
+        )?;
+
+        self.backdrop_blur.release_frame_pool_handles();
+
+        self.end_capture_scope(cmd, frame_slot, root_scope);
+
+        Ok(())
+    }
+
+    /// 统一的帧末颜色附件终结路径：解除 `is_using_scratch()` 与离屏快照终结 Blit 的互斥，
+    /// 根据实际最终合成 Color Attachment 精确选择 Blit 源并补齐 Vulkan 图像布局转换屏障。
+    fn finish_frame_color_output(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        frame_slot: usize,
+        root_event_id: Option<u32>,
+        resolve_pipeline: Option<vk::Pipeline>,
+    ) -> Result<(), GpuError> {
         if self.backdrop_blur.is_using_scratch() {
             if self.needs_srgb_premul_resolve() {
+                let resolve_pipe = resolve_pipeline.ok_or_else(|| {
+                    GpuError::InvalidArgument(
+                        "missing srgb_premul_resolve pipeline when scratch resolve is active"
+                            .to_string(),
+                    )
+                })?;
                 let resolve_scope = self.begin_capture_scope(
                     cmd,
                     frame_slot,
@@ -4135,17 +4093,52 @@ impl Renderer {
                     0,
                     0,
                 );
+                // 若后续仍需执行离屏快照 Blit，暂留 `COLOR_ATTACHMENT_OPTIMAL` 供终结 Blit 读取。
+                let defer_shader_read = self.external_blit_target.is_some();
                 self.backdrop_blur.finish_frame_srgb_premul_resolve(
                     &self.gpu,
                     cmd,
                     &mut self.pipelines,
-                    active_graphics.srgb_premul_resolve,
+                    resolve_pipe,
                     frame_slot,
                     self.external_color,
                     self.external_present,
-                    self.external_shader_read_only,
+                    self.external_shader_read_only && !defer_shader_read,
                 )?;
                 self.end_capture_scope(cmd, frame_slot, resolve_scope);
+                if !self.external_present
+                    && defer_shader_read
+                    && let Some((image, _, ext_w, ext_h)) = self.external_color
+                {
+                    self.record_external_snapshot_finalize(
+                        cmd,
+                        image,
+                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                        ext_w,
+                        ext_h,
+                    );
+                }
+            } else if !self.external_present
+                && self.external_blit_target.is_some()
+                && let (
+                    Some((scratch_img, _, scratch_w, scratch_h, scratch_layout)),
+                    Some((_, _, ext_w, ext_h)),
+                ) = (
+                    self.backdrop_blur.active_scratch_info(),
+                    self.external_color,
+                )
+            {
+                // `is_using_scratch()` 生效且存在离屏降采样目标时，直接以最终合成所在的
+                // `backdrop_scratch` 作为 Blit 源，消除未初始化目标纹理纯黑缺陷并省去冗余全尺寸拷贝。
+                self.record_external_snapshot_finalize(
+                    cmd,
+                    scratch_img,
+                    scratch_layout,
+                    ext_w.min(scratch_w),
+                    ext_h.min(scratch_h),
+                );
+                self.backdrop_blur
+                    .set_scratch_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL);
             } else {
                 let blit_scope = self.begin_capture_scope(
                     cmd,
@@ -4165,6 +4158,17 @@ impl Renderer {
                     self.external_present,
                 );
                 self.end_capture_scope(cmd, frame_slot, blit_scope);
+                if !self.external_present
+                    && let Some((image, _, ext_w, ext_h)) = self.external_color
+                {
+                    self.record_external_snapshot_finalize(
+                        cmd,
+                        image,
+                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                        ext_w,
+                        ext_h,
+                    );
+                }
             }
         } else if let (true, Some((image, _, _, _))) = (self.external_present, self.external_color)
         {
@@ -4187,14 +4191,47 @@ impl Renderer {
                 );
             }
         } else if let Some((image, _, ext_w, ext_h)) = self.external_color {
-            self.record_external_snapshot_finalize(cmd, image, ext_w, ext_h);
+            self.record_external_snapshot_finalize(
+                cmd,
+                image,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                ext_w,
+                ext_h,
+            );
         }
-
-        self.backdrop_blur.release_frame_pool_handles();
-
-        self.end_capture_scope(cmd, frame_slot, root_scope);
-
         Ok(())
+    }
+
+    /// 按图像当前布局推导对应的同步源阶段与源访问掩码。
+    #[inline]
+    const fn src_stage_access_for_layout(
+        layout: vk::ImageLayout,
+    ) -> (vk::PipelineStageFlags2, vk::AccessFlags2) {
+        match layout {
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL => (
+                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+            ),
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL => (
+                vk::PipelineStageFlags2::TRANSFER,
+                vk::AccessFlags2::TRANSFER_WRITE,
+            ),
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL => (
+                vk::PipelineStageFlags2::TRANSFER,
+                vk::AccessFlags2::TRANSFER_READ,
+            ),
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
+                vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                vk::AccessFlags2::SHADER_SAMPLED_READ,
+            ),
+            _ => (
+                vk::PipelineStageFlags2::ALL_COMMANDS,
+                vk::AccessFlags2::from_raw(
+                    vk::AccessFlags2::MEMORY_WRITE.as_raw()
+                        | vk::AccessFlags2::MEMORY_READ.as_raw(),
+                ),
+            ),
+        }
     }
 
     /// 在同一命令缓冲区末尾完成离屏快照的布局收敛或 `vkCmdBlitImage(LINEAR)` 降采样输出。
@@ -4202,17 +4239,19 @@ impl Renderer {
         &self,
         cmd: vk::CommandBuffer,
         src_image: vk::Image,
+        src_layout: vk::ImageLayout,
         src_width: u32,
         src_height: u32,
     ) {
+        let (src_stage, src_access) = Self::src_stage_access_for_layout(src_layout);
         if let Some((dst_image, dst_w, dst_h)) = self.external_blit_target {
             let pre_blit = [
                 image_barrier(
                     src_image,
-                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    src_layout,
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    src_stage,
+                    src_access,
                     vk::PipelineStageFlags2::TRANSFER,
                     vk::AccessFlags2::TRANSFER_READ,
                     false,
@@ -4295,10 +4334,10 @@ impl Renderer {
         } else if self.external_shader_read_only {
             let to_shader_read = [image_barrier(
                 src_image,
-                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                src_layout,
                 vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                src_stage,
+                src_access,
                 vk::PipelineStageFlags2::FRAGMENT_SHADER,
                 vk::AccessFlags2::SHADER_SAMPLED_READ,
                 false,
@@ -4311,6 +4350,356 @@ impl Renderer {
                 );
             }
         }
+    }
+
+    /// 预约在下一主帧最终合成后执行一次 ROI GPU Blit 降采样捕获（零 CPU 回读）。
+    ///
+    /// 捕获完成后可通过 [`Self::take_post_frame_roi_capture`] 取出 [`crate::snapshot::PostFrameRoiCaptureResult`]。
+    pub fn request_post_frame_roi_capture(
+        &mut self,
+        request: crate::snapshot::PostFrameRoiCaptureRequest,
+    ) {
+        if let Some(old) = self.completed_roi_capture.take() {
+            self.retire_shared_snapshot_texture(old.texture);
+        }
+        self.pending_roi_capture = Some(request);
+    }
+
+    /// 取消尚未执行的主帧后 ROI GPU Blit 捕获预约。
+    pub fn cancel_post_frame_roi_capture(&mut self) {
+        self.pending_roi_capture = None;
+    }
+
+    /// 取出最近一次主帧后 ROI GPU Blit 降采样捕获结果。
+    #[must_use]
+    pub fn take_post_frame_roi_capture(
+        &mut self,
+    ) -> Option<crate::snapshot::PostFrameRoiCaptureResult> {
+        self.completed_roi_capture.take()
+    }
+
+    /// 若存在待执行的主帧后 ROI 捕获请求，在当前命令缓冲区末尾录制 GPU-to-GPU 线性 Blit 降采样。
+    ///
+    /// * 目标物理尺寸严格封顶 `<= 512×320` 且保持源 ROI 纵横比；
+    /// * 当源 ROI 宽或高大于目标尺寸 `2×` 时自动执行两步线性 Blit 抑制细线与文字混叠，
+    ///   中间过渡纹理交由 [`Self::retire_shared_snapshot_texture`] 按 `frames_in_flight` 延迟销毁；
+    /// * 全程零 GPU→CPU 回读，并在完成后将源颜色附件恢复至原布局以便后续呈现或 Resolve。
+    fn record_post_frame_roi_capture_if_pending(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        frame_slot: usize,
+        root_event_id: Option<u32>,
+    ) -> Result<(), GpuError> {
+        let Some(req) = self.pending_roi_capture.take() else {
+            return Ok(());
+        };
+        let (src_image, src_w, src_h, _src_fmt, src_layout) = self.active_color_target_info();
+        let Some(clamped_roi) =
+            crate::snapshot::clamp_roi_physical(req.roi_physical, (src_w, src_h))
+        else {
+            return Ok(());
+        };
+        let [roi_x, roi_y, roi_w, roi_h] = clamped_roi;
+        let (dst_w, dst_h) =
+            crate::snapshot::compute_roi_blit_target_size((roi_w, roi_h), req.max_target_size);
+        let dst_tex = crate::snapshot::SharedSnapshotTexture::allocate(
+            Arc::clone(&self.gpu),
+            dst_w,
+            dst_h,
+            req.logical_size,
+            req.dpi_scale,
+        )?;
+        let used_two_step =
+            crate::snapshot::needs_two_step_roi_blit((roi_w, roi_h), (dst_w, dst_h));
+
+        let blit_scope = self.begin_capture_scope(
+            cmd,
+            frame_slot,
+            root_event_id,
+            "PostFrameRoiBlit".to_string(),
+            crate::capture::PassEventKind::PresentBlit,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::PipelineStageFlags::TRANSFER,
+            0,
+            0,
+        );
+
+        let (src_stage, src_access) = Self::src_stage_access_for_layout(src_layout);
+        let src_x0 = i32::try_from(roi_x).unwrap_or(i32::MAX);
+        let src_y0 = i32::try_from(roi_y).unwrap_or(i32::MAX);
+        let src_x1 = i32::try_from(roi_x.saturating_add(roi_w)).unwrap_or(i32::MAX);
+        let src_y1 = i32::try_from(roi_y.saturating_add(roi_h)).unwrap_or(i32::MAX);
+        let dst_x1 = i32::try_from(dst_w).unwrap_or(i32::MAX);
+        let dst_y1 = i32::try_from(dst_h).unwrap_or(i32::MAX);
+        let color_subresource = vk::ImageSubresourceLayers {
+            aspect_mask: vk::ImageAspectFlags::COLOR,
+            mip_level: 0,
+            base_array_layer: 0,
+            layer_count: 1,
+        };
+        let restore_dst_stage = vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+            | vk::PipelineStageFlags2::TRANSFER
+            | vk::PipelineStageFlags2::FRAGMENT_SHADER;
+        let restore_dst_access = vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
+            | vk::AccessFlags2::TRANSFER_READ
+            | vk::AccessFlags2::SHADER_SAMPLED_READ;
+
+        if used_two_step {
+            let (mid_w, mid_h) =
+                crate::snapshot::compute_two_step_intermediate_size((roi_w, roi_h), (dst_w, dst_h));
+            let mid_tex = crate::snapshot::SharedSnapshotTexture::allocate(
+                Arc::clone(&self.gpu),
+                mid_w,
+                mid_h,
+                req.logical_size,
+                req.dpi_scale,
+            )?;
+            let mid_x1 = i32::try_from(mid_w).unwrap_or(i32::MAX);
+            let mid_y1 = i32::try_from(mid_h).unwrap_or(i32::MAX);
+
+            let pre_step1 = [
+                image_barrier(
+                    src_image,
+                    src_layout,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    src_stage,
+                    src_access,
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_READ,
+                    false,
+                ),
+                image_barrier(
+                    mid_tex.image(),
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::PipelineStageFlags2::TOP_OF_PIPE,
+                    vk::AccessFlags2::NONE,
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_WRITE,
+                    false,
+                ),
+            ];
+            let step1_region = [vk::ImageBlit::default()
+                .src_subresource(color_subresource)
+                .src_offsets([
+                    vk::Offset3D {
+                        x: src_x0,
+                        y: src_y0,
+                        z: 0,
+                    },
+                    vk::Offset3D {
+                        x: src_x1,
+                        y: src_y1,
+                        z: 1,
+                    },
+                ])
+                .dst_subresource(color_subresource)
+                .dst_offsets([
+                    vk::Offset3D { x: 0, y: 0, z: 0 },
+                    vk::Offset3D {
+                        x: mid_x1,
+                        y: mid_y1,
+                        z: 1,
+                    },
+                ])];
+            let pre_step2 = [
+                image_barrier(
+                    mid_tex.image(),
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_WRITE,
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_READ,
+                    false,
+                ),
+                image_barrier(
+                    dst_tex.image(),
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::PipelineStageFlags2::TOP_OF_PIPE,
+                    vk::AccessFlags2::NONE,
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_WRITE,
+                    false,
+                ),
+                image_barrier(
+                    src_image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    src_layout,
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_READ,
+                    restore_dst_stage,
+                    restore_dst_access,
+                    false,
+                ),
+            ];
+            let step2_region = [vk::ImageBlit::default()
+                .src_subresource(color_subresource)
+                .src_offsets([
+                    vk::Offset3D { x: 0, y: 0, z: 0 },
+                    vk::Offset3D {
+                        x: mid_x1,
+                        y: mid_y1,
+                        z: 1,
+                    },
+                ])
+                .dst_subresource(color_subresource)
+                .dst_offsets([
+                    vk::Offset3D { x: 0, y: 0, z: 0 },
+                    vk::Offset3D {
+                        x: dst_x1,
+                        y: dst_y1,
+                        z: 1,
+                    },
+                ])];
+            let post_step2 = [image_barrier(
+                dst_tex.image(),
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::PipelineStageFlags2::TRANSFER,
+                vk::AccessFlags2::TRANSFER_WRITE,
+                vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                vk::AccessFlags2::SHADER_SAMPLED_READ,
+                false,
+            )];
+
+            // SAFETY: `cmd` 由本帧独占；`src_image` 已具备 `TRANSFER_SRC`，`mid_tex` 与 `dst_tex`
+            // 均由本函数新分配且具备 `TRANSFER_SRC | TRANSFER_DST | SAMPLED`，完成后 `src_image`
+            // 恢复原布局、`dst_tex` 收敛至 `SHADER_READ_ONLY_OPTIMAL`，`mid_tex` 延后销毁。
+            unsafe {
+                self.gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&pre_step1),
+                );
+                self.gpu.device.cmd_blit_image(
+                    cmd,
+                    src_image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    mid_tex.image(),
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &step1_region,
+                    vk::Filter::LINEAR,
+                );
+                self.gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&pre_step2),
+                );
+                self.gpu.device.cmd_blit_image(
+                    cmd,
+                    mid_tex.image(),
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    dst_tex.image(),
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &step2_region,
+                    vk::Filter::LINEAR,
+                );
+                self.gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&post_step2),
+                );
+            }
+            self.retire_shared_snapshot_texture(mid_tex);
+        } else {
+            let pre_blit = [
+                image_barrier(
+                    src_image,
+                    src_layout,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    src_stage,
+                    src_access,
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_READ,
+                    false,
+                ),
+                image_barrier(
+                    dst_tex.image(),
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::PipelineStageFlags2::TOP_OF_PIPE,
+                    vk::AccessFlags2::NONE,
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_WRITE,
+                    false,
+                ),
+            ];
+            let blit_region = [vk::ImageBlit::default()
+                .src_subresource(color_subresource)
+                .src_offsets([
+                    vk::Offset3D {
+                        x: src_x0,
+                        y: src_y0,
+                        z: 0,
+                    },
+                    vk::Offset3D {
+                        x: src_x1,
+                        y: src_y1,
+                        z: 1,
+                    },
+                ])
+                .dst_subresource(color_subresource)
+                .dst_offsets([
+                    vk::Offset3D { x: 0, y: 0, z: 0 },
+                    vk::Offset3D {
+                        x: dst_x1,
+                        y: dst_y1,
+                        z: 1,
+                    },
+                ])];
+            let post_blit = [
+                image_barrier(
+                    dst_tex.image(),
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_WRITE,
+                    vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                    vk::AccessFlags2::SHADER_SAMPLED_READ,
+                    false,
+                ),
+                image_barrier(
+                    src_image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    src_layout,
+                    vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::TRANSFER_READ,
+                    restore_dst_stage,
+                    restore_dst_access,
+                    false,
+                ),
+            ];
+            // SAFETY: 同上，单步线性 Blit 完成后 `src_image` 恢复原布局，`dst_tex` 收敛至 `SHADER_READ_ONLY_OPTIMAL`。
+            unsafe {
+                self.gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&pre_blit),
+                );
+                self.gpu.device.cmd_blit_image(
+                    cmd,
+                    src_image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    dst_tex.image(),
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &blit_region,
+                    vk::Filter::LINEAR,
+                );
+                self.gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&post_blit),
+                );
+            }
+        }
+
+        self.end_capture_scope(cmd, frame_slot, blit_scope);
+        if let Some(old) = self.completed_roi_capture.take() {
+            self.retire_shared_snapshot_texture(old.texture);
+        }
+        self.completed_roi_capture = Some(crate::snapshot::PostFrameRoiCaptureResult {
+            texture: dst_tex,
+            clamped_roi_physical: clamped_roi,
+            used_two_step_blit: used_two_step,
+        });
+        Ok(())
     }
 
     /// 背景虚化池累计创建的图像数量（稳态帧复用全部槽位，该计数不再增长）。
@@ -7359,6 +7748,8 @@ impl Renderer {
         let prev_last_frame_partial_redraw = self.last_frame_partial_redraw;
         let prev_last_frame_render_damage = self.last_frame_render_damage;
         let prev_last_frame_full_redraw_reason = self.last_frame_full_redraw_reason;
+        let prev_pending_roi_capture = self.pending_roi_capture.take();
+        let prev_completed_roi_capture = self.completed_roi_capture.take();
         self.clear_color = [0.0, 0.0, 0.0, 0.0];
 
         let safe_w = logical_size[0].max(1.0);
@@ -7515,6 +7906,8 @@ impl Renderer {
         self.last_frame_partial_redraw = prev_last_frame_partial_redraw;
         self.last_frame_render_damage = prev_last_frame_render_damage;
         self.last_frame_full_redraw_reason = prev_last_frame_full_redraw_reason;
+        self.pending_roi_capture = prev_pending_roi_capture;
+        self.completed_roi_capture = prev_completed_roi_capture;
         self.generation.invalidate();
         self.offscreen_preserved_generation = prev_host_generation;
 
@@ -7533,6 +7926,12 @@ impl Renderer {
             self.retired_snapshots
                 .defer(self.frame_index, frames_in_flight, res);
         }
+    }
+
+    /// 返回当前仍在 `DeferredDestroyQueue` 中等待 GPU 帧栅栏退役的快照纹理数量。
+    #[must_use]
+    pub fn retired_snapshot_count(&self) -> usize {
+        self.retired_snapshots.len()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -10321,6 +10720,9 @@ impl Renderer {
                 depth.destroy(&this.gpu);
             });
             this.backdrop_blur.destroy_scratch(&this.gpu);
+            if let Some(old) = this.completed_roi_capture.take() {
+                this.retire_shared_snapshot_texture(old.texture);
+            }
             this.retired_snapshots.drain_all_with(|res| {
                 res.destroy_now();
             });
@@ -13250,5 +13652,376 @@ mod tests {
 
         atlases.free();
         renderer.destroy();
+    }
+
+    #[test]
+    fn shared_snapshot_linear_source_preserves_dark_gray_2b2b2b() {
+        let Some(gpu) = crate::device::try_headless_gpu(64 << 20, 64 << 20) else {
+            return;
+        };
+        let shared = Arc::new(gpu);
+        let mut source = Renderer::new_shared(Arc::clone(&shared), 64, 64).expect("source");
+        let mut target = Renderer::new_shared(Arc::clone(&shared), 64, 64).expect("target");
+        target.clear_color = [0.0, 0.0, 0.0, 1.0];
+
+        // 使用显式 sRGB 标定色 #2B2B2B (43, 43, 43) 绘制至离屏 SharedSnapshotTexture。
+        let payloads = [GpuPayload::gradient_linear_rgba(
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0x2B, 0x2B, 0x2B, 0xFF],
+            [0x2B, 0x2B, 0x2B, 0xFF],
+            1.0,
+        )];
+        let prims = [GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [0.0, 0.0],
+            size: [64.0, 64.0],
+            corner_radii: [0; 4],
+            border_width: 0,
+            shadow_blur: 0,
+            transform_idx: 0,
+            clip_idx: crate::data::CLIP_NONE,
+            fill_token_or_uv: 0,
+            border_token_or_tex: 0,
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                crate::data::PrimType::RoundedRect,
+                crate::data::BlendMode::Normal,
+                PrimFlags::with_sub(SubElement::Content, PrimFlags::GRADIENT_LINEAR).bits(),
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
+            extra_payload_idx: 0,
+        }];
+        let scene = SceneUpload {
+            payloads: &payloads,
+            ..scene_at(&prims, &[], 1, (64.0, 64.0))
+        };
+        let tex = source
+            .rasterize_primitives_offscreen(
+                &scene,
+                [64.0, 64.0],
+                1.0,
+                crate::snapshot::SnapshotFeather::NONE,
+            )
+            .expect("offscreen snapshot");
+
+        let slot = target
+            .register_external_texture(tex.view(), tex.sampler())
+            .expect("register snapshot");
+        let img_payloads = [GpuPayload::image_sampled(
+            [0.0, 0.0],
+            [1.0, 1.0],
+            crate::data::ImageChannelMask::Rgba,
+            true,
+            crate::pipeline::ExternalTextureFilter::Linear,
+            false,
+        )
+        .with_image_linear_source(true)];
+        let img_prims = [GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [0.0, 0.0],
+            size: [64.0, 64.0],
+            corner_radii: [0; 4],
+            border_width: 0,
+            shadow_blur: 0,
+            transform_idx: 0,
+            clip_idx: crate::data::CLIP_NONE,
+            fill_token_or_uv: u32::from(unbound_theme::Token::NONE.raw()),
+            border_token_or_tex: slot,
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                crate::data::PrimType::Image,
+                crate::data::BlendMode::Normal,
+                PrimFlags::with_sub(SubElement::Content, PrimFlags::EMPTY).bits(),
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
+            extra_payload_idx: 0,
+        }];
+        let sample_scene = SceneUpload {
+            payloads: &img_payloads,
+            ..scene_at(&img_prims, &[], 1, (64.0, 64.0))
+        };
+        target.render(&sample_scene).expect("render sampled 2B2B2B");
+        let px = target.read_pixels().expect("read sampled 2B2B2B");
+        let center = &px[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4];
+        // RenderTarget 为 B8G8R8A8_SRGB，字节序为 [B, G, R, A]。
+        for ch in 0..3 {
+            let diff = i32::from(center[ch]).abs_diff(0x2B);
+            assert!(
+                diff <= 2,
+                "expected #2B2B2B within |ΔRGB| <= 2/255, got BGRA={center:?} (channel {ch} diff={diff})"
+            );
+        }
+        assert!(center[3] >= 253, "expected opaque alpha, got {}", center[3]);
+
+        target.retire_shared_snapshot_texture(tex);
+        source.destroy();
+        target.destroy();
+    }
+
+    #[test]
+    fn supersampled_offscreen_snapshot_succeeds_when_using_scratch() {
+        let Some(gpu) = crate::device::try_headless_gpu(64 << 20, 64 << 20) else {
+            return;
+        };
+        let shared = Arc::new(gpu);
+        let mut source = Renderer::new_shared(Arc::clone(&shared), 64, 64).expect("source");
+        let mut target = Renderer::new_shared(Arc::clone(&shared), 64, 64).expect("target");
+        target.clear_color = [0.0, 0.0, 0.0, 1.0];
+
+        // 启用 RT 捕获以触发 `is_using_scratch() == true`，验证 2x 超采 Blit 不再被互斥跳过导致纯黑。
+        source
+            .set_capture_mode(crate::capture::CaptureMode::Inspect)
+            .expect("inspect capture mode");
+
+        let payloads = [GpuPayload::gradient_linear_rgba(
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0x40, 0x80, 0xC0, 0xFF],
+            [0x40, 0x80, 0xC0, 0xFF],
+            1.0,
+        )];
+        let prims = [GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [0.0, 0.0],
+            size: [64.0, 64.0],
+            corner_radii: [0; 4],
+            border_width: 0,
+            shadow_blur: 0,
+            transform_idx: 0,
+            clip_idx: crate::data::CLIP_NONE,
+            fill_token_or_uv: 0,
+            border_token_or_tex: 0,
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                crate::data::PrimType::RoundedRect,
+                crate::data::BlendMode::Normal,
+                PrimFlags::with_sub(SubElement::Content, PrimFlags::GRADIENT_LINEAR).bits(),
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
+            extra_payload_idx: 0,
+        }];
+        let scene = SceneUpload {
+            payloads: &payloads,
+            ..scene_at(&prims, &[], 1, (64.0, 64.0))
+        };
+        let tex = source
+            .rasterize_primitives_offscreen_supersampled(
+                &scene,
+                [64.0, 64.0],
+                1.0,
+                2.0,
+                crate::snapshot::SnapshotFeather::NONE,
+            )
+            .expect("2x supersampled snapshot under scratch");
+
+        let slot = target
+            .register_external_texture(tex.view(), tex.sampler())
+            .expect("register supersampled snapshot");
+        let img_payloads = [GpuPayload::image_sampled(
+            [0.0, 0.0],
+            [1.0, 1.0],
+            crate::data::ImageChannelMask::Rgba,
+            true,
+            crate::pipeline::ExternalTextureFilter::Linear,
+            false,
+        )
+        .with_image_linear_source(true)];
+        let img_prims = [GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [0.0, 0.0],
+            size: [64.0, 64.0],
+            corner_radii: [0; 4],
+            border_width: 0,
+            shadow_blur: 0,
+            transform_idx: 0,
+            clip_idx: crate::data::CLIP_NONE,
+            fill_token_or_uv: u32::from(unbound_theme::Token::NONE.raw()),
+            border_token_or_tex: slot,
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                crate::data::PrimType::Image,
+                crate::data::BlendMode::Normal,
+                PrimFlags::with_sub(SubElement::Content, PrimFlags::EMPTY).bits(),
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
+            extra_payload_idx: 0,
+        }];
+        let sample_scene = SceneUpload {
+            payloads: &img_payloads,
+            ..scene_at(&img_prims, &[], 1, (64.0, 64.0))
+        };
+        target
+            .render(&sample_scene)
+            .expect("render sampled supersampled snapshot");
+        let px = target
+            .read_pixels()
+            .expect("read sampled supersampled snapshot");
+        let center = &px[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4];
+        // BGRA 字节序：预期 B=0xC0, G=0x80, R=0x40。
+        assert!(
+            i32::from(center[0]).abs_diff(0xC0) <= 2
+                && i32::from(center[1]).abs_diff(0x80) <= 2
+                && i32::from(center[2]).abs_diff(0x40) <= 2,
+            "expected BGRA=(192,128,64) within 2/255 under scratch, got {center:?}"
+        );
+
+        target.retire_shared_snapshot_texture(tex);
+        source.destroy();
+        target.destroy();
+    }
+
+    #[test]
+    fn post_frame_roi_gpu_blit_captures_roi_caps_512x320_and_triggers_two_step() {
+        let Some(gpu) = crate::device::try_headless_gpu(64 << 20, 64 << 20) else {
+            return;
+        };
+        let shared = Arc::new(gpu);
+        let mut main_r = Renderer::new_shared(Arc::clone(&shared), 1280, 800).expect("main");
+        let mut sample_r = Renderer::new_shared(Arc::clone(&shared), 512, 320).expect("sample");
+        main_r.clear_color = [0.0, 0.0, 0.0, 1.0];
+        sample_r.clear_color = [0.0, 0.0, 0.0, 1.0];
+
+        // 主帧右侧 ROI [80, 50, 1200, 750] 绘制深灰标定色 #2B2B2B，左侧留红以检验裁切边界。
+        let payloads = [
+            GpuPayload::gradient_linear_rgba(
+                [0.0, 0.0],
+                [1.0, 0.0],
+                [0xE0, 0x20, 0x20, 0xFF],
+                [0xE0, 0x20, 0x20, 0xFF],
+                1.0,
+            ),
+            GpuPayload::gradient_linear_rgba(
+                [0.0, 0.0],
+                [1.0, 0.0],
+                [0x2B, 0x2B, 0x2B, 0xFF],
+                [0x2B, 0x2B, 0x2B, 0xFF],
+                1.0,
+            ),
+        ];
+        let prims = [
+            GpuPrimitiveInstance {
+                chunk_id: [0, 0],
+                local_pos: [0.0, 0.0],
+                size: [80.0, 800.0],
+                corner_radii: [0; 4],
+                border_width: 0,
+                shadow_blur: 0,
+                transform_idx: 0,
+                clip_idx: crate::data::CLIP_NONE,
+                fill_token_or_uv: 0,
+                border_token_or_tex: 0,
+                prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                    crate::data::PrimType::RoundedRect,
+                    crate::data::BlendMode::Normal,
+                    PrimFlags::with_sub(SubElement::Content, PrimFlags::GRADIENT_LINEAR).bits(),
+                ),
+                z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
+                extra_payload_idx: 0,
+            },
+            GpuPrimitiveInstance {
+                chunk_id: [0, 0],
+                local_pos: [80.0, 50.0],
+                size: [1200.0, 750.0],
+                corner_radii: [0; 4],
+                border_width: 0,
+                shadow_blur: 0,
+                transform_idx: 0,
+                clip_idx: crate::data::CLIP_NONE,
+                fill_token_or_uv: 0,
+                border_token_or_tex: 0,
+                prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                    crate::data::PrimType::RoundedRect,
+                    crate::data::BlendMode::Normal,
+                    PrimFlags::with_sub(SubElement::Content, PrimFlags::GRADIENT_LINEAR).bits(),
+                ),
+                z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
+                extra_payload_idx: 1,
+            },
+        ];
+        let main_scene = SceneUpload {
+            payloads: &payloads,
+            ..scene_at(&prims, &[], 1, (1280.0, 800.0))
+        };
+
+        // 1. 大于 2x 目标尺寸：必须封顶 512x320 且启用两步线性 Blit。
+        main_r.request_post_frame_roi_capture(
+            crate::snapshot::PostFrameRoiCaptureRequest::from_physical_rect(
+                [80, 50, 1200, 750],
+                1.0,
+            ),
+        );
+        main_r.render(&main_scene).expect("render main frame");
+        let captured = main_r
+            .take_post_frame_roi_capture()
+            .expect("post-frame ROI capture must complete");
+        assert!(captured.used_two_step_blit);
+        assert_eq!(captured.texture.physical_size(), (512, 320));
+        assert_eq!(captured.clamped_roi_physical, [80, 50, 1200, 750]);
+
+        let slot = sample_r
+            .register_external_texture(captured.texture.view(), captured.texture.sampler())
+            .expect("register ROI snapshot");
+        let sample_payloads = [GpuPayload::image_sampled(
+            [0.0, 0.0],
+            [1.0, 1.0],
+            crate::data::ImageChannelMask::Rgba,
+            true,
+            crate::pipeline::ExternalTextureFilter::Linear,
+            false,
+        )
+        .with_image_linear_source(true)];
+        let sample_prims = [GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [0.0, 0.0],
+            size: [512.0, 320.0],
+            corner_radii: [0; 4],
+            border_width: 0,
+            shadow_blur: 0,
+            transform_idx: 0,
+            clip_idx: crate::data::CLIP_NONE,
+            fill_token_or_uv: u32::from(unbound_theme::Token::NONE.raw()),
+            border_token_or_tex: slot,
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                crate::data::PrimType::Image,
+                crate::data::BlendMode::Normal,
+                PrimFlags::with_sub(SubElement::Content, PrimFlags::EMPTY).bits(),
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
+            extra_payload_idx: 0,
+        }];
+        let sample_scene = SceneUpload {
+            payloads: &sample_payloads,
+            ..scene_at(&sample_prims, &[], 1, (512.0, 320.0))
+        };
+        sample_r.render(&sample_scene).expect("render ROI sample");
+        let px = sample_r.read_pixels().expect("read ROI sample");
+        let center = &px[(160 * 512 + 256) * 4..(160 * 512 + 256) * 4 + 4];
+        for ch in 0..3 {
+            let diff = i32::from(center[ch]).abs_diff(0x2B);
+            assert!(
+                diff <= 2,
+                "expected ROI #2B2B2B within |ΔRGB| <= 2/255, got BGRA={center:?}"
+            );
+        }
+
+        // 2. 小于等于 2x 目标尺寸：单步线性 Blit，保持原尺寸不放大。
+        main_r.request_post_frame_roi_capture(
+            crate::snapshot::PostFrameRoiCaptureRequest::from_physical_rect(
+                [80, 50, 320, 200],
+                1.0,
+            ),
+        );
+        let main_scene_2 = SceneUpload {
+            generation: 2,
+            ..main_scene
+        };
+        main_r.render(&main_scene_2).expect("render main frame 2");
+        let small = main_r
+            .take_post_frame_roi_capture()
+            .expect("small ROI capture");
+        assert!(!small.used_two_step_blit);
+        assert_eq!(small.texture.physical_size(), (320, 200));
+
+        sample_r.retire_shared_snapshot_texture(captured.texture);
+        main_r.retire_shared_snapshot_texture(small.texture);
+        main_r.destroy();
+        sample_r.destroy();
     }
 }

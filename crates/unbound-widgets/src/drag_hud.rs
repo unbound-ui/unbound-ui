@@ -1658,6 +1658,11 @@ pub struct DragCompositeLayout {
 pub enum DragPreviewSource<'a> {
     /// External GPU texture slot (e.g. a [`SharedSnapshotTexture`](unbound_gpu::SharedSnapshotTexture)
     /// registered via `Renderer::register_external_texture`).
+    ///
+    /// # Color-Space Contract
+    /// Only hardware sRGB (`B8G8R8A8_SRGB`) textures are accepted here: `emit_drag_composite`
+    /// unconditionally sets `IMAGE_FLAG_LINEAR_SOURCE` so the fragment shader skips a second
+    /// `srgb_to_linear` decode. Passing a non-sRGB texture would brighten the drag preview.
     Texture {
         /// External texture bindless slot returned by `register_external_texture`.
         tex_slot: u32,
@@ -2041,14 +2046,19 @@ pub fn emit_drag_composite(
             opacity,
         } => {
             let payload_idx = u32::try_from(payloads.len()).unwrap_or(u32::MAX);
-            payloads.push(GpuPayload::image_sampled(
-                [uv_rect[0], uv_rect[1]],
-                [uv_rect[2], uv_rect[3]],
-                ImageChannelMask::Rgba,
-                true,
-                ExternalTextureFilter::Linear,
-                false,
-            ));
+            // `DragProxy` 外部快照纹理为硬件 sRGB（`B8G8R8A8_SRGB`），须置位
+            // `IMAGE_FLAG_LINEAR_SOURCE` 避免 `uber.frag` 二次 `srgb_to_linear` 压暗。
+            payloads.push(
+                GpuPayload::image_sampled(
+                    [uv_rect[0], uv_rect[1]],
+                    [uv_rect[2], uv_rect[3]],
+                    ImageChannelMask::Rgba,
+                    true,
+                    ExternalTextureFilter::Linear,
+                    false,
+                )
+                .with_image_linear_source(true),
+            );
             let mut prim = instance(
                 layout.preview_rect,
                 [corner_radius.max(0.0); 4],
@@ -2901,6 +2911,14 @@ mod tests {
             .find(|p| p.prim_type() == PrimType::Image)
             .expect("preview image primitive");
         assert_eq!(img_prim.border_token_or_tex, 52);
+        let img_payload = tex_out
+            .payloads
+            .get(img_prim.extra_payload_idx as usize)
+            .expect("preview image payload");
+        assert!(
+            img_payload.image_linear_source(),
+            "DragPreviewSource::Texture must set IMAGE_FLAG_LINEAR_SOURCE for hardware sRGB SharedSnapshotTexture"
+        );
         assert_eq!(img_prim.depth_u16(), tex_layout.preview_z);
         assert_eq!(
             img_prim.local_pos,

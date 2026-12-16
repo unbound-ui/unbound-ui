@@ -367,6 +367,7 @@ const fn window_z_tier(role: WindowRole, purpose: Option<GhostPurpose>, focused:
         WindowRole::FloatingIsland => 2,
         WindowRole::Ghost => match purpose {
             Some(GhostPurpose::DragProxy) => 5,
+            Some(GhostPurpose::PreviewPopup) => 4,
             Some(GhostPurpose::Custom(_)) | None => 3,
         },
     }
@@ -399,6 +400,7 @@ const fn purpose_name(
         WindowRole::FloatingIsland => "floatingIsland",
         WindowRole::Ghost => match ghost_purpose {
             Some(GhostPurpose::DragProxy) => "dragProxy",
+            Some(GhostPurpose::PreviewPopup) => "previewPopup",
             Some(GhostPurpose::Custom(_)) | None => "custom",
         },
     }

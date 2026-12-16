@@ -59,6 +59,7 @@ fn main() {
         "surface_chrome",
         "surface_fill",
         "tab_actions_flyout",
+        "tab_hover_preview",
         "tiling",
         "tree_search_filter",
         "title_bar",
