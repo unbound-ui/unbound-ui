@@ -320,6 +320,7 @@ pub fn measure_menu_width(items: &[MenuItem], min_width: f32, max_width: f32) ->
         } else if let Some(spec) = item.effective_shortcut_spec() {
             let layout = ShortcutHintDesc::from_spec(Rect::ZERO, spec)
                 .with_size(KbdSize::Xs)
+                .with_variant(KbdVariant::Plain)
                 .compute_layout(None);
             24.0 + layout.bounds.width()
         } else if !item.shortcut.is_empty() {
@@ -2861,7 +2862,7 @@ pub fn emit_menu_with_quick_actions_text_ctx(
             spec.as_ref(),
             dialect,
             KbdSize::Xs,
-            KbdVariant::Subtle,
+            KbdVariant::Plain,
             row_z,
             Some(text_ctx),
         );
@@ -3465,7 +3466,7 @@ mod tests {
             item.effective_shortcut_spec().as_ref(),
             KeyDisplayDialect::Windows,
             KbdSize::Xs,
-            KbdVariant::Subtle,
+            KbdVariant::Plain,
             10,
             None,
         );
@@ -3482,7 +3483,7 @@ mod tests {
             item.effective_shortcut_spec().as_ref(),
             KeyDisplayDialect::Windows,
             KbdSize::Xs,
-            KbdVariant::Subtle,
+            KbdVariant::Plain,
             10,
             None,
         );
@@ -4318,7 +4319,7 @@ mod tests {
             Some(&spec),
             KeyDisplayDialect::Windows,
             KbdSize::Xs,
-            KbdVariant::Subtle,
+            KbdVariant::Plain,
             10,
             None,
         );

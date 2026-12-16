@@ -243,7 +243,7 @@ pub fn emit_split_menu_flyout_item_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<
         desc.shortcut.as_ref(),
         KeyDisplayDialect::host_default(),
         KbdSize::Xs,
-        KbdVariant::Subtle,
+        KbdVariant::Plain,
         content_z,
         None,
     );
@@ -396,10 +396,25 @@ mod tests {
         )
         .primitives
         .len();
-        let with_sc_idle = emit_split_menu_flyout_item(1, &desc, ControlState::default())
-            .primitives
-            .len();
+        let with_sc_out = emit_split_menu_flyout_item(1, &desc, ControlState::default());
+        let with_sc_idle = with_sc_out.primitives.len();
         assert!(with_sc_idle > base_count);
+        // 菜单快捷键默认采用 Plain 纯弱文本，不额外追加键帽 RoundedRect 底板。
+        let base_rr = emit_split_menu_flyout_item(
+            1,
+            &SplitMenuFlyoutItemDesc::default_parity(Rect::new(0.0, 0.0, 260.0, 36.0)),
+            ControlState::default(),
+        )
+        .primitives
+        .iter()
+        .filter(|p| p.prim_type() == unbound_gpu::data::PrimType::RoundedRect)
+        .count();
+        let with_sc_rr = with_sc_out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == unbound_gpu::data::PrimType::RoundedRect)
+            .count();
+        assert_eq!(with_sc_rr, base_rr);
 
         for phase in [
             PointerPhase::Idle,

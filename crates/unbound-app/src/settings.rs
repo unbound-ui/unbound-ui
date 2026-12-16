@@ -3300,6 +3300,7 @@ impl<'a> ViewBuilder<'a> {
             let shortcut_w: f32 = if let Some(spec) = item.effective_shortcut_spec() {
                 let layout = ShortcutHintDesc::from_spec(Rect::ZERO, spec)
                     .with_size(KbdSize::Xs)
+                    .with_variant(KbdVariant::Plain)
                     .compute_layout(None);
                 16.0 + layout.bounds.width()
             } else if !item.shortcut.is_empty() {
@@ -3497,7 +3498,7 @@ impl<'a> ViewBuilder<'a> {
                                         .max(0.0);
                                     let hint_desc = ShortcutHintDesc::from_spec(Rect::ZERO, spec)
                                         .with_size(KbdSize::Xs)
-                                        .with_variant(KbdVariant::Subtle)
+                                        .with_variant(KbdVariant::Plain)
                                         .with_overflow_policy(OverflowPolicy::Hide)
                                         .with_available_width(Some(hint_avail))
                                         .with_z(

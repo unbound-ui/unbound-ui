@@ -6,12 +6,15 @@
 //! * 支持按配置全局开关前置 `16px` `FluentIcon`（地址栏关闭、搜索框默认开启）；
 //! * 支持运行时动态开关的 `36px` Footer 底部提示栏（左侧说明文案 + 右侧 `FluentIcon::Keyboard` 悬停按钮）；
 //! * 悬停键盘图标时通过 [`OverlaySurface::nested_popover`] 与 [`NestedHoverPopoverState`] 弹出零闪烁二级快捷键列表浮层，
-//!   并在右侧复用 [`emit_shortcut_key_visual_with_shaper`] 绘制立体键帽。
+//!   并在右侧复用 [`emit_shortcut_hint_with_shaper`] 绘制扁平 Fluent 2 快捷键键帽。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{
+    CursorKind, HitRegion, KeyCapTokenIr, Shape, ShortcutBranchIr, ShortcutDisplaySpec,
+    ShortcutStepIr, parse_shortcut_str,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -24,7 +27,8 @@ use crate::overlay::{
 };
 use crate::primitive::{glyphs as emit_glyphs, surface};
 use crate::shell::{WidgetIcon, icon_motion_action, push_widget_icon_command};
-use crate::shortcut_key_visual::{ShortcutKeyVisualDesc, emit_shortcut_key_visual_with_shaper};
+use crate::kbd::{KbdSize, KbdVariant};
+use crate::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint_with_shaper};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, OverlaySurface, WidgetOutput};
@@ -92,13 +96,50 @@ impl InputDropdownShortcutItem {
         self
     }
 
-    /// 返回用于渲染立体键帽的有效键名列表。
+    /// 返回用于渲染键帽的有效键名列表。
     #[must_use]
     pub fn resolved_keys(&self) -> Vec<String> {
         if !self.keys.is_empty() {
             return self.keys.clone();
         }
         split_chord_keys(&self.chord)
+    }
+
+    /// 解析为统一 [`ShortcutDisplaySpec`]（优先解析 `chord`，失败时回退按 `resolved_keys()` 组装）。
+    #[must_use]
+    pub fn display_spec(&self) -> Option<ShortcutDisplaySpec> {
+        if !self.chord.trim().is_empty()
+            && let Ok(spec) = parse_shortcut_str(&self.chord)
+            && !spec.is_empty()
+        {
+            return Some(spec);
+        }
+        let keys = self.resolved_keys();
+        if keys.is_empty() {
+            return None;
+        }
+        let joined = keys.join("+");
+        if let Ok(spec) = parse_shortcut_str(&joined)
+            && !spec.is_empty()
+        {
+            return Some(spec);
+        }
+        let tokens: Vec<KeyCapTokenIr> = keys
+            .into_iter()
+            .filter_map(|k| {
+                let trimmed = k.trim();
+                (!trimmed.is_empty()).then(|| KeyCapTokenIr::Keyboard(trimmed.to_owned()))
+            })
+            .collect();
+        if tokens.is_empty() {
+            return None;
+        }
+        Some(ShortcutDisplaySpec::from_branches(
+            vec![ShortcutBranchIr {
+                steps: vec![ShortcutStepIr { tokens }],
+            }],
+            None,
+        ))
     }
 }
 
@@ -543,7 +584,7 @@ pub fn compute_shortcut_popover_rect(
     let max_keys_w = footer
         .shortcuts
         .iter()
-        .map(|item| estimate_shortcut_keys_width(&item.resolved_keys()))
+        .map(estimate_shortcut_item_width)
         .fold(64.0f32, f32::max);
     let estimated_w =
         SHORTCUT_POPOVER_PADDING * 2.0 + (max_label_chars as f32 * 7.2) + 20.0 + max_keys_w;
@@ -571,16 +612,15 @@ pub fn compute_shortcut_popover_rect(
     .rect
 }
 
-fn estimate_shortcut_keys_width(keys: &[String]) -> f32 {
-    if keys.is_empty() {
+fn estimate_shortcut_item_width(item: &InputDropdownShortcutItem) -> f32 {
+    let Some(spec) = item.display_spec() else {
         return 44.0;
-    }
-    let caps_w: f32 = keys
-        .iter()
-        .map(|k| ((k.chars().count() as f32) * 7.0 + 12.0).max(24.0))
-        .sum();
-    let plus_w = keys.len().saturating_sub(1) as f32 * 12.0;
-    (caps_w + plus_w + 8.0).max(48.0)
+    };
+    let layout = ShortcutHintDesc::from_spec(Rect::ZERO, spec)
+        .with_size(KbdSize::Xs)
+        .with_variant(KbdVariant::Subtle)
+        .compute_layout(None);
+    (layout.bounds.width() + 8.0).max(48.0)
 }
 
 /// 计算 `InputDropdown` 一级浮层、列表视口、Footer 与二级快捷键浮层的确定性几何布局。
@@ -956,25 +996,32 @@ pub fn emit_input_dropdown_footer_and_popover_with_shaper<F>(
                     );
                 }
 
-                let keys = item.resolved_keys();
-                if !keys.is_empty() {
-                    let keys_w =
-                        estimate_shortcut_keys_width(&keys).min((row_rect.width() * 0.6).max(48.0));
-                    let key_rect = Rect::new(
-                        (row_rect.max().x - keys_w).max(row_rect.origin.x),
-                        row_rect.origin.y + 1.0,
-                        keys_w,
-                        (row_rect.height() - 2.0).max(20.0),
-                    );
-                    let kv_desc = ShortcutKeyVisualDesc::new(key_rect, keys).with_z(2.0);
-                    let kv_node = pop_key ^ (0x534B_0000 + idx as u64);
-                    let kv_out = emit_shortcut_key_visual_with_shaper(
-                        kv_node,
-                        &kv_desc,
+                if let Some(spec) = item.display_spec() {
+                    let avail_w = (row_rect.width() * 0.6).max(48.0);
+                    let hint_h = KbdSize::Xs.height();
+                    let probe = ShortcutHintDesc::from_spec(
+                        Rect::new(row_rect.origin.x, row_rect.origin.y, avail_w, hint_h),
+                        spec,
+                    )
+                    .with_size(KbdSize::Xs)
+                    .with_variant(KbdVariant::Subtle)
+                    .with_available_width(Some(avail_w))
+                    .with_overflow_policy(OverflowPolicy::Visible)
+                    .with_z(2);
+                    let hint_layout = probe.compute_layout(None);
+                    let hint_w = hint_layout.bounds.width().min(avail_w);
+                    let hint_x = (row_rect.max().x - hint_w).max(row_rect.origin.x);
+                    let hint_y = row_rect.origin.y + (row_rect.height() - hint_h).max(0.0) * 0.5;
+                    let mut hint_desc = probe;
+                    hint_desc.rect = Rect::new(hint_x, hint_y, hint_w, hint_h);
+                    let hint_node = pop_key ^ (0x534B_0000 + idx as u64);
+                    let hint_out = emit_shortcut_hint_with_shaper(
+                        hint_node,
+                        &hint_desc,
                         ControlState::default(),
                         &mut shape,
                     );
-                    pop_surface.append_child_primitives(kv_out);
+                    pop_surface.append_child_primitives(hint_out);
                 }
                 cur_y += SHORTCUT_POPOVER_ROW_HEIGHT;
             }
@@ -1279,6 +1326,21 @@ mod tests {
         assert_eq!(out.overlays[1].nested_level, 1);
         assert!(viewport.contains_rect(&out.overlays[1].bounds));
         assert!(state.owns_point(out.overlays[1].bounds.center()));
+        // 迁移至 ShortcutHint(Subtle) 后，不再渲染 ShortcutKeyVisual 的 2px CONTROL_STROKE_STRONG 黑色底托。
+        assert!(
+            !out.overlays[1]
+                .primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::CONTROL_STROKE_STRONG.raw())),
+            "InputDropdown shortcut popover must use flat ShortcutHint without CONTROL_STROKE_STRONG 3D base"
+        );
+        assert!(
+            out.overlays[1]
+                .primitives
+                .iter()
+                .any(|p| p.border_token_or_tex == u32::from(Token::CONTROL_STROKE.raw())),
+            "InputDropdown shortcut popover must emit flat Subtle keycaps with CONTROL_STROKE border"
+        );
     }
 
     #[test]
