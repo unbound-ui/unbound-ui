@@ -47,6 +47,10 @@ pub struct ExplodedLayerInfo {
     pub display_name: Option<String>,
     /// 代表节点语义路径。
     pub tree_path: Option<String>,
+    /// 真实可见同色背景叠压诊断告警（ADR-0129）：不因层内含子图元或已触发视觉归并而静默遮瑕。
+    pub same_color_overlap_warning: Option<String>,
+    /// 与当前层发生同色背景叠压的更低层号（若存在）。
+    pub overlap_source_layer: Option<u16>,
 }
 
 impl ExplodedLayerInfo {
@@ -83,6 +87,11 @@ pub fn analyze_exploded_layers(
     let host_area = (host_viewport_size.x.max(0.0) * host_viewport_size.y.max(0.0)).max(1.0);
     let mut accum: FxHashMap<u16, LayerAccum> = FxHashMap::default();
     let mut accumulate = |prim: &GpuPrimitiveInstance, layer: u16| {
+        // ADR-0129 透明占位图元豁免：过滤 `Token::NONE` / `opacity <= 0.001` 等不可见纯占位图元，
+        // 不计入有效图元计数，也不生成纯占位图层节点。
+        if is_transparent_placeholder_primitive(prim, palette) {
+            return;
+        }
         let entry = accum.entry(layer).or_insert_with(|| LayerAccum {
             z_band: ExplodedZBand::from_z(prim.depth_u16()),
             ..LayerAccum::default()
@@ -107,33 +116,60 @@ pub fn analyze_exploded_layers(
         accumulate(prim, (*entry & 0xFFFF) as u16);
     }
 
-    let mut infos: Vec<ExplodedLayerInfo> = accum
+    let mut layer_entries: Vec<(ExplodedLayerInfo, Option<[u8; 4]>)> = accum
         .into_iter()
         .map(|(layer, acc)| {
             let background_only = acc.primitive_count > 0
                 && acc.background_surfaces == acc.primitive_count
                 && !acc.mixed_background;
-            ExplodedLayerInfo {
-                layer,
-                z_band: acc.z_band,
-                tree_depth: 0,
-                primitive_count: acc.primitive_count,
-                node_count: 0,
-                background_only,
-                background_fill_key: background_only.then_some(acc.background_fill_key).flatten(),
-                color_rgba: background_only.then_some(acc.color_rgba).flatten(),
-                redundant_background: false,
-                merged_into: None,
-                display_name: None,
-                tree_path: None,
-            }
+            let primary_bg_rgba = if acc.background_surfaces > 0 && !acc.mixed_background {
+                acc.color_rgba
+            } else {
+                None
+            };
+            (
+                ExplodedLayerInfo {
+                    layer,
+                    z_band: acc.z_band,
+                    tree_depth: 0,
+                    primitive_count: acc.primitive_count,
+                    node_count: 0,
+                    background_only,
+                    background_fill_key: background_only
+                        .then_some(acc.background_fill_key)
+                        .flatten(),
+                    color_rgba: background_only.then_some(acc.color_rgba).flatten(),
+                    redundant_background: false,
+                    merged_into: None,
+                    display_name: None,
+                    tree_path: None,
+                    same_color_overlap_warning: None,
+                    overlap_source_layer: None,
+                },
+                primary_bg_rgba,
+            )
         })
         .collect();
-    infos.sort_by_key(|info| info.layer);
+    layer_entries.sort_by_key(|(info, _)| info.layer);
 
-    // 相邻层同色冗余背景判定：仅当上一层（更低层）也是同色纯背景时才折叠。
+    // 真实可见同色背景叠压诊断：跨任意层（含非纯背景层）按解析后的 sRGB RGBA8 检测，
+    // 发现同色全幅底板叠压即写入显式诊断告警，绝不静默遮瑕。
+    let mut seen_bg_by_rgba: FxHashMap<[u8; 4], u16> = FxHashMap::default();
     let mut previous_background: Option<(u16, u32)> = None;
-    for info in &mut infos {
+    let mut infos = Vec::with_capacity(layer_entries.len());
+    for (mut info, primary_bg_rgba) in layer_entries {
+        if let Some(rgba) = primary_bg_rgba {
+            if let Some(&lower_layer) = seen_bg_by_rgba.get(&rgba) {
+                info.overlap_source_layer = Some(lower_layer);
+                info.same_color_overlap_warning = Some(format!(
+                    "Same-color opaque background #{:02X}{:02X}{:02X}{:02X} overlaps lower layer L{}",
+                    rgba[0], rgba[1], rgba[2], rgba[3], lower_layer
+                ));
+            } else {
+                seen_bg_by_rgba.insert(rgba, info.layer);
+            }
+        }
+        // 相邻层同色冗余背景判定：仅当上一层（更低层）也是同色纯背景时才折叠。
         match (info.background_only, info.background_fill_key) {
             (true, Some(key)) => {
                 if let Some((prev_layer, prev_key)) = previous_background {
@@ -148,6 +184,7 @@ pub fn analyze_exploded_layers(
             }
             _ => previous_background = None,
         }
+        infos.push(info);
     }
     infos
 }
@@ -160,6 +197,75 @@ struct LayerAccum {
     background_fill_key: Option<u32>,
     color_rgba: Option<[u8; 4]>,
     mixed_background: bool,
+}
+
+/// 判定图元是否为不可见的纯透明占位图元（用于 24 态恒定图元数槽位保留，ADR-0129）。
+///
+/// 满足以下任一条件即视为纯透明占位图元：
+/// 1. `prim.opacity() <= 0.001`；
+/// 2. 对于 `RoundedRect` / `Triangle` / `ConcaveCorner`：无渐变/棋盘/内阴影标志、无外阴影
+///    （`shadow_blur == 0`）、填充色透明（`Token::NONE`、主题解析后 `alpha <= 0.001` 或直接 RGBA
+///    的 `a == 0`），且无可见描边（`border_width == 0` 或描边色透明）；
+/// 3. 对于 `Stroke`：`border_width == 0` 或描边色透明。
+#[must_use]
+pub fn is_transparent_placeholder_primitive(
+    prim: &GpuPrimitiveInstance,
+    palette: &Palette,
+) -> bool {
+    if prim.opacity() <= 0.001 {
+        return true;
+    }
+    let flags = (prim.prim_type_and_flags >> 16) as u16;
+    match prim.prim_type() {
+        PrimType::RoundedRect | PrimType::Triangle | PrimType::ConcaveCorner => {
+            if flags
+                & (PrimFlags::GRADIENT_ANY.bits()
+                    | PrimFlags::CHECKERBOARD.bits()
+                    | PrimFlags::INNER_SHADOW.bits())
+                != 0
+            {
+                return false;
+            }
+            if prim.shadow_blur != 0 {
+                return false;
+            }
+            if is_fill_color_visible(prim.fill_token_or_uv, flags, palette) {
+                return false;
+            }
+            let border_visible = prim.border_width != 0
+                && is_border_color_visible(prim.border_token_or_tex, flags, palette);
+            !border_visible
+        }
+        PrimType::Stroke => {
+            prim.border_width == 0
+                || !is_border_color_visible(prim.border_token_or_tex, flags, palette)
+        }
+        _ => false,
+    }
+}
+
+fn is_fill_color_visible(fill_token_or_uv: u32, flags: u16, palette: &Palette) -> bool {
+    if flags & PrimFlags::DIRECT_RGBA_FILL.bits() != 0 {
+        let [_, _, _, a] = fill_token_or_uv.to_le_bytes();
+        return a > 0;
+    }
+    let raw = (fill_token_or_uv & 0xFFFF) as u16;
+    if raw == Token::NONE.raw() {
+        return false;
+    }
+    palette.color(Token::new(raw)).a > 0.001
+}
+
+fn is_border_color_visible(border_token_or_tex: u32, flags: u16, palette: &Palette) -> bool {
+    if flags & PrimFlags::DIRECT_RGBA_BORDER.bits() != 0 {
+        let [_, _, _, a] = border_token_or_tex.to_le_bytes();
+        return a > 0;
+    }
+    let raw = (border_token_or_tex & 0xFFFF) as u16;
+    if raw == Token::NONE.raw() {
+        return false;
+    }
+    palette.color(Token::new(raw)).a > 0.001
 }
 
 /// 判断图元是否为不透明背景表面，并返回其填充键与 sRGB 主色。
@@ -262,14 +368,31 @@ pub fn merge_redundant_backgrounds(
     compaction.popup_layer = resolve(compaction.popup_layer);
     compaction.layer_count = u16::try_from(compaction.active_layers.len()).unwrap_or(u16::MAX);
 
+    let mut merged_counts: FxHashMap<u16, u16> = FxHashMap::default();
     let merged: FxHashSet<u16> = infos
         .iter()
-        .filter(|info| info.merged_into.is_some())
-        .map(|info| info.layer)
+        .filter_map(|info| {
+            let target = resolve(info.merged_into?);
+            let count = merged_counts.entry(target).or_insert(0);
+            *count = count.saturating_add(1);
+            Some(info.layer)
+        })
         .collect();
     infos.retain(|info| !merged.contains(&info.layer));
     for info in infos.iter_mut() {
         info.layer = resolve(info.layer);
+        if let Some(src) = info.overlap_source_layer {
+            info.overlap_source_layer = Some(resolve(src));
+        }
+        // 视觉归并后仍保留显式诊断告警，防止静默遮瑕（ADR-0129）。
+        if let Some(&count) = merged_counts.get(&info.layer) {
+            if info.same_color_overlap_warning.is_none() {
+                info.same_color_overlap_warning = Some(format!(
+                    "Merged {count} redundant same-color background layer(s) into L{}",
+                    info.layer
+                ));
+            }
+        }
         info.redundant_background = false;
         info.merged_into = None;
     }
@@ -364,6 +487,10 @@ pub struct ExplodedLayerManifestRow {
     pub display_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tree_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub same_color_overlap_warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlap_source_layer: Option<u16>,
 }
 
 /// 单帧只读图层清单（`schema` 固定为 `dunting.exploded-layers.v1`）。
@@ -373,6 +500,7 @@ pub struct ExplodedLayerManifest {
     pub schema: &'static str,
     pub layer_count: u16,
     pub visible_layer_count: u16,
+    pub overlap_warning_count: u16,
     pub merge_backgrounds: bool,
     pub z_spacing: f32,
     pub host_viewport: [f32; 4],
@@ -402,14 +530,23 @@ pub fn build_layer_manifest(
             color_rgba: info.color_rgba,
             display_name: info.display_name.clone(),
             tree_path: info.tree_path.clone(),
+            same_color_overlap_warning: info.same_color_overlap_warning.clone(),
+            overlap_source_layer: info.overlap_source_layer,
         })
         .collect();
     let visible_layer_count =
         u16::try_from(rows.iter().filter(|r| !r.hidden).count()).unwrap_or(u16::MAX);
+    let overlap_warning_count = u16::try_from(
+        rows.iter()
+            .filter(|r| r.same_color_overlap_warning.is_some())
+            .count(),
+    )
+    .unwrap_or(u16::MAX);
     ExplodedLayerManifest {
         schema: "dunting.exploded-layers.v1",
         layer_count: u16::try_from(rows.len()).unwrap_or(u16::MAX),
         visible_layer_count,
+        overlap_warning_count,
         merge_backgrounds,
         z_spacing,
         host_viewport,
@@ -561,5 +698,102 @@ mod tests {
             ..ExplodedLayerInfo::default()
         };
         assert_eq!(fallback.hud_label(), "L1 · Card · 3p");
+    }
+
+    #[test]
+    fn transparent_placeholders_are_filtered_from_counts_and_layers() {
+        let palette = Palette::new(
+            unbound_theme::ThemeKind::Dark,
+            &[
+                (Token::SURFACE, Color::new(0.1, 0.1, 0.1, 1.0)),
+                (Token::HEADER_BG, Color::new(0.1, 0.1, 0.1, 0.0)),
+                (Token::CARD_BORDER, Color::new(0.4, 0.4, 0.4, 1.0)),
+            ],
+        );
+        let viewport = Vec2::new(800.0, 600.0);
+
+        let mut zero_opacity = prim(PrimType::RoundedRect, [800.0, 600.0], Token::SURFACE, 1);
+        zero_opacity.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(1, 0.0);
+
+        let token_none = prim(PrimType::RoundedRect, [800.0, 600.0], Token::NONE, 2);
+        let transparent_header = prim(PrimType::RoundedRect, [800.0, 32.0], Token::HEADER_BG, 3);
+
+        // 带可见 1px 描边的 Token::NONE 矩形不是纯占位图元，必须保留。
+        let mut outlined_none = prim(PrimType::RoundedRect, [300.0, 200.0], Token::NONE, 4);
+        outlined_none.border_width = unbound_math::f16::f32_to_f16(1.0);
+        outlined_none.border_token_or_tex = u32::from(Token::CARD_BORDER.raw());
+
+        let visible_bg = prim(PrimType::RoundedRect, [800.0, 600.0], Token::SURFACE, 5);
+
+        let prims = vec![
+            zero_opacity,
+            token_none,
+            transparent_header,
+            outlined_none,
+            visible_bg,
+        ];
+        // 层 0 仅含纯透明占位图元；层 1 含占位 + 可见描边矩形；层 2 含可见实底。
+        let host_layers = vec![0u32, 0, 1, 1, 2];
+        let infos = analyze_exploded_layers(&prims, &host_layers, &[], &[], viewport, &palette);
+
+        assert_eq!(infos.len(), 2, "pure placeholder layer 0 must be excluded");
+        assert_eq!(infos[0].layer, 1);
+        assert_eq!(
+            infos[0].primitive_count, 1,
+            "transparent HEADER_BG must not be counted alongside visible outlined rect"
+        );
+        assert_eq!(infos[1].layer, 2);
+        assert_eq!(infos[1].primitive_count, 1);
+        assert!(infos[1].same_color_overlap_warning.is_none());
+    }
+
+    #[test]
+    fn visible_same_color_overlap_emits_diagnostic_warning_even_with_children_or_merge() {
+        let palette = test_palette();
+        let viewport = Vec2::new(800.0, 600.0);
+        // 层 0：实色底板 + 文本（非 background_only）；层 1：同色实底；层 2：相邻同色纯背景。
+        let prims = vec![
+            prim(PrimType::RoundedRect, [800.0, 600.0], Token::SURFACE, 1),
+            prim(PrimType::Glyph, [40.0, 16.0], Token::SURFACE, 2),
+            prim(PrimType::RoundedRect, [800.0, 600.0], Token::SURFACE, 3),
+            prim(PrimType::RoundedRect, [800.0, 600.0], Token::SURFACE, 4),
+        ];
+        let host_layers = vec![0u32, 0, 1, 2];
+        let mut infos = analyze_exploded_layers(&prims, &host_layers, &[], &[], viewport, &palette);
+        assert_eq!(infos.len(), 3);
+        assert!(infos[0].same_color_overlap_warning.is_none());
+        assert_eq!(infos[1].overlap_source_layer, Some(0));
+        assert!(
+            infos[1].same_color_overlap_warning.is_some(),
+            "same-color overlap above non-background-only layer must emit diagnostic warning"
+        );
+        assert_eq!(infos[2].overlap_source_layer, Some(0));
+        assert!(infos[2].redundant_background);
+
+        let mut compaction = LayerCompactionResult {
+            prim_layers: host_layers,
+            active_layers: vec![0, 1, 2],
+            layer_count: 3,
+            ..LayerCompactionResult::default()
+        };
+        merge_redundant_backgrounds(&mut compaction, &mut infos);
+        assert_eq!(infos.len(), 2);
+        assert!(
+            infos[1].same_color_overlap_warning.is_some(),
+            "merged surviving layer must retain diagnostic warning instead of silently hiding overlap"
+        );
+
+        let manifest = build_layer_manifest(
+            &infos,
+            &FxHashSet::default(),
+            true,
+            24.0,
+            [0.0, 0.0, 800.0, 600.0],
+        );
+        assert_eq!(manifest.overlap_warning_count, 1);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&layer_manifest_json(&manifest)).expect("valid manifest JSON");
+        assert_eq!(parsed["overlapWarningCount"], 1);
+        assert!(parsed["layers"][1]["sameColorOverlapWarning"].is_string());
     }
 }
