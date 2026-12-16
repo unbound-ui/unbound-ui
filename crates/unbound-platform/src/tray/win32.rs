@@ -1306,6 +1306,18 @@ unsafe extern "system" fn tray_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    crate::crash_guard::guard_ffi_callback(
+        "tray_wnd_proc",
+        || format!("hwnd=0x{:X} msg=0x{msg:04X}", hwnd.0 as usize),
+        || {
+            // SAFETY: 参数由 Win32 托盘隐藏消息窗口循环直接传入。
+            unsafe { tray_wnd_proc_inner(hwnd, msg, wparam, lparam) }
+        },
+        || LRESULT(0),
+    )
+}
+
+unsafe fn tray_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY: 读取此前由 `SetWindowLongPtrW` 写入的 `WorkerContext` 指针。
     let ctx_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WorkerContext;
     if ctx_ptr.is_null() {
@@ -2870,7 +2882,15 @@ mod tests {
             wparam: WPARAM,
             lparam: LPARAM,
         ) -> LRESULT {
-            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            crate::crash_guard::guard_ffi_callback(
+                "dummy_ui_wndproc",
+                || format!("hwnd=0x{:X} msg=0x{msg:04X}", hwnd.0 as usize),
+                || {
+                    // SAFETY: 测试用模拟主窗口过程，直接透传至默认窗口过程。
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                },
+                || LRESULT(0),
+            )
         }
 
         // 1. 在独立线程上创建一个真实的可见前景窗口，模拟主 UI 线程在未响应时彻底停止泵消息

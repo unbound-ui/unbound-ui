@@ -527,8 +527,15 @@ mod win32_child {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        // SAFETY: 纯透传给系统默认窗口过程，供嵌入其中的 WebView2 / DirectComposition 子树接管输入与 IME。
-        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        crate::crash_guard::guard_ffi_callback(
+            "child_host_wnd_proc",
+            || format!("hwnd=0x{:X} msg=0x{msg:04X}", hwnd.0 as usize),
+            || {
+                // SAFETY: 纯透传给系统默认窗口过程，供嵌入其中的 WebView2 / DirectComposition 子树接管输入与 IME。
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            },
+            || LRESULT(0),
+        )
     }
 
     fn ensure_child_class_registered() -> Result<HINSTANCE, PlatformError> {

@@ -874,18 +874,25 @@ mod win32 {
     unsafe extern "system" fn drag_modal_timer_proc(
         _hwnd: HWND,
         _msg: u32,
-        _timer_id: usize,
+        timer_id: usize,
         _time: u32,
     ) {
-        MODAL_PROBE_CELL.with(|cell| {
-            let probe = cell.borrow().as_ref().map(Rc::clone);
-            if let Some(probe_rc) = probe {
-                if let Ok(mut state) = probe_rc.try_borrow_mut() {
-                    let effect = state.last_effect;
-                    state.sync_ghost_and_maybe_probe(effect);
-                }
-            }
-        });
+        crate::crash_guard::guard_ffi_callback(
+            "drag_modal_timer_proc",
+            || format!("timer_id={timer_id}"),
+            || {
+                MODAL_PROBE_CELL.with(|cell| {
+                    let probe = cell.borrow().as_ref().map(Rc::clone);
+                    if let Some(probe_rc) = probe {
+                        if let Ok(mut state) = probe_rc.try_borrow_mut() {
+                            let effect = state.last_effect;
+                            state.sync_ghost_and_maybe_probe(effect);
+                        }
+                    }
+                });
+            },
+            || (),
+        );
     }
 
     struct ModalTimerGuard {
