@@ -137,7 +137,9 @@ fn production_source(source: &str) -> String {
 
     while i < n {
         if let Some(next) = skip_non_code(source, i) {
-            out.push_str(&source[i..next]);
+            if let Some(slice) = source.get(i..next) {
+                out.push_str(slice);
+            }
             i = next;
             continue;
         }
@@ -205,7 +207,10 @@ fn production_source(source: &str) -> String {
             }
             continue;
         }
-        let ch = source[i..].chars().next().expect("valid utf-8 boundary");
+        let ch = source
+            .get(i..)
+            .and_then(|s| s.chars().next())
+            .expect("valid utf-8 boundary");
         out.push(ch);
         i += ch.len_utf8();
     }
