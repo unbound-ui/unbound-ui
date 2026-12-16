@@ -827,7 +827,99 @@ pub enum IconLayerSource {
     Bitmap(BitmapIconSource),
 }
 
-/// 分层/双色图标中的单个图层定义。
+/// Tier B 子层动态刚体变换（归一化至图标矩形，运动期绝不改动 `sub_rect` 光栅尺寸）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct IconLayerTransform {
+    /// 相对图标矩形的归一化平移偏移（默认 `Vec2::ZERO`）。
+    pub translate: Vec2,
+    /// 绕 `pivot` 旋转弧度（默认 `0.0`）。
+    pub rotation_rad: f32,
+    /// 非等比缩放因子（默认 `Vec2::ONE`）。
+    pub scale_xy: Vec2,
+    /// 归一化枢轴点（默认 `(0.5, 0.5)` 居中）。
+    pub pivot: Vec2,
+}
+
+impl IconLayerTransform {
+    /// 恒等变换判定容差（覆盖平移、旋转弧度与缩放偏差）。
+    pub const IDENTITY_EPSILON: f32 = 1e-4;
+
+    /// 恒等变换常量（零平移、零旋转、1:1 缩放、中心枢轴）。
+    pub const IDENTITY: Self = Self {
+        translate: Vec2::ZERO,
+        rotation_rad: 0.0,
+        scale_xy: Vec2::ONE,
+        pivot: Vec2::new(0.5, 0.5),
+    };
+
+    /// 以完整参数构造动态刚体变换。
+    #[must_use]
+    pub const fn new(translate: Vec2, rotation_rad: f32, scale_xy: Vec2, pivot: Vec2) -> Self {
+        Self {
+            translate,
+            rotation_rad,
+            scale_xy,
+            pivot,
+        }
+    }
+
+    /// 构造纯平移变换。
+    #[must_use]
+    pub const fn translation(translate: Vec2) -> Self {
+        Self {
+            translate,
+            ..Self::IDENTITY
+        }
+    }
+
+    /// 构造绕指定枢轴的纯旋转变换。
+    #[must_use]
+    pub const fn rotation(rotation_rad: f32, pivot: Vec2) -> Self {
+        Self {
+            rotation_rad,
+            pivot,
+            ..Self::IDENTITY
+        }
+    }
+
+    /// 构造绕指定枢轴的缩放变换。
+    #[must_use]
+    pub const fn scale(scale_xy: Vec2, pivot: Vec2) -> Self {
+        Self {
+            scale_xy,
+            pivot,
+            ..Self::IDENTITY
+        }
+    }
+
+    /// 判断当前动态变换是否在容差内等价于恒等变换。
+    ///
+    /// 恒等变换下 `pivot` 不产生视觉变化；包含 `NaN` 或无穷大时恒返回 `false`。
+    #[must_use]
+    pub fn is_identity(self) -> bool {
+        if !self.translate.x.is_finite()
+            || !self.translate.y.is_finite()
+            || !self.rotation_rad.is_finite()
+            || !self.scale_xy.x.is_finite()
+            || !self.scale_xy.y.is_finite()
+        {
+            return false;
+        }
+        self.translate.x.abs() <= Self::IDENTITY_EPSILON
+            && self.translate.y.abs() <= Self::IDENTITY_EPSILON
+            && self.rotation_rad.abs() <= Self::IDENTITY_EPSILON
+            && (self.scale_xy.x - 1.0).abs() <= Self::IDENTITY_EPSILON
+            && (self.scale_xy.y - 1.0).abs() <= Self::IDENTITY_EPSILON
+    }
+}
+
+impl Default for IconLayerTransform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+/// 分层/双色图标中的单个图层定义（静/动字段严格分离）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct IconLayer {
     /// 图层图标源。
@@ -836,14 +928,16 @@ pub struct IconLayer {
     pub color: IconLayerColor,
     /// 图层独立不透明度（`0.0..=1.0`，默认 `1.0`）。
     pub opacity: f32,
-    /// 相对图标矩形的归一化偏移（默认 `Vec2::ZERO`）。
+    /// 静态光栅布局基线偏移（相对图标矩形归一化，默认 `Vec2::ZERO`；运动期绝不改写）。
     pub offset: Vec2,
-    /// 相对图标矩形的缩放因子（默认 `1.0`）。
+    /// 静态光栅布局基线缩放（相对图标矩形，默认 `1.0`；运动期绝不改写）。
     pub scale: f32,
+    /// Tier B 动态刚体变换（默认 `IconLayerTransform::IDENTITY`，仅驱动 `GpuTransform` 零重光栅化）。
+    pub transform: IconLayerTransform,
 }
 
 impl IconLayer {
-    /// 构造默认不透明、无偏移缩放的图层。
+    /// 构造默认不透明、无静态偏移缩放且动态变换恒等的图层。
     #[must_use]
     pub const fn new(source: IconLayerSource, color: IconLayerColor) -> Self {
         Self {
@@ -852,6 +946,7 @@ impl IconLayer {
             opacity: 1.0,
             offset: Vec2::ZERO,
             scale: 1.0,
+            transform: IconLayerTransform::IDENTITY,
         }
     }
 
@@ -859,6 +954,27 @@ impl IconLayer {
     #[must_use]
     pub fn with_opacity(mut self, opacity: f32) -> Self {
         self.opacity = opacity.clamp(0.0, 1.0);
+        self
+    }
+
+    /// 设置静态光栅布局基线偏移（仅用于静态布局，运动期请改用 [`Self::with_transform`]）。
+    #[must_use]
+    pub const fn with_offset(mut self, offset: Vec2) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    /// 设置静态光栅布局基线缩放（仅用于静态布局，运动期请改用 [`Self::with_transform`]）。
+    #[must_use]
+    pub const fn with_scale(mut self, scale: f32) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// 设置 Tier B 动态刚体变换（运动期不改变静态光栅尺寸）。
+    #[must_use]
+    pub const fn with_transform(mut self, transform: IconLayerTransform) -> Self {
+        self.transform = transform;
         self
     }
 }
@@ -1059,6 +1175,16 @@ pub enum AnimatedIconPreset {
     MenuToBack,
     /// WinUI 3 汉堡菜单 → 关闭叉号变形。
     MenuToClose,
+    /// Tier C 小眼睛双通道解析形变：`AnimatedIconSource::progress` 驱动眨眼，
+    /// `slash_progress` 驱动明/密文斜杠渐进绘制（`0.0` 明文睁眼，`1.0` 密文斜杠）。
+    EyeBlink {
+        /// 明/密文斜杠渐进绘制进度（`0.0..=1.0`）。
+        slash_progress: f32,
+    },
+    /// Tier C 收藏星标轻弹微缩放过渡（阻尼过冲 `<= 8%`）。
+    StarPop,
+    /// Tier C 喜欢爱心轻搏微缩放过渡（阻尼过冲 `<= 8%`）。
+    HeartBeat,
 }
 
 impl AnimatedIconPreset {
@@ -1069,6 +1195,22 @@ impl AnimatedIconPreset {
             self,
             Self::RefreshSpin | Self::SyncSpin | Self::Spinner | Self::Pulse
         )
+    }
+
+    /// 解析 `EyeBlink` 在考虑 `reduced_motion` 降级后的斜杠通道进度（其余预设返回 `None`）。
+    #[must_use]
+    pub fn effective_slash_progress(self, reduced_motion: bool) -> Option<f32> {
+        match self {
+            Self::EyeBlink { slash_progress } => {
+                let s = slash_progress.clamp(0.0, 1.0);
+                if reduced_motion {
+                    Some(if s >= 0.5 { 1.0 } else { 0.0 })
+                } else {
+                    Some(s)
+                }
+            }
+            _ => None,
+        }
     }
 }
 
@@ -1110,7 +1252,10 @@ impl AnimatedIconSource {
                 AnimatedIconPreset::RefreshSpin
                 | AnimatedIconPreset::SyncSpin
                 | AnimatedIconPreset::Spinner
-                | AnimatedIconPreset::Pulse => 0.0,
+                | AnimatedIconPreset::Pulse
+                | AnimatedIconPreset::EyeBlink { .. }
+                | AnimatedIconPreset::StarPop
+                | AnimatedIconPreset::HeartBeat => 0.0,
                 AnimatedIconPreset::ChevronRotate { .. }
                 | AnimatedIconPreset::CheckmarkDraw
                 | AnimatedIconPreset::MenuToBack
