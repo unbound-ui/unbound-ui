@@ -4677,7 +4677,7 @@ fn sidebar_surface_responsive_breakpoints_groups_pinned_bottom_and_badges() {
         FluentIcon::Info,
     ));
 
-    // 2. 宽屏（1280px）下渲染固定侧栏（260px）、分组头、置底区与红点/数字徽标。
+    // 2. 宽屏（1280px）下渲染固定侧栏（260px）、分组头、置底区与提示圆点/数字徽标。
     let mut rt_wide = AppRuntime::new(
         SidebarShellApp {
             registry: registry.clone(),
@@ -4709,12 +4709,25 @@ fn sidebar_surface_responsive_breakpoints_groups_pinned_bottom_and_badges() {
         "PinnedBottom module must be anchored at bottom of sidebar"
     );
 
-    // 红点徽标、数字徽标与 Count(0) 隐藏校验。
+    // 提示圆点徽标（Token::ACCENT，对齐 ADR-0121）、数字徽标与 Count(0) 隐藏校验。
+    let dot_rect = rt_wide
+        .widget_rect(unbound_app::mix_key(updates_key, 0xbad9_0001))
+        .expect("Dot badge must render on Updates");
     assert!(
-        rt_wide
-            .widget_rect(unbound_app::mix_key(updates_key, 0xbad9_0001))
-            .is_some(),
-        "Dot badge must render on Updates"
+        rt_wide.scene().primitives.iter().any(|p| {
+            p.fill_token_or_uv == u32::from(unbound_theme::Token::ACCENT.raw())
+                && (p.size[0] - dot_rect.size.x).abs() < 0.5
+                && (p.size[1] - dot_rect.size.y).abs() < 0.5
+        }),
+        "SettingsBadge::Dot must render with Token::ACCENT (ADR-0121)"
+    );
+    assert!(
+        !rt_wide.scene().primitives.iter().any(|p| {
+            p.fill_token_or_uv == u32::from(unbound_theme::Token::ERROR.raw())
+                && (p.size[0] - dot_rect.size.x).abs() < 0.5
+                && (p.size[1] - dot_rect.size.y).abs() < 0.5
+        }),
+        "SettingsBadge::Dot must not render with Token::ERROR"
     );
     assert!(
         rt_wide
@@ -7117,5 +7130,263 @@ fn settings_and_full_page_search_preserve_bottom_inset_at_max_scroll() {
     assert!(
         (s_bottom_inset - 32.0).abs() < 1.0,
         "full-page search results at max_offset must preserve 32px bottom inset, got {s_bottom_inset}"
+    );
+}
+
+#[test]
+fn uui_1848_network_mirror_rules_remove_colored_pills_and_use_6px_semantic_dots() {
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, mix_key,
+    };
+    use unbound_math::Vec2;
+    use unbound_theme::Token;
+
+    use super::{
+        BuiltinSettingsModule, MirrorProbeStatus, MirrorRewriteMode, MirrorRuleView,
+        NoopSettingsHooks, SettingsModuleId, SettingsRegistry, SettingsState, SettingsViewConfig,
+        SettingsViewState, mirror_rule_key_hash, mirror_rule_section_key, render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x1848_0001;
+    let mod_key = mix_key(ROOT_KEY, 0x0e70_0100);
+
+    struct MirrorBadgeCleanupApp;
+    impl Application for MirrorBadgeCleanupApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let mut state = SettingsState::default();
+            state.network.mirror_rules = vec![
+                MirrorRuleView {
+                    id: "mirror-ok".to_owned(),
+                    name: "Fast Mirror".to_owned(),
+                    enabled: true,
+                    source_hosts: vec!["github.com".to_owned()],
+                    mode: MirrorRewriteMode::PrefixWrap,
+                    target: "https://mirror-fast.example.invalid/".to_owned(),
+                    priority: 10,
+                    builtin: true,
+                    probe_status: MirrorProbeStatus::Reachable { latency_ms: 120 },
+                    ..MirrorRuleView::default()
+                },
+                MirrorRuleView {
+                    id: "mirror-idle".to_owned(),
+                    name: "Idle Mirror".to_owned(),
+                    enabled: true,
+                    source_hosts: vec!["github.com".to_owned()],
+                    mode: MirrorRewriteMode::PrefixWrap,
+                    target: "https://mirror-idle.example.invalid/".to_owned(),
+                    priority: 20,
+                    builtin: false,
+                    probe_status: MirrorProbeStatus::Idle,
+                    ..MirrorRuleView::default()
+                },
+            ];
+            let mut view_state = SettingsViewState::new();
+            view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Network);
+            view_state
+                .expanded_sections
+                .insert(mirror_rule_section_key("mirror-ok", 0));
+            (state, view_state, SettingsRegistry::with_default_modules())
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut rt = AppRuntime::new(MirrorBadgeCleanupApp, Vec2::new(1280.0, 960.0));
+    let _ = rt.frame(0.0);
+
+    // 1. 可达镜像头卡：右侧不再是 22px 延迟大药丸，而是 6x6px 语义状态圆点（Token::SUCCESS）。
+    let ok_row_key = mix_key(
+        mod_key,
+        0x400 + (mirror_rule_key_hash("mirror-ok") & 0xFFFF_FFFF),
+    );
+    let ok_dot_rect = rt
+        .widget_rect(mix_key(ok_row_key, 0x2))
+        .expect("Reachable mirror must render 6px semantic status dot");
+    assert!(
+        (ok_dot_rect.size.x - 6.0).abs() < 0.5 && (ok_dot_rect.size.y - 6.0).abs() < 0.5,
+        "mirror status indicator must be 6x6px dot instead of pill, got {:?}",
+        ok_dot_rect.size
+    );
+    assert!(
+        rt.scene().primitives.iter().any(|p| {
+            p.fill_token_or_uv == u32::from(Token::SUCCESS.raw())
+                && (p.size[0] - 6.0).abs() < 0.5
+                && (p.size[1] - 6.0).abs() < 0.5
+        }),
+        "low-latency reachable mirror dot must use Token::SUCCESS"
+    );
+
+    // 2. Idle 镜像头卡：无状态圆点。
+    let idle_row_key = mix_key(
+        mod_key,
+        0x400 + (mirror_rule_key_hash("mirror-idle") & 0xFFFF_FFFF),
+    );
+    assert!(
+        rt.widget_rect(mix_key(idle_row_key, 0x2)).is_none(),
+        "Idle mirror must not render a status dot"
+    );
+
+    // 3. 展开体子行 1「内置/自定义」渲染纯次级文本（不再有实心 ACCENT 胶囊）；子行 6 实时改写预览静默无胶囊（0x16 键不存在）。
+    assert!(
+        rt.widget_rect(mix_key(ok_row_key, 0x1B)).is_some(),
+        "expanded sub-row 1 must render builtin/custom secondary text"
+    );
+    assert!(
+        rt.widget_rect(mix_key(ok_row_key, 0x16)).is_none(),
+        "expanded sub-row 6 preview must stay silent without a status badge"
+    );
+}
+
+#[test]
+fn uui_1848_updates_and_prompts_remove_redundant_badges() {
+    use unbound_app::prompt_decisions::PromptSuppressionScope;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, mix_key,
+    };
+    use unbound_math::Vec2;
+
+    use super::{
+        BuiltinSettingsModule, NoopSettingsHooks, SettingsModuleId, SettingsRegistry,
+        SettingsState, SettingsViewConfig, SettingsViewState, UpdateDeltaSummary, UpdatePhaseState,
+        render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x1848_0002;
+    let updates_mod_key = mix_key(ROOT_KEY, 0x09da_7e00);
+    let prompts_mod_key = mix_key(ROOT_KEY, 0x0010_8200);
+
+    struct PhaseApp {
+        state: SettingsState,
+        module: BuiltinSettingsModule,
+    }
+    impl Application for PhaseApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let mut vs = SettingsViewState::new();
+            vs.active_module = SettingsModuleId::Builtin(self.module);
+            (
+                self.state.clone(),
+                vs,
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    // 1. 更新进度卡（Downloading）：移除标题行右侧双胶囊（0x3 镜像名 + 0x4 -XX%）。
+    let mut dl_state = SettingsState::default();
+    dl_state.updates.active_delta = Some(UpdateDeltaSummary {
+        download_bytes: 10 * 1024 * 1024,
+        full_package_bytes: 40 * 1024 * 1024,
+        skipped_components: 5,
+        is_incremental: true,
+    });
+    dl_state.updates.phase = UpdatePhaseState::Downloading {
+        target_version: "2.1.0".to_owned(),
+        downloaded_bytes: 5 * 1024 * 1024,
+        total_bytes: Some(10 * 1024 * 1024),
+        bytes_per_sec: 1024 * 1024,
+        progress_percent: Some(50),
+        stage_detail: "Downloading delta patch".to_owned(),
+        active_mirror_name: Some("Mirror CN".to_owned()),
+    };
+    let mut rt_dl = AppRuntime::new(
+        PhaseApp {
+            state: dl_state,
+            module: BuiltinSettingsModule::Updates,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_dl.frame(0.0);
+    let progress_card_key = mix_key(updates_mod_key, 0x18);
+    assert!(
+        rt_dl.widget_rect(mix_key(progress_card_key, 0x3)).is_none(),
+        "update progress card must not render mirror pill badge"
+    );
+    assert!(
+        rt_dl.widget_rect(mix_key(progress_card_key, 0x4)).is_none(),
+        "update progress card must not render delta savings pill badge"
+    );
+
+    // 2. 更新可用卡（Available）：移除右侧重复的 -XX% 绿胶囊（0x22）。
+    let mut avail_state = SettingsState::default();
+    avail_state.updates.phase = UpdatePhaseState::Available {
+        target_version: "2.1.0".to_owned(),
+        published_date: Some("2026-12-16".to_owned()),
+        delta: UpdateDeltaSummary {
+            download_bytes: 10 * 1024 * 1024,
+            full_package_bytes: 40 * 1024 * 1024,
+            skipped_components: 5,
+            is_incremental: true,
+        },
+        release_notes: Vec::new(),
+        raw_release_notes: None,
+    };
+    let mut rt_avail = AppRuntime::new(
+        PhaseApp {
+            state: avail_state,
+            module: BuiltinSettingsModule::Updates,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_avail.frame(0.0);
+    assert!(
+        rt_avail
+            .widget_rect(mix_key(updates_mod_key, 0x22))
+            .is_none(),
+        "update available card must not render duplicate -XX% green pill badge"
+    );
+
+    // 3. 提示与行为设置页未注册旧键行：移除右侧重复 Neutral 胶囊（mix_key(row_key, 0x2)）。
+    let mut prompts_state = SettingsState::default();
+    prompts_state
+        .prompts_and_behavior
+        .prompt_decisions
+        .remember_with_scope(
+            "legacy.orphan.key",
+            "allow",
+            PromptSuppressionScope::Persistent,
+        )
+        .expect("orphan prompt record should save");
+    let mut rt_prompts = AppRuntime::new(
+        PhaseApp {
+            state: prompts_state,
+            module: BuiltinSettingsModule::PromptsAndBehavior,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_prompts.frame(0.0);
+    let orphan_row_key = mix_key(prompts_mod_key, 0x100);
+    assert!(
+        rt_prompts.widget_rect(orphan_row_key).is_some(),
+        "orphan prompt decision row must render"
+    );
+    assert!(
+        rt_prompts
+            .widget_rect(mix_key(orphan_row_key, 0x2))
+            .is_none(),
+        "orphan prompt decision row must not render duplicate Neutral badge"
     );
 }
