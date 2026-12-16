@@ -159,7 +159,7 @@ pub use unbound_text::{
     ansi, build_highlight_spans, char_ranges_to_byte_ranges, global_pinyin_config,
     global_pinyin_epoch, global_shuangpin_scheme, set_global_pinyin_config,
     set_global_shuangpin_scheme, starts_with_ignore_ascii_case, strip_prefix_ignore_ascii_case,
-    syntax, truncate_utf8_bytes,
+    strip_suffix_ignore_ascii_case, syntax, truncate_utf8_bytes,
 };
 pub use unbound_theme::{
     CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,

@@ -82,7 +82,8 @@ pub use shared_font_db::{
     on_full_fonts_ready, shared_font_stats, trigger_background_font_scan,
 };
 pub use utf8::{
-    starts_with_ignore_ascii_case, strip_prefix_ignore_ascii_case, truncate_utf8_bytes,
+    starts_with_ignore_ascii_case, strip_prefix_ignore_ascii_case, strip_suffix_ignore_ascii_case,
+    truncate_utf8_bytes,
 };
 
 // 亚像素相位档位运行期可切与整表失效支持。

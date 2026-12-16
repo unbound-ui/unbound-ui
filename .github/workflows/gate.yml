@@ -171,6 +171,12 @@ jobs:
           python3 scripts/check_overlay_hygiene.py --self-test
           python3 scripts/check_overlay_hygiene.py
 
+      - name: 校验 UTF-8 字符串切片安全防回潮门禁
+        if: steps.changes.outputs.code_changed == 'true'
+        run: |
+          python3 scripts/check_utf8_slice.py --self-test
+          python3 scripts/check_utf8_slice.py
+
       - name: 校验无障碍覆盖率门禁
         if: steps.changes.outputs.code_changed == 'true'
         run: python3 scripts/check_a11y_coverage.py

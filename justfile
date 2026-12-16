@@ -274,6 +274,11 @@ check-no-hardcoded-shortcuts:
     @python3 scripts/check_no_hardcoded_shortcuts.py --self-test
     @python3 scripts/check_no_hardcoded_shortcuts.py
 
+# 校验工作区 UTF-8 字符串切片安全防回潮门禁（零编译门禁，#1929）
+check-utf8-slice:
+    @python3 scripts/check_utf8_slice.py --self-test
+    @python3 scripts/check_utf8_slice.py
+
 # ---------------------------------------------------------------------------
 # Diff-scoped 增量静态检查（仅覆盖相对 origin/main 变动文件与受影响 crate）
 # ---------------------------------------------------------------------------
@@ -298,6 +303,7 @@ gate-check:
     @just check-popup-adaptive-height
     @just check-overlay-hygiene
     @just check-no-hardcoded-shortcuts
+    @just check-utf8-slice
     @just check-inventory
 # ---------------------------------------------------------------------------
 # L4 Windows 真机双进程 UIPI 跨权限拖拽自动化验收（ADR-0052）
