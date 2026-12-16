@@ -25,8 +25,8 @@ use crate::primitive::{
     surface,
 };
 use crate::shell::{WidgetIcon, icon_badge_rect};
-use crate::tab_strip_actions::{TabStripActionButtonSpec, emit_tab_strip_action_button};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
+use crate::tab_strip_actions::{TabStripActionButtonSpec, emit_tab_strip_action_button};
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS};
 use crate::title_bar::{
     TITLE_BAR_CAPTION_Z, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MIN_DRAG_WIDTH,

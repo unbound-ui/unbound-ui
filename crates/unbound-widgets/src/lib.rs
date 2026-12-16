@@ -224,12 +224,6 @@ pub use tab_actions_flyout::{
     tab_actions_flyout_action_node, tab_actions_flyout_item_node, tab_actions_flyout_overlay_node,
     tab_actions_flyout_scroll_node, tab_actions_flyout_search_node,
 };
-pub use tab_strip_actions::{
-    TAB_STRIP_ACTION_BUTTON_HEIGHT, TAB_STRIP_ACTION_BUTTON_WIDTH, TAB_STRIP_ACTION_DIVIDER_GAP,
-    TAB_STRIP_ACTION_DIVIDER_H, TAB_STRIP_ACTION_DIVIDER_W, TAB_STRIP_ACTION_GAP,
-    TAB_STRIP_ACTION_RADIUS, TabStripAction, TabStripActionButtonSpec,
-    emit_tab_strip_action_button, emit_tab_strip_divider,
-};
 pub use tab_hover_preview::{
     HoverPreviewPhase, HoverPreviewSession, HoverPreviewSessionConfig, HoverPreviewStepInput,
     HoverPreviewTarget, HoverPreviewTransition, TAB_HOVER_PREVIEW_BRIDGE_GRACE_MS,
@@ -237,6 +231,12 @@ pub use tab_hover_preview::{
     TAB_PREVIEW_CARD_PADDING, TAB_PREVIEW_CARD_RADIUS, TAB_PREVIEW_CARD_SHADOW,
     TAB_PREVIEW_CARD_WIDTH, TabHoverPreviewCardDesc, TabHoverPreviewCardLayout, TabPreviewHostMode,
     TabPreviewMedia, TabPreviewTier, emit_tab_hover_preview_card,
+};
+pub use tab_strip_actions::{
+    TAB_STRIP_ACTION_BUTTON_HEIGHT, TAB_STRIP_ACTION_BUTTON_WIDTH, TAB_STRIP_ACTION_DIVIDER_GAP,
+    TAB_STRIP_ACTION_DIVIDER_H, TAB_STRIP_ACTION_DIVIDER_W, TAB_STRIP_ACTION_GAP,
+    TAB_STRIP_ACTION_RADIUS, TabStripAction, TabStripActionButtonSpec,
+    emit_tab_strip_action_button, emit_tab_strip_divider,
 };
 pub use tiling::{
     MAX_TILING_INSTANCES, TiledImageDesc, TilingBasis, TilingMode, TilingRange,

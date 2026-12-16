@@ -20,6 +20,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
+use crate::kbd::{KbdSize, KbdVariant};
 use crate::overlay::{
     ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, ANCHORED_FLYOUT_DEFAULT_BLUR, AcrylicPreset,
     FixedRowVirtualWindow, NestedHoverPopoverState, POPUP_GAP, Placement, TOOLTIP_VIEWPORT_MARGIN,
@@ -27,7 +28,6 @@ use crate::overlay::{
 };
 use crate::primitive::{glyphs as emit_glyphs, surface};
 use crate::shell::{WidgetIcon, icon_motion_action, push_widget_icon_command};
-use crate::kbd::{KbdSize, KbdVariant};
 use crate::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint_with_shaper};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::switch::CONTROL_LAYER;

@@ -2247,7 +2247,6 @@ pub const fn tabs_focus_scope(node: u64) -> FocusScope {
 ///
 /// 支持 `leading_actions` / `trailing_actions` 全量声明式动作项（并在 `trailing_actions` 为空时
 /// 自动兼容 `addable` / `add_dropdown` 旧开关与既有节点键）。
-#[expect(clippy::too_many_arguments)]
 #[must_use]
 pub fn emit_tabs_with_action_control_states(
     node: u64,

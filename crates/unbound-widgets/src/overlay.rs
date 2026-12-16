@@ -1773,33 +1773,9 @@ impl OverlayStack {
     /// `OverlayKind::Tooltip` 不会截断下层 `Popover` / `Menu` 的级联轻关闭，且仅关闭
     /// `Tooltip` 时 `closed_non_tooltip` 与 `consumes_outside_pointer` 均为 `false`。
     pub fn close_outside_cascade_result(&mut self, point: Vec2) -> OutsideCascadeCloseResult {
-        let mut result = OutsideCascadeCloseResult::default();
-        while let Some(top_idx) = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| !entry.anchor_clipped)
-            .max_by_key(|(idx, _)| self.key_of_index(*idx))
-            .map(|(idx, _)| idx)
-        {
-            let entry = &self.entries[top_idx];
-            if entry.kind == OverlayKind::Tooltip {
-                let node = entry.node;
-                let _ = self.close(node);
-                result.closed_nodes.push(node);
-                continue;
-            }
-            if !entry.kind.light_dismiss() || entry.bounds.contains_point(point) {
-                break;
-            }
-            let node = entry.node;
-            let pass_through = entry.pass_through_outside_pointer;
+        let result = self.peek_outside_cascade(point);
+        for &node in &result.closed_nodes {
             let _ = self.close(node);
-            result.closed_nodes.push(node);
-            result.closed_non_tooltip = true;
-            if !pass_through {
-                result.consumes_outside_pointer = true;
-            }
         }
         result
     }

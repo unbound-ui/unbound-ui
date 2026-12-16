@@ -1144,7 +1144,9 @@ mod tests {
             policy,
         );
         assert!(st.is_animating());
-        let t0 = st.item_transform(1).expect("position change should animate");
+        let t0 = st
+            .item_transform(1)
+            .expect("position change should animate");
         assert!((t0.offset_y - (-120.0)).abs() < 1e-3);
         assert!((t0.scale_x - 1.0).abs() < 1e-4);
         assert!((t0.scale_y - 1.0).abs() < 1e-4);

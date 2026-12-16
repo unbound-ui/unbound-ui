@@ -145,7 +145,7 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
             "let host = ContentTransitionHostDesc::navigation(pages, active_id, pane_mode)\n    .with_default_mount_policy(MountPolicy::lazy_keep_alive(Some(4)));\nview.content_transition_host(host_key, host, |ui, page_id| render_page(ui, page_id));",
         ),
         WidgetCatalogId::TabView => Some(
-            "let desc = TabsDesc::new(rect, &[\"One\", \"Two\"])\n    .with_style(TabViewStyle::ShellChrome)\n    .with_trailing_actions(vec![\n        TabStripAction::new_tab(),\n        TabStripAction::Separator,\n        TabStripAction::tab_list_dropdown(\"New tab options\"),\n        TabStripAction::icon_button(1, WidgetIcon::Fluent(FluentIcon::PanelLeft), \"Split view\"),\n    ]);\nview.tabs(tabs_key, desc);",
+            "let desc = TabsDesc::new(rect, &[\"One\", \"Two\"])\n    .with_style(TabViewStyle::ShellChrome)\n    .with_trailing_actions(vec![\n        TabStripAction::new_tab(),\n        TabStripAction::Separator,\n        TabStripAction::tab_list_dropdown(\"New tab options\"),\n        TabStripAction::icon_button(1, WidgetIcon::fluent(FluentIcon::PanelLeft), \"Split view\"),\n    ]);\nview.tabs(tabs_key, desc);",
         ),
         WidgetCatalogId::Pivot => Some(
             "let desc = PivotDesc::new(rect, &[\"Overview\", \"Activity\", \"Settings\"])\n    .with_gap(12.0)\n    .with_selected(0);\nemit_pivot_item(item_node, &desc, idx, item_state, &quads);",
@@ -597,7 +597,7 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             TabStripAction::tab_list_dropdown("New tab options"),
             TabStripAction::icon_button(
                 SHOWCASE_SPLIT_ACTION_ID,
-                WidgetIcon::Fluent(FluentIcon::PanelLeft),
+                WidgetIcon::fluent(FluentIcon::PanelLeft),
                 "Split view",
             ),
         ]);
@@ -644,7 +644,7 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             } else if action_key == split_raw {
                 split_state
             } else {
-                ControlState::idle()
+                ControlState::default()
             }
         },
     );

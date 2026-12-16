@@ -216,9 +216,17 @@ fn issue_1985_kbd_flat_fluent2_and_plain_shortcut_hint_contract() {
     // 1. Subtle 与 Outline 移除 OUTLINE_STRONG 3D 唇边，改用 CONTROL_STROKE 细描边与 TEXT_SECONDARY 文本。
     for variant in [KbdVariant::Subtle, KbdVariant::Outline] {
         let (_fill, border, lip, text) = variant.resolve_tokens(false);
-        assert_eq!(border, Token::CONTROL_STROKE, "{variant:?} border must be CONTROL_STROKE");
+        assert_eq!(
+            border,
+            Token::CONTROL_STROKE,
+            "{variant:?} border must be CONTROL_STROKE"
+        );
         assert_eq!(lip, Token::NONE, "{variant:?} must remove 3D lip");
-        assert_eq!(text, Token::TEXT_SECONDARY, "{variant:?} text must be TEXT_SECONDARY");
+        assert_eq!(
+            text,
+            Token::TEXT_SECONDARY,
+            "{variant:?} text must be TEXT_SECONDARY"
+        );
         assert_ne!(lip, Token::OUTLINE_STRONG);
         assert_ne!(border, Token::OUTLINE_STRONG);
     }
@@ -261,11 +269,19 @@ fn issue_1985_kbd_flat_fluent2_and_plain_shortcut_hint_contract() {
             .expect("Plain ShortcutHint must emit A11yNode")
             .label
             .as_str();
-        assert!(a11y_label.contains("Control") && a11y_label.contains("then") && a11y_label.contains("Hold"));
+        assert!(
+            a11y_label.contains("Control")
+                && a11y_label.contains("then")
+                && a11y_label.contains("Hold")
+        );
 
         // 24 态图元数恒定校验（含启用与禁用态）。
         let expected_count = full_out.primitives.len();
-        for phase in [PointerPhase::Idle, PointerPhase::Hovered, PointerPhase::Pressed] {
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
             for focused in [false, true] {
                 for disabled in [false, true] {
                     for selected in [false, true] {

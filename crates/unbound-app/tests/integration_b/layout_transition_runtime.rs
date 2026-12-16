@@ -147,7 +147,11 @@ fn reorder_and_size_flip_uses_tier1_zero_layout_and_memo_compatible() {
         DemoItem::new(20, 200.0, 40.0),
         DemoItem::new(30, 200.0, 40.0),
     ];
-    let mut rt = make_runtime(items, LayoutTransitionConfig::new().with_size_interpolation(true), true);
+    let mut rt = make_runtime(
+        items,
+        LayoutTransitionConfig::new().with_size_interpolation(true),
+        true,
+    );
 
     // 首帧挂载：不误播 FLIP，建立基线与 memo 缓存。
     let _ = rt.frame(1.0 / 60.0);
@@ -621,7 +625,6 @@ fn disabled_exit_short_circuits_ghost_capture_while_preserving_reorder_flip() {
     assert_eq!(rt.active_layout_transition_item_count(SCOPE_KEY), 2);
 }
 
-
 #[test]
 fn layout_transition_config_defaults_disable_size_interpolation_and_allow_opt_in() {
     let default_cfg = LayoutTransitionConfig::new();
@@ -676,9 +679,7 @@ impl Application for ExpanderInFlipApp {
             LayoutTransitionConfig::new(),
             |list_ui| {
                 for &item_id in &state.order {
-                    let item_desc = RawNodeDesc::container()
-                        .column()
-                        .width(Dim::percent(100.0));
+                    let item_desc = RawNodeDesc::container().column().width(Dim::percent(100.0));
                     list_ui.layout_transition_item_with_desc(item_id, item_desc, |item_ui| {
                         let (exp_key, title, is_exp) = if item_id == EXPANDER_ITEM_A {
                             (EXPANDER_KEY_A, "Group A", state.expanded_a)

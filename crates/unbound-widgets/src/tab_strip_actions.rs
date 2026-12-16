@@ -134,10 +134,7 @@ impl TabStripAction {
     /// 设置自定义图标按钮的切换态（对非 [`TabStripAction::IconButton`] 变体无操作）。
     #[must_use]
     pub fn with_toggled(mut self, toggled: bool) -> Self {
-        if let Self::IconButton {
-            toggled: slot, ..
-        } = &mut self
-        {
+        if let Self::IconButton { toggled: slot, .. } = &mut self {
             *slot = toggled;
         }
         self
@@ -146,10 +143,7 @@ impl TabStripAction {
     /// 设置自定义图标按钮的禁用态（对非 [`TabStripAction::IconButton`] 变体无操作）。
     #[must_use]
     pub fn with_disabled(mut self, disabled: bool) -> Self {
-        if let Self::IconButton {
-            disabled: slot, ..
-        } = &mut self
-        {
+        if let Self::IconButton { disabled: slot, .. } = &mut self {
             *slot = disabled;
         }
         self
@@ -159,7 +153,10 @@ impl TabStripAction {
     #[must_use]
     pub fn with_tooltip_shortcut(mut self, shortcut: ShortcutDisplaySpec) -> Self {
         match &mut self {
-            Self::NewTab { tooltip_shortcut } | Self::IconButton { tooltip_shortcut, .. } => {
+            Self::NewTab { tooltip_shortcut }
+            | Self::IconButton {
+                tooltip_shortcut, ..
+            } => {
                 *tooltip_shortcut = Some(shortcut);
             }
             Self::TabListDropdown { .. } | Self::Separator => {}

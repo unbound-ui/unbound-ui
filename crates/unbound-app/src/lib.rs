@@ -36376,10 +36376,10 @@ mod tests {
         // 5. 悬停、按下并左键点击 `+` 按钮：复用 `ButtonVariant::Icon` 语义色并在释放后置位新建请求。
         rt.pointer_move(add_center);
         let _ = rt.frame(0.064);
-        assert_eq!(add_bg_fill(&rt), u32::from(Token::CONTROL_HOVER.raw()));
+        assert_eq!(add_bg_fill(&rt), u32::from(Token::HOVER.raw()));
         rt.pointer_down(add_center, PointerButton::Left);
         let _ = rt.frame(0.080);
-        assert_eq!(add_bg_fill(&rt), u32::from(Token::SURFACE_SUNKEN.raw()));
+        assert_eq!(add_bg_fill(&rt), u32::from(Token::PRESSED.raw()));
         rt.pointer_up(add_center, PointerButton::Left);
         assert!(rt.context().take_tab_add_request(TABS_KEY));
         assert!(!rt.context().take_tab_add_request(TABS_KEY));
@@ -36459,7 +36459,10 @@ mod tests {
                 ),
             ]);
 
-        let mut rt = AppRuntime::new(TabsActionApp { desc: desc.clone() }, Vec2::new(800.0, 200.0));
+        let mut rt = AppRuntime::new(
+            TabsActionApp { desc: desc.clone() },
+            Vec2::new(800.0, 200.0),
+        );
         let _ = rt.frame(0.0);
 
         let rect = rt.widget_rect(TABS_KEY).expect("tabs mounted rect");
@@ -36490,11 +36493,11 @@ mod tests {
 
         rt.pointer_move(action_center);
         let _ = rt.frame(0.064);
-        assert_eq!(action_bg_fill(&rt), u32::from(Token::CONTROL_HOVER.raw()));
+        assert_eq!(action_bg_fill(&rt), u32::from(Token::HOVER.raw()));
 
         rt.pointer_down(action_center, PointerButton::Left);
         let _ = rt.frame(0.080);
-        assert_eq!(action_bg_fill(&rt), u32::from(Token::SURFACE_SUNKEN.raw()));
+        assert_eq!(action_bg_fill(&rt), u32::from(Token::PRESSED.raw()));
 
         rt.pointer_up(action_center, PointerButton::Left);
         let (clicked_id, anchor) = rt
@@ -36594,13 +36597,13 @@ mod tests {
             .expect("context menu primitive span");
         let menu_prims = &rt.scene().primitives[span.0 as usize..span.1 as usize];
 
-        // 1. 校验标签字形、ShortcutHint 快捷键图元（连接符与键帽）、危险项前景色、禁用项前景色与外部彩色图标槽位。
+        // 1. 校验标签字形、ShortcutHint 快捷键纯弱文本（#1985 Plain 变体无键帽边框）、危险项前景色、禁用项前景色与外部彩色图标槽位。
         assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Glyph
             && p.fill_token_or_uv == u32::from(Token::TEXT_PRIMARY.raw())));
-        assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Curve
+        assert!(menu_prims.iter().any(|p| p.prim_type() == PrimType::Glyph
             && p.fill_token_or_uv == u32::from(Token::TEXT_SECONDARY.raw())));
         assert!(
-            menu_prims
+            !menu_prims
                 .iter()
                 .any(|p| p.prim_type() == PrimType::RoundedRect
                     && p.fill_token_or_uv == u32::from(Token::SURFACE_RAISED.raw())
