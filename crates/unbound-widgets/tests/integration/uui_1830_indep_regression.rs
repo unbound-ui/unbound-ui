@@ -9,13 +9,18 @@
 use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance, GpuTransform};
 use unbound_math::{Rect, f16};
 use unbound_text::{GlyphCache, TextEngine};
-use unbound_theme::{CornerContext, CornerPreset, CornerRadiusScale, CornerSettings, Token};
+use unbound_theme::{
+    CornerContext, CornerPreset, CornerRadiusScale, CornerSettings, SurfaceStyle, ThemeKind, Token,
+};
+use unbound_widgets::button::{ButtonDesc, ButtonVariant, emit_button};
+use unbound_widgets::collapsible::{CollapsibleDesc, emit_collapsible};
 use unbound_widgets::combobox::{ComboItem, ComboboxDesc, ComboboxState, emit_combobox_trigger};
 use unbound_widgets::select::{SelectDesc, SelectState, emit_select};
 use unbound_widgets::settings_card::{SettingsCardDesc, emit_settings_card};
 use unbound_widgets::settings_expander::{
     SettingsExpanderDesc, SettingsExpanderItem, shape_and_emit_settings_expander,
 };
+use unbound_widgets::surface_chrome::SurfaceChrome;
 use unbound_widgets::{
     ClipKind, ControlState, OverlaySurface, PointerPhase, SceneCollector, SurfaceContext, TextCtx,
     WidgetOutput,
@@ -532,5 +537,219 @@ fn select_and_combobox_border_and_accent_stroke_matrix() {
     assert_eq!(
         c_disabled.primitives[1].border_token_or_tex,
         u32::from(Token::CONTROL_DISABLED_BORDER.raw())
+    );
+}
+
+#[test]
+fn collapsible_zero_double_card_bg_tokens_and_24_state_stable_shape() {
+    let rect = Rect::new(0.0, 0.0, 360.0, 140.0);
+    for expanded in [false, true] {
+        let desc = CollapsibleDesc::new(rect, "Advanced Options", expanded);
+        let idle = emit_collapsible(101, &desc, ControlState::default(), &[]);
+        let hovered = emit_collapsible(
+            101,
+            &desc,
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &[],
+        );
+        let pressed = emit_collapsible(
+            101,
+            &desc,
+            ControlState {
+                phase: PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+            &[],
+        );
+        let disabled_hover = emit_collapsible(
+            101,
+            &desc,
+            ControlState {
+                disabled: true,
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &[],
+        );
+
+        // 1. 单表面所有权（ADR-0132）：外框无填充，杜绝与 Header/Body 的双层 CARD_BG 叠绘。
+        assert_eq!(
+            idle.primitives[0].fill_token_or_uv,
+            u32::from(Token::NONE.raw())
+        );
+        assert_eq!(
+            hovered.primitives[0].fill_token_or_uv,
+            u32::from(Token::NONE.raw())
+        );
+        assert_eq!(
+            pressed.primitives[0].fill_token_or_uv,
+            u32::from(Token::NONE.raw())
+        );
+
+        // 2. 外框边框：Idle 使用 CARD_BORDER，Hovered/Pressed 使用 CARD_BORDER_HOVER（非 FOCUS_RING）。
+        assert_eq!(
+            idle.primitives[0].border_token_or_tex,
+            u32::from(Token::CARD_BORDER.raw())
+        );
+        assert_eq!(
+            hovered.primitives[0].border_token_or_tex,
+            u32::from(Token::CARD_BORDER_HOVER.raw())
+        );
+        assert_eq!(
+            pressed.primitives[0].border_token_or_tex,
+            u32::from(Token::CARD_BORDER_HOVER.raw())
+        );
+
+        // 3. Header 消费 CARD_BG / CARD_BG_HOVER / CARD_BG_PRESSED，Body 消费 EXPANDER_CONTENT_BG。
+        assert_eq!(
+            idle.primitives[1].fill_token_or_uv,
+            u32::from(Token::CARD_BG.raw())
+        );
+        assert_eq!(
+            hovered.primitives[1].fill_token_or_uv,
+            u32::from(Token::CARD_BG_HOVER.raw())
+        );
+        assert_eq!(
+            pressed.primitives[1].fill_token_or_uv,
+            u32::from(Token::CARD_BG_PRESSED.raw())
+        );
+        assert_eq!(
+            disabled_hover.primitives[1].fill_token_or_uv,
+            u32::from(Token::CARD_BG.raw())
+        );
+        assert_eq!(
+            idle.primitives[4].fill_token_or_uv,
+            u32::from(Token::EXPANDER_CONTENT_BG.raw())
+        );
+
+        // 4. 24 态 stable_shape 图元数恒定。
+        let expected_len = idle.primitives.len();
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let st = ControlState {
+                            phase,
+                            focused,
+                            focus_visible: focused,
+                            disabled,
+                            selected,
+                        };
+                        let out = emit_collapsible(101, &desc, st, &[]);
+                        assert_eq!(
+                            out.primitives.len(),
+                            expected_len,
+                            "collapsible primitive count must stay constant across 24 states (expanded={expanded})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn surface_chrome_card_zero_attenuation_and_control_pressed_button_slots() {
+    let rect = Rect::new(0.0, 0.0, 220.0, 32.0);
+
+    // 1. SurfaceChrome::card 在 Acrylic / Translucent 双主题下均保持 opacity == 1.0。
+    for theme in [ThemeKind::Light, ThemeKind::Dark] {
+        for style in [SurfaceStyle::Acrylic, SurfaceStyle::Translucent] {
+            let resolved = SurfaceChrome::card(rect, 50).resolve(SurfaceContext {
+                theme,
+                style,
+                system_transparency_enabled: true,
+                ..SurfaceContext::default()
+            });
+            assert_eq!(resolved.primitives[0].opacity(), 1.0);
+        }
+    }
+
+    // 2. Button(Secondary) 按压态消费半透明 CONTROL_PRESSED（非不透明 SURFACE_SUNKEN）。
+    let mut secondary = ButtonDesc::new(rect, "Apply");
+    secondary.variant = ButtonVariant::Secondary;
+    let sec_pressed = emit_button(
+        201,
+        &secondary,
+        ControlState {
+            phase: PointerPhase::Pressed,
+            ..ControlState::default()
+        },
+        &mut [],
+    );
+    assert_eq!(
+        sec_pressed.primitives[1].fill_token_or_uv,
+        u32::from(Token::CONTROL_PRESSED.raw())
+    );
+
+    // 3. Button(Subtle) 悬停/按压态消费经校准的 HOVER / PRESSED（非亮白 CONTROL_HOVER）。
+    let mut subtle = ButtonDesc::new(rect, "Cancel");
+    subtle.variant = ButtonVariant::Subtle;
+    let sub_hover = emit_button(
+        202,
+        &subtle,
+        ControlState {
+            phase: PointerPhase::Hovered,
+            ..ControlState::default()
+        },
+        &mut [],
+    );
+    let sub_pressed = emit_button(
+        202,
+        &subtle,
+        ControlState {
+            phase: PointerPhase::Pressed,
+            ..ControlState::default()
+        },
+        &mut [],
+    );
+    assert_eq!(
+        sub_hover.primitives[1].fill_token_or_uv,
+        u32::from(Token::HOVER.raw())
+    );
+    assert_eq!(
+        sub_pressed.primitives[1].fill_token_or_uv,
+        u32::from(Token::PRESSED.raw())
+    );
+
+    // 4. Select 与 ComboBox 按压态统一消费 CONTROL_PRESSED。
+    let select_desc = SelectDesc::new(rect, vec!["Light".into(), "Dark".into()]);
+    let select_closed = SelectState::new();
+    let s_pressed = emit_select(
+        203,
+        &select_desc,
+        &select_closed,
+        ControlState {
+            phase: PointerPhase::Pressed,
+            ..ControlState::default()
+        },
+    );
+    assert_eq!(
+        s_pressed.primitives[0].fill_token_or_uv,
+        u32::from(Token::CONTROL_PRESSED.raw())
+    );
+
+    let combo_desc = ComboboxDesc::new(rect, vec![ComboItem::new("a", "Alpha")]);
+    let combo_closed = ComboboxState::new(&combo_desc);
+    let c_pressed = emit_combobox_trigger(
+        204,
+        &combo_desc,
+        &combo_closed,
+        ControlState {
+            phase: PointerPhase::Pressed,
+            ..ControlState::default()
+        },
+        &mut [],
+    );
+    assert_eq!(
+        c_pressed.primitives[0].fill_token_or_uv,
+        u32::from(Token::CONTROL_PRESSED.raw())
     );
 }

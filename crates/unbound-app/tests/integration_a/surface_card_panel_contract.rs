@@ -153,14 +153,14 @@ fn card_widgets_emit_zero_blur_in_acrylic_and_follow_all_surface_styles() {
         Vec2::new(960.0, 720.0),
     );
 
-    // 1. Acrylic：所有流内 Card 保持 0 常驻模糊 Pass + 半透明透底薄纱（无 FLYOUT_STROKE 顶高光）
+    // 1. Acrylic：所有流内 Card 保持 0 常驻模糊 Pass + 透明度由 CARD_BG* 令牌独占（ADR-0128 图元 opacity == 1.0，无 FLYOUT_STROKE 顶高光）
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.frame(0.016);
     assert!(rt.scene().backdrops.is_empty());
     for key in [SETTINGS_CARD_KEY, SETTINGS_EXPANDER_KEY, FEATURE_CARD_KEY] {
         let prims = node_primitives(&rt, key);
         assert!(!prims.is_empty());
-        assert!(prims[0].opacity() < 1.0);
+        assert_eq!(prims[0].opacity(), 1.0);
         assert!(
             prims
                 .iter()
@@ -178,13 +178,13 @@ fn card_widgets_emit_zero_blur_in_acrylic_and_follow_all_surface_styles() {
     }
     assert_ne!(node_primitives(&rt, FEATURE_CARD_KEY)[0].shadow_blur, 0);
 
-    // 3. Translucent：半透明薄纱 + 0 模糊
+    // 3. Translucent：透明度由 CARD_BG* 令牌独占（图元 opacity == 1.0）+ 0 模糊
     rt.context_mut()
         .set_surface_style(SurfaceStyle::Translucent);
     rt.frame(0.016);
     assert!(rt.scene().backdrops.is_empty());
     for key in [SETTINGS_CARD_KEY, SETTINGS_EXPANDER_KEY, FEATURE_CARD_KEY] {
-        assert!(node_primitives(&rt, key)[0].opacity() < 1.0);
+        assert_eq!(node_primitives(&rt, key)[0].opacity(), 1.0);
     }
 
     // 4. Flat：全不透明实色 + 海拔阴影归零 + 0 模糊
