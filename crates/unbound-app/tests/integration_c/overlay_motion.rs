@@ -1136,7 +1136,10 @@ fn live_filter_and_lazy_submenu_height_change_never_replays_animation() {
             MenuItem::action("Loaded 4"),
         ],
     );
-    assert!(patched, "patch_submenu should populate lazy-loaded submenu items");
+    assert!(
+        patched,
+        "patch_submenu should populate lazy-loaded submenu items"
+    );
     lazy_h.runtime_mut().invalidate();
     let _ = lazy_h.step_frame(0.0);
     assert!(
