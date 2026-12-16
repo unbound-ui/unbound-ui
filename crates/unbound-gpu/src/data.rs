@@ -460,12 +460,22 @@ pub struct GpuClipNode {
     pub _pad: [u32; 2],
 }
 
+/// `GpuClipNode` 圆角槽位无操作哨兵矩形（与片元着色器 `half_size >= 1.0e8` 短路约定一致）。
+pub const NOOP_ROUNDED_CLIP: [f32; 4] = [0.0, 0.0, 1.0e9, 1.0e9];
+
+/// 判定 `GpuClipNode` 圆角槽位是否为有限裁剪矩形（非 `1.0e9` 无操作哨兵）。
+#[inline]
+#[must_use]
+pub const fn is_finite_rounded_clip(rect: [f32; 4]) -> bool {
+    rect[2] < 1.0e8 && rect[3] < 1.0e8
+}
+
 impl Default for GpuClipNode {
     fn default() -> Self {
         Self {
             aabb_clip: [0.0; 4],
-            rounded_clip_0: [0.0; 4],
-            rounded_clip_1: [0.0; 4],
+            rounded_clip_0: NOOP_ROUNDED_CLIP,
+            rounded_clip_1: NOOP_ROUNDED_CLIP,
             radii_0: [0; 4],
             radii_1: [0; 4],
             corner_n: [CORNER_N_ROUND, CORNER_N_ROUND],
@@ -487,9 +497,9 @@ impl GpuClipNode {
         Self {
             aabb_clip: aabb,
             // 零半径且范围极大的退化圆角裁剪在着色器 SDF 测试中为空操作。
-            rounded_clip_0: [0.0, 0.0, 1.0e9, 1.0e9],
+            rounded_clip_0: NOOP_ROUNDED_CLIP,
             radii_0: [0; 4],
-            rounded_clip_1: [0.0, 0.0, 1.0e9, 1.0e9],
+            rounded_clip_1: NOOP_ROUNDED_CLIP,
             radii_1: [0; 4],
             corner_n: [CORNER_N_ROUND, CORNER_N_ROUND],
             _pad: [0, 0],
@@ -2588,5 +2598,21 @@ mod tests {
 
         let exempt = GpuClipNode::from_aabb([0.0, 0.0, 50.0, 50.0]).with_corner_exempt();
         assert!(exempt.is_corner_exempt());
+    }
+
+    #[test]
+    fn gpu_clip_node_default_uses_noop_rounded_clip_sentinel() {
+        let clip = GpuClipNode::default();
+        assert_eq!(clip.aabb_clip, [0.0; 4]);
+        assert_eq!(clip.rounded_clip_0, NOOP_ROUNDED_CLIP);
+        assert_eq!(clip.rounded_clip_1, NOOP_ROUNDED_CLIP);
+        assert_eq!(clip.radii_0, [0; 4]);
+        assert_eq!(clip.radii_1, [0; 4]);
+        assert!(!is_finite_rounded_clip(NOOP_ROUNDED_CLIP));
+        assert!(!is_finite_rounded_clip(clip.rounded_clip_0));
+        assert!(!is_finite_rounded_clip(clip.rounded_clip_1));
+        assert!(is_finite_rounded_clip([16.0, 32.0, 100.0, 40.0]));
+        assert!(!is_finite_rounded_clip([0.0, 0.0, 1.0e8, 40.0]));
+        assert!(!is_finite_rounded_clip([0.0, 0.0, 40.0, 1.0e8]));
     }
 }

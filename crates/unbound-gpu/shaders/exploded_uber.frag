@@ -53,8 +53,9 @@ float clip_aabb_coverage_3d(vec4 aabb) {
 float clip_slot_coverage_3d(vec4 rect, uvec2 radii_packed, float slot_corner_n) {
     vec2 center_rel = v_chunk_base + rect.xy;
     vec2 half_size = rect.zw;
-    // 退化的“无限大”矩形为空操作：直接跳过 SDF 计算。
-    if (half_size.x >= 1.0e8 || half_size.y >= 1.0e8) {
+    // 退化的“无限大”矩形或零半径槽位均为空操作：直接跳过 SDF 计算
+    // （3D 轴对齐矩形裁剪边界已由 `clip_aabb_coverage_3d` 严格保证）。
+    if ((radii_packed.x | radii_packed.y) == 0u || half_size.x >= 1.0e8 || half_size.y >= 1.0e8) {
         return 1.0;
     }
     float cn = (slot_corner_n > 0.0) ? slot_corner_n : 2.0;

@@ -470,9 +470,10 @@ impl<A: Application> AppRuntime<A> {
                 }
                 WidgetSpec::ClipScopeBegin { radii, kind } => {
                     let mut clip = GpuClipNode::from_aabb(rect.to_min_max_array());
-                    if radii.iter().any(|&r| r > 0.0) {
+                    let packed = radii.map(|r| unbound_math::f32_to_f16(r.max(0.0)));
+                    if packed != [0; 4] {
                         clip.rounded_clip_0 = rect.to_center_half();
-                        clip.radii_0 = radii.map(unbound_math::f32_to_f16);
+                        clip.radii_0 = packed;
                     }
                     self.collector.push_clip_with_kind(clip, rect, *kind);
                 }

@@ -186,7 +186,7 @@ impl DragSnapshotComposite {
 }
 
 fn is_noop_rounded_clip(slot: [f32; 4]) -> bool {
-    slot[2] >= 1.0e8 || slot[3] >= 1.0e8
+    !unbound_gpu::is_finite_rounded_clip(slot)
 }
 
 fn relax_and_normalize_clip(
@@ -226,7 +226,7 @@ fn relax_and_normalize_clip(
                 && *slot == outer.rounded_clip_1
                 && *radii == outer.radii_1;
             if matches_outer_0 || matches_outer_1 {
-                *slot = [0.0, 0.0, 1.0e9, 1.0e9];
+                *slot = unbound_gpu::NOOP_ROUNDED_CLIP;
                 *radii = [0; 4];
                 *cn = unbound_math::CORNER_N_ROUND;
             }

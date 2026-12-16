@@ -15,6 +15,7 @@ mod hdr_inspector_pipeline;
 mod partial_redraw_parity;
 mod pipeline_cache_and_pool;
 mod replay_diag_1498;
+mod sharp_corner_scroll_clip_1864;
 mod srgb_premul_resolve;
 mod tile_atlas_contract;
 mod transform_camera_origin;
