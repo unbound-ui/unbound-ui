@@ -21,7 +21,7 @@ use unbound_platform::{
 use unbound_settings::{
     BASE_FRAME_RATE_CAP_PRESETS, BuiltinSettingsModule, DEFAULT_EXPANDED_SECTIONS,
     INTERACTIVE_FRAME_RATE_CAP_PRESETS, MAX_FRAME_PACING_FPS_CAP, MAX_IDLE_GRACE_MS,
-    MAX_INTERACTIVE_TAIL_MS, NoopSettingsHooks, PRESENT_SYNC_MODE_PRESETS,
+    MAX_INTERACTIVE_TAIL_MS, MIN_UNFOCUSED_IDLE_FPS, NoopSettingsHooks, PRESENT_SYNC_MODE_PRESETS,
     SETTINGS_EXPANDER_FRAME_PACING_KEY, SETTINGS_SELECT_BASE_FRAME_CAP_KEY,
     SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY, SETTINGS_SELECT_PRESENT_SYNC_MODE_KEY,
     SETTINGS_SELECT_UNFOCUSED_IDLE_FPS_KEY, SETTINGS_SWITCH_LOW_LATENCY_INTERACTION_KEY,
@@ -183,7 +183,7 @@ fn frame_pacing_state_reduction_sanitization_serde_reset_and_context_sync() {
     );
     assert_eq!(
         state.display.frame_pacing.unfocused_idle_fps,
-        Some(MIN_FPS_LIMIT)
+        Some(MIN_UNFOCUSED_IDLE_FPS)
     );
     assert_eq!(state.display.frame_pacing.idle_grace_ms, MAX_IDLE_GRACE_MS);
 
@@ -283,21 +283,26 @@ fn frame_pacing_action_decoder_dispatches_expander_switch_and_all_selects() {
         PresentSyncMode::StrictVSync
     );
 
-    // 6. 后台失焦降帧下拉选择（选中 Some(10)）。
-    let idx_10 = UNFOCUSED_IDLE_FPS_PRESETS
-        .iter()
-        .position(|&p| p == Some(10))
-        .expect("10 FPS idle preset");
-    let ev = SettingsActionDecoder::decode_with_locale(
-        select_option_key(SETTINGS_SELECT_UNFOCUSED_IDLE_FPS_KEY, idx_10),
-        &state,
-        &mut view_state,
-        &registry,
-        Locale::EnUs,
-    )
-    .expect("unfocused idle select must emit FramePacingChanged");
-    apply_event(&mut state, &ev);
-    assert_eq!(state.display.frame_pacing.unfocused_idle_fps, Some(10));
+    // 6. 后台失焦降帧下拉选择：遍历全部预设（含 5 FPS），验证均无损往返且不被 MIN_FPS_LIMIT 静默钳制。
+    assert!(
+        UNFOCUSED_IDLE_FPS_PRESETS.contains(&Some(5)),
+        "5 FPS preset must remain selectable in UNFOCUSED_IDLE_FPS_PRESETS"
+    );
+    for (idx, &expected_idle_fps) in UNFOCUSED_IDLE_FPS_PRESETS.iter().enumerate() {
+        let ev = SettingsActionDecoder::decode_with_locale(
+            select_option_key(SETTINGS_SELECT_UNFOCUSED_IDLE_FPS_KEY, idx),
+            &state,
+            &mut view_state,
+            &registry,
+            Locale::EnUs,
+        )
+        .expect("unfocused idle select must emit FramePacingChanged");
+        apply_event(&mut state, &ev);
+        assert_eq!(
+            state.display.frame_pacing.unfocused_idle_fps, expected_idle_fps,
+            "unfocused idle preset at index {idx} ({expected_idle_fps:?}) must round-trip without clamping"
+        );
+    }
 }
 
 #[test]

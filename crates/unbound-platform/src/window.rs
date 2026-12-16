@@ -486,7 +486,7 @@ impl Default for WindowConfig {
             max_width: None,
             max_height: None,
             visible: true,
-            refresh: crate::pacing::REFRESH_120,
+            refresh: crate::pacing::REFRESH_60,
             frame_pacing: FramePacingConfig::default(),
             position: WindowPosition::CenterPrimary,
             initial_position: None,
@@ -1181,12 +1181,7 @@ impl PlatformState {
     /// 为新创建的窗口初始化平台状态。
     #[must_use]
     pub fn new(config: &WindowConfig, extent: Extent, present: PresentWaitPolicy) -> Self {
-        let initial_hz = if config.refresh.is_zero() {
-            crate::pacing::DEFAULT_DISPLAY_REFRESH_HZ
-        } else {
-            let hz = (1_000_000_000.0_f64 / (config.refresh.as_nanos().max(1) as f64)) as f32;
-            crate::pacing::resolve_display_refresh_hz(Some(hz))
-        };
+        let initial_hz = crate::pacing::initial_refresh_hz_from_interval(config.refresh);
         let mut pacer = FramePacer::with_config(config.frame_pacing, initial_hz);
         pacer.set_visible(config.visible);
         let mut occlusion = OcclusionMonitor::new();

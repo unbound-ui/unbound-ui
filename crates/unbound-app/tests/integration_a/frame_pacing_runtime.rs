@@ -397,3 +397,85 @@ fn app_context_frame_pacing_config_and_sync_mode_recreate_contract() {
         PresentSyncMode::StrictVSync.needs_swapchain_recreate(PresentSyncMode::LowLatencyTearing)
     );
 }
+
+#[test]
+fn animating_scene_diff_identical_short_circuit_avoids_busy_loop_and_preserves_measured_fps() {
+    let mut rt = AppRuntime::new(HoverTestApp { clicks: 0 }, Vec2::new(400.0, 240.0));
+    let _ = rt.frame(0.0);
+
+    let mut pacer = FramePacer::with_config(FramePacingConfig::default(), 60.0);
+    pacer.set_animating(true);
+    let t0 = Instant::now();
+    pacer.on_present(t0);
+    let t1 = t0 + Duration::from_micros(16_667);
+    pacer.on_present(t1);
+    let real_fps = pacer.telemetry(t1).measured_present_fps;
+    assert!(real_fps > 50.0 && real_fps < 70.0, "got {real_fps}");
+
+    // 下一帧处于 animating == true，但 runtime.frame 返回 SceneDiff::Identical 触发短路。
+    let t2 = t1 + Duration::from_micros(16_667);
+    assert!(pacer.should_render(t2));
+    let report = rt.frame(0.016);
+    let short_circuit = should_short_circuit_identical_present(PresentShortCircuitInput {
+        diff_identical: matches!(report.diff, SceneDiff::Identical),
+        first_frame_presented: true,
+        swapchain_recreated_or_dirty: false,
+        frame_dropped: false,
+        aux_changed: report.aux_changed,
+        theme_changed: false,
+        blur_backfilled: false,
+        has_gpu_resource_or_atlas_ops: !report.atlas_uploads.is_empty(),
+        has_pending_window_transition_or_splash: false,
+        has_pending_render_capture: false,
+    });
+    assert!(short_circuit);
+
+    // 模拟运行器短路分支调用 on_skipped_present：相位推进防忙等，且不污染实测呈现 FPS。
+    pacer.on_skipped_present(t2);
+    assert!(!pacer.should_render(t2));
+    assert!(
+        pacer.next_wake(t2).is_some_and(|next| next > t2),
+        "animating short-circuit must sleep until next frame slot instead of 0ms spin"
+    );
+    assert_eq!(pacer.telemetry(t2).measured_present_fps, real_fps);
+}
+
+#[test]
+fn virtual_desktop_harness_runs_deterministically_with_zero_sleep_under_frame_pacing() {
+    use unbound_app::testing::VirtualDesktopHarness;
+    use unbound_platform::{DEFAULT_DISPLAY_REFRESH_HZ, WindowConfig, WindowId};
+
+    let cfg = WindowConfig::default();
+    // 校验 P1-4：默认 WindowConfig 刷新间隔对齐 60 Hz 兜底契约，不再硬编码 120 Hz。
+    assert_eq!(
+        unbound_platform::initial_refresh_hz_from_interval(cfg.refresh),
+        DEFAULT_DISPLAY_REFRESH_HZ
+    );
+
+    let started = Instant::now();
+    let mut harness = VirtualDesktopHarness::new(cfg, |_id: WindowId, _c: &WindowConfig| {
+        HoverTestApp { clicks: 0 }
+    });
+    let primary_id = harness.primary_window_id();
+
+    // 连续 20 帧无头确定性步进：零真实时间休眠阻塞，且相同场景可稳定收敛至 SceneDiff::Identical。
+    for step in 0..20 {
+        let report = harness
+            .coordinator_mut()
+            .registry_mut()
+            .get_mut(primary_id)
+            .expect("primary window")
+            .runtime
+            .frame(0.016);
+        if step >= 2 {
+            assert!(
+                matches!(report.diff, SceneDiff::Identical),
+                "headless steady frame {step} should converge to SceneDiff::Identical"
+            );
+        }
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "headless VirtualDesktopHarness must stay deterministic with zero real-time sleep"
+    );
+}

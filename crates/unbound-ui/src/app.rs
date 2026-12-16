@@ -3334,8 +3334,7 @@ impl<A: UnboundApp> RunnerHost<A> {
         }
         if mutated || (drained > 0 && self.show_control_indicator) {
             self.ctx.dirty = true;
-            state.pacer.request_immediate(Instant::now());
-            window.request_redraw();
+            state.pacer.request_frame(Instant::now());
         }
     }
 }
@@ -3453,33 +3452,33 @@ impl<A: UnboundApp> RunnerHost<A> {
 
     /// 排空门面上下文排队的帧率配置变更与主动交互声明，按需标记 Swapchain 重建并回填遥测快照。
     fn sync_frame_pacing_from_context(&mut self, state: &mut PlatformState, now: Instant) {
-        if let Some(new_cfg) = self.ctx.take_pending_frame_pacing_config() {
-            let prev_sync = state.pacer.pacing_config().present_sync_mode;
-            state.pacer.set_pacing_config(new_cfg);
-            if prev_sync.needs_swapchain_recreate(new_cfg.present_sync_mode) {
-                if let Some(gpu_res) = self.gpu.as_mut()
-                    && let Some(renderer) = gpu_res.renderer.as_ref()
-                {
-                    let prev_alpha = gpu_res.present.composite_alpha;
-                    gpu_res.present = PresentConfig::from_sync_mode(
-                        &renderer.gpu.enabled_device_extensions,
-                        new_cfg.present_sync_mode,
-                    )
-                    .with_composite_alpha(prev_alpha);
-                }
-                self.swapchain_dirty = true;
-                state.pacer.note_dirty();
-            }
-        }
-        if self.ctx.take_pending_interactive_notify() {
-            state.pacer.note_interaction(now);
-        }
+        let pending_cfg = self.ctx.take_pending_frame_pacing_config();
+        let interactive = self.ctx.take_pending_interactive_notify();
         let actual_mode = self
             .gpu
             .as_ref()
             .and_then(|gpu_res| gpu_res.swapchain.as_ref())
             .map(Swapchain::present_mode);
-        state.pacer.set_actual_present_mode(actual_mode);
+        if unbound_platform::apply_frame_pacing_context_sync(
+            &mut state.pacer,
+            pending_cfg,
+            interactive,
+            actual_mode,
+            now,
+        ) {
+            if let Some(new_cfg) = pending_cfg
+                && let Some(gpu_res) = self.gpu.as_mut()
+                && let Some(renderer) = gpu_res.renderer.as_ref()
+            {
+                let prev_alpha = gpu_res.present.composite_alpha;
+                gpu_res.present = PresentConfig::from_sync_mode(
+                    &renderer.gpu.enabled_device_extensions,
+                    new_cfg.present_sync_mode,
+                )
+                .with_composite_alpha(prev_alpha);
+            }
+            self.swapchain_dirty = true;
+        }
         self.ctx
             .sync_frame_pacing_telemetry(state.pacer.telemetry(now));
     }
@@ -3819,8 +3818,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                     self.ctx.sync_viewport_from_physical();
                     self.sync_frame_hit_metrics();
                     self.ctx.dirty = true;
-                    state.pacer.request_immediate(Instant::now());
-                    window.request_redraw();
+                    state.pacer.request_frame(Instant::now());
                 }
                 Flow::Continue
             }
@@ -3843,16 +3841,14 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                         }
                     }
                     self.ctx.dirty = true;
-                    state.pacer.request_immediate(Instant::now());
-                    window.request_redraw();
+                    state.pacer.request_frame(Instant::now());
                 }
                 Flow::Continue
             }
             PlatformEvent::CaptureLost => {
                 if self.pressed_caption.take().is_some() {
                     self.ctx.dirty = true;
-                    state.pacer.request_immediate(Instant::now());
-                    window.request_redraw();
+                    state.pacer.request_frame(Instant::now());
                 }
                 Flow::Continue
             }
@@ -3866,8 +3862,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                     self.ctx.set_theme(target);
                     window.set_dark_mode(dark);
                     let _ = window.set_window_icon(&self.app_icon.to_window_icon_for_theme(dark));
-                    state.pacer.request_immediate(Instant::now());
-                    window.request_redraw();
+                    state.pacer.request_frame(Instant::now());
                 }
                 Flow::Continue
             }
@@ -3876,8 +3871,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                     color[0], color[1], color[2], color[3],
                 ));
                 self.ctx.dirty = true;
-                state.pacer.request_immediate(Instant::now());
-                window.request_redraw();
+                state.pacer.request_frame(Instant::now());
                 Flow::Continue
             }
             PlatformEvent::TransparencyChanged { enabled } => {
@@ -3885,8 +3879,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                     self.ctx.transparency_enabled = enabled;
                     self.sync_backdrop_state(window, false);
                     self.ctx.dirty = true;
-                    state.pacer.request_immediate(Instant::now());
-                    window.request_redraw();
+                    state.pacer.request_frame(Instant::now());
                 }
                 Flow::Continue
             }
@@ -3913,8 +3906,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                         ThemeKind::Light
                     };
                     self.ctx.set_theme(target);
-                    state.pacer.request_immediate(Instant::now());
-                    window.request_redraw();
+                    state.pacer.request_frame(Instant::now());
                 }
                 Flow::Continue
             }
@@ -3929,8 +3921,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 if next.fingerprint() != current.fingerprint() {
                     unbound_app::set_global_date_time_format(next);
                     self.ctx.dirty = true;
-                    state.pacer.request_immediate(Instant::now());
-                    window.request_redraw();
+                    state.pacer.request_frame(Instant::now());
                 }
                 Flow::Continue
             }
@@ -3998,8 +3989,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                         .ctx
                         .handle_scale_osd_left_press(pos, &mut self.scale_osd_pointer_captured)
                 {
-                    state.pacer.request_immediate(Instant::now());
-                    window.request_redraw();
+                    state.pacer.note_dirty();
                     return Flow::Continue;
                 }
                 if self.title_bar.enabled {
@@ -4015,8 +4005,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                             | TitleBarHit::ToggleMaximize => {
                                 self.pressed_caption = Some(hit);
                                 self.ctx.dirty = true;
-                                state.pacer.request_immediate(Instant::now());
-                                window.request_redraw();
+                                state.pacer.note_dirty();
                                 return Flow::Continue;
                             }
                             TitleBarHit::Drag => {
@@ -4030,8 +4019,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                                     self.last_title_press = None;
                                     window.set_maximized(!window.is_maximized());
                                     self.ctx.dirty = true;
-                                    state.pacer.request_immediate(Instant::now());
-                                    window.request_redraw();
+                                    state.pacer.request_frame(now);
                                 } else {
                                     self.last_title_press = Some((now, pos));
                                     let _ = window.drag_window();
@@ -4045,16 +4033,15 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 if !self.splash.is_showing() {
                     if self.handle_console_drawer_click(pos) {
                         if self.ctx.dirty {
-                            state.pacer.request_immediate(Instant::now());
-                            window.request_redraw();
+                            state.pacer.note_dirty();
                         }
                         return Flow::Continue;
                     }
                     self.app.on_click(&mut self.ctx, pos.x, pos.y);
                     self.flush_window_ops(window);
+                    self.sync_frame_pacing_from_context(state, Instant::now());
                     if self.ctx.dirty {
-                        state.pacer.request_immediate(Instant::now());
-                        window.request_redraw();
+                        state.pacer.note_dirty();
                     }
                 }
                 Flow::Continue
@@ -4067,8 +4054,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                     .ctx
                     .handle_scale_osd_left_release(&mut self.scale_osd_pointer_captured)
                 {
-                    state.pacer.request_immediate(Instant::now());
-                    window.request_redraw();
+                    state.pacer.note_dirty();
                     return Flow::Continue;
                 }
                 if let Some(pressed) = self.pressed_caption.take() {
@@ -4092,8 +4078,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                             TitleBarHit::Drag => {}
                         }
                     }
-                    state.pacer.request_immediate(Instant::now());
-                    window.request_redraw();
+                    state.pacer.note_dirty();
                 }
                 Flow::Continue
             }
@@ -4101,8 +4086,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 if !self.splash.is_showing() {
                     if self.handle_console_drawer_wheel(delta_y as f32) {
                         if self.ctx.dirty {
-                            state.pacer.request_immediate(Instant::now());
-                            window.request_redraw();
+                            state.pacer.note_dirty();
                         }
                         return Flow::Continue;
                     }
@@ -4112,8 +4096,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                     {
                         let delta_steps = if delta_y > 0.0 { 1 } else { -1 };
                         let _ = self.ctx.step_ui_scale(delta_steps);
-                        state.pacer.request_immediate(Instant::now());
-                        window.request_redraw();
+                        state.pacer.note_dirty();
                         return Flow::Continue;
                     }
                     self.app
@@ -4135,8 +4118,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 if !self.splash.is_showing() {
                     if self.handle_console_drawer_key(&key, physical_key.as_ref()) {
                         if self.ctx.dirty {
-                            state.pacer.request_immediate(Instant::now());
-                            window.request_redraw();
+                            state.pacer.note_dirty();
                         }
                         return Flow::Continue;
                     }
@@ -4171,8 +4153,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                         handled
                     };
                     if osd_handled {
-                        state.pacer.request_immediate(Instant::now());
-                        window.request_redraw();
+                        state.pacer.note_dirty();
                         return Flow::Continue;
                     }
                     self.app.on_key(&mut self.ctx, &key, self.modifiers, repeat);
@@ -4421,7 +4402,9 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             },
         );
         if short_circuit_present {
-            self.sync_frame_pacing_from_context(state, Instant::now());
+            let skipped_at = Instant::now();
+            state.pacer.on_skipped_present(skipped_at);
+            self.sync_frame_pacing_from_context(state, skipped_at);
             let keep_animating = matches!(self.splash.phase(), SplashPhase::FadingOut)
                 || (matches!(self.splash.phase(), SplashPhase::Showing)
                     && self.splash.config().show_progress_ring)
@@ -6238,7 +6221,7 @@ mod tests {
 
     #[test]
     fn upgrade_present_for_backdrop_upgrades_once_from_none_without_thrashing() {
-        let mut present = PresentConfig::from_capabilities(&[], false);
+        let mut present = PresentConfig::from_sync_mode(&[], unbound_gpu::PresentSyncMode::Auto);
         assert_eq!(present.composite_alpha, CompositeAlphaMode::Opaque);
 
         // 1. 以 BackdropPreference::None 启动时保持 Opaque（ADR-0014），不误触发升格。
@@ -6255,7 +6238,7 @@ mod tests {
         assert_eq!(present.composite_alpha, CompositeAlphaMode::PreMultiplied);
 
         // 4. 软件光栅或不支持预乘的驱动永不升格。
-        let mut sw_present = PresentConfig::from_capabilities(&[], false);
+        let mut sw_present = PresentConfig::from_sync_mode(&[], unbound_gpu::PresentSyncMode::Auto);
         assert!(!upgrade_present_for_backdrop(&mut sw_present, false, true));
         assert_eq!(sw_present.composite_alpha, CompositeAlphaMode::Opaque);
     }

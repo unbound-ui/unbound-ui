@@ -230,12 +230,7 @@ impl<A: Application> WindowContext<A> {
             }
             _ => config.surface_alpha,
         };
-        let initial_hz = if config.refresh.is_zero() {
-            unbound_platform::DEFAULT_DISPLAY_REFRESH_HZ
-        } else {
-            let hz = (1_000_000_000.0_f64 / (config.refresh.as_nanos().max(1) as f64)) as f32;
-            unbound_platform::resolve_display_refresh_hz(Some(hz))
-        };
+        let initial_hz = unbound_platform::initial_refresh_hz_from_interval(config.refresh);
         let mut pacer = FramePacer::with_config(config.frame_pacing, initial_hz);
         pacer.set_visible(config.visible);
         runtime
@@ -6838,23 +6833,26 @@ fn sync_window_context_frame_pacing<A: Application>(
     state: &mut PlatformState,
     now: Instant,
 ) {
-    if let Some(new_cfg) = ctx.runtime.context_mut().take_pending_frame_pacing_config() {
-        let prev_sync = ctx.pacer.pacing_config().present_sync_mode;
-        ctx.pacer.set_pacing_config(new_cfg);
-        state.pacer.set_pacing_config(new_cfg);
-        if prev_sync.needs_swapchain_recreate(new_cfg.present_sync_mode) {
-            ctx.swapchain_dirty = true;
-            ctx.pacer.note_dirty();
-            state.pacer.note_dirty();
-        }
-    }
-    if ctx.runtime.context_mut().take_pending_interactive_notify() {
-        ctx.pacer.note_interaction(now);
-        state.pacer.note_interaction(now);
-    }
+    let pending_cfg = ctx.runtime.context_mut().take_pending_frame_pacing_config();
+    let interactive = ctx.runtime.context_mut().take_pending_interactive_notify();
     let actual_mode = ctx.swapchain.as_ref().map(Swapchain::present_mode);
-    ctx.pacer.set_actual_present_mode(actual_mode);
-    state.pacer.set_actual_present_mode(actual_mode);
+    let recreate_ctx = unbound_platform::apply_frame_pacing_context_sync(
+        &mut ctx.pacer,
+        pending_cfg,
+        interactive,
+        actual_mode,
+        now,
+    );
+    let recreate_state = unbound_platform::apply_frame_pacing_context_sync(
+        &mut state.pacer,
+        pending_cfg,
+        interactive,
+        actual_mode,
+        now,
+    );
+    if recreate_ctx || recreate_state {
+        ctx.swapchain_dirty = true;
+    }
     ctx.runtime
         .context_mut()
         .sync_frame_pacing_telemetry(state.pacer.telemetry(now));
@@ -7032,18 +7030,13 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }) {
             return Some(now);
         }
+        // 仅汇总各未挂起窗口的离散应用定时器；帧节拍唤醒由平台层 `compute_global_next_wake(&state.pacer)`
+        // 作为单一真相源统一计算，避免 `ctx.pacer` 与 `state.pacer` 双实例相位漂移。
         let window_wake = self
             .registry
             .iter()
             .filter(|slot| !slot.context.pacer.is_suspended())
-            .filter_map(|slot| {
-                let pacer_wake = slot.context.pacer.next_wake(now);
-                let runtime_wake = slot.context.runtime.next_wake_in().map(|d| now + d);
-                match (pacer_wake, runtime_wake) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                }
-            })
+            .filter_map(|slot| slot.context.runtime.next_wake_in().map(|d| now + d))
             .min();
         let reclaim_wake = crate::resource::ResourceRegistry::global()
             .has_idle_reclaim_owners()
@@ -9097,6 +9090,13 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     }
                 }
             }
+        } else if short_circuit_present {
+            let skipped_at = Instant::now();
+            ctx.pacer.on_skipped_present(skipped_at);
+            state.pacer.on_skipped_present(skipped_at);
+            ctx.runtime
+                .context_mut()
+                .sync_frame_pacing_telemetry(state.pacer.telemetry(skipped_at));
         }
 
         // 新帧成功 present 后立即显窗；若因无交换链/渲染器、OutOfDate 或渲染/呈现失败未能 present，
@@ -9816,14 +9816,24 @@ mod tests {
                 .should_skip_frame_for_throttle()
         );
 
-        // 窗口 2 活跃动画时，即使窗口 1 遮挡暂停，协调器的 next_wake 仍返回窗口 2 的唤醒时间。
+        // 窗口 2 活跃动画时，协调器 `next_wake()` 仅返回离散应用定时器（不重复查询 `ctx.pacer`），
+        // 由平台层 `compute_global_next_wake` 以窗口 `FramePacer` 为单一真相源产出窗口 2 的唤醒时刻。
         coord
             .registry_mut()
             .get_mut(WindowId(2))
             .unwrap()
             .pacer
             .set_animating(true);
-        assert!(coord.next_wake().is_some());
+        let pacer1 = coord.registry().get(WindowId(1)).unwrap().pacer;
+        let pacer2 = coord.registry().get(WindowId(2)).unwrap().pacer;
+        assert!(
+            unbound_platform::compute_global_next_wake(
+                [&pacer1, &pacer2],
+                coord.next_wake(),
+                Instant::now(),
+            )
+            .is_some()
+        );
 
         // 窗口 2 可独立正常出帧。
         let report_b = coord

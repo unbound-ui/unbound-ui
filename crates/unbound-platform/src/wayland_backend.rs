@@ -3309,7 +3309,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 wl.windows[idx].throttle.on_frame_requested(frame_now);
                 let entry = &mut wl.windows[idx];
                 entry.state.pacer.clear_pending_frame();
-                let before_present = entry.state.pacer.last_present();
                 let sz = entry.native_window.inner_size();
                 entry
                     .a11y
@@ -3332,11 +3331,6 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 if app.frame(&mut entry.state, &entry.native_window) == Flow::Exit {
                     wl.exit_requested = true;
                     break;
-                }
-                if entry.state.pacer.last_present() == before_present
-                    && entry.state.pacer.animating()
-                {
-                    entry.state.pacer.on_present(Instant::now());
                 }
             }
         }
@@ -3368,6 +3362,11 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         for entry in &mut wl.windows {
             if entry.shared.redraw_requested.swap(false, Ordering::AcqRel) {
                 entry.state.pacer.request_frame(sleep_now);
+            }
+        }
+        for pentry in wl.popups.values_mut() {
+            if pentry.shared.redraw_requested.swap(false, Ordering::AcqRel) {
+                pentry.state.pacer.request_frame(sleep_now);
             }
         }
         let mut min_wait = crate::pacing::compute_global_next_wake(

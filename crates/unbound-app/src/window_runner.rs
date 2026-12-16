@@ -387,8 +387,11 @@ impl TrayMenuWindowSurface {
             .create_vulkan_surface(&gpu)
             .map_err(|err| format!("tray menu surface creation failed: {err:?}"))?;
         let composite_alpha = resolve_composite_alpha(SurfaceAlpha::PreMultiplied, &surface, &gpu);
-        let present = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false)
-            .with_composite_alpha(composite_alpha);
+        let present = PresentConfig::from_sync_mode(
+            &gpu.enabled_device_extensions,
+            unbound_gpu::PresentSyncMode::Auto,
+        )
+        .with_composite_alpha(composite_alpha);
         let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
             Ok(sc) => sc,
             Err(err) => {
@@ -464,9 +467,9 @@ impl TrayMenuWindowSurface {
                 &self.surface,
                 &self.renderer.gpu,
             );
-            let present = PresentConfig::from_capabilities(
+            let present = PresentConfig::from_sync_mode(
                 &self.renderer.gpu.enabled_device_extensions,
-                false,
+                unbound_gpu::PresentSyncMode::Auto,
             )
             .with_composite_alpha(composite_alpha);
             self.swapchain
@@ -1191,24 +1194,21 @@ impl<A: Application> WindowedRunner<A> {
 
     /// 排空应用上下文排队的帧率配置变更与主动交互声明，并回填最新遥测快照。
     fn sync_frame_pacing_from_context(&mut self, state: &mut PlatformState, now: Instant) {
-        if let Some(new_cfg) = self
+        let pending_cfg = self
             .runtime
             .context_mut()
-            .take_pending_frame_pacing_config()
-        {
-            let prev_sync = state.pacer.pacing_config().present_sync_mode;
-            state.pacer.set_pacing_config(new_cfg);
-            if prev_sync.needs_swapchain_recreate(new_cfg.present_sync_mode) {
-                self.swapchain_dirty = true;
-                state.pacer.note_dirty();
-            }
+            .take_pending_frame_pacing_config();
+        let interactive = self.runtime.context_mut().take_pending_interactive_notify();
+        let actual_mode = self.swapchain.as_ref().map(Swapchain::present_mode);
+        if unbound_platform::apply_frame_pacing_context_sync(
+            &mut state.pacer,
+            pending_cfg,
+            interactive,
+            actual_mode,
+            now,
+        ) {
+            self.swapchain_dirty = true;
         }
-        if self.runtime.context_mut().take_pending_interactive_notify() {
-            state.pacer.note_interaction(now);
-        }
-        state
-            .pacer
-            .set_actual_present_mode(self.swapchain.as_ref().map(Swapchain::present_mode));
         self.runtime
             .context_mut()
             .sync_frame_pacing_telemetry(state.pacer.telemetry(now));
@@ -4379,6 +4379,12 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     }
                 }
             }
+        } else if short_circuit_present {
+            let skipped_at = Instant::now();
+            state.pacer.on_skipped_present(skipped_at);
+            self.runtime
+                .context_mut()
+                .sync_frame_pacing_telemetry(state.pacer.telemetry(skipped_at));
         }
 
         // 新帧成功 present 后立即显窗；若因无交换链/渲染器、OutOfDate 或呈现失败未能 present，

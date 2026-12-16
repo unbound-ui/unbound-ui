@@ -1352,7 +1352,7 @@ pub(crate) mod win32 {
             if !monitor.0.is_null() {
                 let mut mi = MONITORINFOEXW::default();
                 mi.monitorInfo.cbSize = core::mem::size_of::<MONITORINFOEXW>() as u32;
-                let mi_ptr = (&raw mut mi).cast::<MONITORINFO>();
+                let mi_ptr = &raw mut mi.monitorInfo;
                 if GetMonitorInfoW(monitor, mi_ptr).as_bool() {
                     let mut devmode = DEVMODEW {
                         dmSize: core::mem::size_of::<DEVMODEW>() as u16,

@@ -74,3 +74,78 @@ fn facade_adapter_propagates_initial_and_runtime_frame_pacing_config() {
     assert_eq!(rt.context().frame_pacing_config(), updated);
     assert!(rt.context().frame_pacing_telemetry().display_refresh_hz > 0.0);
 }
+
+struct ClickFramePacingApp {
+    target_config: FramePacingConfig,
+}
+
+impl UnboundApp for ClickFramePacingApp {
+    fn title(&self) -> &str {
+        "ClickFramePacingApp"
+    }
+
+    fn draw(&mut self, _ctx: &AppContext, _canvas: &mut UiCanvas<'_>) {}
+
+    fn on_click(&mut self, ctx: &mut AppContext, _x: f32, _y: f32) {
+        ctx.set_frame_pacing_config(self.target_config);
+        ctx.notify_interactive();
+    }
+}
+
+#[test]
+fn facade_click_syncs_frame_pacing_without_bypassing_pacer_gate() {
+    use std::time::{Duration, Instant};
+    use unbound_platform::{FramePacer, apply_frame_pacing_context_sync};
+
+    let target = FramePacingConfig {
+        base_cap: FrameRateCap::Fixed(60),
+        interactive_cap: InteractiveFrameRateCap::FollowInputWithCap(240),
+        present_sync_mode: PresentSyncMode::StrictVSync,
+        ..FramePacingConfig::default()
+    };
+    use unbound_app::{AppContext as RuntimeAppContext, AppEvent, Application};
+
+    let mut adapter = FacadeAppAdapter::new(
+        AppConfig::default(),
+        ClickFramePacingApp {
+            target_config: target,
+        },
+    );
+    let mut rt_ctx = RuntimeAppContext::new(Vec2::new(320.0, 200.0));
+    adapter.init(&mut rt_ctx);
+    let _ = adapter.reduce(
+        &mut (),
+        AppEvent::Click {
+            node: 0,
+            pos: Vec2::new(40.0, 40.0),
+            count: 1,
+        },
+        &mut rt_ctx,
+    );
+
+    assert_eq!(rt_ctx.frame_pacing_config(), target);
+    let t0 = Instant::now();
+    let mut pacer = FramePacer::with_config(FramePacingConfig::default(), 60.0);
+    pacer.on_present(t0);
+    pacer.set_animating(false);
+
+    let t_click = t0 + Duration::from_millis(2);
+    let recreate = apply_frame_pacing_context_sync(
+        &mut pacer,
+        Some(rt_ctx.frame_pacing_config()),
+        true,
+        None,
+        t_click,
+    );
+    assert!(
+        recreate,
+        "switching Auto -> StrictVSync in on_click must mark swapchain recreate"
+    );
+    assert_eq!(pacer.pacing_config(), target);
+    // 语义化 note_dirty / note_interaction 不得像 request_immediate 那样击穿节拍门控。
+    assert!(
+        !pacer.should_render(t_click),
+        "click pacing sync must respect FramePacer::should_render instead of bypassing with request_immediate"
+    );
+    assert!(pacer.pending_frame());
+}

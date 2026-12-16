@@ -275,6 +275,8 @@ impl AppearanceSettings {
     }
 }
 
+/// 后台失焦降帧允许的最小显式 FPS 数值（与 `FramePacer::effective_cap_hz` 允许低至 `1 FPS` 一致，合法承载 `5 FPS` 预设）。
+pub const MIN_UNFOCUSED_IDLE_FPS: u32 = 1;
 /// 帧率上限设置允许的最大显式 FPS 数值（与显示器探测上限 `1000 Hz` 对齐）。
 pub const MAX_FRAME_PACING_FPS_CAP: u32 = 1000;
 /// 主动交互短尾衰减允许的最大毫秒数。
@@ -304,7 +306,7 @@ pub fn sanitize_frame_pacing_config(mut config: FramePacingConfig) -> FramePacin
     config.interactive_tail_ms = config.interactive_tail_ms.min(MAX_INTERACTIVE_TAIL_MS);
     config.unfocused_idle_fps = config
         .unfocused_idle_fps
-        .map(|fps| fps.clamp(MIN_FPS_LIMIT, MAX_FRAME_PACING_FPS_CAP));
+        .map(|fps| fps.clamp(MIN_UNFOCUSED_IDLE_FPS, MAX_FRAME_PACING_FPS_CAP));
     config.idle_grace_ms = config.idle_grace_ms.min(MAX_IDLE_GRACE_MS);
     config
 }

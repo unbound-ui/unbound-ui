@@ -81,6 +81,17 @@ pub fn resolve_display_refresh_hz(raw_hz: Option<f32>) -> f32 {
         .unwrap_or(DEFAULT_DISPLAY_REFRESH_HZ)
 }
 
+/// 将配置中的刷新间隔（`Duration`）换算为合法初始显示器刷新率（Hz），零值时回退至 `60.0 Hz`。
+#[must_use]
+pub fn initial_refresh_hz_from_interval(refresh: Duration) -> f32 {
+    if refresh.is_zero() {
+        DEFAULT_DISPLAY_REFRESH_HZ
+    } else {
+        let hz = (1_000_000_000.0_f64 / (refresh.as_nanos().max(1) as f64)) as f32;
+        resolve_display_refresh_hz(Some(hz))
+    }
+}
+
 /// 常规渲染与动画帧率上限策略（Base Cap）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FrameRateCap {
@@ -225,6 +236,7 @@ impl PresentWaitPolicy {
 
 /// 针对同一扩展列表的渲染器呈现策略。
 #[must_use]
+#[expect(deprecated)]
 pub fn renderer_present_config(
     extensions: &[String],
     allow_tearing: bool,
@@ -807,6 +819,25 @@ impl FramePacer {
         }
     }
 
+    /// 按当前有效帧间隔推进相位基准；间隔跳变时平滑重置为 `now`。
+    fn advance_phase(&mut self, now: Instant) {
+        let interval = self
+            .effective_interval(now)
+            .unwrap_or_else(|| self.interval());
+        let interval_jumped = self
+            .last_effective_interval
+            .is_some_and(|prev| prev != interval);
+        self.last_effective_interval = Some(interval);
+
+        self.last_present = Some(match self.last_present {
+            Some(previous) if !interval.is_zero() && !interval_jumped => {
+                let next = previous + interval;
+                if now > next + interval { now } else { next }
+            }
+            _ => now,
+        });
+    }
+
     /// 记录一帧已完成呈现。
     ///
     /// 1. 清除 `pending_frame` 并更新实测呈现 FPS（EMA）；
@@ -829,22 +860,16 @@ impl FramePacer {
             }
         }
         self.last_real_present = Some(now);
+        self.advance_phase(now);
+    }
 
-        let interval = self
-            .effective_interval(now)
-            .unwrap_or_else(|| self.interval());
-        let interval_jumped = self
-            .last_effective_interval
-            .is_some_and(|prev| prev != interval);
-        self.last_effective_interval = Some(interval);
-
-        self.last_present = Some(match self.last_present {
-            Some(previous) if !interval.is_zero() && !interval_jumped => {
-                let next = previous + interval;
-                if now > next + interval { now } else { next }
-            }
-            _ => now,
-        });
+    /// 记录一帧因 `SceneDiff::Identical` 短路而跳过 GPU 呈现。
+    ///
+    /// 仅清除 `pending_frame` 并推进相位基准 `last_present`，避免动画态下主循环以 `wait == 0` 忙等；
+    /// 绝不更新 `last_real_present` 与 `measured_present_fps`，防止未呈现短路帧污染实测呈现 FPS。
+    pub fn on_skipped_present(&mut self, now: Instant) {
+        self.pending_frame = false;
+        self.advance_phase(now);
     }
 
     /// 若节拍器存在活跃工作（`animating || pending_frame`）且未挂起，返回下一帧到期的时刻。
@@ -965,21 +990,64 @@ pub fn evaluate_window_render_gate(
     pacer.should_render(now)
 }
 
+/// 将来自应用上下文的帧率配置变更、主动交互声明与实际呈现模式同步至 `FramePacer`。
+///
+/// 若 `PresentSyncMode` 变更需要重建交换链，自动标记 `pacer.note_dirty()` 并返回 `true`。
+#[must_use]
+pub fn apply_frame_pacing_context_sync(
+    pacer: &mut FramePacer,
+    pending_config: Option<FramePacingConfig>,
+    interactive_notified: bool,
+    actual_present_mode: Option<unbound_gpu::PresentMode>,
+    now: Instant,
+) -> bool {
+    let mut needs_swapchain_recreate = false;
+    if let Some(new_cfg) = pending_config {
+        let prev_sync = pacer.pacing_config().present_sync_mode;
+        pacer.set_pacing_config(new_cfg);
+        if prev_sync.needs_swapchain_recreate(new_cfg.present_sync_mode) {
+            pacer.note_dirty();
+            needs_swapchain_recreate = true;
+        }
+    }
+    if interactive_notified {
+        pacer.note_interaction(now);
+    }
+    pacer.set_actual_present_mode(actual_present_mode);
+    needs_swapchain_recreate
+}
+
 /// 汇总多窗口异构刷新率节拍器与应用离散定时器的全局最早唤醒时刻。
 ///
-/// 仅纳入未挂起窗口的 `next_wake(now)`，并与 `app_next_wake` 取最小值。
+/// - 仅纳入未挂起窗口的 `next_wake(now)`；
+/// - 当 `app_next_wake <= now`（离散定时器已到期但被 `should_render` 门控或全窗挂起暂未消费）时：
+///   - 若存在未挂起窗口的 `platform_deadline`（`app_wake_due` 已置位 `pending_frame`），
+///     直接服从 `platform_deadline`，杜绝 `wait == 0` 忙等；
+///   - 若全部窗口均处于 `Suspended`，忽略已过期定时器并返回 `None` 进入彻底休眠，待窗口恢复后消费。
 #[must_use]
 pub fn compute_global_next_wake<'a>(
     pacers: impl IntoIterator<Item = &'a FramePacer>,
     app_next_wake: Option<Instant>,
     now: Instant,
 ) -> Option<Instant> {
-    let platform_deadline = pacers
-        .into_iter()
-        .filter(|p| !p.is_suspended())
-        .filter_map(|p| p.next_wake(now))
-        .min();
-    match (platform_deadline, app_next_wake) {
+    let mut has_unsuspended = false;
+    let mut platform_deadline: Option<Instant> = None;
+    for p in pacers {
+        if !p.is_suspended() {
+            has_unsuspended = true;
+            if let Some(wake) = p.next_wake(now) {
+                platform_deadline = Some(platform_deadline.map_or(wake, |cur| cur.min(wake)));
+            }
+        }
+    }
+    let effective_app_wake = app_next_wake.filter(|&timer| {
+        if timer > now {
+            has_unsuspended
+        } else {
+            has_unsuspended && platform_deadline.is_none()
+        }
+    });
+    match (platform_deadline, effective_app_wake) {
         (Some(frame), Some(timer)) => Some(frame.min(timer)),
         (frame, timer) => frame.or(timer),
     }
@@ -1550,6 +1618,91 @@ mod tests {
         assert_eq!(
             pacer.throttle_state(t_later),
             RenderThrottleState::Suspended
+        );
+    }
+
+    #[test]
+    fn expired_app_wake_due_gated_by_pacer_does_not_busy_spin() {
+        let mut pacer = FramePacer::with_config(FramePacingConfig::default(), 60.0);
+        let t0 = Instant::now();
+        pacer.on_present(t0);
+        pacer.set_animating(false);
+
+        // 2 ms 后离散定时器到期，但未达 60 Hz 节拍门控；evaluate_window_render_gate 仅标脏 pending_frame。
+        let t_early = t0 + Duration::from_millis(2);
+        assert!(!evaluate_window_render_gate(
+            &mut pacer, false, true, t_early
+        ));
+        assert!(pacer.pending_frame());
+
+        // 应用尚未消费定时器，app.next_wake() 仍返回过期时间戳 t_expired <= t_early。
+        let t_expired = t0 + Duration::from_millis(1);
+        let wake = compute_global_next_wake([&pacer], Some(t_expired), t_early)
+            .expect("unsuspended window with pending_frame must schedule future frame wake");
+        assert!(
+            wake > t_early,
+            "compute_global_next_wake must not return expired app_next_wake (0ms busy spin)"
+        );
+        assert_eq!(wake, pacer.next_wake(t_early).expect("pacer wake"));
+    }
+
+    #[test]
+    fn suspended_windows_with_expired_app_wake_sleep_instead_of_infinite_spin() {
+        let mut pacer = FramePacer::with_config(FramePacingConfig::default(), 60.0);
+        let t0 = Instant::now();
+        pacer.on_present(t0);
+        pacer.set_minimized(true);
+        assert!(pacer.is_suspended());
+
+        let t_now = t0 + Duration::from_millis(20);
+        let t_expired = t0 + Duration::from_millis(5);
+        assert_eq!(
+            compute_global_next_wake([&pacer], Some(t_expired), t_now),
+            None,
+            "all-suspended windows must return None even when app_next_wake is already expired"
+        );
+        // 未来定时器在全窗挂起时同样不唤醒主循环，待外部事件恢复窗口后消费。
+        assert_eq!(
+            compute_global_next_wake([&pacer], Some(t_now + Duration::from_millis(10)), t_now),
+            None
+        );
+    }
+
+    #[test]
+    fn on_skipped_present_advances_phase_without_polluting_measured_fps() {
+        let mut pacer = FramePacer::with_config(FramePacingConfig::default(), 60.0);
+        pacer.set_animating(true);
+        let t0 = Instant::now();
+        pacer.on_present(t0);
+        // 再呈现一帧建立稳定的 60 FPS 实测基准。
+        let t1 = t0 + Duration::from_micros(16_667);
+        pacer.on_present(t1);
+        let baseline_fps = pacer.telemetry(t1).measured_present_fps;
+        assert!(
+            (baseline_fps - 60.0).abs() < 2.0,
+            "expected ~60 FPS baseline, got {baseline_fps}"
+        );
+
+        // 随后一帧因 SceneDiff::Identical 短路：调用 on_skipped_present。
+        let t2 = t1 + Duration::from_micros(16_667);
+        assert!(pacer.should_render(t2));
+        pacer.on_skipped_present(t2);
+
+        // 相位必须推进：同一时刻不再触发 should_render，next_wake 指向下一节拍（无 0ms 紧循环）。
+        assert!(
+            !pacer.should_render(t2),
+            "on_skipped_present must advance phase so animating loop does not tight-spin"
+        );
+        let next_wake = pacer
+            .next_wake(t2)
+            .expect("animating pacer schedules next tick");
+        assert!(next_wake > t2);
+
+        // 实测呈现 FPS 绝不被短路帧污染。
+        assert_eq!(
+            pacer.telemetry(t2).measured_present_fps,
+            baseline_fps,
+            "on_skipped_present must not pollute measured_present_fps"
         );
     }
 }

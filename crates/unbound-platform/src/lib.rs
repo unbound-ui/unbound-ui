@@ -208,8 +208,9 @@ pub use pacing::{
     FramePacer, FramePacingConfig, FramePacingTelemetry, FrameRateCap, HIGH_RES_SPIN_LEAD_MAX,
     IDLE_FPS_LIMIT, InteractiveFrameRateCap, MAX_DISPLAY_REFRESH_HZ, MIN_DISPLAY_REFRESH_HZ,
     MIN_FPS_LIMIT, PresentSync, PresentWaitPolicy, RenderThrottlePolicy, RenderThrottleState,
-    clamp_display_refresh_hz, compute_global_next_wake, evaluate_window_render_gate,
-    renderer_present_config, renderer_present_config_for_sync, resolve_display_refresh_hz,
+    apply_frame_pacing_context_sync, clamp_display_refresh_hz, compute_global_next_wake,
+    evaluate_window_render_gate, initial_refresh_hz_from_interval, renderer_present_config,
+    renderer_present_config_for_sync, resolve_display_refresh_hz,
 };
 pub use popup_host::{
     PopupHostEntry, PopupHostRegistry, PopupSyncAction, PopupWindowConfig,

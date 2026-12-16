@@ -243,7 +243,8 @@ impl PresentConfig {
         }
     }
 
-    /// 根据设备实际暴露的扩展构建呈现策略。
+    /// 根据设备实际暴露的扩展构建呈现策略（兼容入口，建议统一迁移至 [`Self::from_sync_mode`]）。
+    #[deprecated(note = "use PresentConfig::from_sync_mode instead")]
     #[must_use]
     pub fn from_capabilities(extensions: &[String], allow_tearing: bool) -> Self {
         let sync_mode = PresentSyncMode::from_allow_tearing(allow_tearing);
@@ -460,6 +461,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(deprecated)]
     fn maintenance1_enables_the_low_latency_mode() {
         let config = PresentConfig::from_capabilities(
             &exts(&["VK_KHR_swapchain", "VK_EXT_swapchain_maintenance1"]),
@@ -472,6 +474,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(deprecated)]
     fn without_maintenance1_it_falls_back_to_mailbox() {
         let config = PresentConfig::from_capabilities(&exts(&["VK_KHR_swapchain"]), false);
         assert_eq!(config.mode, PresentMode::Mailbox);
@@ -479,6 +482,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(deprecated)]
     fn fifo_latest_ready_extension_enables_low_latency_mode() {
         let config = PresentConfig::from_capabilities(
             &exts(&["VK_KHR_swapchain", "VK_EXT_present_mode_fifo_latest_ready"]),
@@ -489,6 +493,7 @@ mod tests {
 
     /// 低延迟呈现路径仅在支持 `VK_KHR_present_wait` 时可用；缺乏该扩展时 CPU 无法获知图像何时上屏。
     #[test]
+    #[expect(deprecated)]
     fn the_present_wait_path_needs_its_extension() {
         let without = PresentConfig::from_capabilities(&exts(&["VK_KHR_swapchain"]), false);
         assert!(!without.wait_for_present);
@@ -543,6 +548,7 @@ mod tests {
 
     /// 交换链默认保持不透明合成，既有调用方无需了解新能力。
     #[test]
+    #[expect(deprecated)]
     fn the_default_composition_is_opaque() {
         let config = PresentConfig::from_capabilities(&exts(&["VK_KHR_swapchain"]), false);
         assert_eq!(config.composite_alpha, CompositeAlphaMode::Opaque);

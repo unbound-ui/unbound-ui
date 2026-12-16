@@ -186,9 +186,11 @@ impl VulkanParentPresenter {
             }
         };
 
-        let present_config =
-            PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false)
-                .with_composite_alpha(CompositeAlphaMode::PreMultiplied);
+        let present_config = PresentConfig::from_sync_mode(
+            &gpu.enabled_device_extensions,
+            unbound_gpu::PresentSyncMode::Auto,
+        )
+        .with_composite_alpha(CompositeAlphaMode::PreMultiplied);
         let init_width = width.max(1);
         let init_height = height.max(1);
 
