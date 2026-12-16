@@ -444,7 +444,9 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         }
-        if let Some(&rect) = self.sub_widget_rects.get(&anchor_key) {
+        if let Some(rect) =
+            crate::live_sub_widget_rect(&self.sub_widget_rects, self.layout_revision, anchor_key)
+        {
             if !rect.is_empty() {
                 return Some(rect);
             }

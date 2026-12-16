@@ -309,8 +309,13 @@ impl<A: Application> AppRuntime<A> {
             );
             let active_offset = self.collector.active_offset();
             for sub_hit in &tabs_out.sub_hits {
-                self.sub_widget_rects
-                    .insert(sub_hit.node, sub_hit.bounds.translate(active_offset));
+                self.sub_widget_rects.insert(
+                    sub_hit.node,
+                    (
+                        sub_hit.bounds.translate(active_offset),
+                        self.layout_revision,
+                    ),
+                );
             }
             tabs_out
         } else if let Some(addr_desc) = widget
@@ -434,8 +439,13 @@ impl<A: Application> AppRuntime<A> {
             );
             let active_offset = self.collector.active_offset();
             for sub_hit in &tsb_out.sub_hits {
-                self.sub_widget_rects
-                    .insert(sub_hit.node, sub_hit.bounds.translate(active_offset));
+                self.sub_widget_rects.insert(
+                    sub_hit.node,
+                    (
+                        sub_hit.bounds.translate(active_offset),
+                        self.layout_revision,
+                    ),
+                );
             }
             tsb_out
         } else {

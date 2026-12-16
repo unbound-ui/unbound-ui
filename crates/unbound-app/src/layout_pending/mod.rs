@@ -524,6 +524,7 @@ impl<A: Application> AppRuntime<A> {
         self.active_tick_widgets.clear();
         self.retained_anim_slots.clear();
         self.focusable_containers.clear();
+        self.layout_revision = self.layout_revision.wrapping_add(1);
         self.sub_widget_rects.clear();
         self.scroll_areas.clear();
         self.logical_viewports.clear();

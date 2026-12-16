@@ -1709,14 +1709,16 @@ impl<'a> ViewBuilder<'a> {
     fn resolve_anchor_key(&self, raw_anchor: u64) -> u64 {
         if self.seen_keys.contains(&raw_anchor)
             || self.node_keys.contains_key(&raw_anchor)
-            || self.sub_widget_rects.contains_key(&raw_anchor)
+            || crate::live_sub_widget_rect(self.sub_widget_rects, self.layout_revision, raw_anchor)
+                .is_some()
         {
             raw_anchor
         } else {
             let scoped = self.scoped_key(raw_anchor);
             if self.seen_keys.contains(&scoped)
                 || self.node_keys.contains_key(&scoped)
-                || self.sub_widget_rects.contains_key(&scoped)
+                || crate::live_sub_widget_rect(self.sub_widget_rects, self.layout_revision, scoped)
+                    .is_some()
             {
                 scoped
             } else {

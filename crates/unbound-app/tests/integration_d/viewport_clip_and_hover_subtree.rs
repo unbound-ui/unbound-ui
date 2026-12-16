@@ -426,3 +426,95 @@ fn win11_nav_sidebar_item_uses_settings_20px_icon_size_while_preserving_16px_nav
         icon_rect.size
     );
 }
+
+#[derive(Default)]
+struct LiveQuerySnapshot {
+    live_rect: Option<Rect>,
+    live_clipped: Option<Rect>,
+    missing_live_rect: Option<Rect>,
+    missing_live_clipped: Option<Rect>,
+    world_rect: Option<Rect>,
+}
+
+struct LiveQueryApp {
+    snapshot: Rc<RefCell<LiveQuerySnapshot>>,
+}
+
+impl Application for LiveQueryApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut unbound_app::AppContext) -> Self::State {}
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut unbound_app::AppContext,
+    ) -> EventOutcome {
+        EventOutcome::default()
+    }
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+        const ROOT_KEY: u64 = 0x1782_0001;
+        const CLIP_KEY: u64 = 0x1782_0002;
+        const CHILD_KEY: u64 = 0x1782_0003;
+        const MISSING_KEY: u64 = 0x1782_9999;
+
+        let root_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::px(240.0))
+            .height(Dim::px(120.0));
+        view.container(ROOT_KEY, root_desc, |root| {
+            let mut clip_box = RawNodeDesc::container()
+                .width(Dim::px(100.0))
+                .height(Dim::px(60.0))
+                .flags(NodeFlags::CLIP);
+            clip_box.flex_shrink = 0.0;
+            root.container(CLIP_KEY, clip_box, |box_ui| {
+                let mut child = RawNodeDesc::container()
+                    .width(Dim::px(200.0))
+                    .height(Dim::px(40.0));
+                child.flex_shrink = 0.0;
+                box_ui.container(CHILD_KEY, child, |_| {});
+            });
+
+            let mut snap = self.snapshot.borrow_mut();
+            snap.live_rect = root.widget_live_rect(CHILD_KEY);
+            snap.live_clipped = root.widget_live_clipped_rect(CHILD_KEY);
+            snap.missing_live_rect = root.widget_live_rect(MISSING_KEY);
+            snap.missing_live_clipped = root.widget_live_clipped_rect(MISSING_KEY);
+            snap.world_rect = root
+                .world()
+                .find_key(CHILD_KEY)
+                .and_then(|id| root.world().get(id))
+                .map(|node| node.world_rect);
+        });
+    }
+}
+
+#[test]
+fn widget_live_rect_and_world_accessor_expose_live_nodes_without_stale_fallback() {
+    let snapshot = Rc::new(RefCell::new(LiveQuerySnapshot::default()));
+    let mut runtime = AppRuntime::new(
+        LiveQueryApp {
+            snapshot: Rc::clone(&snapshot),
+        },
+        Vec2::new(240.0, 120.0),
+    );
+
+    runtime.frame(0.0);
+    runtime.invalidate();
+    runtime.frame(1.0 / 60.0);
+
+    let snap = snapshot.borrow();
+    let live = snap.live_rect.expect("live node rect must exist");
+    let clipped = snap.live_clipped.expect("live clipped rect must exist");
+    let world_rect = snap
+        .world_rect
+        .expect("ViewBuilder::world() must expose live UiWorld node");
+    assert!((live.width() - 200.0).abs() < 0.5);
+    assert!((clipped.width() - 100.0).abs() < 0.5);
+    assert!((world_rect.width() - 200.0).abs() < 0.5);
+    assert!(snap.missing_live_rect.is_none());
+    assert!(snap.missing_live_clipped.is_none());
+}
