@@ -197,7 +197,7 @@ pub fn emit_drop_down_button(
     let fill = if disabled {
         Token::CONTROL_DISABLED_BG
     } else if control.phase == PointerPhase::Pressed || open {
-        Token::SURFACE_SUNKEN
+        Token::CONTROL_PRESSED
     } else if control.phase == PointerPhase::Hovered {
         Token::CONTROL_HOVER
     } else {
@@ -506,7 +506,7 @@ mod tests {
         assert_ne!(closed.primitives[0], open.primitives[0]);
         assert_eq!(
             open.primitives[0].fill_token_or_uv as u16,
-            Token::SURFACE_SUNKEN.raw()
+            Token::CONTROL_PRESSED.raw()
         );
         let node = open.a11y.expect("reachable");
         assert_eq!(node.role, Role::Button);

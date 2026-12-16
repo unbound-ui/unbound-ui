@@ -1610,6 +1610,7 @@ pub use tree_view::{
 pub use virtual_masonry::{VirtualMasonryDesc, VirtualMasonryState, emit_virtual_masonry};
 pub use virtual_views::{
     FixedVirtualList, VariableVirtualList, VariableWindow, VirtualRowTokens, emit_virtual_row,
+    emit_virtual_row_with_phase,
 };
 pub use watermark::{WatermarkDesc, emit_watermark};
 pub use wizard_steps::{

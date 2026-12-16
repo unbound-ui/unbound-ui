@@ -2629,11 +2629,11 @@ where
         WidgetCatalogId::ListView => {
             let row_r = Rect::new(o.x, o.y, rect.size.x, 40.0);
             let g = shape("Item 1", Vec2::new(o.x + 16.0, o.y + 13.0), 14.0);
-            crate::virtual_views::emit_virtual_row(
+            crate::virtual_views::emit_virtual_row_with_phase(
                 row_r,
                 &g,
                 variant_idx % 2 == 1,
-                state.phase == PointerPhase::Hovered,
+                state.phase,
                 VirtualRowTokens::standard(),
                 100,
             )

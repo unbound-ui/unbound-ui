@@ -1220,7 +1220,9 @@ fn draw_toolbar(
 fn draw_filter_pill(canvas: &mut Canvas<'_>, rect: Rect, node: u64, label: &str, active: bool) {
     let palette = *canvas.palette;
     let visual = canvas.visual(node, active);
-    let fill = if active || visual.is_hovered() {
+    let fill = if visual.is_pressed() {
+        palette.selection_fill
+    } else if active || visual.is_hovered() {
         palette.primary_soft
     } else {
         palette.surface

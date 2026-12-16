@@ -41,19 +41,85 @@ pub(crate) fn veil(alpha: u8) -> u8 {
     (linear * 255.0).round() as u8
 }
 
-/// 透明 Mica/Tabbed 暗色窗口的 WinUI 3 真实 sRGB alpha 语义映射（ADR-0128）。
+/// 深色基准面（`#202020`）上的黑色压暗薄纱换算（用于深色 `CONTROL_PRESSED`）。
+fn dark_black_veil(alpha: u8) -> u8 {
+    const BASE: f32 = 32.0;
+    let base_linear = unbound_math::color::srgb_to_linear(BASE / 255.0);
+    let target = BASE * (1.0 - f32::from(alpha) / 255.0);
+    let target_linear = unbound_math::color::srgb_to_linear(target / 255.0);
+    let linear = ((base_linear - target_linear) / base_linear).clamp(0.0, 1.0);
+    (linear * 255.0).round() as u8
+}
+
+/// 透明 Mica/Tabbed 双主题窗口的 WinUI 3 全量真实 sRGB alpha 对偶校准（ADR-0128）。
 ///
 /// 透明预乘合成窗口已由 GPU 条件化 sRGB-Premul Resolve Pass 将离屏结果精确转换为 DWM 所需的
-/// sRGB 空间预乘字节（`Out_sRGB = C_sRGB * a + (1 - a) * Mica_sRGB`），因此彻底移除旧管线下的
-/// `a = 1/255` 临时 hack，将深色透明云母的卡片、展开体与导航选中态统一回归 WinUI 3 官方
-/// sRGB alpha（`CARD_BG = #0DFFFFFF` 在 `#202020` 云母上实测抬升 `+11.4`，与既有 `+10..+13`
-/// 基线等价）。
-pub(crate) fn apply_transparent_mica_srgb_calibration(entries: &mut [Color]) {
-    entries[Token::CARD_BG.index()] = c(255, 255, 255, 13);
-    entries[Token::CARD_BG_HOVER.index()] = c(255, 255, 255, 20);
-    entries[Token::CARD_BG_PRESSED.index()] = c(255, 255, 255, 8);
-    entries[Token::EXPANDER_CONTENT_BG.index()] = c(255, 255, 255, 8);
-    entries[Token::NAV_SELECTED.index()] = c(255, 255, 255, 14);
+/// sRGB 空间预乘字节（`Out_sRGB = C_sRGB * a + (1 - a) * Mica_sRGB`）。
+/// - **深色透明云母**：将全部由 [`veil`] / [`dark_black_veil`] 线性反解生成的薄纱令牌还原为
+///   真实 WinUI 3 sRGB alpha，消除白纱塌陷与按压黑纱偏移；
+/// - **浅色透明云母**：将全部由 [`light_base_veil`] 线性预膨胀生成的黑纱令牌还原为真实
+///   WinUI 3 sRGB alpha，消除 DWM sRGB 混合下约 `2.1x` 过暗；
+/// - **高对比度**：保持原样不变。
+pub(crate) fn apply_transparent_mica_srgb_calibration(kind: ThemeKind, entries: &mut [Color]) {
+    match kind {
+        ThemeKind::Dark => {
+            entries[Token::PILL_INPUT_FILL.index()] = c(255, 255, 255, 14);
+            entries[Token::CHROME_SURFACE.index()] = c(255, 255, 255, 20);
+            entries[Token::ITEM_SELECTED_BG.index()] = c(255, 255, 255, 28);
+            entries[Token::ITEM_SELECTED_BORDER.index()] = c(255, 255, 255, 110);
+            entries[Token::FLYOUT_STROKE.index()] = c(255, 255, 255, 18);
+            entries[Token::DIVIDER.index()] = c(255, 255, 255, 14);
+            entries[Token::CARD_BORDER_HOVER.index()] = c(255, 255, 255, 18);
+            entries[Token::CARD_BORDER_HOVER_TOP.index()] = c(255, 255, 255, 24);
+            entries[Token::CARD_BORDER_HOVER_BOTTOM.index()] = c(255, 255, 255, 18);
+            entries[Token::INFO_SOFT.index()] = c(255, 255, 255, 10);
+            entries[Token::HOVER.index()] = c(255, 255, 255, 15);
+            entries[Token::PRESSED.index()] = c(255, 255, 255, 10);
+            entries[Token::DISABLED.index()] = c(255, 255, 255, 15);
+            entries[Token::CONTROL_TRACK_STROKE.index()] = c(255, 255, 255, 139);
+            entries[Token::SCROLLBAR_THUMB.index()] = c(255, 255, 255, 139);
+            entries[Token::SWITCH_THUMB_OFF.index()] = c(255, 255, 255, 197);
+            entries[Token::CONTROL_HOVER.index()] = c(255, 255, 255, 26);
+            entries[Token::CONTROL_PRESSED.index()] = c(0, 0, 0, 16);
+            entries[Token::CONTROL_DISABLED_BORDER.index()] = c(255, 255, 255, 10);
+            entries[Token::NAV_HOVER.index()] = c(255, 255, 255, 15);
+            entries[Token::NAV_SELECTED.index()] = c(255, 255, 255, 14);
+            entries[Token::CARD_BG.index()] = c(255, 255, 255, 13);
+            entries[Token::CARD_BG_HOVER.index()] = c(255, 255, 255, 20);
+            entries[Token::CARD_BG_PRESSED.index()] = c(255, 255, 255, 8);
+            entries[Token::EXPANDER_CONTENT_BG.index()] = c(255, 255, 255, 8);
+            entries[Token::NAV_CONTENT_BG.index()] = c(255, 255, 255, 6);
+            entries[Token::CONTROL_STROKE_SUBTLE.index()] = c(255, 255, 255, 18);
+            entries[Token::INPUT_BG.index()] = c(255, 255, 255, 12);
+            entries[Token::CONTROL_FILL.index()] = c(255, 255, 255, 19);
+            entries[Token::CONTROL_STROKE.index()] = c(255, 255, 255, 24);
+            entries[Token::INPUT_BORDER_HOVER.index()] = c(255, 255, 255, 51);
+            entries[Token::GRID.index()] = c(255, 255, 255, 30);
+            entries[Token::GRID_DOT.index()] = c(255, 255, 255, 30);
+        }
+        ThemeKind::Light => {
+            entries[Token::ITEM_SELECTED_BG.index()] = c(0, 0, 0, 16);
+            entries[Token::ITEM_SELECTED_BORDER.index()] = c(0, 0, 0, 96);
+            entries[Token::DIVIDER.index()] = c(0, 0, 0, 18);
+            entries[Token::CARD_BORDER.index()] = c(0, 0, 0, 15);
+            entries[Token::CARD_BORDER_HOVER.index()] = c(0, 0, 0, 15);
+            entries[Token::CARD_BORDER_HOVER_TOP.index()] = c(0, 0, 0, 15);
+            entries[Token::CARD_BORDER_HOVER_BOTTOM.index()] = c(0, 0, 0, 41);
+            entries[Token::HOVER.index()] = c(0, 0, 0, 9);
+            entries[Token::PRESSED.index()] = c(0, 0, 0, 6);
+            entries[Token::DISABLED.index()] = c(0, 0, 0, 12);
+            entries[Token::CONTROL_TRACK_STROKE.index()] = c(0, 0, 0, 114);
+            entries[Token::SWITCH_THUMB_OFF.index()] = c(0, 0, 0, 158);
+            entries[Token::CONTROL_DISABLED_BORDER.index()] = c(0, 0, 0, 12);
+            entries[Token::NAV_HOVER.index()] = c(0, 0, 0, 8);
+            entries[Token::NAV_SELECTED.index()] = c(0, 0, 0, 9);
+            entries[Token::NAV_CONTENT_STROKE.index()] = c(0, 0, 0, 15);
+            entries[Token::CONTROL_STROKE_SUBTLE.index()] = c(0, 0, 0, 15);
+            entries[Token::CONTROL_STROKE.index()] = c(0, 0, 0, 15);
+            entries[Token::INPUT_BORDER_HOVER.index()] = c(26, 26, 26, 90);
+        }
+        ThemeKind::HighContrast => {}
+    }
 }
 
 /// 浅色基准面上的黑色薄纱换算（原理见 [`veil`]）。
@@ -152,9 +218,9 @@ pub fn dark() -> Palette {
         // ---- 选区与控件状态（Win11 一律是白色薄纱） ----------------------
         (Token::SELECTION, c(96, 205, 255, 90)),
         (Token::ON_SELECTION, c(255, 255, 255, 255)),
-        // 深色中性表面悬停变亮（#2B2B2B -> #323232）、按下压暗至低于 Rest（#272727）。
-        (Token::HOVER, c(255, 255, 255, veil(20))),
-        (Token::PRESSED, c(255, 255, 255, veil(8))),
+        // 深色 Subtle 交互表面对齐 WinUI 3 SubtleFillColorSecondary/Tertiary（#2D2D2D / #292929）。
+        (Token::HOVER, c(255, 255, 255, veil(15))),
+        (Token::PRESSED, c(255, 255, 255, veil(10))),
         (Token::DISABLED, c(255, 255, 255, veil(15))),
         // `TextFillColorDisabled`：WinUI 深色下约 16.5% 白薄纱。
         // 像素对照实测禁用标签墨迹为 (120,120,120)，按线性空间反解得到该 alpha。
@@ -177,6 +243,8 @@ pub fn dark() -> Palette {
         (Token::CONTROL_THUMB, c(255, 255, 255, 255)),
         // 深色控件悬停（ControlFillColorSecondary）：高于 CONTROL_FILL（veil(19)），确保卡片内下拉框/按钮悬停提亮至 #3C3C3C 附近。
         (Token::CONTROL_HOVER, c(255, 255, 255, veil(26))),
+        // 深色控件按压（ControlFillColorTertiary）：半透明暗纱，在 #202020 上合成命中 #1E1E1E（低于 Rest）。
+        (Token::CONTROL_PRESSED, c(0, 0, 0, dark_black_veil(16))),
         (Token::CONTROL_DISABLED_BG, c(42, 42, 42, 255)),
         (Token::CONTROL_DISABLED_BORDER, c(255, 255, 255, veil(10))),
         (Token::CONTROL_DISABLED_THUMB, c(116, 116, 116, 255)),
@@ -197,7 +265,7 @@ pub fn dark() -> Palette {
         // 标题栏与导航面板不另加底色：Win11 的导航窗格本身就是云母。
         (Token::HEADER_BG, c(32, 32, 32, 0)),
         (Token::NAV_BG, c(32, 32, 32, 0)),
-        (Token::NAV_HOVER, c(255, 255, 255, veil(12))),
+        (Token::NAV_HOVER, c(255, 255, 255, veil(15))),
         // 侧边栏选中态在 #202020 上线性混合至 #2D2D2D（Δ=+12.8），透明 Mica 下另由 mica_veil 校准。
         (Token::NAV_SELECTED, c(255, 255, 255, 3)),
         (Token::NAV_TEXT, c(255, 255, 255, 255)),
@@ -205,9 +273,9 @@ pub fn dark() -> Palette {
         // 深色 `CardBackgroundFillColorDefault` 为 5.12% 白薄纱，叠在 `#202020` 上实测为 (43,43,43)。
         // 不透明 #202020 暗色画布下线性混合精准命中 Win11 #2B2B2B（42.9，误差 -0.1）；透明 Mica 下由 sRGB 映射回归 `#0DFFFFFF`。
         (Token::CARD_BG, c(235, 235, 235, 3)),
-        // 深色卡片悬停提亮、按下压暗（与现行中性表面提亮/压暗薄纱保持一致）。
-        (Token::CARD_BG_HOVER, c(255, 255, 255, veil(20))),
-        (Token::CARD_BG_PRESSED, c(255, 255, 255, veil(8))),
+        // 深色卡片悬停提亮至 #323232 (50)、按下压暗至 #272727 (39)，与透明 Mica 校准值精准对齐。
+        (Token::CARD_BG_HOVER, c(240, 240, 240, 5)),
+        (Token::CARD_BG_PRESSED, c(225, 225, 225, 2)),
         // 对齐 WinUI 3 `ExpanderContentBackground`，比卡片背景略深一档的白薄纱。
         // 去双层叠加后在 #202020 上单层线性混合至 #262626（38.3，对照 Win11 #272727 误差 -0.7）；透明 Mica 下另由 mica_veil 校准。
         (Token::EXPANDER_CONTENT_BG, c(215, 215, 215, 2)),
@@ -362,8 +430,9 @@ pub fn light() -> Palette {
         (Token::PREEDIT_UNDERLINE, c(0, 95, 184, 255)),
         (Token::SELECTION, c(0, 95, 184, 64)),
         (Token::ON_SELECTION, c(255, 255, 255, 255)),
-        (Token::HOVER, c(0, 0, 0, light_base_veil(12))),
-        (Token::PRESSED, c(0, 0, 0, light_base_veil(20))),
+        // 浅色 Subtle 交互表面对齐 WinUI 3 SubtleFillColorSecondary/Tertiary（#EAEAEA / 略回亮 #EDEDED）。
+        (Token::HOVER, c(0, 0, 0, light_base_veil(9))),
+        (Token::PRESSED, c(0, 0, 0, light_base_veil(6))),
         (Token::DISABLED, c(0, 0, 0, light_base_veil(12))),
         // `TextFillColorDisabled` 浅色值等价于 36% 黑：禁用标签墨迹实测为 157。
         // 渲染管线在线性空间混合，故反解出线性 alpha 164。
@@ -387,6 +456,8 @@ pub fn light() -> Palette {
         (Token::CONTROL_THUMB, c(255, 255, 255, 255)),
         // 对齐 WinUI 3 `ControlFillColorSecondary`（`#80F9F9F9` 半透明白纱），避免控件悬停突变为不透明死灰块。
         (Token::CONTROL_HOVER, c(249, 249, 249, 128)),
+        // 对齐 WinUI 3 `ControlFillColorTertiary` 半透明柔白纱，在 #F3F3F3 上双管线均合成命中 #F4F4F4 (244)。
+        (Token::CONTROL_PRESSED, c(245, 245, 245, 128)),
         // `ControlFillColorDisabled` 浅色值等价于 #F5F5F5（实测禁用按钮填充 245）。
         (Token::CONTROL_DISABLED_BG, c(245, 245, 245, 255)),
         (
@@ -411,9 +482,9 @@ pub fn light() -> Palette {
         (Token::NAV_TEXT_MUTED, c(92, 92, 92, 255)),
         (Token::CARD_BG, c(255, 255, 255, 178)),
         // 浅色卡片悬停/按下对齐 WinUI 3 `CardBackgroundFillColorSecondary/Tertiary` 半透明柔白纱，
-        // 彻底避免悬停时改绘纯黑 `Token::HOVER` 导致卡片发灰发绿。
-        (Token::CARD_BG_HOVER, c(246, 246, 246, 128)),
-        (Token::CARD_BG_PRESSED, c(240, 240, 240, 96)),
+        // 在 Opaque 与 Transparent Mica 下精准命中 Win11 24H2 原生 #F6F6F6 (246) / #F5F5F5 (245)。
+        (Token::CARD_BG_HOVER, c(249, 249, 249, 128)),
+        (Token::CARD_BG_PRESSED, c(247, 247, 247, 128)),
         // 浅色 `ExpanderContentBackground`：50% 白薄纱。
         (Token::EXPANDER_CONTENT_BG, c(255, 255, 255, 128)),
         // 浅色 `LayerFillColorDefault` 为 50% 白薄纱，叠在 `#F3F3F3` 上实测 (249,249,249)。
@@ -548,11 +619,33 @@ pub struct Win11AccentPalette {
     pub dark3: Color,
 }
 
-/// 直接使用 Windows 11 系统原生 `AccentPalette` 槽位构建强调色五元组
-/// `(primary, hover, pressed, soft, on_primary)`，1:1 对齐 WinUI 3 系统强调色。
+/// 将线性颜色与基准画布色在 sRGB 空间按 `fg_weight` 混合（对齐 WinUI 3 `AccentFillColorSecondary/Tertiary` 90%/80% 规则）。
+fn mix_srgb_with_backdrop(fg: Color, backdrop_srgb: f32, fg_weight: f32) -> Color {
+    let to_srgb = |v: f32| {
+        let v = v.clamp(0.0, 1.0);
+        if v <= 0.003_130_8 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    let bg_weight = 1.0 - fg_weight;
+    let r = (to_srgb(fg.r) * fg_weight + backdrop_srgb * bg_weight).clamp(0.0, 1.0);
+    let g = (to_srgb(fg.g) * fg_weight + backdrop_srgb * bg_weight).clamp(0.0, 1.0);
+    let b = (to_srgb(fg.b) * fg_weight + backdrop_srgb * bg_weight).clamp(0.0, 1.0);
+    Color::new(
+        unbound_math::color::srgb_to_linear(r),
+        unbound_math::color::srgb_to_linear(g),
+        unbound_math::color::srgb_to_linear(b),
+        fg.a,
+    )
+}
+
+/// 使用 Windows 11 系统原生 `AccentPalette` 主槽位构建强调色五元组
+/// `(primary, hover, pressed, soft, on_primary)`，1:1 对齐 WinUI 3 `AccentFillColor` 亮度方向。
 ///
-/// - 深色模式：主色 = `Light2`，悬停 = `Light1`，按压 = `Light3`；
-/// - 浅色模式：主色 = `Dark1`，悬停 = `Dark2`，按压 = `Dark3`。
+/// - 深色模式：主色 = `Light2`，悬停/按压按 90%/80% 与深底 `#202020` sRGB 混合，逐级变暗（`ΔL < 0`）；
+/// - 浅色模式：主色 = `Dark1`，悬停/按压按 90%/80% 与浅底 `#F3F3F3` sRGB 混合，逐级变亮（`ΔL > 0`）。
 #[must_use]
 pub fn accent_ramp_from_palette(
     palette: Win11AccentPalette,
@@ -572,8 +665,8 @@ pub fn accent_ramp_from_palette(
 
     if dark_mode {
         let primary = palette.light2;
-        let hover = palette.light1;
-        let pressed = palette.light3;
+        let hover = mix_srgb_with_backdrop(primary, 32.0 / 255.0, 0.90);
+        let pressed = mix_srgb_with_backdrop(primary, 32.0 / 255.0, 0.80);
         let soft = Oklch::new(0.30, (raw_chroma * 0.45).min(0.08), hue, 1.0).to_linear();
         let on_primary = if primary.luminance_perceptual() > 0.62 {
             Oklch::new(0.16, 0.02, hue, 1.0).to_linear()
@@ -583,8 +676,8 @@ pub fn accent_ramp_from_palette(
         (primary, hover, pressed, soft, on_primary)
     } else {
         let primary = palette.dark1;
-        let hover = palette.dark2;
-        let pressed = palette.dark3;
+        let hover = mix_srgb_with_backdrop(primary, 243.0 / 255.0, 0.90);
+        let pressed = mix_srgb_with_backdrop(primary, 243.0 / 255.0, 0.80);
         let soft = Oklch::new(0.94, (raw_chroma * 0.18).min(0.05), hue, 1.0).to_linear();
         let on_primary = if primary.luminance_perceptual() > 0.72 {
             Oklch::new(0.16, 0.02, hue, 1.0).to_linear()
@@ -731,14 +824,24 @@ mod tests {
         };
         let (dp, dh, dpr, dsoft, don) = accent_ramp_from_palette(pal, true);
         assert_eq!(dp, pal.light2);
-        assert_eq!(dh, pal.light1);
-        assert_eq!(dpr, pal.light3);
+        assert!(
+            dp.luminance() > dh.luminance() && dh.luminance() > dpr.luminance(),
+            "dark accent_ramp_from_palette must darken monotonically: rest={}, hover={}, pressed={}",
+            dp.luminance(),
+            dh.luminance(),
+            dpr.luminance()
+        );
         assert!(dsoft.is_finite() && don.is_finite());
 
         let (lp, lh, lpr, lsoft, lon) = accent_ramp_from_palette(pal, false);
         assert_eq!(lp, pal.dark1);
-        assert_eq!(lh, pal.dark2);
-        assert_eq!(lpr, pal.dark3);
+        assert!(
+            lp.luminance() < lh.luminance() && lh.luminance() < lpr.luminance(),
+            "light accent_ramp_from_palette must brighten monotonically: rest={}, hover={}, pressed={}",
+            lp.luminance(),
+            lh.luminance(),
+            lpr.luminance()
+        );
         assert!(lsoft.is_finite());
         assert_eq!(lon, Color::WHITE);
     }
@@ -820,11 +923,11 @@ mod tests {
             l_card_pressed.luminance()
         );
 
-        // 浅色标准控件（ComboBox / Button）在页面与卡片内均逐级变暗
+        // 浅色标准控件（ComboBox / Button）使用 CONTROL_PRESSED 在页面与卡片内均逐级变暗
         for bg in [l_canvas, l_card_rest] {
             let rest = composite_over(light.color(Token::CONTROL_FILL), bg);
             let hover = composite_over(light.color(Token::CONTROL_HOVER), bg);
-            let pressed = composite_over(light.color(Token::SURFACE_SUNKEN), bg);
+            let pressed = composite_over(light.color(Token::CONTROL_PRESSED), bg);
             assert!(
                 rest.luminance() > hover.luminance() && hover.luminance() > pressed.luminance(),
                 "light neutral control must darken monotonically: rest={}, hover={}, pressed={}",
@@ -860,11 +963,11 @@ mod tests {
             d_card_pressed.luminance()
         );
 
-        // 深色标准控件（ComboBox / Button）在页面与卡片内均满足 Hover 变亮、Pressed 低于 Rest
+        // 深色标准控件（ComboBox / Button）使用 CONTROL_PRESSED 在页面与卡片内均满足 Hover 变亮、Pressed 低于 Rest
         for bg in [d_canvas, d_card_rest] {
             let rest = composite_over(dark.color(Token::CONTROL_FILL), bg);
             let hover = composite_over(dark.color(Token::CONTROL_HOVER), bg);
-            let pressed = composite_over(dark.color(Token::SURFACE_SUNKEN), bg);
+            let pressed = composite_over(dark.color(Token::CONTROL_PRESSED), bg);
             assert!(
                 hover.luminance() > rest.luminance() && pressed.luminance() < rest.luminance(),
                 "dark neutral control must brighten on hover and darken below rest on pressed: rest={}, hover={}, pressed={}",
@@ -998,5 +1101,156 @@ mod tests {
                 .color(Token::CARD_BG),
             light_pal.color(Token::CARD_BG)
         );
+    }
+
+    #[test]
+    fn four_quadrant_opaque_and_transparent_mica_composite_parity_and_targets() {
+        let to_srgb8 = |v: f32| {
+            let v = v.clamp(0.0, 1.0);
+            let s = if v <= 0.003_130_8 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            };
+            s * 255.0
+        };
+        let opaque_srgb = |fg: Color, bg: Color| to_srgb8(composite_over(fg, bg).r);
+        let mica_srgb = |fg: Color, bg_srgb: f32| to_srgb8(fg.r) * fg.a + bg_srgb * (1.0 - fg.a);
+
+        let base_set = crate::ThemeSet::default_set();
+        let mica_set = base_set.with_transparent_mica_calibration(true);
+
+        // 高对比度调色板严格不受透明 Mica 校准影响，且 SURFACE_SUNKEN 保持不透明实色不变。
+        assert_eq!(
+            mica_set.palette(ThemeKind::HighContrast),
+            base_set.palette(ThemeKind::HighContrast)
+        );
+        assert_eq!(
+            base_set
+                .palette(ThemeKind::Light)
+                .color(Token::SURFACE_SUNKEN),
+            c(233, 233, 233, 255)
+        );
+        assert_eq!(
+            base_set
+                .palette(ThemeKind::Dark)
+                .color(Token::SURFACE_SUNKEN),
+            c(26, 26, 26, 255)
+        );
+
+        let light_op = base_set.palette(ThemeKind::Light);
+        let light_mc = mica_set.palette(ThemeKind::Light);
+        let light_bg = light_op.color(Token::SURFACE);
+        for (tok, target, tol) in [
+            (Token::CARD_BG, 251.0_f32, 1.5_f32),
+            (Token::CARD_BG_HOVER, 246.0, 1.5),
+            (Token::CARD_BG_PRESSED, 245.0, 1.5),
+            (Token::EXPANDER_CONTENT_BG, 249.0, 1.5),
+            (Token::CONTROL_FILL, 251.0, 2.0),
+            (Token::CONTROL_HOVER, 246.0, 2.0),
+            (Token::CONTROL_PRESSED, 244.0, 2.0),
+            (Token::HOVER, 234.4, 2.0),
+            (Token::PRESSED, 237.4, 2.0),
+            (Token::NAV_HOVER, 235.4, 2.0),
+            (Token::NAV_SELECTED, 234.4, 2.0),
+            (Token::CARD_BORDER, 228.7, 2.0),
+            (Token::CARD_BORDER_HOVER_BOTTOM, 204.0, 2.0),
+            (Token::DIVIDER, 225.8, 2.0),
+            (Token::CONTROL_TRACK_STROKE, 134.4, 2.0),
+        ] {
+            let op_v = opaque_srgb(light_op.color(tok), light_bg);
+            let mc_v = mica_srgb(light_mc.color(tok), 243.0);
+            assert!(
+                (op_v - target).abs() <= tol,
+                "light opaque {tok:?} expected {target} +/- {tol}, got {op_v:.2}"
+            );
+            assert!(
+                (mc_v - target).abs() <= tol,
+                "light mica {tok:?} expected {target} +/- {tol}, got {mc_v:.2}"
+            );
+            assert!(
+                (op_v - mc_v).abs() <= 2.0,
+                "light opaque vs mica drift for {tok:?}: op={op_v:.2}, mica={mc_v:.2}"
+            );
+        }
+        // 浅色 CONTROL_PRESSED 必须保持半透明以保留 Mica 透传。
+        assert!(
+            light_op.color(Token::CONTROL_PRESSED).a > 0.0
+                && light_op.color(Token::CONTROL_PRESSED).a < 1.0
+        );
+
+        let dark_op = base_set.palette(ThemeKind::Dark);
+        let dark_mc = mica_set.palette(ThemeKind::Dark);
+        let dark_bg = dark_op.color(Token::SURFACE);
+        for (tok, target, tol) in [
+            (Token::CARD_BG, 43.0_f32, 1.5_f32),
+            (Token::CARD_BG_HOVER, 50.0, 1.5),
+            (Token::CARD_BG_PRESSED, 39.0, 1.5),
+            (Token::EXPANDER_CONTENT_BG, 39.0, 1.5),
+            (Token::CONTROL_FILL, 48.5, 2.0),
+            (Token::CONTROL_HOVER, 54.6, 2.0),
+            (Token::CONTROL_PRESSED, 30.0, 2.0),
+            (Token::HOVER, 45.0, 2.0),
+            (Token::PRESSED, 41.0, 2.0),
+            (Token::NAV_HOVER, 45.0, 2.0),
+            (Token::NAV_SELECTED, 45.0, 2.0),
+            (Token::CARD_BORDER_HOVER, 48.0, 2.0),
+            (Token::CARD_BORDER_HOVER_TOP, 52.5, 2.0),
+            (Token::CONTROL_STROKE, 52.5, 2.0),
+            (Token::DIVIDER, 44.5, 2.0),
+        ] {
+            let op_v = opaque_srgb(dark_op.color(tok), dark_bg);
+            let mc_v = mica_srgb(dark_mc.color(tok), 32.0);
+            assert!(
+                (op_v - target).abs() <= tol,
+                "dark opaque {tok:?} expected {target} +/- {tol}, got {op_v:.2}"
+            );
+            assert!(
+                (mc_v - target).abs() <= tol,
+                "dark mica {tok:?} expected {target} +/- {tol}, got {mc_v:.2}"
+            );
+            assert!(
+                (op_v - mc_v).abs() <= 2.0,
+                "dark opaque vs mica drift for {tok:?}: op={op_v:.2}, mica={mc_v:.2}"
+            );
+        }
+        // 深色 CONTROL_PRESSED 必须保持半透明并在透明 Mica 下完成 sRGB 校准。
+        assert!(
+            dark_op.color(Token::CONTROL_PRESSED).a > 0.0
+                && dark_op.color(Token::CONTROL_PRESSED).a < 1.0
+        );
+        assert_eq!(dark_mc.color(Token::CONTROL_PRESSED), c(0, 0, 0, 16));
+
+        // 深色（不透明 + 透明 Mica）下 NAV_HOVER 与 PRESSED 必须保持严格 8-bit 灰度单调性，防止量化碰撞。
+        for base_u8 in [32u8, 37u8] {
+            let bg = c(base_u8, base_u8, base_u8, 255);
+            let op_hover = opaque_srgb(dark_op.color(Token::NAV_HOVER), bg);
+            let op_pressed = opaque_srgb(dark_op.color(Token::PRESSED), bg);
+            assert!(
+                op_hover > op_pressed && op_pressed > f32::from(base_u8),
+                "dark opaque NAV_HOVER ({op_hover:.2}) > PRESSED ({op_pressed:.2}) > base ({base_u8})"
+            );
+            assert!(
+                (op_hover.round() as u8) > (op_pressed.round() as u8)
+                    && (op_pressed.round() as u8) > base_u8,
+                "dark opaque 8-bit monotonicity failed on base {base_u8}: hover={}, pressed={}",
+                op_hover.round() as u8,
+                op_pressed.round() as u8
+            );
+
+            let mc_hover = mica_srgb(dark_mc.color(Token::NAV_HOVER), f32::from(base_u8));
+            let mc_pressed = mica_srgb(dark_mc.color(Token::PRESSED), f32::from(base_u8));
+            assert!(
+                mc_hover > mc_pressed && mc_pressed > f32::from(base_u8),
+                "dark mica NAV_HOVER ({mc_hover:.2}) > PRESSED ({mc_pressed:.2}) > base ({base_u8})"
+            );
+            assert!(
+                (mc_hover.round() as u8) > (mc_pressed.round() as u8)
+                    && (mc_pressed.round() as u8) > base_u8,
+                "dark mica 8-bit monotonicity failed on base {base_u8}: hover={}, pressed={}",
+                mc_hover.round() as u8,
+                mc_pressed.round() as u8
+            );
+        }
     }
 }

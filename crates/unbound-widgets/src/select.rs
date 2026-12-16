@@ -564,7 +564,7 @@ pub fn emit_select_with_glyphs(
         Token::CONTROL_DISABLED_BG
     } else if control.phase == crate::PointerPhase::Pressed {
         // ComboBoxBackgroundPressed = ControlFillColorTertiary。
-        Token::SURFACE_SUNKEN
+        Token::CONTROL_PRESSED
     } else if state.open || control.phase == crate::PointerPhase::Hovered {
         // 悬停/展开态：`ControlFillColorSecondary`（深色模式较 `CONTROL_FILL` 提亮一档、浅色模式变暗一档）。
         Token::CONTROL_HOVER

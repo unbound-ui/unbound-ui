@@ -320,8 +320,7 @@ mod tests {
         let resolved = chrome.resolve(SurfaceContext::default());
         assert!(resolved.backdrop.is_none());
         assert_eq!(resolved.primitives.len(), 1);
-        assert!(resolved.primitives[0].opacity() < 1.0);
-        assert!(resolved.primitives[0].opacity() > 0.5);
+        assert_eq!(resolved.primitives[0].opacity(), 1.0);
     }
 
     #[test]

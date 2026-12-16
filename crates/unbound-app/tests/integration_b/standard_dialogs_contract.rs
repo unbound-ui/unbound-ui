@@ -2082,18 +2082,14 @@ fn alert_dialog_show_severity_badge_false_hides_header_badge() {
     let mut rt_with_badge = AppRuntime::new(BadgeToggleApp(true), Vec2::new(800.0, 600.0));
     let _ = rt_with_badge.frame(1.0 / 60.0);
     assert!(
-        rt_with_badge.scene().node_spans.get(&badge_key).is_some(),
+        rt_with_badge.scene().node_spans.contains_key(&badge_key),
         "default StandardAlertDialog must render header AlertSeverityBadge"
     );
 
     let mut rt_without_badge = AppRuntime::new(BadgeToggleApp(false), Vec2::new(800.0, 600.0));
     let _ = rt_without_badge.frame(1.0 / 60.0);
     assert!(
-        rt_without_badge
-            .scene()
-            .node_spans
-            .get(&badge_key)
-            .is_none(),
+        !rt_without_badge.scene().node_spans.contains_key(&badge_key),
         "StandardAlertDialog::show_severity_badge(false) must hide header AlertSeverityBadge"
     );
 }

@@ -158,7 +158,8 @@ impl SurfaceRecipe {
             },
             (SurfaceStyle::Acrylic, SurfaceRole::Card) => Self {
                 fill_token: Token::CARD_BG,
-                fill_opacity: if is_light { 0.72 } else { 0.68 },
+                // 卡片透明度由 CARD_BG* / EXPANDER_CONTENT_BG 语义令牌独占控制，避免着色器二次衰减（ADR-0128）。
+                fill_opacity: 1.0,
                 border_token: Token::CARD_BORDER,
                 border_width: 1.0,
                 top_highlight_token: Token::NONE,
@@ -219,7 +220,8 @@ impl SurfaceRecipe {
             },
             (SurfaceStyle::Translucent, SurfaceRole::Card) => Self {
                 fill_token: Token::CARD_BG,
-                fill_opacity: if is_light { 0.74 } else { 0.70 },
+                // 卡片透明度由 CARD_BG* / EXPANDER_CONTENT_BG 语义令牌独占控制，避免着色器二次衰减（ADR-0128）。
+                fill_opacity: 1.0,
                 border_token: Token::CARD_BORDER,
                 border_width: 1.0,
                 top_highlight_token: Token::NONE,
@@ -331,7 +333,7 @@ mod tests {
                 SurfaceRecipe::resolve(theme, SurfaceStyle::Acrylic, SurfaceRole::Card, true);
             assert_eq!(card.acrylic_preset, None);
             assert_eq!(card.effective_blur_radius(), None);
-            assert!(card.fill_opacity > 0.5 && card.fill_opacity < 1.0);
+            assert_eq!(card.fill_opacity, 1.0);
             assert_eq!(card.top_highlight_token, Token::NONE);
             assert_eq!(card.shadow_scale, 1.0);
 
@@ -374,7 +376,7 @@ mod tests {
                 let translucent =
                     SurfaceRecipe::resolve(theme, SurfaceStyle::Translucent, role, true);
                 assert_eq!(translucent.acrylic_preset, None);
-                if role == SurfaceRole::Dialog {
+                if matches!(role, SurfaceRole::Card | SurfaceRole::Dialog) {
                     assert_eq!(translucent.fill_opacity, 1.0);
                 } else {
                     assert!(translucent.fill_opacity > 0.5 && translucent.fill_opacity < 1.0);

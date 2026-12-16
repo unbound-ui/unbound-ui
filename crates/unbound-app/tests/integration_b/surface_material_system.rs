@@ -100,13 +100,13 @@ fn card_desc_follows_all_four_surface_styles_with_zero_blur_pass() {
         Vec2::new(800.0, 600.0),
     );
 
-    // 1. Acrylic: Card 使用半透明透底薄纱（无 FLYOUT_STROKE 顶高光），且 0 常驻模糊 Pass
+    // 1. Acrylic: Card 透明度由 CARD_BG* 令牌独占（ADR-0128 图元 opacity == 1.0，无 FLYOUT_STROKE 顶高光），且 0 常驻模糊 Pass
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.frame(0.016);
     assert!(rt.scene().backdrops.is_empty());
     let acrylic_prims = node_primitives(&rt, CARD_KEY);
     assert_eq!(acrylic_prims.len(), 1);
-    assert!(acrylic_prims[0].opacity() < 1.0);
+    assert_eq!(acrylic_prims[0].opacity(), 1.0);
     assert_ne!(acrylic_prims[0].shadow_blur, 0);
 
     // 2. Solid: 全不透明实色 + 海拔阴影 + 0 模糊
@@ -118,14 +118,14 @@ fn card_desc_follows_all_four_surface_styles_with_zero_blur_pass() {
     assert_eq!(solid_prims[0].opacity(), 1.0);
     assert_ne!(solid_prims[0].shadow_blur, 0);
 
-    // 3. Translucent: 半透明薄纱 + 0 模糊
+    // 3. Translucent: 透明度由 CARD_BG* 令牌独占（图元 opacity == 1.0）+ 0 模糊
     rt.context_mut()
         .set_surface_style(SurfaceStyle::Translucent);
     rt.frame(0.016);
     assert!(rt.scene().backdrops.is_empty());
     let translucent_prims = node_primitives(&rt, CARD_KEY);
     assert_eq!(translucent_prims.len(), 1);
-    assert!(translucent_prims[0].opacity() < 1.0);
+    assert_eq!(translucent_prims[0].opacity(), 1.0);
     assert_ne!(translucent_prims[0].shadow_blur, 0);
 
     // 4. Flat: 全不透明实色 + 阴影归零 + 0 模糊

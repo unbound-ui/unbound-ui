@@ -324,8 +324,9 @@ impl ThemeSet {
         Self::from_palettes(light, dark, high_contrast)
     }
 
-    /// 使用 Windows 11 原生 `AccentPalette` 槽位（深色 `Light2`/`Light1`/`Light3`，浅色 `Dark1`/`Dark2`/`Dark3`）
-    /// 1:1 注入系统强调色至当前主题集；高对比度调色板保持原样。
+    /// 使用 Windows 11 原生 `AccentPalette` 主槽位（深色 `Light2`、浅色 `Dark1`）并按 WinUI 3
+    /// `AccentFillColorSecondary/Tertiary`（90%/80% 混合基准底板）派生悬停/按压阶梯注入当前主题集；
+    /// 高对比度调色板保持原样。
     #[must_use]
     pub fn with_win11_accent_palette(
         self,
@@ -600,11 +601,25 @@ mod tests {
         let dark = themed.palette(ThemeKind::Dark);
         let light = themed.palette(ThemeKind::Light);
         assert_eq!(dark.color(Token::PRIMARY), pal.light2);
-        assert_eq!(dark.color(Token::PRIMARY_HOVER), pal.light1);
-        assert_eq!(dark.color(Token::PRIMARY_PRESSED), pal.light3);
+        assert!(
+            dark.color(Token::PRIMARY).luminance() > dark.color(Token::PRIMARY_HOVER).luminance()
+                && dark.color(Token::PRIMARY_HOVER).luminance()
+                    > dark.color(Token::PRIMARY_PRESSED).luminance(),
+            "dark AccentButton must darken monotonically: rest={}, hover={}, pressed={}",
+            dark.color(Token::PRIMARY).luminance(),
+            dark.color(Token::PRIMARY_HOVER).luminance(),
+            dark.color(Token::PRIMARY_PRESSED).luminance(),
+        );
         assert_eq!(light.color(Token::PRIMARY), pal.dark1);
-        assert_eq!(light.color(Token::PRIMARY_HOVER), pal.dark2);
-        assert_eq!(light.color(Token::PRIMARY_PRESSED), pal.dark3);
+        assert!(
+            light.color(Token::PRIMARY).luminance() < light.color(Token::PRIMARY_HOVER).luminance()
+                && light.color(Token::PRIMARY_HOVER).luminance()
+                    < light.color(Token::PRIMARY_PRESSED).luminance(),
+            "light AccentButton must brighten monotonically: rest={}, hover={}, pressed={}",
+            light.color(Token::PRIMARY).luminance(),
+            light.color(Token::PRIMARY_HOVER).luminance(),
+            light.color(Token::PRIMARY_PRESSED).luminance(),
+        );
         assert_eq!(
             themed.palette(ThemeKind::HighContrast),
             base.palette(ThemeKind::HighContrast)

@@ -3497,7 +3497,15 @@ pub fn draw_category_hub(
         let node = crate::target::id(crate::target::Target::ControlFilter(idx));
         let visual = canvas.visual(node, active);
         let fill = if active {
-            palette.primary
+            if visual.is_pressed() {
+                palette.primary_pressed
+            } else if visual.is_hovered() {
+                palette.primary_hover
+            } else {
+                palette.primary
+            }
+        } else if visual.is_pressed() {
+            palette.selection_fill
         } else if visual.is_hovered() {
             palette.primary_soft
         } else {
@@ -3553,6 +3561,8 @@ pub fn draw_category_hub(
     let t_visual = canvas.visual(t_node, t_active);
     let t_fill = if t_active {
         palette.warning_soft
+    } else if t_visual.is_pressed() {
+        palette.selection_fill
     } else if t_visual.is_hovered() {
         palette.primary_soft
     } else {
@@ -3634,7 +3644,15 @@ pub fn draw_category_hub(
     let all_onode = crate::target::id(crate::target::Target::ControlOriginFilter(0));
     let all_ovisual = canvas.visual(all_onode, all_oactive);
     let all_ofill = if all_oactive {
-        palette.primary
+        if all_ovisual.is_pressed() {
+            palette.primary_pressed
+        } else if all_ovisual.is_hovered() {
+            palette.primary_hover
+        } else {
+            palette.primary
+        }
+    } else if all_ovisual.is_pressed() {
+        palette.selection_fill
     } else if all_ovisual.is_hovered() {
         palette.primary_soft
     } else {
@@ -3703,7 +3721,15 @@ pub fn draw_category_hub(
         ));
         let visual = canvas.visual(node, active);
         let fill = if active {
-            palette.primary
+            if visual.is_pressed() {
+                palette.primary_pressed
+            } else if visual.is_hovered() {
+                palette.primary_hover
+            } else {
+                palette.primary
+            }
+        } else if visual.is_pressed() {
+            palette.selection_fill
         } else if visual.is_hovered() {
             palette.primary_soft
         } else {
@@ -3749,7 +3775,9 @@ pub fn draw_category_hub(
             let node =
                 crate::target::id(crate::target::Target::ContentNavCategory(cat.index() as u8));
             let visual = canvas.visual(node, false);
-            let fill = if visual.is_hovered() {
+            let fill = if visual.is_pressed() {
+                palette.selection_fill
+            } else if visual.is_hovered() {
                 palette.primary_soft
             } else {
                 palette.surface

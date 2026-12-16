@@ -584,11 +584,9 @@ pub fn shape_and_emit_settings_expander(
             PointerPhase::Pressed => (Token::CARD_BG_PRESSED, Token::CARD_BORDER_HOVER),
         }
     };
-    let hover_edge_opacity = if !disabled && control.phase == PointerPhase::Hovered {
-        1.0
-    } else {
-        0.0
-    };
+    // 单表面所有权（ADR-0132）：外框已携带 1px `CARD_BORDER` / `CARD_BORDER_HOVER` 描边，
+    // 顶/底边线保留 0 透明度占位图元以维持 24 态 `stable_shape` 图元数恒定，避免同像素双叠变黑。
+    let hover_edge_opacity = 0.0;
 
     let mut primitives = Vec::with_capacity(24 + desc.items.len() * 12);
     let mut payloads = Vec::with_capacity(64);
@@ -607,10 +605,16 @@ pub fn shape_and_emit_settings_expander(
         desc.total_height(),
     );
     let inner_r = (r - 1.0).max(0.0);
+    // 展开态外框描边严格锁定 `Token::CARD_BORDER`（对齐 interaction-states.md #1567/#1569）。
+    let outer_border = if is_open {
+        Token::CARD_BORDER
+    } else {
+        header_border
+    };
     let mut outer_chrome = SurfaceChrome::card(outer_r, z)
         .with_node(node)
         .with_corner_radii([r; 4])
-        .with_border_token(header_border)
+        .with_border_token(outer_border)
         .with_border_width(1.0)
         .with_override_opt(desc.surface_override);
     let header_chrome = if is_open {
@@ -1227,7 +1231,7 @@ mod tests {
         });
         collector.push(20, out);
         assert!(collector.backdrops.is_empty());
-        assert!(collector.primitives[0].opacity() < 1.0);
+        assert_eq!(collector.primitives[0].opacity(), 1.0);
 
         let locked = desc.with_surface_override(SurfaceOverride::Style(SurfaceStyle::Solid));
         let locked_out =
@@ -1322,9 +1326,10 @@ mod tests {
             pressed_bg.border_token_or_tex,
             u32::from(Token::CARD_BORDER_HOVER.raw())
         );
+        // 悬停顶/底边线保持 0 透明度占位，消除与外框同像素双叠变黑。
         assert_eq!(idle.primitives[0].z_and_opacity & 0xFFFF, 0);
-        assert_eq!(hovered.primitives[0].z_and_opacity & 0xFFFF, 0xFFFF);
-        assert_eq!(hovered.primitives[1].z_and_opacity & 0xFFFF, 0xFFFF);
+        assert_eq!(hovered.primitives[0].z_and_opacity & 0xFFFF, 0);
+        assert_eq!(hovered.primitives[1].z_and_opacity & 0xFFFF, 0);
         assert_eq!(pressed.primitives[0].z_and_opacity & 0xFFFF, 0);
 
         // 24 态 stable_shape 图元数恒定。
@@ -1362,9 +1367,10 @@ mod tests {
         assert_eq!(expanded_outer_idle.size, expanded_outer_hover.size);
         assert_eq!(expanded_outer_idle.fill_token_or_uv, u32::from(Token::NONE.raw()));
         assert_eq!(expanded_outer_hover.fill_token_or_uv, u32::from(Token::NONE.raw()));
+        // 展开态外框描边严格锁定 CARD_BORDER，不随头卡悬停变色。
         assert_eq!(
             expanded_outer_hover.border_token_or_tex,
-            u32::from(Token::CARD_BORDER_HOVER.raw())
+            u32::from(Token::CARD_BORDER.raw())
         );
         assert_eq!(
             expanded_header_hover.fill_token_or_uv,
@@ -1391,6 +1397,10 @@ mod tests {
         let expanded_header_pressed = expanded_pressed.surfaces[1].resolve(SurfaceContext::default()).primitives[0];
         let expanded_body_pressed = expanded_pressed.surfaces[2].resolve(SurfaceContext::default()).primitives[0];
         assert_eq!(expanded_outer_pressed.fill_token_or_uv, u32::from(Token::NONE.raw()));
+        assert_eq!(
+            expanded_outer_pressed.border_token_or_tex,
+            u32::from(Token::CARD_BORDER.raw())
+        );
         assert_eq!(
             expanded_header_pressed.fill_token_or_uv,
             u32::from(Token::CARD_BG_PRESSED.raw())

@@ -4456,6 +4456,11 @@ pub fn emit_navigation_view(
     let mut out = WidgetOutput::default();
     let effective_selected = state.effective_selected_id(desc);
     let hovered_id = state.hovered_item_id.or(desc.hovered_item_id);
+    let pressed_id = state.pending_click_item_id.or_else(|| {
+        (control.phase == crate::PointerPhase::Pressed)
+            .then_some(hovered_id)
+            .flatten()
+    });
     let disabled = control.disabled;
     let z = desc.z;
 
@@ -4966,6 +4971,7 @@ pub fn emit_navigation_view(
             row_hit_clip,
             effective_selected,
             hovered_id,
+            pressed_id,
             if control.focus_visible {
                 state.focused_item_id
             } else {
@@ -5175,6 +5181,7 @@ pub fn emit_navigation_view(
                 Some(list_vp),
                 effective_selected,
                 hovered_id,
+                pressed_id,
                 state.focused_item_id,
                 disabled,
                 1,
@@ -5258,6 +5265,7 @@ pub fn emit_navigation_view(
                 Some(list_vp),
                 effective_selected,
                 hovered_id,
+                pressed_id,
                 state.focused_item_id,
                 disabled,
                 1,
@@ -5700,6 +5708,7 @@ fn emit_navigation_row(
     hit_clip: Option<Rect>,
     effective_selected: Option<u64>,
     hovered_id: Option<u64>,
+    pressed_id: Option<u64>,
     focused_id: Option<u64>,
     disabled: bool,
     z: u16,
@@ -5782,6 +5791,7 @@ fn emit_navigation_row(
                 hit_clip,
                 effective_selected == Some(item.id),
                 hovered_id == Some(item.id),
+                pressed_id == Some(item.id),
                 focused_id == Some(item.id),
                 disabled || !item.is_enabled,
                 z,
@@ -5806,6 +5816,7 @@ fn emit_navigation_row(
                 None,
                 effective_selected == Some(item.id),
                 hovered_id == Some(item.id),
+                pressed_id == Some(item.id),
                 focused_id == Some(item.id),
                 disabled || !item.is_enabled,
                 z,
@@ -5832,6 +5843,7 @@ fn emit_navigation_row(
                 None,
                 effective_selected == Some(NAVIGATION_VIEW_SETTINGS_ID),
                 hovered_id == Some(NAVIGATION_VIEW_SETTINGS_ID),
+                pressed_id == Some(NAVIGATION_VIEW_SETTINGS_ID),
                 focused_id == Some(NAVIGATION_VIEW_SETTINGS_ID),
                 disabled,
                 z,
@@ -5882,6 +5894,7 @@ fn emit_interactive_nav_item(
     hit_clip: Option<Rect>,
     selected: bool,
     hovered: bool,
+    pressed: bool,
     focused: bool,
     disabled: bool,
     z: u16,
@@ -5891,6 +5904,10 @@ fn emit_interactive_nav_item(
     let collapsed = text_opacity <= 0.01;
     let row_fill = if disabled {
         Token::NONE
+    } else if pressed {
+        // Win11 导航项按压态使用校准后的 SubtleFillColorTertiary（Token::PRESSED）：
+        // Light 略回亮于 Hover（#EAEAEA -> #EDEDED），Dark 略回落于 Hover（#2D2D2D -> #292929）。
+        Token::PRESSED
     } else if selected && !is_top {
         // 顶部模式的选中态只画底部强调条，不铺胶囊底（与 WinUI 顶部导航一致）。
         Token::NAV_SELECTED
@@ -7518,6 +7535,60 @@ mod tests {
             fly_state.flyout_scroll_y > 0.0,
             "flyout_scroll_y must advance, got {}",
             fly_state.flyout_scroll_y
+        );
+    }
+
+    #[test]
+    fn navigation_view_item_pressed_uses_calibrated_pressed_token_in_both_themes() {
+        let desc = NavigationViewDesc::new(
+            Rect::new(0.0, 0.0, 1100.0, 420.0),
+            vec![
+                NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home")),
+                NavigationViewMenuItem::item(NavigationViewItem::new(2, "Settings")),
+            ],
+        )
+        .selected_item(Some(1))
+        .hovered_item(Some(2));
+        let mut state = NavigationViewState::from_desc(&desc);
+        let mut engine = TextEngine::new();
+        let mut cache = GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        let hovered = emit_navigation_view(1, &desc, ControlState::default(), &state, &mut ctx);
+        state.pending_click_item_id = Some(2);
+        let pressed = emit_navigation_view(
+            1,
+            &desc,
+            ControlState {
+                phase: crate::PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+            &state,
+            &mut ctx,
+        );
+
+        assert_eq!(hovered.output.primitives.len(), pressed.output.primitives.len());
+        assert!(
+            hovered
+                .output
+                .primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::NAV_HOVER.raw())),
+            "hovered nav item must emit NAV_HOVER"
+        );
+        assert!(
+            pressed
+                .output
+                .primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::PRESSED.raw())),
+            "pressed nav item must emit calibrated Token::PRESSED"
         );
     }
 }

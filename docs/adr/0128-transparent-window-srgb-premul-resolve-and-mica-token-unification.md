@@ -1,7 +1,7 @@
 # ADR 0128：透明窗口条件化 sRGB-Premul Resolve 契约与透明云母令牌归一
 
 - **Status**: accepted
-- **关联议题**：#1830（主 Spec）、#1831、#1834、#1933（字形线性等效修订 Spec）、#1934
+- **关联议题**：#1830（主 Spec）、#1831、#1834、#1933（字形线性等效修订 Spec）、#1934、#1953（双主题全量透明云母对偶校准与卡片透明解耦 Spec）、#1954
 - **演进关系**：与 `ADR-0085`（全局表面材质体系与 `SurfaceChrome`）互引，承接 `ADR-0112`（连续后景强度与高对比度/关透明降级）及 `ADR-0127`（瞬态亚克力明暗双主题配方）。
 
 ## Context
@@ -29,19 +29,21 @@
   - 对 `a >= 0.999999`（`a == 1.0` 不透明像素）严格恒等直通，避免任何 sRGB 往返误差；
   - 对 `0 < a < 1` 且无字形权重（`w <= 1e-6`）的纯 UI 像素先还原直通线性色 `straight_lin = clamp(src.rgb / a, 0.0, 1.0)`，转 sRGB 并按 `a` 预乘后经 `srgb_to_linear` 抵消硬件 sRGB 编码，使交换链字节严格满足 DWM 预乘协议：`Out_sRGB = C_sRGB * a + (1 - a) * Mica_sRGB`。
 
-### 2. 移除 `a = 1/255` hack 并归一透明云母 WinUI 3 sRGB Alpha 语义（#1834）
+### 2. 移除 `a = 1/255` hack 并升级为双主题全量透明云母 sRGB Alpha 对偶校准（#1834 / #1954）
 
-- 移除 `crates/unbound-theme/src/win11.rs` 中的 `apply_transparent_mica_dark_calibration`（`a = 1/255` 临时 hack），替换为 `apply_transparent_mica_srgb_calibration`：
-  - **深色透明云母**：在 `transparent_backdrop == true` 时将卡片、折叠展开体与导航选中态由不透明画布的线性 `veil` 映射回真实 WinUI 3 sRGB alpha（`CARD_BG = #0DFFFFFF`、`CARD_BG_HOVER = #14FFFFFF`、`CARD_BG_PRESSED = #08FFFFFF`、`EXPANDER_CONTENT_BG = #08FFFFFF`、`NAV_SELECTED = #0EFFFFFF`），在 `#202020` 云母上实测卡片抬升 `+11.4`（严格等价于既有 `+10..+13` 基线）。
-  - **浅色透明云母**：浅色调色板原生保持 WinUI 3 真实 sRGB alpha（`CARD_BG = 70%` 白纱、`EXPANDER_CONTENT_BG = 50%` 白纱、`CONTROL_HOVER = #80F9F9F9` 半透明白纱、`CONTROL_STROKE_STRONG = #72000000` 约 `0.447` 灰），在 sRGB-Premul Resolve Pass 下直接精准合成且绝不溢出 `#FFFFFF`。
+- 移除 `crates/unbound-theme/src/win11.rs` 中的 `apply_transparent_mica_dark_calibration`（`a = 1/255` 临时 hack），升级 `apply_transparent_mica_srgb_calibration(kind, entries)`、`Palette::with_transparent_mica_calibration` 与 `ThemeSet::with_transparent_mica_calibration` 为 **Light + Dark 全量 `light_base_veil` / `veil` / `dark_black_veil` 对偶校准**（`ThemeKind::HighContrast` 保持不变）：
+  - **深色透明云母**：在 `transparent_backdrop == true` 时，除卡片、折叠展开体与导航选中态（`CARD_BG = #0DFFFFFF`、`CARD_BG_HOVER = #14FFFFFF`、`CARD_BG_PRESSED = #08FFFFFF`、`EXPANDER_CONTENT_BG = #08FFFFFF`、`NAV_SELECTED = #0EFFFFFF`）外，全量补齐其余经 `veil(x)` / `dark_black_veil(x)` 线性反解的交互、控件、导航与边框令牌（`HOVER`、`PRESSED`、`DISABLED`、`NAV_HOVER`、`CONTROL_FILL`、`CONTROL_HOVER`、`CONTROL_PRESSED`、`CARD_BORDER_HOVER*`、`CONTROL_STROKE*`、`DIVIDER`、`FLYOUT_STROKE`、`PILL_INPUT_FILL`、`CHROME_SURFACE`、`ITEM_SELECTED_*`、`NAV_CONTENT_BG`、`INPUT_BG`、`INPUT_BORDER_HOVER`、`CONTROL_TRACK_STROKE`、`SCROLLBAR_THUMB`、`SWITCH_THUMB_OFF`、`CONTROL_DISABLED_BORDER`、`INFO_SOFT`、`GRID*`），彻底消除深色透明 Mica 下的反馈塌陷。
+  - **浅色透明云母**：白色半透明纱（`CARD_BG = 70%`、`CARD_BG_HOVER = #80F9F9F9`、`CARD_BG_PRESSED = #80F7F7F7`、`CONTROL_HOVER = #80F9F9F9`、`CONTROL_PRESSED = #80F5F5F5`、`EXPANDER_CONTENT_BG = 50%`）在 sRGB-Premul Resolve Pass 下直接精准合成且不溢出；全部经 `light_base_veil(x)` 线性预膨胀生成的黑纱令牌（`HOVER`、`PRESSED`、`DISABLED`、`NAV_HOVER`、`NAV_SELECTED`、`ITEM_SELECTED_*`、`CARD_BORDER*`、`CONTROL_STROKE*`、`NAV_CONTENT_STROKE`、`DIVIDER`、`CONTROL_TRACK_STROKE`、`SWITCH_THUMB_OFF`、`CONTROL_DISABLED_BORDER`、`INPUT_BORDER_HOVER`）在 `transparent_backdrop == true` 时统一还原为真实 WinUI 3 sRGB alpha `x`，彻底消除 DWM sRGB 混合下约 `2.1×` 过暗。
 - 同步清理 `ThemeSet::standard()` 浅色调色板残留的 4 个深色硬编码令牌（`CONTROL_STROKE`、`CONTROL_STROKE_SECONDARY`、`CONTROL_STROKE_STRONG`、`CONTROL_THUMB_ON`）。
 
-### 3. 解耦卡片悬停/按下语义令牌与下拉框鼠标展开边框（#1834）
+### 3. 卡片/控件/Subtle 交互语义令牌契约与 `SurfaceRole::Card` 透明解耦（#1834 / #1954）
 
 - 新增 `Token::CARD_BG_HOVER`（Slot 150）与 `Token::CARD_BG_PRESSED`（Slot 151）：
-  - 浅色对齐 WinUI 3 `CardBackgroundFillColorSecondary`（`#80F6F6F6`）与 `CardBackgroundFillColorTertiary`（`#60F0F0F0`）半透明柔白纱；
-  - 深色保持现行提亮/压暗薄纱（不透明画布 `veil(20)` / `veil(8)`，透明云母 `#14FFFFFF` / `#08FFFFFF`）。
-- `SettingsCard` 与 `SettingsExpander` 的悬停/按下底色统一消费 `Token::CARD_BG_HOVER` / `Token::CARD_BG_PRESSED`，彻底消除浅色卡片悬停改绘纯黑 `Token::HOVER` 导致的发灰发绿问题。
+  - 浅色校准为 `#80F9F9F9` / `#80F7F7F7` 半透明柔白纱，在 Opaque 与 Transparent Mica 下均精准命中 Win11 24H2 原生 `#F6F6F6 (246)` / `#F5F5F5 (245)`；
+  - 深色在不透明画布下校准为 `c(240,240,240,5)` / `c(225,225,225,2)`、透明云母下校准为 `#14FFFFFF` / `#08FFFFFF`，双管线均精准命中 `#323232 (50)` / `#272727 (39)`。
+- 新增 `Token::CONTROL_PRESSED`（Slot 153）对齐 WinUI 3 `ControlFillColorTertiary`（浅色 `#80F5F5F5` 双管线命中 `#F4F4F4`，深色暗纱双管线命中 `#1E1E1E`），供标准中性按钮与下拉框按压态消费并保留 Mica 透传；严格保留 `Token::SURFACE_SUNKEN` 原有不透明结构底板语义不变。
+- 校准 `Token::HOVER` / `Token::PRESSED` 对齐 WinUI 3 `SubtleFillColorSecondary` / `SubtleFillColorTertiary`（浅色 `#EAEAEA` / 略回亮 `#EDEDED`，深色 `#2D2D2D` / `#292929`）。
+- 声明式设置容器与底层 Widget（`SettingsCard` / `SettingsExpander` / `Collapsible` / `Accordion`）统一消费上述语义契约；同时在 `SurfaceRecipe::resolve` 中将 `(Acrylic | Translucent, SurfaceRole::Card)` 的 `fill_opacity` 统一设为 `1.0`，由 `CARD_BG*` / `EXPANDER_CONTENT_BG` 独占卡片透明度控制（不再被着色器二次乘算 `0.72 / 0.68`），使声明式层与 `SurfaceChrome::card` 像素 100% 归一。
 - `Select` 与 `ComboBox` 在鼠标点击展开态（`state.open`）保持 `Token::CONTROL_STROKE`（及底部 `CONTROL_STROKE_SECONDARY`），仅键盘 `focus_visible` 显示 `Token::OUTLINE_STRONG` 与双层焦点环。
 
 ### 4. 透明窗口抗锯齿字形线性等效 Resolve 契约（#1933 / #1934）
@@ -68,4 +70,4 @@
 - **成本与边界**：
   - 仅在透明 `PreMultiplied` 窗口路径额外分配一张同尺寸 `R8_UNORM` 附件（约 `1 byte/px`）及双附件管线缓存变体；
   - 比例线性等效求解以当前主题名义背板色 `Renderer::surface_color` 作为背景估计，当壁纸实际色调与名义云母存在色偏时仍保持亚像素级微小误差（典型 `±12/255` 色偏下 `< 3.3%`）。
-- **与 `ADR-0085` 联动**：`SurfaceChrome::card` 与 `SurfaceRecipe` 在透明云母与不透明窗口上共用同一套语义令牌契约，无需在控件层编写任何平台或透明态分支。
+- **与 `ADR-0085` 联动**：`SurfaceRecipe::resolve` 对 `(Acrylic | Translucent, SurfaceRole::Card)` 统一采用 `fill_opacity = 1.0`，卡片透明度完全由 `Token::CARD_BG*` / `Token::EXPANDER_CONTENT_BG` 自身承载（`Overlay` 与 `Panel` 角色维持原亚克力配方不变）；`SurfaceChrome::card` 与声明式层在透明云母与不透明窗口上共用同一套语义令牌契约，无需在控件层编写任何平台或透明态分支。
