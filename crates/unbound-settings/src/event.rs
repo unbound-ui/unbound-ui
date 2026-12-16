@@ -23,6 +23,7 @@ use unbound_widgets::{
 
 use unbound_app::prompt_decisions::PromptSuppressionScope;
 use unbound_app::{DevToolsPolicy, const_fnv1a_hash};
+use unbound_platform::FramePacingConfig;
 
 use super::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
 use super::reorder::SettingsSidebarReorderState;
@@ -31,7 +32,7 @@ use super::state::{
     AccentMode, BackdropPreferenceKind, DEFAULT_BACKDROP_STRENGTH,
     INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS, InstallArtifactOperation, InstallArtifactsPhase,
     MirrorRuleView, NetworkProfileMode, NetworkSettingsState, SettingsState, UpdateChannel,
-    sanitize_backdrop_strength,
+    sanitize_backdrop_strength, sanitize_frame_pacing_config,
 };
 
 /// 侧边导航栏滚动区的稳定持久化语义键（ADR-0062）。
@@ -44,12 +45,13 @@ pub const CONTENT_SCROLL_PERSIST_KEY: &str = "settings_system.content_scroll";
 pub const FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY: &str = "settings_system.search_results_scroll";
 
 /// 默认展开的核心设置折叠卡标识列表。
-pub const DEFAULT_EXPANDED_SECTIONS: [&str; 6] = [
+pub const DEFAULT_EXPANDED_SECTIONS: [&str; 7] = [
     "appearance.theme",
     "appearance.accent",
     "appearance.corner_system",
     "background.mode",
     "display.scale",
+    "display.frame_pacing",
     "motion.effects",
 ];
 
@@ -102,6 +104,8 @@ pub enum SettingsEvent {
     UiScaleChanged(f32),
     /// 变更字体族与字号缩放配置。
     FontChanged(FontSettings),
+    /// 变更帧率节拍、主动交互低延迟、呈现同步模式与后台失焦降帧配置（ADR-0136）。
+    FramePacingChanged(FramePacingConfig),
     /// 变更当前显示语言的 BCP-47 标签。
     LocaleChanged(String),
     /// 变更日期与时间显示格式配置（四维正交设置整体归约）。
@@ -725,6 +729,9 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
         SettingsEvent::FontChanged(font) => {
             state.display.font = font.clone();
         }
+        SettingsEvent::FramePacingChanged(config) => {
+            state.display.frame_pacing = sanitize_frame_pacing_config(*config);
+        }
         SettingsEvent::LocaleChanged(tag) => {
             let trimmed = tag.trim();
             if !trimmed.is_empty() {
@@ -897,6 +904,7 @@ pub fn apply_settings_to_context(
     ctx.set_ui_font_family(state.display.font.ui_font_family.clone());
     ctx.set_mono_font_family(state.display.font.mono_font_family.clone());
     let _ = ctx.set_font_scale(state.display.font.clamped_scale());
+    ctx.set_frame_pacing_config(state.display.sanitized_frame_pacing());
     ctx.apply_motion_settings(&state.motion);
     ctx.apply_loading_feedback_settings(&state.prompts_and_behavior.loading_feedback);
     ctx.set_single_click_cooldown_ms(state.prompts_and_behavior.single_click_cooldown_ms);

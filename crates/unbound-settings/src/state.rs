@@ -8,6 +8,7 @@ use unbound_app::DevToolsPolicy;
 use unbound_app::prompt_decisions::PromptDecisionStore;
 use unbound_input::FocusVisualPolicy;
 use unbound_math::color::Color;
+use unbound_platform::{FramePacingConfig, FrameRateCap, InteractiveFrameRateCap, MIN_FPS_LIMIT};
 use unbound_theme::{
     AccentBrand, BackgroundSettings, CornerSettings, DEFAULT_OUTLINE_OUTSET_GAP,
     DEFAULT_OUTLINE_PRIMARY_WIDTH, DateTimeFormatSettings, FontSettings, LoadingFeedbackSettings,
@@ -274,7 +275,182 @@ impl AppearanceSettings {
     }
 }
 
-/// 显示缩放与字体设置。
+/// 帧率上限设置允许的最大显式 FPS 数值（与显示器探测上限 `1000 Hz` 对齐）。
+pub const MAX_FRAME_PACING_FPS_CAP: u32 = 1000;
+/// 主动交互短尾衰减允许的最大毫秒数。
+pub const MAX_INTERACTIVE_TAIL_MS: u64 = 5_000;
+/// 失焦空闲降帧宽限期允许的最大毫秒数。
+pub const MAX_IDLE_GRACE_MS: u64 = 60_000;
+
+/// 规范化并钳制帧率调度配置中的各项数值边界，避免非法 0 值或极端配置污染节拍器。
+#[must_use]
+pub fn sanitize_frame_pacing_config(mut config: FramePacingConfig) -> FramePacingConfig {
+    config.base_cap = match config.base_cap {
+        FrameRateCap::MatchDisplay => FrameRateCap::MatchDisplay,
+        FrameRateCap::Fixed(fps) => {
+            FrameRateCap::Fixed(fps.clamp(MIN_FPS_LIMIT, MAX_FRAME_PACING_FPS_CAP))
+        }
+        FrameRateCap::Unlimited => FrameRateCap::Unlimited,
+    };
+    config.interactive_cap = match config.interactive_cap {
+        InteractiveFrameRateCap::MatchDisplay => InteractiveFrameRateCap::MatchDisplay,
+        InteractiveFrameRateCap::FollowInputWithCap(fps) => {
+            InteractiveFrameRateCap::FollowInputWithCap(
+                fps.clamp(MIN_FPS_LIMIT, MAX_FRAME_PACING_FPS_CAP),
+            )
+        }
+        InteractiveFrameRateCap::Unlimited => InteractiveFrameRateCap::Unlimited,
+    };
+    config.interactive_tail_ms = config.interactive_tail_ms.min(MAX_INTERACTIVE_TAIL_MS);
+    config.unfocused_idle_fps = config
+        .unfocused_idle_fps
+        .map(|fps| fps.clamp(MIN_FPS_LIMIT, MAX_FRAME_PACING_FPS_CAP));
+    config.idle_grace_ms = config.idle_grace_ms.min(MAX_IDLE_GRACE_MS);
+    config
+}
+
+mod frame_pacing_serde {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use unbound_gpu::PresentSyncMode;
+    use unbound_platform::{
+        DEFAULT_INTERACTIVE_FPS_CAP, DEFAULT_INTERACTIVE_TAIL_MS, FramePacingConfig, FrameRateCap,
+        InteractiveFrameRateCap,
+    };
+
+    use super::sanitize_frame_pacing_config;
+
+    #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+    #[serde(tag = "kind", content = "fps", rename_all = "snake_case")]
+    enum FrameRateCapRepr {
+        #[default]
+        MatchDisplay,
+        Fixed(u32),
+        Unlimited,
+    }
+
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[serde(tag = "kind", content = "fps", rename_all = "snake_case")]
+    enum InteractiveFrameRateCapRepr {
+        MatchDisplay,
+        FollowInputWithCap(u32),
+        Unlimited,
+    }
+
+    impl Default for InteractiveFrameRateCapRepr {
+        fn default() -> Self {
+            Self::FollowInputWithCap(DEFAULT_INTERACTIVE_FPS_CAP)
+        }
+    }
+
+    #[derive(Copy, Clone, Debug, Default, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum PresentSyncModeRepr {
+        #[default]
+        Auto,
+        StrictVSync,
+        LowLatencyTearing,
+    }
+
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[serde(default)]
+    struct FramePacingConfigRepr {
+        base_cap: FrameRateCapRepr,
+        low_latency_interaction: bool,
+        interactive_cap: InteractiveFrameRateCapRepr,
+        interactive_tail_ms: u64,
+        present_sync_mode: PresentSyncModeRepr,
+        unfocused_idle_fps: Option<u32>,
+        idle_grace_ms: u64,
+        suspend_when_occluded: bool,
+        suspend_when_minimized: bool,
+    }
+
+    impl Default for FramePacingConfigRepr {
+        fn default() -> Self {
+            Self {
+                base_cap: FrameRateCapRepr::MatchDisplay,
+                low_latency_interaction: true,
+                interactive_cap: InteractiveFrameRateCapRepr::FollowInputWithCap(
+                    DEFAULT_INTERACTIVE_FPS_CAP,
+                ),
+                interactive_tail_ms: DEFAULT_INTERACTIVE_TAIL_MS,
+                present_sync_mode: PresentSyncModeRepr::Auto,
+                unfocused_idle_fps: None,
+                idle_grace_ms: 500,
+                suspend_when_occluded: true,
+                suspend_when_minimized: true,
+            }
+        }
+    }
+
+    pub fn serialize<S>(config: &FramePacingConfig, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let sanitized = sanitize_frame_pacing_config(*config);
+        let repr = FramePacingConfigRepr {
+            base_cap: match sanitized.base_cap {
+                FrameRateCap::MatchDisplay => FrameRateCapRepr::MatchDisplay,
+                FrameRateCap::Fixed(fps) => FrameRateCapRepr::Fixed(fps),
+                FrameRateCap::Unlimited => FrameRateCapRepr::Unlimited,
+            },
+            low_latency_interaction: sanitized.low_latency_interaction,
+            interactive_cap: match sanitized.interactive_cap {
+                InteractiveFrameRateCap::MatchDisplay => InteractiveFrameRateCapRepr::MatchDisplay,
+                InteractiveFrameRateCap::FollowInputWithCap(fps) => {
+                    InteractiveFrameRateCapRepr::FollowInputWithCap(fps)
+                }
+                InteractiveFrameRateCap::Unlimited => InteractiveFrameRateCapRepr::Unlimited,
+            },
+            interactive_tail_ms: sanitized.interactive_tail_ms,
+            present_sync_mode: match sanitized.present_sync_mode {
+                PresentSyncMode::Auto => PresentSyncModeRepr::Auto,
+                PresentSyncMode::StrictVSync => PresentSyncModeRepr::StrictVSync,
+                PresentSyncMode::LowLatencyTearing => PresentSyncModeRepr::LowLatencyTearing,
+            },
+            unfocused_idle_fps: sanitized.unfocused_idle_fps,
+            idle_grace_ms: sanitized.idle_grace_ms,
+            suspend_when_occluded: sanitized.suspend_when_occluded,
+            suspend_when_minimized: sanitized.suspend_when_minimized,
+        };
+        repr.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<FramePacingConfig, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let repr = FramePacingConfigRepr::deserialize(deserializer)?;
+        let raw = FramePacingConfig {
+            base_cap: match repr.base_cap {
+                FrameRateCapRepr::MatchDisplay => FrameRateCap::MatchDisplay,
+                FrameRateCapRepr::Fixed(fps) => FrameRateCap::Fixed(fps),
+                FrameRateCapRepr::Unlimited => FrameRateCap::Unlimited,
+            },
+            low_latency_interaction: repr.low_latency_interaction,
+            interactive_cap: match repr.interactive_cap {
+                InteractiveFrameRateCapRepr::MatchDisplay => InteractiveFrameRateCap::MatchDisplay,
+                InteractiveFrameRateCapRepr::FollowInputWithCap(fps) => {
+                    InteractiveFrameRateCap::FollowInputWithCap(fps)
+                }
+                InteractiveFrameRateCapRepr::Unlimited => InteractiveFrameRateCap::Unlimited,
+            },
+            interactive_tail_ms: repr.interactive_tail_ms,
+            present_sync_mode: match repr.present_sync_mode {
+                PresentSyncModeRepr::Auto => PresentSyncMode::Auto,
+                PresentSyncModeRepr::StrictVSync => PresentSyncMode::StrictVSync,
+                PresentSyncModeRepr::LowLatencyTearing => PresentSyncMode::LowLatencyTearing,
+            },
+            unfocused_idle_fps: repr.unfocused_idle_fps,
+            idle_grace_ms: repr.idle_grace_ms,
+            suspend_when_occluded: repr.suspend_when_occluded,
+            suspend_when_minimized: repr.suspend_when_minimized,
+        };
+        Ok(sanitize_frame_pacing_config(raw))
+    }
+}
+
+/// 显示缩放、字体与帧率调度设置。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DisplaySettings {
@@ -282,6 +458,9 @@ pub struct DisplaySettings {
     pub ui_scale: f32,
     /// 界面与等宽字体族及字号缩放设置。
     pub font: FontSettings,
+    /// 动态帧率节拍与低延迟主动交互调度配置（ADR-0136）。
+    #[serde(default, with = "frame_pacing_serde")]
+    pub frame_pacing: FramePacingConfig,
 }
 
 impl Default for DisplaySettings {
@@ -289,6 +468,7 @@ impl Default for DisplaySettings {
         Self {
             ui_scale: 1.0,
             font: FontSettings::default(),
+            frame_pacing: FramePacingConfig::default(),
         }
     }
 }
@@ -303,6 +483,12 @@ impl DisplaySettings {
         } else {
             1.0
         }
+    }
+
+    /// 返回经过合法边界清洗后的帧率调度配置。
+    #[must_use]
+    pub fn sanitized_frame_pacing(&self) -> FramePacingConfig {
+        sanitize_frame_pacing_config(self.frame_pacing)
     }
 }
 
