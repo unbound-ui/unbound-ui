@@ -1,7 +1,7 @@
 # ADR 0132：单一底板所有权与零同色叠压契约
 
 - **Status**: accepted
-- **关联议题**：#1871（主 Spec）、#1872、#1873、#1874
+- **关联议题**：#1871（主 Spec）、#1872、#1873、#1874；#1982（浅色主题 UX 收敛 Spec）、#1986
 - **演进关系**：补充 `ADR-0085`（全局表面材质体系与 `SurfaceChrome`）与 `ADR-0111`（检查器真 3D 爆炸视图管线），承接 `ADR-0008` / `ADR-0024`（24 态恒定图元数 `stable_shape` 与壳层融合标签栏契约）及 `ADR-0128`（透明窗口 sRGB-Premul Resolve 与云母令牌归一）。
 
 ## Context
@@ -30,10 +30,11 @@
   - `ScrollViewer` 与 `ScrollPresenter` 默认透明无边框（`Token::NONE`），新增显式 opt-in 开关 `show_card_chrome: bool`（默认 `false`）供卡片态展示按需启用；
   - `WorkspacePaneFrameWidget` 在 `depth == 0` 且单窗格（`!is_split`）时跳过 `SurfaceChrome::panel` 全幅底板发射（零 `AcrylicPreset::Pane` 模糊），仅保留聚焦外扩选框，由内部页面独占底板；仅在多窗格分屏（`is_split == true`）或嵌套层级（`depth > 0`）时按 `NestedFrameMetrics` 绘制层级语义底板与 1px 结构边。
 
-### 2. 融合标签栏无底部横带独立浮起模式（#1873）
+### 2. 融合标签栏底线默认隐藏与无底部横带独立浮起模式（#1873 / #1986）
 
-- 在 `TabView` 的 `ShellChrome` 样式下提供显式「无底部横带」独立浮起选中标签配置，默认保持既有 attached 融合行为以向后兼容 `ADR-0024` Parity 基线；
-- 启用无底部横带模式后，取消底部外凹圆角、闭合底边 1px 分隔线，并将选中标签底色切换为与窗口底色有清晰明度区分的语义表面（如 `SURFACE_RAISED` / `CARD_BG`），彻底消除去掉地址栏背景带后的色阶断层。
+- 在 `TabView` 的 `ShellChrome` 样式下提供显式「无底部横带」独立浮起选中标签配置（`shell_detached_chrome`），并默认隐藏 `ShellChrome` 贯通底线（`TabsDesc::shell_bottom_divider: bool = false`，涵盖附着态与 `shell_detached_chrome` 独立浮起态），避免在浅色主题无底带标题栏下出现多余 1px 灰色横线；
+- 隐藏底线时，`emit_tabs_strip` 仍**保留全部 3 个图元槽位**（1 个底板 + 2 条 `PrimType::Line`）并仅将两条底线 `opacity` 置为 `0.0`，以 100% 守住 `ADR-0008` / `ADR-0024` 的 24 态恒定图元数（`stable_shape`）并自动享受本 ADR §3 的透明占位图元豁免；需要显式附着或闭合底线的下游页面可通过 `.with_shell_bottom_divider(true)` 按需开启；`TabViewStyle::Standard` 维持既有默认 1px 底线不变；
+- 启用无底部横带模式后，取消底部外凹圆角并将选中标签底色切换为与窗口底色有清晰明度区分的语义表面（如 `SURFACE_RAISED` / `CARD_BG`），彻底消除去掉地址栏背景带后的色阶断层。
 
 ### 3. 透明占位图元豁免、爆炸视图诊断与跨仓防回归门禁（#1874）
 

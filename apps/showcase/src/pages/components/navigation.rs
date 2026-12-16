@@ -28,15 +28,16 @@ use unbound_widgets::segmented::{
     SegmentedDesc, SegmentedTokens, emit_segmented_frame, emit_segmented_segment,
 };
 use unbound_widgets::step_bar_wizard::{StepBarWizardDesc, emit_step_bar_wizard_with_shaper};
+use unbound_widgets::tab_strip_actions::TabStripAction;
 use unbound_widgets::tabs::{
-    TabViewStyle, TabWidthMode, TabsDesc, TabsState, emit_tabs_with_control_states, tab_add_node,
-    tab_close_node, tab_item_node,
+    TabViewStyle, TabWidthMode, TabsDesc, TabsState, emit_tabs_with_action_control_states,
+    tab_add_dropdown_node, tab_add_node, tab_close_node, tab_item_node, tab_trailing_action_node,
 };
 use unbound_widgets::text_input::TextEditState;
 use unbound_widgets::title_bar_widget::{TitleBarWidgetDesc, emit_title_bar_widget_with_shaper};
 use unbound_widgets::{
     ControlState, HoverPreviewTarget, Placement, PointerPhase, TabHoverPreviewCardDesc,
-    TabPreviewMedia, WidgetCatalogId, WidgetOutput, emit_tab_hover_preview_card,
+    TabPreviewMedia, WidgetCatalogId, WidgetIcon, WidgetOutput, emit_tab_hover_preview_card,
 };
 
 use crate::canvas::{AlignX, AlignY};
@@ -64,6 +65,8 @@ const KNOBS_TAB_VIEW: &[KnobSpec] = &[
     KnobSpec::segmented("Transition", &["SingleEnter", "DualSlide", "CrossFade"], 0),
     KnobSpec::segmented("MountPolicy", &["LazyKeepAlive", "Eager", "LazyUnmount"], 0),
     KnobSpec::toggle("HoverPreview", true),
+    KnobSpec::toggle("ShellBottomLine", false),
+    KnobSpec::toggle("StripActions", true),
 ];
 
 const KNOBS_PIVOT: &[KnobSpec] = &[
@@ -142,7 +145,7 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
             "let host = ContentTransitionHostDesc::navigation(pages, active_id, pane_mode)\n    .with_default_mount_policy(MountPolicy::lazy_keep_alive(Some(4)));\nview.content_transition_host(host_key, host, |ui, page_id| render_page(ui, page_id));",
         ),
         WidgetCatalogId::TabView => Some(
-            "let host = ContentTransitionHostDesc::tabs(pages, active_tab_id)\n    .with_default_mount_policy(MountPolicy::lazy_keep_alive(Some(4)));\nview.content_transition_host(host_key, host, |ui, tab_id| render_tab(ui, tab_id));",
+            "let desc = TabsDesc::new(rect, &[\"One\", \"Two\"])\n    .with_style(TabViewStyle::ShellChrome)\n    .with_trailing_actions(vec![\n        TabStripAction::new_tab(),\n        TabStripAction::Separator,\n        TabStripAction::tab_list_dropdown(\"New tab options\"),\n        TabStripAction::icon_button(1, WidgetIcon::Fluent(FluentIcon::PanelLeft), \"Split view\"),\n    ]);\nview.tabs(tabs_key, desc);",
         ),
         WidgetCatalogId::Pivot => Some(
             "let desc = PivotDesc::new(rect, &[\"Overview\", \"Activity\", \"Settings\"])\n    .with_gap(12.0)\n    .with_selected(0);\nemit_pivot_item(item_node, &desc, idx, item_state, &quads);",
@@ -568,10 +571,14 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         1 => TabWidthMode::adaptive_default(),
         _ => TabWidthMode::Fixed,
     };
+    const SHOWCASE_SPLIT_ACTION_ID: u64 = 1;
+
     let closable = ctx.knob_on(3);
     let addable = ctx.knob_on(4);
     let (transition_mode, transition_label) = transition_mode_from_knob(knob_index(ctx, 5));
     let (mount_policy, mount_label) = mount_policy_from_knob(knob_index(ctx, 6));
+    let shell_bottom_divider = ctx.knob_on(8);
+    let show_strip_actions = ctx.knob_on(9);
 
     let bar_h = stage.size.y.min(36.0);
     let mut desc = TabsDesc::new(
@@ -579,9 +586,22 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         &title_refs,
     )
     .with_style(style)
+    .with_shell_bottom_divider(shell_bottom_divider)
     .with_width_mode(width_mode)
     .with_addable(addable);
     desc.closable = closable;
+    if addable && show_strip_actions {
+        desc = desc.with_trailing_actions(vec![
+            TabStripAction::new_tab(),
+            TabStripAction::Separator,
+            TabStripAction::tab_list_dropdown("New tab options"),
+            TabStripAction::icon_button(
+                SHOWCASE_SPLIT_ACTION_ID,
+                WidgetIcon::Fluent(FluentIcon::PanelLeft),
+                "Split view",
+            ),
+        ]);
+    }
 
     let tabs_state = TabsState::new(active);
     let tab_states: Vec<_> = (0..desc.count())
@@ -596,27 +616,51 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                 .control_state(ctx.part(100 + idx as u16), state.disabled, false)
         })
         .collect();
-    let add_state = ctx
+    let add_raw = tab_add_node(node);
+    let dropdown_raw = tab_add_dropdown_node(node);
+    let split_raw = tab_trailing_action_node(node, SHOWCASE_SPLIT_ACTION_ID);
+    let add_part = ctx.part(200);
+    let dropdown_part = ctx.part(201);
+    let split_part = ctx.part(202);
+    let add_state = ctx.canvas.control_state(add_part, state.disabled, false);
+    let dropdown_state = ctx
         .canvas
-        .control_state(ctx.part(200), state.disabled, false);
+        .control_state(dropdown_part, state.disabled, false);
+    let split_state = ctx.canvas.control_state(split_part, state.disabled, false);
 
     let mut text_ctx = ctx.canvas.text_ctx(1);
-    let mut out = emit_tabs_with_control_states(
+    let mut out = emit_tabs_with_action_control_states(
         node,
         &desc,
         &tabs_state,
         &mut text_ctx,
         |idx| tab_states[idx],
         |idx| close_states[idx],
-        add_state,
+        |action_key| {
+            if action_key == add_raw {
+                add_state
+            } else if action_key == dropdown_raw {
+                dropdown_state
+            } else if action_key == split_raw {
+                split_state
+            } else {
+                ControlState::idle()
+            }
+        },
     );
 
     // 将内部子节点键映射为稳定的 `Target::Demo` 部件号，供 hover 与点击路由。
-    let add_raw = tab_add_node(node);
-    let add_part = ctx.part(200);
     for hit in &mut out.sub_hits {
         if hit.node == add_raw {
             hit.node = add_part;
+            continue;
+        }
+        if hit.node == dropdown_raw {
+            hit.node = dropdown_part;
+            continue;
+        }
+        if hit.node == split_raw {
+            hit.node = split_part;
             continue;
         }
         for idx in 0..desc.count() {

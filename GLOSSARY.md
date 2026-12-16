@@ -1914,3 +1914,7 @@ Tier B 多部件刚体图标在 `IconLayer` 上的归一化动态刚体变换（
 ## InstallArtifactsProtocol
 
 `unbound-ui` 与 `unbound-installer` 之间用于彻底消除跨仓 Cargo 循环依赖的版本化声明式 CLI + JSON 维护协议（当前 `protocol_version = 1`，见 `ADR-0135` 与 `unbound-installer` `ADR-0005`）。由安装目录留存的维护代理（`uninstall.exe` / `uninstall`）提供 `artifacts query --json` 与 `artifacts apply --plan-file <p> --result-file <r>` 两个无头子命令，承载 `ArtifactsQueryResponse`、`ArtifactsApplyPlan` 与 `ArtifactsApplyResult`（含未知字段前向兼容、双层 i18n `builtin_i18n_key` + `LocalizedText` 兜底及 `ElevationCancelled` 语义），严禁将原始 `[[registry_entries]]` 一对一自动暴露为 UI 开关。
+
+## TabStripAction
+
+标签栏水平与垂直操作区的共享声明式动作枚举（`crates/unbound-widgets/src/tab_strip_actions.rs`，`NewTab` / `TabListDropdown` / `Separator` / `IconButton`），配套统一 `4px` 全圆角（`TAB_STRIP_ACTION_RADIUS = BUTTON_RADIUS`）、复用 `ButtonVariant::Icon` 语义色的 5 态紧凑图标按钮图元发射器（`emit_tab_strip_action_button`）与两侧各 `2px` 呼吸间隙的 `1px` `Token::DIVIDER` 分隔线（`emit_tab_strip_divider`）。它被 `TabsDesc`（`leading_actions` / `trailing_actions`）、`WorkspaceTabStripWidget` 与 `VerticalTabStripWidget`（`header_actions` / `footer_actions`）共同复用，使水平与垂直标签栏在视觉圆角、静默态透明、悬停/按下反馈与 `AppContext::take_tab_action_request` 运行时锚点路由上保持完全一致。

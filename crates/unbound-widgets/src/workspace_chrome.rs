@@ -24,17 +24,17 @@ use crate::primitive::{
     curve_stroke, glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline,
     surface,
 };
-use crate::shell::{WidgetIcon, icon_badge_rect, icon_motion_action};
+use crate::shell::{WidgetIcon, icon_badge_rect};
+use crate::tab_strip_actions::{TabStripActionButtonSpec, emit_tab_strip_action_button};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS};
 use crate::title_bar::{
     TITLE_BAR_CAPTION_Z, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MIN_DRAG_WIDTH,
 };
 use crate::{
-    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent,
-    WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
+    AlignX, AlignY, ControlState, OverlaySurface, PointerPhase, TextCtx, UiWidget,
+    WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
-use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
 // ============================================================================
 // 1. 6 级窗口标准 Z 序插槽契约
@@ -1308,6 +1308,12 @@ pub struct WorkspaceTabStripWidget {
     pub interaction_blocked: bool,
     /// 慢拖成组 400ms 预览态的目标槽位与预分配组色 `(slot_id, rgba)`。
     pub group_merge_preview: Option<(u64, [u8; 4])>,
+    /// 当前指针悬停的标签栏操作按钮节点键（供 `+` / `v` / 溢出按钮复用共享悬停态）。
+    pub hovered_action_node: Option<u64>,
+    /// 当前指针按下的标签栏操作按钮节点键（供 `+` / `v` / 溢出按钮复用共享按压态）。
+    pub pressed_action_node: Option<u64>,
+    /// 当前获得键盘可见焦点的标签栏操作按钮节点键。
+    pub focused_action_node: Option<u64>,
 }
 
 impl WorkspaceTabStripWidget {
@@ -1330,6 +1336,9 @@ impl WorkspaceTabStripWidget {
             opacity: 1.0,
             interaction_blocked: false,
             group_merge_preview: None,
+            hovered_action_node: None,
+            pressed_action_node: None,
+            focused_action_node: None,
         }
     }
 
@@ -1357,6 +1366,43 @@ impl WorkspaceTabStripWidget {
             opacity: 1.0,
             interaction_blocked: false,
             group_merge_preview: None,
+            hovered_action_node: None,
+            pressed_action_node: None,
+            focused_action_node: None,
+        }
+    }
+
+    /// 注入操作按钮的悬停/按压/键盘焦点节点键，驱动共享 4px 图标按钮五态反馈。
+    #[must_use]
+    pub const fn with_action_pointer_state(
+        mut self,
+        hovered_action_node: Option<u64>,
+        pressed_action_node: Option<u64>,
+        focused_action_node: Option<u64>,
+    ) -> Self {
+        self.hovered_action_node = hovered_action_node;
+        self.pressed_action_node = pressed_action_node;
+        self.focused_action_node = focused_action_node;
+        self
+    }
+
+    /// 按节点键解析当前标签栏操作按钮的五态 [`ControlState`]。
+    #[must_use]
+    fn action_control_state(&self, action_key: u64) -> ControlState {
+        let phase = if self.pressed_action_node == Some(action_key) {
+            PointerPhase::Pressed
+        } else if self.hovered_action_node == Some(action_key) {
+            PointerPhase::Hovered
+        } else {
+            PointerPhase::Idle
+        };
+        let focused = self.focused_action_node == Some(action_key);
+        ControlState {
+            phase,
+            focused,
+            focus_visible: focused,
+            disabled: self.interaction_blocked,
+            selected: false,
         }
     }
 
@@ -2002,53 +2048,44 @@ impl UiWidget for WorkspaceTabStripWidget {
             }
         }
 
-        // 最后一个固定标签与第一个普通标签之间的垂直分隔线。
+        // 最后一个固定标签与第一个普通标签之间的垂直分隔线（采用柔和的 Token::DIVIDER）。
         if let Some(div_rect) = strip_layout.pinned_divider_rect {
             let div_z = card_z.saturating_add(5);
-            let mut div_prim = surface(div_rect, 0.5, Token::OUTLINE_STRONG, div_z);
+            let mut div_prim = surface(div_rect, 0.5, Token::DIVIDER, div_z);
             div_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(div_z, opacity);
             out.primitives.push(div_prim);
         }
 
-        // 右侧溢出下拉清单触发钮（仅在窄分屏溢出时发射）。
+        // 右侧溢出下拉清单触发钮（仅在窄分屏溢出时发射，复用共享 4px 全圆角图标按钮原语）。
         if let Some(ov_rect) = strip_layout.overflow_button_rect {
             let ov_key = workspace_tab_overflow_node(self.group_key);
             let ov_z = base_z.saturating_add(35);
-            let mut ov_prim = outlined(
-                ov_rect,
-                4.0,
-                Token::CONTROL_FILL,
-                Token::CONTROL_STROKE,
-                1.0,
-                0.0,
-                ov_z,
-            );
-            ov_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(ov_z, opacity);
-            out.primitives.push(ov_prim);
-            let shaped =
-                text_ctx.shape_line("v", ov_rect, 11.0, 500, AlignX::Center, AlignY::Middle);
-            glyphs(
-                &shaped,
-                Token::TEXT_PRIMARY,
-                ov_z.saturating_add(2),
-                &mut out.primitives,
-                &mut out.payloads,
-            );
-            if !self.interaction_blocked {
-                out.sub_hits.push(
-                    HitRegion::new(ov_key, hit_layer, u32::from(ov_z), ov_rect)
-                        .with_cursor(CursorKind::Pointer),
-                );
+            let ov_icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
+            let ov_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                node: ov_key,
+                rect: ov_rect,
+                icon: &ov_icon,
+                icon_size: 12.0,
+                accessible_name: "More tabs",
+                control: self.action_control_state(ov_key),
+                toggled: false,
+                z: ov_z,
+                hit_layer,
+                opacity,
+                motion_slot: 0,
+                trigger_node: Some(ov_key),
+                icon_color: Some(Token::TEXT_PRIMARY),
+            });
+            if let Some(hit) = ov_out.hit.clone() {
+                out.sub_hits.push(hit);
             }
-            out.sub_a11y.push((
-                ov_key,
-                A11yNode::new(Role::Button, "More tabs".to_owned(), ov_rect)
-                    .clickable()
-                    .disabled(self.interaction_blocked),
-            ));
+            if let Some(a11y) = ov_out.a11y.clone() {
+                out.sub_a11y.push((ov_key, a11y));
+            }
+            out.append_child_primitives(ov_out);
         }
 
-        // 左上角「标签操作与搜索」触发按钮（仅在预留左侧空间足够时渲染）。
+        // 左上角「标签操作与搜索」触发按钮（常态无实框，复用共享 4px 全圆角图标按钮原语）。
         if self.show_tab_actions_button && self.left_reserved_width >= 28.0 {
             let btn_size = 26.0_f32;
             let btn_rect = Rect::new(
@@ -2059,88 +2096,58 @@ impl UiWidget for WorkspaceTabStripWidget {
             );
             let act_key = workspace_tab_actions_node(self.group_key);
             let act_z = base_z.saturating_add(35);
-            let mut act_prim = outlined(
-                btn_rect,
-                4.0,
-                Token::CONTROL_FILL,
-                Token::CONTROL_STROKE,
-                1.0,
-                0.0,
-                act_z,
-            );
-            act_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(act_z, opacity);
-            out.primitives.push(act_prim);
-            let act_src = IconSource::fluent(FluentIcon::ChevronDown);
-            out.icons.push(
-                IconDrawCommand::centered(
-                    act_src.clone(),
-                    btn_rect,
-                    12.0,
-                    IconRenderOptions::new(Token::TEXT_PRIMARY)
-                        .with_opacity(opacity)
-                        .with_disabled(self.interaction_blocked)
-                        .with_z(act_z.saturating_add(2)),
-                )
-                .with_motion_slot(icon_motion_action(
-                    1,
-                    &act_src,
-                    Some(act_key),
-                    EnterDelayToken::Micro,
-                    self.interaction_blocked,
-                    false,
-                    IconMotionOverride::Default,
-                )),
-            );
-            if !self.interaction_blocked {
-                out.sub_hits.push(
-                    HitRegion::new(act_key, hit_layer, u32::from(act_z), btn_rect)
-                        .with_cursor(CursorKind::Pointer),
-                );
+            let act_icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
+            let act_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                node: act_key,
+                rect: btn_rect,
+                icon: &act_icon,
+                icon_size: 12.0,
+                accessible_name: "Tab actions",
+                control: self.action_control_state(act_key),
+                toggled: false,
+                z: act_z,
+                hit_layer,
+                opacity,
+                motion_slot: 1,
+                trigger_node: Some(act_key),
+                icon_color: Some(Token::TEXT_PRIMARY),
+            });
+            if let Some(hit) = act_out.hit.clone() {
+                out.sub_hits.push(hit);
             }
-            out.sub_a11y.push((
-                act_key,
-                A11yNode::new(Role::Button, "Tab actions".to_owned(), btn_rect)
-                    .clickable()
-                    .disabled(self.interaction_blocked),
-            ));
+            if let Some(a11y) = act_out.a11y.clone() {
+                out.sub_a11y.push((act_key, a11y));
+            }
+            out.append_child_primitives(act_out);
         }
 
-        // 末尾 `+` 新建标签按钮。
+        // 末尾 `+` 新建标签按钮（常态无实框，复用共享 4px 全圆角图标按钮原语与 FluentIcon::Plus）。
         if let Some(add_rect) = strip_layout.add_button_rect {
             let add_key = workspace_tab_add_node(self.group_key);
             let add_z = base_z.saturating_add(30);
-            let mut add_prim = outlined(
-                add_rect,
-                4.0,
-                Token::CONTROL_FILL,
-                Token::CONTROL_STROKE,
-                1.0,
-                0.0,
-                add_z,
-            );
-            add_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(add_z, opacity);
-            out.primitives.push(add_prim);
-            let shaped =
-                text_ctx.shape_line("+", add_rect, 13.0, 500, AlignX::Center, AlignY::Middle);
-            glyphs(
-                &shaped,
-                Token::TEXT_PRIMARY,
-                add_z.saturating_add(2),
-                &mut out.primitives,
-                &mut out.payloads,
-            );
-            if !self.interaction_blocked {
-                out.sub_hits.push(
-                    HitRegion::new(add_key, hit_layer, u32::from(add_z), add_rect)
-                        .with_cursor(CursorKind::Pointer),
-                );
+            let add_icon = WidgetIcon::fluent(FluentIcon::Plus);
+            let add_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                node: add_key,
+                rect: add_rect,
+                icon: &add_icon,
+                icon_size: 12.0,
+                accessible_name: "New Tab",
+                control: self.action_control_state(add_key),
+                toggled: false,
+                z: add_z,
+                hit_layer,
+                opacity,
+                motion_slot: 2,
+                trigger_node: Some(add_key),
+                icon_color: Some(Token::TEXT_PRIMARY),
+            });
+            if let Some(hit) = add_out.hit.clone() {
+                out.sub_hits.push(hit);
             }
-            out.sub_a11y.push((
-                add_key,
-                A11yNode::new(Role::Button, "New Tab".to_owned(), add_rect)
-                    .clickable()
-                    .disabled(self.interaction_blocked),
-            ));
+            if let Some(a11y) = add_out.a11y.clone() {
+                out.sub_a11y.push((add_key, a11y));
+            }
+            out.append_child_primitives(add_out);
         }
 
         let mut tab_list_a11y = A11yNode::new(Role::TabList, "Workspace Tabs".to_owned(), rect)

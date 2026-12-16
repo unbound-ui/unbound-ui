@@ -7,7 +7,7 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_anim::{MotionCategory, MotionPolicy, Spring};
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
+use unbound_icons::FluentIcon;
 use unbound_input::{
     CursorKind, FocusScope, HitRegion, RovingOrientation, RovingPolicy, ScopeId, Shape,
     TabNavigationMode,
@@ -17,15 +17,17 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::frame::{NavigationTransitionInfo, infer_horizontal_transition};
-use unbound_anim::{EnterDelayToken, IconMotionOverride};
-use crate::icon_renderer::IconDrawCommand;
-use crate::shell::icon_motion_action;
 use crate::primitive::{
     concave_corner_with_opacity, curve_stroke, glyphs_with_opacity, instance, outlined,
     outset_outline_radii, surface,
 };
 use crate::shell::{WidgetIcon, push_icon_badge_command, push_widget_icon_command_with_opacity};
 use crate::switch::CONTROL_LAYER;
+use crate::tab_strip_actions::{
+    TAB_STRIP_ACTION_BUTTON_WIDTH, TAB_STRIP_ACTION_DIVIDER_GAP, TAB_STRIP_ACTION_DIVIDER_H,
+    TAB_STRIP_ACTION_DIVIDER_W, TAB_STRIP_ACTION_GAP, TAB_STRIP_ACTION_RADIUS, TabStripAction,
+    TabStripActionButtonSpec, emit_tab_strip_action_button, emit_tab_strip_divider,
+};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 单个标签页的默认宽度（逻辑像素）。
@@ -76,7 +78,10 @@ pub const TAB_ADD_GAP: f32 = 4.0;
 pub const TAB_ADD_DROPDOWN_WIDTH: f32 = 24.0;
 
 /// Windows Terminal 风格 `+ | v` 组合按钮中间垂直分隔线宽度（1px）。
-pub const TAB_ADD_SPLIT_DIVIDER_W: f32 = 1.0;
+pub const TAB_ADD_SPLIT_DIVIDER_W: f32 = TAB_STRIP_ACTION_DIVIDER_W;
+
+/// `+ | v` 组合按钮中间垂直分隔线左右两侧各自的呼吸间隙（2px）。
+pub const TAB_ADD_SPLIT_DIVIDER_GAP: f32 = TAB_STRIP_ACTION_DIVIDER_GAP;
 
 /// 派生单个标签页主体的确定性子热区键。
 #[must_use]
@@ -100,6 +105,18 @@ pub const fn tab_add_node(tabs_key: u64) -> u64 {
 #[must_use]
 pub const fn tab_add_dropdown_node(tabs_key: u64) -> u64 {
     tabs_key ^ 0x5441_4244_0000_0000u64 ^ 0x5441_42FEu64
+}
+
+/// 派生标签栏前置扩展动作按钮（[`TabStripAction::IconButton`]）的确定性子热区键。
+#[must_use]
+pub const fn tab_leading_action_node(tabs_key: u64, action_id: u64) -> u64 {
+    tabs_key ^ 0x5441_424C_0000_0000u64 ^ action_id.wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 3
+}
+
+/// 派生标签栏尾随扩展动作按钮（[`TabStripAction::IconButton`]）的确定性子热区键。
+#[must_use]
+pub const fn tab_trailing_action_node(tabs_key: u64, action_id: u64) -> u64 {
+    tabs_key ^ 0x5441_4254_0000_0000u64 ^ action_id.wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 4
 }
 
 /// `TabView` 视觉风格变体。
@@ -163,6 +180,13 @@ pub enum TabViewEvent {
     /// 点击 `+ | v` 组合按钮右侧的下拉菜单按钮。
     AddDropdownClicked {
         /// 下拉按钮自身的逻辑锚点矩形（供宿主对齐弹出菜单）。
+        anchor: Rect,
+    },
+    /// 点击标签栏前置或尾随扩展动作按钮（[`TabStripAction::IconButton`]）。
+    ActionClicked {
+        /// 动作稳定标识（对应 [`TabStripAction::IconButton::id`]）。
+        id: u64,
+        /// 动作按钮自身的逻辑锚点矩形（供宿主对齐弹出菜单或浮层）。
         anchor: Rect,
     },
     /// 在某个标签页上请求右键上下文菜单。
@@ -356,6 +380,12 @@ pub struct TabsDesc {
     pub shell_active_border: bool,
     /// 在 [`TabViewStyle::ShellChrome`] 模式下是否启用「无底部横带」独立浮起选中标签模式（默认 `false`，保持既有 attached 融合衔接）。
     pub shell_detached_chrome: bool,
+    /// 在 [`TabViewStyle::ShellChrome`] 模式下是否绘制底部 `1px` 分隔线（默认 `false`，消除局部断头底线；覆盖 attached 与 detached 模式）。
+    pub shell_bottom_divider: bool,
+    /// 可选前置声明式操作项列表（渲染于首标签左侧）。
+    pub leading_actions: Vec<TabStripAction>,
+    /// 可选尾随声明式操作项列表（紧随末标签之后；为空时由 `addable` / `add_dropdown` 自动合成）。
+    pub trailing_actions: Vec<TabStripAction>,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -379,6 +409,9 @@ impl TabsDesc {
             width_mode: TabWidthMode::Fixed,
             shell_active_border: false,
             shell_detached_chrome: false,
+            shell_bottom_divider: false,
+            leading_actions: Vec::new(),
+            trailing_actions: Vec::new(),
             z: 620,
         }
     }
@@ -434,11 +467,56 @@ impl TabsDesc {
 
     /// 控制 [`TabViewStyle::ShellChrome`] 是否启用「无底部横带」独立浮起选中标签模式（默认 `false`，保持既有 attached 融合衔接）。
     ///
-    /// 启用后选中标签取消底部外凹圆角、完整闭合底边 1px 分隔线，并采用与窗口底色清晰区分的浮起表面色。
+    /// 启用后选中标签取消底部外凹圆角并采用与窗口底色清晰区分的浮起表面色；
+    /// 底部 1px 分隔线仍由 [`Self::shell_bottom_divider`] 独立控制（默认 `false` 隐藏）。
     #[must_use]
     pub fn with_shell_detached_chrome(mut self, enabled: bool) -> Self {
         self.shell_detached_chrome = enabled;
         self
+    }
+
+    /// 控制 [`TabViewStyle::ShellChrome`] 是否绘制底部 `1px` 分隔线（默认 `false`，覆盖 attached 与 detached 模式）。
+    ///
+    /// 隐藏底线时仍保留 `emit_tabs_strip` 的 3 图元槽位（将双线段 `opacity` 置为 `0.0`），
+    /// 以守住 24 态恒定图元数与 `ADR-0132` 透明占位图元豁免。
+    #[must_use]
+    pub fn with_shell_bottom_divider(mut self, enabled: bool) -> Self {
+        self.shell_bottom_divider = enabled;
+        self
+    }
+
+    /// 配置标签栏前置操作项列表（渲染于首标签左侧）。
+    #[must_use]
+    pub fn with_leading_actions(mut self, actions: Vec<TabStripAction>) -> Self {
+        self.leading_actions = actions;
+        self
+    }
+
+    /// 配置标签栏尾随操作项列表（为空时自动回退至 `addable` / `add_dropdown` 合成项）。
+    #[must_use]
+    pub fn with_trailing_actions(mut self, actions: Vec<TabStripAction>) -> Self {
+        self.trailing_actions = actions;
+        self
+    }
+
+    /// 解析当前实际生效的尾随操作项列表：当 `trailing_actions` 为空时由 `addable` / `add_dropdown` 自动合成。
+    #[must_use]
+    pub fn effective_trailing_actions(&self) -> Vec<TabStripAction> {
+        if !self.trailing_actions.is_empty() {
+            return self.trailing_actions.clone();
+        }
+        if !self.addable {
+            return Vec::new();
+        }
+        if self.add_dropdown {
+            vec![
+                TabStripAction::new_tab(),
+                TabStripAction::Separator,
+                TabStripAction::tab_list_dropdown("New tab options"),
+            ]
+        } else {
+            vec![TabStripAction::new_tab()]
+        }
     }
 
     /// 标签页数量。
@@ -478,27 +556,70 @@ impl TabsDesc {
         }
     }
 
-    /// 末尾 `+`（及可选 `| v` 下拉菜单）组合按钮总占用宽度。
+    /// 计算单个水平操作项占用宽度（含 `Separator` 两侧各 `2px` 呼吸间隙）。
     #[must_use]
-    pub(crate) fn add_cluster_width(&self) -> f32 {
-        if !self.addable {
-            return 0.0;
-        }
-        let dropdown = if self.add_dropdown {
-            TAB_ADD_SPLIT_DIVIDER_W + TAB_ADD_DROPDOWN_WIDTH
-        } else {
-            0.0
-        };
-        match self.style {
-            TabViewStyle::Standard => TAB_STRIP_HEIGHT + dropdown,
-            TabViewStyle::ShellChrome => TAB_ADD_GAP + TAB_ADD_WIDTH + dropdown,
+    fn horizontal_action_width(&self, action: &TabStripAction) -> f32 {
+        match action {
+            TabStripAction::NewTab { .. } => match self.style {
+                TabViewStyle::Standard => TAB_STRIP_HEIGHT,
+                TabViewStyle::ShellChrome => TAB_ADD_WIDTH,
+            },
+            TabStripAction::TabListDropdown { .. } => TAB_ADD_DROPDOWN_WIDTH,
+            TabStripAction::Separator => {
+                TAB_ADD_SPLIT_DIVIDER_GAP * 2.0 + TAB_ADD_SPLIT_DIVIDER_W
+            }
+            TabStripAction::IconButton { .. } => TAB_STRIP_ACTION_BUTTON_WIDTH,
         }
     }
 
-    /// 不含左侧外凹留白与新增组合按钮的标签页可用宽度。
+    /// 计算一组水平操作项（不含外侧 `TAB_ADD_GAP`）的紧凑总宽度。
+    #[must_use]
+    fn actions_span_width(&self, actions: &[TabStripAction]) -> f32 {
+        let mut total = 0.0_f32;
+        for (idx, action) in actions.iter().enumerate() {
+            if idx > 0 {
+                let prev_sep = matches!(actions[idx - 1], TabStripAction::Separator);
+                let curr_sep = matches!(action, TabStripAction::Separator);
+                if !prev_sep && !curr_sep {
+                    total += TAB_STRIP_ACTION_GAP;
+                }
+            }
+            total += self.horizontal_action_width(action);
+        }
+        total
+    }
+
+    /// 前置操作项组总占用宽度（含与首标签之间的 `TAB_ADD_GAP`）。
+    #[must_use]
+    pub(crate) fn leading_cluster_width(&self) -> f32 {
+        if self.leading_actions.is_empty() {
+            return 0.0;
+        }
+        self.actions_span_width(&self.leading_actions) + TAB_ADD_GAP
+    }
+
+    /// 末尾操作项组总占用宽度（含 `+` / `| v` 与自定义尾随动作）。
+    #[must_use]
+    pub(crate) fn add_cluster_width(&self) -> f32 {
+        let actions = self.effective_trailing_actions();
+        if actions.is_empty() {
+            return 0.0;
+        }
+        let span = self.actions_span_width(&actions);
+        match self.style {
+            TabViewStyle::Standard => span,
+            TabViewStyle::ShellChrome => TAB_ADD_GAP + span,
+        }
+    }
+
+    /// 不含左侧外凹留白、前置操作项与尾随操作项的标签页可用宽度。
     #[must_use]
     pub fn strip_width(&self) -> f32 {
-        (self.rect.size.x - self.shell_left_inset() - self.add_cluster_width()).max(0.0)
+        (self.rect.size.x
+            - self.shell_left_inset()
+            - self.leading_cluster_width()
+            - self.add_cluster_width())
+        .max(0.0)
     }
 
     /// 当前宽度模式下实际生效的单标签宽度。
@@ -562,9 +683,9 @@ impl TabsDesc {
     pub fn raw_tab_rect(&self, index: usize, scroll: f32) -> Rect {
         let w = self.effective_tab_width();
         let (top_inset, bottom_inset) = self.shell_vertical_insets();
-        let left_inset = self.shell_left_inset();
+        let left_origin = self.shell_left_inset() + self.leading_cluster_width();
         Rect::new(
-            self.rect.origin.x + left_inset + index as f32 * w - scroll,
+            self.rect.origin.x + left_origin + index as f32 * w - scroll,
             self.rect.origin.y + top_inset,
             w,
             (self.rect.size.y - top_inset - bottom_inset).max(0.0),
@@ -576,9 +697,9 @@ impl TabsDesc {
     pub fn tab_rect(&self, index: usize, scroll: f32) -> Rect {
         let raw = self.raw_tab_rect(index, scroll);
         let (top_inset, bottom_inset) = self.shell_vertical_insets();
-        let left_inset = self.shell_left_inset();
+        let left_origin = self.shell_left_inset() + self.leading_cluster_width();
         let strip = Rect::new(
-            self.rect.origin.x + left_inset,
+            self.rect.origin.x + left_origin,
             self.rect.origin.y + top_inset,
             self.strip_width(),
             (self.rect.size.y - top_inset - bottom_inset).max(0.0),
@@ -662,6 +783,97 @@ impl TabsDesc {
         }
     }
 
+    /// 计算操作按钮垂直定位 `(y, height)`。
+    #[must_use]
+    fn action_vertical_band(&self) -> (f32, f32) {
+        match self.style {
+            TabViewStyle::Standard => (self.rect.origin.y, self.rect.size.y),
+            TabViewStyle::ShellChrome => {
+                let (top_inset, bottom_inset) = self.shell_vertical_insets();
+                let card_h = (self.rect.size.y - top_inset - bottom_inset).max(0.0);
+                let btn_h = TAB_ADD_HEIGHT.min(card_h);
+                let y = self.rect.origin.y + top_inset + (card_h - btn_h) * 0.5;
+                (y, btn_h)
+            }
+        }
+    }
+
+    /// 计算所有前置操作项的逻辑矩形列表。
+    #[must_use]
+    pub fn leading_action_rects(&self) -> Vec<(TabStripAction, Rect)> {
+        if self.leading_actions.is_empty() {
+            return Vec::new();
+        }
+        let (y, h) = self.action_vertical_band();
+        let mut cursor_x = self.rect.origin.x + self.shell_left_inset();
+        let mut out = Vec::with_capacity(self.leading_actions.len());
+        for (idx, action) in self.leading_actions.iter().enumerate() {
+            if idx > 0 {
+                let prev_sep = matches!(self.leading_actions[idx - 1], TabStripAction::Separator);
+                let curr_sep = matches!(action, TabStripAction::Separator);
+                if !prev_sep && !curr_sep {
+                    cursor_x += TAB_STRIP_ACTION_GAP;
+                }
+            }
+            let w = self.horizontal_action_width(action);
+            out.push((action.clone(), Rect::new(cursor_x, y, w, h)));
+            cursor_x += w;
+        }
+        out
+    }
+
+    /// 考虑滚动偏移后的所有尾随操作项逻辑矩形列表（含 `addable`/`add_dropdown` 自动合成项）。
+    #[must_use]
+    pub fn trailing_action_rects_scrolled(&self, scroll: f32) -> Vec<(TabStripAction, Rect)> {
+        let actions = self.effective_trailing_actions();
+        if actions.is_empty() {
+            return Vec::new();
+        }
+        let span = self.actions_span_width(&actions);
+        let (y, h) = self.action_vertical_band();
+        let start_x = match self.style {
+            TabViewStyle::Standard => (self.rect.max().x - span).max(self.rect.origin.x),
+            TabViewStyle::ShellChrome => {
+                let left_origin = self.shell_left_inset() + self.leading_cluster_width();
+                let flow_x = self.rect.origin.x
+                    + left_origin
+                    + self.count() as f32 * self.effective_tab_width()
+                    - scroll
+                    + TAB_ADD_GAP;
+                let min_x = self.rect.origin.x + left_origin;
+                let max_x = (self.rect.max().x - span).max(min_x);
+                flow_x.min(max_x).max(min_x)
+            }
+        };
+        let mut cursor_x = start_x;
+        let mut out = Vec::with_capacity(actions.len());
+        for (idx, action) in actions.iter().enumerate() {
+            if idx > 0 {
+                let prev_sep = matches!(actions[idx - 1], TabStripAction::Separator);
+                let curr_sep = matches!(action, TabStripAction::Separator);
+                if !prev_sep && !curr_sep {
+                    cursor_x += TAB_STRIP_ACTION_GAP;
+                }
+            }
+            let w = self.horizontal_action_width(action);
+            out.push((action.clone(), Rect::new(cursor_x, y, w, h)));
+            cursor_x += w;
+        }
+        out
+    }
+
+    /// 按动作标识查询前置或尾随自定义按钮的逻辑矩形。
+    #[must_use]
+    pub fn action_rect_scrolled(&self, action_id: u64, scroll: f32) -> Option<Rect> {
+        self.leading_action_rects()
+            .into_iter()
+            .chain(self.trailing_action_rects_scrolled(scroll))
+            .find_map(|(action, rect)| match action {
+                TabStripAction::IconButton { id, .. } if id == action_id => Some(rect),
+                _ => None,
+            })
+    }
+
     /// 末尾的“+”按钮矩形（未滚动偏移）。
     #[must_use]
     pub fn add_rect(&self) -> Option<Rect> {
@@ -674,35 +886,10 @@ impl TabsDesc {
     /// 溢出时自动停靠于可视区右沿，不遮挡右侧下拉按钮与窗口控制按钮。
     #[must_use]
     pub fn add_rect_scrolled(&self, scroll: f32) -> Option<Rect> {
-        let dropdown_extra = if self.add_dropdown {
-            TAB_ADD_SPLIT_DIVIDER_W + TAB_ADD_DROPDOWN_WIDTH
-        } else {
-            0.0
-        };
-        self.addable.then(|| match self.style {
-            TabViewStyle::Standard => Rect::new(
-                (self.rect.max().x - TAB_STRIP_HEIGHT - dropdown_extra).max(self.rect.origin.x),
-                self.rect.origin.y,
-                TAB_STRIP_HEIGHT,
-                self.rect.size.y,
-            ),
-            TabViewStyle::ShellChrome => {
-                let (top_inset, bottom_inset) = self.shell_vertical_insets();
-                let left_inset = self.shell_left_inset();
-                let card_h = (self.rect.size.y - top_inset - bottom_inset).max(0.0);
-                let btn_h = TAB_ADD_HEIGHT.min(card_h);
-                let flow_x = self.rect.origin.x
-                    + left_inset
-                    + self.count() as f32 * self.effective_tab_width()
-                    - scroll
-                    + TAB_ADD_GAP;
-                let min_x = self.rect.origin.x + left_inset;
-                let max_x = (self.rect.max().x - TAB_ADD_WIDTH - dropdown_extra).max(min_x);
-                let x = flow_x.min(max_x).max(min_x);
-                let y = self.rect.origin.y + top_inset + (card_h - btn_h) * 0.5;
-                Rect::new(x, y, TAB_ADD_WIDTH, btn_h)
-            }
-        })
+        self.trailing_action_rects_scrolled(scroll)
+            .into_iter()
+            .chain(self.leading_action_rects())
+            .find_map(|(action, rect)| matches!(action, TabStripAction::NewTab { .. }).then_some(rect))
     }
 
     /// 末尾 `+ | v` 组合按钮右侧下拉菜单按钮矩形（未滚动偏移）。
@@ -714,16 +901,12 @@ impl TabsDesc {
     /// 考虑滚动偏移后的 `+ | v` 组合按钮右侧下拉菜单按钮矩形。
     #[must_use]
     pub fn add_dropdown_rect_scrolled(&self, scroll_offset: f32) -> Option<Rect> {
-        if !(self.addable && self.add_dropdown) {
-            return None;
-        }
-        let add = self.add_rect_scrolled(scroll_offset)?;
-        Some(Rect::new(
-            add.max().x + TAB_ADD_SPLIT_DIVIDER_W,
-            add.origin.y,
-            TAB_ADD_DROPDOWN_WIDTH,
-            add.size.y,
-        ))
+        self.trailing_action_rects_scrolled(scroll_offset)
+            .into_iter()
+            .chain(self.leading_action_rects())
+            .find_map(|(action, rect)| {
+                matches!(action, TabStripAction::TabListDropdown { .. }).then_some(rect)
+            })
     }
 
     /// 命中测试：判断 `pos` 是否落在某个标签页的关闭按钮内。
@@ -813,6 +996,21 @@ impl TabsDesc {
                 return Some(TabViewEvent::AddDropdownClicked { anchor });
             }
         }
+        for (action, anchor) in self
+            .leading_action_rects()
+            .into_iter()
+            .chain(self.trailing_action_rects_scrolled(state.scroll_x))
+        {
+            if let TabStripAction::IconButton {
+                id,
+                disabled: false,
+                ..
+            } = action
+                && anchor.contains_point(pos)
+            {
+                return Some(TabViewEvent::ActionClicked { id, anchor });
+            }
+        }
         if let Some(index) = self.hit_test_tab(state.scroll_x, pos) {
             let id = self.items[index].id;
             state.activate(self, index);
@@ -866,6 +1064,21 @@ impl TabsDesc {
         if let Some(anchor) = self.add_dropdown_rect_scrolled(state.scroll_x) {
             if anchor.contains_point(pos) {
                 return Some(TabViewEvent::AddDropdownClicked { anchor });
+            }
+        }
+        for (action, anchor) in self
+            .leading_action_rects()
+            .into_iter()
+            .chain(self.trailing_action_rects_scrolled(state.scroll_x))
+        {
+            if let TabStripAction::IconButton {
+                id,
+                disabled: false,
+                ..
+            } = action
+                && anchor.contains_point(pos)
+            {
+                return Some(TabViewEvent::ActionClicked { id, anchor });
             }
         }
         if let Some(index) = self.hit_test_tab(state.scroll_x, pos) {
@@ -1321,9 +1534,11 @@ pub fn emit_tabs_strip(desc: &TabsDesc, state: &TabsState, tokens: TabsTokens) -
         TabViewStyle::ShellChrome => {
             // 壳层融合态底板透明以透出 TitleBarChrome 的 HEADER_BG。
             primitives.push(surface(desc.rect, 0.0, Token::NONE, desc.z));
-            // 底部 1px 分隔线：
-            // - 默认 attached 模式绕过当前选中标签底边与左右外凹圆角，使选中卡片与下方工具栏无缝融合；
-            // - `shell_detached_chrome` 无横带模式完整闭合底边 1px 分隔线，同时保留双线段槽位维持图元数恒定。
+            // 底部 1px 分隔线（默认 `shell_bottom_divider == false` 隐藏以消除局部断头底线，
+            // 同时严格保留双 `PrimType::Line` 占位槽位并将 `opacity` 置为 `0.0`，
+            // 守住 3 图元 `stable_shape` 门禁与 `ADR-0132` 透明占位图元豁免）：
+            // - 显式启用 `shell_bottom_divider` 时，attached 模式绕过当前选中标签底边与左右外凹圆角，
+            //   `shell_detached_chrome` 无横带模式完整闭合底边 1px 分隔线。
             let y = desc.rect.max().y - 1.0;
             let flare_r = TAB_SHELL_CORNER_RADIUS;
             let (left_w, right_x, right_w) = if desc.shell_detached_chrome || desc.count() == 0 {
@@ -1334,6 +1549,11 @@ pub fn emit_tabs_strip(desc: &TabsDesc, state: &TabsState, tokens: TabsTokens) -
                 let right_x = (active_r.max().x + flare_r).min(desc.rect.max().x);
                 let right_w = (desc.rect.max().x - right_x).max(0.0);
                 (left_w, right_x, right_w)
+            };
+            let left_opacity = if desc.shell_bottom_divider && left_w > 0.0 {
+                1.0
+            } else {
+                0.0
             };
             let mut left_line = instance(
                 Rect::new(desc.rect.origin.x, y, left_w, 1.0),
@@ -1346,10 +1566,14 @@ pub fn emit_tabs_strip(desc: &TabsDesc, state: &TabsState, tokens: TabsTokens) -
                 SubElement::Background,
                 desc.z,
             );
-            left_line.z_and_opacity =
-                GpuPrimitiveInstance::pack_z_opacity(desc.z, if left_w > 0.0 { 1.0 } else { 0.0 });
+            left_line.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(desc.z, left_opacity);
             primitives.push(left_line);
 
+            let right_opacity = if desc.shell_bottom_divider && right_w > 0.0 {
+                1.0
+            } else {
+                0.0
+            };
             let mut right_line = instance(
                 Rect::new(right_x, y, right_w, 1.0),
                 [0.0; 4],
@@ -1361,8 +1585,7 @@ pub fn emit_tabs_strip(desc: &TabsDesc, state: &TabsState, tokens: TabsTokens) -
                 SubElement::Background,
                 desc.z,
             );
-            right_line.z_and_opacity =
-                GpuPrimitiveInstance::pack_z_opacity(desc.z, if right_w > 0.0 { 1.0 } else { 0.0 });
+            right_line.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(desc.z, right_opacity);
             primitives.push(right_line);
         }
     }
@@ -1788,7 +2011,7 @@ pub fn emit_tab_close(
     }
 }
 
-/// 输出末尾的“+”按钮（按给定水平滚动偏移定位）。
+/// 输出末尾的“+”按钮（按给定水平滚动偏移定位，复用共享 4px 全圆角图标按钮原语）。
 #[must_use]
 fn emit_tabs_add_scrolled(
     node: u64,
@@ -1800,104 +2023,22 @@ fn emit_tabs_add_scrolled(
     let Some(rect) = desc.add_rect_scrolled(scroll) else {
         return WidgetOutput::default();
     };
-    let disabled = control.disabled;
-    let (fill, radius) = match desc.style {
-        TabViewStyle::Standard => (
-            if control.phase == PointerPhase::Hovered {
-                tokens.tab_hover
-            } else {
-                tokens.tab
-            },
-            0.0,
-        ),
-        TabViewStyle::ShellChrome => (
-            if disabled {
-                Token::NONE
-            } else if control.phase == PointerPhase::Pressed {
-                Token::PRESSED
-            } else if control.phase == PointerPhase::Hovered {
-                Token::HOVER
-            } else {
-                Token::NONE
-            },
-            TAB_RADIUS,
-        ),
-    };
-    let radii = if desc.add_dropdown {
-        [radius, 0.0, 0.0, radius]
-    } else {
-        [radius; 4]
-    };
-    let color = if disabled {
-        Token::TEXT_DISABLED
-    } else {
-        tokens.tab_text
-    };
-    let mut primitives = Vec::with_capacity(4);
-    primitives.push(instance(
+    let icon = WidgetIcon::fluent(FluentIcon::Plus);
+    emit_tab_strip_action_button(&TabStripActionButtonSpec {
+        node,
         rect,
-        radii,
-        fill,
-        Token::NONE,
-        0.0,
-        0.0,
-        PrimType::RoundedRect,
-        SubElement::Background,
-        desc.z,
-    ));
-    let centre = rect.size.x * 0.5;
-    let arm = match desc.style {
-        TabViewStyle::Standard => rect.size.x * 0.18,
-        TabViewStyle::ShellChrome => 5.0,
-    };
-    let plus_thickness = match desc.style {
-        TabViewStyle::Standard => 1.5,
-        TabViewStyle::ShellChrome => 1.0,
-    };
-    let cx = rect.origin.x + centre;
-    let cy = rect.origin.y + rect.size.y * 0.5;
-    primitives.push(stroke_between(
-        [cx - arm, cy],
-        [cx + arm, cy],
-        plus_thickness,
-        color,
-        desc.z,
-    ));
-    primitives.push(stroke_between(
-        [cx, cy - arm],
-        [cx, cy + arm],
-        plus_thickness,
-        color,
-        desc.z,
-    ));
-    let focus_visual = (control.focus_visible).then(|| crate::FocusVisualSpec::standard(rect, 3.0));
-
-    let hit_radii = if desc.add_dropdown {
-        [4.0, 0.0, 0.0, 4.0]
-    } else {
-        [4.0; 4]
-    };
-    let hit = (!disabled).then(|| {
-        HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
-            .with_shape(Shape::Rounded {
-                radii: hit_radii,
-                corner_n: 2.0,
-            })
-            .with_cursor(CursorKind::Pointer)
-    });
-    WidgetOutput {
-        primitives,
-        payloads: Vec::new(),
-        hit,
-        a11y: Some(
-            A11yNode::new(Role::Button, "New tab", rect)
-                .clickable()
-                .disabled(disabled),
-        ),
-        focusable: !disabled,
-        focus_visual,
-        ..Default::default()
-    }
+        icon: &icon,
+        icon_size: 12.0,
+        accessible_name: "New tab",
+        control,
+        toggled: false,
+        z: desc.z,
+        hit_layer: CONTROL_LAYER,
+        opacity: 1.0,
+        motion_slot: 0,
+        trigger_node: Some(node),
+        icon_color: Some(tokens.tab_text),
+    })
 }
 
 /// 输出末尾的“+”按钮。
@@ -1911,7 +2052,7 @@ pub fn emit_tabs_add(
     emit_tabs_add_scrolled(node, desc, 0.0, control, tokens)
 }
 
-/// 输出 `+ | v` 组合按钮的 `1px` 垂直细分隔线与右侧下拉菜单按钮（内绘 [`FluentIcon::ChevronDown`]）。
+/// 输出 `+ | v` 组合按钮的 `1px` 垂直细分隔线（两侧各留 `2px` 呼吸间隙）与右侧 4px 全圆角下拉菜单按钮。
 #[must_use]
 pub fn emit_tabs_add_dropdown(
     node: u64,
@@ -1923,116 +2064,171 @@ pub fn emit_tabs_add_dropdown(
     let Some(rect) = desc.add_dropdown_rect_scrolled(scroll) else {
         return WidgetOutput::default();
     };
-    let disabled = control.disabled;
-    let (fill, radius) = match desc.style {
-        TabViewStyle::Standard => (
-            if control.phase == PointerPhase::Hovered {
-                tokens.tab_hover
-            } else {
-                tokens.tab
-            },
-            0.0,
-        ),
-        TabViewStyle::ShellChrome => (
-            if disabled {
-                Token::NONE
-            } else if control.phase == PointerPhase::Pressed {
-                Token::PRESSED
-            } else if control.phase == PointerPhase::Hovered {
-                Token::HOVER
-            } else {
-                Token::NONE
-            },
-            TAB_RADIUS,
-        ),
-    };
-    let radii = [0.0, radius, radius, 0.0];
-    let color = if disabled {
-        Token::TEXT_DISABLED
-    } else {
-        tokens.tab_text
-    };
-    let mut primitives = Vec::with_capacity(3);
-    let mut icons = Vec::with_capacity(1);
-
-    // 1. 组合按钮中间 1px × 16px 垂直细分隔线（居中）。
-    let div_h = 16.0f32.min(rect.size.y);
+    let div_h = TAB_STRIP_ACTION_DIVIDER_H.min(rect.size.y);
     let div_rect = Rect::new(
-        rect.origin.x - TAB_ADD_SPLIT_DIVIDER_W,
+        rect.origin.x - TAB_ADD_SPLIT_DIVIDER_GAP - TAB_ADD_SPLIT_DIVIDER_W,
         rect.origin.y + (rect.size.y - div_h) * 0.5,
         TAB_ADD_SPLIT_DIVIDER_W,
         div_h,
     );
-    primitives.push(instance(
-        div_rect,
-        [0.0; 4],
-        Token::DIVIDER,
-        Token::NONE,
-        0.0,
-        0.0,
-        PrimType::Line,
-        SubElement::Background,
-        desc.z,
-    ));
+    let div_prim = emit_tab_strip_divider(div_rect, desc.z, 1.0);
 
-    // 2. 右侧 24×28 下拉按钮背景（右圆角 4px）。
-    primitives.push(instance(
+    let icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
+    let mut btn_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+        node,
         rect,
-        radii,
-        fill,
-        Token::NONE,
-        0.0,
-        0.0,
-        PrimType::RoundedRect,
-        SubElement::Background,
-        desc.z,
-    ));
-
-    // 3. 居中绘制 `FluentIcon::ChevronDown`（溢出菜单入口按钮：M2）。
-    let ov_src = IconSource::fluent(FluentIcon::ChevronDown);
-    icons.push(
-        IconDrawCommand::centered(
-            ov_src.clone(),
-            rect,
-            12.0,
-            IconRenderOptions::new(color)
-                .with_disabled(disabled)
-                .with_z(desc.z),
-        )
-        .with_motion_slot(icon_motion_action(
-            0,
-            &ov_src,
-            None,
-            EnterDelayToken::Micro,
-            disabled,
-            control.selected,
-            IconMotionOverride::Default,
-        )),
-    );
-
-    // 4. 键盘焦点环（始终发射以保持 24 态图元数恒定）。
-    let focus_visual = (control.focus_visible).then(|| crate::FocusVisualSpec::standard(rect, 3.0));
-
-    let hit = (!disabled).then(|| {
-        HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
-            .with_shape(Shape::Rounded {
-                radii: [0.0, 4.0, 4.0, 0.0],
-                corner_n: 2.0,
-            })
-            .with_cursor(CursorKind::Pointer)
+        icon: &icon,
+        icon_size: 12.0,
+        accessible_name: "New tab options",
+        control,
+        toggled: false,
+        z: desc.z,
+        hit_layer: CONTROL_LAYER,
+        opacity: 1.0,
+        motion_slot: 1,
+        trigger_node: Some(node),
+        icon_color: Some(tokens.tab_text),
     });
-    WidgetOutput {
-        primitives,
-        icons,
-        hit,
-        a11y: Some(
-            A11yNode::new(Role::Button, "New tab options", rect)
-                .clickable()
-                .disabled(disabled),
-        ),
-        focusable: !disabled,
-        focus_visual,
-        ..Default::default()
+    btn_out.primitives.insert(0, div_prim);
+    btn_out
+}
+
+/// 发射单个水平标签栏声明式操作项（含前置/尾随 `NewTab` / `TabListDropdown` / `Separator` / `IconButton`）。
+#[expect(clippy::too_many_arguments)]
+fn emit_horizontal_tab_strip_action(
+    tabs_node: u64,
+    is_leading: bool,
+    action: &TabStripAction,
+    rect: Rect,
+    z: u16,
+    tokens: TabsTokens,
+    motion_slot: u16,
+    resolve_action_control: &mut impl FnMut(u64) -> ControlState,
+    out: &mut WidgetOutput,
+) {
+    let base_z = u32::from(z);
+    match action {
+        TabStripAction::Separator => {
+            let div_h = TAB_STRIP_ACTION_DIVIDER_H.min(rect.size.y);
+            let div_rect = Rect::new(
+                rect.origin.x + TAB_ADD_SPLIT_DIVIDER_GAP,
+                rect.origin.y + (rect.size.y - div_h) * 0.5,
+                TAB_ADD_SPLIT_DIVIDER_W,
+                div_h,
+            );
+            out.primitives.push(emit_tab_strip_divider(div_rect, z, 1.0));
+        }
+        TabStripAction::NewTab { .. } => {
+            let key = tab_add_node(tabs_node);
+            let ctrl = resolve_action_control(key);
+            let icon = WidgetIcon::fluent(FluentIcon::Plus);
+            let btn_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                node: key,
+                rect,
+                icon: &icon,
+                icon_size: 12.0,
+                accessible_name: "New tab",
+                control: ctrl,
+                toggled: false,
+                z,
+                hit_layer: CONTROL_LAYER,
+                opacity: 1.0,
+                motion_slot,
+                trigger_node: Some(key),
+                icon_color: Some(tokens.tab_text),
+            });
+            if let (Some(mut hit), Some(a11y)) = (btn_out.hit.clone(), btn_out.a11y.clone()) {
+                hit.z = base_z;
+                out.with_sub_control(key, hit, a11y, false);
+                if btn_out.focusable {
+                    out.push_focus_node(
+                        unbound_input::FocusNode::new(unbound_input::FocusId::new(key))
+                            .with_activation(unbound_input::ActivationPolicy::Button),
+                    );
+                }
+            }
+            out.append_child_primitives(btn_out);
+        }
+        TabStripAction::TabListDropdown { accessible_name } => {
+            let key = tab_add_dropdown_node(tabs_node);
+            let ctrl = resolve_action_control(key);
+            let icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
+            let label = if accessible_name.is_empty() {
+                "New tab options"
+            } else {
+                accessible_name.as_str()
+            };
+            let btn_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                node: key,
+                rect,
+                icon: &icon,
+                icon_size: 12.0,
+                accessible_name: label,
+                control: ctrl,
+                toggled: false,
+                z,
+                hit_layer: CONTROL_LAYER,
+                opacity: 1.0,
+                motion_slot,
+                trigger_node: Some(key),
+                icon_color: Some(tokens.tab_text),
+            });
+            if let (Some(mut hit), Some(a11y)) = (btn_out.hit.clone(), btn_out.a11y.clone()) {
+                hit.z = base_z;
+                out.with_sub_control(key, hit, a11y, false);
+                if btn_out.focusable {
+                    out.push_focus_node(
+                        unbound_input::FocusNode::new(unbound_input::FocusId::new(key))
+                            .with_activation(unbound_input::ActivationPolicy::Button),
+                    );
+                }
+            }
+            out.append_child_primitives(btn_out);
+        }
+        TabStripAction::IconButton {
+            id,
+            icon,
+            accessible_name,
+            toggled,
+            disabled,
+            ..
+        } => {
+            let key = if is_leading {
+                tab_leading_action_node(tabs_node, *id)
+            } else {
+                tab_trailing_action_node(tabs_node, *id)
+            };
+            let mut ctrl = resolve_action_control(key);
+            if *disabled {
+                ctrl.disabled = true;
+            }
+            let btn_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                node: key,
+                rect,
+                icon,
+                icon_size: 14.0,
+                accessible_name: accessible_name.as_str(),
+                control: ctrl,
+                toggled: *toggled,
+                z,
+                hit_layer: CONTROL_LAYER,
+                opacity: 1.0,
+                motion_slot,
+                trigger_node: Some(key),
+                icon_color: Some(tokens.tab_text),
+            });
+            if let (Some(mut hit), Some(a11y)) = (btn_out.hit.clone(), btn_out.a11y.clone()) {
+                hit.z = base_z;
+                out.with_sub_control(key, hit, a11y, false);
+                if btn_out.focusable {
+                    out.push_focus_node(
+                        unbound_input::FocusNode::new(unbound_input::FocusId::new(key))
+                            .with_activation(unbound_input::ActivationPolicy::Button),
+                    );
+                }
+            }
+            out.append_child_primitives(btn_out);
+        }
     }
 }
 
@@ -2047,18 +2243,20 @@ pub const fn tabs_focus_scope(node: u64) -> FocusScope {
         )
 }
 
-/// 使用调用方提供的独立子部件 [`ControlState`] 解析函数发射完整标签页栏（支持 `+ | v` 独立下拉按钮态）。
-#[allow(clippy::too_many_arguments)]
+/// 使用调用方提供的通用子部件与扩展动作 [`ControlState`] 解析函数发射完整标签页栏。
+///
+/// 支持 `leading_actions` / `trailing_actions` 全量声明式动作项（并在 `trailing_actions` 为空时
+/// 自动兼容 `addable` / `add_dropdown` 旧开关与既有节点键）。
+#[expect(clippy::too_many_arguments)]
 #[must_use]
-pub fn emit_tabs_with_split_add_control_states(
+pub fn emit_tabs_with_action_control_states(
     node: u64,
     desc: &TabsDesc,
     state: &TabsState,
     text_ctx: &mut crate::ergonomics::TextCtx<'_>,
     mut resolve_tab_control: impl FnMut(usize) -> ControlState,
     mut resolve_close_control: impl FnMut(usize) -> ControlState,
-    add_control: ControlState,
-    add_dropdown_control: ControlState,
+    mut resolve_action_control: impl FnMut(u64) -> ControlState,
 ) -> WidgetOutput {
     let mut st = state.clone();
     if !st.initialised {
@@ -2084,6 +2282,23 @@ pub fn emit_tabs_with_split_add_control_states(
     let base_z = u32::from(desc.z);
     let close_hit_z = base_z.saturating_add(1);
     let mut shell_content_right = desc.rect.origin.x;
+    let mut next_motion_slot = 0u16;
+
+    for (action, action_r) in desc.leading_action_rects() {
+        shell_content_right = shell_content_right.max(action_r.max().x);
+        emit_horizontal_tab_strip_action(
+            node,
+            true,
+            &action,
+            action_r,
+            desc.z,
+            tokens,
+            next_motion_slot,
+            &mut resolve_action_control,
+            &mut out,
+        );
+        next_motion_slot = next_motion_slot.saturating_add(1);
+    }
 
     for idx in 0..desc.count() {
         let tab_r = desc.tab_rect(idx, st.scroll_x);
@@ -2142,56 +2357,26 @@ pub fn emit_tabs_with_split_add_control_states(
         }
     }
 
-    if desc.addable {
-        if let Some(add_r) = desc.add_rect_scrolled(st.scroll_x) {
-            shell_content_right = shell_content_right.max(add_r.max().x);
-        }
-        let add_key = tab_add_node(node);
-        let add_out = emit_tabs_add_scrolled(add_key, desc, st.scroll_x, add_control, tokens);
-        if let (Some(mut add_hit), Some(add_a11y)) = (add_out.hit.clone(), add_out.a11y.clone()) {
-            add_hit.z = base_z;
-            out.with_sub_control(add_key, add_hit, add_a11y, false);
-            if add_out.focusable {
-                out.push_focus_node(
-                    unbound_input::FocusNode::new(unbound_input::FocusId::new(add_key))
-                        .with_activation(unbound_input::ActivationPolicy::Button),
-                );
-            }
-        }
-        out.append_child_primitives(add_out);
-
-        if desc.add_dropdown {
-            if let Some(drop_r) = desc.add_dropdown_rect_scrolled(st.scroll_x) {
-                shell_content_right = shell_content_right.max(drop_r.max().x);
-            }
-            let dropdown_key = tab_add_dropdown_node(node);
-            let dropdown_out = emit_tabs_add_dropdown(
-                dropdown_key,
-                desc,
-                st.scroll_x,
-                add_dropdown_control,
-                tokens,
-            );
-            if let (Some(mut dropdown_hit), Some(dropdown_a11y)) =
-                (dropdown_out.hit.clone(), dropdown_out.a11y.clone())
-            {
-                dropdown_hit.z = base_z;
-                out.with_sub_control(dropdown_key, dropdown_hit, dropdown_a11y, false);
-                if dropdown_out.focusable {
-                    out.push_focus_node(
-                        unbound_input::FocusNode::new(unbound_input::FocusId::new(dropdown_key))
-                            .with_activation(unbound_input::ActivationPolicy::Button),
-                    );
-                }
-            }
-            out.append_child_primitives(dropdown_out);
-        }
+    for (action, action_r) in desc.trailing_action_rects_scrolled(st.scroll_x) {
+        shell_content_right = shell_content_right.max(action_r.max().x);
+        emit_horizontal_tab_strip_action(
+            node,
+            false,
+            &action,
+            action_r,
+            desc.z,
+            tokens,
+            next_motion_slot,
+            &mut resolve_action_control,
+            &mut out,
+        );
+        next_motion_slot = next_motion_slot.saturating_add(1);
     }
 
     out.end_focus_scope();
 
-    // 顶层标签栏兜底热区置于子热区之下（`z - 1`），避免抢占子标签、关闭按钮或新建组合按钮的命中。
-    // `ShellChrome` 模式下仅收缩至实际内容包围盒（左缘至最右侧标签/`+`/`v` 右缘），
+    // 顶层标签栏兜底热区置于子热区之下（`z - 1`），避免抢占子标签、关闭按钮或操作按钮的命中。
+    // `ShellChrome` 模式下仅收缩至实际内容包围盒（左缘至最右侧标签/操作按钮右缘），
     // 右侧视觉空白不再发射 `CONTROL_LAYER` 兜底热区，从而天然透传给底层 `TITLE_BAR_DRAG_ID`。
     let fallback_hit_rect = match desc.style {
         TabViewStyle::Standard => Some(desc.rect),
@@ -2213,6 +2398,44 @@ pub fn emit_tabs_with_split_add_control_states(
     });
     out.a11y = Some(A11yNode::new(Role::TabList, "Tabs", desc.rect));
     out
+}
+
+/// 使用调用方提供的独立子部件 [`ControlState`] 解析函数发射完整标签页栏（支持 `+ | v` 独立下拉按钮态）。
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn emit_tabs_with_split_add_control_states(
+    node: u64,
+    desc: &TabsDesc,
+    state: &TabsState,
+    text_ctx: &mut crate::ergonomics::TextCtx<'_>,
+    resolve_tab_control: impl FnMut(usize) -> ControlState,
+    resolve_close_control: impl FnMut(usize) -> ControlState,
+    add_control: ControlState,
+    add_dropdown_control: ControlState,
+) -> WidgetOutput {
+    let add_key = tab_add_node(node);
+    let dropdown_key = tab_add_dropdown_node(node);
+    let fallback = ControlState {
+        disabled: add_control.disabled,
+        ..ControlState::default()
+    };
+    emit_tabs_with_action_control_states(
+        node,
+        desc,
+        state,
+        text_ctx,
+        resolve_tab_control,
+        resolve_close_control,
+        |action_key| {
+            if action_key == add_key {
+                add_control
+            } else if action_key == dropdown_key {
+                add_dropdown_control
+            } else {
+                fallback
+            }
+        },
+    )
 }
 
 /// 使用调用方提供的独立子部件 [`ControlState`] 解析函数发射完整标签页栏。
@@ -2246,34 +2469,10 @@ pub fn emit_tabs_with_control_states(
     )
 }
 
-/// 两点之间的细描边，打包为线段图元。
-fn stroke_between(
-    start: [f32; 2],
-    end: [f32; 2],
-    thickness: f32,
-    color: Token,
-    z: u16,
-) -> GpuPrimitiveInstance {
-    let min_x = start[0].min(end[0]);
-    let min_y = start[1].min(end[1]);
-    let width = (start[0] - end[0]).abs().max(thickness);
-    let height = (start[1] - end[1]).abs().max(thickness);
-    instance(
-        Rect::new(min_x, min_y, width, height),
-        [0.0; 4],
-        color,
-        Token::NONE,
-        0.0,
-        0.0,
-        PrimType::Line,
-        SubElement::Content,
-        z,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unbound_icons::IconSource;
 
     fn desc() -> TabsDesc {
         TabsDesc::new(Rect::new(0.0, 0.0, 300.0, 36.0), &["One", "Two", "Three"])
@@ -2328,20 +2527,13 @@ mod tests {
             );
         }
 
-        // ShellChrome 新建 `+` 按钮采用 1px 纤细线条风格
+        // ShellChrome 新建 `+` 按钮统一复用 4px 全圆角共享原语与 FluentIcon::Plus
         let add_out = emit_tabs_add(99, &desc, ControlState::default(), tokens);
-        let h_stroke = add_out.primitives[1];
-        let v_stroke = add_out.primitives[2];
-        assert!(
-            (h_stroke.size[1] - 1.0).abs() < 1e-4,
-            "horizontal plus stroke must be 1px thick, got {}",
-            h_stroke.size[1]
-        );
-        assert!(
-            (v_stroke.size[0] - 1.0).abs() < 1e-4,
-            "vertical plus stroke must be 1px thick, got {}",
-            v_stroke.size[0]
-        );
+        assert_eq!(add_out.primitives.len(), 1);
+        assert_eq!(add_out.primitives[0].radii(), [TAB_STRIP_ACTION_RADIUS; 4]);
+        assert_eq!(add_out.icons.len(), 1);
+        assert_eq!(add_out.icons[0].source, IconSource::fluent(FluentIcon::Plus));
+        assert!(add_out.icons[0].motion_slot.is_some());
     }
 
     #[test]
@@ -2569,21 +2761,31 @@ mod tests {
     #[test]
     fn shell_chrome_selected_card_has_top_and_side_borders_without_bottom_stroke() {
         let desc = shell_desc(600.0, 3).with_shell_active_border(true);
+        assert!(!desc.shell_bottom_divider);
         let state = TabsState::new(1);
         let tokens = TabsTokens::shell_chrome();
 
+        // 默认隐藏底线时仍保留 3 图元槽位且双线段 opacity 归零。
         let strip = emit_tabs_strip(&desc, &state, tokens);
         assert_eq!(strip.primitives.len(), 3);
-        // 底部线分为选中标签左段与右段，并避让左右外凹圆角区域。
-        let active_rect = desc.tab_rect(1, 0.0);
+        assert_eq!(strip.primitives[1].opacity(), 0.0);
+        assert_eq!(strip.primitives[2].opacity(), 0.0);
+
+        // 显式启用 shell_bottom_divider(true) 后恢复底线，并避让左右外凹圆角区域。
+        let divided_desc = desc.clone().with_shell_bottom_divider(true);
+        let divided_strip = emit_tabs_strip(&divided_desc, &state, tokens);
+        assert_eq!(divided_strip.primitives.len(), 3);
+        let active_rect = divided_desc.tab_rect(1, 0.0);
         assert_eq!(
-            strip.primitives[1].size[0],
+            divided_strip.primitives[1].size[0],
             (active_rect.origin.x - TAB_SHELL_CORNER_RADIUS).max(0.0)
         );
+        assert_eq!(divided_strip.primitives[1].opacity(), 1.0);
         assert_eq!(
-            strip.primitives[2].local_pos[0],
+            divided_strip.primitives[2].local_pos[0],
             active_rect.max().x + TAB_SHELL_CORNER_RADIUS
         );
+        assert_eq!(divided_strip.primitives[2].opacity(), 1.0);
 
         let active_tab = emit_tab(&desc, &state, 1, ControlState::default(), &[], tokens);
         assert_eq!(
@@ -2951,13 +3153,14 @@ mod tests {
     fn split_add_dropdown_reserves_width_emits_constant_primitives_and_dispatches_event() {
         let desc = shell_desc(640.0, 2).with_add_dropdown(true);
         let base_desc = shell_desc(640.0, 2);
+        let divider_span = TAB_ADD_SPLIT_DIVIDER_GAP * 2.0 + TAB_ADD_SPLIT_DIVIDER_W;
         assert_eq!(
             base_desc.strip_width() - desc.strip_width(),
-            TAB_ADD_SPLIT_DIVIDER_W + TAB_ADD_DROPDOWN_WIDTH
+            divider_span + TAB_ADD_DROPDOWN_WIDTH
         );
         let add_r = desc.add_rect().expect("add rect");
         let drop_r = desc.add_dropdown_rect().expect("dropdown rect");
-        assert_eq!(drop_r.origin.x, add_r.max().x + TAB_ADD_SPLIT_DIVIDER_W);
+        assert_eq!(drop_r.origin.x, add_r.max().x + divider_span);
         assert_eq!(drop_r.size.x, TAB_ADD_DROPDOWN_WIDTH);
         assert_eq!(drop_r.size.y, add_r.size.y);
 
@@ -3573,25 +3776,40 @@ mod tests {
         let detached_desc = attached_desc.clone().with_shell_detached_chrome(true);
         let state = TabsState::new(1);
 
-        // 1) 底部 1px 分隔线在无横带模式下完整闭合，且图元槽位数与 attached 模式恒定一致（3 个）。
+        // 1) 默认隐藏底线时，attached 与 detached 均保持 3 图元槽位且双线段 opacity 归零；
+        //    显式启用 shell_bottom_divider(true) 后 detached 完整闭合 1px 底线。
+        assert!(!attached_desc.shell_bottom_divider);
+        assert!(!detached_desc.shell_bottom_divider);
         let attached_strip = emit_tabs_strip(&attached_desc, &state, TabsTokens::shell_chrome());
         let detached_strip =
             emit_tabs_strip(&detached_desc, &state, TabsTokens::for_desc(&detached_desc));
         assert_eq!(attached_strip.primitives.len(), 3);
         assert_eq!(detached_strip.primitives.len(), 3);
+        assert_eq!(attached_strip.primitives[1].opacity(), 0.0);
+        assert_eq!(attached_strip.primitives[2].opacity(), 0.0);
         assert_eq!(
             detached_strip.primitives[0].fill_token_or_uv,
             u32::from(Token::NONE.raw())
         );
-        let closed_line = detached_strip.primitives[1];
+        assert_eq!(detached_strip.primitives[1].opacity(), 0.0);
+        assert_eq!(detached_strip.primitives[2].opacity(), 0.0);
+
+        let divided_detached = detached_desc.clone().with_shell_bottom_divider(true);
+        let divided_detached_strip = emit_tabs_strip(
+            &divided_detached,
+            &state,
+            TabsTokens::for_desc(&divided_detached),
+        );
+        assert_eq!(divided_detached_strip.primitives.len(), 3);
+        let closed_line = divided_detached_strip.primitives[1];
         assert_eq!(closed_line.prim_type(), PrimType::Line);
-        assert_eq!(closed_line.local_pos[0], detached_desc.rect.origin.x);
-        assert_eq!(closed_line.local_pos[1], detached_desc.rect.max().y - 1.0);
-        assert_eq!(closed_line.size[0], detached_desc.rect.size.x);
+        assert_eq!(closed_line.local_pos[0], divided_detached.rect.origin.x);
+        assert_eq!(closed_line.local_pos[1], divided_detached.rect.max().y - 1.0);
+        assert_eq!(closed_line.size[0], divided_detached.rect.size.x);
         assert_eq!(closed_line.size[1], 1.0);
         assert_eq!(closed_line.opacity(), 1.0);
-        assert_eq!(detached_strip.primitives[2].size[0], 0.0);
-        assert_eq!(detached_strip.primitives[2].opacity(), 0.0);
+        assert_eq!(divided_detached_strip.primitives[2].size[0], 0.0);
+        assert_eq!(divided_detached_strip.primitives[2].opacity(), 0.0);
 
         // 2) 选中标签四角圆角独立浮起于底边分隔线之上，左右外凹圆角图元保留槽位但透明度与填充归零。
         let attached_tab = emit_tab(
@@ -3748,6 +3966,113 @@ mod tests {
                 .any(|p| p.prim_type() == PrimType::RoundedRect
                     && p.fill_token_or_uv == u32::from(Token::SURFACE_RAISED.raw())),
             "emit_tabs_with_control_states must paint detached active tab with SURFACE_RAISED"
+        );
+    }
+
+    #[test]
+    fn tab_strip_actions_emit_full_4px_radii_breathing_gap_and_dispatch_action_clicked() {
+        use crate::ergonomics::TextCtx;
+
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let tabs_key = 7777u64;
+        const PANEL_ACTION_ID: u64 = 501;
+        const LIST_ACTION_ID: u64 = 502;
+
+        let desc = TabsDesc::new(
+            Rect::new(0.0, 0.0, 640.0, TAB_STRIP_HEIGHT),
+            &["Home", "Docs"],
+        )
+        .with_style(TabViewStyle::ShellChrome)
+        .with_leading_actions(vec![TabStripAction::fluent_icon_button(
+            LIST_ACTION_ID,
+            FluentIcon::Navigation,
+            "Toggle sidebar",
+        )])
+        .with_trailing_actions(vec![
+            TabStripAction::new_tab(),
+            TabStripAction::Separator,
+            TabStripAction::tab_list_dropdown("New tab options"),
+            TabStripAction::fluent_icon_button(
+                PANEL_ACTION_ID,
+                FluentIcon::PanelLeft,
+                "Split view",
+            ),
+        ]);
+
+        let state = TabsState::new(0);
+        let out = emit_tabs_with_action_control_states(
+            tabs_key,
+            &desc,
+            &state,
+            &mut text_ctx,
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+        );
+
+        let add_r = desc.add_rect().expect("add rect");
+        let drop_r = desc.add_dropdown_rect().expect("dropdown rect");
+        let panel_r = desc
+            .action_rect_scrolled(PANEL_ACTION_ID, 0.0)
+            .expect("panel action rect");
+        let list_r = desc
+            .action_rect_scrolled(LIST_ACTION_ID, 0.0)
+            .expect("leading action rect");
+
+        // `+ | v` 竖线左右各留 2px 呼吸间隙（合计 5px）。
+        assert_eq!(
+            drop_r.origin.x - add_r.max().x,
+            TAB_ADD_SPLIT_DIVIDER_GAP * 2.0 + TAB_ADD_SPLIT_DIVIDER_W
+        );
+        assert!(panel_r.origin.x > drop_r.max().x);
+        assert!(list_r.max().x < desc.tab_rect(0, 0.0).origin.x);
+
+        // 所有扩展动作均注册确定性子热区且保持全四角 4px 圆角。
+        let leading_key = tab_leading_action_node(tabs_key, LIST_ACTION_ID);
+        let trailing_key = tab_trailing_action_node(tabs_key, PANEL_ACTION_ID);
+        for key in [
+            leading_key,
+            tab_add_node(tabs_key),
+            tab_add_dropdown_node(tabs_key),
+            trailing_key,
+        ] {
+            let hit = out
+                .sub_hits
+                .iter()
+                .find(|h| h.node == key)
+                .expect("registered action sub_hit");
+            assert_eq!(
+                hit.shape,
+                Shape::Rounded {
+                    radii: [TAB_STRIP_ACTION_RADIUS; 4],
+                    corner_n: 2.0,
+                }
+            );
+        }
+
+        // 点击前置与尾随扩展按钮均准确派发 ActionClicked 及锚点矩形。
+        let mut click_state = TabsState::new(0);
+        assert_eq!(
+            desc.handle_left_click(&mut click_state, list_r.center()),
+            Some(TabViewEvent::ActionClicked {
+                id: LIST_ACTION_ID,
+                anchor: list_r,
+            })
+        );
+        assert_eq!(
+            desc.handle_left_click(&mut click_state, panel_r.center()),
+            Some(TabViewEvent::ActionClicked {
+                id: PANEL_ACTION_ID,
+                anchor: panel_r,
+            })
         );
     }
 }

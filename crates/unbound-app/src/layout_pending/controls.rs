@@ -260,6 +260,15 @@ impl<A: Application> AppRuntime<A> {
                 it.widget_icon =
                     resolve_widget_icon(&self.asset_hub, core::mem::take(&mut it.widget_icon));
             }
+            for action in resolved
+                .leading_actions
+                .iter_mut()
+                .chain(resolved.trailing_actions.iter_mut())
+            {
+                if let unbound_widgets::TabStripAction::IconButton { icon, .. } = action {
+                    *icon = resolve_widget_icon(&self.asset_hub, core::mem::take(icon));
+                }
+            }
             let tabs_state = store
                 .get::<unbound_widgets::TabsState>(entry.key)
                 .cloned()
@@ -285,7 +294,7 @@ impl<A: Application> AppRuntime<A> {
                     selected: false,
                 }
             };
-            let tabs_out = unbound_widgets::emit_tabs_with_split_add_control_states(
+            let tabs_out = unbound_widgets::emit_tabs_with_action_control_states(
                 entry.key,
                 &resolved,
                 &tabs_state,
@@ -304,8 +313,7 @@ impl<A: Application> AppRuntime<A> {
                     ctrl
                 },
                 |idx| resolve_sub(unbound_widgets::tab_close_node(entry.key, idx)),
-                resolve_sub(unbound_widgets::tab_add_node(entry.key)),
-                resolve_sub(unbound_widgets::tab_add_dropdown_node(entry.key)),
+                resolve_sub,
             );
             let active_offset = self.collector.active_offset();
             for sub_hit in &tabs_out.sub_hits {

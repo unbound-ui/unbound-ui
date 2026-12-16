@@ -2218,6 +2218,8 @@ enum TabSubHit {
     Add,
     /// 标签栏末尾 `+ | v` 组合按钮右侧下拉菜单按钮。
     AddDropdown,
+    /// 标签栏前后自定义 [`unbound_widgets::TabStripAction::IconButton`] 操作按钮（携带稳定动作 ID）。
+    Action(u64),
 }
 
 /// 运行时在 `reduce` 期间提供的读写世界视图。
@@ -2538,6 +2540,8 @@ pub struct AppContext {
     tab_add_requests: Rc<RefCell<FxHashSet<u64>>>,
     /// 各标签栏待消费的 `+ | v` 右侧下拉菜单按钮点击请求（保存下拉按钮锚点矩形）。
     tab_add_dropdown_requests: Rc<RefCell<FxHashMap<u64, Rect>>>,
+    /// 各标签栏待消费的扩展 `TabStripAction::IconButton` 点击请求（保存动作 ID 与锚点矩形）。
+    tab_action_requests: Rc<RefCell<FxHashMap<u64, (u64, Rect)>>>,
     /// 各标签栏最近一次右键命中的具体标签目标（索引与 ID）。
     tab_context_targets: Rc<RefCell<FxHashMap<u64, TabHitTarget>>>,
     /// 各上下文菜单待消费的最近一次左键点击激活项路径（按 `ViewBuilder::context_menu` 的 `key` 索引）。
@@ -2775,6 +2779,7 @@ impl AppContext {
             tab_close_requests: Rc::new(RefCell::new(FxHashMap::default())),
             tab_add_requests: Rc::new(RefCell::new(FxHashSet::default())),
             tab_add_dropdown_requests: Rc::new(RefCell::new(FxHashMap::default())),
+            tab_action_requests: Rc::new(RefCell::new(FxHashMap::default())),
             tab_context_targets: Rc::new(RefCell::new(FxHashMap::default())),
             context_menu_activated: Rc::new(RefCell::new(FxHashMap::default())),
             scroll_areas: Rc::new(RefCell::new(Vec::new())),
@@ -3699,6 +3704,11 @@ impl AppContext {
         self.tab_add_dropdown_requests.borrow_mut().remove(&key)
     }
 
+    /// 取出并消费指定标签栏最近一次自定义 `TabStripAction::IconButton` 点击请求，返回 `(action_id, anchor)`。
+    pub fn take_tab_action_request(&self, key: u64) -> Option<(u64, Rect)> {
+        self.tab_action_requests.borrow_mut().remove(&key)
+    }
+
     /// 查询指定标签栏最近一次右键上下文菜单命中的具体标签目标（索引与 ID）。
     #[must_use]
     pub fn tab_context_target(&self, key: u64) -> Option<TabHitTarget> {
@@ -3722,6 +3732,12 @@ impl AppContext {
         self.tab_add_dropdown_requests
             .borrow_mut()
             .insert(key, anchor);
+    }
+
+    pub(crate) fn record_tab_action_request(&self, key: u64, action_id: u64, anchor: Rect) {
+        self.tab_action_requests
+            .borrow_mut()
+            .insert(key, (action_id, anchor));
     }
 
     pub(crate) fn record_tab_context_target(&self, key: u64, target: TabHitTarget) {
@@ -30879,6 +30895,16 @@ impl<A: Application> AppRuntime<A> {
                             .unwrap_or(Rect::ZERO);
                             self.ctx.record_tab_add_dropdown_request(tabs_key, anchor);
                         }
+                        TabSubHit::Action(action_id) => {
+                            let anchor = live_sub_widget_rect(
+                                &self.sub_widget_rects,
+                                self.layout_revision,
+                                target,
+                            )
+                            .unwrap_or(Rect::ZERO);
+                            self.ctx
+                                .record_tab_action_request(tabs_key, action_id, anchor);
+                        }
                         TabSubHit::Item { .. } => {}
                     }
                 }
@@ -31860,6 +31886,22 @@ impl<A: Application> AppRuntime<A> {
         }
         if node == unbound_widgets::tab_add_dropdown_node(owner) {
             return Some((owner, TabSubHit::AddDropdown));
+        }
+        for action in &tabs_desc.leading_actions {
+            if let unbound_widgets::TabStripAction::IconButton { id, disabled, .. } = action
+                && !*disabled
+                && node == unbound_widgets::tab_leading_action_node(owner, *id)
+            {
+                return Some((owner, TabSubHit::Action(*id)));
+            }
+        }
+        for action in &tabs_desc.trailing_actions {
+            if let unbound_widgets::TabStripAction::IconButton { id, disabled, .. } = action
+                && !*disabled
+                && node == unbound_widgets::tab_trailing_action_node(owner, *id)
+            {
+                return Some((owner, TabSubHit::Action(*id)));
+            }
         }
         for (idx, item) in tabs_desc.items.iter().enumerate() {
             if node == unbound_widgets::tab_close_node(owner, idx) {
@@ -36327,13 +36369,13 @@ mod tests {
         assert_eq!(rt.application().close_target_commands.len(), 1);
         assert_eq!(rt.context().take_tab_close_request(TABS_KEY), None);
 
-        // 5. 悬停、按下并左键点击 `+` 按钮：仅 `+` 高亮并置位新建请求。
+        // 5. 悬停、按下并左键点击 `+` 按钮：复用 `ButtonVariant::Icon` 语义色并在释放后置位新建请求。
         rt.pointer_move(add_center);
         let _ = rt.frame(0.064);
-        assert_eq!(add_bg_fill(&rt), u32::from(Token::HOVER.raw()));
+        assert_eq!(add_bg_fill(&rt), u32::from(Token::CONTROL_HOVER.raw()));
         rt.pointer_down(add_center, PointerButton::Left);
         let _ = rt.frame(0.080);
-        assert_eq!(add_bg_fill(&rt), u32::from(Token::PRESSED.raw()));
+        assert_eq!(add_bg_fill(&rt), u32::from(Token::SURFACE_SUNKEN.raw()));
         rt.pointer_up(add_center, PointerButton::Left);
         assert!(rt.context().take_tab_add_request(TABS_KEY));
         assert!(!rt.context().take_tab_add_request(TABS_KEY));
@@ -36365,6 +36407,101 @@ mod tests {
         rt.pointer_down(tab0_bg_point, PointerButton::Left);
         rt.pointer_up(tab0_bg_point, PointerButton::Left);
         assert_eq!(rt.context().tab_active(TABS_KEY), Some(0));
+    }
+
+    #[test]
+    fn tabs_custom_strip_actions_hover_press_and_anchor_routing_round_trip() {
+        use unbound_gpu::data::PrimType;
+        use unbound_theme::Token;
+        use unbound_widgets::{
+            FluentIcon, TabItem, TabStripAction, TabViewStyle, TabWidthMode, TabsDesc, WidgetIcon,
+        };
+
+        const TABS_KEY: u64 = 7105;
+        const ACTION_SPLIT_ID: u64 = 42;
+
+        struct TabsActionApp {
+            desc: TabsDesc,
+        }
+
+        impl Application for TabsActionApp {
+            type State = ();
+            fn state(&self) -> &() {
+                &()
+            }
+            fn reduce(
+                &mut self,
+                _event: &AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), v: &mut ViewBuilder<'_>) {
+                v.tabs(TABS_KEY, self.desc.clone());
+            }
+        }
+
+        let desc = TabsDesc::new(Rect::new(0.0, 0.0, 640.0, 40.0), &[])
+            .with_items(vec![TabItem::new(101, "Alpha"), TabItem::new(102, "Beta")])
+            .with_style(TabViewStyle::ShellChrome)
+            .with_width_mode(TabWidthMode::adaptive_default())
+            .with_trailing_actions(vec![
+                TabStripAction::new_tab(),
+                TabStripAction::Separator,
+                TabStripAction::tab_list_dropdown("New tab options"),
+                TabStripAction::icon_button(
+                    ACTION_SPLIT_ID,
+                    WidgetIcon::Fluent(FluentIcon::PanelLeft),
+                    "Split view",
+                ),
+            ]);
+
+        let mut rt = AppRuntime::new(TabsActionApp { desc: desc.clone() }, Vec2::new(800.0, 200.0));
+        let _ = rt.frame(0.0);
+
+        let rect = rt.widget_rect(TABS_KEY).expect("tabs mounted rect");
+        let mut laid_desc = desc;
+        laid_desc.rect = rect;
+
+        let action_rect = laid_desc
+            .action_rect_scrolled(ACTION_SPLIT_ID, 0.0)
+            .expect("custom trailing action rect");
+        let action_center = action_rect.center();
+
+        let action_bg_fill = |rt: &AppRuntime<TabsActionApp>| -> u32 {
+            let scene = rt.scene();
+            let (s, e) = scene.node_spans[&TABS_KEY];
+            scene.primitives[s as usize..e as usize]
+                .iter()
+                .find(|p| {
+                    p.prim_type() == PrimType::RoundedRect
+                        && (p.local_pos[0] - action_rect.origin.x).abs() < 1.0
+                        && (p.size[0] - action_rect.size.x).abs() < 1.0
+                        && (p.size[1] - action_rect.size.y).abs() < 1.0
+                })
+                .expect("custom action background rect")
+                .fill_token_or_uv
+        };
+
+        assert_eq!(action_bg_fill(&rt), u32::from(Token::NONE.raw()));
+
+        rt.pointer_move(action_center);
+        let _ = rt.frame(0.064);
+        assert_eq!(action_bg_fill(&rt), u32::from(Token::CONTROL_HOVER.raw()));
+
+        rt.pointer_down(action_center, PointerButton::Left);
+        let _ = rt.frame(0.080);
+        assert_eq!(action_bg_fill(&rt), u32::from(Token::SURFACE_SUNKEN.raw()));
+
+        rt.pointer_up(action_center, PointerButton::Left);
+        let (clicked_id, anchor) = rt
+            .context()
+            .take_tab_action_request(TABS_KEY)
+            .expect("custom tab strip action click must be recorded");
+        assert_eq!(clicked_id, ACTION_SPLIT_ID);
+        assert!((anchor.origin.x - action_rect.origin.x).abs() < 1.0);
+        assert!((anchor.size.x - action_rect.size.x).abs() < 1.0);
+        assert_eq!(rt.context().take_tab_action_request(TABS_KEY), None);
     }
 
     #[test]
