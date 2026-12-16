@@ -679,6 +679,9 @@ impl Application for GalleryApp {
         if ctx.corner_settings() != self.state.settings_state.appearance.corner {
             ctx.set_corner_settings(self.state.settings_state.appearance.corner);
         }
+        if ctx.tab_sizing() != self.state.settings_state.appearance.tab_sizing {
+            ctx.set_tab_sizing(self.state.settings_state.appearance.tab_sizing);
+        }
         // 同步 3D 视口注册、网格上传、相机、着色参数、渲染缩放与离页注销指令。
         self.sync_custom_viewport_ops(ctx);
         // 仅推进 3D 相机/过渡等非布局动画的 `Tick` 返回 `PAINT`（空闲时返回 `NONE`），避免无谓重排。

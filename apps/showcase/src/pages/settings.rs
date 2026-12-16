@@ -473,6 +473,7 @@ fn sync_all_settings_to_showcase(state: &mut GalleryState, ctx: &mut AppContext)
 
     ctx.set_surface_style(state.settings_state.appearance.surface_style);
     ctx.set_corner_settings(state.settings_state.appearance.corner);
+    ctx.set_tab_sizing(state.settings_state.appearance.tab_sizing);
     ctx.set_outline_settings(
         state
             .settings_state
@@ -527,6 +528,11 @@ pub fn apply_settings_event_to_showcase(
         | SettingsEvent::CornerRadiusScaleChanged(_)
         | SettingsEvent::CornerCustomNChanged(_) => {
             ctx.set_corner_settings(state.settings_state.appearance.corner);
+        }
+        SettingsEvent::TabWidthModeChanged(_)
+        | SettingsEvent::TabFixedWidthChanged(_)
+        | SettingsEvent::TabSizingChanged(_) => {
+            ctx.set_tab_sizing(state.settings_state.appearance.tab_sizing);
         }
         SettingsEvent::OutlinePrimaryWidthChanged(_)
         | SettingsEvent::OutlineOutsetGapChanged(_)

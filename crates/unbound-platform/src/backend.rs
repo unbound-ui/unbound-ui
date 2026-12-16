@@ -46,6 +46,12 @@ pub fn apply_floating_live_sync(window: &NativeWindow, sync: crate::floating::Fl
             window.request_redraw();
         }
     }
+    if let Some(visual_alpha) = sync.visual_alpha {
+        window.set_visual_opacity(f32::from(visual_alpha) / 255.0);
+        if visual_alpha == 255 {
+            window.request_redraw();
+        }
+    }
     if let Some(rect) = sync.outer_rect {
         window.set_outer_rect(rect);
     }
@@ -4200,6 +4206,7 @@ mod win32 {
                     } else if sync.outer_rect.is_some()
                         || sync.request_redraw
                         || sync.visual_stealth == Some(false)
+                        || sync.visual_alpha.is_some()
                     {
                         entry.state.pacer.request_immediate(Instant::now());
                         entry.window.request_redraw();

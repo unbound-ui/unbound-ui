@@ -913,6 +913,8 @@ pub struct WorkspaceDragCoordinator {
     capture_source_window: Option<WorkspaceWindowId>,
     /// 当前经由 `sync_live_tab_drag_step_to_multi_window` 进入保捕获视觉隐身的原生窗口 ID 集合。
     stealth_platform_windows: Vec<PlatformWindowId>,
+    /// 当前因悬停分屏预览区而进入半透明跟随（`PREVIEW_DRAGGED_WINDOW_ALPHA`）的原生窗口 ID 集合。
+    dimmed_platform_windows: Vec<PlatformWindowId>,
 }
 
 impl fmt::Debug for WorkspaceDragCoordinator {
@@ -940,6 +942,7 @@ impl fmt::Debug for WorkspaceDragCoordinator {
             )
             .field("capture_source_window", &self.capture_source_window)
             .field("stealth_platform_windows", &self.stealth_platform_windows)
+            .field("dimmed_platform_windows", &self.dimmed_platform_windows)
             .finish()
     }
 }
@@ -975,6 +978,7 @@ impl WorkspaceDragCoordinator {
             detached_temp_workspace_window: None,
             capture_source_window: None,
             stealth_platform_windows: Vec::new(),
+            dimmed_platform_windows: Vec::new(),
         }
     }
 
@@ -1759,7 +1763,7 @@ impl WorkspaceDragCoordinator {
             .and_then(LiveTabDragSession::phase)
     }
 
-    /// 返回当前目标窗口内部的内容区四向分屏 / `Alt` 嵌套落点描述（无任何预览遮罩）。
+    /// 返回当前目标窗口内部的内容区四向分屏 / `Alt` 嵌套预览落点描述。
     #[must_use]
     pub fn live_dock_indicator(&self) -> Option<&LiveDockIndicator> {
         match self.live_tab_drag_phase()? {
@@ -1768,6 +1772,14 @@ impl WorkspaceDragCoordinator {
             } => hover_indicator.as_ref(),
             LiveTabDragPhase::AttachedInTabStrip { .. } => None,
         }
+    }
+
+    /// 当前被拖浮窗是否应进入半透明跟随态（`PREVIEW_DRAGGED_WINDOW_ALPHA` = `0.65`）。
+    #[must_use]
+    pub fn should_dim_dragged_window(&self) -> bool {
+        self.live_tab_drag
+            .as_ref()
+            .is_some_and(LiveTabDragSession::should_dim_dragged_window)
     }
 
     /// 当前是否正处于实时停靠拖拽中。
@@ -1864,6 +1876,42 @@ impl WorkspaceDragCoordinator {
             window_map,
             make_window_config,
         );
+        // 同步被拖窗口半透明跟随：仅在悬停分屏预览区时降为 `PREVIEW_DRAGGED_WINDOW_ALPHA`（0.65），
+        // 离开预览区、转入标签栏合入或进入终态时 100% 幂等还原 `1.0`。
+        let is_terminal = matches!(
+            step.action,
+            LiveTabDragAction::CommittedInPlace { .. }
+                | LiveTabDragAction::CommittedEdgeOrNestDock { .. }
+                | LiveTabDragAction::RolledBack { .. }
+        );
+        let target_dim_plat = if !is_terminal && step.should_dim_dragged_window() {
+            match &step.phase {
+                Some(LiveTabDragPhase::DetachedLiveWindow { live_window_id, .. }) => {
+                    window_map.get(live_window_id).copied()
+                }
+                Some(LiveTabDragPhase::AttachedInTabStrip { .. }) | None => None,
+            }
+        } else {
+            None
+        };
+        let mut still_dimmed = Vec::new();
+        for plat_id in self.dimmed_platform_windows.drain(..) {
+            if Some(plat_id) == target_dim_plat {
+                still_dimmed.push(plat_id);
+            } else {
+                let _ = coordinator.set_target_window_visual_opacity(plat_id, 1.0);
+            }
+        }
+        self.dimmed_platform_windows = still_dimmed;
+        if let Some(plat_id) = target_dim_plat
+            && !self.dimmed_platform_windows.contains(&plat_id)
+        {
+            let _ = coordinator.set_target_window_visual_opacity(
+                plat_id,
+                unbound_workspace::PREVIEW_DRAGGED_WINDOW_ALPHA,
+            );
+            self.dimmed_platform_windows.push(plat_id);
+        }
         // 权威消费状态机提交后导出的待销毁隐藏窗口集合，彻底回收隐形窗口与 Swapchain。
         for ws_win_id in &step.destroyed_windows {
             if let Some(plat_id) = window_map.remove(ws_win_id) {
@@ -1871,20 +1919,19 @@ impl WorkspaceDragCoordinator {
                     self.excluded_native_handles.retain(|&h| h != hwnd);
                 }
                 self.stealth_platform_windows.retain(|&id| id != plat_id);
+                self.dimmed_platform_windows.retain(|&id| id != plat_id);
                 if self.hidden_temp_window_id == Some(plat_id) {
                     self.hidden_temp_window_id = None;
                 }
                 let _ = coordinator.schedule_deferred_window_close(plat_id);
             }
         }
-        if matches!(
-            step.action,
-            LiveTabDragAction::CommittedInPlace { .. }
-                | LiveTabDragAction::CommittedEdgeOrNestDock { .. }
-                | LiveTabDragAction::RolledBack { .. }
-        ) {
+        if is_terminal {
             for plat_id in self.stealth_platform_windows.drain(..) {
                 let _ = coordinator.set_target_window_visual_stealth(plat_id, false);
+            }
+            for plat_id in self.dimmed_platform_windows.drain(..) {
+                let _ = coordinator.set_target_window_visual_opacity(plat_id, 1.0);
             }
             self.capture_source_window = None;
             self.excluded_native_handles.clear();

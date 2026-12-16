@@ -13,7 +13,7 @@ use core::ptr::NonNull;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -334,6 +334,7 @@ struct WaylandWindowShared {
     fullscreen: AtomicBool,
     click_through: AtomicBool,
     visual_stealth: AtomicBool,
+    visual_alpha: AtomicU8,
     visible: AtomicBool,
     destroyed: AtomicBool,
     redraw_requested: AtomicBool,
@@ -490,6 +491,20 @@ impl WaylandWindowHandle {
 
     pub(crate) fn is_visual_stealth(&self) -> bool {
         self.shared.visual_stealth.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_visual_opacity(&self, opacity: f32) {
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let alpha_u8 = (clamped * 255.0).round().clamp(0.0, 255.0) as u8;
+        self.shared.visual_alpha.store(alpha_u8, Ordering::Release);
+    }
+
+    pub(crate) fn visual_opacity(&self) -> f32 {
+        f32::from(self.shared.visual_alpha.load(Ordering::Acquire)) / 255.0
     }
 
     pub(crate) fn set_window_region(&self, region: Option<&WindowRegion>) {
@@ -1050,6 +1065,7 @@ impl WaylandState {
             fullscreen: AtomicBool::new(false),
             click_through: AtomicBool::new(config.floating_policy.click_through),
             visual_stealth: AtomicBool::new(false),
+            visual_alpha: AtomicU8::new(255),
             visible: AtomicBool::new(config.visible),
             destroyed: AtomicBool::new(false),
             redraw_requested: AtomicBool::new(true),
@@ -1203,6 +1219,7 @@ impl WaylandState {
             fullscreen: AtomicBool::new(false),
             click_through: AtomicBool::new(config.click_through),
             visual_stealth: AtomicBool::new(false),
+            visual_alpha: AtomicU8::new(255),
             visible: AtomicBool::new(true),
             destroyed: AtomicBool::new(false),
             redraw_requested: AtomicBool::new(true),
@@ -3091,6 +3108,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 crate::backend::apply_floating_live_sync(&entry.native_window, sync);
                 if sync.visible == Some(true)
                     || sync.visual_stealth == Some(false)
+                    || sync.visual_alpha.is_some()
                     || sync.outer_rect.is_some()
                     || sync.request_redraw
                 {

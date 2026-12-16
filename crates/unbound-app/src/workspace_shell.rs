@@ -22,7 +22,7 @@ use unbound_a11y::A11yNode;
 use unbound_abi::{Align, Dim, Edges, Justify, NodeCursorIcon, NodeFlags, RawNodeDesc};
 use unbound_input::{CursorKind, HitRegion, PointerButton, builtin_commands};
 use unbound_math::{Rect, Vec2};
-use unbound_theme::Token;
+use unbound_theme::{TabSizingSettings, TabWidthModePreference, Token};
 use unbound_widgets::overlay::{
     OverlayEntry, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
 };
@@ -39,11 +39,13 @@ use unbound_widgets::{
     TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TabActionsFlyoutState, TabActionsFlyoutWidget,
     TabActionsTopAction, TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
     VERTICAL_STRIP_COLLAPSED_WIDTH, VerticalTabStripHoverState, VerticalTabStripLayout,
-    VerticalTabStripWidget, WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH, WORKSPACE_TAB_MAX_WIDTH,
-    WORKSPACE_TAB_MIN_WIDTH, WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim,
-    WorkspacePaneFrameWidget, WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry,
-    WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget, WorkspaceTabColorGroupTag,
-    WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
+    VerticalTabStripWidget, WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH,
+    WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim,
+    WorkspaceDockingPreviewMotionState, WorkspaceDockingPreviewSpec,
+    WorkspaceDockingPreviewWidget, WorkspacePaneFrameWidget, WorkspaceSpaceEditMode,
+    WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget,
+    WorkspaceTabColorGroupTag, WorkspaceTabStripLayout, WorkspaceTabStripWidget,
+    WorkspaceTabVisualItem, WorkspaceZLayer,
     collect_recently_closed_entries, compute_fused_title_bar_layout, format_unnamed_nested_title,
     tab_actions_flyout_action_node, tab_actions_flyout_item_node, tab_actions_flyout_overlay_node,
     tab_actions_flyout_scroll_node, tab_actions_flyout_search_node, vertical_tab_pin_toggle_node,
@@ -68,6 +70,7 @@ use unbound_workspace::{
     LiveTabDragStep, LiveWindowEntry, NodeId as WorkspaceNodeId, OpenSpaceInNewWindowOutcome,
     Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId, SlowDragDropOutcome,
     SlowDragGroupIntent, SlowDragGroupStateMachine, SlowDragHoverTarget, SnapshotLayoutMetrics,
+    SnapshotTabWidthMode,
     SplitDirection, SplitNode, SplitOrientation, SwitchSpaceInPlaceOutcome, TabGroupColor,
     TabGroupNode, TabSlotKind, TabStripMainAxis, WindowId as WorkspaceWindowId, WorkAreaRect,
     Workspace, WorkspaceCommand, WorkspaceHibernationState, WorkspaceLifecycleEvent,
@@ -272,10 +275,8 @@ pub struct WorkspaceShellConfig {
     pub embedded_tab_bar_height: f32,
     /// 右上角系统窗口控制按钮组配置。
     pub caption_buttons: WindowCaptionButtons,
-    /// 标签栏单标签最小宽度钳制（默认 `100.0dp`）。
-    pub min_tab_width: f32,
-    /// 标签栏单标签最大宽度钳制（默认 `240.0dp`）。
-    pub max_tab_width: f32,
+    /// 标签页宽度策略配置（自适应 `100..=240dp` 或固定宽度 `fixed_width`）。
+    pub tab_sizing: TabSizingSettings,
     /// 是否在标签栏末尾显示 `+` 新建标签按钮。
     pub allow_add_tab: bool,
     /// 壳层内部派生节点键的根前缀。
@@ -300,8 +301,7 @@ impl Default for WorkspaceShellConfig {
             split_title_bar_height: TITLE_BAR_HEIGHT,
             embedded_tab_bar_height: 36.0,
             caption_buttons: WindowCaptionButtons::new(),
-            min_tab_width: WORKSPACE_TAB_MIN_WIDTH,
-            max_tab_width: WORKSPACE_TAB_MAX_WIDTH,
+            tab_sizing: TabSizingSettings::default(),
             allow_add_tab: true,
             base_key: WORKSPACE_SHELL_BASE_KEY,
             tab_drag_threshold_dp: 5.0,
@@ -543,6 +543,8 @@ pub struct WorkspaceWindowShell {
     window_content_overlay_active: bool,
     modal_active: bool,
     docking_overlay_active: bool,
+    /// 目标窗 L2 分屏预览叠加层 `120ms` 矩形插值与淡入淡出动效状态机。
+    docking_preview_motion: WorkspaceDockingPreviewMotionState,
     /// 当前是否处于禁止停靠悬停态（驱动 `CursorKind::NotAllowed` 光标覆写，不渲染半透明红框）。
     dock_forbid_cursor_active: bool,
     hover_preview_suppressed_override: bool,
@@ -657,6 +659,7 @@ impl WorkspaceWindowShell {
             window_content_overlay_active: false,
             modal_active: false,
             docking_overlay_active: false,
+            docking_preview_motion: WorkspaceDockingPreviewMotionState::default(),
             dock_forbid_cursor_active: false,
             hover_preview_suppressed_override: false,
             overflow_menu_group: None,
@@ -753,6 +756,32 @@ impl WorkspaceWindowShell {
     /// 设置当前壳层的深浅色模式（同步对齐标签栏组色、慢拖预览环与 9 色编辑气泡）。
     pub fn set_dark_mode(&mut self, dark_mode: bool) {
         self.dark_mode = dark_mode;
+    }
+
+    /// 更新当前窗口壳层的标签页宽度策略（自适应 / 固定宽度，自动清洗至合法范围）。
+    pub fn set_tab_sizing(&mut self, tab_sizing: TabSizingSettings) {
+        self.config.tab_sizing = tab_sizing.sanitized();
+    }
+
+    /// 更新目标窗 L2 分屏预览叠加层目标（由多窗宿主按目标窗本地逻辑坐标分发，或单窗模式自驱）。
+    pub fn set_docking_preview_target(&mut self, spec: Option<WorkspaceDockingPreviewSpec>) {
+        self.set_docking_preview_target_with_reduced_motion(spec, false);
+    }
+
+    /// 更新目标窗 L2 分屏预览叠加层目标，显式指定是否启用减弱动画（`reduced_motion = true` 退化 `0ms` 即时切换）。
+    pub fn set_docking_preview_target_with_reduced_motion(
+        &mut self,
+        spec: Option<WorkspaceDockingPreviewSpec>,
+        reduced_motion: bool,
+    ) {
+        self.docking_overlay_active = spec.is_some();
+        self.docking_preview_motion.set_target(spec, reduced_motion);
+    }
+
+    /// 查询当前正在渲染的 L2 分屏预览叠加层状态 `(local_rect, is_nest, opacity)`。
+    #[must_use]
+    pub fn active_docking_preview_spec(&self) -> Option<(Rect, bool, f32)> {
+        self.docking_preview_motion.current_render_state()
     }
 
     /// 返回窗口顶层左上角「命名工作区切换药丸」的唯一稳定节点键（每窗唯一，分屏零重复）。
@@ -1586,14 +1615,25 @@ impl WorkspaceWindowShell {
         } else {
             0.0
         };
+        let tab_sizing = self.config.tab_sizing.sanitized();
+        let tab_width_mode = match tab_sizing.mode {
+            TabWidthModePreference::Adaptive => SnapshotTabWidthMode::Adaptive,
+            TabWidthModePreference::Fixed => SnapshotTabWidthMode::Fixed,
+        };
+        let focused_scroll_x = self.tab_scroll_offset(self.workspace.focused_group_id());
         SnapshotLayoutMetrics {
             tab_bar_height_dp,
             nested_inset_dp: 0.0,
             top_chrome_offset_dp,
             nested_tab_bar_height_dp: self.config.embedded_tab_bar_height,
             right_controls_reserve_dp,
-            tab_min_width_dp: self.config.min_tab_width,
-            tab_max_width_dp: self.config.max_tab_width,
+            tab_width_mode,
+            tab_fixed_width_dp: tab_sizing.clamped_fixed_width(),
+            tab_min_width_dp: tab_sizing.min_width,
+            tab_max_width_dp: tab_sizing.max_width,
+            pinned_tab_width_dp: WORKSPACE_PINNED_TAB_WIDTH,
+            allow_add_tab: self.config.allow_add_tab,
+            tab_scroll_x_dp: focused_scroll_x,
             vertical_strip_width_dp: self.workspace.policy().effective_vertical_strip_width_dp(),
         }
     }
@@ -2692,13 +2732,13 @@ impl WorkspaceWindowShell {
                             return outcome;
                         }
                         let fused = self.is_shell_fused() && self.workspace.root().id() == group_id;
+                        let tab_sizing = self.config.tab_sizing.sanitized();
                         let layout = if fused {
                             compute_fused_title_bar_layout(
                                 rect,
                                 &items,
                                 current,
-                                self.config.min_tab_width,
-                                self.config.max_tab_width,
+                                tab_sizing,
                                 self.config.allow_add_tab,
                                 WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH
                                     + WORKSPACE_SWITCHER_PILL_WIDTH
@@ -2711,8 +2751,7 @@ impl WorkspaceWindowShell {
                                 rect,
                                 &items,
                                 current,
-                                self.config.min_tab_width,
-                                self.config.max_tab_width,
+                                tab_sizing,
                                 self.config.allow_add_tab,
                                 false,
                             )
@@ -3112,6 +3151,9 @@ impl WorkspaceWindowShell {
         render_overlay: impl FnOnce(&mut ViewBuilder<'_>),
     ) {
         self.flush_pending_split_commits();
+        let frame_dt_secs = self
+            .last_clock_secs
+            .map_or(0.0, |prev| (ui.ctx.elapsed_secs - prev).max(0.0) as f32);
         let _ = self.sync_chrome_collapse_clock(ui.ctx.elapsed_secs);
         self.strip_rects.clear();
         self.multi_split_bounds.clear();
@@ -3517,12 +3559,12 @@ impl WorkspaceWindowShell {
                         let left_reserve = WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH
                             + WORKSPACE_SWITCHER_PILL_WIDTH
                             + 6.0;
+                        let tab_sizing = self.config.tab_sizing.sanitized();
                         let fused_layout = compute_fused_title_bar_layout(
                             bar_rect,
                             &items,
                             scroll_x,
-                            self.config.min_tab_width,
-                            self.config.max_tab_width,
+                            tab_sizing,
                             self.config.allow_add_tab,
                             left_reserve,
                             caption.total_width(),
@@ -3565,8 +3607,7 @@ impl WorkspaceWindowShell {
                                 TITLE_BAR_DRAG_ID,
                             );
                             strip_widget.scroll_x = scroll_x;
-                            strip_widget.min_tab_width = self.config.min_tab_width;
-                            strip_widget.max_tab_width = self.config.max_tab_width;
+                            strip_widget.tab_sizing = tab_sizing;
                             strip_widget.left_reserved_width = left_reserve;
                             strip_widget.show_tab_actions_button = true;
                             strip_widget.allow_add = self.config.allow_add_tab;
@@ -3707,9 +3748,38 @@ impl WorkspaceWindowShell {
             }
 
             // ----------------------------------------------------------------
-            // L2：无预览实时停靠模式已彻底移除半透明 Dock 区域色块、预览边框与标签栏 2px 插入线，
-            //     完全由真实工作区布局实时让位表达落点，禁止态由系统 `CursorKind::NotAllowed` 表达。
+            // L2：Fluent 2 分屏预览叠加层（严格在目标窗自身 `WorkspaceZLayer::DockingOverlay`，
+            //     z = 620 绘制；绝不新建独立原生浮窗，遵循 ADR-0132 单表面所有权）。
             // ----------------------------------------------------------------
+            let reduced_motion = root_ui.ctx.motion_policy.reduced_motion;
+            let _ = self
+                .docking_preview_motion
+                .step(frame_dt_secs, reduced_motion);
+            if let Some((preview_rect, is_nest, preview_opacity)) =
+                self.docking_preview_motion.current_render_state()
+            {
+                let overlay_bounds = Rect::new(
+                    0.0,
+                    0.0,
+                    viewport.width().max(1.0),
+                    viewport.height().max(1.0),
+                );
+                let dock_overlay_desc = RawNodeDesc::container()
+                    .absolute()
+                    .bounds(
+                        overlay_bounds.origin.x,
+                        overlay_bounds.origin.y,
+                        overlay_bounds.width(),
+                        overlay_bounds.height(),
+                    )
+                    .z_index(i32::from(WorkspaceZLayer::DockingOverlay.z_base()))
+                    .flags(NodeFlags::CLIP);
+                root_ui.add_with_layout(
+                    mix_key(shell_root_key, 0x444F_434B),
+                    dock_overlay_desc,
+                    WorkspaceDockingPreviewWidget::new(preview_rect, is_nest, preview_opacity),
+                );
+            }
 
             // ----------------------------------------------------------------
             // L3：WindowContentOverlay（位于 L0/L1/L2 之上、L4 窗口控制钮之下）
@@ -4298,8 +4368,7 @@ impl WorkspaceWindowShell {
 
                     let mut strip_widget = WorkspaceTabStripWidget::embedded(group_key, items);
                     strip_widget.scroll_x = scroll_x;
-                    strip_widget.min_tab_width = self.config.min_tab_width;
-                    strip_widget.max_tab_width = self.config.max_tab_width;
+                    strip_widget.tab_sizing = self.config.tab_sizing.sanitized();
                     strip_widget.allow_add = self.config.allow_add_tab;
                     strip_widget.interaction_blocked = interaction_blocked;
 
@@ -5067,7 +5136,11 @@ impl WorkspaceWindowShell {
         let Some(rect) = self.strip_rects.get(&group_id).copied() else {
             return;
         };
-        let tab_w = self.config.min_tab_width.max(48.0);
+        let tab_sizing = self.config.tab_sizing.sanitized();
+        let tab_w = match tab_sizing.mode {
+            TabWidthModePreference::Adaptive => tab_sizing.min_width.max(48.0),
+            TabWidthModePreference::Fixed => tab_sizing.clamped_fixed_width().max(48.0),
+        };
         let tab_left = index as f32 * tab_w;
         let tab_right = tab_left + tab_w;
         let current = self.tab_scroll_offset(group_id);
@@ -5108,7 +5181,8 @@ impl WorkspaceWindowShell {
                 self.live_drag_nest_anchor = None;
             }
         }
-        let (step, synced_window, dock_active) = {
+        let my_window_id = self.workspace.window_id();
+        let (step, synced_window, local_preview) = {
             let mut coord = self
                 .drag_coordinator
                 .lock()
@@ -5116,12 +5190,28 @@ impl WorkspaceWindowShell {
             let step = coord.update_live_tab_drag_at(cursor, self.current_modifiers, self.clock_ms);
             let synced_window = coord
                 .live_tab_drag_session()
-                .and_then(|s| s.window(self.workspace.window_id()))
+                .and_then(|s| s.window(my_window_id))
                 .cloned();
-            let dock_active = coord.live_dock_indicator().is_some();
-            (step, synced_window, dock_active)
+            let local_preview = coord.live_dock_indicator().and_then(|ind| {
+                if ind.target_window_id != my_window_id {
+                    return None;
+                }
+                let origin = synced_window
+                    .as_ref()
+                    .map_or((0.0, 0.0), |w| (w.bounds.x, w.bounds.y));
+                Some(WorkspaceDockingPreviewSpec {
+                    rect: Rect::new(
+                        (ind.indicator_rect.x - origin.0) as f32,
+                        (ind.indicator_rect.y - origin.1) as f32,
+                        ind.indicator_rect.width as f32,
+                        ind.indicator_rect.height as f32,
+                    ),
+                    is_nest: ind.is_nest,
+                })
+            });
+            (step, synced_window, local_preview)
         };
-        self.docking_overlay_active = dock_active;
+        self.set_docking_preview_target(local_preview);
         let mut changed = false;
         if let Some(entry) = synced_window {
             changed = self.sync_workspace_from_live_windows(&[entry]);
@@ -5315,7 +5405,7 @@ impl WorkspaceWindowShell {
             .take()
             .and_then(|sm| sm.resolve_drop());
         self.group_merge_preview = None;
-        self.docking_overlay_active = false;
+        self.set_docking_preview_target_with_reduced_motion(None, true);
         self.dock_forbid_cursor_active = false;
         let was_pinned = self.live_drag_slot_pinned;
         let was_singleton = self.live_drag_slot_singleton;
@@ -5460,7 +5550,7 @@ impl WorkspaceWindowShell {
         self.slow_drag_group_sm = None;
         self.slow_drag_baseline_slots.clear();
         self.group_merge_preview = None;
-        self.docking_overlay_active = false;
+        self.set_docking_preview_target_with_reduced_motion(None, true);
         self.dock_forbid_cursor_active = false;
         self.live_drag_nest_level_step = 0;
         self.live_drag_nest_anchor = None;

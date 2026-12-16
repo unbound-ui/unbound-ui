@@ -141,6 +141,24 @@ const fn default_tab_max_width_dp() -> f32 {
     240.0
 }
 
+const fn default_tab_fixed_width_dp() -> f32 {
+    140.0
+}
+
+const fn default_pinned_tab_width_dp() -> f32 {
+    56.0
+}
+
+/// 快照布局度量使用的标签宽度分配模式（与设置中心 `TabWidthModePreference` 1:1 对应）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum SnapshotTabWidthMode {
+    /// 自适应模式：在 `[tab_min_width_dp, tab_max_width_dp]` 区间内伸缩，触底后启用横向滚动。
+    #[default]
+    Adaptive,
+    /// 固定宽度模式：普通标签严格锁定 `tab_fixed_width_dp`（仅视口更窄时钳制为视口宽度）。
+    Fixed,
+}
+
 /// 从 `Workspace` 推导确定性几何快照时使用的布局度量参数。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotLayoutMetrics {
@@ -157,12 +175,27 @@ pub struct SnapshotLayoutMetrics {
     /// 顶层标签条右侧窗口控制按钮/操作区预留宽度（单位：dp，默认 `0.0`）。
     #[serde(default)]
     pub right_controls_reserve_dp: f32,
+    /// 标签宽度排布模式（默认 [`SnapshotTabWidthMode::Adaptive`]）。
+    #[serde(default)]
+    pub tab_width_mode: SnapshotTabWidthMode,
+    /// 固定宽度模式下的目标单标签宽度（单位：dp，默认 `140.0`，合法区间 `100.0..=280.0`）。
+    #[serde(default = "default_tab_fixed_width_dp")]
+    pub tab_fixed_width_dp: f32,
     /// 单张标签卡片最小估算宽度（单位：dp，默认 `100.0`）。
     #[serde(default = "default_tab_min_width_dp")]
     pub tab_min_width_dp: f32,
     /// 单张标签卡片最大估算宽度（单位：dp，默认 `240.0`）。
     #[serde(default = "default_tab_max_width_dp")]
     pub tab_max_width_dp: f32,
+    /// 固定标签（Pinned Tab）的紧凑宽度（单位：dp，默认 `56.0`，与 `WORKSPACE_PINNED_TAB_WIDTH` 对齐）。
+    #[serde(default = "default_pinned_tab_width_dp")]
+    pub pinned_tab_width_dp: f32,
+    /// 是否为标签条末尾 `+` 新建按钮预留宽度（`28 + 4 = 32dp`）。
+    #[serde(default)]
+    pub allow_add_tab: bool,
+    /// 水平标签条当前滚动偏移（单位：dp，默认 `0.0`），确保滚动后拖拽命中矩形与渲染 1:1 对齐。
+    #[serde(default)]
+    pub tab_scroll_x_dp: f32,
     /// 垂直标签栏展开或折叠宽度（单位：dp，默认 `0.0` 表示自动从 `WorkspacePolicy` 推导）。
     #[serde(default)]
     pub vertical_strip_width_dp: f32,
@@ -176,8 +209,13 @@ impl Default for SnapshotLayoutMetrics {
             top_chrome_offset_dp: 0.0,
             nested_tab_bar_height_dp: default_nested_tab_bar_height_dp(),
             right_controls_reserve_dp: 0.0,
+            tab_width_mode: SnapshotTabWidthMode::Adaptive,
+            tab_fixed_width_dp: default_tab_fixed_width_dp(),
             tab_min_width_dp: default_tab_min_width_dp(),
             tab_max_width_dp: default_tab_max_width_dp(),
+            pinned_tab_width_dp: default_pinned_tab_width_dp(),
+            allow_add_tab: false,
+            tab_scroll_x_dp: 0.0,
             vertical_strip_width_dp: 0.0,
         }
     }
@@ -1554,26 +1592,97 @@ fn collect_active_group_snapshots(
                     (bounds.height - tab_bar_h).max(0.0),
                 );
 
-                let min_w = f64::from(ctx.metrics.tab_min_width_dp).max(0.0);
-                let max_w = f64::from(ctx.metrics.tab_max_width_dp).max(min_w);
-                let card_w = if slot_count == 0 {
-                    0.0
+                // 与 `WorkspaceTabStripLayout::compute` 保持 1:1 几何对齐：
+                // 统一遵守 `Adaptive` / `Fixed`、Pinned 紧凑宽度、溢出预留与水平滚动偏移。
+                let pinned_count = group.slots.iter().filter(|slot| slot.pinned).count();
+                let regular_count = slot_count.saturating_sub(pinned_count);
+                let pinned_divider_after_index = group
+                    .slots
+                    .windows(2)
+                    .rposition(|pair| pair[0].pinned && !pair[1].pinned);
+                let min_w = if ctx.metrics.tab_min_width_dp.is_finite() {
+                    f64::from(ctx.metrics.tab_min_width_dp).max(48.0)
                 } else {
-                    let equal_w = usable_tab_bar_w / (slot_count as f64);
-                    if max_w > 0.0 {
-                        equal_w.clamp(min_w, max_w)
+                    100.0
+                };
+                let max_w = if ctx.metrics.tab_max_width_dp.is_finite() {
+                    f64::from(ctx.metrics.tab_max_width_dp).max(min_w)
+                } else {
+                    240.0_f64.max(min_w)
+                };
+                let fixed_w = if ctx.metrics.tab_fixed_width_dp.is_finite() {
+                    f64::from(ctx.metrics.tab_fixed_width_dp).clamp(100.0, 280.0)
+                } else {
+                    140.0
+                };
+                let pinned_w = if ctx.metrics.pinned_tab_width_dp.is_finite() {
+                    f64::from(ctx.metrics.pinned_tab_width_dp)
+                        .max(24.0)
+                        .min(min_w)
+                } else {
+                    56.0_f64.min(min_w)
+                };
+                let divider_w = if pinned_divider_after_index.is_some() {
+                    9.0
+                } else {
+                    0.0
+                };
+                let add_reserve = if ctx.metrics.allow_add_tab { 32.0 } else { 0.0 };
+                let avail_without_overflow = (usable_tab_bar_w - add_reserve).max(0.0);
+                let required_regular_min_w = match ctx.metrics.tab_width_mode {
+                    SnapshotTabWidthMode::Adaptive => min_w,
+                    SnapshotTabWidthMode::Fixed => fixed_w,
+                };
+                let min_total = (pinned_count as f64) * pinned_w
+                    + divider_w
+                    + (regular_count as f64) * required_regular_min_w;
+                let is_overflowing = slot_count > 0 && min_total > avail_without_overflow + 0.5;
+                let overflow_reserve = if is_overflowing { 32.0 } else { 0.0 };
+                let viewport_w = (usable_tab_bar_w - add_reserve - overflow_reserve).max(0.0);
+                let effective_regular_w = if regular_count == 0 {
+                    if pinned_count > 0 {
+                        pinned_w
                     } else {
-                        equal_w
+                        match ctx.metrics.tab_width_mode {
+                            SnapshotTabWidthMode::Adaptive => max_w,
+                            SnapshotTabWidthMode::Fixed => fixed_w,
+                        }
+                    }
+                } else {
+                    match ctx.metrics.tab_width_mode {
+                        SnapshotTabWidthMode::Adaptive => {
+                            let regular_avail =
+                                (viewport_w - (pinned_count as f64) * pinned_w - divider_w)
+                                    .max(0.0);
+                            (regular_avail / (regular_count as f64)).clamp(min_w, max_w)
+                        }
+                        SnapshotTabWidthMode::Fixed => fixed_w.min(viewport_w),
                     }
                 };
+                let total_content_w = (pinned_count as f64) * pinned_w
+                    + divider_w
+                    + (regular_count as f64) * effective_regular_w;
+                let max_scroll_x = (total_content_w - viewport_w).max(0.0);
+                let raw_scroll = if ctx.metrics.tab_scroll_x_dp.is_finite() {
+                    f64::from(ctx.metrics.tab_scroll_x_dp)
+                } else {
+                    0.0
+                };
+                let clamped_scroll_x = raw_scroll.clamp(0.0, max_scroll_x);
+
                 let mut cards = Vec::with_capacity(slot_count);
+                let mut x_cursor = tab_bar_rect.x - clamped_scroll_x;
                 for (index, slot) in group.slots.iter().enumerate() {
-                    let rect = LayoutRect::new(
-                        tab_bar_rect.x + card_w * (index as f64),
-                        tab_bar_rect.y,
-                        card_w,
-                        tab_bar_rect.height,
-                    );
+                    let item_w = if slot.pinned {
+                        pinned_w
+                    } else {
+                        effective_regular_w
+                    };
+                    let rect = LayoutRect::new(x_cursor, tab_bar_rect.y, item_w, tab_bar_rect.height);
+                    x_cursor += item_w;
+                    if pinned_divider_after_index == Some(index) {
+                        x_cursor += divider_w;
+                    }
                     cards.push(TabCardHitSnapshot {
                         slot_id: slot.id,
                         index,
@@ -3065,6 +3174,7 @@ mod tests {
             tab_min_width_dp: 100.0,
             tab_max_width_dp: 240.0,
             vertical_strip_width_dp: 0.0,
+            ..SnapshotLayoutMetrics::default()
         };
         let snap = BaselineHitSnapshot::from_workspace(&ws, bounds, metrics);
 
@@ -3083,5 +3193,63 @@ mod tests {
         assert!((inner_snap.tab_bar_rect.height - 36.0).abs() < 1e-6);
         // 嵌套层不扣除顶层窗口右侧按钮区。
         assert!((inner_snap.tab_bar_rect.width - 1200.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn snapshot_layout_metrics_fixed_mode_narrow_pane_and_scroll_align_hit_rects() {
+        let (mut ws, g0, slots) = make_workspace_with_tabs(&[1, 2, 3, 4]);
+        ws.set_tab_pinned(g0, slots[0], true).expect("pin first tab");
+
+        let bounds = LayoutRect::new(0.0, 0.0, 320.0, 480.0);
+        let metrics = SnapshotLayoutMetrics {
+            tab_width_mode: SnapshotTabWidthMode::Fixed,
+            tab_fixed_width_dp: 140.0,
+            pinned_tab_width_dp: 56.0,
+            allow_add_tab: true,
+            tab_scroll_x_dp: 60.0,
+            ..SnapshotLayoutMetrics::default()
+        };
+        let snap = BaselineHitSnapshot::from_workspace(&ws, bounds, metrics);
+        let g0_snap = snap.find_group(WindowId(1), g0).expect("g0 snap");
+
+        // 视口宽度 = 320 - 32(+) - 32(overflow) = 256 >= 140，普通标签锁定 140dp，Pinned 保持 56dp。
+        assert!((g0_snap.tab_cards[0].rect.width - 56.0).abs() < 1e-6);
+        assert!((g0_snap.tab_cards[1].rect.width - 140.0).abs() < 1e-6);
+        assert!((g0_snap.tab_cards[2].rect.width - 140.0).abs() < 1e-6);
+        // 含 60dp 水平滚动偏移与 9dp Pinned 分隔线槽宽。
+        assert!((g0_snap.tab_cards[0].rect.x - (-60.0)).abs() < 1e-6);
+        assert!((g0_snap.tab_cards[1].rect.x - (-60.0 + 56.0 + 9.0)).abs() < 1e-6);
+        assert!((g0_snap.tab_cards[2].rect.x - (-60.0 + 56.0 + 9.0 + 140.0)).abs() < 1e-6);
+
+        // 超窄视口（< fixed_width）下普通标签安全钳制为 viewport_w，绝不超宽溢出单卡。
+        let ultra_narrow = LayoutRect::new(0.0, 0.0, 150.0, 480.0);
+        let narrow_snap = BaselineHitSnapshot::from_workspace(&ws, ultra_narrow, metrics);
+        let narrow_g0 = narrow_snap.find_group(WindowId(1), g0).expect("narrow g0");
+        // viewport_w = 150 - 32 - 32 = 86 < 140
+        assert!((narrow_g0.tab_cards[0].rect.width - 56.0).abs() < 1e-6);
+        assert!((narrow_g0.tab_cards[1].rect.width - 86.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn snapshot_layout_metrics_adaptive_mode_respects_min_width_and_pinned_tab_width() {
+        let (mut ws, g0, slots) = make_workspace_with_tabs(&[1, 2, 3, 4, 5]);
+        ws.set_tab_pinned(g0, slots[0], true).expect("pin first tab");
+
+        // 窄分屏 280dp 下 1 个 Pinned + 4 个普通标签：普通标签硬守 min_width = 100dp 绝不压扁。
+        let bounds = LayoutRect::new(0.0, 0.0, 280.0, 480.0);
+        let metrics = SnapshotLayoutMetrics {
+            tab_width_mode: SnapshotTabWidthMode::Adaptive,
+            tab_min_width_dp: 100.0,
+            tab_max_width_dp: 240.0,
+            pinned_tab_width_dp: 56.0,
+            allow_add_tab: true,
+            ..SnapshotLayoutMetrics::default()
+        };
+        let snap = BaselineHitSnapshot::from_workspace(&ws, bounds, metrics);
+        let g0_snap = snap.find_group(WindowId(1), g0).expect("g0 snap");
+        assert!((g0_snap.tab_cards[0].rect.width - 56.0).abs() < 1e-6);
+        for card in &g0_snap.tab_cards[1..] {
+            assert!((card.rect.width - 100.0).abs() < 1e-6);
+        }
     }
 }

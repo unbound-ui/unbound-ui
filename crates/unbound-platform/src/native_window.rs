@@ -411,6 +411,33 @@ impl NativeWindow {
         }
     }
 
+    /// 设置保捕获窗口不透明度（`0.0..=1.0`，`1.0` 幂等还原原始样式与不透明度）。
+    ///
+    /// 与 [`Self::set_visual_stealth`] 共用同一保捕获分层通道：Win32 下经 `WS_EX_LAYERED` +
+    /// `SetLayeredWindowAttributes` 保持 `WS_VISIBLE` 与 `SetCapture` 存活；X11 下经
+    /// `_NET_WM_WINDOW_OPACITY` 实现且不调用 `unmap_window`；Wayland 安全维护状态机。
+    pub fn set_visual_opacity(&self, opacity: f32) {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.set_visual_opacity(opacity),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(w) => w.set_visual_opacity(opacity),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::X11(w) => w.set_visual_opacity(opacity),
+        }
+    }
+
+    /// 查询窗口当前保捕获不透明度（`0.0..=1.0`，默认 `1.0`）。
+    #[must_use]
+    pub fn visual_opacity(&self) -> f32 {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.visual_opacity(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(w) => w.visual_opacity(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::X11(w) => w.visual_opacity(),
+        }
+    }
+
     /// 设置原生窗口的物理像素裁剪区域；传入 `None` 时清除裁剪并恢复完整窗口外形。
     pub fn set_window_region(&self, region: Option<&WindowRegion>) {
         match &self.inner {

@@ -18,10 +18,13 @@ use rustc_hash::FxHashMap;
 use unbound_platform::{
     PlatformDragProbe, WindowConfig, WindowId as PlatformWindowId, WindowLaunchToken, WindowRole,
 };
+use unbound_math::Rect;
+use unbound_theme::TabSizingSettings;
+use unbound_widgets::WorkspaceDockingPreviewSpec;
 use unbound_workspace::{
     ColorGroupId, DragPolicy, LayoutRect, LiveTabDragAction, LiveTabDragPhase,
-    LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, Point2D, SlotId,
-    WindowId as WorkspaceWindowId, Workspace,
+    LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, PREVIEW_DRAGGED_WINDOW_ALPHA,
+    Point2D, SlotId, WindowId as WorkspaceWindowId, Workspace,
 };
 
 use crate::workspace_delegate::WorkspaceDelegate;
@@ -44,6 +47,7 @@ struct ManagedWorkspaceWindow {
     bounds: LayoutRect,
     visible: bool,
     visual_stealth: bool,
+    visual_opacity: f32,
     click_through: bool,
     native_handle: Option<isize>,
     accepts_dock_drop: bool,
@@ -137,6 +141,23 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
         &self.drag_policy
     }
 
+    /// 更新全部受管窗口与后续新建窗口的标签页宽度策略（自适应 / 固定宽度）。
+    pub fn set_tab_sizing(&mut self, tab_sizing: TabSizingSettings) {
+        let sanitized = tab_sizing.sanitized();
+        self.shell_config.tab_sizing = sanitized;
+        for win in self.windows.values_mut() {
+            win.shell.set_tab_sizing(sanitized);
+        }
+    }
+
+    /// 只读查询指定受管窗口当前的视觉不透明度（`1.0` 为完全不透明）。
+    #[must_use]
+    pub fn window_visual_opacity(&self, window_id: WorkspaceWindowId) -> f32 {
+        self.windows
+            .get(&window_id)
+            .map_or(1.0, |w| w.visual_opacity)
+    }
+
     /// 更新主机当前显示器 DPI 缩放比（供看门狗比对 DPI 突变）。
     pub const fn set_dpi_scale(&mut self, dpi_scale: f32) {
         self.dpi_scale = dpi_scale;
@@ -171,6 +192,7 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                 bounds,
                 visible: true,
                 visual_stealth: false,
+                visual_opacity: 1.0,
                 click_through: false,
                 native_handle: None,
                 accepts_dock_drop: true,
@@ -196,6 +218,7 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
     ) {
         let mut emit_click_through = false;
         let mut emit_visual_stealth = false;
+        let mut emit_visual_opacity: Option<f32> = None;
         if let Some(win) = self.windows.get_mut(&window_id) {
             let prev_plat = win.platform_id;
             win.platform_id = Some(platform_id);
@@ -203,6 +226,9 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             if prev_plat != Some(platform_id) {
                 emit_click_through = win.click_through;
                 emit_visual_stealth = win.visual_stealth;
+                if win.visual_opacity < 1.0 - 1e-4 {
+                    emit_visual_opacity = Some(win.visual_opacity);
+                }
             }
         }
         if let Ok(mut coord) = self.drag_coordinator.lock() {
@@ -220,6 +246,13 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                 .push(WindowCommand::SetTargetVisualStealth {
                     target: platform_id,
                     stealth: true,
+                });
+        }
+        if let Some(opacity) = emit_visual_opacity {
+            self.pending_commands
+                .push(WindowCommand::SetTargetVisualOpacity {
+                    target: platform_id,
+                    opacity,
                 });
         }
     }
@@ -607,7 +640,8 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             self.enqueue_deferred_recycle(reusable);
         }
 
-        // 会话结束时，对所有未进入延迟回收队列的存活窗口 100% 幂等退出保捕获视觉隐身与穿透态。
+        self.clear_all_docking_previews();
+        // 会话结束时，对所有未进入延迟回收队列的存活窗口 100% 幂等退出保捕获视觉隐身、半透明与穿透态。
         let surviving_ids: Vec<WorkspaceWindowId> = self
             .windows
             .keys()
@@ -729,6 +763,9 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                 }
                 WindowCommand::SetTargetVisualStealth { target, stealth } => {
                     let _ = coordinator.set_target_window_visual_stealth(target, stealth);
+                }
+                WindowCommand::SetTargetVisualOpacity { target, opacity } => {
+                    let _ = coordinator.set_target_window_visual_opacity(target, opacity);
                 }
                 WindowCommand::SetTargetClickThrough {
                     target,
@@ -869,6 +906,7 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                     reused.bounds = *new_window_bounds;
                     reused.visible = true;
                     reused.visual_stealth = false;
+                    reused.visual_opacity = 1.0;
                     reused.is_ephemeral = true;
                     reused.click_through = true;
                     self.z_order_counter = self.z_order_counter.saturating_add(1);
@@ -912,6 +950,7 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                             bounds: *new_window_bounds,
                             visible: true,
                             visual_stealth: false,
+                            visual_opacity: 1.0,
                             click_through: true,
                             native_handle: None,
                             accepts_dock_drop: true,
@@ -972,7 +1011,101 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             _ => {}
         }
 
+        // 4. 分发目标窗口 L2 分屏预览叠加层（映射至目标窗本地逻辑坐标，仅分发给 `indicator.target_window_id`）。
+        self.sync_docking_preview_and_dragged_opacity(step);
         self.sync_live_window_counts();
+    }
+
+    fn sync_docking_preview_and_dragged_opacity(&mut self, step: &LiveTabDragStep) {
+        let is_terminal = matches!(
+            step.action,
+            LiveTabDragAction::CommittedInPlace { .. }
+                | LiveTabDragAction::CommittedEdgeOrNestDock { .. }
+                | LiveTabDragAction::RolledBack { .. }
+        );
+        let dimmed_window_id = if !is_terminal && step.should_dim_dragged_window() {
+            match &step.phase {
+                Some(LiveTabDragPhase::DetachedLiveWindow { live_window_id, .. }) => {
+                    Some(*live_window_id)
+                }
+                Some(LiveTabDragPhase::AttachedInTabStrip { .. }) | None => None,
+            }
+        } else {
+            None
+        };
+        let all_ids: Vec<WorkspaceWindowId> = self.windows.keys().copied().collect();
+        for id in all_ids {
+            let target_alpha = if Some(id) == dimmed_window_id {
+                PREVIEW_DRAGGED_WINDOW_ALPHA
+            } else {
+                1.0
+            };
+            self.set_window_visual_opacity(id, target_alpha);
+        }
+
+        let preview_dispatch = if is_terminal {
+            None
+        } else if let Some(LiveTabDragPhase::DetachedLiveWindow {
+            hover_indicator: Some(indicator),
+            ..
+        }) = &step.phase
+        {
+            self.windows.get(&indicator.target_window_id).map(|target_win| {
+                let local_rect = Rect::new(
+                    (indicator.indicator_rect.x - target_win.bounds.x) as f32,
+                    (indicator.indicator_rect.y - target_win.bounds.y) as f32,
+                    indicator.indicator_rect.width as f32,
+                    indicator.indicator_rect.height as f32,
+                );
+                (
+                    indicator.target_window_id,
+                    WorkspaceDockingPreviewSpec {
+                        rect: local_rect,
+                        is_nest: indicator.is_nest,
+                    },
+                )
+            })
+        } else {
+            None
+        };
+
+        for (&id, win) in &mut self.windows {
+            if let Some((target_id, spec)) = preview_dispatch
+                && id == target_id
+            {
+                win.shell.set_docking_preview_target(Some(spec));
+            } else {
+                win.shell.set_docking_preview_target(None);
+            }
+        }
+    }
+
+    fn clear_all_docking_previews(&mut self) {
+        for win in self.windows.values_mut() {
+            win.shell.set_docking_preview_target_with_reduced_motion(None, true);
+        }
+    }
+
+    fn set_window_visual_opacity(&mut self, window_id: WorkspaceWindowId, opacity: f32) {
+        let Some(win) = self.windows.get_mut(&window_id) else {
+            return;
+        };
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(0.05, 1.0)
+        } else {
+            1.0
+        };
+        if (win.visual_opacity - clamped).abs() <= 1e-4 {
+            return;
+        }
+        win.visual_opacity = clamped;
+        if let Some(target) = win.platform_id {
+            self.pending_commands
+                .push(WindowCommand::SetTargetVisualOpacity {
+                    target,
+                    opacity: clamped,
+                });
+        }
     }
 
     fn apply_rollback(&mut self, rollback: &LiveTabDragStep, entries: &[LiveWindowEntry]) {
@@ -1010,7 +1143,8 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
         if let Some(reusable) = self.reusable_ephemeral_window.take() {
             self.mark_window_hidden_and_queue_recycle(reusable);
         }
-        // 取消/看门狗中断回滚后，对所有非待回收窗口 100% 幂等退出保捕获视觉隐身与穿透态。
+        self.clear_all_docking_previews();
+        // 取消/看门狗中断回滚后，对所有非待回收窗口 100% 幂等退出保捕获视觉隐身、半透明与穿透态。
         let surviving_ids: Vec<WorkspaceWindowId> = self
             .windows
             .keys()
@@ -1090,6 +1224,16 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                     .push(WindowCommand::SetTargetVisualStealth {
                         target,
                         stealth: false,
+                    });
+            }
+        }
+        if win.visual_opacity < 1.0 - 1e-4 {
+            win.visual_opacity = 1.0;
+            if let Some(target) = plat_id {
+                self.pending_commands
+                    .push(WindowCommand::SetTargetVisualOpacity {
+                        target,
+                        opacity: 1.0,
                     });
             }
         }

@@ -427,13 +427,23 @@ pub enum Win32VisualStealthTransition {
     },
 }
 
-/// Win32 保捕获视觉隐身与显式鼠标穿透协同状态机（纯逻辑，无 OS 依赖，可跨平台单测）。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+/// Win32 保捕获视觉隐身、半透明跟随与显式鼠标穿透协同状态机（纯逻辑，无 OS 依赖，可跨平台单测）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Win32VisualStealthStateMachine {
-    /// 进入隐身前保存的原始扩展样式与透明度快照；`Some` 表示当前处于隐身态。
+    /// 进入保捕获透明/隐身前保存的原始扩展样式与透明度快照；`Some` 表示已临时接管分层样式。
     snapshot: Option<Win32VisualStealthSnapshot>,
     /// 外部调用方显式请求的鼠标穿透状态（独立于视觉隐身附加的临时穿透）。
     explicit_click_through: bool,
+    /// 当前是否处于保捕获完全隐身态（`alpha = 0` + 穿透）。
+    stealth: bool,
+    /// 当前目标保捕获不透明度（`0..=255`，`255` 表示不施加半透明覆写）。
+    opacity_u8: u8,
+}
+
+impl Default for Win32VisualStealthStateMachine {
+    fn default() -> Self {
+        Self::new(false)
+    }
 }
 
 impl Win32VisualStealthStateMachine {
@@ -443,13 +453,27 @@ impl Win32VisualStealthStateMachine {
         Self {
             snapshot: None,
             explicit_click_through: initial_click_through,
+            stealth: false,
+            opacity_u8: 255,
         }
     }
 
     /// 当前是否处于保捕获视觉隐身态。
     #[must_use]
     pub const fn is_stealth(&self) -> bool {
+        self.stealth
+    }
+
+    /// 当前是否处于任一保捕获分层覆写态（完全隐身或半透明跟随）。
+    #[must_use]
+    pub const fn is_layered_override_active(&self) -> bool {
         self.snapshot.is_some()
+    }
+
+    /// 当前目标保捕获不透明度（`0.0..=1.0`，默认 `1.0`）。
+    #[must_use]
+    pub fn visual_opacity(&self) -> f32 {
+        f32::from(self.opacity_u8) / 255.0
     }
 
     /// 外部调用方显式设置的鼠标穿透开关状态。
@@ -461,10 +485,10 @@ impl Win32VisualStealthStateMachine {
     /// 窗口当前实际生效的鼠标穿透状态（显式穿透或视觉隐身任一激活即为 `true`）。
     #[must_use]
     pub const fn effective_click_through(&self) -> bool {
-        self.explicit_click_through || self.snapshot.is_some()
+        self.explicit_click_through || self.stealth
     }
 
-    /// 读取当前保存的视觉隐身快照（仅在隐身态为 `Some`）。
+    /// 读取当前保存的视觉隐身快照（仅在保捕获分层覆写态为 `Some`）。
     #[must_use]
     pub const fn snapshot(&self) -> Option<Win32VisualStealthSnapshot> {
         self.snapshot
@@ -472,10 +496,10 @@ impl Win32VisualStealthStateMachine {
 
     /// 更新外部显式鼠标穿透开关；返回是否应立即下发至原生 `GWL_EXSTYLE`。
     ///
-    /// 若窗口正处于保捕获视觉隐身态，则延迟至退出隐身时统一生效，避免破坏隐身期的零透明穿透态。
+    /// 若窗口正处于保捕获视觉隐身或半透明态，则延迟至退出覆写态时统一生效，避免破坏分层样式。
     pub fn set_explicit_click_through(&mut self, click_through: bool) -> bool {
         self.explicit_click_through = click_through;
-        !self.is_stealth()
+        !self.is_layered_override_active()
     }
 
     /// 切换保捕获视觉隐身状态，返回幂等迁移指令。
@@ -485,25 +509,60 @@ impl Win32VisualStealthStateMachine {
         current_ex_style: u32,
         current_layered_attributes: Option<Win32LayeredAttributesSnapshot>,
     ) -> Win32VisualStealthTransition {
+        if self.stealth == stealth {
+            return Win32VisualStealthTransition::Noop;
+        }
+        self.stealth = stealth;
+        self.reconcile(current_ex_style, current_layered_attributes)
+    }
+
+    /// 更新保捕获半透明跟随不透明度（`0..=255`），返回幂等迁移指令。
+    pub fn set_opacity_u8(
+        &mut self,
+        opacity_u8: u8,
+        current_ex_style: u32,
+        current_layered_attributes: Option<Win32LayeredAttributesSnapshot>,
+    ) -> Win32VisualStealthTransition {
+        if self.opacity_u8 == opacity_u8 {
+            return Win32VisualStealthTransition::Noop;
+        }
+        self.opacity_u8 = opacity_u8;
+        if self.stealth {
+            // 处于完全隐身态时优先维持 `alpha = 0`，待退出隐身后再按 `opacity_u8` 收敛。
+            return Win32VisualStealthTransition::Noop;
+        }
+        self.reconcile(current_ex_style, current_layered_attributes)
+    }
+
+    fn reconcile(
+        &mut self,
+        current_ex_style: u32,
+        current_layered_attributes: Option<Win32LayeredAttributesSnapshot>,
+    ) -> Win32VisualStealthTransition {
         use crate::floating::{WIN32_WS_EX_LAYERED, WIN32_WS_EX_TRANSPARENT};
 
-        if stealth {
-            if self.snapshot.is_some() {
-                return Win32VisualStealthTransition::Noop;
+        if self.stealth || self.opacity_u8 < 255 {
+            if self.snapshot.is_none() {
+                let had_layered = (current_ex_style & WIN32_WS_EX_LAYERED) != 0;
+                self.snapshot = Some(Win32VisualStealthSnapshot {
+                    original_ex_style: current_ex_style,
+                    original_layered_attributes: if had_layered {
+                        current_layered_attributes
+                    } else {
+                        None
+                    },
+                    initial_explicit_click_through: self.explicit_click_through,
+                });
             }
-            let had_layered = (current_ex_style & WIN32_WS_EX_LAYERED) != 0;
-            self.snapshot = Some(Win32VisualStealthSnapshot {
-                original_ex_style: current_ex_style,
-                original_layered_attributes: if had_layered {
-                    current_layered_attributes
-                } else {
-                    None
-                },
-                initial_explicit_click_through: self.explicit_click_through,
-            });
+            let target_ex_style = if self.stealth || self.explicit_click_through {
+                current_ex_style | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT
+            } else {
+                (current_ex_style | WIN32_WS_EX_LAYERED) & !WIN32_WS_EX_TRANSPARENT
+            };
+            let target_alpha = if self.stealth { 0 } else { self.opacity_u8 };
             return Win32VisualStealthTransition::EnterStealth {
-                target_ex_style: current_ex_style | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT,
-                stealth_alpha: 0,
+                target_ex_style,
+                stealth_alpha: target_alpha,
             };
         }
 
@@ -519,7 +578,7 @@ impl Win32VisualStealthStateMachine {
         } else {
             snap.original_ex_style & !stealth_mask
         };
-        // 仅按位还原 `WS_EX_LAYERED | WS_EX_TRANSPARENT`，保留隐身期间对 `WS_EX_TOPMOST` 等其他扩展样式位的实时修改。
+        // 仅按位还原 `WS_EX_LAYERED | WS_EX_TRANSPARENT`，保留覆写期间对 `WS_EX_TOPMOST` 等其他扩展样式位的实时修改。
         let restore_ex_style = (current_ex_style & !stealth_mask) | (restored_bits & stealth_mask);
 
         let keeps_layered = (restore_ex_style & WIN32_WS_EX_LAYERED) != 0;
@@ -867,10 +926,12 @@ impl Window {
     pub fn set_visual_stealth(&self, stealth: bool) {
         let mut sm = self.visual_stealth.get();
         #[cfg(windows)]
-        let (current_ex_style, current_layered_attrs) = if stealth && !sm.is_stealth() {
-            win32::query_visual_stealth_inputs(self.hwnd)
-        } else if !stealth && sm.is_stealth() {
-            (win32::query_ex_style(self.hwnd), None)
+        let (current_ex_style, current_layered_attrs) = if stealth != sm.is_stealth() {
+            if !sm.is_layered_override_active() {
+                win32::query_visual_stealth_inputs(self.hwnd)
+            } else {
+                (win32::query_ex_style(self.hwnd), None)
+            }
         } else {
             (0, None)
         };
@@ -891,6 +952,40 @@ impl Window {
     #[must_use]
     pub fn is_visual_stealth(&self) -> bool {
         self.visual_stealth.get().is_stealth()
+    }
+
+    /// 设置保捕获半透明跟随不透明度（`0.0..=1.0`，`1.0` 幂等还原原始样式与不透明度）。
+    pub fn set_visual_opacity(&self, opacity: f32) {
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let alpha_u8 = (clamped * 255.0).round().clamp(0.0, 255.0) as u8;
+        let mut sm = self.visual_stealth.get();
+        #[cfg(windows)]
+        let (current_ex_style, current_layered_attrs) = if !sm.is_layered_override_active() {
+            win32::query_visual_stealth_inputs(self.hwnd)
+        } else {
+            (win32::query_ex_style(self.hwnd), None)
+        };
+        #[cfg(not(windows))]
+        let (current_ex_style, current_layered_attrs) = (0, None);
+
+        let transition = sm.set_opacity_u8(alpha_u8, current_ex_style, current_layered_attrs);
+        self.visual_stealth.set(sm);
+        self.click_through
+            .store(sm.effective_click_through(), Ordering::Release);
+        #[cfg(windows)]
+        win32::apply_visual_stealth_transition(self.hwnd, self.decorated, transition);
+        #[cfg(not(windows))]
+        let _ = transition;
+    }
+
+    /// 查询窗口当前保捕获不透明度（`0.0..=1.0`，默认 `1.0`）。
+    #[must_use]
+    pub fn visual_opacity(&self) -> f32 {
+        self.visual_stealth.get().visual_opacity()
     }
 
     /// 设置原生窗口的物理像素裁剪区域；传入 `None` 时清除裁剪并恢复完整窗口外形。
@@ -3198,6 +3293,62 @@ mod tests {
                 restore_layered_attributes: None,
                 needs_dwm_frame_refresh: true,
             }
+        );
+    }
+
+    #[test]
+    fn win32_visual_opacity_and_stealth_roundtrip_is_idempotent() {
+        use crate::floating::{WIN32_WS_EX_LAYERED, WIN32_WS_EX_TRANSPARENT};
+
+        let base_ex = 0x0000_0100;
+        let mut sm = Win32VisualStealthStateMachine::new(false);
+
+        // 1. 拖拽预览期间进入半透明跟随（0.65 -> alpha = 166）：叠加 WS_EX_LAYERED 但不加 WS_EX_TRANSPARENT。
+        let dim = sm.set_opacity_u8(166, base_ex, None);
+        assert_eq!(
+            dim,
+            Win32VisualStealthTransition::EnterStealth {
+                target_ex_style: base_ex | WIN32_WS_EX_LAYERED,
+                stealth_alpha: 166,
+            }
+        );
+        assert!((sm.visual_opacity() - (166.0 / 255.0)).abs() < 1e-3);
+
+        // 2. 幂等重复写入 166 必须为 Noop。
+        assert_eq!(
+            sm.set_opacity_u8(166, base_ex | WIN32_WS_EX_LAYERED, None),
+            Win32VisualStealthTransition::Noop
+        );
+
+        // 3. 半透明态再叠视觉隐身（stealth = true）：优先降为 alpha = 0 + WS_EX_TRANSPARENT。
+        let stealth = sm.set_stealth(true, base_ex | WIN32_WS_EX_LAYERED, None);
+        assert_eq!(
+            stealth,
+            Win32VisualStealthTransition::EnterStealth {
+                target_ex_style: base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT,
+                stealth_alpha: 0,
+            }
+        );
+
+        // 4. 退出视觉隐身且同步恢复不透明度 255（1.0）：必须干净剥离 WS_EX_LAYERED 与 WS_EX_TRANSPARENT。
+        let _ = sm.set_opacity_u8(255, base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT, None);
+        let exit = sm.set_stealth(
+            false,
+            base_ex | WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT,
+            None,
+        );
+        assert_eq!(
+            exit,
+            Win32VisualStealthTransition::ExitStealth {
+                restore_ex_style: base_ex,
+                restore_layered_attributes: None,
+                needs_dwm_frame_refresh: true,
+            }
+        );
+        assert_eq!(sm.visual_opacity(), 1.0);
+        assert_eq!(
+            sm.set_opacity_u8(255, base_ex, None),
+            Win32VisualStealthTransition::Noop
         );
     }
 }

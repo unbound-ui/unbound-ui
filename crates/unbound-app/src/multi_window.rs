@@ -3256,6 +3256,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let verdict = drag_coordinator.tick_watchdog(input);
         if matches!(verdict, crate::WatchdogVerdict::CancelAndRollback(_)) {
             self.clear_drag_feedback_hud();
+            let dimmed_ids: Vec<WindowId> = self.window_opacities.keys().copied().collect();
+            for wid in dimmed_ids {
+                let _ = self.set_target_window_visual_opacity(wid, 1.0);
+            }
             self.window_opacities.clear();
             let _ = self.drag_arbitrator.force_cancel();
         }
@@ -4053,6 +4057,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .retain(|&host_id| host_id != id);
         let _ = self.floating_host.unregister(id);
         self.pending_floating_live_syncs.remove(&id);
+        self.window_opacities.remove(&id);
         self.window_visual_stealth.remove(&id);
         self.window_click_through.remove(&id);
         self.pending_window_activations.retain(|&wid| wid != id);
@@ -4420,6 +4425,37 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if !stealth {
             sync.request_redraw = true;
         }
+        true
+    }
+
+    /// 定向设置任意目标窗口的保捕获视觉不透明度（`0.0..=1.0`，绝不触发 `SW_HIDE` 破坏鼠标捕获）。
+    ///
+    /// 当 `opacity >= 1.0` 时幂等恢复完全不透明（`alpha = 255`）并清理不透明度覆写表；
+    /// 否则写入 `window_opacities` 并通过 `FloatingLiveSync::visual_alpha` 下发至平台层。
+    pub fn set_target_window_visual_opacity(&mut self, target: WindowId, opacity: f32) -> bool {
+        let in_floating = self.floating_host.get(target).is_some();
+        let in_registry = self.registry.get(target).is_some();
+        if !in_floating && !in_registry {
+            return false;
+        }
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(0.05, 1.0)
+        } else {
+            1.0
+        };
+        let alpha_u8 = (clamped * 255.0).round().clamp(0.0, 255.0) as u8;
+        if alpha_u8 == 255 {
+            self.window_opacities.remove(&target);
+        } else {
+            self.window_opacities.insert(target, clamped);
+        }
+        if let Some(target_ctx) = self.registry.get_mut(target) {
+            target_ctx.pacer.request_immediate(Instant::now());
+            target_ctx.runtime.mark(crate::DirtyFlags::ALL);
+        }
+        let sync = self.pending_floating_live_syncs.entry(target).or_default();
+        sync.visual_alpha = Some(alpha_u8);
+        sync.request_redraw = true;
         true
     }
 
@@ -4858,6 +4894,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
                 WindowCommand::SetTargetVisualStealth { target, stealth } => {
                     let _ = self.set_target_window_visual_stealth(target, stealth);
+                }
+                WindowCommand::SetTargetVisualOpacity { target, opacity } => {
+                    let _ = self.set_target_window_visual_opacity(target, opacity);
                 }
                 WindowCommand::SetTargetClickThrough {
                     target,
@@ -5814,6 +5853,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     | WindowCommand::SetTargetOuterPosition { .. }
                     | WindowCommand::SetTargetVisible { .. }
                     | WindowCommand::SetTargetVisualStealth { .. }
+                    | WindowCommand::SetTargetVisualOpacity { .. }
                     | WindowCommand::SetTargetClickThrough { .. }
                     | WindowCommand::ActivateTargetWindow { .. }) => {
                         deferred_cross_drag.push(other);
@@ -5975,6 +6015,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
                 WindowCommand::SetTargetVisualStealth { target, stealth } => {
                     let _ = self.set_target_window_visual_stealth(target, stealth);
+                }
+                WindowCommand::SetTargetVisualOpacity { target, opacity } => {
+                    let _ = self.set_target_window_visual_opacity(target, opacity);
                 }
                 WindowCommand::SetTargetClickThrough {
                     target,
@@ -6215,6 +6258,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                             topmost: Some(true),
                             click_through: Some(false),
                             visual_stealth: None,
+                            visual_alpha: None,
                             outer_rect: Some(popup_rect),
                             fullscreen: None,
                             request_redraw: true,
@@ -13188,6 +13232,7 @@ mod tests {
                 topmost: Some(true),
                 click_through: Some(false),
                 visual_stealth: None,
+                visual_alpha: None,
                 outer_rect: Some(rect),
                 fullscreen: None,
                 request_redraw: false,

@@ -15,11 +15,11 @@ use unbound_input::{
 };
 use unbound_math::{Rect, Vec2, f16};
 use unbound_text::SpanColor;
-use unbound_theme::Token;
+use unbound_theme::{CornerRole, TabSizingSettings, TabWidthModePreference, Token};
 
 use crate::button::BUTTON_LAYER;
 use crate::icon_renderer::IconDrawCommand;
-use crate::overlay::BackdropRequest;
+use crate::overlay::{BackdropRequest, OverlayMotionKind, ResolvedOverlayMotion};
 use crate::primitive::{
     curve_stroke, glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline,
     surface,
@@ -733,7 +733,7 @@ pub struct WorkspaceTabStripLayout {
     pub bounds: Rect,
     /// 标签卡片实际裁剪视口（扣除右侧溢出按钮与 `+` 按钮）。
     pub viewport_rect: Rect,
-    /// 当前生效的单标签宽度（严格钳制在 `min_tab_width..=max_tab_width`，默认 `100..=240dp`）。
+    /// 当前生效的单标签宽度（遵循 [`TabSizingSettings`] 的 `Adaptive` 或 `Fixed` 策略）。
     pub effective_tab_width: f32,
     /// 所有标签卡片排布后的总宽度。
     pub total_content_width: f32,
@@ -811,13 +811,14 @@ impl WorkspaceTabStripLayout {
         bounds: Rect,
         items: &[WorkspaceTabVisualItem],
         scroll_x: f32,
-        min_tab_width: f32,
-        max_tab_width: f32,
+        tab_sizing: TabSizingSettings,
         allow_add: bool,
         fused_style: bool,
     ) -> Self {
-        let min_w = min_tab_width.max(48.0);
-        let max_w = max_tab_width.max(min_w);
+        let sizing = tab_sizing.sanitized();
+        let min_w = sizing.min_width.max(48.0);
+        let max_w = sizing.max_width.max(min_w);
+        let fixed_w = sizing.clamped_fixed_width();
         let add_reserve = if allow_add {
             WORKSPACE_ADD_BUTTON_WIDTH + WORKSPACE_STRIP_BUTTON_GAP
         } else {
@@ -890,11 +891,15 @@ impl WorkspaceTabStripLayout {
             0.0
         };
 
-        // 先判断是否在最小宽度钳制下发生溢出（固定标签采用更紧凑的 `pinned_w`）。
+        // 先判断是否在目标宽度下限下发生溢出（固定标签采用更紧凑的 `pinned_w`）。
+        let required_regular_min_w = match sizing.mode {
+            TabWidthModePreference::Adaptive => min_w,
+            TabWidthModePreference::Fixed => fixed_w,
+        };
         let min_total = pinned_count as f32 * pinned_w
             + divider_w
             + headers_total_w
-            + visible_regular_count as f32 * min_w;
+            + visible_regular_count as f32 * required_regular_min_w;
         let is_overflowing = count > 0 && min_total > avail_without_overflow + 0.5;
         let overflow_reserve = if is_overflowing {
             WORKSPACE_OVERFLOW_BUTTON_WIDTH + WORKSPACE_STRIP_BUTTON_GAP
@@ -906,9 +911,21 @@ impl WorkspaceTabStripLayout {
         let regular_avail_w =
             (viewport_w - pinned_count as f32 * pinned_w - divider_w - headers_total_w).max(0.0);
         let effective_tab_width = if visible_regular_count == 0 {
-            if pinned_count > 0 { pinned_w } else { max_w }
+            if pinned_count > 0 {
+                pinned_w
+            } else {
+                match sizing.mode {
+                    TabWidthModePreference::Adaptive => max_w,
+                    TabWidthModePreference::Fixed => fixed_w,
+                }
+            }
         } else {
-            (regular_avail_w / visible_regular_count as f32).clamp(min_w, max_w)
+            match sizing.mode {
+                TabWidthModePreference::Adaptive => {
+                    (regular_avail_w / visible_regular_count as f32).clamp(min_w, max_w)
+                }
+                TabWidthModePreference::Fixed => fixed_w.min(viewport_w),
+            }
         };
         let total_content_width = pinned_count as f32 * pinned_w
             + divider_w
@@ -1176,8 +1193,7 @@ pub fn compute_fused_title_bar_layout(
     bar_rect: Rect,
     items: &[WorkspaceTabVisualItem],
     scroll_x: f32,
-    min_tab_width: f32,
-    max_tab_width: f32,
+    tab_sizing: TabSizingSettings,
     allow_add: bool,
     left_reserved_width: f32,
     caption_buttons_width: f32,
@@ -1208,8 +1224,7 @@ pub fn compute_fused_title_bar_layout(
         tab_strip_bounds,
         items,
         scroll_x,
-        min_tab_width,
-        max_tab_width,
+        tab_sizing,
         allow_add,
         true,
     );
@@ -1284,10 +1299,8 @@ pub struct WorkspaceTabStripWidget {
     pub items: Vec<WorkspaceTabVisualItem>,
     /// 当前横向滚动偏移。
     pub scroll_x: f32,
-    /// 最小单标签宽度（默认 `100.0`）。
-    pub min_tab_width: f32,
-    /// 最大单标签宽度（默认 `240.0`）。
-    pub max_tab_width: f32,
+    /// 标签宽度模式与尺寸约束配置（默认 [`TabSizingSettings::default`]）。
+    pub tab_sizing: TabSizingSettings,
     /// 是否显示 `+` 新建标签按钮。
     pub allow_add: bool,
     /// 是否处于单窗格壳层融合模式。
@@ -1318,8 +1331,7 @@ impl WorkspaceTabStripWidget {
             group_key,
             items,
             scroll_x: 0.0,
-            min_tab_width: WORKSPACE_TAB_MIN_WIDTH,
-            max_tab_width: WORKSPACE_TAB_MAX_WIDTH,
+            tab_sizing: TabSizingSettings::default(),
             allow_add: true,
             fused_style: false,
             left_reserved_width: 0.0,
@@ -1345,8 +1357,7 @@ impl WorkspaceTabStripWidget {
             group_key,
             items,
             scroll_x: 0.0,
-            min_tab_width: WORKSPACE_TAB_MIN_WIDTH,
-            max_tab_width: WORKSPACE_TAB_MAX_WIDTH,
+            tab_sizing: TabSizingSettings::default(),
             allow_add: true,
             fused_style: true,
             left_reserved_width: 0.0,
@@ -1565,8 +1576,7 @@ impl UiWidget for WorkspaceTabStripWidget {
                 rect,
                 &self.items,
                 self.scroll_x,
-                self.min_tab_width,
-                self.max_tab_width,
+                self.tab_sizing,
                 self.allow_add,
                 self.left_reserved_width,
                 self.caption_reserved_width,
@@ -1578,8 +1588,7 @@ impl UiWidget for WorkspaceTabStripWidget {
                     rect,
                     &self.items,
                     self.scroll_x,
-                    self.min_tab_width,
-                    self.max_tab_width,
+                    self.tab_sizing,
                     self.allow_add,
                     false,
                 ),
@@ -2257,6 +2266,327 @@ impl UiWidget for WorkspacePaneFrameWidget {
     }
 }
 
+/// Fluent 2 分屏预览叠加层四周内缩边距（逻辑像素）。
+pub const WORKSPACE_DOCK_PREVIEW_INSET_DP: f32 = 6.0;
+
+/// Fluent 2 分屏预览叠加层外描边厚度（逻辑像素）。
+pub const WORKSPACE_DOCK_PREVIEW_BORDER_WIDTH_DP: f32 = 2.0;
+
+/// Fluent 2 `Alt` 嵌套模式双层内描边相对外描边的额外内缩间距（逻辑像素）。
+pub const WORKSPACE_DOCK_PREVIEW_NEST_INNER_INSET_DP: f32 = 2.0;
+
+/// Fluent 2 分屏预览叠加层默认填充不透明度乘子（保证底层窗格内容可辨识）。
+pub const WORKSPACE_DOCK_PREVIEW_FILL_OPACITY_SCALE: f32 = 0.36;
+
+/// Fluent 2 分屏预览象限切换与淡入淡出过渡时长（`120ms`）。
+pub const WORKSPACE_DOCK_PREVIEW_MOTION_SECS: f32 = 0.120;
+
+/// 目标窗口本地逻辑坐标系下的 Fluent 2 分屏预览描述。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorkspaceDockingPreviewSpec {
+    /// 预览目标矩形（目标窗口本地逻辑坐标 dp）。
+    pub rect: Rect,
+    /// 是否为 `Alt` 嵌套停靠预览（`true` 时叠加双层内描边以区分四向 50% 分屏）。
+    pub is_nest: bool,
+}
+
+/// Fluent 2 分屏预览叠加层动效状态机（`OverlayMotionKind::Fade` + `120ms` ease-out 矩形插值）。
+///
+/// - 当 `reduced_motion == true` 时所有淡入淡出与矩形切换立即退化为 `0ms` 瞬切；
+/// - 离开预览区时平滑淡出并在 `opacity <= 0.001` 时自动复位几何缓存。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WorkspaceDockingPreviewMotionState {
+    from_rect: Option<Rect>,
+    current_rect: Option<Rect>,
+    target_rect: Option<Rect>,
+    rect_elapsed_secs: f32,
+    opacity: f32,
+    visible_target: bool,
+    is_nest: bool,
+}
+
+impl WorkspaceDockingPreviewMotionState {
+    /// 解析当前 `reduced_motion` 开关下的叠层动效语义（严格使用 [`OverlayMotionKind::Fade`]）。
+    #[must_use]
+    pub const fn resolved_motion(reduced_motion: bool) -> ResolvedOverlayMotion {
+        OverlayMotionKind::Fade.resolve(reduced_motion)
+    }
+
+    /// 设置最新目标预览矩形；传 `None` 触发淡出（`reduced_motion = true` 时立即隐藏）。
+    pub fn set_target(
+        &mut self,
+        target: Option<WorkspaceDockingPreviewSpec>,
+        reduced_motion: bool,
+    ) {
+        let motion = Self::resolved_motion(reduced_motion);
+        let instant = motion.effective_kind == OverlayMotionKind::None;
+        match target {
+            Some(spec) => {
+                let target_changed = self.target_rect.is_none_or(|prev| {
+                    (prev.origin.x - spec.rect.origin.x).abs() > 0.25
+                        || (prev.origin.y - spec.rect.origin.y).abs() > 0.25
+                        || (prev.size.x - spec.rect.size.x).abs() > 0.25
+                        || (prev.size.y - spec.rect.size.y).abs() > 0.25
+                });
+                self.is_nest = spec.is_nest;
+                self.visible_target = true;
+                if instant || self.current_rect.is_none() || self.opacity <= 0.001 {
+                    self.from_rect = Some(spec.rect);
+                    self.current_rect = Some(spec.rect);
+                    self.target_rect = Some(spec.rect);
+                    self.rect_elapsed_secs = WORKSPACE_DOCK_PREVIEW_MOTION_SECS;
+                } else if target_changed {
+                    self.from_rect = self.current_rect;
+                    self.target_rect = Some(spec.rect);
+                    self.rect_elapsed_secs = 0.0;
+                }
+                if instant {
+                    self.opacity = 1.0;
+                }
+            }
+            None => {
+                self.visible_target = false;
+                if instant {
+                    self.opacity = 0.0;
+                    self.from_rect = None;
+                    self.current_rect = None;
+                    self.target_rect = None;
+                    self.rect_elapsed_secs = WORKSPACE_DOCK_PREVIEW_MOTION_SECS;
+                    self.is_nest = false;
+                }
+            }
+        }
+    }
+
+    /// 按帧步长推进 `120ms` ease-out 矩形插值与 `Fade` 淡入淡出；返回本帧是否仍在动画中。
+    pub fn step(&mut self, dt_secs: f32, reduced_motion: bool) -> bool {
+        let motion = Self::resolved_motion(reduced_motion);
+        let instant = motion.effective_kind == OverlayMotionKind::None;
+        let dt = if dt_secs.is_finite() {
+            dt_secs.max(0.0)
+        } else {
+            0.0
+        };
+
+        if instant {
+            if self.visible_target {
+                self.opacity = 1.0;
+                if let Some(target) = self.target_rect {
+                    self.from_rect = Some(target);
+                    self.current_rect = Some(target);
+                    self.rect_elapsed_secs = WORKSPACE_DOCK_PREVIEW_MOTION_SECS;
+                }
+            } else {
+                self.opacity = 0.0;
+                self.from_rect = None;
+                self.current_rect = None;
+                self.target_rect = None;
+                self.rect_elapsed_secs = WORKSPACE_DOCK_PREVIEW_MOTION_SECS;
+                self.is_nest = false;
+            }
+            return false;
+        }
+
+        let target_opacity = if self.visible_target { 1.0 } else { 0.0 };
+        let alpha_step = dt / WORKSPACE_DOCK_PREVIEW_MOTION_SECS;
+        if self.opacity < target_opacity {
+            self.opacity = (self.opacity + alpha_step).min(target_opacity);
+        } else if self.opacity > target_opacity {
+            self.opacity = (self.opacity - alpha_step).max(target_opacity);
+        }
+
+        let mut rect_animating = false;
+        if let (Some(from), Some(target)) = (self.from_rect, self.target_rect) {
+            self.rect_elapsed_secs =
+                (self.rect_elapsed_secs + dt).min(WORKSPACE_DOCK_PREVIEW_MOTION_SECS);
+            let t = (self.rect_elapsed_secs / WORKSPACE_DOCK_PREVIEW_MOTION_SECS).clamp(0.0, 1.0);
+            // 三次 ease-out 缓动曲线：`1 - (1 - t)^3`。
+            let inv = 1.0 - t;
+            let eased = 1.0 - inv * inv * inv;
+            self.current_rect = Some(Rect::new(
+                from.origin.x + (target.origin.x - from.origin.x) * eased,
+                from.origin.y + (target.origin.y - from.origin.y) * eased,
+                from.size.x + (target.size.x - from.size.x) * eased,
+                from.size.y + (target.size.y - from.size.y) * eased,
+            ));
+            rect_animating = t < 1.0;
+        }
+
+        if !self.visible_target && self.opacity <= 0.001 {
+            self.opacity = 0.0;
+            self.from_rect = None;
+            self.current_rect = None;
+            self.target_rect = None;
+            self.rect_elapsed_secs = WORKSPACE_DOCK_PREVIEW_MOTION_SECS;
+            self.is_nest = false;
+            return false;
+        }
+
+        let opacity_animating = (self.opacity - target_opacity).abs() > 0.001;
+        rect_animating || opacity_animating
+    }
+
+    /// 当前是否处于可见或淡出动画中。
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.visible_target || self.opacity > 0.001
+    }
+
+    /// 返回当前帧用于渲染的 `(插值矩形, is_nest, 不透明度)`。
+    #[must_use]
+    pub fn current_render_state(&self) -> Option<(Rect, bool, f32)> {
+        if self.opacity <= 0.001 {
+            return None;
+        }
+        let rect = self.current_rect?;
+        Some((rect, self.is_nest, self.opacity.clamp(0.0, 1.0)))
+    }
+}
+
+/// `L2 DockingOverlay` Fluent 2 语义分屏预览卡片控件（严禁新建原生浮窗，零硬编码 RGB）。
+///
+/// 渲染规格：
+/// - 严格位于目标窗口自身 `WorkspaceZLayer::DockingOverlay`（`z = 620`）；
+/// - `Token::ACCENT_SOFT` 半透明填充 + `2.0dp` `Token::ACCENT` 外描边 + `CornerRole::Overlay`（`8.0dp`）圆角 + 四周 `6.0dp` 内缩；
+/// - `is_nest == true`（`Alt` 嵌套）在同色系基础上叠加 `2.0dp` 内缩双层内描边以区分四向 50% 分屏；
+/// - 全程不发射命中区（`out.hit = None`），绝不截获底层拖拽指针事件。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorkspaceDockingPreviewWidget {
+    /// 目标窗口本地逻辑坐标下的预览矩形。
+    pub preview_rect: Rect,
+    /// 是否为 `Alt` 嵌套模式。
+    pub is_nest: bool,
+    /// 当前整体视觉不透明度（`0.0..=1.0`，由 [`WorkspaceDockingPreviewMotionState`] 驱动）。
+    pub opacity: f32,
+    /// 圆角半径（默认 [`CornerRole::Overlay`] 基准圆角 `8.0dp`）。
+    pub corner_radius: f32,
+    /// 入退场动效契约（固定为 [`OverlayMotionKind::Fade`]）。
+    pub motion: OverlayMotionKind,
+}
+
+impl WorkspaceDockingPreviewWidget {
+    /// 以默认 `CornerRole::Overlay` 圆角与 `OverlayMotionKind::Fade` 构造预览控件。
+    #[must_use]
+    pub const fn new(preview_rect: Rect, is_nest: bool, opacity: f32) -> Self {
+        Self {
+            preview_rect,
+            is_nest,
+            opacity,
+            corner_radius: CornerRole::Overlay.base_radius(),
+            motion: OverlayMotionKind::Fade,
+        }
+    }
+
+    /// 覆写按当前主题圆角上下文解析得到的 `CornerRole::Overlay` 圆角半径。
+    #[must_use]
+    pub const fn with_corner_radius(mut self, corner_radius: f32) -> Self {
+        self.corner_radius = corner_radius;
+        self
+    }
+}
+
+impl UiWidget for WorkspaceDockingPreviewWidget {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(1.0, 1.0)
+    }
+
+    fn emit_laid_out(
+        &self,
+        _node: u64,
+        rect: Rect,
+        _control: ControlState,
+        _state: &Self::State,
+        _text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut out = WidgetOutput::default();
+        let opacity = if self.opacity.is_finite() {
+            self.opacity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if opacity <= 0.001 || rect.size.x <= 0.5 || rect.size.y <= 0.5 {
+            return out;
+        }
+        let clipped = self.preview_rect.intersect(&rect);
+        let inset = WORKSPACE_DOCK_PREVIEW_INSET_DP;
+        let card_rect = Rect::new(
+            clipped.origin.x + inset,
+            clipped.origin.y + inset,
+            (clipped.size.x - inset * 2.0).max(0.0),
+            (clipped.size.y - inset * 2.0).max(0.0),
+        );
+        if card_rect.size.x <= 2.0 || card_rect.size.y <= 2.0 {
+            return out;
+        }
+
+        let base_z = WorkspaceZLayer::DockingOverlay.z_base();
+        let radius = self
+            .corner_radius
+            .max(0.0)
+            .min(card_rect.size.x * 0.5)
+            .min(card_rect.size.y * 0.5);
+
+        // 1. 语义强调柔和填充（`Token::ACCENT_SOFT` + 半透明乘子，保持底层窗格内容清晰可读）。
+        let mut fill = surface(card_rect, radius, Token::ACCENT_SOFT, base_z);
+        fill.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+            base_z,
+            (opacity * WORKSPACE_DOCK_PREVIEW_FILL_OPACITY_SCALE).clamp(0.0, 1.0),
+        );
+        out.primitives.push(fill);
+
+        // 2. 外层 `2.0dp` 主题强调色描边（`Token::ACCENT`，零硬编码 RGB）。
+        let stroke_z = base_z.saturating_add(1);
+        let mut outer_stroke = outlined(
+            card_rect,
+            radius,
+            Token::NONE,
+            Token::ACCENT,
+            WORKSPACE_DOCK_PREVIEW_BORDER_WIDTH_DP,
+            0.0,
+            stroke_z,
+        );
+        outer_stroke.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(stroke_z, opacity);
+        out.primitives.push(outer_stroke);
+
+        // 3. `Alt` 嵌套模式叠加 `2.0dp` 内缩双层内描边，直观区分四向 50% 分屏。
+        if self.is_nest {
+            let inner_offset =
+                WORKSPACE_DOCK_PREVIEW_BORDER_WIDTH_DP + WORKSPACE_DOCK_PREVIEW_NEST_INNER_INSET_DP;
+            let inner_rect = Rect::new(
+                card_rect.origin.x + inner_offset,
+                card_rect.origin.y + inner_offset,
+                (card_rect.size.x - inner_offset * 2.0).max(0.0),
+                (card_rect.size.y - inner_offset * 2.0).max(0.0),
+            );
+            if inner_rect.size.x > 4.0 && inner_rect.size.y > 4.0 {
+                let inner_z = base_z.saturating_add(2);
+                let inner_radius = (radius - WORKSPACE_DOCK_PREVIEW_NEST_INNER_INSET_DP)
+                    .max(2.0)
+                    .min(inner_rect.size.x * 0.5)
+                    .min(inner_rect.size.y * 0.5);
+                let mut inner_stroke = outlined(
+                    inner_rect,
+                    inner_radius,
+                    Token::NONE,
+                    Token::ACCENT,
+                    1.5,
+                    0.0,
+                    inner_z,
+                );
+                inner_stroke.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+                    inner_z,
+                    (opacity * 0.85).clamp(0.0, 1.0),
+                );
+                out.primitives.push(inner_stroke);
+            }
+        }
+
+        out
+    }
+}
+
 /// `L3 WindowContentOverlay` 全幅覆盖拦截控件。
 ///
 /// 位于 `L2 DockingOverlay (620)` 之上、`L4 TitleBarControls (704)` 之下：
@@ -2776,8 +3106,7 @@ mod tests {
             Rect::new(0.0, 0.0, 1000.0, TITLE_BAR_FUSED_HEIGHT),
             &items,
             0.0,
-            WORKSPACE_TAB_MIN_WIDTH,
-            WORKSPACE_TAB_MAX_WIDTH,
+            TabSizingSettings::default(),
             true,
             0.0,
             138.0,
@@ -2895,8 +3224,7 @@ mod tests {
             Rect::new(0.0, 0.0, 320.0, 36.0),
             &items,
             0.0,
-            WORKSPACE_TAB_MIN_WIDTH,
-            WORKSPACE_TAB_MAX_WIDTH,
+            TabSizingSettings::default(),
             true,
             false,
         );
@@ -2975,8 +3303,7 @@ mod tests {
             Rect::new(0.0, 0.0, 600.0, 36.0),
             &items,
             0.0,
-            WORKSPACE_TAB_MIN_WIDTH,
-            WORKSPACE_TAB_MAX_WIDTH,
+            TabSizingSettings::default(),
             true,
             false,
         );
@@ -3056,8 +3383,7 @@ mod tests {
             Rect::new(0.0, 0.0, 720.0, 36.0),
             &expanded_items,
             0.0,
-            WORKSPACE_TAB_MIN_WIDTH,
-            WORKSPACE_TAB_MAX_WIDTH,
+            TabSizingSettings::default(),
             true,
             false,
         );
@@ -3107,8 +3433,7 @@ mod tests {
             Rect::new(0.0, 0.0, 720.0, 36.0),
             &collapsed_items,
             0.0,
-            WORKSPACE_TAB_MIN_WIDTH,
-            WORKSPACE_TAB_MAX_WIDTH,
+            TabSizingSettings::default(),
             true,
             false,
         );
@@ -3251,8 +3576,7 @@ mod tests {
             bounds,
             &items,
             0.0,
-            WORKSPACE_TAB_MIN_WIDTH,
-            WORKSPACE_TAB_MAX_WIDTH,
+            TabSizingSettings::default(),
             true,
             false,
         );
@@ -3434,5 +3758,178 @@ mod tests {
             nested_out.surfaces[0].border_override,
             Some(nested_metrics.border_token)
         );
+    }
+
+    #[test]
+    fn narrow_pane_fixed_mode_locks_width_clamps_ultra_narrow_and_preserves_pinned() {
+        let items = vec![
+            WorkspaceTabVisualItem {
+                slot_id: 1,
+                title: "Pinned".to_owned(),
+                active: false,
+                pinned: true,
+                closable: false,
+                is_nested: false,
+                dirty: false,
+                badge: None,
+                color_group: None,
+                opacity: 1.0,
+                icon: WidgetIcon::None,
+                icon_badge: None,
+                border_highlight: None,
+            },
+            WorkspaceTabVisualItem::new(2, "Editor A"),
+            WorkspaceTabVisualItem::new(3, "Editor B"),
+            WorkspaceTabVisualItem::new(4, "Editor C"),
+        ];
+        let fixed_sizing = TabSizingSettings {
+            mode: TabWidthModePreference::Fixed,
+            fixed_width: 140.0,
+            ..TabSizingSettings::default()
+        };
+
+        // 320dp 窄分屏：viewport_w = 320 - 32(+) - 32(overflow) = 256 >= 140，普通标签严格锁定 140dp。
+        let layout = WorkspaceTabStripLayout::compute(
+            Rect::new(0.0, 0.0, 320.0, 36.0),
+            &items,
+            0.0,
+            fixed_sizing,
+            true,
+            false,
+        );
+        assert!(layout.is_overflowing);
+        assert!(layout.overflow_button_rect.is_some());
+        assert!((layout.effective_tab_width - 140.0).abs() < 1e-4);
+        assert!((layout.tab_rects[0].size.x - WORKSPACE_PINNED_TAB_WIDTH).abs() < 1e-4);
+        assert!((layout.tab_rects[1].size.x - 140.0).abs() < 1e-4);
+        assert!(layout.max_scroll_x > 0.0);
+
+        // 超窄视口（viewport_w < fixed_width）：普通标签钳制为 viewport_w，Pinned 保持紧凑宽度。
+        let ultra_narrow = WorkspaceTabStripLayout::compute(
+            Rect::new(0.0, 0.0, 150.0, 36.0),
+            &items,
+            0.0,
+            fixed_sizing,
+            true,
+            false,
+        );
+        assert!(ultra_narrow.is_overflowing);
+        assert!((ultra_narrow.effective_tab_width - ultra_narrow.viewport_rect.size.x).abs() < 1e-4);
+        assert!((ultra_narrow.tab_rects[0].size.x - WORKSPACE_PINNED_TAB_WIDTH).abs() < 1e-4);
+    }
+
+    #[test]
+    fn docking_preview_widget_emits_fluent2_semantic_tokens_and_nest_double_stroke() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let half_right = Rect::new(400.0, 36.0, 400.0, 564.0);
+
+        // 四向 50% 分屏预览：Token::ACCENT_SOFT 填充 + 2.0dp Token::ACCENT 外描边，位于 L2 z=620。
+        let split_widget = WorkspaceDockingPreviewWidget::new(half_right, false, 1.0);
+        let split_out = split_widget.emit_laid_out(1, viewport, ControlState::default(), &(), &mut ctx);
+        assert!(split_out.hit.is_none());
+        assert_eq!(split_out.primitives.len(), 2);
+        assert_eq!(
+            split_out.primitives[0].fill_token_or_uv,
+            u32::from(Token::ACCENT_SOFT.raw())
+        );
+        assert_eq!(
+            split_out.primitives[0].depth_u16(),
+            WorkspaceZLayer::DockingOverlay.z_base()
+        );
+        assert_eq!(
+            split_out.primitives[1].border_token_or_tex,
+            u32::from(Token::ACCENT.raw())
+        );
+        assert_eq!(
+            split_out.primitives[1].depth_u16(),
+            WorkspaceZLayer::DockingOverlay.z_base() + 1
+        );
+
+        // `Alt` 嵌套模式：额外叠加 2.0dp 内缩双层内描边。
+        let nest_widget = WorkspaceDockingPreviewWidget::new(half_right, true, 1.0);
+        let nest_out = nest_widget.emit_laid_out(2, viewport, ControlState::default(), &(), &mut ctx);
+        assert_eq!(nest_out.primitives.len(), 3);
+        assert_eq!(
+            nest_out.primitives[2].border_token_or_tex,
+            u32::from(Token::ACCENT.raw())
+        );
+        assert_eq!(
+            nest_out.primitives[2].depth_u16(),
+            WorkspaceZLayer::DockingOverlay.z_base() + 2
+        );
+    }
+
+    #[test]
+    fn docking_preview_motion_interpolates_120ms_and_snaps_on_reduced_motion() {
+        let left = Rect::new(0.0, 36.0, 400.0, 564.0);
+        let right = Rect::new(400.0, 36.0, 400.0, 564.0);
+
+        // 常规动效：象限切换在 120ms 内 ease-out 插值并在满 120ms 收敛。
+        let mut motion = WorkspaceDockingPreviewMotionState::default();
+        motion.set_target(
+            Some(WorkspaceDockingPreviewSpec {
+                rect: left,
+                is_nest: false,
+            }),
+            false,
+        );
+        assert!(motion.step(0.120, false) == false);
+        let (r0, _, a0) = motion.current_render_state().expect("visible after fade in");
+        assert!((a0 - 1.0).abs() < 1e-4);
+        assert!((r0.origin.x - 0.0).abs() < 1e-4);
+
+        motion.set_target(
+            Some(WorkspaceDockingPreviewSpec {
+                rect: right,
+                is_nest: true,
+            }),
+            false,
+        );
+        assert!(motion.step(0.060, false));
+        let (mid, is_nest, _) = motion.current_render_state().expect("mid interpolation");
+        assert!(is_nest);
+        // ease-out 50% 时间点已过半程：`1 - 0.5^3 = 0.875`，400 * 0.875 = 350dp。
+        assert!(mid.origin.x > 200.0 && mid.origin.x < 400.0);
+        assert!(!motion.step(0.060, false));
+        let (end, _, _) = motion.current_render_state().expect("settled");
+        assert!((end.origin.x - 400.0).abs() < 1e-3);
+
+        // reduced_motion = true：0ms 即时切换与瞬隐。
+        let mut reduced = WorkspaceDockingPreviewMotionState::default();
+        assert_eq!(
+            WorkspaceDockingPreviewMotionState::resolved_motion(true).effective_kind,
+            OverlayMotionKind::None
+        );
+        reduced.set_target(
+            Some(WorkspaceDockingPreviewSpec {
+                rect: left,
+                is_nest: false,
+            }),
+            true,
+        );
+        let (snap_l, _, snap_a) = reduced.current_render_state().expect("instant show");
+        assert!((snap_a - 1.0).abs() < 1e-4);
+        assert!((snap_l.origin.x - 0.0).abs() < 1e-4);
+        reduced.set_target(
+            Some(WorkspaceDockingPreviewSpec {
+                rect: right,
+                is_nest: true,
+            }),
+            true,
+        );
+        let (snap_r, snap_nest, _) = reduced.current_render_state().expect("instant switch");
+        assert!(snap_nest);
+        assert!((snap_r.origin.x - 400.0).abs() < 1e-4);
+        reduced.set_target(None, true);
+        assert!(reduced.current_render_state().is_none());
     }
 }
