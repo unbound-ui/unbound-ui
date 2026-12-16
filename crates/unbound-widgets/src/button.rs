@@ -282,6 +282,8 @@ pub struct ButtonDesc {
     pub shortcut_command: Option<CommandId>,
     /// 可选无障碍名称覆盖（纯图标按钮无可见 `label` 时向屏幕阅读器与自动化暴露语义名称）。
     pub accessible_name: Option<String>,
+    /// 图标交互微动效覆写模式（默认 [`IconMotionOverride::Default`]）。
+    pub icon_motion: IconMotionOverride,
 }
 
 impl ButtonDesc {
@@ -314,7 +316,15 @@ impl ButtonDesc {
             tooltip_shortcut: None,
             shortcut_command: None,
             accessible_name: None,
+            icon_motion: IconMotionOverride::Default,
         }
+    }
+
+    /// 覆写按钮图标的交互微动效模式（默认 [`IconMotionOverride::Default`]）。
+    #[must_use]
+    pub const fn with_icon_motion(mut self, icon_motion: IconMotionOverride) -> Self {
+        self.icon_motion = icon_motion;
+        self
     }
 
     /// 为托管工具提示声明一等快捷键展示规格（空规格自动退化为 `None`）。
@@ -1011,6 +1021,7 @@ pub fn emit_button_with_tokens(
             fg_token,
             blocked,
             state.selected,
+            desc.icon_motion,
             z,
             &mut icons,
         );
@@ -1075,6 +1086,7 @@ pub fn emit_button_with_tokens(
             fg_token,
             blocked,
             state.selected,
+            desc.icon_motion,
             z,
             &mut icons,
         );
@@ -1243,6 +1255,7 @@ fn widget_icon_at(
     fg_token: Token,
     disabled: bool,
     selected: bool,
+    icon_motion: IconMotionOverride,
     z: u16,
     icons: &mut Vec<IconDrawCommand>,
 ) {
@@ -1254,7 +1267,7 @@ fn widget_icon_at(
         EnterDelayToken::None,
         disabled,
         selected,
-        IconMotionOverride::Default,
+        icon_motion,
     );
     push_widget_icon_command_with_motion(icon, icon_rect, side, fg_token, disabled, z, motion, icons);
 }

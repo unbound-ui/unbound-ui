@@ -15,6 +15,7 @@ use std::f32::consts::{PI, TAU};
 use unbound_anim::EasingToken;
 use unbound_math::{Rect, Vec2};
 
+use crate::duotone::DuotonePreset;
 use crate::fluent::FluentIcon;
 use crate::types::{
     AnimatedIconPreset, FillRule, IconLayer, IconLayerColor, IconLayerSource, IconLayerTransform,
@@ -1107,6 +1108,22 @@ impl FluentIcon {
     }
 }
 
+impl DuotonePreset {
+    /// 编译期零堆分配静态查询当前双色预设是否绑定专属 Tier B/C 动效 Rig。
+    ///
+    /// - 命中 Tier B 刚体拆层时，控制器将在保留 `ICON_PRIMARY` / `ICON_ACCENT` 双色着色的前提下求值；
+    /// - 返回 `None` 时自动走 Tier A 整体仿射微动效，完整保留双色预设原貌。
+    #[must_use]
+    pub const fn motion_rig(self) -> Option<IconMotionRig> {
+        match self {
+            Self::Sort => Some(IconMotionRig::Layered(&RIG_SORT)),
+            Self::Delete | Self::EmptyTrash => Some(IconMotionRig::Layered(&RIG_DELETE)),
+            Self::Search | Self::Loupe => Some(IconMotionRig::Layered(&RIG_SEARCH)),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::mem::size_of;
@@ -1614,5 +1631,31 @@ mod tests {
             big = big.with_layer(CustomIconRigLayer::from_path(path.clone()));
         }
         assert_eq!(big.layers().len(), CustomIconRig::MAX_LAYERS);
+    }
+
+    #[test]
+    fn icon_source_duotone_and_rig_preserve_first_class_identity() {
+        use crate::duotone::DuotonePreset;
+        use crate::types::IconSource;
+
+        let duotone = IconSource::duotone(DuotonePreset::Delete);
+        assert!(matches!(
+            duotone,
+            IconSource::Duotone(DuotonePreset::Delete)
+        ));
+        assert_eq!(IconSource::from(DuotonePreset::Delete), duotone);
+
+        assert!(DuotonePreset::Sort.motion_rig().is_some());
+        assert!(DuotonePreset::Delete.motion_rig().is_some());
+        assert!(DuotonePreset::EmptyTrash.motion_rig().is_some());
+        assert!(DuotonePreset::Search.motion_rig().is_some());
+        assert!(DuotonePreset::Loupe.motion_rig().is_some());
+        assert!(DuotonePreset::NavigationPane.motion_rig().is_none());
+
+        let path = PathIconSource::new("M4 10H16", RIG_VIEW_BOX_20).with_stroke(1.5);
+        let rig = CustomIconRig::builder().with_layer(CustomIconRigLayer::from_path(path));
+        let rig_source = IconSource::rig(rig.clone());
+        assert!(matches!(rig_source, IconSource::Rig(_)));
+        assert_eq!(IconSource::from(rig), rig_source);
     }
 }

@@ -458,3 +458,309 @@ fn animated_icon_active_loop_advances_and_pauses_on_minimize_and_disabled() {
         "disabled AnimatedIcon must stay paused at M0"
     );
 }
+
+#[test]
+fn all_nine_icon_motion_profiles_evaluate_differentiated_curves_hit_local_damage_and_converge() {
+    use unbound_anim::{
+        FlipAxis, IconMotionOverride, IconMotionProfile, NudgeDirection, RotationDirection,
+    };
+
+    let profiles = [
+        ("Lift", IconMotionProfile::Lift, OneShotPlayback::PingPong),
+        (
+            "Bounce",
+            IconMotionProfile::Bounce,
+            OneShotPlayback::PingPong,
+        ),
+        (
+            "Spin",
+            IconMotionProfile::Spin {
+                direction: RotationDirection::Clockwise,
+            },
+            OneShotPlayback::PlayOnce,
+        ),
+        (
+            "HalfTurn",
+            IconMotionProfile::HalfTurn {
+                direction: RotationDirection::CounterClockwise,
+            },
+            OneShotPlayback::PlayOnce,
+        ),
+        (
+            "QuarterTurn",
+            IconMotionProfile::QuarterTurn {
+                direction: RotationDirection::Clockwise,
+            },
+            OneShotPlayback::PlayOnce,
+        ),
+        (
+            "Wiggle",
+            IconMotionProfile::Wiggle,
+            OneShotPlayback::PingPong,
+        ),
+        (
+            "Nudge",
+            IconMotionProfile::Nudge {
+                direction: NudgeDirection::Right,
+            },
+            OneShotPlayback::PingPong,
+        ),
+        (
+            "Flip",
+            IconMotionProfile::Flip {
+                axis: FlipAxis::Horizontal,
+            },
+            OneShotPlayback::PingPong,
+        ),
+        (
+            "PulseScale",
+            IconMotionProfile::PulseScale,
+            OneShotPlayback::PingPong,
+        ),
+    ];
+
+    struct ProfileApp {
+        profile: IconMotionProfile,
+        playback: OneShotPlayback,
+    }
+    impl Application for ProfileApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+            let rect = Rect::new(40.0, 40.0, 40.0, 40.0);
+            let mut out = WidgetOutput {
+                hit: Some(HitRegion::new(NODE_A, 0, 10, rect)),
+                ..WidgetOutput::default()
+            };
+            let spec = IconMotionSpec::one_shot(
+                MotionCategory::Decorative,
+                OneShotTrigger::HoverEnter,
+                self.playback,
+                DurationToken::Short,
+                EasingToken::FastOutSlowIn,
+                EnterDelayToken::Micro,
+                CooldownToken::Standard,
+            );
+            out.icons.push(
+                IconDrawCommand::new(
+                    IconSource::fluent(FluentIcon::Home),
+                    Rect::new(48.0, 48.0, 24.0, 24.0),
+                    IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(10),
+                )
+                .with_motion_slot(
+                    IconMotionBinding::new(0, IconMotionSlot::new(IconMotionTier::M3), spec)
+                        .with_override(IconMotionOverride::Profile(self.profile)),
+                ),
+            );
+            view.push(NODE_A, out);
+        }
+    }
+
+    let mut active_transforms: Vec<unbound_gpu::data::GpuTransform> = Vec::new();
+    for (label, profile, playback) in profiles {
+        let mut rt = AppRuntime::new(ProfileApp { profile, playback }, Vec2::new(800.0, 600.0));
+        let _ = rt.frame(0.0);
+        assert!(rt.host_primitives().iter().all(|p| p.transform_idx == 0));
+
+        let _ = rt.pointer_move(Vec2::new(56.0, 56.0));
+        let _ = rt.frame(0.03);
+        let active = rt.frame(0.04);
+        assert!(
+            rt.has_active_animations(),
+            "{label}: must be actively animating"
+        );
+        let damage = active
+            .damage_rect
+            .expect("active profile motion must hit local damage_rect");
+        assert!(
+            damage.width() < 400 && damage.height() < 400,
+            "{label}: expected tight local damage rect, got {damage:?}"
+        );
+        let anim_prim = rt
+            .host_primitives()
+            .iter()
+            .find(|p| p.transform_idx != 0 && (p.transform_idx & TRANSFORM_ANIMATED_BIT) != 0)
+            .unwrap_or_else(|| panic!("{label}: must emit animated GpuTransform"));
+        let idx = (anim_prim.transform_idx & unbound_gpu::data::TRANSFORM_INDEX_MASK) as usize;
+        active_transforms.push(rt.scene().transforms[idx]);
+
+        // 自然收敛至 0-FPS 且 transform_idx 归零。
+        let mut converged = false;
+        for _ in 0..40 {
+            let _ = rt.frame(0.016);
+            if !rt.has_active_animations() {
+                converged = true;
+                break;
+            }
+        }
+        assert!(converged, "{label}: must converge to 0-FPS");
+        assert!(
+            rt.host_primitives().iter().all(|p| p.transform_idx == 0),
+            "{label}: converged frame must reset transform_idx == 0"
+        );
+    }
+
+    // 确认不同曲线确实生成了差异化仿射矩阵（而非全部退化为同一种曲线）。
+    let lift_mat = active_transforms[0];
+    let spin_mat = active_transforms[2];
+    let nudge_mat = active_transforms[6];
+    let flip_mat = active_transforms[7];
+    assert_ne!(lift_mat.linear, spin_mat.linear);
+    assert_ne!(lift_mat.translation, nudge_mat.translation);
+    assert_ne!(lift_mat.linear, flip_mat.linear);
+}
+
+#[test]
+fn custom_rig_duotone_and_hover_spin_buttons_hit_local_damage_and_clamp_per_layer() {
+    use unbound_icons::{
+        CustomIconRig, CustomIconRigLayer, DuotonePreset, IconLayerColor, PathIconSource,
+        RIG_VIEW_BOX_20, RigKeyframe, RigLayerMotion,
+    };
+    use unbound_widgets::ControlState;
+    use unbound_widgets::shell::{IconButtonDesc, WidgetIcon, emit_icon_button};
+
+    const BTN_RIG: u64 = 0x1964_0001;
+    const BTN_DUOTONE: u64 = 0x1964_0002;
+    const BTN_REFRESH: u64 = 0x1964_0003;
+
+    struct HoverButtonsApp {
+        rig: CustomIconRig,
+    }
+
+    impl Application for HoverButtonsApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+            let idle = ControlState::default();
+            let rig_desc = IconButtonDesc::new(WidgetIcon::custom_rig(self.rig.clone()), "Custom")
+                .with_rect(Rect::new(20.0, 20.0, 36.0, 36.0));
+            view.push(BTN_RIG, emit_icon_button(BTN_RIG, &rig_desc, idle));
+
+            let duotone_desc =
+                IconButtonDesc::new(WidgetIcon::duotone_source(DuotonePreset::Delete), "Delete")
+                    .with_rect(Rect::new(100.0, 20.0, 36.0, 36.0));
+            view.push(
+                BTN_DUOTONE,
+                emit_icon_button(BTN_DUOTONE, &duotone_desc, idle),
+            );
+
+            let refresh_desc = IconButtonDesc::new(FluentIcon::Refresh, "Refresh")
+                .with_rect(Rect::new(180.0, 20.0, 36.0, 36.0));
+            view.push(
+                BTN_REFRESH,
+                emit_icon_button(BTN_REFRESH, &refresh_desc, idle),
+            );
+        }
+    }
+
+    // 故意填入超限 90 度旋转（非 FullSpin）+ opacity_mul=0.5，验证逐层 max_tier 硬钳制。
+    let rig = CustomIconRig::builder()
+        .with_layer(
+            CustomIconRigLayer::from_path(
+                PathIconSource::new("M4 10H16", RIG_VIEW_BOX_20).with_stroke(1.5),
+            )
+            .with_color(IconLayerColor::Foreground)
+            .with_motion(
+                RigLayerMotion::new().with_keyframe(
+                    RigKeyframe::at(0.5)
+                        .with_rotation_deg(90.0)
+                        .with_opacity_mul(0.5),
+                ),
+            ),
+        )
+        .with_layer(
+            CustomIconRigLayer::from_path(
+                PathIconSource::new("M10 4V16", RIG_VIEW_BOX_20).with_stroke(1.5),
+            )
+            .with_color(IconLayerColor::Accent),
+        );
+
+    let mut rt = AppRuntime::new(HoverButtonsApp { rig }, Vec2::new(600.0, 300.0));
+    let _ = rt.frame(0.0);
+    assert!(rt.host_primitives().iter().all(|p| p.transform_idx == 0));
+
+    // 1. 悬停 CustomIconRig 按钮：局部脏区命中，逐层旋转被钳制在 M3 45° 内，且收敛归零。
+    let _ = rt.pointer_move(Vec2::new(38.0, 38.0));
+    let _ = rt.frame(0.03);
+    let rig_active = rt.frame(0.08);
+    assert!(rt.has_active_animations());
+    let rig_dmg = rig_active
+        .damage_rect
+        .expect("CustomIconRig hover must hit local damage_rect");
+    assert!(rig_dmg.width() < 200 && rig_dmg.height() < 200);
+    let anim_prim = rt
+        .host_primitives()
+        .iter()
+        .find(|p| p.transform_idx != 0 && (p.transform_idx & TRANSFORM_ANIMATED_BIT) != 0)
+        .expect("CustomIconRig must emit animated layer transform");
+    let idx = (anim_prim.transform_idx & unbound_gpu::data::TRANSFORM_INDEX_MASK) as usize;
+    let rot_rad = rt.scene().transforms[idx].linear[1].atan2(rt.scene().transforms[idx].linear[0]);
+    assert!(
+        rot_rad.to_degrees().abs() <= 45.5,
+        "non-exempt CustomIconRig layer rotation must be clamped by M3 <= 45 deg, got {}",
+        rot_rad.to_degrees()
+    );
+    for _ in 0..40 {
+        let _ = rt.frame(0.016);
+        if !rt.has_active_animations() {
+            break;
+        }
+    }
+    assert!(!rt.has_active_animations());
+    assert!(rt.host_primitives().iter().all(|p| p.transform_idx == 0));
+
+    // 2. 悬停 DuotonePreset::Delete 按钮：触发 Tier B 拆层动效且命中局部脏区，结束后归零。
+    let _ = rt.pointer_move(Vec2::new(118.0, 38.0));
+    let _ = rt.frame(0.03);
+    let dt_active = rt.frame(0.05);
+    assert!(rt.has_active_animations());
+    let dt_dmg = dt_active
+        .damage_rect
+        .expect("DuotonePreset::Delete hover must hit local damage_rect");
+    assert!(dt_dmg.width() < 200 && dt_dmg.height() < 200);
+    for _ in 0..40 {
+        let _ = rt.frame(0.016);
+        if !rt.has_active_animations() {
+            break;
+        }
+    }
+    assert!(!rt.has_active_animations());
+    assert!(rt.host_primitives().iter().all(|p| p.transform_idx == 0));
+
+    // 3. 悬停 Refresh 按钮：放行单次旋转（非 M4 持续循环），收敛后归零 0-FPS。
+    let _ = rt.pointer_move(Vec2::new(198.0, 38.0));
+    let _ = rt.frame(0.03);
+    let rf_active = rt.frame(0.05);
+    assert!(rt.has_active_animations());
+    let rf_dmg = rf_active
+        .damage_rect
+        .expect("Refresh hover spin must hit local damage_rect");
+    assert!(rf_dmg.width() < 200 && rf_dmg.height() < 200);
+    for _ in 0..50 {
+        let _ = rt.frame(0.016);
+        if !rt.has_active_animations() {
+            break;
+        }
+    }
+    assert!(
+        !rt.has_active_animations() && !rt.icon_motions().has_continuous_animations(),
+        "Refresh hover single-shot spin must converge to 0-FPS, never M4 continuous loop"
+    );
+    assert!(rt.host_primitives().iter().all(|p| p.transform_idx == 0));
+}

@@ -91,6 +91,8 @@ pub struct ToolbarItem {
     pub shortcut_command: Option<CommandId>,
     /// 可选稳定持久化键（默认 `None`，未设置时按 `item:{id}` 或分隔线/标签序号确定性派生）。
     pub persist_id: Option<String>,
+    /// 图标交互微动效覆写模式（默认 [`IconMotionOverride::Default`]）。
+    pub icon_motion: IconMotionOverride,
 }
 
 impl ToolbarItem {
@@ -107,6 +109,7 @@ impl ToolbarItem {
             tooltip_shortcut: None,
             shortcut_command: None,
             persist_id: None,
+            icon_motion: IconMotionOverride::Default,
         }
     }
 
@@ -123,6 +126,7 @@ impl ToolbarItem {
             tooltip_shortcut: None,
             shortcut_command: None,
             persist_id: None,
+            icon_motion: IconMotionOverride::Default,
         }
     }
 
@@ -139,6 +143,7 @@ impl ToolbarItem {
             tooltip_shortcut: None,
             shortcut_command: None,
             persist_id: None,
+            icon_motion: IconMotionOverride::Default,
         }
     }
 
@@ -155,6 +160,7 @@ impl ToolbarItem {
             tooltip_shortcut: None,
             shortcut_command: None,
             persist_id: None,
+            icon_motion: IconMotionOverride::Default,
         }
     }
 
@@ -171,6 +177,7 @@ impl ToolbarItem {
             tooltip_shortcut: None,
             shortcut_command: None,
             persist_id: None,
+            icon_motion: IconMotionOverride::Default,
         }
     }
 
@@ -178,6 +185,13 @@ impl ToolbarItem {
     #[must_use]
     pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
         self.icon = icon.into();
+        self
+    }
+
+    /// 覆写工具栏项图标的交互微动效模式（默认 [`IconMotionOverride::Default`]）。
+    #[must_use]
+    pub const fn with_icon_motion(mut self, icon_motion: IconMotionOverride) -> Self {
+        self.icon_motion = icon_motion;
         self
     }
 
@@ -1770,7 +1784,7 @@ pub fn emit_toolbar_item(
                     EnterDelayToken::Intent,
                     disabled,
                     on || control.selected,
-                    IconMotionOverride::Default,
+                    item.icon_motion,
                 );
                 push_widget_icon_command_with_motion(
                     &item.icon,
