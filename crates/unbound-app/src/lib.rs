@@ -428,7 +428,7 @@ pub use snapshot_cache_pool::{
     SNAPSHOT_BYTES_PER_PIXEL, SnapshotCacheHit, SnapshotCacheKey, SnapshotCachePool,
     SnapshotCachePoolConfig, SnapshotCachePoolStats, SnapshotEntryStatus, SnapshotEnvironment,
     SnapshotInsertOutcome, WindowSnapshotPoolBinding, WindowSnapshotSyncReport,
-    dpi_scale_to_bucket, viewport_to_bucket,
+    dpi_scale_to_bucket, resolve_tab_preview_media, viewport_to_bucket,
 };
 pub use startup_trace::{
     ARG_EXIT_AFTER_FIRST_PRESENT, ARG_STARTUP_TRACE, ENV_EXIT_AFTER_FIRST_PRESENT,
@@ -480,6 +480,14 @@ pub use unbound_devtools::{
 pub use unbound_gpu::ViewportId;
 pub use unbound_input::CustomCursorId;
 pub use unbound_math::RectAnchor;
+pub use unbound_widgets::tab_hover_preview::{
+    HoverPreviewPhase, HoverPreviewSession, HoverPreviewSessionConfig, HoverPreviewStepInput,
+    HoverPreviewTarget, HoverPreviewTransition, TAB_HOVER_PREVIEW_BRIDGE_GRACE_MS,
+    TAB_HOVER_PREVIEW_DELAY_MS, TAB_HOVER_PREVIEW_WARMUP_MS, TAB_PREVIEW_CARD_IMAGE_HEIGHT,
+    TAB_PREVIEW_CARD_PADDING, TAB_PREVIEW_CARD_RADIUS, TAB_PREVIEW_CARD_SHADOW,
+    TAB_PREVIEW_CARD_WIDTH, TabHoverPreviewCardDesc, TabHoverPreviewCardLayout, TabPreviewHostMode,
+    TabPreviewMedia, TabPreviewTier, emit_tab_hover_preview_card,
+};
 pub use unbound_widgets::{
     CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, CheckerboardDesc,
     DRAG_COMPOSITE_CURSOR_OFFSET, DRAG_COMPOSITE_HUD_GAP_DP, DRAG_COMPOSITE_HUD_MAX_GAP_DP,

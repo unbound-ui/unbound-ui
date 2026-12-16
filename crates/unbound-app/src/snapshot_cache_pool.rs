@@ -1075,6 +1075,45 @@ pub enum ResolvedPreviewTexture {
     L3MetadataFallback,
 }
 
+/// 将 [`ResolvedPreviewTexture`] 结合当前窗口 [`AssetHub`] 实时就绪态解析为声明式
+/// [`unbound_widgets::TabPreviewMedia`]。
+///
+/// 当 L1 热快照句柄仍处于 `Pending` 或尚未完成 Bindless 槽位绑定（`external_texture_slot` 返回 `None`）时，
+/// 自动安全退化至 [`unbound_widgets::TabPreviewMedia::MetadataFallback`]（L3 结构化元数据卡），
+/// 结构性杜绝首帧黑块。
+#[must_use]
+pub fn resolve_tab_preview_media(
+    resolved: ResolvedPreviewTexture,
+    assets: &AssetHub,
+) -> unbound_widgets::TabPreviewMedia {
+    match resolved {
+        ResolvedPreviewTexture::L1WarmSnapshot(hit) => {
+            match assets.external_texture_slot(hit.handle) {
+                Some((slot, w, h)) if slot > 0 && w > 0 && h > 0 => {
+                    let linear_source = assets.external_texture_is_hardware_srgb(hit.handle);
+                    unbound_widgets::TabPreviewMedia::warm_snapshot(
+                        slot,
+                        [w, h],
+                        linear_source,
+                        hit.status == SnapshotEntryStatus::Stale,
+                    )
+                }
+                _ => unbound_widgets::TabPreviewMedia::MetadataFallback,
+            }
+        }
+        ResolvedPreviewTexture::L2StaticSdrExternal(sdr) => {
+            unbound_widgets::TabPreviewMedia::static_sdr(
+                sdr.slot,
+                [sdr.width, sdr.height],
+                sdr.hardware_srgb,
+            )
+        }
+        ResolvedPreviewTexture::L3MetadataFallback => {
+            unbound_widgets::TabPreviewMedia::MetadataFallback
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug)]
 struct BoundWindowEntry {
     handle: ExternalTextureHandle,

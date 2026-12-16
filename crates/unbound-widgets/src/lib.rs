@@ -45,6 +45,7 @@ pub mod soft_wrap;
 pub mod surface_chrome;
 pub mod surface_fill;
 pub mod tab_actions_flyout;
+pub mod tab_hover_preview;
 pub mod tiling;
 pub mod title_bar;
 pub mod tree_search_filter;
@@ -218,6 +219,14 @@ pub use tab_actions_flyout::{
     TabFlyoutRowKind, collect_recently_closed_entries, flyout_search_box_desc,
     tab_actions_flyout_action_node, tab_actions_flyout_item_node, tab_actions_flyout_overlay_node,
     tab_actions_flyout_scroll_node, tab_actions_flyout_search_node,
+};
+pub use tab_hover_preview::{
+    HoverPreviewPhase, HoverPreviewSession, HoverPreviewSessionConfig, HoverPreviewStepInput,
+    HoverPreviewTarget, HoverPreviewTransition, TAB_HOVER_PREVIEW_BRIDGE_GRACE_MS,
+    TAB_HOVER_PREVIEW_DELAY_MS, TAB_HOVER_PREVIEW_WARMUP_MS, TAB_PREVIEW_CARD_IMAGE_HEIGHT,
+    TAB_PREVIEW_CARD_PADDING, TAB_PREVIEW_CARD_RADIUS, TAB_PREVIEW_CARD_SHADOW,
+    TAB_PREVIEW_CARD_WIDTH, TabHoverPreviewCardDesc, TabHoverPreviewCardLayout, TabPreviewHostMode,
+    TabPreviewMedia, TabPreviewTier, emit_tab_hover_preview_card,
 };
 pub use tiling::{
     MAX_TILING_INSTANCES, TiledImageDesc, TilingBasis, TilingMode, TilingRange,

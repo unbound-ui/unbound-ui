@@ -1826,3 +1826,25 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 **稀疏子树过渡与原生延迟骨架行（Sparse `SubtreeTransition` & Virtual Tree Skeleton Rows）**：
 `TreeViewState` 仅针对活跃展开/折叠父节点维护稀疏 `subtree_transitions`（`ExpanderExpand` 180ms + `OverlayEnter` 120ms / `PanelCollapse` 160ms，按 `capped_height` 与 `<= visible_capacity + 2` 视口快照预算截断，支持中途比例折返与 `Movement`/`SurfaceFade`/`Decorative` 三层正交降级）以及稀疏节点级 `loading_gates`（在 `expanded && !is_loaded && is_loading` 越过全局 `delay_ms` 后虚拟投影 3 条等高 `emit_tree_skeleton_row` 骨架行，绝不污染 `order`，配合 `step_tree_view_animations_dirty` 与 `next_discrete_wake_ms()` 守卫 0-FPS 静默期与零等待折叠取消）。
 *避免使用*：为整棵虚拟树预分配每行动画对象、对大子树施加逐行交错延迟、或把骨架占位写进真实节点列表 `order`
+
+## 主帧后 ROI GPU Blit 悬停预览与托管快照缓存池（ADR-0131 / Spec #1901）
+
+**主帧后 ROI GPU Blit 快照（Post-Frame ROI GPU Blit Snapshot）**：
+在主帧最终合成 Color Attachment 提交后，按目标内容区 ROI 直接执行 GPU-to-GPU 线性降采样 Blit（物理尺寸硬封顶 `<= 512×320`，`> 2×` 缩放自动两步线性降采样）生成的 `SharedSnapshotTexture`；全程零二次布局、零 `app.view()` 重入、零 CPU 像素回读，天然覆盖 `Canvas`、`CustomViewport` 与滚动态，并由 `AssetHub` 全局透传 `IMAGE_FLAG_LINEAR_SOURCE` 消除硬件 sRGB 二次伽马压暗。
+*避免使用*：重新引入离屏 `ViewBuilder` 沙盒重绘、对主帧执行 GPU→CPU 回读再上传、或按整页物理分辨率分配预览纹理
+
+**跨窗共享托管快照缓存池（`SnapshotCachePool`）**：
+位于 `crates/unbound-app/src/snapshot_cache_pool.rs` 的进程级跨窗零拷贝共享快照池，在同 `Arc<Gpu>` 多窗口间共享并经 `WindowSnapshotPoolBinding` 原位覆写维持 `Tier1ZeroLayout` 与 GPU `PartialRedraw` 纯 `PAINT` 局部脏区；内置**字节硬顶（默认 `16 MiB`）+ Bindless 槽位硬顶（`<= 48` 槽）**双约束严格 LRU 淘汰、主题/DPI/Resize/`DeviceLost` 自动失效、`purge_all()` 单帧显存归零与 `MemoryPressureBudgetCallback` 外部显存压力动态收紧回调，淘汰旧纹理统一经 `DeferredDestroyQueue` 延迟销毁。
+*避免使用*：按窗口各自维护重复纹理副本、绕过 `DeferredDestroyQueue` 立即销毁在飞快照、或将预览缩略图落盘持久化
+
+**预览捕获准入拦截回调（`PreviewCaptureGate`）**：
+框架层提供的通用、零业务耦合捕获准入接口（`Fn(SnapshotCacheKey) -> bool`）；捕获调度与写入前复核 `allow_capture(key)`，返回 `false` 时立即拒捕短路不入池，供上层应用按自身访问控制策略灵活接入。
+*避免使用*：在框架层硬编码具体业务场景或隐私类型判断
+
+**托管悬停预览会话（`HoverPreviewSession`）**：
+位于 `crates/unbound-widgets/src/tab_hover_preview.rs` 的独立悬停预览状态机，统一封装 `400ms` 冷态延迟、`300ms` 同组零延迟切换、跨组严格隔离、标签子节点（如关闭按钮）归属防闪烁（`HoverPreviewTarget::owned_nodes`）、指针移入预览卡保活（Interactive Bridge + `180ms` 宽限期），以及与拖拽抑制（`is_hover_preview_suppressed()`）和垂直标签栏展开稳态（`is_expand_steady()`）的自动联动。
+*避免使用*：在业务页面散落手写悬停计时器、未绑定关闭按钮子节点导致悬停闪烁、或复刻单态 Tooltip 逻辑丢失移入卡片保活
+
+**声明式标签悬停预览卡片（`TabHoverPreviewCardDesc` / `TabPreviewMedia`）**：
+严格经 `SurfaceChrome::overlay` 与非阻断 `OverlaySurface::floating_chrome` 渲染的声明式预览卡片控件（受 `scripts/check_overlay_hygiene.py` 静态门禁守卫），自动响应四档 `SurfaceStyle` 与 `reduced_motion` 零延迟瞬切契约；内置 **L1 主帧热快照 → L2 静态 SDR 外部纹理零拷贝 → L3 结构化元数据兜底卡（图标 + 标题 + 摘要）**三层自动退化，结构性杜绝纹理缺失或 `Pending` 态呈现纯黑占位块，并经 `TabPreviewHostMode::FloatingHostOverflow` 与 `GhostPurpose::PreviewPopup` 预留池化原生透明溢出浮窗扩展口。
+*避免使用*：手写 `Token::OVERLAY_BG`/`Token::SURFACE_RAISED` 或独立 `BackdropRequest`、在纹理未就绪时渲染黑色占位框

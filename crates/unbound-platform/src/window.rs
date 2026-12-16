@@ -264,6 +264,8 @@ impl WindowCornerPreference {
 pub enum GhostPurpose {
     /// 跨窗拖拽跟随光标的代理幽灵窗。
     DragProxy,
+    /// 悬停预览卡片溢出小窗边界时的池化原生透明浮窗用途（ADR-0131 预留扩展口）。
+    PreviewPopup,
     /// 业务侧自定义幽灵窗用途标识。
     Custom(u64),
 }
