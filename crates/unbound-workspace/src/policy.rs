@@ -48,12 +48,11 @@ pub struct DragPolicy {
     /// 是否启用浏览器式实时拆窗与标签栏即时吸回（默认 `true`，ADR-0054）。
     #[serde(default = "default_true")]
     pub browser_live_tab_drag: bool,
-    /// 实时试停期间内容区四向分屏与 `Alt` 嵌套的防掠过迟滞时长（单位：毫秒，默认 `80`；设为 `0` 启用全区域零延迟）。
+    /// 内容区四向分屏与 `Alt` 嵌套悬停预览的防掠过迟滞时长（单位：毫秒，默认 `80`；设为 `0` 启用零延迟预览）。
     #[serde(default = "default_live_dock_dwell_ms")]
     pub live_dock_dwell_ms: u64,
     /// 外部文件拖拽悬停在标签上自动激活该标签的等待时长（单位：毫秒，默认 `500`）。
     pub file_hover_activate_tab_ms: u64,
-    /// 是否启用冻结基准树驱动的实时停靠布局预览（默认 `true`）。
     /// 指针移动超过该距离后自动复位嵌套层级选择（单位：dp，默认 `72.0`）。
     pub level_reset_distance_dp: f64,
 }

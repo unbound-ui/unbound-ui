@@ -1,14 +1,15 @@
-//! 浏览器式实时 Tab 拆窗拖出、标签栏即时吸回与无预览实时试停纯逻辑引擎（ADR-0054）。
+//! 浏览器式实时 Tab 拆窗拖出、标签栏 `0ms` 实时合入与内容区延迟预览状态机（ADR-0054 / ADR-0067）。
 //!
-//! 本模块零 GPU、零平台依赖，将工作区标签拖拽建模为实时双态状态机：
+//! 本模块零 GPU、零平台依赖，将工作区标签与整窗拖拽建模为混合停靠双态状态机：
 //! - [`LiveTabDragPhase::AttachedInTabStrip`]：标签位于某个窗口的可见标签栏内，主轴拖动 `0ms` 实时重排；
 //! - [`LiveTabDragPhase::DetachedLiveWindow`]：偏离超过脱离阈值（默认 `36dp`）瞬间拆出为
-//!   100% 不透明独立真窗口（嵌套工作台自动经 `Workspace::from_detached_slot` 拆去外层壳）并锚定光标跟随；
-//!   拖入目标窗口标签栏 `±8dp` 磁吸带时 `0ms` 即时吸回；悬停目标窗内容区四边、中心或按住 `Alt` 嵌套时，
-//!   在 `80ms` 防掠过迟滞后直接实时改写目标窗真实 `Workspace` 布局树（无半透明预览覆盖框），
-//!   冻结进入时的 `BaselineHitSnapshot` 并叠加 `12dp` 退出滞回带防几何自反馈振荡；
-//! - 试停期间隐藏临时窗与单标签源窗（保留完整基线快照，绝不发不可逆 `Closed` 事件），所有中间改树
-//!   不压入 `TopologyUndoStack`，仅最终 `commit` 记 1 条原子撤销；任意时刻 `cancel` 均原子无损回滚。
+//!   独立真窗口（嵌套工作台自动经 `Workspace::from_detached_slot` 拆去外层壳）并锚定光标跟随；
+//!   拖入任意嵌套层级可见标签栏 `±8dp` 磁吸带（深度优先）时拥有 `0ms` 绝对优先权，立即清除内容区预览并实时合入/重排；
+//!   悬停目标窗内容区四象限或按住 `Alt` 嵌套时，经 `80ms` 防掠过迟滞与 `12dp` 退出滞回带仅更新
+//!   `hover_indicator: Option<LiveDockIndicator>` 延迟预览态，不提前改写目标窗 `Workspace` 树、不隐藏被拖窗口，
+//!   并透出半透明跟随信号（`PREVIEW_DRAGGED_WINDOW_ALPHA = 0.65`）；
+//! - 仅在最终 `commit` 且目标窗 `accepts_dock_drop` 二次校验通过时才执行延迟原子分屏/嵌套并记 1 条撤销，
+//!   `Esc` 取消或移出预览区时零改树、撤销栈洁净。
 
 use std::collections::HashSet;
 use std::fmt;
@@ -39,8 +40,11 @@ pub const DEFAULT_TAB_REATTACH_MARGIN_DP: f64 = 8.0;
 /// 实时试停期间内容区四象限分屏与 `Alt` 嵌套的默认退出滞回带宽度（单位：dp）。
 pub const DEFAULT_LIVE_DOCK_EXIT_HYSTERESIS_DP: f64 = 12.0;
 
-/// 实时试停期间内容区四象限分屏与 `Alt` 嵌套的默认防掠过迟滞时长（单位：毫秒）。
+/// 内容区四象限分屏与 `Alt` 嵌套悬停预览的默认防掠过迟滞时长（单位：毫秒）。
 pub const DEFAULT_LIVE_DOCK_DWELL_MS: u64 = 80;
+
+/// 内容区悬停预览期间被拖拽窗口的推荐半透明跟随不透明度（`0.65`）。
+pub const PREVIEW_DRAGGED_WINDOW_ALPHA: f32 = 0.65;
 
 /// 参与浏览器式实时拆窗/吸回会话的单个窗口状态。
 #[derive(Clone, Debug)]
@@ -261,8 +265,11 @@ pub struct LiveTabDragStep {
     pub destroyed_windows: Vec<WindowId>,
     /// 本步提交时由 `Ctrl` 复制产生的 `(占位 ContentId, 源 ContentId)` 映射表，供壳层经 `CloneProvider` 回填真实克隆 ID。
     pub cloned_content_origins: Vec<(ContentId, ContentId)>,
-    /// 本步是否已处于或刚刚触发目标窗口真实 `Workspace` 实时试停改树。
+    /// 本步是否已处于或刚刚触发目标窗口真实 `Workspace` 实时试停改树（如整窗拖入标签栏）。
     pub live_dock_applied: bool,
+    /// 本步是否处于内容区延迟停靠预览态，供宿主将被拖窗口设为半透明跟随（`alpha = 0.65`）；
+    /// 离开预览区、合入标签栏、`commit` 或 `cancel` 时自动回落为 `false`（复原 `1.0`）。
+    pub dim_dragged_window: bool,
 }
 
 impl LiveTabDragStep {
@@ -280,7 +287,14 @@ impl LiveTabDragStep {
             destroyed_windows: Vec::new(),
             cloned_content_origins: Vec::new(),
             live_dock_applied: false,
+            dim_dragged_window: false,
         }
+    }
+
+    /// 返回本步是否需要将当前被拖拽窗口设为半透明跟随（`alpha = 0.65`）。
+    #[must_use]
+    pub const fn should_dim_dragged_window(&self) -> bool {
+        self.dim_dragged_window
     }
 }
 
@@ -433,8 +447,10 @@ pub struct LiveTabDragSession {
     frozen_target: Option<FrozenTargetState>,
     /// 正在等待防掠过迟滞的停靠候选。
     pending_dwell: Option<PendingDwellState>,
-    /// 当前已实时写入目标窗口的停靠状态。
+    /// 当前已实时写入目标窗口的停靠状态（仅用于整窗拖拽命中标签栏的 `0ms` 实时试停）。
     active_live_dock: Option<ActiveLiveDockState>,
+    /// 当前在目标窗口内容区激活的纯悬停延迟预览落点（不提前改树、不隐藏被拖窗口）。
+    active_content_preview: Option<LiveDockIndicator>,
     /// 上一帧的 `alt_held` 状态，用于修饰键切换时立即解除旧候选滞回。
     last_alt_held: bool,
     /// 是否由整窗标题栏拖拽发起（ADR-0067，启用多形态整窗打包与标签栏实时试停回滚）。
@@ -613,6 +629,7 @@ impl LiveTabDragSession {
             frozen_target: None,
             pending_dwell: None,
             active_live_dock: None,
+            active_content_preview: None,
             last_alt_held: false,
             whole_window_drag: false,
             slow_drag_group,
@@ -788,6 +805,7 @@ impl LiveTabDragSession {
             frozen_target: None,
             pending_dwell: None,
             active_live_dock: None,
+            active_content_preview: None,
             last_alt_held: false,
             cloned_content_origins: Vec::new(),
             whole_window_drag: true,
@@ -920,6 +938,28 @@ impl LiveTabDragSession {
     #[must_use]
     pub fn active_live_dock_target(&self) -> Option<&LiveDockIndicator> {
         self.active_live_dock.as_ref().map(|a| &a.indicator)
+    }
+
+    /// 返回当前在目标窗口内容区激活的纯悬停延迟预览落点描述（若存在）。
+    #[must_use]
+    pub fn active_content_preview(&self) -> Option<&LiveDockIndicator> {
+        self.active_content_preview.as_ref()
+    }
+
+    /// 返回当前活跃的停靠指示（优先返回内容区延迟预览，其次返回整窗标签栏实时试停指示）。
+    #[must_use]
+    pub fn hover_indicator(&self) -> Option<&LiveDockIndicator> {
+        self.active_content_preview
+            .as_ref()
+            .or_else(|| self.active_live_dock.as_ref().map(|a| &a.indicator))
+    }
+
+    /// 返回当前是否处于内容区延迟停靠预览态，供宿主将被拖窗口设为半透明跟随（`alpha = 0.65`）。
+    ///
+    /// 离开预览区、合入标签栏、`commit` 或 `cancel` 后均返回 `false`，宿主应幂等复原 `alpha = 1.0`。
+    #[must_use]
+    pub const fn should_dim_dragged_window(&self) -> bool {
+        self.active_content_preview.is_some()
     }
 
     /// 返回当前正在等待防掠过迟滞的候选落点描述（若存在）。
@@ -1498,6 +1538,7 @@ impl LiveTabDragSession {
         // 2. OS 顶层窗口短路：命中第三方窗口或桌面空白时直接退回自由空间，绝不穿透自有窗口。
         if self.os_topmost_hint == OsTopmostWindowHint::OccludedOrExternal {
             self.revert_active_live_dock(&mut shown_windows);
+            self.active_content_preview = None;
             self.frozen_target = None;
             self.pending_dwell = None;
             let next_phase = LiveTabDragPhase::DetachedLiveWindow {
@@ -1522,7 +1563,8 @@ impl LiveTabDragSession {
             return Ok(step);
         }
 
-        // 3. 若当前已激活目标窗实时试停，优先校验标签栏 0ms 吸回与 12dp 退出滞回带（防自反馈振荡）。
+        // 3. 若当前已激活目标窗实时试停（整窗标签栏）或内容区延迟预览，
+        // 优先校验任意嵌套层级标签栏 0ms 绝对防抢占，其次校验 12dp 退出滞回带。
         if let Some(active) = self.active_live_dock.clone() {
             let target_accepts = self
                 .windows
@@ -1536,7 +1578,7 @@ impl LiveTabDragSession {
                     OsTopmostWindowHint::OccludedOrExternal => false,
                 };
             if os_allows_active {
-                // 标签栏磁吸带 0ms 优先响应。
+                // 任意嵌套层级标签栏磁吸带 0ms 绝对优先响应。
                 if !alt_held
                     && let Some(FrozenHoverHit::ReattachTabStrip {
                         target_window_id,
@@ -1547,6 +1589,7 @@ impl LiveTabDragSession {
                     }) =
                         self.probe_frozen_target_tab_bar(active.indicator.target_window_id, cursor)
                 {
+                    self.active_content_preview = None;
                     if self.whole_window_drag {
                         let tab_bar_indicator = LiveDockIndicator {
                             target_window_id,
@@ -1655,6 +1698,113 @@ impl LiveTabDragSession {
                     return Ok(step);
                 }
             }
+        } else if let Some(preview) = self.active_content_preview.clone() {
+            let target_accepts = self
+                .windows
+                .iter()
+                .find(|w| w.window_id == preview.target_window_id)
+                .is_some_and(|w| w.accepts_dock_drop);
+            let os_allows_preview = target_accepts
+                && match self.os_topmost_hint {
+                    OsTopmostWindowHint::Unconstrained => true,
+                    OsTopmostWindowHint::AppWindow(wid) => wid == preview.target_window_id,
+                    OsTopmostWindowHint::OccludedOrExternal => false,
+                };
+            if os_allows_preview {
+                // 任意嵌套层级标签栏磁吸带（按深度优先）拥有 0ms 绝对优先权：
+                // 指针滑入即刻清除内容区预览并切入实时合入/重排，不被外层分屏滞回抢占。
+                if !alt_held
+                    && let Some(FrozenHoverHit::ReattachTabStrip {
+                        target_window_id,
+                        target_group_id,
+                        insert_index,
+                        target_tab_bar_rect,
+                        target_is_vertical,
+                    }) = self.probe_frozen_target_tab_bar(preview.target_window_id, cursor)
+                {
+                    self.active_content_preview = None;
+                    self.pending_dwell = None;
+                    if self.whole_window_drag {
+                        let tab_bar_indicator = LiveDockIndicator {
+                            target_window_id,
+                            target_group_id,
+                            candidate: DockCandidate::TabBarInsert {
+                                window_id: target_window_id,
+                                target_group_id,
+                                insert_index,
+                            },
+                            indicator_rect: target_tab_bar_rect,
+                            is_nest: false,
+                        };
+                        let lifecycle_events = self.apply_live_dock_on_frozen_target(
+                            &tab_bar_indicator,
+                            live_window_id,
+                            slot_id,
+                            &mut hidden_windows,
+                            &mut shown_windows,
+                        )?;
+                        let next_phase = LiveTabDragPhase::DetachedLiveWindow {
+                            live_window_id,
+                            group_id,
+                            slot_id,
+                            window_bounds: new_bounds,
+                            is_ephemeral_window,
+                            hover_indicator: Some(tab_bar_indicator.clone()),
+                        };
+                        self.phase = Some(next_phase.clone());
+                        let mut step = LiveTabDragStep::new(
+                            LiveTabDragAction::MovedLiveWindow {
+                                window_id: live_window_id,
+                                new_bounds,
+                                indicator: Some(tab_bar_indicator),
+                            },
+                            Some(next_phase),
+                            lifecycle_events,
+                        );
+                        step.hidden_windows = hidden_windows;
+                        step.shown_windows = shown_windows;
+                        step.live_dock_applied = true;
+                        return Ok(step);
+                    }
+                    self.frozen_target = None;
+                    return self.reattach_into_tab_strip(
+                        live_window_id,
+                        slot_id,
+                        target_window_id,
+                        target_group_id,
+                        insert_index,
+                        target_tab_bar_rect,
+                        target_is_vertical,
+                    );
+                }
+
+                // 修饰键未切换且仍在冻结热区的 12dp 退出滞回包络内：保持纯悬停预览零振荡、不改树。
+                if alt_held == self.last_alt_held
+                    && self.is_cursor_within_active_hysteresis(&preview, cursor)
+                {
+                    self.pending_dwell = None;
+                    let next_phase = LiveTabDragPhase::DetachedLiveWindow {
+                        live_window_id,
+                        group_id,
+                        slot_id,
+                        window_bounds: new_bounds,
+                        is_ephemeral_window,
+                        hover_indicator: Some(preview.clone()),
+                    };
+                    self.phase = Some(next_phase.clone());
+                    let mut step = LiveTabDragStep::new(
+                        LiveTabDragAction::MovedLiveWindow {
+                            window_id: live_window_id,
+                            new_bounds,
+                            indicator: Some(preview),
+                        },
+                        Some(next_phase),
+                        Vec::new(),
+                    );
+                    step.dim_dragged_window = true;
+                    return Ok(step);
+                }
+            }
         }
 
         // 4. 查找命中的目标窗口（遵守 os_topmost_hint 约束）。
@@ -1662,6 +1812,7 @@ impl LiveTabDragSession {
             self.find_hover_target_window(live_window_id, cursor, alt_held)
         else {
             self.revert_active_live_dock(&mut shown_windows);
+            self.active_content_preview = None;
             self.frozen_target = None;
             self.pending_dwell = None;
             let next_phase = LiveTabDragPhase::DetachedLiveWindow {
@@ -1686,18 +1837,19 @@ impl LiveTabDragSession {
             return Ok(step);
         };
 
-        // 5. 若首次进入该目标窗或切换了目标窗，先无损恢复原目标窗，再冻结新目标窗基准快照。
+        // 5. 若首次进入该目标窗或切换了目标窗，先无损恢复原目标窗并清空预览，再冻结新目标窗基准快照。
         if self
             .frozen_target
             .as_ref()
             .is_none_or(|f| f.window_id != target_window_id)
         {
             self.revert_active_live_dock(&mut shown_windows);
+            self.active_content_preview = None;
             self.pending_dwell = None;
             self.freeze_target_window(target_window_id)?;
         }
 
-        // 6. 基于冻结的 BaselineHitSnapshot 判定标签栏磁吸带（0ms）或内容区停靠（四边/中心/Alt嵌套）。
+        // 6. 基于冻结的 BaselineHitSnapshot 判定标签栏磁吸带（0ms 实时合入）或内容区延迟预览（80ms dwell）。
         match self.probe_frozen_target(cursor, alt_held) {
             Some(FrozenHoverHit::ReattachTabStrip {
                 target_window_id,
@@ -1706,6 +1858,8 @@ impl LiveTabDragSession {
                 target_tab_bar_rect,
                 target_is_vertical,
             }) => {
+                self.active_content_preview = None;
+                self.pending_dwell = None;
                 if self.whole_window_drag {
                     let tab_bar_indicator = LiveDockIndicator {
                         target_window_id,
@@ -1718,7 +1872,6 @@ impl LiveTabDragSession {
                         indicator_rect: target_tab_bar_rect,
                         is_nest: false,
                     };
-                    self.pending_dwell = None;
                     let lifecycle_events = self.apply_live_dock_on_frozen_target(
                         &tab_bar_indicator,
                         live_window_id,
@@ -1751,7 +1904,6 @@ impl LiveTabDragSession {
                 }
                 self.revert_active_live_dock(&mut shown_windows);
                 self.frozen_target = None;
-                self.pending_dwell = None;
                 let mut step = self.reattach_into_tab_strip(
                     live_window_id,
                     slot_id,
@@ -1765,12 +1917,16 @@ impl LiveTabDragSession {
                 Ok(step)
             }
             Some(FrozenHoverHit::ContentDock(raw_indicator)) => {
+                // 若此前处于整窗标签栏实时试停态，滑入内容区后先无损恢复目标窗并复显被拖窗口。
+                self.revert_active_live_dock(&mut shown_windows);
+
                 if self
-                    .active_live_dock
+                    .active_content_preview
                     .as_ref()
-                    .is_some_and(|a| a.indicator.candidate == raw_indicator.candidate)
+                    .is_some_and(|p| p.candidate == raw_indicator.candidate)
                 {
                     self.pending_dwell = None;
+                    self.active_content_preview = Some(raw_indicator.clone());
                     let next_phase = LiveTabDragPhase::DetachedLiveWindow {
                         live_window_id,
                         group_id,
@@ -1789,7 +1945,8 @@ impl LiveTabDragSession {
                         Some(next_phase),
                         Vec::new(),
                     );
-                    step.live_dock_applied = true;
+                    step.shown_windows = shown_windows;
+                    step.dim_dragged_window = true;
                     return Ok(step);
                 }
 
@@ -1807,14 +1964,9 @@ impl LiveTabDragSession {
                 };
 
                 if dwell_satisfied {
+                    // 仅更新纯悬停预览态，严禁提前改写目标窗 Workspace 树或隐藏被拖窗口。
                     self.pending_dwell = None;
-                    let lifecycle_events = self.apply_live_dock_on_frozen_target(
-                        &raw_indicator,
-                        live_window_id,
-                        slot_id,
-                        &mut hidden_windows,
-                        &mut shown_windows,
-                    )?;
+                    self.active_content_preview = Some(raw_indicator.clone());
                     let next_phase = LiveTabDragPhase::DetachedLiveWindow {
                         live_window_id,
                         group_id,
@@ -1831,15 +1983,14 @@ impl LiveTabDragSession {
                             indicator: Some(raw_indicator),
                         },
                         Some(next_phase),
-                        lifecycle_events,
+                        Vec::new(),
                     );
-                    step.hidden_windows = hidden_windows;
                     step.shown_windows = shown_windows;
-                    step.live_dock_applied = true;
+                    step.dim_dragged_window = true;
                     Ok(step)
                 } else {
-                    // 未满 80ms：若之前有旧的实时试停（现已离开 12dp 滞回带并换入新候选），先无损恢复原目标窗。
-                    self.revert_active_live_dock(&mut shown_windows);
+                    // 未满 80ms：清空旧的内容区预览，记录新候选计时。
+                    self.active_content_preview = None;
                     let should_reset_timer = self
                         .pending_dwell
                         .as_ref()
@@ -1874,6 +2025,7 @@ impl LiveTabDragSession {
             }
             None => {
                 self.revert_active_live_dock(&mut shown_windows);
+                self.active_content_preview = None;
                 self.pending_dwell = None;
                 let next_phase = LiveTabDragPhase::DetachedLiveWindow {
                     live_window_id,
@@ -2689,6 +2841,10 @@ impl LiveTabDragSession {
             .active_live_dock
             .as_ref()
             .is_some_and(|a| a.indicator.target_window_id == window_id);
+        let preview_matches = self
+            .active_content_preview
+            .as_ref()
+            .is_some_and(|p| p.target_window_id == window_id);
         let hover_matches = matches!(
             self.phase.as_ref(),
             Some(LiveTabDragPhase::DetachedLiveWindow {
@@ -2696,7 +2852,7 @@ impl LiveTabDragSession {
                 ..
             }) if ind.target_window_id == window_id
         );
-        if !active_matches && !hover_matches {
+        if !active_matches && !preview_matches && !hover_matches {
             if self
                 .frozen_target
                 .as_ref()
@@ -2710,6 +2866,9 @@ impl LiveTabDragSession {
         let mut shown_windows = Vec::new();
         if active_matches {
             self.revert_active_live_dock(&mut shown_windows);
+        }
+        if preview_matches {
+            self.active_content_preview = None;
         }
         self.frozen_target = None;
         self.pending_dwell = None;
@@ -2746,6 +2905,11 @@ impl LiveTabDragSession {
         None
     }
 
+    /// 正常松手提交当前拖拽会话。
+    ///
+    /// - 存在活跃内容区延迟预览（`EdgeSplit` / `Nest`）时，先二次校验目标窗 `accepts_dock_drop`，
+    ///   通过后在此处原子写入目标窗布局树并回收被吞并窗口；若失效则安全降级为 `CommittedInPlace`；
+    /// - 仅对产生拓扑变化的目标窗口压入恰好 1 条原子撤销记录。
     pub fn commit(&mut self) -> Result<LiveTabDragStep, LiveTabDragError> {
         // 提交前二次校验：若当前活跃实时试停的目标窗已切入禁入态，强制回退试停并复显拆出活窗，
         // 降级为独立窗口提交，绝不误合并进拒收窗口。
@@ -2767,6 +2931,40 @@ impl LiveTabDragSession {
             }
         }
 
+        // 若存在活跃内容区延迟预览，先二次校验目标窗 `accepts_dock_drop`，再延迟执行原子分屏/嵌套写入。
+        let mut commit_lifecycle_events = Vec::new();
+        if let Some(preview) = self.active_content_preview.take() {
+            let target_accepts = self
+                .windows
+                .iter()
+                .find(|w| w.window_id == preview.target_window_id)
+                .is_some_and(|w| w.accepts_dock_drop);
+            if !target_accepts {
+                if let Some(LiveTabDragPhase::DetachedLiveWindow {
+                    hover_indicator, ..
+                }) = self.phase.as_mut()
+                {
+                    *hover_indicator = None;
+                }
+            } else if let Some(LiveTabDragPhase::DetachedLiveWindow {
+                live_window_id,
+                slot_id,
+                ..
+            }) = self.phase.as_ref()
+            {
+                let (live_window_id, slot_id) = (*live_window_id, *slot_id);
+                let mut commit_hidden = Vec::new();
+                let mut commit_shown = Vec::new();
+                commit_lifecycle_events = self.apply_live_dock_on_frozen_target(
+                    &preview,
+                    live_window_id,
+                    slot_id,
+                    &mut commit_hidden,
+                    &mut commit_shown,
+                )?;
+            }
+        }
+
         let Some(phase) = self.phase.take() else {
             return Ok(LiveTabDragStep::new(
                 LiveTabDragAction::None,
@@ -2777,6 +2975,7 @@ impl LiveTabDragSession {
 
         self.frozen_target = None;
         self.pending_dwell = None;
+        self.active_content_preview = None;
         let hidden_windows = std::mem::take(&mut self.hidden_windows);
         let cloned_content_origins = std::mem::take(&mut self.cloned_content_origins);
         self.unwrapped_nested_meta = None;
@@ -2804,7 +3003,7 @@ impl LiveTabDragSession {
                     slot_id: active.attached_slot_id,
                 },
                 None,
-                Vec::new(),
+                commit_lifecycle_events,
             );
             step.destroyed_windows = collect_destroyed(active.indicator.target_window_id);
             step.cloned_content_origins = cloned_content_origins;
@@ -2914,6 +3113,7 @@ impl LiveTabDragSession {
         self.frozen_target = None;
         self.pending_dwell = None;
         self.active_live_dock = None;
+        self.active_content_preview = None;
         self.unwrapped_nested_meta = None;
         self.slow_drag_group = None;
         self.slow_drag_strip_baseline = None;
@@ -3588,8 +3788,24 @@ mod tests {
                 ..
             } if target_window_id == WindowId::new(2)
         ));
+        assert!(!edge_step.live_dock_applied);
+        assert!(edge_step.dim_dragged_window);
+        assert!(session.should_dim_dragged_window());
+        assert!(edge_step.hidden_windows.is_empty());
+        assert_eq!(
+            session
+                .window(WindowId::new(2))
+                .unwrap()
+                .workspace
+                .root()
+                .collect_group_ids()
+                .len(),
+            1
+        );
 
         let committed = session.commit().unwrap();
+        assert!(!committed.dim_dragged_window);
+        assert!(!session.should_dim_dragged_window());
         assert!(matches!(
             committed.action,
             LiveTabDragAction::CommittedEdgeOrNestDock { target_window_id, .. } if target_window_id == WindowId::new(2)
@@ -4224,8 +4440,15 @@ mod tests {
             )
             .expect("detach");
 
+        let orig_b_root = session
+            .window(WindowId::new(2))
+            .expect("win B")
+            .workspace
+            .root()
+            .clone();
+
         // 窗口 B 内容区 x in [900, 1700], y in [36, 600]（800x564，u_threshold = 12/564 ≈ 0.02128）。
-        // 在右侧象限 (1620, 318) 驻留 80ms 触发实时右分屏。
+        // 在右侧象限 (1620, 318) 驻留 80ms 仅激活右分屏纯悬停预览，目标窗树保持不变且不隐身。
         let _ = session
             .update_with_context(
                 Point2D::new(1620.0, 318.0),
@@ -4243,22 +4466,18 @@ mod tests {
                 180,
                 OsTopmostWindowHint::AppWindow(WindowId::new(2)),
             )
-            .expect("apply live right split");
-        assert!(docked.live_dock_applied);
-        assert!(matches!(
+            .expect("activate right split preview");
+        assert!(!docked.live_dock_applied);
+        assert!(docked.dim_dragged_window);
+        assert!(docked.hidden_windows.is_empty());
+        assert_eq!(
             session
                 .window(WindowId::new(2))
                 .expect("win B")
                 .workspace
                 .root(),
-            LayoutNode::Split(_)
-        ));
-        let docked_root = session
-            .window(WindowId::new(2))
-            .expect("win B")
-            .workspace
-            .root()
-            .clone();
+            &orig_b_root
+        );
 
         // 在 Right/Top 对角线（u_right == u_top，取 y = 177 => u_top = 0.25，对应 x = 1500）
         // 附近往返跨斜边抖动（x = 1492 => u_right = 0.26, u_cur - u_min = 0.01 <= 0.02128）：零振荡！
@@ -4273,9 +4492,10 @@ mod tests {
                     OsTopmostWindowHint::AppWindow(WindowId::new(2)),
                 )
                 .expect("jitter inside 12dp diagonal hysteresis");
-            assert!(step.live_dock_applied);
+            assert!(!step.live_dock_applied);
+            assert!(step.dim_dragged_window);
             assert!(matches!(
-                session.active_live_dock_target(),
+                session.active_content_preview(),
                 Some(LiveDockIndicator {
                     candidate: DockCandidate::EdgeSplit {
                         edge: DockEdge::Right,
@@ -4290,12 +4510,12 @@ mod tests {
                     .expect("win B")
                     .workspace
                     .root(),
-                &docked_root
+                &orig_b_root
             );
         }
 
         // 越过 12dp 斜边滞回带进入 Top 象限（x = 1460 => u_right = 0.30, u_top = 0.25, 差 0.05 > 0.02128）
-        // 后立即退出原右分屏并进入 Top 象限 80ms 防掠过等待，随后切换为上分屏。
+        // 后立即退出原右分屏预览并进入 Top 象限 80ms 防掠过等待，随后切换为上分屏预览。
         let exited = session
             .update_with_context(
                 Point2D::new(1460.0, 177.0),
@@ -4306,14 +4526,16 @@ mod tests {
             )
             .expect("exit 12dp diagonal hysteresis");
         assert!(!exited.live_dock_applied);
-        assert!(matches!(
+        assert!(!exited.dim_dragged_window);
+        assert!(session.active_content_preview().is_none());
+        assert_eq!(
             session
                 .window(WindowId::new(2))
                 .expect("win B")
                 .workspace
                 .root(),
-            LayoutNode::TabGroup(_)
-        ));
+            &orig_b_root
+        );
         let top_docked = session
             .update_with_context(
                 Point2D::new(1460.0, 177.0),
@@ -4322,10 +4544,11 @@ mod tests {
                 680,
                 OsTopmostWindowHint::AppWindow(WindowId::new(2)),
             )
-            .expect("apply live top split");
-        assert!(top_docked.live_dock_applied);
+            .expect("activate top split preview");
+        assert!(!top_docked.live_dock_applied);
+        assert!(top_docked.dim_dragged_window);
         assert!(matches!(
-            session.active_live_dock_target(),
+            session.active_content_preview(),
             Some(LiveDockIndicator {
                 candidate: DockCandidate::EdgeSplit {
                     edge: DockEdge::Top,
@@ -4334,6 +4557,14 @@ mod tests {
                 ..
             })
         ));
+        assert_eq!(
+            session
+                .window(WindowId::new(2))
+                .expect("win B")
+                .workspace
+                .root(),
+            &orig_b_root
+        );
 
         // 从 Top 分屏向上拖入窗口 B 标签栏 ±8dp 磁吸带（y = 42 <= 36 + 8）：
         // 标签栏磁吸带严格优先于内容区斜边滞回，0ms 立即吸回标签栏！
@@ -4413,7 +4644,7 @@ mod tests {
             assert!(!session.is_window_hidden(temp_wid));
         }
 
-        // 2. t=180ms（满 80ms）：立即触发真实左分屏改树并隐藏临时窗（非销毁）。
+        // 2. t=180ms（满 80ms）：仅激活左分屏纯悬停预览并置位半透明信号，不改树、不隐藏临时窗。
         let live_step = session
             .update_with_context(
                 Point2D::new(940.0, 300.0),
@@ -4422,20 +4653,32 @@ mod tests {
                 180,
                 OsTopmostWindowHint::AppWindow(WindowId::new(2)),
             )
-            .expect("dock at 80ms");
-        assert!(live_step.live_dock_applied);
-        assert_eq!(live_step.hidden_windows, vec![temp_wid]);
-        assert!(session.is_window_hidden(temp_wid));
+            .expect("preview at 80ms");
+        assert!(!live_step.live_dock_applied);
+        assert!(live_step.dim_dragged_window);
+        assert!(session.should_dim_dragged_window());
+        assert!(live_step.hidden_windows.is_empty());
+        assert!(!session.is_window_hidden(temp_wid));
+        assert!(matches!(
+            session.active_content_preview(),
+            Some(LiveDockIndicator {
+                candidate: DockCandidate::EdgeSplit {
+                    edge: DockEdge::Left,
+                    ..
+                },
+                ..
+            })
+        ));
         assert!(matches!(
             session
                 .window(WindowId::new(2))
                 .expect("win B")
                 .workspace
                 .root(),
-            LayoutNode::Split(_)
+            LayoutNode::TabGroup(_)
         ));
 
-        // 3. 同一时间戳移至窗口 B 标签栏：0ms 即时响应，无损撤销刚才的左分屏后吸回标签栏。
+        // 3. 同一时间戳移至窗口 B 标签栏：0ms 即时清除预览并吸回标签栏，复原半透明信号。
         let tab_reattach = session
             .update_with_context(
                 Point2D::new(1100.0, 18.0),
@@ -4445,6 +4688,9 @@ mod tests {
                 OsTopmostWindowHint::AppWindow(WindowId::new(2)),
             )
             .expect("0ms tab bar reattach");
+        assert!(!tab_reattach.dim_dragged_window);
+        assert!(!session.should_dim_dragged_window());
+        assert!(session.active_content_preview().is_none());
         assert!(matches!(
             tab_reattach.action,
             LiveTabDragAction::ReattachedToTabStrip {
@@ -4494,7 +4740,7 @@ mod tests {
             other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
         };
 
-        // 1. 移入窗口 B 上边缘 80ms 实时分屏。
+        // 1. 移入窗口 B 上边缘 80ms：仅产生上分屏纯悬停预览，目标窗树零改动、临时窗不隐藏。
         let _ = session
             .update_with_context(
                 Point2D::new(1150.0, 60.0),
@@ -4512,16 +4758,26 @@ mod tests {
                 180,
                 OsTopmostWindowHint::AppWindow(WindowId::new(2)),
             )
-            .expect("dock B top");
-        assert!(dock_b.live_dock_applied);
+            .expect("preview B top");
+        assert!(!dock_b.live_dock_applied);
+        assert!(dock_b.dim_dragged_window);
+        assert!(dock_b.hidden_windows.is_empty());
         assert!(matches!(
+            session.active_content_preview(),
+            Some(LiveDockIndicator {
+                target_window_id,
+                candidate: DockCandidate::EdgeSplit { edge: DockEdge::Top, .. },
+                ..
+            }) if *target_window_id == WindowId::new(2)
+        ));
+        assert_eq!(
             session
                 .window(WindowId::new(2))
                 .expect("win B")
                 .workspace
                 .root(),
-            LayoutNode::Split(_)
-        ));
+            &orig_b_root
+        );
         assert_eq!(
             session
                 .window(WindowId::new(2))
@@ -4532,7 +4788,7 @@ mod tests {
             0
         );
 
-        // 2. 移出窗口 B 回自由空间：窗口 B 无损恢复，临时窗复显且复用同一 WindowId。
+        // 2. 移出窗口 B 回自由空间：清空预览与半透明信号，临时窗全程可见且窗口 B 零改动。
         let free_step = session
             .update_with_context(
                 Point2D::new(750.0, 300.0),
@@ -4542,7 +4798,9 @@ mod tests {
                 OsTopmostWindowHint::Unconstrained,
             )
             .expect("leave B");
-        assert_eq!(free_step.shown_windows, vec![temp_wid]);
+        assert!(!free_step.dim_dragged_window);
+        assert!(free_step.shown_windows.is_empty());
+        assert!(session.active_content_preview().is_none());
         assert!(session.window(temp_wid).is_some());
         assert_eq!(
             session
@@ -4553,7 +4811,7 @@ mod tests {
             &orig_b_root
         );
 
-        // 3. 移入窗口 C 内容区中心（80ms）：内容区全域触发四向分屏而非中心合入。
+        // 3. 移入窗口 C 内容区中心（80ms）：产生四向分屏预览而非中心合入，不提前改树。
         let _ = session
             .update_with_context(
                 Point2D::new(1950.0, 300.0),
@@ -4571,27 +4829,28 @@ mod tests {
                 380,
                 OsTopmostWindowHint::AppWindow(WindowId::new(3)),
             )
-            .expect("dock C center split");
-        assert!(dock_c_center.live_dock_applied);
+            .expect("preview C center split");
+        assert!(!dock_c_center.live_dock_applied);
+        assert!(dock_c_center.dim_dragged_window);
         assert!(matches!(
-            session
-                .window(WindowId::new(3))
-                .expect("win C")
-                .workspace
-                .root(),
-            LayoutNode::Split(_)
+            session.active_content_preview(),
+            Some(LiveDockIndicator {
+                target_window_id,
+                is_nest: false,
+                candidate: DockCandidate::EdgeSplit { .. },
+                ..
+            }) if *target_window_id == WindowId::new(3)
         ));
         assert_eq!(
             session
                 .window(WindowId::new(3))
                 .expect("win C")
                 .workspace
-                .root()
-                .top_level_slot_count(),
-            2
+                .root(),
+            &orig_c_root
         );
 
-        // 4. 在窗口 C 内按住 Alt 切换为嵌套（80ms），零硬编码 NodeId(1) 碰撞。
+        // 4. 在窗口 C 内按住 Alt 切换为嵌套预览（80ms），仍不提前改树。
         let _ = session
             .update_with_context(
                 Point2D::new(1950.0, 300.0),
@@ -4609,16 +4868,25 @@ mod tests {
                 480,
                 OsTopmostWindowHint::AppWindow(WindowId::new(3)),
             )
-            .expect("dock C alt nest");
-        assert!(dock_c_nest.live_dock_applied);
+            .expect("preview C alt nest");
+        assert!(!dock_c_nest.live_dock_applied);
+        assert!(dock_c_nest.dim_dragged_window);
+        assert!(matches!(
+            session.active_content_preview(),
+            Some(LiveDockIndicator {
+                target_window_id,
+                is_nest: true,
+                candidate: DockCandidate::Nest { .. },
+                ..
+            }) if *target_window_id == WindowId::new(3)
+        ));
         assert_eq!(
             session
                 .window(WindowId::new(3))
                 .expect("win C")
                 .workspace
-                .root()
-                .max_nesting_depth(),
-            1
+                .root(),
+            &orig_c_root
         );
         // 试停全程撤销栈零污染。
         assert_eq!(
@@ -4781,7 +5049,7 @@ mod tests {
                 if window_id == WindowId::new(1)
         ));
 
-        // 拖入副窗右边缘满 80ms：主窗进入试停隐藏保护态，不发 Closed 事件，保留基线快照。
+        // 拖入副窗右边缘满 80ms：仅产生内容区预览并置位半透明跟随，不隐身主窗、不改副窗树、不发 Closed 事件。
         let _ = session
             .update_with_context(
                 Point2D::new(1660.0, 300.0),
@@ -4799,17 +5067,26 @@ mod tests {
                 180,
                 OsTopmostWindowHint::AppWindow(WindowId::new(2)),
             )
-            .expect("dock main into sec");
-        assert!(docked.live_dock_applied);
-        assert_eq!(docked.hidden_windows, vec![WindowId::new(1)]);
-        assert!(session.is_window_hidden(WindowId::new(1)));
+            .expect("preview main into sec");
+        assert!(!docked.live_dock_applied);
+        assert!(docked.dim_dragged_window);
+        assert!(docked.hidden_windows.is_empty());
+        assert!(!session.is_window_hidden(WindowId::new(1)));
         assert_eq!(
             session
-                .hidden_window(WindowId::new(1))
-                .expect("hidden main snapshot")
+                .window(WindowId::new(1))
+                .expect("visible main snapshot")
                 .workspace
                 .root(),
             &main_orig_root
+        );
+        assert_eq!(
+            session
+                .window(WindowId::new(2))
+                .expect("sec unchanged")
+                .workspace
+                .root(),
+            &sec_orig_root
         );
         assert!(
             !docked
@@ -4818,7 +5095,7 @@ mod tests {
                 .any(|e| matches!(e, WorkspaceLifecycleEvent::Closed { .. }))
         );
 
-        // 移出副窗：主窗瞬时复显，副窗无损复原。
+        // 移出副窗：清空预览与半透明信号，主窗保持可见，副窗零改动。
         let exited = session
             .update_with_context(
                 Point2D::new(500.0, 300.0),
@@ -4828,7 +5105,9 @@ mod tests {
                 OsTopmostWindowHint::Unconstrained,
             )
             .expect("exit sec");
-        assert_eq!(exited.shown_windows, vec![WindowId::new(1)]);
+        assert!(!exited.dim_dragged_window);
+        assert!(exited.shown_windows.is_empty());
+        assert!(session.active_content_preview().is_none());
         assert!(session.window(WindowId::new(1)).is_some());
         assert_eq!(
             session
@@ -4899,7 +5178,7 @@ mod tests {
             other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
         };
 
-        // OS Z 序锁定窗口 B(3)：尽管 A(2) 在列表前面，实时分屏精准落在 B(3) 上。
+        // OS Z 序锁定窗口 B(3)：尽管 A(2) 在列表前面，内容区预览精准锁定 B(3) 且两窗均不提前改树。
         let _ = session
             .update_with_context(
                 Point2D::new(1460.0, 300.0),
@@ -4917,8 +5196,17 @@ mod tests {
                 180,
                 OsTopmostWindowHint::AppWindow(WindowId::new(3)),
             )
-            .expect("dock B");
-        assert!(docked_b.live_dock_applied);
+            .expect("preview B");
+        assert!(!docked_b.live_dock_applied);
+        assert!(docked_b.dim_dragged_window);
+        assert!(matches!(
+            session.active_content_preview(),
+            Some(LiveDockIndicator {
+                target_window_id,
+                candidate: DockCandidate::EdgeSplit { edge: DockEdge::Right, .. },
+                ..
+            }) if *target_window_id == WindowId::new(3)
+        ));
         assert!(matches!(
             session
                 .window(WindowId::new(2))
@@ -4933,10 +5221,11 @@ mod tests {
                 .expect("win B")
                 .workspace
                 .root(),
-            LayoutNode::Split(_)
+            LayoutNode::TabGroup(_)
         ));
+        assert!(session.window(temp_wid).is_some());
 
-        // 第三方外部窗口遮挡：立即短路退出试停，无损恢复 B(3) 并复显临时窗，绝不穿透到 A(2) 或 B(3)。
+        // 第三方外部窗口遮挡：立即短路清空预览与半透明信号，绝不穿透到 A(2) 或 B(3)。
         let occluded = session
             .update_with_context(
                 Point2D::new(1460.0, 300.0),
@@ -4947,8 +5236,9 @@ mod tests {
             )
             .expect("occluded short circuit");
         assert!(!occluded.live_dock_applied);
-        assert_eq!(occluded.shown_windows, vec![temp_wid]);
+        assert!(!occluded.dim_dragged_window);
         assert!(session.active_live_dock_target().is_none());
+        assert!(session.active_content_preview().is_none());
         assert_eq!(
             session
                 .window(WindowId::new(3))
@@ -5027,14 +5317,16 @@ mod tests {
                 OsTopmostWindowHint::Unconstrained,
             )
             .expect("edge t=180");
-        assert!(s80.live_dock_applied);
+        assert!(!s80.live_dock_applied);
+        assert!(s80.dim_dragged_window);
+        assert!(default_session.active_content_preview().is_some());
         assert!(matches!(
             default_session
                 .window(WindowId::new(2))
                 .expect("dst")
                 .workspace
                 .root(),
-            LayoutNode::Split(_)
+            LayoutNode::TabGroup(_)
         ));
 
         // 移入目标窗标签栏 ±8dp 磁吸带：无论 live_dock_dwell_ms=80，0ms 立即吸回改树。
@@ -5099,12 +5391,27 @@ mod tests {
                 10,
                 OsTopmostWindowHint::Unconstrained,
             )
-            .expect("immediate content dock");
-        assert!(immediate.live_dock_applied);
+            .expect("immediate content preview");
+        assert!(!immediate.live_dock_applied);
+        assert!(immediate.dim_dragged_window);
+        assert!(zero_session.active_content_preview().is_some());
         assert!(matches!(
             zero_session
                 .window(WindowId::new(12))
                 .expect("dst zero")
+                .workspace
+                .root(),
+            LayoutNode::TabGroup(_)
+        ));
+        let committed_zero = zero_session.commit().expect("commit zero dwell preview");
+        assert!(matches!(
+            committed_zero.action,
+            LiveTabDragAction::CommittedEdgeOrNestDock { .. }
+        ));
+        assert!(matches!(
+            zero_session
+                .window(WindowId::new(12))
+                .expect("dst zero committed")
                 .workspace
                 .root(),
             LayoutNode::Split(_)
@@ -5705,10 +6012,19 @@ mod tests {
                 180,
                 OsTopmostWindowHint::AppWindow(WindowId::new(2)),
             )
-            .expect("apply right edge live dock");
-        assert!(docked.live_dock_applied);
-        assert_eq!(docked.hidden_windows, vec![WindowId::new(1)]);
+            .expect("activate right edge preview");
+        assert!(!docked.live_dock_applied);
+        assert!(docked.dim_dragged_window);
+        assert!(docked.hidden_windows.is_empty());
         assert!(docked.destroyed_windows.is_empty());
+        assert!(matches!(
+            session
+                .window(WindowId::new(2))
+                .expect("dst before edge commit")
+                .workspace
+                .root(),
+            LayoutNode::TabGroup(_)
+        ));
 
         let committed = session.commit().expect("commit edge dock");
         assert!(matches!(
@@ -5805,8 +6121,8 @@ mod tests {
         );
         assert_eq!(dst_ws.undo_stack().undo_len(), 0);
 
-        // 2. 移入内容区中心（越过标签栏 12dp 滞回带并满 80ms）：内容区全域触发四向分屏，形成独立分屏组而非展平合入。
-        let _ = session
+        // 2. 移入内容区中心（越过标签栏 12dp 滞回带并满 80ms）：先无损回退标签栏试停并复显源窗，再仅产四向分屏预览。
+        let enter_center = session
             .update_with_context(
                 Point2D::new(1100.0, 320.0),
                 false,
@@ -5815,6 +6131,8 @@ mod tests {
                 OsTopmostWindowHint::Unconstrained,
             )
             .expect("enter center");
+        assert_eq!(enter_center.shown_windows, vec![WindowId::new(1)]);
+        assert!(!enter_center.live_dock_applied);
         let center_dock = session
             .update_with_context(
                 Point2D::new(1100.0, 320.0),
@@ -5823,17 +6141,26 @@ mod tests {
                 180,
                 OsTopmostWindowHint::Unconstrained,
             )
-            .expect("center split");
-        assert!(center_dock.live_dock_applied);
-        let dst_after_center = session
-            .window(WindowId::new(2))
-            .expect("dst")
-            .workspace
-            .root();
-        assert!(matches!(dst_after_center, LayoutNode::Split(_)));
-        assert_eq!(dst_after_center.collect_top_level_group_ids().len(), 2);
+            .expect("center split preview");
+        assert!(!center_dock.live_dock_applied);
+        assert!(center_dock.dim_dragged_window);
+        assert!(matches!(
+            session.active_content_preview(),
+            Some(LiveDockIndicator {
+                candidate: DockCandidate::EdgeSplit { .. },
+                ..
+            })
+        ));
+        assert_eq!(
+            session
+                .window(WindowId::new(2))
+                .expect("dst")
+                .workspace
+                .root(),
+            &orig_dst_root
+        );
 
-        // 3. 移入内容区右边缘（满 80ms）：形成独立分屏组，目标窗拆分为 Split。
+        // 3. 移入内容区右边缘（满 80ms）：仅更新右分屏预览，目标窗仍未改树。
         let _ = session
             .update_with_context(
                 Point2D::new(1460.0, 320.0),
@@ -5851,25 +6178,32 @@ mod tests {
                 280,
                 OsTopmostWindowHint::Unconstrained,
             )
-            .expect("edge independent group");
-        assert!(edge_dock.live_dock_applied);
-        let dst_root = session
-            .window(WindowId::new(2))
-            .expect("dst")
-            .workspace
-            .root();
-        assert!(matches!(dst_root, LayoutNode::Split(_)));
-        let group_ids = dst_root.collect_top_level_group_ids();
-        assert_eq!(group_ids.len(), 2);
-        let new_group = dst_root
-            .find_group(group_ids[1])
-            .expect("independent split group");
-        assert_eq!(new_group.slots.len(), 3);
-        assert_eq!(new_group.color_groups.len(), 1);
+            .expect("edge preview");
+        assert!(!edge_dock.live_dock_applied);
+        assert!(edge_dock.dim_dragged_window);
+        assert!(matches!(
+            session.active_content_preview(),
+            Some(LiveDockIndicator {
+                candidate: DockCandidate::EdgeSplit {
+                    edge: DockEdge::Right,
+                    ..
+                },
+                ..
+            })
+        ));
+        assert_eq!(
+            session
+                .window(WindowId::new(2))
+                .expect("dst")
+                .workspace
+                .root(),
+            &orig_dst_root
+        );
 
-        // 4. 取消回滚：目标窗与源窗 100% 原子复原，撤销栈零污染。
+        // 4. 取消回滚：预览期源窗未隐身，目标窗与源窗 100% 原子复原，撤销栈零污染。
         let cancelled = session.cancel();
-        assert_eq!(cancelled.shown_windows, vec![WindowId::new(1)]);
+        assert!(!cancelled.dim_dragged_window);
+        assert!(cancelled.shown_windows.is_empty());
         assert_eq!(
             session
                 .window(WindowId::new(1))
@@ -5931,7 +6265,7 @@ mod tests {
         )
         .expect("begin whole split window");
 
-        // 1. 拖入目标窗右边缘（满 80ms）：保留完整分屏子树，所有 5 个业务 ContentId 完好无损。
+        // 1. 拖入目标窗右边缘（满 80ms）：仅产右分屏预览，不改目标窗树、不隐身源窗。
         let _ = session
             .update_with_context(
                 Point2D::new(1460.0, 300.0),
@@ -5949,22 +6283,30 @@ mod tests {
                 180,
                 OsTopmostWindowHint::Unconstrained,
             )
-            .expect("edge split subtree");
-        assert!(edge_dock.live_dock_applied);
-        assert_eq!(edge_dock.hidden_windows, vec![WindowId::new(1)]);
-        let dst_root = session
-            .window(WindowId::new(2))
-            .expect("dst")
-            .workspace
-            .root();
-        assert!(matches!(dst_root, LayoutNode::Split(_)));
-        assert_eq!(dst_root.collect_top_level_group_ids().len(), 3);
-        let contents = dst_root.collect_content_ids();
-        for cid in [301, 302, 303, 401, 402] {
-            assert!(contents.contains(&ContentId::new(cid)));
-        }
+            .expect("edge split subtree preview");
+        assert!(!edge_dock.live_dock_applied);
+        assert!(edge_dock.dim_dragged_window);
+        assert!(edge_dock.hidden_windows.is_empty());
+        assert!(matches!(
+            session.active_content_preview(),
+            Some(LiveDockIndicator {
+                candidate: DockCandidate::EdgeSplit {
+                    edge: DockEdge::Right,
+                    ..
+                },
+                ..
+            })
+        ));
+        assert_eq!(
+            session
+                .window(WindowId::new(2))
+                .expect("dst")
+                .workspace
+                .root(),
+            &orig_dst_root
+        );
 
-        // 2. 第三方应用窗口遮挡：立即短路退出试停，目标窗无损还原，源窗复显。
+        // 2. 第三方应用窗口遮挡：立即短路清空预览与半透明信号，目标窗零改动。
         let occluded = session
             .update_with_context(
                 Point2D::new(1460.0, 300.0),
@@ -5975,7 +6317,8 @@ mod tests {
             )
             .expect("occluded");
         assert!(!occluded.live_dock_applied);
-        assert_eq!(occluded.shown_windows, vec![WindowId::new(1)]);
+        assert!(!occluded.dim_dragged_window);
+        assert!(session.active_content_preview().is_none());
         assert_eq!(
             session
                 .window(WindowId::new(2))
@@ -6018,8 +6361,8 @@ mod tests {
                 .any(|s| matches!(s.kind, TabSlotKind::Nested(ref sub) if matches!(sub.as_ref(), LayoutNode::Split(_))))
         );
 
-        // 4. 拖入目标窗内容区中心（未按 Alt，满 80ms）：按四象限分屏保留完整分屏子树（3 个顶层组）。
-        let _ = session
+        // 4. 拖入目标窗内容区中心（未按 Alt，满 80ms）：回退标签栏试停并复显源窗，仅产四象限分屏预览。
+        let enter_center = session
             .update_with_context(
                 Point2D::new(1100.0, 320.0),
                 false,
@@ -6028,6 +6371,7 @@ mod tests {
                 OsTopmostWindowHint::Unconstrained,
             )
             .expect("enter center");
+        assert_eq!(enter_center.shown_windows, vec![WindowId::new(1)]);
         let center_split = session
             .update_with_context(
                 Point2D::new(1100.0, 320.0),
@@ -6036,24 +6380,27 @@ mod tests {
                 330,
                 OsTopmostWindowHint::Unconstrained,
             )
-            .expect("center split subtree");
-        assert!(center_split.live_dock_applied);
-        let dst_after_center = session
-            .window(WindowId::new(2))
-            .expect("dst")
-            .workspace
-            .root();
-        assert!(matches!(dst_after_center, LayoutNode::Split(_)));
-        assert_eq!(dst_after_center.collect_top_level_group_ids().len(), 3);
-        for cid in [301, 302, 303, 401, 402] {
-            assert!(
-                dst_after_center
-                    .collect_content_ids()
-                    .contains(&ContentId::new(cid))
-            );
-        }
+            .expect("center split subtree preview");
+        assert!(!center_split.live_dock_applied);
+        assert!(center_split.dim_dragged_window);
+        assert!(matches!(
+            session.active_content_preview(),
+            Some(LiveDockIndicator {
+                is_nest: false,
+                candidate: DockCandidate::EdgeSplit { .. },
+                ..
+            })
+        ));
+        assert_eq!(
+            session
+                .window(WindowId::new(2))
+                .expect("dst")
+                .workspace
+                .root(),
+            &orig_dst_root
+        );
 
-        // 4b. 在内容区中心按住 Alt（满 80ms）：含分屏整窗包装为嵌套工作台。
+        // 4b. 在内容区中心按住 Alt（满 80ms）：仅产嵌套预览，不提前改树。
         let _ = session
             .update_with_context(
                 Point2D::new(1100.0, 320.0),
@@ -6071,21 +6418,30 @@ mod tests {
                 430,
                 OsTopmostWindowHint::Unconstrained,
             )
-            .expect("alt wrap nested");
-        assert!(alt_nested.live_dock_applied);
-        assert!(
+            .expect("alt wrap nested preview");
+        assert!(!alt_nested.live_dock_applied);
+        assert!(alt_nested.dim_dragged_window);
+        assert!(matches!(
+            session.active_content_preview(),
+            Some(LiveDockIndicator {
+                is_nest: true,
+                candidate: DockCandidate::Nest { .. },
+                ..
+            })
+        ));
+        assert_eq!(
             session
                 .window(WindowId::new(2))
                 .expect("dst")
                 .workspace
-                .root()
-                .max_nesting_depth()
-                >= 1
+                .root(),
+            &orig_dst_root
         );
 
         // 5. 取消回滚：全多窗拓扑与可见性 100% 原子复原，撤销栈零污染。
         let cancelled = session.cancel();
-        assert_eq!(cancelled.shown_windows, vec![WindowId::new(1)]);
+        assert!(!cancelled.dim_dragged_window);
+        assert!(cancelled.shown_windows.is_empty());
         assert_eq!(
             session
                 .window(WindowId::new(1))
@@ -6493,5 +6849,547 @@ mod tests {
         assert!(session.set_window_native_handle(temp_id, None));
         assert_eq!(session.window_native_handle(temp_id), None);
         assert!(!session.set_window_native_handle(WindowId::new(999), Some(0x9999)));
+    }
+
+    #[test]
+    fn nested_tab_bar_0ms_overrides_outer_content_preview_and_reattaches_without_preemption() {
+        // 构造目标窗：左侧普通外层窗格 + 右侧含激活 Nested 标签组的窗格（嵌套深度 1）。
+        let inner_group_id = NodeId::new(20);
+        let inner_slot_1 = SlotId::new(21);
+        let inner_slot_2 = SlotId::new(22);
+        let inner_tree = LayoutNode::TabGroup(TabGroupNode::new(
+            inner_group_id,
+            vec![
+                TabSlot::page(inner_slot_1, ContentId::new(201)),
+                TabSlot::page(inner_slot_2, ContentId::new(202)),
+            ],
+        ));
+        let outer_left_id = NodeId::new(10);
+        let outer_right_id = NodeId::new(11);
+        let target_root = LayoutNode::Split(crate::tree::SplitNode::new_equal(
+            NodeId::new(1),
+            crate::tree::SplitOrientation::Horizontal,
+            vec![
+                LayoutNode::TabGroup(TabGroupNode::new(
+                    outer_left_id,
+                    vec![TabSlot::page(SlotId::new(12), ContentId::new(101))],
+                )),
+                LayoutNode::TabGroup(TabGroupNode::new(
+                    outer_right_id,
+                    vec![TabSlot::nested(
+                        SlotId::new(13),
+                        inner_tree,
+                        Some("InnerGroup".to_string()),
+                    )],
+                )),
+            ],
+        ));
+        let target_ws = Workspace::from_tree(
+            WindowId::new(2),
+            false,
+            target_root,
+            WorkspacePolicy::default(),
+        )
+        .expect("valid split+nested target workspace");
+        let orig_target_root = target_ws.root().clone();
+
+        let target_metrics = SnapshotLayoutMetrics {
+            nested_inset_dp: 16.0,
+            ..SnapshotLayoutMetrics::default()
+        };
+        let win_dst = LiveWindowEntry::new(
+            WindowId::new(2),
+            false,
+            LayoutRect::new(900.0, 0.0, 800.0, 600.0),
+            target_ws,
+            target_metrics,
+        );
+        let dst_snap = capture_window_snapshot(&win_dst);
+        let inner_tab_bar = dst_snap
+            .groups
+            .iter()
+            .find(|g| g.group_id == inner_group_id)
+            .expect("inner nested group snapshot")
+            .tab_bar_rect;
+
+        let (win_src, slots_src) =
+            make_window(1, true, LayoutRect::new(0.0, 0.0, 800.0, 600.0), &[10, 20]);
+
+        let mut session = LiveTabDragSession::begin(
+            vec![win_src, win_dst],
+            LiveTabDragStartParams {
+                source_window: WindowId::new(1),
+                slot_id: slots_src[1],
+                press_cursor: Point2D::new(450.0, 18.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 100,
+            },
+            DragPolicy::default(),
+        )
+        .expect("begin session");
+
+        // 1. 拖出拆窗。
+        let detached = session
+            .update_with_context(
+                Point2D::new(450.0, 140.0),
+                false,
+                false,
+                0,
+                OsTopmostWindowHint::Unconstrained,
+            )
+            .expect("detach tab");
+        let temp_wid = match detached.action {
+            LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
+            other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
+        };
+
+        // 2. 在外层左侧 pane 内容区右缘悬停满 80ms：仅产生预览，不提前改树、不隐身。
+        let _ = session
+            .update_with_context(
+                Point2D::new(1280.0, 300.0),
+                false,
+                false,
+                100,
+                OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+            )
+            .expect("enter outer left content");
+        let preview_step = session
+            .update_with_context(
+                Point2D::new(1280.0, 300.0),
+                false,
+                false,
+                180,
+                OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+            )
+            .expect("activate outer left preview");
+        assert!(!preview_step.live_dock_applied);
+        assert!(preview_step.dim_dragged_window);
+        assert!(preview_step.hidden_windows.is_empty());
+        assert!(!session.is_window_hidden(temp_wid));
+        assert!(matches!(
+            session.active_content_preview(),
+            Some(LiveDockIndicator {
+                target_group_id,
+                candidate: DockCandidate::EdgeSplit { edge: DockEdge::Right, .. },
+                ..
+            }) if *target_group_id == outer_left_id
+        ));
+        assert_eq!(
+            session
+                .window(WindowId::new(2))
+                .expect("dst unchanged")
+                .workspace
+                .root(),
+            &orig_target_root
+        );
+
+        // 3. 同一时间戳（0ms）滑入右侧内部嵌套标签组的 tab_bar_rect ±8dp：
+        // 立即清除外层预览与半透明信号，0ms 实时合入内部嵌套标签组，绝不被外层分屏抢占！
+        let inner_bar_cursor = Point2D::new(
+            inner_tab_bar.x + inner_tab_bar.width * 0.5,
+            inner_tab_bar.y + inner_tab_bar.height * 0.5,
+        );
+        let reattached = session
+            .update_with_context(
+                inner_bar_cursor,
+                false,
+                false,
+                180,
+                OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+            )
+            .expect("0ms reattach into nested tab bar");
+        assert!(!reattached.dim_dragged_window);
+        assert!(!session.should_dim_dragged_window());
+        assert!(session.active_content_preview().is_none());
+        assert!(matches!(
+            reattached.action,
+            LiveTabDragAction::ReattachedToTabStrip {
+                target_window_id,
+                target_group_id,
+                ..
+            } if target_window_id == WindowId::new(2) && target_group_id == inner_group_id
+        ));
+        let dst_ws = &session.window(WindowId::new(2)).expect("dst").workspace;
+        assert_eq!(
+            dst_ws
+                .root()
+                .find_group(inner_group_id)
+                .expect("inner group")
+                .slots
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn deferred_content_preview_commit_handles_all_four_edges_and_alt_nest_for_tab_and_whole_window()
+    {
+        assert!((PREVIEW_DRAGGED_WINDOW_ALPHA - 0.65).abs() < f32::EPSILON);
+
+        // A. 单标签拆窗覆盖四向 EdgeSplit（Left/Right/Top/Bottom）+ Alt Nest，预览期零改树、commit 原子写入。
+        let cases = [
+            (
+                Point2D::new(940.0, 318.0),
+                false,
+                Some(DockEdge::Left),
+            ),
+            (
+                Point2D::new(1660.0, 318.0),
+                false,
+                Some(DockEdge::Right),
+            ),
+            (
+                Point2D::new(1300.0, 60.0),
+                false,
+                Some(DockEdge::Top),
+            ),
+            (
+                Point2D::new(1300.0, 580.0),
+                false,
+                Some(DockEdge::Bottom),
+            ),
+            (Point2D::new(1300.0, 318.0), true, None),
+        ];
+
+        for (cursor, alt_held, expected_edge) in cases {
+            let (win_a, slots_a) =
+                make_window(1, true, LayoutRect::new(0.0, 0.0, 800.0, 600.0), &[10, 20]);
+            let (win_b, _) =
+                make_window(2, false, LayoutRect::new(900.0, 0.0, 800.0, 600.0), &[30]);
+            let orig_b_root = win_b.workspace.root().clone();
+
+            let mut session = LiveTabDragSession::begin(
+                vec![win_a, win_b],
+                LiveTabDragStartParams {
+                    source_window: WindowId::new(1),
+                    slot_id: slots_a[1],
+                    press_cursor: Point2D::new(450.0, 18.0),
+                    duplicate_requested: false,
+                    is_singleton: false,
+                    next_window_id: 100,
+                },
+                DragPolicy::default(),
+            )
+            .expect("begin tab drag");
+
+            let detached = session
+                .update_with_context(
+                    Point2D::new(450.0, 140.0),
+                    false,
+                    false,
+                    0,
+                    OsTopmostWindowHint::Unconstrained,
+                )
+                .expect("detach");
+            let temp_wid = match detached.action {
+                LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
+                other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
+            };
+
+            let _ = session
+                .update_with_context(
+                    cursor,
+                    false,
+                    alt_held,
+                    100,
+                    OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+                )
+                .expect("enter content");
+            let preview = session
+                .update_with_context(
+                    cursor,
+                    false,
+                    alt_held,
+                    180,
+                    OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+                )
+                .expect("activate preview");
+            assert!(!preview.live_dock_applied);
+            assert!(preview.dim_dragged_window);
+            assert!(preview.hidden_windows.is_empty());
+            assert_eq!(
+                session
+                    .window(WindowId::new(2))
+                    .expect("win B during preview")
+                    .workspace
+                    .root(),
+                &orig_b_root
+            );
+
+            let committed = session.commit().expect("commit preview");
+            assert!(!committed.dim_dragged_window);
+            assert_eq!(committed.destroyed_windows, vec![temp_wid]);
+            let ws_b = &session.window(WindowId::new(2)).expect("win B committed").workspace;
+            assert_eq!(ws_b.undo_stack().undo_len(), 1);
+            if let Some(edge) = expected_edge {
+                assert!(matches!(
+                    committed.action,
+                    LiveTabDragAction::CommittedEdgeOrNestDock {
+                        target_window_id,
+                        candidate: DockCandidate::EdgeSplit { edge: e, .. },
+                        ..
+                    } if target_window_id == WindowId::new(2) && e == edge
+                ));
+                assert!(matches!(ws_b.root(), LayoutNode::Split(_)));
+            } else {
+                assert!(matches!(
+                    committed.action,
+                    LiveTabDragAction::CommittedEdgeOrNestDock {
+                        target_window_id,
+                        candidate: DockCandidate::Nest { .. },
+                        ..
+                    } if target_window_id == WindowId::new(2)
+                ));
+                assert_eq!(ws_b.root().max_nesting_depth(), 1);
+            }
+        }
+
+        // B. 整窗多标签组拖拽：内容区右分屏预览后 commit 形成独立分屏组并回收源窗。
+        let (mut win_multi, multi_slots) = make_window(
+            1,
+            false,
+            LayoutRect::new(0.0, 0.0, 600.0, 500.0),
+            &[101, 102, 103],
+        );
+        let multi_gid = win_multi.workspace.focused_group_id();
+        let _ = win_multi
+            .workspace
+            .create_color_group(
+                multi_gid,
+                &[multi_slots[0], multi_slots[1]],
+                "Team",
+                TabGroupColor::Green,
+            )
+            .expect("color group");
+        let (win_dst_m, _) = make_window(
+            2,
+            true,
+            LayoutRect::new(700.0, 0.0, 800.0, 600.0),
+            &[201, 202],
+        );
+        let orig_dst_m = win_dst_m.workspace.root().clone();
+        let mut session_m = LiveTabDragSession::begin_whole_window(
+            vec![win_dst_m, win_multi],
+            WindowId::new(1),
+            Point2D::new(200.0, 16.0),
+            100,
+            DragPolicy::default(),
+        )
+        .expect("begin whole multi");
+        let _ = session_m
+            .update_with_context(
+                Point2D::new(1460.0, 320.0),
+                false,
+                false,
+                100,
+                OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+            )
+            .expect("enter right");
+        let p_m = session_m
+            .update_with_context(
+                Point2D::new(1460.0, 320.0),
+                false,
+                false,
+                180,
+                OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+            )
+            .expect("preview right");
+        assert!(p_m.dim_dragged_window);
+        assert_eq!(
+            session_m
+                .window(WindowId::new(2))
+                .expect("dst m")
+                .workspace
+                .root(),
+            &orig_dst_m
+        );
+        let c_m = session_m.commit().expect("commit whole multi");
+        assert_eq!(c_m.destroyed_windows, vec![WindowId::new(1)]);
+        let dst_m_ws = &session_m.window(WindowId::new(2)).expect("dst m").workspace;
+        assert!(matches!(dst_m_ws.root(), LayoutNode::Split(_)));
+        assert_eq!(dst_m_ws.root().collect_top_level_group_ids().len(), 2);
+        assert_eq!(dst_m_ws.undo_stack().undo_len(), 1);
+
+        // C. 整窗分屏子树拖拽：右分屏 commit 保留 3 个顶层组，Alt Nest commit 包装为嵌套工作台。
+        for alt_held in [false, true] {
+            let (mut win_split, _) = make_window(
+                1,
+                false,
+                LayoutRect::new(0.0, 0.0, 600.0, 500.0),
+                &[301, 302],
+            );
+            let sg = win_split.workspace.focused_group_id();
+            let _ = win_split
+                .workspace
+                .split_group(sg, SplitDirection::Right, ContentId::new(303))
+                .expect("split src");
+            let (win_dst_s, _) = make_window(
+                2,
+                true,
+                LayoutRect::new(700.0, 0.0, 800.0, 600.0),
+                &[401, 402],
+            );
+            let mut session_s = LiveTabDragSession::begin_whole_window(
+                vec![win_dst_s, win_split],
+                WindowId::new(1),
+                Point2D::new(200.0, 16.0),
+                100,
+                DragPolicy::default(),
+            )
+            .expect("begin whole split");
+            let _ = session_s
+                .update_with_context(
+                    Point2D::new(1460.0, 320.0),
+                    false,
+                    alt_held,
+                    100,
+                    OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+                )
+                .expect("enter");
+            let p_s = session_s
+                .update_with_context(
+                    Point2D::new(1460.0, 320.0),
+                    false,
+                    alt_held,
+                    180,
+                    OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+                )
+                .expect("preview");
+            assert!(p_s.dim_dragged_window);
+            let c_s = session_s.commit().expect("commit whole split");
+            assert_eq!(c_s.destroyed_windows, vec![WindowId::new(1)]);
+            let dst_s_ws = &session_s.window(WindowId::new(2)).expect("dst s").workspace;
+            assert_eq!(dst_s_ws.undo_stack().undo_len(), 1);
+            if alt_held {
+                assert!(dst_s_ws.root().max_nesting_depth() >= 1);
+            } else {
+                assert!(matches!(dst_s_ws.root(), LayoutNode::Split(_)));
+                assert_eq!(dst_s_ws.root().collect_top_level_group_ids().len(), 3);
+            }
+        }
+    }
+
+    #[test]
+    fn content_preview_accepts_dock_drop_flip_and_leave_cancel_keep_tree_and_undo_clean() {
+        let (win_a, slots_a) =
+            make_window(1, true, LayoutRect::new(0.0, 0.0, 800.0, 600.0), &[10, 20]);
+        let (win_b, _) = make_window(2, false, LayoutRect::new(900.0, 0.0, 800.0, 600.0), &[30]);
+        let orig_b_root = win_b.workspace.root().clone();
+
+        // 1. 预览激活后目标窗 accepts_dock_drop 翻转为 false -> 立即清空预览，commit 安全降级 CommittedInPlace。
+        let mut session = LiveTabDragSession::begin(
+            vec![win_a.clone(), win_b.clone()],
+            LiveTabDragStartParams {
+                source_window: WindowId::new(1),
+                slot_id: slots_a[1],
+                press_cursor: Point2D::new(450.0, 18.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 100,
+            },
+            DragPolicy::default(),
+        )
+        .expect("begin");
+        let detached = session
+            .update_with_context(
+                Point2D::new(450.0, 140.0),
+                false,
+                false,
+                0,
+                OsTopmostWindowHint::Unconstrained,
+            )
+            .expect("detach");
+        let temp_wid = match detached.action {
+            LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
+            other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
+        };
+        let _ = session
+            .update_with_context(
+                Point2D::new(1660.0, 300.0),
+                false,
+                false,
+                100,
+                OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+            )
+            .expect("enter");
+        let preview = session
+            .update_with_context(
+                Point2D::new(1660.0, 300.0),
+                false,
+                false,
+                180,
+                OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+            )
+            .expect("preview");
+        assert!(preview.dim_dragged_window);
+        assert!(session.should_dim_dragged_window());
+
+        let flipped = session
+            .set_window_accepts_dock_drop(WindowId::new(2), false)
+            .expect("flip clears active preview");
+        assert!(!flipped.dim_dragged_window);
+        assert!(!session.should_dim_dragged_window());
+        assert!(session.active_content_preview().is_none());
+
+        let committed = session.commit().expect("commit degraded in place");
+        assert!(matches!(
+            committed.action,
+            LiveTabDragAction::CommittedInPlace { active_window_id, .. }
+                if active_window_id == temp_wid
+        ));
+        assert!(committed.destroyed_windows.is_empty());
+        let ws_b = &session.window(WindowId::new(2)).expect("win B").workspace;
+        assert_eq!(ws_b.root(), &orig_b_root);
+        assert_eq!(ws_b.undo_stack().undo_len(), 0);
+
+        // 2. 整窗预览后 Esc cancel：零改树、零脏撤销、复原半透明信号。
+        let mut session_cancel = LiveTabDragSession::begin_whole_window(
+            vec![win_b, win_a],
+            WindowId::new(1),
+            Point2D::new(200.0, 16.0),
+            200,
+            DragPolicy::default(),
+        )
+        .expect("begin whole cancel");
+        let _ = session_cancel
+            .update_with_context(
+                Point2D::new(1660.0, 300.0),
+                false,
+                false,
+                100,
+                OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+            )
+            .expect("enter");
+        let p2 = session_cancel
+            .update_with_context(
+                Point2D::new(1660.0, 300.0),
+                false,
+                false,
+                180,
+                OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+            )
+            .expect("preview");
+        assert!(p2.dim_dragged_window);
+        let cancelled = session_cancel.cancel();
+        assert!(!cancelled.dim_dragged_window);
+        assert!(!session_cancel.should_dim_dragged_window());
+        assert_eq!(
+            session_cancel
+                .window(WindowId::new(2))
+                .expect("win B")
+                .workspace
+                .root(),
+            &orig_b_root
+        );
+        assert_eq!(
+            session_cancel
+                .window(WindowId::new(2))
+                .expect("win B")
+                .workspace
+                .undo_stack()
+                .undo_len(),
+            0
+        );
     }
 }

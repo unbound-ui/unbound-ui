@@ -62,8 +62,8 @@ pub use live_tab_drag::{
     DEFAULT_LIVE_DOCK_DWELL_MS, DEFAULT_LIVE_DOCK_EXIT_HYSTERESIS_DP,
     DEFAULT_TAB_REATTACH_MARGIN_DP, DEFAULT_TEAR_OUT_MIN_SIZE, DEFAULT_TEAR_OUT_SIZE_RATIO,
     LiveDockIndicator, LiveTabDragAction, LiveTabDragError, LiveTabDragPhase, LiveTabDragSession,
-    LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, TearOutWindowSizeSpec,
-    compute_tear_out_window_size,
+    LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, PREVIEW_DRAGGED_WINDOW_ALPHA,
+    TearOutWindowSizeSpec, compute_tear_out_window_size,
 };
 pub use page_state::{
     DEFAULT_PAGE_STATE_TTL_MS, DEFAULT_SPARE_POOL_LIMIT, PageStateEntry, PageStateStore,
