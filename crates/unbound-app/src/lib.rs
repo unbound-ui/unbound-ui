@@ -6631,6 +6631,10 @@ pub struct TreeViewSpec {
     pub collapsing_rows: Vec<TreeViewCollapsingRowSnapshot>,
     /// 慢加载节点虚拟注入的 3 行等高骨架快照（静息态为空，零堆分配）。
     pub skeleton_rows: Vec<TreeViewSkeletonRowSnapshot>,
+    /// 当前是否存在活跃的原生稀疏子树展开/折叠过渡（含折叠快照退场期）。
+    pub has_active_subtree_transitions: bool,
+    /// 原生稀疏子树过渡收敛单调修订号，用于对齐 FLIP 基线并防止收尾帧误触 `Reorder` 弹簧。
+    pub subtree_transition_settle_revision: u64,
 }
 
 /// 可拖拽调宽与列尾过滤表头的装箱规格载荷（压缩 `WidgetSpec` 枚举体积）。
@@ -11088,19 +11092,28 @@ impl<'a> ViewBuilder<'a> {
                 }
             })
             .collect();
+        let has_active_subtree_transitions = state.has_active_subtree_transitions();
+        let subtree_transition_settle_revision = state.subtree_transition_settle_revision();
         let collapsing_rows = state
             .active_collapsing_rows(&query_desc)
             .into_iter()
             .map(|c| {
                 let id = c.row.id;
-                let mut options = state.row_options(id);
+                let mut options = c.options;
                 options.opacity = (options.opacity * c.opacity).clamp(0.0, 1.0);
+                // 优先消费折叠快照截取瞬间固化的元数据，仅当快照未携带时再回查当前状态表。
+                let label = c.label.or_else(|| state.row_label(id).map(str::to_owned));
+                let icon = if matches!(c.icon, unbound_widgets::TreeRowIcon::None) {
+                    state.row_icon(id)
+                } else {
+                    c.icon
+                };
                 TreeViewCollapsingRowSnapshot {
                     row: c.row,
                     y_offset: c.content_y,
                     clip_content_y_range: c.clip_content_y_range,
-                    icon: state.row_icon(id),
-                    label: state.row_label(id).map(str::to_owned),
+                    icon,
+                    label,
                     options,
                 }
             })
@@ -11140,6 +11153,8 @@ impl<'a> ViewBuilder<'a> {
                 rows,
                 collapsing_rows,
                 skeleton_rows,
+                has_active_subtree_transitions,
+                subtree_transition_settle_revision,
             })),
         )
     }
@@ -30775,6 +30790,7 @@ impl<A: Application> AppRuntime<A> {
                     || self.is_scrollbar_target(target)
                     || self.is_context_menu_target(target)
                     || self.is_select_popup_target(target)
+                    || self.is_tree_toggle_target(target)
                 {
                     return DirtyFlags::NONE;
                 }
@@ -30994,6 +31010,24 @@ impl<A: Application> AppRuntime<A> {
                 .active_select_popups
                 .iter()
                 .any(|popup| popup.option_keys.contains(&target))
+    }
+
+    /// 判断目标节点键是否为 `TreeView` 展开/折叠箭头子热区（`tree_toggle_node(row_id)`）。
+    ///
+    /// 展开/折叠箭头语义为单点切换按钮（`Role::Button` / `"Toggle branch"`），
+    /// 屏蔽 `AppEvent::DoubleClick` 可彻底杜绝 500ms 内快速连点被 `Click(2)` 与 `DoubleClick` 双翻转抵消。
+    fn is_tree_toggle_target(&self, target: u64) -> bool {
+        let Some(sem) = self.collector.semantics.get(target) else {
+            return false;
+        };
+        if sem.role != accesskit::Role::Button || sem.label != "Toggle branch" {
+            return false;
+        }
+        let row_id = unbound_widgets::tree_toggle_node(target);
+        self.collector
+            .semantics
+            .get(row_id)
+            .is_some_and(|row_sem| row_sem.role == accesskit::Role::TreeItem)
     }
 
     /// 判断节点是否构成指针/浮层冒泡边界，防止事件继续穿透至底层祖先。

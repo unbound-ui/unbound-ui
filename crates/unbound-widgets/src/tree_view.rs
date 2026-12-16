@@ -470,6 +470,19 @@ impl TreeViewDesc {
     }
 }
 
+/// 折叠过渡期单行快照条目，在截取瞬间固化行元数据与视觉属性。
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeCollapsingSnapshotRow {
+    /// 原始树行结构（含节点键、深度与展开位）。
+    pub row: TreeRow,
+    /// 截取瞬间固化的行文本标签（不随后续 `clear_row_labels` 丢失）。
+    pub label: Option<String>,
+    /// 截取瞬间固化的行前置图标。
+    pub icon: TreeRowIcon,
+    /// 截取瞬间固化的行级视觉扩展选项（含透明度、徽标、着重色等）。
+    pub options: TreeRowOptions,
+}
+
 /// 单个父节点子树的稀疏展开/折叠过渡状态（静息态从哈希表移除，零内存常驻）。
 #[derive(Clone, Debug)]
 pub struct SubtreeTransition {
@@ -483,8 +496,8 @@ pub struct SubtreeTransition {
     pub full_height: f32,
     /// 经视口封顶后的有效动画裁剪高度（`min(full_height, max(viewport_height, row_height * 6.0))`）。
     pub capped_height: f32,
-    /// 折叠态专用轻量快照（最多截取 `visible_capacity + 2` 行，杜绝大子树全量克隆）。
-    pub collapsing_snapshot: Vec<TreeRow>,
+    /// 折叠态专用轻量快照（最多截取 `visible_capacity + 2` 行，固化每行元数据与视觉属性）。
+    pub collapsing_snapshot: Vec<TreeCollapsingSnapshotRow>,
 }
 
 impl SubtreeTransition {
@@ -538,12 +551,18 @@ impl Default for TreeRowRenderEffect {
 }
 
 /// 折叠过渡期间用于临时渲染的视口封顶快照行几何描述。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TreeCollapsingRowLayout {
     /// 所属父节点出现键。
     pub parent_id: u64,
     /// 快照内的行元数据。
     pub row: TreeRow,
+    /// 截取瞬间固化的行文本标签。
+    pub label: Option<String>,
+    /// 截取瞬间固化的行前置图标。
+    pub icon: TreeRowIcon,
+    /// 截取瞬间固化的行级视觉扩展选项。
+    pub options: TreeRowOptions,
     /// 内容空间中的纵向起始偏移（相对视口内容原点）。
     pub content_y: f32,
     /// 视口坐标系下的行矩形。
@@ -642,6 +661,8 @@ pub struct TreeViewState {
     chevron_animations: FxHashMap<u64, Tween>,
     /// 活跃子树展开/折叠裁剪过渡表（按父节点 `occurrence_key` 索引，收敛帧立即清除）。
     subtree_transitions: FxHashMap<u64, SubtreeTransition>,
+    /// 子树过渡收敛单调修订号（每次有活跃子树过渡收敛或瞬切清空时递增，用于对齐 FLIP 基线）。
+    subtree_transition_settle_revision: u64,
     /// 待在下一次 `rebuild` 时触发子树展开过渡的父节点集合。
     pending_expand_transitions: FxHashSet<u64>,
     /// 慢加载节点级防闪烁门控表（按父节点 `occurrence_key` 索引，就绪或折叠后立即移除）。
@@ -690,6 +711,7 @@ impl TreeViewState {
             search_filter: TreeSearchFilter::new(),
             chevron_animations: FxHashMap::default(),
             subtree_transitions: FxHashMap::default(),
+            subtree_transition_settle_revision: 0,
             pending_expand_transitions: FxHashSet::default(),
             loading_gates: FxHashMap::default(),
             motion_policy: MotionPolicy::normal(),
@@ -1416,12 +1438,17 @@ impl TreeViewState {
     pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
         self.motion_policy = policy;
         if policy.should_snap_for(MotionCategory::Movement, false) {
+            let before = self.subtree_transitions.len();
             for transition in self.subtree_transitions.values_mut() {
                 transition.height_tween.snap_to(if transition.expanding { 1.0 } else { 0.0 });
                 transition.collapsing_snapshot.clear();
                 transition.collapsing_snapshot.shrink_to_fit();
             }
             self.subtree_transitions.retain(|_, t| !t.is_settled());
+            if self.subtree_transitions.len() < before {
+                self.subtree_transition_settle_revision =
+                    self.subtree_transition_settle_revision.wrapping_add(1);
+            }
         }
     }
 
@@ -1569,7 +1596,20 @@ impl TreeViewState {
 
         let max_snapshot = self.effective_visible_capacity(rh) + 2;
         let snapshot_len = range.len().min(max_snapshot);
-        let collapsing_snapshot = self.order[range.start..range.start + snapshot_len].to_vec();
+        let collapsing_snapshot: Vec<TreeCollapsingSnapshotRow> = self.order
+            [range.start..range.start + snapshot_len]
+            .iter()
+            .copied()
+            .map(|row| {
+                let id = row.id;
+                TreeCollapsingSnapshotRow {
+                    row,
+                    label: self.row_label(id).map(str::to_owned),
+                    icon: self.row_icon(id),
+                    options: self.row_options(id),
+                }
+            })
+            .collect();
 
         let mut height_tween = Tween::new(start_progress, 0.0, TREE_SUBTREE_COLLAPSE_MOTION);
         if start_progress < 1.0 {
@@ -1726,6 +1766,18 @@ impl TreeViewState {
         }
     }
 
+    /// 查询当前是否存在任意活跃的子树展开/折叠过渡（含折叠快照退场期）。
+    #[must_use]
+    pub fn has_active_subtree_transitions(&self) -> bool {
+        !self.subtree_transitions.is_empty()
+    }
+
+    /// 返回子树过渡收敛单调修订号，供运行时向 FLIP 布局过渡传递收尾帧基线对齐信号。
+    #[must_use]
+    pub const fn subtree_transition_settle_revision(&self) -> u64 {
+        self.subtree_transition_settle_revision
+    }
+
     /// 查询当前处于展开/折叠裁剪过渡中的活跃子树数量（静息态恒为 `0`）。
     #[must_use]
     pub fn active_subtree_transition_count(&self) -> usize {
@@ -1753,7 +1805,11 @@ impl TreeViewState {
     /// 立即清空全部活跃的箭头旋转与子树展开/折叠过渡，直达静息终态。
     pub fn snap_all_animations(&mut self) {
         self.chevron_animations.clear();
-        self.subtree_transitions.clear();
+        if !self.subtree_transitions.is_empty() {
+            self.subtree_transitions.clear();
+            self.subtree_transition_settle_revision =
+                self.subtree_transition_settle_revision.wrapping_add(1);
+        }
         self.pending_expand_transitions.clear();
     }
 
@@ -1824,8 +1880,12 @@ impl TreeViewState {
                     settled.push(key);
                 }
             }
-            for key in settled {
-                self.subtree_transitions.remove(&key);
+            if !settled.is_empty() {
+                for key in settled {
+                    self.subtree_transitions.remove(&key);
+                }
+                self.subtree_transition_settle_revision =
+                    self.subtree_transition_settle_revision.wrapping_add(1);
             }
         }
 
@@ -2064,7 +2124,7 @@ impl TreeViewState {
                 h.max(0.0),
             );
             let opacity = transition.fade_progress();
-            for (idx, &row) in transition.collapsing_snapshot.iter().enumerate() {
+            for (idx, snap_row) in transition.collapsing_snapshot.iter().enumerate() {
                 let content_y = parent_bottom_content + idx as f32 * rh;
                 let y = desc.rect.origin.y + content_y - clamped_scroll_y;
                 let rect = Rect::new(desc.rect.origin.x, y, desc.rect.size.x, rh);
@@ -2073,7 +2133,10 @@ impl TreeViewState {
                 }
                 out.push(TreeCollapsingRowLayout {
                     parent_id,
-                    row,
+                    row: snap_row.row,
+                    label: snap_row.label.clone(),
+                    icon: snap_row.icon.clone(),
+                    options: snap_row.options.clone(),
                     content_y,
                     rect,
                     opacity,
@@ -5982,6 +6045,59 @@ mod tests {
             collapse.collapsing_snapshot.len(),
             visible_cap + 2
         );
+    }
+
+    #[test]
+    fn subtree_collapse_snapshot_preserves_metadata_after_clearing_row_tables() {
+        let mut st = TreeViewState::new(TREE_ROW);
+        let roots = [root(1), root(2)];
+        st.rebuild(&roots, children);
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 240.0));
+        let _ = st.rows(&desc);
+
+        // 先展开并推进至静息态，为子节点配置标签、图标与行级视觉属性。
+        assert!(st.set_expanded(1, true, &roots, children));
+        assert!(st.has_active_subtree_transitions());
+        assert!(st.step_animations(0.25, MotionPolicy::normal()));
+        assert!(!st.has_active_subtree_transitions());
+        let rev_after_expand = st.subtree_transition_settle_revision();
+        assert!(rev_after_expand >= 1);
+
+        st.set_row_label(11, "Documents");
+        st.set_row_label(12, "Pictures");
+        st.set_row_icon(11, TreeRowIcon::fluent(FluentIcon::Folder));
+        st.set_row_icon(12, TreeRowIcon::fluent(FluentIcon::Image));
+        st.row_opacities.insert(11, 0.65);
+        st.row_tint_fills.insert(12, Token::ACCENT);
+        st.row_trailing_icons.insert(11, FluentIcon::Pin);
+
+        // 触发折叠快照截取后立即清空行标签与所有行级视觉属性表，模拟宿主同步清空逻辑。
+        assert!(st.set_expanded(1, false, &roots, children));
+        assert!(st.has_active_subtree_transitions());
+        st.clear_row_labels();
+        st.row_icons.clear();
+        st.row_opacities.clear();
+        st.row_tint_fills.clear();
+        st.row_trailing_icons.clear();
+
+        let collapsing = st.active_collapsing_rows(&desc);
+        assert_eq!(collapsing.len(), 2);
+        assert_eq!(collapsing[0].row.id, 11);
+        assert_eq!(collapsing[0].label.as_deref(), Some("Documents"));
+        assert_eq!(collapsing[0].icon, TreeRowIcon::fluent(FluentIcon::Folder));
+        assert!((collapsing[0].options.opacity - 0.65).abs() < 1e-4);
+        assert_eq!(collapsing[0].options.trailing_icon, Some(FluentIcon::Pin));
+
+        assert_eq!(collapsing[1].row.id, 12);
+        assert_eq!(collapsing[1].label.as_deref(), Some("Pictures"));
+        assert_eq!(collapsing[1].icon, TreeRowIcon::fluent(FluentIcon::Image));
+        assert_eq!(collapsing[1].options.tint_fill, Some(Token::ACCENT));
+
+        // 收敛后活跃态清零且修订号递增。
+        assert!(st.step_animations(0.25, MotionPolicy::normal()));
+        assert!(!st.has_active_subtree_transitions());
+        assert!(st.active_collapsing_rows(&desc).is_empty());
+        assert!(st.subtree_transition_settle_revision() > rev_after_expand);
     }
 
     #[test]
