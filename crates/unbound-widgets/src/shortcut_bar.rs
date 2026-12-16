@@ -26,7 +26,9 @@ use crate::overlay::{FixedRowVirtualWindow, Placement, TOOLTIP_VIEWPORT_MARGIN, 
 use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use crate::IconDrawCommand;
+use crate::shell::icon_motion_action;
 use crate::shortcut_hint::{ShortcutHintDesc, ShortcutHintLayout, emit_shortcut_hint};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, OverlaySurface, PointerPhase, WidgetOutput};
@@ -1320,12 +1322,26 @@ fn emit_shortcut_bar_inner(
                 // 极窄 `Icon` 态：绘制统一键盘图标。
                 let icon_box = ov_rect.inset(2.0);
                 let optical_size = icon_box.width().min(icon_box.height()).clamp(12.0, 16.0);
-                icons.push(IconDrawCommand::centered(
-                    IconSource::fluent(FluentIcon::Keyboard),
-                    icon_box,
-                    optical_size,
-                    IconRenderOptions::new(ov_fg).with_z(z + 2),
-                ));
+                let kb_src = IconSource::fluent(FluentIcon::Keyboard);
+                icons.push(
+                    IconDrawCommand::centered(
+                        kb_src.clone(),
+                        icon_box,
+                        optical_size,
+                        IconRenderOptions::new(ov_fg)
+                            .with_disabled(control.disabled)
+                            .with_z(z + 2),
+                    )
+                    .with_motion_slot(icon_motion_action(
+                        0,
+                        &kb_src,
+                        Some(overflow_sub_node(node)),
+                        EnterDelayToken::Intent,
+                        control.disabled,
+                        false,
+                        IconMotionOverride::Default,
+                    )),
+                );
             }
         }
 

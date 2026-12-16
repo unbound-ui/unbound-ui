@@ -26,6 +26,7 @@ use crate::primitive::{
 };
 use crate::scroll::{PersistKey, ScrollPersistence, ScrollableArea};
 use crate::shell::{WidgetIcon, icon_badge_rect, push_widget_icon_command_with_opacity};
+use crate::shell::{icon_motion_action, icon_motion_m1_dense};
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_SHELL_CORNER_RADIUS};
 use crate::workspace_chrome::{
     ColorGroupHeaderLayout, WorkspaceTabVisualItem, WorkspaceZLayer,
@@ -37,6 +38,7 @@ use crate::{
     AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent,
     WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
 /// 垂直标签栏默认展开宽度（单位：dp）。
 pub const VERTICAL_STRIP_DEFAULT_WIDTH: f32 = 240.0;
@@ -908,14 +910,27 @@ impl VerticalTabStripWidget {
                 bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, opacity);
                 primitives.push(bg);
             }
-            icons.push(IconDrawCommand::centered(
-                IconSource::fluent(FluentIcon::ChevronDown),
-                menu_r,
-                14.0,
-                IconRenderOptions::new(Token::TEXT_PRIMARY)
-                    .with_opacity(opacity)
-                    .with_z(z + 3),
-            ));
+            let menu_src = IconSource::fluent(FluentIcon::ChevronDown);
+            icons.push(
+                IconDrawCommand::centered(
+                    menu_src.clone(),
+                    menu_r,
+                    14.0,
+                    IconRenderOptions::new(Token::TEXT_PRIMARY)
+                        .with_opacity(opacity)
+                        .with_disabled(self.interaction_blocked)
+                        .with_z(z + 3),
+                )
+                .with_motion_slot(icon_motion_action(
+                    1,
+                    &menu_src,
+                    Some(menu_key),
+                    EnterDelayToken::Micro,
+                    self.interaction_blocked,
+                    false,
+                    IconMotionOverride::Default,
+                )),
+            );
             if !self.interaction_blocked {
                 hits.push(
                     HitRegion::new(menu_key, layer, u32::from(z + 3), menu_r)
@@ -950,14 +965,27 @@ impl VerticalTabStripWidget {
             } else {
                 "Pin vertical tabs"
             };
-            icons.push(IconDrawCommand::centered(
-                IconSource::fluent(pin_icon),
-                pin_r,
-                15.0,
-                IconRenderOptions::new(Token::TEXT_SECONDARY)
-                    .with_opacity(opacity)
-                    .with_z(z + 3),
-            ));
+            let pin_src = IconSource::fluent(pin_icon);
+            icons.push(
+                IconDrawCommand::centered(
+                    pin_src.clone(),
+                    pin_r,
+                    15.0,
+                    IconRenderOptions::new(Token::TEXT_SECONDARY)
+                        .with_opacity(opacity)
+                        .with_disabled(self.interaction_blocked)
+                        .with_z(z + 3),
+                )
+                .with_motion_slot(icon_motion_action(
+                    2,
+                    &pin_src,
+                    Some(pin_key),
+                    EnterDelayToken::Micro,
+                    self.interaction_blocked,
+                    self.is_pinned,
+                    IconMotionOverride::Default,
+                )),
+            );
             if !self.interaction_blocked {
                 hits.push(
                     HitRegion::new(pin_key, layer, u32::from(z + 3), pin_r)
@@ -1107,14 +1135,23 @@ impl VerticalTabStripWidget {
             // 右侧快捷操作按钮：组内新建 (`+`) 与编辑分组 (`✎`)。
             if let Some(add_r) = ctrl.add_button_rect {
                 let add_key = workspace_color_group_add_node(self.group_key, header.color_group_id);
-                icons.push(IconDrawCommand::centered(
-                    IconSource::fluent(FluentIcon::Plus),
-                    add_r,
-                    12.0,
-                    IconRenderOptions::new(Token::TEXT_SECONDARY)
-                        .with_opacity(opacity)
-                        .with_z(z + 3),
-                ));
+                icons.push(
+                    IconDrawCommand::centered(
+                        IconSource::fluent(FluentIcon::Plus),
+                        add_r,
+                        12.0,
+                        IconRenderOptions::new(Token::TEXT_SECONDARY)
+                            .with_opacity(opacity)
+                            .with_disabled(self.interaction_blocked)
+                            .with_z(z + 3),
+                    )
+                    .with_motion_slot(icon_motion_m1_dense(
+                        100_u16.saturating_add((header.color_group_id as u16).wrapping_mul(2)),
+                        Some(add_key),
+                        self.interaction_blocked,
+                        false,
+                    )),
+                );
                 if !self.interaction_blocked {
                     hits.push(
                         HitRegion::new(add_key, layer, u32::from(z + 4), add_r)
@@ -1132,14 +1169,23 @@ impl VerticalTabStripWidget {
             if let Some(edit_r) = ctrl.edit_button_rect {
                 let edit_key =
                     workspace_color_group_edit_node(self.group_key, header.color_group_id);
-                icons.push(IconDrawCommand::centered(
-                    IconSource::fluent(FluentIcon::Edit),
-                    edit_r,
-                    12.0,
-                    IconRenderOptions::new(Token::TEXT_SECONDARY)
-                        .with_opacity(opacity)
-                        .with_z(z + 3),
-                ));
+                icons.push(
+                    IconDrawCommand::centered(
+                        IconSource::fluent(FluentIcon::Edit),
+                        edit_r,
+                        12.0,
+                        IconRenderOptions::new(Token::TEXT_SECONDARY)
+                            .with_opacity(opacity)
+                            .with_disabled(self.interaction_blocked)
+                            .with_z(z + 3),
+                    )
+                    .with_motion_slot(icon_motion_m1_dense(
+                        101_u16.saturating_add((header.color_group_id as u16).wrapping_mul(2)),
+                        Some(edit_key),
+                        self.interaction_blocked,
+                        false,
+                    )),
+                );
                 if !self.interaction_blocked {
                     hits.push(
                         HitRegion::new(edit_key, layer, u32::from(z + 4), edit_r)
@@ -1388,15 +1434,29 @@ impl VerticalTabStripWidget {
                 bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, opacity);
                 primitives.push(bg);
             }
+            let add_src = IconSource::fluent(FluentIcon::Plus);
+            let add_binding = icon_motion_action(
+                3,
+                &add_src,
+                Some(add_key),
+                EnterDelayToken::Micro,
+                self.interaction_blocked,
+                false,
+                IconMotionOverride::Default,
+            );
             if layout.collapsed_mode {
-                icons.push(IconDrawCommand::centered(
-                    IconSource::fluent(FluentIcon::Plus),
-                    add_r,
-                    15.0,
-                    IconRenderOptions::new(Token::TEXT_SECONDARY)
-                        .with_opacity(opacity)
-                        .with_z(z + 3),
-                ));
+                icons.push(
+                    IconDrawCommand::centered(
+                        add_src,
+                        add_r,
+                        15.0,
+                        IconRenderOptions::new(Token::TEXT_SECONDARY)
+                            .with_opacity(opacity)
+                            .with_disabled(self.interaction_blocked)
+                            .with_z(z + 3),
+                    )
+                    .with_motion_slot(add_binding),
+                );
             } else {
                 let plus_r = Rect::new(
                     add_r.origin.x + 8.0,
@@ -1404,14 +1464,18 @@ impl VerticalTabStripWidget {
                     16.0,
                     16.0,
                 );
-                icons.push(IconDrawCommand::centered(
-                    IconSource::fluent(FluentIcon::Plus),
-                    plus_r,
-                    14.0,
-                    IconRenderOptions::new(Token::TEXT_SECONDARY)
-                        .with_opacity(opacity)
-                        .with_z(z + 3),
-                ));
+                icons.push(
+                    IconDrawCommand::centered(
+                        add_src,
+                        plus_r,
+                        14.0,
+                        IconRenderOptions::new(Token::TEXT_SECONDARY)
+                            .with_opacity(opacity)
+                            .with_disabled(self.interaction_blocked)
+                            .with_z(z + 3),
+                    )
+                    .with_motion_slot(add_binding),
+                );
                 let shortcut_reserve = if self.new_tab_shortcut_hint.is_some() {
                     52.0
                 } else {

@@ -14,6 +14,7 @@ use unbound_theme::Token;
 
 use crate::ergonomics::{TextCtx, UiWidget, WidgetTickOutcome};
 use crate::icon_renderer::IconDrawCommand;
+use crate::shell::icon_motion_active_loop;
 use crate::primitive::outlined;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -229,12 +230,22 @@ pub fn emit_animated_icon(
             base_z,
         ),
     ];
-    let icons = vec![IconDrawCommand::centered(
+    let mut icon_cmd = IconDrawCommand::centered(
         IconSource::Animated(anim_source),
         desc.rect,
         optical_size,
         opts,
-    )];
+    );
+    if matches!(
+        desc.preset,
+        AnimatedIconPreset::Spinner
+            | AnimatedIconPreset::RefreshSpin
+            | AnimatedIconPreset::SyncSpin
+            | AnimatedIconPreset::Pulse
+    ) {
+        icon_cmd = icon_cmd.with_motion_slot(icon_motion_active_loop(0, None, disabled));
+    }
+    let icons = vec![icon_cmd];
 
     WidgetOutput {
         primitives,

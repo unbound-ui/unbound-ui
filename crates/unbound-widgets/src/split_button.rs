@@ -9,7 +9,8 @@ use unbound_theme::Token;
 
 use crate::button::{BUTTON_LAYER, ButtonVariant};
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, instance, outlined, surface};
-use crate::shell::{WidgetIcon, push_widget_icon_command};
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
+use crate::shell::{WidgetIcon, push_widget_icon_command_with_motion, widget_icon_motion_action};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 下拉触发器的固定宽度。对齐 WinUI `SplitButtonSecondaryButtonSize = 36`。
@@ -290,13 +291,23 @@ pub fn emit_split_button_with_glyphs(
             }
             r
         };
-        push_widget_icon_command(
+        let motion = widget_icon_motion_action(
+            &desc.icon,
+            0,
+            None,
+            EnterDelayToken::None,
+            disabled,
+            control.selected,
+            IconMotionOverride::Default,
+        );
+        push_widget_icon_command_with_motion(
             &desc.icon,
             icon_rect,
             icon_size,
             ink,
             disabled,
             z + 4,
+            motion,
             &mut out.icons,
         );
     }

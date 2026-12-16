@@ -9,9 +9,15 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_anim::{
+    CooldownToken, DurationToken, EasingToken, EnterDelayToken, IconMotionOverride, IconMotionSlot,
+    IconMotionSpec, IconMotionTier, InterruptPolicy, MotionCategory, OneShotPlayback,
+    OneShotTrigger, SemanticIconMotion,
+};
 use unbound_gpu::data::{GpuPayload, PrimType, SubElement};
 use unbound_icons::{
-    DuotonePreset, FluentColorIcon, FluentIcon, IconImageData, IconRenderOptions, IconSource,
+    AnimatedIconPreset, DuotonePreset, FluentColorIcon, FluentIcon, IconImageData, IconMotionRig,
+    IconRenderOptions, IconSource,
 };
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
@@ -23,7 +29,7 @@ use crate::button::BUTTON_LAYER;
 use crate::ergonomics::{
     AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome,
 };
-use crate::icon_renderer::IconDrawCommand;
+use crate::icon_renderer::{IconDrawCommand, IconMotionBinding};
 use crate::primitive::{glyphs, instance, outlined, outset_outline, surface};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
@@ -189,6 +195,165 @@ pub fn push_widget_icon_command(
     );
 }
 
+/// 判断图标源是否命中精选 M3 悬停动作 Rig（Tier B 刚体拆层或 Tier C 眨眼/轻弹，不含 M4 持续循环）。
+#[must_use]
+pub const fn is_m3_hover_motion_rig(source: &IconSource) -> bool {
+    let IconSource::Fluent { icon: fluent, .. } = source else {
+        return false;
+    };
+    matches!(
+        fluent.motion_rig(),
+        Some(IconMotionRig::Layered(_))
+            | Some(IconMotionRig::Analytic(
+                AnimatedIconPreset::EyeBlink { .. }
+                    | AnimatedIconPreset::StarPop
+                    | AnimatedIconPreset::HeartBeat,
+            ))
+    )
+}
+
+/// 构造受 `disabled` 抑制的静默 M0 绑定（保持槽位存在以满足 Stable Shape）。
+#[must_use]
+pub const fn icon_motion_disabled_m0(slot_id: u16, trigger_node: Option<u64>) -> IconMotionBinding {
+    let binding = IconMotionBinding::new(
+        slot_id,
+        IconMotionSlot::new(IconMotionTier::M0),
+        SemanticIconMotion::SubtlePress.default_spec(),
+    )
+    .with_override(IconMotionOverride::Disabled);
+    match trigger_node {
+        Some(node) => binding.with_trigger_node(node),
+        None => binding,
+    }
+}
+
+/// 为高频重复行/菜单快捷/标签关闭小按钮构造 M1 硬封顶绑定（强制 `EnterDelayToken::Intent`）。
+#[must_use]
+pub const fn icon_motion_m1_dense(
+    slot_id: u16,
+    trigger_node: Option<u64>,
+    disabled: bool,
+    suppressed_hover: bool,
+) -> IconMotionBinding {
+    if disabled {
+        return icon_motion_disabled_m0(slot_id, trigger_node);
+    }
+    let trigger = if suppressed_hover {
+        OneShotTrigger::Press
+    } else {
+        OneShotTrigger::HoverEnter
+    };
+    let spec = IconMotionSpec::OneShot {
+        category: MotionCategory::Decorative,
+        trigger,
+        playback: OneShotPlayback::PingPong,
+        duration: DurationToken::Quick,
+        easing: EasingToken::FastOutSlowIn,
+        enter_delay: EnterDelayToken::Intent,
+        cooldown: CooldownToken::Standard,
+        interrupt: InterruptPolicy::FinishCurrent,
+    };
+    let binding = IconMotionBinding::new(slot_id, IconMotionSlot::new(IconMotionTier::M1), spec);
+    match trigger_node {
+        Some(node) => binding.with_trigger_node(node),
+        None => binding,
+    }
+}
+
+/// 为独立功能按钮/顶层导航/内嵌按钮构造 M2 绑定，命中精选动作 Rig 时自动升级 M3。
+#[must_use]
+pub const fn icon_motion_action(
+    slot_id: u16,
+    source: &IconSource,
+    trigger_node: Option<u64>,
+    enter_delay: EnterDelayToken,
+    disabled: bool,
+    suppressed_hover: bool,
+    override_mode: IconMotionOverride,
+) -> IconMotionBinding {
+    if disabled {
+        return icon_motion_disabled_m0(slot_id, trigger_node);
+    }
+    let trigger = if suppressed_hover {
+        OneShotTrigger::Press
+    } else {
+        OneShotTrigger::HoverEnter
+    };
+    let is_m3 = is_m3_hover_motion_rig(source);
+    let tier = if is_m3 {
+        IconMotionTier::M3
+    } else {
+        IconMotionTier::M2
+    };
+    let duration = if is_m3 {
+        DurationToken::Short
+    } else {
+        DurationToken::Quick
+    };
+    let spec = IconMotionSpec::OneShot {
+        category: MotionCategory::Decorative,
+        trigger,
+        playback: OneShotPlayback::PingPong,
+        duration,
+        easing: EasingToken::FastOutSlowIn,
+        enter_delay,
+        cooldown: CooldownToken::Standard,
+        interrupt: InterruptPolicy::FinishCurrent,
+    };
+    let binding = IconMotionBinding::new(slot_id, IconMotionSlot::new(tier), spec)
+        .with_override(override_mode);
+    match trigger_node {
+        Some(node) => binding.with_trigger_node(node),
+        None => binding,
+    }
+}
+
+/// 为展开/折叠/下拉箭头与状态切换图标构造 M2 `StateMorph` 绑定（`disabled` 归零 M0）。
+#[must_use]
+pub const fn icon_motion_state_morph(
+    slot_id: u16,
+    trigger_node: Option<u64>,
+    target: f32,
+    disabled: bool,
+    override_mode: IconMotionOverride,
+) -> IconMotionBinding {
+    if disabled {
+        return icon_motion_disabled_m0(slot_id, trigger_node);
+    }
+    let binding = IconMotionBinding::new(
+        slot_id,
+        IconMotionSlot::new(IconMotionTier::M2),
+        SemanticIconMotion::ExpandRotate.default_spec(),
+    )
+    .with_state_target(target)
+    .with_override(override_mode);
+    match trigger_node {
+        Some(node) => binding.with_trigger_node(node),
+        None => binding,
+    }
+}
+
+/// 为真实业务进行态构造 M4 `ActiveStateLoop` 绑定（严禁绑定悬停，`disabled` 归零 M0）。
+#[must_use]
+pub const fn icon_motion_active_loop(
+    slot_id: u16,
+    trigger_node: Option<u64>,
+    disabled: bool,
+) -> IconMotionBinding {
+    if disabled {
+        return icon_motion_disabled_m0(slot_id, trigger_node);
+    }
+    let binding = IconMotionBinding::new(
+        slot_id,
+        IconMotionSlot::new(IconMotionTier::M4),
+        SemanticIconMotion::ActiveSpin.default_spec(),
+    );
+    match trigger_node {
+        Some(node) => binding.with_trigger_node(node),
+        None => binding,
+    }
+}
+
 /// Convert a [`WidgetIcon`] into a deferred icon draw command with explicit opacity in `0.0..=1.0`.
 #[allow(clippy::too_many_arguments)]
 pub fn push_widget_icon_command_with_opacity(
@@ -201,6 +366,57 @@ pub fn push_widget_icon_command_with_opacity(
     z: u16,
     icons: &mut Vec<IconDrawCommand>,
 ) {
+    push_widget_icon_command_with_motion_and_opacity(
+        icon,
+        container_rect,
+        optical_size,
+        color,
+        opacity,
+        disabled,
+        z,
+        None,
+        icons,
+    );
+}
+
+/// Convert a [`WidgetIcon`] into a deferred icon draw command with optional [`IconMotionBinding`].
+#[allow(clippy::too_many_arguments)]
+pub fn push_widget_icon_command_with_motion(
+    icon: &WidgetIcon,
+    container_rect: Rect,
+    optical_size: f32,
+    color: Token,
+    disabled: bool,
+    z: u16,
+    motion_slot: Option<IconMotionBinding>,
+    icons: &mut Vec<IconDrawCommand>,
+) {
+    push_widget_icon_command_with_motion_and_opacity(
+        icon,
+        container_rect,
+        optical_size,
+        color,
+        1.0,
+        disabled,
+        z,
+        motion_slot,
+        icons,
+    );
+}
+
+/// Convert a [`WidgetIcon`] into a deferred icon draw command with explicit opacity and optional [`IconMotionBinding`].
+#[allow(clippy::too_many_arguments)]
+pub fn push_widget_icon_command_with_motion_and_opacity(
+    icon: &WidgetIcon,
+    container_rect: Rect,
+    optical_size: f32,
+    color: Token,
+    opacity: f32,
+    disabled: bool,
+    z: u16,
+    motion_slot: Option<IconMotionBinding>,
+    icons: &mut Vec<IconDrawCommand>,
+) {
     let WidgetIcon::Source(source) = icon else {
         return;
     };
@@ -209,12 +425,36 @@ pub fn push_widget_icon_command_with_opacity(
         .with_opacity(opacity.clamp(0.0, 1.0))
         .with_disabled(disabled)
         .with_z(z);
-    icons.push(IconDrawCommand::centered(
-        source.clone(),
-        container_rect,
-        optical_size,
-        options,
-    ));
+    let mut cmd = IconDrawCommand::centered(source.clone(), container_rect, optical_size, options);
+    if let Some(binding) = motion_slot {
+        cmd = cmd.with_motion_slot(binding);
+    }
+    icons.push(cmd);
+}
+
+/// 为 [`WidgetIcon`] 构造 M2/M3 功能动作绑定（当 `icon` 为 [`WidgetIcon::None`] 时返回 `None`）。
+#[must_use]
+pub fn widget_icon_motion_action(
+    icon: &WidgetIcon,
+    slot_id: u16,
+    trigger_node: Option<u64>,
+    enter_delay: EnterDelayToken,
+    disabled: bool,
+    suppressed_hover: bool,
+    override_mode: IconMotionOverride,
+) -> Option<IconMotionBinding> {
+    let WidgetIcon::Source(source) = icon else {
+        return None;
+    };
+    Some(icon_motion_action(
+        slot_id,
+        source,
+        trigger_node,
+        enter_delay,
+        disabled,
+        suppressed_hover,
+        override_mode,
+    ))
 }
 
 /// 纯装饰性的 [`FluentIcon`] 控件描述符。
@@ -394,13 +634,23 @@ pub fn emit_icon_button(node: u64, desc: &IconButtonDesc, control: ControlState)
         .min(desc.rect.width().min(desc.rect.height()))
         .max(10.0);
     let mut icons = Vec::with_capacity(1);
-    push_widget_icon_command(
+    let motion = widget_icon_motion_action(
+        &desc.icon,
+        0,
+        None,
+        EnterDelayToken::Micro,
+        control.disabled,
+        active_selected,
+        IconMotionOverride::Default,
+    );
+    push_widget_icon_command_with_motion(
         &desc.icon,
         desc.rect,
         optical_size,
         fg,
         control.disabled,
         desc.z + 1,
+        motion,
         &mut icons,
     );
     let focus_visual =
@@ -1592,5 +1842,228 @@ mod tests {
                     .all(|&c| c == expected_resolved_prims)
             );
         }
+    }
+
+    #[test]
+    fn icon_motion_slot_bindings_enforce_tier_rig_and_four_state_suppression() {
+        use unbound_anim::{
+            AmbientLoopKind, EnterDelayToken, IconMotionOverride, IconMotionSpec, IconMotionTier,
+            OneShotTrigger,
+        };
+
+        let rect = Rect::new(0.0, 0.0, 32.0, 32.0);
+        // 1. 普通功能按钮默认 M2，精选动作图标自动命中 motion_rig() 升级 M3
+        let normal_desc = IconButtonDesc::new(FluentIcon::Home, "Home").with_rect(rect);
+        let normal_out = emit_icon_button(1, &normal_desc, ControlState::default());
+        let normal_binding = normal_out.icons[0]
+            .motion_slot
+            .expect("normal IconButton must carry M2 binding");
+        assert_eq!(normal_binding.max_tier(), IconMotionTier::M2);
+        assert!(matches!(
+            normal_binding.spec,
+            IconMotionSpec::OneShot {
+                trigger: OneShotTrigger::HoverEnter,
+                ..
+            }
+        ));
+
+        let settings_desc = IconButtonDesc::new(FluentIcon::Settings, "Settings").with_rect(rect);
+        let settings_out = emit_icon_button(2, &settings_desc, ControlState::default());
+        let settings_binding = settings_out.icons[0]
+            .motion_slot
+            .expect("Settings IconButton must auto-upgrade to M3 rig");
+        assert_eq!(settings_binding.max_tier(), IconMotionTier::M3);
+
+        // Refresh 属于 M4 加载类 rig，普通悬停按钮不得自动升级为 M4 或悬停循环
+        let refresh_desc = IconButtonDesc::new(FluentIcon::Refresh, "Refresh").with_rect(rect);
+        let refresh_out = emit_icon_button(3, &refresh_desc, ControlState::default());
+        let refresh_binding = refresh_out.icons[0].motion_slot.expect("Refresh binding");
+        assert_eq!(refresh_binding.max_tier(), IconMotionTier::M2);
+
+        // 2. selected == true 抑制重复悬停入场，保留 Press 触感
+        let selected_state = ControlState {
+            selected: true,
+            ..ControlState::default()
+        };
+        let selected_out = emit_icon_button(4, &normal_desc, selected_state);
+        let selected_binding = selected_out.icons[0].motion_slot.expect("selected binding");
+        assert!(matches!(
+            selected_binding.spec,
+            IconMotionSpec::OneShot {
+                trigger: OneShotTrigger::Press,
+                ..
+            }
+        ));
+
+        // 3. disabled == true 100% 强制归零 M0 且保持 Stable Shape
+        let disabled_state = ControlState {
+            disabled: true,
+            ..ControlState::default()
+        };
+        let disabled_out = emit_icon_button(5, &settings_desc, disabled_state);
+        assert_eq!(disabled_out.icons.len(), settings_out.icons.len());
+        let disabled_binding = disabled_out.icons[0].motion_slot.expect("disabled M0 slot");
+        assert_eq!(disabled_binding.max_tier(), IconMotionTier::M0);
+        assert_eq!(disabled_binding.override_mode, IconMotionOverride::Disabled);
+
+        // 4. 高密度行内按钮硬封顶 M1 + EnterDelayToken::Intent
+        let m1 = icon_motion_m1_dense(10, Some(99), false, false);
+        assert_eq!(m1.max_tier(), IconMotionTier::M1);
+        assert_eq!(m1.trigger_node, Some(99));
+        assert!(matches!(
+            m1.spec,
+            IconMotionSpec::OneShot {
+                enter_delay: EnterDelayToken::Intent,
+                ..
+            }
+        ));
+
+        // 5. M4 真实进行态严禁悬停，disabled 时强制 M0
+        let m4 = icon_motion_active_loop(20, None, false);
+        assert_eq!(m4.max_tier(), IconMotionTier::M4);
+        assert!(matches!(
+            m4.spec,
+            IconMotionSpec::AmbientLoop {
+                kind: AmbientLoopKind::ActiveStateLoop,
+                ..
+            }
+        ));
+        let m4_disabled = icon_motion_active_loop(20, None, true);
+        assert_eq!(m4_disabled.max_tier(), IconMotionTier::M0);
+        assert_eq!(m4_disabled.override_mode, IconMotionOverride::Disabled);
+    }
+
+    #[test]
+    fn widgets_cross_role_m0_m4_bindings_comply_with_frozen_inventory() {
+        use unbound_anim::{
+            AmbientLoopKind, EnterDelayToken, IconMotionOverride, IconMotionSpec, IconMotionTier,
+        };
+        use unbound_icons::AnimatedIconPreset;
+
+        // R4: ThemeModeToggle 走 M2 StateMorph，disabled 强制 M0
+        let mut toggle_desc = crate::theme_mode_toggle::ThemeModeToggleDesc::new(
+            unbound_theme::ThemePreference::Dark,
+            unbound_theme::ThemeKind::Dark,
+        );
+        let toggle_rect = Rect::new(0.0, 0.0, 32.0, 32.0);
+        let toggle_out =
+            crate::theme_mode_toggle::emit_theme_mode_toggle(10, &toggle_desc, toggle_rect, None);
+        let toggle_binding = toggle_out.icons[0].motion_slot.expect("ThemeModeToggle M2");
+        assert_eq!(toggle_binding.max_tier(), IconMotionTier::M2);
+        assert!(matches!(
+            toggle_binding.spec,
+            IconMotionSpec::StateMorph { .. }
+        ));
+        toggle_desc.state.disabled = true;
+        let toggle_dis =
+            crate::theme_mode_toggle::emit_theme_mode_toggle(10, &toggle_desc, toggle_rect, None);
+        assert_eq!(
+            toggle_dis.icons[0].motion_slot.unwrap().max_tier(),
+            IconMotionTier::M0
+        );
+
+        // R5: SettingsCard 左侧图标硬锁 M0，右侧跳转箭头 M2
+        let card_desc = crate::settings_card::SettingsCardDesc::new(
+            Rect::new(0.0, 0.0, 320.0, 64.0),
+            "Appearance",
+        )
+        .with_icon(FluentIcon::Settings)
+        .click_enabled(true);
+        let card_out = crate::settings_card::emit_settings_card(
+            11,
+            &card_desc,
+            ControlState::default(),
+            &[],
+            &[],
+            &[],
+        );
+        assert_eq!(card_out.icons.len(), 2);
+        assert!(card_out.icons[0].motion_slot.is_none());
+        assert_eq!(
+            card_out.icons[1].motion_slot.unwrap().max_tier(),
+            IconMotionTier::M2
+        );
+
+        // R6: PathPickerDropZone disabled 强制归零 M0
+        let pp_desc = crate::path_picker::PathPickerDropZoneDesc {
+            rect: Rect::new(0.0, 0.0, 240.0, 32.0),
+            mode: crate::path_picker::PathPickerMode::File,
+            visual_state: crate::path_picker::PathPickerDropVisualState::Standby,
+            description: None,
+            placeholder: String::new(),
+            labels: crate::path_picker::PathPickerLabels::default(),
+            radius: 4.0,
+            z: 0,
+        };
+        let mut pp_glyphs = [];
+        let pp_out = crate::path_picker::emit_path_picker_drop_zone(
+            12,
+            &pp_desc,
+            ControlState {
+                disabled: true,
+                ..ControlState::default()
+            },
+            &mut pp_glyphs,
+        );
+        let pp_binding = pp_out.icons[0].motion_slot.expect("PathPicker slot");
+        assert_eq!(pp_binding.max_tier(), IconMotionTier::M0);
+        assert_eq!(pp_binding.override_mode, IconMotionOverride::Disabled);
+
+        // R9: Alert 严重级别图标硬锁 M0
+        let alert_desc = crate::alert::AlertDesc::new(
+            Rect::new(0.0, 0.0, 320.0, 48.0),
+            crate::alert::Severity::Warning,
+            "Warning",
+        );
+        let alert_out = crate::alert::emit_alert(13, &alert_desc, &[], ControlState::default());
+        assert!(alert_out.icons.iter().all(|cmd| cmd.motion_slot.is_none()));
+
+        // R10: AnimatedIcon Spinner 走 M4 ActiveStateLoop，非循环预设默认 M0
+        let mut spin_desc =
+            crate::animated_icon::AnimatedIconDesc::new(Rect::new(0.0, 0.0, 24.0, 24.0));
+        spin_desc.preset = AnimatedIconPreset::Spinner;
+        spin_desc.progress = 0.5;
+        let spin_out =
+            crate::animated_icon::emit_animated_icon(14, &spin_desc, ControlState::default());
+        let spin_binding = spin_out.icons[0].motion_slot.expect("Spinner M4");
+        assert_eq!(spin_binding.max_tier(), IconMotionTier::M4);
+        assert!(matches!(
+            spin_binding.spec,
+            IconMotionSpec::AmbientLoop {
+                kind: AmbientLoopKind::ActiveStateLoop,
+                ..
+            }
+        ));
+        let mut check_desc =
+            crate::animated_icon::AnimatedIconDesc::new(Rect::new(0.0, 0.0, 24.0, 24.0));
+        check_desc.preset = AnimatedIconPreset::CheckmarkDraw;
+        check_desc.progress = 1.0;
+        let check_out =
+            crate::animated_icon::emit_animated_icon(15, &check_desc, ControlState::default());
+        assert!(check_out.icons[0].motion_slot.is_none());
+
+        // R10: BitmapIcon 底层原语硬锁 M0
+        let bmp_desc = crate::bitmap_icon::BitmapIconDesc::new(Rect::new(0.0, 0.0, 24.0, 24.0));
+        let bmp_out = crate::bitmap_icon::emit_bitmap_icon(16, &bmp_desc, ControlState::default());
+        assert!(bmp_out.icons.iter().all(|cmd| cmd.motion_slot.is_none()));
+
+        // R2: Toolbar 按钮带 Intent(40ms) 防抖
+        let tb_binding = icon_motion_action(
+            0,
+            &IconSource::fluent(FluentIcon::Delete),
+            None,
+            EnterDelayToken::Intent,
+            false,
+            false,
+            IconMotionOverride::Default,
+        );
+        assert_eq!(tb_binding.max_tier(), IconMotionTier::M3);
+        assert!(matches!(
+            tb_binding.spec,
+            IconMotionSpec::OneShot {
+                enter_delay: EnterDelayToken::Intent,
+                ..
+            }
+        ));
     }
 }

@@ -57,7 +57,8 @@ use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, reduce_text_input,
 };
-use crate::shell::{WidgetIcon, push_widget_icon_command};
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
+use crate::shell::{WidgetIcon, icon_motion_action, icon_motion_state_morph, push_widget_icon_command_with_motion, widget_icon_motion_action};
 use crate::{ControlState, WidgetOutput};
 
 /// 展开模式下左侧窗格默认宽度（对齐 WinUI `NavigationView.OpenPaneLength` = 320）。
@@ -4570,19 +4571,31 @@ pub fn emit_navigation_view(
         ));
         // WinUI 3 的返回键是纯 v 形箭头（参考图墨迹仅 6x10px，无长杆），
         // `\u{E72B}` 在多数图标字体里带长杆，字形与参考不符，故改画箭头几何。
-        out.icons.push(IconDrawCommand::centered(
-            IconSource::fluent(FluentIcon::Back),
-            back_r,
-            14.0,
-            IconRenderOptions::new(if back_enabled {
-                Token::TEXT_PRIMARY
-            } else {
-                Token::TEXT_DISABLED
-            })
-            .with_disabled(!back_enabled)
-            .with_z(active_z + 1),
-        ));
         let key = navigation_view_row_node(node, NAVIGATION_VIEW_BACK_BUTTON_ID);
+        let back_src = IconSource::fluent(FluentIcon::Back);
+        out.icons.push(
+            IconDrawCommand::centered(
+                back_src.clone(),
+                back_r,
+                14.0,
+                IconRenderOptions::new(if back_enabled {
+                    Token::TEXT_PRIMARY
+                } else {
+                    Token::TEXT_DISABLED
+                })
+                .with_disabled(!back_enabled)
+                .with_z(active_z + 1),
+            )
+            .with_motion_slot(icon_motion_action(
+                1,
+                &back_src,
+                Some(key),
+                EnterDelayToken::Micro,
+                !back_enabled,
+                false,
+                IconMotionOverride::Default,
+            )),
+        );
         let mut a11y = A11yNode::new(Role::Button, "Back", back_r)
             .with_actions(A11yActions::single(A11yAction::Click));
         a11y.disabled = !back_enabled;
@@ -4717,19 +4730,32 @@ pub fn emit_navigation_view(
                 16.0,
             );
             let icon_opacity = if is_compact_icon { 1.0 } else { 1.0 - pane_t };
-            out.icons.push(IconDrawCommand::centered(
-                IconSource::fluent(FluentIcon::Search),
-                icon_r,
-                16.0,
-                IconRenderOptions::new(if disabled {
-                    Token::TEXT_DISABLED
-                } else {
-                    Token::TEXT_PRIMARY
-                })
-                .with_opacity(icon_opacity)
-                .with_disabled(disabled)
-                .with_z(active_z + 1),
-            ));
+            let search_src = IconSource::fluent(FluentIcon::Search);
+            let search_key = navigation_view_row_node(node, NAVIGATION_VIEW_SEARCH_BUTTON_ID);
+            out.icons.push(
+                IconDrawCommand::centered(
+                    search_src.clone(),
+                    icon_r,
+                    16.0,
+                    IconRenderOptions::new(if disabled {
+                        Token::TEXT_DISABLED
+                    } else {
+                        Token::TEXT_PRIMARY
+                    })
+                    .with_opacity(icon_opacity)
+                    .with_disabled(disabled)
+                    .with_z(active_z + 1),
+                )
+                .with_motion_slot(icon_motion_action(
+                    2,
+                    &search_src,
+                    Some(search_key),
+                    EnterDelayToken::Micro,
+                    disabled || !is_compact_icon,
+                    false,
+                    IconMotionOverride::Default,
+                )),
+            );
         }
         if !is_compact_icon {
             let query_text = state.search_box.query();
@@ -5023,18 +5049,31 @@ pub fn emit_navigation_view(
                     16.0,
                     16.0,
                 );
-                out.icons.push(IconDrawCommand::centered(
-                    IconSource::fluent(FluentIcon::Ellipsis),
-                    icon_r,
-                    16.0,
-                    IconRenderOptions::new(if disabled {
-                        Token::TEXT_DISABLED
-                    } else {
-                        Token::TEXT_PRIMARY
-                    })
-                    .with_disabled(disabled)
-                    .with_z(active_z + 1),
-                ));
+                let ov_src = IconSource::fluent(FluentIcon::Ellipsis);
+                let ov_key = navigation_view_row_node(node, NAVIGATION_VIEW_OVERFLOW_BUTTON_ID);
+                out.icons.push(
+                    IconDrawCommand::centered(
+                        ov_src.clone(),
+                        icon_r,
+                        16.0,
+                        IconRenderOptions::new(if disabled {
+                            Token::TEXT_DISABLED
+                        } else {
+                            Token::TEXT_PRIMARY
+                        })
+                        .with_disabled(disabled)
+                        .with_z(active_z + 1),
+                    )
+                    .with_motion_slot(icon_motion_action(
+                        3,
+                        &ov_src,
+                        Some(ov_key),
+                        EnterDelayToken::Micro,
+                        disabled,
+                        state.overflow_menu_open,
+                        IconMotionOverride::Default,
+                    )),
+                );
             }
             NavigationViewOverflowLabelMode::MoreLabel => {
                 let quads = text_ctx.shape_line_styled(
@@ -5886,29 +5925,55 @@ fn emit_interactive_nav_item(
             16.0,
             16.0,
         );
+        let row_key = navigation_view_row_node(parent_node, item_id);
+        let slot_base = 100_u16.saturating_add((item_id as u16).wrapping_mul(2));
         match ic {
             NavigationViewIcon::Shell(fluent_icon) => {
-                out.icons.push(IconDrawCommand::centered(
-                    IconSource::fluent(*fluent_icon),
-                    icon_r,
-                    16.0,
-                    IconRenderOptions::new(ink)
-                        .with_disabled(disabled)
-                        .with_z(z + 1),
-                ));
-            }
-            NavigationViewIcon::Glyph(glyph) => {
-                if let Some(quads) = text_ctx.shape_symbol_glyph(glyph, icon_r, 16.0) {
-                    glyphs(&quads, ink, z + 1, &mut out.primitives, &mut out.payloads);
-                } else if let Some(fallback) = fallback_fluent_icon_for_glyph(glyph) {
-                    out.icons.push(IconDrawCommand::centered(
-                        IconSource::fluent(fallback),
+                let src = IconSource::fluent(*fluent_icon);
+                out.icons.push(
+                    IconDrawCommand::centered(
+                        src.clone(),
                         icon_r,
                         16.0,
                         IconRenderOptions::new(ink)
                             .with_disabled(disabled)
                             .with_z(z + 1),
-                    ));
+                    )
+                    .with_motion_slot(icon_motion_action(
+                        slot_base,
+                        &src,
+                        Some(row_key),
+                        EnterDelayToken::Micro,
+                        disabled,
+                        selected,
+                        IconMotionOverride::Default,
+                    )),
+                );
+            }
+            NavigationViewIcon::Glyph(glyph) => {
+                if let Some(quads) = text_ctx.shape_symbol_glyph(glyph, icon_r, 16.0) {
+                    glyphs(&quads, ink, z + 1, &mut out.primitives, &mut out.payloads);
+                } else if let Some(fallback) = fallback_fluent_icon_for_glyph(glyph) {
+                    let src = IconSource::fluent(fallback);
+                    out.icons.push(
+                        IconDrawCommand::centered(
+                            src.clone(),
+                            icon_r,
+                            16.0,
+                            IconRenderOptions::new(ink)
+                                .with_disabled(disabled)
+                                .with_z(z + 1),
+                        )
+                        .with_motion_slot(icon_motion_action(
+                            slot_base,
+                            &src,
+                            Some(row_key),
+                            EnterDelayToken::Micro,
+                            disabled,
+                            selected,
+                            IconMotionOverride::Default,
+                        )),
+                    );
                 } else {
                     let quads = text_ctx.shape_line_styled(
                         glyph,
@@ -5923,13 +5988,23 @@ fn emit_interactive_nav_item(
                 }
             }
             NavigationViewIcon::Widget(widget_icon) => {
-                push_widget_icon_command(
+                let motion = widget_icon_motion_action(
+                    widget_icon,
+                    slot_base,
+                    Some(row_key),
+                    EnterDelayToken::Micro,
+                    disabled,
+                    selected,
+                    IconMotionOverride::Default,
+                );
+                push_widget_icon_command_with_motion(
                     widget_icon,
                     icon_r,
                     16.0,
                     ink,
                     disabled,
                     z + 1,
+                    motion,
                     &mut out.icons,
                 );
             }
@@ -5965,19 +6040,30 @@ fn emit_interactive_nav_item(
                 } else {
                     FluentIcon::ChevronDown
                 };
-                out.icons.push(IconDrawCommand::centered(
-                    IconSource::fluent(chevron),
-                    chevron_r,
-                    12.0,
-                    IconRenderOptions::new(if disabled {
-                        Token::TEXT_DISABLED
-                    } else {
-                        Token::NAV_TEXT_MUTED
-                    })
-                    .with_opacity(text_opacity)
-                    .with_disabled(disabled)
-                    .with_z(z + 1),
-                ));
+                let row_key = navigation_view_row_node(parent_node, item_id);
+                let chevron_slot = 101_u16.saturating_add((item_id as u16).wrapping_mul(2));
+                out.icons.push(
+                    IconDrawCommand::centered(
+                        IconSource::fluent(chevron),
+                        chevron_r,
+                        12.0,
+                        IconRenderOptions::new(if disabled {
+                            Token::TEXT_DISABLED
+                        } else {
+                            Token::NAV_TEXT_MUTED
+                        })
+                        .with_opacity(text_opacity)
+                        .with_disabled(disabled)
+                        .with_z(z + 1),
+                    )
+                    .with_motion_slot(icon_motion_state_morph(
+                        chevron_slot,
+                        Some(row_key),
+                        if is_expanded { 1.0 } else { 0.0 },
+                        disabled,
+                        IconMotionOverride::Default,
+                    )),
+                );
             }
             right_edge -= 22.0;
         }

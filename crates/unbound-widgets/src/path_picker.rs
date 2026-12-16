@@ -22,13 +22,14 @@ use unbound_theme::{CornerRole, Token};
 use crate::button::{ButtonDesc, ButtonSize, ButtonVariant};
 use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{dashed_line_stroke, surface};
-use crate::shell::{WidgetIcon, push_widget_icon_command};
+use crate::shell::{WidgetIcon, push_widget_icon_command_with_motion, widget_icon_motion_action};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{TextInputDesc, ValidationState};
 use crate::{
     AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
     WidgetReduceCtx, WidgetReduceOutcome,
 };
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
 /// 紧凑浏览按钮（`...`）的默认宽度（逻辑像素）。
 pub const PATH_PICKER_BROWSE_BUTTON_WIDTH: f32 = 32.0;
@@ -1387,13 +1388,25 @@ fn emit_path_picker_drop_zone_with_label(
         icon_side,
         icon_side,
     );
-    push_widget_icon_command(
-        &WidgetIcon::fluent(desc.semantic_icon()),
+    let semantic = WidgetIcon::fluent(desc.semantic_icon());
+    let suppressed = control.disabled;
+    let motion = widget_icon_motion_action(
+        &semantic,
+        0,
+        None,
+        EnterDelayToken::Micro,
+        suppressed,
+        false,
+        IconMotionOverride::Default,
+    );
+    push_widget_icon_command_with_motion(
+        &semantic,
         icon_rect,
         icon_side,
         icon_color,
         control.disabled,
         desc.z,
+        motion,
         &mut icons,
     );
 

@@ -14,7 +14,8 @@ use unbound_theme::Token;
 use crate::button::BUTTON_LAYER;
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::primitive::{chevron_down_strokes, glyphs as emit_glyphs, outlined, surface};
-use crate::shell::{WidgetIcon, push_widget_icon_command};
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
+use crate::shell::{WidgetIcon, push_widget_icon_command_with_motion, widget_icon_motion_action};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
@@ -300,13 +301,23 @@ pub fn emit_drop_down_button(
             }
             r
         };
-        push_widget_icon_command(
+        let motion = widget_icon_motion_action(
+            &desc.icon,
+            0,
+            None,
+            EnterDelayToken::None,
+            disabled,
+            state.open || control.selected,
+            IconMotionOverride::Default,
+        );
+        push_widget_icon_command_with_motion(
             &desc.icon,
             icon_rect,
             icon_size,
             ink,
             disabled,
             z + 2,
+            motion,
             &mut icons,
         );
     }

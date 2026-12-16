@@ -279,6 +279,11 @@ check-utf8-slice:
     @python3 scripts/check_utf8_slice.py --self-test
     @python3 scripts/check_utf8_slice.py
 
+# 校验图标交互微动效 M0-M4 静态防回潮守卫（零编译门禁，Spec #1918）
+check-icon-motion-hygiene:
+    @python3 scripts/check_icon_motion_hygiene.py --self-test
+    @python3 scripts/check_icon_motion_hygiene.py
+
 # ---------------------------------------------------------------------------
 # Diff-scoped 增量静态检查（仅覆盖相对 origin/main 变动文件与受影响 crate）
 # ---------------------------------------------------------------------------
@@ -304,6 +309,7 @@ gate-check:
     @just check-overlay-hygiene
     @just check-no-hardcoded-shortcuts
     @just check-utf8-slice
+    @just check-icon-motion-hygiene
     @just check-inventory
 # ---------------------------------------------------------------------------
 # L4 Windows 真机双进程 UIPI 跨权限拖拽自动化验收（ADR-0052）

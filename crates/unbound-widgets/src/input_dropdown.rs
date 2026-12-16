@@ -23,11 +23,12 @@ use crate::overlay::{
     place_adaptive_popup,
 };
 use crate::primitive::{glyphs as emit_glyphs, surface};
-use crate::shell::{WidgetIcon, push_widget_icon_command};
+use crate::shell::{WidgetIcon, icon_motion_action, push_widget_icon_command};
 use crate::shortcut_key_visual::{ShortcutKeyVisualDesc, emit_shortcut_key_visual_with_shaper};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, OverlaySurface, WidgetOutput};
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
 /// 下拉列表单行默认高度（逻辑像素）。
 pub const INPUT_DROPDOWN_DEFAULT_ROW_HEIGHT: f32 = 36.0;
@@ -856,18 +857,30 @@ pub fn emit_input_dropdown_footer_and_popover_with_shaper<F>(
         overlay
             .primitives
             .push(surface(kb_rect, INPUT_DROPDOWN_ROW_RADIUS, kb_fill, 2));
-        overlay.icons.push(IconDrawCommand::centered(
-            IconSource::fluent(FluentIcon::Keyboard),
-            kb_rect,
-            16.0,
-            IconRenderOptions::new(if shortcut_popover.open {
-                Token::TEXT_PRIMARY
-            } else {
-                Token::TEXT_SECONDARY
-            })
-            .with_z(3),
-        ));
         let kb_key = input_dropdown_keyboard_node(node);
+        let kb_src = IconSource::fluent(FluentIcon::Keyboard);
+        overlay.icons.push(
+            IconDrawCommand::centered(
+                kb_src.clone(),
+                kb_rect,
+                16.0,
+                IconRenderOptions::new(if shortcut_popover.open {
+                    Token::TEXT_PRIMARY
+                } else {
+                    Token::TEXT_SECONDARY
+                })
+                .with_z(3),
+            )
+            .with_motion_slot(icon_motion_action(
+                1,
+                &kb_src,
+                Some(kb_key),
+                EnterDelayToken::Micro,
+                false,
+                shortcut_popover.open,
+                IconMotionOverride::Default,
+            )),
+        );
         overlay.with_sub_control(
             kb_key,
             HitRegion::new(kb_key, CONTROL_LAYER, 3, kb_rect)

@@ -26,7 +26,7 @@ use crate::ergonomics::{
 use crate::icon_renderer::IconDrawCommand;
 use crate::primitive;
 use crate::settings_card::{SettingsIconSlot, emit_settings_icon_slot};
-use crate::shell::{WidgetIcon, push_widget_icon_command_with_opacity};
+use crate::shell::{WidgetIcon, icon_motion_m1_dense, push_widget_icon_command_with_motion_and_opacity, push_widget_icon_command_with_opacity};
 use crate::{ControlState, FocusEmit, PointerPhase, WidgetOutput};
 
 /// 抓手复用的左侧图标槽位起始水平缩进（`dx = 17px`，对齐 Win11 设置卡片规范）。
@@ -872,7 +872,7 @@ impl UiWidget for ReorderHandleSlotWidget {
                 Token::TEXT_SECONDARY
             };
             let opacity = self.grip_opacity(control);
-            push_widget_icon_command_with_opacity(
+            push_widget_icon_command_with_motion_and_opacity(
                 &WidgetIcon::fluent(FluentIcon::DragHandle),
                 rect,
                 16.0,
@@ -880,6 +880,7 @@ impl UiWidget for ReorderHandleSlotWidget {
                 opacity,
                 control.disabled,
                 self.z,
+                Some(icon_motion_m1_dense(0, None, control.disabled, false)),
                 &mut icons,
             );
         } else {

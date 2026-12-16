@@ -17,7 +17,9 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::frame::{NavigationTransitionInfo, infer_horizontal_transition};
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use crate::icon_renderer::IconDrawCommand;
+use crate::shell::icon_motion_action;
 use crate::primitive::{
     concave_corner_with_opacity, curve_stroke, glyphs_with_opacity, instance, outlined,
     outset_outline_radii, surface,
@@ -1986,15 +1988,27 @@ pub fn emit_tabs_add_dropdown(
         desc.z,
     ));
 
-    // 3. 居中绘制 `FluentIcon::ChevronDown`。
-    icons.push(IconDrawCommand::centered(
-        IconSource::fluent(FluentIcon::ChevronDown),
-        rect,
-        12.0,
-        IconRenderOptions::new(color)
-            .with_disabled(disabled)
-            .with_z(desc.z),
-    ));
+    // 3. 居中绘制 `FluentIcon::ChevronDown`（溢出菜单入口按钮：M2）。
+    let ov_src = IconSource::fluent(FluentIcon::ChevronDown);
+    icons.push(
+        IconDrawCommand::centered(
+            ov_src.clone(),
+            rect,
+            12.0,
+            IconRenderOptions::new(color)
+                .with_disabled(disabled)
+                .with_z(desc.z),
+        )
+        .with_motion_slot(icon_motion_action(
+            0,
+            &ov_src,
+            None,
+            EnterDelayToken::Micro,
+            disabled,
+            control.selected,
+            IconMotionOverride::Default,
+        )),
+    );
 
     // 4. 键盘焦点环（始终发射以保持 24 态图元数恒定）。
     let focus_visual = (control.focus_visible).then(|| crate::FocusVisualSpec::standard(rect, 3.0));
