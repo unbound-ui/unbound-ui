@@ -545,10 +545,10 @@ pub enum SettingsSidebarSurface {
     NavBg,
 }
 
-/// 设置侧栏模块尾部徽标（红点提示或数字计数徽标）。
+/// 设置侧栏模块尾部徽标（克制提示圆点或数字计数徽标）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsBadge {
-    /// 紧凑提示红点（例如待处理提醒或可用更新提示）。
+    /// 紧凑提示圆点（默认使用 `Token::ACCENT`，对齐 ADR-0121 克制提醒/可用更新语义）。
     Dot,
     /// 数字计数徽标（`0` 时自动隐藏，超过 `99` 显示 `"99+"`）。
     Count(usize),
@@ -1001,7 +1001,7 @@ pub trait SettingsRenderHooks {
         false
     }
 
-    /// 返回指定侧栏模块尾部展示的徽标（红点或数字计数）；返回 `None` 表示无徽标。
+    /// 返回指定侧栏模块尾部展示的徽标（提示圆点或数字计数）；返回 `None` 表示无徽标。
     fn module_badge(&self, _module_id: &SettingsModuleId) -> Option<SettingsBadge> {
         None
     }
@@ -2849,7 +2849,7 @@ pub fn render_settings_view(
     root_node
 }
 
-/// 渲染侧栏导航模块项尾部徽标（红点提示或数字计数徽标）。
+/// 渲染侧栏导航模块项尾部徽标（克制提示圆点或数字计数徽标）。
 fn render_sidebar_module_badge(ui: &mut ViewBuilder<'_>, item_key: u64, badge: SettingsBadge) {
     match badge {
         SettingsBadge::Dot => {
@@ -2857,7 +2857,7 @@ fn render_sidebar_module_badge(ui: &mut ViewBuilder<'_>, item_key: u64, badge: S
                 .width(Dim::px(8.0))
                 .height(Dim::px(8.0))
                 .radius(4.0)
-                .fill_token(u32::from(Token::ERROR.raw()));
+                .fill_token(u32::from(Token::ACCENT.raw()));
             dot_desc.flex_shrink = 0.0;
             ui.container(mix_key(item_key, 0xbad9_0001), dot_desc, |_| {});
         }
@@ -6999,7 +6999,24 @@ fn render_network_module(
                         } else {
                             rule.target.trim()
                         };
-                        let header_subtitle = format!("#{} · {target_summary}", rule.priority);
+                        let probe_status_segment = match &rule.probe_status {
+                            MirrorProbeStatus::Reachable { latency_ms } => {
+                                Some(format!("{latency_ms} ms"))
+                            }
+                            MirrorProbeStatus::Failed { .. } => {
+                                Some(strings.network_mirror_status_unreachable.to_owned())
+                            }
+                            MirrorProbeStatus::Probing => {
+                                Some(strings.network_mirror_status_probing.to_owned())
+                            }
+                            MirrorProbeStatus::Idle => None,
+                        };
+                        let header_subtitle = match probe_status_segment {
+                            Some(status) => {
+                                format!("#{} | {target_summary} | {status}", rule.priority)
+                            }
+                            None => format!("#{} | {target_summary}", rule.priority),
+                        };
 
                         let hosts_summary = if rule.source_hosts.is_empty() {
                             strings.network_mirror_hosts_any.to_owned()
@@ -7033,47 +7050,30 @@ fn render_network_module(
                             header_subtitle,
                             expanded,
                             |header_right| {
-                                // 头卡右侧内联区仅保留最多 3 个核心控件：精简状态徽标 + 测速按钮 + 启用开关。
+                                // 头卡右侧内联区：延迟/测速文案已合并进副标题管道文本，此处仅保留 6px 语义状态点 + 测速按钮 + 启用开关。
                                 header_right.row_start(mix_key(row_key, 0x1), 8.0, |ctrls| {
-                                    match &rule.probe_status {
+                                    let status_dot_token = match &rule.probe_status {
                                         MirrorProbeStatus::Reachable { latency_ms } => {
-                                            let variant = if *latency_ms < 300 {
-                                                BadgeVariant::Success
+                                            if *latency_ms < 300 {
+                                                Some(Token::SUCCESS)
                                             } else if *latency_ms < 1000 {
-                                                BadgeVariant::Warning
+                                                Some(Token::WARNING)
                                             } else {
-                                                BadgeVariant::Error
-                                            };
-                                            ctrls.badge(
-                                                mix_key(row_key, 0x2),
-                                                BadgeDesc::new(
-                                                    Rect::ZERO,
-                                                    format!("{latency_ms} ms"),
-                                                )
-                                                .variant(variant),
-                                            );
+                                                Some(Token::ERROR)
+                                            }
                                         }
-                                        MirrorProbeStatus::Failed { .. } => {
-                                            ctrls.badge(
-                                                mix_key(row_key, 0x2),
-                                                BadgeDesc::new(
-                                                    Rect::ZERO,
-                                                    strings.network_mirror_status_unreachable,
-                                                )
-                                                .variant(BadgeVariant::Error),
-                                            );
-                                        }
-                                        MirrorProbeStatus::Probing => {
-                                            ctrls.badge(
-                                                mix_key(row_key, 0x2),
-                                                BadgeDesc::new(
-                                                    Rect::ZERO,
-                                                    strings.network_mirror_status_probing,
-                                                )
-                                                .variant(BadgeVariant::Neutral),
-                                            );
-                                        }
-                                        MirrorProbeStatus::Idle => {}
+                                        MirrorProbeStatus::Failed { .. } => Some(Token::ERROR),
+                                        MirrorProbeStatus::Probing => Some(Token::ACCENT),
+                                        MirrorProbeStatus::Idle => None,
+                                    };
+                                    if let Some(dot_token) = status_dot_token {
+                                        let mut dot_desc = RawNodeDesc::container()
+                                            .width(Dim::px(6.0))
+                                            .height(Dim::px(6.0))
+                                            .radius(4.0)
+                                            .fill_token(u32::from(dot_token.raw()));
+                                        dot_desc.flex_shrink = 0.0;
+                                        ctrls.container(mix_key(row_key, 0x2), dot_desc, |_| {});
                                     }
 
                                     ctrls.unscoped(|ctrl_ui| {
@@ -7102,27 +7102,21 @@ fn render_network_module(
                                 });
                             },
                             |body| {
-                                // 子行 1：规则概览（内置/自定义来源徽标 + 完整匹配域名 + 详细测速/失败原因）。
+                                // 子行 1：规则概览（内置/自定义纯次级文本 + 完整匹配域名 + 详细测速/失败原因）。
                                 body.row(
                                     mix_key(row_key, 0x10),
                                     strings.network_mirror_overview_label,
                                     overview_subtitle,
                                     |right, _| {
-                                        let (badge_label, badge_variant) = if rule.builtin {
-                                            (
-                                                strings.network_mirror_builtin_badge,
-                                                BadgeVariant::Primary,
-                                            )
+                                        let origin_label = if rule.builtin {
+                                            strings.network_mirror_builtin_badge
                                         } else {
-                                            (
-                                                strings.network_mirror_custom_badge,
-                                                BadgeVariant::Neutral,
-                                            )
+                                            strings.network_mirror_custom_badge
                                         };
-                                        right.badge(
+                                        right.text_muted(
                                             mix_key(row_key, 0x1B),
-                                            BadgeDesc::new(Rect::ZERO, badge_label)
-                                                .variant(badge_variant),
+                                            origin_label,
+                                            typography::font_size::BODY,
                                         );
                                     },
                                 );
@@ -7245,7 +7239,7 @@ fn render_network_module(
                                     },
                                 );
 
-                                // 子行 6：纯内存实时改写预览条。
+                                // 子行 6：纯内存实时改写预览条（有效态静默无胶囊，异常态由下方子行 7 AlertDesc 承载）。
                                 let sample_url = rule.sample_origin_url();
                                 let preview_res = rule.preview_rewrite_checked(&sample_url);
                                 let preview_subtitle = match &preview_res {
@@ -7256,24 +7250,7 @@ fn render_network_module(
                                     mix_key(row_key, 0x15),
                                     strings.network_mirror_preview_label,
                                     preview_subtitle,
-                                    |right, _| {
-                                        let (badge_text, badge_var) = if preview_res.is_ok() {
-                                            (
-                                                strings.network_mirror_preview_valid,
-                                                BadgeVariant::Success,
-                                            )
-                                        } else {
-                                            (
-                                                strings.network_mirror_preview_invalid,
-                                                BadgeVariant::Warning,
-                                            )
-                                        };
-                                        right.badge(
-                                            mix_key(row_key, 0x16),
-                                            BadgeDesc::new(Rect::ZERO, badge_text)
-                                                .variant(badge_var),
-                                        );
-                                    },
+                                    |_, _| {},
                                 );
 
                                 // 子行 7（按需）：结构化校验错误提示条。
@@ -7379,7 +7356,7 @@ fn render_network_module(
     );
 }
 
-/// 渲染独立的下载/暂停进度状态卡（结构化 `ProgressDesc` + 字节/速率/ETA + 镜像与增量节省徽章）。
+/// 渲染独立的下载/暂停进度状态卡（结构化 `ProgressDesc` + 字节/速率/ETA + 管道文本镜像与增量节省指标）。
 #[allow(clippy::too_many_arguments)]
 fn render_update_progress_card(
     col: &mut ViewBuilder<'_>,
@@ -7396,35 +7373,30 @@ fn render_update_progress_card(
     active_delta: Option<&super::state::UpdateDeltaSummary>,
     is_paused: bool,
 ) {
+    let mirror_label = active_mirror_name
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(strings.updates_mirror_direct);
+    let mut subtitle_parts = Vec::with_capacity(3);
+    if !subtitle.trim().is_empty() {
+        subtitle_parts.push(subtitle.trim().to_owned());
+    }
+    subtitle_parts.push(mirror_label.to_owned());
+    if let Some(delta) = active_delta {
+        if delta.is_incremental && delta.saved_percent() > 0 {
+            subtitle_parts.push(format!("-{}%", delta.saved_percent()));
+        }
+    }
+    let combined_subtitle = subtitle_parts.join(" | ");
+
     col.settings_card(card_key, |card| {
-        card.row_with_icon(mix_key(card_key, 0x1), icon, title, subtitle, |right, _| {
-            right.row_start(mix_key(card_key, 0x2), 6.0, |badges| {
-                match active_mirror_name.map(str::trim).filter(|m| !m.is_empty()) {
-                    Some(mirror) => {
-                        badges.badge(
-                            mix_key(card_key, 0x3),
-                            BadgeDesc::new(Rect::ZERO, mirror).variant(BadgeVariant::Primary),
-                        );
-                    }
-                    None => {
-                        badges.badge(
-                            mix_key(card_key, 0x3),
-                            BadgeDesc::new(Rect::ZERO, strings.updates_mirror_direct)
-                                .variant(BadgeVariant::Neutral),
-                        );
-                    }
-                }
-                if let Some(delta) = active_delta {
-                    if delta.is_incremental && delta.saved_percent() > 0 {
-                        badges.badge(
-                            mix_key(card_key, 0x4),
-                            BadgeDesc::new(Rect::ZERO, format!("-{}%", delta.saved_percent()))
-                                .variant(BadgeVariant::Success),
-                        );
-                    }
-                }
-            });
-        });
+        card.row_with_icon(
+            mix_key(card_key, 0x1),
+            icon,
+            title,
+            combined_subtitle,
+            |_, _| {},
+        );
 
         card.custom_row(mix_key(card_key, 0x5), |row| {
             let mut progress_layout = RawNodeDesc::container()
@@ -8133,18 +8105,7 @@ fn render_updates_module(
                                 SettingsIconSlot::fluent(FluentIcon::Package),
                                 delta_title,
                                 delta_summary,
-                                |right, _| {
-                                    if delta.is_incremental && delta.saved_percent() > 0 {
-                                        right.badge(
-                                            mix_key(mod_key, 0x22),
-                                            BadgeDesc::new(
-                                                Rect::ZERO,
-                                                format!("-{}%", delta.saved_percent()),
-                                            )
-                                            .variant(BadgeVariant::Success),
-                                        );
-                                    }
-                                },
+                                |_, _| {},
                             );
 
                             group.unscoped(|ui| {
@@ -8649,11 +8610,10 @@ fn render_prompts_and_behavior_module(
                             }
                         }
 
-                        // 未注册残留旧键（或无合法动作列表）：回退只读文案 + 「清除」按钮。
+                        // 未注册残留旧键（或无合法动作列表）：回退只读文案 + 「清除」按钮（副标题已含 action_id，不再重复挂 Neutral 胶囊）。
                         let orphan_title = rec.prompt_id.clone();
                         let orphan_subtitle =
                             format!("{} · {}", strings.prompts_badge_unregistered, rec.action_id);
-                        let orphan_action_label = rec.action_id.clone();
                         let orphan_prompt_id = rec.prompt_id.clone();
                         let clear_key = settings_prompt_decision_clear_key(row_idx);
 
@@ -8664,23 +8624,15 @@ fn render_prompts_and_behavior_module(
                             orphan_subtitle,
                             is_hl,
                             |right, _| {
-                                right.row_start(mix_key(row_key, 0x1), 8.0, |ctrls| {
-                                    ctrls.badge(
-                                        mix_key(row_key, 0x2),
-                                        BadgeDesc::new(Rect::ZERO, orphan_action_label),
+                                right.unscoped(|ui| {
+                                    ui.button_action(
+                                        clear_key,
+                                        ButtonDesc::label(strings.prompts_btn_clear_one)
+                                            .variant(ButtonVariant::Secondary)
+                                            .size(ButtonSize::Sm)
+                                            .shell_icon(FluentIcon::Trash),
+                                        SettingsEvent::PromptDecisionForgotten(orphan_prompt_id),
                                     );
-                                    ctrls.unscoped(|ui| {
-                                        ui.button_action(
-                                            clear_key,
-                                            ButtonDesc::label(strings.prompts_btn_clear_one)
-                                                .variant(ButtonVariant::Secondary)
-                                                .size(ButtonSize::Sm)
-                                                .shell_icon(FluentIcon::Trash),
-                                            SettingsEvent::PromptDecisionForgotten(
-                                                orphan_prompt_id,
-                                            ),
-                                        );
-                                    });
                                 });
                             },
                         );
