@@ -101,6 +101,35 @@ fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
+/// 解析滚动容器在默认透明态与 `show_card_chrome` 卡片态下的 `(背景令牌, 边框令牌, 描边宽度)`。
+pub(crate) fn scroll_card_chrome_tokens(
+    show_card_chrome: bool,
+    state: ControlState,
+) -> (Token, Token, f32) {
+    if !show_card_chrome {
+        // 纯滚动容器默认透明无边框，保留外框图元槽位以维持 24 态恒定图元数。
+        return (Token::NONE, Token::NONE, 0.0);
+    }
+    let disabled = state.disabled;
+    let hovered = !disabled && state.phase == PointerPhase::Hovered;
+    let pressed = !disabled && state.phase == PointerPhase::Pressed;
+    let bg = if disabled {
+        Token::CONTROL_DISABLED_BG
+    } else {
+        Token::CARD_BG
+    };
+    let border = if disabled {
+        Token::CONTROL_DISABLED_BORDER
+    } else if state.selected {
+        Token::PRIMARY
+    } else if hovered || pressed {
+        Token::INPUT_BORDER_HOVER
+    } else {
+        Token::CARD_BORDER
+    };
+    (bg, border, 1.0)
+}
+
 /// 发射经典滚动视图容器图元（不含文本字形塑形）。
 #[must_use]
 pub fn emit_scroll_viewer(node: u64, desc: &ScrollViewerDesc, state: ControlState) -> WidgetOutput {
@@ -120,26 +149,8 @@ pub fn emit_scroll_viewer_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
     let hovered = !disabled && state.phase == PointerPhase::Hovered;
     let pressed = !disabled && state.phase == PointerPhase::Pressed;
 
-    let (panel_bg, panel_border, panel_border_width) = if desc.show_card_chrome {
-        let bg = if disabled {
-            Token::CONTROL_DISABLED_BG
-        } else {
-            Token::CARD_BG
-        };
-        let border = if disabled {
-            Token::CONTROL_DISABLED_BORDER
-        } else if state.selected {
-            Token::PRIMARY
-        } else if hovered || pressed {
-            Token::INPUT_BORDER_HOVER
-        } else {
-            Token::CARD_BORDER
-        };
-        (bg, border, 1.0)
-    } else {
-        // 纯滚动容器默认透明无边框，保留外框图元槽位以维持 24 态恒定图元数。
-        (Token::NONE, Token::NONE, 0.0)
-    };
+    let (panel_bg, panel_border, panel_border_width) =
+        scroll_card_chrome_tokens(desc.show_card_chrome, state);
     let row_bg = if disabled {
         Token::CONTROL_DISABLED_BG
     } else if pressed {

@@ -117,26 +117,8 @@ pub fn emit_scroll_presenter_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
     let hovered = !disabled && state.phase == PointerPhase::Hovered;
     let pressed = !disabled && state.phase == PointerPhase::Pressed;
 
-    let (viewport_bg, viewport_border, viewport_border_width) = if desc.show_card_chrome {
-        let bg = if disabled {
-            Token::CONTROL_DISABLED_BG
-        } else {
-            Token::CARD_BG
-        };
-        let border = if disabled {
-            Token::CONTROL_DISABLED_BORDER
-        } else if state.selected {
-            Token::PRIMARY
-        } else if hovered || pressed {
-            Token::INPUT_BORDER_HOVER
-        } else {
-            Token::CARD_BORDER
-        };
-        (bg, border, 1.0)
-    } else {
-        // 纯视口滚动容器默认透明无边框，保留外框图元槽位以维持 24 态恒定图元数。
-        (Token::NONE, Token::NONE, 0.0)
-    };
+    let (viewport_bg, viewport_border, viewport_border_width) =
+        crate::scroll_viewer::scroll_card_chrome_tokens(desc.show_card_chrome, state);
     let row_bg = if disabled {
         Token::CONTROL_DISABLED_BG
     } else if state.selected {

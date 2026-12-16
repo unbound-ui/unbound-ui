@@ -85,18 +85,9 @@ fn colors_match(a: Color, b: Color) -> bool {
         && (a.a - b.a).abs() <= 1e-3
 }
 
-/// 将单通道线性值转换为 sRGB 感知空间值。
-fn linear_to_srgb(v: f32) -> f32 {
-    let c = v.clamp(0.0, 1.0);
-    if c <= 0.003_130_8 {
-        12.92 * c
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    }
-}
-
 /// 计算线性 RGB 颜色在 sRGB 感知空间的相对亮度。
 fn perceptual_luma(c: Color) -> f32 {
+    use unbound_math::color::linear_to_srgb;
     0.2126 * linear_to_srgb(c.r) + 0.7152 * linear_to_srgb(c.g) + 0.0722 * linear_to_srgb(c.b)
 }
 
@@ -437,31 +428,30 @@ fn scroll_containers_are_transparent_by_default_and_preserve_24_state_shape() {
     // 24 态恒定图元数（含默认透明态与 opt-in 卡片态）。
     let states = all_24_states();
     assert_eq!(states.len(), 24);
-    for (label, count_fn) in [
-        (
-            "ScrollViewer(default)",
-            Box::new(|st| emit_scroll_viewer(1, &sv_default, st).primitives.len())
-                as Box<dyn Fn(ControlState) -> usize>,
-        ),
-        (
-            "ScrollViewer(card_chrome)",
-            Box::new(|st| emit_scroll_viewer(1, &sv_card, st).primitives.len()),
-        ),
-        (
-            "ScrollPresenter(default)",
-            Box::new(|st| emit_scroll_presenter(2, &sp_default, st).primitives.len()),
-        ),
-        (
-            "ScrollPresenter(card_chrome)",
-            Box::new(|st| emit_scroll_presenter(2, &sp_card, st).primitives.len()),
-        ),
-    ] {
-        let counts: Vec<usize> = states.iter().copied().map(&count_fn).collect();
+    fn assert_24_state_stable_shape(
+        label: &str,
+        states: &[ControlState],
+        mut count_fn: impl FnMut(ControlState) -> usize,
+    ) {
+        let counts: Vec<usize> = states.iter().copied().map(&mut count_fn).collect();
         assert!(
             counts.windows(2).all(|w| w[0] == w[1]),
             "{label} violated 24-state stable_shape invariant: {counts:?}"
         );
     }
+
+    assert_24_state_stable_shape("ScrollViewer(default)", &states, |st| {
+        emit_scroll_viewer(1, &sv_default, st).primitives.len()
+    });
+    assert_24_state_stable_shape("ScrollViewer(card_chrome)", &states, |st| {
+        emit_scroll_viewer(1, &sv_card, st).primitives.len()
+    });
+    assert_24_state_stable_shape("ScrollPresenter(default)", &states, |st| {
+        emit_scroll_presenter(2, &sp_default, st).primitives.len()
+    });
+    assert_24_state_stable_shape("ScrollPresenter(card_chrome)", &states, |st| {
+        emit_scroll_presenter(2, &sp_card, st).primitives.len()
+    });
 }
 
 #[test]

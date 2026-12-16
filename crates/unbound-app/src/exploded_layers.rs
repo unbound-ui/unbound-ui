@@ -229,62 +229,66 @@ pub fn is_transparent_placeholder_primitive(
             if prim.shadow_blur != 0 {
                 return false;
             }
-            if is_fill_color_visible(prim.fill_token_or_uv, flags, palette) {
+            if is_color_slot_visible(
+                prim.fill_token_or_uv,
+                flags,
+                PrimFlags::DIRECT_RGBA_FILL,
+                palette,
+            ) {
                 return false;
             }
             let border_visible = prim.border_width != 0
-                && is_border_color_visible(prim.border_token_or_tex, flags, palette);
+                && is_color_slot_visible(
+                    prim.border_token_or_tex,
+                    flags,
+                    PrimFlags::DIRECT_RGBA_BORDER,
+                    palette,
+                );
             !border_visible
         }
         PrimType::Stroke => {
             prim.border_width == 0
-                || !is_border_color_visible(prim.border_token_or_tex, flags, palette)
+                || !is_color_slot_visible(
+                    prim.border_token_or_tex,
+                    flags,
+                    PrimFlags::DIRECT_RGBA_BORDER,
+                    palette,
+                )
         }
         _ => false,
     }
 }
 
-fn is_fill_color_visible(fill_token_or_uv: u32, flags: u16, palette: &Palette) -> bool {
-    if flags & PrimFlags::DIRECT_RGBA_FILL.bits() != 0 {
-        let [_, _, _, a] = fill_token_or_uv.to_le_bytes();
-        return a > 0;
-    }
-    let raw = (fill_token_or_uv & 0xFFFF) as u16;
-    if raw == Token::NONE.raw() {
-        return false;
-    }
-    palette.color(Token::new(raw)).a > 0.001
-}
-
-fn is_border_color_visible(border_token_or_tex: u32, flags: u16, palette: &Palette) -> bool {
-    if flags & PrimFlags::DIRECT_RGBA_BORDER.bits() != 0 {
-        let [_, _, _, a] = border_token_or_tex.to_le_bytes();
-        return a > 0;
-    }
-    let raw = (border_token_or_tex & 0xFFFF) as u16;
-    if raw == Token::NONE.raw() {
-        return false;
-    }
-    palette.color(Token::new(raw)).a > 0.001
-}
-
-/// 判断图元是否为不透明背景表面，并返回其填充键与 sRGB 主色。
-fn background_surface_descriptor(
-    prim: &GpuPrimitiveInstance,
-    host_area: f32,
+fn is_color_slot_visible(
+    token_or_rgba: u32,
+    flags: u16,
+    direct_rgba_flag: PrimFlags,
     palette: &Palette,
-) -> Option<(u32, [u8; 4])> {
-    if prim.opacity() < 0.95 {
-        return None;
+) -> bool {
+    if flags & direct_rgba_flag.bits() != 0 {
+        let [_, _, _, a] = token_or_rgba.to_le_bytes();
+        return a > 0;
     }
+    let raw = (token_or_rgba & 0xFFFF) as u16;
+    if raw == Token::NONE.raw() {
+        return false;
+    }
+    palette.color(Token::new(raw)).a > 0.001
+}
+
+/// 解析不透明背景图元的填充键、有效 sRGB RGBA8 颜色与主题令牌（供爆炸视图与帧级重叠审计复用）。
+///
+/// 仅匹配非渐变/非棋盘/非内阴影的实心几何图元，且有效不透明度（颜色自身 Alpha × 图元 `opacity`）
+/// 必须达到 `min_alpha`，防止半透明主题令牌或半透明直接 RGBA 被误判为实底叠压。
+pub(crate) fn resolve_opaque_surface_fill(
+    prim: &GpuPrimitiveInstance,
+    palette: &Palette,
+    min_alpha: f32,
+) -> Option<(u32, [u8; 4], Option<Token>)> {
     if !matches!(
         prim.prim_type(),
         PrimType::RoundedRect | PrimType::Triangle | PrimType::ConcaveCorner
     ) {
-        return None;
-    }
-    let area = (prim.size[0].max(0.0)) * (prim.size[1].max(0.0));
-    if area < host_area * EXPLODED_BACKGROUND_COVERAGE_RATIO {
         return None;
     }
     let flags = (prim.prim_type_and_flags >> 16) as u16;
@@ -296,29 +300,50 @@ fn background_surface_descriptor(
     {
         return None;
     }
+    let prim_opacity = prim.opacity().clamp(0.0, 1.0);
     if flags & PrimFlags::DIRECT_RGBA_FILL.bits() != 0 {
+        let [r, g, b, a_raw] = prim.fill_token_or_uv.to_le_bytes();
+        let eff_a = (f32::from(a_raw) / 255.0) * prim_opacity;
+        if eff_a < min_alpha {
+            return None;
+        }
         return Some((
             0x8000_0000 | prim.fill_token_or_uv,
-            prim.fill_token_or_uv.to_le_bytes(),
+            [r, g, b, (eff_a * 255.0).round() as u8],
+            None,
         ));
     }
     let raw = (prim.fill_token_or_uv & 0xFFFF) as u16;
     if raw == Token::NONE.raw() {
         return None;
     }
-    Some((u32::from(raw), token_to_srgb8(palette, Token::new(raw))))
-}
-
-fn token_to_srgb8(palette: &Palette, token: Token) -> [u8; 4] {
+    let token = Token::new(raw);
     let [r, g, b, a] = palette.color(token).to_array();
+    let eff_a = a.clamp(0.0, 1.0) * prim_opacity;
+    if eff_a < min_alpha {
+        return None;
+    }
     let enc =
         |v: f32| (unbound_math::color::linear_to_srgb(v.clamp(0.0, 1.0)) * 255.0).round() as u8;
-    [
-        enc(r),
-        enc(g),
-        enc(b),
-        (a.clamp(0.0, 1.0) * 255.0).round() as u8,
-    ]
+    Some((
+        u32::from(raw),
+        [enc(r), enc(g), enc(b), (eff_a * 255.0).round() as u8],
+        Some(token),
+    ))
+}
+
+/// 判断图元是否为不透明背景表面，并返回其填充键与 sRGB 主色。
+fn background_surface_descriptor(
+    prim: &GpuPrimitiveInstance,
+    host_area: f32,
+    palette: &Palette,
+) -> Option<(u32, [u8; 4])> {
+    let area = (prim.size[0].max(0.0)) * (prim.size[1].max(0.0));
+    if area < host_area * EXPLODED_BACKGROUND_COVERAGE_RATIO {
+        return None;
+    }
+    let (fill_key, rgba, _) = resolve_opaque_surface_fill(prim, palette, 0.95)?;
+    Some((fill_key, rgba))
 }
 
 /// 把冗余同色背景层折叠进下层：重写全部层号侧表、层列表与层边界列表，保证
@@ -795,5 +820,44 @@ mod tests {
             serde_json::from_str(&layer_manifest_json(&manifest)).expect("valid manifest JSON");
         assert_eq!(parsed["overlapWarningCount"], 1);
         assert!(parsed["layers"][1]["sameColorOverlapWarning"].is_string());
+    }
+
+    #[test]
+    fn translucent_theme_token_and_direct_rgba_do_not_trigger_same_color_overlap_warning() {
+        let palette = Palette::new(
+            unbound_theme::ThemeKind::Dark,
+            &[(Token::HOVER, Color::new(0.25, 0.25, 0.25, 0.35))],
+        );
+        let viewport = Vec2::new(800.0, 600.0);
+
+        let token_l0 = prim(PrimType::RoundedRect, [800.0, 600.0], Token::HOVER, 1);
+        let token_l1 = prim(PrimType::RoundedRect, [800.0, 600.0], Token::HOVER, 2);
+
+        let mut direct_l2 = prim(PrimType::RoundedRect, [800.0, 600.0], Token::NONE, 3);
+        direct_l2.prim_type_and_flags |= u32::from(PrimFlags::DIRECT_RGBA_FILL.bits()) << 16;
+        direct_l2.fill_token_or_uv = u32::from_le_bytes([64, 64, 64, 128]);
+        let mut direct_l3 = direct_l2;
+        direct_l3.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(4, 1.0);
+
+        let prims = vec![token_l0, token_l1, direct_l2, direct_l3];
+        let host_layers = vec![0u32, 1, 2, 3];
+        let infos = analyze_exploded_layers(&prims, &host_layers, &[], &[], viewport, &palette);
+
+        assert_eq!(infos.len(), 4);
+        for info in &infos {
+            assert!(
+                !info.background_only,
+                "translucent surface on layer {} must not be treated as opaque background",
+                info.layer
+            );
+            assert!(
+                info.same_color_overlap_warning.is_none(),
+                "translucent surface on layer {} must not trigger opaque overlap warning: {:?}",
+                info.layer,
+                info.same_color_overlap_warning
+            );
+            assert!(info.overlap_source_layer.is_none());
+            assert!(!info.redundant_background);
+        }
     }
 }

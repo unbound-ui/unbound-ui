@@ -6,14 +6,14 @@
 //! 解析所有大面积不透明背景矩形的实际 sRGB RGBA8 颜色，并拦截任意几何大面积重叠且颜色相同
 //! 的冗余双层底板。
 
-use core::fmt;
+use core::fmt::{self, Write as _};
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags, PrimType};
+use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_math::Rect;
 use unbound_theme::{Palette, ThemeSet, Token};
 
-use crate::exploded_layers::is_transparent_placeholder_primitive;
+use crate::exploded_layers::{is_transparent_placeholder_primitive, resolve_opaque_surface_fill};
 use crate::{AppRuntime, Application};
 
 /// 帧级同色背景重叠检测配置。
@@ -172,7 +172,7 @@ impl SurfaceOverlapReport {
             self.filtered_placeholders
         );
         for (idx, item) in self.overlaps.iter().enumerate() {
-            out.push_str(&format!("  {}. {item}\n", idx + 1));
+            let _ = writeln!(out, "  {}. {item}", idx + 1);
         }
         out
     }
@@ -215,7 +215,7 @@ pub fn check_primitives_surface_overlaps(
                 continue;
             }
         }
-        let Some((rgba, token)) = resolve_opaque_surface_color(prim, palette, config.min_alpha)
+        let Some((_, rgba, token)) = resolve_opaque_surface_fill(prim, palette, config.min_alpha)
         else {
             continue;
         };
@@ -343,53 +343,6 @@ fn build_prim_node_lookup(
     lookup
 }
 
-fn resolve_opaque_surface_color(
-    prim: &GpuPrimitiveInstance,
-    palette: &Palette,
-    min_alpha: f32,
-) -> Option<([u8; 4], Option<Token>)> {
-    if !matches!(
-        prim.prim_type(),
-        PrimType::RoundedRect | PrimType::Triangle | PrimType::ConcaveCorner
-    ) {
-        return None;
-    }
-    let flags = (prim.prim_type_and_flags >> 16) as u16;
-    if flags
-        & (PrimFlags::GRADIENT_ANY.bits()
-            | PrimFlags::CHECKERBOARD.bits()
-            | PrimFlags::INNER_SHADOW.bits())
-        != 0
-    {
-        return None;
-    }
-    let prim_opacity = prim.opacity().clamp(0.0, 1.0);
-    if flags & PrimFlags::DIRECT_RGBA_FILL.bits() != 0 {
-        let [r, g, b, a_raw] = prim.fill_token_or_uv.to_le_bytes();
-        let eff_a = (f32::from(a_raw) / 255.0) * prim_opacity;
-        if eff_a < min_alpha {
-            return None;
-        }
-        return Some(([r, g, b, (eff_a * 255.0).round() as u8], None));
-    }
-    let raw = (prim.fill_token_or_uv & 0xFFFF) as u16;
-    if raw == Token::NONE.raw() {
-        return None;
-    }
-    let token = Token::new(raw);
-    let [r, g, b, a] = palette.color(token).to_array();
-    let eff_a = a.clamp(0.0, 1.0) * prim_opacity;
-    if eff_a < min_alpha {
-        return None;
-    }
-    let enc =
-        |v: f32| (unbound_math::color::linear_to_srgb(v.clamp(0.0, 1.0)) * 255.0).round() as u8;
-    Some((
-        [enc(r), enc(g), enc(b), (eff_a * 255.0).round() as u8],
-        Some(token),
-    ))
-}
-
 fn colors_match(a: [u8; 4], b: [u8; 4], tolerance: u8) -> bool {
     a[0].abs_diff(b[0]) <= tolerance
         && a[1].abs_diff(b[1]) <= tolerance
@@ -400,7 +353,7 @@ fn colors_match(a: [u8; 4], b: [u8; 4], tolerance: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unbound_gpu::data::CLIP_NONE;
+    use unbound_gpu::data::{CLIP_NONE, PrimType};
     use unbound_math::Color;
     use unbound_theme::ThemeKind;
 

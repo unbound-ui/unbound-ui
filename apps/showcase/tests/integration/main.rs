@@ -15,6 +15,7 @@ mod i18n_regression;
 mod runtime_migration;
 mod shell;
 mod showcase_audit_regression;
+mod surface_overlap;
 mod text_render;
 mod theme;
 mod tray;
