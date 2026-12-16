@@ -16,12 +16,14 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
+use super::{CustomMetric, PerfSeverity, PerformanceSnapshot};
+use crate::ergonomics::{
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome,
+};
 use crate::overlay::{
     ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, AcrylicPreset, BackdropRequest, Placement,
     TOOLTIP_VIEWPORT_MARGIN, acrylic_surface_primitives, place_adaptive_popup,
 };
-use super::{CustomMetric, PerfSeverity, PerformanceSnapshot};
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, OverlaySurface, PointerPhase, WidgetOutput};
 
@@ -249,7 +251,7 @@ pub struct PerfStatusBarStyle {
 }
 
 impl PerfStatusBarStyle {
-    /// 默认紧凑胶囊预设（高度 `24.0`，自动按 `height * 0.5` 计算胶囊圆角）。
+    /// 可选紧凑全圆胶囊预设（高度 `24.0`，自动按 `height * 0.5` 计算胶囊圆角）。
     #[must_use]
     pub const fn pill() -> Self {
         Self {
@@ -270,7 +272,7 @@ impl PerfStatusBarStyle {
         }
     }
 
-    /// 轻量化小圆角预设（圆角 `4.0`，与标准 Fluent 2 状态栏按钮一致）。
+    /// 默认轻量化小圆角预设（圆角 `4.0`、`normal_border = Token::NONE`，与标准 Fluent 2 状态栏按钮一致）。
     #[must_use]
     pub const fn subtle() -> Self {
         Self {
@@ -374,7 +376,7 @@ impl PerfStatusBarStyle {
 
 impl Default for PerfStatusBarStyle {
     fn default() -> Self {
-        Self::pill()
+        Self::subtle()
     }
 }
 
@@ -640,34 +642,24 @@ impl PerfStatusBarItemDesc {
         let dot = display_sev.dot_token();
         let is_alert = matches!(display_sev, PerfSeverity::Caution | PerfSeverity::Critical);
 
-        let (base_bg, mut border, text) = if is_alert {
-            (
-                display_sev.soft_surface_token(),
-                display_sev.border_token(),
-                display_sev.text_token(),
-            )
+        // 无论默认 `subtle()` 还是显式 `pill()`，告警态均不加高饱和彩色外描边与刺眼满底，
+        // 仅通过状态圆点与柔和语义文本提示，悬停/按下走标准中性表面令牌。
+        let text = if is_alert {
+            display_sev.text_token()
         } else {
-            (
-                self.style.normal_surface,
-                self.style.normal_border,
-                self.style.normal_text,
-            )
+            self.style.normal_text
         };
 
-        if state.focused {
-            border = Token::FOCUS_RING;
-        }
+        let border = if state.focused {
+            Token::FOCUS_RING
+        } else {
+            self.style.normal_border
+        };
 
         let bg = match state.phase {
             PointerPhase::Pressed => self.style.pressed_surface,
-            PointerPhase::Hovered => {
-                if is_alert {
-                    base_bg
-                } else {
-                    self.style.hover_surface
-                }
-            }
-            PointerPhase::Idle => base_bg,
+            PointerPhase::Hovered => self.style.hover_surface,
+            PointerPhase::Idle => self.style.normal_surface,
         };
 
         (dot, bg, border, text)
@@ -789,7 +781,10 @@ where
 
     let z = desc.z;
     let style = desc.style;
-    let radius = style.resolved_corner_radius().min(rect.size.y * 0.5).max(0.0);
+    let radius = style
+        .resolved_corner_radius()
+        .min(rect.size.y * 0.5)
+        .max(0.0);
     let (dot_token, bg_token, border_token, text_token) = desc.resolved_pill_tokens(state);
     let border_w = if border_token == Token::NONE {
         0.0
@@ -1326,11 +1321,11 @@ mod tests {
         let (dot_std, bg_std, border_std, text_std) =
             standard.resolved_pill_tokens(ControlState::default());
         assert_eq!(dot_std, Token::WARNING);
-        assert_eq!(bg_std, Token::WARNING_SOFT);
-        assert_eq!(border_std, Token::WARNING);
+        assert_eq!(bg_std, Token::STATUS_BAR_SURFACE);
+        assert_eq!(border_std, Token::NONE);
         assert_eq!(text_std, Token::WARNING);
 
-        // `ErrorsOnly` 下 Caution 在胶囊上降噪为低存在感正常态，但有效严重度保持 Caution。
+        // `ErrorsOnly` 下 Caution 在状态栏项上降噪为低存在感正常态，但有效严重度保持 Caution。
         let quiet = PerfStatusBarItemDesc::new(caution_snap)
             .with_noise_policy(PerfStatusNoisePolicy::ErrorsOnly);
         assert_eq!(quiet.effective_severity(), PerfSeverity::Caution);
@@ -1341,15 +1336,15 @@ mod tests {
         assert_eq!(border_q, Token::NONE);
         assert_eq!(text_q, Token::TEXT_SECONDARY);
 
-        // `Critical` 在 `ErrorsOnly` 下依然显示错误告警色。
+        // `Critical` 在 `ErrorsOnly` 下仅通过状态圆点与语义文本提示，无彩色描边与刺眼满底。
         let critical = PerfStatusBarItemDesc::new(active_snapshot(20.0, 16.666_666, 50.0))
             .with_noise_policy(PerfStatusNoisePolicy::ErrorsOnly);
         assert_eq!(critical.display_severity(), PerfSeverity::Critical);
         let (dot_c, bg_c, border_c, text_c) =
             critical.resolved_pill_tokens(ControlState::default());
         assert_eq!(dot_c, Token::ERROR);
-        assert_eq!(bg_c, Token::ERROR_SOFT);
-        assert_eq!(border_c, Token::ERROR);
+        assert_eq!(bg_c, Token::STATUS_BAR_SURFACE);
+        assert_eq!(border_c, Token::NONE);
         assert_eq!(text_c, Token::ERROR);
     }
 
@@ -1425,12 +1420,45 @@ mod tests {
 
     #[test]
     fn pill_tokens_and_presets_use_semantic_tokens() {
+        let default_style = PerfStatusBarStyle::default();
         let subtle = PerfStatusBarStyle::subtle();
+        assert_eq!(default_style, subtle);
         assert_eq!(subtle.corner_radius, Some(4.0));
+        assert_eq!(subtle.normal_border, Token::NONE);
         assert_eq!(subtle.resolved_corner_radius(), 4.0);
         let pill = PerfStatusBarStyle::pill();
         assert_eq!(pill.corner_radius, None);
         assert_eq!(pill.resolved_corner_radius(), pill.height * 0.5);
+
+        // 无论默认 `subtle()` 还是显式 `pill()`，Caution/Critical 告警态均无彩色描边/满底，
+        // 且悬停/按下走标准中性表面令牌。
+        for style in [subtle, pill] {
+            for (snap, expected_token) in [
+                (active_snapshot(13.5, 16.666_666, 74.0), Token::WARNING),
+                (active_snapshot(20.0, 16.666_666, 50.0), Token::ERROR),
+            ] {
+                let alert = PerfStatusBarItemDesc::new(snap).with_style(style);
+                let (dot, bg, border, text) = alert.resolved_pill_tokens(ControlState::default());
+                assert_eq!(dot, expected_token);
+                assert_eq!(bg, style.normal_surface);
+                assert_eq!(border, Token::NONE);
+                assert_eq!(text, expected_token);
+
+                let (_, hover_bg, hover_border, _) = alert.resolved_pill_tokens(ControlState {
+                    phase: PointerPhase::Hovered,
+                    ..ControlState::default()
+                });
+                assert_eq!(hover_bg, style.hover_surface);
+                assert_eq!(hover_border, Token::NONE);
+
+                let (_, pressed_bg, pressed_border, _) = alert.resolved_pill_tokens(ControlState {
+                    phase: PointerPhase::Pressed,
+                    ..ControlState::default()
+                });
+                assert_eq!(pressed_bg, style.pressed_surface);
+                assert_eq!(pressed_border, Token::NONE);
+            }
+        }
 
         let desc = PerfStatusBarItemDesc::new(PerformanceSnapshot::default()).with_style(subtle);
         let (dot_h, bg_h, _, _) = desc.resolved_pill_tokens(ControlState {
@@ -1548,7 +1576,11 @@ mod tests {
         assert_eq!(out.overlays.len(), 1);
         assert!(shaped_texts.iter().any(|t| t == &desc.labels.title));
         assert!(shaped_texts.iter().any(|t| t == &desc.labels.footer_hint));
-        assert!(!shaped_texts.iter().any(|t| t == &desc.labels.frame_time_label));
+        assert!(
+            !shaped_texts
+                .iter()
+                .any(|t| t == &desc.labels.frame_time_label)
+        );
     }
 
     #[test]
@@ -1690,11 +1722,17 @@ mod tests {
 
         // 底部提示必须保留且不被自定义分组穿透或覆盖。
         assert!(
-            flyout_boxes.iter().any(|(t, _)| t == &desc.labels.footer_hint),
+            flyout_boxes
+                .iter()
+                .any(|(t, _)| t == &desc.labels.footer_hint),
             "footer hint should remain visible when custom sections are truncated"
         );
         // 负值防护：不应出现 `-12` 或 `-16.0 ms`。
-        assert!(!flyout_boxes.iter().any(|(t, _)| t.contains("-12") || t.contains("-16.0")));
+        assert!(
+            !flyout_boxes
+                .iter()
+                .any(|(t, _)| t.contains("-12") || t.contains("-16.0"))
+        );
 
         for (label, b) in &flyout_boxes {
             assert!(
@@ -1767,7 +1805,11 @@ mod tests {
             },
         );
         assert_eq!(out.overlays.len(), 1);
-        assert!(flyout_boxes.iter().any(|(t, _)| t == &desc.labels.footer_hint));
+        assert!(
+            flyout_boxes
+                .iter()
+                .any(|(t, _)| t == &desc.labels.footer_hint)
+        );
         for (label, b) in &flyout_boxes {
             assert!(
                 b.origin.y >= flyout_rect.origin.y - 0.01
