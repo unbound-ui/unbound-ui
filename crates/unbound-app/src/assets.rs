@@ -318,6 +318,23 @@ pub enum ExternalTextureState {
     Released,
 }
 
+/// L2 静态标准 SDR 外部纹理零拷贝预览槽位（ADR-0131）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct StaticSdrPreviewSlot {
+    /// 对应托管外部纹理逻辑句柄。
+    pub handle: ExternalTextureHandle,
+    /// 已就绪的 GPU Bindless 外部纹理槽位号。
+    pub slot: u32,
+    /// 纹理物理宽度（像素）。
+    pub width: u32,
+    /// 纹理物理高度（像素）。
+    pub height: u32,
+    /// 是否按 sRGB 色彩空间采样。
+    pub srgb: bool,
+    /// 底层 Vulkan 图像是否为硬件 sRGB 格式。
+    pub hardware_srgb: bool,
+}
+
 /// 供窗口运行器在渲染前消费的外部纹理 GPU 操作队列项。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExternalTextureOp {
@@ -783,7 +800,7 @@ pub struct AssetHub {
     external_content_cache: FxHashMap<ContentHash128, ExternalContentEntry>,
     external_physical_refs: FxHashMap<ExternalTextureHandle, Vec<ExternalTextureHandle>>,
     next_snapshot_id: u64,
-    pending_snapshots: FxHashMap<u64, unbound_gpu::SharedSnapshotTexture>,
+    pending_snapshots: FxHashMap<u64, Arc<unbound_gpu::SharedSnapshotTexture>>,
     dirty_in_place_handles: Vec<ExternalTextureHandle>,
 }
 
@@ -847,24 +864,6 @@ impl AssetHub {
             pending_snapshots: FxHashMap::default(),
             dirty_in_place_handles: Vec::new(),
         }
-    }
-
-    /// 创建供只读隔离离屏沙盒使用的资产查询视图（ADR-0117）。
-    ///
-    /// 仅复制主资产中心的外部纹理与图集驻留只读查询表，不共享或回写任何操作队列、
-    /// 待提交快照或内容去重缓存，确保沙盒期间允许查询外部纹理就绪态且零写污染主资产表。
-    #[must_use]
-    pub(crate) fn readonly_sandbox_view(&self) -> Self {
-        let mut hub = Self::new();
-        hub.residency = self.residency.clone();
-        hub.external_textures = self.external_textures.clone();
-        hub.external_texture_labels = self.external_texture_labels.clone();
-        hub.blurred_slots = self.blurred_slots.clone();
-        hub.slot_generations = self.slot_generations.clone();
-        hub.gpu_device_luid = self.gpu_device_luid;
-        hub.next_id = self.next_id;
-        hub.next_external_id = self.next_external_id;
-        hub
     }
 
     /// 返回是否存在尚未被宿主渲染器提交或待重绘的外部纹理脏状态。
@@ -2116,13 +2115,21 @@ impl AssetHub {
         handle
     }
 
-    /// 将离屏光栅化生成的 [`unbound_gpu::SharedSnapshotTexture`] 绑定为托管外部纹理句柄。
+    /// 将离屏或主帧 ROI Blit 生成的 [`unbound_gpu::SharedSnapshotTexture`] 绑定为托管外部纹理句柄。
     ///
     /// 渲染宿主会在帧前自动将其注册到 Bindless 外部槽位并回写 [`ExternalTextureState::Ready`]；
     /// 后续可通过 [`Self::overwrite_shared_snapshot_texture`] 在同一槽位原地覆写。
     pub fn bind_shared_snapshot_texture(
         &mut self,
         snapshot: unbound_gpu::SharedSnapshotTexture,
+    ) -> ExternalTextureHandle {
+        self.bind_shared_snapshot_texture_arc(Arc::new(snapshot))
+    }
+
+    /// 将跨窗零拷贝共享的 `Arc<SharedSnapshotTexture>` 绑定为本窗托管外部纹理句柄。
+    pub fn bind_shared_snapshot_texture_arc(
+        &mut self,
+        snapshot: Arc<unbound_gpu::SharedSnapshotTexture>,
     ) -> ExternalTextureHandle {
         let handle = self.alloc_external_handle_id();
         let (width, height) = snapshot.physical_size();
@@ -2167,6 +2174,15 @@ impl AssetHub {
         &mut self,
         handle: ExternalTextureHandle,
         snapshot: unbound_gpu::SharedSnapshotTexture,
+    ) -> bool {
+        self.overwrite_shared_snapshot_texture_arc(handle, Arc::new(snapshot))
+    }
+
+    /// 使用跨窗零拷贝共享的 `Arc<SharedSnapshotTexture>` 原位覆写既有托管外部纹理句柄。
+    pub fn overwrite_shared_snapshot_texture_arc(
+        &mut self,
+        handle: ExternalTextureHandle,
+        snapshot: Arc<unbound_gpu::SharedSnapshotTexture>,
     ) -> bool {
         let Some(record) = self.external_textures.get(&handle).copied() else {
             return false;
@@ -2234,11 +2250,11 @@ impl AssetHub {
         }
     }
 
-    /// 取出暂存的离屏快照所有权供渲染宿主绑定或原位覆写。
+    /// 取出暂存的共享快照所有权供渲染宿主绑定或原位覆写。
     pub fn take_pending_snapshot(
         &mut self,
         snapshot_id: u64,
-    ) -> Option<unbound_gpu::SharedSnapshotTexture> {
+    ) -> Option<Arc<unbound_gpu::SharedSnapshotTexture>> {
         self.pending_snapshots.remove(&snapshot_id)
     }
 
@@ -2510,6 +2526,41 @@ impl AssetHub {
         self.external_textures
             .get(&handle)
             .is_some_and(|r| r.hardware_srgb)
+    }
+
+    /// 查询 L2 静态标准 SDR 外部纹理的零拷贝 Bindless 预览槽位（ADR-0131）。
+    ///
+    /// 仅当句柄处于 [`ExternalTextureState::Ready`] 且像素格式为标准 8-bit SDR
+    /// （`Rgba8Unorm` / `Bgra8Unorm`）时返回 `Some`；HDR（`Rgba16Float` / `R32Float`）与
+    /// `Pending` / `Failed` / `Released` 均返回 `None`。
+    #[must_use]
+    pub fn query_static_sdr_preview_slot(
+        &self,
+        handle: ExternalTextureHandle,
+    ) -> Option<StaticSdrPreviewSlot> {
+        let record = self.external_textures.get(&handle)?;
+        let ExternalTextureState::Ready {
+            slot,
+            width,
+            height,
+        } = record.state
+        else {
+            return None;
+        };
+        if !matches!(
+            record.format,
+            ExternalTextureFormat::Rgba8Unorm | ExternalTextureFormat::Bgra8Unorm
+        ) {
+            return None;
+        }
+        Some(StaticSdrPreviewSlot {
+            handle,
+            slot,
+            width,
+            height,
+            srgb: record.srgb,
+            hardware_srgb: record.hardware_srgb,
+        })
     }
 
     /// 取出并清空本帧待由窗口运行器执行的外部纹理 GPU 操作队列。

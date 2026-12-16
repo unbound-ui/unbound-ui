@@ -191,32 +191,6 @@ fn runtime_syncs_outline_metrics_and_focus_policy_to_collector_and_sandbox() {
         );
     }
 
-    // 离屏沙盒收集器同样继承运行期外框度量。
-    let snap = harness.runtime_mut().build_offscreen_sandbox_snapshot(
-        Vec2::new(400.0, 200.0),
-        |_state, ui| {
-            ui.add_with_layout(
-                RUNTIME_OUTLINE_PROBE_KEY,
-                RawNodeDesc::container().size(120.0, 60.0),
-                SelectedOutlineProbeWidget { radius: 8.0 },
-            );
-        },
-    );
-    let sb_sel = find_stroke_by_token(&snap.primitives, Token::PRIMARY)
-        .expect("sandbox snapshot must emit selected outset outline");
-    assert!(
-        approx_eq(
-            f16::f16_to_f32(sb_sel.border_width),
-            expected_metrics.selection_outline_width,
-            0.05
-        ),
-        "sandbox collector must inherit runtime outline_metrics"
-    );
-    assert!(
-        approx_eq(f16::unpack_radii(sb_sel.corner_radii)[0], 13.5, 0.15),
-        "sandbox collector must resolve concentric outer radius with runtime metrics"
-    );
-
     // 切换 FocusVisualPolicy::Never 后仅抑制焦点环，绝不隐藏选中外框。
     harness
         .runtime_mut()

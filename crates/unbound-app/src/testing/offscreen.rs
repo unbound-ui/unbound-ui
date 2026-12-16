@@ -275,7 +275,8 @@ pub struct OffscreenTestHarness<A: Application> {
             unbound_gpu::TextureAddressMode,
         ),
     >,
-    bound_snapshots: FxHashMap<ExternalTextureHandle, unbound_gpu::SharedSnapshotTexture>,
+    bound_snapshots:
+        FxHashMap<ExternalTextureHandle, std::sync::Arc<unbound_gpu::SharedSnapshotTexture>>,
     blur_tracker: unbound_gpu::TextureBlurSlotTracker,
     bc7_fallback_pages: FxHashMap<AtlasPageId, (u32, Vec<u8>)>,
     bc7_fallback_standalone: FxHashMap<AssetId, u32>,
@@ -664,57 +665,6 @@ impl<A: Application> OffscreenTestHarness<A> {
         self.last_gpu_full_redraw_reason
     }
 
-    /// 按宿主容器键从最近帧 `Scene` 截取子树并执行 GPU 超采线性降采样捕获（不二次触发 `view()`）。
-    pub fn capture_subtree_snapshot_offscreen(
-        &mut self,
-        key: u64,
-        supersample_scale: f32,
-        feather: unbound_gpu::SnapshotFeather,
-    ) -> Result<Option<unbound_gpu::SharedSnapshotTexture>, String> {
-        let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(renderer) = self.renderer.as_mut() else {
-            return Err("offscreen renderer already destroyed".to_string());
-        };
-        let dpi_scale = self.runtime.context().effective_scale();
-        self.runtime
-            .capture_subtree_snapshot_offscreen(
-                renderer,
-                key,
-                dpi_scale,
-                supersample_scale,
-                feather,
-            )
-            .map_err(|e| e.to_string())
-    }
-
-    /// 在只读隔离的离屏 `ViewBuilder` 沙盒中构建单页场景并执行 GPU 超采线性降采样捕获。
-    pub fn capture_offscreen_sandbox_snapshot<F>(
-        &mut self,
-        viewport: Vec2,
-        supersample_scale: f32,
-        feather: unbound_gpu::SnapshotFeather,
-        build_view: F,
-    ) -> Result<unbound_gpu::SharedSnapshotTexture, String>
-    where
-        F: FnOnce(&A::State, &mut crate::ViewBuilder<'_>),
-    {
-        let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(renderer) = self.renderer.as_mut() else {
-            return Err("offscreen renderer already destroyed".to_string());
-        };
-        let dpi_scale = self.runtime.context().effective_scale();
-        self.runtime
-            .capture_offscreen_sandbox_snapshot(
-                renderer,
-                viewport,
-                dpi_scale,
-                supersample_scale,
-                feather,
-                build_view,
-            )
-            .map_err(|e| e.to_string())
-    }
-
     /// 推进并离屏渲染单帧，同步全部纹理/3D 视口资源并回读 RGBA8 像素。
     pub fn render_frame(&mut self, dt: f32) -> Result<RgbaImage, String> {
         if let Some(hook) = self.on_before_render.as_mut() {
@@ -722,16 +672,14 @@ impl<A: Application> OffscreenTestHarness<A> {
         }
         if let Some(hook) = self.on_before_render_context.as_mut() {
             let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-            let snapshot_host = self
-                .renderer
-                .as_mut()
-                .map(crate::OffscreenSnapshotHost::new);
-            let mut render_ctx = crate::BeforeRenderContext::new(&mut self.runtime, snapshot_host);
+            let has_gpu = self.renderer.is_some();
+            let mut render_ctx = crate::BeforeRenderContext::new(&mut self.runtime, has_gpu);
             let dirty = hook(&mut render_ctx);
             if dirty != crate::DirtyFlags::NONE {
                 self.runtime.mark(dirty);
             }
         }
+        let _ = self.runtime.sync_snapshot_cache_pool();
 
         let prev_revision = self.runtime.scene_revision();
         let _ = self.runtime.tick_with_clock(dt, dt);
@@ -869,6 +817,13 @@ impl<A: Application> OffscreenTestHarness<A> {
             } else {
                 report.diff.ranges()
             };
+            if let Some(pool) = self.runtime.snapshot_cache_pool() {
+                pool.flush_retired_to_renderer(&mut renderer);
+            }
+            let pending_roi_ticket = self.runtime.take_pending_post_frame_roi_capture();
+            if let Some(ticket) = pending_roi_ticket {
+                renderer.request_post_frame_roi_capture(ticket.request);
+            }
             let (scene_data, render_captures) = self.runtime.scene_and_render_captures_mut();
             let scene = crate::scene_upload_with_canvas_camera(
                 scene_data,
@@ -973,6 +928,13 @@ impl<A: Application> OffscreenTestHarness<A> {
                     .map_err(|e| e.to_string())?;
             } else {
                 renderer.render(&scene).map_err(|e| e.to_string())?;
+            }
+            if let Some(ticket) = pending_roi_ticket
+                && let Some(roi_result) = renderer.take_post_frame_roi_capture()
+            {
+                let _ = self
+                    .runtime
+                    .finish_post_frame_roi_capture(ticket, roi_result);
             }
             self.last_gpu_render_damage = renderer.last_frame_render_damage();
             self.last_gpu_full_redraw_reason = renderer.last_frame_full_redraw_reason();
@@ -1341,7 +1303,9 @@ impl<A: Application> OffscreenTestHarness<A> {
                                 if let Some(old_snap) =
                                     self.bound_snapshots.insert(handle, snapshot)
                                 {
-                                    renderer.retire_shared_snapshot_texture(old_snap);
+                                    crate::snapshot_cache_pool::SnapshotCachePool::retire_arc_to_renderer(
+                            renderer, old_snap,
+                        );
                                 }
                                 for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
                                     let _ = renderer.release_external_texture(blur_slot);
@@ -1354,7 +1318,7 @@ impl<A: Application> OffscreenTestHarness<A> {
                                     .commit_external_texture_slot(handle, Ok(slot));
                             }
                             Err(error) => {
-                                renderer.retire_shared_snapshot_texture(snapshot);
+                                crate::snapshot_cache_pool::SnapshotCachePool::retire_arc_to_renderer(renderer, snapshot);
                                 self.runtime.asset_hub_mut().commit_external_texture_slot(
                                     handle,
                                     Err(format!("{error:?}")),
@@ -1381,7 +1345,9 @@ impl<A: Application> OffscreenTestHarness<A> {
                                 if let Some(old_snap) =
                                     self.bound_snapshots.insert(handle, snapshot)
                                 {
-                                    renderer.retire_shared_snapshot_texture(old_snap);
+                                    crate::snapshot_cache_pool::SnapshotCachePool::retire_arc_to_renderer(
+                            renderer, old_snap,
+                        );
                                 }
                                 self.runtime
                                     .asset_hub_mut()
@@ -1389,7 +1355,7 @@ impl<A: Application> OffscreenTestHarness<A> {
                                 needs_rebuild = true;
                             }
                             Err(error) => {
-                                renderer.retire_shared_snapshot_texture(snapshot);
+                                crate::snapshot_cache_pool::SnapshotCachePool::retire_arc_to_renderer(renderer, snapshot);
                                 self.runtime.asset_hub_mut().commit_external_texture_slot(
                                     handle,
                                     Err(format!("{error:?}")),
@@ -1401,7 +1367,9 @@ impl<A: Application> OffscreenTestHarness<A> {
                 }
                 ManagedExternalTextureOp::Release { handle } => {
                     if let Some(old_snap) = self.bound_snapshots.remove(&handle) {
-                        renderer.retire_shared_snapshot_texture(old_snap);
+                        crate::snapshot_cache_pool::SnapshotCachePool::retire_arc_to_renderer(
+                            renderer, old_snap,
+                        );
                     }
                     if let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.remove(&handle) {
                         for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
@@ -1935,7 +1903,10 @@ impl<A: Application> Drop for OffscreenTestHarness<A> {
                 .render_captures_mut()
                 .on_window_closed(Some(&gpu));
             for (_, snap) in self.bound_snapshots.drain() {
-                renderer.retire_shared_snapshot_texture(snap);
+                crate::snapshot_cache_pool::SnapshotCachePool::retire_arc_to_renderer(
+                    &mut renderer,
+                    snap,
+                );
             }
             renderer.destroy();
         } else {

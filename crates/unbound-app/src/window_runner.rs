@@ -601,13 +601,14 @@ pub struct WindowedRunner<A: Application> {
     /// Agent 操作界面时既不抢真实鼠标，也不会把渲染栈的线程约束
     /// 传染给业务代码。
     on_frame: Option<FrameHook<A>>,
-    /// 每帧开始时的可选受管帧前渲染上下文回调（对称暴露 `AppRuntime` 与 `OffscreenSnapshotHost`）。
+    /// 每帧开始时的可选受管帧前渲染上下文回调（对称暴露 `AppRuntime` 与主帧后 ROI Blit 捕获调度）。
     on_before_render_context: Option<SingleWindowBeforeRenderContextHook<A>>,
     /// 窗口外观意图账本。
     appearance: WindowAppearance,
     /// 已上传至当前渲染器的外部纹理句柄映射：`handle -> (slot, width, height, srgb)`。
     external_gpu_slots: ExternalGpuSlotMap,
-    bound_snapshots: FxHashMap<crate::ExternalTextureHandle, unbound_gpu::SharedSnapshotTexture>,
+    bound_snapshots:
+        FxHashMap<crate::ExternalTextureHandle, Arc<unbound_gpu::SharedSnapshotTexture>>,
     /// 外部纹理与视频表面零拷贝 GPU 高斯模糊槽位复用跟踪器。
     blur_tracker: unbound_gpu::TextureBlurSlotTracker,
     /// 非 BC7 硬件降级路径下的 RGBA8 图集页缓冲：`page_id -> (bindless_slot, rgba_canvas)`。
@@ -2313,6 +2314,7 @@ impl<A: Application> WindowedRunner<A> {
     pub(crate) fn invalidate_gpu_state_for_device_lost(&mut self) {
         self.external_gpu_slots.clear();
         self.bound_snapshots.clear();
+        self.runtime.on_snapshot_pool_device_lost();
         self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
         self.bc7_fallback_pages.clear();
         self.bc7_fallback_standalone.clear();
@@ -2470,6 +2472,7 @@ impl<A: Application> WindowedRunner<A> {
                     "gpu_recovery",
                     "single_window_recovered",
                 );
+                self.runtime.on_snapshot_pool_device_recovered();
                 renderer.demote_video_upload_to_async_staging();
                 let video_tier = renderer.video_upload_capabilities().active_tier;
                 self.runtime
@@ -3801,16 +3804,14 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             callback(&mut self.runtime);
         }
         if let Some(callback) = self.on_before_render_context.as_mut() {
-            let snapshot_host = self
-                .renderer
-                .as_mut()
-                .map(crate::OffscreenSnapshotHost::new);
-            let mut render_ctx = crate::BeforeRenderContext::new(&mut self.runtime, snapshot_host);
+            let has_gpu = self.renderer.is_some();
+            let mut render_ctx = crate::BeforeRenderContext::new(&mut self.runtime, has_gpu);
             let dirty = callback(&mut render_ctx);
             if dirty != crate::DirtyFlags::NONE {
                 self.runtime.mark(dirty);
             }
         }
+        let _ = self.runtime.sync_snapshot_cache_pool();
 
         let mut should_exit_after_first_present = false;
         if !self.first_frame_presented {
@@ -4018,6 +4019,13 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                             Vec::new()
                         };
                         self.runtime.sync_renderer_exploded_view(renderer);
+                        if let Some(pool) = self.runtime.snapshot_cache_pool() {
+                            pool.flush_retired_to_renderer(renderer);
+                        }
+                        let pending_roi_ticket = self.runtime.take_pending_post_frame_roi_capture();
+                        if let Some(ticket) = pending_roi_ticket {
+                            renderer.request_post_frame_roi_capture(ticket.request);
+                        }
                         let (scene_data, render_captures) =
                             self.runtime.scene_and_render_captures_mut();
                         let capture_node_spans = if capture_armed {
@@ -4087,6 +4095,14 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                     false
                                 }
                                 Ok((_, dmg)) => {
+                                    if let Some(ticket) = pending_roi_ticket
+                                        && let Some(roi_result) =
+                                            renderer.take_post_frame_roi_capture()
+                                    {
+                                        let _ = self
+                                            .runtime
+                                            .finish_post_frame_roi_capture(ticket, roi_result);
+                                    }
                                     present_damage = dmg;
                                     self.frame_dropped = false;
                                     let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
@@ -4475,7 +4491,7 @@ pub fn run_windowed_with_before_render_context<A: Application + 'static>(
             app,
             &config,
             Some(Box::new(move |runtime| {
-                let mut render_ctx = crate::BeforeRenderContext::new(runtime, None);
+                let mut render_ctx = crate::BeforeRenderContext::new(runtime, false);
                 let dirty = hook(&mut render_ctx);
                 if dirty != crate::DirtyFlags::NONE {
                     runtime.mark(dirty);

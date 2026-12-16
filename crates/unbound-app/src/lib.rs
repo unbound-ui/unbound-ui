@@ -222,6 +222,7 @@ pub mod scheduler;
 pub mod settings;
 pub mod settings_archetypes;
 pub(crate) mod shell_context_menu;
+pub mod snapshot_cache_pool;
 pub mod splash;
 pub mod startup_trace;
 pub mod state_store;
@@ -283,6 +284,7 @@ pub use appearance::{
     apply_appearance_diff_to_platform, apply_appearance_diff_to_window, backdrop_channel_request,
     dwm_material_to_platform,
 };
+pub use assets::StaticSdrPreviewSlot;
 pub use assets::{
     AssetHub, AssetResidency, ExternalTextureHandle, ExternalTextureOp, ExternalTextureState,
     ManagedExternalTextureOp, TextureBlurRequest,
@@ -416,6 +418,17 @@ pub use settings::{
     SettingsListToolbar, SettingsPage, SettingsSection, SettingsUpdateHero,
     format_settings_metadata, overflow_menu_item_key, overflow_menu_popup_key,
     reduce_reorderable_list_event, select_option_key, select_popup_key,
+};
+pub use snapshot_cache_pool::{
+    ActiveCaptureInput, ActivePreviewCaptureConfig, ActivePreviewCaptureScheduler,
+    CaptureScheduleDecision, CaptureSkipReason, DEFAULT_ACTIVE_HOVER_OR_PLAYBACK_MIN_INTERVAL_MS,
+    DEFAULT_ACTIVE_STABLE_DELAY_MS, DEFAULT_DIRTY_CAPTURE_MIN_INTERVAL_MS,
+    DEFAULT_SNAPSHOT_POOL_MAX_BYTES, MAX_SNAPSHOT_POOL_SLOTS, MemoryPressureBudgetCallback,
+    PostFrameRoiCaptureTicket, PreviewCaptureGate, ResolvedPreviewTexture, ResolvedSnapshotHandle,
+    SNAPSHOT_BYTES_PER_PIXEL, SnapshotCacheHit, SnapshotCacheKey, SnapshotCachePool,
+    SnapshotCachePoolConfig, SnapshotCachePoolStats, SnapshotEntryStatus, SnapshotEnvironment,
+    SnapshotInsertOutcome, WindowSnapshotPoolBinding, WindowSnapshotSyncReport,
+    dpi_scale_to_bucket, viewport_to_bucket,
 };
 pub use startup_trace::{
     ARG_EXIT_AFTER_FIRST_PRESENT, ARG_STARTUP_TRACE, ENV_EXIT_AFTER_FIRST_PRESENT,
@@ -17368,84 +17381,20 @@ struct NativePopupAnchorSuppress {
     dismissed_at: f64,
 }
 
-/// 受管离屏快照宿主句柄（ADR-0117）。
+/// 单窗、多窗与离屏测试宿主对称暴露的帧前渲染上下文（ADR-0131）。
 ///
-/// 内部封装底层渲染器可变借用，严禁向外泄露裸 `Renderer` 或 Vulkan 句柄；
-/// 仅对外提供主窗子树离屏捕获与后台页只读沙盒捕获两项受管能力。
-pub struct OffscreenSnapshotHost<'a> {
-    renderer: &'a mut unbound_gpu::Renderer,
-}
-
-impl<'a> OffscreenSnapshotHost<'a> {
-    pub(crate) fn new(renderer: &'a mut unbound_gpu::Renderer) -> Self {
-        Self { renderer }
-    }
-
-    /// 按宿主容器键从最近帧 `Scene` 截取子树并执行 GPU 超采线性降采样捕获（不二次触发 `app.view()`）。
-    ///
-    /// # Errors
-    /// 当离屏图像分配或 GPU 命令提交失败时返回 [`unbound_gpu::GpuError`]。
-    pub fn capture_subtree_offscreen<A: Application>(
-        &mut self,
-        runtime: &AppRuntime<A>,
-        key: u64,
-        supersample_scale: f32,
-        feather: unbound_gpu::SnapshotFeather,
-    ) -> Result<Option<unbound_gpu::SharedSnapshotTexture>, unbound_gpu::GpuError> {
-        let dpi_scale = runtime.context().effective_scale();
-        runtime.capture_subtree_snapshot_offscreen(
-            self.renderer,
-            key,
-            dpi_scale,
-            supersample_scale,
-            feather,
-        )
-    }
-
-    /// 在只读隔离的离屏 `ViewBuilder` 沙盒中构建单页场景并执行 GPU 超采线性降采样捕获。
-    ///
-    /// # Errors
-    /// 当图集上传、离屏图像分配或 GPU 命令提交失败时返回 [`unbound_gpu::GpuError`]。
-    pub fn capture_sandbox_offscreen<A: Application, F>(
-        &mut self,
-        runtime: &mut AppRuntime<A>,
-        viewport: Vec2,
-        supersample_scale: f32,
-        feather: unbound_gpu::SnapshotFeather,
-        build_view: F,
-    ) -> Result<unbound_gpu::SharedSnapshotTexture, unbound_gpu::GpuError>
-    where
-        F: FnOnce(&A::State, &mut ViewBuilder<'_>),
-    {
-        let dpi_scale = runtime.context().effective_scale();
-        runtime.capture_offscreen_sandbox_snapshot(
-            self.renderer,
-            viewport,
-            dpi_scale,
-            supersample_scale,
-            feather,
-            build_view,
-        )
-    }
-}
-
-/// 单窗、多窗与离屏测试宿主对称暴露的帧前渲染上下文（ADR-0117）。
-///
-/// 统一承载当前窗口 [`AppRuntime`] 与可选 [`OffscreenSnapshotHost`]，
-/// 使业务层在帧前钩子中按需触发受管离屏快照捕获，且全程无法触碰裸渲染器。
+/// 统一承载当前窗口 [`AppRuntime`] 与 GPU 渲染器就绪标记，供应用层在帧前钩子中
+/// 调度主帧后 ROI GPU Blit 捕获请求，全程严禁暴露裸渲染器或 Vulkan 句柄。
 pub struct BeforeRenderContext<'a, A: Application> {
     runtime: &'a mut AppRuntime<A>,
-    snapshot_host: Option<OffscreenSnapshotHost<'a>>,
+    has_gpu_renderer: bool,
 }
 
 impl<'a, A: Application> BeforeRenderContext<'a, A> {
-    pub(crate) fn new(
-        runtime: &'a mut AppRuntime<A>,
-        snapshot_host: Option<OffscreenSnapshotHost<'a>>,
-    ) -> Self {
+    pub(crate) fn new(runtime: &'a mut AppRuntime<A>, has_gpu_renderer: bool) -> Self {
         Self {
             runtime,
-            snapshot_host,
+            has_gpu_renderer,
         }
     }
 
@@ -17460,58 +17409,21 @@ impl<'a, A: Application> BeforeRenderContext<'a, A> {
         self.runtime
     }
 
-    /// 当前宿主是否已就绪受管离屏快照能力（无头纯逻辑模式或渲染器尚未创建时为 `false`）。
+    /// 当前宿主是否已就绪 GPU 渲染器（无头纯逻辑模式或渲染器尚未创建时为 `false`）。
     #[must_use]
-    pub const fn has_snapshot_host(&self) -> bool {
-        self.snapshot_host.is_some()
+    pub const fn has_gpu_renderer(&self) -> bool {
+        self.has_gpu_renderer
     }
 
-    /// 拆分可变借用为运行时与受管离屏快照宿主，便于在单次帧前回调内交替读写状态与触发捕获。
-    pub fn split_mut(&mut self) -> (&mut AppRuntime<A>, Option<&mut OffscreenSnapshotHost<'a>>) {
-        (self.runtime, self.snapshot_host.as_mut())
-    }
-
-    /// 通过受管离屏快照宿主从最近帧 `Scene` 截取子树并降采样捕获（无可用渲染器时返回 `Ok(None)`）。
+    /// 向本帧渲染末端排入一次主帧后 ROI GPU Blit 降采样捕获票据。
     ///
-    /// # Errors
-    /// 当离屏图像分配或 GPU 命令提交失败时返回 [`unbound_gpu::GpuError`]。
-    pub fn capture_subtree_offscreen(
-        &mut self,
-        key: u64,
-        supersample_scale: f32,
-        feather: unbound_gpu::SnapshotFeather,
-    ) -> Result<Option<unbound_gpu::SharedSnapshotTexture>, unbound_gpu::GpuError> {
-        let Some(host) = self.snapshot_host.as_mut() else {
-            return Ok(None);
-        };
-        host.capture_subtree_offscreen(self.runtime, key, supersample_scale, feather)
-    }
-
-    /// 通过受管离屏快照宿主在只读隔离沙盒中构建并降采样捕获页面快照（无可用渲染器时返回 `Ok(None)`）。
-    ///
-    /// # Errors
-    /// 当图集上传、离屏图像分配或 GPU 命令提交失败时返回 [`unbound_gpu::GpuError`]。
-    pub fn capture_sandbox_offscreen<F>(
-        &mut self,
-        viewport: Vec2,
-        supersample_scale: f32,
-        feather: unbound_gpu::SnapshotFeather,
-        build_view: F,
-    ) -> Result<Option<unbound_gpu::SharedSnapshotTexture>, unbound_gpu::GpuError>
-    where
-        F: FnOnce(&A::State, &mut ViewBuilder<'_>),
-    {
-        let Some(host) = self.snapshot_host.as_mut() else {
-            return Ok(None);
-        };
-        host.capture_sandbox_offscreen(
-            self.runtime,
-            viewport,
-            supersample_scale,
-            feather,
-            build_view,
-        )
-        .map(Some)
+    /// 若当前宿主无可用 GPU 渲染器，则直接返回 `false` 不排队。
+    pub fn request_post_frame_roi_capture(&mut self, ticket: PostFrameRoiCaptureTicket) -> bool {
+        if !self.has_gpu_renderer {
+            return false;
+        }
+        self.runtime.request_post_frame_roi_capture(ticket);
+        true
     }
 }
 
@@ -17569,6 +17481,15 @@ pub struct AppRuntime<A: Application> {
     glyph_cache: GlyphCache,
     icon_atlas: unbound_icons::IconAtlas,
     asset_hub: AssetHub,
+    /// 可选挂接的进程级跨窗共享托管快照缓存池窗口绑定器（ADR-0131）。
+    snapshot_cache_pool: Option<WindowSnapshotPoolBinding>,
+    /// 本帧待向渲染器排入的主帧后 ROI Blit 捕获票据。
+    pending_post_frame_roi_capture: Option<PostFrameRoiCaptureTicket>,
+    /// 未挂接托管快照池时暂存的最近一次主帧后 ROI Blit 捕获产物。
+    completed_post_frame_roi_capture: Option<(
+        PostFrameRoiCaptureTicket,
+        unbound_gpu::PostFrameRoiCaptureResult,
+    )>,
     pending: Vec<PendingWidget>,
     mounted_widgets: FxHashMap<u64, (Rect, Arc<dyn ErasedUiWidget>)>,
     /// 本帧活跃可步进控件键索引表（仅收录 `tick(0.0)` 声明保活的控件，ADR-0107）。
@@ -18028,6 +17949,9 @@ impl<A: Application> AppRuntime<A> {
             glyph_cache: GlyphCache::new(),
             icon_atlas: unbound_icons::IconAtlas::new(),
             asset_hub: AssetHub::new(),
+            snapshot_cache_pool: None,
+            pending_post_frame_roi_capture: None,
+            completed_post_frame_roi_capture: None,
             pending: Vec::new(),
             mounted_widgets: FxHashMap::default(),
             active_tick_widgets: Vec::new(),
@@ -20627,394 +20551,128 @@ impl<A: Application> AppRuntime<A> {
         rasterize_drag_snapshot_composite(renderer, &composite, dpi_scale).map(Some)
     }
 
-    /// 按宿主容器键从最近帧 `Scene` 截取子树，并以指定超采倍率经 `vkCmdBlitImage(LINEAR)`
-    /// 降采样输出至目标物理尺寸 [`unbound_gpu::SharedSnapshotTexture`]（不二次触发 `app.view()`）。
+    /// 挂接进程级跨窗共享托管 [`SnapshotCachePool`]（ADR-0131）。
     ///
-    /// 若当前 `Scene` 中未找到 `key` 对应子树，返回 `Ok(None)`。
-    ///
-    /// # Errors
-    /// 当离屏图像分配或 GPU 命令提交失败时返回 [`unbound_gpu::GpuError`]。
-    pub fn capture_subtree_snapshot_offscreen(
-        &self,
-        renderer: &mut unbound_gpu::Renderer,
-        key: u64,
-        dpi_scale: f32,
-        supersample_scale: f32,
-        feather: unbound_gpu::SnapshotFeather,
-    ) -> Result<Option<unbound_gpu::SharedSnapshotTexture>, unbound_gpu::GpuError> {
-        let Some(snap) = self.capture_element_snapshot(key) else {
-            return Ok(None);
-        };
-        let scene = snap.to_scene_upload(1, dpi_scale);
-        let tex = renderer.rasterize_primitives_offscreen_supersampled(
-            &scene,
-            [snap.size.x, snap.size.y],
-            dpi_scale,
-            supersample_scale,
-            feather,
-        )?;
-        Ok(Some(tex))
+    /// 若此前已挂接其他快照池，会先释放本窗口在旧池上的全部 Bindless 槽位。
+    pub fn attach_snapshot_cache_pool(&mut self, pool: SnapshotCachePool) {
+        if let Some(mut old) = self.snapshot_cache_pool.take() {
+            old.release_all(&mut self.asset_hub);
+        }
+        self.snapshot_cache_pool = Some(WindowSnapshotPoolBinding::new(pool));
     }
 
-    /// 在只读隔离的离屏 `ViewBuilder` 沙盒中构建单页场景并导出规范化图元快照。
-    ///
-    /// 沙盒使用独立的临时 `World`、`SceneCollector`、`LayoutSolver`、`WidgetStateStore`、
-    /// `FocusManager` 与命中/浮层容器，并在返回前完整还原主运行时状态，
-    /// 绝不写回主 `WidgetStateStore`、焦点状态、悬停命中树或触发资源懒加载。
-    pub fn build_offscreen_sandbox_snapshot<F>(
-        &mut self,
-        viewport: Vec2,
-        build_view: F,
-    ) -> unbound_widgets::ElementPrimitiveSnapshot
-    where
-        F: FnOnce(&A::State, &mut ViewBuilder<'_>),
-    {
-        let safe_vp = Vec2::new(viewport.x.max(1.0), viewport.y.max(1.0));
-        let mut sb_world = UiWorld::new();
-        let sb_root = sb_world.root();
-        sb_world.set_desc(sb_root, RawNodeDesc::container().size(safe_vp.x, safe_vp.y));
-        let mut sb_collector = SceneCollector::new(ROOT);
-        sb_collector.set_surface_context(self.ctx.surface_context());
-        sb_collector.set_outline_metrics(self.ctx.outline_metrics());
-        sb_collector.set_focus_visual_policy(self.ctx.focus_visual_policy());
-        let mut sb_pending = Vec::new();
-        let mut sb_layout = LayoutEngine::new();
-        let mut sb_layout_initialized = false;
-        let mut sb_widget_state = Rc::new(RefCell::new(WidgetStateStore::new()));
-        let mut sb_node_keys = FxHashMap::default();
-        let mut sb_sub_widget_rects = FxHashMap::default();
-        let mut sb_seen_keys = FxHashSet::default();
-        let mut sb_declared_children = FxHashMap::default();
-        let mut sb_ephemeral_nodes = Vec::new();
-        let mut sb_overlays = OverlayManager::new();
-        let mut sb_focus = FocusManager::default();
-        let mut sb_hit_owners = FxHashMap::default();
-        let mut sb_overlay_hit_owners = FxHashMap::default();
-        let mut sb_memo_cache = ViewMemoCache::new();
-        let mut sb_scroll_areas = Rc::new(RefCell::new(Vec::new()));
-        let mut sb_expanders = Rc::new(RefCell::new(Vec::new()));
-        let mut sb_anim_demand = Rc::new(RefCell::new(AnimationDemandTracker::default()));
-        let mut sb_content_anims = Rc::new(RefCell::new(ActiveContentAnimations::default()));
-        let mut sb_form_bindings = FormBindingStore::new();
-        let mut sb_bound_action_keys = FxHashSet::default();
-        let mut sb_registered_selects = Vec::new();
-        let mut sb_active_select_popups = Vec::new();
-        let mut sb_registered_path_pickers = Vec::new();
-        let mut sb_registered_path_pickers_meta = Vec::new();
-        let mut sb_path_picker_inputs = FxHashMap::default();
-        let mut sb_managed_path_pickers = FxHashMap::default();
-        let mut sb_semantic_intents = FxHashMap::default();
-        let mut sb_semantic_regions = Vec::new();
-        let mut sb_title_bar_bindings = FxHashMap::default();
-        let mut sb_title_bar_binding_seq = 0u64;
-        let mut sb_title_bar_slot_shields = FxHashSet::default();
-        let mut sb_scope_shortcut_contexts = FxHashMap::default();
-        let mut sb_mounted_widgets = FxHashMap::default();
-        let mut sb_custom_vp_nodes = FxHashMap::default();
-        let mut sb_custom_vp_entries = Vec::new();
-        let mut sb_texture_blurs = Vec::new();
-        let mut sb_blur_targets = Vec::new();
-        let mut sb_declared_overlays = FxHashSet::default();
-        let mut sb_overlay_pending_ranges = Vec::new();
-        let mut sb_flyout_placements = Vec::new();
-        let mut sb_exclusion_zones = Vec::new();
-        let mut sb_window_content_overlay = WindowContentOverlayState::new();
-        let mut sb_workspace_pending_ranges = Vec::new();
-        let mut sb_tooltip_anchors = FxHashMap::default();
-        let mut sb_extra_atlas_uploads = Vec::new();
-        let mut sb_assets = self.asset_hub.readonly_sandbox_view();
-
-        // 暂存并隔离主运行时状态，确保沙盒视图构建与布局求解零副作用。
-        let prev_vp = self.ctx.viewport;
-        let prev_last_ran_layout = self.last_frame_ran_layout;
-        let prev_force_rebuild = self.force_rebuild;
-        let prev_layout_stats = self.last_layout_stats;
-        let prev_vp_resize_count = self.custom_viewport_frame_resize_count;
-        let prev_vp_scale_dirty = self.custom_viewport_scale_dirty;
-        let prev_avoidance_anims = self.has_active_avoidance_animations;
-        self.ctx.viewport = safe_vp;
-        self.force_rebuild = false;
-        core::mem::swap(&mut self.world, &mut sb_world);
-        core::mem::swap(&mut self.collector, &mut sb_collector);
-        core::mem::swap(&mut self.pending, &mut sb_pending);
-        core::mem::swap(&mut self.layout, &mut sb_layout);
-        core::mem::swap(&mut self.layout_initialized, &mut sb_layout_initialized);
-        core::mem::swap(&mut self.widget_state, &mut sb_widget_state);
-        core::mem::swap(&mut self.node_keys, &mut sb_node_keys);
-        core::mem::swap(&mut self.sub_widget_rects, &mut sb_sub_widget_rects);
-        core::mem::swap(&mut self.seen_keys, &mut sb_seen_keys);
-        core::mem::swap(&mut self.declared_children, &mut sb_declared_children);
-        core::mem::swap(&mut self.ephemeral_nodes, &mut sb_ephemeral_nodes);
-        core::mem::swap(&mut self.overlays, &mut sb_overlays);
-        core::mem::swap(&mut self.focus, &mut sb_focus);
-        core::mem::swap(&mut self.hit_owners, &mut sb_hit_owners);
-        core::mem::swap(&mut self.overlay_hit_owners, &mut sb_overlay_hit_owners);
-        core::mem::swap(&mut self.memo_cache, &mut sb_memo_cache);
-        core::mem::swap(&mut self.ctx.scroll_areas, &mut sb_scroll_areas);
-        core::mem::swap(&mut self.active_settings_expanders, &mut sb_expanders);
-        core::mem::swap(&mut self.animation_demand, &mut sb_anim_demand);
-        core::mem::swap(&mut self.active_content_animations, &mut sb_content_anims);
-        core::mem::swap(&mut self.form_bindings, &mut sb_form_bindings);
-        core::mem::swap(&mut self.bound_action_keys, &mut sb_bound_action_keys);
-        core::mem::swap(&mut self.registered_selects, &mut sb_registered_selects);
-        core::mem::swap(&mut self.active_select_popups, &mut sb_active_select_popups);
-        core::mem::swap(
-            &mut self.registered_path_pickers,
-            &mut sb_registered_path_pickers,
-        );
-        core::mem::swap(
-            &mut self.registered_path_pickers_meta,
-            &mut sb_registered_path_pickers_meta,
-        );
-        core::mem::swap(&mut self.path_picker_inputs, &mut sb_path_picker_inputs);
-        core::mem::swap(&mut self.managed_path_pickers, &mut sb_managed_path_pickers);
-        core::mem::swap(&mut self.semantic_intents, &mut sb_semantic_intents);
-        core::mem::swap(&mut self.semantic_regions, &mut sb_semantic_regions);
-        core::mem::swap(&mut self.title_bar_bindings, &mut sb_title_bar_bindings);
-        core::mem::swap(
-            &mut self.title_bar_binding_seq,
-            &mut sb_title_bar_binding_seq,
-        );
-        core::mem::swap(
-            &mut self.title_bar_slot_shields,
-            &mut sb_title_bar_slot_shields,
-        );
-        core::mem::swap(
-            &mut self.scope_shortcut_contexts,
-            &mut sb_scope_shortcut_contexts,
-        );
-        core::mem::swap(&mut self.mounted_widgets, &mut sb_mounted_widgets);
-        core::mem::swap(&mut self.custom_viewport_nodes, &mut sb_custom_vp_nodes);
-        core::mem::swap(
-            &mut self.custom_viewport_last_entries,
-            &mut sb_custom_vp_entries,
-        );
-        core::mem::swap(&mut self.last_texture_blurs, &mut sb_texture_blurs);
-        core::mem::swap(&mut self.last_blur_primitive_targets, &mut sb_blur_targets);
-
-        let sb_view_ctx = ViewContext {
-            viewport: safe_vp,
-            theme: self.ctx.theme,
-            motion_policy: self.ctx.motion_policy,
-            loading_feedback_policy: self.ctx.loading_feedback_policy,
-            theme_transition: self.ctx.theme_transition,
-            theme_transition_remaining_secs: 0.0,
-            hovered: None,
-            hovered_ancestors: [0u64; 8],
-            hovered_ancestors_len: 0,
-            pressed: None,
-            focused: None,
-            focus_visible: false,
-            force: true,
-            window_maximized: self.ctx.window_maximized,
-            window_focused: false,
-            window_always_on_top: false,
-            window_fullscreen: false,
-            backdrop_active: self.ctx.backdrop_active,
-            active_title_bar_height: 0.0,
-            active_caption_buttons_width: 0.0,
-            locale: self.ctx.i18n.borrow().active_locale_enum(),
-            direction: self.ctx.i18n.borrow().direction(),
-            date_time_format_fingerprint: self.ctx.date_time_format_fingerprint(),
-            os_scale: self.ctx.os_scale,
-            elapsed_secs: self.time,
-            ui_scale: self.ctx.ui_scale,
-            effective_scale: self.ctx.effective_scale(),
-            scale_osd_remaining: 0.0,
-            font_scale: self.ctx.font_scale(),
-            shimmer_phase: 0.0,
-            spinner_phase: 0.0,
-        };
-
-        let mut sb_resizable_modals = Vec::new();
-        let mut sb_view = ViewBuilder {
-            collector: &mut self.collector,
-            ctx: sb_view_ctx,
-            world: &mut self.world,
-            assets: &mut sb_assets,
-            parent: sb_root,
-            pending: &mut self.pending,
-            widget_state: Rc::clone(&self.widget_state),
-            scroll_areas: Rc::clone(&self.ctx.scroll_areas),
-            active_settings_expanders: Rc::clone(&self.active_settings_expanders),
-            animation_demand: Rc::clone(&self.animation_demand),
-            active_content_animations: Rc::clone(&self.active_content_animations),
-            pointer: Vec2::new(-1.0, -1.0),
-            i18n: Rc::clone(&self.ctx.i18n),
-            node_keys: &mut self.node_keys,
-            sub_widget_rects: &self.sub_widget_rects,
-            layout_revision: self.layout_revision,
-            seen_keys: &mut self.seen_keys,
-            declared_children: &mut self.declared_children,
-            ephemeral_nodes: &mut self.ephemeral_nodes,
-            scope_shortcut_contexts: &mut self.scope_shortcut_contexts,
-            pointer_target_contexts: &mut self.pointer_target_contexts,
-            title_bar_bindings: &mut self.title_bar_bindings,
-            title_bar_binding_seq: &mut self.title_bar_binding_seq,
-            title_bar_slot_shields: &mut self.title_bar_slot_shields,
-            semantic_intents: &mut self.semantic_intents,
-            semantic_regions: &mut self.semantic_regions,
-            event_sender: None,
-            depth: 0,
-            z_base: 0,
-            key_scope: KeyScope::root(),
-            form_bindings: &mut self.form_bindings,
-            bound_action_keys: &mut self.bound_action_keys,
-            registered_selects: &mut self.registered_selects,
-            active_select_popups: &mut self.active_select_popups,
-            registered_path_pickers: &mut self.registered_path_pickers,
-            registered_path_pickers_meta: &mut self.registered_path_pickers_meta,
-            path_picker_inputs: &mut self.path_picker_inputs,
-            managed_path_pickers: &mut self.managed_path_pickers,
-            external_drag_context: None,
-            overlays: &mut self.overlays,
-            focus: &mut self.focus,
-            declared_overlays: &mut sb_declared_overlays,
-            overlay_pending_ranges: &mut sb_overlay_pending_ranges,
-            pending_flyout_placements: &mut sb_flyout_placements,
-            avoidance_exclusion_zones: &mut sb_exclusion_zones,
-            window_content_overlay: &mut sb_window_content_overlay,
-            workspace_pending_ranges: &mut sb_workspace_pending_ranges,
-            in_tooltip_overlay: false,
-            managed_tooltip_anchors: &mut sb_tooltip_anchors,
-            active_managed_tooltip_anchor: None,
-            command_registry: &self.command_registry,
-            keymap_overrides: &self.keymap_overrides,
-            text_engine: &mut self.text_engine,
-            glyph_cache: &mut self.glyph_cache,
-            icon_atlas: &mut self.icon_atlas,
-            atlas_clock: self.frame_count,
-            canvas_camera_override: None,
-            devtools_top_inset_hint: None,
-            extra_atlas_uploads: &mut sb_extra_atlas_uploads,
-            memo_cache: &mut self.memo_cache,
-            popup_resize_session: &self.popup_resize_session,
-            registered_resizable_modals: &mut sb_resizable_modals,
-        };
-        build_view(&self.state, &mut sb_view);
-        drop(sb_view);
-
-        for (parent, desired) in self.declared_children.drain() {
-            let _ = self.world.sync_children_order(parent, &desired);
+    /// 解除当前窗口的托管 [`SnapshotCachePool`] 挂接并释放本窗已绑定的全部快照槽位。
+    pub fn detach_snapshot_cache_pool(&mut self) {
+        if let Some(mut old) = self.snapshot_cache_pool.take() {
+            old.release_all(&mut self.asset_hub);
         }
-        self.layout_pending(true);
-
-        let snap = unbound_widgets::ElementPrimitiveSnapshot {
-            primitives: core::mem::take(&mut self.collector.primitives),
-            transforms: core::mem::take(&mut self.collector.transforms),
-            clips: core::mem::take(&mut self.collector.clips),
-            payloads: core::mem::take(&mut self.collector.payloads),
-            size: safe_vp,
-            source_bounds: Rect::new(0.0, 0.0, safe_vp.x, safe_vp.y),
-            root_key: ROOT,
-        };
-
-        // 完整还原主运行时状态。
-        core::mem::swap(&mut self.last_blur_primitive_targets, &mut sb_blur_targets);
-        core::mem::swap(&mut self.last_texture_blurs, &mut sb_texture_blurs);
-        core::mem::swap(
-            &mut self.custom_viewport_last_entries,
-            &mut sb_custom_vp_entries,
-        );
-        core::mem::swap(&mut self.custom_viewport_nodes, &mut sb_custom_vp_nodes);
-        core::mem::swap(&mut self.mounted_widgets, &mut sb_mounted_widgets);
-        core::mem::swap(
-            &mut self.scope_shortcut_contexts,
-            &mut sb_scope_shortcut_contexts,
-        );
-        core::mem::swap(
-            &mut self.title_bar_slot_shields,
-            &mut sb_title_bar_slot_shields,
-        );
-        core::mem::swap(
-            &mut self.title_bar_binding_seq,
-            &mut sb_title_bar_binding_seq,
-        );
-        core::mem::swap(&mut self.title_bar_bindings, &mut sb_title_bar_bindings);
-        core::mem::swap(&mut self.semantic_regions, &mut sb_semantic_regions);
-        core::mem::swap(&mut self.semantic_intents, &mut sb_semantic_intents);
-        core::mem::swap(&mut self.managed_path_pickers, &mut sb_managed_path_pickers);
-        core::mem::swap(&mut self.path_picker_inputs, &mut sb_path_picker_inputs);
-        core::mem::swap(
-            &mut self.registered_path_pickers_meta,
-            &mut sb_registered_path_pickers_meta,
-        );
-        core::mem::swap(
-            &mut self.registered_path_pickers,
-            &mut sb_registered_path_pickers,
-        );
-        core::mem::swap(&mut self.active_select_popups, &mut sb_active_select_popups);
-        core::mem::swap(&mut self.registered_selects, &mut sb_registered_selects);
-        core::mem::swap(&mut self.bound_action_keys, &mut sb_bound_action_keys);
-        core::mem::swap(&mut self.form_bindings, &mut sb_form_bindings);
-        core::mem::swap(&mut self.active_content_animations, &mut sb_content_anims);
-        core::mem::swap(&mut self.animation_demand, &mut sb_anim_demand);
-        core::mem::swap(&mut self.active_settings_expanders, &mut sb_expanders);
-        core::mem::swap(&mut self.ctx.scroll_areas, &mut sb_scroll_areas);
-        core::mem::swap(&mut self.memo_cache, &mut sb_memo_cache);
-        core::mem::swap(&mut self.overlay_hit_owners, &mut sb_overlay_hit_owners);
-        core::mem::swap(&mut self.hit_owners, &mut sb_hit_owners);
-        core::mem::swap(&mut self.focus, &mut sb_focus);
-        core::mem::swap(&mut self.overlays, &mut sb_overlays);
-        core::mem::swap(&mut self.ephemeral_nodes, &mut sb_ephemeral_nodes);
-        core::mem::swap(&mut self.declared_children, &mut sb_declared_children);
-        core::mem::swap(&mut self.seen_keys, &mut sb_seen_keys);
-        core::mem::swap(&mut self.sub_widget_rects, &mut sb_sub_widget_rects);
-        core::mem::swap(&mut self.node_keys, &mut sb_node_keys);
-        core::mem::swap(&mut self.widget_state, &mut sb_widget_state);
-        core::mem::swap(&mut self.layout_initialized, &mut sb_layout_initialized);
-        core::mem::swap(&mut self.layout, &mut sb_layout);
-        core::mem::swap(&mut self.pending, &mut sb_pending);
-        core::mem::swap(&mut self.collector, &mut sb_collector);
-        core::mem::swap(&mut self.world, &mut sb_world);
-        self.ctx.viewport = prev_vp;
-        self.last_frame_ran_layout = prev_last_ran_layout;
-        self.force_rebuild = prev_force_rebuild;
-        self.last_layout_stats = prev_layout_stats;
-        self.custom_viewport_frame_resize_count = prev_vp_resize_count;
-        self.custom_viewport_scale_dirty = prev_vp_scale_dirty;
-        self.has_active_avoidance_animations = prev_avoidance_anims;
-        if !sb_extra_atlas_uploads.is_empty() {
-            self.deferred_atlas_uploads.extend(sb_extra_atlas_uploads);
-        }
-
-        snap
     }
 
-    /// 在只读隔离的离屏 `ViewBuilder` 沙盒中构建单页场景，并以指定超采倍率经
-    /// `vkCmdBlitImage(LINEAR)` 降采样光栅化至 [`unbound_gpu::SharedSnapshotTexture`]。
-    ///
-    /// # Errors
-    /// 当离屏图像分配或 GPU 命令提交失败时返回 [`unbound_gpu::GpuError`]。
-    pub fn capture_offscreen_sandbox_snapshot<F>(
+    /// 返回当前窗口挂接的跨窗共享 [`SnapshotCachePool`] 只读引用。
+    #[must_use]
+    pub fn snapshot_cache_pool(&self) -> Option<&SnapshotCachePool> {
+        self.snapshot_cache_pool.as_ref().map(|b| b.pool())
+    }
+
+    /// 将本窗口已绑定的快照句柄与共享 [`SnapshotCachePool`] 同步（释放已淘汰/清零槽位、原位覆写更新槽位）。
+    pub fn sync_snapshot_cache_pool(&mut self) -> WindowSnapshotSyncReport {
+        let Some(binding) = self.snapshot_cache_pool.as_mut() else {
+            return WindowSnapshotSyncReport::default();
+        };
+        let report = binding.sync_with_asset_hub(&mut self.asset_hub);
+        if report.overwritten_in_place > 0 {
+            self.invalidate_paint();
+        }
+        if report.released_handles > 0 || report.reset_for_device_lost {
+            self.mark(DirtyFlags::PAINT);
+        }
+        report
+    }
+
+    /// 统一解析三层预览来源（L1 托管热快照 / L2 静态标准 SDR 外部纹理零拷贝 / L3 元数据兜底）。
+    pub fn resolve_preview_source(
         &mut self,
-        renderer: &mut unbound_gpu::Renderer,
-        viewport: Vec2,
-        dpi_scale: f32,
-        supersample_scale: f32,
-        feather: unbound_gpu::SnapshotFeather,
-        build_view: F,
-    ) -> Result<unbound_gpu::SharedSnapshotTexture, unbound_gpu::GpuError>
-    where
-        F: FnOnce(&A::State, &mut ViewBuilder<'_>),
-    {
-        let snap = self.build_offscreen_sandbox_snapshot(viewport, build_view);
-        // 沙盒首次光栅化的字形缓存、图标图集与额外图集上传脏区必须在离屏超采光栅化前强制 flush 至 GPU，
-        // 否则未缓存文字与图标将在离屏快照纹理中采样为空白。
-        if let Some(atlases) = renderer.atlases() {
-            let uploads = self.collect_atlas_uploads();
-            if !uploads.is_empty() {
-                atlases.upload_batch(&renderer.gpu, &uploads)?;
+        key: SnapshotCacheKey,
+        l2_candidate: Option<ExternalTextureHandle>,
+    ) -> ResolvedPreviewTexture {
+        if let Some(binding) = self.snapshot_cache_pool.as_mut() {
+            return binding.resolve_preview_source(key, l2_candidate, &mut self.asset_hub);
+        }
+        if let Some(ext_handle) = l2_candidate
+            && let Some(slot) = self.asset_hub.query_static_sdr_preview_slot(ext_handle)
+        {
+            return ResolvedPreviewTexture::L2StaticSdrExternal(slot);
+        }
+        ResolvedPreviewTexture::L3MetadataFallback
+    }
+
+    /// 排入本帧主帧后 ROI GPU Blit 捕获票据（由宿主在主帧渲染提交前转交渲染器）。
+    pub fn request_post_frame_roi_capture(&mut self, ticket: PostFrameRoiCaptureTicket) {
+        self.pending_post_frame_roi_capture = Some(ticket);
+    }
+
+    /// 取消尚未提交至渲染器的主帧后 ROI Blit 捕获票据。
+    pub fn cancel_post_frame_roi_capture(&mut self) {
+        self.pending_post_frame_roi_capture = None;
+    }
+
+    /// 取出本帧待由宿主提交给渲染器的主帧后 ROI Blit 捕获票据。
+    pub(crate) fn take_pending_post_frame_roi_capture(
+        &mut self,
+    ) -> Option<PostFrameRoiCaptureTicket> {
+        self.pending_post_frame_roi_capture.take()
+    }
+
+    /// 宿主在主帧渲染提交并取得 ROI Blit 结果后调用：若挂接了 [`SnapshotCachePool`] 则自动入池，
+    /// 否则暂存供上层通过 [`Self::take_completed_post_frame_roi_capture`] 读取。
+    pub(crate) fn finish_post_frame_roi_capture(
+        &mut self,
+        ticket: PostFrameRoiCaptureTicket,
+        result: unbound_gpu::PostFrameRoiCaptureResult,
+    ) -> Option<SnapshotInsertOutcome> {
+        if let Some(binding) = self.snapshot_cache_pool.as_ref() {
+            let pool = binding.pool();
+            if ticket.purge_epoch != pool.purge_epoch()
+                || ticket.env.device_epoch != pool.device_epoch()
+            {
+                return Some(SnapshotInsertOutcome::RejectedStaleDevice);
             }
+            let outcome = pool.insert_or_overwrite(
+                ticket.key,
+                result.texture,
+                ticket.content_revision,
+                ticket.env,
+            );
+            return Some(outcome);
         }
-        let scene = snap.to_scene_upload(1, dpi_scale);
-        renderer.rasterize_primitives_offscreen_supersampled(
-            &scene,
-            [snap.size.x, snap.size.y],
-            dpi_scale,
-            supersample_scale,
-            feather,
-        )
+        self.completed_post_frame_roi_capture = Some((ticket, result));
+        None
+    }
+
+    /// 取出未挂接快照池时暂存的主帧后 ROI Blit 捕获产物。
+    pub fn take_completed_post_frame_roi_capture(
+        &mut self,
+    ) -> Option<(
+        PostFrameRoiCaptureTicket,
+        unbound_gpu::PostFrameRoiCaptureResult,
+    )> {
+        self.completed_post_frame_roi_capture.take()
+    }
+
+    /// 在 GPU `DeviceLost` 发生时通知已挂接的快照池与本窗绑定器清空旧设备纹理并进入恢复期。
+    pub(crate) fn on_snapshot_pool_device_lost(&mut self) {
+        self.pending_post_frame_roi_capture = None;
+        self.completed_post_frame_roi_capture = None;
+        if let Some(binding) = self.snapshot_cache_pool.as_mut() {
+            binding.on_device_lost();
+        }
+    }
+
+    /// 在 GPU `DeviceLost` 恢复完成后通知快照池退出恢复期。
+    pub(crate) fn on_snapshot_pool_device_recovered(&mut self) {
+        if let Some(binding) = self.snapshot_cache_pool.as_ref() {
+            binding.pool().on_device_recovered();
+        }
     }
 
     /// 判断指定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。

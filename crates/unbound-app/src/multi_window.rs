@@ -135,7 +135,8 @@ pub struct WindowContext<A: Application> {
     theme_driver: ThemeTransitionDriver,
     appearance: WindowAppearance,
     external_gpu_slots: ExternalGpuSlotMap,
-    bound_snapshots: FxHashMap<crate::ExternalTextureHandle, unbound_gpu::SharedSnapshotTexture>,
+    bound_snapshots:
+        FxHashMap<crate::ExternalTextureHandle, Arc<unbound_gpu::SharedSnapshotTexture>>,
     blur_tracker: unbound_gpu::TextureBlurSlotTracker,
     bc7_fallback_pages: FxHashMap<AtlasPageId, (u32, Vec<u8>)>,
     bc7_fallback_standalone: FxHashMap<AssetId, u32>,
@@ -901,6 +902,7 @@ impl<A: Application> WindowContext<A> {
         self.splash_icon_dark_slot = None;
         self.external_gpu_slots.clear();
         self.bound_snapshots.clear();
+        self.runtime.on_snapshot_pool_device_lost();
         self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
         self.bc7_fallback_pages.clear();
         self.bc7_fallback_standalone.clear();
@@ -1046,7 +1048,7 @@ pub type WindowCreatedHook = Box<dyn FnMut(WindowId, &NativeWindow) + 'static>;
 /// 并需要触发视图失效与下一帧唤醒。
 pub type BeforeRenderHook<A> = Box<dyn FnMut(WindowId, &mut AppRuntime<A>) -> DirtyFlags + 'static>;
 
-/// 携带受管离屏快照宿主（[`crate::OffscreenSnapshotHost`]）的帧前渲染上下文回调钩子（ADR-0117）。
+/// 携带帧前渲染上下文（[`crate::BeforeRenderContext`]）的回调钩子（ADR-0131）。
 pub type BeforeRenderContextHook<A> =
     Box<dyn FnMut(WindowId, &mut crate::BeforeRenderContext<'_, A>) -> DirtyFlags + 'static>;
 
@@ -1064,7 +1066,7 @@ pub struct MultiWindowConfig<A: Application> {
     pub on_window_created: Option<WindowCreatedHook>,
     /// 每扇窗口每帧渲染前的可选回调钩子（用于外部纹理上传与帧前资产同步）。
     pub on_before_render: Option<BeforeRenderHook<A>>,
-    /// 每扇窗口每帧渲染前的受管上下文回调钩子（对称暴露 `AppRuntime` 与 `OffscreenSnapshotHost`）。
+    /// 每扇窗口每帧渲染前的受管上下文回调钩子（对称暴露 `AppRuntime` 与主帧后 ROI Blit 捕获调度）。
     pub on_before_render_context: Option<BeforeRenderContextHook<A>>,
     /// 共享 GPU 发生设备丢失、销毁旧设备前的可选预清理钩子。
     pub on_before_gpu_recovery: Option<BeforeGpuRecoveryHook>,
@@ -1795,14 +1797,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         }
         if let Some(callback) = context_hook.as_mut() {
-            let snapshot_host = ctx.renderer.as_mut().map(crate::OffscreenSnapshotHost::new);
-            let mut render_ctx = crate::BeforeRenderContext::new(&mut ctx.runtime, snapshot_host);
+            let has_gpu = ctx.renderer.is_some();
+            let mut render_ctx = crate::BeforeRenderContext::new(&mut ctx.runtime, has_gpu);
             let d = callback(id, &mut render_ctx);
             if d != DirtyFlags::NONE {
                 ctx.runtime.mark(d);
                 dirty |= d;
             }
         }
+        let _ = ctx.runtime.sync_snapshot_cache_pool();
         dirty
     }
 
@@ -8572,6 +8575,13 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             Vec::new()
                         };
                         ctx.runtime.sync_renderer_exploded_view(renderer);
+                        if let Some(pool) = ctx.runtime.snapshot_cache_pool() {
+                            pool.flush_retired_to_renderer(renderer);
+                        }
+                        let pending_roi_ticket = ctx.runtime.take_pending_post_frame_roi_capture();
+                        if let Some(ticket) = pending_roi_ticket {
+                            renderer.request_post_frame_roi_capture(ticket.request);
+                        }
                         let (scene_data, render_captures) =
                             ctx.runtime.scene_and_render_captures_mut();
                         let capture_node_spans = if capture_armed {
@@ -8686,6 +8696,13 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 false
                             }
                             Ok((_, dmg)) => {
+                                if let Some(ticket) = pending_roi_ticket
+                                    && let Some(roi_result) = renderer.take_post_frame_roi_capture()
+                                {
+                                    let _ = ctx
+                                        .runtime
+                                        .finish_post_frame_roi_capture(ticket, roi_result);
+                                }
                                 present_damage = dmg;
                                 ctx.frame_dropped = false;
                                 let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
