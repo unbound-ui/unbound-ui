@@ -88,3 +88,7 @@
 
 - **`OverlayMotionKind::PopupSlide` 运行时驱动闭环**：`PopupSlide` 已由纯语义挂点演进为 `unbound-anim::PopupSlideMotion` 纯数据状态机（`MotionToken::PopupSlideEnter`：150 ms / `Decelerate` / `MotionCategory::Movement`）与 `unbound-app::OverlayMotionRuntime` 唯一运行时联合驱动，全量收敛 6 条下拉与右键二级+子菜单管线（一级右键菜单与系统托盘菜单默认 `OverlayMotionKind::None` 保持 0ms 瞬显；贴底翻转 `Placement::Top*` 自动镜像为 `SlideEdge::FromBottom`；全程走 ADR-0107 Tier 1 ZeroLayout，收敛后精确停表，关闭 0ms 瞬切，动画期命中热区保持终态矩形不变）。
 - **`SceneCollector` 毛玻璃背板变换/裁剪/透明度同步契约**：`SceneCollector::push_resolved_backdrop` 与 `push_overlay_surface` 统一对 `BackdropRequest` 应用当前变换偏移、视口/阴影保护裁剪求交（裁空跳过提交）及透明度累乘，确保 `Acrylic` / `Translucent` 弹层滑出全程背板与阴影（非接入三边 `+32dp` 外扩）零错位、零截断、零末帧跳闪。
+
+## 后续修订注记（#1930）
+
+- **拖拽预览窗内/窗外双轨载体路由（`DragHudCarrier`）**：`DragFeedbackHud` 统一经 `SurfaceChrome::overlay(rect, z).with_radius(8.0)` 提交底板并纳入 `scripts/check_overlay_hygiene.py` 强守卫。光标位于主窗视口内时走 `DragHudCarrier::InWindowOverlay`（`ZBand::TopMost` + `NodeFlags::POINTER_THROUGH`），产出真实应用内两 Pass `BackdropRequest::acrylic` 毛玻璃模糊；仅当跨窗拖出至主窗视口外时切换至 `DragHudCarrier::GhostDragProxy`（`GhostPurpose::DragProxy` 透明幽灵窗 + `SurfaceOverride::Style(SurfaceStyle::Translucent)` 降级，0 模糊 Pass），移回视口或结束拖拽时自动关闭幽灵窗。

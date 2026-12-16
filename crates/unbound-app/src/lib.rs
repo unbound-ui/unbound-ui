@@ -166,11 +166,12 @@ pub mod path_picker_dialog;
 pub mod path_picker_drop;
 pub mod render_capture_store;
 pub use external_drag_probe::{
-    DeferredExternalDropValidation, EXTERNAL_DRAG_PROBE_BUDGET, EXTERNAL_DRAG_PROBE_MAX_ITEMS,
-    ExternalDragHudContext, ExternalDragHudOverride, ExternalDragProbeCoordinator,
-    ExternalDragProbeHandle, ExternalDragProbeSnapshot, ExternalPathKind, ExternalPathProbeEntry,
-    MANAGED_EXTERNAL_DRAG_HUD_KEY, build_external_drop_hint_from_payload,
-    extract_path_display_name, extract_url_summary,
+    DeferredExternalDropValidation, DragHudCarrier, EXTERNAL_DRAG_PROBE_BUDGET,
+    EXTERNAL_DRAG_PROBE_MAX_ITEMS, ExternalDragHudContext, ExternalDragHudOverride,
+    ExternalDragProbeCoordinator, ExternalDragProbeHandle, ExternalDragProbeSnapshot,
+    ExternalPathKind, ExternalPathProbeEntry, MANAGED_EXTERNAL_DRAG_HUD_KEY,
+    build_external_drop_hint_from_payload, extract_path_display_name, extract_url_summary,
+    resolve_drag_hud_carrier,
 };
 pub use i18n::{drag_hud_labels, path_picker_labels};
 pub use path_picker_dialog::PathPickerDialogOptions;
@@ -17835,6 +17836,8 @@ pub struct AppRuntime<A: Application> {
     managed_external_drag_hud_enabled: bool,
     /// 当前活跃的外部拖入托管 HUD 会话状态（悬停时生效，离开或投放后清空）。
     managed_external_drag_hud: Option<external_drag_probe::ManagedExternalDragHudState>,
+    /// 当前托管外部拖拽 HUD 所处的双轨载体（窗内内联浮层 vs 跨窗 `GhostPurpose::DragProxy`）。
+    active_managed_external_drag_hud_carrier: Option<DragHudCarrier>,
     /// 当前窗口作为 `GhostPurpose::DragProxy` 透明代理窗时的内置复合渲染载荷。
     drag_proxy_content: Option<DragProxyContent>,
     /// 本次左键按下是否已被运行时滚动条交互（滑块拖拽或轨道翻页/跳转）接管。
@@ -18215,6 +18218,7 @@ impl<A: Application> AppRuntime<A> {
             last_seen_external_drag_probe_gen: 0,
             managed_external_drag_hud_enabled: true,
             managed_external_drag_hud: None,
+            active_managed_external_drag_hud_carrier: None,
             drag_proxy_content: None,
             scrollbar_press_consumed: false,
             suppress_scrollbar_click: false,
@@ -23886,6 +23890,12 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
+    /// 返回当前托管外部拖入 HUD 所处的渲染载体（窗内 `InWindowOverlay` 或窗外 `GhostDragProxy`）。
+    #[must_use]
+    pub const fn active_managed_external_drag_hud_carrier(&self) -> Option<DragHudCarrier> {
+        self.active_managed_external_drag_hud_carrier
+    }
+
     /// 计算当前活跃的托管外部拖入 HUD 完整规格（合并 0-ms/异步快照、5 语言文案与宿主覆写钩子）。
     pub fn active_managed_external_drag_hud_spec(
         &mut self,
@@ -23985,6 +23995,8 @@ impl<A: Application> AppRuntime<A> {
                 self.pending_path_picker_drop = None;
                 if !event.payload.files.is_empty() {
                     let _ = self.external_drag_probe.begin_hover(&event.payload.files);
+                } else {
+                    self.external_drag_probe.cancel();
                 }
                 self.managed_external_drag_hud =
                     Some(external_drag_probe::ManagedExternalDragHudState {
@@ -26022,48 +26034,82 @@ impl<A: Application> AppRuntime<A> {
             if let Some((hud_spec, cursor_opt)) = self.active_managed_external_drag_hud_spec() {
                 let scale = self.ctx.effective_scale();
                 let layout = unbound_widgets::build_drag_hud_layout(&hud_spec);
-                let viewport_rect = Rect::new(
-                    0.0,
-                    0.0,
-                    self.ctx.viewport.x.max(1.0),
-                    self.ctx.viewport.y.max(1.0),
-                );
-                let cursor = cursor_opt.unwrap_or_else(|| {
-                    Vec2::new(self.ctx.viewport.x * 0.5, self.ctx.viewport.y * 0.5)
-                });
-                let hud_rect = unbound_widgets::position_drag_hud_rect(
-                    cursor,
-                    layout.preferred_size,
-                    &[viewport_rect],
-                    unbound_widgets::DRAG_HUD_CURSOR_OFFSET,
-                );
-                let mut text_ctx = unbound_widgets::TextCtx {
-                    engine: &mut self.text_engine,
-                    cache: &mut self.glyph_cache,
-                    atlas_clock: self.frame_count,
-                    raster_scale: scale,
-                    caret_blink_visible: true,
-                };
-                let out = unbound_widgets::emit_drag_feedback_hud_with_text(
-                    &hud_spec,
-                    hud_rect,
-                    unbound_widgets::DragHudTokens::standard(),
-                    &[],
-                    &[],
-                    Some(&mut text_ctx),
-                    unbound_abi::ZBand::TOP_MOST_BASE.saturating_add(100),
-                );
-                push_resolved_widget_output(
-                    &mut self.collector,
-                    MANAGED_EXTERNAL_DRAG_HUD_KEY,
-                    out,
-                    &mut self.icon_atlas,
-                    &mut text_ctx,
-                    &mut self.icon_motions,
-                    self.ctx.motion_policy,
-                    scale,
-                    self.ctx.theme == ThemeKind::HighContrast,
-                );
+                let carrier = resolve_drag_hud_carrier(cursor_opt, self.ctx.viewport);
+                let prev_carrier = self.active_managed_external_drag_hud_carrier;
+                self.active_managed_external_drag_hud_carrier = Some(carrier);
+
+                match carrier {
+                    DragHudCarrier::InWindowOverlay => {
+                        if prev_carrier == Some(DragHudCarrier::GhostDragProxy) {
+                            self.window_commands
+                                .push(WindowCommand::CloseDragProxyGhost);
+                        }
+                        let viewport_rect = Rect::new(
+                            0.0,
+                            0.0,
+                            self.ctx.viewport.x.max(1.0),
+                            self.ctx.viewport.y.max(1.0),
+                        );
+                        let cursor = cursor_opt.unwrap_or_else(|| {
+                            Vec2::new(self.ctx.viewport.x * 0.5, self.ctx.viewport.y * 0.5)
+                        });
+                        let hud_rect = unbound_widgets::position_drag_hud_rect(
+                            cursor,
+                            layout.preferred_size,
+                            &[viewport_rect],
+                            unbound_widgets::DRAG_HUD_CURSOR_OFFSET,
+                        );
+                        let mut text_ctx = unbound_widgets::TextCtx {
+                            engine: &mut self.text_engine,
+                            cache: &mut self.glyph_cache,
+                            atlas_clock: self.frame_count,
+                            raster_scale: scale,
+                            caret_blink_visible: true,
+                        };
+                        let out = unbound_widgets::emit_drag_feedback_hud_with_text(
+                            &hud_spec,
+                            hud_rect,
+                            unbound_widgets::DragHudTokens::standard(),
+                            &[],
+                            &[],
+                            Some(&mut text_ctx),
+                            unbound_abi::ZBand::TOP_MOST_BASE.saturating_add(100),
+                        );
+                        push_resolved_widget_output(
+                            &mut self.collector,
+                            MANAGED_EXTERNAL_DRAG_HUD_KEY,
+                            out,
+                            &mut self.icon_atlas,
+                            &mut text_ctx,
+                            &mut self.icon_motions,
+                            self.ctx.motion_policy,
+                            scale,
+                            self.ctx.theme == ThemeKind::HighContrast,
+                        );
+                    }
+                    DragHudCarrier::GhostDragProxy => {
+                        let cursor = cursor_opt.unwrap_or(Vec2::ZERO);
+                        let offset = unbound_widgets::DRAG_HUD_CURSOR_OFFSET;
+                        let screen_rect = unbound_platform::ScreenRect::new(
+                            ((cursor.x + offset.x) * scale).round() as i32,
+                            ((cursor.y + offset.y) * scale).round() as i32,
+                            (layout.preferred_size.x * scale).round().max(1.0) as u32,
+                            (layout.preferred_size.y * scale).round().max(1.0) as u32,
+                        );
+                        self.window_commands
+                            .push(WindowCommand::SyncDragProxyComposite {
+                                title: layout.primary_label,
+                                screen_rect,
+                                visible: true,
+                                content: DragProxyContent::hud_only(hud_spec),
+                            });
+                    }
+                }
+            } else if self.active_managed_external_drag_hud_carrier.take()
+                == Some(DragHudCarrier::GhostDragProxy)
+            {
+                self.window_commands
+                    .push(WindowCommand::CloseDragProxyGhost);
             }
         }
         self.apply_semantic_regions();
@@ -28546,12 +28592,15 @@ impl<A: Application> AppRuntime<A> {
             if !has_preview && content.total_count <= 1 && content.layout.is_none() {
                 // 使用视口上限约束与控件真实 CJK 固有高度协同布局，消除静态 preferred_size.y 硬钳制，
                 // 在高度受限时由 DragFeedbackHudWidget 内逐级折叠次要行避免 CJK 底部裁切。
-                let mut hud_desc = RawNodeDesc::container().z_index(i32::from(DRAG_PROXY_Z_BASE));
+                let mut hud_desc = RawNodeDesc::container()
+                    .z_index(i32::from(DRAG_PROXY_Z_BASE))
+                    .flags(NodeFlags::POINTER_THROUGH);
                 hud_desc.max_width = unbound_abi::Dim::px(vp_w);
                 hud_desc.max_height = unbound_abi::Dim::px(vp_h);
                 let root_desc = RawNodeDesc::container()
                     .absolute()
                     .bounds(0.0, 0.0, vp_w, vp_h)
+                    .flags(NodeFlags::POINTER_THROUGH)
                     .align(unbound_abi::Align::Center)
                     .justify(unbound_abi::Justify::Center);
                 ui.container(DRAG_PROXY_ROOT_KEY ^ 0x1, root_desc, |inner| {
@@ -28561,6 +28610,11 @@ impl<A: Application> AppRuntime<A> {
                         unbound_widgets::DragFeedbackHudWidget::new(
                             content.hud_spec,
                             DRAG_PROXY_Z_BASE,
+                        )
+                        .with_surface_override(
+                            unbound_widgets::SurfaceOverride::Style(
+                                unbound_widgets::SurfaceStyle::Translucent,
+                            ),
                         ),
                     );
                 });
@@ -28619,11 +28673,15 @@ impl<A: Application> AppRuntime<A> {
             let desc = RawNodeDesc::container()
                 .absolute()
                 .bounds(0.0, 0.0, target_w, target_h)
-                .z_index(i32::from(layout.preview_z));
+                .z_index(i32::from(layout.preview_z))
+                .flags(NodeFlags::POINTER_THROUGH);
             ui.add_with_layout(
                 DRAG_PROXY_WIDGET_KEY,
                 desc,
-                unbound_widgets::DragCompositeWidget::new(preview, content.hud_spec, layout),
+                unbound_widgets::DragCompositeWidget::new(preview, content.hud_spec, layout)
+                    .with_surface_override(unbound_widgets::SurfaceOverride::Style(
+                        unbound_widgets::SurfaceStyle::Translucent,
+                    )),
             );
         });
     }

@@ -13,16 +13,18 @@ use unbound_gpu::{
     CLIP_NONE, ExternalTextureFilter, GpuClipNode, GpuPayload, GpuPrimitiveInstance,
     ImageChannelMask, PrimType, SubElement,
 };
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_text::utf8::truncate_utf8_bytes;
 use unbound_theme::Token;
 use unbound_workspace::DropEffect;
 
+use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW};
 use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::snapshot::DragSnapshotComposite;
-use crate::surface_chrome::SurfaceChrome;
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use std::sync::Arc;
 
 use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetOutput};
@@ -83,6 +85,12 @@ const DRAG_HUD_PAD_X: f32 = 12.0;
 
 /// 左侧语义强调色条宽度。
 const DRAG_HUD_ACCENT_BAR_WIDTH: f32 = 3.0;
+
+/// 胶囊前置语义图标尺寸（逻辑像素）。
+const DRAG_HUD_ICON_SIZE: f32 = 14.0;
+
+/// 胶囊前置语义图标与主文案间距（逻辑像素）。
+const DRAG_HUD_ICON_GAP: f32 = 6.0;
 
 /// 底部 `HoldGate` 进度条高度。
 const DRAG_HUD_PROGRESS_HEIGHT: f32 = 3.0;
@@ -626,6 +634,8 @@ pub struct DragFeedbackHudLayout {
     pub hold_progress: Option<f32>,
     /// 语义色调。
     pub tone: DragHudTone,
+    /// 载荷分类或交互状态对应的 Fluent 单色语义图标（可选，ADR-0078）。
+    pub icon: Option<FluentIcon>,
     /// 推荐胶囊逻辑尺寸。
     pub preferred_size: Vec2,
 }
@@ -715,6 +725,77 @@ fn estimate_text_width(text: &str, ascii_px: f32, wide_px: f32) -> f32 {
     text.chars()
         .map(|c| if c.is_ascii() { ascii_px } else { wide_px })
         .sum()
+}
+
+/// 按载荷分类与色调解析前置 Fluent 单色语义图标（遵循 ADR-0078 图标分层规范）。
+fn resolve_drag_hud_icon(spec: &DragFeedbackHudSpec, tone: DragHudTone) -> Option<FluentIcon> {
+    if tone == DragHudTone::Blocked {
+        return Some(FluentIcon::Error);
+    }
+    match spec.inner_spec() {
+        DragFeedbackHudSpec::InboundExternalDrag { hint, .. } => match hint {
+            ExternalDropHint::LocalFiles {
+                item_count,
+                directory_count,
+                file_count,
+                unknown_count,
+                probing,
+                ..
+            } => {
+                if *probing || *unknown_count > 0 {
+                    Some(if *item_count > 1 {
+                        FluentIcon::Documents
+                    } else {
+                        FluentIcon::File
+                    })
+                } else if *directory_count > 0 && *file_count > 0 {
+                    Some(FluentIcon::Documents)
+                } else if *directory_count > 0 {
+                    Some(FluentIcon::Folder)
+                } else {
+                    Some(FluentIcon::File)
+                }
+            }
+            ExternalDropHint::VirtualFiles {
+                directory_count,
+                file_count,
+                ..
+            } => {
+                if *directory_count > 0 && *file_count > 0 {
+                    Some(FluentIcon::Documents)
+                } else if *directory_count > 0 {
+                    Some(FluentIcon::Folder)
+                } else if *file_count > 0 {
+                    Some(FluentIcon::File)
+                } else {
+                    Some(FluentIcon::Cloud)
+                }
+            }
+            ExternalDropHint::Text { .. } => Some(FluentIcon::FileText),
+            ExternalDropHint::Url { .. } => Some(FluentIcon::Link),
+            ExternalDropHint::Image { .. } => Some(FluentIcon::Image),
+            ExternalDropHint::ExactCount { item_count, .. } => Some(if *item_count > 1 {
+                FluentIcon::Documents
+            } else {
+                FluentIcon::File
+            }),
+            ExternalDropHint::ElevatedGenericImport => Some(FluentIcon::Download),
+        },
+        DragFeedbackHudSpec::InAppFileDrag {
+            effect, item_count, ..
+        } => match effect {
+            DropEffect::Copy => Some(FluentIcon::Copy),
+            DropEffect::Link => Some(FluentIcon::Link),
+            DropEffect::Move | DropEffect::None => Some(if *item_count > 1 {
+                FluentIcon::Documents
+            } else {
+                FluentIcon::File
+            }),
+        },
+        DragFeedbackHudSpec::OutboundExternalDrag { .. } => Some(FluentIcon::ExternalLink),
+        DragFeedbackHudSpec::TabDrag { .. } => None,
+        DragFeedbackHudSpec::Localized { .. } => unreachable!("inner_spec unwraps Localized"),
+    }
 }
 
 /// 将 [`DragFeedbackHudSpec`] 编译为确定性的纯渲染描述 [`DragFeedbackHudLayout`]。
@@ -1059,10 +1140,16 @@ pub fn build_drag_hud_layout_with_labels(
             DragFeedbackHudSpec::Localized { .. } => unreachable!("inner_spec unwraps Localized"),
         };
 
+    let icon = resolve_drag_hud_icon(base_spec, tone);
+    let icon_extra = if icon.is_some() {
+        DRAG_HUD_ICON_SIZE + DRAG_HUD_ICON_GAP
+    } else {
+        0.0
+    };
     let badge_extra = badge_label
         .as_ref()
         .map_or(0.0, |b| estimate_text_width(b, 6.8, 11.0) + 20.0);
-    let est_primary_w = estimate_text_width(&primary_label, 7.2, 12.2) + badge_extra;
+    let est_primary_w = estimate_text_width(&primary_label, 7.2, 12.2) + badge_extra + icon_extra;
     let est_secondary_w = secondary_label
         .as_deref()
         .map_or(0.0, |s| estimate_text_width(s, 6.2, 10.6));
@@ -1087,6 +1174,7 @@ pub fn build_drag_hud_layout_with_labels(
         badge_label,
         hold_progress,
         tone,
+        icon,
         preferred_size: Vec2::new(width, height),
     }
 }
@@ -1232,8 +1320,36 @@ pub fn emit_drag_feedback_hud_with_text(
     tokens: DragHudTokens,
     primary_glyphs: &[GlyphQuad],
     secondary_glyphs: &[GlyphQuad],
+    text_ctx: Option<&mut TextCtx<'_>>,
+    z: u16,
+) -> WidgetOutput {
+    emit_drag_feedback_hud_with_surface_override(
+        spec,
+        rect,
+        tokens,
+        primary_glyphs,
+        secondary_glyphs,
+        text_ctx,
+        z,
+        None,
+    )
+}
+
+/// 发射统一拖拽反馈胶囊图元，并支持可选 [`SurfaceOverride`]（用于跨窗幽灵窗 `SurfaceStyle::Translucent` 降级）。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "与 emit_drag_feedback_hud_with_text 保持参数对齐并追加可选 SurfaceOverride"
+)]
+#[must_use]
+pub fn emit_drag_feedback_hud_with_surface_override(
+    spec: &DragFeedbackHudSpec,
+    rect: Rect,
+    tokens: DragHudTokens,
+    primary_glyphs: &[GlyphQuad],
+    secondary_glyphs: &[GlyphQuad],
     mut text_ctx: Option<&mut TextCtx<'_>>,
     z: u16,
+    surface_override: Option<SurfaceOverride>,
 ) -> WidgetOutput {
     if rect.size.x <= 0.0 || rect.size.y <= 0.0 {
         return WidgetOutput::default();
@@ -1243,6 +1359,7 @@ pub fn emit_drag_feedback_hud_with_text(
     let accent = tokens.accent_for(layout.tone);
     let mut primitives = Vec::with_capacity(8 + primary_glyphs.len() + secondary_glyphs.len());
     let mut payloads = Vec::with_capacity(primary_glyphs.len() + secondary_glyphs.len());
+    let mut icons = Vec::with_capacity(1);
 
     // 1. 胶囊底板统一经 `SurfaceChrome::overlay` 解析（8px 圆角、1px 描边与 20px 解析阴影）。
     let border_token = if layout.tone == DragHudTone::Neutral {
@@ -1254,7 +1371,8 @@ pub fn emit_drag_feedback_hud_with_text(
         .with_radius(ACRYLIC_OVERLAY_RADIUS)
         .with_border_token(border_token)
         .with_border_width(DRAG_HUD_BORDER_WIDTH)
-        .with_shadow(ACRYLIC_OVERLAY_SHADOW);
+        .with_shadow(ACRYLIC_OVERLAY_SHADOW)
+        .with_override_opt(surface_override);
 
     // 1b. 1px 顶部微高光条带，强化 Fluent 毛玻璃胶囊顶边层次感。
     let edge_inset = ACRYLIC_OVERLAY_RADIUS.min(rect.size.x * 0.5);
@@ -1429,9 +1547,30 @@ pub fn emit_drag_feedback_hud_with_text(
         }
     }
 
-    // 7. 发射主文案、次级说明与底部按键提示行字形（折叠掉的行不发射分隔线与字形）。
+    // 7. 发射前置 Fluent 语义图标、主文案、次级说明与底部按键提示行字形（折叠掉的行不发射分隔线与字形）。
     let text_x = rect.origin.x + DRAG_HUD_PAD_X + 2.0;
-    let primary_w = (rect.size.x - DRAG_HUD_PAD_X * 2.0 - 2.0 - badge_reserved_w).max(0.0);
+    let mut icon_reserved_w = 0.0_f32;
+    if let (Some(fluent_icon), Some((p_y, p_h))) = (layout.icon, primary_slot) {
+        let icon_span = DRAG_HUD_ICON_SIZE + DRAG_HUD_ICON_GAP;
+        if rect.size.x > DRAG_HUD_PAD_X * 2.0 + icon_span + badge_reserved_w + 16.0 {
+            let icon_rect = Rect::new(text_x, p_y, DRAG_HUD_ICON_SIZE, p_h);
+            let icon_color = if layout.tone == DragHudTone::Neutral {
+                tokens.primary_text
+            } else {
+                accent
+            };
+            icons.push(IconDrawCommand::centered(
+                IconSource::fluent(fluent_icon),
+                icon_rect,
+                DRAG_HUD_ICON_SIZE,
+                IconRenderOptions::new(icon_color).with_z(z),
+            ));
+            icon_reserved_w = icon_span;
+        }
+    }
+    let primary_text_x = text_x + icon_reserved_w;
+    let primary_w =
+        (rect.size.x - DRAG_HUD_PAD_X * 2.0 - 2.0 - icon_reserved_w - badge_reserved_w).max(0.0);
     let secondary_w = (rect.size.x - DRAG_HUD_PAD_X * 2.0 - 2.0).max(0.0);
 
     if !primary_glyphs.is_empty() {
@@ -1444,7 +1583,7 @@ pub fn emit_drag_feedback_hud_with_text(
         );
     } else if let (Some((p_y, p_h)), Some(ctx)) = (primary_slot, text_ctx.as_mut()) {
         if primary_w > 4.0 {
-            let primary_rect = Rect::new(text_x, p_y, primary_w, p_h);
+            let primary_rect = Rect::new(primary_text_x, p_y, primary_w, p_h);
             let shaped = ctx.shape_line_ellipsized(
                 &layout.primary_label,
                 primary_rect,
@@ -1528,6 +1667,7 @@ pub fn emit_drag_feedback_hud_with_text(
     WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit: None,
         a11y: None,
         focusable: false,
@@ -2030,7 +2170,20 @@ pub fn emit_drag_composite(
     hud_spec: &DragFeedbackHudSpec,
     layout: &DragCompositeLayout,
     tokens: DragHudTokens,
+    text_ctx: Option<&mut TextCtx<'_>>,
+) -> WidgetOutput {
+    emit_drag_composite_with_surface_override(source, hud_spec, layout, tokens, text_ctx, None)
+}
+
+/// 发射拖拽复合体（预览 + 角标 + HUD），并支持对胶囊底板施加 [`SurfaceOverride`]。
+#[must_use]
+pub fn emit_drag_composite_with_surface_override(
+    source: DragPreviewSource<'_>,
+    hud_spec: &DragFeedbackHudSpec,
+    layout: &DragCompositeLayout,
+    tokens: DragHudTokens,
     mut text_ctx: Option<&mut TextCtx<'_>>,
+    surface_override: Option<SurfaceOverride>,
 ) -> WidgetOutput {
     let mut primitives = Vec::new();
     let mut payloads = Vec::new();
@@ -2164,7 +2317,7 @@ pub fn emit_drag_composite(
     }
 
     // 3. Emit `DragFeedbackHud` capsule at `layout.hud_z` (strictly higher than preview and badge).
-    let hud_out = emit_drag_feedback_hud_with_text(
+    let hud_out = emit_drag_feedback_hud_with_surface_override(
         hud_spec,
         layout.hud_rect,
         tokens,
@@ -2172,6 +2325,7 @@ pub fn emit_drag_composite(
         &[],
         text_ctx,
         layout.hud_z,
+        surface_override,
     );
     let hud_payload_base = u32::try_from(payloads.len()).unwrap_or(u32::MAX);
     payloads.extend_from_slice(&hud_out.payloads);
@@ -2185,6 +2339,7 @@ pub fn emit_drag_composite(
     WidgetOutput {
         primitives,
         payloads,
+        icons: hud_out.icons,
         clips,
         transforms,
         surfaces: hud_out.surfaces,
@@ -2225,6 +2380,8 @@ pub struct DragFeedbackHudWidget {
     pub tokens: DragHudTokens,
     /// Base Z-order for emitted primitives.
     pub z: u16,
+    /// 可选局部表面材质覆写（跨窗幽灵窗场景设为 `SurfaceOverride::Style(SurfaceStyle::Translucent)`）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl DragFeedbackHudWidget {
@@ -2235,7 +2392,25 @@ impl DragFeedbackHudWidget {
             spec,
             tokens: DragHudTokens::standard(),
             z,
+            surface_override: None,
         }
+    }
+
+    /// 附加局部表面材质覆写逃生舱。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
+    }
+
+    /// 附加可选局部表面材质覆写逃生舱。
+    #[must_use]
+    pub const fn with_surface_override_opt(
+        mut self,
+        surface_override: Option<SurfaceOverride>,
+    ) -> Self {
+        self.surface_override = surface_override;
+        self
     }
 }
 
@@ -2283,7 +2458,7 @@ impl UiWidget for DragFeedbackHudWidget {
         _state: &Self::State,
         text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
-        emit_drag_feedback_hud_with_text(
+        emit_drag_feedback_hud_with_surface_override(
             &self.spec,
             rect,
             self.tokens,
@@ -2291,6 +2466,7 @@ impl UiWidget for DragFeedbackHudWidget {
             &[],
             Some(text_ctx),
             self.z,
+            self.surface_override,
         )
     }
 }
@@ -2309,6 +2485,8 @@ pub struct DragCompositeWidget {
     pub layout: DragCompositeLayout,
     /// Theme tokens for badge and HUD rendering.
     pub tokens: DragHudTokens,
+    /// 可选局部表面材质覆写（跨窗幽灵窗场景设为 `SurfaceOverride::Style(SurfaceStyle::Translucent)`）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl DragCompositeWidget {
@@ -2324,7 +2502,25 @@ impl DragCompositeWidget {
             hud_spec,
             layout,
             tokens: DragHudTokens::standard(),
+            surface_override: None,
         }
+    }
+
+    /// 附加局部表面材质覆写逃生舱。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
+    }
+
+    /// 附加可选局部表面材质覆写逃生舱。
+    #[must_use]
+    pub const fn with_surface_override_opt(
+        mut self,
+        surface_override: Option<SurfaceOverride>,
+    ) -> Self {
+        self.surface_override = surface_override;
+        self
     }
 
     /// 将布局整体平移至当前控件的局部渲染坐标系，保证透明代理窗内零裁切。
@@ -2372,7 +2568,7 @@ impl UiWidget for DragCompositeWidget {
                 uv_rect,
                 corner_radius,
                 opacity,
-            } => emit_drag_composite(
+            } => emit_drag_composite_with_surface_override(
                 DragPreviewSource::Texture {
                     tex_slot: *tex_slot,
                     uv_rect: *uv_rect,
@@ -2383,13 +2579,15 @@ impl UiWidget for DragCompositeWidget {
                 &local_layout,
                 self.tokens,
                 Some(text_ctx),
+                self.surface_override,
             ),
-            DragCompositePreview::Snapshot(composite) => emit_drag_composite(
+            DragCompositePreview::Snapshot(composite) => emit_drag_composite_with_surface_override(
                 DragPreviewSource::Snapshot(composite.as_ref()),
                 &self.hud_spec,
                 &local_layout,
                 self.tokens,
                 Some(text_ctx),
+                self.surface_override,
             ),
             DragCompositePreview::None => {
                 let mut primitives = Vec::new();
@@ -2421,7 +2619,7 @@ impl UiWidget for DragCompositeWidget {
                         &mut payloads,
                     );
                 }
-                let hud_out = emit_drag_feedback_hud_with_text(
+                let hud_out = emit_drag_feedback_hud_with_surface_override(
                     &self.hud_spec,
                     local_layout.hud_rect,
                     self.tokens,
@@ -2429,6 +2627,7 @@ impl UiWidget for DragCompositeWidget {
                     &[],
                     Some(text_ctx),
                     local_layout.hud_z,
+                    self.surface_override,
                 );
                 let hud_payload_base = u32::try_from(payloads.len()).unwrap_or(u32::MAX);
                 payloads.extend_from_slice(&hud_out.payloads);
@@ -2442,6 +2641,7 @@ impl UiWidget for DragCompositeWidget {
                 WidgetOutput {
                     primitives,
                     payloads,
+                    icons: hud_out.icons,
                     surfaces: hud_out.surfaces,
                     hit: None,
                     a11y: None,
@@ -3482,5 +3682,191 @@ mod tests {
         // 文件夹 + 文件 + 未知：不得丢失未知条目数。
         let mixed_unknown = format_classified_entries(80, None, 30, 34, 16, &labels);
         assert_eq!(mixed_unknown, "80 unknown items");
+    }
+
+    #[test]
+    fn external_drop_hint_covers_all_ten_categories_with_fluent_icons_and_utf8_truncation() {
+        let cases: Vec<(ExternalDropHint, FluentIcon, &str)> = vec![
+            (
+                ExternalDropHint::LocalFiles {
+                    item_count: 1,
+                    primary_name: Some("Docs".to_owned()),
+                    directory_count: 1,
+                    file_count: 0,
+                    unknown_count: 0,
+                    probing: false,
+                },
+                FluentIcon::Folder,
+                "Folder: Docs",
+            ),
+            (
+                ExternalDropHint::LocalFiles {
+                    item_count: 1,
+                    primary_name: Some("report.pdf".to_owned()),
+                    directory_count: 0,
+                    file_count: 1,
+                    unknown_count: 0,
+                    probing: false,
+                },
+                FluentIcon::File,
+                "File: report.pdf",
+            ),
+            (
+                ExternalDropHint::LocalFiles {
+                    item_count: 3,
+                    primary_name: Some("DirA".to_owned()),
+                    directory_count: 3,
+                    file_count: 0,
+                    unknown_count: 0,
+                    probing: false,
+                },
+                FluentIcon::Folder,
+                "3 folders",
+            ),
+            (
+                ExternalDropHint::LocalFiles {
+                    item_count: 4,
+                    primary_name: Some("a.png".to_owned()),
+                    directory_count: 0,
+                    file_count: 4,
+                    unknown_count: 0,
+                    probing: false,
+                },
+                FluentIcon::File,
+                "Import 4 files",
+            ),
+            (
+                ExternalDropHint::LocalFiles {
+                    item_count: 5,
+                    primary_name: Some("src".to_owned()),
+                    directory_count: 2,
+                    file_count: 3,
+                    unknown_count: 0,
+                    probing: false,
+                },
+                FluentIcon::Documents,
+                "2 folders, 3 files",
+            ),
+            (
+                ExternalDropHint::VirtualFiles {
+                    item_count: 2,
+                    primary_name: Some("RemoteDir".to_owned()),
+                    directory_count: 1,
+                    file_count: 1,
+                },
+                FluentIcon::Documents,
+                "1 folders, 1 files",
+            ),
+            (
+                ExternalDropHint::Text {
+                    preview: "a".repeat(60),
+                },
+                FluentIcon::FileText,
+                "Text: ",
+            ),
+            (
+                ExternalDropHint::Url {
+                    summary: "https://example.com/path".to_owned(),
+                },
+                FluentIcon::Link,
+                "Link: https://example.com/path",
+            ),
+            (
+                ExternalDropHint::Image {
+                    width: Some(1920),
+                    height: Some(1080),
+                    label: Some("image/png".to_owned()),
+                },
+                FluentIcon::Image,
+                "Image (1920x1080)",
+            ),
+            (
+                ExternalDropHint::ElevatedGenericImport,
+                FluentIcon::Download,
+                "Drop files to import",
+            ),
+        ];
+
+        for (hint, expected_icon, expected_prefix) in cases {
+            let spec = DragFeedbackHudSpec::InboundExternalDrag {
+                hint,
+                effect: DropEffect::Copy,
+                target_label: None,
+                reject_reason: None,
+            };
+            let layout = build_drag_hud_layout(&spec);
+            assert_eq!(layout.icon, Some(expected_icon));
+            assert!(
+                layout.primary_label.starts_with(expected_prefix),
+                "expected primary_label `{}` to start with `{expected_prefix}`",
+                layout.primary_label
+            );
+
+            let rect = Rect::new(0.0, 0.0, layout.preferred_size.x, layout.preferred_size.y);
+            let out = emit_drag_feedback_hud(&spec, rect, DragHudTokens::standard(), &[], &[], 900);
+            assert_eq!(
+                out.icons.len(),
+                1,
+                "each external drop hint must emit 1 Fluent icon"
+            );
+            assert_eq!(out.icons[0].source, IconSource::fluent(expected_icon));
+            assert!(
+                out.hit.is_none(),
+                "drag HUD must remain strictly pointer-through"
+            );
+            assert_eq!(out.surfaces.len(), 1);
+            assert_eq!(out.surfaces[0].corner_radii, [8.0; 4]);
+        }
+    }
+
+    #[test]
+    fn drag_hud_translucent_override_suppresses_acrylic_backdrop_for_ghost_fallback() {
+        use crate::surface_chrome::{SurfaceContext, SurfaceStyle};
+        use unbound_theme::ThemeKind;
+
+        let spec = DragFeedbackHudSpec::InboundExternalDrag {
+            hint: ExternalDropHint::Url {
+                summary: "example.com".to_owned(),
+            },
+            effect: DropEffect::Copy,
+            target_label: None,
+            reject_reason: None,
+        };
+        let rect = Rect::new(0.0, 0.0, 220.0, 36.0);
+        let ctx = SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        };
+
+        // 窗内模式（无覆写）：通过 SurfaceChrome::overlay 产出应用内亚克力 BackdropRequest。
+        let in_window_out = emit_drag_feedback_hud_with_surface_override(
+            &spec,
+            rect,
+            DragHudTokens::standard(),
+            &[],
+            &[],
+            None,
+            60_100,
+            None,
+        );
+        let resolved_in = in_window_out.surfaces[0].resolve(ctx);
+        assert!(resolved_in.backdrop.is_some());
+
+        // 窗外幽灵窗降级模式（SurfaceStyle::Translucent）：0 BackdropRequest，保留柔和半透明底板。
+        let ghost_out = emit_drag_feedback_hud_with_surface_override(
+            &spec,
+            rect,
+            DragHudTokens::standard(),
+            &[],
+            &[],
+            None,
+            900,
+            Some(SurfaceOverride::Style(SurfaceStyle::Translucent)),
+        );
+        let resolved_ghost = ghost_out.surfaces[0].resolve(ctx);
+        assert!(resolved_ghost.backdrop.is_none());
+        assert!(!resolved_ghost.primitives.is_empty());
     }
 }

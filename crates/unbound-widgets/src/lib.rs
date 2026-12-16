@@ -157,8 +157,10 @@ pub use drag_hud::{
     DragCompositeQuadrant, DragCompositeWidget, DragCountBadgeLayout, DragFeedbackHudLayout,
     DragFeedbackHudSpec, DragFeedbackHudWidget, DragHudLabels, DragHudPlacement, DragHudTokens,
     DragHudTone, DragPreviewSource, ExternalDropHint, build_drag_hud_layout,
-    build_drag_hud_layout_with_labels, emit_drag_composite, emit_drag_feedback_hud,
-    emit_drag_feedback_hud_with_text, format_drag_count_badge, position_drag_hud_rect,
+    build_drag_hud_layout_with_labels, emit_drag_composite,
+    emit_drag_composite_with_surface_override, emit_drag_feedback_hud,
+    emit_drag_feedback_hud_with_surface_override, emit_drag_feedback_hud_with_text,
+    format_drag_count_badge, position_drag_hud_rect,
 };
 pub use draw_list::{
     CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, Draw2dColor, Draw2dCommand,

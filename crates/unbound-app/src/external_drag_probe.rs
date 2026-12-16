@@ -3,7 +3,7 @@
 //! 严格遵循主线程零同步磁盘 I/O 红线（ADR-0056）：
 //! - `DragEnter` 收到本地 `CF_HDROP` 路径列表后，0-ms 首帧仅基于路径字符串提取首项文件名与余项计数，
 //!   立即分配单调递增的 `generation_id` 并投递后台线程执行限时批量 `std::fs::symlink_metadata`；
-//! - 后台探测严格受上限 `64` 项与总预算 `150ms` 约束，不穿透符号链接/断链，超时或超上限条目归类为未知项目；
+//! - 后台探测严格受上限 `32` 项与总预算 `150ms` 约束，不穿透符号链接/断链，超时或超上限条目归类为未知项目；
 //! - 过期世代在探测循环与回写前自动丢弃；完成后写入纯内存快照（暴露非阻塞 `try_lock` 读取接口供宿主/协商层零阻塞消费）
 //!   并调用 [`WakeHandle::wake`] 唤醒主事件循环刷新 HUD 精确语义；
 //! - 极速 Drop 竞态下主线程绝不回退同步 `is_dir()` / `metadata()`，复用或启动异步探测任务完成后提供延迟校验结果。
@@ -21,8 +21,36 @@ use unbound_workspace::DropEffect;
 
 use crate::splash::WakeHandle;
 
-/// 后台异步 `symlink_metadata` 探测单次最大条目上限。
-pub const EXTERNAL_DRAG_PROBE_MAX_ITEMS: usize = 64;
+/// 后台异步 `symlink_metadata` 探测单次最大条目上限（单批 ≤ 32 条）。
+pub const EXTERNAL_DRAG_PROBE_MAX_ITEMS: usize = 32;
+
+/// 拖拽预览胶囊的窗内/窗外双轨渲染载体（ADR-0126 / #1930）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DragHudCarrier {
+    /// 光标位于主窗视口内：走主窗内联浮层（`ZBand::TopMost` + `NodeFlags::POINTER_THROUGH`），
+    /// 通过 `SurfaceChrome::overlay` 生成真实应用内两 Pass `BackdropRequest::acrylic` 毛玻璃模糊。
+    InWindowOverlay,
+    /// 光标跨窗拖出至主窗视口外：回退至 `GhostPurpose::DragProxy` 透明幽灵窗（`SurfaceStyle::Translucent` 降级）。
+    GhostDragProxy,
+}
+
+/// 根据光标逻辑坐标与主窗视口尺寸裁决拖拽预览载体（视口内走内联亚克力浮层，越界走幽灵窗降级）。
+#[must_use]
+pub fn resolve_drag_hud_carrier(cursor: Option<Vec2>, viewport: Vec2) -> DragHudCarrier {
+    let Some(pos) = cursor else {
+        return DragHudCarrier::InWindowOverlay;
+    };
+    if !pos.x.is_finite() || !pos.y.is_finite() {
+        return DragHudCarrier::InWindowOverlay;
+    }
+    let vp_w = viewport.x.max(0.0);
+    let vp_h = viewport.y.max(0.0);
+    if pos.x >= 0.0 && pos.y >= 0.0 && pos.x <= vp_w && pos.y <= vp_h {
+        DragHudCarrier::InWindowOverlay
+    } else {
+        DragHudCarrier::GhostDragProxy
+    }
+}
 
 /// 后台异步 `symlink_metadata` 探测单次总时间预算（150ms）。
 pub const EXTERNAL_DRAG_PROBE_BUDGET: Duration = Duration::from_millis(150);
@@ -77,7 +105,7 @@ pub struct ExternalDragProbeSnapshot {
     pub unknown_count: usize,
     /// 后台异步探测是否已完成。
     pub completed: bool,
-    /// 是否触发了 150ms 时间预算或 64 项上限截断。
+    /// 是否触发了 150ms 时间预算或 32 项上限截断。
     pub timed_out: bool,
 }
 
@@ -200,7 +228,7 @@ pub struct ExternalDragProbeCoordinator {
 }
 
 impl ExternalDragProbeCoordinator {
-    /// 使用默认上限（64 项、150ms）与指定 [`WakeHandle`] 创建探测调度器。
+    /// 使用默认上限（32 项、150ms）与指定 [`WakeHandle`] 创建探测调度器。
     #[must_use]
     pub fn new(wake: WakeHandle) -> Self {
         Self::with_limits(
@@ -236,7 +264,24 @@ impl ExternalDragProbeCoordinator {
     }
 
     /// 在 `DragEnter` / `DragOver` 阶段启动或复用后台异步探测，0-ms 零 I/O 返回当前快照。
+    ///
+    /// 当 `paths` 为空（例如 Linux 悬停阶段尚未解析路径列表）时直接安全降级：
+    /// 取消旧世代、不创建后台线程且不访问磁盘，立即返回已完成的空快照。
     pub fn begin_hover(&mut self, paths: &[PathBuf]) -> ExternalDragProbeSnapshot {
+        if paths.is_empty() {
+            self.cancel();
+            return ExternalDragProbeSnapshot {
+                generation_id: self.handle.active_generation(),
+                total_count: 0,
+                primary_name: None,
+                entries: Vec::new(),
+                directory_count: 0,
+                file_count: 0,
+                unknown_count: 0,
+                completed: true,
+                timed_out: false,
+            };
+        }
         if let Ok(guard) = self.handle.inner.try_lock() {
             if guard.active_paths == paths {
                 if let Some(existing) = &guard.snapshot {
@@ -925,6 +970,70 @@ mod tests {
         assert_eq!(
             build_external_drop_hint_from_payload(&PlatformDragPayload::default(), None),
             ExternalDropHint::ElevatedGenericImport
+        );
+    }
+
+    #[test]
+    fn default_max_items_caps_batch_at_32_and_empty_hover_degrades_safely() {
+        assert_eq!(EXTERNAL_DRAG_PROBE_MAX_ITEMS, 32);
+
+        let tmp = TestTempDir::new("cap32");
+        let mut paths = Vec::with_capacity(35);
+        for idx in 0..35 {
+            let p = tmp.path().join(format!("f_{idx:02}.txt"));
+            std::fs::write(&p, b"ok").expect("write");
+            paths.push(p);
+        }
+
+        let (wake, _) = make_counting_wake();
+        let mut coord = ExternalDragProbeCoordinator::new(wake);
+        let handle = coord.handle();
+
+        // 相同路径批次再次悬停应命中签名去重，保持同一世代号不重复派发。
+        let s1 = coord.begin_hover(&paths);
+        let s1_dup = coord.begin_hover(&paths);
+        assert_eq!(s1.generation_id, s1_dup.generation_id);
+
+        let done = wait_until_completed(&handle, s1.generation_id, Duration::from_secs(2));
+        assert!(done.timed_out);
+        assert!(done.file_count <= 32);
+        assert_eq!(done.file_count + done.unknown_count, 35);
+        assert!(done.unknown_count >= 3);
+
+        // 空悬停路径列表安全降级：不 panic、不启线程、立即完成并清理旧快照。
+        let empty = coord.begin_hover(&[]);
+        assert!(empty.completed);
+        assert!(!empty.timed_out);
+        assert_eq!(empty.total_count, 0);
+        assert!(handle.try_snapshot().is_none());
+    }
+
+    #[test]
+    fn resolve_drag_hud_carrier_switches_between_in_window_and_ghost() {
+        let viewport = Vec2::new(1280.0, 720.0);
+        assert_eq!(
+            resolve_drag_hud_carrier(None, viewport),
+            DragHudCarrier::InWindowOverlay
+        );
+        assert_eq!(
+            resolve_drag_hud_carrier(Some(Vec2::new(0.0, 0.0)), viewport),
+            DragHudCarrier::InWindowOverlay
+        );
+        assert_eq!(
+            resolve_drag_hud_carrier(Some(Vec2::new(640.0, 360.0)), viewport),
+            DragHudCarrier::InWindowOverlay
+        );
+        assert_eq!(
+            resolve_drag_hud_carrier(Some(Vec2::new(-1.0, 360.0)), viewport),
+            DragHudCarrier::GhostDragProxy
+        );
+        assert_eq!(
+            resolve_drag_hud_carrier(Some(Vec2::new(1281.0, 360.0)), viewport),
+            DragHudCarrier::GhostDragProxy
+        );
+        assert_eq!(
+            resolve_drag_hud_carrier(Some(Vec2::new(640.0, 725.0)), viewport),
+            DragHudCarrier::GhostDragProxy
         );
     }
 }
