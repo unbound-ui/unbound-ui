@@ -26,10 +26,10 @@ use unbound_widgets::address_bar::{
     address_bar_dropdown_overlay_key, address_bar_sub_node, compute_layout,
 };
 use unbound_widgets::context_menu::ContextClose;
-use unbound_widgets::overlay::OverlayLayerKind;
+use unbound_widgets::overlay::{OverlayEntry, OverlayKind, OverlayLayerKind};
 use unbound_widgets::{
     ButtonDesc, ContextMenuState, MenuDesc, MenuItem, Placement, SearchBoxDesc, SelectDesc,
-    TextInputDesc,
+    TextInputDesc, TooltipDesc,
 };
 use unbound_widgets::{
     InputDropdownFooter, InputDropdownShortcutItem, TextInputEvent,
@@ -1044,4 +1044,369 @@ fn context_menu_above_non_empty_search_box_dismisses_before_clearing_query() {
     let _ = rt.frame(0.064);
     assert!(consumed_clear);
     assert_eq!(rt.search_box_value(SEARCH_KEY).as_deref(), Some(""));
+}
+
+#[test]
+fn window_overlay_and_tooltip_first_click_dispatches_click_immediately() {
+    const ROOT_KEY: u64 = 0x1983_0001;
+    const BTN_WRAP_KEY: u64 = 0x1983_0002;
+    const BTN_KEY: u64 = 0x1983_0003;
+    const WIN_OV_KEY: u64 = 0x1983_0004;
+    const WIN_OV_BODY_KEY: u64 = 0x1983_0005;
+
+    struct WindowOverlayTooltipApp {
+        clicks: Vec<u64>,
+        dismissed: Vec<u64>,
+    }
+
+    impl Application for WindowOverlayTooltipApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Click { node, .. } => {
+                    self.clicks.push(node);
+                    EventOutcome::new(DirtyFlags::NONE)
+                }
+                AppEvent::OverlayDismissed { node } => {
+                    self.dismissed.push(node);
+                    EventOutcome::new(DirtyFlags::NONE)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+            let btn_rect = Rect::new(40.0, 40.0, 120.0, 36.0);
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container().column().size(800.0, 600.0),
+                |root| {
+                    root.container(
+                        BTN_WRAP_KEY,
+                        RawNodeDesc::container().absolute().bounds(
+                            btn_rect.origin.x,
+                            btn_rect.origin.y,
+                            btn_rect.width(),
+                            btn_rect.height(),
+                        ),
+                        |c| {
+                            c.button(BTN_KEY, ButtonDesc::label("Toolbar Action"));
+                        },
+                    );
+                },
+            );
+            ui.tooltip_for(
+                BTN_KEY,
+                TooltipDesc::labeled(btn_rect, viewport, "Toolbar action tooltip"),
+            );
+            let win_ov_bounds = Rect::new(500.0, 20.0, 240.0, 44.0);
+            let _ = ui.overlay_layer(
+                WIN_OV_KEY,
+                OverlayEntry::window_overlay(WIN_OV_KEY, win_ov_bounds),
+                |ov| {
+                    ov.spacer(WIN_OV_BODY_KEY);
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        WindowOverlayTooltipApp {
+            clicks: Vec::new(),
+            dismissed: Vec::new(),
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.overlays().stack().contains(WIN_OV_KEY),
+        "WindowOverlay must be mounted"
+    );
+
+    // 悬停工具栏按钮并推进时钟，激活托管 Tooltip 并使其挂载至 OverlayStack。
+    let btn_center = rt
+        .widget_rect(BTN_KEY)
+        .expect("toolbar button must lay out")
+        .center();
+    rt.pointer_move(btn_center);
+    let _ = rt.tick_with_clock(0.1, 0.45);
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.active_managed_tooltip(),
+        Some(BTN_KEY),
+        "managed tooltip must activate when WindowOverlay is present"
+    );
+    assert!(
+        rt.overlays()
+            .stack()
+            .entries()
+            .iter()
+            .any(|e| e.kind == OverlayKind::Tooltip),
+        "managed tooltip overlay must be mounted in OverlayStack before first click"
+    );
+
+    // 首次左键点击按钮：必须立即关闭 Tooltip、保留 WindowOverlay，并直接派发 Click。
+    rt.pointer_down(btn_center, PointerButton::Left);
+    rt.pointer_up(btn_center, PointerButton::Left);
+    let _ = rt.frame(0.032);
+    assert!(
+        !rt.overlays()
+            .stack()
+            .entries()
+            .iter()
+            .any(|e| e.kind == OverlayKind::Tooltip),
+        "first click must dismiss managed Tooltip"
+    );
+    assert!(
+        rt.overlays().stack().contains(WIN_OV_KEY),
+        "persistent WindowOverlay must remain open after clicking toolbar button"
+    );
+    assert!(
+        !rt.app().dismissed.is_empty() && !rt.app().dismissed.contains(&WIN_OV_KEY),
+        "first click must emit OverlayDismissed only for Tooltip, never for WindowOverlay"
+    );
+    assert_eq!(
+        rt.app().clicks,
+        vec![BTN_KEY],
+        "first left click under WindowOverlay + Tooltip must dispatch Click immediately"
+    );
+}
+
+#[test]
+fn modal_button_with_tooltip_first_click_dispatches_click_immediately() {
+    const ROOT_KEY: u64 = 0x1983_0101;
+    const BG_BTN_WRAP_KEY: u64 = 0x1983_0102;
+    const BG_BTN_KEY: u64 = 0x1983_0103;
+    const MODAL_SCRIM_KEY: u64 = 0x1983_0104;
+    const MODAL_DLG_KEY: u64 = 0x1983_0105;
+    const MODAL_BTN_KEY: u64 = 0x1983_0106;
+
+    struct ModalTooltipApp {
+        clicks: Vec<u64>,
+    }
+
+    impl Application for ModalTooltipApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Click { node, .. } = event {
+                self.clicks.push(node);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container().column().size(800.0, 600.0),
+                |root| {
+                    root.container(
+                        BG_BTN_WRAP_KEY,
+                        RawNodeDesc::container()
+                            .absolute()
+                            .bounds(20.0, 20.0, 120.0, 36.0),
+                        |c| {
+                            c.button(BG_BTN_KEY, ButtonDesc::label("Background"));
+                        },
+                    );
+                },
+            );
+            ui.modal_scrim(MODAL_SCRIM_KEY, MODAL_DLG_KEY, 360.0, 220.0, |dlg| {
+                dlg.button(
+                    MODAL_BTN_KEY,
+                    ButtonDesc::new(Rect::new(0.0, 0.0, 140.0, 36.0), "Confirm"),
+                );
+            });
+            ui.tooltip_for(
+                MODAL_BTN_KEY,
+                TooltipDesc::labeled(Rect::new(0.0, 0.0, 0.0, 0.0), viewport, "Confirm action"),
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        ModalTooltipApp { clicks: Vec::new() },
+        Vec2::new(800.0, 600.0),
+    );
+    let _ = rt.frame(0.0);
+    assert!(rt.overlays().stack().contains(MODAL_SCRIM_KEY));
+
+    // 悬停模态内按钮并激活托管 Tooltip。
+    let modal_btn_center = rt
+        .widget_rect(MODAL_BTN_KEY)
+        .expect("modal button must lay out")
+        .center();
+    rt.pointer_move(modal_btn_center);
+    let _ = rt.tick_with_clock(0.1, 0.45);
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.active_managed_tooltip(),
+        Some(MODAL_BTN_KEY),
+        "managed tooltip must activate for button inside Modal"
+    );
+    assert!(
+        rt.overlays()
+            .stack()
+            .entries()
+            .iter()
+            .any(|e| e.kind == OverlayKind::Tooltip),
+        "managed tooltip overlay must be mounted above Modal before first click"
+    );
+
+    // 首次左键点击模态内按钮：必须立即关闭 Tooltip、保持 Modal 打开，并派发 Click。
+    rt.pointer_down(modal_btn_center, PointerButton::Left);
+    rt.pointer_up(modal_btn_center, PointerButton::Left);
+    let _ = rt.frame(0.032);
+    assert!(
+        !rt.overlays()
+            .stack()
+            .entries()
+            .iter()
+            .any(|e| e.kind == OverlayKind::Tooltip),
+        "first click on modal button must dismiss Tooltip"
+    );
+    assert!(
+        rt.overlays().stack().contains(MODAL_SCRIM_KEY),
+        "Modal must stay open after clicking its internal button"
+    );
+    assert_eq!(
+        rt.app().clicks,
+        vec![MODAL_BTN_KEY],
+        "first left click on modal button with active Tooltip must dispatch Click immediately"
+    );
+
+    // 点击模态外部底层按钮仍必须被模态屏障阻断，不穿透触发底层 Click。
+    let bg_center = Vec2::new(80.0, 38.0);
+    rt.pointer_down(bg_center, PointerButton::Left);
+    rt.pointer_up(bg_center, PointerButton::Left);
+    let _ = rt.frame(0.048);
+    assert_eq!(
+        rt.app().clicks,
+        vec![MODAL_BTN_KEY],
+        "clicking outside Modal must remain blocked by modal barrier"
+    );
+}
+
+#[test]
+fn non_pass_through_popover_outside_first_click_still_consumes_without_clicking_underlying_button()
+{
+    const ROOT_KEY: u64 = 0x1983_0201;
+    const BTN_WRAP_KEY: u64 = 0x1983_0202;
+    const BTN_KEY: u64 = 0x1983_0203;
+    const POPOVER_KEY: u64 = 0x1983_0204;
+    const POPOVER_BODY_KEY: u64 = 0x1983_0205;
+
+    struct PopoverConsumeApp {
+        popover_open: bool,
+        clicks: Vec<u64>,
+        dismissed: Vec<u64>,
+    }
+
+    impl Application for PopoverConsumeApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Click { node, .. } => {
+                    self.clicks.push(node);
+                    EventOutcome::new(DirtyFlags::NONE)
+                }
+                AppEvent::OverlayDismissed { node } => {
+                    self.dismissed.push(node);
+                    if node == POPOVER_KEY {
+                        self.popover_open = false;
+                        return EventOutcome::new(DirtyFlags::ALL);
+                    }
+                    EventOutcome::new(DirtyFlags::NONE)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container().column().size(800.0, 600.0),
+                |root| {
+                    root.container(
+                        BTN_WRAP_KEY,
+                        RawNodeDesc::container()
+                            .absolute()
+                            .bounds(40.0, 40.0, 120.0, 36.0),
+                        |c| {
+                            c.button(BTN_KEY, ButtonDesc::label("Underlying"));
+                        },
+                    );
+                },
+            );
+            if self.popover_open {
+                let _ = ui.flyout_simple(
+                    POPOVER_KEY,
+                    FlyoutDesc::floating(Vec2::new(360.0, 180.0), 200.0)
+                        .with_sizing(FlyoutSizing::fixed(200.0, 120.0))
+                        .with_auto_focus_on_open(false),
+                    |pop| {
+                        pop.spacer(POPOVER_BODY_KEY);
+                    },
+                );
+            }
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        PopoverConsumeApp {
+            popover_open: true,
+            clicks: Vec::new(),
+            dismissed: Vec::new(),
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    let _ = rt.frame(0.0);
+    assert!(rt.overlays().stack().contains(POPOVER_KEY));
+
+    let btn_center = rt
+        .widget_rect(BTN_KEY)
+        .expect("underlying button must lay out")
+        .center();
+
+    // 首次外部左键点击底层按钮：仅关闭默认非透传 Popover 并抑制抬起事件，不误触发底层按钮。
+    rt.pointer_down(btn_center, PointerButton::Left);
+    rt.pointer_up(btn_center, PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert!(!rt.app().popover_open);
+    assert_eq!(rt.app().dismissed, vec![POPOVER_KEY]);
+    assert!(
+        rt.app().clicks.is_empty(),
+        "outside first click on non-pass-through Popover must consume pointer without triggering underlying button"
+    );
+
+    // Popover 关闭后的第二次点击：正常派发底层按钮 Click。
+    rt.pointer_down(btn_center, PointerButton::Left);
+    rt.pointer_up(btn_center, PointerButton::Left);
+    let _ = rt.frame(0.032);
+    assert_eq!(rt.app().clicks, vec![BTN_KEY]);
 }

@@ -22463,12 +22463,13 @@ impl<A: Application> AppRuntime<A> {
             && self.active_context_menu_slider_drag.is_none()
             && !self.pointer_hits_top_light_dismiss_overlay_subtree(effective_pos)
         {
-            let pass_through = self.overlays.stack().top_pass_through_outside_pointer();
+            let cascade_preview = self.overlays.stack().peek_outside_cascade(effective_pos);
+            let skip_restore = !cascade_preview.consumes_outside_pointer;
             let closed_nodes = self.overlays.handle_pointer_down_cascade(
                 effective_pos,
                 &mut self.focus,
                 self.collector.focus_tree(),
-                pass_through,
+                skip_restore,
             );
             if !closed_nodes.is_empty() {
                 for &node in &closed_nodes {
@@ -22484,8 +22485,9 @@ impl<A: Application> AppRuntime<A> {
                 for node in closed_nodes {
                     flags = flags.merge(self.dispatch(AppEvent::OverlayDismissed { node }));
                 }
-                // 默认吸收本次外部点击，防止穿透误触发下层按钮；仅在显式开启透传时放行。
-                if !pass_through {
+                // 仅当本次级联实际关闭了至少一个非 Tooltip 且非透传浮层时才吸收本次外部点击，
+                // 防止穿透误触发下层按钮；仅关闭 Tooltip 或全部被关闭层显式透传时无条件放行。
+                if cascade_preview.consumes_outside_pointer {
                     self.ctx.pointer = pos;
                     self.suppress_pointer_up_button = Some(button);
                     self.mark(flags);
