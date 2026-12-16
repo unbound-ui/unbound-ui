@@ -7078,7 +7078,8 @@ pub struct ViewBuilder<'a> {
     pointer: Vec2,
     i18n: Rc<RefCell<I18nBundle>>,
     node_keys: &'a mut FxHashMap<u64, NodeId>,
-    sub_widget_rects: &'a FxHashMap<u64, Rect>,
+    sub_widget_rects: &'a FxHashMap<u64, (Rect, u64)>,
+    layout_revision: u64,
     seen_keys: &'a mut FxHashSet<u64>,
     declared_children: &'a mut FxHashMap<NodeId, Vec<NodeId>>,
     ephemeral_nodes: &'a mut Vec<NodeId>,
@@ -7218,20 +7219,21 @@ impl<'a> ViewBuilder<'a> {
     ///
     /// 与 [`AppRuntime::widget_rect`] 的区别：后者读的是本帧挂载表（含控件自身的
     /// 布局矩形），只能在帧外访问；本方法供视图构建期使用。
+    /// 返回当前视图构建期关联的 [`UiWorld`] 只读引用，供调用方按需直读活节点几何。
     #[must_use]
-    pub fn widget_rect(&self, key: u64) -> Option<Rect> {
+    pub fn world(&self) -> &UiWorld {
+        self.world
+    }
+
+    /// 仅从当前布局树活节点读取控件未裁剪逻辑矩形，不回退到 `sub_widget_rects`。
+    #[must_use]
+    pub fn widget_live_rect(&self, key: u64) -> Option<Rect> {
         let effective_key = if !self.key_scope.is_root() && key != 0 {
             self.key_scope.key(key)
         } else {
             key
         };
-        let Some(node_id) = self.node_keys.get(&effective_key).copied() else {
-            return self
-                .sub_widget_rects
-                .get(&effective_key)
-                .or_else(|| self.sub_widget_rects.get(&key))
-                .copied();
-        };
+        let node_id = self.node_keys.get(&effective_key).copied()?;
         let node = self.world.get(node_id)?;
         let mut rect = node.world_rect;
         if !node.state.contains(unbound_world::NodeState::PORTAL) {
@@ -7266,26 +7268,29 @@ impl<'a> ViewBuilder<'a> {
         Some(rect)
     }
 
-    /// 查询上一帧控件经全部祖先 `SCROLL` / `CLIP` 视口逐级裁剪后的可见屏幕矩形。
-    ///
-    /// - 保持 [`Self::widget_rect`] 原有未裁剪逻辑坐标语义不变；
-    /// - 沿祖先链自底向上累加滚动偏移并与每个 `SCROLL` / `CLIP` 祖先视口矩形求交；
-    /// - 当节点尚未布局、自身矩形为空或完全滚出/被裁剪出视口时返回 `None`。
     #[must_use]
-    pub fn widget_clipped_rect(&self, key: u64) -> Option<Rect> {
+    pub fn widget_rect(&self, key: u64) -> Option<Rect> {
+        if let Some(rect) = self.widget_live_rect(key) {
+            return Some(rect);
+        }
         let effective_key = if !self.key_scope.is_root() && key != 0 {
             self.key_scope.key(key)
         } else {
             key
         };
-        let Some(node_id) = self.node_keys.get(&effective_key).copied() else {
-            return self
-                .sub_widget_rects
-                .get(&effective_key)
-                .or_else(|| self.sub_widget_rects.get(&key))
-                .copied()
-                .filter(|r| !r.is_empty());
+        live_sub_widget_rect(self.sub_widget_rects, self.layout_revision, effective_key)
+            .or_else(|| live_sub_widget_rect(self.sub_widget_rects, self.layout_revision, key))
+    }
+
+    /// 仅从当前布局树活节点读取经全部祖先 `SCROLL` / `CLIP` 视口裁剪后的可见矩形，不回退到 `sub_widget_rects`。
+    #[must_use]
+    pub fn widget_live_clipped_rect(&self, key: u64) -> Option<Rect> {
+        let effective_key = if !self.key_scope.is_root() && key != 0 {
+            self.key_scope.key(key)
+        } else {
+            key
         };
+        let node_id = self.node_keys.get(&effective_key).copied()?;
         let node = self.world.get(node_id)?;
         let mut rect = node.world_rect;
         if rect.is_empty() {
@@ -7329,6 +7334,27 @@ impl<'a> ViewBuilder<'a> {
             }
         }
         Some(rect)
+    }
+
+    /// 查询上一帧控件经全部祖先 `SCROLL` / `CLIP` 视口逐级裁剪后的可见屏幕矩形。
+    ///
+    /// - 保持 [`Self::widget_rect`] 原有未裁剪逻辑坐标语义不变；
+    /// - 沿祖先链自底向上累加滚动偏移并与每个 `SCROLL` / `CLIP` 祖先视口矩形求交；
+    /// - 活节点未命中时仅采信当前布局修订号内的 `sub_widget_rects`，过期条目返回 `None`；
+    /// - 当节点尚未布局、自身矩形为空或完全滚出/被裁剪出视口时返回 `None`。
+    #[must_use]
+    pub fn widget_clipped_rect(&self, key: u64) -> Option<Rect> {
+        if let Some(rect) = self.widget_live_clipped_rect(key) {
+            return Some(rect);
+        }
+        let effective_key = if !self.key_scope.is_root() && key != 0 {
+            self.key_scope.key(key)
+        } else {
+            key
+        };
+        live_sub_widget_rect(self.sub_widget_rects, self.layout_revision, effective_key)
+            .or_else(|| live_sub_widget_rect(self.sub_widget_rects, self.layout_revision, key))
+            .filter(|r| !r.is_empty())
     }
 
     /// 声明式包裹一个 [`FocusScope`] 焦点作用域，直接向 [`SceneCollector`] 发射作用域边界。
@@ -15840,9 +15866,22 @@ impl<'a> ViewBuilder<'a> {
 /// 窗口化外壳、无头测试与 showcase 均驱动完全相同的三个方法。
 ///
 /// 布局求解完成后向 [`Application::on_after_layout`] 暴露的只读几何查询视图。
+/// 校验子热区缓存条目是否属于当前布局修订号，避免跨帧残留矩形被误读。
+#[inline]
+pub(crate) fn live_sub_widget_rect(
+    sub_widget_rects: &FxHashMap<u64, (Rect, u64)>,
+    layout_revision: u64,
+    key: u64,
+) -> Option<Rect> {
+    sub_widget_rects
+        .get(&key)
+        .and_then(|&(rect, rev)| (rev == layout_revision).then_some(rect))
+}
+
 pub struct LayoutQuery<'a> {
     mounted_widgets: &'a FxHashMap<u64, (Rect, Arc<dyn ErasedUiWidget>)>,
-    sub_widget_rects: &'a FxHashMap<u64, Rect>,
+    sub_widget_rects: &'a FxHashMap<u64, (Rect, u64)>,
+    layout_revision: u64,
     node_keys: &'a FxHashMap<u64, NodeId>,
     world: &'a UiWorld,
     viewport: Vec2,
@@ -15856,7 +15895,7 @@ impl LayoutQuery<'_> {
         self.mounted_widgets
             .get(&key)
             .map(|(rect, _)| *rect)
-            .or_else(|| self.sub_widget_rects.get(&key).copied())
+            .or_else(|| live_sub_widget_rect(self.sub_widget_rects, self.layout_revision, key))
             .or_else(|| {
                 self.node_keys
                     .get(&key)
@@ -17420,7 +17459,9 @@ pub struct AppRuntime<A: Application> {
     /// 本帧通过 `container_dyn` + `NodeFlags::FOCUSABLE` 注册的可聚焦容器键集合（供 `Enter`/`Space` 键盘激活）。
     pub(crate) focusable_containers: FxHashSet<u64>,
     /// 多部件子热区逻辑矩形表（例如各标签页子项 `tab_item_node`），供 `widget_rect` 精确查询且不污染顶层 `node_keys`。
-    sub_widget_rects: FxHashMap<u64, Rect>,
+    sub_widget_rects: FxHashMap<u64, (Rect, u64)>,
+    /// 单调递增的布局修订号，用于校验 `sub_widget_rects` 归属当前布局而拒绝过期缓存。
+    layout_revision: u64,
     /// 上一次收到 `PointerMove` 悬停通知的已挂载 `UiWidget` 宿主键，用于指针移出时清理子项悬停态。
     last_hovered_widget: Option<u64>,
     /// 节点级精确局部悬停状态机（仅跟踪单次命中节点，避免每帧全表扫描矩形）。
@@ -17862,6 +17903,7 @@ impl<A: Application> AppRuntime<A> {
             last_tick_app_animating: false,
             focusable_containers: FxHashSet::default(),
             sub_widget_rects: FxHashMap::default(),
+            layout_revision: 0,
             last_hovered_widget: None,
             local_hover: LocalHoverState::new(),
             widget_state,
@@ -20335,7 +20377,7 @@ impl<A: Application> AppRuntime<A> {
         self.mounted_widgets
             .get(&key)
             .map(|(rect, _)| *rect)
-            .or_else(|| self.sub_widget_rects.get(&key).copied())
+            .or_else(|| live_sub_widget_rect(&self.sub_widget_rects, self.layout_revision, key))
             .or_else(|| {
                 self.node_keys
                     .get(&key)
@@ -20658,6 +20700,7 @@ impl<A: Application> AppRuntime<A> {
             i18n: Rc::clone(&self.ctx.i18n),
             node_keys: &mut self.node_keys,
             sub_widget_rects: &self.sub_widget_rects,
+            layout_revision: self.layout_revision,
             seen_keys: &mut self.seen_keys,
             declared_children: &mut self.declared_children,
             ephemeral_nodes: &mut self.ephemeral_nodes,
@@ -25682,6 +25725,7 @@ impl<A: Application> AppRuntime<A> {
                 i18n: Rc::clone(&self.ctx.i18n),
                 node_keys: &mut self.node_keys,
                 sub_widget_rects: &self.sub_widget_rects,
+                layout_revision: self.layout_revision,
                 seen_keys: &mut self.seen_keys,
                 declared_children: &mut self.declared_children,
                 ephemeral_nodes: &mut self.ephemeral_nodes,
@@ -25836,6 +25880,7 @@ impl<A: Application> AppRuntime<A> {
                 let layout_query = LayoutQuery {
                     mounted_widgets: &self.mounted_widgets,
                     sub_widget_rects: &self.sub_widget_rects,
+                    layout_revision: self.layout_revision,
                     node_keys: &self.node_keys,
                     world: &self.world,
                     viewport: self.ctx.viewport,
@@ -26036,7 +26081,7 @@ impl<A: Application> AppRuntime<A> {
             for (rect, _) in self.mounted_widgets.values_mut() {
                 *rect = rect.translate(host_offset);
             }
-            for rect in self.sub_widget_rects.values_mut() {
+            for (rect, _) in self.sub_widget_rects.values_mut() {
                 *rect = rect.translate(host_offset);
             }
         }
@@ -30494,11 +30539,12 @@ impl<A: Application> AppRuntime<A> {
                             self.ctx.record_tab_add_request(tabs_key);
                         }
                         TabSubHit::AddDropdown => {
-                            let anchor = self
-                                .sub_widget_rects
-                                .get(&target)
-                                .copied()
-                                .unwrap_or(Rect::ZERO);
+                            let anchor = live_sub_widget_rect(
+                                &self.sub_widget_rects,
+                                self.layout_revision,
+                                target,
+                            )
+                            .unwrap_or(Rect::ZERO);
                             self.ctx.record_tab_add_dropdown_request(tabs_key, anchor);
                         }
                         TabSubHit::Item { .. } => {}
@@ -44627,6 +44673,20 @@ mod tests {
             "horizontal content_node width must include left/right padding, got {}",
             h_content_node.world_rect.size.x
         );
+    }
+
+    #[test]
+    fn live_sub_widget_rect_rejects_stale_layout_revision() {
+        let mut rects: FxHashMap<u64, (Rect, u64)> = FxHashMap::default();
+        let fresh = Rect::new(10.0, 20.0, 120.0, 32.0);
+        let stale = Rect::new(262.4, 156.0, 180.0, 26.0);
+        rects.insert(101, (fresh, 7));
+        rects.insert(102, (stale, 6));
+
+        assert_eq!(live_sub_widget_rect(&rects, 7, 101), Some(fresh));
+        assert_eq!(live_sub_widget_rect(&rects, 7, 102), None);
+        assert_eq!(live_sub_widget_rect(&rects, 8, 101), None);
+        assert_eq!(live_sub_widget_rect(&rects, 7, 999), None);
     }
 }
 

@@ -4902,7 +4902,11 @@ mod tests {
             .widget_state
             .borrow_mut()
             .insert_state(202, unbound_widgets::TextAreaState::new());
-        runner.runtime.sub_widget_rects.insert(202, area_rect);
+        let rev = runner.runtime.layout_revision;
+        runner
+            .runtime
+            .sub_widget_rects
+            .insert(202, (area_rect, rev));
         runner.runtime.collector.push_focus_node(
             unbound_input::FocusNode::new(unbound_input::FocusId::new(202))
                 .with_text_input(unbound_input::TextInputMode::active(true)),
