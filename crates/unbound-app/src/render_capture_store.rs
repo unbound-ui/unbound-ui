@@ -1669,6 +1669,62 @@ fn map_gpu_error_to_capture_abort(err: &unbound_gpu::GpuError) -> RenderCaptureE
 ///
 /// # Errors
 /// 透传底层 Vulkan 渲染提交错误（含 `DeviceLost`）。
+/// 根据交换链物理尺寸、宿主内容区逻辑尺寸与 DPI 缩放计算离屏捕获裁剪物理尺寸。
+#[must_use]
+pub fn compute_host_capture_extent(
+    swapchain_extent: (u32, u32),
+    content_size: (f32, f32),
+    dpi_scale: f32,
+) -> (u32, u32) {
+    let scale = if dpi_scale.is_finite() && dpi_scale > 0.0 {
+        dpi_scale
+    } else {
+        1.0
+    };
+    let max_w = swapchain_extent.0.max(1);
+    let max_h = swapchain_extent.1.max(1);
+    let host_w = if content_size.0.is_finite() && content_size.0 > 0.0 {
+        ((content_size.0 * scale).round().max(1.0) as u32).min(max_w)
+    } else {
+        max_w
+    };
+    let host_h = if content_size.1.is_finite() && content_size.1 > 0.0 {
+        ((content_size.1 * scale).round().max(1.0) as u32).min(max_h)
+    } else {
+        max_h
+    };
+    (host_w, host_h)
+}
+
+/// 将宿主离屏捕获相机中心对齐至 `(host_offset, crop_extent)` 所框定的宿主内容区。
+#[must_use]
+pub fn adjust_host_capture_camera(
+    mut camera: unbound_gpu::Camera,
+    crop_extent: (u32, u32),
+    host_offset: [f32; 2],
+) -> unbound_gpu::Camera {
+    let scale = if camera.dpi_scale.is_finite() && camera.dpi_scale > 0.0 {
+        camera.dpi_scale
+    } else {
+        1.0
+    };
+    let ox = if host_offset[0].is_finite() {
+        host_offset[0]
+    } else {
+        0.0
+    };
+    let oy = if host_offset[1].is_finite() {
+        host_offset[1]
+    } else {
+        0.0
+    };
+    camera.local = [
+        ox + (crop_extent.0.max(1) as f32 * 0.5) / scale,
+        oy + (crop_extent.1.max(1) as f32 * 0.5) / scale,
+    ];
+    camera
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Unified single/multi-window submit entry forwards swapchain, host bounds, pixel history snapshot, and frame timestamp"
@@ -1683,6 +1739,7 @@ pub fn render_frame_with_capture_isolation(
     host_primitive_count: usize,
     host_backdrop_count: usize,
     host_offset: [f32; 2],
+    host_extent: (u32, u32),
     node_spans: Vec<unbound_gpu::NodePrimitiveSpan>,
     custom_viewports: Vec<unbound_gpu::CustomViewportPlacement>,
     now: Instant,
@@ -1704,6 +1761,11 @@ pub fn render_frame_with_capture_isolation(
     let has_overlays = clamped_prims < full_scene.primitives.len()
         || clamped_backdrops < full_scene.backdrops.len();
 
+    let isolated_host_crop = !plan.include_devtools && has_overlays;
+    let crop_extent = (
+        host_extent.0.clamp(1, actual_w.max(1)),
+        host_extent.1.clamp(1, actual_h.max(1)),
+    );
     let submit_result: Result<
         (
             unbound_gpu::FrameStats,
@@ -1711,15 +1773,25 @@ pub fn render_frame_with_capture_isolation(
             u64,
         ),
         unbound_gpu::GpuError,
-    > = if !plan.include_devtools && has_overlays {
+    > = if isolated_host_crop {
         (|| {
+            // Docked DevTools 隔离捕获按宿主内容区物理尺寸与相机偏移裁剪，
+            // 统一 FinalColor/FinalDepth、frozen_scene、TextureInspector 与 render_pixel_history 至 (0..host_w, 0..host_h)。
+            let host_camera = if crop_extent != (actual_w, actual_h)
+                || host_offset[0].abs() > 1e-4
+                || host_offset[1].abs() > 1e-4
+            {
+                adjust_host_capture_camera(full_scene.camera, crop_extent, host_offset)
+            } else {
+                full_scene.camera
+            };
             let host_scene = unbound_gpu::SceneUpload {
                 primitives: &full_scene.primitives[..clamped_prims],
                 transforms: full_scene.transforms,
                 clips: full_scene.clips,
                 payloads: full_scene.payloads,
                 generation: full_scene.generation.wrapping_add(0x4000_0000_0000_0000),
-                camera: full_scene.camera,
+                camera: host_camera,
                 key_prefix: full_scene.key_prefix,
                 dirty_ranges: &[],
                 aux_changed: true,
@@ -1729,10 +1801,11 @@ pub fn render_frame_with_capture_isolation(
                     .canvas_primitive_count
                     .min(u32::try_from(clamped_prims).unwrap_or(u32::MAX)),
             };
-            renderer.resize(actual_w, actual_h)?;
+            renderer.resize(crop_extent.0, crop_extent.1)?;
             renderer.arm_one_shot_capture(plan.mode)?;
             let _ = renderer.render(&host_scene)?;
             let capture_timeline = renderer.gpu.timeline.value();
+            renderer.resize(actual_w, actual_h)?;
             // 隔离离屏捕获后强制全量同步一次完整含叠层场景到交换链，确保持久化缓冲池与呈现零闪烁，
             // 且完全遵循 ADR-0103 非阻塞契约（严禁在此调用 `read_last_capture_blocking()`）。
             let present_scene = unbound_gpu::SceneUpload {
@@ -1756,12 +1829,32 @@ pub fn render_frame_with_capture_isolation(
 
     match submit_result {
         Ok((stats, dmg, target_timeline)) => {
+            let (recorded_offset, recorded_viewports) = if isolated_host_crop {
+                let scale = if full_scene.camera.dpi_scale > 0.0 {
+                    full_scene.camera.dpi_scale
+                } else {
+                    1.0
+                };
+                let off_px_x = host_offset[0].max(0.0) * scale;
+                let off_px_y = host_offset[1].max(0.0) * scale;
+                let shifted_vps = custom_viewports
+                    .into_iter()
+                    .map(|mut vp| {
+                        vp.screen_rect[0] -= off_px_x;
+                        vp.screen_rect[1] -= off_px_y;
+                        vp
+                    })
+                    .collect();
+                ([0.0, 0.0], shifted_vps)
+            } else {
+                (host_offset, custom_viewports)
+            };
             store.mark_submitted_with_metadata(
                 target_timeline,
                 clamped_prims,
-                host_offset,
+                recorded_offset,
                 node_spans,
-                custom_viewports,
+                recorded_viewports,
                 now,
             );
             Ok((stats, dmg))
@@ -2223,5 +2316,19 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&unique_root);
         assert!(is_include_devtools_allowed(true));
+    }
+
+    #[test]
+    fn docked_host_capture_crop_computes_extent_and_centers_camera_in_host_space() {
+        let crop_right = super::compute_host_capture_extent((1920, 1080), (600.0, 540.0), 2.0);
+        assert_eq!(crop_right, (1200, 1080));
+
+        let crop_clamped = super::compute_host_capture_extent((1280, 720), (2000.0, 1000.0), 1.0);
+        assert_eq!(crop_clamped, (1280, 720));
+
+        let cam = unbound_gpu::Camera::ui((1920.0, 1080.0), 2.0);
+        let adjusted = super::adjust_host_capture_camera(cam, (1200, 1080), [360.0, 0.0]);
+        assert!((adjusted.local[0] - 660.0).abs() < 1e-3);
+        assert!((adjusted.local[1] - 270.0).abs() < 1e-3);
     }
 }

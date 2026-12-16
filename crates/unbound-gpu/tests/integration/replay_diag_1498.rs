@@ -458,8 +458,8 @@ fn pixel_history_unified_three_kinds_and_2x2_scissor_determinism() {
     assert_eq!(history.scissor_rect, (32, 32, 2, 2));
 
     let mut saw_vp = false;
-    let mut saw_ui = 0usize;
-    let mut saw_bd = false;
+    let mut ui_events = Vec::new();
+    let mut bd_events = Vec::new();
     for entry in &history.entries {
         match &entry.kind {
             PixelHistoryKind::CustomViewportOpaque {
@@ -472,27 +472,226 @@ fn pixel_history_unified_three_kinds_and_2x2_scissor_determinism() {
                 saw_vp = true;
             }
             PixelHistoryKind::UiPrimitive {
-                node_id, passed, ..
+                primitive_index,
+                node_id,
+                passed,
+                ..
             } => {
                 assert!(node_id.is_some());
                 assert!(*passed);
-                saw_ui += 1;
+                ui_events.push((*primitive_index, entry.event_id));
             }
             PixelHistoryKind::BackdropComposite { split_z, .. } => {
                 assert_eq!(*split_z, 30);
-                saw_bd = true;
+                bd_events.push(entry.event_id);
             }
         }
     }
     assert!(saw_vp, "missing CustomViewportOpaque entry");
-    assert_eq!(saw_ui, 2, "expected 2 UiPrimitive entries");
-    assert!(saw_bd, "missing BackdropComposite entry");
+    assert_eq!(ui_events.len(), 2, "expected 2 UiPrimitive entries");
+    assert_eq!(bd_events.len(), 1, "expected 1 BackdropComposite entry");
+
+    // 校验返回的是捕获事件树中的真实 PassEventNode::event_id（非硬编码 1/2）。
+    let lower_ui_ev = capture
+        .capture
+        .events
+        .iter()
+        .find(|e| {
+            matches!(
+                e.kind,
+                unbound_gpu::capture::PassEventKind::UiPass {
+                    min_z: 0,
+                    max_z: 30,
+                    ..
+                }
+            )
+        })
+        .map(|e| e.event_id)
+        .expect("lower UiPass event");
+    let upper_ui_ev = capture
+        .capture
+        .events
+        .iter()
+        .find(|e| {
+            matches!(
+                e.kind,
+                unbound_gpu::capture::PassEventKind::UiPass {
+                    min_z: 30,
+                    max_z: 0,
+                    ..
+                }
+            )
+        })
+        .map(|e| e.event_id)
+        .expect("upper UiPass event");
+    let bd_ev = capture
+        .capture
+        .events
+        .iter()
+        .find(|e| {
+            matches!(
+                e.kind,
+                unbound_gpu::capture::PassEventKind::BackdropComposite { split_z: 30 }
+            )
+        })
+        .map(|e| e.event_id)
+        .expect("BackdropComposite event");
+    assert_ne!(lower_ui_ev, upper_ui_ev);
+    assert_ne!(lower_ui_ev, bd_ev);
+    assert_eq!(ui_events[0], (0, lower_ui_ev));
+    assert_eq!(ui_events[1], (1, lower_ui_ev));
+    assert_eq!(bd_events[0], bd_ev);
 
     // 验证连续查询确定性（二次查询结果逐字段一致）。
     let history2 = renderer
         .query_pixel_history(&capture, &query)
         .expect("query pixel history second time");
     assert_eq!(history.entries, history2.entries);
+
+    unsafe { capture.destroy_textures(&renderer.gpu) };
+    renderer.destroy();
+}
+
+#[test]
+fn pixel_history_distinguishes_early_z_clipped_culled_zero_alpha_and_scissor() {
+    let Some(gpu) = try_headless_gpu(4 * 1024 * 1024, 1024 * 1024) else {
+        eprintln!("skip: no Vulkan GPU/Lavapipe available");
+        return;
+    };
+    let (w, h) = (128u32, 128u32);
+    let mut renderer = Renderer::new(gpu, w, h).expect("create renderer");
+    renderer
+        .write_theme(&build_test_theme())
+        .expect("write theme");
+
+    let clips = [GpuClipNode {
+        aabb_clip: [0.0, 0.0, 20.0, 20.0],
+        rounded_clip_0: [0.0; 4],
+        rounded_clip_1: [0.0; 4],
+        radii_0: [0; 4],
+        radii_1: [0; 4],
+        corner_n: [2.0, 2.0],
+        _pad: [0; 2],
+    }];
+    let transforms = [GpuTransform::default()];
+    let mut zero_alpha = make_rect(10.0, 10.0, 80.0, 80.0, 10, 10, CLIP_NONE);
+    zero_alpha.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(10, 0.0);
+    let subpixel_culled = make_rect(40.0, 40.0, 0.4, 0.4, 12, 10, CLIP_NONE);
+    let clipped = make_rect(10.0, 10.0, 80.0, 80.0, 15, 11, 0);
+    let early_z_occluded = make_rect(10.0, 10.0, 80.0, 80.0, 20, 12, CLIP_NONE);
+    let opaque_core_occluder = make_rect(10.0, 10.0, 80.0, 80.0, 30, 10, CLIP_NONE);
+
+    let prims = [
+        zero_alpha,
+        subpixel_culled,
+        clipped,
+        early_z_occluded,
+        opaque_core_occluder,
+    ];
+    let scene = SceneUpload {
+        primitives: &prims,
+        transforms: &transforms,
+        clips: &clips,
+        payloads: &[],
+        backdrops: &[],
+        generation: 1,
+        camera: Camera::ui((w as f32, h as f32), 1.0),
+        key_prefix: 0,
+        dirty_ranges: &[],
+        aux_changed: true,
+        canvas_camera: None,
+        canvas_primitive_count: 0,
+    };
+
+    renderer
+        .arm_one_shot_capture(CaptureMode::Inspect)
+        .expect("arm one-shot capture");
+    renderer.render(&scene).expect("render inspect");
+    for _ in 0..3 {
+        renderer.render(&scene).expect("pump");
+    }
+    let mut capture = renderer
+        .take_completed_capture()
+        .expect("completed capture");
+
+    let history = renderer
+        .query_pixel_history(
+            &capture,
+            &PixelHistoryQuery {
+                x: 40,
+                y: 40,
+                node_spans: Vec::new(),
+                custom_viewports: Vec::new(),
+            },
+        )
+        .expect("query pixel history");
+    assert_eq!(history.entries.len(), 5);
+    let reasons: Vec<(u32, bool, Option<unbound_gpu::capture::PixelRejectReason>)> = history
+        .entries
+        .iter()
+        .filter_map(|e| match e.kind {
+            PixelHistoryKind::UiPrimitive {
+                primitive_index,
+                passed,
+                reject_reason,
+                ..
+            } => Some((primitive_index, passed, reject_reason)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        vec![
+            (
+                0,
+                false,
+                Some(unbound_gpu::capture::PixelRejectReason::ZeroAlpha)
+            ),
+            (
+                1,
+                false,
+                Some(unbound_gpu::capture::PixelRejectReason::Culled)
+            ),
+            (
+                2,
+                false,
+                Some(unbound_gpu::capture::PixelRejectReason::Clipped)
+            ),
+            (
+                3,
+                false,
+                Some(unbound_gpu::capture::PixelRejectReason::EarlyZ)
+            ),
+            (4, true, None),
+        ]
+    );
+
+    // 视口外查询命中 Scissor 拒绝。
+    let out_of_bounds = renderer
+        .query_pixel_history(
+            &capture,
+            &PixelHistoryQuery {
+                x: 200,
+                y: 200,
+                node_spans: Vec::new(),
+                custom_viewports: Vec::new(),
+            },
+        )
+        .expect("query out of bounds");
+    for e in &out_of_bounds.entries {
+        if let PixelHistoryKind::UiPrimitive {
+            passed,
+            reject_reason,
+            ..
+        } = e.kind
+        {
+            assert!(!passed);
+            assert_eq!(
+                reject_reason,
+                Some(unbound_gpu::capture::PixelRejectReason::Scissor)
+            );
+        }
+    }
 
     unsafe { capture.destroy_textures(&renderer.gpu) };
     renderer.destroy();

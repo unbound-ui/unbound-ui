@@ -7624,17 +7624,24 @@ impl Renderer {
     ///
     /// # Errors
     /// 首次分配查询池失败时返回 [`GpuError::Vulkan`]。
+    #[must_use]
+    fn has_pending_slot_captures(&self) -> bool {
+        self.slot_captures.iter().any(Option::is_some)
+    }
+
     pub fn set_timing_enabled(&mut self, enabled: bool) -> Result<bool, GpuError> {
         if !enabled {
             if self.capture_mode == crate::capture::CaptureMode::TimingOnly {
                 self.capture_mode = crate::capture::CaptureMode::Off;
             }
             if self.capture_mode == crate::capture::CaptureMode::Off
+                && self.one_shot_capture_mode.is_none()
+                && !self.has_pending_slot_captures()
                 && let Some(pool) = &mut self.timing
             {
                 pool.set_enabled(false);
             }
-            return Ok(false);
+            return Ok(self.timing_enabled());
         }
         if !self.gpu.timestamp_supported() {
             return Ok(false);
@@ -7662,6 +7669,7 @@ impl Renderer {
                 pool.set_enabled(true);
             }
         } else if self.one_shot_capture_mode.is_none()
+            && !self.has_pending_slot_captures()
             && let Some(pool) = &mut self.timing
         {
             pool.set_enabled(false);
@@ -8221,6 +8229,15 @@ impl Renderer {
             capture,
             rt_textures,
         });
+
+        // 当最后一笔在飞抓帧退役且已无常驻消费者与待触发一次性抓帧时，自动将池状态回落关闭。
+        if !self.capture_mode.records_timing()
+            && self.one_shot_capture_mode.is_none()
+            && !self.has_pending_slot_captures()
+            && let Some(pool) = &mut self.timing
+        {
+            pool.set_enabled(false);
+        }
     }
 
     /// 获取上一帧的 GPU 总耗时（毫秒）。会等待帧退役，勿在渲染循环热路径调用。
@@ -9451,7 +9468,12 @@ impl Renderer {
             .zip(capture.rt_textures.iter())
             .map(|(meta, tex)| (meta.anchor.clone(), tex))
             .collect();
-        self.query_pixel_history_from_scene(frozen, query, &rt_refs)
+        self.query_pixel_history_from_scene_with_events(
+            frozen,
+            query,
+            &rt_refs,
+            &capture.capture.events,
+        )
     }
 
     /// 直接针对冻结场景与可选锚点 RT 列表执行统一三类确定性像素历史查询：
@@ -9467,6 +9489,23 @@ impl Renderer {
             crate::capture::RtAnchorKind,
             &crate::capture::CapturedRtTexture,
         )],
+    ) -> Result<crate::pixel_history::PixelHistoryResult, GpuError> {
+        self.query_pixel_history_from_scene_with_events(frozen, query, captured_rts, &[])
+    }
+
+    /// 带真实 [`crate::capture::PassEventNode`] 事件树上下文的像素历史查询（反查真实 `event_id` 与 Early-Z 归因）。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 缓冲区创建、单 CB 重放或像素回读错误。
+    pub fn query_pixel_history_from_scene_with_events(
+        &mut self,
+        frozen: &crate::capture::FrozenSceneData,
+        query: &crate::pixel_history::PixelHistoryQuery,
+        captured_rts: &[(
+            crate::capture::RtAnchorKind,
+            &crate::capture::CapturedRtTexture,
+        )],
+        events: &[crate::capture::PassEventNode],
     ) -> Result<crate::pixel_history::PixelHistoryResult, GpuError> {
         let stale_resources = self.reconcile_frozen_resources(frozen);
         let extent = (
@@ -9517,8 +9556,8 @@ impl Renderer {
             });
         }
 
-        // 2. UiPrimitive：CPU 粗筛 + 单 CB 偶对齐 2×2 Scissor 复用 uber_normal 精确读回每步前后 RGBA。
-        let candidates = crate::pixel_history::filter_candidates_at_pixel(
+        // 2. UiPrimitive：CPU 粗筛 + Early-Z 遮挡标记 + 单 CB 偶对齐 2×2 Scissor 精确读回每步前后 RGBA。
+        let mut candidates = crate::pixel_history::filter_candidates_at_pixel(
             &frozen.primitives,
             &frozen.transforms,
             &frozen.clips,
@@ -9527,6 +9566,19 @@ impl Renderer {
             frozen.canvas_primitive_count,
             extent,
             &query.node_spans,
+            query.x,
+            query.y,
+        );
+        crate::pixel_history::mark_early_z_occluders(
+            &mut candidates,
+            &frozen.primitives,
+            &frozen.transforms,
+            &frozen.camera,
+            frozen.canvas_camera.as_ref(),
+            frozen.canvas_primitive_count,
+            extent,
+            &self.lut_entries,
+            events,
             query.x,
             query.y,
         );
@@ -9540,14 +9592,20 @@ impl Renderer {
             let steps = self.run_pixel_history_2x2_single_cb(
                 frozen,
                 &candidates,
+                events,
                 query.x,
                 query.y,
                 scissor,
             )?;
             for (cand, (before_rgba, after_rgba)) in candidates.iter().zip(steps) {
                 last_ui_rgba = after_rgba;
+                let event_id = crate::pixel_history::resolve_primitive_event_id(
+                    events,
+                    cand.primitive_index,
+                    cand.z,
+                );
                 entries.push(crate::pixel_history::build_ui_primitive_entry(
-                    1,
+                    event_id,
                     cand,
                     before_rgba,
                     after_rgba,
@@ -9586,8 +9644,9 @@ impl Renderer {
                 )?,
                 None => before_rgba,
             };
+            let event_id = crate::pixel_history::resolve_backdrop_event_id(events, bd.split_z);
             entries.push(crate::capture::PixelHistoryEntry {
-                event_id: 2,
+                event_id,
                 kind: crate::capture::PixelHistoryKind::BackdropComposite {
                     split_z: bd.split_z,
                     backdrop_index: bd_idx as u32,
@@ -9616,6 +9675,7 @@ impl Renderer {
         &mut self,
         frozen: &crate::capture::FrozenSceneData,
         candidates: &[crate::pixel_history::CpuPixelCandidate],
+        events: &[crate::capture::PassEventNode],
         target_x: u32,
         target_y: u32,
         scissor: vk::Rect2D,
@@ -10015,7 +10075,8 @@ impl Renderer {
                 device.cmd_end_rendering(*cmd);
                 copy_pixel_at(*cmd, 0);
 
-                // Step 1..=N：复用 uber_normal + 偶对齐 2×2 Scissor 逐候选图元绘制并读回。
+                // Step 1..=N：按所属 Pass 分段先跑 opaque_core 写入反向 Z 深度，再以 uber_normal 逐候选图元绘制并读回。
+                let mut current_pass_event: Option<u32> = None;
                 for (idx, cand) in candidates.iter().enumerate() {
                     let active_cam = if cand.primitive_index < frozen.canvas_primitive_count {
                         frozen.canvas_camera.unwrap_or(frozen.camera)
@@ -10048,11 +10109,54 @@ impl Renderer {
                         .image_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
                         .load_op(vk::AttachmentLoadOp::LOAD)
                         .store_op(vk::AttachmentStoreOp::STORE);
+                    let cand_event = crate::pixel_history::resolve_primitive_event_id(
+                        events,
+                        cand.primitive_index,
+                        cand.z,
+                    );
                     let render_info = vk::RenderingInfo::default()
                         .render_area(scissor)
                         .layer_count(1)
                         .color_attachments(&load_att)
                         .depth_attachment(&load_depth);
+                    if current_pass_event != Some(cand_event) {
+                        current_pass_event = Some(cand_event);
+                        let mut end = idx + 1;
+                        while end < candidates.len()
+                            && crate::pixel_history::resolve_primitive_event_id(
+                                events,
+                                candidates[end].primitive_index,
+                                candidates[end].z,
+                            ) == cand_event
+                        {
+                            end += 1;
+                        }
+                        device.cmd_begin_rendering(*cmd, &render_info);
+                        device.cmd_set_viewport(*cmd, 0, &[viewport]);
+                        device.cmd_set_scissor(*cmd, 0, &[scissor]);
+                        device.cmd_bind_descriptor_sets(
+                            *cmd,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            self.pipelines.graphics_layout,
+                            0,
+                            &[self.pipelines.set_for_frame(slot)],
+                            &[],
+                        );
+                        device.cmd_push_constants(
+                            *cmd,
+                            self.pipelines.graphics_layout,
+                            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                            0,
+                            bytemuck::bytes_of(&pc),
+                        );
+                        device.cmd_bind_pipeline(
+                            *cmd,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            graphics.opaque_core,
+                        );
+                        device.cmd_draw(*cmd, 4, (end - idx) as u32, 0, idx as u32);
+                        device.cmd_end_rendering(*cmd);
+                    }
                     device.cmd_begin_rendering(*cmd, &render_info);
                     device.cmd_set_viewport(*cmd, 0, &[viewport]);
                     device.cmd_set_scissor(*cmd, 0, &[scissor]);

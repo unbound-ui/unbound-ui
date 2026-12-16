@@ -8549,6 +8549,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         ctx.runtime.prepare_docked_vram_preview(renderer);
                         let _ = ctx.runtime.prepare_docked_preview_slots(renderer);
                         let _ = ctx.runtime.poll_pending_frame_pixel_history(renderer);
+                        let _ = ctx.runtime.poll_pending_frame_export(renderer);
                         renderer
                             .set_live_diagnostic_mode(ctx.runtime.desired_live_diagnostic_mode());
                         let render_started = Instant::now();
@@ -8556,6 +8557,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         let host_primitive_count = ctx.runtime.host_primitive_count();
                         let host_backdrop_count = ctx.runtime.host_backdrop_count();
                         let host_offset = ctx.runtime.last_host_offset();
+                        let content_vp = ctx.runtime.devtools_content_viewport();
+                        let host_extent = crate::render_capture_store::compute_host_capture_extent(
+                            swapchain.extent(),
+                            (content_vp.size.x, content_vp.size.y),
+                            ctx.runtime.ctx.effective_scale(),
+                        );
                         let capture_armed = ctx.runtime.render_captures().is_armed();
                         let capture_custom_viewports = if capture_armed {
                             crate::render_capture_store::snapshot_custom_viewports(
@@ -8649,6 +8656,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 host_primitive_count,
                                 host_backdrop_count,
                                 [host_offset.x, host_offset.y],
+                                host_extent,
                                 capture_node_spans,
                                 capture_custom_viewports,
                                 render_started,

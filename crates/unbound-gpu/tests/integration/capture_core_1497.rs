@@ -767,3 +767,88 @@ fn dual_preview_slots_bind_distinct_slots_and_unbind_cleanly() {
         renderer.gpu.device.free_memory(mem1, None);
     }
 }
+
+/// 验证仅开启一次性 `Inspect` 抓帧且常驻计时为 `false` 时，调用 `set_timing_enabled(false)`
+/// 不得清空在飞 `DynamicTimestampPool`，待最后一笔抓帧退役后自动回落关闭。
+#[test]
+fn one_shot_inspect_survives_set_timing_disabled_and_auto_retires_to_off() {
+    let _guard = gpu_test_guard();
+    let Some(gpu) = test_device() else {
+        return;
+    };
+    let (width, height) = (128u32, 128u32);
+    let mut renderer = Renderer::new(gpu, width, height).expect("renderer");
+
+    let mut theme = vec![[0u16; 4]; 512];
+    theme[1] = Color::from_srgb8(240, 40, 40, 255).to_rgba16f();
+    renderer.write_theme(&theme).expect("write theme");
+
+    let prims = [make_rect(8.0, 8.0, 48.0, 48.0, 1, 10)];
+    let transforms = [GpuTransform::IDENTITY];
+    let scene = build_scene(width, height, &prims, &transforms, &[], 1);
+
+    // 模拟仅打开 F12 Frame 面板（perf_active == false）：先武装一次性抓帧，再渲染帧 N。
+    assert_eq!(renderer.capture_mode(), CaptureMode::Off);
+    renderer
+        .arm_one_shot_capture(CaptureMode::Inspect)
+        .expect("arm one-shot inspect");
+    renderer.render(&scene).expect("render frame N");
+
+    // 紧接着在退役前调用 set_timing_enabled(false)（模拟主循环 perf_active == false）。
+    let still_active = renderer
+        .set_timing_enabled(false)
+        .expect("set_timing_enabled(false)");
+    assert!(
+        still_active && renderer.timing_enabled(),
+        "in-flight one-shot capture must keep DynamicTimestampPool enabled until retirement"
+    );
+
+    // 驱动槽位退役并取回抓帧结果。
+    let mut completed = None;
+    for scene_gen in 2..=6 {
+        let next_scene = build_scene(width, height, &prims, &transforms, &[], scene_gen);
+        renderer.render(&next_scene).expect("pump retirement");
+        let _ = renderer
+            .set_timing_enabled(false)
+            .expect("repeated set_timing_enabled(false)");
+        if let Some(cap) = renderer.try_take_completed_capture() {
+            completed = Some(cap);
+            break;
+        }
+    }
+
+    let mut res = completed.expect("one-shot inspect capture must complete");
+    let cap = &res.capture;
+    assert!(
+        !cap.events.is_empty(),
+        "PassEventNode tree must not be wiped by set_timing_enabled(false)"
+    );
+    assert!(
+        cap.events
+            .iter()
+            .any(|e| matches!(e.kind, PassEventKind::FrameRoot)),
+        "expected FrameRoot event"
+    );
+    assert!(
+        cap.events
+            .iter()
+            .any(|e| matches!(e.kind, PassEventKind::UiPass { .. })),
+        "expected UiPass event"
+    );
+    if renderer.gpu.timestamp_supported() {
+        assert_eq!(
+            cap.gpu_timing_availability,
+            GpuMetricAvailability::Available
+        );
+        assert!(cap.total_gpu_ms.is_some_and(|ms| ms >= 0.0));
+    }
+
+    // 最后一笔在飞抓帧退役且无常驻消费者后，池状态必须自动回落关闭。
+    assert!(
+        !renderer.timing_enabled(),
+        "DynamicTimestampPool must automatically fall back to Off after last capture retires"
+    );
+
+    unsafe { res.destroy_textures(&renderer.gpu) };
+    renderer.destroy();
+}

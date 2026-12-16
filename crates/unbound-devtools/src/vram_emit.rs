@@ -3214,6 +3214,17 @@ fn emit_vram_preview_area(
         diagnostic_mode: None,
         diagnostic_surface: None,
         crosshair_toggle: None,
+        more_menu: None,
+        compare_slot_b: None,
+        depth_min_dec: None,
+        depth_min_inc: None,
+        depth_max_dec: None,
+        depth_max_inc: None,
+        depth_reset: None,
+        hdr_ev_dec: None,
+        hdr_ev_inc: None,
+        hdr_gamma_dec: None,
+        hdr_gamma_inc: None,
     };
 
     let tex_res = emit_texture_inspector(
@@ -3223,6 +3234,7 @@ fn emit_vram_preview_area(
         Some(&source),
         None,
         &tex_keys,
+        None,
         state.hovered_key,
         strings,
         z_chrome,
