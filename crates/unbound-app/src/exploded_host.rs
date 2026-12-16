@@ -1331,6 +1331,8 @@ impl<A: Application> AppRuntime<A> {
             &mut hud_out.output,
             &mut self.icon_atlas,
             &mut text_ctx,
+            &mut self.collector.transforms,
+            None,
             scale,
             self.ctx.theme == ThemeKind::HighContrast,
         );

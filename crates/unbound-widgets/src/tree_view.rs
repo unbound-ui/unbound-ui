@@ -28,7 +28,7 @@ use crate::primitive::{
 use crate::scroll::{
     ScrollBarDesc, ScrollBarOutput, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
 };
-use crate::shell::{WidgetIcon, push_icon_badge_command, push_widget_icon_command_with_opacity};
+use crate::shell::{WidgetIcon, icon_motion_m1_dense, push_icon_badge_command, push_widget_icon_command_with_opacity};
 use crate::shortcut_hint::{
     OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint, emit_shortcut_hint_with_shaper,
 };
@@ -3186,15 +3186,23 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         } else {
             options.trailing_icon_color.unwrap_or(tokens.arrow)
         };
-        icons.push(IconDrawCommand::centered(
-            IconSource::fluent(trailing_icon),
-            trailing_rect,
-            TREE_TRAILING_ICON_SIZE,
-            IconRenderOptions::new(trailing_color)
-                .with_opacity(row_opacity)
-                .with_disabled(disabled)
-                .with_z(row_z),
-        ));
+        icons.push(
+            IconDrawCommand::centered(
+                IconSource::fluent(trailing_icon),
+                trailing_rect,
+                TREE_TRAILING_ICON_SIZE,
+                IconRenderOptions::new(trailing_color)
+                    .with_opacity(row_opacity)
+                    .with_disabled(disabled)
+                    .with_z(row_z),
+            )
+            .with_motion_slot(icon_motion_m1_dense(
+                1,
+                None,
+                disabled,
+                false,
+            )),
+        );
     }
 
     let mut shortcut_a11y = String::new();
@@ -4378,7 +4386,7 @@ mod tests {
             "normal tree row must emit deferred external texture IconDrawCommand"
         );
         crate::icon_renderer::IconEmitContext::new(&mut atlas, 1.0)
-            .resolve_widget_output(&mut normal);
+            .resolve_widget_output(&mut normal, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
         assert!(normal.icons.is_empty());
         let img = normal
             .primitives
@@ -4409,7 +4417,7 @@ mod tests {
             "disabled tree row must emit deferred external texture IconDrawCommand with disabled=true"
         );
         crate::icon_renderer::IconEmitContext::new(&mut atlas, 1.0)
-            .resolve_widget_output(&mut disabled);
+            .resolve_widget_output(&mut disabled, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
         assert!(disabled.icons.is_empty());
         let disabled_img = disabled
             .primitives

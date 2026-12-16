@@ -7,7 +7,12 @@
 
 use accesskit::{Role, Toggled};
 use unbound_a11y::{A11yAction, A11yNode};
+use unbound_anim::{
+    CooldownToken, DurationToken, EasingToken, EnterDelayToken, IconMotionSlot, IconMotionSpec,
+    IconMotionTier, InterruptPolicy, MorphTrigger, MotionCategory, OneShotPlayback, OneShotTrigger,
+};
 use unbound_gpu::data::{PrimType, SubElement};
+use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, KeyChord, KeyName, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -16,7 +21,8 @@ use unbound_theme::Token;
 use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
 use crate::text_input::{TEXT_INPUT_LAYER, focus_underline};
 use crate::{
-    AlignX, AlignY, ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput,
+    AlignX, AlignY, ControlState, IconDrawCommand, IconMotionBinding, PointerPhase, TextCtx,
+    UiWidget, WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
 /// 掩码字符（U+25CF 实心圆点）。以转义书写，避免在源码里引入非 ASCII 字面量。
@@ -341,6 +347,40 @@ pub const fn reveal_button_node(node: u64) -> u64 {
     node ^ 0x0050_4245_5945
 }
 
+/// 眼睛按钮的独立子热区节点键（与 [`reveal_button_node`] 等价）。
+#[must_use]
+pub const fn password_eye_node(node: u64) -> u64 {
+    reveal_button_node(node)
+}
+
+/// 密码框眼睛图标通道 1：悬停眨眼 `OneShot` 声明（`Micro(24ms)` + `Cooldown::Long(700ms)` + `Short(120ms)`）。
+#[must_use]
+pub const fn password_eye_blink_spec() -> IconMotionSpec {
+    IconMotionSpec::OneShot {
+        category: MotionCategory::Decorative,
+        trigger: OneShotTrigger::HoverEnter,
+        playback: OneShotPlayback::PingPong,
+        duration: DurationToken::Short,
+        easing: EasingToken::FastOutSlowIn,
+        enter_delay: EnterDelayToken::Micro,
+        cooldown: CooldownToken::Long,
+        interrupt: InterruptPolicy::FinishCurrent,
+    }
+}
+
+/// 密码框眼睛图标通道 2：点击显隐斜杠 `StateMorph` 声明（`Movement` + `Medium(180ms)`）。
+#[must_use]
+pub const fn password_eye_slash_spec() -> IconMotionSpec {
+    IconMotionSpec::StateMorph {
+        category: MotionCategory::Movement,
+        trigger: MorphTrigger::StateChange,
+        enter_duration: DurationToken::Medium,
+        exit_duration: DurationToken::Medium,
+        easing: EasingToken::FastOutSlowIn,
+        interrupt: InterruptPolicy::ReverseSmooth,
+    }
+}
+
 /// 输出密码框的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_password_box(
@@ -376,23 +416,22 @@ pub fn emit_password_box(
     } else {
         Token::TEXT_PRIMARY
     };
-    // 眼睛按钮：WinUI 规范仅在聚焦、未禁用且有输入内容时显示；未聚焦或禁用时置空占位保持图元数量恒定。
+    // 眼睛按钮：WinUI 规范仅在聚焦、未禁用且有输入内容时显示；未聚焦或禁用时透明占位保持图元数量恒定。
+    // 独立子热区 `password_eye_node(node)` 解除与整框悬停的错误耦合，悬停输入文本区不点亮眼睛底板。
     let show_eye = control.focused && !disabled && !state.text.is_empty();
-    let eye_fill = if show_eye && control.phase == PointerPhase::Hovered {
-        Token::CONTROL_HOVER
-    } else {
-        Token::NONE
-    };
-    let eye_ink = if !show_eye {
-        Token::NONE
+    let eye_key = password_eye_node(node);
+    let eye_ink = if disabled {
+        Token::TEXT_DISABLED
     } else if state.reveal {
         Token::PRIMARY
     } else {
         Token::TEXT_SECONDARY
     };
+    let eye_opacity = if show_eye { 1.0 } else { 0.0 };
 
-    let mut primitives = Vec::with_capacity(10 + glyphs.len());
+    let mut primitives = Vec::with_capacity(8 + glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len());
+    let mut icons = Vec::with_capacity(1);
 
     primitives.push(surface(rect, desc.radius, fill, z));
     primitives.push(outlined(
@@ -439,30 +478,39 @@ pub fn emit_password_box(
         },
     ));
 
-    // 眼睛按钮：悬停浅底 + 一个圆环与瞳孔。始终写入，确保图元数量恒定。
-    primitives.push(surface(eye, 4.0, eye_fill, z + 1));
-    let icon = 14.0;
-    let ring = Rect::new(
-        eye.center().x - icon * 0.5,
-        eye.center().y - icon * 0.5,
-        icon,
-        icon,
+    // 眼睛按钮底板占位 + 统一 IconDrawCommand 管线（恒定 4 图元/3 载荷 `EyeBlink` + 双通道 M3 绑定）。
+    primitives.push(surface(eye, 4.0, Token::NONE, z + 1));
+    let slash_target = if state.reveal { 1.0 } else { 0.0 };
+    let eye_source = IconSource::Animated(
+        AnimatedIconSource::new(
+            AnimatedIconPreset::EyeBlink {
+                slash_progress: slash_target,
+            },
+            0.0,
+        )
+        .with_reduced_motion(disabled),
     );
-    primitives.push(outlined(
-        ring,
-        icon * 0.5,
-        Token::NONE,
-        eye_ink,
-        1.5,
-        0.0,
-        z + 2,
-    ));
-    primitives.push(surface(
-        Rect::new(eye.center().x - 2.0, eye.center().y - 2.0, 4.0, 4.0),
-        2.0,
-        eye_ink,
-        z + 2,
-    ));
+    let eye_slot = if disabled {
+        IconMotionSlot::new(IconMotionTier::M0)
+    } else {
+        IconMotionSlot::new(IconMotionTier::M3)
+    };
+    let eye_binding = IconMotionBinding::new(0, eye_slot, password_eye_blink_spec())
+        .with_secondary_spec(password_eye_slash_spec())
+        .with_trigger_node(eye_key)
+        .with_state_target(slash_target);
+    icons.push(
+        IconDrawCommand::centered(
+            eye_source,
+            eye,
+            14.0,
+            IconRenderOptions::new(eye_ink)
+                .with_opacity(eye_opacity)
+                .with_disabled(disabled)
+                .with_z(z + 2),
+        )
+        .with_motion_slot(eye_binding),
+    );
 
     emit_glyphs(glyphs, ink, z + 2, &mut primitives, &mut payloads);
 
@@ -505,6 +553,7 @@ pub fn emit_password_box(
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
@@ -520,7 +569,6 @@ pub fn emit_password_box(
     }
 
     if !disabled {
-        let eye_key = reveal_button_node(node);
         let eye_label = if state.reveal {
             "Hide password"
         } else {
@@ -694,5 +742,218 @@ mod tests {
         assert_eq!(a11y.role, Role::PasswordInput);
         assert!(!a11y.value.contains("SuperSecret"));
         assert_eq!(a11y.placeholder, "Enter password");
+    }
+
+    #[test]
+    fn password_eye_uses_unified_icon_pipeline_and_independent_trigger_node() {
+        let node = 42;
+        let focused = ControlState {
+            focused: true,
+            ..ControlState::default()
+        };
+        let hovered_box = ControlState {
+            focused: true,
+            phase: PointerPhase::Hovered,
+            ..ControlState::default()
+        };
+        let st_hidden = PasswordBoxState::with_text("s3cret");
+        let mut st_revealed = PasswordBoxState::with_text("s3cret");
+        st_revealed.toggle_reveal();
+
+        let out_hidden = emit_password_box(node, &desc(), &st_hidden, focused, &mut []);
+        let out_box_hover = emit_password_box(node, &desc(), &st_hidden, hovered_box, &mut []);
+        let out_revealed = emit_password_box(node, &desc(), &st_revealed, focused, &mut []);
+
+        // 眼睛按钮独立子热区与整框 node 解耦；悬停输入文本区不点亮眼睛底板。
+        let eye_key = password_eye_node(node);
+        assert_eq!(eye_key, reveal_button_node(node));
+        assert_ne!(eye_key, node);
+        assert_eq!(out_hidden.primitives[4], out_box_hover.primitives[4]);
+
+        // 已清除手绘圆环/瞳孔，迁入统一 IconDrawCommand（恒定 4 图元/3 载荷 EyeBlink + 双通道绑定）。
+        assert_eq!(out_hidden.icons.len(), 1);
+        assert_eq!(
+            out_hidden.icons[0].source,
+            IconSource::Animated(AnimatedIconSource::new(
+                AnimatedIconPreset::EyeBlink {
+                    slash_progress: 0.0,
+                },
+                0.0,
+            ))
+        );
+        assert_eq!(
+            out_revealed.icons[0].source,
+            IconSource::Animated(AnimatedIconSource::new(
+                AnimatedIconPreset::EyeBlink {
+                    slash_progress: 1.0,
+                },
+                0.0,
+            ))
+        );
+
+        let binding_hidden = out_hidden.icons[0]
+            .motion_slot
+            .expect("password eye must bind M3 motion slot");
+        assert_eq!(binding_hidden.trigger_node, Some(eye_key));
+        assert_ne!(binding_hidden.trigger_node, Some(node));
+        assert_eq!(binding_hidden.max_tier(), IconMotionTier::M3);
+        assert_eq!(binding_hidden.spec, password_eye_blink_spec());
+        assert_eq!(
+            binding_hidden.secondary_spec,
+            Some(password_eye_slash_spec())
+        );
+        assert_eq!(binding_hidden.state_target, Some(0.0));
+
+        let binding_revealed = out_revealed.icons[0]
+            .motion_slot
+            .expect("revealed password eye must bind motion slot");
+        assert_eq!(binding_revealed.state_target, Some(1.0));
+
+        // 禁用态强制降级 M0 静默。
+        let out_disabled = emit_password_box(
+            node,
+            &desc().disabled(true),
+            &st_hidden,
+            ControlState {
+                disabled: true,
+                ..ControlState::default()
+            },
+            &mut [],
+        );
+        let disabled_binding = out_disabled.icons[0]
+            .motion_slot
+            .expect("disabled eye keeps slot for stable shape");
+        assert!(disabled_binding.slot.is_silent());
+        assert_eq!(disabled_binding.max_tier(), IconMotionTier::M0);
+        assert_eq!(out_disabled.icons[0].options.opacity, 0.0);
+    }
+
+    #[test]
+    fn password_eye_dual_channel_blink_and_slash_preemption() {
+        use std::time::{Duration, Instant};
+        use unbound_anim::{IconMotionEvent, IconMotionPhase, IconMotionState, MotionPolicy};
+
+        let policy = MotionPolicy::normal();
+        let t0 = Instant::now();
+        let mut blink = IconMotionState::new(password_eye_blink_spec());
+        let mut slash = IconMotionState::new(password_eye_slash_spec());
+
+        // 通道 1：指针进入眼睛子热区，经 Micro(24ms) 防抖后开始眨眼。
+        let pending = blink.handle_event(
+            IconMotionEvent::HoverEnter,
+            t0,
+            policy,
+            MotionCategory::Decorative,
+        );
+        assert!(!pending.is_animating);
+        assert_eq!(pending.wake_after, Some(Duration::from_millis(24)));
+
+        let playing = blink.step(
+            0.024,
+            t0 + Duration::from_millis(24),
+            policy,
+            MotionCategory::Decorative,
+        );
+        assert!(playing.is_animating);
+        assert!(matches!(blink.phase(), IconMotionPhase::Playing { .. }));
+
+        // 点击切换 revealed：StateChange(P3) 立即抢占进行中眨眼(P1)并平滑绘制斜杠(Movement, Medium 180ms)。
+        let t_click = t0 + Duration::from_millis(50);
+        let preempted = blink.handle_event(
+            IconMotionEvent::StateChange { target: 1.0 },
+            t_click,
+            policy,
+            MotionCategory::Decorative,
+        );
+        assert!(!preempted.is_animating);
+        assert_eq!(blink.phase(), IconMotionPhase::Idle);
+
+        let slash_start = slash.handle_event(
+            IconMotionEvent::StateChange { target: 1.0 },
+            t_click,
+            policy,
+            MotionCategory::Movement,
+        );
+        assert!(slash_start.is_animating);
+        let slash_mid = slash.step(
+            0.090,
+            t_click + Duration::from_millis(90),
+            policy,
+            MotionCategory::Movement,
+        );
+        assert!(slash_mid.progress > 0.0 && slash_mid.progress < 1.0);
+
+        // reduced_motion：眨眼静默，斜杠直接瞬切终态。
+        let reduced = MotionPolicy::reduced();
+        let mut blink_r = IconMotionState::new(password_eye_blink_spec());
+        let br = blink_r.handle_event(
+            IconMotionEvent::HoverEnter,
+            t0,
+            reduced,
+            MotionCategory::Decorative,
+        );
+        assert!(!br.is_animating);
+        assert_eq!(br.wake_after, None);
+
+        let mut slash_r = IconMotionState::new(password_eye_slash_spec());
+        let sr = slash_r.handle_event(
+            IconMotionEvent::StateChange { target: 1.0 },
+            t0,
+            reduced,
+            MotionCategory::Movement,
+        );
+        assert!(!sr.is_animating);
+        assert!((sr.progress - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn password_box_resolved_stable_shape_across_24_states_and_reveal() {
+        use crate::icon_renderer::IconEmitContext;
+        use unbound_gpu::data::GpuTransform;
+        use unbound_icons::IconAtlas;
+
+        let mut atlas = IconAtlas::new();
+        let mut baseline: Option<(usize, usize)> = None;
+
+        for text in ["", "abc"] {
+            for reveal in [false, true] {
+                let mut pb_state = PasswordBoxState::with_text(text);
+                pb_state.reveal = reveal;
+                for phase in [
+                    PointerPhase::Idle,
+                    PointerPhase::Hovered,
+                    PointerPhase::Pressed,
+                ] {
+                    for focused in [false, true] {
+                        for disabled in [false, true] {
+                            for selected in [false, true] {
+                                let control = ControlState {
+                                    phase,
+                                    focused,
+                                    focus_visible: focused,
+                                    disabled,
+                                    selected,
+                                };
+                                let mut out =
+                                    emit_password_box(1, &desc(), &pb_state, control, &mut []);
+                                let mut transforms = vec![GpuTransform::IDENTITY];
+                                IconEmitContext::new(&mut atlas, 1.0)
+                                    .resolve_widget_output(&mut out, &mut transforms);
+                                let shape = (out.primitives.len(), out.payloads.len());
+                                if let Some(expected) = baseline {
+                                    assert_eq!(
+                                        shape, expected,
+                                        "Stable Shape violated for text={text:?}, reveal={reveal}, control={control:?}"
+                                    );
+                                } else {
+                                    baseline = Some(shape);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(baseline.is_some());
     }
 }

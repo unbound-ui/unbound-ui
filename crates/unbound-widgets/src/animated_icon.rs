@@ -14,6 +14,7 @@ use unbound_theme::Token;
 
 use crate::ergonomics::{TextCtx, UiWidget, WidgetTickOutcome};
 use crate::icon_renderer::IconDrawCommand;
+use crate::shell::icon_motion_active_loop;
 use crate::primitive::outlined;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -229,12 +230,22 @@ pub fn emit_animated_icon(
             base_z,
         ),
     ];
-    let icons = vec![IconDrawCommand::centered(
+    let mut icon_cmd = IconDrawCommand::centered(
         IconSource::Animated(anim_source),
         desc.rect,
         optical_size,
         opts,
-    )];
+    );
+    if matches!(
+        desc.preset,
+        AnimatedIconPreset::Spinner
+            | AnimatedIconPreset::RefreshSpin
+            | AnimatedIconPreset::SyncSpin
+            | AnimatedIconPreset::Pulse
+    ) {
+        icon_cmd = icon_cmd.with_motion_slot(icon_motion_active_loop(0, None, disabled));
+    }
+    let icons = vec![icon_cmd];
 
     WidgetOutput {
         primitives,
@@ -295,7 +306,7 @@ mod tests {
         let mut atlas = IconAtlas::new();
         atlas.begin_frame(1);
         let mut ctx = IconEmitContext::new(&mut atlas, 1.0);
-        ctx.resolve_widget_output(&mut output);
+        ctx.resolve_widget_output(&mut output, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
         assert!(output.icons.is_empty());
         assert_eq!(output.primitives.len(), 4);
         assert_eq!(output.payloads.len(), 3);
@@ -333,7 +344,7 @@ mod tests {
                         raw_counts.push(out.primitives.len());
 
                         let mut ctx = IconEmitContext::new(&mut atlas, 1.0);
-                        ctx.resolve_widget_output(&mut out);
+                        ctx.resolve_widget_output(&mut out, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
                         resolved_counts.push(out.primitives.len());
                     }
                 }

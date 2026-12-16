@@ -7,9 +7,11 @@
 //! - 动态矢量图标 → 解析曲线图元（零图集抖动，支持 `reduced_motion` 静态关键帧降级）
 //! - 延迟图标指令（[`IconDrawCommand`]）与统一上下文（[`IconEmitContext`]）确保全部控件与宿主共享单一 `IconAtlas` 并满足 1:1 物理像素对齐。
 
+use unbound_anim::{IconMotionOverride, IconMotionSlot, IconMotionSpec, IconMotionTier};
 use unbound_gpu::data::{
-    CLIP_NONE, ExternalTextureFilter, GpuPayload, GpuPrimitiveInstance, ImageChannelMask,
-    PrimFlags, PrimType, SubElement, pack_rgba8,
+    CLIP_NONE, ExternalTextureFilter, GpuPayload, GpuPrimitiveInstance, GpuTransform,
+    ImageChannelMask, PrimFlags, PrimType, SubElement, TRANSFORM_ANIMATED_BIT,
+    TRANSFORM_INDEX_MASK, pack_rgba8,
 };
 use unbound_icons::{
     AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, FillRule, FluentColorIcon,
@@ -23,12 +25,13 @@ use unbound_icons::{
     split_semantic_svg_layers,
 };
 use unbound_math::color::{Color, linear_to_srgb};
-use unbound_math::{Rect, Vec2};
+use unbound_math::{Affine2, Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{
     arc_stroke, chevron_strokes_shared_bbox, curve_stroke, glyphs as emit_glyphs, instance,
+    quad_bezier_stroke,
 };
 use crate::{OverlaySurface, WINUI_DISABLED_OPACITY, WidgetOutput};
 
@@ -37,6 +40,78 @@ pub type SystemIconExtractor<'a> = &'a dyn Fn(&SystemIconKind, u32) -> Option<Ve
 
 /// 系统符号字体塑形回调（供 `Symbol` / `Font` 优先使用 `TextCtx::shape_symbol_glyph`）。
 pub type SymbolShaper<'a> = &'a mut dyn FnMut(&str, Rect, f32) -> Option<Vec<GlyphQuad>>;
+
+/// 附加在 [`IconDrawCommand`] 上的轻量图标微动效槽位绑定（`Copy`，零堆分配）。
+///
+/// 控件仅声明槽位身份、动效分级封顶 [`IconMotionSlot`]、默认三族 [`IconMotionSpec`]
+/// 及可选状态目标值，由宿主 `IconMotionController` 在解析阶段单趟求值并驱动 Tier A/B/C 渲染。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct IconMotionBinding {
+    /// 同控件内稳定槽位编号（与 `owner_node_key` 共同组成托管主键 `(owner_node_key, slot_id)`）。
+    pub slot_id: u16,
+    /// 可选显式触发节点键（用于复合控件子热区；`None` 时回退宿主 `owner_node_key`）。
+    pub trigger_node: Option<u64>,
+    /// 槽位允许的最高动效分级封顶描述符（编译期防强升）。
+    pub slot: IconMotionSlot,
+    /// 默认三族互斥动效声明（`OneShot` / `StateMorph` / `AmbientLoop`）。
+    pub spec: IconMotionSpec,
+    /// 可选次级状态形变声明（用于双通道复合图标，如密码框眼睛的眨眼 `OneShot` + 斜杠 `StateMorph`）。
+    pub secondary_spec: Option<IconMotionSpec>,
+    /// `StateMorph` 或 `ActiveStateLoop` 目标状态值（如 `Some(0.0)` / `Some(1.0)`；无状态目标为 `None`）。
+    pub state_target: Option<f32>,
+    /// 业务侧收窄动效覆写模式（`Default` / `Disabled` / `Preset(..)`）。
+    pub override_mode: IconMotionOverride,
+}
+
+impl IconMotionBinding {
+    /// 构造默认无子热区重定向、无状态目标且遵循默认策略的图标微动效槽位绑定。
+    #[must_use]
+    pub const fn new(slot_id: u16, slot: IconMotionSlot, spec: IconMotionSpec) -> Self {
+        Self {
+            slot_id,
+            trigger_node: None,
+            slot,
+            spec,
+            secondary_spec: None,
+            state_target: None,
+            override_mode: IconMotionOverride::Default,
+        }
+    }
+
+    /// 附加可选次级状态形变通道（如密码框眼睛的 180ms `StateMorph` 斜杠绘制，P3 自动抢占 P1 主通道）。
+    #[must_use]
+    pub const fn with_secondary_spec(mut self, spec: IconMotionSpec) -> Self {
+        self.secondary_spec = Some(spec);
+        self
+    }
+
+    /// 显式指定触发节点键（用于复合控件内部独立子热区）。
+    #[must_use]
+    pub const fn with_trigger_node(mut self, trigger_node: u64) -> Self {
+        self.trigger_node = Some(trigger_node);
+        self
+    }
+
+    /// 设置 `StateMorph` 目标状态值（自动钳制在调用侧或状态机内处理）。
+    #[must_use]
+    pub const fn with_state_target(mut self, target: f32) -> Self {
+        self.state_target = Some(target);
+        self
+    }
+
+    /// 设置业务侧收窄动效覆写模式。
+    #[must_use]
+    pub const fn with_override(mut self, override_mode: IconMotionOverride) -> Self {
+        self.override_mode = override_mode;
+        self
+    }
+
+    /// 返回该槽位允许的最高动效等级。
+    #[must_use]
+    pub const fn max_tier(self) -> IconMotionTier {
+        self.slot.max_tier()
+    }
+}
 
 /// 控件层发射的延迟图标绘制指令（ADR-0078）。
 ///
@@ -57,6 +132,8 @@ pub struct IconDrawCommand {
     pub transform_idx: u32,
     /// 可选直传线性前景色（用于徽章内部字形等固定高对比色，解析时写入 `PrimFlags::DIRECT_RGBA_FILL`）。
     pub direct_color: Option<Color>,
+    /// 可选图标微动效槽位绑定（`Copy` 轻量声明；为 `Some` 时在 `opacity <= 0.0` 下仍保持透明占位）。
+    pub motion_slot: Option<IconMotionBinding>,
 }
 
 impl IconDrawCommand {
@@ -70,6 +147,7 @@ impl IconDrawCommand {
             clip_idx: CLIP_NONE,
             transform_idx: 0,
             direct_color: None,
+            motion_slot: None,
         }
     }
 
@@ -103,6 +181,13 @@ impl IconDrawCommand {
     #[must_use]
     pub const fn with_direct_color(mut self, color: Color) -> Self {
         self.direct_color = Some(color);
+        self
+    }
+
+    /// 绑定图标微动效槽位（声明式 `Copy` 绑定，供宿主控制器单趟求值）。
+    #[must_use]
+    pub const fn with_motion_slot(mut self, binding: IconMotionBinding) -> Self {
+        self.motion_slot = Some(binding);
         self
     }
 }
@@ -167,7 +252,18 @@ impl<'a> IconEmitContext<'a> {
         primitives: &mut Vec<GpuPrimitiveInstance>,
         payloads: &mut Vec<GpuPayload>,
     ) {
-        self.emit_icon_internal(source, rect, options, 0, None, primitives, payloads);
+        let mut local_transforms = vec![GpuTransform::IDENTITY];
+        self.emit_icon_internal(
+            source,
+            rect,
+            options,
+            0,
+            None,
+            false,
+            &mut local_transforms,
+            primitives,
+            payloads,
+        );
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -178,14 +274,23 @@ impl<'a> IconEmitContext<'a> {
         options: IconRenderOptions,
         transform_idx: u32,
         direct_rgba: Option<u32>,
+        preserve_stable_shape: bool,
+        transforms: &mut Vec<GpuTransform>,
         primitives: &mut Vec<GpuPrimitiveInstance>,
         payloads: &mut Vec<GpuPayload>,
     ) {
         let target = centered_icon_rect(rect, options.size);
-        if target.width() <= 0.0 || target.height() <= 0.0 || options.opacity <= 0.0 {
+        if target.width() <= 0.0 || target.height() <= 0.0 {
+            return;
+        }
+        // `IconSource::Animated` 与绑定动效槽位的图标在 `opacity <= 0.0` 下仍发射透明占位图元，
+        // 严格保持 `(primitives.len(), payloads.len())` 恒定（Stable Shape 不变量）。
+        let keep_placeholder = preserve_stable_shape || matches!(source, IconSource::Animated(_));
+        if options.opacity <= 0.0 && !keep_placeholder {
             return;
         }
         let filter = resolve_icon_texture_filter(options.filter, transform_idx);
+        let prim_start = primitives.len();
 
         match source {
             IconSource::Fluent { icon, variant } => {
@@ -292,12 +397,15 @@ impl<'a> IconEmitContext<'a> {
                     self.scale,
                     self.atlas,
                     self.high_contrast,
-                    filter,
+                    transform_idx,
+                    transforms,
                     direct_rgba,
                     &mut self.symbol_shaper,
                     primitives,
                     payloads,
                 );
+                // 子层已在内部各自写回合成后的 `transform_idx`（或静止态继承父 `transform_idx`），直接返回。
+                return;
             }
             IconSource::System(sys) => {
                 let start = primitives.len();
@@ -318,12 +426,18 @@ impl<'a> IconEmitContext<'a> {
                 emit_animated_icon_source(*anim, target, options, primitives, payloads);
             }
         }
+
+        for prim in &mut primitives[prim_start..] {
+            prim.transform_idx = transform_idx;
+        }
     }
 
-    /// 排空 `commands` 并将每条指令解析为 GPU 图元，严格保留各自的 `clip_idx` 与 `transform_idx`。
+    /// 排空 `commands` 并将每条指令解析为 GPU 图元，支持 Tier B 子层动态变换注入 `transforms` 表，
+    /// 并严格保留各自的 `clip_idx` 与合成后 `transform_idx`。
     pub fn resolve_commands(
         &mut self,
         commands: &mut Vec<IconDrawCommand>,
+        transforms: &mut Vec<GpuTransform>,
         primitives: &mut Vec<GpuPrimitiveInstance>,
         payloads: &mut Vec<GpuPayload>,
     ) {
@@ -347,34 +461,45 @@ impl<'a> IconEmitContext<'a> {
                 cmd.options,
                 cmd.transform_idx,
                 direct_rgba,
+                cmd.motion_slot.is_some(),
+                transforms,
                 primitives,
                 payloads,
             );
             for prim in &mut primitives[start..] {
                 prim.clip_idx = cmd.clip_idx;
-                prim.transform_idx = cmd.transform_idx;
             }
         }
     }
 
     /// 解析单个 [`OverlaySurface`] 中挂起的延迟图标指令。
-    pub fn resolve_overlay(&mut self, overlay: &mut OverlaySurface) {
+    pub fn resolve_overlay(
+        &mut self,
+        overlay: &mut OverlaySurface,
+        transforms: &mut Vec<GpuTransform>,
+    ) {
         self.resolve_commands(
             &mut overlay.icons,
+            transforms,
             &mut overlay.primitives,
             &mut overlay.payloads,
         );
     }
 
     /// 解析 [`WidgetOutput`] 自身及其全部 [`OverlaySurface`] 中挂起的延迟图标指令。
-    pub fn resolve_widget_output(&mut self, output: &mut WidgetOutput) {
+    pub fn resolve_widget_output(
+        &mut self,
+        output: &mut WidgetOutput,
+        transforms: &mut Vec<GpuTransform>,
+    ) {
         self.resolve_commands(
             &mut output.icons,
+            transforms,
             &mut output.primitives,
             &mut output.payloads,
         );
         for overlay in &mut output.overlays {
-            self.resolve_overlay(overlay);
+            self.resolve_overlay(overlay, transforms);
         }
     }
 
@@ -1338,13 +1463,15 @@ fn emit_layered_icon_source(
     scale: f32,
     atlas: &mut IconAtlas,
     high_contrast: bool,
-    filter: ExternalTextureFilter,
+    parent_transform_idx: u32,
+    transforms: &mut Vec<GpuTransform>,
     direct_rgba: Option<u32>,
     symbol_shaper: &mut Option<SymbolShaper<'_>>,
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<GpuPayload>,
 ) {
     for (idx, layer) in layered.layers.iter().enumerate() {
+        // 静/动严格分离：`sub_rect` 仅由静态 `offset`/`scale` 决定，运动期严禁改写光栅尺寸。
         let layer_scale = layer.scale.max(0.05);
         let w = rect.width() * layer_scale;
         let h = rect.height() * layer_scale;
@@ -1361,24 +1488,58 @@ fn emit_layered_icon_source(
         layer_opts.disabled = options.disabled;
         layer_opts.z = options.z.saturating_add(idx as u16);
 
+        let layer_transform_idx = if layer.transform.is_identity() {
+            parent_transform_idx
+        } else {
+            let pivot = Vec2::new(
+                sub_rect.origin.x + sub_rect.width() * layer.transform.pivot.x,
+                sub_rect.origin.y + sub_rect.height() * layer.transform.pivot.y,
+            );
+            let translate = Vec2::new(
+                layer.transform.translate.x * sub_rect.width(),
+                layer.transform.translate.y * sub_rect.height(),
+            );
+            let local_affine = Affine2::around(
+                pivot,
+                layer.transform.scale_xy,
+                layer.transform.rotation_rad,
+                translate,
+            );
+            let parent_raw = (parent_transform_idx & TRANSFORM_INDEX_MASK) as usize;
+            let parent_affine = transforms
+                .get(parent_raw)
+                .copied()
+                .unwrap_or(GpuTransform::IDENTITY)
+                .to_affine();
+            let composed = parent_affine.then(&local_affine);
+            if transforms.is_empty() {
+                transforms.push(GpuTransform::IDENTITY);
+            }
+            let idx_val = (u32::try_from(transforms.len()).unwrap_or(TRANSFORM_INDEX_MASK)
+                & TRANSFORM_INDEX_MASK)
+                | TRANSFORM_ANIMATED_BIT;
+            transforms.push(GpuTransform::from_affine(composed));
+            idx_val
+        };
+        let layer_filter = resolve_icon_texture_filter(options.filter, layer_transform_idx);
+
         let layer_direct = matches!(layer.color, IconLayerColor::Foreground)
             .then_some(direct_rgba)
             .flatten();
+        let layer_start = primitives.len();
 
         match &layer.source {
             IconLayerSource::Fluent { icon, variant } => {
-                let start = primitives.len();
                 emit_fluent_icon(
                     *icon, *variant, sub_rect, layer_opts, scale, atlas, primitives, payloads,
                 );
-                apply_direct_color_to_glyphs(&mut primitives[start..], layer_direct);
+                apply_direct_color_to_glyphs(&mut primitives[layer_start..], layer_direct);
             }
             IconLayerSource::Path(path) => {
-                let start = primitives.len();
                 emit_path_icon_source(
                     path, sub_rect, layer_opts, scale, atlas, primitives, payloads,
                 );
-                apply_direct_color_to_glyphs(&mut primitives[start..], layer_direct);
+                apply_direct_color_to_glyphs(&mut primitives[layer_start..], layer_direct);
             }
             IconLayerSource::Svg(svg) => {
                 emit_svg_icon(
@@ -1388,7 +1549,7 @@ fn emit_layered_icon_source(
                     scale,
                     atlas,
                     high_contrast,
-                    filter,
+                    layer_filter,
                     layer_direct,
                     primitives,
                     payloads,
@@ -1408,12 +1569,22 @@ fn emit_layered_icon_source(
                 );
             }
             IconLayerSource::Bitmap(bmp) => {
-                let start = primitives.len();
                 emit_bitmap_icon_source(
-                    bmp, sub_rect, layer_opts, scale, atlas, filter, primitives, payloads,
+                    bmp,
+                    sub_rect,
+                    layer_opts,
+                    scale,
+                    atlas,
+                    layer_filter,
+                    primitives,
+                    payloads,
                 );
-                apply_direct_color_to_glyphs(&mut primitives[start..], layer_direct);
+                apply_direct_color_to_glyphs(&mut primitives[layer_start..], layer_direct);
             }
+        }
+
+        for prim in &mut primitives[layer_start..] {
+            prim.transform_idx = layer_transform_idx;
         }
     }
 }
@@ -1549,6 +1720,7 @@ pub fn emit_animated_icon_source(
 
     let start_idx = primitives.len();
     let mut final_opacity = options.opacity.clamp(0.0, 1.0);
+    let mut apply_uniform_opacity = true;
 
     match anim.preset {
         AnimatedIconPreset::RefreshSpin => {
@@ -1642,18 +1814,25 @@ pub fn emit_animated_icon_source(
             chevron_strokes_shared_bbox(left, mid, right, stroke, color, z, primitives, payloads);
         }
         AnimatedIconPreset::CheckmarkDraw => {
+            // 恒定发射 2 条 `curve_stroke`，未到达段退化为零长透明占位以满足 Stable Shape。
+            apply_uniform_opacity = false;
             let p0 = [cx - side * 0.28, cy + side * 0.02];
             let p1 = [cx - side * 0.06, cy + side * 0.24];
             let p2 = [cx + side * 0.30, cy - side * 0.22];
             let t1 = (p / 0.4).clamp(0.0, 1.0);
-            if t1 > 0.01 {
-                let mid = [p0[0] + (p1[0] - p0[0]) * t1, p0[1] + (p1[1] - p0[1]) * t1];
-                curve_stroke(p0, mid, stroke * 1.1, color, z, primitives, payloads);
+            let mid = [p0[0] + (p1[0] - p0[0]) * t1, p0[1] + (p1[1] - p0[1]) * t1];
+            let op1 = if t1 > 0.01 { final_opacity } else { 0.0 };
+            curve_stroke(p0, mid, stroke * 1.1, color, z, primitives, payloads);
+            if let Some(last) = primitives.last_mut() {
+                last.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, op1);
             }
-            if p > 0.4 {
-                let t2 = ((p - 0.4) / 0.6).clamp(0.0, 1.0);
-                let end = [p1[0] + (p2[0] - p1[0]) * t2, p1[1] + (p2[1] - p1[1]) * t2];
-                curve_stroke(p1, end, stroke * 1.1, color, z, primitives, payloads);
+
+            let t2 = ((p - 0.4) / 0.6).clamp(0.0, 1.0);
+            let end = [p1[0] + (p2[0] - p1[0]) * t2, p1[1] + (p2[1] - p1[1]) * t2];
+            let op2 = if p > 0.4 { final_opacity } else { 0.0 };
+            curve_stroke(p1, end, stroke * 1.1, color, z, primitives, payloads);
+            if let Some(last) = primitives.last_mut() {
+                last.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, op2);
             }
         }
         AnimatedIconPreset::Pulse => {
@@ -1687,31 +1866,245 @@ pub fn emit_animated_icon_source(
             curve_stroke(bot_l, bot_r, stroke, color, z, primitives, payloads);
         }
         AnimatedIconPreset::MenuToClose => {
+            // 恒定发射 3 条 `curve_stroke`，中线在 `p >= 0.85` 时退化为 `opacity = 0.0` 透明占位。
+            apply_uniform_opacity = false;
             let hw = side * 0.28;
             let dy = side * 0.20;
             let top_l = [cx - hw, cy - dy];
             let top_r = [cx + hw, cy - dy + 2.0 * dy * p];
             let bot_l = [cx - hw, cy + dy];
             let bot_r = [cx + hw, cy + dy - 2.0 * dy * p];
+
             curve_stroke(top_l, top_r, stroke, color, z, primitives, payloads);
-            if p < 0.85 {
-                let mid_half = hw * (1.0 - p);
-                curve_stroke(
-                    [cx - mid_half, cy],
-                    [cx + mid_half, cy],
+            if let Some(last) = primitives.last_mut() {
+                last.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, final_opacity);
+            }
+
+            let mid_half = hw * (1.0 - p).max(0.0);
+            let mid_opacity = if p < 0.85 { final_opacity } else { 0.0 };
+            curve_stroke(
+                [cx - mid_half, cy],
+                [cx + mid_half, cy],
+                stroke,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
+            if let Some(last) = primitives.last_mut() {
+                last.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, mid_opacity);
+            }
+
+            curve_stroke(bot_l, bot_r, stroke, color, z, primitives, payloads);
+            if let Some(last) = primitives.last_mut() {
+                last.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, final_opacity);
+            }
+        }
+        AnimatedIconPreset::EyeBlink { .. } => {
+            // 恒定 4 图元 + 3 载荷（上/下眼睑解析二次贝塞尔 + 瞳孔圆角矩形 + 隐藏斜杠）。
+            apply_uniform_opacity = false;
+            let eff_blink = if p <= 0.0 || p >= 1.0 {
+                0.0
+            } else if p <= 0.38 {
+                (p / 0.38).clamp(0.0, 1.0).powf(1.8)
+            } else {
+                let u = ((p - 0.38) / 0.62).clamp(0.0, 1.0);
+                (1.0 - u).powf(2.2)
+            };
+            let eff_slash = anim
+                .preset
+                .effective_slash_progress(anim.reduced_motion || options.reduced_motion)
+                .unwrap_or(0.0);
+            let pt = |vx: f32, vy: f32| -> [f32; 2] {
+                [
+                    cx + (vx - 10.0) / 20.0 * side,
+                    cy + (vy - 10.0) / 20.0 * side,
+                ]
+            };
+
+            // 1. 上眼睑（1 PrimType::Curve + 1 GpuPayload）
+            quad_bezier_stroke(
+                pt(2.5, 10.0),
+                pt(10.0, 12.2 * eff_blink),
+                pt(17.5, 10.0),
+                stroke,
+                color,
+                final_opacity,
+                z,
+                primitives,
+                payloads,
+            );
+            // 2. 下眼睑（1 PrimType::Curve + 1 GpuPayload）
+            quad_bezier_stroke(
+                pt(2.5, 10.0),
+                pt(10.0, 20.0 - 7.4 * eff_blink),
+                pt(17.5, 10.0),
+                stroke,
+                color,
+                final_opacity,
+                z,
+                primitives,
+                payloads,
+            );
+            // 3. 瞳孔（1 PrimType::RoundedRect + 0 GpuPayload，CORNER_EXEMPT）
+            let pupil_d = side * (5.0 / 20.0);
+            let pupil_h = pupil_d * (1.0 - 0.85 * eff_blink).max(0.15);
+            let pupil_rect = Rect::new(cx - pupil_d * 0.5, cy - pupil_h * 0.5, pupil_d, pupil_h);
+            let pupil_fade = if eff_blink <= 0.55 {
+                1.0
+            } else if eff_blink >= 0.90 {
+                0.0
+            } else {
+                1.0 - (eff_blink - 0.55) / 0.35
+            };
+            let mut pupil = instance(
+                pupil_rect,
+                [pupil_h * 0.5; 4],
+                color,
+                Token::NONE,
+                0.0,
+                0.0,
+                PrimType::RoundedRect,
+                SubElement::Content,
+                z,
+            );
+            pupil.prim_type_and_flags |= u32::from(PrimFlags::CORNER_EXEMPT.bits()) << 16;
+            pupil.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+                z,
+                (final_opacity * pupil_fade).clamp(0.0, 1.0),
+            );
+            primitives.push(pupil);
+
+            // 4. 明/密文斜杠（1 PrimType::Curve + 1 GpuPayload；未激活时零长透明占位）
+            let s0 = pt(3.5, 3.5);
+            let s1 = pt(3.5 + 13.0 * eff_slash, 3.5 + 13.0 * eff_slash);
+            let slash_opacity = if eff_slash <= 0.001 {
+                0.0
+            } else {
+                final_opacity
+            };
+            quad_bezier_stroke(
+                s0,
+                [(s0[0] + s1[0]) * 0.5, (s0[1] + s1[1]) * 0.5],
+                s1,
+                stroke,
+                color,
+                slash_opacity,
+                z,
+                primitives,
+                payloads,
+            );
+        }
+        AnimatedIconPreset::StarPop => {
+            // 恒定 10 条解析描边（20x20 归一化五角星顶点常量 + <= 8% 弹性微缩放，严格零贴点）。
+            apply_uniform_opacity = false;
+            const STAR_VERTICES: [[f32; 2]; 10] = [
+                [10.0, 2.5],
+                [12.2, 7.0],
+                [17.1, 7.7],
+                [13.6, 11.2],
+                [14.4, 16.1],
+                [10.0, 13.8],
+                [5.6, 16.1],
+                [6.4, 11.2],
+                [2.9, 7.7],
+                [7.8, 7.0],
+            ];
+            let pop_scale = if p <= 0.0 || p >= 1.0 {
+                1.0
+            } else {
+                1.0 + 0.08 * (p * std::f32::consts::PI).sin()
+            };
+            let pt = |v: [f32; 2]| -> [f32; 2] {
+                [
+                    cx + (v[0] - 10.0) / 20.0 * side * pop_scale,
+                    cy + (v[1] - 10.0) / 20.0 * side * pop_scale,
+                ]
+            };
+            for edge in 0..STAR_VERTICES.len() {
+                let a = pt(STAR_VERTICES[edge]);
+                let b = pt(STAR_VERTICES[(edge + 1) % STAR_VERTICES.len()]);
+                quad_bezier_stroke(
+                    a,
+                    [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5],
+                    b,
                     stroke,
                     color,
+                    final_opacity,
                     z,
                     primitives,
                     payloads,
                 );
             }
-            curve_stroke(bot_l, bot_r, stroke, color, z, primitives, payloads);
+        }
+        AnimatedIconPreset::HeartBeat => {
+            // 恒定 4 段解析二次贝塞尔爱心轮廓 + 双峰轻搏（峰值 <= 8% 过冲，严格零贴点）。
+            apply_uniform_opacity = false;
+            let beat_scale = if p <= 0.0 || p >= 1.0 {
+                1.0
+            } else if p < 0.45 {
+                1.0 + 0.08 * ((p / 0.45) * std::f32::consts::PI).sin()
+            } else {
+                1.0 + 0.045 * (((p - 0.45) / 0.55) * std::f32::consts::PI).sin()
+            };
+            let pt = |vx: f32, vy: f32| -> [f32; 2] {
+                [
+                    cx + (vx - 10.0) / 20.0 * side * beat_scale,
+                    cy + (vy - 10.0) / 20.0 * side * beat_scale,
+                ]
+            };
+            // 左上半圆弧 -> 左下收尖 -> 右下收尖 -> 右上半圆弧
+            quad_bezier_stroke(
+                pt(10.0, 6.2),
+                pt(5.5, 1.8),
+                pt(3.0, 7.6),
+                stroke,
+                color,
+                final_opacity,
+                z,
+                primitives,
+                payloads,
+            );
+            quad_bezier_stroke(
+                pt(3.0, 7.6),
+                pt(2.6, 12.2),
+                pt(10.0, 17.0),
+                stroke,
+                color,
+                final_opacity,
+                z,
+                primitives,
+                payloads,
+            );
+            quad_bezier_stroke(
+                pt(10.0, 17.0),
+                pt(17.4, 12.2),
+                pt(17.0, 7.6),
+                stroke,
+                color,
+                final_opacity,
+                z,
+                primitives,
+                payloads,
+            );
+            quad_bezier_stroke(
+                pt(17.0, 7.6),
+                pt(14.5, 1.8),
+                pt(10.0, 6.2),
+                stroke,
+                color,
+                final_opacity,
+                z,
+                primitives,
+                payloads,
+            );
         }
     }
 
-    for prim in &mut primitives[start_idx..] {
-        prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, final_opacity);
+    if apply_uniform_opacity {
+        for prim in &mut primitives[start_idx..] {
+            prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, final_opacity);
+        }
     }
 }
 
@@ -1948,7 +2341,8 @@ mod tests {
         output.overlays.push(overlay);
 
         let mut ctx = IconEmitContext::new(&mut atlas, 1.5);
-        ctx.resolve_widget_output(&mut output);
+        let mut transforms = vec![unbound_gpu::data::GpuTransform::IDENTITY];
+        ctx.resolve_widget_output(&mut output, &mut transforms);
 
         assert!(output.icons.is_empty());
         assert_eq!(output.primitives.len(), 1);
@@ -1999,8 +2393,10 @@ mod tests {
         atlas.begin_frame(1);
         let mut prims = Vec::new();
         let mut payloads = Vec::new();
+        let mut transforms = vec![unbound_gpu::data::GpuTransform::IDENTITY];
         IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
             &mut cmds,
+            &mut transforms,
             &mut prims,
             &mut payloads,
         );
@@ -2022,6 +2418,7 @@ mod tests {
         payloads.clear();
         IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
             &mut cmds2,
+            &mut transforms,
             &mut prims,
             &mut payloads,
         );
@@ -2241,8 +2638,10 @@ mod tests {
         atlas.begin_frame(1);
         let mut prims = Vec::new();
         let mut payloads = Vec::new();
+        let mut transforms = vec![unbound_gpu::data::GpuTransform::IDENTITY];
         IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
             &mut cmds,
+            &mut transforms,
             &mut prims,
             &mut payloads,
         );
@@ -2415,8 +2814,10 @@ mod tests {
         atlas.begin_frame(1);
         let mut prims = Vec::new();
         let mut payloads = Vec::new();
+        let mut transforms = vec![unbound_gpu::data::GpuTransform::IDENTITY];
         IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
             &mut cmds,
+            &mut transforms,
             &mut prims,
             &mut payloads,
         );
@@ -2547,5 +2948,386 @@ mod tests {
         let reused_pl = reused_payloads[reused_prims[0].extra_payload_idx as usize];
         assert_eq!(reused_pl.p0, first_p0);
         assert_eq!(reused_pl.p1, first_p1);
+    }
+
+    #[test]
+    fn quad_bezier_stroke_emits_transparent_placeholder_at_zero_opacity() {
+        use crate::primitive::quad_bezier_stroke;
+
+        let mut prims_vis = Vec::new();
+        let mut payloads_vis = Vec::new();
+        quad_bezier_stroke(
+            [2.0, 10.0],
+            [10.0, 2.0],
+            [18.0, 10.0],
+            1.6,
+            Token::ICON_PRIMARY,
+            1.0,
+            4,
+            &mut prims_vis,
+            &mut payloads_vis,
+        );
+
+        let mut prims_zero = Vec::new();
+        let mut payloads_zero = Vec::new();
+        quad_bezier_stroke(
+            [2.0, 10.0],
+            [10.0, 2.0],
+            [18.0, 10.0],
+            1.6,
+            Token::ICON_PRIMARY,
+            0.0,
+            4,
+            &mut prims_zero,
+            &mut payloads_zero,
+        );
+
+        assert_eq!(prims_vis.len(), 1);
+        assert_eq!(payloads_vis.len(), 1);
+        assert_eq!(prims_zero.len(), prims_vis.len());
+        assert_eq!(payloads_zero.len(), payloads_vis.len());
+        assert!((prims_zero[0].opacity() - 0.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn tier_c_all_presets_maintain_strict_stable_shape_across_24_states_and_opacity_matrix() {
+        use unbound_anim::{IconMotionSlot, IconMotionTier, SemanticIconMotion};
+        use unbound_gpu::data::GpuTransform;
+
+        use crate::icon_renderer::{IconDrawCommand, IconEmitContext, IconMotionBinding};
+
+        let presets = [
+            AnimatedIconPreset::RefreshSpin,
+            AnimatedIconPreset::SyncSpin,
+            AnimatedIconPreset::Spinner,
+            AnimatedIconPreset::ChevronRotate {
+                from_deg: 0.0,
+                to_deg: 180.0,
+            },
+            AnimatedIconPreset::CheckmarkDraw,
+            AnimatedIconPreset::Pulse,
+            AnimatedIconPreset::MenuToBack,
+            AnimatedIconPreset::MenuToClose,
+            AnimatedIconPreset::EyeBlink {
+                slash_progress: 0.0,
+            },
+            AnimatedIconPreset::EyeBlink {
+                slash_progress: 0.5,
+            },
+            AnimatedIconPreset::EyeBlink {
+                slash_progress: 1.0,
+            },
+            AnimatedIconPreset::StarPop,
+            AnimatedIconPreset::HeartBeat,
+        ];
+        let progresses = [0.0_f32, 0.005, 0.25, 0.4, 0.5, 0.85, 0.99, 1.0];
+        let rect = Rect::new(8.0, 8.0, 20.0, 20.0);
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+
+        for preset in presets {
+            let mut baseline: Option<(usize, usize)> = None;
+            // 24 交互态（8 指针/焦点组合 × 3 选中/禁用变体）× progress × reduced_motion × opacity
+            for state_idx in 0..24u8 {
+                let disabled = (state_idx % 3) == 2;
+                let color = if (state_idx % 2) == 0 {
+                    Token::ICON_PRIMARY
+                } else {
+                    Token::ACCENT
+                };
+                for &progress in &progresses {
+                    for reduced_motion in [false, true] {
+                        for opacity in [0.0_f32, 1.0_f32] {
+                            let opts = IconRenderOptions::new(color)
+                                .with_disabled(disabled)
+                                .with_reduced_motion(reduced_motion)
+                                .with_opacity(opacity);
+                            let mut cmds = vec![IconDrawCommand::centered(
+                                IconSource::animated(preset, progress),
+                                rect,
+                                20.0,
+                                opts,
+                            )];
+                            let mut transforms = vec![GpuTransform::IDENTITY];
+                            let mut prims = Vec::new();
+                            let mut payloads = Vec::new();
+                            IconEmitContext::new(&mut atlas, 1.5).resolve_commands(
+                                &mut cmds,
+                                &mut transforms,
+                                &mut prims,
+                                &mut payloads,
+                            );
+                            let shape = (prims.len(), payloads.len());
+                            if let Some(expected) = baseline {
+                                assert_eq!(
+                                    shape, expected,
+                                    "Stable Shape violation for {preset:?} (state={state_idx}, p={progress}, rm={reduced_motion}, op={opacity})"
+                                );
+                            } else {
+                                assert!(shape.0 > 0, "preset {preset:?} must emit primitives");
+                                baseline = Some(shape);
+                            }
+                            assert_eq!(
+                                transforms.len(),
+                                1,
+                                "Tier C preset {preset:?} must not push extra GpuTransform"
+                            );
+                        }
+                    }
+                }
+            }
+
+            if matches!(preset, AnimatedIconPreset::EyeBlink { .. }) {
+                assert_eq!(baseline, Some((4, 3)));
+            } else if matches!(preset, AnimatedIconPreset::CheckmarkDraw) {
+                assert_eq!(baseline, Some((2, 2)));
+            } else if matches!(preset, AnimatedIconPreset::MenuToClose) {
+                assert_eq!(baseline, Some((3, 3)));
+            }
+        }
+
+        // 同时验证带 `motion_slot` 的非 Animated 槽位在 `opacity == 0.0` 下也发射透明占位。
+        let binding = IconMotionBinding::new(
+            0,
+            IconMotionSlot::new(IconMotionTier::M2),
+            SemanticIconMotion::ButtonLift.default_spec(),
+        );
+        let mut vis_cmds = vec![
+            IconDrawCommand::centered(
+                IconSource::fluent(FluentIcon::Save),
+                rect,
+                16.0,
+                IconRenderOptions::default().with_opacity(1.0),
+            )
+            .with_motion_slot(binding),
+        ];
+        let mut zero_cmds = vec![
+            IconDrawCommand::centered(
+                IconSource::fluent(FluentIcon::Save),
+                rect,
+                16.0,
+                IconRenderOptions::default().with_opacity(0.0),
+            )
+            .with_motion_slot(binding),
+        ];
+        let mut transforms = vec![GpuTransform::IDENTITY];
+        let (mut vis_p, mut vis_pl) = (Vec::new(), Vec::new());
+        let (mut zero_p, mut zero_pl) = (Vec::new(), Vec::new());
+        IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
+            &mut vis_cmds,
+            &mut transforms,
+            &mut vis_p,
+            &mut vis_pl,
+        );
+        IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
+            &mut zero_cmds,
+            &mut transforms,
+            &mut zero_p,
+            &mut zero_pl,
+        );
+        assert_eq!((zero_p.len(), zero_pl.len()), (vis_p.len(), vis_pl.len()));
+        assert!((zero_p[0].opacity() - 0.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn tier_a_motion_sets_animated_bit_bilinear_and_resets_to_nearest_aligned_on_convergence() {
+        use unbound_gpu::data::{ExternalTextureFilter, GpuTransform, TRANSFORM_ANIMATED_BIT};
+        use unbound_icons::{FluentColorIcon, IconFilterMode};
+        use unbound_math::{Affine2, Vec2};
+
+        use crate::icon_renderer::{IconDrawCommand, IconEmitContext};
+
+        let rect = Rect::new(10.3, 20.7, 24.0, 24.0);
+        let mut atlas = IconAtlas::new();
+
+        for &dpi in &[1.0_f32, 1.25, 1.5, 2.0] {
+            atlas.begin_frame(1);
+            // 1. 运动期：携带 `TRANSFORM_ANIMATED_BIT` -> Auto 切为 Bilinear。
+            let mut motion_transforms = vec![
+                GpuTransform::IDENTITY,
+                GpuTransform::from_affine(Affine2::around(
+                    Vec2::new(22.3, 32.7),
+                    Vec2::splat(1.05),
+                    0.08,
+                    Vec2::new(0.0, -1.5),
+                )),
+            ];
+            let mut motion_cmds = vec![
+                IconDrawCommand::centered(
+                    IconSource::fluent_color(FluentColorIcon::Settings),
+                    rect,
+                    20.0,
+                    IconRenderOptions::default().with_filter(IconFilterMode::Auto),
+                )
+                .with_transform(1 | TRANSFORM_ANIMATED_BIT),
+            ];
+            let (mut motion_prims, mut motion_payloads) = (Vec::new(), Vec::new());
+            IconEmitContext::new(&mut atlas, dpi).resolve_commands(
+                &mut motion_cmds,
+                &mut motion_transforms,
+                &mut motion_prims,
+                &mut motion_payloads,
+            );
+            assert_eq!(motion_prims.len(), 1);
+            assert_ne!(motion_prims[0].transform_idx & TRANSFORM_ANIMATED_BIT, 0);
+            assert_eq!(
+                motion_payloads[0].image_filter(),
+                ExternalTextureFilter::Bilinear
+            );
+            let rasters_after_warmup = atlas.stats().rasterizations;
+
+            // 2. 收敛末帧：复位 `transform_idx == 0` -> Auto 恢复 Nearest 且 1:1 物理像素对齐误差 < 1e-4。
+            atlas.begin_frame(2);
+            let mut rest_transforms = vec![GpuTransform::IDENTITY];
+            let mut rest_cmds = vec![IconDrawCommand::centered(
+                IconSource::fluent_color(FluentColorIcon::Settings),
+                rect,
+                20.0,
+                IconRenderOptions::default().with_filter(IconFilterMode::Auto),
+            )];
+            let (mut rest_prims, mut rest_payloads) = (Vec::new(), Vec::new());
+            IconEmitContext::new(&mut atlas, dpi).resolve_commands(
+                &mut rest_cmds,
+                &mut rest_transforms,
+                &mut rest_prims,
+                &mut rest_payloads,
+            );
+            assert_eq!(rest_prims.len(), 1);
+            assert_eq!(rest_prims[0].transform_idx, 0);
+            assert_eq!(
+                rest_payloads[0].image_filter(),
+                ExternalTextureFilter::Nearest
+            );
+            assert_eq!(
+                atlas.stats().rasterizations,
+                rasters_after_warmup,
+                "Tier A convergence must trigger 0 extra rasterizations at dpi={dpi}"
+            );
+
+            let px_x = rest_prims[0].local_pos[0] * dpi;
+            let px_y = rest_prims[0].local_pos[1] * dpi;
+            let px_w = rest_prims[0].size[0] * dpi;
+            let px_h = rest_prims[0].size[1] * dpi;
+            assert!((px_x - px_x.round()).abs() < 1e-4);
+            assert!((px_y - px_y.round()).abs() < 1e-4);
+            assert!((px_w - px_w.round()).abs() < 1e-4);
+            assert!((px_h - px_h.round()).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn tier_b_layered_rigid_motion_zero_reraster_single_cache_key_and_zero_extra_transform_on_reset()
+     {
+        use unbound_gpu::data::{GpuTransform, TRANSFORM_ANIMATED_BIT};
+        use unbound_icons::{
+            IconLayer, IconLayerColor, IconLayerSource, IconLayerTransform, LayeredIconSource,
+            PathIconSource,
+        };
+        use unbound_math::Vec2;
+
+        use crate::icon_renderer::{IconDrawCommand, IconEmitContext};
+
+        let left_arrow = PathIconSource::new(
+            "M6.5 4V16M4 13.5L6.5 16L9 13.5",
+            Rect::new(0.0, 0.0, 20.0, 20.0),
+        )
+        .with_stroke(1.5);
+        let right_arrow = PathIconSource::new(
+            "M13.5 16V4M11 6.5L13.5 4L16 6.5",
+            Rect::new(0.0, 0.0, 20.0, 20.0),
+        )
+        .with_stroke(1.5);
+
+        let rect = Rect::new(40.0, 24.0, 16.0, 16.0);
+        let mut atlas = IconAtlas::new();
+
+        // 预热帧（静止态）：2 个子部件各光栅化 1 次，0 额外 GpuTransform。
+        atlas.begin_frame(1);
+        let mut warmup_cmds = vec![IconDrawCommand::centered(
+            IconSource::Layered(LayeredIconSource::new(vec![
+                IconLayer::new(
+                    IconLayerSource::Path(left_arrow.clone()),
+                    IconLayerColor::Foreground,
+                ),
+                IconLayer::new(
+                    IconLayerSource::Path(right_arrow.clone()),
+                    IconLayerColor::Secondary,
+                ),
+            ])),
+            rect,
+            16.0,
+            IconRenderOptions::default(),
+        )];
+        let mut warmup_transforms = vec![GpuTransform::IDENTITY];
+        let (mut prims, mut payloads) = (Vec::new(), Vec::new());
+        IconEmitContext::new(&mut atlas, 1.5).resolve_commands(
+            &mut warmup_cmds,
+            &mut warmup_transforms,
+            &mut prims,
+            &mut payloads,
+        );
+        assert_eq!(prims.len(), 2);
+        assert_eq!(warmup_transforms.len(), 1);
+        assert_eq!(prims[0].transform_idx, 0);
+        assert_eq!(prims[1].transform_idx, 0);
+        let warmup_stats = atlas.stats();
+        assert_eq!(warmup_stats.rasterizations, 2);
+        assert_eq!(warmup_stats.r8_entries, 2);
+
+        // 60 帧独立反相刚体错动：0 次重光栅化，始终仅占 2 个 IconCacheKey，两子层各写独立 ANIMATED 变换。
+        for frame in 1..=60u64 {
+            atlas.begin_frame(frame + 1);
+            let t = (frame as f32 / 60.0) * std::f32::consts::PI;
+            let dy = 0.1125 * t.sin();
+            let mut cmds = vec![IconDrawCommand::centered(
+                IconSource::Layered(LayeredIconSource::new(vec![
+                    IconLayer::new(
+                        IconLayerSource::Path(left_arrow.clone()),
+                        IconLayerColor::Foreground,
+                    )
+                    .with_transform(IconLayerTransform::translation(Vec2::new(0.0, dy))),
+                    IconLayer::new(
+                        IconLayerSource::Path(right_arrow.clone()),
+                        IconLayerColor::Secondary,
+                    )
+                    .with_transform(IconLayerTransform::translation(Vec2::new(0.0, -dy))),
+                ])),
+                rect,
+                16.0,
+                IconRenderOptions::default(),
+            )];
+            let mut transforms = vec![GpuTransform::IDENTITY];
+            prims.clear();
+            payloads.clear();
+            IconEmitContext::new(&mut atlas, 1.5).resolve_commands(
+                &mut cmds,
+                &mut transforms,
+                &mut prims,
+                &mut payloads,
+            );
+            assert_eq!(prims.len(), 2);
+            if frame < 60 {
+                assert_eq!(transforms.len(), 3);
+                assert_ne!(prims[0].transform_idx & TRANSFORM_ANIMATED_BIT, 0);
+                assert_ne!(prims[1].transform_idx & TRANSFORM_ANIMATED_BIT, 0);
+                assert_ne!(prims[0].transform_idx, prims[1].transform_idx);
+            } else {
+                // 第 60 帧 sin(pi) 归零（is_identity() == true）：0 额外 GpuTransform 且复位 0。
+                assert_eq!(transforms.len(), 1);
+                assert_eq!(prims[0].transform_idx, 0);
+                assert_eq!(prims[1].transform_idx, 0);
+            }
+        }
+
+        let final_stats = atlas.stats();
+        assert_eq!(
+            final_stats.rasterizations - warmup_stats.rasterizations,
+            0,
+            "60 frames of Tier B rigid motion must trigger 0 IconAtlas re-rasterizations"
+        );
+        assert_eq!(
+            final_stats.r8_entries, 2,
+            "each Tier B sub-part must occupy strictly 1 IconCacheKey"
+        );
     }
 }

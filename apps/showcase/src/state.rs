@@ -659,6 +659,51 @@ impl Default for ResizablePopupDemoState {
     }
 }
 
+/// `PageId::Icons`「Icon Motion」专题区的交互状态与实时遥测快照（ADR-0134）。
+#[derive(Debug, Clone)]
+pub struct IconMotionDemoState {
+    /// 标杆 `PasswordBox` 明/密文显隐态（驱动 Tier C `Eye`/`EyeOff` 斜杠 `StateMorph`）。
+    pub password_revealed: bool,
+    /// 标杆 `ColumnHeaderBar` 与 50 行压测表当前排序列索引（0 = Name, 1 = Type, 2 = Modified）。
+    pub sort_col: usize,
+    /// 排序方向：0 = 未排序，1 = 升序，2 = 降序。
+    pub sort_dir: u8,
+    /// 标杆 `CopyButton` 是否处于已复制勾选态（Tier C `Copy` → `Check`）。
+    pub copied: bool,
+    /// 标杆 `Rating` 当前选中星级（1..=5）。
+    pub rating_stars: u8,
+    /// M2 `SettingsExpander` 展开态（180° `StateMorph` 旋转）。
+    pub expander_open: bool,
+    /// 50 行虚拟列表/表格压测区当前窗口起始行索引（0..=40）。
+    pub table_offset: usize,
+    /// F12 GPU Damage 脏区可视化辅助叠加开关。
+    pub damage_overlay: bool,
+    /// 来自 `IconMotionController::active_hover_count()` 的实时活跃悬停并发槽位数（硬上限 <= 4）。
+    pub active_hover_count: usize,
+    /// 来自 `IconMotionController::len()` 的实时托管槽位总数。
+    pub tracked_slot_count: usize,
+    /// 来自 `IconMotionController::has_continuous_animations()` 的实时保活状态（false 即 0-FPS 休眠）。
+    pub has_continuous: bool,
+}
+
+impl Default for IconMotionDemoState {
+    fn default() -> Self {
+        Self {
+            password_revealed: false,
+            sort_col: 0,
+            sort_dir: 1,
+            copied: false,
+            rating_stars: 4,
+            expander_open: false,
+            table_offset: 0,
+            damage_overlay: false,
+            active_hover_count: 0,
+            tracked_slot_count: 0,
+            has_continuous: false,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct DemoState {
     /// 文本输入框演示的共享编辑状态。
@@ -709,6 +754,8 @@ pub struct DemoState {
     pub collapsible_tree: unbound_widgets::TreeViewState,
     /// 可折叠分栏目标展开比例。
     pub collapsible_ratio: f32,
+    /// `PageId::Icons`「Icon Motion」专题区实时交互与遥测状态（ADR-0134）。
+    pub icon_motion: IconMotionDemoState,
     pub a11y_focus: usize,
     pub frame_ms: f32,
     pub fps: f32,
@@ -814,6 +861,7 @@ impl Default for DemoState {
                 tree
             },
             collapsible_ratio: 0.36,
+            icon_motion: IconMotionDemoState::default(),
             a11y_focus: 0,
             frame_ms: 4.2,
             fps: 120.0,

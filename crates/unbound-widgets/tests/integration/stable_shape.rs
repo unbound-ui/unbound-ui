@@ -701,7 +701,10 @@ fn notice_family_copy_button_keeps_24_state_and_copied_stable_shape() {
                     assert_eq!(out.icons[0].source, expected, "{name} icon mismatch");
                     raw_counts.push(out.primitives.len());
                 }
-                IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+                    &mut out,
+                    &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+                );
                 let resolved_len = if is_overlay {
                     out.overlays[0].primitives.len()
                 } else {

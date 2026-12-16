@@ -146,7 +146,10 @@ fn assert_constant_count_and_non_overlapping(desc: &ButtonDesc, expected_icon: F
         );
         let prim_count_before_resolve = output.primitives.len();
 
-        icon_ctx.resolve_widget_output(&mut output);
+        icon_ctx.resolve_widget_output(
+            &mut output,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
         assert!(output.icons.is_empty());
 
         match expected_count {
@@ -276,7 +279,10 @@ fn icon_only_shell_icon_button_centers_within_rect() {
     let mut atlas = IconAtlas::new();
     let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
     let prim_before = output.primitives.len();
-    icon_ctx.resolve_widget_output(&mut output);
+    icon_ctx.resolve_widget_output(
+        &mut output,
+        &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+    );
     let icon_prim = &output.primitives[prim_before];
     let icon_r = prim_rect(icon_prim);
     assert!(contains_rect(rect, icon_r));

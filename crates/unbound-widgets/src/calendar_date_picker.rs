@@ -601,12 +601,26 @@ fn emit_calendar_date_picker_with_icon(
     if !icon_glyphs.is_empty() {
         emit_glyphs(icon_glyphs, icon_ink, z + 2, &mut primitives, &mut payloads);
     } else {
-        icons.push(crate::IconDrawCommand::centered(
-            unbound_icons::IconSource::fluent(unbound_icons::FluentIcon::Calendar),
-            icon,
-            16.0,
-            unbound_icons::IconRenderOptions::new(icon_ink).with_z(z + 2),
-        ));
+        let cal_src = unbound_icons::IconSource::fluent(unbound_icons::FluentIcon::Calendar);
+        icons.push(
+            crate::IconDrawCommand::centered(
+                cal_src.clone(),
+                icon,
+                16.0,
+                unbound_icons::IconRenderOptions::new(icon_ink)
+                    .with_disabled(disabled)
+                    .with_z(z + 2),
+            )
+            .with_motion_slot(crate::shell::icon_motion_action(
+                0,
+                &cal_src,
+                None,
+                unbound_anim::EnterDelayToken::Micro,
+                disabled,
+                state.open,
+                unbound_anim::IconMotionOverride::Default,
+            )),
+        );
     }
 
     emit_glyphs(glyphs, ink, z + 2, &mut primitives, &mut payloads);

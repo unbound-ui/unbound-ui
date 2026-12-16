@@ -14,7 +14,9 @@ use unbound_math::{Rect, RectAnchor, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::{CANONICAL_SCALE_STEPS, Token};
 
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use crate::icon_renderer::IconDrawCommand;
+use crate::shell::icon_motion_action;
 use crate::overlay::{ACRYLIC_OVERLAY_SHADOW, AcrylicPreset, OverlayEntry, OverlayStack};
 use crate::primitive::{glyphs as emit_glyphs, surface};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride, SurfaceStyle};
@@ -830,24 +832,48 @@ pub fn emit_scale_osd(
     // 7. 矢量 `-` 与 `+` 图标指令（复用 ADR-0078 统一图标管线，按反缩放光学尺寸物理像素对齐光栅化）。
     if is_shown {
         let icon_size = desc.icon_size();
-        overlay.icons.push(IconDrawCommand::centered(
-            IconSource::fluent(FluentIcon::Minus),
-            out_r,
-            icon_size,
-            IconRenderOptions::new(Token::TEXT_PRIMARY)
-                .with_disabled(out_disabled)
-                .with_opacity(opacity)
-                .with_z(2),
-        ));
-        overlay.icons.push(IconDrawCommand::centered(
-            IconSource::fluent(FluentIcon::Plus),
-            in_r,
-            icon_size,
-            IconRenderOptions::new(Token::TEXT_PRIMARY)
-                .with_disabled(in_disabled)
-                .with_opacity(opacity)
-                .with_z(2),
-        ));
+        let minus_src = IconSource::fluent(FluentIcon::Minus);
+        overlay.icons.push(
+            IconDrawCommand::centered(
+                minus_src.clone(),
+                out_r,
+                icon_size,
+                IconRenderOptions::new(Token::TEXT_PRIMARY)
+                    .with_disabled(out_disabled)
+                    .with_opacity(opacity)
+                    .with_z(2),
+            )
+            .with_motion_slot(icon_motion_action(
+                0,
+                &minus_src,
+                Some(scale_osd_zoom_out_node(node)),
+                EnterDelayToken::Micro,
+                out_disabled,
+                false,
+                IconMotionOverride::Default,
+            )),
+        );
+        let plus_src = IconSource::fluent(FluentIcon::Plus);
+        overlay.icons.push(
+            IconDrawCommand::centered(
+                plus_src.clone(),
+                in_r,
+                icon_size,
+                IconRenderOptions::new(Token::TEXT_PRIMARY)
+                    .with_disabled(in_disabled)
+                    .with_opacity(opacity)
+                    .with_z(2),
+            )
+            .with_motion_slot(icon_motion_action(
+                1,
+                &plus_src,
+                Some(scale_osd_zoom_in_node(node)),
+                EnterDelayToken::Micro,
+                in_disabled,
+                false,
+                IconMotionOverride::Default,
+            )),
+        );
     }
 
     // 8. 焦点环（第 7 个固定图元，反缩放外扩与线宽）。

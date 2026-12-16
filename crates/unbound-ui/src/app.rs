@@ -4216,10 +4216,11 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             self.theme_set.palette(self.ctx.theme),
             self.ctx.transparency_enabled,
         );
-        let structure_changed =
-            transforms != self.previous_transforms || clips != self.previous_clips;
+        let transforms_changed = transforms != self.previous_transforms;
+        let structure_changed = clips != self.previous_clips;
         let inspector_changed = inspector_params != self.previous_inspector_params;
-        let aux_changed = payloads != self.previous_payloads || inspector_changed;
+        let aux_changed =
+            payloads != self.previous_payloads || transforms_changed || inspector_changed;
         let force_whole = self.scene_generation == 0
             || self.swapchain_dirty
             || !matches!(self.splash.phase(), SplashPhase::Done);
@@ -4228,6 +4229,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             &primitives,
             &self.previous_payloads,
             &payloads,
+            &self.previous_transforms,
             &transforms,
             &clips,
             structure_changed || force_whole,

@@ -5605,11 +5605,16 @@ fn render_appearance_module(
                         let switch_disabled = controls_disabled;
                         let select_key = settings_motion_category_speed_key(category);
                         let switch_key = settings_motion_category_toggle_key(category);
+                        let subtitle = if category == unbound_anim::MotionCategory::Decorative {
+                            strings.motion_cat_decorative_subtitle
+                        } else {
+                            ""
+                        };
 
                         card.row_highlighted(
                             mix_key(mod_key, row_salt),
                             label,
-                            "",
+                            subtitle,
                             hl(item_id),
                             |right, _| {
                                 let mut cat_options =

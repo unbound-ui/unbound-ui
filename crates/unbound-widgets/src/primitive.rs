@@ -863,6 +863,9 @@ pub fn gradient_surface(
 }
 
 /// 发射单段二次贝塞尔解析描边（自动按 `thickness * 0.5 + 1.5` 外扩包围盒防止边缘与抗锯齿裁切）。
+///
+/// 遵循 Stable Shape 不变量：`opacity <= 0.0` 时仍恒定发射 `opacity = 0.0` 透明占位图元与载荷，
+/// 避免动画淡出或隐藏段跳过发射触发 CPU Tier 2 DirectPatch 回滚。
 #[allow(clippy::too_many_arguments)]
 pub fn quad_bezier_stroke(
     p0: [f32; 2],
@@ -875,7 +878,7 @@ pub fn quad_bezier_stroke(
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<GpuPayload>,
 ) {
-    if thickness <= 0.0 || opacity <= 0.0 {
+    if thickness <= 0.0 {
         return;
     }
     let pad = (thickness * 0.5 + 1.5).ceil();

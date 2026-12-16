@@ -11,7 +11,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{curve_stroke, glyphs};
-use crate::shell::{WidgetIcon, push_widget_icon_command};
+use crate::shell::{WidgetIcon, icon_motion_m1_dense, push_widget_icon_command_with_motion};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
@@ -555,13 +555,19 @@ pub fn emit_crumb(
                 icon_size,
             )
         };
-        push_widget_icon_command(
+        push_widget_icon_command_with_motion(
             &crumb.icon,
             icon_rect,
             icon_size,
             icon_color,
             disabled,
             desc.z,
+            Some(icon_motion_m1_dense(
+                index as u16,
+                None,
+                disabled || current,
+                false,
+            )),
             &mut icons,
         );
     }
@@ -938,7 +944,7 @@ mod tests {
                         let mut out = emit_crumb(&d, &slots[0], control, &[], tokens);
                         assert_eq!(out.icons.len(), 1);
                         assert_eq!(out.icons[0].options.disabled, disabled);
-                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
                         counts.push(out.primitives.len());
                     }
                 }

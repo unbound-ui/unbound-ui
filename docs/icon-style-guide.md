@@ -1,6 +1,6 @@
 # 图标色彩与分层风格指导（Icon Style Guide）
 
-> **关联规范**：底层统一图标数据模型与物理像素光栅化管线见 `ADR-0078`（`crates/unbound-icons`）；Windows 11 设置页专属像素槽位与 L1–L4 细则见 `.agents/skills/win11-settings-design/references/iconography.md`。本文档定义跨场景通用的色彩决策原则与 API 选型约束，供框架控件与下游桌面应用共同遵循。
+> **关联规范**：底层统一图标数据模型与物理像素光栅化管线见 `ADR-0078`（`crates/unbound-icons`）；图标交互微动效分级克制体系（M0–M4）、三层渲染梯队与局部重绘契约见 `ADR-0134`（`docs/adr/0134-icon-hover-motion-system-and-restraint-architecture.md`）；Windows 11 设置页专属像素槽位与 L1–L4 细则见 `.agents/skills/win11-settings-design/references/iconography.md`。本文档定义跨场景通用的色彩决策原则、动效克制矩阵与 API 选型约束，供框架控件与下游桌面应用共同遵循。
 
 ## 1. 核心原则：默认单色，彩色克制分层
 
@@ -35,9 +35,25 @@
   - **3D 视口 HUD、媒体播放器控制栏、右键菜单与普通设置卡**严格锁定在 T0（单色）或 T1（主题双色）。
 - **工程与调试工具（如渲染调试器、环境管理 GUI）**：默认全界面收敛在 T0（单色）+ T2（语义状态色），仅在应用品牌与空状态使用 T4 彩色。
 
-## 5. 代码评审快速自检（PR Checklist）
+## 5. 图标交互微动效克制矩阵（M0–M4，ADR-0134）
+
+与上文 T0–T4 色彩分层严格同构，图标交互微动效同样按「**图标槽位语义角色**」独立定级，并遵守全局优先级链：**禁用/只读抑制 > 静态信息/警报保护 > 高密度重复降阶 > 交互入口赋能**（完整架构、三族 ADT、Tier A/B/C 渲染梯队与 0-FPS 休眠契约见 `ADR-0134`）。
+
+| 档位 | 语义角色 | 幅度 / 时长硬上限（运行期自动钳制） | 允许位置 | 禁止 / 反模式 |
+| :--- | :--- | :--- | :--- | :--- |
+| **M0：静默禁动** | 名词实体、静态状态与窗口/弹窗关闭 | 位移 `0dp`、缩放 `1.0x`、旋转 `0°`、`DurationToken::Instant (0ms)` | 文件/文件夹行前置图标（`TreeRowIcon`）、`MenuItem` 前置图标、`Alert`/`Toast` 严重级别与关闭 `×`、`TitleBar`/`Dock` 窗口控制、无宿主原语图标、全部 `disabled == true` 控件 | 严禁在 M0 槽位绑定非 M0 预设或暴露动效配置字段（`check_icon_motion_hygiene.py` 硬拦截） |
+| **M1：极微触感** | 高密度重复行内独立可交互小按钮硬封顶 | 位移 `<= 1.0dp`、缩放 `0.95..=1.04`、旋转 `0°`、`<= Quick (90ms)`、**零过冲** | 虚拟列表/表格行尾独立操作按钮（叠加 `EnterDelayToken::Intent = 40ms`）、标签页关闭 `×`、菜单独立快捷按钮、列尾过滤箭头 | 严禁在高密度列表/表格行内升级至 M2/M3 或叠加弹跳/旋转 |
+| **M2：克制交互入口（默认）** | 独立功能操作按钮与状态展开指示器 | 位移 `<= 2.0dp`、缩放 `0.92..=1.08`、微旋 `<= 12°`（`StateMorph` `90°/180°` 豁免）、`Quick..=Short (90–120ms)`（展开 `<= Medium 180ms`）、**零过冲** | `Button`/`ToggleButton`/`SplitButton`/`AppBarButton`/`Toolbar` 主按钮、顶层导航控制、`SettingsExpander`/`TreeView` 展开箭头、输入框内嵌可点击按钮 | 严禁硬编码毫秒时长或绕过显式 `MotionPolicy` 注入 |
+| **M3：专属语义动效** | 强语义多部件刚体（Tier B）或解析形变（Tier C），及显式 opt-in `HoverDwellLoop` | 多部件位移 `<= 2.5dp`、局部旋转 `<= 25°`、路径形变 `progress ∈ [0, 1]`、`Short..=Medium (120–180ms)`、阻尼过冲 **`<= 8%`** | 首批 8 个核心 Rig（`Sort`、`Bell`、`Delete`、`Search`、`Settings`、`Eye`/`EyeOff`、`Copy`→`Check`、`Star`/`Heart`）及受控 `HoverDwellLoop`（上限 `<= 3` 周期 / `<= 3.0s`） | 严禁将 `HoverDwellLoop` 设为内置控件默认行为；Tier B 运动期严禁改写光栅 `sub_rect` |
+| **M4：持续进行态 / Hero** | 真实业务加载/同步进行态或 `>= 48dp` 焦点区 | 周期 `1.0–1.5s`，支持无界 `ActiveStateLoop`，离屏/失焦必须暂停 | `Spinner`、`RefreshSpin`、`SyncSpin`、`UpdateStatusBadge::Downloading` | 严禁将 M4 绑定悬停触发（`HoverEnter`/`HoverDwell`） |
+
+- **稳态像素对齐与并发预算**：每窗口悬停 `OneShot` 并发软上限为 `MAX_CONCURRENT_HOVER_ICONS = 4`（超限 LRU 归零）；非 M4 动效收敛末帧必须归零 `transform_idx == 0`，恢复 `IconFilterMode::Auto → Nearest` 1:1 物理像素锐利对齐并进入 0-FPS 休眠。
+- **策略与无障碍联动**：悬停/驻留微交互归属 `MotionCategory::Decorative`，状态方向/结构过渡归属 `MotionCategory::Movement`；开启 `reduced_motion` 或关闭对应分类开关时，悬停动效静默归零、`StateMorph` 直接瞬切终态。
+
+## 6. 代码评审快速自检（PR Checklist）
 
 1. 新增工具栏、菜单、HUD 或普通设置卡图标是否默认使用了 `FluentIcon`（`SvgColorMode::Monochrome`）或经核准的 `DuotonePreset`？
 2. 若使用了 `FluentColorIcon` 或 `SvgColorMode::Multicolor`，其位置是否明确属于 T3（文件/对象实体）或 T4（顶层设置导航轨 / Hero / 品牌）？
 3. 是否避免了在业务代码中硬编码 RGB 颜色覆盖单色图标，而是绑定 `Token::ICON_PRIMARY` / `Token::ICON_ACCENT` / `status.*` 语义令牌？
 4. 设置页卡片是否显式声明了图标槽位（遵守 `win11-settings-design/references/iconography.md` 的 `17px` / `59px` 对齐契约）？
+5. 新增或修改交互图标槽位是否遵循 `ADR-0134` M0–M4 分级（M0 实体/状态/窗口控制保持静默、高密度行操作封顶 M1、M4 严禁悬停触发），使用 `DurationToken` 与显式 `MotionPolicy`，并通过 `scripts/check_icon_motion_hygiene.py` 与 `scripts/check_no_dot_stamping.py` 门禁？

@@ -130,7 +130,10 @@ fn an_icon_paints_its_atlas_layer() {
     let mut output = emit(&desc().with_widget_icon(icon));
     let mut atlas = IconAtlas::new();
     let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
-    icon_ctx.resolve_widget_output(&mut output);
+    icon_ctx.resolve_widget_output(
+        &mut output,
+        &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+    );
 
     let image = output
         .primitives
@@ -151,8 +154,14 @@ fn a_trailing_icon_sits_after_the_label() {
     let mut trailing = emit_with_glyph(&desc().with_widget_icon(icon).with_icon_trailing(true));
     let mut atlas = IconAtlas::new();
     let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
-    icon_ctx.resolve_widget_output(&mut leading);
-    icon_ctx.resolve_widget_output(&mut trailing);
+    icon_ctx.resolve_widget_output(
+        &mut leading,
+        &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+    );
+    icon_ctx.resolve_widget_output(
+        &mut trailing,
+        &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+    );
 
     let leading_image = image_x(&leading);
     let trailing_image = image_x(&trailing);

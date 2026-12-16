@@ -31,7 +31,8 @@ use unbound_theme::Token;
 use unbound_world::{NodeId, UiWorld};
 
 use crate::icon_renderer::IconDrawCommand;
-use crate::shell::{WidgetIcon, push_widget_icon_command};
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
+use crate::shell::{WidgetIcon, icon_motion_state_morph, push_widget_icon_command_with_motion, widget_icon_motion_action};
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
 
 /// 按钮标签字体大小。字形预热必须使用相同字号，否则数字会被光栅化两次。
@@ -1009,6 +1010,7 @@ pub fn emit_button_with_tokens(
             icon_size,
             fg_token,
             blocked,
+            state.selected,
             z,
             &mut icons,
         );
@@ -1072,6 +1074,7 @@ pub fn emit_button_with_tokens(
             icon_size,
             fg_token,
             blocked,
+            state.selected,
             z,
             &mut icons,
         );
@@ -1085,19 +1088,28 @@ pub fn emit_button_with_tokens(
         } else {
             cursor + chevron_gap
         };
-        icons.push(IconDrawCommand::centered(
-            IconSource::fluent(FluentIcon::ChevronDown),
-            Rect::new(
-                chevron_x,
-                rect.center().y - BUTTON_DROPDOWN_CHEVRON_SIZE * 0.5,
+        icons.push(
+            IconDrawCommand::centered(
+                IconSource::fluent(FluentIcon::ChevronDown),
+                Rect::new(
+                    chevron_x,
+                    rect.center().y - BUTTON_DROPDOWN_CHEVRON_SIZE * 0.5,
+                    BUTTON_DROPDOWN_CHEVRON_SIZE,
+                    BUTTON_DROPDOWN_CHEVRON_SIZE,
+                ),
                 BUTTON_DROPDOWN_CHEVRON_SIZE,
-                BUTTON_DROPDOWN_CHEVRON_SIZE,
-            ),
-            BUTTON_DROPDOWN_CHEVRON_SIZE,
-            IconRenderOptions::new(fg_token)
-                .with_disabled(blocked)
-                .with_z(z),
-        ));
+                IconRenderOptions::new(fg_token)
+                    .with_disabled(blocked)
+                    .with_z(z),
+            )
+            .with_motion_slot(icon_motion_state_morph(
+                1,
+                None,
+                if state.selected { 1.0 } else { 0.0 },
+                blocked,
+                IconMotionOverride::Default,
+            )),
+        );
     }
 
     // 4. 边框：空心圆角矩形，属于独立子元素。
@@ -1225,11 +1237,21 @@ fn widget_icon_at(
     side: f32,
     fg_token: Token,
     disabled: bool,
+    selected: bool,
     z: u16,
     icons: &mut Vec<IconDrawCommand>,
 ) {
     let icon_rect = Rect::new(left, center_y - side * 0.5, side, side);
-    push_widget_icon_command(icon, icon_rect, side, fg_token, disabled, z, icons);
+    let motion = widget_icon_motion_action(
+        icon,
+        0,
+        None,
+        EnterDelayToken::None,
+        disabled,
+        selected,
+        IconMotionOverride::Default,
+    );
+    push_widget_icon_command_with_motion(icon, icon_rect, side, fg_token, disabled, z, motion, icons);
 }
 
 /// 状态绘制使用的填充槽位。

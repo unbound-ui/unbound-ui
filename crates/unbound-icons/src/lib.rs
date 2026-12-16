@@ -8,6 +8,7 @@ pub mod duotone;
 pub mod fluent;
 pub mod fluent_color;
 pub mod raster;
+pub mod rig;
 pub mod types;
 
 pub use atlas::{
@@ -26,12 +27,18 @@ pub use raster::{
     rasterize_svg_r8, rasterize_svg_rgba8, resize_rgba8_bilinear, split_semantic_svg_layers,
     unpremultiply_rgba8,
 };
+pub use rig::{
+    CustomIconRig, CustomIconRigLayer, IconMotionRig, LayeredRigSpec, RIG_BELL, RIG_DELETE,
+    RIG_SEARCH, RIG_SETTINGS, RIG_SORT, RIG_SORT_ASC, RIG_SORT_DESC, RIG_VIEW_BOX_20,
+    RigLayerMotion, RigLayerPathSpec, RigLayerSpec, RigWaveform,
+};
 pub use types::{
     AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, FillRule, FontIconFamily,
     FontIconLayer, FontIconSource, IconFilterMode, IconImageData, IconLayer, IconLayerColor,
-    IconLayerSource, IconObjectFit, IconRenderOptions, IconSource, IconVariant, ImageIconSource,
-    LayeredIconSource, LineCap, LineJoin, PathIconSource, PathPaint, StockIconId, SvgColorMode,
-    SvgData, SvgIconSource, Symbol, SymbolIconSource, SystemIconKind, SystemIconSource,
+    IconLayerSource, IconLayerTransform, IconObjectFit, IconRenderOptions, IconSource, IconVariant,
+    ImageIconSource, LayeredIconSource, LineCap, LineJoin, PathIconSource, PathPaint, StockIconId,
+    SvgColorMode, SvgData, SvgIconSource, Symbol, SymbolIconSource, SystemIconKind,
+    SystemIconSource,
 };
 
 #[cfg(test)]

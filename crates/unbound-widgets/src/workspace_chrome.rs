@@ -24,7 +24,7 @@ use crate::primitive::{
     curve_stroke, glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline,
     surface,
 };
-use crate::shell::{WidgetIcon, icon_badge_rect};
+use crate::shell::{WidgetIcon, icon_badge_rect, icon_motion_action};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS};
 use crate::title_bar::{
@@ -34,6 +34,7 @@ use crate::{
     AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent,
     WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
 // ============================================================================
 // 1. 6 级窗口标准 Z 序插槽契约
@@ -2069,14 +2070,27 @@ impl UiWidget for WorkspaceTabStripWidget {
             );
             act_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(act_z, opacity);
             out.primitives.push(act_prim);
-            out.icons.push(IconDrawCommand::centered(
-                IconSource::fluent(FluentIcon::ChevronDown),
-                btn_rect,
-                12.0,
-                IconRenderOptions::new(Token::TEXT_PRIMARY)
-                    .with_opacity(opacity)
-                    .with_z(act_z.saturating_add(2)),
-            ));
+            let act_src = IconSource::fluent(FluentIcon::ChevronDown);
+            out.icons.push(
+                IconDrawCommand::centered(
+                    act_src.clone(),
+                    btn_rect,
+                    12.0,
+                    IconRenderOptions::new(Token::TEXT_PRIMARY)
+                        .with_opacity(opacity)
+                        .with_disabled(self.interaction_blocked)
+                        .with_z(act_z.saturating_add(2)),
+                )
+                .with_motion_slot(icon_motion_action(
+                    1,
+                    &act_src,
+                    Some(act_key),
+                    EnterDelayToken::Micro,
+                    self.interaction_blocked,
+                    false,
+                    IconMotionOverride::Default,
+                )),
+            );
             if !self.interaction_blocked {
                 out.sub_hits.push(
                     HitRegion::new(act_key, hit_layer, u32::from(act_z), btn_rect)

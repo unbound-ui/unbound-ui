@@ -26,7 +26,7 @@ use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::scroll::{
     ScrollBarDesc, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
 };
-use crate::shell::{WidgetIcon, push_widget_icon_command};
+use crate::shell::{WidgetIcon, icon_motion_active_loop, icon_motion_m1_dense, push_widget_icon_command, push_widget_icon_command_with_motion};
 use crate::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint};
 use crate::surface_chrome::SurfaceChrome;
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
@@ -2149,13 +2149,20 @@ pub fn emit_menu_with_rows_and_quick_actions(
                     MENU_QUICK_ACTION_ICON_SIZE,
                     MENU_QUICK_ACTION_ICON_SIZE,
                 );
-                push_widget_icon_command(
+                let qa_key = menu_quick_action_node(node, qa_idx);
+                push_widget_icon_command_with_motion(
                     &action.icon,
                     icon_rect,
                     MENU_QUICK_ACTION_ICON_SIZE,
                     qa_fg,
                     qa_disabled,
                     row_z,
+                    Some(icon_motion_m1_dense(
+                        qa_idx as u16,
+                        Some(qa_key),
+                        qa_disabled,
+                        false,
+                    )),
                     &mut out.icons,
                 );
             }
@@ -2378,15 +2385,33 @@ pub fn emit_menu_with_rows_and_quick_actions(
                 MENU_ICON_SIZE,
                 MENU_ICON_SIZE,
             );
-            push_widget_icon_command(
-                &item.widget_icon,
-                icon_rect,
-                MENU_ICON_SIZE,
-                fg_color,
-                item_disabled && !item.loading,
-                row_z,
-                &mut out.icons,
-            );
+            if item.loading {
+                push_widget_icon_command_with_motion(
+                    &item.widget_icon,
+                    icon_rect,
+                    MENU_ICON_SIZE,
+                    fg_color,
+                    false,
+                    row_z,
+                    Some(icon_motion_active_loop(
+                        1000_u16.saturating_add(index as u16),
+                        Some(menu_item_node(node, index)),
+                        control.disabled,
+                    )),
+                    &mut out.icons,
+                );
+            } else {
+                // 菜单列表前置图标硬锁定 M0（零动效绑定）。
+                push_widget_icon_command(
+                    &item.widget_icon,
+                    icon_rect,
+                    MENU_ICON_SIZE,
+                    fg_color,
+                    item_disabled,
+                    row_z,
+                    &mut out.icons,
+                );
+            }
         }
 
         // 右侧尾槽（优先级 `is_switch > has_submenu() > shortcut`）：
@@ -2474,14 +2499,22 @@ pub fn emit_menu_with_rows_and_quick_actions(
             } else {
                 Token::SUBMENU_ARROW
             };
-            out.icons.push(IconDrawCommand::centered(
-                IconSource::fluent(FluentIcon::ChevronRight),
-                chevron_rect,
-                MENU_SUBMENU_ARROW_SIZE,
-                IconRenderOptions::new(arrow_color)
-                    .with_disabled(item_disabled)
-                    .with_z(row_z),
-            ));
+            out.icons.push(
+                IconDrawCommand::centered(
+                    IconSource::fluent(FluentIcon::ChevronRight),
+                    chevron_rect,
+                    MENU_SUBMENU_ARROW_SIZE,
+                    IconRenderOptions::new(arrow_color)
+                        .with_disabled(item_disabled)
+                        .with_z(row_z),
+                )
+                .with_motion_slot(icon_motion_m1_dense(
+                    2000_u16.saturating_add(index as u16),
+                    Some(menu_item_node(node, index)),
+                    item_disabled,
+                    false,
+                )),
+            );
         } else if !shortcut_glyphs.is_empty() {
             let shortcut_color = if item_disabled {
                 Token::TEXT_DISABLED

@@ -33,9 +33,10 @@ use crate::search_box::{
     SearchBoxState, SearchHistoryEntry, SearchItem, SearchSelectionMode, SearchSource,
     build_search_row_rich_text, reduce_search_box,
 };
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use crate::shell::{
-    WidgetIcon, push_icon_badge_command, push_widget_icon_command,
-    push_widget_icon_command_with_opacity,
+    WidgetIcon, icon_motion_action, icon_motion_state_morph, push_icon_badge_command,
+    push_widget_icon_command, push_widget_icon_command_with_opacity,
 };
 use crate::surface_chrome::SurfaceChrome;
 use crate::text_input::{
@@ -4628,14 +4629,32 @@ where
         };
         if let Some(icon) = nav_icon {
             // 四枚导航按钮统一锁定 16px 光学尺寸居中绘制，彻底杜绝 Refresh 图标被放大至 32×32 容器尺寸。
-            icons.push(IconDrawCommand::centered(
-                IconSource::fluent(icon),
-                btn_r,
-                16.0,
-                IconRenderOptions::new(icon_color)
-                    .with_disabled(!active)
-                    .with_z(z + 2),
-            ));
+            let nav_slot = match kind {
+                AddressBarHitKind::NavBack => 1,
+                AddressBarHitKind::NavForward => 2,
+                AddressBarHitKind::NavUp => 3,
+                _ => 4,
+            };
+            let nav_src = IconSource::fluent(icon);
+            icons.push(
+                IconDrawCommand::centered(
+                    nav_src.clone(),
+                    btn_r,
+                    16.0,
+                    IconRenderOptions::new(icon_color)
+                        .with_disabled(!active)
+                        .with_z(z + 2),
+                )
+                .with_motion_slot(icon_motion_action(
+                    nav_slot,
+                    &nav_src,
+                    Some(address_bar_sub_node(node, kind)),
+                    EnterDelayToken::Micro,
+                    !active,
+                    false,
+                    IconMotionOverride::Default,
+                )),
+            );
         }
     }
 
@@ -4769,19 +4788,28 @@ where
             Token::TEXT_SECONDARY
         };
         primitives.push(surface(rc_r, INNER_RADIUS, rc_fill, z + 1));
-        icons.push(IconDrawCommand::centered(
-            IconSource::fluent(if rc_open {
-                FluentIcon::ChevronDown
-            } else {
-                FluentIcon::ChevronRight
-            }),
-            rc_r,
-            12.0,
-            IconRenderOptions::new(rc_color)
-                .with_opacity(if state.editing { 0.0 } else { 1.0 })
-                .with_disabled(control.disabled)
-                .with_z(z + 2),
-        ));
+        icons.push(
+            IconDrawCommand::centered(
+                IconSource::fluent(if rc_open {
+                    FluentIcon::ChevronDown
+                } else {
+                    FluentIcon::ChevronRight
+                }),
+                rc_r,
+                12.0,
+                IconRenderOptions::new(rc_color)
+                    .with_opacity(if state.editing { 0.0 } else { 1.0 })
+                    .with_disabled(control.disabled)
+                    .with_z(z + 2),
+            )
+            .with_motion_slot(icon_motion_state_morph(
+                10,
+                Some(address_bar_sub_node(node, AddressBarHitKind::RootChevron)),
+                if rc_open { 1.0 } else { 0.0 },
+                control.disabled || state.editing,
+                IconMotionOverride::Default,
+            )),
+        );
     }
 
     // 溢出折叠 `«` 按钮（编辑态置透明以保持图元数恒定）
@@ -4806,15 +4834,27 @@ where
             Token::TEXT_SECONDARY
         };
         primitives.push(surface(ov_r, INNER_RADIUS, ov_fill, z + 1));
-        icons.push(IconDrawCommand::centered(
-            IconSource::fluent(FluentIcon::ChevronsLeft),
-            ov_r,
-            12.0,
-            IconRenderOptions::new(ov_color)
-                .with_opacity(if state.editing { 0.0 } else { 1.0 })
-                .with_disabled(control.disabled)
-                .with_z(z + 2),
-        ));
+        let ov_src = IconSource::fluent(FluentIcon::ChevronsLeft);
+        icons.push(
+            IconDrawCommand::centered(
+                ov_src.clone(),
+                ov_r,
+                12.0,
+                IconRenderOptions::new(ov_color)
+                    .with_opacity(if state.editing { 0.0 } else { 1.0 })
+                    .with_disabled(control.disabled)
+                    .with_z(z + 2),
+            )
+            .with_motion_slot(icon_motion_action(
+                11,
+                &ov_src,
+                Some(address_bar_sub_node(node, AddressBarHitKind::OverflowButton)),
+                EnterDelayToken::Micro,
+                control.disabled || state.editing,
+                false,
+                IconMotionOverride::Default,
+            )),
+        );
     }
 
     // 面包屑分段胶囊与条件性 `›` 展开箭头（常态透明，悬停/按下呈现圆角高亮；编辑态隐藏但保持图元数恒定）
@@ -4928,19 +4968,28 @@ where
                 Token::TEXT_SECONDARY
             };
             primitives.push(surface(chev_r, INNER_RADIUS, chev_fill, z + 1));
-            icons.push(IconDrawCommand::centered(
-                IconSource::fluent(if chev_open {
-                    FluentIcon::ChevronDown
-                } else {
-                    FluentIcon::ChevronRight
-                }),
-                chev_r,
-                12.0,
-                IconRenderOptions::new(chev_color)
-                    .with_opacity(if state.editing { 0.0 } else { 1.0 })
-                    .with_disabled(control.disabled)
-                    .with_z(z + 2),
-            ));
+            icons.push(
+                IconDrawCommand::centered(
+                    IconSource::fluent(if chev_open {
+                        FluentIcon::ChevronDown
+                    } else {
+                        FluentIcon::ChevronRight
+                    }),
+                    chev_r,
+                    12.0,
+                    IconRenderOptions::new(chev_color)
+                        .with_opacity(if state.editing { 0.0 } else { 1.0 })
+                        .with_disabled(control.disabled)
+                        .with_z(z + 2),
+                )
+                .with_motion_slot(icon_motion_state_morph(
+                    100_u16.saturating_add(seg.index as u16),
+                    Some(address_bar_sub_node(node, chev_kind)),
+                    if chev_open { 1.0 } else { 0.0 },
+                    control.disabled || state.editing,
+                    IconMotionOverride::Default,
+                )),
+            );
         }
     }
 
@@ -4966,14 +5015,27 @@ where
             Token::NONE
         };
         primitives.push(surface(clear_r, INNER_RADIUS, clear_fill, z + 1));
-        icons.push(IconDrawCommand::centered(
-            IconSource::fluent(FluentIcon::Close),
-            clear_r,
-            12.0,
-            IconRenderOptions::new(clear_color)
-                .with_opacity(if show_edit_clear { 1.0 } else { 0.0 })
-                .with_z(z + 2),
-        ));
+        let edit_clear_src = IconSource::fluent(FluentIcon::Close);
+        icons.push(
+            IconDrawCommand::centered(
+                edit_clear_src.clone(),
+                clear_r,
+                12.0,
+                IconRenderOptions::new(clear_color)
+                    .with_opacity(if show_edit_clear { 1.0 } else { 0.0 })
+                    .with_disabled(!show_edit_clear)
+                    .with_z(z + 2),
+            )
+            .with_motion_slot(icon_motion_action(
+                12,
+                &edit_clear_src,
+                Some(address_bar_sub_node(node, AddressBarHitKind::EditClear)),
+                EnterDelayToken::Micro,
+                !show_edit_clear,
+                false,
+                IconMotionOverride::Default,
+            )),
+        );
     }
 
     // 主地址框最右侧历史下拉箭头 `⌄` 按钮（仅历史路径非空时绘制）
@@ -4999,14 +5061,26 @@ where
             Token::TEXT_DISABLED
         };
         primitives.push(surface(hd_r, INNER_RADIUS, hd_fill, z + 1));
-        icons.push(IconDrawCommand::centered(
-            IconSource::fluent(FluentIcon::ChevronDown),
-            hd_r,
-            12.0,
-            IconRenderOptions::new(hd_color)
-                .with_disabled(!active)
-                .with_z(z + 2),
-        ));
+        icons.push(
+            IconDrawCommand::centered(
+                IconSource::fluent(FluentIcon::ChevronDown),
+                hd_r,
+                12.0,
+                IconRenderOptions::new(hd_color)
+                    .with_disabled(!active)
+                    .with_z(z + 2),
+            )
+            .with_motion_slot(icon_motion_state_morph(
+                13,
+                Some(address_bar_sub_node(
+                    node,
+                    AddressBarHitKind::HistoryDropdownButton,
+                )),
+                if state.dropdown_open { 1.0 } else { 0.0 },
+                !active,
+                IconMotionOverride::Default,
+            )),
+        );
     }
 
     // 3. 右段：可选可折叠内联搜索框
@@ -5091,14 +5165,27 @@ where
                 Token::NONE
             };
             primitives.push(surface(clear_r, INNER_RADIUS, clear_fill, z + 1));
-            icons.push(IconDrawCommand::centered(
-                IconSource::fluent(FluentIcon::Close),
-                clear_r,
-                12.0,
-                IconRenderOptions::new(clear_color)
-                    .with_opacity(if show_clear { 1.0 } else { 0.0 })
-                    .with_z(z + 2),
-            ));
+            let search_clear_src = IconSource::fluent(FluentIcon::Close);
+            icons.push(
+                IconDrawCommand::centered(
+                    search_clear_src.clone(),
+                    clear_r,
+                    12.0,
+                    IconRenderOptions::new(clear_color)
+                        .with_opacity(if show_clear { 1.0 } else { 0.0 })
+                        .with_disabled(!show_clear)
+                        .with_z(z + 2),
+                )
+                .with_motion_slot(icon_motion_action(
+                    14,
+                    &search_clear_src,
+                    Some(address_bar_sub_node(node, AddressBarHitKind::SearchClear)),
+                    EnterDelayToken::Micro,
+                    !show_clear,
+                    false,
+                    IconMotionOverride::Default,
+                )),
+            );
         }
     }
 

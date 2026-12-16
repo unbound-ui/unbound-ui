@@ -332,6 +332,14 @@ pub struct GalleryApp {
     pending_window: Option<WindowCommand>,
     /// 待交由运行时执行的 UI DevTools 开关切换请求。
     pending_devtools_toggle: bool,
+    /// 待交由运行时同步的主内容区滚动目标（用于跨页跳转至指定专题卡片）。
+    pending_content_scroll: Option<f32>,
+    /// 展厅自持的稀疏图标交互微动效托管控制器（ADR-0134）。
+    pub icon_motions: unbound_app::IconMotionController,
+    /// 图标动效虚拟时钟（秒）。
+    icon_motion_clock_secs: f64,
+    /// 图标动效帧纪元计数器（用于帧末 `gc_unseen`）。
+    icon_motion_frame: u64,
     /// 为标题栏图标镜像原生窗口的最大化状态。
     pub window_maximized: bool,
     /// 当页面高于视口时显示的页面滚动条。
@@ -573,6 +581,10 @@ impl GalleryApp {
             effective_scale: 1.0,
             pending_window: None,
             pending_devtools_toggle: false,
+            pending_content_scroll: None,
+            icon_motions: unbound_app::IconMotionController::new(),
+            icon_motion_clock_secs: 0.0,
+            icon_motion_frame: 0,
             window_maximized: false,
             scrollbar: None,
             scroll_drag: None,
@@ -1319,6 +1331,43 @@ impl GalleryApp {
     /// 取出并清空待处理的 UI DevTools 开关切换请求。
     pub fn take_devtools_toggle_request(&mut self) -> bool {
         core::mem::take(&mut self.pending_devtools_toggle)
+    }
+
+    /// 消费并取出待同步的主内容区滚动目标。
+    pub fn take_pending_content_scroll(&mut self) -> Option<f32> {
+        self.pending_content_scroll.take()
+    }
+
+    /// 解析当前生效的图标交互微动效策略（在 `PageId::Icons` 时消费专题区慢放与分类开关旋钮）。
+    #[must_use]
+    pub fn effective_icon_motion_policy(&self) -> MotionPolicy {
+        if self.state.active_page == PageId::Icons {
+            let section = pages::icons::ICON_MOTION_SECTION;
+            let knobs = self.state.knob_values(
+                PageId::Icons,
+                section,
+                &pages::icons::ICONS_EXAMPLES[section],
+            );
+            pages::icons::icon_motion_policy_from_knobs(&knobs)
+        } else {
+            self.content_motion_policy
+        }
+    }
+
+    /// 导航至 `PageId::Icons` 并滚动定位到「Icon Motion」专题区。
+    pub fn navigate_to_icon_motion_section(&mut self) {
+        self.navigate(PageId::Icons);
+        self.state.content_scroll = 10_000.0;
+        self.pending_content_scroll = Some(10_000.0);
+        self.state.bump();
+    }
+
+    /// 将 `IconMotionController` 实时遥测快照同步至 `DemoState.icon_motion`。
+    pub fn sync_icon_motion_telemetry(&mut self) {
+        let im = &mut self.state.demo.icon_motion;
+        im.active_hover_count = self.icon_motions.active_hover_count();
+        im.tracked_slot_count = self.icon_motions.len();
+        im.has_continuous = self.icon_motions.has_continuous_animations();
     }
 
     /// 由宿主运行时接管帧 diff。
@@ -2085,6 +2134,20 @@ impl GalleryApp {
         state.text_render.settings.raster_backend = state.text_render.report.backend;
         let high_contrast = state.settings_state.effective_theme_kind(state.system_dark)
             == unbound_theme::ThemeKind::HighContrast;
+        let icon_motion_policy = if state.active_page == PageId::Icons {
+            let section = pages::icons::ICON_MOTION_SECTION;
+            let knobs = state.knob_values(
+                PageId::Icons,
+                section,
+                &pages::icons::ICONS_EXAMPLES[section],
+            );
+            pages::icons::icon_motion_policy_from_knobs(&knobs)
+        } else {
+            self.content_motion_policy
+        };
+        self.icon_motion_frame = self.icon_motion_frame.wrapping_add(1);
+        let icon_motion_frame = self.icon_motion_frame;
+        self.icon_motions.begin_frame(icon_motion_frame);
         let mut canvas = Canvas::new(
             scene,
             labels,
@@ -2098,7 +2161,8 @@ impl GalleryApp {
         )
         .with_high_contrast(high_contrast)
         .with_surface_context(*surface_context)
-        .with_focus_visible(inter.focus_visible);
+        .with_focus_visible(inter.focus_visible)
+        .with_icon_motion(&mut self.icon_motions, icon_motion_policy);
         if let Some(icon_atlas) = shared_icon_atlas {
             canvas = canvas.with_shared_icon_atlas(icon_atlas);
         }
@@ -2228,6 +2292,10 @@ impl GalleryApp {
             );
         }
         let output = canvas.finish();
+        self.icon_motions.gc_unseen(icon_motion_frame);
+        state.demo.icon_motion.active_hover_count = self.icon_motions.active_hover_count();
+        state.demo.icon_motion.tracked_slot_count = self.icon_motions.len();
+        state.demo.icon_motion.has_continuous = self.icon_motions.has_continuous_animations();
         let scrollbar = content_scrollbar(&layout, &page_layout);
         let scene_len = scene.primitives.len() as u32;
         let draw_calls = 4 + u32::from(!scene.clips.is_empty());
@@ -2324,6 +2392,13 @@ impl GalleryApp {
             .tick_with_policy(dt, &nav_desc, self.content_motion_policy);
         let content_moving = self.content_host.tick(dt, self.content_motion_policy);
         let demo_moving = self.state.tick(dt);
+        self.icon_motion_clock_secs += f64::from(dt.max(0.0));
+        let im_policy = self.effective_icon_motion_policy();
+        let im_outcome =
+            self.icon_motions
+                .step(dt.max(0.0), self.icon_motion_clock_secs, im_policy);
+        self.sync_icon_motion_telemetry();
+        let icon_motion_moving = im_outcome.repaint || im_outcome.has_continuous;
         let curtain_moving = self.state.active_page == PageId::Parity
             && self.state.parity_inspector.tick_curtain(dt);
         let custom_vp_moving = self.state.tick_custom_viewport(dt);
@@ -2404,14 +2479,21 @@ impl GalleryApp {
             || curtain_moving
             || tooltip_changed
             || tab_preview_transition.needs_repaint();
-        if nav_moving || content_moving || demo_moving || curtain_moving || custom_vp_moving {
+        if nav_moving
+            || content_moving
+            || demo_moving
+            || curtain_moving
+            || custom_vp_moving
+            || icon_motion_moving
+        {
             self.state.bump();
         }
         let any_moving = layout_moving
             || content_moving
             || tooltip_pending
             || tab_preview_transition.needs_tick
-            || custom_vp_moving;
+            || custom_vp_moving
+            || icon_motion_moving;
         (any_moving, layout_moving)
     }
 
@@ -4967,6 +5049,87 @@ impl GalleryApp {
                 }
                 _ => {}
             },
+            PageId::Springs if card == 3 && part == 1 => {
+                self.navigate_to_icon_motion_section();
+            }
+            PageId::Icons if card == pages::icons::ICON_MOTION_SECTION as u8 => {
+                use pages::icons::*;
+                let sec = ICON_MOTION_SECTION;
+                let ex = &ICONS_EXAMPLES[sec];
+                match part {
+                    PART_M2_EXPANDER => {
+                        self.state.demo.icon_motion.expander_open =
+                            !self.state.demo.icon_motion.expander_open;
+                        self.state.bump();
+                    }
+                    PART_BENCH_PASSWORD_EYE => {
+                        self.state.demo.icon_motion.password_revealed =
+                            !self.state.demo.icon_motion.password_revealed;
+                        self.state.bump();
+                    }
+                    PART_BENCH_SORT => {
+                        self.state.demo.icon_motion.sort_dir =
+                            (self.state.demo.icon_motion.sort_dir + 1) % 3;
+                        self.state.bump();
+                    }
+                    PART_BENCH_COPY => {
+                        self.state.demo.icon_motion.copied = !self.state.demo.icon_motion.copied;
+                        self.state.bump();
+                    }
+                    p if (PART_BENCH_STAR_BASE..PART_BENCH_STAR_BASE + 5).contains(&p) => {
+                        self.state.demo.icon_motion.rating_stars =
+                            (p - PART_BENCH_STAR_BASE) as u8 + 1;
+                        self.state.bump();
+                    }
+                    p if (PART_TABLE_SORT_BASE..PART_TABLE_SORT_BASE + 3).contains(&p) => {
+                        let col = (p - PART_TABLE_SORT_BASE) as usize;
+                        let im = &mut self.state.demo.icon_motion;
+                        if im.sort_col == col {
+                            im.sort_dir = (im.sort_dir + 1) % 3;
+                        } else {
+                            im.sort_col = col;
+                            im.sort_dir = 1;
+                        }
+                        self.state.bump();
+                    }
+                    PART_TABLE_PREV => {
+                        self.state.demo.icon_motion.table_offset =
+                            self.state.demo.icon_motion.table_offset.saturating_sub(10);
+                        self.state.bump();
+                    }
+                    PART_TABLE_NEXT => {
+                        self.state.demo.icon_motion.table_offset =
+                            (self.state.demo.icon_motion.table_offset + 10).min(40);
+                        self.state.bump();
+                    }
+                    p if (PART_POLICY_SPEED_BASE..PART_POLICY_SPEED_BASE + 3).contains(&p) => {
+                        let idx = (p - PART_POLICY_SPEED_BASE) as f32;
+                        self.state.set_knob(PageId::Icons, sec, 0, idx);
+                    }
+                    PART_POLICY_REDUCED => {
+                        let cur = self.state.knob(PageId::Icons, sec, 1, &ex.knobs[1]) > 0.5;
+                        self.state
+                            .set_knob(PageId::Icons, sec, 1, if cur { 0.0 } else { 1.0 });
+                    }
+                    PART_POLICY_DECORATIVE => {
+                        let cur = self.state.knob(PageId::Icons, sec, 2, &ex.knobs[2]) > 0.5;
+                        self.state
+                            .set_knob(PageId::Icons, sec, 2, if cur { 0.0 } else { 1.0 });
+                    }
+                    PART_POLICY_MOVEMENT => {
+                        let cur = self.state.knob(PageId::Icons, sec, 3, &ex.knobs[3]) > 0.5;
+                        self.state
+                            .set_knob(PageId::Icons, sec, 3, if cur { 0.0 } else { 1.0 });
+                    }
+                    PART_DAMAGE_TOGGLE => {
+                        self.state.demo.icon_motion.damage_overlay =
+                            !self.state.demo.icon_motion.damage_overlay;
+                        self.pending_devtools_toggle = true;
+                        self.state.bump();
+                    }
+                    _ => {}
+                }
+            }
             PageId::Springs if card == 2 => match part {
                 1 => {
                     let expanded = self.state.demo.collapsible_pane.is_expanded_target();

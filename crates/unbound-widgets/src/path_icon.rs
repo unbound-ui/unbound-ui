@@ -177,7 +177,7 @@ mod tests {
         let mut atlas = IconAtlas::new();
         atlas.begin_frame(1);
         let mut ctx = IconEmitContext::new(&mut atlas, 1.5);
-        ctx.resolve_widget_output(&mut output);
+        ctx.resolve_widget_output(&mut output, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
         assert!(output.icons.is_empty());
         assert_eq!(output.primitives.len(), 2);
         assert_eq!(output.payloads.len(), 1);
@@ -216,7 +216,7 @@ mod tests {
                         icon_counts.push(out.icons.len());
 
                         let mut ctx = IconEmitContext::new(&mut atlas, 1.0);
-                        ctx.resolve_widget_output(&mut out);
+                        ctx.resolve_widget_output(&mut out, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
                         resolved_prim_counts.push(out.primitives.len());
                     }
                 }

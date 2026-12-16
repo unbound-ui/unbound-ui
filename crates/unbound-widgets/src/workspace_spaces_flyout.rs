@@ -24,10 +24,12 @@ use crate::inline_editable_text::{
 };
 use crate::overlay::{AnchoredFlyoutFrame, AnchoredFlyoutStyle, FixedRowVirtualWindow, Placement};
 use crate::primitive::{glyphs, outlined, surface};
+use crate::shell::{icon_motion_action, icon_motion_m1_dense};
 use crate::{
     AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
     WidgetReduceCtx, WidgetReduceOutcome,
 };
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
 /// 浮层默认宽度（逻辑像素）。
 pub const WORKSPACE_SPACES_FLYOUT_WIDTH: f32 = 340.0;
@@ -526,12 +528,20 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 right_cursor -= btn_size;
                 let del_r = Rect::new(right_cursor, row_rect.origin.y + 7.0, btn_size, btn_size);
                 let del_node = workspace_spaces_flyout_delete_node(self.base_key, entry.id.raw());
-                overlay.icons.push(IconDrawCommand::centered(
-                    IconSource::fluent(FluentIcon::Close),
-                    del_r,
-                    12.0,
-                    IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(4),
-                ));
+                overlay.icons.push(
+                    IconDrawCommand::centered(
+                        IconSource::fluent(FluentIcon::Close),
+                        del_r,
+                        12.0,
+                        IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(4),
+                    )
+                    .with_motion_slot(icon_motion_m1_dense(
+                        100_u16.saturating_add((entry.id.raw() as u16).wrapping_mul(4)),
+                        Some(del_node),
+                        false,
+                        false,
+                    )),
+                );
                 overlay.hits.push(
                     HitRegion::new(del_node, PORTAL_LAYER, 10, del_r)
                         .with_cursor(CursorKind::Pointer),
@@ -551,12 +561,20 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             right_cursor -= btn_size;
             let edit_r = Rect::new(right_cursor, row_rect.origin.y + 7.0, btn_size, btn_size);
             let edit_node = workspace_spaces_flyout_edit_node(self.base_key, entry.id.raw());
-            overlay.icons.push(IconDrawCommand::centered(
-                IconSource::fluent(FluentIcon::Sliders),
-                edit_r,
-                14.0,
-                IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(4),
-            ));
+            overlay.icons.push(
+                IconDrawCommand::centered(
+                    IconSource::fluent(FluentIcon::Sliders),
+                    edit_r,
+                    14.0,
+                    IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(4),
+                )
+                .with_motion_slot(icon_motion_m1_dense(
+                    101_u16.saturating_add((entry.id.raw() as u16).wrapping_mul(4)),
+                    Some(edit_node),
+                    false,
+                    false,
+                )),
+            );
             overlay.hits.push(
                 HitRegion::new(edit_node, PORTAL_LAYER, 10, edit_r)
                     .with_cursor(CursorKind::Pointer),
@@ -575,12 +593,20 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             right_cursor -= btn_size;
             let win_r = Rect::new(right_cursor, row_rect.origin.y + 7.0, btn_size, btn_size);
             let win_node = workspace_spaces_flyout_new_win_node(self.base_key, entry.id.raw());
-            overlay.icons.push(IconDrawCommand::centered(
-                IconSource::fluent(FluentIcon::ArrowRight),
-                win_r,
-                14.0,
-                IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(4),
-            ));
+            overlay.icons.push(
+                IconDrawCommand::centered(
+                    IconSource::fluent(FluentIcon::ArrowRight),
+                    win_r,
+                    14.0,
+                    IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(4),
+                )
+                .with_motion_slot(icon_motion_m1_dense(
+                    102_u16.saturating_add((entry.id.raw() as u16).wrapping_mul(4)),
+                    Some(win_node),
+                    false,
+                    false,
+                )),
+            );
             overlay.hits.push(
                 HitRegion::new(win_node, PORTAL_LAYER, 10, win_r).with_cursor(CursorKind::Pointer),
             );
@@ -760,13 +786,25 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                         4,
                     ));
                 }
-                overlay.icons.push(IconDrawCommand::centered(
-                    IconSource::fluent(workspace_space_shell_icon(*icon)),
-                    icon_btn_r,
-                    16.0,
-                    IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(5),
-                ));
                 let icon_node = workspace_spaces_flyout_icon_node(self.base_key, idx);
+                let pick_src = IconSource::fluent(workspace_space_shell_icon(*icon));
+                overlay.icons.push(
+                    IconDrawCommand::centered(
+                        pick_src.clone(),
+                        icon_btn_r,
+                        16.0,
+                        IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(5),
+                    )
+                    .with_motion_slot(icon_motion_action(
+                        50_u16.saturating_add(idx as u16),
+                        &pick_src,
+                        Some(icon_node),
+                        EnterDelayToken::Intent,
+                        false,
+                        false,
+                        IconMotionOverride::Default,
+                    )),
+                );
                 overlay.hits.push(
                     HitRegion::new(icon_node, PORTAL_LAYER, 8, icon_btn_r)
                         .with_cursor(CursorKind::Pointer),
@@ -893,12 +931,24 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             16.0,
             16.0,
         );
-        overlay.icons.push(IconDrawCommand::centered(
-            IconSource::fluent(FluentIcon::Plus),
-            plus_r,
-            16.0,
-            IconRenderOptions::new(Token::PRIMARY).with_z(3),
-        ));
+        let plus_src = IconSource::fluent(FluentIcon::Plus);
+        overlay.icons.push(
+            IconDrawCommand::centered(
+                plus_src.clone(),
+                plus_r,
+                16.0,
+                IconRenderOptions::new(Token::PRIMARY).with_z(3),
+            )
+            .with_motion_slot(icon_motion_action(
+                1,
+                &plus_src,
+                Some(new_btn_node),
+                EnterDelayToken::Intent,
+                false,
+                false,
+                IconMotionOverride::Default,
+            )),
+        );
         let new_label_r = Rect::new(
             geom.new_space_rect.origin.x + 34.0,
             geom.new_space_rect.origin.y,

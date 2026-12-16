@@ -18,7 +18,9 @@ use unbound_theme::Token;
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, instance, outlined, surface};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use crate::IconDrawCommand;
+use crate::shell::icon_motion_action;
 use crate::switch::CONTROL_LAYER;
 use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput};
 
@@ -1708,12 +1710,32 @@ pub fn emit_calendar_view(
         } else if let Some(quads) = text.shape_symbol_glyph(glyph, icon_rect, 12.0) {
             emit_glyphs(&quads, ink, z + 2, &mut out.primitives, &mut out.payloads);
         } else {
-            out.icons.push(IconDrawCommand::centered(
-                IconSource::fluent(fallback_icon),
-                icon_rect,
-                icon_size,
-                IconRenderOptions::new(ink).with_z(z + 2),
-            ));
+            let nav_src = IconSource::fluent(fallback_icon);
+            let nav_slot = if fallback_icon == FluentIcon::ChevronUp { 1 } else { 2 };
+            let nav_key = if fallback_icon == FluentIcon::ChevronUp {
+                calendar_prev_node(node)
+            } else {
+                calendar_next_node(node)
+            };
+            out.icons.push(
+                IconDrawCommand::centered(
+                    nav_src.clone(),
+                    icon_rect,
+                    icon_size,
+                    IconRenderOptions::new(ink)
+                        .with_disabled(!enabled)
+                        .with_z(z + 2),
+                )
+                .with_motion_slot(icon_motion_action(
+                    nav_slot,
+                    &nav_src,
+                    Some(nav_key),
+                    EnterDelayToken::Micro,
+                    !enabled,
+                    false,
+                    IconMotionOverride::Default,
+                )),
+            );
         }
     }
 
@@ -2329,12 +2351,27 @@ pub fn emit_calendar(
             icon_size,
             icon_size,
         );
-        out.icons.push(IconDrawCommand::centered(
-            IconSource::fluent(icon),
-            icon_rect,
-            icon_size,
-            IconRenderOptions::new(nav_ink).with_z(z + 2),
-        ));
+        let nav_src = IconSource::fluent(icon);
+        let nav_slot = if icon == FluentIcon::ChevronUp { 1 } else { 2 };
+        out.icons.push(
+            IconDrawCommand::centered(
+                nav_src.clone(),
+                icon_rect,
+                icon_size,
+                IconRenderOptions::new(nav_ink)
+                    .with_disabled(disabled)
+                    .with_z(z + 2),
+            )
+            .with_motion_slot(icon_motion_action(
+                nav_slot,
+                &nav_src,
+                None,
+                EnterDelayToken::Micro,
+                disabled,
+                false,
+                IconMotionOverride::Default,
+            )),
+        );
     }
 
     for (index, cell) in state.cells().iter().enumerate() {

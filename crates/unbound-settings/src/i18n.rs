@@ -514,6 +514,8 @@ pub struct SettingsStrings {
     pub motion_cat_scrolling_label: &'static str,
     /// 分类：装饰与循环动效。
     pub motion_cat_decorative_label: &'static str,
+    /// 分类：装饰与循环动效副标题（涵盖图标悬停微动效）。
+    pub motion_cat_decorative_subtitle: &'static str,
     /// 分类：布局与列表过渡。
     pub motion_cat_layout_transition_label: &'static str,
 
@@ -1034,6 +1036,7 @@ impl SettingsStrings {
         motion_cat_surface_fade_label: "Fades & surface transitions",
         motion_cat_scrolling_label: "Smooth scrolling & inertia",
         motion_cat_decorative_label: "Decorative & ambient",
+        motion_cat_decorative_subtitle: "Skeleton shimmer, loading spinners, icon micro-interactions, and ambient loops",
         motion_cat_layout_transition_label: "Layout & list transitions",
 
         network_unsaved_banner: "You have unsaved network changes",
@@ -1383,6 +1386,7 @@ impl SettingsStrings {
         motion_cat_surface_fade_label: "显隐与材质过渡",
         motion_cat_scrolling_label: "平滑滚动与惯性",
         motion_cat_decorative_label: "装饰与循环动效",
+        motion_cat_decorative_subtitle: "骨架屏扫光、加载环、图标悬停微动效与循环装饰动效",
         motion_cat_layout_transition_label: "布局与列表过渡",
 
         network_unsaved_banner: "当前网络配置有未保存的更改",
@@ -1728,6 +1732,7 @@ impl SettingsStrings {
         motion_cat_surface_fade_label: "顯隱與材質過渡",
         motion_cat_scrolling_label: "平滑捲動與慣性",
         motion_cat_decorative_label: "裝飾與循環動效",
+        motion_cat_decorative_subtitle: "骨架屏掃光、載入環、圖示懸停微動效與循環裝飾動效",
         motion_cat_layout_transition_label: "佈局與清單過渡",
         reduced_motion_label: "減少動態效果",
         reduced_motion_system: "跟隨系統",
@@ -2077,6 +2082,7 @@ impl SettingsStrings {
         motion_cat_surface_fade_label: "表示・マテリアル遷移",
         motion_cat_scrolling_label: "スムーズスクロールと慣性",
         motion_cat_decorative_label: "装飾・ループモーション",
+        motion_cat_decorative_subtitle: "スケルトンシマー、ローディングスピナー、アイコンのホバー微動およびループ装飾",
         motion_cat_layout_transition_label: "レイアウト・リスト遷移",
         reduced_motion_label: "視差効果を減らす",
         reduced_motion_system: "システムに従う",
@@ -2426,6 +2432,7 @@ impl SettingsStrings {
         motion_cat_surface_fade_label: "표시 및 재질 전환",
         motion_cat_scrolling_label: "부드러운 스크롤 및 관성",
         motion_cat_decorative_label: "장식 및 반복 모션",
+        motion_cat_decorative_subtitle: "스켈레톤 시머, 로딩 스피너, 아이콘 호버 마이크로 모션 및 반복 장식 모션",
         motion_cat_layout_transition_label: "레이아웃 및 목록 전환",
         reduced_motion_label: "동작 줄이기",
         reduced_motion_system: "시스템 따르기",

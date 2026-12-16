@@ -123,8 +123,14 @@ fn command_bar_falls_back_to_save_folder_open_ellipsis_when_symbol_font_disabled
 
         let mut atlas = IconAtlas::new();
         let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
-        icon_ctx.resolve_widget_output(&mut normal.output);
-        icon_ctx.resolve_widget_output(&mut disabled.output);
+        icon_ctx.resolve_widget_output(
+            &mut normal.output,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
+        icon_ctx.resolve_widget_output(
+            &mut disabled.output,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
         assert_payload_indices_in_bounds(&normal.output);
         assert_payload_indices_in_bounds(&disabled.output);
         assert_eq!(normal.output.primitives.len(), 4);
@@ -164,8 +170,14 @@ fn app_bar_button_and_toggle_fall_back_to_save_and_bold_when_symbol_font_disable
             "AppBarButton must fall back to FluentIcon::Save"
         );
         assert_eq!(btn_disabled.output.icons.len(), 1);
-        icon_ctx.resolve_widget_output(&mut btn_normal.output);
-        icon_ctx.resolve_widget_output(&mut btn_disabled.output);
+        icon_ctx.resolve_widget_output(
+            &mut btn_normal.output,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
+        icon_ctx.resolve_widget_output(
+            &mut btn_disabled.output,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
         assert_payload_indices_in_bounds(&btn_normal.output);
         assert_payload_indices_in_bounds(&btn_disabled.output);
         assert_eq!(
@@ -213,7 +225,8 @@ fn app_bar_button_and_toggle_fall_back_to_save_and_bold_when_symbol_font_disable
                 IconSource::fluent(FluentIcon::Bold),
                 "AppBarToggleButton ({name}) must fall back to FluentIcon::Bold"
             );
-            icon_ctx.resolve_widget_output(out);
+            icon_ctx
+                .resolve_widget_output(out, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
             assert_payload_indices_in_bounds(out);
         }
         assert_eq!(
@@ -263,7 +276,10 @@ fn calendar_date_picker_falls_back_to_calendar_icon_and_keeps_24_state_invariant
                 })
                 .count();
             assert_eq!(non_glyph, 4);
-            icon_ctx.resolve_widget_output(&mut out);
+            icon_ctx.resolve_widget_output(
+                &mut out,
+                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            );
             assert_payload_indices_in_bounds(&out);
             disabled_policy_counts.push(out.primitives.len());
         }
@@ -279,7 +295,10 @@ fn calendar_date_picker_falls_back_to_calendar_icon_and_keeps_24_state_invariant
         let mut auto_policy_counts = Vec::with_capacity(24);
         for control in all_control_states() {
             let mut out = desc.emit_laid_out(1, rect, control, &state, text_ctx);
-            icon_ctx.resolve_widget_output(&mut out);
+            icon_ctx.resolve_widget_output(
+                &mut out,
+                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            );
             assert_payload_indices_in_bounds(&out);
             auto_policy_counts.push(out.primitives.len());
         }
@@ -326,8 +345,14 @@ fn rating_emits_star_vectors_and_keeps_24_state_invariant() {
             assert_eq!(filled_count, 4);
             assert_eq!(outline_count, 1);
 
-            icon_ctx.resolve_widget_output(&mut direct);
-            icon_ctx.resolve_widget_output(&mut with_text);
+            icon_ctx.resolve_widget_output(
+                &mut direct,
+                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            );
+            icon_ctx.resolve_widget_output(
+                &mut with_text,
+                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            );
 
             assert_payload_indices_in_bounds(&direct);
             assert_payload_indices_in_bounds(&with_text);
@@ -390,7 +415,10 @@ fn calendar_view_falls_back_to_chevron_icons_and_keeps_24_state_invariant() {
                 .count();
             assert_eq!(non_glyph, expected_base_non_glyph);
 
-            icon_ctx.resolve_widget_output(&mut out);
+            icon_ctx.resolve_widget_output(
+                &mut out,
+                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            );
             assert_payload_indices_in_bounds(&out);
             disabled_policy_counts.push(out.primitives.len());
         }
@@ -420,7 +448,10 @@ fn calendar_view_falls_back_to_chevron_icons_and_keeps_24_state_invariant() {
                     "CalendarView must fall back to FluentIcon chevrons when system symbol font is unavailable"
                 );
             }
-            icon_ctx.resolve_widget_output(&mut out);
+            icon_ctx.resolve_widget_output(
+                &mut out,
+                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            );
             assert_payload_indices_in_bounds(&out);
             let glyph_count = out
                 .primitives

@@ -15,7 +15,8 @@ use unbound_theme::Token;
 use crate::button::{BUTTON_LAYER, ButtonSize, ButtonVariant};
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
-use crate::shell::{WidgetIcon, push_widget_icon_command};
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
+use crate::shell::{WidgetIcon, push_widget_icon_command_with_motion, widget_icon_motion_action};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 右侧下拉区的固定宽度。对齐 WinUI `SplitButtonSecondaryButtonSize = 36`。
@@ -626,13 +627,23 @@ pub fn render_toggle_split_button_with_part_states(
             TOGGLE_SPLIT_ICON_SIZE,
             TOGGLE_SPLIT_ICON_SIZE,
         );
-        push_widget_icon_command(
+        let motion = widget_icon_motion_action(
+            icon,
+            0,
+            Some(toggle_split_main_node(node)),
+            EnterDelayToken::None,
+            disabled,
+            checked,
+            IconMotionOverride::Default,
+        );
+        push_widget_icon_command_with_motion(
             icon,
             icon_rect,
             TOGGLE_SPLIT_ICON_SIZE,
             main_ink,
             disabled,
             z + 4,
+            motion,
             &mut icons,
         );
     }

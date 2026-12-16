@@ -29,9 +29,10 @@ use crate::settings_card::{
     SETTINGS_CARD_ICON_SLOT_WIDTH, SETTINGS_CARD_PADDING_X, SETTINGS_CARD_PADDING_Y,
     SETTINGS_CARD_RADIUS, SettingsCardIconPolicy, SettingsIconSlot, emit_settings_icon_slot,
 };
+use unbound_anim::{IconMotionSlot, IconMotionTier, SemanticIconMotion};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
-use crate::IconDrawCommand;
+use crate::{IconDrawCommand, IconMotionBinding};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -686,24 +687,35 @@ pub fn shape_and_emit_settings_expander(
         );
     }
 
-    // 3. 头部右侧展开/收起指示箭头（展开时向上，收起时向下）
-    let chevron_icon = if desc.expanded {
-        FluentIcon::ChevronUp
-    } else {
-        FluentIcon::ChevronDown
-    };
+    // 3. 头部右侧展开/收起指示箭头：升级为 M2 Movement StateMorph 180° 平滑旋转插值（替代静态硬切）。
     let chevron_ink = if disabled {
         Token::TEXT_DISABLED
     } else {
         Token::TEXT_PRIMARY
     };
     let chevron_rect = desc.chevron_rect();
-    icons.push(IconDrawCommand::centered(
-        IconSource::fluent(chevron_icon),
-        chevron_rect,
-        SETTINGS_CARD_CHEVRON_SIZE,
-        IconRenderOptions::new(chevron_ink).with_z(z + 1),
-    ));
+    let chevron_slot = if disabled {
+        IconMotionSlot::new(IconMotionTier::M0)
+    } else {
+        IconMotionSlot::new(IconMotionTier::M2)
+    };
+    let chevron_binding = IconMotionBinding::new(
+        1,
+        chevron_slot,
+        SemanticIconMotion::ExpandRotate.default_spec(),
+    )
+    .with_state_target(if desc.expanded { 1.0 } else { 0.0 });
+    icons.push(
+        IconDrawCommand::centered(
+            IconSource::fluent(FluentIcon::ChevronDown),
+            chevron_rect,
+            SETTINGS_CARD_CHEVRON_SIZE,
+            IconRenderOptions::new(chevron_ink)
+                .with_disabled(disabled)
+                .with_z(z + 1),
+        )
+        .with_motion_slot(chevron_binding),
+    );
 
     // 4. 头部主标题、副标题描述与右侧辅助文本
     let text_left = desc.text_left_x();
@@ -1420,5 +1432,89 @@ mod tests {
         .with_icon_slot(SettingsIconSlot::fluent(FluentIcon::Settings));
         assert!((with_icon.text_left_x() - 59.0).abs() < f32::EPSILON);
         assert!((with_icon.item_text_left_x() - 59.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn settings_expander_chevron_uses_m2_state_morph_and_leading_icon_stays_m0() {
+        use unbound_anim::{IconMotionSpec, MotionCategory, MorphTrigger};
+
+        let desc = SettingsExpanderDesc::new(
+            Rect::new(0.0, 0.0, 420.0, SETTINGS_EXPANDER_HEADER_HEIGHT),
+            "Network",
+        )
+        .with_icon(FluentIcon::Settings)
+        .with_items(vec![SettingsExpanderItem::new("Proxy")]);
+
+        let mut engine = TextEngine::new();
+        let mut cache = GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let collapsed = emit_settings_expander(
+            1,
+            &desc,
+            &SettingsExpanderState::new(false),
+            ControlState::default(),
+            &mut text_ctx,
+        );
+        let expanded = emit_settings_expander(
+            1,
+            &desc,
+            &SettingsExpanderState::new(true),
+            ControlState::default(),
+            &mut text_ctx,
+        );
+        let disabled = emit_settings_expander(
+            1,
+            &desc,
+            &SettingsExpanderState::new(true),
+            ControlState {
+                disabled: true,
+                ..ControlState::default()
+            },
+            &mut text_ctx,
+        );
+
+        // 左侧标题图标（icons[0]）锁定 M0 静默（未绑定非 M0 动效槽）。
+        assert_eq!(collapsed.icons.len(), 2);
+        assert_eq!(expanded.icons.len(), 2);
+        assert!(collapsed.icons[0]
+            .motion_slot
+            .is_none_or(|b| b.slot.is_silent()));
+        assert!(expanded.icons[0]
+            .motion_slot
+            .is_none_or(|b| b.slot.is_silent()));
+
+        // 右侧展开箭头（icons[1]）恒定使用 ChevronDown + M2 Movement StateMorph 180° 旋转插值。
+        assert_eq!(
+            collapsed.icons[1].source,
+            IconSource::fluent(FluentIcon::ChevronDown)
+        );
+        assert_eq!(
+            expanded.icons[1].source,
+            IconSource::fluent(FluentIcon::ChevronDown)
+        );
+        let b_collapsed = collapsed.icons[1].motion_slot.expect("chevron binding");
+        let b_expanded = expanded.icons[1].motion_slot.expect("chevron binding");
+        assert_eq!(b_collapsed.max_tier(), IconMotionTier::M2);
+        assert_eq!(b_collapsed.state_target, Some(0.0));
+        assert_eq!(b_expanded.state_target, Some(1.0));
+        assert!(matches!(
+            b_collapsed.spec,
+            IconMotionSpec::StateMorph {
+                category: MotionCategory::Movement,
+                trigger: MorphTrigger::StateChange,
+                ..
+            }
+        ));
+
+        // 禁用态展开箭头强制归零 M0。
+        let b_disabled = disabled.icons[1].motion_slot.expect("disabled chevron binding");
+        assert!(b_disabled.slot.is_silent());
+        assert_eq!(b_disabled.max_tier(), IconMotionTier::M0);
     }
 }

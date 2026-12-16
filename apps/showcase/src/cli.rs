@@ -32,9 +32,11 @@ pub enum Command {
 /// 交互式展厅的启动参数。
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct GalleryOptions {
-    /// 启动后直接停留的页面（如 `ParityReport`）。
+    /// 启动后直接停留的页面（如 `ParityReport`、`Icons`）。
     pub page: Option<String>,
-    /// 直接以独立旗舰演示窗口模式启动（`multi-window` / `workbench` / `docking` / `window-chrome`）。
+    /// 启动后自动滚动定位的页内专题区块（如 `icon-motion`）。
+    pub section: Option<String>,
+    /// 直接以独立旗舰演示窗口模式启动（`multi-window` / `workbench` / `docking` / `window-chrome` / `icon-motion-qa`）。
     pub demo: Option<String>,
 }
 
@@ -157,6 +159,9 @@ fn parse_gallery(args: &[String]) -> Result<GalleryOptions, String> {
         match args[index].as_str() {
             "--page" => {
                 options.page = Some(take_value(args, &mut index, "--page")?.to_string());
+            }
+            "--section" => {
+                options.section = Some(take_value(args, &mut index, "--section")?.to_string());
             }
             "--demo" => {
                 options.demo = Some(take_value(args, &mut index, "--demo")?.to_string());
@@ -439,6 +444,7 @@ mod tests {
             parse(&stripped).unwrap(),
             Command::Gallery(GalleryOptions {
                 page: Some("Buttons".to_string()),
+                section: None,
                 demo: None,
             })
         );

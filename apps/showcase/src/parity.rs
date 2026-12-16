@@ -392,6 +392,7 @@ impl ParitySession {
                         .with_symbol_shaper(&mut shaper);
                 icon_ctx.resolve_commands(
                     &mut scene.pending_icons,
+                    &mut scene.transforms,
                     &mut scene.primitives,
                     &mut scene.payloads,
                 );

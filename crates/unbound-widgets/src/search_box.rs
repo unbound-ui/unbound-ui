@@ -36,6 +36,7 @@ use crate::overlay::{
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
+use crate::shell::{icon_motion_action, icon_motion_m1_dense};
 use crate::surface_chrome::SurfaceChrome;
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
@@ -43,6 +44,7 @@ use crate::text_input::{
     TextInputVisual, ValidationState, emit_text_input, reduce_text_input,
 };
 use crate::{ControlState, OverlaySurface, WidgetOutput};
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
 /// 搜索框默认圆角（对齐 WinUI `ControlCornerRadius = 4`）。
 pub const SEARCH_BOX_RADIUS: f32 = 4.0;
@@ -1840,14 +1842,26 @@ where
             Token::TEXT_PRIMARY
         };
         let primitives = vec![surface(desc.rect, SEARCH_BOX_RADIUS, fill, desc.z)];
-        let icons = vec![IconDrawCommand::centered(
-            IconSource::fluent(FluentIcon::Search),
-            desc.rect,
-            16.0,
-            IconRenderOptions::new(fg)
-                .with_disabled(control.disabled)
-                .with_z(desc.z.saturating_add(1)),
-        )];
+        let search_src = IconSource::fluent(FluentIcon::Search);
+        let icons = vec![
+            IconDrawCommand::centered(
+                search_src.clone(),
+                desc.rect,
+                16.0,
+                IconRenderOptions::new(fg)
+                    .with_disabled(control.disabled)
+                    .with_z(desc.z.saturating_add(1)),
+            )
+            .with_motion_slot(icon_motion_action(
+                0,
+                &search_src,
+                None,
+                EnterDelayToken::Micro,
+                control.disabled,
+                control.selected,
+                IconMotionOverride::Default,
+            )),
+        ];
         let search_label = if desc.label.is_empty() {
             "Search".to_owned()
         } else {
@@ -1993,14 +2007,24 @@ where
     if !state.edit.text().is_empty() && !control.disabled {
         let clear_rect = desc.clear_button_rect();
         let clear_key = search_box_clear_node(node);
+        let clear_src = IconSource::fluent(FluentIcon::Close);
         out.icons.push(
             IconDrawCommand::centered(
-                IconSource::fluent(FluentIcon::Close),
+                clear_src.clone(),
                 clear_rect,
                 12.0,
                 IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(desc.z.saturating_add(2)),
             )
-            .with_clip(0),
+            .with_clip(0)
+            .with_motion_slot(icon_motion_action(
+                1,
+                &clear_src,
+                Some(clear_key),
+                EnterDelayToken::Micro,
+                false,
+                false,
+                IconMotionOverride::Default,
+            )),
         );
         out.with_sub_control(
             clear_key,
@@ -2324,12 +2348,20 @@ fn emit_dropdown_overlay<F>(
                 20.0,
             );
             let del_key = search_box_history_delete_node(node, idx);
-            overlay.icons.push(IconDrawCommand::centered(
-                IconSource::fluent(FluentIcon::Close),
-                del_rect,
-                12.0,
-                IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(3),
-            ));
+            overlay.icons.push(
+                IconDrawCommand::centered(
+                    IconSource::fluent(FluentIcon::Close),
+                    del_rect,
+                    12.0,
+                    IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(3),
+                )
+                .with_motion_slot(icon_motion_m1_dense(
+                    100_u16.saturating_add(idx as u16),
+                    Some(del_key),
+                    false,
+                    false,
+                )),
+            );
             overlay.with_sub_control(
                 del_key,
                 HitRegion::new(del_key, CONTROL_LAYER, 3, del_rect)

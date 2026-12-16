@@ -18,6 +18,8 @@ use unbound_theme::{ThemeKind, ThemePreference, Token};
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
+use unbound_anim::IconMotionOverride;
+use crate::shell::icon_motion_state_morph;
 use crate::{ControlState, IconDrawCommand, PointerPhase, WidgetOutput};
 
 /// 默认按钮尺寸（逻辑像素，适配 32px / 40px / 48px 标题栏）。
@@ -274,12 +276,29 @@ pub fn emit_theme_mode_toggle(
             icon_size,
         )
     };
-    icons.push(IconDrawCommand::centered(
-        IconSource::fluent(desc.icon()),
-        icon_rect,
-        icon_size,
-        IconRenderOptions::new(icon_ink).with_z(z + 1),
-    ));
+    let mode_target = match desc.preference {
+        ThemePreference::Light => 0.0,
+        ThemePreference::Dark => 0.33,
+        ThemePreference::System => 0.66,
+        ThemePreference::HighContrast => 1.0,
+    };
+    icons.push(
+        IconDrawCommand::centered(
+            IconSource::fluent(desc.icon()),
+            icon_rect,
+            icon_size,
+            IconRenderOptions::new(icon_ink)
+                .with_disabled(state.disabled)
+                .with_z(z + 1),
+        )
+        .with_motion_slot(icon_motion_state_morph(
+            0,
+            None,
+            mode_target,
+            state.disabled,
+            IconMotionOverride::Default,
+        )),
+    );
 
     // 3. 跟随系统状态微型角标点（恒定发射，非 System 模式下置 0 透明度以保持稳定形状）
     let dot_size = (icon_size * 0.28).clamp(3.0, 5.0);

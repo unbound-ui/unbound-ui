@@ -292,7 +292,12 @@ fn direct_color_protects_fluent_color_duotone_presets_and_three_slot_semantic_sv
     ];
     let mut prims = Vec::new();
     let mut payloads = Vec::new();
-    IconEmitContext::new(&mut atlas, 1.0).resolve_commands(&mut cmds, &mut prims, &mut payloads);
+    IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
+        &mut cmds,
+        &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        &mut prims,
+        &mut payloads,
+    );
     assert_eq!(prims.len(), 1);
     assert_eq!(prims[0].prim_type(), PrimType::Image);
     assert_eq!(prims[0].prim_type_and_flags & direct_flag, 0);
@@ -317,6 +322,7 @@ fn direct_color_protects_fluent_color_duotone_presets_and_three_slot_semantic_sv
         payloads.clear();
         IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
             &mut d_cmds,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
             &mut prims,
             &mut payloads,
         );
@@ -359,7 +365,12 @@ fn direct_color_protects_fluent_color_duotone_presets_and_three_slot_semantic_sv
     ];
     prims.clear();
     payloads.clear();
-    IconEmitContext::new(&mut atlas, 1.0).resolve_commands(&mut s_cmds, &mut prims, &mut payloads);
+    IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
+        &mut s_cmds,
+        &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        &mut prims,
+        &mut payloads,
+    );
     assert_eq!(prims.len(), 3);
     assert_eq!(prims[0].prim_type(), PrimType::Glyph);
     assert_ne!(
@@ -476,6 +487,7 @@ fn icon_filter_mode_auto_and_explicit_overrides_across_sources() {
         let mut payloads = Vec::new();
         IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
             &mut cmds,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
             &mut prims,
             &mut payloads,
         );
@@ -525,7 +537,12 @@ fn icon_filter_mode_auto_and_explicit_overrides_across_sources() {
     let mut hc_payloads = Vec::new();
     IconEmitContext::new(&mut atlas, 1.0)
         .with_high_contrast(true)
-        .resolve_commands(&mut hc_cmds, &mut hc_prims, &mut hc_payloads);
+        .resolve_commands(
+            &mut hc_cmds,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            &mut hc_prims,
+            &mut hc_payloads,
+        );
     assert_eq!(hc_prims.len(), 1);
     assert_eq!(hc_prims[0].prim_type(), PrimType::Glyph);
 }
@@ -588,7 +605,10 @@ fn navigation_view_and_vertical_tab_strip_high_contrast_and_disabled_contract() 
         );
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
-            .resolve_widget_output(&mut emitted.output);
+            .resolve_widget_output(
+                &mut emitted.output,
+                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            );
 
         nav_counts.push(emitted.output.primitives.len());
         let image_count = emitted
@@ -654,7 +674,10 @@ fn navigation_view_and_vertical_tab_strip_high_contrast_and_disabled_contract() 
         assert_eq!(out.icons.len(), 6);
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
-            .resolve_widget_output(&mut out);
+            .resolve_widget_output(
+                &mut out,
+                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            );
 
         strip_counts.push(out.primitives.len());
         let image_count = out
@@ -708,7 +731,10 @@ fn command_and_button_widgets_high_contrast_and_disabled_contract() {
                 let pre_len = out.primitives.len();
                 IconEmitContext::new(atlas, 1.0)
                     .with_high_contrast(high_contrast)
-                    .resolve_widget_output(&mut out);
+                    .resolve_widget_output(
+                        &mut out,
+                        &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+                    );
                 assert_eq!(
                     out.primitives.len(),
                     pre_len + 1,
@@ -874,7 +900,10 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
         );
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
-            .resolve_widget_output(&mut def_out);
+            .resolve_widget_output(
+                &mut def_out,
+                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            );
         default_alert_counts.push(def_out.primitives.len());
         assert_eq!(def_out.primitives.len(), 7);
 
@@ -887,7 +916,10 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
         assert_eq!(pre_len, 3);
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
-            .resolve_widget_output(&mut ov_out);
+            .resolve_widget_output(
+                &mut ov_out,
+                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            );
         override_alert_counts.push(ov_out.primitives.len());
         assert_eq!(ov_out.primitives.len(), 5);
         assert_eq!(ov_out.primitives[pre_len + 1].prim_type(), PrimType::Glyph);
@@ -949,7 +981,10 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
         assert_eq!(def_ov.icons[2].source, IconSource::fluent(FluentIcon::Copy));
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
-            .resolve_widget_output(&mut def_res.output);
+            .resolve_widget_output(
+                &mut def_res.output,
+                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            );
         default_toast_counts.push(def_res.output.overlays[0].primitives.len());
         assert_eq!(def_res.output.overlays[0].primitives.len(), 5);
 
@@ -976,7 +1011,10 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
         assert_eq!(pre_len, 2);
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
-            .resolve_widget_output(&mut ov_res.output);
+            .resolve_widget_output(
+                &mut ov_res.output,
+                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            );
         override_toast_counts.push(ov_res.output.overlays[0].primitives.len());
         assert_eq!(ov_res.output.overlays[0].primitives.len(), 5);
         assert_eq!(
@@ -1126,7 +1164,10 @@ fn notice_family_compact_copy_button_uses_monochrome_fluent_icon_channel() {
                 raw_counts.push(pre_len);
                 IconEmitContext::new(&mut atlas, 1.0)
                     .with_high_contrast(high_contrast)
-                    .resolve_widget_output(&mut out);
+                    .resolve_widget_output(
+                        &mut out,
+                        &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+                    );
                 let prims = if is_overlay {
                     &out.overlays[0].primitives
                 } else {

@@ -710,7 +710,7 @@ impl<'a> UiCanvas<'a> {
                 .with_high_contrast(self.high_contrast)
                 .with_system_extractor(&extractor)
                 .with_symbol_shaper(&mut shaper);
-            icon_ctx.resolve_widget_output(&mut output);
+            icon_ctx.resolve_widget_output(&mut output, &mut self.transforms);
         }
         if !output.inspector_params.is_empty() {
             let inspector_offset = u32::try_from(self.inspector_params.len()).unwrap_or(u32::MAX);

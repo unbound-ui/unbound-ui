@@ -4216,10 +4216,13 @@ impl<A: Application> AppRuntime<A> {
             self.inspector.devtools(),
             &mut text_ctx,
         );
+        let mut panel_transforms = vec![unbound_gpu::GpuTransform::IDENTITY];
         crate::resolve_widget_output_icons(
             &mut panel_out.output,
             icon_atlas,
             &mut text_ctx,
+            &mut panel_transforms,
+            None,
             safe_scale,
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );

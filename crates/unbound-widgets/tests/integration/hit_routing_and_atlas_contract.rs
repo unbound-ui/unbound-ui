@@ -323,7 +323,10 @@ fn address_bar_refresh_icon_uses_open_arc_and_narrow_root_icon_stays_inside() {
     // 经 `IconEmitContext::resolve_widget_output` 解析到真实 `IconAtlas` 后，验证 R8 Glyph 图元尺寸与居中对齐。
     let mut atlas = IconAtlas::new();
     atlas.begin_frame(1);
-    IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+    IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+        &mut out,
+        &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+    );
     assert!(out.icons.is_empty());
 
     let r8_layers = ICON_R8_BASE_LAYER..(ICON_R8_BASE_LAYER + ICON_R8_MAX_PAGES);

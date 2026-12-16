@@ -22,7 +22,8 @@ use unbound_theme::typography::geometry as theme_geo;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::primitive::{glyphs as emit_glyphs, surface, surface_colored};
-use crate::shell::{WidgetIcon, push_widget_icon_command};
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
+use crate::shell::{WidgetIcon, icon_motion_action, push_widget_icon_command};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, IconDrawCommand, PointerPhase, WidgetOutput};
@@ -872,12 +873,26 @@ pub fn emit_settings_card(
             Token::TEXT_SECONDARY
         };
         let chevron_rect = desc.chevron_rect();
-        icons.push(IconDrawCommand::centered(
-            IconSource::fluent(FluentIcon::ChevronRight),
-            chevron_rect,
-            SETTINGS_CARD_CHEVRON_SIZE,
-            IconRenderOptions::new(chevron_ink).with_z(z + 1),
-        ));
+        let chevron_src = IconSource::fluent(FluentIcon::ChevronRight);
+        icons.push(
+            IconDrawCommand::centered(
+                chevron_src.clone(),
+                chevron_rect,
+                SETTINGS_CARD_CHEVRON_SIZE,
+                IconRenderOptions::new(chevron_ink)
+                    .with_disabled(disabled)
+                    .with_z(z + 1),
+            )
+            .with_motion_slot(icon_motion_action(
+                1,
+                &chevron_src,
+                None,
+                EnterDelayToken::Micro,
+                disabled,
+                false,
+                IconMotionOverride::Default,
+            )),
+        );
     }
 
     // 4. 文本字形（主标题 + 副标题描述 + 右侧内容文本）

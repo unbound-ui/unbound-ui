@@ -30,7 +30,8 @@ use crate::reorder::{
     sanitize_linear_overlay,
 };
 use crate::scroll::PersistKey;
-use crate::shell::{WidgetIcon, push_widget_icon_command};
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
+use crate::shell::{WidgetIcon, icon_motion_action, push_widget_icon_command, push_widget_icon_command_with_motion, widget_icon_motion_action};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -1762,13 +1763,23 @@ pub fn emit_toolbar_item(
                         icon_size,
                     )
                 };
-                push_widget_icon_command(
+                let motion = widget_icon_motion_action(
+                    &item.icon,
+                    0,
+                    None,
+                    EnterDelayToken::Intent,
+                    disabled,
+                    on || control.selected,
+                    IconMotionOverride::Default,
+                );
+                push_widget_icon_command_with_motion(
                     &item.icon,
                     icon_rect,
                     icon_size,
                     ink,
                     disabled,
                     desc.z.saturating_add(1),
+                    motion,
                     &mut icons,
                 );
             }
@@ -1840,14 +1851,26 @@ pub fn emit_toolbar_overflow(
     let mut icons = Vec::with_capacity(1);
     // WinUI `ControlCornerRadius` = 4。
     primitives.push(outlined(rect, 4.0, fill, Token::NONE, 0.0, 0.0, z));
-    icons.push(IconDrawCommand::centered(
-        IconSource::fluent(FluentIcon::MoreHorizontal),
-        rect,
-        16.0,
-        IconRenderOptions::new(tokens.icon)
-            .with_disabled(disabled)
-            .with_z(z.saturating_add(1)),
-    ));
+    let more_src = IconSource::fluent(FluentIcon::MoreHorizontal);
+    icons.push(
+        IconDrawCommand::centered(
+            more_src.clone(),
+            rect,
+            16.0,
+            IconRenderOptions::new(tokens.icon)
+                .with_disabled(disabled)
+                .with_z(z.saturating_add(1)),
+        )
+        .with_motion_slot(icon_motion_action(
+            0,
+            &more_src,
+            None,
+            EnterDelayToken::Intent,
+            disabled,
+            control.selected,
+            IconMotionOverride::Default,
+        )),
+    );
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z.saturating_add(1)), rect)
             .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
@@ -2457,7 +2480,7 @@ mod tests {
                         );
                         assert_eq!(out.icons.len(), 1);
                         assert_eq!(out.icons[0].options.disabled, disabled);
-                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
                         counts.push(out.primitives.len());
                     }
                 }

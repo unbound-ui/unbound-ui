@@ -139,7 +139,10 @@ fn address_bar_nav_and_refresh_icons_keep_consistent_16px_optical_size_across_dp
         atlas.begin_frame(1);
         let mut out = emit_address_bar(100, &desc, &state, ControlState::default(), &[]);
         let prim_start = out.primitives.len();
-        IconEmitContext::new(&mut atlas, scale).resolve_widget_output(&mut out);
+        IconEmitContext::new(&mut atlas, scale).resolve_widget_output(
+            &mut out,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
         assert!(out.icons.is_empty());
 
         let resolved_icons = &out.primitives[prim_start..];
@@ -351,7 +354,10 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
     assert_eq!(path_out.icons.len(), 1);
     assert_eq!(path_out.icons[0].source, IconSource::Path(custom_path));
     let path_start = path_out.primitives.len();
-    IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut path_out);
+    IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+        &mut path_out,
+        &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+    );
     assert!(path_out.icons.is_empty());
     let path_resolved = &path_out.primitives[path_start..];
     assert_eq!(path_resolved.len(), 1);
@@ -373,7 +379,10 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
         ControlState::default(),
     );
     let mono_start = mono_out.primitives.len();
-    IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut mono_out);
+    IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+        &mut mono_out,
+        &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+    );
     let mono_resolved = &mono_out.primitives[mono_start..];
     assert_eq!(mono_resolved.len(), 1);
     assert_eq!(mono_resolved[0].prim_type(), PrimType::Glyph);
@@ -393,7 +402,10 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
         ControlState::default(),
     );
     let color_start = color_out.primitives.len();
-    IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut color_out);
+    IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+        &mut color_out,
+        &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+    );
     let color_resolved = &color_out.primitives[color_start..];
     assert_eq!(color_resolved.len(), 1);
     assert_eq!(color_resolved[0].prim_type(), PrimType::Image);
@@ -418,7 +430,10 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
         ControlState::default(),
     );
     let img_start = img_out.primitives.len();
-    IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut img_out);
+    IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+        &mut img_out,
+        &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+    );
     let img_resolved = &img_out.primitives[img_start..];
     assert_eq!(img_resolved.len(), 1);
     assert_eq!(img_resolved[0].prim_type(), PrimType::Image);
@@ -443,7 +458,10 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
         let mut out = emit_animated_icon(5, &desc, ControlState::default());
         let start = out.primitives.len();
         let payload_start = out.payloads.len();
-        IconEmitContext::new(atlas, 1.0).resolve_widget_output(&mut out);
+        IconEmitContext::new(atlas, 1.0).resolve_widget_output(
+            &mut out,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
         assert!(out.icons.is_empty());
         let curves = out.primitives[start..].to_vec();
         assert!(
@@ -502,8 +520,14 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
         close_1_p.iter().map(|p| (p.p0, p.p1)).collect::<Vec<_>>(),
         "MenuToClose with reduced_motion=false at progress=0.7 must stay in mid-transition"
     );
-    assert_eq!(close_1.len(), 2);
+    // MenuToClose 遵循 Stable Shape：恒定发射 3 条曲线，终态中线退化为透明占位。
+    assert_eq!(close_1.len(), 3);
+    assert!(
+        close_1[1].opacity() < 1e-4,
+        "MenuToClose middle bar must be transparent placeholder at progress=1.0"
+    );
     assert_eq!(close_mid.len(), 3);
+    assert!(close_mid[1].opacity() > 0.9);
     assert_eq!(close_1.len(), close_red.len());
 
     // 5. SymbolIconDesc：有 shaper 时走符号字形，无 shaper 时确定性回退至内置 FluentIcon R8 光栅。
@@ -527,7 +551,10 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
     let mut sym_fallback = emit_symbol_icon(7, &sym_desc, ControlState::default());
     assert_eq!(sym_fallback.icons.len(), 1);
     let sym_start = sym_fallback.primitives.len();
-    IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut sym_fallback);
+    IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+        &mut sym_fallback,
+        &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+    );
     assert!(sym_fallback.icons.is_empty());
     let sym_resolved = &sym_fallback.primitives[sym_start..];
     assert_eq!(sym_resolved.len(), 1);
@@ -557,7 +584,10 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
     let mut empty_shaper = |_: &str, _: Rect, _: f32| -> Option<Vec<GlyphQuad>> { None };
     IconEmitContext::new(&mut atlas, 1.0)
         .with_symbol_shaper(&mut empty_shaper)
-        .resolve_widget_output(&mut font_fallback);
+        .resolve_widget_output(
+            &mut font_fallback,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
     assert!(font_fallback.icons.is_empty());
     let font_resolved = &font_fallback.primitives[font_start..];
     assert_eq!(font_resolved.len(), 1);
@@ -598,7 +628,10 @@ fn overlay_deferred_icons_preserve_clip_index_and_z_order_on_resolve() {
     let expected_z = overlay.icons[0].options.z;
     let prim_before = overlay.primitives.len();
 
-    IconEmitContext::new(&mut atlas, 1.25).resolve_overlay(overlay);
+    IconEmitContext::new(&mut atlas, 1.25).resolve_overlay(
+        overlay,
+        &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+    );
     assert!(overlay.icons.is_empty());
     let resolved_ab = &overlay.primitives[prim_before..];
     assert_eq!(resolved_ab.len(), expected_overlay_icon_count);
@@ -636,7 +669,10 @@ fn overlay_deferred_icons_preserve_clip_index_and_z_order_on_resolve() {
         .with_clip(menu_clip_idx),
     );
 
-    IconEmitContext::new(&mut atlas, 1.5).resolve_overlay(&mut menu_overlay);
+    IconEmitContext::new(&mut atlas, 1.5).resolve_overlay(
+        &mut menu_overlay,
+        &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+    );
     assert!(menu_overlay.icons.is_empty());
     assert_eq!(menu_overlay.primitives.len(), 2);
     assert_eq!(menu_overlay.primitives[0].clip_idx, menu_clip_idx);

@@ -104,6 +104,10 @@ pub struct Canvas<'a> {
     pub labels: &'a mut Labels,
     /// 运行时注入的单窗口共享图标图集（ADR-0078）；为空时回退到 `labels.icon_atlas`（仅供独立单测）。
     shared_icon_atlas: Option<&'a mut unbound_icons::IconAtlas>,
+    /// 运行时稀疏托管的图标交互微动效控制器（ADR-0134）；为空时静态零开销解析。
+    icon_motions: Option<&'a mut unbound_app::IconMotionController>,
+    /// 当前帧生效的图标动效策略（由 `ShowcaseShell` 或专题区旋钮显式注入）。
+    icon_motion_policy: unbound_anim::MotionPolicy,
     pub palette: &'a Palette,
     pub viewport: Rect,
     regions: Vec<HitRegion>,
@@ -172,6 +176,8 @@ impl<'a> Canvas<'a> {
             scene,
             labels,
             shared_icon_atlas: None,
+            icon_motions: None,
+            icon_motion_policy: unbound_anim::MotionPolicy::normal(),
             palette,
             viewport,
             regions: Vec::new(),
@@ -205,6 +211,18 @@ impl<'a> Canvas<'a> {
     #[must_use]
     pub fn with_shared_icon_atlas(mut self, icon_atlas: &'a mut unbound_icons::IconAtlas) -> Self {
         self.shared_icon_atlas = Some(icon_atlas);
+        self
+    }
+
+    /// 绑定稀疏图标交互微动效控制器与显式 `MotionPolicy`（ADR-0134）。
+    #[must_use]
+    pub fn with_icon_motion(
+        mut self,
+        controller: &'a mut unbound_app::IconMotionController,
+        policy: unbound_anim::MotionPolicy,
+    ) -> Self {
+        self.icon_motions = Some(controller);
+        self.icon_motion_policy = policy;
         self
     }
 
@@ -948,7 +966,21 @@ impl<'a> Canvas<'a> {
                 .with_high_contrast(self.high_contrast)
                 .with_system_extractor(&extractor)
                 .with_symbol_shaper(&mut shaper);
-            icon_ctx.resolve_commands(&mut icon_cmds, &mut icon_prims, &mut icon_payloads);
+            if let Some(controller) = self.icon_motions.as_deref_mut() {
+                controller.apply_to_commands(
+                    node,
+                    &mut icon_cmds,
+                    &mut self.scene.transforms,
+                    None,
+                    self.icon_motion_policy,
+                );
+            }
+            icon_ctx.resolve_commands(
+                &mut icon_cmds,
+                &mut self.scene.transforms,
+                &mut icon_prims,
+                &mut icon_payloads,
+            );
             let icon_payload_base = self.scene.payloads.len() as u32;
             for mut primitive in icon_prims {
                 primitive.z_and_opacity =
@@ -1042,7 +1074,21 @@ impl<'a> Canvas<'a> {
                         .with_high_contrast(self.high_contrast)
                         .with_system_extractor(&extractor)
                         .with_symbol_shaper(&mut shaper);
-                    icon_ctx.resolve_commands(&mut icon_cmds, &mut icon_prims, &mut icon_payloads);
+                    if let Some(controller) = self.icon_motions.as_deref_mut() {
+                        controller.apply_to_commands(
+                            node,
+                            &mut icon_cmds,
+                            &mut self.scene.transforms,
+                            None,
+                            self.icon_motion_policy,
+                        );
+                    }
+                    icon_ctx.resolve_commands(
+                        &mut icon_cmds,
+                        &mut self.scene.transforms,
+                        &mut icon_prims,
+                        &mut icon_payloads,
+                    );
                     let icon_payload_base = self.scene.payloads.len() as u32;
                     for mut primitive in icon_prims {
                         primitive.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
@@ -1419,6 +1465,24 @@ impl<'a> Canvas<'a> {
             &mut out.payloads,
         );
         self.control_output(0, &out);
+    }
+
+    /// 使用统一图标管线与 `IconMotionController`（ADR-0134）绘制带交互微动效槽位绑定的图标。
+    pub fn icon_with_motion(
+        &mut self,
+        owner_node: u64,
+        rect: Rect,
+        source: &unbound_icons::IconSource,
+        mut options: unbound_icons::IconRenderOptions,
+        binding: unbound_widgets::IconMotionBinding,
+    ) {
+        options.z = 0;
+        let mut out = WidgetOutput::default();
+        out.icons.push(
+            unbound_widgets::IconDrawCommand::new(source.clone(), rect, options)
+                .with_motion_slot(binding),
+        );
+        self.control_output(owner_node, &out);
     }
 
     /// 强制跳过平台系统图标提取回调，用于演示非 Windows 确定性矢量回退效果。
