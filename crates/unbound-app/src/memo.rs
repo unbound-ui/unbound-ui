@@ -147,7 +147,15 @@ impl MemoInteractionStamp {
                     .copied()
                     .find(|k| subtree_key_set.contains(k))
             });
-        let pressed = ctx.pressed.filter(|k| subtree_key_set.contains(k));
+        let pressed = ctx
+            .pressed
+            .filter(|k| subtree_key_set.contains(k))
+            .or_else(|| {
+                ctx.pressed_ancestors()
+                    .iter()
+                    .copied()
+                    .find(|k| subtree_key_set.contains(k))
+            });
         let focused = ctx.focused.filter(|k| subtree_key_set.contains(k));
         let focus_visible = focused.is_some() && ctx.focus_visible;
         let active_tooltip_anchor =

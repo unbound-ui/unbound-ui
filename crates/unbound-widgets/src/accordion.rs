@@ -353,6 +353,8 @@ pub struct AccordionTokens {
     pub header: Token,
     /// 悬停标题栏背景色。
     pub header_hover: Token,
+    /// 按下标题栏背景色。
+    pub header_pressed: Token,
     /// 展开状态标题栏背景色。
     pub header_open: Token,
     /// 标题文字颜色。
@@ -372,10 +374,11 @@ impl AccordionTokens {
     #[must_use]
     pub fn standard() -> Self {
         Self {
-            body: Token::CARD_BG,   // Expander background = CardBackgroundFillColorDefault
-            header: Token::CARD_BG, // ExpanderHeaderBackground = CardBackgroundFillColorDefault
-            header_hover: Token::HOVER, // SubtleFillColorSecondary
-            header_open: Token::CARD_BG, // ExpanderHeaderBackground（展开态同色）
+            body: Token::CARD_BG,             // Expander background = CardBackgroundFillColorDefault
+            header: Token::CARD_BG,           // ExpanderHeaderBackground = CardBackgroundFillColorDefault
+            header_hover: Token::CARD_BG_HOVER, // 卡片悬停柔白/提亮薄纱
+            header_pressed: Token::CARD_BG_PRESSED, // 卡片按压薄纱
+            header_open: Token::CARD_BG,      // ExpanderHeaderBackground（展开态同色）
             text: Token::TEXT_PRIMARY, // ExpanderHeaderForeground = TextFillColorPrimary
             text_open: Token::TEXT_PRIMARY,
             chevron: Token::TEXT_PRIMARY, // ExpanderChevronForeground = TextFillColorPrimary
@@ -407,10 +410,18 @@ pub fn emit_accordion_header(
     let mut primitives = Vec::with_capacity(6 + title.len());
     let mut payloads = Vec::with_capacity(title.len());
 
-    let fill = if open {
-        tokens.header_open
+    let fill = if disabled {
+        if open {
+            tokens.header_open
+        } else {
+            tokens.header
+        }
+    } else if control.phase == PointerPhase::Pressed {
+        tokens.header_pressed
     } else if control.phase == PointerPhase::Hovered {
         tokens.header_hover
+    } else if open {
+        tokens.header_open
     } else {
         tokens.header
     };
@@ -690,5 +701,49 @@ mod tests {
         );
         assert!(output.hit.is_none());
         assert!(!output.focusable);
+    }
+
+    #[test]
+    fn accordion_header_uses_card_bg_hover_and_pressed_tokens() {
+        let desc = AccordionDesc::new(
+            Rect::new(0.0, 0.0, 280.0, 180.0),
+            vec![AccordionSection::new(1, "General", 80.0)],
+        );
+        let state = AccordionState::new(1);
+        let tokens = AccordionTokens::standard();
+        assert_eq!(tokens.header_hover, Token::CARD_BG_HOVER);
+        assert_eq!(tokens.header_pressed, Token::CARD_BG_PRESSED);
+
+        let hovered = emit_accordion_header(
+            &desc,
+            &state,
+            0,
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &[],
+            tokens,
+        );
+        let pressed = emit_accordion_header(
+            &desc,
+            &state,
+            0,
+            ControlState {
+                phase: PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+            &[],
+            tokens,
+        );
+        assert_eq!(
+            hovered.primitives[0].fill_token_or_uv,
+            u32::from(Token::CARD_BG_HOVER.raw())
+        );
+        assert_eq!(
+            pressed.primitives[0].fill_token_or_uv,
+            u32::from(Token::CARD_BG_PRESSED.raw())
+        );
+        assert_eq!(hovered.primitives.len(), pressed.primitives.len());
     }
 }

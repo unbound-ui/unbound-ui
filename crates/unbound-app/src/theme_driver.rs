@@ -1026,18 +1026,36 @@ mod tests {
         assert_ne!(expected_calibrated_dark, uncalibrated_dark);
         assert_eq!(driver.lut(), &expected_calibrated_dark);
 
-        // Light 静止态仅翻转 transparent_backdrop：校准色板无变化，短路且不触发上传或动画。
+        // Light 静止态仅翻转 transparent_backdrop：ADR-0128 全量浅色黑纱校准生效，
+        // 触发渐变动画并最终收敛至校准后浅色 LUT。
         driver.set_transparent_backdrop(false);
         driver.snap_preset(key_light, None, None);
         driver.set_transparent_backdrop(true);
         let light_flip =
             driver.sync_preset_at(key_light, None, cfg, 2.0, 2.0, MotionPolicy::normal());
         assert!(
-            !light_flip.lut_updated,
-            "idle Light backdrop flip must short-circuit without LUT upload"
+            light_flip.lut_updated,
+            "idle Light backdrop flip must upload calibrated Light LUT"
         );
-        assert!(!light_flip.animating);
-        assert_eq!(light_flip.remaining_secs, 0.0);
+        assert!(light_flip.animating);
+        assert!((light_flip.remaining_secs - 0.24).abs() < 1e-4);
+
+        let light_end =
+            driver.sync_preset_at(key_light, None, cfg, 2.24, 2.0, MotionPolicy::normal());
+        assert!(light_end.lut_updated);
+        assert!(!light_end.animating);
+        let expected_calibrated_light = ThemeLut::from_palette(
+            build_theme_set(ProductPreset::Win11, AccentBrand::Blue, None)
+                .with_transparent_mica_calibration(true)
+                .palette(ThemeKind::Light),
+        );
+        let uncalibrated_light = ThemeLut::from_palette(
+            build_theme_set(ProductPreset::Win11, AccentBrand::Blue, None)
+                .with_transparent_mica_calibration(false)
+                .palette(ThemeKind::Light),
+        );
+        assert_ne!(expected_calibrated_light, uncalibrated_light);
+        assert_eq!(driver.lut(), &expected_calibrated_light);
 
         // HighContrast 静止态仅翻转 transparent_backdrop：校准色板无变化，短路且不触发上传或动画。
         driver.set_transparent_backdrop(false);

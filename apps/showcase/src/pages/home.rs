@@ -609,7 +609,15 @@ fn draw_quick_access_header(canvas: &mut Canvas<'_>, state: &GalleryState, rect:
         ));
         let visual = canvas.visual(node, active);
         let fill = if active {
-            palette.primary
+            if visual.is_pressed() {
+                palette.primary_pressed
+            } else if visual.is_hovered() {
+                palette.primary_hover
+            } else {
+                palette.primary
+            }
+        } else if visual.is_pressed() {
+            palette.selection_fill
         } else if visual.is_hovered() {
             palette.primary_soft
         } else {

@@ -621,7 +621,7 @@ pub fn emit_combobox_trigger(
         Token::CONTROL_DISABLED_BG
     } else if control.phase == crate::PointerPhase::Pressed {
         // ComboBoxBackgroundPressed = ControlFillColorTertiary。
-        Token::SURFACE_SUNKEN
+        Token::CONTROL_PRESSED
     } else if state.open || control.phase == crate::PointerPhase::Hovered {
         // ComboBoxBackgroundPointerOver = ControlFillColorSecondary（暗色提亮、浅色变暗）。
         Token::CONTROL_HOVER
@@ -1189,7 +1189,7 @@ mod tests {
         );
         assert_eq!(
             pressed.primitives[0].fill_token_or_uv,
-            u32::from(Token::SURFACE_SUNKEN.raw())
+            u32::from(Token::CONTROL_PRESSED.raw())
         );
 
         let composite = |fg: unbound_math::color::Color, bg: unbound_math::color::Color| {
@@ -1205,7 +1205,7 @@ mod tests {
         let d_card = composite(dark.color(Token::CARD_BG), dark.color(Token::SURFACE));
         let d_rest = composite(dark.color(Token::CONTROL_FILL), d_card);
         let d_hover = composite(dark.color(Token::CONTROL_HOVER), d_card);
-        let d_pressed = composite(dark.color(Token::SURFACE_SUNKEN), d_card);
+        let d_pressed = composite(dark.color(Token::CONTROL_PRESSED), d_card);
         assert!(
             d_hover.luminance() > d_rest.luminance() && d_pressed.luminance() < d_rest.luminance(),
             "dark ComboBox must brighten on hover and darken below rest on pressed"
@@ -1215,7 +1215,7 @@ mod tests {
         let l_card = composite(light.color(Token::CARD_BG), light.color(Token::SURFACE));
         let l_rest = composite(light.color(Token::CONTROL_FILL), l_card);
         let l_hover = composite(light.color(Token::CONTROL_HOVER), l_card);
-        let l_pressed = composite(light.color(Token::SURFACE_SUNKEN), l_card);
+        let l_pressed = composite(light.color(Token::CONTROL_PRESSED), l_card);
         assert!(
             l_rest.luminance() > l_hover.luminance() && l_hover.luminance() > l_pressed.luminance(),
             "light ComboBox must darken monotonically on hover and pressed"

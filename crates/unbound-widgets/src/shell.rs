@@ -1675,12 +1675,12 @@ mod tests {
         assert_eq!(out.surfaces.len(), 1);
         assert_eq!(out.surfaces[0].role, crate::SurfaceRole::Card);
 
-        // Acrylic：0 常驻模糊 Pass + 半透明透底（不再叠加 1px 顶部微高光白线）
+        // Acrylic：0 常驻模糊 Pass + 由令牌自带 alpha（ADR-0128 图元 opacity 为 1.0，不再叠加 1px 顶部微高光白线）
         let mut acrylic = crate::SceneCollector::new(0);
         acrylic.set_surface_context(crate::SurfaceContext::default());
         acrylic.push(50, out.clone());
         assert!(acrylic.backdrops.is_empty());
-        assert!(acrylic.primitives[0].opacity() < 1.0);
+        assert_eq!(acrylic.primitives[0].opacity(), 1.0);
         assert_ne!(acrylic.primitives[0].shadow_blur, 0);
         assert!(
             acrylic

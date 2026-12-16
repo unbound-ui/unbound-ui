@@ -146,7 +146,7 @@ impl ButtonVariant {
                 // 它比卡片背景亮一档，因此必须用 `CONTROL_FILL` 而不是 `CARD_BG`。
                 fill: Token::CONTROL_FILL,
                 fill_hover: Token::CONTROL_HOVER,
-                fill_pressed: Token::SURFACE_SUNKEN,
+                fill_pressed: Token::CONTROL_PRESSED,
                 fill_disabled: Token::CONTROL_DISABLED_BG,
                 border: Token::CONTROL_STROKE,
                 label: Token::ON_SURFACE,
@@ -155,8 +155,8 @@ impl ButtonVariant {
             },
             ButtonVariant::Subtle => ButtonTokens {
                 fill: Token::NONE,
-                fill_hover: Token::CONTROL_HOVER,
-                fill_pressed: Token::SURFACE_SUNKEN,
+                fill_hover: Token::HOVER,
+                fill_pressed: Token::PRESSED,
                 fill_disabled: Token::NONE,
                 border: Token::NONE,
                 label: Token::ON_SURFACE_MUTED,
@@ -165,8 +165,8 @@ impl ButtonVariant {
             },
             ButtonVariant::Icon => ButtonTokens {
                 fill: Token::NONE,
-                fill_hover: Token::CONTROL_HOVER,
-                fill_pressed: Token::SURFACE_SUNKEN,
+                fill_hover: Token::HOVER,
+                fill_pressed: Token::PRESSED,
                 fill_disabled: Token::NONE,
                 border: Token::NONE,
                 label: Token::ON_SURFACE,
@@ -470,7 +470,7 @@ impl ButtonDesc {
             ButtonTokens {
                 fill: Token::PRIMARY_SOFT,
                 fill_hover: Token::CONTROL_HOVER,
-                fill_pressed: Token::SURFACE_SUNKEN,
+                fill_pressed: Token::CONTROL_PRESSED,
                 fill_disabled: Token::DISABLED,
                 border: Token::CONTROL_STROKE,
                 label: Token::TEXT_PRIMARY,
@@ -480,8 +480,8 @@ impl ButtonDesc {
         } else {
             ButtonTokens {
                 fill: Token::NONE,
-                fill_hover: Token::CONTROL_HOVER,
-                fill_pressed: Token::SURFACE_SUNKEN,
+                fill_hover: Token::HOVER,
+                fill_pressed: Token::PRESSED,
                 fill_disabled: Token::NONE,
                 border: Token::CONTROL_STROKE_SUBTLE,
                 label: Token::TEXT_SECONDARY,
@@ -509,8 +509,8 @@ impl ButtonDesc {
         let slot = if active {
             ButtonTokens {
                 fill: Token::NAV_SELECTED,
-                fill_hover: Token::CONTROL_HOVER,
-                fill_pressed: Token::SURFACE_SUNKEN,
+                fill_hover: Token::HOVER,
+                fill_pressed: Token::PRESSED,
                 fill_disabled: Token::NONE,
                 border: Token::NONE,
                 label: Token::TEXT_PRIMARY,
@@ -520,8 +520,8 @@ impl ButtonDesc {
         } else {
             ButtonTokens {
                 fill: Token::NONE,
-                fill_hover: Token::CONTROL_HOVER,
-                fill_pressed: Token::SURFACE_SUNKEN,
+                fill_hover: Token::HOVER,
+                fill_pressed: Token::PRESSED,
                 fill_disabled: Token::NONE,
                 border: Token::NONE,
                 label: Token::TEXT_PRIMARY,
@@ -564,8 +564,8 @@ impl ButtonDesc {
         } else {
             ButtonTokens {
                 fill: Token::NONE,
-                fill_hover: Token::CONTROL_HOVER,
-                fill_pressed: Token::SURFACE_SUNKEN,
+                fill_hover: Token::HOVER,
+                fill_pressed: Token::PRESSED,
                 fill_disabled: Token::NONE,
                 border: Token::CONTROL_STROKE,
                 label: Token::TEXT_PRIMARY,
@@ -746,7 +746,7 @@ impl ButtonDesc {
                 // Win11 工具栏幽灵切换态：中性薄纱填充且不强加亮蓝 `PRIMARY` 边框
                 ButtonVariant::Subtle | ButtonVariant::Icon => {
                     t.fill = Token::NAV_SELECTED;
-                    t.fill_hover = Token::CONTROL_HOVER;
+                    t.fill_hover = Token::HOVER;
                     t.fill_pressed = Token::PRESSED;
                     t.border = Token::NONE;
                     t.label = Token::TEXT_PRIMARY;
@@ -1492,7 +1492,7 @@ mod tests {
         for variant in [ButtonVariant::Subtle, ButtonVariant::Icon] {
             let tokens = desc().with_variant(variant).selected(true).tokens();
             assert_eq!(tokens.fill, Token::NAV_SELECTED);
-            assert_eq!(tokens.fill_hover, Token::CONTROL_HOVER);
+            assert_eq!(tokens.fill_hover, Token::HOVER);
             assert_eq!(tokens.fill_pressed, Token::PRESSED);
             assert_eq!(tokens.border, Token::NONE);
             assert_eq!(tokens.label, Token::TEXT_PRIMARY);
@@ -1820,5 +1820,56 @@ mod tests {
         assert_eq!(state.phase(), 0.0);
         let reduced_next = loading_btn.tick(&mut state, 0.016, MotionPolicy::reduced());
         assert_eq!(reduced_next, WidgetTickOutcome::IDLE);
+    }
+
+    #[test]
+    fn secondary_pressed_uses_control_pressed_and_subtle_hover_uses_subtle_tokens() {
+        let sec = ButtonVariant::Secondary.tokens();
+        assert_eq!(sec.fill, Token::CONTROL_FILL);
+        assert_eq!(sec.fill_hover, Token::CONTROL_HOVER);
+        assert_eq!(sec.fill_pressed, Token::CONTROL_PRESSED);
+
+        for variant in [ButtonVariant::Subtle, ButtonVariant::Icon] {
+            let t = variant.tokens();
+            assert_eq!(t.fill, Token::NONE);
+            assert_eq!(t.fill_hover, Token::HOVER);
+            assert_eq!(t.fill_pressed, Token::PRESSED);
+        }
+
+        let composite = |fg: unbound_math::color::Color, bg: unbound_math::color::Color| {
+            let inv = 1.0 - fg.a;
+            unbound_math::color::Color::new(
+                fg.r * fg.a + bg.r * inv,
+                fg.g * fg.a + bg.g * inv,
+                fg.b * fg.a + bg.b * inv,
+                fg.a + bg.a * inv,
+            )
+        };
+        let light = unbound_theme::win11::light();
+        let l_bg = light.color(Token::SURFACE);
+        let l_subtle_hover = composite(light.color(Token::HOVER), l_bg);
+        assert!(
+            l_subtle_hover.luminance() < l_bg.luminance(),
+            "light Subtle/Icon button hover must darken relative to canvas"
+        );
+        let l_sec_rest = composite(light.color(sec.fill), l_bg);
+        let l_sec_hover = composite(light.color(sec.fill_hover), l_bg);
+        let l_sec_pressed = composite(light.color(sec.fill_pressed), l_bg);
+        assert!(
+            l_sec_rest.luminance() > l_sec_hover.luminance()
+                && l_sec_hover.luminance() > l_sec_pressed.luminance(),
+            "light Secondary button must darken monotonically across rest/hover/pressed"
+        );
+
+        let dark = unbound_theme::win11::dark();
+        let d_bg = dark.color(Token::SURFACE);
+        let d_sec_rest = composite(dark.color(sec.fill), d_bg);
+        let d_sec_hover = composite(dark.color(sec.fill_hover), d_bg);
+        let d_sec_pressed = composite(dark.color(sec.fill_pressed), d_bg);
+        assert!(
+            d_sec_hover.luminance() > d_sec_rest.luminance()
+                && d_sec_pressed.luminance() < d_sec_rest.luminance(),
+            "dark Secondary button must brighten on hover and drop below rest on pressed"
+        );
     }
 }

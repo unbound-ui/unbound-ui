@@ -477,19 +477,19 @@ pub fn render_toggle_split_button_with_part_states(
         }
     } else if checked {
         match main_control.phase {
-            PointerPhase::Pressed => Token::SURFACE_SUNKEN,
+            PointerPhase::Pressed => Token::CONTROL_PRESSED,
             PointerPhase::Hovered => Token::CONTROL_HOVER,
             PointerPhase::Idle => Token::PRIMARY_SOFT,
         }
     } else if subtle {
         match main_control.phase {
-            PointerPhase::Pressed => Token::SURFACE_SUNKEN,
-            PointerPhase::Hovered => Token::CONTROL_HOVER,
+            PointerPhase::Pressed => Token::PRESSED,
+            PointerPhase::Hovered => Token::HOVER,
             PointerPhase::Idle => Token::NONE,
         }
     } else {
         match main_control.phase {
-            PointerPhase::Pressed => Token::SURFACE_SUNKEN,
+            PointerPhase::Pressed => Token::CONTROL_PRESSED,
             PointerPhase::Hovered => Token::CONTROL_HOVER,
             PointerPhase::Idle => Token::CONTROL_FILL,
         }
@@ -503,22 +503,26 @@ pub fn render_toggle_split_button_with_part_states(
             Token::CONTROL_DISABLED_BG
         }
     } else if state.menu_open {
-        Token::SURFACE_SUNKEN
+        if subtle && !checked {
+            Token::PRESSED
+        } else {
+            Token::CONTROL_PRESSED
+        }
     } else if checked {
         match dropdown_control.phase {
-            PointerPhase::Pressed => Token::SURFACE_SUNKEN,
+            PointerPhase::Pressed => Token::CONTROL_PRESSED,
             PointerPhase::Hovered => Token::CONTROL_HOVER,
             PointerPhase::Idle => Token::PRIMARY_SOFT,
         }
     } else if subtle {
         match dropdown_control.phase {
-            PointerPhase::Pressed => Token::SURFACE_SUNKEN,
-            PointerPhase::Hovered => Token::CONTROL_HOVER,
+            PointerPhase::Pressed => Token::PRESSED,
+            PointerPhase::Hovered => Token::HOVER,
             PointerPhase::Idle => Token::NONE,
         }
     } else {
         match dropdown_control.phase {
-            PointerPhase::Pressed => Token::SURFACE_SUNKEN,
+            PointerPhase::Pressed => Token::CONTROL_PRESSED,
             PointerPhase::Hovered => Token::CONTROL_HOVER,
             PointerPhase::Idle => Token::CONTROL_FILL,
         }
@@ -1026,7 +1030,7 @@ mod tests {
         );
         assert_eq!(
             hovered_main.primitives[0].fill_token_or_uv as u16,
-            Token::CONTROL_HOVER.raw()
+            Token::HOVER.raw()
         );
         assert_eq!(
             hovered_main.primitives[1].fill_token_or_uv as u16,
@@ -1055,7 +1059,7 @@ mod tests {
         );
         assert_eq!(
             pressed_dropdown.primitives[1].fill_token_or_uv as u16,
-            Token::SURFACE_SUNKEN.raw()
+            Token::PRESSED.raw()
         );
 
         // 选中态：主区与下拉区采用克制柔底，主区底部带 2px 强调指示条。
@@ -1287,7 +1291,7 @@ mod tests {
                 Token::PRIMARY.raw()
             );
 
-            // 菜单展开态：下拉区呈 SURFACE_SUNKEN，主区保持 PRIMARY_SOFT，焦点环按契约发射。
+            // 菜单展开态：下拉区呈 CONTROL_PRESSED，主区保持 PRIMARY_SOFT，焦点环按契约发射。
             let menu_open = render_toggle_split_button_with_part_states(
                 1,
                 &d,
@@ -1309,7 +1313,7 @@ mod tests {
             );
             assert_eq!(
                 menu_open.primitives[1].fill_token_or_uv as u16,
-                Token::SURFACE_SUNKEN.raw()
+                Token::CONTROL_PRESSED.raw()
             );
             assert!(menu_open.focus_visual.is_some());
 

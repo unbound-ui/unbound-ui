@@ -134,16 +134,20 @@ pub fn emit_collapsible(
     let mut primitives = Vec::with_capacity(5 + label_glyphs.len());
     let mut payloads = Vec::with_capacity(label_glyphs.len());
 
-    let hovered = state.phase == PointerPhase::Hovered;
-    let border = if hovered || state.focused {
+    let hovered = !state.disabled && state.phase == PointerPhase::Hovered;
+    let pressed = !state.disabled && state.phase == PointerPhase::Pressed;
+    let border = if state.focused && !state.disabled {
         Token::FOCUS_RING
+    } else if hovered || pressed {
+        Token::CARD_BORDER_HOVER
     } else {
         Token::CARD_BORDER
     };
+    // 单表面所有权（ADR-0132）：外框仅绘 1px 描边（无填充），彻底消除与 Header/Body 的双层 CARD_BG 叠绘。
     primitives.push(outlined(
         desc.rect,
-        4.0,            // ControlCornerRadius = 4
-        Token::CARD_BG, // CardBackgroundFillColorDefault
+        4.0,         // ControlCornerRadius = 4
+        Token::NONE, // 单表面所有权：外框无填充
         border,
         1.0,
         0.0,
@@ -158,14 +162,19 @@ pub fn emit_collapsible(
         desc.rect.width(),
         header_h,
     );
+    let header_bg = if state.disabled {
+        Token::CARD_BG
+    } else if pressed {
+        Token::CARD_BG_PRESSED
+    } else if hovered {
+        Token::CARD_BG_HOVER
+    } else {
+        Token::CARD_BG
+    };
     primitives.push(surface(
         header_r,
         4.0, // ControlCornerRadius = 4
-        if hovered {
-            Token::HOVER // SubtleFillColorSecondary
-        } else {
-            Token::CARD_BG // CardBackgroundFillColorDefault
-        },
+        header_bg,
         desc.z + 1,
     ));
 
@@ -221,7 +230,7 @@ pub fn emit_collapsible(
         (desc.rect.width() - 4.0).max(1.0),
         body_h.max(1.0),
     );
-    let mut body = surface(body_r, 4.0, Token::CARD_BG, desc.z + 1);
+    let mut body = surface(body_r, 4.0, Token::EXPANDER_CONTENT_BG, desc.z + 1);
     if desc.progress <= 0.01 {
         body.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(body.depth_u16(), 0.0);
     }
@@ -278,4 +287,71 @@ pub fn emit_collapsible(
         );
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collapsible_uses_single_surface_card_tokens_and_constant_24_state_primitives() {
+        let desc = CollapsibleDesc::new(Rect::new(0.0, 0.0, 320.0, 120.0), "Details", true);
+        let idle = emit_collapsible(1, &desc, ControlState::default(), &[]);
+        let hovered = emit_collapsible(
+            1,
+            &desc,
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &[],
+        );
+        let pressed = emit_collapsible(
+            1,
+            &desc,
+            ControlState {
+                phase: PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+            &[],
+        );
+
+        // 外框无填充（ADR-0132），悬停边框使用 CARD_BORDER_HOVER 而非 FOCUS_RING。
+        assert_eq!(idle.primitives[0].fill_token_or_uv, u32::from(Token::NONE.raw()));
+        assert_eq!(idle.primitives[0].border_token_or_tex, u32::from(Token::CARD_BORDER.raw()));
+        assert_eq!(hovered.primitives[0].fill_token_or_uv, u32::from(Token::NONE.raw()));
+        assert_eq!(
+            hovered.primitives[0].border_token_or_tex,
+            u32::from(Token::CARD_BORDER_HOVER.raw())
+        );
+
+        // Header 使用 CARD_BG / CARD_BG_HOVER / CARD_BG_PRESSED，Body 使用 EXPANDER_CONTENT_BG。
+        assert_eq!(idle.primitives[1].fill_token_or_uv, u32::from(Token::CARD_BG.raw()));
+        assert_eq!(hovered.primitives[1].fill_token_or_uv, u32::from(Token::CARD_BG_HOVER.raw()));
+        assert_eq!(pressed.primitives[1].fill_token_or_uv, u32::from(Token::CARD_BG_PRESSED.raw()));
+        assert_eq!(
+            idle.primitives[4].fill_token_or_uv,
+            u32::from(Token::EXPANDER_CONTENT_BG.raw())
+        );
+
+        // 24 态 stable_shape 图元数恒定。
+        let expected_len = idle.primitives.len();
+        for phase in [PointerPhase::Idle, PointerPhase::Hovered, PointerPhase::Pressed] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let st = ControlState {
+                            phase,
+                            focused,
+                            focus_visible: focused,
+                            disabled,
+                            selected,
+                        };
+                        let out = emit_collapsible(1, &desc, st, &[]);
+                        assert_eq!(out.primitives.len(), expected_len);
+                    }
+                }
+            }
+        }
+    }
 }

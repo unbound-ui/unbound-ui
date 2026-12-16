@@ -712,19 +712,28 @@ mod tests {
     fn retarget_without_reset_is_noop_when_calibration_leaves_palette_unchanged() {
         let base_set = ThemeSet::default_set();
         let calibrated_set = base_set.with_transparent_mica_calibration(true);
-        let high_contrast = base_set.palette(ThemeKind::HighContrast);
         let light_opaque = base_set.palette(ThemeKind::Light);
         let light_calibrated = calibrated_set.palette(ThemeKind::Light);
+        let hc_opaque = base_set.palette(ThemeKind::HighContrast);
+        let hc_calibrated = calibrated_set.palette(ThemeKind::HighContrast);
 
-        let mut tr = ThemeTransition::new(high_contrast);
-        assert!(tr.begin(light_opaque, 2.0, 0.24));
-        assert!(tr.advance_with_policy(2.06, MotionPolicy::normal()));
-        let progress_before = tr.progress();
+        // HighContrast 不受透明 Mica 校准影响，色板完全一致时应短路返回 false。
+        let mut tr_hc = ThemeTransition::new(light_opaque);
+        assert!(tr_hc.begin(hc_opaque, 2.0, 0.24));
+        assert!(tr_hc.advance_with_policy(2.06, MotionPolicy::normal()));
+        let hc_progress = tr_hc.progress();
+        assert!(!tr_hc.retarget_without_reset(hc_calibrated));
+        assert!(tr_hc.is_active());
+        assert!((tr_hc.progress() - hc_progress).abs() < 1e-6);
 
-        // Light 不受深色 mica_veil 校准影响，色板近似相等时应短路返回 false。
-        assert!(!tr.retarget_without_reset(light_calibrated));
-        assert!(tr.is_active());
-        assert!((tr.progress() - progress_before).abs() < 1e-6);
+        // Light 在透明 Mica 下启用全量 sRGB 对偶校准，应原地更新目标且不重置过渡时钟。
+        let mut tr_light = ThemeTransition::new(hc_opaque);
+        assert!(tr_light.begin(light_opaque, 2.0, 0.24));
+        assert!(tr_light.advance_with_policy(2.06, MotionPolicy::normal()));
+        let light_progress = tr_light.progress();
+        assert!(tr_light.retarget_without_reset(light_calibrated));
+        assert!(tr_light.is_active());
+        assert!((tr_light.progress() - light_progress).abs() < 1e-6);
     }
 
     #[test]

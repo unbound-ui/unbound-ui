@@ -585,6 +585,7 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     let z = desc.z;
     let disabled = control.disabled || desc.disabled;
     let hovered = !disabled && control.phase == PointerPhase::Hovered;
+    let pressed = !disabled && control.phase == PointerPhase::Pressed;
 
     let border = if disabled {
         Token::CONTROL_DISABLED_BORDER
@@ -623,8 +624,10 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             Token::CONTROL_DISABLED_BG
         } else if selected {
             Token::PRIMARY_SOFT
+        } else if pressed && (row_hovered || desc.hovered.is_none()) {
+            Token::PRESSED
         } else if row_hovered || hovered {
-            Token::CONTROL_HOVER
+            Token::HOVER
         } else {
             Token::NONE
         };
@@ -1801,5 +1804,41 @@ mod tests {
                 FocusEmit::Node(node) if node.shortcut_context == Some(builtin_contexts::REORDERABLE_ITEM)
             )
         }));
+    }
+
+    #[test]
+    fn list_box_row_hover_and_pressed_use_calibrated_subtle_tokens() {
+        let desc = ListBoxDesc::new(
+            Rect::new(0.0, 0.0, 220.0, 120.0),
+            ["Alpha", "Beta"],
+        )
+        .hovered(0);
+        let hovered = emit_list_box(
+            1,
+            &desc,
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &mut [],
+        );
+        let pressed = emit_list_box(
+            1,
+            &desc,
+            ControlState {
+                phase: PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+            &mut [],
+        );
+        assert_eq!(hovered.primitives.len(), pressed.primitives.len());
+        assert_eq!(
+            hovered.primitives[1].fill_token_or_uv,
+            u32::from(Token::HOVER.raw())
+        );
+        assert_eq!(
+            pressed.primitives[1].fill_token_or_uv,
+            u32::from(Token::PRESSED.raw())
+        );
     }
 }

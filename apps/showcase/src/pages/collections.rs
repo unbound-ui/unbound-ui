@@ -176,20 +176,30 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
             continue;
         }
         let selected = ctx.state.demo.list_selected[ctx.card] == Some(index);
-        ctx.canvas.rect(
-            row,
-            5.0,
-            if selected {
-                palette.primary_soft
-            } else if index % 2 == 0 {
-                palette.card_bg
-            } else {
-                palette.stage_bg
-            },
-            0,
-            0.0,
-            0.0,
-        );
+        let row_phase = if index >= first && index - first < 12 {
+            let part = 100 + (index - first) as u16;
+            let row_label = format!("Row {:06}", index + 1);
+            let node = ctx.control(part, row, Role::ListItem, &row_label, selected);
+            ctx.canvas.control_state(node, false, selected).phase
+        } else {
+            unbound_widgets::PointerPhase::Idle
+        };
+        let row_bg = if selected {
+            palette.primary_soft
+        } else {
+            match row_phase {
+                unbound_widgets::PointerPhase::Pressed => unbound_theme::Token::PRESSED.raw(),
+                unbound_widgets::PointerPhase::Hovered => unbound_theme::Token::HOVER.raw(),
+                unbound_widgets::PointerPhase::Idle => {
+                    if index % 2 == 0 {
+                        palette.card_bg
+                    } else {
+                        palette.stage_bg
+                    }
+                }
+            }
+        };
+        ctx.canvas.rect(row, 5.0, row_bg, 0, 0.0, 0.0);
         let marker = Rect::new(
             row.origin.x + 12.0,
             row.origin.y + (row.size.y - 18.0) * 0.5,

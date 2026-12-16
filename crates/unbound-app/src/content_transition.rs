@@ -1568,6 +1568,7 @@ mod tests {
         }
 
         let mut rt = AppRuntime::new(HostTestApp, Vec2::new(800.0, 600.0));
+        rt.set_motion_policy(unbound_anim::MotionPolicy::normal());
         let _ = rt.frame(0.0);
 
         // 验证外层宿主容器强制携带 `NodeFlags::CLIP`。

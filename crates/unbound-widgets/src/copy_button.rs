@@ -291,7 +291,7 @@ pub(crate) fn emit_compact_copy_button(
     } else if control.phase == PointerPhase::Pressed {
         (Token::PRESSED, Token::NONE, Token::TEXT_PRIMARY)
     } else if control.phase == PointerPhase::Hovered {
-        (Token::CONTROL_HOVER, Token::NONE, Token::TEXT_PRIMARY)
+        (Token::HOVER, Token::NONE, Token::TEXT_PRIMARY)
     } else {
         (Token::NONE, Token::NONE, Token::TEXT_SECONDARY)
     };
@@ -617,9 +617,17 @@ pub fn emit_copy_button(
     } else if desc.copied {
         (Token::SUCCESS_SOFT, Token::SUCCESS, Token::SUCCESS)
     } else if state.phase == PointerPhase::Pressed {
-        (Token::PRESSED, Token::CONTROL_STROKE, Token::TEXT_PRIMARY)
+        (
+            Token::CONTROL_PRESSED,
+            Token::CONTROL_STROKE,
+            Token::TEXT_PRIMARY,
+        )
     } else if state.phase == PointerPhase::Hovered {
-        (Token::HOVER, Token::INPUT_BORDER_HOVER, Token::TEXT_PRIMARY)
+        (
+            Token::CONTROL_HOVER,
+            Token::INPUT_BORDER_HOVER,
+            Token::TEXT_PRIMARY,
+        )
     } else {
         (
             // 常态常显；卡片悬停/聚焦仅抬升对比并给 `CONTROL_HOVER` 底，绝不隐藏。
@@ -1084,8 +1092,10 @@ pub fn emit_read_only_input(
         Token::CONTROL_DISABLED_BG
     } else if desc.copied {
         Token::SUCCESS_SOFT
+    } else if state.phase == PointerPhase::Pressed {
+        Token::CONTROL_PRESSED
     } else if state.phase == PointerPhase::Hovered {
-        Token::HOVER
+        Token::CONTROL_HOVER
     } else {
         Token::CONTROL_FILL
     };
@@ -1576,5 +1586,36 @@ mod tests {
         );
         assert!(!outcome.is_animating);
         assert!((outcome.progress - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn copy_button_uses_control_hover_and_control_pressed_tokens() {
+        let desc = CopyButtonDesc::new(Rect::new(0.0, 0.0, 96.0, 32.0));
+        let hovered = emit_copy_button(
+            1,
+            &desc,
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &[],
+        );
+        let pressed = emit_copy_button(
+            1,
+            &desc,
+            ControlState {
+                phase: PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+            &[],
+        );
+        assert_eq!(
+            hovered.primitives[0].fill_token_or_uv,
+            u32::from(Token::CONTROL_HOVER.raw())
+        );
+        assert_eq!(
+            pressed.primitives[0].fill_token_or_uv,
+            u32::from(Token::CONTROL_PRESSED.raw())
+        );
     }
 }

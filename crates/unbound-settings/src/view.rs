@@ -4830,7 +4830,7 @@ pub fn render_theme_preview_card_selector(
             for (pref, preview_mode, label, card_key) in theme_cards {
                 let selected = state.appearance.theme == pref;
                 wrap.unscoped(|ui| {
-                    let is_hovered = ui.ctx.hovered == Some(card_key);
+                    let is_hovered = ui.ctx.is_hovered(card_key);
                     let is_pressed = ui.ctx.pressed == Some(card_key);
                     ui.bind_action(card_key, SettingsEvent::ThemeChanged(pref));
                     let card_intent = SemanticIntent::new(Role::RadioButton, label.to_owned())
@@ -4840,9 +4840,9 @@ pub fn render_theme_preview_card_selector(
                     let fill_token = if selected {
                         Token::PRIMARY_SOFT
                     } else if is_pressed {
-                        Token::PRESSED
+                        Token::CARD_BG_PRESSED
                     } else if is_hovered {
-                        Token::HOVER
+                        Token::CARD_BG_HOVER
                     } else {
                         Token::CARD_BG
                     };

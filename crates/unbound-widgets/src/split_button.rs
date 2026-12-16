@@ -149,7 +149,7 @@ pub fn emit_split_button_with_glyphs(
         }
     } else if control.phase == PointerPhase::Pressed || state.main_pressed {
         // SplitButtonBackgroundPressed = ControlFillColorTertiary。
-        Token::SURFACE_SUNKEN
+        Token::CONTROL_PRESSED
     } else if control.phase == PointerPhase::Hovered {
         // SplitButtonBackgroundPointerOver = ControlFillColorSecondary。
         Token::CONTROL_HOVER
@@ -187,7 +187,7 @@ pub fn emit_split_button_with_glyphs(
         if accent {
             Token::PRIMARY_PRESSED
         } else {
-            Token::SURFACE_SUNKEN
+            Token::CONTROL_PRESSED
         }
     } else {
         bg_token

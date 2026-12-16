@@ -107,14 +107,14 @@ pub fn emit_hyperlink_button(
     let z = desc.z;
     let disabled = control.disabled || desc.disabled;
 
-    // HyperlinkButtonBackground：静息透明，悬停 `ControlFillColorSecondary`，
-    // 按下 `ControlFillColorTertiary`，禁用透明。
+    // HyperlinkButtonBackground：静息透明，悬停 `SubtleFillColorSecondary`（HOVER），
+    // 按下 `SubtleFillColorTertiary`（PRESSED），禁用透明。
     let fill = if disabled {
         Token::NONE
     } else {
         match control.phase {
-            PointerPhase::Pressed => Token::SURFACE_SUNKEN,
-            PointerPhase::Hovered => Token::CONTROL_HOVER,
+            PointerPhase::Pressed => Token::PRESSED,
+            PointerPhase::Hovered => Token::HOVER,
             PointerPhase::Idle => Token::NONE,
         }
     };
@@ -270,8 +270,8 @@ mod tests {
             &mut [],
         );
         assert_eq!(background(&idle), Token::NONE.raw());
-        assert_eq!(background(&hovered), Token::CONTROL_HOVER.raw());
-        assert_eq!(background(&pressed), Token::SURFACE_SUNKEN.raw());
+        assert_eq!(background(&hovered), Token::HOVER.raw());
+        assert_eq!(background(&pressed), Token::PRESSED.raw());
     }
 
     #[test]
