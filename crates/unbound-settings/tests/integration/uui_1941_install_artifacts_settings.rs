@@ -52,7 +52,7 @@ fn sample_artifacts() -> Vec<InstallArtifactDescriptor> {
             description: LocalizedText::new("Start Menu fallback desc"),
         },
         InstallArtifactDescriptor {
-            id: "system.path".to_owned(),
+            id: "integration.path".to_owned(),
             category: InstallArtifactCategory::SystemIntegration,
             kind: InstallArtifactKind::Toggle,
             state: InstallArtifactStatus::Missing,
@@ -229,7 +229,7 @@ fn dual_layer_i18n_seven_locales_and_cross_locale_search() {
     );
     assert_eq!(
         InstallArtifactsStrings::for_locale(Locale::FrFr).btn_recheck,
-        "Revérifier"
+        "Vérifier à nouveau"
     );
 
     let active = state_with_scope(InstallScope::PerUser, false);
@@ -240,7 +240,7 @@ fn dual_layer_i18n_seven_locales_and_cross_locale_search() {
     );
     assert_eq!(
         active.install_artifacts.artifacts[0].resolved_label(Locale::DeDe),
-        "Desktopverknüpfung"
+        "Desktop-Verknüpfung"
     );
     // 未知扩展产物消费协议 LocalizedText，未覆盖语种回退 en。
     let ext = &active.install_artifacts.artifacts[3];
@@ -355,7 +355,7 @@ fn windows_per_machine_staged_batch_and_uac_cancel_preserves_drafts() {
     apply_event(
         &mut state,
         &SettingsEvent::InstallArtifactSetEnabled {
-            id: "system.path".to_owned(),
+            id: "integration.path".to_owned(),
             enabled: true,
         },
     );
@@ -374,7 +374,7 @@ fn windows_per_machine_staged_batch_and_uac_cancel_preserves_drafts() {
             operations: vec![
                 InstallArtifactOperation::new("shortcut.desktop", InstallArtifactAction::Disable),
                 InstallArtifactOperation::new("shortcut.start_menu", InstallArtifactAction::Repair),
-                InstallArtifactOperation::new("system.path", InstallArtifactAction::Enable),
+                InstallArtifactOperation::new("integration.path", InstallArtifactAction::Enable),
             ],
         })
     );
@@ -411,6 +411,12 @@ fn linux_per_machine_readonly_blocks_mutations_and_provides_sudo_hint() {
     let mut view_state = SettingsViewState::default();
 
     assert!(state.install_artifacts.is_read_only());
+
+    // 已以 root/sudo 提权运行时（elevation_required = false）不再强制只读。
+    let mut elevated_linux = state.clone();
+    elevated_linux.install_artifacts.elevation_required = false;
+    assert!(!elevated_linux.install_artifacts.is_read_only());
+
     assert_eq!(
         state.install_artifacts.effective_readonly_command_hint(),
         DEFAULT_LINUX_READONLY_COMMAND_HINT

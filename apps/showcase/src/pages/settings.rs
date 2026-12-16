@@ -1201,8 +1201,8 @@ mod tests {
             .install_artifacts
             .artifacts
             .iter()
-            .position(|a| a.id == "path.entry")
-            .expect("path.entry artifact index");
+            .position(|a| a.id == "integration.path")
+            .expect("integration.path artifact index");
         let toggle_key = unbound_settings::settings_install_artifact_toggle_key(path_idx);
         assert_eq!(
             handle_settings_click(toggle_key, &mut state, &mut ctx, &mut updater, &bridge),
@@ -1214,7 +1214,7 @@ mod tests {
             state
                 .settings_state
                 .install_artifacts
-                .find_artifact("path.entry")
+                .find_artifact("integration.path")
                 .map(|a| a.state),
             Some(InstallArtifactStatus::Present)
         );

@@ -212,7 +212,7 @@ fn protocol_v1_rejects_unsupported_version_and_covers_all_apply_statuses() {
 
     let plan = ArtifactsApplyPlan::v1(vec![
         InstallArtifactOperation::new("shortcut.desktop", InstallArtifactAction::Enable),
-        InstallArtifactOperation::new("path.entry", InstallArtifactAction::Repair),
+        InstallArtifactOperation::new("integration.path", InstallArtifactAction::Repair),
     ]);
     let encoded = encode_apply_plan(&plan).expect("encode v1 plan");
     let decoded_plan: ArtifactsApplyPlan =

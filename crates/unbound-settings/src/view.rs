@@ -9609,11 +9609,7 @@ fn render_installation_module(
         if cat_artifacts.is_empty() {
             continue;
         }
-        let section_title = match category {
-            InstallArtifactCategory::Shortcuts => i18n.category_shortcuts,
-            InstallArtifactCategory::SystemIntegration => i18n.category_system_integration,
-            InstallArtifactCategory::Maintenance => i18n.category_maintenance,
-        };
+        let section_title = i18n.category_title(category);
         let category_icon = match category {
             InstallArtifactCategory::Shortcuts => FluentIcon::Link,
             InstallArtifactCategory::SystemIntegration => FluentIcon::Terminal,

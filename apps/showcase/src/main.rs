@@ -959,9 +959,6 @@ impl PlatformApp for Showcase {
     }
 
     fn attach_waker(&mut self, waker: std::sync::Arc<dyn Fn() + Send + Sync>) {
-        self.shell()
-            .install_artifacts
-            .set_wake_callback(Some(Arc::clone(&waker)));
         self.app.set_waker(std::sync::Arc::new(SignalWaker(waker)));
     }
 

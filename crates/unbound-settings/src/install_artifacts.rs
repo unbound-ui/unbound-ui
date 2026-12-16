@@ -27,10 +27,10 @@ pub const BUILTIN_ARTIFACT_KEY_DESKTOP_SHORTCUT: &str = "artifact.shortcut.deskt
 pub const BUILTIN_ARTIFACT_KEY_START_MENU_SHORTCUT: &str = "artifact.shortcut.start_menu";
 
 /// 已知内置安装产物 i18n 键：环境变量 PATH 条目。
-pub const BUILTIN_ARTIFACT_KEY_PATH_ENTRY: &str = "artifact.path_entry";
+pub const BUILTIN_ARTIFACT_KEY_PATH_ENTRY: &str = "artifact.integration.path";
 
 /// 已知内置安装产物 i18n 键：文件关联。
-pub const BUILTIN_ARTIFACT_KEY_FILE_ASSOCIATIONS: &str = "artifact.file_associations";
+pub const BUILTIN_ARTIFACT_KEY_FILE_ASSOCIATIONS: &str = "artifact.integration.file_associations";
 
 /// 安装作用域（决定即点即用、Windows 单次 UAC 批量提交或 Linux 只读降级策略）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -305,10 +305,12 @@ impl InstallArtifactsState {
         matches!(self.scope, InstallScope::PerMachine) && self.elevation_supported
     }
 
-    /// 是否处于 Linux `PerMachine` 只读降级模式（不支持图形提权）。
+    /// 是否处于 Linux `PerMachine` 只读降级模式（需要提权但不支持图形提权）。
     #[must_use]
     pub const fn is_read_only(&self) -> bool {
-        matches!(self.scope, InstallScope::PerMachine) && !self.elevation_supported
+        matches!(self.scope, InstallScope::PerMachine)
+            && self.elevation_required
+            && !self.elevation_supported
     }
 
     /// 是否存在尚未提交的草稿变更。
@@ -820,7 +822,7 @@ pub fn resolve_builtin_artifact_i18n(key: &str, locale: Locale) -> Option<(&'sta
             Locale::DeDe => ("Startmenü-Verknüpfung", "Einen Eintrag im Startmenü oder App-Starter erstellen"),
             Locale::FrFr => ("Raccourci du menu Démarrer", "Créer une entrée dans le menu Démarrer ou le lanceur"),
         }),
-        BUILTIN_ARTIFACT_KEY_PATH_ENTRY | "artifact.path" => Some(match locale {
+        BUILTIN_ARTIFACT_KEY_PATH_ENTRY | "artifact.path_entry" | "artifact.path" => Some(match locale {
             Locale::EnUs => ("Add to PATH", "Make command-line tools available from any terminal"),
             Locale::ZhCn => ("添加到环境变量 PATH", "允许在任意终端中直接调用命令行工具"),
             Locale::ZhTw => ("加入環境變數 PATH", "允許在任意終端機中直接呼叫命令列工具"),
@@ -829,7 +831,9 @@ pub fn resolve_builtin_artifact_i18n(key: &str, locale: Locale) -> Option<(&'sta
             Locale::DeDe => ("Zu PATH hinzufügen", "Befehlszeilenwerkzeuge in jedem Terminal verfügbar machen"),
             Locale::FrFr => ("Ajouter au PATH", "Rendre les outils en ligne de commande accessibles depuis tout terminal"),
         }),
-        BUILTIN_ARTIFACT_KEY_FILE_ASSOCIATIONS | "artifact.file_association" => Some(match locale {
+        BUILTIN_ARTIFACT_KEY_FILE_ASSOCIATIONS
+        | "artifact.file_associations"
+        | "artifact.file_association" => Some(match locale {
             Locale::EnUs => ("File associations", "Register supported file types to open with this app"),
             Locale::ZhCn => ("文件关联", "注册支持的文件类型以使用此应用打开"),
             Locale::ZhTw => ("檔案關聯", "註冊支援的檔案類型以使用此應用程式開啟"),

@@ -128,7 +128,7 @@ impl InstallArtifactsSandboxPreset {
                     }
                     .into_descriptor(),
                     SandboxArtifactSpec {
-                        id: "path.entry",
+                        id: "integration.path",
                         category: InstallArtifactCategory::SystemIntegration,
                         kind: InstallArtifactKind::Toggle,
                         state: InstallArtifactStatus::Missing,
@@ -142,7 +142,7 @@ impl InstallArtifactsSandboxPreset {
                     }
                     .into_descriptor(),
                     SandboxArtifactSpec {
-                        id: "file.associations",
+                        id: "integration.file_associations",
                         category: InstallArtifactCategory::SystemIntegration,
                         kind: InstallArtifactKind::Toggle,
                         state: InstallArtifactStatus::Present,
@@ -194,7 +194,7 @@ impl InstallArtifactsSandboxPreset {
                     }
                     .into_descriptor(),
                     SandboxArtifactSpec {
-                        id: "path.entry",
+                        id: "integration.path",
                         category: InstallArtifactCategory::SystemIntegration,
                         kind: InstallArtifactKind::Toggle,
                         state: InstallArtifactStatus::Present,
@@ -208,7 +208,7 @@ impl InstallArtifactsSandboxPreset {
                     }
                     .into_descriptor(),
                     SandboxArtifactSpec {
-                        id: "file.associations",
+                        id: "integration.file_associations",
                         category: InstallArtifactCategory::SystemIntegration,
                         kind: InstallArtifactKind::Toggle,
                         state: InstallArtifactStatus::Drifted,
@@ -246,7 +246,7 @@ impl InstallArtifactsSandboxPreset {
                     }
                     .into_descriptor(),
                     SandboxArtifactSpec {
-                        id: "path.entry",
+                        id: "integration.path",
                         category: InstallArtifactCategory::SystemIntegration,
                         kind: InstallArtifactKind::Toggle,
                         state: InstallArtifactStatus::Drifted,
@@ -335,7 +335,7 @@ impl InstallArtifactsSandboxPreset {
         if matches!(self, Self::WindowsPerMachine) {
             // 预置两条代表性暂存草稿，直观看见盾牌批量提交栏与草稿状态。
             state.stage_toggle("shortcut.start_menu", true);
-            state.stage_repair("file.associations");
+            state.stage_repair("integration.file_associations");
             if simulate_uac_cancel {
                 state.mark_elevation_cancelled(Some(
                     "Administrator elevation was cancelled (simulated)".to_owned(),
@@ -795,7 +795,7 @@ mod tests {
         let backend =
             InstallArtifactsSandboxBackend::new(InstallArtifactsSandboxPreset::PerUser, false);
         let plan = ArtifactsApplyPlan::v1(vec![InstallArtifactOperation::new(
-            "path.entry",
+            "integration.path",
             InstallArtifactAction::Enable,
         )]);
         let res = backend.apply(&plan).expect("apply succeeds");

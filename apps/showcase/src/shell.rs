@@ -1441,7 +1441,7 @@ impl GalleryApp {
         let _ = bridge.wait_idle(std::time::Duration::from_secs(2));
         if matches!(preset, InstallArtifactsSandboxPreset::WindowsPerMachine) {
             bridge.runtime().stage_toggle("shortcut.start_menu", true);
-            bridge.runtime().stage_repair("file.associations");
+            bridge.runtime().stage_repair("integration.file_associations");
             if simulate_uac_cancel {
                 let pending = bridge.runtime().snapshot().pending_operations_vec();
                 let _ = bridge.runtime().apply_operations(pending);
