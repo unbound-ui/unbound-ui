@@ -137,6 +137,13 @@ impl Application for ShowcaseWindowApp {
             Self::Standalone(app) => app.restore_state(state, snapshot),
         }
     }
+
+    fn on_app_exit(&mut self, state: &mut Self::State, ctx: &mut AppContext) {
+        match self {
+            Self::Gallery(app) => Application::on_app_exit(&mut **app, state, ctx),
+            Self::Standalone(app) => Application::on_app_exit(&mut **app, state, ctx),
+        }
+    }
 }
 
 impl GalleryApp {
@@ -939,6 +946,10 @@ impl Application for GalleryApp {
         });
         view.push_atlas_uploads(demo_uploads.into_iter().chain(glyph_uploads));
     }
+
+    fn on_app_exit(&mut self, _state: &mut Self::State, _ctx: &mut AppContext) {
+        let _ = self.updater.on_exit();
+    }
 }
 
 impl GalleryApp {
@@ -1244,7 +1255,7 @@ impl GalleryApp {
                             .push_log(format!("Menu: Heartbeat Stall -> {stalled}"));
                     }
                     crate::tray::MENU_QUIT => {
-                        ctx.push_window_command(RuntimeWindowCommand::Close);
+                        ctx.exit_app();
                         self.state.tray.push_log("Menu: Quit Showcase");
                     }
                     _ => {
@@ -1306,7 +1317,7 @@ impl GalleryApp {
                     self.open_updates_settings();
                 }
                 crate::updater::BannerActionOutcome::RequestAppExit(_) => {
-                    ctx.push_window_command(RuntimeWindowCommand::Close);
+                    ctx.exit_app();
                 }
             }
             return true;
@@ -1367,7 +1378,7 @@ impl GalleryApp {
                 }
             }
             unbound_updater_ui::BridgeHostAction::RequestAppExitAfterHandoff(_) => {
-                ctx.push_window_command(RuntimeWindowCommand::Close);
+                ctx.exit_app();
             }
         }
     }

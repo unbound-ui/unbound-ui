@@ -293,9 +293,14 @@ fn tray_events_drive_theme_navigation_window_toggle_and_event_log() {
 
     assert!(!backend.simulate_menu_command(tray_id, MENU_QUIT));
     let _ = rt.drain_tray_events();
+    let quit_cmds = rt.drain_window_commands();
     assert!(
-        rt.drain_window_commands().contains(&WindowCommand::Close),
-        "Quit menu command must enqueue WindowCommand::Close"
+        quit_cmds.contains(&WindowCommand::ExitApp),
+        "Quit menu command must enqueue WindowCommand::ExitApp"
+    );
+    assert!(
+        !quit_cmds.contains(&WindowCommand::Close),
+        "Quit menu command must not enqueue single-window WindowCommand::Close"
     );
 }
 

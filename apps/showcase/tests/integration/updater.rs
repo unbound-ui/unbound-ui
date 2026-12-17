@@ -320,7 +320,11 @@ fn live_updater_check_download_banner_badge_and_on_exit_handoff() {
         .sync_to_settings(app.state.settings_controller.view_state_mut());
 
     assert!(matches!(
-        app.state.settings_controller.view_state().updates_runtime.phase,
+        app.state
+            .settings_controller
+            .view_state()
+            .updates_runtime
+            .phase,
         UpdatePhaseState::Available {
             ref target_version,
             ..
@@ -388,7 +392,11 @@ fn live_updater_check_download_banner_badge_and_on_exit_handoff() {
     );
 
     assert!(matches!(
-        app.state.settings_controller.view_state().updates_runtime.phase,
+        app.state
+            .settings_controller
+            .view_state()
+            .updates_runtime
+            .phase,
         UpdatePhaseState::ReadyToRestart {
             ref target_version,
             ..
@@ -512,4 +520,157 @@ fn linux_tray_theme_icon_and_desktop_entry_align_with_unbound_ui() {
         fs::read_to_string(&desktop_path).expect("read unbound-ui-showcase.desktop");
     assert!(desktop_content.contains("Icon=unbound-ui"));
     assert!(desktop_content.contains("Exec=showcase"));
+}
+
+fn stage_update_to_ready_to_restart(app: &mut GalleryApp) {
+    {
+        let (store, vs, _) = app.state.settings_controller.parts_mut();
+        let _ = app
+            .updater
+            .handle_settings_event(&SettingsEvent::UpdateCheckRequested, store, vs);
+    }
+    assert!(
+        app.updater.runtime().wait_for_idle(Duration::from_secs(5)),
+        "check_for_updates worker should settle"
+    );
+    let _ = app
+        .updater
+        .sync_to_settings(app.state.settings_controller.view_state_mut());
+    assert!(matches!(
+        app.state
+            .settings_controller
+            .view_state()
+            .updates_runtime
+            .phase,
+        UpdatePhaseState::Available { .. }
+    ));
+
+    {
+        let (store, vs, _) = app.state.settings_controller.parts_mut();
+        let _ =
+            app.updater
+                .handle_settings_event(&SettingsEvent::UpdateDownloadRequested, store, vs);
+    }
+    assert!(
+        app.updater.runtime().wait_for_idle(Duration::from_secs(5)),
+        "download_update worker should settle"
+    );
+    let _ = app
+        .updater
+        .sync_to_settings(app.state.settings_controller.view_state_mut());
+    assert!(matches!(
+        app.state
+            .settings_controller
+            .view_state()
+            .updates_runtime
+            .phase,
+        UpdatePhaseState::ReadyToRestart { .. }
+    ));
+}
+
+#[test]
+fn showcase_updater_restart_entrypoints_enqueue_exit_app_and_multi_window_gallery_runs_on_app_exit()
+{
+    use std::sync::Arc;
+    use unbound_app::prelude::{
+        AppEvent, AppRuntime, MockTrayBackend, MultiWindowCoordinator, Vec2, WindowCommand,
+        WindowConfig, WindowId,
+    };
+
+    // 1. 设置页更新「立即重启」（BridgeHostAction::RequestAppExitAfterHandoff）后置位幂等标记，
+    //    随后的 on_app_exit 钩子不得重复拉起第二个外部更新器。
+    let temp_settings = TempDir::new("settings-restart-exit-app");
+    let (updater_settings, launched_settings) = build_test_updater(&temp_settings, "9.9.1", false);
+    let mut app_settings = GalleryApp::new();
+    app_settings.set_updater(updater_settings);
+    stage_update_to_ready_to_restart(&mut app_settings);
+
+    let mut rt_settings = AppRuntime::with_tray_backend(
+        app_settings,
+        Vec2::new(1280.0, 820.0),
+        Arc::new(MockTrayBackend::new()),
+    );
+    rt_settings.application_mut().state.active_page = showcase::pages::PageId::Settings;
+    let _ = rt_settings.frame(0.0);
+    let restart_outcome = {
+        let app = rt_settings.application_mut();
+        let (store, vs, _) = app.state.settings_controller.parts_mut();
+        app.updater
+            .handle_settings_event(&SettingsEvent::UpdateRestartNowRequested, store, vs)
+    };
+    assert!(matches!(
+        restart_outcome,
+        unbound_updater_ui::BridgeEventOutcome::HostAction(
+            unbound_updater_ui::BridgeHostAction::RequestAppExitAfterHandoff(_)
+        )
+    ));
+    assert_eq!(launched_settings.lock().unwrap().len(), 1);
+    rt_settings.invoke_on_app_exit();
+    assert_eq!(launched_settings.lock().unwrap().len(), 1);
+
+    // 2. 横幅「立即重启」（BannerActionOutcome::RequestAppExit）在真实点击路径下发出 ExitApp。
+    let temp_banner = TempDir::new("banner-restart-exit-app");
+    let (updater_banner, launched_banner) = build_test_updater(&temp_banner, "9.9.2", false);
+    let mut app_banner = GalleryApp::new();
+    app_banner.set_updater(updater_banner);
+    stage_update_to_ready_to_restart(&mut app_banner);
+
+    let mut rt_banner = AppRuntime::with_tray_backend(
+        app_banner,
+        Vec2::new(1280.0, 820.0),
+        Arc::new(MockTrayBackend::new()),
+    );
+    let _ = rt_banner.frame(0.0);
+    let banner_primary_node = update_banner_primary_node(target::id(Target::ShellUpdateBanner));
+    let _ = rt_banner.dispatch(AppEvent::Click {
+        node: banner_primary_node,
+        pos: Vec2::new(640.0, 64.0),
+        count: 1,
+    });
+    let banner_cmds = rt_banner.drain_window_commands();
+    assert!(
+        banner_cmds.contains(&WindowCommand::ExitApp),
+        "update banner Restart Now must enqueue WindowCommand::ExitApp"
+    );
+    assert!(
+        !banner_cmds.contains(&WindowCommand::Close),
+        "update banner Restart Now must not enqueue single-window WindowCommand::Close"
+    );
+    assert_eq!(launched_banner.lock().unwrap().len(), 1);
+
+    // 3. 多窗口 ShowcaseWindowApp::Gallery 在协调器收到 ExitApp 时，经 Application::on_app_exit
+    //    接通 apply_on_exit 延迟更新交接并关闭全部窗口。
+    let temp_mw = TempDir::new("mw-gallery-on-app-exit");
+    let (updater_mw, launched_mw) = build_test_updater(&temp_mw, "9.9.3", true);
+    let mut gallery = GalleryApp::new();
+    gallery.set_updater(updater_mw);
+    stage_update_to_ready_to_restart(&mut gallery);
+
+    let mut primary_opt = Some(gallery);
+    let primary_cfg = WindowConfig::default().with_title("Showcase Primary");
+    let mut coord = MultiWindowCoordinator::new(
+        primary_cfg.clone(),
+        move |_: WindowId, _cfg: &WindowConfig| {
+            let app = primary_opt.take().expect("primary gallery app");
+            showcase::runtime_app::ShowcaseWindowApp::Gallery(Box::new(app))
+        },
+    );
+    let main_id = WindowId(1);
+    coord.register_headless_window(main_id, primary_cfg);
+    assert_eq!(launched_mw.lock().unwrap().len(), 0);
+
+    coord
+        .registry_mut()
+        .get_mut(main_id)
+        .expect("main")
+        .runtime
+        .exit_app();
+    let closed = coord.route_window_commands(main_id);
+    assert_eq!(closed, vec![main_id]);
+    assert!(coord.registry().is_empty());
+    assert_eq!(
+        launched_mw.lock().unwrap().len(),
+        1,
+        "multi-window ShowcaseWindowApp::Gallery must trigger apply_on_exit handoff via on_app_exit"
+    );
 }

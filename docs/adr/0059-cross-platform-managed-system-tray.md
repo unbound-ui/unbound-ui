@@ -46,3 +46,8 @@
 - `ADR-0014` 中「系统托盘图标」的“非框架缺陷”裁决由本 ADR 局部修订；任务栏进度与托盘气泡通知维持原裁决不变。
 - `unbound-platform` 托盘模块需移除进程全局静态状态并引入可注入后端接缝，以消除 `*_for_test` 静态钩子并支撑 L2 无头并发测试。
 - 宿主在 Windows 与 Linux 下可共享同一套声明式托盘菜单与心跳急救契约，同时 `apps/showcase` 成为框架首个内置真实消费者。
+
+## 演进补充（2026-12-17）：托盘退出与多窗口 `WindowCommand::ExitApp` 契约
+
+- 在多窗口叠加 `WindowClosePolicy::HideToTray` 场景下，托盘右键“退出应用（Quit）”及自更新“立即重启”不得复用单窗 `WindowCommand::Close`（否则仅销毁主窗与挂载其上的 `ManagedTrayHost`，其余标准窗继续存活造成托盘消失但进程未退出的孤立态）。
+- 统一经由 `AppContext::exit_app()` 发出 `WindowCommand::ExitApp`：跳过所有窗口的 `HideToTray` 拦截，按“非主窗先、主窗最后”触发 `Application::on_app_exit` 后返回 `Flow::Exit`，由平台事件循环与协调器 `Drop` 完整销毁全部窗口与托管托盘。
