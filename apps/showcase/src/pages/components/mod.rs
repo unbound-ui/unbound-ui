@@ -33,7 +33,7 @@ pub mod update_sandbox;
 pub const COMPONENTS_INFO: PageInfo = PageInfo {
     title: "Component gallery",
     short: "All Components",
-    description: "All 232 standard components, each listed in the sidebar and painted by its genuine unbound-widgets emitter with a real hit region, semantic node, and interactive knobs.",
+    description: "All 233 standard components, each listed in the sidebar and painted by its genuine unbound-widgets emitter with a real hit region, semantic node, and interactive knobs.",
     crates: &["unbound-widgets"],
     keywords: "component gallery catalog emitter coverage widget showcase every control tooltip",
 };
@@ -218,6 +218,7 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::MultiSplit
         | WidgetCatalogId::Dock
         | WidgetCatalogId::ExpanderGroup
+        | WidgetCatalogId::PanelStack
         | WidgetCatalogId::Expander
         | WidgetCatalogId::SettingsCard
         | WidgetCatalogId::SettingsExpander
@@ -995,6 +996,9 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::TransferStage => {
             "view.add(ui_key!(\"transfer_stage\"), TransferStageDesc::default_parity(rect));"
         }
+        WidgetCatalogId::PanelStack => {
+            "view.panel_stack(PanelStackConfig::new(UiStateScope::session(\"sidebar\")), |s| { s.panel(item, |v| { ... }); });"
+        }
     }
 }
 
@@ -1300,6 +1304,7 @@ define_showcase_components! {
     CopyButton => "Copy button", "Always-visible low-contrast copy affordance with a 40px card gutter and success feedback.", 240.0,
     WizardSteps => "Wizard steps", "Connected circular step nodes with completed, current, upcoming and error semantics.", 260.0,
     TransferStage => "Transfer stage", "Isometric Fluent depth-stack transfer portal for installation, migration and backup flows.", 260.0,
+    PanelStack => "PanelStack", "Fluent 2 vertical collapsible and reorderable panel stack with Intrinsic/Flex sizing, Alt+Click solo/invert, and context menu.", 380.0,
 }
 
 /// 按激活语言返回目录组件的侧边栏与卡片标题。
@@ -1545,6 +1550,7 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::CopyButton => "复制按钮 (CopyButton)",
         WidgetCatalogId::WizardSteps => "向导进度步进 (WizardSteps)",
         WidgetCatalogId::TransferStage => "景深迁移舞台 (TransferStage)",
+        WidgetCatalogId::PanelStack => "垂直折叠面板栈 (PanelStack)",
     }
 }
 
@@ -1817,6 +1823,9 @@ pub const fn component_description_localized(
         WidgetCatalogId::TransferStage => {
             "Fluent 景深叠层迁移流转舞台，呈现双端三层玻璃文件夹、扫描光桥、弧线文件流与速率通道状态。"
         }
+        WidgetCatalogId::PanelStack => {
+            "Fluent 2 垂直可折叠、可拖拽排序面板栈，支持固定/弹性混排、Alt+Click 独奏反转、右侧独立操作槽与右键开关菜单。"
+        }
     }
 }
 
@@ -2080,6 +2089,9 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::WizardSteps => "向导 步骤 进度 步进 流程 wizard steps stepper progress",
         WidgetCatalogId::TransferStage => {
             "迁移 流转 舞台 景深 传输 同步 安装 备份 transfer stage migration portal"
+        }
+        WidgetCatalogId::PanelStack => {
+            "面板栈 折叠 排序 侧栏 检视器 panel stack collapsible reorderable sidebar inspector"
         }
     }
 }

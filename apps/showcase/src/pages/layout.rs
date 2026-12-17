@@ -182,7 +182,36 @@ let outcome = mgr.switch_space_in_place(&ws, &history, snaps, design)?;"#,
     ],
     DemoKind::WorkspaceSpaces,
 )
-.with_height(320.0)];
+.with_height(320.0),
+ExampleDef::new(
+    "Vertical collapsible & reorderable PanelStack",
+    "Mixed Intrinsic property panel and Flex scrollable list panels, isolated header_trailing count badge and + action, right-click context menu with host items and keep-open Single-Expand switch, Alt+Left Click solo/invert, drag reorder overlays, and live Sidebar/Card + density switching.",
+    &[
+        "unbound-widgets/src/panel_stack.rs",
+        "unbound-app/src/panel_stack.rs",
+    ],
+    r#"view.panel_stack(
+    PanelStackConfig::new(UiStateScope::persistent(PersistKey::new("inspector/stack")))
+        .with_variant(PanelStackVariant::Sidebar)
+        .with_density(PanelStackDensity::Balanced),
+    |stack| {
+        stack.panel(PanelStackItem::new("properties", "Properties"), |v| { ... });
+        stack.panel_with_trailing(
+            PanelStackItem::new("layers", "Scene Layers").with_sizing(PanelSizing::flex()),
+            trailing_badge_and_add,
+            layers_list,
+        );
+    },
+);"#,
+    "Interactive Fluent 2 PanelStack supporting click collapse, Alt+Click solo/invert, right-click menu with Single-Expand switch, >4dp drag reorder, and isolated header_trailing actions.",
+    &[
+        KnobSpec::segmented("Variant", &["Sidebar", "Card"], 0),
+        KnobSpec::segmented("Density", &["Compact", "Balanced", "Spacious"], 1),
+        KnobSpec::toggle("Single-Expand", false),
+    ],
+    DemoKind::PanelStack,
+)
+.with_height(480.0)];
 
 /// 弹性布局或盒模型。
 pub fn flex(ctx: &mut DemoCtx<'_, '_>, box_model: bool) {
@@ -2104,4 +2133,424 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
             if flyout_dragging { active_handle } else { None },
         );
     }
+}
+
+/// `DragDrop` 页卡 2（`panel_stack`）索引常量。
+pub const PANEL_STACK_CARD: u8 = 2;
+
+/// `panel_stack` 演示交互部件 ID 基准：面板标题栏左侧主热区（`10..20`）。
+pub const PANEL_STACK_HEADER_BASE: u16 = 10;
+
+/// `panel_stack` 演示交互部件 ID 基准：面板标题栏右侧 `header_trailing` `+` 按钮（`30..40`）。
+pub const PANEL_STACK_TRAILING_ADD_BASE: u16 = 30;
+
+/// `panel_stack` 演示宿主追加右键菜单项标识：新增图层。
+pub const PANEL_STACK_HOST_ADD_LAYER: &str = "showcase.panel_stack.add_layer";
+
+/// `panel_stack` 演示宿主追加右键菜单项标识：检视当前面板。
+pub const PANEL_STACK_HOST_INSPECT: &str = "showcase.panel_stack.inspect";
+
+/// 垂直可折叠、可排序面板栈交互演示（`DemoKind::PanelStack`）。
+pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
+    use unbound_app::{PanelBodySlotHeight, PanelLayoutInput, compute_panel_stack_layout};
+    use unbound_theme::Token;
+    use unbound_widgets::panel_stack::{
+        DragHandleVisibility, PANEL_STACK_CARD_GAP, PanelStackHeaderWidget, PanelStackVariant,
+        emit_panel_stack_header,
+    };
+    use unbound_widgets::reorder::DropPlacement;
+
+    let rect = ctx.rect;
+    let palette = *ctx.canvas.palette;
+    let locale = ctx.state.locale;
+    let demo = &ctx.state.demo.panel_stack;
+    let variant = demo.variant;
+    let density = demo.density;
+    let ordered = demo.ordered_items();
+
+    // 顶部提示与实时状态条（含 Alt+Left Click 与右键提示）。
+    let bar = Rect::new(
+        rect.origin.x + 12.0,
+        rect.origin.y + 8.0,
+        rect.width() - 24.0,
+        28.0,
+    );
+    ctx.canvas
+        .rect(bar, 4.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
+    let hint_text = locale.pick(
+        "Alt+Click header: Solo/Invert · Right-click: Menu · Drag >4dp: Reorder",
+        "Alt+左键标题：独奏/反转 · 右键：开关菜单 · 拖过 4dp：排序",
+    );
+    ctx.canvas.text(
+        hint_text,
+        Rect::new(
+            bar.origin.x + 10.0,
+            bar.origin.y,
+            bar.width() * 0.56,
+            bar.height(),
+        ),
+        10.0,
+        palette.text,
+        AlignX::Start,
+        AlignY::Center,
+    );
+    ctx.canvas.text(
+        &demo.last_action,
+        Rect::new(
+            bar.origin.x + bar.width() * 0.56,
+            bar.origin.y,
+            bar.width() * 0.44 - 10.0,
+            bar.height(),
+        ),
+        9.5,
+        palette.primary,
+        AlignX::End,
+        AlignY::Center,
+    );
+
+    // 主演示容器（居中模拟侧栏检视器容器）。
+    let stage = Rect::new(
+        rect.origin.x + 12.0,
+        bar.max().y + 8.0,
+        rect.width() - 24.0,
+        (rect.max().y - bar.max().y - 16.0).max(200.0),
+    );
+    ctx.canvas
+        .rect(stage, 4.0, palette.stage_bg, palette.stage_grid, 1.0, 0.0);
+
+    let stack_w = (stage.width() - 28.0).min(460.0);
+    let stack_x = stage.origin.x + (stage.width() - stack_w) * 0.5;
+    let stack_top = stage.origin.y + 10.0;
+    let stack_h = (stage.height() - 20.0).max(160.0);
+    let stack_bounds = Rect::new(stack_x, stack_top, stack_w, stack_h);
+    if variant == PanelStackVariant::Sidebar {
+        ctx.canvas.rect(
+            stack_bounds,
+            4.0,
+            palette.card_bg,
+            palette.card_border,
+            1.0,
+            0.0,
+        );
+    }
+
+    let header_h = density.header_height();
+    let gap = if variant == PanelStackVariant::Card {
+        PANEL_STACK_CARD_GAP
+    } else {
+        0.0
+    };
+
+    // 使用真实混合高度求解器分配 Intrinsic + Flex 内容体高度。
+    let layout_inputs: Vec<PanelLayoutInput> = ordered
+        .iter()
+        .map(|item| {
+            let expanded = demo.stack.is_expanded(item);
+            let measured = match item.id.as_str() {
+                "properties" => Some(82.0),
+                "pinned" => Some(44.0),
+                _ => None,
+            };
+            PanelLayoutInput {
+                id: item.id.clone(),
+                sizing: item.sizing,
+                progress: if expanded { 1.0 } else { 0.0 },
+                should_build_body: expanded || !item.collapsible,
+                measured_body_height: measured,
+            }
+        })
+        .collect();
+    let plan = compute_panel_stack_layout(stack_h, header_h, gap, &layout_inputs);
+
+    let mut rects_out: Vec<(String, Rect)> = Vec::with_capacity(ordered.len());
+    let mut cursor_y = stack_top;
+    let dragging_source = demo.stack.drag.source_id().map(str::to_owned);
+    let active_drop = demo.stack.drag.drop_target().cloned();
+
+    for (idx, item) in ordered.iter().enumerate() {
+        let expanded = demo.stack.is_expanded(item);
+        let body_h = match plan.body_heights.get(idx).copied() {
+            Some(PanelBodySlotHeight::Fixed { slot_height, .. }) => slot_height,
+            Some(PanelBodySlotHeight::Auto { min_height, .. }) => min_height.unwrap_or(44.0),
+            Some(PanelBodySlotHeight::Skipped) | None => 0.0,
+        };
+        let panel_h = (header_h + body_h).min((stack_bounds.max().y - cursor_y).max(0.0));
+        if panel_h < 8.0 {
+            break;
+        }
+        let panel_rect = Rect::new(stack_x, cursor_y, stack_w, panel_h);
+        rects_out.push((item.id.clone(), panel_rect));
+
+        // 标题栏物理分槽：右侧为计数徽章 + `+` 按钮，左侧为独立折叠/拖拽主热区。
+        let trailing_count = demo.trailing_count(&item.id);
+        let trailing_w = if trailing_count.is_some() { 64.0 } else { 0.0 };
+        let hdr_main_r = Rect::new(
+            stack_x,
+            cursor_y,
+            (stack_w - trailing_w).max(80.0),
+            header_h,
+        );
+        let hdr_node = ctx.part(PANEL_STACK_HEADER_BASE + idx as u16);
+        let hdr_state = ctx.canvas.control_state(hdr_node, false, expanded);
+        let is_dragging_this =
+            dragging_source.as_deref() == Some(item.id.as_str()) && demo.stack.drag.is_dragging();
+        let desc = PanelStackHeaderWidget::from_item(item, expanded)
+            .with_density(density)
+            .with_variant(variant)
+            .with_dragging(is_dragging_this)
+            .with_drag_handle_visibility(DragHandleVisibility::Always)
+            .with_position_in_set(idx + 1, ordered.len());
+        let title_x = hdr_main_r.origin.x + density.horizontal_padding() + 40.0;
+        let title_r = Rect::new(
+            title_x,
+            hdr_main_r.origin.y,
+            (hdr_main_r.max().x - title_x - 8.0).max(24.0),
+            hdr_main_r.height(),
+        );
+        let (title_glyphs, _) = ctx.canvas.layout_text(
+            &item.title,
+            title_r,
+            density.title_font_size(),
+            AlignX::Start,
+            AlignY::Center,
+        );
+        let hdr_out =
+            emit_panel_stack_header(hdr_node, &desc, hdr_main_r, hdr_state, &title_glyphs);
+        ctx.canvas.control_output(hdr_node, &hdr_out);
+
+        if let Some(count) = trailing_count {
+            let badge_r = Rect::new(
+                hdr_main_r.max().x + 4.0,
+                cursor_y + (header_h - 18.0) * 0.5,
+                26.0,
+                18.0,
+            );
+            ctx.canvas
+                .rect(badge_r, 4.0, palette.primary_soft, 0, 0.0, 0.0);
+            ctx.canvas.text(
+                &count.to_string(),
+                badge_r,
+                10.0,
+                palette.primary,
+                AlignX::Center,
+                AlignY::Center,
+            );
+            let add_r = Rect::new(
+                badge_r.max().x + 4.0,
+                cursor_y + (header_h - 20.0) * 0.5,
+                22.0,
+                20.0,
+            );
+            let add_node = ctx.part(PANEL_STACK_TRAILING_ADD_BASE + idx as u16);
+            widgets::button(
+                ctx.canvas,
+                add_node,
+                add_r,
+                "+",
+                ButtonVariant::Subtle,
+                true,
+            );
+        }
+
+        // 面板内容体（折叠时跳过构建）。
+        let avail_body_h = (panel_rect.max().y - (cursor_y + header_h)).max(0.0);
+        if avail_body_h >= 12.0 && (expanded || !item.collapsible) {
+            let body_r = Rect::new(stack_x, cursor_y + header_h, stack_w, avail_body_h);
+            if variant == PanelStackVariant::Card {
+                ctx.canvas
+                    .rect(body_r, 4.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+            } else {
+                ctx.canvas.rect(
+                    Rect::new(body_r.origin.x, body_r.max().y - 1.0, body_r.width(), 1.0),
+                    0.0,
+                    palette.card_border,
+                    0,
+                    0.0,
+                    0.0,
+                );
+            }
+
+            match item.id.as_str() {
+                "properties" => {
+                    let rows = [
+                        ("Position", "X 128.0 · Y 64.0 · Z 0.0"),
+                        ("Sizing", "Intrinsic (min 68dp, max 110dp)"),
+                        ("Surface", "Fluent 2 · Opacity 100%"),
+                    ];
+                    for (r_idx, (k, v)) in rows.iter().enumerate() {
+                        let y = body_r.origin.y + 6.0 + r_idx as f32 * 22.0;
+                        if y + 18.0 > body_r.max().y {
+                            break;
+                        }
+                        ctx.canvas.text(
+                            k,
+                            Rect::new(body_r.origin.x + 14.0, y, 90.0, 18.0),
+                            10.5,
+                            palette.text_muted,
+                            AlignX::Start,
+                            AlignY::Center,
+                        );
+                        ctx.canvas.text(
+                            v,
+                            Rect::new(
+                                body_r.origin.x + 110.0,
+                                y,
+                                (body_r.width() - 124.0).max(40.0),
+                                18.0,
+                            ),
+                            10.5,
+                            palette.text,
+                            AlignX::Start,
+                            AlignY::Center,
+                        );
+                    }
+                }
+                "layers" => {
+                    let row_h = 20.0;
+                    for (l_idx, layer_name) in demo.layers.iter().enumerate() {
+                        let y = body_r.origin.y + 4.0 + l_idx as f32 * row_h;
+                        if y + row_h > body_r.max().y - 2.0 {
+                            break;
+                        }
+                        let row_r = Rect::new(
+                            body_r.origin.x + 10.0,
+                            y,
+                            (body_r.width() - 20.0).max(40.0),
+                            row_h - 2.0,
+                        );
+                        if l_idx == 0 {
+                            ctx.canvas
+                                .rect(row_r, 4.0, palette.primary_soft, 0, 0.0, 0.0);
+                        }
+                        ctx.canvas.text(
+                            layer_name,
+                            Rect::new(
+                                row_r.origin.x + 8.0,
+                                row_r.origin.y,
+                                row_r.width() - 54.0,
+                                row_r.height(),
+                            ),
+                            10.5,
+                            if l_idx == 0 {
+                                palette.primary
+                            } else {
+                                palette.text
+                            },
+                            AlignX::Start,
+                            AlignY::Center,
+                        );
+                        ctx.canvas.text(
+                            "Flex",
+                            Rect::new(row_r.max().x - 42.0, row_r.origin.y, 36.0, row_r.height()),
+                            9.0,
+                            palette.text_muted,
+                            AlignX::End,
+                            AlignY::Center,
+                        );
+                    }
+                }
+                "assets" => {
+                    let row_h = 20.0;
+                    for (a_idx, asset_name) in demo.assets.iter().enumerate() {
+                        let y = body_r.origin.y + 4.0 + a_idx as f32 * row_h;
+                        if y + row_h > body_r.max().y - 2.0 {
+                            break;
+                        }
+                        ctx.canvas.text(
+                            asset_name,
+                            Rect::new(
+                                body_r.origin.x + 16.0,
+                                y,
+                                (body_r.width() - 32.0).max(40.0),
+                                row_h - 2.0,
+                            ),
+                            10.5,
+                            palette.text,
+                            AlignX::Start,
+                            AlignY::Center,
+                        );
+                    }
+                }
+                _ => {
+                    let summary = format!(
+                        "Pinned (collapsible=false) · {} panels · overflow: {}",
+                        ordered.len(),
+                        if plan.overflows_viewport {
+                            "scroll"
+                        } else {
+                            "fit"
+                        }
+                    );
+                    ctx.canvas.text(
+                        &summary,
+                        Rect::new(
+                            body_r.origin.x + 14.0,
+                            body_r.origin.y + 4.0,
+                            (body_r.width() - 28.0).max(40.0),
+                            (body_r.height() - 8.0).max(16.0),
+                        ),
+                        10.0,
+                        palette.text_muted,
+                        AlignX::Start,
+                        AlignY::Center,
+                    );
+                }
+            }
+        }
+
+        cursor_y += panel_h + gap;
+    }
+
+    // 拖拽中顶层插入指示线（2px Token::ACCENT）与紧凑幽灵条预览。
+    if demo.stack.drag.is_dragging() {
+        if let Some(target) = active_drop {
+            if let Some((_, target_r)) = rects_out.iter().find(|(id, _)| id == &target.target_id) {
+                let line_y = match target.placement {
+                    DropPlacement::Before | DropPlacement::IntoGroup => target_r.origin.y - 1.0,
+                    DropPlacement::After => target_r.max().y - 1.0,
+                };
+                let line_r = Rect::new(stack_x + 4.0, line_y, stack_w - 8.0, 2.0);
+                let mut line_out = unbound_widgets::WidgetOutput::default();
+                line_out
+                    .primitives
+                    .push(unbound_widgets::primitive::surface(
+                        line_r,
+                        0.0,
+                        Token::ACCENT,
+                        900,
+                    ));
+                ctx.canvas.control_output(0, &line_out);
+            }
+        }
+        if let Some(src_id) = dragging_source.as_deref() {
+            let ptr = demo.stack.drag.current_pointer();
+            let src_title = ordered
+                .iter()
+                .find(|it| it.id == src_id)
+                .map_or(src_id, |it| it.title.as_str());
+            let ghost_r = Rect::new(
+                (ptr.x - 92.0).clamp(stage.origin.x + 6.0, stage.max().x - 190.0),
+                (ptr.y - 14.0).clamp(stage.origin.y + 6.0, stage.max().y - 34.0),
+                184.0,
+                28.0,
+            );
+            ctx.canvas
+                .rect(ghost_r, 4.0, palette.overlay_bg, palette.primary, 1.2, 12.0);
+            ctx.canvas.text(
+                src_title,
+                Rect::new(
+                    ghost_r.origin.x + 10.0,
+                    ghost_r.origin.y,
+                    ghost_r.width() - 20.0,
+                    ghost_r.height(),
+                ),
+                11.0,
+                palette.text,
+                AlignX::Start,
+                AlignY::Center,
+            );
+        }
+    }
+
+    *demo.panel_rects.borrow_mut() = rects_out;
 }

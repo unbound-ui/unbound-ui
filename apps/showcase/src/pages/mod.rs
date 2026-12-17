@@ -1770,6 +1770,8 @@ pub enum DemoKind {
     ResizablePopups,
     DragDrop,
     WorkspaceSpaces,
+    /// 垂直可折叠、可排序面板栈交互演示。
+    PanelStack,
     VirtualList {
         metrics: bool,
     },
@@ -2041,6 +2043,10 @@ impl ExampleDef {
                 "垂直标签栏、色彩组与命名工作空间 (Workspace Spaces)",
                 "支持水平/垂直标签栏一键切换、Fluent 2 标签色彩组、右键菜单、左上角搜索浮层与命名工作空间单活切换。",
             ),
+            DemoKind::PanelStack => (
+                "垂直可折叠、可排序面板栈 (PanelStack)",
+                "固定属性面板与弹性滚动列表面板混排，支持标题栏右侧计数与 + 按钮独立交互、带宿主追加项的右键开关菜单、Alt+Left Click 独奏/反转、拖拽重排浮层及 Sidebar/Card 变体与三档密度实时切换。",
+            ),
             DemoKind::DragDrop => (
                 "可拖拽排序卡片 (Sortable Cards)",
                 "按住并拖拽任意卡片，放置目标针对四个槽位实时解析，释放鼠标时提交新排序。",
@@ -2292,6 +2298,7 @@ pub fn render_demo(ctx: &mut DemoCtx<'_, '_>, demo: DemoKind) {
         DemoKind::ResizablePopups => layout::resizable_popups(ctx),
         DemoKind::DragDrop => layout::drag_drop(ctx),
         DemoKind::WorkspaceSpaces => layout::workspace_spaces(ctx),
+        DemoKind::PanelStack => layout::panel_stack(ctx),
         DemoKind::VirtualList { metrics } => collections::virtual_list(ctx, metrics),
         DemoKind::AssetGrid => collections::asset_grid(ctx),
         DemoKind::Viewport { quadtree } => canvas::viewport(ctx, quadtree),

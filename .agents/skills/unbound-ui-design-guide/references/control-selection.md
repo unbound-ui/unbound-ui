@@ -107,7 +107,7 @@
   - 时间：`TimePicker`、`AnalogClock`
 - **布局与容器（Layout & Containers）**：
   - 基础排版：`StackPanel`、`Grid`、`WrapPanel`、`WrapLayout`、`UniformGrid`、`UniformGridLayout`、`VariableSizedWrapGrid`、`RelativePanel`、`Canvas`、`CanvasLayout`、`CanvasView`、`DockPanel`、`DockLayout`、`Viewbox`、`AspectRatioBox`、`ConstrainedBox`、`Border`、`Divider`、`ContentPresenter`、`HeaderedContentControl`、`SwitchPresenter`、`LayoutTransformControl`
-  - 分栏、折叠与停靠：`SplitView`、`TwoPaneView`、`GridSplitter`、`ContentSizer`、`PropertySizer`、`Dock`、`Expander`、`BladeView`、`FlipSide`
+  - 分栏、折叠与停靠：`SplitView`、`TwoPaneView`、`GridSplitter`、`ContentSizer`、`PropertySizer`、`Dock`、`Expander`、`PanelStack`、`BladeView`、`FlipSide`
   - 装饰与空态：`EmptyState`、`Watermark`、`NinePatch`、`Shadow`、`DropShadowPanel`、`OpacityMaskView`、`AppWindow`
 - **浮层、通知与悬浮 Chrome（Overlays & Floating Chrome，详参 [overlays-and-floating-chrome.md](overlays-and-floating-chrome.md)）**：
   - 瞬态轻关闭：`Flyout`、`MenuFlyout`、`CommandBarFlyout`、`Popconfirm`（历史 Popup 已物理移除）

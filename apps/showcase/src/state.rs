@@ -442,6 +442,121 @@ pub struct WorkspaceSpaceTab {
     pub group_color: TabGroupColor,
 }
 
+/// `DragDrop` 页卡 2（`panel_stack`）的持久化交互状态。
+///
+/// 由真实 [`unbound_widgets::panel_stack::PanelStackState`] 驱动，演示固定属性面板与
+/// 弹性滚动列表混排、标题栏右侧 `header_trailing` 计数徽章与 `+` 按钮、
+/// `Alt + Left Click` 独奏/反转、拖拽重排浮层、带宿主项的右键开关菜单，以及
+/// `Sidebar` / `Card` 双变体与三档密度实时切换。
+#[derive(Clone, Debug)]
+pub struct PanelStackDemoState {
+    /// 真实面板栈状态机（排序、展开态、互斥模式与拖拽会话）。
+    pub stack: unbound_widgets::panel_stack::PanelStackState,
+    /// 面板条目定义列表。
+    pub items: Vec<unbound_widgets::panel_stack::PanelStackItem>,
+    /// 表面变体（`Sidebar` / `Card`）。
+    pub variant: unbound_widgets::panel_stack::PanelStackVariant,
+    /// 信息密度（`Compact` / `Balanced` / `Spacious`）。
+    pub density: unbound_widgets::panel_stack::PanelStackDensity,
+    /// `Scene Layers` 弹性面板的动态图层列表。
+    pub layers: Vec<String>,
+    /// `Asset Library` 弹性面板的动态资产列表。
+    pub assets: Vec<String>,
+    /// 最近一次交互状态反馈。
+    pub last_action: String,
+    /// 上一帧各面板外框矩形（供指针拖拽命中与 `50%` 中线投放判定复用）。
+    pub panel_rects: std::cell::RefCell<Vec<(String, Rect)>>,
+}
+
+impl Default for PanelStackDemoState {
+    fn default() -> Self {
+        use unbound_icons::FluentIcon;
+        use unbound_widgets::panel_stack::{
+            PanelSizing, PanelStackDensity, PanelStackItem, PanelStackState, PanelStackVariant,
+        };
+        use unbound_widgets::shell::WidgetIcon;
+
+        let items = vec![
+            PanelStackItem::new("properties", "Properties")
+                .with_icon(WidgetIcon::fluent(FluentIcon::Settings))
+                .with_sizing(PanelSizing::intrinsic_clamped(Some(68.0), Some(110.0)))
+                .with_default_expanded(true),
+            PanelStackItem::new("layers", "Scene Layers")
+                .with_icon(WidgetIcon::fluent(FluentIcon::Layers))
+                .with_sizing(PanelSizing::flex_weighted(1.0, 92.0))
+                .with_default_expanded(true),
+            PanelStackItem::new("assets", "Asset Library")
+                .with_icon(WidgetIcon::fluent(FluentIcon::Folder))
+                .with_sizing(PanelSizing::flex_weighted(0.85, 84.0))
+                .with_default_expanded(true),
+            PanelStackItem::new("pinned", "Pinned Summary")
+                .with_icon(WidgetIcon::fluent(FluentIcon::Pin))
+                .with_sizing(PanelSizing::intrinsic_clamped(Some(42.0), Some(56.0)))
+                .with_collapsible(false)
+                .with_default_expanded(true),
+        ];
+        let mut stack = PanelStackState::new();
+        let _ = stack.sync_items(&items);
+        Self {
+            stack,
+            items,
+            variant: PanelStackVariant::Sidebar,
+            density: PanelStackDensity::Balanced,
+            layers: vec![
+                "Main Viewport".to_owned(),
+                "HUD Overlay".to_owned(),
+                "Snap Guides".to_owned(),
+                "Selection Box".to_owned(),
+            ],
+            assets: vec![
+                "Fluent 2 Icons".to_owned(),
+                "Surface Tokens".to_owned(),
+                "Typography Ramp".to_owned(),
+            ],
+            last_action: "Ready · Alt+Click solo/invert · Right-click menu · Drag >4dp".to_owned(),
+            panel_rects: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl PanelStackDemoState {
+    /// 按当前排序返回面板条目列表。
+    #[must_use]
+    pub fn ordered_items(&self) -> Vec<unbound_widgets::panel_stack::PanelStackItem> {
+        let ids = self.stack.ordered_ids(&self.items);
+        ids.into_iter()
+            .filter_map(|id| self.items.iter().find(|it| it.id == id).cloned())
+            .collect()
+    }
+
+    /// 在指定面板的 `header_trailing` `+` 按钮点击时追加条目（绝不折叠面板）。
+    pub fn add_trailing_item(&mut self, panel_id: &str) {
+        match panel_id {
+            "layers" => {
+                let idx = self.layers.len() + 1;
+                self.layers.push(format!("Layer {idx:02}"));
+                self.last_action = format!("Added Layer {idx:02} (header_trailing isolated)");
+            }
+            "assets" => {
+                let idx = self.assets.len() + 1;
+                self.assets.push(format!("Asset Pack {idx:02}"));
+                self.last_action = format!("Added Asset Pack {idx:02} (header_trailing isolated)");
+            }
+            _ => {}
+        }
+    }
+
+    /// 返回面板在 `header_trailing` 中展示的条目计数（无计数时返回 `None`）。
+    #[must_use]
+    pub fn trailing_count(&self, panel_id: &str) -> Option<usize> {
+        match panel_id {
+            "layers" => Some(self.layers.len()),
+            "assets" => Some(self.assets.len()),
+            _ => None,
+        }
+    }
+}
+
 /// `DragDrop` 页卡 1（`workspace_spaces`）的持久化交互状态。
 ///
 /// 在 `DemoState` 中持久维护真实 [`WorkspaceSpaceManager`]、各空间标签集合、活动标签索引、
@@ -784,6 +899,8 @@ pub struct DemoState {
     pub curve_editor: CurveEditorState,
     /// `DragDrop` 卡 1（`workspace_spaces`）的持久化工作空间与标签状态。
     pub workspace_spaces: WorkspaceSpacesDemoState,
+    /// `DragDrop` 卡 2（`panel_stack`）的垂直可折叠、可排序面板栈交互状态。
+    pub panel_stack: PanelStackDemoState,
     /// `Overlays` 卡 2（可缩放锚定 `Flyout` 与居中对称 `StandardModal`）的实时交互状态。
     pub resizable_popups: ResizablePopupDemoState,
 }
@@ -881,6 +998,7 @@ impl Default for DemoState {
             frame_history: VecDeque::new(),
             curve_editor: CurveEditorState::new(),
             workspace_spaces: WorkspaceSpacesDemoState::default(),
+            panel_stack: PanelStackDemoState::default(),
             resizable_popups: ResizablePopupDemoState::default(),
         }
     }
@@ -1931,6 +2049,41 @@ impl GalleryState {
                     .demo
                     .workspace_spaces
                     .select_space(value.round().max(0.0) as usize),
+                _ => {}
+            }
+        } else if page == PageId::DragDrop && card == 2 {
+            use unbound_widgets::panel_stack::{PanelStackDensity, PanelStackVariant};
+            match knob {
+                0 => {
+                    self.demo.panel_stack.variant = if value >= 0.5 {
+                        PanelStackVariant::Card
+                    } else {
+                        PanelStackVariant::Sidebar
+                    };
+                    self.demo.panel_stack.last_action =
+                        format!("Variant -> {:?}", self.demo.panel_stack.variant);
+                }
+                1 => {
+                    self.demo.panel_stack.density = match value.round().clamp(0.0, 2.0) as usize {
+                        0 => PanelStackDensity::Compact,
+                        2 => PanelStackDensity::Spacious,
+                        _ => PanelStackDensity::Balanced,
+                    };
+                    self.demo.panel_stack.last_action =
+                        format!("Density -> {:?}", self.demo.panel_stack.density);
+                }
+                2 => {
+                    let items = self.demo.panel_stack.items.clone();
+                    let _ =
+                        self.demo
+                            .panel_stack
+                            .stack
+                            .set_exclusive_mode(value >= 0.5, None, &items);
+                    self.demo.panel_stack.last_action = format!(
+                        "Single-Expand -> {}",
+                        if value >= 0.5 { "On" } else { "Off" }
+                    );
+                }
                 _ => {}
             }
         } else if page == PageId::Components
@@ -3398,6 +3551,7 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::ToggleButton
         | WidgetCatalogId::ToggleSplitButton
         | WidgetCatalogId::Expander
+        | WidgetCatalogId::PanelStack
         | WidgetCatalogId::SettingsCard
         | WidgetCatalogId::SettingsExpander
         | WidgetCatalogId::ContentDialog

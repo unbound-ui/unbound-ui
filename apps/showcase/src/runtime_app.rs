@@ -428,6 +428,7 @@ impl Application for GalleryApp {
                 pressed,
                 modifiers,
             } => {
+                self.set_alt_held(modifiers.alt);
                 if pressed {
                     if modifiers.ctrl && matches!(key, AppKey::Character('n' | 'N')) {
                         self.request_standalone_demo(StandaloneDemoKind::MultiWindow);

@@ -915,7 +915,7 @@ impl PanelStackState {
         self.pending_alt_click = modifiers.alt;
         if allow_reorder && item.draggable {
             self.pending_static_click_panel = None;
-            self.drag.begin_press(panel_id, pointer);
+            self.drag.begin_press_at(panel_id, pointer, 0);
         } else {
             self.drag.cancel();
             self.pending_static_click_panel = Some(panel_id.to_owned());
@@ -931,7 +931,7 @@ impl PanelStackState {
         pointer: Vec2,
         panel_rects: &[(String, Rect)],
     ) -> DragUpdate {
-        let update = self.drag.update_pointer(pointer);
+        let update = self.drag.update_pointer_at(pointer, 250);
         if self.drag.is_dragging() {
             let source_id = self.drag.source_id().map(ToOwned::to_owned);
             let mut resolved_target = None;
@@ -986,7 +986,7 @@ impl PanelStackState {
             };
         }
 
-        match self.drag.finish_pointer_up() {
+        match self.drag.finish_pointer_up_at(400) {
             DragFinish::None => PanelStackPointerOutcome::None,
             DragFinish::Click { item_id } => {
                 if was_alt {
