@@ -383,9 +383,14 @@ impl<A: Application> AppRuntime<A> {
                             .get(entry.node)
                             .map(|n| n.world_rect)
                             .unwrap_or(Rect::ZERO);
-                        let local_origin = (item_world_rect.origin
-                            - active_scope.scope_world_rect.origin)
-                            + active_scope.scroll_offset;
+                        // `ScrollScopeBegin` 下 Taffy 布局坐标本身已处于未滚动内容坐标系，
+                        // 仅当调用方通过 `scroll_offset_override` 传入自管虚拟滚动偏移时才需加回偏移。
+                        let local_origin = if active_scope.config.scroll_offset_override.is_some() {
+                            (item_world_rect.origin - active_scope.scope_world_rect.origin)
+                                + active_scope.scroll_offset
+                        } else {
+                            item_world_rect.origin - active_scope.scope_world_rect.origin
+                        };
                         let local_rect = Rect {
                             origin: local_origin,
                             size: item_world_rect.size,
@@ -576,6 +581,12 @@ impl<A: Application> AppRuntime<A> {
         let mut active_transform_nodes: Vec<NodeId> = Vec::new();
         let mut active_lt_scopes: Vec<(u64, Vec2)> = Vec::new();
         let mut active_lt_items: Vec<ActiveLayoutTransitionItemEmit> = Vec::new();
+        let mut active_overlay_lt_groups: Vec<(
+            u64,
+            u64,
+            unbound_widgets::layout_transition::WidgetLayoutTransitionSnapshot,
+            crate::OverlayFlipOptions,
+        )> = Vec::new();
         let mut active_popup_slide_scopes: Vec<
             Option<crate::overlay_motion::PopupSlideScopeGuard>,
         > = Vec::new();
@@ -606,6 +617,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::LayoutTransitionItemBegin { .. }
                     | WidgetSpec::LayoutTransitionItemEnd { .. }
                     | WidgetSpec::LayoutTransitionSuppress(_)
+                    | WidgetSpec::OverlayLayoutTransitionBegin { .. }
+                    | WidgetSpec::OverlayLayoutTransitionEnd { .. }
             );
             if !is_scope_entry
                 && (hidden_node_ids.contains(&entry.node) || hidden_node_keys.contains(&entry.key))
@@ -653,6 +666,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::LayoutTransitionItemBegin { .. }
                     | WidgetSpec::LayoutTransitionItemEnd { .. }
                     | WidgetSpec::LayoutTransitionSuppress(_)
+                    | WidgetSpec::OverlayLayoutTransitionBegin { .. }
+                    | WidgetSpec::OverlayLayoutTransitionEnd { .. }
             );
             let node_transform_pushed =
                 if !is_scope_spec && !active_transform_nodes.contains(&entry.node) {
@@ -737,6 +752,44 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
                 WidgetSpec::LayoutTransitionSuppress(_) => {}
+                WidgetSpec::OverlayLayoutTransitionBegin {
+                    scope_key,
+                    overlay_key,
+                    snapshot,
+                    options,
+                } => {
+                    self.layout_transitions.reconcile_overlay_widget_snapshot(
+                        *scope_key,
+                        snapshot,
+                        *options,
+                        self.ctx.viewport,
+                        self.ctx.motion_policy,
+                    );
+                    active_overlay_lt_groups.push((
+                        *scope_key,
+                        *overlay_key,
+                        (**snapshot).clone(),
+                        *options,
+                    ));
+                }
+                WidgetSpec::OverlayLayoutTransitionEnd {
+                    scope_key,
+                    overlay_key,
+                } => {
+                    if let Some(pos) = active_overlay_lt_groups
+                        .iter()
+                        .rposition(|(sk, ok, _, _)| *sk == *scope_key && *ok == *overlay_key)
+                    {
+                        let (sk, ok, snap, opts) = active_overlay_lt_groups.remove(pos);
+                        self.layout_transitions.apply_recorded_overlay_flip(
+                            sk,
+                            ok,
+                            &snap,
+                            opts,
+                            &mut self.collector,
+                        );
+                    }
+                }
                 WidgetSpec::LayoutTransitionScopeBegin { scope_key, .. } => {
                     active_lt_scopes.push((*scope_key, rect.origin));
                 }
@@ -865,7 +918,37 @@ impl<A: Application> AppRuntime<A> {
                     self.collector.end_focus_scope();
                 }
                 WidgetSpec::RawOutput(out) => {
-                    self.collector.push(entry.key, (**out).clone());
+                    let mut cloned = (**out).clone();
+                    if !active_overlay_lt_groups.is_empty() && !cloned.overlays.is_empty() {
+                        self.overlay_motion
+                            .apply_to_widget_overlays(&mut cloned, self.ctx.motion_policy);
+                        let mut matched_waves = Vec::new();
+                        for &(_, overlay_key, _, _) in &active_overlay_lt_groups {
+                            if let Some((overlay_bounds, slide_sample)) =
+                                crate::layout_transition::LayoutTransitionRuntime::inspect_widget_overlay(
+                                    &cloned,
+                                    overlay_key,
+                                )
+                            {
+                                matched_waves.push((overlay_key, overlay_bounds, slide_sample));
+                            }
+                        }
+                        let prims_start = self.collector.primitives.len();
+                        self.collector.push(entry.key, cloned);
+                        let prims_end = self.collector.primitives.len();
+                        for (overlay_key, overlay_bounds, slide_sample) in matched_waves {
+                            self.layout_transitions
+                                .record_overlay_wave(crate::OverlayFlipWave {
+                                    overlay_key,
+                                    prims_start,
+                                    prims_end,
+                                    overlay_bounds,
+                                    slide_sample,
+                                });
+                        }
+                    } else {
+                        self.collector.push(entry.key, cloned);
+                    }
                 }
                 WidgetSpec::MarqueeOverlay { .. } => self.emit_marquee_overlay(entry, ctx),
                 WidgetSpec::SurfaceChrome(_) => self.emit_surface_chrome(entry, ctx),

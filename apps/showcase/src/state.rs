@@ -1305,6 +1305,8 @@ pub struct GalleryState {
     pub tray: TrayDemoState,
     /// 3D 视口与方向轴指示器的实景渲染与交互状态。
     pub custom_viewport: CustomViewportDemoState,
+    /// 展厅过滤网格（组件目录 Hub、图标目录）的 ADR-0129 FLIP 布局过渡控制器。
+    pub list_transitions: core::cell::RefCell<crate::list_transitions::ShowcaseListTransitions>,
     /// 每次状态变更时递增，使窗口可跳过完全相同的帧。
     pub revision: u64,
     /// 将演示动画重建节流到约 30 Hz 的累加器。
@@ -1382,6 +1384,9 @@ impl Default for GalleryState {
             text_render: crate::pages::text_render::TextRenderPageState::default(),
             tray: TrayDemoState::default(),
             custom_viewport: CustomViewportDemoState::default(),
+            list_transitions: core::cell::RefCell::new(
+                crate::list_transitions::ShowcaseListTransitions::new(),
+            ),
             revision: 1,
             animation_clock: 0.0,
         }
@@ -2240,6 +2245,9 @@ impl GalleryState {
             .collapsible_tree
             .step_chevron_animations(dt, collapsible_policy)
         {
+            moving = true;
+        }
+        if self.list_transitions.borrow_mut().step(dt) {
             moving = true;
         }
         // 以约 30 Hz 重新塑形并重绘动画页面。静态页面永不重建，

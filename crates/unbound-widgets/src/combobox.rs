@@ -15,7 +15,9 @@ use unbound_text::GlyphQuad;
 use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_theme::Token;
 
-use crate::overlay::{OverlayMotionKind, PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
+use crate::overlay::{
+    OverlayMotionKind, PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
+};
 use crate::primitive::{chevron_down_strokes, glyphs as emit_glyphs, outlined, surface};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride};
@@ -163,6 +165,152 @@ impl ComboboxDesc {
     pub fn popup_rect(&self, viewport: Rect) -> Rect {
         self.placed_popup(viewport).rect
     }
+
+    /// 计算组合框弹出列表的确定性真实几何布局（含自适应向上翻转与滚动偏移）。
+    #[must_use]
+    pub fn compute_popup_layout(
+        &self,
+        state: &ComboboxState,
+        viewport: Rect,
+    ) -> Option<ComboboxPopupLayout> {
+        if !state.is_open() || state.filtered().is_empty() {
+            return None;
+        }
+        let placed = self.placed_popup(viewport);
+        let popup_rect = placed.rect;
+        let list_viewport = Rect::new(
+            popup_rect.origin.x + COMBO_ROW_INSET,
+            popup_rect.origin.y + COMBO_PADDING,
+            (popup_rect.size.x - COMBO_ROW_INSET * 2.0).max(0.0),
+            (popup_rect.size.y - COMBO_PADDING * 2.0).max(0.0),
+        );
+        let total_content_height = state.filtered().len() as f32 * COMBO_ROW;
+        let max_scroll = (total_content_height - list_viewport.height()).max(0.0);
+        let scroll_y = state.scroll_offset_y.clamp(0.0, max_scroll);
+        let fit_rows = ((list_viewport.height() / COMBO_ROW).ceil().max(1.0)) as usize;
+        let visible_limit = match self.max_visible {
+            Some(limit) => fit_rows.min(limit.max(1)),
+            None => fit_rows,
+        };
+        let first_visible = (scroll_y / COMBO_ROW).floor().max(0.0) as usize;
+        let last_visible = first_visible
+            .saturating_add(visible_limit)
+            .min(state.filtered().len());
+        Some(ComboboxPopupLayout {
+            popup_rect,
+            chosen_placement: placed.chosen_placement,
+            list_viewport,
+            scroll_y,
+            first_visible,
+            last_visible,
+        })
+    }
+
+    /// 基于真实弹出布局几何（含向上翻转与滚动偏移）生成组合框 FLIP 布局过渡快照。
+    ///
+    /// 条目键基于 [`ComboItem::value`]（为空回退 `label`）确定性哈希，严禁视觉下标。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+        state: &ComboboxState,
+        viewport: Rect,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let Some(layout) = self.compute_popup_layout(state, viewport) else {
+            let popup = self.popup_rect(viewport);
+            return crate::layout_transition::WidgetLayoutTransitionSnapshot::empty(
+                popup,
+                unbound_anim::LayoutTransitionAxis::Vertical,
+            );
+        };
+        let scroll_offset = Vec2::new(0.0, layout.scroll_y);
+        let mut counts: rustc_hash::FxHashMap<&str, usize> = rustc_hash::FxHashMap::default();
+        let mut items = Vec::with_capacity(state.filtered().len());
+        for (pos, &item_idx) in state.filtered().iter().enumerate() {
+            let Some(item) = self.items.get(item_idx) else {
+                continue;
+            };
+            let base_id = if item.value.is_empty() {
+                item.label.as_str()
+            } else {
+                item.value.as_str()
+            };
+            let seen = counts.entry(base_id).or_insert(0);
+            let ordinal = *seen;
+            *seen += 1;
+            let key = if ordinal == 0 {
+                crate::layout_transition::stable_layout_item_key("combobox", base_id)
+            } else {
+                let disambiguated = format!("{base_id}#{ordinal}");
+                crate::layout_transition::stable_layout_item_key("combobox", &disambiguated)
+            };
+            let y = layout.list_viewport.origin.y + pos as f32 * COMBO_ROW - layout.scroll_y;
+            let screen_rect = Rect::new(
+                layout.list_viewport.origin.x,
+                y,
+                layout.list_viewport.size.x,
+                COMBO_ROW,
+            );
+            let visible = pos >= layout.first_visible && pos < layout.last_visible;
+            let local_rect = crate::layout_transition::to_container_local_rect(
+                screen_rect,
+                layout.list_viewport.origin,
+                scroll_offset,
+            );
+            items.push(unbound_anim::LayoutItemSnapshot::new(
+                key, local_rect, visible,
+            ));
+        }
+        crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: layout.list_viewport,
+            scroll_offset,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
+        }
+    }
+
+    /// 生成供原生 Overlay-aware FLIP 通道消费的组合框浮层布局过渡快照。
+    #[must_use]
+    pub fn overlay_layout_transition_snapshot(
+        &self,
+        node: u64,
+        state: &ComboboxState,
+        viewport: Rect,
+    ) -> Option<crate::layout_transition::OverlayLayoutTransitionSnapshot> {
+        let layout = self.compute_popup_layout(state, viewport)?;
+        let snap = self.layout_transition_snapshot(state, viewport);
+        Some(crate::input_dropdown::build_overlay_dropdown_snapshot(
+            combobox_overlay_key(node),
+            layout.list_viewport,
+            layout.scroll_y,
+            0,
+            false,
+            snap.items,
+        ))
+    }
+}
+
+/// 组合框弹出列表的确定性浮层键。
+#[must_use]
+pub const fn combobox_overlay_key(node: u64) -> u64 {
+    node ^ 0x4342_4F56_0001u64
+}
+
+/// 组合框弹出列表真实几何布局结果（供渲染与 FLIP 快照共享单一事实源）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ComboboxPopupLayout {
+    /// 弹出列表外框矩形。
+    pub popup_rect: Rect,
+    /// 自适应定位最终选定的落位方向。
+    pub chosen_placement: Placement,
+    /// 列表内容可视滚动视口矩形。
+    pub list_viewport: Rect,
+    /// 钳制后的纵向滚动偏移（dp）。
+    pub scroll_y: f32,
+    /// 当前可见起始行下标（含）。
+    pub first_visible: usize,
+    /// 当前可见结束行下标（不含）。
+    pub last_visible: usize,
 }
 
 /// 组合框消费的按键。
@@ -671,7 +819,6 @@ pub fn emit_combobox_trigger(
     };
     emit_glyphs(glyphs, ink, desc.z, &mut primitives, &mut payloads);
 
-
     let hit = (!control.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
             .with_shape(Shape::Rounded {
@@ -772,14 +919,7 @@ pub fn emit_combobox_popup(
     hovered: Option<usize>,
     glyphs: &mut [GlyphQuad],
 ) -> WidgetOutput {
-    emit_combobox_popup_with_placement(
-        desc,
-        state,
-        popup,
-        Placement::BottomStart,
-        hovered,
-        glyphs,
-    )
+    emit_combobox_popup_with_placement(desc, state, popup, Placement::BottomStart, hovered, glyphs)
 }
 
 /// 携带自适应落位方向发射组合框弹出列表，供运行时按翻转方向镜像滑出动效。
@@ -1292,5 +1432,45 @@ mod tests {
             .find(|p| (p.size[1] - COMBO_ROW).abs() < 0.01)
             .expect("combobox item row primitive");
         assert_eq!(crate::f16::unpack_radii(item_prim.corner_radii), [4.0; 4]);
+    }
+
+    #[test]
+    fn combobox_layout_transition_snapshot_uses_stable_keys_flip_up_and_scroll() {
+        let viewport = Rect::new(0.0, 0.0, 640.0, 260.0);
+        // 放置在视口底部触发向上翻转
+        let mut d = ComboboxDesc::new(
+            Rect::new(20.0, 210.0, 240.0, 34.0),
+            vec![
+                ComboItem::new("val_a", "Alpha"),
+                ComboItem::new("val_b", "Beta"),
+                ComboItem::new("val_c", "Gamma"),
+                ComboItem::new("val_d", "Delta"),
+                ComboItem::new("val_e", "Epsilon"),
+            ],
+        );
+        d.max_visible = Some(3);
+        let mut s = ComboboxState::new(&d);
+        assert!(
+            d.overlay_layout_transition_snapshot(0xC001, &s, viewport)
+                .is_none()
+        );
+
+        s.open(&d);
+        s.set_scroll_offset_y(&d, COMBO_ROW);
+        let ov = d
+            .overlay_layout_transition_snapshot(0xC001, &s, viewport)
+            .expect("open combobox should produce overlay snapshot");
+        assert_eq!(ov.overlay_key, combobox_overlay_key(0xC001));
+        assert!(ov.clip_rect.max().y <= d.rect.origin.y + 1.0);
+        assert!((ov.snapshot.scroll_offset.y - COMBO_ROW).abs() < 1e-3);
+        let key_gamma = ov.snapshot.items[2].key;
+
+        // 实时过滤后 Gamma 排到第 0 位，业务键保持严格稳定
+        s.set_query(&d, "gam");
+        let ov_filtered = d
+            .overlay_layout_transition_snapshot(0xC001, &s, viewport)
+            .expect("filtered combobox snapshot");
+        assert_eq!(ov_filtered.snapshot.items.len(), 1);
+        assert_eq!(ov_filtered.snapshot.items[0].key, key_gamma);
     }
 }

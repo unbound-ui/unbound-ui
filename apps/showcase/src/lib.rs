@@ -24,6 +24,8 @@ pub mod gallery;
 pub mod keys;
 /// 外壳的布局树：`LayoutEngine` 求解的节点树。
 pub mod layout_tree;
+/// 展厅过滤网格（组件目录 Hub、图标目录）的统一 FLIP 布局过渡控制器。
+pub mod list_transitions;
 /// 页面目录与实时示例渲染器。
 pub mod pages;
 /// 像素一致性基准：按参考截图边界渲染单个试点控件。

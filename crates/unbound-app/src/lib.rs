@@ -372,7 +372,9 @@ pub use layer_transition::{
     CrossFadeLayer, DEFAULT_CROSS_FADE_DURATION, DEFAULT_MIN_VISIBLE_OPACITY, LayerCrossFadeState,
     OpacityEasing, OpacityTransitionConfig,
 };
-pub use layout_transition::LayoutTransitionConfig;
+pub use layout_transition::{
+    LayoutTransitionConfig, ListConfig, ListLayout, OverlayFlipOptions, OverlayFlipWave,
+};
 pub use local_hover::LocalHoverState;
 pub use multi_window::{
     BeforeGpuRecoveryHook, BeforeRenderContextHook, BeforeRenderHook, DragProxyCompositePayload,
@@ -7165,6 +7167,18 @@ pub enum WidgetSpec {
     },
     /// 向当前所有包裹的声明式 FLIP 布局过渡作用域注入内部互斥抑制信号（如 `SettingsExpander` 活跃展开/折叠期，ADR-0129）。
     LayoutTransitionSuppress(unbound_widgets::layout_transition::ReorderSuppressionSignal),
+    /// 开启原生 Overlay-aware FLIP 通道作用域（按 `overlay_key` 统一归组多波浮层输出并保留裁切边界）。
+    OverlayLayoutTransitionBegin {
+        scope_key: u64,
+        overlay_key: u64,
+        snapshot: Box<unbound_widgets::layout_transition::WidgetLayoutTransitionSnapshot>,
+        options: OverlayFlipOptions,
+    },
+    /// 关闭原生 Overlay-aware FLIP 通道作用域（合成单行 FLIP 变换并重放带浮层裁切的退场 Ghost）。
+    OverlayLayoutTransitionEnd {
+        scope_key: u64,
+        overlay_key: u64,
+    },
     /// 声明式视频表面控件（未就绪或被驱逐时绘制受控圆角占位图元，就绪后采样绑定槽位）。
     VideoSurface(VideoSurfaceDesc),
     SettingsPreviewCard(unbound_widgets::SettingsPreviewCardDesc),
@@ -9422,10 +9436,23 @@ impl<'a> ViewBuilder<'a> {
         enter_hint: unbound_anim::LayoutEnterHint,
         build: impl FnOnce(&mut Self),
     ) -> NodeId {
+        self.layout_transition_item_with_node_key(item_key, item_key, desc, enter_hint, build)
+    }
+
+    /// 内部共享辅助：以独立节点键 `node_key` 与 FLIP 业务键 `item_key` 包裹单个过渡条目。
+    #[track_caller]
+    fn layout_transition_item_with_node_key(
+        &mut self,
+        node_key: u64,
+        item_key: u64,
+        desc: RawNodeDesc,
+        enter_hint: unbound_anim::LayoutEnterHint,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
         let z_base = self.z_base;
         let begin_idx = self.pending.len();
         self.pending.push(PendingWidget {
-            key: item_key,
+            key: node_key,
             node: unbound_world::no_node(),
             spec: WidgetSpec::LayoutTransitionItemBegin {
                 item_key,
@@ -9433,15 +9460,113 @@ impl<'a> ViewBuilder<'a> {
             },
             z_base,
         });
-        let node = self.container(item_key, desc, build);
+        let node = self.container(node_key, desc, build);
         self.pending[begin_idx].node = node;
         self.pending.push(PendingWidget {
-            key: item_key,
+            key: node_key,
             node,
             spec: WidgetSpec::LayoutTransitionItemEnd { item_key },
             z_base,
         });
         node
+    }
+
+    /// 默认内置 FLIP 布局过渡的声明式统一列表原语（默认纵向堆叠，直接复用既有 `layout_transition_scope/item` 状态机）。
+    ///
+    /// 强制入参确定性 `scope_id`、[`LayoutTransitionConfig`] 与稳定业务键闭包 `item_key: impl Fn(&T) -> u64`。
+    #[track_caller]
+    pub fn list<T>(
+        &mut self,
+        scope_id: u64,
+        items: &[T],
+        transition: LayoutTransitionConfig,
+        item_key: impl Fn(&T) -> u64,
+        render_item: impl FnMut(&mut Self, &T),
+    ) -> NodeId {
+        self.list_with_config(
+            scope_id,
+            items,
+            ListConfig::default(),
+            transition,
+            item_key,
+            render_item,
+        )
+    }
+
+    /// 支持纵向、横向与自动换行流式布局配置的声明式统一列表原语（内置 FLIP 与 Ghost 退场，零双轨状态机）。
+    #[track_caller]
+    pub fn list_with_config<T>(
+        &mut self,
+        scope_id: u64,
+        items: &[T],
+        list_config: ListConfig,
+        transition: LayoutTransitionConfig,
+        item_key: impl Fn(&T) -> u64,
+        mut render_item: impl FnMut(&mut Self, &T),
+    ) -> NodeId {
+        let scope_desc = list_config.resolve_container_desc();
+        let item_desc = list_config.resolve_item_desc();
+        let effective_transition = match list_config.layout {
+            ListLayout::Horizontal { .. } => transition.with_axis(LayoutTransitionAxis::Horizontal),
+            ListLayout::Vertical { .. } | ListLayout::Flow { .. } => transition,
+        };
+        let node = self.layout_transition_scope_with_desc(
+            scope_id,
+            scope_desc,
+            effective_transition,
+            |list_ui| {
+                for item in items {
+                    let biz_key = item_key(item);
+                    let node_key = mix_key(scope_id, biz_key);
+                    list_ui.layout_transition_item_with_node_key(
+                        node_key,
+                        biz_key,
+                        item_desc,
+                        unbound_anim::LayoutEnterHint::Auto,
+                        |item_ui| render_item(item_ui, item),
+                    );
+                }
+            },
+        );
+        self.world
+            .set_debug_meta_if_absent(node, NodeDebugMeta::new("List").with_role_name("List"));
+        self.declare_semantic(scope_id, Role::List, "List");
+        node
+    }
+
+    /// 声明式原生 Overlay-aware FLIP 通道作用域：将内部多波浮层输出按 `overlay_key` 统一归组，
+    /// 在祖先容器带变换时正确合成 `overlay_motion` 与单行 FLIP 变换，并在退场 Ghost 重放时严格保留浮层裁切边界。
+    #[track_caller]
+    pub fn overlay_layout_transition_group(
+        &mut self,
+        scope_key: u64,
+        overlay_key: u64,
+        snapshot: unbound_widgets::layout_transition::WidgetLayoutTransitionSnapshot,
+        options: OverlayFlipOptions,
+        build: impl FnOnce(&mut Self),
+    ) {
+        let z_base = self.z_base;
+        self.pending.push(PendingWidget {
+            key: scope_key,
+            node: unbound_world::no_node(),
+            spec: WidgetSpec::OverlayLayoutTransitionBegin {
+                scope_key,
+                overlay_key,
+                snapshot: Box::new(snapshot),
+                options,
+            },
+            z_base,
+        });
+        build(self);
+        self.pending.push(PendingWidget {
+            key: scope_key,
+            node: unbound_world::no_node(),
+            spec: WidgetSpec::OverlayLayoutTransitionEnd {
+                scope_key,
+                overlay_key,
+            },
+            z_base,
+        });
     }
 
     /// 声明式多图层交叉淡入淡出宿主：按 [`LayerCrossFadeState`] 的渲染顺序逐层建立独立 `opacity` 作用域。
@@ -9571,6 +9696,8 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::LayoutTransitionItemBegin { .. }
             | WidgetSpec::LayoutTransitionItemEnd { .. }
             | WidgetSpec::LayoutTransitionSuppress(_)
+            | WidgetSpec::OverlayLayoutTransitionBegin { .. }
+            | WidgetSpec::OverlayLayoutTransitionEnd { .. }
             | WidgetSpec::CanvasTileLayer { .. } => None,
         };
         if let Some(size) = intrinsic {
@@ -12308,16 +12435,18 @@ impl<'a> ViewBuilder<'a> {
         overlay_node
     }
 
-    /// 自定义子项构建闭包的可变行高虚拟列表容器。
+    /// 自定义子项构建闭包的可变行高虚拟列表容器（原生内置稳定业务键 FLIP 过渡）。
     ///
     /// 仅对与当前视口（含上下 `overscan` 行余量）相交的索引区间调用 `build_item`，
-    /// 前后不可见区域不构造任何子节点。
+    /// 前后不可见区域不构造任何子节点；`item_key(idx)` 必须返回跨帧稳定的业务键。
     #[track_caller]
     pub fn virtual_list(
         &mut self,
         key: u64,
         list: &unbound_widgets::VariableVirtualList,
         overscan: usize,
+        transition: LayoutTransitionConfig,
+        mut item_key: impl FnMut(usize) -> u64,
         mut build_item: impl FnMut(&mut Self, usize, Rect),
     ) -> NodeId {
         let effective_key = self.scoped_key(key);
@@ -12376,21 +12505,54 @@ impl<'a> ViewBuilder<'a> {
         self.parent = content_node;
         let prev_depth = self.depth;
         self.depth = self.depth.saturating_add(1);
-        for idx in window.first..window.last {
-            let y = list.offset_of(idx);
-            let h = list.height(idx);
-            let item_rect = Rect::new(0.0, y, viewport_rect.width(), h);
-            let item_key = mix_key(effective_key, idx as u64);
-            let item_desc = RawNodeDesc::container().column().absolute().bounds(
-                item_rect.origin.x,
-                item_rect.origin.y,
-                item_rect.width(),
-                item_rect.height(),
-            );
-            self.container(item_key, item_desc, |row_view| {
-                build_item(row_view, idx, item_rect);
-            });
-        }
+        // 使用 `height: auto` 内层作用域节点挂载 FLIP：过滤导致 `total_height` 收缩时不会误触发 Resize 抑制，
+        // 而外层视口尺寸、窗口尺寸、交叉轴宽度与滚动偏移变更仍由抑制门控自动 0ms 瞬切。
+        let lt_scope_node_key = mix_key(effective_key, 0x564C_4C54);
+        let lt_scope_desc = RawNodeDesc::container().width(Dim::percent(100.0));
+        let z_base = self.z_base;
+        let lt_begin_idx = self.pending.len();
+        self.pending.push(PendingWidget {
+            key: effective_key,
+            node: unbound_world::no_node(),
+            spec: WidgetSpec::LayoutTransitionScopeBegin {
+                scope_key: effective_key,
+                config: transition,
+            },
+            z_base,
+        });
+        let lt_scope_node = self.container(lt_scope_node_key, lt_scope_desc, |scope_ui| {
+            for idx in window.first..window.last {
+                let y = list.offset_of(idx);
+                let h = list.height(idx);
+                let item_rect = Rect::new(0.0, y, viewport_rect.width(), h);
+                let biz_key = item_key(idx);
+                let node_key = mix_key(effective_key, biz_key);
+                let item_desc = RawNodeDesc::container().column().absolute().bounds(
+                    item_rect.origin.x,
+                    item_rect.origin.y,
+                    item_rect.width(),
+                    item_rect.height(),
+                );
+                scope_ui.layout_transition_item_with_node_key(
+                    node_key,
+                    biz_key,
+                    item_desc,
+                    unbound_anim::LayoutEnterHint::Auto,
+                    |row_view| {
+                        build_item(row_view, idx, item_rect);
+                    },
+                );
+            }
+        });
+        self.pending[lt_begin_idx].node = lt_scope_node;
+        self.pending.push(PendingWidget {
+            key: effective_key,
+            node: lt_scope_node,
+            spec: WidgetSpec::LayoutTransitionScopeEnd {
+                scope_key: effective_key,
+            },
+            z_base,
+        });
         self.depth = prev_depth;
 
         self.pending.push(PendingWidget {
@@ -12455,10 +12617,10 @@ impl<'a> ViewBuilder<'a> {
         vp_node
     }
 
-    /// 自定义外层布局与滚动条样式的固定行高虚拟列表容器。
+    /// 自定义外层布局与滚动条样式的固定行高虚拟列表容器（原生内置稳定业务键 FLIP 过渡）。
     ///
     /// 以 O(1) 几何计算得出当前视口（含上下 `overscan` 行余量）的可见索引区间，
-    /// 仅对可见条目调用 `build_item`，前后不可见区域不构造任何子节点。
+    /// 仅对可见条目调用 `build_item`，前后不可见区域不构造任何子节点；`item_key(idx)` 必须返回跨帧稳定的业务键。
     #[track_caller]
     #[expect(clippy::too_many_arguments)]
     pub fn virtual_list_fixed_with(
@@ -12469,6 +12631,8 @@ impl<'a> ViewBuilder<'a> {
         scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
         scrollbar_style: unbound_widgets::ScrollBarStyle,
         overscan: usize,
+        transition: LayoutTransitionConfig,
+        mut item_key: impl FnMut(usize) -> u64,
         mut build_item: impl FnMut(&mut Self, usize, Rect),
     ) -> NodeId {
         let effective_key = self.scoped_key(key);
@@ -12521,19 +12685,50 @@ impl<'a> ViewBuilder<'a> {
         self.parent = content_node;
         let prev_depth = self.depth;
         self.depth = self.depth.saturating_add(1);
-        for idx in visible {
-            let item_rect = list.item_rect(idx, viewport_rect.width());
-            let item_key = mix_key(effective_key, idx as u64);
-            let item_desc = RawNodeDesc::container().column().absolute().bounds(
-                item_rect.origin.x,
-                item_rect.origin.y,
-                item_rect.width(),
-                item_rect.height(),
-            );
-            self.container(item_key, item_desc, |row_view| {
-                build_item(row_view, idx, item_rect);
-            });
-        }
+        let lt_scope_node_key = mix_key(effective_key, 0x4656_4C54);
+        let lt_scope_desc = RawNodeDesc::container().width(Dim::percent(100.0));
+        let z_base = self.z_base;
+        let lt_begin_idx = self.pending.len();
+        self.pending.push(PendingWidget {
+            key: effective_key,
+            node: unbound_world::no_node(),
+            spec: WidgetSpec::LayoutTransitionScopeBegin {
+                scope_key: effective_key,
+                config: transition,
+            },
+            z_base,
+        });
+        let lt_scope_node = self.container(lt_scope_node_key, lt_scope_desc, |scope_ui| {
+            for idx in visible {
+                let item_rect = list.item_rect(idx, viewport_rect.width());
+                let biz_key = item_key(idx);
+                let node_key = mix_key(effective_key, biz_key);
+                let item_desc = RawNodeDesc::container().column().absolute().bounds(
+                    item_rect.origin.x,
+                    item_rect.origin.y,
+                    item_rect.width(),
+                    item_rect.height(),
+                );
+                scope_ui.layout_transition_item_with_node_key(
+                    node_key,
+                    biz_key,
+                    item_desc,
+                    unbound_anim::LayoutEnterHint::Auto,
+                    |row_view| {
+                        build_item(row_view, idx, item_rect);
+                    },
+                );
+            }
+        });
+        self.pending[lt_begin_idx].node = lt_scope_node;
+        self.pending.push(PendingWidget {
+            key: effective_key,
+            node: lt_scope_node,
+            spec: WidgetSpec::LayoutTransitionScopeEnd {
+                scope_key: effective_key,
+            },
+            z_base,
+        });
         self.depth = prev_depth;
 
         self.pending.push(PendingWidget {
@@ -12546,12 +12741,14 @@ impl<'a> ViewBuilder<'a> {
         scroll_node
     }
 
-    /// 固定行高虚拟列表容器快捷方式（默认全宽高、自动滚动条与 `overscan = 2`）。
+    /// 固定行高虚拟列表容器快捷方式（默认全宽高、自动滚动条、`overscan = 2` 与内置稳定业务键 FLIP）。
     #[track_caller]
     pub fn virtual_list_fixed(
         &mut self,
         key: u64,
         list: &unbound_widgets::FixedVirtualList,
+        transition: LayoutTransitionConfig,
+        item_key: impl FnMut(usize) -> u64,
         build_item: impl FnMut(&mut Self, usize, Rect),
     ) -> NodeId {
         let mut desc = RawNodeDesc::container()
@@ -12566,6 +12763,8 @@ impl<'a> ViewBuilder<'a> {
             unbound_widgets::ScrollBarVisibility::Auto,
             unbound_widgets::ScrollBarStyle::DEFAULT,
             2,
+            transition,
+            item_key,
             build_item,
         )
     }
@@ -21122,6 +21321,8 @@ impl<A: Application> AppRuntime<A> {
             || self.is_edge_autoscroll_moving()
             || self.exploded_view.is_animating()
             || self.layout_transitions.has_active_animations()
+            || (self.inspector.enabled()
+                && self.inspector.devtools().has_active_layout_transitions())
             || self.overlay_motion.has_active_animations()
             || self.icon_motions.has_continuous_animations()
     }
@@ -26934,6 +27135,12 @@ impl<A: Application> AppRuntime<A> {
                 self.mark(DirtyFlags::PAINT);
                 content_anim_dirty = content_anim_dirty.merge(DirtyFlags::PAINT);
             }
+            if self.inspector.enabled() && self.inspector.devtools().has_active_layout_transitions()
+            {
+                // DevTools 列表 FLIP 活跃期保活重绘（仅标 `DirtyFlags::PAINT`，收敛后自动 0 FPS 停表）。
+                self.mark(DirtyFlags::PAINT);
+                content_anim_dirty = content_anim_dirty.merge(DirtyFlags::PAINT);
+            }
             let om_step = self.overlay_motion.tick(step, self.ctx.motion_policy);
             if om_step.any_changed || om_step.active || om_step.converged_this_frame {
                 // 弹层滑出过渡帧严格走 CPU Tier 1 ZeroLayout：仅标记 `DirtyFlags::PAINT`，
@@ -32318,6 +32525,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::LayoutTransitionItemBegin { .. }
                     | WidgetSpec::LayoutTransitionItemEnd { .. }
                     | WidgetSpec::LayoutTransitionSuppress(_)
+                    | WidgetSpec::OverlayLayoutTransitionBegin { .. }
+                    | WidgetSpec::OverlayLayoutTransitionEnd { .. }
                     | WidgetSpec::CanvasTileLayer { .. } => None,
                 };
                 if let Some(size) = intrinsic {
@@ -37301,14 +37510,21 @@ mod tests {
                 self.list_calls.store(0, Ordering::SeqCst);
                 self.masonry_calls.store(0, Ordering::SeqCst);
                 self.last_list_first.store(usize::MAX, Ordering::SeqCst);
-                v.virtual_list(100, &self.list, 2, |row, idx, _| {
-                    let prev = self.last_list_first.load(Ordering::SeqCst);
-                    if idx < prev {
-                        self.last_list_first.store(idx, Ordering::SeqCst);
-                    }
-                    self.list_calls.fetch_add(1, Ordering::SeqCst);
-                    row.spacer(mix_key(1000, idx as u64));
-                });
+                v.virtual_list(
+                    100,
+                    &self.list,
+                    2,
+                    LayoutTransitionConfig::new(),
+                    |idx| idx as u64 + 1,
+                    |row, idx, _| {
+                        let prev = self.last_list_first.load(Ordering::SeqCst);
+                        if idx < prev {
+                            self.last_list_first.store(idx, Ordering::SeqCst);
+                        }
+                        self.list_calls.fetch_add(1, Ordering::SeqCst);
+                        row.spacer(mix_key(1000, idx as u64));
+                    },
+                );
                 v.virtual_masonry(
                     200,
                     VirtualMasonryDesc::new(Rect::new(0.0, 0.0, 400.0, 400.0), 4).gap(0.0),
@@ -37394,6 +37610,8 @@ mod tests {
                     ScrollBarVisibility::Auto,
                     ScrollBarStyle::DEFAULT,
                     2,
+                    LayoutTransitionConfig::new(),
+                    |idx| idx as u64 + 1,
                     |row, idx, item_rect| {
                         self.first_idx.fetch_min(idx, Ordering::SeqCst);
                         self.last_idx.fetch_max(idx, Ordering::SeqCst);

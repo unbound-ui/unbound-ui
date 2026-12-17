@@ -2389,6 +2389,30 @@ impl UiWidget for SelectDesc {
         }
     }
 
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        if !self.searchable {
+            return None;
+        }
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let viewport = desc
+            .viewport
+            .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+            .unwrap_or_else(|| {
+                Rect::new(0.0, 0.0, rect.max().x.max(1280.0), rect.max().y.max(800.0))
+            });
+        Some(desc.layout_transition_snapshot(
+            state,
+            &desc.search_query,
+            viewport,
+            desc.scroll_offset_y,
+        ))
+    }
+
     fn emit_laid_out(
         &self,
         node: u64,
@@ -2399,7 +2423,19 @@ impl UiWidget for SelectDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        shape_and_emit_select(node, &desc, state, control, text_ctx)
+        let mut out = shape_and_emit_select(node, &desc, state, control, text_ctx);
+        if desc.searchable && state.open && !control.disabled {
+            let viewport = desc
+                .viewport
+                .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+                .unwrap_or_else(|| {
+                    Rect::new(0.0, 0.0, rect.max().x.max(1280.0), rect.max().y.max(800.0))
+                });
+            let dd_out = desc.render_searchable_dropdown_overlay(node, state, viewport, text_ctx);
+            out.overlays.extend(dd_out.overlays);
+            out.scroll_areas.extend(dd_out.scroll_areas);
+        }
+        out
     }
 }
 
@@ -2419,6 +2455,16 @@ impl UiWidget for TableDesc {
 
     fn initial_state(&self) -> Self::State {
         TableState::new()
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot(state))
     }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
@@ -2539,9 +2585,15 @@ impl UiWidget for TableDesc {
                 ));
             }
         }
-        let vis_count = desc.visible_row_count();
-        let mut row_glyph_vecs: Vec<Vec<GlyphQuad>> = Vec::with_capacity(vis_count);
-        for r in 0..vis_count {
+        let row_indices: Vec<usize> = if desc.row_keys.is_empty() && state.row_count() == 0 {
+            (0..desc.visible_row_count()).collect()
+        } else {
+            let total = state.row_count().max(desc.row_keys.len());
+            state.window(&desc, total).iter().collect()
+        };
+        let mut row_glyph_vecs: Vec<(usize, Vec<GlyphQuad>)> =
+            Vec::with_capacity(row_indices.len());
+        for r in row_indices {
             let row_r = desc.row_rect(r, state.offset());
             let mut row_glyphs = Vec::new();
             if desc.columns.is_empty() {
@@ -2590,12 +2642,14 @@ impl UiWidget for TableDesc {
                     col_x += col.width;
                 }
             }
-            row_glyph_vecs.push(row_glyphs);
+            row_glyph_vecs.push((r, row_glyphs));
         }
         let rows: Vec<TableRow<'_>> = row_glyph_vecs
             .iter()
-            .enumerate()
-            .map(|(index, g)| TableRow { index, glyphs: g })
+            .map(|(index, g)| TableRow {
+                index: *index,
+                glyphs: g,
+            })
             .collect();
         emit_table(node, &desc, state, &rows, &header_glyphs, control)
     }
@@ -5420,6 +5474,16 @@ impl UiWidget for VirtualMasonryDesc {
         Vec2::new(self.rect.width().max(400.0), self.rect.height().max(240.0))
     }
 
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot(state))
+    }
+
     fn emit_laid_out(
         &self,
         node: u64,
@@ -6545,6 +6609,24 @@ impl UiWidget for PerformanceMonitorDesc {
 
 impl UiWidget for TaskHudDesc {
     type State = ();
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        _state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        if self.collapsed || self.tasks.is_empty() {
+            return None;
+        }
+        let mut desc = self.clone();
+        let target_rect = if self.rect.width() > 0.0 && self.rect.height() > 0.0 {
+            self.rect
+        } else {
+            rect
+        };
+        desc.rect = target_rect;
+        desc.layout_transition_snapshot()
+    }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let h = crate::task_hud::TaskHudMetrics::desired_height(self);
@@ -7842,6 +7924,22 @@ impl crate::combobox::ComboboxDesc {
 impl UiWidget for crate::combobox::ComboboxDesc {
     type State = crate::combobox::ComboboxState;
 
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let viewport = desc
+            .viewport
+            .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+            .unwrap_or_else(|| {
+                Rect::new(0.0, 0.0, rect.max().x.max(1280.0), rect.max().y.max(800.0))
+            });
+        Some(desc.layout_transition_snapshot(state, viewport))
+    }
+
     fn initial_state(&self) -> Self::State {
         crate::combobox::ComboboxState::new(self)
     }
@@ -7934,55 +8032,54 @@ impl UiWidget for crate::combobox::ComboboxDesc {
         );
         let mut out =
             crate::combobox::emit_combobox_trigger(node, &desc, state, control, &mut glyphs);
-        if state.is_open() && !control.disabled && !state.filtered().is_empty() {
+        if !control.disabled {
             let viewport = desc
                 .viewport
                 .filter(|v| v.width() > 0.0 && v.height() > 0.0)
                 .unwrap_or_else(|| {
                     Rect::new(0.0, 0.0, rect.max().x.max(1280.0), rect.max().y.max(800.0))
                 });
-            let placed = desc.placed_popup(viewport);
-            let popup = placed.rect;
-            let list_x = popup.origin.x + 12.0;
-            let list_w = (popup.width() - 24.0).max(16.0);
-            let row_h = crate::combobox::COMBO_ROW;
-            let pad_y = crate::combobox::COMBO_PADDING;
-            let mut popup_glyphs = Vec::new();
-            for (pos, &item_idx) in state.filtered().iter().enumerate() {
-                let row_rect = Rect::new(
-                    list_x,
-                    popup.origin.y + pad_y + pos as f32 * row_h,
-                    list_w,
-                    row_h,
+            if let Some(popup_layout) = desc.compute_popup_layout(state, viewport) {
+                let popup = popup_layout.popup_rect;
+                let list_x = popup_layout.list_viewport.origin.x + 8.0;
+                let list_w = (popup_layout.list_viewport.width() - 16.0).max(16.0);
+                let row_h = crate::combobox::COMBO_ROW;
+                let mut popup_glyphs = Vec::new();
+                for pos in popup_layout.first_visible..popup_layout.last_visible {
+                    let item_idx = state.filtered()[pos];
+                    let row_rect = Rect::new(
+                        list_x,
+                        popup_layout.list_viewport.origin.y + pos as f32 * row_h
+                            - popup_layout.scroll_y,
+                        list_w,
+                        row_h,
+                    );
+                    if let Some(item) = desc.items.get(item_idx) {
+                        popup_glyphs.extend(text_ctx.shape_line_ellipsized(
+                            &item.label,
+                            row_rect,
+                            13.0,
+                            400,
+                            AlignX::Left,
+                            AlignY::Middle,
+                        ));
+                    }
+                }
+                let mut popup_out = crate::combobox::emit_combobox_popup_with_placement(
+                    &desc,
+                    state,
+                    popup,
+                    popup_layout.chosen_placement,
+                    None,
+                    &mut popup_glyphs,
                 );
-                if row_rect.origin.y >= popup.max().y {
-                    break;
+                let per_node_overlay_key = crate::combobox::combobox_overlay_key(node);
+                for overlay in &mut popup_out.overlays {
+                    overlay.key = per_node_overlay_key;
                 }
-                if let Some(item) = desc.items.get(item_idx) {
-                    popup_glyphs.extend(text_ctx.shape_line_ellipsized(
-                        &item.label,
-                        row_rect,
-                        13.0,
-                        400,
-                        AlignX::Left,
-                        AlignY::Middle,
-                    ));
-                }
+                out.overlays.extend(popup_out.overlays);
+                out.scroll_areas.extend(popup_out.scroll_areas);
             }
-            let mut popup_out = crate::combobox::emit_combobox_popup_with_placement(
-                &desc,
-                state,
-                popup,
-                placed.chosen_placement,
-                None,
-                &mut popup_glyphs,
-            );
-            let per_node_overlay_key = node ^ 0x4342_4F56_0001u64;
-            for overlay in &mut popup_out.overlays {
-                overlay.key = per_node_overlay_key;
-            }
-            out.overlays.extend(popup_out.overlays);
-            out.scroll_areas.extend(popup_out.scroll_areas);
         }
         out
     }
@@ -8007,15 +8104,14 @@ impl UiWidget for crate::autocomplete::AutoCompleteDesc {
     ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
         let mut desc = self.clone();
         desc.rect = rect;
-        desc.open = state.open;
+        desc.open = desc.open || state.open;
         desc.suggestions = state
             .filter(&self.suggestions)
             .into_iter()
-            .take(6)
             .map(str::to_owned)
             .collect();
         desc.suggestion_count = desc.suggestions.len();
-        Some(desc.layout_transition_snapshot(26.0))
+        Some(desc.layout_transition_snapshot_for_viewport(&[], desc.viewport))
     }
 
     fn initial_state(&self) -> Self::State {
@@ -8053,21 +8149,24 @@ impl UiWidget for crate::autocomplete::AutoCompleteDesc {
             match event {
                 WidgetInputEvent::PointerDown { pos, .. } => {
                     if state.open && visible_count > 0 {
-                        let row_h = 26.0;
-                        let popup_r = Rect::new(
-                            rect.origin.x,
-                            rect.max().y + 4.0,
-                            rect.width(),
-                            visible_count as f32 * row_h + 8.0,
-                        );
-                        if popup_r.contains_point(*pos) {
-                            let idx = ((pos.y - (popup_r.origin.y + 4.0)).max(0.0) / row_h).floor()
-                                as usize;
-                            if let Some(chosen) = filtered.get(idx) {
-                                state.query = chosen.clone();
-                                state.highlighted = idx;
-                                state.open = false;
-                                return WidgetReduceOutcome::consumed();
+                        let mut hit_desc = self.clone();
+                        hit_desc.rect = rect;
+                        hit_desc.open = true;
+                        hit_desc.suggestions = filtered.clone();
+                        hit_desc.suggestion_count = filtered.len();
+                        if let Some(popup_layout) = hit_desc.compute_popup_layout(hit_desc.viewport)
+                        {
+                            if let Some(&(idx, _)) = popup_layout
+                                .visible_rows
+                                .iter()
+                                .find(|(_, row_r)| row_r.contains_point(*pos))
+                            {
+                                if let Some(chosen) = filtered.get(idx) {
+                                    state.query = chosen.clone();
+                                    state.highlighted = idx;
+                                    state.open = false;
+                                    return WidgetReduceOutcome::consumed();
+                                }
                             }
                         }
                     }
@@ -8166,16 +8265,18 @@ impl UiWidget for crate::autocomplete::AutoCompleteDesc {
         let glyphs =
             text_ctx.shape_line(&desc.value, text_r, 13.0, 400, AlignX::Left, AlignY::Middle);
         let mut suggestion_glyphs = Vec::new();
-        if desc.open && !control.disabled {
-            let count = desc.suggestions.len().min(6);
-            let row_h = 26.0;
-            let popup_y = rect.max().y + 4.0;
-            for (idx, item) in desc.suggestions.iter().take(count).enumerate() {
+        if !control.disabled
+            && let Some(popup_layout) = desc.compute_popup_layout(desc.viewport)
+        {
+            for &(idx, row_r) in &popup_layout.visible_rows {
+                let Some(item) = desc.suggestions.get(idx) else {
+                    continue;
+                };
                 let item_r = Rect::new(
-                    rect.origin.x + 10.0,
-                    popup_y + 4.0 + idx as f32 * row_h,
-                    (rect.width() - 20.0).max(16.0),
-                    row_h - 2.0,
+                    row_r.origin.x + 6.0,
+                    row_r.origin.y,
+                    (row_r.width() - 12.0).max(16.0),
+                    row_r.height(),
                 );
                 suggestion_glyphs.extend(text_ctx.shape_line(
                     item,
@@ -8195,6 +8296,124 @@ impl UiWidget for crate::autocomplete::AutoCompleteDesc {
             &glyphs,
             &suggestion_glyphs,
         )
+    }
+}
+
+impl UiWidget for crate::cascader::CascaderDesc {
+    type State = crate::cascader::CascaderState;
+
+    fn initial_state(&self) -> Self::State {
+        crate::cascader::CascaderState {
+            path: self.path.clone(),
+            ..Default::default()
+        }
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(220.0), self.rect.height().max(36.0))
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        match event {
+            WidgetInputEvent::PointerDown { .. } => {
+                state.open = !state.open;
+                WidgetReduceOutcome::consumed()
+            }
+            WidgetInputEvent::TextInput(txt) if self.searchable => {
+                let mut next = state.search.query().to_owned();
+                next.push_str(txt);
+                state.set_search_query(next);
+                state.open = true;
+                WidgetReduceOutcome::consumed()
+            }
+            WidgetInputEvent::Command { id, .. } => {
+                use unbound_input::commands::builtin_commands as bc;
+                match id.as_str() {
+                    bc::DROPDOWN_OPEN if !state.open => {
+                        state.open = true;
+                        WidgetReduceOutcome::consumed()
+                    }
+                    bc::DROPDOWN_CLOSE | bc::NAV_CANCEL if state.open => {
+                        state.open = false;
+                        WidgetReduceOutcome::consumed()
+                    }
+                    _ => WidgetReduceOutcome::ignored(),
+                }
+            }
+            _ => WidgetReduceOutcome::ignored(),
+        }
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        if !self.searchable {
+            return None;
+        }
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let viewport = desc
+            .viewport
+            .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+            .unwrap_or_else(|| {
+                Rect::new(0.0, 0.0, rect.max().x.max(1280.0), rect.max().y.max(800.0))
+            });
+        Some(desc.layout_transition_snapshot(state, viewport))
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        if !state.path.is_empty() {
+            desc.path = state.path.clone();
+        }
+        let display = desc.path.join(" / ");
+        let text_r = Rect::new(
+            rect.origin.x + 10.0,
+            rect.origin.y + 2.0,
+            (rect.width() - 36.0).max(16.0),
+            (rect.height() - 4.0).max(16.0),
+        );
+        let label_glyphs = if display.is_empty() {
+            Vec::new()
+        } else {
+            text_ctx.shape_line_ellipsized(
+                &display,
+                text_r,
+                13.0,
+                400,
+                AlignX::Left,
+                AlignY::Middle,
+            )
+        };
+        let mut out = crate::cascader::emit_cascader(node, &desc, control, &label_glyphs);
+        if desc.searchable && state.open && !control.disabled {
+            let viewport = desc
+                .viewport
+                .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+                .unwrap_or_else(|| {
+                    Rect::new(0.0, 0.0, rect.max().x.max(1280.0), rect.max().y.max(800.0))
+                });
+            let dd_out = desc.render_searchable_dropdown_overlay(node, state, viewport, text_ctx);
+            out.overlays.extend(dd_out.overlays);
+            out.scroll_areas.extend(dd_out.scroll_areas);
+        }
+        out
     }
 }
 
@@ -9657,30 +9876,18 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
     ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
         let mut desc = self.clone();
         desc.rect = rect;
-        if !state.open {
-            let dd = Rect::new(
-                rect.origin.x,
-                rect.max().y + 4.0,
-                rect.width().max(240.0),
-                0.0,
-            );
-            return Some(
-                crate::layout_transition::WidgetLayoutTransitionSnapshot::empty(
-                    dd,
-                    unbound_anim::LayoutTransitionAxis::Vertical,
-                ),
-            );
-        }
-        let mut cloned_state = state.clone();
-        let resolved = cloned_state.resolve_items(&desc);
-        let row_h = 32.0_f32;
-        let dd = Rect::new(
-            rect.origin.x,
-            rect.max().y + 4.0,
-            rect.width().max(240.0),
-            resolved.len() as f32 * row_h,
-        );
-        Some(desc.layout_transition_snapshot(&resolved, dd, row_h, 0.0))
+        let viewport = desc
+            .viewport
+            .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+            .unwrap_or_else(|| {
+                Rect::new(
+                    0.0,
+                    0.0,
+                    (rect.max().x + 400.0).max(1280.0),
+                    (rect.max().y + 400.0).max(800.0),
+                )
+            });
+        Some(desc.layout_transition_snapshot_for_state(state, viewport))
     }
 
     fn initial_state(&self) -> Self::State {
@@ -10151,12 +10358,17 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
             shortcut_glyphs: &shortcut_glyphs,
             ..crate::search_box::SearchBoxVisual::default()
         };
-        let viewport = Rect::new(
-            0.0,
-            0.0,
-            (rect.max().x + 400.0).max(1280.0),
-            (rect.max().y + 400.0).max(800.0),
-        );
+        let viewport = desc
+            .viewport
+            .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+            .unwrap_or_else(|| {
+                Rect::new(
+                    0.0,
+                    0.0,
+                    (rect.max().x + 400.0).max(1280.0),
+                    (rect.max().y + 400.0).max(800.0),
+                )
+            });
         crate::search_box::emit_search_box_with_shaper(
             node,
             &desc,
@@ -10813,6 +11025,360 @@ impl UiWidget for crate::excel_column_filter_table::ExcelColumnFilterTableDesc {
                 )
             },
         )
+    }
+}
+
+impl UiWidget for crate::grid_view::GridViewDesc {
+    type State = Option<usize>;
+
+    fn initial_state(&self) -> Self::State {
+        self.selected
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(240.0), self.rect.height().max(160.0))
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        if let Some(sel) = self.selected {
+            if state.is_none() {
+                *state = Some(sel);
+            }
+        }
+        if let Some(cur) = *state {
+            let count = self.cell_count();
+            if count == 0 {
+                *state = None;
+            } else if cur >= count {
+                *state = Some(count - 1);
+            }
+        }
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        match event {
+            WidgetInputEvent::Command { id, .. } => {
+                crate::grid_view::reduce_grid_view_command(&desc, state, id)
+            }
+            // shortcut-gate: allow: 兼容既有网格键盘导航归约入口
+            WidgetInputEvent::KeyDown(chord) => {
+                crate::grid_view::reduce_grid_view_key(&desc, state, chord)
+            }
+            WidgetInputEvent::PointerDown { pos, .. } if !desc.disabled => {
+                for idx in 0..desc.cell_count() {
+                    if let Some(cell) = desc.cell_rect(idx) {
+                        if cell.contains_point(*pos) {
+                            *state = Some(idx);
+                            return WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(
+                                idx,
+                            ));
+                        }
+                    }
+                }
+                WidgetReduceOutcome::ignored()
+            }
+            _ => WidgetReduceOutcome::ignored(),
+        }
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        _state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot())
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        _text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        if state.is_some() {
+            desc.selected = *state;
+        }
+        crate::grid_view::emit_grid_view(node, &desc, control, &mut [])
+    }
+}
+
+impl UiWidget for crate::items_view::ItemsViewDesc {
+    type State = Option<usize>;
+
+    fn initial_state(&self) -> Self::State {
+        self.selected
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(240.0), self.rect.height().max(120.0))
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        if let Some(sel) = self.selected {
+            if state.is_none() {
+                *state = Some(sel);
+            }
+        }
+        if let Some(cur) = *state {
+            if self.items == 0 {
+                *state = None;
+            } else if cur >= self.items {
+                *state = Some(self.items - 1);
+            }
+        }
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        if self.disabled {
+            return WidgetReduceOutcome::ignored();
+        }
+        let mut desc = self.clone();
+        desc.rect = rect;
+        if let WidgetInputEvent::PointerDown { pos, .. } = event {
+            for idx in 0..desc.items {
+                if let Some(item_r) = desc.item_rect(idx) {
+                    if item_r.contains_point(*pos) {
+                        *state = Some(idx);
+                        return WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx));
+                    }
+                }
+            }
+        }
+        WidgetReduceOutcome::ignored()
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        _state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot())
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        _text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        if state.is_some() {
+            desc.selected = *state;
+        }
+        crate::items_view::emit_items_view(node, &desc, control, &mut [])
+    }
+}
+
+impl UiWidget for crate::virtual_grid::VirtualGridDesc {
+    type State = crate::virtual_grid::VirtualGridState;
+
+    fn initial_state(&self) -> Self::State {
+        crate::virtual_grid::VirtualGridState::new()
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(320.0), self.rect.height().max(200.0))
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        match event {
+            WidgetInputEvent::Command { id, .. } => {
+                if state.handle_command(id, &desc) {
+                    if let Some(idx) = state.selected_index {
+                        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
+                    } else {
+                        WidgetReduceOutcome::consumed()
+                    }
+                } else {
+                    WidgetReduceOutcome::ignored()
+                }
+            }
+            WidgetInputEvent::Wheel { delta } => {
+                let prev = state.scroll_y;
+                state.scroll_by(-delta.y, &desc);
+                if (state.scroll_y - prev).abs() > f32::EPSILON {
+                    WidgetReduceOutcome::consumed()
+                } else {
+                    WidgetReduceOutcome::ignored()
+                }
+            }
+            WidgetInputEvent::PointerDown { pos, .. } => {
+                let win = desc.window(state.scroll_y);
+                for idx in win.item_range {
+                    if let Some(cell) = desc.cell_rect(idx, state.scroll_y) {
+                        if cell.contains_point(*pos) {
+                            state.select(idx, &desc);
+                            return WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(
+                                idx,
+                            ));
+                        }
+                    }
+                }
+                WidgetReduceOutcome::ignored()
+            }
+            _ => WidgetReduceOutcome::ignored(),
+        }
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot(state))
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let mut glyphs = Vec::new();
+        if !desc.item_labels.is_empty() {
+            let win = desc.window(state.scroll_y);
+            for idx in win.item_range {
+                let (Some(label), Some(cell_r)) = (
+                    desc.item_labels.get(idx),
+                    desc.cell_rect(idx, state.scroll_y),
+                ) else {
+                    continue;
+                };
+                if !cell_r.intersects(&rect) {
+                    continue;
+                }
+                let text_r = Rect::new(
+                    cell_r.origin.x + 8.0,
+                    cell_r.origin.y + 8.0,
+                    (cell_r.width() - 16.0).max(16.0),
+                    (cell_r.height() - 16.0).max(16.0),
+                );
+                glyphs.extend(text_ctx.shape_line(
+                    label,
+                    text_r,
+                    12.0,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
+        }
+        crate::virtual_grid::emit_virtual_grid(node, &desc, state, control, &glyphs)
+    }
+}
+
+impl UiWidget for crate::rich_suggest_box::RichSuggestBoxDesc {
+    type State = crate::search_box::SearchBoxState;
+
+    fn initial_state(&self) -> Self::State {
+        crate::search_box::SearchBoxState::new()
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(220.0), self.rect.height().max(36.0))
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let viewport = desc
+            .viewport
+            .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+            .unwrap_or_else(|| {
+                Rect::new(
+                    0.0,
+                    0.0,
+                    (rect.max().x + 400.0).max(1280.0),
+                    (rect.max().y + 400.0).max(800.0),
+                )
+            });
+        Some(desc.layout_transition_snapshot_for_state(state, viewport))
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let mut out = crate::rich_suggest_box::emit_rich_suggest_box_with_shaper(
+            node,
+            &desc,
+            control,
+            |text, pos, size| {
+                text_ctx.shape_line(
+                    text,
+                    Rect::new(pos.x, pos.y, (rect.width() - 20.0).max(40.0), size + 6.0),
+                    size,
+                    400,
+                    AlignX::Left,
+                    AlignY::Top,
+                )
+            },
+        );
+        if !control.disabled && state.open {
+            let viewport = desc
+                .viewport
+                .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+                .unwrap_or_else(|| {
+                    Rect::new(
+                        0.0,
+                        0.0,
+                        (rect.max().x + 400.0).max(1280.0),
+                        (rect.max().y + 400.0).max(800.0),
+                    )
+                });
+            let dd_out = desc.render_dropdown_overlay(node, state, viewport, text_ctx);
+            out.overlays.extend(dd_out.overlays);
+        }
+        out
     }
 }
 

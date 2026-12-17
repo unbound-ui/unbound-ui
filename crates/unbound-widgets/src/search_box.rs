@@ -381,10 +381,35 @@ pub struct SearchBoxDesc {
     pub show_leading_icons: bool,
     /// 可选底部 Footer 配置（运行时可动态开关，支持右侧键盘图标二级快捷键弹层）。
     pub dropdown_footer: Option<InputDropdownFooter>,
+    /// 可选窗口视口矩形（用于下拉浮层自适应向上翻转与防越界钳制）。
+    pub viewport: Option<Rect>,
     /// 正文字号。
     pub font_size: f32,
     /// 绘制深度键。
     pub z: u16,
+}
+
+/// 统一搜索框下拉浮层的确定性真实几何布局（供渲染与 FLIP 快照共享单一事实源）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SearchBoxDropdownLayout {
+    /// 一级下拉浮层外框矩形。
+    pub popup_rect: Rect,
+    /// 自适应定位最终选定的落位方向（含向上翻转）。
+    pub chosen_placement: Placement,
+    /// 列表内容可视滚动视口矩形。
+    pub list_viewport: Rect,
+    /// 底部 Footer 占用总高度。
+    pub footer_height: f32,
+    /// 单行高度（dp）。
+    pub row_height: f32,
+    /// 全部条目的逻辑总高度（dp）。
+    pub total_content_height: f32,
+    /// 钳制后的纵向滚动偏移（dp）。
+    pub scroll_y: f32,
+    /// 当前可见起始行下标（含）。
+    pub first_visible: usize,
+    /// 当前可见结束行下标（不含）。
+    pub last_visible: usize,
 }
 
 impl SearchBoxDesc {
@@ -447,9 +472,130 @@ impl SearchBoxDesc {
             max_bytes: 1 << 20,
             show_leading_icons: true,
             dropdown_footer: None,
+            viewport: None,
             font_size: 14.0,
             z: 720,
         }
+    }
+
+    /// 设置窗口视口矩形（供下拉浮层自适应向上翻转与防越界钳制）。
+    #[must_use]
+    pub const fn with_viewport(mut self, viewport: Rect) -> Self {
+        self.viewport = Some(viewport);
+        self
+    }
+
+    /// 计算统一搜索框下拉浮层的确定性真实几何布局（含向上翻转、Footer 高度与滚动偏移钳制）。
+    #[must_use]
+    pub fn compute_dropdown_layout(
+        &self,
+        resolved_len: usize,
+        viewport: Rect,
+        scroll_offset_y: f32,
+    ) -> SearchBoxDropdownLayout {
+        let row_h = self.row_height.max(1.0);
+        let footer_h = compute_input_dropdown_footer_height(self.dropdown_footer.as_ref());
+        let total_content_height = resolved_len as f32 * row_h;
+        let single_row_popup_h = row_h + SEARCH_BOX_POPUP_PADDING * 2.0 + footer_h;
+        let natural_popup_height =
+            (total_content_height + SEARCH_BOX_POPUP_PADDING * 2.0 + footer_h)
+                .max(single_row_popup_h);
+        let min_popup_height =
+            (row_h * 3.0 + SEARCH_BOX_POPUP_PADDING * 2.0 + footer_h).min(natural_popup_height);
+        let popup_width = self.rect.width().max(self.min_popup_width);
+
+        let placed: PlacedPopup = place_adaptive_popup(
+            self.rect,
+            Vec2::new(popup_width, natural_popup_height),
+            Vec2::new(popup_width, min_popup_height),
+            viewport,
+            Placement::BottomStart,
+            TOOLTIP_VIEWPORT_MARGIN,
+        );
+        let popup_rect = placed.rect;
+        let list_viewport = Rect::new(
+            popup_rect.origin.x + SEARCH_BOX_POPUP_PADDING,
+            popup_rect.origin.y + SEARCH_BOX_POPUP_PADDING,
+            (popup_rect.width() - SEARCH_BOX_POPUP_PADDING * 2.0).max(0.0),
+            (popup_rect.height() - SEARCH_BOX_POPUP_PADDING * 2.0 - footer_h).max(0.0),
+        );
+        let max_scroll = (total_content_height - list_viewport.height()).max(0.0);
+        let scroll_y = scroll_offset_y.clamp(0.0, max_scroll);
+        let first_visible = (scroll_y / row_h).floor().max(0.0) as usize;
+        let visible_slots =
+            ((list_viewport.height() / row_h).ceil().max(0.0) as usize).saturating_add(1);
+        let last_visible = first_visible
+            .saturating_add(visible_slots)
+            .min(resolved_len);
+        SearchBoxDropdownLayout {
+            popup_rect,
+            chosen_placement: placed.chosen_placement,
+            list_viewport,
+            footer_height: footer_h,
+            row_height: row_h,
+            total_content_height,
+            scroll_y,
+            first_visible,
+            last_visible,
+        }
+    }
+
+    /// 复用真实下拉布局计算（含向上翻转与滚动偏移）生成搜索框 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot_for_state(
+        &self,
+        state: &SearchBoxState,
+        viewport: Rect,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        if self.mode != SearchBoxMode::DropdownSuggest || !state.open || self.disabled {
+            let layout = self.compute_dropdown_layout(0, viewport, 0.0);
+            return crate::layout_transition::WidgetLayoutTransitionSnapshot::empty(
+                layout.list_viewport,
+                unbound_anim::LayoutTransitionAxis::Vertical,
+            );
+        }
+        let mut cloned_state = state.clone();
+        let resolved = cloned_state.resolve_items(self);
+        let layout = self.compute_dropdown_layout(resolved.len(), viewport, state.scroll_offset_y);
+        self.layout_transition_snapshot(
+            &resolved,
+            layout.list_viewport,
+            layout.row_height,
+            layout.scroll_y,
+        )
+    }
+
+    /// 生成供原生 Overlay-aware FLIP 通道消费的搜索框浮层布局过渡快照。
+    #[must_use]
+    pub fn overlay_layout_transition_snapshot(
+        &self,
+        node: u64,
+        state: &SearchBoxState,
+        viewport: Rect,
+    ) -> Option<crate::layout_transition::OverlayLayoutTransitionSnapshot> {
+        if self.mode != SearchBoxMode::DropdownSuggest || !state.open || self.disabled {
+            return None;
+        }
+        let mut cloned_state = state.clone();
+        let resolved = cloned_state.resolve_items(self);
+        if resolved.is_empty() {
+            return None;
+        }
+        let layout = self.compute_dropdown_layout(resolved.len(), viewport, state.scroll_offset_y);
+        let snap = self.layout_transition_snapshot(
+            &resolved,
+            layout.list_viewport,
+            layout.row_height,
+            layout.scroll_y,
+        );
+        Some(crate::input_dropdown::build_overlay_dropdown_snapshot(
+            search_box_overlay_key(node),
+            layout.list_viewport,
+            layout.scroll_y,
+            0,
+            false,
+            snap.items,
+        ))
     }
 
     /// 设置无障碍标签。
@@ -2108,25 +2254,14 @@ fn emit_dropdown_overlay<F>(
     F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
 {
     let resolved = state.resolve_items(desc);
-    let row_h = desc.row_height.max(1.0);
-    let footer_h = compute_input_dropdown_footer_height(desc.dropdown_footer.as_ref());
-    let total_content_height = resolved.len() as f32 * row_h;
-    let single_row_popup_h = row_h + SEARCH_BOX_POPUP_PADDING * 2.0 + footer_h;
-    let natural_popup_height =
-        (total_content_height + SEARCH_BOX_POPUP_PADDING * 2.0 + footer_h).max(single_row_popup_h);
-    let min_popup_height =
-        (row_h * 3.0 + SEARCH_BOX_POPUP_PADDING * 2.0 + footer_h).min(natural_popup_height);
-    let popup_width = desc.rect.width().max(desc.min_popup_width);
-
-    let placed: PlacedPopup = place_adaptive_popup(
-        desc.rect,
-        Vec2::new(popup_width, natural_popup_height),
-        Vec2::new(popup_width, min_popup_height),
-        viewport,
-        Placement::BottomStart,
-        TOOLTIP_VIEWPORT_MARGIN,
-    );
-    let popup_rect = placed.rect;
+    let layout = desc.compute_dropdown_layout(resolved.len(), viewport, state.scroll_offset_y);
+    let row_h = layout.row_height;
+    let total_content_height = layout.total_content_height;
+    let popup_rect = layout.popup_rect;
+    let list_viewport = layout.list_viewport;
+    let scroll_y = layout.scroll_y;
+    let first_visible = layout.first_visible;
+    let last_visible = layout.last_visible;
 
     let overlay_key = search_box_overlay_key(node);
     // 统一经 `SurfaceChrome::overlay` 响应全局 `SurfaceStyle`（含 Acrylic / Solid / Translucent / Flat）。
@@ -2137,14 +2272,8 @@ fn emit_dropdown_overlay<F>(
     let mut overlay = OverlaySurface::popover(overlay_key, popup_rect)
         .with_surface_chrome(chrome)
         .with_motion(crate::overlay::OverlayMotionKind::PopupSlide)
-        .with_placement(placed.chosen_placement);
+        .with_placement(layout.chosen_placement);
 
-    let list_viewport = Rect::new(
-        popup_rect.origin.x + SEARCH_BOX_POPUP_PADDING,
-        popup_rect.origin.y + SEARCH_BOX_POPUP_PADDING,
-        (popup_rect.width() - SEARCH_BOX_POPUP_PADDING * 2.0).max(0.0),
-        (popup_rect.height() - SEARCH_BOX_POPUP_PADDING * 2.0 - footer_h).max(0.0),
-    );
     state.last_list_viewport_height = Some(list_viewport.height());
 
     // 显式声明 ScrollPersistence::Ephemeral，并锚定滚动条到浮层外框右缘与门户层。
@@ -2160,16 +2289,7 @@ fn emit_dropdown_overlay<F>(
     out.scroll_areas.push(scroll_area);
 
     // 视口切片虚拟化：仅发射可见窗口内的行图元与热区。
-    let max_scroll = (total_content_height - list_viewport.height()).max(0.0);
-    let scroll_y = state.scroll_offset_y.clamp(0.0, max_scroll);
     state.scroll_offset_y = scroll_y;
-
-    let first_visible = (scroll_y / row_h).floor().max(0.0) as usize;
-    let visible_slots =
-        ((list_viewport.height() / row_h).ceil().max(0.0) as usize).saturating_add(1);
-    let last_visible = first_visible
-        .saturating_add(visible_slots)
-        .min(resolved.len());
 
     // 为下拉列表视口创建独立裁剪节点，防止滚动或底部扩展 Footer 时列表行溢出覆盖底部栏。
     let list_clip_idx = u32::try_from(overlay.clips.len()).unwrap_or(unbound_gpu::CLIP_NONE - 1);
@@ -2479,5 +2599,40 @@ mod input_dropdown_integration_tests {
             &SearchBoxVisual::default(),
         );
         assert_eq!(out3.overlays[0].icons.len(), 1);
+    }
+
+    #[test]
+    fn search_box_overlay_snapshot_reuses_real_layout_with_flip_up_and_scroll() {
+        let viewport = Rect::new(0.0, 0.0, 640.0, 220.0);
+        let desc = SearchBoxDesc::new(Rect::new(24.0, 175.0, 260.0, 32.0))
+            .with_row_height(40.0)
+            .with_viewport(viewport)
+            .with_items(vec![
+                SearchItem::new("item_a", "Alpha"),
+                SearchItem::new("item_b", "Beta"),
+                SearchItem::new("item_c", "Gamma"),
+                SearchItem::new("item_d", "Delta"),
+                SearchItem::new("item_e", "Epsilon"),
+            ]);
+        let mut state = SearchBoxState::new();
+        assert!(
+            desc.overlay_layout_transition_snapshot(0x5B01, &state, viewport)
+                .is_none()
+        );
+
+        state.open = true;
+        state.scroll_offset_y = 40.0;
+        let layout = desc.compute_dropdown_layout(5, viewport, state.scroll_offset_y);
+        assert!(layout.popup_rect.max().y <= desc.rect.origin.y + 1.0);
+
+        let ov = desc
+            .overlay_layout_transition_snapshot(0x5B01, &state, viewport)
+            .expect("open search box snapshot");
+        assert_eq!(ov.overlay_key, search_box_overlay_key(0x5B01));
+        assert_eq!(ov.clip_rect, layout.list_viewport);
+        assert!((ov.snapshot.scroll_offset.y - 40.0).abs() < 1e-3);
+        assert!((ov.snapshot.items[0].rect.height() - 40.0).abs() < 1e-3);
+        assert!(!ov.snapshot.items[0].visible);
+        assert!(ov.snapshot.items[1].visible);
     }
 }

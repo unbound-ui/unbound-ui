@@ -314,6 +314,11 @@ check-adr-refs:
     @python3 scripts/check_adr_refs.py --self-test
     @python3 scripts/check_adr_refs.py
 
+# 校验列表过渡快照孤岛、冻结动态控件清单与内建应用动态列表循环静态防逃逸守卫（零编译门禁，Spec #2086 / ADR-0129）
+check-list-transition-hygiene:
+    @python3 scripts/check_list_transition_hygiene.py --self-test
+    @python3 scripts/check_list_transition_hygiene.py
+
 # ---------------------------------------------------------------------------
 # Diff-scoped 增量静态检查（仅覆盖相对 origin/main 变动文件与受影响 crate）
 # ---------------------------------------------------------------------------
@@ -374,6 +379,7 @@ gate-check:
     @just check-drag-guard-hygiene
     @just check-single-primitive-stroke
     @just check-adr-refs
+    @just check-list-transition-hygiene
     @just check-inventory
 # ---------------------------------------------------------------------------
 # L4 Windows 真机双进程 UIPI 跨权限拖拽自动化验收（ADR-0052）

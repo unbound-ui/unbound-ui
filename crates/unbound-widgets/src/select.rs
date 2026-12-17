@@ -67,6 +67,12 @@ pub struct SelectDesc {
     pub radius: f32,
     /// 是否启用长下拉列表搜索过滤（默认 `false`，保持 WinUI 3 Parity 零退化）。
     pub searchable: bool,
+    /// 可搜索下拉模式下的实时过滤查询词。
+    pub search_query: String,
+    /// 可搜索下拉列表的纵向滚动偏移量（dp）。
+    pub scroll_offset_y: f32,
+    /// 可选窗口视口矩形（用于可搜索下拉浮层自适应向上翻转与防越界钳制）。
+    pub viewport: Option<Rect>,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -85,6 +91,9 @@ impl SelectDesc {
             // 8px 那套圆角属于菜单与对话框，输入框/下拉框一律 4px。
             radius: unbound_theme::CornerRole::Control.base_radius(),
             searchable: false,
+            search_query: String::new(),
+            scroll_offset_y: 0.0,
+            viewport: None,
             z: 730,
         }
     }
@@ -93,6 +102,27 @@ impl SelectDesc {
     #[must_use]
     pub const fn with_searchable(mut self, searchable: bool) -> Self {
         self.searchable = searchable;
+        self
+    }
+
+    /// 设置可搜索下拉模式的实时过滤查询词。
+    #[must_use]
+    pub fn with_search_query(mut self, query: impl Into<String>) -> Self {
+        self.search_query = query.into();
+        self
+    }
+
+    /// 设置可搜索下拉列表的纵向滚动偏移量（dp）。
+    #[must_use]
+    pub const fn with_scroll_offset_y(mut self, offset: f32) -> Self {
+        self.scroll_offset_y = offset.max(0.0);
+        self
+    }
+
+    /// 设置窗口视口矩形（供可搜索下拉浮层自适应向上翻转与防越界钳制）。
+    #[must_use]
+    pub const fn with_viewport(mut self, viewport: Rect) -> Self {
+        self.viewport = Some(viewport);
         self
     }
 
@@ -315,6 +345,151 @@ impl SelectDesc {
         menu.clamp_height();
         menu
     }
+
+    /// 构建可搜索下拉共享 [`crate::input_dropdown::InputDropdownDesc`]，供真实布局、渲染与 FLIP 快照共用单一事实源。
+    #[must_use]
+    pub fn searchable_dropdown_desc(
+        &self,
+        state: &SelectState,
+        query: &str,
+        viewport: Rect,
+    ) -> crate::input_dropdown::InputDropdownDesc {
+        let filtered = self.filtered_options(query);
+        let option_keys =
+            crate::layout_transition::stable_layout_item_keys_from_labels("select", &self.options);
+        let mut selected_pos = None;
+        let mut hovered_pos = None;
+        let items: Vec<crate::input_dropdown::InputDropdownItem> = filtered
+            .iter()
+            .enumerate()
+            .map(|(pos, &(orig_idx, label, _))| {
+                if state.selected == Some(orig_idx) {
+                    selected_pos = Some(pos);
+                }
+                if state.highlighted == Some(orig_idx) {
+                    hovered_pos = Some(pos);
+                }
+                let stable_id = format!("select:{:016x}", option_keys[orig_idx]);
+                crate::input_dropdown::InputDropdownItem::new(stable_id, label)
+                    .with_enabled(!self.option_disabled(orig_idx))
+            })
+            .collect();
+        let mut dd = crate::input_dropdown::InputDropdownDesc::new(self.rect, viewport)
+            .with_items(items)
+            .with_show_leading_icons(false)
+            .with_row_height(SELECT_ROW_HEIGHT)
+            .with_selected_index(selected_pos)
+            .with_hovered_index(hovered_pos);
+        if !query.trim().is_empty() {
+            dd = dd.with_highlight_query(query);
+        }
+        dd
+    }
+
+    /// 基于真实 `InputDropdown` 几何（含向上翻转与滚动偏移）生成可搜索选择框的 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+        state: &SelectState,
+        query: &str,
+        viewport: Rect,
+        scroll_y: f32,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let dd_desc = self.searchable_dropdown_desc(state, query, viewport);
+        let dd_state = crate::input_dropdown::InputDropdownState {
+            open: state.open && self.searchable && !dd_desc.items.is_empty(),
+            scroll_offset: scroll_y.max(0.0),
+            ..crate::input_dropdown::InputDropdownState::new()
+        };
+        dd_desc.layout_transition_snapshot(&dd_state)
+    }
+
+    /// 生成供原生 Overlay-aware FLIP 通道消费的可搜索选择框浮层快照。
+    #[must_use]
+    pub fn overlay_layout_transition_snapshot(
+        &self,
+        node: u64,
+        state: &SelectState,
+        viewport: Rect,
+    ) -> Option<crate::layout_transition::OverlayLayoutTransitionSnapshot> {
+        if !self.searchable || !state.open {
+            return None;
+        }
+        let dd_desc = self.searchable_dropdown_desc(state, &self.search_query, viewport);
+        if dd_desc.items.is_empty() {
+            return None;
+        }
+        let dd_state = crate::input_dropdown::InputDropdownState {
+            open: true,
+            scroll_offset: self.scroll_offset_y.max(0.0),
+            ..crate::input_dropdown::InputDropdownState::new()
+        };
+        let snap = dd_desc.layout_transition_snapshot(&dd_state);
+        Some(crate::input_dropdown::build_overlay_dropdown_snapshot(
+            select_overlay_key(node),
+            snap.viewport_rect,
+            snap.scroll_offset.y,
+            0,
+            false,
+            snap.items,
+        ))
+    }
+
+    /// 复用统一 [`crate::input_dropdown::emit_input_dropdown_with_shaper`] 发射可搜索选择框下拉浮层。
+    #[must_use]
+    pub fn render_searchable_dropdown_overlay(
+        &self,
+        node: u64,
+        state: &SelectState,
+        viewport: Rect,
+        text_ctx: &mut crate::ergonomics::TextCtx<'_>,
+    ) -> WidgetOutput {
+        if !self.searchable || !state.open {
+            return WidgetOutput::default();
+        }
+        let dd_desc = self.searchable_dropdown_desc(state, &self.search_query, viewport);
+        if dd_desc.items.is_empty() {
+            return WidgetOutput::default();
+        }
+        let mut dd_state = crate::input_dropdown::InputDropdownState {
+            open: true,
+            scroll_offset: self.scroll_offset_y.max(0.0),
+            ..crate::input_dropdown::InputDropdownState::new()
+        };
+        let mut out = crate::input_dropdown::emit_input_dropdown_with_shaper(
+            node,
+            &dd_desc,
+            &mut dd_state,
+            |text, pos, size| {
+                text_ctx.shape_line(
+                    text,
+                    Rect::new(
+                        pos.x,
+                        pos.y,
+                        dd_desc.anchor_rect.width().max(200.0),
+                        size + 6.0,
+                    ),
+                    size,
+                    400,
+                    crate::ergonomics::AlignX::Left,
+                    crate::ergonomics::AlignY::Top,
+                )
+            },
+        );
+        let key = select_overlay_key(node);
+        for overlay in &mut out.overlays {
+            if overlay.key == crate::input_dropdown::input_dropdown_overlay_key(node) {
+                overlay.key = key;
+            }
+        }
+        out
+    }
+}
+
+/// 可搜索选择框下拉浮层的确定性表面键。
+#[must_use]
+pub const fn select_overlay_key(node: u64) -> u64 {
+    node ^ 0x5345_4C56_0001u64
 }
 
 /// 选择框的开关与选中状态。
@@ -645,8 +820,8 @@ pub fn emit_select_with_glyphs(
         primitives.push(glyph);
     }
 
-    let focus_visual = (control.focus_visible)
-        .then(|| crate::FocusVisualSpec::standard(rect, desc.radius));
+    let focus_visual =
+        (control.focus_visible).then(|| crate::FocusVisualSpec::standard(rect, desc.radius));
 
     let inset = desc.radius.min(rect.size.x * 0.5);
     let mut bottom_accent = instance(
@@ -673,7 +848,10 @@ pub fn emit_select_with_glyphs(
 
     let hit = (!control.disabled).then(|| {
         HitRegion::new(node, SELECT_LAYER, u32::from(desc.z), rect)
-            .with_shape(Shape::Rounded { radii, corner_n: 2.0 })
+            .with_shape(Shape::Rounded {
+                radii,
+                corner_n: 2.0,
+            })
             .with_cursor(CursorKind::Pointer)
     });
     let display = desc.display_text(state);
@@ -933,5 +1111,52 @@ mod tests {
             u32::from(Token::CONTROL_STROKE.raw())
         );
         assert_eq!(bg.border_width(), 1.0);
+    }
+
+    #[test]
+    fn searchable_select_snapshot_uses_stable_keys_flip_up_and_scroll() {
+        let viewport = Rect::new(0.0, 0.0, 640.0, 240.0);
+        let desc = SelectDesc::new(
+            Rect::new(20.0, 195.0, 220.0, 32.0),
+            vec![
+                "Alpha".to_owned(),
+                "Beta".to_owned(),
+                "Gamma".to_owned(),
+                "Delta".to_owned(),
+                "Epsilon".to_owned(),
+                "Zeta".to_owned(),
+                "Eta".to_owned(),
+                "Theta".to_owned(),
+                "Iota".to_owned(),
+            ],
+        )
+        .with_searchable(true)
+        .with_scroll_offset_y(SELECT_ROW_HEIGHT)
+        .with_viewport(viewport);
+
+        let mut state = SelectState::new();
+        assert!(
+            desc.overlay_layout_transition_snapshot(0x5101, &state, viewport)
+                .is_none()
+        );
+
+        state.open();
+        let ov = desc
+            .overlay_layout_transition_snapshot(0x5101, &state, viewport)
+            .expect("open searchable select should emit overlay snapshot");
+        assert_eq!(ov.overlay_key, select_overlay_key(0x5101));
+        assert!(ov.clip_rect.max().y <= desc.rect.origin.y + 1.0);
+        assert!((ov.snapshot.scroll_offset.y - SELECT_ROW_HEIGHT).abs() < 1e-3);
+        let key_gamma = ov.snapshot.items[2].key;
+
+        let filtered_desc = desc
+            .clone()
+            .with_search_query("gam")
+            .with_scroll_offset_y(0.0);
+        let ov_filtered = filtered_desc
+            .overlay_layout_transition_snapshot(0x5101, &state, viewport)
+            .expect("filtered select snapshot");
+        assert_eq!(ov_filtered.snapshot.items.len(), 1);
+        assert_eq!(ov_filtered.snapshot.items[0].key, key_gamma);
     }
 }

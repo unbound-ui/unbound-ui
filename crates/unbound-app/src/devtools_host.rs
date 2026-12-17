@@ -134,6 +134,9 @@ impl<A: Application> AppRuntime<A> {
         dt.vram.search_focused = target == Some(DEVTOOLS_VRAM_SEARCH_FOCUS_ID);
         dt.frame.search_focused = target == Some(unbound_devtools::DEVTOOLS_FRAME_SEARCH_FOCUS_ID);
         self.sync_vram_active_descendant();
+        if self.inspector.devtools().has_active_layout_transitions() {
+            self.dirty |= DirtyFlags::PAINT;
+        }
     }
 }
 
@@ -223,6 +226,10 @@ impl<A: Application> AppRuntime<A> {
         &mut self,
         snapshot: &mut unbound_devtools::DevToolsSnapshot,
     ) {
+        let dt_secs = self.inspector.devtools_mut().take_host_frame_dt(self.time);
+        self.inspector
+            .devtools_mut()
+            .set_frame_motion_context(dt_secs, self.ctx.motion_policy);
         if !self.is_frame_panel_active() {
             snapshot.active_capture_id = None;
             snapshot.active_frame_capture = None;

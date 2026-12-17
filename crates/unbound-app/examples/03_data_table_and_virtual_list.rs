@@ -1,16 +1,19 @@
-//! 03_data_table_and_virtual_list：高性能虚拟化表格与分页示例。
+//! 03_data_table_and_virtual_list：高性能虚拟化表格、虚拟列表与分页示例。
 //!
 //! 演示内容：
 //! - 通过 [`TableDesc`] 渲染多列表格数据。
 //! - 通过 [`DataGridDesc`] 渲染虚拟化数据网格。
+//! - 通过 [`ViewBuilder::virtual_list_fixed`] 渲染带稳定业务键内置 FLIP 的 10 万行固定行高虚拟列表。
 //! - 通过 [`PaginationDesc`] 实现声明式分页控件。
-//! - 10 万行虚拟列表的高速基准处理。
 
+use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::prelude::*;
 use unbound_input::PointerButton;
 use unbound_math::Vec2;
+use unbound_widgets::{FixedVirtualList, ScrollBarStyle, ScrollBarVisibility};
 
 const BTN_NEXT_PAGE: u64 = 301;
+const VIRTUAL_LIST_KEY: u64 = 302;
 
 #[derive(Default)]
 pub struct DataTableApp;
@@ -18,6 +21,7 @@ pub struct DataTableApp;
 pub struct DataTableState {
     pub current_page: usize,
     pub total_rows: usize,
+    pub virtual_list: FixedVirtualList,
 }
 
 impl Application for DataTableApp {
@@ -27,6 +31,7 @@ impl Application for DataTableApp {
         DataTableState {
             current_page: 1,
             total_rows: 100_000,
+            virtual_list: FixedVirtualList::new(100_000, 28.0),
         }
     }
 
@@ -76,7 +81,32 @@ impl Application for DataTableApp {
 
                 card.add(
                     ui_key!("data_grid"),
-                    DataGridDesc::new(Rect::new(0.0, 0.0, 700.0, 160.0), (0, 0), false),
+                    DataGridDesc::new(Rect::new(0.0, 0.0, 700.0, 120.0), (0, 0), false),
+                );
+
+                let vlist_layout = RawNodeDesc::container()
+                    .width(Dim::px(700.0))
+                    .height(Dim::px(140.0));
+                card.virtual_list_fixed_with(
+                    VIRTUAL_LIST_KEY,
+                    vlist_layout,
+                    &state.virtual_list,
+                    ScrollBarVisibility::Auto,
+                    ScrollBarStyle::DEFAULT,
+                    2,
+                    LayoutTransitionConfig::new().with_dataset_epoch(state.current_page as u64),
+                    |idx| (idx as u64).wrapping_add(1),
+                    |row, idx, item_rect| {
+                        let row_num = idx + 1;
+                        row.badge(
+                            mix_key(VIRTUAL_LIST_KEY, row_num as u64),
+                            BadgeDesc::label(format!(
+                                "Record #{row_num} ({:.0}x{:.0})",
+                                item_rect.width(),
+                                item_rect.height()
+                            )),
+                        );
+                    },
                 );
 
                 card.add(

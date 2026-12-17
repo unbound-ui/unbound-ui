@@ -8,8 +8,7 @@ use unbound_theme::Token;
 use unbound_workspace::{
     DragGuardCancelReason, DragGuardPhase, DragGuardProfile, DragGuardSession,
     DragGuardVisualState, DragPayload, DragSessionArbitrator, DragTypeId, DropCommitVerdict,
-    DropContext, DropResponse, DropSafetyClass, DropTarget, DropTargetId,
-    resolve_file_drop_effect,
+    DropContext, DropResponse, DropSafetyClass, DropTarget, DropTargetId, resolve_file_drop_effect,
 };
 
 use crate::button::BUTTON_LAYER;
@@ -155,6 +154,8 @@ pub struct VirtualMasonryDesc {
     pub radius: f32,
     /// 可选活跃橡皮筋选区（视口坐标系）；为 `None` 时不发射选区图元。
     pub marquee_rect: Option<Rect>,
+    /// 可选显式稳定业务键（按卡片索引对齐，用于 `UiWidget` 运行时 FLIP 追踪）。
+    pub item_keys: Vec<u64>,
 }
 
 impl VirtualMasonryDesc {
@@ -167,7 +168,15 @@ impl VirtualMasonryDesc {
             item_count: 24,
             radius: 8.0,
             marquee_rect: None,
+            item_keys: Vec::new(),
         }
+    }
+
+    /// 绑定跨帧稳定的卡片业务键，供运行时 FLIP 布局过渡消费。
+    #[must_use]
+    pub fn with_item_keys(mut self, item_keys: Vec<u64>) -> Self {
+        self.item_keys = item_keys;
+        self
     }
 
     #[must_use]
@@ -200,12 +209,11 @@ impl VirtualMasonryDesc {
         let inner_w = (self.rect.width() - pad * 2.0).max(20.0);
         let col_w = ((inner_w - self.gap * (col_count as f32 - 1.0)) / col_count as f32).max(12.0);
         let count = self.item_count.min(6);
-        let rows = count.max(1).div_ceil(col_count);
-        let max_cell_h = ((self.rect.height()
-            - pad * 2.0
-            - self.gap * (rows.saturating_sub(1)) as f32)
-            / rows.max(1) as f32)
-            .max(8.0);
+        let rows = 6_usize.div_ceil(col_count);
+        let max_cell_h =
+            ((self.rect.height() - pad * 2.0 - self.gap * (rows.saturating_sub(1)) as f32)
+                / rows.max(1) as f32)
+                .max(8.0);
         let heights = [0.78_f32, 1.0, 0.85, 0.96, 0.72, 0.90];
         let mut col_y = [pad; 4];
         let scroll_offset = Vec2::new(0.0, state.scroll_y);
@@ -224,7 +232,9 @@ impl VirtualMasonryDesc {
             let Some(&key) = item_keys.get(i) else {
                 continue;
             };
-            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
+            items.push(unbound_anim::LayoutItemSnapshot::new(
+                key, local_rect, visible,
+            ));
         }
 
         crate::layout_transition::WidgetLayoutTransitionSnapshot {
@@ -237,6 +247,15 @@ impl VirtualMasonryDesc {
                 0,
             ),
         }
+    }
+
+    /// 使用描述符内置稳定业务键生成虚拟瀑布流的声明式 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+        state: &VirtualMasonryState,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        self.layout_transition_snapshot_with_keys(state, &self.item_keys)
     }
 
     /// 绑定当前活跃的橡皮筋选区矩形（视口坐标系）。
@@ -379,7 +398,6 @@ pub fn emit_virtual_masonry(
     out.focusable = !control.disabled;
     out
 }
-
 
 /// 虚拟瀑布流卡片载荷防误触拖拽状态机（与 0ms 橡皮筋框选 [`VirtualMarqueeState`] 正交解耦）。
 #[derive(Clone, Debug, Default, PartialEq)]

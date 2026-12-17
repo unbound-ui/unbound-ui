@@ -203,6 +203,66 @@ pub fn stable_layout_item_key(namespace: &str, business_id: &str) -> u64 {
     if hash == 0 { 1 } else { hash }
 }
 
+/// 以命名空间与双段稳定业务键（如 `(segment_key, path)`）派生跨帧不变的 64 位业务键（永不为 0）。
+///
+/// 通过分隔字节避免两段字符串拼接歧义，严禁传入视觉下标。
+#[must_use]
+pub fn stable_layout_item_key_pair(namespace: &str, scope_part: &str, item_part: &str) -> u64 {
+    let mut hash = FNV1A_OFFSET_BASIS;
+    for &b in namespace.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(FNV1A_PRIME);
+    }
+    hash ^= 0xFD;
+    hash = hash.wrapping_mul(FNV1A_PRIME);
+    for &b in scope_part.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(FNV1A_PRIME);
+    }
+    hash ^= 0xFC;
+    hash = hash.wrapping_mul(FNV1A_PRIME);
+    for &b in item_part.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(FNV1A_PRIME);
+    }
+    if hash == 0 { 1 } else { hash }
+}
+
+/// 规范化路径字符串以生成跨平台一致的稳定业务键（统一 `/` 分隔符并折叠末尾冗余斜杠，保留根目录）。
+#[must_use]
+pub fn normalize_path_for_layout_key(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let mut out = String::with_capacity(normalized.len());
+    let mut prev_slash = false;
+    for (idx, ch) in normalized.chars().enumerate() {
+        if ch == '/' {
+            // 保留 UNC 前缀 `//`，其余连续斜杠折叠为单个 `/`
+            if !prev_slash || idx == 1 {
+                out.push('/');
+            }
+            prev_slash = true;
+        } else {
+            out.push(ch);
+            prev_slash = false;
+        }
+    }
+    // 去除末尾冗余斜杠，但保留根 `/`、UNC 根 `//` 与盘符根 `C:/`
+    while out.len() > 1 && out.ends_with('/') {
+        let bytes = out.as_bytes();
+        let is_drive_root = bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+        let is_unc_root = bytes == b"//";
+        if is_drive_root || is_unc_root {
+            break;
+        }
+        out.pop();
+    }
+    out
+}
+
 /// 以命名空间与稳定 64 位业务标识派生跨帧不变的布局过渡条目键（永不为 0）。
 #[must_use]
 pub fn stable_layout_item_key_u64(namespace: &str, business_id: u64) -> u64 {
@@ -422,6 +482,60 @@ impl WidgetLayoutTransitionSnapshot {
     }
 }
 
+/// 浮层下拉列表产出的 Overlay-aware FLIP 布局过渡快照。
+///
+/// 供运行时原生 Overlay-aware FLIP 通道按 `overlay_key` 统一归组多波浮层图元、
+/// 按 `clip_rect` 严格裁切条目与退场 Ghost，并遵循浮层 4 条边界抑制契约：
+/// 1. `closed -> open` 首帧 0ms 静默基线由 `overlay_motion` 独占进场；
+/// 2. `open -> closed` 返回 `None` 触发运行时即时清场；
+/// 3. 切换分段或下拉模式时变更 `dataset_epoch` 执行 0ms 瞬切；
+/// 4. 条目键严格基于稳定业务键哈希，严禁视觉下标。
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverlayLayoutTransitionSnapshot {
+    /// 浮层表面稳定键（与 `OverlaySurface::key` 对齐）。
+    pub overlay_key: u64,
+    /// 浮层列表内容裁切矩形（未变换坐标，Ghost 与条目严格不溢出弹窗底板）。
+    pub clip_rect: Rect,
+    /// 确定性数据集世代号（切换分段、下拉模式或数据源时变更以 0ms 瞬切）。
+    pub dataset_epoch: u64,
+    /// 显式抑制标志（为 `true` 时 0ms 瞬切并清空退场 Ghost）。
+    pub suppressed: bool,
+    /// 真实布局几何快照（含 `viewport_rect`、`scroll_offset` 与稳定业务键条目）。
+    pub snapshot: WidgetLayoutTransitionSnapshot,
+}
+
+impl OverlayLayoutTransitionSnapshot {
+    /// 使用浮层表面键、内容裁切区与真实布局几何快照构造浮层 FLIP 快照。
+    #[must_use]
+    pub const fn new(
+        overlay_key: u64,
+        clip_rect: Rect,
+        snapshot: WidgetLayoutTransitionSnapshot,
+    ) -> Self {
+        Self {
+            overlay_key,
+            clip_rect,
+            dataset_epoch: 0,
+            suppressed: false,
+            snapshot,
+        }
+    }
+
+    /// 设置数据集世代号（切换分段或下拉模式时变更以执行 0ms 瞬切）。
+    #[must_use]
+    pub const fn with_dataset_epoch(mut self, dataset_epoch: u64) -> Self {
+        self.dataset_epoch = dataset_epoch;
+        self
+    }
+
+    /// 设置显式抑制标志（为 `true` 时 0ms 瞬切同步基线）。
+    #[must_use]
+    pub const fn with_suppressed(mut self, suppressed: bool) -> Self {
+        self.suppressed = suppressed;
+        self
+    }
+}
+
 /// 面向内置集合、表格、树与搜索控件的统一 FLIP 布局过渡控制器。
 #[derive(Clone, Debug, Default)]
 pub struct WidgetLayoutTransition {
@@ -482,15 +596,38 @@ impl WidgetLayoutTransition {
         extra_suppressed: bool,
         policy: MotionPolicy,
     ) -> bool {
+        self.reconcile_inner(snapshot, dataset_epoch, extra_suppressed, false, policy)
+    }
+
+    /// 对主轴随内容自适应伸缩的浮层列表（如 `InputDropdown`）执行对账，
+    /// 允许主轴高度随过滤增减自然变化而不误判为窗口 Resize 抑制。
+    pub fn reconcile_auto_main_axis(
+        &mut self,
+        snapshot: &WidgetLayoutTransitionSnapshot,
+        dataset_epoch: u64,
+        extra_suppressed: bool,
+        policy: MotionPolicy,
+    ) -> bool {
+        self.reconcile_inner(snapshot, dataset_epoch, extra_suppressed, true, policy)
+    }
+
+    fn reconcile_inner(
+        &mut self,
+        snapshot: &WidgetLayoutTransitionSnapshot,
+        dataset_epoch: u64,
+        extra_suppressed: bool,
+        main_axis_auto: bool,
+        policy: MotionPolicy,
+    ) -> bool {
         let decision = self.gate.evaluate(SuppressionEvalInput {
             axis: snapshot.axis,
             dataset_epoch,
             explicit_suppressed: extra_suppressed,
             reorder: snapshot.suppression,
             window_viewport_size: None,
-            outer_viewport_size: Some(snapshot.viewport_rect.size),
+            outer_viewport_size: (!main_axis_auto).then_some(snapshot.viewport_rect.size),
             scope_size: snapshot.viewport_rect.size,
-            main_axis_auto: false,
+            main_axis_auto,
             scroll_offset: snapshot.scroll_offset,
             scroll_ratio: None,
             policy,
@@ -1179,5 +1316,155 @@ mod tests {
 
         let dg = DataGridDesc::new(rect, (0, 0), false);
         assert!(dg.layout_transition_snapshot(0.0).items.is_empty());
+    }
+
+    #[test]
+    fn stable_key_pair_and_path_normalization_are_deterministic() {
+        let a = stable_layout_item_key_pair("bdd", "seg:0", "/workspace/src");
+        let b = stable_layout_item_key_pair("bdd", "seg:0", "/workspace/src");
+        let c = stable_layout_item_key_pair("bdd", "seg:1", "/workspace/src");
+        let d = stable_layout_item_key_pair("bdd", "seg:", "0/workspace/src");
+        assert_eq!(a, b);
+        assert_ne!(a, 0);
+        assert_ne!(a, c);
+        assert_ne!(a, d);
+
+        assert_eq!(
+            normalize_path_for_layout_key(r" C:\Users\dev\\docs\ "),
+            "C:/Users/dev/docs"
+        );
+        assert_eq!(normalize_path_for_layout_key("C:\\"), "C:/");
+        assert_eq!(normalize_path_for_layout_key("/"), "/");
+        assert_eq!(
+            normalize_path_for_layout_key(r#"\\server\share\"#),
+            "//server/share"
+        );
+    }
+
+    #[test]
+    fn tier_b_widgets_implement_ui_widget_layout_transition_snapshot() {
+        use crate::ergonomics::UiWidget;
+        use crate::grid_view::GridViewDesc;
+        use crate::items_view::ItemsViewDesc;
+        use crate::rich_suggest_box::RichSuggestBoxDesc;
+        use crate::search_box::{SearchBoxState, SearchItem};
+        use crate::table::{ColumnSpec, TableDesc, TableState};
+        use crate::virtual_grid::{VirtualGridDesc, VirtualGridState};
+        use crate::virtual_masonry::{VirtualMasonryDesc, VirtualMasonryState};
+
+        let rect = Rect::new(0.0, 0.0, 320.0, 220.0);
+        let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+
+        let gv = GridViewDesc::new(rect, 2, 2).with_item_keys(vec![11, 22, 33, 44]);
+        let gv_snap = UiWidget::layout_transition_snapshot(&gv, rect, &None)
+            .expect("GridViewDesc UiWidget snapshot");
+        assert_eq!(gv_snap.items.len(), 4);
+        assert_eq!(gv_snap.items[0].key, 11);
+
+        let iv = ItemsViewDesc::new(rect, 3).with_item_keys(vec![101, 102, 103]);
+        let iv_snap = UiWidget::layout_transition_snapshot(&iv, rect, &None)
+            .expect("ItemsViewDesc UiWidget snapshot");
+        assert_eq!(iv_snap.items.len(), 3);
+        assert_eq!(iv_snap.items[2].key, 103);
+
+        let tb = TableDesc::new(rect, vec![ColumnSpec::new("Name", 160.0)])
+            .with_row_keys(vec![201, 202, 203]);
+        let mut tb_state = TableState::new();
+        tb_state.set_row_count(3);
+        let tb_snap = UiWidget::layout_transition_snapshot(&tb, rect, &tb_state)
+            .expect("TableDesc UiWidget snapshot");
+        assert_eq!(tb_snap.items.len(), 3);
+        assert_eq!(tb_snap.items[1].key, 202);
+
+        let vg = VirtualGridDesc::new(rect, 4).with_item_keys(vec![301, 302, 303, 304]);
+        let vg_state = VirtualGridState::new();
+        let vg_snap = UiWidget::layout_transition_snapshot(&vg, rect, &vg_state)
+            .expect("VirtualGridDesc UiWidget snapshot");
+        assert_eq!(vg_snap.items.len(), 4);
+        assert_eq!(vg_snap.items[0].key, 301);
+
+        let vm = VirtualMasonryDesc::new(rect, 2)
+            .item_count(4)
+            .with_item_keys(vec![401, 402, 403, 404]);
+        let vm_state = VirtualMasonryState::new();
+        let vm_snap = UiWidget::layout_transition_snapshot(&vm, rect, &vm_state)
+            .expect("VirtualMasonryDesc UiWidget snapshot");
+        assert_eq!(vm_snap.items.len(), 4);
+        assert_eq!(vm_snap.items[3].key, 404);
+
+        let rsb = RichSuggestBoxDesc::new(Rect::new(20.0, 20.0, 240.0, 36.0), "Mention...")
+            .with_text("Hi @a")
+            .with_items(vec![
+                SearchItem::new("u1", "Alice"),
+                SearchItem::new("u2", "Bob"),
+            ])
+            .with_viewport(Some(viewport));
+        let mut rsb_state = SearchBoxState::new();
+        assert!(
+            rsb.overlay_layout_transition_snapshot(0x7001, &rsb_state, viewport)
+                .is_none(),
+            "closed RichSuggestBox must return None overlay snapshot"
+        );
+        rsb_state.open = true;
+        let rsb_snap = UiWidget::layout_transition_snapshot(&rsb, rsb.rect, &rsb_state)
+            .expect("RichSuggestBoxDesc UiWidget snapshot");
+        assert_eq!(rsb_snap.items.len(), 1);
+        let rsb_ov = rsb
+            .overlay_layout_transition_snapshot(0x7001, &rsb_state, viewport)
+            .expect("open RichSuggestBox overlay snapshot");
+        assert_eq!(rsb_ov.snapshot.items.len(), 1);
+        assert_eq!(
+            rsb_ov.overlay_key,
+            crate::rich_suggest_box::rich_suggest_box_overlay_key(0x7001)
+        );
+    }
+
+    #[test]
+    fn task_hud_snapshot_supports_add_remove_reorder_and_collapse_suppression() {
+        use crate::task_hud::{TaskActivityItem, TaskHudDesc};
+
+        let policy = MotionPolicy::normal();
+        let hud_rect = Rect::new(800.0, 400.0, 340.0, 238.0);
+        let t1 = TaskActivityItem::new(10, "Build", 0.3);
+        let t2 = TaskActivityItem::new(20, "Upload", 0.6);
+        let t3 = TaskActivityItem::new(30, "Index", 0.9);
+
+        // 折叠态与空队列均返回 None，遵守关闭/折叠清场契约。
+        let collapsed =
+            TaskHudDesc::new(hud_rect, vec![t1.clone(), t2.clone()]).with_collapsed(true);
+        assert!(collapsed.layout_transition_snapshot().is_none());
+        let empty = TaskHudDesc::new(hud_rect, Vec::new());
+        assert!(empty.layout_transition_snapshot().is_none());
+
+        // 展开态首帧建基线不触发动画，重排与删除均触发 FLIP。
+        let mut ctrl = WidgetLayoutTransition::new(LayoutTransitionAxis::Vertical);
+        let expanded_a = TaskHudDesc::new(hud_rect, vec![t1.clone(), t2.clone(), t3.clone()]);
+        let snap_a = expanded_a
+            .layout_transition_snapshot()
+            .expect("expanded TaskHud snapshot");
+        assert_eq!(snap_a.items.len(), 3);
+        assert!(!ctrl.reconcile(&snap_a, 0, false, policy));
+
+        let expanded_b = TaskHudDesc::new(hud_rect, vec![t3.clone(), t1.clone(), t2.clone()]);
+        let snap_b = expanded_b
+            .layout_transition_snapshot()
+            .expect("reordered TaskHud snapshot");
+        assert!(ctrl.reconcile(&snap_b, 0, false, policy));
+
+        // 滚动偏移变化必须抑制 FLIP。
+        let mut scrolled = expanded_b.clone();
+        scrolled.scroll_offset = 24.0;
+        let snap_scrolled = scrolled
+            .layout_transition_snapshot()
+            .expect("scrolled TaskHud snapshot");
+        assert!(!ctrl.reconcile(&snap_scrolled, 0, false, policy));
+        assert!(ctrl.was_suppressed());
+
+        // reduced_motion 强制 0ms 瞬切。
+        let expanded_c = TaskHudDesc::new(hud_rect, vec![t1, t3]);
+        let snap_c = expanded_c
+            .layout_transition_snapshot()
+            .expect("reduced TaskHud snapshot");
+        assert!(!ctrl.reconcile(&snap_c, 0, false, MotionPolicy::reduced()));
     }
 }

@@ -123,33 +123,149 @@ pub struct AutoCompleteDesc {
     pub suggestions: Vec<String>,
     /// 建议浮层是否展开。
     pub open: bool,
+    /// 建议列表单行高度（dp，默认 `26.0`）。
+    pub row_height: f32,
+    /// 建议列表纵向滚动偏移（dp）。
+    pub scroll_offset_y: f32,
+    /// 可选窗口视口矩形（用于自适应向上翻转与防越界钳制）。
+    pub viewport: Option<Rect>,
     /// 无障碍标签。
     pub label: String,
     /// 基础 z-index。
     pub z: u16,
 }
 
+/// 自动补全下拉浮层的确定性真实几何布局（供渲染、命中测试与 FLIP 快照共享单一事实源）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoCompletePopupLayout {
+    /// 弹出浮层外框矩形。
+    pub popup_rect: Rect,
+    /// 自适应定位最终选定的落位方向（含向上翻转）。
+    pub chosen_placement: crate::overlay::Placement,
+    /// 列表内容可视视口矩形。
+    pub list_viewport: Rect,
+    /// 单行高度（dp）。
+    pub row_height: f32,
+    /// 钳制后的纵向滚动偏移（dp）。
+    pub scroll_y: f32,
+    /// 全部可见/可渲染条目的 `(建议下标, 屏幕行矩形)` 列表。
+    pub visible_rows: Vec<(usize, Rect)>,
+}
+
+/// 自动补全建议下拉浮层的确定性表面键。
+#[must_use]
+pub const fn autocomplete_overlay_key(node: u64) -> u64 {
+    node ^ 0x4143_4F56_0001u64
+}
+
 impl AutoCompleteDesc {
-    /// 使用显式稳定业务键生成自动补全下拉建议列表的声明式 FLIP 布局过渡快照。
+    /// 计算自动补全下拉浮层的确定性真实几何布局（含自适应向上翻转与滚动偏移）。
+    #[must_use]
+    pub fn compute_popup_layout(
+        &self,
+        viewport_override: Option<Rect>,
+    ) -> Option<AutoCompletePopupLayout> {
+        if !self.open || self.suggestions.is_empty() {
+            return None;
+        }
+        let row_h = self.row_height.max(1.0);
+        let pad = 4.0_f32;
+        let max_visible_rows = self.suggestions.len().min(6);
+        let natural_h = max_visible_rows as f32 * row_h + pad * 2.0;
+        let min_h = (row_h * 3.0 + pad * 2.0).min(natural_h);
+        let popup_w = self.rect.width().max(16.0);
+        let effective_viewport = viewport_override
+            .or(self.viewport)
+            .filter(|v| v.width() > 0.0 && v.height() > 0.0);
+        let (popup_rect, chosen_placement) = if let Some(vp) = effective_viewport {
+            let placed = crate::overlay::place_adaptive_popup(
+                self.rect,
+                unbound_math::Vec2::new(popup_w, natural_h),
+                unbound_math::Vec2::new(popup_w, min_h),
+                vp,
+                crate::overlay::Placement::BottomStart,
+                crate::overlay::TOOLTIP_VIEWPORT_MARGIN,
+            );
+            (placed.rect, placed.chosen_placement)
+        } else {
+            (
+                Rect::new(
+                    self.rect.origin.x,
+                    self.rect.max().y + 4.0,
+                    popup_w,
+                    natural_h,
+                ),
+                crate::overlay::Placement::BottomStart,
+            )
+        };
+        let list_viewport = Rect::new(
+            popup_rect.origin.x + pad,
+            popup_rect.origin.y + pad,
+            (popup_rect.width() - pad * 2.0).max(16.0),
+            (popup_rect.height() - pad * 2.0).max(0.0),
+        );
+        let total_content_h = self.suggestions.len() as f32 * row_h;
+        let max_scroll = (total_content_h - list_viewport.height()).max(0.0);
+        let scroll_y = self.scroll_offset_y.clamp(0.0, max_scroll);
+        let first_visible = (scroll_y / row_h).floor().max(0.0) as usize;
+        let fit_rows = ((list_viewport.height() / row_h).ceil().max(1.0)) as usize;
+        let last_visible = first_visible
+            .saturating_add(fit_rows)
+            .min(self.suggestions.len());
+        let mut visible_rows = Vec::with_capacity(last_visible.saturating_sub(first_visible));
+        for idx in first_visible..last_visible {
+            let y = list_viewport.origin.y + idx as f32 * row_h - scroll_y;
+            let row_r = Rect::new(
+                list_viewport.origin.x,
+                y,
+                list_viewport.width(),
+                (row_h - 2.0).max(1.0),
+            );
+            if row_r.max().y > list_viewport.origin.y && row_r.origin.y < list_viewport.max().y {
+                visible_rows.push((idx, row_r));
+            }
+        }
+        Some(AutoCompletePopupLayout {
+            popup_rect,
+            chosen_placement,
+            list_viewport,
+            row_height: row_h,
+            scroll_y,
+            visible_rows,
+        })
+    }
+
+    /// 使用显式稳定业务键并基于真实弹出布局几何生成自动补全 FLIP 布局过渡快照。
     #[must_use]
     pub fn layout_transition_snapshot_with_keys(
         &self,
         suggestion_keys: &[u64],
         row_height: f32,
     ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
-        let row_h = row_height.max(1.0);
-        let dropdown_rect = Rect::new(
-            self.rect.origin.x,
-            self.rect.max().y + 4.0,
-            self.rect.width(),
-            row_h * self.suggestions.len() as f32,
-        );
-        if !self.open {
+        let mut sized = self.clone();
+        sized.row_height = row_height.max(1.0);
+        sized.layout_transition_snapshot_for_viewport(suggestion_keys, sized.viewport)
+    }
+
+    /// 基于真实弹出布局几何（含向上翻转与滚动偏移）生成自动补全 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot_for_viewport(
+        &self,
+        suggestion_keys: &[u64],
+        viewport: Option<Rect>,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let Some(layout) = self.compute_popup_layout(viewport) else {
+            let fallback = Rect::new(
+                self.rect.origin.x,
+                self.rect.max().y + 4.0,
+                self.rect.width(),
+                0.0,
+            );
             return crate::layout_transition::WidgetLayoutTransitionSnapshot::empty(
-                dropdown_rect,
+                fallback,
                 unbound_anim::LayoutTransitionAxis::Vertical,
             );
-        }
+        };
         let fallback_keys = if suggestion_keys.len() < self.suggestions.len() {
             crate::layout_transition::stable_layout_item_keys_from_labels(
                 "autocomplete",
@@ -158,18 +274,35 @@ impl AutoCompleteDesc {
         } else {
             Vec::new()
         };
+        let scroll_offset = unbound_math::Vec2::new(0.0, layout.scroll_y);
         let mut items = Vec::with_capacity(self.suggestions.len());
         for (idx, _) in self.suggestions.iter().enumerate() {
-            let local_rect = Rect::new(0.0, idx as f32 * row_h, dropdown_rect.width(), row_h);
+            let y =
+                layout.list_viewport.origin.y + idx as f32 * layout.row_height - layout.scroll_y;
+            let screen_r = Rect::new(
+                layout.list_viewport.origin.x,
+                y,
+                layout.list_viewport.width(),
+                (layout.row_height - 2.0).max(1.0),
+            );
+            let visible = screen_r.max().y > layout.list_viewport.origin.y
+                && screen_r.origin.y < layout.list_viewport.max().y;
+            let local_rect = crate::layout_transition::to_container_local_rect(
+                screen_r,
+                layout.list_viewport.origin,
+                scroll_offset,
+            );
             let key = suggestion_keys
                 .get(idx)
                 .copied()
                 .unwrap_or_else(|| fallback_keys[idx]);
-            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, true));
+            items.push(unbound_anim::LayoutItemSnapshot::new(
+                key, local_rect, visible,
+            ));
         }
         crate::layout_transition::WidgetLayoutTransitionSnapshot {
-            viewport_rect: dropdown_rect,
-            scroll_offset: unbound_math::Vec2::ZERO,
+            viewport_rect: layout.list_viewport,
+            scroll_offset,
             axis: unbound_anim::LayoutTransitionAxis::Vertical,
             items,
             suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
@@ -185,6 +318,25 @@ impl AutoCompleteDesc {
         self.layout_transition_snapshot_with_keys(&[], row_height)
     }
 
+    /// 生成供原生 Overlay-aware FLIP 通道消费的自动补全浮层布局过渡快照。
+    #[must_use]
+    pub fn overlay_layout_transition_snapshot(
+        &self,
+        node: u64,
+        viewport: Option<Rect>,
+    ) -> Option<crate::layout_transition::OverlayLayoutTransitionSnapshot> {
+        let layout = self.compute_popup_layout(viewport)?;
+        let snap = self.layout_transition_snapshot_for_viewport(&[], viewport);
+        Some(crate::input_dropdown::build_overlay_dropdown_snapshot(
+            autocomplete_overlay_key(node),
+            layout.list_viewport,
+            layout.scroll_y,
+            0,
+            false,
+            snap.items,
+        ))
+    }
+
     /// 创建自动补全描述符。
     #[must_use]
     pub fn new(rect: Rect, value: impl Into<String>, suggestion_count: usize) -> Self {
@@ -194,9 +346,33 @@ impl AutoCompleteDesc {
             suggestion_count,
             suggestions: Vec::new(),
             open: false,
+            row_height: 26.0,
+            scroll_offset_y: 0.0,
+            viewport: None,
             label: "AutoComplete".to_owned(),
             z: 600,
         }
+    }
+
+    /// 设置建议列表单行高度（dp）。
+    #[must_use]
+    pub const fn with_row_height(mut self, row_height: f32) -> Self {
+        self.row_height = row_height.max(1.0);
+        self
+    }
+
+    /// 设置建议列表纵向滚动偏移（dp）。
+    #[must_use]
+    pub const fn with_scroll_offset_y(mut self, offset: f32) -> Self {
+        self.scroll_offset_y = offset.max(0.0);
+        self
+    }
+
+    /// 设置窗口视口矩形（用于建议浮层自适应向上翻转与防越界钳制）。
+    #[must_use]
+    pub const fn with_viewport(mut self, viewport: Rect) -> Self {
+        self.viewport = Some(viewport);
+        self
     }
 
     /// 附加建议标签与展开状态。
@@ -324,64 +500,55 @@ pub fn emit_autocomplete_with_suggestions(
         );
     }
 
-    if desc.open && !state.disabled {
-        let count = desc.suggestions.len().min(6);
-        let row_h = 26.0;
-        if count > 0 {
-            let popup_r = Rect::new(
-                desc.rect.origin.x,
-                desc.rect.max().y + 4.0,
-                desc.rect.width(),
-                count as f32 * row_h + 8.0,
+    if !state.disabled
+        && let Some(layout) = desc.compute_popup_layout(desc.viewport)
+    {
+        let popup_r = layout.popup_rect;
+        let overlay_key = autocomplete_overlay_key(node);
+        // AutoSuggestBoxSuggestionsList 使用 OverlayCornerRadius = 8 与 Menu 阴影阶梯。
+        let chrome = SurfaceChrome::overlay(popup_r, 0)
+            .with_node(overlay_key)
+            .with_radius(8.0)
+            .with_elevation(OverlayElevationTier::Menu);
+        let mut overlay = OverlaySurface::menu(overlay_key, popup_r)
+            .with_surface_chrome(chrome)
+            .with_motion(crate::overlay::OverlayMotionKind::PopupSlide)
+            .with_placement(layout.chosen_placement);
+        overlay.hits.push(
+            HitRegion::new(overlay_key, CONTROL_LAYER, 0, popup_r).with_cursor(CursorKind::Default),
+        );
+        for &(idx, row_r) in &layout.visible_rows {
+            let Some(label) = desc.suggestions.get(idx) else {
+                continue;
+            };
+            let row_fill = if highlighted == Some(idx) {
+                Token::SELECTION
+            } else {
+                // ListViewItem 的静息底色是透明，让浮层底色透出来。
+                Token::NONE
+            };
+            overlay
+                .primitives
+                // ListViewItem 圆角 = ControlCornerRadius = 4。
+                .push(surface(row_r, 4.0, row_fill, 1));
+            let key = autocomplete_option_node(node, idx);
+            overlay.with_sub_control(
+                key,
+                HitRegion::new(key, CONTROL_LAYER, 1, row_r).with_cursor(CursorKind::Pointer),
+                A11yNode::new(Role::ListItem, label.clone(), row_r).clickable(),
+                true,
             );
-            let overlay_key = node ^ 0x4143_4F56_0001;
-            // AutoSuggestBoxSuggestionsList 使用 OverlayCornerRadius = 8 与 Menu 阴影阶梯。
-            let chrome = SurfaceChrome::overlay(popup_r, 0)
-                .with_node(overlay_key)
-                .with_radius(8.0)
-                .with_elevation(OverlayElevationTier::Menu);
-            let mut overlay =
-                OverlaySurface::menu(overlay_key, popup_r).with_surface_chrome(chrome);
-            overlay.hits.push(
-                HitRegion::new(overlay_key, CONTROL_LAYER, 0, popup_r)
-                    .with_cursor(CursorKind::Default),
-            );
-            for (idx, label) in desc.suggestions.iter().take(count).enumerate() {
-                let row_r = Rect::new(
-                    popup_r.origin.x + 4.0,
-                    popup_r.origin.y + 4.0 + idx as f32 * row_h,
-                    (popup_r.width() - 8.0).max(16.0),
-                    row_h - 2.0,
-                );
-                let row_fill = if highlighted == Some(idx) {
-                    Token::SELECTION
-                } else {
-                    // ListViewItem 的静息底色是透明，让浮层底色透出来。
-                    Token::NONE
-                };
-                overlay
-                    .primitives
-                    // ListViewItem 圆角 = ControlCornerRadius = 4。
-                    .push(surface(row_r, 4.0, row_fill, 1));
-                let key = autocomplete_option_node(node, idx);
-                overlay.with_sub_control(
-                    key,
-                    HitRegion::new(key, CONTROL_LAYER, 1, row_r).with_cursor(CursorKind::Pointer),
-                    A11yNode::new(Role::ListItem, label.clone(), row_r).clickable(),
-                    true,
-                );
-            }
-            if !suggestion_glyphs.is_empty() {
-                glyphs(
-                    suggestion_glyphs,
-                    Token::TEXT_PRIMARY,
-                    2,
-                    &mut overlay.primitives,
-                    &mut overlay.payloads,
-                );
-            }
-            out.overlays.push(overlay);
         }
+        if !suggestion_glyphs.is_empty() {
+            glyphs(
+                suggestion_glyphs,
+                Token::TEXT_PRIMARY,
+                2,
+                &mut overlay.primitives,
+                &mut overlay.payloads,
+            );
+        }
+        out.overlays.push(overlay);
     }
 
     out
@@ -486,5 +653,40 @@ mod tests {
         assert!(flat.backdrop.is_none());
         assert_eq!(flat.primitives.len(), 1);
         assert_eq!(flat.primitives[0].shadow_blur, 0);
+    }
+
+    #[test]
+    fn autocomplete_overlay_snapshot_reuses_real_layout_with_flip_up_and_scroll() {
+        let viewport = Rect::new(0.0, 0.0, 640.0, 220.0);
+        let desc = AutoCompleteDesc::new(Rect::new(20.0, 175.0, 240.0, 32.0), "a", 8)
+            .with_row_height(30.0)
+            .with_scroll_offset_y(30.0)
+            .with_viewport(viewport)
+            .with_suggestions(
+                vec![
+                    "Alpha".to_owned(),
+                    "Alps".to_owned(),
+                    "Anchor".to_owned(),
+                    "Angle".to_owned(),
+                    "Apex".to_owned(),
+                    "Atlas".to_owned(),
+                    "Aura".to_owned(),
+                    "Axis".to_owned(),
+                ],
+                true,
+            );
+        let layout = desc
+            .compute_popup_layout(Some(viewport))
+            .expect("open autocomplete layout");
+        assert!(layout.popup_rect.max().y <= desc.rect.origin.y + 1.0);
+
+        let ov = desc
+            .overlay_layout_transition_snapshot(0xAC01, Some(viewport))
+            .expect("open autocomplete overlay snapshot");
+        assert_eq!(ov.overlay_key, autocomplete_overlay_key(0xAC01));
+        assert_eq!(ov.clip_rect, layout.list_viewport);
+        assert!((ov.snapshot.scroll_offset.y - 30.0).abs() < 1e-3);
+        assert!(!ov.snapshot.items[0].visible);
+        assert!(ov.snapshot.items[1].visible);
     }
 }

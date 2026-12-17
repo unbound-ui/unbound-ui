@@ -44,6 +44,8 @@ pub struct ItemsViewDesc {
     pub selected: Option<usize>,
     /// 禁用交互。
     pub disabled: bool,
+    /// 可选显式稳定业务键（与条目索引一一对应，用于 `UiWidget` 运行时 FLIP 追踪）。
+    pub item_keys: Vec<u64>,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -59,8 +61,16 @@ impl ItemsViewDesc {
             layout: ItemsLayout::List,
             selected: None,
             disabled: false,
+            item_keys: Vec::new(),
             z: 718,
         }
+    }
+
+    /// 绑定跨帧稳定的条目业务键，供运行时 FLIP 布局过渡消费。
+    #[must_use]
+    pub fn with_item_keys(mut self, item_keys: Vec<u64>) -> Self {
+        self.item_keys = item_keys;
+        self
     }
 
     /// 切换为网格布局并指定列数。
@@ -130,6 +140,14 @@ impl ItemsViewDesc {
             items,
             suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
         }
+    }
+
+    /// 使用描述符内置稳定业务键生成集合视图的声明式 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        self.layout_transition_snapshot_with_keys(&self.item_keys)
     }
 
     /// 第 `index` 个条目的矩形。

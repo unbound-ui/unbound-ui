@@ -11,6 +11,7 @@
 
 use core::ops::Range;
 
+use unbound_anim::{LayoutItemSnapshot, LayoutTransitionAxis};
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuClipNode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
     pack_rgba8,
@@ -18,6 +19,13 @@ use unbound_gpu::data::{
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{ClipRect, CursorKind, DEBUG_LAYER, HitRegion};
 use unbound_math::{Rect, Vec2};
+use unbound_widgets::layout_transition::{
+    ReorderSuppressionSignal, WidgetLayoutTransitionSnapshot, to_container_local_rect,
+};
+
+use super::list_transitions::{
+    apply_flip_rect_offset, event_entry_stable_key, style_group_stable_key, style_prop_stable_key,
+};
 use unbound_text::search::{SearchField, SearchMatcher};
 use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::Token;
@@ -872,6 +880,116 @@ pub fn compute_detail_content_height(snapshot: &DevToolsSnapshot, state: &DevToo
             h
         }
     }
+}
+
+/// 构建 Elements 样式属性过滤列表的 ADR-0129 FLIP 布局快照（返回 `(dataset_epoch, snapshot)`）。
+pub(crate) fn build_elements_styles_layout_snapshot(
+    detail_rect: Rect,
+    snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
+) -> Option<(u64, WidgetLayoutTransitionSnapshot)> {
+    if detail_rect.size.x <= 2.0 || detail_rect.size.y <= 2.0 {
+        return None;
+    }
+    let detail = snapshot.selected.as_ref()?;
+    let x = detail_rect.origin.x + DETAIL_PADDING;
+    let w = (detail_rect.size.x - DETAIL_PADDING * 2.0).max(0.0);
+    let scroll_y = state.detail_scroll.offset().y;
+    let scroll_offset = Vec2::new(0.0, scroll_y);
+    let mut y = detail_rect.origin.y + DETAIL_PADDING - scroll_y;
+    y += STYLE_FILTER_BAR_HEIGHT + 6.0;
+    if state.show_force_state_bar {
+        y += FORCE_STATE_BAR_HEIGHT + 6.0;
+    }
+    y += BOX_MODEL_DIAGRAM_HEIGHT
+        + 8.0
+        + SOURCE_ROW_HEIGHT
+        + 8.0
+        + SECTION_HEADER_HEIGHT
+        + 4.0
+        + 4.0 * DETAIL_ROW_HEIGHT
+        + 6.0;
+
+    let filtered_groups = filter_style_groups(&detail.style_groups, state.style_filter());
+    let mut items = Vec::new();
+    for (group_title, props) in filtered_groups {
+        let header_rect = Rect::new(x, y, w, SECTION_HEADER_HEIGHT);
+        items.push(LayoutItemSnapshot::new(
+            style_group_stable_key(group_title),
+            to_container_local_rect(header_rect, detail_rect.origin, scroll_offset),
+            true,
+        ));
+        y += SECTION_HEADER_HEIGHT + 4.0;
+        for prop in props {
+            let row_rect = Rect::new(x, y, w, DETAIL_ROW_HEIGHT);
+            items.push(LayoutItemSnapshot::new(
+                style_prop_stable_key(group_title, &prop.name),
+                to_container_local_rect(row_rect, detail_rect.origin, scroll_offset),
+                true,
+            ));
+            y += DETAIL_ROW_HEIGHT;
+        }
+        y += 6.0;
+    }
+    Some((
+        detail.key,
+        WidgetLayoutTransitionSnapshot {
+            viewport_rect: detail_rect,
+            scroll_offset,
+            axis: LayoutTransitionAxis::Vertical,
+            items,
+            suppression: ReorderSuppressionSignal::none(),
+        },
+    ))
+}
+
+/// 构建 Elements 事件追踪过滤列表的 ADR-0129 FLIP 布局快照。
+pub(crate) fn build_elements_events_layout_snapshot(
+    detail_rect: Rect,
+    snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
+) -> Option<WidgetLayoutTransitionSnapshot> {
+    if detail_rect.size.x <= 2.0 || detail_rect.size.y <= 2.0 {
+        return None;
+    }
+    let x = detail_rect.origin.x + DETAIL_PADDING;
+    let w = (detail_rect.size.x - DETAIL_PADDING * 2.0).max(0.0);
+    let scroll_y = state.detail_scroll.offset().y;
+    let scroll_offset = Vec2::new(0.0, scroll_y);
+    let mut y = detail_rect.origin.y + DETAIL_PADDING - scroll_y;
+    y += EVENTS_CONTROL_BAR_HEIGHT
+        + 4.0
+        + EVENTS_FILTER_BAR_HEIGHT
+        + 6.0
+        + SECTION_HEADER_HEIGHT
+        + 4.0;
+
+    let filtered_indices = state.filtered_event_indices(&snapshot.event_trace);
+    let mut items = Vec::with_capacity(filtered_indices.len());
+    for &orig_idx in &filtered_indices {
+        let entry = &snapshot.event_trace[orig_idx];
+        let expanded = state.expanded_event_index == Some(orig_idx);
+        let card_h = EVENT_TRACE_ROW_HEIGHT
+            + if expanded {
+                EVENT_TRACE_EXPANDED_EXTRA
+            } else {
+                0.0
+            };
+        let card_rect = Rect::new(x, y, w, card_h);
+        items.push(LayoutItemSnapshot::new(
+            event_entry_stable_key(orig_idx, entry),
+            to_container_local_rect(card_rect, detail_rect.origin, scroll_offset),
+            true,
+        ));
+        y += card_h + 4.0;
+    }
+    Some(WidgetLayoutTransitionSnapshot {
+        viewport_rect: detail_rect,
+        scroll_offset,
+        axis: LayoutTransitionAxis::Vertical,
+        items,
+        suppression: ReorderSuppressionSignal::none(),
+    })
 }
 
 /// 无头测试入口：使用 CJK 双宽感知回退度量发射 DevTools 交互面板（不依赖字体光栅化）。
@@ -3557,8 +3675,11 @@ fn emit_toolbar(
     }
     tabs_state.snap(&tabs_desc);
 
-    // 极窄宽下若 Console 带未读角标且具备前置图标，退化为 TabItem::with_icon_badge 图标角标。
+    // 极窄宽下若 Console 带未读角标且具备前置图标，退化为 TabItem::with_icon_badge 图标角标；
+    // 判定阈值显式计入左侧内边距(8px) + 前置图标(12+4px) + 标题实测宽 + 4px 安全间距，杜绝胶囊叠字。
+    let console_label_w = emitter.measure_width(strings.panel_console, 11.5, 500);
     let mut console_uses_icon_badge = false;
+    let mut console_fits_pill = false;
     if console_badge_count > 0
         && let Some(console_idx) = open_panels
             .iter()
@@ -3568,10 +3689,16 @@ fn emit_toolbar(
         let right_edge = tabs_desc
             .close_rect(console_idx, tabs_state.scroll_x)
             .map_or(tab_r.max().x - 4.0, |cr| cr.origin.x - 3.0);
-        let fits_pill = console_badge_w > 0.0
+        let icon_reserve = if tabs_desc.items[console_idx].icon.is_some() {
+            16.0
+        } else {
+            0.0
+        };
+        let min_pill_span = 8.0 + icon_reserve + console_label_w + 4.0 + console_badge_w;
+        console_fits_pill = console_badge_w > 0.0
             && tab_r.width() >= 72.0
-            && (right_edge - tab_r.origin.x) >= console_badge_w + 26.0;
-        if !fits_pill && tabs_desc.items[console_idx].icon.is_some() {
+            && (right_edge - tab_r.origin.x) >= min_pill_span;
+        if !console_fits_pill && tabs_desc.items[console_idx].icon.is_some() {
             let badge_token = if unread_err > 0 {
                 Token::ERROR
             } else {
@@ -3696,10 +3823,7 @@ fn emit_toolbar(
             let right_edge = tabs_desc
                 .close_rect(console_idx, tabs_state.scroll_x)
                 .map_or(tab_r.max().x - 4.0, |cr| cr.origin.x - 3.0);
-            if console_badge_w > 0.0
-                && tab_r.width() >= 72.0
-                && (right_edge - tab_r.origin.x) >= console_badge_w + 26.0
-            {
+            if console_fits_pill {
                 let bh = 16.0;
                 let badge_rect = Rect::new(
                     (right_edge - console_badge_w).max(tab_r.origin.x),
@@ -5237,17 +5361,28 @@ fn emit_styles_tab(
     }
     y += 6.0;
 
-    // 3. 按 `style_filter` 实时过滤后的样式属性分组列表（含 10x10 颜色小方块预览）。
+    // 3. 按 `style_filter` 实时过滤后的样式属性分组列表（含 10x10 颜色小方块预览与 ADR-0129 FLIP 位移）。
     let filtered_groups = filter_style_groups(&detail.style_groups, state.style_filter());
     for (group_title, props) in filtered_groups {
-        let header_rect = Rect::new(x, y, w, SECTION_HEADER_HEIGHT);
+        let header_rect = apply_flip_rect_offset(
+            Rect::new(x, y, w, SECTION_HEADER_HEIGHT),
+            state
+                .list_transitions
+                .elements_styles
+                .item_transform(style_group_stable_key(group_title)),
+        );
         if rect_intersects_y(header_rect, *detail_rect) {
             out.primitives
                 .push(surface(header_rect, 3.0, Token::SURFACE_RAISED, z_base));
             emitter.push_plain(
                 out,
                 group_title,
-                Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
+                Rect::new(
+                    header_rect.origin.x + 6.0,
+                    header_rect.origin.y,
+                    (w - 12.0).max(0.0),
+                    SECTION_HEADER_HEIGHT,
+                ),
                 11.0,
                 600,
                 AlignX::Left,
@@ -5259,10 +5394,15 @@ fn emit_styles_tab(
         y += SECTION_HEADER_HEIGHT + 4.0;
 
         for prop in props {
-            let row_rect = Rect::new(x, y, w, DETAIL_ROW_HEIGHT);
+            let row_rect = apply_flip_rect_offset(
+                Rect::new(x, y, w, DETAIL_ROW_HEIGHT),
+                state.style_prop_transform(group_title, &prop.name),
+            );
             if rect_intersects_y(row_rect, *detail_rect) {
+                let rx = row_rect.origin.x;
+                let ry = row_rect.origin.y;
                 let name_w = (w * 0.42).clamp(64.0, 140.0);
-                let name_rect = Rect::new(x + 6.0, y, (name_w - 6.0).max(0.0), DETAIL_ROW_HEIGHT);
+                let name_rect = Rect::new(rx + 6.0, ry, (name_w - 6.0).max(0.0), DETAIL_ROW_HEIGHT);
                 emitter.push_selectable(
                     out,
                     &prop.name,
@@ -5280,10 +5420,10 @@ fn emit_styles_tab(
                     Some(clip),
                 );
 
-                let mut val_x = x + name_w + 4.0;
+                let mut val_x = rx + name_w + 4.0;
                 if let Some(rgba) = prop.swatch_rgba {
                     let swatch_rect =
-                        Rect::new(val_x, y + (DETAIL_ROW_HEIGHT - 10.0) * 0.5, 10.0, 10.0);
+                        Rect::new(val_x, ry + (DETAIL_ROW_HEIGHT - 10.0) * 0.5, 10.0, 10.0);
                     push_rgba_rect(&mut out.primitives, swatch_rect, rgba, 2.0, z_base + 1);
                     out.primitives.push(outlined(
                         swatch_rect,
@@ -5296,8 +5436,12 @@ fn emit_styles_tab(
                     ));
                     val_x += 14.0;
                 }
-                let val_rect =
-                    Rect::new(val_x, y, (x + w - val_x - 4.0).max(0.0), DETAIL_ROW_HEIGHT);
+                let val_rect = Rect::new(
+                    val_x,
+                    ry,
+                    (rx + w - val_x - 4.0).max(0.0),
+                    DETAIL_ROW_HEIGHT,
+                );
                 emitter.push_selectable(
                     out,
                     &prop.value,
@@ -5910,8 +6054,13 @@ fn emit_events_and_health_tab(
                 } else {
                     0.0
                 };
-            let card_rect = Rect::new(x, y, w, card_h);
+            let card_rect = apply_flip_rect_offset(
+                Rect::new(x, y, w, card_h),
+                state.event_trace_transform(orig_idx, entry),
+            );
             if rect_intersects_y(card_rect, *detail_rect) {
+                let cx = card_rect.origin.x;
+                let cy = card_rect.origin.y;
                 let border = if expanded {
                     Token::PRIMARY
                 } else if entry.stopped_at.is_some() {
@@ -5933,7 +6082,7 @@ fn emit_events_and_health_tab(
                 emitter.push_selectable(
                     out,
                     &top_line,
-                    Rect::new(x + 6.0, y + 2.0, (w - 12.0).max(0.0), 15.0),
+                    Rect::new(cx + 6.0, cy + 2.0, (w - 12.0).max(0.0), 15.0),
                     10.5,
                     600,
                     AlignX::Left,
@@ -5967,7 +6116,7 @@ fn emit_events_and_health_tab(
                 emitter.push_selectable(
                     out,
                     &chain,
-                    Rect::new(x + 6.0, y + 17.0, (w - 12.0).max(0.0), 15.0),
+                    Rect::new(cx + 6.0, cy + 17.0, (w - 12.0).max(0.0), 15.0),
                     9.5,
                     if entry.stopped_at.is_some() { 600 } else { 400 },
                     AlignX::Left,
@@ -6002,7 +6151,7 @@ fn emit_events_and_health_tab(
                     emitter.push_plain(
                         out,
                         &stopped_str,
-                        Rect::new(x + 8.0, y + 34.0, (w - 16.0).max(0.0), 16.0),
+                        Rect::new(cx + 8.0, cy + 34.0, (w - 16.0).max(0.0), 16.0),
                         9.5,
                         400,
                         AlignX::Left,
@@ -6012,7 +6161,7 @@ fn emit_events_and_health_tab(
                     );
                     let jump_w = (emitter.measure_width(strings.inspect_target, 10.0, 600) + 16.0)
                         .clamp(78.0, (w - 16.0).max(78.0));
-                    let jump_rect = Rect::new(x + 8.0, y + 53.0, jump_w, 20.0);
+                    let jump_rect = Rect::new(cx + 8.0, cy + 53.0, jump_w, 20.0);
                     let jump_key = devtools_event_jump_key(orig_idx);
                     let jump_desc = ButtonDesc::new(jump_rect, strings.inspect_target)
                         .with_variant(ButtonVariant::Secondary)

@@ -3893,14 +3893,55 @@ pub fn draw_category_hub(
     let visible_top = canvas.viewport.origin.y - 60.0;
     let visible_bottom = canvas.viewport.max().y + 60.0;
 
+    // ADR-0129 Direct-Rect FLIP：以稳定业务键对账过滤后的组件卡片网格。
+    let mut flip_snapshot = crate::list_transitions::new_grid_snapshot(
+        unbound_math::Vec2::new(body.size.x, canvas.viewport.size.y),
+        state.content_scroll,
+    );
+    let mut entry_keys: Vec<u64> = Vec::with_capacity(items.len());
     for (idx, entry) in items.iter().copied().enumerate() {
         let col = idx % cols;
         let row = idx / cols;
-        let cell = Rect::new(
+        let local_rect = Rect::new(
+            col as f32 * (cell_w + HUB_GAP),
+            row as f32 * (HUB_CARD_H + HUB_GAP),
+            cell_w,
+            HUB_CARD_H,
+        );
+        let key = match entry {
+            HubEntry::Implemented(comp_id) => {
+                crate::list_transitions::hub_implemented_stable_key(&format!("{comp_id:?}"))
+            }
+            HubEntry::Planned(roadmap_idx) => {
+                let name = unbound_widgets::ControlRoadmap::ALL
+                    .get(roadmap_idx)
+                    .map_or("planned", |e| e.id);
+                crate::list_transitions::hub_planned_stable_key(name)
+            }
+        };
+        entry_keys.push(key);
+        crate::list_transitions::push_grid_item(&mut flip_snapshot, key, local_rect);
+    }
+    let category_epoch = state
+        .active_category
+        .map_or(0u64, |c| (c.index() as u64) + 1);
+    let origin_epoch = state.active_origin.map_or(0u64, |o| (o as u64) + 1);
+    let hub_dataset_epoch = (category_epoch << 8) | origin_epoch;
+    let mut transitions = state.list_transitions.borrow_mut();
+    let _ = transitions.reconcile_components_hub(&flip_snapshot, hub_dataset_epoch);
+
+    for (idx, entry) in items.iter().copied().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let base_cell = Rect::new(
             body.origin.x + col as f32 * (cell_w + HUB_GAP),
             y + row as f32 * (HUB_CARD_H + HUB_GAP),
             cell_w,
             HUB_CARD_H,
+        );
+        let cell = crate::list_transitions::apply_flip_rect_offset(
+            base_cell,
+            transitions.components_hub.item_transform(entry_keys[idx]),
         );
         if cell.max().y < visible_top || cell.origin.y > visible_bottom {
             continue;

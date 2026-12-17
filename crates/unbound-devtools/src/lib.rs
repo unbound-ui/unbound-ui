@@ -38,6 +38,7 @@ mod emit;
 mod exploded_hud;
 mod frame_emit;
 mod i18n;
+mod list_transitions;
 mod perf_emit;
 mod texture_inspector;
 mod tree_bridge;
@@ -5255,6 +5256,8 @@ pub struct DevToolsState {
     pub vram: VramInspectorState,
     /// 顶层渲染管线帧调试器（`DevToolsPanel::Frame`）独立交互状态。
     pub frame: FrameInspectorState,
+    /// 内置动态过滤与排序列表共享的 ADR-0129 FLIP 布局过渡控制器。
+    pub(crate) list_transitions: list_transitions::DevToolsListTransitions,
 }
 
 impl Default for DevToolsState {
@@ -5348,6 +5351,7 @@ impl DevToolsState {
             has_toggled_any: false,
             vram: VramInspectorState::new(),
             frame: FrameInspectorState::new(),
+            list_transitions: list_transitions::DevToolsListTransitions::new(),
         }
     }
 

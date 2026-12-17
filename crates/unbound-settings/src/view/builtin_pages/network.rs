@@ -1,15 +1,24 @@
 //! 网络与镜像加速内置模块（共享/独立档案、代理配置、连通性自检与可重排 URL 镜像规则）。
 
+use accesskit::{Live, Role};
+use unbound_a11y::SemanticIntent;
 use unbound_abi::{Align, Dim, Edges, RawNodeDesc};
-use unbound_app::mix_key;
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
+use unbound_app::{LayoutTransitionConfig, ListConfig, mix_key};
 use unbound_icons::FluentIcon;
+use unbound_input::commands::builtin_contexts;
+use unbound_input::{FocusScope, ScopeId};
 use unbound_math::Rect;
 use unbound_settings_core::SettingsStore;
 use unbound_theme::{CornerRole, Token, typography};
+use unbound_widgets::OverlayEntry;
 use unbound_widgets::{
-    AlertDesc, ButtonDesc, ButtonSize, ButtonVariant, SelectDesc, Severity, ShellIconDesc,
-    SwitchDesc, TextInputDesc,
+    AlertDesc, ButtonDesc, ButtonSize, ButtonVariant, REORDER_HANDLE_INSET_X,
+    REORDER_HANDLE_SLOT_HEIGHT, REORDER_HANDLE_SLOT_WIDTH, ReorderGhostBarWidget,
+    ReorderHandleSlotWidget, ReorderInsertionLineWidget, SelectDesc, Severity, ShellIconDesc,
+    SwitchDesc, TextInputDesc, reorder_ghost_overlay_key, reorder_handle_key,
+    reorder_insertion_line_key, reorder_item_scope_key, reorder_item_wrapper_key,
+    reorder_live_region_key,
 };
 
 use crate::event::{SettingsEvent, SettingsViewState};
@@ -531,12 +540,23 @@ pub(super) fn render_network_module(
                     })
                 }
 
-                group.reorderable(
-                    SETTINGS_MIRROR_RULES_LIST_KEY,
-                    &view_state.mirror_reorder,
-                    net.mirror_rules.len(),
-                    |list| {
-                        for (idx, rule) in net.mirror_rules.iter().enumerate() {
+                let reorder_ctrl = &view_state.mirror_reorder;
+                let drag_active =
+                    reorder_ctrl.is_dragging() || reorder_ctrl.keyboard_grabbed_item_id().is_some();
+                let transition_cfg = LayoutTransitionConfig::default()
+                    .with_dataset_epoch(reorder_ctrl.reorder_commit_revision())
+                    .with_suppressed(drag_active);
+                let indexed_rules: Vec<(usize, &MirrorRuleView)> =
+                    net.mirror_rules.iter().enumerate().collect();
+                let total_rules = net.mirror_rules.len();
+                group.custom_row(mix_key(mod_key, 0x3F0), |ui| {
+                    ui.list_with_config(
+                        SETTINGS_MIRROR_RULES_LIST_KEY,
+                        &indexed_rules,
+                        ListConfig::vertical(typography::geometry::SETTINGS_CARD_STACK_GAP),
+                        transition_cfg,
+                        |(_, rule)| mirror_rule_key_hash(&rule.id),
+                        |item_ui, &(idx, rule)| {
                             let stable_id = mirror_rule_key_hash(&rule.id);
                             let row_key = mix_key(mod_key, 0x400 + (stable_id & 0xFFFF_FFFF));
                             let expander_key = settings_mirror_rule_expander_key_for_id(&rule.id);
@@ -591,46 +611,89 @@ pub(super) fn render_network_module(
                                 MirrorProbeStatus::Idle => hosts_summary,
                             };
 
-                            list.expander_with_header_control(
+                            let scope_key =
+                                reorder_item_scope_key(SETTINGS_MIRROR_RULES_LIST_KEY, stable_id);
+                            let wrapper_key =
+                                reorder_item_wrapper_key(SETTINGS_MIRROR_RULES_LIST_KEY, stable_id);
+                            let handle_key =
+                                reorder_handle_key(SETTINGS_MIRROR_RULES_LIST_KEY, stable_id);
+                            let active_highlight = item_ui.ctx.is_hovered(wrapper_key)
+                                || item_ui.ctx.is_hovered(handle_key)
+                                || item_ui.ctx.focused == Some(handle_key)
+                                || item_ui.ctx.focused == Some(wrapper_key);
+                            let grabbed = reorder_ctrl.is_item_grabbed(stable_id);
+                            let keyboard_grabbed =
+                                reorder_ctrl.keyboard_grabbed_item_id() == Some(stable_id);
+                            let handle_widget = ReorderHandleSlotWidget::new(
+                                SETTINGS_MIRROR_RULES_LIST_KEY,
                                 stable_id,
-                                expander_key,
-                                SettingsIconSlot::fluent(FluentIcon::Link),
                                 rule.name.as_str(),
-                                header_subtitle,
-                                expanded,
-                                |header_right| {
-                                    // 头卡右侧内联区：延迟/测速文案已合并进副标题管道文本，此处仅保留 6px 语义状态点 + 测速按钮 + 启用开关。
-                                    header_right.row_center(mix_key(row_key, 0x1), 8.0, |ctrls| {
-                                        let status_dot_token = match &rule.probe_status {
-                                            MirrorProbeStatus::Reachable { latency_ms } => {
-                                                if *latency_ms < 300 {
-                                                    Some(Token::SUCCESS)
-                                                } else if *latency_ms < 1000 {
-                                                    Some(Token::WARNING)
-                                                } else {
-                                                    Some(Token::ERROR)
-                                                }
-                                            }
-                                            MirrorProbeStatus::Failed { .. } => Some(Token::ERROR),
-                                            MirrorProbeStatus::Probing => Some(Token::ACCENT),
-                                            MirrorProbeStatus::Idle => None,
-                                        };
-                                        if let Some(dot_token) = status_dot_token {
-                                            let mut dot_desc = RawNodeDesc::container()
-                                                .width(Dim::px(6.0))
-                                                .height(Dim::px(6.0))
-                                                .radius(4.0)
-                                                .fill_token(u32::from(dot_token.raw()));
-                                            dot_desc.flex_shrink = 0.0;
-                                            ctrls.container(
-                                                mix_key(row_key, 0x2),
-                                                dot_desc,
-                                                |_| {},
-                                            );
-                                        }
+                                idx + 1,
+                                total_rules,
+                                SettingsIconSlot::fluent(FluentIcon::Link),
+                                active_highlight,
+                                grabbed,
+                                keyboard_grabbed,
+                            );
+                            let focus_scope = FocusScope::new(ScopeId::from_raw(scope_key))
+                                .with_shortcut_context(builtin_contexts::REORDERABLE_ITEM);
+                            let mut wrapper_desc = RawNodeDesc::container()
+                                .column()
+                                .width(Dim::percent(100.0))
+                                .gap(0.0);
+                            wrapper_desc.min_width = Dim::px(0.0);
+                            wrapper_desc.flex_shrink = 0.0;
+                            item_ui.focus_scope(focus_scope, |scoped| {
+                                scoped.container(wrapper_key, wrapper_desc, |card_ui| {
+                                    card_ui.settings_expander_with_header_control_and_icon_slot(
+                                        expander_key,
+                                        SettingsIconSlot::fluent(FluentIcon::Link),
+                                        rule.name.as_str(),
+                                        header_subtitle,
+                                        expanded,
+                                        |header_right| {
+                                            // 头卡右侧内联区：延迟/测速文案已合并进副标题管道文本，此处仅保留 6px 语义状态点 + 测速按钮 + 启用开关。
+                                            header_right.row_center(
+                                                mix_key(row_key, 0x1),
+                                                8.0,
+                                                |ctrls| {
+                                                    let status_dot_token = match &rule.probe_status
+                                                    {
+                                                        MirrorProbeStatus::Reachable {
+                                                            latency_ms,
+                                                        } => {
+                                                            if *latency_ms < 300 {
+                                                                Some(Token::SUCCESS)
+                                                            } else if *latency_ms < 1000 {
+                                                                Some(Token::WARNING)
+                                                            } else {
+                                                                Some(Token::ERROR)
+                                                            }
+                                                        }
+                                                        MirrorProbeStatus::Failed { .. } => {
+                                                            Some(Token::ERROR)
+                                                        }
+                                                        MirrorProbeStatus::Probing => {
+                                                            Some(Token::ACCENT)
+                                                        }
+                                                        MirrorProbeStatus::Idle => None,
+                                                    };
+                                                    if let Some(dot_token) = status_dot_token {
+                                                        let mut dot_desc = RawNodeDesc::container()
+                                                            .width(Dim::px(6.0))
+                                                            .height(Dim::px(6.0))
+                                                            .radius(4.0)
+                                                            .fill_token(u32::from(dot_token.raw()));
+                                                        dot_desc.flex_shrink = 0.0;
+                                                        ctrls.container(
+                                                            mix_key(row_key, 0x2),
+                                                            dot_desc,
+                                                            |_| {},
+                                                        );
+                                                    }
 
-                                        ctrls.unscoped(|ctrl_ui| {
-                                            ctrl_ui.button_action(
+                                                    ctrls.unscoped(|ctrl_ui| {
+                                                        ctrl_ui.button_action(
                                                 encode_action_key(
                                                     KIND_MIRROR_PROBE_ONE,
                                                     idx as u32,
@@ -643,102 +706,113 @@ pub(super) fn render_network_module(
                                                 ),
                                             );
 
-                                            let en_key = encode_action_key(
-                                                KIND_MIRROR_TOGGLE_ENABLED,
-                                                idx as u32,
-                                            );
-                                            ctrl_ui.bind_action(
-                                                en_key,
-                                                mirror_rule_draft_event(net, idx, |r| {
-                                                    r.enabled = !r.enabled;
-                                                }),
-                                            );
-                                            ctrl_ui.switch(en_key, SwitchDesc::on(rule.enabled));
-                                        });
-                                    });
-                                },
-                                |body| {
-                                    // 子行 1：规则概览（内置/自定义纯次级文本 + 完整匹配域名 + 详细测速/失败原因）。
-                                    body.row(
-                                        mix_key(row_key, 0x10),
-                                        strings.network_mirror_overview_label,
-                                        overview_subtitle,
-                                        |right, _| {
-                                            let origin_label = if rule.builtin {
-                                                strings.network_mirror_builtin_badge
-                                            } else {
-                                                strings.network_mirror_custom_badge
-                                            };
-                                            right.text_muted(
-                                                mix_key(row_key, 0x1B),
-                                                origin_label,
-                                                typography::font_size::BODY,
+                                                        let en_key = encode_action_key(
+                                                            KIND_MIRROR_TOGGLE_ENABLED,
+                                                            idx as u32,
+                                                        );
+                                                        ctrl_ui.bind_action(
+                                                            en_key,
+                                                            mirror_rule_draft_event(
+                                                                net,
+                                                                idx,
+                                                                |r| {
+                                                                    r.enabled = !r.enabled;
+                                                                },
+                                                            ),
+                                                        );
+                                                        ctrl_ui.switch(
+                                                            en_key,
+                                                            SwitchDesc::on(rule.enabled),
+                                                        );
+                                                    });
+                                                },
                                             );
                                         },
-                                    );
+                                        |body| {
+                                            // 子行 1：规则概览（内置/自定义纯次级文本 + 完整匹配域名 + 详细测速/失败原因）。
+                                            body.row(
+                                                mix_key(row_key, 0x10),
+                                                strings.network_mirror_overview_label,
+                                                overview_subtitle,
+                                                |right, _| {
+                                                    let origin_label = if rule.builtin {
+                                                        strings.network_mirror_builtin_badge
+                                                    } else {
+                                                        strings.network_mirror_custom_badge
+                                                    };
+                                                    right.text_muted(
+                                                        mix_key(row_key, 0x1B),
+                                                        origin_label,
+                                                        typography::font_size::BODY,
+                                                    );
+                                                },
+                                            );
 
-                                    // 子行 2：规则名称输入框（50px 单字段标准行）。
-                                    let name_input_key =
-                                        settings_mirror_rule_name_input_key(&rule.id);
-                                    body.row(
-                                        mix_key(row_key, 0x11),
-                                        strings.network_mirror_name_label,
-                                        "",
-                                        |right, _| {
-                                            right.unscoped(|u| {
-                                                u.text_input(
+                                            // 子行 2：规则名称输入框（50px 单字段标准行）。
+                                            let name_input_key =
+                                                settings_mirror_rule_name_input_key(&rule.id);
+                                            body.row(
+                                                mix_key(row_key, 0x11),
+                                                strings.network_mirror_name_label,
+                                                "",
+                                                |right, _| {
+                                                    right.unscoped(|u| {
+                                                        u.text_input(
                                                     name_input_key,
                                                     TextInputDesc::new(Rect::ZERO).placeholder(
                                                         strings.network_mirror_name_placeholder,
                                                     ),
                                                 );
-                                            });
-                                        },
-                                    );
+                                                    });
+                                                },
+                                            );
 
-                                    // 子行 3：匹配域名 / URL 前缀输入框（50px 单字段标准行）。
-                                    let hosts_input_key =
-                                        settings_mirror_rule_hosts_input_key(&rule.id);
-                                    body.row(
-                                        mix_key(row_key, 0x12),
-                                        strings.network_mirror_hosts_label,
-                                        strings.network_mirror_hosts_desc,
-                                        |right, _| {
-                                            right.unscoped(|u| {
-                                                u.text_input(
+                                            // 子行 3：匹配域名 / URL 前缀输入框（50px 单字段标准行）。
+                                            let hosts_input_key =
+                                                settings_mirror_rule_hosts_input_key(&rule.id);
+                                            body.row(
+                                                mix_key(row_key, 0x12),
+                                                strings.network_mirror_hosts_label,
+                                                strings.network_mirror_hosts_desc,
+                                                |right, _| {
+                                                    right.unscoped(|u| {
+                                                        u.text_input(
                                                     hosts_input_key,
                                                     TextInputDesc::new(Rect::ZERO).placeholder(
                                                         strings.network_mirror_hosts_placeholder,
                                                     ),
                                                 );
-                                            });
-                                        },
-                                    );
+                                                    });
+                                                },
+                                            );
 
-                                    // 子行 4：重写模式切换（PrefixWrap / HostReplace / PathTemplate）。
-                                    let mode_options = vec![
-                                        strings.network_mirror_mode_prefix.to_owned(),
-                                        strings.network_mirror_mode_host.to_owned(),
-                                        strings.network_mirror_mode_template.to_owned(),
-                                    ];
-                                    let selected_mode = match rule.mode {
-                                        MirrorRewriteMode::PrefixWrap => 0,
-                                        MirrorRewriteMode::HostReplace => 1,
-                                        MirrorRewriteMode::PathTemplate => 2,
-                                    };
-                                    let mut mode_desc = SelectDesc::new(Rect::ZERO, mode_options);
-                                    mode_desc.initial_selection = Some(selected_mode);
-                                    let base_net_mode = net.clone();
-                                    let mode_rule_id = rule.id.clone();
-                                    let mode_select_key =
-                                        settings_mirror_rule_mode_select_key_for_id(&rule.id);
-                                    body.row(
-                                        mix_key(row_key, 0x13),
-                                        strings.network_mirror_mode_label,
-                                        "",
-                                        |right, _| {
-                                            right.unscoped(|u| {
-                                                u.select_action(
+                                            // 子行 4：重写模式切换（PrefixWrap / HostReplace / PathTemplate）。
+                                            let mode_options = vec![
+                                                strings.network_mirror_mode_prefix.to_owned(),
+                                                strings.network_mirror_mode_host.to_owned(),
+                                                strings.network_mirror_mode_template.to_owned(),
+                                            ];
+                                            let selected_mode = match rule.mode {
+                                                MirrorRewriteMode::PrefixWrap => 0,
+                                                MirrorRewriteMode::HostReplace => 1,
+                                                MirrorRewriteMode::PathTemplate => 2,
+                                            };
+                                            let mut mode_desc =
+                                                SelectDesc::new(Rect::ZERO, mode_options);
+                                            mode_desc.initial_selection = Some(selected_mode);
+                                            let base_net_mode = net.clone();
+                                            let mode_rule_id = rule.id.clone();
+                                            let mode_select_key =
+                                                settings_mirror_rule_mode_select_key_for_id(
+                                                    &rule.id,
+                                                );
+                                            body.row(
+                                                mix_key(row_key, 0x13),
+                                                strings.network_mirror_mode_label,
+                                                "",
+                                                |right, _| {
+                                                    right.unscoped(|u| {
+                                                        u.select_action(
                                                     mode_select_key,
                                                     mode_desc,
                                                     move |mode_idx| {
@@ -762,155 +836,244 @@ pub(super) fn render_network_module(
                                                         )
                                                     },
                                                 );
-                                            });
-                                        },
-                                    );
-
-                                    // 子行 5：目标地址或路径模板输入框（50px 单字段标准行）。
-                                    let target_input_key =
-                                        settings_mirror_rule_target_input_key(&rule.id);
-                                    let (target_label, target_desc, target_placeholder) =
-                                        if rule.mode == MirrorRewriteMode::PathTemplate {
-                                            (
-                                                strings.network_mirror_template_label,
-                                                strings.network_mirror_template_hint,
-                                                strings.network_mirror_template_placeholder,
-                                            )
-                                        } else {
-                                            (
-                                                strings.network_mirror_target_label,
-                                                "",
-                                                strings.network_mirror_target_placeholder,
-                                            )
-                                        };
-                                    body.row(
-                                        mix_key(row_key, 0x14),
-                                        target_label,
-                                        target_desc,
-                                        |right, _| {
-                                            right.unscoped(|u| {
-                                                u.text_input(
-                                                    target_input_key,
-                                                    TextInputDesc::new(Rect::ZERO)
-                                                        .placeholder(target_placeholder),
-                                                );
-                                            });
-                                        },
-                                    );
-
-                                    // 子行 6：纯内存实时改写预览条（有效态静默无胶囊，异常态由下方子行 7 AlertDesc 承载）。
-                                    let sample_url = rule.sample_origin_url();
-                                    let preview_res = rule.preview_rewrite_checked(&sample_url);
-                                    let preview_subtitle = match &preview_res {
-                                        Ok(rewritten) => rewritten.clone(),
-                                        Err(_) => {
-                                            strings.network_mirror_preview_unavailable.to_owned()
-                                        }
-                                    };
-                                    body.row(
-                                        mix_key(row_key, 0x15),
-                                        strings.network_mirror_preview_label,
-                                        preview_subtitle,
-                                        |_, _| {},
-                                    );
-
-                                    // 子行 7（按需）：结构化校验错误提示条。
-                                    if let Err(validation_err) = rule.validate() {
-                                        body.custom_row(mix_key(row_key, 0x17), |row| {
-                                            row.alert(
-                                                mix_key(row_key, 0x18),
-                                                AlertDesc::new(
-                                                    Rect::ZERO,
-                                                    Severity::Error,
-                                                    validation_err.message,
-                                                )
-                                                .copyable(false),
+                                                    });
+                                                },
                                             );
-                                        });
-                                    }
 
-                                    // 子行 8：镜像绕过代理开关。
-                                    let toggled_bypass = mirror_rule_draft_event(net, idx, |r| {
-                                        r.bypass_proxy = !r.bypass_proxy;
-                                    });
-                                    body.row(
-                                        mix_key(row_key, 0x19),
-                                        strings.network_mirror_bypass_proxy,
-                                        "",
-                                        |right, _| {
-                                            right.unscoped(|u| {
-                                                let bypass_key = encode_action_key(
-                                                    KIND_MIRROR_TOGGLE_BYPASS,
-                                                    idx as u32,
-                                                );
-                                                u.bind_action(bypass_key, toggled_bypass);
-                                                u.switch(
-                                                    bypass_key,
-                                                    SwitchDesc::on(rule.bypass_proxy),
-                                                );
-                                            });
-                                        },
-                                    );
-
-                                    // 子行 9：失败回退原站开关。
-                                    let toggled_fb = mirror_rule_draft_event(net, idx, |r| {
-                                        r.fallback_to_origin = !r.fallback_to_origin;
-                                    });
-                                    body.row(
-                                        mix_key(row_key, 0x1A),
-                                        strings.network_mirror_fallback,
-                                        "",
-                                        |right, _| {
-                                            right.unscoped(|u| {
-                                                let fb_key = encode_action_key(
-                                                    KIND_MIRROR_TOGGLE_FALLBACK,
-                                                    idx as u32,
-                                                );
-                                                u.bind_action(fb_key, toggled_fb);
-                                                u.switch(
-                                                    fb_key,
-                                                    SwitchDesc::on(rule.fallback_to_origin),
-                                                );
-                                            });
-                                        },
-                                    );
-
-                                    // 子行 10：删除操作（已彻底移除旧上移/下移按钮，排序统一由左侧抓手与键盘重排驱动）。
-                                    let removed = mirror_draft_event(net, |rules| {
-                                        if idx < rules.len() {
-                                            rules.remove(idx);
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    });
-                                    body.row(
-                                        mix_key(row_key, 0x1C),
-                                        strings.network_mirror_actions_label,
-                                        "",
-                                        |right, _| {
-                                            right.unscoped(|u| {
-                                                u.button_action(
-                                                    encode_action_key(
-                                                        KIND_MIRROR_REMOVE,
-                                                        idx as u32,
-                                                    ),
-                                                    ButtonDesc::label(
-                                                        strings.network_mirror_remove,
+                                            // 子行 5：目标地址或路径模板输入框（50px 单字段标准行）。
+                                            let target_input_key =
+                                                settings_mirror_rule_target_input_key(&rule.id);
+                                            let (target_label, target_desc, target_placeholder) =
+                                                if rule.mode == MirrorRewriteMode::PathTemplate {
+                                                    (
+                                                        strings.network_mirror_template_label,
+                                                        strings.network_mirror_template_hint,
+                                                        strings.network_mirror_template_placeholder,
                                                     )
-                                                    .variant(ButtonVariant::Subtle)
-                                                    .size(ButtonSize::Sm)
-                                                    .shell_icon(FluentIcon::Delete),
-                                                    removed,
-                                                );
+                                                } else {
+                                                    (
+                                                        strings.network_mirror_target_label,
+                                                        "",
+                                                        strings.network_mirror_target_placeholder,
+                                                    )
+                                                };
+                                            body.row(
+                                                mix_key(row_key, 0x14),
+                                                target_label,
+                                                target_desc,
+                                                |right, _| {
+                                                    right.unscoped(|u| {
+                                                        u.text_input(
+                                                            target_input_key,
+                                                            TextInputDesc::new(Rect::ZERO)
+                                                                .placeholder(target_placeholder),
+                                                        );
+                                                    });
+                                                },
+                                            );
+
+                                            // 子行 6：纯内存实时改写预览条（有效态静默无胶囊，异常态由下方子行 7 AlertDesc 承载）。
+                                            let sample_url = rule.sample_origin_url();
+                                            let preview_res =
+                                                rule.preview_rewrite_checked(&sample_url);
+                                            let preview_subtitle = match &preview_res {
+                                                Ok(rewritten) => rewritten.clone(),
+                                                Err(_) => strings
+                                                    .network_mirror_preview_unavailable
+                                                    .to_owned(),
+                                            };
+                                            body.row(
+                                                mix_key(row_key, 0x15),
+                                                strings.network_mirror_preview_label,
+                                                preview_subtitle,
+                                                |_, _| {},
+                                            );
+
+                                            // 子行 7（按需）：结构化校验错误提示条。
+                                            if let Err(validation_err) = rule.validate() {
+                                                body.custom_row(mix_key(row_key, 0x17), |row| {
+                                                    row.alert(
+                                                        mix_key(row_key, 0x18),
+                                                        AlertDesc::new(
+                                                            Rect::ZERO,
+                                                            Severity::Error,
+                                                            validation_err.message,
+                                                        )
+                                                        .copyable(false),
+                                                    );
+                                                });
+                                            }
+
+                                            // 子行 8：镜像绕过代理开关。
+                                            let toggled_bypass =
+                                                mirror_rule_draft_event(net, idx, |r| {
+                                                    r.bypass_proxy = !r.bypass_proxy;
+                                                });
+                                            body.row(
+                                                mix_key(row_key, 0x19),
+                                                strings.network_mirror_bypass_proxy,
+                                                "",
+                                                |right, _| {
+                                                    right.unscoped(|u| {
+                                                        let bypass_key = encode_action_key(
+                                                            KIND_MIRROR_TOGGLE_BYPASS,
+                                                            idx as u32,
+                                                        );
+                                                        u.bind_action(bypass_key, toggled_bypass);
+                                                        u.switch(
+                                                            bypass_key,
+                                                            SwitchDesc::on(rule.bypass_proxy),
+                                                        );
+                                                    });
+                                                },
+                                            );
+
+                                            // 子行 9：失败回退原站开关。
+                                            let toggled_fb =
+                                                mirror_rule_draft_event(net, idx, |r| {
+                                                    r.fallback_to_origin = !r.fallback_to_origin;
+                                                });
+                                            body.row(
+                                                mix_key(row_key, 0x1A),
+                                                strings.network_mirror_fallback,
+                                                "",
+                                                |right, _| {
+                                                    right.unscoped(|u| {
+                                                        let fb_key = encode_action_key(
+                                                            KIND_MIRROR_TOGGLE_FALLBACK,
+                                                            idx as u32,
+                                                        );
+                                                        u.bind_action(fb_key, toggled_fb);
+                                                        u.switch(
+                                                            fb_key,
+                                                            SwitchDesc::on(rule.fallback_to_origin),
+                                                        );
+                                                    });
+                                                },
+                                            );
+
+                                            // 子行 10：删除操作（已彻底移除旧上移/下移按钮，排序统一由左侧抓手与键盘重排驱动）。
+                                            let removed = mirror_draft_event(net, |rules| {
+                                                if idx < rules.len() {
+                                                    rules.remove(idx);
+                                                    true
+                                                } else {
+                                                    false
+                                                }
                                             });
+                                            body.row(
+                                                mix_key(row_key, 0x1C),
+                                                strings.network_mirror_actions_label,
+                                                "",
+                                                |right, _| {
+                                                    right.unscoped(|u| {
+                                                        u.button_action(
+                                                            encode_action_key(
+                                                                KIND_MIRROR_REMOVE,
+                                                                idx as u32,
+                                                            ),
+                                                            ButtonDesc::label(
+                                                                strings.network_mirror_remove,
+                                                            )
+                                                            .variant(ButtonVariant::Subtle)
+                                                            .size(ButtonSize::Sm)
+                                                            .shell_icon(FluentIcon::Delete),
+                                                            removed,
+                                                        );
+                                                    });
+                                                },
+                                            );
                                         },
                                     );
-                                },
+                                    let hlayout = RawNodeDesc::container()
+                                        .absolute()
+                                        .bounds(
+                                            REORDER_HANDLE_INSET_X,
+                                            24.0,
+                                            REORDER_HANDLE_SLOT_WIDTH,
+                                            REORDER_HANDLE_SLOT_HEIGHT,
+                                        )
+                                        .stop_pointer_bubble();
+                                    card_ui.add_with_layout(handle_key, hlayout, handle_widget);
+                                });
+                            });
+                        },
+                    );
+                    // 列表级无障碍 LiveRegion 节点：位置变更或取消时向 AccessKit 发布 Polite 播报。
+                    let live_key = reorder_live_region_key(SETTINGS_MIRROR_RULES_LIST_KEY);
+                    let live_text = reorder_ctrl.last_announcement.clone().unwrap_or_default();
+                    let mut live_desc = RawNodeDesc::container()
+                        .width(Dim::px(0.0))
+                        .height(Dim::px(0.0));
+                    live_desc.flex_shrink = 0.0;
+                    ui.container_semantic(
+                        live_key,
+                        live_desc,
+                        SemanticIntent::new(Role::Status, live_text).with_live(Live::Polite),
+                        |_| {},
+                    );
+                    // 活跃指针拖拽态：在顶层 Overlay 发射 2px 强调色插入线与紧凑 44px 幽灵条。
+                    if let Some(session) = reorder_ctrl.drag.as_ref().filter(|s| s.active) {
+                        let list_rect = ui
+                            .widget_rect(SETTINGS_MIRROR_RULES_LIST_KEY)
+                            .unwrap_or_else(|| ui.viewport_rect());
+                        let item_rects: Vec<(u64, Rect)> = net
+                            .mirror_rules
+                            .iter()
+                            .filter_map(|r| {
+                                let id = mirror_rule_key_hash(&r.id);
+                                ui.widget_rect(reorder_item_wrapper_key(
+                                    SETTINGS_MIRROR_RULES_LIST_KEY,
+                                    id,
+                                ))
+                                .map(|rect| (id, rect))
+                            })
+                            .collect();
+                        if let Some(line_rect) =
+                            reorder_ctrl.insertion_line_rect(list_rect, &item_rects)
+                        {
+                            let line_key =
+                                reorder_insertion_line_key(SETTINGS_MIRROR_RULES_LIST_KEY);
+                            let line_entry = OverlayEntry::tooltip(
+                                line_key,
+                                SETTINGS_MIRROR_RULES_LIST_KEY,
+                                line_rect,
                             );
+                            ui.overlay_layer(line_key, line_entry, |ov| {
+                                let mut desc = RawNodeDesc::container()
+                                    .width(Dim::percent(100.0))
+                                    .height(Dim::percent(100.0));
+                                desc.flex_shrink = 0.0;
+                                ov.add_with_layout(
+                                    mix_key(line_key, 0x1),
+                                    desc,
+                                    ReorderInsertionLineWidget::default(),
+                                );
+                            });
                         }
-                    },
-                );
+                        if let Some(ghost_rect) = reorder_ctrl.ghost_bar_rect(list_rect.size.x) {
+                            let ghost_key =
+                                reorder_ghost_overlay_key(SETTINGS_MIRROR_RULES_LIST_KEY);
+                            let ghost_entry = OverlayEntry::tooltip(
+                                ghost_key,
+                                SETTINGS_MIRROR_RULES_LIST_KEY,
+                                ghost_rect,
+                            );
+                            let ghost_title = session.ghost_title.clone();
+                            ui.overlay_layer(ghost_key, ghost_entry, |ov| {
+                                let mut desc = RawNodeDesc::container()
+                                    .width(Dim::percent(100.0))
+                                    .height(Dim::percent(100.0));
+                                desc.flex_shrink = 0.0;
+                                ov.add_with_layout(
+                                    mix_key(ghost_key, 0x1),
+                                    desc,
+                                    ReorderGhostBarWidget::new(ghost_title),
+                                );
+                            });
+                        }
+                    }
+                });
             });
         });
     });

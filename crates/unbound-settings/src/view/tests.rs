@@ -4205,3 +4205,86 @@ fn composite_module_has_modified_settings_expands_child_builtins() {
         "composite module must detect modifications in its child builtin Appearance domain"
     );
 }
+
+#[test]
+fn settings_list_flip_search_shortcuts_and_mirror_rules_render_cleanly() {
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    };
+
+    struct FlipTestApp {
+        store: SettingsStore,
+        registry: SettingsRegistry,
+        view_state: SettingsViewState,
+    }
+
+    impl Application for FlipTestApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = super::SettingsViewConfig::default();
+            let mut hooks = super::NoopSettingsHooks;
+            super::render_settings_view(
+                ui,
+                0x2090_0001,
+                &cfg,
+                &self.store,
+                &mut self.view_state,
+                &self.registry,
+                &mut hooks,
+            );
+        }
+    }
+
+    let registry = SettingsRegistry::with_default_modules();
+
+    // 1. 全页搜索结果列表过滤：验证 ViewBuilder::list_with_config 渲染无冲突。
+    let mut vs_search = SettingsViewState::new();
+    vs_search.search_query = "theme".to_owned();
+    let mut rt_search = AppRuntime::new(
+        FlipTestApp {
+            store: SettingsStore::new(),
+            registry: registry.clone(),
+            view_state: vs_search,
+        },
+        unbound_math::Vec2::new(1100.0, 800.0),
+    );
+    let _ = rt_search.frame(0.016);
+
+    // 2. 快捷键页面过滤：切至 Shortcuts 页并带过滤词验证 ViewBuilder::list_with_config。
+    let mut vs_shortcuts = SettingsViewState::new();
+    vs_shortcuts.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Shortcuts);
+    vs_shortcuts.shortcuts_runtime.enabled = true;
+    vs_shortcuts.shortcuts_runtime.search_query = "save".to_owned();
+    vs_shortcuts.shortcuts_search_input = "save".to_owned();
+    let mut rt_shortcuts = AppRuntime::new(
+        FlipTestApp {
+            store: SettingsStore::new(),
+            registry: registry.clone(),
+            view_state: vs_shortcuts,
+        },
+        unbound_math::Vec2::new(1100.0, 800.0),
+    );
+    let _ = rt_shortcuts.frame(0.016);
+
+    // 3. 网络镜像源列表：切至 Network 页验证非拖拽期 ViewBuilder::list_with_config 与抓手共存。
+    let mut vs_net = SettingsViewState::new();
+    vs_net.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Network);
+    let mut rt_net = AppRuntime::new(
+        FlipTestApp {
+            store: SettingsStore::new(),
+            registry,
+            view_state: vs_net,
+        },
+        unbound_math::Vec2::new(1100.0, 800.0),
+    );
+    let _ = rt_net.frame(0.016);
+}

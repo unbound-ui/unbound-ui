@@ -464,12 +464,40 @@ fn draw_section_fluent(ctx: &mut DemoCtx<'_, '_>) {
         .with_size(size)
         .with_disabled(disabled);
 
+    // ADR-0129 Direct-Rect FLIP：以图标名称为稳定键对账分类切换后的网格布局。
+    let mut flip_snapshot =
+        crate::list_transitions::new_grid_snapshot(area.size, ctx.state.content_scroll);
+    let mut item_keys: Vec<u64> = Vec::with_capacity(icons.len());
     for (idx, &ic) in icons.iter().enumerate() {
         let col = idx % cols;
         let row = idx / cols;
-        let x = area.origin.x + col as f32 * (cell_w + gap);
-        let y = area.origin.y + row as f32 * (cell_h + gap);
-        let card = Rect::new(x, y, cell_w, cell_h);
+        let key = crate::list_transitions::fluent_icon_stable_key(ic.name());
+        item_keys.push(key);
+        crate::list_transitions::push_grid_item(
+            &mut flip_snapshot,
+            key,
+            Rect::new(
+                col as f32 * (cell_w + gap),
+                row as f32 * (cell_h + gap),
+                cell_w,
+                cell_h,
+            ),
+        );
+    }
+    let mut transitions = ctx.state.list_transitions.borrow_mut();
+    let _ = transitions.reconcile_icons_fluent(&flip_snapshot, 0);
+
+    for (idx, &ic) in icons.iter().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let base_x = area.origin.x + col as f32 * (cell_w + gap);
+        let base_y = area.origin.y + row as f32 * (cell_h + gap);
+        let card = crate::list_transitions::apply_flip_rect_offset(
+            Rect::new(base_x, base_y, cell_w, cell_h),
+            transitions.icons_fluent.item_transform(item_keys[idx]),
+        );
+        let x = card.origin.x;
+        let y = card.origin.y;
         ctx.canvas.rect(
             card,
             8.0,
@@ -1171,12 +1199,42 @@ fn draw_section_fluent_color(ctx: &mut DemoCtx<'_, '_>) {
         .with_size(size)
         .with_disabled(disabled);
 
+    // ADR-0129 Direct-Rect FLIP：以彩色图标名称为稳定键对账分类过滤后的网格。
+    let mut flip_snapshot =
+        crate::list_transitions::new_grid_snapshot(area.size, ctx.state.content_scroll);
+    let mut item_keys: Vec<u64> = Vec::with_capacity(icons.len());
     for (idx, icon) in icons.iter().copied().enumerate() {
         let col = idx % cols;
         let row = idx / cols;
-        let x = area.origin.x + col as f32 * (cell_w + gap);
-        let y = area.origin.y + 4.0 + row as f32 * (cell_h + gap);
-        let tile = Rect::new(x, y, cell_w, cell_h);
+        let key = crate::list_transitions::fluent_color_icon_stable_key(icon.name());
+        item_keys.push(key);
+        crate::list_transitions::push_grid_item(
+            &mut flip_snapshot,
+            key,
+            Rect::new(
+                col as f32 * (cell_w + gap),
+                row as f32 * (cell_h + gap),
+                cell_w,
+                cell_h,
+            ),
+        );
+    }
+    let mut transitions = ctx.state.list_transitions.borrow_mut();
+    let _ = transitions.reconcile_icons_fluent_color(&flip_snapshot, 0);
+
+    for (idx, icon) in icons.iter().copied().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let base_x = area.origin.x + col as f32 * (cell_w + gap);
+        let base_y = area.origin.y + 4.0 + row as f32 * (cell_h + gap);
+        let tile = crate::list_transitions::apply_flip_rect_offset(
+            Rect::new(base_x, base_y, cell_w, cell_h),
+            transitions
+                .icons_fluent_color
+                .item_transform(item_keys[idx]),
+        );
+        let x = tile.origin.x;
+        let y = tile.origin.y;
         ctx.canvas.rect(
             tile,
             4.0,
@@ -1312,12 +1370,40 @@ fn draw_section_duotone_catalog(ctx: &mut DemoCtx<'_, '_>) {
         .with_size(22.0)
         .with_disabled(disabled);
 
+    // ADR-0129 Direct-Rect FLIP：以双色预设名称为稳定键对账分类过滤后的网格。
+    let mut flip_snapshot =
+        crate::list_transitions::new_grid_snapshot(area.size, ctx.state.content_scroll);
+    let mut item_keys: Vec<u64> = Vec::with_capacity(presets.len());
     for (idx, preset) in presets.iter().copied().enumerate() {
         let col = idx % cols;
         let row = idx / cols;
-        let x = area.origin.x + col as f32 * (cell_w + gap);
-        let y = grid_top + row as f32 * (cell_h + gap);
-        let tile = Rect::new(x, y, cell_w, cell_h);
+        let key = crate::list_transitions::duotone_preset_stable_key(preset.name());
+        item_keys.push(key);
+        crate::list_transitions::push_grid_item(
+            &mut flip_snapshot,
+            key,
+            Rect::new(
+                col as f32 * (cell_w + gap),
+                row as f32 * (cell_h + gap),
+                cell_w,
+                cell_h,
+            ),
+        );
+    }
+    let mut transitions = ctx.state.list_transitions.borrow_mut();
+    let _ = transitions.reconcile_icons_duotone(&flip_snapshot, 0);
+
+    for (idx, preset) in presets.iter().copied().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let base_x = area.origin.x + col as f32 * (cell_w + gap);
+        let base_y = grid_top + row as f32 * (cell_h + gap);
+        let tile = crate::list_transitions::apply_flip_rect_offset(
+            Rect::new(base_x, base_y, cell_w, cell_h),
+            transitions.icons_duotone.item_transform(item_keys[idx]),
+        );
+        let x = tile.origin.x;
+        let y = tile.origin.y;
         ctx.canvas.rect(
             tile,
             4.0,

@@ -16,6 +16,10 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::kbd::{align_glyphs_left_middle, glyphs_visual_bounds};
+use crate::layout_transition::{
+    OverlayLayoutTransitionSnapshot, ReorderSuppressionSignal, WidgetLayoutTransition,
+    WidgetLayoutTransitionSnapshot, stable_layout_item_key, to_container_local_rect,
+};
 use crate::overlay::{
     ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, ANCHORED_FLYOUT_DEFAULT_BLUR, AcrylicPreset,
     FixedRowVirtualWindow, NestedHoverPopoverState, POPUP_GAP, Placement, TOOLTIP_VIEWPORT_MARGIN,
@@ -31,6 +35,11 @@ use crate::shortcut_hint_popover::{
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::switch::CONTROL_LAYER;
 use crate::{OverlaySurface, WidgetOutput};
+use rustc_hash::FxHashMap;
+use unbound_anim::{
+    LayoutItemSnapshot, LayoutItemTransform, LayoutTransitionAxis, LayoutTransitionKind,
+    LayoutTransitionStepResult, MotionPolicy,
+};
 
 /// 下拉列表单行默认高度（逻辑像素）。
 pub const INPUT_DROPDOWN_DEFAULT_ROW_HEIGHT: f32 = 36.0;
@@ -400,6 +409,212 @@ impl InputDropdownDesc {
     pub const fn with_style(mut self, style: InputDropdownStyle) -> Self {
         self.style = style;
         self
+    }
+
+    /// 基于真实下拉几何布局（含自适应向上翻转与滚动偏移）生成稳定业务键 FLIP 布局过渡快照。
+    ///
+    /// 条目键优先采用 [`InputDropdownItem::id`]，若为空则回退确定性去重后的 [`InputDropdownItem::label`]，
+    /// 严禁使用视觉行号下标。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+        state: &InputDropdownState,
+    ) -> WidgetLayoutTransitionSnapshot {
+        let layout = compute_input_dropdown_layout(self);
+        if !state.open {
+            return WidgetLayoutTransitionSnapshot::empty(
+                layout.list_viewport,
+                LayoutTransitionAxis::Vertical,
+            );
+        }
+        let vwin = FixedRowVirtualWindow::new(
+            layout.list_viewport,
+            self.row_height,
+            self.items.len(),
+            state.scroll_offset,
+        );
+        let scroll_offset = Vec2::new(0.0, vwin.scroll_y);
+        let mut counts: FxHashMap<&str, usize> = FxHashMap::default();
+        let mut items = Vec::with_capacity(self.items.len());
+        let row_h = (self.row_height - 2.0).max(1.0);
+        for (idx, item) in self.items.iter().enumerate() {
+            let base_id = if item.id.is_empty() {
+                item.label.as_str()
+            } else {
+                item.id.as_str()
+            };
+            let seen = counts.entry(base_id).or_insert(0);
+            let ordinal = *seen;
+            *seen += 1;
+            let key = if ordinal == 0 {
+                stable_layout_item_key("input_dropdown", base_id)
+            } else {
+                let disambiguated = format!("{base_id}#{ordinal}");
+                stable_layout_item_key("input_dropdown", &disambiguated)
+            };
+            let screen_rect = vwin.row_rect_with_height(idx, row_h);
+            let visible = vwin.is_row_visible(screen_rect);
+            let local_rect =
+                to_container_local_rect(screen_rect, layout.list_viewport.origin, scroll_offset);
+            items.push(LayoutItemSnapshot::new(key, local_rect, visible));
+        }
+        WidgetLayoutTransitionSnapshot {
+            viewport_rect: layout.list_viewport,
+            scroll_offset,
+            axis: LayoutTransitionAxis::Vertical,
+            items,
+            suppression: ReorderSuppressionSignal::none(),
+        }
+    }
+
+    /// 生成供原生 Overlay-aware FLIP 通道消费的浮层布局过渡快照。
+    ///
+    /// 关闭态返回 `None` 以触发运行时 `clear_scope()` 即时清场；展开态附带真实 `list_viewport` 裁切边界与 `dataset_epoch`。
+    #[must_use]
+    pub fn overlay_layout_transition_snapshot(
+        &self,
+        node: u64,
+        state: &InputDropdownState,
+        dataset_epoch: u64,
+    ) -> Option<OverlayLayoutTransitionSnapshot> {
+        if !state.open {
+            return None;
+        }
+        let snap = self.layout_transition_snapshot(state);
+        Some(
+            OverlayLayoutTransitionSnapshot::new(
+                input_dropdown_overlay_key(node),
+                snap.viewport_rect,
+                snap,
+            )
+            .with_dataset_epoch(dataset_epoch),
+        )
+    }
+}
+
+/// 统一构造浮层下拉列表的 [`OverlayLayoutTransitionSnapshot`]，供所有下拉控件共享真实几何与裁切边界。
+#[must_use]
+pub fn build_overlay_dropdown_snapshot(
+    overlay_key: u64,
+    list_viewport: Rect,
+    scroll_y: f32,
+    dataset_epoch: u64,
+    suppressed: bool,
+    items: Vec<LayoutItemSnapshot>,
+) -> OverlayLayoutTransitionSnapshot {
+    let snap = WidgetLayoutTransitionSnapshot {
+        viewport_rect: list_viewport,
+        scroll_offset: Vec2::new(0.0, scroll_y),
+        axis: LayoutTransitionAxis::Vertical,
+        items,
+        suppression: ReorderSuppressionSignal::none(),
+    };
+    OverlayLayoutTransitionSnapshot::new(overlay_key, list_viewport, snap)
+        .with_dataset_epoch(dataset_epoch)
+        .with_suppressed(suppressed)
+}
+
+/// 统一浮层下拉列表内置 FLIP 控制器（复用 [`WidgetLayoutTransition`] 单一状态机）。
+///
+/// 强制执行浮层 4 条硬性边界抑制契约：
+/// 1. `closed -> open` 首帧 0ms `snap_baseline()`，整块弹层进场由 `overlay_motion` 独占；
+/// 2. `open -> closed` 即时清空全部活跃补间与退场 Ghost，杜绝重开残影；
+/// 3. 切换面包屑分段或下拉模式时递增/变更 `dataset_epoch` 执行 0ms 瞬切；
+/// 4. 仅在同分段同模式内过滤、排序或删除条目时基于稳定业务键触发 FLIP 与 Ghost 退场。
+#[derive(Clone, Debug, Default)]
+pub struct InputDropdownFlipKernel {
+    transition: WidgetLayoutTransition,
+    was_open: bool,
+}
+
+impl InputDropdownFlipKernel {
+    /// 创建默认关闭态的浮层下拉 FLIP 内核。
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            transition: WidgetLayoutTransition::new(LayoutTransitionAxis::Vertical),
+            was_open: false,
+        }
+    }
+
+    /// 立即清场（关闭下拉时调用，清空全部活跃补间、退场 Ghost 与开合基线）。
+    pub fn clear(&mut self) {
+        self.transition = WidgetLayoutTransition::new(LayoutTransitionAxis::Vertical);
+        self.was_open = false;
+    }
+
+    /// 对账本帧浮层下拉快照并执行 4 条边界抑制契约，返回本帧是否处于活跃 FLIP 过渡态。
+    pub fn reconcile(
+        &mut self,
+        open: bool,
+        snapshot: Option<&WidgetLayoutTransitionSnapshot>,
+        dataset_epoch: u64,
+        suppressed: bool,
+        policy: MotionPolicy,
+    ) -> bool {
+        if !open {
+            if self.was_open || self.transition.is_animating() {
+                self.clear();
+            }
+            return false;
+        }
+        let Some(snap) = snapshot else {
+            self.clear();
+            return false;
+        };
+        let opening_first_frame = !self.was_open;
+        self.was_open = true;
+        if opening_first_frame {
+            // 契约 1：`closed -> open` 首帧强制 0ms `snap_baseline()`，由 `overlay_motion` 独占进场。
+            self.transition = WidgetLayoutTransition::new(snap.axis);
+            let _ = self
+                .transition
+                .reconcile_auto_main_axis(snap, dataset_epoch, true, policy);
+            return false;
+        }
+        self.transition
+            .reconcile_auto_main_axis(snap, dataset_epoch, suppressed, policy)
+    }
+
+    /// 推进活跃 FLIP 过渡与退场 Ghost。
+    pub fn step(&mut self, dt_secs: f32, policy: MotionPolicy) -> LayoutTransitionStepResult {
+        self.transition.step(dt_secs, policy)
+    }
+
+    /// 当前是否存在活跃补间或退场条目。
+    #[must_use]
+    pub fn is_animating(&self) -> bool {
+        self.transition.is_animating()
+    }
+
+    /// 最近一次对账是否命中抑制/0ms 瞬切。
+    #[must_use]
+    pub const fn was_suppressed(&self) -> bool {
+        self.transition.was_suppressed()
+    }
+
+    /// 当前活跃重排/入场条目数。
+    #[must_use]
+    pub fn active_item_count(&self) -> usize {
+        self.transition.active_item_count()
+    }
+
+    /// 当前活跃退场条目数。
+    #[must_use]
+    pub fn exiting_item_count(&self) -> usize {
+        self.transition.exiting_item_count()
+    }
+
+    /// 查询指定稳定业务键当前帧的 FLIP 视觉逆变换与不透明度。
+    #[must_use]
+    pub fn item_transform(&self, item_key: u64) -> Option<LayoutItemTransform> {
+        self.transition.item_transform(item_key)
+    }
+
+    /// 查询指定稳定业务键当前的过渡类型。
+    #[must_use]
+    pub fn item_transition_kind(&self, item_key: u64) -> Option<LayoutTransitionKind> {
+        self.transition.item_transition_kind(item_key)
     }
 }
 
@@ -1291,5 +1506,84 @@ mod tests {
             Vec::new()
         });
         assert!(shaped_only.iter().any(|t| t == "Caption only footer"));
+    }
+
+    #[test]
+    fn flip_kernel_enforces_four_overlay_suppression_contracts_and_real_geometry() {
+        let viewport = Rect::new(0.0, 0.0, 640.0, 320.0);
+        // 将锚点放在视口底部以验证向上翻转（flip-up）与滚动偏移真实几何
+        let bottom_anchor = Rect::new(40.0, 270.0, 280.0, 32.0);
+        let items = vec![
+            InputDropdownItem::new("id-alpha", "Alpha"),
+            InputDropdownItem::new("id-beta", "Beta"),
+            InputDropdownItem::new("id-gamma", "Gamma"),
+            InputDropdownItem::new("id-delta", "Delta"),
+            InputDropdownItem::new("id-epsilon", "Epsilon"),
+        ];
+        let desc = InputDropdownDesc::new(bottom_anchor, viewport)
+            .with_items(items.clone())
+            .with_max_visible_rows(3);
+        let mut state = InputDropdownState {
+            open: true,
+            scroll_offset: 36.0,
+            ..InputDropdownState::new()
+        };
+
+        let layout = compute_input_dropdown_layout(&desc);
+        assert!(
+            layout.popup_rect.max().y <= bottom_anchor.origin.y + 1.0,
+            "popup near bottom edge should flip upward"
+        );
+        let ov_snap = desc
+            .overlay_layout_transition_snapshot(901, &state, 1)
+            .expect("open dropdown should emit overlay snapshot");
+        assert_eq!(ov_snap.overlay_key, input_dropdown_overlay_key(901));
+        assert_eq!(ov_snap.clip_rect, layout.list_viewport);
+        assert_eq!(ov_snap.dataset_epoch, 1);
+        assert!((ov_snap.snapshot.scroll_offset.y - 36.0).abs() < 1e-3);
+        assert_eq!(ov_snap.snapshot.items.len(), 5);
+        // 第一条在滚动 36dp 后位于视口外，第二条可见
+        assert!(!ov_snap.snapshot.items[0].visible);
+        assert!(ov_snap.snapshot.items[1].visible);
+
+        // 验证 4 条浮层边界抑制契约
+        let policy = MotionPolicy::normal();
+        let mut kernel = InputDropdownFlipKernel::new();
+        state.scroll_offset = 0.0;
+        let desc_top = InputDropdownDesc::new(Rect::new(40.0, 40.0, 280.0, 32.0), viewport)
+            .with_items(items.clone());
+        let snap_open = desc_top.layout_transition_snapshot(&state);
+
+        // 1. closed -> open 首帧强制 0ms 静默基线，由 overlay_motion 独占进场
+        assert!(!kernel.reconcile(true, Some(&snap_open), 1, false, policy));
+        assert!(kernel.was_suppressed());
+        assert!(!kernel.is_animating());
+
+        // 2. 同 epoch 内过滤并重排：触发 FLIP 与 Ghost 退场
+        let filtered_desc = InputDropdownDesc::new(Rect::new(40.0, 40.0, 280.0, 32.0), viewport)
+            .with_items(vec![items[2].clone(), items[0].clone()]);
+        let snap_filtered = filtered_desc.layout_transition_snapshot(&state);
+        assert!(kernel.reconcile(true, Some(&snap_filtered), 1, false, policy));
+        assert!(kernel.is_animating());
+        assert!(kernel.active_item_count() > 0);
+        assert!(kernel.exiting_item_count() > 0);
+
+        // 3. 切换分段/模式变更 dataset_epoch：0ms 瞬切并清空退场
+        assert!(!kernel.reconcile(true, Some(&snap_open), 2, false, policy));
+        assert!(kernel.was_suppressed());
+        assert!(!kernel.is_animating());
+        assert_eq!(kernel.exiting_item_count(), 0);
+
+        // 再触发一次活跃动画后关闭：open -> closed 即时清场，重开首帧仍 0ms 静默
+        assert!(kernel.reconcile(true, Some(&snap_filtered), 2, false, policy));
+        assert!(kernel.is_animating());
+        assert!(!kernel.reconcile(false, None, 2, false, policy));
+        assert!(!kernel.is_animating());
+        assert_eq!(kernel.exiting_item_count(), 0);
+
+        // 重开首帧再次 0ms 静默，无残影
+        assert!(!kernel.reconcile(true, Some(&snap_open), 2, false, policy));
+        assert!(kernel.was_suppressed());
+        assert!(!kernel.is_animating());
     }
 }

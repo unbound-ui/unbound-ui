@@ -33,7 +33,6 @@ use crate::search_box::{
     SearchBoxState, SearchHistoryEntry, SearchItem, SearchSelectionMode, SearchSource,
     build_search_row_rich_text, reduce_search_box,
 };
-use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use crate::shell::{
     WidgetIcon, icon_motion_action, icon_motion_state_morph, push_icon_badge_command,
     push_widget_icon_command, push_widget_icon_command_with_opacity,
@@ -44,6 +43,7 @@ use crate::text_input::{
     floor_boundary, focus_underline, reduce_text_input,
 };
 use crate::{ControlState, PointerPhase, WidgetOutput};
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
 const LAYER: u8 = 1;
 
@@ -743,7 +743,14 @@ impl AddressBarLayout {
         scroll_offset: usize,
         editing: bool,
     ) -> Option<BreadcrumbDropdownLayout> {
-        self.compute_breadcrumb_dropdown_layout_inner(desc, anchor, scroll_offset, editing, false, None)
+        self.compute_breadcrumb_dropdown_layout_inner(
+            desc,
+            anchor,
+            scroll_offset,
+            editing,
+            false,
+            None,
+        )
     }
 
     /// 结合完整 [`AddressBarState`]（含内嵌搜索框展开态与过滤排序结果）计算面包屑下拉浮层几何布局。
@@ -896,8 +903,10 @@ impl AddressBarLayout {
             });
         }
 
-        let natural_h =
-            total as f32 * DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0 + search_header_h + footer_h;
+        let natural_h = total as f32 * DROPDOWN_ROW_HEIGHT
+            + DROPDOWN_PADDING * 2.0
+            + search_header_h
+            + footer_h;
         let (popup_rect, chosen_placement) = place_bdd_rect(natural_h);
         let search_box_rect = search_open.then(|| {
             Rect::new(
@@ -907,10 +916,11 @@ impl AddressBarLayout {
                 BREADCRUMB_DROPDOWN_SEARCH_HEIGHT,
             )
         });
-        let avail_list_h = (popup_rect.height() - DROPDOWN_PADDING * 2.0 - search_header_h - footer_h)
-            .max(DROPDOWN_ROW_HEIGHT);
-        let visible_count = ((avail_list_h / DROPDOWN_ROW_HEIGHT).floor().max(1.0) as usize)
-            .min(total);
+        let avail_list_h =
+            (popup_rect.height() - DROPDOWN_PADDING * 2.0 - search_header_h - footer_h)
+                .max(DROPDOWN_ROW_HEIGHT);
+        let visible_count =
+            ((avail_list_h / DROPDOWN_ROW_HEIGHT).floor().max(1.0) as usize).min(total);
         let max_scroll = total.saturating_sub(visible_count);
         let clamped_scroll = scroll_offset.min(max_scroll);
         let list_top_y = popup_rect.origin.y + DROPDOWN_PADDING + search_header_h;
@@ -938,6 +948,171 @@ impl AddressBarLayout {
             search_box_rect,
             footer_rect: make_footer_rect(popup_rect),
         })
+    }
+
+    /// 为地址栏面包屑子目录/命名空间下拉浮层生成基于真实布局几何的 Overlay-aware FLIP 快照。
+    ///
+    /// - 关闭态返回 `None`（由运行时 `clear_scope()` 即时清场）；
+    /// - 切换面包屑分段时变更 `dataset_epoch` 执行 0ms 瞬切；
+    /// - 条目稳定键采用 `(segment_key, normalized_path)` 哈希，严禁视觉下标。
+    #[must_use]
+    pub fn breadcrumb_dropdown_overlay_transition_snapshot(
+        &self,
+        root_node: u64,
+        desc: &AddressBarDesc,
+        state: &AddressBarState,
+    ) -> Option<crate::layout_transition::OverlayLayoutTransitionSnapshot> {
+        let bdd = self.compute_breadcrumb_dropdown_layout_for_state(desc, state)?;
+        let segment_key = match bdd.anchor {
+            BreadcrumbDropdownAnchor::Root => "root".to_owned(),
+            BreadcrumbDropdownAnchor::Overflow => "overflow".to_owned(),
+            BreadcrumbDropdownAnchor::Segment(idx) => desc.segments.get(idx).map_or_else(
+                || format!("seg:{idx}"),
+                |seg| {
+                    let norm = crate::layout_transition::normalize_path_for_layout_key(&seg.path);
+                    if norm.is_empty() {
+                        format!("seg:{idx}:{}", seg.label)
+                    } else {
+                        format!("seg:{idx}:{norm}")
+                    }
+                },
+            ),
+        };
+        let dataset_epoch =
+            crate::layout_transition::stable_layout_item_key("address_bar_bdd_epoch", &segment_key);
+        let search_header_h = if bdd.search_box_rect.is_some() {
+            BREADCRUMB_DROPDOWN_SEARCH_HEIGHT + BREADCRUMB_DROPDOWN_SEARCH_GAP
+        } else {
+            0.0
+        };
+        let footer_h = if bdd.footer_rect.is_some() {
+            compute_input_dropdown_footer_height(desc.breadcrumb_dropdown_footer.as_ref())
+        } else {
+            0.0
+        };
+        let list_viewport = Rect::new(
+            bdd.popup_rect.origin.x + DROPDOWN_PADDING,
+            bdd.popup_rect.origin.y + DROPDOWN_PADDING + search_header_h,
+            (bdd.popup_rect.width() - DROPDOWN_PADDING * 2.0).max(0.0),
+            (bdd.popup_rect.height() - DROPDOWN_PADDING * 2.0 - search_header_h - footer_h)
+                .max(0.0),
+        );
+        let scroll_y = bdd.scroll_offset as f32 * DROPDOWN_ROW_HEIGHT;
+        let scroll_offset = Vec2::new(0.0, scroll_y);
+        let mut counts: rustc_hash::FxHashMap<String, usize> = rustc_hash::FxHashMap::default();
+        let mut items = Vec::with_capacity(bdd.visible_items.len());
+        for &(item_idx, row_r) in &bdd.visible_items {
+            let Some(item) = desc.breadcrumb_dropdown_items.get(item_idx) else {
+                continue;
+            };
+            let norm_path = crate::layout_transition::normalize_path_for_layout_key(&item.path);
+            let raw_id = if norm_path.is_empty() {
+                item.label.clone()
+            } else {
+                norm_path
+            };
+            let seen = counts.entry(raw_id.clone()).or_insert(0);
+            let ordinal = *seen;
+            *seen += 1;
+            let disambiguated = if ordinal == 0 {
+                raw_id
+            } else {
+                format!("{raw_id}#{ordinal}")
+            };
+            let key = crate::layout_transition::stable_layout_item_key_pair(
+                "address_bar_bdd",
+                &segment_key,
+                &disambiguated,
+            );
+            let local_rect = crate::layout_transition::to_container_local_rect(
+                row_r,
+                list_viewport.origin,
+                scroll_offset,
+            );
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, true));
+        }
+        Some(crate::input_dropdown::build_overlay_dropdown_snapshot(
+            address_bar_breadcrumb_dropdown_overlay_key(root_node),
+            list_viewport,
+            scroll_y,
+            dataset_epoch,
+            false,
+            items,
+        ))
+    }
+
+    /// 为地址栏历史记录与编辑自动补全下拉浮层生成基于真实布局几何的 Overlay-aware FLIP 快照。
+    ///
+    /// - 关闭态或空列表返回 `None`（由运行时 `clear_scope()` 即时清场）；
+    /// - 历史模式与补全模式使用不同 `dataset_epoch`，模式切换执行 0ms 瞬切；
+    /// - 条目稳定键采用规范化路径哈希，严禁视觉下标。
+    #[must_use]
+    pub fn dropdown_overlay_transition_snapshot(
+        &self,
+        root_node: u64,
+        desc: &AddressBarDesc,
+        state: &AddressBarState,
+    ) -> Option<crate::layout_transition::OverlayLayoutTransitionSnapshot> {
+        let dd = self.compute_dropdown_layout(desc, state.editing, state.dropdown_open)?;
+        let (mode, raw_items) = desc.active_dropdown_items(state.editing)?;
+        let structured = desc.active_dropdown_structured_items(mode);
+        let (namespace, dataset_epoch) = match mode {
+            AddressBarDropdownMode::History => ("address_bar_history", 1u64),
+            AddressBarDropdownMode::Completion => ("address_bar_completion", 2u64),
+        };
+        let footer_h = compute_input_dropdown_footer_height(desc.dropdown_footer.as_ref());
+        let list_viewport = Rect::new(
+            dd.popup_rect.origin.x + DROPDOWN_PADDING,
+            dd.popup_rect.origin.y + DROPDOWN_PADDING,
+            (dd.popup_rect.width() - DROPDOWN_PADDING * 2.0).max(0.0),
+            (dd.popup_rect.height() - DROPDOWN_PADDING * 2.0 - footer_h).max(0.0),
+        );
+        let mut counts: rustc_hash::FxHashMap<String, usize> = rustc_hash::FxHashMap::default();
+        let mut items = Vec::with_capacity(dd.item_rects.len());
+        for (idx, &row_r) in dd.item_rects.iter().enumerate() {
+            let candidate = structured
+                .and_then(|list| list.get(idx))
+                .map(|it| {
+                    if it.path.is_empty() {
+                        it.label.as_str()
+                    } else {
+                        it.path.as_str()
+                    }
+                })
+                .or_else(|| raw_items.get(idx).map(String::as_str));
+            let Some(raw) = candidate else {
+                continue;
+            };
+            let norm = crate::layout_transition::normalize_path_for_layout_key(raw);
+            let base_id = if norm.is_empty() {
+                raw.to_owned()
+            } else {
+                norm
+            };
+            let seen = counts.entry(base_id.clone()).or_insert(0);
+            let ordinal = *seen;
+            *seen += 1;
+            let disambiguated = if ordinal == 0 {
+                base_id
+            } else {
+                format!("{base_id}#{ordinal}")
+            };
+            let key = crate::layout_transition::stable_layout_item_key(namespace, &disambiguated);
+            let local_rect = crate::layout_transition::to_container_local_rect(
+                row_r,
+                list_viewport.origin,
+                Vec2::ZERO,
+            );
+            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, true));
+        }
+        Some(crate::input_dropdown::build_overlay_dropdown_snapshot(
+            address_bar_dropdown_overlay_key(root_node),
+            list_viewport,
+            0.0,
+            dataset_epoch,
+            false,
+            items,
+        ))
     }
 
     /// 计算非折叠内联搜索框内部可用的文本显示与输入区域。
@@ -2172,9 +2347,17 @@ impl AddressBarState {
             ) || bdd_changed;
         };
         let layout = compute_layout(desc);
-        let Some(dd) = self.active_dropdown_info(desc).and_then(|(dd_mode, dd_count)| {
-            layout.compute_dropdown_layout_for_count(desc, dd_mode, dd_count, self.dropdown_open)
-        }) else {
+        let Some(dd) = self
+            .active_dropdown_info(desc)
+            .and_then(|(dd_mode, dd_count)| {
+                layout.compute_dropdown_layout_for_count(
+                    desc,
+                    dd_mode,
+                    dd_count,
+                    self.dropdown_open,
+                )
+            })
+        else {
             return close_hover_popover_if_open(
                 &mut self.dropdown_shortcut_popover,
                 &mut self.dropdown_footer_keyboard_rect,
@@ -2215,7 +2398,9 @@ impl AddressBarState {
             return true;
         }
         if self.breadcrumb_dropdown_shortcut_popover.open
-            && self.breadcrumb_dropdown_shortcut_popover.contains_point(pos)
+            && self
+                .breadcrumb_dropdown_shortcut_popover
+                .contains_point(pos)
         {
             return true;
         }
@@ -2295,7 +2480,11 @@ impl AddressBarState {
     #[must_use]
     pub fn is_breadcrumb_dropdown_filtering(&self) -> bool {
         self.breadcrumb_dropdown_search_open
-            && !self.breadcrumb_dropdown_search_core.text().trim().is_empty()
+            && !self
+                .breadcrumb_dropdown_search_core
+                .text()
+                .trim()
+                .is_empty()
     }
 
     /// 返回面包屑下拉内嵌搜索框当前查询文本。
@@ -3287,13 +3476,12 @@ impl AddressBarState {
                     {
                         let path = item.path.clone();
                         self.close_breadcrumb_dropdown();
-                        self.pending_events.push(
-                            AddressBarEvent::BreadcrumbDropdownItemSelected {
+                        self.pending_events
+                            .push(AddressBarEvent::BreadcrumbDropdownItemSelected {
                                 anchor,
                                 index: idx,
                                 path,
-                            },
-                        );
+                            });
                         return AddressBarKeyOutcome::from_handled(true);
                     }
                     return AddressBarKeyOutcome::from_handled(
@@ -3979,7 +4167,8 @@ where
         return 0.0;
     }
     let trimmed_end = text.trim_end_matches(char::is_whitespace);
-    let trailing_w = trailing_whitespace_advance(text.get(trimmed_end.len()..).unwrap_or(""), font_size);
+    let trailing_w =
+        trailing_whitespace_advance(text.get(trimmed_end.len()..).unwrap_or(""), font_size);
     if trimmed_end.is_empty() {
         return trailing_w;
     }
@@ -3987,10 +4176,7 @@ where
     let base_w = if glyphs.is_empty() {
         estimate_address_bar_text_width(trimmed_end, font_size)
     } else {
-        glyphs
-            .iter()
-            .map(|g| g.rect.max().x)
-            .fold(0.0f32, f32::max)
+        glyphs.iter().map(|g| g.rect.max().x).fold(0.0f32, f32::max)
     };
     base_w + trailing_w
 }
@@ -4848,7 +5034,10 @@ where
             .with_motion_slot(icon_motion_action(
                 11,
                 &ov_src,
-                Some(address_bar_sub_node(node, AddressBarHitKind::OverflowButton)),
+                Some(address_bar_sub_node(
+                    node,
+                    AddressBarHitKind::OverflowButton,
+                )),
                 EnterDelayToken::Micro,
                 control.disabled || state.editing,
                 false,
@@ -5565,8 +5754,8 @@ where
                         );
                     }
                 } else {
-                    let scrolled_x =
-                        search_text_rect.origin.x - state.breadcrumb_dropdown_search_core.scroll_x();
+                    let scrolled_x = search_text_rect.origin.x
+                        - state.breadcrumb_dropdown_search_core.scroll_x();
                     let q_glyphs = shape(
                         query_text,
                         Vec2::new(scrolled_x, text_y),
@@ -5611,7 +5800,8 @@ where
             if let Some(empty_r) = bdd.empty_rect {
                 let empty_label = desc.effective_breadcrumb_dropdown_empty_label(is_filtering);
                 if !empty_label.is_empty() {
-                    let empty_y = empty_r.origin.y + (empty_r.height() - ADDRESS_BAR_FONT_SIZE) * 0.5;
+                    let empty_y =
+                        empty_r.origin.y + (empty_r.height() - ADDRESS_BAR_FONT_SIZE) * 0.5;
                     let empty_glyphs = shape(
                         empty_label,
                         Vec2::new(empty_r.origin.x + 10.0, empty_y),
@@ -6277,10 +6467,16 @@ mod tests {
         assert_eq!(state.drain_events(), vec![AddressBarEvent::EditCancelled]);
 
         // ADDRESS_BAR_FOCUS 切入编辑态，输入新路径后按 Enter 提交
-        assert!(state.handle_command(
-            &desc,
-            &unbound_input::CommandId::new(unbound_input::commands::builtin_commands::ADDRESS_BAR_FOCUS),
-        ).handled);
+        assert!(
+            state
+                .handle_command(
+                    &desc,
+                    &unbound_input::CommandId::new(
+                        unbound_input::commands::builtin_commands::ADDRESS_BAR_FOCUS
+                    ),
+                )
+                .handled
+        );
         assert!(state.editing);
         state.handle_text_event(&desc, &TextInputEvent::Insert("D:/Projects".to_owned()));
         assert!(state.handle_key(&desc, KeyChord::named("Enter")));
@@ -7068,10 +7264,16 @@ mod tests {
         );
 
         // 进入编辑态自动展示历史浮层，并支持直接点击条目提交
-        assert!(state.handle_command(
-            &desc,
-            &unbound_input::CommandId::new(unbound_input::commands::builtin_commands::ADDRESS_BAR_FOCUS),
-        ).handled);
+        assert!(
+            state
+                .handle_command(
+                    &desc,
+                    &unbound_input::CommandId::new(
+                        unbound_input::commands::builtin_commands::ADDRESS_BAR_FOCUS
+                    ),
+                )
+                .handled
+        );
         assert!(state.editing);
         assert!(state.dropdown_open);
         let edit_dd = layout
@@ -7503,10 +7705,16 @@ mod tests {
         assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
         assert!(state.handle_key(&desc, KeyChord::named("ArrowDown")));
         assert_eq!(state.dropdown_highlighted, Some(1));
-        assert!(state.handle_command(
-            &desc,
-            &unbound_input::CommandId::new(unbound_input::commands::builtin_commands::ADDRESS_BAR_DELETE_HISTORY),
-        ).handled);
+        assert!(
+            state
+                .handle_command(
+                    &desc,
+                    &unbound_input::CommandId::new(
+                        unbound_input::commands::builtin_commands::ADDRESS_BAR_DELETE_HISTORY
+                    ),
+                )
+                .handled
+        );
         assert_eq!(
             state.drain_events(),
             vec![AddressBarEvent::HistoryDeleted {
@@ -7923,10 +8131,15 @@ mod tests {
         let mut state = AddressBarState::new();
         state.begin_edit("C:/Docs/Report");
 
-        let cmd_select_all = unbound_input::CommandId::new(unbound_input::commands::builtin_commands::TEXT_SELECT_ALL);
-        let cmd_copy = unbound_input::CommandId::new(unbound_input::commands::builtin_commands::TEXT_COPY);
-        let cmd_cut = unbound_input::CommandId::new(unbound_input::commands::builtin_commands::TEXT_CUT);
-        let cmd_paste = unbound_input::CommandId::new(unbound_input::commands::builtin_commands::TEXT_PASTE);
+        let cmd_select_all = unbound_input::CommandId::new(
+            unbound_input::commands::builtin_commands::TEXT_SELECT_ALL,
+        );
+        let cmd_copy =
+            unbound_input::CommandId::new(unbound_input::commands::builtin_commands::TEXT_COPY);
+        let cmd_cut =
+            unbound_input::CommandId::new(unbound_input::commands::builtin_commands::TEXT_CUT);
+        let cmd_paste =
+            unbound_input::CommandId::new(unbound_input::commands::builtin_commands::TEXT_PASTE);
 
         let out_a = state.handle_command(&desc, &cmd_select_all);
         assert!(out_a.handled);
@@ -7971,7 +8184,8 @@ mod tests {
     }
 
     #[test]
-    fn breadcrumb_dropdown_filter_emits_primary_soft_capsule_elides_long_label_and_preserves_trailing_space() {
+    fn breadcrumb_dropdown_filter_emits_primary_soft_capsule_elides_long_label_and_preserves_trailing_space()
+     {
         let mut desc = AddressBarDesc::with_path_segments(
             Rect::new(0.0, 0.0, 560.0, ADDRESS_BAR_HEIGHT),
             "/Root",
@@ -8038,12 +8252,8 @@ mod tests {
         let bdd = layout
             .compute_breadcrumb_dropdown_layout_for_state(&desc, &state)
             .expect("breadcrumb dropdown layout");
-        let row_layout = compute_dropdown_row_content_layout(
-            bdd.visible_items[0].1,
-            false,
-            false,
-            false,
-        );
+        let row_layout =
+            compute_dropdown_row_content_layout(bdd.visible_items[0].1, false, false, false);
         let beta_capsule_x = primary_soft_capsules[0].local_pos[0];
         assert!(
             beta_capsule_x > row_layout.text_rect.origin.x + 40.0,
@@ -8168,5 +8378,90 @@ mod tests {
             has_visible_caret,
             "breadcrumb search box must emit visible caret"
         );
+    }
+
+    #[test]
+    fn address_bar_three_dropdown_snapshots_use_stable_keys_epochs_and_real_geometry() {
+        let mut desc = AddressBarDesc::new(
+            Rect::new(20.0, 20.0, 480.0, 34.0),
+            vec!["Workspace".to_owned(), "Crates".to_owned()],
+        )
+        .with_viewport(Rect::new(0.0, 0.0, 800.0, 600.0))
+        .with_breadcrumb_dropdown_items(vec![
+            BreadcrumbDropdownItem::new("Alpha", "/workspace/crates/alpha"),
+            BreadcrumbDropdownItem::new("Beta", "/workspace/crates/beta"),
+            BreadcrumbDropdownItem::new("Gamma", "/workspace/crates/gamma"),
+        ])
+        .with_history_paths(vec![
+            "/workspace/crates".to_owned(),
+            "/workspace/docs".to_owned(),
+        ])
+        .with_completion_suggestions(vec![
+            "/workspace/crates/alpha".to_owned(),
+            "/workspace/crates/beta".to_owned(),
+        ]);
+
+        let layout = compute_layout(&desc);
+
+        // 1. 面包屑下拉：关闭态返回 None；展开态使用 (segment_key, path) 稳定键，切换分段变更 dataset_epoch
+        let mut state = AddressBarState::new();
+        assert!(
+            layout
+                .breadcrumb_dropdown_overlay_transition_snapshot(0xAA01, &desc, &state)
+                .is_none()
+        );
+        state.breadcrumb_dropdown_anchor = Some(BreadcrumbDropdownAnchor::Segment(0));
+        let bdd_seg0 = layout
+            .breadcrumb_dropdown_overlay_transition_snapshot(0xAA01, &desc, &state)
+            .expect("segment 0 breadcrumb snapshot");
+        assert_eq!(bdd_seg0.snapshot.items.len(), 3);
+        let key_beta_seg0 = bdd_seg0.snapshot.items[1].key;
+
+        // 同分段过滤后 Beta 移到第 0 位，业务键与 dataset_epoch 严格保持一致
+        state.breadcrumb_dropdown_search_open = true;
+        state.breadcrumb_dropdown_search_core = crate::text_input::TextEditState::with_text("beta");
+        let bdd_seg0_filtered = layout
+            .breadcrumb_dropdown_overlay_transition_snapshot(0xAA01, &desc, &state)
+            .expect("filtered segment 0 snapshot");
+        assert_eq!(bdd_seg0_filtered.dataset_epoch, bdd_seg0.dataset_epoch);
+        assert_eq!(bdd_seg0_filtered.snapshot.items.len(), 1);
+        assert_eq!(bdd_seg0_filtered.snapshot.items[0].key, key_beta_seg0);
+
+        // 切换到 Segment(1)：dataset_epoch 与条目键均变更
+        state.breadcrumb_dropdown_anchor = Some(BreadcrumbDropdownAnchor::Segment(1));
+        state.breadcrumb_dropdown_search_open = false;
+        state.breadcrumb_dropdown_search_core = crate::text_input::TextEditState::new();
+        let bdd_seg1 = layout
+            .breadcrumb_dropdown_overlay_transition_snapshot(0xAA01, &desc, &state)
+            .expect("segment 1 breadcrumb snapshot");
+        assert_ne!(bdd_seg1.dataset_epoch, bdd_seg0.dataset_epoch);
+        assert_ne!(bdd_seg1.snapshot.items[1].key, key_beta_seg0);
+
+        // 2. 历史 vs 编辑补全：不同 dataset_epoch，且路径规范化后键保持稳定
+        state.breadcrumb_dropdown_anchor = None;
+        state.dropdown_open = true;
+        state.editing = false;
+        let hist_snap = layout
+            .dropdown_overlay_transition_snapshot(0xAA01, &desc, &state)
+            .expect("history dropdown snapshot");
+        assert_eq!(hist_snap.snapshot.items.len(), 2);
+        let docs_key = hist_snap.snapshot.items[1].key;
+
+        // 删除第一条历史后，第二条路径即使带末尾斜杠仍生成相同稳定业务键
+        desc.history_paths = vec!["/workspace/docs/".to_owned()];
+        let hist_after_delete = layout
+            .dropdown_overlay_transition_snapshot(0xAA01, &desc, &state)
+            .expect("history snapshot after delete");
+        assert_eq!(hist_after_delete.dataset_epoch, hist_snap.dataset_epoch);
+        assert_eq!(hist_after_delete.snapshot.items.len(), 1);
+        assert_eq!(hist_after_delete.snapshot.items[0].key, docs_key);
+
+        // 切换到编辑自动补全模式：dataset_epoch 变更
+        state.editing = true;
+        let comp_snap = layout
+            .dropdown_overlay_transition_snapshot(0xAA01, &desc, &state)
+            .expect("completion dropdown snapshot");
+        assert_ne!(comp_snap.dataset_epoch, hist_snap.dataset_epoch);
+        assert_eq!(comp_snap.snapshot.items.len(), 2);
     }
 }

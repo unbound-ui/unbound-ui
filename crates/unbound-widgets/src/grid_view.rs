@@ -12,9 +12,9 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::ergonomics::{WidgetIntent, WidgetReduceOutcome};
 use crate::primitive::{glyphs as emit_glyphs, outlined, outset_outline};
 use crate::switch::CONTROL_LAYER;
-use crate::ergonomics::{WidgetIntent, WidgetReduceOutcome};
 use crate::{ControlState, FocusEmit, PointerPhase, WidgetOutput};
 
 /// 网格单元间距。
@@ -39,6 +39,8 @@ pub struct GridViewDesc {
     pub hovered: Option<usize>,
     /// 禁用交互。
     pub disabled: bool,
+    /// 可选显式稳定业务键（与单元索引一一对应，用于 `UiWidget` 运行时 FLIP 追踪）。
+    pub item_keys: Vec<u64>,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -55,8 +57,16 @@ impl GridViewDesc {
             selected: None,
             hovered: None,
             disabled: false,
+            item_keys: Vec::new(),
             z: 716,
         }
+    }
+
+    /// 绑定跨帧稳定的单元业务键，供运行时 FLIP 布局过渡消费。
+    #[must_use]
+    pub fn with_item_keys(mut self, item_keys: Vec<u64>) -> Self {
+        self.item_keys = item_keys;
+        self
     }
 
     /// 设置选中单元。
@@ -116,6 +126,14 @@ impl GridViewDesc {
             items,
             suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
         }
+    }
+
+    /// 使用描述符内置稳定业务键生成网格视图的声明式 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        self.layout_transition_snapshot_with_keys(&self.item_keys)
     }
 
     /// 第 `index` 个单元的矩形。
@@ -367,8 +385,8 @@ pub fn emit_grid_view(
         &mut primitives,
         &mut payloads,
     );
-    let focus_visual = (control.focus_visible && !disabled)
-        .then(|| crate::FocusVisualSpec::standard(rect, 8.0));
+    let focus_visual =
+        (control.focus_visible && !disabled).then(|| crate::FocusVisualSpec::standard(rect, 8.0));
 
     let mut out = WidgetOutput {
         primitives,
@@ -376,7 +394,10 @@ pub fn emit_grid_view(
         outset_outlines,
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(z), rect)
-                .with_shape(Shape::Rounded { radii: [8.0; 4], corner_n: 2.0 })
+                .with_shape(Shape::Rounded {
+                    radii: [8.0; 4],
+                    corner_n: 2.0,
+                })
                 .with_cursor(CursorKind::Pointer)
         }),
         a11y: Some({
@@ -506,7 +527,10 @@ mod tests {
         );
         // 未选中单元的选框槽位保持透明，维持恒定图元数。
         let idle_outline = output.primitives[1 + 1];
-        assert_eq!(idle_outline.prim_type(), unbound_gpu::data::PrimType::Stroke);
+        assert_eq!(
+            idle_outline.prim_type(),
+            unbound_gpu::data::PrimType::Stroke
+        );
         assert_eq!(idle_outline.opacity(), 0.0);
     }
 }

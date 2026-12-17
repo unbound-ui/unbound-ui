@@ -11,6 +11,7 @@ use crate::PendingWidget;
 use crate::WORKSPACE_CONTENT_OVERLAY_NODE_KEY;
 use crate::WidgetSpec;
 use crate::WidgetStateStore;
+use crate::layout_transition::{LayoutTransitionRuntime, OverlayFlipOptions, OverlayFlipWave};
 use crate::push_resolved_widget_output;
 use crate::resolve_widget_icon;
 use std::sync::Arc;
@@ -18,6 +19,160 @@ use unbound_abi::PORTAL_Z_BASE;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_widgets::ControlState;
 use unbound_widgets::UiWidget;
+
+/// 浮层下拉控件族的单次发射与 FLIP 快照配对结果：`(overlay_key, snapshot)`。
+type OverlayDropdownFlip = (
+    u64,
+    Option<unbound_widgets::layout_transition::OverlayLayoutTransitionSnapshot>,
+);
+
+/// 统一处理 6 类浮层下拉控件（Combobox / Select / Cascader / SearchBox / AutoComplete / RichSuggestBox）：
+/// 单次 `downcast_ref` 完成视口兜底注入、图元发射与浮层 FLIP 快照采集，消除重复分支与重复克隆。
+#[expect(clippy::too_many_arguments)]
+fn try_emit_dropdown_family_with_flip(
+    widget: &dyn ErasedUiWidget,
+    key: u64,
+    rect: unbound_math::Rect,
+    state: ControlState,
+    store: &WidgetStateStore,
+    text_ctx: &mut unbound_widgets::TextCtx<'_>,
+    ctx_viewport: Option<unbound_math::Rect>,
+    fallback_viewport: unbound_math::Rect,
+) -> Option<(unbound_widgets::WidgetOutput, OverlayDropdownFlip)> {
+    let any = widget.as_any();
+    if let Some(combo_desc) = any.downcast_ref::<unbound_widgets::ComboboxDesc>() {
+        let mut resolved = combo_desc.clone();
+        if resolved.viewport.is_none() {
+            resolved.viewport = ctx_viewport;
+        }
+        let raw = resolved.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        resolved.rect = rect;
+        let vp = resolved.viewport.unwrap_or(fallback_viewport);
+        let cb_state = store
+            .get::<unbound_widgets::ComboboxState>(key)
+            .cloned()
+            .unwrap_or_default();
+        let snap = (!state.disabled)
+            .then(|| resolved.overlay_layout_transition_snapshot(key, &cb_state, vp))
+            .flatten();
+        Some((
+            raw,
+            (unbound_widgets::combobox::combobox_overlay_key(key), snap),
+        ))
+    } else if let Some(select_desc) = any.downcast_ref::<unbound_widgets::SelectDesc>() {
+        let mut resolved = select_desc.clone();
+        if resolved.viewport.is_none() {
+            resolved.viewport = ctx_viewport;
+        }
+        let raw = resolved.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        resolved.rect = rect;
+        let vp = resolved.viewport.unwrap_or(fallback_viewport);
+        let sel_state = store
+            .get::<unbound_widgets::SelectState>(key)
+            .cloned()
+            .unwrap_or_default();
+        let snap = (!state.disabled)
+            .then(|| resolved.overlay_layout_transition_snapshot(key, &sel_state, vp))
+            .flatten();
+        Some((
+            raw,
+            (unbound_widgets::select::select_overlay_key(key), snap),
+        ))
+    } else if let Some(cascader_desc) = any.downcast_ref::<unbound_widgets::CascaderDesc>() {
+        let mut resolved = cascader_desc.clone();
+        if resolved.viewport.is_none() {
+            resolved.viewport = ctx_viewport;
+        }
+        let raw = resolved.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        resolved.rect = rect;
+        let vp = resolved.viewport.unwrap_or(fallback_viewport);
+        let cas_state = store
+            .get::<unbound_widgets::cascader::CascaderState>(key)
+            .cloned()
+            .unwrap_or_default();
+        let snap = (!state.disabled)
+            .then(|| resolved.overlay_layout_transition_snapshot(key, &cas_state, vp))
+            .flatten();
+        Some((
+            raw,
+            (unbound_widgets::cascader::cascader_overlay_key(key), snap),
+        ))
+    } else if let Some(sb_desc) = any.downcast_ref::<unbound_widgets::SearchBoxDesc>() {
+        let mut resolved = sb_desc.clone();
+        if resolved.viewport.is_none() {
+            resolved.viewport = ctx_viewport;
+        }
+        let raw = resolved.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        resolved.rect = rect;
+        let vp = resolved.viewport.unwrap_or(fallback_viewport);
+        let sb_state = store
+            .get::<unbound_widgets::SearchBoxState>(key)
+            .cloned()
+            .unwrap_or_default();
+        let snap = (!state.disabled)
+            .then(|| resolved.overlay_layout_transition_snapshot(key, &sb_state, vp))
+            .flatten();
+        Some((
+            raw,
+            (
+                unbound_widgets::search_box::search_box_overlay_key(key),
+                snap,
+            ),
+        ))
+    } else if let Some(ac_desc) = any.downcast_ref::<unbound_widgets::AutoCompleteDesc>() {
+        let mut resolved = ac_desc.clone();
+        if resolved.viewport.is_none() {
+            resolved.viewport = ctx_viewport;
+        }
+        let raw = resolved.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        resolved.rect = rect;
+        let ac_state = store
+            .get::<unbound_widgets::AutoCompleteState>(key)
+            .cloned()
+            .unwrap_or_default();
+        resolved.open = resolved.open || ac_state.open;
+        resolved.suggestions = ac_state
+            .filter(&ac_desc.suggestions)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let vp = resolved.viewport.or(Some(fallback_viewport));
+        let snap = (!state.disabled)
+            .then(|| resolved.overlay_layout_transition_snapshot(key, vp))
+            .flatten();
+        Some((
+            raw,
+            (
+                unbound_widgets::autocomplete::autocomplete_overlay_key(key),
+                snap,
+            ),
+        ))
+    } else if let Some(rsb_desc) = any.downcast_ref::<unbound_widgets::RichSuggestBoxDesc>() {
+        let mut resolved = rsb_desc.clone();
+        if resolved.viewport.is_none() {
+            resolved.viewport = ctx_viewport;
+        }
+        let raw = resolved.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        resolved.rect = rect;
+        let vp = resolved.viewport.unwrap_or(fallback_viewport);
+        let rsb_state = store
+            .get::<unbound_widgets::SearchBoxState>(key)
+            .cloned()
+            .unwrap_or_default();
+        let snap = (!state.disabled)
+            .then(|| resolved.overlay_layout_transition_snapshot(key, &rsb_state, vp))
+            .flatten();
+        Some((
+            raw,
+            (
+                unbound_widgets::rich_suggest_box::rich_suggest_box_overlay_key(key),
+                snap,
+            ),
+        ))
+    } else {
+        None
+    }
+}
 
 impl<A: Application> AppRuntime<A> {
     /// 识别声明式 [`UiWidget`] 中的聚焦/编辑态文本输入控件并上报至运行时光标闪烁控制器。
@@ -251,6 +406,7 @@ impl<A: Application> AppRuntime<A> {
             raster_scale,
             caret_blink_visible,
         };
+        let mut overlay_dropdown_flip: Option<OverlayDropdownFlip> = None;
         let raw_output = if let Some(tabs_desc) =
             widget.as_any().downcast_ref::<unbound_widgets::TabsDesc>()
         {
@@ -456,28 +612,34 @@ impl<A: Application> AppRuntime<A> {
                 );
             }
             tsb_out
-        } else if let Some(combo_desc) = widget
-            .as_any()
-            .downcast_ref::<unbound_widgets::ComboboxDesc>()
-        {
-            if combo_desc.viewport.is_none()
-                && self.ctx.viewport.x > 0.0
-                && self.ctx.viewport.y > 0.0
-            {
-                let mut resolved = combo_desc.clone();
-                resolved.viewport = Some(unbound_math::Rect::new(
-                    0.0,
-                    0.0,
-                    self.ctx.viewport.x,
-                    self.ctx.viewport.y,
-                ));
-                resolved.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
+        } else {
+            let ctx_viewport =
+                (self.ctx.viewport.x > 0.0 && self.ctx.viewport.y > 0.0).then(|| {
+                    unbound_math::Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y)
+                });
+            let fallback_viewport = ctx_viewport.unwrap_or_else(|| {
+                unbound_math::Rect::new(0.0, 0.0, rect.max().x.max(1280.0), rect.max().y.max(800.0))
+            });
+            if let Some((out, ov_flip)) = try_emit_dropdown_family_with_flip(
+                widget.as_ref(),
+                entry.key,
+                rect,
+                state,
+                &store,
+                &mut text_ctx,
+                ctx_viewport,
+                fallback_viewport,
+            ) {
+                overlay_dropdown_flip = Some(ov_flip);
+                out
             } else {
                 widget.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
             }
-        } else {
-            widget.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
         };
+        let is_task_hud = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::TaskHudDesc>()
+            .is_some();
         let mut output = apply_z_base(raw_output, entry.z_base);
         if entry.key == WORKSPACE_CONTENT_OVERLAY_NODE_KEY
             && i32::from(entry.z_base) >= PORTAL_Z_BASE
@@ -498,19 +660,50 @@ impl<A: Application> AppRuntime<A> {
                 sub_hit.z = u32::from(scrim_z);
             }
         }
-        let lt_snapshot = widget.layout_transition_snapshot_erased(entry.key, rect, &store);
-        if let Some(snap) = lt_snapshot.as_ref() {
-            self.layout_transitions.reconcile_widget_snapshot(
-                entry.key,
-                snap,
-                self.ctx.viewport,
-                self.ctx.motion_policy,
-            );
-        }
+        let mut ov_flip_opts = None;
+        let lt_snapshot = if let Some((ov_key, ov_snap_opt)) = overlay_dropdown_flip.as_ref() {
+            if let Some(ov_snap) = ov_snap_opt {
+                let opts = OverlayFlipOptions::new()
+                    .with_dataset_epoch(ov_snap.dataset_epoch)
+                    .with_suppressed(ov_snap.suppressed)
+                    .with_clip_rect(ov_snap.clip_rect);
+                self.layout_transitions.reconcile_overlay_widget_snapshot(
+                    *ov_key,
+                    &ov_snap.snapshot,
+                    opts,
+                    self.ctx.viewport,
+                    self.ctx.motion_policy,
+                );
+                ov_flip_opts = Some(opts);
+            } else {
+                // 浮层收起或禁用时立即清理旧基线，避免下次打开继承陈旧快照。
+                self.layout_transitions.clear_scope(*ov_key);
+            }
+            None
+        } else {
+            let snap = if is_task_hud && state.disabled {
+                None
+            } else {
+                widget.layout_transition_snapshot_erased(entry.key, rect, &store)
+            };
+            if let Some(snap_ref) = snap.as_ref() {
+                self.layout_transitions.reconcile_widget_snapshot(
+                    entry.key,
+                    snap_ref,
+                    self.ctx.viewport,
+                    self.ctx.motion_policy,
+                );
+            } else if is_task_hud {
+                // TaskHud 折叠、空队列或禁用时立即清理作用域，确保下次展开首帧 0ms 静默建基线。
+                self.layout_transitions.clear_scope(entry.key);
+            }
+            snap
+        };
         let lt_prims_start = self.collector.primitives.len();
         let lt_base_tx = self.collector.active_transform_index();
         let can_record_tier2 = is_active_tick
             && lt_snapshot.is_none()
+            && overlay_dropdown_flip.is_none()
             && widget.supports_tier2_direct_patch_erased()
             && output.pass_layer == unbound_gpu::data::PassLayer::Ui
             && output.surfaces.is_empty()
@@ -531,6 +724,12 @@ impl<A: Application> AppRuntime<A> {
         });
         self.overlay_motion
             .apply_to_widget_overlays(&mut output, self.ctx.motion_policy);
+        let ov_wave_meta = overlay_dropdown_flip
+            .as_ref()
+            .and_then(|(ov_key, snap_opt)| {
+                snap_opt.as_ref()?;
+                LayoutTransitionRuntime::inspect_widget_overlay(&output, *ov_key)
+            });
         push_resolved_widget_output(
             &mut self.collector,
             entry.key,
@@ -542,15 +741,58 @@ impl<A: Application> AppRuntime<A> {
             raster_scale,
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
-        if let Some(snap) = lt_snapshot.as_ref() {
-            self.layout_transitions
-                .apply_widget_snapshot_transforms_and_ghosts(
-                    entry.key,
-                    snap,
-                    lt_prims_start,
-                    lt_base_tx,
-                    &mut self.collector,
+        if let (Some((ov_key, Some(ov_snap))), Some(opts)) =
+            (overlay_dropdown_flip.as_ref(), ov_flip_opts)
+        {
+            if let Some((overlay_bounds, slide_sample)) = ov_wave_meta {
+                self.layout_transitions
+                    .record_overlay_wave(OverlayFlipWave {
+                        overlay_key: *ov_key,
+                        prims_start: lt_prims_start,
+                        prims_end: self.collector.primitives.len(),
+                        overlay_bounds,
+                        slide_sample,
+                    });
+            }
+            self.layout_transitions.apply_recorded_overlay_flip(
+                *ov_key,
+                ov_snap.overlay_key,
+                &ov_snap.snapshot,
+                opts,
+                &mut self.collector,
+            );
+        } else if let Some(snap) = lt_snapshot.as_ref() {
+            if is_task_hud && !snap.viewport_rect.is_empty() {
+                let clip_idx = self.collector.push_visual_clip(
+                    crate::GpuClipNode::from_aabb(snap.viewport_rect.to_min_max_array()),
+                    snap.viewport_rect,
                 );
+                let before_ghosts = self.collector.primitives.len();
+                self.layout_transitions
+                    .apply_widget_snapshot_transforms_and_ghosts(
+                        entry.key,
+                        snap,
+                        lt_prims_start,
+                        lt_base_tx,
+                        &mut self.collector,
+                    );
+                self.collector.pop_clip();
+                // 活跃位移中的任务行同样绑定列表视口裁切，避免越过 TaskHud 顶栏或底边。
+                for p in &mut self.collector.primitives[lt_prims_start..before_ghosts] {
+                    if p.transform_idx != lt_base_tx && p.clip_idx == unbound_gpu::data::CLIP_NONE {
+                        p.clip_idx = clip_idx;
+                    }
+                }
+            } else {
+                self.layout_transitions
+                    .apply_widget_snapshot_transforms_and_ghosts(
+                        entry.key,
+                        snap,
+                        lt_prims_start,
+                        lt_base_tx,
+                        &mut self.collector,
+                    );
+            }
         }
         if let Some((prim_start, payload_start, clip_idx, transform_idx, active_opacity, z_guard)) =
             tier2_meta

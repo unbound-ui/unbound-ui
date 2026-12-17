@@ -4,6 +4,7 @@ use super::EmitCtx;
 use crate::AppRuntime;
 use crate::Application;
 use crate::PendingWidget;
+use crate::layout_transition::{LayoutTransitionRuntime, OverlayFlipOptions, OverlayFlipWave};
 use crate::push_resolved_widget_output;
 use crate::resolve_widget_icon;
 use unbound_gpu::data::GpuClipNode;
@@ -182,6 +183,60 @@ impl<A: Application> AppRuntime<A> {
             self.frame_address_bar_overlays.insert(overlay_key);
         }
 
+        // 提前对账地址栏两套下拉浮层的原生 Overlay-aware FLIP 作用域（关闭态即时清场）。
+        let bdd_overlay_key =
+            unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(entry.key);
+        let dd_overlay_key = unbound_widgets::address_bar_dropdown_overlay_key(entry.key);
+        let bdd_ov_snap = (!state.disabled)
+            .then(|| {
+                layout.breadcrumb_dropdown_overlay_transition_snapshot(
+                    entry.key,
+                    &desc,
+                    &effective_state,
+                )
+            })
+            .flatten();
+        let bdd_flip_opts = bdd_ov_snap.as_ref().map(|snap| {
+            let opts = OverlayFlipOptions::new()
+                .with_dataset_epoch(snap.dataset_epoch)
+                .with_suppressed(snap.suppressed)
+                .with_clip_rect(snap.clip_rect);
+            self.layout_transitions.reconcile_overlay_widget_snapshot(
+                bdd_overlay_key,
+                &snap.snapshot,
+                opts,
+                self.ctx.viewport,
+                self.ctx.motion_policy,
+            );
+            opts
+        });
+        if bdd_ov_snap.is_none() {
+            self.layout_transitions.clear_scope(bdd_overlay_key);
+        }
+
+        let dd_ov_snap = (!state.disabled)
+            .then(|| {
+                layout.dropdown_overlay_transition_snapshot(entry.key, &desc, &effective_state)
+            })
+            .flatten();
+        let dd_flip_opts = dd_ov_snap.as_ref().map(|snap| {
+            let opts = OverlayFlipOptions::new()
+                .with_dataset_epoch(snap.dataset_epoch)
+                .with_suppressed(snap.suppressed)
+                .with_clip_rect(snap.clip_rect);
+            self.layout_transitions.reconcile_overlay_widget_snapshot(
+                dd_overlay_key,
+                &snap.snapshot,
+                opts,
+                self.ctx.viewport,
+                self.ctx.motion_policy,
+            );
+            opts
+        });
+        if dd_ov_snap.is_none() {
+            self.layout_transitions.clear_scope(dd_overlay_key);
+        }
+
         // 先发射地址栏外框、导航按钮、图标、子热区与无障碍节点，并为下拉 Footer 与二级快捷键浮层接入真实文本塑形（主文本与光标/选区/IME 层仍在独立裁剪作用域内绘制）
         let mut chrome_out = Self::emit_address_bar_chrome_shaped(
             entry.key,
@@ -192,6 +247,13 @@ impl<A: Application> AppRuntime<A> {
         );
         self.overlay_motion
             .apply_to_widget_overlays(&mut chrome_out, self.ctx.motion_policy);
+        let bdd_wave1_meta = bdd_ov_snap.as_ref().and_then(|s| {
+            LayoutTransitionRuntime::inspect_widget_overlay(&chrome_out, s.overlay_key)
+        });
+        let dd_wave1_meta = dd_ov_snap.as_ref().and_then(|s| {
+            LayoutTransitionRuntime::inspect_widget_overlay(&chrome_out, s.overlay_key)
+        });
+        let chrome_prims_start = self.collector.primitives.len();
         push_resolved_widget_output(
             &mut self.collector,
             entry.key,
@@ -203,6 +265,27 @@ impl<A: Application> AppRuntime<A> {
             raster_scale,
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
+        let chrome_prims_end = self.collector.primitives.len();
+        if let Some((overlay_bounds, slide_sample)) = bdd_wave1_meta {
+            self.layout_transitions
+                .record_overlay_wave(OverlayFlipWave {
+                    overlay_key: bdd_overlay_key,
+                    prims_start: chrome_prims_start,
+                    prims_end: chrome_prims_end,
+                    overlay_bounds,
+                    slide_sample,
+                });
+        }
+        if let Some((overlay_bounds, slide_sample)) = dd_wave1_meta {
+            self.layout_transitions
+                .record_overlay_wave(OverlayFlipWave {
+                    overlay_key: dd_overlay_key,
+                    prims_start: chrome_prims_start,
+                    prims_end: chrome_prims_end,
+                    overlay_bounds,
+                    slide_sample,
+                });
+        }
 
         // Path region with independent GPU clip scope and per-segment opacity runs.
         let mut addr_glyphs = Vec::new();
@@ -410,6 +493,9 @@ impl<A: Application> AppRuntime<A> {
                 );
             self.overlay_motion
                 .apply_to_widget_overlays(&mut bdd_text_out, self.ctx.motion_policy);
+            let bdd_wave2_meta =
+                LayoutTransitionRuntime::inspect_widget_overlay(&bdd_text_out, bdd_overlay_key);
+            let bdd_text_prims_start = self.collector.primitives.len();
             push_resolved_widget_output(
                 &mut self.collector,
                 entry.key ^ 0x4142_5458_0004,
@@ -420,6 +506,26 @@ impl<A: Application> AppRuntime<A> {
                 self.ctx.motion_policy,
                 raster_scale,
                 self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
+            );
+            let bdd_text_prims_end = self.collector.primitives.len();
+            if let Some((overlay_bounds, slide_sample)) = bdd_wave2_meta {
+                self.layout_transitions
+                    .record_overlay_wave(OverlayFlipWave {
+                        overlay_key: bdd_overlay_key,
+                        prims_start: bdd_text_prims_start,
+                        prims_end: bdd_text_prims_end,
+                        overlay_bounds,
+                        slide_sample,
+                    });
+            }
+        }
+        if let (Some(snap), Some(opts)) = (bdd_ov_snap.as_ref(), bdd_flip_opts) {
+            self.layout_transitions.apply_recorded_overlay_flip(
+                bdd_overlay_key,
+                snap.overlay_key,
+                &snap.snapshot,
+                opts,
+                &mut self.collector,
             );
         }
 
@@ -504,6 +610,11 @@ impl<A: Application> AppRuntime<A> {
                         );
                     self.overlay_motion
                         .apply_to_widget_overlays(&mut dd_text_out, self.ctx.motion_policy);
+                    let dd_wave2_meta = LayoutTransitionRuntime::inspect_widget_overlay(
+                        &dd_text_out,
+                        dd_overlay_key,
+                    );
+                    let dd_text_prims_start = self.collector.primitives.len();
                     push_resolved_widget_output(
                         &mut self.collector,
                         entry.key ^ 0x4142_5458_0003,
@@ -515,8 +626,28 @@ impl<A: Application> AppRuntime<A> {
                         raster_scale,
                         self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
                     );
+                    let dd_text_prims_end = self.collector.primitives.len();
+                    if let Some((overlay_bounds, slide_sample)) = dd_wave2_meta {
+                        self.layout_transitions
+                            .record_overlay_wave(OverlayFlipWave {
+                                overlay_key: dd_overlay_key,
+                                prims_start: dd_text_prims_start,
+                                prims_end: dd_text_prims_end,
+                                overlay_bounds,
+                                slide_sample,
+                            });
+                    }
                 }
             }
+        }
+        if let (Some(snap), Some(opts)) = (dd_ov_snap.as_ref(), dd_flip_opts) {
+            self.layout_transitions.apply_recorded_overlay_flip(
+                dd_overlay_key,
+                snap.overlay_key,
+                &snap.snapshot,
+                opts,
+                &mut self.collector,
+            );
         }
 
         // 搜索区：施加独立 GPU 裁剪作用域，区分主文本与次级占位色字形，并绘制搜索态光标/选区/IME

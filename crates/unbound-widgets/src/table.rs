@@ -23,7 +23,7 @@ use unbound_theme::Token;
 
 use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::scroll::{
-    emit_scrollbar, ScrollBarDesc, ScrollPointerEvent, ScrollState, ScrollViewDesc,
+    ScrollBarDesc, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
 };
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -147,6 +147,8 @@ pub struct TableDesc {
     pub gutter_width: f32,
     /// 是否绘制外框 1px 细描边与 WinUI 风格表头底色及列分隔线（默认 `false` 保持旧布局兼容）。
     pub show_border: bool,
+    /// 可选显式稳定行业务键（与行索引一一对应，用于 `UiWidget` 运行时 FLIP 追踪）。
+    pub row_keys: Vec<u64>,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -168,7 +170,8 @@ impl TableDesc {
         let mut items = Vec::with_capacity(window.len());
         for row_idx in window.iter() {
             let screen_rect = self.row_rect(row_idx, scroll_y);
-            let visible = screen_rect.max().y > body.origin.y && screen_rect.origin.y < body.max().y;
+            let visible =
+                screen_rect.max().y > body.origin.y && screen_rect.origin.y < body.max().y;
             let local_rect = crate::layout_transition::to_container_local_rect(
                 screen_rect,
                 body.origin,
@@ -178,7 +181,9 @@ impl TableDesc {
             let Some(&key) = row_keys.get(row_idx) else {
                 continue;
             };
-            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
+            items.push(unbound_anim::LayoutItemSnapshot::new(
+                key, local_rect, visible,
+            ));
         }
         crate::layout_transition::WidgetLayoutTransitionSnapshot {
             viewport_rect: body,
@@ -187,6 +192,15 @@ impl TableDesc {
             items,
             suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
         }
+    }
+
+    /// 使用描述符内置稳定行业务键生成虚拟化表格的声明式 FLIP 布局过渡快照。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+        state: &TableState,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        self.layout_transition_snapshot_with_keys(state, &self.row_keys)
     }
 
     /// 创建带 32 px 表头与 32 px 行高的表格。
@@ -201,8 +215,16 @@ impl TableDesc {
             striped: true,
             gutter_width: 0.0,
             show_border: false,
+            row_keys: Vec::new(),
             z: 640,
         }
+    }
+
+    /// 绑定跨帧稳定的行业务键，供运行时 FLIP 布局过渡消费。
+    #[must_use]
+    pub fn with_row_keys(mut self, row_keys: Vec<u64>) -> Self {
+        self.row_keys = row_keys;
+        self
     }
 
     /// 设置无障碍名称。
@@ -805,8 +827,8 @@ pub fn emit_table(
         ));
     }
 
-    let focus_visual = (control.focus_visible)
-        .then(|| crate::FocusVisualSpec::standard(desc.rect, 0.0));
+    let focus_visual =
+        (control.focus_visible).then(|| crate::FocusVisualSpec::standard(desc.rect, 0.0));
 
     // 按需叠加垂直滚动条：严格宿主在 `body_rect()` 内，绝不覆盖固定表头。
     let inferred_rows = rows
@@ -904,13 +926,14 @@ pub fn emit_table(
             );
             let resize_r = Rect::new(col_x + w - 4.0, header_y, 8.0, header_h);
             let r_key = column_resize_node(node, col_idx);
-            let splitter_a11y = A11yNode::new(Role::Splitter, format!("Resize {col_title}"), resize_r)
-                .with_focusable(true)
-                .with_actions(A11yActions::from_iter([
-                    A11yAction::Focus,
-                    A11yAction::Increment,
-                    A11yAction::Decrement,
-                ]));
+            let splitter_a11y =
+                A11yNode::new(Role::Splitter, format!("Resize {col_title}"), resize_r)
+                    .with_focusable(true)
+                    .with_actions(A11yActions::from_iter([
+                        A11yAction::Focus,
+                        A11yAction::Increment,
+                        A11yAction::Decrement,
+                    ]));
             out.with_sub_control(
                 r_key,
                 HitRegion::new(r_key, CONTROL_LAYER, u32::from(desc.z) + 3, resize_r)
@@ -1139,8 +1162,8 @@ mod tests {
     #[test]
     fn table_overlay_scrollbar_stays_in_body_rect_and_emits_only_on_overflow() {
         use crate::scroll::{
-            scrollbar_thumb_node, scrollbar_track_node, ScrollbarAxis, SCROLLBAR_THUMB_IDLE_WIDTH,
-            SCROLLBAR_THUMB_WIDTH,
+            SCROLLBAR_THUMB_IDLE_WIDTH, SCROLLBAR_THUMB_WIDTH, ScrollbarAxis, scrollbar_thumb_node,
+            scrollbar_track_node,
         };
 
         let desc = desc();
@@ -1168,10 +1191,12 @@ mod tests {
             &[],
             ControlState::default(),
         );
-        assert!(!short_out
-            .sub_hits
-            .iter()
-            .any(|h| h.node == thumb_node || h.node == track_node));
+        assert!(
+            !short_out
+                .sub_hits
+                .iter()
+                .any(|h| h.node == thumb_node || h.node == track_node)
+        );
 
         // 溢出：20 行（640px > body 168px）在 body_rect 内发射 2 个稳定槽位与轨道/滑块命中区。
         let tall_rows: Vec<TableRow<'_>> = (0..20)
