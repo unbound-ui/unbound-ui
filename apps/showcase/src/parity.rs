@@ -4225,12 +4225,83 @@ fn emit_case(
             target.size
         }
         "Popup" => {
-            // Mirror: 200x68 unanchored overlay surface ("Popup Surface" / "Unanchored overlay").
+            // Mirror: 200x68 overlay surface ("Popup Surface" / "Unanchored overlay").
+            // 迁移自已弃用的非锚定浮层描述符至官方 `PopoverDesc` + `emit_popover`（经 `SurfaceChrome::overlay` 解析）。
             let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 68.0);
-            let desc = unbound_widgets::PopupDesc::default_parity(target);
-            let out = unbound_widgets::emit_popup_with_shaper(NODE, &desc, control, |t, o, s| {
-                shape_at(text_ctx, t, o, s)
-            });
+            let anchor = Rect::new(target.origin.x, target.origin.y, target.width(), 0.0);
+            let viewport = Rect::new(target.origin.x, target.origin.y, target.width(), target.height());
+            let mut desc = unbound_widgets::PopoverDesc::new(anchor, viewport, target.size);
+            desc.placement = unbound_widgets::Placement::BottomStart;
+            desc.z = 200;
+            // 无背板模糊通道的 Parity 场景固定走 Solid 风格以保持确定性像素输出。
+            desc.backdrop_blur = 0.0;
+            let pop_r = desc.rect();
+            let mut out = unbound_widgets::emit_popover(NODE, NODE, &desc, control).output;
+            let surface_ctx = unbound_widgets::SurfaceContext {
+                theme: if case.theme == "dark" {
+                    ThemeKind::Dark
+                } else {
+                    ThemeKind::Light
+                },
+                ..unbound_widgets::SurfaceContext::default()
+            };
+            let mut resolved_prims = Vec::new();
+            for mut chrome in out.surfaces.drain(..) {
+                if chrome.node == 0 {
+                    chrome.node = NODE;
+                }
+                resolved_prims.extend(chrome.resolve(surface_ctx).primitives);
+            }
+            resolved_prims.append(&mut out.primitives);
+            out.primitives = resolved_prims;
+
+            let inner_x = pop_r.origin.x + 12.0;
+            let inner_w = (pop_r.width() - 24.0).max(0.0);
+            let title_y = pop_r.origin.y + 10.0;
+            let divider_y = title_y + 26.0;
+            let divider_color = if control.disabled {
+                Token::CONTROL_DISABLED_BORDER
+            } else {
+                Token::DIVIDER
+            };
+            let title_color = if control.disabled {
+                Token::TEXT_DISABLED
+            } else {
+                Token::TEXT_PRIMARY
+            };
+            let body_color = if control.disabled {
+                Token::TEXT_DISABLED
+            } else {
+                Token::TEXT_SECONDARY
+            };
+            out.primitives.push(primitive::surface(
+                Rect::new(inner_x, divider_y, inner_w, 1.0),
+                0.0,
+                divider_color,
+                desc.z.saturating_add(1),
+            ));
+            let title_quads =
+                shape_at(text_ctx, "Popup Surface", Vec2::new(inner_x, title_y + 4.0), 14.0);
+            primitive::glyphs(
+                &title_quads,
+                title_color,
+                desc.z.saturating_add(2),
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+            let body_quads = shape_at(
+                text_ctx,
+                "Unanchored overlay",
+                Vec2::new(inner_x, divider_y + 8.0),
+                13.0,
+            );
+            primitive::glyphs(
+                &body_quads,
+                body_color,
+                desc.z.saturating_add(2),
+                &mut out.primitives,
+                &mut out.payloads,
+            );
             push(scene, out);
             target.size
         }

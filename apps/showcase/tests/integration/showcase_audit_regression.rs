@@ -1038,3 +1038,30 @@ fn showcase_settings_page_shares_single_icon_atlas_without_upload_overlap() {
         }
     }
 }
+
+#[test]
+fn dialogs_overlay_and_popup_use_official_overlay_chrome_without_deprecated_popup() {
+    let dialogs_src = include_str!("../../src/pages/components/dialogs_and_overlays.rs");
+    let parity_src = include_str!("../../src/parity.rs");
+
+    assert!(
+        !dialogs_src.contains("PopupDesc") && !dialogs_src.contains("emit_popup_with_shaper"),
+        "dialogs_and_overlays.rs must not reference deprecated PopupDesc or emit_popup_with_shaper"
+    );
+    assert!(
+        !dialogs_src.contains("Token::OVERLAY_BG"),
+        "dialogs_and_overlays.rs must use SurfaceChrome::overlay instead of handwritten Token::OVERLAY_BG"
+    );
+    assert!(
+        dialogs_src.contains("SurfaceChrome::overlay("),
+        "dialogs_and_overlays.rs Overlay demo must emit SurfaceChrome::overlay"
+    );
+    assert!(
+        !parity_src.contains("PopupDesc") && !parity_src.contains("emit_popup_with_shaper"),
+        "parity.rs must not reference deprecated PopupDesc or emit_popup_with_shaper"
+    );
+    assert!(
+        parity_src.contains("unbound_widgets::emit_popover("),
+        "parity.rs Popup branch must route through official emit_popover"
+    );
+}
