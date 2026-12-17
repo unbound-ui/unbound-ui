@@ -2068,3 +2068,23 @@ Tier B 多部件刚体图标在 `IconLayer` 上的归一化动态刚体变换（
 ## DragProxy 跨窗快照与 DWM Acrylic 渲染链路
 
 跨窗口拖拽幽灵代理窗口的离屏快照共享与原生透明材质渲染链路索引：由 `crates/unbound-app/src/multi_window.rs` 负责主窗离屏快照捕获、跨窗外部纹理槽位同步及 `Renderer::retire_shared_snapshot_arc` 延后回收 → `crates/unbound-gpu/src/frame.rs` 负责离屏透明清屏与零二次圆角（`corner_radius = 0.0`）`PrimType::Image` 绘制 → `crates/unbound-platform/src/backend.rs` 承载无激活、点击穿透且置顶的 `FloatingWindowSpec::drag_proxy_ghost` 窗口并下发 DWM `Acrylic` 原生透明材质。
+
+## PanelStack
+
+Fluent 2 风格的垂直可折叠、可拖拽排序面板栈布局组件（`WidgetCatalogId::PanelStack`，见 `ADR-0141`），采用“控件状态与标题栏原语层（`unbound-widgets::panel_stack`）+ 声明式托管容器层（`ViewBuilder::panel_stack`）”双层复合架构。支持 `PanelSizing::Intrinsic` 与 `PanelSizing::Flex` 混合高度注水与外层显式滚动兜底、标题栏左右物理分槽（`header_trailing` 零穿透）、Photoshop 风格 `Alt + Left Click` 独奏/严格反转、`4.0dp` 拖拽排序顶层浮层、`Single-Expand Mode` 不解散开关右键菜单、7 语种本地化以及 `Sidebar` / `Card` 双变体与三档密度切换。
+
+## PanelSizing
+
+`PanelStack` 单个面板内容体的垂直高度分配策略枚举（`crates/unbound-widgets/src/panel_stack.rs`，见 `ADR-0141`）：`Intrinsic { min_height, max_height }` 按内容自然高度排布（适配属性表单与固定信息块）；`Flex { weight, min_height }` 按权重瓜分视口剩余高度（默认 `weight = 1.0`、`min_height = 80.0`，适配树形大纲与滚动列表）。当展开面板高度总和超出视口时，由外层带显式 `ScrollPersistence` 的 `ScrollableArea` 兜底滚动。
+
+## PanelStackHeaderWidget
+
+`PanelStack` 标题栏左侧主热区的原子视觉原语（`crates/unbound-widgets/src/panel_stack.rs`，见 `ADR-0141`）。严格满足 24 态图元数恒定（Stable Shape）、零硬编码 RGB 与 `4px` 圆角约束；折叠 chevron 使用统一 `IconDrawCommand` 定级 **M2**（`StateMorph` + `RotationExemption::Quarter90`），拖拽抓手封顶 **M1**（默认 `DragHandleVisibility::OnHover`），并注册独立 `FocusNode` 与 `builtin_contexts::REORDERABLE_ITEM` 上下文以支持键盘无障碍重排。
+
+## PointerModifiers
+
+挂载于 `WidgetReduceCtx.modifiers` 的轻量 `Copy` 修饰键快照（`shift` / `ctrl` / `alt` / `meta`，位于 `crates/unbound-widgets/src/ergonomics.rs`，见 `ADR-0141`）。由 `unbound-app` 事件派发层从运行时修饰键状态统一注入，在零破坏 `WidgetInputEvent::PointerDown` 既有枚举签名的前提下，为 `PanelStack` 的 `Alt + Left Click` 独奏/反转及全部指针/滚轮控件归约提供修饰键感知。
+
+## PersistedPanelStackState
+
+挂载于 `PersistedUiStateSnapshot::panel_stacks`（`BTreeMap<PersistKey, PersistedPanelStackState>`，保持 `schema_version = 1` 向后兼容，见 `ADR-0141`）的单一强类型面板栈持久化快照。统一承载基于稳定语义键的 `order: LinearOrderOverlay`、`expanded: BTreeMap<String, bool>` 与 `exclusive_mode: bool`，经 `reconcile_linear` 无损调和并在 `UiStateScope` 托管下与脏标/版本号严格同步。

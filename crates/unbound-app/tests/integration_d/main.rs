@@ -17,6 +17,7 @@ mod drag_guard_e2e_regression;
 mod event_bubbling;
 mod keyboard_a11y_gates;
 mod live_tab_drag_l1_os_sim;
+mod panel_stack;
 mod perf_monitor_f9_focus;
 mod reorder_persistence;
 mod reorderable_list;

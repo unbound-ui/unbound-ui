@@ -1,0 +1,880 @@
+//! L2 无头集成测试：`ViewBuilder::panel_stack` 托管面板栈容器全链路验收（ADR-0141 / #2095）。
+//!
+//! 覆盖验收范围：
+//! 1. `WidgetReduceCtx.modifiers` 修饰键注入与 `Alt + LeftClick` Solo / 严格反转；
+//! 2. 标题栏物理分槽零穿透（右侧 `header_trailing` 按钮不触发折叠/拖拽）与整行右键上下文菜单
+//!    （内置动作自动吸收、`Single-Expand Mode` `keep_open` 保活开关、宿主扩展项回调与转发）；
+//! 3. 混合高度布局（`Intrinsic` + `Flex` 加权瓜分、高度不足外层滚动兜底、折叠进度 `< 0.01` 跳过构建 `body`）；
+//! 4. 拖拽重排顶层浮层（`OverlayManager` `ZBand::TopMost` 插入指示线 + 幽灵条）、`24dp` 边缘自动滚动、
+//!    `Esc` 零脏标取消与 3 条严格隔离边界（仅标题栏主热区起手、外拖活跃禁启并零脏标取消、`Dragging` 独占捕获）；
+//! 5. `PersistedUiStateSnapshot::panel_stacks` 强类型持久化往返、`schema_version = 1` 向后兼容与零脏标水合。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use unbound_app::prelude::*;
+use unbound_app::{
+    ActiveDragKind, AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags,
+    EventOutcome, Modifiers, PersistedUiStateSnapshot, ViewBuilder, panel_stack_body_slot_key,
+    panel_stack_context_menu_key, panel_stack_ghost_overlay_key, panel_stack_header_main_key,
+    panel_stack_insertion_line_key, panel_stack_item_key, panel_stack_scroll_key,
+};
+use unbound_input::PointerButton;
+use unbound_widgets::{
+    ButtonDesc, MenuItem, MenuItemId, PANEL_STACK_MENU_COLLAPSE_ALL, PANEL_STACK_MENU_EXCLUSIVE,
+    PANEL_STACK_MENU_EXPAND_ALL, PANEL_STACK_MENU_RESET_ORDER, PanelSizing, PanelStackDensity,
+    PanelStackItem, PanelStackVariant, PersistKey, ScrollPersistence,
+};
+
+const STACK_KEY: u64 = 77_000;
+const TRAILING_BTN_KEY: u64 = 77_100;
+const BODY_BTN_A_KEY: u64 = 77_201;
+const BODY_BTN_B_KEY: u64 = 77_202;
+const HOST_MENU_ITEM_ID: &str = "host.export_panel";
+
+#[derive(Default)]
+struct TestState {
+    trailing_clicks: usize,
+    body_a_clicks: usize,
+    body_b_clicks: usize,
+    body_hovered_during_events: Vec<u64>,
+    host_menu_callbacks: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    body_a_builds: Arc<AtomicUsize>,
+    body_b_builds: Arc<AtomicUsize>,
+    body_c_builds: Arc<AtomicUsize>,
+}
+
+struct PanelStackTestApp {
+    scope: UiStateScope,
+    variant: PanelStackVariant,
+    sizing_mode: SizingMode,
+    allow_reorder: bool,
+}
+
+#[derive(Copy, Clone)]
+enum SizingMode {
+    Hybrid,
+    OverflowFlex,
+}
+
+impl PanelStackTestApp {
+    fn new(scope: UiStateScope) -> Self {
+        Self {
+            scope,
+            variant: PanelStackVariant::Sidebar,
+            sizing_mode: SizingMode::Hybrid,
+            allow_reorder: true,
+        }
+    }
+
+    fn with_sizing_mode(mut self, mode: SizingMode) -> Self {
+        self.sizing_mode = mode;
+        self
+    }
+
+    fn with_variant(mut self, variant: PanelStackVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    fn with_allow_reorder(mut self, allow_reorder: bool) -> Self {
+        self.allow_reorder = allow_reorder;
+        self
+    }
+}
+
+impl Application for PanelStackTestApp {
+    type State = TestState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        TestState::default()
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::Click { node, .. } => {
+                if node == TRAILING_BTN_KEY {
+                    state.trailing_clicks += 1;
+                    return EventOutcome::stopping(DirtyFlags::PAINT);
+                }
+                if node == BODY_BTN_A_KEY {
+                    state.body_a_clicks += 1;
+                    return EventOutcome::stopping(DirtyFlags::PAINT);
+                }
+                if node == BODY_BTN_B_KEY {
+                    state.body_b_clicks += 1;
+                    return EventOutcome::stopping(DirtyFlags::PAINT);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            AppEvent::PointerMove {
+                hovered: Some(node),
+                ..
+            } => {
+                if node == BODY_BTN_A_KEY || node == BODY_BTN_B_KEY {
+                    state.body_hovered_during_events.push(node);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            _ => EventOutcome::new(DirtyFlags::NONE),
+        }
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        let cb_log = Arc::clone(&state.host_menu_callbacks);
+        let config = PanelStackConfig::new(
+            self.scope.clone(),
+            ScrollPersistence::Persist(PersistKey::new("test.panel_stack.scroll")),
+        )
+        .with_variant(self.variant)
+        .with_density(PanelStackDensity::Balanced)
+        .with_allow_reorder(self.allow_reorder)
+        .with_on_context_menu_items(|_ctx| {
+            vec![MenuItem::action("Export Panel").with_id(MenuItemId::new(HOST_MENU_ITEM_ID))]
+        })
+        .with_on_context_menu_action(move |panel_id, item_id| {
+            if let Ok(mut guard) = cb_log.lock() {
+                guard.push((panel_id.to_owned(), item_id.to_owned()));
+            }
+        });
+
+        let a_builds = Arc::clone(&state.body_a_builds);
+        let b_builds = Arc::clone(&state.body_b_builds);
+        let c_builds = Arc::clone(&state.body_c_builds);
+
+        let (sizing_a, sizing_b, sizing_c) = match self.sizing_mode {
+            SizingMode::Hybrid => (
+                PanelSizing::intrinsic(),
+                PanelSizing::flex_weighted(1.0, 80.0),
+                PanelSizing::flex_weighted(2.0, 80.0),
+            ),
+            SizingMode::OverflowFlex => (
+                PanelSizing::intrinsic_clamped(Some(120.0), None),
+                PanelSizing::flex_weighted(1.0, 180.0),
+                PanelSizing::flex_weighted(1.0, 180.0),
+            ),
+        };
+
+        let mut root_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0));
+        root_desc.flex_shrink = 0.0;
+
+        ui.container(10, root_desc, |root| {
+            root.panel_stack(STACK_KEY, config, |stack| {
+                stack.panel_with_trailing(
+                    PanelStackItem::new("alpha", "Alpha")
+                        .with_sizing(sizing_a)
+                        .with_default_expanded(true),
+                    |trailing| {
+                        trailing.add_with_layout(
+                            TRAILING_BTN_KEY,
+                            RawNodeDesc::container()
+                                .width(Dim::px(28.0))
+                                .height(Dim::px(24.0)),
+                            ButtonDesc::new(Rect::ZERO, "+"),
+                        );
+                    },
+                    move |body| {
+                        a_builds.fetch_add(1, Ordering::SeqCst);
+                        body.add_with_layout(
+                            BODY_BTN_A_KEY,
+                            RawNodeDesc::container()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(100.0)),
+                            ButtonDesc::new(Rect::ZERO, "Alpha Body"),
+                        );
+                    },
+                );
+
+                stack.panel(
+                    PanelStackItem::new("beta", "Beta")
+                        .with_sizing(sizing_b)
+                        .with_default_expanded(true),
+                    move |body| {
+                        b_builds.fetch_add(1, Ordering::SeqCst);
+                        body.add_with_layout(
+                            BODY_BTN_B_KEY,
+                            RawNodeDesc::container()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(80.0)),
+                            ButtonDesc::new(Rect::ZERO, "Beta Body"),
+                        );
+                    },
+                );
+
+                stack.panel(
+                    PanelStackItem::new("gamma", "Gamma")
+                        .with_sizing(sizing_c)
+                        .with_default_expanded(true),
+                    move |body| {
+                        c_builds.fetch_add(1, Ordering::SeqCst);
+                        body.container(
+                            77_203,
+                            RawNodeDesc::container()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(80.0)),
+                            |_| {},
+                        );
+                    },
+                );
+            });
+        });
+    }
+}
+
+fn new_runtime(app: PanelStackTestApp, size: Vec2) -> AppRuntime<PanelStackTestApp> {
+    let mut rt = AppRuntime::new(app, size);
+    rt.set_motion_policy(MotionPolicy::reduced());
+    rt.resize(size);
+    let _ = rt.frame(0.016);
+    let _ = rt.frame(0.016);
+    rt
+}
+
+fn rect_center(r: Rect) -> Vec2 {
+    Vec2::new(r.origin.x + r.width() * 0.5, r.origin.y + r.height() * 0.5)
+}
+
+fn click_at(rt: &mut AppRuntime<PanelStackTestApp>, pos: Vec2, button: PointerButton) {
+    let _ = rt.pointer_move(pos);
+    let _ = rt.pointer_down(pos, button);
+    let _ = rt.pointer_up(pos, button);
+    let _ = rt.frame(0.016);
+    let _ = rt.frame(0.016);
+}
+
+#[test]
+fn header_split_zero_bleed_through_and_alt_click_solo_invert() {
+    let mut rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.split",
+        ))),
+        Vec2::new(320.0, 600.0),
+    );
+
+    // 1. 点击右侧 header_trailing 按钮：触发按钮点击，绝不穿透折叠 Alpha 面板。
+    let trailing_rect = rt
+        .widget_rect(TRAILING_BTN_KEY)
+        .expect("trailing button should be laid out");
+    click_at(&mut rt, rect_center(trailing_rect), PointerButton::Left);
+    assert_eq!(rt.state().trailing_clicks, 1);
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+            .is_some(),
+        "clicking header_trailing must not collapse panel alpha"
+    );
+
+    // 2. 左键点击左侧主热区：折叠 Alpha，跳过构建 Alpha body 闭包（进度 < 0.01）。
+    let alpha_header = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("alpha header should be laid out");
+    click_at(&mut rt, rect_center(alpha_header), PointerButton::Left);
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+            .is_none(),
+        "collapsed panel body slot must be skipped"
+    );
+    let builds_before = rt.state().body_a_builds.load(Ordering::SeqCst);
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.state().body_a_builds.load(Ordering::SeqCst),
+        builds_before,
+        "collapsed panel body closure must not be invoked when progress < 0.01"
+    );
+
+    // 3. Alt + LeftClick（验证 Modifiers 注入 WidgetReduceCtx 与 Solo / 严格反转）：
+    //    当前 beta、gamma 展开，alpha 折叠 -> Alt+Click beta 使其 Solo（仅 beta 展开）。
+    let beta_header = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "beta"))
+        .expect("beta header should be laid out");
+    let _ = rt.notify_modifiers_changed(Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    });
+    click_at(&mut rt, rect_center(beta_header), PointerButton::Left);
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
+            .is_some(),
+        "beta should remain expanded in solo mode"
+    );
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "gamma"))
+            .is_none(),
+        "gamma should collapse when beta is soloed via Alt+Click"
+    );
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+            .is_none(),
+        "alpha should remain collapsed"
+    );
+
+    // 再次 Alt+Click 已 Solo 的 beta -> 严格反转：beta 折叠，alpha 与 gamma 展开。
+    let beta_header_after = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "beta"))
+        .expect("beta header should be laid out");
+    click_at(&mut rt, rect_center(beta_header_after), PointerButton::Left);
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
+            .is_none(),
+        "beta should collapse on strict invert"
+    );
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+            .is_some(),
+        "alpha should expand on strict invert"
+    );
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "gamma"))
+            .is_some(),
+        "gamma should expand on strict invert"
+    );
+    let _ = rt.notify_modifiers_changed(Modifiers::default());
+}
+
+#[test]
+fn right_click_context_menu_routes_builtin_keep_open_and_host_items() {
+    let mut rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new("test.stack.menu"))),
+        Vec2::new(320.0, 600.0),
+    );
+
+    // 右键点击右侧未消费右键的 trailing 按钮，也能呼出整行标题栏的右键菜单。
+    let trailing_rect = rt
+        .widget_rect(TRAILING_BTN_KEY)
+        .expect("trailing button rect");
+    click_at(&mut rt, rect_center(trailing_rect), PointerButton::Right);
+    assert!(
+        rt.has_active_context_menu(),
+        "right-clicking unconsumed trailing button should open panel stack context menu"
+    );
+
+    // 通过 ContextMenuAction 触发内置 Collapse All（菜单自动吸收并关闭）。
+    let menu_key = panel_stack_context_menu_key(STACK_KEY);
+    let collapse_idx = {
+        let store = rt.state_store();
+        let ps = store
+            .get::<PanelStackRuntimeState>(STACK_KEY)
+            .expect("panel stack runtime state");
+        ps.context_menu
+            .items()
+            .iter()
+            .position(|it| {
+                it.id.as_ref().map(|id| id.as_str()) == Some(PANEL_STACK_MENU_COLLAPSE_ALL)
+            })
+            .expect("collapse all item should exist")
+    };
+    let _ = rt.dispatch(AppEvent::ContextMenuAction {
+        menu: menu_key,
+        path: vec![collapse_idx],
+    });
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+            .is_none()
+            && rt
+                .widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
+                .is_none()
+            && rt
+                .widget_rect(panel_stack_body_slot_key(STACK_KEY, "gamma"))
+                .is_none(),
+        "Collapse All must collapse every panel"
+    );
+
+    // 再次右键标题栏主热区，触发 Single-Expand Mode（keep_open = true 开关行），菜单保持打开！
+    let alpha_header = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("alpha header rect");
+    click_at(&mut rt, rect_center(alpha_header), PointerButton::Right);
+    let (exclusive_idx, expand_idx, host_idx, reset_idx) = {
+        let store = rt.state_store();
+        let ps = store
+            .get::<PanelStackRuntimeState>(STACK_KEY)
+            .expect("panel stack runtime state");
+        let items = ps.context_menu.items();
+        let find = |id: &str| {
+            items
+                .iter()
+                .position(|it| it.id.as_ref().map(|m| m.as_str()) == Some(id))
+                .expect("expected menu item")
+        };
+        (
+            find(PANEL_STACK_MENU_EXCLUSIVE),
+            find(PANEL_STACK_MENU_EXPAND_ALL),
+            find(HOST_MENU_ITEM_ID),
+            find(PANEL_STACK_MENU_RESET_ORDER),
+        )
+    };
+    let _ = reset_idx;
+    let _ = rt.dispatch(AppEvent::ContextMenuAction {
+        menu: menu_key,
+        path: vec![exclusive_idx],
+    });
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.has_active_context_menu(),
+        "Single-Expand Mode switch must keep_open=true and keep context menu open"
+    );
+    {
+        let store = rt.state_store();
+        let ps = store
+            .get::<PanelStackRuntimeState>(STACK_KEY)
+            .expect("panel stack runtime state");
+        assert!(
+            ps.state.exclusive_mode,
+            "exclusive_mode should be toggled on"
+        );
+    }
+
+    // 触发 Expand All（关闭菜单并展开全部面板，同时退出互斥模式）。
+    let _ = rt.dispatch(AppEvent::ContextMenuAction {
+        menu: menu_key,
+        path: vec![expand_idx],
+    });
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+            .is_some()
+            && rt
+                .widget_rect(panel_stack_body_slot_key(STACK_KEY, "gamma"))
+                .is_some(),
+        "Expand All must expand every panel"
+    );
+
+    // 再次打开菜单并触发宿主自定义项：回调与 pending_host_menu_action 均收到 `(target_panel_id, item_id)`。
+    let beta_header = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "beta"))
+        .expect("beta header rect");
+    click_at(&mut rt, rect_center(beta_header), PointerButton::Right);
+    let _ = rt.dispatch(AppEvent::ContextMenuAction {
+        menu: menu_key,
+        path: vec![host_idx],
+    });
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.take_panel_stack_host_menu_action(STACK_KEY),
+        Some(("beta".to_owned(), HOST_MENU_ITEM_ID.to_owned()))
+    );
+    let recorded = rt
+        .state()
+        .host_menu_callbacks
+        .lock()
+        .expect("mutex")
+        .clone();
+    assert_eq!(
+        recorded,
+        vec![("beta".to_owned(), HOST_MENU_ITEM_ID.to_owned())]
+    );
+}
+
+#[test]
+fn hybrid_height_layout_allocates_weighted_flex_and_falls_back_to_outer_scroll() {
+    // 1. 充裕视口（600px）：Intrinsic(100) + Flex(1:2) 填满剩余空间，不溢出外层滚动。
+    let rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Ephemeral).with_sizing_mode(SizingMode::Hybrid),
+        Vec2::new(320.0, 600.0),
+    );
+    let beta_body = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
+        .expect("beta body slot");
+    let gamma_body = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "gamma"))
+        .expect("gamma body slot");
+    assert!(
+        gamma_body.height() > beta_body.height() * 1.8,
+        "Flex weight 2.0 ({}) should be ~2x weight 1.0 ({})",
+        gamma_body.height(),
+        beta_body.height()
+    );
+
+    // 2. 紧凑视口（260px）：最小高度总和 > 260px，Flex 保持 min_height 且外层 ScrollableArea 兜底滚动。
+    let rt_small = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Ephemeral)
+            .with_sizing_mode(SizingMode::OverflowFlex)
+            .with_variant(PanelStackVariant::Card),
+        Vec2::new(320.0, 260.0),
+    );
+    let beta_small = rt_small
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
+        .expect("beta small body slot");
+    assert!(
+        beta_small.height() >= 179.0,
+        "Flex min_height 180 should be preserved on overflow, got {}",
+        beta_small.height()
+    );
+    let scroll_key = panel_stack_scroll_key(STACK_KEY);
+    let scroll_area = rt_small
+        .scroll_areas()
+        .iter()
+        .find(|a| a.id == scroll_key)
+        .expect("outer scroll area should be registered");
+    assert!(
+        scroll_area.content_size.y > scroll_area.viewport.height(),
+        "outer ScrollableArea must overflow and scroll when min heights exceed viewport"
+    );
+}
+
+#[test]
+fn drag_reorder_overlays_esc_cancel_and_three_isolation_boundaries() {
+    let mut rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new("test.stack.drag"))),
+        Vec2::new(320.0, 600.0),
+    );
+
+    // 隔离边界 1：在 body 内按下并拖拽绝不触发面板栈重排拖拽。
+    let body_a_rect = rt.widget_rect(BODY_BTN_A_KEY).expect("body a rect");
+    let body_start = rect_center(body_a_rect);
+    let _ = rt.pointer_move(body_start);
+    let _ = rt.pointer_down(body_start, PointerButton::Left);
+    let _ = rt.pointer_move(Vec2::new(body_start.x, body_start.y + 40.0));
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
+    let _ = rt.pointer_up(
+        Vec2::new(body_start.x, body_start.y + 40.0),
+        PointerButton::Left,
+    );
+    let _ = rt.frame(0.016);
+
+    // 正常从 Alpha 标题栏主热区起手拖拽 > 4dp 至 Gamma 下方：
+    // 验证顶层浮层（插入线 + 幽灵条）、24dp 边缘自动滚动租约、以及隔离边界 3（不向 body 派发悬停）。
+    let alpha_hdr = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("alpha header");
+    let gamma_item = rt
+        .widget_rect(panel_stack_item_key(STACK_KEY, "gamma"))
+        .expect("gamma item");
+    let start = rect_center(alpha_hdr);
+    let near_bottom_edge = Vec2::new(start.x, gamma_item.max().y - 8.0);
+
+    let rev_before_drag = rt.panel_stack_persistent_revision();
+    let _ = rt.pointer_move(start);
+    let _ = rt.pointer_down(start, PointerButton::Left);
+    let _ = rt.pointer_move(Vec2::new(start.x, start.y + 20.0));
+    let _ = rt.frame(0.016);
+    assert!(
+        matches!(rt.active_drag_kind(), ActiveDragKind::ItemReorder { .. }),
+        "dragging past 4dp must acquire ItemReorder lock"
+    );
+
+    // 移动至 body 与底部边缘，验证 Dragging 期间不向 body 派发悬停且挂载顶层浮层与 24dp 边缘滚屏。
+    let body_hover_before = rt.state().body_hovered_during_events.len();
+    let _ = rt.pointer_move(near_bottom_edge);
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.state().body_hovered_during_events.len(),
+        body_hover_before,
+        "Isolation boundary 3: Dragging must not dispatch hover events to panel body"
+    );
+    assert!(
+        rt.overlays()
+            .stack()
+            .entries()
+            .iter()
+            .any(|e| e.node == panel_stack_ghost_overlay_key(STACK_KEY)),
+        "ghost bar overlay must be registered in OverlayManager"
+    );
+    assert!(
+        rt.overlays()
+            .stack()
+            .entries()
+            .iter()
+            .any(|e| e.node == panel_stack_insertion_line_key(STACK_KEY)),
+        "insertion line overlay must be registered in OverlayManager"
+    );
+    let lease = rt
+        .edge_autoscroll()
+        .expect("edge autoscroll lease should be active during drag");
+    assert!((lease.config.edge_margin_dp - 24.0).abs() < f32::EPSILON);
+
+    // Esc 取消拖拽：零脏标、版本号不变、顺序不改变。
+    let _ = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
+    assert!(!rt.is_panel_stack_persistent_dirty());
+    assert_eq!(rt.panel_stack_persistent_revision(), rev_before_drag);
+
+    // 隔离边界 2：拖拽途中原生外拖悬停介入 -> 立即零脏标取消；外拖活跃时禁止新起手。
+    let _ = rt.pointer_move(start);
+    let _ = rt.pointer_down(start, PointerButton::Left);
+    let _ = rt.pointer_move(Vec2::new(start.x, start.y + 20.0));
+    let _ = rt.frame(0.016);
+    assert!(matches!(
+        rt.active_drag_kind(),
+        ActiveDragKind::ItemReorder { .. }
+    ));
+    let _ = rt.file_hover_at(
+        vec![PathBuf::from("sample.txt")],
+        Vec2::new(100.0, 100.0),
+        Modifiers::default(),
+    );
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.active_drag_kind(),
+        ActiveDragKind::None,
+        "external OS drag hover must cancel active panel stack drag"
+    );
+    assert!(!rt.is_panel_stack_persistent_dirty());
+
+    // 外拖活跃期间按标题栏无法起手拖拽。
+    let _ = rt.pointer_down(start, PointerButton::Left);
+    let _ = rt.pointer_move(Vec2::new(start.x, start.y + 24.0));
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
+    let _ = rt.file_hover_cancelled();
+    let _ = rt.pointer_up(Vec2::new(start.x, start.y + 24.0), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    // 完整拖拽 Alpha 到 Gamma 下方并松手：顺序变为 [beta, gamma, alpha]，且置脏标。
+    let alpha_hdr = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("alpha header");
+    let gamma_item = rt
+        .widget_rect(panel_stack_item_key(STACK_KEY, "gamma"))
+        .expect("gamma item");
+    let start = rect_center(alpha_hdr);
+    let drop_pos = Vec2::new(start.x, gamma_item.max().y - 4.0);
+    let _ = rt.pointer_move(start);
+    let _ = rt.pointer_down(start, PointerButton::Left);
+    let _ = rt.pointer_move(drop_pos);
+    let _ = rt.frame(0.25);
+    let _ = rt.pointer_up(drop_pos, PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    assert!(rt.is_panel_stack_persistent_dirty());
+    let store = rt.state_store();
+    let ps = store
+        .get::<PanelStackRuntimeState>(STACK_KEY)
+        .expect("panel stack state");
+    assert_eq!(
+        ps.state.ordered_ids(&ps.items),
+        vec!["beta".to_owned(), "gamma".to_owned(), "alpha".to_owned()]
+    );
+}
+
+#[test]
+fn persistence_roundtrip_backward_compat_and_zero_dirty_hydration() {
+    let persist_key = PersistKey::new("test.stack.persist");
+    let mut rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(persist_key.clone())),
+        Vec2::new(320.0, 600.0),
+    );
+
+    // 折叠 alpha 并导出快照。
+    let alpha_hdr = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("alpha header");
+    click_at(&mut rt, rect_center(alpha_hdr), PointerButton::Left);
+    assert!(rt.is_panel_stack_persistent_dirty());
+
+    let snapshot = rt.export_persisted_ui_state();
+    assert_eq!(snapshot.schema_version, 1);
+    let persisted = snapshot
+        .panel_stacks
+        .get(&persist_key)
+        .expect("panel stack state should be exported");
+    assert_eq!(persisted.expanded.get("alpha"), Some(&false));
+
+    // JSON 序列化往返 + 旧版本无 panel_stacks 字段的向后兼容验证。
+    let json = serde_json::to_string(&snapshot).expect("serialize snapshot");
+    let roundtripped: PersistedUiStateSnapshot =
+        serde_json::from_str(&json).expect("deserialize snapshot");
+    assert_eq!(roundtripped.panel_stacks, snapshot.panel_stacks);
+
+    let legacy_json = r#"{"schema_version":1}"#;
+    let legacy: PersistedUiStateSnapshot =
+        serde_json::from_str(legacy_json).expect("legacy v1 json must deserialize");
+    assert_eq!(legacy.schema_version, 1);
+    assert!(legacy.panel_stacks.is_empty());
+
+    // 水合到全新运行时：零脏标且恢复折叠态。
+    let mut rt2 = AppRuntime::new(
+        PanelStackTestApp::new(UiStateScope::Persistent(persist_key)),
+        Vec2::new(320.0, 600.0),
+    );
+    rt2.set_motion_policy(MotionPolicy::reduced());
+    rt2.resize(Vec2::new(320.0, 600.0));
+    rt2.hydrate_persisted_ui_state(roundtripped);
+    let _ = rt2.frame(0.016);
+    let _ = rt2.frame(0.016);
+
+    assert!(
+        !rt2.is_panel_stack_persistent_dirty(),
+        "hydration must be zero-dirty"
+    );
+    assert!(
+        rt2.widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+            .is_none(),
+        "hydrated collapsed panel alpha must stay collapsed"
+    );
+    assert!(
+        rt2.widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
+            .is_some(),
+        "beta should remain expanded after hydration"
+    );
+}
+
+#[test]
+fn keyboard_reorder_moves_panel_keeps_focus_and_updates_live_region() {
+    let mut rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.keyboard_reorder",
+        ))),
+        Vec2::new(320.0, 600.0),
+    );
+    rt.register_builtin_commands();
+    let _ = rt.frame(0.016);
+
+    let alpha_hdr_key = panel_stack_header_main_key(STACK_KEY, "alpha");
+    rt.focus_node(Some(alpha_hdr_key));
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.focus().focused().map(FocusId::raw),
+        Some(alpha_hdr_key),
+        "alpha header should hold focus before keyboard reorder"
+    );
+
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+
+    // Ctrl+Shift+Down (REORDER_MOVE_DOWN): alpha 0 -> 1，焦点始终锁定同一 panel_id 且 LiveRegion 更新。
+    let _ = rt.key(AppKey::Down, true, ctrl_shift);
+    let _ = rt.frame(0.016);
+    {
+        let store = rt.state_store();
+        let ps = store
+            .get::<PanelStackRuntimeState>(STACK_KEY)
+            .expect("panel stack runtime state");
+        assert_eq!(
+            ps.state.ordered_ids(&ps.items),
+            vec!["beta".to_owned(), "alpha".to_owned(), "gamma".to_owned()]
+        );
+        let msg = ps
+            .state
+            .live_announcement()
+            .expect("LiveRegion announcement must be populated after keyboard reorder");
+        assert!(
+            msg.contains("Alpha") && msg.contains('2') && msg.contains('3'),
+            "unexpected LiveRegion announcement: {msg}"
+        );
+    }
+    assert_eq!(
+        rt.focus().focused().map(FocusId::raw),
+        Some(alpha_hdr_key),
+        "focus must remain pinned to the moved panel's header_main_key"
+    );
+    assert!(rt.is_panel_stack_persistent_dirty());
+
+    // Ctrl+Shift+Up (REORDER_MOVE_UP): alpha 1 -> 0，焦点依旧跟随且 LiveRegion 更新。
+    let _ = rt.key(AppKey::Up, true, ctrl_shift);
+    let _ = rt.frame(0.016);
+    {
+        let store = rt.state_store();
+        let ps = store
+            .get::<PanelStackRuntimeState>(STACK_KEY)
+            .expect("panel stack runtime state");
+        assert_eq!(
+            ps.state.ordered_ids(&ps.items),
+            vec!["alpha".to_owned(), "beta".to_owned(), "gamma".to_owned()]
+        );
+        let msg = ps
+            .state
+            .live_announcement()
+            .expect("LiveRegion announcement must update on REORDER_MOVE_UP");
+        assert!(
+            msg.contains("Alpha") && msg.contains('1') && msg.contains('3'),
+            "unexpected LiveRegion announcement after move up: {msg}"
+        );
+    }
+    assert_eq!(
+        rt.focus().focused().map(FocusId::raw),
+        Some(alpha_hdr_key),
+        "focus must remain pinned to alpha header after moving back up"
+    );
+}
+
+#[test]
+fn non_draggable_pointer_up_outside_header_cancels_without_toggling() {
+    let mut rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.static_escape",
+        )))
+        .with_allow_reorder(false),
+        Vec2::new(320.0, 600.0),
+    );
+
+    let alpha_hdr = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("alpha header");
+    let start = rect_center(alpha_hdr);
+    let far_outside = Vec2::new(start.x, alpha_hdr.max().y + 220.0);
+
+    let _ = rt.pointer_move(start);
+    let _ = rt.pointer_down(start, PointerButton::Left);
+    let _ = rt.pointer_move(far_outside);
+    let _ = rt.frame(0.016);
+    let _ = rt.pointer_up(far_outside, PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+            .is_some(),
+        "releasing pointer far outside a non-draggable header must not toggle collapse"
+    );
+    assert!(
+        !rt.is_panel_stack_persistent_dirty(),
+        "cancelled press outside header must remain zero-dirty"
+    );
+}
+
+#[test]
+fn drag_beyond_last_panel_bounds_clamps_to_bottom_and_commits() {
+    let mut rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.clamp_bounds",
+        ))),
+        Vec2::new(320.0, 600.0),
+    );
+
+    let alpha_hdr = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("alpha header");
+    let gamma_item = rt
+        .widget_rect(panel_stack_item_key(STACK_KEY, "gamma"))
+        .expect("gamma item");
+    let start = rect_center(alpha_hdr);
+    let beyond_bottom = Vec2::new(start.x, gamma_item.max().y + 40.0);
+
+    let _ = rt.pointer_move(start);
+    let _ = rt.pointer_down(start, PointerButton::Left);
+    let _ = rt.pointer_move(beyond_bottom);
+    let _ = rt.frame(0.25);
+    assert!(
+        rt.overlays()
+            .stack()
+            .entries()
+            .iter()
+            .any(|e| e.node == panel_stack_insertion_line_key(STACK_KEY)),
+        "insertion line must remain visible when pointer is clamped below last panel"
+    );
+    let _ = rt.pointer_up(beyond_bottom, PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    let store = rt.state_store();
+    let ps = store
+        .get::<PanelStackRuntimeState>(STACK_KEY)
+        .expect("panel stack state");
+    assert_eq!(
+        ps.state.ordered_ids(&ps.items),
+        vec!["beta".to_owned(), "gamma".to_owned(), "alpha".to_owned()]
+    );
+}

@@ -600,6 +600,7 @@ define_widget_catalog! {
         reorderable_list,
         wizard_steps,
         transfer_stage,
+        panel_stack,
     ],
     catalog: [
         ExpanderGroup => accordion,
@@ -834,6 +835,7 @@ define_widget_catalog! {
         CopyButton => copy_button,
         WizardSteps => wizard_steps,
         TransferStage => transfer_stage,
+        PanelStack => panel_stack,
     ],
 }
 
@@ -1286,8 +1288,8 @@ pub use drawer::{
     emit_drawer,
 };
 pub use ergonomics::{
-    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
-    WidgetReduceOutcome, WidgetTickOutcome,
+    AlignX, AlignY, PointerModifiers, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent,
+    WidgetReduceCtx, WidgetReduceOutcome, WidgetTickOutcome,
 };
 pub use file_drop::{FileDropDesc, FileDropState, drop_point, emit_file_drop};
 pub use form::{
@@ -1438,6 +1440,18 @@ pub use overlay::{
 pub use pagination::{
     PAGINATION_MAX_PAGE_SLOTS, PAGINATION_SLOT_GAP, PAGINATION_SLOT_PAD, PAGINATION_TOTAL_SLOTS,
     PaginationDesc, PaginationState, PaginationStyle, emit_pagination,
+};
+pub use panel_stack::{
+    DragHandleVisibility, PANEL_STACK_BODY_SKIP_EPSILON, PANEL_STACK_CARD_GAP,
+    PANEL_STACK_CHEVRON_SIZE, PANEL_STACK_CORNER_RADIUS, PANEL_STACK_DEFAULT_FLEX_MIN_HEIGHT,
+    PANEL_STACK_DEFAULT_FLEX_WEIGHT, PANEL_STACK_DRAG_HANDLE_SIZE, PANEL_STACK_HEADER_BALANCED,
+    PANEL_STACK_HEADER_COMPACT, PANEL_STACK_HEADER_SPACIOUS, PANEL_STACK_ICON_SIZE,
+    PANEL_STACK_MENU_COLLAPSE_ALL, PANEL_STACK_MENU_EXCLUSIVE, PANEL_STACK_MENU_EXPAND_ALL,
+    PANEL_STACK_MENU_RESET_ORDER, PanelSizing, PanelStackDensity, PanelStackHeaderAction,
+    PanelStackHeaderState, PanelStackHeaderWidget, PanelStackItem, PanelStackLabels,
+    PanelStackMenuAction, PanelStackMenuContext, PanelStackPointerOutcome, PanelStackState,
+    PanelStackVariant, build_panel_stack_context_menu, emit_panel_stack_header,
+    is_panel_stack_dragging, parse_panel_reorder_command,
 };
 pub use pin_input::{PinInputDesc, PinInputState, emit_pin_input};
 pub use popconfirm::{PopconfirmDesc, emit_popconfirm};

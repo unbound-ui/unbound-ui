@@ -160,6 +160,7 @@ pub mod external_drag_probe;
 pub mod multi_window;
 pub mod multi_window_workspace_host;
 pub mod overlay_manager;
+pub mod panel_stack;
 pub mod path_picker_dialog;
 pub mod path_picker_drop;
 pub mod render_capture_store;
@@ -380,6 +381,16 @@ pub use multi_window::{
     run_multi_window, run_multi_window_with_config,
 };
 pub use overlay_manager::OverlayManager;
+pub use panel_stack::{
+    PANEL_STACK_EDGE_AUTOSCROLL_MARGIN_DP, PanelBodySlotHeight, PanelLayoutInput,
+    PanelStackBuilder, PanelStackConfig, PanelStackContextMenuCallback,
+    PanelStackHostMenuActionCallback, PanelStackLayoutPlan, PanelStackRuntimeState,
+    compute_panel_stack_ghost_bar_rect, compute_panel_stack_insertion_line_rect,
+    compute_panel_stack_layout, panel_stack_body_inner_key, panel_stack_body_slot_key,
+    panel_stack_context_menu_key, panel_stack_ghost_overlay_key, panel_stack_header_main_key,
+    panel_stack_header_row_key, panel_stack_header_trailing_key, panel_stack_insertion_line_key,
+    panel_stack_item_key, panel_stack_live_region_key, panel_stack_scroll_key,
+};
 pub use performance::{
     DISPLAY_THROTTLE_MS, DroppedFrameSpike, FrameTelemetryInput, IDLE_WAKE_THRESHOLD_MS,
     MANAGED_PERF_MONITOR_KEY, MAX_RECORDING_SAMPLES, MAX_RECORDING_SPIKES,
@@ -393,6 +404,7 @@ pub use persistence::{
     PersistedUiStateSnapshot, ScrollPersistenceManager, ScrollRestoreTicket,
     clamp_popup_size_to_bounds, sanitize_persisted_reorder_layout,
 };
+pub use persistence::{PersistedPanelStackState, sanitize_persisted_panel_stack_state};
 pub use render_capture_store::{
     ActiveCapturePlan, CaptureArmOutcome, CaptureEntrySummary, CaptureStatePhase,
     DEFAULT_CAPTURE_TIMEOUT_MS, DEFAULT_TTL_SECS, MAX_BYTES as RENDER_CAPTURE_MAX_BYTES,
@@ -476,7 +488,7 @@ pub use tray::{
     TrayMenuPresentationPolicy, TrayMenuRenderFrame, TrayMenuRequestId, build_tray_menu_tree,
     compute_tray_menu_popup_rect,
 };
-pub use ui_state_scope::{PopupSizeStore, ReorderLayoutStore, UiStateScope};
+pub use ui_state_scope::{PanelStackStore, PopupSizeStore, ReorderLayoutStore, UiStateScope};
 pub use unbound_abi::{Edges, FillColor, NodeCursorIcon};
 pub use unbound_anim::{
     ENTER_INITIAL_SCALE, EXIT_TARGET_SCALE, ExitingLayoutItem, LayoutEnterHint, LayoutItemSnapshot,
@@ -7407,6 +7419,7 @@ pub(crate) struct ActiveContentAnimations {
     pub(crate) nav_views: Vec<(u64, unbound_widgets::NavigationViewDesc)>,
     pub(crate) collapsible_panes: Vec<u64>,
     pub(crate) drawers: Vec<u64>,
+    pub(crate) panel_stacks: Vec<u64>,
     /// 本帧或最近一次步进后是否存在真正需要连续帧保活的内容动画（不含 `PendingDelay` 静默等待）。
     pub(crate) has_continuous: bool,
     /// 活跃加载门控中下一次离散阈值唤醒的精确剩余时长（绝不为 `Duration::ZERO`）。
@@ -7422,6 +7435,7 @@ impl ActiveContentAnimations {
         self.nav_views.clear();
         self.collapsible_panes.clear();
         self.drawers.clear();
+        self.panel_stacks.clear();
         self.has_continuous = false;
         self.loading_discrete_wake = None;
         self.ready_scroll_keys.clear();
@@ -7448,6 +7462,7 @@ pub struct ViewBuilder<'a> {
     widget_state: Rc<RefCell<WidgetStateStore>>,
     scroll_areas: Rc<RefCell<Vec<unbound_widgets::ScrollableArea>>>,
     active_settings_expanders: Rc<RefCell<Vec<u64>>>,
+    active_panel_stacks: Rc<RefCell<Vec<u64>>>,
     animation_demand: Rc<RefCell<AnimationDemandTracker>>,
     active_content_animations: Rc<RefCell<ActiveContentAnimations>>,
     pointer: Vec2,
@@ -13149,6 +13164,490 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
+    /// 声明式托管垂直可折叠、可排序面板栈容器（ADR-0141）。
+    ///
+    /// - 强制显式声明 [`UiStateScope`] 与外层 [`ScrollPersistence`]；
+    /// - 标题栏采用物理分槽 `Row`：左侧主热区（`flex_grow(1.0)`）独立处理左键折叠、`Alt+Click` 与
+    ///   `4dp` 拖拽起手，右侧可选 `header_trailing` 物理独立零穿透；
+    /// - 支持 [`unbound_widgets::PanelSizing::Intrinsic`] 与 [`unbound_widgets::PanelSizing::Flex`]
+    ///   混合高度分配，折叠进度 `< 0.01` 时跳过构建 `body`，高度不足时由外层滚动区兜底；
+    /// - 拖拽期间经 `OverlayManager` 顶层浮层渲染插入指示线与幽灵条，右键菜单通过 `ContextMenuService`
+    ///   自动吸收内置动作并转发宿主自定义扩展项。
+    #[track_caller]
+    pub fn panel_stack(
+        &mut self,
+        key: u64,
+        config: PanelStackConfig,
+        build: impl FnOnce(&mut PanelStackBuilder<'_>),
+    ) -> NodeId {
+        let effective_key = self.scoped_key(key);
+        let mut builder = PanelStackBuilder::new();
+        build(&mut builder);
+        let mut entries = builder.entries;
+        let items_meta: Vec<unbound_widgets::PanelStackItem> =
+            entries.iter().map(|e| e.item.clone()).collect();
+
+        let scroll_raw_key = panel_stack_scroll_key(key);
+        let effective_scroll_key = self.scoped_key(scroll_raw_key);
+        let context_menu_raw_key = panel_stack_context_menu_key(key);
+        let effective_context_menu_key = self.scoped_key(context_menu_raw_key);
+        let insertion_line_raw_key = panel_stack_insertion_line_key(key);
+        let ghost_overlay_raw_key = panel_stack_ghost_overlay_key(key);
+        let live_region_raw_key = panel_stack_live_region_key(key);
+
+        let header_height = config.density.header_height();
+        let card_gap = match config.variant {
+            unbound_widgets::PanelStackVariant::Sidebar => 0.0,
+            unbound_widgets::PanelStackVariant::Card => unbound_widgets::PANEL_STACK_CARD_GAP,
+        };
+        let viewport_rect = self.viewport_rect();
+        let viewport_height = self
+            .widget_rect(effective_scroll_key)
+            .or_else(|| self.widget_rect(effective_key))
+            .map(|r| r.height())
+            .filter(|h| h.is_finite() && *h > 0.0)
+            .unwrap_or_else(|| viewport_rect.height().max(0.0));
+        let stack_rect = self
+            .widget_rect(effective_scroll_key)
+            .or_else(|| self.widget_rect(effective_key))
+            .unwrap_or(viewport_rect);
+
+        // 先采集上一帧观测到的各内容体内层高度（避免与 widget_state 可变借用冲突）。
+        let measured_heights: Vec<(String, f32)> = items_meta
+            .iter()
+            .filter_map(|item| {
+                let inner_key = self.scoped_key(panel_stack_body_inner_key(key, &item.id));
+                self.widget_rect(inner_key)
+                    .map(|r| r.height())
+                    .filter(|h| h.is_finite() && *h > 0.0)
+                    .map(|h| (item.id.clone(), h))
+            })
+            .collect();
+
+        struct DisplayPanelSnapshot {
+            entry_idx: usize,
+            expanded: bool,
+            is_drag_source: bool,
+        }
+
+        let (
+            display_snapshots,
+            layout_inputs,
+            is_animating,
+            live_announcement,
+            drag_overlay_info,
+            context_menu_snapshot,
+        ) = {
+            let mut store = self.widget_state.borrow_mut();
+            let hydration_gen = store.panel_stacks().hydration_generation();
+            let persisted_opt = store
+                .panel_stacks()
+                .get(effective_key, &config.scope)
+                .cloned();
+
+            let ps = store.entry::<PanelStackRuntimeState>(effective_key);
+            ps.ensure_hydrated_from(hydration_gen, &config.scope, persisted_opt.as_ref());
+            ps.scope = config.scope.clone();
+            ps.allow_reorder = config.allow_reorder;
+            ps.density = config.density;
+            ps.variant = config.variant;
+            ps.labels = config.resolved_labels();
+            ps.items = items_meta.clone();
+            ps.scroll_key = effective_scroll_key;
+            ps.context_menu_owner_key = effective_context_menu_key;
+            ps.on_context_menu_items = config.on_context_menu_items.clone();
+            ps.on_context_menu_action = config.on_context_menu_action.clone();
+            let ordered_ids = ps.state.sync_items(&items_meta);
+
+            for (id, h) in &measured_heights {
+                if let Some(it) = items_meta.iter().find(|it| &it.id == id)
+                    && ps.state.is_expanded(it)
+                    && ps.state.progress(it) >= 0.99
+                {
+                    ps.last_measured_body_heights.insert(id.clone(), *h);
+                }
+            }
+
+            ps.header_main_keys.clear();
+            ps.header_row_keys.clear();
+            ps.ordered_item_keys.clear();
+
+            let mut snapshots = Vec::with_capacity(ordered_ids.len());
+            let mut inputs = Vec::with_capacity(ordered_ids.len());
+            let drag_source_id = if unbound_widgets::is_panel_stack_dragging(&ps.state) {
+                ps.state.drag.source_id().map(ToOwned::to_owned)
+            } else {
+                None
+            };
+
+            for id in &ordered_ids {
+                let Some(entry_idx) = items_meta.iter().position(|it| &it.id == id) else {
+                    continue;
+                };
+                let item = &items_meta[entry_idx];
+                let eff_item = self.scoped_key(panel_stack_item_key(key, &item.id));
+                let eff_row = self.scoped_key(panel_stack_header_row_key(key, &item.id));
+                let eff_main = self.scoped_key(panel_stack_header_main_key(key, &item.id));
+                ps.header_main_keys.insert(eff_main, item.id.clone());
+                ps.header_row_keys.insert(eff_row, item.id.clone());
+                ps.ordered_item_keys.push((item.id.clone(), eff_item));
+
+                let expanded = ps.state.is_expanded(item);
+                let progress = ps.state.progress(item);
+                let should_build_body = ps.state.should_build_body(item);
+                let measured = ps.last_measured_body_heights.get(&item.id).copied();
+
+                snapshots.push(DisplayPanelSnapshot {
+                    entry_idx,
+                    expanded,
+                    is_drag_source: drag_source_id.as_deref() == Some(item.id.as_str()),
+                });
+                inputs.push(PanelLayoutInput {
+                    id: item.id.clone(),
+                    sizing: item.sizing,
+                    progress,
+                    should_build_body,
+                    measured_body_height: measured,
+                });
+            }
+
+            let drag_overlay = if unbound_widgets::is_panel_stack_dragging(&ps.state) {
+                let source_title = ps
+                    .state
+                    .drag
+                    .source_id()
+                    .and_then(|sid| items_meta.iter().find(|it| it.id == sid))
+                    .map(|it| it.title.clone());
+                let pointer = Some(ps.state.drag.current_pointer());
+                let drop_target: Option<(String, unbound_widgets::reorder::DropPlacement)> = ps
+                    .state
+                    .drag
+                    .drop_target()
+                    .map(|t| (t.target_id.clone(), t.placement));
+                Some((source_title, pointer, drop_target))
+            } else {
+                None
+            };
+
+            let menu_snap = if ps.context_menu.is_open() {
+                ps.context_menu
+                    .current_desc(180.0, 280.0, viewport_rect)
+                    .map(|desc| (desc, ps.context_menu.state().clone()))
+            } else {
+                None
+            };
+
+            (
+                snapshots,
+                inputs,
+                ps.is_any_animating(),
+                ps.state.live_announcement().unwrap_or_default().to_owned(),
+                drag_overlay,
+                menu_snap,
+            )
+        };
+
+        {
+            let mut active = self.active_panel_stacks.borrow_mut();
+            if !active.contains(&effective_key) {
+                active.push(effective_key);
+            }
+        }
+        if is_animating {
+            let mut anims = self.active_content_animations.borrow_mut();
+            if !anims.panel_stacks.contains(&effective_key) {
+                anims.panel_stacks.push(effective_key);
+            }
+            anims.has_continuous = true;
+        }
+
+        let layout_plan =
+            compute_panel_stack_layout(viewport_height, header_height, card_gap, &layout_inputs);
+
+        let mut opt_entries: Vec<Option<crate::panel_stack::PanelStackEntry<'_>>> =
+            entries.drain(..).map(Some).collect();
+        let total_panels = display_snapshots.len();
+        let variant = config.variant;
+        let density = config.density;
+        let drag_handle_visibility = config.drag_handle_visibility;
+        let allow_reorder = config.allow_reorder;
+
+        let mut outer_desc = RawNodeDesc::container()
+            .column()
+            .align(unbound_abi::Align::Stretch)
+            .width(Dim::percent(100.0))
+            .flex_grow(1.0);
+        outer_desc.flex_shrink = 1.0;
+        outer_desc.min_height = Dim::px(0.0);
+
+        let root_node = self.scroll_view_with_persistence(
+            scroll_raw_key,
+            outer_desc,
+            true,
+            config.scroll_persistence,
+            |sv| {
+                let mut stack_col_desc = RawNodeDesc::container()
+                    .column()
+                    .align(unbound_abi::Align::Stretch)
+                    .width(Dim::percent(100.0))
+                    .gap(card_gap);
+                stack_col_desc.flex_shrink = 0.0;
+                sv.container(key, stack_col_desc, |stack| {
+                    for (slot_idx, snap) in display_snapshots.into_iter().enumerate() {
+                        let Some(entry) =
+                            opt_entries.get_mut(snap.entry_idx).and_then(Option::take)
+                        else {
+                            continue;
+                        };
+                        let panel_id = entry.item.id.clone();
+                        let item_raw_key = panel_stack_item_key(key, &panel_id);
+                        let header_row_raw_key = panel_stack_header_row_key(key, &panel_id);
+                        let header_main_raw_key = panel_stack_header_main_key(key, &panel_id);
+                        let header_trailing_raw_key =
+                            panel_stack_header_trailing_key(key, &panel_id);
+                        let body_slot_raw_key = panel_stack_body_slot_key(key, &panel_id);
+                        let body_inner_raw_key = panel_stack_body_inner_key(key, &panel_id);
+                        let body_height = layout_plan
+                            .body_heights
+                            .get(slot_idx)
+                            .copied()
+                            .unwrap_or(PanelBodySlotHeight::Skipped);
+
+                        let is_card = variant == unbound_widgets::PanelStackVariant::Card;
+                        let item_radius = if is_card {
+                            unbound_widgets::PANEL_STACK_CORNER_RADIUS
+                        } else {
+                            0.0
+                        };
+                        let mut item_desc = RawNodeDesc::container()
+                            .column()
+                            .align(unbound_abi::Align::Stretch)
+                            .width(Dim::percent(100.0))
+                            .radius(item_radius);
+                        item_desc.flex_shrink = 0.0;
+
+                        let eff_item_key = stack.scoped_key(item_raw_key);
+                        let card_insert_idx = stack.pending.len();
+                        let card_z = stack.z_base;
+
+                        let item_node = stack.container(item_raw_key, item_desc, |panel_ui| {
+                            // 标题栏物理分槽 Row：左主热区 + 右独立 trailing 槽位，右键绑定整行。
+                            let mut row_desc = RawNodeDesc::container()
+                                .row()
+                                .align(unbound_abi::Align::Center)
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(header_height))
+                                .flags(NodeFlags::INTERACTIVE);
+                            row_desc.flex_shrink = 0.0;
+
+                            panel_ui.container(header_row_raw_key, row_desc, |row| {
+                                let mut main_desc = RawNodeDesc::container()
+                                    .flex_grow(1.0)
+                                    .height(Dim::percent(100.0))
+                                    .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE);
+                                main_desc.min_width = Dim::px(0.0);
+                                let header_widget =
+                                    unbound_widgets::PanelStackHeaderWidget::from_item(
+                                        &entry.item,
+                                        snap.expanded,
+                                    )
+                                    .with_allow_reorder(allow_reorder)
+                                    .with_dragging(snap.is_drag_source)
+                                    .with_density(density)
+                                    .with_variant(variant)
+                                    .with_drag_handle_visibility(drag_handle_visibility)
+                                    .with_card_chrome(false)
+                                    .with_bottom_divider(false)
+                                    .with_position_in_set(slot_idx + 1, total_panels);
+                                if allow_reorder && entry.item.draggable {
+                                    let reorder_scope = FocusScope::new(ScopeId::from_raw(
+                                        mix_key(header_main_raw_key, 0xF0C0_0001),
+                                    ))
+                                    .with_shortcut_context(
+                                        unbound_input::commands::builtin_contexts::REORDERABLE_ITEM,
+                                    );
+                                    row.focus_scope(reorder_scope, |scoped| {
+                                        scoped.add_with_layout(
+                                            header_main_raw_key,
+                                            main_desc,
+                                            header_widget,
+                                        );
+                                    });
+                                } else {
+                                    row.add_with_layout(
+                                        header_main_raw_key,
+                                        main_desc,
+                                        header_widget,
+                                    );
+                                }
+
+                                if let Some(trailing_fn) = entry.header_trailing {
+                                    let mut trailing_desc = RawNodeDesc::container()
+                                        .row()
+                                        .align(unbound_abi::Align::Center)
+                                        .height(Dim::percent(100.0))
+                                        .gap(4.0);
+                                    trailing_desc.flex_shrink = 0.0;
+                                    row.container(
+                                        header_trailing_raw_key,
+                                        trailing_desc,
+                                        trailing_fn,
+                                    );
+                                }
+                            });
+
+                            // 内容体槽位：progress < 0.01（Skipped）严格跳过构建 body 闭包。
+                            match body_height {
+                                PanelBodySlotHeight::Skipped => {}
+                                PanelBodySlotHeight::Auto {
+                                    min_height,
+                                    max_height,
+                                } => {
+                                    let mut slot_desc = RawNodeDesc::container()
+                                        .column()
+                                        .align(unbound_abi::Align::Stretch)
+                                        .width(Dim::percent(100.0));
+                                    slot_desc.flex_shrink = 0.0;
+                                    if let Some(min_h) = min_height {
+                                        slot_desc.min_height = Dim::px(min_h);
+                                    }
+                                    if let Some(max_h) = max_height {
+                                        slot_desc.max_height = Dim::px(max_h);
+                                        slot_desc = slot_desc.flags(NodeFlags::CLIP);
+                                    }
+                                    panel_ui.container(body_slot_raw_key, slot_desc, |slot| {
+                                        let mut inner_desc = RawNodeDesc::container()
+                                            .column()
+                                            .align(unbound_abi::Align::Stretch)
+                                            .width(Dim::percent(100.0));
+                                        inner_desc.flex_shrink = 0.0;
+                                        slot.container(body_inner_raw_key, inner_desc, entry.body);
+                                    });
+                                }
+                                PanelBodySlotHeight::Fixed {
+                                    slot_height,
+                                    target_height,
+                                } => {
+                                    let mut slot_desc = RawNodeDesc::container()
+                                        .column()
+                                        .align(unbound_abi::Align::Stretch)
+                                        .width(Dim::percent(100.0))
+                                        .height(Dim::px(slot_height))
+                                        .flags(NodeFlags::CLIP);
+                                    slot_desc.flex_shrink = 0.0;
+                                    panel_ui.container(body_slot_raw_key, slot_desc, |slot| {
+                                        let mut inner_desc = RawNodeDesc::container()
+                                            .column()
+                                            .align(unbound_abi::Align::Stretch)
+                                            .width(Dim::percent(100.0))
+                                            .height(Dim::px(target_height));
+                                        inner_desc.flex_shrink = 0.0;
+                                        slot.container(body_inner_raw_key, inner_desc, entry.body);
+                                    });
+                                }
+                            }
+
+                            // Sidebar 变体在面板最底部绘整宽 1px Token::DIVIDER，避免 header_trailing 处截断与展开态横线错位。
+                            if !is_card && slot_idx + 1 < total_panels {
+                                let div_raw_key = mix_key(item_raw_key, 0xD171_0001);
+                                let mut div_desc = RawNodeDesc::container()
+                                    .width(Dim::percent(100.0))
+                                    .height(Dim::px(1.0));
+                                div_desc.flex_shrink = 0.0;
+                                panel_ui.add_with_layout(
+                                    div_raw_key,
+                                    div_desc,
+                                    unbound_widgets::DividerDesc::rule(),
+                                );
+                            }
+                        });
+
+                        if is_card {
+                            let chrome = unbound_widgets::SurfaceChrome::card(Rect::ZERO, card_z)
+                                .with_node(eff_item_key)
+                                .with_radius(unbound_widgets::PANEL_STACK_CORNER_RADIUS);
+                            stack.pending.insert(
+                                card_insert_idx,
+                                PendingWidget {
+                                    key: eff_item_key,
+                                    node: item_node,
+                                    spec: WidgetSpec::SurfaceChrome(chrome),
+                                    z_base: card_z,
+                                },
+                            );
+                        }
+                    }
+
+                    // 键盘重排无障碍 LiveRegion（Polite）。
+                    let mut live_desc = RawNodeDesc::container()
+                        .width(Dim::px(0.0))
+                        .height(Dim::px(0.0));
+                    live_desc.flex_shrink = 0.0;
+                    stack.container_semantic(
+                        live_region_raw_key,
+                        live_desc,
+                        SemanticIntent::new(Role::Status, live_announcement)
+                            .with_live(Live::Polite),
+                        |_| {},
+                    );
+                });
+            },
+        );
+
+        // 活跃拖拽态：经 OverlayManager ZBand::TopMost 渲染 2px 强调色插入指示线与紧凑幽灵条（逃逸父滚动裁剪）。
+        if let Some((source_title, pointer, drop_target)) = drag_overlay_info {
+            if let Some((target_id, placement)) = drop_target {
+                let target_eff_key = self.scoped_key(panel_stack_item_key(key, &target_id));
+                if let Some(target_rect) = self.widget_rect(target_eff_key) {
+                    let line_rect =
+                        compute_panel_stack_insertion_line_rect(stack_rect, target_rect, placement);
+                    let line_entry = unbound_widgets::overlay::OverlayEntry::tooltip(
+                        insertion_line_raw_key,
+                        effective_key,
+                        line_rect,
+                    );
+                    self.overlay_layer(insertion_line_raw_key, line_entry, |ov| {
+                        let mut desc = RawNodeDesc::container()
+                            .width(Dim::percent(100.0))
+                            .height(Dim::percent(100.0));
+                        desc.flex_shrink = 0.0;
+                        ov.add_with_layout(
+                            mix_key(insertion_line_raw_key, 0x1),
+                            desc,
+                            unbound_widgets::ReorderInsertionLineWidget::default(),
+                        );
+                    });
+                }
+            }
+            if let (Some(title), Some(ptr)) = (source_title, pointer) {
+                let ghost_rect = compute_panel_stack_ghost_bar_rect(ptr, stack_rect.width());
+                let ghost_entry = unbound_widgets::overlay::OverlayEntry::tooltip(
+                    ghost_overlay_raw_key,
+                    effective_key,
+                    ghost_rect,
+                );
+                self.overlay_layer(ghost_overlay_raw_key, ghost_entry, |ov| {
+                    let mut desc = RawNodeDesc::container()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::percent(100.0));
+                    desc.flex_shrink = 0.0;
+                    ov.add_with_layout(
+                        mix_key(ghost_overlay_raw_key, 0x1),
+                        desc,
+                        unbound_widgets::ReorderGhostBarWidget::new(title),
+                    );
+                });
+            }
+        }
+
+        // 右键上下文菜单托管浮层。
+        if let Some((menu_desc, menu_state)) = context_menu_snapshot {
+            self.context_menu(context_menu_raw_key, menu_desc, &menu_state);
+        }
+
+        root_node
+    }
+
     /// 声明宽屏居中最大宽度阅读列容器（避免超宽显示器下表单与列表横向拉爆或偏左失衡）。
     #[track_caller]
     pub fn centered_reading_column(
@@ -18278,6 +18777,7 @@ pub struct AppRuntime<A: Application> {
     logical_viewports: Vec<LogicalViewportArea>,
     managed_scroll_area_persistence: FxHashMap<u64, unbound_widgets::ScrollPersistence>,
     active_settings_expanders: Rc<RefCell<Vec<u64>>>,
+    active_panel_stacks: Rc<RefCell<Vec<u64>>>,
     animation_demand: Rc<RefCell<AnimationDemandTracker>>,
     active_content_animations: Rc<RefCell<ActiveContentAnimations>>,
     /// 运行时 FLIP 集合布局过渡与只读 Ghost 退场管理器。
@@ -18686,6 +19186,7 @@ impl<A: Application> AppRuntime<A> {
             logical_viewports: Vec::new(),
             managed_scroll_area_persistence: FxHashMap::default(),
             active_settings_expanders: Rc::new(RefCell::new(Vec::new())),
+            active_panel_stacks: Rc::new(RefCell::new(Vec::new())),
             animation_demand: Rc::new(RefCell::new(AnimationDemandTracker::default())),
             active_content_animations: Rc::new(RefCell::new(ActiveContentAnimations::default())),
             layout_transitions: crate::layout_transition::LayoutTransitionRuntime::new(),
@@ -22870,6 +23371,9 @@ impl<A: Application> AppRuntime<A> {
         } else {
             DirtyFlags::NONE
         };
+        if let Some(ps_flags) = self.try_panel_stack_pointer_move(effective_pos) {
+            return flags.merge(ps_flags);
+        }
         if !self.shortcut_engine.bindings().is_empty() && !self.ctx.ime_preedit_active {
             let locked_pt = self
                 .locked_pointer_target
@@ -23591,6 +24095,7 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.cursor = synced_cursor;
         self.last_pointer_down_stopped = false;
         self.last_pointer_down_stopped_node = None;
+        self.try_panel_stack_pointer_down(pos, button);
         flags = flags.merge(event.map_or(DirtyFlags::NONE, |event| self.reduce_pointer(event)));
         self.sync_exploded_capture_after_host_down(exploded_down_plane);
         if self.ctx.cursor != synced_cursor {
@@ -23722,6 +24227,9 @@ impl<A: Application> AppRuntime<A> {
             self.force_rebuild = true;
             self.mark(osd_dirty);
             return osd_dirty;
+        }
+        if let Some(ps_flags) = self.try_panel_stack_pointer_up(pos, button) {
+            return ps_flags;
         }
         if self.suppress_pointer_up_button == Some(button) {
             self.suppress_pointer_up_button = None;
@@ -23902,6 +24410,7 @@ impl<A: Application> AppRuntime<A> {
         self.exit_auto_scroll();
         self.clear_edge_autoscroll();
         let _ = self.cancel_marquee_select();
+        let _ = self.cancel_active_panel_stack_drag();
         let _ = self.cancel_item_reorder();
         if !self.outbound_drag_active {
             let _ = self
@@ -23932,6 +24441,7 @@ impl<A: Application> AppRuntime<A> {
     /// `AppEvent::PointerCancel`，避免误杀正在进行的内部拖拽会话。
     pub fn handoff_pointer_to_outbound_drag(&mut self) -> DirtyFlags {
         self.outbound_drag_active = true;
+        let _ = self.cancel_active_panel_stack_drag();
         self.suppress_pointer_up_button = None;
         self.scale_osd_captured_left = false;
         let _ = self.ctx.set_scale_osd_pressed(None);
@@ -24740,6 +25250,7 @@ impl<A: Application> AppRuntime<A> {
             return DirtyFlags::NONE;
         }
         self.external_drag_hover_active = true;
+        let _ = self.cancel_active_panel_stack_drag();
         self.current_modifiers = modifiers;
         self.ctx.modifiers = modifiers;
         self.dispatch(AppEvent::FileHover {
@@ -26215,7 +26726,15 @@ impl<A: Application> AppRuntime<A> {
         }
         if step > 0.0 {
             let policy = self.ctx.motion_policy;
-            let (content_hosts, loading_scopes, tabs_keys, nav_views, collapsible_panes, drawers) = {
+            let (
+                content_hosts,
+                loading_scopes,
+                tabs_keys,
+                nav_views,
+                collapsible_panes,
+                drawers,
+                panel_stacks,
+            ) = {
                 let anims = self.active_content_animations.borrow();
                 (
                     anims.content_hosts.clone(),
@@ -26224,6 +26743,7 @@ impl<A: Application> AppRuntime<A> {
                     anims.nav_views.clone(),
                     anims.collapsible_panes.clone(),
                     anims.drawers.clone(),
+                    anims.panel_stacks.clone(),
                 )
             };
             let mut paint_changed = false;
@@ -26236,6 +26756,7 @@ impl<A: Application> AppRuntime<A> {
             let mut next_nav_views = Vec::with_capacity(nav_views.len());
             let mut next_collapsible_panes = Vec::with_capacity(collapsible_panes.len());
             let mut next_drawers = Vec::with_capacity(drawers.len());
+            let mut next_panel_stacks = Vec::with_capacity(panel_stacks.len());
             let mut pane_settled_callbacks: Vec<(bool, CollapsiblePaneSettledCallback)> =
                 Vec::new();
             if !content_hosts.is_empty()
@@ -26244,6 +26765,7 @@ impl<A: Application> AppRuntime<A> {
                 || !nav_views.is_empty()
                 || !collapsible_panes.is_empty()
                 || !drawers.is_empty()
+                || !panel_stacks.is_empty()
             {
                 let mut store = self.widget_state.borrow_mut();
                 for key in content_hosts {
@@ -26351,6 +26873,28 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }
                 }
+                for key in panel_stacks {
+                    let is_frozen = store.is_key_frozen(key);
+                    if let Some(st) = store.get_mut::<PanelStackRuntimeState>(key) {
+                        let items = st.items.clone();
+                        let eff_policy = if is_frozen {
+                            MotionPolicy::reduced()
+                        } else {
+                            policy
+                        };
+                        let outcome = st.state.tick_with_policy(step, eff_policy, &items);
+                        if outcome.relayout {
+                            layout_changed = true;
+                        }
+                        if outcome.repaint || outcome.relayout {
+                            paint_changed = true;
+                        }
+                        if !is_frozen && outcome.keep_animating {
+                            still_continuous = true;
+                            next_panel_stacks.push(key);
+                        }
+                    }
+                }
             }
             for (target_open, cb) in pane_settled_callbacks {
                 cb(target_open);
@@ -26363,6 +26907,7 @@ impl<A: Application> AppRuntime<A> {
                 anims.nav_views = next_nav_views;
                 anims.collapsible_panes = next_collapsible_panes;
                 anims.drawers = next_drawers;
+                anims.panel_stacks = next_panel_stacks;
                 anims.has_continuous = still_continuous;
                 anims.loading_discrete_wake =
                     next_discrete_wake_ms.map(|ms| Duration::from_millis(u64::from(ms.max(1))));
@@ -26930,6 +27475,7 @@ impl<A: Application> AppRuntime<A> {
             let active_managed_tooltip_anchor = self.managed_tooltip.visible_anchor();
             let _ = self.flush_scroll_commands();
             self.active_settings_expanders.borrow_mut().clear();
+            self.active_panel_stacks.borrow_mut().clear();
             self.animation_demand.borrow_mut().clear();
             self.active_content_animations.borrow_mut().clear();
             let mut view = ViewBuilder {
@@ -26942,6 +27488,7 @@ impl<A: Application> AppRuntime<A> {
                 widget_state: Rc::clone(&self.widget_state),
                 scroll_areas: Rc::clone(&self.ctx.scroll_areas),
                 active_settings_expanders: Rc::clone(&self.active_settings_expanders),
+                active_panel_stacks: Rc::clone(&self.active_panel_stacks),
                 animation_demand: Rc::clone(&self.animation_demand),
                 active_content_animations: Rc::clone(&self.active_content_animations),
                 pointer: self.ctx.pointer,
@@ -28608,6 +29155,7 @@ impl<A: Application> AppRuntime<A> {
         let store = self.widget_state.borrow();
         snapshot.popup_sizes = store.popup_sizes().export_persisted();
         snapshot.reorder_layouts = store.reorder_layouts().export_persisted();
+        snapshot.panel_stacks = store.panel_stacks().export_persisted();
         snapshot
     }
 
@@ -28624,10 +29172,606 @@ impl<A: Application> AppRuntime<A> {
             store
                 .reorder_layouts_mut()
                 .hydrate_persisted(&snapshot.reorder_layouts);
+            store
+                .panel_stacks_mut()
+                .hydrate_persisted(&snapshot.panel_stacks);
         }
         self.scroll_persistence.hydrate(snapshot, now_ms);
         self.force_rebuild = true;
         self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+    }
+
+    /// 将 `Modifiers` 映射为控件纯逻辑层的 `PointerModifiers`。
+    #[inline]
+    pub(crate) const fn pointer_modifiers_from(
+        modifiers: Modifiers,
+    ) -> unbound_widgets::PointerModifiers {
+        unbound_widgets::PointerModifiers {
+            shift: modifiers.shift,
+            ctrl: modifiers.ctrl,
+            alt: modifiers.alt,
+            meta: modifiers.meta,
+        }
+    }
+
+    /// 返回当前运行时修饰键对应的 `PointerModifiers` 快照。
+    #[inline]
+    pub(crate) const fn current_pointer_modifiers(&self) -> unbound_widgets::PointerModifiers {
+        Self::pointer_modifiers_from(self.current_modifiers)
+    }
+
+    /// 查询是否存在尚未保存的 `UiStateScope::Persistent` 面板栈脏修改。
+    #[must_use]
+    pub fn is_panel_stack_persistent_dirty(&self) -> bool {
+        self.widget_state
+            .borrow()
+            .panel_stacks()
+            .is_persistent_dirty()
+    }
+
+    /// 取出并重置 `UiStateScope::Persistent` 面板栈脏标记。
+    pub fn take_panel_stack_persistent_dirty(&mut self) -> bool {
+        self.widget_state
+            .borrow_mut()
+            .panel_stacks_mut()
+            .take_persistent_dirty()
+    }
+
+    /// 返回 `UiStateScope::Persistent` 面板栈单调递增的提交版本号。
+    #[must_use]
+    pub fn panel_stack_persistent_revision(&self) -> u64 {
+        self.widget_state
+            .borrow()
+            .panel_stacks()
+            .persistent_revision()
+    }
+
+    /// 取出指定面板栈最近一次激活的宿主自定义右键菜单项 `(target_panel_id, menu_item_id)`。
+    pub fn take_panel_stack_host_menu_action(
+        &mut self,
+        stack_key: u64,
+    ) -> Option<(String, String)> {
+        self.widget_state
+            .borrow_mut()
+            .get_mut::<PanelStackRuntimeState>(stack_key)
+            .and_then(|ps| ps.pending_host_menu_action.take())
+    }
+
+    /// 零脏标取消所有活跃面板栈的待决按下或活跃拖拽会话，并释放拖拽锁与边缘滚屏。
+    pub(crate) fn cancel_active_panel_stack_drag(&mut self) -> bool {
+        let active_keys: Vec<u64> = self.active_panel_stacks.borrow().clone();
+        if active_keys.is_empty() {
+            return false;
+        }
+        let mut any_cancelled = false;
+        let mut was_dragging = false;
+        {
+            let mut store = self.widget_state.borrow_mut();
+            let mut header_keys_to_clear = Vec::new();
+            for stack_key in &active_keys {
+                if let Some(ps) = store.get_mut::<PanelStackRuntimeState>(*stack_key) {
+                    if unbound_widgets::is_panel_stack_dragging(&ps.state) {
+                        was_dragging = true;
+                    }
+                    if ps.state.cancel_drag() {
+                        any_cancelled = true;
+                        header_keys_to_clear.extend(ps.header_main_keys.keys().copied());
+                    }
+                }
+            }
+            for hk in header_keys_to_clear {
+                if let Some(hst) = store.get_mut::<unbound_widgets::PanelStackHeaderState>(hk) {
+                    *hst = unbound_widgets::PanelStackHeaderState::default();
+                }
+            }
+        }
+        if was_dragging {
+            let _ = self.cancel_item_reorder();
+            self.clear_edge_autoscroll();
+        }
+        any_cancelled
+    }
+
+    #[inline]
+    fn panel_stack_now_ms(&self) -> u64 {
+        (self.time.max(0.0) * 1000.0).round() as u64
+    }
+
+    fn try_panel_stack_pointer_down(&mut self, pos: Vec2, button: PointerButton) {
+        if button != PointerButton::Left {
+            return;
+        }
+        // 隔离边界 2：原生外拖悬停或出站外拖期间禁止启动面板栈按压/拖拽。
+        if self.external_drag_hover_active || self.outbound_drag_active {
+            return;
+        }
+        if !matches!(
+            self.drag_arbitrator.active(),
+            unbound_workspace::ActiveDragKind::None
+        ) {
+            return;
+        }
+        let Some(hit) = self.router.pick(pos) else {
+            return;
+        };
+        let active_keys: Vec<u64> = self.active_panel_stacks.borrow().clone();
+        if active_keys.is_empty() {
+            return;
+        }
+        let modifiers = self.current_pointer_modifiers();
+        let now_ms = self.panel_stack_now_ms();
+        let mut store = self.widget_state.borrow_mut();
+        for stack_key in active_keys {
+            if let Some(ps) = store.get_mut::<PanelStackRuntimeState>(stack_key)
+                && let Some(panel_id) = ps.header_main_keys.get(&hit.node).cloned()
+            {
+                let items = ps.items.clone();
+                let allow_reorder = ps.allow_reorder;
+                let _ = ps.state.begin_header_press_at(
+                    &panel_id,
+                    pos,
+                    modifiers,
+                    allow_reorder,
+                    &items,
+                    now_ms,
+                );
+                break;
+            }
+        }
+    }
+
+    fn try_panel_stack_pointer_move(&mut self, pos: Vec2) -> Option<DirtyFlags> {
+        let active_keys: Vec<u64> = self.active_panel_stacks.borrow().clone();
+        if active_keys.is_empty() {
+            return None;
+        }
+        // 隔离边界 2：外拖活跃时立即零脏标取消任何在途拖拽。
+        if self.external_drag_hover_active || self.outbound_drag_active {
+            if self.cancel_active_panel_stack_drag() {
+                self.force_rebuild = true;
+                let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                self.mark(dirty);
+                return Some(dirty);
+            }
+            return None;
+        }
+
+        // 查找当前持有待决按下或活跃拖拽的面板栈。
+        let mut candidate = None;
+        {
+            let store = self.widget_state.borrow();
+            for stack_key in &active_keys {
+                if let Some(ps) = store.get::<PanelStackRuntimeState>(*stack_key)
+                    && (ps.state.drag.is_pending()
+                        || unbound_widgets::is_panel_stack_dragging(&ps.state))
+                {
+                    let rects: Vec<(String, Rect)> = ps
+                        .ordered_item_keys
+                        .iter()
+                        .filter_map(|(pid, item_key)| {
+                            self.widget_rect(*item_key).map(|r| (pid.clone(), r))
+                        })
+                        .collect();
+                    candidate = Some((*stack_key, ps.scroll_key, rects));
+                    break;
+                }
+            }
+        }
+        let (stack_key, scroll_key, panel_rects) = candidate?;
+
+        let now_ms = self.panel_stack_now_ms();
+        let (update, is_dragging, source_id_opt) = {
+            let mut store = self.widget_state.borrow_mut();
+            let ps = store.get_mut::<PanelStackRuntimeState>(stack_key)?;
+            let upd = ps.state.update_header_drag_at(pos, &panel_rects, now_ms);
+            let dragging = unbound_widgets::is_panel_stack_dragging(&ps.state);
+            let sid = ps.state.drag.source_id().map(ToOwned::to_owned);
+            (upd, dragging, sid)
+        };
+
+        if matches!(
+            update,
+            unbound_widgets::reorder::DragUpdate::StartedDragging
+        ) && let Some(item_id) = source_id_opt
+        {
+            let item_num = unbound_widgets::stable_reorder_item_id(&item_id);
+            if self.begin_item_reorder(stack_key, item_num).is_err() {
+                let _ = self.cancel_active_panel_stack_drag();
+                self.force_rebuild = true;
+                let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                self.mark(dirty);
+                return Some(dirty);
+            }
+        }
+
+        if is_dragging {
+            // 隔离边界 3：Dragging 期间独占指针捕获，绝不向任何 body 派发悬停/拖放事件。
+            self.ctx.hovered = None;
+            self.ctx.hovered_ancestors.clear();
+            if let Some(viewport) = self.widget_rect(scroll_key) {
+                let mut lease = EdgeAutoScrollLease::new(
+                    scroll_key,
+                    viewport,
+                    pos,
+                    unbound_widgets::EdgeScrollAxes::VERTICAL,
+                );
+                lease.config.edge_margin_dp = PANEL_STACK_EDGE_AUTOSCROLL_MARGIN_DP;
+                self.set_edge_autoscroll(Some(lease));
+            }
+            self.force_rebuild = true;
+            let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+            self.mark(dirty);
+            return Some(dirty);
+        }
+
+        None
+    }
+
+    fn try_panel_stack_pointer_up(
+        &mut self,
+        pos: Vec2,
+        button: PointerButton,
+    ) -> Option<DirtyFlags> {
+        if button != PointerButton::Left {
+            return None;
+        }
+        let active_keys: Vec<u64> = self.active_panel_stacks.borrow().clone();
+        if active_keys.is_empty() {
+            return None;
+        }
+
+        let policy = self.ctx.motion_policy;
+        let now_ms = self.panel_stack_now_ms();
+        let mut anim_stack: Option<u64> = None;
+        let mut handled: Option<(u64, bool, Option<u64>)> = None;
+        {
+            let mut store = self.widget_state.borrow_mut();
+            let mut header_keys_to_clear = Vec::new();
+            let mut committed_sync: Option<(u64, UiStateScope, PersistedPanelStackState)> = None;
+
+            for stack_key in active_keys {
+                if let Some(ps) = store.get_mut::<PanelStackRuntimeState>(stack_key) {
+                    let was_dragging = unbound_widgets::is_panel_stack_dragging(&ps.state);
+                    let source_num = ps
+                        .state
+                        .drag
+                        .source_id()
+                        .map(unbound_widgets::stable_reorder_item_id);
+
+                    // 非拖拽点击结算：若松手坐标已离开原标题栏主热区，静默取消，绝不误触发折叠或 Alt+Click。
+                    if !was_dragging
+                        && let Some(pending_pid) =
+                            ps.state.pending_press_panel_id().map(ToOwned::to_owned)
+                    {
+                        let released_inside_header = ps
+                            .header_main_keys
+                            .iter()
+                            .find_map(|(hk, pid)| (*pid == pending_pid).then_some(*hk))
+                            .and_then(|hk| self.widget_rect(hk))
+                            .is_some_and(|r| r.contains_point(pos));
+                        if !released_inside_header {
+                            let _ = ps.state.cancel_drag();
+                            header_keys_to_clear.extend(ps.header_main_keys.keys().copied());
+                            handled = Some((stack_key, false, None));
+                            break;
+                        }
+                    }
+
+                    let items = ps.items.clone();
+                    let outcome = ps.state.finish_header_pointer_up_at(&items, now_ms);
+                    let did_handle = was_dragging
+                        || !matches!(outcome, unbound_widgets::PanelStackPointerOutcome::None);
+                    if did_handle {
+                        let anim_out = ps.state.tick_with_policy(0.0, policy, &items);
+                        if anim_out.keep_animating {
+                            anim_stack = Some(stack_key);
+                        }
+                        header_keys_to_clear.extend(ps.header_main_keys.keys().copied());
+                        if let Some((scope, snap)) = ps.take_dirty_persisted() {
+                            committed_sync = Some((stack_key, scope, snap));
+                        }
+                        handled = Some((stack_key, was_dragging, source_num));
+                        break;
+                    }
+                }
+            }
+            for hk in header_keys_to_clear {
+                if let Some(hst) = store.get_mut::<unbound_widgets::PanelStackHeaderState>(hk) {
+                    *hst = unbound_widgets::PanelStackHeaderState::default();
+                }
+            }
+            if let Some((sk, scope, snap)) = committed_sync {
+                let _ = store.panel_stacks_mut().set(sk, &scope, snap);
+            }
+        }
+
+        if let Some(sk) = anim_stack {
+            let mut anims = self.active_content_animations.borrow_mut();
+            if !anims.panel_stacks.contains(&sk) {
+                anims.panel_stacks.push(sk);
+            }
+            anims.has_continuous = true;
+        }
+        let (stack_key, was_dragging, source_num) = handled?;
+        if was_dragging {
+            if let Some(item_num) = source_num {
+                let _ = self.finish_item_reorder(stack_key, item_num);
+            } else {
+                let _ = self.cancel_item_reorder();
+            }
+            self.clear_edge_autoscroll();
+        }
+        // 清理 router 捕获，避免松手落在 body 区域时误触发 body 点击。
+        let _ = self.router.cancel();
+        self.sync_router_context();
+        self.force_rebuild = true;
+        let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+        self.mark(dirty);
+        Some(dirty)
+    }
+
+    fn try_open_panel_stack_context_menu(&mut self, node: u64, pos: Vec2) -> bool {
+        let active_keys: Vec<u64> = self.active_panel_stacks.borrow().clone();
+        if active_keys.is_empty() {
+            return false;
+        }
+        let return_focus = self.ctx.focused_raw();
+        let mut store = self.widget_state.borrow_mut();
+        for stack_key in active_keys {
+            if let Some(ps) = store.get_mut::<PanelStackRuntimeState>(stack_key)
+                && let Some(panel_id) = ps
+                    .header_main_keys
+                    .get(&node)
+                    .or_else(|| ps.header_row_keys.get(&node))
+                    .cloned()
+            {
+                let menu_ctx = ps
+                    .state
+                    .menu_context(&panel_id, ps.allow_reorder, &ps.items);
+                let host_items = ps
+                    .on_context_menu_items
+                    .as_ref()
+                    .map(|hook| hook(&menu_ctx))
+                    .unwrap_or_default();
+                let composed = unbound_widgets::build_panel_stack_context_menu(
+                    &menu_ctx, &ps.labels, host_items,
+                );
+                if ps
+                    .context_menu
+                    .open(pos, node, return_focus, composed)
+                    .is_some()
+                {
+                    ps.context_menu_target_panel = Some(panel_id);
+                    self.force_rebuild = true;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn try_handle_panel_stack_context_menu_action(&mut self, menu: u64, path: &[usize]) -> bool {
+        let active_keys: Vec<u64> = self.active_panel_stacks.borrow().clone();
+        if active_keys.is_empty() {
+            return false;
+        }
+        let policy = self.ctx.motion_policy;
+        let mut anim_stack: Option<u64> = None;
+        let mut host_callback: Option<(PanelStackHostMenuActionCallback, String, String)> = None;
+        let mut absorbed_builtin = false;
+        {
+            let mut store = self.widget_state.borrow_mut();
+            let mut committed_sync: Option<(u64, UiStateScope, PersistedPanelStackState)> = None;
+            for stack_key in active_keys {
+                if let Some(ps) = store.get_mut::<PanelStackRuntimeState>(stack_key)
+                    && ps.context_menu_owner_key == menu
+                    && ps.context_menu.is_open()
+                {
+                    let token = ps.context_menu.session_token();
+                    let Some(interaction) = ps.context_menu.activate_by_path(path, token) else {
+                        break;
+                    };
+                    let item_id = match interaction {
+                        unbound_widgets::MenuInteraction::Activated { id, .. }
+                        | unbound_widgets::MenuInteraction::Toggled { id, .. } => {
+                            id.as_str().to_owned()
+                        }
+                        _ => break,
+                    };
+                    let target_panel_id = ps.context_menu_target_panel.clone().unwrap_or_default();
+                    if let Some(builtin) =
+                        unbound_widgets::PanelStackMenuAction::from_menu_id(&item_id)
+                    {
+                        let items = ps.items.clone();
+                        let _ = ps
+                            .state
+                            .apply_menu_action(builtin, &target_panel_id, &items);
+                        let anim_out = ps.state.tick_with_policy(0.0, policy, &items);
+                        if anim_out.keep_animating {
+                            anim_stack = Some(stack_key);
+                        }
+                        if let Some((scope, snap)) = ps.take_dirty_persisted() {
+                            committed_sync = Some((stack_key, scope, snap));
+                        }
+                        // 保活开关行（Single-Expand Mode）原地刷新菜单项，保持菜单开启且同步最新状态。
+                        if builtin == unbound_widgets::PanelStackMenuAction::ToggleExclusiveMode
+                            && ps.context_menu.is_open()
+                        {
+                            let next_ctx =
+                                ps.state
+                                    .menu_context(&target_panel_id, ps.allow_reorder, &items);
+                            let host_items = ps
+                                .on_context_menu_items
+                                .as_ref()
+                                .map(|hook| hook(&next_ctx))
+                                .unwrap_or_default();
+                            let rebuilt = unbound_widgets::build_panel_stack_context_menu(
+                                &next_ctx, &ps.labels, host_items,
+                            );
+                            let _ = ps.context_menu.patch_items(token, rebuilt);
+                        } else if !ps.context_menu.is_open() {
+                            ps.context_menu_target_panel = None;
+                        }
+                        absorbed_builtin = true;
+                        self.force_rebuild = true;
+                    } else {
+                        ps.pending_host_menu_action =
+                            Some((target_panel_id.clone(), item_id.clone()));
+                        if let Some(cb) = ps.on_context_menu_action.clone() {
+                            host_callback = Some((cb, target_panel_id, item_id));
+                        }
+                        if !ps.context_menu.is_open() {
+                            ps.context_menu_target_panel = None;
+                        }
+                        self.force_rebuild = true;
+                    }
+                    break;
+                }
+            }
+            if let Some((sk, scope, snap)) = committed_sync {
+                let _ = store.panel_stacks_mut().set(sk, &scope, snap);
+            }
+        }
+        if let Some(sk) = anim_stack {
+            let mut anims = self.active_content_animations.borrow_mut();
+            if !anims.panel_stacks.contains(&sk) {
+                anims.panel_stacks.push(sk);
+            }
+            anims.has_continuous = true;
+        }
+        if let Some((cb, target_panel_id, item_id)) = host_callback {
+            cb(&target_panel_id, &item_id);
+        }
+        absorbed_builtin
+    }
+
+    fn try_dismiss_panel_stack_context_menu(&mut self, node: u64) -> bool {
+        let active_keys: Vec<u64> = self.active_panel_stacks.borrow().clone();
+        if active_keys.is_empty() {
+            return false;
+        }
+        let mut store = self.widget_state.borrow_mut();
+        for stack_key in active_keys {
+            if let Some(ps) = store.get_mut::<PanelStackRuntimeState>(stack_key)
+                && ps.context_menu_owner_key == node
+                && ps.context_menu.is_open()
+            {
+                let _ = ps
+                    .context_menu
+                    .dismiss(unbound_widgets::ContextMenuDismissReason::ClickOutside);
+                ps.context_menu_target_panel = None;
+                self.force_rebuild = true;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn drain_panel_stack_header_action(&mut self, header_key: u64) -> DirtyFlags {
+        let action = {
+            let mut store = self.widget_state.borrow_mut();
+            store
+                .get_mut::<unbound_widgets::PanelStackHeaderState>(header_key)
+                .and_then(unbound_widgets::PanelStackHeaderState::take_action)
+        };
+        let Some(action) = action else {
+            return DirtyFlags::NONE;
+        };
+        let active_keys: Vec<u64> = self.active_panel_stacks.borrow().clone();
+        if active_keys.is_empty() {
+            return DirtyFlags::NONE;
+        }
+        match action {
+            unbound_widgets::PanelStackHeaderAction::CancelDrag => {
+                if self.cancel_active_panel_stack_drag() {
+                    self.force_rebuild = true;
+                    return DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                }
+                return DirtyFlags::NONE;
+            }
+            unbound_widgets::PanelStackHeaderAction::OpenContextMenu(pos) => {
+                let anchor = if pos == Vec2::ZERO {
+                    self.widget_rect(header_key)
+                        .map_or(pos, |r| Vec2::new(r.origin.x + 8.0, r.max().y))
+                } else {
+                    pos
+                };
+                if self.try_open_panel_stack_context_menu(header_key, anchor) {
+                    return DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                }
+                return DirtyFlags::NONE;
+            }
+            _ => {}
+        }
+
+        let policy = self.ctx.motion_policy;
+        let mut anim_stack: Option<u64> = None;
+        let mut changed = false;
+        let mut keep_focus_header = false;
+        {
+            let mut store = self.widget_state.borrow_mut();
+            let mut committed_sync: Option<(u64, UiStateScope, PersistedPanelStackState)> = None;
+            for stack_key in active_keys {
+                if let Some(ps) = store.get_mut::<PanelStackRuntimeState>(stack_key)
+                    && let Some(panel_id) = ps.header_main_keys.get(&header_key).cloned()
+                {
+                    let items = ps.items.clone();
+                    let allow_reorder = ps.allow_reorder;
+                    let labels = ps.labels.clone();
+                    match action {
+                        unbound_widgets::PanelStackHeaderAction::Toggle => {
+                            changed = ps.state.toggle_panel(&panel_id, &items);
+                        }
+                        unbound_widgets::PanelStackHeaderAction::SoloOrInvert => {
+                            changed = ps.state.solo_or_invert_toggle(&panel_id, &items);
+                        }
+                        unbound_widgets::PanelStackHeaderAction::Reorder(dir) => {
+                            changed = ps.state.reorder_keyboard(
+                                &panel_id,
+                                dir,
+                                allow_reorder,
+                                &items,
+                                &labels,
+                            );
+                            if changed {
+                                keep_focus_header = true;
+                            }
+                        }
+                        unbound_widgets::PanelStackHeaderAction::CancelDrag
+                        | unbound_widgets::PanelStackHeaderAction::OpenContextMenu(_) => {}
+                    }
+                    if changed {
+                        let anim_out = ps.state.tick_with_policy(0.0, policy, &items);
+                        if anim_out.keep_animating {
+                            anim_stack = Some(stack_key);
+                        }
+                    }
+                    if let Some((scope, snap)) = ps.take_dirty_persisted() {
+                        committed_sync = Some((stack_key, scope, snap));
+                    }
+                    break;
+                }
+            }
+            if let Some((sk, scope, snap)) = committed_sync {
+                let _ = store.panel_stacks_mut().set(sk, &scope, snap);
+            }
+        }
+        if let Some(sk) = anim_stack {
+            let mut anims = self.active_content_animations.borrow_mut();
+            if !anims.panel_stacks.contains(&sk) {
+                anims.panel_stacks.push(sk);
+            }
+            anims.has_continuous = true;
+        }
+        if keep_focus_header {
+            self.ctx.request_focus = Some((header_key, FocusCause::Programmatic));
+        }
+        if changed {
+            self.force_rebuild = true;
+            DirtyFlags::LAYOUT | DirtyFlags::PAINT
+        } else {
+            DirtyFlags::NONE
+        }
     }
 
     /// 释放指定作用域并级联清理 `WidgetStateStore` 冻结态及其关联的全部 `UiStateScope::Scoped` 弹窗尺寸。
@@ -33701,7 +34845,8 @@ impl<A: Application> AppRuntime<A> {
                                 };
                                 let mut store = self.widget_state.borrow_mut();
                                 let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(prev_key)
-                                    .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64);
+                                    .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64)
+                                    .with_modifiers(self.current_pointer_modifiers());
                                 let changed = prev_widget
                                     .reduce_erased(
                                         prev_key,
@@ -33730,7 +34875,8 @@ impl<A: Application> AppRuntime<A> {
                         let w_evt = unbound_widgets::WidgetInputEvent::PointerMove { pos: *pos };
                         let mut store = self.widget_state.borrow_mut();
                         let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(target_key)
-                            .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64);
+                            .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64)
+                            .with_modifiers(self.current_pointer_modifiers());
                         let changed = widget
                             .reduce_erased(target_key, rect, &w_evt, &reduce_ctx, &mut store)
                             .consumed;
@@ -33915,7 +35061,8 @@ impl<A: Application> AppRuntime<A> {
                                 let sub_key = (*target_key != owner_key).then_some(*target_key);
                                 let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
                                     .with_sub_key(sub_key)
-                                    .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64);
+                                    .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64)
+                                    .with_modifiers(self.current_pointer_modifiers());
                                 let reduce_outcome = widget.reduce_erased(
                                     owner_key,
                                     rect,
@@ -33966,7 +35113,8 @@ impl<A: Application> AppRuntime<A> {
                         let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
                         let mut store = self.widget_state.borrow_mut();
                         let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(*node)
-                            .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64);
+                            .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64)
+                            .with_modifiers(self.current_pointer_modifiers());
                         let changed = widget
                             .reduce_erased(*node, rect, &w_evt, &reduce_ctx, &mut store)
                             .consumed;
@@ -33994,7 +35142,8 @@ impl<A: Application> AppRuntime<A> {
                 {
                     let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
                     let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
-                        .with_sub_key((*node != owner_key).then_some(*node));
+                        .with_sub_key((*node != owner_key).then_some(*node))
+                        .with_modifiers(self.current_pointer_modifiers());
                     let mut store = self.widget_state.borrow_mut();
                     let changed = widget
                         .reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store)
@@ -34019,7 +35168,8 @@ impl<A: Application> AppRuntime<A> {
                     {
                         let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
                         let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
-                            .with_sub_key((*node != owner_key).then_some(*node));
+                            .with_sub_key((*node != owner_key).then_some(*node))
+                            .with_modifiers(self.current_pointer_modifiers());
                         let mut store = self.widget_state.borrow_mut();
                         let changed = widget
                             .reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store)
@@ -34076,7 +35226,8 @@ impl<A: Application> AppRuntime<A> {
                         let sub_key = (*target_key != owner_key).then_some(*target_key);
                         let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
                             .with_sub_key(sub_key)
-                            .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64);
+                            .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64)
+                            .with_modifiers(self.current_pointer_modifiers());
                         let mut store = self.widget_state.borrow_mut();
                         let reduce_outcome =
                             widget.reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store);
@@ -34110,7 +35261,8 @@ impl<A: Application> AppRuntime<A> {
                     && let Some((rect, widget)) = self.mounted_widgets.get(&route.host_key).cloned()
                 {
                     let w_evt = unbound_widgets::WidgetInputEvent::Wheel { delta: *delta };
-                    let reduce_ctx = route.to_reduce_ctx(false);
+                    let reduce_ctx =
+                        route.to_reduce_ctx_with_modifiers(false, self.current_pointer_modifiers());
                     let mut store = self.widget_state.borrow_mut();
                     let reduce_outcome =
                         widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
@@ -34136,7 +35288,8 @@ impl<A: Application> AppRuntime<A> {
                     && let Some((rect, widget)) = self.mounted_widgets.get(&route.host_key).cloned()
                 {
                     let w_evt = unbound_widgets::WidgetInputEvent::TextInput(text.clone());
-                    let reduce_ctx = route.to_reduce_ctx(false);
+                    let reduce_ctx =
+                        route.to_reduce_ctx_with_modifiers(false, self.current_pointer_modifiers());
                     let mut store = self.widget_state.borrow_mut();
                     let reduce_outcome =
                         widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
@@ -34163,6 +35316,11 @@ impl<A: Application> AppRuntime<A> {
             } => {
                 // 兼容直接调用 `runtime.dispatch(AppEvent::Key(Escape))` 的路径：
                 // 正常键盘入口已由 `OverlayManager::handle_escape` 统一退栈并短路。
+                if *pressed && *key == AppKey::Escape && self.cancel_active_panel_stack_drag() {
+                    self.force_rebuild = true;
+                    widget_dirty = widget_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                    widget_consumed = true;
+                }
                 if *pressed
                     && *key == AppKey::Escape
                     && (self.external_drag_hover_active
@@ -34205,7 +35363,10 @@ impl<A: Application> AppRuntime<A> {
                     if !*pressed {
                         let chord = key.chord(*modifiers);
                         let w_evt = unbound_widgets::WidgetInputEvent::KeyUp(chord);
-                        let reduce_ctx = route.to_reduce_ctx(false);
+                        let reduce_ctx = route.to_reduce_ctx_with_modifiers(
+                            false,
+                            Self::pointer_modifiers_from(*modifiers),
+                        );
                         let mut store = self.widget_state.borrow_mut();
                         let reduce_outcome =
                             widget.reduce_erased(target_key, rect, &w_evt, &reduce_ctx, &mut store);
@@ -34258,7 +35419,10 @@ impl<A: Application> AppRuntime<A> {
                                     id: m.action,
                                     phase: m.phase,
                                 };
-                                let reduce_ctx = route.to_reduce_ctx(self.ctx.is_key_repeat());
+                                let reduce_ctx = route.to_reduce_ctx_with_modifiers(
+                                    self.ctx.is_key_repeat(),
+                                    Self::pointer_modifiers_from(*modifiers),
+                                );
                                 let mut store = self.widget_state.borrow_mut();
                                 let reduce_outcome = widget.reduce_erased(
                                     target_key,
@@ -34281,6 +35445,8 @@ impl<A: Application> AppRuntime<A> {
                                         Some((target_key, route.active_sub_key, intent));
                                 }
                                 if reduce_outcome.consumed {
+                                    widget_dirty = widget_dirty
+                                        .merge(self.drain_panel_stack_header_action(target_key));
                                     if pending_widget_intent.is_none()
                                         && self.sync_form_binding(target_key)
                                     {
@@ -34297,7 +35463,10 @@ impl<A: Application> AppRuntime<A> {
                         if !clipboard_handled {
                             let chord = key.chord(*modifiers);
                             let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
-                            let reduce_ctx = route.to_reduce_ctx(self.ctx.is_key_repeat());
+                            let reduce_ctx = route.to_reduce_ctx_with_modifiers(
+                                self.ctx.is_key_repeat(),
+                                Self::pointer_modifiers_from(*modifiers),
+                            );
                             let mut store = self.widget_state.borrow_mut();
                             let reduce_outcome = widget.reduce_erased(
                                 target_key,
@@ -34335,6 +35504,8 @@ impl<A: Application> AppRuntime<A> {
                                 }
                                 widget_consumed = true;
                             } else if changed {
+                                widget_dirty = widget_dirty
+                                    .merge(self.drain_panel_stack_header_action(target_key));
                                 if pending_widget_intent.is_none()
                                     && self.sync_form_binding(target_key)
                                 {
@@ -34368,7 +35539,8 @@ impl<A: Application> AppRuntime<A> {
                         None
                     };
                     if let Some(w_evt) = w_evt {
-                        let reduce_ctx = route.to_reduce_ctx(false);
+                        let reduce_ctx = route
+                            .to_reduce_ctx_with_modifiers(false, self.current_pointer_modifiers());
                         let mut store = self.widget_state.borrow_mut();
                         let reduce_outcome = widget.reduce_erased(
                             route.host_key,
@@ -34399,8 +35571,24 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
             }
+            AppEvent::ContextMenuAction { menu, path } => {
+                if self.try_handle_panel_stack_context_menu_action(*menu, path) {
+                    widget_dirty = widget_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                    widget_consumed = true;
+                    nav_context_menu_absorbed = true;
+                }
+            }
+            AppEvent::OverlayDismissed { node } => {
+                if self.try_dismiss_panel_stack_context_menu(*node) {
+                    widget_dirty = widget_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                }
+            }
             AppEvent::ContextMenu { node, pos } => {
-                if let Some(owner_key) = self.resolve_mounted_widget_key(*node)
+                if self.try_open_panel_stack_context_menu(*node, *pos) {
+                    widget_dirty = widget_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                    widget_consumed = true;
+                    nav_context_menu_absorbed = true;
+                } else if let Some(owner_key) = self.resolve_mounted_widget_key(*node)
                     && let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned()
                     && let Some(nav_desc) = widget
                         .as_any()

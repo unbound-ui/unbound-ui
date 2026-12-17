@@ -749,6 +749,35 @@ impl WidgetTickOutcome {
     }
 }
 
+/// 指针与键盘交互共享的轻量修饰键状态快照（ADR-0141）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PointerModifiers {
+    /// Shift 键是否按下。
+    pub shift: bool,
+    /// Ctrl 键是否按下。
+    pub ctrl: bool,
+    /// Alt 键是否按下。
+    pub alt: bool,
+    /// Meta（Win / Command）键是否按下。
+    pub meta: bool,
+}
+
+impl PointerModifiers {
+    /// 无修饰键按下的常量快照。
+    pub const NONE: Self = Self {
+        shift: false,
+        ctrl: false,
+        alt: false,
+        meta: false,
+    };
+
+    /// 判断当前是否没有任何修饰键按下。
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        !self.shift && !self.ctrl && !self.alt && !self.meta
+    }
+}
+
 /// 传递给 [`UiWidget::reduce`] 的只读路由与输入上下文。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WidgetReduceCtx {
@@ -760,6 +789,8 @@ pub struct WidgetReduceCtx {
     pub is_key_repeat: bool,
     /// 当前事件的单调时间戳（毫秒），供重排守卫等时钟驱动状态机消费。
     pub now_ms: u64,
+    /// 当前事件派发时的全局修饰键状态（由运行时从 `current_modifiers` 注入，惠及全部指针与命令事件）。
+    pub modifiers: PointerModifiers,
 }
 
 impl WidgetReduceCtx {
@@ -771,6 +802,7 @@ impl WidgetReduceCtx {
             active_sub_key: None,
             is_key_repeat: false,
             now_ms: 0,
+            modifiers: PointerModifiers::NONE,
         }
     }
 
@@ -792,6 +824,13 @@ impl WidgetReduceCtx {
     #[must_use]
     pub const fn with_now_ms(mut self, now_ms: u64) -> Self {
         self.now_ms = now_ms;
+        self
+    }
+
+    /// 注入当前事件派发时的全局修饰键快照。
+    #[must_use]
+    pub const fn with_modifiers(mut self, modifiers: PointerModifiers) -> Self {
+        self.modifiers = modifiers;
         self
     }
 }

@@ -404,6 +404,10 @@ pub struct GalleryApp {
     menu: unbound_widgets::context_menu::ContextMenuState,
     /// 打开菜单的编辑器。
     menu_owner: Option<EditorId>,
+    /// 打开 `PanelStack` 标题栏右键菜单的目标面板 ID。
+    panel_stack_menu_target: Option<String>,
+    /// 当前是否按住 `Alt` 修饰键（供 `PanelStack` 的 `Alt + Left Click` 独奏/反转使用）。
+    alt_held: bool,
     /// 等待宿主执行的剪贴板动作。
     pending_clipboard: Option<ClipboardRequest>,
     /// 正在拖拽选择文本的编辑器及其命中节点。
@@ -638,6 +642,8 @@ impl GalleryApp {
             pending_blur: false,
             menu: unbound_widgets::context_menu::ContextMenuState::default(),
             menu_owner: None,
+            panel_stack_menu_target: None,
+            alt_held: false,
             pending_clipboard: None,
             drag_editor: None,
             clipboard_has_text: false,
@@ -1206,10 +1212,43 @@ impl GalleryApp {
     /// 绝不在菜单打开时主动做词选：点击位于选区之外时折叠选区并把插入符移到点击处；
     /// 位于选区内时保留选区；没有选区时只移动插入符。
     ///
+    /// 更新当前 `Alt` 修饰键按住态（由运行时键盘事件同步）。
+    pub fn set_alt_held(&mut self, held: bool) {
+        self.alt_held = held;
+    }
+
     pub fn open_editor_menu(&mut self, target: Target, position: Vec2, clipboard_has_text: bool) {
+        if let Target::Demo(page, card, part) = target
+            && page == PageId::DragDrop.index() as u8
+            && card == pages::layout::PANEL_STACK_CARD
+        {
+            let ordered = self.state.demo.panel_stack.ordered_items();
+            let panel_idx = if (pages::layout::PANEL_STACK_HEADER_BASE
+                ..pages::layout::PANEL_STACK_HEADER_BASE + 10)
+                .contains(&part)
+            {
+                Some((part - pages::layout::PANEL_STACK_HEADER_BASE) as usize)
+            } else if (pages::layout::PANEL_STACK_TRAILING_ADD_BASE
+                ..pages::layout::PANEL_STACK_TRAILING_ADD_BASE + 10)
+                .contains(&part)
+            {
+                Some((part - pages::layout::PANEL_STACK_TRAILING_ADD_BASE) as usize)
+            } else {
+                None
+            };
+            if let Some(item) = panel_idx.and_then(|idx| ordered.get(idx)) {
+                let node = target::id(target);
+                self.menu_owner = None;
+                self.panel_stack_menu_target = Some(item.id.clone());
+                self.menu.open_at(position, node, Some(node));
+                self.state.bump();
+                return;
+            }
+        }
         let Some(id) = Self::editor_for_target(target) else {
             return;
         };
+        self.panel_stack_menu_target = None;
         self.clipboard_has_text = clipboard_has_text;
         let node = target::id(target);
         self.focus_editor(id, node);
@@ -1253,6 +1292,23 @@ impl GalleryApp {
     fn editor_menu_desc(&self) -> Option<unbound_widgets::menu::MenuDesc> {
         use unbound_widgets::menu::{MenuDesc, MenuItem};
 
+        if let Some(target_id) = self.panel_stack_menu_target.as_deref() {
+            let demo = &self.state.demo.panel_stack;
+            let labels =
+                unbound_widgets::panel_stack::PanelStackLabels::for_locale(self.state.locale);
+            let menu_ctx = demo.stack.menu_context(target_id, true, &demo.items);
+            let host_items = vec![
+                MenuItem::action("Add Layer Item")
+                    .with_id(pages::layout::PANEL_STACK_HOST_ADD_LAYER),
+                MenuItem::action("Inspect Panel").with_id(pages::layout::PANEL_STACK_HOST_INSPECT),
+            ];
+            let items = unbound_widgets::panel_stack::build_panel_stack_context_menu(
+                &menu_ctx, &labels, host_items,
+            );
+            let desc = MenuDesc::new(Rect::new(0.0, 0.0, 232.0, 0.0), items);
+            return Some(self.menu.desc_at(desc, self.layout.viewport));
+        }
+
         let id = self.menu_owner?;
         let edit = self.editor_edit(id);
         let has_selection = edit.selection().is_some();
@@ -1282,6 +1338,45 @@ impl GalleryApp {
     /// 激活上下文菜单项。
     fn activate_editor_menu_item(&mut self, index: usize) {
         use unbound_widgets::text_input::TextInputEvent;
+        if let Some(target_id) = self.panel_stack_menu_target.clone() {
+            if let Some(desc) = self.editor_menu_desc()
+                && let Some(item) = desc.items.get(index)
+                && !item.disabled
+            {
+                let item_id = item.id.as_ref().map(|id| id.0.as_str()).unwrap_or_default();
+                let keep_open = item.keep_open;
+                if let Some(action) =
+                    unbound_widgets::panel_stack::PanelStackMenuAction::from_menu_id(item_id)
+                {
+                    let items = self.state.demo.panel_stack.items.clone();
+                    let _ = self
+                        .state
+                        .demo
+                        .panel_stack
+                        .stack
+                        .apply_menu_action(action, &target_id, &items);
+                    let excl = self.state.demo.panel_stack.stack.exclusive_mode;
+                    self.state.set_knob(
+                        PageId::DragDrop,
+                        pages::layout::PANEL_STACK_CARD as usize,
+                        2,
+                        if excl { 1.0 } else { 0.0 },
+                    );
+                    self.state.demo.panel_stack.last_action = format!("Menu: {action:?}");
+                } else if item_id == pages::layout::PANEL_STACK_HOST_ADD_LAYER {
+                    self.state.demo.panel_stack.add_trailing_item("layers");
+                } else if item_id == pages::layout::PANEL_STACK_HOST_INSPECT {
+                    self.state.demo.panel_stack.last_action =
+                        format!("Host action: Inspect '{target_id}'");
+                }
+                if !keep_open {
+                    self.close_editor_menu(unbound_widgets::context_menu::ContextClose::Selection);
+                } else {
+                    self.state.bump();
+                }
+            }
+            return;
+        }
         let Some(id) = self.menu_owner else {
             return;
         };
@@ -1313,6 +1408,7 @@ impl GalleryApp {
     fn close_editor_menu(&mut self, reason: unbound_widgets::context_menu::ContextClose) {
         self.menu.close(reason);
         self.menu_owner = None;
+        self.panel_stack_menu_target = None;
         self.state.bump();
     }
 
@@ -2937,6 +3033,23 @@ impl GalleryApp {
             self.state.demo.drag_position = Some(position);
             self.state.bump();
         }
+        if self.state.demo.panel_stack.stack.drag.is_pending()
+            || self.state.demo.panel_stack.stack.drag.is_dragging()
+        {
+            let rects = self.state.demo.panel_stack.panel_rects.borrow().clone();
+            let now_ms = self.clock_ms();
+            let _ = self
+                .state
+                .demo
+                .panel_stack
+                .stack
+                .update_header_drag_at(position, &rects, now_ms);
+            if self.state.demo.panel_stack.stack.drag.is_dragging() {
+                self.state.demo.panel_stack.last_action =
+                    "Reordering panel (Esc to cancel)".to_owned();
+            }
+            self.state.bump();
+        }
         if self.state.demo.curve_editor.active().is_some() {
             if let Some(rect) = demo_rect(self, PageId::Springs, 1, 1) {
                 let point = CurveEditorDesc::new(rect).from_screen(position);
@@ -3834,6 +3947,13 @@ impl GalleryApp {
                     }
                 }
             }
+            return;
+        }
+        if matches!(key, PlatformKey::Named(name) if name == "Escape")
+            && self.state.demo.panel_stack.stack.cancel_drag()
+        {
+            self.state.demo.panel_stack.last_action = "Drag cancelled (Esc, zero-dirty)".to_owned();
+            self.state.bump();
             return;
         }
         if self.state.active_page == PageId::Components && !modifiers.control {
@@ -4830,6 +4950,29 @@ impl GalleryApp {
             self.state.demo.drag_position = Some(position);
             self.state.bump();
         }
+        if page == PageId::DragDrop
+            && card == pages::layout::PANEL_STACK_CARD
+            && (pages::layout::PANEL_STACK_HEADER_BASE..pages::layout::PANEL_STACK_HEADER_BASE + 10)
+                .contains(&part)
+        {
+            let idx = (part - pages::layout::PANEL_STACK_HEADER_BASE) as usize;
+            let ordered = self.state.demo.panel_stack.ordered_items();
+            if let Some(item) = ordered.get(idx) {
+                let items = self.state.demo.panel_stack.items.clone();
+                let modifiers = unbound_widgets::PointerModifiers {
+                    alt: self.alt_held,
+                    ..unbound_widgets::PointerModifiers::default()
+                };
+                let now_ms = self.clock_ms();
+                let _ = self
+                    .state
+                    .demo
+                    .panel_stack
+                    .stack
+                    .begin_header_press_at(&item.id, position, modifiers, true, &items, now_ms);
+                self.state.bump();
+            }
+        }
         if page == PageId::Overlays && card == pages::layout::RESIZABLE_POPUPS_CARD {
             if let Some((is_modal, handle)) = pages::layout::decode_resizable_handle_part(part) {
                 let scope_idx = self.resizable_popups_scope_idx();
@@ -5359,6 +5502,20 @@ impl GalleryApp {
                 }
                 _ => {}
             },
+            PageId::DragDrop if card == pages::layout::PANEL_STACK_CARD => {
+                if (pages::layout::PANEL_STACK_TRAILING_ADD_BASE
+                    ..pages::layout::PANEL_STACK_TRAILING_ADD_BASE + 10)
+                    .contains(&part)
+                {
+                    let idx = (part - pages::layout::PANEL_STACK_TRAILING_ADD_BASE) as usize;
+                    let ordered = self.state.demo.panel_stack.ordered_items();
+                    if let Some(item) = ordered.get(idx) {
+                        let id = item.id.clone();
+                        self.state.demo.panel_stack.add_trailing_item(&id);
+                        self.state.bump();
+                    }
+                }
+            }
             PageId::DragDrop if card == 1 => {
                 use pages::layout::{
                     WS_PART_ADD_TAB, WS_PART_LAUNCH_WORKBENCH, WS_PART_SPACE_BASE,
@@ -5984,6 +6141,48 @@ impl GalleryApp {
             }
             self.state.demo.drag_active = None;
             self.state.demo.drag_position = None;
+            self.state.bump();
+        }
+        if self.state.demo.panel_stack.stack.drag.is_pending()
+            || self.state.demo.panel_stack.stack.drag.is_dragging()
+        {
+            let items = self.state.demo.panel_stack.items.clone();
+            let now_ms = self.clock_ms();
+            let outcome = self
+                .state
+                .demo
+                .panel_stack
+                .stack
+                .finish_header_pointer_up_at(&items, now_ms);
+            match outcome {
+                unbound_widgets::panel_stack::PanelStackPointerOutcome::Toggled { panel_id } => {
+                    self.state.demo.panel_stack.last_action = format!("Toggled '{panel_id}'");
+                }
+                unbound_widgets::panel_stack::PanelStackPointerOutcome::SoloOrInverted {
+                    panel_id,
+                } => {
+                    self.state.demo.panel_stack.last_action =
+                        format!("Alt+Click Solo/Invert '{panel_id}'");
+                    let excl = self.state.demo.panel_stack.stack.exclusive_mode;
+                    self.state.set_knob(
+                        PageId::DragDrop,
+                        pages::layout::PANEL_STACK_CARD as usize,
+                        2,
+                        if excl { 1.0 } else { 0.0 },
+                    );
+                }
+                unbound_widgets::panel_stack::PanelStackPointerOutcome::Dropped {
+                    source_id,
+                    reordered,
+                } => {
+                    self.state.demo.panel_stack.last_action = if reordered {
+                        format!("Reordered '{source_id}'")
+                    } else {
+                        format!("Drag ended '{source_id}' (unchanged)")
+                    };
+                }
+                unbound_widgets::panel_stack::PanelStackPointerOutcome::None => {}
+            }
             self.state.bump();
         }
     }

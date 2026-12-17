@@ -6,6 +6,7 @@
 pub use unbound_theme::{Locale, global_locale, set_global_locale};
 
 use crate::drag_hud::DragHudLabels;
+use crate::panel_stack::PanelStackLabels;
 use crate::path_picker::PathPickerLabels;
 use crate::performance_monitor::PerfStatusLabels;
 use crate::reorder::ReorderMenuLabels;
@@ -1112,6 +1113,79 @@ impl PerfStatusLabels {
     }
 }
 
+impl PanelStackLabels {
+    /// 返回指定 [`Locale`] 对应的面板栈右键菜单与无障碍本地化文案表（7 语种全覆盖）。
+    #[must_use]
+    pub fn for_locale(locale: Locale) -> Self {
+        match locale {
+            Locale::EnUs => Self::default(),
+            Locale::ZhCn => Self {
+                expand_all: "全部展开".to_owned(),
+                collapse_all: "全部折叠".to_owned(),
+                single_expand_mode: "同时只展开一个".to_owned(),
+                reset_order: "重置面板顺序".to_owned(),
+                a11y_expanded: "已展开".to_owned(),
+                a11y_collapsed: "已折叠".to_owned(),
+                a11y_moved_template: "已将 {title} 移至第 {position}/{total} 位".to_owned(),
+            },
+            Locale::ZhTw => Self {
+                expand_all: "全部展開".to_owned(),
+                collapse_all: "全部摺疊".to_owned(),
+                single_expand_mode: "同時僅展開一個".to_owned(),
+                reset_order: "重設面板順序".to_owned(),
+                a11y_expanded: "已展開".to_owned(),
+                a11y_collapsed: "已摺疊".to_owned(),
+                a11y_moved_template: "已將 {title} 移至第 {position}/{total} 位".to_owned(),
+            },
+            Locale::JaJp => Self {
+                expand_all: "すべて展開".to_owned(),
+                collapse_all: "すべて折りたたむ".to_owned(),
+                single_expand_mode: "単一展開モード".to_owned(),
+                reset_order: "パネル順序をリセット".to_owned(),
+                a11y_expanded: "展開済み".to_owned(),
+                a11y_collapsed: "折りたたみ済み".to_owned(),
+                a11y_moved_template: "{title} を {position}/{total} 番目に移動しました".to_owned(),
+            },
+            Locale::KoKr => Self {
+                expand_all: "모두 펼치기".to_owned(),
+                collapse_all: "모두 접기".to_owned(),
+                single_expand_mode: "단일 펼치기 모드".to_owned(),
+                reset_order: "패널 순서 재설정".to_owned(),
+                a11y_expanded: "펼쳐짐".to_owned(),
+                a11y_collapsed: "접힘".to_owned(),
+                a11y_moved_template: "{title}을(를) {position}/{total} 위치로 이동했습니다"
+                    .to_owned(),
+            },
+            Locale::DeDe => Self {
+                expand_all: "Alle erweitern".to_owned(),
+                collapse_all: "Alle reduzieren".to_owned(),
+                single_expand_mode: "Einzel-Erweiterungsmodus".to_owned(),
+                reset_order: "Panel-Reihenfolge zurücksetzen".to_owned(),
+                a11y_expanded: "Erweitert".to_owned(),
+                a11y_collapsed: "Reduziert".to_owned(),
+                a11y_moved_template: "{title} auf Position {position} von {total} verschoben"
+                    .to_owned(),
+            },
+            Locale::FrFr => Self {
+                expand_all: "Tout développer".to_owned(),
+                collapse_all: "Tout réduire".to_owned(),
+                single_expand_mode: "Mode développement unique".to_owned(),
+                reset_order: "Réinitialiser l'ordre des panneaux".to_owned(),
+                a11y_expanded: "Développé".to_owned(),
+                a11y_collapsed: "Réduit".to_owned(),
+                a11y_moved_template: "{title} déplacé en position {position} sur {total}"
+                    .to_owned(),
+            },
+        }
+    }
+
+    /// 读取当前全局激活 [`Locale`] 对应的面板栈本地化文案表。
+    #[must_use]
+    pub fn current() -> Self {
+        Self::for_locale(global_locale())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1168,6 +1242,15 @@ mod tests {
             let perf = PerfStatusLabels::for_locale(locale);
             assert!(!perf.title.is_empty());
             assert!(!perf.footer_hint.is_empty());
+
+            let ps = PanelStackLabels::for_locale(locale);
+            assert!(!ps.expand_all.is_empty());
+            assert!(!ps.collapse_all.is_empty());
+            assert!(!ps.single_expand_mode.is_empty());
+            assert!(!ps.reset_order.is_empty());
+            assert!(ps.a11y_moved_template.contains("{title}"));
+            assert!(ps.a11y_moved_template.contains("{position}"));
+            assert!(ps.a11y_moved_template.contains("{total}"));
         }
 
         // 默认英语表与 Default 严格一致
@@ -1202,6 +1285,10 @@ mod tests {
         assert_eq!(
             PerfStatusLabels::for_locale(Locale::EnUs),
             PerfStatusLabels::default()
+        );
+        assert_eq!(
+            PanelStackLabels::for_locale(Locale::EnUs),
+            PanelStackLabels::default()
         );
     }
 }

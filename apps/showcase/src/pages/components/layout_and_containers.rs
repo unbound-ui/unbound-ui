@@ -51,6 +51,10 @@ use unbound_widgets::layout_transform_control::{
 use unbound_widgets::masonry::AspectRatioBoxDesc;
 use unbound_widgets::multi_split::{MultiSplitDesc, MultiSplitState, emit_multi_split};
 use unbound_widgets::opacity_mask_view::{OpacityMaskViewDesc, emit_opacity_mask_view_with_shaper};
+use unbound_widgets::panel_stack::{
+    DragHandleVisibility, PanelStackDensity, PanelStackHeaderWidget, PanelStackVariant,
+    emit_panel_stack_header,
+};
 use unbound_widgets::primitive;
 use unbound_widgets::property_sizer::{PropertySizerDesc, SizerOrientation, emit_property_sizer};
 use unbound_widgets::relative_panel::{
@@ -64,6 +68,7 @@ use unbound_widgets::settings_expander::{
     SETTINGS_EXPANDER_ITEM_HEIGHT, SettingsExpanderDesc, SettingsExpanderItem,
     shape_and_emit_settings_expander,
 };
+use unbound_widgets::shell::WidgetIcon;
 use unbound_widgets::split_pane::{
     SplitGripStyle, SplitPaneDesc, SplitPaneState, SplitPaneTokens, emit_split_pane,
     emit_split_pane_panes,
@@ -125,6 +130,12 @@ const KNOBS_SETTINGS_EXPANDER: &[KnobSpec] = &[
 const KNOBS_EXPANDER_GROUP: &[KnobSpec] = &[
     KnobSpec::toggle("Exclusive", false),
     KnobSpec::segmented("Open Section", &["First", "Second", "All"], 0),
+];
+
+const KNOBS_PANEL_STACK: &[KnobSpec] = &[
+    KnobSpec::segmented("Variant", &["Sidebar", "Card"], 0),
+    KnobSpec::segmented("Density", &["Compact", "Balanced", "Spacious"], 1),
+    KnobSpec::toggle("Single-Expand", false),
 ];
 
 const KNOBS_SPLIT_VIEW: &[KnobSpec] = &[
@@ -344,6 +355,7 @@ pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
         WidgetCatalogId::Expander => Some(KNOBS_EXPANDER),
         WidgetCatalogId::SettingsExpander => Some(KNOBS_SETTINGS_EXPANDER),
         WidgetCatalogId::ExpanderGroup => Some(KNOBS_EXPANDER_GROUP),
+        WidgetCatalogId::PanelStack => Some(KNOBS_PANEL_STACK),
         WidgetCatalogId::SplitView => Some(KNOBS_SPLIT_VIEW),
         WidgetCatalogId::SplitPane => Some(KNOBS_SPLIT_PANE),
         WidgetCatalogId::MultiSplit => Some(KNOBS_MULTI_SPLIT),
@@ -408,6 +420,9 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
         ),
         WidgetCatalogId::ExpanderGroup => Some(
             "let desc = AccordionDesc::new(rect, sections).exclusive();\nemit_accordion_header(&desc, &accordion, 0, state, &glyphs, AccordionTokens::standard())",
+        ),
+        WidgetCatalogId::PanelStack => Some(
+            "view.panel_stack(ui_key!(\"inspector.panels\"), PanelStackConfig::new(UiStateScope::session(\"inspector\"), ScrollPersistence::Ephemeral)\n    .with_variant(PanelStackVariant::Sidebar)\n    .with_density(PanelStackDensity::Balanced), |stack| {\n    stack.panel_with_trailing(PanelStackItem::new(\"layers\", \"Layers\").with_sizing(PanelSizing::flex()), trailing, body);\n});",
         ),
         WidgetCatalogId::SplitView => Some(
             "let desc = DrawerDesc::new(rect, DrawerSide::Right, 200.0);\nemit_drawer(node, &desc, &DrawerState::new(true), &[], &glyphs, state)",
@@ -909,6 +924,146 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 .disabled(disabled);
             let mut text_ctx = ctx.canvas.text_ctx(1);
             shape_and_emit_settings_expander(node, &desc, state, &mut text_ctx)
+        }
+
+        WidgetCatalogId::PanelStack => {
+            let variant = if ctx.knob(0) >= 0.5 {
+                PanelStackVariant::Card
+            } else {
+                PanelStackVariant::Sidebar
+            };
+            let density = match ctx.knob(1).round().clamp(0.0, 2.0) as usize {
+                0 => PanelStackDensity::Compact,
+                2 => PanelStackDensity::Spacious,
+                _ => PanelStackDensity::Balanced,
+            };
+            let exclusive = ctx.knob_on(2);
+            let active_idx = selected_idx % 3;
+            let header_h = density.header_height();
+            let card_gap = if variant == PanelStackVariant::Card {
+                4.0
+            } else {
+                0.0
+            };
+            let stack_w = stage.size.x.min(520.0);
+            let panels = [
+                (
+                    "properties",
+                    "Properties",
+                    FluentIcon::Settings,
+                    "Intrinsic",
+                    "Transform: (128, 64) · Opacity: 100% · Visible: On",
+                ),
+                (
+                    "layers",
+                    "Scene Layers",
+                    FluentIcon::Layers,
+                    "5",
+                    "Flex list: Main Canvas · HUD Overlay · Grid · Guides · Selection",
+                ),
+                (
+                    "assets",
+                    "Asset Library",
+                    FluentIcon::Folder,
+                    "12",
+                    "Flex list: Fluent Icons · Typography Tokens · Surface Materials",
+                ),
+            ];
+
+            let mut out = WidgetOutput::default();
+            let mut cursor_y = o.y;
+            for (idx, (pid, title, icon, badge, body_copy)) in panels.iter().enumerate() {
+                let expanded = if exclusive {
+                    idx == active_idx
+                } else {
+                    idx != 2 || active_idx == 2
+                };
+                let hdr_node = ctx.part(20 + idx as u16);
+                let hdr_state = ctx.canvas.control_state(hdr_node, false, expanded);
+                let hdr_r = Rect::new(o.x, cursor_y, stack_w, header_h);
+                let desc = PanelStackHeaderWidget::new(*pid, *title, expanded)
+                    .with_icon(WidgetIcon::fluent(*icon))
+                    .with_density(density)
+                    .with_variant(variant)
+                    .with_drag_handle_visibility(DragHandleVisibility::Always)
+                    .with_position_in_set(idx + 1, panels.len());
+                let title_x = hdr_r.origin.x + density.horizontal_padding() + 42.0;
+                let title_r = Rect::new(
+                    title_x,
+                    hdr_r.origin.y,
+                    (hdr_r.size.x - (title_x - hdr_r.origin.x) - 82.0).max(40.0),
+                    hdr_r.size.y,
+                );
+                let (hdr_g, _) = ctx.canvas.layout_text(
+                    title,
+                    title_r,
+                    density.title_font_size(),
+                    AlignX::Start,
+                    AlignY::Center,
+                );
+                let hdr_out = emit_panel_stack_header(hdr_node, &desc, hdr_r, hdr_state, &hdr_g);
+                out.append_child_primitives(hdr_out);
+
+                // 右侧 header_trailing 徽章预览（与左侧折叠热区物理分槽）。
+                let badge_w = 58.0;
+                let badge_r = Rect::new(
+                    hdr_r.max().x - badge_w - 8.0,
+                    hdr_r.origin.y + (hdr_r.size.y - 18.0) * 0.5,
+                    badge_w,
+                    18.0,
+                );
+                out.primitives
+                    .push(primitive::surface(badge_r, 4.0, Token::ACCENT_SOFT, 610));
+                let (bg, _) =
+                    ctx.canvas
+                        .layout_text(badge, badge_r, 10.0, AlignX::Center, AlignY::Center);
+                primitive::glyphs(
+                    &bg,
+                    Token::ACCENT,
+                    612,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
+
+                cursor_y += header_h;
+                if expanded {
+                    let body_h = 44.0;
+                    let body_r = Rect::new(o.x, cursor_y, stack_w, body_h);
+                    if variant == PanelStackVariant::Card {
+                        out.primitives
+                            .push(primitive::surface(body_r, 4.0, Token::CARD_BG, 595));
+                    } else {
+                        out.primitives.push(primitive::surface(
+                            Rect::new(o.x, body_r.max().y - 1.0, stack_w, 1.0),
+                            0.0,
+                            Token::DIVIDER,
+                            596,
+                        ));
+                    }
+                    let (copy_g, _) = ctx.canvas.layout_text(
+                        body_copy,
+                        Rect::new(
+                            body_r.origin.x + 14.0,
+                            body_r.origin.y + 4.0,
+                            (body_r.size.x - 28.0).max(40.0),
+                            body_r.size.y - 8.0,
+                        ),
+                        11.5,
+                        AlignX::Start,
+                        AlignY::Center,
+                    );
+                    primitive::glyphs(
+                        &copy_g,
+                        Token::TEXT_SECONDARY,
+                        602,
+                        &mut out.primitives,
+                        &mut out.payloads,
+                    );
+                    cursor_y += body_h;
+                }
+                cursor_y += card_gap;
+            }
+            out
         }
 
         WidgetCatalogId::ExpanderGroup => {

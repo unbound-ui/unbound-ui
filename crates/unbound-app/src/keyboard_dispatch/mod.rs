@@ -328,6 +328,7 @@ impl<A: Application> AppRuntime<A> {
             is_key_repeat: self.ctx.is_key_repeat(),
             active_sub_key: None,
             now_ms: (self.time.max(0.0) * 1000.0).round() as u64,
+            modifiers: self.current_pointer_modifiers(),
         };
         let (outcome, still_open, highlighted) = {
             let mut store = self.widget_state.borrow_mut();
@@ -432,7 +433,10 @@ impl<A: Application> AppRuntime<A> {
             unbound_input::commands::builtin_contexts::LIST,
         ];
         let matches = self.shortcut_engine.process(shortcut_event, &ctx_refs);
-        let reduce_ctx = route.to_reduce_ctx(self.ctx.is_key_repeat());
+        let reduce_ctx = route.to_reduce_ctx_with_modifiers(
+            self.ctx.is_key_repeat(),
+            self.current_pointer_modifiers(),
+        );
         let (outcome, still_open, highlighted) = {
             let mut store = self.widget_state.borrow_mut();
             let mut outcome = unbound_widgets::WidgetReduceOutcome::ignored();
@@ -701,7 +705,10 @@ impl<A: Application> AppRuntime<A> {
                 phase,
             }
         };
-        let reduce_ctx = route.to_reduce_ctx(self.ctx.is_key_repeat());
+        let reduce_ctx = route.to_reduce_ctx_with_modifiers(
+            self.ctx.is_key_repeat(),
+            self.current_pointer_modifiers(),
+        );
         let outcome = {
             let mut store = self.widget_state.borrow_mut();
             widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store)
@@ -710,6 +717,7 @@ impl<A: Application> AppRuntime<A> {
             return None;
         }
         let mut dirty = DirtyFlags::ALL;
+        dirty = dirty.merge(self.drain_panel_stack_header_action(route.host_key));
         if let Some(intent) = outcome.intent {
             dirty = dirty.merge(self.dispatch_widget_intent(
                 route.host_key,
@@ -875,6 +883,12 @@ impl<A: Application> AppRuntime<A> {
 
         // 浮层与聚焦控件的 Escape 三段降级（含 EscapePolicy::StrongModal 零穿透硬屏障）：
         if pressed && key == AppKey::Escape {
+            if self.cancel_active_panel_stack_drag() {
+                self.force_rebuild = true;
+                let dirty = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                self.mark(dirty);
+                return (dirty, true);
+            }
             let escape_peek = self
                 .overlays
                 .peek_escape_outcome(unbound_widgets::OverlayEscapeFilter::All);
@@ -933,7 +947,10 @@ impl<A: Application> AppRuntime<A> {
                 {
                     let chord = key.chord(modifiers);
                     let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
-                    let reduce_ctx = route.to_reduce_ctx(self.ctx.is_key_repeat());
+                    let reduce_ctx = route.to_reduce_ctx_with_modifiers(
+                        self.ctx.is_key_repeat(),
+                        self.current_pointer_modifiers(),
+                    );
                     let mut store = self.widget_state.borrow_mut();
                     let outcome =
                         widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);

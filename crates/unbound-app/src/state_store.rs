@@ -21,7 +21,7 @@ use std::collections::VecDeque;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::ui_state_scope::{PopupSizeStore, ReorderLayoutStore};
+use crate::ui_state_scope::{PanelStackStore, PopupSizeStore, ReorderLayoutStore};
 
 /// 窗口级不透明覆盖层（`WindowContentOverlay`）遮蔽底层工作区时使用的保留冻结作用域 ID。
 pub const WINDOW_OCCLUSION_FREEZE_SCOPE_ID: u64 = u64::MAX;
@@ -511,6 +511,8 @@ pub struct WidgetStateStore {
     popup_sizes: PopupSizeStore,
     /// 按四级 `UiStateScope` 分层托管的控件排序布局覆盖层存储（ADR-0125，与 `release_scope` 级联联动）。
     reorder_layouts: ReorderLayoutStore,
+    /// 按四级 `UiStateScope` 分层托管的垂直面板栈强类型状态存储（ADR-0141，与 `release_scope` 级联联动）。
+    panel_stacks: PanelStackStore,
 }
 
 impl core::fmt::Debug for WidgetStateStore {
@@ -534,6 +536,11 @@ impl core::fmt::Debug for WidgetStateStore {
                 "reorder_layouts_session",
                 &self.reorder_layouts.session_len(),
             )
+            .field(
+                "panel_stacks_persistent",
+                &self.panel_stacks.persistent_len(),
+            )
+            .field("panel_stacks_session", &self.panel_stacks.session_len())
             .finish()
     }
 }
@@ -697,6 +704,7 @@ impl WidgetStateStore {
         self.scope_visited.remove(&scope_id);
         let _ = self.popup_sizes.release_scope(scope_id);
         let _ = self.reorder_layouts.release_scope(scope_id);
+        let _ = self.panel_stacks.release_scope(scope_id);
         self.scoped_freezes
             .remove(&scope_id)
             .map_or(0, |freeze| freeze.len())
@@ -740,6 +748,35 @@ impl WidgetStateStore {
     #[must_use]
     pub const fn persisted_reorder_revision(&self) -> u64 {
         self.reorder_layouts.persistent_revision()
+    }
+
+    /// 只读访问按四级 [`crate::ui_state_scope::UiStateScope`] 托管的面板栈状态存储（ADR-0141）。
+    #[must_use]
+    pub const fn panel_stacks(&self) -> &PanelStackStore {
+        &self.panel_stacks
+    }
+
+    /// 可变访问按四级 [`crate::ui_state_scope::UiStateScope`] 托管的面板栈状态存储（ADR-0141）。
+    pub const fn panel_stacks_mut(&mut self) -> &mut PanelStackStore {
+        &mut self.panel_stacks
+    }
+
+    /// 查询持久化面板栈状态是否存在尚未消费的变更脏标（ADR-0141）。
+    #[must_use]
+    pub const fn is_persisted_panel_stacks_dirty(&self) -> bool {
+        self.panel_stacks.is_persistent_dirty()
+    }
+
+    /// 消费并返回持久化面板栈状态脏标（读取后重置为 `false`，ADR-0141）。
+    #[must_use]
+    pub fn take_persisted_panel_stacks_dirty(&mut self) -> bool {
+        self.panel_stacks.take_persistent_dirty()
+    }
+
+    /// 返回持久化面板栈状态单调递增版本号（ADR-0141）。
+    #[must_use]
+    pub const fn persisted_panel_stacks_revision(&self) -> u64 {
+        self.panel_stacks.persistent_revision()
     }
 
     /// 判断指定作用域当前是否处于激活冻结态。
@@ -953,6 +990,7 @@ impl WidgetStateStore {
             for &key in &unmounted {
                 let _ = self.popup_sizes.clear_ephemeral(key);
                 let _ = self.reorder_layouts.clear_ephemeral(key);
+                let _ = self.panel_stacks.clear_ephemeral(key);
             }
         }
 
@@ -972,6 +1010,7 @@ impl WidgetStateStore {
         self.entries.retain(|(entry_key, _), _| *entry_key != key);
         let _ = self.popup_sizes.clear_ephemeral(key);
         let _ = self.reorder_layouts.clear_ephemeral(key);
+        let _ = self.panel_stacks.clear_ephemeral(key);
         self.visited.remove(&key);
         self.mounted_last_frame.remove(&key);
         for keys in self.scope_visited.values_mut() {
