@@ -2158,8 +2158,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.pending_app_exit
     }
 
-    /// 按“非主窗先、主窗最后”对全部仍存活窗口各触发恰好一次 [`Application::on_app_exit`]（幂等防重入）。
-    fn invoke_all_on_app_exit(&mut self) {
+    /// 按“非主窗先、主窗最后”收集当前注册表中全部仍存活窗口的 ID 列表。
+    fn window_ids_non_primary_first(&self) -> Vec<WindowId> {
         let primary_id = self.registry.primary();
         let mut order: Vec<WindowId> = self
             .registry
@@ -2172,7 +2172,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 order.push(pid);
             }
         }
-        for id in order {
+        order
+    }
+
+    /// 按“非主窗先、主窗最后”对全部仍存活窗口各触发恰好一次 [`Application::on_app_exit`]（幂等防重入）。
+    fn invoke_all_on_app_exit(&mut self) {
+        for id in self.window_ids_non_primary_first() {
             if let Some(ctx) = self.registry.get_mut(id) {
                 ctx.runtime.invoke_on_app_exit();
             }
@@ -2196,18 +2201,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.pending_devtools_creations.clear();
         self.deferred_window_closes.clear();
 
-        let primary_id = self.registry.primary();
-        let mut order: Vec<WindowId> = self
-            .registry
-            .iter()
-            .map(|slot| slot.id)
-            .filter(|&id| Some(id) != primary_id)
-            .collect();
-        if let Some(pid) = primary_id {
-            if self.registry.get(pid).is_some() {
-                order.push(pid);
-            }
-        }
+        let order = self.window_ids_non_primary_first();
 
         let mut closed = Vec::with_capacity(order.len());
         for id in order {
@@ -4090,7 +4084,14 @@ impl<A: Application> MultiWindowCoordinator<A> {
     pub fn step_tray_residency_headless(&mut self, id: WindowId) -> bool {
         let tray_events = {
             let Some(ctx) = self.registry.get_mut(id) else {
-                return self.registry.is_empty() || self.should_exit_windowless_now();
+                if self.pending_app_exit
+                    || self.registry.is_empty()
+                    || self.should_exit_windowless_now()
+                {
+                    self.invoke_all_on_app_exit();
+                    return true;
+                }
+                return false;
             };
             let (_, events) = ctx.runtime.drain_tray_events_with_list();
             ctx.runtime.report_tray_heartbeats();
@@ -4922,6 +4923,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                                 if nested_handled_close_or_hide {
                                     handled_close_or_hide = true;
                                 }
+                                if self.pending_app_exit {
+                                    break;
+                                }
                                 if policy != crate::WindowClosePolicy::Custom
                                     && !stopped
                                     && !nested_handled_close_or_hide
@@ -5181,8 +5185,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         }
         if exit_app || self.pending_app_exit {
-            let closed = self.exit_app_headless();
-            return (closed, true);
+            to_close.extend(self.exit_app_headless());
+            return (to_close, true);
         }
         for target in &to_close {
             if self.close_window(*target) {
@@ -8411,7 +8415,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         ),
                         err,
                     );
-                    return Flow::Exit;
+                    return self.prepare_app_exit_live();
                 }
                 self.flush_deferred_reveal_fallback(id, state, window);
                 if self.flush_deferred_hide_fallback(id, state, window)
@@ -8510,7 +8514,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     if self.flush_deferred_hide_fallback(id, state, window)
                         && self.should_exit_windowless_now()
                     {
-                        return Flow::Exit;
+                        return self.prepare_app_exit_live();
                     }
                     return Flow::Continue;
                 }
@@ -8659,7 +8663,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     ),
                     origin.fault_detail("VK_ERROR_DEVICE_LOST"),
                 );
-                return Flow::Exit;
+                return self.prepare_app_exit_live();
             }
             match self.recover_shared_gpu(state, window, origin) {
                 Ok(()) => {}
@@ -8673,7 +8677,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         summary,
                         detail,
                     );
-                    return Flow::Exit;
+                    return self.prepare_app_exit_live();
                 }
                 Err(SharedGpuRecoveryError::RecoverableFailed(err)) => {
                     log::error!("[unbound-app] Shared GPU recovery failed: {err}");
@@ -8686,7 +8690,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             format!("Shared GPU recovery failed after {failures} attempts."),
                             err,
                         );
-                        return Flow::Exit;
+                        return self.prepare_app_exit_live();
                     }
                 }
             }
@@ -9410,7 +9414,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     ),
                     origin.fault_detail("VK_ERROR_DEVICE_LOST"),
                 );
-                return Flow::Exit;
+                return self.prepare_app_exit_live();
             }
             match self.recover_shared_gpu(state, window, origin) {
                 Ok(()) => {}
@@ -9424,7 +9428,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         summary,
                         detail,
                     );
-                    return Flow::Exit;
+                    return self.prepare_app_exit_live();
                 }
                 Err(SharedGpuRecoveryError::RecoverableFailed(err)) => {
                     log::error!("[unbound-app] Shared GPU recovery failed: {err}");
@@ -9437,7 +9441,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             format!("Shared GPU recovery failed after {failures} attempts."),
                             err,
                         );
-                        return Flow::Exit;
+                        return self.prepare_app_exit_live();
                     }
                 }
             }

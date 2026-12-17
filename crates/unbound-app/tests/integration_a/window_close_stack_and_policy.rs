@@ -998,6 +998,7 @@ struct ExitHookTraceApp {
     policy: WindowClosePolicy,
     mount_tray: bool,
     push_reentrant_in_hook: bool,
+    exit_app_on_close_requested: bool,
     exit_order: Arc<std::sync::Mutex<Vec<String>>>,
     close_requests: Arc<AtomicUsize>,
 }
@@ -1019,10 +1020,14 @@ impl Application for ExitHookTraceApp {
         &mut self,
         _state: &mut Self::State,
         event: AppEvent,
-        _ctx: &mut AppContext,
+        ctx: &mut AppContext,
     ) -> EventOutcome {
         if matches!(event, AppEvent::CloseRequested) {
             self.close_requests.fetch_add(1, Ordering::SeqCst);
+            if self.exit_app_on_close_requested {
+                ctx.exit_app();
+                return EventOutcome::stopping(DirtyFlags::NONE);
+            }
         }
         EventOutcome::new(DirtyFlags::NONE)
     }
@@ -1065,6 +1070,7 @@ fn new_exit_trace_multi_coordinator(push_reentrant_in_hook: bool) -> ExitTraceTu
             policy: WindowClosePolicy::HideToTray,
             mount_tray: false,
             push_reentrant_in_hook,
+            exit_app_on_close_requested: false,
             exit_order: Arc::clone(&factory_order),
             close_requests: Arc::clone(&factory_close),
         },
@@ -1256,6 +1262,7 @@ fn single_window_runner_exit_app_skips_hide_to_tray_and_invokes_on_app_exit_once
             policy: WindowClosePolicy::HideToTray,
             mount_tray: true,
             push_reentrant_in_hook: true,
+            exit_app_on_close_requested: false,
             exit_order: Arc::clone(&exit_order),
             close_requests: Arc::clone(&close_requests),
         },
@@ -1297,6 +1304,67 @@ fn coordinator_request_app_exit_drains_all_windows_via_deferred_close_hook() {
     assert_eq!(closed.len(), 3);
     assert!(coord.registry().is_empty());
     assert!(!coord.has_live_tray());
+    let order = exit_order.lock().expect("lock exit_order");
+    assert_eq!(order.len(), 3);
+    assert_eq!(order.last().map(String::as_str), Some("primary"));
+}
+
+#[test]
+fn nested_exit_app_in_request_close_preserves_closed_ids_and_aborts_trailing_commands() {
+    let exit_order = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let close_requests = Arc::new(AtomicUsize::new(0));
+    let factory_order = Arc::clone(&exit_order);
+    let factory_close = Arc::clone(&close_requests);
+    let primary_cfg = WindowConfig::default().with_title("primary");
+
+    let mut coord = MultiWindowCoordinator::new(
+        primary_cfg.clone(),
+        move |_: WindowId, cfg: &WindowConfig| ExitHookTraceApp {
+            label: cfg.title.clone(),
+            policy: WindowClosePolicy::Custom,
+            mount_tray: false,
+            push_reentrant_in_hook: false,
+            exit_app_on_close_requested: true,
+            exit_order: Arc::clone(&factory_order),
+            close_requests: Arc::clone(&factory_close),
+        },
+    );
+
+    let main_id = WindowId(1);
+    let aux_id = WindowId(2);
+    let ghost_id = WindowId(3);
+    coord.register_headless_window(main_id, primary_cfg);
+    coord.register_headless_window(aux_id, WindowConfig::default().with_title("secondary"));
+    let mut ghost_cfg = WindowConfig::default().with_title("ghost");
+    ghost_cfg.role = WindowRole::Ghost;
+    coord.register_headless_window(ghost_id, ghost_cfg);
+
+    {
+        let ctx = coord
+            .registry_mut()
+            .get_mut(main_id)
+            .expect("primary window")
+            .runtime
+            .context_mut();
+        ctx.push_window_command(WindowCommand::RequestClose);
+        // 紧跟在 RequestClose 之后的同帧命令须因嵌套 exit_app() 提前中止，不得再入队建窗。
+        ctx.open_window(WindowConfig::default().with_title("Must Not Open After Nested ExitApp"));
+    }
+
+    let closed = coord.route_window_commands(main_id);
+    assert_eq!(
+        closed.len(),
+        3,
+        "nested exit_app() inside RequestClose must preserve all closed window IDs"
+    );
+    assert!(coord.registry().is_empty());
+    assert_eq!(close_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        unbound_platform::PlatformApp::take_window_request(&mut coord),
+        None,
+        "trailing OpenWindow after nested exit_app() must be aborted"
+    );
+
     let order = exit_order.lock().expect("lock exit_order");
     assert_eq!(order.len(), 3);
     assert_eq!(order.last().map(String::as_str), Some("primary"));

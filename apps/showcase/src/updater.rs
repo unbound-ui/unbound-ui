@@ -194,7 +194,7 @@ impl ShowcaseUpdater {
             outcome,
             BridgeEventOutcome::HostAction(BridgeHostAction::RequestAppExitAfterHandoff(_))
         ) {
-            self.exit_handoff_dispatched.store(true, Ordering::Release);
+            let _ = self.exit_handoff_dispatched.swap(true, Ordering::AcqRel);
         }
         if matches!(
             event,
