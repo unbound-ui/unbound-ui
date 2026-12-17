@@ -1820,6 +1820,596 @@ impl SlowDragGroupStateMachine {
     }
 }
 
+// ============================================================================
+// 9. 框架级单源全局拖拽状态与载荷摘要模型（ADR-0062 零磁盘 I/O）
+// ============================================================================
+
+/// 拖拽载荷中单个本地路径条目的分类（零磁盘 I/O 纯内存标记）。
+///
+/// 统一收敛 OS 外部异步探盘结果与应用内 0-ms 精确声明：
+/// - 应用内发起数据拖拽时可直接声明 [`Self::Directory`] / [`Self::File`]；
+/// - OS 外部拖入首帧 0-ms 标为 [`Self::Unknown`]，待后台限时 `symlink_metadata` 探测完成后原地回填。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum DragEntryKind {
+    /// 本地目录（非符号链接）。
+    Directory,
+    /// 本地常规文件（非符号链接）。
+    File,
+    /// 符号链接（不穿透目标，避免网络盘或断链阻塞）。
+    Symlink,
+    /// 尚未完成探测、超时、超上限、权限不足或无法判定的未知项目。
+    #[default]
+    Unknown,
+}
+
+/// 从路径字符串中纯内存提取归一化小写、无前导点的扩展名（零磁盘 I/O）。
+#[must_use]
+fn extract_normalized_extension(path: &std::path::Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?;
+    let trimmed = ext.trim().trim_start_matches('.');
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_ascii_lowercase())
+    }
+}
+
+/// 从路径字符串中纯内存提取末段展示名（兼容 POSIX `/` 与 Windows `\`，零磁盘 I/O）。
+#[must_use]
+fn extract_path_label(path: &std::path::Path) -> Option<String> {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let last = trimmed
+        .rsplit(['/', '\\'])
+        .find(|segment| !segment.is_empty())
+        .unwrap_or(trimmed);
+    if last.is_empty() {
+        None
+    } else {
+        Some(last.to_owned())
+    }
+}
+
+/// 归一化待匹配的扩展名字符串（去除首尾空白与前导点并转小写）。
+#[must_use]
+fn normalize_extension_token(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches('.');
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_ascii_lowercase())
+    }
+}
+
+/// 拖拽载荷中的单个本地路径条目元数据（零磁盘 I/O）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DragPathEntry {
+    /// 原始本地路径。
+    pub path: PathBuf,
+    /// 条目类型（目录 / 常规文件 / 符号链接 / 未知）。
+    pub kind: DragEntryKind,
+    /// 归一化小写、无前导点的文件扩展名（例如 `"png"`、`"rs"`；目录或无扩展名时为 `None`）。
+    pub extension: Option<String>,
+}
+
+impl DragPathEntry {
+    /// 构造指定路径与类型的条目，并按纯字符串规则自动提取归一化扩展名（目录固定为 `None`）。
+    #[must_use]
+    pub fn new(path: impl Into<PathBuf>, kind: DragEntryKind) -> Self {
+        let path = path.into();
+        let extension = if kind == DragEntryKind::Directory {
+            None
+        } else {
+            extract_normalized_extension(&path)
+        };
+        Self {
+            path,
+            kind,
+            extension,
+        }
+    }
+
+    /// 便捷构造已知为常规文件的路径条目。
+    #[must_use]
+    pub fn file(path: impl Into<PathBuf>) -> Self {
+        Self::new(path, DragEntryKind::File)
+    }
+
+    /// 便捷构造已知为目录的路径条目。
+    #[must_use]
+    pub fn directory(path: impl Into<PathBuf>) -> Self {
+        Self::new(path, DragEntryKind::Directory)
+    }
+
+    /// 便捷构造尚未探测类型的路径条目（`DragEntryKind::Unknown`）。
+    #[must_use]
+    pub fn unknown(path: impl Into<PathBuf>) -> Self {
+        Self::new(path, DragEntryKind::Unknown)
+    }
+
+    /// 判断当前条目扩展名是否命中给定扩展名白名单（白名单为空时放行）。
+    #[must_use]
+    pub fn matches_extension<S: AsRef<str>>(&self, accept_extensions: &[S]) -> bool {
+        if accept_extensions.is_empty() {
+            return true;
+        }
+        let Some(ext) = self.extension.as_deref() else {
+            return false;
+        };
+        accept_extensions.iter().any(|candidate| {
+            normalize_extension_token(candidate.as_ref()).is_some_and(|norm| norm == ext)
+        })
+    }
+}
+
+/// 下游投放目标针对当前全局拖拽载荷的纯逻辑兼容性判定结果。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DropAcceptance {
+    /// 载荷与目标约束完全兼容，可立即亮起阶段 1 引导并接受投放。
+    Compatible,
+    /// OS 外部异步探盘尚未完成，暂按乐观兼容处理（阶段 1 亮起引导，探测完成后再最终裁决）。
+    Optimistic,
+    /// 载荷已知与目标不兼容，附带可读拒绝原因（阶段 1 保持静默，悬停时再显式展示）。
+    Incompatible(String),
+}
+
+impl DropAcceptance {
+    /// 是否明确兼容。
+    #[must_use]
+    pub const fn is_compatible(&self) -> bool {
+        matches!(self, Self::Compatible)
+    }
+
+    /// 是否处于异步探测未完成前的乐观兼容态。
+    #[must_use]
+    pub const fn is_optimistic(&self) -> bool {
+        matches!(self, Self::Optimistic)
+    }
+
+    /// 是否允许在阶段 1 亮起主动投放引导（`Compatible` 或 `Optimistic`）。
+    #[must_use]
+    pub const fn allows_standby(&self) -> bool {
+        matches!(self, Self::Compatible | Self::Optimistic)
+    }
+
+    /// 是否已知不兼容。
+    #[must_use]
+    pub const fn is_incompatible(&self) -> bool {
+        matches!(self, Self::Incompatible(_))
+    }
+
+    /// 返回不兼容时的拒绝原因（兼容或乐观兼容时返回 `None`）。
+    #[must_use]
+    pub fn incompatible_reason(&self) -> Option<&str> {
+        match self {
+            Self::Incompatible(reason) => Some(reason.as_str()),
+            Self::Compatible | Self::Optimistic => None,
+        }
+    }
+}
+
+/// 当前活跃数据拖拽的结构化只读载荷摘要（纯内存、零磁盘 I/O）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DragPayloadSummary {
+    /// 拖拽载荷条目总数（含文件、虚拟文件或其他载荷的聚合计数）。
+    pub total_count: usize,
+    /// 本地路径条目列表（含路径、条目类型与归一化扩展名）。
+    pub files: Vec<DragPathEntry>,
+    /// 仅当 OS 外部后台探盘尚未完成时为 `true`。
+    pub probe_pending: bool,
+    /// 是否处于 Windows 管理员提权降级悬停态（`WM_DROPFILES` 阶段不可读载荷细节）。
+    pub elevated_mode: bool,
+    /// 是否包含纯文本载荷。
+    pub has_text: bool,
+    /// 是否包含 URL 载荷。
+    pub has_url: bool,
+    /// 是否包含图像载荷。
+    pub has_image: bool,
+    /// 是否包含虚拟文件载荷。
+    pub has_virtual_files: bool,
+    /// 载荷携带的 MIME 类型列表。
+    pub mime_types: Vec<String>,
+    /// 载荷携带的自定义字符串命名空间列表。
+    pub custom_namespaces: Vec<String>,
+    /// 载荷携带的 Rust 强类型自定义载荷 [`TypeId`] 列表。
+    pub custom_type_ids: Vec<TypeId>,
+    /// 面向展示的主标签（如首项文件名/目录名或业务自定义标题）。
+    pub primary_label: Option<String>,
+}
+
+impl DragPayloadSummary {
+    /// 创建空的只读载荷摘要。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 从已知路径条目列表构造摘要（零磁盘 I/O）。
+    #[must_use]
+    pub fn from_files(entries: impl IntoIterator<Item = DragPathEntry>) -> Self {
+        let files: Vec<DragPathEntry> = entries.into_iter().collect();
+        let total_count = files.len();
+        let primary_label = files.first().and_then(|e| extract_path_label(&e.path));
+        Self {
+            total_count,
+            files,
+            primary_label,
+            ..Self::default()
+        }
+    }
+
+    /// 便捷构造单个已知目录的载荷摘要（零磁盘 I/O）。
+    #[must_use]
+    pub fn from_directory(path: impl Into<PathBuf>) -> Self {
+        Self::from_files([DragPathEntry::directory(path)])
+    }
+
+    /// 从多形态 [`DragPayload`] 零 I/O 提取结构化只读载荷摘要。
+    ///
+    /// 由于 [`StandardPayload::Files`] 仅携带路径列表且框架禁止同步读盘，
+    /// 提取出的文件条目默认标为 [`DragEntryKind::Unknown`]；若业务方已知条目类型，
+    /// 推荐使用 [`Self::from_files`] 或 [`Self::from_directory`] 精确标注。
+    #[must_use]
+    pub fn from_drag_payload(payload: &DragPayload) -> Self {
+        let mut summary = Self::new();
+        if let Some(paths) = payload.files() {
+            summary.files = paths
+                .iter()
+                .map(|p| DragPathEntry::unknown(p.clone()))
+                .collect();
+            summary.total_count = summary.files.len();
+            summary.primary_label = summary
+                .files
+                .first()
+                .and_then(|entry| extract_path_label(&entry.path));
+        }
+        if let Some(text) = payload.text() {
+            summary.has_text = true;
+            if summary.primary_label.is_none() {
+                let first_line = text.lines().next().unwrap_or(text).trim();
+                if !first_line.is_empty() {
+                    summary.primary_label = Some(first_line.to_owned());
+                }
+            }
+        }
+        if let Some((url, title)) = payload.url() {
+            summary.has_url = true;
+            if summary.primary_label.is_none() {
+                let label = title.filter(|t| !t.trim().is_empty()).unwrap_or(url);
+                if !label.trim().is_empty() {
+                    summary.primary_label = Some(label.trim().to_owned());
+                }
+            }
+        }
+        if let Some(img) = payload.image() {
+            summary.has_image = true;
+            if !img.mime.trim().is_empty() {
+                summary.mime_types.push(img.mime.clone());
+            }
+        }
+        if let Some(vfs) = payload.virtual_files() {
+            summary.has_virtual_files = !vfs.is_empty();
+            if summary.total_count == 0 {
+                summary.total_count = vfs.len();
+            }
+            if summary.primary_label.is_none() {
+                summary.primary_label = vfs.first().map(|vf| vf.name.clone());
+            }
+            for vf in vfs {
+                if let Some(mime) = vf.mime.as_deref().map(str::trim).filter(|m| !m.is_empty())
+                    && !summary
+                        .mime_types
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(mime))
+                {
+                    summary.mime_types.push(mime.to_owned());
+                }
+            }
+        }
+        for ty in payload.type_ids() {
+            match ty {
+                DragTypeId::CustomNamespace(ns) => {
+                    if !summary
+                        .custom_namespaces
+                        .iter()
+                        .any(|existing| existing == &ns)
+                    {
+                        summary.custom_namespaces.push(ns);
+                    }
+                }
+                DragTypeId::CustomType(tid) => {
+                    if !summary.custom_type_ids.contains(&tid) {
+                        summary.custom_type_ids.push(tid);
+                    }
+                }
+                DragTypeId::Files
+                | DragTypeId::Text
+                | DragTypeId::Url
+                | DragTypeId::Image
+                | DragTypeId::VirtualFiles => {}
+            }
+        }
+        if summary.total_count == 0
+            && (summary.has_text
+                || summary.has_url
+                || summary.has_image
+                || summary.has_virtual_files
+                || !summary.custom_namespaces.is_empty()
+                || !summary.custom_type_ids.is_empty())
+        {
+            summary.total_count = 1;
+        }
+        summary
+    }
+
+    /// 链式设置主展示标签。
+    #[must_use]
+    pub fn with_primary_label(mut self, label: impl Into<String>) -> Self {
+        self.primary_label = Some(label.into());
+        self
+    }
+
+    /// 链式追加自定义字符串命名空间标签（自动去重）。
+    #[must_use]
+    pub fn with_custom_namespace(mut self, namespace: impl Into<String>) -> Self {
+        let ns = namespace.into();
+        if !self
+            .custom_namespaces
+            .iter()
+            .any(|existing| existing == &ns)
+        {
+            self.custom_namespaces.push(ns);
+        }
+        if self.total_count == 0 {
+            self.total_count = 1;
+        }
+        self
+    }
+
+    /// 链式追加强类型自定义载荷 [`TypeId`]（自动去重）。
+    #[must_use]
+    pub fn with_custom_type<T: Any + Send + Sync + 'static>(mut self) -> Self {
+        let tid = TypeId::of::<T>();
+        if !self.custom_type_ids.contains(&tid) {
+            self.custom_type_ids.push(tid);
+        }
+        if self.total_count == 0 {
+            self.total_count = 1;
+        }
+        self
+    }
+
+    /// 链式追加 MIME 类型标签（ASCII 大小写不敏感去重）。
+    #[must_use]
+    pub fn with_mime_type(mut self, mime: impl Into<String>) -> Self {
+        let mime = mime.into();
+        if !mime.trim().is_empty()
+            && !self
+                .mime_types
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&mime))
+        {
+            self.mime_types.push(mime);
+        }
+        self
+    }
+
+    /// 链式设置后台异步探盘挂起标志。
+    #[must_use]
+    pub const fn with_probe_pending(mut self, pending: bool) -> Self {
+        self.probe_pending = pending;
+        self
+    }
+
+    /// 链式设置提权降级悬停标志。
+    #[must_use]
+    pub const fn with_elevated_mode(mut self, elevated: bool) -> Self {
+        self.elevated_mode = elevated;
+        self
+    }
+
+    /// 当前载荷摘要是否为空（不包含任何路径、标准载荷或自定义类型）。
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.total_count == 0
+            && self.files.is_empty()
+            && !self.has_text
+            && !self.has_url
+            && !self.has_image
+            && !self.has_virtual_files
+            && self.custom_namespaces.is_empty()
+            && self.custom_type_ids.is_empty()
+    }
+
+    /// 是否包含本地路径条目。
+    #[must_use]
+    pub fn has_files(&self) -> bool {
+        !self.files.is_empty()
+    }
+
+    /// 若恰好携带单个本地路径条目则返回其引用，否则返回 `None`。
+    #[must_use]
+    pub fn single_file(&self) -> Option<&DragPathEntry> {
+        if self.files.len() == 1 && self.total_count <= 1 {
+            self.files.first()
+        } else {
+            None
+        }
+    }
+
+    /// 是否包含指定的自定义命名空间标识。
+    #[must_use]
+    pub fn has_custom_namespace(&self, namespace: &str) -> bool {
+        self.custom_namespaces
+            .iter()
+            .any(|existing| existing == namespace)
+    }
+
+    /// 是否包含指定 Rust 类型的自定义载荷 [`TypeId`]。
+    #[must_use]
+    pub fn has_custom_type<T: Any + Send + Sync + 'static>(&self) -> bool {
+        let tid = TypeId::of::<T>();
+        self.custom_type_ids.contains(&tid)
+    }
+
+    /// 是否包含指定 MIME 类型（ASCII 大小写不敏感）。
+    #[must_use]
+    pub fn has_mime_type(&self, mime: &str) -> bool {
+        self.mime_types
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(mime))
+    }
+
+    /// 判断摘要中的所有本地路径条目是否均命中给定扩展名白名单。
+    ///
+    /// - 无本地路径时返回 `false`；
+    /// - 存在本地路径且白名单为空时返回 `true`；
+    /// - 存在本地路径且白名单非空时要求全部条目的归一化扩展名均命中白名单。
+    #[must_use]
+    pub fn matches_extension<S: AsRef<str>>(&self, accept_extensions: &[S]) -> bool {
+        if self.files.is_empty() {
+            return false;
+        }
+        if accept_extensions.is_empty() {
+            return true;
+        }
+        self.files
+            .iter()
+            .all(|entry| entry.matches_extension(accept_extensions))
+    }
+}
+
+/// 框架级单一事实源的全局拖拽只读状态快照（纯内存、零磁盘 I/O）。
+///
+/// 统一汇流 OS 外部拖入（含后台异步探盘回填）与进程内数据拖拽（以及工作区/框选/重排互斥态），
+/// 每次任意状态变更均单调递增 [`Self::generation`] 以驱动 `MemoContextStamp` 失效与首帧重绘。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GlobalDragState {
+    /// 当前活跃的进程级拖拽会话类别。
+    pub kind: ActiveDragKind,
+    /// 单调递增的全局拖拽状态世代号。
+    pub generation: u64,
+    /// 数据拖拽期间的结构化只读载荷摘要（非 `DataDrag` 时为 `None`）。
+    pub payload: Option<DragPayloadSummary>,
+    /// 当前光标在窗口逻辑坐标系中的位置（若可用）。
+    pub cursor: Option<[f32; 2]>,
+    /// 当前协商或激活的投放效果。
+    pub effect: DropEffect,
+    /// 窗口级防误触拖拽守卫的当前生命周期阶段。
+    pub guard_phase: DragGuardPhase,
+    /// 当前光标命中的最顶层投放目标根键（若有）。
+    pub hovered_target: Option<u64>,
+}
+
+impl GlobalDragState {
+    /// 创建处于空闲态的全局拖拽状态快照。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            kind: ActiveDragKind::None,
+            generation: 0,
+            payload: None,
+            cursor: None,
+            effect: DropEffect::None,
+            guard_phase: DragGuardPhase::Idle,
+            hovered_target: None,
+        }
+    }
+
+    /// 当前是否存在任意活跃拖拽会话。
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.kind.is_active()
+    }
+
+    /// 当前是否处于数据拖拽会话（含进程内数据拖拽与 OS 外部拖入）。
+    #[must_use]
+    pub const fn is_data_drag(&self) -> bool {
+        self.kind.is_data_drag()
+    }
+
+    /// 当前是否处于 OS 外部拖入会话。
+    #[must_use]
+    pub const fn is_external_drag(&self) -> bool {
+        matches!(
+            self.kind,
+            ActiveDragKind::DataDrag {
+                is_external: true,
+                ..
+            }
+        )
+    }
+
+    /// 当前是否处于进程内数据拖拽会话。
+    #[must_use]
+    pub const fn is_in_app_data_drag(&self) -> bool {
+        matches!(
+            self.kind,
+            ActiveDragKind::DataDrag {
+                is_external: false,
+                ..
+            }
+        )
+    }
+
+    /// 当前是否处于工作区结构拖拽会话（`TabDrag` / `WindowDrag` / `SplitResizeDrag`）。
+    #[must_use]
+    pub const fn is_workspace_drag(&self) -> bool {
+        self.kind.is_workspace_drag()
+    }
+
+    /// 返回当前活跃的拖拽会话类别。
+    #[must_use]
+    pub const fn active_kind(&self) -> ActiveDragKind {
+        self.kind
+    }
+
+    /// 返回当前全局拖拽状态单调递增世代号。
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// 只读访问当前数据拖拽载荷摘要（非 `DataDrag` 时为 `None`）。
+    #[must_use]
+    pub const fn payload(&self) -> Option<&DragPayloadSummary> {
+        self.payload.as_ref()
+    }
+
+    /// 返回当前光标在窗口逻辑坐标系中的位置。
+    #[must_use]
+    pub const fn cursor(&self) -> Option<[f32; 2]> {
+        self.cursor
+    }
+
+    /// 返回当前协商或激活的投放效果。
+    #[must_use]
+    pub const fn effect(&self) -> DropEffect {
+        self.effect
+    }
+
+    /// 返回窗口级防误触守卫的当前生命周期阶段。
+    #[must_use]
+    pub const fn guard_phase(&self) -> DragGuardPhase {
+        self.guard_phase
+    }
+
+    /// 返回当前光标命中的最顶层投放目标根键。
+    #[must_use]
+    pub const fn hovered_target(&self) -> Option<u64> {
+        self.hovered_target
+    }
+
+    /// 当前是否允许数据投放区亮起主动引导态（仅 `DataDrag` 允许，其余拖拽类别强制静默）。
+    #[must_use]
+    pub const fn allows_data_drop_guidance(&self) -> bool {
+        self.is_data_drag()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2599,5 +3189,141 @@ mod tests {
                 .color_group_id,
             None
         );
+    }
+
+    #[test]
+    fn drag_path_entry_normalizes_extension_and_omits_directory_extension() {
+        let img = DragPathEntry::file("/assets/Hero.PNG");
+        assert_eq!(img.kind, DragEntryKind::File);
+        assert_eq!(img.extension.as_deref(), Some("png"));
+        assert!(img.matches_extension(&["png", "jpg"]));
+        assert!(img.matches_extension(&[".PNG"]));
+        assert!(!img.matches_extension(&["svg"]));
+        assert!(img.matches_extension::<&str>(&[]));
+
+        let dir = DragPathEntry::directory("C:\\Workspace\\v1.2");
+        assert_eq!(dir.kind, DragEntryKind::Directory);
+        assert_eq!(dir.extension, None);
+        assert!(!dir.matches_extension(&["2"]));
+        assert!(dir.matches_extension::<&str>(&[]));
+    }
+
+    #[test]
+    fn drag_payload_summary_constructors_and_query_helpers_work() {
+        let dir_summary = DragPayloadSummary::from_directory("Z:\\Assets\\references");
+        assert_eq!(dir_summary.total_count, 1);
+        assert_eq!(dir_summary.files.len(), 1);
+        assert_eq!(dir_summary.primary_label.as_deref(), Some("references"));
+        assert_eq!(
+            dir_summary.single_file().map(|e| e.kind),
+            Some(DragEntryKind::Directory)
+        );
+        assert!(!dir_summary.probe_pending);
+        assert!(!dir_summary.elevated_mode);
+
+        let files_summary = DragPayloadSummary::from_files([
+            DragPathEntry::file("/tmp/a.png"),
+            DragPathEntry::file("/tmp/b.JPG"),
+        ])
+        .with_custom_namespace("app.asset/image")
+        .with_custom_type::<CustomAssetToken>()
+        .with_mime_type("image/png");
+        assert_eq!(files_summary.total_count, 2);
+        assert!(files_summary.single_file().is_none());
+        assert!(files_summary.has_files());
+        assert!(files_summary.has_custom_namespace("app.asset/image"));
+        assert!(!files_summary.has_custom_namespace("app.asset/audio"));
+        assert!(files_summary.has_custom_type::<CustomAssetToken>());
+        assert!(!files_summary.has_custom_type::<u32>());
+        assert!(files_summary.has_mime_type("IMAGE/PNG"));
+        assert!(files_summary.matches_extension(&["png", "jpg"]));
+        assert!(!files_summary.matches_extension(&["png"]));
+    }
+
+    #[test]
+    fn drag_payload_summary_from_drag_payload_extracts_standard_and_custom_metadata() {
+        let payload = DragPayload::from_files(vec![PathBuf::from("/data/doc.pdf")])
+            .with_standard(StandardPayload::Text("fallback text".to_owned()))
+            .with_standard(StandardPayload::Url {
+                url: "https://example.com".to_owned(),
+                title: Some("Example".to_owned()),
+            })
+            .with_standard(StandardPayload::Image(DragImageData {
+                width: 16,
+                height: 16,
+                rgba_or_encoded_bytes: vec![0; 4],
+                mime: "image/png".to_owned(),
+            }))
+            .with_namespaced("app.doc/item", 42_u64)
+            .with_custom(CustomAssetToken {
+                asset_id: 7,
+                tag: "hero".to_owned(),
+            });
+
+        let summary = DragPayloadSummary::from_drag_payload(&payload);
+        assert_eq!(summary.total_count, 1);
+        assert_eq!(summary.files.len(), 1);
+        assert_eq!(summary.files[0].kind, DragEntryKind::Unknown);
+        assert_eq!(summary.files[0].extension.as_deref(), Some("pdf"));
+        assert_eq!(summary.primary_label.as_deref(), Some("doc.pdf"));
+        assert!(summary.has_text);
+        assert!(summary.has_url);
+        assert!(summary.has_image);
+        assert!(!summary.has_virtual_files);
+        assert!(summary.has_mime_type("image/png"));
+        assert!(summary.has_custom_namespace("app.doc/item"));
+        assert!(summary.has_custom_type::<CustomAssetToken>());
+        assert!(summary.matches_extension(&["pdf"]));
+    }
+
+    #[test]
+    fn drop_acceptance_and_global_drag_state_helpers_enforce_invariants() {
+        assert!(DropAcceptance::Compatible.is_compatible());
+        assert!(DropAcceptance::Compatible.allows_standby());
+        assert!(DropAcceptance::Optimistic.is_optimistic());
+        assert!(DropAcceptance::Optimistic.allows_standby());
+        let rej = DropAcceptance::Incompatible("requires directory".to_owned());
+        assert!(rej.is_incompatible());
+        assert!(!rej.allows_standby());
+        assert_eq!(rej.incompatible_reason(), Some("requires directory"));
+
+        let idle = GlobalDragState::new();
+        assert!(!idle.is_active());
+        assert!(!idle.is_data_drag());
+        assert!(!idle.allows_data_drop_guidance());
+        assert_eq!(idle.generation(), 0);
+
+        let in_app = GlobalDragState {
+            kind: ActiveDragKind::DataDrag {
+                source_window: Some(WindowId::new(1)),
+                is_external: false,
+            },
+            generation: 3,
+            payload: Some(DragPayloadSummary::from_directory("/work/refs")),
+            cursor: Some([120.0, 240.0]),
+            effect: DropEffect::Copy,
+            guard_phase: DragGuardPhase::Arming,
+            hovered_target: Some(99),
+        };
+        assert!(in_app.is_active());
+        assert!(in_app.is_data_drag());
+        assert!(in_app.is_in_app_data_drag());
+        assert!(!in_app.is_external_drag());
+        assert!(in_app.allows_data_drop_guidance());
+        assert_eq!(in_app.hovered_target(), Some(99));
+
+        let tab_drag = GlobalDragState {
+            kind: ActiveDragKind::TabDrag {
+                source_window: WindowId::new(1),
+                slot_id: SlotId::new(2),
+                duplicate: false,
+            },
+            generation: 4,
+            ..GlobalDragState::new()
+        };
+        assert!(tab_drag.is_active());
+        assert!(tab_drag.is_workspace_drag());
+        assert!(!tab_drag.is_data_drag());
+        assert!(!tab_drag.allows_data_drop_guidance());
     }
 }

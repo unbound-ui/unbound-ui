@@ -168,16 +168,15 @@ pub use external_drag_probe::{
     DeferredExternalDropValidation, DragHudCarrier, EXTERNAL_DRAG_PROBE_BUDGET,
     EXTERNAL_DRAG_PROBE_MAX_ITEMS, ExternalDragHudContext, ExternalDragHudOverride,
     ExternalDragProbeCoordinator, ExternalDragProbeHandle, ExternalDragProbeSnapshot,
-    ExternalPathKind, ExternalPathProbeEntry, MANAGED_EXTERNAL_DRAG_HUD_KEY,
-    build_external_drop_hint_from_payload, extract_path_display_name, extract_url_summary,
-    resolve_drag_hud_carrier,
+    ExternalPathProbeEntry, MANAGED_EXTERNAL_DRAG_HUD_KEY, build_external_drop_hint_from_payload,
+    extract_path_display_name, extract_url_summary, resolve_drag_hud_carrier,
 };
 pub use i18n::{drag_hud_labels, path_picker_labels};
 pub use path_picker_dialog::PathPickerDialogOptions;
 pub use path_picker_drop::{
     PathPickerDropEvaluation, PathPickerDropOutcome, PathPickerDropTargetInfo,
     PathPickerDropTargetSnapshot, PathPickerDropTargetsHandle, PathPickerOverlayLayer,
-    evaluate_path_picker_drop, hit_test_path_picker_targets,
+    evaluate_path_picker_drop, evaluate_path_picker_drop_summary, hit_test_path_picker_targets,
 };
 
 pub use avoidance_session::{
@@ -544,11 +543,12 @@ pub use unbound_widgets::{
     SanitizeConfig, UserGroupKind,
 };
 pub use unbound_workspace::{
-    ActiveDragKind, DragConflict, DragGatePhase, DragGuardCancelReason, DragGuardConfig,
-    DragGuardPhase, DragGuardProfile, DragGuardSession, DragGuardVisualState, DragImageData,
-    DragModifiers, DragMoveOutcome, DragPayload, DragReleaseOutcome, DragSessionArbitrator,
-    DragSourceGate, DragStartSurface, DragTypeId, DropCommitGrant, DropCommitVerdict, DropContext,
-    DropEffect, DropResponse, DropSafetyClass, DropTarget, DropTargetId, HoldGate, StandardPayload,
+    ActiveDragKind, DragConflict, DragEntryKind, DragGatePhase, DragGuardCancelReason,
+    DragGuardConfig, DragGuardPhase, DragGuardProfile, DragGuardSession, DragGuardVisualState,
+    DragImageData, DragModifiers, DragMoveOutcome, DragPathEntry, DragPayload, DragPayloadSummary,
+    DragReleaseOutcome, DragSessionArbitrator, DragSourceGate, DragStartSurface, DragTypeId,
+    DropAcceptance, DropCommitGrant, DropCommitVerdict, DropContext, DropEffect, DropResponse,
+    DropSafetyClass, DropTarget, DropTargetId, GlobalDragState, HoldGate, StandardPayload,
     TabHoverActivateTimer, TabHoverActivated, TabHoverTarget, VirtualFileDesc,
     negotiate_drop_target, resolve_file_drop_effect,
 };
@@ -2385,6 +2385,22 @@ enum ItemReorderDragRequest {
     Cancel,
 }
 
+#[derive(Clone, Debug)]
+enum DataDragRequest {
+    Begin {
+        summary: DragPayloadSummary,
+        cursor: Option<Vec2>,
+        effect: DropEffect,
+    },
+    Update {
+        summary: Option<DragPayloadSummary>,
+        cursor: Option<Vec2>,
+        effect: Option<DropEffect>,
+    },
+    End,
+    Cancel,
+}
+
 /// `SceneDiff::Identical` 短路跳过 GPU 呈现的判定输入（供单窗、多窗与门面运行器共用）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct PresentShortCircuitInput {
@@ -2651,10 +2667,14 @@ pub struct AppContext {
     edge_autoscroll_request: Option<Option<EdgeAutoScrollLease>>,
     /// 当前进程级拖拽会话仲裁器状态快照。
     active_drag_kind: ActiveDragKind,
+    /// 单一事实源的全局拖拽只读状态快照（与 [`AppRuntime::global_drag_state`] 同步）。
+    global_drag_state: GlobalDragState,
     /// 本次回调期间请求的框选拖拽锁变更。
     marquee_drag_request: Option<MarqueeDragRequest>,
     /// 本次回调期间请求的可重排卡片拖拽锁变更。
     item_reorder_drag_request: Option<ItemReorderDragRequest>,
+    /// 本次回调期间请求的应用内数据拖拽生命周期操作队列。
+    data_drag_requests: Vec<DataDragRequest>,
     /// 请求运行时在下次布局求解后将指定节点自动滚入安全视口（`BringIntoView`）。
     pub request_bring_into_view: Option<u64>,
     /// 局部状态池，与渲染它的视图共享。
@@ -2973,8 +2993,10 @@ impl AppContext {
             edge_autoscroll: None,
             edge_autoscroll_request: None,
             active_drag_kind: ActiveDragKind::None,
+            global_drag_state: GlobalDragState::new(),
             marquee_drag_request: None,
             item_reorder_drag_request: None,
+            data_drag_requests: Vec::new(),
             request_bring_into_view: None,
             widget_state: Rc::new(RefCell::new(WidgetStateStore::new())),
             timer_requests: Vec::new(),
@@ -5264,6 +5286,108 @@ impl AppContext {
         self.active_drag_kind
     }
 
+    /// 零拷贝只读访问当前窗口单一事实源的全局拖拽状态快照。
+    #[must_use]
+    pub const fn global_drag_state(&self) -> &GlobalDragState {
+        &self.global_drag_state
+    }
+
+    /// 开启进程内数据拖拽会话并写入结构化只读载荷摘要（零磁盘 I/O）。
+    ///
+    /// 若已有其他活跃拖拽会话占据仲裁槽位则返回 [`DragConflict`]。
+    pub fn begin_data_drag(&mut self, summary: DragPayloadSummary) -> Result<(), DragConflict> {
+        let requested = ActiveDragKind::DataDrag {
+            source_window: Some(unbound_workspace::WindowId::new(0)),
+            is_external: false,
+        };
+        if self.active_drag_kind.is_active() {
+            return Err(DragConflict {
+                active: self.active_drag_kind,
+                requested,
+            });
+        }
+        let cursor = self.pointer;
+        self.active_drag_kind = requested;
+        self.global_drag_state.kind = requested;
+        self.global_drag_state.generation = self.global_drag_state.generation.saturating_add(1);
+        self.global_drag_state.payload = Some(summary.clone());
+        self.global_drag_state.cursor = Some([cursor.x, cursor.y]);
+        self.global_drag_state.effect = DropEffect::Copy;
+        self.global_drag_state.guard_phase = DragGuardPhase::Arming;
+        self.global_drag_state.hovered_target = None;
+        self.data_drag_requests.push(DataDragRequest::Begin {
+            summary,
+            cursor: Some(cursor),
+            effect: DropEffect::Copy,
+        });
+        Ok(())
+    }
+
+    /// 更新当前活跃进程内数据拖拽的载荷摘要、光标位置或投放效果。
+    ///
+    /// 仅在进程内 `DataDrag` 活跃期间生效；未处于进程内数据拖拽时返回 `false`。
+    pub fn update_data_drag(
+        &mut self,
+        summary: Option<DragPayloadSummary>,
+        cursor: Option<Vec2>,
+        effect: Option<DropEffect>,
+    ) -> bool {
+        if !self.global_drag_state.is_in_app_data_drag() {
+            return false;
+        }
+        if let Some(ref s) = summary {
+            self.global_drag_state.payload = Some(s.clone());
+        }
+        if let Some(pos) = cursor {
+            self.global_drag_state.cursor = Some([pos.x, pos.y]);
+        }
+        if let Some(eff) = effect {
+            self.global_drag_state.effect = eff;
+        }
+        self.global_drag_state.generation = self.global_drag_state.generation.saturating_add(1);
+        self.data_drag_requests.push(DataDragRequest::Update {
+            summary,
+            cursor,
+            effect,
+        });
+        true
+    }
+
+    /// 正常结束当前活跃的进程内数据拖拽会话。
+    pub fn end_data_drag(&mut self) -> bool {
+        if !self.global_drag_state.is_in_app_data_drag() {
+            return false;
+        }
+        self.active_drag_kind = ActiveDragKind::None;
+        self.global_drag_state.kind = ActiveDragKind::None;
+        self.global_drag_state.generation = self.global_drag_state.generation.saturating_add(1);
+        self.global_drag_state.payload = None;
+        self.global_drag_state.cursor = None;
+        self.global_drag_state.effect = DropEffect::None;
+        self.global_drag_state.guard_phase = DragGuardPhase::Idle;
+        self.global_drag_state.hovered_target = None;
+        self.data_drag_requests.push(DataDragRequest::End);
+        true
+    }
+
+    /// 立即取消当前活跃的数据拖拽会话并清除边缘自动滚动租约。
+    pub fn cancel_data_drag(&mut self) -> bool {
+        if !self.active_drag_kind.is_data_drag() {
+            return false;
+        }
+        self.active_drag_kind = ActiveDragKind::None;
+        self.global_drag_state.kind = ActiveDragKind::None;
+        self.global_drag_state.generation = self.global_drag_state.generation.saturating_add(1);
+        self.global_drag_state.payload = None;
+        self.global_drag_state.cursor = None;
+        self.global_drag_state.effect = DropEffect::None;
+        self.global_drag_state.guard_phase = DragGuardPhase::Idle;
+        self.global_drag_state.hovered_target = None;
+        self.clear_edge_autoscroll();
+        self.data_drag_requests.push(DataDragRequest::Cancel);
+        true
+    }
+
     /// 请求开启 `ActiveDragKind::MarqueeSelect` 框选拖拽会话锁。
     ///
     /// 若已有其他活跃拖拽会话占据仲裁槽位则返回 [`DragConflict`]。
@@ -5860,6 +5984,10 @@ pub struct ViewContext {
     pub shimmer_phase: f32,
     /// 窗口级统一加载环旋转相位 `[0.0, 1.0)`（同屏所有加载环严格同相）。
     pub spinner_phase: f32,
+    /// 当前活跃的全局拖拽会话类别（轻量 `Copy` 投影；完整只读载荷摘要经 `ViewBuilder::global_drag_state` 读取）。
+    pub active_drag_kind: ActiveDragKind,
+    /// 全局拖拽状态单调递增世代号（参与 [`MemoContextStamp`] 自动缓存失效，确保起拖首帧即刻刷新）。
+    pub drag_generation: u64,
 }
 
 impl ViewContext {
@@ -7653,7 +7781,8 @@ pub struct ViewBuilder<'a> {
     path_picker_inputs: &'a mut FxHashMap<u64, u64>,
     managed_path_pickers:
         &'a mut FxHashMap<u64, crate::path_picker_dialog::ManagedPathPickerBinding>,
-    external_drag_context: Option<&'a crate::path_picker_drop::PathPickerExternalDragContext>,
+    global_drag_state: &'a GlobalDragState,
+    blocked_path_picker_roots: &'a [u64],
     overlays: &'a mut OverlayManager,
     focus: &'a mut FocusManager,
     declared_overlays: &'a mut FxHashSet<u64>,
@@ -7706,6 +7835,12 @@ pub struct ViewBuilder<'a> {
 }
 
 impl<'a> ViewBuilder<'a> {
+    /// 零拷贝只读访问当前窗口单一事实源的全局拖拽状态快照。
+    #[must_use]
+    pub const fn global_drag_state(&self) -> &GlobalDragState {
+        self.global_drag_state
+    }
+
     /// 只读访问当前浮层管理器（供外部设置系统等扩展 crate 查询浮层状态）。
     #[must_use]
     pub fn overlays(&self) -> &OverlayManager {
@@ -10413,16 +10548,16 @@ impl<'a> ViewBuilder<'a> {
 
         let drop_visual_state = if !desc.accepts_external_drop() {
             unbound_widgets::PathPickerDropVisualState::Normal
-        } else if let Some(drag) = self.external_drag_context {
-            if drag.blocked_roots.contains(&effective_root) {
+        } else if self.global_drag_state.is_data_drag()
+            && let Some(summary) = self.global_drag_state.payload()
+        {
+            if self.blocked_path_picker_roots.contains(&effective_root) {
                 unbound_widgets::PathPickerDropVisualState::Normal
-            } else if drag.hovered_target_root == Some(effective_root) {
-                match crate::path_picker_drop::evaluate_path_picker_drop(
+            } else if self.global_drag_state.hovered_target() == Some(effective_root) {
+                match crate::path_picker_drop::evaluate_path_picker_drop_summary(
                     desc.mode,
                     &desc.accept_extensions,
-                    &drag.payload,
-                    drag.probe_snapshot.as_ref(),
-                    drag.elevated_mode,
+                    summary,
                 ) {
                     crate::path_picker_drop::PathPickerDropEvaluation::Accept(_)
                     | crate::path_picker_drop::PathPickerDropEvaluation::OptimisticAccept(_) => {
@@ -10432,8 +10567,8 @@ impl<'a> ViewBuilder<'a> {
                         unbound_widgets::PathPickerDropVisualState::HoverReject(reason)
                     }
                 }
-            } else if !drag.elevated_mode && !drag.payload.files.is_empty() {
-                // 阶段 1：外部拖拽含本地文件/文件夹进入窗口时，保持输入框与浏览按钮可见，
+            } else if !summary.elevated_mode && !summary.files.is_empty() {
+                // 阶段 1：数据拖拽含本地文件/文件夹进入窗口时，保持输入框与浏览按钮可见，
                 // 叠加浅主色虚线外框提示可投放，不抢占视觉也不引起布局抖动。
                 unbound_widgets::PathPickerDropVisualState::Standby
             } else {
@@ -19301,6 +19436,8 @@ pub struct AppRuntime<A: Application> {
     drag_arbitrator: DragSessionArbitrator,
     /// 窗口级框架防误触拖拽守卫状态机（与 `drag_arbitrator` 同步原子取消）。
     drag_guard: unbound_workspace::DragGuardSession,
+    /// 窗口级单一事实源全局拖拽状态（统一汇流 OS 外拖、异步探盘回填与进程内数据拖拽）。
+    global_drag_state: GlobalDragState,
     suppress_pointer_up_button: Option<PointerButton>,
     /// 当前窗口是否正处于原生外拖（`DoDragDrop`）模态接管期间；期间禁止失焦或 `CaptureLost` 误发 `PointerCancel`。
     outbound_drag_active: bool,
@@ -19708,6 +19845,7 @@ impl<A: Application> AppRuntime<A> {
             edge_autoscroll: None,
             drag_arbitrator: DragSessionArbitrator::new(),
             drag_guard: unbound_workspace::DragGuardSession::new(),
+            global_drag_state: GlobalDragState::new(),
             suppress_pointer_up_button: None,
             outbound_drag_active: false,
             external_drag_hover_active: false,
@@ -21769,7 +21907,9 @@ impl<A: Application> AppRuntime<A> {
             && snapshot.generation_id != self.last_seen_external_drag_probe_gen
         {
             self.last_seen_external_drag_probe_gen = snapshot.generation_id;
-            self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            if !self.backfill_external_probe_into_global_drag_state(&snapshot) {
+                self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            }
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
         while let Ok(event) = self.async_rx.try_recv() {
@@ -24998,7 +25138,7 @@ impl<A: Application> AppRuntime<A> {
             let _ = self
                 .drag_guard
                 .cancel_with_arbitrator(&mut self.drag_arbitrator);
-            self.ctx.active_drag_kind = self.drag_arbitrator.active();
+            self.clear_global_drag_state_if_active();
         }
         let cancelled = self.router.cancel();
         self.sync_router_context();
@@ -25968,13 +26108,20 @@ impl<A: Application> AppRuntime<A> {
         let had_active = self.external_drag_hover_active
             || self.managed_external_drag_hud.is_some()
             || self.pending_path_picker_drop.is_some()
-            || self.last_inbound_drag_consumed_by_widget;
+            || self.last_inbound_drag_consumed_by_widget
+            || self.global_drag_state.is_external_drag();
         self.external_drag_hover_active = false;
         self.managed_external_drag_hud = None;
         self.pending_path_picker_drop = None;
         self.last_inbound_drag_consumed_by_widget = false;
         self.external_drag_probe.cancel();
         self.path_picker_drop_targets_handle.clear_hover_state();
+        if self.global_drag_state.is_external_drag() {
+            let _ = self
+                .drag_guard
+                .cancel_with_arbitrator(&mut self.drag_arbitrator);
+            self.clear_global_drag_state_if_active();
+        }
         if had_active {
             self.force_rebuild = true;
             DirtyFlags::LAYOUT | DirtyFlags::PAINT
@@ -26179,6 +26326,7 @@ impl<A: Application> AppRuntime<A> {
                 };
                 let hit_picker =
                     cursor_pos.and_then(|pos| self.hit_test_path_picker_drop_target(pos).cloned());
+                let hovered_root = hit_picker.as_ref().map(|target| target.root_key);
                 if let Some(target) = hit_picker {
                     let eval = crate::path_picker_drop::evaluate_path_picker_drop(
                         target.mode,
@@ -26199,36 +26347,50 @@ impl<A: Application> AppRuntime<A> {
                     self.path_picker_drop_targets_handle
                         .update_hover_state(None, None, None, false);
                 }
+                let mapped_effect = match event.negotiated_effect {
+                    unbound_platform::DropEffect::None => unbound_workspace::DropEffect::None,
+                    unbound_platform::DropEffect::Copy => unbound_workspace::DropEffect::Copy,
+                    unbound_platform::DropEffect::Move => unbound_workspace::DropEffect::Move,
+                    unbound_platform::DropEffect::Link => unbound_workspace::DropEffect::Link,
+                };
                 self.managed_external_drag_hud =
                     Some(external_drag_probe::ManagedExternalDragHudState {
                         payload: event.payload.clone(),
                         cursor: cursor_pos,
-                        effect: match event.negotiated_effect {
-                            unbound_platform::DropEffect::None => {
-                                unbound_workspace::DropEffect::None
-                            }
-                            unbound_platform::DropEffect::Copy => {
-                                unbound_workspace::DropEffect::Copy
-                            }
-                            unbound_platform::DropEffect::Move => {
-                                unbound_workspace::DropEffect::Move
-                            }
-                            unbound_platform::DropEffect::Link => {
-                                unbound_workspace::DropEffect::Link
-                            }
-                        },
+                        effect: mapped_effect,
                         elevated_mode: false,
                         virtual_files_rejected_reason: event.virtual_files_rejected_reason.clone(),
                     });
+                let summary = Self::build_external_drag_payload_summary(
+                    &event.payload,
+                    probe_snap.as_ref(),
+                    false,
+                );
+                if self.update_external_global_drag_state(
+                    summary,
+                    cursor_pos,
+                    mapped_effect,
+                    hovered_root,
+                ) {
+                    hud_dirty = hud_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                }
                 if self.managed_external_drag_hud_enabled || has_path_pickers {
-                    hud_dirty = DirtyFlags::LAYOUT;
+                    hud_dirty = hud_dirty.merge(DirtyFlags::LAYOUT);
                 }
             }
             unbound_platform::InboundDragPhase::Drop => {
                 let hit_picker =
                     cursor_pos.and_then(|pos| self.hit_test_path_picker_drop_target(pos).cloned());
+                if self.global_drag_state.is_external_drag() {
+                    let _ = self
+                        .drag_guard
+                        .cancel_with_arbitrator(&mut self.drag_arbitrator);
+                    if self.clear_global_drag_state_if_active() {
+                        hud_dirty = hud_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                    }
+                }
                 if self.managed_external_drag_hud.take().is_some() || has_path_pickers {
-                    hud_dirty = DirtyFlags::LAYOUT;
+                    hud_dirty = hud_dirty.merge(DirtyFlags::LAYOUT);
                 }
                 if let Some(target) = hit_picker {
                     self.external_drag_hover_active = false;
@@ -26367,6 +26529,9 @@ impl<A: Application> AppRuntime<A> {
         }
         let mut hud_dirty = DirtyFlags::NONE;
         if hovering {
+            let hovered_root = pos
+                .and_then(|p| self.hit_test_path_picker_drop_target(p))
+                .map(|t| t.root_key);
             self.managed_external_drag_hud =
                 Some(external_drag_probe::ManagedExternalDragHudState {
                     payload: unbound_platform::PlatformDragPayload::default(),
@@ -26375,17 +26540,36 @@ impl<A: Application> AppRuntime<A> {
                     elevated_mode: true,
                     virtual_files_rejected_reason: None,
                 });
+            let summary = DragPayloadSummary::new().with_elevated_mode(true);
+            if self.update_external_global_drag_state(
+                summary,
+                pos,
+                unbound_workspace::DropEffect::Copy,
+                hovered_root,
+            ) {
+                hud_dirty = hud_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            }
             if self.managed_external_drag_hud_enabled
                 || !self.registered_path_pickers.is_empty()
                 || !self.path_picker_drop_targets.is_empty()
             {
-                hud_dirty = DirtyFlags::LAYOUT;
+                hud_dirty = hud_dirty.merge(DirtyFlags::LAYOUT);
             }
-        } else if self.managed_external_drag_hud.take().is_some()
-            || !self.registered_path_pickers.is_empty()
-            || !self.path_picker_drop_targets.is_empty()
-        {
-            hud_dirty = DirtyFlags::LAYOUT;
+        } else {
+            if self.global_drag_state.is_external_drag() {
+                let _ = self
+                    .drag_guard
+                    .cancel_with_arbitrator(&mut self.drag_arbitrator);
+                if self.clear_global_drag_state_if_active() {
+                    hud_dirty = hud_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                }
+            }
+            if self.managed_external_drag_hud.take().is_some()
+                || !self.registered_path_pickers.is_empty()
+                || !self.path_picker_drop_targets.is_empty()
+            {
+                hud_dirty = hud_dirty.merge(DirtyFlags::LAYOUT);
+            }
         }
         self.external_drag_hover_active = hovering;
         let flags = self.dispatch(AppEvent::ElevatedDragHover {
@@ -27976,32 +28160,23 @@ impl<A: Application> AppRuntime<A> {
             self.registered_path_pickers_meta.clear();
             self.path_picker_inputs.clear();
             self.managed_path_pickers.clear();
-            let external_drag_ctx_for_view =
-                self.managed_external_drag_hud.as_ref().map(|managed| {
-                    let probe_snapshot =
-                        if !managed.elevated_mode && !managed.payload.files.is_empty() {
-                            self.external_drag_probe.handle().try_snapshot()
-                        } else {
-                            None
-                        };
-                    let hovered_target_root = managed
-                        .cursor
-                        .and_then(|pos| self.hit_test_path_picker_drop_target(pos))
-                        .map(|target| target.root_key);
-                    let blocked_roots = self
-                        .path_picker_drop_targets
-                        .iter()
-                        .filter(|t| t.blocked_by_modal)
-                        .map(|t| t.root_key)
-                        .collect();
-                    crate::path_picker_drop::PathPickerExternalDragContext {
-                        payload: managed.payload.clone(),
-                        elevated_mode: managed.elevated_mode,
-                        probe_snapshot,
-                        hovered_target_root,
-                        blocked_roots,
-                    }
-                });
+            if self.global_drag_state.is_external_drag()
+                && self
+                    .global_drag_state
+                    .payload()
+                    .is_some_and(|summary| summary.probe_pending)
+                && let Some(snapshot) = self.external_drag_probe.handle().try_snapshot()
+                && snapshot.completed
+            {
+                self.last_seen_external_drag_probe_gen = snapshot.generation_id;
+                let _ = self.backfill_external_probe_into_global_drag_state(&snapshot);
+            }
+            let blocked_path_picker_roots: Vec<u64> = self
+                .path_picker_drop_targets
+                .iter()
+                .filter(|t| t.blocked_by_modal)
+                .map(|t| t.root_key)
+                .collect();
             let prev_select_popup_keys: Vec<u64> = self
                 .active_select_popups
                 .iter()
@@ -28051,6 +28226,8 @@ impl<A: Application> AppRuntime<A> {
                 font_scale: self.ctx.font_scale(),
                 shimmer_phase: self.shimmer_phase,
                 spinner_phase: self.spinner_phase,
+                active_drag_kind: self.global_drag_state.kind,
+                drag_generation: self.global_drag_state.generation,
             };
             self.glyph_cache.begin_frame(self.frame_count);
             let mut declared_overlays = FxHashSet::default();
@@ -28111,7 +28288,8 @@ impl<A: Application> AppRuntime<A> {
                 registered_path_pickers_meta: &mut self.registered_path_pickers_meta,
                 path_picker_inputs: &mut self.path_picker_inputs,
                 managed_path_pickers: &mut self.managed_path_pickers,
-                external_drag_context: external_drag_ctx_for_view.as_ref(),
+                global_drag_state: &self.global_drag_state,
+                blocked_path_picker_roots: &blocked_path_picker_roots,
                 overlays: &mut self.overlays,
                 focus: &mut self.focus,
                 declared_overlays: &mut declared_overlays,
@@ -30773,6 +30951,330 @@ impl<A: Application> AppRuntime<A> {
         self.drag_arbitrator.active()
     }
 
+    /// 零拷贝只读访问当前窗口单一事实源的全局拖拽状态快照。
+    #[must_use]
+    pub const fn global_drag_state(&self) -> &GlobalDragState {
+        &self.global_drag_state
+    }
+
+    /// 将平台外部载荷与后台异步探盘快照组装为统一只读 [`DragPayloadSummary`]（零磁盘 I/O）。
+    fn build_external_drag_payload_summary(
+        payload: &unbound_platform::PlatformDragPayload,
+        probe_snapshot: Option<&ExternalDragProbeSnapshot>,
+        elevated_mode: bool,
+    ) -> DragPayloadSummary {
+        if elevated_mode {
+            return DragPayloadSummary::new().with_elevated_mode(true);
+        }
+        let files: Vec<DragPathEntry> = payload
+            .files
+            .iter()
+            .map(|path| {
+                let kind = probe_snapshot.map_or(DragEntryKind::Unknown, |snap| snap.kind_of(path));
+                DragPathEntry::new(path.clone(), kind)
+            })
+            .collect();
+        let probe_pending =
+            !payload.files.is_empty() && !probe_snapshot.is_some_and(|snap| snap.completed);
+        let has_text = payload.text.is_some();
+        let has_url = payload.url.is_some();
+        let has_image = payload.image.is_some();
+        let has_virtual_files = !payload.virtual_files.is_empty();
+        let mut mime_types = Vec::new();
+        if let Some(img) = payload.image.as_ref()
+            && !img.mime.trim().is_empty()
+        {
+            mime_types.push(img.mime.clone());
+        }
+        for vf in &payload.virtual_files {
+            if let Some(mime) = vf.mime.as_deref().map(str::trim).filter(|m| !m.is_empty())
+                && !mime_types
+                    .iter()
+                    .any(|existing: &String| existing.eq_ignore_ascii_case(mime))
+            {
+                mime_types.push(mime.to_owned());
+            }
+        }
+        let total_count = if !files.is_empty() {
+            files.len()
+        } else if !payload.virtual_files.is_empty() {
+            payload.virtual_files.len()
+        } else if has_text || has_url || has_image {
+            1
+        } else {
+            0
+        };
+        let primary_label = probe_snapshot
+            .and_then(|snap| snap.primary_name.clone())
+            .or_else(|| {
+                payload
+                    .files
+                    .first()
+                    .and_then(|path| extract_path_display_name(path))
+            })
+            .or_else(|| payload.virtual_files.first().map(|vf| vf.file_name.clone()))
+            .or_else(|| payload.url.as_deref().map(extract_url_summary))
+            .or_else(|| {
+                payload
+                    .text
+                    .as_deref()
+                    .and_then(|t| t.lines().next())
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_owned)
+            });
+        DragPayloadSummary {
+            total_count,
+            files,
+            probe_pending,
+            elevated_mode: false,
+            has_text,
+            has_url,
+            has_image,
+            has_virtual_files,
+            mime_types,
+            custom_namespaces: Vec::new(),
+            custom_type_ids: Vec::new(),
+            primary_label,
+        }
+    }
+
+    /// 递增全局拖拽世代号、同步至 `AppContext` 并立即标脏请求首帧重建与重绘。
+    fn bump_global_drag_generation(&mut self) {
+        self.global_drag_state.generation = self.global_drag_state.generation.saturating_add(1);
+        self.ctx.global_drag_state = self.global_drag_state.clone();
+        self.ctx.active_drag_kind = self.global_drag_state.kind;
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+    }
+
+    /// 将后台异步探盘完成结果原地回填至 [`Self::global_drag_state`]，仅当实际发生变化时递增世代号并请求重绘。
+    fn backfill_external_probe_into_global_drag_state(
+        &mut self,
+        snapshot: &ExternalDragProbeSnapshot,
+    ) -> bool {
+        if !self.global_drag_state.is_external_drag() {
+            return false;
+        }
+        let Some(summary) = self.global_drag_state.payload.as_mut() else {
+            return false;
+        };
+        let mut changed = summary.probe_pending;
+        summary.probe_pending = false;
+        for entry in &mut summary.files {
+            let resolved_kind = snapshot.kind_of(&entry.path);
+            if entry.kind != resolved_kind {
+                entry.kind = resolved_kind;
+                if resolved_kind == DragEntryKind::Directory {
+                    entry.extension = None;
+                }
+                changed = true;
+            }
+        }
+        if summary.primary_label.is_none() && snapshot.primary_name.is_some() {
+            summary.primary_label = snapshot.primary_name.clone();
+            changed = true;
+        }
+        if changed {
+            self.bump_global_drag_generation();
+        }
+        changed
+    }
+
+    /// 将 OS 外部拖入状态汇流写入单一 [`Self::global_drag_state`]，状态变化时递增世代号并标脏。
+    fn update_external_global_drag_state(
+        &mut self,
+        summary: DragPayloadSummary,
+        cursor: Option<Vec2>,
+        effect: DropEffect,
+        hovered_target: Option<u64>,
+    ) -> bool {
+        let external_kind = ActiveDragKind::DataDrag {
+            source_window: None,
+            is_external: true,
+        };
+        if self.drag_arbitrator.active() != external_kind {
+            if !self.drag_arbitrator.active().is_active() {
+                let _ = self.drag_arbitrator.try_begin(external_kind);
+            }
+        }
+        let now_ms = self.now_ms();
+        let pos_f64 = cursor.map_or([0.0, 0.0], |p| [f64::from(p.x), f64::from(p.y)]);
+        if self.drag_guard.phase() == DragGuardPhase::Idle {
+            let _ = self.drag_guard.begin_external_inbound(pos_f64, now_ms);
+        } else if cursor.is_some() {
+            let _ = self.drag_guard.on_pointer_move(pos_f64, now_ms);
+        }
+        let next_guard_phase = self.drag_guard.phase();
+        let next_cursor = cursor.map(|p| [p.x, p.y]);
+        let semantic_changed = self.global_drag_state.kind != external_kind
+            || self.global_drag_state.payload.as_ref() != Some(&summary)
+            || self.global_drag_state.effect != effect
+            || self.global_drag_state.guard_phase != next_guard_phase
+            || self.global_drag_state.hovered_target != hovered_target;
+        self.global_drag_state.kind = external_kind;
+        self.global_drag_state.payload = Some(summary);
+        self.global_drag_state.cursor = next_cursor;
+        self.global_drag_state.effect = effect;
+        self.global_drag_state.guard_phase = next_guard_phase;
+        self.global_drag_state.hovered_target = hovered_target;
+        if semantic_changed {
+            self.bump_global_drag_generation();
+        } else {
+            self.ctx.global_drag_state.cursor = next_cursor;
+        }
+        semantic_changed
+    }
+
+    /// 若全局拖拽状态非空闲则复位为空闲态并单调递增世代号请求重绘。
+    fn clear_global_drag_state_if_active(&mut self) -> bool {
+        let was_active = self.global_drag_state.is_active()
+            || self.global_drag_state.payload.is_some()
+            || self.global_drag_state.hovered_target.is_some()
+            || self.global_drag_state.guard_phase != DragGuardPhase::Idle;
+        self.global_drag_state.kind = self.drag_arbitrator.active();
+        self.global_drag_state.payload = None;
+        self.global_drag_state.cursor = None;
+        self.global_drag_state.effect = DropEffect::None;
+        self.global_drag_state.guard_phase = self.drag_guard.phase();
+        self.global_drag_state.hovered_target = None;
+        if was_active {
+            self.bump_global_drag_generation();
+        } else {
+            self.ctx.global_drag_state = self.global_drag_state.clone();
+            self.ctx.active_drag_kind = self.global_drag_state.kind;
+        }
+        was_active
+    }
+
+    /// 同步非数据类拖拽（框选/重排等）的仲裁器状态到 [`Self::global_drag_state`]。
+    fn sync_non_data_global_drag_kind(&mut self) {
+        let current = self.drag_arbitrator.active();
+        if self.global_drag_state.kind != current {
+            self.global_drag_state.kind = current;
+            if !current.is_data_drag() {
+                self.global_drag_state.payload = None;
+                self.global_drag_state.hovered_target = None;
+                self.global_drag_state.effect = DropEffect::None;
+            }
+            self.global_drag_state.guard_phase = self.drag_guard.phase();
+            self.bump_global_drag_generation();
+        } else {
+            self.ctx.active_drag_kind = current;
+            self.ctx.global_drag_state = self.global_drag_state.clone();
+        }
+    }
+
+    /// 开启进程内数据拖拽会话（同步驱动 `DragSessionArbitrator`、`DragGuardSession` 与 `GlobalDragState`）。
+    pub fn begin_data_drag(&mut self, summary: DragPayloadSummary) -> Result<(), DragConflict> {
+        let cursor = Some(self.ctx.pointer);
+        self.begin_data_drag_internal(summary, cursor, DropEffect::Copy)
+    }
+
+    fn begin_data_drag_internal(
+        &mut self,
+        summary: DragPayloadSummary,
+        cursor: Option<Vec2>,
+        effect: DropEffect,
+    ) -> Result<(), DragConflict> {
+        let kind = ActiveDragKind::DataDrag {
+            source_window: Some(unbound_workspace::WindowId::new(0)),
+            is_external: false,
+        };
+        self.drag_arbitrator.try_begin(kind)?;
+        self.exit_auto_scroll();
+        let now_ms = self.now_ms();
+        let origin = cursor.map_or(
+            [f64::from(self.ctx.pointer.x), f64::from(self.ctx.pointer.y)],
+            |p| [f64::from(p.x), f64::from(p.y)],
+        );
+        if self.drag_guard.phase() == DragGuardPhase::Idle {
+            let _ = self.drag_guard.begin_pointer_down(
+                DragGuardProfile::DataPayload,
+                origin,
+                now_ms,
+                1,
+                None,
+                None,
+            );
+        }
+        let hovered_target = cursor
+            .and_then(|pos| self.hit_test_path_picker_drop_target(pos))
+            .map(|target| target.root_key);
+        self.global_drag_state.kind = kind;
+        self.global_drag_state.payload = Some(summary);
+        self.global_drag_state.cursor = cursor.map(|p| [p.x, p.y]);
+        self.global_drag_state.effect = effect;
+        self.global_drag_state.guard_phase = self.drag_guard.phase();
+        self.global_drag_state.hovered_target = hovered_target;
+        self.bump_global_drag_generation();
+        Ok(())
+    }
+
+    /// 更新当前活跃进程内数据拖拽的载荷摘要、光标位置或投放效果，并递增世代号请求重绘。
+    pub fn update_data_drag(
+        &mut self,
+        summary: Option<DragPayloadSummary>,
+        cursor: Option<Vec2>,
+        effect: Option<DropEffect>,
+    ) -> bool {
+        if !self.global_drag_state.is_in_app_data_drag() {
+            return false;
+        }
+        let now_ms = self.now_ms();
+        if let Some(pos) = cursor {
+            let _ = self
+                .drag_guard
+                .on_pointer_move([f64::from(pos.x), f64::from(pos.y)], now_ms);
+            self.global_drag_state.cursor = Some([pos.x, pos.y]);
+        }
+        let effective_cursor =
+            cursor.or_else(|| self.global_drag_state.cursor.map(|[x, y]| Vec2::new(x, y)));
+        let hovered_target = effective_cursor
+            .and_then(|pos| self.hit_test_path_picker_drop_target(pos))
+            .map(|target| target.root_key);
+        if let Some(next_summary) = summary {
+            self.global_drag_state.payload = Some(next_summary);
+        }
+        if let Some(next_effect) = effect {
+            self.global_drag_state.effect = next_effect;
+        }
+        self.global_drag_state.guard_phase = self.drag_guard.phase();
+        self.global_drag_state.hovered_target = hovered_target;
+        self.bump_global_drag_generation();
+        true
+    }
+
+    /// 正常结束当前活跃的进程内数据拖拽会话，并递增世代号请求重绘。
+    pub fn end_data_drag(&mut self) -> bool {
+        if !self.global_drag_state.is_in_app_data_drag() {
+            return false;
+        }
+        let _ = self.drag_arbitrator.end(self.global_drag_state.kind);
+        if self.drag_guard.phase() != DragGuardPhase::Idle {
+            let _ = self.drag_guard.cancel();
+        }
+        self.clear_global_drag_state_if_active();
+        true
+    }
+
+    /// 取消当前活跃的数据拖拽会话（兼容进程内与 OS 外部拖入），并递增世代号请求重绘。
+    pub fn cancel_data_drag(&mut self) -> bool {
+        if !self.global_drag_state.is_data_drag() {
+            return false;
+        }
+        if self.global_drag_state.is_external_drag() {
+            let _ = self.cancel_external_drag_session();
+            return true;
+        }
+        let _ = self
+            .drag_guard
+            .cancel_with_arbitrator(&mut self.drag_arbitrator);
+        self.clear_edge_autoscroll();
+        self.clear_global_drag_state_if_active();
+        true
+    }
+
     /// 只读访问窗口级拖拽互斥仲裁器。
     #[must_use]
     pub const fn drag_arbitrator(&self) -> &DragSessionArbitrator {
@@ -30801,9 +31303,10 @@ impl<A: Application> AppRuntime<A> {
             .drag_guard
             .cancel_with_arbitrator(&mut self.drag_arbitrator);
         self.clear_edge_autoscroll();
-        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.clear_global_drag_state_if_active();
         self.ctx.marquee_drag_request = None;
         self.ctx.item_reorder_drag_request = None;
+        self.ctx.data_drag_requests.clear();
         let _ = self.cancel_pointer();
         prev
     }
@@ -30813,7 +31316,7 @@ impl<A: Application> AppRuntime<A> {
         self.drag_arbitrator
             .begin_marquee_select(unbound_workspace::WindowId::new(0), region_id)?;
         self.exit_auto_scroll();
-        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.sync_non_data_global_drag_kind();
         self.ctx.marquee_drag_request = None;
         Ok(())
     }
@@ -30823,7 +31326,7 @@ impl<A: Application> AppRuntime<A> {
         let ended = self
             .drag_arbitrator
             .finish_marquee_select(unbound_workspace::WindowId::new(0), region_id);
-        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.sync_non_data_global_drag_kind();
         self.ctx.marquee_drag_request = None;
         ended
     }
@@ -30834,7 +31337,7 @@ impl<A: Application> AppRuntime<A> {
         if cancelled {
             self.clear_edge_autoscroll();
         }
-        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.sync_non_data_global_drag_kind();
         self.ctx.marquee_drag_request = None;
         cancelled
     }
@@ -30847,7 +31350,7 @@ impl<A: Application> AppRuntime<A> {
             item_id,
         )?;
         self.exit_auto_scroll();
-        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.sync_non_data_global_drag_kind();
         self.ctx.item_reorder_drag_request = None;
         Ok(())
     }
@@ -30859,7 +31362,7 @@ impl<A: Application> AppRuntime<A> {
             list_id,
             item_id,
         );
-        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.sync_non_data_global_drag_kind();
         self.ctx.item_reorder_drag_request = None;
         ended
     }
@@ -30870,7 +31373,7 @@ impl<A: Application> AppRuntime<A> {
         if cancelled {
             self.clear_edge_autoscroll();
         }
-        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.sync_non_data_global_drag_kind();
         self.ctx.item_reorder_drag_request = None;
         cancelled
     }
@@ -30902,7 +31405,35 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         }
+        if !self.ctx.data_drag_requests.is_empty() {
+            let reqs = core::mem::take(&mut self.ctx.data_drag_requests);
+            for req in reqs {
+                match req {
+                    DataDragRequest::Begin {
+                        summary,
+                        cursor,
+                        effect,
+                    } => {
+                        let _ = self.begin_data_drag_internal(summary, cursor, effect);
+                    }
+                    DataDragRequest::Update {
+                        summary,
+                        cursor,
+                        effect,
+                    } => {
+                        let _ = self.update_data_drag(summary, cursor, effect);
+                    }
+                    DataDragRequest::End => {
+                        let _ = self.end_data_drag();
+                    }
+                    DataDragRequest::Cancel => {
+                        let _ = self.cancel_data_drag();
+                    }
+                }
+            }
+        }
         self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.ctx.global_drag_state = self.global_drag_state.clone();
     }
 
     fn is_edge_autoscroll_moving(&self) -> bool {
@@ -36366,6 +36897,7 @@ impl<A: Application> AppRuntime<A> {
             self.clear_edge_autoscroll();
             let _ = self.cancel_marquee_select();
             let _ = self.cancel_item_reorder();
+            let _ = self.cancel_data_drag();
             let cancelled = self.router.cancel();
             self.sync_router_context();
             if let Some(ev) = cancelled {

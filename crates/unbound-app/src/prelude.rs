@@ -504,15 +504,15 @@ pub use crate::external_drag_probe::{
     DeferredExternalDropValidation, DragHudCarrier, EXTERNAL_DRAG_PROBE_BUDGET,
     EXTERNAL_DRAG_PROBE_MAX_ITEMS, ExternalDragHudContext, ExternalDragHudOverride,
     ExternalDragProbeCoordinator, ExternalDragProbeHandle, ExternalDragProbeSnapshot,
-    ExternalPathKind, ExternalPathProbeEntry, MANAGED_EXTERNAL_DRAG_HUD_KEY,
-    build_external_drop_hint_from_payload, resolve_drag_hud_carrier,
+    ExternalPathProbeEntry, MANAGED_EXTERNAL_DRAG_HUD_KEY, build_external_drop_hint_from_payload,
+    resolve_drag_hud_carrier,
 };
 pub use crate::i18n::{drag_hud_labels, path_picker_labels};
 pub use crate::path_picker_dialog::PathPickerDialogOptions;
 pub use crate::path_picker_drop::{
     PathPickerDropEvaluation, PathPickerDropOutcome, PathPickerDropTargetInfo,
     PathPickerDropTargetSnapshot, PathPickerDropTargetsHandle, PathPickerOverlayLayer,
-    evaluate_path_picker_drop, hit_test_path_picker_targets,
+    evaluate_path_picker_drop, evaluate_path_picker_drop_summary, hit_test_path_picker_targets,
 };
 pub use unbound_widgets::tour::{tour_next_node, tour_prev_node, tour_skip_node};
 pub use unbound_widgets::{
@@ -522,4 +522,7 @@ pub use unbound_widgets::{
     WorkspaceDockingPreviewSpec, WorkspaceDockingPreviewWidget, normalize_path_input,
     resolve_path_picker_compact,
 };
-pub use unbound_workspace::{PREVIEW_DRAGGED_WINDOW_ALPHA, SnapshotTabWidthMode};
+pub use unbound_workspace::{
+    DragEntryKind, DragPathEntry, DragPayloadSummary, DropAcceptance, GlobalDragState,
+    PREVIEW_DRAGGED_WINDOW_ALPHA, SnapshotTabWidthMode,
+};

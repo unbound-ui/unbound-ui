@@ -77,6 +77,8 @@ pub struct MemoContextStamp {
     pub window_fullscreen: bool,
     /// 系统原生后景材质是否激活。
     pub backdrop_active: bool,
+    /// 全局拖拽状态单调递增世代号（起拖、载荷更新、探盘回填、悬停变化、结束与取消均自动失效缓存）。
+    pub drag_generation: u64,
 }
 
 impl MemoContextStamp {
@@ -107,6 +109,7 @@ impl MemoContextStamp {
             window_maximized: ctx.window_maximized,
             window_fullscreen: ctx.window_fullscreen,
             backdrop_active: ctx.backdrop_active,
+            drag_generation: ctx.drag_generation,
         }
     }
 }

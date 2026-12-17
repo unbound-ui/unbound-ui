@@ -17,7 +17,7 @@ use unbound_math::Vec2;
 use unbound_platform::PlatformDragPayload;
 use unbound_text::utf8::{strip_prefix_ignore_ascii_case, truncate_utf8_bytes};
 use unbound_widgets::ExternalDropHint;
-use unbound_workspace::DropEffect;
+use unbound_workspace::{DragEntryKind, DropEffect};
 
 use crate::splash::WakeHandle;
 
@@ -64,26 +64,13 @@ const URL_SUMMARY_MAX_BYTES: usize = 48;
 /// 纯文本首行预览最大 UTF-8 字节数。
 const TEXT_PREVIEW_MAX_BYTES: usize = 48;
 
-/// 单个本地路径经 `symlink_metadata` 分类后的类型。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ExternalPathKind {
-    /// 本地目录（非符号链接）。
-    Directory,
-    /// 本地常规文件（非符号链接）。
-    File,
-    /// 符号链接（不穿透目标，避免网络盘/断链阻塞）。
-    Symlink,
-    /// 超时、超上限、权限不足或无法判定的未知项目。
-    Unknown,
-}
-
 /// 单个本地路径的异步探测结果条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalPathProbeEntry {
     /// 原始本地路径。
     pub path: PathBuf,
     /// 探测得到的路径类型。
-    pub kind: ExternalPathKind,
+    pub kind: DragEntryKind,
 }
 
 /// 单次外部拖拽会话的纯内存异步探测快照。
@@ -118,7 +105,7 @@ impl ExternalDragProbeSnapshot {
             .iter()
             .map(|p| ExternalPathProbeEntry {
                 path: p.clone(),
-                kind: ExternalPathKind::Unknown,
+                kind: DragEntryKind::Unknown,
             })
             .collect();
         Self {
@@ -147,13 +134,13 @@ impl ExternalDragProbeSnapshot {
         }
     }
 
-    /// 查询指定路径在当前快照中的分类结果（未命中时返回 [`ExternalPathKind::Unknown`]）。
+    /// 查询指定路径在当前快照中的分类结果（未命中时返回 [`DragEntryKind::Unknown`]）。
     #[must_use]
-    pub fn kind_of(&self, path: &Path) -> ExternalPathKind {
+    pub fn kind_of(&self, path: &Path) -> DragEntryKind {
         self.entries
             .iter()
             .find(|entry| entry.path == path)
-            .map_or(ExternalPathKind::Unknown, |entry| entry.kind)
+            .map_or(DragEntryKind::Unknown, |entry| entry.kind)
     }
 }
 
@@ -442,16 +429,16 @@ fn probe_paths_bounded(
             unknown_count += 1;
             entries.push(ExternalPathProbeEntry {
                 path: path.clone(),
-                kind: ExternalPathKind::Unknown,
+                kind: DragEntryKind::Unknown,
             });
             continue;
         }
 
         let kind = classify_path_no_follow(path);
         match kind {
-            ExternalPathKind::Directory => directory_count += 1,
-            ExternalPathKind::File => file_count += 1,
-            ExternalPathKind::Symlink | ExternalPathKind::Unknown => unknown_count += 1,
+            DragEntryKind::Directory => directory_count += 1,
+            DragEntryKind::File => file_count += 1,
+            DragEntryKind::Symlink | DragEntryKind::Unknown => unknown_count += 1,
         }
         entries.push(ExternalPathProbeEntry {
             path: path.clone(),
@@ -477,21 +464,21 @@ fn probe_paths_bounded(
 }
 
 /// 仅通过 `std::fs::symlink_metadata` 判定路径类型（严禁穿透符号链接或断链）。
-fn classify_path_no_follow(path: &Path) -> ExternalPathKind {
+fn classify_path_no_follow(path: &Path) -> DragEntryKind {
     match std::fs::symlink_metadata(path) {
         Ok(meta) => {
             let ft = meta.file_type();
             if ft.is_symlink() {
-                ExternalPathKind::Symlink
+                DragEntryKind::Symlink
             } else if ft.is_dir() {
-                ExternalPathKind::Directory
+                DragEntryKind::Directory
             } else if ft.is_file() {
-                ExternalPathKind::File
+                DragEntryKind::File
             } else {
-                ExternalPathKind::Unknown
+                DragEntryKind::Unknown
             }
         }
-        Err(_) => ExternalPathKind::Unknown,
+        Err(_) => DragEntryKind::Unknown,
     }
 }
 
@@ -784,11 +771,11 @@ mod tests {
         assert!(!completed.timed_out);
         assert_eq!(completed.directory_count, 1);
         assert_eq!(completed.file_count, 1);
-        assert_eq!(completed.kind_of(&dir_path), ExternalPathKind::Directory);
-        assert_eq!(completed.kind_of(&file_path), ExternalPathKind::File);
+        assert_eq!(completed.kind_of(&dir_path), DragEntryKind::Directory);
+        assert_eq!(completed.kind_of(&file_path), DragEntryKind::File);
         #[cfg(unix)]
         {
-            assert_eq!(completed.kind_of(&broken_link), ExternalPathKind::Symlink);
+            assert_eq!(completed.kind_of(&broken_link), DragEntryKind::Symlink);
             assert_eq!(completed.unknown_count, 1);
         }
         assert!(
@@ -862,10 +849,7 @@ mod tests {
         assert_eq!(deferred.paths, paths);
         assert!(deferred.snapshot.completed);
         assert_eq!(deferred.snapshot.directory_count, 1);
-        assert_eq!(
-            deferred.snapshot.kind_of(&folder),
-            ExternalPathKind::Directory
-        );
+        assert_eq!(deferred.snapshot.kind_of(&folder), DragEntryKind::Directory);
         assert!(wake_count.load(Ordering::Acquire) >= 1);
     }
 
