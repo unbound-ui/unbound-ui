@@ -389,7 +389,7 @@ impl<'a> Canvas<'a> {
             OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => ZBand::WindowOverlay,
             OverlayKind::Menu | OverlayKind::Popover => ZBand::Popup,
             OverlayKind::Modal => ZBand::Modal,
-            OverlayKind::Tooltip | OverlayKind::Toast => ZBand::TopMost,
+            OverlayKind::Tooltip | OverlayKind::Toast | OverlayKind::HoverPreview => ZBand::TopMost,
         }
     }
 
@@ -413,7 +413,7 @@ impl<'a> Canvas<'a> {
                     .saturating_add(slot.saturating_mul(ZBand::MODAL_STRIDE))
                     .min(ZBand::MODAL_MAX.saturating_sub(100))
             }
-            OverlayKind::Tooltip | OverlayKind::Toast => {
+            OverlayKind::Tooltip | OverlayKind::Toast | OverlayKind::HoverPreview => {
                 let slot = self.top_most_slot;
                 self.top_most_slot = self.top_most_slot.saturating_add(1);
                 ZBand::TOP_MOST_BASE

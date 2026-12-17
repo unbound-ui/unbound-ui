@@ -1329,16 +1329,10 @@ pub struct StandardModal {
     pub escape_dismissible: bool,
     /// 是否允许点击遮罩层关闭（默认 `true`）。
     pub scrim_dismissible: bool,
-    /// 内容区内边距（逻辑像素，默认 `20.0`）。
-    pub content_padding: f32,
-    /// 可选三档语义内边距预设（非 `None` 时优先于 `content_padding`）。
+    /// 可选三档语义内边距预设（`None` 时默认采用 [`OverlayPaddingPreset::Comfortable`]）。
     pub content_padding_preset: Option<OverlayPaddingPreset>,
     /// 内容区子元素间距（逻辑像素，默认 `12.0`）。
     pub content_gap: f32,
-    /// 圆角半径（默认 [`MODAL_RADIUS`] = `8.0`）。
-    pub radius: f32,
-    /// 背景模糊半径（默认 `0.0`）。
-    pub backdrop_blur: f32,
     /// 标题栏高度（默认 `44.0`）。
     pub title_bar_height: f32,
     /// 显式指定的模态焦点陷阱作用域。
@@ -1420,11 +1414,8 @@ impl StandardModal {
             show_close_button: true,
             escape_dismissible: true,
             scrim_dismissible: true,
-            content_padding: 20.0,
             content_padding_preset: None,
             content_gap: 12.0,
-            radius: MODAL_RADIUS,
-            backdrop_blur: 0.0,
             title_bar_height: 44.0,
             focus_scope: Vec::new(),
             placement: ModalPlacement::Center,
@@ -1441,8 +1432,6 @@ impl StandardModal {
     #[must_use]
     pub fn from_desc(key: u64, desc: &ModalDesc) -> Self {
         let mut out = Self::new(key, ModalSizePreset::Md).close_button(desc.close_button);
-        out.radius = desc.radius;
-        out.backdrop_blur = desc.backdrop_blur;
         out.title_bar_height = desc.title_bar_height;
         if !desc.label.is_empty() {
             out.label = desc.label.clone();
@@ -1559,17 +1548,6 @@ impl StandardModal {
         self
     }
 
-    /// 设置内容区内边距（逻辑像素，同时清除三档语义内边距预设）。
-    #[deprecated(
-        note = "Use `StandardModal::content_padding_preset(OverlayPaddingPreset)` instead of raw pixel padding."
-    )]
-    #[must_use]
-    pub fn content_padding(mut self, padding: f32) -> Self {
-        self.content_padding = padding;
-        self.content_padding_preset = None;
-        self
-    }
-
     /// 设置三档语义内容区内边距预设（ADR-0126）。
     #[must_use]
     pub const fn content_padding_preset(mut self, preset: OverlayPaddingPreset) -> Self {
@@ -1577,12 +1555,12 @@ impl StandardModal {
         self
     }
 
-    /// 解析最终生效的内容区内边距（优先采用 [`Self::content_padding_preset`]）。
+    /// 解析最终生效的内容区内边距（未显式指定时默认采用 [`OverlayPaddingPreset::Comfortable`]）。
     #[must_use]
-    pub fn resolved_content_padding(&self) -> Edges {
+    pub const fn resolved_content_padding(&self) -> Edges {
         match self.content_padding_preset {
             Some(preset) => preset.to_edges(),
-            None => Edges::all(self.content_padding.max(0.0)),
+            None => OverlayPaddingPreset::Comfortable.to_edges(),
         }
     }
 
@@ -1590,26 +1568,6 @@ impl StandardModal {
     #[must_use]
     pub fn content_gap(mut self, gap: f32) -> Self {
         self.content_gap = gap;
-        self
-    }
-
-    /// 设置卡片圆角半径。
-    #[deprecated(
-        note = "Modal corner radius is fixed to the 8dp Fluent 2 standard; custom radius overrides will be removed in a future release."
-    )]
-    #[must_use]
-    pub fn radius(mut self, radius: f32) -> Self {
-        self.radius = radius;
-        self
-    }
-
-    /// 设置背景模糊半径。
-    #[deprecated(
-        note = "Modal and drawer backdrop blur is managed by `SurfaceChrome` and `SurfaceRole`; raw blur overrides will be removed in a future release."
-    )]
-    #[must_use]
-    pub fn backdrop_blur(mut self, blur: f32) -> Self {
-        self.backdrop_blur = blur;
         self
     }
 
@@ -1999,8 +1957,8 @@ impl StandardModal {
             self.title.clone().unwrap_or_default()
         };
         desc.label = a11y_label;
-        desc.radius = self.radius;
-        desc.backdrop_blur = self.backdrop_blur;
+        desc.radius = MODAL_RADIUS;
+        desc.backdrop_blur = 0.0;
         desc.close_button = self.show_close_button;
         desc.title_bar_height = self.title_bar_height;
         desc
@@ -2631,7 +2589,7 @@ impl<'a> ViewBuilder<'a> {
                 .column()
                 .padding(Edges::ZERO)
                 .gap(0.0)
-                .radius(modal.radius)
+                .radius(MODAL_RADIUS)
                 .flags(NodeFlags::CLIP | NodeFlags::INTERACTIVE)
                 .stop_pointer_bubble()
                 .cursor_icon(NodeCursorIcon::Default);
@@ -2915,7 +2873,7 @@ impl<'a> ViewBuilder<'a> {
                 card_node,
                 effective_card_key,
                 modal.surface_role,
-                modal.radius,
+                MODAL_RADIUS,
                 OverlayElevationTier::Modal,
                 MODAL_BORDER_WIDTH,
                 surface_override,
@@ -2935,14 +2893,8 @@ impl<'a> ViewBuilder<'a> {
 }
 
 // ============================================================================
-// 托管浮层宿主入口：ToastHost / CommandPalette / Tour（ADR-0126）
+// 托管浮层宿主入口：CommandPalette / Tour（ADR-0126）
 // ============================================================================
-
-/// 返回 [`ViewBuilder::toast_host`] 中单条通知的确定性节点键。
-#[must_use]
-pub const fn toast_host_item_key(host_key: u64, toast_id: u64) -> u64 {
-    mix_key(host_key, toast_id)
-}
 
 /// 返回 [`ViewBuilder::command_palette`] 内部命令面板主体的确定性节点键。
 #[must_use]
@@ -2956,190 +2908,7 @@ pub const fn tour_widget_key(overlay_key: u64) -> u64 {
     mix_key(overlay_key, 0x544F_5552)
 }
 
-/// 声明式 [`ViewBuilder::toast_host`] 托管通知堆栈宿主配置。
-///
-/// 统一封装 `ZBand::TopMost` 通道、四角停靠布局（[`unbound_widgets::ToastAnchor`]）、
-/// `SurfaceChrome::overlay` 通知卡渲染以及视口级 [`crate::avoidance_session::AvoidanceSession`]
-/// 排除区注册，避免常驻浮岛或弹层与通知堆栈重叠。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ToastHostDesc {
-    /// 单条 Toast 卡片宽度（逻辑像素，默认 [`unbound_widgets::TOAST_WIDTH`] = `360.0`）。
-    pub width: f32,
-    /// 相邻 Toast 之间的垂直间距（逻辑像素，默认 `8.0`）。
-    pub gap: f32,
-    /// 距离视口边缘的安全边距（逻辑像素，默认 `16.0`）。
-    pub margin: f32,
-    /// 堆栈停靠的视口角落（默认 [`unbound_widgets::ToastAnchor::BottomEnd`]）。
-    pub anchor: unbound_widgets::ToastAnchor,
-    /// 是否将活跃堆栈包围盒自动注册为本帧视口级避让排除区（默认 `true`）。
-    pub register_avoidance: bool,
-    /// 避让排除区附加安全间距（`None` 时采用全局默认避让间距）。
-    pub avoidance_gap: Option<f32>,
-}
-
-impl Default for ToastHostDesc {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ToastHostDesc {
-    /// 创建默认右下角停靠且自动注册避让排除区的通知宿主配置。
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            width: unbound_widgets::TOAST_WIDTH,
-            gap: 8.0,
-            margin: 16.0,
-            anchor: unbound_widgets::ToastAnchor::BottomEnd,
-            register_avoidance: true,
-            avoidance_gap: None,
-        }
-    }
-
-    /// 设置单条 Toast 卡片宽度（逻辑像素）。
-    #[must_use]
-    pub const fn with_width(mut self, width: f32) -> Self {
-        self.width = width;
-        self
-    }
-
-    /// 设置相邻 Toast 之间的垂直间距（逻辑像素）。
-    #[must_use]
-    pub const fn with_gap(mut self, gap: f32) -> Self {
-        self.gap = gap;
-        self
-    }
-
-    /// 设置距离视口边缘的安全边距（逻辑像素）。
-    #[must_use]
-    pub const fn with_margin(mut self, margin: f32) -> Self {
-        self.margin = margin;
-        self
-    }
-
-    /// 设置堆栈停靠的视口角落锚点。
-    #[must_use]
-    pub const fn with_anchor(mut self, anchor: unbound_widgets::ToastAnchor) -> Self {
-        self.anchor = anchor;
-        self
-    }
-
-    /// 控制是否将活跃堆栈包围盒自动注册为视口级避让排除区。
-    #[must_use]
-    pub const fn with_avoidance(mut self, enabled: bool) -> Self {
-        self.register_avoidance = enabled;
-        self
-    }
-
-    /// 设置避让排除区的附加安全间距（逻辑像素）。
-    #[must_use]
-    pub const fn with_avoidance_gap(mut self, gap: f32) -> Self {
-        self.avoidance_gap = Some(gap);
-        self
-    }
-
-    /// 依据当前视口矩形构造 [`unbound_widgets::ToastLayout`]。
-    #[must_use]
-    pub fn layout_for(&self, viewport: Rect) -> unbound_widgets::ToastLayout {
-        unbound_widgets::ToastLayout::new(viewport, self.width.max(120.0))
-            .with_anchor(self.anchor)
-            .with_gap(self.gap.max(0.0))
-            .with_margin(self.margin.max(0.0))
-    }
-}
-
 impl ViewBuilder<'_> {
-    /// 声明式 Toast 托管宿主入口：将 [`unbound_widgets::ToastStack`] 中的可见通知统一挂载至
-    /// `ZBand::TopMost` 通道（[`unbound_widgets::overlay::OverlayKind::Toast`]），经由
-    /// `SurfaceChrome::overlay` 渲染，并自动向视口级避让会话注册堆栈包围盒排除区。
-    ///
-    /// 当堆栈无可见条目时返回 `None`，不挂载空浮层且不占用避让区域。
-    #[deprecated(
-        note = "Use `ViewBuilder::notice_host` (four-channel notification engine) instead of the legacy `toast_host`."
-    )]
-    #[track_caller]
-    pub fn toast_host(
-        &mut self,
-        key: u64,
-        stack: &unbound_widgets::ToastStack,
-        desc: ToastHostDesc,
-    ) -> Option<NodeId> {
-        let motion_policy = self.ctx.motion_policy;
-        let snap_move =
-            motion_policy.should_snap_for(unbound_anim::MotionCategory::Movement, false);
-        let snap_fade =
-            motion_policy.should_snap_for(unbound_anim::MotionCategory::SurfaceFade, false);
-        let snap_exit = !motion_policy.enabled || (snap_move && snap_fade);
-        // 统一消费 `ToastStack::render_entries()` 锁定退场原位槽位，并注入宿主锚点以对齐滑移方向。
-        let owned_entries: Vec<unbound_widgets::ToastEntry> = stack
-            .render_entries()
-            .into_iter()
-            .filter(|entry| !(snap_exit && entry.is_dismissing()))
-            .cloned()
-            .map(|entry| entry.with_anchor(desc.anchor))
-            .collect();
-        if owned_entries.is_empty() {
-            return None;
-        }
-        let any_dismissing = owned_entries
-            .iter()
-            .any(unbound_widgets::ToastEntry::is_dismissing);
-        if any_dismissing && !snap_exit {
-            self.request_animation_demand(crate::AnimationDemand::Continuous);
-        }
-
-        let viewport = self.viewport_rect();
-        let layout = desc.layout_for(viewport);
-        let slots = layout.slots_for_entries_clamped(&owned_entries);
-        if slots.is_empty() {
-            return None;
-        }
-
-        let mut min_x = f32::INFINITY;
-        let mut min_y = f32::INFINITY;
-        let mut max_x = f32::NEG_INFINITY;
-        let mut max_y = f32::NEG_INFINITY;
-        for slot in &slots {
-            min_x = min_x.min(slot.origin.x);
-            min_y = min_y.min(slot.origin.y);
-            max_x = max_x.max(slot.max().x);
-            max_y = max_y.max(slot.max().y);
-        }
-        let stack_rect = Rect::new(
-            min_x,
-            min_y,
-            (max_x - min_x).max(1.0),
-            (max_y - min_y).max(1.0),
-        );
-
-        if desc.register_avoidance {
-            let mut zone = unbound_widgets::avoidance::ExclusionZone::new(stack_rect);
-            if let Some(gap) = desc.avoidance_gap {
-                zone = zone.with_gap(gap);
-            }
-            self.register_avoidance_exclusion_zone(zone);
-        }
-
-        let effective_key = self.scoped_key(key);
-        let entry = OverlayEntry::toast(effective_key, stack_rect);
-        let node = self.overlay_layer(key, entry, |ov| {
-            for (toast_entry, slot) in owned_entries.into_iter().zip(slots) {
-                let rel_x = (slot.origin.x - stack_rect.origin.x).max(0.0);
-                let rel_y = (slot.origin.y - stack_rect.origin.y).max(0.0);
-                let item_layout = RawNodeDesc::container().absolute().bounds(
-                    rel_x,
-                    rel_y,
-                    slot.width().max(1.0),
-                    slot.height().max(1.0),
-                );
-                let item_key = toast_host_item_key(key, toast_entry.id);
-                ov.add_with_layout(item_key, item_layout, toast_entry);
-            }
-        });
-        Some(node)
-    }
-
     /// 声明式聚光灯引导漫游（[`unbound_widgets::TourDesc`]）托管宿主入口：
     /// 自动接入 [`crate::OverlayManager`] 模态焦点陷阱、首次打开入焦、焦点归还与 `Esc` 退栈，
     /// 气泡表面统一经由 `SurfaceChrome::overlay` 渲染并响应全局 `SurfaceStyle` 切换。

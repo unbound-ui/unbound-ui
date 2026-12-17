@@ -234,7 +234,7 @@ impl SubsystemId {
                 "OKLCH-aware palettes, a 4 KiB GPU color LUT, and zero-retransfer theme switching"
             }
             Self::Widgets => {
-                "109 standard widgets, a 24-state constant-shape primitive contract, and in-window adaptive overlays"
+                "232 standard widgets, a 24-state constant-shape primitive contract, and in-window adaptive overlays"
             }
             Self::Platform => {
                 "Native Win32 windows on windows 0.62.2, DWM frame resizing, clipboard, and tray"
@@ -280,7 +280,7 @@ impl SubsystemId {
             Self::Input => "Layered HitRouter",
             Self::A11y => "AccessKit delta tree",
             Self::Theme => "4 KiB LUT · 0 upload",
-            Self::Widgets => "109 widgets · 24 states",
+            Self::Widgets => "232 widgets · 24 states",
             Self::Platform => "windows 0.62.2 Win32",
             Self::App => "MVU + SceneDiff",
             Self::Asset => "Async StagingRing",

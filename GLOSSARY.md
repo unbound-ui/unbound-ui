@@ -1621,7 +1621,7 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 ## 统一 Fluent 2 通知引擎与顶层浮层（ADR-0060 / ADR-0069 / ADR-0085 / ADR-0131）
 
 **统一通知调度器与托管宿主（`NoticeManager` / `ViewBuilder::notice_host`）**：
-基于 `unbound_math::RectAnchor` 九宫格托管瞬态轻胶囊（`CompactPill`）、标准通知卡（`StandardCard`）、顶部系统状态卡栈（`SystemBannerCard`）与右侧历史抽屉（`NotificationHistoryStore` + `StandardModal::drawer_right`）的单一通知架构，内置优先级保护、去重合并/原地替换、同源滑动窗口防风暴、悬停/划词/失焦自动暂停 TTL、每帧 `ExclusionZone` 避让注册与可选 `PromptDecisions` 抑制联动；历史双轨组件 `Growl`、`Callout` 与旧 `NotificationCenter` 已零兼容层彻底移除（`Callout` 收口至带多动作槽位的页内 `InfoBar`/`AlertDesc`，`NotificationCenter` 由历史抽屉接管）。
+基于 `unbound_math::RectAnchor` 九宫格托管瞬态轻胶囊（`CompactPill`）、标准通知卡（`StandardCard`）、顶部系统状态卡栈（`SystemBannerCard`）与右侧历史抽屉（`NotificationHistoryStore` + `StandardModal::drawer_right`）的单一通知架构，内置优先级保护、去重合并/原地替换、同源滑动窗口防风暴、悬停/划词/失焦自动暂停 TTL、每帧 `ExclusionZone` 避让注册与可选 `PromptDecisions` 抑制联动；历史双轨组件 `Growl`、`Callout`、旧 `NotificationCenter` 及过渡期 `ToastHostDesc` / `ViewBuilder::toast_host` / `toast_host_item_key` 均已物理移除（`Callout` 收口至带多动作槽位的页内 `InfoBar`/`AlertDesc`，`NotificationCenter` 由历史抽屉接管）。
 *避免使用*：另起炉灶手写临时浮层、手动累加角落偏移、重新引入 `Growl`/`Callout`/旧 `NotificationCenter`
 
 **顶层 Toast 浮层通道（`OverlayKind::Toast`）**：
@@ -1823,7 +1823,7 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 ## 统一浮层架构与常驻悬浮面（ADR-0126 / Spec #1732）
 
 **五类官方浮层（Five-Category Official Overlays）**：
-框架对所有脱离常规文档流的顶层界面确立的唯一权威分类体系，依次为：① 瞬态轻关闭弹层（`Flyout`、`MenuFlyout`、`ComboBox`、`Popover` 等）、② 模态与停靠抽屉（`StandardModal`、`StandardAlertDialog` 及收敛后的 `drawer_left`/`drawer_right`）、③ 常驻与半常驻悬浮面（`FloatingSurface`、`WindowContentOverlay`、`CanvasToolbar`）、④ 顶层状态与反馈（`NoticeManager`/`NoticeHost`、`Toast`/`ToastHost`、`ScaleOsd`、`TaskHud`）、⑤ 提示与引导（`ToolTip`、`CommandPalette`、`TeachingTip`、`Tour`）；页内状态横幅统一使用增强版 `InfoBar`（`AlertDesc`）与 `BannerDesc`，历史 `Growl`、`Callout` 与旧 `NotificationCenter` 已零兼容层移除，`Popup` 为已弃用历史组件。
+框架对所有脱离常规文档流的顶层界面确立的唯一权威分类体系，依次为：① 瞬态轻关闭弹层（`Flyout`、`MenuFlyout`、`ComboBox`、`Popover` 等）、② 模态与停靠抽屉（`StandardModal`、`StandardAlertDialog` 及收敛后的 `drawer_left`/`drawer_right`）、③ 常驻与半常驻悬浮面（`FloatingSurface`、`WindowContentOverlay`、`CanvasToolbar`）、④ 顶层状态与反馈（`NoticeManager`/`NoticeHost`、`Toast`、`ScaleOsd`、`TaskHud`）、⑤ 提示与引导（`ToolTip`、`CommandPalette`、`TeachingTip`、`Tour`）；页内状态横幅统一使用增强版 `InfoBar`（`AlertDesc`）与 `BannerDesc`，历史 `Growl`、`Callout`、旧 `NotificationCenter`、`Popup`（`PopupDesc` / `emit_popup*`）与过渡期 `ToastHost`（`ToastHostDesc` / `ViewBuilder::toast_host`）均已物理移除。
 *避免使用*：裸 `.portal_root()` 野生浮层、把页内 `InfoBar` 当作浮层弹窗
 
 **非阻断悬浮面（`FloatingSurface` / `OverlayKind::FloatingChrome`）**：
@@ -1831,8 +1831,8 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 *避免使用*：用阻断型 `Flyout` 充当常驻工具条、手写 `FLOATING_ACRYLIC_Z_BASE` 或魔法整数 `.z_index()`
 
 **浮层三档语义内边距（`OverlayPaddingPreset`）**：
-收敛各类浮层与模态容器内容密度的三档语义枚举，包含 `None`（`0dp`，仅限纯列表、菜单或无边框媒体）、`Compact`（四周 `4dp`，面向悬浮工具条、胶囊与 `FloatingSurface` 默认值）与 `Comfortable`（左 `16dp` / 右 `14dp` / 上下 `12dp`，面向表单、信息弹层、`Flyout` 默认值、模态对话框与停靠抽屉）；用于消除先设 `Custom(Edges::ZERO)` 再在内部子容器手写魔数内边距的碎片化写法。
-*避免使用*：滥用 `Custom(0.0)` 后手写局部像素内边距
+收敛各类浮层与模态容器内容密度的三档语义枚举，包含 `None`（`0dp`，仅限纯列表、菜单或无边框媒体）、`Compact`（四周 `4dp`，面向悬浮工具条、胶囊与 `FloatingSurface` 默认值）与 `Comfortable`（左 `16dp` / 右 `14dp` / 上下 `12dp`，面向表单、信息弹层、`Flyout` 默认值、模态对话框与停靠抽屉）；历史自定义内边距与模态外观逃生口（`FlyoutPadding::Custom`、`StandardModal::{content_padding, radius, backdrop_blur}`）已物理移除，彻底消除手写魔数内边距与外观碎片化。
+*避免使用*：清零内边距后在内部子容器手写局部魔数像素内边距
 
 **浮层语义动效类型（`OverlayMotionKind` / `ResolvedOverlayMotion`）**：
 声明浮层入退场语义类别的枚举（`None`、`Fade`、`PopupSlide`、`ModalScale`、`DrawerSlide`）及其在给定 `reduced_motion` 偏好下解析出的生效契约 `ResolvedOverlayMotion`；当 `reduced_motion = true` 时强制退化为 `OverlayMotionKind::None` 与 `allow_spatial_motion = false`（`0ms` 瞬切），并与四分类动效策略解耦对齐。

@@ -33,7 +33,7 @@ pub mod update_sandbox;
 pub const COMPONENTS_INFO: PageInfo = PageInfo {
     title: "Component gallery",
     short: "All Components",
-    description: "All 233 standard components, each listed in the sidebar and painted by its genuine unbound-widgets emitter with a real hit region, semantic node, and interactive knobs.",
+    description: "All 232 standard components, each listed in the sidebar and painted by its genuine unbound-widgets emitter with a real hit region, semantic node, and interactive knobs.",
     crates: &["unbound-widgets"],
     keywords: "component gallery catalog emitter coverage widget showcase every control tooltip",
 };
@@ -289,7 +289,6 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::SemanticZoom
         | WidgetCatalogId::ScrollViewer
         | WidgetCatalogId::ScrollPresenter
-        | WidgetCatalogId::Popup
         | WidgetCatalogId::MediaTransportControls
         | WidgetCatalogId::MediaPlayerElement
         | WidgetCatalogId::AnimatedIcon
@@ -788,7 +787,6 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
             "view.add(ui_key!(\"sp\"), ScrollPresenterDesc::default_parity(rect));"
         }
         WidgetCatalogId::Frame => "view.add(ui_key!(\"fr\"), FrameDesc::default_parity(rect));",
-        WidgetCatalogId::Popup => "view.add(ui_key!(\"pop\"), PopupDesc::default_parity(rect));",
         WidgetCatalogId::TitleBar => {
             "view.add(ui_key!(\"tb\"), TitleBarWidgetDesc::default_parity(rect));"
         }
@@ -1232,7 +1230,6 @@ define_showcase_components! {
     ScrollViewer => "ScrollViewer", "Classic scrollable container with scrollbar.", 340.0,
     ScrollPresenter => "ScrollPresenter", "Low-level scrollable viewport primitive.", 280.0,
     Frame => "Frame", "Page navigation container with back stack.", 340.0,
-    Popup => "Popup", "Unanchored overlay surface primitive.", 340.0,
     TitleBar => "TitleBar", "Shell-fused title bar with caption buttons.", 280.0,
     MediaTransportControls => "MediaTransportControls", "Media playback transport bar.", 280.0,
     MediaPlayerElement => "MediaPlayerElement", "Audio/video playback surface with controls.", 340.0,
@@ -1478,7 +1475,6 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::ScrollViewer => "滚动视图 (ScrollViewer)",
         WidgetCatalogId::ScrollPresenter => "滚动呈现器 (ScrollPresenter)",
         WidgetCatalogId::Frame => "页面导航帧 (Frame)",
-        WidgetCatalogId::Popup => "独立浮层 (Popup)",
         WidgetCatalogId::TitleBar => "标题栏 (TitleBar)",
         WidgetCatalogId::MediaTransportControls => "媒体传输栏 (MediaTransportControls)",
         WidgetCatalogId::MediaPlayerElement => "媒体播放器 (MediaPlayerElement)",
@@ -1737,7 +1733,6 @@ pub const fn component_description_localized(
         WidgetCatalogId::ScrollViewer => "内置滚动条的经典 XAML 滚动与缩放容器。",
         WidgetCatalogId::ScrollPresenter => "支撑平移、缩放与吸附点的底层滚动视口原语。",
         WidgetCatalogId::Frame => "维护前进后退栈与页面切换的导航容器。",
-        WidgetCatalogId::Popup => "独立于 Flyout 与 TeachingTip 的通用非锚定浮层原语。",
         WidgetCatalogId::TitleBar => "含拖拽区域与窗口控制按钮的融合标题栏。",
         WidgetCatalogId::MediaTransportControls => "含播放、时间轴、音量与全屏的媒体传输条。",
         WidgetCatalogId::MediaPlayerElement => "集成传输控制条的音视频播放表面。",
@@ -2004,7 +1999,6 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::ScrollViewer => "滚动视图 滚动条 scroll viewer",
         WidgetCatalogId::ScrollPresenter => "滚动呈现器 视口 scroll presenter",
         WidgetCatalogId::Frame => "页面导航 导航帧 frame navigation",
-        WidgetCatalogId::Popup => "独立浮层 弹窗 popup overlay",
         WidgetCatalogId::TitleBar => "标题栏 窗口控制按钮 title bar caption",
         WidgetCatalogId::MediaTransportControls => "媒体 播放条 media transport controls",
         WidgetCatalogId::MediaPlayerElement => "视频 播放器 media player element",
