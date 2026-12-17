@@ -4620,7 +4620,8 @@ mod tests {
             .iter()
             .flat_map(|ov| ov.primitives.iter())
             .find(|p| {
-                p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())
+                p.fill_token_or_uv == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
+                    && (p.opacity() - 0.38).abs() < 0.01
                     && p.size[0] >= 80.0
                     && p.size[1] >= 24.0
             })

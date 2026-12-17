@@ -386,7 +386,7 @@ impl<'a> Canvas<'a> {
         use unbound_abi::ZBand;
         use unbound_widgets::overlay::OverlayKind;
         match kind {
-            OverlayKind::WindowOverlay => ZBand::WindowOverlay,
+            OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => ZBand::WindowOverlay,
             OverlayKind::Menu | OverlayKind::Popover => ZBand::Popup,
             OverlayKind::Modal => ZBand::Modal,
             OverlayKind::Tooltip | OverlayKind::Toast => ZBand::TopMost,
@@ -398,7 +398,7 @@ impl<'a> Canvas<'a> {
         use unbound_abi::ZBand;
         use unbound_widgets::overlay::OverlayKind;
         match kind {
-            OverlayKind::WindowOverlay => ZBand::WINDOW_OVERLAY_BASE,
+            OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => ZBand::WINDOW_OVERLAY_BASE,
             OverlayKind::Menu | OverlayKind::Popover => {
                 let slot = self.popup_slot;
                 self.popup_slot = self.popup_slot.saturating_add(1);
