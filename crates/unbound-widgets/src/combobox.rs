@@ -15,7 +15,9 @@ use unbound_text::GlyphQuad;
 use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_theme::Token;
 
-use crate::overlay::{OverlayMotionKind, PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
+use crate::overlay::{
+    OverlayMotionKind, PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
+};
 use crate::primitive::{chevron_down_strokes, glyphs as emit_glyphs, outlined, surface};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride};
@@ -34,6 +36,8 @@ pub struct ComboItem {
     pub label: String,
     /// 该选项是否不可选择。
     pub disabled: bool,
+    /// 选项被禁用时的原因说明（供悬停提示使用）。
+    pub disabled_reason: Option<String>,
 }
 
 impl ComboItem {
@@ -44,6 +48,7 @@ impl ComboItem {
             value: value.into(),
             label: label.into(),
             disabled: false,
+            disabled_reason: None,
         }
     }
 
@@ -52,6 +57,20 @@ impl ComboItem {
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
+    }
+
+    /// 将选项标记为禁用并附加原因说明。
+    #[must_use]
+    pub fn with_disabled_reason(mut self, reason: impl Into<String>) -> Self {
+        self.disabled = true;
+        self.disabled_reason = Some(reason.into());
+        self
+    }
+
+    /// 读取选项的禁用原因说明。
+    #[must_use]
+    pub fn disabled_reason(&self) -> Option<&str> {
+        self.disabled_reason.as_deref()
     }
 }
 
@@ -671,7 +690,6 @@ pub fn emit_combobox_trigger(
     };
     emit_glyphs(glyphs, ink, desc.z, &mut primitives, &mut payloads);
 
-
     let hit = (!control.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
             .with_shape(Shape::Rounded {
@@ -772,14 +790,7 @@ pub fn emit_combobox_popup(
     hovered: Option<usize>,
     glyphs: &mut [GlyphQuad],
 ) -> WidgetOutput {
-    emit_combobox_popup_with_placement(
-        desc,
-        state,
-        popup,
-        Placement::BottomStart,
-        hovered,
-        glyphs,
-    )
+    emit_combobox_popup_with_placement(desc, state, popup, Placement::BottomStart, hovered, glyphs)
 }
 
 /// 携带自适应落位方向发射组合框弹出列表，供运行时按翻转方向镜像滑出动效。
@@ -1292,5 +1303,24 @@ mod tests {
             .find(|p| (p.size[1] - COMBO_ROW).abs() < 0.01)
             .expect("combobox item row primitive");
         assert_eq!(crate::f16::unpack_radii(item_prim.corner_radii), [4.0; 4]);
+    }
+
+    #[test]
+    fn combo_item_supports_optional_disabled_reason() {
+        let enabled = ComboItem::new("auto", "Auto");
+        assert!(!enabled.disabled);
+        assert_eq!(enabled.disabled_reason(), None);
+
+        let disabled_plain = ComboItem::new("manual", "Manual").disabled(true);
+        assert!(disabled_plain.disabled);
+        assert_eq!(disabled_plain.disabled_reason(), None);
+
+        let disabled_with_reason = ComboItem::new("immediate", "Immediate")
+            .with_disabled_reason("Display does not support tearing");
+        assert!(disabled_with_reason.disabled);
+        assert_eq!(
+            disabled_with_reason.disabled_reason(),
+            Some("Display does not support tearing")
+        );
     }
 }

@@ -992,3 +992,55 @@ fn localized_text_five_locales_helper_covers_all_required_tags() {
     assert_eq!(text.resolve_tag("ja-JP"), "保存する");
     assert_eq!(text.resolve_tag("ko-KR"), "저장");
 }
+
+#[test]
+fn select_option_serde_is_backward_compatible_and_roundtrips_disabled_reason() {
+    // 旧版 JSON 缺省 disabled / disabled_reason 字段时应向后兼容反序列化。
+    let legacy_json = r#"{"value":"auto","label":{"en":"Auto"}}"#;
+    let legacy: crate::SelectOption =
+        serde_json::from_str(legacy_json).expect("legacy SelectOption JSON must deserialize");
+    assert_eq!(legacy.value, "auto");
+    assert_eq!(legacy.label.resolve_tag("en-US"), "Auto");
+    assert!(!legacy.disabled);
+    assert_eq!(legacy.disabled_reason, None);
+
+    // disabled_reason 为 None 时序列化省略该键。
+    let serialized_enabled =
+        serde_json::to_value(&legacy).expect("SelectOption must serialize to JSON");
+    assert_eq!(
+        serialized_enabled.get("disabled"),
+        Some(&Value::Bool(false))
+    );
+    assert!(serialized_enabled.get("disabled_reason").is_none());
+
+    // 带 disabled_reason 的选项完整往返序列化并保留多语种文案。
+    let reason = LocalizedText::five_locales(
+        "Requires hardware support",
+        "Requires hardware support (zh-CN)",
+        "Requires hardware support (zh-TW)",
+        "Requires hardware support (ja-JP)",
+        "Requires hardware support (ko-KR)",
+    );
+    let disabled_opt = crate::SelectOption::new("immediate", LocalizedText::new("Immediate"))
+        .with_disabled_reason(reason);
+    let roundtrip_json =
+        serde_json::to_string(&disabled_opt).expect("disabled SelectOption must serialize");
+    let roundtrip: crate::SelectOption =
+        serde_json::from_str(&roundtrip_json).expect("disabled SelectOption must deserialize");
+    assert_eq!(roundtrip, disabled_opt);
+    assert!(roundtrip.disabled);
+    assert_eq!(
+        roundtrip
+            .disabled_reason
+            .as_ref()
+            .map(|t| t.resolve_tag("en-US")),
+        Some("Requires hardware support")
+    );
+    assert_eq!(
+        roundtrip
+            .disabled_reason
+            .as_ref()
+            .map(|t| t.resolve_tag("zh-CN")),
+        Some("Requires hardware support (zh-CN)")
+    );
+}
