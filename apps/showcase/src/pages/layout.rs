@@ -497,7 +497,7 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
             ctx.part(19),
             rect,
             &modal_desc,
-            unbound_input::ScopeId::new(ctx.part(19)),
+            unbound_input::ScopeId::new(unbound_input::FocusId(ctx.part(19))),
             unbound_widgets::ControlState::default(),
         );
         if !scrim && !modal_out.output.primitives.is_empty() {
