@@ -325,6 +325,8 @@ vec4 resolve_color(uint token_or_rgba, bool is_direct) {
 
 // 渐变色标：默认从 `Payload::p2.x` 读取双 16 位主题令牌；若置位 `GRADIENT_FLAG_DIRECT_RGBA`
 // 则从 `Payload::extra` 与 `Payload::pad0` 读取直接 sRGB RGBA8 双色。
+// 在线性预乘 Alpha 空间混合并在 `a > 1e-6` 时解预乘返回 straight RGBA，
+// 避免两端透明度悬殊时在混合管线中出现亮暗倒挂与双白峰污染。
 vec4 gradient_color(Payload pl, float t) {
     vec4 c0;
     vec4 c1;
@@ -336,7 +338,11 @@ vec4 gradient_color(Payload pl, float t) {
         c0 = theme_color(packed & 0xFFFFu);
         c1 = theme_color(packed >> 16);
     }
-    return mix(c0, c1, clamp(t, 0.0, 1.0));
+    float u = clamp(t, 0.0, 1.0);
+    vec4 p0 = vec4(c0.rgb * c0.a, c0.a);
+    vec4 p1 = vec4(c1.rgb * c1.a, c1.a);
+    vec4 pm = mix(p0, p1, u);
+    return vec4(pm.a > 1e-6 ? (pm.rgb / pm.a) : vec3(0.0), pm.a);
 }
 
 // 零均值、幅值为 1 LSB 的有序抖动噪声。在线性交换链上，若无此抖动，长渐变会出现马赫带。

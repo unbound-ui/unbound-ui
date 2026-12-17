@@ -942,6 +942,31 @@ pub const fn unpack_rgba8(packed: u32) -> [u8; 4] {
     ]
 }
 
+/// 与着色器 `common.glsl::gradient_color` 严格对齐的线性预乘 Alpha 渐变插值参考实现。
+///
+/// 输入 `c0`/`c1` 为线性 straight RGBA（`[r, g, b, a]`），先各自乘以 alpha 转入预乘空间混合，
+/// 再在 `a > 1e-6` 时解预乘回 straight RGBA 供下游混合管线消费；当两端均为不透明色时与直接
+/// 线性插值完全等价。
+#[inline]
+#[must_use]
+pub fn interpolate_gradient_premultiplied(c0: [f32; 4], c1: [f32; 4], t: f32) -> [f32; 4] {
+    let u = t.clamp(0.0, 1.0);
+    let inv = 1.0 - u;
+    let p0 = [c0[0] * c0[3], c0[1] * c0[3], c0[2] * c0[3], c0[3]];
+    let p1 = [c1[0] * c1[3], c1[1] * c1[3], c1[2] * c1[3], c1[3]];
+    let pm = [
+        p0[0] * inv + p1[0] * u,
+        p0[1] * inv + p1[1] * u,
+        p0[2] * inv + p1[2] * u,
+        p0[3] * inv + p1[3] * u,
+    ];
+    if pm[3] > 1e-6 {
+        [pm[0] / pm[3], pm[1] / pm[3], pm[2] / pm[3], pm[3]]
+    } else {
+        [0.0, 0.0, 0.0, pm[3]]
+    }
+}
+
 /// 曲线、渐变、图像通道检视与程序化网格共用的 48B 载荷头。
 ///
 /// 对于 [`PrimType::Curve`]：`p0`/`p1`/`p2` 为图元局部空间中的二次控制多边形顶点。
@@ -2664,5 +2689,88 @@ mod tests {
         assert!(is_finite_rounded_clip([16.0, 32.0, 100.0, 40.0]));
         assert!(!is_finite_rounded_clip([0.0, 0.0, 1.0e8, 40.0]));
         assert!(!is_finite_rounded_clip([0.0, 0.0, 40.0, 1.0e8]));
+    }
+
+    #[test]
+    fn gradient_premultiplied_interpolation_is_monotonic_across_disjoint_alphas() {
+        // 复现暗底不透明底色（a = 1.0）与低透明度白色薄纱高光（a = 6/255）跨透明度混合，
+        // 在硬件 SRC_ALPHA / ONE_MINUS_SRC_ALPHA 合成到暗色背景后，亮度必须严格单调，
+        // 绝不出现非预乘 mix 造成的中间白峰或中心暗凹槽。
+        let c0 = [0.0103_f32, 0.0103, 0.0103, 1.0];
+        let c1 = [1.0_f32, 1.0, 1.0, 6.0 / 255.0];
+        let bg = 0.0097_f32;
+
+        let composite_luma = |g: [f32; 4]| g[0] * g[3] + bg * (1.0 - g[3]);
+        let start_luma = composite_luma(interpolate_gradient_premultiplied(c0, c1, 0.0));
+        let end_luma = composite_luma(interpolate_gradient_premultiplied(c0, c1, 1.0));
+        assert!(end_luma > start_luma);
+
+        let mut prev = start_luma;
+        for step in 0..=100 {
+            let t = step as f32 / 100.0;
+            let g = interpolate_gradient_premultiplied(c0, c1, t);
+            assert!(g.iter().all(|v| v.is_finite()));
+            let luma = composite_luma(g);
+            assert!(
+                luma + 1e-6 >= prev,
+                "composited luma must be monotonic at t={t}: prev={prev}, luma={luma}"
+            );
+            assert!(
+                luma <= end_luma + 1e-6,
+                "composited luma must not overshoot endpoint at t={t}: luma={luma}, end={end_luma}"
+            );
+            prev = luma;
+        }
+
+        // 透明羽化渐变（全透明黑 -> 不透明白）在 t > 0 时不应引入暗边污染。
+        let feather_mid =
+            interpolate_gradient_premultiplied([0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0], 0.5);
+        assert!((feather_mid[0] - 1.0).abs() < 1e-6);
+        assert!((feather_mid[1] - 1.0).abs() < 1e-6);
+        assert!((feather_mid[2] - 1.0).abs() < 1e-6);
+        assert!((feather_mid[3] - 0.5).abs() < 1e-6);
+
+        // 两端均为不透明色时，预乘插值与直接线性插值完全一致。
+        let opaque_a = [0.2_f32, 0.4, 0.6, 1.0];
+        let opaque_b = [0.8_f32, 0.5, 0.1, 1.0];
+        for t in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+            let got = interpolate_gradient_premultiplied(opaque_a, opaque_b, t);
+            for ch in 0..4 {
+                let expected = opaque_a[ch] * (1.0 - t) + opaque_b[ch] * t;
+                assert!((got[ch] - expected).abs() < 1e-6);
+            }
+        }
+
+        // 双全透明端点安全返回零值无 NaN，且越界 t 被安全钳制。
+        let zero =
+            interpolate_gradient_premultiplied([1.0, 0.5, 0.2, 0.0], [0.3, 0.7, 0.9, 0.0], 0.5);
+        assert_eq!(zero, [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(
+            interpolate_gradient_premultiplied(opaque_a, opaque_b, -0.5),
+            opaque_a
+        );
+        assert_eq!(
+            interpolate_gradient_premultiplied(opaque_a, opaque_b, 1.5),
+            opaque_b
+        );
+    }
+
+    #[test]
+    fn common_glsl_gradient_color_uses_premultiplied_alpha_interpolation() {
+        let src = include_str!("../shaders/common.glsl");
+        let (_, body) = src
+            .split_once("vec4 gradient_color(Payload pl, float t)")
+            .expect("gradient_color must exist in common.glsl");
+        let (fn_src, _) = body
+            .split_once("\n}\n")
+            .expect("gradient_color closing brace");
+
+        assert!(fn_src.contains("c0.rgb * c0.a"));
+        assert!(fn_src.contains("c1.rgb * c1.a"));
+        assert!(fn_src.contains("pm.rgb / pm.a"));
+        assert!(
+            !fn_src.contains("return mix(c0, c1,"),
+            "gradient_color must not use straight RGBA mix"
+        );
     }
 }
