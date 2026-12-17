@@ -2347,23 +2347,20 @@ fn draw_status_bar(
         );
     }
 
-    // 若展开回退详情，在状态栏上方绘制诊断横幅
+    // 若展开回退详情，在状态栏上方经官方 `InfoBar`（`AlertDesc` + `emit_alert`）绘制诊断横幅。
     if fallback_expanded {
-        let details_h = 24.0;
+        let details_h = 32.0;
         let details_rect = Rect::new(
             rect.origin.x,
             rect.origin.y - details_h - 4.0,
             rect.size.x,
             details_h,
         );
-        ctx.canvas.rect(
-            details_rect,
-            4.0,
-            palette.card_bg,
-            palette.primary,
-            1.0,
-            0.0,
-        );
+        let severity = if report.fallback_count > 0 || report.known_deviation.is_some() {
+            unbound_widgets::Severity::Warning
+        } else {
+            unbound_widgets::Severity::Info
+        };
         let detail_text = match (
             report.last_fallback_reason.as_ref(),
             report.known_deviation.as_ref(),
@@ -2391,19 +2388,33 @@ fn draw_status_bar(
                 )
                 .to_string(),
         };
-        ctx.canvas.text(
+        let desc = unbound_widgets::AlertDesc::new(details_rect, severity, &detail_text);
+        let content = desc.content_rect();
+        let (glyphs, _) = ctx.canvas.layout_text(
             &detail_text,
             Rect::new(
-                details_rect.origin.x + 8.0,
+                content.origin.x,
                 details_rect.origin.y,
-                details_rect.size.x - 16.0,
+                content.size.x.max(1.0),
                 details_h,
             ),
-            10.0,
-            palette.primary,
+            10.5,
             AlignX::Start,
             AlignY::Center,
         );
+        let info_node = ctx.part(STATUS_BAR_PART + 3);
+        let mut out = unbound_widgets::emit_alert(
+            info_node,
+            &desc,
+            &glyphs,
+            unbound_widgets::ControlState::default(),
+        );
+        // 仅作为只读诊断展示，避免遮挡状态栏点击切换热区。
+        out.hit = None;
+        out.sub_hits.clear();
+        out.focusable = false;
+        ctx.canvas
+            .widget_output(unbound_widgets::WidgetCatalogId::InfoBar, info_node, &out);
     }
 }
 

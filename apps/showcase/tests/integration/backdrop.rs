@@ -705,3 +705,18 @@ fn backdrop_strength_slider_drives_dual_path_plan_and_mica_opacity() {
     assert!((app.state.backdrop_plan.self_drawn_opacity - 0.4).abs() < 1e-6);
     assert!((app.mica.strength() - 0.4).abs() < 1e-6);
 }
+
+/// 验证 Showcase Canvas 中浮层阴影通过 `SurfaceChrome` 输出且不包含手写 `PrimType::Shadow`。
+#[test]
+fn showcase_canvas_overlays_never_emit_handwritten_prim_shadow() {
+    let mut app = App::new();
+    app.state.lang_dropdown_open = true;
+    app.rebuild(VIEWPORT);
+    assert!(
+        app.scene
+            .primitives
+            .iter()
+            .all(|prim| prim.prim_type() != unbound_gpu::data::PrimType::Shadow),
+        "showcase overlays must use SurfaceChrome elevation instead of PrimType::Shadow"
+    );
+}
