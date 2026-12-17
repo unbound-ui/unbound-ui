@@ -130,7 +130,10 @@ impl NodeScreenGeometry {
             let (accum_scroll, visible_clip, ancestor_clipped_out) = if is_root || is_portal_root {
                 (Vec2::ZERO, None, false)
             } else {
-                let scroll = child_scroll.get(&data.parent).copied().unwrap_or(Vec2::ZERO);
+                let scroll = child_scroll
+                    .get(&data.parent)
+                    .copied()
+                    .unwrap_or(Vec2::ZERO);
                 let (clip, c_out) = child_clip
                     .get(&data.parent)
                     .copied()
@@ -1025,7 +1028,8 @@ impl Inspector {
         host_offset: Vec2,
         geometry: &NodeScreenGeometry,
     ) {
-        let hidden = (!self.devtools.hidden_nodes.is_empty()).then_some(&self.devtools.hidden_nodes);
+        let hidden =
+            (!self.devtools.hidden_nodes.is_empty()).then_some(&self.devtools.hidden_nodes);
         let id = pick_page_node_id(world, regions, window_pos, host_offset, geometry, hidden);
         self.pick = id.map(|id| describe_with_geometry(world, id, geometry));
     }
@@ -1055,7 +1059,8 @@ impl Inspector {
         host_offset: Vec2,
         geometry: &NodeScreenGeometry,
     ) -> Option<u64> {
-        let hidden = (!self.devtools.hidden_nodes.is_empty()).then_some(&self.devtools.hidden_nodes);
+        let hidden =
+            (!self.devtools.hidden_nodes.is_empty()).then_some(&self.devtools.hidden_nodes);
         match pick_page_target(world, regions, window_pos, host_offset, geometry, hidden)? {
             PagePickTarget::WorldNode(id) => resolve_snapshot_key_for_id(world, id),
             PagePickTarget::OrphanRegionKey(key) => Some(key),
@@ -2995,7 +3000,13 @@ mod tests {
         let mut inspector = Inspector::new();
         inspector.set_enabled(true);
         let region = HitRegion::new(42, 1, 1, Rect::new(100.0, 100.0, 120.0, 32.0));
-        inspector.update(&world, &[region], Vec2::new(110.0, 110.0), Vec2::ZERO, &NodeScreenGeometry::default());
+        inspector.update(
+            &world,
+            &[region],
+            Vec2::new(110.0, 110.0),
+            Vec2::ZERO,
+            &NodeScreenGeometry::default(),
+        );
         let picked = inspector.picked().expect("button picked");
         assert_eq!(picked.id, button);
         assert_eq!(picked.key, 42);
@@ -3017,7 +3028,13 @@ mod tests {
         let mut inspector = Inspector::new();
         inspector.set_enabled(true);
         let region = HitRegion::new(42, 1, 1, Rect::new(100.0, 100.0, 120.0, 32.0));
-        inspector.update(&world, &[region], Vec2::new(110.0, 110.0), Vec2::ZERO, &NodeScreenGeometry::default());
+        inspector.update(
+            &world,
+            &[region],
+            Vec2::new(110.0, 110.0),
+            Vec2::ZERO,
+            &NodeScreenGeometry::default(),
+        );
         let scene = inspector.emit(Vec2::new(800.0, 600.0));
         assert_eq!(scene.layer, PassLayer::Debug);
         assert!(!scene.is_empty());
@@ -3210,15 +3227,33 @@ mod tests {
             ),
         ];
 
-        assert!(inspector.update_for_page_pick(&world, &regions, Vec2::new(110.0, 110.0), Vec2::ZERO, &NodeScreenGeometry::default()));
-        assert!(!inspector.update_for_page_pick(&world, &regions, Vec2::new(115.0, 112.0), Vec2::ZERO, &NodeScreenGeometry::default()));
+        assert!(inspector.update_for_page_pick(
+            &world,
+            &regions,
+            Vec2::new(110.0, 110.0),
+            Vec2::ZERO,
+            &NodeScreenGeometry::default()
+        ));
+        assert!(!inspector.update_for_page_pick(
+            &world,
+            &regions,
+            Vec2::new(115.0, 112.0),
+            Vec2::ZERO,
+            &NodeScreenGeometry::default()
+        ));
         let picked = inspector
             .picked()
             .expect("button picked through devtools layer");
         assert_eq!(picked.id, button);
         assert_eq!(picked.key, 42);
         assert_eq!(
-            inspector.pick_page_node_key(&world, &regions, Vec2::new(110.0, 110.0), Vec2::ZERO, &NodeScreenGeometry::default()),
+            inspector.pick_page_node_key(
+                &world,
+                &regions,
+                Vec2::new(110.0, 110.0),
+                Vec2::ZERO,
+                &NodeScreenGeometry::default()
+            ),
             Some(42)
         );
     }
@@ -3338,7 +3373,13 @@ mod tests {
         let mut inspector = Inspector::new();
         inspector.set_enabled(true);
         inspector.devtools_mut().selected_key = Some(1);
-        inspector.update(&world, &[], Vec2::new(100.0, 80.0), Vec2::ZERO, &NodeScreenGeometry::default());
+        inspector.update(
+            &world,
+            &[],
+            Vec2::new(100.0, 80.0),
+            Vec2::ZERO,
+            &NodeScreenGeometry::default(),
+        );
         let (picked_id, picked_key) = {
             let picked = inspector.picked().expect("unkeyed container picked");
             (picked.id, picked.key)
@@ -3555,7 +3596,10 @@ mod tests {
 
         let part = geo.get(partial_child).expect("partial child");
         assert_eq!(part.screen_rect, Rect::new(60.0, 80.0, 120.0, 40.0));
-        assert_eq!(part.visible_clip, Some(Rect::new(50.0, 100.0, 400.0, 300.0)));
+        assert_eq!(
+            part.visible_clip,
+            Some(Rect::new(50.0, 100.0, 400.0, 300.0))
+        );
         assert!(!part.clipped_out);
 
         let off = geo.get(offscreen_child).expect("offscreen child");
@@ -3805,13 +3849,24 @@ mod tests {
 
         // 即使低 z 热区排在数组更后面，pick_stack 仍必须按 (layer, z) 降序让高 z / 高 layer 胜出。
         let regions = vec![
-            HitRegion::new(70, unbound_input::PORTAL_LAYER, 50, Rect::new(100.0, 100.0, 120.0, 40.0)),
+            HitRegion::new(
+                70,
+                unbound_input::PORTAL_LAYER,
+                50,
+                Rect::new(100.0, 100.0, 120.0, 40.0),
+            ),
             HitRegion::new(71, 0, 10, Rect::new(100.0, 100.0, 120.0, 40.0)),
         ];
         let geo = NodeScreenGeometry::compute(&world, &FxHashMap::default());
         let inspector = Inspector::new();
         assert_eq!(
-            inspector.pick_page_node_key(&world, &regions, Vec2::new(120.0, 120.0), Vec2::ZERO, &geo),
+            inspector.pick_page_node_key(
+                &world,
+                &regions,
+                Vec2::new(120.0, 120.0),
+                Vec2::ZERO,
+                &geo
+            ),
             Some(70)
         );
     }

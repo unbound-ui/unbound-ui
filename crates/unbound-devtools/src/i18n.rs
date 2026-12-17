@@ -1788,10 +1788,7 @@ impl DevToolsStrings {
 
     /// 将通用 [`unbound_widgets::TreeContextMenuLabel`] 映射为当前语言的菜单文案。
     #[must_use]
-    pub fn tree_context_menu_label(
-        &self,
-        label: unbound_widgets::TreeContextMenuLabel,
-    ) -> String {
+    pub fn tree_context_menu_label(&self, label: unbound_widgets::TreeContextMenuLabel) -> String {
         use unbound_widgets::TreeContextMenuLabel;
         match label {
             TreeContextMenuLabel::ExpandNode => self.menu_tree_expand_node.to_owned(),
@@ -1802,9 +1799,7 @@ impl DevToolsStrings {
             TreeContextMenuLabel::CollapseSubtree => self.menu_tree_collapse_subtree.to_owned(),
             TreeContextMenuLabel::ExpandAll => self.menu_tree_expand_all.to_owned(),
             TreeContextMenuLabel::CollapseAll => self.menu_tree_collapse_all.to_owned(),
-            TreeContextMenuLabel::ExpandToDepthSubmenu => {
-                self.menu_tree_expand_to_depth.to_owned()
-            }
+            TreeContextMenuLabel::ExpandToDepthSubmenu => self.menu_tree_expand_to_depth.to_owned(),
             TreeContextMenuLabel::DepthLevel {
                 depth,
                 is_deepest_overflow,

@@ -1035,7 +1035,8 @@ impl<A: Application> AppRuntime<A> {
         // 2.6 DevTools 独立级联右键菜单打开期间：更新根菜单/二级子菜单悬停高亮与展开态并严格消费移动事件。
         if docked && self.inspector.devtools().context_menu.open {
             let hit_key = self.devtools_hit_at(pos).map(|(key, _)| key);
-            let (hover_changed, pointer_over_item) = self.update_devtools_context_menu_hover(hit_key);
+            let (hover_changed, pointer_over_item) =
+                self.update_devtools_context_menu_hover(hit_key);
             self.ctx.hovered = None;
             self.ctx.hovered_ancestors.clear();
             self.ctx.cursor = if pointer_over_item {
@@ -1185,10 +1186,8 @@ impl<A: Application> AppRuntime<A> {
                 } else {
                     let host_offset = self.last_host_offset;
                     let scroll_offsets = self.collect_scroll_offsets();
-                    let geometry = crate::inspector::NodeScreenGeometry::compute(
-                        &self.world,
-                        &scroll_offsets,
-                    );
+                    let geometry =
+                        crate::inspector::NodeScreenGeometry::compute(&self.world, &scroll_offsets);
                     self.inspector.update_for_page_pick(
                         &self.world,
                         self.router.regions(),
@@ -3596,10 +3595,8 @@ impl<A: Application> AppRuntime<A> {
                 if button == PointerButton::Left {
                     let host_offset = self.last_host_offset;
                     let scroll_offsets = self.collect_scroll_offsets();
-                    let geometry = crate::inspector::NodeScreenGeometry::compute(
-                        &self.world,
-                        &scroll_offsets,
-                    );
+                    let geometry =
+                        crate::inspector::NodeScreenGeometry::compute(&self.world, &scroll_offsets);
                     self.inspector.update(
                         &self.world,
                         self.router.regions(),
@@ -5131,13 +5128,10 @@ impl<A: Application> AppRuntime<A> {
                     match ptr_btn {
                         PointerButton::Left => match target {
                             Some(unbound_devtools::DevToolsHitTarget::ContextMenuItem(idx)) => {
-                                let item_info = self
-                                    .inspector
-                                    .devtools()
-                                    .context_menu
-                                    .items
-                                    .get(idx)
-                                    .map(|item| (item.enabled, item.has_submenu(), item.action));
+                                let item_info =
+                                    self.inspector.devtools().context_menu.items.get(idx).map(
+                                        |item| (item.enabled, item.has_submenu(), item.action),
+                                    );
                                 if let Some((true, true, _)) = item_info {
                                     self.inspector.devtools_mut().context_menu.open_submenu(idx);
                                     return true;
@@ -6067,7 +6061,9 @@ fn apply_devtools_wheel_to_state_with_areas(
                     0,
                     0,
                 );
-                let _ = devtools.panel_tabs_state.scroll_by(&tabs_desc, scroll_delta);
+                let _ = devtools
+                    .panel_tabs_state
+                    .scroll_by(&tabs_desc, scroll_delta);
             }
             return true;
         }
@@ -6081,7 +6077,11 @@ fn apply_devtools_wheel_to_state_with_areas(
     {
         let desc = area.to_scroll_view_desc();
         let max_off = desc.max_offset();
-        let step_x = if delta.x.is_finite() { -delta.x * 44.0 } else { 0.0 };
+        let step_x = if delta.x.is_finite() {
+            -delta.x * 44.0
+        } else {
+            0.0
+        };
         if step_x != 0.0
             && max_off.x > 0.0
             && let Some(cur_xy) = devtools.tree_scroll_offset_xy(area.id)
@@ -6904,11 +6904,11 @@ mod tests {
 
     #[test]
     fn devtools_panel_add_menu_keyboard_loop_works_in_docked_and_undocked_modes() {
+        use crate::devtools_input_host::{DevToolsOverlayMenuKind, DevToolsSurfaceMode};
         use crate::{
             AppContext, AppEvent, AppKey, AppRuntime, Application, EventOutcome, Modifiers,
             ViewBuilder,
         };
-        use crate::devtools_input_host::{DevToolsOverlayMenuKind, DevToolsSurfaceMode};
 
         struct EmptyApp;
         impl Application for EmptyApp {

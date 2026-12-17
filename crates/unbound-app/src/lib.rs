@@ -27566,12 +27566,13 @@ impl<A: Application> AppRuntime<A> {
                             | unbound_devtools::DevToolsPanel::Console
                     )
             };
-            let screen_geometry = if needs_element_tree || self.inspector.devtools().pick_mode.is_active() {
-                let scroll_offsets = self.collect_scroll_offsets();
-                inspector::NodeScreenGeometry::compute(&self.world, &scroll_offsets)
-            } else {
-                inspector::NodeScreenGeometry::default()
-            };
+            let screen_geometry =
+                if needs_element_tree || self.inspector.devtools().pick_mode.is_active() {
+                    let scroll_offsets = self.collect_scroll_offsets();
+                    inspector::NodeScreenGeometry::compute(&self.world, &scroll_offsets)
+                } else {
+                    inspector::NodeScreenGeometry::default()
+                };
             if !pointer_in_devtools_panel
                 && (needs_element_tree || self.inspector.devtools().pick_mode.is_active())
             {

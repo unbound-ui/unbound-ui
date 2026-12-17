@@ -51,7 +51,6 @@ pub use frame_emit::{
     resolve_visible_frame_events,
 };
 pub use i18n::{DevToolsLocale, DevToolsStrings};
-pub use tree_bridge::*;
 pub use texture_inspector::{
     TEXTURE_INSPECTOR_CHANNEL_FOLD_WIDTH, TEXTURE_INSPECTOR_CTRL_HEIGHT,
     TEXTURE_INSPECTOR_MAX_ZOOM, TEXTURE_INSPECTOR_MIN_ZOOM, TextureInspectorCaps,
@@ -59,6 +58,7 @@ pub use texture_inspector::{
     TextureInspectorState, diagnostic_mode_label, format_compare_resolution_mismatch_badge,
     format_compare_resolution_mismatch_compact,
 };
+pub use tree_bridge::*;
 pub use unbound_gpu::VramCategory as DevToolsVramCategory;
 pub use vram_emit::{
     VRAM_CATEGORY_COLORS, VRAM_MAX_OVERLAY_BOUNDS, VRAM_PAGE_SOFT_CAP, VRAM_ROW_HEIGHT,
@@ -77,11 +77,10 @@ pub use emit::{
     DEVTOOLS_PANEL_Z_MAX, DEVTOOLS_TOOLBAR_HEIGHT, DevToolsPanelLayout, DevToolsPanelOutput,
     ExplodedHighlightOutput, ExplodedHighlightProjection, ExplodedWorldHighlights,
     build_panel_tabs_desc, compute_char_x_offsets, compute_detail_content_height,
-    compute_panel_layout, estimate_panel_tabs_rect,
-    compute_tree_content_height, emit_devtools_exploded_highlight_overlay,
+    compute_panel_layout, compute_tree_content_height, emit_devtools_exploded_highlight_overlay,
     emit_devtools_exploded_highlight_overlay_with_text_ctx, emit_devtools_highlight_overlay,
     emit_devtools_highlight_overlay_with_text_ctx, emit_devtools_panel,
-    emit_devtools_panel_with_text_ctx, project_exploded_box_screen_aabb,
+    emit_devtools_panel_with_text_ctx, estimate_panel_tabs_rect, project_exploded_box_screen_aabb,
 };
 pub use exploded_hud::{
     EXPLODED_HUD_BOTTOM_HEIGHT, EXPLODED_HUD_BOTTOM_SCOPE_ID, EXPLODED_HUD_FILTER_MENU_SCOPE_ID,
@@ -7425,7 +7424,12 @@ impl DevToolsState {
         let has_property = span.key_label.as_deref().is_some_and(|k| !k.is_empty());
 
         let make = |action: DevToolsContextAction, enabled: bool, separator_before: bool| {
-            DevToolsContextMenuItem::leaf(action, action.label(strings).to_owned(), enabled, separator_before)
+            DevToolsContextMenuItem::leaf(
+                action,
+                action.label(strings).to_owned(),
+                enabled,
+                separator_before,
+            )
         };
 
         let items = vec![
@@ -7435,7 +7439,11 @@ impl DevToolsState {
             make(DevToolsContextAction::CopyTabSummary, true, true),
         ];
 
-        self.context_menu = DevToolsContextMenuState::opened(anchor, DevToolsContextTarget::DetailSpan { span_id }, items);
+        self.context_menu = DevToolsContextMenuState::opened(
+            anchor,
+            DevToolsContextTarget::DetailSpan { span_id },
+            items,
+        );
     }
 
     /// 针对 Performance 面板打开独立右键上下文菜单（接入 `DevToolsOverlaySession`）。
@@ -7455,13 +7463,42 @@ impl DevToolsState {
             strings.menu_perf_start_recording
         };
         let items = vec![
-            DevToolsContextMenuItem::leaf(DevToolsContextAction::PerfToggleRecording, record_label.to_owned(), true, false),
-            DevToolsContextMenuItem::leaf(DevToolsContextAction::PerfCaptureFrame, strings.menu_perf_capture_frame.to_owned(), true, false),
-            DevToolsContextMenuItem::leaf(DevToolsContextAction::PerfRefreshVram, strings.menu_perf_refresh_vram.to_owned(), true, false),
-            DevToolsContextMenuItem::leaf(DevToolsContextAction::PerfOpenVramInspector, strings.menu_perf_open_vram.to_owned(), true, true),
-            DevToolsContextMenuItem::leaf(DevToolsContextAction::PerfJumpToElement, strings.menu_perf_jump_to_element.to_owned(), has_jump_element, false),
+            DevToolsContextMenuItem::leaf(
+                DevToolsContextAction::PerfToggleRecording,
+                record_label.to_owned(),
+                true,
+                false,
+            ),
+            DevToolsContextMenuItem::leaf(
+                DevToolsContextAction::PerfCaptureFrame,
+                strings.menu_perf_capture_frame.to_owned(),
+                true,
+                false,
+            ),
+            DevToolsContextMenuItem::leaf(
+                DevToolsContextAction::PerfRefreshVram,
+                strings.menu_perf_refresh_vram.to_owned(),
+                true,
+                false,
+            ),
+            DevToolsContextMenuItem::leaf(
+                DevToolsContextAction::PerfOpenVramInspector,
+                strings.menu_perf_open_vram.to_owned(),
+                true,
+                true,
+            ),
+            DevToolsContextMenuItem::leaf(
+                DevToolsContextAction::PerfJumpToElement,
+                strings.menu_perf_jump_to_element.to_owned(),
+                has_jump_element,
+                false,
+            ),
         ];
-        self.context_menu = DevToolsContextMenuState::opened(anchor, DevToolsContextTarget::PerformanceWorkspace, items);
+        self.context_menu = DevToolsContextMenuState::opened(
+            anchor,
+            DevToolsContextTarget::PerformanceWorkspace,
+            items,
+        );
     }
 
     /// 针对 Console 面板日志行或视口打开独立右键上下文菜单（接入 `DevToolsOverlaySession`）。
@@ -7476,7 +7513,12 @@ impl DevToolsState {
         self.shortcuts_overlay_open = false;
         let strings = DevToolsStrings::for_locale(self.locale);
         let make = |action: DevToolsContextAction, enabled: bool, separator_before: bool| {
-            DevToolsContextMenuItem::leaf(action, action.label(strings).to_owned(), enabled, separator_before)
+            DevToolsContextMenuItem::leaf(
+                action,
+                action.label(strings).to_owned(),
+                enabled,
+                separator_before,
+            )
         };
         let items = vec![
             make(
@@ -7490,7 +7532,11 @@ impl DevToolsState {
             make(DevToolsContextAction::ConsoleToggleWrap, true, false),
             make(DevToolsContextAction::ConsoleToggleTimestamps, true, false),
         ];
-        self.context_menu = DevToolsContextMenuState::opened(anchor, DevToolsContextTarget::ConsoleLog { seq }, items);
+        self.context_menu = DevToolsContextMenuState::opened(
+            anchor,
+            DevToolsContextTarget::ConsoleLog { seq },
+            items,
+        );
     }
 
     /// 打开 VRAM 左栏资源树表行上下文菜单。
@@ -7511,7 +7557,12 @@ impl DevToolsState {
         self.vram.channel_dropdown_open = false;
         let strings = DevToolsStrings::for_locale(self.locale);
         let make = |action: DevToolsContextAction, enabled: bool, separator_before: bool| {
-            DevToolsContextMenuItem::leaf(action, action.label(strings).to_owned(), enabled, separator_before)
+            DevToolsContextMenuItem::leaf(
+                action,
+                action.label(strings).to_owned(),
+                enabled,
+                separator_before,
+            )
         };
         let has_props = !matches!(
             kind,
@@ -7542,7 +7593,11 @@ impl DevToolsState {
             make(DevToolsContextAction::VramCopySummaryMarkdown, true, true),
             make(DevToolsContextAction::VramCopySummaryJson, true, false),
         ];
-        self.context_menu = DevToolsContextMenuState::opened(anchor, DevToolsContextTarget::VramRow { row_idx, kind }, items);
+        self.context_menu = DevToolsContextMenuState::opened(
+            anchor,
+            DevToolsContextTarget::VramRow { row_idx, kind },
+            items,
+        );
     }
 
     /// 打开 VRAM 资源树行级联右键菜单（Tree 模式下注入通用树展开/折叠与「展开到指定深度」二级子菜单）。
@@ -7605,7 +7660,12 @@ impl DevToolsState {
         self.vram.channel_dropdown_open = false;
         let strings = DevToolsStrings::for_locale(self.locale);
         let make = |action: DevToolsContextAction, enabled: bool, separator_before: bool| {
-            DevToolsContextMenuItem::leaf(action, action.label(strings).to_owned(), enabled, separator_before)
+            DevToolsContextMenuItem::leaf(
+                action,
+                action.label(strings).to_owned(),
+                enabled,
+                separator_before,
+            )
         };
         let items = vec![
             make(DevToolsContextAction::VramPreviewFit, true, false),
@@ -7620,7 +7680,11 @@ impl DevToolsState {
             ),
             make(DevToolsContextAction::VramRefreshSnapshot, true, false),
         ];
-        self.context_menu = DevToolsContextMenuState::opened(anchor, DevToolsContextTarget::VramPreviewCanvas, items);
+        self.context_menu = DevToolsContextMenuState::opened(
+            anchor,
+            DevToolsContextTarget::VramPreviewCanvas,
+            items,
+        );
     }
 
     /// 打开 VRAM 右下属性卡上下文菜单。
@@ -7638,7 +7702,12 @@ impl DevToolsState {
         self.vram.channel_dropdown_open = false;
         let strings = DevToolsStrings::for_locale(self.locale);
         let make = |action: DevToolsContextAction, enabled: bool, separator_before: bool| {
-            DevToolsContextMenuItem::leaf(action, action.label(strings).to_owned(), enabled, separator_before)
+            DevToolsContextMenuItem::leaf(
+                action,
+                action.label(strings).to_owned(),
+                enabled,
+                separator_before,
+            )
         };
         let items = vec![
             make(
@@ -7654,7 +7723,11 @@ impl DevToolsState {
                 true,
             ),
         ];
-        self.context_menu = DevToolsContextMenuState::opened(anchor, DevToolsContextTarget::VramPropertiesCard, items);
+        self.context_menu = DevToolsContextMenuState::opened(
+            anchor,
+            DevToolsContextTarget::VramPropertiesCard,
+            items,
+        );
     }
 
     /// 按当前 `locale` 原地刷新已打开右键菜单的本地化文案（支持运行时热切语言）。

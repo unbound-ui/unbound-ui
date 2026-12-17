@@ -16,7 +16,7 @@
 
 use unbound_gpu::data::{GpuPrimitiveInstance, TRANSFORM_INDEX_MASK};
 use unbound_gpu::{CLIP_NONE, TRANSFORM_ANIMATED_BIT};
-use unbound_input::{ClipRect, DEBUG_LAYER, FocusId, FocusNode, FocusScope, ScopeId, FocusTree};
+use unbound_input::{ClipRect, DEBUG_LAYER, FocusId, FocusNode, FocusScope, FocusTree, ScopeId};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -26,25 +26,24 @@ use unbound_widgets::ergonomics::{AlignX, AlignY, TextCtx};
 use unbound_widgets::menu::{
     MenuItemRenderRow, emit_menu_with_rows, emit_menu_with_text_ctx, menu_item_node,
 };
-use unbound_widgets::tree_view::{
-    TreeRowIcon, TreeRowOptions, TreeViewDesc, TreeViewRow, TreeViewState, TreeViewTokens,
-    emit_tree_background_with_hit, emit_tree_horizontal_scrollbar,
-    emit_tree_row_with_options_and_shaper, emit_tree_row_with_options_and_text_ctx,
-    emit_tree_scrollbar, tree_row_label_x_with_scroll,
-    tree_toggle_node,
-};
 use unbound_widgets::overlay::Placement;
 use unbound_widgets::primitive::glyphs as emit_glyphs;
 use unbound_widgets::scroll::{ScrollBarDesc, ScrollBarOutput, ScrollPersistence, emit_scrollbar};
 use unbound_widgets::select::{emit_select_with_glyphs, shape_and_emit_select};
 use unbound_widgets::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
-use unbound_widgets::tooltip::{TOOLTIP_FONT_SIZE, TOOLTIP_LINE_HEIGHT, TOOLTIP_MAX_WIDTH};
 use unbound_widgets::tab_strip_actions::{
     TabStripAction, TabStripActionButtonSpec, emit_tab_strip_action_button,
 };
 use unbound_widgets::tabs::{
     TabViewStyle, emit_tab, emit_tab_close, emit_tabs_with_action_control_states, tab_add_node,
     tab_close_node, tab_item_node,
+};
+use unbound_widgets::tooltip::{TOOLTIP_FONT_SIZE, TOOLTIP_LINE_HEIGHT, TOOLTIP_MAX_WIDTH};
+use unbound_widgets::tree_view::{
+    TreeRowIcon, TreeRowOptions, TreeViewDesc, TreeViewRow, TreeViewState, TreeViewTokens,
+    emit_tree_background_with_hit, emit_tree_horizontal_scrollbar,
+    emit_tree_row_with_options_and_shaper, emit_tree_row_with_options_and_text_ctx,
+    emit_tree_scrollbar, tree_row_label_x_with_scroll, tree_toggle_node,
 };
 use unbound_widgets::{
     BadgeDesc, ButtonDesc, ControlState, FocusEmit, FocusVisualSpec, MenuDesc, MenuState,
@@ -1086,7 +1085,9 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
                         out.push_focus_node(
                             FocusNode::new(FocusId::new(item_key))
                                 .with_activation(unbound_input::ActivationPolicy::Button)
-                                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+                                .with_shortcut_context(
+                                    unbound_input::commands::builtin_contexts::LIST,
+                                ),
                         );
                     }
                 }
@@ -1113,7 +1114,8 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             }
             for (action, action_r) in desc.trailing_action_rects_scrolled(st.scroll_x) {
                 if matches!(action, TabStripAction::NewTab { .. }) {
-                    let add_icon = unbound_widgets::WidgetIcon::from(unbound_widgets::FluentIcon::Plus);
+                    let add_icon =
+                        unbound_widgets::WidgetIcon::from(unbound_widgets::FluentIcon::Plus);
                     let btn_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
                         node: add_raw_key,
                         rect: action_r,
@@ -1129,7 +1131,8 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
                         trigger_node: Some(add_raw_key),
                         icon_color: Some(tokens.tab_text),
                     });
-                    if let (Some(mut hit), Some(a11y)) = (btn_out.hit.clone(), btn_out.a11y.clone()) {
+                    if let (Some(mut hit), Some(a11y)) = (btn_out.hit.clone(), btn_out.a11y.clone())
+                    {
                         hit.node = add_raw_key;
                         hit.z = close_hit_z;
                         out.with_sub_control(add_raw_key, hit, a11y, false);
@@ -1449,11 +1452,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
                     return custom_key.unwrap_or(node);
                 }
             }
-            if is_devtools_key(raw) {
-                raw
-            } else {
-                node
-            }
+            if is_devtools_key(raw) { raw } else { node }
         };
         if let Some(a11y) = out.a11y.as_mut() {
             a11y.active_descendant = a11y.active_descendant.map(remap_key);
@@ -1631,42 +1630,43 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             };
             spec.options.scroll_x = scroll_x;
             spec.options.clip_rect = Some(desc.rect);
-            let label_glyphs = if spec.options.label_spans.is_empty() && !spec.plain_label.is_empty() {
-                let label_x = tree_row_label_x_with_scroll(
-                    desc,
-                    row.row.depth,
-                    !matches!(spec.icon, TreeRowIcon::None),
-                    scroll_x,
-                );
-                let label_rect = Rect::new(
-                    label_x,
-                    row.rect.origin.y,
-                    (row.rect.max().x - label_x - 8.0).max(1.0),
-                    row.rect.size.y,
-                );
-                let weight = if spec.selected { 600 } else { 400 };
-                if let Some(ref mut shape_fn) = shaper {
-                    shape_fn(
-                        &spec.plain_label,
-                        label_rect,
-                        font_size,
-                        weight,
-                        AlignX::Left,
-                        AlignY::Middle,
-                    )
+            let label_glyphs =
+                if spec.options.label_spans.is_empty() && !spec.plain_label.is_empty() {
+                    let label_x = tree_row_label_x_with_scroll(
+                        desc,
+                        row.row.depth,
+                        !matches!(spec.icon, TreeRowIcon::None),
+                        scroll_x,
+                    );
+                    let label_rect = Rect::new(
+                        label_x,
+                        row.rect.origin.y,
+                        (row.rect.max().x - label_x - 8.0).max(1.0),
+                        row.rect.size.y,
+                    );
+                    let weight = if spec.selected { 600 } else { 400 };
+                    if let Some(ref mut shape_fn) = shaper {
+                        shape_fn(
+                            &spec.plain_label,
+                            label_rect,
+                            font_size,
+                            weight,
+                            AlignX::Left,
+                            AlignY::Middle,
+                        )
+                    } else {
+                        self.shape_line(
+                            &spec.plain_label,
+                            label_rect,
+                            font_size,
+                            weight,
+                            AlignX::Left,
+                            AlignY::Middle,
+                        )
+                    }
                 } else {
-                    self.shape_line(
-                        &spec.plain_label,
-                        label_rect,
-                        font_size,
-                        weight,
-                        AlignX::Left,
-                        AlignY::Middle,
-                    )
-                }
-            } else {
-                Vec::new()
-            };
+                    Vec::new()
+                };
 
             let mut row_out = if let Some(ref mut shape_fn) = shaper {
                 emit_tree_row_with_options_and_shaper(

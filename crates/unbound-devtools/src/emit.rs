@@ -25,7 +25,9 @@ use unbound_theme::Token;
 use unbound_widgets::badge::BadgeVariant;
 use unbound_widgets::button::{ButtonTokens, ButtonVariant};
 use unbound_widgets::ergonomics::{AlignX, AlignY, TextCtx};
-use unbound_widgets::menu::{MENU_PANEL_PADDING, MenuDesc, MenuItem, MenuItemRenderRow, place_submenu_rect};
+use unbound_widgets::menu::{
+    MENU_PANEL_PADDING, MenuDesc, MenuItem, MenuItemRenderRow, place_submenu_rect,
+};
 use unbound_widgets::primitive::{
     glyphs as emit_glyphs, glyphs_colored, instance, outlined, surface,
 };
@@ -35,9 +37,9 @@ use unbound_widgets::scroll::{
 use unbound_widgets::{
     BadgeDesc, ButtonDesc, ControlState, IconDrawCommand, MenuState, PointerPhase,
     ScrollPersistence, ScrollableArea, TabItem, TabStripAction, TabViewStyle, TabWidthMode,
-    TabsDesc, TabsState, TabsTokens, TextEditState,
-    TextInputDesc, TextInputVisual, ToggleButtonDesc, ToggleButtonState, TreeRowBadge,
-    TreeRowIcon, TreeRowLabelSpan, TreeRowOptions, TreeRowStatusDot, TreeViewTokens, WidgetOutput, tree_row_label_x_with_scroll,
+    TabsDesc, TabsState, TabsTokens, TextEditState, TextInputDesc, TextInputVisual,
+    ToggleButtonDesc, ToggleButtonState, TreeRowBadge, TreeRowIcon, TreeRowLabelSpan,
+    TreeRowOptions, TreeRowStatusDot, TreeViewTokens, WidgetOutput, tree_row_label_x_with_scroll,
 };
 
 use super::console_emit::{
@@ -45,8 +47,8 @@ use super::console_emit::{
 };
 use super::frame_emit::{FramePanelLayout, compute_frame_shell_layout, emit_frame_panel};
 use super::perf_emit::{PERF_SUB_TOOLBAR_HEIGHT, emit_perf_sub_toolbar, emit_perf_workspace};
-use super::vram_emit::{VramPreviewBinding, compute_vram_panel_layout, emit_vram_panel};
 use super::tree_bridge::{build_elements_tree_forest, elements_tree_desc};
+use super::vram_emit::{VramPreviewBinding, compute_vram_panel_layout, emit_vram_panel};
 use super::widget_adapter::{
     DevToolsFocusVisualEntry, DevToolsTreeRowSpec, DevToolsWidgetAdapter, FocusPayload,
     estimate_headless_text_width, measure_text_line, shape_text_line,
@@ -57,8 +59,8 @@ use super::{
     DevToolsSelectedDetail, DevToolsSnapshot, DevToolsSpanSection, DevToolsState, DevToolsStrings,
     DevToolsTab, DevToolsTextSelection, ExplodedZBand, PseudoStateKind, StylePropertyGroup,
     ancestor_chain_indices, devtools_breadcrumb_node_key, devtools_clear_overrides_key,
-    devtools_close_button_key, devtools_console_scroll_key,
-    devtools_context_menu_key, devtools_context_submenu_key, devtools_copy_source_key, devtools_copy_summary_key,
+    devtools_close_button_key, devtools_console_scroll_key, devtools_context_menu_key,
+    devtools_context_submenu_key, devtools_copy_source_key, devtools_copy_summary_key,
     devtools_detail_scroll_key, devtools_dock_menu_key, devtools_dock_option_key,
     devtools_dock_toggle_key, devtools_event_filter_key, devtools_event_jump_key,
     devtools_event_row_key, devtools_events_clear_key, devtools_events_pause_key,
@@ -3117,7 +3119,11 @@ pub fn build_panel_tabs_desc(
             if show_icons {
                 item = item.with_icon(panel.icon());
             }
-            if panel == DevToolsPanel::Console && console_badge_count > 0 && show_icons && ultra_narrow {
+            if panel == DevToolsPanel::Console
+                && console_badge_count > 0
+                && show_icons
+                && ultra_narrow
+            {
                 item = item.with_icon_badge(Some((FluentIcon::Dot, Some(badge_token))));
             }
             item
@@ -3554,7 +3560,9 @@ fn emit_toolbar(
     // 极窄宽下若 Console 带未读角标且具备前置图标，退化为 TabItem::with_icon_badge 图标角标。
     let mut console_uses_icon_badge = false;
     if console_badge_count > 0
-        && let Some(console_idx) = open_panels.iter().position(|&p| p == DevToolsPanel::Console)
+        && let Some(console_idx) = open_panels
+            .iter()
+            .position(|&p| p == DevToolsPanel::Console)
     {
         let tab_r = tabs_desc.tab_rect(console_idx, tabs_state.scroll_x);
         let right_edge = tabs_desc
@@ -3569,8 +3577,7 @@ fn emit_toolbar(
             } else {
                 Token::WARNING
             };
-            tabs_desc.items[console_idx].icon_badge =
-                Some((FluentIcon::Dot, Some(badge_token)));
+            tabs_desc.items[console_idx].icon_badge = Some((FluentIcon::Dot, Some(badge_token)));
             console_uses_icon_badge = true;
         }
     }
@@ -3675,7 +3682,9 @@ fn emit_toolbar(
     // 极窄无图标宽度退化为紧凑圆点角标。
     if console_badge_count > 0
         && !console_uses_icon_badge
-        && let Some(console_idx) = open_panels.iter().position(|&p| p == DevToolsPanel::Console)
+        && let Some(console_idx) = open_panels
+            .iter()
+            .position(|&p| p == DevToolsPanel::Console)
     {
         let tab_r = tabs_desc.tab_rect(console_idx, tabs_state.scroll_x);
         if tab_r.width() > 0.0 {
@@ -3698,8 +3707,7 @@ fn emit_toolbar(
                     console_badge_w,
                     bh,
                 );
-                let badge_desc =
-                    BadgeDesc::new(badge_rect, &console_badge_text).variant(variant);
+                let badge_desc = BadgeDesc::new(badge_rect, &console_badge_text).variant(variant);
                 emit_native_badge(
                     out,
                     emitter,
@@ -4334,7 +4342,8 @@ fn emit_tree_pane(
     let scroll_x = view_state.scroll_offset_x().max(0.0);
     let visible_rows = view_state.visible_rows(&desc);
     let clip = ClipRect::new(*tree_rect);
-    let mut selectable_entries: Vec<(Rect, String, String)> = Vec::with_capacity(visible_rows.len());
+    let mut selectable_entries: Vec<(Rect, String, String)> =
+        Vec::with_capacity(visible_rows.len());
 
     let tokens = TreeViewTokens {
         background: Token::SURFACE_SUNKEN,
@@ -4510,23 +4519,35 @@ fn build_elements_label_spans(
     let mut spans = Vec::with_capacity(6);
     if let Some(name) = display {
         let short_name = truncate_ascii_or_chars(name, 24);
-        spans.push(TreeRowLabelSpan::new(format!("{short_name} "), primary_color));
+        spans.push(TreeRowLabelSpan::new(
+            format!("{short_name} "),
+            primary_color,
+        ));
         spans.push(TreeRowLabelSpan::new(format!("<{}>", node.tag), tag_color));
         if let Some(sem) = semantic {
             let short_sem = truncate_ascii_or_chars(sem, 20);
-            spans.push(TreeRowLabelSpan::new(format!(" #{short_sem}"), secondary_color));
+            spans.push(TreeRowLabelSpan::new(
+                format!(" #{short_sem}"),
+                secondary_color,
+            ));
         }
         spans.push(TreeRowLabelSpan::new(format!("  {w}x{h}"), secondary_color));
     } else if let Some(sem) = semantic {
         let short_sem = truncate_ascii_or_chars(sem, 24);
         spans.push(TreeRowLabelSpan::new(format!("<{}>", node.tag), tag_color));
-        spans.push(TreeRowLabelSpan::new(format!(" #{short_sem}"), secondary_color));
+        spans.push(TreeRowLabelSpan::new(
+            format!(" #{short_sem}"),
+            secondary_color,
+        ));
         spans.push(TreeRowLabelSpan::new(format!("  {w}x{h}"), secondary_color));
     } else {
         spans.push(TreeRowLabelSpan::new(node.tag.clone(), tag_color));
         if !node.label.is_empty() {
             let short = truncate_ascii_or_chars(&node.label, 24);
-            spans.push(TreeRowLabelSpan::new(format!(" \"{short}\""), primary_color));
+            spans.push(TreeRowLabelSpan::new(
+                format!(" \"{short}\""),
+                primary_color,
+            ));
         }
         spans.push(TreeRowLabelSpan::new(format!("  {w}x{h}"), secondary_color));
     }
@@ -7112,7 +7133,8 @@ pub(super) fn emit_context_menu(
             label_glyphs: &row_glyphs[m_idx],
             shortcut_glyphs: &[],
             phase: if !mi.disabled
-                && (root_state.highlighted == Some(m_idx) || root_state.open_path.first() == Some(&m_idx))
+                && (root_state.highlighted == Some(m_idx)
+                    || root_state.open_path.first() == Some(&m_idx))
             {
                 PointerPhase::Hovered
             } else {
@@ -7247,7 +7269,12 @@ pub(super) fn emit_context_menu(
         }
     };
     emitter.focus_payload.extend(ctx_fp);
-    (menu_rect, item_rects, submenu_rect_out, submenu_item_rects_out)
+    (
+        menu_rect,
+        item_rects,
+        submenu_rect_out,
+        submenu_item_rects_out,
+    )
 }
 
 /// 推入直接 RGBA8 填充圆角矩形图元（经 `PrimFlags::DIRECT_RGBA_FILL` 直传，无需修改主题 LUT）。
@@ -8784,12 +8811,8 @@ mod tests {
         snapshot.nodes[1].world_rect = partial_rect;
         snapshot.nodes[1].clip_rect = Some(viewport_clip);
         if let Some(sel) = snapshot.selected.as_mut() {
-            sel.box_model = BoxModelMetrics::from_border_rect(
-                partial_rect,
-                [4.0; 4],
-                [1.0; 4],
-                [6.0; 4],
-            );
+            sel.box_model =
+                BoxModelMetrics::from_border_rect(partial_rect, [4.0; 4], [1.0; 4], [6.0; 4]);
             sel.clip_rect = Some(viewport_clip);
         }
 
@@ -8826,12 +8849,8 @@ mod tests {
         snapshot.nodes[1].world_rect = offscreen_rect;
         snapshot.nodes[1].clip_rect = Some(viewport_clip);
         if let Some(sel) = snapshot.selected.as_mut() {
-            sel.box_model = BoxModelMetrics::from_border_rect(
-                offscreen_rect,
-                [0.0; 4],
-                [0.0; 4],
-                [0.0; 4],
-            );
+            sel.box_model =
+                BoxModelMetrics::from_border_rect(offscreen_rect, [0.0; 4], [0.0; 4], [0.0; 4]);
             sel.clip_rect = Some(viewport_clip);
         }
         state.show_layout_bounds = false;
@@ -8952,7 +8971,12 @@ mod tests {
             .output
             .sub_hits
             .iter()
-            .filter(|h| matches!(decode_devtools_key(h.node), Some(DevToolsHitTarget::PanelTabClose(_))))
+            .filter(|h| {
+                matches!(
+                    decode_devtools_key(h.node),
+                    Some(DevToolsHitTarget::PanelTabClose(_))
+                )
+            })
             .count();
         assert_eq!(close_count, 0, "sole remaining tab must hide close button");
 
@@ -8965,7 +8989,8 @@ mod tests {
                 .output
                 .sub_hits
                 .iter()
-                .any(|h| decode_devtools_key(h.node) == Some(DevToolsHitTarget::PanelAddMenuItem(DevToolsPanel::Console))),
+                .any(|h| decode_devtools_key(h.node)
+                    == Some(DevToolsHitTarget::PanelAddMenuItem(DevToolsPanel::Console))),
             "add menu must expose clickable Console item"
         );
         assert!(
@@ -8973,12 +8998,16 @@ mod tests {
                 .output
                 .sub_hits
                 .iter()
-                .any(|h| decode_devtools_key(h.node) == Some(DevToolsHitTarget::PanelAddMenuItem(DevToolsPanel::Elements))),
+                .any(|h| decode_devtools_key(h.node)
+                    == Some(DevToolsHitTarget::PanelAddMenuItem(DevToolsPanel::Elements))),
             "sole remaining Elements item must be disabled in add menu"
         );
 
         // Toggling Console re-opens and activates it, closing the add menu.
-        state.apply_action(DevToolsAction::TogglePanelVisible(DevToolsPanel::Console), vp);
+        state.apply_action(
+            DevToolsAction::TogglePanelVisible(DevToolsPanel::Console),
+            vp,
+        );
         assert!(!state.panel_add_menu_open);
         assert_eq!(state.active_panel, DevToolsPanel::Console);
         assert!(state.open_panels.contains(&DevToolsPanel::Console));
@@ -9005,7 +9034,10 @@ mod tests {
 
         // 1. ADR-0024 default TreeView density zero-regression (Standard = 36px).
         let default_tree = unbound_widgets::TreeViewDesc::new(Rect::new(0.0, 0.0, 240.0, 240.0));
-        assert_eq!(default_tree.density, unbound_widgets::TreeViewDensity::Standard);
+        assert_eq!(
+            default_tree.density,
+            unbound_widgets::TreeViewDensity::Standard
+        );
         assert!((default_tree.density.row_height() - 36.0).abs() < 1e-3);
 
         // 2. Across all 5 panels + open PanelAddMenu:

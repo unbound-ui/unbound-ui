@@ -26,9 +26,9 @@ use unbound_devtools::{
     compute_panel_layout, decode_devtools_key, devtools_capture_pass_row_key,
     devtools_capture_primitive_row_key, devtools_console_row_key, devtools_dock_option_key,
     devtools_event_row_key, devtools_panel_add_button_key, devtools_panel_add_menu_item_key,
-    devtools_target_window_item_key, devtools_tree_row_key,
-    devtools_vram_category_option_key, devtools_vram_channel_key, devtools_vram_row_key,
-    devtools_vram_sort_column_key, exploded_filter_menu_controls, exploded_overflow_menu_controls,
+    devtools_target_window_item_key, devtools_tree_row_key, devtools_vram_category_option_key,
+    devtools_vram_channel_key, devtools_vram_row_key, devtools_vram_sort_column_key,
+    exploded_filter_menu_controls, exploded_overflow_menu_controls,
     format_vram_resource_display_name, is_devtools_focus_id, is_devtools_text_input_focus_id,
     is_exploded_hud_focus_id, resolve_vram_visible_rows, vram_category_label, vram_props_area_rect,
 };
@@ -1020,7 +1020,10 @@ impl<A: Application> AppRuntime<A> {
                         AppKey::End => sub_enabled.iter().rposition(|&ok| ok),
                         _ => cur_sub,
                     };
-                    self.inspector.devtools_mut().context_menu.submenu_hovered_index = next_sub;
+                    self.inspector
+                        .devtools_mut()
+                        .context_menu
+                        .submenu_hovered_index = next_sub;
                     return Some((self.mark_devtools_paint(), true));
                 }
 
@@ -2551,9 +2554,7 @@ impl<A: Application> AppRuntime<A> {
         let target = decode_devtools_key(focused_id.raw())?;
         let action = match (active_panel, target) {
             (_, DevToolsHitTarget::PanelTab(panel)) => Some(DevToolsAction::SelectPanel(panel)),
-            (_, DevToolsHitTarget::PanelTabClose(panel)) => {
-                Some(DevToolsAction::ClosePanel(panel))
-            }
+            (_, DevToolsHitTarget::PanelTabClose(panel)) => Some(DevToolsAction::ClosePanel(panel)),
             (_, DevToolsHitTarget::PanelAddButton) => Some(DevToolsAction::TogglePanelAddMenu),
             (_, DevToolsHitTarget::PanelAddMenuItem(panel)) => {
                 Some(DevToolsAction::TogglePanelVisible(panel))
@@ -3323,9 +3324,7 @@ impl<A: Application> AppRuntime<A> {
         if let Some(cause) = focus_cause {
             self.set_devtools_focus(Some(DEVTOOLS_VRAM_LIST_FOCUS_ID), cause);
         }
-        if is_tree
-            && let Some(snapshot) = self.inspector.last_snapshot().cloned()
-        {
+        if is_tree && let Some(snapshot) = self.inspector.last_snapshot().cloned() {
             self.inspector
                 .devtools_mut()
                 .open_vram_row_context_menu_with_tree(

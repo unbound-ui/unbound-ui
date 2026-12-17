@@ -65,12 +65,12 @@ use unbound_widgets::badge::BadgeVariant;
 use unbound_widgets::button::ButtonVariant;
 use unbound_widgets::ergonomics::{AlignX, AlignY};
 use unbound_widgets::primitive::{outlined, surface};
-use unbound_widgets::toast::ToastSpring;
 use unbound_widgets::scroll::{ScrollPersistence, ScrollableArea};
+use unbound_widgets::toast::ToastSpring;
 use unbound_widgets::{
     BadgeDesc, ButtonDesc, ControlState, FocusEmit, FocusVisualMargin, FocusVisualSpec,
-    PointerPhase, TextInputDesc, TextInputVisual, ToastEntry, ToggleButtonDesc, TreeRowBadge, TreeRowIcon,
-    TreeRowOptions, TreeViewTokens, WidgetOutput,
+    PointerPhase, TextInputDesc, TextInputVisual, ToastEntry, ToggleButtonDesc, TreeRowBadge,
+    TreeRowIcon, TreeRowOptions, TreeViewTokens, WidgetOutput,
 };
 
 /// 12 类显存资源标准调色板（按 [`VramCategory::ALL`] 索引顺序一一对应）。
@@ -2429,7 +2429,11 @@ fn emit_vram_list_pane(
                     let res = &inv.resources[resource_index];
                     let name = format_vram_resource_display_name(res, strings);
                     let w = emitter.measure_width(&name, font_size, 500)
-                        + emitter.measure_width(&format_bytes(res.allocation_bytes), font_size, 500)
+                        + emitter.measure_width(
+                            &format_bytes(res.allocation_bytes),
+                            font_size,
+                            500,
+                        )
                         + 44.0;
                     (vram_tree_resource_key(res.id), w)
                 }
@@ -2487,175 +2491,177 @@ fn emit_vram_list_pane(
         };
 
         let build_vram_row = |trow: &unbound_widgets::TreeViewRow| {
-                    let &vis_idx = key_to_row.get(&trow.row.id)?;
-                    let row = &rows[vis_idx];
-                    let row_key = devtools_vram_row_key(vis_idx);
-                    let toggle_key = devtools_vram_row_toggle_key(vis_idx);
-                    let hovered = state.hovered_key == Some(row_key);
-                    match *row {
-                        VramVisibleRow::Category {
-                            category,
-                            total_bytes: cat_bytes,
-                            resource_count,
-                            ..
-                        } => {
-                            let selected = state.vram.is_selected(VramSelection::Category(category));
-                            let label = format!(
-                                "{} ({resource_count} {})",
-                                vram_category_label(category, strings),
-                                strings.vram_items_unit
-                            );
-                            let options = TreeRowOptions::default()
-                                .with_label(label.clone())
-                                .with_secondary_text(Some(format_bytes(cat_bytes)), None);
-                            Some(DevToolsTreeRowSpec {
-                                row_key,
-                                toggle_key,
-                                icon: TreeRowIcon::None,
-                                plain_label: label,
-                                options,
-                                selected,
-                                control: ControlState {
-                                    phase: if hovered {
-                                        PointerPhase::Hovered
-                                    } else {
-                                        PointerPhase::Idle
-                                    },
-                                    selected,
-                                    ..ControlState::default()
-                                },
-                            })
-                        }
-                        VramVisibleRow::Resource { resource_index, .. } => {
-                            let res = &inv.resources[resource_index];
-                            let selected = state.vram.is_selected(VramSelection::Resource(res.id));
-                            let name = format_vram_resource_display_name(res, strings);
-                            let icon = if res.previewable
-                                && let Some(slot) = res.bindless_slot.or(res.layer_index)
-                            {
-                                TreeRowIcon::external_texture(u64::from(slot))
+            let &vis_idx = key_to_row.get(&trow.row.id)?;
+            let row = &rows[vis_idx];
+            let row_key = devtools_vram_row_key(vis_idx);
+            let toggle_key = devtools_vram_row_toggle_key(vis_idx);
+            let hovered = state.hovered_key == Some(row_key);
+            match *row {
+                VramVisibleRow::Category {
+                    category,
+                    total_bytes: cat_bytes,
+                    resource_count,
+                    ..
+                } => {
+                    let selected = state.vram.is_selected(VramSelection::Category(category));
+                    let label = format!(
+                        "{} ({resource_count} {})",
+                        vram_category_label(category, strings),
+                        strings.vram_items_unit
+                    );
+                    let options = TreeRowOptions::default()
+                        .with_label(label.clone())
+                        .with_secondary_text(Some(format_bytes(cat_bytes)), None);
+                    Some(DevToolsTreeRowSpec {
+                        row_key,
+                        toggle_key,
+                        icon: TreeRowIcon::None,
+                        plain_label: label,
+                        options,
+                        selected,
+                        control: ControlState {
+                            phase: if hovered {
+                                PointerPhase::Hovered
                             } else {
-                                TreeRowIcon::fluent(vram_resource_icon(res))
-                            };
-                            let options = TreeRowOptions::default()
-                                .with_label(name.clone())
-                                .with_secondary_text(Some(format_bytes(res.allocation_bytes)), None);
-                            Some(DevToolsTreeRowSpec {
-                                row_key,
-                                toggle_key,
-                                icon,
-                                plain_label: name,
-                                options,
-                                selected,
-                                control: ControlState {
-                                    phase: if hovered {
-                                        PointerPhase::Hovered
-                                    } else {
-                                        PointerPhase::Idle
-                                    },
-                                    selected,
-                                    ..ControlState::default()
-                                },
-                            })
-                        }
-                        VramVisibleRow::SubItem {
-                            resource_id,
-                            sub_item_index,
-                            ..
-                        } => {
-                            let selected = state.vram.is_selected(VramSelection::SubItem {
-                                resource_id,
-                                sub_item_index,
-                            });
-                            let (title, bytes_str) = snapshot
-                                .vram_sub_items
-                                .get(&resource_id)
-                                .and_then(|s| s.get(sub_item_index as usize))
-                                .map_or_else(
-                                    || (format!("#{sub_item_index}"), String::new()),
-                                    |item| {
-                                        (
-                                            format!(
-                                                "{} ({}x{})",
-                                                item.label,
-                                                item.pixel_rect.width,
-                                                item.pixel_rect.height
-                                            ),
-                                            format_bytes(item.bytes),
-                                        )
-                                    },
-                                );
-                            let options = TreeRowOptions::default()
-                                .with_label(title.clone())
-                                .with_secondary_text(Some(bytes_str), None);
-                            Some(DevToolsTreeRowSpec {
-                                row_key,
-                                toggle_key,
-                                icon: TreeRowIcon::fluent(FluentIcon::Image),
-                                plain_label: title,
-                                options,
-                                selected,
-                                control: ControlState {
-                                    phase: if hovered {
-                                        PointerPhase::Hovered
-                                    } else {
-                                        PointerPhase::Idle
-                                    },
-                                    selected,
-                                    ..ControlState::default()
-                                },
-                            })
-                        }
-                        VramVisibleRow::SubItemShowAll {
-                            resource_id,
-                            shown,
-                            total,
-                            ..
-                        } => {
-                            let selected = state
-                                .vram
-                                .is_selected(VramSelection::UncapPage(resource_id));
-                            let info = format!("{} {shown} / {total}", strings.vram_showing_word);
-                            let options = TreeRowOptions::default()
-                                .with_label(info.clone())
-                                .with_trailing_badge(Some(TreeRowBadge::new(strings.vram_show_all, Token::PRIMARY, Token::SURFACE_RAISED)));
-                            Some(DevToolsTreeRowSpec {
-                                row_key,
-                                toggle_key,
-                                icon: TreeRowIcon::fluent(FluentIcon::MoreHorizontal),
-                                plain_label: info,
-                                options,
-                                selected,
-                                control: ControlState {
-                                    phase: if hovered {
-                                        PointerPhase::Hovered
-                                    } else {
-                                        PointerPhase::Idle
-                                    },
-                                    selected,
-                                    ..ControlState::default()
-                                },
-                            })
-                        }
-                        VramVisibleRow::EmptyCategory { .. } => {
-                            let label = strings.vram_no_allocated_resources.to_owned();
-                            let options = TreeRowOptions::default()
-                                .with_label(label.clone())
-                                .with_opacity(0.6);
-                            Some(DevToolsTreeRowSpec {
-                                row_key,
-                                toggle_key,
-                                icon: TreeRowIcon::None,
-                                plain_label: label,
-                                options,
-                                selected: false,
-                                control: ControlState {
-                                    disabled: true,
-                                    ..ControlState::default()
-                                },
-                            })
-                        }
-                    }
+                                PointerPhase::Idle
+                            },
+                            selected,
+                            ..ControlState::default()
+                        },
+                    })
+                }
+                VramVisibleRow::Resource { resource_index, .. } => {
+                    let res = &inv.resources[resource_index];
+                    let selected = state.vram.is_selected(VramSelection::Resource(res.id));
+                    let name = format_vram_resource_display_name(res, strings);
+                    let icon = if res.previewable
+                        && let Some(slot) = res.bindless_slot.or(res.layer_index)
+                    {
+                        TreeRowIcon::external_texture(u64::from(slot))
+                    } else {
+                        TreeRowIcon::fluent(vram_resource_icon(res))
+                    };
+                    let options = TreeRowOptions::default()
+                        .with_label(name.clone())
+                        .with_secondary_text(Some(format_bytes(res.allocation_bytes)), None);
+                    Some(DevToolsTreeRowSpec {
+                        row_key,
+                        toggle_key,
+                        icon,
+                        plain_label: name,
+                        options,
+                        selected,
+                        control: ControlState {
+                            phase: if hovered {
+                                PointerPhase::Hovered
+                            } else {
+                                PointerPhase::Idle
+                            },
+                            selected,
+                            ..ControlState::default()
+                        },
+                    })
+                }
+                VramVisibleRow::SubItem {
+                    resource_id,
+                    sub_item_index,
+                    ..
+                } => {
+                    let selected = state.vram.is_selected(VramSelection::SubItem {
+                        resource_id,
+                        sub_item_index,
+                    });
+                    let (title, bytes_str) = snapshot
+                        .vram_sub_items
+                        .get(&resource_id)
+                        .and_then(|s| s.get(sub_item_index as usize))
+                        .map_or_else(
+                            || (format!("#{sub_item_index}"), String::new()),
+                            |item| {
+                                (
+                                    format!(
+                                        "{} ({}x{})",
+                                        item.label, item.pixel_rect.width, item.pixel_rect.height
+                                    ),
+                                    format_bytes(item.bytes),
+                                )
+                            },
+                        );
+                    let options = TreeRowOptions::default()
+                        .with_label(title.clone())
+                        .with_secondary_text(Some(bytes_str), None);
+                    Some(DevToolsTreeRowSpec {
+                        row_key,
+                        toggle_key,
+                        icon: TreeRowIcon::fluent(FluentIcon::Image),
+                        plain_label: title,
+                        options,
+                        selected,
+                        control: ControlState {
+                            phase: if hovered {
+                                PointerPhase::Hovered
+                            } else {
+                                PointerPhase::Idle
+                            },
+                            selected,
+                            ..ControlState::default()
+                        },
+                    })
+                }
+                VramVisibleRow::SubItemShowAll {
+                    resource_id,
+                    shown,
+                    total,
+                    ..
+                } => {
+                    let selected = state
+                        .vram
+                        .is_selected(VramSelection::UncapPage(resource_id));
+                    let info = format!("{} {shown} / {total}", strings.vram_showing_word);
+                    let options = TreeRowOptions::default()
+                        .with_label(info.clone())
+                        .with_trailing_badge(Some(TreeRowBadge::new(
+                            strings.vram_show_all,
+                            Token::PRIMARY,
+                            Token::SURFACE_RAISED,
+                        )));
+                    Some(DevToolsTreeRowSpec {
+                        row_key,
+                        toggle_key,
+                        icon: TreeRowIcon::fluent(FluentIcon::MoreHorizontal),
+                        plain_label: info,
+                        options,
+                        selected,
+                        control: ControlState {
+                            phase: if hovered {
+                                PointerPhase::Hovered
+                            } else {
+                                PointerPhase::Idle
+                            },
+                            selected,
+                            ..ControlState::default()
+                        },
+                    })
+                }
+                VramVisibleRow::EmptyCategory { .. } => {
+                    let label = strings.vram_no_allocated_resources.to_owned();
+                    let options = TreeRowOptions::default()
+                        .with_label(label.clone())
+                        .with_opacity(0.6);
+                    Some(DevToolsTreeRowSpec {
+                        row_key,
+                        toggle_key,
+                        icon: TreeRowIcon::None,
+                        plain_label: label,
+                        options,
+                        selected: false,
+                        control: ControlState {
+                            disabled: true,
+                            ..ControlState::default()
+                        },
+                    })
+                }
+            }
         };
         let tree_fp = if let Some(ctx) = emitter.text_ctx_mut() {
             let mut adapter = DevToolsWidgetAdapter::new(out, Some(ctx));
@@ -3092,7 +3098,12 @@ fn emit_vram_list_pane(
         }
     }
 
-    (content_height, list_viewport.size.x, list_viewport, body_start)
+    (
+        content_height,
+        list_viewport.size.x,
+        list_viewport,
+        body_start,
+    )
 }
 
 /// 按可用宽度自适应分配 VRAM 列表视图 4 列（名称 / 分类 / 格式与尺寸 / 显存占用），保证任意宽度下零重叠。
