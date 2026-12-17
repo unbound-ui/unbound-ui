@@ -222,6 +222,8 @@ pub enum FullRedrawReason {
     CameraChanged,
     /// 主题 LUT 或清屏颜色发生变化。
     ThemeChanged,
+    /// 已分配外部 Bindless 纹理槽位发生原位换绑，图元字节未变但采样像素已更新。
+    ExternalTextureRebound,
     /// 存在活跃的毛玻璃 `BackdropRequest`（跨像素模糊不可局部裁剪）。
     BackdropActive,
     /// 存在活跃的自定义离屏 3D 视口 Pass。
@@ -248,6 +250,7 @@ pub struct PartialRedrawGuards {
     pub scene_diff_whole: bool,
     pub camera_changed: bool,
     pub theme_changed: bool,
+    pub external_texture_rebound: bool,
     pub backdrop_active: bool,
     pub custom_viewport_active: bool,
     pub canvas_layer_active: bool,
@@ -271,6 +274,9 @@ impl PartialRedrawGuards {
         if self.theme_changed {
             return Some(FullRedrawReason::ThemeChanged);
         }
+        if self.external_texture_rebound {
+            return Some(FullRedrawReason::ExternalTextureRebound);
+        }
         if self.backdrop_active {
             return Some(FullRedrawReason::BackdropActive);
         }
@@ -292,6 +298,7 @@ impl PartialRedrawGuards {
         self.scene_diff_whole
             || self.camera_changed
             || self.theme_changed
+            || self.external_texture_rebound
             || self.backdrop_active
             || self.custom_viewport_active
             || self.canvas_layer_active
@@ -756,6 +763,85 @@ mod tests {
             PartialRedrawPlan::Full {
                 initial_layout: vk::ImageLayout::UNDEFINED,
                 reason: FullRedrawReason::FullDamageRequested,
+            }
+        );
+    }
+
+    #[test]
+    fn partial_redraw_external_texture_rebound_forces_full_redraw_and_invalidates_swapchain_ring() {
+        let base_guards = PartialRedrawGuards {
+            wsi_preserves_contents: true,
+            ..Default::default()
+        };
+        assert!(!base_guards.invalidates_all_swapchain_images());
+
+        let rebound_guards = PartialRedrawGuards {
+            external_texture_rebound: true,
+            ..base_guards
+        };
+        assert_eq!(
+            rebound_guards.first_blocking_reason(),
+            Some(FullRedrawReason::ExternalTextureRebound)
+        );
+        assert!(rebound_guards.invalidates_all_swapchain_images());
+
+        // 即使局部脏区仅 1x1 像素或无图元变化（None），原位换绑仍必须强制回退全帧重绘。
+        let tiny_damage = Some(DamageRect::from_xywh(12, 12, 1, 1));
+        for damage in [tiny_damage, None] {
+            assert_eq!(
+                evaluate_partial_redraw_plan(
+                    true,
+                    (1920, 1080),
+                    Some((1920, 1080)),
+                    damage,
+                    rebound_guards,
+                    vk::ImageLayout::PRESENT_SRC_KHR,
+                    DEFAULT_PARTIAL_REDRAW_MAX_AREA_RATIO,
+                ),
+                PartialRedrawPlan::Full {
+                    initial_layout: vk::ImageLayout::UNDEFINED,
+                    reason: FullRedrawReason::ExternalTextureRebound,
+                }
+            );
+        }
+
+        // 在三缓冲交换链环中，图像 0 命中 ExternalTextureRebound 后，其余全部图像也必须失效回退全帧。
+        let mut ring = SwapchainDamageRing::new(3, (1280, 720));
+        for idx in 0..3 {
+            ring.record_frame_damage(None);
+            let _ = ring.plan_image_render(idx, (1280, 720), base_guards);
+            ring.commit_rendered(idx);
+        }
+
+        ring.record_frame_damage(tiny_damage);
+        assert_eq!(
+            ring.plan_image_render(0, (1280, 720), rebound_guards),
+            PartialRedrawPlan::Full {
+                initial_layout: vk::ImageLayout::UNDEFINED,
+                reason: FullRedrawReason::ExternalTextureRebound,
+            }
+        );
+        ring.commit_rendered(0);
+
+        for idx in [1u32, 2u32] {
+            ring.record_frame_damage(tiny_damage);
+            assert_eq!(
+                ring.plan_image_render(idx, (1280, 720), base_guards),
+                PartialRedrawPlan::Full {
+                    initial_layout: vk::ImageLayout::UNDEFINED,
+                    reason: FullRedrawReason::FullDamageRequested,
+                }
+            );
+            ring.commit_rendered(idx);
+        }
+
+        // 全部交换链图像刷新完毕后，下帧极小脏区重新恢复局部重绘。
+        ring.record_frame_damage(tiny_damage);
+        assert_eq!(
+            ring.plan_image_render(0, (1280, 720), base_guards),
+            PartialRedrawPlan::Partial {
+                damage: DamageRect::from_xywh(12, 12, 1, 1),
+                initial_layout: vk::ImageLayout::PRESENT_SRC_KHR,
             }
         );
     }
