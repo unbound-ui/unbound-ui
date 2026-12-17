@@ -1475,14 +1475,16 @@ mod animation_keepalive_tests {
     fn canvas_skeleton_and_loading_placeholder_share_global_phase_and_respect_reduced_motion() {
         use std::time::Duration;
         use unbound_app::{
-            LoadingGateState, LoadingPlaceholder, LoadingTierPolicy, MotionPolicy, SkeletonDesc,
+            LoadingGateState, LoadingPlaceholder, LoadingTierPolicy, MotionPolicy, SKELETON_PERIOD,
+            SkeletonDesc,
         };
         let mut text = TextSystem::new();
         let mut atlas = IconAtlas::new();
         let rect = Rect::new(0.0, 0.0, 240.0, 120.0);
 
         // 1. 正常动效下：skeleton 自动消费全局同相 shimmer_phase 并自动保活。
-        let mut c1 = UiCanvas::new(&mut text, &mut atlas, 1.0).with_animation_context(0.4, false);
+        let mut c1 = UiCanvas::new(&mut text, &mut atlas, 1.0)
+            .with_animation_context(f64::from(SKELETON_PERIOD) * 0.25, false);
         assert!((c1.shimmer_phase() - 0.25).abs() < 1e-4);
         c1.skeleton(rect, SkeletonDesc::new(Rect::ZERO).animated());
         assert!(c1.animation_requested());

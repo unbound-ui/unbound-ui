@@ -1134,7 +1134,7 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 
 ## 模块化设置系统（Modular Settings System）
 
-定义于 ADR-0079、ADR-0115 与 ADR-0137。`unbound-ui` 框架内置的 Win11 Fluent 2 风格三层统一声明式模块化设置系统（Layer 0 `unbound-settings-core` → Layer 1 `unbound-settings` → Layer 2 `unbound-ui::settings`，唯一公开渲染入口 `render_settings_view` / `ViewBuilder::settings_system`），由以下核心机制协同构成：
+定义于 ADR-0079、ADR-0115 与 ADR-0138。`unbound-ui` 框架内置的 Win11 Fluent 2 风格三层统一声明式模块化设置系统（Layer 0 `unbound-settings-core` → Layer 1 `unbound-settings` → Layer 2 `unbound-ui::settings`，唯一公开渲染入口 `render_settings_view` / `ViewBuilder::settings_system`），由以下核心机制协同构成：
 - **三态主题偏好（ThemePreference）**：支持浅色（`Light`）、深色（`Dark`）、跟随系统（`System`，实时监听 Win32 `WM_SETTINGCHANGE` 与 Linux `xdg-desktop-portal`）与高对比度（`HighContrast`），提供标准三态循环 `cycle_three_state()` 与含高对比度的四态循环 `cycle_four_state()`；配套标题栏切换控件 `ThemeModeToggle` 默认三态兼容，支持经 `.with_include_high_contrast(true)` 启用四态循环切换。
 - **背景个性化与明暗可读性薄纱（BackgroundSettings & Readability Scrim）**：支持跟随桌面（`FollowDesktop`）、图片（`Picture`）、纯色（`SolidColor`）、幻灯片放映（`Slideshow`）与动态视频（`Video`）五种背景模式及六种适应模式（`Fill`/`Fit`/`Stretch`/`Tile`/`Center`/`Span`）；按 ADR-0091 与窗口后景材质严格二选一，且可读性薄纱（`effective_scrim_strength`）与独立背景模糊（`blur_strength`）仅作用于自定义媒体（`Picture`/`Slideshow`/`Video`），与表面材质（`SurfaceStyle`）正交解耦。
 - **15 大内置模块权威分区矩阵（`BuiltinSettingsModule::ALL`）**：按 `Experience`（7 项）→ 宿主 `App` 业务区 → `System`（8 项）三段式顺序权威注册，共含 10 个常显通用模块与 5 个条件内置模块（条件模块默认隐藏，注入对应 Bridge 且运行期就绪后自动显现并参与搜索）：
@@ -1727,7 +1727,7 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 ## 模块化设置侧栏分区与投影（ADR-0079）
 
 **三段式设置侧栏分区（`SettingsSidebarZone`）**：
-设置中心侧栏的跨应用首尾空间契约枚举，包含顶部通用体验区（`Experience` 7 项：外观/背景/显示与字体/语言与区域/工作区/输入与搜索/快捷键）、中间宿主应用业务区（`App`，支持可选命名分组与区内排序）及末尾系统与维护区（`System` 8 项：网络与代理/提示与行为/存储/诊断/MCP/系统集成与权限/安装产物/更新及宿主系统尾项）；另有硬限 `<= 2` 项的固定底栏（`Footer`，仅支持内部互换且严禁与主滚动区混排）。在 ADR-0124 与 ADR-0137 双层契约下，三段式分区作为开发者默认基线与一键「恢复默认排序」单一真源，其上允许叠加单层用户覆盖层（`ReorderLayoutOverlay`，托管于 `PersistedUiStateSnapshot::reorder_layouts`，绝不写入 `SettingsStore`）以支持主滚动区跨区拖拽、自定义分隔线与单层可折叠分组。
+设置中心侧栏的跨应用首尾空间契约枚举，包含顶部通用体验区（`Experience` 7 项：外观/背景/显示与字体/语言与区域/工作区/输入与搜索/快捷键）、中间宿主应用业务区（`App`，支持可选命名分组与区内排序）及末尾系统与维护区（`System` 8 项：网络与代理/提示与行为/存储/诊断/MCP/系统集成与权限/安装产物/更新及宿主系统尾项）；另有硬限 `<= 2` 项的固定底栏（`Footer`，仅支持内部互换且严禁与主滚动区混排）。在 ADR-0124 与 ADR-0138 双层契约下，三段式分区作为开发者默认基线与一键「恢复默认排序」单一真源，其上允许叠加单层用户覆盖层（`ReorderLayoutOverlay`，托管于 `PersistedUiStateSnapshot::reorder_layouts`，绝不写入 `SettingsStore`）以支持主滚动区跨区拖拽、自定义分隔线与单层可折叠分组。
 *避免使用*：将框架内置项与宿主业务项无分隔纯平铺、将用户侧栏排序快照回写进 `SettingsStore` 或破坏注册表默认基线
 
 **单源侧栏投影（`SidebarProjection` / `SidebarEntry`）**：
