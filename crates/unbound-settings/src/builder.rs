@@ -233,9 +233,10 @@ impl SettingsSystemBuilder {
         mut self,
         namespace: &Namespace<T>,
     ) -> Self {
-        if self.store.get_value(namespace.name()).is_none() {
+        if !self.store.has_namespace(namespace.name()) {
             let _ = self.store.set_namespace(namespace.name(), &T::default());
             self.store.mark_clean();
+            self.store.capture_soft_restart_baseline();
         }
         self
     }

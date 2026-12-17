@@ -941,6 +941,128 @@ pub struct SettingsStrings {
     pub sidebar_reorder_reset_default: &'static str,
     /// 新建用户分组及空标题回退默认名称。
     pub sidebar_reorder_default_group_title: &'static str,
+
+    // ── 七大新增内置模块标题 ──
+    /// 工作区模块标题。
+    pub workspace_title: &'static str,
+    /// 输入与搜索模块标题。
+    pub input_and_search_title: &'static str,
+    /// 快捷键模块标题。
+    pub shortcuts_title: &'static str,
+    /// 存储与缓存模块标题。
+    pub storage_title: &'static str,
+    /// 诊断与性能模块标题。
+    pub diagnostics_title: &'static str,
+    /// MCP 服务模块标题。
+    pub mcp_title: &'static str,
+    /// 系统集成与权限模块标题。
+    pub system_and_permissions_title: &'static str,
+
+    // ── 固定内容头右侧操作槽文案 ──
+    /// 未保存更改状态徽章。
+    pub header_unsaved_badge: &'static str,
+    /// 导入设置按钮标签。
+    pub header_btn_import: &'static str,
+    /// 导出设置按钮标签。
+    pub header_btn_export: &'static str,
+    /// 本页重置按钮标签。
+    pub header_btn_reset_page: &'static str,
+    /// 全部重置按钮标签。
+    pub header_btn_reset_all: &'static str,
+
+    // ── 声明式表单辅助文案 ──
+    /// 声明式分节折叠卡子项计数模板（含 `{count}` 占位符）。
+    pub declarative_settings_count_template: &'static str,
+    /// 声明式单项重置图标按钮无障碍名称。
+    pub declarative_reset_to_default: &'static str,
+    /// 声明式快捷键录制器空态按钮标签。
+    pub declarative_record_shortcut: &'static str,
+
+    // ── SoftRestart 三态提交栏文案 ──
+    /// 待重启态徽章标签。
+    pub soft_restart_badge_required: &'static str,
+    /// 已延后态徽章标签。
+    pub soft_restart_badge_deferred: &'static str,
+    /// 已生效态徽章标签。
+    pub soft_restart_badge_applied: &'static str,
+    /// 待重启态单条变更内联摘要模板（含 `{title}` 与 `{change}` 占位符）。
+    pub soft_restart_summary_single_required: &'static str,
+    /// 待重启态多条变更计数摘要模板（含 `{count}` 占位符）。
+    pub soft_restart_summary_multi_required: &'static str,
+    /// 延后态单条变更内联摘要模板（含 `{title}` 与 `{change}` 占位符）。
+    pub soft_restart_summary_single_deferred: &'static str,
+    /// 延后态多条变更计数摘要模板（含 `{count}` 占位符）。
+    pub soft_restart_summary_multi_deferred: &'static str,
+    /// 已生效态提示文案。
+    pub soft_restart_summary_applied: &'static str,
+    /// 展开明细单行格式模板（含 `{title}` 与 `{change}` 占位符）。
+    pub soft_restart_detail_row_template: &'static str,
+    /// 展开变更详情按钮标签。
+    pub soft_restart_btn_show_details: &'static str,
+    /// 收起变更详情按钮标签。
+    pub soft_restart_btn_hide_details: &'static str,
+    /// 撤销挂起软重启更改按钮标签。
+    pub soft_restart_btn_revert: &'static str,
+    /// 稍后重启按钮标签。
+    pub soft_restart_btn_later: &'static str,
+    /// 立即重启按钮标签。
+    pub soft_restart_btn_restart_now: &'static str,
+    /// 关闭已应用提示按钮标签。
+    pub soft_restart_btn_dismiss: &'static str,
+    /// 空字符串或空值的可读占位文案。
+    pub soft_restart_value_empty: &'static str,
+
+    // ── 内置七类确认与告警弹窗文案 ──
+    /// 弹窗通用取消按钮标签。
+    pub dialog_btn_cancel: &'static str,
+    /// 弹窗通用确定按钮标签。
+    pub dialog_btn_ok: &'static str,
+    /// 未知字段首次保留提示弹窗标题。
+    pub dialog_unknown_fields_title: &'static str,
+    /// 未知字段首次保留提示弹窗正文模板（含 `{count}` 与 `{preview}` 占位符）。
+    pub dialog_unknown_fields_message: &'static str,
+    /// 未知字段提示弹窗「保留并继续」按钮标签。
+    pub dialog_unknown_fields_cancel: &'static str,
+    /// 按页/按域重置二次确认弹窗标题模板（含 `{domain}` 占位符）。
+    pub dialog_reset_domain_title: &'static str,
+    /// 按页/按域重置二次确认弹窗正文。
+    pub dialog_reset_domain_message: &'static str,
+    /// 全部重置二次确认弹窗标题。
+    pub dialog_reset_all_title: &'static str,
+    /// 全部重置二次确认弹窗正文。
+    pub dialog_reset_all_message: &'static str,
+    /// MCP 高危 UI 操控二次确认弹窗标题。
+    pub dialog_mcp_ui_control_title: &'static str,
+    /// MCP 高危 UI 操控二次确认弹窗正文。
+    pub dialog_mcp_ui_control_message: &'static str,
+    /// MCP 高危 UI 操控二次确认按钮标签。
+    pub dialog_mcp_ui_control_confirm: &'static str,
+    /// MCP 跨设备远程暴露二次确认弹窗标题。
+    pub dialog_mcp_remote_title: &'static str,
+    /// MCP 跨设备远程暴露二次确认弹窗正文。
+    pub dialog_mcp_remote_message: &'static str,
+    /// MCP 跨设备远程暴露二次确认按钮标签。
+    pub dialog_mcp_remote_confirm: &'static str,
+    /// 快捷键冲突覆盖二次确认弹窗标题。
+    pub dialog_shortcuts_conflict_title: &'static str,
+    /// 快捷键冲突覆盖二次确认弹窗正文模板（含 `{chord}`、`{conflicting}` 与 `{command}` 占位符）。
+    pub dialog_shortcuts_conflict_message: &'static str,
+    /// 快捷键冲突覆盖二次确认按钮标签。
+    pub dialog_shortcuts_conflict_confirm: &'static str,
+    /// 快捷键恢复默认二次确认弹窗标题。
+    pub dialog_shortcuts_reset_title: &'static str,
+    /// 快捷键恢复默认二次确认弹窗正文。
+    pub dialog_shortcuts_reset_message: &'static str,
+    /// 快捷键恢复默认二次确认按钮标签。
+    pub dialog_shortcuts_reset_confirm: &'static str,
+    /// 存储数据根切换二次确认弹窗标题。
+    pub dialog_storage_migration_title: &'static str,
+    /// 存储数据根目标目录已有条目提示模板（含 `{target}` 与 `{count}` 占位符）。
+    pub dialog_storage_migration_existing_message: &'static str,
+    /// 存储数据根目标目录为空迁移提示模板（含 `{target}` 占位符）。
+    pub dialog_storage_migration_empty_message: &'static str,
+    /// 存储数据根切换二次确认按钮标签。
+    pub dialog_storage_migration_confirm: &'static str,
 }
 
 impl SettingsStrings {
@@ -1328,6 +1450,62 @@ impl SettingsStrings {
         sidebar_reorder_delete_sep: "Delete Separator",
         sidebar_reorder_reset_default: "Reset to Default Order",
         sidebar_reorder_default_group_title: "New Group",
+        workspace_title: "Workspace",
+        input_and_search_title: "Input & Search",
+        shortcuts_title: "Shortcuts",
+        storage_title: "Storage",
+        diagnostics_title: "Diagnostics",
+        mcp_title: "MCP",
+        system_and_permissions_title: "System & Permissions",
+        header_unsaved_badge: "Unsaved",
+        header_btn_import: "Import",
+        header_btn_export: "Export",
+        header_btn_reset_page: "Reset page",
+        header_btn_reset_all: "Reset all",
+        declarative_settings_count_template: "{count} setting(s)",
+        declarative_reset_to_default: "Reset to default",
+        declarative_record_shortcut: "Record shortcut",
+        soft_restart_badge_required: "Restart required",
+        soft_restart_badge_deferred: "Restart deferred",
+        soft_restart_badge_applied: "Applied",
+        soft_restart_summary_single_required: "{title} ({change}) requires a restart to take effect.",
+        soft_restart_summary_multi_required: "{count} settings require a restart to take effect.",
+        soft_restart_summary_single_deferred: "{title} ({change}) will apply on next restart.",
+        soft_restart_summary_multi_deferred: "{count} pending changes will apply on next restart.",
+        soft_restart_summary_applied: "Restart changes have been applied.",
+        soft_restart_detail_row_template: "{title}: {change}",
+        soft_restart_btn_show_details: "Details",
+        soft_restart_btn_hide_details: "Hide details",
+        soft_restart_btn_revert: "Revert changes",
+        soft_restart_btn_later: "Later",
+        soft_restart_btn_restart_now: "Restart now",
+        soft_restart_btn_dismiss: "Dismiss",
+        soft_restart_value_empty: "(empty)",
+        dialog_btn_cancel: "Cancel",
+        dialog_btn_ok: "OK",
+        dialog_unknown_fields_title: "Unrecognized settings preserved",
+        dialog_unknown_fields_message: "Found {count} unrecognized setting(s) ({preview}). They will be preserved untouched when saving.",
+        dialog_unknown_fields_cancel: "Keep and continue",
+        dialog_reset_domain_title: "Reset {domain} settings?",
+        dialog_reset_domain_message: "Restore all settings on this page to their default values. Other pages will not be affected.",
+        dialog_reset_all_title: "Reset all settings?",
+        dialog_reset_all_message: "Restore all settings to their default values. Custom overrides across all pages will be cleared.",
+        dialog_mcp_ui_control_title: "Enable MCP UI control?",
+        dialog_mcp_ui_control_message: "Connected MCP clients will be able to trigger pointer clicks, keyboard input, and window captures.",
+        dialog_mcp_ui_control_confirm: "Enable UI control",
+        dialog_mcp_remote_title: "Enable cross-device MCP access?",
+        dialog_mcp_remote_message: "The MCP HTTP endpoint will listen on a network interface with bearer token authentication enforced.",
+        dialog_mcp_remote_confirm: "Enable remote access",
+        dialog_shortcuts_conflict_title: "Reassign conflicting shortcut?",
+        dialog_shortcuts_conflict_message: "{chord} is currently assigned to {conflicting}. Reassigning it to {command} will remove the existing binding.",
+        dialog_shortcuts_conflict_confirm: "Reassign shortcut",
+        dialog_shortcuts_reset_title: "Reset shortcuts to defaults?",
+        dialog_shortcuts_reset_message: "All custom keybindings will be cleared and restored to the active preset defaults.",
+        dialog_shortcuts_reset_confirm: "Reset shortcuts",
+        dialog_storage_migration_title: "Confirm data root change?",
+        dialog_storage_migration_existing_message: "Target location ({target}) already contains {count} existing item(s). Confirming switches the data root and requires a soft restart.",
+        dialog_storage_migration_empty_message: "Switch the data root to {target} and migrate current data on the next soft restart.",
+        dialog_storage_migration_confirm: "Confirm switch",
     };
 
     /// 简体中文（`zh-CN`）静态文案表。
@@ -1714,6 +1892,62 @@ impl SettingsStrings {
         sidebar_reorder_delete_sep: "删除分隔线",
         sidebar_reorder_reset_default: "恢复默认排序",
         sidebar_reorder_default_group_title: "新建分组",
+        workspace_title: "工作区",
+        input_and_search_title: "输入与搜索",
+        shortcuts_title: "快捷键",
+        storage_title: "存储与缓存",
+        diagnostics_title: "诊断与性能",
+        mcp_title: "MCP 服务",
+        system_and_permissions_title: "系统集成与权限",
+        header_unsaved_badge: "未保存",
+        header_btn_import: "导入",
+        header_btn_export: "导出",
+        header_btn_reset_page: "重置本页",
+        header_btn_reset_all: "全部重置",
+        declarative_settings_count_template: "{count} 项设置",
+        declarative_reset_to_default: "恢复默认值",
+        declarative_record_shortcut: "录制快捷键",
+        soft_restart_badge_required: "需要重启",
+        soft_restart_badge_deferred: "已延后重启",
+        soft_restart_badge_applied: "已生效",
+        soft_restart_summary_single_required: "{title}（{change}）将在重启后生效。",
+        soft_restart_summary_multi_required: "{count} 项设置将在重启后生效。",
+        soft_restart_summary_single_deferred: "{title}（{change}）将在下次重启时生效。",
+        soft_restart_summary_multi_deferred: "{count} 项待重启更改将在下次重启时生效。",
+        soft_restart_summary_applied: "待重启更改已生效。",
+        soft_restart_detail_row_template: "{title}：{change}",
+        soft_restart_btn_show_details: "查看详情",
+        soft_restart_btn_hide_details: "收起详情",
+        soft_restart_btn_revert: "撤销更改",
+        soft_restart_btn_later: "稍后",
+        soft_restart_btn_restart_now: "立即重启",
+        soft_restart_btn_dismiss: "关闭",
+        soft_restart_value_empty: "（空）",
+        dialog_btn_cancel: "取消",
+        dialog_btn_ok: "确定",
+        dialog_unknown_fields_title: "已保留未识别的设置项",
+        dialog_unknown_fields_message: "检测到 {count} 个未识别的设置项（{preview}）。保存时将原样保留，不会修改。",
+        dialog_unknown_fields_cancel: "保留并继续",
+        dialog_reset_domain_title: "重置“{domain}”设置？",
+        dialog_reset_domain_message: "将本页全部设置恢复为默认值。其他页面的设置不受影响。",
+        dialog_reset_all_title: "重置全部设置？",
+        dialog_reset_all_message: "将全部设置恢复为默认值，并清除所有页面的自定义覆盖。",
+        dialog_mcp_ui_control_title: "启用 MCP UI 操控能力？",
+        dialog_mcp_ui_control_message: "已连接的 MCP 客户端将能够触发指针点击、键盘输入与窗口截图。",
+        dialog_mcp_ui_control_confirm: "启用 UI 操控",
+        dialog_mcp_remote_title: "启用跨设备 MCP 远程访问？",
+        dialog_mcp_remote_message: "MCP HTTP 端点将在网络接口上监听，并强制启用 Bearer 令牌鉴权。",
+        dialog_mcp_remote_confirm: "启用远程访问",
+        dialog_shortcuts_conflict_title: "覆盖冲突的快捷键？",
+        dialog_shortcuts_conflict_message: "{chord} 当前已分配给 {conflicting}。将其重新分配给 {command} 将移除原有绑定。",
+        dialog_shortcuts_conflict_confirm: "覆盖快捷键",
+        dialog_shortcuts_reset_title: "恢复默认快捷键？",
+        dialog_shortcuts_reset_message: "将清除全部自定义键位绑定，并恢复为当前预设方案的默认值。",
+        dialog_shortcuts_reset_confirm: "恢复默认",
+        dialog_storage_migration_title: "确认切换数据根目录？",
+        dialog_storage_migration_existing_message: "目标位置（{target}）已存在 {count} 个条目。确认后将切换数据根目录，并需要软重启生效。",
+        dialog_storage_migration_empty_message: "将数据根目录切换至 {target}，并在下次软重启时迁移当前数据。",
+        dialog_storage_migration_confirm: "确认切换",
     };
 
     /// 繁体中文（`zh-TW`）静态文案表。
@@ -2100,6 +2334,62 @@ impl SettingsStrings {
         sidebar_reorder_delete_sep: "刪除分隔線",
         sidebar_reorder_reset_default: "還原預設排序",
         sidebar_reorder_default_group_title: "新建群組",
+        workspace_title: "工作區",
+        input_and_search_title: "輸入與搜尋",
+        shortcuts_title: "快捷鍵",
+        storage_title: "儲存與快取",
+        diagnostics_title: "診斷與效能",
+        mcp_title: "MCP 服務",
+        system_and_permissions_title: "系統整合與權限",
+        header_unsaved_badge: "未儲存",
+        header_btn_import: "匯入",
+        header_btn_export: "匯出",
+        header_btn_reset_page: "重設此頁",
+        header_btn_reset_all: "全部重設",
+        declarative_settings_count_template: "{count} 項設定",
+        declarative_reset_to_default: "還原預設值",
+        declarative_record_shortcut: "錄製快捷鍵",
+        soft_restart_badge_required: "需要重新啟動",
+        soft_restart_badge_deferred: "已延後重新啟動",
+        soft_restart_badge_applied: "已套用",
+        soft_restart_summary_single_required: "{title}（{change}）將在重新啟動後生效。",
+        soft_restart_summary_multi_required: "{count} 項設定將在重新啟動後生效。",
+        soft_restart_summary_single_deferred: "{title}（{change}）將在下次重新啟動時生效。",
+        soft_restart_summary_multi_deferred: "{count} 項待重新啟動變更將在下次重新啟動時生效。",
+        soft_restart_summary_applied: "待重新啟動變更已生效。",
+        soft_restart_detail_row_template: "{title}：{change}",
+        soft_restart_btn_show_details: "檢視詳情",
+        soft_restart_btn_hide_details: "收合詳情",
+        soft_restart_btn_revert: "還原變更",
+        soft_restart_btn_later: "稍後",
+        soft_restart_btn_restart_now: "立即重新啟動",
+        soft_restart_btn_dismiss: "關閉",
+        soft_restart_value_empty: "（空）",
+        dialog_btn_cancel: "取消",
+        dialog_btn_ok: "確定",
+        dialog_unknown_fields_title: "已保留未辨識的設定項目",
+        dialog_unknown_fields_message: "偵測到 {count} 個未辨識的設定項目（{preview}）。儲存時將原樣保留，不會修改。",
+        dialog_unknown_fields_cancel: "保留並繼續",
+        dialog_reset_domain_title: "重設「{domain}」設定？",
+        dialog_reset_domain_message: "將此頁全部設定還原為預設值。其他頁面的設定不受影響。",
+        dialog_reset_all_title: "重設全部設定？",
+        dialog_reset_all_message: "將全部設定還原為預設值，並清除所有頁面的自訂覆寫。",
+        dialog_mcp_ui_control_title: "啟用 MCP UI 操控能力？",
+        dialog_mcp_ui_control_message: "已連線的 MCP 用戶端將能夠觸發指標點擊、鍵盤輸入與視窗擷取。",
+        dialog_mcp_ui_control_confirm: "啟用 UI 操控",
+        dialog_mcp_remote_title: "啟用跨裝置 MCP 遠端存取？",
+        dialog_mcp_remote_message: "MCP HTTP 端點將在網路介面上監聽，並強制啟用 Bearer 權杖驗證。",
+        dialog_mcp_remote_confirm: "啟用遠端存取",
+        dialog_shortcuts_conflict_title: "覆寫衝突的快捷鍵？",
+        dialog_shortcuts_conflict_message: "{chord} 目前已指派給 {conflicting}。重新指派給 {command} 將移除原有繫結。",
+        dialog_shortcuts_conflict_confirm: "覆寫快捷鍵",
+        dialog_shortcuts_reset_title: "還原預設快捷鍵？",
+        dialog_shortcuts_reset_message: "將清除全部自訂鍵位繫結，並還原為目前預設方案的預設值。",
+        dialog_shortcuts_reset_confirm: "還原預設",
+        dialog_storage_migration_title: "確認切換資料根目錄？",
+        dialog_storage_migration_existing_message: "目標位置（{target}）已存在 {count} 個項目。確認後將切換資料根目錄，並需要軟重啟生效。",
+        dialog_storage_migration_empty_message: "將資料根目錄切換至 {target}，並在下次軟重啟時遷移目前資料。",
+        dialog_storage_migration_confirm: "確認切換",
     };
 
     /// 日语（`ja-JP`）静态文案表。
@@ -2486,6 +2776,62 @@ impl SettingsStrings {
         sidebar_reorder_delete_sep: "区切り線を削除",
         sidebar_reorder_reset_default: "既定の順序に戻す",
         sidebar_reorder_default_group_title: "新しいグループ",
+        workspace_title: "ワークスペース",
+        input_and_search_title: "入力と検索",
+        shortcuts_title: "ショートカット",
+        storage_title: "ストレージ",
+        diagnostics_title: "診断とパフォーマンス",
+        mcp_title: "MCP サービス",
+        system_and_permissions_title: "システムと権限",
+        header_unsaved_badge: "未保存",
+        header_btn_import: "インポート",
+        header_btn_export: "エクスポート",
+        header_btn_reset_page: "このページをリセット",
+        header_btn_reset_all: "すべてリセット",
+        declarative_settings_count_template: "{count} 件の設定",
+        declarative_reset_to_default: "デフォルトに戻す",
+        declarative_record_shortcut: "ショートカットを記録",
+        soft_restart_badge_required: "再起動が必要",
+        soft_restart_badge_deferred: "再起動を保留中",
+        soft_restart_badge_applied: "適用済み",
+        soft_restart_summary_single_required: "{title}（{change}）は再起動後に反映されます。",
+        soft_restart_summary_multi_required: "{count} 件の設定は再起動後に反映されます。",
+        soft_restart_summary_single_deferred: "{title}（{change}）は次回の再起動時に反映されます。",
+        soft_restart_summary_multi_deferred: "{count} 件の保留中の変更は次回の再起動時に反映されます。",
+        soft_restart_summary_applied: "再起動が必要な変更が適用されました。",
+        soft_restart_detail_row_template: "{title}：{change}",
+        soft_restart_btn_show_details: "詳細を表示",
+        soft_restart_btn_hide_details: "詳細を隠す",
+        soft_restart_btn_revert: "変更を元に戻す",
+        soft_restart_btn_later: "後で",
+        soft_restart_btn_restart_now: "今すぐ再起動",
+        soft_restart_btn_dismiss: "閉じる",
+        soft_restart_value_empty: "（空）",
+        dialog_btn_cancel: "キャンセル",
+        dialog_btn_ok: "OK",
+        dialog_unknown_fields_title: "不明な設定項目を保持しました",
+        dialog_unknown_fields_message: "{count} 件の不明な設定項目（{preview}）が見つかりました。保存時に変更せず保持されます。",
+        dialog_unknown_fields_cancel: "保持して続行",
+        dialog_reset_domain_title: "「{domain}」の設定をリセットしますか？",
+        dialog_reset_domain_message: "このページのすべての設定をデフォルト値に戻します。他のページには影響しません。",
+        dialog_reset_all_title: "すべての設定をリセットしますか？",
+        dialog_reset_all_message: "すべての設定をデフォルト値に戻し、全ページのカスタム上書きをクリアします。",
+        dialog_mcp_ui_control_title: "MCP UI 操作を有効にしますか？",
+        dialog_mcp_ui_control_message: "接続された MCP クライアントがポインタークリック、キーボード入力、ウィンドウキャプチャを実行できるようになります。",
+        dialog_mcp_ui_control_confirm: "UI 操作を有効化",
+        dialog_mcp_remote_title: "デバイス間の MCP アクセスを有効にしますか？",
+        dialog_mcp_remote_message: "MCP HTTP エンドポイントがネットワークインターフェースで待ち受け、Bearer トークン認証が強制されます。",
+        dialog_mcp_remote_confirm: "リモートアクセスを有効化",
+        dialog_shortcuts_conflict_title: "競合するショートカットを再割り当てしますか？",
+        dialog_shortcuts_conflict_message: "{chord} は現在 {conflicting} に割り当てられています。{command} に再割り当てすると既存の割り当ては解除されます。",
+        dialog_shortcuts_conflict_confirm: "再割り当て",
+        dialog_shortcuts_reset_title: "ショートカットをデフォルトに戻しますか？",
+        dialog_shortcuts_reset_message: "すべてのカスタムキー割り当てがクリアされ、現在のプリセットのデフォルトに戻ります。",
+        dialog_shortcuts_reset_confirm: "ショートカットをリセット",
+        dialog_storage_migration_title: "データルートの変更を確認しますか？",
+        dialog_storage_migration_existing_message: "指定先（{target}）には既に {count} 件の項目が存在します。確定するとデータルートが切り替わり、再起動が必要になります。",
+        dialog_storage_migration_empty_message: "データルートを {target} に切り替え、次回の再起動時に現在のデータを移行します。",
+        dialog_storage_migration_confirm: "切り替えを確定",
     };
 
     /// 韩语（`ko-KR`）静态文案表。
@@ -2872,6 +3218,62 @@ impl SettingsStrings {
         sidebar_reorder_delete_sep: "구분선 삭제",
         sidebar_reorder_reset_default: "기본 순서로 복원",
         sidebar_reorder_default_group_title: "새 그룹",
+        workspace_title: "작업 공간",
+        input_and_search_title: "입력 및 검색",
+        shortcuts_title: "단축키",
+        storage_title: "저장소",
+        diagnostics_title: "진단 및 성능",
+        mcp_title: "MCP 서비스",
+        system_and_permissions_title: "시스템 및 권한",
+        header_unsaved_badge: "저장되지 않음",
+        header_btn_import: "가져오기",
+        header_btn_export: "내보내기",
+        header_btn_reset_page: "이 페이지 재설정",
+        header_btn_reset_all: "모두 재설정",
+        declarative_settings_count_template: "{count}개 설정",
+        declarative_reset_to_default: "기본값으로 재설정",
+        declarative_record_shortcut: "단축키 기록",
+        soft_restart_badge_required: "다시 시작 필요",
+        soft_restart_badge_deferred: "다시 시작 연기됨",
+        soft_restart_badge_applied: "적용됨",
+        soft_restart_summary_single_required: "{title}({change}) 변경 사항은 다시 시작한 후 적용됩니다.",
+        soft_restart_summary_multi_required: "{count}개 설정은 다시 시작한 후 적용됩니다.",
+        soft_restart_summary_single_deferred: "{title}({change}) 변경 사항은 다음 다시 시작 시 적용됩니다.",
+        soft_restart_summary_multi_deferred: "보류 중인 변경 사항 {count}개가 다음 다시 시작 시 적용됩니다.",
+        soft_restart_summary_applied: "다시 시작 변경 사항이 적용되었습니다.",
+        soft_restart_detail_row_template: "{title}: {change}",
+        soft_restart_btn_show_details: "세부 정보",
+        soft_restart_btn_hide_details: "세부 정보 숨기기",
+        soft_restart_btn_revert: "변경 되돌리기",
+        soft_restart_btn_later: "나중에",
+        soft_restart_btn_restart_now: "지금 다시 시작",
+        soft_restart_btn_dismiss: "닫기",
+        soft_restart_value_empty: "(비어 있음)",
+        dialog_btn_cancel: "취소",
+        dialog_btn_ok: "확인",
+        dialog_unknown_fields_title: "인식되지 않은 설정 유지됨",
+        dialog_unknown_fields_message: "인식되지 않은 설정 {count}개({preview})가 발견되었습니다. 저장 시 수정하지 않고 그대로 유지됩니다.",
+        dialog_unknown_fields_cancel: "유지하고 계속",
+        dialog_reset_domain_title: "{domain} 설정을 재설정하시겠습니까?",
+        dialog_reset_domain_message: "이 페이지의 모든 설정을 기본값으로 복원합니다. 다른 페이지에는 영향을 주지 않습니다.",
+        dialog_reset_all_title: "모든 설정을 재설정하시겠습니까?",
+        dialog_reset_all_message: "모든 설정을 기본값으로 복원하고 모든 페이지의 사용자 지정 재정의를 지웁니다.",
+        dialog_mcp_ui_control_title: "MCP UI 제어를 사용하시겠습니까?",
+        dialog_mcp_ui_control_message: "연결된 MCP 클라이언트가 포인터 클릭, 키보드 입력 및 창 캡처를 수행할 수 있게 됩니다.",
+        dialog_mcp_ui_control_confirm: "UI 제어 사용",
+        dialog_mcp_remote_title: "기기 간 MCP 원격 액세스를 사용하시겠습니까?",
+        dialog_mcp_remote_message: "MCP HTTP 엔드포인트가 네트워크 인터페이스에서 수신 대기하며 Bearer 토큰 인증이 강제 적용됩니다.",
+        dialog_mcp_remote_confirm: "원격 액세스 사용",
+        dialog_shortcuts_conflict_title: "충돌하는 단축키를 다시 할당하시겠습니까?",
+        dialog_shortcuts_conflict_message: "{chord}은(는) 현재 {conflicting}에 할당되어 있습니다. {command}에 다시 할당하면 기존 바인딩이 제거됩니다.",
+        dialog_shortcuts_conflict_confirm: "단축키 재할당",
+        dialog_shortcuts_reset_title: "단축키를 기본값으로 재설정하시겠습니까?",
+        dialog_shortcuts_reset_message: "모든 사용자 지정 키 바인딩이 지워지고 현재 프리셋의 기본값으로 복원됩니다.",
+        dialog_shortcuts_reset_confirm: "단축키 재설정",
+        dialog_storage_migration_title: "데이터 루트 변경을 확인하시겠습니까?",
+        dialog_storage_migration_existing_message: "대상 위치({target})에 이미 {count}개의 항목이 있습니다. 확인하면 데이터 루트가 전환되며 다시 시작이 필요합니다.",
+        dialog_storage_migration_empty_message: "데이터 루트를 {target}(으)로 전환하고 다음 다시 시작 시 현재 데이터를 마이그레이션합니다.",
+        dialog_storage_migration_confirm: "전환 확인",
     };
 
     /// 按当前 [`Locale`] 返回对应的静态文案表。
@@ -2902,6 +3304,94 @@ impl SettingsStrings {
             reset_to_default: self.sidebar_reorder_reset_default.to_owned(),
             default_group_title: self.sidebar_reorder_default_group_title.to_owned(),
         }
+    }
+
+    /// 格式化声明式折叠分节子项数量说明。
+    #[must_use]
+    pub fn format_declarative_settings_count(&self, count: usize) -> String {
+        self.declarative_settings_count_template
+            .replace("{count}", &count.to_string())
+    }
+
+    /// 格式化待重启态单条设置变更摘要。
+    #[must_use]
+    pub fn format_soft_restart_single_required(&self, title: &str, change: &str) -> String {
+        self.soft_restart_summary_single_required
+            .replace("{title}", title)
+            .replace("{change}", change)
+    }
+
+    /// 格式化待重启态多条设置计数摘要。
+    #[must_use]
+    pub fn format_soft_restart_multi_required(&self, count: usize) -> String {
+        self.soft_restart_summary_multi_required
+            .replace("{count}", &count.to_string())
+    }
+
+    /// 格式化已延后态单条设置变更摘要。
+    #[must_use]
+    pub fn format_soft_restart_single_deferred(&self, title: &str, change: &str) -> String {
+        self.soft_restart_summary_single_deferred
+            .replace("{title}", title)
+            .replace("{change}", change)
+    }
+
+    /// 格式化已延后态多条设置计数摘要。
+    #[must_use]
+    pub fn format_soft_restart_multi_deferred(&self, count: usize) -> String {
+        self.soft_restart_summary_multi_deferred
+            .replace("{count}", &count.to_string())
+    }
+
+    /// 格式化重启提示条展开明细单行文案。
+    #[must_use]
+    pub fn format_soft_restart_detail_row(&self, title: &str, change: &str) -> String {
+        self.soft_restart_detail_row_template
+            .replace("{title}", title)
+            .replace("{change}", change)
+    }
+
+    /// 格式化未知字段首次告警弹窗正文。
+    #[must_use]
+    pub fn format_dialog_unknown_fields_message(&self, count: usize, preview: &str) -> String {
+        self.dialog_unknown_fields_message
+            .replace("{count}", &count.to_string())
+            .replace("{preview}", preview)
+    }
+
+    /// 格式化按页/按域重置确认弹窗标题。
+    #[must_use]
+    pub fn format_dialog_reset_domain_title(&self, domain: &str) -> String {
+        self.dialog_reset_domain_title.replace("{domain}", domain)
+    }
+
+    /// 格式化快捷键冲突覆盖确认弹窗正文。
+    #[must_use]
+    pub fn format_dialog_shortcuts_conflict_message(
+        &self,
+        chord: &str,
+        conflicting: &str,
+        command: &str,
+    ) -> String {
+        self.dialog_shortcuts_conflict_message
+            .replace("{chord}", chord)
+            .replace("{conflicting}", conflicting)
+            .replace("{command}", command)
+    }
+
+    /// 格式化存储数据根切换（目标已有条目）确认弹窗正文。
+    #[must_use]
+    pub fn format_dialog_storage_migration_existing(&self, target: &str, count: u32) -> String {
+        self.dialog_storage_migration_existing_message
+            .replace("{target}", target)
+            .replace("{count}", &count.to_string())
+    }
+
+    /// 格式化存储数据根切换（目标为空）确认弹窗正文。
+    #[must_use]
+    pub fn format_dialog_storage_migration_empty(&self, target: &str) -> String {
+        self.dialog_storage_migration_empty_message
+            .replace("{target}", target)
     }
 }
 
@@ -3050,6 +3540,62 @@ mod tests {
                 s.prompts_devtools_label,
                 s.prompts_loading_delay_label,
                 s.prompts_loading_delay_description,
+                s.workspace_title,
+                s.input_and_search_title,
+                s.shortcuts_title,
+                s.storage_title,
+                s.diagnostics_title,
+                s.mcp_title,
+                s.system_and_permissions_title,
+                s.header_unsaved_badge,
+                s.header_btn_import,
+                s.header_btn_export,
+                s.header_btn_reset_page,
+                s.header_btn_reset_all,
+                s.declarative_settings_count_template,
+                s.declarative_reset_to_default,
+                s.declarative_record_shortcut,
+                s.soft_restart_badge_required,
+                s.soft_restart_badge_deferred,
+                s.soft_restart_badge_applied,
+                s.soft_restart_summary_single_required,
+                s.soft_restart_summary_multi_required,
+                s.soft_restart_summary_single_deferred,
+                s.soft_restart_summary_multi_deferred,
+                s.soft_restart_summary_applied,
+                s.soft_restart_detail_row_template,
+                s.soft_restart_btn_show_details,
+                s.soft_restart_btn_hide_details,
+                s.soft_restart_btn_revert,
+                s.soft_restart_btn_later,
+                s.soft_restart_btn_restart_now,
+                s.soft_restart_btn_dismiss,
+                s.soft_restart_value_empty,
+                s.dialog_btn_cancel,
+                s.dialog_btn_ok,
+                s.dialog_unknown_fields_title,
+                s.dialog_unknown_fields_message,
+                s.dialog_unknown_fields_cancel,
+                s.dialog_reset_domain_title,
+                s.dialog_reset_domain_message,
+                s.dialog_reset_all_title,
+                s.dialog_reset_all_message,
+                s.dialog_mcp_ui_control_title,
+                s.dialog_mcp_ui_control_message,
+                s.dialog_mcp_ui_control_confirm,
+                s.dialog_mcp_remote_title,
+                s.dialog_mcp_remote_message,
+                s.dialog_mcp_remote_confirm,
+                s.dialog_shortcuts_conflict_title,
+                s.dialog_shortcuts_conflict_message,
+                s.dialog_shortcuts_conflict_confirm,
+                s.dialog_shortcuts_reset_title,
+                s.dialog_shortcuts_reset_message,
+                s.dialog_shortcuts_reset_confirm,
+                s.dialog_storage_migration_title,
+                s.dialog_storage_migration_existing_message,
+                s.dialog_storage_migration_empty_message,
+                s.dialog_storage_migration_confirm,
             ];
             for field in samples {
                 assert!(
@@ -3084,5 +3630,12 @@ mod tests {
             SettingsStrings::for_locale(Locale::ZhTw).search_placeholder,
             SettingsStrings::for_locale(Locale::JaJp).search_placeholder
         );
+        assert_eq!(SettingsStrings::ZH.soft_restart_badge_required, "需要重启");
+        assert_eq!(SettingsStrings::ZH.soft_restart_btn_restart_now, "立即重启");
+        assert_eq!(SettingsStrings::ZH.header_unsaved_badge, "未保存");
+        assert_eq!(SettingsStrings::ZH.header_btn_reset_page, "重置本页");
+        assert_eq!(SettingsStrings::ZH.dialog_btn_cancel, "取消");
+        assert_eq!(SettingsStrings::ZH.dialog_reset_all_title, "重置全部设置？");
+        assert_eq!(SettingsStrings::ZH.workspace_title, "工作区");
     }
 }

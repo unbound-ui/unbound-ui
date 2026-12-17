@@ -8,15 +8,17 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use unbound_abi::{Align, Dim, Edges, Justify, RawNodeDesc};
+use unbound_abi::{Align, Dim, Edges, Justify, NodeFlags, RawNodeDesc};
+use unbound_app::i18n::Locale;
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_app::{AppContext, ViewBuilder, mix_key};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_settings_core::{
-    ControlSpec, SettingDefinition, SettingSurface, SettingValueType, SettingsStore,
-    default_builtin_schema, json_values_equivalent,
+    ControlSpec, PendingSoftRestartChange, SettingDefinition, SettingSurface, SettingValueType,
+    SettingsStore, default_builtin_schema, json_values_equivalent,
 };
+use unbound_text::TextStyle;
 use unbound_theme::{Token, typography};
 use unbound_widgets::{
     BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, PathPickerDesc, PathPickerMode,
@@ -24,6 +26,7 @@ use unbound_widgets::{
 };
 
 use crate::event::{SettingsEvent, SettingsViewState, SoftRestartBannerState};
+use crate::i18n::SettingsStrings;
 use crate::search::locale_to_bcp47;
 
 use super::keys::*;
@@ -253,11 +256,12 @@ pub fn render_declarative_definitions(
         });
     }
 
+    let strings = config.resolved_strings();
     for (section_id, items) in &grouped {
         let exp_key = declarative_expander_key(section_id);
         let expanded = view_state.is_section_expanded(section_id);
         let section_title = format_section_title(section_id);
-        let subtitle = format!("{} setting(s)", items.len());
+        let subtitle = strings.format_declarative_settings_count(items.len());
         page.custom_block(mix_key(exp_key, 0x0500), |col| {
             col.unscoped(|ui| {
                 ui.settings_expander(
@@ -342,13 +346,14 @@ fn render_declarative_control_with_indicators(
         }
 
         if show_item_reset {
+            let strings = config.resolved_strings();
             let reset_key = declarative_item_reset_key(&def.id);
             row.unscoped(|ui| {
                 ui.button_action(
                     reset_key,
                     ButtonDesc::icon_btn("")
                         .with_shell_icon(FluentIcon::Refresh)
-                        .with_accessible_name("Reset to default")
+                        .with_accessible_name(strings.declarative_reset_to_default)
                         .with_variant(ButtonVariant::Subtle)
                         .with_size(ButtonSize::Sm),
                     SettingsEvent::DeclarativeItemResetRequested(def.id.clone()),
@@ -591,10 +596,11 @@ fn render_declarative_primary_control(
             });
         }
         ControlSpec::KeybindingRecorder => {
+            let strings = config.resolved_strings();
             let label = current
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or("Record shortcut");
+                .unwrap_or(strings.declarative_record_shortcut);
             let action_key = declarative_action_key(&def.id);
             row.unscoped(|ui| {
                 ui.button_action(
@@ -621,131 +627,376 @@ fn render_declarative_primary_control(
     }
 }
 
-/// 渲染 `SoftRestart` 三态提交栏（`PendingChanges` / `RestartDeferred` / `Applied`）。
+/// 渲染 `SoftRestart` 防溢出分级提交栏（`PendingChanges` / `RestartDeferred` / `Applied`）。
 ///
 /// 位于内容区顶部固定横幅槽（滚动区之外）；处于 [`SoftRestartBannerState::Hidden`] 时零高度。
+/// 外层采用纵向弹性卡片与自动换行操作区，确保窄视口（`640px`）下按钮严格落在卡片矩形内部。
 pub fn render_soft_restart_banner(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
     store: &SettingsStore,
     view_state: &SettingsViewState,
+    locale: Locale,
+    strings: &SettingsStrings,
 ) {
     let banner_state = view_state.soft_restart_banner_state(store);
     if banner_state == SoftRestartBannerState::Hidden {
         return;
     }
 
+    let changes = store.pending_soft_restart_changes();
     let mut card_desc = RawNodeDesc::container()
-        .row()
+        .column()
         .width(Dim::percent(100.0))
-        .align(Align::Center)
-        .justify(Justify::SpaceBetween)
-        .padding(Edges::ltrb(16.0, 10.0, 16.0, 10.0))
-        .gap(12.0)
+        .padding(Edges::ltrb(16.0, 12.0, 16.0, 12.0))
+        .gap(8.0)
         .radius(4.0)
         .fill_token(u32::from(Token::CARD_BG.raw()))
         .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
+    card_desc.min_width = Dim::px(0.0);
     card_desc.flex_shrink = 0.0;
 
     let banner_key = mix_key(root_key, 0x50f7_2e57);
     col.container(banner_key, card_desc, |bar| match banner_state {
         SoftRestartBannerState::Hidden => {}
         SoftRestartBannerState::PendingChanges { count } => {
-            bar.row_start(mix_key(banner_key, 0x10), 10.0, |left| {
-                left.badge(
-                    mix_key(banner_key, 0x11),
-                    BadgeDesc::new(Rect::ZERO, "Restart required").variant(BadgeVariant::Warning),
+            let summary = if changes.len() == 1 {
+                let (title, diff) =
+                    format_soft_restart_change_pair(store, &changes[0], locale, strings);
+                strings.format_soft_restart_single_required(&title, &diff)
+            } else {
+                strings.format_soft_restart_multi_required(count.max(changes.len()))
+            };
+            render_soft_restart_top_row(
+                bar,
+                mix_key(banner_key, 0x10),
+                strings.soft_restart_badge_required,
+                BadgeVariant::Warning,
+                summary,
+                false,
+                changes.len() >= 2,
+                view_state.soft_restart_details_expanded,
+                strings,
+            );
+            if changes.len() >= 2 && view_state.soft_restart_details_expanded {
+                render_soft_restart_details_list(
+                    bar,
+                    mix_key(banner_key, 0x18),
+                    store,
+                    &changes,
+                    locale,
+                    strings,
                 );
-                left.text_primary(
-                    mix_key(banner_key, 0x12),
-                    format!("{count} setting(s) require a restart to take effect."),
-                    typography::font_size::BODY,
-                    typography::weight::REGULAR,
+            }
+            render_soft_restart_actions_row(bar, mix_key(banner_key, 0x20), |ui| {
+                ui.button_action(
+                    SETTINGS_SOFT_RESTART_REVERT_KEY,
+                    ButtonDesc::label(strings.soft_restart_btn_revert)
+                        .variant(ButtonVariant::Subtle)
+                        .size(ButtonSize::Sm),
+                    SettingsEvent::SoftRestartRevertRequested,
                 );
-            });
-            row_end(bar, mix_key(banner_key, 0x20), 6.0, |actions| {
-                actions.unscoped(|ui| {
-                    ui.button_action(
-                        SETTINGS_SOFT_RESTART_REVERT_KEY,
-                        ButtonDesc::label("Revert changes")
-                            .variant(ButtonVariant::Subtle)
-                            .size(ButtonSize::Sm),
-                        SettingsEvent::SoftRestartRevertRequested,
-                    );
-                    ui.button_action(
-                        SETTINGS_SOFT_RESTART_LATER_KEY,
-                        ButtonDesc::label("Later")
-                            .variant(ButtonVariant::Subtle)
-                            .size(ButtonSize::Sm),
-                        SettingsEvent::SoftRestartDeferred,
-                    );
-                    ui.button_action(
-                        SETTINGS_SOFT_RESTART_NOW_KEY,
-                        ButtonDesc::label("Restart now")
-                            .variant(ButtonVariant::Primary)
-                            .size(ButtonSize::Sm),
-                        SettingsEvent::SoftRestartRequested,
-                    );
-                });
+                ui.button_action(
+                    SETTINGS_SOFT_RESTART_LATER_KEY,
+                    ButtonDesc::label(strings.soft_restart_btn_later)
+                        .variant(ButtonVariant::Subtle)
+                        .size(ButtonSize::Sm),
+                    SettingsEvent::SoftRestartDeferred,
+                );
+                ui.button_action(
+                    SETTINGS_SOFT_RESTART_NOW_KEY,
+                    ButtonDesc::label(strings.soft_restart_btn_restart_now)
+                        .variant(ButtonVariant::Primary)
+                        .size(ButtonSize::Sm),
+                    SettingsEvent::SoftRestartRequested,
+                );
             });
         }
         SoftRestartBannerState::RestartDeferred { count } => {
-            bar.row_start(mix_key(banner_key, 0x30), 10.0, |left| {
-                left.badge(
-                    mix_key(banner_key, 0x31),
-                    BadgeDesc::new(Rect::ZERO, "Restart deferred").variant(BadgeVariant::Neutral),
+            let summary = if changes.len() == 1 {
+                let (title, diff) =
+                    format_soft_restart_change_pair(store, &changes[0], locale, strings);
+                strings.format_soft_restart_single_deferred(&title, &diff)
+            } else {
+                strings.format_soft_restart_multi_deferred(count.max(changes.len()))
+            };
+            render_soft_restart_top_row(
+                bar,
+                mix_key(banner_key, 0x30),
+                strings.soft_restart_badge_deferred,
+                BadgeVariant::Neutral,
+                summary,
+                true,
+                changes.len() >= 2,
+                view_state.soft_restart_details_expanded,
+                strings,
+            );
+            if changes.len() >= 2 && view_state.soft_restart_details_expanded {
+                render_soft_restart_details_list(
+                    bar,
+                    mix_key(banner_key, 0x38),
+                    store,
+                    &changes,
+                    locale,
+                    strings,
                 );
-                left.text_muted(
-                    mix_key(banner_key, 0x32),
-                    format!("{count} pending change(s) will apply on next restart."),
-                    typography::font_size::CAPTION,
+            }
+            render_soft_restart_actions_row(bar, mix_key(banner_key, 0x40), |ui| {
+                ui.button_action(
+                    SETTINGS_SOFT_RESTART_REVERT_KEY,
+                    ButtonDesc::label(strings.soft_restart_btn_revert)
+                        .variant(ButtonVariant::Subtle)
+                        .size(ButtonSize::Sm),
+                    SettingsEvent::SoftRestartRevertRequested,
                 );
-            });
-            row_end(bar, mix_key(banner_key, 0x40), 6.0, |actions| {
-                actions.unscoped(|ui| {
-                    ui.button_action(
-                        SETTINGS_SOFT_RESTART_REVERT_KEY,
-                        ButtonDesc::label("Revert changes")
-                            .variant(ButtonVariant::Subtle)
-                            .size(ButtonSize::Sm),
-                        SettingsEvent::SoftRestartRevertRequested,
-                    );
-                    ui.button_action(
-                        SETTINGS_SOFT_RESTART_NOW_KEY,
-                        ButtonDesc::label("Restart now")
-                            .variant(ButtonVariant::Primary)
-                            .size(ButtonSize::Sm),
-                        SettingsEvent::SoftRestartRequested,
-                    );
-                });
+                ui.button_action(
+                    SETTINGS_SOFT_RESTART_NOW_KEY,
+                    ButtonDesc::label(strings.soft_restart_btn_restart_now)
+                        .variant(ButtonVariant::Primary)
+                        .size(ButtonSize::Sm),
+                    SettingsEvent::SoftRestartRequested,
+                );
             });
         }
         SoftRestartBannerState::Applied => {
-            bar.row_start(mix_key(banner_key, 0x50), 10.0, |left| {
-                left.badge(
-                    mix_key(banner_key, 0x51),
-                    BadgeDesc::new(Rect::ZERO, "Applied").variant(BadgeVariant::Success),
-                );
-                left.text_primary(
-                    mix_key(banner_key, 0x52),
-                    "Restart changes have been applied.",
-                    typography::font_size::BODY,
-                    typography::weight::REGULAR,
+            render_soft_restart_top_row(
+                bar,
+                mix_key(banner_key, 0x50),
+                strings.soft_restart_badge_applied,
+                BadgeVariant::Success,
+                strings.soft_restart_summary_applied.to_owned(),
+                false,
+                false,
+                false,
+                strings,
+            );
+            render_soft_restart_actions_row(bar, mix_key(banner_key, 0x60), |ui| {
+                ui.button_action(
+                    SETTINGS_SOFT_RESTART_DISMISS_APPLIED_KEY,
+                    ButtonDesc::label(strings.soft_restart_btn_dismiss)
+                        .variant(ButtonVariant::Subtle)
+                        .size(ButtonSize::Sm),
+                    SettingsEvent::SoftRestartApplied,
                 );
             });
-            row_end(bar, mix_key(banner_key, 0x60), 6.0, |actions| {
-                actions.unscoped(|ui| {
+        }
+    });
+}
+
+/// 渲染提示条顶行：左侧弹性徽章与可折行摘要 + 右侧可选「展开/收起详情」按钮。
+#[expect(clippy::too_many_arguments)]
+fn render_soft_restart_top_row(
+    bar: &mut ViewBuilder<'_>,
+    row_key: u64,
+    badge_label: &str,
+    badge_variant: BadgeVariant,
+    summary: String,
+    muted_summary: bool,
+    show_details_toggle: bool,
+    details_expanded: bool,
+    strings: &SettingsStrings,
+) {
+    let mut top_row = RawNodeDesc::container()
+        .row()
+        .width(Dim::percent(100.0))
+        .align(Align::Center)
+        .justify(Justify::SpaceBetween)
+        .gap(8.0);
+    top_row.min_width = Dim::px(0.0);
+    top_row.flex_shrink = 0.0;
+
+    bar.container(row_key, top_row, |top| {
+        let mut left_row = RawNodeDesc::container().row().align(Align::Center).gap(8.0);
+        left_row.flex_grow = 1.0;
+        left_row.flex_shrink = 1.0;
+        left_row.min_width = Dim::px(0.0);
+
+        top.container(mix_key(row_key, 0x01), left_row, |left| {
+            left.badge(
+                mix_key(row_key, 0x02),
+                BadgeDesc::new(Rect::ZERO, badge_label).variant(badge_variant),
+            );
+            let mut text_box = RawNodeDesc::container().column();
+            text_box.flex_grow = 1.0;
+            text_box.flex_shrink = 1.0;
+            text_box.min_width = Dim::px(0.0);
+            left.container(mix_key(row_key, 0x03), text_box, |tb| {
+                if muted_summary {
+                    tb.text_muted_wrap(
+                        mix_key(row_key, 0x04),
+                        summary,
+                        TextStyle::sized(typography::font_size::CAPTION),
+                    );
+                } else {
+                    tb.text_primary_wrap(
+                        mix_key(row_key, 0x04),
+                        summary,
+                        TextStyle::sized(typography::font_size::BODY),
+                    );
+                }
+            });
+        });
+
+        if show_details_toggle {
+            let toggle_label = if details_expanded {
+                strings.soft_restart_btn_hide_details
+            } else {
+                strings.soft_restart_btn_show_details
+            };
+            let toggle_icon = if details_expanded {
+                FluentIcon::ChevronUp
+            } else {
+                FluentIcon::ChevronDown
+            };
+            let mut toggle_wrap = RawNodeDesc::container().row().align(Align::Center);
+            toggle_wrap.flex_shrink = 0.0;
+            top.container(mix_key(row_key, 0x05), toggle_wrap, |wrap| {
+                wrap.unscoped(|ui| {
                     ui.button_action(
-                        SETTINGS_SOFT_RESTART_DISMISS_APPLIED_KEY,
-                        ButtonDesc::label("Dismiss")
+                        SETTINGS_SOFT_RESTART_DETAILS_TOGGLE_KEY,
+                        ButtonDesc::label(toggle_label)
                             .variant(ButtonVariant::Subtle)
-                            .size(ButtonSize::Sm),
-                        SettingsEvent::SoftRestartApplied,
+                            .size(ButtonSize::Sm)
+                            .shell_icon(toggle_icon),
+                        SettingsEvent::SoftRestartDetailsToggled,
                     );
                 });
             });
         }
     });
+}
+
+/// 渲染提示条第二层展开明细列表（只读紧凑逐行展示 `项名：旧值 → 新值`）。
+fn render_soft_restart_details_list(
+    bar: &mut ViewBuilder<'_>,
+    list_key: u64,
+    store: &SettingsStore,
+    changes: &[PendingSoftRestartChange],
+    locale: Locale,
+    strings: &SettingsStrings,
+) {
+    let mut list_desc = RawNodeDesc::container()
+        .column()
+        .width(Dim::percent(100.0))
+        .padding(Edges::ltrb(4.0, 2.0, 4.0, 2.0))
+        .gap(4.0);
+    list_desc.min_width = Dim::px(0.0);
+    list_desc.flex_shrink = 0.0;
+
+    bar.container(list_key, list_desc, |list| {
+        for (idx, change) in changes.iter().enumerate() {
+            let (title, diff) = format_soft_restart_change_pair(store, change, locale, strings);
+            let line = strings.format_soft_restart_detail_row(&title, &diff);
+            list.text_muted_wrap(
+                mix_key(list_key, 0x100 + idx as u64),
+                line,
+                TextStyle::sized(typography::font_size::CAPTION),
+            );
+        }
+    });
+}
+
+/// 渲染提示条操作按钮行（右对齐、支持窄视口自动折行，绝不溢出卡片边界）。
+fn render_soft_restart_actions_row(
+    bar: &mut ViewBuilder<'_>,
+    actions_key: u64,
+    build: impl FnOnce(&mut ViewBuilder<'_>),
+) {
+    let mut actions_desc = RawNodeDesc::container()
+        .row()
+        .width(Dim::percent(100.0))
+        .align(Align::Center)
+        .justify(Justify::FlexEnd)
+        .gap(6.0)
+        .flags(NodeFlags::WRAP);
+    actions_desc.min_width = Dim::px(0.0);
+    actions_desc.flex_shrink = 0.0;
+    bar.container(actions_key, actions_desc, |actions| {
+        actions.unscoped(build);
+    });
+}
+
+/// 将单条 [`PendingSoftRestartChange`] 格式化为 `(本地化设置项标题, "旧值 → 新值")`。
+fn format_soft_restart_change_pair(
+    store: &SettingsStore,
+    change: &PendingSoftRestartChange,
+    locale: Locale,
+    strings: &SettingsStrings,
+) -> (String, String) {
+    let bcp47 = locale_to_bcp47(locale);
+    let def = store.schema().get(&change.key);
+    let title = def
+        .map(|d| d.title.resolve_tag(bcp47))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(change.key.as_str())
+        .to_owned();
+    let old_text = format_soft_restart_value(def, &change.baseline_value, bcp47, strings);
+    let new_text = format_soft_restart_value(def, &change.current_value, bcp47, strings);
+    (title, format!("{old_text} → {new_text}"))
+}
+
+/// 按 [`SettingDefinition`] 控件类型与敏感标记将单个 JSON 值格式化为可读本地化摘要。
+fn format_soft_restart_value(
+    def: Option<&SettingDefinition>,
+    value: &Value,
+    bcp47: &str,
+    strings: &SettingsStrings,
+) -> String {
+    if def.is_some_and(|d| d.sensitive) {
+        return "••••".to_owned();
+    }
+    if let Some(d) = def {
+        match &d.control_spec {
+            ControlSpec::Toggle => {
+                if let Some(flag) = value.as_bool() {
+                    return if flag {
+                        strings.toggle_on.to_owned()
+                    } else {
+                        strings.toggle_off.to_owned()
+                    };
+                }
+            }
+            ControlSpec::Select { options } => {
+                if let Some(raw) = value.as_str() {
+                    if let Some(opt) = options.iter().find(|opt| opt.value == raw) {
+                        return opt.label.resolve_tag(bcp47).to_owned();
+                    }
+                    if raw.trim().is_empty() {
+                        return strings.soft_restart_value_empty.to_owned();
+                    }
+                    return raw.to_owned();
+                }
+            }
+            ControlSpec::Slider { unit, .. } | ControlSpec::NumberInput { unit, .. } => {
+                if let Some(num) = value_as_f64(value) {
+                    return format_value_with_unit(num, d.value_type, unit.as_deref());
+                }
+            }
+            ControlSpec::SecretInput { .. } => {
+                let is_empty = value.as_str().is_some_and(|s| s.is_empty()) || value.is_null();
+                return if is_empty {
+                    strings.soft_restart_value_empty.to_owned()
+                } else {
+                    "••••".to_owned()
+                };
+            }
+            ControlSpec::TextInput { .. }
+            | ControlSpec::ColorPicker
+            | ControlSpec::PathPicker { .. }
+            | ControlSpec::KeybindingRecorder
+            | ControlSpec::Custom { .. } => {}
+        }
+    }
+
+    match value {
+        Value::Bool(true) => strings.toggle_on.to_owned(),
+        Value::Bool(false) => strings.toggle_off.to_owned(),
+        Value::Null => strings.soft_restart_value_empty.to_owned(),
+        Value::String(s) if s.trim().is_empty() => strings.soft_restart_value_empty.to_owned(),
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// 根据 [`ControlSpec`] 选择默认单色 Fluent 图标（遵守 ADR-0078 四层图标边界）。

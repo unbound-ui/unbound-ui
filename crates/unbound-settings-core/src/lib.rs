@@ -53,7 +53,7 @@ pub use schema::{
     ValueConstraint, default_builtin_schema,
 };
 pub use store::{
-    LoadOutcome, Namespace, SettingChange, SettingsPatch, SettingsStore, StoreError,
-    SubscriptionFilter, SubscriptionId,
+    LoadOutcome, Namespace, PendingSoftRestartChange, SettingChange, SettingsPatch, SettingsStore,
+    StoreError, SubscriptionFilter, SubscriptionId,
 };
 pub use unknown::{UnknownFieldEntry, UnknownFieldsReport, scan_unknown_fields};

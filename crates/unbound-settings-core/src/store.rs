@@ -62,6 +62,17 @@ impl SubscriptionFilter {
     }
 }
 
+/// 单条挂起的 `SoftRestart` 设置项变更记录（相对于进程启动基线值）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingSoftRestartChange {
+    /// 发生变更的点分键名。
+    pub key: String,
+    /// 本次进程启动时的基线值。
+    pub baseline_value: Value,
+    /// 当前存储中的最新值。
+    pub current_value: Value,
+}
+
 /// 单条设置项的变更记录。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingChange {
@@ -251,7 +262,9 @@ pub struct SettingsStore {
     unknown_fields: UnknownFieldsReport,
     dirty: bool,
     revision: u64,
+    soft_restart_baselines: BTreeMap<String, Value>,
     pending_soft_restart: BTreeSet<String>,
+    pending_soft_restart_changes: BTreeMap<String, PendingSoftRestartChange>,
     schema: SettingSchemaRegistry,
     reset_registry: ResetRegistry,
     next_subscription_id: u64,
@@ -264,6 +277,10 @@ impl fmt::Debug for SettingsStore {
             .field("schema_version", &self.schema_version)
             .field("dirty", &self.dirty)
             .field("revision", &self.revision)
+            .field(
+                "soft_restart_baselines_count",
+                &self.soft_restart_baselines.len(),
+            )
             .field("pending_soft_restart", &self.pending_soft_restart)
             .field("unknown_fields_count", &self.unknown_fields.len())
             .field("extensions_count", &self.extensions.len())
@@ -285,19 +302,23 @@ impl SettingsStore {
         let schema = SettingSchemaRegistry::with_builtin_defaults();
         let mut reset_registry = ResetRegistry::new();
         reset_registry.register_bound_keys(schema.all_keys().map(str::to_owned));
-        Self {
+        let mut store = Self {
             schema_version: CURRENT_SCHEMA_VERSION,
             builtin: BuiltinSettingsData::default(),
             extensions: BTreeMap::new(),
             unknown_fields: UnknownFieldsReport::new(),
             dirty: false,
             revision: 0,
+            soft_restart_baselines: BTreeMap::new(),
             pending_soft_restart: BTreeSet::new(),
+            pending_soft_restart_changes: BTreeMap::new(),
             schema,
             reset_registry,
             next_subscription_id: 1,
             subscribers: Vec::new(),
-        }
+        };
+        store.capture_soft_restart_baseline();
+        store
     }
 
     /// 返回当前顶层 Schema 版本号。
@@ -325,7 +346,7 @@ impl SettingsStore {
         was_dirty
     }
 
-    /// 显式标记为洁净状态。
+    /// 显式标记为洁净状态（严格仅清除 `dirty`，绝不触碰 `pending_soft_restart`）。
     pub fn mark_clean(&mut self) {
         self.dirty = false;
     }
@@ -382,13 +403,26 @@ impl SettingsStore {
     /// 注册一条声明式 [`SettingDefinition`] 并同步登记到 [`ResetRegistry`]（供死键守卫核验）。
     pub fn register_definition(&mut self, definition: SettingDefinition) {
         let id = definition.id.clone();
+        let is_soft_restart = definition.effect_level == SettingEffectLevel::SoftRestart;
+        let default_val = definition.default_value.clone();
         self.schema.register(definition);
-        self.reset_registry.register_bound_key(id);
+        self.reset_registry.register_bound_key(id.clone());
+        if is_soft_restart && !self.soft_restart_baselines.contains_key(&id) {
+            let baseline = self.get_value(&id).unwrap_or(default_val);
+            self.soft_restart_baselines.insert(id, baseline);
+        }
     }
 
     /// 仅向 Schema 注册定义但不登记活键绑定（供测试死配置键守卫或高级自定义绑定使用）。
     pub fn register_schema_only(&mut self, definition: SettingDefinition) {
+        let id = definition.id.clone();
+        let is_soft_restart = definition.effect_level == SettingEffectLevel::SoftRestart;
+        let default_val = definition.default_value.clone();
         self.schema.register(definition);
+        if is_soft_restart && !self.soft_restart_baselines.contains_key(&id) {
+            let baseline = self.get_value(&id).unwrap_or(default_val);
+            self.soft_restart_baselines.insert(id, baseline);
+        }
     }
 
     /// 返回三档重置注册表只读视图。
@@ -419,6 +453,35 @@ impl SettingsStore {
         &mut self.unknown_fields
     }
 
+    /// 采集当前全部已注册 `SoftRestart` 设置项的值作为进程启动基线，并清空挂起的待重启列表。
+    ///
+    /// 宿主应用应在启动阶段完成持久化配置水合后调用一次；运行期防抖写盘仅调用 [`Self::mark_clean`]，
+    /// 绝不重置启动基线。
+    pub fn capture_soft_restart_baseline(&mut self) {
+        self.soft_restart_baselines.clear();
+        let keys_and_defaults: Vec<(String, Value)> = self
+            .schema
+            .iter()
+            .filter(|def| def.effect_level == SettingEffectLevel::SoftRestart)
+            .map(|def| (def.id.clone(), def.default_value.clone()))
+            .collect();
+        for (key, default_val) in keys_and_defaults {
+            let current = self.get_value(&key).unwrap_or(default_val);
+            self.soft_restart_baselines.insert(key, current);
+        }
+        self.pending_soft_restart.clear();
+        self.pending_soft_restart_changes.clear();
+    }
+
+    /// 返回当前待软重启生效的结构化变更清单（按设置项键名有序排列）。
+    #[must_use]
+    pub fn pending_soft_restart_changes(&self) -> Vec<PendingSoftRestartChange> {
+        self.pending_soft_restart_changes
+            .values()
+            .cloned()
+            .collect()
+    }
+
     /// 返回当前待软重启生效的设置项键集合。
     #[must_use]
     pub const fn pending_soft_restart_keys(&self) -> &BTreeSet<String> {
@@ -434,6 +497,73 @@ impl SettingsStore {
     /// 清除已完成的软重启挂起集合（例如重启应用完成后）。
     pub fn clear_pending_soft_restart(&mut self) {
         self.pending_soft_restart.clear();
+        self.pending_soft_restart_changes.clear();
+    }
+
+    /// 将所有挂起的 `SoftRestart` 设置项精确恢复至启动基线值（而非出厂默认值），
+    /// 同步更新 `dirty`、清空待重启列表并返回本次回退补丁。
+    pub fn revert_pending_soft_restart(&mut self) -> SettingsPatch {
+        let pending: Vec<PendingSoftRestartChange> = self
+            .pending_soft_restart_changes
+            .values()
+            .cloned()
+            .collect();
+        if pending.is_empty() {
+            self.pending_soft_restart.clear();
+            return SettingsPatch {
+                revision: self.revision,
+                domains: BTreeSet::new(),
+                changes: Vec::new(),
+                requires_soft_restart: false,
+            };
+        }
+
+        let mut all_changes = Vec::new();
+        for entry in pending {
+            let Some((domain, rest)) = entry.key.split_once('.') else {
+                continue;
+            };
+            let domain_owned = domain.to_owned();
+            let current = self.get_value(&entry.key).unwrap_or(Value::Null);
+            if json_values_equivalent(&current, &entry.baseline_value) {
+                continue;
+            }
+            if BuiltinModuleId::from_id(&domain_owned).is_some() {
+                if let Ok(mut root) = serde_json::to_value(&self.builtin)
+                    && set_dotted_path(&mut root, &entry.key, entry.baseline_value.clone(), false)
+                    && let Ok(parsed) = serde_json::from_value(root)
+                {
+                    self.builtin = parsed;
+                } else {
+                    continue;
+                }
+            } else {
+                let ns_entry = self
+                    .extensions
+                    .entry(domain_owned.clone())
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if !set_dotted_path(ns_entry, rest, entry.baseline_value.clone(), true) {
+                    continue;
+                }
+            }
+            let effect_level = self
+                .schema
+                .get(&entry.key)
+                .map_or(SettingEffectLevel::SoftRestart, |d| d.effect_level);
+            all_changes.push(SettingChange {
+                key: entry.key,
+                domain: domain_owned,
+                previous: current,
+                current: entry.baseline_value,
+                clamped: false,
+                effect_level,
+            });
+        }
+
+        let patch = self.commit_changes(all_changes);
+        self.pending_soft_restart.clear();
+        self.pending_soft_restart_changes.clear();
+        patch
     }
 
     /// 注册变更订阅回调，返回用于取消订阅的 [`SubscriptionId`]。
@@ -456,6 +586,12 @@ impl SettingsStore {
         let before = self.subscribers.len();
         self.subscribers.retain(|entry| entry.id != id);
         self.subscribers.len() != before
+    }
+
+    /// 检查指定扩展命名空间是否已存在于当前存储中。
+    #[must_use]
+    pub fn has_namespace(&self, namespace: &str) -> bool {
+        self.extensions.contains_key(namespace)
     }
 
     /// 按类型化命名空间读取扩展配置（不存在时返回 `T::default()`）。
@@ -724,6 +860,7 @@ impl SettingsStore {
         store.unknown_fields = unknown_fields;
         // 若发生了版本升级，标记为脏以便调用方落盘新版本。
         store.dirty = migration_report.was_migrated();
+        store.capture_soft_restart_baseline();
 
         Ok(LoadOutcome {
             store,
@@ -908,8 +1045,30 @@ impl SettingsStore {
         for change in &changes {
             domains.insert(change.domain.clone());
             if change.effect_level == SettingEffectLevel::SoftRestart {
-                requires_soft_restart = true;
-                self.pending_soft_restart.insert(change.key.clone());
+                let baseline = self
+                    .soft_restart_baselines
+                    .entry(change.key.clone())
+                    .or_insert_with(|| {
+                        self.schema
+                            .get(&change.key)
+                            .map_or_else(|| change.previous.clone(), |d| d.default_value.clone())
+                    })
+                    .clone();
+                if json_values_equivalent(&change.current, &baseline) {
+                    self.pending_soft_restart.remove(&change.key);
+                    self.pending_soft_restart_changes.remove(&change.key);
+                } else {
+                    requires_soft_restart = true;
+                    self.pending_soft_restart.insert(change.key.clone());
+                    self.pending_soft_restart_changes.insert(
+                        change.key.clone(),
+                        PendingSoftRestartChange {
+                            key: change.key.clone(),
+                            baseline_value: baseline,
+                            current_value: change.current.clone(),
+                        },
+                    );
+                }
             }
         }
 
