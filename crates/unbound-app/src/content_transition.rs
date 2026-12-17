@@ -1200,7 +1200,10 @@ impl UiWidget for HostLoadingPlaceholderWidget {
     }
 
     fn tick(&self, state: &mut Self::State, dt: f32, policy: MotionPolicy) -> WidgetTickOutcome {
-        if !self.placeholder.animated || !self.busy || policy.reduced_motion {
+        if !self.placeholder.animated
+            || !self.busy
+            || policy.should_snap_for(MotionCategory::Decorative, false)
+        {
             return WidgetTickOutcome::IDLE;
         }
         let sk_changed = state.skeleton.tick_with_policy(dt, true, policy);
@@ -1213,7 +1216,11 @@ impl UiWidget for HostLoadingPlaceholderWidget {
     }
 
     fn supports_tier2_direct_patch(&self) -> bool {
-        self.placeholder.animated && self.busy && !self.policy.reduced_motion
+        self.placeholder.animated
+            && self.busy
+            && !self
+                .policy
+                .should_snap_for(MotionCategory::Decorative, false)
     }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {

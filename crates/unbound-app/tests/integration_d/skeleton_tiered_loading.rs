@@ -706,3 +706,46 @@ fn decorative_motion_disabled_stops_skeleton_widgets_at_zero_fps_and_tile_grid_p
         "disabling MotionCategory::Decorative must degrade skeletons to static base blocks with 0 payloads"
     );
 }
+
+#[test]
+fn decorative_motion_disabled_stops_host_loading_placeholder_at_zero_fps() {
+    use unbound_anim::{CategoryMotionPolicy, MotionCategory};
+
+    let view_calls = Rc::new(Cell::new(0));
+    let mut rt = AppRuntime::new(
+        HostTieredApp {
+            loading: true,
+            view_calls: Rc::clone(&view_calls),
+        },
+        Vec2::new(800.0, 600.0),
+    );
+
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.has_active_animations(),
+        "HostLoadingPlaceholderWidget must keep animating under normal MotionPolicy"
+    );
+    assert!(
+        !rt.scene().payloads.is_empty(),
+        "animated HostLoadingPlaceholderWidget must emit mirrored gradient payloads"
+    );
+
+    // 仅关闭 MotionCategory::Decorative（不开启全局 reduced_motion）：宿主占位控件必须回落 0-FPS 且载荷归零。
+    let deco_off = MotionPolicy::normal().with_category(
+        MotionCategory::Decorative,
+        CategoryMotionPolicy::new(false, 1.0),
+    );
+    assert!(!deco_off.reduced_motion);
+    rt.set_motion_policy(deco_off);
+    let _ = rt.frame(0.0);
+    let _ = rt.tick_with_clock(0.05, 0.05);
+    let _ = rt.frame(0.0);
+    assert!(
+        !rt.has_active_animations(),
+        "disabling MotionCategory::Decorative must drop HostLoadingPlaceholderWidget to 0-FPS"
+    );
+    assert!(
+        rt.scene().payloads.is_empty(),
+        "disabling MotionCategory::Decorative must degrade HostLoadingPlaceholderWidget to 0 payloads"
+    );
+}

@@ -78,10 +78,10 @@ ADR-0110 已在 `unbound-widgets` 与 `unbound-app` 中建立了通用骨架预�
 
 1. **图元与载荷恒定性不变量**：动画态 `SkeletonDesc` 恒定 1 图元 + 1 `GRADIENT_MIRRORED` 载荷（纯水平 `p0.y == p1.y == 0.0`、`exponent = 1.25`）；静态/`Decorative` 关闭态回退为 1 个 `Token::SKELETON_BASE` 块 + 0 载荷；加载态 `ButtonDesc` 恒定增加 2 `PrimType::Arc` + 2 载荷；跨帧推进相位绝不增减图元/载荷数量，兼容 Tier 2。
 2. **预乘单调性与物理等速不变量**：线性预乘渐变合成亮度在 `t ∈ [0, 1]` 内严格单调无双峰溢出；同一容器/视口波前下任意宽高比骨架块保持 `220dp` 恒定物理带宽与一致物理移动速度。
-3. **静默期与减弱动效 0-FPS 不变量**：`LoadingGateState::needs_continuous_animation` 在 `PendingDelay`、`Ready` 与 `should_snap_for(MotionCategory::Decorative, false) == true` 时恒为 `false`，运行时 `SkeletonBoxWidget` / `SkeletonPresetWidget` 在 `Decorative` 关闭时立即返回 `WidgetTickOutcome::IDLE`；离散阈值统一由 `next_discrete_wake_ms` 精确暴露。
-3. **共享最短停留预算不变量**：T1 与 T2 共享自 T1 显现起算的单次 `min_visible_ms`，T2 升级不重置停留计时。
-4. **虚拟骨架零污染不变量**：`TreeView` 懒加载骨架行仅在视觉投影与渲染层虚拟注入，绝不写入 `TreeViewState::order`，折叠取消后零残留。
-5. **着色器与单测门禁**：`uber.frag.spv` / `exploded_uber.frag.spv` 经 `glslc` 编译并通过 `spirv-val` 校验；`unbound-gpu`、`unbound-widgets` 与 `unbound-app` 单元测试及集成测试全覆盖上述所有不变量。
+3. **静默期与减弱动效 0-FPS 不变量**：`LoadingGateState::needs_continuous_animation` 在 `PendingDelay`、`Ready` 与 `should_snap_for(MotionCategory::Decorative, false) == true` 时恒为 `false`，运行时 `SkeletonBoxWidget` / `SkeletonPresetWidget` / `HostLoadingPlaceholderWidget` 在 `Decorative` 关闭时立即返回 `WidgetTickOutcome::IDLE`；离散阈值统一由 `next_discrete_wake_ms` 精确暴露。
+4. **共享最短停留预算不变量**：T1 与 T2 共享自 T1 显现起算的单次 `min_visible_ms`，T2 升级不重置停留计时。
+5. **虚拟骨架零污染不变量**：`TreeView` 懒加载骨架行仅在视觉投影与渲染层虚拟注入，绝不写入 `TreeViewState::order`，折叠取消后零残留。
+6. **着色器与单测门禁**：`uber.frag.spv` / `exploded_uber.frag.spv` 经 `glslc` 编译并通过 `spirv-val` 校验；`unbound-gpu`、`unbound-widgets` 与 `unbound-app` 单元测试及集成测试全覆盖上述所有不变量。
 
 ## 淘汰方案与权衡
 
