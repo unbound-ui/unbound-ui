@@ -355,6 +355,17 @@ impl<'a> Canvas<'a> {
         z
     }
 
+    /// 在至少为 `min_z` 的浮层深度上执行局部绘制（结束后恢复原 `self.z`），
+    /// 确保悬停预览卡等非阻断浮层严格位于 `DEFAULT_PRE_OVERLAY_Z_CUTOFF` 之上（ADR-0133）。
+    pub fn with_z_floor(&mut self, min_z: u16, draw: impl FnOnce(&mut Self)) {
+        let prev_z = self.z;
+        if self.z < min_z {
+            self.z = min_z;
+        }
+        draw(self);
+        self.z = prev_z;
+    }
+
     /// 将逻辑坐标对齐到物理像素网格。
     #[must_use]
     pub fn snap_value(&self, value: f32) -> f32 {

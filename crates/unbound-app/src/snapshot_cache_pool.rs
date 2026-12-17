@@ -369,6 +369,11 @@ struct PoolEntry {
     env: SnapshotEnvironment,
 }
 
+struct RetiredSnapshotPayload {
+    texture: Arc<SharedSnapshotTexture>,
+    recyclable: bool,
+}
+
 struct SnapshotCachePoolInner {
     config: SnapshotCachePoolConfig,
     /// 主动设置的显存压力字节上限覆盖（`None` 表示不收紧）。
@@ -394,7 +399,7 @@ struct SnapshotCachePoolInner {
     /// 当前环境基线。
     current_env: SnapshotEnvironment,
     /// 待渲染宿主经 `DeferredDestroyQueue` 延迟销毁的旧 GPU 纹理队列。
-    retired_textures: Vec<Arc<SharedSnapshotTexture>>,
+    retired_textures: Vec<RetiredSnapshotPayload>,
     total_inserts: u64,
     total_in_place_overwrites: u64,
     total_lru_evictions: u64,
@@ -449,8 +454,15 @@ impl SnapshotCachePoolInner {
     }
 
     fn retire_payload(&mut self, payload: StoredPayload) {
-        if let Some(arc) = payload.as_gpu() {
-            self.retired_textures.push(arc);
+        self.retire_payload_with_recycle(payload, true);
+    }
+
+    fn retire_payload_with_recycle(&mut self, payload: StoredPayload, recyclable: bool) {
+        if let Some(texture) = payload.as_gpu() {
+            self.retired_textures.push(RetiredSnapshotPayload {
+                texture,
+                recyclable,
+            });
         }
     }
 
@@ -787,7 +799,7 @@ impl SnapshotCachePool {
         let purged = inner.entries.len();
         let drained: Vec<_> = inner.entries.drain().map(|(_, e)| e.payload).collect();
         for payload in drained {
-            inner.retire_payload(payload);
+            inner.retire_payload_with_recycle(payload, false);
         }
         inner.lru_order.clear();
         inner.used_bytes = 0;
@@ -896,6 +908,9 @@ impl SnapshotCachePool {
     pub fn drain_retired_textures(&self) -> Vec<Arc<SharedSnapshotTexture>> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         core::mem::take(&mut inner.retired_textures)
+            .into_iter()
+            .map(|item| item.texture)
+            .collect()
     }
 
     /// 将一个 `Arc<SharedSnapshotTexture>` 安全退役到渲染器 `DeferredDestroyQueue`。
@@ -907,15 +922,34 @@ impl SnapshotCachePool {
         renderer: &mut unbound_gpu::Renderer,
         snapshot: Arc<SharedSnapshotTexture>,
     ) {
+        Self::retire_arc_to_renderer_with_recycle(renderer, snapshot, true);
+    }
+
+    fn retire_arc_to_renderer_with_recycle(
+        renderer: &mut unbound_gpu::Renderer,
+        snapshot: Arc<SharedSnapshotTexture>,
+        recyclable: bool,
+    ) {
         if let Ok(owned) = Arc::try_unwrap(snapshot) {
-            renderer.retire_shared_snapshot_texture(owned);
+            if recyclable {
+                renderer.retire_shared_snapshot_texture(owned);
+            } else {
+                renderer.retire_shared_snapshot_texture_non_recyclable(owned);
+            }
         }
     }
 
     /// 将当前池中已排队的退役纹理全部送入渲染器 `DeferredDestroyQueue`。
+    ///
+    /// 由 [`Self::purge_all`] 退役的纹理会通过不可回池路径延迟销毁，确保多窗延迟解包
+    /// 也不会在清空后重新回流至渲染器回收池。
     pub fn flush_retired_to_renderer(&self, renderer: &mut unbound_gpu::Renderer) {
-        for snap in self.drain_retired_textures() {
-            Self::retire_arc_to_renderer(renderer, snap);
+        let drained = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            core::mem::take(&mut inner.retired_textures)
+        };
+        for item in drained {
+            Self::retire_arc_to_renderer_with_recycle(renderer, item.texture, item.recyclable);
         }
     }
 
@@ -1158,6 +1192,12 @@ impl WindowSnapshotPoolBinding {
     #[must_use]
     pub fn bound_slot_count(&self) -> usize {
         self.bound_handles.len()
+    }
+
+    /// 查询本窗口是否已绑定指定快照键。
+    #[must_use]
+    pub fn has_bound_key(&self, key: SnapshotCacheKey) -> bool {
+        self.bound_handles.contains_key(&key)
     }
 
     /// 将本窗口所有已绑定快照句柄与共享 [`SnapshotCachePool`] 同步。

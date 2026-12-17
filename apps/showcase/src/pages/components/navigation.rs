@@ -550,6 +550,17 @@ fn render_navigation_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     }
 }
 
+/// 计算 `TabView` 演示页标签标题对应的托管快照缓存键（供 `navigation.rs` 与 `shell.rs` 共用）。
+#[must_use]
+pub(crate) fn tab_hover_preview_cache_key(tab_title: &str) -> unbound_app::SnapshotCacheKey {
+    let mut h: u64 = 0x5348_5441_4200_0000 ^ 0xcbf2_9ce4_8422_2325;
+    for &b in tab_title.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    unbound_app::SnapshotCacheKey::new(h)
+}
+
 fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     let selected_idx = ctx.state.sandbox.get_selected(id);
     let titles: Vec<String> = ctx.state.sandbox.tab_view_tabs.clone();
@@ -781,21 +792,12 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         }
     }
 
-    let tab_cache_key = |tab_title: &str| -> unbound_app::SnapshotCacheKey {
-        let mut h: u64 = 0x5348_5441_4200_0000 ^ 0xcbf2_9ce4_8422_2325;
-        for &b in tab_title.as_bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0000_0100_0000_01B3);
-        }
-        unbound_app::SnapshotCacheKey::new(h)
-    };
-
     if hover_preview_enabled {
         let active_preview = ctx.state.sandbox.tab_hover_preview.borrow().active_tab();
         let hovering_active_tab =
             active_preview.is_some_and(|(g, tid)| g == node && tid as usize == active);
         if content_r.size.x >= 1.0 && content_r.size.y >= 1.0 {
-            let active_key = tab_cache_key(active_title);
+            let active_key = tab_hover_preview_cache_key(active_title);
             let target = unbound_app::ActivePreviewCaptureTarget::new(
                 active_key,
                 [
@@ -818,7 +820,7 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             let preview_idx = tab_id as usize;
             if group_id == node && preview_idx < desc.count() {
                 let preview_title = title_refs.get(preview_idx).copied().unwrap_or("Tab");
-                let preview_key = tab_cache_key(preview_title);
+                let preview_key = tab_hover_preview_cache_key(preview_title);
                 ctx.state
                     .sandbox
                     .tab_hover_preview_hovered_key
@@ -891,7 +893,10 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                     &card_desc,
                     &mut preview_text_ctx,
                 );
-                ctx.canvas.widget_output(id, card_node, &card_out);
+                ctx.canvas
+                    .with_z_floor(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF, |canvas| {
+                        canvas.widget_output(id, card_node, &card_out);
+                    });
             } else {
                 ctx.state.sandbox.tab_hover_preview_hovered_key.set(None);
                 ctx.state

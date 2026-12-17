@@ -24,7 +24,7 @@ ADR-0117 曾为框架提供了离屏子树光栅化与隔离 `ViewBuilder` 沙�
 
 - **全局硬件 sRGB 线性源透传**：资产中枢（`AssetHub`）全局识别硬件 sRGB 纹理（含 `SharedSnapshotTexture`）并在着色器采样路径统一透传 `IMAGE_FLAG_LINEAR_SOURCE`，同时惠及标签悬停预览与 `DragProxy`，彻底消除二次伽马压暗（标定色块误差 `|ΔRGB| <= 2/255`）。
 - **预浮层（Pre-Overlay）Z 切分插入点**：`PostFrameRoiCaptureRequest` 新增 `max_z_cutoff: Option<u16>`（默认 `Some(DEFAULT_PRE_OVERLAY_Z_CUTOFF)` = `Some(1000)`）。在主帧合成序列中，渲染器在 `z < max_z_cutoff` 的内容层及其对应的 `BackdropComposite` 完成后、任何 `z >= max_z_cutoff` 的浮层/弹窗/菜单/预览卡片提交之前，从当前最终合成目标（支持 `is_using_scratch() ∈ {false, true}` 与 `SurfaceStyle::Solid/Mica/Acrylic`）执行 ROI GPU Blit，彻底杜绝预览卡片或弹窗进入自身截图。当显式指定 `max_z_cutoff: None` 时退化为整帧末捕获。
-- **`PartialRedrawGuards` 局部重绘守卫**：当该帧存在预浮层 ROI 捕获请求且满足以下任一条件时，强制该帧跳过 `PartialRedraw` 局部脏区裁剪并走全帧提交，确保 ROI 像素完整且未被旧残影污染：① 目标 ROI 与当前脏区存在部分覆盖；② 捕获目标为初次进入缓冲或历史帧不可复用；③ 存在 `z < max_z_cutoff` 的 `BackdropComposite` 跨区依赖。不捕获的常规帧继续享受 `PartialRedraw` 快路径。
+- **`PartialRedrawGuards` 局部重绘守卫**：当该帧存在预浮层 ROI 捕获请求（`req.max_z_cutoff.is_some()`）或需要镜像回拷（`needs_mirror`）时，强制该帧跳过 `PartialRedraw` 局部脏区裁剪并走全帧提交（`FullRedrawReason::PostFrameRoiCapture`），确保整块 ROI 像素完整且不被上一帧残留浮层或局部裁剪污染；不捕获的常规帧继续享受 `PartialRedraw` 快路径。
 - **两步线性降采样与零回读**：目标 `SharedSnapshotTexture` 物理尺寸硬封顶 `<= 512×320`（保持源 ROI 纵横比）；源 ROI 长边超过目标尺寸 `2×` 时执行两步线性降采样抑制细线与文字缩小混叠。全程零二次布局、零 `app.view()` 重入、零 CPU 像素回读，天然覆盖 `Canvas`、`CustomViewport` 与滚动态。
 
 ### 2. 围栏退役快照回收池与持久 `mid_tex` Scratch（`#2007` / `#2008`）

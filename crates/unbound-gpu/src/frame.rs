@@ -3934,8 +3934,16 @@ impl Renderer {
         }
 
         let roi_cutoff = self.pending_roi_capture.and_then(|req| req.max_z_cutoff);
-        if roi_cutoff == Some(0) && color_cleared {
+        if roi_cutoff == Some(0) {
+            if !color_cleared {
+                self.begin_rendering(cmd, frame_slot, true)?;
+                self.end_rendering(cmd);
+                color_cleared = true;
+            }
             self.record_post_frame_roi_capture_if_pending(cmd, frame_slot, root_event_id)?;
+            if ui_count > 0 || !scene.backdrops.is_empty() {
+                self.record_pass_reuse_barrier(cmd);
+            }
         }
 
         if ui_count > 0 || !color_cleared {
@@ -4550,7 +4558,8 @@ impl Renderer {
     ///
     /// * 目标物理尺寸严格封顶 `<= 512×320` 且保持源 ROI 纵横比；
     /// * 当源 ROI 宽或高大于目标尺寸 `2×` 时自动执行两步线性 Blit 抑制细线与文字混叠，
-    ///   中间过渡纹理交由 [`Self::retire_shared_snapshot_texture`] 按 `frames_in_flight` 延迟销毁；
+    ///   中间过渡纹理通过持久 `roi_mid_scratch` 单队列复用（仅在尺寸变更或
+    ///   [`Self::purge_snapshot_recycle_pool`] 时按 `frames_in_flight` 延迟销毁）；
     /// * 全程零 GPU→CPU 回读，并在完成后将源颜色附件恢复至原布局以便后续呈现或 Resolve。
     fn record_post_frame_roi_capture_if_pending(
         &mut self,
@@ -8214,10 +8223,26 @@ impl Renderer {
     }
 
     /// Defers destruction of a [`crate::snapshot::SharedSnapshotTexture`] until `frames_in_flight`
-    /// frames have retired on the GPU queue.
-    pub fn retire_shared_snapshot_texture(
+    /// frames have retired on the GPU queue (eligible to return to the recycle pool).
+    pub fn retire_shared_snapshot_texture(&mut self, tex: crate::snapshot::SharedSnapshotTexture) {
+        self.retire_shared_snapshot_texture_with_recycle(tex, true);
+    }
+
+    /// Defers destruction of a [`crate::snapshot::SharedSnapshotTexture`] until `frames_in_flight`
+    /// frames have retired on the GPU queue, strictly destroying it without returning to the
+    /// recycle pool (used for `purge_all()` so cross-window delayed unwraps never resurrect
+    /// recycled VRAM).
+    pub fn retire_shared_snapshot_texture_non_recyclable(
+        &mut self,
+        tex: crate::snapshot::SharedSnapshotTexture,
+    ) {
+        self.retire_shared_snapshot_texture_with_recycle(tex, false);
+    }
+
+    fn retire_shared_snapshot_texture_with_recycle(
         &mut self,
         mut tex: crate::snapshot::SharedSnapshotTexture,
+        recyclable: bool,
     ) {
         if let Some(res) = tex.take_resources() {
             let frames_in_flight = u32::try_from(self.frames.len()).unwrap_or(2);
@@ -8226,7 +8251,7 @@ impl Renderer {
                 frames_in_flight,
                 crate::snapshot::RetiredSnapshotEntry {
                     resources: res,
-                    recyclable: true,
+                    recyclable,
                     recycle_epoch: self.snapshot_recycle_epoch,
                 },
             );

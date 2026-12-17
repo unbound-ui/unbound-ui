@@ -2351,7 +2351,7 @@ pub struct PresentShortCircuitInput {
     pub has_gpu_resource_or_atlas_ops: bool,
     /// 当前是否处于延迟显窗/延迟隐窗或启动画面覆盖态。
     pub has_pending_window_transition_or_splash: bool,
-    /// 当前是否存在待执行的 GPU 渲染帧捕获请求。
+    /// 当前是否存在待执行的 GPU 渲染帧捕获或主帧后 ROI 捕获请求。
     pub has_pending_render_capture: bool,
 }
 
@@ -17900,6 +17900,9 @@ pub struct AppRuntime<A: Application> {
     snapshot_pool_last_observed_purge_epoch: u64,
     /// 上一次观测到的快照池有效显存预算（归零时单帧联动清空渲染器回收池）。
     snapshot_pool_last_observed_effective_budget: usize,
+    /// 本帧在 `maintain_snapshot_cache_pool_before_present` 中检测到 `purge_all()` 或预算归零时，
+    /// 抑制本帧自动 ROI 捕获回灌的标志（在 `prepare_post_frame_roi_capture` 或短路分支中消费清除）。
+    snapshot_pool_suppress_auto_capture_this_frame: bool,
     /// 本帧待向渲染器排入的主帧后 ROI Blit 捕获票据。
     pending_post_frame_roi_capture: Option<PostFrameRoiCaptureTicket>,
     /// 未挂接托管快照池时暂存的最近一次主帧后 ROI Blit 捕获产物。
@@ -18381,6 +18384,7 @@ impl<A: Application> AppRuntime<A> {
             snapshot_last_dpi_bucket: None,
             snapshot_pool_last_observed_purge_epoch: 0,
             snapshot_pool_last_observed_effective_budget: DEFAULT_SNAPSHOT_POOL_MAX_BYTES,
+            snapshot_pool_suppress_auto_capture_this_frame: false,
             pending_post_frame_roi_capture: None,
             completed_post_frame_roi_capture: None,
             pending: Vec::new(),
@@ -21407,56 +21411,134 @@ impl<A: Application> AppRuntime<A> {
         h
     }
 
+    /// 在相同帧短路门控之前独立执行快照池退役队列刷新与 `purge_all()` / 预算归零联动（ADR-0133）。
+    ///
+    /// 即使本帧因 `SceneDiff::Identical` 短路跳过 Swapchain 呈现，空闲窗口调用 `purge_all()`
+    /// 或将预算动态归零时也能在 1 帧内将渲染器回收池与持久 `mid_tex` Scratch 显存归零。
+    pub fn maintain_snapshot_cache_pool_before_present(
+        &mut self,
+        renderer: &mut unbound_gpu::Renderer,
+    ) {
+        let Some(pool) = self.snapshot_cache_pool.as_ref().map(|b| b.pool().clone()) else {
+            return;
+        };
+        pool.flush_retired_to_renderer(renderer);
+
+        let vp_logical = [self.full_viewport.x, self.full_viewport.y];
+        let vp_bucket = viewport_to_bucket(vp_logical);
+        if self
+            .snapshot_last_viewport_bucket
+            .is_some_and(|prev| prev != vp_bucket)
+        {
+            let _ = pool.on_viewport_resized(vp_logical);
+            renderer.purge_snapshot_recycle_pool();
+        }
+        self.snapshot_last_viewport_bucket = Some(vp_bucket);
+
+        let dpi_scale = self.ctx.effective_scale();
+        let dpi_bucket = dpi_scale_to_bucket(dpi_scale);
+        if self
+            .snapshot_last_dpi_bucket
+            .is_some_and(|prev| prev != dpi_bucket)
+        {
+            let _ = pool.on_dpi_changed(dpi_scale);
+        }
+        self.snapshot_last_dpi_bucket = Some(dpi_bucket);
+
+        let purge_epoch = pool.purge_epoch();
+        if purge_epoch != self.snapshot_pool_last_observed_purge_epoch {
+            self.snapshot_pool_last_observed_purge_epoch = purge_epoch;
+            renderer.purge_snapshot_recycle_pool();
+            self.active_preview_scheduler.clear_pending_trailing();
+            self.snapshot_pool_suppress_auto_capture_this_frame = true;
+        }
+
+        let effective_budget = pool.effective_max_bytes();
+        if effective_budget == 0 {
+            self.snapshot_pool_suppress_auto_capture_this_frame = true;
+            if self.snapshot_pool_last_observed_effective_budget != 0
+                || renderer.snapshot_recycle_and_scratch_bytes() > 0
+            {
+                renderer.purge_snapshot_recycle_pool();
+            }
+        }
+        self.snapshot_pool_last_observed_effective_budget = effective_budget;
+    }
+
+    /// 清除本帧在短路跳过渲染时未消费的自动捕获抑制标记。
+    #[inline]
+    pub(crate) fn clear_snapshot_pool_suppress_auto_capture_this_frame(&mut self) {
+        self.snapshot_pool_suppress_auto_capture_this_frame = false;
+    }
+
+    /// 查询当前帧是否存在待执行的主帧后 ROI 捕获工作（手动请求、到期尾帧或缺失/`Stale`/变更条目）。
+    ///
+    /// 宿主必须将此结果纳入 [`should_short_circuit_identical_present`]，防止静态收敛帧上的
+    /// 尾帧补捕或手动 ROI 捕获被短路跳过并导致 `trailing_deadline_ms` 持续空转唤醒。
+    #[must_use]
+    pub fn has_pending_post_frame_roi_capture_work(&self) -> bool {
+        if self.pending_post_frame_roi_capture.is_some() {
+            return true;
+        }
+        if self.snapshot_pool_suppress_auto_capture_this_frame {
+            return false;
+        }
+        let (Some(target), Some(binding)) = (
+            self.active_preview_capture_target,
+            self.snapshot_cache_pool.as_ref(),
+        ) else {
+            return false;
+        };
+        let pool = binding.pool();
+        if pool.is_recovering_from_device_lost()
+            || !pool.is_capture_allowed(target.active_key)
+            || pool.effective_max_bytes() == 0
+            || pool.max_slots() == 0
+            || !target.roi_logical.iter().all(|v| v.is_finite())
+            || target.roi_logical[2] < 1.0
+            || target.roi_logical[3] < 1.0
+        {
+            return false;
+        }
+        let now_ms = self.time * 1000.0;
+        if let Some(deadline_ms) = self.active_preview_scheduler.next_deadline_ms() {
+            return now_ms >= deadline_ms;
+        }
+        match pool.entry_status_and_revision(target.active_key) {
+            None | Some((SnapshotEntryStatus::Stale, _)) => true,
+            Some((SnapshotEntryStatus::Fresh, cached_rev)) => {
+                target.active_playback
+                    || cached_rev != self.compute_active_preview_content_revision(&target)
+            }
+        }
+    }
+
+    /// 判断某快照键提交新纹理后，当前窗口是否需要请求一次纯 `PAINT` 重绘以刷新悬停预览卡片。
+    ///
+    /// 仅当当前窗口正在悬停该激活页或本窗 `WindowSnapshotPoolBinding` 已绑定该键时返回 `true`；
+    /// 该重绘仅触发纹理重绑，不改变内容层指纹，因此不会引起自激重捕循环。
+    #[must_use]
+    pub fn should_request_redraw_after_snapshot_commit(&self, key: SnapshotCacheKey) -> bool {
+        if self
+            .active_preview_capture_target
+            .is_some_and(|target| target.active_key == key && target.hovering_active_tab)
+        {
+            return true;
+        }
+        self.snapshot_cache_pool
+            .as_ref()
+            .is_some_and(|binding| binding.has_bound_key(key))
+    }
+
     /// 宿主渲染提交前统一执行快照池退役刷新、回收池归零联动与托管实时调度评估（ADR-0133）。
     pub(crate) fn prepare_post_frame_roi_capture(
         &mut self,
         renderer: &mut unbound_gpu::Renderer,
     ) -> Option<PostFrameRoiCaptureTicket> {
+        self.maintain_snapshot_cache_pool_before_present(renderer);
+        let suppress_auto_capture_this_frame =
+            core::mem::take(&mut self.snapshot_pool_suppress_auto_capture_this_frame);
         let pool_opt = self.snapshot_cache_pool.as_ref().map(|b| b.pool().clone());
-        let mut suppress_auto_capture_this_frame = false;
-        if let Some(pool) = pool_opt.as_ref() {
-            pool.flush_retired_to_renderer(renderer);
-
-            let vp_logical = [self.full_viewport.x, self.full_viewport.y];
-            let vp_bucket = viewport_to_bucket(vp_logical);
-            if self
-                .snapshot_last_viewport_bucket
-                .is_some_and(|prev| prev != vp_bucket)
-            {
-                let _ = pool.on_viewport_resized(vp_logical);
-                renderer.purge_snapshot_recycle_pool();
-            }
-            self.snapshot_last_viewport_bucket = Some(vp_bucket);
-
-            let dpi_scale = self.ctx.effective_scale();
-            let dpi_bucket = dpi_scale_to_bucket(dpi_scale);
-            if self
-                .snapshot_last_dpi_bucket
-                .is_some_and(|prev| prev != dpi_bucket)
-            {
-                let _ = pool.on_dpi_changed(dpi_scale);
-            }
-            self.snapshot_last_dpi_bucket = Some(dpi_bucket);
-
-            let purge_epoch = pool.purge_epoch();
-            if purge_epoch != self.snapshot_pool_last_observed_purge_epoch {
-                self.snapshot_pool_last_observed_purge_epoch = purge_epoch;
-                renderer.purge_snapshot_recycle_pool();
-                self.active_preview_scheduler.clear_pending_trailing();
-                suppress_auto_capture_this_frame = true;
-            }
-
-            let effective_budget = pool.effective_max_bytes();
-            if effective_budget == 0 {
-                suppress_auto_capture_this_frame = true;
-                if self.snapshot_pool_last_observed_effective_budget != 0
-                    || renderer.snapshot_recycle_and_scratch_bytes() > 0
-                {
-                    renderer.purge_snapshot_recycle_pool();
-                }
-            }
-            self.snapshot_pool_last_observed_effective_budget = effective_budget;
-        }
 
         let ticket = if let Some(manual) = self.pending_post_frame_roi_capture.take() {
             Some(manual)

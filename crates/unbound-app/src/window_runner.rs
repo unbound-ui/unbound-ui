@@ -4059,6 +4059,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 }
             }
         }
+        if let Some(renderer) = &mut self.renderer {
+            self.runtime
+                .maintain_snapshot_cache_pool_before_present(renderer);
+        }
         let short_circuit_present =
             crate::should_short_circuit_identical_present(crate::PresentShortCircuitInput {
                 diff_identical: matches!(report.diff, crate::SceneDiff::Identical),
@@ -4073,7 +4077,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     || !report.atlas_uploads.is_empty(),
                 has_pending_window_transition_or_splash: self.deferred_reveal.is_pending()
                     || self.deferred_hide.is_pending(),
-                has_pending_render_capture: self.runtime.render_captures().is_armed(),
+                has_pending_render_capture: self.runtime.render_captures().is_armed()
+                    || self.runtime.has_pending_post_frame_roi_capture_work(),
             });
         if !short_circuit_present && let Some(renderer) = &mut self.renderer {
             if let Some(swapchain) = &mut self.swapchain {
@@ -4235,10 +4240,21 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                     if let Some(ticket) = pending_roi_ticket
                                         && let Some(roi_result) =
                                             renderer.take_post_frame_roi_capture()
+                                        && matches!(
+                                            self.runtime.finish_post_frame_roi_capture(
+                                                ticket, roi_result, renderer,
+                                            ),
+                                            Some(
+                                                crate::SnapshotInsertOutcome::Inserted { .. }
+                                                    | crate::SnapshotInsertOutcome::OverwrittenInPlace { .. }
+                                            )
+                                        )
+                                        && self
+                                            .runtime
+                                            .should_request_redraw_after_snapshot_commit(ticket.key)
                                     {
-                                        let _ = self.runtime.finish_post_frame_roi_capture(
-                                            ticket, roi_result, renderer,
-                                        );
+                                        state.pacer.request_frame(Instant::now());
+                                        window.request_redraw();
                                     }
                                     present_damage = dmg;
                                     self.frame_dropped = false;
@@ -4384,6 +4400,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 }
             }
         } else if short_circuit_present {
+            self.runtime
+                .clear_snapshot_pool_suppress_auto_capture_this_frame();
             let skipped_at = Instant::now();
             state.pacer.on_skipped_present(skipped_at);
             self.runtime

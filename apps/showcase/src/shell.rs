@@ -2602,11 +2602,42 @@ impl GalleryApp {
         runtime: &mut unbound_app::AppRuntime<crate::runtime_app::ShowcaseWindowApp>,
     ) -> unbound_app::DirtyFlags {
         let (target, hovered_key, prev_media) = match runtime.application() {
-            crate::runtime_app::ShowcaseWindowApp::Gallery(app) if app.is_tab_view_active() => (
-                app.state.sandbox.tab_hover_preview_capture_target.get(),
-                app.state.sandbox.tab_hover_preview_hovered_key.get(),
-                app.state.sandbox.tab_hover_preview_media.get(),
-            ),
+            crate::runtime_app::ShowcaseWindowApp::Gallery(app) if app.is_tab_view_active() => {
+                let hovered_key = if app.state.sandbox.tab_hover_preview_enabled.get() {
+                    app.state
+                        .sandbox
+                        .tab_hover_preview
+                        .borrow()
+                        .active_tab()
+                        .and_then(|(_, tab_id)| {
+                            app.state
+                                .sandbox
+                                .tab_view_tabs
+                                .get(tab_id as usize)
+                                .map(|title| {
+                                    crate::pages::components::navigation::tab_hover_preview_cache_key(
+                                        title.as_str(),
+                                    )
+                                })
+                        })
+                } else {
+                    None
+                };
+                let target = app
+                    .state
+                    .sandbox
+                    .tab_hover_preview_capture_target
+                    .get()
+                    .map(|mut t| {
+                        t.hovering_active_tab = hovered_key == Some(t.active_key);
+                        t
+                    });
+                (
+                    target,
+                    hovered_key,
+                    app.state.sandbox.tab_hover_preview_media.get(),
+                )
+            }
             _ => {
                 runtime.set_active_preview_capture_target(None);
                 return unbound_app::DirtyFlags::NONE;
@@ -2620,6 +2651,10 @@ impl GalleryApp {
             unbound_widgets::TabPreviewMedia::MetadataFallback
         };
         if let crate::runtime_app::ShowcaseWindowApp::Gallery(app) = runtime.application_mut() {
+            app.state
+                .sandbox
+                .tab_hover_preview_hovered_key
+                .set(hovered_key);
             app.state.sandbox.tab_hover_preview_media.set(next_media);
             if next_media != prev_media {
                 app.state.bump();

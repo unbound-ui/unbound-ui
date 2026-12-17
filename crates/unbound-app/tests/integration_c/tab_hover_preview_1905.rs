@@ -1387,3 +1387,180 @@ fn managed_live_preview_dialog_close_trailing_edge_and_zero_self_excitation() {
         "purge_all() must zero renderer recycle pool and scratch within 1 frame"
     );
 }
+
+#[test]
+fn c1_c2_short_circuit_gate_trailing_capture_redraw_and_idle_purge() {
+    use unbound_app::{PresentShortCircuitInput, should_short_circuit_identical_present};
+
+    let mut harness = match OffscreenTestHarness::try_new(ManagedLivePreviewApp, 480, 240) {
+        Ok(h) => h,
+        Err(OffscreenInitError::NoVulkanDevice(_)) => {
+            eprintln!("[skip] no Vulkan device available");
+            return;
+        }
+        Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+    };
+    let pool = SnapshotCachePool::with_defaults();
+    let key = SnapshotCacheKey::new(201_401);
+    let roi = [16.0, 16.0, 200.0, 160.0];
+    harness
+        .runtime_mut()
+        .attach_snapshot_cache_pool(pool.clone());
+    harness
+        .runtime_mut()
+        .set_active_preview_capture_target(Some(
+            ActivePreviewCaptureTarget::new(key, roi).with_hovering_active_tab(true),
+        ));
+
+    let identical_base = PresentShortCircuitInput {
+        diff_identical: true,
+        first_frame_presented: true,
+        swapchain_recreated_or_dirty: false,
+        frame_dropped: false,
+        aux_changed: false,
+        theme_changed: false,
+        blur_backfilled: false,
+        has_gpu_resource_or_atlas_ops: false,
+        has_pending_window_transition_or_splash: false,
+        has_pending_render_capture: false,
+    };
+
+    // 1. 首帧建立基线后进入静态稳态：has_pending_post_frame_roi_capture_work 应为 false，允许短路。
+    let _ = harness.render_frame(0.016).expect("render initial frame");
+    assert!(
+        !harness.runtime().has_pending_post_frame_roi_capture_work(),
+        "steady frame after initial capture must allow identical-present short-circuit"
+    );
+    assert!(should_short_circuit_identical_present(
+        PresentShortCircuitInput {
+            has_pending_render_capture: harness.runtime().has_pending_post_frame_roi_capture_work(),
+            ..identical_base
+        }
+    ));
+
+    // C2: 悬停激活页或已绑定快照键时，提交新快照必须请求一次重绘以刷新预览卡片。
+    assert!(
+        harness
+            .runtime()
+            .should_request_redraw_after_snapshot_commit(key),
+        "hovering active tab must request redraw after snapshot commit"
+    );
+    assert!(
+        !harness
+            .runtime()
+            .should_request_redraw_after_snapshot_commit(SnapshotCacheKey::new(999_999)),
+        "unbound non-hovered key must not trigger spurious redraw"
+    );
+
+    // 2. 落入 33ms 节流窗的变化会挂起 trailing_deadline_ms；到期前可短路，到期后必须阻断短路！
+    harness.runtime_mut().state_mut().phase = LivePreviewContentPhase::ContentB;
+    harness.runtime_mut().invalidate_paint();
+    let _ = harness.render_frame(0.010).expect("render throttled B");
+    assert!(
+        harness
+            .runtime()
+            .active_preview_capture_scheduler()
+            .pending_trailing_capture()
+    );
+    assert!(
+        !harness.runtime().has_pending_post_frame_roi_capture_work(),
+        "before trailing deadline expires, identical frames may short-circuit"
+    );
+
+    // 推进逻辑时钟越过 trailing_deadline_ms（但不改内容，模拟 SceneDiff::Identical 静态唤醒帧）。
+    let wake_dt = harness
+        .runtime()
+        .next_wake_in()
+        .expect("trailing wake duration")
+        .as_secs_f32()
+        + 0.005;
+    let _ = harness.runtime_mut().tick(wake_dt);
+    assert!(
+        harness.runtime().has_pending_post_frame_roi_capture_work(),
+        "once trailing deadline expires, identical-present short-circuit MUST be blocked"
+    );
+    assert!(!should_short_circuit_identical_present(
+        PresentShortCircuitInput {
+            has_pending_render_capture: harness.runtime().has_pending_post_frame_roi_capture_work(),
+            ..identical_base
+        }
+    ));
+
+    // 执行尾帧渲染后，尾帧完成补捕且停表，再次允许短路（零空转唤醒）。
+    let _ = harness.render_frame(0.001).expect("render trailing frame");
+    assert_eq!(pool.stats().total_in_place_overwrites, 1);
+    assert_eq!(harness.runtime().active_preview_next_deadline_ms(), None);
+    assert!(!harness.runtime().has_pending_post_frame_roi_capture_work());
+
+    // 3. 空闲态调用 purge_all()，即使不走渲染也通过 maintain_snapshot_cache_pool_before_present 1 帧归零回收池。
+    let _ = pool.purge_all();
+    {
+        let (runtime, renderer_opt) = harness.runtime_and_renderer_mut();
+        let renderer = renderer_opt.expect("renderer");
+        runtime.maintain_snapshot_cache_pool_before_present(renderer);
+        assert_eq!(
+            renderer.snapshot_recycle_and_scratch_bytes(),
+            0,
+            "idle-frame maintain_snapshot_cache_pool_before_present must zero recycle pool immediately"
+        );
+        assert!(
+            !runtime.has_pending_post_frame_roi_capture_work(),
+            "purge frame must suppress immediate auto-recapture"
+        );
+    }
+}
+
+#[test]
+fn m1_multi_window_purge_all_delayed_unwrap_never_resurrects_recycle_pool() {
+    let mut harness = match OffscreenTestHarness::try_new(ManagedLivePreviewApp, 480, 240) {
+        Ok(h) => h,
+        Err(OffscreenInitError::NoVulkanDevice(_)) => {
+            eprintln!("[skip] no Vulkan device available");
+            return;
+        }
+        Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+    };
+    let pool = SnapshotCachePool::with_defaults();
+    let key = SnapshotCacheKey::new(201_402);
+    let roi = [16.0, 16.0, 200.0, 160.0];
+    harness
+        .runtime_mut()
+        .attach_snapshot_cache_pool(pool.clone());
+    harness
+        .runtime_mut()
+        .set_active_preview_capture_target(Some(
+            ActivePreviewCaptureTarget::new(key, roi).with_hovering_active_tab(true),
+        ));
+
+    let _ = harness.render_frame(0.016).expect("initial capture");
+    // 模拟另一个窗口持有同一共享纹理的强引用。
+    let peer_window_hold = pool.peek(key).expect("snapshot in pool").texture;
+
+    // 触发 purge_all()，此时 retired_textures 记为 non-recyclable；
+    // 先递增回收世代号（模拟窗口 B 在窗口 A 解绑前先观测到 purge_epoch），
+    // 再释放 peer 强引用并经由 flush_retired_to_renderer 退役。
+    let _ = pool.purge_all();
+    {
+        let (_, renderer_opt) = harness.runtime_and_renderer_mut();
+        let renderer = renderer_opt.expect("renderer");
+        renderer.purge_snapshot_recycle_pool();
+        drop(peer_window_hold);
+        pool.flush_retired_to_renderer(renderer);
+    }
+
+    // 推进 4 帧使围栏退役生效，回收池字节必须仍保持 0（不可复活回流）。
+    harness
+        .runtime_mut()
+        .set_active_preview_capture_target(None);
+    for _ in 0..4 {
+        let _ = harness.render_frame(0.016).expect("advance fence frames");
+    }
+    let (_, renderer_opt) = harness.runtime_and_renderer_mut();
+    assert_eq!(
+        renderer_opt
+            .expect("renderer")
+            .snapshot_recycle_pool_bytes(),
+        0,
+        "textures retired by purge_all() must never resurrect into RecycledSnapshotPool"
+    );
+}
