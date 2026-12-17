@@ -587,6 +587,12 @@ pub enum GpuError {
 }
 
 impl GpuError {
+    /// 当错误为 [`Self::DeviceLost`] 时，无锁捕获最新的 GPU 阶段面包屑与几何/DevTools 上下文报告。
+    #[must_use]
+    pub fn device_lost_report(&self) -> Option<crate::breadcrumb::DeviceLostReport> {
+        matches!(self, Self::DeviceLost).then(crate::breadcrumb::DeviceLostReport::capture)
+    }
+
     /// 生成包含失败阶段、驱动/扩展协商详情与排障建议的结构化诊断报告。
     #[must_use]
     pub fn diagnostic_report(&self) -> String {
@@ -595,6 +601,10 @@ impl GpuError {
         let mut out = String::new();
         let _ = writeln!(out, "=== Unbound UI Vulkan diagnostic report ===");
         let _ = writeln!(out, "Error summary: {self}");
+
+        if let Some(dl_report) = self.device_lost_report() {
+            let _ = writeln!(out, "{dl_report}");
+        }
 
         if let Self::Vulkan(res) = self {
             let _ = writeln!(
@@ -788,7 +798,18 @@ impl core::fmt::Display for GpuError {
             }
             Self::Allocation(e) => write!(f, "GPU allocation failed: {e}"),
             Self::InvalidArgument(e) => write!(f, "invalid argument: {e}"),
-            Self::DeviceLost => write!(f, "VK_ERROR_DEVICE_LOST"),
+            Self::DeviceLost => {
+                let report = crate::breadcrumb::DeviceLostReport::capture();
+                write!(
+                    f,
+                    "VK_ERROR_DEVICE_LOST (phase={}, extent={}x{}, effective_scale={:.2}, devtools={})",
+                    report.phase.as_str(),
+                    report.extent_width,
+                    report.extent_height,
+                    report.effective_scale,
+                    report.devtools_window_state.as_str(),
+                )
+            }
         }
     }
 }
@@ -2826,9 +2847,19 @@ impl Gpu {
         fence: vk::Fence,
     ) -> Result<(), GpuError> {
         let _guard = self.lock_graphics_queue();
-        self.device
+        crate::breadcrumb::GpuPhaseBreadcrumb::record(
+            crate::breadcrumb::GpuPhaseBreadcrumb::CommandBufferSubmitBegin,
+        );
+        let res = self
+            .device
             .queue_submit(self.graphics_queue, submits, fence)
-            .map_err(GpuError::from)
+            .map_err(GpuError::from);
+        if res.is_ok() {
+            crate::breadcrumb::GpuPhaseBreadcrumb::record(
+                crate::breadcrumb::GpuPhaseBreadcrumb::CommandBufferSubmitEnd,
+            );
+        }
+        res
     }
 
     /// 在图形队列互斥锁保护下执行 `vkQueueSubmit2`。
@@ -2844,9 +2875,19 @@ impl Gpu {
         fence: vk::Fence,
     ) -> Result<(), GpuError> {
         let _guard = self.lock_graphics_queue();
-        self.device
+        crate::breadcrumb::GpuPhaseBreadcrumb::record(
+            crate::breadcrumb::GpuPhaseBreadcrumb::CommandBufferSubmitBegin,
+        );
+        let res = self
+            .device
             .queue_submit2(self.graphics_queue, submits, fence)
-            .map_err(GpuError::from)
+            .map_err(GpuError::from);
+        if res.is_ok() {
+            crate::breadcrumb::GpuPhaseBreadcrumb::record(
+                crate::breadcrumb::GpuPhaseBreadcrumb::CommandBufferSubmitEnd,
+            );
+        }
+        res
     }
 
     /// 在图形队列上开启一个持锁的一次性命令缓冲区守卫。
@@ -3327,10 +3368,20 @@ impl<'a> SingleTimeCommand<'a> {
                 Ok(()) => {
                     let submit = vk::SubmitInfo::default().command_buffers(&cmds);
                     let _queue_guard = self.gpu.lock_graphics_queue();
-                    self.gpu
+                    crate::breadcrumb::GpuPhaseBreadcrumb::record(
+                        crate::breadcrumb::GpuPhaseBreadcrumb::CommandBufferSubmitBegin,
+                    );
+                    let res = self
+                        .gpu
                         .device
                         .queue_submit(self.gpu.graphics_queue, &[submit], vk::Fence::null())
-                        .and_then(|()| self.gpu.device.queue_wait_idle(self.gpu.graphics_queue))
+                        .and_then(|()| self.gpu.device.queue_wait_idle(self.gpu.graphics_queue));
+                    if res.is_ok() {
+                        crate::breadcrumb::GpuPhaseBreadcrumb::record(
+                            crate::breadcrumb::GpuPhaseBreadcrumb::CommandBufferSubmitEnd,
+                        );
+                    }
+                    res
                 }
                 Err(err) => Err(err),
             };
@@ -3365,10 +3416,20 @@ impl<'a> SingleTimeCommand<'a> {
                         .wait_semaphores(&wait_sems)
                         .wait_dst_stage_mask(&wait_stages);
                     let _queue_guard = self.gpu.lock_graphics_queue();
-                    self.gpu
+                    crate::breadcrumb::GpuPhaseBreadcrumb::record(
+                        crate::breadcrumb::GpuPhaseBreadcrumb::CommandBufferSubmitBegin,
+                    );
+                    let res = self
+                        .gpu
                         .device
                         .queue_submit(self.gpu.graphics_queue, &[submit], vk::Fence::null())
-                        .and_then(|()| self.gpu.device.queue_wait_idle(self.gpu.graphics_queue))
+                        .and_then(|()| self.gpu.device.queue_wait_idle(self.gpu.graphics_queue));
+                    if res.is_ok() {
+                        crate::breadcrumb::GpuPhaseBreadcrumb::record(
+                            crate::breadcrumb::GpuPhaseBreadcrumb::CommandBufferSubmitEnd,
+                        );
+                    }
+                    res
                 }
                 Err(err) => Err(err),
             };
@@ -3423,10 +3484,20 @@ impl<'a> SingleTimeCommand<'a> {
                         .command_buffers(&cmds)
                         .push_next(&mut keyed_mutex_info);
                     let _queue_guard = self.gpu.lock_graphics_queue();
-                    self.gpu
+                    crate::breadcrumb::GpuPhaseBreadcrumb::record(
+                        crate::breadcrumb::GpuPhaseBreadcrumb::CommandBufferSubmitBegin,
+                    );
+                    let res = self
+                        .gpu
                         .device
                         .queue_submit(self.gpu.graphics_queue, &[submit], vk::Fence::null())
-                        .and_then(|()| self.gpu.device.queue_wait_idle(self.gpu.graphics_queue))
+                        .and_then(|()| self.gpu.device.queue_wait_idle(self.gpu.graphics_queue));
+                    if res.is_ok() {
+                        crate::breadcrumb::GpuPhaseBreadcrumb::record(
+                            crate::breadcrumb::GpuPhaseBreadcrumb::CommandBufferSubmitEnd,
+                        );
+                    }
+                    res
                 }
                 Err(err) => Err(err),
             };

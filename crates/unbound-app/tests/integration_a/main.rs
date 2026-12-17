@@ -30,6 +30,7 @@ mod path_picker_drop_contract;
 mod read_only_input;
 mod render_debugger_e2e_1496;
 mod router_navigation;
+mod runtime_zoom_blackbox_2013;
 mod single_surface_ownership_contract;
 mod startup_contracts;
 mod surface_card_panel_contract;

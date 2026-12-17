@@ -1591,41 +1591,48 @@ pub(crate) mod win32 {
             _rect: *mut RECT,
             lparam: LPARAM,
         ) -> BOOL {
-            let out_ptr = lparam.0 as *mut Vec<crate::window::DisplayWorkArea>;
-            if out_ptr.is_null() {
-                return BOOL(0);
-            }
-            let mut mi = MONITORINFO {
-                cbSize: core::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if unsafe { GetMonitorInfoW(monitor, &mut mi) }.as_bool() {
-                let mut dpi_x: u32 = 96;
-                let mut dpi_y: u32 = 96;
-                let scale_factor = if unsafe {
-                    GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y)
-                }
-                .is_ok()
-                    && dpi_x > 0
-                {
-                    f64::from(dpi_x) / 96.0
-                } else {
-                    1.0
-                };
-                let area = crate::window::DisplayWorkArea {
-                    x: mi.rcWork.left,
-                    y: mi.rcWork.top,
-                    width: (mi.rcWork.right - mi.rcWork.left).max(0),
-                    height: (mi.rcWork.bottom - mi.rcWork.top).max(0),
-                    scale_factor,
-                    is_primary: (mi.dwFlags & MONITORINFOF_PRIMARY) != 0,
-                };
-                // SAFETY: `out_ptr` 指向调用栈上独占的 `Vec<MonitorWorkArea>`，仅在本回调内同步写入。
-                unsafe {
-                    (*out_ptr).push(area);
-                }
-            }
-            BOOL(1)
+            crate::crash_guard::guard_ffi_callback(
+                "enum_proc",
+                || format!("hmonitor=0x{:X}", monitor.0 as usize),
+                || {
+                    let out_ptr = lparam.0 as *mut Vec<crate::window::DisplayWorkArea>;
+                    if out_ptr.is_null() {
+                        return BOOL(0);
+                    }
+                    let mut mi = MONITORINFO {
+                        cbSize: core::mem::size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    if unsafe { GetMonitorInfoW(monitor, &mut mi) }.as_bool() {
+                        let mut dpi_x: u32 = 96;
+                        let mut dpi_y: u32 = 96;
+                        let scale_factor = if unsafe {
+                            GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y)
+                        }
+                        .is_ok()
+                            && dpi_x > 0
+                        {
+                            f64::from(dpi_x) / 96.0
+                        } else {
+                            1.0
+                        };
+                        let area = crate::window::DisplayWorkArea {
+                            x: mi.rcWork.left,
+                            y: mi.rcWork.top,
+                            width: (mi.rcWork.right - mi.rcWork.left).max(0),
+                            height: (mi.rcWork.bottom - mi.rcWork.top).max(0),
+                            scale_factor,
+                            is_primary: (mi.dwFlags & MONITORINFOF_PRIMARY) != 0,
+                        };
+                        // SAFETY: `out_ptr` 指向调用栈上独占的 `Vec<MonitorWorkArea>`，仅在本回调内同步写入。
+                        unsafe {
+                            (*out_ptr).push(area);
+                        }
+                    }
+                    BOOL(1)
+                },
+                || BOOL(0),
+            )
         }
 
         let mut areas = Vec::new();

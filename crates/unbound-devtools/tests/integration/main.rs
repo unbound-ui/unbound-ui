@@ -9,6 +9,7 @@ mod exploded_layers_2322;
 mod exploded_view_1544;
 mod frame_panel_1499;
 mod native_widget_migration_1341;
+mod perf_narrow_clamp_2010;
 mod search_matcher_integration;
 mod uui_1477_indep_audit;
 mod vram_native_migration_1342;

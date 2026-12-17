@@ -716,6 +716,7 @@ impl<A: Application> WindowedRunner<A> {
         config: &WindowConfig,
         tray_backend: Arc<dyn unbound_platform::TrayBackend>,
     ) -> Self {
+        crate::crash::install_ffi_panic_flight_observer();
         let (w, h) = (config.width.max(1), config.height.max(1));
         let viewport = Vec2::new(w as f32, h as f32);
         let initial_outer_bounds = match config.position {
@@ -2319,10 +2320,12 @@ impl<A: Application> WindowedRunner<A> {
     fn recover_gpu_or_trip_breaker(&mut self, window: &NativeWindow, detail: &str) -> Flow {
         let frame = self.runtime.frame_count();
         log::error!("[unbound-app] Single-window GPU device lost (frame={frame}): {detail}");
+        let gpu_report = unbound_gpu::DeviceLostReport::capture();
+        crate::crash::GLOBAL_FLIGHT_RECORDER.sync_gpu_report(gpu_report);
         crate::crash::record_breadcrumb(
             frame,
             "gpu_recovery",
-            format!("single_window_device_lost ({detail})"),
+            format!("single_window_device_lost ({detail}) | {gpu_report}"),
         );
         if self.gpu_recovery_breaker.record_failure(Instant::now()) {
             let failures = self.gpu_recovery_breaker.consecutive_failures();
@@ -3692,6 +3695,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     let scale = surf.scale();
                     let mut frame = {
                         let (text_engine, glyph_cache, icon_atlas) = surf.render_caches_mut();
+                        crate::crash::GLOBAL_FLIGHT_RECORDER
+                            .set_phase(crate::crash::FlightFramePhase::DevTools);
                         self.runtime.render_undocked_devtools_frame_with_icons(
                             vp,
                             scale,
@@ -3849,6 +3854,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     sync_mode,
                 )
                 .with_composite_alpha(composite_alpha);
+                crate::crash::GLOBAL_FLIGHT_RECORDER
+                    .set_phase(crate::crash::FlightFramePhase::Swapchain);
                 if let Err(error) =
                     swapchain.recreate(&renderer.gpu, surface, width, height, &present)
                 {
@@ -4276,6 +4283,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                             return Flow::Continue;
                         }
 
+                        crate::crash::GLOBAL_FLIGHT_RECORDER
+                            .set_phase(crate::crash::FlightFramePhase::Present);
                         let present_ok = match swapchain.present_outcome_with_damage(
                             &renderer.gpu,
                             image.index,

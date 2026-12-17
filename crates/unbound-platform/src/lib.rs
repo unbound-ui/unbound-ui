@@ -25,6 +25,7 @@ pub mod a11y_win32;
 pub mod backend;
 pub mod child_window_host;
 pub mod clipboard;
+pub mod crash_guard;
 pub mod custom_cursor;
 pub mod dialogs;
 pub mod drag_bridge;
@@ -105,6 +106,18 @@ pub use clipboard::{
     encode_rgba_to_png, has_win32_extended_path_prefix, is_headless_clipboard_loopback_enabled,
     normalize_win32_cf_hdrop_path, register_clipboard_paste_completed_callback,
     set_headless_clipboard_injected_error, set_headless_clipboard_loopback,
+};
+pub use crash_guard::{
+    CrashContextSnapshot, CrashGuardConfig, CrashGuardStatus, CrashNotifyFn, CrashReentrancyGate,
+    CrashSignalSource, DEFAULT_DUMP_THREAD_STACK_BYTES, DEFAULT_THREAD_STACK_GUARANTEE_BYTES,
+    EXCEPTION_ACCESS_VIOLATION, EXCEPTION_HEAP_CORRUPTION, EXCEPTION_ILLEGAL_INSTRUCTION,
+    EXCEPTION_INT_DIVIDE_BY_ZERO, EXCEPTION_STACK_OVERFLOW, FatalExceptionKind, FfiPanicObserver,
+    FfiPanicReport, PendingFfiPanic, STATUS_STACK_BUFFER_OVERRUN, classify_fatal_exception,
+    crash_guard_status, ensure_default_thread_stack_guarantee, ensure_thread_stack_guarantee,
+    exception_code_name, extract_panic_message, ffi_panic_count, format_dump_filename_utf16,
+    guard_ffi_callback, has_pending_ffi_panic, install_crash_guard, is_fatal_hardware_exception,
+    last_crash_snapshot, propagate_pending_ffi_panic, set_ffi_panic_observer,
+    take_pending_ffi_panic,
 };
 pub use custom_cursor::{
     CustomCursorBitmap, CustomCursorRegistry, DEFAULT_ROTATED_CURSOR_LOGICAL_SIZE,

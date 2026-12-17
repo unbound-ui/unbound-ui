@@ -8,7 +8,7 @@
 use unbound_gpu::{TlsfBlockState, TlsfTopologySnapshot};
 use unbound_icons::FluentIcon;
 use unbound_input::{ClipRect, CursorKind, DEBUG_LAYER, HitRegion};
-use unbound_math::Rect;
+use unbound_math::{Rect, clamp_safe};
 use unbound_theme::Token;
 
 use unbound_widgets::badge::BadgeVariant;
@@ -1321,8 +1321,11 @@ fn emit_vram_card(
         } else {
             strings.perf_open_vram_inspector
         };
-        let open_btn_w = (emitter.measure_width(open_label, 10.5, 600) + 26.0)
-            .clamp(78.0, (w - CARD_PAD * 2.0).max(78.0) * 0.65);
+        let open_btn_w = clamp_safe(
+            emitter.measure_width(open_label, 10.5, 600) + 26.0,
+            78.0,
+            (w - CARD_PAD * 2.0).max(78.0) * 0.65,
+        );
         let open_btn_rect = Rect::new(
             x + w - CARD_PAD - open_btn_w,
             y + CARD_PAD + (HEADER_H - 20.0) * 0.5,

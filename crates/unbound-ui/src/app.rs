@@ -886,7 +886,12 @@ impl AppContext {
             return;
         }
         let eff = self.effective_scale();
-        self.viewport = Rect::new(0.0, 0.0, pw as f32 / eff, ph as f32 / eff);
+        self.viewport = Rect::new(
+            0.0,
+            0.0,
+            (pw as f32 / eff).max(1.0),
+            (ph as f32 / eff).max(1.0),
+        );
     }
 
     /// 设置全局 UI 缩放比例（仅在实际变更时唤醒界面缩放浮层，传入相同值不无故闪现）。
@@ -2451,6 +2456,19 @@ impl<A: UnboundApp> RunnerHost<A> {
         let splash_frame = self.splash.frame_snapshot(now, active_splash_slot);
         self.icon_frame_counter = self.icon_frame_counter.saturating_add(1);
         self.icon_atlas.begin_frame(self.icon_frame_counter);
+        self.text.begin_frame(self.icon_frame_counter);
+        unbound_gpu::GpuPhaseBreadcrumb::set_effective_scale(scale);
+        unbound_app::crash::GLOBAL_FLIGHT_RECORDER.record_frame_state(
+            self.icon_frame_counter,
+            unbound_app::crash::FlightFramePhase::Paint,
+            self.ctx.scale,
+            self.ctx.ui_scale,
+            scale,
+            [self.ctx.viewport.size.x, self.ctx.viewport.size.y],
+            [self.ctx.physical_size.0, self.ctx.physical_size.1],
+            false,
+            unbound_gpu::DevToolsWindowState::Closed,
+        );
         let elapsed_secs = now.saturating_duration_since(self.started_at).as_secs_f64();
         let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
             .with_high_contrast(self.ctx.theme == ThemeKind::HighContrast)
@@ -3204,7 +3222,12 @@ impl<A: UnboundApp> RunnerHost<A> {
         let scale = self.ctx.effective_scale();
         let saved_viewport = self.ctx.viewport;
         if self.ctx.viewport.size.x <= 0.0 || self.ctx.viewport.size.y <= 0.0 {
-            self.ctx.viewport = Rect::new(0.0, 0.0, w as f32 / scale, h as f32 / scale);
+            self.ctx.viewport = Rect::new(
+                0.0,
+                0.0,
+                (w as f32 / scale).max(1.0),
+                (h as f32 / scale).max(1.0),
+            );
         }
 
         if self.ctx.theme_dirty {
@@ -4670,6 +4693,7 @@ fn run_app_headless<A: UnboundApp>(
         for frame_idx in 1..=2u64 {
             app.poll_updates(&mut ctx);
             icon_atlas.begin_frame(frame_idx);
+            text.begin_frame(frame_idx);
             let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, ctx.scale)
                 .with_high_contrast(ctx.theme == ThemeKind::HighContrast);
             app.draw(&ctx, &mut canvas);
@@ -4782,6 +4806,7 @@ fn run_app_headless<A: UnboundApp>(
                 ctx.dirty = false;
                 frame_idx = frame_idx.saturating_add(1);
                 icon_atlas.begin_frame(frame_idx);
+                text.begin_frame(frame_idx);
                 let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, ctx.scale)
                     .with_high_contrast(ctx.theme == ThemeKind::HighContrast);
                 app.draw(&ctx, &mut canvas);
@@ -4804,6 +4829,7 @@ fn run_app_headless<A: UnboundApp>(
 /// # Errors
 /// 窗口创建失败或 Vulkan 渲染后端初始化失败时返回人类可读错误说明。
 pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), String> {
+    unbound_app::crash::install_ffi_panic_flight_observer();
     if let Some(capture_cfg) = config.console_capture.take() {
         let _ = install_console_capture(capture_cfg);
     }
@@ -5364,6 +5390,7 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
         let scale = view.ctx.effective_scale;
         self.icon_frame_counter = self.icon_frame_counter.saturating_add(1);
         self.icon_atlas.begin_frame(self.icon_frame_counter);
+        self.text.begin_frame(self.icon_frame_counter);
         let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
             .with_high_contrast(self.ui_ctx.theme == ThemeKind::HighContrast);
         self.app.draw(&self.ui_ctx, &mut canvas);

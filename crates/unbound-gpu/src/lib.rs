@@ -24,6 +24,7 @@
 pub mod atlas;
 pub(crate) mod backdrop_blur;
 pub mod bc7_atlas;
+pub mod breadcrumb;
 pub mod capture;
 pub mod curve;
 pub mod custom_pass;
@@ -66,6 +67,10 @@ pub use atlas::{AtlasKind, AtlasSet, AtlasTexture, AtlasUpload};
 pub use bc7_atlas::{
     BC7_BLOCK_BYTES, BC7_BLOCK_DIM, BC7_MODE6_TRANSPARENT_BLACK, BC7_PAGE_SIZE,
     validate_bc7_subregion,
+};
+pub use breadcrumb::{
+    AtomicGpuPhaseTracker, DevToolsWindowState, DeviceLostReport, GLOBAL_GPU_PHASE_TRACKER,
+    GpuPhaseBreadcrumb,
 };
 pub use capture::{
     CAPTURE_SCHEMA_VERSION, CAPTURE_STORE_MAX_BYTES, CaptureMode, CaptureTrigger,

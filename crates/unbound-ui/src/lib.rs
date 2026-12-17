@@ -23,6 +23,18 @@ pub mod welcome;
 
 pub use unbound_app::console_capture as console;
 pub use unbound_app::console_capture::ConsoleCaptureConfig;
+pub use unbound_app::crash;
+pub use unbound_app::crash::{
+    CrashBreadcrumb, CrashBreadcrumbRing, CrashReportCallback, CrashReportConfig,
+    FLIGHT_FFI_CALLBACK_CAP, FLIGHT_GPU_ADAPTER_CAP, FLIGHT_GPU_BACKEND_CAP, FLIGHT_RECORDER_MAGIC,
+    FLIGHT_RECORDER_VERSION, FRAME_FLIGHT_SNAPSHOT_BYTES, FlightFramePhase, FrameFlightRecorder,
+    FrameFlightSnapshot, GLOBAL_FLIGHT_RECORDER, HostBreadcrumbExport, PanicReport,
+    RuntimeFaultCallback, RuntimeFaultConfig, RuntimeFaultKind, RuntimeFaultReport,
+    RuntimeMetadata, build_gpu_runtime_metadata, capture_flight_snapshot, clear_breadcrumbs,
+    export_breadcrumbs_for_host, flight_recorder, install_ffi_panic_flight_observer,
+    install_panic_hook, install_runtime_fault_handler, recent_breadcrumbs, record_breadcrumb,
+    report_runtime_fault, runtime_metadata, set_runtime_metadata,
+};
 pub use unbound_app::date_time;
 pub use unbound_app::icon;
 pub use unbound_app::scale_osd;
@@ -167,7 +179,8 @@ pub use unbound_icons::{
     RigLayerMotion, RigWaveform, StockIconId, SvgColorMode, SvgData, SvgIconSource, Symbol,
     SymbolIconSource, SystemIconKind, SystemIconSource,
 };
-pub use unbound_math::{Rect, RectAnchor, Vec2};
+pub use unbound_math::{Rect, RectAnchor, Vec2, clamp_safe, clamp_safe_f64};
+pub use unbound_platform::crash_guard;
 pub use unbound_platform::window::{Modifiers, PlatformKey};
 pub use unbound_platform::{
     FramePacingConfig, FramePacingTelemetry, FrameRateCap, InteractiveFrameRateCap, MonitorBounds,
@@ -258,9 +271,10 @@ pub use unbound_devtools::{
     ForcedPseudoStates, PseudoStateKind,
 };
 pub use unbound_gpu::{
-    CustomViewportPass, PresentMode, PresentSyncMode, RenderTargetMode, ViewportColorSpace,
-    ViewportDepthMode, ViewportDeviceContext, ViewportFrameInfo, ViewportMsaa, ViewportPassContext,
-    ViewportPrePassContext, ViewportReadback, ViewportRenderPassDesc,
+    AtomicGpuPhaseTracker, CustomViewportPass, DevToolsWindowState, DeviceLostReport,
+    GLOBAL_GPU_PHASE_TRACKER, GpuPhaseBreadcrumb, PresentMode, PresentSyncMode, RenderTargetMode,
+    ViewportColorSpace, ViewportDepthMode, ViewportDeviceContext, ViewportFrameInfo, ViewportMsaa,
+    ViewportPassContext, ViewportPrePassContext, ViewportReadback, ViewportRenderPassDesc,
 };
 pub use unbound_widgets::{
     CONTROL_LAYER, CUSTOM_VIEWPORT_DEFAULT_Z, CUSTOM_VIEWPORT_RADIUS, CustomViewportDesc,

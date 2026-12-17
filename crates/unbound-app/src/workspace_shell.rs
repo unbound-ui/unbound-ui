@@ -924,7 +924,7 @@ impl WorkspaceWindowShell {
     /// 显式设置当前窗口真实有效缩放因子（非有限或非正数时回落为 `1.0`）。
     pub fn set_window_scale_factor(&mut self, scale_factor: f32) {
         self.window_scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
-            scale_factor.clamp(0.5, 6.0)
+            scale_factor.clamp(0.5, 4.0)
         } else {
             1.0
         };

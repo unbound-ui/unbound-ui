@@ -397,22 +397,29 @@ mod win32_hook {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        if code >= 0 && wparam.0 as u32 == WM_MOUSEMOVE && lparam.0 != 0 {
-            // SAFETY: 当 `code >= 0` 且消息为 `WM_MOUSEMOVE` 时，Win32 保证 `lparam` 指向有效的 `MSLLHOOKSTRUCT`。
-            let info = unsafe { *(lparam.0 as *const MSLLHOOKSTRUCT) };
-            let sample = RawPointerSample {
-                x: info.pt.x,
-                y: info.pt.y,
-                injected: (info.flags & LLMHF_INJECTED) != 0,
-            };
-            if let Ok(mut guard) = shared().try_lock() {
-                if let Some(delta) = guard.filter.feed(sample) {
-                    guard.deltas.push(delta);
+        crate::crash_guard::guard_ffi_callback(
+            "low_level_mouse_proc",
+            || format!("code={code} wparam=0x{:X}", wparam.0),
+            || {
+                if code >= 0 && wparam.0 as u32 == WM_MOUSEMOVE && lparam.0 != 0 {
+                    // SAFETY: 当 `code >= 0` 且消息为 `WM_MOUSEMOVE` 时，Win32 保证 `lparam` 指向有效的 `MSLLHOOKSTRUCT`。
+                    let info = unsafe { *(lparam.0 as *const MSLLHOOKSTRUCT) };
+                    let sample = RawPointerSample {
+                        x: info.pt.x,
+                        y: info.pt.y,
+                        injected: (info.flags & LLMHF_INJECTED) != 0,
+                    };
+                    if let Ok(mut guard) = shared().try_lock() {
+                        if let Some(delta) = guard.filter.feed(sample) {
+                            guard.deltas.push(delta);
+                        }
+                    }
                 }
-            }
-        }
-        // SAFETY: 透传给钩子链中的下一个处理程序，符合 Win32 `WH_MOUSE_LL` 规范。
-        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+                // SAFETY: 透传给钩子链中的下一个处理程序，符合 Win32 `WH_MOUSE_LL` 规范。
+                unsafe { CallNextHookEx(None, code, wparam, lparam) }
+            },
+            || LRESULT(0),
+        )
     }
 
     pub fn install() -> bool {

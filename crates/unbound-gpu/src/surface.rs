@@ -1057,7 +1057,10 @@ impl Swapchain {
             present_mode: present_mode_from_vk(present_mode),
             next_index: 0,
             acquired: None,
-            extent: (extent.width, extent.height),
+            extent: {
+                crate::breadcrumb::GpuPhaseBreadcrumb::set_extent(extent.width, extent.height);
+                (extent.width, extent.height)
+            },
             next_present_id: 1,
             last_presented_id: 0,
             wait_for_present: should_wait_for_present(
@@ -1248,6 +1251,10 @@ impl Swapchain {
         height: u32,
         config: &PresentConfig,
     ) -> Result<(), GpuError> {
+        crate::breadcrumb::GpuPhaseBreadcrumb::set_extent(width, height);
+        crate::breadcrumb::GpuPhaseBreadcrumb::record(
+            crate::breadcrumb::GpuPhaseBreadcrumb::SwapchainRecreateBegin,
+        );
         gpu.wait_idle();
         let mut replacement = Self::with_old(gpu, surface, width, height, config, self.swapchain)?;
         // 继承旧交换链的 WSI 保真降级标志与局部重绘面积阈值，防止缩放重建覆盖配置。
@@ -1261,6 +1268,10 @@ impl Swapchain {
         // 上方 `gpu.wait_idle()` 已确保旧交换链队列引用全部退役，避免在 `destroy` 中重复等待。
         old.mark_queue_idled();
         old.destroy(gpu);
+        crate::breadcrumb::GpuPhaseBreadcrumb::set_extent(self.extent.0, self.extent.1);
+        crate::breadcrumb::GpuPhaseBreadcrumb::record(
+            crate::breadcrumb::GpuPhaseBreadcrumb::SwapchainRecreateEnd,
+        );
         Ok(())
     }
 
@@ -1297,6 +1308,9 @@ impl Swapchain {
     pub fn acquire_outcome(&mut self, timeout_ns: u64) -> Result<AcquireOutcome, GpuError> {
         // 信号量取自轮转池：二值信号量同时仅能承载一个待消费信号，槽位仅在前一帧消费后复用。
         let semaphore = self.acquire_semaphores[self.next_semaphore];
+        crate::breadcrumb::GpuPhaseBreadcrumb::record(
+            crate::breadcrumb::GpuPhaseBreadcrumb::SwapchainAcquireBegin,
+        );
         // SAFETY: 交换链属于当前设备。
         let raw = unsafe {
             self.khr_swapchain.acquire_next_image(
@@ -1307,6 +1321,9 @@ impl Swapchain {
             )
         };
         let status = classify_acquire(raw).map_err(GpuError::from)?;
+        crate::breadcrumb::GpuPhaseBreadcrumb::record(
+            crate::breadcrumb::GpuPhaseBreadcrumb::SwapchainAcquireEnd,
+        );
         match status {
             AcquireStatus::OutOfDate => {
                 // 信号量未被触发，因此该槽位未消耗：下次尝试可继续复用。
@@ -1441,6 +1458,10 @@ impl Swapchain {
             p_results: core::ptr::null_mut(),
             _marker: core::marker::PhantomData,
         };
+        crate::breadcrumb::GpuPhaseBreadcrumb::set_extent(self.extent.0, self.extent.1);
+        crate::breadcrumb::GpuPhaseBreadcrumb::record(
+            crate::breadcrumb::GpuPhaseBreadcrumb::SwapchainPresentBegin,
+        );
         // SAFETY: 交换链与图像均属于当前设备；持图形队列互斥锁避免与共享设备上的提交并发竞争。
         self.used_on_queue = true;
         let result = unsafe {
@@ -1502,10 +1523,13 @@ impl Swapchain {
                     Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
                         return Err(GpuError::Vulkan(vk::Result::ERROR_SURFACE_LOST_KHR));
                     }
-                    Err(error) => return Err(GpuError::Vulkan(error)),
+                    Err(error) => return Err(GpuError::from(error)),
                 }
             }
         }
+        crate::breadcrumb::GpuPhaseBreadcrumb::record(
+            crate::breadcrumb::GpuPhaseBreadcrumb::SwapchainPresentEnd,
+        );
         Ok(outcome)
     }
 
