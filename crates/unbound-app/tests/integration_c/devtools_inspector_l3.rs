@@ -260,12 +260,8 @@ fn inspector_floating_surface_coexists_with_escape_and_tooltips() {
         "inspector floating surface z_index={inspector_z} must stay within ZBand::TopMost"
     );
 
-    // 按下 Esc 仅退栈前景溢出菜单，非阻断 Inspector 保持开启且不抑制宿主 Tooltip。
-    let _ = runtime.dispatch(AppEvent::Key {
-        key: AppKey::Escape,
-        pressed: true,
-        modifiers: Modifiers::default(),
-    });
+    // 按下 Esc 经统一键盘分派入口仅退栈前景溢出菜单，非阻断 Inspector 保持开启且不抑制宿主 Tooltip。
+    let _ = runtime.key(AppKey::Escape, true, Modifiers::default());
     let _ = runtime.frame(0.016);
 
     assert!(
