@@ -532,6 +532,21 @@ impl<A: Application> AppRuntime<A> {
                 ));
             }
             resolved.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
+        } else if let Some(rsb_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::RichSuggestBoxDesc>()
+        {
+            let mut resolved = rsb_desc.clone();
+            if resolved.viewport.is_none() && self.ctx.viewport.x > 0.0 && self.ctx.viewport.y > 0.0
+            {
+                resolved.viewport = Some(unbound_math::Rect::new(
+                    0.0,
+                    0.0,
+                    self.ctx.viewport.x,
+                    self.ctx.viewport.y,
+                ));
+            }
+            resolved.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
         } else {
             widget.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
         };
@@ -636,9 +651,31 @@ impl<A: Application> AppRuntime<A> {
                 unbound_widgets::autocomplete::autocomplete_overlay_key(entry.key),
                 snap,
             ))
+        } else if let Some(rsb_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::RichSuggestBoxDesc>()
+        {
+            let mut resolved = rsb_desc.clone();
+            resolved.rect = rect;
+            let vp = resolved.viewport.unwrap_or(fallback_viewport);
+            let rsb_state = store
+                .get::<unbound_widgets::SearchBoxState>(entry.key)
+                .cloned()
+                .unwrap_or_default();
+            let snap = (!state.disabled)
+                .then(|| resolved.overlay_layout_transition_snapshot(entry.key, &rsb_state, vp))
+                .flatten();
+            Some((
+                unbound_widgets::rich_suggest_box::rich_suggest_box_overlay_key(entry.key),
+                snap,
+            ))
         } else {
             None
         };
+        let is_task_hud = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::TaskHudDesc>()
+            .is_some();
         let mut output = apply_z_base(raw_output, entry.z_base);
         if entry.key == WORKSPACE_CONTENT_OVERLAY_NODE_KEY
             && i32::from(entry.z_base) >= PORTAL_Z_BASE
@@ -680,7 +717,11 @@ impl<A: Application> AppRuntime<A> {
             }
             None
         } else {
-            let snap = widget.layout_transition_snapshot_erased(entry.key, rect, &store);
+            let snap = if is_task_hud && state.disabled {
+                None
+            } else {
+                widget.layout_transition_snapshot_erased(entry.key, rect, &store)
+            };
             if let Some(snap_ref) = snap.as_ref() {
                 self.layout_transitions.reconcile_widget_snapshot(
                     entry.key,
@@ -688,6 +729,9 @@ impl<A: Application> AppRuntime<A> {
                     self.ctx.viewport,
                     self.ctx.motion_policy,
                 );
+            } else if is_task_hud {
+                // TaskHud 折叠、空队列或禁用时立即清理作用域，确保下次展开首帧 0ms 静默建基线。
+                self.layout_transitions.clear_scope(entry.key);
             }
             snap
         };
@@ -754,14 +798,37 @@ impl<A: Application> AppRuntime<A> {
                 &mut self.collector,
             );
         } else if let Some(snap) = lt_snapshot.as_ref() {
-            self.layout_transitions
-                .apply_widget_snapshot_transforms_and_ghosts(
-                    entry.key,
-                    snap,
-                    lt_prims_start,
-                    lt_base_tx,
-                    &mut self.collector,
+            if is_task_hud && !snap.viewport_rect.is_empty() {
+                let clip_idx = self.collector.push_visual_clip(
+                    crate::GpuClipNode::from_aabb(snap.viewport_rect.to_min_max_array()),
+                    snap.viewport_rect,
                 );
+                let before_ghosts = self.collector.primitives.len();
+                self.layout_transitions
+                    .apply_widget_snapshot_transforms_and_ghosts(
+                        entry.key,
+                        snap,
+                        lt_prims_start,
+                        lt_base_tx,
+                        &mut self.collector,
+                    );
+                self.collector.pop_clip();
+                // 活跃位移中的任务行同样绑定列表视口裁切，避免越过 TaskHud 顶栏或底边。
+                for p in &mut self.collector.primitives[lt_prims_start..before_ghosts] {
+                    if p.transform_idx != lt_base_tx && p.clip_idx == unbound_gpu::data::CLIP_NONE {
+                        p.clip_idx = clip_idx;
+                    }
+                }
+            } else {
+                self.layout_transitions
+                    .apply_widget_snapshot_transforms_and_ghosts(
+                        entry.key,
+                        snap,
+                        lt_prims_start,
+                        lt_base_tx,
+                        &mut self.collector,
+                    );
+            }
         }
         if let Some((prim_start, payload_start, clip_idx, transform_idx, active_opacity, z_guard)) =
             tier2_meta

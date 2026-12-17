@@ -1598,3 +1598,348 @@ fn dropdown_widgets_overlay_flip_real_geometry_flip_up_and_scroll() {
         "closing all dropdown overlays must immediately clear FLIP scopes"
     );
 }
+
+const TIER_B_GRID_KEY: u64 = 0x2089_0001;
+const TIER_B_ITEMS_KEY: u64 = 0x2089_0002;
+const TIER_B_TABLE_KEY: u64 = 0x2089_0003;
+const TIER_B_VGRID_KEY: u64 = 0x2089_0004;
+const TIER_B_VMASONRY_KEY: u64 = 0x2089_0005;
+const TIER_B_RSB_KEY: u64 = 0x2089_0006;
+
+struct TierBWidgetsState {
+    grid_keys: Vec<u64>,
+    items_keys: Vec<u64>,
+    table_keys: Vec<u64>,
+    vgrid_keys: Vec<u64>,
+    vmasonry_keys: Vec<u64>,
+    rsb_text: String,
+    rsb_items: Vec<unbound_widgets::SearchItem>,
+}
+
+struct TierBWidgetsApp;
+
+impl Application for TierBWidgetsApp {
+    type State = TierBWidgetsState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        TierBWidgetsState {
+            grid_keys: vec![1, 2, 3, 4],
+            items_keys: vec![10, 20, 30, 40],
+            table_keys: vec![100, 200, 300, 400],
+            vgrid_keys: vec![1001, 1002, 1003, 1004],
+            vmasonry_keys: vec![2001, 2002, 2003, 2004, 2005, 2006],
+            rsb_text: "Hello @".to_owned(),
+            rsb_items: vec![
+                unbound_widgets::SearchItem::new("m1", "Alice"),
+                unbound_widgets::SearchItem::new("m2", "Bob"),
+                unbound_widgets::SearchItem::new("m3", "Charlie"),
+                unbound_widgets::SearchItem::new("m4", "Diana"),
+            ],
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+        use unbound_widgets::grid_view::GridViewDesc;
+        use unbound_widgets::items_view::ItemsViewDesc;
+        use unbound_widgets::rich_suggest_box::RichSuggestBoxDesc;
+        use unbound_widgets::table::{ColumnSpec, TableDesc};
+        use unbound_widgets::virtual_grid::VirtualGridDesc;
+        use unbound_widgets::virtual_masonry::VirtualMasonryDesc;
+
+        let gv_rows = state.grid_keys.len().max(1).div_ceil(2);
+        view.add_with_layout(
+            TIER_B_GRID_KEY,
+            RawNodeDesc::container()
+                .absolute()
+                .bounds(10.0, 10.0, 200.0, 120.0),
+            GridViewDesc::new(Rect::ZERO, 2, gv_rows).with_item_keys(state.grid_keys.clone()),
+        );
+
+        view.add_with_layout(
+            TIER_B_ITEMS_KEY,
+            RawNodeDesc::container()
+                .absolute()
+                .bounds(220.0, 10.0, 200.0, 120.0),
+            ItemsViewDesc::new(Rect::ZERO, state.items_keys.len().max(1))
+                .with_item_keys(state.items_keys.clone()),
+        );
+
+        view.add_with_layout(
+            TIER_B_TABLE_KEY,
+            RawNodeDesc::container()
+                .absolute()
+                .bounds(430.0, 10.0, 240.0, 180.0),
+            TableDesc::new(Rect::ZERO, vec![ColumnSpec::new("Name", 200.0)])
+                .with_row_keys(state.table_keys.clone()),
+        );
+
+        view.add_with_layout(
+            TIER_B_VGRID_KEY,
+            RawNodeDesc::container()
+                .absolute()
+                .bounds(10.0, 200.0, 320.0, 180.0),
+            VirtualGridDesc::new(Rect::ZERO, state.vgrid_keys.len())
+                .with_row_height(60.0)
+                .with_item_keys(state.vgrid_keys.clone()),
+        );
+
+        view.add_with_layout(
+            TIER_B_VMASONRY_KEY,
+            RawNodeDesc::container()
+                .absolute()
+                .bounds(340.0, 200.0, 320.0, 180.0),
+            VirtualMasonryDesc::new(Rect::ZERO, 2)
+                .item_count(state.vmasonry_keys.len())
+                .with_item_keys(state.vmasonry_keys.clone()),
+        );
+
+        view.add_with_layout(
+            TIER_B_RSB_KEY,
+            RawNodeDesc::container()
+                .absolute()
+                .bounds(680.0, 10.0, 220.0, 36.0),
+            RichSuggestBoxDesc::new(Rect::ZERO, "Type @...")
+                .with_text(state.rsb_text.clone())
+                .with_items(state.rsb_items.clone()),
+        );
+    }
+}
+
+#[test]
+fn tier_b_six_widgets_runtime_flip_ghost_and_reduced_motion() {
+    use unbound_widgets::rich_suggest_box::rich_suggest_box_overlay_key;
+    use unbound_widgets::search_box::SearchBoxState;
+
+    let mut rt = AppRuntime::new(TierBWidgetsApp, Vec2::new(960.0, 440.0));
+    rt.set_motion_policy(MotionPolicy::normal());
+
+    // 1. 打开 RichSuggestBox 下拉并渲染首帧：6 个控件首帧均 0ms 静默建基线。
+    {
+        let mut store = rt.context().state_store_mut();
+        let mut rsb = SearchBoxState::new();
+        rsb.open = true;
+        store.insert_state(TIER_B_RSB_KEY, rsb);
+    }
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "first frame of all 6 Tier B widgets must establish a 0ms silent baseline"
+    );
+
+    // 2. 6 个控件同步执行过滤/重排/删除：均触发真实运行时 FLIP 与退场 Ghost。
+    {
+        let st = rt.state_mut();
+        st.grid_keys = vec![4, 2, 1];
+        st.items_keys = vec![40, 20, 10];
+        st.table_keys = vec![400, 200, 100];
+        st.vgrid_keys = vec![1004, 1002, 1001];
+        st.vmasonry_keys = vec![2006, 2004, 2002, 2001];
+        st.rsb_text = "Hello @a".to_owned();
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.has_active_layout_transitions());
+
+    let rsb_scope = rich_suggest_box_overlay_key(TIER_B_RSB_KEY);
+    for (name, scope) in [
+        ("GridView", TIER_B_GRID_KEY),
+        ("ItemsView", TIER_B_ITEMS_KEY),
+        ("Table", TIER_B_TABLE_KEY),
+        ("VirtualGrid", TIER_B_VGRID_KEY),
+        ("VirtualMasonry", TIER_B_VMASONRY_KEY),
+        ("RichSuggestBox", rsb_scope),
+    ] {
+        let items = rt.active_layout_transition_item_count(scope);
+        let ghosts = rt.active_layout_transition_ghost_count(scope);
+        assert!(
+            items > 0,
+            "{name} must produce active FLIP item transforms after reorder/filter (scope={scope:#x})"
+        );
+        assert!(
+            ghosts > 0,
+            "{name} must produce exiting Ghost after removing items (scope={scope:#x})"
+        );
+    }
+
+    // 3. 关闭 RichSuggestBox 浮层立即清空其作用域。
+    {
+        let mut store = rt.context().state_store_mut();
+        if let Some(rsb) = store.get_mut::<SearchBoxState>(TIER_B_RSB_KEY) {
+            rsb.open = false;
+        }
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(rt.active_layout_transition_item_count(rsb_scope), 0);
+    assert_eq!(rt.active_layout_transition_ghost_count(rsb_scope), 0);
+
+    // 4. reduced_motion 下全部 6 个控件 0ms 瞬切。
+    rt.set_motion_policy(MotionPolicy::reduced());
+    {
+        let mut store = rt.context().state_store_mut();
+        if let Some(rsb) = store.get_mut::<SearchBoxState>(TIER_B_RSB_KEY) {
+            rsb.open = true;
+        }
+    }
+    {
+        let st = rt.state_mut();
+        st.grid_keys = vec![1, 4, 2];
+        st.items_keys = vec![10, 40, 20];
+        st.table_keys = vec![100, 400, 200];
+        st.vgrid_keys = vec![1001, 1004, 1002];
+        st.vmasonry_keys = vec![2001, 2002, 2004, 2006];
+        st.rsb_text = "Hello @".to_owned();
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "reduced_motion must snap all 6 Tier B widgets at 0ms"
+    );
+}
+
+const TASK_HUD_RUNTIME_KEY: u64 = 0x2089_0100;
+
+struct TaskHudFlipState {
+    tasks: Vec<unbound_widgets::TaskActivityItem>,
+    collapsed: bool,
+}
+
+struct TaskHudFlipApp;
+
+impl Application for TaskHudFlipApp {
+    type State = TaskHudFlipState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        TaskHudFlipState {
+            tasks: Vec::new(),
+            collapsed: false,
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+        let desc = unbound_widgets::TaskHudDesc::new(Rect::ZERO, state.tasks.clone())
+            .with_collapsed(state.collapsed);
+        view.task_hud(TASK_HUD_RUNTIME_KEY, desc);
+    }
+}
+
+#[test]
+fn task_hud_runtime_flip_add_exit_reorder_collapse_close_and_reduced_motion() {
+    use unbound_widgets::TaskActivityItem;
+
+    let mut rt = AppRuntime::new(TaskHudFlipApp, Vec2::new(1024.0, 640.0));
+    rt.set_motion_policy(MotionPolicy::normal());
+
+    // 1. 初始空队列：零 FLIP。
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.has_active_layout_transitions());
+
+    // 2. 折叠态挂入多任务：摘要胶囊不建立列表 FLIP 动画。
+    rt.state_mut().tasks = vec![
+        TaskActivityItem::new(1, "Compile Shaders", 0.4),
+        TaskActivityItem::new(2, "Export Archive", 0.2),
+        TaskActivityItem::new(3, "Sync Index", 0.8),
+    ];
+    rt.state_mut().collapsed = true;
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.has_active_layout_transitions());
+
+    // 3. 折叠 -> 展开首帧：0ms 静默建立基线，绝不乱飞。
+    rt.state_mut().collapsed = false;
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "TaskHud expand first frame must snap baseline at 0ms"
+    );
+
+    // 4. 任务状态排序重排（1, 2, 3 -> 3, 1, 2）：触发真实运行时 FLIP 位移动画。
+    rt.state_mut().tasks = vec![
+        TaskActivityItem::new(3, "Sync Index", 0.8),
+        TaskActivityItem::new(1, "Compile Shaders", 0.5),
+        TaskActivityItem::new(2, "Export Archive", 0.3),
+    ];
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.has_active_layout_transitions());
+    assert!(
+        rt.active_layout_transition_item_count(TASK_HUD_RUNTIME_KEY) >= 2,
+        "reordering TaskHud items must animate displaced rows"
+    );
+
+    // 5. 任务完成退场（移除任务 3）：剩余任务上移 + 退场 Ghost 且 Ghost 严格绑定浮层裁切。
+    rt.state_mut().tasks = vec![
+        TaskActivityItem::new(1, "Compile Shaders", 0.7),
+        TaskActivityItem::new(2, "Export Archive", 0.5),
+    ];
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.active_layout_transition_item_count(TASK_HUD_RUNTIME_KEY) > 0,
+        "remaining TaskHud rows must FLIP upward when a task exits"
+    );
+    assert!(
+        rt.active_layout_transition_ghost_count(TASK_HUD_RUNTIME_KEY) > 0,
+        "dismissed TaskHud task must produce an exiting Ghost"
+    );
+    assert!(
+        rt.scene()
+            .primitives
+            .iter()
+            .any(|p| p.clip_idx != unbound_gpu::data::CLIP_NONE),
+        "TaskHud FLIP/Ghost primitives must carry list viewport clip_idx"
+    );
+
+    // 6. 折叠或清空队列关闭：立即清场；再次展开首帧仍为 0ms 静默基线。
+    rt.state_mut().tasks.clear();
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "closing TaskHud must immediately clear active FLIP and Ghosts"
+    );
+
+    rt.state_mut().tasks = vec![
+        TaskActivityItem::new(2, "Export Archive", 0.6),
+        TaskActivityItem::new(1, "Compile Shaders", 0.9),
+    ];
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "reopening TaskHud after close must start from a clean 0ms baseline"
+    );
+
+    // 7. reduced_motion 下新增与重排任务强制 0ms 瞬切。
+    rt.set_motion_policy(MotionPolicy::reduced());
+    rt.state_mut().tasks = vec![
+        TaskActivityItem::new(4, "Verify Checksum", 0.1),
+        TaskActivityItem::new(1, "Compile Shaders", 1.0),
+    ];
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "TaskHud must snap at 0ms under reduced_motion"
+    );
+}

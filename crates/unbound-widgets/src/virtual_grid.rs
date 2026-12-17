@@ -92,6 +92,8 @@ pub struct VirtualGridDesc {
     pub label: String,
     /// 可选条目级无障碍名称（按条目索引对齐；缺失时基于网格名称与 1-based 序号派生）。
     pub item_labels: Vec<String>,
+    /// 可选显式稳定业务键（按条目索引对齐，优先于 `item_labels` 供 `UiWidget` 运行时 FLIP 追踪）。
+    pub item_keys: Vec<u64>,
     /// 绘制 z-index。
     pub z: u16,
 }
@@ -111,8 +113,16 @@ impl VirtualGridDesc {
             overscan_rows: 1,
             label: "Virtual Grid".to_owned(),
             item_labels: Vec::new(),
+            item_keys: Vec::new(),
             z: 20,
         }
+    }
+
+    /// 绑定跨帧稳定的条目业务键，供运行时 FLIP 布局过渡消费。
+    #[must_use]
+    pub fn with_item_keys(mut self, item_keys: Vec<u64>) -> Self {
+        self.item_keys = item_keys;
+        self
     }
 
     /// 设置条目级无障碍名称列表。
@@ -293,7 +303,9 @@ impl VirtualGridDesc {
             } else {
                 continue;
             };
-            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
+            items.push(unbound_anim::LayoutItemSnapshot::new(
+                key, local_rect, visible,
+            ));
         }
         crate::layout_transition::WidgetLayoutTransitionSnapshot {
             viewport_rect: self.rect,
@@ -313,7 +325,7 @@ impl VirtualGridDesc {
         &self,
         state: &VirtualGridState,
     ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
-        self.layout_transition_snapshot_with_keys(state, &[])
+        self.layout_transition_snapshot_with_keys(state, &self.item_keys)
     }
 
     /// 计算第 `index` 个单元格在视口坐标系中的绘制矩形（已扣除 `scroll_y`）。

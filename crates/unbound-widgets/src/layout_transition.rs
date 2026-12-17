@@ -1340,4 +1340,131 @@ mod tests {
             "//server/share"
         );
     }
+
+    #[test]
+    fn tier_b_widgets_implement_ui_widget_layout_transition_snapshot() {
+        use crate::ergonomics::UiWidget;
+        use crate::grid_view::GridViewDesc;
+        use crate::items_view::ItemsViewDesc;
+        use crate::rich_suggest_box::RichSuggestBoxDesc;
+        use crate::search_box::{SearchBoxState, SearchItem};
+        use crate::table::{ColumnSpec, TableDesc, TableState};
+        use crate::virtual_grid::{VirtualGridDesc, VirtualGridState};
+        use crate::virtual_masonry::{VirtualMasonryDesc, VirtualMasonryState};
+
+        let rect = Rect::new(0.0, 0.0, 320.0, 220.0);
+        let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+
+        let gv = GridViewDesc::new(rect, 2, 2).with_item_keys(vec![11, 22, 33, 44]);
+        let gv_snap = UiWidget::layout_transition_snapshot(&gv, rect, &None)
+            .expect("GridViewDesc UiWidget snapshot");
+        assert_eq!(gv_snap.items.len(), 4);
+        assert_eq!(gv_snap.items[0].key, 11);
+
+        let iv = ItemsViewDesc::new(rect, 3).with_item_keys(vec![101, 102, 103]);
+        let iv_snap = UiWidget::layout_transition_snapshot(&iv, rect, &None)
+            .expect("ItemsViewDesc UiWidget snapshot");
+        assert_eq!(iv_snap.items.len(), 3);
+        assert_eq!(iv_snap.items[2].key, 103);
+
+        let tb = TableDesc::new(rect, vec![ColumnSpec::new("Name", 160.0)])
+            .with_row_keys(vec![201, 202, 203]);
+        let mut tb_state = TableState::new();
+        tb_state.set_row_count(3);
+        let tb_snap = UiWidget::layout_transition_snapshot(&tb, rect, &tb_state)
+            .expect("TableDesc UiWidget snapshot");
+        assert_eq!(tb_snap.items.len(), 3);
+        assert_eq!(tb_snap.items[1].key, 202);
+
+        let vg = VirtualGridDesc::new(rect, 4).with_item_keys(vec![301, 302, 303, 304]);
+        let vg_state = VirtualGridState::new();
+        let vg_snap = UiWidget::layout_transition_snapshot(&vg, rect, &vg_state)
+            .expect("VirtualGridDesc UiWidget snapshot");
+        assert_eq!(vg_snap.items.len(), 4);
+        assert_eq!(vg_snap.items[0].key, 301);
+
+        let vm = VirtualMasonryDesc::new(rect, 2)
+            .item_count(4)
+            .with_item_keys(vec![401, 402, 403, 404]);
+        let vm_state = VirtualMasonryState::new();
+        let vm_snap = UiWidget::layout_transition_snapshot(&vm, rect, &vm_state)
+            .expect("VirtualMasonryDesc UiWidget snapshot");
+        assert_eq!(vm_snap.items.len(), 4);
+        assert_eq!(vm_snap.items[3].key, 404);
+
+        let rsb = RichSuggestBoxDesc::new(Rect::new(20.0, 20.0, 240.0, 36.0), "Mention...")
+            .with_text("Hi @a")
+            .with_items(vec![
+                SearchItem::new("u1", "Alice"),
+                SearchItem::new("u2", "Bob"),
+            ])
+            .with_viewport(Some(viewport));
+        let mut rsb_state = SearchBoxState::new();
+        assert!(
+            rsb.overlay_layout_transition_snapshot(0x7001, &rsb_state, viewport)
+                .is_none(),
+            "closed RichSuggestBox must return None overlay snapshot"
+        );
+        rsb_state.open = true;
+        let rsb_snap = UiWidget::layout_transition_snapshot(&rsb, rsb.rect, &rsb_state)
+            .expect("RichSuggestBoxDesc UiWidget snapshot");
+        assert_eq!(rsb_snap.items.len(), 1);
+        let rsb_ov = rsb
+            .overlay_layout_transition_snapshot(0x7001, &rsb_state, viewport)
+            .expect("open RichSuggestBox overlay snapshot");
+        assert_eq!(rsb_ov.snapshot.items.len(), 1);
+        assert_eq!(
+            rsb_ov.overlay_key,
+            crate::rich_suggest_box::rich_suggest_box_overlay_key(0x7001)
+        );
+    }
+
+    #[test]
+    fn task_hud_snapshot_supports_add_remove_reorder_and_collapse_suppression() {
+        use crate::task_hud::{TaskActivityItem, TaskHudDesc};
+
+        let policy = MotionPolicy::normal();
+        let hud_rect = Rect::new(800.0, 400.0, 340.0, 238.0);
+        let t1 = TaskActivityItem::new(10, "Build", 0.3);
+        let t2 = TaskActivityItem::new(20, "Upload", 0.6);
+        let t3 = TaskActivityItem::new(30, "Index", 0.9);
+
+        // 折叠态与空队列均返回 None，遵守关闭/折叠清场契约。
+        let collapsed =
+            TaskHudDesc::new(hud_rect, vec![t1.clone(), t2.clone()]).with_collapsed(true);
+        assert!(collapsed.layout_transition_snapshot().is_none());
+        let empty = TaskHudDesc::new(hud_rect, Vec::new());
+        assert!(empty.layout_transition_snapshot().is_none());
+
+        // 展开态首帧建基线不触发动画，重排与删除均触发 FLIP。
+        let mut ctrl = WidgetLayoutTransition::new(LayoutTransitionAxis::Vertical);
+        let expanded_a = TaskHudDesc::new(hud_rect, vec![t1.clone(), t2.clone(), t3.clone()]);
+        let snap_a = expanded_a
+            .layout_transition_snapshot()
+            .expect("expanded TaskHud snapshot");
+        assert_eq!(snap_a.items.len(), 3);
+        assert!(!ctrl.reconcile(&snap_a, 0, false, policy));
+
+        let expanded_b = TaskHudDesc::new(hud_rect, vec![t3.clone(), t1.clone(), t2.clone()]);
+        let snap_b = expanded_b
+            .layout_transition_snapshot()
+            .expect("reordered TaskHud snapshot");
+        assert!(ctrl.reconcile(&snap_b, 0, false, policy));
+
+        // 滚动偏移变化必须抑制 FLIP。
+        let mut scrolled = expanded_b.clone();
+        scrolled.scroll_offset = 24.0;
+        let snap_scrolled = scrolled
+            .layout_transition_snapshot()
+            .expect("scrolled TaskHud snapshot");
+        assert!(!ctrl.reconcile(&snap_scrolled, 0, false, policy));
+        assert!(ctrl.was_suppressed());
+
+        // reduced_motion 强制 0ms 瞬切。
+        let expanded_c = TaskHudDesc::new(hud_rect, vec![t1, t3]);
+        let snap_c = expanded_c
+            .layout_transition_snapshot()
+            .expect("reduced TaskHud snapshot");
+        assert!(!ctrl.reconcile(&snap_c, 0, false, MotionPolicy::reduced()));
+    }
 }

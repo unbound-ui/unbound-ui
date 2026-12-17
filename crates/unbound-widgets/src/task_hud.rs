@@ -501,6 +501,25 @@ impl TaskHudMetrics {
         )
     }
 
+    /// 计算展开态任务列表视口裁切矩形（折叠或空队列返回 `Rect::ZERO`）。
+    #[must_use]
+    pub fn list_viewport_rect(hud_rect: Rect, desc: &TaskHudDesc) -> Rect {
+        if desc.collapsed || desc.tasks.is_empty() {
+            return Rect::ZERO;
+        }
+        let top_inset = if desc.tasks.len() == 1 {
+            Self::PADDING_Y
+        } else {
+            Self::HEADER_HEIGHT
+        };
+        Rect::new(
+            hud_rect.origin.x,
+            hud_rect.origin.y + top_inset,
+            hud_rect.size.x,
+            (hud_rect.size.y - top_inset).max(0.0),
+        )
+    }
+
     /// 计算第 `idx` 条任务项的行矩形（已计入 `scroll_offset`）。
     #[must_use]
     pub fn task_row_rect(hud_rect: Rect, desc: &TaskHudDesc, idx: usize) -> Rect {
@@ -1158,6 +1177,53 @@ impl TaskHudDesc {
         self
     }
 
+    /// 生成后台任务 HUD 展开态任务列表的声明式 FLIP 布局过渡快照。
+    ///
+    /// 遵循浮层首帧/关闭抑制契约：
+    /// - 折叠态或任务队列为空时返回 `None`，促使运行时即时清空作用域与退场 Ghost，
+    ///   从而保证下次展开首帧从干净基线 0ms 静默建帧；
+    /// - 展开态使用 `TaskActivityItem::id` 派生稳定业务键，并绑定真实列表视口裁切区与 `scroll_offset`。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        if self.collapsed
+            || self.tasks.is_empty()
+            || self.rect.width() <= 0.0
+            || self.rect.height() <= 0.0
+        {
+            return None;
+        }
+        let list_viewport = TaskHudMetrics::list_viewport_rect(self.rect, self);
+        if list_viewport.width() <= 0.0 || list_viewport.height() <= 0.0 {
+            return None;
+        }
+        let scroll_y = self.scroll_offset.max(0.0);
+        let scroll_offset = unbound_math::Vec2::new(0.0, scroll_y);
+        let mut items = Vec::with_capacity(self.tasks.len());
+        for (idx, task) in self.tasks.iter().enumerate() {
+            let row_r = TaskHudMetrics::task_row_rect(self.rect, self, idx);
+            let visible =
+                row_r.max().y > list_viewport.origin.y && row_r.origin.y < list_viewport.max().y;
+            let local_rect = crate::layout_transition::to_container_local_rect(
+                row_r,
+                list_viewport.origin,
+                scroll_offset,
+            );
+            let key = crate::layout_transition::stable_layout_item_key_u64("task_hud", task.id);
+            items.push(unbound_anim::LayoutItemSnapshot::new(
+                key, local_rect, visible,
+            ));
+        }
+        Some(crate::layout_transition::WidgetLayoutTransitionSnapshot {
+            viewport_rect: list_viewport,
+            scroll_offset,
+            axis: unbound_anim::LayoutTransitionAxis::Vertical,
+            items,
+            suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
+        })
+    }
+
     /// 基于当前视口求解右下角紧凑悬浮浮卡矩形。
     #[must_use]
     pub fn resolved_floating_rect(&self, viewport: Rect) -> Rect {
@@ -1655,8 +1721,8 @@ mod tests {
 
     #[test]
     fn task_hud_overlay_uses_surface_chrome_and_responds_to_surface_style_and_avoidance() {
-        use crate::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
         use crate::SceneCollector;
+        use crate::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
         use unbound_theme::ThemeKind;
 
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
@@ -1667,7 +1733,9 @@ mod tests {
         let overlay_out = emit_task_hud_overlay(77, viewport, &desc, ControlState::default(), &[]);
         assert_eq!(overlay_out.overlays.len(), 1);
         let ov = &overlay_out.overlays[0];
-        let chrome = ov.surface_chrome.expect("TaskHud overlay must carry SurfaceChrome::overlay");
+        let chrome = ov
+            .surface_chrome
+            .expect("TaskHud overlay must carry SurfaceChrome::overlay");
         assert_eq!(chrome.role, SurfaceRole::Overlay);
         assert!(ov.backdrop.is_none(), "no standalone BackdropRequest");
 

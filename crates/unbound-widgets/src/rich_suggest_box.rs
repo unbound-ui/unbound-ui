@@ -8,14 +8,14 @@ use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
-use unbound_text::search::{SearchConfig, SearchField, SearchMatcher, SearchOutcome};
 use unbound_text::GlyphQuad;
+use unbound_text::search::{SearchConfig, SearchField, SearchMatcher, SearchOutcome};
 use unbound_theme::Token;
 
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::search_box::{SearchBoxState, SearchItem};
-use crate::text_input::TextEditState;
 use crate::switch::CONTROL_LAYER;
+use crate::text_input::TextEditState;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 输入框外框圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
@@ -40,6 +40,10 @@ pub struct RichSuggestBoxDesc {
     pub prefix: String,
     /// 无障碍名称。
     pub label: String,
+    /// 可选下拉候选项列表（用于 `UiWidget` 运行时自动渲染 `InputDropdown` 浮层与 FLIP 过渡）。
+    pub items: Vec<SearchItem>,
+    /// 可选窗口视口矩形（供下拉浮层向上翻转与边界裁切计算）。
+    pub viewport: Option<Rect>,
     /// 基础绘制顺序键。
     pub z: f32,
 }
@@ -60,14 +64,14 @@ impl RichSuggestBoxDesc {
         for (idx, item) in filtered_items.iter().enumerate() {
             let y = idx as f32 * row_h;
             let screen_y = dropdown_rect.origin.y + y - scroll_y;
-            let visible = screen_y + row_h > dropdown_rect.origin.y
-                && screen_y < dropdown_rect.max().y;
+            let visible =
+                screen_y + row_h > dropdown_rect.origin.y && screen_y < dropdown_rect.max().y;
             let local_rect = Rect::new(0.0, y, dropdown_rect.width(), row_h);
-            let key = crate::layout_transition::stable_layout_item_key(
-                "rich_suggest_box",
-                &item.id,
-            );
-            items.push(unbound_anim::LayoutItemSnapshot::new(key, local_rect, visible));
+            let key =
+                crate::layout_transition::stable_layout_item_key("rich_suggest_box", &item.id);
+            items.push(unbound_anim::LayoutItemSnapshot::new(
+                key, local_rect, visible,
+            ));
         }
         crate::layout_transition::WidgetLayoutTransitionSnapshot {
             viewport_rect: dropdown_rect,
@@ -76,6 +80,164 @@ impl RichSuggestBoxDesc {
             items,
             suppression: crate::layout_transition::ReorderSuppressionSignal::none(),
         }
+    }
+
+    /// 按当前输入与前缀触发状态解析可见候选项列表。
+    #[must_use]
+    pub fn resolved_dropdown_items(&self, state: &SearchBoxState) -> Vec<SearchItem> {
+        if !state.open || self.items.is_empty() {
+            return Vec::new();
+        }
+        if extract_prefix_trigger(&self.text, self.text.len(), &self.prefix).is_some() {
+            let mut probe = state.clone();
+            if let Some(matches) = filter_rich_suggestions(
+                &mut probe,
+                self,
+                &self.items,
+                self.text.len(),
+                SearchConfig::new(),
+            ) {
+                return matches
+                    .into_iter()
+                    .filter_map(|m| self.items.get(m.index).cloned())
+                    .collect();
+            }
+        }
+        self.items
+            .iter()
+            .filter(|item| item.is_selectable())
+            .cloned()
+            .collect()
+    }
+
+    /// 构造复用统一 [`crate::input_dropdown::InputDropdownDesc`] 内核的下拉描述符。
+    #[must_use]
+    pub fn dropdown_desc(
+        &self,
+        state: &SearchBoxState,
+        viewport: Rect,
+    ) -> crate::input_dropdown::InputDropdownDesc {
+        let resolved = self.resolved_dropdown_items(state);
+        let items: Vec<crate::input_dropdown::InputDropdownItem> = resolved
+            .iter()
+            .map(|item| {
+                let mut dd_item = crate::input_dropdown::InputDropdownItem::new(
+                    format!("rich_suggest_box:{}", item.id),
+                    item.title.clone(),
+                );
+                if let Some(sub) = &item.subtitle {
+                    dd_item = dd_item.with_secondary(sub.clone());
+                }
+                dd_item
+            })
+            .collect();
+        let mut dd = crate::input_dropdown::InputDropdownDesc::new(self.rect, viewport)
+            .with_items(items)
+            .with_show_leading_icons(false)
+            .with_hovered_index(state.highlighted_index);
+        if let Some(trigger) = extract_prefix_trigger(&self.text, self.text.len(), &self.prefix) {
+            if !trigger.query.is_empty() {
+                dd = dd.with_highlight_query(trigger.query);
+            }
+        }
+        dd
+    }
+
+    /// 复用真实 `InputDropdown` 几何（含向上翻转与滚动偏移）生成富文本自动建议框的 FLIP 快照。
+    #[must_use]
+    pub fn layout_transition_snapshot_for_state(
+        &self,
+        state: &SearchBoxState,
+        viewport: Rect,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let dd_desc = self.dropdown_desc(state, viewport);
+        let dd_state = crate::input_dropdown::InputDropdownState {
+            open: state.open && !dd_desc.items.is_empty(),
+            scroll_offset: state.scroll_offset_y.max(0.0),
+            ..crate::input_dropdown::InputDropdownState::new()
+        };
+        dd_desc.layout_transition_snapshot(&dd_state)
+    }
+
+    /// 生成供原生 Overlay-aware FLIP 通道消费的富文本自动建议框浮层布局过渡快照。
+    #[must_use]
+    pub fn overlay_layout_transition_snapshot(
+        &self,
+        node: u64,
+        state: &SearchBoxState,
+        viewport: Rect,
+    ) -> Option<crate::layout_transition::OverlayLayoutTransitionSnapshot> {
+        if !state.open {
+            return None;
+        }
+        let dd_desc = self.dropdown_desc(state, viewport);
+        if dd_desc.items.is_empty() {
+            return None;
+        }
+        let dd_state = crate::input_dropdown::InputDropdownState {
+            open: true,
+            scroll_offset: state.scroll_offset_y.max(0.0),
+            ..crate::input_dropdown::InputDropdownState::new()
+        };
+        let snap = dd_desc.layout_transition_snapshot(&dd_state);
+        Some(crate::input_dropdown::build_overlay_dropdown_snapshot(
+            rich_suggest_box_overlay_key(node),
+            snap.viewport_rect,
+            snap.scroll_offset.y,
+            0,
+            false,
+            snap.items,
+        ))
+    }
+
+    /// 复用统一 [`crate::input_dropdown::emit_input_dropdown_with_shaper`] 发射富文本自动建议下拉浮层。
+    #[must_use]
+    pub fn render_dropdown_overlay(
+        &self,
+        node: u64,
+        state: &SearchBoxState,
+        viewport: Rect,
+        text_ctx: &mut crate::ergonomics::TextCtx<'_>,
+    ) -> WidgetOutput {
+        if !state.open {
+            return WidgetOutput::default();
+        }
+        let dd_desc = self.dropdown_desc(state, viewport);
+        if dd_desc.items.is_empty() {
+            return WidgetOutput::default();
+        }
+        let mut dd_state = crate::input_dropdown::InputDropdownState {
+            open: true,
+            scroll_offset: state.scroll_offset_y.max(0.0),
+            ..crate::input_dropdown::InputDropdownState::new()
+        };
+        let mut out = crate::input_dropdown::emit_input_dropdown_with_shaper(
+            node,
+            &dd_desc,
+            &mut dd_state,
+            |text, pos, size| {
+                text_ctx.shape_line(
+                    text,
+                    Rect::new(
+                        pos.x,
+                        pos.y,
+                        dd_desc.anchor_rect.width().max(200.0),
+                        size + 6.0,
+                    ),
+                    size,
+                    400,
+                    crate::ergonomics::AlignX::Left,
+                    crate::ergonomics::AlignY::Top,
+                )
+            },
+        );
+        let key = rich_suggest_box_overlay_key(node);
+        for overlay in &mut out.overlays {
+            if overlay.key == crate::input_dropdown::input_dropdown_overlay_key(node) {
+                overlay.key = key;
+            }
+        }
+        out
     }
 
     /// 创建指定外框与占位文本的富文本自动建议框描述符。
@@ -87,8 +249,24 @@ impl RichSuggestBoxDesc {
             placeholder: placeholder.into(),
             prefix: "@".to_owned(),
             label: "RichSuggestBox".to_owned(),
+            items: Vec::new(),
+            viewport: None,
             z: 710.0,
         }
+    }
+
+    /// 绑定下拉候选项列表。
+    #[must_use]
+    pub fn with_items(mut self, items: Vec<SearchItem>) -> Self {
+        self.items = items;
+        self
+    }
+
+    /// 绑定用于下拉浮层翻转与裁切计算的窗口视口矩形。
+    #[must_use]
+    pub const fn with_viewport(mut self, viewport: Option<Rect>) -> Self {
+        self.viewport = viewport;
+        self
     }
 
     /// 设置当前输入文本。
@@ -127,6 +305,12 @@ impl RichSuggestBoxDesc {
     pub fn default_parity(rect: Rect) -> Self {
         Self::new(rect, "Type @ to mention...")
     }
+}
+
+/// 富文本自动建议框下拉浮层的确定性表面键。
+#[must_use]
+pub const fn rich_suggest_box_overlay_key(node: u64) -> u64 {
+    node ^ 0x5253_424F_0001u64
 }
 
 /// 将浮点深度安全钳制为 `u16`。
@@ -195,13 +379,7 @@ pub fn emit_rich_suggest_box_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
     let mut payloads = Vec::new();
 
     primitives.push(outlined(
-        desc.rect,
-        BOX_RADIUS,
-        bg,
-        border,
-        1.0,
-        0.0,
-        base_z,
+        desc.rect, BOX_RADIUS, bg, border, 1.0, 0.0, base_z,
     ));
 
     // WinUI 风格输入框底边强调线（聚焦时加粗为 2px 主题色）。
@@ -230,7 +408,6 @@ pub fn emit_rich_suggest_box_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
         &mut primitives,
         &mut payloads,
     );
-
 
     WidgetOutput {
         primitives,
@@ -366,7 +543,12 @@ pub fn filter_rich_suggestions(
                 .map(|outcome| RichSuggestMatch { index, outcome })
         })
         .collect();
-    matched.sort_by(|a, b| b.outcome.score.cmp(&a.outcome.score).then_with(|| a.index.cmp(&b.index)));
+    matched.sort_by(|a, b| {
+        b.outcome
+            .score
+            .cmp(&a.outcome.score)
+            .then_with(|| a.index.cmp(&b.index))
+    });
     state.open = !matched.is_empty();
     Some(matched)
 }
@@ -396,7 +578,7 @@ pub fn apply_rich_suggestion(
 mod tests {
     use unbound_math::Rect;
 
-    use crate::rich_suggest_box::{emit_rich_suggest_box, RichSuggestBoxDesc};
+    use crate::rich_suggest_box::{RichSuggestBoxDesc, emit_rich_suggest_box};
     use crate::{ControlState, PointerPhase};
 
     #[test]
@@ -438,9 +620,7 @@ mod tests {
     fn prefix_trigger_filters_via_search_box_state_and_applies() {
         use unbound_text::search::SearchConfig;
 
-        use crate::rich_suggest_box::{
-            apply_rich_suggestion, filter_rich_suggestions,
-        };
+        use crate::rich_suggest_box::{apply_rich_suggestion, filter_rich_suggestions};
         use crate::search_box::{SearchBoxState, SearchItem};
 
         let desc = RichSuggestBoxDesc::default_parity(Rect::new(0.0, 0.0, 220.0, 36.0))
@@ -488,9 +668,8 @@ mod tests {
         // 光标落在“试”字节内部时向下对齐到“测”之后，保留“试🚀尾部”。
         let prefix_idx = text.find('@').expect("prefix @");
         let inside_second_cjk = prefix_idx + 1 + "测".len() + 1; // lang-ok: UTF-8 CJK regression fixture
-        let (updated, new_cursor) =
-            apply_rich_suggestion(text, inside_second_cjk, "@", "Alice")
-                .expect("interior byte offset aligns safely");
+        let (updated, new_cursor) = apply_rich_suggestion(text, inside_second_cjk, "@", "Alice")
+            .expect("interior byte offset aligns safely");
         assert_eq!(updated, "你好 @Alice试🚀尾部"); // lang-ok: UTF-8 CJK+Emoji regression fixture
         assert_eq!(
             updated.get(..new_cursor),
