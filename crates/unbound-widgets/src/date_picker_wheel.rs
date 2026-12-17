@@ -6,7 +6,6 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, KeyChord, KeyName, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -16,10 +15,11 @@ use unbound_theme::{
 };
 
 use crate::date_picker::days_in_month;
-use crate::primitive::{curve_stroke, glyphs as emit_glyphs, instance, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{
-    AlignX, AlignY, ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput,
+    AlignX, AlignY, ControlState, OverlayElevationTier, PointerPhase, SurfaceChrome, TextCtx,
+    UiWidget, WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
 /// 英文月份全称清单。
@@ -313,11 +313,7 @@ impl DatePickerWheelDesc {
             }
             DatePickerColumnOrder::YearMonthDay => {
                 let (div0_x, div1_x) = self.year_month_day_dividers();
-                if index == 0 {
-                    div0_x
-                } else {
-                    div1_x
-                }
+                if index == 0 { div0_x } else { div1_x }
             }
         };
         Rect::new(x, trigger.origin.y + 1.0, 1.0, (visual_h - 2.0).max(0.0))
@@ -668,34 +664,15 @@ pub fn emit_date_picker_wheel(
         primitives.push(surface(desc.trigger_divider_rect(i), 0.0, border, z + 1));
     }
 
-    // 2. 展开态绘制滚轮面板：阴影、表面、描边、选中行高亮与每列上下 Chevron。
+    // 2. 展开态经 SurfaceChrome::overlay 声明滚轮面板底板、描边与阴影，再绘制选中行高亮与每列上下 Chevron。
+    let mut surfaces = smallvec::SmallVec::new();
     if state.open {
-        primitives.push(instance(
-            panel,
-            [0.0; 4],
-            Token::NONE,
-            Token::NONE,
-            0.0,
-            DATE_PICKER_WHEEL_SHADOW,
-            PrimType::Shadow,
-            SubElement::Shadow,
-            z,
-        ));
-        primitives.push(surface(
-            panel,
-            DATE_PICKER_WHEEL_RADIUS,
-            Token::OVERLAY_BG,
-            z,
-        ));
-        primitives.push(outlined(
-            panel,
-            DATE_PICKER_WHEEL_RADIUS,
-            Token::NONE,
-            Token::CARD_BORDER,
-            1.0,
-            0.0,
-            z,
-        ));
+        surfaces.push(
+            SurfaceChrome::overlay(panel, z)
+                .with_node(node ^ 0x4450_574F_564C)
+                .with_radius(DATE_PICKER_WHEEL_RADIUS)
+                .with_elevation(OverlayElevationTier::Flyout),
+        );
 
         let highlight = Rect::new(
             panel.origin.x + 8.0,
@@ -756,9 +733,13 @@ pub fn emit_date_picker_wheel(
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        surfaces,
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(z), trigger)
-                .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
+                .with_shape(Shape::Rounded {
+                    radii: [4.0; 4],
+                    corner_n: 2.0,
+                })
                 .with_cursor(CursorKind::Pointer)
         }),
         a11y: Some(
@@ -1231,5 +1212,33 @@ mod tests {
         );
         let ymd_desc = auto_desc.with_resolved_format(&ymd_resolved);
         assert_eq!(ymd_desc.column_order, DatePickerColumnOrder::YearMonthDay);
+    }
+
+    #[test]
+    fn open_wheel_panel_uses_surface_chrome_overlay_with_flyout_elevation() {
+        let mut state = DatePickerWheelState::new(2024, 3, 15);
+        state.open = true;
+        let out = emit_date_picker_wheel(7, &desc(), &state, ControlState::default(), &mut []);
+        assert_eq!(out.surfaces.len(), 1);
+        let chrome = out.surfaces[0];
+        assert_eq!(chrome.role, crate::SurfaceRole::Overlay);
+        assert_eq!(chrome.corner_radii, [DATE_PICKER_WHEEL_RADIUS; 4]);
+        assert_eq!(
+            chrome.elevation_shadow,
+            OverlayElevationTier::Flyout.shadow_radius()
+        );
+
+        let acrylic = chrome.resolve(crate::SurfaceContext::default());
+        assert!(acrylic.backdrop.is_some());
+        assert_eq!(acrylic.primitives.len(), 2);
+        assert_ne!(acrylic.primitives[0].shadow_blur, 0);
+
+        let flat = chrome.resolve(crate::SurfaceContext {
+            style: crate::SurfaceStyle::Flat,
+            ..crate::SurfaceContext::default()
+        });
+        assert!(flat.backdrop.is_none());
+        assert_eq!(flat.primitives.len(), 1);
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
     }
 }

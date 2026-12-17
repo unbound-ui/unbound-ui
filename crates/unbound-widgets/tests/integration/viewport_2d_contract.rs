@@ -237,5 +237,6 @@ fn viewport_2d_integrates_checkerboard_pixel_grid_and_pixel_inspector() {
             selected: false,
         },
     );
-    assert_eq!(inspector_out.primitives.len(), 5);
+    assert_eq!(inspector_out.surfaces.len(), 1);
+    assert_eq!(inspector_out.primitives.len(), 2);
 }

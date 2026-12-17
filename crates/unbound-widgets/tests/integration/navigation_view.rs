@@ -236,7 +236,12 @@ fn top_mode_overflows_on_narrow_viewport_and_opens_popup() {
     assert!(emitted.layout.overflow_popup_rect.is_some());
     assert!(!emitted.layout.overflow_rows.is_empty());
     assert!(
-        emitted.backdrop.is_some() || emitted.output.overlays.iter().any(|o| o.backdrop.is_some())
+        emitted
+            .output
+            .overlays
+            .iter()
+            .any(|o| o.surface_chrome.is_some() && o.backdrop.is_none()),
+        "top overflow menu must emit SurfaceChrome::overlay without standalone BackdropRequest"
     );
 }
 

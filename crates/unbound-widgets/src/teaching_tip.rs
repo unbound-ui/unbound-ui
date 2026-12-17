@@ -8,7 +8,7 @@ use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
-use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
+use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
 use crate::primitive::{glyphs as emit_glyphs, outlined};
@@ -219,7 +219,7 @@ pub fn emit_teaching_tip(
         chrome = chrome
             .with_fill_token(Token::CONTROL_DISABLED_BG)
             .with_border_token(Token::CONTROL_DISABLED_BORDER)
-            .with_override(SurfaceOverride::Style(SurfaceStyle::Solid));
+            .with_opacity(crate::WINUI_DISABLED_OPACITY);
     } else if hovered {
         chrome = chrome.with_border_token(Token::FOCUS_RING);
     }
@@ -233,7 +233,7 @@ pub fn emit_teaching_tip(
     if disabled {
         tail_chrome = tail_chrome
             .with_fill_token(Token::CONTROL_DISABLED_BG)
-            .with_override(SurfaceOverride::Style(SurfaceStyle::Solid));
+            .with_opacity(crate::WINUI_DISABLED_OPACITY);
     }
     primitives.push(outlined(
         desc.primary_rect(),
@@ -363,6 +363,7 @@ pub fn emit_teaching_tip(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unbound_theme::SurfaceStyle;
 
     fn desc() -> TeachingTipDesc {
         TeachingTipDesc::new(
@@ -429,21 +430,29 @@ mod tests {
 
     #[test]
     fn card_and_tail_use_surface_chrome_overlay_and_respond_to_surface_style() {
-        use crate::surface_chrome::{SurfaceContext, SurfaceRole};
         use crate::SceneCollector;
+        use crate::surface_chrome::{SurfaceContext, SurfaceRole};
         use unbound_theme::ThemeKind;
 
         let d = desc();
         let output = emit_teaching_tip(11, &d, ControlState::default(), &mut []);
-        assert_eq!(output.surfaces.len(), 2, "card + tail must both use SurfaceChrome::overlay");
-        assert!(output
-            .surfaces
-            .iter()
-            .all(|s| s.role == SurfaceRole::Overlay && s.fill_override.is_none()));
-        assert!(!output
-            .primitives
-            .iter()
-            .any(|p| p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())));
+        assert_eq!(
+            output.surfaces.len(),
+            2,
+            "card + tail must both use SurfaceChrome::overlay"
+        );
+        assert!(
+            output
+                .surfaces
+                .iter()
+                .all(|s| s.role == SurfaceRole::Overlay && s.fill_override.is_none())
+        );
+        assert!(
+            !output
+                .primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw()))
+        );
 
         // Acrylic：卡片与尖角均走统一材质通道并产生背板模糊请求与半透明底板。
         let mut acrylic = SceneCollector::default();
@@ -453,7 +462,10 @@ mod tests {
             system_transparency_enabled: true,
             ..SurfaceContext::default()
         });
-        acrylic.push(11, emit_teaching_tip(11, &d, ControlState::default(), &mut []));
+        acrylic.push(
+            11,
+            emit_teaching_tip(11, &d, ControlState::default(), &mut []),
+        );
         assert!(!acrylic.backdrops.is_empty());
         assert!(acrylic.primitives[0].opacity() < 1.0);
 
@@ -465,7 +477,10 @@ mod tests {
             system_transparency_enabled: true,
             ..SurfaceContext::default()
         });
-        translucent.push(11, emit_teaching_tip(11, &d, ControlState::default(), &mut []));
+        translucent.push(
+            11,
+            emit_teaching_tip(11, &d, ControlState::default(), &mut []),
+        );
         assert!(translucent.backdrops.is_empty());
         assert!(translucent.primitives[0].opacity() < 1.0);
 
@@ -477,7 +492,10 @@ mod tests {
             system_transparency_enabled: true,
             ..SurfaceContext::default()
         });
-        flat.push(11, emit_teaching_tip(11, &d, ControlState::default(), &mut []));
+        flat.push(
+            11,
+            emit_teaching_tip(11, &d, ControlState::default(), &mut []),
+        );
         assert!(flat.backdrops.is_empty());
         assert_eq!(flat.primitives[0].opacity(), 1.0);
         assert_eq!(flat.primitives[0].shadow_blur, 0);
@@ -499,7 +517,10 @@ mod tests {
         ] {
             let mut collector = SceneCollector::default();
             collector.set_surface_context(ctx);
-            collector.push(11, emit_teaching_tip(11, &d, ControlState::default(), &mut []));
+            collector.push(
+                11,
+                emit_teaching_tip(11, &d, ControlState::default(), &mut []),
+            );
             assert!(collector.backdrops.is_empty());
             assert_eq!(collector.primitives[0].opacity(), 1.0);
         }

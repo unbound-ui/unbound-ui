@@ -21,7 +21,7 @@ use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{WindowConfig, WindowId as PlatformWindowId};
 use unbound_widgets::{
-    TITLE_BAR_MAXIMIZE_ID, WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_TAB_MIN_WIDTH, WorkspaceZLayer,
+    TITLE_BAR_MAXIMIZE_ID, WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
     format_unnamed_nested_title, workspace_tab_card_node, workspace_tab_close_node,
 };
 use unbound_workspace::{
@@ -894,21 +894,17 @@ fn qa_06_live_layout_preview_render_and_zero_residue_on_esc_right_click_focus_lo
     let assert_live_split_rendered = |rt: &AppRuntime<QaShellApp>| {
         let shell = rt.app().shell.borrow();
         assert!(
-            shell.is_split(),
-            "hovering right pane edge past dwell must mutate real Workspace into Split"
+            shell.active_docking_preview_spec().is_some(),
+            "hovering right pane edge past dwell must activate Fluent 2 docking preview"
+        );
+        assert!(
+            !shell.is_split(),
+            "hybrid docking hover preview must not mutate Workspace into Split before drop"
         );
         assert_eq!(
             shell.workspace().undo_stack().undo_len(),
             0,
-            "tentative live dock during drag must NEVER pollute undo stack"
-        );
-        // 无预览实时停靠模式彻底移除半透明 Dock 预览边框，不再发射 LivePreviewBorderWidget。
-        let forbidden_border_z = WorkspaceZLayer::DockingOverlay.z_base().saturating_add(1);
-        assert!(
-            !rt.scene().primitives.iter().any(|p| {
-                p.prim_type() == PrimType::Stroke && p.depth_u16() == forbidden_border_z
-            }),
-            "preview-less live docking must not emit LivePreviewBorderWidget stroke primitive"
+            "tentative live dock preview during drag must NEVER pollute undo stack"
         );
     };
     let assert_zero_residue = |rt: &AppRuntime<QaShellApp>, label: &str| {
@@ -924,6 +920,10 @@ fn qa_06_live_layout_preview_render_and_zero_residue_on_esc_right_click_focus_lo
         assert!(
             !shell.is_docking_overlay_active(),
             "{label}: docking_overlay_active must be cleared"
+        );
+        assert!(
+            shell.active_docking_preview_spec().is_none(),
+            "{label}: active_docking_preview_spec must be cleared"
         );
         assert!(
             !shell.is_split(),

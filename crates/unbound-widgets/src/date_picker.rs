@@ -9,20 +9,23 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{GpuClipNode, PrimType, SubElement};
+use unbound_gpu::data::GpuClipNode;
 use unbound_input::{CursorKind, HitRegion, KeyChord, KeyName, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, glyphs as emit_glyphs, instance, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
-use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use crate::IconDrawCommand;
 use crate::shell::icon_motion_action;
 use crate::switch::CONTROL_LAYER;
-use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput};
+use crate::{
+    AlignX, AlignY, ControlState, OverlayElevationTier, SurfaceChrome, TextCtx, UiWidget,
+    WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
+};
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
 /// 日历显示的单元格总数（6 行 × 7 列）。
 pub const CALENDAR_CELLS: usize = 42;
@@ -1711,7 +1714,11 @@ pub fn emit_calendar_view(
             emit_glyphs(&quads, ink, z + 2, &mut out.primitives, &mut out.payloads);
         } else {
             let nav_src = IconSource::fluent(fallback_icon);
-            let nav_slot = if fallback_icon == FluentIcon::ChevronUp { 1 } else { 2 };
+            let nav_slot = if fallback_icon == FluentIcon::ChevronUp {
+                1
+            } else {
+                2
+            };
             let nav_key = if fallback_icon == FluentIcon::ChevronUp {
                 calendar_prev_node(node)
             } else {
@@ -2301,28 +2308,12 @@ pub fn emit_calendar(
     let disabled = control.disabled || desc.disabled;
     let mut out = WidgetOutput::default();
 
-    out.primitives.push(instance(
-        rect,
-        [0.0; 4],
-        Token::NONE,
-        Token::NONE,
-        0.0,
-        CALENDAR_POPUP_SHADOW,
-        PrimType::Shadow,
-        SubElement::Shadow,
-        z,
-    ));
-    out.primitives
-        .push(surface(rect, CALENDAR_RADIUS, Token::SURFACE, z));
-    out.primitives.push(outlined(
-        rect,
-        CALENDAR_RADIUS,
-        Token::NONE,
-        Token::CARD_BORDER,
-        1.0,
-        0.0,
-        z,
-    ));
+    out.surfaces.push(
+        SurfaceChrome::overlay(rect, z)
+            .with_node(node)
+            .with_radius(CALENDAR_POPUP_RADIUS)
+            .with_elevation(OverlayElevationTier::Flyout),
+    );
 
     let clip_idx = out.push_clip(GpuClipNode::from_aabb(rect.to_min_max_array()));
     let content_start = out.primitives.len();
@@ -2828,6 +2819,30 @@ mod tests {
         assert_eq!(
             output.hit.as_ref().map(|hit| hit.cursor),
             Some(Some(CursorKind::Pointer))
+        );
+        assert_eq!(output.surfaces.len(), 1);
+        let chrome = output.surfaces[0];
+        assert_eq!(chrome.role, crate::SurfaceRole::Overlay);
+        assert_eq!(chrome.corner_radii, [CALENDAR_POPUP_RADIUS; 4]);
+        assert_eq!(
+            chrome.elevation_shadow,
+            OverlayElevationTier::Flyout.shadow_radius()
+        );
+        assert!(
+            chrome
+                .resolve(crate::SurfaceContext::default())
+                .backdrop
+                .is_some()
+        );
+        assert_eq!(
+            chrome
+                .resolve(crate::SurfaceContext {
+                    style: crate::SurfaceStyle::Flat,
+                    ..crate::SurfaceContext::default()
+                })
+                .primitives[0]
+                .shadow_blur,
+            0
         );
     }
 

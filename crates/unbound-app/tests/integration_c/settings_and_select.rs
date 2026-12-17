@@ -827,3 +827,53 @@ fn test_overflow_menu_popup_clamps_near_right_and_bottom_viewport_edges() {
         "边界避让后的弹出菜单项点击应精确命中 overflow_menu_item_key(trigger_key, 0)"
     );
 }
+
+#[test]
+fn test_overflow_menu_uses_official_overlay_manager_popup_zband_and_escape_dismiss() {
+    let popup_key = overflow_menu_popup_key(OVERFLOW_TRIGGER_KEY);
+    let mut runtime = AppRuntime::new(OverflowMenuTestApp, Vec2::new(800.0, 600.0));
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+
+    // 1. 点击触发器展开溢出菜单，校验其已注册进 OverlayManager 且落入 ZBand::Popup。
+    let trigger_rect = runtime
+        .widget_rect(OVERFLOW_TRIGGER_KEY)
+        .expect("overflow menu trigger must be laid out");
+    let trigger_center = trigger_rect.center();
+    let _ = runtime.pointer_move(trigger_center);
+    let _ = runtime.pointer_down(trigger_center, PointerButton::Left);
+    let _ = runtime.pointer_up(trigger_center, PointerButton::Left);
+    let _ = runtime.frame(0.016);
+
+    assert!(
+        runtime.overlays().stack().contains(popup_key),
+        "settings overflow menu must register into OverlayManager"
+    );
+    let popup_node = runtime
+        .world()
+        .find_key(popup_key)
+        .expect("overflow menu portal node must exist in UiWorld");
+    let popup_z = runtime
+        .world()
+        .get(popup_node)
+        .expect("overflow menu node data must exist")
+        .desc
+        .z_index;
+    assert!(
+        (i32::from(unbound_abi::ZBand::POPUP_BASE)..=i32::from(unbound_abi::ZBand::POPUP_MAX))
+            .contains(&popup_z),
+        "overflow menu z_index={popup_z} must stay within ZBand::Popup"
+    );
+
+    // 2. 按下 Escape 由 OverlayManager 统一退栈并隐藏弹层。
+    let _ = runtime.key(AppKey::Escape, true, Modifiers::default());
+    let _ = runtime.frame(0.016);
+    assert!(
+        !runtime.overlays().stack().contains(popup_key),
+        "Escape must dismiss overflow menu from OverlayManager"
+    );
+    assert!(
+        runtime.widget_rect(popup_key).is_none(),
+        "dismissed overflow menu must not remain mounted"
+    );
+}

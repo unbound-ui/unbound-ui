@@ -18,11 +18,11 @@ use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_anim::{MotionCategory, MotionPolicy, Spring, SpringPreset};
 use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance};
 use unbound_icons::{DuotonePreset, FluentColorIcon, FluentIcon, IconRenderOptions, IconSource};
+use unbound_input::commands::builtin_contexts;
 use unbound_input::{
     ClipRect, CommandId, CommandRegistry, CursorKind, HitRegion, KeyChord, KeyName,
     KeymapOverrides, ShortcutDisplaySpec, builtin_commands, parse_shortcut_str,
 };
-use unbound_input::commands::builtin_contexts;
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_text::search::{SearchConfig, SearchMatcher, SearchOutcome};
@@ -35,7 +35,10 @@ use crate::frame::{
     NavigationTransitionInfo, infer_horizontal_transition, infer_vertical_transition,
 };
 use crate::icon_renderer::IconDrawCommand;
-use crate::overlay::{BackdropRequest, FixedRowVirtualWindow, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
+use crate::overlay::{
+    BackdropRequest, FixedRowVirtualWindow, Placement, TOOLTIP_VIEWPORT_MARGIN,
+    place_adaptive_popup,
+};
 use crate::primitive::{glyphs, outlined, surface};
 use crate::reorder::{
     DropPlacement, LinearDropPosition, LinearOrderOverlay, LinearReconciledNode,
@@ -51,15 +54,18 @@ use crate::reorder::{
 use crate::scroll::{
     PersistKey, SCROLLBAR_HOLD, ScrollBarDesc, ScrollBarVisibility, emit_scrollbar,
 };
-use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::search_box::SearchBoxState;
+use crate::shell::{
+    WidgetIcon, icon_motion_action, icon_motion_state_morph, push_widget_icon_command_with_motion,
+    widget_icon_motion_action,
+};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceContext, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, reduce_text_input,
 };
-use unbound_anim::{EnterDelayToken, IconMotionOverride};
-use crate::shell::{WidgetIcon, icon_motion_action, icon_motion_state_morph, push_widget_icon_command_with_motion, widget_icon_motion_action};
 use crate::{ControlState, WidgetOutput};
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
 /// 展开模式下左侧窗格默认宽度（对齐 WinUI `NavigationView.OpenPaneLength` = 320）。
 pub const NAVIGATION_VIEW_OPEN_PANE_LENGTH: f32 = 320.0;
@@ -1051,7 +1057,10 @@ impl NavigationViewState {
     /// 设置全局 [`MotionPolicy`]；当 `Movement` 分类需瞬切时立即吸附所有弹簧至终态。
     pub fn set_motion_policy(&mut self, policy: MotionPolicy, desc: &NavigationViewDesc) {
         self.motion_policy = policy;
-        if self.motion_policy.should_snap_for(MotionCategory::Movement, false) {
+        if self
+            .motion_policy
+            .should_snap_for(MotionCategory::Movement, false)
+        {
             self.snap_animations(desc);
         }
     }
@@ -1135,9 +1144,9 @@ impl NavigationViewState {
         let c = self
             .indicator_len_spring
             .step_with_category(dt, policy, MotionCategory::Movement);
-        let d = self
-            .overlay_progress_spring
-            .step_with_category(dt, policy, MotionCategory::Movement);
+        let d =
+            self.overlay_progress_spring
+                .step_with_category(dt, policy, MotionCategory::Movement);
         let mut timer_active = false;
         if self.scrollbar_recent_scroll_timer > 0.0
             && !self.pane_hovered
@@ -1173,7 +1182,11 @@ impl NavigationViewState {
         }
         let target_w = self.target_pane_width(desc);
         self.pane_width_spring.set_target(target_w);
-        if !self.animations_enabled || self.motion_policy.should_snap_for(MotionCategory::Movement, false) {
+        if !self.animations_enabled
+            || self
+                .motion_policy
+                .should_snap_for(MotionCategory::Movement, false)
+        {
             self.pane_width_spring.snap_to(target_w);
         }
     }
@@ -1200,7 +1213,11 @@ impl NavigationViewState {
         self.pane_width_spring.set_target(target_w);
         self.overlay_progress_spring
             .set_target(if self.is_overlay_open(desc) { 1.0 } else { 0.0 });
-        if !self.animations_enabled || self.motion_policy.should_snap_for(MotionCategory::Movement, false) {
+        if !self.animations_enabled
+            || self
+                .motion_policy
+                .should_snap_for(MotionCategory::Movement, false)
+        {
             self.snap_animations(desc);
         }
     }
@@ -1381,7 +1398,11 @@ impl NavigationViewState {
         }
         self.selected_item_id = item_id;
         // 触发选中指示条连接滑动弹性伸长（减弱动效或禁用 Movement 时不注入初速度）。
-        if self.animations_enabled && !self.motion_policy.should_snap_for(MotionCategory::Movement, false) {
+        if self.animations_enabled
+            && !self
+                .motion_policy
+                .should_snap_for(MotionCategory::Movement, false)
+        {
             self.indicator_len_spring.velocity += 220.0;
         }
         self.events.push(NavigationViewEvent::SelectionChanged {
@@ -1571,7 +1592,9 @@ impl NavigationViewState {
             && !(layout.display_mode == NavigationViewDisplayMode::Minimal && !self.is_pane_open)
             && active_pane_rect.contains_point(pos);
         let pane_changed = self.set_pane_hovered(in_pane);
-        if self.scrollbar_drag.is_some() || self.drag_session.phase() != crate::reorder::DragPhase::Idle {
+        if self.scrollbar_drag.is_some()
+            || self.drag_session.phase() != crate::reorder::DragPhase::Idle
+        {
             let dragged = self.handle_pointer_drag(desc, layout, pos);
             return pane_changed || dragged;
         }
@@ -1890,7 +1913,12 @@ impl NavigationViewState {
                 NavigationViewRowKind::Item { .. }
                     | NavigationViewRowKind::Header { .. }
                     | NavigationViewRowKind::Separator { .. }
-            ) && row.rect.origin.y < layout.footer_rect.origin.y.max(layout.menu_viewport_rect.max().y);
+            ) && row.rect.origin.y
+                < layout
+                    .footer_rect
+                    .origin
+                    .y
+                    .max(layout.menu_viewport_rect.max().y);
             if is_main_menu_row && !in_menu_viewport {
                 continue;
             }
@@ -1914,7 +1942,9 @@ impl NavigationViewState {
                     // Top 模式下仅主区支持水平拖拽，底栏与溢出菜单不混排。
                     let can_drag = match zone {
                         NavigationViewReorderZone::Main => true,
-                        NavigationViewReorderZone::Footer => !layout.is_top && desc.footer_menu_items.len() >= 2,
+                        NavigationViewReorderZone::Footer => {
+                            !layout.is_top && desc.footer_menu_items.len() >= 2
+                        }
                     };
                     if can_drag {
                         self.focused_item_id = None;
@@ -2033,17 +2063,18 @@ impl NavigationViewState {
         let in_flyout = layout.flyout_rect.is_some() || layout.overflow_popup_rect.is_some();
         let is_top_bar = layout.is_top && !in_flyout;
 
-        let step: Option<isize> = if !is_top_bar && cmd == unbound_input::commands::builtin_commands::NAV_UP {
-            Some(-1)
-        } else if !is_top_bar && cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
-            Some(1)
-        } else if is_top_bar && cmd == unbound_input::commands::builtin_commands::NAV_LEFT {
-            Some(-1)
-        } else if is_top_bar && cmd == unbound_input::commands::builtin_commands::NAV_RIGHT {
-            Some(1)
-        } else {
-            None
-        };
+        let step: Option<isize> =
+            if !is_top_bar && cmd == unbound_input::commands::builtin_commands::NAV_UP {
+                Some(-1)
+            } else if !is_top_bar && cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
+                Some(1)
+            } else if is_top_bar && cmd == unbound_input::commands::builtin_commands::NAV_LEFT {
+                Some(-1)
+            } else if is_top_bar && cmd == unbound_input::commands::builtin_commands::NAV_RIGHT {
+                Some(1)
+            } else {
+                None
+            };
 
         if let Some(delta) = step {
             let current_idx = self
@@ -2117,26 +2148,30 @@ impl NavigationViewState {
                     };
                     self.reduce_inline_rename_text(ev).changed
                 }
-                "ArrowLeft" => self
-                    .reduce_inline_rename_text(TextInputEvent::MoveLeft {
+                "ArrowLeft" => {
+                    self.reduce_inline_rename_text(TextInputEvent::MoveLeft {
                         extend: chord.shift,
                     })
-                    .changed,
-                "ArrowRight" => self
-                    .reduce_inline_rename_text(TextInputEvent::MoveRight {
+                    .changed
+                }
+                "ArrowRight" => {
+                    self.reduce_inline_rename_text(TextInputEvent::MoveRight {
                         extend: chord.shift,
                     })
-                    .changed,
-                "Home" => self
-                    .reduce_inline_rename_text(TextInputEvent::Home {
+                    .changed
+                }
+                "Home" => {
+                    self.reduce_inline_rename_text(TextInputEvent::Home {
                         extend: chord.shift,
                     })
-                    .changed,
-                "End" => self
-                    .reduce_inline_rename_text(TextInputEvent::End {
+                    .changed
+                }
+                "End" => {
+                    self.reduce_inline_rename_text(TextInputEvent::End {
                         extend: chord.shift,
                     })
-                    .changed,
+                    .changed
+                }
                 _ => false,
             };
         }
@@ -2340,8 +2375,7 @@ impl NavigationViewState {
     fn ensure_footer_overlay(&mut self, desc: &NavigationViewDesc) -> &mut LinearOrderOverlay {
         let source_ids = desc.footer_source_ids();
         if let Some(existing) = self.footer_reorder_overlay.take() {
-            let reconciled =
-                reconcile_linear(&source_ids, &existing, MAX_USER_NODES_PER_CONTAINER);
+            let reconciled = reconcile_linear(&source_ids, &existing, MAX_USER_NODES_PER_CONTAINER);
             self.footer_reorder_overlay = Some(reconciled.export_overlay);
         } else {
             self.footer_reorder_overlay = Some(LinearOrderOverlay::from_item_ids(source_ids));
@@ -2352,7 +2386,10 @@ impl NavigationViewState {
 
     /// 导出经无损调和的主菜单排序覆盖层（保留已卸载项的孤立引用，未定制时返回 `None`）。
     #[must_use]
-    pub fn export_reorder_overlay(&self, desc: &NavigationViewDesc) -> Option<ReorderLayoutOverlay> {
+    pub fn export_reorder_overlay(
+        &self,
+        desc: &NavigationViewDesc,
+    ) -> Option<ReorderLayoutOverlay> {
         let overlay = self.reorder_overlay.as_ref()?;
         let source_items = desc.main_source_items();
         let config = desc.reorder_sanitize_config();
@@ -2471,11 +2508,12 @@ impl NavigationViewState {
                         return false;
                     }
                 }
-                let effective_target = if layout.is_top && target.placement == DropPlacement::IntoGroup {
-                    ReorderDropTarget::new(target.target_id.clone(), DropPlacement::After)
-                } else {
-                    target.clone()
-                };
+                let effective_target =
+                    if layout.is_top && target.placement == DropPlacement::IntoGroup {
+                        ReorderDropTarget::new(target.target_id.clone(), DropPlacement::After)
+                    } else {
+                        target.clone()
+                    };
                 if overlay.move_node(source_id, &effective_target, NAV_MAX_USER_GROUP_DEPTH) {
                     self.mark_reorder_committed(desc);
                     true
@@ -2562,11 +2600,8 @@ impl NavigationViewState {
                     .is_some();
                 ReorderMenuTargetKind::Item { in_group }
             };
-            let entries = build_reorder_context_menu(
-                target_kind,
-                allow_groups,
-                &desc.reorder_menu_labels,
-            );
+            let entries =
+                build_reorder_context_menu(target_kind, allow_groups, &desc.reorder_menu_labels);
             self.context_menu = Some(NavigationViewContextMenuState {
                 anchor: pos,
                 target_id: Some(target_id),
@@ -2636,9 +2671,9 @@ impl NavigationViewState {
             ReorderMenuAction::InsertSeparatorBelow => target_id
                 .and_then(|id| self.insert_user_separator_adjacent(desc, id, true))
                 .is_some(),
-            ReorderMenuAction::MoveIntoNewGroup => self
-                .create_user_group(desc, None, target_id)
-                .is_some(),
+            ReorderMenuAction::MoveIntoNewGroup => {
+                self.create_user_group(desc, None, target_id).is_some()
+            }
             ReorderMenuAction::RemoveFromGroup => {
                 target_id.is_some_and(|id| self.move_item_out_of_group(desc, id))
             }
@@ -2788,8 +2823,7 @@ impl NavigationViewState {
 
     /// 一键恢复开发者默认排序（清空主区与底栏用户覆盖层并按作用域置脏标）。
     pub fn reset_reorder_to_default(&mut self, desc: &NavigationViewDesc) -> bool {
-        let had_custom =
-            self.reorder_overlay.is_some() || self.footer_reorder_overlay.is_some();
+        let had_custom = self.reorder_overlay.is_some() || self.footer_reorder_overlay.is_some();
         self.reorder_overlay = None;
         self.footer_reorder_overlay = None;
         self.drag_session.cancel();
@@ -3212,10 +3246,10 @@ impl NavigationViewDesc {
     pub fn with_reorder_persist_prefix(mut self, prefix: &str) -> Self {
         let trimmed = prefix.trim().trim_matches('/');
         if !trimmed.is_empty() {
-            let base = self
-                .reorder_persistence
-                .persist_key()
-                .map_or(DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY, PersistKey::as_str);
+            let base = self.reorder_persistence.persist_key().map_or(
+                DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY,
+                PersistKey::as_str,
+            );
             self.reorder_persistence = NavigationViewReorderPersistence::Persistent(
                 PersistKey::new(format!("{trimmed}/{base}")),
             );
@@ -3852,7 +3886,9 @@ impl NavigationViewDesc {
                     })
                     .collect()
             } else {
-                keys.into_iter().zip(self.footer_menu_items.iter()).collect()
+                keys.into_iter()
+                    .zip(self.footer_menu_items.iter())
+                    .collect()
             }
         };
 
@@ -3891,12 +3927,7 @@ impl NavigationViewDesc {
                             NavigationViewRowKind::Header {
                                 content: hdr.content.clone(),
                             },
-                            Rect::new(
-                                inner_x,
-                                fy,
-                                inner_w,
-                                NAVIGATION_VIEW_SECTION_HEADER_HEIGHT,
-                            ),
+                            Rect::new(inner_x, fy, inner_w, NAVIGATION_VIEW_SECTION_HEADER_HEIGHT),
                             Some(key),
                             false,
                             false,
@@ -4065,13 +4096,7 @@ impl NavigationViewDesc {
                     if pane_is_narrow {
                         // LeftCompact 紧凑图标轨仅保留业务条目平铺，不渲染用户分组外壳。
                         self.flatten_reconciled_nodes(
-                            children,
-                            entry_map,
-                            0,
-                            true,
-                            state,
-                            cursor_y,
-                            out,
+                            children, entry_map, 0, true, state, cursor_y, out,
                         );
                         continue;
                     }
@@ -4089,22 +4114,14 @@ impl NavigationViewDesc {
                             });
                             *cursor_y += NAVIGATION_VIEW_SECTION_HEADER_HEIGHT;
                             self.flatten_reconciled_nodes(
-                                children,
-                                entry_map,
-                                depth,
-                                false,
-                                state,
-                                cursor_y,
-                                out,
+                                children, entry_map, depth, false, state, cursor_y, out,
                             );
                         }
                         UserGroupKind::Collapsible => {
-                            let group_item = NavigationViewItem::new(
-                                user_group_synthetic_id(id),
-                                title.clone(),
-                            )
-                            .with_icon(FluentIcon::Folder)
-                            .selects_on_invoked(false);
+                            let group_item =
+                                NavigationViewItem::new(user_group_synthetic_id(id), title.clone())
+                                    .with_icon(FluentIcon::Folder)
+                                    .selects_on_invoked(false);
                             out.push(FlatMainRow {
                                 kind: NavigationViewRowKind::Item {
                                     item: group_item,
@@ -4433,7 +4450,9 @@ fn collect_reconciled_nav_items<'a>(
     for node in nodes {
         match node {
             ReconciledNode::Item(key) => {
-                if let Some(NavigationViewMenuItem::Item(item)) = entry_map.get(key.as_str()).copied() {
+                if let Some(NavigationViewMenuItem::Item(item)) =
+                    entry_map.get(key.as_str()).copied()
+                {
                     out.push((key.clone(), item));
                 }
             }
@@ -4549,14 +4568,13 @@ pub fn emit_navigation_view(
     // 4. Overlay 浮层面板背景（统一经 SurfaceChrome::panel 解析，ADR-0085；保留 NavigationViewOutput.backdrop 兼容旧调用方）。
     let mut backdrop = None;
     let active_z = if let Some(ov_r) = layout.overlay_rect {
-        backdrop = BackdropRequest::acrylic(node, ov_r, unbound_theme::AcrylicPreset::Pane);
-        out.surfaces.push(
-            SurfaceChrome::panel(ov_r, z + 20)
-                .with_node(node)
-                .with_radius(NAVIGATION_VIEW_CONTENT_CORNER_RADIUS)
-                .with_shadow(NAVIGATION_VIEW_OVERLAY_SHADOW_BLUR)
-                .with_override_opt(desc.surface_override),
-        );
+        let panel_chrome = SurfaceChrome::panel(ov_r, z + 20)
+            .with_node(node)
+            .with_radius(NAVIGATION_VIEW_CONTENT_CORNER_RADIUS)
+            .with_shadow(NAVIGATION_VIEW_OVERLAY_SHADOW_BLUR)
+            .with_override_opt(desc.surface_override);
+        backdrop = panel_chrome.resolve(SurfaceContext::default()).backdrop;
+        out.surfaces.push(panel_chrome);
         z + 22
     } else {
         z + 2
@@ -5154,15 +5172,6 @@ pub fn emit_navigation_view(
         vwin.register_popup_ephemeral_scroll(overlay_key ^ 0x5343_524C, popup_r, &mut out);
 
         let mut popup_out = WidgetOutput::default();
-        popup_out.primitives.push(outlined(
-            popup_r,
-            NAVIGATION_VIEW_CONTENT_CORNER_RADIUS,
-            Token::OVERLAY_BG,
-            Token::CARD_BORDER,
-            1.0,
-            12.0,
-            0,
-        ));
         popup_out.sub_hits.push(
             HitRegion::new(overlay_key, CONTROL_LAYER, 0, popup_r).with_cursor(CursorKind::Default),
         );
@@ -5199,21 +5208,20 @@ pub fn emit_navigation_view(
                 &mut popup_out,
             );
         }
-        let mut surface = crate::OverlaySurface::from_widget_output(
-            overlay_key,
-            crate::overlay::OverlayKind::Menu,
-            popup_r,
-            popup_out,
+        let mut surface = crate::OverlaySurface::menu(overlay_key, popup_r).with_surface_chrome(
+            SurfaceChrome::overlay(popup_r, 0)
+                .with_node(overlay_key)
+                .with_radius(NAVIGATION_VIEW_CONTENT_CORNER_RADIUS)
+                .with_elevation(OverlayElevationTier::Menu)
+                .with_override_opt(desc.surface_override),
         );
+        surface.append_child_output(overlay_key, popup_out);
         let clip_idx = vwin.push_viewport_clip(&mut surface);
         for prim in &mut surface.primitives[row_prim_start..] {
             prim.clip_idx = clip_idx;
         }
         for icon in &mut surface.icons[row_icon_start..] {
             icon.clip_idx = clip_idx;
-        }
-        if let Some(bd) = BackdropRequest::new(overlay_key, popup_r, NAVIGATION_VIEW_OVERLAY_BLUR) {
-            surface.backdrop = Some(bd);
         }
         out.overlays.push(surface);
     }
@@ -5237,15 +5245,6 @@ pub fn emit_navigation_view(
         vwin.register_popup_ephemeral_scroll(overlay_key ^ 0x5343_524C, flyout_r, &mut out);
 
         let mut flyout_out = WidgetOutput::default();
-        flyout_out.primitives.push(outlined(
-            flyout_r,
-            NAVIGATION_VIEW_CONTENT_CORNER_RADIUS,
-            Token::OVERLAY_BG,
-            Token::CARD_BORDER,
-            1.0,
-            12.0,
-            0,
-        ));
         flyout_out.sub_hits.push(
             HitRegion::new(overlay_key, CONTROL_LAYER, 0, flyout_r)
                 .with_cursor(CursorKind::Default),
@@ -5283,22 +5282,20 @@ pub fn emit_navigation_view(
                 &mut flyout_out,
             );
         }
-        let mut surface = crate::OverlaySurface::from_widget_output(
-            overlay_key,
-            crate::overlay::OverlayKind::Menu,
-            flyout_r,
-            flyout_out,
+        let mut surface = crate::OverlaySurface::menu(overlay_key, flyout_r).with_surface_chrome(
+            SurfaceChrome::overlay(flyout_r, 0)
+                .with_node(overlay_key)
+                .with_radius(NAVIGATION_VIEW_CONTENT_CORNER_RADIUS)
+                .with_elevation(OverlayElevationTier::Flyout)
+                .with_override_opt(desc.surface_override),
         );
+        surface.append_child_output(overlay_key, flyout_out);
         let clip_idx = vwin.push_viewport_clip(&mut surface);
         for prim in &mut surface.primitives[row_prim_start..] {
             prim.clip_idx = clip_idx;
         }
         for icon in &mut surface.icons[row_icon_start..] {
             icon.clip_idx = clip_idx;
-        }
-        if let Some(bd) = BackdropRequest::new(overlay_key, flyout_r, NAVIGATION_VIEW_OVERLAY_BLUR)
-        {
-            surface.backdrop = Some(bd);
         }
         out.overlays.push(surface);
     }
@@ -5349,12 +5346,8 @@ pub fn emit_navigation_view(
                             REORDER_INSERTION_LINE_THICKNESS_DP,
                         )
                     };
-                    out.primitives.push(surface(
-                        line_rect,
-                        1.0,
-                        Token::PRIMARY,
-                        active_z + 8,
-                    ));
+                    out.primitives
+                        .push(surface(line_rect, 1.0, Token::PRIMARY, active_z + 8));
                 }
             }
         }
@@ -5385,21 +5378,24 @@ pub fn emit_navigation_view(
                 ghost_w,
                 NAVIGATION_VIEW_ITEM_HEIGHT,
             );
-            let ghost_opacity = if state.motion_policy.should_snap_for(MotionCategory::Movement, false) {
+            let ghost_opacity = if state
+                .motion_policy
+                .should_snap_for(MotionCategory::Movement, false)
+            {
                 0.92
             } else {
                 0.72
             };
+            out.surfaces.push(
+                SurfaceChrome::overlay(ghost_rect, active_z + 10)
+                    .with_node(node)
+                    .with_radius(4.0)
+                    .with_border_token(Token::PRIMARY)
+                    .with_elevation(OverlayElevationTier::Tooltip)
+                    .with_opacity(ghost_opacity)
+                    .with_override_opt(desc.surface_override),
+            );
             let ghost_start = out.primitives.len();
-            out.primitives.push(outlined(
-                ghost_rect,
-                4.0,
-                Token::OVERLAY_BG,
-                Token::PRIMARY,
-                1.0,
-                8.0,
-                active_z + 10,
-            ));
             let text_r = Rect::new(
                 ghost_rect.origin.x + 12.0,
                 ghost_rect.origin.y,
@@ -5479,15 +5475,6 @@ pub fn emit_navigation_view(
         let overlay_key = node ^ 0x4E56_4F56_0003;
         let menu_rect = compute_context_menu_rect(menu.anchor, menu.entries.len(), desc.rect);
         let mut menu_out = WidgetOutput::default();
-        menu_out.primitives.push(outlined(
-            menu_rect,
-            NAVIGATION_VIEW_CONTENT_CORNER_RADIUS,
-            Token::OVERLAY_BG,
-            Token::CARD_BORDER,
-            1.0,
-            12.0,
-            0,
-        ));
         menu_out.sub_hits.push(
             HitRegion::new(overlay_key, CONTROL_LAYER, 0, menu_rect)
                 .with_cursor(CursorKind::Default),
@@ -5503,7 +5490,11 @@ pub fn emit_navigation_view(
             menu_out.primitives.push(surface(
                 row_r,
                 4.0,
-                if is_hov { Token::NAV_HOVER } else { Token::NONE },
+                if is_hov {
+                    Token::NAV_HOVER
+                } else {
+                    Token::NONE
+                },
                 1,
             ));
             let icon_r = Rect::new(
@@ -5541,16 +5532,14 @@ pub fn emit_navigation_view(
                 &mut menu_out.payloads,
             );
         }
-        let mut surface = crate::OverlaySurface::from_widget_output(
-            overlay_key,
-            crate::overlay::OverlayKind::Menu,
-            menu_rect,
-            menu_out,
+        let mut surface = crate::OverlaySurface::menu(overlay_key, menu_rect).with_surface_chrome(
+            SurfaceChrome::overlay(menu_rect, 0)
+                .with_node(overlay_key)
+                .with_radius(NAVIGATION_VIEW_CONTENT_CORNER_RADIUS)
+                .with_elevation(OverlayElevationTier::Menu)
+                .with_override_opt(desc.surface_override),
         );
-        if let Some(bd) = BackdropRequest::new(overlay_key, menu_rect, NAVIGATION_VIEW_OVERLAY_BLUR)
-        {
-            surface.backdrop = Some(bd);
-        }
+        surface.append_child_output(overlay_key, menu_out);
         out.overlays.push(surface);
     }
 
@@ -5632,8 +5621,9 @@ pub fn emit_navigation_view(
                 return false;
             }
             !layout.rows.iter().any(|row| {
-                row.item_id()
-                    .is_some_and(|item_id| navigation_view_row_node(node, item_id) == focus_node.id.raw())
+                row.item_id().is_some_and(|item_id| {
+                    navigation_view_row_node(node, item_id) == focus_node.id.raw()
+                })
             })
         }
         _ => true,
@@ -5650,14 +5640,16 @@ pub fn emit_navigation_view(
         for row in &layout.rows {
             if let Some(item_id) = row.item_id() {
                 let item_key = navigation_view_row_node(node, item_id);
-                let mut fnode = unbound_input::FocusNode::new(unbound_input::FocusId::new(item_key))
-                    .with_enabled(!disabled && row.is_enabled())
-                    .with_activation(unbound_input::ActivationPolicy::Button);
+                let mut fnode =
+                    unbound_input::FocusNode::new(unbound_input::FocusId::new(item_key))
+                        .with_enabled(!disabled && row.is_enabled())
+                        .with_activation(unbound_input::ActivationPolicy::Button);
                 // 开启排序时为可重排条目激活 `REORDERABLE_ITEM` 上下文（内置 Settings 锁定项保持 `LIST` 上下文）。
                 if desc.allow_reorder && row.reorder_key.is_some() {
                     fnode = fnode.with_shortcut_context(builtin_contexts::REORDERABLE_ITEM);
                 } else {
-                    fnode = fnode.with_shortcut_context(unbound_input::commands::builtin_contexts::LIST);
+                    fnode = fnode
+                        .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST);
                 }
                 o.push_focus_node(fnode);
             }
@@ -6044,7 +6036,10 @@ fn emit_interactive_nav_item(
 
     // 文本标签、子项折叠箭头与徽标：随窗格展开进度平滑淡出/淡入并受窗格右缘裁剪，`t <= 0.01` 时完全不画。
     if !collapsed {
-        let has_visible_icon = !matches!(icon, None | Some(NavigationViewIcon::Widget(WidgetIcon::None)));
+        let has_visible_icon = !matches!(
+            icon,
+            None | Some(NavigationViewIcon::Widget(WidgetIcon::None))
+        );
         let text_x = if has_visible_icon {
             if is_top {
                 // WinUI 顶部模式图标盒 16px 后留 8px 间距（icon_x + 24.0），对齐 Home 与 Settings 文字左缘。
@@ -6333,9 +6328,11 @@ impl UiWidget for NavigationViewDesc {
                         false
                     }
                 }
-                WidgetInputEvent::TextInput(text) if state.is_inline_renaming() => state
-                    .reduce_inline_rename_text(TextInputEvent::Insert(text.clone()))
-                    .changed,
+                WidgetInputEvent::TextInput(text) if state.is_inline_renaming() => {
+                    state
+                        .reduce_inline_rename_text(TextInputEvent::Insert(text.clone()))
+                        .changed
+                }
                 WidgetInputEvent::ImePreedit { text, cursor } if state.is_inline_renaming() => {
                     state
                         .reduce_inline_rename_text(TextInputEvent::ImePreedit {
@@ -6344,17 +6341,21 @@ impl UiWidget for NavigationViewDesc {
                         })
                         .changed
                 }
-                WidgetInputEvent::ImeCommit(text) if state.is_inline_renaming() => state
-                    .reduce_inline_rename_text(TextInputEvent::ImeCommit {
-                        text: text.clone(),
-                    })
-                    .changed,
-                WidgetInputEvent::ImeCancel if state.is_inline_renaming() => {
-                    state.reduce_inline_rename_text(TextInputEvent::ImeCancel).changed
+                WidgetInputEvent::ImeCommit(text) if state.is_inline_renaming() => {
+                    state
+                        .reduce_inline_rename_text(TextInputEvent::ImeCommit { text: text.clone() })
+                        .changed
                 }
-                WidgetInputEvent::Paste(text) if state.is_inline_renaming() => state
-                    .reduce_inline_rename_text(TextInputEvent::Insert(text.clone()))
-                    .changed,
+                WidgetInputEvent::ImeCancel if state.is_inline_renaming() => {
+                    state
+                        .reduce_inline_rename_text(TextInputEvent::ImeCancel)
+                        .changed
+                }
+                WidgetInputEvent::Paste(text) if state.is_inline_renaming() => {
+                    state
+                        .reduce_inline_rename_text(TextInputEvent::Insert(text.clone()))
+                        .changed
+                }
                 WidgetInputEvent::TextInput(text) if state.search_focused => {
                     state
                         .reduce_search_text(TextInputEvent::Insert(text.clone()))
@@ -6383,9 +6384,9 @@ impl UiWidget for NavigationViewDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unbound_gpu::data::PrimType;
     use crate::scroll::{ScrollbarAxis, scrollbar_track_node};
     use unbound_gpu::data::CLIP_NONE;
+    use unbound_gpu::data::PrimType;
     use unbound_text::{GlyphCache, SymbolFontPolicy, TextEngine};
 
     #[test]
@@ -6665,7 +6666,10 @@ mod tests {
         let mut atlas = unbound_icons::IconAtlas::new();
         atlas.begin_frame(1);
         let mut icon_ctx = crate::icon_renderer::IconEmitContext::new(&mut atlas, 1.0);
-        icon_ctx.resolve_widget_output(&mut emitted.output, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
+        icon_ctx.resolve_widget_output(
+            &mut emitted.output,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
         assert!(
             emitted.output.icons.is_empty(),
             "all deferred navigation icons must be drained after resolution"
@@ -7112,8 +7116,13 @@ mod tests {
             .pane_display_mode(NavigationViewPaneDisplayMode::Left);
         let mut left_state = NavigationViewState::from_desc(&left_desc);
         left_state.set_animations_enabled(false, &left_desc);
-        let left_out =
-            emit_navigation_view(90, &left_desc, ControlState::default(), &left_state, &mut ctx);
+        let left_out = emit_navigation_view(
+            90,
+            &left_desc,
+            ControlState::default(),
+            &left_state,
+            &mut ctx,
+        );
         assert!(left_out.backdrop.is_none());
         assert!(left_out.output.surfaces.is_empty());
 
@@ -7183,10 +7192,9 @@ mod tests {
         assert_eq!(override_col.primitives[0].opacity(), 1.0);
 
         // 4. LeftCompact 展开 Overlay 浮层面板：在 Acrylic 下发射 Pane 模糊与 SurfaceRole::Panel，在 Flat 下阴影归零且 0 模糊
-        let compact_desc =
-            NavigationViewDesc::new(Rect::new(0.0, 0.0, 800.0, 600.0), items)
-                .pane_display_mode(NavigationViewPaneDisplayMode::LeftCompact)
-                .is_pane_open(true);
+        let compact_desc = NavigationViewDesc::new(Rect::new(0.0, 0.0, 800.0, 600.0), items)
+            .pane_display_mode(NavigationViewPaneDisplayMode::LeftCompact)
+            .is_pane_open(true);
         let mut compact_state = NavigationViewState::from_desc(&compact_desc);
         compact_state.set_animations_enabled(false, &compact_desc);
         let compact_out = emit_navigation_view(
@@ -7306,13 +7314,8 @@ mod tests {
                                 raster_scale: 1.0,
                                 caret_blink_visible: true,
                             };
-                            let mut emitted = emit_navigation_view(
-                                100,
-                                &mode_desc,
-                                ctrl,
-                                &state,
-                                &mut text_ctx,
-                            );
+                            let mut emitted =
+                                emit_navigation_view(100, &mode_desc, ctrl, &state, &mut text_ctx);
                             let has_color = emitted.output.icons.iter().any(|c| {
                                 c.source == IconSource::fluent_color(FluentColorIcon::Home)
                             });
@@ -7324,8 +7327,10 @@ mod tests {
                                 has_duotone,
                                 "DuotonePreset::NavigationPane command must be emitted"
                             );
-                            IconEmitContext::new(&mut atlas, 1.0)
-                                .resolve_widget_output(&mut emitted.output, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
+                            IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+                                &mut emitted.output,
+                                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+                            );
                             let img_count = emitted
                                 .output
                                 .primitives
@@ -7414,11 +7419,11 @@ mod tests {
     fn navigation_view_infer_transition_handles_top_and_sidebar_modes() {
         let items = vec![
             NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home")),
-            NavigationViewMenuItem::item(
-                NavigationViewItem::new(2, "Library").with_children(vec![
-                    NavigationViewMenuItem::item(NavigationViewItem::new(21, "Pinned")),
-                ]),
-            ),
+            NavigationViewMenuItem::item(NavigationViewItem::new(2, "Library").with_children(
+                vec![NavigationViewMenuItem::item(NavigationViewItem::new(
+                    21, "Pinned",
+                ))],
+            )),
             NavigationViewMenuItem::item(NavigationViewItem::new(3, "Explore")),
         ];
 
@@ -7490,17 +7495,16 @@ mod tests {
         assert!(reduced.is_animating());
         assert!(!reduced.tick_with_policy(0.001, &desc, unbound_anim::MotionPolicy::reduced()));
         assert!(!reduced.is_animating());
-        assert_eq!(
-            reduced.pane_width_spring.value,
-            desc.compact_pane_length
-        );
+        assert_eq!(reduced.pane_width_spring.value, desc.compact_pane_length);
     }
 
     #[test]
     fn wheel_routes_to_overflow_popup_and_flyout_when_open() {
         // 1. Top 溢出菜单打开时，滚轮写入 `overflow_scroll_y` 而非主窗格 `scroll_offset`。
         let top_items: Vec<NavigationViewMenuItem> = (1..=20u64)
-            .map(|id| NavigationViewMenuItem::item(NavigationViewItem::new(id, format!("Section {id}"))))
+            .map(|id| {
+                NavigationViewMenuItem::item(NavigationViewItem::new(id, format!("Section {id}")))
+            })
             .collect();
         let top_rect = Rect::new(0.0, 0.0, 320.0, 220.0);
         let top_desc = NavigationViewDesc::new(top_rect, top_items)
@@ -7515,7 +7519,10 @@ mod tests {
             },
             &WidgetReduceCtx::default(),
         );
-        assert!(outcome.consumed, "wheel over open overflow menu must be consumed");
+        assert!(
+            outcome.consumed,
+            "wheel over open overflow menu must be consumed"
+        );
         assert!(
             top_state.overflow_scroll_y > 0.0,
             "overflow_scroll_y must advance, got {}",
@@ -7531,9 +7538,10 @@ mod tests {
             .collect();
         let parent = NavigationViewItem::new(1, "Parent").with_children(children);
         let fly_rect = Rect::new(0.0, 0.0, 360.0, 220.0);
-        let fly_desc = NavigationViewDesc::new(fly_rect, vec![NavigationViewMenuItem::item(parent)])
-            .pane_display_mode(NavigationViewPaneDisplayMode::LeftCompact)
-            .is_pane_open(false);
+        let fly_desc =
+            NavigationViewDesc::new(fly_rect, vec![NavigationViewMenuItem::item(parent)])
+                .pane_display_mode(NavigationViewPaneDisplayMode::LeftCompact)
+                .is_pane_open(false);
         let mut fly_state = NavigationViewState::from_desc(&fly_desc);
         fly_state.open_flyout_parent_id = Some(1);
         let fly_outcome = fly_desc.reduce(
@@ -7544,7 +7552,10 @@ mod tests {
             },
             &WidgetReduceCtx::default(),
         );
-        assert!(fly_outcome.consumed, "wheel over open flyout must be consumed");
+        assert!(
+            fly_outcome.consumed,
+            "wheel over open flyout must be consumed"
+        );
         assert!(
             fly_state.flyout_scroll_y > 0.0,
             "flyout_scroll_y must advance, got {}",
@@ -7587,7 +7598,10 @@ mod tests {
             &mut ctx,
         );
 
-        assert_eq!(hovered.output.primitives.len(), pressed.output.primitives.len());
+        assert_eq!(
+            hovered.output.primitives.len(),
+            pressed.output.primitives.len()
+        );
         assert!(
             hovered
                 .output
@@ -7603,6 +7617,150 @@ mod tests {
                 .iter()
                 .any(|p| p.fill_token_or_uv == u32::from(Token::PRESSED.raw())),
             "pressed nav item must emit calibrated Token::PRESSED"
+        );
+    }
+
+    #[test]
+    fn navigation_view_overlays_respond_to_four_surface_states() {
+        use crate::SceneCollector;
+        use crate::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
+        use unbound_theme::ThemeKind;
+
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        let assert_four_states =
+            |node_key: u64, ov: &crate::OverlaySurface, expected_tier: OverlayElevationTier| {
+                assert!(
+                    ov.backdrop.is_none(),
+                    "overlay must not emit standalone BackdropRequest"
+                );
+                let chrome = ov
+                    .surface_chrome
+                    .expect("overlay must emit SurfaceChrome::overlay");
+                assert_eq!(chrome.role, SurfaceRole::Overlay);
+                assert_eq!(
+                    chrome.corner_radii,
+                    [NAVIGATION_VIEW_CONTENT_CORNER_RADIUS; 4]
+                );
+                assert_eq!(chrome.elevation_shadow, expected_tier.shadow_radius());
+
+                let wrap_overlay = || {
+                    let mut w = WidgetOutput::default();
+                    w.overlays.push(ov.clone());
+                    w
+                };
+
+                // Acrylic：产出背板模糊、半透明底板填充与非零解析阴影。
+                let mut acrylic = SceneCollector::new(0);
+                acrylic.set_surface_context(SurfaceContext {
+                    theme: ThemeKind::Dark,
+                    style: SurfaceStyle::Acrylic,
+                    system_transparency_enabled: true,
+                    ..SurfaceContext::default()
+                });
+                acrylic.push(node_key, wrap_overlay());
+                assert_eq!(acrylic.backdrops.len(), 1);
+                assert!(acrylic.primitives[0].opacity() < 1.0);
+                assert!(acrylic.primitives[0].shadow_blur > 0);
+
+                // Solid：零背板模糊、全不透明实底与非零解析阴影。
+                let mut solid = SceneCollector::new(0);
+                solid.set_surface_context(SurfaceContext {
+                    theme: ThemeKind::Dark,
+                    style: SurfaceStyle::Solid,
+                    system_transparency_enabled: true,
+                    ..SurfaceContext::default()
+                });
+                solid.push(node_key, wrap_overlay());
+                assert!(solid.backdrops.is_empty());
+                assert_eq!(solid.primitives[0].opacity(), 1.0);
+                assert!(solid.primitives[0].shadow_blur > 0);
+
+                // Flat：零背板模糊、全不透明实底且阴影归零。
+                let mut flat = SceneCollector::new(0);
+                flat.set_surface_context(SurfaceContext {
+                    theme: ThemeKind::Dark,
+                    style: SurfaceStyle::Flat,
+                    system_transparency_enabled: true,
+                    ..SurfaceContext::default()
+                });
+                flat.push(node_key, wrap_overlay());
+                assert!(flat.backdrops.is_empty());
+                assert_eq!(flat.primitives[0].opacity(), 1.0);
+                assert_eq!(flat.primitives[0].shadow_blur, 0);
+
+                // HighContrast：零背板模糊且全不透明实底。
+                let mut hc = SceneCollector::new(0);
+                hc.set_surface_context(SurfaceContext {
+                    theme: ThemeKind::HighContrast,
+                    style: SurfaceStyle::Acrylic,
+                    system_transparency_enabled: true,
+                    ..SurfaceContext::default()
+                });
+                hc.push(node_key, wrap_overlay());
+                assert!(hc.backdrops.is_empty());
+                assert_eq!(hc.primitives[0].opacity(), 1.0);
+            };
+
+        // 1. Top 溢出菜单（OverlayElevationTier::Menu）
+        let overflow_items = vec![
+            NavigationViewMenuItem::Item(NavigationViewItem::new(1, "Overview")),
+            NavigationViewMenuItem::Item(NavigationViewItem::new(2, "Analytics")),
+            NavigationViewMenuItem::Item(NavigationViewItem::new(3, "Workspace")),
+            NavigationViewMenuItem::Item(NavigationViewItem::new(4, "Extensions")),
+            NavigationViewMenuItem::Item(NavigationViewItem::new(5, "Diagnostics")),
+        ];
+        let top_desc = NavigationViewDesc::new(Rect::new(0.0, 0.0, 260.0, 400.0), overflow_items)
+            .pane_display_mode(NavigationViewPaneDisplayMode::Top);
+        let mut top_state = NavigationViewState::from_desc(&top_desc);
+        top_state.set_animations_enabled(false, &top_desc);
+        assert!(top_state.invoke_item(&top_desc, NAVIGATION_VIEW_OVERFLOW_BUTTON_ID));
+        let top_out = emit_navigation_view(
+            501,
+            &top_desc,
+            ControlState::default(),
+            &top_state,
+            &mut ctx,
+        );
+        assert_eq!(top_out.output.overlays.len(), 1);
+        assert_four_states(501, &top_out.output.overlays[0], OverlayElevationTier::Menu);
+
+        // 2. LeftCompact 子菜单弹层（OverlayElevationTier::Flyout）
+        let nested_items = vec![
+            NavigationViewMenuItem::Item(NavigationViewItem::new(1, "Home")),
+            NavigationViewMenuItem::Item(NavigationViewItem::new(2, "Library").with_children(
+                vec![
+                    NavigationViewMenuItem::Item(NavigationViewItem::new(21, "Documents")),
+                    NavigationViewMenuItem::Item(NavigationViewItem::new(22, "Pictures")),
+                ],
+            )),
+        ];
+        let compact_desc = NavigationViewDesc::new(Rect::new(0.0, 0.0, 800.0, 600.0), nested_items)
+            .pane_display_mode(NavigationViewPaneDisplayMode::LeftCompact)
+            .is_pane_open(false);
+        let mut compact_state = NavigationViewState::from_desc(&compact_desc);
+        compact_state.set_animations_enabled(false, &compact_desc);
+        assert!(compact_state.invoke_item(&compact_desc, 2));
+        let compact_out = emit_navigation_view(
+            502,
+            &compact_desc,
+            ControlState::default(),
+            &compact_state,
+            &mut ctx,
+        );
+        assert_eq!(compact_out.output.overlays.len(), 1);
+        assert_four_states(
+            502,
+            &compact_out.output.overlays[0],
+            OverlayElevationTier::Flyout,
         );
     }
 }

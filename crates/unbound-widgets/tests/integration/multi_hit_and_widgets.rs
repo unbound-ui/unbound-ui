@@ -380,12 +380,17 @@ fn autocomplete_shapes_suggestions_and_selects_items_and_generic_table_scrolls()
         &mut text_ctx,
     );
     assert_eq!(
-        out_open.sub_hits.len(),
+        out_open.overlays.len(),
+        1,
+        "open AutoComplete must emit suggestion popup overlay"
+    );
+    assert_eq!(
+        out_open.overlays[0].a11y.len(),
         2,
         "only 2 vk* suggestions match query"
     );
     assert!(
-        out_open.payloads.len() > 2,
+        out_open.payloads.len() + out_open.overlays[0].payloads.len() > 2,
         "open AutoComplete must emit glyph payloads for both input value and suggestion rows"
     );
 

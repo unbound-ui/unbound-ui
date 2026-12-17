@@ -2,16 +2,15 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::date_picker::NaiveDate;
-use crate::primitive::{glyphs, instance, outlined, surface};
+use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, PointerPhase, WidgetOutput};
+use crate::{ControlState, OverlayElevationTier, PointerPhase, SurfaceChrome, WidgetOutput};
 
 /// 弹出层圆角半径。对齐 WinUI `OverlayCornerRadius = 8`（FlyoutPresenter）。
 pub const DATE_RANGE_RADIUS: f32 = 8.0;
@@ -99,7 +98,7 @@ pub const fn date_range_panel_node(node: u64, panel: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x610 + panel as u64)
 }
 
-/// 发射固定形状的双面板日期范围选择器（1 阴影 + 1 背景 + 2 月份面板 + 3 预设胶囊 + 1 范围高亮 + 1 焦点环 = 9 个图元）。
+/// 发射双面板日期范围选择器（外框底板经 `SurfaceChrome::overlay` 提交，内部含 3 预设胶囊 + 2 月份面板 + 1 范围高亮）。
 #[must_use]
 pub fn emit_date_range_picker(
     node: u64,
@@ -107,35 +106,18 @@ pub fn emit_date_range_picker(
     state: ControlState,
     label_glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(9 + label_glyphs.len());
+    let mut primitives = Vec::with_capacity(6 + label_glyphs.len());
     let mut payloads = Vec::with_capacity(label_glyphs.len());
 
     let hovered = state.phase == PointerPhase::Hovered;
-    // WinUI 浮层的默认投影（`FlyoutPresenter.IsDefaultShadowEnabled`）。
-    primitives.push(instance(
-        desc.rect,
-        [0.0; 4],
-        Token::NONE,
-        Token::NONE,
-        0.0,
-        DATE_RANGE_SHADOW,
-        PrimType::Shadow,
-        SubElement::Shadow,
-        desc.z,
-    ));
-    primitives.push(outlined(
-        desc.rect,
-        DATE_RANGE_RADIUS,
-        Token::OVERLAY_BG,
-        if hovered || state.focused {
-            Token::FOCUS_RING
-        } else {
-            Token::CARD_BORDER
-        },
-        1.0,
-        0.0,
-        desc.z,
-    ));
+    // WinUI 浮层外框统一走 SurfaceChrome::overlay 与 Flyout 海拔阴影阶梯。
+    let mut chrome = SurfaceChrome::overlay(desc.rect, desc.z)
+        .with_node(node)
+        .with_radius(DATE_RANGE_RADIUS)
+        .with_elevation(OverlayElevationTier::Flyout);
+    if hovered || state.focused {
+        chrome = chrome.with_border_token(Token::FOCUS_RING);
+    }
 
     let pad = 6.0;
     let preset_h = 20.0_f32.min(desc.rect.height() * 0.25);
@@ -151,7 +133,7 @@ pub fn emit_date_range_picker(
             r,
             DATE_RANGE_ITEM_RADIUS,
             if hovered {
-                Token::SURFACE_RAISED
+                Token::CONTROL_HOVER
             } else {
                 Token::SURFACE_SUNKEN
             },
@@ -195,7 +177,7 @@ pub fn emit_date_range_picker(
         if desc.range.is_some() {
             Token::PRIMARY_SOFT
         } else {
-            Token::SURFACE_RAISED
+            Token::CONTROL_FILL
         },
         desc.z + 2,
     ));
@@ -227,7 +209,8 @@ pub fn emit_date_range_picker(
         focusable: !state.disabled,
         focus_visual,
         ..Default::default()
-    };
+    }
+    .with_surface(chrome);
 
     if !state.disabled {
         for i in 0..3 {
@@ -265,4 +248,41 @@ pub fn emit_date_range_picker(
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_range_picker_uses_surface_chrome_overlay_and_8dp_4dp_geometry() {
+        let desc = DateRangePickerDesc::new(Rect::new(16.0, 16.0, 320.0, 220.0), None);
+        let out = emit_date_range_picker(19, &desc, ControlState::default(), &[]);
+        assert_eq!(out.surfaces.len(), 1);
+        let chrome = out.surfaces[0];
+        assert_eq!(chrome.role, crate::SurfaceRole::Overlay);
+        assert_eq!(chrome.corner_radii, [8.0; 4]);
+        assert_eq!(
+            chrome.elevation_shadow,
+            OverlayElevationTier::Flyout.shadow_radius()
+        );
+        assert!(
+            out.primitives
+                .iter()
+                .all(|p| crate::f16::unpack_radii(p.corner_radii) == [4.0; 4])
+        );
+
+        let acrylic = chrome.resolve(crate::SurfaceContext::default());
+        assert!(acrylic.backdrop.is_some());
+        assert_eq!(acrylic.primitives.len(), 2);
+        assert_ne!(acrylic.primitives[0].shadow_blur, 0);
+
+        let flat = chrome.resolve(crate::SurfaceContext {
+            style: crate::SurfaceStyle::Flat,
+            ..crate::SurfaceContext::default()
+        });
+        assert!(flat.backdrop.is_none());
+        assert_eq!(flat.primitives.len(), 1);
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
+    }
 }

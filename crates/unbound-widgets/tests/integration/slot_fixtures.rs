@@ -9,7 +9,8 @@ use unbound_math::Rect;
 use unbound_text::{GlyphCache, TextEngine};
 use unbound_theme::{Token, win11};
 use unbound_widgets::slot_fixture::{
-    CANONICAL_COMMAND_ITEMS, CANONICAL_GRID_ITEMS, CANONICAL_LIST_ITEMS, CANONICAL_MENU_ITEMS,
+    CANONICAL_COMMAND_ITEMS, CANONICAL_FLYOUT_HEIGHT, CANONICAL_FLYOUT_WIDTH, CANONICAL_GRID_ITEMS,
+    CANONICAL_LIST_ITEMS, CANONICAL_MENU_FLYOUT_WIDTH, CANONICAL_MENU_ITEMS,
     CANONICAL_PIP_SIZE_NORMAL, CANONICAL_PIP_SIZE_SELECTED, CANONICAL_PIPS_COUNT,
     CANONICAL_PIPS_SELECTED_INDEX, CANONICAL_TAB_ITEMS, FixtureState, STANDARD_FLIP_HEIGHT,
     STANDARD_FLIP_WIDTH, STANDARD_GRID_CELL_RADIUS, STANDARD_GRID_HEIGHT, STANDARD_GRID_WIDTH,
@@ -18,14 +19,15 @@ use unbound_widgets::slot_fixture::{
     STANDARD_SCROLL_BAR_WIDTH, STANDARD_STACK_SPACING, STANDARD_TREE_INDENT,
     STANDARD_TREE_ITEM_HEIGHT, WINUI_DISABLED_OPACITY, apply_recursive_disabled_propagation,
     emit_canonical_annotated_scroll_bar_fixture, emit_canonical_command_bar_fixture,
-    emit_canonical_flip_view_fixture, emit_canonical_grid_fixture,
-    emit_canonical_list_rows_fixture, emit_canonical_menu_bar_fixture, emit_canonical_path_fixture,
+    emit_canonical_flip_view_fixture, emit_canonical_flyout_fixture, emit_canonical_grid_fixture,
+    emit_canonical_list_rows_fixture, emit_canonical_menu_bar_fixture,
+    emit_canonical_menu_flyout_fixture, emit_canonical_path_fixture,
     emit_canonical_pips_pager_fixture, emit_canonical_refresh_fixture,
     emit_canonical_segmented_fixture, emit_canonical_tab_view_fixture,
     emit_canonical_text_rows_fixture, emit_canonical_title_bar_fixture,
     emit_canonical_tree_fixture,
 };
-use unbound_widgets::{TextCtx, WidgetOutput, primitive};
+use unbound_widgets::{SurfaceContext, SurfaceRole, TextCtx, WidgetOutput, primitive};
 
 /// 构造供纯代码级测试使用的测量上下文。
 fn with_test_ctx<F, R>(f: F) -> R
@@ -1353,5 +1355,107 @@ fn tab_view_disabled_and_focused_states() {
             focused_fixture.output.focus_visual.is_some(),
             "focused state must emit focus visual on active tab"
         );
+    });
+}
+
+#[test]
+fn flyout_and_menu_flyout_fixtures_use_surface_chrome_without_handwritten_shadow_primitives() {
+    with_test_ctx(|text_ctx| {
+        let flyout_rect = Rect::new(0.0, 0.0, CANONICAL_FLYOUT_WIDTH, CANONICAL_FLYOUT_HEIGHT);
+        let light_flyout = emit_canonical_flyout_fixture(
+            flyout_rect,
+            FixtureState::normal(),
+            false,
+            text_ctx,
+            100,
+        );
+        let dark_flyout = emit_canonical_flyout_fixture(
+            flyout_rect,
+            FixtureState::disabled(),
+            true,
+            text_ctx,
+            100,
+        );
+
+        for (fixture, expected_shadow) in [(&light_flyout, 12.0_f32), (&dark_flyout, 6.0_f32)] {
+            assert!(
+                fixture
+                    .output
+                    .primitives
+                    .iter()
+                    .all(|p| p.prim_type() != PrimType::Shadow),
+                "Flyout fixture must not emit handwritten PrimType::Shadow"
+            );
+            assert_eq!(fixture.output.surfaces.len(), 1);
+            let chrome = fixture.output.surfaces[0];
+            assert_eq!(chrome.role, SurfaceRole::Overlay);
+            assert_eq!(chrome.corner_radii, [8.0; 4]);
+            assert_eq!(chrome.elevation_shadow, expected_shadow);
+            assert_eq!(chrome.z, 100);
+            let resolved = chrome.resolve(SurfaceContext::default());
+            assert!(
+                !resolved.primitives.is_empty(),
+                "SurfaceChrome::overlay must resolve into surface primitives"
+            );
+            assert!(
+                resolved.primitives[0].shadow_blur > 0,
+                "resolved Flyout surface must carry analytic shadow"
+            );
+        }
+
+        let menu_rect = Rect::new(0.0, 0.0, CANONICAL_MENU_FLYOUT_WIDTH, 80.0);
+        let light_menu = emit_canonical_menu_flyout_fixture(
+            menu_rect,
+            FixtureState::normal(),
+            false,
+            text_ctx,
+            100,
+        );
+        let dark_menu = emit_canonical_menu_flyout_fixture(
+            menu_rect,
+            FixtureState::disabled(),
+            true,
+            text_ctx,
+            100,
+        );
+
+        for (fixture, expected_shadow) in [(&light_menu, 12.0_f32), (&dark_menu, 6.0_f32)] {
+            assert!(
+                fixture
+                    .output
+                    .primitives
+                    .iter()
+                    .all(|p| p.prim_type() != PrimType::Shadow),
+                "MenuFlyout fixture must not emit handwritten PrimType::Shadow"
+            );
+            assert_eq!(fixture.output.surfaces.len(), 1);
+            let chrome = fixture.output.surfaces[0];
+            assert_eq!(chrome.role, SurfaceRole::Overlay);
+            assert_eq!(chrome.corner_radii, [8.0; 4]);
+            assert_eq!(chrome.elevation_shadow, expected_shadow);
+            assert_eq!(chrome.z, 100);
+            assert_eq!(chrome.fill_override, Some(Token::new(330)));
+            let resolved = chrome.resolve(SurfaceContext::default());
+            assert!(
+                !resolved.primitives.is_empty(),
+                "SurfaceChrome::overlay must resolve into menu surface primitives"
+            );
+            assert!(
+                resolved.primitives[0].shadow_blur > 0,
+                "resolved MenuFlyout surface must carry analytic shadow"
+            );
+        }
+
+        // 禁用态文本应衰减为 TEXT_DISABLED。
+        for p in &dark_flyout.output.primitives {
+            if matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor) {
+                assert_eq!(Token::new(p.fill_token_or_uv as u16), Token::TEXT_DISABLED);
+            }
+        }
+        for p in &dark_menu.output.primitives {
+            if matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor) {
+                assert_eq!(Token::new(p.fill_token_or_uv as u16), Token::TEXT_DISABLED);
+            }
+        }
     });
 }

@@ -406,8 +406,7 @@ pub(super) fn emit_console_sub_toolbar(
         let rect = Rect::new(sx, sy, w, btn_h);
         let active = state.console_source_filter == source;
         let hovered = state.hovered_key == Some(key);
-        let mut toggle_desc = ToggleButtonDesc::new(rect, label, active);
-        toggle_desc.radius = 3.0;
+        let toggle_desc = ToggleButtonDesc::new(rect, label, active);
         emit_native_toggle_button(
             out,
             emitter,

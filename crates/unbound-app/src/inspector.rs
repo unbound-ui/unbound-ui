@@ -14,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{MAX_TREE_DEPTH, Semantics};
 use unbound_abi::{
-    Dim, DimUnit, Display, NodeFlags, NodeTag, PORTAL_Z_BASE, RawNodeDesc, unpack_rgba8,
+    Dim, DimUnit, Display, NodeFlags, NodeTag, PORTAL_Z_BASE, RawNodeDesc, ZBand, unpack_rgba8,
 };
 use unbound_devtools::{
     A11yGapKind, A11yNodeInfo, BoxModelMetrics, DevToolsAction, DevToolsNodeItem, DevToolsPanel,
@@ -31,14 +31,24 @@ use unbound_layout::LayoutStats;
 use unbound_math::color::{Color, linear_to_srgb};
 use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::{ThemeLut, Token};
-use unbound_widgets::{PerformanceSnapshot, SceneCollector, TelemetryMode};
+use unbound_widgets::overlay::OverlayEntry;
+use unbound_widgets::{
+    OverlayElevationTier, OverlayPaddingPreset, PerformanceSnapshot, SceneCollector, SurfaceChrome,
+    SurfaceContext, TelemetryMode,
+};
 use unbound_world::{NodeDebugMeta, NodeId, UiWorld};
 
+use crate::floating_surface::FloatingSurfaceDesc;
+use crate::flyout::FlyoutSizing;
 use crate::i18n::I18nBundle;
 use crate::performance::PerformanceCollector;
 
-/// 图元 `z` 范围顶部：调试通道绘制在所有内容之上。
-pub const INSPECTOR_Z: u16 = u16::MAX;
+/// App Inspector 调试覆盖层的最高绘制深度（锚定于 [`ZBand::TopMost`] 上界，消除 `u16::MAX` 硬编码）。
+pub const INSPECTOR_Z: u16 = ZBand::TOP_MOST_MAX;
+/// App Inspector 侧边检查面板底板绘制深度基准（严格位于 [`ZBand::TopMost`] 内）。
+pub const INSPECTOR_PANEL_Z_BASE: u16 = INSPECTOR_Z - 20;
+/// App Inspector 官方非阻断悬浮面通道的稳定浮层节点键。
+pub const INSPECTOR_OVERLAY_KEY: u64 = unbound_devtools::devtools_panel_key();
 
 /// 右侧面板默认旧版宽度常量（兼容既有引用，逻辑像素）。
 pub const PANEL_WIDTH: f32 = 300.0;
@@ -812,21 +822,17 @@ impl Inspector {
                     (ly + 8.0).min((vp.y - badge_h - 4.0).max(4.0))
                 };
                 let badge_rect = Rect::new(badge_x, badge_y, badge_w, badge_h);
-                out.primitives.push(zone(
+                let badge_chrome = SurfaceChrome::overlay(
                     badge_rect,
-                    Token::SURFACE_RAISED,
                     unbound_devtools::DEVTOOLS_HIGHLIGHT_Z_BASE + 27,
-                    0.92,
-                ));
-                push_ring(
-                    &mut out.primitives,
-                    badge_rect,
-                    badge_rect,
-                    1.0,
-                    Token::ACCENT,
-                    unbound_devtools::DEVTOOLS_HIGHLIGHT_Z_BASE + 28,
-                    0.9,
-                );
+                )
+                .with_radius(4.0)
+                .with_elevation(OverlayElevationTier::Tooltip)
+                .with_border_token(Token::ACCENT)
+                .with_border_width(1.0)
+                .with_opacity(0.92);
+                out.primitives
+                    .extend(badge_chrome.resolve(SurfaceContext::default()).primitives);
             }
         }
 
@@ -1361,9 +1367,58 @@ impl Inspector {
         }
     }
 
+    /// 计算旧版 App Inspector 侧边检查面板的逻辑边界矩形；视口过窄或无效时返回 `None`。
+    #[must_use]
+    pub fn panel_rect(viewport: Vec2) -> Option<Rect> {
+        let width = PANEL_WIDTH.min(viewport.x * 0.45);
+        if width < 80.0 || viewport.y <= 0.0 {
+            return None;
+        }
+        let x = viewport.x - width;
+        Some(Rect::new(x, 0.0, width, viewport.y))
+    }
+
+    /// 当检查器开启时，返回纳入官方非阻断悬浮面通道（`OverlayKind::FloatingChrome`）的浮层条目。
+    ///
+    /// 该条目不抢占焦点、不触发轻关闭、不消费默认 `Esc`，且绝不抑制宿主窗口托管 Tooltip。
+    #[must_use]
+    pub fn overlay_entry(&self, viewport: Vec2) -> Option<OverlayEntry> {
+        if !self.enabled {
+            return None;
+        }
+        let panel = Self::panel_rect(viewport)?;
+        Some(OverlayEntry::floating_chrome(INSPECTOR_OVERLAY_KEY, panel))
+    }
+
+    /// 当检查器开启时，构造纳入官方非阻断悬浮面通道的 [`FloatingSurfaceDesc`]（`ZBand::TopMost`）。
+    #[must_use]
+    pub fn floating_surface_desc(&self, viewport: Vec2) -> Option<FloatingSurfaceDesc> {
+        if !self.enabled {
+            return None;
+        }
+        let panel = Self::panel_rect(viewport)?;
+        Some(
+            FloatingSurfaceDesc::column(panel.origin)
+                .with_sizing(FlyoutSizing::fixed(panel.width(), panel.height()))
+                .with_z_band(ZBand::TopMost)
+                .with_padding_preset(OverlayPaddingPreset::Compact)
+                .with_safe_margin(0.0),
+        )
+    }
+
     /// 构建本帧的旧版检查器覆盖层（保留公开方法契约供单元测试与向后兼容使用）。
     #[must_use]
     pub fn emit(&self, viewport: Vec2) -> InspectorScene {
+        self.emit_with_surface_context(viewport, SurfaceContext::default())
+    }
+
+    /// 结合指定 [`SurfaceContext`] 构建本帧检查器覆盖层，侧边检查面板底板统一经由 [`SurfaceChrome::overlay`] 解析。
+    #[must_use]
+    pub fn emit_with_surface_context(
+        &self,
+        viewport: Vec2,
+        surface_ctx: SurfaceContext,
+    ) -> InspectorScene {
         let mut scene = InspectorScene {
             layer: PassLayer::Debug,
             violations: self.violations.clone(),
@@ -1422,8 +1477,25 @@ impl Inspector {
                 .push(format!("event: {} [{}] ({stop})", trace.kind, chain));
         }
 
-        push_panel(&mut scene.primitives, viewport, &scene.lines);
+        push_panel(&mut scene.primitives, viewport, &scene.lines, surface_ctx);
         scene
+    }
+}
+
+impl crate::ViewBuilder<'_> {
+    /// 将 App Inspector 侧边检查面板挂载至官方非阻断悬浮面通道（[`FloatingSurfaceDesc`] + [`SurfaceChrome::overlay`]）。
+    ///
+    /// - 检查器关闭或视口过窄时返回 `None`，不占用浮层栈与命中区；
+    /// - 经由 [`Self::floating_surface`] 接入 `OverlayKind::FloatingChrome` 与 [`ZBand::TopMost`]，
+    ///   保证不抢占焦点、不抑制宿主托管 Tooltip，且与 `Esc` 退栈仲裁一致。
+    #[track_caller]
+    pub fn inspector_floating_surface(
+        &mut self,
+        inspector: &Inspector,
+        build: impl FnOnce(&mut Self),
+    ) -> Option<NodeId> {
+        let desc = inspector.floating_surface_desc(self.ctx.viewport)?;
+        self.floating_surface(INSPECTOR_OVERLAY_KEY, desc, build)
     }
 }
 
@@ -2556,18 +2628,25 @@ fn push_box_model(out: &mut Vec<GpuPrimitiveInstance>, node: &InspectorNode) {
     );
 }
 
-fn push_panel(out: &mut Vec<GpuPrimitiveInstance>, viewport: Vec2, lines: &[String]) {
-    let width = PANEL_WIDTH.min(viewport.x * 0.45);
-    if width < 80.0 || viewport.y <= 0.0 {
+fn push_panel(
+    out: &mut Vec<GpuPrimitiveInstance>,
+    viewport: Vec2,
+    lines: &[String],
+    surface_ctx: SurfaceContext,
+) {
+    let Some(panel) = Inspector::panel_rect(viewport) else {
         return;
-    }
-    let x = viewport.x - width;
-    let panel = Rect::new(x, 0.0, width, viewport.y);
-    out.push(zone(panel, Token::SURFACE_RAISED, INSPECTOR_Z - 20, 1.0));
+    };
+    let x = panel.origin.x;
+    let width = panel.width();
+    let panel_chrome = SurfaceChrome::overlay(panel, INSPECTOR_PANEL_Z_BASE)
+        .with_radius(0.0)
+        .with_elevation(OverlayElevationTier::Island);
+    out.extend(panel_chrome.resolve(surface_ctx).primitives);
     out.push(zone(
         Rect::new(x, 0.0, width, PANEL_HEADER),
         Token::ACCENT,
-        INSPECTOR_Z - 19,
+        INSPECTOR_PANEL_Z_BASE + 1,
         1.0,
     ));
     // 每行一条色带，使面板在视觉上直观反映报告，即便字体绘制由 host 负责。
@@ -2585,7 +2664,7 @@ fn push_panel(out: &mut Vec<GpuPrimitiveInstance>, viewport: Vec2, lines: &[Stri
         out.push(zone(
             Rect::new(x + 10.0, y + row * 0.5 - 1.0, width - 20.0, 2.0),
             token,
-            INSPECTOR_Z - 18,
+            INSPECTOR_PANEL_Z_BASE + 2,
             0.6,
         ));
     }
@@ -3124,5 +3203,104 @@ mod tests {
         assert!(token_prop.value.starts_with("3.0px "));
         assert!(!token_prop.value.contains("offset"));
         assert!(token_prop.swatch_rgba.is_some());
+    }
+
+    #[test]
+    fn inspector_z_stays_within_top_most_zband_and_uses_surface_chrome_overlay() {
+        assert_eq!(INSPECTOR_Z, ZBand::TOP_MOST_MAX);
+        assert_eq!(ZBand::classify(INSPECTOR_Z), ZBand::TopMost);
+        assert_eq!(ZBand::classify(INSPECTOR_PANEL_Z_BASE), ZBand::TopMost);
+        const {
+            assert!(INSPECTOR_Z < u16::MAX);
+        }
+
+        let mut inspector = Inspector::new();
+        inspector.set_enabled(true);
+        let viewport = Vec2::new(800.0, 600.0);
+
+        let acrylic_scene = inspector.emit_with_surface_context(
+            viewport,
+            SurfaceContext {
+                theme: ThemeKind::Dark,
+                style: unbound_theme::SurfaceStyle::Acrylic,
+                system_transparency_enabled: true,
+                corner: unbound_theme::CornerContext::default(),
+            },
+        );
+        let flat_scene = inspector.emit_with_surface_context(
+            viewport,
+            SurfaceContext {
+                theme: ThemeKind::Dark,
+                style: unbound_theme::SurfaceStyle::Flat,
+                system_transparency_enabled: true,
+                corner: unbound_theme::CornerContext::default(),
+            },
+        );
+
+        assert!(!acrylic_scene.is_empty());
+        assert!(
+            acrylic_scene
+                .primitives
+                .iter()
+                .all(|p| (INSPECTOR_PANEL_Z_BASE..=INSPECTOR_Z).contains(&p.depth_u16())),
+            "all inspector primitives must remain within ZBand::TopMost"
+        );
+        // `SurfaceChrome::overlay` 在 Flat 风格下自动归零阴影，在 Acrylic 下保留 Island 海拔阴影。
+        assert_ne!(acrylic_scene.primitives[0].shadow_blur, 0);
+        assert_eq!(flat_scene.primitives[0].shadow_blur, 0);
+    }
+
+    #[test]
+    fn inspector_floating_chrome_coexists_with_host_tooltips_and_escape_stack() {
+        use crate::overlay_manager::{OverlayEscapeResult, OverlayManager};
+        use unbound_input::{FocusConfig, FocusManager, FocusTree};
+        use unbound_widgets::overlay::OverlayKind;
+
+        let mut inspector = Inspector::new();
+        let viewport = Vec2::new(1000.0, 640.0);
+        assert!(inspector.overlay_entry(viewport).is_none());
+        assert!(inspector.floating_surface_desc(viewport).is_none());
+
+        inspector.set_enabled(true);
+        let entry = inspector
+            .overlay_entry(viewport)
+            .expect("enabled inspector must produce a FloatingChrome entry");
+        assert_eq!(entry.node, INSPECTOR_OVERLAY_KEY);
+        assert_eq!(entry.kind, OverlayKind::FloatingChrome);
+
+        let desc = inspector
+            .floating_surface_desc(viewport)
+            .expect("enabled inspector must produce a FloatingSurfaceDesc");
+        assert_eq!(desc.z_band, ZBand::TopMost);
+        assert_eq!(desc.effective_z_base(), ZBand::TOP_MOST_BASE);
+
+        let mut overlays = OverlayManager::new();
+        let mut focus = FocusManager::new(FocusConfig::default());
+        let tree = FocusTree::new();
+
+        overlays.open_declared_with_escape(entry, false, &mut focus);
+        assert!(overlays.has_non_blocking_floating_chrome());
+        assert!(overlays.is_non_blocking_overlay(INSPECTOR_OVERLAY_KEY));
+        assert!(!overlays.has_blocking_overlay());
+        assert!(!overlays.has_tooltip_blocking_overlay(Some(42), |_, _| false));
+        assert_eq!(
+            overlays.handle_escape_outcome(&mut focus, &tree),
+            OverlayEscapeResult::PassThrough
+        );
+        assert!(overlays.stack().contains(INSPECTOR_OVERLAY_KEY));
+
+        // 在 Inspector 之上打开前景菜单：按 Esc 仅退栈前景菜单，非阻断 Inspector 保持打开。
+        const FOREGROUND_MENU_KEY: u64 = 99_001;
+        overlays.open(
+            OverlayEntry::menu(FOREGROUND_MENU_KEY, 42, Rect::new(40.0, 40.0, 180.0, 120.0)),
+            &mut focus,
+        );
+        assert_eq!(
+            overlays.handle_escape(&mut focus, &tree),
+            Some(FOREGROUND_MENU_KEY)
+        );
+        assert!(!overlays.stack().contains(FOREGROUND_MENU_KEY));
+        assert!(overlays.stack().contains(INSPECTOR_OVERLAY_KEY));
+        assert!(!overlays.has_tooltip_blocking_overlay(Some(42), |_, _| false));
     }
 }

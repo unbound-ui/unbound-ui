@@ -10,7 +10,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{
     CommandId, CommandRegistry, CursorKind, EffectiveBinding, HitRegion, KeyDisplayDialect,
     KeymapOverrides, PORTAL_LAYER, ShortcutDisplaySpec,
@@ -22,16 +22,20 @@ use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, WidgetInputEvent};
 use crate::kbd::{KbdSize, KbdVariant};
-use crate::overlay::{FixedRowVirtualWindow, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
-use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
+use crate::overlay::{
+    FixedRowVirtualWindow, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
+};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
-use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use crate::IconDrawCommand;
 use crate::shell::icon_motion_action;
 use crate::shortcut_hint::{ShortcutHintDesc, ShortcutHintLayout, emit_shortcut_hint};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, OverlaySurface, PointerPhase, WidgetOutput};
+use crate::{
+    ControlState, OverlayElevationTier, OverlaySurface, PointerPhase, SurfaceChrome, WidgetOutput,
+};
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
 const LAYER: u8 = CONTROL_LAYER;
 
@@ -948,9 +952,9 @@ impl ShortcutBarState {
                         self.drawer_scroll_y,
                     );
                     vwin.visible_range().find(|&idx| {
-                        dl.rows
-                            .get(idx)
-                            .is_some_and(|row| !row.disabled && vwin.row_rect(idx).contains_point(*pos))
+                        dl.rows.get(idx).is_some_and(|row| {
+                            !row.disabled && vwin.row_rect(idx).contains_point(*pos)
+                        })
                     })
                 });
                 let changed = self.overflow_hovered != next_overflow_hover
@@ -1548,29 +1552,12 @@ fn build_overflow_drawer_overlay(
 ) -> (OverlaySurface, crate::scroll::ScrollableArea) {
     let dl = compute_drawer_layout(desc, overflow_indices, anchor, text_ctx.as_deref_mut());
     let overlay_key = node ^ 0x5342_4F56_0001;
-    let mut overlay = OverlaySurface::menu(overlay_key, dl.popup_rect);
-
-    // 阴影与面板外框（圆角 `8.0`，全量绑定主题 Token）。
-    overlay.primitives.push(instance(
-        dl.popup_rect,
-        [DRAWER_RADIUS; 4],
-        Token::NONE,
-        Token::NONE,
-        0.0,
-        16.0,
-        PrimType::Shadow,
-        SubElement::Shadow,
-        0,
-    ));
-    overlay.primitives.push(outlined(
-        dl.popup_rect,
-        DRAWER_RADIUS,
-        Token::OVERLAY_BG,
-        Token::CARD_BORDER,
-        1.0,
-        0.0,
-        0,
-    ));
+    // 面板外框、材质、顶部微高光与 Menu 阴影阶梯统一交由 SurfaceChrome::overlay 解析。
+    let chrome = SurfaceChrome::overlay(dl.popup_rect, 0)
+        .with_node(overlay_key)
+        .with_radius(DRAWER_RADIUS)
+        .with_elevation(OverlayElevationTier::Menu);
+    let mut overlay = OverlaySurface::menu(overlay_key, dl.popup_rect).with_surface_chrome(chrome);
     overlay.hits.push(
         HitRegion::new(overlay_key, PORTAL_LAYER, 0, dl.popup_rect)
             .with_cursor(CursorKind::Default),
@@ -2231,5 +2218,46 @@ mod tests {
             first_before, first_after,
             "wheel scroll must advance visible rows in shortcut bar overflow drawer"
         );
+    }
+
+    #[test]
+    fn overflow_drawer_uses_surface_chrome_menu_elevation_and_8dp_4dp_radii() {
+        let entries: Vec<ShortcutEntry> = (0..6)
+            .map(|i| ShortcutEntry::new(format!("cmd.{i}"), format!("Action {i}"), "Ctrl+K"))
+            .collect();
+        let desc = ShortcutBarDesc::new(Rect::new(0.0, 680.0, 180.0, 36.0), entries)
+            .with_viewport(Rect::new(0.0, 0.0, 1280.0, 720.0));
+        let state = ShortcutBarState {
+            overflow_open: true,
+            ..ShortcutBarState::default()
+        };
+        let out = emit_shortcut_bar_with_state(901, &desc, ControlState::default(), &state, None);
+        assert_eq!(out.overlays.len(), 1);
+        let ov = &out.overlays[0];
+        let chrome = ov
+            .surface_chrome
+            .expect("ShortcutBar overflow drawer must attach SurfaceChrome::overlay");
+        assert_eq!(chrome.role, crate::SurfaceRole::Overlay);
+        assert_eq!(chrome.corner_radii, [8.0; 4]);
+        assert_eq!(
+            chrome.elevation_shadow,
+            OverlayElevationTier::Menu.shadow_radius()
+        );
+        assert_eq!(
+            crate::f16::unpack_radii(ov.primitives[0].corner_radii),
+            [4.0; 4]
+        );
+
+        let acrylic = chrome.resolve(crate::SurfaceContext::default());
+        assert!(acrylic.backdrop.is_some());
+        assert_eq!(acrylic.primitives.len(), 2);
+
+        let flat = chrome.resolve(crate::SurfaceContext {
+            style: crate::SurfaceStyle::Flat,
+            ..crate::SurfaceContext::default()
+        });
+        assert!(flat.backdrop.is_none());
+        assert_eq!(flat.primitives.len(), 1);
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
     }
 }

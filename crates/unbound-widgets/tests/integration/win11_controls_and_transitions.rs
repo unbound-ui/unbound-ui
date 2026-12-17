@@ -275,12 +275,12 @@ fn button_nav_item_selected_has_no_primary_border_and_uses_control_radius() {
         "nav_item radius must match CornerRole::Control.base_radius() (4.0)"
     );
 
-    // 发射图元校验：背景图元（位于索引 0 阴影图元之后）填充为 NAV_SELECTED、无 PRIMARY 边框，且存在左侧 3x16 强调指示条。
+    // 发射图元校验：背景图元（索引 0，内置解析阴影）填充为 NAV_SELECTED、无 PRIMARY 边框，且存在左侧 3x16 强调指示条。
     let out = emit_button(1, &active_nav, ControlState::default(), &mut []);
     let bg = out
         .primitives
-        .get(1)
-        .expect("nav_item emits background primitive after shadow");
+        .first()
+        .expect("nav_item emits background primitive");
     assert_eq!(bg.fill_token_or_uv, u32::from(Token::NAV_SELECTED.raw()));
     assert_eq!(bg.border_token_or_tex, u32::from(Token::NONE.raw()));
     assert!(
