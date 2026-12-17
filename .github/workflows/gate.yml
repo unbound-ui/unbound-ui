@@ -245,6 +245,12 @@ jobs:
           python3 scripts/check_adr_refs.py --self-test
           python3 scripts/check_adr_refs.py
 
+      - name: 校验非测试源码裸 clippy allow 棘轮门禁
+        if: steps.changes.outputs.code_changed == 'true'
+        run: |
+          python3 scripts/check_bare_allow.py --self-test
+          python3 scripts/check_bare_allow.py
+
       - name: 校验列表过渡静态防逃逸守卫门禁
         if: steps.changes.outputs.code_changed == 'true'
         run: |
