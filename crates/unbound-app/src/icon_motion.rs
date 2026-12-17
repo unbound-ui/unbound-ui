@@ -747,9 +747,23 @@ impl IconMotionController {
                 }
             }
 
-            // Tier A：优先按显式 `IconMotionProfile` 差异化求值，否则走默认 Tier A 曲线，经槽位 `max_tier` 与 `RotationExemption` 硬钳制后压入 `GpuTransform`。
-            let exemption = RotationExemption::for_spec_and_profile(eff_spec, active_profile);
-            let sample = match active_profile {
+            // Tier A：优先按显式 `IconMotionProfile` 求值；`Default` + `OneShot` 未命中专属 Rig（或降级 M1/M2）时
+            // 自动路由至 `FluentIcon` / `DuotonePreset` 各自的 `default_motion_profile()`，经槽位 `max_tier` 与 `RotationExemption` 硬钳制后压入 `GpuTransform`。
+            let resolved_profile = active_profile.or_else(|| {
+                if matches!(binding.override_mode, IconMotionOverride::Default)
+                    && matches!(eff_spec, IconMotionSpec::OneShot { .. })
+                {
+                    match cmd.source {
+                        IconSource::Fluent { icon, .. } => Some(icon.default_motion_profile()),
+                        IconSource::Duotone(preset) => Some(preset.default_motion_profile()),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            });
+            let exemption = RotationExemption::for_spec_and_profile(eff_spec, resolved_profile);
+            let sample = match resolved_profile {
                 Some(profile) => profile.evaluate(outcome.progress, max_tier),
                 None => evaluate_tier_a_sample(eff_spec, max_tier, outcome.progress),
             };
@@ -915,6 +929,26 @@ fn clamp_layer_transform(
     }
 }
 
+/// 计算 Rig 单个子层的最终旋转豁免：仅在 `OneShot::PlayOnce` 且波形为 `FullSpin` 时放行 `Full360`。
+fn resolve_layer_rotation_exemption(
+    spec: IconMotionSpec,
+    waveform: RigWaveform,
+    base_exemption: RotationExemption,
+) -> RotationExemption {
+    let is_play_once = matches!(
+        spec,
+        IconMotionSpec::OneShot {
+            playback: OneShotPlayback::PlayOnce,
+            ..
+        }
+    );
+    if is_play_once && waveform == RigWaveform::FullSpin {
+        base_exemption.max(RotationExemption::Full360)
+    } else {
+        base_exemption
+    }
+}
+
 /// 将 Tier B 刚体拆层在指定进度下求值，并对每层 `IconLayerTransform` 施加槽位 `max_tier` 与 `RotationExemption` 硬钳制。
 fn evaluate_clamped_layered_rig(
     rig_spec: &'static unbound_icons::LayeredRigSpec,
@@ -926,20 +960,9 @@ fn evaluate_clamped_layered_rig(
 ) -> LayeredIconSource {
     let mut layered = rig_spec.to_layered_source(progress);
     let side = icon_side_dp.max(1.0);
-    let is_play_once = matches!(
-        spec,
-        IconMotionSpec::OneShot {
-            playback: OneShotPlayback::PlayOnce,
-            ..
-        }
-    );
     for (layer, spec_layer) in layered.layers.iter_mut().zip(rig_spec.layers.iter()) {
-        let layer_exemption = if is_play_once && spec_layer.motion.waveform == RigWaveform::FullSpin
-        {
-            base_exemption.max(RotationExemption::Full360)
-        } else {
-            base_exemption
-        };
+        let layer_exemption =
+            resolve_layer_rotation_exemption(spec, spec_layer.motion.waveform, base_exemption);
         layer.transform = clamp_layer_transform(layer.transform, side, max_tier, layer_exemption);
     }
     layered
@@ -957,26 +980,15 @@ fn evaluate_clamped_custom_rig(
 ) -> LayeredIconSource {
     let mut layered = rig.evaluate(progress);
     let side = icon_side_dp.max(1.0);
-    let is_play_once = matches!(
-        spec,
-        IconMotionSpec::OneShot {
-            playback: OneShotPlayback::PlayOnce,
-            ..
-        }
-    );
     for (layer, spec_layer) in layered.layers.iter_mut().zip(rig.layers().iter()) {
-        let layer_exemption = if is_play_once && spec_layer.motion.waveform == RigWaveform::FullSpin
-        {
-            base_exemption.max(RotationExemption::Full360)
-        } else {
-            base_exemption
-        };
+        let layer_exemption =
+            resolve_layer_rotation_exemption(spec, spec_layer.motion.waveform, base_exemption);
         layer.transform = clamp_layer_transform(layer.transform, side, max_tier, layer_exemption);
     }
     layered
 }
 
-/// 为 `IconSource::Duotone` 命中的 Tier B 拆层保留 `ICON_PRIMARY` / `ICON_ACCENT` 双色语义着色。
+/// 为 `IconSource::Duotone` 命中的 Tier B 拆层保留对称且与静态双色布局一致的 `ICON_PRIMARY` / `ICON_ACCENT` 语义着色。
 fn apply_duotone_rig_colors(
     layered: &mut LayeredIconSource,
     rig_spec: &'static unbound_icons::LayeredRigSpec,
@@ -991,13 +1003,25 @@ fn apply_duotone_rig_colors(
         .zip(rig_spec.layers.iter())
         .enumerate()
     {
-        layer.color = if has_static_layer {
-            if spec_layer.motion.is_static() {
-                IconLayerColor::Token(Token::ICON_PRIMARY)
-            } else {
-                IconLayerColor::Token(Token::ICON_ACCENT)
+        let is_primary = if has_static_layer {
+            spec_layer.motion.is_static()
+        } else {
+            match rig_spec.id {
+                // 剪刀：双刃为主色，双指环为强调色（对齐 DuotonePreset::Cut 静态布局）
+                "cut" => matches!(spec_layer.name, "blade_left" | "blade_right"),
+                // 全屏：主对角双角为主色，副对角双角为强调色（对齐 DuotonePreset::Fullscreen 静态布局）
+                "fullscreen" => matches!(spec_layer.name, "corner_tl" | "corner_br"),
+                // 过滤漏斗：漏斗双层为主色，滤滴为强调色（对齐 DuotonePreset::Filter 静态布局）
+                "filter" => matches!(spec_layer.name, "funnel_top" | "funnel_mid"),
+                // 放大镜：手柄为主色，镜圈为强调色（对齐 DuotonePreset::Search 静态布局）
+                "search" => spec_layer.name == "handle",
+                // 单向排序：三横杠为主色，方向箭头为强调色
+                "sort_asc" | "sort_desc" => spec_layer.name.starts_with("bar_"),
+                // 其余双层全动 Rig（如 sort/bell/shield/sparkles）：首层主色、次层强调色
+                _ => idx == 0,
             }
-        } else if idx == 0 {
+        };
+        layer.color = if is_primary {
             IconLayerColor::Token(Token::ICON_PRIMARY)
         } else {
             IconLayerColor::Token(Token::ICON_ACCENT)
@@ -1470,6 +1494,75 @@ mod tests {
         assert_ne!(
             asc_resting, desc_resting,
             "sorted ascending and descending states must remain visually distinct at rest"
+        );
+    }
+
+    #[test]
+    fn apply_duotone_rig_colors_preserves_symmetric_grouping_for_all_dynamic_rigs() {
+        use unbound_icons::{RIG_CUT, RIG_FILTER, RIG_FULLSCREEN, RIG_SEARCH};
+
+        let mut cut = RIG_CUT.to_layered_source(0.5);
+        apply_duotone_rig_colors(&mut cut, &RIG_CUT);
+        assert_eq!(
+            cut.layers[0].color,
+            IconLayerColor::Token(Token::ICON_ACCENT)
+        );
+        assert_eq!(
+            cut.layers[1].color,
+            IconLayerColor::Token(Token::ICON_ACCENT)
+        );
+        assert_eq!(
+            cut.layers[2].color,
+            IconLayerColor::Token(Token::ICON_PRIMARY)
+        );
+        assert_eq!(
+            cut.layers[3].color,
+            IconLayerColor::Token(Token::ICON_PRIMARY)
+        );
+
+        let mut fs = RIG_FULLSCREEN.to_layered_source(0.5);
+        apply_duotone_rig_colors(&mut fs, &RIG_FULLSCREEN);
+        assert_eq!(
+            fs.layers[0].color,
+            IconLayerColor::Token(Token::ICON_PRIMARY)
+        );
+        assert_eq!(
+            fs.layers[1].color,
+            IconLayerColor::Token(Token::ICON_ACCENT)
+        );
+        assert_eq!(
+            fs.layers[2].color,
+            IconLayerColor::Token(Token::ICON_PRIMARY)
+        );
+        assert_eq!(
+            fs.layers[3].color,
+            IconLayerColor::Token(Token::ICON_ACCENT)
+        );
+
+        let mut filter = RIG_FILTER.to_layered_source(0.5);
+        apply_duotone_rig_colors(&mut filter, &RIG_FILTER);
+        assert_eq!(
+            filter.layers[0].color,
+            IconLayerColor::Token(Token::ICON_PRIMARY)
+        );
+        assert_eq!(
+            filter.layers[1].color,
+            IconLayerColor::Token(Token::ICON_PRIMARY)
+        );
+        assert_eq!(
+            filter.layers[2].color,
+            IconLayerColor::Token(Token::ICON_ACCENT)
+        );
+
+        let mut search = RIG_SEARCH.to_layered_source(0.5);
+        apply_duotone_rig_colors(&mut search, &RIG_SEARCH);
+        assert_eq!(
+            search.layers[0].color,
+            IconLayerColor::Token(Token::ICON_ACCENT)
+        );
+        assert_eq!(
+            search.layers[1].color,
+            IconLayerColor::Token(Token::ICON_PRIMARY)
         );
     }
 }

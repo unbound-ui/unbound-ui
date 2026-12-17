@@ -4,9 +4,9 @@
 //! 1. **Tier B 多部件刚体拆层规范（`LayeredRigSpec`）**：共享 `20×20` 归一化视口静态
 //!    `PathIconSource` 常量与精确 `pivot`，运动期仅求值 `IconLayerTransform`、绝不改写
 //!    静态光栅布局基线（`offset`/`scale`），保障运动期零重光栅化。
-//! 2. **编译期零堆分配查找（`FluentIcon::motion_rig`）**：保持 `FluentIcon` 为轻量 `Copy`
-//!    枚举零体积膨胀，覆盖首批 8 个核心专属 Rig（5 Tier B + 3 Tier C）与既有预设收编，
-//!    其余图标返回 `None` 以平滑降级 Tier A 整体微动效。
+//! 2. **编译期零堆分配查找（`motion_rig` 与 `default_motion_profile`）**：保持 `FluentIcon` 为轻量 `Copy`
+//!    枚举零体积膨胀，内置 26 组 Tier B 多部件刚体拆层 Rig（覆盖 30 个 `FluentIcon` 与 13 个 `DuotonePreset` 变体）
+//!    及 Tier C 核心解析形变预设，其余图标经全量 `default_motion_profile()` 语义路由至差异化 Tier A 动效。
 //! 3. **受限声明式 `CustomIconRig`**：面向 Facade 开放有限多图层刚体轨迹参数，不包含任何
 //!    函数指针、闭包或无界循环构造入口。
 
@@ -1757,7 +1757,7 @@ pub const RIG_LAYERS: LayeredRigSpec = LayeredRigSpec {
 impl FluentIcon {
     /// 编译期零堆分配静态查询当前图标是否注册了专属 M3/Tier B/Tier C 动效 Rig。
     ///
-    /// - 返回 `Some(IconMotionRig::Layered(..))`：命中 26 组 Tier B 多部件刚体拆层 Rig；
+    /// - 返回 `Some(IconMotionRig::Layered(..))`：命中 26 组内置 Tier B 多部件刚体拆层 Rig（覆盖 30 个 `FluentIcon` 与 13 个 `DuotonePreset` 变体）；
     /// - 返回 `Some(IconMotionRig::Analytic(..))`：命中 Tier C 核心解析形变预设；
     /// - 返回 `None`：在允许动效的槽位中平滑路由至 [`Self::default_motion_profile`] Tier A 语义动效。
     #[must_use]

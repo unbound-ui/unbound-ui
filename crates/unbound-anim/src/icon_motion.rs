@@ -335,18 +335,34 @@ impl IconMotionProfile {
                 rotation_deg: direction.sign() * 360.0 * p,
                 overshoot: 0.0,
             },
-            Self::HalfTurn { direction } => IconMotionSample {
-                translate_dp: Vec2::ZERO,
-                scale_xy: Vec2::ONE,
-                rotation_deg: direction.sign() * 180.0 * p,
-                overshoot: 0.0,
-            },
-            Self::QuarterTurn { direction } => IconMotionSample {
-                translate_dp: Vec2::ZERO,
-                scale_xy: Vec2::ONE,
-                rotation_deg: direction.sign() * 90.0 * p,
-                overshoot: 0.0,
-            },
+            Self::HalfTurn { direction } => {
+                if p >= 1.0 {
+                    IconMotionSample::IDENTITY
+                } else {
+                    // 单程悬停半转采用正弦往返包络，p=0.5 抵达 ±180° 峰值并在 p=0.0/1.0 平滑归零，避免末帧硬闪回 0°。
+                    let envelope = (std::f32::consts::PI * p).sin();
+                    IconMotionSample {
+                        translate_dp: Vec2::ZERO,
+                        scale_xy: Vec2::ONE,
+                        rotation_deg: direction.sign() * 180.0 * envelope,
+                        overshoot: 0.0,
+                    }
+                }
+            }
+            Self::QuarterTurn { direction } => {
+                if p >= 1.0 {
+                    IconMotionSample::IDENTITY
+                } else {
+                    // 单程悬停四分之一转采用正弦往返包络，p=0.5 抵达 ±90° 峰值并在 p=0.0/1.0 平滑归零，避免末帧硬闪回 0°。
+                    let envelope = (std::f32::consts::PI * p).sin();
+                    IconMotionSample {
+                        translate_dp: Vec2::ZERO,
+                        scale_xy: Vec2::ONE,
+                        rotation_deg: direction.sign() * 90.0 * envelope,
+                        overshoot: 0.0,
+                    }
+                }
+            }
             Self::Wiggle => {
                 if p >= 1.0 {
                     IconMotionSample::IDENTITY
@@ -3314,17 +3330,45 @@ mod tests {
         assert_eq!(cw_spin.rotation_deg, 360.0);
         assert_eq!(ccw_spin.rotation_deg, -360.0);
 
-        let ccw_half = IconMotionProfile::HalfTurn {
+        let ccw_half_profile = IconMotionProfile::HalfTurn {
             direction: RotationDirection::CounterClockwise,
-        }
-        .evaluate(1.0, IconMotionTier::M3);
-        assert_eq!(ccw_half.rotation_deg, -180.0);
+        };
+        assert_eq!(
+            ccw_half_profile.evaluate(0.0, IconMotionTier::M3),
+            IconMotionSample::IDENTITY
+        );
+        assert!(
+            (ccw_half_profile
+                .evaluate(0.5, IconMotionTier::M3)
+                .rotation_deg
+                + 180.0)
+                .abs()
+                < 1e-4
+        );
+        assert_eq!(
+            ccw_half_profile.evaluate(1.0, IconMotionTier::M3),
+            IconMotionSample::IDENTITY
+        );
 
-        let cw_quarter = IconMotionProfile::QuarterTurn {
+        let cw_quarter_profile = IconMotionProfile::QuarterTurn {
             direction: RotationDirection::Clockwise,
-        }
-        .evaluate(1.0, IconMotionTier::M2);
-        assert_eq!(cw_quarter.rotation_deg, 90.0);
+        };
+        assert_eq!(
+            cw_quarter_profile.evaluate(0.0, IconMotionTier::M2),
+            IconMotionSample::IDENTITY
+        );
+        assert!(
+            (cw_quarter_profile
+                .evaluate(0.5, IconMotionTier::M2)
+                .rotation_deg
+                - 90.0)
+                .abs()
+                < 1e-4
+        );
+        assert_eq!(
+            cw_quarter_profile.evaluate(1.0, IconMotionTier::M2),
+            IconMotionSample::IDENTITY
+        );
 
         // 四向轻推符号正确且 M0 恒归零
         for (dir, expected_sign) in [

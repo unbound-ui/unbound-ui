@@ -336,24 +336,57 @@ pub const fn icon_motion_action(
     let is_custom_rig = matches!(source, IconSource::Rig(_));
     let is_hover_spin = is_hover_one_shot_spin_rig(source);
     let is_m3 = is_m3_hover_motion_rig(source);
-    let playback = if is_custom_rig || is_hover_spin {
-        OneShotPlayback::PlayOnce
-    } else {
-        OneShotPlayback::PingPong
-    };
-    let duration = if is_custom_rig || is_hover_spin {
-        DurationToken::Medium
+    let (playback, duration, easing) = if is_custom_rig || is_hover_spin {
+        (
+            OneShotPlayback::PlayOnce,
+            DurationToken::Medium,
+            EasingToken::FastOutSlowIn,
+        )
     } else if is_m3 {
-        DurationToken::Short
+        (
+            OneShotPlayback::PingPong,
+            DurationToken::Short,
+            EasingToken::FastOutSlowIn,
+        )
+    } else if matches!(override_mode, IconMotionOverride::Default) {
+        let default_profile = match source {
+            IconSource::Fluent { icon, .. } => Some(icon.default_motion_profile()),
+            IconSource::Duotone(preset) => Some(preset.default_motion_profile()),
+            _ => None,
+        };
+        match default_profile {
+            Some(profile) => match profile.default_spec() {
+                IconMotionSpec::OneShot {
+                    playback,
+                    duration,
+                    easing,
+                    ..
+                } => (playback, duration, easing),
+                _ => (
+                    OneShotPlayback::PingPong,
+                    DurationToken::Quick,
+                    EasingToken::FastOutSlowIn,
+                ),
+            },
+            None => (
+                OneShotPlayback::PingPong,
+                DurationToken::Quick,
+                EasingToken::FastOutSlowIn,
+            ),
+        }
     } else {
-        DurationToken::Quick
+        (
+            OneShotPlayback::PingPong,
+            DurationToken::Quick,
+            EasingToken::FastOutSlowIn,
+        )
     };
     let spec = IconMotionSpec::OneShot {
         category: MotionCategory::Decorative,
         trigger,
         playback,
         duration,
-        easing: EasingToken::FastOutSlowIn,
+        easing,
         enter_delay,
         cooldown: CooldownToken::Standard,
         interrupt: InterruptPolicy::FinishCurrent,
@@ -1921,8 +1954,8 @@ mod tests {
         };
 
         let rect = Rect::new(0.0, 0.0, 32.0, 32.0);
-        // 1. 标准交互按钮统一 M3 封顶，精选动作/双色/自定义 Rig 放行 M3
-        let normal_desc = IconButtonDesc::new(FluentIcon::Home, "Home").with_rect(rect);
+        // 1. 标准交互按钮统一 M3 封顶，默认按 `default_motion_profile()` 派生生命周期
+        let normal_desc = IconButtonDesc::new(FluentIcon::MoreHorizontal, "More").with_rect(rect);
         let normal_out = emit_icon_button(1, &normal_desc, ControlState::default());
         let normal_binding = normal_out.icons[0]
             .motion_slot
@@ -1936,6 +1969,22 @@ mod tests {
                 ..
             }
         ));
+
+        // Home 默认走 Bounce（首尾归零单程包络 -> PlayOnce），RotateCcw 默认走 Spin CCW（PlayOnce）
+        for icon in [FluentIcon::Home, FluentIcon::RotateCcw] {
+            let desc = IconButtonDesc::new(icon, "Action").with_rect(rect);
+            let out = emit_icon_button(11, &desc, ControlState::default());
+            let binding = out.icons[0].motion_slot.expect("default profile binding");
+            assert_eq!(binding.max_tier(), IconMotionTier::M3);
+            assert!(matches!(
+                binding.spec,
+                IconMotionSpec::OneShot {
+                    trigger: OneShotTrigger::HoverEnter,
+                    playback: OneShotPlayback::PlayOnce,
+                    ..
+                }
+            ));
+        }
 
         let settings_desc = IconButtonDesc::new(FluentIcon::Settings, "Settings").with_rect(rect);
         let settings_out = emit_icon_button(2, &settings_desc, ControlState::default());

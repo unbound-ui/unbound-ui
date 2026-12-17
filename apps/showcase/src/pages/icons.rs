@@ -6,9 +6,9 @@ use std::sync::Arc;
 use crate::widgets::{self, ButtonVariant};
 use accesskit::Role;
 use unbound_anim::{
-    CategoryMotionPolicy, EasingToken, FlipAxis, IconMotionOverride, IconMotionProfile,
-    IconMotionSlot, IconMotionTier, MAX_CONCURRENT_HOVER_ICONS, MotionCategory, MotionPolicy,
-    NudgeDirection, RotationDirection, SemanticIconMotion,
+    CategoryMotionPolicy, EasingToken, EnterDelayToken, FlipAxis, IconMotionOverride,
+    IconMotionProfile, IconMotionSlot, IconMotionTier, MAX_CONCURRENT_HOVER_ICONS, MotionCategory,
+    MotionPolicy, NudgeDirection, RotationDirection, SemanticIconMotion,
 };
 use unbound_icons::{
     AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, CustomIconRig, CustomIconRigLayer,
@@ -20,6 +20,7 @@ use unbound_icons::{
 };
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
+use unbound_widgets::shell::icon_motion_action;
 use unbound_widgets::{AppBarButtonDesc, IconMotionBinding, emit_app_bar_button};
 
 /// `PageId::Icons`「Icon Motion（图标交互微动效）」专题卡片索引（ADR-0134）。
@@ -295,7 +296,7 @@ canvas.control_output(node, &out);"#,
     // 11. Icon Motion（图标交互微动效：M0-M4 克制矩阵、Tier A 预设族、扩编 Tier B Rig、双色动效与自定义 Rig）
     ExampleDef::new(
         "11. Icon Motion (Tier A Profiles, Expanded Tier B Rigs, Duotone & CustomIconRig)",
-        "End-to-end showcase of ADR-0134 icon micro-interactions: M0-M4 restraint matrix, Tier A motion profiles (Spin/Turn/Nudge/Flip/Wiggle/Bounce/Pulse), upgraded Sort & 18 Tier B multi-part rigs, first-class DuotonePreset motion, CustomIconRig builder (keyframes + opacity_mul), 50-row anti-sweep stress test (cap <= 4), and F12 GPU Damage overlay.",
+        "End-to-end showcase of ADR-0134 icon micro-interactions: M0-M4 restraint matrix, Tier A motion profiles (Spin/Turn/Nudge/Flip/Wiggle/Bounce/Pulse), upgraded Sort & 18 featured Tier B multi-part rigs (out of 26 built-in), first-class DuotonePreset motion, CustomIconRig builder (keyframes + opacity_mul), 50-row anti-sweep stress test (cap <= 4), and F12 GPU Damage overlay.",
         &["unbound-anim", "unbound-icons", "unbound-widgets", "unbound-app"],
         r#"let rig = CustomIconRig::builder()
     .with_layer(CustomIconRigLayer::from_path(frame).with_motion(
@@ -2054,15 +2055,20 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             24.0,
             24.0,
         );
-        let binding = IconMotionBinding::new(
+        let duotone_src = IconSource::Duotone(*preset);
+        let binding = icon_motion_action(
             0,
-            IconMotionSlot::new(IconMotionTier::M3),
-            SemanticIconMotion::SemanticRig.default_spec(),
+            &duotone_src,
+            None,
+            EnterDelayToken::Micro,
+            false,
+            false,
+            IconMotionOverride::Default,
         );
         ctx.canvas.icon_with_motion(
             node,
             icon_r,
-            &IconSource::Duotone(*preset),
+            &duotone_src,
             IconRenderOptions::new(Token::ICON_PRIMARY)
                 .with_accent(Token::ICON_ACCENT)
                 .with_size(22.0)
@@ -2125,10 +2131,14 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         );
         let icon_r = Rect::new(card.origin.x + 14.0, card.origin.y + 27.0, 36.0, 36.0);
         let custom_src = IconSource::Rig(Arc::new(custom_showcase_beacon_rig()));
-        let binding = IconMotionBinding::new(
+        let binding = icon_motion_action(
             0,
-            IconMotionSlot::new(IconMotionTier::M3),
-            SemanticIconMotion::SemanticRig.default_spec(),
+            &custom_src,
+            None,
+            EnterDelayToken::Micro,
+            false,
+            false,
+            IconMotionOverride::Default,
         );
         ctx.canvas.icon_with_motion(
             node,
