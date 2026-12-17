@@ -128,6 +128,14 @@ pub enum DurationToken {
     PageDrillIn,
     /// 280 ms：主题切换与全局大面积平滑过渡。
     Slow,
+    /// 240 ms：M2 图标微交互与轻柔单程回落（ADR-0134）。
+    Gentle,
+    /// 320 ms：M3 常规语义 Rig 与表现力状态形变（ADR-0134）。
+    Moderate,
+    /// 400 ms：M3 整圈旋转与多段关键帧自定义 Rig 基线（ADR-0134）。
+    Expressive,
+    /// 480 ms：M3/M4 复杂多段或摇摆图标微动效上限（ADR-0134）。
+    Long,
 }
 
 impl DurationToken {
@@ -145,6 +153,10 @@ impl DurationToken {
             Self::PageEntrance => 220,
             Self::PageDrillIn => 250,
             Self::Slow => 280,
+            Self::Gentle => 240,
+            Self::Moderate => 320,
+            Self::Expressive => 400,
+            Self::Long => 480,
         }
     }
 
@@ -162,6 +174,10 @@ impl DurationToken {
             Self::PageEntrance => 0.22,
             Self::PageDrillIn => 0.25,
             Self::Slow => 0.28,
+            Self::Gentle => 0.24,
+            Self::Moderate => 0.32,
+            Self::Expressive => 0.40,
+            Self::Long => 0.48,
         }
     }
 
@@ -169,6 +185,47 @@ impl DurationToken {
     #[must_use]
     pub fn effective_secs_for(self, policy: MotionPolicy, category: MotionCategory) -> f32 {
         policy.effective_duration_for(category, self)
+    }
+}
+
+/// 持续循环动画周期令牌（秒级语义档位，专供 `AmbientLoop`，与离散 [`DurationToken`] 类型隔离）。
+///
+/// 在编译期阻止 `OneShot` 离散微动效误绑秒级循环周期，同时受 [`MotionPolicy::speed_scale`] 等比缩放。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LoopCycleToken {
+    /// 1200 ms：标准持续加载/同步旋转周期（对齐 ADR-0134 1.0–1.5s，用于 `ActiveSpin`）。
+    Standard,
+    /// 1500 ms：舒缓驻留呼吸周期（用于 `HoverDwellPulse`）。
+    Gentle,
+    /// 1800 ms：缓速呼吸或减弱动效降速循环周期。
+    SlowBreath,
+}
+
+impl LoopCycleToken {
+    /// 基准循环周期（毫秒）。
+    #[must_use]
+    pub const fn millis(self) -> u32 {
+        match self {
+            Self::Standard => 1200,
+            Self::Gentle => 1500,
+            Self::SlowBreath => 1800,
+        }
+    }
+
+    /// 基准循环周期（秒）。
+    #[must_use]
+    pub const fn secs(self) -> f32 {
+        match self {
+            Self::Standard => 1.2,
+            Self::Gentle => 1.5,
+            Self::SlowBreath => 1.8,
+        }
+    }
+
+    /// 在给定 [`MotionPolicy`] 与指定 [`MotionCategory`] 下的生效循环周期（秒）。
+    #[must_use]
+    pub fn effective_secs_for(self, policy: MotionPolicy, category: MotionCategory) -> f32 {
+        policy.effective_loop_cycle_for(category, self)
     }
 }
 
@@ -525,6 +582,26 @@ impl MotionPolicy {
             return 0.0;
         }
         duration.secs() / self.category(category).clamped_speed_scale()
+    }
+
+    /// 计算持续循环周期令牌在指定动效分类下的生效周期（秒）。
+    #[must_use]
+    pub fn effective_loop_cycle_for(self, category: MotionCategory, cycle: LoopCycleToken) -> f32 {
+        self.effective_loop_cycle_for_with_essential(category, cycle, false)
+    }
+
+    /// 计算持续循环周期令牌在指定动效分类（含 `essential` 标记）下的生效周期（秒）。
+    #[must_use]
+    pub fn effective_loop_cycle_for_with_essential(
+        self,
+        category: MotionCategory,
+        cycle: LoopCycleToken,
+        essential: bool,
+    ) -> f32 {
+        if self.should_snap_for(category, essential) {
+            return 0.0;
+        }
+        cycle.secs() / self.category(category).clamped_speed_scale()
     }
 }
 
@@ -1133,5 +1210,81 @@ mod tests {
                 prev = v;
             }
         }
+    }
+
+    #[test]
+    fn duration_token_preserves_existing_values_and_adds_icon_long_tiers() {
+        // 既有 ADR-0037 档位数值零改动
+        assert_eq!(DurationToken::Instant.millis(), 0);
+        assert_eq!(DurationToken::Quick.millis(), 90);
+        assert_eq!(DurationToken::Short.millis(), 120);
+        assert_eq!(DurationToken::PopupSlide.millis(), 150);
+        assert_eq!(DurationToken::PanelCollapse.millis(), 160);
+        assert_eq!(DurationToken::Medium.millis(), 180);
+        assert_eq!(DurationToken::PageSlide.millis(), 200);
+        assert_eq!(DurationToken::PageEntrance.millis(), 220);
+        assert_eq!(DurationToken::PageDrillIn.millis(), 250);
+        assert_eq!(DurationToken::Slow.millis(), 280);
+
+        // 新增离散长档位
+        assert_eq!(DurationToken::Gentle.millis(), 240);
+        assert_eq!(DurationToken::Moderate.millis(), 320);
+        assert_eq!(DurationToken::Expressive.millis(), 400);
+        assert_eq!(DurationToken::Long.millis(), 480);
+        assert!((DurationToken::Gentle.secs() - 0.24).abs() < 1e-6);
+        assert!((DurationToken::Moderate.secs() - 0.32).abs() < 1e-6);
+        assert!((DurationToken::Expressive.secs() - 0.40).abs() < 1e-6);
+        assert!((DurationToken::Long.secs() - 0.48).abs() < 1e-6);
+    }
+
+    #[test]
+    fn loop_cycle_token_scales_with_motion_policy_speed_scale() {
+        assert_eq!(LoopCycleToken::Standard.millis(), 1200);
+        assert_eq!(LoopCycleToken::Gentle.millis(), 1500);
+        assert_eq!(LoopCycleToken::SlowBreath.millis(), 1800);
+
+        let normal = MotionPolicy::normal();
+        assert!(
+            (LoopCycleToken::Standard.effective_secs_for(normal, MotionCategory::Decorative) - 1.2)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (LoopCycleToken::Gentle.effective_secs_for(normal, MotionCategory::Decorative) - 1.5)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (LoopCycleToken::SlowBreath.effective_secs_for(normal, MotionCategory::Decorative)
+                - 1.8)
+                .abs()
+                < 1e-6
+        );
+
+        // 0.05x 慢放等比展开为 24s，2.0x 倍速压缩为 0.6s
+        let slow = MotionPolicy::new(false, 0.05);
+        assert!(
+            (LoopCycleToken::Standard.effective_secs_for(slow, MotionCategory::Decorative) - 24.0)
+                .abs()
+                < 1e-4
+        );
+        let fast = MotionPolicy::new(false, 2.0);
+        assert!(
+            (LoopCycleToken::Standard.effective_secs_for(fast, MotionCategory::Decorative) - 0.6)
+                .abs()
+                < 1e-5
+        );
+
+        // 关闭或减弱动效下归零
+        assert_eq!(
+            LoopCycleToken::Standard
+                .effective_secs_for(MotionPolicy::disabled(), MotionCategory::Decorative),
+            0.0
+        );
+        assert_eq!(
+            LoopCycleToken::Standard
+                .effective_secs_for(MotionPolicy::reduced(), MotionCategory::Decorative),
+            0.0
+        );
     }
 }
