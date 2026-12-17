@@ -51,6 +51,8 @@ pub const TEXT_INPUT_NARROW_WIDTH_THRESHOLD: f32 = 96.0;
 pub const TEXT_INPUT_NARROW_PADDING: f32 = 6.0;
 /// 默认输入框光标闪烁半周期（毫秒），对齐常见桌面平台的 530ms 标准节拍。
 pub const DEFAULT_CARET_BLINK_MS: u64 = 530;
+/// 未指定显式宽度时文本输入框的稳定默认宽度（`200px`，ADR-0141 Zero Layout Shift 契约）。
+pub const TEXT_INPUT_DEFAULT_WIDTH: f32 = 200.0;
 
 /// 计算指定时刻的光标闪烁可见性。
 ///

@@ -39,6 +39,14 @@ pub const SELECT_HIGHLIGHT_INSET_Y: f32 = 2.5;
 pub const SELECT_TEXT_INSET: f32 = 14.0;
 /// ComboBox 浮层与视口边缘之间的安全边距。
 pub const SELECT_POPUP_MARGIN: f32 = 8.0;
+/// 通用下拉选择框触发器最小固有宽度（`FitLongestClamped` 下限，ADR-0141）。
+pub const SELECT_MIN_WIDTH: f32 = 140.0;
+/// 通用下拉选择框触发器最大固有宽度（`FitLongestClamped` 上限，ADR-0141）。
+pub const SELECT_MAX_WIDTH: f32 = 260.0;
+/// 触发器文本水平 chrome 开销（左内边距 12px + 右侧箭头安全区 28px = 40px）。
+pub const SELECT_TRIGGER_CHROME_X: f32 = 40.0;
+/// 下拉弹层选项行的水平 chrome 开销（左右高亮内缩 + 文本内边距 + 8px 呼吸余量 = 42px）。
+pub const SELECT_POPUP_CHROME_X: f32 = (SELECT_HIGHLIGHT_INSET_X + SELECT_TEXT_INSET) * 2.0 + 8.0;
 const CHEVRON_HALF_WIDTH: f32 = 4.0;
 /// 展开箭头的半高。
 ///
@@ -126,6 +134,13 @@ impl SelectDesc {
         self
     }
 
+    /// 显式设置触发器宽度（描述符显式宽度，优先级高于内置 `FitLongestClamped` 策略）。
+    #[must_use]
+    pub const fn with_width(mut self, width: f32) -> Self {
+        self.rect.size.x = width;
+        self
+    }
+
     /// 设置未选中时显示的占位文本。
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: impl Into<String>) -> Self {
@@ -183,17 +198,88 @@ impl SelectDesc {
         }
     }
 
-    /// 打开下拉列表时对应的菜单描述符。
+    /// 使用真实文本测量遍历全部选项，返回最长选项文本的逻辑宽度（逻辑像素）。
+    ///
+    /// 彻底废除 UTF-8 字节长度（`s.len()`）误判，供弹层宽度解耦与宿主弹出链路复用。
+    #[must_use]
+    pub fn measure_longest_option_width(
+        &self,
+        text_ctx: &mut crate::ergonomics::TextCtx<'_>,
+    ) -> f32 {
+        self.options
+            .iter()
+            .map(|opt| text_ctx.measure_line(opt, 14.0, 400).x)
+            .fold(0.0_f32, f32::max)
+    }
+
+    /// 使用真实文本测量遍历全部选项与占位文本，返回触发器候选显示文本的最大逻辑宽度。
+    #[must_use]
+    pub fn measure_longest_display_width(
+        &self,
+        text_ctx: &mut crate::ergonomics::TextCtx<'_>,
+    ) -> f32 {
+        self.options
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(self.placeholder.as_str()))
+            .map(|s| text_ctx.measure_line(s, 14.0, 400).x)
+            .fold(0.0_f32, f32::max)
+    }
+
+    /// 计算解耦后的下拉弹层宽度：`max(trigger_w, longest_option_measured + popup_chrome_x).min(viewport_safe_w)`。
+    ///
+    /// 当 `measured_option_width <= 0.0`（如无 `TextCtx` 的纯几何路径）时退化为 `trigger_w.min(viewport_safe_w)`。
+    #[must_use]
+    pub fn resolved_popup_width(&self, measured_option_width: f32, viewport: Rect) -> f32 {
+        let trigger_w = self.rect.width().max(0.0);
+        let content_w = if measured_option_width.is_finite() && measured_option_width > 0.0 {
+            measured_option_width.ceil() + SELECT_POPUP_CHROME_X
+        } else {
+            0.0
+        };
+        let desired = trigger_w.max(content_w);
+        let viewport_safe_w = (viewport.width() - SELECT_POPUP_MARGIN * 2.0).max(0.0);
+        if viewport_safe_w > 0.0 {
+            desired.min(viewport_safe_w)
+        } else {
+            desired
+        }
+    }
+
+    /// 根据弹层宽度与视口右安全边距决定水平对齐方向：
+    /// 弹层宽于触发器且向右延展会越界时，优先右缘对齐触发器向左延展（[`Placement::BottomEnd`]）。
+    #[must_use]
+    pub fn popup_placement_for_width(&self, popup_width: f32, viewport: Rect) -> Placement {
+        let safe_right = viewport.max().x - SELECT_POPUP_MARGIN;
+        if popup_width > self.rect.width() && self.rect.origin.x + popup_width > safe_right {
+            Placement::BottomEnd
+        } else {
+            Placement::BottomStart
+        }
+    }
+
+    /// 打开下拉列表时对应的菜单描述符（无 `TextCtx` 纯几何兼容入口）。
     ///
     /// 定位遵循 WinUI ComboBox：弹层不是贴在输入框下方，而是让当前选中项压住
     /// 触发器（见 [`place_combo_popup`]）；行高固定为 [`SELECT_ROW_HEIGHT`]，
     /// 选中项同时带 `selected` 标记，菜单发射器会在其左侧画 3px 强调条。
     #[must_use]
     pub fn menu(&self, state: &SelectState, viewport: Rect) -> crate::menu::MenuDesc {
-        let size = Vec2::new(
-            self.rect.width(),
-            self.options.len() as f32 * SELECT_ROW_HEIGHT,
-        );
+        self.menu_with_measured_width(state, viewport, 0.0)
+    }
+
+    /// 打开下拉列表时对应的菜单描述符，并传入最长选项实测文本宽度以解耦弹层宽度。
+    ///
+    /// 当弹层宽于触发器且向右延展越界时，优先右缘对齐触发器向左延展并受视口安全边距钳制。
+    #[must_use]
+    pub fn menu_with_measured_width(
+        &self,
+        state: &SelectState,
+        viewport: Rect,
+        measured_option_width: f32,
+    ) -> crate::menu::MenuDesc {
+        let width = self.resolved_popup_width(measured_option_width, viewport);
+        let size = Vec2::new(width, self.options.len() as f32 * SELECT_ROW_HEIGHT);
         let safe_h = (viewport.height() - SELECT_POPUP_MARGIN * 2.0).max(0.0);
         let placed = if size.y <= safe_h + f32::EPSILON {
             place_combo_popup(
@@ -207,12 +293,13 @@ impl SelectDesc {
             )
         } else {
             let min_h = (SELECT_ROW_HEIGHT * 3.0).min(size.y);
+            let placement = self.popup_placement_for_width(size.x, viewport);
             place_adaptive_popup(
                 self.rect,
                 size,
                 Vec2::new(size.x, min_h),
                 viewport,
-                Placement::BottomStart,
+                placement,
                 SELECT_POPUP_MARGIN,
             )
             .rect
@@ -238,6 +325,18 @@ impl SelectDesc {
         menu.viewport = Some(viewport);
         menu.clamp_height();
         menu
+    }
+
+    /// 使用 [`crate::ergonomics::TextCtx`] 实时测量最长选项宽度并构建解耦宽度的下拉菜单描述符。
+    #[must_use]
+    pub fn menu_with_text_ctx(
+        &self,
+        state: &SelectState,
+        viewport: Rect,
+        text_ctx: &mut crate::ergonomics::TextCtx<'_>,
+    ) -> crate::menu::MenuDesc {
+        let measured = self.measure_longest_option_width(text_ctx);
+        self.menu_with_measured_width(state, viewport, measured)
     }
 
     /// 使用 [`SearchMatcher`] 按查询词过滤选项，返回 `(原始索引, 标签, 匹配结果)` 列表。
@@ -285,7 +384,7 @@ impl SelectDesc {
             .collect()
     }
 
-    /// 构建带搜索过滤结果的下拉菜单描述符。
+    /// 构建带搜索过滤结果的下拉菜单描述符（无 `TextCtx` 纯几何兼容入口）。
     #[must_use]
     pub fn filtered_menu(
         &self,
@@ -293,12 +392,25 @@ impl SelectDesc {
         search: &SearchBoxState,
         viewport: Rect,
     ) -> crate::menu::MenuDesc {
+        self.filtered_menu_with_measured_width(state, search, viewport, 0.0)
+    }
+
+    /// 构建带搜索过滤结果的下拉菜单描述符，并传入最长选项实测文本宽度。
+    #[must_use]
+    pub fn filtered_menu_with_measured_width(
+        &self,
+        state: &SelectState,
+        search: &SearchBoxState,
+        viewport: Rect,
+        measured_option_width: f32,
+    ) -> crate::menu::MenuDesc {
         if !self.searchable || search.query().trim().is_empty() {
-            return self.menu(state, viewport);
+            return self.menu_with_measured_width(state, viewport, measured_option_width);
         }
         let filtered = self.filtered_options(search.query());
         let row_count = filtered.len().max(1);
-        let size = Vec2::new(self.rect.width(), row_count as f32 * SELECT_ROW_HEIGHT);
+        let width = self.resolved_popup_width(measured_option_width, viewport);
+        let size = Vec2::new(width, row_count as f32 * SELECT_ROW_HEIGHT);
         let selected_pos = state
             .selected
             .and_then(|sel| filtered.iter().position(|(idx, _, _)| *idx == sel));
@@ -315,12 +427,13 @@ impl SelectDesc {
             )
         } else {
             let min_h = (SELECT_ROW_HEIGHT * 3.0).min(size.y);
+            let placement = self.popup_placement_for_width(size.x, viewport);
             place_adaptive_popup(
                 self.rect,
                 size,
                 Vec2::new(size.x, min_h),
                 viewport,
-                Placement::BottomStart,
+                placement,
                 SELECT_POPUP_MARGIN,
             )
             .rect
@@ -344,6 +457,19 @@ impl SelectDesc {
         menu.viewport = Some(viewport);
         menu.clamp_height();
         menu
+    }
+
+    /// 使用 [`crate::ergonomics::TextCtx`] 实时测量并构建带搜索过滤结果的下拉菜单描述符。
+    #[must_use]
+    pub fn filtered_menu_with_text_ctx(
+        &self,
+        state: &SelectState,
+        search: &SearchBoxState,
+        viewport: Rect,
+        text_ctx: &mut crate::ergonomics::TextCtx<'_>,
+    ) -> crate::menu::MenuDesc {
+        let measured = self.measure_longest_option_width(text_ctx);
+        self.filtered_menu_with_measured_width(state, search, viewport, measured)
     }
 
     /// 构建可搜索下拉共享 [`crate::input_dropdown::InputDropdownDesc`]，供真实布局、渲染与 FLIP 快照共用单一事实源。

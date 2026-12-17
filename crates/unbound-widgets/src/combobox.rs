@@ -63,6 +63,14 @@ pub const COMBO_ROW: f32 = 32.0;
 pub const COMBO_PADDING: f32 = 2.0;
 /// 触发器圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const COMBO_RADIUS: f32 = 4.0;
+/// 通用组合框触发器最小固有宽度（与 [`crate::select::SELECT_MIN_WIDTH`] 共享 `140px`，ADR-0141）。
+pub const COMBO_MIN_WIDTH: f32 = crate::select::SELECT_MIN_WIDTH;
+/// 通用组合框触发器最大固有宽度（与 [`crate::select::SELECT_MAX_WIDTH`] 共享 `260px`，ADR-0141）。
+pub const COMBO_MAX_WIDTH: f32 = crate::select::SELECT_MAX_WIDTH;
+/// 组合框触发器文本水平 chrome 开销（左内边距 12px + 右侧箭头安全区 28px = 40px）。
+pub const COMBO_TRIGGER_CHROME_X: f32 = crate::select::SELECT_TRIGGER_CHROME_X;
+/// 组合框弹出列表水平 chrome 开销（左右文本内边距 24px + 8px 呼吸余量 = 32px）。
+pub const COMBO_POPUP_CHROME_X: f32 = 32.0;
 
 /// 弹出层圆角半径。对齐 WinUI `OverlayCornerRadius = 8`。
 const COMBO_POPUP_RADIUS: f32 = 8.0;
@@ -134,36 +142,170 @@ impl ComboboxDesc {
         self
     }
 
-    /// 当前选项数量对应的弹出列表自然尺寸（仅在显式指定 `max_visible` 时截断行数）。
+    /// 显式设置触发器宽度（描述符显式宽度，优先级高于内置 `FitLongestClamped` 策略）。
+    #[must_use]
+    pub const fn with_width(mut self, width: f32) -> Self {
+        self.rect.size.x = width;
+        self
+    }
+
+    /// 触发器文本可用矩形（扣除左侧 12px 内边距与右侧 28px 下拉箭头区，防止长文本压盖箭头）。
+    #[must_use]
+    pub fn text_rect(&self) -> Rect {
+        Rect::new(
+            self.rect.origin.x + 12.0,
+            self.rect.origin.y,
+            (self.rect.width() - COMBO_TRIGGER_CHROME_X).max(0.0),
+            self.rect.height(),
+        )
+    }
+
+    /// 使用真实文本测量遍历全部选项标签，返回最长选项文本的逻辑宽度。
+    #[must_use]
+    pub fn measure_longest_option_width(
+        &self,
+        text_ctx: &mut crate::ergonomics::TextCtx<'_>,
+    ) -> f32 {
+        self.items
+            .iter()
+            .map(|item| text_ctx.measure_line(&item.label, 13.0, 400).x)
+            .fold(0.0_f32, f32::max)
+    }
+
+    /// 使用真实文本测量遍历全部选项标签与占位文本，返回触发器候选显示文本的最大逻辑宽度。
+    #[must_use]
+    pub fn measure_longest_display_width(
+        &self,
+        text_ctx: &mut crate::ergonomics::TextCtx<'_>,
+    ) -> f32 {
+        self.items
+            .iter()
+            .map(|item| item.label.as_str())
+            .chain(std::iter::once(self.placeholder.as_str()))
+            .map(|s| text_ctx.measure_line(s, 13.0, 400).x)
+            .fold(0.0_f32, f32::max)
+    }
+
+    /// 计算解耦后的弹出列表宽度：`max(trigger_w, longest_option_measured + popup_chrome_x).min(viewport_safe_w)`。
+    ///
+    /// 当 `measured_option_width <= 0.0`（无 `TextCtx` 纯几何路径）时退化为 `trigger_w.min(viewport_safe_w)`。
+    #[must_use]
+    pub fn resolved_popup_width(&self, measured_option_width: f32, viewport: Rect) -> f32 {
+        let trigger_w = self.rect.size.x.max(0.0);
+        let content_w = if measured_option_width.is_finite() && measured_option_width > 0.0 {
+            measured_option_width.ceil() + COMBO_POPUP_CHROME_X
+        } else {
+            0.0
+        };
+        let desired = trigger_w.max(content_w);
+        let viewport_safe_w = (viewport.width() - TOOLTIP_VIEWPORT_MARGIN * 2.0).max(0.0);
+        if viewport_safe_w > 0.0 {
+            desired.min(viewport_safe_w)
+        } else {
+            desired
+        }
+    }
+
+    /// 根据弹层宽度与视口右安全边距决定水平对齐方向：
+    /// 弹层宽于触发器且向右延展会越界时，优先右缘对齐触发器向左延展（[`Placement::BottomEnd`]）。
+    #[must_use]
+    pub fn popup_placement_for_width(&self, popup_width: f32, viewport: Rect) -> Placement {
+        let safe_right = viewport.max().x - TOOLTIP_VIEWPORT_MARGIN;
+        if popup_width > self.rect.size.x && self.rect.origin.x + popup_width > safe_right {
+            Placement::BottomEnd
+        } else {
+            Placement::BottomStart
+        }
+    }
+
+    /// 当前选项数量对应的弹出列表自然尺寸（无 `TextCtx` 纯几何兼容入口）。
     #[must_use]
     pub fn popup_size(&self) -> Vec2 {
+        self.popup_size_with_measured_width(0.0)
+    }
+
+    /// 当前选项数量对应的弹出列表自然尺寸，并传入最长选项实测文本宽度。
+    #[must_use]
+    pub fn popup_size_with_measured_width(&self, measured_option_width: f32) -> Vec2 {
         let count = match self.max_visible {
             Some(limit) => self.items.len().min(limit.max(1)),
             None => self.items.len(),
         };
         let rows = count as f32;
-        Vec2::new(self.rect.size.x, rows * COMBO_ROW + COMBO_PADDING * 2.0)
+        let content_w = if measured_option_width.is_finite() && measured_option_width > 0.0 {
+            measured_option_width.ceil() + COMBO_POPUP_CHROME_X
+        } else {
+            0.0
+        };
+        Vec2::new(
+            self.rect.size.x.max(content_w),
+            rows * COMBO_ROW + COMBO_PADDING * 2.0,
+        )
     }
 
-    /// 按窗口可用高度自适应放置弹出列表，返回含最终落位方向的完整 [`PlacedPopup`]。
+    /// 按窗口可用高度自适应放置弹出列表（无 `TextCtx` 纯几何兼容入口）。
     #[must_use]
     pub fn placed_popup(&self, viewport: Rect) -> PlacedPopup {
-        let natural = self.popup_size();
+        self.placed_popup_with_measured_width(viewport, 0.0)
+    }
+
+    /// 按窗口可用高度自适应放置弹出列表，并传入最长选项实测文本宽度以解耦弹层宽度与靠右防越界。
+    #[must_use]
+    pub fn placed_popup_with_measured_width(
+        &self,
+        viewport: Rect,
+        measured_option_width: f32,
+    ) -> PlacedPopup {
+        let natural = self.popup_size_with_measured_width(measured_option_width);
+        let width = self.resolved_popup_width(measured_option_width, viewport);
         let min_h = (COMBO_ROW * 3.0 + COMBO_PADDING * 2.0).min(natural.y);
+        let placement = self.popup_placement_for_width(width, viewport);
         place_adaptive_popup(
             self.rect,
-            natural,
-            Vec2::new(natural.x, min_h),
+            Vec2::new(width, natural.y),
+            Vec2::new(width, min_h),
             viewport,
-            Placement::BottomStart,
+            placement,
             TOOLTIP_VIEWPORT_MARGIN,
         )
     }
 
-    /// 按窗口可用高度自适应放置弹出列表，并约束在 `viewport` 安全边距内。
+    /// 使用 [`crate::ergonomics::TextCtx`] 实时测量最长选项宽度并放置弹出列表。
+    #[must_use]
+    pub fn placed_popup_with_text_ctx(
+        &self,
+        viewport: Rect,
+        text_ctx: &mut crate::ergonomics::TextCtx<'_>,
+    ) -> PlacedPopup {
+        let measured = self.measure_longest_option_width(text_ctx);
+        self.placed_popup_with_measured_width(viewport, measured)
+    }
+
+    /// 按窗口可用高度自适应放置弹出列表，并约束在 `viewport` 安全边距内（无 `TextCtx` 兼容入口）。
     #[must_use]
     pub fn popup_rect(&self, viewport: Rect) -> Rect {
         self.placed_popup(viewport).rect
+    }
+
+    /// 传入最长选项实测文本宽度并计算最终约束在视口安全边距内的弹出列表矩形。
+    #[must_use]
+    pub fn popup_rect_with_measured_width(
+        &self,
+        viewport: Rect,
+        measured_option_width: f32,
+    ) -> Rect {
+        self.placed_popup_with_measured_width(viewport, measured_option_width)
+            .rect
+    }
+
+    /// 使用 [`crate::ergonomics::TextCtx`] 实时测量并计算最终弹出列表矩形。
+    #[must_use]
+    pub fn popup_rect_with_text_ctx(
+        &self,
+        viewport: Rect,
+        text_ctx: &mut crate::ergonomics::TextCtx<'_>,
+    ) -> Rect {
+        self.placed_popup_with_text_ctx(viewport, text_ctx).rect
     }
 
     /// 计算组合框弹出列表的确定性真实几何布局（含自适应向上翻转与滚动偏移）。
@@ -177,6 +319,47 @@ impl ComboboxDesc {
             return None;
         }
         let placed = self.placed_popup(viewport);
+        let popup_rect = placed.rect;
+        let list_viewport = Rect::new(
+            popup_rect.origin.x + COMBO_ROW_INSET,
+            popup_rect.origin.y + COMBO_PADDING,
+            (popup_rect.size.x - COMBO_ROW_INSET * 2.0).max(0.0),
+            (popup_rect.size.y - COMBO_PADDING * 2.0).max(0.0),
+        );
+        let total_content_height = state.filtered().len() as f32 * COMBO_ROW;
+        let max_scroll = (total_content_height - list_viewport.height()).max(0.0);
+        let scroll_y = state.scroll_offset_y.clamp(0.0, max_scroll);
+        let fit_rows = ((list_viewport.height() / COMBO_ROW).ceil().max(1.0)) as usize;
+        let visible_limit = match self.max_visible {
+            Some(limit) => fit_rows.min(limit.max(1)),
+            None => fit_rows,
+        };
+        let first_visible = (scroll_y / COMBO_ROW).floor().max(0.0) as usize;
+        let last_visible = first_visible
+            .saturating_add(visible_limit)
+            .min(state.filtered().len());
+        Some(ComboboxPopupLayout {
+            popup_rect,
+            chosen_placement: placed.chosen_placement,
+            list_viewport,
+            scroll_y,
+            first_visible,
+            last_visible,
+        })
+    }
+
+    /// 使用 [`crate::ergonomics::TextCtx`] 实时测量选项宽度并计算组合框弹出列表几何布局。
+    #[must_use]
+    pub fn compute_popup_layout_with_text_ctx(
+        &self,
+        state: &ComboboxState,
+        viewport: Rect,
+        text_ctx: &mut crate::ergonomics::TextCtx<'_>,
+    ) -> Option<ComboboxPopupLayout> {
+        if !state.is_open() || state.filtered().is_empty() {
+            return None;
+        }
+        let placed = self.placed_popup_with_text_ctx(viewport, text_ctx);
         let popup_rect = placed.rect;
         let list_viewport = Rect::new(
             popup_rect.origin.x + COMBO_ROW_INSET,
