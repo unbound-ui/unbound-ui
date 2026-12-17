@@ -16,6 +16,11 @@ use unbound_input::{CursorKind, DragOver, HitRegion, PayloadArena, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
+use unbound_workspace::{
+    DragGuardSession, DragPayload, DragTypeId, DropCommitGrant, DropContext, DropEffect,
+    DropResponse, DropSafetyClass, DropTarget, DropTargetId,
+    negotiate_drop_target, resolve_file_drop_effect,
+};
 
 use crate::primitive::{glyphs as emit_glyphs, instance, surface};
 use crate::switch::CONTROL_LAYER;
@@ -48,6 +53,10 @@ pub struct FileDropDesc {
     pub disabled: bool,
     /// 绘制顺序键。
     pub z: u16,
+    /// 投放目标稳定标识（用于 [`DragGuardSession`] 切换防抖与自落判定）。
+    pub target_id: DropTargetId,
+    /// 落点风险与安全分级（默认 [`DropSafetyClass::Reversible`]）。
+    pub safety: DropSafetyClass,
 }
 
 impl FileDropDesc {
@@ -61,6 +70,70 @@ impl FileDropDesc {
             accept_multiple: true,
             disabled: false,
             z: 745,
+            target_id: DropTargetId::new(1),
+            safety: DropSafetyClass::Reversible,
+        }
+    }
+
+    /// 指定投放目标稳定标识。
+    #[must_use]
+    pub const fn with_target_id(mut self, target_id: DropTargetId) -> Self {
+        self.target_id = target_id;
+        self
+    }
+
+    /// 指定投放区安全分级（如回收站或覆盖区设为 [`DropSafetyClass::Destructive`]）。
+    #[must_use]
+    pub const fn with_safety(mut self, safety: DropSafetyClass) -> Self {
+        self.safety = safety;
+        self
+    }
+}
+
+const FILE_DROP_ACCEPTED_TYPES: &[DragTypeId] = &[DragTypeId::Files];
+
+impl DropTarget for FileDropDesc {
+    fn accepted_types(&self) -> &[DragTypeId] {
+        FILE_DROP_ACCEPTED_TYPES
+    }
+
+    fn negotiate(&self, payload: &DragPayload, ctx: &DropContext) -> DropResponse {
+        if self.disabled {
+            return DropResponse::Reject {
+                reason: "Drop zone is disabled".to_owned(),
+            };
+        }
+        let Some(files) = payload.files() else {
+            return DropResponse::Ignore;
+        };
+        if files.is_empty() {
+            return DropResponse::Ignore;
+        }
+        if !self.accept_multiple && files.len() > 1 {
+            return DropResponse::Reject {
+                reason: "Only a single file is accepted".to_owned(),
+            };
+        }
+        let effect = if ctx.is_external {
+            DropEffect::Copy
+        } else {
+            resolve_file_drop_effect(ctx.modifiers, ctx.same_volume)
+        };
+        let label = if self.label.is_empty() {
+            "File Drop Zone".to_owned()
+        } else {
+            self.label.clone()
+        };
+        DropResponse::Accept {
+            effect,
+            target_label: label,
+            highlight_rect: Some([
+                self.rect.origin.x,
+                self.rect.origin.y,
+                self.rect.size.x,
+                self.rect.size.y,
+            ]),
+            safety: self.safety,
         }
     }
 }
@@ -148,6 +221,46 @@ impl FileDropState {
         self.hovered = false;
         self.payload = None;
         changed
+    }
+
+    /// 通过统一 [`DropTarget`] 协议与 [`DragGuardSession`] 执行防误触投放协商，并同步更新悬停态。
+    pub fn negotiate_with_guard(
+        &mut self,
+        desc: &FileDropDesc,
+        payload: &DragPayload,
+        ctx: &DropContext,
+        guard: &mut DragGuardSession,
+        now_ms: u64,
+    ) -> DropResponse {
+        let point = Vec2::new(ctx.pointer[0], ctx.pointer[1]);
+        if !desc.rect.contains_point(point) {
+            self.hovered = false;
+            guard.update_hover(None, &DropResponse::Ignore, now_ms);
+            return DropResponse::Ignore;
+        }
+        let response = negotiate_drop_target(desc, payload, ctx);
+        self.hovered = matches!(response, DropResponse::Accept { .. });
+        guard.update_hover(Some(desc.target_id), &response, now_ms);
+        response
+    }
+
+    /// 凭 [`DragGuardSession::evaluate_release`] 签发的 [`DropCommitGrant`] 执行受门禁保护的文件提交。
+    #[must_use]
+    pub fn commit_with_grant(
+        &mut self,
+        desc: &FileDropDesc,
+        payload: &DragPayload,
+        grant: &DropCommitGrant,
+    ) -> Option<Vec<PathBuf>> {
+        self.leave();
+        if desc.disabled || grant.target_id() != desc.target_id {
+            return None;
+        }
+        let files = payload.files()?;
+        if files.is_empty() || (!desc.accept_multiple && files.len() > 1) {
+            return None;
+        }
+        Some(files.to_vec())
     }
 }
 

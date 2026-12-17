@@ -1237,26 +1237,26 @@ fn drag_session_4dp_threshold_click_arbitration_and_esc_cancel() {
     assert_eq!(session.phase(), DragPhase::Idle);
     assert!((session.threshold_dp() - REORDER_DRAG_THRESHOLD_DP).abs() < f32::EPSILON);
 
-    // 位移 < 4dp（3.9dp）保持 Pending，松手仲裁为 Click。
-    session.begin_press("item:home", Vec2::new(100.0, 200.0));
+    // 位移 < 6dp（5.9dp）保持 Pending，松手仲裁为 Click。
+    session.begin_press_at("item:home", Vec2::new(100.0, 200.0), 1000);
     assert!(session.is_pending());
     assert_eq!(
-        session.update_pointer(Vec2::new(100.0, 203.9)),
+        session.update_pointer_at(Vec2::new(100.0, 205.9), 1020),
         DragUpdate::Pending
     );
     assert!(!session.is_dragging());
     assert_eq!(
-        session.finish_pointer_up(),
+        session.finish_pointer_up_at(1030),
         DragFinish::Click {
             item_id: "item:home".to_owned()
         }
     );
     assert_eq!(session.phase(), DragPhase::Idle);
 
-    // 位移 >= 4dp（正好 4.0dp）切入 Dragging Preview 态，按 Esc 调用 cancel 立即回滚。
-    session.begin_press("item:home", Vec2::new(100.0, 200.0));
+    // 位移 >= 6dp（正好 6.0dp）切入 Dragging Preview 态，按 Esc 调用 cancel 立即回滚。
+    session.begin_press_at("item:home", Vec2::new(100.0, 200.0), 2000);
     assert_eq!(
-        session.update_pointer(Vec2::new(100.0, 204.0)),
+        session.update_pointer_at(Vec2::new(100.0, 206.0), 2020),
         DragUpdate::StartedDragging
     );
     assert!(session.is_dragging());
@@ -1277,20 +1277,62 @@ fn drag_session_4dp_threshold_click_arbitration_and_esc_cancel() {
     assert!(session.drop_target().is_none());
     assert!(!session.cancel());
 
-    // 正常拖拽并松手返回 Drop。
-    session.begin_press("item:home", Vec2::new(10.0, 10.0));
+    // 意图时长 < 120ms 快速松手被防误触守卫拦截（AccidentalQuickRelease）。
+    session.begin_press_at("item:home", Vec2::new(10.0, 10.0), 3000);
     assert_eq!(
-        session.update_pointer(Vec2::new(13.0, 14.0)),
+        session.update_pointer_at(Vec2::new(10.0, 40.0), 3020),
         DragUpdate::StartedDragging
-    );
-    assert_eq!(
-        session.update_pointer(Vec2::new(13.0, 50.0)),
-        DragUpdate::Dragging
     );
     let target = ReorderDropTarget::new("item:files", DropPlacement::After);
     session.set_drop_target(Some(target.clone()));
     assert_eq!(
-        session.finish_pointer_up(),
+        session.finish_pointer_up_at(3080),
+        DragFinish::Drop {
+            source_id: "item:home".to_owned(),
+            target: None,
+        }
+    );
+    assert_eq!(
+        session.last_cancel_reason(),
+        Some(unbound_workspace::DragGuardCancelReason::AccidentalQuickRelease)
+    );
+
+    // 拖回原点（<= 14.0dp）松手被原点取消区拦截（ReturnedToOrigin）。
+    session.begin_press_at("item:home", Vec2::new(10.0, 10.0), 4000);
+    assert_eq!(
+        session.update_pointer_at(Vec2::new(10.0, 50.0), 4020),
+        DragUpdate::StartedDragging
+    );
+    assert_eq!(
+        session.update_pointer_at(Vec2::new(10.0, 18.0), 4200),
+        DragUpdate::Dragging
+    );
+    session.set_drop_target(Some(target.clone()));
+    assert_eq!(
+        session.finish_pointer_up_at(4220),
+        DragFinish::Drop {
+            source_id: "item:home".to_owned(),
+            target: None,
+        }
+    );
+    assert_eq!(
+        session.last_cancel_reason(),
+        Some(unbound_workspace::DragGuardCancelReason::ReturnedToOrigin)
+    );
+
+    // 正常拖拽（>= 120ms 且远离原点）松手返回 Drop。
+    session.begin_press_at("item:home", Vec2::new(10.0, 10.0), 5000);
+    assert_eq!(
+        session.update_pointer_at(Vec2::new(10.0, 16.0), 5010),
+        DragUpdate::StartedDragging
+    );
+    assert_eq!(
+        session.update_pointer_at(Vec2::new(13.0, 50.0), 5150),
+        DragUpdate::Dragging
+    );
+    session.set_drop_target(Some(target.clone()));
+    assert_eq!(
+        session.finish_pointer_up_at(5160),
         DragFinish::Drop {
             source_id: "item:home".to_owned(),
             target: Some(target),

@@ -45,7 +45,7 @@ pub const REORDER_CARD_STACK_GAP: f32 = 3.0;
 /// 拖拽落点强调色插入线厚度（`2px`）。
 pub const REORDER_INSERTION_LINE_HEIGHT: f32 = 2.0;
 /// 指针按住抓手进入拖拽态的最小位移阈值（逻辑像素）。
-pub const REORDER_DRAG_THRESHOLD_DP: f32 = 5.0;
+pub use crate::reorder::REORDER_DRAG_THRESHOLD_DP;
 /// 顶层 Overlay 紧凑幽灵条固定高度（逻辑像素）。
 pub const REORDER_GHOST_BAR_HEIGHT: f32 = 44.0;
 /// 顶层 Overlay 紧凑幽灵条圆角半径（与 Win11 卡片 `4px` 圆角一致）。
@@ -199,9 +199,9 @@ impl ReorderMove {
     }
 }
 
-/// 活跃的指针拖拽重排会话状态。
+/// 活跃的可重排卡片指针拖拽状态（底层统一委托给 [`crate::reorder::ReorderDragSession`]）。
 #[derive(Clone, Debug, PartialEq)]
-pub struct ReorderDragSession {
+pub struct ReorderableCardDrag {
     /// 被拖拽条目的稳定业务 ID。
     pub item_id: u64,
     /// 起拖时的原始 0-based 索引（用于取消回滚验证）。
@@ -214,12 +214,14 @@ pub struct ReorderDragSession {
     pub press_origin: Vec2,
     /// 当前指针坐标（用于定位顶层 Overlay 紧凑幽灵条）。
     pub pointer_pos: Vec2,
-    /// 是否已越过 [`REORDER_DRAG_THRESHOLD_DP`] 正式激活拖拽。
+    /// 是否已越过统一 [`REORDER_DRAG_THRESHOLD_DP`] 正式激活拖拽。
     pub active: bool,
     /// 紧凑幽灵条显示的标题文案。
     pub ghost_title: String,
     /// 起拖前该条目是否处于展开态（展开草稿在原状态中保留不丢失）。
     pub was_expanded: bool,
+    /// 统一防误触重排会话（`DragGuardProfile::LayoutReorder`）。
+    pub session: crate::reorder::ReorderDragSession,
 }
 
 /// 抓手 `Space` 键盘拾放会话状态。
@@ -256,7 +258,7 @@ pub struct ReorderOutcome {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReorderableListController {
     /// 当前指针拖拽会话（按下抓手后创建，释放或取消后清除）。
-    pub drag: Option<ReorderDragSession>,
+    pub drag: Option<ReorderableCardDrag>,
     /// 当前抓手 `Space` 键盘拾放会话。
     pub keyboard_grab: Option<ReorderKeyboardGrab>,
     /// 最近一次无障碍 `LiveRegion` 位置播报文案。
@@ -320,7 +322,7 @@ impl ReorderableListController {
         text
     }
 
-    /// 在指定条目的左侧六点抓手上按下主键时记录潜在拖拽起点（尚未越过起拖阈值）。
+    /// 在指定条目的左侧六点抓手上按下主键时记录潜在拖拽起点（`now_ms = 0` 兼容入口）。
     pub fn begin_pointer_press(
         &mut self,
         item_id: u64,
@@ -329,7 +331,22 @@ impl ReorderableListController {
         ghost_title: impl Into<String>,
         was_expanded: bool,
     ) {
-        self.drag = Some(ReorderDragSession {
+        self.begin_pointer_press_at(item_id, index, pointer, ghost_title, was_expanded, 0);
+    }
+
+    /// 在指定条目的抓手上按下主键并以显式单调时间戳 `now_ms` 启动统一 `LayoutReorder` 守卫会话。
+    pub fn begin_pointer_press_at(
+        &mut self,
+        item_id: u64,
+        index: usize,
+        pointer: Vec2,
+        ghost_title: impl Into<String>,
+        was_expanded: bool,
+        now_ms: u64,
+    ) {
+        let mut session = crate::reorder::ReorderDragSession::new(crate::reorder::ReorderAxis::Vertical);
+        session.begin_press_at(item_id.to_string(), pointer, now_ms);
+        self.drag = Some(ReorderableCardDrag {
             item_id,
             origin_index: index,
             target_index: index,
@@ -339,10 +356,11 @@ impl ReorderableListController {
             active: false,
             ghost_title: ghost_title.into(),
             was_expanded,
+            session,
         });
     }
 
-    /// 指针移动时更新拖拽激活态、当前目标索引与插入线槽位。
+    /// 指针移动时更新拖拽激活态、当前目标索引与插入线槽位（`now_ms = 0` 兼容入口）。
     ///
     /// `item_rects` 为当前有序条目列表的 `(stable_item_id, layout_rect)` 切片。
     pub fn update_pointer_move(
@@ -350,19 +368,31 @@ impl ReorderableListController {
         pointer: Vec2,
         item_rects: &[(u64, Rect)],
     ) -> ReorderOutcome {
-        let Some(session) = self.drag.as_mut() else {
+        self.update_pointer_move_at(pointer, item_rects, 0)
+    }
+
+    /// 指针移动时以显式单调时间戳 `now_ms` 推进统一 `ReorderDragSession` 与插入槽位。
+    pub fn update_pointer_move_at(
+        &mut self,
+        pointer: Vec2,
+        item_rects: &[(u64, Rect)],
+        now_ms: u64,
+    ) -> ReorderOutcome {
+        let Some(drag) = self.drag.as_mut() else {
             return ReorderOutcome::default();
         };
-        session.pointer_pos = pointer;
+        drag.pointer_pos = pointer;
         let mut outcome = ReorderOutcome::default();
-        if !session.active {
-            let delta = pointer - session.press_origin;
-            let dist_sq = delta.x * delta.x + delta.y * delta.y;
-            if dist_sq < REORDER_DRAG_THRESHOLD_DP * REORDER_DRAG_THRESHOLD_DP {
+        let update = drag.session.update_pointer_at(pointer, now_ms);
+        if !drag.active {
+            if !matches!(
+                update,
+                crate::reorder::DragUpdate::StartedDragging | crate::reorder::DragUpdate::Dragging
+            ) {
                 return outcome;
             }
-            session.active = true;
-            outcome.begin_drag_item = Some(session.item_id);
+            drag.active = true;
+            outcome.begin_drag_item = Some(drag.item_id);
         }
 
         outcome.consumed = true;
@@ -379,47 +409,84 @@ impl ReorderableListController {
                 break;
             }
         }
-        session.insertion_slot = slot;
+        drag.insertion_slot = slot;
         let max_idx = item_rects.len().saturating_sub(1);
-        session.target_index = if slot > session.origin_index {
+        drag.target_index = if slot > drag.origin_index {
             slot.saturating_sub(1).min(max_idx)
         } else {
             slot.min(max_idx)
         };
+        drag.session.set_drop_target(Some(crate::reorder::ReorderDropTarget::new(
+            drag.target_index.to_string(),
+            crate::reorder::DropPlacement::Before,
+        )));
         outcome
     }
 
-    /// 指针释放时结束拖拽会话；若目标索引发生变化则产出 [`ReorderMove`] 与 `LiveRegion` 播报。
+    /// 指针释放时结束拖拽会话（无时钟兼容入口，仍执行原点取消门控）。
     pub fn finish_pointer_release(&mut self, ordered_ids: &[u64]) -> ReorderOutcome {
-        let Some(session) = self.drag.take() else {
+        let min_intent_ms = self
+            .drag
+            .as_ref()
+            .map_or(120, |d| d.session.guard_session().config().reorder_min_intent_ms());
+        self.finish_pointer_release_at(ordered_ids, min_intent_ms)
+    }
+
+    /// 指针释放时以显式单调时间戳 `now_ms` 经统一守卫评估提交或取消。
+    pub fn finish_pointer_release_at(
+        &mut self,
+        ordered_ids: &[u64],
+        now_ms: u64,
+    ) -> ReorderOutcome {
+        let Some(mut drag) = self.drag.take() else {
             return ReorderOutcome::default();
         };
-        if !session.active {
+        if !drag.active {
+            let _ = drag.session.cancel();
             return ReorderOutcome::default();
+        }
+        let finish = drag.session.finish_pointer_up_at(now_ms);
+        let allowed_by_guard = matches!(
+            finish,
+            crate::reorder::DragFinish::Drop {
+                target: Some(_),
+                ..
+            }
+        );
+        if !allowed_by_guard {
+            let msg = format!("Reorder cancelled for {}", drag.ghost_title);
+            let announcement = self.record_announcement(msg);
+            return ReorderOutcome {
+                consumed: true,
+                focus_item_id: Some(drag.item_id),
+                live_announcement: Some(announcement),
+                cancel_drag: true,
+                ..Default::default()
+            };
         }
         let mut outcome = ReorderOutcome {
             consumed: true,
-            focus_item_id: Some(session.item_id),
-            finish_drag_item: Some(session.item_id),
+            focus_item_id: Some(drag.item_id),
+            finish_drag_item: Some(drag.item_id),
             ..Default::default()
         };
         let total = ordered_ids.len();
         let current_index = ordered_ids
             .iter()
-            .position(|&id| id == session.item_id)
-            .unwrap_or(session.origin_index);
-        let to_index = session.target_index.min(total.saturating_sub(1));
+            .position(|&id| id == drag.item_id)
+            .unwrap_or(drag.origin_index);
+        let to_index = drag.target_index.min(total.saturating_sub(1));
         if total > 1 && current_index != to_index {
             self.reorder_commit_revision = self.reorder_commit_revision.saturating_add(1);
             outcome.moved = Some(ReorderMove {
-                item_id: session.item_id,
+                item_id: drag.item_id,
                 from_index: current_index,
                 to_index,
             });
             outcome.bring_into_view = true;
             let msg = format!(
                 "Moved {} to position {} of {}",
-                session.ghost_title,
+                drag.ghost_title,
                 to_index + 1,
                 total
             );
@@ -430,17 +497,18 @@ impl ReorderableListController {
 
     /// 取消当前指针拖拽并无损回滚（原列表从未在拖拽途中被破坏性改写）。
     pub fn cancel_pointer_drag(&mut self) -> ReorderOutcome {
-        let Some(session) = self.drag.take() else {
+        let Some(mut drag) = self.drag.take() else {
             return ReorderOutcome::default();
         };
-        if !session.active {
+        let _ = drag.session.cancel();
+        if !drag.active {
             return ReorderOutcome::default();
         }
-        let msg = format!("Reorder cancelled for {}", session.ghost_title);
+        let msg = format!("Reorder cancelled for {}", drag.ghost_title);
         let announcement = self.record_announcement(msg);
         ReorderOutcome {
             consumed: true,
-            focus_item_id: Some(session.item_id),
+            focus_item_id: Some(drag.item_id),
             live_announcement: Some(announcement),
             cancel_drag: true,
             ..Default::default()

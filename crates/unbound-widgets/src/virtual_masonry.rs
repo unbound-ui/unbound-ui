@@ -5,6 +5,12 @@ use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
+use unbound_workspace::{
+    DragGuardCancelReason, DragGuardPhase, DragGuardProfile, DragGuardSession,
+    DragGuardVisualState, DragPayload, DragSessionArbitrator, DragTypeId, DropCommitVerdict,
+    DropContext, DropResponse, DropSafetyClass, DropTarget, DropTargetId,
+    resolve_file_drop_effect,
+};
 
 use crate::button::BUTTON_LAYER;
 use crate::primitive::{outlined, surface};
@@ -372,6 +378,171 @@ pub fn emit_virtual_masonry(
     out.a11y = Some(a11y);
     out.focusable = !control.disabled;
     out
+}
+
+
+/// 虚拟瀑布流卡片载荷防误触拖拽状态机（与 0ms 橡皮筋框选 [`VirtualMarqueeState`] 正交解耦）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VirtualMasonryDragState {
+    guard: DragGuardSession,
+    /// 当前拖拽悬停命中的卡片条目 ID。
+    pub drop_target_item: Option<u64>,
+}
+
+impl VirtualMasonryDragState {
+    /// 创建空闲态瀑布流卡片防误触拖拽状态机。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            guard: DragGuardSession::new(),
+            drop_target_item: None,
+        }
+    }
+
+    /// 只读访问底层 [`DragGuardSession`]。
+    #[must_use]
+    pub const fn guard(&self) -> &DragGuardSession {
+        &self.guard
+    }
+
+    /// 可变访问底层 [`DragGuardSession`]。
+    pub fn guard_mut(&mut self) -> &mut DragGuardSession {
+        &mut self.guard
+    }
+
+    /// 在卡片条目上按下指针时启动 `DataPayload` 防误触拖拽守卫。
+    pub fn begin_item_drag_press(
+        &mut self,
+        item_id: u64,
+        container_id: Option<DropTargetId>,
+        pointer: Vec2,
+        now_ms: u64,
+        click_count: u8,
+    ) -> DragGuardPhase {
+        self.guard.begin_pointer_down(
+            DragGuardProfile::DataPayload,
+            [f64::from(pointer.x), f64::from(pointer.y)],
+            now_ms,
+            click_count,
+            Some(DropTargetId::new(item_id)),
+            container_id,
+        )
+    }
+
+    /// 推进卡片载荷拖拽指针并同步目标卡片悬停驻留计时。
+    pub fn update_item_drag_pointer(
+        &mut self,
+        pointer: Vec2,
+        target_item: Option<u64>,
+        response: &DropResponse,
+        now_ms: u64,
+    ) -> DragGuardPhase {
+        let phase = self
+            .guard
+            .on_pointer_move([f64::from(pointer.x), f64::from(pointer.y)], now_ms);
+        if !self.guard.is_dragging() {
+            self.drop_target_item = None;
+            return phase;
+        }
+        self.drop_target_item = target_item;
+        self.guard
+            .update_hover(target_item.map(DropTargetId::new), response, now_ms);
+        phase
+    }
+
+    /// 在卡片拖拽松手时经 [`DragGuardSession::evaluate_release`] 裁决提交或取消。
+    pub fn evaluate_item_drop_release(
+        &mut self,
+        release_pos: Vec2,
+        target_id: Option<DropTargetId>,
+        response: &DropResponse,
+        now_ms: u64,
+    ) -> DropCommitVerdict {
+        self.drop_target_item = None;
+        self.guard.evaluate_release(
+            [f64::from(release_pos.x), f64::from(release_pos.y)],
+            target_id,
+            response,
+            now_ms,
+        )
+    }
+
+    /// 原子取消瀑布流卡片载荷拖拽与可选进程级仲裁锁。
+    pub fn cancel_item_drag(
+        &mut self,
+        arbitrator: Option<&mut DragSessionArbitrator>,
+    ) -> DragGuardCancelReason {
+        self.drop_target_item = None;
+        if let Some(arb) = arbitrator {
+            let _ = self.guard.cancel_with_arbitrator(arb);
+            DragGuardCancelReason::ExplicitCancel
+        } else {
+            self.guard.cancel()
+        }
+    }
+
+    /// 查询当前瀑布流拖拽投射给 HUD 的守卫视觉状态。
+    #[must_use]
+    pub fn visual_state(&self, now_ms: u64) -> Option<DragGuardVisualState> {
+        self.guard.visual_state(now_ms)
+    }
+}
+
+const MASONRY_ACCEPTED_TYPES: &[DragTypeId] = &[DragTypeId::Files];
+
+/// 虚拟瀑布流卡片/画廊容器标准 [`DropTarget`] 协商适配器。
+#[derive(Clone, Debug, PartialEq)]
+pub struct MasonryDropTarget {
+    /// 目标卡片或容器稳定标识。
+    pub target_id: DropTargetId,
+    /// 目标展示名称（英文）。
+    pub label: String,
+    /// 高亮矩形。
+    pub highlight_rect: Option<Rect>,
+    /// 落点安全分级（默认 [`DropSafetyClass::Mutating`]）。
+    pub safety: DropSafetyClass,
+    /// 是否只读禁止投放。
+    pub read_only: bool,
+}
+
+impl MasonryDropTarget {
+    /// 创建瀑布流投放目标（默认 [`DropSafetyClass::Mutating`]）。
+    #[must_use]
+    pub fn new(target_id: DropTargetId, label: impl Into<String>) -> Self {
+        Self {
+            target_id,
+            label: label.into(),
+            highlight_rect: None,
+            safety: DropSafetyClass::Mutating,
+            read_only: false,
+        }
+    }
+}
+
+impl DropTarget for MasonryDropTarget {
+    fn accepted_types(&self) -> &[DragTypeId] {
+        MASONRY_ACCEPTED_TYPES
+    }
+
+    fn negotiate(&self, payload: &DragPayload, ctx: &DropContext) -> DropResponse {
+        if payload.files().is_none_or(<[std::path::PathBuf]>::is_empty) {
+            return DropResponse::Ignore;
+        }
+        if self.read_only {
+            return DropResponse::Reject {
+                reason: "Target gallery is read-only".to_owned(),
+            };
+        }
+        let effect = resolve_file_drop_effect(ctx.modifiers, ctx.same_volume);
+        DropResponse::Accept {
+            effect,
+            target_label: self.label.clone(),
+            highlight_rect: self
+                .highlight_rect
+                .map(|r| [r.origin.x, r.origin.y, r.size.x, r.size.y]),
+            safety: self.safety,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -18,7 +18,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_text::utf8::truncate_utf8_bytes;
 use unbound_theme::Token;
-use unbound_workspace::DropEffect;
+use unbound_workspace::{DragGuardVisualState, DropEffect};
 
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::ACRYLIC_OVERLAY_RADIUS;
@@ -244,6 +244,12 @@ pub struct DragHudLabels {
     pub import_image_generic: String,
     /// 外部拖入超时未知项目模板，支持 `{count}` 占位符（默认 `"{count} unknown items"`）。
     pub import_unknown_items: String,
+    /// 防误触守卫 `Arming` 阶段继续拖动激活提示（默认 `"Keep dragging to activate"`）。
+    pub keep_dragging_to_activate: String,
+    /// 防误触守卫 `OriginCancel` 回原点松手取消提示（默认 `"Release to cancel"`）。
+    pub release_to_cancel: String,
+    /// 防误触守卫高危落点长按确认提示（默认 `"Hold to confirm destructive action"`）。
+    pub hold_to_confirm_destructive: String,
 }
 
 impl Default for DragHudLabels {
@@ -290,6 +296,9 @@ impl Default for DragHudLabels {
             import_image_sized: "Image ({width}x{height})".to_owned(),
             import_image_generic: "Drop image".to_owned(),
             import_unknown_items: "{count} unknown items".to_owned(),
+            keep_dragging_to_activate: "Keep dragging to activate".to_owned(),
+            release_to_cancel: "Release to cancel".to_owned(),
+            hold_to_confirm_destructive: "Hold to confirm destructive action".to_owned(),
         }
     }
 }
@@ -345,6 +354,8 @@ pub enum DragFeedbackHudSpec {
         hold_progress: Option<f32>,
         /// 禁止投放原因（非空时切换为禁止态配色并展示原因）。
         reject_reason: Option<String>,
+        /// 防误触拖拽守卫（`DragGuardSession`）实时投影的结构化视觉状态。
+        guard_state: DragGuardVisualState,
     },
     /// 向外拖往操作系统外部程序（目标进程名 + 禁止态）。
     OutboundExternalDrag {
@@ -729,6 +740,25 @@ fn estimate_text_width(text: &str, ascii_px: f32, wide_px: f32) -> f32 {
 
 /// 按载荷分类与色调解析前置 Fluent 单色语义图标（遵循 ADR-0078 图标分层规范）。
 fn resolve_drag_hud_icon(spec: &DragFeedbackHudSpec, tone: DragHudTone) -> Option<FluentIcon> {
+    if let DragFeedbackHudSpec::InAppFileDrag {
+        reject_reason,
+        guard_state,
+        ..
+    } = spec.inner_spec()
+        && clean_optional_text(reject_reason.as_deref()).is_none()
+    {
+        match guard_state {
+            DragGuardVisualState::OriginCancel => return Some(FluentIcon::Undo),
+            DragGuardVisualState::DwellConfirming {
+                destructive: true, ..
+            } => return Some(FluentIcon::Warning),
+            DragGuardVisualState::Arming { .. }
+            | DragGuardVisualState::Armed
+            | DragGuardVisualState::DwellConfirming {
+                destructive: false, ..
+            } => {}
+        }
+    }
     if tone == DragHudTone::Blocked {
         return Some(FluentIcon::Error);
     }
@@ -832,6 +862,7 @@ pub fn build_drag_hud_layout_with_labels(
                 target_label,
                 hold_progress,
                 reject_reason,
+                guard_state,
             } => {
                 if let Some(reason) = clean_optional_text(reject_reason.as_deref()) {
                     (
@@ -852,26 +883,61 @@ pub fn build_drag_hud_layout_with_labels(
                         }
                         None => format!("{verb} {items}"),
                     };
-                    let clamped_progress = hold_progress.map(|p| {
+                    let effect_tone = match effect {
+                        DropEffect::Copy => DragHudTone::Copy,
+                        DropEffect::None => DragHudTone::Neutral,
+                        DropEffect::Move | DropEffect::Link => DragHudTone::Accent,
+                    };
+                    let clamp_progress = |p: f32| {
                         if p.is_finite() {
                             p.clamp(0.0, 1.0)
                         } else {
                             0.0
                         }
-                    });
-                    let secondary = clamped_progress.map(|p| {
-                        if p >= 1.0 {
-                            labels.ready_to_drop.clone()
-                        } else {
-                            labels.hold_to_confirm.clone()
-                        }
-                    });
-                    let tone = match effect {
-                        DropEffect::Copy => DragHudTone::Copy,
-                        DropEffect::None => DragHudTone::Neutral,
-                        DropEffect::Move | DropEffect::Link => DragHudTone::Accent,
                     };
-                    (primary, secondary, None, None, clamped_progress, tone)
+                    let (secondary, resolved_progress, tone) = match *guard_state {
+                        DragGuardVisualState::Arming { progress } => (
+                            Some(labels.keep_dragging_to_activate.clone()),
+                            Some(clamp_progress(progress)),
+                            DragHudTone::Neutral,
+                        ),
+                        DragGuardVisualState::OriginCancel => (
+                            Some(labels.release_to_cancel.clone()),
+                            None,
+                            DragHudTone::Neutral,
+                        ),
+                        DragGuardVisualState::DwellConfirming {
+                            progress,
+                            destructive,
+                        } => {
+                            let clamped = clamp_progress(progress);
+                            let sec = if clamped >= 1.0 {
+                                labels.ready_to_drop.clone()
+                            } else if destructive {
+                                labels.hold_to_confirm_destructive.clone()
+                            } else {
+                                labels.hold_to_confirm.clone()
+                            };
+                            let tone = if destructive {
+                                DragHudTone::Blocked
+                            } else {
+                                effect_tone
+                            };
+                            (Some(sec), Some(clamped), tone)
+                        }
+                        DragGuardVisualState::Armed => {
+                            let clamped_progress = hold_progress.map(clamp_progress);
+                            let sec = clamped_progress.map(|p| {
+                                if p >= 1.0 {
+                                    labels.ready_to_drop.clone()
+                                } else {
+                                    labels.hold_to_confirm.clone()
+                                }
+                            });
+                            (sec, clamped_progress, effect_tone)
+                        }
+                    };
+                    (primary, secondary, None, None, resolved_progress, tone)
                 }
             }
             DragFeedbackHudSpec::OutboundExternalDrag {
@@ -2662,6 +2728,7 @@ mod tests {
             target_label: Some("Archive".to_owned()),
             hold_progress: Some(0.45),
             reject_reason: None,
+            guard_state: DragGuardVisualState::Armed,
         });
         assert_eq!(in_app_hold.primary_label, "Move 3 items to Archive");
         assert_eq!(
@@ -2677,6 +2744,7 @@ mod tests {
             target_label: Some("System".to_owned()),
             hold_progress: Some(0.2),
             reject_reason: Some("Read-only directory".to_owned()),
+            guard_state: DragGuardVisualState::Armed,
         });
         assert_eq!(in_app_blocked.primary_label, "Drop Blocked");
         assert_eq!(
@@ -2804,6 +2872,7 @@ mod tests {
             target_label: Some("Docs".to_owned()),
             hold_progress: Some(0.6),
             reject_reason: None,
+            guard_state: DragGuardVisualState::Armed,
         };
         let rect = Rect::new(40.0, 40.0, 220.0, 48.0);
         let out = emit_drag_feedback_hud(&spec, rect, DragHudTokens::standard(), &[], &[], 900);
@@ -2918,6 +2987,7 @@ mod tests {
             target_label: Some("Archive".to_owned()),
             hold_progress: None,
             reject_reason: None,
+            guard_state: DragGuardVisualState::Armed,
         };
         let cfg = DragCompositeLayoutConfig::default();
 
@@ -2965,6 +3035,7 @@ mod tests {
             target_label: Some("Projects".to_owned()),
             hold_progress: Some(0.5),
             reject_reason: None,
+            guard_state: DragGuardVisualState::Armed,
         };
         let cfg = DragCompositeLayoutConfig::default();
 
@@ -3073,6 +3144,7 @@ mod tests {
             target_label: Some("Inbox".to_owned()),
             hold_progress: None,
             reject_reason: None,
+            guard_state: DragGuardVisualState::Armed,
         };
         let cfg = DragCompositeLayoutConfig::default();
         let tokens = DragHudTokens::standard();
@@ -3371,6 +3443,7 @@ mod tests {
             target_label: Some("Docs".to_owned()),
             hold_progress: Some(0.5),
             reject_reason: None,
+            guard_state: DragGuardVisualState::Armed,
         }
         .with_labels(custom.clone());
         assert_eq!(in_app_single.labels(), Some(&custom));
@@ -3387,6 +3460,7 @@ mod tests {
             target_label: Some("Assets".to_owned()),
             hold_progress: Some(1.0),
             reject_reason: None,
+            guard_state: DragGuardVisualState::Armed,
         }
         .with_labels(custom.clone());
         let layout_ready = build_drag_hud_layout(&in_app_ready);
@@ -3402,6 +3476,7 @@ mod tests {
             target_label: Some("Root".to_owned()),
             hold_progress: None,
             reject_reason: Some("Lecture seule".to_owned()),
+            guard_state: DragGuardVisualState::Armed,
         }
         .with_labels(custom.clone());
         let layout_blocked = build_drag_hud_layout(&in_app_blocked);
@@ -3941,5 +4016,87 @@ mod tests {
             })
             .expect("multi-select count badge primitive");
         assert_eq!(crate::f16::unpack_radii(badge_prim.corner_radii), [4.0; 4]);
+    }
+
+    #[test]
+    fn in_app_file_drag_projects_all_drag_guard_visual_states() {
+        let arming = build_drag_hud_layout(&DragFeedbackHudSpec::InAppFileDrag {
+            effect: DropEffect::Move,
+            item_count: 2,
+            target_label: Some("Archive".to_owned()),
+            hold_progress: None,
+            reject_reason: None,
+            guard_state: DragGuardVisualState::Arming { progress: 0.45 },
+        });
+        assert_eq!(
+            arming.secondary_label.as_deref(),
+            Some("Keep dragging to activate")
+        );
+        assert_eq!(arming.hold_progress, Some(0.45));
+        assert_eq!(arming.tone, DragHudTone::Neutral);
+
+        let dwell_mutating = build_drag_hud_layout(&DragFeedbackHudSpec::InAppFileDrag {
+            effect: DropEffect::Move,
+            item_count: 1,
+            target_label: Some("Docs".to_owned()),
+            hold_progress: None,
+            reject_reason: None,
+            guard_state: DragGuardVisualState::DwellConfirming {
+                progress: 0.5,
+                destructive: false,
+            },
+        });
+        assert_eq!(
+            dwell_mutating.secondary_label.as_deref(),
+            Some("Hold to confirm")
+        );
+        assert_eq!(dwell_mutating.hold_progress, Some(0.5));
+        assert_eq!(dwell_mutating.tone, DragHudTone::Accent);
+
+        let dwell_destructive = build_drag_hud_layout(&DragFeedbackHudSpec::InAppFileDrag {
+            effect: DropEffect::Move,
+            item_count: 1,
+            target_label: Some("Trash".to_owned()),
+            hold_progress: None,
+            reject_reason: None,
+            guard_state: DragGuardVisualState::DwellConfirming {
+                progress: 0.6,
+                destructive: true,
+            },
+        });
+        assert_eq!(
+            dwell_destructive.secondary_label.as_deref(),
+            Some("Hold to confirm destructive action")
+        );
+        assert_eq!(dwell_destructive.hold_progress, Some(0.6));
+        assert_eq!(dwell_destructive.tone, DragHudTone::Blocked);
+        assert_eq!(dwell_destructive.icon, Some(FluentIcon::Warning));
+
+        let origin_cancel = build_drag_hud_layout(&DragFeedbackHudSpec::InAppFileDrag {
+            effect: DropEffect::Move,
+            item_count: 1,
+            target_label: None,
+            hold_progress: None,
+            reject_reason: None,
+            guard_state: DragGuardVisualState::OriginCancel,
+        });
+        assert_eq!(
+            origin_cancel.secondary_label.as_deref(),
+            Some("Release to cancel")
+        );
+        assert_eq!(origin_cancel.hold_progress, None);
+        assert_eq!(origin_cancel.tone, DragHudTone::Neutral);
+        assert_eq!(origin_cancel.icon, Some(FluentIcon::Undo));
+
+        let armed = build_drag_hud_layout(&DragFeedbackHudSpec::InAppFileDrag {
+            effect: DropEffect::Move,
+            item_count: 1,
+            target_label: Some("Inbox".to_owned()),
+            hold_progress: Some(1.0),
+            reject_reason: None,
+            guard_state: DragGuardVisualState::Armed,
+        });
+        assert_eq!(armed.secondary_label.as_deref(), Some("Ready to drop"));
+        assert_eq!(armed.tone, DragHudTone::Accent);
     }
 }

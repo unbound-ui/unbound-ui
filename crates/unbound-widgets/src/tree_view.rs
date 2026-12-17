@@ -17,6 +17,12 @@ use unbound_input::{CursorKind, HitRegion, KeyDisplayDialect, Shape, ShortcutDis
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::{LoadingFeedbackPolicy, Token};
+use unbound_workspace::{
+    DragGuardCancelReason, DragGuardPhase, DragGuardProfile, DragGuardSession,
+    DragGuardVisualState, DragPayload, DragSessionArbitrator, DragTypeId, DropCommitVerdict,
+    DropContext, DropEffect, DropResponse, DropSafetyClass, DropTarget, DropTargetId,
+    resolve_file_drop_effect,
+};
 pub use unbound_world::virtualize::TreeRow;
 use unbound_world::virtualize::{VirtualTree, WindowUpdate};
 
@@ -868,6 +874,8 @@ pub struct TreeViewState {
     pub context_target: Option<u64>,
     /// 当前拖拽投放命中的单行目标（`occurrence_key`），与 `selected`、`hovered` 视觉层级解耦。
     pub drop_target: Option<u64>,
+    /// 节点拖拽防误触守卫会话（`DataPayload` 档位，纯内存显式单调时钟驱动）。
+    drag_guard: DragGuardSession,
     /// 当前正在重命名的行及其编辑器。
     pub renaming: Option<(u64, TextEditState)>,
     /// 待宿主消费的离散交互事件队列。
@@ -968,6 +976,7 @@ impl TreeViewState {
             hovered: None,
             context_target: None,
             drop_target: None,
+            drag_guard: DragGuardSession::new(),
             renaming: None,
             pending_events: Vec::new(),
             row_icons: FxHashMap::default(),
@@ -1134,6 +1143,132 @@ impl TreeViewState {
             .map(|row| row.row.id);
         self.drop_target = hit;
         hit
+    }
+
+    /// 只读访问树节点防误触拖拽守卫会话。
+    #[must_use]
+    pub const fn drag_guard(&self) -> &DragGuardSession {
+        &self.drag_guard
+    }
+
+    /// 可变访问树节点防误触拖拽守卫会话。
+    pub fn drag_guard_mut(&mut self) -> &mut DragGuardSession {
+        &mut self.drag_guard
+    }
+
+    /// 在树节点上按下指针时启动 `DataPayload` 防误触拖拽守卫，绑定源节点与源容器防自落。
+    pub fn begin_node_drag_press(
+        &mut self,
+        occurrence_key: u64,
+        source_container_id: Option<DropTargetId>,
+        pointer: Vec2,
+        now_ms: u64,
+        click_count: u8,
+    ) -> DragGuardPhase {
+        self.drag_guard.begin_pointer_down(
+            DragGuardProfile::DataPayload,
+            [f64::from(pointer.x), f64::from(pointer.y)],
+            now_ms,
+            click_count,
+            Some(DropTargetId::new(occurrence_key)),
+            source_container_id,
+        )
+    }
+
+    /// 推进树节点拖拽指针并结合可见行几何执行 `DropTarget` 协商与目标切换驻留计时。
+    pub fn update_node_drag_pointer(
+        &mut self,
+        desc: &TreeViewDesc,
+        pointer: Vec2,
+        safety: DropSafetyClass,
+        effect: DropEffect,
+        now_ms: u64,
+    ) -> (DragGuardPhase, Option<u64>, DropResponse) {
+        let phase = self
+            .drag_guard
+            .on_pointer_move([f64::from(pointer.x), f64::from(pointer.y)], now_ms);
+        if !self.drag_guard.is_dragging() {
+            self.drop_target = None;
+            return (phase, None, DropResponse::Ignore);
+        }
+        let hit = self.drop_target_at(desc, pointer);
+        let response = match hit {
+            Some(row_id) => {
+                let label = self
+                    .row_labels
+                    .get(&row_id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("Node {row_id}"));
+                let highlight_rect = self
+                    .rows(desc)
+                    .into_iter()
+                    .find(|row| row.row.id == row_id)
+                    .map(|row| [row.rect.origin.x, row.rect.origin.y, row.rect.size.x, row.rect.size.y]);
+                DropResponse::Accept {
+                    effect,
+                    target_label: label,
+                    highlight_rect,
+                    safety,
+                }
+            }
+            None => DropResponse::Ignore,
+        };
+        self.drag_guard
+            .update_hover(hit.map(DropTargetId::new), &response, now_ms);
+        (phase, hit, response)
+    }
+
+    /// 在树节点拖拽松手时经 [`DragGuardSession::evaluate_release`] 裁决是否签发 [`DropCommitGrant`](unbound_workspace::DropCommitGrant)。
+    pub fn evaluate_node_drop_release(
+        &mut self,
+        desc: &TreeViewDesc,
+        release_pos: Vec2,
+        safety: DropSafetyClass,
+        effect: DropEffect,
+        now_ms: u64,
+    ) -> DropCommitVerdict {
+        let hit = self.drop_target_at(desc, release_pos);
+        let response = match hit {
+            Some(row_id) => DropResponse::Accept {
+                effect,
+                target_label: self
+                    .row_labels
+                    .get(&row_id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("Node {row_id}")),
+                highlight_rect: None,
+                safety,
+            },
+            None => DropResponse::Ignore,
+        };
+        let verdict = self.drag_guard.evaluate_release(
+            [f64::from(release_pos.x), f64::from(release_pos.y)],
+            hit.map(DropTargetId::new),
+            &response,
+            now_ms,
+        );
+        self.drop_target = None;
+        verdict
+    }
+
+    /// 原子取消树节点拖拽会话，清除目标高亮并可选同步释放进程级仲裁锁。
+    pub fn cancel_node_drag(
+        &mut self,
+        arbitrator: Option<&mut DragSessionArbitrator>,
+    ) -> DragGuardCancelReason {
+        self.drop_target = None;
+        if let Some(arb) = arbitrator {
+            let _ = self.drag_guard.cancel_with_arbitrator(arb);
+            DragGuardCancelReason::ExplicitCancel
+        } else {
+            self.drag_guard.cancel()
+        }
+    }
+
+    /// 查询当前树节点拖拽投射给 HUD 的守卫视觉状态。
+    #[must_use]
+    pub fn drag_guard_visual_state(&self, now_ms: u64) -> Option<DragGuardVisualState> {
+        self.drag_guard.visual_state(now_ms)
     }
 
     /// Set or reset per-row content opacity (`0.0..=1.0`) for `occurrence_key`.
@@ -5427,6 +5562,78 @@ where
     }
 
     items
+}
+
+
+const TREE_VIEW_ACCEPTED_TYPES: &[DragTypeId] = &[DragTypeId::Files];
+
+/// 树节点标准 [`DropTarget`] 协商适配器（声明目标安全分级与只读拒绝语义）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeViewDropTarget {
+    /// 目标节点稳定标识。
+    pub target_id: DropTargetId,
+    /// 目标节点显示名称（英文）。
+    pub label: String,
+    /// 目标行高亮矩形。
+    pub highlight_rect: Option<Rect>,
+    /// 落点安全分级（默认 [`DropSafetyClass::Mutating`]）。
+    pub safety: DropSafetyClass,
+    /// 目标节点是否为只读目录。
+    pub read_only: bool,
+}
+
+impl TreeViewDropTarget {
+    /// 创建可写目录树节点投放目标（默认 [`DropSafetyClass::Mutating`]）。
+    #[must_use]
+    pub fn new(target_id: DropTargetId, label: impl Into<String>) -> Self {
+        Self {
+            target_id,
+            label: label.into(),
+            highlight_rect: None,
+            safety: DropSafetyClass::Mutating,
+            read_only: false,
+        }
+    }
+
+    /// 设置落点安全分级。
+    #[must_use]
+    pub const fn with_safety(mut self, safety: DropSafetyClass) -> Self {
+        self.safety = safety;
+        self
+    }
+
+    /// 标记目标节点为只读。
+    #[must_use]
+    pub const fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+}
+
+impl DropTarget for TreeViewDropTarget {
+    fn accepted_types(&self) -> &[DragTypeId] {
+        TREE_VIEW_ACCEPTED_TYPES
+    }
+
+    fn negotiate(&self, payload: &DragPayload, ctx: &DropContext) -> DropResponse {
+        if payload.files().is_none_or(<[std::path::PathBuf]>::is_empty) {
+            return DropResponse::Ignore;
+        }
+        if self.read_only {
+            return DropResponse::Reject {
+                reason: "Target node is read-only".to_owned(),
+            };
+        }
+        let effect = resolve_file_drop_effect(ctx.modifiers, ctx.same_volume);
+        DropResponse::Accept {
+            effect,
+            target_label: self.label.clone(),
+            highlight_rect: self
+                .highlight_rect
+                .map(|r| [r.origin.x, r.origin.y, r.size.x, r.size.y]),
+            safety: self.safety,
+        }
+    }
 }
 
 #[cfg(test)]

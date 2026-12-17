@@ -769,7 +769,14 @@ impl<A: Application> AppRuntime<A> {
             self.exit_auto_scroll();
             return (DirtyFlags::PAINT, true);
         }
-        if pressed && key == AppKey::Escape && self.drag_arbitrator.active().is_marquee_select() {
+        if pressed
+            && key == AppKey::Escape
+            && (self.drag_arbitrator.is_active() || self.drag_guard.is_dragging())
+        {
+            let _ = self
+                .drag_guard
+                .cancel_with_arbitrator(&mut self.drag_arbitrator);
+            self.ctx.active_drag_kind = self.drag_arbitrator.active();
             flags = flags.merge(self.cancel_pointer());
             flags = flags.merge(DirtyFlags::PAINT);
             self.mark(flags);

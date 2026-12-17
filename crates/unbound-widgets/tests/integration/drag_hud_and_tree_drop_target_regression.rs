@@ -62,6 +62,9 @@ fn zh_cn_labels() -> DragHudLabels {
         import_image_sized: "图片 ({width}x{height})".to_owned(),
         import_image_generic: "松手导入图片".to_owned(),
         import_unknown_items: "{count} 个未知项目".to_owned(),
+        keep_dragging_to_activate: "继续拖动以激活".to_owned(),
+        release_to_cancel: "松开取消".to_owned(),
+        hold_to_confirm_destructive: "长按确认高危操作".to_owned(),
     }
 }
 
@@ -74,6 +77,7 @@ fn drag_hud_default_english_labels_remain_backward_compatible() {
         target_label: Some("Assets".to_owned()),
         hold_progress: Some(0.5),
         reject_reason: Some("Already in folder".to_owned()),
+        guard_state: unbound_workspace::DragGuardVisualState::Armed,
     });
     assert_eq!(blocked.primary_label, "Drop Blocked");
     assert_eq!(
@@ -89,6 +93,7 @@ fn drag_hud_default_english_labels_remain_backward_compatible() {
         target_label: Some("Archive".to_owned()),
         hold_progress: Some(0.4),
         reject_reason: None,
+        guard_state: unbound_workspace::DragGuardVisualState::Armed,
     });
     assert_eq!(holding.primary_label, "Copy 3 items to Archive");
     assert_eq!(holding.secondary_label.as_deref(), Some("Hold to confirm"));
@@ -101,6 +106,7 @@ fn drag_hud_default_english_labels_remain_backward_compatible() {
         target_label: None,
         hold_progress: Some(1.0),
         reject_reason: None,
+        guard_state: unbound_workspace::DragGuardVisualState::Armed,
     });
     assert_eq!(ready.primary_label, "Move 1 item");
     assert_eq!(ready.secondary_label.as_deref(), Some("Ready to drop"));
@@ -145,6 +151,7 @@ fn drag_hud_localized_zh_cn_covers_in_app_outbound_inbound_and_tab_specs() {
             target_label: Some("素材库".to_owned()),
             hold_progress: Some(0.8),
             reject_reason: Some("条目已位于当前目录".to_owned()),
+            guard_state: unbound_workspace::DragGuardVisualState::Armed,
         }
         .with_labels(labels.clone()),
     );
@@ -196,6 +203,7 @@ fn drag_hud_localized_zh_cn_covers_in_app_outbound_inbound_and_tab_specs() {
                 target_label: target,
                 hold_progress: None,
                 reject_reason: Some("   ".to_owned()),
+                guard_state: unbound_workspace::DragGuardVisualState::Armed,
             }
             .with_labels(labels.clone()),
         );
@@ -213,6 +221,7 @@ fn drag_hud_localized_zh_cn_covers_in_app_outbound_inbound_and_tab_specs() {
             target_label: None,
             hold_progress: Some(f32::NAN),
             reject_reason: None,
+            guard_state: unbound_workspace::DragGuardVisualState::Armed,
         }
         .with_labels(labels.clone()),
     );
@@ -226,6 +235,7 @@ fn drag_hud_localized_zh_cn_covers_in_app_outbound_inbound_and_tab_specs() {
             target_label: None,
             hold_progress: Some(1.75),
             reject_reason: None,
+            guard_state: unbound_workspace::DragGuardVisualState::Armed,
         }
         .with_labels(labels.clone()),
     );
@@ -408,6 +418,7 @@ fn drag_hud_with_labels_overwrites_without_nesting_and_explicit_labels_take_prec
         target_label: None,
         hold_progress: None,
         reject_reason: Some("reason".to_owned()),
+        guard_state: unbound_workspace::DragGuardVisualState::Armed,
     };
 
     // 重复调用 with_labels 必须扁平覆写而不产生双层 Localized 嵌套。

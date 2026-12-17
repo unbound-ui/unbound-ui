@@ -248,6 +248,7 @@ fn multi_window_drag_proxy_reuses_pooled_window_updates_frames_and_cleans_up_on_
         target_label: Some("Textures".to_owned()),
         hold_progress: None,
         reject_reason: None,
+        guard_state: unbound_workspace::DragGuardVisualState::Armed,
     };
     let hud_copy = DragFeedbackHudSpec::InAppFileDrag {
         effect: DropEffect::Copy,
@@ -255,6 +256,7 @@ fn multi_window_drag_proxy_reuses_pooled_window_updates_frames_and_cleans_up_on_
         target_label: Some("Textures".to_owned()),
         hold_progress: None,
         reject_reason: None,
+        guard_state: unbound_workspace::DragGuardVisualState::Armed,
     };
 
     // 1. 首次启动 DragProxy 复合载荷（携带本地纹理槽位与多选计数）。

@@ -13,6 +13,7 @@ mod devtools_a11y_full_matrix;
 mod devtools_frame_host_1501;
 mod devtools_inspector_l2;
 mod dnd_modifiers_and_proxy_regression;
+mod drag_guard_e2e_regression;
 mod event_bubbling;
 mod keyboard_a11y_gates;
 mod live_tab_drag_l1_os_sim;
