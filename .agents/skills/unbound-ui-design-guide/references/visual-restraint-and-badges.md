@@ -109,6 +109,7 @@ Windows 11 Type Ramp（Segoe UI Variable，单位 `epx`）：
 ### 6.2 双层表面模型与 `1px` 微描边
 - **双层模型**：Base layer（窗口基底，如 `Mica`，承载导航与命令栏）+ Content layer（叠于其上的连续画布或卡片容器）。
 - **微描边优先**：Windows 平台以 **`1px` 柔和中性描边**而非重阴影勾勒对象边界，配合逐级 Elevation 阴影阶梯：**Layer `1` → Control `2`（Pressed 回落 `1`）→ Card `8` → Tooltip `16` → Flyout `32` → Dialog / Window `128`**。
+- **单图元合并绘制（Single-Primitive `outlined`）**：单背景控件同时需要填充与 `1px` 描边时，优先使用单图元 `outlined(rect, radius, fill_token, stroke_token, 1.0, z)` 合并绘制，避免 `.inflate(-1.0)` 内缩填充或同矩形拆分为 `surface` + 空心 `outlined(..., Token::NONE, ...)` 造成圆角接缝与双倍图元开销。
 - **反模式**：严禁 `2px+` 粗边框、高饱和彩色边框或大面积重色块强行分区。
 
 ### 6.3 圆角三档限权（`0 / 4 / 8`）
