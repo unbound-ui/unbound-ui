@@ -39,11 +39,10 @@ ADR-0079 建立了框架级模块化 Win11 设置系统，但在后续演进与�
 ### 4. 对称结构化扩展插槽与渲染钩子闭环
 
 - **彻底删除旧版兜底钩子**：移除 `SettingsRenderHooks::render_module_extra`，消除双轨扩展面。
-- **对称结构化 `SettingsExtensionSlot<'a>`**：
-  - `ContentTopBanner`：固定于内容区顶部滚动区外；
-  - `ModuleExtraOptions(BuiltinSettingsModule)`：紧随对应内置模块主选项区后；
-  - `ModuleFooterSections(BuiltinSettingsModule)`：对应内置模块底部；
-  - `CompositeFooterSections(&'a str)`：复合模块整体末尾。
+- **对称结构化 `SettingsExtensionSlot<'a>` 与强类型钩子（2026-12-16 经 ADR-0079 Phase 7 升级）**：
+  - 滚动区外固定顶栏拆分为独立钩子 `SettingsRenderHooks::render_top_banner(&mut self, _view: &mut ViewBuilder<'_>)`；
+  - `SettingsExtensionSlot<'a>` 聚焦滚动区内强类型分节位点：`ModuleExtraOptions(BuiltinSettingsModule)`（紧随对应内置模块主选项区后）、`ModuleFooterSections(BuiltinSettingsModule)`（对应内置模块底部）与 `CompositeFooterSections(&'a str)`（复合模块整体末尾）；
+  - `render_slot`、`render_custom_module` 与 `render_subpage` 统一接收强类型 `&mut SettingsPage<'_, '_>`。
   复合页按声明顺序渲染各内置模块并依次触发对应选项与底部插槽，最后触发复合底部插槽。
 - **完备渲染钩子闭环（`SettingsRenderHooks`）**：补齐 `render_overlays`（渲染于页面脚手架之外的顶层非裁切模态/弹窗浮层）、`subpage_title`（解析含动态参数的子页本地化面包屑标题）、`render_subpage`（返回 `true` 时接管任意内置、复合或自定义模块的子页渲染，返回 `false` 回退默认渲染）与 `module_badge`（返回 `Option<SettingsBadge>`，支持红点 `Dot` 与数字 `Count(u32)` 徽标）。
 
@@ -80,6 +79,14 @@ ADR-0079 建立了框架级模块化 Win11 设置系统，但在后续演进与�
 - **平台层只读探测（`unbound-platform::system_locale`）**：遵循「纯逻辑层 + 原生平台后端层」范式与零外部第三方 crate、零磁盘 I/O 红线（ADR-0062），提供 `normalize_locale_tag`、`parse_posix_locale_env`、`system_preferred_locales` 与 `system_locale_tag`。支持最高优先级 `UNBOUND_LOCALE` 环境变量覆写；Windows 后端优先调用 `GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, ...)` 并在失败或空时回退 `GetUserDefaultLocaleName`（显式声明 `Win32_Globalization` feature）；Unix 后端按 `LC_ALL` > `LC_MESSAGES` > `LANG` 优先级解析并展开冒号分隔的 `LANGUAGE` 偏好列表。
 - **应用层与门面层（`unbound-app::i18n`、`unbound-ui`）**：新增 `AUTO_LOCALE_TAG = "auto"` 与 `Locale::from_system`、`Locale::from_preferred_tags`、`Locale::resolve_tag_or_system`（忽略大小写识别 `"auto"`、`"system"` 与空串走系统探测），并在 `unbound-ui` 门面重导出；`AppContext::new` 维持默认 `Locale::EnUs` 以保护既有无头 UI 与快照测试稳定，由宿主应用入口显式激活系统语言。
 - **设置模块原生 `"auto"` 选项（`unbound-settings`）**：`LanguageSettings::default().locale_tag`（`DEFAULT_LOCALE_TAG`）切换为 `"auto"`；`LocaleOption::default_locales()` 首位增加 `tag = "auto"` 的「跟随系统 / Follow System」选项；五语种 `SettingsStrings` 补齐 `language_follow_system` 文案并由语言模块下拉框直接消费，`SettingsEvent::LocaleChanged("auto")` 原样透传。
+
+## 补充决策：强类型 `SettingsRenderHooks`、`SectionDensity` 与通用 `SectionStack` 契约（2026-12-16，关联 #2017–#2021，互引 ADR-0079 Phase 7）
+
+为根治设置扩展钩子与非设置页（如发布说明、向导与表单页）手拼分节标题导致的贴卡回归，补充以下双向契约：
+
+- **强类型设置扩展边界（`SettingsRenderHooks`）**：`ContentTopBanner` 从 `SettingsExtensionSlot` 拆出为独立方法 `render_top_banner(&mut self, _view: &mut ViewBuilder<'_>)`，使其与滚动区内的 `SettingsPage` 语义解耦；`render_slot`、`render_custom_module` 与 `render_subpage` 一律升级为 `&mut SettingsPage<'_, '_>`（且 `SettingsPage` / `SettingsSection` / `SettingsCardGroup` 移除 `DerefMut<Target = ViewBuilder>`），在编译期确保所有业务扩展分节严格遵循 `32px / 8px / 3px` 节奏。
+- **跨场景通用分节原语（`SectionDensity` + `SectionStack` / `ContentSection`）**：对于不属于 Win11 设置卡片流的通用分节视图（发布说明、引导向导、弹窗与属性表单），统一消费 `unbound-theme::SectionDensity` 四档单源契约（`Compact` `12/4/4`、`Balanced` `16/6/4`、`Spacious` `24/8/8`、`Settings` `32/8/3`，编译期 `const` 断言 `section_gap >= 2.0 * header_gap`）与 `ViewBuilder::section_stack(key, density, |stack| ...)`（提供 `section` / `section_untitled` / `section_with_header` / `custom_block`），并统一使用 `font_size::BODY_STRONG`（`14.0px`）+ `weight::SEMIBOLD` 作为分节标题字阶（彻底移除孤儿常量 `font_size::SECTION_TITLE`）。
+- **运行时与静态双重防回归**：无头布局不变量默认启用 `check_section_spacing: true`（校验 `SectionSpacingViolation` 与 `NakedSectionHeaderSticking`），并由零编译门禁 `scripts/check_section_spacing_hygiene.py` 在本地与 CI 双挂守卫。
 
 ## 影响
 

@@ -13,7 +13,7 @@
 - **字阶体系**：
   - 辅助/表头/状态栏：`12px`（次级前景色 `fg.muted`）；
   - 标准正文与控件标签：`14px`（主前景色 `fg.primary`）；
-  - 分节/面板标题：`16px` SemiBold；
+  - 统一分节标题：`14px` SemiBold（`font_size::BODY_STRONG` + `weight::SEMIBOLD`，已移除孤儿 `SECTION_TITLE`）；次级面板标题：`16px` SemiBold（`font_size::SUBTITLE`）；
   - 页面主标题：`20px–28px` SemiBold（仅用于 `Balanced` / `Spacious` 页顶）。
 - **颜色与薄纱层级**：一律消费 `unbound_theme::Token` 语义令牌，严禁硬编码 RGB；悬停/按下反馈通过薄纱层叠加实现，确保浅色、深色、高对比度三主题自动一致。
 - **焦点与反馈**：键盘焦点环统一外扩 `3px`、`2px` 宽 `Token::FOCUS_RING`；列表/导航当前选中项统一使用左侧 `3px × 16px` 强调色指示条（Selection Pill）。
@@ -39,6 +39,17 @@
 1. **不要用 Spacious 间距去画工作台**：在媒体/文件工作台与调试器中套用 `16–32px` 留白或 `69px` 卡片会直接腰斩同屏信息量。
 2. **不要在数据密集区铺 Mica/Acrylic**：代码、日志、3D 视口、图片缩略图、表格与曲线编辑器背后必须是纯色底板，避免桌面壁纸透色干扰色彩判断与对比度。
 3. **同一应用允许局部升/降档**：例如 `Balanced` 工作台打开独立设置页时，设置页内部自动切换至 `win11-settings-design`（Spacious 卡片流）；工作台右侧属性检查器或底部日志抽屉可局部采用 `Compact` 密度。
+
+### 四档分节密度契约（`SectionDensity` + `SectionStack`）
+
+所有非设置页的分节视图（向导、发布说明、属性检查器、表单、任务列表与弹窗等）必须通过 `ViewBuilder::section_stack(key, SectionDensity::..., |stack| ...)`（`SectionStack` / `ContentSection`）托管间距，严禁在 `.gap(0.0)` 或等距 `col_stretch` 列中手拼裸分节标题与卡片。四档密度均通过编译期 `const` 断言强制锁定格式塔接近律（`section_gap >= 2.0 * header_gap`）：
+
+| `SectionDensity` 档位 | 跨节间距（`section_gap`） | 标题下距（`header_gap`） | 项间距（`item_gap`） | 典型适用场景 |
+| :--- | :--- | :--- | :--- | :--- |
+| `SectionDensity::Compact` | `12px` | `4px` | `4px` | 紧凑侧栏检查器、工程属性面板 |
+| `SectionDensity::Balanced` | `16px` | `6px` | `4px` | 常规表单、弹窗、任务列表 |
+| `SectionDensity::Spacious` | `24px` | `8px` | `8px` | 向导页、宽敞内容页、发布说明 |
+| `SectionDensity::Settings` | `32px` | `8px` | `3px` | Win11 24H2 设置页（经 `SettingsPage` 托管） |
 
 ## 3. 典型页面骨架范式
 

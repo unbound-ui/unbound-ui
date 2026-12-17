@@ -140,3 +140,28 @@
    - 侧边栏布局快照统一托管于 `WidgetStateStore::reorder_layouts` → `PersistedUiStateSnapshot::reorder_layouts`，**严禁写入 `SettingsState`**；拖拽 Preview 期、`Esc` 回滚与水合期零脏标、零版本号递增，仅在拖拽 Commit / 菜单修改 / 重置时置脏标并递增 `persisted_reorder_revision`。
 3. **键盘无障碍重排与网络页 `MirrorRule` 列表升级**：
    - 侧边栏主滚动区、固定底栏与网络模块 `MirrorRule` 列表统一接入 `REORDER_MOVE_{UP,DOWN,TOP,BOTTOM}` 键盘重排（焦点严格跟随被移动项）、`4dp` 拖拽阈值、`2px Token::PRIMARY` 插入线、`25%-50%-25%` 单层分组落点、`24dp` 边缘自动滚动与 `Esc` 回滚；`MirrorRule` 拖拽与键盘重排统一发射既有 `SettingsEvent::MirrorRuleReordered { from, to }`。
+
+## Phase 7 强类型防逃逸设置分节收口、四档 `SectionDensity` 契约与双层防贴卡门禁（2026-12-16 补充，关联 #2017 / #2018 / #2019 / #2020 / #2021）
+
+针对历史设置页与非设置页因逃生舱 API、`DerefMut` 穿透与等距裸列导致的「分节标题贴上卡（上距小于或等于下距）」系统性回归，建立编译期、运行时与静态检查四层纵深防线：
+
+1. **零兼容层移除逃生舱与 `DerefMut` 收口（`unbound-app` / `unbound-ui`）**：
+   - 彻底移除 `ViewBuilder::settings_group_header` 与 `ViewBuilder::settings_card_stack`，不保留 `#[deprecated]` 兼容垫片；
+   - 将 `ViewBuilder::settings_section`、`settings_section_with_header` 与 `settings_composite_section` 收口为 `pub(crate)`，强制外部调用方必须经由 `SettingsPage::section*` 构造 Win11 设置分节，从编译期锁定任意 `SettingsSection` 父列恒为 `SETTINGS_SECTION_GAP`（`32.0px`）；
+   - 全面移除 `SettingsPage`、`SettingsSection`、`SettingsCardGroup`、`SectionStack` 与 `ContentSection` 的 `DerefMut<Target = ViewBuilder>` 实现，杜绝绕过语义容器在 `32px` 页列裸排卡片或在 `3px` 卡片组内裸插标题；仅保留显式受控逃生方法（如 `SettingsPage::section_with_header`、`SettingsPage::composite_section`、`SettingsPage::custom_block`、`SettingsSection::custom_row`、`SettingsCardGroup::custom_row`）。
+2. **四档 `SectionDensity` 单源契约与通用 `SectionStack` / `ContentSection`（`unbound-theme` / `unbound-app` / `unbound-ui`）**：
+   - 在 `unbound-theme::typography::geometry`（并重导出至 `unbound-theme`、`unbound-app`、`unbound-ui`）新增四档 `SectionDensity` 枚举及单源方法 `section_gap()` / `header_gap()` / `item_gap()`：
+     - `Compact`：跨节 `12.0` / 标题下 `4.0` / 项间 `4.0`；
+     - `Balanced`：跨节 `16.0` / 标题下 `6.0` / 项间 `4.0`；
+     - `Spacious`：跨节 `24.0` / 标题下 `8.0` / 项间 `8.0`；
+     - `Settings`（Win11 24H2 实测）：跨节 `32.0`（`SETTINGS_SECTION_GAP`） / 标题下 `8.0`（`SETTINGS_SECTION_HEADER_GAP`） / 项间 `3.0`（`SETTINGS_CARD_STACK_GAP`）。
+   - 通过编译期 `const` 断言强制锁定全部四档恒满足格式塔接近律 `section_gap >= 2.0 * header_gap`。
+   - 移除零生产调用的孤儿字号常量 `font_size::SECTION_TITLE`，全框架分节标题统一使用 `font_size::BODY_STRONG`（`14.0px`）+ `weight::SEMIBOLD`。
+   - 新增通用非设置页分节容器 `ViewBuilder::section_stack(key, SectionDensity::..., |stack| ...)`（`SectionStack` + `ContentSection`，提供 `section` / `section_untitled` / `section_with_header` / `custom_block` 与 `item` / `row` / `text_primary` / `text_muted` / `text_muted_wrap` / `card`），承接向导、发布说明、表单、任务列表与弹窗等全部非设置页分节场景。
+3. **强类型升级 `SettingsRenderHooks`（同步互引 ADR-0114）**：
+   - 将位于滚动区外的顶部横幅位点从 `SettingsExtensionSlot` 拆分为独立钩子 `SettingsRenderHooks::render_top_banner(&mut self, _view: &mut ViewBuilder<'_>)`；
+   - `SettingsRenderHooks::render_slot`（保留 `ModuleExtraOptions` / `ModuleFooterSections` / `CompositeFooterSections`）、`render_custom_module` 与 `render_subpage` 统一升级为强类型 `&mut SettingsPage<'_, '_>`，从接口签名层杜绝下游扩展钩子绕开 `SettingsPage` 裸排分节。
+4. **运行时无头布局不变量与零编译静态卫生门禁（`unbound-app::testing` + `scripts/`）**：
+   - 为 `SettingsSection`、`ContentSection`、`SectionHeader` 与 `SettingsUpdateHero` 写入确定性 `debug_meta.role_name`；
+   - 扩展 `LayoutInvariantConfig`（新增 `check_section_spacing: bool`，默认 `true`）与 `LayoutViolation`（新增 `SectionSpacingViolation` 与 `NakedSectionHeaderSticking`），在无头回归测试中自动拦截跨节间距不足（`SettingsSection < 32px`、`SettingsUpdateHero` 后 `< 14px`、通用分节 `gap_above < 1.5 * header_to_body_gap`）以及相邻卡片间直接夹着贴卡裸文本的回归；
+   - 新增零编译静态卫生门禁 `scripts/check_section_spacing_hygiene.py`（支持 `--self-test` 与 `// section-spacing-hygiene-ok` 行内豁免）并双挂 `justfile`（`gate-check`）与 `.github/workflows/gate.yml`，永久拦截已淘汰逃生 API 残留及在 `.gap(0.0)` / 等距 `col_stretch` 列中手拼分节标题与卡片组的反模式。

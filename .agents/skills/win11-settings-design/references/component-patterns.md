@@ -29,3 +29,4 @@
 - **禁止在列表行内堆砌多颗按钮或彩色胶囊**：应用/扩展/语言列表行统一采用 `字段A | 字段B | 字段C` 管道副标题 + 尾随 `40 × 40 px` `...` `MenuFlyout`，避免把多个操作按钮直接平铺在 69 px 行尾造成拥挤与错位；Badge/状态去噪与 Calm 色彩红线见 [visual-restraint-and-badges.md](../../unbound-ui-design-guide/references/visual-restraint-and-badges.md)。
 - **禁止给静态承载卡添加悬停高亮**：静态承载卡本身不可点击，悬停卡面或其内部子控件时背景必须严格静止，避免给用户造成「整卡可点击」的错误可供性暗示。
 - **禁止为折叠箭头绘制独立悬停底框**：`32 × 32 px` 展开箭头区必须与整个折叠卡头统一变色。
+- **禁止在 `.gap(0.0)` 或等距 `col_stretch` 列中手拼裸分节标题与卡片**：设置页内所有分节必须经 `SettingsPage::section*` / `section_with_header` / `composite_section`（及强类型 `SettingsRenderHooks`）构建；非设置页分节必须经 `ViewBuilder::section_stack(key, SectionDensity::..., ...)` 构建，严禁复用已移除的逃生 API（`settings_group_header` / `settings_card_stack` / `font_size::SECTION_TITLE`）或在卡片组外手写裸标题导致贴卡回归。
