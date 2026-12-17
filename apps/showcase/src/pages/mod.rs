@@ -1670,6 +1670,7 @@ impl KnobSpec {
             "Generous" => "宽松",
             "Anchored Flyout" => "锚定浮层",
             "CardGrid" => "卡片网格",
+            "TileGrid" => "磁贴网格",
             "CrossFade" => "交叉淡入",
             "DetailSplit" => "详情分栏",
             "Dual-Line" => "双行",

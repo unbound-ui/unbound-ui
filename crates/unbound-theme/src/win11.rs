@@ -344,6 +344,9 @@ pub fn dark() -> Palette {
         (Token::ICON_SECONDARY, c(197, 197, 197, 255)),
         (Token::ICON_ACCENT, c(153, 235, 255, 255)),
         (Token::ICON_ACCENT_SOFT, c(96, 205, 255, 72)),
+        // ---- 骨架屏专用不透明中性灰阶（在 #191919 与 #202020 暗底上均柔和可辨） ----
+        (Token::SKELETON_BASE, c(46, 46, 46, 255)),
+        (Token::SKELETON_SHIMMER, c(62, 62, 62, 255)),
     ];
     entries.extend(swatch_ramp(true));
     Palette::new(ThemeKind::Dark, &entries)
@@ -552,6 +555,9 @@ pub fn light() -> Palette {
         (Token::ICON_SECONDARY, c(97, 97, 97, 255)),
         (Token::ICON_ACCENT, c(0, 103, 192, 255)),
         (Token::ICON_ACCENT_SOFT, c(0, 103, 192, 56)),
+        // ---- 骨架屏专用不透明中性灰阶（对齐 Fluent 2 colorNeutralStencil1/2） ----
+        (Token::SKELETON_BASE, c(230, 230, 230, 255)),
+        (Token::SKELETON_SHIMMER, c(245, 245, 245, 255)),
     ];
     entries.extend(swatch_ramp(false));
     Palette::new(ThemeKind::Light, &entries)
@@ -1252,5 +1258,51 @@ mod tests {
                 mc_pressed.round() as u8
             );
         }
+    }
+
+    #[test]
+    fn skeleton_tokens_preserve_opaque_parity_under_transparent_mica() {
+        let base_set = crate::ThemeSet::default_set();
+        let mica_set = base_set.with_transparent_mica_calibration(true);
+
+        // Dark：不透明实色在 Opaque 与 Transparent Mica 下完全一致，且明显高于主工作区与基准面避免融底。
+        let dark_op = base_set.palette(ThemeKind::Dark);
+        let dark_mc = mica_set.palette(ThemeKind::Dark);
+        for tok in [Token::SKELETON_BASE, Token::SKELETON_SHIMMER] {
+            assert_eq!(dark_op.color(tok), dark_mc.color(tok));
+            assert_eq!(dark_op.color(tok).a, 1.0);
+        }
+        assert!(
+            dark_op.color(Token::SKELETON_BASE).luminance()
+                > dark_op.color(Token::WORKSPACE_SURFACE).luminance()
+        );
+        assert!(
+            dark_op.color(Token::SKELETON_BASE).luminance()
+                > dark_op.color(Token::SURFACE).luminance()
+        );
+        assert!(
+            dark_op.color(Token::SKELETON_SHIMMER).luminance()
+                > dark_op.color(Token::SKELETON_BASE).luminance()
+        );
+
+        // Light：不透明实色在 Opaque 与 Transparent Mica 下完全一致，且在纯白工作区下保持可见边界。
+        let light_op = base_set.palette(ThemeKind::Light);
+        let light_mc = mica_set.palette(ThemeKind::Light);
+        for tok in [Token::SKELETON_BASE, Token::SKELETON_SHIMMER] {
+            assert_eq!(light_op.color(tok), light_mc.color(tok));
+            assert_eq!(light_op.color(tok).a, 1.0);
+        }
+        assert!(
+            light_op.color(Token::SKELETON_BASE).luminance()
+                < light_op.color(Token::WORKSPACE_SURFACE).luminance()
+        );
+        assert!(
+            light_op.color(Token::SKELETON_SHIMMER).luminance()
+                < light_op.color(Token::WORKSPACE_SURFACE).luminance()
+        );
+        assert!(
+            light_op.color(Token::SKELETON_SHIMMER).luminance()
+                > light_op.color(Token::SKELETON_BASE).luminance()
+        );
     }
 }

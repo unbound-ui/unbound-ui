@@ -305,11 +305,12 @@ fn six_skeleton_presets_and_analytic_spinner_fallback_contract() {
     let presets = [
         SkeletonPreset::list(4),
         SkeletonPreset::card_grid(3, 6),
+        SkeletonPreset::tile_grid(3, 6),
         SkeletonPreset::settings_cards(3),
         SkeletonPreset::detail_split(),
         SkeletonPreset::text_block(5),
         SkeletonPreset::custom(vec![
-            SkeletonBlockSpec::new(Rect::new(0.0, 0.0, 180.0, 24.0)).with_radius(6.0),
+            SkeletonBlockSpec::new(Rect::new(0.0, 0.0, 180.0, 24.0)).with_radius(8.0),
             SkeletonBlockSpec::new(Rect::new(0.0, 36.0, 400.0, 16.0)),
         ]),
     ];

@@ -522,6 +522,10 @@ impl Token {
     pub const SCROLLBAR_THUMB: Self = Self(152);
     /// 标准中性控件按压态表面底色（对齐 WinUI 3 `ControlFillColorTertiary` 半透明薄纱，保留 Mica 透传）。
     pub const CONTROL_PRESSED: Self = Self(153);
+    /// 骨架屏（Skeleton）不透明中性底色（Dark `#2E2E2E` / Light `#E6E6E6` / HighContrast `#262626`）。
+    pub const SKELETON_BASE: Self = Self(154);
+    /// 骨架屏（Skeleton）扫光峰值不透明高光色（Dark `#3E3E3E` / Light `#F5F5F5` / HighContrast `#484848`）。
+    pub const SKELETON_SHIMMER: Self = Self(155);
 
     /// 按 0..=15 索引返回对应的主题自适应 ANSI 16 色令牌（按位掩码 `idx & 0x0F` 安全收敛）。
     #[must_use]
@@ -707,6 +711,8 @@ impl Token {
             Self::CARD_BG_HOVER => Some("CARD_BG_HOVER"),
             Self::CARD_BG_PRESSED => Some("CARD_BG_PRESSED"),
             Self::CONTROL_PRESSED => Some("CONTROL_PRESSED"),
+            Self::SKELETON_BASE => Some("SKELETON_BASE"),
+            Self::SKELETON_SHIMMER => Some("SKELETON_SHIMMER"),
             _ => None,
         }
     }
@@ -719,7 +725,7 @@ impl Token {
 ///
 /// [`Token::NONE`] 不在此列表中：它是引擎保留槽位，而非语义颜色。
 ///
-pub const TOKENS: [Token; 151] = [
+pub const TOKENS: [Token; 153] = [
     Token::SURFACE,
     Token::SURFACE_RAISED,
     Token::SURFACE_SUNKEN,
@@ -871,6 +877,8 @@ pub const TOKENS: [Token; 151] = [
     Token::CARD_BG_PRESSED,
     Token::SCROLLBAR_THUMB,
     Token::CONTROL_PRESSED,
+    Token::SKELETON_BASE,
+    Token::SKELETON_SHIMMER,
 ];
 
 /// 当前激活的主题。
@@ -1297,6 +1305,11 @@ impl ThemeSet {
                 (Token::ICON_SECONDARY, Color::from_srgb8(102, 108, 120, 255)),
                 (Token::ICON_ACCENT, Color::from_srgb8(38, 110, 255, 255)),
                 (Token::ICON_ACCENT_SOFT, Color::from_srgb8(38, 110, 255, 56)),
+                (Token::SKELETON_BASE, Color::from_srgb8(230, 230, 230, 255)),
+                (
+                    Token::SKELETON_SHIMMER,
+                    Color::from_srgb8(245, 245, 245, 255),
+                ),
             ],
         );
 
@@ -1595,6 +1608,8 @@ impl ThemeSet {
                 (Token::ICON_SECONDARY, Color::from_srgb8(152, 158, 172, 255)),
                 (Token::ICON_ACCENT, Color::from_srgb8(147, 197, 253, 255)),
                 (Token::ICON_ACCENT_SOFT, Color::from_srgb8(96, 165, 250, 72)),
+                (Token::SKELETON_BASE, Color::from_srgb8(46, 46, 46, 255)),
+                (Token::SKELETON_SHIMMER, Color::from_srgb8(62, 62, 62, 255)),
             ],
         );
 
@@ -1829,6 +1844,8 @@ impl ThemeSet {
             (Token::ICON_SECONDARY, Color::from_srgb8(224, 224, 224, 255)),
             (Token::ICON_ACCENT, Color::from_srgb8(0, 230, 255, 255)),
             (Token::ICON_ACCENT_SOFT, Color::from_srgb8(0, 96, 120, 255)),
+            (Token::SKELETON_BASE, Color::from_srgb8(38, 38, 38, 255)),
+            (Token::SKELETON_SHIMMER, Color::from_srgb8(72, 72, 72, 255)),
         ];
         for (idx, brand) in AccentBrand::ALL.iter().enumerate() {
             high_contrast_entries.push((Token::accent_swatch(idx), brand.light_ramp().0));
@@ -2450,6 +2467,8 @@ mod tests {
         assert_eq!(Token::CARD_BG_HOVER.name(), Some("CARD_BG_HOVER"));
         assert_eq!(Token::CARD_BG_PRESSED.name(), Some("CARD_BG_PRESSED"));
         assert_eq!(Token::CONTROL_PRESSED.name(), Some("CONTROL_PRESSED"));
+        assert_eq!(Token::SKELETON_BASE.name(), Some("SKELETON_BASE"));
+        assert_eq!(Token::SKELETON_SHIMMER.name(), Some("SKELETON_SHIMMER"));
 
         // 未分配的槽位 ID 必须返回 None。
         assert_eq!(Token::new(126).name(), None);
@@ -2729,5 +2748,87 @@ mod tests {
                 && (dark_thumb.b - 1.0).abs() < 1e-4
         );
         assert!(dark_thumb.a > 0.0 && dark_thumb.a < 1.0);
+    }
+
+    #[test]
+    fn skeleton_semantic_tokens_are_opaque_and_calibrated_across_all_palettes() {
+        // 校验槽位 ID、原始构造反查、名称映射与全局 TOKENS 注册。
+        assert_eq!(Token::SKELETON_BASE.raw(), 154);
+        assert_eq!(Token::SKELETON_SHIMMER.raw(), 155);
+        assert_eq!(Token::new(154), Token::SKELETON_BASE);
+        assert_eq!(Token::new(155), Token::SKELETON_SHIMMER);
+        assert_eq!(Token::SKELETON_BASE.name(), Some("SKELETON_BASE"));
+        assert_eq!(Token::SKELETON_SHIMMER.name(), Some("SKELETON_SHIMMER"));
+        assert!(TOKENS.contains(&Token::SKELETON_BASE));
+        assert!(TOKENS.contains(&Token::SKELETON_SHIMMER));
+
+        // 校验 Win11 Dark / Light 与 HighContrast 精确色值契约。
+        let win11_dark = win11::dark();
+        assert_eq!(
+            win11_dark.color(Token::SKELETON_BASE),
+            Color::from_srgb8(46, 46, 46, 255)
+        );
+        assert_eq!(
+            win11_dark.color(Token::SKELETON_SHIMMER),
+            Color::from_srgb8(62, 62, 62, 255)
+        );
+
+        let win11_light = win11::light();
+        assert_eq!(
+            win11_light.color(Token::SKELETON_BASE),
+            Color::from_srgb8(230, 230, 230, 255)
+        );
+        assert_eq!(
+            win11_light.color(Token::SKELETON_SHIMMER),
+            Color::from_srgb8(245, 245, 245, 255)
+        );
+
+        let hc = ThemeSet::default_set()
+            .palette(ThemeKind::HighContrast)
+            .clone();
+        assert_eq!(
+            hc.color(Token::SKELETON_BASE),
+            Color::from_srgb8(38, 38, 38, 255)
+        );
+        assert_eq!(
+            hc.color(Token::SKELETON_SHIMMER),
+            Color::from_srgb8(72, 72, 72, 255)
+        );
+
+        // 校验全部产品预设与主题模式均覆盖不透明中性灰阶且扫光亮于底色。
+        for preset in [
+            ProductPreset::Win11,
+            ProductPreset::Standard,
+            ProductPreset::AssetManager,
+            ProductPreset::RenderWorkbench,
+        ] {
+            let set = ThemeSet::for_product(preset, AccentBrand::Blue);
+            for kind in ThemeKind::ALL {
+                let pal = set.palette(kind);
+                let base = pal.color(Token::SKELETON_BASE);
+                let shimmer = pal.color(Token::SKELETON_SHIMMER);
+                assert!(base.is_finite() && shimmer.is_finite());
+                assert_eq!(
+                    base.a, 1.0,
+                    "{preset:?}/{kind:?} SKELETON_BASE must be opaque"
+                );
+                assert_eq!(
+                    shimmer.a, 1.0,
+                    "{preset:?}/{kind:?} SKELETON_SHIMMER must be opaque"
+                );
+                assert!(
+                    (base.r - base.g).abs() < 1e-4 && (base.g - base.b).abs() < 1e-4,
+                    "{preset:?}/{kind:?} SKELETON_BASE must be neutral gray, got {base:?}"
+                );
+                assert!(
+                    (shimmer.r - shimmer.g).abs() < 1e-4 && (shimmer.g - shimmer.b).abs() < 1e-4,
+                    "{preset:?}/{kind:?} SKELETON_SHIMMER must be neutral gray, got {shimmer:?}"
+                );
+                assert!(
+                    shimmer.luminance() > base.luminance(),
+                    "{preset:?}/{kind:?} SKELETON_SHIMMER must be brighter than SKELETON_BASE"
+                );
+            }
+        }
     }
 }

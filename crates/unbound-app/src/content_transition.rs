@@ -10,7 +10,7 @@
 //!   + 解析矢量 `Spinner` 默认回退，并联动 `content_ready` 与 `ScrollRestoreTicket`。
 
 use rustc_hash::FxHashMap;
-use unbound_anim::MotionPolicy;
+use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{
     ControlState, LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingOverlayDesc,
@@ -844,7 +844,7 @@ impl UiWidget for SkeletonBoxWidget {
     }
 
     fn tick(&self, state: &mut Self::State, dt: f32, policy: MotionPolicy) -> WidgetTickOutcome {
-        if !self.desc.animated || policy.reduced_motion {
+        if !self.desc.animated || policy.should_snap_for(MotionCategory::Decorative, false) {
             return WidgetTickOutcome::IDLE;
         }
         let changed = state.tick_with_policy(dt, true, policy);
@@ -856,7 +856,10 @@ impl UiWidget for SkeletonBoxWidget {
     }
 
     fn supports_tier2_direct_patch(&self) -> bool {
-        self.desc.animated && !self.policy.reduced_motion
+        self.desc.animated
+            && !self
+                .policy
+                .should_snap_for(MotionCategory::Decorative, false)
     }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
@@ -894,7 +897,7 @@ impl UiWidget for SkeletonBoxWidget {
 pub struct SkeletonPresetWidget {
     /// 结构化骨架屏预设。
     pub preset: SkeletonPreset,
-    /// 是否启用扫光动画（受 `MotionPolicy::reduced_motion` 约束）。
+    /// 是否启用扫光动画（受 `MotionCategory::Decorative` 策略约束）。
     pub animated: bool,
     /// 外围实时区域无障碍标签。
     pub label: String,
@@ -948,7 +951,7 @@ impl UiWidget for SkeletonPresetWidget {
     }
 
     fn tick(&self, state: &mut Self::State, dt: f32, policy: MotionPolicy) -> WidgetTickOutcome {
-        if !self.animated || policy.reduced_motion {
+        if !self.animated || policy.should_snap_for(MotionCategory::Decorative, false) {
             return WidgetTickOutcome::IDLE;
         }
         let changed = state.tick_with_policy(dt, true, policy);
@@ -960,7 +963,10 @@ impl UiWidget for SkeletonPresetWidget {
     }
 
     fn supports_tier2_direct_patch(&self) -> bool {
-        self.animated && !self.policy.reduced_motion
+        self.animated
+            && !self
+                .policy
+                .should_snap_for(MotionCategory::Decorative, false)
     }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
@@ -1194,7 +1200,10 @@ impl UiWidget for HostLoadingPlaceholderWidget {
     }
 
     fn tick(&self, state: &mut Self::State, dt: f32, policy: MotionPolicy) -> WidgetTickOutcome {
-        if !self.placeholder.animated || !self.busy || policy.reduced_motion {
+        if !self.placeholder.animated
+            || !self.busy
+            || policy.should_snap_for(MotionCategory::Decorative, false)
+        {
             return WidgetTickOutcome::IDLE;
         }
         let sk_changed = state.skeleton.tick_with_policy(dt, true, policy);
@@ -1207,7 +1216,11 @@ impl UiWidget for HostLoadingPlaceholderWidget {
     }
 
     fn supports_tier2_direct_patch(&self) -> bool {
-        self.placeholder.animated && self.busy && !self.policy.reduced_motion
+        self.placeholder.animated
+            && self.busy
+            && !self
+                .policy
+                .should_snap_for(MotionCategory::Decorative, false)
     }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {

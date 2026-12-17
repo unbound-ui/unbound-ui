@@ -98,6 +98,7 @@ const KNOBS_SKELETON: &[KnobSpec] = &[
         &[
             "List",
             "CardGrid",
+            "TileGrid",
             "SettingsCards",
             "DetailSplit",
             "TextBlock",
@@ -1038,7 +1039,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         WidgetCatalogId::Skeleton => {
             let animated = ctx.knob_on(0);
             let phase = (ctx.knob(1) / 100.0).clamp(0.0, 1.0);
-            let preset_idx = seg_idx(ctx, 2) % 7;
+            let preset_idx = seg_idx(ctx, 2) % 8;
             let gate_idx = seg_idx(ctx, 3) % 4;
             let reduced_motion = ctx.knob_on(4);
             let tier_policy_idx = seg_idx(ctx, 5) % 3;
@@ -1057,14 +1058,15 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 preview_h,
             );
 
-            // 覆盖全部 6 种结构化骨架预设与无预设解析矢量 Spinner 默认回退。
+            // 覆盖全部 7 种结构化骨架预设与无预设解析矢量 Spinner 默认回退。
             let (preset, preset_label): (Option<SkeletonPreset>, &str) = match preset_idx {
                 0 => (Some(SkeletonPreset::list(3)), "List"),
                 1 => (Some(SkeletonPreset::card_grid(3, 3)), "CardGrid"),
-                2 => (Some(SkeletonPreset::settings_cards(3)), "SettingsCards"),
-                3 => (Some(SkeletonPreset::detail_split()), "DetailSplit"),
-                4 => (Some(SkeletonPreset::text_block(5)), "TextBlock"),
-                5 => (
+                2 => (Some(SkeletonPreset::tile_grid(3, 6)), "TileGrid"),
+                3 => (Some(SkeletonPreset::settings_cards(3)), "SettingsCards"),
+                4 => (Some(SkeletonPreset::detail_split()), "DetailSplit"),
+                5 => (Some(SkeletonPreset::text_block(5)), "TextBlock"),
+                6 => (
                     Some(SkeletonPreset::custom(vec![
                         SkeletonBlockSpec::new(Rect::new(0.0, 0.0, 44.0, 44.0)).with_radius(22.0),
                         SkeletonBlockSpec::new(Rect::new(

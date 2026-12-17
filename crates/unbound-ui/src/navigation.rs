@@ -20,9 +20,10 @@ pub use unbound_app::{
     LoadingScopeState, LoadingTier, LoadingTierPolicy, LoadingVisualStrategy, MotionCategory,
     MotionPolicy, MountPhase, MountPolicy, MountPolicyController, MountSyncOutcome, NavigationAxis,
     NavigationTransitionInfo, PageTransitionFrame, PageTransitionState, PageTransitionTransform,
-    PersistedUiStateSnapshot, SKELETON_PERIOD, SKELETON_SHIMMER, SPINNER_PERIOD, ScopedFreeze,
-    SkeletonBlockSpec, SkeletonBoxWidget, SkeletonDesc, SkeletonPreset, SkeletonPresetWidget,
-    SkeletonState, SpinnerDesc, SpinnerState, SpinnerWidget, TransitionMode,
+    PersistedUiStateSnapshot, SKELETON_ACTIVE_DUTY, SKELETON_DEFAULT_WAVE_SPAN_PX, SKELETON_PERIOD,
+    SKELETON_SHIMMER, SKELETON_SHIMMER_BAND_PX, SKELETON_SHIMMER_EXPONENT, SPINNER_PERIOD,
+    ScopedFreeze, SkeletonBlockSpec, SkeletonBoxWidget, SkeletonDesc, SkeletonPreset,
+    SkeletonPresetWidget, SkeletonState, SpinnerDesc, SpinnerState, SpinnerWidget, TransitionMode,
     infer_horizontal_transition, infer_navigation_transition, infer_vertical_transition,
 };
 pub use unbound_widgets::PersistKey;

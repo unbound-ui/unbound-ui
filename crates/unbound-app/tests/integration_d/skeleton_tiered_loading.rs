@@ -608,3 +608,144 @@ fn loading_scope_inherits_ctx_loading_feedback_policy_and_honors_override() {
         "loading_scope_default must enter Visible phase at 550ms under 500ms global policy"
     );
 }
+
+struct TileGridAndBoxSkeletonApp {
+    view_calls: Rc<Cell<u32>>,
+}
+
+impl Application for TileGridAndBoxSkeletonApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        self.view_calls.set(self.view_calls.get() + 1);
+        ui.skeleton_box(
+            6001u64,
+            SkeletonDesc::new(Rect::new(0.0, 0.0, 180.0, 16.0)).animated(),
+        );
+        ui.skeleton_preset(6002u64, SkeletonPreset::tile_grid(3, 6), true);
+    }
+}
+
+#[test]
+fn decorative_motion_disabled_stops_skeleton_widgets_at_zero_fps_and_tile_grid_patches_via_tier2() {
+    use unbound_anim::{CategoryMotionPolicy, MotionCategory};
+    use unbound_theme::Token;
+
+    let view_calls = Rc::new(Cell::new(0));
+    let mut rt = AppRuntime::new(
+        TileGridAndBoxSkeletonApp {
+            view_calls: Rc::clone(&view_calls),
+        },
+        Vec2::new(800.0, 600.0),
+    );
+
+    let _ = rt.frame(0.0);
+    let initial_calls = view_calls.get();
+    assert!(
+        rt.has_active_animations(),
+        "TileGrid and SkeletonBox must keep animating under normal MotionPolicy"
+    );
+
+    // 稳态推进：TileGrid 与 SkeletonBox 均通过 Tier 2 直接补丁推进，零 app.view() 重建。
+    for _ in 0..4 {
+        let dirty = rt.tick_with_clock(0.05, 0.05);
+        assert_ne!(dirty, DirtyFlags::NONE);
+        let rep = rt.frame(0.0);
+        assert_eq!(rep.cpu_redraw_tier, CpuRedrawTier::Tier2DirectPatch);
+        assert!(rep.aux_changed || !matches!(rep.diff, SceneDiff::Identical));
+        assert!(rt.has_active_animations());
+    }
+    assert_eq!(view_calls.get(), initial_calls);
+
+    // 验证物理统一波前载荷：纯水平 0° 且使用专用 SKELETON_BASE / SKELETON_SHIMMER 令牌。
+    let payloads = &rt.scene().payloads;
+    assert!(
+        !payloads.is_empty(),
+        "animated TileGrid/SkeletonBox must emit mirrored gradient payloads"
+    );
+    for pl in payloads {
+        assert!(pl.is_mirrored_gradient());
+        assert_eq!(pl.p0[1], 0.0);
+        assert_eq!(pl.p1[1], 0.0);
+        assert_eq!(
+            pl.gradient_tokens(),
+            (
+                u32::from(Token::SKELETON_BASE.raw()),
+                u32::from(Token::SKELETON_SHIMMER.raw()),
+            )
+        );
+    }
+
+    // 仅关闭 MotionCategory::Decorative（不开启全局 reduced_motion）：骨架控件必须立即停止保活，回落 0-FPS。
+    let deco_off = MotionPolicy::normal().with_category(
+        MotionCategory::Decorative,
+        CategoryMotionPolicy::new(false, 1.0),
+    );
+    assert!(!deco_off.reduced_motion);
+    rt.set_motion_policy(deco_off);
+    let _ = rt.frame(0.0);
+    let _ = rt.tick_with_clock(0.05, 0.05);
+    let _ = rt.frame(0.0);
+    assert!(
+        !rt.has_active_animations(),
+        "disabling MotionCategory::Decorative must drop SkeletonBoxWidget and SkeletonPresetWidget to 0-FPS"
+    );
+    assert!(
+        rt.scene().payloads.is_empty(),
+        "disabling MotionCategory::Decorative must degrade skeletons to static base blocks with 0 payloads"
+    );
+}
+
+#[test]
+fn decorative_motion_disabled_stops_host_loading_placeholder_at_zero_fps() {
+    use unbound_anim::{CategoryMotionPolicy, MotionCategory};
+
+    let view_calls = Rc::new(Cell::new(0));
+    let mut rt = AppRuntime::new(
+        HostTieredApp {
+            loading: true,
+            view_calls: Rc::clone(&view_calls),
+        },
+        Vec2::new(800.0, 600.0),
+    );
+
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.has_active_animations(),
+        "HostLoadingPlaceholderWidget must keep animating under normal MotionPolicy"
+    );
+    assert!(
+        !rt.scene().payloads.is_empty(),
+        "animated HostLoadingPlaceholderWidget must emit mirrored gradient payloads"
+    );
+
+    // 仅关闭 MotionCategory::Decorative（不开启全局 reduced_motion）：宿主占位控件必须回落 0-FPS 且载荷归零。
+    let deco_off = MotionPolicy::normal().with_category(
+        MotionCategory::Decorative,
+        CategoryMotionPolicy::new(false, 1.0),
+    );
+    assert!(!deco_off.reduced_motion);
+    rt.set_motion_policy(deco_off);
+    let _ = rt.frame(0.0);
+    let _ = rt.tick_with_clock(0.05, 0.05);
+    let _ = rt.frame(0.0);
+    assert!(
+        !rt.has_active_animations(),
+        "disabling MotionCategory::Decorative must drop HostLoadingPlaceholderWidget to 0-FPS"
+    );
+    assert!(
+        rt.scene().payloads.is_empty(),
+        "disabling MotionCategory::Decorative must degrade HostLoadingPlaceholderWidget to 0 payloads"
+    );
+}
