@@ -11,6 +11,7 @@ use unbound_text::{AtlasUpdate, GlyphCache, GlyphQuad, TextEngine, TextStyle};
 pub struct TextSystem {
     engine: TextEngine,
     cache: GlyphCache,
+    atlas_clock: u64,
 }
 
 impl std::fmt::Debug for TextSystem {
@@ -32,7 +33,20 @@ impl TextSystem {
         Self {
             engine: TextEngine::new(),
             cache: GlyphCache::new(),
+            atlas_clock: 0,
         }
+    }
+
+    /// 推进字形图集帧时钟并同步至底层 [`GlyphCache::begin_frame`]，防止高缩放切档时图集帧内抖动。
+    pub fn begin_frame(&mut self, frame: u64) {
+        self.atlas_clock = frame;
+        self.cache.begin_frame(frame);
+    }
+
+    /// 返回当前字形图集帧时钟。
+    #[must_use]
+    pub const fn atlas_clock(&self) -> u64 {
+        self.atlas_clock
     }
 
     /// 将单行文本塑形为逻辑像素空间中的字形四边形列表。
@@ -106,7 +120,7 @@ impl TextSystem {
         unbound_widgets::TextCtx {
             engine: &mut self.engine,
             cache: &mut self.cache,
-            atlas_clock: 0,
+            atlas_clock: self.atlas_clock,
             raster_scale: if scale.is_finite() && scale > 0.0 {
                 scale
             } else {

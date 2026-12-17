@@ -564,9 +564,8 @@ pub fn compose_splash_phase_overlay(
     }
 
     if let Some(slot) = icon_slot {
-        let base_side = config
-            .icon_size
-            .clamp(32.0, viewport_logical.x.min(viewport_logical.y) * 0.6);
+        let max_side = (viewport_logical.x.min(viewport_logical.y) * 0.6).max(0.0);
+        let base_side = unbound_math::clamp_safe(config.icon_size, 32.0, max_side);
         let fade_scale = if matches!(phase, SplashPhase::FadingOut) {
             1.0 + (1.0 - alpha) * 0.06
         } else {
@@ -832,5 +831,28 @@ mod tests {
         let _ = opt_in_ctrl.tick(t0 + Duration::from_millis(180), true, false);
         assert_eq!(opt_in_ctrl.phase(), SplashPhase::FadingOut);
         assert!(!opt_in_ctrl.should_skip_underlying_frame());
+    }
+
+    #[test]
+    fn splash_narrow_viewport_never_panics_on_icon_clamp() {
+        let cfg = SplashConfig::enabled();
+        for vp in [
+            Vec2::new(64.0, 64.0),
+            Vec2::new(32.0, 32.0),
+            Vec2::new(10.0, 10.0),
+            Vec2::ZERO,
+        ] {
+            let (prims, _, _, _) =
+                compose_splash_overlay(&[], &[], &[], &[], vp, false, &cfg, 1.0, Some(7));
+            if vp.x > 1.0 && vp.y > 1.0 {
+                assert!(!prims.is_empty());
+            } else {
+                assert!(prims.is_empty());
+            }
+            for p in &prims {
+                assert!(p.size[0].is_finite() && p.size[0] >= 0.0);
+                assert!(p.size[1].is_finite() && p.size[1] >= 0.0);
+            }
+        }
     }
 }

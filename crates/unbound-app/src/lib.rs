@@ -317,9 +317,13 @@ pub use control_plane_types::{
 };
 pub use crash::{
     CrashBreadcrumb, CrashBreadcrumbRing, CrashReportCallback, CrashReportConfig,
-    DEFAULT_GPU_RECOVERY_MAX_FAILURES, DEFAULT_GPU_RECOVERY_WINDOW_SECS, GpuRecoveryBreaker,
-    MAX_CRASH_BREADCRUMBS, PanicReport, RuntimeFaultCallback, RuntimeFaultConfig, RuntimeFaultKind,
-    RuntimeFaultReport, RuntimeMetadata, build_gpu_runtime_metadata, clear_breadcrumbs,
+    DEFAULT_GPU_RECOVERY_MAX_FAILURES, DEFAULT_GPU_RECOVERY_WINDOW_SECS, FLIGHT_FFI_CALLBACK_CAP,
+    FLIGHT_GPU_ADAPTER_CAP, FLIGHT_GPU_BACKEND_CAP, FLIGHT_RECORDER_MAGIC, FLIGHT_RECORDER_VERSION,
+    FRAME_FLIGHT_SNAPSHOT_BYTES, FlightFramePhase, FrameFlightRecorder, FrameFlightSnapshot,
+    GLOBAL_FLIGHT_RECORDER, GpuRecoveryBreaker, HostBreadcrumbExport, MAX_CRASH_BREADCRUMBS,
+    PanicReport, RuntimeFaultCallback, RuntimeFaultConfig, RuntimeFaultKind, RuntimeFaultReport,
+    RuntimeMetadata, build_gpu_runtime_metadata, capture_flight_snapshot, clear_breadcrumbs,
+    export_breadcrumbs_for_host, flight_recorder, install_ffi_panic_flight_observer,
     install_panic_hook, install_runtime_fault_handler, is_headless_or_ci_env, recent_breadcrumbs,
     record_breadcrumb, report_runtime_fault, runtime_metadata, set_runtime_metadata,
 };
@@ -3875,11 +3879,6 @@ impl AppContext {
         })
     }
 
-    /// 当前生效的物理/逻辑总缩放比例（`os_scale * ui_scale`，钳制在 `[0.5, 4.0]`）。
-    ///
-    /// 对齐 `unbound_theme::ZoomLayers::ui_scale` 与 `Showcase::effective_scale`：
-    /// 布局在逻辑单位（`physical_viewport / effective_scale`）下求解，
-    /// 字形光栅化与 GPU 相机再按 `effective_scale` 映射回物理像素。
     /// 返回当前统一治理的全局 [`unbound_anim::MotionPolicy`]。
     #[must_use]
     pub const fn motion_policy(&self) -> unbound_anim::MotionPolicy {
@@ -4036,6 +4035,10 @@ impl AppContext {
         self.pending_clear_custom_metrics = true;
     }
 
+    /// 当前生效的物理/逻辑总缩放比例（`os_scale * ui_scale`，统一钳制在 `[0.5, 4.0]`，ADR-0136）。
+    ///
+    /// 布局在逻辑单位（`(physical_viewport / effective_scale).max(1.0)`）下求解，
+    /// 字形光栅化与 GPU 相机再按 `effective_scale` 映射回物理像素。
     #[must_use]
     pub fn effective_scale(&self) -> f32 {
         let os = if self.os_scale.is_finite() && self.os_scale > 0.0 {
@@ -4048,7 +4051,7 @@ impl AppContext {
         } else {
             1.0
         };
-        (os * ui).clamp(0.5, 6.0)
+        (os * ui).clamp(0.5, 4.0)
     }
 
     /// 当前渲染表面的物理像素尺寸基准。
@@ -25735,6 +25738,33 @@ impl<A: Application> AppRuntime<A> {
         // 顶层视口切分：停靠 DevTools 开启或变更停靠方向/尺寸时，宿主应用始终在
         // `content_viewport.size` 内自然重排（彻底替代遮挡式 Overlay 与脆弱的 `top_inset`）。
         let _ = self.sync_devtools_content_viewport();
+        let devtools_open = self.inspector.enabled();
+        let devtools_window_state = if !devtools_open {
+            unbound_gpu::DevToolsWindowState::Closed
+        } else if self.devtools_wants_undocked_window() {
+            unbound_gpu::DevToolsWindowState::Undocked
+        } else {
+            unbound_gpu::DevToolsWindowState::Docked
+        };
+        let live_effective_scale = self.ctx.effective_scale();
+        unbound_gpu::GpuPhaseBreadcrumb::set_effective_scale(live_effective_scale);
+        unbound_gpu::GpuPhaseBreadcrumb::set_devtools_window_state(devtools_window_state);
+        crate::crash::GLOBAL_FLIGHT_RECORDER.record_frame_state(
+            self.frame_count,
+            crate::crash::FlightFramePhase::View,
+            self.ctx.os_scale,
+            self.ctx.ui_scale,
+            live_effective_scale,
+            [self.ctx.viewport.x, self.ctx.viewport.y],
+            [
+                self.ctx.physical_viewport.x.round().max(0.0) as u32,
+                self.ctx.physical_viewport.y.round().max(0.0) as u32,
+            ],
+            devtools_open,
+            devtools_window_state,
+        );
+        crate::crash::GLOBAL_FLIGHT_RECORDER
+            .sync_gpu_report(unbound_gpu::DeviceLostReport::capture());
         // 已解码的资产以与归约相同的方式触发失效。
         let asset_dirty = self.asset_hub.poll(&mut self.text_engine);
         if asset_dirty != DirtyFlags::NONE {
@@ -26147,6 +26177,7 @@ impl<A: Application> AppRuntime<A> {
             // 必须在 `layout_pending` 调用 `world.clear_dirty()` 之前捕获本帧拓扑脏位。
             frame_topology_changed |= self.world.topology_dirty() || reordered_any || vanished_any;
             view_elapsed_ms += view_started.elapsed().as_secs_f32() * 1000.0;
+            crate::crash::GLOBAL_FLIGHT_RECORDER.set_phase(crate::crash::FlightFramePhase::Layout);
             crate::crash::record_breadcrumb(
                 self.frame_count,
                 "layout",
@@ -26194,6 +26225,7 @@ impl<A: Application> AppRuntime<A> {
             }
             break;
         }
+        crate::crash::GLOBAL_FLIGHT_RECORDER.set_phase(crate::crash::FlightFramePhase::Paint);
         let _ = self.memo_cache.evict_unseen(self.frame_count);
         let workspace_primitives = self
             .collector
@@ -27015,6 +27047,8 @@ impl<A: Application> AppRuntime<A> {
                 self.pending_docked_vram_preview = None;
                 self.pending_docked_preview_slots = [None, None];
                 if docked {
+                    crate::crash::GLOBAL_FLIGHT_RECORDER
+                        .set_phase(crate::crash::FlightFramePhase::DevTools);
                     let mut panel_out = unbound_devtools::emit_devtools_panel_with_text_ctx(
                         &snapshot,
                         self.inspector.devtools(),
@@ -32604,6 +32638,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn dispatch_outcome(&mut self, event: AppEvent) -> EventOutcome {
+        crate::crash::GLOBAL_FLIGHT_RECORDER.set_phase(crate::crash::FlightFramePhase::Event);
         self.ctx.modifiers = self.current_modifiers;
         self.ctx.pointer_propagation_stopped = false;
         let mut widget_dirty = DirtyFlags::NONE;
