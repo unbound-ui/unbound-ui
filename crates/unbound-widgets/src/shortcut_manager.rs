@@ -7,22 +7,22 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{
-    detect_conflicts, is_forbidden_global_left_click, CommandId, CommandRegistry,
-    ConflictSeverity, CursorKind, EffectiveBinding, HitRegion, InputChord, InputKey, InputSequence,
-    KeyDisplayDialect, KeymapOverrides, ShortcutConflict, ShortcutDisplaySpec, TriggerPhase,
+    CommandId, CommandRegistry, ConflictSeverity, CursorKind, EffectiveBinding, HitRegion,
+    InputChord, InputKey, InputSequence, KeyDisplayDialect, KeymapOverrides, ShortcutConflict,
+    ShortcutDisplaySpec, TriggerPhase, detect_conflicts, is_forbidden_global_left_click,
 };
 use unbound_math::{Rect, Vec2};
-use unbound_text::search::{SearchConfig, SearchField, SearchMatcher, SearchOutcome};
 use unbound_text::GlyphQuad;
+use unbound_text::search::{SearchConfig, SearchField, SearchMatcher, SearchOutcome};
 use unbound_theme::Token;
 
 use crate::hotkey_input::HotkeyInputState;
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::primitive::{glyphs, outlined, surface};
-use crate::shortcut_hint::{emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc};
+use crate::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint_with_shaper};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
-    reduce_text_input, TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome,
+    TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, reduce_text_input,
 };
 use crate::{AlignX, AlignY, ControlState, PointerPhase, TextCtx, WidgetOutput};
 
@@ -148,7 +148,11 @@ impl ShortcutManagerState {
 
     /// 归约命令搜索框文本/IME 输入事件。
     pub fn reduce_search_text(&mut self, event: TextInputEvent) -> TextInputOutcome {
-        reduce_text_input(&TextInputDesc::new(Rect::ZERO), &mut self.search_edit, &event)
+        reduce_text_input(
+            &TextInputDesc::new(Rect::ZERO),
+            &mut self.search_edit,
+            &event,
+        )
     }
 
     /// 按搜索词、按键反查、上下文与设备筛选过滤生效绑定列表（支持中文/拼音检索）。
@@ -246,13 +250,8 @@ impl ShortcutManagerState {
         if seq.is_multi_step() {
             return true;
         }
-        let conflicts = detect_conflicts(
-            &eff.command_id,
-            seq,
-            eff.phase,
-            eff.context.as_deref(),
-            all,
-        );
+        let conflicts =
+            detect_conflicts(&eff.command_id, seq, eff.phase, eff.context.as_deref(), all);
         !conflicts.is_empty()
     }
 
@@ -302,8 +301,7 @@ impl ShortcutManagerState {
         }
 
         let effective = registry.resolve_effective_bindings(overrides);
-        let conflicts =
-            detect_conflicts(&cmd_id, &seq, phase, target_ctx.as_deref(), &effective);
+        let conflicts = detect_conflicts(&cmd_id, &seq, phase, target_ctx.as_deref(), &effective);
         let has_hard = conflicts
             .iter()
             .any(|c| c.severity == ConflictSeverity::Hard);
@@ -311,7 +309,8 @@ impl ShortcutManagerState {
         if has_hard {
             self.pending_conflicts = conflicts.clone();
             self.pending_candidate = Some((cmd_id, seq, phase, target_ctx));
-            self.status_message = Some("Conflict detected: choose Cancel, Replace, or Keep Both".to_owned());
+            self.status_message =
+                Some("Conflict detected: choose Cancel, Replace, or Keep Both".to_owned());
             return ShortcutCommitOutcome::NeedsArbitration(conflicts);
         }
 
@@ -584,13 +583,13 @@ pub fn emit_shortcut_manager(
     text_ctx: &mut TextCtx<'_>,
 ) -> WidgetOutput {
     let localized;
-    let effective_desc = if !desc.has_custom_labels() && crate::global_locale() != crate::Locale::EnUs
-    {
-        localized = desc.clone().with_locale(crate::global_locale());
-        &localized
-    } else {
-        desc
-    };
+    let effective_desc =
+        if !desc.has_custom_labels() && crate::global_locale() != crate::Locale::EnUs {
+            localized = desc.clone().with_locale(crate::global_locale());
+            &localized
+        } else {
+            desc
+        };
     emit_shortcut_manager_with_shaper(
         node,
         effective_desc,
@@ -669,7 +668,12 @@ where
 
     // 2. 顶部标题栏 + 全局重置按钮
     let reset_all_w = 88.0;
-    let title_r = Rect::new(inner_x, cur_y, (inner_w - reset_all_w - 8.0).max(60.0), 28.0);
+    let title_r = Rect::new(
+        inner_x,
+        cur_y,
+        (inner_w - reset_all_w - 8.0).max(60.0),
+        28.0,
+    );
     let title_quads = shape(
         &desc.title,
         title_r,
@@ -714,8 +718,13 @@ where
     );
     out.with_sub_control(
         reset_all_id,
-        HitRegion::new(reset_all_id, CONTROL_LAYER, u32::from(desc.z) + 3, reset_all_r)
-            .with_cursor(CursorKind::Pointer),
+        HitRegion::new(
+            reset_all_id,
+            CONTROL_LAYER,
+            u32::from(desc.z) + 3,
+            reset_all_r,
+        )
+        .with_cursor(CursorKind::Pointer),
         A11yNode::new(Role::Button, desc.labels.reset_all.clone(), reset_all_r).clickable(),
         true,
     );
@@ -746,11 +755,12 @@ where
     } else {
         state.search_edit.text().to_owned()
     };
-    let search_color = if state.search_edit.text().is_empty() && state.reverse_lookup_chord.is_none() {
-        Token::TEXT_SECONDARY
-    } else {
-        Token::TEXT_PRIMARY
-    };
+    let search_color =
+        if state.search_edit.text().is_empty() && state.reverse_lookup_chord.is_none() {
+            Token::TEXT_SECONDARY
+        } else {
+            Token::TEXT_PRIMARY
+        };
     let search_text_r = Rect::new(
         search_r.origin.x + 10.0,
         search_r.origin.y,
@@ -792,14 +802,7 @@ where
         desc.z + 1,
     ));
     let dev_label = desc.labels.device_filter_label(state.device_filter);
-    let dev_quads = shape(
-        dev_label,
-        dev_r,
-        12.0,
-        500,
-        AlignX::Center,
-        AlignY::Middle,
-    );
+    let dev_quads = shape(dev_label, dev_r, 12.0, 500, AlignX::Center, AlignY::Middle);
     glyphs(
         &dev_quads,
         Token::TEXT_PRIMARY,
@@ -931,14 +934,7 @@ where
                 0.0,
                 desc.z + 2,
             ));
-            let bq = shape(
-                label,
-                br,
-                11.5,
-                500,
-                AlignX::Center,
-                AlignY::Middle,
-            );
+            let bq = shape(label, br, 11.5, 500, AlignX::Center, AlignY::Middle);
             glyphs(
                 &bq,
                 Token::TEXT_PRIMARY,
@@ -1008,109 +1004,110 @@ where
             .any(|c| c.severity == ConflictSeverity::Hard)
         }) || (is_selected && state.recorder.conflict);
 
-        let (title_right_x, keycap_text) =
-            if let Some(spec) = ShortcutDisplaySpec::from_effective_binding(eff) {
-                let hint_h = KbdSize::Sm.height();
-                let hint_y = row_r.origin.y + (row_r.height() - hint_h) * 0.5;
-                let mut hint_desc = ShortcutHintDesc::from_spec(
-                    Rect::new(row_r.origin.x, hint_y, hint_avail_w, hint_h),
-                    spec.clone(),
-                )
-                .with_variant(KbdVariant::Outline)
-                .with_size(KbdSize::Sm)
-                .with_dialect(desc.dialect)
-                .with_available_width(Some(hint_avail_w))
-                .with_overflow_policy(OverflowPolicy::Hide)
-                .with_z(desc.z + 2);
-                let layout = hint_desc.compute_layout(None);
-                let a11y_text = spec.a11y_label(layout.dialect);
-                if layout.is_hidden() {
-                    (reset_r.origin.x - 8.0, a11y_text)
-                } else {
-                    let hint_x = (reset_r.origin.x - 8.0 - layout.bounds.width())
-                        .max(row_r.origin.x + 8.0 + min_title_w + 8.0);
-                    hint_desc.rect = Rect::new(hint_x, hint_y, layout.bounds.width(), hint_h);
-                    if has_hard_conflict {
-                        primitives.push(outlined(
-                            hint_desc.rect.inflate(2.0),
-                            CONTROL_RADIUS,
-                            Token::NONE,
-                            Token::ERROR,
-                            1.5,
-                            0.0,
-                            desc.z + 1,
-                        ));
-                    }
-                    let hint_node = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0xE000 + idx as u64);
-                    let hint_out = emit_shortcut_hint_with_shaper(
-                        hint_node,
-                        &hint_desc,
-                        ControlState::default(),
-                        |text, pos: Vec2, font_size| {
-                            shape(
-                                text,
-                                Rect::new(pos.x, pos.y, 240.0, font_size + 4.0),
-                                font_size,
-                                500,
-                                AlignX::Left,
-                                AlignY::Top,
-                            )
-                        },
-                    );
-                    let payload_base = u32::try_from(payloads.len()).unwrap_or(u32::MAX);
-                    for mut prim in hint_out.primitives {
-                        if payload_base != 0 && WidgetOutput::primitive_uses_payload(&prim) {
-                            prim.extra_payload_idx =
-                                prim.extra_payload_idx.saturating_add(payload_base);
-                        }
-                        primitives.push(prim);
-                    }
-                    payloads.extend(hint_out.payloads);
-                    (hint_x - 8.0, a11y_text)
-                }
+        let (title_right_x, keycap_text) = if let Some(spec) =
+            ShortcutDisplaySpec::from_effective_binding(eff)
+        {
+            let hint_h = KbdSize::Sm.height();
+            let hint_y = row_r.origin.y + (row_r.height() - hint_h) * 0.5;
+            let mut hint_desc = ShortcutHintDesc::from_spec(
+                Rect::new(row_r.origin.x, hint_y, hint_avail_w, hint_h),
+                spec.clone(),
+            )
+            .with_variant(KbdVariant::Outline)
+            .with_size(KbdSize::Sm)
+            .with_dialect(desc.dialect)
+            .with_available_width(Some(hint_avail_w))
+            .with_overflow_policy(OverflowPolicy::Hide)
+            .with_z(desc.z + 2);
+            let layout = hint_desc.compute_layout(None);
+            let a11y_text = spec.a11y_label(layout.dialect);
+            if layout.is_hidden() {
+                (reset_r.origin.x - 8.0, a11y_text)
             } else {
-                // 仅在 ShortcutManager 内部保留未绑定占位（"Unbound"）。
-                let unbound_w = 72.0f32.min(hint_avail_w);
-                if unbound_w >= 44.0 {
-                    let unbound_r = Rect::new(
-                        reset_r.origin.x - unbound_w - 8.0,
-                        row_r.origin.y + 3.0,
-                        unbound_w,
-                        (desc.row_height - 6.0).max(24.0),
-                    );
+                let hint_x = (reset_r.origin.x - 8.0 - layout.bounds.width())
+                    .max(row_r.origin.x + 8.0 + min_title_w + 8.0);
+                hint_desc.rect = Rect::new(hint_x, hint_y, layout.bounds.width(), hint_h);
+                if has_hard_conflict {
                     primitives.push(outlined(
-                        unbound_r,
+                        hint_desc.rect.inflate(2.0),
                         CONTROL_RADIUS,
                         Token::NONE,
-                        if has_hard_conflict {
-                            Token::ERROR
-                        } else {
-                            Token::CONTROL_STROKE
-                        },
-                        1.0,
+                        Token::ERROR,
+                        1.5,
                         0.0,
-                        desc.z + 2,
+                        desc.z + 1,
                     ));
-                    let uq = shape(
-                        &desc.labels.unbound,
-                        unbound_r,
-                        11.0,
-                        400,
-                        AlignX::Center,
-                        AlignY::Middle,
-                    );
-                    glyphs(
-                        &uq,
-                        Token::TEXT_SECONDARY,
-                        desc.z + 3,
-                        &mut primitives,
-                        &mut payloads,
-                    );
-                    (unbound_r.origin.x - 8.0, desc.labels.unbound.clone())
-                } else {
-                    (reset_r.origin.x - 8.0, desc.labels.unbound.clone())
                 }
-            };
+                let hint_node = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0xE000 + idx as u64);
+                let hint_out = emit_shortcut_hint_with_shaper(
+                    hint_node,
+                    &hint_desc,
+                    ControlState::default(),
+                    |text, pos: Vec2, font_size| {
+                        shape(
+                            text,
+                            Rect::new(pos.x, pos.y, 240.0, font_size + 4.0),
+                            font_size,
+                            500,
+                            AlignX::Left,
+                            AlignY::Top,
+                        )
+                    },
+                );
+                let payload_base = u32::try_from(payloads.len()).unwrap_or(u32::MAX);
+                for mut prim in hint_out.primitives {
+                    if payload_base != 0 && WidgetOutput::primitive_uses_payload(&prim) {
+                        prim.extra_payload_idx =
+                            prim.extra_payload_idx.saturating_add(payload_base);
+                    }
+                    primitives.push(prim);
+                }
+                payloads.extend(hint_out.payloads);
+                (hint_x - 8.0, a11y_text)
+            }
+        } else {
+            // 仅在 ShortcutManager 内部保留未绑定占位（"Unbound"）。
+            let unbound_w = 72.0f32.min(hint_avail_w);
+            if unbound_w >= 44.0 {
+                let unbound_r = Rect::new(
+                    reset_r.origin.x - unbound_w - 8.0,
+                    row_r.origin.y + 3.0,
+                    unbound_w,
+                    (desc.row_height - 6.0).max(24.0),
+                );
+                primitives.push(outlined(
+                    unbound_r,
+                    CONTROL_RADIUS,
+                    Token::NONE,
+                    if has_hard_conflict {
+                        Token::ERROR
+                    } else {
+                        Token::CONTROL_STROKE
+                    },
+                    1.0,
+                    0.0,
+                    desc.z + 2,
+                ));
+                let uq = shape(
+                    &desc.labels.unbound,
+                    unbound_r,
+                    11.0,
+                    400,
+                    AlignX::Center,
+                    AlignY::Middle,
+                );
+                glyphs(
+                    &uq,
+                    Token::TEXT_SECONDARY,
+                    desc.z + 3,
+                    &mut primitives,
+                    &mut payloads,
+                );
+                (unbound_r.origin.x - 8.0, desc.labels.unbound.clone())
+            } else {
+                (reset_r.origin.x - 8.0, desc.labels.unbound.clone())
+            }
+        };
 
         let compete_or_delay =
             ShortcutManagerState::has_phase_competition_or_prefix_delay(eff, &all_effective);
@@ -1224,7 +1221,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unbound_input::{builtin_commands, MouseButton, WheelDirection};
+    use unbound_input::{MouseButton, WheelDirection, builtin_commands};
 
     #[test]
     fn shortcut_manager_search_reverse_lookup_and_conflict_arbitration() {
@@ -1236,7 +1233,10 @@ mod tests {
         mgr.set_search_query("palette");
         let found = mgr.filtered_bindings(&registry, &overrides);
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].command_id.as_str(), builtin_commands::PALETTE_TOGGLE);
+        assert_eq!(
+            found[0].command_id.as_str(),
+            builtin_commands::PALETTE_TOGGLE
+        );
 
         // 2. 按键反查
         mgr.set_search_query("");
@@ -1283,7 +1283,10 @@ mod tests {
             &sm_id,
         );
         let outcome = mgr.commit_recording(&registry, &mut overrides);
-        assert!(matches!(outcome, ShortcutCommitOutcome::NeedsArbitration(_)));
+        assert!(matches!(
+            outcome,
+            ShortcutCommitOutcome::NeedsArbitration(_)
+        ));
         mgr.resolve_conflict(ConflictResolution::Replace, &mut overrides);
         assert!(overrides.is_overridden(&sm_id));
         assert!(overrides.is_overridden(&palette_id));
@@ -1393,6 +1396,22 @@ mod tests {
             ControlState::default(),
             |text, rect, size, _weight, _align_x, _align_y| {
                 seen_texts.push(text.to_owned());
+                // `ShortcutHint` 走 `Vec2::ZERO` 预塑形再平移至键帽几何中心，不参与面板标签裁剪坐标断言。
+                if rect.origin == Vec2::ZERO {
+                    return vec![GlyphQuad {
+                        rect: Rect::new(
+                            0.0,
+                            2.0,
+                            (text.chars().count() as f32 * 6.0).max(6.0),
+                            size,
+                        ),
+                        uv: [0.0, 0.0, 1.0, 1.0],
+                        layer: 0,
+                        color: false,
+                        msdf: true,
+                        phase: 0,
+                    }];
+                }
                 // 模拟 MSDF 负 bearing（-3.0dp）的首字形与正常后续字形，以及远超右边界的溢出字形。
                 let first_r = Rect::new(rect.origin.x - 3.0, rect.origin.y + 2.0, 9.0, size);
                 let second_r = Rect::new(rect.origin.x + 8.0, rect.origin.y + 2.0, 9.0, size);
