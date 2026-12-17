@@ -11,6 +11,7 @@
 
 use core::ops::Range;
 
+use rustc_hash::FxHashMap;
 use unbound_a11y::A11yNode;
 use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_gpu::data::GpuPrimitiveInstance;
@@ -196,6 +197,18 @@ pub enum ToastAnchor {
     BottomEnd,
 }
 
+impl ToastAnchor {
+    /// 返回锚点对应的入场/退场垂直滑移方向符号：
+    /// 顶部锚点为 `-1.0`（向顶边收起），底部锚点为 `+1.0`（向底边收起）。
+    #[must_use]
+    pub const fn slide_sign(self) -> f32 {
+        match self {
+            Self::TopStart | Self::TopEnd => -1.0,
+            Self::BottomStart | Self::BottomEnd => 1.0,
+        }
+    }
+}
+
 /// 临界阻尼标量弹簧。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ToastSpring {
@@ -283,6 +296,8 @@ pub struct ToastEntry {
     pub copied: bool,
     /// 当前生命周期阶段（活跃或正在退场）。
     pub lifecycle: ToastLifecycle,
+    /// 所属视口角落锚点（决定入场/退场滑移方向，默认 `BottomEnd`）。
+    pub anchor: ToastAnchor,
     /// 可选显式去重键；相同键的新通知合并计数并刷新倒计时。
     pub dedup_key: Option<String>,
     /// 去重合并后的累计出现次数（默认为 `1`）。
@@ -321,6 +336,7 @@ impl ToastEntry {
             copyable: false,
             copied: false,
             lifecycle: ToastLifecycle::Active,
+            anchor: ToastAnchor::BottomEnd,
             dedup_key: None,
             duplicate_count: 1,
             y_spring: ToastSpring {
@@ -338,6 +354,13 @@ impl ToastEntry {
             surface_override: None,
             control_states: None,
         }
+    }
+
+    /// 配置该 Toast 所属的视口角落锚点（用于决定入场与退场滑移方向）。
+    #[must_use]
+    pub const fn with_anchor(mut self, anchor: ToastAnchor) -> Self {
+        self.anchor = anchor;
+        self
     }
 
     /// 附加局部表面材质覆写逃生舱（ADR-0085）。
@@ -829,8 +852,8 @@ impl ToastEntry {
         let content_width = self.content_rect(probe).size.x.max(40.0);
         let title = self.display_title();
         if self.message.is_empty() {
-            let title_h = measure_block(&title, TOAST_TITLE_SIZE, content_width)
-                .max(TOAST_TITLE_LINE_HEIGHT);
+            let title_h =
+                measure_block(&title, TOAST_TITLE_SIZE, content_width).max(TOAST_TITLE_LINE_HEIGHT);
             if title_h <= TOAST_TITLE_LINE_HEIGHT + 2.0 {
                 TOAST_COMPACT_HEIGHT
             } else {
@@ -839,8 +862,8 @@ impl ToastEntry {
                     .ceil()
             }
         } else {
-            let title_h = measure_block(&title, TOAST_TITLE_SIZE, content_width)
-                .max(TOAST_TITLE_LINE_HEIGHT);
+            let title_h =
+                measure_block(&title, TOAST_TITLE_SIZE, content_width).max(TOAST_TITLE_LINE_HEIGHT);
             let body_h = measure_block(&self.message, TOAST_BODY_SIZE, content_width)
                 .max(TOAST_BODY_LINE_HEIGHT);
             // 「展开 / 收起」行在任何态都固定占位，必须计入内容高度，
@@ -922,7 +945,9 @@ fn wrap_notice_ranges(text: &str, font_size: f32, max_width: f32) -> Vec<Range<u
             ranges.push(line_start..brk);
             // 断行后重新累计断点之后的宽度（断点落在空白之后时空白不再占宽）。
             line_start = brk;
-            line_width = text.get(line_start..idx).unwrap_or("")
+            line_width = text
+                .get(line_start..idx)
+                .unwrap_or("")
                 .chars()
                 .map(|c| approx_char_advance(c, font_size))
                 .sum();
@@ -973,6 +998,7 @@ pub struct ToastTick {
 #[derive(Clone, Debug)]
 pub struct ToastStack {
     entries: Vec<ToastEntry>,
+    dismissing_slots: FxHashMap<u64, usize>,
     hovered: bool,
     selection_active: bool,
     window_focused: bool,
@@ -984,6 +1010,7 @@ impl Default for ToastStack {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
+            dismissing_slots: FxHashMap::default(),
             hovered: false,
             selection_active: false,
             window_focused: true,
@@ -1048,6 +1075,7 @@ impl ToastStack {
             return;
         }
 
+        self.dismissing_slots.remove(&entry.id);
         self.entries.push(entry);
     }
 
@@ -1070,30 +1098,40 @@ impl ToastStack {
         None
     }
 
-    /// 触发指定 ID 的 Toast 优雅退场（转入 `Dismissing` 阶段，待退场弹簧收敛后移出）。
+    /// 触发指定 ID 的 Toast 优雅退场：
+    /// 处于当前可见窗口内的条目锁定原视觉槽位并转入 `Dismissing`；
+    /// 不在可见窗口内的隐藏溢出项直接 `0ms` 移除，避免凭空播放退场动画。
     pub fn dismiss(&mut self, id: u64) -> bool {
-        if let Some(entry) = self
+        let Some(idx) = self
             .entries
-            .iter_mut()
-            .find(|e| e.id == id && !e.is_dismissing())
-        {
-            entry.begin_dismiss();
-            true
+            .iter()
+            .position(|e| e.id == id && !e.is_dismissing())
+        else {
+            return false;
+        };
+
+        if let Some(slot_index) = self.render_slot_index(id) {
+            self.entries[idx].begin_dismiss();
+            self.dismissing_slots.insert(id, slot_index);
         } else {
-            false
+            self.entries.remove(idx);
+            self.dismissing_slots.remove(&id);
         }
+        true
     }
 
     /// 按 ID 立即移除一条 Toast（跳过退场动画）。
     pub fn remove(&mut self, id: u64) -> bool {
         let before = self.entries.len();
         self.entries.retain(|entry| entry.id != id);
+        self.dismissing_slots.remove(&id);
         before != self.entries.len()
     }
 
     /// 清空所有 Toast。
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.dismissing_slots.clear();
     }
 
     /// 返回当前堆栈总条目数（含正在退场的条目）。
@@ -1157,10 +1195,81 @@ impl ToastStack {
         active[start..].to_vec()
     }
 
+    /// 当前应当渲染的条目序列（含原位锁定的 `Dismissing` 条目，总长度恒 `<= max_visible`）：
+    /// 正在退场的条目计入可见配额并固定在进入退场时的视觉槽位，剩余空槽位按最近优先填充活跃条目，
+    /// 杜绝退场期间隐藏旧项头部插队或退场卡跳至队尾。
+    #[must_use]
+    pub fn render_entries(&self) -> Vec<&ToastEntry> {
+        let cap = self.max_visible;
+        let mut dismissing: Vec<(usize, usize, &ToastEntry)> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.is_dismissing())
+            .map(|(order, entry)| {
+                let slot_idx = self
+                    .dismissing_slots
+                    .get(&entry.id)
+                    .copied()
+                    .unwrap_or(usize::MAX);
+                (slot_idx, order, entry)
+            })
+            .collect();
+        dismissing.sort_by_key(|&(slot_idx, order, _)| (slot_idx, order));
+        dismissing.truncate(cap);
+
+        let active: Vec<&ToastEntry> = self
+            .entries
+            .iter()
+            .filter(|entry| !entry.is_dismissing())
+            .collect();
+        let available_active = cap.saturating_sub(dismissing.len());
+        let active_start = active.len().saturating_sub(available_active);
+        let selected_active = &active[active_start..];
+
+        let total = (dismissing.len() + selected_active.len()).min(cap);
+        let mut slots: Vec<Option<&ToastEntry>> = vec![None; total];
+        let mut overflow = Vec::new();
+
+        for (desired_slot, _, entry) in dismissing {
+            if desired_slot < total && slots[desired_slot].is_none() {
+                slots[desired_slot] = Some(entry);
+            } else {
+                overflow.push(entry);
+            }
+        }
+        for entry in overflow {
+            if let Some(slot) = slots.iter_mut().rev().find(|slot| slot.is_none()) {
+                *slot = Some(entry);
+            }
+        }
+
+        let mut active_iter = selected_active.iter().copied();
+        for slot in &mut slots {
+            if slot.is_none() {
+                *slot = active_iter.next();
+            }
+        }
+
+        slots.into_iter().flatten().collect()
+    }
+
+    fn render_slot_index(&self, id: u64) -> Option<usize> {
+        self.render_entries()
+            .into_iter()
+            .position(|entry| entry.id == id)
+    }
+
     /// 被折叠进「还有 N 条」摘要的条目数。
     #[must_use]
     pub fn hidden_count(&self) -> usize {
-        self.active_len().saturating_sub(self.max_visible)
+        let dismissing_count = self
+            .entries
+            .iter()
+            .filter(|entry| entry.is_dismissing())
+            .count();
+        let active_cap = self.max_visible.saturating_sub(dismissing_count);
+        self.active_len().saturating_sub(active_cap)
     }
 
     /// 当前指针是否悬停在堆栈上。
@@ -1189,24 +1298,37 @@ impl ToastStack {
         changed
     }
 
-    /// 同步变高堆叠的新槽位目标坐标，将槽位跳变差值注入 `layout_y_spring` 实现平滑重排。
-    pub fn sync_layout_targets(&mut self, slots: &[Rect], policy: MotionPolicy) {
+    /// 按条目 ID 精确同步槽位目标坐标，将槽位跳变差值注入 `layout_y_spring` 实现平滑重排。
+    pub fn sync_layout_targets_by_id(&mut self, slots: &[(u64, Rect)], policy: MotionPolicy) {
         let snap_move = policy.should_snap_for(MotionCategory::Movement, false);
-        for (entry, slot) in self.entries.iter_mut().zip(slots.iter()) {
-            if let Some(prev_y) = entry.last_slot_y {
-                let delta = prev_y - slot.origin.y;
-                if delta.abs() > f32::EPSILON {
-                    if snap_move {
-                        entry.layout_y_spring.value = 0.0;
-                        entry.layout_y_spring.velocity = 0.0;
-                    } else {
-                        entry.layout_y_spring.value += delta;
+        for &(id, slot) in slots {
+            if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
+                if let Some(prev_y) = entry.last_slot_y {
+                    let delta = prev_y - slot.origin.y;
+                    if delta.abs() > f32::EPSILON {
+                        if snap_move {
+                            entry.layout_y_spring.value = 0.0;
+                            entry.layout_y_spring.velocity = 0.0;
+                        } else {
+                            entry.layout_y_spring.value += delta;
+                        }
+                        entry.layout_y_spring.target = 0.0;
                     }
-                    entry.layout_y_spring.target = 0.0;
                 }
+                entry.last_slot_y = Some(slot.origin.y);
             }
-            entry.last_slot_y = Some(slot.origin.y);
         }
+    }
+
+    /// 同步当前渲染窗口内条目的槽位目标坐标，将槽位跳变差值注入 `layout_y_spring` 实现平滑重排。
+    pub fn sync_layout_targets(&mut self, slots: &[Rect], policy: MotionPolicy) {
+        let target_ids: Vec<u64> = self
+            .render_entries()
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
+        let pairs: Vec<(u64, Rect)> = target_ids.into_iter().zip(slots.iter().copied()).collect();
+        self.sync_layout_targets_by_id(&pairs, policy);
     }
 
     /// 将所有时钟推进 `dt_ms` 毫秒，按 `SurfaceFade` 驱动不透明度弹簧、按 `Movement` 驱动位移/重排弹簧，并在退场收敛后移出条目。
@@ -1218,14 +1340,27 @@ impl ToastStack {
         let fade_dt_s = policy.effective_dt_for(MotionCategory::SurfaceFade, dt_s);
         let move_dt_s = policy.effective_dt_for(MotionCategory::Movement, dt_s);
 
+        let mut instant_expired = Vec::new();
         if !self.paused() {
+            // 推进倒计时前先快照当前可见渲染槽位，保证可见过期项锁定原槽位、隐藏过期项直接 0ms 移除。
+            let visible_slots: FxHashMap<u64, usize> = self
+                .render_entries()
+                .into_iter()
+                .enumerate()
+                .map(|(slot_idx, entry)| (entry.id, slot_idx))
+                .collect();
             for entry in &mut self.entries {
                 // 展开态暂停倒计时（Error 展开常驻由 `is_persistent` 表达）。
                 if entry.expanded {
                     continue;
                 }
                 if entry.tick(dt) {
-                    entry.begin_dismiss();
+                    if let Some(&slot_index) = visible_slots.get(&entry.id) {
+                        entry.begin_dismiss();
+                        self.dismissing_slots.insert(entry.id, slot_index);
+                    } else {
+                        instant_expired.push(entry.id);
+                    }
                 }
             }
         }
@@ -1264,7 +1399,7 @@ impl ToastStack {
             }
         }
 
-        let mut expired = Vec::new();
+        let mut expired = instant_expired;
         for entry in &self.entries {
             if entry.is_dismissing() {
                 let fade_done = if snap_fade {
@@ -1280,6 +1415,9 @@ impl ToastStack {
         }
         if !expired.is_empty() {
             self.entries.retain(|entry| !expired.contains(&entry.id));
+            for id in &expired {
+                self.dismissing_slots.remove(id);
+            }
         }
 
         ToastTick { expired, animating }
@@ -1429,9 +1567,7 @@ impl ToastLayout {
                 ToastAnchor::TopStart | ToastAnchor::BottomStart => {
                     self.viewport.origin.x + self.margin
                 }
-                ToastAnchor::TopEnd | ToastAnchor::BottomEnd => {
-                    self.viewport.max().x - self.margin
-                }
+                ToastAnchor::TopEnd | ToastAnchor::BottomEnd => self.viewport.max().x - self.margin,
             };
             let y = match self.anchor {
                 ToastAnchor::TopStart | ToastAnchor::TopEnd => self.viewport.origin.y + self.margin,
@@ -1447,7 +1583,12 @@ impl ToastLayout {
             min_y = min_y.min(slot.origin.y);
             max_y = max_y.max(slot.max().y);
         }
-        Rect::new(first.origin.x, min_y, first.size.x, (max_y - min_y).max(0.0))
+        Rect::new(
+            first.origin.x,
+            min_y,
+            first.size.x,
+            (max_y - min_y).max(0.0),
+        )
     }
 }
 
@@ -1523,7 +1664,8 @@ pub fn render_toast_with_button_glyphs(
     let controls = controls.into();
     let opacity = entry.opacity();
     let effective_opacity = opacity * if controls.card.disabled { 0.6 } else { 1.0 };
-    let offset_y = entry.y_spring.value + entry.layout_y_spring.value;
+    // 仅对入/退场相对位移 `y_spring` 乘以锚点滑移方向符号，保持带符号重排偏移 `layout_y_spring` 不变。
+    let offset_y = entry.y_spring.value * entry.anchor.slide_sign() + entry.layout_y_spring.value;
     // 字形由调用方以未平移的卡片坐标传入，因此正文视口必须同样取未平移坐标，
     // 否则入场/重排动画期间会拿「已平移视口」去裁剪「未平移字形」而误删行。
     let base_rect = rect;
@@ -1738,10 +1880,8 @@ pub fn render_toast_with_button_glyphs(
         1,
     );
     let thumb_opacity = if body_scroll_max > 0.5 { 1.0 } else { 0.0 };
-    thumb.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
-        thumb.depth_u16(),
-        thumb_opacity * effective_opacity,
-    );
+    thumb.z_and_opacity =
+        GpuPrimitiveInstance::pack_z_opacity(thumb.depth_u16(), thumb_opacity * effective_opacity);
 
     // 统一将卡片不透明度写入浮层内全部图元。
     for primitive in &mut overlay.primitives {
@@ -1792,62 +1932,66 @@ pub fn render_toast_with_button_glyphs(
             .with_cursor(CursorKind::Pointer)
     });
 
-    overlay.hits.push(body_hit);
-    overlay.with_sub_control(
-        toast_close_node(node),
-        close_hit.clone(),
-        A11yNode::new(Role::Button, "Dismiss notification", close).clickable(),
-        false,
-    );
-    if let (Some(details_h), Some(label)) = (&details_hit, &entry.details_label) {
-        let details_label = if label.is_empty() {
-            "View details".to_owned()
-        } else {
-            label.clone()
-        };
+    // 退场态 Toast 完全停止发射本体与全部子按钮命中区，实现指针穿透且不改变光标。
+    let dismissing = entry.is_dismissing();
+    if !dismissing {
+        overlay.hits.push(body_hit);
         overlay.with_sub_control(
-            toast_details_node(node),
-            details_h.clone(),
-            A11yNode::new(Role::Button, details_label, details_h.bounds).clickable(),
+            toast_close_node(node),
+            close_hit.clone(),
+            A11yNode::new(Role::Button, "Dismiss notification", close).clickable(),
             false,
         );
-    }
-    if let Some(expand_h) = &expand_hit {
-        overlay.with_sub_control(
-            toast_expand_node(node),
-            expand_h.clone(),
-            A11yNode::new(Role::Button, entry.expand_label(), expand_h.bounds)
-                .clickable()
-                .expanded(entry.expanded),
-            false,
-        );
-    }
-    if let (Some(action_h), Some(label)) = (&action_hit, &entry.action_label) {
-        let action_label = if label.is_empty() {
-            "Action".to_owned()
-        } else {
-            label.clone()
-        };
-        overlay.with_sub_control(
-            toast_action_node(node),
-            action_h.clone(),
-            A11yNode::new(Role::Button, action_label, action_h.bounds).clickable(),
-            false,
-        );
-    }
-    if let Some(ref copy_h) = copy_hit {
-        let builtin = crate::BuiltinWidgetLabels::current();
-        let btn_label = if entry.copied {
-            builtin.copied
-        } else {
-            builtin.copy
-        };
-        overlay.with_sub_control(
-            toast_copy_node(node),
-            copy_h.clone(),
-            A11yNode::new(Role::Button, btn_label, copy_h.bounds).clickable(),
-            false,
-        );
+        if let (Some(details_h), Some(label)) = (&details_hit, &entry.details_label) {
+            let details_label = if label.is_empty() {
+                "View details".to_owned()
+            } else {
+                label.clone()
+            };
+            overlay.with_sub_control(
+                toast_details_node(node),
+                details_h.clone(),
+                A11yNode::new(Role::Button, details_label, details_h.bounds).clickable(),
+                false,
+            );
+        }
+        if let Some(expand_h) = &expand_hit {
+            overlay.with_sub_control(
+                toast_expand_node(node),
+                expand_h.clone(),
+                A11yNode::new(Role::Button, entry.expand_label(), expand_h.bounds)
+                    .clickable()
+                    .expanded(entry.expanded),
+                false,
+            );
+        }
+        if let (Some(action_h), Some(label)) = (&action_hit, &entry.action_label) {
+            let action_label = if label.is_empty() {
+                "Action".to_owned()
+            } else {
+                label.clone()
+            };
+            overlay.with_sub_control(
+                toast_action_node(node),
+                action_h.clone(),
+                A11yNode::new(Role::Button, action_label, action_h.bounds).clickable(),
+                false,
+            );
+        }
+        if let Some(ref copy_h) = copy_hit {
+            let builtin = crate::BuiltinWidgetLabels::current();
+            let btn_label = if entry.copied {
+                builtin.copied
+            } else {
+                builtin.copy
+            };
+            overlay.with_sub_control(
+                toast_copy_node(node),
+                copy_h.clone(),
+                A11yNode::new(Role::Button, btn_label, copy_h.bounds).clickable(),
+                false,
+            );
+        }
     }
 
     ToastOutput {
@@ -1858,10 +2002,10 @@ pub fn render_toast_with_button_glyphs(
             ..Default::default()
         },
         close: close_hit,
-        action: action_hit,
-        details: details_hit,
-        expand: expand_hit,
-        copy: copy_hit,
+        action: if dismissing { None } else { action_hit },
+        details: if dismissing { None } else { details_hit },
+        expand: if dismissing { None } else { expand_hit },
+        copy: if dismissing { None } else { copy_hit },
     }
 }
 
@@ -1949,7 +2093,12 @@ mod tests {
         stack.push(entry(7).with_duration(100.0));
         assert!(stack.set_hovered(true));
         assert!(stack.paused());
-        assert!(stack.tick(500.0, MotionPolicy::reduced()).expired.is_empty());
+        assert!(
+            stack
+                .tick(500.0, MotionPolicy::reduced())
+                .expired
+                .is_empty()
+        );
         assert_eq!(stack.entry(7).unwrap().remaining_ms, 100.0);
         stack.set_hovered(false);
         assert_eq!(stack.tick(500.0, MotionPolicy::reduced()).expired, vec![7]);
@@ -1959,7 +2108,12 @@ mod tests {
     fn a_persistent_toast_never_expires() {
         let mut stack = ToastStack::new();
         stack.push(entry(3).persistent());
-        assert!(stack.tick(60_000.0, MotionPolicy::reduced()).expired.is_empty());
+        assert!(
+            stack
+                .tick(60_000.0, MotionPolicy::reduced())
+                .expired
+                .is_empty()
+        );
         assert!(stack.entry(3).unwrap().is_persistent());
     }
 
@@ -2113,7 +2267,13 @@ mod tests {
             ..ControlState::default()
         };
         // 仅悬停卡片本体时，关闭与复制按钮底板应保持 Token::NONE（不串扰高亮）。
-        let card_hovered = emit_toast(12, &toast, rect, &[], ToastControlStates::card_only(hovered));
+        let card_hovered = emit_toast(
+            12,
+            &toast,
+            rect,
+            &[],
+            ToastControlStates::card_only(hovered),
+        );
         let ov_card = &card_hovered.output.overlays[0];
         assert_eq!(
             ov_card.primitives[0].fill_token_or_uv,
@@ -2194,7 +2354,10 @@ mod tests {
         let copyable_out = emit_toast(11, &copyable_toast, rect, &[], ControlState::default());
         let copyable_ov = &copyable_out.output.overlays[0];
         assert_eq!(copyable_ov.icons.len(), 3);
-        assert_eq!(copyable_ov.icons[2].source, IconSource::fluent(FluentIcon::Copy));
+        assert_eq!(
+            copyable_ov.icons[2].source,
+            IconSource::fluent(FluentIcon::Copy)
+        );
 
         let custom_toast = copyable_toast.with_icon(FluentColorIcon::TaskCenter);
         let mut atlas = IconAtlas::new();
@@ -2217,8 +2380,10 @@ mod tests {
                         let mut out = emit_toast(11, &custom_toast, rect, &[], control);
                         assert_eq!(out.output.overlays[0].icons.len(), 3);
                         assert_eq!(out.output.overlays[0].icons[0].options.disabled, disabled);
-                        IconEmitContext::new(&mut atlas, 1.0)
-                            .resolve_widget_output(&mut out.output, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+                            &mut out.output,
+                            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+                        );
                         counts.push(out.output.overlays[0].primitives.len());
                     }
                 }
@@ -2239,13 +2404,23 @@ mod tests {
 
         assert!(stack.set_selection_active(true));
         assert!(stack.paused());
-        assert!(stack.tick(2500.0, MotionPolicy::reduced()).expired.is_empty());
+        assert!(
+            stack
+                .tick(2500.0, MotionPolicy::reduced())
+                .expired
+                .is_empty()
+        );
         assert_eq!(stack.entry(7).unwrap().remaining_ms, 1000.0);
 
         assert!(stack.set_hovered(true));
         assert!(stack.set_hovered(false));
         assert!(stack.paused());
-        assert!(stack.tick(2500.0, MotionPolicy::reduced()).expired.is_empty());
+        assert!(
+            stack
+                .tick(2500.0, MotionPolicy::reduced())
+                .expired
+                .is_empty()
+        );
 
         assert!(stack.set_selection_active(false));
         assert!(!stack.paused());
@@ -2284,7 +2459,10 @@ mod tests {
             &[],
             ControlState::default(),
         );
-        assert_eq!(err_out.output.a11y.expect("err a11y").live, Some(Live::Assertive));
+        assert_eq!(
+            err_out.output.a11y.expect("err a11y").live,
+            Some(Live::Assertive)
+        );
     }
 
     #[test]
@@ -2302,16 +2480,22 @@ mod tests {
             8000.0
         );
         // 含操作按钮常驻。
-        assert!(ToastEntry::new(4, "Undo", Severity::Info)
-            .with_action("Undo")
-            .is_persistent());
+        assert!(
+            ToastEntry::new(4, "Undo", Severity::Info)
+                .with_action("Undo")
+                .is_persistent()
+        );
         // Error 展开常驻；其余级别展开仅暂停。
-        assert!(ToastEntry::new(5, "Failed", Severity::Error)
-            .with_expanded(true)
-            .is_persistent());
-        assert!(!ToastEntry::new(6, "Saved", Severity::Success)
-            .with_expanded(true)
-            .is_persistent());
+        assert!(
+            ToastEntry::new(5, "Failed", Severity::Error)
+                .with_expanded(true)
+                .is_persistent()
+        );
+        assert!(
+            !ToastEntry::new(6, "Saved", Severity::Success)
+                .with_expanded(true)
+                .is_persistent()
+        );
     }
 
     #[test]
@@ -2322,9 +2506,7 @@ mod tests {
         assert!(long.estimated_body_lines(TOAST_WIDTH) > TOAST_COLLAPSED_MAX_LINES);
         assert!(long.is_expandable());
         assert!(long.estimated_height(TOAST_WIDTH) > 0.0);
-        assert!(
-            long.estimated_height_clamped(TOAST_WIDTH, 720.0) <= TOAST_COLLAPSED_MAX_HEIGHT
-        );
+        assert!(long.estimated_height_clamped(TOAST_WIDTH, 720.0) <= TOAST_COLLAPSED_MAX_HEIGHT);
         assert!(
             long.clone()
                 .with_expanded(true)
@@ -2335,7 +2517,10 @@ mod tests {
         let huge = ToastEntry::new(2, "Report", Severity::Error).with_message("x ".repeat(1300));
         assert!(huge.is_details_only());
         assert!(!huge.is_expandable());
-        assert_eq!(huge.max_body_scroll(Rect::new(0.0, 0.0, TOAST_WIDTH, 168.0)), 0.0);
+        assert_eq!(
+            huge.max_body_scroll(Rect::new(0.0, 0.0, TOAST_WIDTH, 168.0)),
+            0.0
+        );
     }
 
     #[test]
@@ -2344,7 +2529,12 @@ mod tests {
         stack.push(entry(1).with_duration(1000.0));
         assert!(stack.set_window_focused(false));
         assert!(stack.paused());
-        assert!(stack.tick(5000.0, MotionPolicy::reduced()).expired.is_empty());
+        assert!(
+            stack
+                .tick(5000.0, MotionPolicy::reduced())
+                .expired
+                .is_empty()
+        );
         assert_eq!(stack.entry(1).unwrap().remaining_ms, 1000.0);
         assert!(stack.set_window_focused(true));
         assert!(!stack.paused());
@@ -2371,18 +2561,19 @@ mod tests {
         let out = emit_toast(21, &toast, rect, &[], ControlState::default());
         let details = out.details.as_ref().expect("details hit");
         assert!(details.bounds.max().x <= out.action.as_ref().unwrap().bounds.origin.x);
-        assert!(out
-            .output
-            .overlays[0]
-            .a11y
-            .iter()
-            .any(|(_, node)| node.label == "View details"));
+        assert!(
+            out.output.overlays[0]
+                .a11y
+                .iter()
+                .any(|(_, node)| node.label == "View details")
+        );
     }
 
     #[test]
     fn long_body_exposes_expand_hit_with_aria_expanded() {
         let mut toast = ToastEntry::new(1, "Scan finished", Severity::Info).with_message(
-            "Imported library contains many entries that need review before the next step. ".repeat(5),
+            "Imported library contains many entries that need review before the next step. "
+                .repeat(5),
         );
         toast.y_spring.value = 0.0;
         toast.opacity_spring.value = 1.0;
@@ -2401,10 +2592,12 @@ mod tests {
         let mut expanded = toast.clone();
         expanded.toggle_expanded();
         let out = emit_toast(32, &expanded, rect, &[], ControlState::default());
-        assert!(out.output.overlays[0]
-            .a11y
-            .iter()
-            .any(|(_, node)| node.label == "Collapse"));
+        assert!(
+            out.output.overlays[0]
+                .a11y
+                .iter()
+                .any(|(_, node)| node.label == "Collapse")
+        );
         assert!(expanded.max_height(720.0) <= TOAST_EXPANDED_MAX_HEIGHT);
     }
 
@@ -2633,8 +2826,10 @@ mod tests {
                             selected,
                         };
                         let mut out = emit_toast(42, &toast, rect, &glyphs, control);
-                        IconEmitContext::new(&mut atlas, 1.0)
-                            .resolve_widget_output(&mut out.output, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+                            &mut out.output,
+                            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+                        );
                         counts.push(out.output.overlays[0].primitives.len());
                     }
                 }
@@ -2644,5 +2839,143 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "expanded Toast 24-state overlay primitive counts diverged: {counts:?}"
         );
+    }
+
+    #[test]
+    fn render_entries_locks_dismissing_slot_without_head_insertion_when_hidden_exists() {
+        let mut stack = ToastStack::new().with_max_visible(3);
+        // 推入 4 条：id=1 折叠隐藏，可见窗口为 [2, 3, 4]。
+        for id in 1..=4 {
+            stack.push(entry(id));
+        }
+        let before: Vec<u64> = stack.render_entries().into_iter().map(|e| e.id).collect();
+        assert_eq!(before, vec![2, 3, 4]);
+        assert_eq!(stack.hidden_count(), 1);
+
+        // 关闭 slot 0（id=2）：id=2 必须锁定在 slot 0，隐藏项 id=1 不得头部插队，总长 <= 3。
+        assert!(stack.dismiss(2));
+        let after_slot0: Vec<u64> = stack.render_entries().into_iter().map(|e| e.id).collect();
+        assert_eq!(after_slot0, vec![2, 3, 4]);
+        assert!(after_slot0.len() <= 3);
+        assert_eq!(stack.hidden_count(), 1);
+
+        // 退场期间推入新通知 id=5：id=2 仍锁定在 slot 0，其余空槽位按最新优先填充 [4, 5]。
+        stack.push(entry(5));
+        let after_push: Vec<u64> = stack.render_entries().into_iter().map(|e| e.id).collect();
+        assert_eq!(after_push, vec![2, 4, 5]);
+        assert!(after_push.len() <= 3);
+    }
+
+    #[test]
+    fn hidden_toast_dismiss_and_expiry_remove_immediately() {
+        let mut stack = ToastStack::new().with_max_visible(2);
+        stack.push(entry(1).with_duration(100.0));
+        stack.push(entry(2).with_duration(5000.0));
+        stack.push(entry(3).with_duration(5000.0));
+        stack.push(entry(4).with_duration(5000.0));
+        // 可见窗口为 [3, 4]，隐藏项为 [1, 2]。
+
+        // 隐藏项 id=2 主动关闭：直接 0ms 移除，不进入 Dismissing。
+        assert!(stack.dismiss(2));
+        assert!(stack.entry(2).is_none());
+        let visible_ids: Vec<u64> = stack.render_entries().into_iter().map(|e| e.id).collect();
+        assert_eq!(visible_ids, vec![3, 4]);
+
+        // 隐藏项 id=1 TTL 到期：直接 0ms 移出并回报 expired。
+        let tick = stack.tick(150.0, MotionPolicy::normal());
+        assert!(tick.expired.contains(&1));
+        assert!(stack.entry(1).is_none());
+    }
+
+    #[test]
+    fn toast_anchor_slide_sign_moves_top_upward_and_bottom_downward() {
+        let slot = Rect::new(900.0, 200.0, 340.0, 68.0);
+        for (anchor, expected_sign) in [
+            (ToastAnchor::TopStart, -1.0_f32),
+            (ToastAnchor::TopEnd, -1.0_f32),
+            (ToastAnchor::BottomStart, 1.0_f32),
+            (ToastAnchor::BottomEnd, 1.0_f32),
+        ] {
+            assert_eq!(anchor.slide_sign(), expected_sign);
+
+            // 入场：y_spring = +TOAST_SLIDE_IN，顶部从上方（< slot.origin.y）滑入，底部从下方（> slot.origin.y）滑入。
+            let entering = entry(1).with_anchor(anchor);
+            let enter_out = emit_toast(10, &entering, slot, &[], ControlState::default());
+            let enter_y = enter_out.output.overlays[0].bounds.origin.y;
+            assert!((enter_y - (slot.origin.y + TOAST_SLIDE_IN * expected_sign)).abs() < 1e-4);
+
+            // 退场：y_spring = +TOAST_SLIDE_OUT，顶部向上收起（< slot.origin.y），底部向下收起（> slot.origin.y）。
+            let mut exiting = entry(2).with_anchor(anchor);
+            exiting.y_spring.value = TOAST_SLIDE_OUT;
+            exiting.layout_y_spring.value = 5.0;
+            exiting.begin_dismiss();
+            let exit_out = emit_toast(11, &exiting, slot, &[], ControlState::default());
+            let exit_y = exit_out.output.overlays[0].bounds.origin.y;
+            // layout_y_spring 保持带符号屏幕坐标差，不受 slide_sign 翻转。
+            let expected_y = slot.origin.y + TOAST_SLIDE_OUT * expected_sign + 5.0;
+            assert!((exit_y - expected_y).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn emit_toast_suppresses_all_overlay_hits_while_dismissing() {
+        let mut toast = entry(9)
+            .with_action("Undo")
+            .with_details("Details")
+            .copyable(true);
+        toast.y_spring.value = 0.0;
+        toast.opacity_spring.value = 1.0;
+        let rect = Rect::new(900.0, 600.0, 340.0, 68.0);
+
+        let active_out = emit_toast(20, &toast, rect, &[], ControlState::default());
+        assert!(!active_out.output.overlays[0].hits.is_empty());
+        assert!(active_out.action.is_some());
+        assert!(active_out.details.is_some());
+        assert!(active_out.copy.is_some());
+
+        toast.begin_dismiss();
+        let dismissing_out = emit_toast(20, &toast, rect, &[], ControlState::default());
+        assert!(
+            dismissing_out.output.overlays[0].hits.is_empty(),
+            "dismissing toast must emit zero overlay hits"
+        );
+        assert!(dismissing_out.action.is_none());
+        assert!(dismissing_out.details.is_none());
+        assert!(dismissing_out.expand.is_none());
+        assert!(dismissing_out.copy.is_none());
+    }
+
+    #[test]
+    fn sync_layout_targets_and_by_id_align_visible_window_without_corrupting_hidden() {
+        let mut stack = ToastStack::new().with_max_visible(2);
+        // id=1 隐藏，渲染窗口为 [2, 3]。
+        stack.push(entry(1));
+        stack.push(entry(2));
+        stack.push(entry(3));
+
+        let layout = ToastLayout::new(Rect::new(0.0, 0.0, 1280.0, 720.0), 320.0);
+        let initial_slots = layout.slots_for_heights(&[48.0, 72.0]);
+        stack.sync_layout_targets(&initial_slots, MotionPolicy::normal());
+
+        // 隐藏项 id=1 不应被写入 last_slot_y 或 layout_y_spring。
+        assert_eq!(stack.entry(1).unwrap().last_slot_y, None);
+        assert_eq!(stack.entry(1).unwrap().layout_y_spring.value, 0.0);
+        assert_eq!(
+            stack.entry(2).unwrap().last_slot_y,
+            Some(initial_slots[0].origin.y)
+        );
+        assert_eq!(
+            stack.entry(3).unwrap().last_slot_y,
+            Some(initial_slots[1].origin.y)
+        );
+
+        // 槽位高度变化后，仅向对应渲染窗口条目 id=3 注入平滑重排差值。
+        let expanded_slots = layout.slots_for_heights(&[96.0, 72.0]);
+        stack.sync_layout_targets_by_id(
+            &[(2, expanded_slots[0]), (3, expanded_slots[1])],
+            MotionPolicy::normal(),
+        );
+        assert_eq!(stack.entry(1).unwrap().layout_y_spring.value, 0.0);
+        assert!(stack.entry(3).unwrap().layout_y_spring.value > 40.0);
     }
 }
