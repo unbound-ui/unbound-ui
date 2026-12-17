@@ -311,13 +311,13 @@ pub use settings::{
     DeadKeyGuard, DeadKeyReport, DebounceConfig, ExportOptions, ExportRedactionMode, ExportResult,
     FileSettingsPersistence, ImportReport, ImportSecretPolicy, ImportStrategy,
     InMemorySettingsPersistence, LoadOutcome, LoadStatus, Migration, MigrationError,
-    MigrationPipeline, MigrationReport, Namespace, PersistenceError, PersistenceEvent,
-    PersistenceLoadResult, PersistenceWriteReport, ResetLevel, ResetOutcome, ResetRegistry,
-    SettingChange, SettingDefinition, SettingEffectLevel, SettingSchemaRegistry, SettingSurface,
-    SettingValueType, SettingsController, SettingsFormat, SettingsPatch,
-    SettingsPersistenceBackend, SettingsSnapshot, SettingsStore, StoreError, SubscriptionFilter,
-    SubscriptionId, UnknownFieldEntry, UnknownFieldsReport, WriteUrgency, sibling_path_with_suffix,
-    write_bytes_atomic,
+    MigrationPipeline, MigrationReport, Namespace, PendingSoftRestartChange, PersistenceError,
+    PersistenceEvent, PersistenceLoadResult, PersistenceWriteReport, ResetLevel, ResetOutcome,
+    ResetRegistry, SettingChange, SettingDefinition, SettingEffectLevel, SettingSchemaRegistry,
+    SettingSurface, SettingValueType, SettingsController, SettingsFormat, SettingsPatch,
+    SettingsPersistenceBackend, SettingsSnapshot, SettingsStore, SoftRestartHandler, StoreError,
+    SubscriptionFilter, SubscriptionId, UnknownFieldEntry, UnknownFieldsReport, WriteUrgency,
+    sibling_path_with_suffix, write_bytes_atomic,
 };
 pub use unbound_installer_bridge;
 pub use unbound_settings_core;

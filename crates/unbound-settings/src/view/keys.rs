@@ -645,6 +645,8 @@ pub const SETTINGS_SOFT_RESTART_LATER_KEY: u64 = encode_action_key(KIND_SOFT_RES
 pub const SETTINGS_SOFT_RESTART_REVERT_KEY: u64 = encode_action_key(KIND_SOFT_RESTART, 3);
 /// `SoftRestart` 三态提交栏：「关闭已应用提示」按钮节点键。
 pub const SETTINGS_SOFT_RESTART_DISMISS_APPLIED_KEY: u64 = encode_action_key(KIND_SOFT_RESTART, 4);
+/// `SoftRestart` 三态提交栏：「展开/收起变更详情」按钮节点键。
+pub const SETTINGS_SOFT_RESTART_DETAILS_TOGGLE_KEY: u64 = encode_action_key(KIND_SOFT_RESTART, 5);
 
 /// 未知字段首次告警标准弹窗根键。
 pub const SETTINGS_UNKNOWN_FIELDS_DIALOG_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 1);

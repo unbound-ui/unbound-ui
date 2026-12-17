@@ -73,6 +73,7 @@ Layer 0: unbound-settings-core（纯数据核心引擎，零 UI、零平台、�
 - **统一控制器（`SettingsController`）**：
   - 托管 `SettingsStore`、`SettingsRegistry`、`SettingsViewState`、4 个可选运行时 Bridge 与后台单写者防抖线程；
   - 提供 `WriteUrgency::{Discrete, Continuous, Immediate}` 分级防抖（默认离散 300 ms / 连续 600 ms / 退出与 `flush()` 立即落盘），写盘完成后通过 `WakeHandle` 唤醒 UI；
+  - 构造与 `load_from_file` 完成初始加载后自动调用 `store.capture_soft_restart_baseline()` 锚定启动基线；处理 `SettingsEvent::SoftRestartRequested` 时先同步 `flush()` 立即落盘防抖脏数据，再触发可选注册的 `on_soft_restart` 宿主回调，并继续向调用方透传事件；
   - 提供 `decode_and_handle_action` 一站式解码动作、执行归约、驱动 Bridge 副作用与调度落盘，提供 `apply_to_context` 热联动 `AppContext`，提供 `poll_bridges` 轮询后台修订号并唤醒重绘，提供 `parts_mut` 支持宿主安全拆分借用。
 
 ---
@@ -84,7 +85,10 @@ Layer 0: unbound-settings-core（纯数据核心引擎，零 UI、零平台、�
 - **`ControlSpec` 控件规约**：`Toggle`、`Select`、`Slider`、`NumberInput`、`TextInput`、`SecretInput`、`ColorPicker`、`PathPicker`、`KeybindingRecorder`、`Custom { widget_id }`。
 - **`SettingEffectLevel` 生效级别**：
   - `HotApply`（默认）：修改立即生效，无额外提示；
-  - `SoftRestart`：修改写入后自动登记 `pending_soft_restart_keys`，在内容区固定顶栏驱动 **三态提交栏**（`Pending` 待重启：提供 *Restart now / Later / Revert*；`Deferred` 已推迟：克制提醒；`Applied` 已应用：可关闭确认条）。
+  - `SoftRestart`：修改写入后自动登记结构化待重启条目 `PendingSoftRestartChange { key, baseline_value, current_value }`，在内容区固定顶栏驱动 **三态提交栏**（`Pending` 待重启：提供 *Restart now / Later / Revert*；`Deferred` 已推迟：克制提醒；`Applied` 已应用：可关闭确认条；单项内联展示本地化项名与 `旧值 → 新值`，多项支持 `SoftRestartDetailsToggled` 展开/收起明细）：
+    - **启动基线与 `mark_clean` 职责隔离**：`SettingsStore` 维护进程启动基线 `soft_restart_baselines`；仅在初始加载/启动水合完成时调用 `capture_soft_restart_baseline()` 采集当前值并清空待重启集（运行期周期快照同步严禁重置基线）；`mark_clean()` 严格仅清除 `dirty` 写盘标，绝不触碰 `pending_soft_restart`；
+    - **自动消退与精确回退**：`commit_changes` 通过 `json_values_equivalent` 比对当前值与基线值，若用户将配置改回原值（`A -> B -> A`）则自动移出待重启集；触发 `SoftRestartRevertRequested` 时调用 `revert_pending_soft_restart()` 逐项恢复至 `baseline_value`（而非 `ResetLevel::Item` 出厂默认值）并产出变更补丁；
+    - **控制器软重启落盘回调钩子**：Layer 2 `SettingsController` 在初始构造/`load_from_file` 后自动锚定基线，并提供 `with_soft_restart_handler` / `set_soft_restart_handler` 可选回调；收到 `SettingsEvent::SoftRestartRequested` 时先同步执行 `self.flush()` 将防抖队列脏数据落盘，再触发 `on_soft_restart` 回调，并继续向调用方透传该事件以保持向后兼容。
 - **`SettingSurface` 归属表面**：
   - `SettingsPage { module_id, section_id, subpage_id }`：渲染于设置中心对应模块/子页内；
   - `ExternalPopup { surface_id, label }`：归属外部独立浮层，不重复渲染在设置中心正文，但完整参与全局搜索、脱敏导出与三档重置。

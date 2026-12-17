@@ -43,6 +43,9 @@ pub const DEFAULT_DISCRETE_DEBOUNCE_MS: u64 = 150;
 /// 连续高频变更（如滑块拖拽）默认防抖延迟（毫秒）。
 pub const DEFAULT_CONTINUOUS_DEBOUNCE_MS: u64 = 600;
 
+/// 软重启请求触发时的可选宿主回调类型。
+pub type SoftRestartHandler = Arc<dyn Fn() + Send + Sync + 'static>;
+
 /// 写盘紧急度 / 双档防抖策略。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WriteUrgency {
@@ -167,6 +170,7 @@ pub struct SettingsController {
     mcp_bridge: Option<Arc<dyn McpSettingsBridge>>,
     system_integration_bridge: Option<Arc<dyn SystemIntegrationBridge>>,
     bridge_revisions: [u64; 4],
+    on_soft_restart: Option<SoftRestartHandler>,
     config: DebounceConfig,
     persistence: Arc<dyn SettingsPersistenceBackend>,
     shared: Arc<WorkerShared>,
@@ -181,6 +185,7 @@ impl fmt::Debug for SettingsController {
             .field("last_saved_revision", &self.last_saved_revision())
             .field("has_pending_write", &self.has_pending_write())
             .field("write_protected", &self.is_write_protected())
+            .field("has_soft_restart_handler", &self.on_soft_restart.is_some())
             .finish()
     }
 }
@@ -195,10 +200,11 @@ impl SettingsController {
     /// 使用自定义 [`DebounceConfig`] 创建 [`SettingsController`] 并启动后台写盘线程。
     #[must_use]
     pub fn with_config(
-        store: SettingsStore,
+        mut store: SettingsStore,
         backend: Arc<dyn SettingsPersistenceBackend>,
         config: DebounceConfig,
     ) -> Self {
+        store.capture_soft_restart_baseline();
         let initial_write_protected = backend.is_write_protected();
         let shared = Arc::new(WorkerShared {
             state: Mutex::new(WorkerState {
@@ -232,6 +238,7 @@ impl SettingsController {
             mcp_bridge: None,
             system_integration_bridge: None,
             bridge_revisions: [0; 4],
+            on_soft_restart: None,
             config,
             persistence: backend,
             shared,
@@ -283,6 +290,22 @@ impl SettingsController {
         if let Ok(mut guard) = self.shared.wake_callback.lock() {
             *guard = callback;
         }
+    }
+
+    /// 链式注册软重启宿主回调；收到 [`SettingsEvent::SoftRestartRequested`] 时先自动 `flush()`
+    /// 落盘防抖脏数据，再调用该回调。
+    #[must_use]
+    pub fn with_soft_restart_handler<F>(mut self, handler: F) -> Self
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        self.set_soft_restart_handler(Some(Arc::new(handler)));
+        self
+    }
+
+    /// 注册或解绑软重启宿主回调。
+    pub fn set_soft_restart_handler(&mut self, handler: Option<SoftRestartHandler>) {
+        self.on_soft_restart = handler;
     }
 
     /// 返回当前生效的双档防抖配置。
@@ -680,6 +703,12 @@ impl SettingsController {
                                 .last_status_message = Some(err);
                         }
                     }
+                }
+            }
+            SettingsEvent::SoftRestartRequested => {
+                let _ = self.flush();
+                if let Some(handler) = self.on_soft_restart.clone() {
+                    handler();
                 }
             }
             _ => {}

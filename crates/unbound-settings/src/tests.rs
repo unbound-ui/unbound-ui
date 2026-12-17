@@ -9525,3 +9525,154 @@ fn builtin_settings_modules_pass_headless_layout_invariants() {
         }
     }
 }
+
+#[test]
+fn register_namespace_default_checks_existing_namespace_and_never_pollutes_soft_restart() {
+    use serde::{Deserialize, Serialize};
+    use serde_json::json;
+    use unbound_settings_core::{
+        ControlSpec, Namespace, SettingDefinition, SettingEffectLevel, SettingValueType,
+    };
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct MediaExtension {
+        hw_decode_enabled: bool,
+    }
+
+    impl Default for MediaExtension {
+        fn default() -> Self {
+            Self {
+                hw_decode_enabled: true,
+            }
+        }
+    }
+
+    let ns = Namespace::<MediaExtension>::new("media_ext");
+    let make_def = || {
+        SettingDefinition::new(
+            "media_ext.hw_decode_enabled",
+            "media_ext",
+            SettingValueType::Bool,
+            json!(false),
+            "Hardware Decode",
+            ControlSpec::Toggle,
+        )
+        .with_effect_level(SettingEffectLevel::SoftRestart)
+    };
+
+    // 1. 空白存储注册默认命名空间：写入 T::default()，同步基线且不污染 pending_soft_restart。
+    let fresh = crate::SettingsSystem::builder()
+        .register_definition(make_def())
+        .register_namespace_default(&ns)
+        .build();
+    assert!(fresh.store().has_namespace("media_ext"));
+    assert_eq!(
+        ns.get(fresh.store()).expect("read fresh namespace"),
+        MediaExtension {
+            hw_decode_enabled: true
+        }
+    );
+    assert!(!fresh.store().is_dirty());
+    assert!(!fresh.store().requires_soft_restart());
+    assert!(fresh.store().pending_soft_restart_changes().is_empty());
+
+    // 2. 已水合存储再次注册默认命名空间：正确判重并保留已水合的非默认值，绝不覆写也不污染待重启状态。
+    let mut hydrated = SettingsStore::new();
+    hydrated.register_definition(make_def());
+    ns.set(
+        &mut hydrated,
+        &MediaExtension {
+            hw_decode_enabled: false,
+        },
+    )
+    .expect("hydrate namespace");
+    hydrated.capture_soft_restart_baseline();
+    hydrated.mark_clean();
+
+    let built = crate::SettingsSystem::builder()
+        .with_store(hydrated)
+        .register_definition(make_def())
+        .register_namespace_default(&ns)
+        .build();
+    assert_eq!(
+        ns.get(built.store()).expect("read hydrated namespace"),
+        MediaExtension {
+            hw_decode_enabled: false
+        }
+    );
+    assert!(!built.store().is_dirty());
+    assert!(!built.store().requires_soft_restart());
+    assert!(built.store().pending_soft_restart_changes().is_empty());
+}
+
+#[test]
+fn soft_restart_revert_requested_event_restores_non_default_baseline() {
+    use serde_json::{Value, json};
+    use unbound_settings_core::{
+        ControlSpec, SettingDefinition, SettingEffectLevel, SettingValueType,
+    };
+
+    let mut store = SettingsStore::new();
+    store.register_definition(
+        SettingDefinition::new(
+            "engine.hw_decode",
+            "engine",
+            SettingValueType::Bool,
+            json!(false),
+            "Hardware Decode",
+            ControlSpec::Toggle,
+        )
+        .with_effect_level(SettingEffectLevel::SoftRestart),
+    );
+    store
+        .set_value("storage.data_root_mode", json!("portable"))
+        .expect("hydrate data_root_mode");
+    store
+        .set_value("engine.hw_decode", json!(true))
+        .expect("hydrate hw_decode");
+    store.capture_soft_restart_baseline();
+    store.mark_clean();
+
+    let mut view_state = SettingsViewState::new();
+    assert_eq!(
+        view_state.soft_restart_banner_state(&store),
+        crate::SoftRestartBannerState::Hidden
+    );
+
+    apply_event(
+        &mut store,
+        &mut view_state,
+        &SettingsEvent::DeclarativeValueChanged {
+            key: "storage.data_root_mode".to_owned(),
+            value: json!("custom"),
+        },
+    );
+    apply_event(
+        &mut store,
+        &mut view_state,
+        &SettingsEvent::DeclarativeValueChanged {
+            key: "engine.hw_decode".to_owned(),
+            value: Value::Bool(false),
+        },
+    );
+    assert_eq!(
+        view_state.soft_restart_banner_state(&store),
+        crate::SoftRestartBannerState::PendingChanges { count: 2 }
+    );
+
+    apply_event(
+        &mut store,
+        &mut view_state,
+        &SettingsEvent::SoftRestartRevertRequested,
+    );
+    assert_eq!(
+        view_state.soft_restart_banner_state(&store),
+        crate::SoftRestartBannerState::Hidden
+    );
+    assert!(!store.requires_soft_restart());
+    assert_eq!(
+        store.get_value("storage.data_root_mode"),
+        Some(json!("portable"))
+    );
+    assert_eq!(store.get_value("engine.hw_decode"), Some(Value::Bool(true)));
+}

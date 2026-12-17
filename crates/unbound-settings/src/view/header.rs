@@ -17,7 +17,7 @@ use unbound_widgets::{
 
 use crate::event::{
     CONTENT_SCROLL_PERSIST_KEY, FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY, SettingsEvent,
-    SettingsNavigationIntent, SettingsViewState,
+    SettingsNavigationIntent, SettingsViewState, SoftRestartBannerState,
 };
 use crate::i18n::SettingsStrings;
 use crate::install_artifacts::InstallArtifactsStrings;
@@ -120,19 +120,34 @@ pub(super) fn render_content_pane(
     root.landmark_scope(ScopeId::from_raw(mix_key(root_key, 0xc017_f600)), |root| {
         root.container(mix_key(root_key, 0xc017_a000), pane_desc, |pane| {
             // 固定于内容区顶部、滚动区之外的全局横幅或暂存提交栏插槽（无内容时零高度）。
+            let banner_visible =
+                view_state.soft_restart_banner_state(store) != SoftRestartBannerState::Hidden;
+            let banner_pad = if banner_visible {
+                Edges::ltrb(page_pad_x, 8.0, page_pad_x, 4.0)
+            } else {
+                Edges::ltrb(page_pad_x, 0.0, page_pad_x, 0.0)
+            };
             let mut banner_wrap = RawNodeDesc::container()
                 .column()
                 .width(Dim::percent(100.0))
                 .align(Align::Center)
-                .padding(Edges::ltrb(page_pad_x, 0.0, page_pad_x, 0.0));
+                .padding(banner_pad);
             banner_wrap.flex_shrink = 0.0;
+            banner_wrap.min_width = Dim::px(0.0);
             pane.container(mix_key(root_key, 0xc017_ba11), banner_wrap, |center| {
                 center.readable_column_with_max_width(
                     mix_key(root_key, 0xc017_ba12),
                     config.max_content_width,
                     0.0,
                     |banner_col| {
-                        render_soft_restart_banner(banner_col, root_key, store, view_state);
+                        render_soft_restart_banner(
+                            banner_col,
+                            root_key,
+                            store,
+                            view_state,
+                            config.locale,
+                            strings,
+                        );
                         hooks.render_top_banner(banner_col, store);
                     },
                 );
@@ -611,13 +626,13 @@ pub(super) fn builtin_module_section_title(
         BuiltinSettingsModule::Network => strings.network_title,
         BuiltinSettingsModule::Updates => strings.updates_title,
         BuiltinSettingsModule::PromptsAndBehavior => strings.prompts_behavior_title,
-        BuiltinSettingsModule::Workspace => "Workspace",
-        BuiltinSettingsModule::InputAndSearch => "Input & Search",
-        BuiltinSettingsModule::Shortcuts => "Shortcuts",
-        BuiltinSettingsModule::Storage => "Storage",
-        BuiltinSettingsModule::Diagnostics => "Diagnostics",
-        BuiltinSettingsModule::Mcp => "MCP",
-        BuiltinSettingsModule::SystemAndPermissions => "System & Permissions",
+        BuiltinSettingsModule::Workspace => strings.workspace_title,
+        BuiltinSettingsModule::InputAndSearch => strings.input_and_search_title,
+        BuiltinSettingsModule::Shortcuts => strings.shortcuts_title,
+        BuiltinSettingsModule::Storage => strings.storage_title,
+        BuiltinSettingsModule::Diagnostics => strings.diagnostics_title,
+        BuiltinSettingsModule::Mcp => strings.mcp_title,
+        BuiltinSettingsModule::SystemAndPermissions => strings.system_and_permissions_title,
         BuiltinSettingsModule::Installation => {
             InstallArtifactsStrings::for_locale(locale).module_title
         }
@@ -827,13 +842,14 @@ pub(super) fn render_module_header(
                     if actions.show_dirty_badge && store.is_dirty() {
                         ui.badge(
                             SETTINGS_HEADER_DIRTY_BADGE_KEY,
-                            BadgeDesc::new(Rect::ZERO, "Unsaved").variant(BadgeVariant::Warning),
+                            BadgeDesc::new(Rect::ZERO, strings.header_unsaved_badge)
+                                .variant(BadgeVariant::Warning),
                         );
                     }
                     if actions.show_import_button {
                         ui.button_action(
                             SETTINGS_HEADER_IMPORT_KEY,
-                            ButtonDesc::label("Import")
+                            ButtonDesc::label(strings.header_btn_import)
                                 .variant(ButtonVariant::Subtle)
                                 .size(ButtonSize::Sm)
                                 .shell_icon(FluentIcon::Download),
@@ -843,7 +859,7 @@ pub(super) fn render_module_header(
                     if actions.show_export_button {
                         ui.button_action(
                             SETTINGS_HEADER_EXPORT_KEY,
-                            ButtonDesc::label("Export")
+                            ButtonDesc::label(strings.header_btn_export)
                                 .variant(ButtonVariant::Subtle)
                                 .size(ButtonSize::Sm)
                                 .shell_icon(FluentIcon::Share),
@@ -851,7 +867,7 @@ pub(super) fn render_module_header(
                         );
                     }
                     if actions.show_page_reset_button {
-                        let page_reset_btn = ButtonDesc::label("Reset page")
+                        let page_reset_btn = ButtonDesc::label(strings.header_btn_reset_page)
                             .variant(ButtonVariant::Subtle)
                             .size(ButtonSize::Sm)
                             .shell_icon(FluentIcon::Refresh);
@@ -869,7 +885,7 @@ pub(super) fn render_module_header(
                         }
                     }
                     if actions.show_reset_all_button {
-                        let all_reset_btn = ButtonDesc::label("Reset all")
+                        let all_reset_btn = ButtonDesc::label(strings.header_btn_reset_all)
                             .variant(ButtonVariant::Subtle)
                             .size(ButtonSize::Sm)
                             .shell_icon(FluentIcon::Refresh);
