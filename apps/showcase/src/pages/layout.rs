@@ -489,15 +489,18 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
         let title_label = locale.pick("Delete this item?", "确认删除该条目？");
         let cancel_label = locale.pick("Cancel", "取消");
         let delete_label = locale.pick("Delete", "删除");
+        let modal_node = ctx.part(19);
+        let cancel_node = ctx.part(20);
+        let delete_node = ctx.part(21);
         // 通过官方 `ModalDesc` / `emit_modal`（8dp 圆角 + `SurfaceChrome::dialog` + `OverlayElevationTier::Modal` 40dp 阴影 + `ZBand::Modal`）渲染。
         let modal_desc = unbound_widgets::modal::ModalDesc::new(dialog)
             .with_label(title_label)
             .with_footer(48.0);
         let mut modal_out = unbound_widgets::modal::emit_modal(
-            ctx.part(19),
+            modal_node,
             rect,
             &modal_desc,
-            unbound_input::ScopeId::new(unbound_input::FocusId(ctx.part(19))),
+            unbound_input::ScopeId::new(unbound_input::FocusId(modal_node)),
             unbound_widgets::ControlState::default(),
         );
         if !scrim && !modal_out.output.primitives.is_empty() {
@@ -517,7 +520,7 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
             .with_z_floor(unbound_abi::ZBand::MODAL_BASE, |canvas| {
                 canvas.widget_output(
                     unbound_widgets::WidgetCatalogId::ContentDialog,
-                    ctx.part(19),
+                    modal_node,
                     &modal_out.output,
                 );
                 canvas.text(
@@ -549,7 +552,7 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
                 );
                 widgets::button(
                     canvas,
-                    ctx.part(20),
+                    cancel_node,
                     cancel,
                     cancel_label,
                     ButtonVariant::Secondary,
@@ -557,7 +560,7 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
                 );
                 widgets::button(
                     canvas,
-                    ctx.part(21),
+                    delete_node,
                     delete,
                     delete_label,
                     ButtonVariant::Primary,
@@ -565,8 +568,8 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
                 );
                 // 在传送门层上重新注册对话框动作。
                 for (node, btn_rect, role, label) in [
-                    (ctx.part(20), cancel, Role::Button, cancel_label),
-                    (ctx.part(21), delete, Role::Button, delete_label),
+                    (cancel_node, cancel, Role::Button, cancel_label),
+                    (delete_node, delete, Role::Button, delete_label),
                 ] {
                     canvas.control_on_layer(
                         node,
