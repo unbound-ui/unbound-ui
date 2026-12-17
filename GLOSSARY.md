@@ -632,7 +632,7 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 *避免使用*：悬停内容区即刻撕裂改树、独立浮窗/幽灵预览窗、标签栏 2px 插入线、内容区中心合入、变形后反算热区
 
 **工作区宿主代理（WorkspaceDelegate）**：
-宿主应用接入内置工作区引擎的唯一扩展 Trait，仅需实现标签元数据与内容渲染两项必填方法即可运行，单例规则、克隆、关闭前拦截、状态快照、生命周期回收与右键菜单扩展均提供开箱即用的默认实现。
+宿主应用接入内置工作区引擎的唯一扩展 Trait，仅需实现标签元数据与内容渲染两项必填方法即可运行，单例规则、克隆、关闭前拦截、状态快照、生命周期回收、右键菜单扩展，以及标签栏 `+` / `+ | v` 双菜单扩展钩子（`add_tab_menu_items` / `on_add_tab_menu_action` 与 `add_dropdown_menu_items` / `on_add_dropdown_action`，经 `TabAddMenuContext` 路由）均提供开箱即用的默认实现。
 *避免使用*：应用层双份状态机、散落全局回调
 
 **进程级标签关闭历史（ClosedTabHistory）**：
@@ -2047,7 +2047,7 @@ Tier B 多部件刚体图标在 `IconLayer` 上的归一化动态刚体变换（
 
 ## TabStripAction
 
-标签栏水平与垂直操作区的共享声明式动作枚举（`crates/unbound-widgets/src/tab_strip_actions.rs`，`NewTab` / `TabListDropdown` / `Separator` / `IconButton`），配套统一 `4px` 全圆角（`TAB_STRIP_ACTION_RADIUS = BUTTON_RADIUS`）、复用 `ButtonVariant::Icon` 语义色的 5 态紧凑图标按钮图元发射器（`emit_tab_strip_action_button`）与两侧各 `2px` 呼吸间隙的 `1px` `Token::DIVIDER` 分隔线（`emit_tab_strip_divider`）。它被 `TabsDesc`（`leading_actions` / `trailing_actions`）、`WorkspaceTabStripWidget` 与 `VerticalTabStripWidget`（`header_actions` / `footer_actions`）共同复用，使水平与垂直标签栏在视觉圆角、静默态透明、悬停/按下反馈与 `AppContext::take_tab_action_request` 运行时锚点路由上保持完全一致。
+标签栏水平与垂直操作区的共享声明式动作枚举（`crates/unbound-widgets/src/tab_strip_actions.rs`，`NewTab` / `TabListDropdown` / `Separator` / `IconButton`），配套统一 `4px` 全圆角（`TAB_STRIP_ACTION_RADIUS = BUTTON_RADIUS`）、复用 `ButtonVariant::Icon` 语义色的 5 态紧凑图标按钮图元发射器（`emit_tab_strip_action_button`）与两侧各 `2px` 呼吸间隙的 `1px` `Token::DIVIDER` 分隔线（`emit_tab_strip_divider`）。它被 `TabsDesc`（`leading_actions` / `trailing_actions`）、`WorkspaceTabStripWidget` 与 `VerticalTabStripWidget`（`header_actions` / `footer_actions`）共同复用，同时支撑工作区标签栏原生 `+ | v` 尾部下拉原语（统一节点键 `workspace_tab_add_dropdown_node(group_key)`、水平/垂直展开态 `| v` 与 `48dp` 折叠态底部 `28×28` 紧凑叠放、以及 `Placement::BottomStart` / `Placement::RightStart` 自适应锚定菜单，彻底移除旧左上角 `v` 按钮并保留 `Ctrl+Shift+A` 打开 `TabActionsFlyout`），使水平与垂直标签栏在视觉圆角、静默态透明、悬停/按下反馈与锚点路由上保持完全一致。
 
 ## 防误触拖拽守卫（DragGuardSession）
 

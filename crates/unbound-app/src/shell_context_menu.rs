@@ -11,14 +11,14 @@
 //!   [`SessionToken`]、语义化解散原因与路径激活桥接。
 
 use unbound_input::{CommandId, builtin_commands};
-use unbound_math::Vec2;
+use unbound_math::{Rect, Vec2};
 use unbound_widgets::{
     ContextMenuDismissReason, ContextMenuService, ContextMenuState, MenuComposer, MenuContribution,
-    MenuContributor, MenuInteraction, MenuItem, MenuItemId, MenuSection, SessionToken,
+    MenuContributor, MenuInteraction, MenuItem, MenuItemId, MenuSection, Placement, SessionToken,
 };
 use unbound_workspace::{ColorGroupId, NodeId as WorkspaceNodeId, SlotId, TabSlotKind, Workspace};
 
-use crate::workspace_delegate::{TabContextMenuContext, WorkspaceMenuAction};
+use crate::workspace_delegate::{TabAddMenuContext, TabContextMenuContext, WorkspaceMenuAction};
 
 // ============================================================================
 // 语义分组定义（决定相邻非空分组间的自动分隔符与确定性排序）
@@ -165,6 +165,16 @@ pub(crate) enum ShellContextAction {
         action_id: String,
         ctx: TabContextMenuContext,
     },
+    /// 触发宿主通过 `WorkspaceDelegate::add_tab_menu_items` 注册的新建按钮菜单动作。
+    AddTabMenuAction {
+        action_id: String,
+        ctx: TabAddMenuContext,
+    },
+    /// 触发宿主通过 `WorkspaceDelegate::add_dropdown_menu_items` 注册的 `+ | v` 下拉菜单动作。
+    AddDropdownAction {
+        action_id: String,
+        ctx: TabAddMenuContext,
+    },
     /// 打开色彩组标题头「重命名与配色」轻量气泡。
     OpenColorGroupEditor {
         group_id: WorkspaceNodeId,
@@ -214,6 +224,10 @@ pub(crate) enum ShellContextMenuTarget {
     },
     /// 标签栏空白区或融合标题栏拖拽区目标。
     TabStrip { group_id: WorkspaceNodeId },
+    /// 标签栏 `+` 新建按钮下拉菜单目标。
+    TabAdd { group_id: WorkspaceNodeId },
+    /// 标签栏 `+ | v` 附属下拉按钮菜单目标。
+    TabAddDropdown { group_id: WorkspaceNodeId },
 }
 
 impl ShellContextMenuTarget {
@@ -234,7 +248,9 @@ impl ShellContextMenuTarget {
                 .find_group(group_id)
                 .and_then(|g| g.find_color_group(color_group_id))
                 .is_some(),
-            Self::TabStrip { group_id } => workspace.root().find_group(group_id).is_some(),
+            Self::TabStrip { group_id }
+            | Self::TabAdd { group_id }
+            | Self::TabAddDropdown { group_id } => workspace.root().find_group(group_id).is_some(),
         }
     }
 }
@@ -270,6 +286,7 @@ pub(crate) fn resolve_shell_action(
     anchor_key: u64,
     anchor_pos: Vec2,
     tab_menu_ctx: Option<TabContextMenuContext>,
+    tab_add_menu_ctx: Option<TabAddMenuContext>,
 ) -> Option<ShellContextAction> {
     let id = item_id.as_str();
 
@@ -277,11 +294,29 @@ pub(crate) fn resolve_shell_action(
         if action_id.is_empty() {
             return None;
         }
-        let ctx = tab_menu_ctx?;
-        return Some(ShellContextAction::HostExtension {
-            action_id: action_id.to_owned(),
-            ctx,
-        });
+        return match target {
+            ShellContextMenuTarget::TabAdd { .. } => {
+                let ctx = tab_add_menu_ctx?;
+                Some(ShellContextAction::AddTabMenuAction {
+                    action_id: action_id.to_owned(),
+                    ctx,
+                })
+            }
+            ShellContextMenuTarget::TabAddDropdown { .. } => {
+                let ctx = tab_add_menu_ctx?;
+                Some(ShellContextAction::AddDropdownAction {
+                    action_id: action_id.to_owned(),
+                    ctx,
+                })
+            }
+            _ => {
+                let ctx = tab_menu_ctx?;
+                Some(ShellContextAction::HostExtension {
+                    action_id: action_id.to_owned(),
+                    ctx,
+                })
+            }
+        };
     }
 
     match id {
@@ -377,6 +412,9 @@ pub(crate) fn resolve_shell_action(
             }),
             _ => None,
         },
+        ShellContextMenuTarget::TabAdd { .. } | ShellContextMenuTarget::TabAddDropdown { .. } => {
+            None
+        }
     }
 }
 
@@ -657,7 +695,9 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for SharedViewContributor {
                 }
                 (SECTION_STRIP_PRIMARY, SECTION_VIEW_LAYOUT)
             }
-            ShellContextMenuTarget::ColorGroupHeader { .. } => return,
+            ShellContextMenuTarget::ColorGroupHeader { .. }
+            | ShellContextMenuTarget::TabAdd { .. }
+            | ShellContextMenuTarget::TabAddDropdown { .. } => return,
         };
 
         let mut reopen_item = MenuItem::action("Reopen closed tab")
@@ -745,6 +785,12 @@ fn build_host_menu_item(action: &WorkspaceMenuAction) -> MenuItem {
     item
 }
 
+/// 将宿主 [`WorkspaceMenuAction`] 列表递归转换为可渲染的 [`MenuItem`] 列表（用于 `+` 与 `+ | v` 菜单）。
+#[must_use]
+pub(crate) fn build_host_menu_items(actions: &[WorkspaceMenuAction]) -> Vec<MenuItem> {
+    build_host_submenu_items(actions)
+}
+
 fn build_host_submenu_items(actions: &[WorkspaceMenuAction]) -> Vec<MenuItem> {
     let mut out = Vec::new();
     for action in actions {
@@ -805,6 +851,7 @@ pub(crate) struct ShellContextMenuSession {
     anchor_key: Option<u64>,
     effective_key: Option<u64>,
     tab_menu_ctx: Option<TabContextMenuContext>,
+    tab_add_menu_ctx: Option<TabAddMenuContext>,
 }
 
 impl ShellContextMenuSession {
@@ -865,6 +912,28 @@ impl ShellContextMenuSession {
         self.anchor_key = Some(anchor_key);
         self.effective_key = None;
         self.tab_menu_ctx = tab_menu_ctx;
+        self.tab_add_menu_ctx = None;
+        Some(token)
+    }
+
+    /// 围绕控件锚定矩形按指定 [`Placement`] 打开或原子替换当前菜单会话（用于 `+` 与 `+ | v` 按钮菜单）。
+    pub(crate) fn open_anchored(
+        &mut self,
+        anchor_rect: Rect,
+        placement: Placement,
+        anchor_key: u64,
+        target: ShellContextMenuTarget,
+        tab_add_menu_ctx: Option<TabAddMenuContext>,
+        items: Vec<MenuItem>,
+    ) -> Option<SessionToken> {
+        let token = self
+            .service
+            .open_anchored(anchor_rect, placement, anchor_key, None, items)?;
+        self.target = Some(target);
+        self.anchor_key = Some(anchor_key);
+        self.effective_key = None;
+        self.tab_menu_ctx = None;
+        self.tab_add_menu_ctx = tab_add_menu_ctx;
         Some(token)
     }
 
@@ -914,6 +983,7 @@ impl ShellContextMenuSession {
         let anchor_key = self.anchor_key?;
         let anchor_pos = self.service.open_anchor();
         let tab_menu_ctx = self.tab_menu_ctx;
+        let tab_add_menu_ctx = self.tab_add_menu_ctx;
         let token = self.service.session_token();
 
         let interaction = self.service.activate_by_path(path, token)?;
@@ -925,7 +995,14 @@ impl ShellContextMenuSession {
         if !self.service.is_open() {
             self.clear_metadata();
         }
-        resolve_shell_action(&item_id, target, anchor_key, anchor_pos, tab_menu_ctx)
+        resolve_shell_action(
+            &item_id,
+            target,
+            anchor_key,
+            anchor_pos,
+            tab_menu_ctx,
+            tab_add_menu_ctx,
+        )
     }
 
     fn clear_metadata(&mut self) {
@@ -933,6 +1010,7 @@ impl ShellContextMenuSession {
         self.anchor_key = None;
         self.effective_key = None;
         self.tab_menu_ctx = None;
+        self.tab_add_menu_ctx = None;
     }
 }
 

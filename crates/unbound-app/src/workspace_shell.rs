@@ -31,7 +31,8 @@ use unbound_widgets::search_box::{SearchBoxEscapeStage, SearchBoxEvent, search_b
 use unbound_widgets::text_input::TextInputEvent;
 use unbound_widgets::{
     ButtonDesc, ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase,
-    ChromeCollapseState, ColorGroupEditorPopoverWidget, ContextMenuDismissReason, ControlState,
+    ChromeCollapseState, ColorGroupEditorPopoverWidget, ContextMenuDismissReason, ContextMenuState,
+    ControlState,
     CrossSpaceJumpRequest, DragFeedbackHudSpec, EditTrigger, ExternalSpaceTabEntry, FluentIcon,
     FusedTitleBarLayout, IconDrawCommand, IconRenderOptions, IconSource, InlineEditableTextState,
     MULTI_SPLIT_GUTTER_SIZE, MenuDesc, NestedFrameMetrics, OpenTabFlyoutEntry, ScrollAxis,
@@ -78,10 +79,11 @@ use unbound_workspace::{
 
 use crate::shell_context_menu::{
     ShellContextAction, ShellContextMenuSession, ShellContextMenuTarget, ShellMenuContext,
-    build_tab_menu_context, compose_shell_context_menu,
+    build_host_menu_items, build_tab_menu_context, compose_shell_context_menu,
 };
 use crate::workspace_delegate::{
-    DelegateCloneProvider, DelegateCloseHook, TabContentInset, WorkspaceContentRenderContext,
+    DelegateCloneProvider, DelegateCloseHook, TabAddMenuContext, TabContentInset,
+    WorkspaceContentRenderContext,
     WorkspaceDelegate,
 };
 use crate::workspace_drag::{
@@ -277,6 +279,10 @@ pub struct WorkspaceShellConfig {
     pub tab_sizing: TabSizingSettings,
     /// 是否在标签栏末尾显示 `+` 新建标签按钮。
     pub allow_add_tab: bool,
+    /// 是否在标签栏 `+` 按钮右侧显示 `| v` 附属下拉按钮（默认 `false`；同时受 `allow_add_tab` 门控）。
+    pub show_add_dropdown: bool,
+    /// 是否在顶栏左上角显示「命名工作区切换胶囊」（默认 `true`；为 `false` 时释放融合顶栏左侧保留宽度）。
+    pub show_workspace_switcher_pill: bool,
     /// 壳层内部派生节点键的根前缀。
     pub base_key: u64,
     /// 触发 Tab 起拖所需的最小指针位移阈值（默认 `5.0dp`）。
@@ -301,6 +307,8 @@ impl Default for WorkspaceShellConfig {
             caption_buttons: WindowCaptionButtons::new(),
             tab_sizing: TabSizingSettings::default(),
             allow_add_tab: true,
+            show_add_dropdown: false,
+            show_workspace_switcher_pill: true,
             base_key: WORKSPACE_SHELL_BASE_KEY,
             tab_drag_threshold_dp: 5.0,
             default_content_inset: TabContentInset::Standard,
@@ -623,6 +631,8 @@ pub struct WorkspaceWindowShell {
     vertical_resize_drag: Option<(f32, f32)>,
     /// 本帧已渲染的垂直标签栏布局快照。
     last_vertical_strip_layout: Option<VerticalTabStripLayout>,
+    add_button_anchors: FxHashMap<WorkspaceNodeId, (Rect, Placement)>,
+    add_dropdown_anchors: FxHashMap<WorkspaceNodeId, (Rect, Placement)>,
     /// 左上角「标签操作与跨空间搜索」浮层状态机。
     tab_actions_flyout: TabActionsFlyoutState,
     /// 外部命名工作空间的跨空间标签数据源（供「Other workspaces」检索与跳转）。
@@ -710,6 +720,8 @@ impl WorkspaceWindowShell {
             dark_mode: false,
             vertical_resize_drag: None,
             last_vertical_strip_layout: None,
+            add_button_anchors: FxHashMap::default(),
+            add_dropdown_anchors: FxHashMap::default(),
             tab_actions_flyout: TabActionsFlyoutState::new(),
             external_space_tabs: Vec::new(),
             last_tab_actions_anchor_rect: None,
@@ -741,6 +753,12 @@ impl WorkspaceWindowShell {
     #[must_use]
     pub const fn has_open_context_menu(&self) -> bool {
         self.context_menu.is_open()
+    }
+
+    /// 只读访问当前上下文菜单底层 [`ContextMenuState`]（包含锚定矩形与期望弹出方向）。
+    #[must_use]
+    pub const fn context_menu_state(&self) -> &ContextMenuState {
+        self.context_menu.state()
     }
 
     /// 查询当前是否存在打开中的色彩组编辑气泡。
@@ -2581,10 +2599,87 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                // 点击 `+` 新建标签按钮：调用 delegate.create_default_content()。
+                // 点击 `+` 新建标签按钮：宿主返回非空菜单项时弹出锚定菜单，为空时回退调用 delegate.create_default_content()。
                 if let Some(group_id) = self.resolve_add_button_node(*node) {
-                    if let Some(new_cid) = delegate.create_default_content() {
+                    if self.context_menu.is_open_for_anchor(*node) {
+                        let _ = self
+                            .context_menu
+                            .dismiss(ContextMenuDismissReason::ClickOutside);
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        outcome.handled = true;
+                        return outcome;
+                    }
+                    let menu_ctx = TabAddMenuContext {
+                        window_id: self.workspace.window_id(),
+                        group_id,
+                        is_vertical_tabs: self.workspace.policy().vertical_tabs,
+                    };
+                    let host_actions = delegate.add_tab_menu_items(&menu_ctx);
+                    if !host_actions.is_empty() {
+                        let items = build_host_menu_items(&host_actions);
+                        let (anchor_rect, placement) =
+                            self.resolve_add_button_anchor(group_id);
+                        if self
+                            .context_menu
+                            .open_anchored(
+                                anchor_rect,
+                                placement,
+                                *node,
+                                ShellContextMenuTarget::TabAdd { group_id },
+                                Some(menu_ctx),
+                                items,
+                            )
+                            .is_some()
+                        {
+                            self.close_tab_actions_flyout();
+                            self.close_workspace_spaces_flyout();
+                            self.color_group_editor = None;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        }
+                    } else if let Some(new_cid) = delegate.create_default_content() {
                         if self.workspace.add_tab(group_id, new_cid, false).is_ok() {
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        }
+                    }
+                    outcome.handled = true;
+                    return outcome;
+                }
+
+                // 点击 `+ | v` 附属下拉按钮：向宿主请求下拉菜单项并在非空时弹出锚定菜单。
+                if let Some(group_id) = self.resolve_add_dropdown_button_node(*node) {
+                    if self.context_menu.is_open_for_anchor(*node) {
+                        let _ = self
+                            .context_menu
+                            .dismiss(ContextMenuDismissReason::ClickOutside);
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        outcome.handled = true;
+                        return outcome;
+                    }
+                    let menu_ctx = TabAddMenuContext {
+                        window_id: self.workspace.window_id(),
+                        group_id,
+                        is_vertical_tabs: self.workspace.policy().vertical_tabs,
+                    };
+                    let host_actions = delegate.add_dropdown_menu_items(&menu_ctx);
+                    if !host_actions.is_empty() {
+                        let items = build_host_menu_items(&host_actions);
+                        let (anchor_rect, placement) =
+                            self.resolve_add_dropdown_anchor(group_id);
+                        if self
+                            .context_menu
+                            .open_anchored(
+                                anchor_rect,
+                                placement,
+                                *node,
+                                ShellContextMenuTarget::TabAddDropdown { group_id },
+                                Some(menu_ctx),
+                                items,
+                            )
+                            .is_some()
+                        {
+                            self.close_tab_actions_flyout();
+                            self.close_workspace_spaces_flyout();
+                            self.color_group_editor = None;
                             outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                         }
                     }
@@ -2736,7 +2831,7 @@ impl WorkspaceWindowShell {
                                 &items,
                                 current,
                                 self.config.allow_add_tab,
-                                false,
+                                self.config.show_add_dropdown,
                                 !v_pinned && !self.vertical_hover_state.flyout_open,
                                 self.is_shell_fused(),
                                 true,
@@ -2751,6 +2846,11 @@ impl WorkspaceWindowShell {
                         }
                         let fused = self.is_shell_fused() && self.workspace.root().id() == group_id;
                         let tab_sizing = self.config.tab_sizing.sanitized();
+                        let left_reserve = if self.config.show_workspace_switcher_pill {
+                            WORKSPACE_SWITCHER_PILL_WIDTH + 12.0
+                        } else {
+                            0.0
+                        };
                         let layout = if fused {
                             compute_fused_title_bar_layout(
                                 rect,
@@ -2758,8 +2858,8 @@ impl WorkspaceWindowShell {
                                 current,
                                 tab_sizing,
                                 self.config.allow_add_tab,
-                                false,
-                                WORKSPACE_SWITCHER_PILL_WIDTH + 12.0,
+                                self.config.show_add_dropdown,
+                                left_reserve,
                                 self.config.caption_buttons.total_width(),
                             )
                             .tab_strip
@@ -2770,7 +2870,7 @@ impl WorkspaceWindowShell {
                                 current,
                                 tab_sizing,
                                 self.config.allow_add_tab,
-                                false,
+                                self.config.show_add_dropdown,
                                 false,
                             )
                         };
@@ -3180,6 +3280,8 @@ impl WorkspaceWindowShell {
         self.rendered_depth_tokens.clear();
         self.last_fused_layout = None;
         self.last_vertical_strip_layout = None;
+        self.add_button_anchors.clear();
+        self.add_dropdown_anchors.clear();
 
         // 同步强制展开不变量（分屏 / 拖拽停靠期）。
         if self.is_split()
@@ -3279,13 +3381,54 @@ impl WorkspaceWindowShell {
                                     &items,
                                     scroll_y,
                                     self.config.allow_add_tab,
-                                    false,
+                                    self.config.show_add_dropdown,
                                     !v_pinned,
                                     true,
                                     true,
                                 );
                                 self.last_vertical_strip_layout = Some(v_layout);
+                                let flyout_open =
+                                    !v_pinned && self.vertical_hover_state.flyout_open;
+                                let flyout_w =
+                                    self.workspace.policy().clamped_vertical_strip_width_dp();
+                                if flyout_open {
+                                    let flyout_rect = Rect::new(
+                                        v_rect.origin.x,
+                                        v_rect.origin.y,
+                                        flyout_w,
+                                        v_rect.size.y,
+                                    );
+                                    let flyout_layout = VerticalTabStripLayout::compute(
+                                        flyout_rect,
+                                        &items,
+                                        scroll_y,
+                                        self.config.allow_add_tab,
+                                        self.config.show_add_dropdown,
+                                        false,
+                                        true,
+                                        true,
+                                    );
+                                    self.record_add_anchors(
+                                        v_group.id,
+                                        flyout_layout.add_button_rect,
+                                        flyout_layout.add_dropdown_button_rect,
+                                        Placement::BottomStart,
+                                    );
+                                } else {
+                                    let placement = if !v_pinned {
+                                        Placement::RightStart
+                                    } else {
+                                        Placement::BottomStart
+                                    };
+                                    self.record_add_anchors(
+                                        v_group.id,
+                                        v_layout.add_button_rect,
+                                        v_layout.add_dropdown_button_rect,
+                                        placement,
+                                    );
+                                }
                                 let mut v_widget = VerticalTabStripWidget::new(group_key, items)
+                                    .with_add_dropdown(self.config.show_add_dropdown)
                                     .with_action_pointer_state(
                                         self.hovered_action_node,
                                         self.pressed_action_node,
@@ -3352,19 +3495,21 @@ impl WorkspaceWindowShell {
                                     bar_desc.min_height = Dim::px(0.0);
                                     right_ui.container(TITLE_BAR_DRAG_ID, bar_desc, |bar| {
                                         if effective_bar_h > 1.0 {
-                                            let pill_h =
-                                                24.0_f32.min((effective_bar_h - 4.0).max(16.0));
-                                            let pill_y = (effective_bar_h - pill_h) * 0.5;
-                                            self.emit_window_switcher_pill(
-                                                bar,
-                                                Rect::new(
-                                                    8.0,
-                                                    pill_y,
-                                                    WORKSPACE_SWITCHER_PILL_WIDTH,
-                                                    pill_h,
-                                                ),
-                                                blocked,
-                                            );
+                                            if self.config.show_workspace_switcher_pill {
+                                                let pill_h =
+                                                    24.0_f32.min((effective_bar_h - 4.0).max(16.0));
+                                                let pill_y = (effective_bar_h - pill_h) * 0.5;
+                                                self.emit_window_switcher_pill(
+                                                    bar,
+                                                    Rect::new(
+                                                        8.0,
+                                                        pill_y,
+                                                        WORKSPACE_SWITCHER_PILL_WIDTH,
+                                                        pill_h,
+                                                    ),
+                                                    blocked,
+                                                );
+                                            }
                                             let caption_w = caption.total_width();
                                             let caption_desc =
                                                 RawNodeDesc::container().row().absolute().bounds(
@@ -3437,7 +3582,7 @@ impl WorkspaceWindowShell {
                     tb_desc.close_id = caption.close_id;
                     tb_desc.software_drag = self.uses_software_drag();
                     root_ui.title_bar_with(tb_desc);
-                    if effective_bar_h > 1.0 {
+                    if effective_bar_h > 1.0 && self.config.show_workspace_switcher_pill {
                         let pill_h = 24.0_f32.min((effective_bar_h - 4.0).max(16.0));
                         let pill_y = (effective_bar_h - pill_h) * 0.5;
                         self.emit_window_switcher_pill(
@@ -3474,13 +3619,54 @@ impl WorkspaceWindowShell {
                                     &items,
                                     scroll_y,
                                     self.config.allow_add_tab,
-                                    false,
+                                    self.config.show_add_dropdown,
                                     !v_pinned,
                                     true,
                                     true,
                                 );
                                 self.last_vertical_strip_layout = Some(v_layout);
+                                let flyout_open =
+                                    !v_pinned && self.vertical_hover_state.flyout_open;
+                                let flyout_w =
+                                    self.workspace.policy().clamped_vertical_strip_width_dp();
+                                if flyout_open {
+                                    let flyout_rect = Rect::new(
+                                        v_rect.origin.x,
+                                        v_rect.origin.y,
+                                        flyout_w,
+                                        v_rect.size.y,
+                                    );
+                                    let flyout_layout = VerticalTabStripLayout::compute(
+                                        flyout_rect,
+                                        &items,
+                                        scroll_y,
+                                        self.config.allow_add_tab,
+                                        self.config.show_add_dropdown,
+                                        false,
+                                        true,
+                                        true,
+                                    );
+                                    self.record_add_anchors(
+                                        v_group.id,
+                                        flyout_layout.add_button_rect,
+                                        flyout_layout.add_dropdown_button_rect,
+                                        Placement::BottomStart,
+                                    );
+                                } else {
+                                    let placement = if !v_pinned {
+                                        Placement::RightStart
+                                    } else {
+                                        Placement::BottomStart
+                                    };
+                                    self.record_add_anchors(
+                                        v_group.id,
+                                        v_layout.add_button_rect,
+                                        v_layout.add_dropdown_button_rect,
+                                        placement,
+                                    );
+                                }
                                 let mut v_widget = VerticalTabStripWidget::new(group_key, items)
+                                    .with_add_dropdown(self.config.show_add_dropdown)
                                     .with_action_pointer_state(
                                         self.hovered_action_node,
                                         self.pressed_action_node,
@@ -3573,7 +3759,11 @@ impl WorkspaceWindowShell {
                         let scroll_x = self.tab_scroll_offset(root_group.id);
                         let bar_rect =
                             Rect::new(0.0, 0.0, viewport.width().max(1.0), effective_bar_h);
-                        let left_reserve = WORKSPACE_SWITCHER_PILL_WIDTH + 12.0;
+                        let left_reserve = if self.config.show_workspace_switcher_pill {
+                            WORKSPACE_SWITCHER_PILL_WIDTH + 12.0
+                        } else {
+                            0.0
+                        };
                         let tab_sizing = self.config.tab_sizing.sanitized();
                         let fused_layout = compute_fused_title_bar_layout(
                             bar_rect,
@@ -3581,9 +3771,15 @@ impl WorkspaceWindowShell {
                             scroll_x,
                             tab_sizing,
                             self.config.allow_add_tab,
-                            false,
+                            self.config.show_add_dropdown,
                             left_reserve,
                             caption.total_width(),
+                        );
+                        self.record_add_anchors(
+                            root_group.id,
+                            fused_layout.tab_strip.add_button_rect,
+                            fused_layout.tab_strip.add_dropdown_button_rect,
+                            Placement::BottomStart,
                         );
                         self.last_tab_actions_anchor_rect = Some(Rect::new(
                             bar_rect.origin.x + 4.0,
@@ -3622,6 +3818,7 @@ impl WorkspaceWindowShell {
                                 caption.total_width(),
                                 TITLE_BAR_DRAG_ID,
                             )
+                            .with_add_dropdown(self.config.show_add_dropdown)
                             .with_action_pointer_state(
                                 self.hovered_action_node,
                                 self.pressed_action_node,
@@ -3642,8 +3839,8 @@ impl WorkspaceWindowShell {
                                 .height(Dim::px(effective_bar_h));
                             bar.add_with_layout(strip_key, strip_layout_desc, strip_widget);
 
-                            // 窗口顶层左上角「命名工作区切换药丸」（每窗唯一）。
-                            if effective_bar_h > 1.0 {
+                            // 窗口顶层左上角「命名工作区切换药丸」（每窗唯一，受 show_workspace_switcher_pill 控制）。
+                            if effective_bar_h > 1.0 && self.config.show_workspace_switcher_pill {
                                 let pill_h = 24.0_f32.min((effective_bar_h - 4.0).max(16.0));
                                 let pill_y = (effective_bar_h - pill_h) * 0.5;
                                 self.emit_window_switcher_pill(
@@ -3701,7 +3898,9 @@ impl WorkspaceWindowShell {
                         let pill_y = (effective_bar_h - pill_h) * 0.5;
                         let pill_rect = Rect::new(8.0, pill_y, WORKSPACE_SWITCHER_PILL_WIDTH, pill_h);
                         self.last_tab_actions_anchor_rect = Some(pill_rect);
-                        self.emit_window_switcher_pill(root_ui, pill_rect, blocked);
+                        if self.config.show_workspace_switcher_pill {
+                            self.emit_window_switcher_pill(root_ui, pill_rect, blocked);
+                        }
                     }
                 }
 
@@ -4353,8 +4552,25 @@ impl WorkspaceWindowShell {
                         own_header_h,
                     );
                     self.strip_rects.insert(group.id, strip_rect);
+                    let tab_sizing = self.config.tab_sizing.sanitized();
+                    let emb_layout = WorkspaceTabStripLayout::compute(
+                        strip_rect,
+                        &items,
+                        scroll_x,
+                        tab_sizing,
+                        self.config.allow_add_tab,
+                        self.config.show_add_dropdown,
+                        false,
+                    );
+                    self.record_add_anchors(
+                        group.id,
+                        emb_layout.add_button_rect,
+                        emb_layout.add_dropdown_button_rect,
+                        Placement::BottomStart,
+                    );
 
                     let mut strip_widget = WorkspaceTabStripWidget::embedded(group_key, items)
+                        .with_add_dropdown(self.config.show_add_dropdown)
                         .with_action_pointer_state(
                             self.hovered_action_node,
                             self.pressed_action_node,
@@ -5112,6 +5328,51 @@ impl WorkspaceWindowShell {
         self.resolve_add_button_node(node).is_some()
             || self.resolve_add_dropdown_button_node(node).is_some()
             || self.resolve_overflow_button_node(node).is_some()
+    }
+
+    fn record_add_anchors(
+        &mut self,
+        group_id: WorkspaceNodeId,
+        add_rect: Option<Rect>,
+        dropdown_rect: Option<Rect>,
+        placement: Placement,
+    ) {
+        if let Some(rect) = add_rect {
+            self.add_button_anchors.insert(group_id, (rect, placement));
+        }
+        if let Some(rect) = dropdown_rect {
+            self.add_dropdown_anchors
+                .insert(group_id, (rect, placement));
+        }
+    }
+
+    fn default_add_menu_placement(&self) -> Placement {
+        if self.workspace.policy().vertical_tabs
+            && !self.workspace.policy().vertical_strip_pinned
+            && !self.vertical_hover_state.flyout_open
+        {
+            Placement::RightStart
+        } else {
+            Placement::BottomStart
+        }
+    }
+
+    fn resolve_add_button_anchor(&self, group_id: WorkspaceNodeId) -> (Rect, Placement) {
+        if let Some(entry) = self.add_button_anchors.get(&group_id).copied() {
+            return entry;
+        }
+        let pos = self.last_pointer_pos.unwrap_or(Vec2::new(64.0, 44.0));
+        let fallback_rect = Rect::new(pos.x, pos.y, 0.0, 0.0);
+        (fallback_rect, self.default_add_menu_placement())
+    }
+
+    fn resolve_add_dropdown_anchor(&self, group_id: WorkspaceNodeId) -> (Rect, Placement) {
+        if let Some(entry) = self.add_dropdown_anchors.get(&group_id).copied() {
+            return entry;
+        }
+        let pos = self.last_pointer_pos.unwrap_or(Vec2::new(64.0, 44.0));
+        let fallback_rect = Rect::new(pos.x, pos.y, 0.0, 0.0);
+        (fallback_rect, self.default_add_menu_placement())
     }
 
     fn resolve_overflow_item_node(&self, node: u64) -> Option<(WorkspaceNodeId, SlotId)> {
@@ -5985,6 +6246,12 @@ impl WorkspaceWindowShell {
             ShellContextAction::HostExtension { action_id, ctx } => {
                 delegate.on_context_menu_action(&action_id, &ctx);
             }
+            ShellContextAction::AddTabMenuAction { action_id, ctx } => {
+                delegate.on_add_tab_menu_action(&action_id, &ctx);
+            }
+            ShellContextAction::AddDropdownAction { action_id, ctx } => {
+                delegate.on_add_dropdown_action(&action_id, &ctx);
+            }
             ShellContextAction::OpenColorGroupEditor {
                 group_id,
                 color_group_id,
@@ -6444,7 +6711,7 @@ mod tests {
         let host_item = find_menu_item_by_path(&items, &host_path).expect("host menu item");
         let host_item_id = host_item.id.as_ref().expect("host menu item id");
         assert_eq!(
-            resolve_shell_action(host_item_id, target, 0, Vec2::ZERO, Some(tab_menu_ctx)),
+            resolve_shell_action(host_item_id, target, 0, Vec2::ZERO, Some(tab_menu_ctx), None),
             Some(ShellContextAction::HostExtension {
                 action_id: "host.inspect.dom".to_owned(),
                 ctx: TabContextMenuContext {
