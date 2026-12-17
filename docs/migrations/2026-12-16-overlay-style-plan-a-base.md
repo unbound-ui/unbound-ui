@@ -63,7 +63,7 @@ let btn = ButtonDesc::pill_filter("All", active);
 // After
 let chrome = SurfaceChrome::overlay(rect, z)
     .with_elevation(OverlayElevationTier::Flyout);
-let btn = ButtonDesc::toggle("All", active);
+let btn = ButtonDesc::toggle_button("All", active);
 ```
 
 3. **使用 `StandardModal::actions` / `ModalAction` 构建双区沉降托盘并遵守单主 CTA 约束**：

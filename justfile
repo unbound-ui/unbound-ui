@@ -324,6 +324,11 @@ check-facade-reexports:
     @python3 scripts/check_facade_reexports.py --self-test
     @python3 scripts/check_facade_reexports.py
 
+# 校验 docs/migrations/*.md 中 Rust 迁移示例引用的 Type::method() 与现行源码一致（零编译门禁）
+check-migration-snippets:
+    @python3 scripts/check_migration_snippets.py --self-test
+    @python3 scripts/check_migration_snippets.py
+
 # 校验列表过渡快照孤岛、冻结动态控件清单与内建应用动态列表循环静态防逃逸守卫（零编译门禁，Spec #2086 / ADR-0129）
 check-list-transition-hygiene:
     @python3 scripts/check_list_transition_hygiene.py --self-test
@@ -392,6 +397,7 @@ gate-check:
     @just check-list-transition-hygiene
     @just check-bare-allow
     @just check-facade-reexports
+    @just check-migration-snippets
     @just check-inventory
 # ---------------------------------------------------------------------------
 # L4 Windows 真机双进程 UIPI 跨权限拖拽自动化验收（ADR-0052）
