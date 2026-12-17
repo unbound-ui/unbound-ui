@@ -194,7 +194,9 @@ jobs:
 
       - name: 校验弹窗自适应高度防回退门禁
         if: steps.changes.outputs.code_changed == 'true'
-        run: python3 scripts/check_popup_adaptive_height.py
+        run: |
+          python3 scripts/check_popup_adaptive_height.py --self-test
+          python3 scripts/check_popup_adaptive_height.py
 
       - name: 校验统一浮层卫生防回退门禁
         if: steps.changes.outputs.code_changed == 'true'

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Static anti-regression gate for adaptive popup & modal height (ADR-0106).
 
-Guards `crates/unbound-widgets/src/` and `crates/unbound-app/src/` against:
+Guards `crates/unbound-widgets/src/`, `crates/unbound-app/src/`,
+`crates/unbound-devtools/src/`, `crates/unbound-settings/src/`, and
+`apps/showcase/src/` against:
 1. Unregistered `*MAX_*HEIGHT*` constants (empirical pixel height caps on popups,
    dropdowns, menus, flyouts, or dialogs, including infixed names like
    `MAX_POPUP_HEIGHT` or `MAX_DIALOG_HEIGHT`);
@@ -24,14 +26,18 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# 覆盖核心控件、宿主、DevTools、Settings 与 Showcase，封堵 #1995 盘点的目录盲区。
 SCAN_DIRS = [
     ROOT / "crates" / "unbound-widgets" / "src",
     ROOT / "crates" / "unbound-app" / "src",
+    ROOT / "crates" / "unbound-devtools" / "src",
+    ROOT / "crates" / "unbound-settings" / "src",
+    ROOT / "apps" / "showcase" / "src",
 ]
 
 ESCAPE_MARKER = "popup-height-cap-ok"
 
-# Explicitly audited non-popup `*MAX_*HEIGHT*` constants: (repo-relative path, const name)
+# 已审计的非通用弹窗 `*MAX_*HEIGHT*` 常量白名单：(相对路径, 常量名)
 ALLOWED_MAX_HEIGHT_CONSTS: dict[tuple[str, str], str] = {
     (
         "crates/unbound-widgets/src/badge.rs",
@@ -127,7 +133,7 @@ def strip_comments_and_strings(line: str, block_comment_depth: int) -> tuple[str
             i += 1
             continue
         if ch == "'" and i + 2 < n:
-            # Skip char literal like `'{'` or `'\''` without eating lifetimes like `'a`.
+            # 跳过 `'{'` 或 `'\''` 等字符字面量，避免误吞生命周期 `'a`。
             if line[i + 1] == "\\" and i + 3 < n and line[i + 3] == "'":
                 i += 4
                 continue
@@ -189,8 +195,7 @@ def scan_text(rel_posix: str, text: str) -> list[tuple[int, str, str]]:
         if not code_stripped:
             continue
 
-        # Track multi-line `pub use ...;` statements to catch re-exports of
-        # `place_anchored_popup` / `place_anchored_popup_detailed`.
+        # 跟踪跨行 `pub use ...;` 语句，拦截旧版非自适应定位原语的重新导出。
         if PUB_USE_START_RE.search(code):
             in_pub_use = True
         if in_pub_use:
@@ -206,7 +211,7 @@ def scan_text(rel_posix: str, text: str) -> list[tuple[int, str, str]]:
             if ";" in code:
                 in_pub_use = False
 
-        # Rule 1: Legacy non-adaptive positioning primitive must not be public.
+        # 规则 1：禁止公开定义旧版非自适应定位原语。
         fn_match = PUB_ANCHORED_FN_RE.search(code)
         if fn_match:
             violations.append(
@@ -220,7 +225,7 @@ def scan_text(rel_posix: str, text: str) -> list[tuple[int, str, str]]:
         if has_escape_marker(lines, idx):
             continue
 
-        # Rule 2: Unregistered `*MAX_*HEIGHT*` constants.
+        # 规则 2：禁止未登记的 `*MAX_*HEIGHT*` 经验高度上限常量。
         const_match = MAX_HEIGHT_CONST_RE.search(code)
         if const_match:
             const_name = const_match.group(1)
@@ -233,7 +238,7 @@ def scan_text(rel_posix: str, text: str) -> list[tuple[int, str, str]]:
                     )
                 )
 
-        # Rule 3: Bare popup height-cap escape hatches.
+        # 规则 3：禁止重新引入裸弹窗高度上限后门。
         for pattern, reason in BARE_CAP_PATTERNS:
             if pattern.search(code):
                 violations.append((idx + 1, reason, stripped))
@@ -248,7 +253,7 @@ def scan_file(path: pathlib.Path) -> list[tuple[int, str, str]]:
 
 
 def run_self_tests() -> int:
-    # 1. Production code following a mid-file `#[cfg(test)]` block MUST still be scanned.
+    # 1. 文件中段 `#[cfg(test)]` 之后的生产代码仍必须被扫描。
     sample_mid_cfg_test = """
 #[cfg(test)]
 mod test_helpers {
@@ -265,7 +270,7 @@ const LEAKED_AFTER_TESTS_MAX_HEIGHT: f32 = 360.0;
         f"Expected 1 violation after mid-file #[cfg(test)], got {hits}"
     )
 
-    # 2. Single-line `#[cfg(test)] use ...;` must not swallow following production code.
+    # 2. 单行 `#[cfg(test)] use ...;` 不得吞掉后续生产代码。
     sample_cfg_test_use = """
 #[cfg(test)]
 use std::collections::HashMap;
@@ -277,7 +282,7 @@ pub const MENU_MAX_POPUP_HEIGHT: f32 = 320.0;
         f"Expected 1 violation for infixed MAX_POPUP_HEIGHT after cfg(test) use, got {hits}"
     )
 
-    # 3. Infixed `MAX_*_HEIGHT` variants (e.g. MAX_POPUP_HEIGHT, MAX_VISIBLE_HEIGHT, MAX_DIALOG_HEIGHT).
+    # 3. 中缀 `MAX_*_HEIGHT` 变体拦截与显式行内豁免。
     sample_infixed = """
 const SEARCH_BOX_DEFAULT_MAX_POPUP_HEIGHT: f32 = 320.0;
 pub(crate) const DIALOG_MAX_VISIBLE_HEIGHT: f32 = 480.0;
@@ -289,7 +294,24 @@ const EXEMPT_MAX_POPUP_HEIGHT: f32 = 16.0; // popup-height-cap-ok
     assert any("SEARCH_BOX_DEFAULT_MAX_POPUP_HEIGHT" in n for n in names)
     assert any("DIALOG_MAX_VISIBLE_HEIGHT" in n for n in names)
 
-    print("check_popup_adaptive_height self-tests: OK (3/3 passed).")
+    # 4. 校验扩展目录清单包含 DevTools、Settings 与 Showcase 且路径真实存在。
+    scan_rel_dirs = {d.relative_to(ROOT).as_posix() for d in SCAN_DIRS}
+    for required_dir in (
+        "crates/unbound-devtools/src",
+        "crates/unbound-settings/src",
+        "apps/showcase/src",
+    ):
+        assert required_dir in scan_rel_dirs, f"Missing required scan dir: {required_dir}"
+        assert (ROOT / required_dir).is_dir(), f"Scan dir does not exist: {required_dir}"
+
+    # 5. 扩展目录中的非法常量必须被拦截。
+    sample_showcase = "const SHOWCASE_DROPDOWN_MAX_HEIGHT: f32 = 340.0;\n"
+    hits = scan_text("apps/showcase/src/pages/sample.rs", sample_showcase)
+    assert len(hits) == 1 and "SHOWCASE_DROPDOWN_MAX_HEIGHT" in hits[0][1], (
+        f"Expected 1 violation in showcase sample, got {hits}"
+    )
+
+    print("check_popup_adaptive_height self-tests: OK (5/5 passed).")
     return 0
 
 
@@ -297,11 +319,16 @@ def main() -> int:
     if "--self-test" in sys.argv[1:]:
         return run_self_tests()
 
+    # 校验所有配置扫描目录均存在，避免重构改名导致静默漏扫。
+    missing_dirs = [d.relative_to(ROOT).as_posix() for d in SCAN_DIRS if not d.is_dir()]
+    if missing_dirs:
+        for rel in missing_dirs:
+            print(f"ERROR: registered popup adaptive height scan dir is missing: {rel}", file=sys.stderr)
+        return 1
+
     total = 0
     checked_files = 0
     for base in SCAN_DIRS:
-        if not base.exists():
-            continue
         for rs_file in sorted(base.rglob("*.rs")):
             checked_files += 1
             hits = scan_file(rs_file)
@@ -321,7 +348,7 @@ def main() -> int:
 
     print(
         f"check_popup_adaptive_height: OK "
-        f"({checked_files} Rust source files checked, 0 violations)."
+        f"({checked_files} Rust source files checked across {len(SCAN_DIRS)} dirs, 0 violations)."
     )
     return 0
 
