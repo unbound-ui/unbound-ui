@@ -998,6 +998,7 @@ fn emit_exploded_hud_inner(
     let slider_desc = SliderDesc {
         rect: slider_rect,
         label: "Z Spacing".to_owned(),
+        accessible_name: None,
         value: state
             .z_spacing
             .clamp(EXPLODED_Z_SPACING_MIN, EXPLODED_Z_SPACING_MAX),

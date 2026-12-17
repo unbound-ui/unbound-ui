@@ -666,25 +666,29 @@ impl SettingSchemaRegistry {
 /// 构建内置 15 大模块的核心默认声明式 Schema 注册表。
 #[must_use]
 pub fn default_builtin_schema() -> SettingSchemaRegistry {
+    use crate::schema_i18n as t;
+
     let mut reg = SettingSchemaRegistry::new();
 
     // 外观与动效
+    let (title, desc) = t::appearance_theme();
     reg.register(
         SettingDefinition::new(
             "appearance.theme",
             "appearance",
             SettingValueType::String,
             Value::String("system".to_owned()),
-            "Theme Mode",
+            title,
             ControlSpec::Select {
                 options: vec![
-                    SelectOption::new("system", "System"),
-                    SelectOption::new("light", "Light"),
-                    SelectOption::new("dark", "Dark"),
-                    SelectOption::new("high_contrast", "High Contrast"),
+                    SelectOption::new("system", t::opt_theme_system()),
+                    SelectOption::new("light", t::opt_theme_light()),
+                    SelectOption::new("dark", t::opt_theme_dark()),
+                    SelectOption::new("high_contrast", t::opt_theme_high_contrast()),
                 ],
             },
         )
+        .with_description(desc)
         .with_constraint(ValueConstraint::EnumValues {
             allowed: vec![
                 "system".to_owned(),
@@ -694,13 +698,14 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
             ],
         }),
     );
+    let (title, desc) = t::appearance_backdrop_strength();
     reg.register(
         SettingDefinition::new(
             "appearance.backdrop_strength",
             "appearance",
             SettingValueType::Float,
             Value::from(1.0_f64),
-            "Backdrop Strength",
+            title,
             ControlSpec::Slider {
                 min: 0.0,
                 max: 1.0,
@@ -708,29 +713,35 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
                 unit: None,
             },
         )
+        .with_description(desc)
         .with_constraint(ValueConstraint::FloatRange {
             min: 0.0,
             max: 1.0,
             clamp: true,
         }),
     );
-    reg.register(SettingDefinition::new(
-        "appearance.animations_enabled",
-        "appearance",
-        SettingValueType::Bool,
-        Value::Bool(true),
-        "Enable Animations",
-        ControlSpec::Toggle,
-    ));
+    let (title, desc) = t::appearance_animations_enabled();
+    reg.register(
+        SettingDefinition::new(
+            "appearance.animations_enabled",
+            "appearance",
+            SettingValueType::Bool,
+            Value::Bool(true),
+            title,
+            ControlSpec::Toggle,
+        )
+        .with_description(desc),
+    );
 
     // 个性化背景
+    let (title, desc) = t::background_blur();
     reg.register(
         SettingDefinition::new(
             "background.blur",
             "background",
             SettingValueType::Float,
             Value::from(0.0_f64),
-            "Background Blur",
+            title,
             ControlSpec::Slider {
                 min: 0.0,
                 max: 64.0,
@@ -738,19 +749,21 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
                 unit: Some("px".to_owned()),
             },
         )
+        .with_description(desc)
         .with_constraint(ValueConstraint::FloatRange {
             min: 0.0,
             max: 64.0,
             clamp: true,
         }),
     );
+    let (title, desc) = t::background_opacity();
     reg.register(
         SettingDefinition::new(
             "background.opacity",
             "background",
             SettingValueType::Float,
             Value::from(1.0_f64),
-            "Background Opacity",
+            title,
             ControlSpec::Slider {
                 min: 0.0,
                 max: 1.0,
@@ -758,6 +771,7 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
                 unit: None,
             },
         )
+        .with_description(desc)
         .with_constraint(ValueConstraint::FloatRange {
             min: 0.0,
             max: 1.0,
@@ -766,13 +780,14 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
     );
 
     // 显示与字体
+    let (title, desc) = t::display_ui_scale();
     reg.register(
         SettingDefinition::new(
             "display.ui_scale",
             "display",
             SettingValueType::Float,
             Value::from(1.0_f64),
-            "UI Scale",
+            title,
             ControlSpec::Slider {
                 min: 1.0,
                 max: 3.5,
@@ -780,19 +795,21 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
                 unit: Some("x".to_owned()),
             },
         )
+        .with_description(desc)
         .with_constraint(ValueConstraint::FloatRange {
             min: 1.0,
             max: 3.5,
             clamp: true,
         }),
     );
+    let (title, desc) = t::display_font_scale();
     reg.register(
         SettingDefinition::new(
             "display.font_scale",
             "display",
             SettingValueType::Float,
             Value::from(1.0_f64),
-            "Font Scale",
+            title,
             ControlSpec::Slider {
                 min: 0.75,
                 max: 2.0,
@@ -800,6 +817,7 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
                 unit: Some("x".to_owned()),
             },
         )
+        .with_description(desc)
         .with_constraint(ValueConstraint::FloatRange {
             min: 0.75,
             max: 2.0,
@@ -808,15 +826,17 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
     );
 
     // 语言与区域
+    let (title, desc) = t::language_locale();
     reg.register(
         SettingDefinition::new(
             "language.locale",
             "language",
             SettingValueType::String,
             Value::String("auto".to_owned()),
-            "Interface Language",
+            title,
             ControlSpec::TextInput { placeholder: None },
         )
+        .with_description(desc)
         .with_constraint(ValueConstraint::StringRules {
             non_empty: true,
             max_chars: Some(32),
@@ -824,21 +844,26 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
     );
 
     // B2 工作区与标签页
-    reg.register(SettingDefinition::new(
-        "workspace.restore_session",
-        "workspace",
-        SettingValueType::Bool,
-        Value::Bool(true),
-        "Restore Previous Session",
-        ControlSpec::Toggle,
-    ));
+    let (title, desc) = t::workspace_restore_session();
+    reg.register(
+        SettingDefinition::new(
+            "workspace.restore_session",
+            "workspace",
+            SettingValueType::Bool,
+            Value::Bool(true),
+            title,
+            ControlSpec::Toggle,
+        )
+        .with_description(desc),
+    );
+    let (title, desc) = t::workspace_max_recent_tabs();
     reg.register(
         SettingDefinition::new(
             "workspace.max_recent_tabs",
             "workspace",
             SettingValueType::Int,
             Value::from(30_i64),
-            "Maximum Recent Tabs",
+            title,
             ControlSpec::NumberInput {
                 min: 5.0,
                 max: 200.0,
@@ -846,29 +871,35 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
                 unit: None,
             },
         )
+        .with_description(desc)
         .with_constraint(ValueConstraint::IntRange {
             min: 5,
             max: 200,
             clamp: true,
         }),
     );
-    reg.register(SettingDefinition::new(
-        "workspace.vertical_tabs",
-        "workspace",
-        SettingValueType::Bool,
-        Value::Bool(false),
-        "Vertical Tabs",
-        ControlSpec::Toggle,
-    ));
+    let (title, desc) = t::workspace_vertical_tabs();
+    reg.register(
+        SettingDefinition::new(
+            "workspace.vertical_tabs",
+            "workspace",
+            SettingValueType::Bool,
+            Value::Bool(false),
+            title,
+            ControlSpec::Toggle,
+        )
+        .with_description(desc),
+    );
 
     // B4 输入与搜索
+    let (title, desc) = t::input_wheel_scroll_multiplier();
     reg.register(
         SettingDefinition::new(
             "input_and_search.wheel_scroll_multiplier",
             "input_and_search",
             SettingValueType::Float,
             Value::from(1.0_f64),
-            "Wheel Scroll Multiplier",
+            title,
             ControlSpec::Slider {
                 min: 0.25,
                 max: 5.0,
@@ -876,46 +907,57 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
                 unit: Some("x".to_owned()),
             },
         )
+        .with_description(desc)
         .with_constraint(ValueConstraint::FloatRange {
             min: 0.25,
             max: 5.0,
             clamp: true,
         }),
     );
-    reg.register(SettingDefinition::new(
-        "input_and_search.search_quanpin_enabled",
-        "input_and_search",
-        SettingValueType::Bool,
-        Value::Bool(true),
-        "Enable Quanpin Search",
-        ControlSpec::Toggle,
-    ));
-    reg.register(SettingDefinition::new(
-        "input_and_search.search_shuangpin_enabled",
-        "input_and_search",
-        SettingValueType::Bool,
-        Value::Bool(false),
-        "Enable Shuangpin Search",
-        ControlSpec::Toggle,
-    ));
+    let (title, desc) = t::input_search_quanpin_enabled();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.search_quanpin_enabled",
+            "input_and_search",
+            SettingValueType::Bool,
+            Value::Bool(true),
+            title,
+            ControlSpec::Toggle,
+        )
+        .with_description(desc),
+    );
+    let (title, desc) = t::input_search_shuangpin_enabled();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.search_shuangpin_enabled",
+            "input_and_search",
+            SettingValueType::Bool,
+            Value::Bool(false),
+            title,
+            ControlSpec::Toggle,
+        )
+        .with_description(desc),
+    );
+    let (title, desc) = t::input_search_shuangpin_scheme();
     reg.register(
         SettingDefinition::new(
             "input_and_search.search_shuangpin_scheme",
             "input_and_search",
             SettingValueType::String,
             Value::String("microsoft".to_owned()),
-            "Shuangpin Scheme",
+            title,
             ControlSpec::Select {
                 options: vec![
-                    SelectOption::new("microsoft", "Microsoft"),
-                    SelectOption::new("xiaohe", "Xiaohe"),
-                    SelectOption::new("ziranma", "Ziranma"),
-                    SelectOption::new("sogou", "Sogou"),
-                    SelectOption::new("smart_abc", "Smart ABC"),
-                    SelectOption::new("ziguang", "Ziguang"),
+                    SelectOption::new("microsoft", t::opt_shuangpin_microsoft()),
+                    SelectOption::new("xiaohe", t::opt_shuangpin_xiaohe()),
+                    SelectOption::new("ziranma", t::opt_shuangpin_ziranma()),
+                    SelectOption::new("sogou", t::opt_shuangpin_sogou()),
+                    SelectOption::new("smart_abc", t::opt_shuangpin_smart_abc()),
+                    SelectOption::new("ziguang", t::opt_shuangpin_ziguang()),
                 ],
             },
         )
+        .with_description(desc)
         .with_constraint(ValueConstraint::EnumValues {
             allowed: vec![
                 "microsoft".to_owned(),
@@ -929,13 +971,14 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
     );
 
     // 网络与代理（含敏感代理密码字段）
+    let (title, desc) = t::network_timeout_secs();
     reg.register(
         SettingDefinition::new(
             "network.timeout_secs",
             "network",
             SettingValueType::Int,
             Value::from(30_i64),
-            "Network Timeout",
+            title,
             ControlSpec::NumberInput {
                 min: 1.0,
                 max: 300.0,
@@ -943,32 +986,36 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
                 unit: Some("s".to_owned()),
             },
         )
+        .with_description(desc)
         .with_constraint(ValueConstraint::IntRange {
             min: 1,
             max: 300,
             clamp: true,
         }),
     );
+    let (title, desc) = t::network_proxy_password();
     reg.register(
         SettingDefinition::new(
             "network.proxy_password",
             "network",
             SettingValueType::String,
             Value::String(String::new()),
-            "Proxy Password",
+            title,
             ControlSpec::SecretInput { placeholder: None },
         )
+        .with_description(desc)
         .with_sensitive(true),
     );
 
     // 提示与行为
+    let (title, desc) = t::prompts_loading_delay_ms();
     reg.register(
         SettingDefinition::new(
             "prompts_and_behavior.loading_delay_ms",
             "prompts_and_behavior",
             SettingValueType::Int,
             Value::from(150_i64),
-            "Loading Indicator Delay",
+            title,
             ControlSpec::Slider {
                 min: 0.0,
                 max: 1000.0,
@@ -976,6 +1023,7 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
                 unit: Some("ms".to_owned()),
             },
         )
+        .with_description(desc)
         .with_constraint(ValueConstraint::IntRange {
             min: 0,
             max: 1000,
@@ -984,13 +1032,14 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
     );
 
     // B7 存储与缓存（含软重启项）
+    let (title, desc) = t::storage_max_cache_mb();
     reg.register(
         SettingDefinition::new(
             "storage.max_cache_mb",
             "storage",
             SettingValueType::Int,
             Value::from(2048_i64),
-            "Max Cache Size",
+            title,
             ControlSpec::NumberInput {
                 min: 64.0,
                 max: 1_048_576.0,
@@ -998,27 +1047,30 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
                 unit: Some("MiB".to_owned()),
             },
         )
+        .with_description(desc)
         .with_constraint(ValueConstraint::IntRange {
             min: 64,
             max: 1_048_576,
             clamp: true,
         }),
     );
+    let (title, desc) = t::storage_data_root_mode();
     reg.register(
         SettingDefinition::new(
             "storage.data_root_mode",
             "storage",
             SettingValueType::String,
             Value::String("standard".to_owned()),
-            "Data Root Mode",
+            title,
             ControlSpec::Select {
                 options: vec![
-                    SelectOption::new("standard", "Standard"),
-                    SelectOption::new("portable", "Portable"),
-                    SelectOption::new("custom", "Custom"),
+                    SelectOption::new("standard", t::opt_data_root_standard()),
+                    SelectOption::new("portable", t::opt_data_root_portable()),
+                    SelectOption::new("custom", t::opt_data_root_custom()),
                 ],
             },
         )
+        .with_description(desc)
         .with_constraint(ValueConstraint::EnumValues {
             allowed: vec![
                 "standard".to_owned(),
@@ -1030,23 +1082,25 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
     );
 
     // B3 诊断与性能
+    let (title, desc) = t::diagnostics_log_level();
     reg.register(
         SettingDefinition::new(
             "diagnostics.log_level",
             "diagnostics",
             SettingValueType::String,
             Value::String("info".to_owned()),
-            "Log Level",
+            title,
             ControlSpec::Select {
                 options: vec![
-                    SelectOption::new("error", "Error"),
-                    SelectOption::new("warn", "Warn"),
-                    SelectOption::new("info", "Info"),
-                    SelectOption::new("debug", "Debug"),
-                    SelectOption::new("trace", "Trace"),
+                    SelectOption::new("error", t::opt_log_level_error()),
+                    SelectOption::new("warn", t::opt_log_level_warn()),
+                    SelectOption::new("info", t::opt_log_level_info()),
+                    SelectOption::new("debug", t::opt_log_level_debug()),
+                    SelectOption::new("trace", t::opt_log_level_trace()),
                 ],
             },
         )
+        .with_description(desc)
         .with_constraint(ValueConstraint::EnumValues {
             allowed: vec![
                 "error".to_owned(),
@@ -1059,21 +1113,26 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
     );
 
     // B5 MCP 服务与权限（含敏感 Bearer Token 字段）
-    reg.register(SettingDefinition::new(
-        "mcp.enabled",
-        "mcp",
-        SettingValueType::Bool,
-        Value::Bool(false),
-        "Enable MCP Server",
-        ControlSpec::Toggle,
-    ));
+    let (title, desc) = t::mcp_enabled();
+    reg.register(
+        SettingDefinition::new(
+            "mcp.enabled",
+            "mcp",
+            SettingValueType::Bool,
+            Value::Bool(false),
+            title,
+            ControlSpec::Toggle,
+        )
+        .with_description(desc),
+    );
+    let (title, desc) = t::mcp_port();
     reg.register(
         SettingDefinition::new(
             "mcp.port",
             "mcp",
             SettingValueType::Int,
             Value::from(18420_i64),
-            "MCP Listen Port",
+            title,
             ControlSpec::NumberInput {
                 min: 0.0,
                 max: 65535.0,
@@ -1081,78 +1140,99 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
                 unit: None,
             },
         )
+        .with_description(desc)
         .with_constraint(ValueConstraint::IntRange {
             min: 0,
             max: 65535,
             clamp: true,
         }),
     );
+    let (title, desc) = t::mcp_bearer_token();
     reg.register(
         SettingDefinition::new(
             "mcp.bearer_token",
             "mcp",
             SettingValueType::String,
             Value::String(String::new()),
-            "MCP Bearer Token",
+            title,
             ControlSpec::SecretInput { placeholder: None },
         )
+        .with_description(desc)
         .with_sensitive(true),
     );
-    reg.register(SettingDefinition::new(
-        "mcp.ui_control_enabled",
-        "mcp",
-        SettingValueType::Bool,
-        Value::Bool(false),
-        "Allow UI Control",
-        ControlSpec::Toggle,
-    ));
+    let (title, desc) = t::mcp_ui_control_enabled();
+    reg.register(
+        SettingDefinition::new(
+            "mcp.ui_control_enabled",
+            "mcp",
+            SettingValueType::Bool,
+            Value::Bool(false),
+            title,
+            ControlSpec::Toggle,
+        )
+        .with_description(desc),
+    );
 
     // B6 系统集成与权限
-    reg.register(SettingDefinition::new(
-        "system_and_permissions.launch_at_login",
-        "system_and_permissions",
-        SettingValueType::Bool,
-        Value::Bool(false),
-        "Launch at Login",
-        ControlSpec::Toggle,
-    ));
+    let (title, desc) = t::system_launch_at_login();
+    reg.register(
+        SettingDefinition::new(
+            "system_and_permissions.launch_at_login",
+            "system_and_permissions",
+            SettingValueType::Bool,
+            Value::Bool(false),
+            title,
+            ControlSpec::Toggle,
+        )
+        .with_description(desc),
+    );
 
     // B1 快捷键
-    reg.register(SettingDefinition::new(
-        "shortcuts.active_preset",
-        "shortcuts",
-        SettingValueType::String,
-        Value::String("default".to_owned()),
-        "Shortcut Preset",
-        ControlSpec::TextInput { placeholder: None },
-    ));
+    let (title, desc) = t::shortcuts_active_preset();
+    reg.register(
+        SettingDefinition::new(
+            "shortcuts.active_preset",
+            "shortcuts",
+            SettingValueType::String,
+            Value::String("default".to_owned()),
+            title,
+            ControlSpec::TextInput { placeholder: None },
+        )
+        .with_description(desc),
+    );
 
     // 安装产物管理
-    reg.register(SettingDefinition::new(
-        "installation.auto_refresh_on_enter",
-        "installation",
-        SettingValueType::Bool,
-        Value::Bool(true),
-        "Auto Refresh Installation Artifacts",
-        ControlSpec::Toggle,
-    ));
+    let (title, desc) = t::installation_auto_refresh();
+    reg.register(
+        SettingDefinition::new(
+            "installation.auto_refresh_on_enter",
+            "installation",
+            SettingValueType::Bool,
+            Value::Bool(true),
+            title,
+            ControlSpec::Toggle,
+        )
+        .with_description(desc),
+    );
 
     // 应用更新
+    let (title, desc) = t::updates_channel();
     reg.register(
         SettingDefinition::new(
             "updates.channel",
             "updates",
             SettingValueType::String,
             Value::String("stable".to_owned()),
-            "Update Channel",
+            title,
             ControlSpec::Select {
                 options: vec![
-                    SelectOption::new("stable", "Stable"),
-                    SelectOption::new("beta", "Beta"),
-                    SelectOption::new("nightly", "Nightly"),
+                    SelectOption::new("stable", t::opt_channel_stable()),
+                    SelectOption::new("beta", t::opt_channel_beta()),
+                    SelectOption::new("nightly", t::opt_channel_nightly()),
                 ],
             },
         )
+        .with_description(desc)
         .with_constraint(ValueConstraint::EnumValues {
             allowed: vec!["stable".to_owned(), "beta".to_owned(), "nightly".to_owned()],
         }),

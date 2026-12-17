@@ -33,11 +33,11 @@ pub(super) fn render_system_and_permissions_module(
         group.card_highlighted(
             mix_key(mod_key, 0x101),
             SettingsIconSlot::fluent(FluentIcon::Desktop),
-            "Launch at login",
+            strings.sys_launch_at_login_title,
             if rt.autostart_supported {
-                "Automatically start the application when signing in"
+                strings.sys_launch_at_login_desc_supported
             } else {
-                "Autostart integration is unavailable on this platform"
+                strings.sys_launch_at_login_desc_unsupported
             },
             hl("system_and_permissions.startup"),
             |right, _| {
@@ -59,11 +59,11 @@ pub(super) fn render_system_and_permissions_module(
         group.card_highlighted(
             mix_key(mod_key, 0x102),
             SettingsIconSlot::fluent(FluentIcon::Window),
-            "Start minimized to tray",
+            strings.sys_start_minimized_title,
             if rt.tray_supported {
-                "Launch quietly into the system tray without opening the main window"
+                strings.sys_start_minimized_desc_supported
             } else {
-                "System tray integration is unavailable on this platform"
+                strings.sys_start_minimized_desc_unsupported
             },
             hl("system_and_permissions.startup"),
             |right, _| {
@@ -84,16 +84,16 @@ pub(super) fn render_system_and_permissions_module(
         group.card_highlighted(
             mix_key(mod_key, 0x103),
             SettingsIconSlot::fluent(FluentIcon::AllApps),
-            "Reopen welcome page",
+            strings.sys_reopen_welcome_title,
             rt.last_status_message
                 .as_deref()
-                .unwrap_or("Show the onboarding welcome overview again"),
+                .unwrap_or(strings.sys_reopen_welcome_desc_default),
             hl("system_and_permissions.startup"),
             |right, _| {
                 right.unscoped(|ui| {
                     ui.button_action(
                         mix_key(mod_key, 0x203),
-                        ButtonDesc::label("Open welcome page")
+                        ButtonDesc::label(strings.sys_btn_open_welcome)
                             .variant(ButtonVariant::Subtle)
                             .size(ButtonSize::Sm),
                         SettingsEvent::SystemReopenWelcomeRequested,
@@ -106,7 +106,7 @@ pub(super) fn render_system_and_permissions_module(
     // 2. 通用应用能力权限管理子节（授权 / 撤销 / 审计）
     page.section_with_header(
         mix_key(mod_key, 0x20),
-        "Application capability permissions",
+        strings.sys_section_permissions,
         |hdr| {
             hdr.badge(
                 mix_key(mod_key, 0x22),
@@ -119,68 +119,67 @@ pub(super) fn render_system_and_permissions_module(
                     card.row_with_icon_highlighted(
                         mix_key(mod_key, 0x24),
                         FluentIcon::Shield,
-                        "No capability permissions registered",
-                        "Application capability permissions will appear here once registered by the host.",
+                        strings.sys_permissions_empty_title,
+                        strings.sys_permissions_empty_desc,
                         hl("system_and_permissions.permissions"),
                         |_, _| {},
                     );
                 });
             } else {
-            for (idx, perm) in rt.permissions.iter().enumerate() {
-                let row_key = mix_key(mod_key, 0x400 + idx as u64);
-                let granted = sys
-                    .granted_permissions
-                    .get(&perm.id)
-                    .copied()
-                    .unwrap_or(perm.granted);
-                let subtitle = match perm.last_updated.as_deref() {
-                    Some(ts) => format!("{} · Updated {ts}", perm.description),
-                    None => perm.description.clone(),
-                };
-                let pid = perm.id.clone();
-                group.card_highlighted(
-                    row_key,
-                    SettingsIconSlot::fluent(FluentIcon::Lock),
-                    perm.title.clone(),
-                    subtitle,
-                    hl("system_and_permissions.permissions"),
-                    |right, _| {
-                        let k = mix_key(row_key, 0x1);
-                        right.unscoped(|ui| {
-                            ui.bind_action(
-                                k,
-                                SettingsEvent::SystemPermissionToggled {
-                                    permission_id: pid.clone(),
-                                    granted: !granted,
-                                },
-                            );
-                            ui.switch(
-                                k,
-                                SwitchDesc::labeled("", granted)
-                                    .with_state_labels(strings.toggle_on, strings.toggle_off),
-                            );
-                        });
-                    },
-                );
-            }
+                for (idx, perm) in rt.permissions.iter().enumerate() {
+                    let row_key = mix_key(mod_key, 0x400 + idx as u64);
+                    let granted = sys
+                        .granted_permissions
+                        .get(&perm.id)
+                        .copied()
+                        .unwrap_or(perm.granted);
+                    let subtitle = match perm.last_updated.as_deref() {
+                        Some(ts) => strings.format_sys_permission_updated(&perm.description, ts),
+                        None => perm.description.clone(),
+                    };
+                    let pid = perm.id.clone();
+                    group.card_highlighted(
+                        row_key,
+                        SettingsIconSlot::fluent(FluentIcon::Lock),
+                        perm.title.clone(),
+                        subtitle,
+                        hl("system_and_permissions.permissions"),
+                        |right, _| {
+                            let k = mix_key(row_key, 0x1);
+                            right.unscoped(|ui| {
+                                ui.bind_action(
+                                    k,
+                                    SettingsEvent::SystemPermissionToggled {
+                                        permission_id: pid.clone(),
+                                        granted: !granted,
+                                    },
+                                );
+                                ui.switch(
+                                    k,
+                                    SwitchDesc::labeled("", granted)
+                                        .with_state_labels(strings.toggle_on, strings.toggle_off),
+                                );
+                            });
+                        },
+                    );
+                }
             }
             if !rt.audit_log.is_empty() {
                 group.card_surface(mix_key(mod_key, 0x28), |card| {
-            let latest = &rt.audit_log[rt.audit_log.len() - 1];
-            card.row_with_icon_highlighted(
-                mix_key(mod_key, 0x29),
-                FluentIcon::Info,
-                "Permission audit trail",
-                format!(
-                    "{} record(s) · Latest: {} {} at {}",
-                    rt.audit_log.len(),
-                    latest.permission_id,
-                    latest.action,
-                    latest.timestamp
-                ),
-                hl("system_and_permissions.permissions"),
-                |_, _| {},
-            );
+                    let latest = &rt.audit_log[rt.audit_log.len() - 1];
+                    card.row_with_icon_highlighted(
+                        mix_key(mod_key, 0x29),
+                        FluentIcon::Info,
+                        strings.sys_audit_trail_title,
+                        strings.format_sys_audit_trail_desc(
+                            rt.audit_log.len(),
+                            &latest.permission_id,
+                            &latest.action,
+                            &latest.timestamp,
+                        ),
+                        hl("system_and_permissions.permissions"),
+                        |_, _| {},
+                    );
                 });
             }
         },
@@ -192,8 +191,8 @@ pub(super) fn render_system_and_permissions_module(
         group.card_highlighted(
             mix_key(mod_key, 0x104),
             SettingsIconSlot::fluent(FluentIcon::Shield),
-            "Hide recent items in taskbar",
-            "Prevent recent workspaces and documents from appearing in OS jump lists",
+            strings.sys_hide_recent_taskbar_title,
+            strings.sys_hide_recent_taskbar_desc,
             hl("system_and_permissions.privacy"),
             |right, _| {
                 let k = mix_key(mod_key, 0x204);
@@ -214,8 +213,8 @@ pub(super) fn render_system_and_permissions_module(
         group.card_highlighted(
             mix_key(mod_key, 0x105),
             SettingsIconSlot::fluent(FluentIcon::Lock),
-            "Redact local paths in exported reports",
-            "Replace user home directories and local file paths with placeholders in exported reports",
+            strings.sys_redact_paths_title,
+            strings.sys_redact_paths_desc,
             hl("system_and_permissions.privacy"),
             |right, _| {
                 let k = mix_key(mod_key, 0x205);

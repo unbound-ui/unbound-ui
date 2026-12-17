@@ -17,13 +17,14 @@ pub mod pinyin;
 pub mod redaction;
 pub mod reset;
 pub mod schema;
+mod schema_i18n;
 pub mod store;
 pub mod unknown;
 
 #[cfg(test)]
 mod tests;
 
-pub use i18n::{LocalizedText, normalize_bcp47_tag};
+pub use i18n::{LocalizedText, REQUIRED_BUILTIN_LOCALES, normalize_bcp47_tag};
 pub use migration::{
     CURRENT_SCHEMA_VERSION, Migration, MigrationError, MigrationPipeline, MigrationReport,
 };

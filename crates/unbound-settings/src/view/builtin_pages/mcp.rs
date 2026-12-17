@@ -22,12 +22,21 @@ use super::super::keys::{
 };
 use super::super::{SettingsExtensionSlot, SettingsRenderHooks};
 
-const MCP_TRANSPORTS: [(McpTransportMode, &str); 4] = [
-    (McpTransportMode::Disabled, "Disabled"),
-    (McpTransportMode::StdioOnly, "Stdio IPC only"),
-    (McpTransportMode::LoopbackHttp, "Loopback HTTP (127.0.0.1)"),
-    (McpTransportMode::CrossDeviceHttp, "Cross-device HTTP"),
+const MCP_TRANSPORT_MODES: [McpTransportMode; 4] = [
+    McpTransportMode::Disabled,
+    McpTransportMode::StdioOnly,
+    McpTransportMode::LoopbackHttp,
+    McpTransportMode::CrossDeviceHttp,
 ];
+
+fn mcp_transport_label(mode: McpTransportMode, strings: &SettingsStrings) -> &'static str {
+    match mode {
+        McpTransportMode::Disabled => strings.mcp_transport_disabled,
+        McpTransportMode::StdioOnly => strings.mcp_transport_stdio_only,
+        McpTransportMode::LoopbackHttp => strings.mcp_transport_loopback_http,
+        McpTransportMode::CrossDeviceHttp => strings.mcp_transport_cross_device_http,
+    }
+}
 
 fn parse_csv_list(raw: &str) -> Vec<String> {
     raw.split([',', '\n'])
@@ -53,20 +62,17 @@ pub(super) fn render_mcp_module(
     // 1. 总开关、Stdio IPC 与传输模式
     page.card_group(mix_key(mod_key, 0x10), |group| {
         let status_label = if rt.server_running {
-            format!(
-                "Running · {} ({} active session(s))",
-                rt.endpoint_url, rt.active_sessions
-            )
+            strings.format_mcp_status_running(&rt.endpoint_url, rt.active_sessions)
         } else {
             rt.last_status_message
                 .clone()
-                .unwrap_or_else(|| "MCP service is stopped".to_owned())
+                .unwrap_or_else(|| strings.mcp_status_stopped_default.to_owned())
         };
         let base_enabled = mcp.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x101),
             SettingsIconSlot::fluent(FluentIcon::Terminal),
-            "Enable MCP service",
+            strings.mcp_enable_title,
             status_label,
             hl("mcp.service_and_transport"),
             |right, _| {
@@ -79,9 +85,9 @@ pub(super) fn render_mcp_module(
                         BadgeDesc::new(
                             Rect::ZERO,
                             if rt.server_running {
-                                "Running"
+                                strings.mcp_status_running_badge
                             } else {
-                                "Stopped"
+                                strings.mcp_status_stopped_badge
                             }
                             .to_owned(),
                         ),
@@ -100,8 +106,8 @@ pub(super) fn render_mcp_module(
         group.card_highlighted(
             mix_key(mod_key, 0x102),
             SettingsIconSlot::fluent(FluentIcon::Code),
-            "Stdio IPC channel",
-            "Allow local child-process clients to communicate over standard I/O",
+            strings.mcp_stdio_title,
+            strings.mcp_stdio_desc,
             hl("mcp.service_and_transport"),
             |right, _| {
                 let k = mix_key(mod_key, 0x202);
@@ -122,26 +128,27 @@ pub(super) fn render_mcp_module(
         group.card_highlighted(
             mix_key(mod_key, 0x103),
             SettingsIconSlot::fluent(FluentIcon::Cloud),
-            "Transport mode",
-            "Loopback HTTP is local-only; Cross-device HTTP requires explicit confirmation",
+            strings.mcp_transport_title,
+            strings.mcp_transport_desc,
             hl("mcp.service_and_transport"),
             |right, _| {
-                let options: Vec<String> = MCP_TRANSPORTS
+                let options: Vec<String> = MCP_TRANSPORT_MODES
                     .iter()
-                    .map(|(_, label)| (*label).to_owned())
+                    .map(|&mode| mcp_transport_label(mode, strings).to_owned())
                     .collect();
-                let selected = MCP_TRANSPORTS
+                let selected = MCP_TRANSPORT_MODES
                     .iter()
-                    .position(|(m, _)| *m == base_transport.transport)
+                    .position(|&m| m == base_transport.transport)
                     .unwrap_or(2);
                 let mut desc = SelectDesc::new(Rect::ZERO, options);
                 desc.initial_selection = Some(selected);
                 let base = base_transport.clone();
                 right.unscoped(|ui| {
                     ui.select_action(mix_key(mod_key, 0x203), desc, move |idx| {
-                        let chosen = MCP_TRANSPORTS
+                        let chosen = MCP_TRANSPORT_MODES
                             .get(idx)
-                            .map_or(McpTransportMode::LoopbackHttp, |(m, _)| *m);
+                            .copied()
+                            .unwrap_or(McpTransportMode::LoopbackHttp);
                         if chosen == McpTransportMode::CrossDeviceHttp
                             && base.transport != McpTransportMode::CrossDeviceHttp
                         {
@@ -170,7 +177,7 @@ pub(super) fn render_mcp_module(
         group.card_highlighted(
             mix_key(mod_key, 0x104),
             SettingsIconSlot::fluent(FluentIcon::Settings),
-            "Bind host & port",
+            strings.mcp_bind_host_port_title,
             format!("{}:{}", mcp.bind_host, mcp.port),
             hl("mcp.service_and_transport"),
             |right, _| {
@@ -202,14 +209,14 @@ pub(super) fn render_mcp_module(
     page.card_group(mix_key(mod_key, 0x20), |group| {
         let base_token = mcp.clone();
         let token_preview = if rt.masked_token_preview.is_empty() {
-            "Token will be generated on start".to_owned()
+            strings.mcp_token_empty_hint.to_owned()
         } else {
-            format!("Token preview: {}", rt.masked_token_preview)
+            strings.format_mcp_token_preview(&rt.masked_token_preview)
         };
         group.card_highlighted(
             mix_key(mod_key, 0x105),
             SettingsIconSlot::fluent(FluentIcon::Lock),
-            "Require bearer token on loopback",
+            strings.mcp_token_title,
             token_preview,
             hl("mcp.auth_and_allowlist"),
             |right, _| {
@@ -219,7 +226,7 @@ pub(super) fn render_mcp_module(
                 right.unscoped(|ui| {
                     ui.button_action(
                         mix_key(mod_key, 0x206),
-                        ButtonDesc::label("Rotate token")
+                        ButtonDesc::label(strings.mcp_btn_rotate_token)
                             .variant(ButtonVariant::Subtle)
                             .size(ButtonSize::Sm),
                         SettingsEvent::McpRotateTokenRequested,
@@ -248,12 +255,9 @@ pub(super) fn render_mcp_module(
         group.card_highlighted(
             mix_key(mod_key, 0x106),
             SettingsIconSlot::fluent(FluentIcon::Shield),
-            "Allowed Hosts & Origins",
-            format!(
-                "{} host(s), {} origin(s)",
-                mcp.allowed_hosts.len(),
-                mcp.allowed_origins.len()
-            ),
+            strings.mcp_allowlist_title,
+            strings
+                .format_mcp_allowlist_summary(mcp.allowed_hosts.len(), mcp.allowed_origins.len()),
             hl("mcp.auth_and_allowlist"),
             |right, _| {
                 let mut next = base_allow.clone();
@@ -262,11 +266,13 @@ pub(super) fn render_mcp_module(
                 right.unscoped(|ui| {
                     ui.text_input(
                         SETTINGS_MCP_ALLOWED_HOSTS_INPUT_KEY,
-                        TextInputDesc::new(Rect::ZERO).with_placeholder("Allowed hosts (CSV)"),
+                        TextInputDesc::new(Rect::ZERO)
+                            .with_placeholder(strings.mcp_allowed_hosts_placeholder),
                     );
                     ui.text_input(
                         SETTINGS_MCP_ALLOWED_ORIGINS_INPUT_KEY,
-                        TextInputDesc::new(Rect::ZERO).with_placeholder("Allowed origins (CSV)"),
+                        TextInputDesc::new(Rect::ZERO)
+                            .with_placeholder(strings.mcp_allowed_origins_placeholder),
                     );
                     ui.button_action(
                         mix_key(mod_key, 0x207),
@@ -286,8 +292,8 @@ pub(super) fn render_mcp_module(
         group.card_highlighted(
             mix_key(mod_key, 0x107),
             SettingsIconSlot::fluent(FluentIcon::Check),
-            "Read-only capability",
-            "Allow MCP clients to inspect application state and read-only queries",
+            strings.mcp_cap_read_only_title,
+            strings.mcp_cap_read_only_desc,
             hl("mcp.capabilities"),
             |right, _| {
                 let k = mix_key(mod_key, 0x208);
@@ -308,8 +314,8 @@ pub(super) fn render_mcp_module(
         group.card_highlighted(
             mix_key(mod_key, 0x108),
             SettingsIconSlot::fluent(FluentIcon::Settings),
-            "Write capability",
-            "Allow MCP clients to create, modify, or remove application data",
+            strings.mcp_cap_write_title,
+            strings.mcp_cap_write_desc,
             hl("mcp.capabilities"),
             |right, _| {
                 let k = mix_key(mod_key, 0x209);
@@ -330,8 +336,8 @@ pub(super) fn render_mcp_module(
         group.card_highlighted(
             mix_key(mod_key, 0x109),
             SettingsIconSlot::fluent(FluentIcon::Window),
-            "UI control capability",
-            "Allow pointer clicks, typing, and window captures (disabled by default; requires confirmation)",
+            strings.mcp_cap_ui_control_title,
+            strings.mcp_cap_ui_control_desc,
             hl("mcp.capabilities"),
             |right, _| {
                 let k = mix_key(mod_key, 0x20A);
@@ -357,8 +363,8 @@ pub(super) fn render_mcp_module(
         group.card_highlighted(
             mix_key(mod_key, 0x10A),
             SettingsIconSlot::fluent(FluentIcon::Shield),
-            "Admin capability",
-            "Allow administrative commands and diagnostic injectors (disabled by default)",
+            strings.mcp_cap_admin_title,
+            strings.mcp_cap_admin_desc,
             hl("mcp.capabilities"),
             |right, _| {
                 let k = mix_key(mod_key, 0x20B);

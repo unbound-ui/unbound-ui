@@ -222,6 +222,12 @@ jobs:
           python3 scripts/check_section_spacing_hygiene.py --self-test
           python3 scripts/check_section_spacing_hygiene.py
 
+      - name: 校验设置视图 i18n 与布局防错静态守卫门禁
+        if: steps.changes.outputs.code_changed == 'true'
+        run: |
+          python3 scripts/check_settings_i18n_and_layout_hygiene.py --self-test
+          python3 scripts/check_settings_i18n_and_layout_hygiene.py
+
       - name: 校验无障碍覆盖率门禁
         if: steps.changes.outputs.code_changed == 'true'
         run: python3 scripts/check_a11y_coverage.py

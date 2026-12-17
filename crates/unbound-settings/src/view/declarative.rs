@@ -27,6 +27,7 @@ use unbound_widgets::{
 
 use crate::event::{SettingsEvent, SettingsViewState, SoftRestartBannerState};
 use crate::i18n::SettingsStrings;
+use crate::module::BuiltinSettingsModule;
 use crate::search::locale_to_bcp47;
 
 use super::keys::*;
@@ -260,7 +261,7 @@ pub fn render_declarative_definitions(
     for (section_id, items) in &grouped {
         let exp_key = declarative_expander_key(section_id);
         let expanded = view_state.is_section_expanded(section_id);
-        let section_title = format_section_title(section_id);
+        let section_title = format_section_title(section_id, config.locale, &strings);
         let subtitle = strings.format_declarative_settings_count(items.len());
         page.custom_block(mix_key(exp_key, 0x0500), |col| {
             col.unscoped(|ui| {
@@ -439,10 +440,14 @@ fn render_declarative_primary_control(
                 1.0
             };
             let formatted = format_value_with_unit(raw, def.value_type, unit.as_deref());
-            let slider_desc = SliderDesc::new(Rect::ZERO, title, raw as f32, lo as f32, hi as f32)
+            // 行内已有卡片主标题：滑块视觉标签留空（保持 32px 标准高度且不重复渲染标题），
+            // 通过 `with_accessible_name(title)` 保留完整无障碍名称。
+            let slider_desc = SliderDesc::new(Rect::ZERO, "", raw as f32, lo as f32, hi as f32)
+                .with_accessible_name(title)
                 .with_step(safe_step.max(f64::EPSILON) as f32);
             let mut slider_box = RawNodeDesc::container().row().width(Dim::px(160.0));
-            slider_box.flex_shrink = 0.0;
+            slider_box.min_width = Dim::px(0.0);
+            slider_box.flex_shrink = 1.0;
             row.text_muted(
                 mix_key(ctrl_key, 0x511d_0001),
                 formatted,
@@ -473,68 +478,41 @@ fn render_declarative_primary_control(
             let inc_key = declarative_number_inc_key(&def.id);
 
             row.unscoped(|ui| {
-                ui.button_action(
+                ui.number_stepper(
+                    mix_key(ctrl_key, 0x4e75_0001),
                     dec_key,
-                    ButtonDesc::label("-")
-                        .variant(ButtonVariant::Secondary)
-                        .size(ButtonSize::Sm),
+                    ctrl_key,
+                    inc_key,
+                    TextInputDesc::new(Rect::ZERO)
+                        .with_accessible_name(title)
+                        .with_placeholder(format_number_for_type(raw, def.value_type)),
+                    84.0,
                     SettingsEvent::DeclarativeValueChanged {
                         key: def.id.clone(),
                         value: number_to_json_value(dec_next, def.value_type),
                     },
-                );
-            });
-            let mut input_box = RawNodeDesc::container().row().width(Dim::px(84.0));
-            input_box.flex_shrink = 0.0;
-            row.container(mix_key(ctrl_key, 0x4e75_0001), input_box, |box_ui| {
-                box_ui.unscoped(|ui| {
-                    ui.text_input(
-                        ctrl_key,
-                        TextInputDesc::new(Rect::ZERO)
-                            .with_label(title)
-                            .with_placeholder(format_number_for_type(raw, def.value_type)),
-                    );
-                });
-            });
-            row.unscoped(|ui| {
-                ui.button_action(
-                    inc_key,
-                    ButtonDesc::label("+")
-                        .variant(ButtonVariant::Secondary)
-                        .size(ButtonSize::Sm),
                     SettingsEvent::DeclarativeValueChanged {
                         key: def.id.clone(),
                         value: number_to_json_value(inc_next, def.value_type),
                     },
+                    unit.as_deref(),
                 );
             });
-            if let Some(u) = unit
-                && !u.is_empty()
-            {
-                row.text_muted(
-                    mix_key(ctrl_key, 0x4e75_0002),
-                    u.as_str(),
-                    typography::font_size::CAPTION,
-                );
-            }
         }
         ControlSpec::TextInput { placeholder } => {
             let ph = placeholder
                 .as_ref()
                 .map(|p| p.resolve_tag(bcp47))
                 .unwrap_or("");
-            let mut input_box = RawNodeDesc::container().row().width(Dim::px(220.0));
-            input_box.flex_shrink = 0.0;
-            row.container(mix_key(ctrl_key, 0x7e47_0001), input_box, |box_ui| {
-                box_ui.unscoped(|ui| {
-                    ui.text_input(
-                        ctrl_key,
-                        TextInputDesc::new(Rect::ZERO)
-                            .with_label(title)
-                            .with_placeholder(ph)
-                            .clearable(true),
-                    );
-                });
+            row.unscoped(|ui| {
+                ui.text_input_sized(
+                    ctrl_key,
+                    TextInputDesc::new(Rect::ZERO)
+                        .with_accessible_name(title)
+                        .with_placeholder(ph)
+                        .clearable(true),
+                    220.0,
+                );
             });
         }
         ControlSpec::SecretInput { placeholder } => {
@@ -542,18 +520,15 @@ fn render_declarative_primary_control(
                 .as_ref()
                 .map(|p| p.resolve_tag(bcp47))
                 .unwrap_or("");
-            let mut input_box = RawNodeDesc::container().row().width(Dim::px(220.0));
-            input_box.flex_shrink = 0.0;
-            row.container(mix_key(ctrl_key, 0x5ec2_0001), input_box, |box_ui| {
-                box_ui.unscoped(|ui| {
-                    ui.text_input(
-                        ctrl_key,
-                        TextInputDesc::new(Rect::ZERO)
-                            .with_label(title)
-                            .with_placeholder(ph)
-                            .password(true),
-                    );
-                });
+            row.unscoped(|ui| {
+                ui.text_input_sized(
+                    ctrl_key,
+                    TextInputDesc::new(Rect::ZERO)
+                        .with_accessible_name(title)
+                        .with_placeholder(ph)
+                        .password(true),
+                    220.0,
+                );
             });
         }
         ControlSpec::ColorPicker => {
@@ -565,17 +540,14 @@ fn render_declarative_primary_control(
                     HexColorSwatchWidget::new(rgb, 24.0, false, title),
                 );
             });
-            let mut input_box = RawNodeDesc::container().row().width(Dim::px(110.0));
-            input_box.flex_shrink = 0.0;
-            row.container(mix_key(ctrl_key, 0xC010_0002), input_box, |box_ui| {
-                box_ui.unscoped(|ui| {
-                    ui.text_input(
-                        ctrl_key,
-                        TextInputDesc::new(Rect::ZERO)
-                            .with_label(title)
-                            .with_placeholder("#0078D4"),
-                    );
-                });
+            row.unscoped(|ui| {
+                ui.text_input_sized(
+                    ctrl_key,
+                    TextInputDesc::new(Rect::ZERO)
+                        .with_accessible_name(title)
+                        .with_placeholder("#0078D4"),
+                    110.0,
+                );
             });
         }
         ControlSpec::PathPicker { directory } => {
@@ -1009,9 +981,19 @@ const fn icon_for_control_spec(spec: &ControlSpec) -> FluentIcon {
     }
 }
 
-/// 将点分或下划线分节 ID 规范化为可读分节标题。
-fn format_section_title(section_id: &str) -> String {
+/// 将点分或下划线分节 ID 解析为本地化分节标题（内置模块与常见分节走五语种表，其余回退可读标题）。
+fn format_section_title(section_id: &str, locale: Locale, strings: &SettingsStrings) -> String {
     let tail = section_id.rsplit('.').next().unwrap_or(section_id);
+    if let Some(builtin) = BuiltinSettingsModule::from_id(tail) {
+        return crate::module::builtin_module_descriptor(builtin)
+            .title_for(locale)
+            .to_owned();
+    }
+    match tail {
+        "general" => return strings.section_general.to_owned(),
+        "advanced" => return strings.section_advanced.to_owned(),
+        _ => {}
+    }
     let mut out = String::new();
     for (idx, word) in tail.split(['_', '-']).filter(|w| !w.is_empty()).enumerate() {
         if idx > 0 {

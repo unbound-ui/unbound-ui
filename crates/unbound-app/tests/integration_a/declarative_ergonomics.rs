@@ -1551,3 +1551,247 @@ fn test_toggle_split_button_primary_dropdown_checked_and_disabled() {
         "disabled ToggleSplitButton must not dispatch primary or dropdown actions"
     );
 }
+
+#[test]
+fn row_start_grow_preserves_right_sibling_inside_row_between() {
+    const ROOT_K: u64 = 9801;
+    const LEFT_SLOT_K: u64 = 9802;
+    const RIGHT_BTN_K: u64 = 9803;
+
+    #[derive(Default)]
+    struct RowStartGrowApp;
+
+    impl Application for RowStartGrowApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROOT_K,
+                RawNodeDesc::container()
+                    .row()
+                    .width(Dim::px(420.0))
+                    .justify(unbound_abi::Justify::SpaceBetween)
+                    .align(unbound_abi::Align::Center)
+                    .gap(8.0),
+                |bar| {
+                    bar.row_start_grow(LEFT_SLOT_K, 6.0, |left| {
+                        left.text_primary(9804, "Pending changes require restart", 14.0, 400);
+                    });
+                    bar.button(RIGHT_BTN_K, ButtonDesc::label("Restart now"));
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(RowStartGrowApp, Vec2::new(640.0, 200.0));
+    let _ = rt.frame(0.0);
+
+    let root = rt.widget_rect(ROOT_K).expect("root rect");
+    let left = rt.widget_rect(LEFT_SLOT_K).expect("left grow slot rect");
+    let btn = rt.widget_rect(RIGHT_BTN_K).expect("right button rect");
+
+    assert!(
+        btn.max().x <= root.max().x + 0.5,
+        "right button must remain inside root bounds: btn={btn:?}, root={root:?}"
+    );
+    assert!(
+        left.max().x <= btn.origin.x + 0.5,
+        "row_start_grow must not overlap right sibling: left={left:?}, btn={btn:?}"
+    );
+}
+
+#[test]
+fn text_input_fill_and_number_stepper_fit_narrow_container_without_overlap() {
+    const CARD_K: u64 = 9811;
+    const FILL_BOX_K: u64 = 9812;
+    const FILL_INPUT_K: u64 = 9813;
+    const STEPPER_K: u64 = 9814;
+    const DEC_K: u64 = 9815;
+    const NUM_INPUT_K: u64 = 9816;
+    const INC_K: u64 = 9817;
+
+    #[derive(Default)]
+    struct NarrowInputApp;
+
+    impl Application for NarrowInputApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                CARD_K,
+                RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(240.0))
+                    .padding(unbound_abi::Edges::all(12.0))
+                    .gap(8.0),
+                |card| {
+                    card.container(
+                        FILL_BOX_K,
+                        RawNodeDesc::container().row().width(Dim::px(96.0)),
+                        |box_ui| {
+                            box_ui.text_input_fill(
+                                FILL_INPUT_K,
+                                TextInputDesc::new(Rect::ZERO)
+                                    .with_accessible_name("Narrow Fill Input")
+                                    .with_placeholder("Very long placeholder text"),
+                            );
+                        },
+                    );
+                    card.number_stepper(
+                        STEPPER_K,
+                        DEC_K,
+                        NUM_INPUT_K,
+                        INC_K,
+                        TextInputDesc::new(Rect::ZERO)
+                            .with_accessible_name("Listen Port")
+                            .with_value("18420"),
+                        84.0,
+                        (),
+                        (),
+                        Some("port"),
+                    );
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(NarrowInputApp, Vec2::new(400.0, 240.0));
+    let _ = rt.frame(0.0);
+
+    let card = rt.widget_rect(CARD_K).expect("card rect");
+    let fill_box = rt.widget_rect(FILL_BOX_K).expect("fill box rect");
+    let fill_input = rt.widget_rect(FILL_INPUT_K).expect("fill input rect");
+    let dec = rt.widget_rect(DEC_K).expect("dec rect");
+    let num_input = rt.widget_rect(NUM_INPUT_K).expect("num input rect");
+    let inc = rt.widget_rect(INC_K).expect("inc rect");
+
+    assert!(
+        fill_input.width() <= fill_box.width() + 0.5 && fill_input.width() < 120.0,
+        "text_input_fill must fit narrow 96px box without 160px floor overflow: {fill_input:?}"
+    );
+    assert!(
+        dec.max().x <= num_input.origin.x + 0.5,
+        "dec button must not overlap stepper input: dec={dec:?}, input={num_input:?}"
+    );
+    assert!(
+        num_input.max().x <= inc.origin.x + 0.5,
+        "stepper input must not overlap inc button: input={num_input:?}, inc={inc:?}"
+    );
+    assert!(
+        inc.max().x <= card.max().x + 0.5,
+        "stepper must stay within card right edge: inc={inc:?}, card={card:?}"
+    );
+}
+
+#[test]
+fn select_popup_expands_for_long_options_from_narrow_trigger_and_clamps_to_viewport() {
+    const SELECT_K: u64 = 9821;
+    const LONG_OPTION: &str = "Export Commented Template from Built-in Preset Configuration";
+
+    #[derive(Default)]
+    struct NarrowSelectApp;
+
+    impl Application for NarrowSelectApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let mut layout = RawNodeDesc::container().width(Dim::px(56.0));
+            layout.flex_shrink = 0.0;
+            let desc = unbound_widgets::SelectDesc::new(
+                Rect::ZERO,
+                vec!["Short".to_owned(), LONG_OPTION.to_owned()],
+            );
+            ui.add_with_layout(SELECT_K, layout, desc);
+        }
+    }
+
+    // 1. 常规视口（800px）：56px 触发器打开后弹层应显著宽于 120px 旧下限且完整容纳最长选项。
+    let mut rt = AppRuntime::new(NarrowSelectApp, Vec2::new(800.0, 400.0));
+    let _ = rt.frame(0.0);
+    let trigger = rt
+        .widget_rect(SELECT_K)
+        .expect("narrow select trigger rect");
+    assert!((trigger.width() - 56.0).abs() < 1.0, "trigger={trigger:?}");
+
+    let center = Vec2::new(
+        trigger.origin.x + trigger.width() * 0.5,
+        trigger.origin.y + trigger.height() * 0.5,
+    );
+    let _ = rt.dispatch(AppEvent::PointerDown {
+        pos: center,
+        button: unbound_input::PointerButton::Left,
+        target: Some(SELECT_K),
+        click_count: 1,
+    });
+    let _ = rt.frame(0.0);
+
+    let popup_key = unbound_app::select_popup_key(SELECT_K);
+    let popup = rt.widget_rect(popup_key).expect("open select popup rect");
+    assert!(
+        popup.width() > 260.0,
+        "popup from 56px trigger must expand beyond 120px to fit long option, got {popup:?}"
+    );
+    assert!(
+        popup.origin.x >= 0.0 && popup.max().x <= 800.0 + 0.5,
+        "popup must remain inside viewport bounds: {popup:?}"
+    );
+
+    // 2. 极窄视口（320px）：弹层必须钳制在视口安全边界内，不得越出视口。
+    let mut narrow_rt = AppRuntime::new(NarrowSelectApp, Vec2::new(320.0, 400.0));
+    let _ = narrow_rt.frame(0.0);
+    let narrow_trigger = narrow_rt
+        .widget_rect(SELECT_K)
+        .expect("narrow viewport trigger rect");
+    let narrow_center = Vec2::new(
+        narrow_trigger.origin.x + narrow_trigger.width() * 0.5,
+        narrow_trigger.origin.y + narrow_trigger.height() * 0.5,
+    );
+    let _ = narrow_rt.dispatch(AppEvent::PointerDown {
+        pos: narrow_center,
+        button: unbound_input::PointerButton::Left,
+        target: Some(SELECT_K),
+        click_count: 1,
+    });
+    let _ = narrow_rt.frame(0.0);
+
+    let clamped_popup = narrow_rt
+        .widget_rect(popup_key)
+        .expect("clamped select popup rect");
+    assert!(
+        clamped_popup.origin.x >= 0.0 && clamped_popup.max().x <= 320.0 + 0.5,
+        "clamped popup must stay within 320px viewport: {clamped_popup:?}"
+    );
+}

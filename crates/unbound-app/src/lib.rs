@@ -7234,6 +7234,10 @@ pub struct ActiveSelectPopup {
     pub select_key: u64,
     pub bounds: Rect,
     pub option_keys: Vec<u64>,
+    /// 展开态下拉弹层根节点键（供无头布局不变量检查器精确关联）。
+    pub(crate) popup_key: u64,
+    /// 按真实文本塑形宽度计算的防截断最小弹层宽度（含左右内边距）。
+    pub(crate) required_min_width: f32,
 }
 
 /// 活跃地址栏及其一级下拉与二级快捷键悬停浮层的运行时追踪元数据。
@@ -9726,6 +9730,106 @@ impl<'a> ViewBuilder<'a> {
             NodeDebugMeta::new("TextInput").with_role_name("TextInput"),
         );
         node
+    }
+
+    /// 窄容器安全填充文本输入框原语（`width: 100%`, `min_width: 0`, `flex_shrink: 1.0`, `NodeFlags::CLIP`）。
+    ///
+    /// 彻底避免在窄容器或弹性行中撞穿 [`unbound_widgets::TextInputDesc`] 默认 `160px` 固有宽度导致
+    /// 兄弟重叠或父卡片右溢；同时开启 `NodeFlags::CLIP` 防止长文本字形越界。
+    #[track_caller]
+    pub fn text_input_fill(&mut self, key: u64, desc: unbound_widgets::TextInputDesc) -> NodeId {
+        let mut layout = RawNodeDesc::container()
+            .width(Dim::percent(100.0))
+            .flags(NodeFlags::CLIP);
+        layout.min_width = Dim::px(0.0);
+        layout.flex_shrink = 1.0;
+        let node = self.add_with_layout(key, layout, desc);
+        self.world.set_debug_meta_if_absent(
+            node,
+            NodeDebugMeta::new("TextInput").with_role_name("TextInput"),
+        );
+        node
+    }
+
+    /// 带首选像素宽度且允许窄视口安全收缩与裁剪的文本输入框原语。
+    ///
+    /// 内部强制 `min_width: 0`、`flex_shrink: 1.0` 与 `NodeFlags::CLIP`，
+    /// 即使 `width_px < 160.0` 也不会被 `TextInputDesc::intrinsic_size` 的 `160px` 默认下限撑穿。
+    #[track_caller]
+    pub fn text_input_sized(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::TextInputDesc,
+        width_px: f32,
+    ) -> NodeId {
+        let clamped_w = if width_px.is_finite() {
+            width_px.max(0.0)
+        } else {
+            0.0
+        };
+        let mut layout = RawNodeDesc::container()
+            .width(Dim::px(clamped_w))
+            .flags(NodeFlags::CLIP);
+        layout.min_width = Dim::px(0.0);
+        layout.flex_shrink = 1.0;
+        let node = self.add_with_layout(key, layout, desc);
+        self.world.set_debug_meta_if_absent(
+            node,
+            NodeDebugMeta::new("TextInput").with_role_name("TextInput"),
+        );
+        node
+    }
+
+    /// 窄容器安全的数值步进器组合原语（`-` 按钮 + 自适应裁剪输入框 + `+` 按钮 + 可选单位）。
+    ///
+    /// 输入框通过 [`Self::text_input_sized`] 强制 `min_width = 0`、`flex_shrink = 1.0` 与 `NodeFlags::CLIP`，
+    /// 确保在窄容器或设置行右槽中与 `+`/`-` 按钮零重叠且不越出卡片右边界。
+    #[track_caller]
+    #[expect(clippy::too_many_arguments)]
+    pub fn number_stepper<A: Clone + Send + Sync + 'static>(
+        &mut self,
+        container_key: u64,
+        dec_key: u64,
+        input_key: u64,
+        inc_key: u64,
+        input_desc: unbound_widgets::TextInputDesc,
+        input_width_px: f32,
+        on_dec: A,
+        on_inc: A,
+        unit: Option<&str>,
+    ) -> NodeId {
+        let mut row_desc = RawNodeDesc::container()
+            .row()
+            .align(unbound_abi::Align::Center)
+            .gap(6.0);
+        row_desc.min_width = Dim::px(0.0);
+        row_desc.flex_shrink = 1.0;
+        self.container(container_key, row_desc, |stepper| {
+            stepper.button_action(
+                dec_key,
+                ButtonDesc::label("-")
+                    .variant(unbound_widgets::ButtonVariant::Secondary)
+                    .size(unbound_widgets::ButtonSize::Sm),
+                on_dec,
+            );
+            stepper.text_input_sized(input_key, input_desc, input_width_px);
+            stepper.button_action(
+                inc_key,
+                ButtonDesc::label("+")
+                    .variant(unbound_widgets::ButtonVariant::Secondary)
+                    .size(unbound_widgets::ButtonSize::Sm),
+                on_inc,
+            );
+            if let Some(u) = unit
+                && !u.is_empty()
+            {
+                stepper.text_muted(
+                    mix_key(input_key, 0x4e75_0002),
+                    u,
+                    unbound_theme::typography::font_size::CAPTION,
+                );
+            }
+        })
     }
 
     /// 声明式搜索框快捷方式（支持行内过滤 `SearchBoxMode::InlineFilter`、搜索图标与一键清除按钮）。
@@ -14558,6 +14662,25 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
+    /// 声明水平弹性左槽容器（`flex_grow = 1.0`, `flex_shrink = 1.0`, `flex_basis = 0`, `min_width = 0`）。
+    ///
+    /// 与 [`Self::row_start`]（固定占满 `width: 100%` 且不可收缩，仅适合独占整行）严格区分：
+    /// 当左侧内容组需要与右侧操作按钮共享同一个 `.row()` / [`Self::row_between`] 父容器时，
+    /// 必须使用本方法以吸收剩余宽度而不把右侧兄弟挤出边界。
+    #[track_caller]
+    pub fn row_start_grow(&mut self, key: u64, gap: f32, build: impl FnOnce(&mut Self)) -> NodeId {
+        let mut desc = RawNodeDesc::container()
+            .row()
+            .align(unbound_abi::Align::Center)
+            .justify(unbound_abi::Justify::FlexStart)
+            .gap(gap);
+        desc.min_width = Dim::px(0.0);
+        desc.flex_grow = 1.0;
+        desc.flex_shrink = 1.0;
+        desc.flex_basis = Dim::px(0.0);
+        self.container(key, desc, build)
+    }
+
     /// 声明垂直居中的水平行容器（`Align::Center`）。
     #[track_caller]
     pub fn row_center(&mut self, key: u64, gap: f32, build: impl FnOnce(&mut Self)) -> NodeId {
@@ -16118,7 +16241,38 @@ impl<'a> ViewBuilder<'a> {
             let anchor = self
                 .widget_rect(select_key)
                 .unwrap_or(Rect::new(0.0, 0.0, 160.0, 32.0));
-            let width = anchor.width().max(120.0);
+            let scale = if self.ctx.effective_scale.is_finite() && self.ctx.effective_scale > 0.0 {
+                self.ctx.effective_scale
+            } else {
+                1.0
+            };
+            let font_scale = if self.ctx.font_scale.is_finite() && self.ctx.font_scale > 0.0 {
+                self.ctx.font_scale
+            } else {
+                1.0
+            };
+            let mut option_style = TextStyle::sized(14.0 * font_scale * scale);
+            option_style.weight = 400;
+            let measured_max_w = desc
+                .options
+                .iter()
+                .map(|opt| self.text_engine.shape(opt, &option_style).width / scale)
+                .fold(0.0_f32, f32::max);
+            let horizontal_pad = (unbound_widgets::select::SELECT_HIGHLIGHT_INSET_X
+                + unbound_widgets::select::SELECT_TEXT_INSET)
+                * 2.0
+                + 8.0;
+            let desired_width = anchor
+                .width()
+                .max(120.0)
+                .max(measured_max_w.ceil() + horizontal_pad);
+            let max_viewport_w =
+                (self.ctx.viewport.x - 2.0 * unbound_widgets::select::SELECT_POPUP_MARGIN).max(0.0);
+            let width = if max_viewport_w > 0.0 {
+                desired_width.min(max_viewport_w)
+            } else {
+                desired_width
+            };
             let total_content_height =
                 desc.options.len() as f32 * unbound_widgets::select::SELECT_ROW_HEIGHT;
             let min_height =
@@ -16390,6 +16544,11 @@ impl<'a> ViewBuilder<'a> {
                 select_key,
                 bounds: placed,
                 option_keys,
+                popup_key,
+                required_min_width: measured_max_w.ceil()
+                    + (unbound_widgets::select::SELECT_HIGHLIGHT_INSET_X
+                        + unbound_widgets::select::SELECT_TEXT_INSET)
+                        * 2.0,
             });
         }
     }
