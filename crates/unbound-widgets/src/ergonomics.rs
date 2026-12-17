@@ -10710,6 +10710,35 @@ impl UiWidget for crate::copy_button::ReadOnlyInputDesc {
         WidgetReduceOutcome::from_consumed(consumed)
     }
 
+    fn tick(
+        &self,
+        state: &mut Self::State,
+        dt: f32,
+        _policy: unbound_anim::MotionPolicy,
+    ) -> WidgetTickOutcome {
+        if !state.copy_button().is_copied() {
+            return WidgetTickOutcome::IDLE;
+        }
+        // 运行时挂载探测阶段可能传入 dt == 0.0，此时不推进倒计时但如实声明保活。
+        if !dt.is_finite() || dt <= 0.0 {
+            return WidgetTickOutcome {
+                repaint: false,
+                relayout: false,
+                keep_animating: true,
+            };
+        }
+        let dt_ms = ((dt * 1000.0).round().max(1.0)).min(u32::MAX as f32) as u32;
+        if state.tick(dt_ms) {
+            WidgetTickOutcome::repaint_once()
+        } else {
+            WidgetTickOutcome {
+                repaint: false,
+                relayout: false,
+                keep_animating: true,
+            }
+        }
+    }
+
     fn emit_laid_out(
         &self,
         node: u64,

@@ -1746,4 +1746,152 @@ mod tests {
             u32::from(Token::SUCCESS_SOFT.raw())
         );
     }
+
+    /// 通用限时瞬态反馈 `UiWidget` 契约校验原语：
+    /// 1. 初始态为空闲，`tick()` 返回 `WidgetTickOutcome::IDLE`；
+    /// 2. 触发主交互事件后立即进入活跃反馈态；
+    /// 3. `dt == 0.0` 探测与未超时的 `tick()` 均维持活跃态并声明 `keep_animating == true`；
+    /// 4. `tick()` 跨过超时时长后自动回落至空闲态，请求一次重绘并停止动画保活；
+    /// 5. 后续 `tick()` 恢复 `WidgetTickOutcome::IDLE`。
+    fn assert_timed_feedback_ui_widget_contract<W: UiWidget>(
+        label: &str,
+        widget: &W,
+        rect: Rect,
+        trigger_events: &[WidgetInputEvent],
+        is_feedback_active: impl Fn(&W::State) -> bool,
+        timeout_secs: f32,
+    ) {
+        let mut state = widget.initial_state();
+        assert!(
+            !is_feedback_active(&state),
+            "[{label}] initial feedback state must be idle"
+        );
+        let idle_tick = widget.tick(&mut state, 1.0 / 60.0, unbound_anim::MotionPolicy::normal());
+        assert_eq!(
+            idle_tick,
+            WidgetTickOutcome::IDLE,
+            "[{label}] idle widget must return WidgetTickOutcome::IDLE on tick"
+        );
+
+        let ctx = WidgetReduceCtx::default();
+        for event in trigger_events {
+            let _ = widget.reduce(&mut state, rect, event, &ctx);
+        }
+        assert!(
+            is_feedback_active(&state),
+            "[{label}] primary interaction must activate timed feedback state"
+        );
+
+        let probe_tick = widget.tick(&mut state, 0.0, unbound_anim::MotionPolicy::normal());
+        assert!(
+            probe_tick.keep_animating && !probe_tick.repaint,
+            "[{label}] zero-dt probe while active must keep_animating without repaint, got {probe_tick:?}"
+        );
+        assert!(
+            is_feedback_active(&state),
+            "[{label}] zero-dt probe must not expire active feedback"
+        );
+
+        let mid_tick = widget.tick(
+            &mut state,
+            timeout_secs * 0.4,
+            unbound_anim::MotionPolicy::normal(),
+        );
+        assert!(
+            mid_tick.keep_animating,
+            "[{label}] mid-duration tick must keep_animating, got {mid_tick:?}"
+        );
+        assert!(
+            is_feedback_active(&state),
+            "[{label}] feedback must remain active before timeout elapses"
+        );
+
+        let expire_tick = widget.tick(
+            &mut state,
+            timeout_secs + 0.1,
+            unbound_anim::MotionPolicy::normal(),
+        );
+        assert!(
+            !is_feedback_active(&state),
+            "[{label}] ticking past timeout must reset feedback back to idle"
+        );
+        assert!(
+            expire_tick.repaint && !expire_tick.keep_animating,
+            "[{label}] expiration tick must repaint once and stop animating, got {expire_tick:?}"
+        );
+
+        let post_idle_tick =
+            widget.tick(&mut state, 1.0 / 60.0, unbound_anim::MotionPolicy::normal());
+        assert_eq!(
+            post_idle_tick,
+            WidgetTickOutcome::IDLE,
+            "[{label}] post-expiration tick must settle to WidgetTickOutcome::IDLE"
+        );
+    }
+
+    #[test]
+    fn timed_feedback_ui_widgets_activate_and_reset_via_tick_contract() {
+        let timeout_secs = (COPY_FEEDBACK_DURATION_MS as f32) / 1000.0;
+
+        // 1. CopyButtonDesc（主点击触发复制反馈）
+        let copy_rect = Rect::new(0.0, 0.0, 96.0, 32.0);
+        let copy_center = Vec2::new(48.0, 16.0);
+        let copy_desc = CopyButtonDesc::new(copy_rect).with_label("Copy");
+        assert_timed_feedback_ui_widget_contract(
+            "CopyButtonDesc(click)",
+            &copy_desc,
+            copy_rect,
+            &[
+                WidgetInputEvent::PointerDown {
+                    pos: copy_center,
+                    button: unbound_input::PointerButton::Left,
+                    click_count: 1,
+                    shift: false,
+                },
+                WidgetInputEvent::PointerUp {
+                    pos: copy_center,
+                    button: unbound_input::PointerButton::Left,
+                },
+            ],
+            CopyButtonState::is_copied,
+            timeout_secs,
+        );
+
+        // 2. ReadOnlyInputDesc（点击内嵌复制按钮触发复制反馈）
+        let ro_rect = Rect::new(0.0, 0.0, 260.0, 32.0);
+        let ro_desc = ReadOnlyInputDesc::new(ro_rect, "https://example.invalid/token");
+        let ro_btn = ro_desc.copy_button_rect();
+        let ro_btn_center = Vec2::new(
+            ro_btn.origin.x + ro_btn.width() * 0.5,
+            ro_btn.origin.y + ro_btn.height() * 0.5,
+        );
+        assert_timed_feedback_ui_widget_contract(
+            "ReadOnlyInputDesc(copy_button_click)",
+            &ro_desc,
+            ro_rect,
+            &[WidgetInputEvent::PointerDown {
+                pos: ro_btn_center,
+                button: unbound_input::PointerButton::Left,
+                click_count: 1,
+                shift: false,
+            }],
+            |state| state.copy_button().is_copied(),
+            timeout_secs,
+        );
+
+        // 3. ReadOnlyInputDesc（TEXT_COPY 语义命令触发复制反馈）
+        assert_timed_feedback_ui_widget_contract(
+            "ReadOnlyInputDesc(TEXT_COPY)",
+            &ro_desc,
+            ro_rect,
+            &[WidgetInputEvent::Command {
+                id: unbound_input::CommandId(
+                    unbound_input::commands::builtin_commands::TEXT_COPY.to_owned(),
+                ),
+                phase: unbound_input::TriggerPhase::Press,
+            }],
+            |state| state.copy_button().is_copied(),
+            timeout_secs,
+        );
+    }
 }

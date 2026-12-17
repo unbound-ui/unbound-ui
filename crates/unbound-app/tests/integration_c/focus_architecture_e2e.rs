@@ -808,20 +808,22 @@ fn modal_blocks_outside_pointer_and_light_dismiss_absorbs_or_passes_through() {
     assert_eq!(rt.application().clicks, vec![BG_BTN]);
 }
 
-#[test]
-fn toast_pushed_before_modal_remains_clickable_while_background_is_blocked() {
+fn assert_topmost_overlay_pushed_before_modal_remains_clickable(
+    kind: unbound_widgets::overlay::OverlayKind,
+    label: &str,
+) {
     const BG_BTN: u64 = 10_531;
-    const TOAST_NODE: u64 = 10_532;
-    const TOAST_CLOSE_BTN: u64 = 10_533;
+    const TOPMOST_NODE: u64 = 10_532;
+    const TOPMOST_ACTION_BTN: u64 = 10_533;
     const MODAL_NODE: u64 = 10_534;
     const MODAL_BTN: u64 = 10_535;
 
     #[derive(Default)]
-    struct ToastAboveModalApp {
+    struct TopMostAboveModalApp {
         clicks: Vec<u64>,
     }
 
-    impl Application for ToastAboveModalApp {
+    impl Application for TopMostAboveModalApp {
         type State = ();
 
         fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
@@ -842,7 +844,7 @@ fn toast_pushed_before_modal_remains_clickable_while_background_is_blocked() {
         fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
             view.column(10_530, |col| {
                 col.button(BG_BTN, ButtonDesc::label("Background"));
-                col.button(TOAST_CLOSE_BTN, ButtonDesc::label("Close Toast"));
+                col.button(TOPMOST_ACTION_BTN, ButtonDesc::label("TopMost Action"));
                 col.focus_scope(FocusScope::new(ScopeId::from_raw(MODAL_NODE)), |scope| {
                     scope.button(MODAL_BTN, ButtonDesc::label("Modal Action"));
                 });
@@ -850,7 +852,7 @@ fn toast_pushed_before_modal_remains_clickable_while_background_is_blocked() {
         }
     }
 
-    let mut rt = AppRuntime::new(ToastAboveModalApp::default(), Vec2::new(800.0, 600.0));
+    let mut rt = AppRuntime::new(TopMostAboveModalApp::default(), Vec2::new(800.0, 600.0));
     let _ = rt.frame(0.0);
 
     let bg_rect = rt
@@ -863,36 +865,121 @@ fn toast_pushed_before_modal_remains_clickable_while_background_is_blocked() {
         bg_rect.origin.x + bg_rect.size.x * 0.5,
         bg_rect.origin.y + bg_rect.size.y * 0.5,
     );
-    let toast_close_rect = rt
+    let topmost_btn_rect = rt
         .scene()
         .semantics
-        .get(TOAST_CLOSE_BTN)
-        .expect("toast close button must have a semantic rect")
+        .get(TOPMOST_ACTION_BTN)
+        .expect("topmost action button must have a semantic rect")
         .bounds;
-    let toast_close_center = Vec2::new(
-        toast_close_rect.origin.x + toast_close_rect.size.x * 0.5,
-        toast_close_rect.origin.y + toast_close_rect.size.y * 0.5,
+    let topmost_btn_center = Vec2::new(
+        topmost_btn_rect.origin.x + topmost_btn_rect.size.x * 0.5,
+        topmost_btn_rect.origin.y + topmost_btn_rect.size.y * 0.5,
     );
     let modal_rect = Rect::new(420.0, 320.0, 260.0, 160.0);
 
-    // Toast 先于 Modal 入栈：虽然栈序在 Modal 之前，但处于 ZBand::TopMost（有效 Z 序更高）。
-    rt.open_overlay(OverlayEntry::toast(TOAST_NODE, toast_close_rect));
+    let topmost_entry = match kind {
+        unbound_widgets::overlay::OverlayKind::Toast => {
+            OverlayEntry::toast(TOPMOST_NODE, topmost_btn_rect)
+        }
+        unbound_widgets::overlay::OverlayKind::HoverPreview => {
+            OverlayEntry::hover_preview(TOPMOST_NODE, BG_BTN, topmost_btn_rect)
+        }
+        unbound_widgets::overlay::OverlayKind::Tooltip => {
+            OverlayEntry::tooltip(TOPMOST_NODE, BG_BTN, topmost_btn_rect)
+        }
+        other => panic!("[{label}] unexpected non-TopMost overlay kind: {other:?}"),
+    };
+
+    // 顶层 TopMost 浮层先于 Modal 入栈：虽然栈序在 Modal 之前，但有效 Z 序（ZBand::TopMost）更高。
+    rt.open_overlay(topmost_entry);
     rt.open_overlay(OverlayEntry::modal(
         MODAL_NODE,
         modal_rect,
         ScopeId::from_raw(MODAL_NODE),
     ));
 
-    // 点击 Toast 内部关闭按钮必须放行并正常触发点击事件。
-    let _ = rt.pointer_down(toast_close_center, PointerButton::Left);
-    let _ = rt.pointer_up(toast_close_center, PointerButton::Left);
-    assert_eq!(rt.application().clicks, vec![TOAST_CLOSE_BTN]);
+    let _ = rt.pointer_down(topmost_btn_center, PointerButton::Left);
+    let _ = rt.pointer_up(topmost_btn_center, PointerButton::Left);
+    let expected_clicks = if matches!(kind, unbound_widgets::overlay::OverlayKind::Tooltip) {
+        // Tooltip 为非交互式纯穿透顶层提示：点击触发轻关闭并回落至模态遮罩拦截底层。
+        assert!(
+            !rt.overlays().stack().contains(TOPMOST_NODE),
+            "[{label}] non-interactive Tooltip must light-dismiss on pointer down"
+        );
+        Vec::new()
+    } else {
+        // 交互式 TopMost 浮层（Toast / HoverPreview）必须放行并正常触发点击事件。
+        vec![TOPMOST_ACTION_BTN]
+    };
+    assert_eq!(
+        rt.application().clicks,
+        expected_clicks,
+        "[{label}] TopMost overlay pushed before Modal must honor effective_overlay_z hit-test contract"
+    );
 
     // 点击 Modal 外部底层非模态背景按钮仍须被模态遮罩拦截。
     let _ = rt.pointer_down(bg_center, PointerButton::Left);
     let _ = rt.pointer_up(bg_center, PointerButton::Left);
-    assert_eq!(rt.application().clicks, vec![TOAST_CLOSE_BTN]);
-    assert!(rt.overlays().stack().contains(MODAL_NODE));
+    assert_eq!(
+        rt.application().clicks,
+        expected_clicks,
+        "[{label}] background button behind Modal must stay blocked"
+    );
+    assert!(
+        rt.overlays().stack().contains(MODAL_NODE),
+        "[{label}] Modal overlay must remain open after blocked background click"
+    );
+}
+
+#[test]
+fn toast_pushed_before_modal_remains_clickable_while_background_is_blocked() {
+    assert_topmost_overlay_pushed_before_modal_remains_clickable(
+        unbound_widgets::overlay::OverlayKind::Toast,
+        "Toast",
+    );
+}
+
+#[test]
+fn all_topmost_overlay_kinds_pushed_before_modal_remain_clickable_while_background_is_blocked() {
+    use unbound_widgets::overlay::OverlayKind;
+
+    // 穷举所有 OverlayKind，确保任何归属 ZBand::TopMost 的变体均纳入有效 Z 序命中契约矩阵。
+    let all_kinds = [
+        OverlayKind::FloatingChrome,
+        OverlayKind::WindowOverlay,
+        OverlayKind::Popover,
+        OverlayKind::Menu,
+        OverlayKind::HoverPreview,
+        OverlayKind::Tooltip,
+        OverlayKind::Toast,
+        OverlayKind::Modal,
+    ];
+    let mut tested_topmost = 0usize;
+    for kind in all_kinds {
+        match kind {
+            OverlayKind::Toast => {
+                assert_topmost_overlay_pushed_before_modal_remains_clickable(kind, "Toast");
+                tested_topmost += 1;
+            }
+            OverlayKind::HoverPreview => {
+                assert_topmost_overlay_pushed_before_modal_remains_clickable(kind, "HoverPreview");
+                tested_topmost += 1;
+            }
+            OverlayKind::Tooltip => {
+                assert_topmost_overlay_pushed_before_modal_remains_clickable(kind, "Tooltip");
+                tested_topmost += 1;
+            }
+            OverlayKind::FloatingChrome
+            | OverlayKind::WindowOverlay
+            | OverlayKind::Popover
+            | OverlayKind::Menu
+            | OverlayKind::Modal => {}
+        }
+    }
+    assert_eq!(
+        tested_topmost, 3,
+        "expected all 3 ZBand::TopMost OverlayKind variants to be tested"
+    );
 }
 
 #[test]
