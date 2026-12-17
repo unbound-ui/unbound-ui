@@ -63,6 +63,7 @@
 | `Flyout` | 中打断（瞬态轻关闭弹层） | 临时设置面板、筛选器、快速预览卡片（点外部即关，支持三档 `OverlayPaddingPreset::*` 与可调尺寸配置 ResizableSpec） | 复杂多步向导或不可丢弃的表单；**历史 Popup 已物理移除**（瞬态改用 `Flyout`，常驻改用 **FloatingSurface**） |
 | `Popconfirm` | 中打断（锚点二次确认） | 列表行内轻量删除/重置的就地二次确认 | 高危不可逆全局操作（应用 `ContentDialog`） |
 | `ContentDialog` / **Drawer**（`ViewBuilder::drawer_left()` / `ViewBuilder::drawer_right()`） / `Overlay` | 高打断（模态与停靠抽屉） | `ContentDialog`（含 **StandardModal** / **StandardAlertDialog**）用于不可逆危险确认与阻塞流程；左右停靠抽屉 **Drawer** 收敛为 **StandardModal** 停靠变体（共享 `FocusTrapLevel::Modal`、`EscapePolicy::*`、`DefaultActionPolicy::*` 与可调尺寸配置 ResizableSpec） | 常规成功提示或非关键信息；严禁高危确认框无条件回车确认 |
+| `ProgressBar` / `ProgressRing` / `TaskHud` | 低打断（耗时操作进度与已耗时） | 所有耗时操作（扫描、导入导出、迁移、索引、远程拉取等）必须尽可能展示可见进度（`ProgressBar` / `ProgressDesc::circular` + 计数/百分比/阶段）；实在无法估算总量时，也必须展示旋转加载指示器（`ProgressRing` / 不确定进度，或设置卡 `SettingsIconSlot::spinner()`）+ **实时已耗时（elapsed time）** | 仅留静止文案或静态角标、缺少旋转指示器与实时已耗时的假死态 |
 
 ### 导航与多视图组织
 
@@ -115,7 +116,7 @@
   - 顶层状态与反馈：**NoticeHost**（`ViewBuilder::notice_host()`）、**Toast**、**ScaleOsd**、`TaskHud`、`StackedNotificationsBehavior`
   - 提示、引导与页内横幅：`ToolTip`、`CommandPalette`、`TeachingTip`、`Tour`；页内非浮层横幅：`InfoBar`、`Banner`、`InfoBadge`
 - **状态、媒体与滚动（Status, Media & Scrolling）**：
-  - 进度与负载：`ProgressBar`（确定/不确定线性进度）、`ProgressRing`（紧凑圆形解析矢量等待，兼作无预设默认回退）、`Shimmer`（结构化 `SkeletonPreset::*` 骨架占位，配合 `LoadingGateState::new()` 防闪烁门控）、`RadialGauge`、`PerformanceMonitor`、`TaskHud`、`Shield`、`MarqueeText`、`SplashScreen`
+  - 进度与负载：`ProgressBar`（确定/不确定线性进度，优先搭配计数/百分比/阶段）、`ProgressRing`（紧凑圆形解析矢量等待，兼作无预设默认回退；`ProgressDesc::circular` 支持确定/不确定环形进度，所有耗时操作无法估算总量时必须展示旋转加载指示器 + **实时已耗时（elapsed time）**，杜绝静止无反馈假死态）、`Shimmer`（结构化 `SkeletonPreset::*` 骨架占位，配合 `LoadingGateState::new()` 防闪烁门控）、`RadialGauge`、`PerformanceMonitor`、`TaskHud`、`Shield`、`MarqueeText`、`SplashScreen`
   - 图像与图标：`Image`、`ImageEx`、`ImageCropper`、`PersonPicture`、`AvatarGroup`、`FontIcon`、`SymbolIcon`、`BitmapIcon`、`PathIcon`、`ImageIcon`、`AnimatedIcon`、`AnimatedVisualPlayer`、`LottieVisualSource`、`RivePlayer`、`RadialGradientBrush`、`TileControl`
   - 媒体与外部宿主：`MediaPlayerElement`、`MediaTransportControls`、`CameraPreview`、`CaptureElement`、`WebView2`、`MapControl`
   - 滚动：`ScrollView`（首选现代滚动容器，配合 `ScrollPersistence`）、`ScrollViewer`、`ScrollPresenter`、`AnnotatedScrollBar`、`RefreshContainer`、`ParallaxView`

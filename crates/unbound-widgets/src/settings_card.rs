@@ -12,7 +12,7 @@
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_gpu::data::GpuPrimitiveInstance;
-use unbound_icons::{AnimatedIconSource, FluentIcon, IconRenderOptions, IconSource};
+use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, KeyName};
 use unbound_math::color::linear_to_srgb;
 use unbound_math::{Color, Rect, Vec2};
@@ -131,6 +131,16 @@ impl SettingsIconSlot {
     #[must_use]
     pub const fn animated(source: AnimatedIconSource) -> Self {
         Self::Animated(source)
+    }
+
+    /// 构造连续旋转加载圈槽位（复用 `AnimatedIconPreset::Spinner`，遵循 `reduced_motion`）。
+    #[must_use]
+    pub const fn spinner() -> Self {
+        Self::Animated(AnimatedIconSource {
+            preset: AnimatedIconPreset::Spinner,
+            progress: 0.0,
+            reduced_motion: false,
+        })
     }
 
     /// 构造 L2 单色底图 + 自定义语义颜色徽章槽位（默认无内嵌字形）。
@@ -1384,5 +1394,34 @@ mod tests {
                 badge_prim_len
             );
         }
+    }
+
+    #[test]
+    fn settings_icon_slot_spinner_uses_spinner_preset_and_59px_inset() {
+        let slot = SettingsIconSlot::spinner();
+        assert!(slot.has_icon());
+        assert!((slot.text_inset_x() - SETTINGS_CARD_TEXT_INSET).abs() < f32::EPSILON);
+        assert_eq!(
+            slot,
+            SettingsIconSlot::Animated(AnimatedIconSource {
+                preset: AnimatedIconPreset::Spinner,
+                progress: 0.0,
+                reduced_motion: false,
+            })
+        );
+
+        let rect = Rect::new(0.0, 0.0, 1000.0, SETTINGS_CARD_MIN_HEIGHT);
+        let card = SettingsCardDesc::new(rect, "Indexing workspace").with_icon_slot(slot);
+        assert!((card.text_left_x() - 59.0).abs() < f32::EPSILON);
+        let out = emit_settings_card(13, &card, ControlState::default(), &[], &[], &[]);
+        assert_eq!(out.icons.len(), 1);
+        assert_eq!(
+            out.icons[0].source,
+            IconSource::Animated(AnimatedIconSource {
+                preset: AnimatedIconPreset::Spinner,
+                progress: 0.0,
+                reduced_motion: false,
+            })
+        );
     }
 }

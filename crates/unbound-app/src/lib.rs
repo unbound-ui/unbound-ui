@@ -23446,41 +23446,35 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         }
-        // 若栈中存在模态浮层，且指针既未命中该模态（或其上方浮层）边界，
-        // 命中的目标节点也不属于该模态（或其上方浮层）子树，则阻断底层指针事件穿透。
+        // 若栈中存在模态浮层，按真实有效 Z 序（ViewBuilder::effective_overlay_z）判断：
+        // 凡处于最高模态层及其上方（effective_z >= top_modal_z，含先于 Modal 入栈的 TopMost Toast）
+        // 且命中其边界或子树的浮层一律放行，仅阻断位于模态下方的底层指针事件穿透。
         if !select_popup_hit
             && self.active_context_menu_slider_drag.is_none()
             && !self.pointer_hits_top_light_dismiss_overlay_subtree(effective_pos)
-            && let Some((top_modal_node, top_modal_bounds)) = self
-                .overlays
-                .stack()
-                .entries()
-                .iter()
-                .rev()
-                .find(|entry| entry.kind == unbound_widgets::overlay::OverlayKind::Modal)
-                .map(|entry| (entry.node, entry.bounds))
+            && let Some(top_modal_z) = {
+                let entries = self.overlays.stack().entries();
+                entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entry)| entry.kind == unbound_widgets::overlay::OverlayKind::Modal)
+                    .map(|(idx, _)| ViewBuilder::effective_overlay_z(entries, idx))
+                    .max()
+            }
         {
             let picked_node = if exploded_resolved {
                 self.router.pick_resolved(effective_pos).map(|hit| hit.node)
             } else {
                 self.router.pick(effective_pos).map(|hit| hit.node)
             };
-            let hit_modal_or_above = top_modal_bounds.contains_point(effective_pos)
-                || picked_node
-                    .is_some_and(|node| self.is_node_descendant_of_overlay(node, top_modal_node))
-                || self
-                    .overlays
-                    .stack()
-                    .entries()
-                    .iter()
-                    .rev()
-                    .take_while(|entry| entry.node != top_modal_node)
-                    .any(|entry| {
-                        entry.bounds.contains_point(effective_pos)
-                            || picked_node.is_some_and(|node| {
-                                self.is_node_descendant_of_overlay(node, entry.node)
-                            })
-                    });
+            let entries = self.overlays.stack().entries();
+            let hit_modal_or_above = entries.iter().enumerate().any(|(idx, entry)| {
+                ViewBuilder::effective_overlay_z(entries, idx) >= top_modal_z
+                    && (entry.bounds.contains_point(effective_pos)
+                        || picked_node.is_some_and(|node| {
+                            self.is_node_descendant_of_overlay(node, entry.node)
+                        }))
+            });
             if !hit_modal_or_above {
                 self.ctx.pointer = exploded_host_pos;
                 self.suppress_pointer_up_button = Some(button);

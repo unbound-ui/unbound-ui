@@ -20,7 +20,7 @@ use unbound_theme::Token;
 use crate::elided_text::{ElideMode, ElideResult, elide_text_with_measure};
 use crate::ergonomics::{
     AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
-    WidgetReduceOutcome,
+    WidgetReduceOutcome, WidgetTickOutcome,
 };
 use crate::icon_renderer::{IconDrawCommand, IconMotionBinding};
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
@@ -741,7 +741,7 @@ impl UiWidget for CopyButtonDesc {
 
     fn reduce(
         &self,
-        _state: &mut Self::State,
+        state: &mut Self::State,
         _rect: Rect,
         event: &WidgetInputEvent,
         _ctx: &WidgetReduceCtx,
@@ -750,9 +750,39 @@ impl UiWidget for CopyButtonDesc {
             // 按压即消费，避免冒泡到宿主卡片触发选中或拖拽。
             WidgetInputEvent::PointerDown { .. } => WidgetReduceOutcome::consumed(),
             WidgetInputEvent::PointerUp { .. } => {
+                state.mark_copied();
                 WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })
             }
             _ => WidgetReduceOutcome::ignored(),
+        }
+    }
+
+    fn tick(
+        &self,
+        state: &mut Self::State,
+        dt: f32,
+        _policy: unbound_anim::MotionPolicy,
+    ) -> WidgetTickOutcome {
+        if !state.is_copied() {
+            return WidgetTickOutcome::IDLE;
+        }
+        // 运行时挂载探测阶段可能传入 dt == 0.0，此时不推进倒计时但如实声明保活。
+        if !dt.is_finite() || dt <= 0.0 {
+            return WidgetTickOutcome {
+                repaint: false,
+                relayout: false,
+                keep_animating: true,
+            };
+        }
+        let dt_ms = ((dt * 1000.0).round().max(1.0)).min(u32::MAX as f32) as u32;
+        if state.tick(dt_ms) {
+            WidgetTickOutcome::repaint_once()
+        } else {
+            WidgetTickOutcome {
+                repaint: false,
+                relayout: false,
+                keep_animating: true,
+            }
         }
     }
 
@@ -766,7 +796,7 @@ impl UiWidget for CopyButtonDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        desc.copied = state.is_copied();
+        desc.copied = self.copied || state.is_copied();
         let label_glyphs = if desc.show_label && !desc.label.is_empty() {
             text_ctx.shape_line_ellipsized(
                 &desc.label,
@@ -1616,6 +1646,101 @@ mod tests {
         assert_eq!(
             pressed.primitives[0].fill_token_or_uv,
             u32::from(Token::CONTROL_PRESSED.raw())
+        );
+    }
+
+    #[test]
+    fn copy_button_widget_reduce_marks_copied_and_tick_resets_after_1500ms() {
+        use unbound_anim::MotionPolicy;
+        use unbound_input::PointerButton;
+
+        let rect = Rect::new(0.0, 0.0, 32.0, 32.0);
+        let desc = CopyButtonDesc::new(rect);
+        let mut state = CopyButtonState::new();
+        let ctx = WidgetReduceCtx {
+            host_key: 42,
+            ..WidgetReduceCtx::default()
+        };
+
+        // 静止常态下 tick 返回 IDLE。
+        assert_eq!(
+            desc.tick(&mut state, 0.016, MotionPolicy::normal()),
+            WidgetTickOutcome::IDLE
+        );
+
+        // PointerUp 触发复制并立即标记已复制。
+        let down = desc.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDown {
+                pos: Vec2::new(16.0, 16.0),
+                button: PointerButton::Left,
+                click_count: 1,
+                shift: false,
+            },
+            &ctx,
+        );
+        assert!(down.consumed);
+        assert!(!state.is_copied());
+
+        let up = desc.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerUp {
+                pos: Vec2::new(16.0, 16.0),
+                button: PointerButton::Left,
+            },
+            &ctx,
+        );
+        assert_eq!(
+            up,
+            WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })
+        );
+        assert!(state.is_copied());
+        assert_eq!(state.remaining_ms(), COPY_FEEDBACK_DURATION_MS);
+
+        // 挂载探测阶段 dt == 0.0 不消耗倒计时，但必须保活。
+        let probe = desc.tick(&mut state, 0.0, MotionPolicy::normal());
+        assert!(probe.keep_animating);
+        assert!(!probe.repaint);
+        assert_eq!(state.remaining_ms(), COPY_FEEDBACK_DURATION_MS);
+
+        // 推进 1.0 秒仍在反馈期，继续保活。
+        let mid = desc.tick(&mut state, 1.0, MotionPolicy::normal());
+        assert!(mid.keep_animating);
+        assert!(!mid.repaint);
+        assert!(state.is_copied());
+        assert_eq!(state.remaining_ms(), 500);
+
+        // 再推进 0.5 秒满 1500ms，触发重绘并复原常态。
+        let done = desc.tick(&mut state, 0.5, MotionPolicy::normal());
+        assert_eq!(done, WidgetTickOutcome::repaint_once());
+        assert!(!state.is_copied());
+        assert_eq!(state.remaining_ms(), 0);
+    }
+
+    #[test]
+    fn copy_button_emit_laid_out_preserves_external_copied_flag() {
+        let rect = Rect::new(0.0, 0.0, 32.0, 32.0);
+        let desc = CopyButtonDesc::new(rect).with_copied(true);
+        let state = CopyButtonState::new();
+        assert!(!state.is_copied());
+
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let out = desc.emit_laid_out(77, rect, ControlState::default(), &state, &mut text_ctx);
+        assert_eq!(out.icons.len(), 1);
+        assert_eq!(out.icons[0].source, IconSource::fluent(FluentIcon::Check));
+        assert_eq!(
+            out.primitives[0].fill_token_or_uv,
+            u32::from(Token::SUCCESS_SOFT.raw())
         );
     }
 }
