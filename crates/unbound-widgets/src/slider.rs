@@ -123,8 +123,10 @@ impl SliderTokens {
 pub struct SliderDesc {
     /// 滑块占用的行矩形。
     pub rect: Rect,
-    /// 无障碍标签。
+    /// 视觉标签（同时作为未指定 `accessible_name` 时的无障碍名称回退）。
     pub label: String,
+    /// 显式无障碍名称（当行内已有外部标题且视觉 `label` 留空时保留无障碍语义）。
+    pub accessible_name: Option<String>,
     /// 当前数值。
     pub value: f32,
     /// 最小值。
@@ -160,6 +162,7 @@ impl SliderDesc {
         Self {
             rect,
             label: label.into(),
+            accessible_name: None,
             value: value.clamp(min.min(max), max.max(min)),
             min,
             max,
@@ -186,6 +189,25 @@ impl SliderDesc {
     #[must_use]
     pub fn horizontal(value: f32, min: f32, max: f32) -> Self {
         Self::new(Rect::ZERO, "", value, min, max).with_orientation(Orientation::Horizontal)
+    }
+
+    /// 设置显式无障碍名称（视觉标签留空时仍向无障碍树暴露语义名称）。
+    #[must_use]
+    pub fn with_accessible_name(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        self.accessible_name = (!name.is_empty()).then_some(name);
+        self
+    }
+
+    /// 返回生效的无障碍名称（优先 `accessible_name`，次选 `label`）。
+    #[must_use]
+    pub fn effective_accessible_name(&self) -> &str {
+        if let Some(name) = self.accessible_name.as_deref()
+            && !name.is_empty()
+        {
+            return name;
+        }
+        &self.label
     }
 
     /// 设置步长。
@@ -656,10 +678,11 @@ pub fn emit_slider(
             })
             .with_cursor(CursorKind::Pointer)
     });
-    let a11y_label = if desc.label.is_empty() {
+    let effective = desc.effective_accessible_name();
+    let a11y_label = if effective.is_empty() {
         "Slider".to_owned()
     } else {
-        desc.label.clone()
+        effective.to_owned()
     };
     let mut a11y = A11yNode::new(Role::Slider, a11y_label, desc.rect)
         .clickable()

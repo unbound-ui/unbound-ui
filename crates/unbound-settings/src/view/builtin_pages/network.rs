@@ -251,17 +251,21 @@ pub(super) fn render_network_module(
                     );
 
                     card.custom_row(mix_key(mod_key, 0x24), |row| {
-                        row.row_start(mix_key(mod_key, 0x25), 8.0, |inputs| {
+                        row.row_wrap(mix_key(mod_key, 0x25), 8.0, |inputs| {
                             inputs.unscoped(|ui| {
-                                ui.text_input(
+                                ui.text_input_sized(
                                     SETTINGS_PROXY_HOST_INPUT_KEY,
                                     TextInputDesc::new(Rect::ZERO)
+                                        .with_accessible_name(strings.network_proxy_host_label)
                                         .placeholder(strings.network_proxy_host_label),
+                                    180.0,
                                 );
-                                ui.text_input(
+                                ui.text_input_sized(
                                     SETTINGS_PROXY_PORT_INPUT_KEY,
                                     TextInputDesc::new(Rect::ZERO)
+                                        .with_accessible_name(strings.network_proxy_port_label)
                                         .placeholder(strings.network_proxy_port_label),
+                                    96.0,
                                 );
                                 ui.button_action(
                                     encode_action_key(KIND_NETWORK_APPLY_PROXY_TEXT, 0),
@@ -356,75 +360,73 @@ pub(super) fn render_network_module(
                         strings.network_mirrors_section,
                         "",
                         hl("network.mirrors"),
-                        |right, _| {
-                            right.row_start(mix_key(mod_key, 0x32), 6.0, |btns| {
-                                btns.unscoped(|ui| {
-                                    let presets = MirrorRuleView::multi_source_presets();
-                                    let preset_labels: Vec<String> =
-                                        presets.iter().map(|p| p.label.to_owned()).collect();
-                                    let preset_desc = SelectDesc::new(Rect::ZERO, preset_labels);
-                                    let base_net_preset = net.clone();
-                                    ui.select_action(
-                                        SETTINGS_SELECT_MIRROR_PRESET_KEY,
-                                        preset_desc,
-                                        move |idx| {
-                                            let mut draft = base_net_preset.clone();
-                                            if let Some(preset) = presets.get(idx) {
-                                                draft.add_mirror_rule_from_preset(preset);
-                                                draft.is_dirty = true;
-                                            }
-                                            SettingsEvent::NetworkSettingsDraftChanged(draft)
-                                        },
-                                    );
-
-                                    let mut next_draft = net.clone();
-                                    next_draft.add_common_source_skeleton(
-                                        format!(
-                                            "Mirror Rule #{}",
-                                            next_draft.mirror_rules.len() + 1
-                                        ),
-                                        vec![
-                                            "github.com".to_owned(),
-                                            "objects.githubusercontent.com".to_owned(),
-                                        ],
-                                    );
-                                    next_draft.is_dirty = true;
-                                    ui.button_action(
-                                        encode_action_key(KIND_NETWORK_ADD_SKELETON, 0),
-                                        ButtonDesc::label(strings.network_mirrors_add_skeleton)
-                                            .variant(ButtonVariant::Secondary)
-                                            .size(ButtonSize::Sm)
-                                            .shell_icon(FluentIcon::Plus),
-                                        SettingsEvent::NetworkSettingsDraftChanged(next_draft),
-                                    );
-                                    ui.button_action(
-                                        encode_action_key(KIND_NETWORK_PROBE_ALL, 0),
-                                        ButtonDesc::label(strings.network_mirrors_probe_all)
-                                            .variant(ButtonVariant::Secondary)
-                                            .size(ButtonSize::Sm)
-                                            .with_loading(net.probing_all),
-                                        SettingsEvent::NetworkProbeMirrorsRequested,
-                                    );
-                                    ui.button_action(
-                                        encode_action_key(KIND_NETWORK_SORT_LATENCY, 0),
-                                        ButtonDesc::label(strings.network_mirrors_sort_latency)
-                                            .variant(ButtonVariant::Subtle)
-                                            .size(ButtonSize::Sm)
-                                            .shell_icon(FluentIcon::Sort),
-                                        SettingsEvent::MirrorRulesSortedByLatency,
-                                    );
-                                    ui.button_action(
-                                        encode_action_key(KIND_NETWORK_RESTORE_BUILTIN_MIRRORS, 0),
-                                        ButtonDesc::label(strings.network_mirrors_restore_builtin)
-                                            .variant(ButtonVariant::Secondary)
-                                            .size(ButtonSize::Sm)
-                                            .shell_icon(FluentIcon::Restore),
-                                        SettingsEvent::NetworkRestoreBuiltinMirrorsRequested,
-                                    );
-                                });
-                            });
-                        },
+                        |_, _| {},
                     );
+                    card.custom_row(mix_key(mod_key, 0x31_0001), |row| {
+                        row.row_wrap(mix_key(mod_key, 0x32), 6.0, |btns| {
+                            btns.unscoped(|ui| {
+                                let presets = MirrorRuleView::multi_source_presets();
+                                let preset_labels: Vec<String> =
+                                    presets.iter().map(|p| p.label.to_owned()).collect();
+                                let preset_desc = SelectDesc::new(Rect::ZERO, preset_labels);
+                                let base_net_preset = net.clone();
+                                ui.select_action(
+                                    SETTINGS_SELECT_MIRROR_PRESET_KEY,
+                                    preset_desc,
+                                    move |idx| {
+                                        let mut draft = base_net_preset.clone();
+                                        if let Some(preset) = presets.get(idx) {
+                                            draft.add_mirror_rule_from_preset(preset);
+                                            draft.is_dirty = true;
+                                        }
+                                        SettingsEvent::NetworkSettingsDraftChanged(draft)
+                                    },
+                                );
+
+                                let mut next_draft = net.clone();
+                                next_draft.add_common_source_skeleton(
+                                    format!("Mirror Rule #{}", next_draft.mirror_rules.len() + 1),
+                                    vec![
+                                        "github.com".to_owned(),
+                                        "objects.githubusercontent.com".to_owned(),
+                                    ],
+                                );
+                                next_draft.is_dirty = true;
+                                ui.button_action(
+                                    encode_action_key(KIND_NETWORK_ADD_SKELETON, 0),
+                                    ButtonDesc::label(strings.network_mirrors_add_skeleton)
+                                        .variant(ButtonVariant::Secondary)
+                                        .size(ButtonSize::Sm)
+                                        .shell_icon(FluentIcon::Plus),
+                                    SettingsEvent::NetworkSettingsDraftChanged(next_draft),
+                                );
+                                ui.button_action(
+                                    encode_action_key(KIND_NETWORK_PROBE_ALL, 0),
+                                    ButtonDesc::label(strings.network_mirrors_probe_all)
+                                        .variant(ButtonVariant::Secondary)
+                                        .size(ButtonSize::Sm)
+                                        .with_loading(net.probing_all),
+                                    SettingsEvent::NetworkProbeMirrorsRequested,
+                                );
+                                ui.button_action(
+                                    encode_action_key(KIND_NETWORK_SORT_LATENCY, 0),
+                                    ButtonDesc::label(strings.network_mirrors_sort_latency)
+                                        .variant(ButtonVariant::Subtle)
+                                        .size(ButtonSize::Sm)
+                                        .shell_icon(FluentIcon::Sort),
+                                    SettingsEvent::MirrorRulesSortedByLatency,
+                                );
+                                ui.button_action(
+                                    encode_action_key(KIND_NETWORK_RESTORE_BUILTIN_MIRRORS, 0),
+                                    ButtonDesc::label(strings.network_mirrors_restore_builtin)
+                                        .variant(ButtonVariant::Secondary)
+                                        .size(ButtonSize::Sm)
+                                        .shell_icon(FluentIcon::Restore),
+                                    SettingsEvent::NetworkRestoreBuiltinMirrorsRequested,
+                                );
+                            });
+                        });
+                    });
 
                     card.row(
                         mix_key(mod_key, 0x310),
@@ -598,7 +600,7 @@ pub(super) fn render_network_module(
                                 expanded,
                                 |header_right| {
                                     // 头卡右侧内联区：延迟/测速文案已合并进副标题管道文本，此处仅保留 6px 语义状态点 + 测速按钮 + 启用开关。
-                                    header_right.row_start(mix_key(row_key, 0x1), 8.0, |ctrls| {
+                                    header_right.row_center(mix_key(row_key, 0x1), 8.0, |ctrls| {
                                         let status_dot_token = match &rule.probe_status {
                                             MirrorProbeStatus::Reachable { latency_ms } => {
                                                 if *latency_ms < 300 {

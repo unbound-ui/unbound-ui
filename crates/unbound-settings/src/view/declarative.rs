@@ -439,10 +439,14 @@ fn render_declarative_primary_control(
                 1.0
             };
             let formatted = format_value_with_unit(raw, def.value_type, unit.as_deref());
-            let slider_desc = SliderDesc::new(Rect::ZERO, title, raw as f32, lo as f32, hi as f32)
+            // 行内已有卡片主标题：滑块视觉标签留空（保持 32px 标准高度且不重复渲染标题），
+            // 通过 `with_accessible_name(title)` 保留完整无障碍名称。
+            let slider_desc = SliderDesc::new(Rect::ZERO, "", raw as f32, lo as f32, hi as f32)
+                .with_accessible_name(title)
                 .with_step(safe_step.max(f64::EPSILON) as f32);
             let mut slider_box = RawNodeDesc::container().row().width(Dim::px(160.0));
-            slider_box.flex_shrink = 0.0;
+            slider_box.min_width = Dim::px(0.0);
+            slider_box.flex_shrink = 1.0;
             row.text_muted(
                 mix_key(ctrl_key, 0x511d_0001),
                 formatted,
@@ -473,68 +477,41 @@ fn render_declarative_primary_control(
             let inc_key = declarative_number_inc_key(&def.id);
 
             row.unscoped(|ui| {
-                ui.button_action(
+                ui.number_stepper(
+                    mix_key(ctrl_key, 0x4e75_0001),
                     dec_key,
-                    ButtonDesc::label("-")
-                        .variant(ButtonVariant::Secondary)
-                        .size(ButtonSize::Sm),
+                    ctrl_key,
+                    inc_key,
+                    TextInputDesc::new(Rect::ZERO)
+                        .with_accessible_name(title)
+                        .with_placeholder(format_number_for_type(raw, def.value_type)),
+                    84.0,
                     SettingsEvent::DeclarativeValueChanged {
                         key: def.id.clone(),
                         value: number_to_json_value(dec_next, def.value_type),
                     },
-                );
-            });
-            let mut input_box = RawNodeDesc::container().row().width(Dim::px(84.0));
-            input_box.flex_shrink = 0.0;
-            row.container(mix_key(ctrl_key, 0x4e75_0001), input_box, |box_ui| {
-                box_ui.unscoped(|ui| {
-                    ui.text_input(
-                        ctrl_key,
-                        TextInputDesc::new(Rect::ZERO)
-                            .with_label(title)
-                            .with_placeholder(format_number_for_type(raw, def.value_type)),
-                    );
-                });
-            });
-            row.unscoped(|ui| {
-                ui.button_action(
-                    inc_key,
-                    ButtonDesc::label("+")
-                        .variant(ButtonVariant::Secondary)
-                        .size(ButtonSize::Sm),
                     SettingsEvent::DeclarativeValueChanged {
                         key: def.id.clone(),
                         value: number_to_json_value(inc_next, def.value_type),
                     },
+                    unit.as_deref(),
                 );
             });
-            if let Some(u) = unit
-                && !u.is_empty()
-            {
-                row.text_muted(
-                    mix_key(ctrl_key, 0x4e75_0002),
-                    u.as_str(),
-                    typography::font_size::CAPTION,
-                );
-            }
         }
         ControlSpec::TextInput { placeholder } => {
             let ph = placeholder
                 .as_ref()
                 .map(|p| p.resolve_tag(bcp47))
                 .unwrap_or("");
-            let mut input_box = RawNodeDesc::container().row().width(Dim::px(220.0));
-            input_box.flex_shrink = 0.0;
-            row.container(mix_key(ctrl_key, 0x7e47_0001), input_box, |box_ui| {
-                box_ui.unscoped(|ui| {
-                    ui.text_input(
-                        ctrl_key,
-                        TextInputDesc::new(Rect::ZERO)
-                            .with_label(title)
-                            .with_placeholder(ph)
-                            .clearable(true),
-                    );
-                });
+            row.unscoped(|ui| {
+                ui.text_input_sized(
+                    ctrl_key,
+                    TextInputDesc::new(Rect::ZERO)
+                        .with_accessible_name(title)
+                        .with_placeholder(ph)
+                        .clearable(true),
+                    220.0,
+                );
             });
         }
         ControlSpec::SecretInput { placeholder } => {
@@ -542,18 +519,15 @@ fn render_declarative_primary_control(
                 .as_ref()
                 .map(|p| p.resolve_tag(bcp47))
                 .unwrap_or("");
-            let mut input_box = RawNodeDesc::container().row().width(Dim::px(220.0));
-            input_box.flex_shrink = 0.0;
-            row.container(mix_key(ctrl_key, 0x5ec2_0001), input_box, |box_ui| {
-                box_ui.unscoped(|ui| {
-                    ui.text_input(
-                        ctrl_key,
-                        TextInputDesc::new(Rect::ZERO)
-                            .with_label(title)
-                            .with_placeholder(ph)
-                            .password(true),
-                    );
-                });
+            row.unscoped(|ui| {
+                ui.text_input_sized(
+                    ctrl_key,
+                    TextInputDesc::new(Rect::ZERO)
+                        .with_accessible_name(title)
+                        .with_placeholder(ph)
+                        .password(true),
+                    220.0,
+                );
             });
         }
         ControlSpec::ColorPicker => {
@@ -565,17 +539,14 @@ fn render_declarative_primary_control(
                     HexColorSwatchWidget::new(rgb, 24.0, false, title),
                 );
             });
-            let mut input_box = RawNodeDesc::container().row().width(Dim::px(110.0));
-            input_box.flex_shrink = 0.0;
-            row.container(mix_key(ctrl_key, 0xC010_0002), input_box, |box_ui| {
-                box_ui.unscoped(|ui| {
-                    ui.text_input(
-                        ctrl_key,
-                        TextInputDesc::new(Rect::ZERO)
-                            .with_label(title)
-                            .with_placeholder("#0078D4"),
-                    );
-                });
+            row.unscoped(|ui| {
+                ui.text_input_sized(
+                    ctrl_key,
+                    TextInputDesc::new(Rect::ZERO)
+                        .with_accessible_name(title)
+                        .with_placeholder("#0078D4"),
+                    110.0,
+                );
             });
         }
         ControlSpec::PathPicker { directory } => {

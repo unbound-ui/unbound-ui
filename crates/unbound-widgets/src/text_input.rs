@@ -216,8 +216,12 @@ pub enum ValidationState {
 pub struct TextInputDesc {
     /// 输入框矩形。
     pub rect: Rect,
-    /// 无障碍标签（为空时回退到占位文本）。
+    /// 历史无障碍标签字段（兼容旧调用点；永不写入或覆盖文本缓冲区）。
     pub label: String,
+    /// 显式无障碍名称（优先级高于 `label` 与 `placeholder`；永不写入文本缓冲区）。
+    pub accessible_name: Option<String>,
+    /// 显式受控文本值（仅在 `Some(...)` 时初始化并每帧同步到 `TextEditState`）。
+    pub controlled_value: Option<String>,
     /// 缓冲区为空时显示的占位文本。
     pub placeholder: String,
     /// 禁用交互与聚焦。
@@ -255,6 +259,8 @@ impl TextInputDesc {
         Self {
             rect,
             label: String::new(),
+            accessible_name: None,
+            controlled_value: None,
             placeholder: String::new(),
             disabled: false,
             read_only: false,
@@ -293,7 +299,39 @@ impl TextInputDesc {
         self
     }
 
-    /// 设置无障碍标签。
+    /// 设置无障碍名称（仅用于无障碍树与语义标识，永不写入或覆盖输入缓冲区）。
+    #[must_use]
+    pub fn with_accessible_name(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        self.accessible_name = (!name.is_empty()).then_some(name);
+        self
+    }
+
+    /// 设置显式受控文本值（每帧同步到 `TextEditState` 文本缓冲区）。
+    #[must_use]
+    pub fn with_value(mut self, value: impl Into<String>) -> Self {
+        self.controlled_value = Some(value.into());
+        self
+    }
+
+    /// 返回当前生效的无障碍名称（优先 `accessible_name`，次选 `label`，最后回退到 `placeholder`）。
+    #[must_use]
+    pub fn effective_accessible_name(&self) -> &str {
+        if let Some(name) = self.accessible_name.as_deref()
+            && !name.is_empty()
+        {
+            return name;
+        }
+        if !self.label.is_empty() {
+            return &self.label;
+        }
+        &self.placeholder
+    }
+
+    /// 设置无障碍标签（仅用于无障碍语义，永不写入文本缓冲区）。
+    #[deprecated(
+        note = "use with_accessible_name() for accessibility labels or with_value() / TextInputDesc::text() for controlled text"
+    )]
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
@@ -432,11 +470,7 @@ impl TextInputDesc {
     }
 
     fn accessible_label(&self) -> String {
-        if self.label.is_empty() {
-            self.placeholder.clone()
-        } else {
-            self.label.clone()
-        }
+        self.effective_accessible_name().to_owned()
     }
 }
 

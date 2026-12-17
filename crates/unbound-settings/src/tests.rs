@@ -9429,10 +9429,7 @@ fn builtin_settings_modules_pass_headless_layout_invariants() {
         BuiltinSettingsModule, NoopSettingsHooks, SettingsModuleId, SettingsRegistry,
         SettingsViewConfig, SettingsViewState, render_settings_view,
     };
-    use unbound_app::testing::{
-        LayoutInvariantConfig, assert_headless_layout_invariants,
-        assert_headless_layout_invariants_with_config,
-    };
+    use unbound_app::testing::assert_headless_layout_invariants;
     use unbound_app::{
         AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, Locale,
     };
@@ -9512,17 +9509,7 @@ fn builtin_settings_modules_pass_headless_layout_invariants() {
             Vec2::new(1440.0, 1400.0),
         );
         let _ = rt.frame(0.0);
-        if module == BuiltinSettingsModule::Network {
-            assert_headless_layout_invariants_with_config(
-                &rt,
-                LayoutInvariantConfig {
-                    check_card_right_overflow: false,
-                    ..LayoutInvariantConfig::default()
-                },
-            );
-        } else {
-            assert_headless_layout_invariants(&rt);
-        }
+        assert_headless_layout_invariants(&rt);
     }
 }
 
@@ -9675,4 +9662,147 @@ fn soft_restart_revert_requested_event_restores_non_default_baseline() {
         Some(json!("portable"))
     );
     assert_eq!(store.get_value("engine.hw_decode"), Some(Value::Bool(true)));
+}
+
+#[test]
+fn declarative_mcp_controls_preserve_values_no_dirty_pollution_and_pass_layout_invariants() {
+    use super::view::declarative::{
+        render_declarative_module_definitions, sync_declarative_controls_from_store,
+        sync_declarative_inputs_to_store,
+    };
+    use super::view::keys::{
+        declarative_control_key, declarative_number_dec_key, declarative_number_inc_key,
+    };
+    use super::{
+        BuiltinSettingsModule, NoopSettingsHooks, SettingsModuleId, SettingsViewConfig,
+        SettingsViewState,
+    };
+    use serde_json::json;
+    use unbound_app::testing::assert_headless_layout_invariants;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, Locale,
+    };
+    use unbound_math::Vec2;
+    use unbound_settings_core::{ControlSpec, SettingDefinition, SettingValueType, SettingsStore};
+
+    const ROOT_KEY: u64 = 0x5E77_A205;
+
+    struct DeclarativeRegressionApp;
+
+    impl Application for DeclarativeRegressionApp {
+        type State = (SettingsStore, SettingsViewState);
+
+        fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+            let mut store = SettingsStore::new();
+            // 注册一个声明式 Slider 以同步验证不重复渲染标题且高度保持 32px。
+            store.register_definition(SettingDefinition::new(
+                "mcp.max_concurrency",
+                "mcp",
+                SettingValueType::Int,
+                json!(4),
+                "MCP Max Concurrency",
+                ControlSpec::Slider {
+                    min: 1.0,
+                    max: 16.0,
+                    step: 1.0,
+                    unit: Some("req".to_owned()),
+                },
+            ));
+            store.mark_clean();
+            let mut vs = SettingsViewState {
+                active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Mcp),
+                ..Default::default()
+            };
+            sync_declarative_controls_from_store(ctx, &store, &mut vs);
+            (store, vs)
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let mut hooks = NoopSettingsHooks;
+            ui.settings_page(ROOT_KEY, |page| {
+                render_declarative_module_definitions(
+                    page, ROOT_KEY, "mcp", None, false, &cfg, &state.0, &state.1, &mut hooks,
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(DeclarativeRegressionApp, Vec2::new(640.0, 900.0));
+    let _ = rt.frame(0.0);
+    // 再渲染一帧验证 sync_state 不会用标题覆盖数值或空密码框。
+    let _ = rt.frame(0.016);
+
+    let port_key = declarative_control_key("mcp.port");
+    let port_dec_key = declarative_number_dec_key("mcp.port");
+    let port_inc_key = declarative_number_inc_key("mcp.port");
+    let token_key = declarative_control_key("mcp.bearer_token");
+    let slider_key = declarative_control_key("mcp.max_concurrency");
+
+    assert_eq!(
+        rt.context().text_input_value(port_key).as_deref(),
+        Some("18420"),
+        "MCP Listen Port must display numeric value 18420 instead of accessible label"
+    );
+    assert_eq!(
+        rt.context().text_input_value(token_key).as_deref(),
+        Some(""),
+        "MCP Bearer Token with empty default must remain empty"
+    );
+
+    // 验证同步回写 SettingsStore 不会误标脏态。
+    let mut store_copy = SettingsStore::new();
+    store_copy.register_definition(SettingDefinition::new(
+        "mcp.max_concurrency",
+        "mcp",
+        SettingValueType::Int,
+        json!(4),
+        "MCP Max Concurrency",
+        ControlSpec::Slider {
+            min: 1.0,
+            max: 16.0,
+            step: 1.0,
+            unit: Some("req".to_owned()),
+        },
+    ));
+    store_copy.mark_clean();
+    let mut vs_copy = rt.state().1.clone();
+    let emitted = sync_declarative_inputs_to_store(rt.context(), &mut store_copy, &mut vs_copy);
+    assert!(
+        emitted.is_empty(),
+        "untouched declarative inputs must not emit spurious change events: {emitted:?}"
+    );
+    assert!(
+        !store_copy.is_dirty(),
+        "empty SecretInput/TextInput must not pollute SettingsStore dirty state"
+    );
+
+    // 验证步进器 - / input / + 零重叠。
+    let dec_r = rt.widget_rect(port_dec_key).expect("port dec rect");
+    let inp_r = rt.widget_rect(port_key).expect("port input rect");
+    let inc_r = rt.widget_rect(port_inc_key).expect("port inc rect");
+    assert!(
+        dec_r.max().x <= inp_r.origin.x + 0.5 && inp_r.max().x <= inc_r.origin.x + 0.5,
+        "number stepper controls must not overlap: dec={dec_r:?}, inp={inp_r:?}, inc={inc_r:?}"
+    );
+
+    // 验证 Slider 不重复渲染主标题，保持 32px 标准高度而非 44px。
+    let slider_r = rt.widget_rect(slider_key).expect("slider rect");
+    assert!(
+        (slider_r.height() - unbound_theme::typography::geometry::INPUT_HEIGHT).abs() < 1.0,
+        "declarative Slider must use unlabeled INPUT_HEIGHT (32px), got {:?}",
+        slider_r
+    );
+
+    // 640px 窄视口全量无头布局不变量必须零违例。
+    assert_headless_layout_invariants(&rt);
 }

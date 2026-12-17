@@ -1033,9 +1033,17 @@ impl SliderDesc {
 
 impl TextInputDesc {
     /// 创建以 `initial_text` 初始化的无 Rect 文本输入框。
+    ///
+    /// 当 `initial_text` 非空时作为显式受控值同步到缓冲区；传空串时保持非受控空输入框，
+    /// 允许用户自由键入而不会被每帧清空。
     #[must_use]
     pub fn text(initial_text: impl Into<String>) -> Self {
-        Self::new(Rect::ZERO).with_label(initial_text)
+        let text = initial_text.into();
+        let mut desc = Self::new(Rect::ZERO);
+        if !text.is_empty() {
+            desc.controlled_value = Some(text);
+        }
+        desc
     }
 
     /// 设置占位文本。
@@ -1044,10 +1052,11 @@ impl TextInputDesc {
         self.with_placeholder(placeholder)
     }
 
-    /// 设置无障碍标签。
+    /// 设置无障碍标签（永不写入文本缓冲区）。
+    #[deprecated(note = "use with_accessible_name() for accessibility labels")]
     #[must_use]
     pub fn label(self, label: impl Into<String>) -> Self {
-        self.with_label(label)
+        self.with_accessible_name(label)
     }
 
     /// 设置文本水平对齐方式（例如窄页码输入框使用 [`AlignX::Center`]）。
@@ -1787,16 +1796,17 @@ impl UiWidget for TextInputDesc {
     type State = TextEditState;
 
     fn initial_state(&self) -> Self::State {
-        if self.label.is_empty() {
-            TextEditState::new()
-        } else {
-            TextEditState::with_text(&self.label)
+        match self.controlled_value.as_deref() {
+            Some(value) if !value.is_empty() => TextEditState::with_text(value),
+            _ => TextEditState::new(),
         }
     }
 
     fn sync_state(&self, state: &mut Self::State) {
-        if !self.label.is_empty() && state.text() != self.label {
-            state.set_text_preserving_cursor(&self.label);
+        if let Some(value) = self.controlled_value.as_deref()
+            && state.text() != value
+        {
+            state.set_text_preserving_cursor(value);
         }
     }
 
@@ -1804,11 +1814,11 @@ impl UiWidget for TextInputDesc {
         let width = if self.rect.width() > 0.0 {
             self.rect.width()
         } else {
-            let sample = if !self.label.is_empty() {
-                self.label.as_str()
-            } else {
-                self.placeholder.as_str()
-            };
+            let sample = self
+                .controlled_value
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(self.placeholder.as_str());
             let measured = text_ctx.measure_line(sample, self.font_size, 400);
             (measured.x + 28.0).max(160.0)
         };
@@ -10929,7 +10939,7 @@ mod tests {
 
         // 显式传入窄宽度时，intrinsic_size 必须尊重 rect.width()，不得强抬至 160.0。
         let narrow = TextInputDesc::new(Rect::new(0.0, 0.0, 52.0, 28.0))
-            .with_label("12")
+            .with_accessible_name("Page number")
             .with_text_align(AlignX::Center);
         let narrow_size = narrow.intrinsic_size(&mut ctx);
         assert!((narrow_size.x - 52.0).abs() < 1e-4);
@@ -10945,6 +10955,46 @@ mod tests {
         let out = narrow.emit_laid_out(40, rect, ControlState::default(), &empty_state, &mut ctx);
         // primitives[4] 为光标槽位，空态居中时位于中心 x = 26.0。
         assert!((out.primitives[4].local_pos[0] - 26.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn text_input_accessible_name_never_pollutes_buffer_while_controlled_value_syncs() {
+        let a11y_only = TextInputDesc::new(Rect::ZERO)
+            .with_accessible_name("MCP Listen Port")
+            .with_placeholder("18420");
+        assert_eq!(a11y_only.effective_accessible_name(), "MCP Listen Port");
+
+        let mut state = a11y_only.initial_state();
+        assert_eq!(state.text(), "");
+
+        state.set_text_preserving_cursor("18420");
+        a11y_only.sync_state(&mut state);
+        assert_eq!(
+            state.text(),
+            "18420",
+            "accessible_name must never overwrite existing TextEditState buffer"
+        );
+
+        #[allow(deprecated)]
+        let legacy_label = TextInputDesc::new(Rect::ZERO).with_label("MCP Bearer Token");
+        assert_eq!(legacy_label.effective_accessible_name(), "MCP Bearer Token");
+        let mut legacy_state = legacy_label.initial_state();
+        assert_eq!(legacy_state.text(), "");
+        legacy_label.sync_state(&mut legacy_state);
+        assert_eq!(
+            legacy_state.text(),
+            "",
+            "legacy with_label must never pollute empty TextEditState buffer"
+        );
+
+        let controlled = TextInputDesc::new(Rect::ZERO)
+            .with_accessible_name("Host")
+            .with_value("127.0.0.1");
+        let mut controlled_state = controlled.initial_state();
+        assert_eq!(controlled_state.text(), "127.0.0.1");
+        controlled_state.set_text_preserving_cursor("0.0.0.0");
+        controlled.sync_state(&mut controlled_state);
+        assert_eq!(controlled_state.text(), "127.0.0.1");
     }
 
     #[test]
