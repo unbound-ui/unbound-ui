@@ -3747,8 +3747,7 @@ pub(super) fn emit_toolbar_dropdown_list_with_enabled(
             mi
         })
         .collect();
-    let desc = MenuDesc::new(menu_rect, menu_items)
-        .with_item_height(DROPDOWN_ITEM_H);
+    let desc = MenuDesc::new(menu_rect, menu_items).with_item_height(DROPDOWN_ITEM_H);
     let label_inset_x = desc.label_inset_x();
     let mut state = MenuState::default();
     let mut row_glyphs: Vec<Vec<GlyphQuad>> = Vec::with_capacity(items.len());
@@ -6746,8 +6745,7 @@ pub(super) fn emit_context_menu(
     };
     let menu_rect = Rect::new(ax.clamp(4.0, max_x), ay.clamp(4.0, max_y), menu_w, menu_h);
 
-    let desc = MenuDesc::new(menu_rect, menu_items)
-        .with_item_height(CONTEXT_MENU_ITEM_H);
+    let desc = MenuDesc::new(menu_rect, menu_items).with_item_height(CONTEXT_MENU_ITEM_H);
     let label_inset_x = desc.label_inset_x();
     let mut state = MenuState::default();
     if let Some(hov) = menu.hovered_index

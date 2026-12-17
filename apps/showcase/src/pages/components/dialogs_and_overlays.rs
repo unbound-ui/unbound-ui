@@ -15,10 +15,9 @@ use unbound_widgets::{
     AlertDialogDesc, HoverCardDesc, ModalDesc, NoticeAction, NoticeAnchor, NoticeControlStates,
     NoticeEntry, NoticeGlyphSet, NoticeRenderOptions, NoticeStackLayout, NotificationHistoryStore,
     OverlayElevationTier, Placement, PopconfirmDesc, PopoverDesc, Severity, SplashScreenDesc,
-    StackedNotificationsBehaviorDesc, SurfaceChrome, TeachingTipDesc, TeachingTipTail,
-    TooltipDesc, TourDesc, TransitionHelperDesc, WINUI_DISABLED_OPACITY, WidgetCatalogId,
-    WidgetOutput, emit_alert_dialog, emit_hover_card, emit_modal, emit_notice, emit_popconfirm,
-    emit_popover,
+    StackedNotificationsBehaviorDesc, SurfaceChrome, TeachingTipDesc, TeachingTipTail, TooltipDesc,
+    TourDesc, TransitionHelperDesc, WINUI_DISABLED_OPACITY, WidgetCatalogId, WidgetOutput,
+    emit_alert_dialog, emit_hover_card, emit_modal, emit_notice, emit_popconfirm, emit_popover,
     emit_splash_screen_with_shaper, emit_stacked_notifications_behavior_with_shaper,
     emit_teaching_tip, emit_tour, emit_transition_helper_with_shaper, layout_notice_card,
     measure_notice_size,
@@ -1811,7 +1810,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 ctx.canvas
                     .shape("Quick Inspector", Vec2::new(inner_x, title_y + 4.0), 14.0);
             let body = format!("Unanchored overlay surface • z-index {z_val:.0}");
-            let body_g = ctx.canvas.shape(&body, Vec2::new(inner_x, divider_y + 8.0), 13.0);
+            let body_g = ctx
+                .canvas
+                .shape(&body, Vec2::new(inner_x, divider_y + 8.0), 13.0);
             push_glyphs(&mut out, &title_g, title_color, desc.z.saturating_add(2));
             push_glyphs(&mut out, &body_g, body_color, desc.z.saturating_add(2));
             ctx.canvas.widget_output(id, node, &out);

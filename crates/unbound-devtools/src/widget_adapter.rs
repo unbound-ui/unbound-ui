@@ -1445,7 +1445,9 @@ mod tests {
     #[test]
     fn adapter_resolves_overlay_surface_chrome_according_to_surface_context() {
         use unbound_theme::ThemeKind;
-        use unbound_widgets::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceStyle};
+        use unbound_widgets::surface_chrome::{
+            OverlayElevationTier, SurfaceChrome, SurfaceContext, SurfaceStyle,
+        };
 
         let rect = Rect::new(10.0, 10.0, 160.0, 96.0);
         for (theme, style, sys_tx, expected_token, expected_opacity) in [

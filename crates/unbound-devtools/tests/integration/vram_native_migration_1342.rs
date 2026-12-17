@@ -313,13 +313,10 @@ fn vram_dropdown_menus_are_native_opaque_overlays_with_zero_unmaterialized_surfa
         devtools_vram_category_option_key(Some(VramCategory::ImageAtlas))
     ));
     assert!(
-        out_cat
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.fill_token_or_uv == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
-                && !prim_has_direct_rgba(p)
-                && (p.opacity() - 0.38).abs() < 0.01),
+        out_cat.output.primitives.iter().any(|p| p.fill_token_or_uv
+            == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
+            && !prim_has_direct_rgba(p)
+            && (p.opacity() - 0.38).abs() < 0.01),
         "category dropdown must emit SurfaceChrome::overlay background"
     );
 
@@ -334,13 +331,10 @@ fn vram_dropdown_menus_are_native_opaque_overlays_with_zero_unmaterialized_surfa
         devtools_vram_sort_column_key(VramSortBy::Bytes)
     ));
     assert!(
-        out_sort
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.fill_token_or_uv == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
-                && !prim_has_direct_rgba(p)
-                && (p.opacity() - 0.38).abs() < 0.01),
+        out_sort.output.primitives.iter().any(|p| p.fill_token_or_uv
+            == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
+            && !prim_has_direct_rgba(p)
+            && (p.opacity() - 0.38).abs() < 0.01),
         "sort dropdown must emit SurfaceChrome::overlay background"
     );
 
@@ -357,13 +351,10 @@ fn vram_dropdown_menus_are_native_opaque_overlays_with_zero_unmaterialized_surfa
         devtools_vram_channel_key(VramChannelFilter::Rgba)
     ));
     assert!(
-        out_ch
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.fill_token_or_uv == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
-                && !prim_has_direct_rgba(p)
-                && (p.opacity() - 0.38).abs() < 0.01),
+        out_ch.output.primitives.iter().any(|p| p.fill_token_or_uv
+            == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
+            && !prim_has_direct_rgba(p)
+            && (p.opacity() - 0.38).abs() < 0.01),
         "channel dropdown must emit SurfaceChrome::overlay background"
     );
 }

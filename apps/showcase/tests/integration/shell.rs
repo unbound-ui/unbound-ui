@@ -5231,7 +5231,10 @@ fn showcase_overlays_use_official_primitives_z_bands_and_ordered_escape() {
     app.state.demo.dropdown_open = true;
     app.rebuild(VIEWPORT);
     assert!(app.emitted_widgets.contains(&WidgetCatalogId::MenuFlyout));
-    assert!(app.emitted_widgets.contains(&WidgetCatalogId::ContentDialog));
+    assert!(
+        app.emitted_widgets
+            .contains(&WidgetCatalogId::ContentDialog)
+    );
 
     let page_idx = PageId::Overlays.index() as u8;
     let menu_item_node = target::id(Target::Demo(page_idx, 0, 10));
@@ -5258,11 +5261,17 @@ fn showcase_overlays_use_official_primitives_z_bands_and_ordered_escape() {
     );
 
     // 第一次 Esc 关闭顶层下拉菜单，保留模态框。
-    app.key(&PlatformKey::Named("Escape".to_string()), Modifiers::default());
+    app.key(
+        &PlatformKey::Named("Escape".to_string()),
+        Modifiers::default(),
+    );
     assert!(!app.state.demo.dropdown_open);
     assert!(app.state.demo.modal_open);
 
     // 第二次 Esc 关闭模态框。
-    app.key(&PlatformKey::Named("Escape".to_string()), Modifiers::default());
+    app.key(
+        &PlatformKey::Named("Escape".to_string()),
+        Modifiers::default(),
+    );
     assert!(!app.state.demo.modal_open);
 }

@@ -4229,7 +4229,12 @@ fn emit_case(
             // 迁移自已弃用的非锚定浮层描述符至官方 `PopoverDesc` + `emit_popover`（经 `SurfaceChrome::overlay` 解析）。
             let target = Rect::new(rect.origin.x, rect.origin.y, 200.0, 68.0);
             let anchor = Rect::new(target.origin.x, target.origin.y, target.width(), 0.0);
-            let viewport = Rect::new(target.origin.x, target.origin.y, target.width(), target.height());
+            let viewport = Rect::new(
+                target.origin.x,
+                target.origin.y,
+                target.width(),
+                target.height(),
+            );
             let mut desc = unbound_widgets::PopoverDesc::new(anchor, viewport, target.size);
             desc.placement = unbound_widgets::Placement::BottomStart;
             desc.z = 200;
@@ -4280,8 +4285,12 @@ fn emit_case(
                 divider_color,
                 desc.z.saturating_add(1),
             ));
-            let title_quads =
-                shape_at(text_ctx, "Popup Surface", Vec2::new(inner_x, title_y + 4.0), 14.0);
+            let title_quads = shape_at(
+                text_ctx,
+                "Popup Surface",
+                Vec2::new(inner_x, title_y + 4.0),
+                14.0,
+            );
             primitive::glyphs(
                 &title_quads,
                 title_color,

@@ -2252,11 +2252,13 @@ mod tests {
         canvas.shadow(rect, 8.0, 20.0);
 
         assert!(!canvas.scene.primitives.is_empty());
-        assert!(canvas
-            .scene
-            .primitives
-            .iter()
-            .all(|p| p.prim_type() != unbound_gpu::data::PrimType::Shadow));
+        assert!(
+            canvas
+                .scene
+                .primitives
+                .iter()
+                .all(|p| p.prim_type() != unbound_gpu::data::PrimType::Shadow)
+        );
         assert_eq!(
             Canvas::elevation_tier_for_blur(8.0),
             unbound_theme::OverlayElevationTier::Tooltip
@@ -2282,8 +2284,8 @@ mod tests {
     #[test]
     fn overlay_surfaces_partition_by_z_band_and_tooltip_coexists() {
         use unbound_abi::ZBand;
-        use unbound_widgets::overlay::OverlayKind;
         use unbound_widgets::OverlaySurface;
+        use unbound_widgets::overlay::OverlayKind;
 
         let mut scene = Gallery::new();
         let mut labels = Labels::new();
@@ -2291,10 +2293,8 @@ mod tests {
         let mut canvas = canvas(&mut scene, &mut labels, &palette);
 
         let mut out = WidgetOutput::default();
-        out.overlays.push(OverlaySurface::menu(
-            1,
-            Rect::new(10.0, 10.0, 100.0, 80.0),
-        ));
+        out.overlays
+            .push(OverlaySurface::menu(1, Rect::new(10.0, 10.0, 100.0, 80.0)));
         out.overlays.push(OverlaySurface::modal(
             2,
             Rect::new(40.0, 40.0, 200.0, 120.0),
@@ -2307,18 +2307,9 @@ mod tests {
 
         let finished = canvas.finish();
         assert_eq!(finished.overlay_entries.len(), 3);
-        assert_eq!(
-            Canvas::overlay_z_band(OverlayKind::Menu),
-            ZBand::Popup
-        );
-        assert_eq!(
-            Canvas::overlay_z_band(OverlayKind::Modal),
-            ZBand::Modal
-        );
-        assert_eq!(
-            Canvas::overlay_z_band(OverlayKind::Tooltip),
-            ZBand::TopMost
-        );
+        assert_eq!(Canvas::overlay_z_band(OverlayKind::Menu), ZBand::Popup);
+        assert_eq!(Canvas::overlay_z_band(OverlayKind::Modal), ZBand::Modal);
+        assert_eq!(Canvas::overlay_z_band(OverlayKind::Tooltip), ZBand::TopMost);
         let menu_z = finished.overlay_entries[0];
         let modal_z = finished.overlay_entries[1];
         let tip_z = finished.overlay_entries[2];
