@@ -1051,7 +1051,9 @@ fn run_writer_loop(shared: Arc<WorkerShared>, backend: Arc<dyn SettingsPersisten
 
         let result = backend.save_snapshot(&snapshot);
         record_write_result(&shared, snapshot.revision, result);
+        // 先于通知 flush 完成调用宿主唤醒回调，避免主线程 flush 返回时观测到尚未触发唤醒。
         shared.invoke_wake();
+        finish_in_flight_write(&shared);
     }
 }
 
@@ -1064,7 +1066,6 @@ fn record_write_result(
         Ok(g) => g,
         Err(poisoned) => poisoned.into_inner(),
     };
-    guard.in_flight = false;
     match result {
         Ok(report) => {
             guard.last_saved_revision = report.revision;
@@ -1095,6 +1096,14 @@ fn record_write_result(
                 .push_back(PersistenceEvent::SaveFailed { revision, message });
         }
     }
+}
+
+fn finish_in_flight_write(shared: &WorkerShared) {
+    let mut guard = match shared.state.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.in_flight = false;
     if guard.pending.is_none() {
         guard.flush_requested = false;
         shared.flush_done.notify_all();
