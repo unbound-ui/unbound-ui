@@ -28,6 +28,8 @@ use core::time::Duration;
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
+use unbound_anim::{MotionCategory, MotionPolicy};
+use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_icons::FluentIcon;
 use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
 use unbound_math::{Rect, RectAnchor, Vec2};
@@ -56,7 +58,9 @@ use crate::dialogs::StandardModal;
 use crate::prompt_decisions::{
     PromptDecisionError, PromptDecisionRegistry, PromptDecisionStore, PromptSuppressionScope,
 };
-use crate::{AnimationDemand, Edges, NodeId, TextStyle, ViewBuilder, mix_key};
+use crate::{
+    AnimationDemand, Edges, NodeId, PendingWidget, TextStyle, ViewBuilder, WidgetSpec, mix_key,
+};
 
 /// Default width of the right-docked Notification History drawer in logical pixels.
 pub const NOTICE_HOST_DEFAULT_DRAWER_WIDTH: f32 = 380.0;
@@ -553,8 +557,8 @@ impl ManagedNoticeCardWidget {
         &self.entry
     }
 
-    fn new(entry: NoticeEntry, exit_duration: Duration, reduced_motion: bool) -> Self {
-        let (opacity, offset_y) = compute_exit_motion(&entry, exit_duration, reduced_motion);
+    fn new(entry: NoticeEntry, exit_total_duration: Duration, motion_policy: MotionPolicy) -> Self {
+        let (opacity, offset_y) = compute_exit_motion(&entry, exit_total_duration, motion_policy);
         Self {
             entry,
             opacity,
@@ -831,20 +835,32 @@ impl UiWidget for NoticeOverflowBarWidget {
     }
 }
 
-/// Compact Fluent 2 floating host action button (used for `"Don't show again"`).
+/// 紧凑 Fluent 2 悬浮宿主操作按钮（用于 `"Don't show again"` 抑制行）。
 #[derive(Clone, Debug)]
 struct NoticeHostActionButtonWidget {
     label: String,
     min_width: f32,
     height: f32,
+    opacity: f32,
+    offset_y: f32,
+    dismissing: bool,
 }
 
 impl NoticeHostActionButtonWidget {
-    fn floating_subtle(label: impl Into<String>, height: f32) -> Self {
+    fn floating_subtle(
+        label: impl Into<String>,
+        height: f32,
+        opacity: f32,
+        offset_y: f32,
+        dismissing: bool,
+    ) -> Self {
         Self {
             label: label.into(),
             min_width: 64.0,
             height,
+            opacity: opacity.clamp(0.0, 1.0),
+            offset_y,
+            dismissing,
         }
     }
 }
@@ -868,6 +884,9 @@ impl UiWidget for NoticeHostActionButtonWidget {
         event: &WidgetInputEvent,
         _ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
+        if self.dismissing {
+            return WidgetReduceOutcome::ignored();
+        }
         if let WidgetInputEvent::PointerDown { pos, .. } = event
             && rect.contains_point(*pos)
         {
@@ -885,25 +904,35 @@ impl UiWidget for NoticeHostActionButtonWidget {
         _state: &Self::State,
         text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
+        let draw_rect = Rect::new(
+            rect.origin.x,
+            rect.origin.y + self.offset_y,
+            rect.width(),
+            rect.height(),
+        );
+        let opacity = self.opacity.clamp(0.0, 1.0);
         let shaped = text_ctx.shape_line(
             &self.label,
-            rect,
+            draw_rect,
             NOTICE_BUTTON_FONT_SIZE,
             500,
             AlignX::Center,
             AlignY::Middle,
         );
-        let mut overlay = OverlaySurface::toast(node, rect)
+        let mut overlay = OverlaySurface::toast(node, draw_rect)
             .with_clip_to_bounds(false)
             .with_surface_chrome(
-                SurfaceChrome::overlay(rect, 0)
+                SurfaceChrome::overlay(draw_rect, 0)
                     .with_node(node)
                     .with_radius(NOTICE_CONTROL_RADIUS)
                     .with_border_token(Token::CARD_BORDER)
                     .with_border_width(1.0)
-                    .with_shadow(8.0),
+                    .with_shadow(8.0)
+                    .with_opacity(opacity),
             );
-        if matches!(control.phase, PointerPhase::Hovered | PointerPhase::Pressed) {
+        if !self.dismissing
+            && matches!(control.phase, PointerPhase::Hovered | PointerPhase::Pressed)
+        {
             let tint = if control.phase == PointerPhase::Pressed {
                 Token::PRESSED
             } else {
@@ -911,7 +940,7 @@ impl UiWidget for NoticeHostActionButtonWidget {
             };
             overlay
                 .primitives
-                .push(surface(rect, NOTICE_CONTROL_RADIUS, tint, 1));
+                .push(surface(draw_rect, NOTICE_CONTROL_RADIUS, tint, 1));
         }
         if !shaped.is_empty() {
             emit_glyphs(
@@ -922,12 +951,24 @@ impl UiWidget for NoticeHostActionButtonWidget {
                 &mut overlay.payloads,
             );
         }
-        overlay
-            .hits
-            .push(HitRegion::new(node, PORTAL_LAYER, 1, rect).with_cursor(CursorKind::Pointer));
+        if opacity < 0.9999 {
+            for primitive in &mut overlay.primitives {
+                primitive.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), opacity);
+            }
+        }
+        if !self.dismissing {
+            overlay.hits.push(
+                HitRegion::new(node, PORTAL_LAYER, 1, draw_rect).with_cursor(CursorKind::Pointer),
+            );
+        }
         let mut out = WidgetOutput {
-            a11y: Some(A11yNode::new(Role::Button, self.label.clone(), rect).clickable()),
-            focusable: !control.disabled,
+            a11y: if self.dismissing {
+                None
+            } else {
+                Some(A11yNode::new(Role::Button, self.label.clone(), draw_rect).clickable())
+            },
+            focusable: !control.disabled && !self.dismissing,
             ..Default::default()
         };
         out.overlays.push(overlay);
@@ -1064,28 +1105,43 @@ impl UiWidget for NoticeHostDrawerButtonWidget {
     }
 }
 
-/// Computes exit fade opacity and vertical slide offset for a notice entry.
+/// 判定当前 ADR-0123 `MotionPolicy` 下通知退场是否应直接 `0ms` 瞬切。
+#[must_use]
+const fn notice_exit_snaps(motion_policy: MotionPolicy) -> bool {
+    !motion_policy.enabled
+        || (motion_policy.should_snap_for(MotionCategory::Movement, false)
+            && motion_policy.should_snap_for(MotionCategory::SurfaceFade, false))
+}
+
+/// 计算通知条目的退场透明度与垂直滑移偏移量（消费条目实际起始退场时长与 ADR-0123 五分类动效策略）。
 #[must_use]
 fn compute_exit_motion(
     entry: &NoticeEntry,
-    exit_duration: Duration,
-    reduced_motion: bool,
+    exit_total_duration: Duration,
+    motion_policy: MotionPolicy,
 ) -> (f32, f32) {
     if entry.lifecycle != NoticeLifecycle::Dismissing {
         return (1.0, 0.0);
     }
-    if reduced_motion || exit_duration.is_zero() {
+    let snap_move = motion_policy.should_snap_for(MotionCategory::Movement, false);
+    let snap_fade = motion_policy.should_snap_for(MotionCategory::SurfaceFade, false);
+    if !motion_policy.enabled || (snap_move && snap_fade) || exit_total_duration.is_zero() {
         return (0.0, 0.0);
     }
     let remaining_secs = entry.exit_remaining.as_secs_f32();
-    let total_secs = exit_duration.as_secs_f32().max(f32::EPSILON);
+    let total_secs = exit_total_duration.as_secs_f32().max(f32::EPSILON);
     let progress = (remaining_secs / total_secs).clamp(0.0, 1.0);
-    let slide_sign = match entry.anchor {
-        RectAnchor::TopLeft | RectAnchor::TopCenter | RectAnchor::TopRight => -1.0,
-        _ => 1.0,
+    let opacity = if snap_fade { 1.0 } else { progress };
+    let offset_y = if snap_move {
+        0.0
+    } else {
+        let slide_sign = match entry.anchor {
+            RectAnchor::TopLeft | RectAnchor::TopCenter | RectAnchor::TopRight => -1.0,
+            _ => 1.0,
+        };
+        (1.0 - progress) * NOTICE_EXIT_SLIDE_DISTANCE * slide_sign
     };
-    let offset_y = (1.0 - progress) * NOTICE_EXIT_SLIDE_DISTANCE * slide_sign;
-    (progress, offset_y)
+    (opacity, offset_y)
 }
 
 /// Returns whether `anchor` is one of the 6 supported viewport notice anchors.
@@ -1228,9 +1284,10 @@ impl ViewBuilder<'_> {
     ) -> NoticeHostOutput {
         let mut output = NoticeHostOutput::default();
 
-        let reduced_motion = self.ctx.motion_policy.reduced_motion;
+        let motion_policy = self.ctx.motion_policy;
+        let snap_exit = notice_exit_snaps(motion_policy);
         let window_focused = self.ctx.window_focused;
-        manager.set_reduced_motion(reduced_motion);
+        manager.set_reduced_motion(snap_exit);
         manager.set_window_focused(window_focused);
 
         let rt_key = self.scoped_key(notice_host_runtime_key(key));
@@ -1259,6 +1316,7 @@ impl ViewBuilder<'_> {
         let entry_snapshots: Vec<_> = manager
             .entries()
             .iter()
+            .filter(|e| !e.is_dismissing())
             .map(|e| {
                 let actions: Vec<_> = e
                     .actions
@@ -1465,6 +1523,7 @@ impl ViewBuilder<'_> {
             for entry in entries {
                 if entry.is_dismissing() {
                     any_animating = true;
+                    continue;
                 }
                 let item_key = notice_host_item_key(key, entry.id);
                 let scoped_item = self.scoped_key(item_key);
@@ -1584,19 +1643,36 @@ impl ViewBuilder<'_> {
             let summary_key_opt =
                 summary_rect.map(|_| notice_host_summary_key(key, channel, anchor));
             let suppress_label = config.suppress_label.clone();
-            let exit_duration = config.exit_duration;
+            let manager_exit_duration = manager.exit_duration();
+            let fallback_exit_duration = if manager_exit_duration.is_zero() {
+                config.exit_duration
+            } else {
+                manager_exit_duration
+            };
+            let entry_exit_durations: Vec<Duration> = render_entries
+                .iter()
+                .map(|entry| {
+                    manager
+                        .exit_total_duration(entry.id)
+                        .unwrap_or(fallback_exit_duration)
+                })
+                .collect();
 
             let overlay_node = self.overlay_layer(slot_key, overlay_entry, |ov| {
-                for (((entry, rect), card_h), expanded) in render_entries
+                for ((((entry, rect), card_h), expanded), entry_exit_duration) in render_entries
                     .iter()
                     .zip(item_rects.iter().copied())
                     .zip(card_heights.iter().copied())
                     .zip(expanded_flags.iter().copied())
+                    .zip(entry_exit_durations.iter().copied())
                 {
                     let rel_x = (rect.origin.x - stack_bounds.origin.x).max(0.0);
                     let rel_y = (rect.origin.y - stack_bounds.origin.y).max(0.0);
                     let item_key = notice_host_item_key(key, entry.id);
                     mounted_item_keys.push(item_key);
+
+                    let (opacity, offset_y) =
+                        compute_exit_motion(entry, entry_exit_duration, motion_policy);
 
                     let card_layout_desc = RawNodeDesc::container().absolute().bounds(
                         rel_x,
@@ -1604,8 +1680,11 @@ impl ViewBuilder<'_> {
                         rect.width().max(1.0),
                         card_h.max(1.0),
                     );
-                    let widget =
-                        ManagedNoticeCardWidget::new(entry.clone(), exit_duration, reduced_motion);
+                    let widget = ManagedNoticeCardWidget::new(
+                        entry.clone(),
+                        entry_exit_duration,
+                        motion_policy,
+                    );
                     ov.add_with_layout(item_key, card_layout_desc, widget);
 
                     if let (Some(custom_slot), Some(render_slot)) = (
@@ -1616,19 +1695,44 @@ impl ViewBuilder<'_> {
                         let card_layout = layout_notice_card(entry, local_card_rect, expanded);
                         if let Some(slot_rect) = card_layout.custom_slot_rect {
                             let slot_wrapper_key = notice_host_custom_slot_key(key, entry.id);
-                            let wrapper_desc = RawNodeDesc::container().absolute().bounds(
-                                slot_rect.origin.x,
-                                slot_rect.origin.y,
-                                slot_rect.width().max(1.0),
-                                slot_rect.height().max(1.0),
-                            );
+                            let mut wrapper_desc = RawNodeDesc::container()
+                                .absolute()
+                                .bounds(
+                                    slot_rect.origin.x,
+                                    slot_rect.origin.y + offset_y,
+                                    slot_rect.width().max(1.0),
+                                    slot_rect.height().max(1.0),
+                                )
+                                .opacity(opacity);
+                            if entry.is_dismissing() {
+                                wrapper_desc = wrapper_desc.flags(NodeFlags::POINTER_THROUGH);
+                            }
+                            let apply_slot_opacity = opacity < 0.9999;
                             ov.container(slot_wrapper_key, wrapper_desc, |slot_ui| {
+                                let scope_node = slot_ui.parent;
+                                let scope_z_base = slot_ui.z_base;
+                                if apply_slot_opacity {
+                                    slot_ui.pending.push(PendingWidget {
+                                        key: 0,
+                                        node: scope_node,
+                                        spec: WidgetSpec::OpacityScopeBegin { opacity },
+                                        z_base: scope_z_base,
+                                    });
+                                }
                                 render_slot(
                                     slot_ui,
                                     entry,
                                     custom_slot,
                                     Rect::new(0.0, 0.0, slot_rect.width(), slot_rect.height()),
                                 );
+                                if apply_slot_opacity {
+                                    slot_ui.pending.push(PendingWidget {
+                                        key: 0,
+                                        node: scope_node,
+                                        spec: WidgetSpec::OpacityScopeEnd,
+                                        z_base: scope_z_base,
+                                    });
+                                }
                             });
                         }
                     }
@@ -1650,6 +1754,9 @@ impl ViewBuilder<'_> {
                             NoticeHostActionButtonWidget::floating_subtle(
                                 suppress_label.clone(),
                                 NOTICE_SUPPRESS_ROW_HEIGHT,
+                                opacity,
+                                offset_y,
+                                entry.is_dismissing(),
                             ),
                         );
                     }
@@ -1868,19 +1975,75 @@ mod tests {
     }
 
     #[test]
-    fn exit_motion_snaps_to_zero_under_reduced_motion() {
+    fn exit_motion_respects_categorized_motion_policy_and_first_frame_zero_jump() {
         let mut entry = NoticeEntry::compact_pill(1, "Saved").with_anchor(RectAnchor::BottomCenter);
         entry.lifecycle = NoticeLifecycle::Dismissing;
-        entry.exit_remaining = Duration::from_millis(90);
+        entry.exit_remaining = Duration::from_millis(180);
 
-        let (op_anim, dy_anim) = compute_exit_motion(&entry, Duration::from_millis(180), false);
+        // 首帧 remaining == total_duration 时严格为 opacity=1.0, offset_y=0.0。
+        let (first_op, first_dy) =
+            compute_exit_motion(&entry, Duration::from_millis(180), MotionPolicy::normal());
+        assert_eq!(first_op, 1.0);
+        assert_eq!(first_dy, 0.0);
+
+        // 中途帧：正常动效下同时淡出并向下滑移。
+        entry.exit_remaining = Duration::from_millis(90);
+        let (op_anim, dy_anim) =
+            compute_exit_motion(&entry, Duration::from_millis(180), MotionPolicy::normal());
         assert!((op_anim - 0.5).abs() < 1e-4);
         assert!((dy_anim - 8.0).abs() < 1e-4);
 
+        // reduced_motion 或总开关关闭 -> 瞬切 (0.0, 0.0)。
         let (op_reduced, dy_reduced) =
-            compute_exit_motion(&entry, Duration::from_millis(180), true);
+            compute_exit_motion(&entry, Duration::from_millis(180), MotionPolicy::reduced());
         assert_eq!(op_reduced, 0.0);
         assert_eq!(dy_reduced, 0.0);
+        assert!(notice_exit_snaps(MotionPolicy::reduced()));
+
+        let disabled_policy = MotionPolicy::disabled();
+        assert!(notice_exit_snaps(disabled_policy));
+        assert_eq!(
+            compute_exit_motion(&entry, Duration::from_millis(180), disabled_policy),
+            (0.0, 0.0)
+        );
+
+        // 仅禁 Movement -> 原地纯淡出（offset_y == 0.0, opacity == 0.5）。
+        let no_move = MotionPolicy::normal().with_category(
+            MotionCategory::Movement,
+            unbound_anim::CategoryMotionPolicy::new(false, 1.0),
+        );
+        assert!(!notice_exit_snaps(no_move));
+        let (op_no_move, dy_no_move) =
+            compute_exit_motion(&entry, Duration::from_millis(180), no_move);
+        assert!((op_no_move - 0.5).abs() < 1e-4);
+        assert_eq!(dy_no_move, 0.0);
+
+        // 仅禁 SurfaceFade -> 保持不透明滑出（opacity == 1.0, offset_y == 8.0）。
+        let no_fade = MotionPolicy::normal().with_category(
+            MotionCategory::SurfaceFade,
+            unbound_anim::CategoryMotionPolicy::new(false, 1.0),
+        );
+        assert!(!notice_exit_snaps(no_fade));
+        let (op_no_fade, dy_no_fade) =
+            compute_exit_motion(&entry, Duration::from_millis(180), no_fade);
+        assert_eq!(op_no_fade, 1.0);
+        assert!((dy_no_fade - 8.0).abs() < 1e-4);
+
+        // Movement 与 SurfaceFade 双分类均禁用 -> 0ms 瞬切。
+        let both_off = MotionPolicy::normal()
+            .with_category(
+                MotionCategory::Movement,
+                unbound_anim::CategoryMotionPolicy::new(false, 1.0),
+            )
+            .with_category(
+                MotionCategory::SurfaceFade,
+                unbound_anim::CategoryMotionPolicy::new(false, 1.0),
+            );
+        assert!(notice_exit_snaps(both_off));
+        assert_eq!(
+            compute_exit_motion(&entry, Duration::from_millis(180), both_off),
+            (0.0, 0.0)
+        );
     }
 
     #[test]
@@ -1891,8 +2054,72 @@ mod tests {
         entry.lifecycle = NoticeLifecycle::Dismissing;
         entry.exit_remaining = Duration::from_millis(90);
 
-        let (_, dy) = compute_exit_motion(&entry, Duration::from_millis(180), false);
+        let (_, dy) =
+            compute_exit_motion(&entry, Duration::from_millis(180), MotionPolicy::normal());
         assert!(dy < 0.0, "TopCenter dismissing notice should slide upward");
+    }
+
+    #[test]
+    fn suppress_action_button_fades_shifts_and_disables_hits_while_dismissing() {
+        let rect = Rect::new(200.0, 300.0, 140.0, 24.0);
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        let active = NoticeHostActionButtonWidget::floating_subtle(
+            "Don't show again",
+            24.0,
+            1.0,
+            0.0,
+            false,
+        );
+        let active_out = active.emit_laid_out(
+            201,
+            rect,
+            ControlState::default(),
+            &NoticeHostClickState::default(),
+            &mut text_ctx,
+        );
+        assert_eq!(active_out.overlays[0].hits.len(), 1);
+        assert!(active_out.focusable);
+        let active_glyph_y = active_out.overlays[0].primitives[0].local_pos[1];
+
+        let dismissing =
+            NoticeHostActionButtonWidget::floating_subtle("Don't show again", 24.0, 0.5, 8.0, true);
+        let mut click_state = NoticeHostClickState::default();
+        let outcome = dismissing.reduce(
+            &mut click_state,
+            rect,
+            &WidgetInputEvent::PointerDown {
+                pos: Vec2::new(240.0, 312.0),
+                button: unbound_input::PointerButton::Left,
+                click_count: 1,
+                shift: false,
+            },
+            &WidgetReduceCtx::default(),
+        );
+        assert!(!outcome.consumed);
+        assert!(!click_state.clicked);
+
+        let dismissing_out = dismissing.emit_laid_out(
+            202,
+            rect,
+            ControlState::default(),
+            &click_state,
+            &mut text_ctx,
+        );
+        assert!(dismissing_out.overlays[0].hits.is_empty());
+        assert!(!dismissing_out.focusable);
+        assert!(dismissing_out.a11y.is_none());
+        let dismissing_glyph_y = dismissing_out.overlays[0].primitives[0].local_pos[1];
+        assert!((dismissing_glyph_y - (active_glyph_y + 8.0)).abs() < 1e-3);
+        assert!((dismissing_out.overlays[0].primitives[0].opacity() - 0.5).abs() < 1e-2);
     }
 
     #[test]
@@ -1918,8 +2145,11 @@ mod tests {
         assert!(state.copy_state.select_all(&full_text));
 
         // Active hosted card (offset_y = 0, opacity = 1.0)
-        let active_widget =
-            ManagedNoticeCardWidget::new(entry.clone(), Duration::from_millis(180), false);
+        let active_widget = ManagedNoticeCardWidget::new(
+            entry.clone(),
+            Duration::from_millis(180),
+            MotionPolicy::normal(),
+        );
         let active_out =
             active_widget.emit_laid_out(101, rect, ControlState::default(), &state, &mut text_ctx);
         let active_overlay = active_out
@@ -1955,8 +2185,11 @@ mod tests {
         let mut dismissing_entry = entry;
         dismissing_entry.lifecycle = NoticeLifecycle::Dismissing;
         dismissing_entry.exit_remaining = Duration::from_millis(90);
-        let dismissing_widget =
-            ManagedNoticeCardWidget::new(dismissing_entry, Duration::from_millis(180), false);
+        let dismissing_widget = ManagedNoticeCardWidget::new(
+            dismissing_entry,
+            Duration::from_millis(180),
+            MotionPolicy::normal(),
+        );
         assert!(dismissing_widget.offset_y > 0.0);
         assert!((dismissing_widget.opacity - 0.5).abs() < 1e-4);
 

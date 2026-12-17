@@ -21,9 +21,9 @@ use unbound_app::prelude::*;
 use unbound_app::{
     AppKey, NOTICE_HOST_SUPPRESSION_ACTION_ID, NoticeHostCallbacks, NoticeHostConfig,
     NoticeHostEvent, NoticeHostOutput, PromptDecisionRegistry, PromptDecisionStore,
-    PromptDescriptor, PromptSuppressionScope, collect_backdrops, notice_host_drawer_key,
-    notice_host_drawer_scrim_key, notice_host_history_clear_key, notice_host_history_close_key,
-    notice_host_history_item_key, notice_host_history_item_read_key,
+    PromptDescriptor, PromptSuppressionScope, collect_backdrops, notice_host_custom_slot_key,
+    notice_host_drawer_key, notice_host_drawer_scrim_key, notice_host_history_clear_key,
+    notice_host_history_close_key, notice_host_history_item_key, notice_host_history_item_read_key,
     notice_host_history_mark_all_key, notice_host_item_key, notice_host_summary_key,
     notice_host_suppress_key, toast_host_item_key,
 };
@@ -31,7 +31,8 @@ use unbound_input::PointerButton;
 use unbound_math::{Rect, RectAnchor, Vec2};
 use unbound_widgets::avoidance::AvoidanceRole;
 use unbound_widgets::notice::{
-    NoticeAction, NoticeChannel, NoticeEntry, NoticeLifecycle, NoticeManager,
+    NoticeAction, NoticeChannel, NoticeCustomSlot, NoticeEntry, NoticeLifecycle, NoticeManager,
+    layout_notice_card,
 };
 use unbound_widgets::overlay::OverlayKind;
 use unbound_widgets::{Severity, SurfaceStyle, ToastAnchor, ToastEntry, ToastStack};
@@ -753,5 +754,462 @@ fn notice_host_history_drawer_close_button_uses_28px_transparent_close_icon() {
             .iter()
             .any(|ev| matches!(ev, NoticeHostEvent::HistoryDrawerChanged { open: false })),
         "closing history drawer via icon button must emit HistoryDrawerChanged(false)"
+    );
+}
+
+const UNDERLYING_BTN_KEY: u64 = 0x1883_0090;
+const CUSTOM_SLOT_CHILD_KEY: u64 = 0x1883_0091;
+
+struct NoticeExitContractState {
+    manager: RefCell<NoticeManager>,
+    config: NoticeHostConfig,
+    registry: PromptDecisionRegistry,
+    prompt_store: RefCell<PromptDecisionStore>,
+    underlying_btn_rect: Rect,
+    underlying_clicks: RefCell<u32>,
+    mount_custom_slot: bool,
+}
+
+struct NoticeExitContractApp;
+
+impl Application for NoticeExitContractApp {
+    type State = NoticeExitContractState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        let mut registry = PromptDecisionRegistry::empty();
+        let _ = registry.register(
+            PromptDescriptor::new("notice.tip.exit_sync", "Exit sync tip", "Exit sync tip")
+                .scope(PromptSuppressionScope::Persistent)
+                .action(NOTICE_HOST_SUPPRESSION_ACTION_ID, "Suppress", "Suppress"),
+        );
+        NoticeExitContractState {
+            manager: RefCell::new(NoticeManager::new()),
+            config: NoticeHostConfig::new(),
+            registry,
+            prompt_store: RefCell::new(PromptDecisionStore::new()),
+            underlying_btn_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+            underlying_clicks: RefCell::new(0),
+            mount_custom_slot: false,
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        if let AppEvent::Click { node, .. } = event
+            && node == UNDERLYING_BTN_KEY
+        {
+            *state.underlying_clicks.borrow_mut() += 1;
+            return EventOutcome::new(DirtyFlags::ALL);
+        }
+        EventOutcome::new(DirtyFlags::ALL)
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        if state.underlying_btn_rect.width() > 4.0 {
+            let r = state.underlying_btn_rect;
+            ui.add_with_layout(
+                UNDERLYING_BTN_KEY,
+                unbound_abi::RawNodeDesc::container().absolute().bounds(
+                    r.origin.x,
+                    r.origin.y,
+                    r.width(),
+                    r.height(),
+                ),
+                ButtonDesc::label("Underlying Target"),
+            );
+        }
+
+        let mut manager = state.manager.borrow_mut();
+        let mut store = state.prompt_store.borrow_mut();
+        let mut render_slot = |slot_ui: &mut ViewBuilder<'_>,
+                               _entry: &NoticeEntry,
+                               _slot: &NoticeCustomSlot,
+                               bounds: Rect| {
+            slot_ui.button(
+                CUSTOM_SLOT_CHILD_KEY,
+                ButtonDesc::new(
+                    Rect::new(
+                        0.0,
+                        0.0,
+                        bounds.width().max(40.0),
+                        bounds.height().max(20.0),
+                    ),
+                    "Slot Action",
+                ),
+            );
+        };
+        let mut callbacks =
+            NoticeHostCallbacks::new().with_prompt_decisions(&state.registry, &mut store);
+        if state.mount_custom_slot {
+            callbacks = callbacks.with_custom_slot(&mut render_slot);
+        }
+        let _ = ui.notice_host_with(HOST_KEY, &mut manager, state.config.clone(), callbacks);
+    }
+}
+
+fn first_prim_y_and_opacity(rt: &AppRuntime<NoticeExitContractApp>, key: u64) -> (f32, f32) {
+    if let Some(backdrop) = rt.scene().backdrops.iter().find(|b| b.node == key) {
+        return (backdrop.rect.origin.y, backdrop.opacity);
+    }
+    let span = rt
+        .scene()
+        .node_spans
+        .get(&key)
+        .copied()
+        .unwrap_or_else(|| panic!("expected scene backdrop or span for key {key:#x}"));
+    assert!(
+        span.1 > span.0,
+        "expected non-empty primitive span for key {key:#x}"
+    );
+    let prim = &rt.scene().primitives[span.0 as usize];
+    (prim.local_pos[1], prim.opacity())
+}
+
+#[test]
+fn notice_host_dismissing_bottom_right_and_top_right_slides_monotonically_without_jump_or_hit() {
+    // 1. BottomRight：3 条通知点击关闭最底项，首帧零跳变（即使 config.exit_duration != manager.exit_duration），
+    //    随后严格单调向下滑出，且退场期间零 HitRegion 拦截、不冻结兄弟 TTL。
+    let mut rt = AppRuntime::new(NoticeExitContractApp, Vec2::new(1024.0, 720.0));
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    rt.context_mut().set_reduced_motion(false);
+    rt.state_mut().config = NoticeHostConfig::new().with_exit_duration(Duration::from_millis(360));
+    {
+        let mut mgr = rt.state().manager.borrow_mut();
+        mgr.set_exit_duration(Duration::from_millis(180));
+        for id in 1..=3 {
+            mgr.push(
+                NoticeEntry::standard_card(id, format!("Bottom Notice {id}"), "Details")
+                    .with_anchor(RectAnchor::BottomRight)
+                    .with_duration(Some(Duration::from_secs(5))),
+            );
+        }
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    let bottom_id = rt
+        .state()
+        .manager
+        .borrow()
+        .render_entries(NoticeChannel::Transient, RectAnchor::BottomRight)[0]
+        .id;
+    let bottom_key = notice_host_item_key(HOST_KEY, bottom_id);
+    let bottom_rect = rt.widget_rect(bottom_key).expect("bottom notice rect");
+    let (y_before, op_before) = first_prim_y_and_opacity(&rt, bottom_key);
+    assert!((op_before - 1.0).abs() < 1e-2);
+
+    // 在最底通知正后方放置底层按钮，验证退场期间点击穿透至底层。
+    rt.state_mut().underlying_btn_rect = bottom_rect;
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    let close_rect = {
+        let mgr = rt.state().manager.borrow();
+        let entry = mgr.entry(bottom_id).expect("bottom entry");
+        layout_notice_card(entry, bottom_rect, false)
+            .close_rect
+            .expect("close button rect")
+    };
+    let close_center = Vec2::new(
+        close_rect.origin.x + close_rect.width() * 0.5,
+        close_rect.origin.y + close_rect.height() * 0.5,
+    );
+    let _ = rt.pointer_move(close_center);
+    let _ = rt.pointer_down(close_center, PointerButton::Left);
+    let _ = rt.pointer_up(close_center, PointerButton::Left);
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 首帧退场：即使 config.exit_duration(360ms) != manager.exit_duration(180ms)，
+    // 仍严格满足 progress == 1.0, offset_y == 0.0，绝不向上弹跳或首帧跳变。
+    assert_eq!(
+        rt.state()
+            .manager
+            .borrow()
+            .entry(bottom_id)
+            .unwrap()
+            .lifecycle,
+        NoticeLifecycle::Dismissing
+    );
+    let (y_first, op_first) = first_prim_y_and_opacity(&rt, bottom_key);
+    assert!(
+        (y_first - y_before).abs() < 1e-2,
+        "first dismissing frame must not jump: before={y_before}, first={y_first}"
+    );
+    assert!(
+        (op_first - 1.0).abs() < 1e-2,
+        "first dismissing frame must start at opacity 1.0, got {op_first}"
+    );
+
+    // 退场期间指针停在原位并点击：不得计入 any_hovered，且点击直接穿透到底层按钮。
+    let card_center = Vec2::new(
+        bottom_rect.origin.x + bottom_rect.width() * 0.5,
+        bottom_rect.origin.y + bottom_rect.height() * 0.5,
+    );
+    let _ = rt.pointer_move(card_center);
+    let _ = rt.pointer_down(card_center, PointerButton::Left);
+    let _ = rt.pointer_up(card_center, PointerButton::Left);
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state().manager.borrow().hovered(),
+        "hovering dismissing notice must not freeze sibling TTL"
+    );
+    assert!(
+        *rt.state().underlying_clicks.borrow() >= 1,
+        "dismissing notice must not intercept clicks from underlying button"
+    );
+
+    // 推进 90ms（退场中点）：BottomRight 必须单调向下滑出（y_mid > y_before）并淡出。
+    let _ = rt
+        .state()
+        .manager
+        .borrow_mut()
+        .tick(Duration::from_millis(90));
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    let (y_mid, op_mid) = first_prim_y_and_opacity(&rt, bottom_key);
+    assert!(
+        y_mid > y_before + 4.0,
+        "BottomRight dismissing notice must slide monotonically downward: before={y_before}, mid={y_mid}"
+    );
+    assert!(
+        op_mid > 0.2 && op_mid < 0.8,
+        "expected mid-fade opacity, got {op_mid}"
+    );
+
+    // 2. TopRight 对称回归：关闭最顶项后首帧零跳变，随后严格单调向上滑出（y_mid < y_before）。
+    let mut top_rt = AppRuntime::new(NoticeExitContractApp, Vec2::new(1024.0, 720.0));
+    top_rt
+        .context_mut()
+        .set_surface_style(SurfaceStyle::Acrylic);
+    top_rt.context_mut().set_reduced_motion(false);
+    {
+        let mut mgr = top_rt.state().manager.borrow_mut();
+        mgr.set_exit_duration(Duration::from_millis(180));
+        for id in 11..=13 {
+            mgr.push(
+                NoticeEntry::standard_card(id, format!("Top Notice {id}"), "Details")
+                    .with_anchor(RectAnchor::TopRight),
+            );
+        }
+    }
+    top_rt.invalidate();
+    let _ = top_rt.frame(1.0 / 60.0);
+
+    let top_id = top_rt
+        .state()
+        .manager
+        .borrow()
+        .render_entries(NoticeChannel::Transient, RectAnchor::TopRight)[0]
+        .id;
+    let top_key = notice_host_item_key(HOST_KEY, top_id);
+    let top_rect = top_rt.widget_rect(top_key).expect("top notice rect");
+    let (top_y_before, _) = first_prim_y_and_opacity(&top_rt, top_key);
+
+    let top_close_rect = {
+        let mgr = top_rt.state().manager.borrow();
+        let entry = mgr.entry(top_id).expect("top entry");
+        layout_notice_card(entry, top_rect, false)
+            .close_rect
+            .expect("top close button rect")
+    };
+    let top_close_center = Vec2::new(
+        top_close_rect.origin.x + top_close_rect.width() * 0.5,
+        top_close_rect.origin.y + top_close_rect.height() * 0.5,
+    );
+    let _ = top_rt.pointer_move(top_close_center);
+    let _ = top_rt.pointer_down(top_close_center, PointerButton::Left);
+    let _ = top_rt.pointer_up(top_close_center, PointerButton::Left);
+    top_rt.invalidate();
+    let _ = top_rt.frame(1.0 / 60.0);
+
+    let (top_y_first, _) = first_prim_y_and_opacity(&top_rt, top_key);
+    assert!(
+        (top_y_first - top_y_before).abs() < 1e-2,
+        "TopRight first dismissing frame must not jump: before={top_y_before}, first={top_y_first}"
+    );
+
+    let _ = top_rt
+        .state()
+        .manager
+        .borrow_mut()
+        .tick(Duration::from_millis(90));
+    top_rt.invalidate();
+    let _ = top_rt.frame(1.0 / 60.0);
+    let (top_y_mid, _) = first_prim_y_and_opacity(&top_rt, top_key);
+    assert!(
+        top_y_mid < top_y_before - 4.0,
+        "TopRight dismissing notice must slide monotonically upward: before={top_y_before}, mid={top_y_mid}"
+    );
+}
+
+#[test]
+fn notice_host_respects_categorized_motion_policy_and_syncs_suppress_and_custom_slot() {
+    // 1. 仅禁 Movement：原地纯淡出（offset_y == 0, opacity 降低）。
+    let mut rt = AppRuntime::new(NoticeExitContractApp, Vec2::new(1024.0, 720.0));
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    let no_move = unbound_anim::MotionPolicy::normal().with_category(
+        unbound_anim::MotionCategory::Movement,
+        unbound_anim::CategoryMotionPolicy::new(false, 1.0),
+    );
+    rt.set_motion_policy(no_move);
+    {
+        let mut mgr = rt.state().manager.borrow_mut();
+        mgr.set_exit_duration(Duration::from_millis(180));
+        mgr.push(
+            NoticeEntry::standard_card(40, "Fade Only", "No vertical slide")
+                .with_anchor(RectAnchor::BottomRight),
+        );
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    let key_40 = notice_host_item_key(HOST_KEY, 40);
+    let (y_before_40, _) = first_prim_y_and_opacity(&rt, key_40);
+
+    assert!(rt.state().manager.borrow_mut().dismiss(40));
+    let _ = rt
+        .state()
+        .manager
+        .borrow_mut()
+        .tick(Duration::from_millis(90));
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    let (y_mid_40, op_mid_40) = first_prim_y_and_opacity(&rt, key_40);
+    assert!((y_mid_40 - y_before_40).abs() < 1e-2);
+    assert!(op_mid_40 > 0.2 && op_mid_40 < 0.8);
+
+    // 2. 仅禁 SurfaceFade：保持 opacity == 1.0 滑出。
+    let no_fade = unbound_anim::MotionPolicy::normal().with_category(
+        unbound_anim::MotionCategory::SurfaceFade,
+        unbound_anim::CategoryMotionPolicy::new(false, 1.0),
+    );
+    rt.set_motion_policy(no_fade);
+    {
+        let mut mgr = rt.state().manager.borrow_mut();
+        mgr.push(
+            NoticeEntry::standard_card(41, "Slide Only", "Opaque slide out")
+                .with_anchor(RectAnchor::BottomRight),
+        );
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    let key_41 = notice_host_item_key(HOST_KEY, 41);
+    let (y_before_41, _) = first_prim_y_and_opacity(&rt, key_41);
+
+    assert!(rt.state().manager.borrow_mut().dismiss(41));
+    let _ = rt
+        .state()
+        .manager
+        .borrow_mut()
+        .tick(Duration::from_millis(90));
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    let (y_mid_41, op_mid_41) = first_prim_y_and_opacity(&rt, key_41);
+    assert!(y_mid_41 > y_before_41 + 4.0);
+    assert!((op_mid_41 - 1.0).abs() < 1e-2);
+
+    // 3. 总开关关闭（enabled = false）：同步驱动 NoticeManager 走 0ms 瞬切。
+    let disabled = unbound_anim::MotionPolicy::disabled();
+    rt.set_motion_policy(disabled);
+    {
+        let mut mgr = rt.state().manager.borrow_mut();
+        mgr.push(
+            NoticeEntry::standard_card(42, "Instant Off", "Snaps immediately")
+                .with_anchor(RectAnchor::BottomRight),
+        );
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.state().manager.borrow_mut().dismiss(42));
+    assert!(
+        rt.state().manager.borrow().entry(42).is_none(),
+        "motion_policy.enabled == false must snap dismissal in 0ms"
+    );
+
+    // 4. custom_slot 与 suppress_row 在退场期同步偏移淡出且 suppress_row 禁用点击。
+    let mut slot_rt = AppRuntime::new(NoticeExitContractApp, Vec2::new(1024.0, 720.0));
+    slot_rt
+        .context_mut()
+        .set_surface_style(SurfaceStyle::Acrylic);
+    slot_rt.set_motion_policy(unbound_anim::MotionPolicy::normal());
+    slot_rt.state_mut().mount_custom_slot = true;
+    {
+        let mut mgr = slot_rt.state().manager.borrow_mut();
+        mgr.set_exit_duration(Duration::from_millis(180));
+        mgr.push(
+            NoticeEntry::standard_card(50, "Sync Tip", "Body text")
+                .with_anchor(RectAnchor::BottomRight)
+                .with_suppression_key("notice.tip.exit_sync")
+                .with_custom_slot(
+                    NoticeCustomSlot::new("custom-action").with_min_size(120.0, 28.0),
+                ),
+        );
+    }
+    slot_rt.invalidate();
+    let _ = slot_rt.frame(1.0 / 60.0);
+
+    let suppress_key = notice_host_suppress_key(HOST_KEY, 50);
+    let custom_wrapper_key = notice_host_custom_slot_key(HOST_KEY, 50);
+    let suppress_rect = slot_rt.widget_rect(suppress_key).expect("suppress rect");
+    let custom_rect_before = slot_rt
+        .widget_rect(custom_wrapper_key)
+        .expect("custom slot wrapper rect");
+    let (sup_y_before, sup_op_before) = first_prim_y_and_opacity(&slot_rt, suppress_key);
+    let (_, slot_child_op_before) = first_prim_y_and_opacity(&slot_rt, CUSTOM_SLOT_CHILD_KEY);
+    assert!((sup_op_before - 1.0).abs() < 1e-2);
+    assert!((slot_child_op_before - 1.0).abs() < 1e-2);
+
+    assert!(slot_rt.state().manager.borrow_mut().dismiss(50));
+    let _ = slot_rt
+        .state()
+        .manager
+        .borrow_mut()
+        .tick(Duration::from_millis(90));
+    slot_rt.invalidate();
+    let _ = slot_rt.frame(1.0 / 60.0);
+
+    let (sup_y_mid, sup_op_mid) = first_prim_y_and_opacity(&slot_rt, suppress_key);
+    let custom_rect_mid = slot_rt
+        .widget_rect(custom_wrapper_key)
+        .expect("custom slot wrapper rect mid-exit");
+    let (_, slot_child_op_mid) = first_prim_y_and_opacity(&slot_rt, CUSTOM_SLOT_CHILD_KEY);
+
+    assert!(
+        sup_y_mid > sup_y_before + 4.0,
+        "suppress_row must slide with card during dismissal: before={sup_y_before}, mid={sup_y_mid}"
+    );
+    assert!(sup_op_mid > 0.2 && sup_op_mid < 0.8);
+    assert!(
+        custom_rect_mid.origin.y > custom_rect_before.origin.y + 4.0,
+        "custom_slot wrapper must slide with card during dismissal"
+    );
+    assert!(
+        slot_child_op_mid > 0.2 && slot_child_op_mid < 0.8,
+        "custom_slot children must fade via opacity scope, got {slot_child_op_mid}"
+    );
+
+    // 退场期间点击 suppress_row 原位：不得写入 PromptDecisionStore。
+    let sup_center = Vec2::new(
+        suppress_rect.origin.x + suppress_rect.width() * 0.5,
+        suppress_rect.origin.y + suppress_rect.height() * 0.5,
+    );
+    let _ = slot_rt.pointer_move(sup_center);
+    let _ = slot_rt.pointer_down(sup_center, PointerButton::Left);
+    let _ = slot_rt.pointer_up(sup_center, PointerButton::Left);
+    slot_rt.invalidate();
+    let _ = slot_rt.frame(1.0 / 60.0);
+    assert_eq!(
+        slot_rt
+            .state()
+            .prompt_store
+            .borrow()
+            .get("notice.tip.exit_sync"),
+        None,
+        "clicking dismissing suppress_row must not record suppression"
     );
 }
