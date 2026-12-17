@@ -34,9 +34,7 @@ pub mod font_size {
     pub const TITLE_LARGE: f32 = 20.0;
     /// 次级标题（卡片内的小节标题、抽屉内的分组标题）。
     pub const SUBTITLE: f32 = 16.0;
-    /// 卡片分组标题（Win11 设置页里的小节标题）。
-    pub const SECTION_TITLE: f32 = 15.0;
-    /// 强调正文（WinUI 3 Type Ramp `Body Strong` = 14px，配合半粗字重使用）。
+    /// 强调正文与统一分节标题（WinUI 3 Type Ramp `Body Strong` = 14px，配合 `weight::SEMIBOLD` 使用）。
     pub const BODY_STRONG: f32 = 14.0;
     /// 正文与卡片行标题：Win11 界面最常见的字号。
     pub const BODY: f32 = 14.0;
@@ -240,7 +238,76 @@ pub mod geometry {
     /// 浮层容器圆角半径（菜单、气泡、弹窗等，对齐 WinUI 3 `OverlayCornerRadius = 8`）。
     #[deprecated(note = "use unbound_theme::CornerRole and CornerContext instead")]
     pub const OVERLAY_RADIUS: f32 = crate::corner::CornerRole::Overlay.base_radius();
+
+    /// 跨场景分节间距密度档位契约（单源真值）。
+    ///
+    /// 通过编译期 `const` 断言强制锁定全部四档满足格式塔接近律（`section_gap >= 2.0 * header_gap`），
+    /// 彻底杜绝分节标题贴上卡（上距小于或等于下距）的视觉回归。
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+    pub enum SectionDensity {
+        /// 紧凑面板 / 侧栏检查器（跨节 `12px` / 标题下 `4px` / 项间 `4px`）。
+        Compact,
+        /// 常规表单 / 弹窗 / 任务列表（跨节 `16px` / 标题下 `6px` / 项间 `4px`）。
+        Balanced,
+        /// 向导 / 宽敞页面 / 发布说明（跨节 `24px` / 标题下 `8px` / 项间 `8px`）。
+        Spacious,
+        /// Win11 24H2 实测设置页（跨节 `32px` / 标题下 `8px` / 项间 `3px`）。
+        Settings,
+    }
+
+    impl SectionDensity {
+        /// 相邻分节之间的垂直间距（上节末元素底 → 下节标题顶）。
+        #[must_use]
+        pub const fn section_gap(self) -> f32 {
+            match self {
+                Self::Compact => 12.0,
+                Self::Balanced => 16.0,
+                Self::Spacious => 24.0,
+                Self::Settings => SETTINGS_SECTION_GAP,
+            }
+        }
+
+        /// 分节标题与本节内容区之间的垂直间距（标题底 → 首项顶）。
+        #[must_use]
+        pub const fn header_gap(self) -> f32 {
+            match self {
+                Self::Compact => 4.0,
+                Self::Balanced => 6.0,
+                Self::Spacious => 8.0,
+                Self::Settings => SETTINGS_SECTION_HEADER_GAP,
+            }
+        }
+
+        /// 同节内相邻内容项之间的垂直间距。
+        #[must_use]
+        pub const fn item_gap(self) -> f32 {
+            match self {
+                Self::Compact => 4.0,
+                Self::Balanced => 4.0,
+                Self::Spacious => 8.0,
+                Self::Settings => SETTINGS_CARD_STACK_GAP,
+            }
+        }
+    }
+
+    // 编译期强制锁定四档密度均满足格式塔接近律（跨节间距 >= 2 倍标题下距）。
+    const _: () = {
+        assert!(
+            SectionDensity::Compact.section_gap() >= 2.0 * SectionDensity::Compact.header_gap()
+        );
+        assert!(
+            SectionDensity::Balanced.section_gap() >= 2.0 * SectionDensity::Balanced.header_gap()
+        );
+        assert!(
+            SectionDensity::Spacious.section_gap() >= 2.0 * SectionDensity::Spacious.header_gap()
+        );
+        assert!(
+            SectionDensity::Settings.section_gap() >= 2.0 * SectionDensity::Settings.header_gap()
+        );
+    };
 }
+
+pub use geometry::SectionDensity;
 
 /// 标题栏高度。
 ///
@@ -317,5 +384,45 @@ mod tests {
         assert!((10.0..=12.0).contains(&geometry::TREE_ICON_GAP));
         assert!((geometry::TREE_DIVIDER_HEIGHT - 14.0).abs() < f32::EPSILON);
         assert!((geometry::ITEM_SELECTED_RADIUS - 4.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn section_density_contract_matches_single_source_and_gestalt_ratio() {
+        assert!((SectionDensity::Compact.section_gap() - 12.0).abs() < f32::EPSILON);
+        assert!((SectionDensity::Compact.header_gap() - 4.0).abs() < f32::EPSILON);
+        assert!((SectionDensity::Compact.item_gap() - 4.0).abs() < f32::EPSILON);
+
+        assert!((SectionDensity::Balanced.section_gap() - 16.0).abs() < f32::EPSILON);
+        assert!((SectionDensity::Balanced.header_gap() - 6.0).abs() < f32::EPSILON);
+        assert!((SectionDensity::Balanced.item_gap() - 4.0).abs() < f32::EPSILON);
+
+        assert!((SectionDensity::Spacious.section_gap() - 24.0).abs() < f32::EPSILON);
+        assert!((SectionDensity::Spacious.header_gap() - 8.0).abs() < f32::EPSILON);
+        assert!((SectionDensity::Spacious.item_gap() - 8.0).abs() < f32::EPSILON);
+
+        assert!(
+            (SectionDensity::Settings.section_gap() - geometry::SETTINGS_SECTION_GAP).abs()
+                < f32::EPSILON
+        );
+        assert!(
+            (SectionDensity::Settings.header_gap() - geometry::SETTINGS_SECTION_HEADER_GAP).abs()
+                < f32::EPSILON
+        );
+        assert!(
+            (SectionDensity::Settings.item_gap() - geometry::SETTINGS_CARD_STACK_GAP).abs()
+                < f32::EPSILON
+        );
+
+        for density in [
+            SectionDensity::Compact,
+            SectionDensity::Balanced,
+            SectionDensity::Spacious,
+            SectionDensity::Settings,
+        ] {
+            assert!(
+                density.section_gap() >= 2.0 * density.header_gap(),
+                "{density:?} must satisfy section_gap >= 2.0 * header_gap"
+            );
+        }
     }
 }
