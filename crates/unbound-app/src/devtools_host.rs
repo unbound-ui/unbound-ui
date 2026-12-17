@@ -731,14 +731,26 @@ impl<A: Application> AppRuntime<A> {
         self.inspector.devtools_mut().active_panel = unbound_devtools::DevToolsPanel::Elements;
         self.ctx.devtools_open = true;
         self.sync_devtools_perf_consumer();
-        let host_pos = self.to_host_pointer(pos);
-        self.inspector
-            .update(&self.world, self.router.regions(), host_pos);
+        let host_offset = self.last_host_offset;
+        let scroll_offsets = self.collect_scroll_offsets();
+        let geometry = crate::inspector::NodeScreenGeometry::compute(&self.world, &scroll_offsets);
+        self.inspector.update(
+            &self.world,
+            self.router.regions(),
+            pos,
+            host_offset,
+            &geometry,
+        );
         let picked = if self.exploded_view.is_active() {
             self.pick_exploded_inspector_node(pos, true).map(|(k, _)| k)
         } else {
-            self.inspector
-                .pick_page_node_key(&self.world, self.router.regions(), pos)
+            self.inspector.pick_page_node_key(
+                &self.world,
+                self.router.regions(),
+                pos,
+                host_offset,
+                &geometry,
+            )
         };
         let viewport = self.full_viewport;
         if let Some(target_key) = picked {
@@ -1188,11 +1200,18 @@ impl<A: Application> AppRuntime<A> {
                 let pick_changed = if self.exploded_view.is_active() {
                     self.update_exploded_3d_hover(pos)
                 } else {
-                    let host_pos = self.to_host_pointer(pos);
+                    let host_offset = self.last_host_offset;
+                    let scroll_offsets = self.collect_scroll_offsets();
+                    let geometry = crate::inspector::NodeScreenGeometry::compute(
+                        &self.world,
+                        &scroll_offsets,
+                    );
                     self.inspector.update_for_page_pick(
                         &self.world,
                         self.router.regions(),
-                        host_pos,
+                        pos,
+                        host_offset,
+                        &geometry,
                     )
                 };
                 self.ctx.hovered = None;
@@ -3466,13 +3485,29 @@ impl<A: Application> AppRuntime<A> {
                 let host_pos = self.to_host_pointer(pos);
                 self.ctx.pointer = host_pos;
                 if button == PointerButton::Left {
-                    self.inspector
-                        .update(&self.world, self.router.regions(), host_pos);
+                    let host_offset = self.last_host_offset;
+                    let scroll_offsets = self.collect_scroll_offsets();
+                    let geometry = crate::inspector::NodeScreenGeometry::compute(
+                        &self.world,
+                        &scroll_offsets,
+                    );
+                    self.inspector.update(
+                        &self.world,
+                        self.router.regions(),
+                        pos,
+                        host_offset,
+                        &geometry,
+                    );
                     let picked = if self.exploded_view.is_active() {
                         self.pick_exploded_inspector_node(pos, true).map(|(k, _)| k)
                     } else {
-                        self.inspector
-                            .pick_page_node_key(&self.world, self.router.regions(), pos)
+                        self.inspector.pick_page_node_key(
+                            &self.world,
+                            self.router.regions(),
+                            pos,
+                            host_offset,
+                            &geometry,
+                        )
                     };
                     if let Some(target_key) = picked {
                         let was_open = self.inspector.enabled();

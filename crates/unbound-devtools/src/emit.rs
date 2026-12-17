@@ -12,7 +12,8 @@
 use core::ops::Range;
 
 use unbound_gpu::data::{
-    BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
+    BlendMode, CLIP_NONE, GpuClipNode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
+    pack_rgba8,
 };
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{ClipRect, CursorKind, DEBUG_LAYER, HitRegion};
@@ -1533,6 +1534,15 @@ fn emit_devtools_highlight_overlay_inner(
             if r.size.x <= 0.5 || r.size.y <= 0.5 {
                 continue;
             }
+            let clip_idx = if let Some(clip) = node.clip_rect {
+                if clip.is_empty() || r.intersect(&clip).is_empty() {
+                    continue;
+                }
+                push_highlight_clip_rect(&mut out.clips, clip)
+            } else {
+                CLIP_NONE
+            };
+            let prim_start = out.primitives.len();
             push_rgba_outline(
                 &mut out.primitives,
                 r,
@@ -1540,6 +1550,11 @@ fn emit_devtools_highlight_overlay_inner(
                 1.0,
                 DEVTOOLS_HIGHLIGHT_Z_BASE + 3,
             );
+            if clip_idx != CLIP_NONE {
+                for prim in &mut out.primitives[prim_start..] {
+                    prim.clip_idx = clip_idx;
+                }
+            }
             drawn += 1;
         }
     }
@@ -2012,6 +2027,7 @@ struct HighlightTarget<'a> {
     semantic_id: Option<&'a str>,
     source_loc: &'a str,
     box_model: BoxModelMetrics,
+    clip_rect: Option<Rect>,
     exploded_layer: u16,
     z_band: ExplodedZBand,
 }
@@ -2025,6 +2041,7 @@ fn target_from_selected(selected: &DevToolsSelectedDetail) -> HighlightTarget<'_
         semantic_id: selected.semantic_id.as_deref(),
         source_loc: selected.source_loc.as_str(),
         box_model: selected.box_model,
+        clip_rect: selected.clip_rect,
         exploded_layer: selected.exploded_layer,
         z_band: selected.z_band,
     }
@@ -2039,6 +2056,7 @@ fn target_from_node(node: &DevToolsNodeItem) -> HighlightTarget<'_> {
         semantic_id: node.semantic_id.as_deref(),
         source_loc: "",
         box_model: BoxModelMetrics::from_border_rect(node.world_rect, [0.0; 4], [0.0; 4], [0.0; 4]),
+        clip_rect: node.clip_rect,
         exploded_layer: node.exploded_layer,
         z_band: node.z_band,
     }
@@ -2303,6 +2321,21 @@ fn resolve_highlight_target<'a>(
     snapshot.selected.as_ref().map(target_from_selected)
 }
 
+/// 将屏幕裁剪矩形写入 `clips` 并返回其索引（若与队尾完全一致则直接复用，减少重复裁剪节点）。
+fn push_highlight_clip_rect(clips: &mut Vec<GpuClipNode>, rect: Rect) -> u32 {
+    let node = GpuClipNode::from_aabb([rect.origin.x, rect.origin.y, rect.max().x, rect.max().y]);
+    if let Some((last_idx, last)) = clips.iter().enumerate().next_back() {
+        if *last == node {
+            return u32::try_from(last_idx).unwrap_or(CLIP_NONE);
+        }
+    }
+    let idx = u32::try_from(clips.len()).unwrap_or(CLIP_NONE);
+    if idx != CLIP_NONE {
+        clips.push(node);
+    }
+    idx
+}
+
 /// 在画布上发射四层盒模型非重叠色带、线框与视口钳制浮动标签标牌。
 fn emit_box_model_highlight(
     target: &HighlightTarget<'_>,
@@ -2311,9 +2344,22 @@ fn emit_box_model_highlight(
     mut text_ctx: Option<&mut TextCtx<'_>>,
 ) {
     let bm = target.box_model;
+    let clip_idx = if let Some(clip) = target.clip_rect {
+        if clip.is_empty()
+            || (bm.border_rect.intersect(&clip).is_empty()
+                && bm.margin_rect.intersect(&clip).is_empty())
+        {
+            // 目标已完全滚出滚动/裁剪视口，不绘制越界漂浮高亮框或标牌。
+            return;
+        }
+        push_highlight_clip_rect(&mut out.clips, clip)
+    } else {
+        CLIP_NONE
+    };
     let z_fill = DEVTOOLS_HIGHLIGHT_Z_BASE + 10;
     let z_line = DEVTOOLS_HIGHLIGHT_Z_BASE + 18;
     let z_tip = DEVTOOLS_HIGHLIGHT_Z_BASE + 30;
+    let box_prim_start = out.primitives.len();
 
     push_rgba_ring(
         &mut out.primitives,
@@ -2385,6 +2431,11 @@ fn emit_box_model_highlight(
             z_line + 3,
         );
     }
+    if clip_idx != CLIP_NONE {
+        for prim in &mut out.primitives[box_prim_start..] {
+            prim.clip_idx = clip_idx;
+        }
+    }
 
     let display = target.display_name.map(str::trim).filter(|s| !s.is_empty());
     let semantic = target.semantic_id.map(str::trim).filter(|s| !s.is_empty());
@@ -2419,10 +2470,21 @@ fn emit_box_model_highlight(
     let tip_h = 22.0;
     let est_w = (measure_text_line(text_ctx.as_deref_mut(), &label, 11.0, 500).x + 16.0)
         .clamp(84.0, (viewport.x - 8.0).max(84.0));
-    let anchor = if bm.margin_rect.size.x > 0.0 || bm.margin_rect.size.y > 0.0 {
+    let raw_anchor = if bm.margin_rect.size.x > 0.0 || bm.margin_rect.size.y > 0.0 {
         bm.margin_rect
     } else {
         bm.border_rect
+    };
+    let anchor = match target.clip_rect {
+        Some(clip) => {
+            let clipped = raw_anchor.intersect(&clip);
+            if clipped.is_empty() {
+                raw_anchor
+            } else {
+                clipped
+            }
+        }
+        None => raw_anchor,
     };
     let max_x = (viewport.x - est_w - 4.0).max(4.0);
     let max_y = (viewport.y - tip_h - 4.0).max(4.0);
@@ -7109,6 +7171,7 @@ mod tests {
             display_name: None,
             tree_path: String::new(),
             world_rect: Rect::new(20.0, 40.0 + (key as f32) * 2.0, 120.0, 32.0),
+            clip_rect: None,
             primitive_count: 3,
             has_violation: key % 10 == 0,
             is_hidden: false,
@@ -7141,6 +7204,7 @@ mod tests {
                 [2.0, 2.0, 2.0, 2.0],
                 [6.0, 12.0, 6.0, 12.0],
             ),
+            clip_rect: None,
             style_groups: vec![
                 StylePropertyGroup {
                     title: "Layout".to_owned(),
@@ -8341,5 +8405,75 @@ mod tests {
             source_span.text.len() < full_loc.len(),
             "elided display text should be shorter than full path"
         );
+    }
+
+    #[test]
+    fn highlight_overlay_clips_partially_visible_node_and_skips_scrolled_out_node() {
+        let mut snapshot = make_rich_snapshot(3);
+        let viewport_clip = Rect::new(0.0, 100.0, 400.0, 300.0);
+
+        // 1. 部分滚出视口：节点 y=80..120 与视口 y=100..400 相交于 y=100..120，盒模型图元必须挂接裁剪框且零热区。
+        let partial_rect = Rect::new(40.0, 80.0, 120.0, 40.0);
+        snapshot.nodes[1].world_rect = partial_rect;
+        snapshot.nodes[1].clip_rect = Some(viewport_clip);
+        if let Some(sel) = snapshot.selected.as_mut() {
+            sel.box_model = BoxModelMetrics::from_border_rect(
+                partial_rect,
+                [4.0; 4],
+                [1.0; 4],
+                [6.0; 4],
+            );
+            sel.clip_rect = Some(viewport_clip);
+        }
+
+        let mut state = DevToolsState::new();
+        state.selected_key = Some(2);
+        state.show_box_model = true;
+        state.show_layout_bounds = true;
+        state.show_violations = false;
+
+        let out = emit_devtools_highlight_overlay(&snapshot, &state);
+        assert!(out.hit.is_none());
+        assert!(out.sub_hits.is_empty());
+        assert!(
+            !out.clips.is_empty(),
+            "partially visible highlight must register a GPU clip node"
+        );
+        assert_eq!(out.clips[0].aabb_clip, [0.0, 100.0, 400.0, 400.0]);
+        let clipped_box_prims = out
+            .primitives
+            .iter()
+            .filter(|p| {
+                let z = p.depth_u16();
+                (DEVTOOLS_HIGHLIGHT_Z_BASE + 10..DEVTOOLS_HIGHLIGHT_Z_BASE + 30).contains(&z)
+                    && p.clip_idx == 0
+            })
+            .count();
+        assert!(
+            clipped_box_prims > 0,
+            "box model fill/outline primitives must reference the scroll clip"
+        );
+
+        // 2. 完全滚出视口：节点 y=20..60 与视口 y=100..400 无交集，不应发射任何越界盒模型图元或标牌。
+        let offscreen_rect = Rect::new(40.0, 20.0, 120.0, 40.0);
+        snapshot.nodes[1].world_rect = offscreen_rect;
+        snapshot.nodes[1].clip_rect = Some(viewport_clip);
+        if let Some(sel) = snapshot.selected.as_mut() {
+            sel.box_model = BoxModelMetrics::from_border_rect(
+                offscreen_rect,
+                [0.0; 4],
+                [0.0; 4],
+                [0.0; 4],
+            );
+            sel.clip_rect = Some(viewport_clip);
+        }
+        state.show_layout_bounds = false;
+        let out_offscreen = emit_devtools_highlight_overlay(&snapshot, &state);
+        assert!(
+            out_offscreen.primitives.is_empty(),
+            "completely scrolled-out node must not emit floating highlight primitives"
+        );
+        assert!(out_offscreen.hit.is_none());
+        assert!(out_offscreen.sub_hits.is_empty());
     }
 }

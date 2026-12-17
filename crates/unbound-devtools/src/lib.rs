@@ -3751,8 +3751,10 @@ pub struct DevToolsNodeItem {
     pub display_name: Option<String>,
     /// 从根到当前节点的祖先语义路径（如 `"WindowRoot > FileBrowser > ContentGrid"`）。
     pub tree_path: String,
-    /// 节点在世界/视口坐标系中的最终包围盒。
+    /// 节点在已滚动屏幕坐标系中的最终包围盒（左侧停靠时已加宿主偏移）。
     pub world_rect: Rect,
+    /// 节点沿非 Portal 滚动/裁剪祖先链求交得到的可见裁剪框；`None` 表示无祖先裁剪约束，空矩形表示已完全滚出视口。
+    pub clip_rect: Option<Rect>,
     /// 该节点发射的 GPU 图元数量。
     pub primitive_count: u32,
     /// 是否存在几何体检违规。
@@ -3904,8 +3906,10 @@ pub struct DevToolsSelectedDetail {
     pub tree_path: String,
     /// 声明源码位置（例如 `"crates/app/src/main.rs:42:9"`）。
     pub source_loc: String,
-    /// 四层盒模型度量。
+    /// 四层盒模型度量（已滚动屏幕坐标，左侧停靠时已加宿主偏移）。
     pub box_model: BoxModelMetrics,
+    /// 选中节点沿非 Portal 滚动/裁剪祖先链求交得到的可见裁剪框；`None` 表示无祖先裁剪约束，空矩形表示已完全滚出视口。
+    pub clip_rect: Option<Rect>,
     /// 布局与绘制样式属性分组。
     pub style_groups: Vec<StylePropertyGroup>,
     /// 无障碍语义投影（若节点存在语义信息）。
@@ -7425,6 +7429,7 @@ mod tests {
             display_name: None,
             tree_path: String::new(),
             world_rect: Rect::new(0.0, 0.0, 100.0, 32.0),
+            clip_rect: None,
             primitive_count: 2,
             has_violation: false,
             is_hidden: false,

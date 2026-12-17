@@ -67,6 +67,136 @@ pub struct InspectorNode {
     pub content: Rect,
 }
 
+/// 单帧节点在宿主内容局部坐标系中的已滚动屏幕几何与可见裁剪信息。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct NodeScreenEntry {
+    /// 节点累积的祖先滚动偏移（遇 Portal 根节点清零）。
+    pub accum_scroll: Vec2,
+    /// 节点在宿主内容局部坐标系中的已滚动屏幕矩形（`world_rect.translate(-accum_scroll)`）。
+    pub screen_rect: Rect,
+    /// 沿非 Portal 祖先链与所有 `SCROLL_X | SCROLL_Y | CLIP` 祖先 `screen_rect` 逐级求交得到的可见裁剪框；
+    /// `None` 表示无祖先裁剪约束。
+    pub visible_clip: Option<Rect>,
+    /// 节点是否被祖先裁剪框完全裁空（已滚出视口，不可见）。
+    pub clipped_out: bool,
+    /// 节点是否位于 Portal 浮层子树内。
+    pub is_portal: bool,
+}
+
+/// 单帧 `UiWorld` 节点屏幕几何投影表（单遍 `O(N)` 前序遍历计算，复用于快照、盒模型、高亮裁剪与拾取）。
+#[derive(Clone, Debug, Default)]
+pub struct NodeScreenGeometry {
+    entries: FxHashMap<NodeId, NodeScreenEntry>,
+}
+
+impl NodeScreenGeometry {
+    /// 基于当帧滚动容器偏移表（来自 `ScrollScopeBegin` → `ScrollState::offset()`，严守 ADR-0057），
+    /// 单遍 `O(N)` 前序遍历 `UiWorld` 计算每个节点的已滚动屏幕矩形与可见裁剪框。
+    #[must_use]
+    pub fn compute(world: &UiWorld, scroll_offsets: &FxHashMap<NodeId, Vec2>) -> Self {
+        let root = world.root();
+        let ids: Vec<NodeId> = world.walk(root).collect();
+        let mut entries: FxHashMap<NodeId, NodeScreenEntry> = FxHashMap::default();
+        entries.reserve(ids.len());
+        let mut child_scroll: FxHashMap<NodeId, Vec2> = FxHashMap::default();
+        child_scroll.reserve(ids.len());
+        let mut child_clip: FxHashMap<NodeId, (Option<Rect>, bool)> = FxHashMap::default();
+        child_clip.reserve(ids.len());
+
+        for id in ids {
+            let data = world.node(id);
+            let is_root = id == root || data.parent == id;
+            let is_portal_root = matches!(data.tag(), NodeTag::Portal)
+                || data.desc.has(NodeFlags::PORTAL_ROOT)
+                || data.state.contains(unbound_world::NodeState::PORTAL);
+            let parent_is_portal = if is_root {
+                false
+            } else {
+                entries.get(&data.parent).is_some_and(|p| p.is_portal)
+            };
+            let is_portal =
+                parent_is_portal || is_portal_root || data.desc.z_index >= PORTAL_Z_BASE;
+
+            let (accum_scroll, visible_clip, ancestor_clipped_out) = if is_root || is_portal_root {
+                (Vec2::ZERO, None, false)
+            } else {
+                let scroll = child_scroll.get(&data.parent).copied().unwrap_or(Vec2::ZERO);
+                let (clip, c_out) = child_clip
+                    .get(&data.parent)
+                    .copied()
+                    .unwrap_or((None, false));
+                (scroll, clip, c_out)
+            };
+
+            let screen_rect = data.world_rect.translate(-accum_scroll);
+            let clipped_out = ancestor_clipped_out
+                || visible_clip
+                    .is_some_and(|c| c.is_empty() || screen_rect.intersect(&c).is_empty());
+
+            entries.insert(
+                id,
+                NodeScreenEntry {
+                    accum_scroll,
+                    screen_rect,
+                    visible_clip,
+                    clipped_out,
+                    is_portal,
+                },
+            );
+
+            // 滚动容器自身的偏移仅作用于后代，裁剪容器自身的 `screen_rect` 仅裁剪后代。
+            let is_scroll =
+                data.desc.has(NodeFlags::SCROLL_X) || data.desc.has(NodeFlags::SCROLL_Y);
+            let is_clip = is_scroll || data.desc.has(NodeFlags::CLIP);
+            let own_scroll = if is_scroll {
+                scroll_offsets.get(&id).copied().unwrap_or(Vec2::ZERO)
+            } else {
+                Vec2::ZERO
+            };
+            child_scroll.insert(id, accum_scroll + own_scroll);
+            let next_clip = if ancestor_clipped_out {
+                (Some(Rect::ZERO), true)
+            } else if is_clip {
+                let merged = match visible_clip {
+                    Some(parent_c) => parent_c.intersect(&screen_rect),
+                    None => screen_rect,
+                };
+                (Some(merged), merged.is_empty())
+            } else {
+                (visible_clip, false)
+            };
+            child_clip.insert(id, next_clip);
+        }
+
+        Self { entries }
+    }
+
+    /// 查询节点投影条目。
+    #[must_use]
+    pub fn get(&self, id: NodeId) -> Option<&NodeScreenEntry> {
+        self.entries.get(&id)
+    }
+
+    /// 返回节点在宿主内容局部坐标系中的已滚动屏幕矩形（未建表时回退 `world_rect`）。
+    #[must_use]
+    pub fn screen_rect(&self, world: &UiWorld, id: NodeId) -> Rect {
+        self.entries
+            .get(&id)
+            .map_or_else(|| world.node(id).world_rect, |e| e.screen_rect)
+    }
+
+    /// 返回节点写入快照/高亮的可见裁剪框（已完全裁空时返回 `Some(Rect::ZERO)`）。
+    #[must_use]
+    pub fn snapshot_clip_rect(&self, id: NodeId) -> Option<Rect> {
+        let entry = self.entries.get(&id)?;
+        if entry.clipped_out {
+            Some(Rect::ZERO)
+        } else {
+            entry.visible_clip
+        }
+    }
+}
+
 /// 待绘制的单条检查器违规项。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Violation {
@@ -867,13 +997,21 @@ impl Inspector {
         true
     }
 
-    /// 重新拾取 `pointer` 下的页面节点（自动排除 `DEBUG_LAYER` 与 DevTools 自身保留键，零自拾取）。
+    /// 重新拾取全窗口坐标 `window_pos` 下的页面节点（自动排除 `DEBUG_LAYER` 与 DevTools 自身保留键，零自拾取）。
     ///
-    /// 命中栈优先，因为这与点击行为一致；当指针位于非交互间隙时，
-    /// 回退取最深层包含节点，使普通容器也能查看盒模型。
-    pub fn update(&mut self, world: &UiWorld, regions: &[HitRegion], pointer: Vec2) {
-        let id = pick_page_node_id(world, regions, pointer);
-        self.pick = id.map(|id| describe(world, id));
+    /// 查 `regions` 统一使用 `window_pos`（全窗口坐标），回退查 `UiWorld` 使用 `host_pos = window_pos - host_offset`
+    /// 与当帧 [`NodeScreenGeometry`]；当命中栈顶层为滚动视口热区本身时，自动穿透细化至最深可见子容器。
+    pub fn update(
+        &mut self,
+        world: &UiWorld,
+        regions: &[HitRegion],
+        window_pos: Vec2,
+        host_offset: Vec2,
+        geometry: &NodeScreenGeometry,
+    ) {
+        let hidden = (!self.devtools.hidden_nodes.is_empty()).then_some(&self.devtools.hidden_nodes);
+        let id = pick_page_node_id(world, regions, window_pos, host_offset, geometry, hidden);
+        self.pick = id.map(|id| describe_with_geometry(world, id, geometry));
     }
 
     /// 更新页面悬停拾取预览，仅在拾取到的节点键或节点 ID 发生变化时返回 `true`。
@@ -881,10 +1019,12 @@ impl Inspector {
         &mut self,
         world: &UiWorld,
         regions: &[HitRegion],
-        pointer: Vec2,
+        window_pos: Vec2,
+        host_offset: Vec2,
+        geometry: &NodeScreenGeometry,
     ) -> bool {
         let prev = self.pick.as_ref().map(|n| (n.id, n.key));
-        self.update(world, regions, pointer);
+        self.update(world, regions, window_pos, host_offset, geometry);
         let next = self.pick.as_ref().map(|n| (n.id, n.key));
         prev != next
     }
@@ -895,26 +1035,15 @@ impl Inspector {
         &self,
         world: &UiWorld,
         regions: &[HitRegion],
-        pointer: Vec2,
+        window_pos: Vec2,
+        host_offset: Vec2,
+        geometry: &NodeScreenGeometry,
     ) -> Option<u64> {
-        // 应用热区优先：若命中的有效页面热区不在 `UiWorld` 中（自绘/直拼场景），直接返回该热区键，
-        // 与回退投影树节点键保持一一对应。
-        for region in regions.iter().rev() {
-            if region.layer == DEBUG_LAYER || is_devtools_key(region.node) || region.node == 0 {
-                continue;
-            }
-            if !region.bounds.contains_point(pointer)
-                || region.clip.is_some_and(|c| !c.rect.contains_point(pointer))
-            {
-                continue;
-            }
-            if let Some(id) = world.find_key(region.node) {
-                return resolve_snapshot_key_for_id(world, id);
-            }
-            return Some(region.node);
+        let hidden = (!self.devtools.hidden_nodes.is_empty()).then_some(&self.devtools.hidden_nodes);
+        match pick_page_target(world, regions, window_pos, host_offset, geometry, hidden)? {
+            PagePickTarget::WorldNode(id) => resolve_snapshot_key_for_id(world, id),
+            PagePickTarget::OrphanRegionKey(key) => Some(key),
         }
-        let id = pick_page_node_id(world, regions, pointer)?;
-        resolve_snapshot_key_for_id(world, id)
     }
 
     /// 从检查器报告更新违规列表。
@@ -1036,6 +1165,7 @@ impl Inspector {
         viewport: Vec2,
         i18n: &I18nBundle,
     ) -> DevToolsSnapshot {
+        let geometry = NodeScreenGeometry::compute(world, &FxHashMap::default());
         self.build_snapshot_with_tree(
             world,
             semantics,
@@ -1046,6 +1176,7 @@ impl Inspector {
             layout_stats,
             viewport,
             i18n,
+            &geometry,
             true,
         )
     }
@@ -1066,6 +1197,7 @@ impl Inspector {
         layout_stats: &LayoutStats,
         viewport: Vec2,
         i18n: &I18nBundle,
+        geometry: &NodeScreenGeometry,
         include_element_tree: bool,
     ) -> DevToolsSnapshot {
         let (nodes, selected, total_nodes, hit_region_rects, a11y_gap_violations) =
@@ -1112,21 +1244,29 @@ impl Inspector {
                     };
                     let has_children = world.children(id).next().is_some();
 
+                    let geo = geometry.get(id);
+                    let screen_rect = geo.map_or(data.world_rect, |g| g.screen_rect);
+                    let clip_rect = geometry.snapshot_clip_rect(id);
                     let parent_is_portal = if id == root {
                         false
                     } else {
                         portal_ancestors.get(&data.parent).copied().unwrap_or(false)
                     };
-                    let is_portal = parent_is_portal
-                        || matches!(data.tag(), NodeTag::Portal)
-                        || data.desc.has(NodeFlags::PORTAL_ROOT)
-                        || data.desc.z_index >= PORTAL_Z_BASE;
+                    let is_portal = geo.map_or_else(
+                        || {
+                            parent_is_portal
+                                || matches!(data.tag(), NodeTag::Portal)
+                                || data.desc.has(NodeFlags::PORTAL_ROOT)
+                                || data.desc.z_index >= PORTAL_Z_BASE
+                        },
+                        |g| g.is_portal,
+                    );
                     portal_ancestors.insert(id, is_portal);
 
                     let is_hidden = data.desc.has(NodeFlags::HIDDEN)
                         || data.desc.display_kind() == Display::None
                         || self.devtools.is_node_hidden(key)
-                        || (data.world_rect.size.x <= 0.0 && data.world_rect.size.y <= 0.0);
+                        || (screen_rect.size.x <= 0.0 && screen_rect.size.y <= 0.0);
 
                     let a11y_node = semantics.get(key);
                     let debug_meta = world.debug_meta(id);
@@ -1168,7 +1308,7 @@ impl Inspector {
                             node_key: key,
                             rule: RULE_A11Y_MISSING_SEMANTICS.to_owned(),
                             message: a11y_gap_message(gap).to_owned(),
-                            rect: data.world_rect,
+                            rect: screen_rect,
                         });
                     }
 
@@ -1182,7 +1322,8 @@ impl Inspector {
                         semantic_id,
                         display_name,
                         tree_path,
-                        world_rect: data.world_rect,
+                        world_rect: screen_rect,
+                        clip_rect,
                         primitive_count,
                         has_violation: violation_keys.contains(&key),
                         is_hidden,
@@ -1220,7 +1361,16 @@ impl Inspector {
                         if !used_fallback_tree || key_to_id.contains_key(&key) {
                             let tree_path = path_map.get(&id).cloned().unwrap_or_default();
                             return Some(build_selected_detail(
-                                world, id, key, semantics, collector, theme_lut, i18n, tree_path,
+                                world,
+                                id,
+                                key,
+                                semantics,
+                                collector,
+                                theme_lut,
+                                i18n,
+                                tree_path,
+                                geometry.screen_rect(world, id),
+                                geometry.snapshot_clip_rect(id),
                             ));
                         }
                     }
@@ -1629,6 +1779,7 @@ fn build_projected_fallback_nodes(
                 display_name,
                 tree_path,
                 world_rect,
+                clip_rect: None,
                 primitive_count,
                 has_violation: violation_keys.contains(&id),
                 is_hidden,
@@ -1672,6 +1823,7 @@ fn build_projected_fallback_nodes(
                 display_name: Some("Viewport".to_owned()),
                 tree_path: "Viewport".to_owned(),
                 world_rect: Rect::new(0.0, 0.0, viewport.x, viewport.y),
+                clip_rect: None,
                 primitive_count: 0,
                 has_violation: false,
                 is_hidden: false,
@@ -1710,6 +1862,7 @@ fn build_projected_fallback_nodes(
                 display_name,
                 tree_path,
                 world_rect: bounds,
+                clip_rect: None,
                 primitive_count,
                 has_violation: violation_keys.contains(&key),
                 is_hidden: bounds.size.x <= 0.0 && bounds.size.y <= 0.0,
@@ -1763,6 +1916,7 @@ fn build_projected_selected_detail(
         tree_path: node.tree_path.clone(),
         source_loc: String::new(),
         box_model,
+        clip_rect: node.clip_rect,
         style_groups: vec![StylePropertyGroup {
             title: "Layout".to_owned(),
             properties: layout_props,
@@ -1786,12 +1940,14 @@ fn build_selected_detail(
     theme_lut: &ThemeLut,
     i18n: &I18nBundle,
     tree_path: String,
+    screen_rect: Rect,
+    clip_rect: Option<Rect>,
 ) -> DevToolsSelectedDetail {
     let data = world.node(id);
     let desc = &data.desc;
     let bw = desc.border_width.max(0.0);
     let box_model = BoxModelMetrics::from_border_rect(
-        data.world_rect,
+        screen_rect,
         [
             desc.margin.top,
             desc.margin.right,
@@ -1835,7 +1991,7 @@ fn build_selected_detail(
         .map_or(0, |(start, end)| end.saturating_sub(*start));
 
     let style_groups = vec![
-        build_layout_style_group(desc, data.world_rect),
+        build_layout_style_group(desc, screen_rect),
         build_appearance_style_group(desc, theme_lut),
         build_flags_style_group(desc),
     ];
@@ -1857,6 +2013,7 @@ fn build_selected_detail(
         tree_path,
         source_loc,
         box_model,
+        clip_rect,
         style_groups,
         a11y,
         missing_a11y_reason,
@@ -2191,11 +2348,21 @@ fn format_rgba_hex(rgba: [u8; 4]) -> String {
     )
 }
 
-/// 从 world 解析单个节点的盒模型。
+/// 从 world 解析单个节点的盒模型（未传入投影表时使用原始 `world_rect`）。
 #[must_use]
 pub fn describe(world: &UiWorld, id: NodeId) -> InspectorNode {
+    describe_with_geometry(world, id, &NodeScreenGeometry::default())
+}
+
+/// 从 world 与当帧 [`NodeScreenGeometry`] 解析单个节点的已滚动屏幕盒模型。
+#[must_use]
+pub fn describe_with_geometry(
+    world: &UiWorld,
+    id: NodeId,
+    geometry: &NodeScreenGeometry,
+) -> InspectorNode {
     let data = world.node(id);
-    let border = data.world_rect;
+    let border = geometry.screen_rect(world, id);
     let bw = data.desc.border_width.max(0.0);
     let padding = inset(border, bw, bw, bw, bw);
     let content = inset(
@@ -2402,17 +2569,79 @@ pub(crate) fn collect_a11y_gap_diagnostics(
     diagnostics
 }
 
-/// 在排除 `DEBUG_LAYER` 与 DevTools 保留键热区后，按“应用热区栈优先、回退最深层世界节点”拾取页面节点。
-fn pick_page_node_id(world: &UiWorld, regions: &[HitRegion], pointer: Vec2) -> Option<NodeId> {
-    for region in pick_stack(regions, pointer) {
-        if region.layer == DEBUG_LAYER || is_devtools_key(region.node) {
+/// 统一页面拾取结果：要么解析到 `UiWorld` 节点，要么命中自绘/直拼孤立热区键。
+enum PagePickTarget {
+    WorldNode(NodeId),
+    OrphanRegionKey(u64),
+}
+
+/// 统一页面拾取核心：
+/// - 查 `regions` 使用全窗口坐标 `window_pos` 并严格按 `pick_stack` 的 `(layer, z, index)` 降序；
+/// - 过滤 `DEBUG_LAYER`、DevTools 保留键与零键；
+/// - 当顶层命中的是 `SCROLL_X | SCROLL_Y` 滚动视口热区本身（无更高 `z` 子热区覆盖）时，
+///   穿透该视口热区并在其子树内执行 `deepest_at_in_subtree` 细化查找最深可见子容器；
+/// - 未命中任何热区时，以宿主局部坐标 `host_pos = window_pos - host_offset` 回退全树 `deepest_at_in_subtree`。
+fn pick_page_target(
+    world: &UiWorld,
+    regions: &[HitRegion],
+    window_pos: Vec2,
+    host_offset: Vec2,
+    geometry: &NodeScreenGeometry,
+    hidden_nodes: Option<&FxHashSet<u64>>,
+) -> Option<PagePickTarget> {
+    let host_pos = window_pos - host_offset;
+    for region in pick_stack(regions, window_pos) {
+        if region.layer == DEBUG_LAYER || is_devtools_key(region.node) || region.node == 0 {
             continue;
         }
         if let Some(id) = world.find_key(region.node) {
+            let data = world.node(id);
+            let is_scroll_viewport =
+                data.desc.has(NodeFlags::SCROLL_X) || data.desc.has(NodeFlags::SCROLL_Y);
+            if is_scroll_viewport {
+                if let Some(deeper) =
+                    deepest_at_in_subtree(world, id, host_pos, geometry, hidden_nodes)
+                {
+                    return Some(PagePickTarget::WorldNode(deeper));
+                }
+            }
+            return Some(PagePickTarget::WorldNode(id));
+        }
+        return Some(PagePickTarget::OrphanRegionKey(region.node));
+    }
+    deepest_at_in_subtree(world, world.root(), host_pos, geometry, hidden_nodes)
+        .map(PagePickTarget::WorldNode)
+}
+
+/// 在排除 `DEBUG_LAYER` 与 DevTools 保留键热区后，按统一拾取管线解析命中的 `UiWorld` 节点 ID。
+fn pick_page_node_id(
+    world: &UiWorld,
+    regions: &[HitRegion],
+    window_pos: Vec2,
+    host_offset: Vec2,
+    geometry: &NodeScreenGeometry,
+    hidden_nodes: Option<&FxHashSet<u64>>,
+) -> Option<NodeId> {
+    let host_pos = window_pos - host_offset;
+    for region in pick_stack(regions, window_pos) {
+        if region.layer == DEBUG_LAYER || is_devtools_key(region.node) || region.node == 0 {
+            continue;
+        }
+        if let Some(id) = world.find_key(region.node) {
+            let data = world.node(id);
+            let is_scroll_viewport =
+                data.desc.has(NodeFlags::SCROLL_X) || data.desc.has(NodeFlags::SCROLL_Y);
+            if is_scroll_viewport {
+                if let Some(deeper) =
+                    deepest_at_in_subtree(world, id, host_pos, geometry, hidden_nodes)
+                {
+                    return Some(deeper);
+                }
+            }
             return Some(id);
         }
     }
-    deepest_at(world, pointer)
+    deepest_at_in_subtree(world, world.root(), host_pos, geometry, hidden_nodes)
 }
 
 /// 解析世界节点在与 `build_snapshot` / `capture_frame` 一致的键空间中的稳定 `u64` 键。
@@ -2437,13 +2666,54 @@ fn resolve_snapshot_key_for_id(world: &UiWorld, target_id: NodeId) -> Option<u64
     None
 }
 
-fn deepest_at(world: &UiWorld, point: Vec2) -> Option<NodeId> {
-    let mut best: Option<(u16, NodeId)> = None;
-    for id in world.walk(world.root()) {
+fn deepest_at_in_subtree(
+    world: &UiWorld,
+    subtree_root: NodeId,
+    host_pos: Vec2,
+    geometry: &NodeScreenGeometry,
+    hidden_nodes: Option<&FxHashSet<u64>>,
+) -> Option<NodeId> {
+    let mut best: Option<((bool, i32, u16, usize), NodeId)> = None;
+    let mut skip_depth: Option<u16> = None;
+    for (order, id) in world.walk(subtree_root).enumerate() {
         let data = world.node(id);
-        if data.world_rect.contains_point(point) && best.is_none_or(|(depth, _)| data.depth > depth)
-        {
-            best = Some((data.depth, id));
+        if let Some(sd) = skip_depth {
+            if data.depth > sd {
+                continue;
+            }
+            skip_depth = None;
+        }
+        let is_hidden = data.desc.has(NodeFlags::HIDDEN)
+            || data.desc.display_kind() == Display::None
+            || hidden_nodes.is_some_and(|h| data.desc.key != 0 && h.contains(&data.desc.key));
+        if is_hidden {
+            skip_depth = Some(data.depth);
+            continue;
+        }
+        let entry = geometry.get(id);
+        let screen_rect = entry.map_or(data.world_rect, |e| e.screen_rect);
+        if screen_rect.size.x <= 0.0 || screen_rect.size.y <= 0.0 {
+            continue;
+        }
+        if entry.is_some_and(|e| e.clipped_out) {
+            continue;
+        }
+        if let Some(clip) = entry.and_then(|e| e.visible_clip) {
+            if !clip.contains_point(host_pos) {
+                continue;
+            }
+        }
+        if !screen_rect.contains_point(host_pos) {
+            continue;
+        }
+        let is_portal = entry.is_some_and(|e| e.is_portal)
+            || matches!(data.tag(), NodeTag::Portal)
+            || data.desc.has(NodeFlags::PORTAL_ROOT)
+            || data.state.contains(unbound_world::NodeState::PORTAL)
+            || data.desc.z_index >= PORTAL_Z_BASE;
+        let rank = (is_portal, data.desc.z_index, data.depth, order);
+        if best.is_none_or(|(best_rank, _)| rank > best_rank) {
+            best = Some((rank, id));
         }
     }
     best.map(|(_, id)| id)
@@ -2636,7 +2906,7 @@ mod tests {
         let mut inspector = Inspector::new();
         inspector.set_enabled(true);
         let region = HitRegion::new(42, 1, 1, Rect::new(100.0, 100.0, 120.0, 32.0));
-        inspector.update(&world, &[region], Vec2::new(110.0, 110.0));
+        inspector.update(&world, &[region], Vec2::new(110.0, 110.0), Vec2::ZERO, &NodeScreenGeometry::default());
         let picked = inspector.picked().expect("button picked");
         assert_eq!(picked.id, button);
         assert_eq!(picked.key, 42);
@@ -2658,7 +2928,7 @@ mod tests {
         let mut inspector = Inspector::new();
         inspector.set_enabled(true);
         let region = HitRegion::new(42, 1, 1, Rect::new(100.0, 100.0, 120.0, 32.0));
-        inspector.update(&world, &[region], Vec2::new(110.0, 110.0));
+        inspector.update(&world, &[region], Vec2::new(110.0, 110.0), Vec2::ZERO, &NodeScreenGeometry::default());
         let scene = inspector.emit(Vec2::new(800.0, 600.0));
         assert_eq!(scene.layer, PassLayer::Debug);
         assert!(!scene.is_empty());
@@ -2851,15 +3121,15 @@ mod tests {
             ),
         ];
 
-        assert!(inspector.update_for_page_pick(&world, &regions, Vec2::new(110.0, 110.0)));
-        assert!(!inspector.update_for_page_pick(&world, &regions, Vec2::new(115.0, 112.0)));
+        assert!(inspector.update_for_page_pick(&world, &regions, Vec2::new(110.0, 110.0), Vec2::ZERO, &NodeScreenGeometry::default()));
+        assert!(!inspector.update_for_page_pick(&world, &regions, Vec2::new(115.0, 112.0), Vec2::ZERO, &NodeScreenGeometry::default()));
         let picked = inspector
             .picked()
             .expect("button picked through devtools layer");
         assert_eq!(picked.id, button);
         assert_eq!(picked.key, 42);
         assert_eq!(
-            inspector.pick_page_node_key(&world, &regions, Vec2::new(110.0, 110.0)),
+            inspector.pick_page_node_key(&world, &regions, Vec2::new(110.0, 110.0), Vec2::ZERO, &NodeScreenGeometry::default()),
             Some(42)
         );
     }
@@ -2891,6 +3161,7 @@ mod tests {
                     display_name: None,
                     tree_path: String::new(),
                     world_rect: Rect::new(0.0, 0.0, 800.0, 600.0),
+                    clip_rect: None,
                     primitive_count: 1,
                     has_violation: false,
                     is_hidden: false,
@@ -2909,6 +3180,7 @@ mod tests {
                     display_name: None,
                     tree_path: String::new(),
                     world_rect: Rect::new(0.0, 0.0, 400.0, 300.0),
+                    clip_rect: None,
                     primitive_count: 1,
                     has_violation: false,
                     is_hidden: false,
@@ -2927,6 +3199,7 @@ mod tests {
                     display_name: None,
                     tree_path: String::new(),
                     world_rect: Rect::new(10.0, 10.0, 80.0, 30.0),
+                    clip_rect: None,
                     primitive_count: 1,
                     has_violation: true,
                     is_hidden: false,
@@ -2976,7 +3249,7 @@ mod tests {
         let mut inspector = Inspector::new();
         inspector.set_enabled(true);
         inspector.devtools_mut().selected_key = Some(1);
-        inspector.update(&world, &[], Vec2::new(100.0, 80.0));
+        inspector.update(&world, &[], Vec2::new(100.0, 80.0), Vec2::ZERO, &NodeScreenGeometry::default());
         let (picked_id, picked_key) = {
             let picked = inspector.picked().expect("unkeyed container picked");
             (picked.id, picked.key)
@@ -3124,5 +3397,333 @@ mod tests {
         assert!(token_prop.value.starts_with("3.0px "));
         assert!(!token_prop.value.contains("offset"));
         assert!(token_prop.swatch_rgba.is_some());
+    }
+
+    #[test]
+    fn node_screen_geometry_applies_scroll_offsets_clips_and_portal_reset() {
+        let mut world = UiWorld::new();
+        let root = world.root();
+        if let Some(d) = world.get_mut(root) {
+            d.desc = RawNodeDesc::container().size(800.0, 600.0).key(1);
+        }
+        let mut scroll_desc = RawNodeDesc::container().size(400.0, 300.0).key(10);
+        scroll_desc.flags |= (NodeFlags::SCROLL_X | NodeFlags::SCROLL_Y).bits();
+        let scroll_id = world.insert(root, scroll_desc, loc());
+
+        let visible_child = world.insert(
+            scroll_id,
+            RawNodeDesc::container().size(120.0, 40.0).key(11),
+            loc(),
+        );
+        let partial_child = world.insert(
+            scroll_id,
+            RawNodeDesc::container().size(120.0, 40.0).key(12),
+            loc(),
+        );
+        let offscreen_child = world.insert(
+            scroll_id,
+            RawNodeDesc::container().size(120.0, 40.0).key(13),
+            loc(),
+        );
+        let mut portal_desc = RawNodeDesc::container().size(150.0, 80.0).key(20);
+        portal_desc.flags |= NodeFlags::PORTAL_ROOT.bits();
+        let portal_id = world.insert(scroll_id, portal_desc, loc());
+        let portal_child = world.insert(
+            portal_id,
+            RawNodeDesc::container().size(100.0, 30.0).key(21),
+            loc(),
+        );
+
+        let mut rects = FxHashMap::default();
+        rects.insert(root, Rect::new(0.0, 0.0, 800.0, 600.0));
+        rects.insert(scroll_id, Rect::new(50.0, 100.0, 400.0, 300.0));
+        // `apply_rects` 接收相对父节点的局部坐标；以下局部坐标对应 world_rect 分别为 (90, 260)、(90, 200)、(90, 140)。
+        // 向下滚 120、向右滚 30 后：
+        // visible_child -> (60, 140, 120, 40) 完全在视口 (50, 100, 400, 300) 内
+        rects.insert(visible_child, Rect::new(40.0, 160.0, 120.0, 40.0));
+        // partial_child -> (60, 80, 120, 40) 部分越出视口顶边 y=100
+        rects.insert(partial_child, Rect::new(40.0, 100.0, 120.0, 40.0));
+        // offscreen_child -> (60, 20, 120, 40) 完全滚出视口顶边 y=100
+        rects.insert(offscreen_child, Rect::new(40.0, 40.0, 120.0, 40.0));
+        // portal_id (world_rect=(500, 40)) 与其子节点 (world_rect=(510, 50)) 不受外层 ScrollView 偏移或裁剪影响
+        rects.insert(portal_id, Rect::new(450.0, -60.0, 150.0, 80.0));
+        rects.insert(portal_child, Rect::new(10.0, 10.0, 100.0, 30.0));
+        world.apply_rects(&rects);
+
+        let mut scroll_offsets = FxHashMap::default();
+        scroll_offsets.insert(scroll_id, Vec2::new(30.0, 120.0));
+        let geo = NodeScreenGeometry::compute(&world, &scroll_offsets);
+
+        let sv = geo.get(scroll_id).expect("scroll viewport entry");
+        assert_eq!(sv.screen_rect, Rect::new(50.0, 100.0, 400.0, 300.0));
+        assert_eq!(sv.visible_clip, None);
+        assert!(!sv.clipped_out);
+
+        let vis = geo.get(visible_child).expect("visible child");
+        assert_eq!(vis.screen_rect, Rect::new(60.0, 140.0, 120.0, 40.0));
+        assert_eq!(vis.visible_clip, Some(Rect::new(50.0, 100.0, 400.0, 300.0)));
+        assert!(!vis.clipped_out);
+
+        let part = geo.get(partial_child).expect("partial child");
+        assert_eq!(part.screen_rect, Rect::new(60.0, 80.0, 120.0, 40.0));
+        assert_eq!(part.visible_clip, Some(Rect::new(50.0, 100.0, 400.0, 300.0)));
+        assert!(!part.clipped_out);
+
+        let off = geo.get(offscreen_child).expect("offscreen child");
+        assert_eq!(off.screen_rect, Rect::new(60.0, 20.0, 120.0, 40.0));
+        assert!(off.clipped_out);
+        assert_eq!(geo.snapshot_clip_rect(offscreen_child), Some(Rect::ZERO));
+
+        let portal = geo.get(portal_id).expect("portal root");
+        assert_eq!(portal.accum_scroll, Vec2::ZERO);
+        assert_eq!(portal.screen_rect, Rect::new(500.0, 40.0, 150.0, 80.0));
+        assert_eq!(portal.visible_clip, None);
+        assert!(portal.is_portal);
+
+        let pchild = geo.get(portal_child).expect("portal child");
+        assert_eq!(pchild.accum_scroll, Vec2::ZERO);
+        assert_eq!(pchild.screen_rect, Rect::new(510.0, 50.0, 100.0, 30.0));
+        assert_eq!(pchild.visible_clip, None);
+        assert!(pchild.is_portal);
+    }
+
+    #[test]
+    fn snapshot_and_box_model_use_scrolled_screen_rect_and_clip_rect() {
+        let mut world = UiWorld::new();
+        let root = world.root();
+        if let Some(d) = world.get_mut(root) {
+            d.desc = RawNodeDesc::container().size(800.0, 600.0).key(1);
+        }
+        let mut scroll_desc = RawNodeDesc::container().size(400.0, 300.0).key(10);
+        scroll_desc.flags |= NodeFlags::SCROLL_Y.bits();
+        let scroll_id = world.insert(root, scroll_desc, loc());
+
+        let mut card_desc = RawNodeDesc::container().size(200.0, 80.0).key(11);
+        card_desc.flags |= NodeFlags::INTERACTIVE.bits();
+        let card_id = world.insert(scroll_id, card_desc, loc());
+
+        let mut rects = FxHashMap::default();
+        rects.insert(root, Rect::new(0.0, 0.0, 800.0, 600.0));
+        rects.insert(scroll_id, Rect::new(20.0, 80.0, 400.0, 300.0));
+        rects.insert(card_id, Rect::new(10.0, 200.0, 200.0, 80.0));
+        world.apply_rects(&rects);
+
+        let mut scroll_offsets = FxHashMap::default();
+        scroll_offsets.insert(scroll_id, Vec2::new(0.0, 150.0));
+        let geo = NodeScreenGeometry::compute(&world, &scroll_offsets);
+
+        let mut collector = SceneCollector::new(1);
+        collector.reset(1);
+        let theme_set = ThemeSet::default_set();
+        let theme_lut = ThemeLut::from_palette(theme_set.palette(ThemeKind::Dark));
+        let perf = PerformanceSnapshot::default();
+        let layout_stats = LayoutStats::default();
+        let i18n = I18nBundle::new("en-US");
+
+        let mut inspector = Inspector::new();
+        inspector.set_enabled(true);
+        inspector.devtools_mut().selected_key = Some(11);
+
+        let snap = inspector.build_snapshot_with_tree(
+            &world,
+            &collector.semantics,
+            &collector,
+            &theme_lut,
+            &perf,
+            None,
+            &layout_stats,
+            Vec2::new(800.0, 600.0),
+            &i18n,
+            &geo,
+            true,
+        );
+
+        let expected_rect = Rect::new(30.0, 130.0, 200.0, 80.0);
+        let expected_clip = Some(Rect::new(20.0, 80.0, 400.0, 300.0));
+        let node = snap.nodes.iter().find(|n| n.key == 11).expect("card node");
+        assert_eq!(node.world_rect, expected_rect);
+        assert_eq!(node.clip_rect, expected_clip);
+
+        let sel = snap.selected.as_ref().expect("selected card detail");
+        assert_eq!(sel.box_model.border_rect, expected_rect);
+        assert_eq!(sel.clip_rect, expected_clip);
+
+        let a11y_v = snap
+            .violations
+            .iter()
+            .find(|v| v.node_key == 11)
+            .expect("missing a11y violation for interactive card");
+        assert_eq!(a11y_v.rect, expected_rect);
+    }
+
+    #[test]
+    fn scrollview_hit_region_penetrates_to_deepest_visible_child_and_skips_clipped_or_hidden() {
+        let mut world = UiWorld::new();
+        let root = world.root();
+        if let Some(d) = world.get_mut(root) {
+            d.desc = RawNodeDesc::container().size(800.0, 600.0).key(1);
+        }
+        let mut scroll_desc = RawNodeDesc::container().size(400.0, 300.0).key(10);
+        scroll_desc.flags |= NodeFlags::SCROLL_Y.bits();
+        let scroll_id = world.insert(root, scroll_desc, loc());
+
+        // 普通无热区容器卡片（key 11）与内部交互按钮（key 12）
+        let card_id = world.insert(
+            scroll_id,
+            RawNodeDesc::container().size(200.0, 100.0).key(11),
+            loc(),
+        );
+        let mut btn_desc = RawNodeDesc::container().size(80.0, 30.0).key(12);
+        btn_desc.flags |= NodeFlags::INTERACTIVE.bits();
+        let btn_id = world.insert(card_id, btn_desc, loc());
+
+        // 覆盖在卡片上的隐藏容器（绝不可被拾取）
+        let mut hidden_desc = RawNodeDesc::container().size(200.0, 100.0).key(13);
+        hidden_desc.flags |= NodeFlags::HIDDEN.bits();
+        let hidden_id = world.insert(card_id, hidden_desc, loc());
+
+        // 已完全滚出视口的卡片（未滚动 y=140，滚 100 后 y=40，在视口 y=100 上方）
+        let offscreen_id = world.insert(
+            scroll_id,
+            RawNodeDesc::container().size(200.0, 50.0).key(14),
+            loc(),
+        );
+
+        let mut rects = FxHashMap::default();
+        rects.insert(root, Rect::new(0.0, 0.0, 800.0, 600.0));
+        rects.insert(scroll_id, Rect::new(20.0, 100.0, 400.0, 300.0));
+        rects.insert(card_id, Rect::new(20.0, 160.0, 200.0, 100.0));
+        rects.insert(btn_id, Rect::new(10.0, 10.0, 80.0, 30.0));
+        rects.insert(hidden_id, Rect::new(0.0, 0.0, 200.0, 100.0));
+        rects.insert(offscreen_id, Rect::new(20.0, 40.0, 200.0, 50.0));
+        world.apply_rects(&rects);
+
+        let mut scroll_offsets = FxHashMap::default();
+        scroll_offsets.insert(scroll_id, Vec2::new(0.0, 100.0));
+        let geo = NodeScreenGeometry::compute(&world, &scroll_offsets);
+
+        // ScrollView 视口热区 (z=80) + 内部按钮热区（已滚至 y=170，z=700）
+        let regions = vec![
+            HitRegion::new(10, 0, 80, Rect::new(20.0, 100.0, 400.0, 300.0)),
+            HitRegion::new(12, 0, 700, Rect::new(50.0, 170.0, 80.0, 30.0)),
+        ];
+
+        let mut inspector = Inspector::new();
+        inspector.set_enabled(true);
+
+        // 1. 鼠标落在普通卡片区域（避开按钮）：必须穿透 ScrollView 视口热区命中 card_id (11)，跳过 hidden_id (13)。
+        let card_point = Vec2::new(180.0, 220.0);
+        assert!(inspector.update_for_page_pick(&world, &regions, card_point, Vec2::ZERO, &geo));
+        assert_eq!(inspector.picked().map(|p| p.key), Some(11));
+        assert_eq!(
+            inspector.pick_page_node_key(&world, &regions, card_point, Vec2::ZERO, &geo),
+            Some(11)
+        );
+
+        // 2. 鼠标落在内部按钮上：更高 z 的按钮热区直接胜出，命中 btn_id (12)。
+        let btn_point = Vec2::new(70.0, 180.0);
+        assert_eq!(
+            inspector.pick_page_node_key(&world, &regions, btn_point, Vec2::ZERO, &geo),
+            Some(12)
+        );
+
+        // 3. 鼠标落在已滚出视口的卡片屏幕位置 (100, 60)：不在 ScrollView 视口内，绝不命中 offscreen_id (14)。
+        let offscreen_point = Vec2::new(100.0, 60.0);
+        assert_eq!(
+            inspector.pick_page_node_key(&world, &regions, offscreen_point, Vec2::ZERO, &geo),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn left_dock_host_offset_aligns_window_regions_and_host_world_picking() {
+        let mut world = UiWorld::new();
+        let root = world.root();
+        if let Some(d) = world.get_mut(root) {
+            d.desc = RawNodeDesc::container().size(600.0, 600.0).key(1);
+        }
+        let card = world.insert(
+            root,
+            RawNodeDesc::container().size(120.0, 60.0).key(50),
+            loc(),
+        );
+        let btn = world.insert(
+            root,
+            RawNodeDesc::container().size(100.0, 40.0).key(51),
+            loc(),
+        );
+        let mut rects = FxHashMap::default();
+        rects.insert(root, Rect::new(0.0, 0.0, 600.0, 600.0));
+        // 宿主局部坐标
+        rects.insert(card, Rect::new(40.0, 100.0, 120.0, 60.0));
+        rects.insert(btn, Rect::new(220.0, 100.0, 100.0, 40.0));
+        world.apply_rects(&rects);
+
+        let host_offset = Vec2::new(360.0, 0.0);
+        let geo = NodeScreenGeometry::compute(&world, &FxHashMap::default());
+        // regions 处于全窗口坐标系（已加 +host_offset）
+        let regions = vec![HitRegion::new(
+            51,
+            0,
+            10,
+            Rect::new(220.0 + host_offset.x, 100.0, 100.0, 40.0),
+        )];
+
+        let mut inspector = Inspector::new();
+        inspector.set_enabled(true);
+
+        // 点击全窗口坐标 (420, 120) -> 对应宿主局部 (60, 120) -> 命中无热区 card (50)
+        let card_win_pos = Vec2::new(420.0, 120.0);
+        assert!(inspector.update_for_page_pick(&world, &regions, card_win_pos, host_offset, &geo));
+        assert_eq!(inspector.picked().map(|p| p.key), Some(50));
+        assert_eq!(
+            inspector.pick_page_node_key(&world, &regions, card_win_pos, host_offset, &geo),
+            Some(50)
+        );
+
+        // 点击全窗口坐标 (600, 120) -> 命中全窗口坐标热区 btn (51)
+        let btn_win_pos = Vec2::new(600.0, 120.0);
+        assert!(inspector.update_for_page_pick(&world, &regions, btn_win_pos, host_offset, &geo));
+        assert_eq!(inspector.picked().map(|p| p.key), Some(51));
+        assert_eq!(
+            inspector.pick_page_node_key(&world, &regions, btn_win_pos, host_offset, &geo),
+            Some(51)
+        );
+    }
+
+    #[test]
+    fn pick_page_node_key_honors_layer_and_z_ordering_via_pick_stack() {
+        let mut world = UiWorld::new();
+        let root = world.root();
+        if let Some(d) = world.get_mut(root) {
+            d.desc = RawNodeDesc::container().size(800.0, 600.0).key(1);
+        }
+        let high_z = world.insert(
+            root,
+            RawNodeDesc::container().size(120.0, 40.0).key(70),
+            loc(),
+        );
+        let low_z = world.insert(
+            root,
+            RawNodeDesc::container().size(120.0, 40.0).key(71),
+            loc(),
+        );
+        let mut rects = FxHashMap::default();
+        rects.insert(root, Rect::new(0.0, 0.0, 800.0, 600.0));
+        rects.insert(high_z, Rect::new(100.0, 100.0, 120.0, 40.0));
+        rects.insert(low_z, Rect::new(100.0, 100.0, 120.0, 40.0));
+        world.apply_rects(&rects);
+
+        // 即使低 z 热区排在数组更后面，pick_stack 仍必须按 (layer, z) 降序让高 z / 高 layer 胜出。
+        let regions = vec![
+            HitRegion::new(70, unbound_input::PORTAL_LAYER, 50, Rect::new(100.0, 100.0, 120.0, 40.0)),
+            HitRegion::new(71, 0, 10, Rect::new(100.0, 100.0, 120.0, 40.0)),
+        ];
+        let geo = NodeScreenGeometry::compute(&world, &FxHashMap::default());
+        let inspector = Inspector::new();
+        assert_eq!(
+            inspector.pick_page_node_key(&world, &regions, Vec2::new(120.0, 120.0), Vec2::ZERO, &geo),
+            Some(70)
+        );
     }
 }

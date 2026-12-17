@@ -19210,6 +19210,24 @@ impl<A: Application> AppRuntime<A> {
         self.last_host_offset
     }
 
+    /// 依据当前帧 `pending` 中的 `ScrollScopeBegin` 实时读取 `ScrollState::offset()`（ADR-0057），
+    /// 供 DevTools 单一屏幕几何投影 [`inspector::NodeScreenGeometry`] 复用。
+    pub(crate) fn collect_scroll_offsets(&self) -> FxHashMap<NodeId, Vec2> {
+        let mut offsets: FxHashMap<NodeId, Vec2> = FxHashMap::default();
+        let store = self.widget_state.borrow();
+        for entry in &self.pending {
+            if let WidgetSpec::ScrollScopeBegin(spec) = &entry.spec
+                && let Some(st) = store.get::<unbound_widgets::ScrollState>(spec.scroll_key)
+            {
+                let offset = st.offset();
+                if offset.x.abs() > 1e-4 || offset.y.abs() > 1e-4 {
+                    offsets.insert(entry.node, offset);
+                }
+            }
+        }
+        offsets
+    }
+
     /// 返回本帧冻结的纯宿主图元切片（已排除诊断覆盖层，供单帧渲染解剖与隔离统计消费）。
     #[must_use]
     pub fn host_primitives(&self) -> &[GpuPrimitiveInstance] {
@@ -27373,9 +27391,36 @@ impl<A: Application> AppRuntime<A> {
                     .devtools_layout()
                     .panel_rect
                     .contains_point(window_pointer);
-            if !pointer_in_devtools_panel {
-                self.inspector
-                    .update(&self.world, &regions, self.ctx.pointer);
+            // 仅当当前面板需要元素树或开启拾取/布局边界/热区/体检时才遍历 `UiWorld` 计算屏幕几何，
+            // 停留在 `Performance` / `VRAM` 面板时跳过全量树构建以消除观察者效应。
+            let needs_element_tree = {
+                let dt = self.inspector.devtools();
+                self.debug_sanitizers
+                    || dt.pick_mode.is_active()
+                    || dt.show_layout_bounds
+                    || dt.show_hit_regions
+                    || matches!(
+                        dt.active_panel,
+                        unbound_devtools::DevToolsPanel::Elements
+                            | unbound_devtools::DevToolsPanel::Console
+                    )
+            };
+            let screen_geometry = if needs_element_tree || self.inspector.devtools().pick_mode.is_active() {
+                let scroll_offsets = self.collect_scroll_offsets();
+                inspector::NodeScreenGeometry::compute(&self.world, &scroll_offsets)
+            } else {
+                inspector::NodeScreenGeometry::default()
+            };
+            if !pointer_in_devtools_panel
+                && (needs_element_tree || self.inspector.devtools().pick_mode.is_active())
+            {
+                self.inspector.update(
+                    &self.world,
+                    &regions,
+                    window_pointer,
+                    host_offset,
+                    &screen_geometry,
+                );
             }
             if self.debug_sanitizers {
                 let frame = inspector::capture_frame(&self.world, self.ctx.viewport);
@@ -27399,20 +27444,6 @@ impl<A: Application> AppRuntime<A> {
                 );
                 let theme_lut =
                     unbound_theme::ThemeLut::from_palette(theme_set.palette(self.ctx.theme));
-                // 仅当当前面板需要元素树或开启拾取/布局边界/热区/体检时才遍历 `UiWorld`，
-                // 停留在 `Performance` / `VRAM` 面板时跳过全量树构建以消除观察者效应。
-                let needs_element_tree = {
-                    let dt = self.inspector.devtools();
-                    self.debug_sanitizers
-                        || dt.pick_mode.is_active()
-                        || dt.show_layout_bounds
-                        || dt.show_hit_regions
-                        || matches!(
-                            dt.active_panel,
-                            unbound_devtools::DevToolsPanel::Elements
-                                | unbound_devtools::DevToolsPanel::Console
-                        )
-                };
                 let mut snapshot = {
                     let i18n = self.ctx.i18n();
                     self.inspector.build_snapshot_with_tree(
@@ -27425,6 +27456,7 @@ impl<A: Application> AppRuntime<A> {
                         &self.last_layout_stats,
                         self.full_viewport,
                         &i18n,
+                        &screen_geometry,
                         needs_element_tree,
                     )
                 };
@@ -27465,6 +27497,11 @@ impl<A: Application> AppRuntime<A> {
                 if host_offset.x.abs() > 1e-4 || host_offset.y.abs() > 1e-4 {
                     for node in &mut snapshot.nodes {
                         node.world_rect = node.world_rect.translate(host_offset);
+                        if let Some(clip) = node.clip_rect.as_mut()
+                            && !clip.is_empty()
+                        {
+                            *clip = clip.translate(host_offset);
+                        }
                     }
                     if let Some(sel) = snapshot.selected.as_mut() {
                         sel.box_model.margin_rect =
@@ -27475,6 +27512,11 @@ impl<A: Application> AppRuntime<A> {
                             sel.box_model.padding_rect.translate(host_offset);
                         sel.box_model.content_rect =
                             sel.box_model.content_rect.translate(host_offset);
+                        if let Some(clip) = sel.clip_rect.as_mut()
+                            && !clip.is_empty()
+                        {
+                            *clip = clip.translate(host_offset);
+                        }
                     }
                     for v in &mut snapshot.violations {
                         v.rect = v.rect.translate(host_offset);
@@ -27579,6 +27621,7 @@ impl<A: Application> AppRuntime<A> {
                                     display_name: None,
                                     tree_path: format!("HitRegion#{hov_key}"),
                                     world_rect: region.bounds,
+                                    clip_rect: region.clip.map(|c| c.rect),
                                     primitive_count: 0,
                                     has_violation: false,
                                     is_hidden: false,
@@ -27611,6 +27654,7 @@ impl<A: Application> AppRuntime<A> {
                                         tree_path: format!("HitRegion#{sel_key}"),
                                         source_loc: String::new(),
                                         box_model,
+                                        clip_rect: region.clip.map(|c| c.rect),
                                         style_groups: Vec::new(),
                                         a11y: None,
                                         missing_a11y_reason: None,
@@ -27630,6 +27674,7 @@ impl<A: Application> AppRuntime<A> {
                                         display_name: None,
                                         tree_path: format!("HitRegion#{sel_key}"),
                                         world_rect: region.bounds,
+                                        clip_rect: region.clip.map(|c| c.rect),
                                         primitive_count: 0,
                                         has_violation: false,
                                         is_hidden: false,
@@ -27729,9 +27774,15 @@ impl<A: Application> AppRuntime<A> {
                             self.inspector.devtools(),
                             &mut text_ctx,
                         );
+                    let hl_clip_base = u32::try_from(self.collector.clips.len())
+                        .unwrap_or(unbound_gpu::data::CLIP_NONE.saturating_sub(1));
+                    self.collector.clips.extend(highlight_out.clips);
                     let hl_payload_base = self.collector.payloads.len() as u32;
                     self.collector.payloads.extend(highlight_out.payloads);
                     for mut prim in highlight_out.primitives {
+                        if hl_clip_base != 0 && prim.clip_idx != unbound_gpu::data::CLIP_NONE {
+                            prim.clip_idx = prim.clip_idx.saturating_add(hl_clip_base);
+                        }
                         if hl_payload_base != 0
                             && unbound_widgets::WidgetOutput::primitive_uses_payload(&prim)
                         {
