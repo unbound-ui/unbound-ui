@@ -12,7 +12,7 @@ use unbound_platform::{
 use unbound_settings_core::SettingsStore;
 use unbound_text::TextStyle;
 use unbound_theme::{FontSettings, typography};
-use unbound_widgets::{AlertDesc, SelectDesc, Severity, SwitchDesc};
+use unbound_widgets::{AlertDesc, SelectDesc, Severity, SwitchDesc, TooltipDesc};
 
 use crate::event::{SettingsEvent, SettingsViewState};
 use crate::i18n::SettingsStrings;
@@ -467,12 +467,26 @@ pub(super) fn render_display_module(
                                         },
                                     );
                                 } else {
+                                    for idx in 0..INTERACTIVE_FRAME_RATE_CAP_PRESETS.len() {
+                                        desc = desc.with_disabled_option_reason(
+                                            idx,
+                                            strings.frame_pacing_interactive_cap_disabled_reason,
+                                        );
+                                    }
                                     u.add(
                                         SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY,
                                         DisabledAwareWidget {
                                             inner: desc,
                                             disabled: true,
                                         },
+                                    );
+                                    u.tooltip_for(
+                                        SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY,
+                                        TooltipDesc::labeled(
+                                            Rect::ZERO,
+                                            Rect::ZERO,
+                                            strings.frame_pacing_interactive_cap_disabled_reason,
+                                        ),
                                     );
                                 }
                             });
@@ -496,6 +510,23 @@ pub(super) fn render_display_module(
                                 .unwrap_or(0);
                             let mut desc = SelectDesc::new(Rect::ZERO, options);
                             desc.initial_selection = Some(selected);
+                            let immediate_unsupported = config.supports_immediate_present
+                                == Some(false)
+                                || telemetry.is_some_and(|t| {
+                                    t.present_sync_mode == PresentSyncMode::LowLatencyTearing
+                                        && t.actual_present_mode
+                                            .is_some_and(|mode| mode != PresentMode::Immediate)
+                                });
+                            if immediate_unsupported
+                                && let Some(tearing_idx) = PRESENT_SYNC_MODE_PRESETS
+                                    .iter()
+                                    .position(|&mode| mode == PresentSyncMode::LowLatencyTearing)
+                            {
+                                desc = desc.with_disabled_option_reason(
+                                    tearing_idx,
+                                    strings.frame_pacing_immediate_unsupported_reason,
+                                );
+                            }
                             right.unscoped(|u| {
                                 u.select_action(
                                     SETTINGS_SELECT_PRESENT_SYNC_MODE_KEY,

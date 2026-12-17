@@ -5,11 +5,14 @@
 //! - UI 层值类型、校验器与运行时视图投影结构（网络草稿、镜像规则视图、更新进度视图、安装产物状态等）；
 //! - 面向 [`SettingsStore`] 的纯函数读取投影与写入辅助函数。
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use unbound_app::DevToolsPolicy;
 use unbound_app::prompt_decisions::{
     PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
-    PromptDecisionStore, PromptSuppressionScope,
+    PROMPT_ID_WINDOW_CLOSE, PromptDecisionStore, PromptSuppressionScope,
 };
 use unbound_input::FocusVisualPolicy;
 use unbound_math::color::Color;
@@ -75,6 +78,61 @@ pub const UI_APPEARANCE_EXT_NAMESPACE: &str = "_ui_appearance";
 pub const UI_BACKGROUND_EXT_NAMESPACE: &str = "_ui_background";
 /// 提示与行为 UI 扩展子属性在 [`SettingsStore`] 中的内部命名空间键。
 pub const UI_PROMPTS_EXT_NAMESPACE: &str = "_ui_prompts";
+
+/// 设置反序列化异常累计诊断计数器（供集成测试与门禁强断言零静默吞错）。
+static DESERIALIZE_ERROR_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// 返回累计记录到的设置反序列化异常次数。
+#[must_use]
+pub fn settings_deserialize_error_count() -> u64 {
+    DESERIALIZE_ERROR_COUNT.load(Ordering::Relaxed)
+}
+
+/// 将设置反序列化异常诊断计数器清零（供测试或单次诊断周期隔离断言使用）。
+pub fn reset_settings_deserialize_error_count() {
+    DESERIALIZE_ERROR_COUNT.store(0, Ordering::Relaxed);
+}
+
+/// 记录一次设置反序列化异常：递增诊断计数并发射结构化 `tracing::warn!`。
+fn record_deserialize_error(setting_key: &str, field: Option<&str>, error: &str) {
+    DESERIALIZE_ERROR_COUNT.fetch_add(1, Ordering::Relaxed);
+    match field {
+        Some(field_name) => {
+            tracing::warn!(
+                setting_key,
+                field = field_name,
+                error,
+                "settings field deserialization failed; falling back to default value"
+            );
+        }
+        None => {
+            tracing::warn!(
+                setting_key,
+                error,
+                "settings value deserialization failed; falling back to default value"
+            );
+        }
+    }
+}
+
+/// 从 JSON 对象中按字段容错解码单个字段；字段缺失静默回退默认值，类型或变体非法时记录告警并回退该字段。
+fn decode_json_field<T: DeserializeOwned>(
+    map: &serde_json::Map<String, serde_json::Value>,
+    setting_key: &str,
+    field: &str,
+    default: T,
+) -> T {
+    match map.get(field) {
+        None => default,
+        Some(val) => match serde_json::from_value::<T>(val.clone()) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                record_deserialize_error(setting_key, Some(field), &err.to_string());
+                default
+            }
+        },
+    }
+}
 
 /// 为 `unbound_theme::AccentBrand` 提供稳定的字符串序列化适配器，
 /// 与 `#[derive(Serialize, Deserialize)]` 的外部变体名完全一致。
@@ -266,7 +324,7 @@ mod frame_pacing_serde {
         DEFAULT_INTERACTIVE_TAIL_MS, FramePacingConfig, FrameRateCap, InteractiveFrameRateCap,
     };
 
-    use super::sanitize_frame_pacing_config;
+    use super::{decode_json_field, record_deserialize_error, sanitize_frame_pacing_config};
 
     #[derive(Clone, Debug, Default, Serialize, Deserialize)]
     #[serde(tag = "kind", content = "fps", rename_all = "snake_case")]
@@ -291,6 +349,7 @@ mod frame_pacing_serde {
     enum PresentSyncModeRepr {
         #[default]
         Auto,
+        #[serde(rename = "strict_vsync", alias = "strict_v_sync")]
         StrictVSync,
         LowLatencyTearing,
     }
@@ -396,12 +455,62 @@ mod frame_pacing_serde {
     }
 
     pub(super) fn from_json_value(value: serde_json::Value) -> FramePacingConfig {
+        const KEY: &str = "display.frame_pacing";
         if value.is_null() {
             return FramePacingConfig::default();
         }
-        serde_json::from_value::<FramePacingConfigRepr>(value)
-            .map(FramePacingConfig::from)
-            .unwrap_or_default()
+        let serde_json::Value::Object(map) = value else {
+            record_deserialize_error(KEY, None, "expected JSON object for frame pacing config");
+            return FramePacingConfig::default();
+        };
+        let defaults = FramePacingConfigRepr::default();
+        let repr = FramePacingConfigRepr {
+            base_cap: decode_json_field(&map, KEY, "base_cap", defaults.base_cap),
+            low_latency_interaction: decode_json_field(
+                &map,
+                KEY,
+                "low_latency_interaction",
+                defaults.low_latency_interaction,
+            ),
+            interactive_cap: decode_json_field(
+                &map,
+                KEY,
+                "interactive_cap",
+                defaults.interactive_cap,
+            ),
+            interactive_tail_ms: decode_json_field(
+                &map,
+                KEY,
+                "interactive_tail_ms",
+                defaults.interactive_tail_ms,
+            ),
+            present_sync_mode: decode_json_field(
+                &map,
+                KEY,
+                "present_sync_mode",
+                defaults.present_sync_mode,
+            ),
+            unfocused_idle_fps: decode_json_field(
+                &map,
+                KEY,
+                "unfocused_idle_fps",
+                defaults.unfocused_idle_fps,
+            ),
+            idle_grace_ms: decode_json_field(&map, KEY, "idle_grace_ms", defaults.idle_grace_ms),
+            suspend_when_occluded: decode_json_field(
+                &map,
+                KEY,
+                "suspend_when_occluded",
+                defaults.suspend_when_occluded,
+            ),
+            suspend_when_minimized: decode_json_field(
+                &map,
+                KEY,
+                "suspend_when_minimized",
+                defaults.suspend_when_minimized,
+            ),
+        };
+        FramePacingConfig::from(repr)
     }
 }
 
@@ -595,12 +704,15 @@ impl std::error::Error for MirrorRuleValidationError {}
 #[serde(rename_all = "snake_case")]
 pub enum MirrorPresetCategory {
     /// GitHub Releases 与多线路加速镜像。
+    #[serde(rename = "github_releases", alias = "git_hub_releases")]
     GitHubReleases,
     /// GitHub Raw 静态文件镜像。
+    #[serde(rename = "github_raw", alias = "git_hub_raw")]
     GitHubRaw,
     /// HuggingFace 模型与数据集镜像。
     HuggingFace,
     /// PyPI Python 包源镜像。
+    #[serde(rename = "pypi", alias = "py_pi")]
     PyPi,
     /// Crates.io Rust 包源镜像。
     CratesIo,
@@ -1943,20 +2055,183 @@ impl Default for UiAppearanceExtras {
     }
 }
 
+/// 字段级容错读取 `_ui_appearance` 扩展命名空间（单字段损坏仅回退该字段并发射告警）。
+#[must_use]
+pub(crate) fn read_ui_appearance_extras(store: &SettingsStore) -> UiAppearanceExtras {
+    let raw = match store.get_namespace::<serde_json::Value>(UI_APPEARANCE_EXT_NAMESPACE) {
+        Ok(serde_json::Value::Null) => return UiAppearanceExtras::default(),
+        Ok(val) => val,
+        Err(err) => {
+            record_deserialize_error(UI_APPEARANCE_EXT_NAMESPACE, None, &err.to_string());
+            return UiAppearanceExtras::default();
+        }
+    };
+    let serde_json::Value::Object(map) = raw else {
+        record_deserialize_error(
+            UI_APPEARANCE_EXT_NAMESPACE,
+            None,
+            "expected JSON object for _ui_appearance namespace",
+        );
+        return UiAppearanceExtras::default();
+    };
+    #[derive(Deserialize)]
+    struct AccentBrandBox(#[serde(with = "accent_brand_serde")] AccentBrand);
+    let defaults = UiAppearanceExtras::default();
+    let accent_brand = match map.get("accent_brand") {
+        None => defaults.accent_brand,
+        Some(val) => match serde_json::from_value::<AccentBrandBox>(val.clone()) {
+            Ok(AccentBrandBox(brand)) => brand,
+            Err(err) => {
+                record_deserialize_error(
+                    UI_APPEARANCE_EXT_NAMESPACE,
+                    Some("accent_brand"),
+                    &err.to_string(),
+                );
+                defaults.accent_brand
+            }
+        },
+    };
+    UiAppearanceExtras {
+        surface_style_flat: decode_json_field(
+            &map,
+            UI_APPEARANCE_EXT_NAMESPACE,
+            "surface_style_flat",
+            defaults.surface_style_flat,
+        ),
+        accent_brand,
+        corner_preset: decode_json_field(
+            &map,
+            UI_APPEARANCE_EXT_NAMESPACE,
+            "corner_preset",
+            defaults.corner_preset,
+        ),
+        corner_radius_scale: decode_json_field(
+            &map,
+            UI_APPEARANCE_EXT_NAMESPACE,
+            "corner_radius_scale",
+            defaults.corner_radius_scale,
+        ),
+        outline_outset_gap_explicit: decode_json_field(
+            &map,
+            UI_APPEARANCE_EXT_NAMESPACE,
+            "outline_outset_gap_explicit",
+            defaults.outline_outset_gap_explicit,
+        ),
+        motion_categories: decode_json_field(
+            &map,
+            UI_APPEARANCE_EXT_NAMESPACE,
+            "motion_categories",
+            defaults.motion_categories,
+        ),
+        tab_sizing: decode_json_field(
+            &map,
+            UI_APPEARANCE_EXT_NAMESPACE,
+            "tab_sizing",
+            defaults.tab_sizing,
+        ),
+    }
+}
+
+/// 字段级容错读取 `_ui_background` 扩展命名空间（单字段损坏仅回退该字段并发射告警）。
+#[must_use]
+pub(crate) fn read_ui_background_extras(store: &SettingsStore) -> UiBackgroundExtras {
+    let raw = match store.get_namespace::<serde_json::Value>(UI_BACKGROUND_EXT_NAMESPACE) {
+        Ok(serde_json::Value::Null) => return UiBackgroundExtras::default(),
+        Ok(val) => val,
+        Err(err) => {
+            record_deserialize_error(UI_BACKGROUND_EXT_NAMESPACE, None, &err.to_string());
+            return UiBackgroundExtras::default();
+        }
+    };
+    let serde_json::Value::Object(map) = raw else {
+        record_deserialize_error(
+            UI_BACKGROUND_EXT_NAMESPACE,
+            None,
+            "expected JSON object for _ui_background namespace",
+        );
+        return UiBackgroundExtras::default();
+    };
+    let defaults = UiBackgroundExtras::default();
+    UiBackgroundExtras {
+        recent_pictures: decode_json_field(
+            &map,
+            UI_BACKGROUND_EXT_NAMESPACE,
+            "recent_pictures",
+            defaults.recent_pictures,
+        ),
+        slideshow_shuffle: decode_json_field(
+            &map,
+            UI_BACKGROUND_EXT_NAMESPACE,
+            "slideshow_shuffle",
+            defaults.slideshow_shuffle,
+        ),
+        fit_span: decode_json_field(
+            &map,
+            UI_BACKGROUND_EXT_NAMESPACE,
+            "fit_span",
+            defaults.fit_span,
+        ),
+        scrim_explicit: decode_json_field(
+            &map,
+            UI_BACKGROUND_EXT_NAMESPACE,
+            "scrim_explicit",
+            defaults.scrim_explicit,
+        ),
+        slideshow_interval_explicit: decode_json_field(
+            &map,
+            UI_BACKGROUND_EXT_NAMESPACE,
+            "slideshow_interval_explicit",
+            defaults.slideshow_interval_explicit,
+        ),
+    }
+}
+
+/// 字段级容错读取 `_ui_prompts` 扩展命名空间（单字段损坏仅回退该字段并发射告警）。
+#[must_use]
+pub(crate) fn read_ui_prompts_extras(store: &SettingsStore) -> UiPromptsExtras {
+    let raw = match store.get_namespace::<serde_json::Value>(UI_PROMPTS_EXT_NAMESPACE) {
+        Ok(serde_json::Value::Null) => return UiPromptsExtras::default(),
+        Ok(val) => val,
+        Err(err) => {
+            record_deserialize_error(UI_PROMPTS_EXT_NAMESPACE, None, &err.to_string());
+            return UiPromptsExtras::default();
+        }
+    };
+    let serde_json::Value::Object(map) = raw else {
+        record_deserialize_error(
+            UI_PROMPTS_EXT_NAMESPACE,
+            None,
+            "expected JSON object for _ui_prompts namespace",
+        );
+        return UiPromptsExtras::default();
+    };
+    let defaults = UiPromptsExtras::default();
+    UiPromptsExtras {
+        loading_min_visible_ms: decode_json_field(
+            &map,
+            UI_PROMPTS_EXT_NAMESPACE,
+            "loading_min_visible_ms",
+            defaults.loading_min_visible_ms,
+        ),
+        loading_delay_explicit: decode_json_field(
+            &map,
+            UI_PROMPTS_EXT_NAMESPACE,
+            "loading_delay_explicit",
+            defaults.loading_delay_explicit,
+        ),
+    }
+}
+
 /// 读取 [`SettingsStore`] 中经过合法边界清洗后的标签宽度与尺寸约束配置。
 #[must_use]
 pub fn store_tab_sizing(store: &SettingsStore) -> TabSizingSettings {
-    let extras: UiAppearanceExtras = store
-        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
-        .unwrap_or_default();
+    let extras = read_ui_appearance_extras(store);
     extras.tab_sizing.sanitized()
 }
 
 /// 将标签宽度与尺寸约束配置规范化并写入 [`SettingsStore`]。
 pub fn store_set_tab_sizing(store: &mut SettingsStore, sizing: TabSizingSettings) {
-    let mut extras: UiAppearanceExtras = store
-        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
-        .unwrap_or_default();
+    let mut extras = read_ui_appearance_extras(store);
     extras.tab_sizing = sizing.sanitized();
     let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
 }
@@ -1998,6 +2273,14 @@ pub const fn store_theme_preference(store: &SettingsStore) -> ThemePreference {
     }
 }
 
+/// 将外观主题偏好（[`ThemePreference`]）写入 [`SettingsStore`]。
+pub fn store_set_theme_preference(store: &mut SettingsStore, pref: ThemePreference) {
+    let core_theme = theme_preference_to_core(pref);
+    let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+        b.appearance.theme = core_theme;
+    });
+}
+
 /// 将 [`ThemePreference`] 转换为 [`ThemeMode`]。
 #[must_use]
 pub const fn theme_preference_to_core(pref: ThemePreference) -> ThemeMode {
@@ -2018,9 +2301,7 @@ pub const fn store_effective_theme_kind(store: &SettingsStore, system_dark: bool
 /// 读取 [`SettingsStore`] 中的表面材质风格（[`SurfaceStyle`]）。
 #[must_use]
 pub fn store_surface_style(store: &SettingsStore) -> SurfaceStyle {
-    let extras: UiAppearanceExtras = store
-        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
-        .unwrap_or_default();
+    let extras = read_ui_appearance_extras(store);
     if extras.surface_style_flat {
         return SurfaceStyle::Flat;
     }
@@ -2042,9 +2323,7 @@ pub fn store_set_surface_style(store: &mut SettingsStore, style: SurfaceStyle) {
     let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
         b.appearance.surface_style = core_style;
     });
-    let mut extras: UiAppearanceExtras = store
-        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
-        .unwrap_or_default();
+    let mut extras = read_ui_appearance_extras(store);
     if extras.surface_style_flat != is_flat {
         extras.surface_style_flat = is_flat;
         let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
@@ -2058,9 +2337,7 @@ pub fn store_accent_mode(store: &SettingsStore) -> AccentMode {
     match app.accent_source {
         AccentSource::System => AccentMode::System,
         AccentSource::Brand => {
-            let extras: UiAppearanceExtras = store
-                .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
-                .unwrap_or_default();
+            let extras = read_ui_appearance_extras(store);
             AccentMode::Brand(extras.accent_brand)
         }
         AccentSource::Custom => AccentMode::Custom(app.accent_custom_rgb & RGB24_MASK),
@@ -2079,9 +2356,7 @@ pub fn store_set_accent_mode(store: &mut SettingsStore, mode: AccentMode) {
             let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
                 b.appearance.accent_source = AccentSource::Brand;
             });
-            let mut extras: UiAppearanceExtras = store
-                .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
-                .unwrap_or_default();
+            let mut extras = read_ui_appearance_extras(store);
             if extras.accent_brand != brand {
                 extras.accent_brand = brand;
                 let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
@@ -2138,10 +2413,39 @@ pub const fn backdrop_kind_to_core(kind: BackdropPreferenceKind) -> BackdropPref
     }
 }
 
+/// 将窗口后景材质偏好（[`BackdropPreferenceKind`]）写入 [`SettingsStore`]。
+pub fn store_set_backdrop_preference(store: &mut SettingsStore, backdrop: BackdropPreferenceKind) {
+    let core_bd = backdrop_kind_to_core(backdrop);
+    let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+        b.appearance.backdrop = core_bd;
+    });
+}
+
 /// 返回 [`SettingsStore`] 中规范化后的后景效果强度（`0.0..=1.0`）。
 #[must_use]
 pub fn store_effective_backdrop_strength(store: &SettingsStore) -> f32 {
     sanitize_backdrop_strength(store.builtin().appearance.backdrop_strength)
+}
+
+/// 将后景效果强度规范化至 `0.0..=1.0` 并写入 [`SettingsStore`]。
+pub fn store_set_backdrop_strength(store: &mut SettingsStore, strength: f32) {
+    let sanitized = sanitize_backdrop_strength(strength);
+    let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+        b.appearance.backdrop_strength = sanitized;
+    });
+}
+
+/// 读取 [`SettingsStore`] 中是否在标题栏与窗口边框显示强调色。
+#[must_use]
+pub const fn store_title_bar_accent(store: &SettingsStore) -> bool {
+    store.builtin().appearance.title_bar_accent
+}
+
+/// 将是否在标题栏与窗口边框显示强调色写入 [`SettingsStore`]。
+pub fn store_set_title_bar_accent(store: &mut SettingsStore, show: bool) {
+    let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+        b.appearance.title_bar_accent = show;
+    });
 }
 
 /// 结合当前背景模式、生效主题与只读系统透明策略，解析实际下发给窗口的后景材质（ADR-0092）。
@@ -2166,9 +2470,7 @@ pub fn store_effective_window_backdrop(
 #[must_use]
 pub fn store_corner_settings(store: &SettingsStore) -> CornerSettings {
     let app = &store.builtin().appearance;
-    let extras: UiAppearanceExtras = store
-        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
-        .unwrap_or_default();
+    let extras = read_ui_appearance_extras(store);
     let preset = extras.corner_preset.unwrap_or(match app.corner_preset {
         CoreCornerPreset::Sharp => CornerPreset::Sharp,
         CoreCornerPreset::Rounded => CornerPreset::CssRound,
@@ -2214,9 +2516,7 @@ pub fn store_set_corner_preset(store: &mut SettingsStore, preset: CornerPreset) 
     let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
         b.appearance.corner_preset = core_preset;
     });
-    let mut extras: UiAppearanceExtras = store
-        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
-        .unwrap_or_default();
+    let mut extras = read_ui_appearance_extras(store);
     extras.corner_preset = Some(preset);
     let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
 }
@@ -2232,9 +2532,7 @@ pub fn store_set_corner_radius_scale(store: &mut SettingsStore, scale: CornerRad
     let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
         b.appearance.corner_scale = core_scale;
     });
-    let mut extras: UiAppearanceExtras = store
-        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
-        .unwrap_or_default();
+    let mut extras = read_ui_appearance_extras(store);
     extras.corner_radius_scale = Some(scale);
     let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
 }
@@ -2250,10 +2548,38 @@ pub fn store_set_corner_custom_n(store: &mut SettingsStore, n: f32) {
         b.appearance.corner_preset = CoreCornerPreset::Custom;
         b.appearance.corner_superellipse_n = clamped;
     });
-    let mut extras: UiAppearanceExtras = store
-        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
-        .unwrap_or_default();
+    let mut extras = read_ui_appearance_extras(store);
     extras.corner_preset = Some(CornerPreset::Custom);
+    let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
+}
+
+/// 将完整的全局圆角系统配置（预设、半径尺度与自定义超椭圆指数）一次性写入 [`SettingsStore`]。
+pub fn store_set_corner_settings(store: &mut SettingsStore, corner: CornerSettings) {
+    let core_preset = match corner.preset {
+        CornerPreset::Sharp => CoreCornerPreset::Sharp,
+        CornerPreset::CssRound | CornerPreset::XiaomiAlive => CoreCornerPreset::Rounded,
+        CornerPreset::IosSquircle => CoreCornerPreset::Soft,
+        CornerPreset::Custom => CoreCornerPreset::Custom,
+    };
+    let core_scale = match corner.radius_scale {
+        CornerRadiusScale::None => 0.0,
+        CornerRadiusScale::Compact => 0.75,
+        CornerRadiusScale::Standard => 1.0,
+        CornerRadiusScale::Generous => 1.5,
+    };
+    let clamped_n = if corner.custom_n.is_finite() {
+        corner.custom_n.clamp(CORNER_N_MIN, CORNER_N_MAX)
+    } else {
+        CORNER_N_ROUND
+    };
+    let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+        b.appearance.corner_preset = core_preset;
+        b.appearance.corner_scale = core_scale;
+        b.appearance.corner_superellipse_n = clamped_n;
+    });
+    let mut extras = read_ui_appearance_extras(store);
+    extras.corner_preset = Some(corner.preset);
+    extras.corner_radius_scale = Some(corner.radius_scale);
     let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
 }
 
@@ -2261,9 +2587,7 @@ pub fn store_set_corner_custom_n(store: &mut SettingsStore, n: f32) {
 #[must_use]
 pub fn store_outline_focus_settings(store: &SettingsStore) -> OutlineFocusSettings {
     let app = &store.builtin().appearance;
-    let extras: UiAppearanceExtras = store
-        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
-        .unwrap_or_default();
+    let extras = read_ui_appearance_extras(store);
     let outset_gap = extras
         .outline_outset_gap_explicit
         .unwrap_or(DEFAULT_OUTLINE_OUTSET_GAP);
@@ -2276,6 +2600,24 @@ pub fn store_outline_focus_settings(store: &SettingsStore) -> OutlineFocusSettin
         outset_gap,
         focus_visual_policy,
     }
+}
+
+/// 将外框与焦点外观配置规范化并写入 [`SettingsStore`]（同步封装 `_ui_appearance` 扩展状态）。
+pub fn store_set_outline_focus_settings(store: &mut SettingsStore, outline: OutlineFocusSettings) {
+    let clamped_width = outline.clamped_primary_width();
+    let clamped_gap = outline.clamped_outset_gap();
+    let core_policy = match outline.effective_focus_visual_policy() {
+        FocusVisualPolicy::Auto | FocusVisualPolicy::Never => FocusRingPolicy::KeyboardOnly,
+        FocusVisualPolicy::Always => FocusRingPolicy::Always,
+    };
+    let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+        b.appearance.outline_primary_width = clamped_width;
+        b.appearance.outline_outset_gap = clamped_gap;
+        b.appearance.focus_policy = core_policy;
+    });
+    let mut extras = read_ui_appearance_extras(store);
+    extras.outline_outset_gap_explicit = Some(clamped_gap);
+    let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
 }
 
 /// 将 [`CoreBackgroundMode`] 转换为 [`BackgroundMode`]。
@@ -2306,9 +2648,7 @@ pub const fn theme_bg_mode_to_core(mode: BackgroundMode) -> CoreBackgroundMode {
 #[must_use]
 pub fn store_background_settings(store: &SettingsStore) -> BackgroundSettings {
     let bg = &store.builtin().background;
-    let extras: UiBackgroundExtras = store
-        .get_namespace(UI_BACKGROUND_EXT_NAMESPACE)
-        .unwrap_or_default();
+    let extras = read_ui_background_extras(store);
     let fit = if extras.fit_span {
         BackgroundFit::Span
     } else {
@@ -2375,9 +2715,9 @@ pub fn store_set_background_settings(store: &mut SettingsStore, bg: &BackgroundS
         b.background.video_path = bg.video_path.clone().unwrap_or_default();
         b.background.solid_color_rgb = bg.solid_color & RGB24_MASK;
         b.background.fit = core_fit;
-        b.background.blur = bg.blur_strength;
-        b.background.opacity = bg.opacity;
-        b.background.scrim = bg.scrim_strength;
+        b.background.blur = bg.clamped_blur_strength();
+        b.background.opacity = bg.clamped_opacity();
+        b.background.scrim = bg.clamped_scrim_strength();
         b.background.slideshow_interval_secs = interval_u32;
     });
     let extras = UiBackgroundExtras {
@@ -2398,6 +2738,34 @@ pub fn store_clamped_ui_scale(store: &SettingsStore) -> f32 {
         raw.clamp(MIN_APP_ZOOM, MAX_APP_ZOOM)
     } else {
         1.0
+    }
+}
+
+/// 将 UI 缩放比例钳制至 `MIN_APP_ZOOM..=MAX_APP_ZOOM` 并写入 [`SettingsStore`]。
+pub fn store_set_ui_scale(store: &mut SettingsStore, scale: f32) {
+    let clamped = if scale.is_finite() {
+        scale.clamp(MIN_APP_ZOOM, MAX_APP_ZOOM)
+    } else {
+        1.0
+    };
+    let _ = store.update_builtin(BuiltinModuleId::Display, |b| {
+        b.display.ui_scale = clamped;
+    });
+}
+
+/// 读取 [`SettingsStore`] 中持久化的界面语言 BCP-47 标签。
+#[must_use]
+pub fn store_locale_tag(store: &SettingsStore) -> &str {
+    store.builtin().language.locale.as_str()
+}
+
+/// 将非空界面语言 BCP-47 标签写入 [`SettingsStore`]（空白字符串静默忽略）。
+pub fn store_set_locale_tag(store: &mut SettingsStore, tag: &str) {
+    let trimmed = tag.trim();
+    if !trimmed.is_empty() {
+        let _ = store.update_builtin(BuiltinModuleId::Language, |b| {
+            b.language.locale = trimmed.to_owned();
+        });
     }
 }
 
@@ -2511,9 +2879,7 @@ pub fn store_set_date_time_format_settings(store: &mut SettingsStore, dt: DateTi
 #[must_use]
 pub fn store_motion_settings(store: &SettingsStore) -> MotionSettings {
     let app = &store.builtin().appearance;
-    let extras: UiAppearanceExtras = store
-        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
-        .unwrap_or_default();
+    let extras = read_ui_appearance_extras(store);
     let mut categories = extras.motion_categories.unwrap_or_default();
     categories.movement.enabled = app.anim_movement;
     categories.surface_fade.enabled = app.anim_surface_fade;
@@ -2550,9 +2916,7 @@ pub fn store_set_motion_settings(store: &mut SettingsStore, motion: &MotionSetti
         b.appearance.anim_decorative = motion.categories.decorative.enabled;
         b.appearance.anim_layout_transition = motion.categories.layout_transition.enabled;
     });
-    let mut extras: UiAppearanceExtras = store
-        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
-        .unwrap_or_default();
+    let mut extras = read_ui_appearance_extras(store);
     extras.motion_categories = Some(motion.categories);
     let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
 }
@@ -2565,6 +2929,51 @@ pub const fn store_devtools_policy(store: &SettingsStore) -> DevToolsPolicy {
         DevToolsAccessPolicy::OnDemand => DevToolsPolicy::HotkeyOnly,
         DevToolsAccessPolicy::AlwaysEnabled => DevToolsPolicy::Enabled,
     }
+}
+
+/// 将 UI 调试工具（DevTools）策略写入 [`SettingsStore`]。
+pub fn store_set_devtools_policy(store: &mut SettingsStore, policy: DevToolsPolicy) {
+    let core_policy = devtools_policy_to_core(policy);
+    let _ = store.update_builtin(BuiltinModuleId::PromptsAndBehavior, |b| {
+        b.prompts_and_behavior.devtools_policy = core_policy;
+    });
+}
+
+/// 读取 [`SettingsStore`] 中的主窗口关闭动作策略（`None` 表示每次询问）。
+#[must_use]
+pub const fn store_window_close_policy(store: &SettingsStore) -> Option<&'static str> {
+    match store.builtin().prompts_and_behavior.window_close_policy {
+        WindowClosePolicy::Ask => None,
+        WindowClosePolicy::MinimizeToTray => Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY),
+        WindowClosePolicy::Exit => Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT),
+    }
+}
+
+/// 将主窗口关闭动作策略写入 [`SettingsStore`]，同步维护 `remembered_decisions` 一致性。
+pub fn store_set_window_close_policy(store: &mut SettingsStore, action: Option<&str>) {
+    let _ = store.update_builtin(BuiltinModuleId::PromptsAndBehavior, |b| match action {
+        Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY) => {
+            b.prompts_and_behavior.window_close_policy = WindowClosePolicy::MinimizeToTray;
+            b.prompts_and_behavior.remembered_decisions.insert(
+                PROMPT_ID_WINDOW_CLOSE.to_owned(),
+                PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY.to_owned(),
+            );
+        }
+        Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT) => {
+            b.prompts_and_behavior.window_close_policy = WindowClosePolicy::Exit;
+            b.prompts_and_behavior.remembered_decisions.insert(
+                PROMPT_ID_WINDOW_CLOSE.to_owned(),
+                PROMPT_ACTION_WINDOW_CLOSE_EXIT.to_owned(),
+            );
+        }
+        None => {
+            b.prompts_and_behavior.window_close_policy = WindowClosePolicy::Ask;
+            b.prompts_and_behavior
+                .remembered_decisions
+                .remove(PROMPT_ID_WINDOW_CLOSE);
+        }
+        Some(_) => {}
+    });
 }
 
 /// 将 [`DevToolsPolicy`] 转换为 [`DevToolsAccessPolicy`]。
@@ -2580,9 +2989,7 @@ pub const fn devtools_policy_to_core(policy: DevToolsPolicy) -> DevToolsAccessPo
 /// 读取 [`SettingsStore`] 中的全局加载占位防闪烁延迟策略（[`LoadingFeedbackSettings`]）。
 #[must_use]
 pub fn store_loading_feedback(store: &SettingsStore) -> LoadingFeedbackSettings {
-    let extras: UiPromptsExtras = store
-        .get_namespace(UI_PROMPTS_EXT_NAMESPACE)
-        .unwrap_or_default();
+    let extras = read_ui_prompts_extras(store);
     let delay_ms = if extras.loading_delay_explicit {
         store.builtin().prompts_and_behavior.loading_delay_ms
     } else {
@@ -2629,6 +3036,21 @@ pub fn ui_update_channel_to_core(ch: &UpdateChannel) -> CoreUpdateChannel {
         UpdateChannel::Beta => CoreUpdateChannel::Beta,
         UpdateChannel::Nightly | UpdateChannel::Custom(_) => CoreUpdateChannel::Nightly,
     }
+}
+
+/// 将应用更新频道与自动检查/退出安装策略写入 [`SettingsStore`]。
+pub fn store_set_update_settings(
+    store: &mut SettingsStore,
+    channel: &UpdateChannel,
+    auto_check: bool,
+    apply_on_exit: bool,
+) {
+    let core_channel = ui_update_channel_to_core(channel);
+    let _ = store.update_builtin(BuiltinModuleId::Updates, |b| {
+        b.updates.channel = core_channel;
+        b.updates.auto_check = auto_check;
+        b.updates.apply_on_exit = apply_on_exit;
+    });
 }
 
 /// 将 [`SettingsStore`] 中持久化的弹窗决策与会话级瞬态决策合并为 [`PromptDecisionStore`] 视图。

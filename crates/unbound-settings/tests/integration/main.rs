@@ -11,3 +11,4 @@ mod uui_1830_indep_regression;
 mod uui_1941_install_artifacts_settings;
 mod uui_1949_frame_pacing_settings;
 mod uui_1953_expander_pressed_regression;
+mod uui_2128_settings_serde_and_disabled;
