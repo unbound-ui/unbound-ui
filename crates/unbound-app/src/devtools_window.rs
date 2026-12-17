@@ -141,8 +141,11 @@ impl DevToolsWindowSurface {
         let surface = window
             .create_vulkan_surface(&gpu)
             .map_err(|err| format!("devtools window surface creation failed: {err:?}"))?;
-        let present = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false)
-            .with_composite_alpha(CompositeAlphaMode::Opaque);
+        let present = PresentConfig::from_sync_mode(
+            &gpu.enabled_device_extensions,
+            unbound_gpu::PresentSyncMode::Auto,
+        )
+        .with_composite_alpha(CompositeAlphaMode::Opaque);
         let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
             Ok(sc) => sc,
             Err(err) => {
@@ -423,9 +426,9 @@ impl DevToolsWindowSurface {
     ) -> Result<(), String> {
         let (target_w, target_h) = (self.physical_size.0.max(1), self.physical_size.1.max(1));
         if self.swapchain_dirty || self.swapchain.extent() != (target_w, target_h) {
-            let present = PresentConfig::from_capabilities(
+            let present = PresentConfig::from_sync_mode(
                 &self.renderer.gpu.enabled_device_extensions,
-                false,
+                unbound_gpu::PresentSyncMode::Auto,
             )
             .with_composite_alpha(CompositeAlphaMode::Opaque);
             self.swapchain

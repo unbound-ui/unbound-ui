@@ -2097,6 +2097,7 @@ impl<'a> ViewBuilder<'a> {
                 .gap(14.0)
                 .radius(DIALOG_RADIUS)
                 .flags(NodeFlags::CLIP)
+                .stop_pointer_bubble()
                 .cursor_icon(NodeCursorIcon::Default);
             card_desc.min_height = Dim::px(140.0_f32.min(card_bounds.height()));
             card_desc.max_height = Dim::px(card_bounds.height());

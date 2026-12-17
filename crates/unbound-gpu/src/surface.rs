@@ -14,7 +14,9 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use crate::device::{Gpu, GpuError};
-use crate::swapchain::{CompositeAlphaMode, PresentConfig, PresentMode, ResizeBehaviour};
+use crate::swapchain::{
+    CompositeAlphaMode, PresentConfig, PresentMode, PresentSyncMode, ResizeBehaviour,
+};
 use ash::vk;
 
 /// 绑定到原生窗口的 `VkSurfaceKHR`。
@@ -544,15 +546,16 @@ pub(crate) const fn resolve_swapchain_image_usage(
     }
 }
 
-/// 将策略模式映射为 Vulkan 呈现模式。
+/// 将策略模式映射为表面实际支持的 Vulkan 呈现模式。
 ///
-/// 仅当驱动启用扩展且表面支持 `VK_PRESENT_MODE_FIFO_LATEST_READY_EXT` 时才使用该模式；
-/// 否则优先回退到 `VK_PRESENT_MODE_MAILBOX_KHR`（避免 VSync 掉半帧），再回退到所有
-/// Vulkan 实现均必须支持的 `VK_PRESENT_MODE_FIFO_KHR`。
+/// - `Auto`（`FifoLatestReady` / `Mailbox`）：按 `FifoLatestReady → Mailbox → Fifo` 回退；
+/// - `StrictVSync`（`Fifo`）：强制 `VK_PRESENT_MODE_FIFO_KHR`；
+/// - `LowLatencyTearing`（`Immediate`）：按 `Immediate → Mailbox → Fifo` 回退。
 pub(crate) fn resolve_present_mode(
     mode: PresentMode,
     supports_latest_ready: bool,
     supports_mailbox: bool,
+    supports_immediate: bool,
 ) -> vk::PresentModeKHR {
     match mode {
         PresentMode::FifoLatestReady if supports_latest_ready => PRESENT_MODE_FIFO_LATEST_READY,
@@ -561,20 +564,38 @@ pub(crate) fn resolve_present_mode(
         PresentMode::FifoLatestReady | PresentMode::Mailbox | PresentMode::Fifo => {
             vk::PresentModeKHR::FIFO
         }
-        PresentMode::Immediate => vk::PresentModeKHR::IMMEDIATE,
+        PresentMode::Immediate if supports_immediate => vk::PresentModeKHR::IMMEDIATE,
+        PresentMode::Immediate if supports_mailbox => vk::PresentModeKHR::MAILBOX,
+        PresentMode::Immediate => vk::PresentModeKHR::FIFO,
     }
 }
 
-/// 判定给定实际呈现模式是否应启用 `VK_KHR_present_wait` 步调等待。
+/// 将实际采用的 Vulkan 呈现模式映射回 [`PresentMode`] 供上层遥测读取。
+pub(crate) fn present_mode_from_vk(mode: vk::PresentModeKHR) -> PresentMode {
+    if mode == PRESENT_MODE_FIFO_LATEST_READY {
+        PresentMode::FifoLatestReady
+    } else if mode == vk::PresentModeKHR::MAILBOX {
+        PresentMode::Mailbox
+    } else if mode == vk::PresentModeKHR::IMMEDIATE {
+        PresentMode::Immediate
+    } else {
+        PresentMode::Fifo
+    }
+}
+
+/// 判定给定呈现同步策略与实际呈现模式是否应启用 `VK_KHR_present_wait` 步调等待。
 ///
-/// `Mailbox` 与 `Immediate` 本身不阻塞在垂直同步队列上，对它们执行 `vkWaitForPresentKHR`
-/// 会人为引入串行等待并破坏无阻塞低延迟特性。
+/// 仅在 [`PresentSyncMode::StrictVSync`] 且设备具备 `VK_KHR_present_wait` 能力、
+/// 实际呈现模式非 `Mailbox`/`Immediate` 时开启；`Auto` 与 `LowLatencyTearing`
+/// 保持无阻塞提交，避免与上层 CPU 节拍器产生双阻塞竞争。
 pub(crate) const fn should_wait_for_present(
+    sync_mode: PresentSyncMode,
     requested: bool,
     has_present_wait: bool,
     present_mode: vk::PresentModeKHR,
 ) -> bool {
-    requested
+    sync_mode.is_strict_vsync()
+        && requested
         && has_present_wait
         && !matches!(
             present_mode,
@@ -704,6 +725,10 @@ pub struct Swapchain {
     color_space: vk::ColorSpaceKHR,
     /// 创建时实际采用的合成方式（请求不受支持时已回退为不透明）。
     composite_alpha: CompositeAlphaMode,
+    /// 创建交换链时请求的呈现同步策略。
+    sync_mode: PresentSyncMode,
+    /// 创建交换链时经表面能力解析后的实际呈现模式。
+    present_mode: PresentMode,
     next_index: u32,
     /// 当前已获取的图像索引（若有）。
     acquired: Option<u32>,
@@ -750,6 +775,8 @@ impl core::fmt::Debug for Swapchain {
             .field("format", &self.format)
             .field("extent", &self.extent)
             .field("images", &self.images.len())
+            .field("sync_mode", &self.sync_mode)
+            .field("present_mode", &self.present_mode)
             .finish_non_exhaustive()
     }
 }
@@ -831,9 +858,14 @@ impl Swapchain {
             && gpu.features.present_mode_fifo_latest_ready
             && modes.contains(&PRESENT_MODE_FIFO_LATEST_READY);
         let supports_mailbox = modes.contains(&vk::PresentModeKHR::MAILBOX);
+        let supports_immediate = modes.contains(&vk::PresentModeKHR::IMMEDIATE);
 
-        let present_mode =
-            resolve_present_mode(config.mode, supports_latest_ready, supports_mailbox);
+        let present_mode = resolve_present_mode(
+            config.mode,
+            supports_latest_ready,
+            supports_mailbox,
+            supports_immediate,
+        );
         // 仅请求表面实际支持的呈现模式。
         let present_mode = if modes.contains(&present_mode) {
             present_mode
@@ -1021,12 +1053,15 @@ impl Swapchain {
             supports_transfer_src,
             color_space: chosen.color_space,
             composite_alpha,
+            sync_mode: config.sync_mode,
+            present_mode: present_mode_from_vk(present_mode),
             next_index: 0,
             acquired: None,
             extent: (extent.width, extent.height),
             next_present_id: 1,
             last_presented_id: 0,
             wait_for_present: should_wait_for_present(
+                config.sync_mode,
                 config.wait_for_present,
                 has_present_wait,
                 present_mode,
@@ -1067,6 +1102,33 @@ impl Swapchain {
     #[must_use]
     pub const fn composite_alpha(&self) -> CompositeAlphaMode {
         self.composite_alpha
+    }
+
+    /// 创建交换链时请求的呈现同步策略。
+    #[must_use]
+    pub const fn sync_mode(&self) -> PresentSyncMode {
+        self.sync_mode
+    }
+
+    /// 交换链当前实际采用的 Vulkan 呈现模式。
+    #[must_use]
+    pub const fn present_mode(&self) -> PresentMode {
+        self.present_mode
+    }
+
+    /// 当前交换链是否启用了 `VK_KHR_present_wait` 步调等待。
+    #[must_use]
+    pub const fn wait_for_present_enabled(&self) -> bool {
+        self.wait_for_present
+    }
+
+    /// 判定运行期目标同步策略相对当前交换链是否需要下一帧重建。
+    ///
+    /// 同模式切换（例如 `Auto` 下常规与交互预算切换）返回 `false`；
+    /// 同步策略变更时返回 `true`。
+    #[must_use]
+    pub const fn needs_recreate_for_sync_mode(&self, target: PresentSyncMode) -> bool {
+        self.sync_mode.needs_swapchain_recreate(target)
     }
 
     /// 当前交换链尺寸。
@@ -1608,65 +1670,166 @@ mod tests {
     #[test]
     fn fifo_latest_ready_maps_to_the_extension_present_mode() {
         assert_eq!(
-            resolve_present_mode(PresentMode::FifoLatestReady, true, true).as_raw(),
+            resolve_present_mode(PresentMode::FifoLatestReady, true, true, true).as_raw(),
             1_000_361_000,
             "VK_PRESENT_MODE_FIFO_LATEST_READY_EXT"
         );
         assert_ne!(
-            resolve_present_mode(PresentMode::FifoLatestReady, true, true),
+            resolve_present_mode(PresentMode::FifoLatestReady, true, true, true),
             vk::PresentModeKHR::from_raw(1_000_111_000),
             "1000111000 is VK_PRESENT_MODE_SHARED_DEMAND_REFRESH_KHR"
         );
 
-        // 不支持 latest-ready 时优先回退到 Mailbox，表面也不支持 Mailbox 时再回退 FIFO。
+        // Auto：FifoLatestReady → Mailbox → Fifo。
         assert_eq!(
-            resolve_present_mode(PresentMode::FifoLatestReady, false, true),
+            resolve_present_mode(PresentMode::FifoLatestReady, false, true, true),
             vk::PresentModeKHR::MAILBOX
         );
         assert_eq!(
-            resolve_present_mode(PresentMode::FifoLatestReady, false, false),
+            resolve_present_mode(PresentMode::FifoLatestReady, false, false, true),
             vk::PresentModeKHR::FIFO
         );
         assert_eq!(
-            resolve_present_mode(PresentMode::Mailbox, false, true),
+            resolve_present_mode(PresentMode::Mailbox, false, true, true),
             vk::PresentModeKHR::MAILBOX
         );
         assert_eq!(
-            resolve_present_mode(PresentMode::Mailbox, false, false),
+            resolve_present_mode(PresentMode::Mailbox, false, false, true),
             vk::PresentModeKHR::FIFO
         );
+        // StrictVSync：始终强制 FIFO。
         assert_eq!(
-            resolve_present_mode(PresentMode::Fifo, true, true),
+            resolve_present_mode(PresentMode::Fifo, true, true, true),
             vk::PresentModeKHR::FIFO
         );
+        // LowLatencyTearing：Immediate → Mailbox → Fifo。
         assert_eq!(
-            resolve_present_mode(PresentMode::Immediate, true, true),
+            resolve_present_mode(PresentMode::Immediate, true, true, true),
             vk::PresentModeKHR::IMMEDIATE
         );
+        assert_eq!(
+            resolve_present_mode(PresentMode::Immediate, true, true, false),
+            vk::PresentModeKHR::MAILBOX
+        );
+        assert_eq!(
+            resolve_present_mode(PresentMode::Immediate, true, false, false),
+            vk::PresentModeKHR::FIFO
+        );
+
+        // Vulkan 呈现模式反向映射供遥测使用。
+        assert_eq!(
+            present_mode_from_vk(PRESENT_MODE_FIFO_LATEST_READY),
+            PresentMode::FifoLatestReady
+        );
+        assert_eq!(
+            present_mode_from_vk(vk::PresentModeKHR::MAILBOX),
+            PresentMode::Mailbox
+        );
+        assert_eq!(
+            present_mode_from_vk(vk::PresentModeKHR::IMMEDIATE),
+            PresentMode::Immediate
+        );
+        assert_eq!(
+            present_mode_from_vk(vk::PresentModeKHR::FIFO),
+            PresentMode::Fifo
+        );
+    }
+
+    /// 穷举 `PresentSyncMode` × 表面能力（latest_ready / mailbox / immediate）全组合矩阵。
+    #[test]
+    fn present_sync_mode_surface_resolution_matrix() {
+        for latest in [false, true] {
+            for mailbox in [false, true] {
+                for immediate in [false, true] {
+                    // Auto: FifoLatestReady -> Mailbox -> Fifo
+                    let auto_req = PresentMode::choose_for_sync(PresentSyncMode::Auto, latest);
+                    let auto_vk = resolve_present_mode(auto_req, latest, mailbox, immediate);
+                    let expected_auto = if latest {
+                        PRESENT_MODE_FIFO_LATEST_READY
+                    } else if mailbox {
+                        vk::PresentModeKHR::MAILBOX
+                    } else {
+                        vk::PresentModeKHR::FIFO
+                    };
+                    assert_eq!(auto_vk, expected_auto);
+
+                    // StrictVSync: 始终强制 FIFO
+                    let strict_req =
+                        PresentMode::choose_for_sync(PresentSyncMode::StrictVSync, latest);
+                    let strict_vk = resolve_present_mode(strict_req, latest, mailbox, immediate);
+                    assert_eq!(strict_vk, vk::PresentModeKHR::FIFO);
+
+                    // LowLatencyTearing: Immediate -> Mailbox -> Fifo
+                    let tearing_req =
+                        PresentMode::choose_for_sync(PresentSyncMode::LowLatencyTearing, latest);
+                    let tearing_vk = resolve_present_mode(tearing_req, latest, mailbox, immediate);
+                    let expected_tearing = if immediate {
+                        vk::PresentModeKHR::IMMEDIATE
+                    } else if mailbox {
+                        vk::PresentModeKHR::MAILBOX
+                    } else {
+                        vk::PresentModeKHR::FIFO
+                    };
+                    assert_eq!(tearing_vk, expected_tearing);
+                }
+            }
+        }
     }
 
     #[test]
     fn present_wait_skips_non_vsync_modes_and_pipelines_previous_frame() {
-        // Mailbox 与 Immediate 不阻塞在 present_wait 上。
+        let vk_modes = [
+            PRESENT_MODE_FIFO_LATEST_READY,
+            vk::PresentModeKHR::MAILBOX,
+            vk::PresentModeKHR::FIFO,
+            vk::PresentModeKHR::IMMEDIATE,
+        ];
+
+        // Auto 与 LowLatencyTearing 均保持无阻塞提交，任何实际模式下都不开启 present_wait。
+        for sync_mode in [PresentSyncMode::Auto, PresentSyncMode::LowLatencyTearing] {
+            for vk_mode in vk_modes {
+                assert!(!should_wait_for_present(sync_mode, true, true, vk_mode));
+                assert!(!should_wait_for_present(sync_mode, false, true, vk_mode));
+                assert!(!should_wait_for_present(sync_mode, true, false, vk_mode));
+            }
+        }
+
+        // StrictVSync 仅在请求、设备支持且非 Mailbox/Immediate 时开启 present_wait。
         assert!(!should_wait_for_present(
+            PresentSyncMode::StrictVSync,
             true,
             true,
             vk::PresentModeKHR::MAILBOX
         ));
         assert!(!should_wait_for_present(
+            PresentSyncMode::StrictVSync,
             true,
             true,
             vk::PresentModeKHR::IMMEDIATE
         ));
         assert!(should_wait_for_present(
+            PresentSyncMode::StrictVSync,
             true,
             true,
             vk::PresentModeKHR::FIFO
         ));
         assert!(should_wait_for_present(
+            PresentSyncMode::StrictVSync,
             true,
             true,
             PRESENT_MODE_FIFO_LATEST_READY
+        ));
+        assert!(!should_wait_for_present(
+            PresentSyncMode::StrictVSync,
+            true,
+            false,
+            vk::PresentModeKHR::FIFO
+        ));
+        assert!(!should_wait_for_present(
+            PresentSyncMode::StrictVSync,
+            false,
+            true,
+            vk::PresentModeKHR::FIFO
         ));
 
         // 首帧尚未有前序呈现 ID（0）时不等待；后续帧等待前一帧上屏。
@@ -1797,6 +1960,11 @@ mod tests {
             u32,
             &PresentConfig,
         ) -> Result<(), GpuError> = Swapchain::recreate;
+        let _sync_mode: fn(&Swapchain) -> PresentSyncMode = Swapchain::sync_mode;
+        let _present_mode: fn(&Swapchain) -> PresentMode = Swapchain::present_mode;
+        let _wait_enabled: fn(&Swapchain) -> bool = Swapchain::wait_for_present_enabled;
+        let _needs_recreate: fn(&Swapchain, PresentSyncMode) -> bool =
+            Swapchain::needs_recreate_for_sync_mode;
     }
 
     /// 重建交换链时将旧交换链移交驱动而非先销毁表面。
@@ -1806,7 +1974,7 @@ mod tests {
     fn swapchain_recreate_retires_the_old_handle_cleanly() {
         // 呈现模式与尺寸是决定驱动是否接受新交换链的两个核心决策。
         assert_eq!(
-            resolve_present_mode(PresentMode::FifoLatestReady, false, false),
+            resolve_present_mode(PresentMode::FifoLatestReady, false, false, false),
             vk::PresentModeKHR::FIFO
         );
         let extent = resolve_extent((1280, 720), (0, 0), (u32::MAX, u32::MAX), 640, 360);

@@ -3776,6 +3776,16 @@ mod win32 {
 
         let mut msg = MSG::default();
         let high_res_timer = HighResWaitableTimer::try_create();
+        let high_res_available = high_res_timer.is_some();
+        for entry in &mut windows {
+            entry
+                .state
+                .pacer
+                .set_high_res_timer_available(high_res_available);
+            if let Some(hz) = entry.window.refresh_rate_hz() {
+                entry.state.pacer.set_display_refresh_hz(hz);
+            }
+        }
         let mut last_occlusion_probe = Instant::now();
         const OCCLUSION_PROBE_INTERVAL: Duration =
             crate::overlay_host::DEFAULT_OCCLUSION_POLL_INTERVAL;
@@ -3810,6 +3820,9 @@ mod win32 {
                             return;
                         }
                         let now = Instant::now();
+                        entry
+                            .state
+                            .set_pointer_captured(entry.window.has_mouse_capture());
                         for platform_event in pending {
                             if matches!(platform_event, PlatformEvent::CloseRequested) {
                                 entry.user_data.events.borrow_mut().push(platform_event);
@@ -3858,6 +3871,18 @@ mod win32 {
                     if matches!(platform_event, PlatformEvent::FileDrop(_)) {
                         elevated_hover_poller.clear_on_drop();
                     }
+                    if matches!(
+                        platform_event,
+                        PlatformEvent::MonitorChanged { .. }
+                            | PlatformEvent::DisplayTopologyChanged
+                    ) {
+                        if let Some(hz) = entry.window.refresh_rate_hz() {
+                            entry.state.pacer.set_display_refresh_hz(hz);
+                        }
+                    }
+                    entry
+                        .state
+                        .set_pointer_captured(entry.window.has_mouse_capture());
                     for out in apply(&mut entry.state, &platform_event, now) {
                         if app.event(&mut entry.state, &entry.window, out) == Flow::Exit {
                             break 'main_loop;
@@ -4012,23 +4037,47 @@ mod win32 {
                 }
             }
 
-            if wake_pending.swap(false, Ordering::AcqRel) {
-                // 后台线程通过 waker 唤醒事件循环后，同步解除所有可见未挂起窗口（含幽灵窗）的节流并调度重绘。
+            let woke = wake_pending.swap(false, Ordering::AcqRel);
+            if woke {
+                // 后台线程通过 waker 唤醒事件循环后，以语义化 `request_frame` 标记可见未挂起窗口有待绘帧，
+                // 受 `FramePacer::should_render` 门控（空闲态首帧仍保持零延迟出帧）。
                 let wake_now = Instant::now();
                 for entry in &mut windows {
-                    if entry.state.visible && !entry.state.minimized && !entry.state.occluded {
-                        entry.state.pacer.request_immediate(wake_now);
-                        entry.window.request_redraw();
-                        entry
-                            .user_data
-                            .redraw_requested
-                            .store(true, Ordering::Release);
+                    if !entry.state.pacer.is_suspended() {
+                        entry.state.pacer.request_frame(wake_now);
                     }
                 }
             }
 
             MainLoopHeartbeat::global().set_phase(MainLoopPhase::Rendering);
+            let frame_now = Instant::now();
+            let app_wake_due = app.next_wake().is_some_and(|t| t <= frame_now);
             for entry in &mut windows {
+                if entry.state.pacer.is_suspended() {
+                    // 0-FPS 挂起态收到跨线程唤醒（如托盘事件）时执行一次无提交驱动，供应用排空事件或恢复窗口。
+                    if woke && app.frame(&mut entry.state, &entry.window) == Flow::Exit {
+                        break 'main_loop;
+                    }
+                    continue;
+                }
+                let redraw = entry
+                    .user_data
+                    .redraw_requested
+                    .swap(false, Ordering::AcqRel);
+                let mut should_render = crate::pacing::evaluate_window_render_gate(
+                    &mut entry.state.pacer,
+                    redraw,
+                    app_wake_due,
+                    frame_now,
+                );
+                if !should_render && entry.state.pacer.within_spin_lead(frame_now) {
+                    let hit = entry.state.pacer.spin_to_deadline();
+                    should_render = entry.state.pacer.should_render(hit);
+                }
+                if !should_render {
+                    continue;
+                }
+                entry.state.pacer.clear_pending_frame();
                 if app.frame(&mut entry.state, &entry.window) == Flow::Exit {
                     break 'main_loop;
                 }
@@ -4065,8 +4114,24 @@ mod win32 {
             }
 
             for (_, popup_entry) in &mut popup_windows {
-                if app.frame(&mut popup_entry.state, &popup_entry.window) == Flow::Exit {
-                    break 'main_loop;
+                if popup_entry.state.pacer.is_suspended() {
+                    continue;
+                }
+                let redraw = popup_entry
+                    .user_data
+                    .redraw_requested
+                    .swap(false, Ordering::AcqRel);
+                let should_render = crate::pacing::evaluate_window_render_gate(
+                    &mut popup_entry.state.pacer,
+                    redraw,
+                    app_wake_due,
+                    frame_now,
+                );
+                if should_render {
+                    popup_entry.state.pacer.clear_pending_frame();
+                    if app.frame(&mut popup_entry.state, &popup_entry.window) == Flow::Exit {
+                        break 'main_loop;
+                    }
                 }
             }
 
@@ -4106,6 +4171,13 @@ mod win32 {
                                 popup_entry.window.raw_win32_hwnd() as u64,
                             );
                             let _ = popup_registry.bind_native_window(id, popup_win_id);
+                            popup_entry
+                                .state
+                                .pacer
+                                .set_high_res_timer_available(high_res_available);
+                            if let Some(hz) = popup_entry.window.refresh_rate_hz() {
+                                popup_entry.state.pacer.set_display_refresh_hz(hz);
+                            }
                             app.window_created(&mut popup_entry.state, &popup_entry.window);
                             popup_windows.push((id, popup_entry));
                         }
@@ -4143,6 +4215,13 @@ mod win32 {
                 else {
                     break;
                 };
+                entry
+                    .state
+                    .pacer
+                    .set_high_res_timer_available(high_res_available);
+                if let Some(hz) = entry.window.refresh_rate_hz() {
+                    entry.state.pacer.set_display_refresh_hz(hz);
+                }
                 app.window_created(&mut entry.state, &entry.window);
                 windows.push(entry);
             }
@@ -4200,16 +4279,14 @@ mod win32 {
                             entry.state.minimized = false;
                             entry.state.pacer.set_occluded(false);
                             entry.state.pacer.set_minimized(false);
-                            entry.state.pacer.request_immediate(Instant::now());
-                            entry.window.request_redraw();
+                            entry.state.pacer.request_frame(Instant::now());
                         }
                     } else if sync.outer_rect.is_some()
                         || sync.request_redraw
                         || sync.visual_stealth == Some(false)
                         || sync.visual_alpha.is_some()
                     {
-                        entry.state.pacer.request_immediate(Instant::now());
-                        entry.window.request_redraw();
+                        entry.state.pacer.request_frame(Instant::now());
                     }
                 }
             }
@@ -4224,8 +4301,7 @@ mod win32 {
                     entry.state.pacer.set_visible(true);
                     entry.state.pacer.set_occluded(false);
                     entry.state.pacer.set_minimized(false);
-                    entry.state.pacer.request_immediate(Instant::now());
-                    entry.window.request_redraw();
+                    entry.state.pacer.request_frame(Instant::now());
                 }
             }
             if !windows.iter().any(|e| e.window.id() == primary_id) {
@@ -4236,31 +4312,36 @@ mod win32 {
                 }
             }
 
-            let any_redraw = windows
-                .iter()
-                .any(|e| e.user_data.redraw_requested.swap(false, Ordering::AcqRel));
-            if any_redraw {
-                continue;
+            // 将本轮帧末新产生的重绘标记收敛至节拍器 `pending_frame`，移除无条件 `any_redraw` 忙等短路。
+            let now = Instant::now();
+            for entry in &mut windows {
+                if entry
+                    .user_data
+                    .redraw_requested
+                    .swap(false, Ordering::AcqRel)
+                {
+                    entry.state.pacer.request_frame(now);
+                }
+            }
+            for (_, popup_entry) in &mut popup_windows {
+                if popup_entry
+                    .user_data
+                    .redraw_requested
+                    .swap(false, Ordering::AcqRel)
+                {
+                    popup_entry.state.pacer.request_frame(now);
+                }
             }
 
-            let now = Instant::now();
-            let any_active_animating = windows
-                .iter()
-                .any(|e| !e.state.pacer.is_suspended() && e.state.pacer.animating());
-            let platform_deadline = windows
-                .iter()
-                .filter(|e| !e.state.pacer.is_suspended())
-                .filter_map(|e| e.state.pacer.next_wake(now))
-                .min();
-            let deadline = match (platform_deadline, app.next_wake()) {
-                (Some(frame), Some(timer)) => Some(frame.min(timer)),
-                (frame, timer) => frame.or(timer),
-            };
-            let wait = match deadline {
-                Some(t) => Some(t.saturating_duration_since(now)),
-                None if any_active_animating => continue,
-                None => None,
-            };
+            let deadline = crate::pacing::compute_global_next_wake(
+                windows
+                    .iter()
+                    .chain(popup_windows.iter().map(|(_, p)| p))
+                    .map(|e| &e.state.pacer),
+                app.next_wake(),
+                now,
+            );
+            let wait = deadline.map(|t| t.saturating_duration_since(now));
             MainLoopHeartbeat::global().set_phase(MainLoopPhase::IdleSleep);
             wait_for_events_or_deadline(high_res_timer.as_ref(), wait);
             MainLoopHeartbeat::global().set_phase(MainLoopPhase::EventDispatch);

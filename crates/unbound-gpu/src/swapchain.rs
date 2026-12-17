@@ -19,6 +19,62 @@
 pub const REQUIRED_SWAPCHAIN_EXTENSIONS: [&str; 2] =
     ["VK_KHR_swapchain", "VK_EXT_swapchain_maintenance1"];
 
+/// 窗口呈现同步策略。
+///
+/// 决定交换链请求的 Vulkan 呈现模式、是否启用 `VK_KHR_present_wait` 步调等待，
+/// 以及运行期切换同步模式时是否需要重建交换链。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PresentSyncMode {
+    /// 自动模式（默认）：按 `FifoLatestReady → Mailbox → Fifo` 解析，无撕裂、不阻塞提交，
+    /// 常规与交互帧率预算切换零交换链重建，帧率上限由上层 CPU 节拍器守住。
+    #[default]
+    Auto,
+    /// 严格垂直同步：强制 `VK_PRESENT_MODE_FIFO_KHR` 并在设备支持时启用
+    /// `VK_KHR_present_wait`，由硬件 VSync 自动钳制有效帧率不超过显示器刷新率。
+    StrictVSync,
+    /// 低延迟（允许撕裂）：优先 `VK_PRESENT_MODE_IMMEDIATE_KHR`，表面不支持时回退
+    /// `Mailbox → Fifo`，面向极致低延迟场景显式开启。
+    LowLatencyTearing,
+}
+
+impl PresentSyncMode {
+    /// 是否允许撕裂呈现。
+    #[must_use]
+    pub const fn allows_tearing(self) -> bool {
+        matches!(self, Self::LowLatencyTearing)
+    }
+
+    /// 是否处于硬件强制垂直同步模式。
+    #[must_use]
+    pub const fn is_strict_vsync(self) -> bool {
+        matches!(self, Self::StrictVSync)
+    }
+
+    /// 从布尔撕裂标志映射为呈现同步策略。
+    #[must_use]
+    pub const fn from_allow_tearing(allow_tearing: bool) -> Self {
+        if allow_tearing {
+            Self::LowLatencyTearing
+        } else {
+            Self::Auto
+        }
+    }
+
+    /// 判定从当前同步策略切换至 `target` 时是否需要重建交换链。
+    ///
+    /// 同模式切换（例如 `Auto` 下常规与交互帧率预算切换）返回 `false`，保证零重建；
+    /// 仅当同步策略本身发生变化时返回 `true`，提示上层在下一帧触发干净的交换链重建。
+    #[must_use]
+    pub const fn needs_swapchain_recreate(self, target: Self) -> bool {
+        !matches!(
+            (self, target),
+            (Self::Auto, Self::Auto)
+                | (Self::StrictVSync, Self::StrictVSync)
+                | (Self::LowLatencyTearing, Self::LowLatencyTearing)
+        )
+    }
+}
+
 /// 当交换链尺寸与窗口不再匹配时（重建交换链前的缩放过渡帧），呈现引擎应采用的缩放策略。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ResizeBehaviour {
@@ -80,6 +136,31 @@ pub enum PresentMode {
 }
 
 impl PresentMode {
+    /// 根据呈现同步策略与设备低延迟扩展候选能力选择请求的呈现模式。
+    ///
+    /// - [`PresentSyncMode::Auto`]：支持 `FifoLatestReady` 候选扩展时优先 `FifoLatestReady`，
+    ///   否则选 `Mailbox`，表面不支持时由 [`crate::surface`] 安全回退至 `Fifo`。
+    /// - [`PresentSyncMode::StrictVSync`]：强制选择 `Fifo`。
+    /// - [`PresentSyncMode::LowLatencyTearing`]：优先选择 `Immediate`，表面不支持时由
+    ///   [`crate::surface`] 回退 `Mailbox → Fifo`。
+    #[must_use]
+    pub const fn choose_for_sync(
+        sync_mode: PresentSyncMode,
+        has_latest_ready_candidate: bool,
+    ) -> Self {
+        match sync_mode {
+            PresentSyncMode::Auto => {
+                if has_latest_ready_candidate {
+                    Self::FifoLatestReady
+                } else {
+                    Self::Mailbox
+                }
+            }
+            PresentSyncMode::StrictVSync => Self::Fifo,
+            PresentSyncMode::LowLatencyTearing => Self::Immediate,
+        }
+    }
+
     /// 根据表面支持情况决定请求的呈现模式。
     ///
     /// 当低延迟维护/最新就绪扩展存在时优先选择 `FifoLatestReady`；否则优先选择 `Mailbox`
@@ -89,13 +170,10 @@ impl PresentMode {
     /// 希望受 GPU 性能而非显示器刷新率限制，而 FIFO 会将其静默锁死在 60 Hz。
     #[must_use]
     pub fn choose(has_maintenance1: bool, allow_tearing: bool) -> Self {
-        if allow_tearing {
-            Self::Immediate
-        } else if have_extension(&["VK_EXT_swapchain_maintenance1"], has_maintenance1) {
-            Self::FifoLatestReady
-        } else {
-            Self::Mailbox
-        }
+        Self::choose_for_sync(
+            PresentSyncMode::from_allow_tearing(allow_tearing),
+            have_extension(&["VK_EXT_swapchain_maintenance1"], has_maintenance1),
+        )
     }
 
     /// 用于日志输出的 Vulkan 模式名称。
@@ -117,6 +195,8 @@ fn have_extension(_names: &[&str], available: bool) -> bool {
 /// 根据设备能力推导出的呈现策略。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct PresentConfig {
+    /// 上层请求的呈现同步策略。
+    pub sync_mode: PresentSyncMode,
     pub mode: PresentMode,
     pub resize: ResizeBehaviour,
     /// 请求的交换链合成方式；创建时按表面能力解析，默认不透明。
@@ -131,9 +211,16 @@ pub struct PresentConfig {
 }
 
 impl PresentConfig {
-    /// 根据设备实际暴露的扩展构建呈现策略。
+    /// 根据设备实际暴露的扩展与呈现同步策略构建呈现策略。
+    ///
+    /// - [`PresentSyncMode::Auto`]：沿 `FifoLatestReady → Mailbox → Fifo` 解析，保持无撕裂、
+    ///   不阻塞提交，常规与交互预算切换不触发交换链重建。
+    /// - [`PresentSyncMode::StrictVSync`]：强制 `Fifo`，并在设备暴露 `VK_KHR_present_wait`
+    ///   时开启呈现等待。
+    /// - [`PresentSyncMode::LowLatencyTearing`]：优先 `Immediate`（回退 `Mailbox → Fifo`），
+    ///   关闭呈现等待。
     #[must_use]
-    pub fn from_capabilities(extensions: &[String], allow_tearing: bool) -> Self {
+    pub fn from_sync_mode(extensions: &[String], sync_mode: PresentSyncMode) -> Self {
         let has_maintenance1 = extensions
             .iter()
             .any(|name| name == "VK_EXT_swapchain_maintenance1");
@@ -143,15 +230,29 @@ impl PresentConfig {
         });
         let has_present_wait = extensions.iter().any(|name| name == "VK_KHR_present_wait");
         Self {
-            mode: PresentMode::choose(has_maintenance1 || has_latest_ready, allow_tearing),
+            sync_mode,
+            mode: PresentMode::choose_for_sync(sync_mode, has_maintenance1 || has_latest_ready),
             // 在尺寸变更与交换链重建之间的单帧内，将旧图像锚定在左上角而非拉伸铺满
             // 新窗口。
             resize: ResizeBehaviour::OneToOne,
             composite_alpha: CompositeAlphaMode::Opaque,
             present_fence: has_maintenance1,
-            // 阻塞等待呈现会将无上限运行锁死在显示器刷新率上，而传入 `0` 正是为了避免此事。
-            wait_for_present: has_present_wait && !allow_tearing,
+            // 仅 `StrictVSync` 开启 `VK_KHR_present_wait` 硬件 VSync 步调等待；
+            // `Auto` 与 `LowLatencyTearing` 保持无阻塞提交。
+            wait_for_present: sync_mode.is_strict_vsync() && has_present_wait,
         }
+    }
+
+    /// 根据设备实际暴露的扩展构建呈现策略（兼容入口，建议统一迁移至 [`Self::from_sync_mode`]）。
+    #[deprecated(note = "use PresentConfig::from_sync_mode instead")]
+    #[must_use]
+    pub fn from_capabilities(extensions: &[String], allow_tearing: bool) -> Self {
+        let sync_mode = PresentSyncMode::from_allow_tearing(allow_tearing);
+        let mut config = Self::from_sync_mode(extensions, sync_mode);
+        let has_present_wait = extensions.iter().any(|name| name == "VK_KHR_present_wait");
+        // 保持既有调用方字段语义直至上层节拍器与运行器统一迁移至 `from_sync_mode`。
+        config.wait_for_present = has_present_wait && !allow_tearing;
+        config
     }
 
     /// 覆盖请求的交换链合成方式。
@@ -161,6 +262,40 @@ impl PresentConfig {
     pub const fn with_composite_alpha(mut self, alpha: CompositeAlphaMode) -> Self {
         self.composite_alpha = alpha;
         self
+    }
+
+    /// 判定从当前呈现配置切换至 `target` 时是否需要重建交换链。
+    ///
+    /// 当 `sync_mode`、请求呈现模式、缩放策略、合成方式或呈现等待标志任一变化时返回 `true`；
+    /// `Auto` 模式下常规与交互帧率预算切换不会改变配置，返回 `false`（零交换链重建）。
+    #[must_use]
+    pub const fn needs_swapchain_recreate(&self, target: &Self) -> bool {
+        self.sync_mode.needs_swapchain_recreate(target.sync_mode)
+            || !matches!(
+                (self.mode, target.mode),
+                (PresentMode::FifoLatestReady, PresentMode::FifoLatestReady)
+                    | (PresentMode::Mailbox, PresentMode::Mailbox)
+                    | (PresentMode::Fifo, PresentMode::Fifo)
+                    | (PresentMode::Immediate, PresentMode::Immediate)
+            )
+            || !matches!(
+                (self.resize, target.resize),
+                (ResizeBehaviour::Stretch, ResizeBehaviour::Stretch)
+                    | (
+                        ResizeBehaviour::PreserveAspect,
+                        ResizeBehaviour::PreserveAspect
+                    )
+                    | (ResizeBehaviour::OneToOne, ResizeBehaviour::OneToOne)
+            )
+            || !matches!(
+                (self.composite_alpha, target.composite_alpha),
+                (CompositeAlphaMode::Opaque, CompositeAlphaMode::Opaque)
+                    | (
+                        CompositeAlphaMode::PreMultiplied,
+                        CompositeAlphaMode::PreMultiplied
+                    )
+            )
+            || self.wait_for_present != target.wait_for_present
     }
 
     /// `extensions` 中仍缺失的扩展列表。
@@ -189,17 +324,157 @@ mod tests {
     }
 
     #[test]
+    fn present_sync_mode_defaults_to_auto_and_classifies_modes() {
+        assert_eq!(PresentSyncMode::default(), PresentSyncMode::Auto);
+
+        assert!(!PresentSyncMode::Auto.allows_tearing());
+        assert!(!PresentSyncMode::Auto.is_strict_vsync());
+
+        assert!(!PresentSyncMode::StrictVSync.allows_tearing());
+        assert!(PresentSyncMode::StrictVSync.is_strict_vsync());
+
+        assert!(PresentSyncMode::LowLatencyTearing.allows_tearing());
+        assert!(!PresentSyncMode::LowLatencyTearing.is_strict_vsync());
+
+        assert_eq!(
+            PresentSyncMode::from_allow_tearing(false),
+            PresentSyncMode::Auto
+        );
+        assert_eq!(
+            PresentSyncMode::from_allow_tearing(true),
+            PresentSyncMode::LowLatencyTearing
+        );
+    }
+
+    /// 验证 `PresentSyncMode` × 设备扩展能力矩阵的呈现模式与 `wait_for_present` 推导。
+    #[test]
+    fn present_sync_mode_matrix_across_extension_capabilities() {
+        let bare = exts(&["VK_KHR_swapchain"]);
+        let with_maint = exts(&["VK_KHR_swapchain", "VK_EXT_swapchain_maintenance1"]);
+        let with_ext_latest = exts(&["VK_KHR_swapchain", "VK_EXT_present_mode_fifo_latest_ready"]);
+        let with_khr_latest = exts(&["VK_KHR_swapchain", "VK_KHR_present_mode_fifo_latest_ready"]);
+        let with_wait = exts(&["VK_KHR_swapchain", "VK_KHR_present_wait"]);
+        let full = exts(&[
+            "VK_KHR_swapchain",
+            "VK_EXT_swapchain_maintenance1",
+            "VK_KHR_present_mode_fifo_latest_ready",
+            "VK_KHR_present_wait",
+        ]);
+
+        // Auto：有 latest-ready 候选扩展优先 FifoLatestReady，否则 Mailbox；始终不阻塞提交。
+        let auto_bare = PresentConfig::from_sync_mode(&bare, PresentSyncMode::Auto);
+        assert_eq!(auto_bare.sync_mode, PresentSyncMode::Auto);
+        assert_eq!(auto_bare.mode, PresentMode::Mailbox);
+        assert!(!auto_bare.wait_for_present);
+        assert!(!auto_bare.present_fence);
+
+        let auto_maint = PresentConfig::from_sync_mode(&with_maint, PresentSyncMode::Auto);
+        assert_eq!(auto_maint.mode, PresentMode::FifoLatestReady);
+        assert!(!auto_maint.wait_for_present);
+        assert!(auto_maint.present_fence);
+
+        let auto_ext = PresentConfig::from_sync_mode(&with_ext_latest, PresentSyncMode::Auto);
+        assert_eq!(auto_ext.mode, PresentMode::FifoLatestReady);
+        assert!(!auto_ext.wait_for_present);
+
+        let auto_khr = PresentConfig::from_sync_mode(&with_khr_latest, PresentSyncMode::Auto);
+        assert_eq!(auto_khr.mode, PresentMode::FifoLatestReady);
+        assert!(!auto_khr.wait_for_present);
+
+        let auto_full = PresentConfig::from_sync_mode(&full, PresentSyncMode::Auto);
+        assert_eq!(auto_full.mode, PresentMode::FifoLatestReady);
+        assert!(!auto_full.wait_for_present);
+        assert!(auto_full.present_fence);
+
+        // StrictVSync：无论扩展组合如何均强制 Fifo，仅在存在 `VK_KHR_present_wait` 时开启等待。
+        for (stack, expected_wait) in [
+            (&bare, false),
+            (&with_maint, false),
+            (&with_ext_latest, false),
+            (&with_khr_latest, false),
+            (&with_wait, true),
+            (&full, true),
+        ] {
+            let strict = PresentConfig::from_sync_mode(stack, PresentSyncMode::StrictVSync);
+            assert_eq!(strict.sync_mode, PresentSyncMode::StrictVSync);
+            assert_eq!(strict.mode, PresentMode::Fifo);
+            assert_eq!(strict.wait_for_present, expected_wait);
+        }
+
+        // LowLatencyTearing：无论扩展组合如何均优先 Immediate 且永不开启 `wait_for_present`。
+        for stack in [
+            &bare,
+            &with_maint,
+            &with_ext_latest,
+            &with_khr_latest,
+            &with_wait,
+            &full,
+        ] {
+            let tearing = PresentConfig::from_sync_mode(stack, PresentSyncMode::LowLatencyTearing);
+            assert_eq!(tearing.sync_mode, PresentSyncMode::LowLatencyTearing);
+            assert_eq!(tearing.mode, PresentMode::Immediate);
+            assert!(!tearing.wait_for_present);
+        }
+    }
+
+    /// 验证同步策略切换准确触发重建判定，而 `Auto` 内同模式切换保持零重建。
+    #[test]
+    fn sync_mode_change_triggers_recreate_while_auto_stays_zero_recreate() {
+        let modes = [
+            PresentSyncMode::Auto,
+            PresentSyncMode::StrictVSync,
+            PresentSyncMode::LowLatencyTearing,
+        ];
+        for current in modes {
+            for target in modes {
+                assert_eq!(
+                    current.needs_swapchain_recreate(target),
+                    current != target,
+                    "sync mode transition {current:?} -> {target:?}"
+                );
+            }
+        }
+
+        let stack = exts(&[
+            "VK_KHR_swapchain",
+            "VK_EXT_swapchain_maintenance1",
+            "VK_KHR_present_wait",
+        ]);
+        let auto_base = PresentConfig::from_sync_mode(&stack, PresentSyncMode::Auto);
+        let auto_interactive = PresentConfig::from_sync_mode(&stack, PresentSyncMode::Auto);
+        let strict = PresentConfig::from_sync_mode(&stack, PresentSyncMode::StrictVSync);
+        let tearing = PresentConfig::from_sync_mode(&stack, PresentSyncMode::LowLatencyTearing);
+
+        assert!(
+            !auto_base.needs_swapchain_recreate(&auto_interactive),
+            "switching between base and interactive budgets in Auto must not recreate swapchain"
+        );
+        assert!(auto_base.needs_swapchain_recreate(&strict));
+        assert!(auto_base.needs_swapchain_recreate(&tearing));
+        assert!(strict.needs_swapchain_recreate(&auto_base));
+        assert!(strict.needs_swapchain_recreate(&tearing));
+        assert!(tearing.needs_swapchain_recreate(&auto_base));
+        assert!(tearing.needs_swapchain_recreate(&strict));
+
+        let auto_transparent = auto_base.with_composite_alpha(CompositeAlphaMode::PreMultiplied);
+        assert!(auto_base.needs_swapchain_recreate(&auto_transparent));
+    }
+
+    #[test]
+    #[expect(deprecated)]
     fn maintenance1_enables_the_low_latency_mode() {
         let config = PresentConfig::from_capabilities(
             &exts(&["VK_KHR_swapchain", "VK_EXT_swapchain_maintenance1"]),
             false,
         );
+        assert_eq!(config.sync_mode, PresentSyncMode::Auto);
         assert_eq!(config.mode, PresentMode::FifoLatestReady);
         assert!(config.present_fence);
         assert_eq!(config.resize, ResizeBehaviour::OneToOne);
     }
 
     #[test]
+    #[expect(deprecated)]
     fn without_maintenance1_it_falls_back_to_mailbox() {
         let config = PresentConfig::from_capabilities(&exts(&["VK_KHR_swapchain"]), false);
         assert_eq!(config.mode, PresentMode::Mailbox);
@@ -207,6 +482,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(deprecated)]
     fn fifo_latest_ready_extension_enables_low_latency_mode() {
         let config = PresentConfig::from_capabilities(
             &exts(&["VK_KHR_swapchain", "VK_EXT_present_mode_fifo_latest_ready"]),
@@ -217,6 +493,7 @@ mod tests {
 
     /// 低延迟呈现路径仅在支持 `VK_KHR_present_wait` 时可用；缺乏该扩展时 CPU 无法获知图像何时上屏。
     #[test]
+    #[expect(deprecated)]
     fn the_present_wait_path_needs_its_extension() {
         let without = PresentConfig::from_capabilities(&exts(&["VK_KHR_swapchain"]), false);
         assert!(!without.wait_for_present);
@@ -263,10 +540,15 @@ mod tests {
         );
         assert_eq!(PresentMode::Mailbox.name(), "VK_PRESENT_MODE_MAILBOX_KHR");
         assert_eq!(PresentMode::Fifo.name(), "VK_PRESENT_MODE_FIFO_KHR");
+        assert_eq!(
+            PresentMode::Immediate.name(),
+            "VK_PRESENT_MODE_IMMEDIATE_KHR"
+        );
     }
 
     /// 交换链默认保持不透明合成，既有调用方无需了解新能力。
     #[test]
+    #[expect(deprecated)]
     fn the_default_composition_is_opaque() {
         let config = PresentConfig::from_capabilities(&exts(&["VK_KHR_swapchain"]), false);
         assert_eq!(config.composite_alpha, CompositeAlphaMode::Opaque);

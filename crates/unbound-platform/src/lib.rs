@@ -204,8 +204,13 @@ pub use ole_drag::{
     init_com_low_mandatory_security, parse_cf_hdrop_payload,
 };
 pub use pacing::{
-    FramePacer, IDLE_FPS_LIMIT, MIN_FPS_LIMIT, PresentSync, PresentWaitPolicy,
-    RenderThrottlePolicy, RenderThrottleState, renderer_present_config,
+    DEFAULT_DISPLAY_REFRESH_HZ, DEFAULT_INTERACTIVE_FPS_CAP, DEFAULT_INTERACTIVE_TAIL_MS,
+    FramePacer, FramePacingConfig, FramePacingTelemetry, FrameRateCap, HIGH_RES_SPIN_LEAD_MAX,
+    IDLE_FPS_LIMIT, InteractiveFrameRateCap, MAX_DISPLAY_REFRESH_HZ, MIN_DISPLAY_REFRESH_HZ,
+    MIN_FPS_LIMIT, PresentSync, PresentWaitPolicy, RenderThrottlePolicy, RenderThrottleState,
+    apply_frame_pacing_context_sync, clamp_display_refresh_hz, compute_global_next_wake,
+    evaluate_window_render_gate, initial_refresh_hz_from_interval, renderer_present_config,
+    renderer_present_config_for_sync, resolve_display_refresh_hz,
 };
 pub use popup_host::{
     PopupHostEntry, PopupHostRegistry, PopupSyncAction, PopupWindowConfig,
@@ -254,6 +259,7 @@ pub use tray::{
     resolve_menu_presentation_policy, rgba_to_argb32_be, select_active_menu, select_best_frame,
     set_taskbar_progress,
 };
+pub use unbound_gpu::PresentSyncMode;
 pub use unbound_input::{
     CustomCursorId, RotatedCursorKind, quantize_cursor_angle_5deg, quantize_cursor_dpr,
 };

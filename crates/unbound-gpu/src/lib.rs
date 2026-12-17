@@ -151,7 +151,7 @@ pub use staging_policy::{
     DEFAULT_SHRINK_AFTER_FRAMES, DEFAULT_SHRINK_DIVISOR, StagingDecision, StagingShrinkPolicy,
 };
 pub use surface::{Surface, Swapchain};
-pub use swapchain::{PresentConfig, PresentMode, ResizeBehaviour, is_supported};
+pub use swapchain::{PresentConfig, PresentMode, PresentSyncMode, ResizeBehaviour, is_supported};
 pub use tile_atlas::TileAtlasPageInfo;
 pub use timing::{
     DynamicTimestampPool, FrameTiming, MAX_QUERIES_PER_FRAME, RetiredTimingFrame, TimestampScope,
