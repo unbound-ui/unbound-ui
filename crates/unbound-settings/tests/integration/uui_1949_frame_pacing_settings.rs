@@ -19,30 +19,42 @@ use unbound_platform::{
     RenderThrottleState,
 };
 use unbound_settings::{
-    BASE_FRAME_RATE_CAP_PRESETS, BuiltinSettingsModule, DEFAULT_EXPANDED_SECTIONS,
+    BASE_FRAME_RATE_CAP_PRESETS, BuiltinModuleId, BuiltinSettingsModule, DEFAULT_EXPANDED_SECTIONS,
     INTERACTIVE_FRAME_RATE_CAP_PRESETS, MAX_FRAME_PACING_FPS_CAP, MAX_IDLE_GRACE_MS,
-    MAX_INTERACTIVE_TAIL_MS, MIN_UNFOCUSED_IDLE_FPS, NoopSettingsHooks, PRESENT_SYNC_MODE_PRESETS,
-    SETTINGS_EXPANDER_FRAME_PACING_KEY, SETTINGS_SELECT_BASE_FRAME_CAP_KEY,
-    SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY, SETTINGS_SELECT_PRESENT_SYNC_MODE_KEY,
-    SETTINGS_SELECT_UNFOCUSED_IDLE_FPS_KEY, SETTINGS_SWITCH_LOW_LATENCY_INTERACTION_KEY,
-    SettingsActionDecoder, SettingsEvent, SettingsModuleId, SettingsRegistry, SettingsSearchIndex,
-    SettingsState, SettingsStrings, SettingsViewConfig, SettingsViewState,
-    UNFOCUSED_IDLE_FPS_PRESETS, apply_event, apply_settings_to_context, render_settings_view,
+    MAX_INTERACTIVE_TAIL_MS, MIN_UNFOCUSED_IDLE_FPS, MigrationPipeline, NoopSettingsHooks,
+    PRESENT_SYNC_MODE_PRESETS, SETTINGS_EXPANDER_FRAME_PACING_KEY,
+    SETTINGS_SELECT_BASE_FRAME_CAP_KEY, SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY,
+    SETTINGS_SELECT_PRESENT_SYNC_MODE_KEY, SETTINGS_SELECT_UNFOCUSED_IDLE_FPS_KEY,
+    SETTINGS_SWITCH_LOW_LATENCY_INTERACTION_KEY, SettingsActionDecoder, SettingsEvent,
+    SettingsModuleId, SettingsRegistry, SettingsSearchIndex, SettingsStore, SettingsStrings,
+    SettingsViewConfig, SettingsViewState, UNFOCUSED_IDLE_FPS_PRESETS, apply_event,
+    apply_settings_to_context, render_settings_view, store_frame_pacing_config,
+    store_set_frame_pacing_config,
 };
+
+fn clone_store(store: &SettingsStore) -> SettingsStore {
+    let val = store.to_json_value().expect("serialize SettingsStore");
+    SettingsStore::from_json_value_with_migrations(
+        val,
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .expect("deserialize cloned SettingsStore")
+    .store
+}
 
 struct FramePacingSettingsTestApp {
     locale: Locale,
-    state: SettingsState,
+    store: SettingsStore,
     view_state: SettingsViewState,
     telemetry: Option<FramePacingTelemetry>,
 }
 
 impl Application for FramePacingSettingsTestApp {
-    type State = (SettingsState, SettingsViewState, SettingsRegistry);
+    type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
     fn init(&mut self, _: &mut AppContext) -> Self::State {
         (
-            self.state.clone(),
+            std::mem::take(&mut self.store),
             self.view_state.clone(),
             SettingsRegistry::with_default_modules(),
         )
@@ -74,7 +86,7 @@ impl Application for FramePacingSettingsTestApp {
 
 fn render_display_settings(
     locale: Locale,
-    state: SettingsState,
+    store: SettingsStore,
     telemetry: Option<FramePacingTelemetry>,
     expanded: bool,
 ) -> AppRuntime<FramePacingSettingsTestApp> {
@@ -87,7 +99,7 @@ fn render_display_settings(
     let mut rt = AppRuntime::new(
         FramePacingSettingsTestApp {
             locale,
-            state,
+            store,
             view_state,
             telemetry,
         },
@@ -119,10 +131,16 @@ fn collect_semantic_texts(rt: &AppRuntime<FramePacingSettingsTestApp>) -> Vec<St
 
 #[test]
 fn frame_pacing_state_reduction_sanitization_serde_reset_and_context_sync() {
-    let mut state = SettingsState::default();
-    state.network.proxy.timeout_secs = 42;
+    let mut store = SettingsStore::new();
+    let mut view_state = SettingsViewState::default();
+    let _ = store.update_builtin(BuiltinModuleId::Network, |b| {
+        b.network.timeout_secs = 42;
+    });
     assert!(DEFAULT_EXPANDED_SECTIONS.contains(&"display.frame_pacing"));
-    assert_eq!(state.display.frame_pacing, FramePacingConfig::default());
+    assert_eq!(
+        store_frame_pacing_config(&store),
+        FramePacingConfig::default()
+    );
 
     // 1. 合法配置归约并同步至 AppContext。
     let custom = FramePacingConfig {
@@ -136,25 +154,43 @@ fn frame_pacing_state_reduction_sanitization_serde_reset_and_context_sync() {
         suspend_when_occluded: true,
         suspend_when_minimized: true,
     };
-    apply_event(&mut state, &SettingsEvent::FramePacingChanged(custom));
-    assert_eq!(state.display.frame_pacing, custom);
+    apply_event(
+        &mut store,
+        &mut view_state,
+        &SettingsEvent::FramePacingChanged(custom),
+    );
+    assert_eq!(store_frame_pacing_config(&store), custom);
 
     let mut ctx = AppContext::new(Vec2::new(1280.0, 720.0));
-    apply_settings_to_context(&state, &mut ctx, true, None);
+    apply_settings_to_context(&store, &mut ctx, true, None);
     assert_eq!(ctx.frame_pacing_config(), custom);
 
     // 2. JSON 往返序列化与旧版本缺省字段无损回退。
-    let json = serde_json::to_string(&state).expect("serialize SettingsState with frame_pacing");
-    let roundtrip: SettingsState =
-        serde_json::from_str(&json).expect("deserialize SettingsState with frame_pacing");
-    assert_eq!(roundtrip.display.frame_pacing, custom);
+    let json = store
+        .to_json_value()
+        .expect("serialize SettingsStore with frame_pacing");
+    let roundtrip = SettingsStore::from_json_value_with_migrations(
+        json,
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .expect("deserialize SettingsStore with frame_pacing")
+    .store;
+    assert_eq!(store_frame_pacing_config(&roundtrip), custom);
 
-    let legacy_display_json = r#"{"ui_scale": 1.25}"#;
-    let legacy_display: unbound_settings::DisplaySettings =
-        serde_json::from_str(legacy_display_json)
-            .expect("legacy DisplaySettings without frame_pacing");
-    assert_eq!(legacy_display.ui_scale, 1.25);
-    assert_eq!(legacy_display.frame_pacing, FramePacingConfig::default());
+    let legacy_store = SettingsStore::from_json_value_with_migrations(
+        serde_json::json!({
+            "schema_version": unbound_settings_core::CURRENT_SCHEMA_VERSION,
+            "display": { "ui_scale": 1.25 }
+        }),
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .expect("legacy display JSON without frame_pacing")
+    .store;
+    assert!((legacy_store.builtin().display.ui_scale - 1.25).abs() < 1e-6);
+    assert_eq!(
+        store_frame_pacing_config(&legacy_store),
+        FramePacingConfig::default()
+    );
 
     // 3. 极端非法值边界钳制。
     let invalid = FramePacingConfig {
@@ -168,37 +204,37 @@ fn frame_pacing_state_reduction_sanitization_serde_reset_and_context_sync() {
         suspend_when_occluded: false,
         suspend_when_minimized: false,
     };
-    apply_event(&mut state, &SettingsEvent::FramePacingChanged(invalid));
-    assert_eq!(
-        state.display.frame_pacing.base_cap,
-        FrameRateCap::Fixed(MIN_FPS_LIMIT)
+    apply_event(
+        &mut store,
+        &mut view_state,
+        &SettingsEvent::FramePacingChanged(invalid),
     );
+    let sanitized = store_frame_pacing_config(&store);
+    assert_eq!(sanitized.base_cap, FrameRateCap::Fixed(MIN_FPS_LIMIT));
     assert_eq!(
-        state.display.frame_pacing.interactive_cap,
+        sanitized.interactive_cap,
         InteractiveFrameRateCap::FollowInputWithCap(MAX_FRAME_PACING_FPS_CAP)
     );
-    assert_eq!(
-        state.display.frame_pacing.interactive_tail_ms,
-        MAX_INTERACTIVE_TAIL_MS
-    );
-    assert_eq!(
-        state.display.frame_pacing.unfocused_idle_fps,
-        Some(MIN_UNFOCUSED_IDLE_FPS)
-    );
-    assert_eq!(state.display.frame_pacing.idle_grace_ms, MAX_IDLE_GRACE_MS);
+    assert_eq!(sanitized.interactive_tail_ms, MAX_INTERACTIVE_TAIL_MS);
+    assert_eq!(sanitized.unfocused_idle_fps, Some(MIN_UNFOCUSED_IDLE_FPS));
+    assert_eq!(sanitized.idle_grace_ms, MAX_IDLE_GRACE_MS);
 
     // 4. Display 模块级重置仅恢复 display（含 frame_pacing），不波及 network。
     apply_event(
-        &mut state,
+        &mut store,
+        &mut view_state,
         &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Display)),
     );
-    assert_eq!(state.display.frame_pacing, FramePacingConfig::default());
-    assert_eq!(state.network.proxy.timeout_secs, 42);
+    assert_eq!(
+        store_frame_pacing_config(&store),
+        FramePacingConfig::default()
+    );
+    assert_eq!(store.builtin().network.timeout_secs, 42);
 }
 
 #[test]
 fn frame_pacing_action_decoder_dispatches_expander_switch_and_all_selects() {
-    let mut state = SettingsState::default();
+    let mut store = SettingsStore::new();
     let mut view_state = SettingsViewState::default();
     let registry = SettingsRegistry::with_default_modules();
 
@@ -206,7 +242,7 @@ fn frame_pacing_action_decoder_dispatches_expander_switch_and_all_selects() {
     assert!(view_state.is_section_expanded("display.frame_pacing"));
     let ev = SettingsActionDecoder::decode_with_locale(
         SETTINGS_EXPANDER_FRAME_PACING_KEY,
-        &state,
+        &store,
         &mut view_state,
         &registry,
         Locale::EnUs,
@@ -217,14 +253,14 @@ fn frame_pacing_action_decoder_dispatches_expander_switch_and_all_selects() {
     // 2. 主动交互低延迟开关。
     let ev = SettingsActionDecoder::decode_with_locale(
         SETTINGS_SWITCH_LOW_LATENCY_INTERACTION_KEY,
-        &state,
+        &store,
         &mut view_state,
         &registry,
         Locale::EnUs,
     )
     .expect("switch action must emit FramePacingChanged");
-    apply_event(&mut state, &ev);
-    assert!(!state.display.frame_pacing.low_latency_interaction);
+    apply_event(&mut store, &mut view_state, &ev);
+    assert!(!store_frame_pacing_config(&store).low_latency_interaction);
 
     // 3. 常规与动画帧率上限下拉选择（选中 Fixed(144)）。
     let idx_144 = BASE_FRAME_RATE_CAP_PRESETS
@@ -233,15 +269,15 @@ fn frame_pacing_action_decoder_dispatches_expander_switch_and_all_selects() {
         .expect("144 FPS preset");
     let ev = SettingsActionDecoder::decode_with_locale(
         select_option_key(SETTINGS_SELECT_BASE_FRAME_CAP_KEY, idx_144),
-        &state,
+        &store,
         &mut view_state,
         &registry,
         Locale::EnUs,
     )
     .expect("base cap select must emit FramePacingChanged");
-    apply_event(&mut state, &ev);
+    apply_event(&mut store, &mut view_state, &ev);
     assert_eq!(
-        state.display.frame_pacing.base_cap,
+        store_frame_pacing_config(&store).base_cap,
         FrameRateCap::Fixed(144)
     );
 
@@ -252,15 +288,15 @@ fn frame_pacing_action_decoder_dispatches_expander_switch_and_all_selects() {
         .expect("Unlimited interactive preset");
     let ev = SettingsActionDecoder::decode_with_locale(
         select_option_key(SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY, idx_unlimited),
-        &state,
+        &store,
         &mut view_state,
         &registry,
         Locale::EnUs,
     )
     .expect("interactive cap select must emit FramePacingChanged");
-    apply_event(&mut state, &ev);
+    apply_event(&mut store, &mut view_state, &ev);
     assert_eq!(
-        state.display.frame_pacing.interactive_cap,
+        store_frame_pacing_config(&store).interactive_cap,
         InteractiveFrameRateCap::Unlimited
     );
 
@@ -271,15 +307,15 @@ fn frame_pacing_action_decoder_dispatches_expander_switch_and_all_selects() {
         .expect("StrictVSync preset");
     let ev = SettingsActionDecoder::decode_with_locale(
         select_option_key(SETTINGS_SELECT_PRESENT_SYNC_MODE_KEY, idx_strict),
-        &state,
+        &store,
         &mut view_state,
         &registry,
         Locale::EnUs,
     )
     .expect("present sync select must emit FramePacingChanged");
-    apply_event(&mut state, &ev);
+    apply_event(&mut store, &mut view_state, &ev);
     assert_eq!(
-        state.display.frame_pacing.present_sync_mode,
+        store_frame_pacing_config(&store).present_sync_mode,
         PresentSyncMode::StrictVSync
     );
 
@@ -291,15 +327,16 @@ fn frame_pacing_action_decoder_dispatches_expander_switch_and_all_selects() {
     for (idx, &expected_idle_fps) in UNFOCUSED_IDLE_FPS_PRESETS.iter().enumerate() {
         let ev = SettingsActionDecoder::decode_with_locale(
             select_option_key(SETTINGS_SELECT_UNFOCUSED_IDLE_FPS_KEY, idx),
-            &state,
+            &store,
             &mut view_state,
             &registry,
             Locale::EnUs,
         )
         .expect("unfocused idle select must emit FramePacingChanged");
-        apply_event(&mut state, &ev);
+        apply_event(&mut store, &mut view_state, &ev);
         assert_eq!(
-            state.display.frame_pacing.unfocused_idle_fps, expected_idle_fps,
+            store_frame_pacing_config(&store).unfocused_idle_fps,
+            expected_idle_fps,
             "unfocused idle preset at index {idx} ({expected_idle_fps:?}) must round-trip without clamping"
         );
     }
@@ -390,8 +427,8 @@ fn frame_pacing_headless_view_renders_telemetry_and_strict_vsync_notice() {
     };
 
     // 1. 默认 Auto 模式下展示探测 144 Hz、实际呈现模式与交互加速态，且不出现 StrictVSync 钳制横幅。
-    let state_auto = SettingsState::default();
-    let rt_auto = render_display_settings(Locale::ZhCn, state_auto, Some(telemetry), true);
+    let store_auto = SettingsStore::new();
+    let rt_auto = render_display_settings(Locale::ZhCn, store_auto, Some(telemetry), true);
     let texts_auto = collect_semantic_texts(&rt_auto);
     let joined_auto = texts_auto.join("\n");
     assert!(
@@ -416,9 +453,15 @@ fn frame_pacing_headless_view_renders_telemetry_and_strict_vsync_notice() {
     );
 
     // 2. 切换至 StrictVSync 后透明呈现硬件钳制提示横幅（中英文均覆盖）。
-    let mut state_strict = SettingsState::default();
-    state_strict.display.frame_pacing.present_sync_mode = PresentSyncMode::StrictVSync;
-    state_strict.display.frame_pacing.base_cap = FrameRateCap::Fixed(240);
+    let mut store_strict = SettingsStore::new();
+    store_set_frame_pacing_config(
+        &mut store_strict,
+        FramePacingConfig {
+            present_sync_mode: PresentSyncMode::StrictVSync,
+            base_cap: FrameRateCap::Fixed(240),
+            ..FramePacingConfig::default()
+        },
+    );
     let telemetry_strict = FramePacingTelemetry {
         display_refresh_hz: 60.0,
         effective_cap_hz: Some(60.0),
@@ -430,7 +473,7 @@ fn frame_pacing_headless_view_renders_telemetry_and_strict_vsync_notice() {
     };
     let rt_strict_zh = render_display_settings(
         Locale::ZhCn,
-        state_strict.clone(),
+        clone_store(&store_strict),
         Some(telemetry_strict),
         true,
     );
@@ -442,7 +485,7 @@ fn frame_pacing_headless_view_renders_telemetry_and_strict_vsync_notice() {
     );
 
     let rt_strict_en =
-        render_display_settings(Locale::EnUs, state_strict, Some(telemetry_strict), true);
+        render_display_settings(Locale::EnUs, store_strict, Some(telemetry_strict), true);
     let joined_strict_en = collect_semantic_texts(&rt_strict_en).join("\n");
     assert!(
         joined_strict_en.contains("Strict VSync is active") && joined_strict_en.contains("60 Hz"),

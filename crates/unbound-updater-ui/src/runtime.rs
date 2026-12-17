@@ -4,7 +4,7 @@
 //! 向上向桌面宿主提供开箱即用的应用级更新闭环：
 //! - 仅需注入 [`AppUpdaterConfig`] 即可托管后台检查/下载/本地包暂存线程、镜像测速与代理热重载；
 //! - 统一处理启动 `auto_check` 触发与退出 `on_exit` 延迟交接；
-//! - 将 [`UpdateCoordinator`] 与共享网络档案投影至 `SettingsState`、[`UpdateBannerSnapshot`] 与
+//! - 将 [`UpdateCoordinator`] 与共享网络档案投影至 [`SettingsViewState`]、[`UpdateBannerSnapshot`] 与
 //!   [`UpdateStatusBadgeSnapshot`]；
 //! - 完整分发全部 `SettingsEvent::Network*` 与 `SettingsEvent::Update*` 意图事件，并严守三类安装权限边界
 //!   （用户可写、Windows UAC 提权、Linux 只读受管目录阻断原地覆写并保留三联手动下载链接）。
@@ -22,10 +22,10 @@ use unbound_settings::{
     MirrorProbeStatus, MirrorRewriteMode, MirrorRoutingMode as SettingsMirrorRoutingMode,
     MirrorRuleView, NetworkProfileMode as SettingsNetworkProfileMode, NetworkSettingsState,
     ProxyMode as SettingsProxyMode, ProxyProtocol as SettingsProxyProtocol, ProxySettingsView,
-    ResolvedDateTimeFormat, SecondsOverride, SettingsEvent, SettingsState, UpdateChannel,
-    UpdateDeltaSummary, UpdateDownloadLinks as SettingsDownloadLinks, UpdateInstallCapability,
-    UpdatePhaseState, UpdateSettingsState, UpdateVerificationLevel, apply_event,
-    format_rfc3339_local_with, global_date_time_format,
+    ResolvedDateTimeFormat, SecondsOverride, SettingsEvent, SettingsStore, SettingsViewState,
+    UpdateChannel, UpdateDeltaSummary, UpdateDownloadLinks as SettingsDownloadLinks,
+    UpdateInstallCapability, UpdatePhaseState, UpdateSettingsState, UpdateVerificationLevel,
+    apply_event, format_rfc3339_local_with, global_date_time_format, store_sync_network_section,
 };
 use unbound_updater::signature::Ed25519ManifestVerifier;
 
@@ -1864,44 +1864,45 @@ impl AppUpdaterRuntime {
         guard.updates.apply_on_exit = apply_on_exit;
     }
 
-    /// 将运行时权威状态投影同步至 [`SettingsState`]（保留用户尚未保存的网络草稿编辑）。
-    pub fn sync_to_settings(&self, settings: &mut SettingsState) {
+    /// 将运行时权威状态投影同步至 [`SettingsViewState`]（保留用户尚未保存的网络草稿编辑）。
+    pub fn sync_to_settings(&self, view_state: &mut SettingsViewState) {
         let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
 
         // 同步更新状态（保留用户 UI 折叠与输入框缓冲状态）
-        let prev_notes_expanded = settings.updates.release_notes_expanded;
-        let prev_manual_expanded = settings.updates.manual_download_expanded;
-        let prev_local_path = settings.updates.local_package_path.clone();
-        let prev_local_sha = settings.updates.local_package_sha256.clone();
+        let prev_notes_expanded = view_state.updates_runtime.release_notes_expanded;
+        let prev_manual_expanded = view_state.updates_runtime.manual_download_expanded;
+        let prev_local_path = view_state.updates_runtime.local_package_path.clone();
+        let prev_local_sha = view_state.updates_runtime.local_package_sha256.clone();
 
-        settings.updates = guard.updates.clone();
+        view_state.updates_runtime = guard.updates.clone();
         if let Some(ref last_check) = guard.last_check {
             let formatted = format_updater_timestamp(&last_check.published_at);
-            settings.updates.last_checked_display = Some(formatted.clone());
+            view_state.updates_runtime.last_checked_display = Some(formatted.clone());
             if let UpdatePhaseState::Available {
                 ref mut published_date,
                 ..
-            } = settings.updates.phase
+            } = view_state.updates_runtime.phase
             {
                 *published_date = Some(formatted);
             }
         }
-        settings.updates.release_notes_expanded = prev_notes_expanded;
+        view_state.updates_runtime.release_notes_expanded = prev_notes_expanded;
         if prev_manual_expanded.is_some() {
-            settings.updates.manual_download_expanded = prev_manual_expanded;
+            view_state.updates_runtime.manual_download_expanded = prev_manual_expanded;
         }
-        settings.updates.local_package_path = prev_local_path;
-        settings.updates.local_package_sha256 = prev_local_sha;
+        view_state.updates_runtime.local_package_path = prev_local_path;
+        view_state.updates_runtime.local_package_sha256 = prev_local_sha;
 
         // 同步网络状态：若用户正在编辑未保存草稿，仅同步测速、连通性与系统代理探测结果
-        if settings.network.is_dirty {
-            settings.network.probing_all = guard.network.probing_all;
-            settings.network.connectivity_status = guard.network.connectivity_status.clone();
-            settings.network.proxy.detected_system_proxy =
+        if view_state.network_draft.is_dirty {
+            view_state.network_draft.probing_all = guard.network.probing_all;
+            view_state.network_draft.connectivity_status =
+                guard.network.connectivity_status.clone();
+            view_state.network_draft.proxy.detected_system_proxy =
                 guard.network.proxy.detected_system_proxy.clone();
-            apply_probe_overrides(&mut settings.network, &guard.probe_overrides);
+            apply_probe_overrides(&mut view_state.network_draft, &guard.probe_overrides);
         } else {
-            settings.network = guard.network.clone();
+            view_state.network_draft = guard.network.clone();
         }
     }
 
@@ -2018,9 +2019,9 @@ impl UpdateSettingsBridge {
         self.runtime.on_exit()
     }
 
-    /// 将最新运行时状态同步投影至 [`SettingsState`]。
-    pub fn sync(&self, settings: &mut SettingsState) {
-        self.runtime.sync_to_settings(settings);
+    /// 将最新运行时状态同步投影至 [`SettingsViewState`]。
+    pub fn sync(&self, view_state: &mut SettingsViewState) {
+        self.runtime.sync_to_settings(view_state);
     }
 
     /// 获取当前 `UpdateBanner` 纯数据状态快照。
@@ -2045,35 +2046,35 @@ impl UpdateSettingsBridge {
     pub fn add_mirror_rule_from_preset(
         &self,
         preset_id: &str,
-        settings: &mut SettingsState,
+        view_state: &mut SettingsViewState,
     ) -> UpdaterResult<UrlMirrorRule> {
         let preset = UrlMirrorRule::preset_by_id(preset_id).ok_or_else(|| {
             UpdaterError::InvalidConfig(format!("unknown mirror preset id `{preset_id}`"))
         })?;
-        let existing_ids: HashSet<String> = settings
-            .network
+        let existing_ids: HashSet<String> = view_state
+            .network_draft
             .mirror_rules
             .iter()
             .map(|r| r.id.clone())
             .collect();
-        let next_priority = next_rule_priority(&settings.network.mirror_rules);
+        let next_priority = next_rule_priority(&view_state.network_draft.mirror_rules);
         let rule = preset.instantiate_rule(&existing_ids, next_priority);
-        self.add_custom_mirror_rule(rule, settings)
+        self.add_custom_mirror_rule(rule, view_state)
     }
 
     /// 向当前设置草稿新增一条自定义镜像规则（自动保证 ID 唯一并记录完整重写模式）。
     pub fn add_custom_mirror_rule(
         &self,
         mut rule: UrlMirrorRule,
-        settings: &mut SettingsState,
+        view_state: &mut SettingsViewState,
     ) -> UpdaterResult<UrlMirrorRule> {
         if rule.id.trim().is_empty() {
             return Err(UpdaterError::InvalidConfig(String::from(
                 "mirror rule id must not be empty",
             )));
         }
-        let existing_ids: HashSet<String> = settings
-            .network
+        let existing_ids: HashSet<String> = view_state
+            .network_draft
             .mirror_rules
             .iter()
             .map(|r| r.id.clone())
@@ -2091,13 +2092,13 @@ impl UpdateSettingsBridge {
             }
         }
         if rule.priority <= 0 {
-            rule.priority = next_rule_priority(&settings.network.mirror_rules);
+            rule.priority = next_rule_priority(&view_state.network_draft.mirror_rules);
         }
-        settings
-            .network
+        view_state
+            .network_draft
             .mirror_rules
             .push(rule_to_mirror_view(&rule));
-        settings.network.is_dirty = true;
+        view_state.network_draft.is_dirty = true;
         Ok(rule)
     }
 
@@ -2106,10 +2107,10 @@ impl UpdateSettingsBridge {
         &self,
         rule_id: &str,
         patch: MirrorRulePatch,
-        settings: &mut SettingsState,
+        view_state: &mut SettingsViewState,
     ) -> UpdaterResult<UrlMirrorRule> {
-        let Some(view) = settings
-            .network
+        let Some(view) = view_state
+            .network_draft
             .mirror_rules
             .iter_mut()
             .find(|r| r.id == rule_id)
@@ -2143,7 +2144,7 @@ impl UpdateSettingsBridge {
         }
 
         *view = rule_to_mirror_view(&rule);
-        settings.network.is_dirty = true;
+        view_state.network_draft.is_dirty = true;
         Ok(rule)
     }
 
@@ -2152,10 +2153,10 @@ impl UpdateSettingsBridge {
     pub fn mirror_rule_mode(
         &self,
         rule_id: &str,
-        settings: &SettingsState,
+        view_state: &SettingsViewState,
     ) -> Option<MirrorRuleMode> {
-        let view = settings
-            .network
+        let view = view_state
+            .network_draft
             .mirror_rules
             .iter()
             .find(|r| r.id == rule_id)?;
@@ -2174,10 +2175,10 @@ impl UpdateSettingsBridge {
     pub fn validate_mirror_rule_in_draft(
         &self,
         rule_id: &str,
-        settings: &SettingsState,
+        view_state: &SettingsViewState,
     ) -> Result<(), MirrorRuleValidationError> {
-        let Some(view) = settings
-            .network
+        let Some(view) = view_state
+            .network_draft
             .mirror_rules
             .iter()
             .find(|r| r.id == rule_id)
@@ -2231,10 +2232,10 @@ impl UpdateSettingsBridge {
         &self,
         rule_id: &str,
         sample_url: Option<&str>,
-        settings: &SettingsState,
+        view_state: &SettingsViewState,
     ) -> Result<String, MirrorRuleValidationError> {
-        let Some(view) = settings
-            .network
+        let Some(view) = view_state
+            .network_draft
             .mirror_rules
             .iter()
             .find(|r| r.id == rule_id)
@@ -2254,14 +2255,14 @@ impl UpdateSettingsBridge {
     pub fn remove_mirror_rule(
         &self,
         rule_id: &str,
-        settings: &mut SettingsState,
+        view_state: &mut SettingsViewState,
     ) -> Option<DeletedMirrorRuleSnapshot> {
-        let idx = settings
-            .network
+        let idx = view_state
+            .network_draft
             .mirror_rules
             .iter()
             .position(|r| r.id == rule_id)?;
-        let view = settings.network.mirror_rules.remove(idx);
+        let view = view_state.network_draft.mirror_rules.remove(idx);
         let rule = self.runtime.resolve_mirror_rule_from_view(&view);
         let snapshot = DeletedMirrorRuleSnapshot {
             rule,
@@ -2275,13 +2276,16 @@ impl UpdateSettingsBridge {
                 .unwrap_or_else(PoisonError::into_inner);
             guard.last_deleted_mirror = Some(snapshot.clone());
         }
-        resequence_mirror_view_priorities(&mut settings.network.mirror_rules);
-        settings.network.is_dirty = true;
+        resequence_mirror_view_priorities(&mut view_state.network_draft.mirror_rules);
+        view_state.network_draft.is_dirty = true;
         Some(snapshot)
     }
 
     /// 撤销最近一次删除的镜像规则，将其恢复至原始索引位置并重新编号优先级。
-    pub fn undo_remove_mirror_rule(&self, settings: &mut SettingsState) -> Option<UrlMirrorRule> {
+    pub fn undo_remove_mirror_rule(
+        &self,
+        view_state: &mut SettingsViewState,
+    ) -> Option<UrlMirrorRule> {
         let snapshot = {
             let mut guard = self
                 .runtime
@@ -2292,13 +2296,13 @@ impl UpdateSettingsBridge {
         };
         let insert_idx = snapshot
             .original_index
-            .min(settings.network.mirror_rules.len());
-        settings
-            .network
+            .min(view_state.network_draft.mirror_rules.len());
+        view_state
+            .network_draft
             .mirror_rules
             .insert(insert_idx, rule_to_mirror_view(&snapshot.rule));
-        resequence_mirror_view_priorities(&mut settings.network.mirror_rules);
-        settings.network.is_dirty = true;
+        resequence_mirror_view_priorities(&mut view_state.network_draft.mirror_rules);
+        view_state.network_draft.is_dirty = true;
         Some(snapshot.rule)
     }
 
@@ -2317,7 +2321,8 @@ impl UpdateSettingsBridge {
     pub fn handle_event(
         &self,
         event: &SettingsEvent,
-        settings: &mut SettingsState,
+        store: &mut SettingsStore,
+        view_state: &mut SettingsViewState,
     ) -> BridgeEventOutcome {
         match event {
             // ── 更新模块：纯内存偏好与折叠状态 ──
@@ -2326,7 +2331,7 @@ impl UpdateSettingsBridge {
                 auto_check,
                 apply_on_exit,
             } => {
-                apply_event(settings, event);
+                apply_event(store, view_state, event);
                 self.runtime
                     .update_preferences(channel.clone(), *auto_check, *apply_on_exit);
                 BridgeEventOutcome::Handled
@@ -2335,19 +2340,19 @@ impl UpdateSettingsBridge {
             | SettingsEvent::UpdateManualDownloadToggled(_)
             | SettingsEvent::UpdateLocalPackagePathChanged(_)
             | SettingsEvent::UpdateLocalPackageSha256Changed(_) => {
-                apply_event(settings, event);
+                apply_event(store, view_state, event);
                 BridgeEventOutcome::Handled
             }
 
             // ── 更新模块：异步操作意图 ──
             SettingsEvent::UpdateCheckRequested => {
                 let _ = self.runtime.check_for_updates();
-                self.runtime.sync_to_settings(settings);
+                self.runtime.sync_to_settings(view_state);
                 BridgeEventOutcome::Handled
             }
             SettingsEvent::UpdateDownloadRequested => {
                 let _ = self.runtime.download_update();
-                self.runtime.sync_to_settings(settings);
+                self.runtime.sync_to_settings(view_state);
                 BridgeEventOutcome::Handled
             }
             SettingsEvent::UpdatePauseRequested => {
@@ -2356,7 +2361,7 @@ impl UpdateSettingsBridge {
             }
             SettingsEvent::UpdateResumeRequested => {
                 let _ = self.runtime.resume_download();
-                self.runtime.sync_to_settings(settings);
+                self.runtime.sync_to_settings(view_state);
                 BridgeEventOutcome::Handled
             }
             SettingsEvent::UpdateCancelRequested => {
@@ -2369,7 +2374,7 @@ impl UpdateSettingsBridge {
                 ),
                 Err(err) => {
                     record_runtime_failure(&self.runtime.shared, &err, false, false);
-                    self.runtime.sync_to_settings(settings);
+                    self.runtime.sync_to_settings(view_state);
                     BridgeEventOutcome::Handled
                 }
             },
@@ -2401,39 +2406,44 @@ impl UpdateSettingsBridge {
                         .runtime
                         .stage_local_package(PathBuf::from(trimmed), expected_sha256.clone());
                 }
-                self.runtime.sync_to_settings(settings);
+                self.runtime.sync_to_settings(view_state);
                 BridgeEventOutcome::Handled
             }
 
             // ── 网络模块：纯内存草稿归约 ──
             SettingsEvent::NetworkProfileModeChanged(mode) => {
                 let loaded = self.runtime.set_network_profile_mode(*mode);
-                settings.network = loaded;
+                view_state.network_draft = loaded;
+                store_sync_network_section(store, &view_state.network_draft);
                 BridgeEventOutcome::Handled
             }
             SettingsEvent::NetworkSettingsDraftChanged(_)
             | SettingsEvent::MirrorRuleReordered { .. }
             | SettingsEvent::MirrorRulesSortedByLatency => {
-                apply_event(settings, event);
+                apply_event(store, view_state, event);
                 BridgeEventOutcome::Handled
             }
 
             // ── 网络模块：异步操作意图 ──
             SettingsEvent::NetworkSaveRequested => {
-                match self.runtime.save_network_settings(&settings.network) {
+                match self
+                    .runtime
+                    .save_network_settings(&view_state.network_draft)
+                {
                     Ok(()) => {
-                        settings.network.is_dirty = false;
-                        self.runtime.sync_to_settings(settings);
+                        view_state.network_draft.is_dirty = false;
+                        store_sync_network_section(store, &view_state.network_draft);
+                        self.runtime.sync_to_settings(view_state);
                     }
                     Err(err) => {
-                        settings.network.connectivity_status =
+                        view_state.network_draft.connectivity_status =
                             Some(format!("Failed to save network profile: {err}"));
                     }
                 }
                 BridgeEventOutcome::Handled
             }
             SettingsEvent::NetworkDiscardDraftRequested => {
-                settings.network = self.runtime.discard_network_draft();
+                view_state.network_draft = self.runtime.discard_network_draft();
                 BridgeEventOutcome::Handled
             }
             SettingsEvent::NetworkDetectSystemProxyRequested => {
@@ -2442,17 +2452,17 @@ impl UpdateSettingsBridge {
             }
             SettingsEvent::NetworkTestConnectivityRequested => {
                 self.runtime.test_connectivity_async();
-                self.runtime.sync_to_settings(settings);
+                self.runtime.sync_to_settings(view_state);
                 BridgeEventOutcome::Handled
             }
             SettingsEvent::NetworkProbeMirrorsRequested => {
                 self.runtime.probe_all_mirrors_async();
-                self.runtime.sync_to_settings(settings);
+                self.runtime.sync_to_settings(view_state);
                 BridgeEventOutcome::Handled
             }
             SettingsEvent::NetworkProbeSingleMirrorRequested(rule_id) => {
                 self.runtime.probe_single_mirror_async(rule_id.clone());
-                self.runtime.sync_to_settings(settings);
+                self.runtime.sync_to_settings(view_state);
                 BridgeEventOutcome::Handled
             }
             SettingsEvent::NetworkImportProfileRequested => {
@@ -2466,7 +2476,7 @@ impl UpdateSettingsBridge {
                         })
                     }
                     Err(err) => {
-                        settings.network.connectivity_status =
+                        view_state.network_draft.connectivity_status =
                             Some(format!("Failed to export network profile: {err}"));
                         BridgeEventOutcome::Handled
                     }
@@ -2479,10 +2489,11 @@ impl UpdateSettingsBridge {
             SettingsEvent::NetworkRestoreBuiltinMirrorsRequested => {
                 match self.runtime.restore_builtin_mirrors() {
                     Ok(view) => {
-                        settings.network = view;
+                        view_state.network_draft = view;
+                        store_sync_network_section(store, &view_state.network_draft);
                     }
                     Err(err) => {
-                        settings.network.connectivity_status =
+                        view_state.network_draft.connectivity_status =
                             Some(format!("Failed to restore builtin mirrors: {err}"));
                     }
                 }

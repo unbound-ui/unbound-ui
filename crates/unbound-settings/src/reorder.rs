@@ -2,7 +2,7 @@
 //!
 //! 严格遵循 ADR-0062、ADR-0078、ADR-0079、ADR-0118 与 ADR-0125：
 //! - 侧边栏布局覆盖层统一托管于 `WidgetStateStore::reorder_layouts` → `PersistedUiStateSnapshot::reorder_layouts`，
-//!   绝不写入 `SettingsState`，彻底杜绝双真源与磁盘 I/O；
+//!   绝不写入 `SettingsStore`，彻底杜绝双真源与磁盘 I/O；
 //! - `SettingsRegistry` 保持 ADR-0079 三段式分区（`Experience`/`App`/`System`）作为默认基线与一键恢复真源；
 //! - 主滚动区支持跨区自由拖拽、插入自定义分隔线与单层可折叠分组（`SETTINGS_MAX_USER_GROUP_DEPTH = 1`）；
 //! - 固定底栏 `Footer`（`<= 2` 项）保持底栏锚定，严禁与主滚动区混排，仅支持底栏内部互换；
@@ -31,7 +31,6 @@ use unbound_widgets::{
 
 use super::event::{SettingsEvent, SettingsViewState};
 use super::module::{SettingsModuleId, SettingsRegistry, SidebarEntry, SidebarProjection};
-use super::state::SettingsState;
 use super::view::{
     SettingsKeyOutcome, SettingsViewConfig, encode_action_key, settings_mirror_rule_expander_key,
     settings_mirror_rule_expander_key_for_id,
@@ -146,7 +145,7 @@ pub struct SidebarGroupRenameState {
     pub needs_focus_and_select_all: bool,
 }
 
-/// 设置侧边栏与镜像规则列表的瞬态排序交互状态（仅存活于 [`SettingsViewState`]，绝不写入 `SettingsState`）。
+/// 设置侧边栏与镜像规则列表的瞬态排序交互状态（仅存活于 [`SettingsViewState`]，绝不写入 `SettingsStore`）。
 #[derive(Clone, Debug)]
 pub struct SettingsSidebarReorderState {
     /// 主滚动区垂直拖拽会话（`4dp` 阈值，Preview vs Commit 隔离）。
@@ -962,7 +961,6 @@ impl SettingsSidebarReorderOps {
     /// 处理主指针按下事件：在侧边栏项/分组/底栏项或镜像规则行上登记 `4dp` 延迟拖拽起点。
     pub fn handle_pointer_down(
         ctx: &AppContext,
-        state: &SettingsState,
         view_state: &mut SettingsViewState,
         registry: &SettingsRegistry,
         config: &SettingsViewConfig<'_>,
@@ -1000,7 +998,7 @@ impl SettingsSidebarReorderOps {
                 super::module::BuiltinSettingsModule::Network,
             )
         {
-            for (idx, rule) in state.network.mirror_rules.iter().enumerate() {
+            for (idx, rule) in view_state.network_draft.mirror_rules.iter().enumerate() {
                 if node_key == settings_mirror_rule_expander_key_for_id(&rule.id)
                     || node_key == settings_mirror_rule_expander_key(idx)
                 {
@@ -1021,7 +1019,6 @@ impl SettingsSidebarReorderOps {
     /// 处理指针移动事件：跨过 `4dp` 阈值进入 Preview 拖拽态，更新插入线/分组高亮与 `24dp` 边缘自动滚动。
     pub fn handle_pointer_move(
         ctx: &AppContext,
-        state: &SettingsState,
         view_state: &mut SettingsViewState,
         registry: &SettingsRegistry,
         config: &SettingsViewConfig<'_>,
@@ -1160,7 +1157,7 @@ impl SettingsSidebarReorderOps {
                     .source_id()
                     .and_then(|s| s.parse::<usize>().ok());
                 let mut hit = None;
-                for (idx, rule) in state.network.mirror_rules.iter().enumerate() {
+                for (idx, rule) in view_state.network_draft.mirror_rules.iter().enumerate() {
                     let key_id = settings_mirror_rule_expander_key_for_id(&rule.id);
                     let key_idx = settings_mirror_rule_expander_key(idx);
                     if let Some(rect) = view_state
@@ -1204,7 +1201,6 @@ impl SettingsSidebarReorderOps {
     /// 处理主指针抬起事件：仲裁点击 vs 拖拽提交（`Click` 切页/折叠，`Drop` 原子提交并置脏标）。
     pub fn handle_pointer_up(
         ctx: &AppContext,
-        state: &SettingsState,
         view_state: &mut SettingsViewState,
         registry: &SettingsRegistry,
         config: &SettingsViewConfig<'_>,
@@ -1354,7 +1350,7 @@ impl SettingsSidebarReorderOps {
                 DragFinish::None => SidebarReorderOutcome::Ignored,
                 DragFinish::Click { item_id } => {
                     if let Ok(idx) = item_id.parse::<usize>()
-                        && let Some(rule) = state.network.mirror_rules.get(idx)
+                        && let Some(rule) = view_state.network_draft.mirror_rules.get(idx)
                     {
                         let section_key = super::view::mirror_rule_section_key(&rule.id, idx);
                         view_state.toggle_section(section_key);
@@ -1365,7 +1361,7 @@ impl SettingsSidebarReorderOps {
                     SidebarReorderOutcome::Consumed { focus_node: None }
                 }
                 DragFinish::Drop { source_id, target } => {
-                    let len = state.network.mirror_rules.len();
+                    let len = view_state.network_draft.mirror_rules.len();
                     let Some(from) = source_id.parse::<usize>().ok().filter(|&i| i < len) else {
                         return SidebarReorderOutcome::Consumed { focus_node: None };
                     };
@@ -1401,7 +1397,6 @@ impl SettingsSidebarReorderOps {
     /// 每次按键原子提交、置脏标并返回 `focus_node` 以便运行时保持焦点跟随被移动项。
     pub fn handle_reorder_command(
         ctx: &AppContext,
-        state: &SettingsState,
         view_state: &mut SettingsViewState,
         registry: &SettingsRegistry,
         config: &SettingsViewConfig<'_>,
@@ -1445,9 +1440,9 @@ impl SettingsSidebarReorderOps {
                 super::module::BuiltinSettingsModule::Network,
             )
         {
-            let len = state.network.mirror_rules.len();
+            let len = view_state.network_draft.mirror_rules.len();
             if len >= 2 {
-                for (idx, rule) in state.network.mirror_rules.iter().enumerate() {
+                for (idx, rule) in view_state.network_draft.mirror_rules.iter().enumerate() {
                     let key_id = settings_mirror_rule_expander_key_for_id(&rule.id);
                     let matched_by_id = focused == key_id;
                     if matched_by_id || focused == settings_mirror_rule_expander_key(idx) {
@@ -1526,7 +1521,6 @@ impl SettingsSidebarReorderOps {
     #[must_use]
     pub fn is_reorderable_item_focused(
         ctx: &AppContext,
-        state: &SettingsState,
         view_state: &SettingsViewState,
         registry: &SettingsRegistry,
         config: &SettingsViewConfig<'_>,
@@ -1549,7 +1543,7 @@ impl SettingsSidebarReorderOps {
                 super::module::BuiltinSettingsModule::Network,
             )
         {
-            for (idx, rule) in state.network.mirror_rules.iter().enumerate() {
+            for (idx, rule) in view_state.network_draft.mirror_rules.iter().enumerate() {
                 if focused == settings_mirror_rule_expander_key_for_id(&rule.id)
                     || focused == settings_mirror_rule_expander_key(idx)
                 {

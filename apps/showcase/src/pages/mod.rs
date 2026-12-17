@@ -936,6 +936,8 @@ impl KnobSpec {
             "Hairline border" => "细线描边",
             "Hex labels" => "十六进制色值",
             "HoverPreview" => "悬停预览",
+            "ShellBottomLine" => "壳层底边线",
+            "StripActions" => "标签栏操作",
             "High contrast" | "High Contrast" => "高对比度",
             "Highlight Stage" => "高亮阶段",
             "Initials" => "首字母",

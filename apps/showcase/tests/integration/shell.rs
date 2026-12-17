@@ -4993,7 +4993,7 @@ fn settings_page_visible_single_wide_sidebar_and_backdrop_z_order() {
 }
 
 /// 回归门禁（#1726）：顶栏缩放下拉同步至 `AppContext::ui_scale`、稳态帧幂等不重复触发 OSD，
-/// 且 `AppEvent::UiScaleChanged` 反向回写 `custom_ui_scale`、`zoom_step` 与 `settings_state.display.ui_scale`。
+/// 且 `AppEvent::UiScaleChanged` 反向回写 `custom_ui_scale`、`zoom_step` 与 `settings_controller.store().builtin().display.ui_scale`。
 #[test]
 fn top_bar_zoom_bidirectional_sync_and_steady_state_idempotency() {
     use showcase::shell::GalleryApp;
@@ -5019,7 +5019,18 @@ fn top_bar_zoom_bidirectional_sync_and_steady_state_idempotency() {
 
     assert!((rt.context().ui_scale - 1.5).abs() < 1e-4);
     assert_eq!(rt.app().state.zoom_step, 2);
-    assert!((rt.app().state.settings_state.display.ui_scale - 1.5).abs() < 1e-4);
+    assert!(
+        (rt.app()
+            .state
+            .settings_controller
+            .store()
+            .builtin()
+            .display
+            .ui_scale
+            - 1.5)
+            .abs()
+            < 1e-4
+    );
     assert!(
         rt.context().scale_osd_remaining > 0.0,
         "changing zoom from top bar must trigger scale OSD"
@@ -5047,7 +5058,18 @@ fn top_bar_zoom_bidirectional_sync_and_steady_state_idempotency() {
     assert!((rt.context().ui_scale - 1.25).abs() < 1e-4);
     assert_eq!(rt.app().state.custom_ui_scale, Some(1.25));
     assert_eq!(rt.app().state.zoom_step, 1);
-    assert!((rt.app().state.settings_state.display.ui_scale - 1.25).abs() < 1e-4);
+    assert!(
+        (rt.app()
+            .state
+            .settings_controller
+            .store()
+            .builtin()
+            .display
+            .ui_scale
+            - 1.25)
+            .abs()
+            < 1e-4
+    );
 }
 
 /// 回归门禁（#1726）：宽屏与窄屏顶栏统一 32px 四态 `ThemeModeToggleDesc` 零截断、
@@ -5079,9 +5101,10 @@ fn top_bar_four_state_theme_toggle_32px_and_high_contrast_backdrop_suspension() 
     );
 
     // 确认初始为 System(Dark) 且持久化后景为 Mica。
-    let persisted_backdrop = rt.app().state.settings_state.appearance.backdrop;
+    let persisted_backdrop =
+        unbound_settings::store_backdrop_preference(rt.app().state.settings_controller.store());
     assert_eq!(
-        rt.app().state.settings_state.appearance.theme,
+        showcase::pages::settings::current_theme_preference(&rt.app().state),
         ThemePreference::System
     );
     assert_eq!(rt.app().state.theme, ThemeKind::Dark);
@@ -5100,7 +5123,7 @@ fn top_bar_four_state_theme_toggle_32px_and_high_contrast_backdrop_suspension() 
     // 2. Click 1: System -> HighContrast（全链路无损保留 HighContrast 且按 ADR-0091 挂起后景）。
     click_theme(&mut rt);
     assert_eq!(
-        rt.app().state.settings_state.appearance.theme,
+        showcase::pages::settings::current_theme_preference(&rt.app().state),
         ThemePreference::HighContrast
     );
     assert_eq!(rt.app().state.theme, ThemeKind::HighContrast);
@@ -5116,7 +5139,7 @@ fn top_bar_four_state_theme_toggle_32px_and_high_contrast_backdrop_suspension() 
         "HighContrast must suspend window backdrop (ADR-0091)"
     );
     assert_eq!(
-        rt.app().state.settings_state.appearance.backdrop,
+        unbound_settings::store_backdrop_preference(rt.app().state.settings_controller.store()),
         persisted_backdrop,
         "HighContrast suspension must not overwrite persisted backdrop preference"
     );
@@ -5135,7 +5158,7 @@ fn top_bar_four_state_theme_toggle_32px_and_high_contrast_backdrop_suspension() 
     // 3. Click 2: HighContrast -> Light（后景恢复）。
     click_theme(&mut rt);
     assert_eq!(
-        rt.app().state.settings_state.appearance.theme,
+        showcase::pages::settings::current_theme_preference(&rt.app().state),
         ThemePreference::Light
     );
     assert_eq!(rt.app().state.theme, ThemeKind::Light);
@@ -5149,7 +5172,7 @@ fn top_bar_four_state_theme_toggle_32px_and_high_contrast_backdrop_suspension() 
     // 4. Click 3: Light -> Dark。
     click_theme(&mut rt);
     assert_eq!(
-        rt.app().state.settings_state.appearance.theme,
+        showcase::pages::settings::current_theme_preference(&rt.app().state),
         ThemePreference::Dark
     );
     assert_eq!(rt.app().state.theme, ThemeKind::Dark);
@@ -5158,7 +5181,7 @@ fn top_bar_four_state_theme_toggle_32px_and_high_contrast_backdrop_suspension() 
     // 5. Click 4: Dark -> System（完整四态闭环）。
     click_theme(&mut rt);
     assert_eq!(
-        rt.app().state.settings_state.appearance.theme,
+        showcase::pages::settings::current_theme_preference(&rt.app().state),
         ThemePreference::System
     );
     assert_eq!(rt.app().state.theme, ThemeKind::Dark);

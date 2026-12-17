@@ -14,7 +14,7 @@ use unbound_icons::FluentIcon;
 use unbound_math::{Color, Vec2};
 use unbound_settings::{
     BuiltinSettingsModule, LocalizedText, NoopSettingsHooks, SettingsModuleDescriptor,
-    SettingsModuleId, SettingsRegistry, SettingsSearchResultMode, SettingsState,
+    SettingsModuleId, SettingsRegistry, SettingsSearchResultMode, SettingsStore,
     SettingsViewConfig, SettingsViewState, render_settings_view,
 };
 use unbound_theme::{
@@ -33,14 +33,14 @@ struct SettingsRegressionApp {
 }
 
 impl Application for SettingsRegressionApp {
-    type State = (SettingsState, SettingsViewState, SettingsRegistry, f32, f32);
+    type State = (SettingsStore, SettingsViewState, SettingsRegistry, f32, f32);
 
     fn init(&mut self, _: &mut AppContext) -> Self::State {
         let mut vs = SettingsViewState::new();
         vs.active_module = self.active_module.clone();
         vs.search_query = self.search_query.clone();
         (
-            SettingsState::default(),
+            SettingsStore::default(),
             vs,
             self.registry.clone(),
             0.0,

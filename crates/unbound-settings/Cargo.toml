@@ -9,6 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+unbound-settings-core.workspace = true
 unbound-app.workspace = true
 unbound-asset.workspace = true
 unbound-widgets = { workspace = true, default-features = false }

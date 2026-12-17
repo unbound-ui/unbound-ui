@@ -6,10 +6,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde_json::Value;
 use unbound_anim::MotionPolicy;
 use unbound_input::FocusVisualPolicy;
 use unbound_math::Rect;
-use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};
+use unbound_math::corner::CORNER_N_ROUND;
+use unbound_settings_core::{
+    BuiltinModuleId, DataRootMode, DiagnosticsSection, FocusRingPolicy, InputAndSearchSection,
+    McpSection, McpTransportMode, ResetLevel, SettingSurface, SettingsStore, StorageSection,
+    SystemAndPermissionsSection, WindowClosePolicy, WorkspaceSection,
+};
 use unbound_theme::{
     BackgroundSettings, CornerPreset, CornerRadiusScale, DEFAULT_LOADING_FEEDBACK_DELAY_MS,
     DEFAULT_OUTLINE_OUTSET_GAP, DEFAULT_OUTLINE_PRIMARY_WIDTH, DEFAULT_TAB_FIXED_WIDTH,
@@ -21,18 +27,38 @@ use unbound_widgets::{
     ScrollPersistence, ScrollableArea, TransitionMode,
 };
 
-use unbound_app::prompt_decisions::PromptSuppressionScope;
+use unbound_app::prompt_decisions::{
+    PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
+    PROMPT_ID_WINDOW_CLOSE, PromptDecisionStore, PromptSuppressionScope,
+};
 use unbound_app::{DevToolsPolicy, const_fnv1a_hash};
 use unbound_platform::FramePacingConfig;
 
+use super::bridges::{
+    DiagnosticsRuntimeState, McpRuntimeState, PendingShortcutConflict, ShortcutsRuntimeState,
+    StorageMigrationConflict, StorageMigrationStrategy, SystemIntegrationRuntimeState,
+};
+use super::install_artifacts::InstallArtifactsState;
 use super::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
 use super::reorder::SettingsSidebarReorderState;
 use super::search::SettingsSearchHit;
 use super::state::{
     AccentMode, BackdropPreferenceKind, DEFAULT_BACKDROP_STRENGTH,
     INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS, InstallArtifactOperation, InstallArtifactsPhase,
-    MirrorRuleView, NetworkProfileMode, NetworkSettingsState, SettingsState, UpdateChannel,
-    sanitize_backdrop_strength, sanitize_frame_pacing_config,
+    MirrorRuleView, NetworkProfileMode, NetworkSettingsState, UI_APPEARANCE_EXT_NAMESPACE,
+    UI_BACKGROUND_EXT_NAMESPACE, UI_PROMPTS_EXT_NAMESPACE, UiAppearanceExtras, UiBackgroundExtras,
+    UiPromptsExtras, UpdateChannel, UpdateSettingsState, backdrop_kind_to_core,
+    devtools_policy_to_core, sanitize_backdrop_strength, sanitize_frame_pacing_config,
+    store_accent_mode, store_clamped_ui_scale, store_corner_settings,
+    store_date_time_format_settings, store_devtools_policy, store_effective_backdrop_strength,
+    store_effective_theme_kind, store_effective_window_backdrop, store_font_settings,
+    store_frame_pacing_config, store_loading_feedback, store_motion_settings,
+    store_outline_focus_settings, store_set_accent_mode, store_set_background_settings,
+    store_set_corner_custom_n, store_set_corner_preset, store_set_corner_radius_scale,
+    store_set_date_time_format_settings, store_set_font_settings, store_set_frame_pacing_config,
+    store_set_loading_feedback, store_set_motion_settings, store_set_surface_style,
+    store_set_tab_sizing, store_surface_style, store_sync_network_section, store_tab_sizing,
+    store_theme_preference, theme_preference_to_core, ui_update_channel_to_core,
 };
 
 /// 侧边导航栏滚动区的稳定持久化语义键（ADR-0062）。
@@ -43,6 +69,55 @@ pub const CONTENT_SCROLL_PERSIST_KEY: &str = "settings_system.content_scroll";
 
 /// 全页搜索结果滚动区的稳定持久化语义键（ADR-0062）。
 pub const FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY: &str = "settings_system.search_results_scroll";
+
+/// 全局全部重置二次确认模态弹窗标识。
+pub const MODAL_ID_CONFIRM_RESET_ALL: &str = "settings.confirm_reset_all";
+
+/// 按页/按域重置二次确认模态弹窗标识前缀（后接目标域 ID）。
+pub const MODAL_ID_CONFIRM_RESET_DOMAIN_PREFIX: &str = "settings.confirm_reset_domain:";
+
+/// 统一搜索命中或跨表面跳转产出的导航意图。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsNavigationIntent {
+    /// 位于主设置中心页内：自动切换模块/子页、展开父折叠卡并滚动定位高亮目标项。
+    NavigateSettingsPage {
+        /// 目标模块标识。
+        module_id: SettingsModuleId,
+        /// 可选子页面标识。
+        subpage_id: Option<String>,
+        /// 可选所属折叠卡/分节标识（用于自动展开父 `SettingsExpander`）。
+        section_id: Option<String>,
+        /// 目标设置项稳定 ID（用于滚动定位与短暂高亮）。
+        item_id: String,
+    },
+    /// 位于外部独立弹窗或工具栏内：交由宿主拉起目标弹窗并高亮目标项。
+    OpenExternalPopup {
+        /// 外部弹窗表面唯一标识。
+        surface_id: String,
+        /// 目标设置项稳定 ID。
+        item_id: String,
+    },
+}
+
+/// `SoftRestart` 设置项变更后的三态提交栏状态。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SoftRestartBannerState {
+    /// 当前无待软重启变更且无需提示。
+    #[default]
+    Hidden,
+    /// 存在尚未生效的 `SoftRestart` 更改，展示完整操作栏（立即重启 / 稍后 / 撤销更改）。
+    PendingChanges {
+        /// 待重启生效的设置项数量。
+        count: usize,
+    },
+    /// 用户已选择稍后重启，收敛为轻量提醒态并保留立即重启入口。
+    RestartDeferred {
+        /// 待重启生效的设置项数量。
+        count: usize,
+    },
+    /// 软重启已确认应用完成，展示简洁已应用反馈态。
+    Applied,
+}
 
 /// 默认展开的核心设置折叠卡标识列表。
 pub const DEFAULT_EXPANDED_SECTIONS: [&str; 7] = [
@@ -58,7 +133,7 @@ pub const DEFAULT_EXPANDED_SECTIONS: [&str; 7] = [
 /// 设置系统对外发射的强类型事件流。
 ///
 /// 严格区分两类变体：
-/// 1. **纯内存状态归约变体**：宿主可直接调用 [`apply_event`] 确定性更新 [`SettingsState`]；
+/// 1. **纯内存状态归约变体**：宿主可直接调用 [`apply_event`] 确定性更新 [`SettingsStore`] 与 [`SettingsViewState`]；
 /// 2. **异步操作意图变体**：`apply_event` 中为空操作，由宿主或 Layer 2 更新/网络协调器异步承接。
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingsEvent {
@@ -258,6 +333,125 @@ pub enum SettingsEvent {
     },
     /// 请求重置设置（`None` 重置全部内置模块，`Some(m)` 仅重置单个模块）。
     ResetRequested(Option<BuiltinSettingsModule>),
+
+    // ── 声明式 Schema 表单、统一导航意图、三档重置与反馈闭环变体 ──
+    /// 声明式表单控件发生值变更（经 `SettingsStore::set_value` 校验钳制并递增 `revision`）。
+    DeclarativeValueChanged {
+        /// 目标设置项点分键名。
+        key: String,
+        /// 新值（JSON 值表示）。
+        value: Value,
+    },
+    /// 请求对单个声明式设置项执行单项重置（经 `ResetLevel::Item` 恢复默认值）。
+    DeclarativeItemResetRequested(String),
+    /// 声明式交互型设置项动作触发（如快捷键录制器或宿主自定义控件动作）。
+    DeclarativeActionTriggered {
+        /// 目标设置项点分键名。
+        key: String,
+    },
+    /// 统一导航意图（覆盖页内定位与外部弹窗表面 `OpenExternalPopup`）。
+    NavigationIntent(SettingsNavigationIntent),
+    /// 请求打开指定域/页面的二次确认重置弹窗。
+    ResetDomainRequested(String),
+    /// 请求打开全局全部重置的二次确认弹窗。
+    ResetAllRequested,
+    /// 已在二次确认弹窗中确认重置指定域（经 `ResetLevel::Domain` 执行）。
+    ResetDomainConfirmed(String),
+    /// 已在二次确认弹窗中确认全局全部重置（经 `ResetLevel::All` 执行）。
+    ResetAllConfirmed,
+    /// 请求脱敏导出当前设置快照（异步意图，交由 Layer 2 或宿主落盘/剪贴板）。
+    ExportSettingsRequested,
+    /// 请求导入外部设置快照（异步意图，交由 Layer 2 或宿主选文件并调用 `import_redacted`）。
+    ImportSettingsRequested,
+    /// 请求立即软重启以应用挂起的 `SoftRestart` 更改（异步意图，交由宿主执行）。
+    SoftRestartRequested,
+    /// 用户选择稍后重启（三态提交栏收敛至 `RestartDeferred` 态）。
+    SoftRestartDeferred,
+    /// 请求撤销所有挂起的 `SoftRestart` 更改并恢复原默认态（纯内存归约）。
+    SoftRestartRevertRequested,
+    /// 标记挂起的 `SoftRestart` 更改已应用生效（清空挂起集并切换至 `Applied` 态）。
+    SoftRestartApplied,
+    /// 用户已在首次未知字段告警弹窗中确认“保留并继续”（置位不再重复弹出）。
+    UnknownFieldsAcknowledged,
+    /// 用户取消或关闭当前设置确认弹窗。
+    ModalClosed,
+    /// 工作区与标签页配置变更。
+    WorkspaceChanged(WorkspaceSection),
+    /// 输入与搜索配置变更（滚轮倍率、防抖、冷却、右键菜单与拼音/双拼检索）。
+    InputAndSearchChanged(InputAndSearchSection),
+    /// 存储与缓存常规配置变更（缓存目录、容量上限与自动清理）。
+    StorageChanged(StorageSection),
+    /// 请求切换数据根目录模式（触发迁移冲突二次确认弹窗）。
+    StorageDataRootSwitchRequested {
+        /// 目标数据根模式。
+        mode: DataRootMode,
+        /// 自定义数据根路径（仅 `Custom` 模式有效）。
+        custom_path: String,
+        /// 目标目录已有文件条目数量估算（用于弹窗文案）。
+        existing_entries: u32,
+    },
+    /// 用户已在二次确认弹窗中确认存储数据根迁移策略。
+    StorageMigrationConfirmed(StorageMigrationStrategy),
+    /// 切换快捷键预设方案。
+    ShortcutsPresetSelected(String),
+    /// 切换快捷键作用域筛选（`None` 表示全部）。
+    ShortcutsScopeFilterChanged(Option<String>),
+    /// 切换仅显示冲突快捷键筛选。
+    ShortcutsConflictsOnlyToggled(bool),
+    /// 快捷键页内关键词/拼音搜索词变更。
+    ShortcutsSearchQueryChanged(String),
+    /// 开始录制指定命令的新键位组合。
+    ShortcutsRecordStarted(String),
+    /// 取消当前快捷键录制态。
+    ShortcutsRecordCancelled,
+    /// 提交为指定命令录制的新键位组合（存在同域冲突且开启确认时进入冲突确认弹窗）。
+    ShortcutsBindingSubmitted {
+        /// 目标命令标识。
+        command_id: String,
+        /// 新键位组合文本。
+        chord: String,
+    },
+    /// 用户已在二次确认弹窗中确认覆盖冲突快捷键。
+    ShortcutsConflictOverrideConfirmed,
+    /// 请求弹出恢复默认快捷键二次确认弹窗。
+    ShortcutsResetDefaultRequested,
+    /// 用户已在二次确认弹窗中确认恢复全部默认快捷键。
+    ShortcutsResetDefaultConfirmed,
+    /// 请求从 JSON 文本导入快捷键配置。
+    ShortcutsImportJsonRequested(String),
+    /// 请求导出 Markdown 快捷键速查表。
+    ShortcutsExportMarkdownRequested,
+    /// 诊断与性能配置变更。
+    DiagnosticsChanged(DiagnosticsSection),
+    /// 请求打开运行日志目录（由 `DiagnosticsBridge` 执行）。
+    DiagnosticsOpenLogDirRequested,
+    /// 请求打开应用内 DevTools 控制台（由 `DiagnosticsBridge` 执行）。
+    DiagnosticsOpenDevToolsRequested,
+    /// 请求导出离线脱敏诊断包（由 `DiagnosticsBridge` 执行）。
+    DiagnosticsExportBundleRequested,
+    /// MCP 常规配置变更（安全字段及关闭高危能力）。
+    McpChanged(McpSection),
+    /// 请求开启 MCP 高危 UI 操控能力（触发二次确认弹窗）。
+    McpEnableUiControlRequested,
+    /// 用户已在二次确认弹窗中确认开启 MCP 高危 UI 操控能力。
+    McpEnableUiControlConfirmed,
+    /// 请求开启 MCP 跨设备远程 HTTP 暴露（触发二次确认弹窗）。
+    McpEnableRemoteExposureRequested,
+    /// 用户已在二次确认弹窗中确认开启 MCP 跨设备远程 HTTP 暴露。
+    McpEnableRemoteExposureConfirmed,
+    /// 请求轮换 MCP Bearer Token（由 `McpSettingsBridge` 执行）。
+    McpRotateTokenRequested,
+    /// 系统集成与权限常规配置变更（开机自启、托盘与隐私开关）。
+    SystemAndPermissionsChanged(SystemAndPermissionsSection),
+    /// 请求重新打开首启欢迎页（由 `SystemIntegrationBridge` 执行）。
+    SystemReopenWelcomeRequested,
+    /// 授权或撤销指定通用应用能力权限。
+    SystemPermissionToggled {
+        /// 目标权限标识。
+        permission_id: String,
+        /// 目标授权状态。
+        granted: bool,
+    },
 }
 
 /// 基于模块 ID 与子页面栈计算确定性路由哈希，驱动内置页面转场状态机。
@@ -278,7 +472,7 @@ fn compute_settings_route_id(module_id: &SettingsModuleId, subpage_stack: &[Stri
     hash
 }
 
-/// 设置页面交互与视图瞬态状态。
+/// 设置页面交互与视图瞬态状态（纯内存 UI 瞬态 + 运行期投影状态，绝不作为配置真相源）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsViewState {
     /// 当前激活的设置模块。
@@ -293,6 +487,22 @@ pub struct SettingsViewState {
     pub search_highlighted_index: Option<usize>,
     /// 搜索跳转后的高亮定位目标设置项 ID。
     pub highlighted_item_id: Option<String>,
+    /// 待消费的页内滚动定位目标设置项 ID（scroll-into-view 请求）。
+    pub pending_scroll_target: Option<String>,
+    /// 待消费的自动展开父折叠卡（`SettingsExpander`）分节标识。
+    pub pending_expand_section: Option<String>,
+    /// 待消费的统一导航意图（例如 `OpenExternalPopup` 供宿主专用输出通道轮询）。
+    pub pending_navigation_intent: Option<SettingsNavigationIntent>,
+    /// `SoftRestart` 三态提交栏是否已由用户选择“稍后重启”。
+    pub soft_restart_deferred: bool,
+    /// `SoftRestart` 三态提交栏是否刚完成软重启应用反馈。
+    pub soft_restart_applied: bool,
+    /// 未知字段首次告警弹窗是否已在本视图会话中被用户确认。
+    pub unknown_fields_acknowledged: bool,
+    /// 当前打开的设置中心模态弹窗标识（如确认弹窗、未知字段告警弹窗）。
+    pub active_modal: Option<String>,
+    /// 最近一次同步到控件状态的 [`SettingsStore::revision`] 版本号。
+    pub last_synced_store_revision: Option<u64>,
     /// 当前处于展开状态的折叠分组卡片标识集合。
     pub expanded_sections: BTreeSet<String>,
     /// 自定义强调色十六进制输入框缓冲文本。
@@ -321,7 +531,7 @@ pub struct SettingsViewState {
     pub content_scroll: ScrollableArea,
     /// 全页搜索结果面板滚动区（显式声明 ADR-0062 持久化键）。
     pub search_results_scroll: ScrollableArea,
-    /// 历史页面转场状态机字段（保留以维持下游结构体兼容；内容区转场现由 `content_transition_host` 统一自动托管）。
+    /// 历史页面转场状态机字段（内容区转场由 `content_transition_host` 统一自动托管）。
     pub page_transition: PageTransitionState,
     /// 标记已请求清空搜索框文本，待下一帧 `sync_text_inputs` 同步回写 `WidgetStateStore`。
     pub(crate) search_clear_pending: bool,
@@ -355,6 +565,38 @@ pub struct SettingsViewState {
     pub last_install_artifacts_refresh_ms: Option<u64>,
     /// 记录上一轮轮询时活跃模块是否包含「安装」模块（用于识别进页边沿）。
     pub(crate) was_on_installation_module: bool,
+    /// 网络模块运行期探测、测速与未保存编辑草稿（持久化配置真相源位于 [`SettingsStore`]）。
+    pub network_draft: NetworkSettingsState,
+    /// 应用更新模块运行期进度、版本信息、变更日志与离线包输入态（持久化通道/开关位于 [`SettingsStore`]）。
+    pub updates_runtime: UpdateSettingsState,
+    /// 安装产物管理纯内存运行态（由运行期安装目录探测填充，零磁盘 I/O 且不序列化落盘）。
+    pub install_artifacts: InstallArtifactsState,
+    /// 会话级（`SessionOnly`）弹窗抑制决策（持久化决策位于 [`SettingsStore`]）。
+    pub session_prompt_decisions: PromptDecisionStore,
+    /// 快捷键条件模块纯内存运行态（未激活时侧栏与搜索隐藏）。
+    pub shortcuts_runtime: ShortcutsRuntimeState,
+    /// 诊断与性能条件模块纯内存运行态（未激活时侧栏与搜索隐藏）。
+    pub diagnostics_runtime: DiagnosticsRuntimeState,
+    /// MCP 服务条件模块纯内存运行态（未激活时侧栏与搜索隐藏）。
+    pub mcp_runtime: McpRuntimeState,
+    /// 系统集成与权限条件模块纯内存运行态（未激活时侧栏与搜索隐藏）。
+    pub system_integration_runtime: SystemIntegrationRuntimeState,
+    /// 待确认的存储数据根迁移冲突上下文。
+    pub pending_storage_migration: Option<StorageMigrationConflict>,
+    /// 存储缓存目录输入框缓冲文本。
+    pub storage_cache_dir_input: String,
+    /// 存储自定义数据根路径输入框缓冲文本。
+    pub storage_custom_root_input: String,
+    /// 快捷键页内搜索输入框缓冲文本。
+    pub shortcuts_search_input: String,
+    /// MCP 监听地址输入框缓冲文本。
+    pub mcp_bind_host_input: String,
+    /// MCP 监听端口输入框缓冲文本。
+    pub mcp_port_input: String,
+    /// MCP 允许的 Host 白名单输入框缓冲文本（逗号分隔）。
+    pub mcp_allowed_hosts_input: String,
+    /// MCP 允许的 Origin 白名单输入框缓冲文本（逗号分隔）。
+    pub mcp_allowed_origins_input: String,
 }
 
 impl Default for SettingsViewState {
@@ -392,6 +634,14 @@ impl Default for SettingsViewState {
             search_dropdown_open: false,
             search_highlighted_index: None,
             highlighted_item_id: None,
+            pending_scroll_target: None,
+            pending_expand_section: None,
+            pending_navigation_intent: None,
+            soft_restart_deferred: false,
+            soft_restart_applied: false,
+            unknown_fields_acknowledged: false,
+            active_modal: None,
+            last_synced_store_revision: None,
             expanded_sections,
             hex_input: String::new(),
             bg_hex_input: String::new(),
@@ -423,6 +673,22 @@ impl Default for SettingsViewState {
             sidebar_reorder: SettingsSidebarReorderState::default(),
             last_install_artifacts_refresh_ms: None,
             was_on_installation_module: false,
+            network_draft: NetworkSettingsState::default(),
+            updates_runtime: UpdateSettingsState::default(),
+            install_artifacts: InstallArtifactsState::default(),
+            session_prompt_decisions: PromptDecisionStore::default(),
+            shortcuts_runtime: ShortcutsRuntimeState::default(),
+            diagnostics_runtime: DiagnosticsRuntimeState::default(),
+            mcp_runtime: McpRuntimeState::default(),
+            system_integration_runtime: SystemIntegrationRuntimeState::default(),
+            pending_storage_migration: None,
+            storage_cache_dir_input: String::new(),
+            storage_custom_root_input: String::new(),
+            shortcuts_search_input: String::new(),
+            mcp_bind_host_input: String::new(),
+            mcp_port_input: String::new(),
+            mcp_allowed_hosts_input: String::new(),
+            mcp_allowed_origins_input: String::new(),
         }
     }
 }
@@ -438,6 +704,80 @@ impl SettingsViewState {
     #[must_use]
     pub fn current_route_id(&self) -> u64 {
         compute_settings_route_id(&self.active_module, &self.subpage_stack)
+    }
+
+    /// 请求在渲染后将内容区滚动定位至指定设置项。
+    pub fn request_scroll_to(&mut self, item_id: impl Into<String>) {
+        self.pending_scroll_target = Some(item_id.into());
+    }
+
+    /// 消费并取出待执行的页内滚动定位请求。
+    pub fn take_pending_scroll_target(&mut self) -> Option<String> {
+        self.pending_scroll_target.take()
+    }
+
+    /// 打开指定标识的模态弹窗。
+    pub fn open_modal(&mut self, modal_id: impl Into<String>) {
+        self.active_modal = Some(modal_id.into());
+    }
+
+    /// 关闭当前激活的模态弹窗。
+    pub fn close_modal(&mut self) {
+        self.active_modal = None;
+    }
+
+    /// 消费并取出待展开的父 `SettingsExpander` 分节标识。
+    pub fn take_pending_expand_section(&mut self) -> Option<String> {
+        self.pending_expand_section.take()
+    }
+
+    /// 消费并取出待处理的统一导航意图（如外部弹窗跳转意图）。
+    pub fn take_pending_navigation_intent(&mut self) -> Option<SettingsNavigationIntent> {
+        self.pending_navigation_intent.take()
+    }
+
+    /// 打开按域/按页重置二次确认弹窗。
+    pub fn open_reset_domain_confirm(&mut self, domain: impl Into<String>) {
+        self.active_modal = Some(format!(
+            "{MODAL_ID_CONFIRM_RESET_DOMAIN_PREFIX}{}",
+            domain.into()
+        ));
+    }
+
+    /// 打开全局全部重置二次确认弹窗。
+    pub fn open_reset_all_confirm(&mut self) {
+        self.active_modal = Some(MODAL_ID_CONFIRM_RESET_ALL.to_owned());
+    }
+
+    /// 若当前激活模态弹窗为按域重置确认弹窗，返回目标域标识。
+    #[must_use]
+    pub fn reset_confirm_domain(&self) -> Option<&str> {
+        self.active_modal
+            .as_deref()
+            .and_then(|id| id.strip_prefix(MODAL_ID_CONFIRM_RESET_DOMAIN_PREFIX))
+    }
+
+    /// 当前激活模态弹窗是否为全局全部重置二次确认弹窗。
+    #[must_use]
+    pub fn is_reset_all_confirm_open(&self) -> bool {
+        self.active_modal.as_deref() == Some(MODAL_ID_CONFIRM_RESET_ALL)
+    }
+
+    /// 计算当前 `SoftRestart` 三态提交栏应呈现的状态。
+    #[must_use]
+    pub fn soft_restart_banner_state(&self, store: &SettingsStore) -> SoftRestartBannerState {
+        let count = store.pending_soft_restart_keys().len();
+        if count > 0 {
+            if self.soft_restart_deferred {
+                SoftRestartBannerState::RestartDeferred { count }
+            } else {
+                SoftRestartBannerState::PendingChanges { count }
+            }
+        } else if self.soft_restart_applied {
+            SoftRestartBannerState::Applied
+        } else {
+            SoftRestartBannerState::Hidden
+        }
     }
 
     /// 向当前模块的面包屑栈压入子页面（忽略空白字符串，且不重复压入相同栈顶）；
@@ -503,11 +843,39 @@ impl SettingsViewState {
         self.search_clear_pending = true;
     }
 
-    /// 根据搜索命中项执行跳转、设置高亮目标并清空/收起搜索状态。
-    pub fn navigate_to_hit(&mut self, hit: &SettingsSearchHit) {
-        self.navigate_to(hit.module_id.clone(), hit.subpage_id.clone());
-        self.highlighted_item_id = Some(hit.item_id.clone());
+    /// 根据搜索命中项执行多入口定位，并返回对应 [`SettingsNavigationIntent`]。
+    ///
+    /// - 命中 `SettingSurface::SettingsPage`：自动切换目标页面/子页、展开父 `SettingsExpander`、
+    ///   设置高亮与 `pending_scroll_target` 滚动定位目标；
+    /// - 命中 `SettingSurface::ExternalPopup`：记录 `OpenExternalPopup` 导航意图交由宿主拉起目标弹窗。
+    pub fn navigate_to_hit(&mut self, hit: &SettingsSearchHit) -> SettingsNavigationIntent {
+        let intent = match &hit.surface {
+            SettingSurface::ExternalPopup { surface_id, .. } => {
+                SettingsNavigationIntent::OpenExternalPopup {
+                    surface_id: surface_id.clone(),
+                    item_id: hit.item_id.clone(),
+                }
+            }
+            SettingSurface::SettingsPage { section_id, .. } => {
+                let resolved_section = section_id.clone().or_else(|| hit.section_id.clone());
+                self.navigate_to(hit.module_id.clone(), hit.subpage_id.clone());
+                if let Some(sec) = &resolved_section {
+                    self.expanded_sections.insert(sec.clone());
+                    self.pending_expand_section = Some(sec.clone());
+                }
+                self.highlighted_item_id = Some(hit.item_id.clone());
+                self.pending_scroll_target = Some(hit.item_id.clone());
+                SettingsNavigationIntent::NavigateSettingsPage {
+                    module_id: hit.module_id.clone(),
+                    subpage_id: hit.subpage_id.clone(),
+                    section_id: resolved_section,
+                    item_id: hit.item_id.clone(),
+                }
+            }
+        };
+        self.pending_navigation_intent = Some(intent.clone());
         self.clear_search();
+        intent
     }
 
     /// 兼容存根：设置内容区转场现已由 `content_transition_host` 统一自动托管，无需宿主手动推进时钟，恒返回 `false`。
@@ -545,13 +913,8 @@ impl SettingsViewState {
     }
 
     /// 判定在给定单调毫秒时钟下，是否满足安装产物进页防抖刷新窗口；满足时更新时间戳并返回 `true`。
-    pub fn try_trigger_install_artifacts_refresh(
-        &mut self,
-        state: &SettingsState,
-        now_ms: u64,
-        debounce_ms: u64,
-    ) -> bool {
-        if !state.install_artifacts.is_available() || state.install_artifacts.phase.is_busy() {
+    pub fn try_trigger_install_artifacts_refresh(&mut self, now_ms: u64, debounce_ms: u64) -> bool {
+        if !self.install_artifacts.is_available() || self.install_artifacts.phase.is_busy() {
             return false;
         }
         if let Some(last_ms) = self.last_install_artifacts_refresh_ms
@@ -569,18 +932,16 @@ impl SettingsViewState {
     #[must_use]
     pub fn poll_install_artifacts_enter_refresh(
         &mut self,
-        state: &SettingsState,
         registry: &SettingsRegistry,
         now_ms: u64,
     ) -> Option<SettingsEvent> {
         let on_installation = registry
             .module_contains_builtin(&self.active_module, BuiltinSettingsModule::Installation)
-            && state.install_artifacts.is_available();
+            && self.install_artifacts.is_available();
         let entered = on_installation && !self.was_on_installation_module;
         self.was_on_installation_module = on_installation;
         if entered
             && self.try_trigger_install_artifacts_refresh(
-                state,
                 now_ms,
                 INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS,
             )
@@ -590,76 +951,266 @@ impl SettingsViewState {
             None
         }
     }
+
+    /// 判断指定条件内置模块在当前视图运行态下是否已激活（未激活时侧栏投影与全局搜索完全隐藏）。
+    #[must_use]
+    pub fn is_builtin_conditional_active(&self, builtin: BuiltinSettingsModule) -> bool {
+        match builtin {
+            BuiltinSettingsModule::Installation => self.install_artifacts.is_available(),
+            BuiltinSettingsModule::Shortcuts => self.shortcuts_runtime.enabled,
+            BuiltinSettingsModule::Diagnostics => self.diagnostics_runtime.enabled,
+            BuiltinSettingsModule::Mcp => self.mcp_runtime.enabled,
+            BuiltinSettingsModule::SystemAndPermissions => self.system_integration_runtime.enabled,
+            _ => true,
+        }
+    }
+
+    /// 查询 MCP 高危 UI 操控二次确认弹窗是否打开。
+    #[must_use]
+    pub fn is_mcp_ui_control_confirm_open(&self) -> bool {
+        self.active_modal.as_deref() == Some("mcp_enable_ui_control")
+    }
+
+    /// 查询 MCP 跨设备远程暴露二次确认弹窗是否打开。
+    #[must_use]
+    pub fn is_mcp_remote_exposure_confirm_open(&self) -> bool {
+        self.active_modal.as_deref() == Some("mcp_enable_remote_exposure")
+    }
+
+    /// 查询快捷键冲突覆盖二次确认弹窗是否打开。
+    #[must_use]
+    pub fn is_shortcuts_conflict_confirm_open(&self) -> bool {
+        self.active_modal.as_deref() == Some("shortcuts_conflict_override")
+            && self.shortcuts_runtime.pending_conflict.is_some()
+    }
+
+    /// 查询快捷键恢复默认二次确认弹窗是否打开。
+    #[must_use]
+    pub fn is_shortcuts_reset_confirm_open(&self) -> bool {
+        self.active_modal.as_deref() == Some("shortcuts_reset_default")
+    }
+
+    /// 查询存储数据根迁移冲突二次确认弹窗是否打开。
+    #[must_use]
+    pub fn is_storage_migration_confirm_open(&self) -> bool {
+        self.active_modal.as_deref() == Some("storage_migration_conflict")
+            && self.pending_storage_migration.is_some()
+    }
 }
 
-/// 纯函数状态归约器：将 [`SettingsEvent`] 确定性地应用到 [`SettingsState`]。
-pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
+/// 将指定内置模块重置为出厂默认值（同步更新 [`SettingsStore`] 与 [`SettingsViewState`]）。
+pub fn reset_builtin_module(
+    store: &mut SettingsStore,
+    view_state: &mut SettingsViewState,
+    module: BuiltinSettingsModule,
+) {
+    match module {
+        BuiltinSettingsModule::Appearance => {
+            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+                b.reset_module(BuiltinModuleId::Appearance);
+            });
+            let _ =
+                store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &UiAppearanceExtras::default());
+        }
+        BuiltinSettingsModule::Background => {
+            let _ = store.update_builtin(BuiltinModuleId::Background, |b| {
+                b.reset_module(BuiltinModuleId::Background);
+            });
+            let _ =
+                store.set_namespace(UI_BACKGROUND_EXT_NAMESPACE, &UiBackgroundExtras::default());
+        }
+        BuiltinSettingsModule::Display => {
+            let _ = store.update_builtin(BuiltinModuleId::Display, |b| {
+                b.reset_module(BuiltinModuleId::Display);
+            });
+        }
+        BuiltinSettingsModule::Language => {
+            let _ = store.update_builtin(BuiltinModuleId::Language, |b| {
+                b.reset_module(BuiltinModuleId::Language);
+            });
+        }
+        BuiltinSettingsModule::Network => {
+            let _ = store.update_builtin(BuiltinModuleId::Network, |b| {
+                b.reset_module(BuiltinModuleId::Network);
+            });
+            view_state.network_draft = NetworkSettingsState::default();
+            view_state.network_save_error = None;
+        }
+        BuiltinSettingsModule::Updates => {
+            let _ = store.update_builtin(BuiltinModuleId::Updates, |b| {
+                b.reset_module(BuiltinModuleId::Updates);
+            });
+            view_state.updates_runtime = UpdateSettingsState::default();
+        }
+        BuiltinSettingsModule::PromptsAndBehavior => {
+            let _ = store.update_builtin(BuiltinModuleId::PromptsAndBehavior, |b| {
+                b.reset_module(BuiltinModuleId::PromptsAndBehavior);
+            });
+            let _ = store.set_namespace(UI_PROMPTS_EXT_NAMESPACE, &UiPromptsExtras::default());
+            view_state.session_prompt_decisions = PromptDecisionStore::default();
+        }
+        BuiltinSettingsModule::Workspace => {
+            let _ = store.update_builtin(BuiltinModuleId::Workspace, |b| {
+                b.reset_module(BuiltinModuleId::Workspace);
+            });
+        }
+        BuiltinSettingsModule::InputAndSearch => {
+            let _ = store.update_builtin(BuiltinModuleId::InputAndSearch, |b| {
+                b.reset_module(BuiltinModuleId::InputAndSearch);
+            });
+        }
+        BuiltinSettingsModule::Shortcuts => {
+            let _ = store.update_builtin(BuiltinModuleId::Shortcuts, |b| {
+                b.reset_module(BuiltinModuleId::Shortcuts);
+            });
+            view_state.shortcuts_runtime.pending_conflict = None;
+            view_state.shortcuts_runtime.recording_command_id = None;
+            view_state.shortcuts_runtime.recording_buffer.clear();
+        }
+        BuiltinSettingsModule::Storage => {
+            let _ = store.update_builtin(BuiltinModuleId::Storage, |b| {
+                b.reset_module(BuiltinModuleId::Storage);
+            });
+            view_state.pending_storage_migration = None;
+            view_state.storage_cache_dir_input.clear();
+            view_state.storage_custom_root_input.clear();
+        }
+        BuiltinSettingsModule::Diagnostics => {
+            let _ = store.update_builtin(BuiltinModuleId::Diagnostics, |b| {
+                b.reset_module(BuiltinModuleId::Diagnostics);
+            });
+            view_state.diagnostics_runtime.last_status_message = None;
+        }
+        BuiltinSettingsModule::Mcp => {
+            let _ = store.update_builtin(BuiltinModuleId::Mcp, |b| {
+                b.reset_module(BuiltinModuleId::Mcp);
+            });
+            view_state.mcp_runtime.last_status_message = None;
+        }
+        BuiltinSettingsModule::SystemAndPermissions => {
+            let _ = store.update_builtin(BuiltinModuleId::SystemAndPermissions, |b| {
+                b.reset_module(BuiltinModuleId::SystemAndPermissions);
+            });
+            view_state.system_integration_runtime.last_status_message = None;
+        }
+        BuiltinSettingsModule::Installation => {
+            let _ = store.update_builtin(BuiltinModuleId::Installation, |b| {
+                b.reset_module(BuiltinModuleId::Installation);
+            });
+            view_state.install_artifacts.discard_pending();
+        }
+    }
+}
+
+/// 将全部内置设置重置为出厂默认值（保留运行期探测到的安装产物快照并清空未提交草稿）。
+pub fn reset_all_settings(store: &mut SettingsStore, view_state: &mut SettingsViewState) {
+    let _ = store.reset(&ResetLevel::All);
+    for m in BuiltinModuleId::ALL {
+        let _ = store.update_builtin(m, |b| b.reset_module(m));
+    }
+    let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &UiAppearanceExtras::default());
+    let _ = store.set_namespace(UI_BACKGROUND_EXT_NAMESPACE, &UiBackgroundExtras::default());
+    let _ = store.set_namespace(UI_PROMPTS_EXT_NAMESPACE, &UiPromptsExtras::default());
+    view_state.network_draft = NetworkSettingsState::default();
+    view_state.network_save_error = None;
+    view_state.updates_runtime = UpdateSettingsState::default();
+    view_state.session_prompt_decisions = PromptDecisionStore::default();
+    view_state.install_artifacts.discard_pending();
+}
+
+/// 纯函数状态归约器：将 [`SettingsEvent`] 确定性地应用到 [`SettingsStore`] 与 [`SettingsViewState`]。
+pub fn apply_event(
+    store: &mut SettingsStore,
+    view_state: &mut SettingsViewState,
+    event: &SettingsEvent,
+) {
     match event {
         SettingsEvent::ThemeChanged(theme) => {
-            state.appearance.theme = *theme;
+            let core_theme = theme_preference_to_core(*theme);
+            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+                b.appearance.theme = core_theme;
+            });
         }
         SettingsEvent::SurfaceStyleChanged(style) => {
-            state.appearance.surface_style = *style;
+            store_set_surface_style(store, *style);
         }
         SettingsEvent::CornerPresetChanged(preset) => {
-            state.appearance.corner.preset = *preset;
+            store_set_corner_preset(store, *preset);
         }
         SettingsEvent::CornerRadiusScaleChanged(scale) => {
-            state.appearance.corner.radius_scale = *scale;
+            store_set_corner_radius_scale(store, *scale);
         }
         SettingsEvent::CornerCustomNChanged(n) => {
-            let clamped = if n.is_finite() {
-                n.clamp(CORNER_N_MIN, CORNER_N_MAX)
-            } else {
-                CORNER_N_ROUND
-            };
-            state.appearance.corner.preset = CornerPreset::Custom;
-            state.appearance.corner.custom_n = clamped;
+            store_set_corner_custom_n(store, *n);
         }
         SettingsEvent::OutlinePrimaryWidthChanged(width) => {
-            let mut next = state.appearance.outline_focus;
+            let mut next = store_outline_focus_settings(store);
             next.primary_width = *width;
-            state.appearance.outline_focus.primary_width = next.clamped_primary_width();
+            let clamped = next.clamped_primary_width();
+            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+                b.appearance.outline_primary_width = clamped;
+            });
         }
         SettingsEvent::OutlineOutsetGapChanged(gap) => {
-            let mut next = state.appearance.outline_focus;
+            let mut next = store_outline_focus_settings(store);
             next.outset_gap = *gap;
-            state.appearance.outline_focus.outset_gap = next.clamped_outset_gap();
+            let clamped = next.clamped_outset_gap();
+            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+                b.appearance.outline_outset_gap = clamped;
+            });
+            let mut extras: UiAppearanceExtras = store
+                .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
+                .unwrap_or_default();
+            extras.outline_outset_gap_explicit = Some(clamped);
+            let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
         }
         SettingsEvent::FocusVisualPolicyChanged(policy) => {
-            let mut next = state.appearance.outline_focus;
+            let mut next = store_outline_focus_settings(store);
             next.focus_visual_policy = *policy;
-            state.appearance.outline_focus.focus_visual_policy =
-                next.effective_focus_visual_policy();
+            let effective = next.effective_focus_visual_policy();
+            let core_policy = match effective {
+                FocusVisualPolicy::Auto | FocusVisualPolicy::Never => FocusRingPolicy::KeyboardOnly,
+                FocusVisualPolicy::Always => FocusRingPolicy::Always,
+            };
+            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+                b.appearance.focus_policy = core_policy;
+            });
         }
         SettingsEvent::AccentModeChanged(mode) => {
-            state.appearance.accent_mode = *mode;
-            if let AccentMode::Custom(rgb) = mode {
-                state.appearance.push_recent_accent(*rgb);
-            }
+            store_set_accent_mode(store, *mode);
         }
         SettingsEvent::BackdropChanged(backdrop) => {
-            state.appearance.backdrop = *backdrop;
+            let core_bd = backdrop_kind_to_core(*backdrop);
+            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+                b.appearance.backdrop = core_bd;
+            });
         }
         SettingsEvent::BackdropStrengthChanged(strength) => {
-            state.appearance.backdrop_strength = sanitize_backdrop_strength(*strength);
+            let sanitized = sanitize_backdrop_strength(*strength);
+            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+                b.appearance.backdrop_strength = sanitized;
+            });
         }
         SettingsEvent::ShowAccentOnTitleBarChanged(show) => {
-            state.appearance.show_accent_on_title_bar = *show;
+            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+                b.appearance.title_bar_accent = *show;
+            });
         }
         SettingsEvent::TabWidthModeChanged(mode) => {
-            state.appearance.tab_sizing.mode = *mode;
-            state.appearance.tab_sizing.sanitize();
+            let mut sizing = store_tab_sizing(store);
+            sizing.mode = *mode;
+            store_set_tab_sizing(store, sizing);
         }
         SettingsEvent::TabFixedWidthChanged(width) => {
-            state.appearance.tab_sizing.fixed_width = *width;
-            state.appearance.tab_sizing.sanitize();
+            let mut sizing = store_tab_sizing(store);
+            sizing.fixed_width = *width;
+            store_set_tab_sizing(store, sizing);
         }
         SettingsEvent::TabSizingChanged(sizing) => {
-            state.appearance.tab_sizing = sizing.sanitized();
+            store_set_tab_sizing(store, *sizing);
         }
         SettingsEvent::BackgroundChanged(background) => {
-            state.background = background.clone();
+            store_set_background_settings(store, background);
         }
         SettingsEvent::BrowsePictureRequested
         | SettingsEvent::BrowseSlideshowFolderRequested
@@ -684,196 +1235,670 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
         | SettingsEvent::NetworkExportProfileRequested
         | SettingsEvent::NetworkImportRulesFromUrlRequested(_)
         | SettingsEvent::NetworkRestoreBuiltinMirrorsRequested
-        | SettingsEvent::DevToolsOpenRequested
-        | SettingsEvent::ModuleNavigated { .. } => {}
+        | SettingsEvent::DevToolsOpenRequested => {}
+        SettingsEvent::ModuleNavigated {
+            module_id,
+            subpage_id,
+        } => {
+            view_state.navigate_to(module_id.clone(), subpage_id.clone());
+        }
         SettingsEvent::PromptDecisionChanged {
             prompt_id,
             action_id,
             scope,
         } => {
-            let _ = state
-                .prompts_and_behavior
-                .prompt_decisions
-                .remember_with_scope(prompt_id.clone(), action_id.clone(), *scope);
+            if prompt_id.trim().is_empty() || action_id.trim().is_empty() {
+                return;
+            }
+            match scope {
+                PromptSuppressionScope::NeverSuppress => {}
+                PromptSuppressionScope::SessionOnly => {
+                    let _ = view_state.session_prompt_decisions.remember_with_scope(
+                        prompt_id.clone(),
+                        action_id.clone(),
+                        PromptSuppressionScope::SessionOnly,
+                    );
+                }
+                PromptSuppressionScope::Persistent => {
+                    view_state.session_prompt_decisions.forget(prompt_id);
+                    let _ = store.update_builtin(BuiltinModuleId::PromptsAndBehavior, |b| {
+                        if prompt_id == PROMPT_ID_WINDOW_CLOSE {
+                            b.prompts_and_behavior.window_close_policy = match action_id.as_str() {
+                                PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY => {
+                                    WindowClosePolicy::MinimizeToTray
+                                }
+                                PROMPT_ACTION_WINDOW_CLOSE_EXIT => WindowClosePolicy::Exit,
+                                _ => WindowClosePolicy::Ask,
+                            };
+                        }
+                        b.prompts_and_behavior
+                            .remembered_decisions
+                            .insert(prompt_id.clone(), action_id.clone());
+                    });
+                }
+            }
         }
         SettingsEvent::PromptDecisionForgotten(prompt_id) => {
-            state
-                .prompts_and_behavior
-                .prompt_decisions
-                .forget(prompt_id);
+            view_state.session_prompt_decisions.forget(prompt_id);
+            let _ = store.update_builtin(BuiltinModuleId::PromptsAndBehavior, |b| {
+                b.prompts_and_behavior
+                    .remembered_decisions
+                    .remove(prompt_id);
+                if prompt_id == PROMPT_ID_WINDOW_CLOSE {
+                    b.prompts_and_behavior.window_close_policy = WindowClosePolicy::Ask;
+                }
+            });
         }
         SettingsEvent::PromptDecisionsCleared { prompt_ids } => {
             for prompt_id in prompt_ids {
-                state
-                    .prompts_and_behavior
-                    .prompt_decisions
-                    .forget(prompt_id);
+                view_state.session_prompt_decisions.forget(prompt_id);
             }
+            let _ = store.update_builtin(BuiltinModuleId::PromptsAndBehavior, |b| {
+                for prompt_id in prompt_ids {
+                    b.prompts_and_behavior
+                        .remembered_decisions
+                        .remove(prompt_id);
+                    if prompt_id == PROMPT_ID_WINDOW_CLOSE {
+                        b.prompts_and_behavior.window_close_policy = WindowClosePolicy::Ask;
+                    }
+                }
+            });
         }
         SettingsEvent::WindowCloseBehaviorChanged(action) => {
-            let _ = state
-                .prompts_and_behavior
-                .prompt_decisions
-                .set_window_close_action(action.as_deref());
+            view_state
+                .session_prompt_decisions
+                .forget(PROMPT_ID_WINDOW_CLOSE);
+            let _ = store.update_builtin(BuiltinModuleId::PromptsAndBehavior, |b| {
+                match action.as_deref() {
+                    Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY) => {
+                        b.prompts_and_behavior.window_close_policy =
+                            WindowClosePolicy::MinimizeToTray;
+                        b.prompts_and_behavior.remembered_decisions.insert(
+                            PROMPT_ID_WINDOW_CLOSE.to_owned(),
+                            PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY.to_owned(),
+                        );
+                    }
+                    Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT) => {
+                        b.prompts_and_behavior.window_close_policy = WindowClosePolicy::Exit;
+                        b.prompts_and_behavior.remembered_decisions.insert(
+                            PROMPT_ID_WINDOW_CLOSE.to_owned(),
+                            PROMPT_ACTION_WINDOW_CLOSE_EXIT.to_owned(),
+                        );
+                    }
+                    None => {
+                        b.prompts_and_behavior.window_close_policy = WindowClosePolicy::Ask;
+                        b.prompts_and_behavior
+                            .remembered_decisions
+                            .remove(PROMPT_ID_WINDOW_CLOSE);
+                    }
+                    Some(_) => {}
+                }
+            });
         }
         SettingsEvent::DevToolsPolicyChanged(policy) => {
-            state.prompts_and_behavior.devtools_policy = *policy;
+            let core_policy = devtools_policy_to_core(*policy);
+            let _ = store.update_builtin(BuiltinModuleId::PromptsAndBehavior, |b| {
+                b.prompts_and_behavior.devtools_policy = core_policy;
+            });
         }
         SettingsEvent::UiScaleChanged(scale) => {
-            state.display.ui_scale = if scale.is_finite() {
+            let clamped = if scale.is_finite() {
                 scale.clamp(MIN_APP_ZOOM, MAX_APP_ZOOM)
             } else {
                 1.0
             };
+            let _ = store.update_builtin(BuiltinModuleId::Display, |b| {
+                b.display.ui_scale = clamped;
+            });
         }
         SettingsEvent::FontChanged(font) => {
-            state.display.font = font.clone();
+            store_set_font_settings(store, font);
         }
         SettingsEvent::FramePacingChanged(config) => {
-            state.display.frame_pacing = sanitize_frame_pacing_config(*config);
+            store_set_frame_pacing_config(store, sanitize_frame_pacing_config(*config));
         }
         SettingsEvent::LocaleChanged(tag) => {
             let trimmed = tag.trim();
             if !trimmed.is_empty() {
-                state.language.locale_tag = trimmed.to_owned();
+                let _ = store.update_builtin(BuiltinModuleId::Language, |b| {
+                    b.language.locale = trimmed.to_owned();
+                });
             }
         }
         SettingsEvent::DateTimeFormatChanged(date_time) => {
-            state.language.date_time = *date_time;
+            store_set_date_time_format_settings(store, *date_time);
         }
         SettingsEvent::MotionChanged(motion) => {
-            state.motion = motion.clone();
+            store_set_motion_settings(store, motion);
         }
         SettingsEvent::LoadingFeedbackChanged(loading_feedback) => {
-            state.prompts_and_behavior.loading_feedback = loading_feedback.normalized();
+            store_set_loading_feedback(store, loading_feedback.clone());
         }
         SettingsEvent::UpdateSettingsChanged {
             channel,
             auto_check,
             apply_on_exit,
         } => {
-            state.updates.channel = channel.clone();
-            state.updates.auto_check = *auto_check;
-            state.updates.apply_on_exit = *apply_on_exit;
+            let core_channel = ui_update_channel_to_core(channel);
+            let _ = store.update_builtin(BuiltinModuleId::Updates, |b| {
+                b.updates.channel = core_channel;
+                b.updates.auto_check = *auto_check;
+                b.updates.apply_on_exit = *apply_on_exit;
+            });
+            view_state.updates_runtime.channel = channel.clone();
+            view_state.updates_runtime.auto_check = *auto_check;
+            view_state.updates_runtime.apply_on_exit = *apply_on_exit;
         }
         SettingsEvent::UpdateReleaseNotesToggled(expanded) => {
-            state.updates.release_notes_expanded = *expanded;
+            view_state.updates_runtime.release_notes_expanded = *expanded;
         }
         SettingsEvent::UpdateManualDownloadToggled(expanded) => {
-            state.updates.manual_download_expanded = Some(*expanded);
+            view_state.updates_runtime.manual_download_expanded = Some(*expanded);
         }
         SettingsEvent::UpdateLocalPackageToggled(expanded) => {
-            state.updates.local_package_expanded = *expanded;
+            view_state.updates_runtime.local_package_expanded = *expanded;
         }
         SettingsEvent::UpdateLocalPackagePathChanged(path) => {
-            state.updates.local_package_path = path.clone();
+            view_state.updates_runtime.local_package_path = path.clone();
         }
         SettingsEvent::UpdateLocalPackageSha256Changed(sha256) => {
-            state.updates.local_package_sha256 = sha256.clone();
+            view_state.updates_runtime.local_package_sha256 = sha256.clone();
         }
         SettingsEvent::NetworkProfileModeChanged(mode) => {
-            state.network.profile_mode = *mode;
-            state.network.is_dirty = true;
+            view_state.network_draft.profile_mode = *mode;
+            view_state.network_draft.is_dirty = true;
+            store_sync_network_section(store, &view_state.network_draft);
         }
         SettingsEvent::NetworkSettingsDraftChanged(draft) => {
-            state.network = draft.clone();
-            state.network.proxy.timeout_secs = state.network.proxy.clamped_timeout_secs();
-            state.network.is_dirty = true;
+            view_state.network_draft = draft.clone();
+            view_state.network_draft.proxy.timeout_secs =
+                view_state.network_draft.proxy.clamped_timeout_secs();
+            view_state.network_draft.is_dirty = true;
+            store_sync_network_section(store, &view_state.network_draft);
         }
         SettingsEvent::MirrorRuleReordered { from, to } => {
-            state.network.reorder_mirror_rule(*from, *to);
-            state.network.is_dirty = true;
+            view_state.network_draft.reorder_mirror_rule(*from, *to);
+            view_state.network_draft.is_dirty = true;
+            store_sync_network_section(store, &view_state.network_draft);
         }
         SettingsEvent::MirrorRulesSortedByLatency => {
-            state.network.sort_mirrors_by_latency();
-            state.network.is_dirty = true;
+            view_state.network_draft.sort_mirrors_by_latency();
+            view_state.network_draft.is_dirty = true;
+            store_sync_network_section(store, &view_state.network_draft);
         }
         SettingsEvent::InstallArtifactRefresh => {
-            if state.install_artifacts.is_available() {
-                state.install_artifacts.phase = InstallArtifactsPhase::Refreshing;
-                state.install_artifacts.last_message = None;
+            if view_state.install_artifacts.is_available() {
+                view_state.install_artifacts.phase = InstallArtifactsPhase::Refreshing;
+                view_state.install_artifacts.last_message = None;
             }
         }
         SettingsEvent::InstallArtifactSetEnabled { id, enabled } => {
-            if state.install_artifacts.is_read_only() {
+            if view_state.install_artifacts.is_read_only() {
                 return;
             }
-            let Some(artifact) = state.install_artifacts.find_artifact(id) else {
+            let Some(artifact) = view_state.install_artifacts.find_artifact(id) else {
                 return;
             };
             if !artifact.is_toggleable() {
                 return;
             }
-            if state.install_artifacts.uses_staged_batch_mode() {
-                state.install_artifacts.stage_toggle(id, *enabled);
+            if view_state.install_artifacts.uses_staged_batch_mode() {
+                view_state.install_artifacts.stage_toggle(id, *enabled);
                 if matches!(
-                    state.install_artifacts.phase,
+                    view_state.install_artifacts.phase,
                     InstallArtifactsPhase::ElevationCancelled
                 ) {
-                    state.install_artifacts.phase = InstallArtifactsPhase::Ready;
+                    view_state.install_artifacts.phase = InstallArtifactsPhase::Ready;
                 }
             } else {
-                state.install_artifacts.artifact_errors.remove(id);
-                state.install_artifacts.busy_artifact_ids.insert(id.clone());
-                state.install_artifacts.phase = InstallArtifactsPhase::Applying;
-                state.install_artifacts.last_message = None;
+                view_state.install_artifacts.artifact_errors.remove(id);
+                view_state
+                    .install_artifacts
+                    .busy_artifact_ids
+                    .insert(id.clone());
+                view_state.install_artifacts.phase = InstallArtifactsPhase::Applying;
+                view_state.install_artifacts.last_message = None;
             }
         }
         SettingsEvent::InstallArtifactRepair { id } => {
-            if state.install_artifacts.is_read_only() {
+            if view_state.install_artifacts.is_read_only() {
                 return;
             }
-            let Some(artifact) = state.install_artifacts.find_artifact(id) else {
+            let Some(artifact) = view_state.install_artifacts.find_artifact(id) else {
                 return;
             };
             if !artifact.can_repair() {
                 return;
             }
-            if state.install_artifacts.uses_staged_batch_mode() {
-                state.install_artifacts.stage_repair(id);
+            if view_state.install_artifacts.uses_staged_batch_mode() {
+                view_state.install_artifacts.stage_repair(id);
                 if matches!(
-                    state.install_artifacts.phase,
+                    view_state.install_artifacts.phase,
                     InstallArtifactsPhase::ElevationCancelled
                 ) {
-                    state.install_artifacts.phase = InstallArtifactsPhase::Ready;
+                    view_state.install_artifacts.phase = InstallArtifactsPhase::Ready;
                 }
             } else {
-                state.install_artifacts.artifact_errors.remove(id);
-                state.install_artifacts.busy_artifact_ids.insert(id.clone());
-                state.install_artifacts.phase = InstallArtifactsPhase::Applying;
-                state.install_artifacts.last_message = None;
+                view_state.install_artifacts.artifact_errors.remove(id);
+                view_state
+                    .install_artifacts
+                    .busy_artifact_ids
+                    .insert(id.clone());
+                view_state.install_artifacts.phase = InstallArtifactsPhase::Applying;
+                view_state.install_artifacts.last_message = None;
             }
         }
         SettingsEvent::InstallArtifactApplyBatch { operations } => {
-            if state.install_artifacts.is_read_only() || operations.is_empty() {
+            if view_state.install_artifacts.is_read_only() || operations.is_empty() {
                 return;
             }
-            state.install_artifacts.phase = InstallArtifactsPhase::Applying;
-            state.install_artifacts.last_message = None;
+            view_state.install_artifacts.phase = InstallArtifactsPhase::Applying;
+            view_state.install_artifacts.last_message = None;
         }
         SettingsEvent::InstallArtifactDiscardPending => {
-            state.install_artifacts.discard_pending();
+            view_state.install_artifacts.discard_pending();
         }
         SettingsEvent::ResetRequested(None) => {
-            state.reset_defaults();
+            reset_all_settings(store, view_state);
         }
         SettingsEvent::ResetRequested(Some(module)) => {
-            state.reset_module(*module);
+            reset_builtin_module(store, view_state, *module);
+        }
+        SettingsEvent::DeclarativeValueChanged { key, value } => {
+            if let Ok(patch) = store.set_value(key, value.clone()) {
+                if patch.requires_soft_restart {
+                    view_state.soft_restart_deferred = false;
+                    view_state.soft_restart_applied = false;
+                }
+            }
+        }
+        SettingsEvent::DeclarativeItemResetRequested(key) => {
+            let _ = store.reset(&ResetLevel::Item { key: key.clone() });
+            if !store.requires_soft_restart() {
+                view_state.soft_restart_deferred = false;
+            }
+        }
+        SettingsEvent::DeclarativeActionTriggered { .. }
+        | SettingsEvent::ExportSettingsRequested
+        | SettingsEvent::ImportSettingsRequested
+        | SettingsEvent::SoftRestartRequested => {}
+        SettingsEvent::NavigationIntent(intent) => {
+            view_state.pending_navigation_intent = Some(intent.clone());
+            if let SettingsNavigationIntent::NavigateSettingsPage {
+                module_id,
+                subpage_id,
+                section_id,
+                item_id,
+            } = intent
+            {
+                view_state.navigate_to(module_id.clone(), subpage_id.clone());
+                if let Some(sec) = section_id {
+                    view_state.expanded_sections.insert(sec.clone());
+                    view_state.pending_expand_section = Some(sec.clone());
+                }
+                view_state.highlighted_item_id = Some(item_id.clone());
+                view_state.pending_scroll_target = Some(item_id.clone());
+            }
+        }
+        SettingsEvent::ResetDomainRequested(domain) => {
+            view_state.open_reset_domain_confirm(domain.clone());
+        }
+        SettingsEvent::ResetAllRequested => {
+            view_state.open_reset_all_confirm();
+        }
+        SettingsEvent::ResetDomainConfirmed(domain) => {
+            let _ = store.reset(&ResetLevel::Domain {
+                domain: domain.clone(),
+            });
+            if let Some(builtin) = BuiltinSettingsModule::ALL
+                .into_iter()
+                .find(|m| m.id() == domain)
+            {
+                reset_builtin_module(store, view_state, builtin);
+            }
+            view_state.close_modal();
+        }
+        SettingsEvent::ResetAllConfirmed => {
+            reset_all_settings(store, view_state);
+            view_state.close_modal();
+        }
+        SettingsEvent::SoftRestartDeferred => {
+            if store.requires_soft_restart() {
+                view_state.soft_restart_deferred = true;
+            }
+        }
+        SettingsEvent::SoftRestartRevertRequested => {
+            let pending: Vec<String> = store.pending_soft_restart_keys().iter().cloned().collect();
+            for key in pending {
+                let _ = store.reset(&ResetLevel::Item { key });
+            }
+            store.clear_pending_soft_restart();
+            view_state.soft_restart_deferred = false;
+            view_state.soft_restart_applied = false;
+        }
+        SettingsEvent::SoftRestartApplied => {
+            if store.requires_soft_restart() {
+                store.clear_pending_soft_restart();
+                view_state.soft_restart_deferred = false;
+                view_state.soft_restart_applied = true;
+            } else {
+                view_state.soft_restart_applied = false;
+            }
+        }
+        SettingsEvent::UnknownFieldsAcknowledged => {
+            store.unknown_fields_mut().acknowledge_warning();
+            view_state.unknown_fields_acknowledged = true;
+        }
+        SettingsEvent::ModalClosed => {
+            view_state.active_modal = None;
+            view_state.shortcuts_runtime.pending_conflict = None;
+            view_state.pending_storage_migration = None;
+        }
+        SettingsEvent::WorkspaceChanged(section) => {
+            let mut sanitized = section.clone();
+            sanitized.max_recent_tabs = sanitized.max_recent_tabs.clamp(5, 200);
+            sanitized.tab_min_width = sanitized.tab_min_width.clamp(60, 400);
+            sanitized.tab_max_width = sanitized
+                .tab_max_width
+                .clamp(sanitized.tab_min_width.max(120), 600);
+            sanitized.vertical_tabs_width = sanitized.vertical_tabs_width.clamp(160, 480);
+            let _ = store.update_builtin(BuiltinModuleId::Workspace, |b| {
+                b.workspace = sanitized;
+            });
+        }
+        SettingsEvent::InputAndSearchChanged(section) => {
+            let mut sanitized = section.clone();
+            sanitized.wheel_scroll_multiplier = sanitized.wheel_scroll_multiplier.clamp(0.25, 5.0);
+            sanitized.mouse_drag_threshold_px = sanitized.mouse_drag_threshold_px.clamp(1, 32);
+            sanitized.single_click_cooldown_ms = sanitized.single_click_cooldown_ms.min(1000);
+            let cooldown = sanitized.single_click_cooldown_ms;
+            let _ = store.update_builtin(BuiltinModuleId::InputAndSearch, |b| {
+                b.input_and_search = sanitized;
+                b.prompts_and_behavior.single_click_cooldown_ms = cooldown;
+            });
+        }
+        SettingsEvent::StorageChanged(section) => {
+            let mut sanitized = section.clone();
+            sanitized.max_cache_mb = sanitized.max_cache_mb.clamp(64, 1_048_576);
+            let _ = store.update_builtin(BuiltinModuleId::Storage, |b| {
+                b.storage.cache_dir = sanitized.cache_dir;
+                b.storage.max_cache_mb = sanitized.max_cache_mb;
+                b.storage.auto_clean_missing_assets = sanitized.auto_clean_missing_assets;
+            });
+        }
+        SettingsEvent::StorageDataRootSwitchRequested {
+            mode,
+            custom_path,
+            existing_entries,
+        } => {
+            view_state.pending_storage_migration = Some(StorageMigrationConflict {
+                target_mode: *mode,
+                target_path: custom_path.clone(),
+                existing_entries: *existing_entries,
+            });
+            view_state.active_modal = Some("storage_migration_conflict".to_owned());
+        }
+        SettingsEvent::StorageMigrationConfirmed(strategy) => {
+            if let Some(conflict) = view_state.pending_storage_migration.take() {
+                if let Ok(mode_val) = serde_json::to_value(conflict.target_mode) {
+                    let _ = store.set_value("storage.data_root_mode", mode_val);
+                }
+                let _ = store.update_builtin(BuiltinModuleId::Storage, |b| {
+                    b.storage.data_root_mode = conflict.target_mode;
+                    if conflict.target_mode == DataRootMode::Custom {
+                        b.storage.custom_data_root = conflict.target_path.clone();
+                    }
+                });
+                view_state.soft_restart_deferred = false;
+                view_state.soft_restart_applied = false;
+                let _ = strategy;
+            }
+            view_state.active_modal = None;
+        }
+        SettingsEvent::ShortcutsPresetSelected(preset) => {
+            let preset_owned = preset.clone();
+            let _ = store.update_builtin(BuiltinModuleId::Shortcuts, |b| {
+                b.shortcuts.active_preset = preset_owned;
+            });
+            view_state.shortcuts_runtime.last_status_message =
+                Some(format!("Preset switched to {preset}"));
+        }
+        SettingsEvent::ShortcutsScopeFilterChanged(scope) => {
+            view_state.shortcuts_runtime.scope_filter = scope.clone();
+        }
+        SettingsEvent::ShortcutsConflictsOnlyToggled(conflicts_only) => {
+            view_state.shortcuts_runtime.conflicts_only = *conflicts_only;
+        }
+        SettingsEvent::ShortcutsSearchQueryChanged(query) => {
+            view_state.shortcuts_runtime.search_query = query.clone();
+            view_state.shortcuts_search_input = query.clone();
+        }
+        SettingsEvent::ShortcutsRecordStarted(command_id) => {
+            view_state.shortcuts_runtime.recording_command_id = Some(command_id.clone());
+            view_state.shortcuts_runtime.recording_buffer.clear();
+        }
+        SettingsEvent::ShortcutsRecordCancelled => {
+            view_state.shortcuts_runtime.recording_command_id = None;
+            view_state.shortcuts_runtime.recording_buffer.clear();
+        }
+        SettingsEvent::ShortcutsBindingSubmitted { command_id, chord } => {
+            let trimmed = chord.trim().to_owned();
+            if trimmed.is_empty() {
+                view_state.shortcuts_runtime.recording_command_id = None;
+                return;
+            }
+            let target_scope = view_state
+                .shortcuts_runtime
+                .entries
+                .iter()
+                .find(|e| e.command_id == *command_id)
+                .map(|e| e.scope.clone())
+                .unwrap_or_else(|| "Global".to_owned());
+            let conflicting: Vec<String> = view_state
+                .shortcuts_runtime
+                .entries
+                .iter()
+                .filter(|e| {
+                    e.command_id != *command_id
+                        && (e.scope == target_scope
+                            || e.scope == "Global"
+                            || target_scope == "Global")
+                        && e.effective_bindings
+                            .iter()
+                            .any(|b| b.eq_ignore_ascii_case(&trimmed))
+                })
+                .map(|e| e.command_id.clone())
+                .collect();
+            if !conflicting.is_empty() && store.builtin().shortcuts.confirm_conflict_override {
+                view_state.shortcuts_runtime.pending_conflict = Some(PendingShortcutConflict {
+                    command_id: command_id.clone(),
+                    chord: trimmed,
+                    conflicting_commands: conflicting,
+                });
+                view_state.active_modal = Some("shortcuts_conflict_override".to_owned());
+            } else {
+                let cmd = command_id.clone();
+                let chord_val = trimmed.clone();
+                let _ = store.update_builtin(BuiltinModuleId::Shortcuts, |b| {
+                    let list = b.shortcuts.custom_bindings.entry(cmd).or_default();
+                    if !list
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(&chord_val))
+                    {
+                        list.push(chord_val);
+                    }
+                });
+                if let Some(entry) = view_state
+                    .shortcuts_runtime
+                    .entries
+                    .iter_mut()
+                    .find(|e| e.command_id == *command_id)
+                {
+                    if !entry
+                        .effective_bindings
+                        .iter()
+                        .any(|b| b.eq_ignore_ascii_case(&trimmed))
+                    {
+                        entry.effective_bindings.push(trimmed);
+                    }
+                    entry.overridden = true;
+                }
+                view_state.shortcuts_runtime.recording_command_id = None;
+                view_state.shortcuts_runtime.recording_buffer.clear();
+            }
+        }
+        SettingsEvent::ShortcutsConflictOverrideConfirmed => {
+            if let Some(conflict) = view_state.shortcuts_runtime.pending_conflict.take() {
+                let chord_val = conflict.chord.clone();
+                let cmd = conflict.command_id.clone();
+                let others = conflict.conflicting_commands.clone();
+                let _ = store.update_builtin(BuiltinModuleId::Shortcuts, |b| {
+                    for other in &others {
+                        if let Some(list) = b.shortcuts.custom_bindings.get_mut(other) {
+                            list.retain(|existing| !existing.eq_ignore_ascii_case(&chord_val));
+                        }
+                    }
+                    let list = b.shortcuts.custom_bindings.entry(cmd).or_default();
+                    if !list
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(&chord_val))
+                    {
+                        list.push(chord_val);
+                    }
+                });
+                for entry in &mut view_state.shortcuts_runtime.entries {
+                    if others.contains(&entry.command_id) {
+                        entry
+                            .effective_bindings
+                            .retain(|b| !b.eq_ignore_ascii_case(&conflict.chord));
+                        entry.conflict_with.retain(|c| c != &conflict.command_id);
+                    } else if entry.command_id == conflict.command_id {
+                        if !entry
+                            .effective_bindings
+                            .iter()
+                            .any(|b| b.eq_ignore_ascii_case(&conflict.chord))
+                        {
+                            entry.effective_bindings.push(conflict.chord.clone());
+                        }
+                        entry.overridden = true;
+                        entry.conflict_with.clear();
+                    }
+                }
+                view_state.shortcuts_runtime.recording_command_id = None;
+                view_state.shortcuts_runtime.recording_buffer.clear();
+                view_state.shortcuts_runtime.last_status_message =
+                    Some("Shortcut override applied".to_owned());
+            }
+            view_state.active_modal = None;
+        }
+        SettingsEvent::ShortcutsResetDefaultRequested => {
+            view_state.active_modal = Some("shortcuts_reset_default".to_owned());
+        }
+        SettingsEvent::ShortcutsResetDefaultConfirmed => {
+            let _ = store.update_builtin(BuiltinModuleId::Shortcuts, |b| {
+                b.shortcuts.custom_bindings.clear();
+            });
+            for entry in &mut view_state.shortcuts_runtime.entries {
+                entry.effective_bindings = entry.default_bindings.clone();
+                entry.overridden = false;
+                entry.conflict_with.clear();
+            }
+            view_state.shortcuts_runtime.pending_conflict = None;
+            view_state.shortcuts_runtime.recording_command_id = None;
+            view_state.shortcuts_runtime.last_status_message =
+                Some("Shortcuts restored to default bindings".to_owned());
+            view_state.active_modal = None;
+        }
+        SettingsEvent::ShortcutsImportJsonRequested(_)
+        | SettingsEvent::ShortcutsExportMarkdownRequested
+        | SettingsEvent::DiagnosticsOpenLogDirRequested
+        | SettingsEvent::DiagnosticsOpenDevToolsRequested
+        | SettingsEvent::DiagnosticsExportBundleRequested
+        | SettingsEvent::McpRotateTokenRequested
+        | SettingsEvent::SystemReopenWelcomeRequested => {}
+        SettingsEvent::DiagnosticsChanged(section) => {
+            let next = section.clone();
+            let _ = store.update_builtin(BuiltinModuleId::Diagnostics, |b| {
+                b.diagnostics = next;
+            });
+        }
+        SettingsEvent::McpChanged(section) => {
+            let mut next = section.clone();
+            // 高危权限与远程暴露只能通过二次确认事件开启，此处防御性保持当前状态避免绕过确认。
+            if !store.builtin().mcp.ui_control_enabled {
+                next.ui_control_enabled = false;
+            }
+            if store.builtin().mcp.transport != McpTransportMode::CrossDeviceHttp
+                && next.transport == McpTransportMode::CrossDeviceHttp
+            {
+                next.transport = store.builtin().mcp.transport;
+            }
+            let _ = store.update_builtin(BuiltinModuleId::Mcp, |b| {
+                b.mcp = next;
+            });
+        }
+        SettingsEvent::McpEnableUiControlRequested => {
+            view_state.active_modal = Some("mcp_enable_ui_control".to_owned());
+        }
+        SettingsEvent::McpEnableUiControlConfirmed => {
+            let _ = store.update_builtin(BuiltinModuleId::Mcp, |b| {
+                b.mcp.ui_control_enabled = true;
+            });
+            view_state.mcp_runtime.last_status_message =
+                Some("UI control capability enabled".to_owned());
+            view_state.active_modal = None;
+        }
+        SettingsEvent::McpEnableRemoteExposureRequested => {
+            view_state.active_modal = Some("mcp_enable_remote_exposure".to_owned());
+        }
+        SettingsEvent::McpEnableRemoteExposureConfirmed => {
+            let _ = store.update_builtin(BuiltinModuleId::Mcp, |b| {
+                b.mcp.transport = McpTransportMode::CrossDeviceHttp;
+                b.mcp.require_token_on_loopback = true;
+            });
+            view_state.mcp_runtime.last_status_message =
+                Some("Cross-device HTTP transport enabled".to_owned());
+            view_state.active_modal = None;
+        }
+        SettingsEvent::SystemAndPermissionsChanged(section) => {
+            let next = section.clone();
+            let _ = store.update_builtin(BuiltinModuleId::SystemAndPermissions, |b| {
+                b.system_and_permissions = next;
+            });
+        }
+        SettingsEvent::SystemPermissionToggled {
+            permission_id,
+            granted,
+        } => {
+            let pid = permission_id.clone();
+            let g = *granted;
+            let _ = store.update_builtin(BuiltinModuleId::SystemAndPermissions, |b| {
+                b.system_and_permissions.granted_permissions.insert(pid, g);
+            });
+            if let Some(perm) = view_state
+                .system_integration_runtime
+                .permissions
+                .iter_mut()
+                .find(|p| p.id == *permission_id)
+            {
+                perm.granted = *granted;
+            }
         }
     }
 }
 
-/// 将 [`SettingsState`] 中的主题、强调色、窗口后景材质与效果强度、界面缩放、动效速度、
+/// 将 [`SettingsStore`] 中的主题、强调色、窗口后景材质与效果强度、界面缩放、动效速度、
 /// 减弱动态效果与平滑滚动统一同步到 [`unbound_app::AppContext`]，作为框架级标准同步入口。
 pub fn apply_settings_to_context(
-    state: &SettingsState,
+    store: &SettingsStore,
     ctx: &mut unbound_app::AppContext,
     system_dark: bool,
     system_accent: Option<unbound_math::Color>,
 ) {
-    ctx.follow_system_theme = state.appearance.theme == ThemePreference::System;
-    ctx.theme = state.effective_theme_kind(system_dark);
-    match state.appearance.accent_mode {
+    let theme_pref = store_theme_preference(store);
+    ctx.follow_system_theme = theme_pref == ThemePreference::System;
+    ctx.theme = store_effective_theme_kind(store, system_dark);
+    match store_accent_mode(store) {
         AccentMode::System => {
             ctx.set_system_accent(system_accent);
         }
@@ -885,29 +1910,30 @@ pub fn apply_settings_to_context(
             ctx.set_system_accent(Some(unbound_math::Color::from_hex(rgb & 0x00FF_FFFF)));
         }
     }
-    // 遵循 ADR-0085 与 ADR-0091：不从用户外观设置写入只读 OS `transparency_enabled` 闸门，
-    // 通过统一纯函数解析运行期有效窗口后景（非 FollowDesktop 时挂起为 None 且不篡改持久化偏好）。
-    let target_backdrop = state.effective_window_backdrop(ctx.theme, ctx.transparency_enabled());
-    ctx.set_surface_style(state.appearance.surface_style);
-    ctx.set_corner_settings(state.appearance.corner);
-    ctx.set_tab_sizing(state.appearance.tab_sizing);
-    ctx.set_outline_settings(state.appearance.outline_focus.to_theme_outline());
-    ctx.set_focus_visual_policy(
-        state
-            .appearance
-            .outline_focus
-            .effective_focus_visual_policy(),
-    );
+    let target_backdrop =
+        store_effective_window_backdrop(store, ctx.theme, ctx.transparency_enabled());
+    ctx.set_surface_style(store_surface_style(store));
+    ctx.set_corner_settings(store_corner_settings(store));
+    ctx.set_tab_sizing(store_tab_sizing(store));
+    let outline_focus = store_outline_focus_settings(store);
+    ctx.set_outline_settings(outline_focus.to_theme_outline());
+    ctx.set_focus_visual_policy(outline_focus.effective_focus_visual_policy());
     ctx.set_backdrop(Some(target_backdrop));
-    ctx.set_backdrop_strength(state.appearance.effective_backdrop_strength());
-    let _ = ctx.set_ui_scale(state.display.clamped_ui_scale());
-    ctx.set_ui_font_family(state.display.font.ui_font_family.clone());
-    ctx.set_mono_font_family(state.display.font.mono_font_family.clone());
-    let _ = ctx.set_font_scale(state.display.font.clamped_scale());
-    ctx.set_frame_pacing_config(state.display.sanitized_frame_pacing());
-    ctx.apply_motion_settings(&state.motion);
-    ctx.apply_loading_feedback_settings(&state.prompts_and_behavior.loading_feedback);
-    ctx.set_single_click_cooldown_ms(state.prompts_and_behavior.single_click_cooldown_ms);
-    ctx.set_devtools_policy(state.prompts_and_behavior.devtools_policy);
-    let _ = ctx.set_date_time_format_settings(state.language.date_time);
+    ctx.set_backdrop_strength(store_effective_backdrop_strength(store));
+    let _ = ctx.set_ui_scale(store_clamped_ui_scale(store));
+    let font = store_font_settings(store);
+    ctx.set_ui_font_family(font.ui_font_family.clone());
+    ctx.set_mono_font_family(font.mono_font_family.clone());
+    let _ = ctx.set_font_scale(font.clamped_scale());
+    ctx.set_frame_pacing_config(store_frame_pacing_config(store));
+    ctx.apply_motion_settings(&store_motion_settings(store));
+    ctx.apply_loading_feedback_settings(&store_loading_feedback(store));
+    ctx.set_single_click_cooldown_ms(
+        store
+            .builtin()
+            .prompts_and_behavior
+            .single_click_cooldown_ms,
+    );
+    ctx.set_devtools_policy(store_devtools_policy(store));
+    let _ = ctx.set_date_time_format_settings(store_date_time_format_settings(store));
 }

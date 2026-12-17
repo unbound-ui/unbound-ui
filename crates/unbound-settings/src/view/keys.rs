@@ -1,0 +1,793 @@
+//! 设置视图确定性动作键、预设档位与颜色十六进制解析工具。
+
+use unbound_app::{const_fnv1a_hash, mix_key};
+use unbound_gpu::PresentSyncMode;
+use unbound_math::Color;
+use unbound_platform::{FrameRateCap, InteractiveFrameRateCap};
+use unbound_theme::AccentBrand;
+use unbound_widgets::{ButtonDesc, ButtonSize, ButtonVariant};
+
+use crate::module::BuiltinSettingsModule;
+
+/// 确定性动作键高 16 位魔数标记，避免与业务应用自定义节点键碰撞。
+pub(crate) const ACTION_TAG_MASK: u64 = 0xFFFF_0000_0000_0000;
+pub(crate) const ACTION_TAG: u64 = 0x5E77_0000_0000_0000;
+
+/// 动作分类码（位于高 32 位的低 16 位）。
+pub(crate) const KIND_NAV_MODULE: u16 = 0x0001;
+pub(crate) const KIND_SEARCH_HIT: u16 = 0x0002;
+pub(crate) const KIND_NAV_BACK: u16 = 0x0003;
+pub(crate) const KIND_THEME_PREF: u16 = 0x0010;
+pub(crate) const KIND_BACKDROP: u16 = 0x0012;
+pub(crate) const KIND_SURFACE_STYLE: u16 = 0x0019;
+pub(crate) const KIND_OUTLINE_WIDTH_PRESET: u16 = 0x001A;
+pub(crate) const KIND_OUTLINE_GAP_PRESET: u16 = 0x001B;
+pub(crate) const KIND_ACCENT_SYSTEM: u16 = 0x0013;
+pub(crate) const KIND_ACCENT_BRAND: u16 = 0x0014;
+pub(crate) const KIND_ACCENT_PALETTE: u16 = 0x0015;
+pub(crate) const KIND_ACCENT_RECENT: u16 = 0x0016;
+pub(crate) const KIND_ACCENT_HEX_APPLY: u16 = 0x0017;
+pub(crate) const KIND_TITLE_BAR_ACCENT: u16 = 0x0018;
+pub(crate) const KIND_BG_MODE: u16 = 0x0020;
+pub(crate) const KIND_BG_BROWSE_PICTURE: u16 = 0x0021;
+pub(crate) const KIND_BG_RECENT_PICTURE: u16 = 0x0022;
+pub(crate) const KIND_BG_FIT: u16 = 0x0023;
+pub(crate) const KIND_BG_OPACITY_PRESET: u16 = 0x0024;
+pub(crate) const KIND_BG_SCRIM_PRESET: u16 = 0x0025;
+pub(crate) const KIND_BG_SOLID_PALETTE: u16 = 0x0026;
+pub(crate) const KIND_BG_SOLID_HEX_APPLY: u16 = 0x0027;
+pub(crate) const KIND_BG_BROWSE_FOLDER: u16 = 0x0028;
+pub(crate) const KIND_BG_SLIDESHOW_INTERVAL: u16 = 0x0029;
+pub(crate) const KIND_BG_SLIDESHOW_SHUFFLE: u16 = 0x002A;
+pub(crate) const KIND_BG_BROWSE_VIDEO: u16 = 0x002B;
+pub(crate) const KIND_BG_BLUR_PRESET: u16 = 0x002C;
+pub(crate) const KIND_UI_SCALE_STEP: u16 = 0x0030;
+pub(crate) const KIND_UI_SCALE_PRESET: u16 = 0x0031;
+pub(crate) const KIND_UI_FONT_PRESET: u16 = 0x0032;
+pub(crate) const KIND_MONO_FONT_PRESET: u16 = 0x0033;
+pub(crate) const KIND_FONT_SCALE_PRESET: u16 = 0x0034;
+pub(crate) const KIND_LOW_LATENCY_INTERACTION: u16 = 0x0035;
+pub(crate) const KIND_LOCALE_SELECT: u16 = 0x0040;
+pub(crate) const KIND_ANIM_SPEED_PRESET: u16 = 0x0050;
+pub(crate) const KIND_REDUCED_MOTION: u16 = 0x0051;
+pub(crate) const KIND_ANIMATIONS_MASTER: u16 = 0x0052;
+pub(crate) const KIND_MOTION_CATEGORY_TOGGLE: u16 = 0x0053;
+pub(crate) const KIND_RESET_MODULE: u16 = 0x0060;
+pub(crate) const KIND_RESET_ALL: u16 = 0x0061;
+pub(crate) const KIND_INPUT_FIELD: u16 = 0x0070;
+pub(crate) const KIND_UPDATE_CHECK: u16 = 0x0080;
+pub(crate) const KIND_UPDATE_DOWNLOAD: u16 = 0x0081;
+pub(crate) const KIND_UPDATE_CANCEL: u16 = 0x0082;
+pub(crate) const KIND_UPDATE_RESTART: u16 = 0x0083;
+pub(crate) const KIND_UPDATE_AUTO_CHECK: u16 = 0x0084;
+pub(crate) const KIND_UPDATE_APPLY_ON_EXIT: u16 = 0x0085;
+pub(crate) const KIND_UPDATE_OPEN_NETWORK: u16 = 0x0086;
+pub(crate) const KIND_UPDATE_PAUSE: u16 = 0x0087;
+pub(crate) const KIND_UPDATE_RESUME: u16 = 0x0088;
+pub(crate) const KIND_UPDATE_COPY_LINK: u16 = 0x0089;
+pub(crate) const KIND_UPDATE_OPEN_LINK: u16 = 0x008A;
+pub(crate) const KIND_UPDATE_INSTALL_LOCAL_PACKAGE: u16 = 0x008B;
+pub(crate) const KIND_NETWORK_SAVE: u16 = 0x0090;
+pub(crate) const KIND_NETWORK_DISCARD: u16 = 0x0091;
+pub(crate) const KIND_NETWORK_IMPORT: u16 = 0x0092;
+pub(crate) const KIND_NETWORK_EXPORT: u16 = 0x0093;
+pub(crate) const KIND_NETWORK_DETECT_PROXY: u16 = 0x0094;
+pub(crate) const KIND_NETWORK_TEST_CONN: u16 = 0x0095;
+pub(crate) const KIND_NETWORK_PROBE_ALL: u16 = 0x0096;
+pub(crate) const KIND_NETWORK_SORT_LATENCY: u16 = 0x0097;
+pub(crate) const KIND_NETWORK_ADD_SKELETON: u16 = 0x0098;
+pub(crate) const KIND_NETWORK_APPLY_PROXY_TEXT: u16 = 0x0099;
+pub(crate) const KIND_NETWORK_RESTORE_BUILTIN_MIRRORS: u16 = 0x009A;
+pub(crate) const KIND_MIRROR_TOGGLE_ENABLED: u16 = 0x00A0;
+pub(crate) const KIND_MIRROR_TOGGLE_MODE: u16 = 0x00A1;
+pub(crate) const KIND_MIRROR_TOGGLE_BYPASS: u16 = 0x00A4;
+pub(crate) const KIND_MIRROR_TOGGLE_FALLBACK: u16 = 0x00A5;
+pub(crate) const KIND_MIRROR_PROBE_ONE: u16 = 0x00A6;
+pub(crate) const KIND_MIRROR_REMOVE: u16 = 0x00A7;
+pub(crate) const KIND_MIRROR_TOGGLE_EXPANDED: u16 = 0x00A8;
+pub(crate) const KIND_MIRROR_UNDO_REMOVE: u16 = 0x00A9;
+pub(crate) const KIND_MIRROR_RULE_NAME_INPUT: u16 = 0x00AA;
+pub(crate) const KIND_MIRROR_RULE_HOSTS_INPUT: u16 = 0x00AB;
+pub(crate) const KIND_MIRROR_RULE_TARGET_INPUT: u16 = 0x00AC;
+pub(crate) const KIND_MIRROR_TOGGLE_EXPANDED_ID: u16 = 0x00AD;
+pub(crate) const KIND_MIRROR_RULE_MODE_SELECT_ID: u16 = 0x00AE;
+pub(crate) const KIND_PROMPT_DECISION_CLEAR_ONE: u16 = 0x00B0;
+pub(crate) const KIND_PROMPT_DECISION_CLEAR_ALL: u16 = 0x00B1;
+pub(crate) const KIND_DEVTOOLS_OPEN: u16 = 0x00B2;
+pub(crate) const KIND_INSTALL_ARTIFACT_REFRESH: u16 = 0x00C0;
+pub(crate) const KIND_INSTALL_ARTIFACT_TOGGLE: u16 = 0x00C1;
+pub(crate) const KIND_INSTALL_ARTIFACT_REPAIR: u16 = 0x00C2;
+pub(crate) const KIND_INSTALL_ARTIFACT_APPLY_BATCH: u16 = 0x00C3;
+pub(crate) const KIND_INSTALL_ARTIFACT_DISCARD_PENDING: u16 = 0x00C4;
+pub(crate) const KIND_DECLARATIVE_TOGGLE: u16 = 0x00D0;
+pub(crate) const KIND_DECLARATIVE_RESET_ITEM: u16 = 0x00D1;
+pub(crate) const KIND_DECLARATIVE_NUMBER_DEC: u16 = 0x00D2;
+pub(crate) const KIND_DECLARATIVE_NUMBER_INC: u16 = 0x00D3;
+pub(crate) const KIND_DECLARATIVE_EXPANDER: u16 = 0x00D4;
+pub(crate) const KIND_DECLARATIVE_CONTROL: u16 = 0x00D5;
+pub(crate) const KIND_DECLARATIVE_ACTION: u16 = 0x00D6;
+pub(crate) const KIND_HEADER_ACTION: u16 = 0x00E0;
+pub(crate) const KIND_SOFT_RESTART: u16 = 0x00E1;
+pub(crate) const KIND_MODAL_ACTION: u16 = 0x00E2;
+
+/// 全局搜索输入框确定性节点键。
+pub const SETTINGS_SEARCH_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 1);
+/// 自定义强调色 Hex 输入框确定性节点键。
+pub const SETTINGS_ACCENT_HEX_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 2);
+/// 纯色背景 Hex 输入框确定性节点键。
+pub const SETTINGS_BG_HEX_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 3);
+/// 手动代理主机输入框确定性节点键。
+pub const SETTINGS_PROXY_HOST_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 4);
+/// 手动代理端口输入框确定性节点键。
+pub const SETTINGS_PROXY_PORT_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 5);
+/// 代理绕过列表输入框确定性节点键。
+pub const SETTINGS_PROXY_BYPASS_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 6);
+/// 自定义强调色拾色器（2D 色盘 + 色相滑块）确定性节点键。
+pub const SETTINGS_ACCENT_COLOR_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 7);
+/// 本地离线安装包路径选择器（`PathPickerDesc`）确定性节点键。
+pub const SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 8);
+/// 本地离线安装包可选 SHA-256 输入框确定性节点键。
+pub const SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 9);
+/// 圆角系统自定义连续曲率滑块（`1.0..=10.0`）确定性节点键。
+pub const SETTINGS_SLIDER_CORNER_N_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 10);
+/// 自定义单图背景路径选择器（`PathPickerDesc`）确定性节点键。
+pub const SETTINGS_BG_PICTURE_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 11);
+/// 自定义幻灯片背景目录选择器（`PathPickerDesc`）确定性节点键。
+pub const SETTINGS_BG_SLIDESHOW_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 12);
+/// 自定义动态视频背景路径选择器（`PathPickerDesc`）确定性节点键。
+pub const SETTINGS_BG_VIDEO_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 13);
+/// 窗口后景效果强度滑块（`0.0..=1.0`，步进 `0.01`）确定性节点键。
+pub const SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 14);
+/// 圆角系统大尺寸超椭圆实时预览画布（`CornerPreviewDesc`）确定性节点键。
+pub const SETTINGS_CORNER_PREVIEW_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 15);
+/// 圆角系统展开体双栏改上下堆叠的响应式内容区宽度断点（逻辑像素）。
+pub(crate) const CORNER_PREVIEW_STACK_BREAKPOINT: f32 = 640.0;
+/// 全局搜索联想 `InputDropdown` 浮层确定性节点键。
+pub const SETTINGS_SEARCH_DROPDOWN_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 16);
+/// 全页搜索模式下侧栏搜索命中计数徽标确定性节点键。
+pub const SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 17);
+/// 外框与焦点主宽度连续步进滑块（`1.0..=4.0px`）确定性节点键。
+pub const SETTINGS_SLIDER_OUTLINE_WIDTH_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 18);
+/// 外框与焦点外扩贴合间距连续步进滑块（`0.0..=4.0px`）确定性节点键。
+pub const SETTINGS_SLIDER_OUTLINE_GAP_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 19);
+/// 全局加载占位延迟滑块（`0..=1000ms`，步进 `50ms`）确定性节点键。
+pub const SETTINGS_SLIDER_LOADING_DELAY_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 20);
+/// 固定标签宽度滑块（`100.0..=280.0dp`，步进 `10dp`）确定性节点键。
+pub const SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 21);
+/// 固定标签宽度滑块 UI 步进（逻辑像素）。
+pub const TAB_FIXED_WIDTH_UI_STEP_DP: f32 = 10.0;
+/// 内置设置中心「加载占位延迟」控件 UI 上限（毫秒）。
+pub const MAX_LOADING_DELAY_UI_MS: u32 = 1000;
+/// 内置设置中心「加载占位延迟」控件 UI 步进（毫秒）。
+pub const LOADING_DELAY_UI_STEP_MS: u32 = 50;
+/// 标准 Win11 面包屑页头（`ViewBuilder::win11_breadcrumb_header`）确定性节点键。
+pub const SETTINGS_BREADCRUMB_HEADER_KEY: u64 = encode_action_key(KIND_NAV_BACK, 1);
+/// 设置内容区页面转场容器确定性节点键（兼容保留，内容区现由 `content_transition_host` 托管）。
+pub const SETTINGS_PAGE_TRANSITION_KEY: u64 = encode_action_key(KIND_NAV_BACK, 2);
+
+/// 折叠卡片与 Win11 下拉选择框确定性节点键。
+pub(crate) const KIND_SELECT_DROPDOWN: u16 = 0x0071;
+pub(crate) const KIND_EXPANDER_TOGGLE: u16 = 0x0072;
+
+/// 应用主题下拉选择框确定性键（保留历史兼容解码）。
+pub const SETTINGS_SELECT_THEME_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 1 << 16);
+/// 外观模块 4 卡片主题选择器：深色主题预览卡确定性键。
+pub const SETTINGS_THEME_CARD_DARK_KEY: u64 = encode_action_key(KIND_THEME_PREF, 2);
+/// 外观模块 4 卡片主题选择器：浅色主题预览卡确定性键。
+pub const SETTINGS_THEME_CARD_LIGHT_KEY: u64 = encode_action_key(KIND_THEME_PREF, 1);
+/// 外观模块 4 卡片主题选择器：高对比主题预览卡确定性键。
+pub const SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY: u64 = encode_action_key(KIND_THEME_PREF, 3);
+/// 外观模块 4 卡片主题选择器：跟随系统（三拼）主题预览卡确定性键。
+pub const SETTINGS_THEME_CARD_SYSTEM_KEY: u64 = encode_action_key(KIND_THEME_PREF, 0);
+/// 窗口后景材质下拉选择框确定性键。
+pub const SETTINGS_SELECT_BACKDROP_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 2 << 16);
+/// 强调色模式（跟随系统/手动）下拉选择框确定性键。
+pub const SETTINGS_SELECT_ACCENT_MODE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 3 << 16);
+/// 背景模式下拉选择框确定性键。
+pub const SETTINGS_SELECT_BG_MODE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 4 << 16);
+/// 背景图片契合方式下拉选择框确定性键。
+pub const SETTINGS_SELECT_BG_FIT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 5 << 16);
+/// 背景不透明度下拉选择框确定性键。
+pub const SETTINGS_SELECT_BG_OPACITY_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 6 << 16);
+/// 前景可读性薄纱下拉选择框确定性键。
+pub const SETTINGS_SELECT_BG_SCRIM_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 7 << 16);
+/// 幻灯片切换频率下拉选择框确定性键。
+pub const SETTINGS_SELECT_SLIDESHOW_INTERVAL_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 8 << 16);
+/// 界面缩放下拉选择框确定性键。
+pub const SETTINGS_SELECT_UI_SCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 9 << 16);
+/// 界面字体族下拉选择框确定性键。
+pub const SETTINGS_SELECT_UI_FONT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 10 << 16);
+/// 等宽字体族下拉选择框确定性键。
+pub const SETTINGS_SELECT_MONO_FONT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 11 << 16);
+/// 文字缩放下拉选择框确定性键。
+pub const SETTINGS_SELECT_FONT_SCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 12 << 16);
+/// 显示语言下拉选择框确定性键。
+pub const SETTINGS_SELECT_LOCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 13 << 16);
+/// 动画速度下拉选择框确定性键。
+pub const SETTINGS_SELECT_ANIM_SPEED_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 14 << 16);
+/// 减弱动态效果下拉选择框确定性键。
+pub const SETTINGS_SELECT_REDUCED_MOTION_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 15 << 16);
+/// 网络档案来源下拉选择框确定性键。
+pub const SETTINGS_SELECT_NETWORK_PROFILE_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 16 << 16);
+/// 代理模式下拉选择框确定性键。
+pub const SETTINGS_SELECT_PROXY_MODE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 17 << 16);
+/// 手动代理协议下拉选择框确定性键。
+pub const SETTINGS_SELECT_PROXY_PROTOCOL_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 18 << 16);
+/// 网络请求超时下拉选择框确定性键。
+pub const SETTINGS_SELECT_NETWORK_TIMEOUT_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 19 << 16);
+/// 应用更新发布通道下拉选择框确定性键。
+pub const SETTINGS_SELECT_UPDATE_CHANNEL_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 20 << 16);
+/// 表面材质风格下拉选择框确定性键。
+pub const SETTINGS_SELECT_SURFACE_STYLE_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 22 << 16);
+/// 自定义媒体背景模糊强度下拉选择框确定性键。
+pub const SETTINGS_SELECT_BG_BLUR_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 23 << 16);
+/// 关闭主窗口行为下拉选择框确定性键（直连 `PROMPT_ID_WINDOW_CLOSE` 单一真相源）。
+pub const SETTINGS_SELECT_WINDOW_CLOSE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 24 << 16);
+/// UI 调试工具（DevTools）策略下拉选择框确定性键。
+pub const SETTINGS_SELECT_DEVTOOLS_POLICY_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 25 << 16);
+/// 圆角系统曲率预设下拉选择框确定性键。
+pub const SETTINGS_SELECT_CORNER_PRESET_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 26 << 16);
+/// 圆角系统尺度下拉选择框确定性键。
+pub const SETTINGS_SELECT_CORNER_SCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 27 << 16);
+/// 镜像路由策略下拉选择框确定性键。
+pub const SETTINGS_SELECT_MIRROR_ROUTING_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 28 << 16);
+/// 多源/多版本镜像预设下拉选择框确定性键。
+pub const SETTINGS_SELECT_MIRROR_PRESET_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 29 << 16);
+/// 焦点环显示策略下拉选择框确定性键（`Auto` 仅键盘触发 / `Always` 始终显示）。
+pub const SETTINGS_SELECT_FOCUS_POLICY_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 35 << 16);
+/// 日期与时间区域格式策略下拉选择框确定性键。
+pub const SETTINGS_SELECT_DATE_TIME_REGION_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 36 << 16);
+/// 日期显示格式预设下拉选择框确定性键。
+pub const SETTINGS_SELECT_DATE_FORMAT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 37 << 16);
+/// 时间 12/24 小时制下拉选择框确定性键。
+pub const SETTINGS_SELECT_CLOCK_FORMAT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 38 << 16);
+/// 时间秒数显示偏好下拉选择框确定性键。
+pub const SETTINGS_SELECT_SECONDS_DISPLAY_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 39 << 16);
+/// 标签宽度模式（自适应 / 固定宽度）下拉选择框确定性键。
+pub const SETTINGS_SELECT_TAB_WIDTH_MODE_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 40 << 16);
+/// 常规与动画帧率上限下拉选择框确定性键（ADR-0136）。
+pub const SETTINGS_SELECT_BASE_FRAME_CAP_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 41 << 16);
+/// 主动交互频率上限下拉选择框确定性键（ADR-0136）。
+pub const SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 42 << 16);
+/// 呈现同步模式下拉选择框确定性键（ADR-0136）。
+pub const SETTINGS_SELECT_PRESENT_SYNC_MODE_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 43 << 16);
+/// 后台失焦降帧策略下拉选择框确定性键（ADR-0136）。
+pub const SETTINGS_SELECT_UNFOCUSED_IDLE_FPS_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 44 << 16);
+/// URL 镜像重写规则正交可重排容器确定性节点键。
+pub const SETTINGS_MIRROR_RULES_LIST_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 100);
+/// 撤销删除最后一条镜像规则按钮确定性键。
+pub const SETTINGS_MIRROR_UNDO_REMOVE_KEY: u64 = encode_action_key(KIND_MIRROR_UNDO_REMOVE, 0);
+/// 清空全部通用弹窗决策按钮确定性键（所见即所清，不含 `DedicatedControl` 项）。
+pub const SETTINGS_PROMPT_CLEAR_ALL_KEY: u64 = encode_action_key(KIND_PROMPT_DECISION_CLEAR_ALL, 0);
+/// UI 调试工具「打开 (F12)」按钮确定性键。
+pub const SETTINGS_DEVTOOLS_OPEN_KEY: u64 = encode_action_key(KIND_DEVTOOLS_OPEN, 0);
+/// 「安装」模块顶部「重新检查」按钮稳定节点键。
+pub const SETTINGS_INSTALL_ARTIFACT_REFRESH_KEY: u64 =
+    encode_action_key(KIND_INSTALL_ARTIFACT_REFRESH, 0);
+/// 「安装」模块 Windows `PerMachine` 批量提交「应用更改」按钮稳定节点键。
+pub const SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY: u64 =
+    encode_action_key(KIND_INSTALL_ARTIFACT_APPLY_BATCH, 0);
+/// 「安装」模块 Windows `PerMachine` 暂存草稿「放弃更改」按钮稳定节点键。
+pub const SETTINGS_INSTALL_ARTIFACT_DISCARD_PENDING_KEY: u64 =
+    encode_action_key(KIND_INSTALL_ARTIFACT_DISCARD_PENDING, 0);
+
+/// 生成指定安装产物行对应的开关切换动作键（按 `state.install_artifacts.artifacts` 下标稳定编码）。
+#[must_use]
+pub const fn settings_install_artifact_toggle_key(idx: usize) -> u64 {
+    encode_action_key(KIND_INSTALL_ARTIFACT_TOGGLE, idx as u32)
+}
+
+/// 生成指定安装产物行对应的「修复」按钮动作键（按 `state.install_artifacts.artifacts` 下标稳定编码）。
+#[must_use]
+pub const fn settings_install_artifact_repair_key(idx: usize) -> u64 {
+    encode_action_key(KIND_INSTALL_ARTIFACT_REPAIR, idx as u32)
+}
+
+/// 派生「已记忆弹窗决策」通用列表第 `row_idx` 行 `Select` 下拉选择框的确定性键。
+#[must_use]
+pub const fn settings_prompt_decision_select_key(row_idx: usize) -> u64 {
+    encode_action_key(KIND_SELECT_DROPDOWN, (100_u32 + (row_idx as u32)) << 16)
+}
+
+/// 派生「已记忆弹窗决策」通用列表第 `row_idx` 行单条清除按钮的确定性键（用于未注册残留旧键）。
+#[must_use]
+pub const fn settings_prompt_decision_clear_key(row_idx: usize) -> u64 {
+    encode_action_key(KIND_PROMPT_DECISION_CLEAR_ONE, row_idx as u32)
+}
+/// 强调色折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_ACCENT_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 1);
+pub(crate) const KIND_NAV_DRAWER: u16 = 0x0073;
+/// 窄窗口导航汉堡菜单按钮确定性键。
+pub const SETTINGS_NAV_DRAWER_TOGGLE_KEY: u64 = encode_action_key(KIND_NAV_DRAWER, 1);
+/// 窄窗口导航抽屉遮罩层确定性键。
+pub const SETTINGS_NAV_DRAWER_SCRIM_KEY: u64 = encode_action_key(KIND_NAV_DRAWER, 2);
+/// 更新变更日志折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_RELEASE_NOTES_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 2);
+/// 更新手动下载引导折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 3);
+/// 更新「从本地安装包更新」折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 4);
+/// 圆角系统折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_CORNER_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 5);
+/// 外观「动画」折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_ANIMATIONS_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 6);
+/// 外观「外框与焦点」折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 7);
+/// 显示「帧率与呈现调度」折叠卡片展开/收起触发键（ADR-0136）。
+pub const SETTINGS_EXPANDER_FRAME_PACING_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 8);
+/// 显示「主动交互低延迟加速」开关确定性键（ADR-0136）。
+pub const SETTINGS_SWITCH_LOW_LATENCY_INTERACTION_KEY: u64 =
+    encode_action_key(KIND_LOW_LATENCY_INTERACTION, 0);
+/// 外观「动画」折叠卡头总开关确定性键。
+pub const SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY: u64 = encode_action_key(KIND_ANIMATIONS_MASTER, 0);
+
+/// 派生五分类动效独立速度 `Select` 下拉选择框的确定性键。
+#[must_use]
+pub const fn settings_motion_category_speed_key(category: unbound_anim::MotionCategory) -> u64 {
+    encode_action_key(
+        KIND_SELECT_DROPDOWN,
+        (30_u32 + (category.index() as u32)) << 16,
+    )
+}
+
+/// 派生五分类动效独立开关 `ToggleSwitch` 的确定性键。
+#[must_use]
+pub const fn settings_motion_category_toggle_key(category: unbound_anim::MotionCategory) -> u64 {
+    encode_action_key(KIND_MOTION_CATEGORY_TOGGLE, category.index() as u32)
+}
+
+/// 计算指定索引 URL 镜像重写规则折叠卡的确定性节点键。
+#[must_use]
+pub const fn settings_mirror_rule_expander_key(idx: usize) -> u64 {
+    encode_action_key(KIND_MIRROR_TOGGLE_EXPANDED, idx as u32)
+}
+
+/// 根据镜像规则稳定 `id` 派生 64 位确定性哈希键（用于可重排容器稳定锚定与跟焦）。
+#[must_use]
+pub fn mirror_rule_key_hash(rule_id: &str) -> u64 {
+    let trimmed = rule_id.trim();
+    mix_key(const_fnv1a_hash(trimmed, 0, 0), 0x4D49_5252)
+}
+
+/// 根据镜像规则稳定 `id` 计算折叠卡触发器的确定性节点键。
+#[must_use]
+pub fn settings_mirror_rule_expander_key_for_id(rule_id: &str) -> u64 {
+    let h = (mirror_rule_key_hash(rule_id) & 0xFFFF_FFFF) as u32;
+    encode_action_key(KIND_MIRROR_TOGGLE_EXPANDED_ID, h)
+}
+
+/// 根据镜像规则稳定 `id` 计算规则名称 `TextInput` 的确定性节点键。
+#[must_use]
+pub fn settings_mirror_rule_name_input_key(rule_id: &str) -> u64 {
+    let h = (mirror_rule_key_hash(rule_id) & 0xFFFF_FFFF) as u32;
+    encode_action_key(KIND_MIRROR_RULE_NAME_INPUT, h)
+}
+
+/// 根据镜像规则稳定 `id` 计算匹配域名 `TextInput` 的确定性节点键。
+#[must_use]
+pub fn settings_mirror_rule_hosts_input_key(rule_id: &str) -> u64 {
+    let h = (mirror_rule_key_hash(rule_id) & 0xFFFF_FFFF) as u32;
+    encode_action_key(KIND_MIRROR_RULE_HOSTS_INPUT, h)
+}
+
+/// 根据镜像规则稳定 `id` 计算目标地址/路径模板 `TextInput` 的确定性节点键。
+#[must_use]
+pub fn settings_mirror_rule_target_input_key(rule_id: &str) -> u64 {
+    let h = (mirror_rule_key_hash(rule_id) & 0xFFFF_FFFF) as u32;
+    encode_action_key(KIND_MIRROR_RULE_TARGET_INPUT, h)
+}
+
+/// 计算指定索引镜像规则重写模式 `Select` 的确定性节点键（兼容旧按索引查询）。
+#[must_use]
+pub const fn settings_mirror_rule_mode_select_key(idx: usize) -> u64 {
+    encode_action_key(KIND_SELECT_DROPDOWN, (200_u32 + (idx as u32)) << 16)
+}
+
+/// 根据镜像规则稳定 `id` 计算重写模式 `Select` 的确定性节点键。
+#[must_use]
+pub fn settings_mirror_rule_mode_select_key_for_id(rule_id: &str) -> u64 {
+    let h = (mirror_rule_key_hash(rule_id) & 0xFFFF_FFFF) as u32;
+    encode_action_key(KIND_MIRROR_RULE_MODE_SELECT_ID, h)
+}
+
+pub(crate) fn parse_mirror_hosts_csv(raw: &str) -> Vec<String> {
+    raw.split([',', ';', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// 生成指定镜像规则在 [`SettingsViewState::expanded_sections`] 中的折叠态标识键。
+#[must_use]
+pub fn mirror_rule_section_key(rule_id: &str, idx: usize) -> String {
+    let trimmed = rule_id.trim();
+    if trimmed.is_empty() {
+        format!("network.mirror.idx-{idx}")
+    } else {
+        format!("network.mirror.{trimmed}")
+    }
+}
+/// 常用网络请求超时预设（秒）。
+pub const NETWORK_TIMEOUT_PRESETS: [u16; 5] = [10, 30, 60, 120, 300];
+
+/// 宽屏默认侧边导航栏宽度（逻辑像素）。
+pub const DEFAULT_SETTINGS_SIDEBAR_WIDTH: f32 = 260.0;
+/// Win11 个性化设置页标题到吸顶实时预览卡的垂直间距（`19px`）。
+pub(crate) const SETTINGS_HERO_TITLE_TO_PREVIEW_GAP: f32 = 19.0;
+/// Win11 个性化设置页可滚动实时预览卡到首张设置卡的垂直间距（`18px`）。
+pub(crate) const SETTINGS_HERO_PREVIEW_TO_CARDS_GAP: f32 = 18.0;
+/// 窄视口（`< 760px`）自动收敛后的侧边导航栏宽度（逻辑像素）。
+pub const NARROW_SETTINGS_SIDEBAR_WIDTH: f32 = 240.0;
+/// 侧边导航栏宽度从 `260px` 自动收敛至 `240px` 的视口宽度断点（逻辑像素）。
+pub const SETTINGS_SIDEBAR_NARROW_WIDTH_BREAKPOINT: f32 = 760.0;
+/// 默认最大搜索联想结果数量。
+pub const DEFAULT_SETTINGS_MAX_SEARCH_RESULTS: usize = 8;
+
+/// 常用 UI 缩放快捷档位（100% 至 300%）。
+pub const UI_SCALE_PRESETS: [f32; 5] = [1.0, 1.25, 1.5, 2.0, 3.0];
+/// Win11 风格界面缩放下拉菜单档位（100% 至 350%，共 9 档，对齐 Windows 11 规范，禁止使用滑块）。
+pub const UI_SCALE_DROPDOWN_PRESETS: [f32; 9] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0, 3.5];
+/// 常用文字缩放倍率档位。
+pub const FONT_SCALE_PRESETS: [f32; 6] = [0.75, 0.9, 1.0, 1.15, 1.25, 1.5];
+/// 常规与动画帧率上限预设档位（ADR-0136）。
+pub const BASE_FRAME_RATE_CAP_PRESETS: [FrameRateCap; 9] = [
+    FrameRateCap::MatchDisplay,
+    FrameRateCap::Fixed(30),
+    FrameRateCap::Fixed(60),
+    FrameRateCap::Fixed(90),
+    FrameRateCap::Fixed(120),
+    FrameRateCap::Fixed(144),
+    FrameRateCap::Fixed(165),
+    FrameRateCap::Fixed(240),
+    FrameRateCap::Unlimited,
+];
+/// 主动交互低延迟频率上限预设档位（ADR-0136）。
+pub const INTERACTIVE_FRAME_RATE_CAP_PRESETS: [InteractiveFrameRateCap; 5] = [
+    InteractiveFrameRateCap::FollowInputWithCap(120),
+    InteractiveFrameRateCap::FollowInputWithCap(240),
+    InteractiveFrameRateCap::FollowInputWithCap(360),
+    InteractiveFrameRateCap::MatchDisplay,
+    InteractiveFrameRateCap::Unlimited,
+];
+/// 呈现同步模式预设档位（ADR-0136）。
+pub const PRESENT_SYNC_MODE_PRESETS: [PresentSyncMode; 3] = [
+    PresentSyncMode::Auto,
+    PresentSyncMode::StrictVSync,
+    PresentSyncMode::LowLatencyTearing,
+];
+/// 后台失焦降帧策略预设档位（`None` 表示不降帧，ADR-0030 / ADR-0136）。
+pub const UNFOCUSED_IDLE_FPS_PRESETS: [Option<u32>; 5] =
+    [None, Some(5), Some(10), Some(15), Some(30)];
+/// 常用动画速度倍率档位（彻底废弃 `0.0x Off`，开关与速度解耦）。
+pub const ANIMATION_SPEED_PRESETS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+/// 外框主宽度快捷预设档位（逻辑像素，受控范围 `1.0..=4.0px`，默认 `2.0px`）。
+pub const OUTLINE_PRIMARY_WIDTH_PRESETS: [f32; 5] = [1.0, 1.5, 2.0, 3.0, 4.0];
+/// 外扩贴合间距快捷预设档位（逻辑像素，受控范围 `0.0..=4.0px`，默认 `0.0px`）。
+pub const OUTLINE_OUTSET_GAP_PRESETS: [f32; 5] = [0.0, 1.0, 2.0, 3.0, 4.0];
+/// 常用背景不透明度档位。
+pub const BG_OPACITY_PRESETS: [f32; 4] = [0.4, 0.6, 0.8, 1.0];
+/// 常用自定义媒体背景模糊强度档位（默认 `0.0` 清晰直出）。
+pub const BG_BLUR_PRESETS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+/// 常用可读性薄纱强度档位。
+pub const BG_SCRIM_PRESETS: [f32; 4] = [0.25, 0.55, 0.75, 0.9];
+/// 幻灯片切换频率预设（秒，对应 1 分钟 / 10 分钟 / 30 分钟 / 1 小时 / 6 小时 / 1 天）。
+pub const SLIDESHOW_INTERVAL_PRESETS: [(u64, &str); 6] = [
+    (60, "1 min"),
+    (600, "10 min"),
+    (1800, "30 min"),
+    (3600, "1 hour"),
+    (21_600, "6 hours"),
+    (86_400, "1 day"),
+];
+/// 常用界面字体族预设（`None` 表示跟随系统默认）。
+pub const UI_FONT_PRESETS: [Option<&str>; 4] = [
+    None,
+    Some("Segoe UI Variable"),
+    Some("Inter"),
+    Some("Noto Sans"),
+];
+/// 常用等宽字体族预设（`None` 表示跟随系统默认）。
+pub const MONO_FONT_PRESETS: [Option<&str>; 4] = [
+    None,
+    Some("Cascadia Code"),
+    Some("JetBrains Mono"),
+    Some("Consolas"),
+];
+
+/// 按分类码与 32 位载荷合成确定性动作键。
+#[must_use]
+pub const fn encode_action_key(kind: u16, payload: u32) -> u64 {
+    ACTION_TAG | ((kind as u64) << 32) | (payload as u64)
+}
+
+/// 拆分确定性动作键；非设置视图命名空间键返回 `None`。
+#[must_use]
+pub const fn decode_action_key(key: u64) -> Option<(u16, u32)> {
+    if (key & ACTION_TAG_MASK) != ACTION_TAG {
+        return None;
+    }
+    let kind = ((key >> 32) & 0xFFFF) as u16;
+    let payload = (key & 0xFFFF_FFFF) as u32;
+    Some((kind, payload))
+}
+
+/// 解析 `#RRGGBB`、`RRGGBB`、`0xRRGGBB` 或 `#RGB` 十六进制颜色文本为 24 位 RGB。
+#[must_use]
+pub fn parse_hex_rgb(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    let hex = trimmed
+        .strip_prefix('#')
+        .or_else(|| trimmed.strip_prefix("0x"))
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    match hex.len() {
+        6 => u32::from_str_radix(hex, 16).ok().map(|v| v & 0x00FF_FFFF),
+        3 => {
+            let mut bytes = [0u8; 3];
+            for (idx, ch) in hex.chars().enumerate() {
+                let digit = ch.to_digit(16)? as u8;
+                bytes[idx] = (digit << 4) | digit;
+            }
+            Some((u32::from(bytes[0]) << 16) | (u32::from(bytes[1]) << 8) | u32::from(bytes[2]))
+        }
+        _ => None,
+    }
+}
+
+/// 将 24 位 RGB 格式化为标准大写 `#RRGGBB` 字符串。
+#[must_use]
+/// 将线性 RGBA 颜色转换为 `0xRRGGBB` 24 位 sRGB 十六进制整数。
+pub(crate) fn color_to_hex_rgb(color: Color) -> u32 {
+    let to_u8 = |v: f32| -> u32 {
+        (unbound_math::color::linear_to_srgb(v.clamp(0.0, 1.0)) * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u32
+    };
+    (to_u8(color.r) << 16) | (to_u8(color.g) << 8) | to_u8(color.b)
+}
+
+pub fn format_hex_rgb(rgb: u32) -> String {
+    format!("#{:06X}", rgb & 0x00FF_FFFF)
+}
+
+pub(crate) fn segment_button(label: impl Into<String>, active: bool) -> ButtonDesc {
+    ButtonDesc::label(label)
+        .variant(if active {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Secondary
+        })
+        .size(ButtonSize::Sm)
+        .selected(active)
+}
+
+/// 返回品牌强调色的英文显示名。
+pub(crate) const fn accent_brand_name(brand: AccentBrand) -> &'static str {
+    match brand {
+        AccentBrand::Blue => "Blue",
+        AccentBrand::Indigo => "Indigo",
+        AccentBrand::Violet => "Violet",
+        AccentBrand::Emerald => "Emerald",
+        AccentBrand::Teal => "Teal",
+        AccentBrand::Amber => "Amber",
+        AccentBrand::Rose => "Rose",
+        AccentBrand::Crimson => "Crimson",
+        AccentBrand::Cyan => "Cyan",
+        AccentBrand::Slate => "Slate",
+    }
+}
+
+/// 返回内置模块在 [`BuiltinSettingsModule::ALL`] 中的稳定索引。
+pub(crate) const fn builtin_module_index(module: BuiltinSettingsModule) -> u32 {
+    match module {
+        BuiltinSettingsModule::Appearance => 0,
+        BuiltinSettingsModule::Background => 1,
+        BuiltinSettingsModule::Display => 2,
+        BuiltinSettingsModule::Language => 3,
+        BuiltinSettingsModule::Workspace => 4,
+        BuiltinSettingsModule::InputAndSearch => 5,
+        BuiltinSettingsModule::Shortcuts => 6,
+        BuiltinSettingsModule::Network => 7,
+        BuiltinSettingsModule::PromptsAndBehavior => 8,
+        BuiltinSettingsModule::Storage => 9,
+        BuiltinSettingsModule::Diagnostics => 10,
+        BuiltinSettingsModule::Mcp => 11,
+        BuiltinSettingsModule::SystemAndPermissions => 12,
+        BuiltinSettingsModule::Installation => 13,
+        BuiltinSettingsModule::Updates => 14,
+    }
+}
+
+/// 查找给定浮点数组中与目标值最接近的索引。
+pub(crate) fn nearest_preset_index(presets: &[f32], current: f32) -> usize {
+    presets
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| (*a - current).abs().total_cmp(&(*b - current).abs()))
+        .map_or(0, |(idx, _)| idx)
+}
+
+/// 内容区固定 Header 右侧：脏态/未保存提示徽章节点键。
+pub const SETTINGS_HEADER_DIRTY_BADGE_KEY: u64 = encode_action_key(KIND_HEADER_ACTION, 1);
+/// 内容区固定 Header 右侧：脱敏导出按钮节点键。
+pub const SETTINGS_HEADER_EXPORT_KEY: u64 = encode_action_key(KIND_HEADER_ACTION, 2);
+/// 内容区固定 Header 右侧：导入配置按钮节点键。
+pub const SETTINGS_HEADER_IMPORT_KEY: u64 = encode_action_key(KIND_HEADER_ACTION, 3);
+/// 内容区固定 Header 右侧：本页重置按钮节点键。
+pub const SETTINGS_HEADER_RESET_PAGE_KEY: u64 = encode_action_key(KIND_HEADER_ACTION, 4);
+/// 内容区固定 Header 右侧：全部重置按钮节点键。
+pub const SETTINGS_HEADER_RESET_ALL_KEY: u64 = encode_action_key(KIND_HEADER_ACTION, 5);
+
+/// `SoftRestart` 三态提交栏：「立即重启」按钮节点键。
+pub const SETTINGS_SOFT_RESTART_NOW_KEY: u64 = encode_action_key(KIND_SOFT_RESTART, 1);
+/// `SoftRestart` 三态提交栏：「稍后」按钮节点键。
+pub const SETTINGS_SOFT_RESTART_LATER_KEY: u64 = encode_action_key(KIND_SOFT_RESTART, 2);
+/// `SoftRestart` 三态提交栏：「撤销更改」按钮节点键。
+pub const SETTINGS_SOFT_RESTART_REVERT_KEY: u64 = encode_action_key(KIND_SOFT_RESTART, 3);
+/// `SoftRestart` 三态提交栏：「关闭已应用提示」按钮节点键。
+pub const SETTINGS_SOFT_RESTART_DISMISS_APPLIED_KEY: u64 = encode_action_key(KIND_SOFT_RESTART, 4);
+
+/// 未知字段首次告警标准弹窗根键。
+pub const SETTINGS_UNKNOWN_FIELDS_DIALOG_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 1);
+/// 未知字段首次告警标准弹窗「保留并继续」确认按钮键。
+pub const SETTINGS_UNKNOWN_FIELDS_ACK_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 2);
+/// 按页/全局重置二次确认标准弹窗根键。
+pub const SETTINGS_RESET_CONFIRM_DIALOG_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 3);
+/// 按页/全局重置二次确认标准弹窗「确认重置」按钮键。
+pub const SETTINGS_RESET_CONFIRM_OK_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 4);
+/// 按页/全局重置二次确认标准弹窗「取消」按钮键。
+pub const SETTINGS_RESET_CONFIRM_CANCEL_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 5);
+
+/// MCP 高危 UI 操控二次确认弹窗根键。
+pub const SETTINGS_MCP_UI_CONTROL_DIALOG_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 10);
+/// MCP 高危 UI 操控二次确认弹窗确认按钮键。
+pub const SETTINGS_MCP_UI_CONTROL_OK_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 11);
+/// MCP 高危 UI 操控二次确认弹窗取消按钮键。
+pub const SETTINGS_MCP_UI_CONTROL_CANCEL_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 12);
+
+/// MCP 跨设备远程暴露二次确认弹窗根键。
+pub const SETTINGS_MCP_REMOTE_DIALOG_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 13);
+/// MCP 跨设备远程暴露二次确认弹窗确认按钮键。
+pub const SETTINGS_MCP_REMOTE_OK_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 14);
+/// MCP 跨设备远程暴露二次确认弹窗取消按钮键。
+pub const SETTINGS_MCP_REMOTE_CANCEL_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 15);
+
+/// 快捷键冲突覆盖二次确认弹窗根键。
+pub const SETTINGS_SHORTCUTS_CONFLICT_DIALOG_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 16);
+/// 快捷键冲突覆盖二次确认弹窗确认按钮键。
+pub const SETTINGS_SHORTCUTS_CONFLICT_OK_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 17);
+/// 快捷键冲突覆盖二次确认弹窗取消按钮键。
+pub const SETTINGS_SHORTCUTS_CONFLICT_CANCEL_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 18);
+
+/// 快捷键恢复默认二次确认弹窗根键。
+pub const SETTINGS_SHORTCUTS_RESET_DIALOG_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 19);
+/// 快捷键恢复默认二次确认弹窗确认按钮键。
+pub const SETTINGS_SHORTCUTS_RESET_OK_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 20);
+/// 快捷键恢复默认二次确认弹窗取消按钮键。
+pub const SETTINGS_SHORTCUTS_RESET_CANCEL_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 21);
+
+/// 存储数据根迁移冲突二次确认弹窗根键。
+pub const SETTINGS_STORAGE_MIGRATION_DIALOG_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 22);
+/// 存储数据根迁移冲突二次确认弹窗确认按钮键。
+pub const SETTINGS_STORAGE_MIGRATION_OK_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 23);
+/// 存储数据根迁移冲突二次确认弹窗取消按钮键。
+pub const SETTINGS_STORAGE_MIGRATION_CANCEL_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 24);
+
+/// 存储缓存目录输入框确定性节点键。
+pub const SETTINGS_STORAGE_CACHE_DIR_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 30);
+/// 存储自定义数据根输入框确定性节点键。
+pub const SETTINGS_STORAGE_CUSTOM_ROOT_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 31);
+/// 快捷键页内搜索输入框确定性节点键。
+pub const SETTINGS_SHORTCUTS_SEARCH_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 32);
+/// MCP 监听地址输入框确定性节点键。
+pub const SETTINGS_MCP_BIND_HOST_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 33);
+/// MCP 监听端口输入框确定性节点键。
+pub const SETTINGS_MCP_PORT_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 34);
+/// MCP Allowed Hosts 输入框确定性节点键。
+pub const SETTINGS_MCP_ALLOWED_HOSTS_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 35);
+/// MCP Allowed Origins 输入框确定性节点键。
+pub const SETTINGS_MCP_ALLOWED_ORIGINS_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 36);
+
+/// 基于声明式设置项或分节标识计算确定性 32 位哈希载荷。
+#[must_use]
+pub fn declarative_setting_hash(setting_id: &str) -> u32 {
+    let h = const_fnv1a_hash(setting_id.trim(), 0xDEC1_A2A7, 0);
+    (h ^ (h >> 32)) as u32
+}
+
+/// 派生声明式设置项卡片容器确定性键（供高亮与 `request_bring_into_view` 滚动定位锚定）。
+#[must_use]
+pub fn declarative_item_card_key(setting_id: &str) -> u64 {
+    mix_key(
+        const_fnv1a_hash(setting_id.trim(), 0xDEC1_CA2D, 0),
+        0x5E77_CA2D,
+    )
+}
+
+/// 派生声明式设置项主交互控件的确定性节点键（`Select` / `Slider` / `TextInput` / `SecretInput` / `NumberInput` / `ColorPicker` / `PathPicker`）。
+#[must_use]
+pub fn declarative_control_key(setting_id: &str) -> u64 {
+    encode_action_key(
+        KIND_DECLARATIVE_CONTROL,
+        declarative_setting_hash(setting_id),
+    )
+}
+
+/// 派生声明式 `Toggle` 布尔开关的确定性节点键。
+#[must_use]
+pub fn declarative_toggle_key(setting_id: &str) -> u64 {
+    encode_action_key(
+        KIND_DECLARATIVE_TOGGLE,
+        declarative_setting_hash(setting_id),
+    )
+}
+
+/// 派生声明式设置项「单项重置」按钮的确定性节点键。
+#[must_use]
+pub fn declarative_item_reset_key(setting_id: &str) -> u64 {
+    encode_action_key(
+        KIND_DECLARATIVE_RESET_ITEM,
+        declarative_setting_hash(setting_id),
+    )
+}
+
+/// 派生声明式设置项「非默认状态圆点指示」的确定性节点键。
+#[must_use]
+pub fn declarative_modified_dot_key(setting_id: &str) -> u64 {
+    mix_key(declarative_item_card_key(setting_id), 0x0D07_0001)
+}
+
+/// 派生声明式 `NumberInput` 步减按钮的确定性节点键。
+#[must_use]
+pub fn declarative_number_dec_key(setting_id: &str) -> u64 {
+    encode_action_key(
+        KIND_DECLARATIVE_NUMBER_DEC,
+        declarative_setting_hash(setting_id),
+    )
+}
+
+/// 派生声明式 `NumberInput` 步增按钮的确定性节点键。
+#[must_use]
+pub fn declarative_number_inc_key(setting_id: &str) -> u64 {
+    encode_action_key(
+        KIND_DECLARATIVE_NUMBER_INC,
+        declarative_setting_hash(setting_id),
+    )
+}
+
+/// 派生声明式分节折叠卡（`SettingsExpander`）的确定性节点键。
+#[must_use]
+pub fn declarative_expander_key(section_id: &str) -> u64 {
+    encode_action_key(
+        KIND_DECLARATIVE_EXPANDER,
+        declarative_setting_hash(section_id),
+    )
+}
+
+/// 派生声明式交互动作按钮（如快捷键录制器）的确定性节点键。
+#[must_use]
+pub fn declarative_action_key(setting_id: &str) -> u64 {
+    encode_action_key(
+        KIND_DECLARATIVE_ACTION,
+        declarative_setting_hash(setting_id),
+    )
+}

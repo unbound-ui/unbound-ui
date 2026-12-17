@@ -253,7 +253,9 @@ impl Application for GalleryApp {
         crate::pages::settings::sync_effective_backdrop_to_showcase(&mut self.state, ctx);
         ctx.set_locale_enum(self.state.locale);
         self.mount_default_tray(ctx);
-        let _ = self.updater.on_startup(&mut self.state.settings_state);
+        let _ = self
+            .updater
+            .on_startup(self.state.settings_controller.view_state_mut());
         if let Some(sender) = ctx.event_sender() {
             self.install_artifacts
                 .set_wake_callback(Some(Arc::new(move || {
@@ -463,9 +465,10 @@ impl Application for GalleryApp {
                 is_tick_event = true;
                 let (moved, needs_layout) = self.tick_with_flags(dt);
                 let vp_moved = false;
+                let bridges_changed = self.state.settings_controller.poll_bridges();
                 let updater_changed = self
                     .updater
-                    .sync_to_settings(&mut self.state.settings_state);
+                    .sync_to_settings(self.state.settings_controller.view_state_mut());
                 let install_artifacts_changed = self.sync_install_artifacts_to_settings();
                 let badge_animating = matches!(
                     self.updater.active_badge_state(self.updater_badge_phase),
@@ -475,11 +478,12 @@ impl Application for GalleryApp {
                     self.updater_badge_phase =
                         (self.updater_badge_phase + dt * 0.85).rem_euclid(1.0);
                 }
-                if updater_changed {
+                if updater_changed || bridges_changed {
                     self.state.bump();
                 }
                 tick_moved = moved
                     || vp_moved
+                    || bridges_changed
                     || updater_changed
                     || install_artifacts_changed
                     || badge_animating;
@@ -490,7 +494,13 @@ impl Application for GalleryApp {
                 let applied = ctx.set_ui_scale(scale);
                 self.state.custom_ui_scale = Some(applied);
                 self.state.zoom_step = crate::pages::settings::nearest_zoom_step(applied);
-                self.state.settings_state.display.ui_scale = applied;
+                let _ = self.state.settings_controller.update_builtin(
+                    unbound_settings::BuiltinModuleId::Display,
+                    unbound_ui::settings::WriteUrgency::Discrete,
+                    |data| {
+                        data.display.ui_scale = applied;
+                    },
+                );
                 self.state.bump();
             }
             AppEvent::LocaleChanged { locale } => {
@@ -577,12 +587,11 @@ impl Application for GalleryApp {
             if !self.install_artifacts_preview_locked {
                 let now_ms = u64::try_from(self.install_artifacts_clock.elapsed().as_millis())
                     .unwrap_or(u64::MAX);
-                if self.install_artifacts.poll_view_enter_refresh(
-                    &mut self.state.settings_view_state,
-                    &mut self.state.settings_state,
-                    &self.state.settings_registry,
-                    now_ms,
-                ) {
+                let (_, view_state, registry) = self.state.settings_controller.parts_mut();
+                if self
+                    .install_artifacts
+                    .poll_view_enter_refresh(view_state, registry, now_ms)
+                {
                     self.install_artifacts_revision = self.install_artifacts.revision();
                     self.state.bump();
                 }
@@ -676,11 +685,14 @@ impl Application for GalleryApp {
             crate::pages::settings::sync_effective_backdrop_to_showcase(&mut self.state, ctx);
             self.sync_backdrop_plan();
         }
-        if ctx.corner_settings() != self.state.settings_state.appearance.corner {
-            ctx.set_corner_settings(self.state.settings_state.appearance.corner);
+        let store_corner =
+            unbound_settings::store_corner_settings(self.state.settings_controller.store());
+        if ctx.corner_settings() != store_corner {
+            ctx.set_corner_settings(store_corner);
         }
-        if ctx.tab_sizing() != self.state.settings_state.appearance.tab_sizing {
-            ctx.set_tab_sizing(self.state.settings_state.appearance.tab_sizing);
+        let store_tabs = unbound_settings::store_tab_sizing(self.state.settings_controller.store());
+        if ctx.tab_sizing() != store_tabs {
+            ctx.set_tab_sizing(store_tabs);
         }
         // 同步 3D 视口注册、网格上传、相机、着色参数、渲染缩放与离页注销指令。
         self.sync_custom_viewport_ops(ctx);
@@ -1153,7 +1165,10 @@ impl GalleryApp {
                         }
                     }
                     crate::tray::MENU_THEME_LIGHT => {
-                        self.state.settings_state.appearance.theme = ThemePreference::Light;
+                        crate::pages::settings::set_showcase_theme_preference(
+                            &mut self.state,
+                            ThemePreference::Light,
+                        );
                         self.state.theme = ThemeKind::Light;
                         ctx.theme = ThemeKind::Light;
                         crate::pages::settings::sync_effective_backdrop_to_showcase(
@@ -1164,7 +1179,10 @@ impl GalleryApp {
                         self.state.tray.push_log("Menu: Theme -> Light");
                     }
                     crate::tray::MENU_THEME_DARK => {
-                        self.state.settings_state.appearance.theme = ThemePreference::Dark;
+                        crate::pages::settings::set_showcase_theme_preference(
+                            &mut self.state,
+                            ThemePreference::Dark,
+                        );
                         self.state.theme = ThemeKind::Dark;
                         ctx.theme = ThemeKind::Dark;
                         crate::pages::settings::sync_effective_backdrop_to_showcase(
@@ -1269,10 +1287,11 @@ impl GalleryApp {
         }
         let banner_root = target::id(Target::ShellUpdateBanner);
         if let Some(action) = unbound_widgets::update_banner_action_for_hit(banner_root, node) {
-            match self
-                .updater
-                .handle_banner_action(action, &mut self.state.settings_state)
-            {
+            let outcome = {
+                let (store, view_state, _) = self.state.settings_controller.parts_mut();
+                self.updater.handle_banner_action(action, store, view_state)
+            };
+            match outcome {
                 crate::updater::BannerActionOutcome::None => {}
                 crate::updater::BannerActionOutcome::Dismissed
                 | crate::updater::BannerActionOutcome::RuntimeActionDispatched => {
@@ -1304,25 +1323,38 @@ impl GalleryApp {
             }
             unbound_updater_ui::BridgeHostAction::ExportNetworkProfileFile { suggested_toml } => {
                 ctx.clipboard_set(&suggested_toml);
-                self.state.settings_state.network.connectivity_status = Some(String::from(
+                self.state
+                    .settings_controller
+                    .view_state_mut()
+                    .network_draft
+                    .connectivity_status = Some(String::from(
                     "Exported redacted network profile TOML to clipboard",
                 ));
                 self.state.bump();
             }
             unbound_updater_ui::BridgeHostAction::BrowseLocalPackageFile => {
-                self.state.settings_state.updates.manual_download_expanded = Some(true);
+                self.state
+                    .settings_controller
+                    .view_state_mut()
+                    .updates_runtime
+                    .manual_download_expanded = Some(true);
                 self.state.bump();
             }
             unbound_updater_ui::BridgeHostAction::ImportNetworkProfileFile => {
                 if let Some(raw) = ctx.clipboard_get() {
                     match self.updater.runtime().import_network_profile_str(&raw) {
                         Ok(view) => {
-                            self.state.settings_state.network = view;
-                            self.state.settings_state.network.connectivity_status =
+                            let vs = self.state.settings_controller.view_state_mut();
+                            vs.network_draft = view;
+                            vs.network_draft.connectivity_status =
                                 Some(String::from("Imported network profile from clipboard"));
                         }
                         Err(err) => {
-                            self.state.settings_state.network.connectivity_status =
+                            self.state
+                                .settings_controller
+                                .view_state_mut()
+                                .network_draft
+                                .connectivity_status =
                                 Some(format!("Failed to import profile from clipboard: {err}"));
                         }
                     }

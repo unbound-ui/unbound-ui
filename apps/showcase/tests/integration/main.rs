@@ -13,6 +13,7 @@ mod frame_plan;
 mod gallery;
 mod i18n_regression;
 mod runtime_migration;
+mod settings_declarative;
 mod shell;
 mod showcase_audit_regression;
 mod surface_overlap;

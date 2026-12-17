@@ -1,19 +1,39 @@
-//! 模块化设置系统纯数据状态模型（零磁盘 I/O）。
+//! 模块化设置系统纯内存视图模型与 [`SettingsStore`] 单轨投影辅助层（零磁盘 I/O，ADR-0062）。
 //!
-//! 承载外观、背景、显示与字体、语言、动效、网络与更新七大内置模块的完整可序列化状态树，
-//! 供宿主应用按需序列化至偏好存储并在运行时同步驱动 [`unbound_theme::ThemeState`] 与窗口外观。
+//! 唯一持久化状态真相源统一收口至 [`unbound_settings_core::SettingsStore`]；
+//! 本模块不再保留旧封闭 `SettingsState` 或任何双轨兼容包装壳，仅承载：
+//! - UI 层值类型、校验器与运行时视图投影结构（网络草稿、镜像规则视图、更新进度视图、安装产物状态等）；
+//! - 面向 [`SettingsStore`] 的纯函数读取投影与写入辅助函数。
 
 use serde::{Deserialize, Serialize};
 use unbound_app::DevToolsPolicy;
-use unbound_app::prompt_decisions::PromptDecisionStore;
+use unbound_app::prompt_decisions::{
+    PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
+    PromptDecisionStore, PromptSuppressionScope,
+};
 use unbound_input::FocusVisualPolicy;
 use unbound_math::color::Color;
+use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};
 use unbound_platform::{FramePacingConfig, FrameRateCap, InteractiveFrameRateCap, MIN_FPS_LIMIT};
+use unbound_settings_core::{
+    AccentSource, BackdropPreference, BackgroundFit as CoreBackgroundFit,
+    BackgroundMode as CoreBackgroundMode, BuiltinModuleId, ClockFormat as CoreClockFormat,
+    CornerPreset as CoreCornerPreset, DateTimeRegionPolicy as CoreDateTimeRegionPolicy,
+    DevToolsAccessPolicy, FocusRingPolicy, MirrorRule,
+    NetworkProfileMode as CoreNetworkProfileMode, ProxyMode as CoreProxyMode,
+    ProxyProtocol as CoreProxyProtocol, ReducedMotionPolicy, SecondsDisplay as CoreSecondsDisplay,
+    SettingsStore, SurfaceStyle as CoreSurfaceStyle, ThemeMode, UpdateChannel as CoreUpdateChannel,
+    WindowClosePolicy,
+};
 use unbound_theme::{
-    AccentBrand, BackgroundSettings, CornerSettings, DEFAULT_OUTLINE_OUTSET_GAP,
-    DEFAULT_OUTLINE_PRIMARY_WIDTH, DateTimeFormatSettings, FontSettings, LoadingFeedbackSettings,
-    MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings, OutlineMetrics, OutlineSettings, SurfaceStyle,
-    TabSizingSettings, ThemeKind, ThemePreference,
+    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, CornerPreset,
+    CornerRadiusScale, CornerSettings, DEFAULT_LOADING_FEEDBACK_DELAY_MS,
+    DEFAULT_LOADING_FEEDBACK_MIN_VISIBLE_MS, DEFAULT_OUTLINE_OUTSET_GAP,
+    DEFAULT_OUTLINE_PRIMARY_WIDTH, DateFormatPreference, DateTimeFormatSettings,
+    DateTimeRegionPolicy, FontSettings, LoadingFeedbackSettings, MAX_APP_ZOOM, MIN_APP_ZOOM,
+    MotionCategorySettingsMap, MotionSettings, OutlineMetrics, OutlineSettings, ReducedMotionMode,
+    SurfaceStyle, TabSizingSettings, ThemeKind, ThemePreference, TimeClockPreference,
+    TimeSecondsPreference,
 };
 
 pub use super::install_artifacts::{
@@ -25,7 +45,8 @@ pub use super::install_artifacts::{
     InstallArtifactsStrings, InstallScope, builtin_artifact_localized_description,
     builtin_artifact_localized_label, resolve_builtin_artifact_i18n,
 };
-use super::module::BuiltinSettingsModule;
+pub use unbound_app::{DEFAULT_BACKDROP_STRENGTH, sanitize_backdrop_strength};
+pub use unbound_theme::BackdropPreferenceKind;
 
 /// 最近自定义强调色列表的最大保留条数。
 pub const MAX_RECENT_ACCENT_COLORS: usize = 6;
@@ -47,6 +68,13 @@ pub const DEFAULT_NETWORK_TIMEOUT_SECS: u16 = 30;
 
 /// 24 位 RGB 色值掩码。
 const RGB24_MASK: u32 = 0x00FF_FFFF;
+
+/// 外观 UI 扩展子属性在 [`SettingsStore`] 中的内部命名空间键。
+pub const UI_APPEARANCE_EXT_NAMESPACE: &str = "_ui_appearance";
+/// 背景 UI 扩展子属性在 [`SettingsStore`] 中的内部命名空间键。
+pub const UI_BACKGROUND_EXT_NAMESPACE: &str = "_ui_background";
+/// 提示与行为 UI 扩展子属性在 [`SettingsStore`] 中的内部命名空间键。
+pub const UI_PROMPTS_EXT_NAMESPACE: &str = "_ui_prompts";
 
 /// 为 `unbound_theme::AccentBrand` 提供稳定的字符串序列化适配器，
 /// 与 `#[derive(Serialize, Deserialize)]` 的外部变体名完全一致。
@@ -108,15 +136,6 @@ pub enum AccentMode {
     Brand(#[serde(with = "accent_brand_serde")] AccentBrand),
     /// 使用任意 `0xRRGGBB` 十六进制颜色（覆盖 Win11 48 色与自定义拾色器）。
     Custom(u32),
-}
-
-pub use unbound_theme::BackdropPreferenceKind;
-
-pub use unbound_app::{DEFAULT_BACKDROP_STRENGTH, sanitize_backdrop_strength};
-
-/// Serde 默认值辅助函数：旧版 JSON 缺失 `backdrop_strength` 字段时回退 `1.0`。
-const fn default_backdrop_strength() -> f32 {
-    DEFAULT_BACKDROP_STRENGTH
 }
 
 /// 结合只读系统透明策略将 [`BackdropPreferenceKind`] 解析为平台窗口后景材质。
@@ -204,77 +223,6 @@ impl OutlineFocusSettings {
     }
 }
 
-/// 外观与主题设置（兼容旧版 JSON 中已移除的 `transparency_enabled` 字段，反序列化时自动忽略）。
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AppearanceSettings {
-    /// 三态主题偏好（跟随系统 / 浅色 / 深色 / 高对比度）。
-    pub theme: ThemePreference,
-    /// 应用内部容器表面材质风格（毛玻璃 / 纯色 / 半透明薄纱 / 极简扁平，默认 `Acrylic`，ADR-0085）。
-    #[serde(default)]
-    pub surface_style: SurfaceStyle,
-    /// 全局圆角系统偏好（曲率预设、圆角尺度与自定义超椭圆指数）。
-    #[serde(default)]
-    pub corner: CornerSettings,
-    /// 全局外框与焦点外观配置（主宽度、外扩贴合间距与焦点环显示策略，ADR-0124）。
-    #[serde(default)]
-    pub outline_focus: OutlineFocusSettings,
-    /// 强调色来源模式（默认跟随系统）。
-    pub accent_mode: AccentMode,
-    /// 最近使用的自定义强调色列表（最新在前，最多保留 6 个 `0xRRGGBB` 色值）。
-    pub recent_accent_colors: Vec<u32>,
-    /// 窗口后景材质偏好（默认 `Mica`）。
-    pub backdrop: BackdropPreferenceKind,
-    /// 窗口后景材质效果强度（连续范围 `0.0..=1.0`，默认 `1.0` 表示 `100%` 标准强度）。
-    #[serde(default = "default_backdrop_strength")]
-    pub backdrop_strength: f32,
-    /// 是否在标题栏与窗口边框上着色强调色（默认 `false`）。
-    pub show_accent_on_title_bar: bool,
-    /// 工作区标签宽度模式与尺寸约束配置（默认自适应模式）。
-    #[serde(default)]
-    pub tab_sizing: TabSizingSettings,
-}
-
-impl Default for AppearanceSettings {
-    fn default() -> Self {
-        Self {
-            theme: ThemePreference::System,
-            surface_style: SurfaceStyle::Acrylic,
-            corner: CornerSettings::default(),
-            outline_focus: OutlineFocusSettings::default(),
-            accent_mode: AccentMode::System,
-            recent_accent_colors: Vec::new(),
-            backdrop: BackdropPreferenceKind::Mica,
-            backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
-            show_accent_on_title_bar: false,
-            tab_sizing: TabSizingSettings::default(),
-        }
-    }
-}
-
-impl AppearanceSettings {
-    /// 就地规范化外观设置中的受控数值字段（包含后景强度与标签宽度约束）。
-    pub fn sanitize(&mut self) {
-        self.backdrop_strength = sanitize_backdrop_strength(self.backdrop_strength);
-        self.tab_sizing.sanitize();
-    }
-
-    /// 返回规范化后的后景效果强度（非有限值回退 `1.0`，其余钳制到 `0.0..=1.0`）。
-    #[must_use]
-    pub fn effective_backdrop_strength(&self) -> f32 {
-        sanitize_backdrop_strength(self.backdrop_strength)
-    }
-
-    /// 将自定义 RGB 色值前置加入最近使用列表，自动规范化为 24 位 RGB、去重并裁剪至最多 6 个。
-    pub fn push_recent_accent(&mut self, rgb: u32) {
-        let normalized = rgb & RGB24_MASK;
-        self.recent_accent_colors
-            .retain(|&existing| existing != normalized);
-        self.recent_accent_colors.insert(0, normalized);
-        self.recent_accent_colors.truncate(MAX_RECENT_ACCENT_COLORS);
-    }
-}
-
 /// 后台失焦降帧允许的最小显式 FPS 数值（与 `FramePacer::effective_cap_hz` 允许低至 `1 FPS` 一致，合法承载 `5 FPS` 预设）。
 pub const MIN_UNFOCUSED_IDLE_FPS: u32 = 1;
 /// 帧率上限设置允许的最大显式 FPS 数值（与显示器探测上限 `1000 Hz` 对齐）。
@@ -312,7 +260,7 @@ pub fn sanitize_frame_pacing_config(mut config: FramePacingConfig) -> FramePacin
 }
 
 mod frame_pacing_serde {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use serde::{Deserialize, Serialize};
     use unbound_gpu::PresentSyncMode;
     use unbound_platform::{
         DEFAULT_INTERACTIVE_FPS_CAP, DEFAULT_INTERACTIVE_TAIL_MS, FramePacingConfig, FrameRateCap,
@@ -355,7 +303,7 @@ mod frame_pacing_serde {
 
     #[derive(Clone, Debug, Serialize, Deserialize)]
     #[serde(default)]
-    struct FramePacingConfigRepr {
+    pub(super) struct FramePacingConfigRepr {
         base_cap: FrameRateCapRepr,
         low_latency_interaction: bool,
         interactive_cap: InteractiveFrameRateCapRepr,
@@ -385,133 +333,100 @@ mod frame_pacing_serde {
         }
     }
 
-    pub fn serialize<S>(config: &FramePacingConfig, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let sanitized = sanitize_frame_pacing_config(*config);
-        let repr = FramePacingConfigRepr {
-            base_cap: match sanitized.base_cap {
-                FrameRateCap::MatchDisplay => FrameRateCapRepr::MatchDisplay,
-                FrameRateCap::Fixed(fps) => FrameRateCapRepr::Fixed(fps),
-                FrameRateCap::Unlimited => FrameRateCapRepr::Unlimited,
-            },
-            low_latency_interaction: sanitized.low_latency_interaction,
-            interactive_cap: match sanitized.interactive_cap {
-                InteractiveFrameRateCap::MatchDisplay => InteractiveFrameRateCapRepr::MatchDisplay,
-                InteractiveFrameRateCap::FollowInputWithCap(fps) => {
-                    InteractiveFrameRateCapRepr::FollowInputWithCap(fps)
-                }
-                InteractiveFrameRateCap::Unlimited => InteractiveFrameRateCapRepr::Unlimited,
-            },
-            interactive_tail_ms: sanitized.interactive_tail_ms,
-            present_sync_mode: match sanitized.present_sync_mode {
-                PresentSyncMode::Auto => PresentSyncModeRepr::Auto,
-                PresentSyncMode::StrictVSync => PresentSyncModeRepr::StrictVSync,
-                PresentSyncMode::LowLatencyTearing => PresentSyncModeRepr::LowLatencyTearing,
-            },
-            unfocused_idle_fps: sanitized.unfocused_idle_fps,
-            idle_grace_ms: sanitized.idle_grace_ms,
-            suspend_when_occluded: sanitized.suspend_when_occluded,
-            suspend_when_minimized: sanitized.suspend_when_minimized,
-        };
-        repr.serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<FramePacingConfig, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let repr = FramePacingConfigRepr::deserialize(deserializer)?;
-        let raw = FramePacingConfig {
-            base_cap: match repr.base_cap {
-                FrameRateCapRepr::MatchDisplay => FrameRateCap::MatchDisplay,
-                FrameRateCapRepr::Fixed(fps) => FrameRateCap::Fixed(fps),
-                FrameRateCapRepr::Unlimited => FrameRateCap::Unlimited,
-            },
-            low_latency_interaction: repr.low_latency_interaction,
-            interactive_cap: match repr.interactive_cap {
-                InteractiveFrameRateCapRepr::MatchDisplay => InteractiveFrameRateCap::MatchDisplay,
-                InteractiveFrameRateCapRepr::FollowInputWithCap(fps) => {
-                    InteractiveFrameRateCap::FollowInputWithCap(fps)
-                }
-                InteractiveFrameRateCapRepr::Unlimited => InteractiveFrameRateCap::Unlimited,
-            },
-            interactive_tail_ms: repr.interactive_tail_ms,
-            present_sync_mode: match repr.present_sync_mode {
-                PresentSyncModeRepr::Auto => PresentSyncMode::Auto,
-                PresentSyncModeRepr::StrictVSync => PresentSyncMode::StrictVSync,
-                PresentSyncModeRepr::LowLatencyTearing => PresentSyncMode::LowLatencyTearing,
-            },
-            unfocused_idle_fps: repr.unfocused_idle_fps,
-            idle_grace_ms: repr.idle_grace_ms,
-            suspend_when_occluded: repr.suspend_when_occluded,
-            suspend_when_minimized: repr.suspend_when_minimized,
-        };
-        Ok(sanitize_frame_pacing_config(raw))
-    }
-}
-
-/// 显示缩放、字体与帧率调度设置。
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DisplaySettings {
-    /// 应用 UI 缩放比例（默认 `1.0`，有效范围 `MIN_APP_ZOOM..=MAX_APP_ZOOM` 即 `0.5..=3.0`）。
-    pub ui_scale: f32,
-    /// 界面与等宽字体族及字号缩放设置。
-    pub font: FontSettings,
-    /// 动态帧率节拍与低延迟主动交互调度配置（ADR-0136）。
-    #[serde(default, with = "frame_pacing_serde")]
-    pub frame_pacing: FramePacingConfig,
-}
-
-impl Default for DisplaySettings {
-    fn default() -> Self {
-        Self {
-            ui_scale: 1.0,
-            font: FontSettings::default(),
-            frame_pacing: FramePacingConfig::default(),
-        }
-    }
-}
-
-impl DisplaySettings {
-    /// 返回夹紧到 `MIN_APP_ZOOM..=MAX_APP_ZOOM`（`0.5..=3.0`）的 UI 缩放比例；
-    /// 非有限值（`NaN` / `±inf`）回退至 `1.0`。
-    #[must_use]
-    pub fn clamped_ui_scale(&self) -> f32 {
-        if self.ui_scale.is_finite() {
-            self.ui_scale.clamp(MIN_APP_ZOOM, MAX_APP_ZOOM)
-        } else {
-            1.0
+    impl From<FramePacingConfig> for FramePacingConfigRepr {
+        fn from(config: FramePacingConfig) -> Self {
+            let sanitized = sanitize_frame_pacing_config(config);
+            Self {
+                base_cap: match sanitized.base_cap {
+                    FrameRateCap::MatchDisplay => FrameRateCapRepr::MatchDisplay,
+                    FrameRateCap::Fixed(fps) => FrameRateCapRepr::Fixed(fps),
+                    FrameRateCap::Unlimited => FrameRateCapRepr::Unlimited,
+                },
+                low_latency_interaction: sanitized.low_latency_interaction,
+                interactive_cap: match sanitized.interactive_cap {
+                    InteractiveFrameRateCap::MatchDisplay => {
+                        InteractiveFrameRateCapRepr::MatchDisplay
+                    }
+                    InteractiveFrameRateCap::FollowInputWithCap(fps) => {
+                        InteractiveFrameRateCapRepr::FollowInputWithCap(fps)
+                    }
+                    InteractiveFrameRateCap::Unlimited => InteractiveFrameRateCapRepr::Unlimited,
+                },
+                interactive_tail_ms: sanitized.interactive_tail_ms,
+                present_sync_mode: match sanitized.present_sync_mode {
+                    PresentSyncMode::Auto => PresentSyncModeRepr::Auto,
+                    PresentSyncMode::StrictVSync => PresentSyncModeRepr::StrictVSync,
+                    PresentSyncMode::LowLatencyTearing => PresentSyncModeRepr::LowLatencyTearing,
+                },
+                unfocused_idle_fps: sanitized.unfocused_idle_fps,
+                idle_grace_ms: sanitized.idle_grace_ms,
+                suspend_when_occluded: sanitized.suspend_when_occluded,
+                suspend_when_minimized: sanitized.suspend_when_minimized,
+            }
         }
     }
 
-    /// 返回经过合法边界清洗后的帧率调度配置。
-    #[must_use]
-    pub fn sanitized_frame_pacing(&self) -> FramePacingConfig {
-        sanitize_frame_pacing_config(self.frame_pacing)
-    }
-}
-
-/// 界面语言与区域设置（采用开放 BCP-47 标签字符串，支持下游任意多语种扩展）。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct LanguageSettings {
-    /// 当前选中的语言标签（默认 `"auto"` 跟随系统，或标准 BCP-47 标签如 `"en-US"`、`"zh-CN"`）。
-    pub locale_tag: String,
-    /// 日期与时间显示格式配置（四维正交纯数据模型；历史配置缺失该字段时无损回退默认跟随系统）。
-    #[serde(default)]
-    pub date_time: DateTimeFormatSettings,
-}
-
-impl Default for LanguageSettings {
-    fn default() -> Self {
-        Self {
-            locale_tag: DEFAULT_LOCALE_TAG.to_owned(),
-            date_time: DateTimeFormatSettings::default(),
+    impl From<FramePacingConfigRepr> for FramePacingConfig {
+        fn from(repr: FramePacingConfigRepr) -> Self {
+            let raw = Self {
+                base_cap: match repr.base_cap {
+                    FrameRateCapRepr::MatchDisplay => FrameRateCap::MatchDisplay,
+                    FrameRateCapRepr::Fixed(fps) => FrameRateCap::Fixed(fps),
+                    FrameRateCapRepr::Unlimited => FrameRateCap::Unlimited,
+                },
+                low_latency_interaction: repr.low_latency_interaction,
+                interactive_cap: match repr.interactive_cap {
+                    InteractiveFrameRateCapRepr::MatchDisplay => {
+                        InteractiveFrameRateCap::MatchDisplay
+                    }
+                    InteractiveFrameRateCapRepr::FollowInputWithCap(fps) => {
+                        InteractiveFrameRateCap::FollowInputWithCap(fps)
+                    }
+                    InteractiveFrameRateCapRepr::Unlimited => InteractiveFrameRateCap::Unlimited,
+                },
+                interactive_tail_ms: repr.interactive_tail_ms,
+                present_sync_mode: match repr.present_sync_mode {
+                    PresentSyncModeRepr::Auto => PresentSyncMode::Auto,
+                    PresentSyncModeRepr::StrictVSync => PresentSyncMode::StrictVSync,
+                    PresentSyncModeRepr::LowLatencyTearing => PresentSyncMode::LowLatencyTearing,
+                },
+                unfocused_idle_fps: repr.unfocused_idle_fps,
+                idle_grace_ms: repr.idle_grace_ms,
+                suspend_when_occluded: repr.suspend_when_occluded,
+                suspend_when_minimized: repr.suspend_when_minimized,
+            };
+            sanitize_frame_pacing_config(raw)
         }
     }
+
+    pub(super) fn to_json_value(config: FramePacingConfig) -> serde_json::Value {
+        serde_json::to_value(FramePacingConfigRepr::from(config)).unwrap_or(serde_json::Value::Null)
+    }
+
+    pub(super) fn from_json_value(value: serde_json::Value) -> FramePacingConfig {
+        if value.is_null() {
+            return FramePacingConfig::default();
+        }
+        serde_json::from_value::<FramePacingConfigRepr>(value)
+            .map(FramePacingConfig::from)
+            .unwrap_or_default()
+    }
+}
+
+/// 读取 [`SettingsStore`] 中经过合法边界清洗后的帧率调度配置（ADR-0136）。
+#[must_use]
+pub fn store_frame_pacing_config(store: &SettingsStore) -> FramePacingConfig {
+    let raw = store
+        .get_value("display.frame_pacing")
+        .map(frame_pacing_serde::from_json_value)
+        .unwrap_or_default();
+    sanitize_frame_pacing_config(raw)
+}
+
+/// 将帧率调度配置规范化并写入 [`SettingsStore`] 的 `"display.frame_pacing"` 键（ADR-0136）。
+pub fn store_set_frame_pacing_config(store: &mut SettingsStore, config: FramePacingConfig) {
+    let value = frame_pacing_serde::to_json_value(sanitize_frame_pacing_config(config));
+    let _ = store.set_value("display.frame_pacing", value);
 }
 
 // ── 网络设置纯内存状态（Layer 1 零 I/O） ──
@@ -1999,169 +1914,808 @@ impl UpdateSettingsState {
     }
 }
 
-/// 为 [`unbound_app::DevToolsPolicy`] 提供稳定的字符串序列化适配器（零磁盘 I/O）。
-mod devtools_policy_serde {
-    use serde::{Deserialize, Deserializer, Serializer};
-    use unbound_app::DevToolsPolicy;
+// ── SettingsStore 单轨投影与双向转换辅助（零兼容壳，单一真相源） ──
 
-    const VARIANTS: &[&str] = &["Enabled", "HotkeyOnly", "Disabled"];
+/// 存储于 [`SettingsStore`] `_ui_appearance` 扩展命名空间中的 UI 细分外观偏好。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiAppearanceExtras {
+    /// 当 `SurfaceStyle::Flat` 被选中时为 `true`（`unbound-settings-core` 仅区分三档材质）。
+    pub surface_style_flat: bool,
+    /// 当 `AccentSource::Brand` 被选中时记录的具体品牌强调色。
+    #[serde(with = "accent_brand_serde")]
+    pub accent_brand: AccentBrand,
+    /// 保留 5 档圆角曲率预设精确选择（区分 `CssRound` / `XiaomiAlive` / `IosSquircle`）。
+    pub corner_preset: Option<CornerPreset>,
+    /// 保留 4 档圆角半径尺度精确选择。
+    pub corner_radius_scale: Option<CornerRadiusScale>,
+    /// 当用户显式调整过外框外扩贴合间距时记录精确值（默认未覆写时遵循 `DEFAULT_OUTLINE_OUTSET_GAP`）。
+    pub outline_outset_gap_explicit: Option<f32>,
+    /// 五分类动画独立速度覆写（开关同步写回 `AppearanceSection`）。
+    pub motion_categories: Option<MotionCategorySettingsMap>,
+    /// 工作区标签宽度模式与尺寸约束配置（默认自适应模式）。
+    pub tab_sizing: TabSizingSettings,
+}
 
-    pub(super) fn serialize<S>(policy: &DevToolsPolicy, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let name = match policy {
-            DevToolsPolicy::Enabled => "Enabled",
-            DevToolsPolicy::HotkeyOnly => "HotkeyOnly",
-            DevToolsPolicy::Disabled => "Disabled",
-        };
-        serializer.serialize_str(name)
-    }
-
-    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<DevToolsPolicy, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = String::deserialize(deserializer)?;
-        match raw.as_str() {
-            "Enabled" | "enabled" => Ok(DevToolsPolicy::Enabled),
-            "HotkeyOnly" | "hotkey_only" => Ok(DevToolsPolicy::HotkeyOnly),
-            "Disabled" | "disabled" => Ok(DevToolsPolicy::Disabled),
-            other => Err(serde::de::Error::unknown_variant(other, VARIANTS)),
+impl Default for UiAppearanceExtras {
+    fn default() -> Self {
+        Self {
+            surface_style_flat: false,
+            accent_brand: AccentBrand::Blue,
+            corner_preset: None,
+            corner_radius_scale: None,
+            outline_outset_gap_explicit: None,
+            motion_categories: None,
+            tab_sizing: TabSizingSettings::default(),
         }
     }
 }
 
-/// 「提示与行为」模块纯内存状态（零磁盘 I/O，ADR-0062 / ADR-0092）。
-///
-/// * `prompt_decisions` 的 `serde` 仅持久化 `Persistent` 条目，`SessionOnly` 绝不落盘；
-/// * `devtools_policy` 通过稳定字符串适配器序列化，并与运行时 [`unbound_app::AppContext`] 同步。
+/// 读取 [`SettingsStore`] 中经过合法边界清洗后的标签宽度与尺寸约束配置。
+#[must_use]
+pub fn store_tab_sizing(store: &SettingsStore) -> TabSizingSettings {
+    let extras: UiAppearanceExtras = store
+        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
+        .unwrap_or_default();
+    extras.tab_sizing.sanitized()
+}
+
+/// 将标签宽度与尺寸约束配置规范化并写入 [`SettingsStore`]。
+pub fn store_set_tab_sizing(store: &mut SettingsStore, sizing: TabSizingSettings) {
+    let mut extras: UiAppearanceExtras = store
+        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
+        .unwrap_or_default();
+    extras.tab_sizing = sizing.sanitized();
+    let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
+}
+
+/// 存储于 [`SettingsStore`] `_ui_background` 扩展命名空间中的 UI 细分背景偏好。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct PromptsAndBehaviorSettings {
-    /// 纯内存弹窗决策存储（含 `PROMPT_ID_WINDOW_CLOSE` 单一真相源）。
-    pub prompt_decisions: PromptDecisionStore,
-    /// UI 调试工具（DevTools）启用策略。
-    #[serde(with = "devtools_policy_serde")]
-    pub devtools_policy: DevToolsPolicy,
-    /// 全局加载占位防闪烁延迟策略配置（纯内存零磁盘 I/O，ADR-0115）。
-    #[serde(default)]
-    pub loading_feedback: LoadingFeedbackSettings,
-    /// 框架级左键单击误触冷却时长（毫秒，`0` 表示关闭；纯内存零磁盘 I/O，ADR-0062）。
-    #[serde(default)]
-    pub single_click_cooldown_ms: u32,
+pub struct UiBackgroundExtras {
+    /// 最近使用过的图片路径列表（最多 6 条）。
+    pub recent_pictures: Vec<String>,
+    /// 幻灯片是否随机乱序播放。
+    pub slideshow_shuffle: bool,
+    /// 是否选择了 `BackgroundFit::Span`。
+    pub fit_span: bool,
+    /// 当用户显式设置过薄纱强度时记录（用于区分默认 `0.55` 与核心默认 `0.25`）。
+    pub scrim_explicit: bool,
+    /// 当用户显式设置过幻灯片间隔时记录。
+    pub slideshow_interval_explicit: bool,
 }
 
-/// 设置系统顶层可序列化总状态（零磁盘 I/O）。
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// 存储于 [`SettingsStore`] `_ui_prompts` 扩展命名空间中的 UI 细分行为偏好。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SettingsState {
-    /// 外观、主题与强调色配置。
-    pub appearance: AppearanceSettings,
-    /// 窗口背景个性化配置。
-    pub background: BackgroundSettings,
-    /// 显示缩放与字体排版配置。
-    pub display: DisplaySettings,
-    /// 语言与区域配置。
-    pub language: LanguageSettings,
-    /// 动效速度、减弱动画与平滑滚动配置。
-    pub motion: MotionSettings,
-    /// 网络代理与镜像加速配置。
-    pub network: NetworkSettingsState,
-    /// 应用更新通道与自动检查配置。
-    pub updates: UpdateSettingsState,
-    /// 提示与行为配置（已记忆弹窗决策与 UI 调试工具策略）。
-    pub prompts_and_behavior: PromptsAndBehaviorSettings,
-    /// 安装产物管理纯内存运行态（由运行期安装目录探测填充，零磁盘 I/O 且不序列化落盘）。
-    #[serde(skip)]
-    pub install_artifacts: InstallArtifactsState,
+pub struct UiPromptsExtras {
+    /// 占位显现后的最短停留保护时长覆写（毫秒）。
+    pub loading_min_visible_ms: Option<u32>,
+    /// 用户是否显式设置过加载延迟阈值。
+    pub loading_delay_explicit: bool,
 }
 
-impl SettingsState {
-    /// 结合操作系统当前是否处于深色模式，解析实际生效的 [`ThemeKind`]。
-    #[must_use]
-    pub const fn effective_theme_kind(&self, system_dark: bool) -> ThemeKind {
-        self.appearance.theme.resolve(system_dark)
+/// 读取 [`SettingsStore`] 中的外观主题偏好（[`ThemePreference`]）。
+#[must_use]
+pub const fn store_theme_preference(store: &SettingsStore) -> ThemePreference {
+    match store.builtin().appearance.theme {
+        ThemeMode::System => ThemePreference::System,
+        ThemeMode::Light => ThemePreference::Light,
+        ThemeMode::Dark => ThemePreference::Dark,
+        ThemeMode::HighContrast => ThemePreference::HighContrast,
     }
+}
 
-    /// 结合当前背景模式、生效主题与只读系统透明策略，解析实际下发给窗口的后景材质（ADR-0092）。
-    ///
-    /// 仅当处于 `FollowDesktop`、非高对比度且系统透明策略开启时保留用户的 `appearance.backdrop` 偏好；
-    /// 切入任意自定义背景模式（`Picture` / `SolidColor` / `Slideshow` / `Video`）时将运行期窗口后景
-    /// 挂起为 [`unbound_platform::WindowBackdropMaterial::None`]，且绝不篡改持久化保存的 `appearance.backdrop`。
-    #[must_use]
-    pub const fn effective_window_backdrop(
-        &self,
-        theme: ThemeKind,
-        system_transparency_enabled: bool,
-    ) -> unbound_platform::WindowBackdropMaterial {
-        let effective_pref = unbound_theme::resolve_effective_backdrop_preference(
-            self.background.mode,
-            self.appearance.backdrop,
-            theme,
-            system_transparency_enabled,
+/// 将 [`ThemePreference`] 转换为 [`ThemeMode`]。
+#[must_use]
+pub const fn theme_preference_to_core(pref: ThemePreference) -> ThemeMode {
+    match pref {
+        ThemePreference::System => ThemeMode::System,
+        ThemePreference::Light => ThemeMode::Light,
+        ThemePreference::Dark => ThemeMode::Dark,
+        ThemePreference::HighContrast => ThemeMode::HighContrast,
+    }
+}
+
+/// 结合操作系统当前是否处于深色模式，解析 [`SettingsStore`] 实际生效的 [`ThemeKind`]。
+#[must_use]
+pub const fn store_effective_theme_kind(store: &SettingsStore, system_dark: bool) -> ThemeKind {
+    store_theme_preference(store).resolve(system_dark)
+}
+
+/// 读取 [`SettingsStore`] 中的表面材质风格（[`SurfaceStyle`]）。
+#[must_use]
+pub fn store_surface_style(store: &SettingsStore) -> SurfaceStyle {
+    let extras: UiAppearanceExtras = store
+        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
+        .unwrap_or_default();
+    if extras.surface_style_flat {
+        return SurfaceStyle::Flat;
+    }
+    match store.builtin().appearance.surface_style {
+        CoreSurfaceStyle::Standard => SurfaceStyle::Acrylic,
+        CoreSurfaceStyle::Translucent => SurfaceStyle::Translucent,
+        CoreSurfaceStyle::Solid => SurfaceStyle::Solid,
+    }
+}
+
+/// 将 [`SurfaceStyle`] 写入 [`SettingsStore`]。
+pub fn store_set_surface_style(store: &mut SettingsStore, style: SurfaceStyle) {
+    let (core_style, is_flat) = match style {
+        SurfaceStyle::Acrylic => (CoreSurfaceStyle::Standard, false),
+        SurfaceStyle::Translucent => (CoreSurfaceStyle::Translucent, false),
+        SurfaceStyle::Solid => (CoreSurfaceStyle::Solid, false),
+        SurfaceStyle::Flat => (CoreSurfaceStyle::Standard, true),
+    };
+    let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+        b.appearance.surface_style = core_style;
+    });
+    let mut extras: UiAppearanceExtras = store
+        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
+        .unwrap_or_default();
+    if extras.surface_style_flat != is_flat {
+        extras.surface_style_flat = is_flat;
+        let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
+    }
+}
+
+/// 读取 [`SettingsStore`] 中的强调色模式（[`AccentMode`]）。
+#[must_use]
+pub fn store_accent_mode(store: &SettingsStore) -> AccentMode {
+    let app = &store.builtin().appearance;
+    match app.accent_source {
+        AccentSource::System => AccentMode::System,
+        AccentSource::Brand => {
+            let extras: UiAppearanceExtras = store
+                .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
+                .unwrap_or_default();
+            AccentMode::Brand(extras.accent_brand)
+        }
+        AccentSource::Custom => AccentMode::Custom(app.accent_custom_rgb & RGB24_MASK),
+    }
+}
+
+/// 将 [`AccentMode`] 写入 [`SettingsStore`]（自定义色同步加入最近使用列表）。
+pub fn store_set_accent_mode(store: &mut SettingsStore, mode: AccentMode) {
+    match mode {
+        AccentMode::System => {
+            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+                b.appearance.accent_source = AccentSource::System;
+            });
+        }
+        AccentMode::Brand(brand) => {
+            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+                b.appearance.accent_source = AccentSource::Brand;
+            });
+            let mut extras: UiAppearanceExtras = store
+                .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
+                .unwrap_or_default();
+            if extras.accent_brand != brand {
+                extras.accent_brand = brand;
+                let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
+            }
+        }
+        AccentMode::Custom(rgb) => {
+            let normalized = rgb & RGB24_MASK;
+            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+                b.appearance.accent_source = AccentSource::Custom;
+                b.appearance.accent_custom_rgb = normalized;
+                b.appearance
+                    .recent_accent_colors
+                    .retain(|&existing| existing != normalized);
+                b.appearance.recent_accent_colors.insert(0, normalized);
+                b.appearance
+                    .recent_accent_colors
+                    .truncate(MAX_RECENT_ACCENT_COLORS);
+            });
+        }
+    }
+}
+
+/// 结合可选系统强调色解析当前生效的线性强调色 [`Color`]。
+#[must_use]
+pub fn store_resolve_accent_color(store: &SettingsStore, system_accent: Option<Color>) -> Color {
+    match store_accent_mode(store) {
+        AccentMode::System => {
+            system_accent.unwrap_or_else(|| Color::from_hex(DEFAULT_FALLBACK_ACCENT_RGB))
+        }
+        AccentMode::Brand(brand) => brand.light_ramp().0,
+        AccentMode::Custom(rgb) => Color::from_hex(rgb & RGB24_MASK),
+    }
+}
+
+/// 读取 [`SettingsStore`] 中的窗口后景材质偏好（[`BackdropPreferenceKind`]）。
+#[must_use]
+pub const fn store_backdrop_preference(store: &SettingsStore) -> BackdropPreferenceKind {
+    match store.builtin().appearance.backdrop {
+        BackdropPreference::None => BackdropPreferenceKind::None,
+        BackdropPreference::Mica => BackdropPreferenceKind::Mica,
+        BackdropPreference::MicaAlt => BackdropPreferenceKind::Tabbed,
+        BackdropPreference::Acrylic => BackdropPreferenceKind::Acrylic,
+    }
+}
+
+/// 将 [`BackdropPreferenceKind`] 转换为 [`BackdropPreference`]。
+#[must_use]
+pub const fn backdrop_kind_to_core(kind: BackdropPreferenceKind) -> BackdropPreference {
+    match kind {
+        BackdropPreferenceKind::None => BackdropPreference::None,
+        BackdropPreferenceKind::Mica => BackdropPreference::Mica,
+        BackdropPreferenceKind::Tabbed => BackdropPreference::MicaAlt,
+        BackdropPreferenceKind::Acrylic => BackdropPreference::Acrylic,
+    }
+}
+
+/// 返回 [`SettingsStore`] 中规范化后的后景效果强度（`0.0..=1.0`）。
+#[must_use]
+pub fn store_effective_backdrop_strength(store: &SettingsStore) -> f32 {
+    sanitize_backdrop_strength(store.builtin().appearance.backdrop_strength)
+}
+
+/// 结合当前背景模式、生效主题与只读系统透明策略，解析实际下发给窗口的后景材质（ADR-0092）。
+#[must_use]
+pub fn store_effective_window_backdrop(
+    store: &SettingsStore,
+    theme: ThemeKind,
+    system_transparency_enabled: bool,
+) -> unbound_platform::WindowBackdropMaterial {
+    let bg_mode = core_bg_mode_to_theme(store.builtin().background.mode);
+    let backdrop_pref = store_backdrop_preference(store);
+    let effective_pref = unbound_theme::resolve_effective_backdrop_preference(
+        bg_mode,
+        backdrop_pref,
+        theme,
+        system_transparency_enabled,
+    );
+    backdrop_preference_to_window_backdrop(effective_pref, system_transparency_enabled)
+}
+
+/// 读取 [`SettingsStore`] 中的全局圆角系统配置（[`CornerSettings`]）。
+#[must_use]
+pub fn store_corner_settings(store: &SettingsStore) -> CornerSettings {
+    let app = &store.builtin().appearance;
+    let extras: UiAppearanceExtras = store
+        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
+        .unwrap_or_default();
+    let preset = extras.corner_preset.unwrap_or(match app.corner_preset {
+        CoreCornerPreset::Sharp => CornerPreset::Sharp,
+        CoreCornerPreset::Rounded => CornerPreset::CssRound,
+        CoreCornerPreset::Soft => CornerPreset::IosSquircle,
+        CoreCornerPreset::Custom => CornerPreset::Custom,
+    });
+    let radius_scale = extras.corner_radius_scale.unwrap_or({
+        if app.corner_scale <= 0.1 {
+            CornerRadiusScale::None
+        } else if app.corner_scale < 0.9 {
+            CornerRadiusScale::Compact
+        } else if app.corner_scale > 1.2 {
+            CornerRadiusScale::Generous
+        } else {
+            CornerRadiusScale::Standard
+        }
+    });
+    let custom_n = if preset != CornerPreset::Custom
+        && extras.corner_preset.is_none()
+        && (app.corner_superellipse_n - 4.0).abs() < 1e-4
+    {
+        CornerSettings::default().custom_n
+    } else if app.corner_superellipse_n.is_finite() {
+        app.corner_superellipse_n.clamp(CORNER_N_MIN, CORNER_N_MAX)
+    } else {
+        CORNER_N_ROUND
+    };
+    CornerSettings {
+        preset,
+        radius_scale,
+        custom_n,
+    }
+}
+
+/// 将圆角预设写入 [`SettingsStore`]。
+pub fn store_set_corner_preset(store: &mut SettingsStore, preset: CornerPreset) {
+    let core_preset = match preset {
+        CornerPreset::Sharp => CoreCornerPreset::Sharp,
+        CornerPreset::CssRound | CornerPreset::XiaomiAlive => CoreCornerPreset::Rounded,
+        CornerPreset::IosSquircle => CoreCornerPreset::Soft,
+        CornerPreset::Custom => CoreCornerPreset::Custom,
+    };
+    let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+        b.appearance.corner_preset = core_preset;
+    });
+    let mut extras: UiAppearanceExtras = store
+        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
+        .unwrap_or_default();
+    extras.corner_preset = Some(preset);
+    let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
+}
+
+/// 将圆角半径尺度写入 [`SettingsStore`]。
+pub fn store_set_corner_radius_scale(store: &mut SettingsStore, scale: CornerRadiusScale) {
+    let core_scale = match scale {
+        CornerRadiusScale::None => 0.0,
+        CornerRadiusScale::Compact => 0.75,
+        CornerRadiusScale::Standard => 1.0,
+        CornerRadiusScale::Generous => 1.5,
+    };
+    let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+        b.appearance.corner_scale = core_scale;
+    });
+    let mut extras: UiAppearanceExtras = store
+        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
+        .unwrap_or_default();
+    extras.corner_radius_scale = Some(scale);
+    let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
+}
+
+/// 将自定义超椭圆指数写入 [`SettingsStore`]（自动切换至 `CornerPreset::Custom` 并钳制）。
+pub fn store_set_corner_custom_n(store: &mut SettingsStore, n: f32) {
+    let clamped = if n.is_finite() {
+        n.clamp(CORNER_N_MIN, CORNER_N_MAX)
+    } else {
+        CORNER_N_ROUND
+    };
+    let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+        b.appearance.corner_preset = CoreCornerPreset::Custom;
+        b.appearance.corner_superellipse_n = clamped;
+    });
+    let mut extras: UiAppearanceExtras = store
+        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
+        .unwrap_or_default();
+    extras.corner_preset = Some(CornerPreset::Custom);
+    let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
+}
+
+/// 读取 [`SettingsStore`] 中的外框与焦点外观配置（[`OutlineFocusSettings`]）。
+#[must_use]
+pub fn store_outline_focus_settings(store: &SettingsStore) -> OutlineFocusSettings {
+    let app = &store.builtin().appearance;
+    let extras: UiAppearanceExtras = store
+        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
+        .unwrap_or_default();
+    let outset_gap = extras
+        .outline_outset_gap_explicit
+        .unwrap_or(DEFAULT_OUTLINE_OUTSET_GAP);
+    let focus_visual_policy = match app.focus_policy {
+        FocusRingPolicy::KeyboardOnly => FocusVisualPolicy::Auto,
+        FocusRingPolicy::Always | FocusRingPolicy::HighContrast => FocusVisualPolicy::Always,
+    };
+    OutlineFocusSettings {
+        primary_width: app.outline_primary_width,
+        outset_gap,
+        focus_visual_policy,
+    }
+}
+
+/// 将 [`CoreBackgroundMode`] 转换为 [`BackgroundMode`]。
+#[must_use]
+pub const fn core_bg_mode_to_theme(mode: CoreBackgroundMode) -> BackgroundMode {
+    match mode {
+        CoreBackgroundMode::FollowDesktop => BackgroundMode::FollowDesktop,
+        CoreBackgroundMode::Picture => BackgroundMode::Picture,
+        CoreBackgroundMode::SolidColor => BackgroundMode::SolidColor,
+        CoreBackgroundMode::Slideshow => BackgroundMode::Slideshow,
+        CoreBackgroundMode::Video => BackgroundMode::Video,
+    }
+}
+
+/// 将 [`BackgroundMode`] 转换为 [`CoreBackgroundMode`]。
+#[must_use]
+pub const fn theme_bg_mode_to_core(mode: BackgroundMode) -> CoreBackgroundMode {
+    match mode {
+        BackgroundMode::FollowDesktop => CoreBackgroundMode::FollowDesktop,
+        BackgroundMode::Picture => CoreBackgroundMode::Picture,
+        BackgroundMode::SolidColor => CoreBackgroundMode::SolidColor,
+        BackgroundMode::Slideshow => CoreBackgroundMode::Slideshow,
+        BackgroundMode::Video => CoreBackgroundMode::Video,
+    }
+}
+
+/// 读取 [`SettingsStore`] 中的窗口背景个性化配置（[`BackgroundSettings`]）。
+#[must_use]
+pub fn store_background_settings(store: &SettingsStore) -> BackgroundSettings {
+    let bg = &store.builtin().background;
+    let extras: UiBackgroundExtras = store
+        .get_namespace(UI_BACKGROUND_EXT_NAMESPACE)
+        .unwrap_or_default();
+    let fit = if extras.fit_span {
+        BackgroundFit::Span
+    } else {
+        match bg.fit {
+            CoreBackgroundFit::Fill => BackgroundFit::Fill,
+            CoreBackgroundFit::Fit => BackgroundFit::Fit,
+            CoreBackgroundFit::Stretch => BackgroundFit::Stretch,
+            CoreBackgroundFit::Tile => BackgroundFit::Tile,
+            CoreBackgroundFit::Center => BackgroundFit::Center,
+        }
+    };
+    let default_bg = BackgroundSettings::default();
+    BackgroundSettings {
+        mode: core_bg_mode_to_theme(bg.mode),
+        picture_path: if bg.picture_path.is_empty() {
+            None
+        } else {
+            Some(bg.picture_path.clone())
+        },
+        recent_pictures: extras.recent_pictures,
+        solid_color: bg.solid_color_rgb & RGB24_MASK,
+        slideshow_folder: if bg.slideshow_dir.is_empty() {
+            None
+        } else {
+            Some(bg.slideshow_dir.clone())
+        },
+        slideshow_interval_secs: if extras.slideshow_interval_explicit {
+            u64::from(bg.slideshow_interval_secs)
+        } else {
+            default_bg.slideshow_interval_secs
+        },
+        slideshow_shuffle: extras.slideshow_shuffle,
+        video_path: if bg.video_path.is_empty() {
+            None
+        } else {
+            Some(bg.video_path.clone())
+        },
+        fit,
+        opacity: bg.opacity,
+        scrim_strength: if extras.scrim_explicit {
+            bg.scrim
+        } else {
+            default_bg.scrim_strength
+        },
+        blur_strength: bg.blur,
+    }
+}
+
+/// 将 [`BackgroundSettings`] 写入 [`SettingsStore`]。
+pub fn store_set_background_settings(store: &mut SettingsStore, bg: &BackgroundSettings) {
+    let (core_fit, fit_span) = match bg.fit {
+        BackgroundFit::Fill => (CoreBackgroundFit::Fill, false),
+        BackgroundFit::Fit => (CoreBackgroundFit::Fit, false),
+        BackgroundFit::Stretch => (CoreBackgroundFit::Stretch, false),
+        BackgroundFit::Tile => (CoreBackgroundFit::Tile, false),
+        BackgroundFit::Center => (CoreBackgroundFit::Center, false),
+        BackgroundFit::Span => (CoreBackgroundFit::Fill, true),
+    };
+    let interval_u32 = u32::try_from(bg.slideshow_interval_secs).unwrap_or(u32::MAX);
+    let _ = store.update_builtin(BuiltinModuleId::Background, |b| {
+        b.background.mode = theme_bg_mode_to_core(bg.mode);
+        b.background.picture_path = bg.picture_path.clone().unwrap_or_default();
+        b.background.slideshow_dir = bg.slideshow_folder.clone().unwrap_or_default();
+        b.background.video_path = bg.video_path.clone().unwrap_or_default();
+        b.background.solid_color_rgb = bg.solid_color & RGB24_MASK;
+        b.background.fit = core_fit;
+        b.background.blur = bg.blur_strength;
+        b.background.opacity = bg.opacity;
+        b.background.scrim = bg.scrim_strength;
+        b.background.slideshow_interval_secs = interval_u32;
+    });
+    let extras = UiBackgroundExtras {
+        recent_pictures: bg.recent_pictures.clone(),
+        slideshow_shuffle: bg.slideshow_shuffle,
+        fit_span,
+        scrim_explicit: true,
+        slideshow_interval_explicit: true,
+    };
+    let _ = store.set_namespace(UI_BACKGROUND_EXT_NAMESPACE, &extras);
+}
+
+/// 返回 [`SettingsStore`] 中钳制至 `MIN_APP_ZOOM..=MAX_APP_ZOOM` 的 UI 缩放比例。
+#[must_use]
+pub fn store_clamped_ui_scale(store: &SettingsStore) -> f32 {
+    let raw = store.builtin().display.ui_scale;
+    if raw.is_finite() {
+        raw.clamp(MIN_APP_ZOOM, MAX_APP_ZOOM)
+    } else {
+        1.0
+    }
+}
+
+/// 读取 [`SettingsStore`] 中的字体设置（[`FontSettings`]）。
+#[must_use]
+pub fn store_font_settings(store: &SettingsStore) -> FontSettings {
+    let d = &store.builtin().display;
+    FontSettings {
+        ui_font_family: if d.ui_font.is_empty() {
+            None
+        } else {
+            Some(d.ui_font.clone())
+        },
+        mono_font_family: if d.mono_font.is_empty() {
+            None
+        } else {
+            Some(d.mono_font.clone())
+        },
+        font_scale: d.font_scale,
+    }
+}
+
+/// 将 [`FontSettings`] 写入 [`SettingsStore`]。
+pub fn store_set_font_settings(store: &mut SettingsStore, font: &FontSettings) {
+    let _ = store.update_builtin(BuiltinModuleId::Display, |b| {
+        b.display.ui_font = font.ui_font_family.clone().unwrap_or_default();
+        b.display.mono_font = font.mono_font_family.clone().unwrap_or_default();
+        b.display.font_scale = font.font_scale;
+    });
+}
+
+/// 读取 [`SettingsStore`] 中的日期与时间格式配置（[`DateTimeFormatSettings`]）。
+#[must_use]
+pub fn store_date_time_format_settings(store: &SettingsStore) -> DateTimeFormatSettings {
+    let lang = &store.builtin().language;
+    let region_policy = match lang.date_time_region {
+        CoreDateTimeRegionPolicy::System | CoreDateTimeRegionPolicy::Custom => {
+            DateTimeRegionPolicy::FollowSystem
+        }
+        CoreDateTimeRegionPolicy::AppLocale => DateTimeRegionPolicy::FollowAppLanguage,
+    };
+    let date_format = match lang.date_format.as_str() {
+        "iso" | "iso8601" => DateFormatPreference::Iso8601,
+        "ymd_slash" => DateFormatPreference::YmdSlash,
+        "ymd_dot" => DateFormatPreference::YmdDot,
+        "mdy_slash" => DateFormatPreference::MdySlash,
+        "dmy_slash" => DateFormatPreference::DmySlash,
+        "dmy_dot" => DateFormatPreference::DmyDot,
+        "dmy_dash" => DateFormatPreference::DmyDash,
+        "localized_short" => DateFormatPreference::LocalizedShort,
+        "localized_medium" => DateFormatPreference::LocalizedMedium,
+        "localized_long" => DateFormatPreference::LocalizedLong,
+        _ => DateFormatPreference::System,
+    };
+    let clock_format = match lang.clock_format {
+        CoreClockFormat::System => TimeClockPreference::System,
+        CoreClockFormat::Hour12 => TimeClockPreference::Hour12,
+        CoreClockFormat::Hour24 => TimeClockPreference::Hour24,
+    };
+    let seconds_display = match lang.seconds_display {
+        CoreSecondsDisplay::System => TimeSecondsPreference::System,
+        CoreSecondsDisplay::Show => TimeSecondsPreference::Show,
+        CoreSecondsDisplay::Hide => TimeSecondsPreference::Hide,
+    };
+    DateTimeFormatSettings {
+        region_policy,
+        date_format,
+        clock_format,
+        seconds_display,
+    }
+}
+
+/// 将 [`DateTimeFormatSettings`] 写入 [`SettingsStore`]。
+pub fn store_set_date_time_format_settings(store: &mut SettingsStore, dt: DateTimeFormatSettings) {
+    let region = match dt.region_policy {
+        DateTimeRegionPolicy::FollowSystem => CoreDateTimeRegionPolicy::System,
+        DateTimeRegionPolicy::FollowAppLanguage => CoreDateTimeRegionPolicy::AppLocale,
+    };
+    let date_format = match dt.date_format {
+        DateFormatPreference::System => "system",
+        DateFormatPreference::Iso8601 => "iso",
+        DateFormatPreference::YmdSlash => "ymd_slash",
+        DateFormatPreference::YmdDot => "ymd_dot",
+        DateFormatPreference::MdySlash => "mdy_slash",
+        DateFormatPreference::DmySlash => "dmy_slash",
+        DateFormatPreference::DmyDot => "dmy_dot",
+        DateFormatPreference::DmyDash => "dmy_dash",
+        DateFormatPreference::LocalizedShort => "localized_short",
+        DateFormatPreference::LocalizedMedium => "localized_medium",
+        DateFormatPreference::LocalizedLong => "localized_long",
+    };
+    let clock_format = match dt.clock_format {
+        TimeClockPreference::System => CoreClockFormat::System,
+        TimeClockPreference::Hour12 => CoreClockFormat::Hour12,
+        TimeClockPreference::Hour24 => CoreClockFormat::Hour24,
+    };
+    let seconds_display = match dt.seconds_display {
+        TimeSecondsPreference::System => CoreSecondsDisplay::System,
+        TimeSecondsPreference::Show => CoreSecondsDisplay::Show,
+        TimeSecondsPreference::Hide => CoreSecondsDisplay::Hide,
+    };
+    let _ = store.update_builtin(BuiltinModuleId::Language, |b| {
+        b.language.date_time_region = region;
+        b.language.date_format = date_format.to_owned();
+        b.language.clock_format = clock_format;
+        b.language.seconds_display = seconds_display;
+    });
+}
+
+/// 读取 [`SettingsStore`] 中的动效设置（[`MotionSettings`]）。
+#[must_use]
+pub fn store_motion_settings(store: &SettingsStore) -> MotionSettings {
+    let app = &store.builtin().appearance;
+    let extras: UiAppearanceExtras = store
+        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
+        .unwrap_or_default();
+    let mut categories = extras.motion_categories.unwrap_or_default();
+    categories.movement.enabled = app.anim_movement;
+    categories.surface_fade.enabled = app.anim_surface_fade;
+    categories.scrolling.enabled = app.anim_scrolling;
+    categories.decorative.enabled = app.anim_decorative;
+    categories.layout_transition.enabled = app.anim_layout_transition;
+    let reduced_motion = match app.reduced_motion {
+        ReducedMotionPolicy::System => ReducedMotionMode::FollowSystem,
+        ReducedMotionPolicy::Reduce => ReducedMotionMode::AlwaysOn,
+        ReducedMotionPolicy::Full => ReducedMotionMode::AlwaysOff,
+    };
+    MotionSettings {
+        enabled: app.animations_enabled,
+        animation_speed: app.animation_speed,
+        reduced_motion,
+        categories,
+    }
+}
+
+/// 将 [`MotionSettings`] 写入 [`SettingsStore`]。
+pub fn store_set_motion_settings(store: &mut SettingsStore, motion: &MotionSettings) {
+    let reduced_motion = match motion.reduced_motion {
+        ReducedMotionMode::FollowSystem => ReducedMotionPolicy::System,
+        ReducedMotionMode::AlwaysOn => ReducedMotionPolicy::Reduce,
+        ReducedMotionMode::AlwaysOff => ReducedMotionPolicy::Full,
+    };
+    let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+        b.appearance.animations_enabled = motion.enabled;
+        b.appearance.animation_speed = motion.animation_speed;
+        b.appearance.reduced_motion = reduced_motion;
+        b.appearance.anim_movement = motion.categories.movement.enabled;
+        b.appearance.anim_surface_fade = motion.categories.surface_fade.enabled;
+        b.appearance.anim_scrolling = motion.categories.scrolling.enabled;
+        b.appearance.anim_decorative = motion.categories.decorative.enabled;
+        b.appearance.anim_layout_transition = motion.categories.layout_transition.enabled;
+    });
+    let mut extras: UiAppearanceExtras = store
+        .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
+        .unwrap_or_default();
+    extras.motion_categories = Some(motion.categories);
+    let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
+}
+
+/// 读取 [`SettingsStore`] 中的 UI 调试工具（DevTools）策略（[`DevToolsPolicy`]）。
+#[must_use]
+pub const fn store_devtools_policy(store: &SettingsStore) -> DevToolsPolicy {
+    match store.builtin().prompts_and_behavior.devtools_policy {
+        DevToolsAccessPolicy::Disabled => DevToolsPolicy::Disabled,
+        DevToolsAccessPolicy::OnDemand => DevToolsPolicy::HotkeyOnly,
+        DevToolsAccessPolicy::AlwaysEnabled => DevToolsPolicy::Enabled,
+    }
+}
+
+/// 将 [`DevToolsPolicy`] 转换为 [`DevToolsAccessPolicy`]。
+#[must_use]
+pub const fn devtools_policy_to_core(policy: DevToolsPolicy) -> DevToolsAccessPolicy {
+    match policy {
+        DevToolsPolicy::Disabled => DevToolsAccessPolicy::Disabled,
+        DevToolsPolicy::HotkeyOnly => DevToolsAccessPolicy::OnDemand,
+        DevToolsPolicy::Enabled => DevToolsAccessPolicy::AlwaysEnabled,
+    }
+}
+
+/// 读取 [`SettingsStore`] 中的全局加载占位防闪烁延迟策略（[`LoadingFeedbackSettings`]）。
+#[must_use]
+pub fn store_loading_feedback(store: &SettingsStore) -> LoadingFeedbackSettings {
+    let extras: UiPromptsExtras = store
+        .get_namespace(UI_PROMPTS_EXT_NAMESPACE)
+        .unwrap_or_default();
+    let delay_ms = if extras.loading_delay_explicit {
+        store.builtin().prompts_and_behavior.loading_delay_ms
+    } else {
+        DEFAULT_LOADING_FEEDBACK_DELAY_MS
+    };
+    let min_visible_ms = extras
+        .loading_min_visible_ms
+        .unwrap_or(DEFAULT_LOADING_FEEDBACK_MIN_VISIBLE_MS);
+    LoadingFeedbackSettings {
+        delay_ms,
+        min_visible_ms,
+    }
+    .normalized()
+}
+
+/// 将 [`LoadingFeedbackSettings`] 写入 [`SettingsStore`]。
+pub fn store_set_loading_feedback(store: &mut SettingsStore, lf: LoadingFeedbackSettings) {
+    let norm = lf.normalized();
+    let _ = store.update_builtin(BuiltinModuleId::PromptsAndBehavior, |b| {
+        b.prompts_and_behavior.loading_delay_ms = norm.delay_ms;
+    });
+    let extras = UiPromptsExtras {
+        loading_min_visible_ms: Some(norm.min_visible_ms),
+        loading_delay_explicit: true,
+    };
+    let _ = store.set_namespace(UI_PROMPTS_EXT_NAMESPACE, &extras);
+}
+
+/// 将 [`CoreUpdateChannel`] 转换为 UI 层 [`UpdateChannel`]。
+#[must_use]
+pub fn core_update_channel_to_ui(ch: CoreUpdateChannel) -> UpdateChannel {
+    match ch {
+        CoreUpdateChannel::Stable => UpdateChannel::Stable,
+        CoreUpdateChannel::Beta => UpdateChannel::Beta,
+        CoreUpdateChannel::Nightly => UpdateChannel::Nightly,
+    }
+}
+
+/// 将 UI 层 [`UpdateChannel`] 转换为 [`CoreUpdateChannel`]。
+#[must_use]
+pub fn ui_update_channel_to_core(ch: &UpdateChannel) -> CoreUpdateChannel {
+    match ch {
+        UpdateChannel::Stable => CoreUpdateChannel::Stable,
+        UpdateChannel::Beta => CoreUpdateChannel::Beta,
+        UpdateChannel::Nightly | UpdateChannel::Custom(_) => CoreUpdateChannel::Nightly,
+    }
+}
+
+/// 将 [`SettingsStore`] 中持久化的弹窗决策与会话级瞬态决策合并为 [`PromptDecisionStore`] 视图。
+#[must_use]
+pub fn store_prompt_decision_store(
+    store: &SettingsStore,
+    session_decisions: &PromptDecisionStore,
+) -> PromptDecisionStore {
+    let mut merged = PromptDecisionStore::default();
+    let pb = &store.builtin().prompts_and_behavior;
+    for (prompt_id, action_id) in &pb.remembered_decisions {
+        let _ = merged.remember_with_scope(
+            prompt_id.clone(),
+            action_id.clone(),
+            PromptSuppressionScope::Persistent,
         );
-        backdrop_preference_to_window_backdrop(effective_pref, system_transparency_enabled)
     }
-
-    /// 返回规范化后的后景效果强度（非有限值回退 `1.0`，其余钳制到 `0.0..=1.0`）。
-    #[must_use]
-    pub fn effective_backdrop_strength(&self) -> f32 {
-        self.appearance.effective_backdrop_strength()
-    }
-
-    /// 结合可选的操作系统强调色，解析当前实际生效的线性强调色 [`Color`]。
-    #[must_use]
-    pub fn resolve_accent_color(&self, system_accent: Option<Color>) -> Color {
-        match self.appearance.accent_mode {
-            AccentMode::System => {
-                system_accent.unwrap_or_else(|| Color::from_hex(DEFAULT_FALLBACK_ACCENT_RGB))
-            }
-            AccentMode::Brand(brand) => brand.light_ramp().0,
-            AccentMode::Custom(rgb) => Color::from_hex(rgb & RGB24_MASK),
+    match pb.window_close_policy {
+        WindowClosePolicy::Ask => {}
+        WindowClosePolicy::MinimizeToTray => {
+            let _ =
+                merged.set_window_close_action(Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY));
+        }
+        WindowClosePolicy::Exit => {
+            let _ = merged.set_window_close_action(Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT));
         }
     }
-
-    /// 将全部可持久化内置模块重置为出厂默认值（保留运行期探测到的安装产物快照并清空未提交草稿）。
-    pub fn reset_defaults(&mut self) {
-        let mut preserved_install = core::mem::take(&mut self.install_artifacts);
-        preserved_install.discard_pending();
-        *self = Self::default();
-        self.install_artifacts = preserved_install;
-    }
-
-    /// 仅将指定的单个内置模块重置为默认值，不影响其他模块配置。
-    ///
-    /// 持久化归属约定（ADR-0092）：`appearance.backdrop` 在界面上呈现于「背景 → 跟随桌面」下，
-    /// 但仍属于 [`AppearanceSettings`] 持久化结构体，因此按结构体归属由 `Appearance` 模块重置，
-    /// `Background` 模块重置仅恢复 `self.background` 而保留用户的 `appearance.backdrop` 偏好。
-    pub fn reset_module(&mut self, module: BuiltinSettingsModule) {
-        match module {
-            BuiltinSettingsModule::Appearance => {
-                self.appearance = AppearanceSettings::default();
-                self.motion = MotionSettings::default();
-            }
-            BuiltinSettingsModule::Background => {
-                self.background = BackgroundSettings::default();
-            }
-            BuiltinSettingsModule::Display => {
-                self.display = DisplaySettings::default();
-            }
-            BuiltinSettingsModule::Language => {
-                self.language = LanguageSettings::default();
-            }
-            BuiltinSettingsModule::Network => {
-                self.network = NetworkSettingsState::default();
-            }
-            BuiltinSettingsModule::Updates => {
-                self.updates = UpdateSettingsState::default();
-            }
-            BuiltinSettingsModule::PromptsAndBehavior => {
-                self.prompts_and_behavior = PromptsAndBehaviorSettings::default();
-            }
-            BuiltinSettingsModule::Installation => {
-                self.install_artifacts.discard_pending();
-            }
+    for record in session_decisions.all_entries() {
+        if record.scope == PromptSuppressionScope::SessionOnly {
+            let _ = merged.remember_with_scope(
+                record.prompt_id,
+                record.action_id,
+                PromptSuppressionScope::SessionOnly,
+            );
         }
     }
+    merged
+}
+
+/// 将 [`NetworkSettingsState`] 中的持久化网络配置同步写回 [`SettingsStore::builtin().network`]。
+pub fn store_sync_network_section(store: &mut SettingsStore, draft: &NetworkSettingsState) {
+    let profile_mode = match draft.profile_mode {
+        NetworkProfileMode::Shared => CoreNetworkProfileMode::Shared,
+        NetworkProfileMode::AppOverride => CoreNetworkProfileMode::Independent,
+    };
+    let proxy_mode = match draft.proxy.mode {
+        ProxyMode::Direct => CoreProxyMode::Direct,
+        ProxyMode::Auto => CoreProxyMode::System,
+        ProxyMode::Manual => CoreProxyMode::Manual,
+    };
+    let proxy_protocol = match draft.proxy.protocol {
+        ProxyProtocol::Http => CoreProxyProtocol::Http,
+        ProxyProtocol::Https => CoreProxyProtocol::Https,
+        ProxyProtocol::Socks5 => CoreProxyProtocol::Socks5,
+    };
+    let mirrors: Vec<MirrorRule> = draft
+        .mirror_rules
+        .iter()
+        .map(|m| MirrorRule {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            enabled: m.enabled,
+            hosts: m.source_hosts.clone(),
+            target_template: m.target.clone(),
+        })
+        .collect();
+    let bypass_joined = draft.proxy.bypass_list.join(",");
+    let _ = store.update_builtin(BuiltinModuleId::Network, |b| {
+        b.network.profile_mode = profile_mode;
+        b.network.proxy_mode = proxy_mode;
+        b.network.proxy_protocol = proxy_protocol;
+        b.network.proxy_host = draft.proxy.host.clone();
+        b.network.proxy_port = draft.proxy.port;
+        b.network.proxy_username = draft.proxy.username.clone();
+        if !draft.proxy.password_draft.is_empty() {
+            b.network.proxy_password = draft.proxy.password_draft.clone();
+        }
+        b.network.proxy_bypass = bypass_joined;
+        b.network.timeout_secs = u32::from(draft.proxy.clamped_timeout_secs());
+        b.network.mirrors = mirrors;
+    });
 }

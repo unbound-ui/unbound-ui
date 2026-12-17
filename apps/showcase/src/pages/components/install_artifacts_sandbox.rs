@@ -3,7 +3,7 @@
 //!
 //! 严格与真实设置中心及本机安装状态隔离：
 //! - 组件展厅舞台仅消费 `DemoCtx` 旋钮，按预设构造纯内存 [`InstallArtifactsState`] 预览，
-//!   绝不触碰 `GalleryState::settings_state` 或拉起任何外部子进程；
+//!   绝不触碰 `GalleryState::settings_controller` 或拉起任何外部子进程；
 //! - 同时提供确定性内存 [`InstallArtifactsSandboxBackend`]，供 CLI `--install-artifacts-preview`
 //!   与单元测试离线演练 `Unavailable` / `PerUser` / Windows `PerMachine`（含 UAC 取消保留草稿）
 //!   / Linux `PerMachine` 只读态 / 含未知扩展产物五类场景。

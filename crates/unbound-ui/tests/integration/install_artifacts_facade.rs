@@ -16,8 +16,8 @@ use unbound_ui::{
     BUILTIN_ARTIFACT_KEY_DESKTOP_SHORTCUT, BuiltinSettingsModule, InstallArtifactCategory,
     InstallArtifactKind, InstallArtifactStatus, InstallArtifactsBackend, InstallArtifactsError,
     InstallArtifactsPhase, InstallArtifactsRuntime, InstallArtifactsSettingsBridge, InstallScope,
-    ProtocolArtifactDescriptor, SettingsEvent, SettingsState, ThemePreference, WakeHandle,
-    bind_install_artifacts_wake, create_default_install_artifacts_bridge,
+    ProtocolArtifactDescriptor, SettingsEvent, SettingsStore, SettingsViewState, ThemePreference,
+    WakeHandle, bind_install_artifacts_wake, create_default_install_artifacts_bridge,
     route_settings_event_with_install_artifacts,
 };
 
@@ -76,9 +76,9 @@ fn facade_reexports_installer_bridge_and_wires_wake_handle_without_updater_featu
     // 验证默认构造器在测试/开发态（无收据）下安全完成探测且保持不可用隐藏态。
     let default_bridge = create_default_install_artifacts_bridge(None);
     assert!(default_bridge.wait_idle(Duration::from_secs(5)));
-    let mut dev_settings = SettingsState::default();
-    default_bridge.sync(&mut dev_settings);
-    assert!(!dev_settings.install_artifacts.is_available());
+    let mut dev_view_state = SettingsViewState::new();
+    default_bridge.sync(&mut dev_view_state);
+    assert!(!dev_view_state.install_artifacts.is_available());
 
     // 验证 WakeHandle 绑定与统一事件路由辅助。
     let wake_hits = Arc::new(AtomicUsize::new(0));
@@ -99,11 +99,12 @@ fn facade_reexports_installer_bridge_and_wires_wake_handle_without_updater_featu
     assert!(bridge.wait_idle(Duration::from_secs(5)));
     assert!(wake_hits.load(Ordering::SeqCst) >= 1);
 
-    let mut settings = SettingsState::default();
-    bridge.sync(&mut settings);
-    assert!(settings.install_artifacts.is_available());
+    let mut store = SettingsStore::new();
+    let mut view_state = SettingsViewState::new();
+    bridge.sync(&mut view_state);
+    assert!(view_state.install_artifacts.is_available());
     assert_eq!(
-        settings.install_artifacts.phase,
+        view_state.install_artifacts.phase,
         InstallArtifactsPhase::Ready
     );
 
@@ -111,10 +112,14 @@ fn facade_reexports_installer_bridge_and_wires_wake_handle_without_updater_featu
     let handled_theme = route_settings_event_with_install_artifacts(
         &bridge,
         &SettingsEvent::ThemeChanged(ThemePreference::Dark),
-        &mut settings,
+        &mut store,
+        &mut view_state,
     );
     assert!(!handled_theme);
-    assert_eq!(settings.appearance.theme, ThemePreference::Dark);
+    assert_eq!(
+        store.builtin().appearance.theme,
+        unbound_ui::unbound_settings_core::ThemeMode::Dark
+    );
 
     // 安装产物事件由桥接器消费，返回 true 并在后台应用。
     let handled_artifact = route_settings_event_with_install_artifacts(
@@ -123,13 +128,14 @@ fn facade_reexports_installer_bridge_and_wires_wake_handle_without_updater_featu
             id: "shortcut.desktop".to_owned(),
             enabled: true,
         },
-        &mut settings,
+        &mut store,
+        &mut view_state,
     );
     assert!(handled_artifact);
     assert!(bridge.wait_idle(Duration::from_secs(5)));
-    bridge.sync(&mut settings);
+    bridge.sync(&mut view_state);
     assert!(
-        settings
+        view_state
             .install_artifacts
             .find_artifact("shortcut.desktop")
             .expect("desktop artifact")

@@ -1,0 +1,577 @@
+//! 显示与字体内置模块（UI 缩放比例、界面主字体、等宽字体与字号缩放）。
+
+use unbound_app::settings::SettingsIconSlot;
+use unbound_app::{ViewBuilder, mix_key};
+use unbound_gpu::{PresentMode, PresentSyncMode};
+use unbound_icons::FluentIcon;
+use unbound_math::Rect;
+use unbound_platform::{
+    DEFAULT_DISPLAY_REFRESH_HZ, FrameRateCap, InteractiveFrameRateCap, RenderThrottleState,
+    resolve_display_refresh_hz,
+};
+use unbound_settings_core::SettingsStore;
+use unbound_text::TextStyle;
+use unbound_theme::{FontSettings, typography};
+use unbound_widgets::{AlertDesc, SelectDesc, Severity, SwitchDesc};
+
+use crate::event::{SettingsEvent, SettingsViewState};
+use crate::i18n::SettingsStrings;
+use crate::module::BuiltinSettingsModule;
+use crate::state::{store_clamped_ui_scale, store_font_settings, store_frame_pacing_config};
+
+use super::super::keys::*;
+use super::super::overlays::DisabledAwareWidget;
+use super::super::{SettingsExtensionSlot, SettingsRenderHooks, SettingsViewConfig};
+
+/// 将显示器刷新率格式化为简洁读数（整数刷新率省略小数位，小数保留两位，如 `144 Hz`、`59.94 Hz`）。
+fn format_hz_readout(hz: f32) -> String {
+    let clamped = resolve_display_refresh_hz(Some(hz));
+    if (clamped - clamped.round()).abs() < 0.05 {
+        format!("{} Hz", clamped.round() as u32)
+    } else {
+        format!("{clamped:.2} Hz")
+    }
+}
+
+/// 返回常规与动画帧率上限预设的本地化文案。
+fn format_base_frame_cap_label(cap: FrameRateCap, strings: &SettingsStrings) -> String {
+    match cap {
+        FrameRateCap::MatchDisplay => strings.frame_pacing_cap_match_display.to_owned(),
+        FrameRateCap::Fixed(fps) => format!("{fps} FPS"),
+        FrameRateCap::Unlimited => strings.frame_pacing_cap_unlimited.to_owned(),
+    }
+}
+
+/// 返回主动交互频率上限预设的本地化文案。
+fn format_interactive_frame_cap_label(
+    cap: InteractiveFrameRateCap,
+    strings: &SettingsStrings,
+) -> String {
+    match cap {
+        InteractiveFrameRateCap::MatchDisplay => strings.frame_pacing_cap_match_display.to_owned(),
+        InteractiveFrameRateCap::FollowInputWithCap(fps) => format!(
+            "{} {fps} Hz{}",
+            strings.frame_pacing_interactive_follow_prefix,
+            strings.frame_pacing_interactive_follow_suffix
+        ),
+        InteractiveFrameRateCap::Unlimited => strings.frame_pacing_cap_unlimited.to_owned(),
+    }
+}
+
+/// 返回呈现同步模式对应的本地化文案。
+const fn present_sync_mode_label(mode: PresentSyncMode, strings: &SettingsStrings) -> &'static str {
+    match mode {
+        PresentSyncMode::Auto => strings.frame_pacing_sync_auto,
+        PresentSyncMode::StrictVSync => strings.frame_pacing_sync_strict_vsync,
+        PresentSyncMode::LowLatencyTearing => strings.frame_pacing_sync_low_latency_tearing,
+    }
+}
+
+/// 返回实际 Vulkan 呈现模式的标准技术名称（专有名词保留英文）。
+const fn actual_present_mode_name(mode: PresentMode) -> &'static str {
+    match mode {
+        PresentMode::FifoLatestReady => "FifoLatestReady",
+        PresentMode::Mailbox => "Mailbox",
+        PresentMode::Fifo => "Fifo",
+        PresentMode::Immediate => "Immediate",
+    }
+}
+
+/// 返回后台失焦降帧预设的本地化文案。
+fn format_unfocused_idle_label(fps: Option<u32>, strings: &SettingsStrings) -> String {
+    match fps {
+        None => strings.frame_pacing_unfocused_keep_active.to_owned(),
+        Some(v) => format!("{v} FPS"),
+    }
+}
+
+/// 定位常规帧率上限在预设列表中的最近索引（支持非预设自定义值就近对齐）。
+fn nearest_base_cap_index(cap: FrameRateCap) -> usize {
+    if let Some(exact) = BASE_FRAME_RATE_CAP_PRESETS.iter().position(|&p| p == cap) {
+        return exact;
+    }
+    match cap {
+        FrameRateCap::MatchDisplay => 0,
+        FrameRateCap::Unlimited => BASE_FRAME_RATE_CAP_PRESETS.len() - 1,
+        FrameRateCap::Fixed(target) => BASE_FRAME_RATE_CAP_PRESETS
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, p)| match p {
+                FrameRateCap::Fixed(v) => Some((idx, v.abs_diff(target))),
+                _ => None,
+            })
+            .min_by_key(|&(_, dist)| dist)
+            .map_or(0, |(idx, _)| idx),
+    }
+}
+
+/// 定位主动交互频率上限在预设列表中的最近索引。
+fn nearest_interactive_cap_index(cap: InteractiveFrameRateCap) -> usize {
+    if let Some(exact) = INTERACTIVE_FRAME_RATE_CAP_PRESETS
+        .iter()
+        .position(|&p| p == cap)
+    {
+        return exact;
+    }
+    match cap {
+        InteractiveFrameRateCap::MatchDisplay => 3,
+        InteractiveFrameRateCap::Unlimited => 4,
+        InteractiveFrameRateCap::FollowInputWithCap(target) => INTERACTIVE_FRAME_RATE_CAP_PRESETS
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, p)| match p {
+                InteractiveFrameRateCap::FollowInputWithCap(v) => Some((idx, v.abs_diff(target))),
+                _ => None,
+            })
+            .min_by_key(|&(_, dist)| dist)
+            .map_or(1, |(idx, _)| idx),
+    }
+}
+
+/// 定位后台失焦降帧策略在预设列表中的最近索引。
+fn nearest_unfocused_idle_index(fps: Option<u32>) -> usize {
+    if let Some(exact) = UNFOCUSED_IDLE_FPS_PRESETS.iter().position(|&p| p == fps) {
+        return exact;
+    }
+    match fps {
+        None => 0,
+        Some(target) => UNFOCUSED_IDLE_FPS_PRESETS
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, p)| p.map(|v| (idx, v.abs_diff(target))))
+            .min_by_key(|&(_, dist)| dist)
+            .map_or(0, |(idx, _)| idx),
+    }
+}
+
+pub(super) fn render_display_module(
+    col: &mut ViewBuilder<'_>,
+    root_key: u64,
+    config: &SettingsViewConfig<'_>,
+    store: &SettingsStore,
+    view_state: &SettingsViewState,
+    strings: &SettingsStrings,
+    hooks: &mut dyn SettingsRenderHooks,
+) {
+    let mod_key = mix_key(root_key, 0xd159_0000);
+    let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
+    let current_scale = store_clamped_ui_scale(store);
+    let scale_pct = (current_scale * 100.0).round() as u32;
+
+    col.settings_card_group(mix_key(mod_key, 0x10), |group| {
+        group.card_highlighted(
+            mix_key(mod_key, 0x101),
+            SettingsIconSlot::fluent(FluentIcon::Desktop),
+            strings.ui_scale_label,
+            format!("{scale_pct}%"),
+            hl("display.ui_scale"),
+            |right, _| {
+                let options: Vec<String> = UI_SCALE_DROPDOWN_PRESETS
+                    .iter()
+                    .map(|&p| format!("{}%", (p * 100.0).round() as u32))
+                    .collect();
+                let selected = nearest_preset_index(&UI_SCALE_DROPDOWN_PRESETS, current_scale);
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_UI_SCALE_KEY, desc, |idx| {
+                        let scale = UI_SCALE_DROPDOWN_PRESETS.get(idx).copied().unwrap_or(1.0);
+                        SettingsEvent::UiScaleChanged(scale)
+                    });
+                });
+            },
+        );
+        group.card_highlighted(
+            mix_key(mod_key, 0x102),
+            SettingsIconSlot::fluent(FluentIcon::Info),
+            strings.ui_font_label,
+            store_font_settings(store)
+                .ui_font_family
+                .as_deref()
+                .unwrap_or(strings.system_default),
+            hl("display.ui_font"),
+            |right, _| {
+                let options: Vec<String> = UI_FONT_PRESETS
+                    .iter()
+                    .map(|&p| p.unwrap_or(strings.system_default).to_owned())
+                    .collect();
+                let selected = UI_FONT_PRESETS
+                    .iter()
+                    .position(|&p| p == store_font_settings(store).ui_font_family.as_deref())
+                    .unwrap_or(0);
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                let base_font = store_font_settings(store);
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_UI_FONT_KEY, desc, move |idx| {
+                        let mut next_font = base_font.clone();
+                        next_font.ui_font_family = UI_FONT_PRESETS
+                            .get(idx)
+                            .copied()
+                            .flatten()
+                            .map(str::to_owned);
+                        SettingsEvent::FontChanged(next_font)
+                    });
+                });
+            },
+        );
+        group.card_highlighted(
+            mix_key(mod_key, 0x103),
+            SettingsIconSlot::fluent(FluentIcon::Code),
+            strings.mono_font_label,
+            store_font_settings(store)
+                .mono_font_family
+                .as_deref()
+                .unwrap_or(strings.system_default),
+            hl("display.mono_font"),
+            |right, _| {
+                let options: Vec<String> = MONO_FONT_PRESETS
+                    .iter()
+                    .map(|&p| p.unwrap_or(strings.system_default).to_owned())
+                    .collect();
+                let selected = MONO_FONT_PRESETS
+                    .iter()
+                    .position(|&p| p == store_font_settings(store).mono_font_family.as_deref())
+                    .unwrap_or(0);
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                let base_font = store_font_settings(store);
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_MONO_FONT_KEY, desc, move |idx| {
+                        let mut next_font = base_font.clone();
+                        next_font.mono_font_family = MONO_FONT_PRESETS
+                            .get(idx)
+                            .copied()
+                            .flatten()
+                            .map(str::to_owned);
+                        SettingsEvent::FontChanged(next_font)
+                    });
+                });
+            },
+        );
+        let font_scale = store_font_settings(store).clamped_scale();
+        group.card_highlighted(
+            mix_key(mod_key, 0x104),
+            SettingsIconSlot::fluent(FluentIcon::Search),
+            strings.font_scale_label,
+            format!("{font_scale:.2}x"),
+            hl("display.font_scale"),
+            |right, _| {
+                let options: Vec<String> = FONT_SCALE_PRESETS
+                    .iter()
+                    .map(|&p| format!("{p:.2}x"))
+                    .collect();
+                let selected = nearest_preset_index(&FONT_SCALE_PRESETS, font_scale);
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                let base_font = store_font_settings(store);
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_FONT_SCALE_KEY, desc, move |idx| {
+                        let scale = FONT_SCALE_PRESETS.get(idx).copied().unwrap_or(1.0);
+                        SettingsEvent::FontChanged(FontSettings {
+                            font_scale: scale,
+                            ..base_font.clone()
+                        })
+                    });
+                });
+            },
+        );
+    });
+
+    // 帧率与呈现调度（ADR-0136）：使用标准 Win11 SettingsExpander 与显式单色图标槽位。
+    let pacing = store_frame_pacing_config(store);
+    let telemetry = config.frame_pacing_telemetry;
+    let display_hz = resolve_display_refresh_hz(
+        telemetry
+            .map(|t| t.display_refresh_hz)
+            .or(Some(DEFAULT_DISPLAY_REFRESH_HZ)),
+    );
+    let display_hz_text = format_hz_readout(display_hz);
+    let base_cap_label = format_base_frame_cap_label(pacing.base_cap, strings);
+    let sync_label = present_sync_mode_label(pacing.present_sync_mode, strings);
+    let frame_pacing_subtitle = format!("{display_hz_text} · {base_cap_label} · {sync_label}");
+    let frame_pacing_expanded = view_state.is_section_expanded("display.frame_pacing")
+        || view_state.highlighted_item_id.as_deref().is_some_and(|id| {
+            id == "display.frame_pacing" || id.starts_with("display.frame_pacing.")
+        });
+
+    // 实时解析当前生效上限读数（优先消费实时遥测，缺失时由配置与探测刷新率推算）。
+    let effective_cap_text = if let Some(t) = telemetry {
+        if t.throttle_state == RenderThrottleState::Suspended {
+            strings.frame_pacing_suspended.to_owned()
+        } else if let Some(cap) = t.effective_cap_hz {
+            format_hz_readout(cap)
+        } else {
+            strings.frame_pacing_cap_unlimited.to_owned()
+        }
+    } else {
+        let raw_base = match pacing.base_cap {
+            FrameRateCap::MatchDisplay => Some(display_hz),
+            FrameRateCap::Fixed(fps) => Some(fps as f32),
+            FrameRateCap::Unlimited => None,
+        };
+        let clamped = if pacing.present_sync_mode == PresentSyncMode::StrictVSync {
+            Some(raw_base.map_or(display_hz, |v| v.min(display_hz)))
+        } else {
+            raw_base
+        };
+        clamped.map_or_else(
+            || strings.frame_pacing_cap_unlimited.to_owned(),
+            format_hz_readout,
+        )
+    };
+    let boost_status = if telemetry.is_some_and(|t| t.interactive_boost_active) {
+        strings.frame_pacing_boost_active
+    } else {
+        strings.frame_pacing_boost_standby
+    };
+    let mut telemetry_parts = vec![
+        format!(
+            "{}: {display_hz_text}",
+            strings.frame_pacing_display_refresh_label
+        ),
+        format!(
+            "{}: {effective_cap_text}",
+            strings.frame_pacing_effective_cap_label
+        ),
+    ];
+    if let Some(t) = telemetry {
+        if let Some(actual_mode) = t.actual_present_mode {
+            telemetry_parts.push(format!(
+                "{}: {}",
+                strings.frame_pacing_actual_present_label,
+                actual_present_mode_name(actual_mode)
+            ));
+        }
+        if t.measured_present_fps > 0.0 && t.measured_present_fps.is_finite() {
+            telemetry_parts.push(format!(
+                "{}: {:.1} FPS",
+                strings.frame_pacing_measured_fps_label, t.measured_present_fps
+            ));
+        }
+    }
+    telemetry_parts.push(boost_status.to_owned());
+    let telemetry_summary = telemetry_parts.join(" · ");
+
+    col.unscoped(|ui| {
+        ui.settings_expander_with_icon_slot(
+            SETTINGS_EXPANDER_FRAME_PACING_KEY,
+            SettingsIconSlot::fluent(FluentIcon::Pulse),
+            strings.frame_pacing_label,
+            frame_pacing_subtitle,
+            frame_pacing_expanded,
+            |card| {
+                // 子行 1：显示器探测与实时遥测透明状态摘要。
+                card.custom_row_highlighted(
+                    mix_key(mod_key, 0x201),
+                    hl("display.frame_pacing"),
+                    |row| {
+                        row.col_stretch(mix_key(mod_key, 0x2010), 4.0, |inner| {
+                            inner.text_primary(
+                                mix_key(mod_key, 0x2011),
+                                strings.frame_pacing_telemetry_label,
+                                typography::font_size::BODY,
+                                typography::weight::REGULAR,
+                            );
+                            inner.text_muted_wrap(
+                                mix_key(mod_key, 0x2012),
+                                telemetry_summary,
+                                TextStyle::sized(typography::font_size::CAPTION),
+                            );
+                        });
+                    },
+                );
+
+                // 子行 2：常规与动画帧率上限（Base Cap）。
+                card.row_highlighted(
+                    mix_key(mod_key, 0x202),
+                    strings.frame_pacing_base_cap_label,
+                    strings.frame_pacing_base_cap_description,
+                    hl("display.frame_pacing.base_cap"),
+                    |right, _| {
+                        let options: Vec<String> = BASE_FRAME_RATE_CAP_PRESETS
+                            .iter()
+                            .map(|&cap| format_base_frame_cap_label(cap, strings))
+                            .collect();
+                        let selected = nearest_base_cap_index(pacing.base_cap);
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
+                        right.unscoped(|u| {
+                            u.select_action(SETTINGS_SELECT_BASE_FRAME_CAP_KEY, desc, move |idx| {
+                                let mut next = pacing;
+                                next.base_cap = BASE_FRAME_RATE_CAP_PRESETS
+                                    .get(idx)
+                                    .copied()
+                                    .unwrap_or(FrameRateCap::MatchDisplay);
+                                SettingsEvent::FramePacingChanged(next)
+                            });
+                        });
+                    },
+                );
+
+                // 子行 3：主动交互低延迟开关（Low-Latency Interaction Boost）。
+                card.row_highlighted(
+                    mix_key(mod_key, 0x203),
+                    strings.frame_pacing_low_latency_label,
+                    strings.frame_pacing_low_latency_description,
+                    hl("display.frame_pacing.low_latency_interaction"),
+                    |right, _| {
+                        let mut next = pacing;
+                        next.low_latency_interaction = !pacing.low_latency_interaction;
+                        right.unscoped(|u| {
+                            u.bind_action(
+                                SETTINGS_SWITCH_LOW_LATENCY_INTERACTION_KEY,
+                                SettingsEvent::FramePacingChanged(next),
+                            );
+                            u.switch(
+                                SETTINGS_SWITCH_LOW_LATENCY_INTERACTION_KEY,
+                                SwitchDesc::labeled("", pacing.low_latency_interaction)
+                                    .with_state_labels(strings.toggle_on, strings.toggle_off),
+                            );
+                        });
+                    },
+                );
+
+                // 子行 4：主动交互频率上限（Interactive Cap；关闭低延迟开关时自动禁用）。
+                card.row_highlighted(
+                    mix_key(mod_key, 0x204),
+                    strings.frame_pacing_interactive_cap_label,
+                    strings.frame_pacing_interactive_cap_description,
+                    hl("display.frame_pacing.low_latency_interaction"),
+                    |right, _| {
+                        let options: Vec<String> = INTERACTIVE_FRAME_RATE_CAP_PRESETS
+                            .iter()
+                            .map(|&cap| format_interactive_frame_cap_label(cap, strings))
+                            .collect();
+                        let selected = nearest_interactive_cap_index(pacing.interactive_cap);
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
+                        right.unscoped(|u| {
+                            if pacing.low_latency_interaction {
+                                u.select_action(
+                                    SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY,
+                                    desc,
+                                    move |idx| {
+                                        let mut next = pacing;
+                                        next.interactive_cap = INTERACTIVE_FRAME_RATE_CAP_PRESETS
+                                            .get(idx)
+                                            .copied()
+                                            .unwrap_or_default();
+                                        SettingsEvent::FramePacingChanged(next)
+                                    },
+                                );
+                            } else {
+                                u.add(
+                                    SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY,
+                                    DisabledAwareWidget {
+                                        inner: desc,
+                                        disabled: true,
+                                    },
+                                );
+                            }
+                        });
+                    },
+                );
+
+                // 子行 5：呈现同步模式（PresentSyncMode）。
+                card.row_highlighted(
+                    mix_key(mod_key, 0x205),
+                    strings.frame_pacing_present_sync_label,
+                    strings.frame_pacing_present_sync_description,
+                    hl("display.frame_pacing.present_sync"),
+                    |right, _| {
+                        let options: Vec<String> = PRESENT_SYNC_MODE_PRESETS
+                            .iter()
+                            .map(|&mode| present_sync_mode_label(mode, strings).to_owned())
+                            .collect();
+                        let selected = PRESENT_SYNC_MODE_PRESETS
+                            .iter()
+                            .position(|&mode| mode == pacing.present_sync_mode)
+                            .unwrap_or(0);
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
+                        right.unscoped(|u| {
+                            u.select_action(
+                                SETTINGS_SELECT_PRESENT_SYNC_MODE_KEY,
+                                desc,
+                                move |idx| {
+                                    let mut next = pacing;
+                                    next.present_sync_mode = PRESENT_SYNC_MODE_PRESETS
+                                        .get(idx)
+                                        .copied()
+                                        .unwrap_or(PresentSyncMode::Auto);
+                                    SettingsEvent::FramePacingChanged(next)
+                                },
+                            );
+                        });
+                    },
+                );
+
+                // 条件提示：StrictVSync 下透明告知有效帧率受当前显示器刷新率硬件钳制。
+                if pacing.present_sync_mode == PresentSyncMode::StrictVSync {
+                    let strict_notice = format!(
+                        "{}{display_hz_text}{}",
+                        strings.frame_pacing_strict_vsync_notice_prefix,
+                        strings.frame_pacing_strict_vsync_notice_suffix
+                    );
+                    card.custom_row_highlighted(
+                        mix_key(mod_key, 0x206),
+                        hl("display.frame_pacing.present_sync"),
+                        |row| {
+                            row.unscoped(|u| {
+                                u.add(
+                                    mix_key(mod_key, 0x2061),
+                                    AlertDesc::new(
+                                        Rect::ZERO,
+                                        Severity::Info,
+                                        strict_notice.as_str(),
+                                    ),
+                                );
+                            });
+                        },
+                    );
+                }
+
+                // 子行 6：后台失焦降帧策略（Unfocused Idle FPS）。
+                card.row_highlighted(
+                    mix_key(mod_key, 0x207),
+                    strings.frame_pacing_unfocused_idle_label,
+                    strings.frame_pacing_unfocused_idle_description,
+                    hl("display.frame_pacing.unfocused_idle"),
+                    |right, _| {
+                        let options: Vec<String> = UNFOCUSED_IDLE_FPS_PRESETS
+                            .iter()
+                            .map(|&fps| format_unfocused_idle_label(fps, strings))
+                            .collect();
+                        let selected = nearest_unfocused_idle_index(pacing.unfocused_idle_fps);
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
+                        right.unscoped(|u| {
+                            u.select_action(
+                                SETTINGS_SELECT_UNFOCUSED_IDLE_FPS_KEY,
+                                desc,
+                                move |idx| {
+                                    let mut next = pacing;
+                                    next.unfocused_idle_fps =
+                                        UNFOCUSED_IDLE_FPS_PRESETS.get(idx).copied().flatten();
+                                    SettingsEvent::FramePacingChanged(next)
+                                },
+                            );
+                        });
+                    },
+                );
+            },
+        );
+    });
+
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Display),
+        store,
+    );
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Display),
+        store,
+    );
+}

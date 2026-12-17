@@ -36,6 +36,7 @@ unbound-platform.workspace = true
 unbound-host.workspace = true
 unbound-headless.workspace = true
 unbound-mcp = { workspace = true, optional = true }
+unbound-settings-core.workspace = true
 ash.workspace = true
 raw-window-handle.workspace = true
 accesskit.workspace = true

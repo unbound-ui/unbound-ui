@@ -1,0 +1,17 @@
+[package]
+name = "unbound-settings-core"
+description = "Pure-memory, zero-disk-I/O declarative settings core engine: typed store, schema, migrations, reset registry, redaction, and Pinyin search"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
+
+[lints]
+workspace = true

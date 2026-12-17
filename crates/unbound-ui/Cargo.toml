@@ -11,11 +11,14 @@ description = "Unified high-level desktop application facade for Unbound UI"
 default = ["control-plane", "offscreen"]
 control-plane = ["unbound-app/control-plane"]
 offscreen = ["unbound-app/offscreen"]
+toml = ["dep:toml"]
 updater = ["dep:unbound-updater-ui"]
 
 [dependencies]
 raw-window-handle.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+toml = { workspace = true, optional = true }
 unbound-app = { workspace = true, default-features = false }
 unbound-gpu.workspace = true
 unbound-headless.workspace = true
@@ -29,6 +32,7 @@ unbound-widgets = { workspace = true, default-features = false }
 unbound-devtools.workspace = true
 unbound-installer-bridge.workspace = true
 unbound-settings.workspace = true
+unbound-settings-core.workspace = true
 unbound-welcome.workspace = true
 unbound-world.workspace = true
 unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }

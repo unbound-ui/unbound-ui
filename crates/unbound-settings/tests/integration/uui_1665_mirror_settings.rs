@@ -10,7 +10,7 @@ use unbound_settings::{
     BuiltinSettingsModule, MirrorRewriteMode, MirrorRuleView, NoopSettingsHooks,
     SETTINGS_MIRROR_RULES_LIST_KEY, SETTINGS_MIRROR_UNDO_REMOVE_KEY,
     SETTINGS_SELECT_MIRROR_PRESET_KEY, SettingsActionDecoder, SettingsEvent, SettingsModuleId,
-    SettingsRegistry, SettingsState, SettingsViewConfig, SettingsViewState, apply_event,
+    SettingsRegistry, SettingsStore, SettingsViewConfig, SettingsViewState, apply_event,
     encode_action_key, mirror_rule_key_hash, mirror_rule_section_key, render_settings_view,
     settings_mirror_rule_expander_key_for_id, settings_mirror_rule_hosts_input_key,
     settings_mirror_rule_mode_select_key_for_id, settings_mirror_rule_name_input_key,
@@ -25,12 +25,12 @@ struct MirrorSettingsTestApp {
 }
 
 impl Application for MirrorSettingsTestApp {
-    type State = (SettingsState, SettingsViewState, SettingsRegistry);
+    type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
     fn init(&mut self, _: &mut AppContext) -> Self::State {
-        let mut state = SettingsState::default();
-        state.network.mirror_rules = self.initial_rules.clone();
+        let state = SettingsStore::default();
         let mut view_state = SettingsViewState::new();
+        view_state.network_draft.mirror_rules = self.initial_rules.clone();
         view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Network);
         (state, view_state, SettingsRegistry::with_default_modules())
     }
@@ -45,12 +45,12 @@ impl Application for MirrorSettingsTestApp {
         if let Some(ev) =
             SettingsActionDecoder::handle_mirror_reorder_event(&state.0, &mut state.1, &event, ctx)
         {
-            apply_event(&mut state.0, &ev);
+            apply_event(&mut state.0, &mut state.1, &ev);
             dirty = DirtyFlags::ALL;
         } else if let AppEvent::Click { node, .. } = &event {
             if let Some(ev) = SettingsActionDecoder::decode(*node, &state.0, &mut state.1, &state.2)
             {
-                apply_event(&mut state.0, &ev);
+                apply_event(&mut state.0, &mut state.1, &ev);
                 SettingsActionDecoder::apply_pending_mirror_focus(ctx, &mut state.1);
             }
             dirty = DirtyFlags::ALL;
@@ -170,8 +170,8 @@ fn mirror_rules_remove_old_move_buttons_and_wire_reorderable_drag_and_keyboard()
 
     let ids_after_drag: Vec<&str> = rt
         .state()
-        .0
-        .network
+        .1
+        .network_draft
         .mirror_rules
         .iter()
         .map(|r| r.id.as_str())
@@ -179,8 +179,8 @@ fn mirror_rules_remove_old_move_buttons_and_wire_reorderable_drag_and_keyboard()
     assert_eq!(ids_after_drag, vec!["rule-2", "rule-3", "rule-1"]);
     let priorities_after_drag: Vec<u32> = rt
         .state()
-        .0
-        .network
+        .1
+        .network_draft
         .mirror_rules
         .iter()
         .map(|r| r.priority)
@@ -200,8 +200,8 @@ fn mirror_rules_remove_old_move_buttons_and_wire_reorderable_drag_and_keyboard()
     let _ = rt.frame(0.016);
     let ids_after_kbd: Vec<&str> = rt
         .state()
-        .0
-        .network
+        .1
+        .network_draft
         .mirror_rules
         .iter()
         .map(|r| r.id.as_str())
@@ -233,8 +233,8 @@ fn mirror_rules_preset_add_auto_expands_and_focuses_target_input() {
     });
     let _ = rt.frame(0.016);
 
-    assert_eq!(rt.state().0.network.mirror_rules.len(), 1);
-    let added = rt.state().0.network.mirror_rules[0].clone();
+    assert_eq!(rt.state().1.network_draft.mirror_rules.len(), 1);
+    let added = rt.state().1.network_draft.mirror_rules[0].clone();
     assert!(
         rt.state()
             .1
@@ -254,8 +254,8 @@ fn mirror_rules_preset_add_auto_expands_and_focuses_target_input() {
         count: 1,
     });
     let _ = rt.frame(0.016);
-    assert_eq!(rt.state().0.network.mirror_rules.len(), 2);
-    let added2 = rt.state().0.network.mirror_rules[1].clone();
+    assert_eq!(rt.state().1.network_draft.mirror_rules.len(), 2);
+    let added2 = rt.state().1.network_draft.mirror_rules[1].clone();
     assert!(
         rt.state()
             .1
@@ -333,7 +333,7 @@ fn mirror_rules_multi_version_form_live_preview_esc_enter_and_save_blocking() {
     });
     let _ = rt.frame(0.016);
 
-    let r0 = &rt.state().0.network.mirror_rules[0];
+    let r0 = &rt.state().1.network_draft.mirror_rules[0];
     assert_eq!(r0.name, "Custom PathTemplate Mirror");
     assert_eq!(
         r0.source_hosts,
@@ -361,7 +361,12 @@ fn mirror_rules_multi_version_form_live_preview_esc_enter_and_save_blocking() {
         modifiers: Modifiers::default(),
     });
     let _ = rt.frame(0.016);
-    assert!(rt.state().0.network.has_invalid_mirror_rules_for_save());
+    assert!(
+        rt.state()
+            .1
+            .network_draft
+            .has_invalid_mirror_rules_for_save()
+    );
 
     {
         let (state, view_state, registry) = rt.state_mut();
@@ -381,7 +386,7 @@ fn mirror_rules_multi_version_form_live_preview_esc_enter_and_save_blocking() {
     // 禁用该草稿规则后，保存不再被拦截。
     {
         let (state, view_state, registry) = rt.state_mut();
-        state.network.mirror_rules[0].enabled = false;
+        view_state.network_draft.mirror_rules[0].enabled = false;
         let save_ev = SettingsActionDecoder::decode(
             encode_action_key(0x0090, 0),
             state,
@@ -411,9 +416,9 @@ fn mirror_rules_delete_and_undo_restore_roundtrip() {
     });
     let _ = rt.frame(0.016);
 
-    assert_eq!(rt.state().0.network.mirror_rules.len(), 2);
-    assert_eq!(rt.state().0.network.mirror_rules[1].id, "rule-3");
-    assert_eq!(rt.state().0.network.mirror_rules[1].priority, 20);
+    assert_eq!(rt.state().1.network_draft.mirror_rules.len(), 2);
+    assert_eq!(rt.state().1.network_draft.mirror_rules[1].id, "rule-3");
+    assert_eq!(rt.state().1.network_draft.mirror_rules[1].priority, 20);
     assert!(
         rt.widget_rect(SETTINGS_MIRROR_UNDO_REMOVE_KEY).is_some(),
         "Undo restore button must appear after deleting a mirror rule"
@@ -429,8 +434,8 @@ fn mirror_rules_delete_and_undo_restore_roundtrip() {
 
     let restored_ids: Vec<&str> = rt
         .state()
-        .0
-        .network
+        .1
+        .network_draft
         .mirror_rules
         .iter()
         .map(|r| r.id.as_str())
@@ -438,8 +443,8 @@ fn mirror_rules_delete_and_undo_restore_roundtrip() {
     assert_eq!(restored_ids, vec!["rule-1", "rule-2", "rule-3"]);
     let priorities: Vec<u32> = rt
         .state()
-        .0
-        .network
+        .1
+        .network_draft
         .mirror_rules
         .iter()
         .map(|r| r.priority)

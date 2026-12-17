@@ -1,0 +1,802 @@
+//! lang-allow: 纯内存单元测试（含中文拼音、六套双拼与多语种检索测试用例）
+
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{
+    BuiltinModuleId, ControlSpec, ExportOptions, ExportRedactionMode, ImportSecretPolicy,
+    ImportStrategy, LocalizedText, MatchKind, Migration, MigrationError, MigrationPipeline,
+    Namespace, PinyinMatcher, PinyinSearchConfig, REDACTION_SENTINEL, ResetLevel, ResetScope,
+    SettingDefinition, SettingEffectLevel, SettingSurface, SettingValueType, SettingsStore,
+    ShuangpinScheme, StoreError, SubscriptionFilter, ValidationError, ValueConstraint,
+};
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct DemoPluginConfig {
+    auto_sync: bool,
+    retry_limit: i64,
+    api_secret: String,
+}
+
+// ============================================================================
+// 场景 1：Schema 类型与范围校验 / 钳制 / SoftRestart / SettingSurface / i18n
+// ============================================================================
+
+#[test]
+fn schema_validation_clamps_ranges_and_rejects_invalid_types() {
+    let mut store = SettingsStore::new();
+
+    // 浮点数越界自动钳制（display.ui_scale: 1.0..=3.5）
+    let patch = store
+        .set_value("display.ui_scale", json!(9.5))
+        .expect("clamped float should succeed");
+    assert_eq!(patch.changes.len(), 1);
+    assert!(patch.changes[0].clamped);
+    assert_eq!(patch.changes[0].current, json!(3.5));
+    assert!((store.builtin().display.ui_scale - 3.5).abs() < 1e-6);
+
+    // 整数越界自动钳制（workspace.max_recent_tabs: 5..=200）
+    let patch_int = store
+        .set_value("workspace.max_recent_tabs", json!(1))
+        .expect("clamped int should succeed");
+    assert!(patch_int.changes[0].clamped);
+    assert_eq!(store.builtin().workspace.max_recent_tabs, 5);
+
+    // 类型不匹配必须报错
+    let err = store
+        .set_value("display.ui_scale", json!("not_a_number"))
+        .expect_err("type mismatch must fail");
+    assert!(matches!(
+        err,
+        StoreError::Validation(ValidationError::TypeMismatch { .. })
+    ));
+
+    // 枚举白名单外的值必须报错
+    let enum_err = store
+        .set_value("updates.channel", json!("canary_invalid"))
+        .expect_err("unknown enum value must fail");
+    assert!(matches!(
+        enum_err,
+        StoreError::Validation(ValidationError::InvalidEnumValue { .. })
+    ));
+
+    // 非钳制范围越界必须报错
+    store.register_definition(
+        SettingDefinition::new(
+            "custom.strict_port",
+            "custom",
+            SettingValueType::Int,
+            json!(8080),
+            "Strict Port",
+            ControlSpec::NumberInput {
+                min: 1024.0,
+                max: 65535.0,
+                step: 1.0,
+                unit: None,
+            },
+        )
+        .with_constraint(ValueConstraint::IntRange {
+            min: 1024,
+            max: 65535,
+            clamp: false,
+        }),
+    );
+    let strict_err = store
+        .set_value("custom.strict_port", json!(80))
+        .expect_err("non-clamping out-of-range must fail");
+    assert!(matches!(
+        strict_err,
+        StoreError::Validation(ValidationError::OutOfRange { .. })
+    ));
+
+    // 字符串非空规则
+    let empty_locale = store
+        .set_value("language.locale", json!("   "))
+        .expect_err("blank locale must fail");
+    assert!(matches!(
+        empty_locale,
+        StoreError::Validation(ValidationError::StringRuleViolation { .. })
+    ));
+}
+
+#[test]
+fn soft_restart_surface_and_localized_text_work_as_declared() {
+    let mut store = SettingsStore::new();
+    assert!(!store.requires_soft_restart());
+
+    // 修改 SoftRestart 项会触发挂起软重启状态
+    let patch = store
+        .set_value("storage.data_root_mode", json!("portable"))
+        .expect("valid data_root_mode");
+    assert!(patch.requires_soft_restart);
+    assert!(store.requires_soft_restart());
+    assert!(
+        store
+            .pending_soft_restart_keys()
+            .contains("storage.data_root_mode")
+    );
+    store.clear_pending_soft_restart();
+    assert!(!store.requires_soft_restart());
+
+    // ExternalPopup 表面与多语种文本解析
+    let popup_label = LocalizedText::bilingual("Quick Viewer", "快速查看器")
+        .with_tag("ja-JP", "クイックビューア");
+    assert_eq!(popup_label.resolve_tag("zh-CN"), "快速查看器");
+    assert_eq!(popup_label.resolve_tag("zh_Hans_CN"), "快速查看器");
+    assert_eq!(popup_label.resolve_tag("ja-jp"), "クイックビューア");
+    assert_eq!(popup_label.resolve_tag("de-DE"), "Quick Viewer");
+
+    let popup_def = SettingDefinition::new(
+        "viewer.fit_mode",
+        "viewer",
+        SettingValueType::String,
+        json!("contain"),
+        LocalizedText::bilingual("Fit Mode", "适应模式"),
+        ControlSpec::TextInput { placeholder: None },
+    )
+    .with_surface(SettingSurface::external_popup("viewer_popup", popup_label))
+    .with_effect_level(SettingEffectLevel::HotApply);
+
+    store.register_definition(popup_def);
+    let stored = store.schema().get("viewer.fit_mode").expect("registered");
+    assert!(matches!(
+        stored.surface,
+        SettingSurface::ExternalPopup { ref surface_id, .. } if surface_id == "viewer_popup"
+    ));
+}
+
+// ============================================================================
+// 场景 2：SettingsStore 15 模块 + Namespace<T> + dirty/revision + 订阅总线
+// ============================================================================
+
+#[test]
+fn store_builtin_modules_namespace_revision_and_subscriptions() {
+    // 校验 15 个内置模块完整且 ID 双向映射一致
+    assert_eq!(BuiltinModuleId::ALL.len(), 15);
+    for module in BuiltinModuleId::ALL {
+        assert_eq!(BuiltinModuleId::from_id(module.id()), Some(module));
+    }
+    assert!(BuiltinModuleId::Mcp.is_conditional());
+    assert!(BuiltinModuleId::Shortcuts.is_conditional());
+    assert!(BuiltinModuleId::Diagnostics.is_conditional());
+    assert!(BuiltinModuleId::SystemAndPermissions.is_conditional());
+    assert!(BuiltinModuleId::Installation.is_conditional());
+    assert!(!BuiltinModuleId::Workspace.is_conditional());
+    assert!(!BuiltinModuleId::InputAndSearch.is_conditional());
+    assert!(!BuiltinModuleId::Storage.is_conditional());
+
+    let mut store = SettingsStore::new();
+    assert_eq!(store.revision(), 0);
+    assert!(!store.is_dirty());
+
+    let all_hits = Arc::new(Mutex::new(Vec::<u64>::new()));
+    let key_hits = Arc::new(Mutex::new(Vec::<String>::new()));
+    let domain_hits = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let all_hits_c = Arc::clone(&all_hits);
+    let sub_all = store.on_change(SubscriptionFilter::All, move |patch| {
+        all_hits_c.lock().expect("lock").push(patch.revision);
+    });
+
+    let key_hits_c = Arc::clone(&key_hits);
+    let _sub_key = store.on_change(
+        SubscriptionFilter::Key("display.ui_scale".to_owned()),
+        move |patch| {
+            key_hits_c
+                .lock()
+                .expect("lock")
+                .extend(patch.changes.iter().map(|c| c.key.clone()));
+        },
+    );
+
+    let domain_hits_c = Arc::clone(&domain_hits);
+    let _sub_domain = store.on_change(
+        SubscriptionFilter::Domain("demo_plugin".to_owned()),
+        move |patch| {
+            domain_hits_c
+                .lock()
+                .expect("lock")
+                .extend(patch.changes.iter().map(|c| c.key.clone()));
+        },
+    );
+
+    // 写入与默认值相同的无变化操作不得递增 revision 或置 dirty
+    let noop = store
+        .set_value("display.ui_scale", json!(1.0))
+        .expect("noop write");
+    assert!(noop.is_empty());
+    assert_eq!(store.revision(), 0);
+    assert!(!store.is_dirty());
+
+    // 真实修改内置项
+    let p1 = store
+        .set_value("display.ui_scale", json!(1.5))
+        .expect("update ui_scale");
+    assert_eq!(p1.revision, 1);
+    assert_eq!(store.revision(), 1);
+    assert!(store.is_dirty());
+    assert!(store.take_dirty());
+    assert!(!store.is_dirty());
+
+    // 类型化 Namespace<T> 读写
+    let ns = Namespace::<DemoPluginConfig>::new("demo_plugin");
+    assert_eq!(
+        ns.get(&store).expect("default"),
+        DemoPluginConfig::default()
+    );
+    let p2 = ns
+        .update(&mut store, |cfg| {
+            cfg.auto_sync = true;
+            cfg.retry_limit = 5;
+        })
+        .expect("update namespace");
+    assert_eq!(p2.revision, 2);
+    assert_eq!(ns.get(&store).expect("read back").retry_limit, 5);
+
+    // 取消 sub_all 订阅后再修改
+    assert!(store.unsubscribe(sub_all));
+    let p3 = store.update_builtin(BuiltinModuleId::Workspace, |data| {
+        data.workspace.vertical_tabs = true;
+    });
+    assert_eq!(p3.revision, 3);
+    assert!(store.builtin().workspace.vertical_tabs);
+
+    assert_eq!(*all_hits.lock().expect("lock"), vec![1, 2]);
+    assert_eq!(
+        *key_hits.lock().expect("lock"),
+        vec!["display.ui_scale".to_owned()]
+    );
+    let d_hits = domain_hits.lock().expect("lock").clone();
+    assert!(d_hits.contains(&"demo_plugin.auto_sync".to_owned()));
+    assert!(d_hits.contains(&"demo_plugin.retry_limit".to_owned()));
+}
+
+// ============================================================================
+// 场景 3：顶层 schema_version 有序迁移管线 + FutureSchemaVersion 拒写保护
+// ============================================================================
+
+#[test]
+fn migration_pipeline_upgrades_sequentially_and_rejects_future_version() {
+    let mut pipeline = MigrationPipeline::new(3);
+    pipeline
+        .register(Migration::new(
+            1,
+            2,
+            "rename legacy_theme to appearance.theme",
+            |root| {
+                if let Some(legacy) = root.remove("legacy_theme") {
+                    let appearance = root
+                        .entry("appearance".to_owned())
+                        .or_insert_with(|| json!({}));
+                    if let Some(obj) = appearance.as_object_mut() {
+                        obj.insert("theme".to_owned(), legacy);
+                    }
+                }
+                Ok(())
+            },
+        ))
+        .expect("register v1->v2");
+    pipeline
+        .register(Migration::new(
+            2,
+            3,
+            "promote default max_recent_tabs",
+            |root| {
+                let ws = root
+                    .entry("workspace".to_owned())
+                    .or_insert_with(|| json!({}));
+                if let Some(obj) = ws.as_object_mut() {
+                    obj.entry("max_recent_tabs".to_owned())
+                        .or_insert_with(|| json!(50));
+                }
+                Ok(())
+            },
+        ))
+        .expect("register v2->v3");
+
+    // 1. v1 -> v2 -> v3 顺序升级
+    let v1_doc = json!({
+        "schema_version": 1,
+        "legacy_theme": "dark"
+    });
+    let outcome = SettingsStore::from_json_value_with_migrations(v1_doc, &pipeline)
+        .expect("v1->v3 migration should succeed");
+    assert_eq!(outcome.migration_report.initial_version, 1);
+    assert_eq!(outcome.migration_report.final_version, 3);
+    assert_eq!(outcome.migration_report.applied_steps.len(), 2);
+    assert!(outcome.store.is_dirty());
+    assert_eq!(outcome.store.schema_version(), 3);
+    assert_eq!(
+        outcome.store.get_value("appearance.theme"),
+        Some(json!("dark"))
+    );
+    assert_eq!(outcome.store.builtin().workspace.max_recent_tabs, 50);
+
+    // 2. 高版本拒写保护（磁盘版本 99 > 当前 3）
+    let future_doc = json!({
+        "schema_version": 99,
+        "appearance": { "theme": "dark" }
+    });
+    let err = SettingsStore::from_json_value_with_migrations(future_doc, &pipeline)
+        .expect_err("future schema version must be rejected");
+    assert_eq!(
+        err,
+        StoreError::Migration(MigrationError::FutureSchemaVersion {
+            found: 99,
+            current: 3,
+        })
+    );
+
+    // 3. 非法迁移注册校验（逆序 / 重复）
+    let dup = pipeline.register(Migration::new(1, 2, "dup", |_| Ok(())));
+    assert!(matches!(
+        dup,
+        Err(MigrationError::InvalidMigrationRegistration { .. })
+    ));
+    let invalid_dir = pipeline.register(Migration::new(3, 2, "downgrade", |_| Ok(())));
+    assert!(matches!(
+        invalid_dir,
+        Err(MigrationError::InvalidMigrationRegistration { .. })
+    ));
+}
+
+// ============================================================================
+// 场景 4：未知字段扫描、首次告警信号与无损保真回写
+// ============================================================================
+
+#[test]
+fn unknown_fields_trigger_first_warning_and_roundtrip_losslessly() {
+    let pipeline = MigrationPipeline::default();
+    let incoming = json!({
+        "schema_version": 1,
+        "appearance": {
+            "theme": "light",
+            "future_hologram_intensity": 0.85
+        },
+        "experimental_top_flag": {
+            "enabled": true,
+            "tags": ["alpha", "beta"]
+        },
+        "extensions": {
+            "user_plugin": { "custom_key": 42 }
+        },
+        "mcp": {
+            "custom_tiers": { "analytics": true }
+        }
+    });
+
+    let mut outcome = SettingsStore::from_json_value_with_migrations(incoming, &pipeline)
+        .expect("load with unknown fields");
+    let store = &mut outcome.store;
+
+    // 检测到两个未知字段，但不把动态 map（extensions / mcp.custom_tiers）误判为未知字段
+    assert!(store.unknown_fields().has_unknown_fields());
+    assert_eq!(store.unknown_fields().len(), 2);
+    assert!(store.unknown_fields().should_warn_first_time());
+    assert_eq!(
+        store
+            .unknown_fields()
+            .get("appearance.future_hologram_intensity"),
+        Some(&json!(0.85))
+    );
+    assert_eq!(
+        store.unknown_fields().get("experimental_top_flag"),
+        Some(&json!({ "enabled": true, "tags": ["alpha", "beta"] }))
+    );
+
+    // 确认首次告警后不再重复弹窗
+    store.unknown_fields_mut().acknowledge_warning();
+    assert!(!store.unknown_fields().should_warn_first_time());
+
+    // 修改已知字段并重新序列化：未知字段必须无损保留
+    store
+        .set_value("appearance.animations_enabled", json!(false))
+        .expect("modify known setting");
+    let serialized = store.to_json_value().expect("serialize");
+    assert_eq!(
+        serialized["appearance"]["future_hologram_intensity"],
+        json!(0.85)
+    );
+    assert_eq!(
+        serialized["experimental_top_flag"]["tags"],
+        json!(["alpha", "beta"])
+    );
+    assert_eq!(serialized["appearance"]["animations_enabled"], json!(false));
+    assert_eq!(
+        serialized["extensions"]["user_plugin"]["custom_key"],
+        json!(42)
+    );
+}
+
+// ============================================================================
+// 场景 5：三档 ResetRegistry（单项 / 按域 / 全量）+ 死配置键守卫 DeadKeyGuard
+// ============================================================================
+
+#[test]
+fn three_tier_reset_and_dead_key_guard() {
+    let mut store = SettingsStore::new();
+
+    // 默认出厂注册表必须 100% 通过死配置键守卫
+    let clean_report = store.audit_dead_keys();
+    assert!(
+        clean_report.is_clean(),
+        "expected clean dead-key audit: {clean_report:?}"
+    );
+
+    // 注册两个自定义设置项（一个支持三档重置，一个 Excluded 永不自动重置）
+    store.register_definition(SettingDefinition::new(
+        "demo_plugin.auto_sync",
+        "demo_plugin",
+        SettingValueType::Bool,
+        json!(false),
+        "Auto Sync",
+        ControlSpec::Toggle,
+    ));
+    store.register_definition(
+        SettingDefinition::new(
+            "demo_plugin.onboarding_done",
+            "demo_plugin",
+            SettingValueType::Bool,
+            json!(false),
+            "Onboarding Done",
+            ControlSpec::Toggle,
+        )
+        .with_reset_scope(ResetScope::Excluded),
+    );
+
+    // 修改跨多个域的设置
+    store
+        .set_value("display.ui_scale", json!(2.0))
+        .expect("set ui_scale");
+    store
+        .set_value("display.font_scale", json!(1.5))
+        .expect("set font_scale");
+    store
+        .set_value("workspace.vertical_tabs", json!(true))
+        .expect("set vertical_tabs");
+    store
+        .set_value("demo_plugin.auto_sync", json!(true))
+        .expect("set auto_sync");
+    store
+        .set_value("demo_plugin.onboarding_done", json!(true))
+        .expect("set onboarding_done");
+
+    assert!(store.is_modified_from_default("display.ui_scale"));
+    assert!(
+        store
+            .modified_keys()
+            .contains(&"display.ui_scale".to_owned())
+    );
+
+    // 1. 单项重置：仅重置 display.ui_scale，保留 display.font_scale
+    let (item_outcome, _) = store
+        .reset(&ResetLevel::Item {
+            key: "display.ui_scale".to_owned(),
+        })
+        .expect("item reset");
+    assert_eq!(item_outcome.reset_keys, vec!["display.ui_scale".to_owned()]);
+    assert!(!store.is_modified_from_default("display.ui_scale"));
+    assert!(store.is_modified_from_default("display.font_scale"));
+
+    // 2. 按域重置：重置 display 域剩余项，不影响 workspace 域
+    let (domain_outcome, _) = store
+        .reset(&ResetLevel::Domain {
+            domain: "display".to_owned(),
+        })
+        .expect("domain reset");
+    assert_eq!(
+        domain_outcome.reset_keys,
+        vec!["display.font_scale".to_owned()]
+    );
+    assert!(!store.is_modified_from_default("display.font_scale"));
+    assert!(store.is_modified_from_default("workspace.vertical_tabs"));
+
+    // 3. 全量重置：重置 workspace 与 demo_plugin.auto_sync，但跳过 ResetScope::Excluded 项
+    let (all_outcome, _) = store.reset(&ResetLevel::All).expect("full reset");
+    assert!(
+        all_outcome
+            .reset_keys
+            .contains(&"workspace.vertical_tabs".to_owned())
+    );
+    assert!(
+        all_outcome
+            .reset_keys
+            .contains(&"demo_plugin.auto_sync".to_owned())
+    );
+    assert!(
+        all_outcome
+            .skipped_keys
+            .contains(&"demo_plugin.onboarding_done".to_owned())
+    );
+    assert_eq!(
+        store.get_value("demo_plugin.onboarding_done"),
+        Some(json!(true))
+    );
+
+    // 4. 死配置键守卫：悬空 Schema 定义与未注册孤儿活键双向拦截
+    store.register_schema_only(SettingDefinition::new(
+        "ghost.dangling_key",
+        "ghost",
+        SettingValueType::Bool,
+        json!(false),
+        "Ghost",
+        ControlSpec::Toggle,
+    ));
+    store
+        .reset_registry_mut()
+        .register_bound_key("orphan.unregistered_key");
+
+    let dirty_report = store.audit_dead_keys();
+    assert!(!dirty_report.is_clean());
+    assert_eq!(
+        dirty_report.dangling_definitions,
+        vec!["ghost.dangling_key".to_owned()]
+    );
+    assert_eq!(
+        dirty_report.unregistered_keys,
+        vec!["orphan.unregistered_key".to_owned()]
+    );
+}
+
+// ============================================================================
+// 场景 6：敏感字段脱敏导出 / 导入
+// ============================================================================
+
+#[test]
+fn sensitive_fields_are_redacted_on_export_and_preserved_on_import() {
+    let mut store = SettingsStore::new();
+    store.register_definition(
+        SettingDefinition::new(
+            "demo_plugin.api_secret",
+            "demo_plugin",
+            SettingValueType::String,
+            json!(""),
+            "Plugin API Secret",
+            ControlSpec::SecretInput { placeholder: None },
+        )
+        .with_sensitive(true),
+    );
+
+    store
+        .set_value("network.proxy_password", json!("super-secret-proxy-pass"))
+        .expect("set proxy_password");
+    store
+        .set_value("mcp.bearer_token", json!("tok_live_999999"))
+        .expect("set bearer_token");
+    store
+        .set_value("demo_plugin.api_secret", json!("ext_secret_xyz"))
+        .expect("set ext secret");
+    store
+        .set_value("display.ui_scale", json!(1.75))
+        .expect("set ui_scale");
+
+    // 1. Strip 模式导出：敏感键被彻底移除
+    let stripped = store
+        .export_redacted(&ExportOptions {
+            redaction_mode: ExportRedactionMode::Strip,
+            ..ExportOptions::default()
+        })
+        .expect("strip export");
+    assert!(stripped.document["network"].get("proxy_password").is_none());
+    assert!(stripped.document["mcp"].get("bearer_token").is_none());
+    assert!(
+        stripped.document["extensions"]["demo_plugin"]
+            .get("api_secret")
+            .is_none()
+    );
+    assert_eq!(stripped.redacted_keys.len(), 3);
+    assert_eq!(stripped.document["display"]["ui_scale"], json!(1.75));
+
+    // 2. MaskPlaceholder 模式导出：敏感键替换为 REDACTION_SENTINEL
+    let masked = store
+        .export_redacted(&ExportOptions {
+            redaction_mode: ExportRedactionMode::MaskPlaceholder,
+            ..ExportOptions::default()
+        })
+        .expect("mask export");
+    assert_eq!(
+        masked.document["network"]["proxy_password"],
+        json!(REDACTION_SENTINEL)
+    );
+    assert_eq!(
+        masked.document["mcp"]["bearer_token"],
+        json!(REDACTION_SENTINEL)
+    );
+    assert_eq!(
+        masked.document["extensions"]["demo_plugin"]["api_secret"],
+        json!(REDACTION_SENTINEL)
+    );
+
+    // 3. 在目标机上导入脱敏快照：默认策略绝不覆盖本机已有真实凭据
+    let mut target = SettingsStore::new();
+    target
+        .set_value("network.proxy_password", json!("local-real-password"))
+        .expect("set local password");
+    target
+        .set_value("mcp.bearer_token", json!("local-real-token"))
+        .expect("set local token");
+
+    let (report, _patch) = target
+        .import_redacted(&masked.document, &ImportStrategy::default())
+        .expect("import redacted");
+    assert!(
+        report
+            .skipped_sensitive_keys
+            .contains(&"network.proxy_password".to_owned())
+    );
+    assert!(
+        report
+            .skipped_sensitive_keys
+            .contains(&"mcp.bearer_token".to_owned())
+    );
+    assert_eq!(
+        target.builtin().network.proxy_password,
+        "local-real-password"
+    );
+    assert_eq!(target.builtin().mcp.bearer_token, "local-real-token");
+    assert!((target.builtin().display.ui_scale - 1.75).abs() < 1e-6);
+
+    // 4. OverwriteIfExplicitNonEmpty 策略：仍拒绝占位符，但接受真实新值
+    let (sentinel_report, _) = target
+        .import_redacted(
+            &masked.document,
+            &ImportStrategy {
+                secret_policy: ImportSecretPolicy::OverwriteIfExplicitNonEmpty,
+                filter_domains: Vec::new(),
+            },
+        )
+        .expect("import masked with overwrite policy");
+    assert!(
+        sentinel_report
+            .skipped_sensitive_keys
+            .contains(&"mcp.bearer_token".to_owned())
+    );
+    assert_eq!(target.builtin().mcp.bearer_token, "local-real-token");
+
+    let explicit_doc = json!({
+        "mcp": { "bearer_token": "brand-new-token" }
+    });
+    target
+        .import_redacted(
+            &explicit_doc,
+            &ImportStrategy {
+                secret_policy: ImportSecretPolicy::OverwriteIfExplicitNonEmpty,
+                filter_domains: Vec::new(),
+            },
+        )
+        .expect("import explicit secret");
+    assert_eq!(target.builtin().mcp.bearer_token, "brand-new-token");
+}
+
+// ============================================================================
+// 场景 7：纯内存中文拼音、6 套主流双拼方案与首字母检索匹配引擎
+// ============================================================================
+
+#[test]
+fn pinyin_matcher_supports_english_chinese_quanpin_initials_and_all_six_shuangpin_schemes() {
+    let default_matcher = PinyinMatcher::default();
+
+    // 英文与中文原文匹配
+    assert_eq!(
+        default_matcher
+            .match_text("Appearance", "appear")
+            .map(|r| r.kind),
+        Some(MatchKind::DirectPrefix)
+    );
+    assert_eq!(
+        default_matcher
+            .match_text("外观与主题", "主题")
+            .map(|r| r.kind),
+        Some(MatchKind::DirectSubstring)
+    );
+
+    // 全拼匹配（连续与空格分隔）
+    assert_eq!(
+        default_matcher
+            .match_text("外观与主题", "waiguan")
+            .map(|r| r.kind),
+        Some(MatchKind::Quanpin)
+    );
+    assert_eq!(
+        default_matcher
+            .match_text("快捷键", "kuai jie jian")
+            .map(|r| r.kind),
+        Some(MatchKind::Quanpin)
+    );
+
+    // 拼音首字母匹配
+    assert_eq!(
+        default_matcher.match_text("外观", "wg").map(|r| r.kind),
+        Some(MatchKind::Initials)
+    );
+    assert_eq!(
+        default_matcher.match_text("快捷键", "kjj").map(|r| r.kind),
+        Some(MatchKind::Initials)
+    );
+    assert_eq!(
+        default_matcher
+            .match_text("网络与代理", "wlydl")
+            .map(|r| r.kind),
+        Some(MatchKind::Initials)
+    );
+
+    // 逐一验证全部 6 套主流双拼方案（关闭全拼与首字母，确保严格由双拼引擎命中）
+    let scheme_cases: [(ShuangpinScheme, &str, &str); 6] = [
+        // 微软双拼：sh->u, uang->d, p->p, in->n => "udpn"
+        (ShuangpinScheme::Microsoft, "双拼", "udpn"),
+        // 小鹤双拼：sh->u, uang->l, p->p, in->b => "ulpb"
+        (ShuangpinScheme::Xiaohe, "双拼", "ulpb"),
+        // 自然码：w->w, ai->l, g->g, uan->r => "wlgr"；零声母 an->an, zhuang->vd => "anvd"
+        (ShuangpinScheme::Ziranma, "安装", "anvd"),
+        // 搜狗双拼：零声母 an->oj, zh->v, uang->d => "ojvd"
+        (ShuangpinScheme::Sogou, "安装", "ojvd"),
+        // 智能 ABC：sh->v, uang->t, p->p, in->c => "vtpc"
+        (ShuangpinScheme::SmartAbc, "双拼", "vtpc"),
+        // 紫光双拼：sh->i, uang->g, p->p, in->y => "igpy"
+        (ShuangpinScheme::Ziguang, "双拼", "igpy"),
+    ];
+
+    assert_eq!(ShuangpinScheme::ALL.len(), 6);
+    for (scheme, candidate, shuangpin_query) in scheme_cases {
+        assert_eq!(ShuangpinScheme::from_id(scheme.id()), Some(scheme));
+        let matcher = PinyinMatcher::new(PinyinSearchConfig {
+            enable_quanpin: false,
+            enable_shuangpin: true,
+            shuangpin_scheme: scheme,
+            enable_initials: false,
+        });
+        let hit = matcher.match_text(candidate, shuangpin_query);
+        assert_eq!(
+            hit.map(|r| r.kind),
+            Some(MatchKind::Shuangpin),
+            "scheme {scheme:?} failed to match '{candidate}' with '{shuangpin_query}'"
+        );
+    }
+
+    // 开关关闭时不得误命中
+    let disabled_matcher = PinyinMatcher::new(PinyinSearchConfig {
+        enable_quanpin: false,
+        enable_shuangpin: false,
+        shuangpin_scheme: ShuangpinScheme::Microsoft,
+        enable_initials: false,
+    });
+    assert!(disabled_matcher.match_text("外观", "waiguan").is_none());
+    assert!(disabled_matcher.match_text("外观", "wg").is_none());
+    assert!(disabled_matcher.match_text("外观", "wlgr").is_none());
+    // 原文中文/英文仍正常命中
+    assert!(disabled_matcher.match_text("外观", "外").is_some());
+}
+
+#[test]
+fn export_result_contains_valid_json_value_and_zero_disk_io_roundtrip() {
+    let mut store = SettingsStore::new();
+    store
+        .set_value("input_and_search.search_shuangpin_enabled", json!(true))
+        .expect("enable shuangpin");
+    store
+        .set_value("input_and_search.search_shuangpin_scheme", json!("xiaohe"))
+        .expect("select xiaohe");
+
+    let json_text = store.to_json_string_pretty().expect("pretty json");
+    let parsed: Value = serde_json::from_str(&json_text).expect("valid json");
+    let reloaded =
+        SettingsStore::from_json_value_with_migrations(parsed, &MigrationPipeline::default())
+            .expect("reload from json");
+    assert!(
+        reloaded
+            .store
+            .builtin()
+            .input_and_search
+            .search_shuangpin_enabled
+    );
+    assert_eq!(
+        reloaded
+            .store
+            .builtin()
+            .input_and_search
+            .search_shuangpin_scheme,
+        ShuangpinScheme::Xiaohe
+    );
+}

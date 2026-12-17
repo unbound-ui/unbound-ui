@@ -16,7 +16,7 @@ description: >-
 在提交任何设置页或设置容器改动前，必须逐项核对以下硬约束：
 
 - [ ] **设置侧栏 `12px` 对称边距与头部齐平**：全部设置侧栏入口统一消费单一真相源常量 `SETTINGS_SIDEBAR_PADDING_X = 12.0`（左右对称 **`12px`** 内边距，`36px` 项高 + `4px` 项间距，总节距 **`40px`**，L1 分类图标 **`20px`**）；顶部标题与搜索框额外水平内缩归零（`0px`），与导航选中胶囊左缘在 **`12px`** 处严格垂直齐平（严禁各视图硬编码魔数或退回窄边距）。
-- [ ] **设置侧栏三段式分区、单源投影与权威命名（ADR-0079 Phase 5）**：设置侧栏必须通过 `SettingsRegistry::project_sidebar` 渲染三段式首尾锚定（`Experience` 5 项置顶 → `App` 业务区居中 → `System` 3 项+宿主尾项置底，固定 `Footer <= 2` 项），自动去孤儿分隔线；分隔线高 `SETTINGS_SIDEBAR_SEPARATOR_HEIGHT = 9.0`（`1px` `NO_AA` `Token::DIVIDER` 对齐 `12px`），可选分组头高 `SETTINGS_SIDEBAR_GROUP_HEADER_HEIGHT = 24.0`（`11px` 次级灰 Regular，非交互跳过焦点链）；内置模块权威命名锁定（含 `Language & Region` / `语言与区域`、`Network & Proxy` / `网络与代理`、`Updates` / `更新`），严禁下游绕过注册表手写侧栏或篡改内置图标/命名。
+- [ ] **设置侧栏三段式分区、单源投影与权威命名（ADR-0079 / ADR-0137）**：设置侧栏必须通过 `SettingsRegistry::project_sidebar` / `project_sidebar_for_state` 渲染三段式首尾锚定（`Experience` 7 项置顶 → `App` 业务区居中 → `System` 8 项+宿主尾项置底，含 5 个条件内置模块，固定 `Footer <= 2` 项），自动去孤儿分隔线；分隔线高 `SETTINGS_SIDEBAR_SEPARATOR_HEIGHT = 9.0`（`1px` `NO_AA` `Token::DIVIDER` 对齐 `12px`），可选分组头高 `SETTINGS_SIDEBAR_GROUP_HEADER_HEIGHT = 24.0`（`11px` 次级灰 Regular，非交互跳过焦点链）；内置模块权威命名锁定（含 `Language & Region` / `语言与区域`、`Network & Proxy` / `网络与代理`、`Updates` / `更新`），严禁下游绕过注册表手写侧栏或篡改内置图标/命名。
 - [ ] **外框间距与视觉缝隙**：同节相邻卡片外框间距严格 **`3px`**（含上下各 `1px` 描边形成 **`5px`** 视觉填充缝隙，节距 `72px`/`73px`），严禁硬编码 `4px` 或把独立设置项塞进无间距单卡。
 - [ ] **分节节奏**：上节末卡到底下分节标题 **`32px`**，分节标题高 **`19px`**，标题到首张卡片 **`8px`**（跨节卡到卡总距 `59px`）。
 - [ ] **卡片基准尺寸**：内容列限宽 **`1000px`**（内填充 `998px`），圆角 **`4px`**，描边 **`1px`**；标准卡最小高 **`69px`**，含 `ToggleSwitch` 卡 **`70px`**（仅当文案超 2 行自然增高，如 3 行 `81px`）。
@@ -56,6 +56,56 @@ description: >-
 | **2. 单色 + 彩色状态徽章** | 实时健康/安全监测类卡片（如安全保护区：单色 `20px` 底图 + `12×12px` 语义徽章 `#128B44` / `#FDC214` / `#D82429`） | 普通功能分类或静态配置行 | 组合 `23×24px`，正文 `dx = 59px` |
 | **3. 单色 Fluent 线框（默认）** | 绝大多数标准 `SettingsCard`、`SettingsExpander` 与页脚辅助链接（`16×16px`） | 无（系统默认层级） | 槽位 `24×20px`（`dx = 17px`），正文 `dx = 59px` |
 | **4. 无图标（纯文本）** | 顶部整句行动横幅卡、设备/账户状态摘要卡、子节内独立滑块/开关行 | 与同组带图标卡片混排导致标题参差不齐时 | 无槽位，正文直接 **`dx = 17px`** |
+
+- [ ] **固定 Header 右侧标准操作槽与二次确认弹窗（ADR-0137）**：内容区固定页头右侧按 `SettingsHeaderActionsConfig` 承载标准操作槽（脏态 `Unsaved` 徽章、脱敏 `Export` / `Import` 按钮、`Reset page` 本页重置按钮与可选 `Reset all` 按钮）；本页/全局重置一律经标准化二次确认弹窗（不透明实体表面、`show_severity_badge(false)`、默认焦点落于 `Cancel`、中性英文文案），严禁静默覆盖或裸红字警告。
+- [ ] **`SoftRestart` 三态提交栏与未知字段首告弹窗**：修改 `SettingEffectLevel::SoftRestart` 项必须在固定顶部横幅槽弹出三态提交栏（`Pending` 待重启：`Restart now / Later / Revert`；`Deferred` 已推迟克制提示；`Applied` 已应用可关闭确认条）；首次加载含未识别键的配置时弹出一次性未知字段告警弹窗，确认后同会话不再重复打扰且底层无损保真。
+
+## 统一声明式设置交互规范（ADR-0137）
+
+### 1. 固定 Header 右侧标准操作槽
+
+内容区顶部固定页头位于 `content_transition_host` 与滚动容器之外，左侧展示模块标题/面包屑，右侧按 `SettingsHeaderActionsConfig` 依次排布（`gap = 8px`，垂直居中）：
+
+| 槽位元素 | 默认显隐 | 启用条件与语义 |
+| --- | --- | --- |
+| **脏态徽章（`Unsaved`）** | `show_dirty_badge = true` | 仅当 `SettingsStore::is_dirty()` 为 `true` 时显现，使用克制次级徽章（`BadgeVariant::Subtle`），防抖写盘完成后自动消退。 |
+| **脱敏导出（`Export`）** | `show_export_button = true` | 触发脱敏导出事件（默认剥离全部 `sensitive = true` 凭据字段）。 |
+| **配置导入（`Import`）** | `show_import_button = true` | 触发安全导入流程（按 `ImportStrategy` 与 `ImportSecretPolicy` 校验落盘）。 |
+| **本页重置（`Reset page`）** | `show_page_reset_button = true` | 仅当前页存在非默认项时启用；点击后打开标准化二次确认弹窗，绝不直接清空。 |
+| **全部重置（`Reset all`）** | `show_reset_all_button = false` | 默认关闭防误触；宿主显式开启时同样必须走标准化二次确认弹窗。 |
+
+### 2. `SoftRestart` 三态提交栏
+
+位于内容区顶部固定横幅槽（滚动区之外，无待重启项时零高度），依据 `SettingsStore::requires_soft_restart()` 与 `SettingsViewState` 严格呈现三态：
+
+1. **`Pending`（待重启）**：存在未应用的 `SoftRestart` 变更时展示，包含受影响项计数摘要与三个标准按钮——主操作 **`Restart now`**（`Accent`）、次操作 **`Later`**（`Secondary`，转入 `Deferred`）、撤销操作 **`Revert`**（`Subtle`，回滚全部待重启项至变更前值）。
+2. **`Deferred`（已推迟）**：用户点击 `Later` 后收敛为克制单行提示条，保留快速 **`Restart now`** 入口而不阻断浏览。
+3. **`Applied`（已应用）**：软重启/重加载完成后展示可关闭的轻量成功确认条，点击关闭即归零隐藏。
+
+### 3. 未知字段首次告警弹窗与标准化二次确认弹窗
+
+- **未知字段首次告警弹窗（`SETTINGS_UNKNOWN_FIELDS_DIALOG_KEY`）**：当 `UnknownFieldsReport` 非空且尚未确认时弹出一次，列出未识别键名与保留说明（告知用户原字段将无损保留、不会被静默丢弃），仅提供中性确认按钮关闭。
+- **标准化二次确认弹窗（`SETTINGS_RESET_CONFIRM_DIALOG_KEY`）**：用于本页重置、全局重置等破坏性操作，必须同时满足四项硬规约：
+  1. **不透明实体表面**：弹层容器填充实体背景令牌（严禁半透明透底导致正文文字穿透干扰阅读）；
+  2. **禁用严重度图标徽章**：显式调用 `show_severity_badge(false)`，避免大号红/黄惊叹号制造视觉噪音；
+  3. **安全默认焦点**：初始键盘焦点强制落于 **`Cancel`** 按钮，防止连按 `Enter`/`Space` 误确认；
+  4. **中性英文文案**：标题、正文与按钮使用客观克制的中性英文表述（例如 *"Reset this page to defaults?"* / *"Cancel"* / *"Reset"*），避免情绪化或恐吓式措辞。
+
+### 4. 声明式 Schema 表单控件映射规范（`ControlSpec`）
+
+`render_declarative_module_definitions` 按每条 `SettingDefinition::control_spec` 自动生成标准 Win11 设置卡片，并统一在标题右侧呈现非默认指示圆点（`declarative_modified_dot_key`）与单项重置按钮（`declarative_item_reset_key`，受 `ResetScope::allows_item_reset()` 控制），通过 `sync_declarative_controls_from_store` / `sync_declarative_inputs_to_store` 依据 `store.revision()` 双向同步：
+
+| `ControlSpec` 变体 | 渲染控件 | 交互与值写回规则 |
+| --- | --- | --- |
+| `Toggle` | `SwitchDesc`（`>= 42×22px` 安全盒） | 点击经 `SettingsActionDecoder` 离散写回 `Bool`。 |
+| `Select { options }` | `SelectDesc`（下拉选择器） | 选项变更离散写回 `String` 并校验 `EnumValues`。 |
+| `Slider { min, max, step, unit }` | `SliderDesc` + 单位读数 | 拖拽按 `step` 吸附并连续防抖（`WriteUrgency::Continuous`）写回 `Int`/`Float`。 |
+| `NumberInput { min, max, step, unit }` | `TextInputDesc` + `-`/`+` 步进钮 | 校验有限数值并按 `IntRange`/`FloatRange` 钳制。 |
+| `TextInput` / `SecretInput` | `TextInputDesc`（`SecretInput` 启用掩码） | 实时同步文本；`sensitive = true` 时导出自动脱敏。 |
+| `ColorPicker` | `HexColorSwatchWidget` + `TextInputDesc` | 支持 `#RRGGBB` 解析与预览色块同步。 |
+| `PathPicker { directory }` | `PathPickerDesc`（文件/目录选择） | 路径变更写回 `String`。 |
+| `KeybindingRecorder` | 键位录制动作按钮 | 发射 `DeclarativeActionTriggered` 交由快捷键录制流或宿主处理。 |
+| `Custom { widget_id }` | `SettingsRenderHooks` 自定义钩子 | 保留卡片外框与重置元信息，由宿主接管右侧控件区。 |
 
 ## 防逃逸门禁要点
 

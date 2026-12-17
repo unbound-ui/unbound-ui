@@ -1,10 +1,14 @@
-//! 模块化设置系统核心引擎。
+//! 模块化设置系统 UI 与单轨视图引擎（Layer 1，零磁盘 I/O，ADR-0062）。
 //!
-//! 将设置数据状态（[`state`]）、模块注册与扩展契约（[`module`]）、内置多语种全局搜索
-//! （[`search`]）、强类型事件流与视图状态（[`event`]）、Release Notes 渲染净化器
-//! （[`release_notes`]）以及内置本地化文案表（[`i18n`]）
-//! 组织为高内聚、零磁盘 I/O 的纯内存引擎，供设置渲染层与宿主应用直接组装复用。
+//! 唯一配置真相源统一收口至 [`unbound_settings_core::SettingsStore`]，本 crate 提供：
+//! - 声明式装配入口（[`builder::SettingsSystemBuilder`] / [`builder::SettingsSystem`]）；
+//! - 纯 UI 瞬态与运行期视图状态、强类型事件流与归约器（[`event`]）；
+//! - 模块注册、三段式侧栏单源投影与扩展契约（[`module`]）；
+//! - 多语种全局检索索引（[`search`]）、侧栏可重排（[`reorder`]）与 Release Notes 净化（[`release_notes`]）；
+//! - 按职责拆分的声明式设置视图模块集（[`view`]）。
 
+pub mod bridges;
+pub mod builder;
 pub mod event;
 pub mod i18n;
 pub mod install_artifacts;
@@ -22,10 +26,19 @@ mod reorder_tests;
 #[cfg(test)]
 mod tests;
 
+pub use bridges::{
+    AppCapabilityPermission, DiagnosticsBridge, DiagnosticsRuntimeState, DiagnosticsSnapshot,
+    McpRuntimeSnapshot, McpRuntimeState, McpSettingsBridge, PendingShortcutConflict,
+    PerformanceHealthStatus, PermissionAuditEntry, ShortcutEntrySnapshot, ShortcutsBridge,
+    ShortcutsRuntimeState, ShortcutsSnapshot, StorageMigrationConflict, StorageMigrationStrategy,
+    SystemIntegrationBridge, SystemIntegrationRuntimeState, SystemIntegrationSnapshot,
+};
+pub use builder::{SettingsSystem, SettingsSystemBuilder};
 pub use event::{
     CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY,
-    NAV_SCROLL_PERSIST_KEY, SettingsEvent, SettingsViewState, apply_event,
-    apply_settings_to_context,
+    MODAL_ID_CONFIRM_RESET_ALL, MODAL_ID_CONFIRM_RESET_DOMAIN_PREFIX, NAV_SCROLL_PERSIST_KEY,
+    SettingsEvent, SettingsNavigationIntent, SettingsViewState, SoftRestartBannerState,
+    apply_event, apply_settings_to_context, reset_all_settings, reset_builtin_module,
 };
 pub use i18n::{LocalizedText, SettingsStrings};
 pub use install_artifacts::{
@@ -55,21 +68,34 @@ pub use reorder::{
     resolve_sidebar_overlays, settings_sidebar_group_key, settings_sidebar_sanitize_config,
     settings_sidebar_user_sep_key,
 };
-pub use search::{SettingsSearchHit, SettingsSearchIndex};
+pub use search::{
+    SettingsSearchHit, SettingsSearchIndex, core_shuangpin_to_text, locale_to_bcp47,
+    pinyin_config_from_store,
+};
 pub use state::{
-    AccentMode, AppearanceSettings, BackdropPreferenceKind, DEFAULT_BACKDROP_STRENGTH,
-    DEFAULT_FALLBACK_ACCENT_RGB, DEFAULT_LOCALE_TAG, DEFAULT_NETWORK_TIMEOUT_SECS, DisplaySettings,
-    LanguageSettings, MAX_FRAME_PACING_FPS_CAP, MAX_IDLE_GRACE_MS, MAX_INTERACTIVE_TAIL_MS,
-    MAX_NETWORK_TIMEOUT_SECS, MAX_RECENT_ACCENT_COLORS, MIN_NETWORK_TIMEOUT_SECS,
-    MIN_UNFOCUSED_IDLE_FPS, MirrorPresetCategory, MirrorProbeStatus, MirrorRewriteMode,
-    MirrorRoutingMode, MirrorRuleValidationCode, MirrorRuleValidationError,
+    AccentMode, BackdropPreferenceKind, DEFAULT_BACKDROP_STRENGTH, DEFAULT_FALLBACK_ACCENT_RGB,
+    DEFAULT_LOCALE_TAG, DEFAULT_NETWORK_TIMEOUT_SECS, MAX_FRAME_PACING_FPS_CAP, MAX_IDLE_GRACE_MS,
+    MAX_INTERACTIVE_TAIL_MS, MAX_NETWORK_TIMEOUT_SECS, MAX_RECENT_ACCENT_COLORS,
+    MIN_NETWORK_TIMEOUT_SECS, MIN_UNFOCUSED_IDLE_FPS, MirrorPresetCategory, MirrorProbeStatus,
+    MirrorRewriteMode, MirrorRoutingMode, MirrorRuleValidationCode, MirrorRuleValidationError,
     MirrorRuleValidationField, MirrorRuleView, MirrorSourcePreset, NetworkProfileMode,
-    NetworkSettingsState, OutlineFocusSettings, PromptsAndBehaviorSettings, ProxyMode,
-    ProxyProtocol, ProxySettingsView, ReleaseNotesGroup, SUPPORTED_PATH_TEMPLATE_PLACEHOLDERS,
-    SettingsState, UpdateChannel, UpdateDeltaSummary, UpdateDownloadLinks, UpdateInstallCapability,
-    UpdatePhaseState, UpdateSettingsState, UpdateVerificationLevel,
+    NetworkSettingsState, OutlineFocusSettings, ProxyMode, ProxyProtocol, ProxySettingsView,
+    ReleaseNotesGroup, SUPPORTED_PATH_TEMPLATE_PLACEHOLDERS, UI_APPEARANCE_EXT_NAMESPACE,
+    UI_BACKGROUND_EXT_NAMESPACE, UI_PROMPTS_EXT_NAMESPACE, UiAppearanceExtras, UiBackgroundExtras,
+    UiPromptsExtras, UpdateChannel, UpdateDeltaSummary, UpdateDownloadLinks,
+    UpdateInstallCapability, UpdatePhaseState, UpdateSettingsState, UpdateVerificationLevel,
     backdrop_preference_to_window_backdrop, expand_path_template, sanitize_backdrop_strength,
-    sanitize_frame_pacing_config, validate_mirror_target,
+    sanitize_frame_pacing_config, store_accent_mode, store_backdrop_preference,
+    store_background_settings, store_clamped_ui_scale, store_corner_settings,
+    store_date_time_format_settings, store_devtools_policy, store_effective_backdrop_strength,
+    store_effective_theme_kind, store_effective_window_backdrop, store_font_settings,
+    store_frame_pacing_config, store_loading_feedback, store_motion_settings,
+    store_outline_focus_settings, store_prompt_decision_store, store_resolve_accent_color,
+    store_set_accent_mode, store_set_background_settings, store_set_corner_custom_n,
+    store_set_corner_preset, store_set_corner_radius_scale, store_set_date_time_format_settings,
+    store_set_font_settings, store_set_frame_pacing_config, store_set_loading_feedback,
+    store_set_motion_settings, store_set_surface_style, store_set_tab_sizing, store_surface_style,
+    store_sync_network_section, store_tab_sizing, store_theme_preference, validate_mirror_target,
 };
 pub use unbound_app::DevToolsPolicy;
 pub use unbound_app::date_time::{
@@ -87,6 +113,16 @@ pub use unbound_app::prompt_decisions::{
 pub use unbound_gpu::PresentSyncMode;
 pub use unbound_platform::{
     FramePacingConfig, FramePacingTelemetry, FrameRateCap, InteractiveFrameRateCap,
+};
+pub use unbound_settings_core::{
+    BuiltinModuleId, BuiltinSettingsData, ControlSpec, DeadKeyGuard, DeadKeyReport, ExportOptions,
+    ExportRedactionMode, ExportResult, ImportReport, ImportSecretPolicy, ImportStrategy,
+    LoadOutcome, Migration, MigrationError, MigrationPipeline, MigrationReport, Namespace,
+    PinyinMatcher, PinyinSearchConfig, ResetLevel, ResetOutcome, ResetRegistry, ResetScope,
+    SettingChange, SettingDefinition, SettingEffectLevel, SettingSchemaRegistry, SettingSurface,
+    SettingValueType, SettingsPatch, SettingsStore, ShuangpinScheme, StoreError,
+    SubscriptionFilter, SubscriptionId, UnknownFieldEntry, UnknownFieldsReport, ValidationError,
+    ValidationOutcome, ValueConstraint,
 };
 pub use unbound_theme::{
     DEFAULT_TAB_FIXED_WIDTH, DEFAULT_TAB_MAX_WIDTH, DEFAULT_TAB_MIN_WIDTH, DateFormatPreference,
@@ -108,11 +144,15 @@ pub use view::{
     SETTINGS_EXPANDER_ANIMATIONS_KEY, SETTINGS_EXPANDER_CORNER_KEY,
     SETTINGS_EXPANDER_FRAME_PACING_KEY, SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
     SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY, SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
+    SETTINGS_HEADER_DIRTY_BADGE_KEY, SETTINGS_HEADER_EXPORT_KEY, SETTINGS_HEADER_IMPORT_KEY,
+    SETTINGS_HEADER_RESET_ALL_KEY, SETTINGS_HEADER_RESET_PAGE_KEY,
     SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY, SETTINGS_INSTALL_ARTIFACT_DISCARD_PENDING_KEY,
     SETTINGS_INSTALL_ARTIFACT_REFRESH_KEY, SETTINGS_MIRROR_RULES_LIST_KEY,
     SETTINGS_MIRROR_UNDO_REMOVE_KEY, SETTINGS_PAGE_TRANSITION_KEY, SETTINGS_PROMPT_CLEAR_ALL_KEY,
     SETTINGS_PROXY_BYPASS_INPUT_KEY, SETTINGS_PROXY_HOST_INPUT_KEY, SETTINGS_PROXY_PORT_INPUT_KEY,
-    SETTINGS_SEARCH_DROPDOWN_KEY, SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY, SETTINGS_SEARCH_INPUT_KEY,
+    SETTINGS_RESET_CONFIRM_CANCEL_KEY, SETTINGS_RESET_CONFIRM_DIALOG_KEY,
+    SETTINGS_RESET_CONFIRM_OK_KEY, SETTINGS_SEARCH_DROPDOWN_KEY,
+    SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY, SETTINGS_SEARCH_INPUT_KEY,
     SETTINGS_SELECT_ACCENT_MODE_KEY, SETTINGS_SELECT_ANIM_SPEED_KEY, SETTINGS_SELECT_BACKDROP_KEY,
     SETTINGS_SELECT_BASE_FRAME_CAP_KEY, SETTINGS_SELECT_BG_BLUR_KEY,
     SETTINGS_SELECT_CLOCK_FORMAT_KEY, SETTINGS_SELECT_CORNER_PRESET_KEY,
@@ -130,16 +170,23 @@ pub use view::{
     SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, SETTINGS_SLIDER_CORNER_N_KEY,
     SETTINGS_SLIDER_LOADING_DELAY_KEY, SETTINGS_SLIDER_OUTLINE_GAP_KEY,
     SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY,
+    SETTINGS_SOFT_RESTART_DISMISS_APPLIED_KEY, SETTINGS_SOFT_RESTART_LATER_KEY,
+    SETTINGS_SOFT_RESTART_NOW_KEY, SETTINGS_SOFT_RESTART_REVERT_KEY,
     SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY, SETTINGS_SWITCH_LOW_LATENCY_INTERACTION_KEY,
     SETTINGS_THEME_CARD_DARK_KEY, SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY,
-    SETTINGS_THEME_CARD_LIGHT_KEY, SETTINGS_THEME_CARD_SYSTEM_KEY,
-    SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY, SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
-    SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder, SettingsBadge, SettingsExtensionSlot,
-    SettingsKeyOutcome, SettingsRenderHooks, SettingsSearchResultMode, SettingsSidebarSurface,
-    SettingsViewBuilderExt, SettingsViewConfig, TAB_FIXED_WIDTH_UI_STEP_DP, UI_FONT_PRESETS,
-    UI_SCALE_DROPDOWN_PRESETS, UI_SCALE_PRESETS, UNFOCUSED_IDLE_FPS_PRESETS, decode_action_key,
-    encode_action_key, format_hex_rgb, mirror_rule_key_hash, mirror_rule_section_key,
-    parse_hex_rgb, render_settings_preview_card, render_settings_view,
+    SETTINGS_THEME_CARD_LIGHT_KEY, SETTINGS_THEME_CARD_SYSTEM_KEY, SETTINGS_UNKNOWN_FIELDS_ACK_KEY,
+    SETTINGS_UNKNOWN_FIELDS_DIALOG_KEY, SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
+    SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
+    SettingsBadge, SettingsExtensionSlot, SettingsHeaderActionsConfig, SettingsKeyOutcome,
+    SettingsRenderHooks, SettingsSearchResultMode, SettingsSidebarSurface, SettingsViewBuilderExt,
+    SettingsViewConfig, TAB_FIXED_WIDTH_UI_STEP_DP, UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS,
+    UI_SCALE_PRESETS, UNFOCUSED_IDLE_FPS_PRESETS, declarative_action_key, declarative_control_key,
+    declarative_expander_key, declarative_item_card_key, declarative_item_reset_key,
+    declarative_modified_dot_key, declarative_number_dec_key, declarative_number_inc_key,
+    declarative_setting_hash, declarative_toggle_key, decode_action_key, encode_action_key,
+    format_hex_rgb, mirror_rule_key_hash, mirror_rule_section_key, parse_hex_rgb,
+    render_declarative_definitions, render_declarative_module_definitions, render_overlays,
+    render_settings_preview_card, render_settings_view, render_soft_restart_banner,
     render_theme_preview_card_selector, settings_install_artifact_repair_key,
     settings_install_artifact_toggle_key, settings_mirror_rule_expander_key,
     settings_mirror_rule_expander_key_for_id, settings_mirror_rule_hosts_input_key,
@@ -147,4 +194,7 @@ pub use view::{
     settings_mirror_rule_name_input_key, settings_mirror_rule_target_input_key,
     settings_motion_category_speed_key, settings_motion_category_toggle_key,
     settings_prompt_decision_clear_key, settings_prompt_decision_select_key,
+    sync_declarative_controls_from_store, sync_declarative_inputs_to_store,
 };
+
+pub use view::{render_shortcuts_manager_content, shortcut_entry_matches_filters};

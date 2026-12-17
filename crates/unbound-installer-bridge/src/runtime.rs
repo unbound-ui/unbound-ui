@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use unbound_settings::{
     InstallArtifactAction, InstallArtifactOperation, InstallArtifactsPhase, InstallArtifactsState,
-    SettingsEvent, SettingsRegistry, SettingsState, SettingsViewState, apply_event,
+    SettingsEvent, SettingsRegistry, SettingsViewState,
 };
 
 use crate::backend::{
@@ -215,9 +215,9 @@ impl InstallArtifactsRuntime {
             .clone()
     }
 
-    /// 将当前运行时快照同步写入 [`SettingsState::install_artifacts`]。
-    pub fn sync_to_settings(&self, settings: &mut SettingsState) {
-        settings.install_artifacts = self.snapshot();
+    /// 将当前运行时快照同步写入 [`SettingsViewState::install_artifacts`]。
+    pub fn sync_to_settings(&self, view_state: &mut SettingsViewState) {
+        view_state.install_artifacts = self.snapshot();
     }
 
     /// 返回单调递增的状态版本号（每次状态迁移或后台回写均自增）。
@@ -253,7 +253,7 @@ impl InstallArtifactsRuntime {
         self.spawn_query_worker(true)
     }
 
-    /// 在 `PerMachine` 暂存模式下记录一条开关切换草稿（与 `SettingsState` 同步一致）。
+    /// 在 `PerMachine` 暂存模式下记录一条开关切换草稿（与 `SettingsViewState` 同步一致）。
     pub fn stage_toggle(&self, id: &str, enabled: bool) {
         let mut guard = self
             .inner
@@ -491,9 +491,9 @@ impl InstallArtifactsSettingsBridge {
         self.runtime.start_probe()
     }
 
-    /// 将最新运行时状态同步投影至 [`SettingsState`]。
-    pub fn sync(&self, settings: &mut SettingsState) {
-        self.runtime.sync_to_settings(settings);
+    /// 将最新运行时状态同步投影至 [`SettingsViewState`]。
+    pub fn sync(&self, view_state: &mut SettingsViewState) {
+        self.runtime.sync_to_settings(view_state);
     }
 
     /// 返回底层运行时单调状态版本号。
@@ -508,17 +508,16 @@ impl InstallArtifactsSettingsBridge {
         self.runtime.wait_idle(timeout)
     }
 
-    /// 消费 `SettingsEvent::InstallArtifact*` 意图事件并同步回写 [`SettingsState`]。
+    /// 消费 `SettingsEvent::InstallArtifact*` 意图事件并同步回写 [`SettingsViewState`]。
     ///
     /// 非安装产物事件原样返回 [`InstallArtifactsBridgeOutcome::Ignored`]。
     pub fn handle_event(
         &self,
         event: &SettingsEvent,
-        settings: &mut SettingsState,
+        settings: &mut SettingsViewState,
     ) -> InstallArtifactsBridgeOutcome {
         match event {
             SettingsEvent::InstallArtifactRefresh => {
-                apply_event(settings, event);
                 let _ = self.runtime.refresh();
                 self.runtime.sync_to_settings(settings);
                 InstallArtifactsBridgeOutcome::Handled
@@ -604,14 +603,11 @@ impl InstallArtifactsSettingsBridge {
     pub fn poll_view_enter_refresh(
         &self,
         view_state: &mut SettingsViewState,
-        settings: &mut SettingsState,
         registry: &SettingsRegistry,
         now_ms: u64,
     ) -> bool {
-        if let Some(event) =
-            view_state.poll_install_artifacts_enter_refresh(settings, registry, now_ms)
-        {
-            let _ = self.handle_event(&event, settings);
+        if let Some(event) = view_state.poll_install_artifacts_enter_refresh(registry, now_ms) {
+            let _ = self.handle_event(&event, view_state);
             return true;
         }
         false

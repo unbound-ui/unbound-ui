@@ -13,12 +13,12 @@ use unbound_theme::{CornerPreset, SurfaceStyle};
 use crate::{
     BuiltinSettingsModule, SETTINGS_EXPANDER_CORNER_KEY, SETTINGS_SELECT_SURFACE_STYLE_KEY,
     SETTINGS_SLIDER_CORNER_N_KEY, SettingsActionDecoder, SettingsEvent, SettingsRegistry,
-    SettingsState, SettingsViewConfig, SettingsViewState, apply_event, encode_action_key,
+    SettingsStore, SettingsViewConfig, SettingsViewState, apply_event, encode_action_key,
     view::{SETTINGS_EXPANDER_ACCENT_KEY, render_builtin_module_cards},
 };
 
 struct SettingsKeyboardState {
-    settings: SettingsState,
+    settings: SettingsStore,
     view_state: SettingsViewState,
     registry: SettingsRegistry,
     applied_events: Vec<SettingsEvent>,
@@ -31,7 +31,7 @@ impl Application for AppearanceSettingsApp {
 
     fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
         SettingsKeyboardState {
-            settings: SettingsState::default(),
+            settings: SettingsStore::default(),
             view_state: SettingsViewState::default(),
             registry: SettingsRegistry::with_default_modules(),
             applied_events: Vec::new(),
@@ -48,7 +48,7 @@ impl Application for AppearanceSettingsApp {
         SettingsActionDecoder::sync_text_inputs(ctx, &mut state.view_state, &state.registry);
         if (state.view_state.corner_custom_n_input - prev_n).abs() > 1e-4 {
             let ev = SettingsEvent::CornerCustomNChanged(state.view_state.corner_custom_n_input);
-            apply_event(&mut state.settings, &ev);
+            apply_event(&mut state.settings, &mut state.view_state, &ev);
             state.applied_events.push(ev);
         }
         match event {
@@ -56,7 +56,7 @@ impl Application for AppearanceSettingsApp {
                 // 优先读取由 AppRuntime 桥接的 bind_action / select_action 强类型动作，
                 // 再回退至 SettingsActionDecoder（如 SettingsExpander 折叠切换）。
                 if let Some(ev) = ctx.take_action::<SettingsEvent>(node) {
-                    apply_event(&mut state.settings, &ev);
+                    apply_event(&mut state.settings, &mut state.view_state, &ev);
                     state.applied_events.push(ev);
                     return EventOutcome::stopping(DirtyFlags::ALL);
                 }
@@ -66,7 +66,7 @@ impl Application for AppearanceSettingsApp {
                     &mut state.view_state,
                     &state.registry,
                 ) {
-                    apply_event(&mut state.settings, &ev);
+                    apply_event(&mut state.settings, &mut state.view_state, &ev);
                     state.applied_events.push(ev);
                     return EventOutcome::stopping(DirtyFlags::ALL);
                 }
@@ -117,25 +117,25 @@ fn settings_controlled_select_expander_slider_and_bind_action_zero_rebound() {
             .is_section_expanded("appearance.accent"),
         "Accent SettingsExpander must open on keyboard Enter"
     );
-    let initial_title_bar_accent = h.state().settings.appearance.show_accent_on_title_bar;
+    let initial_title_bar_accent = h.state().settings.builtin().appearance.title_bar_accent;
     h.runtime_mut()
         .focus_node(Some(TITLE_BAR_ACCENT_SWITCH_KEY));
     let _ = h.space();
     let _ = h.settle_frame();
     assert_eq!(
-        h.state().settings.appearance.show_accent_on_title_bar,
+        h.state().settings.builtin().appearance.title_bar_accent,
         !initial_title_bar_accent,
         "Switch keyboard activation must emit bind_action SettingsEvent::ShowAccentOnTitleBarChanged"
     );
     h.step_frames(3, 1.0 / 60.0);
     assert_eq!(
-        h.state().settings.appearance.show_accent_on_title_bar,
+        h.state().settings.builtin().appearance.title_bar_accent,
         !initial_title_bar_accent,
         "Controlled Switch bound via bind_action must not rebound after subsequent sync_state frames"
     );
 
     // 2. select_action 下拉框（SurfaceStyle）：Enter 展开 -> Down -> Enter 提交，多帧零回弹。
-    let initial_surface = h.state().settings.appearance.surface_style;
+    let initial_surface = crate::store_surface_style(&h.state().settings);
     h.runtime_mut()
         .focus_node(Some(SETTINGS_SELECT_SURFACE_STYLE_KEY));
     let _ = h.enter();
@@ -143,7 +143,7 @@ fn settings_controlled_select_expander_slider_and_bind_action_zero_rebound() {
     let _ = h.key_tap(AppKey::Down, bare);
     let _ = h.enter();
     let _ = h.settle_frame();
-    let next_surface = h.state().settings.appearance.surface_style;
+    let next_surface = crate::store_surface_style(&h.state().settings);
     assert_ne!(
         next_surface, initial_surface,
         "Select keyboard commit must update business model via select_action"
@@ -151,7 +151,7 @@ fn settings_controlled_select_expander_slider_and_bind_action_zero_rebound() {
     assert_eq!(next_surface, SurfaceStyle::Solid);
     h.step_frames(3, 1.0 / 60.0);
     assert_eq!(
-        h.state().settings.appearance.surface_style,
+        crate::store_surface_style(&h.state().settings),
         next_surface,
         "Controlled Select must not rebound on subsequent sync_state frames"
     );
@@ -192,24 +192,24 @@ fn settings_controlled_select_expander_slider_and_bind_action_zero_rebound() {
     );
 
     // 4. Slider（连续曲率滑块）：纯键盘 ArrowRight 步进调值，多帧 sync_state 零回弹。
-    let initial_n = h.state().settings.appearance.corner.effective_n();
+    let initial_n = crate::store_corner_settings(&h.state().settings).effective_n();
     h.runtime_mut()
         .focus_node(Some(SETTINGS_SLIDER_CORNER_N_KEY));
     let _ = h.key_tap(AppKey::Right, bare);
     let _ = h.key_tap(AppKey::Right, bare);
     let _ = h.settle_frame();
-    let updated_n = h.state().settings.appearance.corner.effective_n();
+    let updated_n = crate::store_corner_settings(&h.state().settings).effective_n();
     assert!(
         updated_n > initial_n + 0.05,
         "Slider keyboard ArrowRight must advance curvature_n: initial={initial_n}, updated={updated_n}"
     );
     assert_eq!(
-        h.state().settings.appearance.corner.preset,
+        crate::store_corner_settings(&h.state().settings).preset,
         CornerPreset::Custom
     );
     h.step_frames(3, 1.0 / 60.0);
     assert!(
-        (h.state().settings.appearance.corner.effective_n() - updated_n).abs() < 1e-3,
+        (crate::store_corner_settings(&h.state().settings).effective_n() - updated_n).abs() < 1e-3,
         "Controlled Slider value must not rebound after subsequent sync_state frames"
     );
 }

@@ -1158,7 +1158,7 @@ impl PlatformApp for Showcase {
             PlatformEvent::ThemeChanged { dark } => {
                 // 记录最新 OS 深浅色偏好；仅当当前处于 `ThemePreference::System` 时自动跟随操作系统切换。
                 self.shell_mut().state.system_dark = dark;
-                if self.shell().state.settings_state.appearance.theme
+                if showcase::pages::settings::current_theme_preference(&self.shell().state)
                     == unbound_theme::ThemePreference::System
                 {
                     let kind = theme::from_dark(dark);
@@ -1180,15 +1180,13 @@ impl PlatformApp for Showcase {
                 let theme = self.app.context().theme;
                 let (material, window_backdrop) =
                     showcase::pages::settings::resolve_showcase_effective_backdrop(
-                        &self.shell().state.settings_state,
+                        self.shell().state.settings_controller.store(),
                         theme,
                         enabled,
                     );
-                let strength = self
-                    .shell()
-                    .state
-                    .settings_state
-                    .effective_backdrop_strength();
+                let strength = unbound_settings::store_effective_backdrop_strength(
+                    self.shell().state.settings_controller.store(),
+                );
                 self.shell_mut().state.backdrop_selection.material = material;
                 self.shell_mut().state.set_backdrop_strength(strength);
                 self.app.context_mut().set_backdrop(Some(window_backdrop));
@@ -1744,11 +1742,16 @@ fn render_to_png(
 
     let mut app = GalleryApp::new();
     app.state.theme = shot_theme;
-    app.state.settings_state.appearance.theme = match shot_theme {
-        showcase::state::ThemeKind::Dark => unbound_theme::ThemePreference::Dark,
-        showcase::state::ThemeKind::Light => unbound_theme::ThemePreference::Light,
-        showcase::state::ThemeKind::HighContrast => unbound_theme::ThemePreference::HighContrast,
-    };
+    showcase::pages::settings::set_showcase_theme_preference(
+        &mut app.state,
+        match shot_theme {
+            showcase::state::ThemeKind::Dark => unbound_theme::ThemePreference::Dark,
+            showcase::state::ThemeKind::Light => unbound_theme::ThemePreference::Light,
+            showcase::state::ThemeKind::HighContrast => {
+                unbound_theme::ThemePreference::HighContrast
+            }
+        },
+    );
     app.state.zoom_step = zoom_step.min(showcase::state::ZOOM_STEPS.len() - 1);
     app.state.show_hud = show_hud;
     if let Some(name) = page {

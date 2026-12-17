@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use unbound_settings::{
     MirrorProbeStatus, MirrorRuleView, NetworkProfileMode as SettingsNetworkProfileMode,
-    ProxyMode as SettingsProxyMode, SettingsEvent, SettingsState, UpdateChannel,
+    ProxyMode as SettingsProxyMode, SettingsEvent, SettingsStore, SettingsViewState, UpdateChannel,
     UpdateInstallCapability, UpdatePhaseState,
 };
 use unbound_updater_core::{PackManifestOptions, pack_manifest};
@@ -327,10 +327,10 @@ fn startup_auto_check_fires_once_projects_available_and_banner_badge() {
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
     assert!(wakes.load(Ordering::Relaxed) >= 1);
 
-    let mut settings = SettingsState::default();
-    bridge.sync(&mut settings);
+    let mut view_state = SettingsViewState::default();
+    bridge.sync(&mut view_state);
     assert!(matches!(
-        settings.updates.phase,
+        view_state.updates_runtime.phase,
         UpdatePhaseState::Available { ref target_version, .. } if target_version == "2.0.0"
     ));
     assert!(matches!(
@@ -367,17 +367,22 @@ fn full_download_stage_commit_restart_and_exit_handoff_lifecycle() {
     let runtime =
         Arc::new(AppUpdaterRuntime::with_backend(config, Arc::clone(&backend) as _).unwrap());
     let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
-    let mut settings = SettingsState::default();
+    let mut store = SettingsStore::new();
+    let mut view_state = SettingsViewState::default();
 
     assert_eq!(
-        bridge.handle_event(&SettingsEvent::UpdateDownloadRequested, &mut settings),
+        bridge.handle_event(
+            &SettingsEvent::UpdateDownloadRequested,
+            &mut store,
+            &mut view_state
+        ),
         BridgeEventOutcome::Handled
     );
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
-    bridge.sync(&mut settings);
+    bridge.sync(&mut view_state);
 
     assert_eq!(
-        settings.updates.phase,
+        view_state.updates_runtime.phase,
         UpdatePhaseState::ReadyToRestart {
             target_version: String::from("2.0.0"),
             requires_elevation: false,
@@ -407,7 +412,8 @@ fn full_download_stage_commit_restart_and_exit_handoff_lifecycle() {
                 auto_check: true,
                 apply_on_exit: false,
             },
-            &mut settings
+            &mut store,
+            &mut view_state
         ),
         BridgeEventOutcome::Handled
     );
@@ -415,7 +421,11 @@ fn full_download_stage_commit_restart_and_exit_handoff_lifecycle() {
     assert!(backend.launched_plans().is_empty());
 
     // 显式点击“立即重启”应拉起外部更新器并请求宿主退出
-    let outcome = bridge.handle_event(&SettingsEvent::UpdateRestartNowRequested, &mut settings);
+    let outcome = bridge.handle_event(
+        &SettingsEvent::UpdateRestartNowRequested,
+        &mut store,
+        &mut view_state,
+    );
     assert!(matches!(
         outcome,
         BridgeEventOutcome::HostAction(BridgeHostAction::RequestAppExitAfterHandoff(_))
@@ -446,9 +456,14 @@ fn pause_and_resume_preserves_partial_download_and_completes() {
 
     let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, backend).unwrap());
     let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
-    let mut settings = SettingsState::default();
+    let mut store = SettingsStore::new();
+    let mut view_state = SettingsViewState::default();
 
-    bridge.handle_event(&SettingsEvent::UpdateDownloadRequested, &mut settings);
+    bridge.handle_event(
+        &SettingsEvent::UpdateDownloadRequested,
+        &mut store,
+        &mut view_state,
+    );
     let mut waited = 0;
     while !entered.load(Ordering::Acquire) && waited < 400 {
         thread::sleep(Duration::from_millis(5));
@@ -459,13 +474,17 @@ fn pause_and_resume_preserves_partial_download_and_completes() {
         "worker should enter download"
     );
 
-    bridge.handle_event(&SettingsEvent::UpdatePauseRequested, &mut settings);
+    bridge.handle_event(
+        &SettingsEvent::UpdatePauseRequested,
+        &mut store,
+        &mut view_state,
+    );
     pause_gate.store(false, Ordering::Release);
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
-    bridge.sync(&mut settings);
+    bridge.sync(&mut view_state);
 
     assert!(matches!(
-        settings.updates.phase,
+        view_state.updates_runtime.phase,
         UpdatePhaseState::Paused { .. }
     ));
     assert!(matches!(
@@ -478,11 +497,15 @@ fn pause_and_resume_preserves_partial_download_and_completes() {
     ));
 
     // 恢复下载应完成并进入 ReadyToRestart
-    bridge.handle_event(&SettingsEvent::UpdateResumeRequested, &mut settings);
+    bridge.handle_event(
+        &SettingsEvent::UpdateResumeRequested,
+        &mut store,
+        &mut view_state,
+    );
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
-    bridge.sync(&mut settings);
+    bridge.sync(&mut view_state);
     assert!(matches!(
-        settings.updates.phase,
+        view_state.updates_runtime.phase,
         UpdatePhaseState::ReadyToRestart { .. }
     ));
 }
@@ -506,17 +529,22 @@ fn install_capability_three_boundaries_uac_and_managed_readonly() {
         AppUpdaterRuntime::with_backend(uac_cfg, Arc::new(FakeBackend::new(urls.clone()))).unwrap(),
     );
     let uac_bridge = UpdateSettingsBridge::new(Arc::clone(&uac_rt));
-    let mut uac_settings = SettingsState::default();
-    uac_bridge.handle_event(&SettingsEvent::UpdateDownloadRequested, &mut uac_settings);
+    let mut uac_store = SettingsStore::new();
+    let mut uac_view = SettingsViewState::default();
+    uac_bridge.handle_event(
+        &SettingsEvent::UpdateDownloadRequested,
+        &mut uac_store,
+        &mut uac_view,
+    );
     assert!(uac_rt.wait_for_idle(Duration::from_secs(5)));
-    uac_bridge.sync(&mut uac_settings);
+    uac_bridge.sync(&mut uac_view);
 
     assert_eq!(
-        uac_settings.updates.install_capability,
+        uac_view.updates_runtime.install_capability,
         UpdateInstallCapability::RequiresElevationUac
     );
     assert_eq!(
-        uac_settings.updates.phase,
+        uac_view.updates_runtime.phase,
         UpdatePhaseState::ReadyToRestart {
             target_version: String::from("2.0.0"),
             requires_elevation: true,
@@ -543,25 +571,30 @@ fn install_capability_three_boundaries_uac_and_managed_readonly() {
         AppUpdaterRuntime::with_backend(ro_cfg, Arc::new(FakeBackend::new(urls))).unwrap(),
     );
     let ro_bridge = UpdateSettingsBridge::new(Arc::clone(&ro_rt));
-    let mut ro_settings = SettingsState::default();
+    let mut ro_store = SettingsStore::new();
+    let mut ro_view = SettingsViewState::default();
 
-    ro_bridge.handle_event(&SettingsEvent::UpdateCheckRequested, &mut ro_settings);
+    ro_bridge.handle_event(
+        &SettingsEvent::UpdateCheckRequested,
+        &mut ro_store,
+        &mut ro_view,
+    );
     assert!(ro_rt.wait_for_idle(Duration::from_secs(5)));
-    ro_bridge.sync(&mut ro_settings);
+    ro_bridge.sync(&mut ro_view);
 
     assert_eq!(
-        ro_settings.updates.install_capability,
+        ro_view.updates_runtime.install_capability,
         UpdateInstallCapability::ManagedReadOnly
     );
     assert!(matches!(
-        ro_settings.updates.phase,
+        ro_view.updates_runtime.phase,
         UpdatePhaseState::ExternallyManaged { .. }
     ));
-    assert!(ro_settings.updates.download_links.has_any());
-    assert!(ro_settings.updates.download_links.direct_url.is_some());
+    assert!(ro_view.updates_runtime.download_links.has_any());
+    assert!(ro_view.updates_runtime.download_links.direct_url.is_some());
     assert!(
-        ro_settings
-            .updates
+        ro_view
+            .updates_runtime
             .download_links
             .release_page_url
             .is_some()
@@ -592,17 +625,19 @@ fn network_settings_events_save_hot_reload_discard_probe_connectivity_and_restor
         .insert(String::from("custom-mirror"), Ok(35));
     let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, Arc::new(backend)).unwrap());
     let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
-    let mut settings = SettingsState::default();
-    bridge.sync(&mut settings);
+    let mut store = SettingsStore::new();
+    let mut view_state = SettingsViewState::default();
+    bridge.sync(&mut view_state);
 
     // 切至应用独立覆盖档案，避免污染系统默认共享路径
     bridge.handle_event(
         &SettingsEvent::NetworkProfileModeChanged(SettingsNetworkProfileMode::AppOverride),
-        &mut settings,
+        &mut store,
+        &mut view_state,
     );
 
     // 修改草稿 -> 保存 -> 热重载生效
-    let mut draft = settings.network.clone();
+    let mut draft = view_state.network_draft.clone();
     draft.proxy.mode = SettingsProxyMode::Manual;
     draft.proxy.host = String::from("127.0.0.1");
     draft.proxy.port = 8088;
@@ -617,12 +652,17 @@ fn network_settings_events_save_hot_reload_discard_probe_connectivity_and_restor
     });
     bridge.handle_event(
         &SettingsEvent::NetworkSettingsDraftChanged(draft),
-        &mut settings,
+        &mut store,
+        &mut view_state,
     );
-    assert!(settings.network.is_dirty);
+    assert!(view_state.network_draft.is_dirty);
 
-    bridge.handle_event(&SettingsEvent::NetworkSaveRequested, &mut settings);
-    assert!(!settings.network.is_dirty);
+    bridge.handle_event(
+        &SettingsEvent::NetworkSaveRequested,
+        &mut store,
+        &mut view_state,
+    );
+    assert!(!view_state.network_draft.is_dirty);
     let active = runtime.active_profile();
     assert_eq!(active.proxy.manual.port, 8088);
     assert!(active.mirror_rules.iter().any(|r| r.id == "custom-mirror"));
@@ -630,22 +670,25 @@ fn network_settings_events_save_hot_reload_discard_probe_connectivity_and_restor
     // 探测系统代理 + 连通性自检 + 单条/全部镜像测速
     bridge.handle_event(
         &SettingsEvent::NetworkDetectSystemProxyRequested,
-        &mut settings,
+        &mut store,
+        &mut view_state,
     );
     bridge.handle_event(
         &SettingsEvent::NetworkTestConnectivityRequested,
-        &mut settings,
+        &mut store,
+        &mut view_state,
     );
     bridge.handle_event(
         &SettingsEvent::NetworkProbeSingleMirrorRequested(String::from("custom-mirror")),
-        &mut settings,
+        &mut store,
+        &mut view_state,
     );
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
-    bridge.sync(&mut settings);
+    bridge.sync(&mut view_state);
 
     assert!(
-        settings
-            .network
+        view_state
+            .network_draft
             .proxy
             .detected_system_proxy
             .as_deref()
@@ -653,15 +696,15 @@ fn network_settings_events_save_hot_reload_discard_probe_connectivity_and_restor
             .contains("127.0.0.1:7890")
     );
     assert!(
-        settings
-            .network
+        view_state
+            .network_draft
             .connectivity_status
             .as_deref()
             .unwrap()
             .contains("Reachable")
     );
-    let custom_rule = settings
-        .network
+    let custom_rule = view_state
+        .network_draft
         .mirror_rules
         .iter()
         .find(|r| r.id == "custom-mirror")
@@ -672,7 +715,11 @@ fn network_settings_events_save_hot_reload_discard_probe_connectivity_and_restor
     );
 
     // 导出脱敏 TOML
-    let export = bridge.handle_event(&SettingsEvent::NetworkExportProfileRequested, &mut settings);
+    let export = bridge.handle_event(
+        &SettingsEvent::NetworkExportProfileRequested,
+        &mut store,
+        &mut view_state,
+    );
     assert!(matches!(
         export,
         BridgeEventOutcome::HostAction(BridgeHostAction::ExportNetworkProfileFile { .. })
@@ -681,21 +728,27 @@ fn network_settings_events_save_hot_reload_discard_probe_connectivity_and_restor
     // 恢复内置公开 HTTPS GitHub 镜像预设
     bridge.handle_event(
         &SettingsEvent::NetworkRestoreBuiltinMirrorsRequested,
-        &mut settings,
+        &mut store,
+        &mut view_state,
     );
-    assert!(settings.network.mirror_rules.len() >= 2);
+    assert!(view_state.network_draft.mirror_rules.len() >= 2);
 
     // 放弃草稿应回退至已持久化状态
-    let mut dirty = settings.network.clone();
+    let mut dirty = view_state.network_draft.clone();
     dirty.proxy.port = 9999;
     bridge.handle_event(
         &SettingsEvent::NetworkSettingsDraftChanged(dirty),
-        &mut settings,
+        &mut store,
+        &mut view_state,
     );
-    assert!(settings.network.is_dirty);
-    bridge.handle_event(&SettingsEvent::NetworkDiscardDraftRequested, &mut settings);
-    assert!(!settings.network.is_dirty);
-    assert_eq!(settings.network.proxy.port, 8088);
+    assert!(view_state.network_draft.is_dirty);
+    bridge.handle_event(
+        &SettingsEvent::NetworkDiscardDraftRequested,
+        &mut store,
+        &mut view_state,
+    );
+    assert!(!view_state.network_draft.is_dirty);
+    assert_eq!(view_state.network_draft.proxy.port, 8088);
 }
 
 #[test]
@@ -719,12 +772,14 @@ fn host_boundary_events_and_unrelated_events_dispatch_correctly() {
             .unwrap(),
     );
     let bridge = UpdateSettingsBridge::new(runtime);
-    let mut settings = SettingsState::default();
+    let mut store = SettingsStore::new();
+    let mut view_state = SettingsViewState::default();
 
     assert_eq!(
         bridge.handle_event(
             &SettingsEvent::UpdateCopyDownloadLinkRequested(String::from("https://example.org/a")),
-            &mut settings
+            &mut store,
+            &mut view_state
         ),
         BridgeEventOutcome::HostAction(BridgeHostAction::CopyToClipboard(String::from(
             "https://example.org/a"
@@ -733,7 +788,8 @@ fn host_boundary_events_and_unrelated_events_dispatch_correctly() {
     assert_eq!(
         bridge.handle_event(
             &SettingsEvent::UpdateOpenDownloadLinkRequested(String::from("https://example.org/b")),
-            &mut settings
+            &mut store,
+            &mut view_state
         ),
         BridgeEventOutcome::HostAction(BridgeHostAction::OpenExternalUrl(String::from(
             "https://example.org/b"
@@ -742,16 +798,25 @@ fn host_boundary_events_and_unrelated_events_dispatch_correctly() {
     assert_eq!(
         bridge.handle_event(
             &SettingsEvent::UpdateBrowseLocalPackageRequested,
-            &mut settings
+            &mut store,
+            &mut view_state
         ),
         BridgeEventOutcome::HostAction(BridgeHostAction::BrowseLocalPackageFile)
     );
     assert_eq!(
-        bridge.handle_event(&SettingsEvent::NetworkImportProfileRequested, &mut settings),
+        bridge.handle_event(
+            &SettingsEvent::NetworkImportProfileRequested,
+            &mut store,
+            &mut view_state
+        ),
         BridgeEventOutcome::HostAction(BridgeHostAction::ImportNetworkProfileFile)
     );
     assert_eq!(
-        bridge.handle_event(&SettingsEvent::UiScaleChanged(1.25), &mut settings),
+        bridge.handle_event(
+            &SettingsEvent::UiScaleChanged(1.25),
+            &mut store,
+            &mut view_state
+        ),
         BridgeEventOutcome::Ignored
     );
 }
@@ -775,15 +840,16 @@ fn startup_auto_check_failure_suppresses_global_banner_and_badge_while_preservin
     let backend = Arc::new(FakeBackend::new(BTreeMap::new()));
     let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, backend).unwrap());
     let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
-    let mut settings = SettingsState::default();
+    let mut store = SettingsStore::new();
+    let mut view_state = SettingsViewState::default();
 
     // 1. 启动后台自动检查失败：保留设置页 Failed 诊断详情，但静默抑制全局横幅与错误徽标
     assert!(bridge.maybe_trigger_startup_auto_check());
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
-    bridge.sync(&mut settings);
+    bridge.sync(&mut view_state);
 
     assert!(matches!(
-        settings.updates.phase,
+        view_state.updates_runtime.phase,
         UpdatePhaseState::Failed {
             ref summary,
             diagnostic_detail: Some(_),
@@ -796,11 +862,15 @@ fn startup_auto_check_failure_suppresses_global_banner_and_badge_while_preservin
 
     // 2. 用户主动点击「检查更新」失败：恢复展示顶部全局横幅并点亮 Error 徽标
     assert_eq!(
-        bridge.handle_event(&SettingsEvent::UpdateCheckRequested, &mut settings),
+        bridge.handle_event(
+            &SettingsEvent::UpdateCheckRequested,
+            &mut store,
+            &mut view_state
+        ),
         BridgeEventOutcome::Handled
     );
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
-    bridge.sync(&mut settings);
+    bridge.sync(&mut view_state);
 
     assert!(matches!(
         bridge.banner_snapshot(),
@@ -813,11 +883,15 @@ fn startup_auto_check_failure_suppresses_global_banner_and_badge_while_preservin
 
     // 3. 用户主动下载更新失败：照常展示失败横幅与 Error 徽标
     assert_eq!(
-        bridge.handle_event(&SettingsEvent::UpdateDownloadRequested, &mut settings),
+        bridge.handle_event(
+            &SettingsEvent::UpdateDownloadRequested,
+            &mut store,
+            &mut view_state
+        ),
         BridgeEventOutcome::Handled
     );
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
-    bridge.sync(&mut settings);
+    bridge.sync(&mut view_state);
     assert!(matches!(
         bridge.banner_snapshot(),
         UpdateBannerSnapshot::Failed { .. }
@@ -831,7 +905,8 @@ fn startup_auto_check_failure_suppresses_global_banner_and_badge_while_preservin
                 path: String::new(),
                 expected_sha256: None,
             },
-            &mut settings
+            &mut store,
+            &mut view_state
         ),
         BridgeEventOutcome::Handled
     );
@@ -843,7 +918,11 @@ fn startup_auto_check_failure_suppresses_global_banner_and_badge_while_preservin
 
     // 5. 用户主动重启应用更新（尚无暂存事务）失败：照常展示失败横幅与 Error 徽标
     assert_eq!(
-        bridge.handle_event(&SettingsEvent::UpdateRestartNowRequested, &mut settings),
+        bridge.handle_event(
+            &SettingsEvent::UpdateRestartNowRequested,
+            &mut store,
+            &mut view_state
+        ),
         BridgeEventOutcome::Handled
     );
     assert!(matches!(
@@ -949,15 +1028,17 @@ fn mirror_probe_routes_manifest_url_only_when_valid_and_matching_rule() {
     });
     let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, backend).unwrap());
     let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
-    let mut settings = SettingsState::default();
-    bridge.sync(&mut settings);
+    let mut store = SettingsStore::new();
+    let mut view_state = SettingsViewState::default();
+    bridge.sync(&mut view_state);
 
     bridge.handle_event(
         &SettingsEvent::NetworkProfileModeChanged(SettingsNetworkProfileMode::AppOverride),
-        &mut settings,
+        &mut store,
+        &mut view_state,
     );
 
-    let mut draft = settings.network.clone();
+    let mut draft = view_state.network_draft.clone();
     draft.mirror_rules = vec![
         MirrorRuleView {
             id: String::from("gh-match"),
@@ -980,12 +1061,21 @@ fn mirror_probe_routes_manifest_url_only_when_valid_and_matching_rule() {
     ];
     bridge.handle_event(
         &SettingsEvent::NetworkSettingsDraftChanged(draft),
-        &mut settings,
+        &mut store,
+        &mut view_state,
     );
-    bridge.handle_event(&SettingsEvent::NetworkSaveRequested, &mut settings);
+    bridge.handle_event(
+        &SettingsEvent::NetworkSaveRequested,
+        &mut store,
+        &mut view_state,
+    );
 
     // 1. 批量测速：命中规则传真实 manifest_url，未命中规则传 None
-    bridge.handle_event(&SettingsEvent::NetworkProbeMirrorsRequested, &mut settings);
+    bridge.handle_event(
+        &SettingsEvent::NetworkProbeMirrorsRequested,
+        &mut store,
+        &mut view_state,
+    );
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
 
     {
@@ -1006,12 +1096,14 @@ fn mirror_probe_routes_manifest_url_only_when_valid_and_matching_rule() {
     recorded.lock().unwrap().clear();
     bridge.handle_event(
         &SettingsEvent::NetworkProbeSingleMirrorRequested(String::from("gh-match")),
-        &mut settings,
+        &mut store,
+        &mut view_state,
     );
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
     bridge.handle_event(
         &SettingsEvent::NetworkProbeSingleMirrorRequested(String::from("other-host")),
-        &mut settings,
+        &mut store,
+        &mut view_state,
     );
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
     {
@@ -1041,14 +1133,17 @@ fn mirror_probe_routes_manifest_url_only_when_valid_and_matching_rule() {
     });
     let bad_rt = Arc::new(AppUpdaterRuntime::with_backend(bad_cfg, bad_backend).unwrap());
     let bad_bridge = UpdateSettingsBridge::new(Arc::clone(&bad_rt));
-    let mut bad_settings = SettingsState::default();
+    let mut bad_store = SettingsStore::new();
+    let mut bad_view = SettingsViewState::default();
     bad_bridge.handle_event(
         &SettingsEvent::NetworkProfileModeChanged(SettingsNetworkProfileMode::AppOverride),
-        &mut bad_settings,
+        &mut bad_store,
+        &mut bad_view,
     );
     bad_bridge.handle_event(
         &SettingsEvent::NetworkProbeSingleMirrorRequested(String::from("gh-match")),
-        &mut bad_settings,
+        &mut bad_store,
+        &mut bad_view,
     );
     assert!(bad_rt.wait_for_idle(Duration::from_secs(5)));
     assert_eq!(
@@ -1138,13 +1233,15 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
             .unwrap(),
     );
     let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
-    let mut settings = SettingsState::default();
-    bridge.sync(&mut settings);
+    let mut store = SettingsStore::new();
+    let mut view_state = SettingsViewState::default();
+    bridge.sync(&mut view_state);
 
     // 切到应用覆盖档案避免影响默认共享路径
     bridge.handle_event(
         &SettingsEvent::NetworkProfileModeChanged(SettingsNetworkProfileMode::AppOverride),
-        &mut settings,
+        &mut store,
+        &mut view_state,
     );
 
     // 1. 预设库非空且包含常见多源预设
@@ -1163,17 +1260,17 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
 
     // 2. 一键添加 Crates.io PathTemplate 预设并实时预览
     let added = bridge
-        .add_mirror_rule_from_preset("preset-crates-rsproxy", &mut settings)
+        .add_mirror_rule_from_preset("preset-crates-rsproxy", &mut view_state)
         .expect("add crates preset");
     assert_eq!(added.mode, MirrorRuleMode::PathTemplate);
-    assert!(settings.network.is_dirty);
+    assert!(view_state.network_draft.is_dirty);
     assert_eq!(
-        bridge.mirror_rule_mode(&added.id, &settings),
+        bridge.mirror_rule_mode(&added.id, &view_state),
         Some(MirrorRuleMode::PathTemplate)
     );
     assert_eq!(
-        settings
-            .network
+        view_state
+            .network_draft
             .mirror_rules
             .iter()
             .find(|r| r.id == added.id)
@@ -1184,7 +1281,7 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
         .preview_mirror_rule_in_draft(
             &added.id,
             Some("https://crates.io/api/v1/crates/serde/1.0.210/download?sig=1"),
-            &settings,
+            &view_state,
         )
         .expect("preview crates PathTemplate");
     assert_eq!(
@@ -1207,12 +1304,12 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
                 enabled: Some(true),
                 ..MirrorRulePatch::default()
             },
-            &mut settings,
+            &mut view_state,
         )
         .expect("edit rule");
 
     let err = bridge
-        .validate_mirror_rule_in_draft(&added.id, &settings)
+        .validate_mirror_rule_in_draft(&added.id, &view_state)
         .unwrap_err();
     assert_eq!(
         err.code,
@@ -1220,16 +1317,20 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
     );
     assert_eq!(err.detail.as_deref(), Some("bad_var"));
 
-    let draft_errors = bridge.validate_network_draft(&settings.network);
+    let draft_errors = bridge.validate_network_draft(&view_state.network_draft);
     assert_eq!(draft_errors.len(), 1);
     assert_eq!(draft_errors[0].0, added.id);
 
     // 保存应被拦截且保留 is_dirty = true 与错误提示
-    bridge.handle_event(&SettingsEvent::NetworkSaveRequested, &mut settings);
-    assert!(settings.network.is_dirty);
+    bridge.handle_event(
+        &SettingsEvent::NetworkSaveRequested,
+        &mut store,
+        &mut view_state,
+    );
+    assert!(view_state.network_draft.is_dirty);
     assert!(
-        settings
-            .network
+        view_state
+            .network_draft
             .connectivity_status
             .as_deref()
             .unwrap_or_default()
@@ -1246,19 +1347,19 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
                 )),
                 ..MirrorRulePatch::default()
             },
-            &mut settings,
+            &mut view_state,
         )
         .expect("fix template");
     assert!(
         bridge
-            .validate_mirror_rule_in_draft(&added.id, &settings)
+            .validate_mirror_rule_in_draft(&added.id, &view_state)
             .is_ok()
     );
     let fixed_preview = bridge
         .preview_mirror_rule_in_draft(
             &added.id,
             Some("https://crates.io/api/v1/crates/serde/1.0.210/download"),
-            &settings,
+            &view_state,
         )
         .expect("fixed preview");
     assert_eq!(
@@ -1266,8 +1367,12 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
         "https://rsproxy.cn/crates/crates.io/api/v1/crates/serde/1.0.210/download"
     );
 
-    bridge.handle_event(&SettingsEvent::NetworkSaveRequested, &mut settings);
-    assert!(!settings.network.is_dirty);
+    bridge.handle_event(
+        &SettingsEvent::NetworkSaveRequested,
+        &mut store,
+        &mut view_state,
+    );
+    assert!(!view_state.network_draft.is_dirty);
     let active = runtime.active_profile();
     let saved_rule = active
         .mirror_rules
@@ -1278,20 +1383,20 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
     assert_eq!(saved_rule.name, "Edited Crates Template");
 
     // 5. 防误删与撤销恢复：删除后恢复原索引且保留 PathTemplate 模式
-    let original_idx = settings
-        .network
+    let original_idx = view_state
+        .network_draft
         .mirror_rules
         .iter()
         .position(|r| r.id == added.id)
         .unwrap();
     let deleted = bridge
-        .remove_mirror_rule(&added.id, &mut settings)
+        .remove_mirror_rule(&added.id, &mut view_state)
         .expect("remove rule");
     assert_eq!(deleted.original_index, original_idx);
     assert_eq!(deleted.rule.mode, MirrorRuleMode::PathTemplate);
     assert!(
-        settings
-            .network
+        view_state
+            .network_draft
             .mirror_rules
             .iter()
             .all(|r| r.id != added.id)
@@ -1299,27 +1404,34 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
     assert!(bridge.last_deleted_mirror_rule().is_some());
 
     let restored = bridge
-        .undo_remove_mirror_rule(&mut settings)
+        .undo_remove_mirror_rule(&mut view_state)
         .expect("undo remove");
     assert_eq!(restored.id, added.id);
     assert_eq!(restored.mode, MirrorRuleMode::PathTemplate);
-    assert_eq!(settings.network.mirror_rules[original_idx].id, added.id);
     assert_eq!(
-        settings.network.mirror_rules[original_idx].mode,
+        view_state.network_draft.mirror_rules[original_idx].id,
+        added.id
+    );
+    assert_eq!(
+        view_state.network_draft.mirror_rules[original_idx].mode,
         unbound_settings::MirrorRewriteMode::PathTemplate
     );
     assert_eq!(
-        bridge.mirror_rule_mode(&added.id, &settings),
+        bridge.mirror_rule_mode(&added.id, &view_state),
         Some(MirrorRuleMode::PathTemplate)
     );
     assert!(bridge.last_deleted_mirror_rule().is_none());
 
     // 6. 直接修改 UI 草稿中的 MirrorRewriteMode（如设置页下拉框切换）并保存，应无损持久化
-    settings.network.mirror_rules[original_idx].mode =
+    view_state.network_draft.mirror_rules[original_idx].mode =
         unbound_settings::MirrorRewriteMode::HostReplace;
-    settings.network.mirror_rules[original_idx].target = String::from("https://rsproxy.cn");
-    bridge.handle_event(&SettingsEvent::NetworkSaveRequested, &mut settings);
-    assert!(!settings.network.is_dirty);
+    view_state.network_draft.mirror_rules[original_idx].target = String::from("https://rsproxy.cn");
+    bridge.handle_event(
+        &SettingsEvent::NetworkSaveRequested,
+        &mut store,
+        &mut view_state,
+    );
+    assert!(!view_state.network_draft.is_dirty);
     let toggled = runtime
         .active_profile()
         .mirror_rules
@@ -1328,8 +1440,8 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
         .expect("toggled rule");
     assert_eq!(toggled.mode, MirrorRuleMode::HostReplace);
     assert_eq!(
-        settings
-            .network
+        view_state
+            .network_draft
             .mirror_rules
             .iter()
             .find(|r| r.id == added.id)

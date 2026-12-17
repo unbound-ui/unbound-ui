@@ -27,7 +27,7 @@ use unbound_settings::{
     BUILTIN_ARTIFACT_KEY_DESKTOP_SHORTCUT, BuiltinSettingsModule, InstallArtifactAction,
     InstallArtifactCategory, InstallArtifactKind, InstallArtifactOperation, InstallArtifactStatus,
     InstallArtifactsPhase, InstallScope, Locale, SettingsEvent, SettingsModuleId, SettingsRegistry,
-    SettingsState, SettingsViewState,
+    SettingsViewState,
 };
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -426,7 +426,7 @@ fn runtime_and_bridge_handle_per_user_immediate_apply_and_wake_callback() {
         })),
     ));
     let bridge = InstallArtifactsSettingsBridge::new(Arc::clone(&runtime));
-    let mut settings = SettingsState::default();
+    let mut settings = SettingsViewState::default();
 
     assert!(bridge.start_probe());
     assert!(bridge.wait_idle(Duration::from_secs(5)));
@@ -493,7 +493,7 @@ fn runtime_and_bridge_handle_per_machine_staged_batch_uac_cancel_and_partial_fai
         None,
     ));
     let bridge = InstallArtifactsSettingsBridge::new(Arc::clone(&runtime));
-    let mut settings = SettingsState::default();
+    let mut settings = SettingsViewState::default();
 
     assert!(bridge.start_probe());
     assert!(bridge.wait_idle(Duration::from_secs(5)));
@@ -613,7 +613,7 @@ fn linux_per_machine_readonly_blocks_mutations_and_enter_refresh_debounces() {
         None,
     ));
     let bridge = InstallArtifactsSettingsBridge::new(Arc::clone(&runtime));
-    let mut settings = SettingsState::default();
+    let mut settings = SettingsViewState::default();
 
     assert!(bridge.start_probe());
     assert!(bridge.wait_idle(Duration::from_secs(5)));
@@ -632,13 +632,12 @@ fn linux_per_machine_readonly_blocks_mutations_and_enter_refresh_debounces() {
 
     // 进页防抖刷新：首次切入 Installation 页触发 query，防抖窗口内不重复触发。
     let registry = SettingsRegistry::with_default_modules();
-    let mut view_state = SettingsViewState::new();
-    view_state.navigate_to(
+    settings.navigate_to(
         SettingsModuleId::Builtin(BuiltinSettingsModule::Installation),
         None,
     );
     let queries_before = backend.query_calls.load(Ordering::SeqCst);
-    assert!(bridge.poll_view_enter_refresh(&mut view_state, &mut settings, &registry, 2000));
+    assert!(bridge.poll_view_enter_refresh(&mut settings, &registry, 2000));
     assert!(bridge.wait_idle(Duration::from_secs(5)));
     bridge.sync(&mut settings);
     assert_eq!(
@@ -647,5 +646,5 @@ fn linux_per_machine_readonly_blocks_mutations_and_enter_refresh_debounces() {
     );
 
     // 停留在同一页不再触发刷新。
-    assert!(!bridge.poll_view_enter_refresh(&mut view_state, &mut settings, &registry, 5000));
+    assert!(!bridge.poll_view_enter_refresh(&mut settings, &registry, 5000));
 }

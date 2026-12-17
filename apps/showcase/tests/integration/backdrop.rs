@@ -675,7 +675,17 @@ fn backdrop_strength_slider_drives_dual_path_plan_and_mica_opacity() {
     assert!((0.35..=0.65).contains(&s), "expected mid strength, got {s}");
     assert!((app.state.backdrop_plan.clear_alpha - (1.0 - s)).abs() < 1e-4);
     assert!(app.state.backdrop_plan.root_background_transparent);
-    assert!((app.state.settings_state.appearance.backdrop_strength - s).abs() < 1e-6);
+    assert!(
+        (app.state
+            .settings_controller
+            .store()
+            .builtin()
+            .appearance
+            .backdrop_strength
+            - s)
+            .abs()
+            < 1e-6
+    );
 
     // 2. 触底 0.0：原生路径 `clear_alpha == 1.0`、`root_background_transparent == false`，但保留 DWM 通道防闪烁。
     app.state.set_backdrop_strength(0.0);
