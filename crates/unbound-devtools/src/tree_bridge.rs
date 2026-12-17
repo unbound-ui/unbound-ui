@@ -18,10 +18,12 @@ use unbound_widgets::{
     build_tree_context_menu_items,
 };
 
-use super::vram_emit::{VramRowsContext, VramVisibleRow, VramVisibleRowKind, build_visible_rows_with_subs};
+use super::vram_emit::{
+    VramRowsContext, VramVisibleRow, VramVisibleRowKind, build_visible_rows_with_subs,
+};
 use super::{
-    DevToolsContextAction, DevToolsContextMenuItem, DevToolsPanel, DevToolsSnapshot,
-    DevToolsState, DevToolsStrings, VramSelection, VramViewMode,
+    DevToolsContextAction, DevToolsContextMenuItem, DevToolsPanel, DevToolsSnapshot, DevToolsState,
+    DevToolsStrings, VramSelection, VramViewMode,
 };
 
 /// 对 `unbound_widgets::TreeViewState` 的轻量可克隆封装（供 `DevToolsState` 保持 `Clone + Debug` 语义）。
@@ -38,9 +40,8 @@ impl Default for DevToolsTreeState {
 
 impl Clone for DevToolsTreeState {
     fn clone(&self) -> Self {
-        let mut next = unbound_widgets::TreeViewState::new(
-            unbound_widgets::tree_view::TREE_ROW_DENSE,
-        );
+        let mut next =
+            unbound_widgets::TreeViewState::new(unbound_widgets::tree_view::TREE_ROW_DENSE);
         next.scroll.set_offset_unclamped(self.0.scroll.offset());
         next.selected = self.0.selected.clone();
         next.focused = self.0.focused;
@@ -121,7 +122,8 @@ pub const fn vram_tree_resource_key(resource_id: u64) -> u64 {
 /// 编码 VRAM 图集子项节点的稳定 `TreeView` 出现键。
 #[must_use]
 pub const fn vram_tree_sub_item_key(resource_id: u64, sub_item_index: u32) -> u64 {
-    VRAM_TREE_SUB_TAG | (((resource_id & 0x0FFF_FFFF) << 28) | ((sub_item_index as u64) & 0x0FFF_FFFF))
+    VRAM_TREE_SUB_TAG
+        | (((resource_id & 0x0FFF_FFFF) << 28) | ((sub_item_index as u64) & 0x0FFF_FFFF))
 }
 
 /// 编码 VRAM 分页「Show all」叶动作行的稳定 `TreeView` 出现键。
@@ -256,7 +258,12 @@ pub fn build_elements_tree_forest(
             continue;
         }
         match node.parent_key {
-            Some(pk) if key_to_idx.contains_key(&pk) && allowed.as_ref().is_none_or(|s| key_to_idx.get(&pk).is_some_and(|p_idx| s.contains(p_idx))) => {
+            Some(pk)
+                if key_to_idx.contains_key(&pk)
+                    && allowed.as_ref().is_none_or(|s| {
+                        key_to_idx.get(&pk).is_some_and(|p_idx| s.contains(p_idx))
+                    }) =>
+            {
                 raw_children.entry(pk).or_default().push(idx);
             }
             _ => root_indices.push(idx),
@@ -267,7 +274,9 @@ pub fn build_elements_tree_forest(
     for &idx in &root_indices {
         let node = &snapshot.nodes[idx];
         let has_children = raw_children.get(&node.key).is_some_and(|c| !c.is_empty());
-        forest.roots.push(TreeRow::new(node.key, node.depth, has_children));
+        forest
+            .roots
+            .push(TreeRow::new(node.key, node.depth, has_children));
     }
     for (parent_key, child_indices) in raw_children {
         let rows = child_indices
@@ -407,7 +416,11 @@ pub(crate) fn build_vram_tree_forest(
     Vec<VramVisibleRow>,
 ) {
     let Some(inv) = snapshot.vram_inventory.as_ref() else {
-        return (DevToolsTreeForest::default(), FxHashMap::default(), Vec::new());
+        return (
+            DevToolsTreeForest::default(),
+            FxHashMap::default(),
+            Vec::new(),
+        );
     };
     let strings = DevToolsStrings::for_locale(state.locale);
     let ctx = VramRowsContext {
@@ -466,7 +479,11 @@ pub(crate) fn build_vram_tree_forest(
             VramVisibleRow::EmptyCategory { .. } => {
                 if let Some(ck) = cur_cat_key {
                     let ek = cur_cat.map_or(VRAM_TREE_EMPTY_TAG, vram_tree_empty_category_key);
-                    forest.children.entry(ck).or_default().push(TreeRow::new(ek, 1, false));
+                    forest
+                        .children
+                        .entry(ck)
+                        .or_default()
+                        .push(TreeRow::new(ek, 1, false));
                 }
             }
             VramVisibleRow::Resource {
@@ -499,9 +516,7 @@ pub(crate) fn build_vram_tree_forest(
                 }
             }
             VramVisibleRow::SubItemShowAll {
-                resource_id,
-                depth,
-                ..
+                resource_id, depth, ..
             } => {
                 let ak = vram_tree_show_all_key(resource_id);
                 let tree_row = TreeRow::new(ak, depth, false);
@@ -555,7 +570,8 @@ pub fn tree_context_menu_items_to_devtools(
         }
         let id_str = mi.id.as_ref().map(|id| id.0.as_str()).unwrap_or("");
         if id_str == TREE_CONTEXT_MENU_EXPAND_DEPTH_SUBMENU_ID || mi.has_submenu() {
-            let children = tree_context_menu_items_to_devtools(mi.submenu.unwrap_or_default(), false);
+            let children =
+                tree_context_menu_items_to_devtools(mi.submenu.unwrap_or_default(), false);
             if !children.is_empty() {
                 out.push(DevToolsContextMenuItem {
                     action: DevToolsContextAction::TreeAction(TreeViewContextAction::ExpandAll),
@@ -768,12 +784,11 @@ impl DevToolsState {
         let target_key = node.key;
         self.sync_elements_tree(snapshot, None);
         let (forest, _) = build_elements_tree_forest(snapshot, self);
-        let changed = self.elements_tree.apply_context_action(
-            action,
-            target_key,
-            &forest.roots,
-            |pid| forest.children_of(pid),
-        );
+        let changed =
+            self.elements_tree
+                .apply_context_action(action, target_key, &forest.roots, |pid| {
+                    forest.children_of(pid)
+                });
         self.elements_tree.snap_all_animations();
         self.sync_expanded_keys_from_elements_tree(snapshot);
         self.tree_scroll
@@ -858,8 +873,7 @@ impl DevToolsState {
         }
 
         self.sync_frame_events_tree(capture, None);
-        let (forest, id_to_idx) =
-            build_frame_events_tree_forest(capture, &self.frame.search_query);
+        let (forest, id_to_idx) = build_frame_events_tree_forest(capture, &self.frame.search_query);
         if !id_to_idx.contains_key(&event_id) {
             self.frame.pending_reveal_event_id = Some(event_id);
             return false;
@@ -934,8 +948,7 @@ impl DevToolsState {
         self.frame.compare_slot_b_menu_open = false;
 
         let strings = DevToolsStrings::for_locale(self.locale);
-        let (forest, id_to_idx) =
-            build_frame_events_tree_forest(capture, &self.frame.search_query);
+        let (forest, id_to_idx) = build_frame_events_tree_forest(capture, &self.frame.search_query);
         if !id_to_idx.contains_key(&event_id) {
             self.close_context_menu();
             return;
@@ -987,9 +1000,7 @@ impl DevToolsState {
             let expanded = force_expand_cat || self.vram.expanded_categories.contains(&cat);
             self.vram
                 .resource_tree
-                .set_expanded(ck, expanded, &forest.roots, |pid| {
-                    forest.children_of(pid)
-                });
+                .set_expanded(ck, expanded, &forest.roots, |pid| forest.children_of(pid));
         }
         for res in &inv.resources {
             let rk = vram_tree_resource_key(res.id);
@@ -997,9 +1008,7 @@ impl DevToolsState {
                 let expanded = self.vram.expanded_pages.contains(&res.id);
                 self.vram
                     .resource_tree
-                    .set_expanded(rk, expanded, &forest.roots, |pid| {
-                        forest.children_of(pid)
-                    });
+                    .set_expanded(rk, expanded, &forest.roots, |pid| forest.children_of(pid));
             }
         }
         self.vram
@@ -1356,11 +1365,9 @@ mod tests {
         let cap = make_deep_frame_capture(20);
         let (forest, _) = build_frame_events_tree_forest(&cap, "");
         assert_eq!(forest.max_depth(), 19);
-        assert!(state.apply_frame_tree_context_action(
-            &cap,
-            1,
-            TreeViewContextAction::CollapseAll,
-        ));
+        assert!(
+            state.apply_frame_tree_context_action(&cap, 1, TreeViewContextAction::CollapseAll,)
+        );
         assert!(!state.is_animating());
         state.reveal_frame_event(&cap, 20);
         assert!(!state.frame.collapsed_event_ids.contains(&1));
