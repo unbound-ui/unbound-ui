@@ -4,6 +4,8 @@
 - **关联议题**：#846（六顶思考帽评审）、#847（寻路地图）、#848（主 Spec）
 
 > **后续演进（ADR-0123）**：独立 `BuiltinSettingsModule::Motion` 已退休并收口至 `BuiltinSettingsModule::Appearance` 内的「动画（Animations）」`SettingsExpander` 折叠块，内置模块总数为 7 个；详见 `docs/adr/0123-categorized-motion-policy-and-appearance-animations.md`。
+>
+> **后续修订（ADR-0141）**：Phase 1 右侧 `28px` 双基线条款已由 `docs/adr/0141-settings-trailing-alignment-and-control-sizing-policy.md` 修订演进——进入 `SettingsPage` / `SettingsSection` / `SettingsCardGroup` 作用域的 Standard 密度设置卡片统一对齐 `45.0px` 右基线，独立卡片保留 `17.0px`，并确立设置右侧槽位语义标准宽与全框架通用控件族尺寸契约。
 
 - **关联文档**：`ADR-0034`（4 KiB 主题 LUT 过渡）、`ADR-0037`（两级动效令牌）、`ADR-0062`（UI 状态持久化与零磁盘 I/O 红线）、`ADR-0069`（应用内亚克力材质）、`ADR-0078`（统一图标系统）
 
@@ -56,7 +58,7 @@
    - 标准卡片最小高 `SETTINGS_CARD_MIN_HEIGHT = 69.0`（含开关行 `SETTINGS_CARD_TOGGLE_MIN_HEIGHT = 70.0`），统一圆角 `CARD_RADIUS = 4.0`；
    - 显式图标槽位左缩进：带前置图标（`dx = 17.0` + `24×20px` 槽位 + `18.0px` 间隙）统一 `SETTINGS_ROW_TEXT_INSET = 59.0`；显式无图标行 `SETTINGS_ICONLESS_TEXT_INSET = 17.0`（废止旧版恒定 `56px` 空白占位）；
    - 折叠展开体几何：头卡 `SETTINGS_EXPANDER_HEADER_HEIGHT = 68.0` + 全宽 `1px` 水平分隔线（`SETTINGS_EXPANDER_DIVIDER_THICKNESS = 1.0`）+ 标准子行 `SETTINGS_EXPANDER_ITEM_HEIGHT = 50.0`（子行统一 `59.0px` 左缩进）；
-   - 右侧 `28px` 双基线：独立控件距卡右 `SETTINGS_TRAILING_INSET = 17.0`；带尾随 `32×32px` 箭头或位于展开体内的子控件统一左移 `SETTINGS_TRAILING_CHEVRON_OFFSET = 28.0` 至 `SETTINGS_TRAILING_EXPANDER_INSET = 45.0`（与箭头热区保持 `4.0px` 安全间隙，无垂直分割线）。
+   - 右侧对齐基线（**已由 `ADR-0141` 修订**）：容器外独立卡片保持 `SETTINGS_TRAILING_INSET = 17.0`；进入 `SettingsPage` / `SettingsSection` / `SettingsCardGroup`（Standard 密度，宽屏 `>= 440px`）后，普通 `SettingsCard`、`SettingsListItemCard` 与带尾随 `32×32px` 箭头的折叠/钻入卡及展开子行统一左移 `SETTINGS_TRAILING_CHEVRON_OFFSET = 28.0` 对齐至 `SETTINGS_TRAILING_EXPANDER_INSET = 45.0`（与箭头热区保持 `4.0px` 安全间隙，无垂直分割线；`Compact` 与 `< 440px` 窄屏回流保持 `16.0`，并由 `SettingsTrailingAlignment` 提供显式覆写）。
 
 2. **语义化自动排布容器族与显式图标策略（`unbound-widgets` / `unbound-app` / `unbound-ui`）**
    - **`SettingsPage` / `SettingsSection` / `SettingsCardGroup`**（及 `ViewBuilder::settings_page` / `settings_section` / `settings_card_group`）：由框架内部全权托管 `1000px` 限宽、`32px` 跨节间距、`8px` 节头间距与 `3px` 卡片间距，下游页面无需手写任何像素 gap；

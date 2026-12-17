@@ -293,7 +293,7 @@ pub(super) fn render_prompts_and_behavior_module(
                         );
                         ctrls.unscoped(|u| {
                             let slider = SliderDesc::new(
-                                Rect::new(0.0, 0.0, 180.0, 32.0),
+                                Rect::ZERO,
                                 "",
                                 slider_delay_ms,
                                 0.0,

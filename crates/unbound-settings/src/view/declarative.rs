@@ -445,7 +445,9 @@ fn render_declarative_primary_control(
             let slider_desc = SliderDesc::new(Rect::ZERO, "", raw as f32, lo as f32, hi as f32)
                 .with_accessible_name(title)
                 .with_step(safe_step.max(f64::EPSILON) as f32);
-            let mut slider_box = RawNodeDesc::container().row().width(Dim::px(160.0));
+            let mut slider_box = RawNodeDesc::container()
+                .row()
+                .width(Dim::px(typography::geometry::SETTINGS_SLIDER_WIDTH));
             slider_box.min_width = Dim::px(0.0);
             slider_box.flex_shrink = 1.0;
             row.text_muted(
@@ -505,13 +507,12 @@ fn render_declarative_primary_control(
                 .map(|p| p.resolve_tag(bcp47))
                 .unwrap_or("");
             row.unscoped(|ui| {
-                ui.text_input_sized(
+                ui.text_input(
                     ctrl_key,
                     TextInputDesc::new(Rect::ZERO)
                         .with_accessible_name(title)
                         .with_placeholder(ph)
                         .clearable(true),
-                    220.0,
                 );
             });
         }
@@ -521,13 +522,12 @@ fn render_declarative_primary_control(
                 .map(|p| p.resolve_tag(bcp47))
                 .unwrap_or("");
             row.unscoped(|ui| {
-                ui.text_input_sized(
+                ui.text_input(
                     ctrl_key,
                     TextInputDesc::new(Rect::ZERO)
                         .with_accessible_name(title)
                         .with_placeholder(ph)
                         .password(true),
-                    220.0,
                 );
             });
         }

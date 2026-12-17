@@ -139,14 +139,9 @@ pub(super) fn render_background_module(
                                     typography::font_size::BODY,
                                 );
                                 right.unscoped(|u| {
-                                    let slider = SliderDesc::new(
-                                        Rect::new(0.0, 0.0, 180.0, 32.0),
-                                        "",
-                                        strength,
-                                        0.0,
-                                        1.0,
-                                    )
-                                    .with_step(0.01);
+                                    let slider =
+                                        SliderDesc::new(Rect::ZERO, "", strength, 0.0, 1.0)
+                                            .with_step(0.01);
                                     u.slider(SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, slider);
                                 });
                             },
