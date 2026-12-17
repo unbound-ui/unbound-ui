@@ -5196,3 +5196,73 @@ fn top_bar_four_state_theme_toggle_32px_and_high_contrast_backdrop_suspension() 
         "compact top bar theme toggle must also be 32x32, got {compact_rect:?}"
     );
 }
+
+/// 验证顶栏语言/缩放下拉菜单、布局页下拉菜单与模态框均走官方浮层原语与 `ZBand` 分区，
+/// 且 `Esc` 按最顶层浮层逐层退栈。
+#[test]
+fn showcase_overlays_use_official_primitives_z_bands_and_ordered_escape() {
+    let mut app = App::new();
+    app.rebuild(VIEWPORT);
+
+    // 1. 顶栏语言下拉菜单落入 ZBand::Popup 并通过 MenuFlyout 发射。
+    app.state.lang_dropdown_open = true;
+    app.rebuild(VIEWPORT);
+    use unbound_widgets::WidgetCatalogId;
+    assert!(
+        app.emitted_widgets.contains(&WidgetCatalogId::MenuFlyout),
+        "top-bar language dropdown must emit MenuFlyout"
+    );
+    let lang_item_node = target::id(Target::Lang(0));
+    let lang_hit = app
+        .regions
+        .iter()
+        .find(|r| r.node == lang_item_node)
+        .expect("language menu item hit region must exist");
+    assert!(
+        lang_hit.z >= u32::from(unbound_abi::ZBand::POPUP_BASE),
+        "language dropdown hit z must lie in ZBand::Popup, got {}",
+        lang_hit.z
+    );
+
+    // 2. 切到 Overlays 页同时打开模态框与下拉菜单，验证 Esc 逐层退栈。
+    app.state.lang_dropdown_open = false;
+    app.navigate(PageId::Overlays);
+    app.state.demo.modal_open = true;
+    app.state.demo.dropdown_open = true;
+    app.rebuild(VIEWPORT);
+    assert!(app.emitted_widgets.contains(&WidgetCatalogId::MenuFlyout));
+    assert!(app.emitted_widgets.contains(&WidgetCatalogId::ContentDialog));
+
+    let page_idx = PageId::Overlays.index() as u8;
+    let menu_item_node = target::id(Target::Demo(page_idx, 0, 10));
+    let menu_hit = app
+        .regions
+        .iter()
+        .find(|r| r.node == menu_item_node)
+        .expect("layout overlay menu item hit region must exist");
+    assert!(
+        menu_hit.z >= u32::from(unbound_abi::ZBand::POPUP_BASE),
+        "layout dropdown hit z must lie in ZBand::Popup, got {}",
+        menu_hit.z
+    );
+    let cancel_node = target::id(Target::Demo(page_idx, 0, 20));
+    let cancel_hit = app
+        .regions
+        .iter()
+        .find(|r| r.node == cancel_node)
+        .expect("layout modal Cancel hit region must exist");
+    assert!(
+        cancel_hit.z >= u32::from(unbound_abi::ZBand::MODAL_BASE),
+        "layout modal action hit z must lie in ZBand::Modal, got {}",
+        cancel_hit.z
+    );
+
+    // 第一次 Esc 关闭顶层下拉菜单，保留模态框。
+    app.key(&PlatformKey::Named("Escape".to_string()), Modifiers::default());
+    assert!(!app.state.demo.dropdown_open);
+    assert!(app.state.demo.modal_open);
+
+    // 第二次 Esc 关闭模态框。
+    app.key(&PlatformKey::Named("Escape".to_string()), Modifiers::default());
+    assert!(!app.state.demo.modal_open);
+}
