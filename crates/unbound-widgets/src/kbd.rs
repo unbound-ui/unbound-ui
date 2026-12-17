@@ -641,9 +641,17 @@ fn shape_kbd_content_with_ctx(desc: &mut KbdDesc, ctx: &mut TextCtx<'_>) -> Vec<
             if label.is_empty() {
                 return Vec::new();
             }
+            // 与 `shaper` 路径对齐：即便调用方传入零宽/零高探针 `Rect`，也先以最小尺寸完成塑形，
+            // 再由 `ensure_cap_width_for_ink` 按实测墨水宽度自动扩宽。
+            let shape_rect = Rect::new(
+                desc.rect.origin.x,
+                desc.rect.origin.y,
+                desc.rect.width().max(desc.size.min_width()).max(1.0),
+                desc.rect.height().max(desc.size.height()).max(1.0),
+            );
             let mut quads = ctx.shape_line(
                 &label,
-                desc.rect,
+                shape_rect,
                 font_size,
                 weight,
                 AlignX::Center,
@@ -661,7 +669,8 @@ fn shape_kbd_content_with_ctx(desc: &mut KbdDesc, ctx: &mut TextCtx<'_>) -> Vec<
             };
             let text_x = desc.rect.origin.x + pad_x + MICRO_ICON_WIDTH + MICRO_ICON_ACTION_GAP;
             let text_w = (desc.rect.max().x - pad_x - text_x).max(font_size * 2.0);
-            let text_rect = Rect::new(text_x, desc.rect.origin.y, text_w, desc.rect.height());
+            let text_h = desc.rect.height().max(desc.size.height()).max(1.0);
+            let text_rect = Rect::new(text_x, desc.rect.origin.y, text_w, text_h);
             let mut quads = ctx.shape_line(
                 &action,
                 text_rect,

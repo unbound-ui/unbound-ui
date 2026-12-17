@@ -708,7 +708,7 @@ where
 
     let desired_h = compute_desired_height(description_lines.len());
 
-    let (popover_rect, chosen_placement) = if desc.viewport_rect.is_empty() {
+    let (mut popover_rect, mut chosen_placement) = if desc.viewport_rect.is_empty() {
         (
             Rect::new(
                 (desc.trigger_rect.max().x - desired_w).max(0.0),
@@ -731,7 +731,7 @@ where
         (placed.rect, placed.chosen_placement)
     };
 
-    let inner_width = (popover_rect.width() - pad * 2.0).max(0.0);
+    let mut inner_width = (popover_rect.width() - pad * 2.0).max(0.0);
     if (inner_width - desired_inner_w).abs() > 0.5 && inner_width > 0.0 {
         if let Some(text) = desc_text {
             let mut measure =
@@ -743,6 +743,22 @@ where
                 400,
                 &mut measure,
             );
+            let new_desired_h = compute_desired_height(description_lines.len());
+            if (new_desired_h - desired_h).abs() > 0.5 && !desc.viewport_rect.is_empty() {
+                let target_w = popover_rect.width();
+                let min_size = Vec2::new(min_w.min(target_w), new_desired_h.min(64.0));
+                let placed = place_adaptive_popup(
+                    desc.trigger_rect,
+                    Vec2::new(target_w, new_desired_h),
+                    min_size,
+                    desc.viewport_rect,
+                    desc.placement,
+                    TOOLTIP_VIEWPORT_MARGIN,
+                );
+                popover_rect = placed.rect;
+                chosen_placement = placed.chosen_placement;
+                inner_width = (popover_rect.width() - pad * 2.0).max(0.0);
+            }
         }
     }
 
@@ -1083,21 +1099,27 @@ where
     Vec::new()
 }
 
-/// 发射独立的通用快捷键提示触发图标按钮与悬停弹窗（`TextCtx` 实测路径）。
-#[must_use]
-pub fn emit_shortcut_hint_popover_with_text_ctx(
+fn emit_shortcut_hint_popover_inner<F>(
     node: u64,
     desc: &ShortcutHintPopoverDesc,
     state: &mut ShortcutHintPopoverState,
     mut text_ctx: Option<&mut TextCtx<'_>>,
-) -> WidgetOutput {
+    mut shaper: Option<&mut F>,
+) -> WidgetOutput
+where
+    F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
+{
     let mut out = WidgetOutput::default();
     if desc.trigger_rect.is_empty() || !desc.has_content() {
         state.close();
         return out;
     }
 
-    let layout = compute_shortcut_hint_popover_layout(desc, text_ctx.as_deref_mut());
+    let layout = compute_shortcut_hint_popover_layout_inner(
+        desc,
+        text_ctx.as_deref_mut(),
+        shaper.as_deref_mut(),
+    );
     state.set_geometry(desc.trigger_rect, layout.popover_rect);
 
     let trigger_fill = if state.hover_on_trigger || state.open {
@@ -1133,17 +1155,28 @@ pub fn emit_shortcut_hint_popover_with_text_ctx(
 
     if state.open && !layout.popover_rect.is_empty() {
         let pop_key = shortcut_hint_popover_overlay_key(node);
-        let pop_surface = build_popover_surface(
-            pop_key,
-            desc,
-            &layout,
-            text_ctx,
-            None::<&mut fn(&str, Vec2, f32) -> Vec<GlyphQuad>>,
-        );
+        let pop_surface = build_popover_surface(pop_key, desc, &layout, text_ctx, shaper);
         out.overlays.push(pop_surface);
     }
 
     out
+}
+
+/// 发射独立的通用快捷键提示触发图标按钮与悬停弹窗（`TextCtx` 实测路径）。
+#[must_use]
+pub fn emit_shortcut_hint_popover_with_text_ctx(
+    node: u64,
+    desc: &ShortcutHintPopoverDesc,
+    state: &mut ShortcutHintPopoverState,
+    text_ctx: Option<&mut TextCtx<'_>>,
+) -> WidgetOutput {
+    emit_shortcut_hint_popover_inner(
+        node,
+        desc,
+        state,
+        text_ctx,
+        None::<&mut fn(&str, Vec2, f32) -> Vec<GlyphQuad>>,
+    )
 }
 
 /// 发射独立的通用快捷键提示触发图标按钮与悬停弹窗（外部 `shaper` 回调路径）。
@@ -1157,53 +1190,7 @@ pub fn emit_shortcut_hint_popover_with_shaper<F>(
 where
     F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
 {
-    let mut out = WidgetOutput::default();
-    if desc.trigger_rect.is_empty() || !desc.has_content() {
-        state.close();
-        return out;
-    }
-
-    let layout = compute_shortcut_hint_popover_layout_with_shaper(desc, &mut shape);
-    state.set_geometry(desc.trigger_rect, layout.popover_rect);
-
-    let trigger_fill = if state.hover_on_trigger || state.open {
-        Token::HOVER
-    } else {
-        Token::NONE
-    };
-    out.primitives.push(surface(
-        desc.trigger_rect,
-        SHORTCUT_HINT_POPOVER_TRIGGER_RADIUS,
-        trigger_fill,
-        0,
-    ));
-    out.icons
-        .push(build_trigger_icon_command(node, desc, state, 1));
-    out.hit = Some(
-        HitRegion::new(node, CONTROL_LAYER, 1, desc.trigger_rect)
-            .with_shape(Shape::Rounded {
-                radii: [SHORTCUT_HINT_POPOVER_TRIGGER_RADIUS; 4],
-                corner_n: 2.0,
-            })
-            .with_cursor(CursorKind::Pointer),
-    );
-    out.a11y = Some(
-        A11yNode::new(
-            Role::Button,
-            desc.accessible_name.clone(),
-            desc.trigger_rect,
-        )
-        .clickable(),
-    );
-    out.focusable = true;
-
-    if state.open && !layout.popover_rect.is_empty() {
-        let pop_key = shortcut_hint_popover_overlay_key(node);
-        let pop_surface = build_popover_surface(pop_key, desc, &layout, None, Some(&mut shape));
-        out.overlays.push(pop_surface);
-    }
-
-    out
+    emit_shortcut_hint_popover_inner(node, desc, state, None, Some(&mut shape))
 }
 
 /// 将触发图标按钮发射至既有宿主 [`OverlaySurface`]（例如 [`crate::InputDropdownFooter`]），
@@ -1297,15 +1284,18 @@ mod tests {
     fn long_cjk_description_wraps_and_accumulates_height_with_divider() {
         let trigger = Rect::new(300.0, 320.0, 28.0, 28.0);
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let title = "子目录筛选快捷键"; // lang-ok: CJK description wrap test fixture
+        let filter_label = "即时筛选"; // lang-ok: CJK description wrap test fixture
+        let any_char = "任意字符"; // lang-ok: CJK wide keycap test fixture
+        let open_label = "打开选中项"; // lang-ok: CJK description wrap test fixture
+        let long_desc_text = "直接输入中文、拼音首字母或路径片段即可实时筛选当前目录的子文件夹列表，按上下方向键切换候选并按回车进入。"; // lang-ok: CJK long description wrap test fixture
         let base_desc = ShortcutHintPopoverDesc::new(trigger, viewport)
-            .with_title("子目录筛选快捷键")
+            .with_title(title)
             .with_items(vec![
-                ShortcutHintItem::new("即时筛选", "任意字符"),
-                ShortcutHintItem::new("打开选中项", "Enter"),
+                ShortcutHintItem::new(filter_label, any_char),
+                ShortcutHintItem::new(open_label, "Enter"),
             ]);
-        let long_desc = base_desc.clone().with_description(
-            "直接输入中文、拼音首字母或路径片段即可实时筛选当前目录的子文件夹列表，按上下方向键切换候选并按回车进入。",
-        );
+        let long_desc = base_desc.clone().with_description(long_desc_text);
 
         let base_layout = compute_shortcut_hint_popover_layout(&base_desc, None);
         let long_layout = compute_shortcut_hint_popover_layout(&long_desc, None);
@@ -1326,11 +1316,15 @@ mod tests {
     fn wide_keycap_and_long_action_label_never_overlap() {
         let trigger = Rect::new(400.0, 400.0, 28.0, 28.0);
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let title = "快捷键说明"; // lang-ok: CJK wide keycap test fixture
+        let filter_label = "输入任意字符以实时筛选当前层级子目录"; // lang-ok: CJK wide keycap test fixture
+        let any_char = "任意字符"; // lang-ok: CJK wide keycap test fixture
+        let clear_label = "清空筛选条件或关闭下拉列表"; // lang-ok: CJK wide keycap test fixture
         let desc = ShortcutHintPopoverDesc::new(trigger, viewport)
-            .with_title("快捷键说明")
+            .with_title(title)
             .with_items(vec![
-                ShortcutHintItem::new("输入任意字符以实时筛选当前层级子目录", "任意字符"),
-                ShortcutHintItem::new("清空筛选条件或关闭下拉列表", "Ctrl+Shift+Backspace"),
+                ShortcutHintItem::new(filter_label, any_char),
+                ShortcutHintItem::new(clear_label, "Ctrl+Shift+Backspace"),
             ]);
         let layout = compute_shortcut_hint_popover_layout_with_shaper(&desc, &mut mock_shaper);
         assert!(layout.popover_rect.width() >= SHORTCUT_HINT_POPOVER_MIN_WIDTH);
@@ -1351,12 +1345,17 @@ mod tests {
     fn narrow_viewport_clamps_width_and_keeps_popover_inside_bounds() {
         let trigger = Rect::new(210.0, 260.0, 28.0, 28.0);
         let narrow_viewport = Rect::new(0.0, 0.0, 260.0, 320.0);
+        let title = "快捷键"; // lang-ok: CJK narrow viewport test fixture
+        let description = "窄视口下应自动折行说明文案并钳制弹窗宽度不超出安全边距。"; // lang-ok: CJK narrow viewport wrap test fixture
+        let filter_label = "快速筛选子目录"; // lang-ok: CJK narrow viewport test fixture
+        let any_char = "任意字符"; // lang-ok: CJK wide keycap test fixture
+        let enter_label = "进入选中目录"; // lang-ok: CJK narrow viewport test fixture
         let desc = ShortcutHintPopoverDesc::new(trigger, narrow_viewport)
-            .with_title("快捷键")
-            .with_description("窄视口下应自动折行说明文案并钳制弹窗宽度不超出安全边距。")
+            .with_title(title)
+            .with_description(description)
             .with_items(vec![
-                ShortcutHintItem::new("快速筛选子目录", "任意字符"),
-                ShortcutHintItem::new("进入选中目录", "Enter"),
+                ShortcutHintItem::new(filter_label, any_char),
+                ShortcutHintItem::new(enter_label, "Enter"),
             ]);
         let layout = compute_shortcut_hint_popover_layout(&desc, None);
         assert!(
@@ -1391,5 +1390,37 @@ mod tests {
             assert!(out.hit.is_some());
             assert!(out.a11y.is_some());
         }
+    }
+
+    #[test]
+    fn narrowed_horizontal_placement_recomputes_height_after_description_rewrap() {
+        // 触发器位于水平居中的视口中，左右可用宽度均小于 desired_w，迫使 place_adaptive_popup 缩窄宽度；
+        // 重折行后的 description_lines 增多时，popover_rect 高度必须同步扩大以完整容纳所有底部快捷键行。
+        let trigger = Rect::new(256.0, 300.0, 28.0, 28.0);
+        let viewport = Rect::new(0.0, 0.0, 540.0, 720.0);
+        let desc = ShortcutHintPopoverDesc::new(trigger, viewport)
+            .with_placement(Placement::Right)
+            .with_title("Directory Filter Shortcuts")
+            .with_description(
+                "Type any characters or path segments to filter subdirectories immediately in the active dropdown list.",
+            )
+            .with_items(vec![
+                ShortcutHintItem::new("Filter subdirectories in current folder", "Ctrl+Shift+F"),
+                ShortcutHintItem::new("Open selected directory", "Enter"),
+                ShortcutHintItem::new("Dismiss dropdown", "Esc"),
+            ]);
+
+        let layout = compute_shortcut_hint_popover_layout(&desc, None);
+        assert!(layout.popover_rect.width() < 260.0);
+        assert!(layout.description_lines.len() >= 3);
+        assert!(viewport.contains_rect(&layout.popover_rect));
+        let last_row = layout.rows.last().expect("at least one shortcut row");
+        assert!(
+            last_row.row_rect.max().y + SHORTCUT_HINT_POPOVER_PADDING
+                <= layout.popover_rect.max().y + 0.5,
+            "last row {:?} overflowed popover_rect {:?}",
+            last_row.row_rect,
+            layout.popover_rect
+        );
     }
 }
