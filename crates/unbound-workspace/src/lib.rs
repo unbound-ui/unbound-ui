@@ -9,6 +9,7 @@
 pub mod command;
 pub mod docking;
 pub mod drag;
+pub mod drag_guard;
 pub mod error;
 pub mod events;
 pub mod history;
@@ -41,10 +42,26 @@ pub use drag::{
     DEFAULT_SLOW_DRAG_EDGE_REORDER_RATIO, DEFAULT_SLOW_DRAG_GROUP_DWELL_MS,
     DEFAULT_TAB_HOVER_ACTIVATE_MS, DragConflict, DragGatePhase, DragImageData, DragModifiers,
     DragMoveOutcome, DragPayload, DragReleaseOutcome, DragSessionArbitrator, DragSourceGate,
-    DragStartSurface, DragTypeId, DropContext, DropEffect, DropResponse, DropTarget, HoldGate,
-    SlowDragDropOutcome, SlowDragGroupIntent, SlowDragGroupStateMachine, SlowDragHoverTarget,
-    SlowDragTabZone, StandardPayload, TabHoverActivateTimer, TabHoverActivated, TabHoverTarget,
-    TabStripMainAxis, VirtualFileDesc, negotiate_drop_target, resolve_file_drop_effect,
+    DragStartSurface, DragTypeId, DropContext, DropEffect, DropResponse, DropSafetyClass,
+    DropTarget, HoldGate, SlowDragDropOutcome, SlowDragGroupIntent, SlowDragGroupStateMachine,
+    SlowDragHoverTarget, SlowDragTabZone, StandardPayload, TabHoverActivateTimer,
+    TabHoverActivated, TabHoverTarget, TabStripMainAxis, VirtualFileDesc, negotiate_drop_target,
+    resolve_effective_safety, resolve_file_drop_effect,
+};
+pub use drag_guard::{
+    DEFAULT_GUARD_CHAIN_WINDOW_MS, DEFAULT_GUARD_DESTRUCTIVE_CHAIN_HOLD_MS,
+    DEFAULT_GUARD_DESTRUCTIVE_HOLD_MS, DEFAULT_GUARD_DOUBLE_CLICK_EARLY_UNLOCK_DP,
+    DEFAULT_GUARD_DRAG_START_DP, DEFAULT_GUARD_EXTERNAL_MUTATING_DWELL_MS,
+    DEFAULT_GUARD_EXTERNAL_REVERSIBLE_DWELL_MS, DEFAULT_GUARD_INTENT_DISTANCE_DP,
+    DEFAULT_GUARD_INTENT_MS, DEFAULT_GUARD_MUTATING_CHAIN_DWELL_MS,
+    DEFAULT_GUARD_MUTATING_DWELL_MS, DEFAULT_GUARD_ORIGIN_CANCEL_RADIUS_DP,
+    DEFAULT_GUARD_REORDER_DRAG_START_DP, DEFAULT_GUARD_REORDER_INTENT_MS,
+    DEFAULT_GUARD_REVERSIBLE_CHAIN_DWELL_MS, DEFAULT_GUARD_REVERSIBLE_DWELL_MS,
+    DragGuardCancelReason, DragGuardConfig, DragGuardPhase, DragGuardPreset, DragGuardProfile,
+    DragGuardSession, DragGuardVisualState, DropCommitGrant, DropCommitVerdict, DropTargetId,
+    MIN_GUARD_DESTRUCTIVE_CHAIN_HOLD_MS, MIN_GUARD_DESTRUCTIVE_HOLD_MS,
+    MIN_GUARD_DOUBLE_CLICK_EARLY_UNLOCK_DP, MIN_GUARD_DRAG_START_DP, MIN_GUARD_INTENT_DISTANCE_DP,
+    MIN_GUARD_INTENT_MS, MIN_GUARD_ORIGIN_CANCEL_RADIUS_DP, MIN_GUARD_TARGET_DWELL_MS,
 };
 pub use error::WorkspaceError;
 pub use events::{

@@ -19,6 +19,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::{ColorGroupId, NodeId, SlotId, WindowId};
 
+pub use crate::drag_guard::{
+    DEFAULT_GUARD_CHAIN_WINDOW_MS, DEFAULT_GUARD_DESTRUCTIVE_CHAIN_HOLD_MS,
+    DEFAULT_GUARD_DESTRUCTIVE_HOLD_MS, DEFAULT_GUARD_DOUBLE_CLICK_EARLY_UNLOCK_DP,
+    DEFAULT_GUARD_DRAG_START_DP, DEFAULT_GUARD_EXTERNAL_MUTATING_DWELL_MS,
+    DEFAULT_GUARD_EXTERNAL_REVERSIBLE_DWELL_MS, DEFAULT_GUARD_INTENT_DISTANCE_DP,
+    DEFAULT_GUARD_INTENT_MS, DEFAULT_GUARD_MUTATING_CHAIN_DWELL_MS,
+    DEFAULT_GUARD_MUTATING_DWELL_MS, DEFAULT_GUARD_ORIGIN_CANCEL_RADIUS_DP,
+    DEFAULT_GUARD_REORDER_DRAG_START_DP, DEFAULT_GUARD_REORDER_INTENT_MS,
+    DEFAULT_GUARD_REVERSIBLE_CHAIN_DWELL_MS, DEFAULT_GUARD_REVERSIBLE_DWELL_MS,
+    DragGuardCancelReason, DragGuardConfig, DragGuardPhase, DragGuardPreset, DragGuardProfile,
+    DragGuardSession, DragGuardVisualState, DropCommitGrant, DropCommitVerdict, DropTargetId,
+    MIN_GUARD_DESTRUCTIVE_CHAIN_HOLD_MS, MIN_GUARD_DESTRUCTIVE_HOLD_MS,
+    MIN_GUARD_DOUBLE_CLICK_EARLY_UNLOCK_DP, MIN_GUARD_DRAG_START_DP, MIN_GUARD_INTENT_DISTANCE_DP,
+    MIN_GUARD_INTENT_MS, MIN_GUARD_ORIGIN_CANCEL_RADIUS_DP, MIN_GUARD_TARGET_DWELL_MS,
+};
+
 /// 默认起拖位移阈值（单位：dp）。
 pub const DEFAULT_DRAG_START_THRESHOLD_DP: f64 = 5.0;
 
@@ -1076,6 +1092,35 @@ pub struct DropContext {
     pub is_external: bool,
 }
 
+/// 投放目标的风险与安全分级（强制由每个 [`DropResponse::Accept`] 显式声明，驱动分级停留门控）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DropSafetyClass {
+    /// 高危破坏性落点（如回收站 Trash、覆盖删除等）：首次 `500ms` / 连拖 `200ms`，永不因 `Copy` 降档。
+    Destructive,
+    /// 变更持久状态的落点（如目录/文件列表/面包屑/标签栏移动）：首次 `120ms` / 连拖 `80ms`；
+    /// 当实际推导语义为 [`DropEffect::Copy`] 时自动按 [`Self::Reversible`] 降档。
+    Mutating,
+    /// 低风险可逆落点（如复制、查看器打开、画布置入、收藏夹固定等）：首次 `60ms` / 连拖 `40ms`。
+    Reversible,
+    /// 交互菜单落点（右键拖拽或 `Alt` 拖拽松手弹出确认菜单）：`0ms` 停留豁免。
+    InteractiveMenu,
+}
+
+/// 根据目标声明的 [`DropSafetyClass`] 与最终推导的 [`DropEffect`] 计算实际生效的安全分级。
+///
+/// 规则：修饰键或跨卷推导为 [`DropEffect::Copy`] 时，将 [`DropSafetyClass::Mutating`] 自动降档为
+/// [`DropSafetyClass::Reversible`]；[`DropSafetyClass::Destructive`] 永不降档。
+#[must_use]
+pub const fn resolve_effective_safety(
+    declared: DropSafetyClass,
+    effect: DropEffect,
+) -> DropSafetyClass {
+    match (declared, effect) {
+        (DropSafetyClass::Mutating, DropEffect::Copy) => DropSafetyClass::Reversible,
+        _ => declared,
+    }
+}
+
 /// 投放目标协商响应（类型不匹配返回 [`DropResponse::Ignore`]，构成第二道防串台防线）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum DropResponse {
@@ -1086,7 +1131,7 @@ pub enum DropResponse {
         /// 拒绝原因英文说明（用于反馈胶囊展示）。
         reason: String,
     },
-    /// 目标接受该载荷并声明生效语义、高亮区域与长按门控需求。
+    /// 目标接受该载荷并声明生效语义、高亮区域与落点安全分级。
     Accept {
         /// 协商确定的操作语义。
         effect: DropEffect,
@@ -1094,8 +1139,8 @@ pub enum DropResponse {
         target_label: String,
         /// 可选视觉高亮区域 `[x, y, width, height]`。
         highlight_rect: Option<[f32; 4]>,
-        /// 是否必须通过 [`HoldGate`] 武装后才允许最终提交。
-        requires_hold_gate: bool,
+        /// 落点风险与安全分级（必填，由 [`DragGuardSession`] 驱动目标切换防抖与分级停留门控）。
+        safety: DropSafetyClass,
     },
 }
 
@@ -1807,7 +1852,11 @@ mod tests {
                 effect,
                 target_label: self.label.clone(),
                 highlight_rect: Some([10.0, 20.0, 200.0, 120.0]),
-                requires_hold_gate: !ctx.is_external && effect == DropEffect::Move,
+                safety: if effect == DropEffect::Copy {
+                    DropSafetyClass::Reversible
+                } else {
+                    DropSafetyClass::Mutating
+                },
             }
         }
     }
@@ -2147,7 +2196,7 @@ mod tests {
             DropResponse::Ignore
         );
 
-        // 文件载荷匹配 -> Accept（内部移动需要 HoldGate）。
+        // 文件载荷匹配 -> Accept（内部移动声明 Mutating 安全分级）。
         let file_payload = DragPayload::from_files(vec![PathBuf::from("photo.jpg")]);
         assert_eq!(
             negotiate_drop_target(&folder, &file_payload, &ctx),
@@ -2155,7 +2204,7 @@ mod tests {
                 effect: DropEffect::Move,
                 target_label: "Assets".to_owned(),
                 highlight_rect: Some([10.0, 20.0, 200.0, 120.0]),
-                requires_hold_gate: true,
+                safety: DropSafetyClass::Mutating,
             }
         );
 
