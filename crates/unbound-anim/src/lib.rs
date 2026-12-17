@@ -32,8 +32,8 @@ pub use icon_motion::{
     IconMotionLimits, IconMotionOverride, IconMotionPhase, IconMotionProfile, IconMotionSample,
     IconMotionSlot, IconMotionSlotKey, IconMotionSpec, IconMotionState, IconMotionStepOutcome,
     IconMotionTier, IconSpringProfile, InterruptPolicy, LoopCapToken, MAX_CONCURRENT_HOVER_ICONS,
-    MAX_HOVER_LOOP_CYCLES, MAX_HOVER_LOOP_SECS, MorphTrigger, NudgeDirection, OneShotPlayback,
-    OneShotTrigger, RotationDirection, RotationExemption, SemanticIconMotion, TriggerPriority,
+    MAX_HOVER_LOOP_CYCLES, MAX_HOVER_LOOP_SECS, MorphTrigger, NudgeDirection, OneShotTrigger,
+    RotationDirection, RotationExemption, SemanticIconMotion, TriggerPriority,
     asymmetric_one_shot_envelope, effective_exit_duration,
 };
 pub use layout_transition::{

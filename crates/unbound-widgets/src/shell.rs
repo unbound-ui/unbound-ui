@@ -13,8 +13,8 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_anim::{
     CooldownToken, DurationToken, EasingToken, EnterDelayToken, IconMotionOverride, IconMotionSlot,
-    IconMotionSpec, IconMotionTier, InterruptPolicy, MotionCategory, OneShotPlayback,
-    OneShotTrigger, SemanticIconMotion,
+    IconMotionSpec, IconMotionTier, InterruptPolicy, MotionCategory, OneShotTrigger,
+    SemanticIconMotion,
 };
 use unbound_gpu::data::{GpuPayload, PrimType, SubElement};
 use unbound_icons::{
@@ -300,7 +300,6 @@ pub const fn icon_motion_m1_dense(
     let spec = IconMotionSpec::OneShot {
         category: MotionCategory::Decorative,
         trigger,
-        playback: OneShotPlayback::PlayOnce,
         duration: DurationToken::PopupSlide,
         easing: EasingToken::Linear,
         enter_delay,
@@ -335,35 +334,23 @@ pub fn icon_motion_action(
     };
     let is_hover_spin = is_hover_one_shot_spin_rig(source);
     let is_m3 = is_m3_hover_motion_rig(source);
-    let (playback, duration, easing) = if let IconSource::Rig(rig) = source {
+    let (duration, easing) = if let IconSource::Rig(rig) = source {
         // 自定义刚体优先读取 `preferred_duration()`，缺失时回退 M3 基线 `Expressive (400ms)`，并经槽位档位硬钳制。
         let preferred = rig
             .preferred_duration()
             .unwrap_or(DurationToken::Expressive);
         (
-            OneShotPlayback::PlayOnce,
             IconMotionTier::M3.clamp_duration(preferred, false),
             EasingToken::Linear,
         )
     } else if is_hover_spin {
-        (
-            OneShotPlayback::PlayOnce,
-            DurationToken::Expressive,
-            EasingToken::FastOutSlowIn,
-        )
+        (DurationToken::Expressive, EasingToken::FastOutSlowIn)
     } else if is_m3 {
         match SemanticIconMotion::SemanticRig.default_spec() {
             IconMotionSpec::OneShot {
-                playback,
-                duration,
-                easing,
-                ..
-            } => (playback, duration, easing),
-            _ => (
-                OneShotPlayback::PlayOnce,
-                DurationToken::Moderate,
-                EasingToken::Linear,
-            ),
+                duration, easing, ..
+            } => (duration, easing),
+            _ => (DurationToken::Moderate, EasingToken::Linear),
         }
     } else if matches!(override_mode, IconMotionOverride::Default) {
         let default_profile = match source {
@@ -374,34 +361,18 @@ pub fn icon_motion_action(
         match default_profile {
             Some(profile) => match profile.default_spec() {
                 IconMotionSpec::OneShot {
-                    playback,
-                    duration,
-                    easing,
-                    ..
-                } => (playback, duration, easing),
-                _ => (
-                    OneShotPlayback::PlayOnce,
-                    DurationToken::Gentle,
-                    EasingToken::Linear,
-                ),
+                    duration, easing, ..
+                } => (duration, easing),
+                _ => (DurationToken::Gentle, EasingToken::Linear),
             },
-            None => (
-                OneShotPlayback::PlayOnce,
-                DurationToken::Gentle,
-                EasingToken::Linear,
-            ),
+            None => (DurationToken::Gentle, EasingToken::Linear),
         }
     } else {
-        (
-            OneShotPlayback::PlayOnce,
-            DurationToken::Gentle,
-            EasingToken::Linear,
-        )
+        (DurationToken::Gentle, EasingToken::Linear)
     };
     let spec = IconMotionSpec::OneShot {
         category: MotionCategory::Decorative,
         trigger,
-        playback,
         duration,
         easing,
         enter_delay: effective_enter_delay,
@@ -1990,7 +1961,6 @@ mod tests {
             normal_binding.spec,
             IconMotionSpec::OneShot {
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PlayOnce,
                 duration: DurationToken::Gentle,
                 easing: EasingToken::Linear,
                 ..
@@ -2007,7 +1977,6 @@ mod tests {
                 binding.spec,
                 IconMotionSpec::OneShot {
                     trigger: OneShotTrigger::HoverEnter,
-                    playback: OneShotPlayback::PlayOnce,
                     ..
                 }
             ));
@@ -2023,7 +1992,6 @@ mod tests {
             settings_binding.spec,
             IconMotionSpec::OneShot {
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PlayOnce,
                 duration: DurationToken::Moderate,
                 easing: EasingToken::Linear,
                 ..
@@ -2043,7 +2011,6 @@ mod tests {
                 refresh_binding.spec,
                 IconMotionSpec::OneShot {
                     trigger: OneShotTrigger::HoverEnter,
-                    playback: OneShotPlayback::PlayOnce,
                     ..
                 }
             ));
@@ -2067,7 +2034,6 @@ mod tests {
         assert!(matches!(
             rig_binding.spec,
             IconMotionSpec::OneShot {
-                playback: OneShotPlayback::PlayOnce,
                 duration: DurationToken::Expressive,
                 easing: EasingToken::Linear,
                 ..
@@ -2091,7 +2057,6 @@ mod tests {
         assert!(matches!(
             rig_mod_binding.spec,
             IconMotionSpec::OneShot {
-                playback: OneShotPlayback::PlayOnce,
                 duration: DurationToken::Moderate,
                 easing: EasingToken::Linear,
                 ..

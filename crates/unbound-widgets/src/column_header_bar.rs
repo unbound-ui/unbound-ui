@@ -2246,7 +2246,6 @@ mod tests {
                 unbound_anim::IconMotionSpec::OneShot {
                     category: unbound_anim::MotionCategory::Decorative,
                     trigger: unbound_anim::OneShotTrigger::HoverEnter,
-                    playback: unbound_anim::OneShotPlayback::PlayOnce,
                     duration: unbound_anim::DurationToken::Moderate,
                     easing: unbound_anim::EasingToken::Linear,
                     enter_delay: unbound_anim::EnterDelayToken::Micro,

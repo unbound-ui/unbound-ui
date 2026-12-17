@@ -9,7 +9,7 @@ use accesskit::{Role, Toggled};
 use unbound_a11y::{A11yAction, A11yNode};
 use unbound_anim::{
     DurationToken, IconMotionSlot, IconMotionSpec, IconMotionTier, IconSpringProfile,
-    InterruptPolicy, MorphTrigger, MotionCategory, SemanticIconMotion,
+    MorphTrigger, MotionCategory, SemanticIconMotion,
 };
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, IconRenderOptions, IconSource};
@@ -362,12 +362,11 @@ pub const fn password_eye_blink_spec() -> IconMotionSpec {
 /// 密码框眼睛图标通道 2：点击显隐斜杠 `StateMorph` 声明（`Movement` + `Gentle(240ms)`/`Medium(180ms)`，由 `SpatialStandard` 弹簧驱动）。
 #[must_use]
 pub const fn password_eye_slash_spec() -> IconMotionSpec {
-    IconMotionSpec::state_morph_spring(
+    IconMotionSpec::state_morph(
         MotionCategory::Movement,
         MorphTrigger::StateChange,
         DurationToken::Gentle,
         DurationToken::Medium,
-        InterruptPolicy::ReverseSmooth,
     )
 }
 

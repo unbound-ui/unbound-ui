@@ -4,7 +4,7 @@
 Guards `crates/unbound-widgets/src/`, `crates/unbound-app/src/`, and
 `crates/unbound-anim/src/` against regressions in icon motion discipline:
 1. No hardcoded millisecond/second `Duration::from_*` in icon motion code
-   (must use `DurationToken` / `EnterDelayToken` / `DwellToken` / `CooldownToken`).
+   (must use `DurationToken` / `LoopCycleToken` / `EnterDelayToken` / `DwellToken` / `CooldownToken`).
 2. M0 hard-locked widget modules (window controls, popup close buttons, static
    severity/status badges, hostless primitive icons) and M0 hard-locked types
    in mixed modules (`MenuItem`, `MenuItemRenderRow`, `ShellIconDesc`) must NEVER
@@ -74,8 +74,8 @@ CFG_TEST_RE = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 
 ICON_MOTION_CONTEXT_RE = re.compile(
     r"\b(?:IconMotionSpec|IconMotionBinding|IconMotionSlot|IconMotionTier|"
-    r"IconMotionProfile|IconMotionOverride|SemanticIconMotion|icon_motion_|"
-    r"with_motion_slot|with_icon_motion)\b"
+    r"IconMotionProfile|IconMotionOverride|SemanticIconMotion|LoopCycleToken|"
+    r"IconSpringProfile|icon_motion_|with_motion_slot|with_icon_motion)\b"
 )
 HARDCODED_DURATION_RE = re.compile(
     r"\bDuration::from_(?:millis|secs_f32|secs_f64|micros)\s*\("
@@ -256,7 +256,7 @@ def scan_text(rel_path: str, text: str) -> list[tuple[int, str, str]]:
                 violations.append(
                     (
                         line_no,
-                        "hardcoded `Duration::from_*` in icon motion context (use `DurationToken` / intent tokens)",
+                        "hardcoded `Duration::from_*` in icon motion context (use `DurationToken` / `LoopCycleToken` / intent tokens)",
                         raw.strip(),
                     )
                 )

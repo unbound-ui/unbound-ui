@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use unbound_anim::{
     CategoryMotionPolicy, CooldownToken, DurationToken, EasingToken, EnterDelayToken,
-    IconMotionSlot, IconMotionSpec, IconMotionTier, MotionCategory, MotionPolicy, OneShotPlayback,
-    OneShotTrigger, SemanticIconMotion,
+    IconMotionSlot, IconMotionSpec, IconMotionTier, MotionCategory, MotionPolicy, OneShotTrigger,
+    SemanticIconMotion,
 };
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
@@ -39,7 +39,6 @@ fn delayed_hover_spec() -> IconMotionSpec {
     IconMotionSpec::one_shot(
         MotionCategory::Decorative,
         OneShotTrigger::HoverEnter,
-        OneShotPlayback::PlayOnce,
         DurationToken::Gentle,
         EasingToken::Linear,
         EnterDelayToken::Intent,

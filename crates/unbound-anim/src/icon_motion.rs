@@ -236,8 +236,8 @@ impl RotationExemption {
     ///
     /// 严格守住 ADR-0134 边界：
     /// - `StateMorph`：默认放行 [`Self::Half180`]（90° / 180° 状态旋转）；
-    /// - `OneShot::PlayOnce`：仅当显式指定旋转类预设（`QuarterTurn` / `HalfTurn` / `Spin`）时放行对应档位；
-    /// - `OneShot::PingPong`、`AmbientLoop` 及非旋转预设一律返回 [`Self::None`]。
+    /// - `OneShot`（类型层保证单程有界播放）：仅当显式指定旋转类预设（`QuarterTurn` / `HalfTurn` / `Spin`）时放行对应档位；
+    /// - `AmbientLoop` 及非旋转预设一律返回 [`Self::None`]。
     #[must_use]
     pub const fn for_spec_and_profile(
         spec: IconMotionSpec,
@@ -245,19 +245,11 @@ impl RotationExemption {
     ) -> Self {
         match spec {
             IconMotionSpec::StateMorph { .. } => Self::Half180,
-            IconMotionSpec::OneShot {
-                playback: OneShotPlayback::PlayOnce,
-                ..
-            } => match profile {
+            IconMotionSpec::OneShot { .. } => match profile {
                 Some(p) => p.rotation_exemption(),
                 None => Self::None,
             },
-            #[expect(deprecated)]
-            IconMotionSpec::OneShot {
-                playback: OneShotPlayback::PingPong,
-                ..
-            }
-            | IconMotionSpec::AmbientLoop { .. } => Self::None,
+            IconMotionSpec::AmbientLoop { .. } => Self::None,
         }
     }
 }
@@ -376,15 +368,14 @@ impl IconMotionProfile {
 
     /// 返回该几何动作预设对应的默认触发生命周期 [`IconMotionSpec`]。
     ///
-    /// - 旋转类预设固定采用 `OneShot::PlayOnce`，以便在运行期合法命中 [`RotationExemption`]；
-    /// - 非旋转类预设采用有界 `OneShot`（往返或首尾归零包络），绝不产生无界循环。
+    /// - 全部 `OneShot` 在类型层保证单程有界播放（`0.0 -> 1.0`）；旋转类预设运行期合法命中 [`RotationExemption`]；
+    /// - 非旋转类预设采用首尾归零的自闭环包络，绝不产生无界循环或双重往返抖动。
     #[must_use]
     pub const fn default_spec(self) -> IconMotionSpec {
         match self {
             Self::Lift => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PlayOnce,
                 duration: DurationToken::Gentle,
                 easing: EasingToken::Linear,
                 enter_delay: EnterDelayToken::Micro,
@@ -394,7 +385,6 @@ impl IconMotionProfile {
             Self::Bounce | Self::Wiggle => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PlayOnce,
                 duration: DurationToken::Moderate,
                 easing: EasingToken::Linear,
                 enter_delay: EnterDelayToken::Micro,
@@ -404,7 +394,6 @@ impl IconMotionProfile {
             Self::Spin { .. } => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PlayOnce,
                 duration: DurationToken::Expressive,
                 easing: EasingToken::FastOutSlowIn,
                 enter_delay: EnterDelayToken::Micro,
@@ -414,7 +403,6 @@ impl IconMotionProfile {
             Self::HalfTurn { .. } => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PlayOnce,
                 duration: DurationToken::Moderate,
                 easing: EasingToken::Linear,
                 enter_delay: EnterDelayToken::Micro,
@@ -424,7 +412,6 @@ impl IconMotionProfile {
             Self::QuarterTurn { .. } => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PlayOnce,
                 duration: DurationToken::Gentle,
                 easing: EasingToken::Linear,
                 enter_delay: EnterDelayToken::Micro,
@@ -434,7 +421,6 @@ impl IconMotionProfile {
             Self::Nudge { .. } | Self::Flip { .. } | Self::PulseScale => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PlayOnce,
                 duration: DurationToken::Gentle,
                 easing: EasingToken::Linear,
                 enter_delay: EnterDelayToken::Micro,
@@ -882,7 +868,6 @@ impl SemanticIconMotion {
             Self::SubtlePress => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::Press,
-                playback: OneShotPlayback::PlayOnce,
                 duration: DurationToken::PopupSlide,
                 easing: EasingToken::Linear,
                 enter_delay: EnterDelayToken::None,
@@ -892,7 +877,6 @@ impl SemanticIconMotion {
             Self::ButtonLift => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PlayOnce,
                 duration: DurationToken::Gentle,
                 easing: EasingToken::Linear,
                 enter_delay: EnterDelayToken::Micro,
@@ -904,13 +888,11 @@ impl SemanticIconMotion {
                 trigger: MorphTrigger::StateChange,
                 enter_duration: DurationToken::Gentle,
                 exit_duration: DurationToken::Medium,
-                easing: EasingToken::Linear,
                 interrupt: InterruptPolicy::ReverseSmooth,
             },
             Self::SemanticRig => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PlayOnce,
                 duration: DurationToken::Moderate,
                 easing: EasingToken::Linear,
                 enter_delay: EnterDelayToken::Micro,
@@ -920,7 +902,6 @@ impl SemanticIconMotion {
             Self::EyeBlink => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PlayOnce,
                 duration: DurationToken::Moderate,
                 easing: EasingToken::Linear,
                 enter_delay: EnterDelayToken::Micro,
@@ -932,7 +913,6 @@ impl SemanticIconMotion {
                 trigger: MorphTrigger::StateChange,
                 enter_duration: DurationToken::Moderate,
                 exit_duration: DurationToken::Gentle,
-                easing: EasingToken::Linear,
                 interrupt: InterruptPolicy::ReverseSmooth,
             },
             Self::CopyCheck => IconMotionSpec::StateMorph {
@@ -940,7 +920,6 @@ impl SemanticIconMotion {
                 trigger: MorphTrigger::StateChange,
                 enter_duration: DurationToken::Moderate,
                 exit_duration: DurationToken::Medium,
-                easing: EasingToken::Linear,
                 interrupt: InterruptPolicy::ReverseSmooth,
             },
             Self::HoverDwellPulse => IconMotionSpec::AmbientLoop {
@@ -1005,7 +984,6 @@ impl IconMotionSlot {
 
     /// 按槽位 `max_tier` 裁切并校验一个 [`IconMotionSpec`]；若槽位硬锁 M0 或循环类别超档则返回 `None`。
     #[must_use]
-    #[expect(deprecated)]
     pub const fn clamp_spec(self, spec: IconMotionSpec) -> Option<IconMotionSpec> {
         if self.is_silent() {
             return None;
@@ -1014,7 +992,6 @@ impl IconMotionSlot {
             IconMotionSpec::OneShot {
                 category,
                 trigger,
-                playback,
                 duration,
                 easing,
                 enter_delay,
@@ -1023,7 +1000,6 @@ impl IconMotionSlot {
             } => Some(IconMotionSpec::OneShot {
                 category,
                 trigger,
-                playback,
                 duration: self.max_tier.clamp_duration(duration, false),
                 easing,
                 enter_delay,
@@ -1035,7 +1011,6 @@ impl IconMotionSlot {
                 trigger,
                 enter_duration,
                 exit_duration,
-                easing,
                 interrupt,
             } => {
                 let clamped_enter = self.max_tier.clamp_duration(enter_duration, true);
@@ -1048,7 +1023,6 @@ impl IconMotionSlot {
                     trigger,
                     enter_duration: clamped_enter,
                     exit_duration: clamped_exit,
-                    easing,
                     interrupt,
                 })
             }
@@ -1340,18 +1314,6 @@ impl OneShotTrigger {
     }
 }
 
-/// `OneShot` 族的播放形态（编译期禁止无界循环）。
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum OneShotPlayback {
-    /// 单程播放 `0.0 -> 1.0` 后复位归零。
-    PlayOnce,
-    /// 往返播放 `0.0 -> 1.0 -> 0.0` 后复位归零（过渡兼容，待 #2073 收缩移除）。
-    #[deprecated(
-        note = "PingPong causes double-envelope jitter; use OneShotPlayback::PlayOnce with self-closing envelopes (#2070)."
-    )]
-    PingPong,
-}
-
 /// `StateMorph` 族的双向状态触发源（天然绑定平滑折返，无 `Dwell`、无 `Cooldown`）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MorphTrigger {
@@ -1403,11 +1365,10 @@ pub enum TriggerPriority {
 /// 三族互斥图标微动效声明模型（编译期排除非法触发-行为组合）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum IconMotionSpec {
-    /// 离散触发的一次性微动效（编译期禁止循环）。
+    /// 离散触发的单程有界微动效（`0.0 -> 1.0` 后归零；编译期禁止循环与双重往返）。
     OneShot {
         category: MotionCategory,
         trigger: OneShotTrigger,
-        playback: OneShotPlayback,
         duration: DurationToken,
         easing: EasingToken,
         enter_delay: EnterDelayToken,
@@ -1420,11 +1381,6 @@ pub enum IconMotionSpec {
         trigger: MorphTrigger,
         enter_duration: DurationToken,
         exit_duration: DurationToken,
-        /// 过渡兼容字段：`StateMorph` 已全面切换至 [`IconSpringProfile`] 物理弹簧，本字段将于 #2073 收缩移除。
-        #[deprecated(
-            note = "StateMorph now uses IconSpringProfile instead of EasingToken; this field will be removed in #2073."
-        )]
-        easing: EasingToken,
         interrupt: InterruptPolicy,
     },
     /// 受控循环（固定归属 [`MotionCategory::Decorative`]，周期独立使用 [`LoopCycleToken`]）。
@@ -1448,12 +1404,11 @@ pub const fn effective_exit_duration(
 }
 
 impl IconMotionSpec {
-    /// 构造默认 `InterruptPolicy::FinishCurrent` 的 `OneShot` 声明。
+    /// 构造默认 `InterruptPolicy::FinishCurrent` 的单程 `OneShot` 声明。
     #[must_use]
     pub const fn one_shot(
         category: MotionCategory,
         trigger: OneShotTrigger,
-        playback: OneShotPlayback,
         duration: DurationToken,
         easing: EasingToken,
         enter_delay: EnterDelayToken,
@@ -1462,7 +1417,6 @@ impl IconMotionSpec {
         Self::OneShot {
             category,
             trigger,
-            playback,
             duration,
             easing,
             enter_delay,
@@ -1471,41 +1425,20 @@ impl IconMotionSpec {
         }
     }
 
-    /// 构造 `StateMorph` 声明，自动强制 `exit_duration <= enter_duration` 并默认 `ReverseSmooth`。
+    /// 构造 `StateMorph` 声明（由 [`IconSpringProfile`] 双通道弹簧驱动），自动强制 `exit_duration <= enter_duration` 并默认 `ReverseSmooth`。
     #[must_use]
     pub const fn state_morph(
         category: MotionCategory,
         trigger: MorphTrigger,
         enter_duration: DurationToken,
         exit_duration: DurationToken,
-        easing: EasingToken,
     ) -> Self {
         Self::StateMorph {
             category,
             trigger,
             enter_duration,
             exit_duration: effective_exit_duration(enter_duration, exit_duration),
-            easing,
             interrupt: InterruptPolicy::ReverseSmooth,
-        }
-    }
-
-    /// 构造不依赖旧 `easing` 字段的 `StateMorph` 声明（供双通道弹簧切流使用）。
-    #[must_use]
-    pub const fn state_morph_spring(
-        category: MotionCategory,
-        trigger: MorphTrigger,
-        enter_duration: DurationToken,
-        exit_duration: DurationToken,
-        interrupt: InterruptPolicy,
-    ) -> Self {
-        Self::StateMorph {
-            category,
-            trigger,
-            enter_duration,
-            exit_duration: effective_exit_duration(enter_duration, exit_duration),
-            easing: EasingToken::Linear,
-            interrupt,
         }
     }
 
@@ -1610,14 +1543,13 @@ pub enum IconMotionPhase {
     PendingDelay { fire_at: Instant },
     /// 等待 `DwellToken` 驻留到期（0-FPS，仅通过 `wake_after` 离散唤醒）。
     PendingDwell { fire_at: Instant },
-    /// 正在播放 `OneShot`（连续驱动）。
+    /// 正在播放 `OneShot`（单程连续驱动）。
     Playing {
         progress: f32,
-        forward: bool,
         priority: TriggerPriority,
     },
-    /// `OneShot` 离开后的 `FinishCurrent` 收尾态（连续驱动，属 LRU 优先淘汰候选）。
-    Finishing { progress: f32, forward: bool },
+    /// `OneShot` 离开后的收尾态（连续驱动，属 LRU 优先淘汰候选）。
+    Finishing { progress: f32 },
     /// `StateMorph` 临界阻尼弹簧平滑插值中（连续驱动）。
     Morphing {
         progress: f32,
@@ -1895,7 +1827,6 @@ impl IconMotionState {
                 } else if now >= fire_at {
                     self.phase = IconMotionPhase::Playing {
                         progress: 0.0,
-                        forward: true,
                         priority: TriggerPriority::HoverOrFocus,
                     };
                 }
@@ -1908,7 +1839,6 @@ impl IconMotionState {
                         IconMotionSpec::OneShot { .. } => {
                             self.phase = IconMotionPhase::Playing {
                                 progress: 0.0,
-                                forward: true,
                                 priority: TriggerPriority::HoverOrFocus,
                             };
                         }
@@ -1928,27 +1858,18 @@ impl IconMotionState {
                     }
                 }
             }
-            IconMotionPhase::Playing {
-                progress,
-                forward,
-                priority,
-            } => {
-                if let IconMotionSpec::OneShot {
-                    playback, duration, ..
-                } = self.spec
-                {
+            IconMotionPhase::Playing { progress, priority } => {
+                if let IconMotionSpec::OneShot { duration, .. } = self.spec {
                     let eff_secs = policy.effective_duration_for(category, duration);
                     if eff_secs <= 0.0 {
                         self.finish_one_shot(now);
                     } else if clean_dt > 0.0 {
-                        let (next_p, next_fwd, done) =
-                            advance_one_shot(progress, forward, playback, clean_dt, eff_secs);
+                        let (next_p, done) = advance_one_shot(progress, clean_dt, eff_secs);
                         if done {
                             self.finish_one_shot(now);
                         } else {
                             self.phase = IconMotionPhase::Playing {
                                 progress: next_p,
-                                forward: next_fwd,
                                 priority,
                             };
                         }
@@ -1957,9 +1878,8 @@ impl IconMotionState {
                     self.phase = IconMotionPhase::Idle;
                 }
             }
-            IconMotionPhase::Finishing { progress, forward } => {
+            IconMotionPhase::Finishing { progress } => {
                 if let IconMotionSpec::OneShot {
-                    playback,
                     duration,
                     interrupt,
                     ..
@@ -1969,24 +1889,21 @@ impl IconMotionState {
                     if eff_secs <= 0.0 {
                         self.finish_one_shot(now);
                     } else if clean_dt > 0.0 {
-                        let (next_p, next_fwd, done) = match interrupt {
+                        let (next_p, done) = match interrupt {
                             InterruptPolicy::ReverseSmooth => {
                                 let step_p = clean_dt / eff_secs;
                                 let p = (progress - step_p).max(0.0);
-                                (p, false, p <= 0.0)
+                                (p, p <= 0.0)
                             }
                             InterruptPolicy::FinishCurrent => {
-                                advance_one_shot(progress, forward, playback, clean_dt, eff_secs)
+                                advance_one_shot(progress, clean_dt, eff_secs)
                             }
-                            InterruptPolicy::SnapReset => (0.0, false, true),
+                            InterruptPolicy::SnapReset => (0.0, true),
                         };
                         if done {
                             self.finish_one_shot(now);
                         } else {
-                            self.phase = IconMotionPhase::Finishing {
-                                progress: next_p,
-                                forward: next_fwd,
-                            };
+                            self.phase = IconMotionPhase::Finishing { progress: next_p };
                         }
                     }
                 } else {
@@ -2221,7 +2138,6 @@ impl IconMotionState {
                         if enter_delay == EnterDelayToken::None {
                             self.phase = IconMotionPhase::Playing {
                                 progress: 0.0,
-                                forward: true,
                                 priority: TriggerPriority::HoverOrFocus,
                             };
                         } else {
@@ -2248,17 +2164,10 @@ impl IconMotionState {
                 }
                 IconMotionPhase::Playing {
                     progress,
-                    forward,
                     priority: TriggerPriority::HoverOrFocus,
                 } => match interrupt {
-                    InterruptPolicy::FinishCurrent => {
-                        self.phase = IconMotionPhase::Finishing { progress, forward };
-                    }
-                    InterruptPolicy::ReverseSmooth => {
-                        self.phase = IconMotionPhase::Finishing {
-                            progress,
-                            forward: false,
-                        };
+                    InterruptPolicy::FinishCurrent | InterruptPolicy::ReverseSmooth => {
+                        self.phase = IconMotionPhase::Finishing { progress };
                     }
                     InterruptPolicy::SnapReset => {
                         self.phase = IconMotionPhase::Idle;
@@ -2271,7 +2180,6 @@ impl IconMotionState {
                     // Press 100% 豁免冷却，并抢占同槽位低优先级状态。
                     self.phase = IconMotionPhase::Playing {
                         progress: 0.0,
-                        forward: true,
                         priority: TriggerPriority::PressOrRelease,
                     };
                 }
@@ -2281,7 +2189,6 @@ impl IconMotionState {
                     // Release 100% 豁免冷却，并抢占同槽位低优先级状态。
                     self.phase = IconMotionPhase::Playing {
                         progress: 0.0,
-                        forward: true,
                         priority: TriggerPriority::PressOrRelease,
                     };
                 }
@@ -2291,7 +2198,6 @@ impl IconMotionState {
                     // FocusVisible 100% 豁免冷却。
                     self.phase = IconMotionPhase::Playing {
                         progress: 0.0,
-                        forward: true,
                         priority: TriggerPriority::HoverOrFocus,
                     };
                 }
@@ -2739,49 +2645,13 @@ fn sanitize_unit(value: f32) -> f32 {
     }
 }
 
-fn advance_one_shot(
-    progress: f32,
-    forward: bool,
-    playback: OneShotPlayback,
-    dt: f32,
-    effective_secs: f32,
-) -> (f32, bool, bool) {
+fn advance_one_shot(progress: f32, dt: f32, effective_secs: f32) -> (f32, bool) {
     const EPS: f32 = 1e-5;
-    match playback {
-        OneShotPlayback::PlayOnce => {
-            let next = progress + dt / effective_secs;
-            if next >= 1.0 - EPS {
-                (0.0, true, true)
-            } else {
-                (next, true, false)
-            }
-        }
-        #[expect(deprecated)]
-        OneShotPlayback::PingPong => {
-            let half_secs = (effective_secs * 0.5).max(1e-6);
-            let step = dt / half_secs;
-            if forward {
-                let next = progress + step;
-                if next >= 1.0 - EPS {
-                    let overflow = (next - 1.0).max(0.0);
-                    let back = 1.0 - overflow;
-                    if back <= EPS {
-                        (0.0, false, true)
-                    } else {
-                        (back, false, false)
-                    }
-                } else {
-                    (next, true, false)
-                }
-            } else {
-                let next = progress - step;
-                if next <= EPS {
-                    (0.0, false, true)
-                } else {
-                    (next, false, false)
-                }
-            }
-        }
+    let next = progress + dt / effective_secs;
+    if next >= 1.0 - EPS {
+        (0.0, true)
+    } else {
+        (next, false)
     }
 }
 
@@ -2961,7 +2831,6 @@ mod tests {
         let delay_spec = IconMotionSpec::one_shot(
             MotionCategory::Decorative,
             OneShotTrigger::HoverEnter,
-            OneShotPlayback::PlayOnce,
             DurationToken::Quick, // 90ms -> 0.05x 下展开为 1800ms
             EasingToken::Linear,
             EnterDelayToken::Intent,
@@ -3053,7 +2922,6 @@ mod tests {
         let hover_spec = IconMotionSpec::one_shot(
             MotionCategory::Decorative,
             OneShotTrigger::HoverEnter,
-            OneShotPlayback::PlayOnce,
             DurationToken::Quick,
             EasingToken::Linear,
             EnterDelayToken::None,
@@ -3107,7 +2975,6 @@ mod tests {
             let spec = IconMotionSpec::one_shot(
                 MotionCategory::Decorative,
                 trigger,
-                OneShotPlayback::PlayOnce,
                 DurationToken::Quick,
                 EasingToken::Linear,
                 EnterDelayToken::None,
@@ -3144,7 +3011,6 @@ mod tests {
             MorphTrigger::StateChange,
             DurationToken::Short,
             DurationToken::Quick,
-            EasingToken::FastOutSlowIn,
         );
         let mut morph = IconMotionState::new(morph_spec);
         let m1 = morph.handle_event(
@@ -3181,7 +3047,6 @@ mod tests {
         let spec = IconMotionSpec::one_shot(
             MotionCategory::Decorative,
             OneShotTrigger::HoverEnter,
-            OneShotPlayback::PlayOnce,
             DurationToken::Gentle,
             EasingToken::Linear,
             EnterDelayToken::Intent,
@@ -3281,7 +3146,6 @@ mod tests {
         let spec = IconMotionSpec::one_shot(
             MotionCategory::Decorative,
             OneShotTrigger::HoverEnter,
-            OneShotPlayback::PlayOnce,
             DurationToken::Medium, // 180ms
             EasingToken::Linear,
             EnterDelayToken::None,
@@ -3550,7 +3414,7 @@ mod tests {
             -360.0
         );
 
-        // 仅 StateMorph 与显式旋转类 OneShot::PlayOnce 可获豁免；PingPong/AmbientLoop/非旋转预设恒为 None
+        // 仅 StateMorph 与显式旋转类 OneShot 可获豁免；AmbientLoop/非旋转预设恒为 None
         let state_morph = SemanticIconMotion::ExpandRotate.default_spec();
         assert_eq!(
             RotationExemption::for_spec_and_profile(state_morph, None),
@@ -3588,21 +3452,6 @@ mod tests {
             RotationExemption::Quarter90
         );
 
-        // 过渡态 PingPong 即使配合 Spin profile 也不得放行旋转豁免
-        #[expect(deprecated)]
-        let ping_pong_spec = IconMotionSpec::one_shot(
-            MotionCategory::Decorative,
-            OneShotTrigger::HoverEnter,
-            OneShotPlayback::PingPong,
-            DurationToken::Gentle,
-            EasingToken::Linear,
-            EnterDelayToken::Micro,
-            CooldownToken::Standard,
-        );
-        assert_eq!(
-            RotationExemption::for_spec_and_profile(ping_pong_spec, Some(spin_profile)),
-            RotationExemption::None
-        );
         // HoverDwellLoop 严禁放行旋转豁免
         let dwell_loop = SemanticIconMotion::HoverDwellPulse.default_spec();
         assert_eq!(
@@ -3747,10 +3596,7 @@ mod tests {
             )
             .expect("Spin profile on M2 slot should clamp duration to Gentle");
         match resolved {
-            IconMotionSpec::OneShot {
-                playback, duration, ..
-            } => {
-                assert_eq!(playback, OneShotPlayback::PlayOnce);
+            IconMotionSpec::OneShot { duration, .. } => {
                 assert_eq!(duration, DurationToken::Gentle);
             }
             other => panic!("expected OneShot::PlayOnce, got {other:?}"),
@@ -3854,12 +3700,11 @@ mod tests {
         }
 
         // 4. EffectsFast：严格临界阻尼零过冲（透明度/颜色路径）
-        let fx_spec = IconMotionSpec::state_morph_spring(
+        let fx_spec = IconMotionSpec::state_morph(
             MotionCategory::SurfaceFade,
             MorphTrigger::StateChange,
             DurationToken::PopupSlide,
             DurationToken::PopupSlide,
-            InterruptPolicy::ReverseSmooth,
         );
         let mut fx_state = IconMotionState::new(fx_spec);
         assert_eq!(fx_state.spring_profile(), IconSpringProfile::EffectsFast);
@@ -3978,16 +3823,14 @@ mod tests {
 
     #[test]
     fn semantic_presets_fix_delay_inversion_use_play_once_linear_and_1200ms_active_spin() {
-        // ButtonLift：Micro (24ms) + PlayOnce + Linear + Gentle (240ms)
+        // ButtonLift：Micro (24ms) + 单程 Linear + Gentle (240ms)
         match SemanticIconMotion::ButtonLift.default_spec() {
             IconMotionSpec::OneShot {
-                playback,
                 duration,
                 easing,
                 enter_delay,
                 ..
             } => {
-                assert_eq!(playback, OneShotPlayback::PlayOnce);
                 assert_eq!(duration, DurationToken::Gentle);
                 assert_eq!(easing, EasingToken::Linear);
                 assert_eq!(enter_delay, EnterDelayToken::Micro);
@@ -3996,16 +3839,14 @@ mod tests {
             other => panic!("expected OneShot for ButtonLift, got {other:?}"),
         }
 
-        // SubtlePress：None (0ms) + PlayOnce + Linear + PopupSlide (150ms)
+        // SubtlePress：None (0ms) + 单程 Linear + PopupSlide (150ms)
         match SemanticIconMotion::SubtlePress.default_spec() {
             IconMotionSpec::OneShot {
-                playback,
                 duration,
                 easing,
                 enter_delay,
                 ..
             } => {
-                assert_eq!(playback, OneShotPlayback::PlayOnce);
                 assert_eq!(duration, DurationToken::PopupSlide);
                 assert_eq!(easing, EasingToken::Linear);
                 assert_eq!(enter_delay, EnterDelayToken::None);
@@ -4014,19 +3855,15 @@ mod tests {
             other => panic!("expected OneShot for SubtlePress, got {other:?}"),
         }
 
-        // SemanticRig 与 EyeBlink：PlayOnce + Linear + Moderate (320ms)
+        // SemanticRig 与 EyeBlink：单程 Linear + Moderate (320ms)
         for preset in [
             SemanticIconMotion::SemanticRig,
             SemanticIconMotion::EyeBlink,
         ] {
             match preset.default_spec() {
                 IconMotionSpec::OneShot {
-                    playback,
-                    duration,
-                    easing,
-                    ..
+                    duration, easing, ..
                 } => {
-                    assert_eq!(playback, OneShotPlayback::PlayOnce);
                     assert_eq!(duration, DurationToken::Moderate);
                     assert_eq!(easing, EasingToken::Linear);
                 }

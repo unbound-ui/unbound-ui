@@ -17,7 +17,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_anim::{
     IconHoverBudgetManager, IconMotionEvent, IconMotionOverride, IconMotionSample,
     IconMotionSlotKey, IconMotionSpec, IconMotionTier, MotionCategory, MotionPolicy,
-    OneShotPlayback, OneShotTrigger, RotationExemption, asymmetric_one_shot_envelope,
+    OneShotTrigger, RotationExemption, asymmetric_one_shot_envelope,
 };
 use unbound_gpu::data::{GpuTransform, TRANSFORM_ANIMATED_BIT, TRANSFORM_INDEX_MASK};
 use unbound_icons::{
@@ -958,20 +958,14 @@ fn clamp_layer_transform(
     }
 }
 
-/// 计算 Rig 单个子层的最终旋转豁免：仅在 `OneShot::PlayOnce` 且波形为 `FullSpin` 时放行 `Full360`。
+/// 计算 Rig 单个子层的最终旋转豁免：仅在 `OneShot`（类型层保证单程）且波形为 `FullSpin` 时放行 `Full360`。
 fn resolve_layer_rotation_exemption(
     spec: IconMotionSpec,
     waveform: RigWaveform,
     base_exemption: RotationExemption,
 ) -> RotationExemption {
-    let is_play_once = matches!(
-        spec,
-        IconMotionSpec::OneShot {
-            playback: OneShotPlayback::PlayOnce,
-            ..
-        }
-    );
-    if is_play_once && waveform == RigWaveform::FullSpin {
+    let is_one_shot = matches!(spec, IconMotionSpec::OneShot { .. });
+    if is_one_shot && waveform == RigWaveform::FullSpin {
         base_exemption.max(RotationExemption::Full360)
     } else {
         base_exemption
@@ -1195,7 +1189,7 @@ mod tests {
     use super::*;
     use unbound_anim::{
         CooldownToken, DurationToken, DwellToken, EasingToken, EnterDelayToken, IconMotionSlot,
-        OneShotPlayback, SemanticIconMotion,
+        SemanticIconMotion,
     };
     use unbound_icons::{FluentIcon, IconRenderOptions, IconVariant};
     use unbound_math::Rect;
@@ -1205,7 +1199,6 @@ mod tests {
         let spec = IconMotionSpec::one_shot(
             MotionCategory::Decorative,
             OneShotTrigger::HoverEnter,
-            OneShotPlayback::PlayOnce,
             DurationToken::Gentle,
             EasingToken::Linear,
             EnterDelayToken::Intent,
@@ -1266,7 +1259,6 @@ mod tests {
         let spec = IconMotionSpec::one_shot(
             MotionCategory::Decorative,
             OneShotTrigger::HoverDwell(DwellToken::Short),
-            OneShotPlayback::PlayOnce,
             DurationToken::Quick,
             EasingToken::FastOutSlowIn,
             EnterDelayToken::None,
@@ -1641,7 +1633,6 @@ mod tests {
             let spec = IconMotionSpec::one_shot(
                 MotionCategory::Decorative,
                 OneShotTrigger::HoverEnter,
-                OneShotPlayback::PlayOnce,
                 DurationToken::Expressive,
                 EasingToken::Linear,
                 EnterDelayToken::None,
