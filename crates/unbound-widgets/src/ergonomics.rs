@@ -1701,10 +1701,12 @@ impl UiWidget for SliderDesc {
                 } else {
                     crate::slider::SLIDER_LABELED_HEIGHT
                 };
-                Vec2::new(
-                    self.rect.width().max(160.0).max(label_w),
-                    self.rect.height().max(min_height),
-                )
+                let width = if self.rect.width() > 0.0 {
+                    self.rect.width()
+                } else {
+                    crate::slider::SLIDER_DEFAULT_LENGTH.max(label_w)
+                };
+                Vec2::new(width, self.rect.height().max(min_height))
             }
             Orientation::Vertical => {
                 // 垂直滑块返回窄高固有尺寸；非空标签时额外在顶部叠加标签区高度。
@@ -1712,9 +1714,9 @@ impl UiWidget for SliderDesc {
                     .max(self.thumb_size)
                     .max(label_w);
                 let min_height = if self.label.is_empty() {
-                    160.0
+                    crate::slider::SLIDER_DEFAULT_LENGTH
                 } else {
-                    160.0 + crate::slider::SLIDER_LABEL_AREA_HEIGHT
+                    crate::slider::SLIDER_DEFAULT_LENGTH + crate::slider::SLIDER_LABEL_AREA_HEIGHT
                 };
                 Vec2::new(
                     self.rect.width().max(min_width),
@@ -1859,22 +1861,15 @@ impl UiWidget for TextInputDesc {
         }
     }
 
-    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let width = if self.rect.width() > 0.0 {
             self.rect.width()
         } else {
-            let sample = self
-                .controlled_value
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(self.placeholder.as_str());
-            let measured = text_ctx.measure_line(sample, self.font_size, 400);
-            (measured.x + 28.0).max(160.0)
+            crate::text_input::TEXT_INPUT_DEFAULT_WIDTH
         };
         Vec2::new(
             width,
-            // WinUI `TextBox` 与 `ComboBox` 同高：32px。旧实现的 34px 会被
-            // 参考边界掩盖，只有在自由维度固有尺寸门禁开启后才会暴露。
+            // WinUI `TextBox` 与 `ComboBox` 同高：32px。
             self.rect
                 .height()
                 .max(unbound_theme::typography::geometry::INPUT_HEIGHT),
@@ -2237,16 +2232,17 @@ impl UiWidget for SelectDesc {
     }
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        let longest = self
-            .options
-            .iter()
-            .map(String::as_str)
-            .chain(std::iter::once(self.placeholder.as_str()))
-            .max_by_key(|s| s.len())
-            .unwrap_or("");
-        let measured = text_ctx.measure_line(longest, 14.0, 400);
+        let width = if self.rect.width() > 0.0 {
+            self.rect.width()
+        } else {
+            let max_text_w = self.measure_longest_display_width(text_ctx);
+            (max_text_w + crate::select::SELECT_TRIGGER_CHROME_X).clamp(
+                crate::select::SELECT_MIN_WIDTH,
+                crate::select::SELECT_MAX_WIDTH,
+            )
+        };
         Vec2::new(
-            (measured.x + 40.0).max(self.rect.width()).max(140.0),
+            width,
             // Win11 的下拉框与输入框同高（32px），不是 34px。
             self.rect
                 .height()
@@ -7704,7 +7700,17 @@ impl UiWidget for crate::number_input::NumberInputDesc {
     }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        Vec2::new(self.rect.width().max(120.0), self.rect.height().max(32.0))
+        let width = if self.rect.width() > 0.0 {
+            self.rect.width()
+        } else {
+            crate::number_input::NUMBER_INPUT_DEFAULT_WIDTH
+        };
+        Vec2::new(
+            width,
+            self.rect
+                .height()
+                .max(unbound_theme::typography::geometry::INPUT_HEIGHT),
+        )
     }
 
     fn reduce(
@@ -7944,8 +7950,22 @@ impl UiWidget for crate::combobox::ComboboxDesc {
         crate::combobox::ComboboxState::new(self)
     }
 
-    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        Vec2::new(self.rect.width().max(180.0), self.rect.height().max(34.0))
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let width = if self.rect.width() > 0.0 {
+            self.rect.width()
+        } else {
+            let max_text_w = self.measure_longest_display_width(text_ctx);
+            (max_text_w + crate::combobox::COMBO_TRIGGER_CHROME_X).clamp(
+                crate::combobox::COMBO_MIN_WIDTH,
+                crate::combobox::COMBO_MAX_WIDTH,
+            )
+        };
+        Vec2::new(
+            width,
+            self.rect
+                .height()
+                .max(unbound_theme::typography::geometry::INPUT_HEIGHT),
+        )
     }
 
     fn reduce(
@@ -8016,12 +8036,7 @@ impl UiWidget for crate::combobox::ComboboxDesc {
                 txt
             }
         };
-        let text_r = Rect::new(
-            rect.origin.x + 10.0,
-            rect.origin.y + 2.0,
-            (rect.width() - 30.0).max(16.0),
-            (rect.height() - 4.0).max(16.0),
-        );
+        let text_r = desc.text_rect();
         let mut glyphs = text_ctx.shape_line_ellipsized(
             &display,
             text_r,
@@ -8039,7 +8054,9 @@ impl UiWidget for crate::combobox::ComboboxDesc {
                 .unwrap_or_else(|| {
                     Rect::new(0.0, 0.0, rect.max().x.max(1280.0), rect.max().y.max(800.0))
                 });
-            if let Some(popup_layout) = desc.compute_popup_layout(state, viewport) {
+            if let Some(popup_layout) =
+                desc.compute_popup_layout_with_text_ctx(state, viewport, text_ctx)
+            {
                 let popup = popup_layout.popup_rect;
                 let list_x = popup_layout.list_viewport.origin.x + 8.0;
                 let list_w = (popup_layout.list_viewport.width() - 16.0).max(16.0);
@@ -10530,14 +10547,11 @@ impl UiWidget for crate::copy_button::ReadOnlyInputDesc {
         crate::copy_button::ReadOnlyInputState::new(self.value.clone())
     }
 
-    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        let font_size = crate::text_input::TEXT_INPUT_FONT_SIZE;
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let width = if self.rect.width() > 0.0 {
             self.rect.width()
         } else {
-            let measured = text_ctx.measure_line(&self.value, font_size, 400);
-            let copy_pad = if self.show_copy_button { 44.0 } else { 20.0 };
-            (measured.x + copy_pad).max(180.0)
+            crate::copy_button::READ_ONLY_INPUT_DEFAULT_WIDTH
         };
         Vec2::new(
             width,

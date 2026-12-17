@@ -42,6 +42,7 @@ description: >-
   - **材质与两 Pass 合成（ADR-0069 / ADR-0085）**：所有浮层底板一律走 `SurfaceChrome::overlay`，统一响应 `SurfaceStyle::{Acrylic, Translucent, Solid, Flat}` 及高对比度/无透明自动降级；拖拽或缩放过渡帧通过 `SurfaceOverride` 跳过模糊 Pass。
   - **自适应高度、三档内边距与正交避让（ADR-0100 / ADR-0106 / ADR-0126）**：统一消费 `OverlayPaddingPreset::{None, Compact, Comfortable}` 与 `FlyoutSizing` 单帧自适应测量，严禁硬编码经验高度上限（`320/340/360/520dp`）或暴露旧非自适应定位原语；同层常驻悬浮面按需组合 `AvoidanceSession` 与 `IdleAutoHideController`（隐藏态零命中穿透）；入退场声明 `OverlayMotionKind` 并在 `reduced_motion = true` 下退化为 `0ms` 瞬切。
   - **模态、抽屉、键盘会话与可调尺寸作用域（ADR-0087 / ADR-0109 / ADR-0113 / ADR-0118）**：左右停靠抽屉必须收敛为 `StandardModal` 停靠变体；模态与抽屉强制执行 `FocusTrapLevel::Modal`、焦点归还、`EscapePolicy::{Dismiss, StrongModal}`、`DefaultActionPolicy::{None, Confirm, CancelSafe}`、自动 `BringIntoView` 与活动模态背景无障碍裁剪；可拖拽调尺寸浮层必须通过 `ResizableSpec` 显式声明 `UiStateScope`（严守框架零磁盘 I/O，ADR-0062）。
+- [ ] **全框架三类通用控件尺寸契约与四层宽度优先级（ADR-0142）**：严格遵守「外部布局显式宽 > 描述符显式宽 > 设置右侧槽位默认标准宽 > 控件通用内置策略」，显式窄宽绝不被 `intrinsic_size` 的 `.max()` 撑破；① **编辑/数值/只读容器型**（`TextInput` `200px`、`ReadOnlyInput` `220px`、`NumberInput` `120px`、`Slider` `160px`）严禁随值或输入动态缩放；② **离散选项型**（`Select`/`Combobox` 全量候选项真实文本测量 `FitLongestClamped [140, 260]`、统一 `32px` 高度、窄宽省略不压盖箭头、弹层宽度解耦并靠右向左延展防越界；`Switch` 取开/关标签最大宽）切换选项零抖动；③ **动作按钮型**（`Button`/`ToggleButton`/`SplitButton`）内容自适应 + 最小宽下限。
 - [ ] **24 态图元数恒定（Stable Shape）**：同一组件在（Idle / Hovered / Pressed）×（Unfocused / Focused）×（Enabled / Disabled）×（Unselected / Selected）共 24 种控制状态组合下，发射的图元数量必须恒定（仅改变 Token、透明度或几何坐标），确保增量 diff 零抖动。
 - [ ] **能力边界维度核对（溢出 / 截断 / 空态 / 键盘 / 贴边翻转，ADR-0031）**：
   - 在 `crates/unbound-widgets/src/canonical.rs` 为该 `WidgetCatalogId` 显式声明 `WidgetCapabilities`（无通配符穷举 `match`）；
@@ -63,6 +64,7 @@ description: >-
 | `tests/integration/navigation_view.rs` | 动画中间帧几何不变量（折叠/展开全程图标与指示条零跳变）及 Left 窗格溢出按需滚动条契约 | 已固化看守 |
 | `tests/integration/stable_shape.rs` | 全部 133 个目录组件（含 43 个自有独有控件）在 24 种 `ControlState` 组合下图元数量严格恒定 | 已固化看守 |
 | `tests/integration/pilot_geometry.rs` | 试点基准控件与标准输入行的 `32px` 高度、`4px` 圆角、`ToggleSwitch(Header)` `53px` 尺寸 | 已固化看守 |
+| `tests/integration/control_sizing_contract.rs` | 全框架三类通用控件族尺寸契约、四层宽度优先级、UTF-8 真实测宽、窄宽省略与弹层靠右防越界及 Zero Layout Shift 不变量（ADR-0142） | 已固化看守 |
 | `tests/integration/fluent_conformance.rs` | 43 个自有独有控件的分类与计数（43 个 `Exclusive`）、零硬编码颜色构造、生产代码圆角字面量仅允许 `0/4/8` | 已固化看守 |
 | `unbound-widgets` `overlay` 契约单测 + `unbound-app` `floating_surface_contract.rs` / `standard_dialogs_contract.rs` | `FloatingSurface` 非阻断（Tooltip 与兄弟滚轮共存）、`OverlayPaddingPreset`、`OverlayMotionKind` 减弱动效退化、`AvoidanceSession` / `IdleAutoHideController`、模态/抽屉 `EscapePolicy` 与 `DefaultActionPolicy` 契约 | 已固化看守 |
 | `scripts/check_overlay_hygiene.py` + `scripts/check_popup_adaptive_height.py` + `scripts/check_design_guide_sync.py` | 静态拦截遗留 `FLOATING_ACRYLIC_Z_BASE`、核心浮层材质旁路与弹窗经验高度上限，校验设计指南路由、链接与 `canonical.rs` 控件名实时同步 | 已固化看守 |

@@ -843,7 +843,7 @@ pub(super) fn render_appearance_module(
                                 );
                                 ctrls.unscoped(|u| {
                                     let slider = SliderDesc::new(
-                                        Rect::new(0.0, 0.0, 180.0, 32.0),
+                                        Rect::ZERO,
                                         "",
                                         fixed_width,
                                         MIN_TAB_FIXED_WIDTH,

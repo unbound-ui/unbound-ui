@@ -23,7 +23,7 @@ description: >-
 - [ ] **显式图标槽位与左缩进**：带前置图标时图标槽 `24×20px`（位图 `24×24px`）位于 `dx = 17px`，文案左缩进 **`59px`**；无图标纯文本卡片文案直接左对齐 **`17px`**（绝不为无图标行保留空白缩进）。
 - [ ] **折叠展开体单外框与 `1px` 接缝**：`SettingsExpander` 由外层单一容器承载唯一 `1px CARD_BORDER`、`[4, 4, 4, 4]` 圆角、`NodeFlags::CLIP` 裁剪与 `gap(0.0)`，内部头卡（`CARD_BG`）与展开体（`EXPANDER_CONTENT_BG`）不重复绘制各自四边 `1px` 外描边（彻底杜绝交界 `3px` 暗带）；严格维持头卡高 **`68px`**（含开关 `70px`）+ 头体交界唯一一条 **`1px` 全宽无缩进分隔线** + **`50px`** 标准子行（左缩进 **`59px`** 与头卡标题严格齐平）。
 - [ ] **多行卡片与展开体统一 `1px` 清晰硬边分隔线**：普通多行 `SettingsCard` 与 `SettingsExpander`（头体交界及子行间）一律统一消费 `Token::SETTINGS_CARD_DIVIDER` + `PrimType::Line` + `PrimFlags::NO_AA` 绘制全宽 `1px` 硬边分隔线（Dark 含不透明与 Mica 透明档位合成命中 `#1D1D1D`，Light 命中 `#E5E5E5`，HighContrast 保持高对比可见），在 `100% / 125% / 150% / 200%` 缩放及滚动/展开动画态下强制物理像素整数对齐与物理高度 `>= 1px` 锐利不发虚；通用非卡片分割线 `DividerDesc::rule()` 继续消费 `Token::DIVIDER`，不混用。
-- [ ] **右侧 `28px` 双基线对齐**：无尾随箭头的独立控件右缘距卡右 **`17px`**（`R = 1327`）；带尾随箭头（`32×32px`）的复合卡内联控件及展开子行控件统一左移 **`28px`** 至距卡右 **`45px`**（`R = 1299`），与箭头热区保留 **`4px`** 安全间隙且**无垂直分割线**。
+- [ ] **设置容器统一 `45px` 右对齐与右侧槽位语义标准宽（ADR-0142）**：进入 `SettingsPage` / `SettingsSection` / `SettingsCardGroup`（含 `reorderable`）作用域的 Standard 密度卡片（含普通 `SettingsCard`、`SettingsListItemCard`、`full_width_card`、折叠卡头与展开子行及 `drill_in_card`）右侧控件统一对齐距卡右 **`45px`**（`SETTINGS_TRAILING_EXPANDER_INSET`，与 `32×32px` 箭头热区保持 **`4px`** 安全间隙且无垂直分割线）；容器外独立设置卡保留 **`17px`**（`SETTINGS_TRAILING_INSET`），`Compact` 密度与 `< 440px` 窄屏回流保持 **`16px`**，特例通过 `SettingsTrailingAlignment` 显式覆写。设置右侧槽位未显式指定宽度的控件自动收敛至语义标准宽：`Select`/`Combobox` **`200px`**（`SETTINGS_SELECT_WIDTH`，触发器超宽省略不压盖箭头且弹层按最长实测项解耦并靠右向左延展防越界）、`Slider` **`180px`**（`SETTINGS_SLIDER_WIDTH`）、`TextInput` **`200px`**（`SETTINGS_INPUT_WIDTH`）、带文案 `Button` 最小宽 **`90px`**（`SETTINGS_BUTTON_MIN_WIDTH`）。
 - [ ] **折叠卡头悬停物理零扩缩**：悬停物理宽高变化严格 **`0×0px`**（`0ms` 瞬切）；深色模式感知的 `+2px` 是 `1px` 外描边由 `#1D1D1D` 点亮至 `#303030`（L/R/B）/ `#353535`（Top）的光学效果，展开箭头按钮无独立悬停底框。
 - [ ] **双主题亮度方向正确**：
   - 浅色中性控件：Hover 变暗、Pressed 更暗；浅色 `AccentButton` 反向（Hover/Pressed 变亮）。
@@ -118,7 +118,7 @@ description: >-
 
 ## 主题参考文档（按需深读）
 
-- [布局与几何度量（layout-metrics.md）](references/layout-metrics.md)：卡片尺寸、`3px/5px` 间距真相、分节节奏、右侧 `28px` 双基线、单外框展开体与 `1px` 硬边分隔线、设置侧栏 `12px` 对称边距与头部齐平及明暗色值总表。
+- [布局与几何度量（layout-metrics.md）](references/layout-metrics.md)：卡片尺寸、`3px/5px` 间距真相、分节节奏、设置容器统一 `45px` 右对齐（独立卡 `17px`）与右侧槽位标准宽阶梯、单外框展开体与 `1px` 硬边分隔线、设置侧栏 `12px` 对称边距与头部齐平及明暗色值总表。
 - [交互状态与微行为（interaction-states.md）](references/interaction-states.md)：浅/深双主题 `Rest -> Hover -> Pressed` 亮度矩阵、折叠卡头 `0×0px` 与描边点亮、祖先悬停冒泡、`ToggleSwitch` 几何与零裁剪。
 - [组件选型与反模式（component-patterns.md）](references/component-patterns.md)：6 类核心卡片模式、复合热区切分规则与禁用反模式清单。
 - [四层图标与槽位规范（iconography.md）](references/iconography.md)：全彩色 / 单色+状态徽章 / 单色线框 / 无图标决策矩阵、色值与精确槽位像素。

@@ -48,8 +48,8 @@ pub use unbound_app::settings::{
     ContentSection, SectionDensity, SectionStack, SettingsCard, SettingsCardDensity,
     SettingsCardGroup, SettingsCardIconPolicy, SettingsExpandableListItem, SettingsExpanderBody,
     SettingsHeroHeader, SettingsIconSlot, SettingsIconSlotWidget, SettingsListItemCard,
-    SettingsListToolbar, SettingsPage, SettingsSection, SettingsUpdateHero,
-    format_settings_metadata,
+    SettingsListToolbar, SettingsPage, SettingsSection, SettingsTrailingAlignment,
+    SettingsUpdateHero, format_settings_metadata,
 };
 pub use unbound_installer_bridge::{
     ARTIFACTS_PROTOCOL_VERSION, ArtifactOperationOutcome, ArtifactOperationResult,

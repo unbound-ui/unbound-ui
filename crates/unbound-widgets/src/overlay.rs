@@ -348,9 +348,16 @@ pub fn place_combo_popup(
     let min_y = viewport.origin.y + margin;
     let max_y = (viewport.max().y - height - margin).max(min_y);
     let min_x = viewport.origin.x + margin;
-    let max_x = (viewport.max().x - width - margin).max(min_x);
+    let safe_max_x = (viewport.max().x - margin).max(min_x);
+    let max_x = (safe_max_x - width).max(min_x);
+    // 弹层宽于触发器且向右延展会超出视口右安全边距时，优先右缘对齐触发器向左延展并受视口钳制。
+    let raw_x = if anchor.origin.x + width > safe_max_x {
+        anchor.max().x - width
+    } else {
+        anchor.origin.x
+    };
     Rect::new(
-        anchor.origin.x.clamp(min_x, max_x),
+        raw_x.clamp(min_x, max_x),
         y.clamp(min_y, max_y),
         width,
         height,

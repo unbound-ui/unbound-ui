@@ -17,6 +17,21 @@
 | **容器/浮层圆角（OverlayCornerRadius）** | `8.0 px` | `ContentDialog`、`Flyout`、`MenuFlyout`、`TeachingTip`、`FloatingSurface`、`Card`、`NodeGraph` 节点、`CommandPalette` |
 | **全圆胶囊圆角（Pill Radius）** | `height * 0.5` | `ToggleSwitch` 轨道（`20px` 高 → `10px` 圆角）、`Slider` 轨道与拇指、`PersonPicture` |
 
+### 1.1 全框架通用控件族三类尺寸契约与四层宽度优先级（ADR-0142）
+
+所有通用交互控件遵循严格自上而下的**四层宽度优先级**，且第 1/2 层显式窄宽绝不得被 `intrinsic_size` 的 `.max()` 撑破：
+
+1. **外部布局显式宽度**（`Dim::px` / `Dim::percent` / `flex_grow`）
+2. **描述符显式宽度**（`with_width` / `rect.width() > 0.0`）
+3. **设置卡片右侧槽位默认标准宽**（仅设置槽位作用域内：`Select`/`Combobox` `200px`、`Slider` `180px`、`TextInput` `200px`、`Button` `min 90px`）
+4. **控件通用内置尺寸策略**（`UiWidget::intrinsic_size`）
+
+| 控件类别 | 代表控件 | 默认宽高策略 | 零抖动与溢出契约 |
+| --- | --- | --- | --- |
+| **1. 编辑 / 数值 / 只读容器型** | `TextInput`、`ReadOnlyInput`、`NumberInput`、`Slider` | `TextInput`: `200 × 32 px`；`ReadOnlyInput`: `220 × 32 px`；`NumberInput`: `120 × 32 px`；`Slider`: `160 × 32 px`（带标签高 `44 px`） | 宽度严禁随当前值或输入文本动态变化（Zero Layout Shift）；超长文本走水平滚动或省略 |
+| **2. 离散选项型** | `Select`、`Combobox`、`Switch` | `Select` / `Combobox`：高 **`32 px`**（`INPUT_HEIGHT`），通用宽遍历全量选项+占位符真实文本测量 **`FitLongestClamped [140.0, 260.0]`**（严禁按 UTF-8 字节数或当前选中项缩放）；`Switch` 取 `max(on_label, off_label)` | 切换任意选项宽度变化 `0.0 px`；触发器窄宽省略（`…`）且预留箭头安全区；弹层宽独立计算 `max(trigger_w, longest_option_measured + chrome_x).min(viewport_safe_w)`，靠右触发向右越界时优先右缘对齐触发器向左延展 |
+| **3. 动作按钮型** | `Button`、`ToggleButton`、`SplitButton` | 高 **`32 px`**（`Sm` `28 px`），宽按内容自适应 + 最小宽下限（设置槽位带文案最小 `90 px`） | 由外部容器或设置槽位按需施加最小宽/固定宽约束 |
+
 ---
 
 ## 2. 表面层级与薄纱透明度规律（Surface & Veil Hierarchy）
@@ -106,6 +121,7 @@ Win11 Fluent 不使用多档死板的实色灰，而是通过**在后景（云�
 2. `Slider` 的固有高度由旧实现的 `28 px` 收敛到 `32 px`，避免被外部矩形掩盖。
 3. 参考截图对 `Button` 显式使用 `4 px` 圆角、`14 px` 字号与零投影，绕过展台预览构造器的 `6 px` 网页风格圆角。
 4. `ToggleSwitch` 的 Header 排版高度为 `53 px`，并非 `32 px` 单行——差分器必须按 `explicitWidth/Height` 判定其固有尺寸，而不能套用标准输入行高。
+5. `ComboboxDesc` 的默认固有高度已按 `ADR-0142` 由旧实现的 `34 px` 收敛至 `INPUT_HEIGHT (32 px)`，与 `Select`、`TextInput`、`NumberInput`、`ReadOnlyInput` 完全对齐。
 
 ---
 

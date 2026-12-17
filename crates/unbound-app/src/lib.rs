@@ -440,8 +440,9 @@ pub use settings::{
     SectionStack, SettingsCard, SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy,
     SettingsExpandableListItem, SettingsExpanderBody, SettingsHeroHeader, SettingsIconSlot,
     SettingsIconSlotWidget, SettingsListItemCard, SettingsListToolbar, SettingsPage,
-    SettingsSection, SettingsUpdateHero, format_settings_metadata, overflow_menu_item_key,
-    overflow_menu_popup_key, reduce_reorderable_list_event, select_option_key, select_popup_key,
+    SettingsSection, SettingsTrailingAlignment, SettingsUpdateHero, format_settings_metadata,
+    overflow_menu_item_key, overflow_menu_popup_key, reduce_reorderable_list_event,
+    select_option_key, select_popup_key,
 };
 pub use snapshot_cache_pool::{
     ActiveCaptureInput, ActivePreviewCaptureConfig, ActivePreviewCaptureScheduler,
@@ -740,6 +741,40 @@ pub fn combine_widget_zoom(local_zoom: f32, font_scale: f32) -> f32 {
 }
 
 /// 将七类文本/代码/富文本控件的局部 `zoom` 与全局 `font_scale` 按乘积叠加，返回归一化后的有效缩放倍率。
+/// 在设置卡片右侧控件槽位作用域内，为未显式指定宽度的控件注入设置槽位语义标准宽（ADR-0142）。
+///
+/// 仅当外部布局未显式指定宽度（`desc.width == Auto && desc.flex_grow <= 0.0`）且描述符自身
+/// 未指定宽度（`rect.width() <= 0.0`）时生效；严禁覆盖外部显式宽或描述符显式宽。
+fn apply_settings_trailing_slot_width(widget: &mut dyn Any, desc: &mut RawNodeDesc) {
+    use unbound_theme::typography::geometry as geo;
+
+    if let Some(select) = widget.downcast_mut::<unbound_widgets::SelectDesc>() {
+        if select.rect.width() <= 0.0 {
+            select.rect.size.x = geo::SETTINGS_SELECT_WIDTH;
+        }
+    } else if let Some(combo) = widget.downcast_mut::<unbound_widgets::ComboboxDesc>() {
+        if combo.rect.width() <= 0.0 {
+            combo.rect.size.x = geo::SETTINGS_SELECT_WIDTH;
+        }
+    } else if let Some(input) = widget.downcast_mut::<unbound_widgets::TextInputDesc>() {
+        if input.rect.width() <= 0.0 {
+            input.rect.size.x = geo::SETTINGS_INPUT_WIDTH;
+        }
+    } else if let Some(slider) = widget.downcast_mut::<unbound_widgets::SliderDesc>() {
+        if slider.orientation == unbound_widgets::Orientation::Horizontal
+            && slider.rect.width() <= 0.0
+        {
+            slider.rect.size.x = geo::SETTINGS_SLIDER_WIDTH;
+        }
+    } else if let Some(btn) = widget.downcast_mut::<unbound_widgets::ButtonDesc>()
+        && !btn.label.is_empty()
+        && btn.rect.width() <= 0.0
+        && desc.min_width.unit == unbound_abi::DimUnit::Auto as u8
+    {
+        desc.min_width = Dim::px(geo::SETTINGS_BUTTON_MIN_WIDTH);
+    }
+}
+
 fn apply_global_font_scale_to_widget(any: &mut dyn Any, font_scale: f32) -> Option<f32> {
     let scale_active = font_scale.is_finite() && (font_scale - 1.0).abs() > 1e-4;
     if let Some(d) = any.downcast_mut::<unbound_widgets::CodeEditorDesc>() {
@@ -7528,6 +7563,12 @@ pub struct ViewBuilder<'a> {
     /// `Some((overlay_key, primary_seen))` 表示正在构建该浮层子树，第 2 个起 `ButtonVariant::Primary`
     /// 将在运行时自动降级为 `ButtonVariant::Secondary` 并输出 debug 诊断日志。
     overlay_primary_cta_scope: Option<(u64, bool)>,
+    /// 当前是否位于设置布局容器（`SettingsPage` / `SettingsSection` / `SettingsCardGroup` 含 `reorderable`）作用域内的嵌套深度。
+    settings_container_depth: u16,
+    /// 当前作用域的设置卡片右侧对齐覆写策略（默认 [`SettingsTrailingAlignment::Inherit`]）。
+    settings_trailing_alignment_override: SettingsTrailingAlignment,
+    /// 当前是否处于设置卡片右侧控件槽位作用域内（仅对未设显式宽的控件注入设置槽位语义标准宽）。
+    in_settings_trailing_slot: bool,
     /// 本帧通过 `tooltip_for` / `tooltip_for_with` 声明的托管工具提示锚点表：`anchor_key -> delay_ms`。
     managed_tooltip_anchors: &'a mut FxHashMap<u64, u64>,
     /// 本帧处于激活显示态的托管工具提示锚点键（未激活时 `tooltip_for_with` 闭包不求值）。
@@ -9190,6 +9231,9 @@ impl<'a> ViewBuilder<'a> {
         let saved_key_scope = self.key_scope;
         let saved_in_tooltip = self.in_tooltip_overlay;
         let saved_overlay_cta_scope = self.overlay_primary_cta_scope;
+        let saved_settings_container_depth = self.settings_container_depth;
+        let saved_settings_trailing_alignment = self.settings_trailing_alignment_override;
+        let saved_in_settings_trailing_slot = self.in_settings_trailing_slot;
         let saved_pending_len = self.pending.len();
         let saved_ephemeral_len = self.ephemeral_nodes.len();
         let saved_parent_children_len = self
@@ -9216,6 +9260,9 @@ impl<'a> ViewBuilder<'a> {
                 self.key_scope = saved_key_scope;
                 self.in_tooltip_overlay = saved_in_tooltip;
                 self.overlay_primary_cta_scope = saved_overlay_cta_scope;
+                self.settings_container_depth = saved_settings_container_depth;
+                self.settings_trailing_alignment_override = saved_settings_trailing_alignment;
+                self.in_settings_trailing_slot = saved_in_settings_trailing_slot;
                 self.pending.truncate(saved_pending_len);
                 self.ephemeral_nodes.truncate(saved_ephemeral_len);
                 self.overlay_pending_ranges
@@ -9804,6 +9851,73 @@ impl<'a> ViewBuilder<'a> {
         self.add_with_layout(key, desc, widget)
     }
 
+    /// 在设置布局容器作用域内执行构建闭包（自动启用容器内 `45.0px` 统一右侧对齐，离开作用域自动恢复）。
+    pub(crate) fn with_settings_container_scope<R>(
+        &mut self,
+        build: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.settings_container_depth = self.settings_container_depth.saturating_add(1);
+        let out = build(self);
+        self.settings_container_depth = self.settings_container_depth.saturating_sub(1);
+        out
+    }
+
+    /// 切换当前是否处于设置卡片右侧控件槽位作用域（用于注入语义标准宽，并在全宽槽位显式关闭）。
+    pub(crate) fn with_settings_trailing_slot<R>(
+        &mut self,
+        active: bool,
+        build: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let prev = self.in_settings_trailing_slot;
+        self.in_settings_trailing_slot = active;
+        let out = build(self);
+        self.in_settings_trailing_slot = prev;
+        out
+    }
+
+    /// 在当前子树作用域内显式覆写设置卡片右侧对齐策略（默认 [`SettingsTrailingAlignment::Inherit`]）。
+    pub fn with_settings_trailing_alignment<R>(
+        &mut self,
+        alignment: SettingsTrailingAlignment,
+        build: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let prev = self.settings_trailing_alignment_override;
+        self.settings_trailing_alignment_override = alignment;
+        let out = build(self);
+        self.settings_trailing_alignment_override = prev;
+        out
+    }
+
+    /// 当前是否处于设置布局容器（`SettingsPage` / `SettingsSection` / `SettingsCardGroup` 含 `reorderable`）作用域内。
+    #[must_use]
+    pub fn in_settings_container(&self) -> bool {
+        self.settings_container_depth > 0
+    }
+
+    /// 解析当前作用域下 `Standard` 密度宽屏设置卡片应采用的右侧内边距（`45.0` 或 `17.0`）。
+    #[must_use]
+    pub fn resolved_settings_trailing_inset(
+        &self,
+        local_override: SettingsTrailingAlignment,
+    ) -> f32 {
+        use unbound_theme::typography::geometry as geo;
+        let effective = match local_override {
+            SettingsTrailingAlignment::Inherit => self.settings_trailing_alignment_override,
+            explicit => explicit,
+        };
+        match effective {
+            SettingsTrailingAlignment::Unified45 => geo::SETTINGS_TRAILING_EXPANDER_INSET,
+            SettingsTrailingAlignment::Standalone17 => geo::SETTINGS_TRAILING_INSET,
+            SettingsTrailingAlignment::Inherit => {
+                if self.settings_container_depth > 0 {
+                    geo::SETTINGS_TRAILING_EXPANDER_INSET
+                } else {
+                    geo::SETTINGS_TRAILING_INSET
+                }
+            }
+        }
+    }
+
     /// 添加任意带自定义布局约束的声明式 [`UiWidget`]。
     #[track_caller]
     pub fn add_with_layout<W: unbound_widgets::UiWidget + 'static>(
@@ -9813,6 +9927,11 @@ impl<'a> ViewBuilder<'a> {
         mut widget: W,
     ) -> NodeId {
         desc.key = key;
+        let has_external_explicit_width =
+            desc.width.unit != unbound_abi::DimUnit::Auto as u8 || desc.flex_grow > 0.0;
+        if self.in_settings_trailing_slot && !has_external_explicit_width {
+            apply_settings_trailing_slot_width(&mut widget as &mut dyn Any, &mut desc);
+        }
         let effective_zoom =
             apply_global_font_scale_to_widget(&mut widget as &mut dyn Any, self.ctx.font_scale());
         let (effective_key, node) = self.reconcile_node(key, desc, core::panic::Location::caller());
@@ -9973,30 +10092,32 @@ impl<'a> ViewBuilder<'a> {
         row_desc.min_width = Dim::px(0.0);
         row_desc.flex_shrink = 1.0;
         self.container(container_key, row_desc, |stepper| {
-            stepper.button_action(
-                dec_key,
-                ButtonDesc::label("-")
-                    .variant(unbound_widgets::ButtonVariant::Secondary)
-                    .size(unbound_widgets::ButtonSize::Sm),
-                on_dec,
-            );
-            stepper.text_input_sized(input_key, input_desc, input_width_px);
-            stepper.button_action(
-                inc_key,
-                ButtonDesc::label("+")
-                    .variant(unbound_widgets::ButtonVariant::Secondary)
-                    .size(unbound_widgets::ButtonSize::Sm),
-                on_inc,
-            );
-            if let Some(u) = unit
-                && !u.is_empty()
-            {
-                stepper.text_muted(
-                    mix_key(input_key, 0x4e75_0002),
-                    u,
-                    unbound_theme::typography::font_size::CAPTION,
+            stepper.with_settings_trailing_slot(false, |stepper| {
+                stepper.button_action(
+                    dec_key,
+                    ButtonDesc::label("-")
+                        .variant(unbound_widgets::ButtonVariant::Secondary)
+                        .size(unbound_widgets::ButtonSize::Sm),
+                    on_dec,
                 );
-            }
+                stepper.text_input_sized(input_key, input_desc, input_width_px);
+                stepper.button_action(
+                    inc_key,
+                    ButtonDesc::label("+")
+                        .variant(unbound_widgets::ButtonVariant::Secondary)
+                        .size(unbound_widgets::ButtonSize::Sm),
+                    on_inc,
+                );
+                if let Some(u) = unit
+                    && !u.is_empty()
+                {
+                    stepper.text_muted(
+                        mix_key(input_key, 0x4e75_0002),
+                        u,
+                        unbound_theme::typography::font_size::CAPTION,
+                    );
+                }
+            });
         })
     }
 
@@ -16959,14 +17080,19 @@ impl<'a> ViewBuilder<'a> {
             if !is_open {
                 continue;
             }
-            let current_selected = self
+            let select_state = self
                 .widget_state
                 .borrow()
                 .get::<unbound_widgets::SelectState>(select_key)
-                .and_then(|st| st.selected);
+                .cloned()
+                .unwrap_or_default();
+            let current_selected = select_state.selected;
             let anchor = self
                 .widget_rect(select_key)
                 .unwrap_or(Rect::new(0.0, 0.0, 160.0, 32.0));
+            let viewport_rect = Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y);
+            let mut anchored_desc = desc.clone();
+            anchored_desc.rect = anchor;
             let scale = if self.ctx.effective_scale.is_finite() && self.ctx.effective_scale > 0.0 {
                 self.ctx.effective_scale
             } else {
@@ -16977,38 +17103,38 @@ impl<'a> ViewBuilder<'a> {
             } else {
                 1.0
             };
-            let mut option_style = TextStyle::sized(14.0 * font_scale * scale);
-            option_style.weight = 400;
-            let measured_max_w = desc
-                .options
-                .iter()
-                .map(|opt| self.text_engine.shape(opt, &option_style).width / scale)
-                .fold(0.0_f32, f32::max);
-            let horizontal_pad = (unbound_widgets::select::SELECT_HIGHLIGHT_INSET_X
-                + unbound_widgets::select::SELECT_TEXT_INSET)
-                * 2.0
-                + 8.0;
-            let desired_width = anchor
-                .width()
-                .max(120.0)
-                .max(measured_max_w.ceil() + horizontal_pad);
-            let max_viewport_w =
-                (self.ctx.viewport.x - 2.0 * unbound_widgets::select::SELECT_POPUP_MARGIN).max(0.0);
-            let width = if max_viewport_w > 0.0 {
-                desired_width.min(max_viewport_w)
-            } else {
-                desired_width
+            let measured_max_w = {
+                let mut text_ctx = unbound_widgets::TextCtx {
+                    engine: self.text_engine,
+                    cache: self.glyph_cache,
+                    atlas_clock: self.atlas_clock,
+                    raster_scale: scale,
+                    caret_blink_visible: true,
+                };
+                if (font_scale - 1.0).abs() > f32::EPSILON {
+                    let mut option_style = TextStyle::sized(14.0 * font_scale * scale);
+                    option_style.weight = 400;
+                    anchored_desc
+                        .options
+                        .iter()
+                        .map(|opt| text_ctx.engine.shape(opt, &option_style).width / scale)
+                        .fold(0.0_f32, f32::max)
+                } else {
+                    anchored_desc.measure_longest_option_width(&mut text_ctx)
+                }
             };
+            let width = anchored_desc.resolved_popup_width(measured_max_w, viewport_rect);
             let total_content_height =
                 desc.options.len() as f32 * unbound_widgets::select::SELECT_ROW_HEIGHT;
             let min_height =
                 (unbound_widgets::select::SELECT_ROW_HEIGHT * 3.0).min(total_content_height);
+            let preferred_placement = anchored_desc.popup_placement_for_width(width, viewport_rect);
             let placed_popup = unbound_widgets::place_adaptive_popup(
                 anchor,
                 Vec2::new(width, total_content_height),
                 Vec2::new(width, min_height),
-                Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y),
-                unbound_widgets::Placement::BottomStart,
+                viewport_rect,
+                preferred_placement,
                 unbound_widgets::select::SELECT_POPUP_MARGIN,
             );
             let placed = placed_popup.rect;
@@ -27736,6 +27862,9 @@ impl<A: Application> AppRuntime<A> {
                 workspace_pending_ranges: &mut workspace_pending_ranges,
                 in_tooltip_overlay: false,
                 overlay_primary_cta_scope: None,
+                settings_container_depth: 0,
+                settings_trailing_alignment_override: SettingsTrailingAlignment::Inherit,
+                in_settings_trailing_slot: false,
                 managed_tooltip_anchors: &mut self.managed_tooltip.registered_anchors,
                 active_managed_tooltip_anchor,
                 command_registry: &self.command_registry,
