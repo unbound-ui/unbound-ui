@@ -869,6 +869,21 @@ fn tab_hover_preview_card_tiers_and_l2_static_sdr_resolution() {
         l1_payload.image_linear_source(),
         "L1 hardware sRGB snapshot must set IMAGE_FLAG_LINEAR_SOURCE"
     );
+    let l1_mr = l1_layout.media_rect.expect("L1 media_rect");
+    assert!(
+        ((l1_mr.size.x / l1_mr.size.y) - (480.0 / 300.0)).abs() < 1e-3,
+        "L1 preview media_rect must preserve 480x300 aspect ratio"
+    );
+    assert!(
+        !l1_ov.primitives.iter().any(|p| {
+            p.prim_type() != PrimType::Image
+                && (p.local_pos[0] - l1_mr.origin.x).abs() < 0.5
+                && (p.local_pos[1] - l1_mr.origin.y).abs() < 0.5
+                && (p.size[0] - l1_mr.size.x).abs() < 0.5
+                && (p.size[1] - l1_mr.size.y).abs() < 0.5
+        }),
+        "L1 preview media_rect must not emit inner stroke primitive"
+    );
 
     // L2（静态标准 SDR -> linear_source=false）
     let l2_desc =

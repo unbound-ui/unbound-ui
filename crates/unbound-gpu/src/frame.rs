@@ -4568,7 +4568,7 @@ impl Renderer {
 
     /// 若存在待执行的主帧后 ROI 捕获请求，在当前命令缓冲区末尾录制 GPU-to-GPU 线性 Blit 降采样。
     ///
-    /// * 目标物理尺寸严格封顶 `<= 512×320` 且保持源 ROI 纵横比；
+    /// * 目标物理尺寸严格封顶 `<= 768×768` 且保持源 ROI 纵横比；
     /// * 当源 ROI 宽或高大于目标尺寸 `2×` 时自动执行两步线性 Blit 抑制细线与文字混叠，
     ///   中间过渡纹理通过持久 `roi_mid_scratch` 单队列复用（仅在尺寸变更或
     ///   [`Self::purge_snapshot_recycle_pool`] 时按 `frames_in_flight` 延迟销毁）；
@@ -14267,18 +14267,18 @@ mod tests {
     }
 
     #[test]
-    fn post_frame_roi_gpu_blit_captures_roi_caps_512x320_and_triggers_two_step() {
+    fn post_frame_roi_gpu_blit_captures_roi_caps_768x768_and_triggers_two_step() {
         let _guard = crate::device::gpu_test_guard();
         let Some(gpu) = crate::device::try_headless_gpu(64 << 20, 64 << 20) else {
             return;
         };
         let shared = Arc::new(gpu);
-        let mut main_r = Renderer::new_shared(Arc::clone(&shared), 1280, 800).expect("main");
-        let mut sample_r = Renderer::new_shared(Arc::clone(&shared), 512, 320).expect("sample");
+        let mut main_r = Renderer::new_shared(Arc::clone(&shared), 1680, 1050).expect("main");
+        let mut sample_r = Renderer::new_shared(Arc::clone(&shared), 768, 480).expect("sample");
         main_r.clear_color = [0.0, 0.0, 0.0, 1.0];
         sample_r.clear_color = [0.0, 0.0, 0.0, 1.0];
 
-        // 主帧右侧 ROI [80, 50, 1200, 750] 绘制深灰标定色 #2B2B2B，左侧留红以检验裁切边界。
+        // 主帧右侧 ROI [80, 50, 1600, 1000] 绘制深灰标定色 #2B2B2B，左侧留红以检验裁切边界。
         let payloads = [
             GpuPayload::gradient_linear_rgba(
                 [0.0, 0.0],
@@ -14299,7 +14299,7 @@ mod tests {
             GpuPrimitiveInstance {
                 chunk_id: [0, 0],
                 local_pos: [0.0, 0.0],
-                size: [80.0, 800.0],
+                size: [80.0, 1050.0],
                 corner_radii: [0; 4],
                 border_width: 0,
                 shadow_blur: 0,
@@ -14319,7 +14319,7 @@ mod tests {
             GpuPrimitiveInstance {
                 chunk_id: [0, 0],
                 local_pos: [80.0, 50.0],
-                size: [1200.0, 750.0],
+                size: [1600.0, 1000.0],
                 corner_radii: [0; 4],
                 border_width: 0,
                 shadow_blur: 0,
@@ -14338,13 +14338,13 @@ mod tests {
         ];
         let main_scene = SceneUpload {
             payloads: &payloads,
-            ..scene_at(&prims, &[], 1, (1280.0, 800.0))
+            ..scene_at(&prims, &[], 1, (1680.0, 1050.0))
         };
 
-        // 1. 大于 2x 目标尺寸：必须封顶 512x320 且启用两步线性 Blit。
+        // 1. 大于 2x 目标尺寸：必须封顶 768x480（768x768 包络内保比）且启用两步线性 Blit。
         main_r.request_post_frame_roi_capture(
             crate::snapshot::PostFrameRoiCaptureRequest::from_physical_rect(
-                [80, 50, 1200, 750],
+                [80, 50, 1600, 1000],
                 1.0,
             ),
         );
@@ -14353,8 +14353,8 @@ mod tests {
             .take_post_frame_roi_capture()
             .expect("post-frame ROI capture must complete");
         assert!(captured.used_two_step_blit);
-        assert_eq!(captured.texture.physical_size(), (512, 320));
-        assert_eq!(captured.clamped_roi_physical, [80, 50, 1200, 750]);
+        assert_eq!(captured.texture.physical_size(), (768, 480));
+        assert_eq!(captured.clamped_roi_physical, [80, 50, 1600, 1000]);
 
         // 等待主帧与两步 Blit 在共享队列上彻底完成，避免跨 Renderer 并发改写 Bindless 描述符集。
         shared.wait_idle();
@@ -14373,7 +14373,7 @@ mod tests {
         let sample_prims = [GpuPrimitiveInstance {
             chunk_id: [0, 0],
             local_pos: [0.0, 0.0],
-            size: [512.0, 320.0],
+            size: [768.0, 480.0],
             corner_radii: [0; 4],
             border_width: 0,
             shadow_blur: 0,
@@ -14391,11 +14391,11 @@ mod tests {
         }];
         let sample_scene = SceneUpload {
             payloads: &sample_payloads,
-            ..scene_at(&sample_prims, &[], 1, (512.0, 320.0))
+            ..scene_at(&sample_prims, &[], 1, (768.0, 480.0))
         };
         sample_r.render(&sample_scene).expect("render ROI sample");
         let px = sample_r.read_pixels().expect("read ROI sample");
-        let center = &px[(160 * 512 + 256) * 4..(160 * 512 + 256) * 4 + 4];
+        let center = &px[(240 * 768 + 384) * 4..(240 * 768 + 384) * 4 + 4];
         for ch in 0..3 {
             let diff = i32::from(center[ch]).abs_diff(0x2B);
             assert!(

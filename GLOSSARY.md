@@ -1936,7 +1936,7 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 *避免使用*：每次实时刷新都重新分配并销毁 GPU 纹理、或绕过围栏直接复用仍在飞的纹理
 
 **主帧后 ROI GPU Blit 快照（Post-Frame ROI GPU Blit Snapshot）**：
-在主帧最终合成 Color Attachment 提交后，按目标内容区 ROI 直接执行 GPU-to-GPU 线性降采样 Blit（物理尺寸硬封顶 `<= 512×320`，`> 2×` 缩放自动两步线性降采样）生成的 `SharedSnapshotTexture`；全程零二次布局、零 `app.view()` 重入、零 CPU 像素回读，天然覆盖 `Canvas`、`CustomViewport` 与滚动态，并由 `AssetHub` 全局透传 `IMAGE_FLAG_LINEAR_SOURCE` 消除硬件 sRGB 二次伽马压暗。
+在主帧最终合成 Color Attachment 提交后，按目标内容区 ROI 直接执行 GPU-to-GPU 线性降采样 Blit（物理尺寸硬封顶 `<= 768×768`，`> 2×` 缩放自动两步线性降采样）生成的 `SharedSnapshotTexture`；全程零二次布局、零 `app.view()` 重入、零 CPU 像素回读，天然覆盖 `Canvas`、`CustomViewport` 与滚动态，并由 `AssetHub` 全局透传 `IMAGE_FLAG_LINEAR_SOURCE` 消除硬件 sRGB 二次伽马压暗。
 *避免使用*：重新引入离屏 `ViewBuilder` 沙盒重绘、对主帧执行 GPU→CPU 回读再上传、或按整页物理分辨率分配预览纹理
 
 **跨窗共享托管快照缓存池（`SnapshotCachePool`）**：
@@ -1952,7 +1952,7 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 *避免使用*：在业务页面散落手写悬停计时器、未绑定关闭按钮子节点导致悬停闪烁、或复刻单态 Tooltip 逻辑丢失移入卡片保活
 
 **声明式标签悬停预览卡片（`TabHoverPreviewCardDesc` / `TabPreviewMedia`）**：
-严格经 `SurfaceChrome::overlay` 与非阻断 `OverlaySurface::floating_chrome` 渲染的声明式预览卡片控件（受 `scripts/check_overlay_hygiene.py` 静态门禁守卫），自动响应四档 `SurfaceStyle` 与 `reduced_motion` 零延迟瞬切契约；内置 **L1 主帧热快照 → L2 静态 SDR 外部纹理零拷贝 → L3 结构化元数据兜底卡（图标 + 标题 + 摘要）**三层自动退化，结构性杜绝纹理缺失或 `Pending` 态呈现纯黑占位块，并经 `TabPreviewHostMode::FloatingHostOverflow` 与 `GhostPurpose::PreviewPopup` 预留池化原生透明溢出浮窗扩展口。
+默认宽 `360.0dp`、严格经 `SurfaceChrome::overlay` 与非阻断 `OverlaySurface::hover_preview` 渲染的声明式预览卡片控件（受 `scripts/check_overlay_hygiene.py` 静态门禁守卫），依据纹理真实 `physical_size` 经 `place_adaptive_popup` 自适应高度并在高度受限时执行槽内严格 `contain` 居中（无固定高度上限、无预览图内描边、保留 `4.0dp` 内圆角），自动响应四档 `SurfaceStyle` 与 `reduced_motion` 零延迟瞬切契约；内置 **L1 主帧热快照 → L2 静态 SDR 外部纹理零拷贝 → L3 结构化元数据兜底卡（图标 + 标题 + 摘要）**三层自动退化，结构性杜绝纹理缺失或 `Pending` 态呈现纯黑占位块，并经 `TabPreviewHostMode::FloatingHostOverflow` 与 `GhostPurpose::PreviewPopup` 预留池化原生透明溢出浮窗扩展口。
 *避免使用*：手写 `Token::OVERLAY_BG`/`Token::SURFACE_RAISED` 或独立 `BackdropRequest`、在纹理未就绪时渲染黑色占位框
 
 ## 瞬态弹层与下拉菜单滑出入场动效（ADR-0123 / ADR-0126 / Spec #1896）

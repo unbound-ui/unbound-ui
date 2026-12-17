@@ -47,10 +47,10 @@ pub const TAB_HOVER_PREVIEW_WARMUP_MS: f32 = 300.0;
 pub const TAB_HOVER_PREVIEW_BRIDGE_GRACE_MS: f32 = 180.0;
 
 /// 预览卡片默认宽度（逻辑像素）。
-pub const TAB_PREVIEW_CARD_WIDTH: f32 = 248.0;
+pub const TAB_PREVIEW_CARD_WIDTH: f32 = 360.0;
 
-/// 预览卡片图像槽默认高度（逻辑像素，对应 224×126 16:9 清晰比例）。
-pub const TAB_PREVIEW_CARD_IMAGE_HEIGHT: f32 = 126.0;
+/// 预览图像槽安全退化最小边长阈值（逻辑像素；低于该阈值时跳过图像槽避免碎条）。
+const TAB_PREVIEW_MIN_MEDIA_EXTENT: f32 = 16.0;
 
 /// 预览卡片默认圆角半径（逻辑像素，对齐 WinUI `OverlayCornerRadius = 8`）。
 pub const TAB_PREVIEW_CARD_RADIUS: f32 = 8.0;
@@ -599,7 +599,7 @@ pub enum TabPreviewMedia {
     WarmSnapshot {
         /// Bindless 外部纹理槽位号。
         slot: u32,
-        /// 物理像素尺寸 `[width, height]`（`<= 512×320`）。
+        /// 物理像素尺寸 `[width, height]`（`<= 768×768`）。
         physical_size: [u32; 2],
         /// 是否为硬件 sRGB 纹理并透传 `IMAGE_FLAG_LINEAR_SOURCE`（默认 `true`）。
         linear_source: bool,
@@ -718,10 +718,8 @@ pub struct TabHoverPreviewCardDesc {
     pub viewport: Rect,
     /// 首选停靠方向（横向标签栏默认 `BottomStart`，垂直标签栏推荐 `RightStart`）。
     pub placement: Placement,
-    /// 卡片宽度（逻辑像素，默认 `248.0`）。
+    /// 卡片宽度（逻辑像素，默认 `360.0`）。
     pub width: f32,
-    /// 预览图像槽高度（逻辑像素，默认 `126.0`；仅在 L1/L2 有效纹理时启用）。
-    pub image_height: f32,
     /// 标签主标题。
     pub title: String,
     /// 可选副标题、路径或实时摘要文案。
@@ -755,7 +753,6 @@ impl TabHoverPreviewCardDesc {
             viewport,
             placement: Placement::BottomStart,
             width: TAB_PREVIEW_CARD_WIDTH,
-            image_height: TAB_PREVIEW_CARD_IMAGE_HEIGHT,
             title: title.into(),
             subtitle: None,
             badge: None,
@@ -781,13 +778,6 @@ impl TabHoverPreviewCardDesc {
     #[must_use]
     pub fn with_width(mut self, width: f32) -> Self {
         self.width = width.max(180.0);
-        self
-    }
-
-    /// 设置预览图像槽高度（逻辑像素，自动保底 `>= 72.0`）。
-    #[must_use]
-    pub fn with_image_height(mut self, height: f32) -> Self {
-        self.image_height = height.max(72.0);
         self
     }
 
@@ -864,14 +854,12 @@ impl TabHoverPreviewCardDesc {
         OverlayEntry::hover_preview(overlay_node, anchor_node, self.layout().outer_rect)
     }
 
-    /// 计算当前卡片的布局几何（含自适应防溢出定位与 L1/L2/L3 呈现层级）。
+    /// 计算当前卡片的布局几何（含真实比例自适应高度、视口防溢出定位与 L1/L2/L3 呈现层级）。
     #[must_use]
     pub fn layout(&self) -> TabHoverPreviewCardLayout {
         let effective_tier = self.media.effective_tier();
-        let has_media = matches!(
-            effective_tier,
-            TabPreviewTier::L1WarmSnapshot | TabPreviewTier::L2StaticSdr
-        );
+        let ready_media = self.media.ready_texture();
+        let has_media = ready_media.is_some();
         let pad = TAB_PREVIEW_CARD_PADDING;
         let width = self.width.max(180.0);
         let header_h = if has_media {
@@ -882,12 +870,14 @@ impl TabHoverPreviewCardDesc {
             32.0
         };
         let media_gap = if has_media { 8.0 } else { 0.0 };
-        let media_h = if has_media {
-            self.image_height.max(72.0)
-        } else {
-            0.0
+        let natural_inner_w = (width - pad * 2.0).max(0.0);
+        let natural_mh = match ready_media {
+            Some((_, [phys_w, phys_h], _)) if phys_w > 0 && phys_h > 0 => {
+                natural_inner_w * (phys_h as f32 / phys_w as f32)
+            }
+            _ => 0.0,
         };
-        let natural_h = pad * 2.0 + header_h + media_gap + media_h;
+        let natural_h = pad * 2.0 + header_h + media_gap + natural_mh;
         let natural_size = Vec2::new(width, natural_h);
         let min_size = Vec2::new(width.min(180.0), natural_h.min(64.0));
 
@@ -966,16 +956,30 @@ impl TabHoverPreviewCardDesc {
             None
         };
 
-        let media_rect = if has_media {
-            let my = header_rect.max().y + media_gap;
-            let mh = (outer.max().y - pad - my).max(0.0);
-            if inner_w > 0.0 && mh > 0.0 {
-                Some(Rect::new(outer.origin.x + pad, my, inner_w, mh))
-            } else {
-                None
+        let media_rect = match ready_media {
+            Some((_, [phys_w, phys_h], _)) if phys_w > 0 && phys_h > 0 => {
+                let my = header_rect.max().y + media_gap;
+                let avail_mh = (outer.max().y - pad - my).max(0.0);
+                let aspect = phys_w as f32 / phys_h as f32;
+                let slot_natural_mh = inner_w / aspect;
+                let (fitted_w, fitted_h) = if avail_mh >= slot_natural_mh {
+                    (inner_w, slot_natural_mh)
+                } else {
+                    let fw = (avail_mh * aspect).min(inner_w);
+                    let fh = (fw / aspect).min(avail_mh);
+                    (fw, fh)
+                };
+                if avail_mh >= TAB_PREVIEW_MIN_MEDIA_EXTENT
+                    && fitted_w >= TAB_PREVIEW_MIN_MEDIA_EXTENT
+                    && fitted_h > 0.0
+                {
+                    let mx = outer.origin.x + pad + (inner_w - fitted_w) * 0.5;
+                    Some(Rect::new(mx, my, fitted_w, fitted_h))
+                } else {
+                    None
+                }
             }
-        } else {
-            None
+            _ => None,
         };
 
         TabHoverPreviewCardLayout {
@@ -1184,17 +1188,6 @@ pub fn emit_tab_hover_preview_card(
         .with_image_linear_source(linear_source);
         overlay.payloads.push(payload);
         overlay.primitives.push(img_prim);
-
-        // 细描边框，提升深/浅色预览图边界清晰度。
-        overlay.primitives.push(outlined(
-            media_rect,
-            TAB_PREVIEW_MEDIA_RADIUS,
-            Token::NONE,
-            Token::CONTROL_STROKE,
-            1.0,
-            0.0,
-            3,
-        ));
     }
 
     // 非阻断浮层命中热区：仅用于 Interactive Bridge 指针悬停保活，不抢焦点。
@@ -1436,6 +1429,259 @@ mod tests {
         assert!(
             out.overlays[0].hits.iter().any(|h| h.node == 7701),
             "TabHoverPreviewCard must preserve HitRegion for Interactive Bridge"
+        );
+    }
+    #[test]
+    fn default_card_width_is_360_and_l1_l2_preserve_aspect_without_fixed_height_cap() {
+        let anchor = Rect::new(40.0, 20.0, 140.0, 32.0);
+        let viewport = Rect::new(0.0, 0.0, 1440.0, 960.0);
+        let expected_inner_w = TAB_PREVIEW_CARD_WIDTH - TAB_PREVIEW_CARD_PADDING * 2.0;
+        assert!((TAB_PREVIEW_CARD_WIDTH - 360.0).abs() < 1e-3);
+        assert!((expected_inner_w - 336.0).abs() < 1e-3);
+
+        // 覆盖横图（16:9）、方图（1:1）、竖图（2:3）与超宽带鱼屏（32:9）。
+        let cases: &[(&str, TabPreviewMedia, [u32; 2])] = &[
+            (
+                "landscape_16_9",
+                TabPreviewMedia::warm_snapshot(11, [768, 432], true, false),
+                [768, 432],
+            ),
+            (
+                "square_1_1",
+                TabPreviewMedia::static_sdr(12, [600, 600], false),
+                [600, 600],
+            ),
+            (
+                "portrait_2_3",
+                TabPreviewMedia::warm_snapshot(13, [512, 768], true, false),
+                [512, 768],
+            ),
+            (
+                "ultrawide_32_9",
+                TabPreviewMedia::static_sdr(14, [768, 216], false),
+                [768, 216],
+            ),
+        ];
+
+        for &(label, media, [pw, ph]) in cases {
+            let desc = TabHoverPreviewCardDesc::new(anchor, viewport, label).with_media(media);
+            let layout = desc.layout();
+            assert!(
+                (layout.outer_rect.size.x - 360.0).abs() < 1e-3,
+                "{label}: outer width should stay at default 360.0, got {}",
+                layout.outer_rect.size.x
+            );
+            let mr = layout
+                .media_rect
+                .unwrap_or_else(|| panic!("{label}: expected Some(media_rect)"));
+            let expected_aspect = pw as f32 / ph as f32;
+            let actual_aspect = mr.size.x / mr.size.y;
+            assert!(
+                (actual_aspect - expected_aspect).abs() < 1e-3,
+                "{label}: aspect mismatch expected={expected_aspect} actual={actual_aspect}"
+            );
+            assert!(
+                (mr.size.x - expected_inner_w).abs() < 1e-3,
+                "{label}: unconstrained slot should fill inner_w={expected_inner_w}, got {}",
+                mr.size.x
+            );
+            assert!(
+                layout.outer_rect.origin.x >= viewport.origin.x + TOOLTIP_VIEWPORT_MARGIN - 1e-3
+                    && layout.outer_rect.origin.y
+                        >= viewport.origin.y + TOOLTIP_VIEWPORT_MARGIN - 1e-3
+                    && layout.outer_rect.max().x
+                        <= viewport.max().x - TOOLTIP_VIEWPORT_MARGIN + 1e-3
+                    && layout.outer_rect.max().y
+                        <= viewport.max().y - TOOLTIP_VIEWPORT_MARGIN + 1e-3,
+                "{label}: outer_rect {:?} escaped viewport safe area",
+                layout.outer_rect
+            );
+        }
+
+        // 竖图自然展开高度必须显著高于旧固定 126dp 上限。
+        let portrait_layout = TabHoverPreviewCardDesc::new(anchor, viewport, "Portrait")
+            .with_media(TabPreviewMedia::warm_snapshot(13, [512, 768], true, false))
+            .layout();
+        let portrait_mr = portrait_layout.media_rect.expect("portrait media_rect");
+        assert!(
+            portrait_mr.size.y > 500.0,
+            "portrait media should expand naturally beyond old 126dp cap, got {}",
+            portrait_mr.size.y
+        );
+    }
+
+    #[test]
+    fn short_viewport_and_tall_split_screen_contain_fit_and_center_horizontally() {
+        let anchor = Rect::new(40.0, 12.0, 140.0, 32.0);
+        let cases: &[(&str, Rect, [u32; 2])] = &[
+            (
+                "short_window_landscape",
+                Rect::new(0.0, 0.0, 1280.0, 220.0),
+                [768, 432],
+            ),
+            (
+                "tall_split_screen_in_720p",
+                Rect::new(0.0, 0.0, 1280.0, 560.0),
+                [256, 768],
+            ),
+        ];
+
+        for &(label, viewport, [pw, ph]) in cases {
+            let desc = TabHoverPreviewCardDesc::new(anchor, viewport, label)
+                .with_subtitle("Constrained viewport check")
+                .with_media(TabPreviewMedia::warm_snapshot(21, [pw, ph], true, false));
+            let layout = desc.layout();
+            let outer = layout.outer_rect;
+            assert!(
+                (outer.size.x - TAB_PREVIEW_CARD_WIDTH).abs() < 1e-3,
+                "{label}: card outer width must remain stable at 360.0, got {}",
+                outer.size.x
+            );
+            assert!(
+                outer.origin.y >= viewport.origin.y + TOOLTIP_VIEWPORT_MARGIN - 1e-3
+                    && outer.max().y <= viewport.max().y - TOOLTIP_VIEWPORT_MARGIN + 1e-3,
+                "{label}: card height must stay clamped within viewport safe margin: {outer:?}"
+            );
+
+            let mr = layout
+                .media_rect
+                .unwrap_or_else(|| panic!("{label}: expected contain-fitted media_rect"));
+            let expected_aspect = pw as f32 / ph as f32;
+            let actual_aspect = mr.size.x / mr.size.y;
+            assert!(
+                (actual_aspect - expected_aspect).abs() < 1e-3,
+                "{label}: contain fit must preserve aspect ratio: expected={expected_aspect} actual={actual_aspect}"
+            );
+            assert!(
+                mr.size.x < (outer.size.x - TAB_PREVIEW_CARD_PADDING * 2.0),
+                "{label}: height-constrained contain fit should shrink width below inner_w"
+            );
+            let left_margin = mr.origin.x - (outer.origin.x + TAB_PREVIEW_CARD_PADDING);
+            let right_margin = (outer.max().x - TAB_PREVIEW_CARD_PADDING) - mr.max().x;
+            assert!(
+                (left_margin - right_margin).abs() < 1e-2,
+                "{label}: contain-fitted media must be horizontally centered (left={left_margin}, right={right_margin})"
+            );
+            assert!(
+                mr.max().y <= outer.max().y - TAB_PREVIEW_CARD_PADDING + 1e-3,
+                "{label}: media_rect must not overflow card bottom padding"
+            );
+        }
+    }
+
+    #[test]
+    fn tiny_slot_and_zero_dimension_textures_safely_skip_media_rect() {
+        // 1. 极矮视口导致 avail_mh < 16.0：安全跳过图像槽。
+        let anchor = Rect::new(40.0, 8.0, 120.0, 24.0);
+        let ultra_short_vp = Rect::new(0.0, 0.0, 1280.0, 96.0);
+        let short_layout = TabHoverPreviewCardDesc::new(anchor, ultra_short_vp, "Ultra Short")
+            .with_subtitle("Tiny media slot")
+            .with_media(TabPreviewMedia::warm_snapshot(31, [768, 432], true, false))
+            .layout();
+        assert!(
+            short_layout.media_rect.is_none(),
+            "avail_mh < 16.0 must safely skip media_rect"
+        );
+
+        // 2. 极端细长竖条导致 fitted_w < 16.0：安全跳过图像槽。
+        let narrow_strip_vp = Rect::new(0.0, 0.0, 1280.0, 260.0);
+        let strip_layout = TabHoverPreviewCardDesc::new(anchor, narrow_strip_vp, "Extreme Strip")
+            .with_media(TabPreviewMedia::warm_snapshot(32, [10, 768], true, false))
+            .layout();
+        assert!(
+            strip_layout.media_rect.is_none(),
+            "fitted_w < 16.0 must safely skip media_rect"
+        );
+
+        // 3. 直接构造零维异常纹理（绕过构造方法）：不除零且安全退化。
+        let normal_vp = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        for zero_media in [
+            TabPreviewMedia::WarmSnapshot {
+                slot: 33,
+                physical_size: [0, 432],
+                linear_source: true,
+                stale: false,
+            },
+            TabPreviewMedia::StaticSdrTexture {
+                slot: 34,
+                physical_size: [768, 0],
+                linear_source: false,
+            },
+        ] {
+            let layout = TabHoverPreviewCardDesc::new(anchor, normal_vp, "Zero Dim")
+                .with_media(zero_media)
+                .layout();
+            assert_eq!(layout.effective_tier, TabPreviewTier::L3MetadataFallback);
+            assert!(layout.media_rect.is_none());
+        }
+    }
+
+    #[test]
+    fn emit_tab_hover_preview_card_omits_media_stroke_and_keeps_radius_and_overlay_chrome() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: false,
+        };
+        let anchor = Rect::new(48.0, 12.0, 150.0, 32.0);
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+
+        for (node, media) in [
+            (
+                8801,
+                TabPreviewMedia::warm_snapshot(41, [768, 432], true, false),
+            ),
+            (8802, TabPreviewMedia::static_sdr(42, [512, 768], false)),
+        ] {
+            let desc = TabHoverPreviewCardDesc::new(anchor, viewport, "No Inner Stroke")
+                .with_subtitle("Borderless preview media")
+                .with_media(media);
+            let (out, _entry, layout) = emit_tab_hover_preview_card(node, 1001, &desc, &mut ctx);
+            let mr = layout.media_rect.expect("expected media_rect");
+            let ov = out.overlays.first().expect("expected overlay");
+            assert!(
+                ov.surface_chrome.is_some(),
+                "outer SurfaceChrome::overlay must remain intact"
+            );
+
+            let img_prim = ov
+                .primitives
+                .iter()
+                .find(|p| p.prim_type() == PrimType::Image)
+                .expect("expected PrimType::Image primitive");
+            assert!(
+                img_prim.corner_radii.iter().all(|&r| r > 0),
+                "PrimType::Image must preserve non-zero 4.0dp inner corner radius"
+            );
+            assert!(
+                !ov.primitives.iter().any(|p| {
+                    p.prim_type() != PrimType::Image
+                        && (p.local_pos[0] - mr.origin.x).abs() < 0.5
+                        && (p.local_pos[1] - mr.origin.y).abs() < 0.5
+                        && (p.size[0] - mr.size.x).abs() < 0.5
+                        && (p.size[1] - mr.size.y).abs() < 0.5
+                }),
+                "media_rect must not carry an inner 1px stroke primitive"
+            );
+        }
+
+        // L3 兜底态保持无图像槽且复用统一 360dp 宽度。
+        let desc_l3 = TabHoverPreviewCardDesc::new(anchor, viewport, "Fallback Tab")
+            .with_subtitle("Metadata fallback")
+            .with_icon(IconSource::fluent(FluentIcon::Documents));
+        let (out_l3, _entry_l3, layout_l3) =
+            emit_tab_hover_preview_card(8803, 1001, &desc_l3, &mut ctx);
+        assert!(layout_l3.media_rect.is_none());
+        assert!((layout_l3.outer_rect.size.x - TAB_PREVIEW_CARD_WIDTH).abs() < 1e-3);
+        assert!(
+            !out_l3.overlays[0]
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::Image)
         );
     }
 }
