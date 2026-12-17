@@ -35,6 +35,8 @@ const SPIN_AREA: f32 = SPIN_MARGIN * 2.0 + SPIN_WIDTH * 2.0;
 pub const NUMBER_PADDING: f32 = 10.0;
 /// 输入框的圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const NUMBER_RADIUS: f32 = 4.0;
+/// 数字输入框默认固有宽度（ADR-0142 编辑/数值容器型稳定宽）。
+pub const NUMBER_INPUT_DEFAULT_WIDTH: f32 = 120.0;
 
 /// 数字输入框的格式化策略与硬性边界。
 #[derive(Clone, Debug, PartialEq)]

@@ -164,13 +164,13 @@ pub mod geometry {
     pub const SETTINGS_TRAILING_CHEVRON_GAP: f32 = 4.0;
     /// Win11 尾随展开/导航箭头热区尺寸（Phase 1 实测 **`32×32px`**）。
     pub const SETTINGS_TRAILING_CHEVRON_BUTTON_SIZE: f32 = 32.0;
-    /// Win11 设置卡片右侧槽位下拉选择框 / 组合框默认标准宽度（`200px`，ADR-0141）。
+    /// Win11 设置卡片右侧槽位下拉选择框 / 组合框默认标准宽度（`200px`，ADR-0142）。
     pub const SETTINGS_SELECT_WIDTH: f32 = 200.0;
-    /// Win11 设置卡片右侧槽位滑块默认标准宽度（`180px`，ADR-0141）。
+    /// Win11 设置卡片右侧槽位滑块默认标准宽度（`180px`，ADR-0142）。
     pub const SETTINGS_SLIDER_WIDTH: f32 = 180.0;
-    /// Win11 设置卡片右侧槽位文本输入框默认标准宽度（`200px`，ADR-0141）。
+    /// Win11 设置卡片右侧槽位文本输入框默认标准宽度（`200px`，ADR-0142）。
     pub const SETTINGS_INPUT_WIDTH: f32 = 200.0;
-    /// Win11 设置卡片右侧槽位动作按钮默认最小宽度（`90px`，ADR-0141）。
+    /// Win11 设置卡片右侧槽位动作按钮默认最小宽度（`90px`，ADR-0142）。
     pub const SETTINGS_BUTTON_MIN_WIDTH: f32 = 90.0;
     /// Win11 设置分节之间的垂直间距（上节末卡底 → 下节标题顶，Phase 1 实测 **`32px`**）。
     pub const SETTINGS_SECTION_GAP: f32 = 32.0;
@@ -367,7 +367,7 @@ mod tests {
         assert!((geometry::SETTINGS_TRAILING_EXPANDER_INSET - 45.0).abs() < f32::EPSILON);
         assert!((geometry::SETTINGS_TRAILING_CHEVRON_GAP - 4.0).abs() < f32::EPSILON);
         assert!((geometry::SETTINGS_TRAILING_CHEVRON_BUTTON_SIZE - 32.0).abs() < f32::EPSILON);
-        // ADR-0141 设置卡片右侧槽位宽度令牌契约
+        // ADR-0142 设置卡片右侧槽位宽度令牌契约
         assert!((geometry::SETTINGS_SELECT_WIDTH - 200.0).abs() < f32::EPSILON);
         assert!((geometry::SETTINGS_SLIDER_WIDTH - 180.0).abs() < f32::EPSILON);
         assert!((geometry::SETTINGS_INPUT_WIDTH - 200.0).abs() < f32::EPSILON);

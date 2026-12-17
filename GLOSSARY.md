@@ -2103,12 +2103,12 @@ Fluent 2 风格的垂直可折叠、可拖拽排序面板栈布局组件（`Widg
 
 ## 设置右侧对齐策略（SettingsTrailingAlignment）
 
-位于 `unbound-app::settings`（并由 `unbound-app::prelude` 重导出）的设置卡片右侧控件对齐覆写枚举（见 `ADR-0141`），包含 `Inherit`（默认，继承外层设置布局容器作用域）、`Unified45`（强制采用 `SETTINGS_TRAILING_EXPANDER_INSET = 45.0px`）与 `Standalone17`（强制采用 `SETTINGS_TRAILING_INSET = 17.0px`）。进入 `SettingsPage` / `SettingsSection` / `SettingsCardGroup`（含 `reorderable`）作用域的 Standard 密度卡片默认自动收敛至 `45.0px` 单一右基线，消除普通设置卡与折叠/钻入卡混排时的 `28px` 锯齿错位；容器外独立卡片保持 `17.0px`，`Compact` 密度与 `< 440px` 窄屏回流保持 `16.0px`。
+位于 `unbound-app::settings`（并由 `unbound-app::prelude` 重导出）的设置卡片右侧控件对齐覆写枚举（见 `ADR-0142`），包含 `Inherit`（默认，继承外层设置布局容器作用域）、`Unified45`（强制采用 `SETTINGS_TRAILING_EXPANDER_INSET = 45.0px`）与 `Standalone17`（强制采用 `SETTINGS_TRAILING_INSET = 17.0px`）。进入 `SettingsPage` / `SettingsSection` / `SettingsCardGroup`（含 `reorderable`）作用域的 Standard 密度卡片默认自动收敛至 `45.0px` 单一右基线，消除普通设置卡与折叠/钻入卡混排时的 `28px` 锯齿错位；容器外独立卡片保持 `17.0px`，`Compact` 密度与 `< 440px` 窄屏回流保持 `16.0px`。
 
 ## 设置右侧槽位宽度令牌（Settings Trailing Slot Width Tokens）
 
-固化于 `unbound-theme::typography::geometry` 的四项设置卡片右侧槽位语义标准宽度常量（见 `ADR-0141`）：`SETTINGS_SELECT_WIDTH = 200.0`（`SelectDesc` / `ComboboxDesc`）、`SETTINGS_SLIDER_WIDTH = 180.0`（水平 `SliderDesc`）、`SETTINGS_INPUT_WIDTH = 200.0`（`TextInputDesc`）与 `SETTINGS_BUTTON_MIN_WIDTH = 90.0`（带文案 `ButtonDesc` 最小宽下限）。仅在设置卡片右侧控件槽位作用域内且控件未指定外部布局显式宽与描述符显式宽时自动注入，不污染 `full_width_card` 第二行全宽槽位，使同页设置下拉框与输入框左右两缘整齐对齐且零跨行布局耦合。
+固化于 `unbound-theme::typography::geometry` 的四项设置卡片右侧槽位语义标准宽度常量（见 `ADR-0142`）：`SETTINGS_SELECT_WIDTH = 200.0`（`SelectDesc` / `ComboboxDesc`）、`SETTINGS_SLIDER_WIDTH = 180.0`（水平 `SliderDesc`）、`SETTINGS_INPUT_WIDTH = 200.0`（`TextInputDesc`）与 `SETTINGS_BUTTON_MIN_WIDTH = 90.0`（带文案 `ButtonDesc` 最小宽下限）。仅在设置卡片右侧控件槽位作用域内且控件未指定外部布局显式宽与描述符显式宽时自动注入，不污染 `full_width_card` 第二行全宽槽位，使同页设置下拉框与输入框左右两缘整齐对齐且零跨行布局耦合。
 
 ## 全框架三类通用控件尺寸契约（Control Family Sizing Contract）
 
-固化于 `unbound-widgets` 与 `fluent-control-design` 的通用控件族尺寸治理规范（见 `ADR-0141`），按「外部布局显式宽 > 描述符显式宽 > 设置右侧槽位默认标准宽 > 控件通用内置策略」四层严格优先级执行（显式窄宽不被内容 `.max()` 撑破）：① **编辑/数值/只读容器型**（`TextInput` `200px`、`ReadOnlyInput` `220px`、`NumberInput` `120px`、`Slider` `160px`）严禁随当前值动态缩放；② **离散选项型**（`Select`、`Combobox`、`Switch`）基于全量候选集真实文本测量决定宽度（`Select`/`Combobox` 采用 `FitLongestClamped [140.0, 260.0]`、统一 `32px` 高度、触发器窄宽省略不压盖箭头，并与弹层宽度解耦且靠右触发优先右缘对齐向左延展防越界）；③ **动作按钮型**（`Button`、`ToggleButton`、`SplitButton`）保持内容自适应与最小宽下限。
+固化于 `unbound-widgets` 与 `fluent-control-design` 的通用控件族尺寸治理规范（见 `ADR-0142`），按「外部布局显式宽 > 描述符显式宽 > 设置右侧槽位默认标准宽 > 控件通用内置策略」四层严格优先级执行（显式窄宽不被内容 `.max()` 撑破）：① **编辑/数值/只读容器型**（`TextInput` `200px`、`ReadOnlyInput` `220px`、`NumberInput` `120px`、`Slider` `160px`）严禁随当前值动态缩放；② **离散选项型**（`Select`、`Combobox`、`Switch`）基于全量候选集真实文本测量决定宽度（`Select`/`Combobox` 采用 `FitLongestClamped [140.0, 260.0]`、统一 `32px` 高度、触发器窄宽省略不压盖箭头，并与弹层宽度解耦且靠右触发优先右缘对齐向左延展防越界）；③ **动作按钮型**（`Button`、`ToggleButton`、`SplitButton`）保持内容自适应与最小宽下限。

@@ -39,9 +39,9 @@ pub const SELECT_HIGHLIGHT_INSET_Y: f32 = 2.5;
 pub const SELECT_TEXT_INSET: f32 = 14.0;
 /// ComboBox 浮层与视口边缘之间的安全边距。
 pub const SELECT_POPUP_MARGIN: f32 = 8.0;
-/// 通用下拉选择框触发器最小固有宽度（`FitLongestClamped` 下限，ADR-0141）。
+/// 通用下拉选择框触发器最小固有宽度（`FitLongestClamped` 下限，ADR-0142）。
 pub const SELECT_MIN_WIDTH: f32 = 140.0;
-/// 通用下拉选择框触发器最大固有宽度（`FitLongestClamped` 上限，ADR-0141）。
+/// 通用下拉选择框触发器最大固有宽度（`FitLongestClamped` 上限，ADR-0142）。
 pub const SELECT_MAX_WIDTH: f32 = 260.0;
 /// 触发器文本水平 chrome 开销（左内边距 12px + 右侧箭头安全区 28px = 40px）。
 pub const SELECT_TRIGGER_CHROME_X: f32 = 40.0;
@@ -177,7 +177,7 @@ impl SelectDesc {
         Rect::new(
             self.rect.origin.x + 12.0,
             self.rect.origin.y,
-            (self.rect.width() - 40.0).max(0.0),
+            (self.rect.width() - SELECT_TRIGGER_CHROME_X).max(0.0),
             self.rect.height(),
         )
     }

@@ -227,7 +227,7 @@ pub enum SettingsCardDensity {
     Compact,
 }
 
-/// 设置卡片右侧控件对齐策略（ADR-0141）。
+/// 设置卡片右侧控件对齐策略（ADR-0142）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsTrailingAlignment {
     /// 默认继承当前 `ViewBuilder` 设置容器作用域：
@@ -4482,7 +4482,7 @@ mod tests {
             .unwrap();
         assert_eq!(stack1_node.desc.gap_row, 3.0);
 
-        // 3. 显式无图标行：左缩进 17px、设置布局容器内统一右对齐 45px（ADR-0141）、最小高 69px
+        // 3. 显式无图标行：左缩进 17px、设置布局容器内统一右对齐 45px（ADR-0142）、最小高 69px
         let iconless_row = rt
             .world
             .get(

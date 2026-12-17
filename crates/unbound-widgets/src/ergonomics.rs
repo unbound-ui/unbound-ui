@@ -1704,7 +1704,7 @@ impl UiWidget for SliderDesc {
                 let width = if self.rect.width() > 0.0 {
                     self.rect.width()
                 } else {
-                    160.0_f32.max(label_w)
+                    crate::slider::SLIDER_DEFAULT_LENGTH.max(label_w)
                 };
                 Vec2::new(width, self.rect.height().max(min_height))
             }
@@ -1714,9 +1714,9 @@ impl UiWidget for SliderDesc {
                     .max(self.thumb_size)
                     .max(label_w);
                 let min_height = if self.label.is_empty() {
-                    160.0
+                    crate::slider::SLIDER_DEFAULT_LENGTH
                 } else {
-                    160.0 + crate::slider::SLIDER_LABEL_AREA_HEIGHT
+                    crate::slider::SLIDER_DEFAULT_LENGTH + crate::slider::SLIDER_LABEL_AREA_HEIGHT
                 };
                 Vec2::new(
                     self.rect.width().max(min_width),
@@ -7703,7 +7703,7 @@ impl UiWidget for crate::number_input::NumberInputDesc {
         let width = if self.rect.width() > 0.0 {
             self.rect.width()
         } else {
-            120.0
+            crate::number_input::NUMBER_INPUT_DEFAULT_WIDTH
         };
         Vec2::new(
             width,
@@ -8054,7 +8054,9 @@ impl UiWidget for crate::combobox::ComboboxDesc {
                 .unwrap_or_else(|| {
                     Rect::new(0.0, 0.0, rect.max().x.max(1280.0), rect.max().y.max(800.0))
                 });
-            if let Some(popup_layout) = desc.compute_popup_layout_with_text_ctx(state, viewport, text_ctx) {
+            if let Some(popup_layout) =
+                desc.compute_popup_layout_with_text_ctx(state, viewport, text_ctx)
+            {
                 let popup = popup_layout.popup_rect;
                 let list_x = popup_layout.list_viewport.origin.x + 8.0;
                 let list_w = (popup_layout.list_viewport.width() - 16.0).max(16.0);

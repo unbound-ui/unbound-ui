@@ -31,6 +31,9 @@ pub const SLIDER_LABEL_AREA_HEIGHT: f32 = 20.0;
 /// 非空标签滑块的默认固有高度（顶部 16px 标签区 + 4px 间距 + 底部 24px 轨道与拇指区）。
 pub const SLIDER_LABELED_HEIGHT: f32 = 44.0;
 
+/// 滑块默认主轴长度（水平默认宽度 / 垂直默认轨道高度，ADR-0142）。
+pub const SLIDER_DEFAULT_LENGTH: f32 = 160.0;
+
 /// 启用双区防重叠轨道偏移的最小容器高度阈值。
 const SLIDER_LABELED_MIN_HEIGHT: f32 = 40.0;
 

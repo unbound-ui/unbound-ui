@@ -1,4 +1,4 @@
-//! Spec #2135 / #2138 / ADR-0141 contract tests for `unbound-settings`:
+//! Spec #2135 / #2138 / ADR-0142 contract tests for `unbound-settings`:
 //! 1. Built-in `Appearance` page aligns trailing controls of ordinary `SettingsCard` rows
 //!    and `SettingsExpander` header rows on the unified `45px` right inset and converges
 //!    `SelectDesc` controls to `SETTINGS_SELECT_WIDTH (200.0)`.
@@ -117,7 +117,7 @@ fn builtin_appearance_page_unifies_45px_trailing_alignment_and_select_width() {
     }
 }
 
-const DECL_MODULE_ID: &str = "adr_0141_declarative_sizing";
+const DECL_MODULE_ID: &str = "adr_0142_declarative_sizing";
 
 struct DeclarativeSizingApp;
 
@@ -202,7 +202,7 @@ impl Application for DeclarativeSizingApp {
         registry.register_module(SettingsModuleDescriptor::new(
             SettingsModuleId::Custom(DECL_MODULE_ID.to_owned()),
             "Declarative Sizing",
-            "ADR-0141 sizing contract",
+            "ADR-0142 sizing contract",
             FluentIcon::Settings,
         ));
 

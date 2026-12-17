@@ -741,7 +741,7 @@ pub fn combine_widget_zoom(local_zoom: f32, font_scale: f32) -> f32 {
 }
 
 /// 将七类文本/代码/富文本控件的局部 `zoom` 与全局 `font_scale` 按乘积叠加，返回归一化后的有效缩放倍率。
-/// 在设置卡片右侧控件槽位作用域内，为未显式指定宽度的控件注入设置槽位语义标准宽（ADR-0141）。
+/// 在设置卡片右侧控件槽位作用域内，为未显式指定宽度的控件注入设置槽位语义标准宽（ADR-0142）。
 ///
 /// 仅当外部布局未显式指定宽度（`desc.width == Auto && desc.flex_grow <= 0.0`）且描述符自身
 /// 未指定宽度（`rect.width() <= 0.0`）时生效；严禁覆盖外部显式宽或描述符显式宽。
@@ -17103,7 +17103,7 @@ impl<'a> ViewBuilder<'a> {
             } else {
                 1.0
             };
-            let (menu, measured_max_w) = {
+            let measured_max_w = {
                 let mut text_ctx = unbound_widgets::TextCtx {
                     engine: self.text_engine,
                     cache: self.glyph_cache,
@@ -17114,28 +17114,16 @@ impl<'a> ViewBuilder<'a> {
                 if (font_scale - 1.0).abs() > f32::EPSILON {
                     let mut option_style = TextStyle::sized(14.0 * font_scale * scale);
                     option_style.weight = 400;
-                    let measured_max_w = anchored_desc
+                    anchored_desc
                         .options
                         .iter()
                         .map(|opt| text_ctx.engine.shape(opt, &option_style).width / scale)
-                        .fold(0.0_f32, f32::max);
-                    let menu = anchored_desc.menu_with_measured_width(
-                        &select_state,
-                        viewport_rect,
-                        measured_max_w,
-                    );
-                    (menu, measured_max_w)
+                        .fold(0.0_f32, f32::max)
                 } else {
-                    let measured_max_w = anchored_desc.measure_longest_option_width(&mut text_ctx);
-                    let menu = anchored_desc.menu_with_text_ctx(
-                        &select_state,
-                        viewport_rect,
-                        &mut text_ctx,
-                    );
-                    (menu, measured_max_w)
+                    anchored_desc.measure_longest_option_width(&mut text_ctx)
                 }
             };
-            let width = menu.rect.width();
+            let width = anchored_desc.resolved_popup_width(measured_max_w, viewport_rect);
             let total_content_height =
                 desc.options.len() as f32 * unbound_widgets::select::SELECT_ROW_HEIGHT;
             let min_height =

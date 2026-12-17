@@ -1214,7 +1214,7 @@ fn settings_trailing_slot_semantic_widths_non_pollution_and_select_popup() {
                                     Rect::ZERO,
                                     vec![
                                         "Short".into(),
-                                        "超长设置选项文案用于验证设置页右侧下拉弹层自动向左延展并且不超出视口右边界".into(),
+                                        "Ultra-long settings option label used to verify right-aligned popup expands leftward without viewport overflow".into(),
                                     ],
                                 ),
                             );

@@ -1,4 +1,4 @@
-//! 工单 #2136（ADR-0141）：通用控件族尺寸契约、Select/Combobox 实测宽与弹层解耦契约测试。
+//! 工单 #2136（ADR-0142）：通用控件族尺寸契约、Select/Combobox 实测宽与弹层解耦契约测试。
 //!
 //! 覆盖：
 //! - UTF-8 中英文混排实测宽度（废除 `s.len()` 字节数误判）与 `FitLongestClamped [140.0, 260.0]`；
@@ -17,13 +17,13 @@ use unbound_widgets::combobox::{
 };
 use unbound_widgets::copy_button::{READ_ONLY_INPUT_DEFAULT_WIDTH, ReadOnlyInputDesc};
 use unbound_widgets::ergonomics::{TextCtx, UiWidget};
-use unbound_widgets::number_input::NumberInputDesc;
+use unbound_widgets::number_input::{NUMBER_INPUT_DEFAULT_WIDTH, NumberInputDesc};
 use unbound_widgets::overlay::{Placement, TOOLTIP_VIEWPORT_MARGIN};
 use unbound_widgets::select::{
     SELECT_MAX_WIDTH, SELECT_MIN_WIDTH, SELECT_POPUP_CHROME_X, SELECT_POPUP_MARGIN, SelectDesc,
     SelectState,
 };
-use unbound_widgets::slider::SliderDesc;
+use unbound_widgets::slider::{SLIDER_DEFAULT_LENGTH, SliderDesc};
 use unbound_widgets::switch::SwitchDesc;
 use unbound_widgets::text_input::{TEXT_INPUT_DEFAULT_WIDTH, TextInputDesc};
 use unbound_widgets::{ControlState, WidgetOutput};
@@ -53,7 +53,7 @@ fn max_glyph_right_x(out: &WidgetOutput) -> f32 {
 fn select_and_combobox_utf8_real_measure_beats_byte_length_and_clamps_range() {
     with_text_ctx(|ctx| {
         // 6 个汉字 UTF-8 占 18 字节，但 17 个宽字母 "WWWWWWWWWWWWWWWWW" 仅 17 字节却视觉更宽。
-        let cjk = "中文六个字哦"; // 18 bytes
+        let cjk = "中文六个字哦"; // lang-ok: UTF-8 CJK visual width fixture (18 bytes)
         let wide_ascii = "WWWWWWWWWWWWWWWWW"; // 17 bytes
         assert!(cjk.len() > wide_ascii.len());
 
@@ -267,7 +267,7 @@ fn form_controls_share_input_height_32_and_stable_default_widths() {
 
         assert!((input.intrinsic_size(ctx).x - TEXT_INPUT_DEFAULT_WIDTH).abs() < 1e-4);
         assert!((ro.intrinsic_size(ctx).x - READ_ONLY_INPUT_DEFAULT_WIDTH).abs() < 1e-4);
-        assert!((num.intrinsic_size(ctx).x - 120.0).abs() < 1e-4);
+        assert!((num.intrinsic_size(ctx).x - NUMBER_INPUT_DEFAULT_WIDTH).abs() < 1e-4);
     });
 }
 
@@ -275,8 +275,8 @@ fn form_controls_share_input_height_32_and_stable_default_widths() {
 fn zero_layout_shift_across_select_combobox_switch_text_input_read_only_slider_and_button_sizing() {
     with_text_ctx(|ctx| {
         // 1. Select：切换任意选中项前后宽度变化严格 0.0px
-        let sel_a = SelectDesc::options(["开", "不降帧（保持常规上限）", "自动"]).selected(0);
-        let sel_b = SelectDesc::options(["开", "不降帧（保持常规上限）", "自动"]).selected(1);
+        let sel_a = SelectDesc::options(["On", "Unlimited (Keep Normal Cap)", "Auto"]).selected(0);
+        let sel_b = SelectDesc::options(["On", "Unlimited (Keep Normal Cap)", "Auto"]).selected(1);
         assert!((sel_a.intrinsic_size(ctx).x - sel_b.intrinsic_size(ctx).x).abs() == 0.0);
 
         // 2. Combobox：状态切换前后描述符固有宽度严格不变
@@ -293,10 +293,10 @@ fn zero_layout_shift_across_select_combobox_switch_text_input_read_only_slider_a
 
         // 3. Switch：开/关切换前后宽度变化严格 0.0px
         let sw_off = SwitchDesc::new(Rect::ZERO, "")
-            .with_state_labels("已开启状态", "关")
+            .with_state_labels("Enabled State", "Off")
             .with_on(false);
         let sw_on = SwitchDesc::new(Rect::ZERO, "")
-            .with_state_labels("已开启状态", "关")
+            .with_state_labels("Enabled State", "Off")
             .with_on(true);
         assert!((sw_off.intrinsic_size(ctx).x - sw_on.intrinsic_size(ctx).x).abs() == 0.0);
 
@@ -322,8 +322,8 @@ fn zero_layout_shift_across_select_combobox_switch_text_input_read_only_slider_a
         // 6. Slider：数值变化前后宽度变化严格 0.0px（固定 160.0）
         let sl_low = SliderDesc::new(Rect::ZERO, "", 0.0, 0.0, 100.0);
         let sl_high = SliderDesc::new(Rect::ZERO, "", 100.0, 0.0, 100.0);
-        assert!((sl_low.intrinsic_size(ctx).x - 160.0).abs() == 0.0);
-        assert!((sl_high.intrinsic_size(ctx).x - 160.0).abs() == 0.0);
+        assert!((sl_low.intrinsic_size(ctx).x - SLIDER_DEFAULT_LENGTH).abs() == 0.0);
+        assert!((sl_high.intrinsic_size(ctx).x - SLIDER_DEFAULT_LENGTH).abs() == 0.0);
 
         // 7. Button：保持内容自适应 + 最小宽下限
         let btn_short = ButtonDesc::new(Rect::ZERO, "OK");

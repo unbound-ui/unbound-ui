@@ -63,9 +63,9 @@ pub const COMBO_ROW: f32 = 32.0;
 pub const COMBO_PADDING: f32 = 2.0;
 /// 触发器圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const COMBO_RADIUS: f32 = 4.0;
-/// 通用组合框触发器最小固有宽度（与 [`crate::select::SELECT_MIN_WIDTH`] 共享 `140px`，ADR-0141）。
+/// 通用组合框触发器最小固有宽度（与 [`crate::select::SELECT_MIN_WIDTH`] 共享 `140px`，ADR-0142）。
 pub const COMBO_MIN_WIDTH: f32 = crate::select::SELECT_MIN_WIDTH;
-/// 通用组合框触发器最大固有宽度（与 [`crate::select::SELECT_MAX_WIDTH`] 共享 `260px`，ADR-0141）。
+/// 通用组合框触发器最大固有宽度（与 [`crate::select::SELECT_MAX_WIDTH`] 共享 `260px`，ADR-0142）。
 pub const COMBO_MAX_WIDTH: f32 = crate::select::SELECT_MAX_WIDTH;
 /// 组合框触发器文本水平 chrome 开销（左内边距 12px + 右侧箭头安全区 28px = 40px）。
 pub const COMBO_TRIGGER_CHROME_X: f32 = crate::select::SELECT_TRIGGER_CHROME_X;

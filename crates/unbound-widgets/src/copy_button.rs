@@ -60,7 +60,7 @@ pub const COPY_BUTTON_TEXT_INSET: f32 = 48.0;
 /// 同时存在复制与关闭按钮时文本列右界相对卡右缘的内缩（逻辑像素）。
 pub const COPY_BUTTON_TEXT_INSET_WITH_CLOSE: f32 = 76.0;
 
-/// 未指定显式宽度时只读输入框的稳定默认宽度（`220px`，ADR-0141 Zero Layout Shift 契约）。
+/// 未指定显式宽度时只读输入框的稳定默认宽度（`220px`，ADR-0142 Zero Layout Shift 契约）。
 pub const READ_ONLY_INPUT_DEFAULT_WIDTH: f32 = 220.0;
 
 /// 卡片级强调态：按钮平时常显低对比，卡片悬停或聚焦时升为高对比。

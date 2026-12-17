@@ -17,7 +17,7 @@
 | **容器/浮层圆角（OverlayCornerRadius）** | `8.0 px` | `ContentDialog`、`Flyout`、`MenuFlyout`、`TeachingTip`、`FloatingSurface`、`Card`、`NodeGraph` 节点、`CommandPalette` |
 | **全圆胶囊圆角（Pill Radius）** | `height * 0.5` | `ToggleSwitch` 轨道（`20px` 高 → `10px` 圆角）、`Slider` 轨道与拇指、`PersonPicture` |
 
-### 1.1 全框架通用控件族三类尺寸契约与四层宽度优先级（ADR-0141）
+### 1.1 全框架通用控件族三类尺寸契约与四层宽度优先级（ADR-0142）
 
 所有通用交互控件遵循严格自上而下的**四层宽度优先级**，且第 1/2 层显式窄宽绝不得被 `intrinsic_size` 的 `.max()` 撑破：
 
@@ -121,7 +121,7 @@ Win11 Fluent 不使用多档死板的实色灰，而是通过**在后景（云�
 2. `Slider` 的固有高度由旧实现的 `28 px` 收敛到 `32 px`，避免被外部矩形掩盖。
 3. 参考截图对 `Button` 显式使用 `4 px` 圆角、`14 px` 字号与零投影，绕过展台预览构造器的 `6 px` 网页风格圆角。
 4. `ToggleSwitch` 的 Header 排版高度为 `53 px`，并非 `32 px` 单行——差分器必须按 `explicitWidth/Height` 判定其固有尺寸，而不能套用标准输入行高。
-5. `ComboboxDesc` 的默认固有高度已按 `ADR-0141` 由旧实现的 `34 px` 收敛至 `INPUT_HEIGHT (32 px)`，与 `Select`、`TextInput`、`NumberInput`、`ReadOnlyInput` 完全对齐。
+5. `ComboboxDesc` 的默认固有高度已按 `ADR-0142` 由旧实现的 `34 px` 收敛至 `INPUT_HEIGHT (32 px)`，与 `Select`、`TextInput`、`NumberInput`、`ReadOnlyInput` 完全对齐。
 
 ---
 

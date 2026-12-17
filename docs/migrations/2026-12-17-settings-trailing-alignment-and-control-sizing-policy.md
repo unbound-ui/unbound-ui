@@ -7,12 +7,12 @@ crates:
   - unbound-app
   - unbound-settings
 adrs:
-  - ADR-0141
+  - ADR-0142
   - ADR-0079
 summary: 落地设置布局容器内 Standard 密度卡片统一 45px 右侧对齐（独立卡片保留 17px，新增 SettingsTrailingAlignment 覆写枚举）、设置右侧槽位语义标准宽令牌（200/180/200/min 90px），以及全框架三类通用控件族尺寸契约（Select/Combobox 实测宽 FitLongestClamped [140, 260]、弹层解耦防越界、Combobox 32px 高度校正与 TextInput/ReadOnlyInput 固定默认宽）。
 verification:
   - 确认下游业务设置页（进入 SettingsPage / SettingsSection / SettingsCardGroup）中未手写冗余固定宽度的 Select/Slider/TextInput 已自然对齐 45px 右基线并收敛至标准槽位宽；若极少数独立或特殊卡片需保持 17px，显式传入 SettingsTrailingAlignment::Standalone17。
-  - 确认下游既有单测中针对设置容器内普通卡片或列表项卡片右内边距（原 17.0px）以及 Select/Combobox/TextInput/ReadOnlyInput 默认尺寸的断言已同步迁移至 ADR-0141 契约。
+  - 确认下游既有单测中针对设置容器内普通卡片或列表项卡片右内边距（原 17.0px）以及 Select/Combobox/TextInput/ReadOnlyInput 默认尺寸的断言已同步迁移至 ADR-0142 契约。
   - 确认下游若自定义或包装了 Select/Combobox 弹层定位逻辑，已适配触发器宽度与弹层实测宽度解耦及靠右触发向左延展防越界行为。
 ---
 
@@ -38,7 +38,7 @@ verification:
 
 ## 行为变更对照表
 
-| 变更点 | 旧行为 | 新行为（ADR-0141） | 迁移建议 |
+| 变更点 | 旧行为 | 新行为（ADR-0142） | 迁移建议 |
 | --- | --- | --- | --- |
 | 设置容器内普通 `SettingsCard` / `SettingsListItemCard` 右内边距 | `17.0px`（与折叠/钻入卡 `45.0px` 错位 `28px`） | Standard 密度宽屏统一 **`45.0px`**；独立卡仍为 `17.0px`；Compact 与 `< 440px` 窄屏保持 `16.0px` | 检查容器内卡片右内边距断言；特例卡片可调用 `.set_trailing_alignment(SettingsTrailingAlignment::Standalone17)` |
 | 设置卡片右侧槽位默认宽（`Rect::ZERO` 且无外部宽） | `Select` 随最长项参差变化；`Slider` `160px`；`TextInput` 随内容撑宽 | `Select`/`Combobox` `200px`、`Slider` `180px`、`TextInput` `200px`、`Button` `min 90px` | 删除冗余手写宽度，直接传 `Rect::ZERO` 或依赖槽位标准宽；需要特例宽时显式传 `Dim::px` 或 `with_width` |

@@ -47,9 +47,9 @@
 | **展开子行内容左缩进** | **`59 px`**（`x = 403`） | 复选框、单选框、子行标题、属性键统一与头卡标题严格左对齐 | `#1044`, `#1046` |
 | 属性表展开体（`About` / `Ethernet`） | 键列 `dx = 59 px`，值列 `dx = 173 px`（`About`）/ `x = 628`（`Ethernet`，列距 `25 px`），行距 **`25 px`** | `19 px` 字高 + `6 px` 行隙；底部 `Related links` 子带高 `57 px` 并以 `1 px` 线隔开 | `#1044`, `#1046` |
 
-## 5. 右侧统一对齐基线与设置槽位标准控件尺寸（ADR-0141 修订）
+## 5. 右侧统一对齐基线与设置槽位标准控件尺寸（ADR-0142 修订）
 
-> **容器作用域规则（`ADR-0141`）**：凡进入 `SettingsPage` / `SettingsSection` / `SettingsCardGroup`（含 `reorderable`）作用域的 Standard 密度设置卡片，普通 `SettingsCard`、`SettingsListItemCard` 与带尾随箭头的 `SettingsExpander` / `drill_in_card` 右侧控件统一对齐距卡右 **`45 px`**（`SETTINGS_TRAILING_EXPANDER_INSET`，消除混排 `28 px` 锯齿错位）；容器外独立设置卡保留 **`17 px`**（`SETTINGS_TRAILING_INSET`）；`Compact` 密度与 `< 440 px` 窄屏回流保持 **`16 px`**；极少数特例通过 `SettingsTrailingAlignment::{Inherit, Unified45, Standalone17}` 显式覆写。
+> **容器作用域规则（`ADR-0142`）**：凡进入 `SettingsPage` / `SettingsSection` / `SettingsCardGroup`（含 `reorderable`）作用域的 Standard 密度设置卡片，普通 `SettingsCard`、`SettingsListItemCard` 与带尾随箭头的 `SettingsExpander` / `drill_in_card` 右侧控件统一对齐距卡右 **`45 px`**（`SETTINGS_TRAILING_EXPANDER_INSET`，消除混排 `28 px` 锯齿错位）；容器外独立设置卡保留 **`17 px`**（`SETTINGS_TRAILING_INSET`）；`Compact` 密度与 `< 440 px` 窄屏回流保持 **`16 px`**；极少数特例通过 `SettingsTrailingAlignment::{Inherit, Unified45, Standalone17}` 显式覆写。
 
 | 槽位 / 控件 | 尺寸与槽位标准宽（`W × H`） | 容器外独立卡右缘 | 设置布局容器内统一右缘（含普通卡、列表卡、折叠卡与钻入卡） | 溯源 Issue |
 | --- | --- | --- | --- | --- |
