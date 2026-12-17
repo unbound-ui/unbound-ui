@@ -494,3 +494,198 @@ fn drag_hud_and_dock_proxy_surface_chrome_resolve_to_acrylic_backdrops() {
         "both drag HUD and dock proxy must emit acrylic backdrop requests"
     );
 }
+
+#[test]
+fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chrome() {
+    use unbound_gpu::data::PrimType;
+    use unbound_theme::{SurfaceStyle, ThemeKind};
+    use unbound_widgets::button::{ButtonDesc, emit_button};
+    use unbound_widgets::overlay::{
+        ACRYLIC_OVERLAY_RADIUS, AcrylicPreset, acrylic_surface_primitives,
+    };
+    use unbound_widgets::{
+        AnnotatedScrollBarDesc, MediaTransportControlsDesc, MediaTransportControlsState,
+        MinimapDesc, MinimapState, OverlayElevationTier, PerfStatusBarItemDesc,
+        PerformanceMonitorCorner, PerformanceMonitorDesc, PerformanceMonitorMode,
+        PerformanceSnapshot, PixelInspectorDesc, PixelSample, PointerPhase, SurfaceContext,
+        emit_annotated_scroll_bar, emit_media_transport_controls, emit_minimap,
+        emit_perf_status_bar_item, emit_performance_monitor, emit_pixel_inspector,
+    };
+
+    let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+    let flat_ctx = SurfaceContext {
+        theme: ThemeKind::Dark,
+        style: SurfaceStyle::Flat,
+        system_transparency_enabled: true,
+        ..SurfaceContext::default()
+    };
+    let hc_ctx = SurfaceContext {
+        theme: ThemeKind::HighContrast,
+        style: SurfaceStyle::Acrylic,
+        system_transparency_enabled: true,
+        ..SurfaceContext::default()
+    };
+
+    // 1. PerformanceMonitor 浮层（Compact / Standard）走 SurfaceChrome::overlay + Island 海拔，Flat 归零阴影、高对比度 0 背板。
+    let snap = PerformanceSnapshot::catalog_preview();
+    let perf_desc = PerformanceMonitorDesc::floating(
+        viewport,
+        PerformanceMonitorCorner::BottomRight,
+        PerformanceMonitorMode::Standard,
+        snap.clone(),
+    );
+    let perf_out = emit_performance_monitor(9101, &perf_desc, ControlState::default());
+    assert_eq!(perf_out.surfaces.len(), 1);
+    assert_eq!(
+        perf_out.surfaces[0].corner_radii,
+        [ACRYLIC_OVERLAY_RADIUS; 4]
+    );
+    assert_eq!(
+        perf_out.surfaces[0].elevation_shadow,
+        OverlayElevationTier::Island.shadow_radius()
+    );
+    assert!(
+        perf_out
+            .primitives
+            .iter()
+            .all(|p| p.prim_type() != PrimType::Shadow)
+    );
+
+    let mut perf_acrylic = SceneCollector::new(1);
+    perf_acrylic.push(9101, perf_out.clone());
+    assert_eq!(perf_acrylic.backdrops.len(), 1);
+
+    let mut perf_flat = SceneCollector::new(1);
+    perf_flat.set_surface_context(flat_ctx);
+    perf_flat.push(9101, perf_out.clone());
+    assert!(perf_flat.backdrops.is_empty());
+    assert!(perf_flat.primitives.iter().all(|p| p.shadow_blur == 0));
+
+    let mut perf_hc = SceneCollector::new(1);
+    perf_hc.set_surface_context(hc_ctx);
+    perf_hc.push(9101, perf_out);
+    assert!(perf_hc.backdrops.is_empty());
+
+    // 2. PerfStatusBarItem 悬停详情浮层经 SurfaceChrome::overlay + Island 解析，不再手写独立 BackdropRequest。
+    let status_desc = PerfStatusBarItemDesc::new(snap)
+        .with_rect(Rect::new(1120.0, 692.0, 120.0, 24.0))
+        .with_viewport(viewport)
+        .with_force_flyout_open(true);
+    let status_out = emit_perf_status_bar_item(
+        9102,
+        &status_desc,
+        ControlState {
+            phase: PointerPhase::Hovered,
+            ..ControlState::default()
+        },
+    );
+    assert_eq!(status_out.overlays.len(), 1);
+    assert!(status_out.overlays[0].backdrop.is_none());
+    let status_chrome = status_out.overlays[0]
+        .surface_chrome
+        .expect("PerfStatusBarItem flyout must attach SurfaceChrome::overlay");
+    assert_eq!(
+        status_chrome.elevation_shadow,
+        OverlayElevationTier::Island.shadow_radius()
+    );
+    let mut status_collector = SceneCollector::new(1);
+    status_collector.push(9102, status_out);
+    assert_eq!(status_collector.backdrops.len(), 1);
+
+    // 3. AnnotatedScrollBar 悬停预览外框统一为 8.0dp 圆角 + SurfaceChrome::overlay。
+    let asb_desc = AnnotatedScrollBarDesc::new(Rect::new(200.0, 40.0, 24.0, 240.0)).preview(0.5);
+    let asb_out = emit_annotated_scroll_bar(9103, &asb_desc, ControlState::default(), &mut []);
+    assert_eq!(asb_out.surfaces.len(), 1);
+    assert_eq!(
+        asb_out.surfaces[0].corner_radii,
+        [ACRYLIC_OVERLAY_RADIUS; 4]
+    );
+    assert_eq!(
+        asb_out.surfaces[0].elevation_shadow,
+        OverlayElevationTier::Tooltip.shadow_radius()
+    );
+
+    // 4. MediaTransportControls 控制条与缩略图预览槽位均收敛至 SurfaceChrome::overlay。
+    let mtc_desc = MediaTransportControlsDesc::new(Rect::new(40.0, 560.0, 640.0, 88.0));
+    let mut mtc_state = MediaTransportControlsState::new(120.0);
+    mtc_state
+        .progress
+        .update_hover(240.0, mtc_desc.compute_layout().progress_bar);
+    let mtc_out =
+        emit_media_transport_controls(9104, &mtc_desc, &mtc_state, ControlState::default(), &[]);
+    assert_eq!(
+        mtc_out.surfaces.len(),
+        2,
+        "transport bar + hover thumbnail preview must emit 2 SurfaceChrome entries"
+    );
+    let mut mtc_flat = SceneCollector::new(1);
+    mtc_flat.set_surface_context(flat_ctx);
+    mtc_flat.push(9104, mtc_out);
+    assert!(mtc_flat.backdrops.is_empty());
+
+    // 5. 旧式亚克力辅助函数、Button、Minimap 与 PixelInspector 均彻底消除 PrimType::Shadow。
+    let legacy_prims = acrylic_surface_primitives(
+        Rect::new(0.0, 0.0, 180.0, 96.0),
+        ACRYLIC_OVERLAY_RADIUS,
+        10,
+        AcrylicPreset::Transient,
+        OverlayElevationTier::Island.shadow_radius(),
+    );
+    assert!(!legacy_prims.is_empty());
+    assert!(
+        legacy_prims
+            .iter()
+            .all(|p| p.prim_type() != PrimType::Shadow)
+    );
+
+    let btn_desc = ButtonDesc::label("Action").with_shadow(6.0);
+    let btn_out = emit_button(9105, &btn_desc, ControlState::default(), &mut []);
+    assert!(
+        btn_out
+            .primitives
+            .iter()
+            .all(|p| p.prim_type() != PrimType::Shadow)
+    );
+    assert!(btn_out.primitives.iter().any(|p| p.shadow_blur() > 0.0));
+
+    let mm_desc = MinimapDesc::new(
+        Rect::new(900.0, 500.0, 200.0, 150.0),
+        Rect::new(0.0, 0.0, 1000.0, 1000.0),
+        Rect::new(100.0, 100.0, 300.0, 200.0),
+    );
+    let (mm_out, _) = emit_minimap(
+        9106,
+        &mm_desc,
+        &[],
+        &MinimapState::new(),
+        ControlState::default(),
+    );
+    assert_eq!(mm_out.surfaces.len(), 1);
+    assert!(
+        mm_out
+            .primitives
+            .iter()
+            .all(|p| p.prim_type() != PrimType::Shadow)
+    );
+    let mut mm_flat = SceneCollector::new(1);
+    mm_flat.set_surface_context(flat_ctx);
+    mm_flat.push(9106, mm_out);
+    assert!(mm_flat.backdrops.is_empty());
+    assert!(mm_flat.primitives.iter().all(|p| p.shadow_blur == 0));
+
+    let pi_desc = PixelInspectorDesc::new(Rect::new(20.0, 20.0, 180.0, 28.0))
+        .with_sample(Some(PixelSample::new(32, 64, [255, 128, 0, 255])));
+    let pi_out = emit_pixel_inspector(9107, &pi_desc, ControlState::default());
+    assert_eq!(pi_out.surfaces.len(), 1);
+    assert!(
+        pi_out
+            .primitives
+            .iter()
+            .all(|p| p.prim_type() != PrimType::Shadow)
+    );
+    let mut pi_flat = SceneCollector::new(1);
+    pi_flat.set_surface_context(flat_ctx);
+    pi_flat.push(9107, pi_out);
+    assert!(pi_flat.backdrops.is_empty());
+    assert!(pi_flat.primitives.iter().all(|p| p.shadow_blur == 0));
+}

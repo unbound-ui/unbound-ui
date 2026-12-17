@@ -6,7 +6,6 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, KeyChord, KeyName, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -16,10 +15,11 @@ use crate::date_picker::{
     CalendarSelectionMode, CalendarState, DatePickerDesc, NaiveDate, emit_calendar_view,
 };
 use crate::overlay::{Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
-use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::text_input::{TEXT_INPUT_LAYER, focus_underline};
 use crate::{
-    AlignX, AlignY, ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput,
+    AlignX, AlignY, ControlState, OverlayElevationTier, PointerPhase, SurfaceChrome, TextCtx,
+    UiWidget, WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
 /// 标准高度。对齐 WinUI `TextControlThemeMinHeight = 32`。
@@ -161,7 +161,9 @@ impl CalendarDatePickerDesc {
             Rect::new(
                 0.0,
                 0.0,
-                crate::DEFAULT_VIEWPORT.0.max(self.rect.max().x + CALENDAR_DATE_PICKER_PANEL_WIDTH),
+                crate::DEFAULT_VIEWPORT
+                    .0
+                    .max(self.rect.max().x + CALENDAR_DATE_PICKER_PANEL_WIDTH),
                 crate::DEFAULT_VIEWPORT.1.max(self.rect.max().y + 16.0),
             )
         });
@@ -176,7 +178,9 @@ impl CalendarDatePickerDesc {
             None => Rect::new(
                 0.0,
                 0.0,
-                crate::DEFAULT_VIEWPORT.0.max(self.rect.max().x + CALENDAR_DATE_PICKER_PANEL_WIDTH),
+                crate::DEFAULT_VIEWPORT
+                    .0
+                    .max(self.rect.max().x + CALENDAR_DATE_PICKER_PANEL_WIDTH),
                 viewport_height.max(0.0),
             ),
         };
@@ -394,7 +398,8 @@ impl UiWidget for CalendarDatePickerDesc {
                     let mut desc = self.clone();
                     desc.rect = rect;
                     if state.open && desc.panel_rect().contains_point(*pos) {
-                        let cal_desc = DatePickerDesc::new(desc.panel_rect()).disabled(desc.disabled);
+                        let cal_desc =
+                            DatePickerDesc::new(desc.panel_rect()).disabled(desc.disabled);
                         if state.calendar.handle_click(&cal_desc, *pos) {
                             if state.calendar.selected != state.date {
                                 state.date = state.calendar.selected;
@@ -412,7 +417,9 @@ impl UiWidget for CalendarDatePickerDesc {
                     }
                 }
                 WidgetInputEvent::Command { id, .. } => state.handle_command(id),
-                WidgetInputEvent::Wheel { delta } if state.open => state.calendar.handle_wheel(delta.y),
+                WidgetInputEvent::Wheel { delta } if state.open => {
+                    state.calendar.handle_wheel(delta.y)
+                }
                 // shortcut-gate: allow: Space 无对应 CommandId，保持空格展开日历
                 WidgetInputEvent::KeyDown(chord)
                     if !state.open
@@ -627,42 +634,15 @@ fn emit_calendar_date_picker_with_icon(
     let focus_visual = (control.focus_visible && !disabled)
         .then(|| crate::FocusVisualSpec::standard(rect, desc.radius));
 
-    // 展开态准备浮层投影（当提供 TextCtx 时直接挂载真实 CalendarView，否则保留兼容外壳）。
+    // 展开态准备浮层矩形（后续统一通过 OverlaySurface + SurfaceChrome::overlay 提交）。
     let panel_rect = state.open.then(|| desc.panel_rect());
-    if let Some(panel) = panel_rect {
-        primitives.push(instance(
-            panel,
-            [0.0; 4],
-            Token::NONE,
-            Token::NONE,
-            0.0,
-            CALENDAR_DATE_PICKER_PANEL_SHADOW,
-            PrimType::Shadow,
-            SubElement::Shadow,
-            z + 8,
-        ));
-        if text_ctx.is_none() {
-            primitives.push(surface(
-                panel,
-                CALENDAR_DATE_PICKER_PANEL_RADIUS,
-                Token::OVERLAY_BG,
-                z + 8,
-            ));
-            primitives.push(outlined(
-                panel,
-                CALENDAR_DATE_PICKER_PANEL_RADIUS,
-                Token::NONE,
-                Token::CARD_BORDER,
-                1.0,
-                0.0,
-                z + 8,
-            ));
-        }
-    }
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, TEXT_INPUT_LAYER, u32::from(z), rect)
-            .with_shape(Shape::Rounded { radii, corner_n: 2.0 })
+            .with_shape(Shape::Rounded {
+                radii,
+                corner_n: 2.0,
+            })
             .with_cursor(CursorKind::Pointer)
     });
 
@@ -718,27 +698,38 @@ fn emit_calendar_date_picker_with_icon(
         );
     }
 
-    if let (Some(panel), Some(ctx)) = (panel_rect, text_ctx) {
-        let cal_desc = DatePickerDesc::new(panel)
-            .with_label("CalendarDatePicker flyout")
-            .with_z(0)
-            .disabled(disabled);
-        let cal_out = emit_calendar_view(
-            calendar_popup_node(node),
-            &cal_desc,
-            &state.calendar,
-            ControlState {
-                disabled,
-                ..ControlState::default()
-            },
-            ctx,
-        );
-        out.overlays.push(crate::OverlaySurface::from_widget_output(
-            calendar_popup_node(node),
-            crate::overlay::OverlayKind::Popover,
-            panel,
-            cal_out,
-        ));
+    if let Some(panel) = panel_rect {
+        let popup_key = calendar_popup_node(node);
+        let chrome = SurfaceChrome::overlay(panel, 0)
+            .with_node(popup_key)
+            .with_radius(CALENDAR_DATE_PICKER_PANEL_RADIUS)
+            .with_elevation(OverlayElevationTier::Flyout);
+        let overlay = if let Some(ctx) = text_ctx {
+            let cal_desc = DatePickerDesc::new(panel)
+                .with_label("CalendarDatePicker flyout")
+                .with_z(0)
+                .disabled(disabled);
+            let cal_out = emit_calendar_view(
+                popup_key,
+                &cal_desc,
+                &state.calendar,
+                ControlState {
+                    disabled,
+                    ..ControlState::default()
+                },
+                ctx,
+            );
+            crate::OverlaySurface::from_widget_output(
+                popup_key,
+                crate::overlay::OverlayKind::Popover,
+                panel,
+                cal_out,
+            )
+            .with_surface_chrome(chrome)
+        } else {
+            crate::OverlaySurface::popover(popup_key, panel).with_surface_chrome(chrome)
+        };
+        out.overlays.push(overlay);
     }
 
     out
@@ -747,6 +738,7 @@ fn emit_calendar_date_picker_with_icon(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unbound_gpu::data::PrimType;
 
     fn desc() -> CalendarDatePickerDesc {
         CalendarDatePickerDesc::new(Rect::new(0.0, 0.0, 220.0, CALENDAR_DATE_PICKER_HEIGHT))
@@ -769,12 +761,29 @@ mod tests {
         let mut state = CalendarDatePickerState::with_date(date());
         let collapsed =
             emit_calendar_date_picker(1, &desc(), &state, ControlState::default(), &mut []);
+        assert!(collapsed.overlays.is_empty());
         state.toggle();
         let expanded =
             emit_calendar_date_picker(1, &desc(), &state, ControlState::default(), &mut []);
-        assert!(
-            expanded.primitives.len() > collapsed.primitives.len(),
-            "the open panel must add visible shell primitives"
+        assert_eq!(expanded.overlays.len(), 1);
+        let chrome = expanded.overlays[0]
+            .surface_chrome
+            .expect("expanded CalendarDatePicker must attach SurfaceChrome::overlay");
+        assert_eq!(chrome.role, crate::SurfaceRole::Overlay);
+        assert_eq!(chrome.corner_radii, [8.0; 4]);
+        assert_eq!(
+            chrome.elevation_shadow,
+            OverlayElevationTier::Flyout.shadow_radius()
+        );
+        assert_eq!(
+            chrome
+                .resolve(crate::SurfaceContext {
+                    style: crate::SurfaceStyle::Flat,
+                    ..crate::SurfaceContext::default()
+                })
+                .primitives[0]
+                .shadow_blur,
+            0
         );
         assert_eq!(expanded.a11y.expect("reachable").expanded, Some(true));
         assert_eq!(expanded.sub_a11y[0].1.label, "Close calendar");
@@ -816,7 +825,10 @@ mod tests {
             Locale::DeDe,
             SystemDateTimeFormat::from_locale(Locale::DeDe),
         );
-        assert_eq!(state.selected_text_with(&dmy_resolved.formatter()), "15.03.2024");
+        assert_eq!(
+            state.selected_text_with(&dmy_resolved.formatter()),
+            "15.03.2024"
+        );
         set_global_date_time_format(dmy_resolved);
         let out_dmy =
             emit_calendar_date_picker(1, &desc(), &state, ControlState::default(), &mut []);
@@ -915,16 +927,19 @@ mod tests {
         let mut state = CalendarDatePickerState::with_date(date());
 
         // 点击右侧图标展开浮层，初始视图应与已选日期 2024-03 对齐。
-        let opened = d.reduce(
-            &mut state,
-            d.rect,
-            &WidgetInputEvent::PointerDown {
-                button: unbound_input::PointerButton::Left,
-                pos: d.icon_rect().center(),
-                click_count: 1,
-                shift: false,
-            }, &crate::WidgetReduceCtx::default()
-        ).consumed;
+        let opened = d
+            .reduce(
+                &mut state,
+                d.rect,
+                &WidgetInputEvent::PointerDown {
+                    button: unbound_input::PointerButton::Left,
+                    pos: d.icon_rect().center(),
+                    click_count: 1,
+                    shift: false,
+                },
+                &crate::WidgetReduceCtx::default(),
+            )
+            .consumed;
         assert!(opened);
         assert!(state.open);
         assert_eq!(
@@ -937,16 +952,19 @@ mod tests {
 
         // 点击浮层下一月按钮：浮层保持展开且视图持续推进，不弹回原月份。
         let cal_desc = DatePickerDesc::new(d.panel_rect());
-        let paged = d.reduce(
-            &mut state,
-            d.rect,
-            &WidgetInputEvent::PointerDown {
-                button: unbound_input::PointerButton::Left,
-                pos: cal_desc.next_rect().center(),
-                click_count: 1,
-                shift: false,
-            }, &crate::WidgetReduceCtx::default()
-        ).consumed;
+        let paged = d
+            .reduce(
+                &mut state,
+                d.rect,
+                &WidgetInputEvent::PointerDown {
+                    button: unbound_input::PointerButton::Left,
+                    pos: cal_desc.next_rect().center(),
+                    click_count: 1,
+                    shift: false,
+                },
+                &crate::WidgetReduceCtx::default(),
+            )
+            .consumed;
         assert!(paged);
         assert!(state.open);
         assert_eq!(
@@ -957,16 +975,19 @@ mod tests {
             }
         );
 
-        let paged_again = d.reduce(
-            &mut state,
-            d.rect,
-            &WidgetInputEvent::PointerDown {
-                button: unbound_input::PointerButton::Left,
-                pos: cal_desc.next_rect().center(),
-                click_count: 1,
-                shift: false,
-            }, &crate::WidgetReduceCtx::default()
-        ).consumed;
+        let paged_again = d
+            .reduce(
+                &mut state,
+                d.rect,
+                &WidgetInputEvent::PointerDown {
+                    button: unbound_input::PointerButton::Left,
+                    pos: cal_desc.next_rect().center(),
+                    click_count: 1,
+                    shift: false,
+                },
+                &crate::WidgetReduceCtx::default(),
+            )
+            .consumed;
         assert!(paged_again);
         assert!(state.open);
         assert_eq!(
@@ -978,16 +999,19 @@ mod tests {
         );
 
         // 点击钻取标题切换到 Year 视图：浮层保持展开且模式持久化。
-        let drilled = d.reduce(
-            &mut state,
-            d.rect,
-            &WidgetInputEvent::PointerDown {
-                button: unbound_input::PointerButton::Left,
-                pos: cal_desc.header_title_rect().center(),
-                click_count: 1,
-                shift: false,
-            }, &crate::WidgetReduceCtx::default()
-        ).consumed;
+        let drilled = d
+            .reduce(
+                &mut state,
+                d.rect,
+                &WidgetInputEvent::PointerDown {
+                    button: unbound_input::PointerButton::Left,
+                    pos: cal_desc.header_title_rect().center(),
+                    click_count: 1,
+                    shift: false,
+                },
+                &crate::WidgetReduceCtx::default(),
+            )
+            .consumed;
         assert!(drilled);
         assert!(state.open);
         assert_eq!(state.calendar.display_mode, CalendarDisplayMode::Year);

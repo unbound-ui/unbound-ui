@@ -17,11 +17,22 @@ const RECENT_TAB_LIMIT_PRESETS: [u32; 5] = [10, 20, 30, 50, 100];
 const TAB_MIN_WIDTH_PRESETS: [u32; 4] = [72, 96, 120, 160];
 const TAB_MAX_WIDTH_PRESETS: [u32; 4] = [180, 220, 240, 320];
 const VERTICAL_TAB_WIDTH_PRESETS: [u32; 4] = [180, 220, 240, 300];
-const PERSISTENCE_POLICIES: [(PagePersistencePolicy, &str); 3] = [
-    (PagePersistencePolicy::RestoreAll, "Restore all tabs"),
-    (PagePersistencePolicy::PinnedOnly, "Pinned tabs only"),
-    (PagePersistencePolicy::CleanStart, "Clean start"),
+const PERSISTENCE_POLICY_VARIANTS: [PagePersistencePolicy; 3] = [
+    PagePersistencePolicy::RestoreAll,
+    PagePersistencePolicy::PinnedOnly,
+    PagePersistencePolicy::CleanStart,
 ];
+
+fn persistence_policy_label(
+    policy: PagePersistencePolicy,
+    strings: &SettingsStrings,
+) -> &'static str {
+    match policy {
+        PagePersistencePolicy::RestoreAll => strings.workspace_persistence_restore_all,
+        PagePersistencePolicy::PinnedOnly => strings.workspace_persistence_pinned_only,
+        PagePersistencePolicy::CleanStart => strings.workspace_persistence_clean_start,
+    }
+}
 
 pub(super) fn render_workspace_module(
     page: &mut SettingsPage<'_, '_>,
@@ -41,8 +52,8 @@ pub(super) fn render_workspace_module(
         group.card_highlighted(
             mix_key(mod_key, 0x101),
             SettingsIconSlot::fluent(FluentIcon::Window),
-            "Restore previous session",
-            "Reopen tabs and windows from your previous session on startup",
+            strings.workspace_restore_session_title,
+            strings.workspace_restore_session_desc,
             hl("workspace.restore_session"),
             |right, _| {
                 let k = mix_key(mod_key, 0x201);
@@ -64,8 +75,8 @@ pub(super) fn render_workspace_module(
         group.card_highlighted(
             mix_key(mod_key, 0x102),
             SettingsIconSlot::fluent(FluentIcon::Warning),
-            "Confirm before closing multiple tabs",
-            "Ask for confirmation when closing a window with multiple open tabs",
+            strings.workspace_confirm_multi_close_title,
+            strings.workspace_confirm_multi_close_desc,
             hl("workspace.confirm_multi_tab_close"),
             |right, _| {
                 let k = mix_key(mod_key, 0x202);
@@ -87,13 +98,13 @@ pub(super) fn render_workspace_module(
         group.card_highlighted(
             mix_key(mod_key, 0x103),
             SettingsIconSlot::fluent(FluentIcon::LayoutRow),
-            "Recently closed tab limit",
-            format!("Keep up to {} recently closed tabs", ws.max_recent_tabs),
+            strings.workspace_recent_tabs_title,
+            strings.format_workspace_recent_tabs_desc(ws.max_recent_tabs),
             hl("workspace.tab_sizing"),
             |right, _| {
                 let options: Vec<String> = RECENT_TAB_LIMIT_PRESETS
                     .iter()
-                    .map(|v| format!("{v} tabs"))
+                    .map(|&v| strings.format_workspace_recent_tabs_option(v))
                     .collect();
                 let selected = RECENT_TAB_LIMIT_PRESETS
                     .iter()
@@ -118,7 +129,7 @@ pub(super) fn render_workspace_module(
         group.card_highlighted(
             mix_key(mod_key, 0x104),
             SettingsIconSlot::fluent(FluentIcon::LayoutColumn),
-            "Tab minimum width",
+            strings.workspace_tab_min_width_title,
             format!("{} px", ws.tab_min_width),
             hl("workspace.tab_sizing"),
             |right, _| {
@@ -147,7 +158,7 @@ pub(super) fn render_workspace_module(
         group.card_highlighted(
             mix_key(mod_key, 0x105),
             SettingsIconSlot::fluent(FluentIcon::LayoutColumn),
-            "Tab maximum width",
+            strings.workspace_tab_max_width_title,
             format!("{} px", ws.tab_max_width),
             hl("workspace.tab_sizing"),
             |right, _| {
@@ -179,8 +190,8 @@ pub(super) fn render_workspace_module(
         group.card_highlighted(
             mix_key(mod_key, 0x106),
             SettingsIconSlot::fluent(FluentIcon::LayoutColumn),
-            "Vertical tabs",
-            "Place open tabs in a collapsible side rail",
+            strings.workspace_vertical_tabs_title,
+            strings.workspace_vertical_tabs_desc,
             hl("workspace.vertical_tabs"),
             |right, _| {
                 let k = mix_key(mod_key, 0x206);
@@ -201,8 +212,8 @@ pub(super) fn render_workspace_module(
         group.card_highlighted(
             mix_key(mod_key, 0x107),
             SettingsIconSlot::fluent(FluentIcon::Grid),
-            "Pin vertical tab rail",
-            "Keep the vertical tab rail expanded instead of auto-collapsing",
+            strings.workspace_vertical_tabs_pin_title,
+            strings.workspace_vertical_tabs_pin_desc,
             hl("workspace.vertical_tabs"),
             |right, _| {
                 let k = mix_key(mod_key, 0x207);
@@ -223,7 +234,7 @@ pub(super) fn render_workspace_module(
         group.card_highlighted(
             mix_key(mod_key, 0x108),
             SettingsIconSlot::fluent(FluentIcon::LayoutColumn),
-            "Vertical tab rail width",
+            strings.workspace_vertical_tabs_width_title,
             format!("{} px", ws.vertical_tabs_width),
             hl("workspace.vertical_tabs"),
             |right, _| {
@@ -254,8 +265,8 @@ pub(super) fn render_workspace_module(
         group.card_highlighted(
             mix_key(mod_key, 0x109),
             SettingsIconSlot::fluent(FluentIcon::Window),
-            "Tab hover preview",
-            "Show a summary card when hovering over inactive tabs",
+            strings.workspace_tab_hover_preview_title,
+            strings.workspace_tab_hover_preview_desc,
             hl("workspace.tab_previews"),
             |right, _| {
                 let k = mix_key(mod_key, 0x209);
@@ -276,8 +287,8 @@ pub(super) fn render_workspace_module(
         group.card_highlighted(
             mix_key(mod_key, 0x10A),
             SettingsIconSlot::fluent(FluentIcon::Desktop),
-            "Live content preview",
-            "Render live content thumbnails inside tab hover cards",
+            strings.workspace_tab_live_preview_title,
+            strings.workspace_tab_live_preview_desc,
             hl("workspace.tab_previews"),
             |right, _| {
                 let k = mix_key(mod_key, 0x20A);
@@ -299,8 +310,8 @@ pub(super) fn render_workspace_module(
         group.card_highlighted(
             mix_key(mod_key, 0x10B),
             SettingsIconSlot::fluent(FluentIcon::AllApps),
-            "Show welcome page on startup",
-            "Open the onboarding welcome overview when launching a fresh workspace",
+            strings.workspace_show_welcome_title,
+            strings.workspace_show_welcome_desc,
             hl("workspace.welcome_and_persistence"),
             |right, _| {
                 let k = mix_key(mod_key, 0x20B);
@@ -321,17 +332,17 @@ pub(super) fn render_workspace_module(
         group.card_highlighted(
             mix_key(mod_key, 0x10C),
             SettingsIconSlot::fluent(FluentIcon::Settings),
-            "Page persistence policy",
-            "Control how open pages are restored between launches",
+            strings.workspace_persistence_title,
+            strings.workspace_persistence_desc,
             hl("workspace.welcome_and_persistence"),
             |right, _| {
-                let options: Vec<String> = PERSISTENCE_POLICIES
+                let options: Vec<String> = PERSISTENCE_POLICY_VARIANTS
                     .iter()
-                    .map(|(_, label)| (*label).to_owned())
+                    .map(|&p| persistence_policy_label(p, strings).to_owned())
                     .collect();
-                let selected = PERSISTENCE_POLICIES
+                let selected = PERSISTENCE_POLICY_VARIANTS
                     .iter()
-                    .position(|(p, _)| *p == ws_persist.page_persistence_policy)
+                    .position(|&p| p == ws_persist.page_persistence_policy)
                     .unwrap_or(0);
                 let mut desc = SelectDesc::new(Rect::ZERO, options);
                 desc.initial_selection = Some(selected);
@@ -339,9 +350,10 @@ pub(super) fn render_workspace_module(
                 right.unscoped(|ui| {
                     ui.select_action(mix_key(mod_key, 0x20C), desc, move |idx| {
                         let mut next = base.clone();
-                        next.page_persistence_policy = PERSISTENCE_POLICIES
+                        next.page_persistence_policy = PERSISTENCE_POLICY_VARIANTS
                             .get(idx)
-                            .map_or(PagePersistencePolicy::RestoreAll, |(p, _)| *p);
+                            .copied()
+                            .unwrap_or(PagePersistencePolicy::RestoreAll);
                         SettingsEvent::WorkspaceChanged(next)
                     });
                 });

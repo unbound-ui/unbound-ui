@@ -9429,10 +9429,7 @@ fn builtin_settings_modules_pass_headless_layout_invariants() {
         BuiltinSettingsModule, NoopSettingsHooks, SettingsModuleId, SettingsRegistry,
         SettingsViewConfig, SettingsViewState, render_settings_view,
     };
-    use unbound_app::testing::{
-        LayoutInvariantConfig, assert_headless_layout_invariants,
-        assert_headless_layout_invariants_with_config,
-    };
+    use unbound_app::testing::check_headless_layout_invariants;
     use unbound_app::{
         AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, Locale,
     };
@@ -9442,6 +9439,7 @@ fn builtin_settings_modules_pass_headless_layout_invariants() {
     const ROOT_KEY: u64 = 0x5E77_9901;
 
     struct InvariantSettingsApp {
+        locale: Locale,
         view_state: SettingsViewState,
         registry: SettingsRegistry,
     }
@@ -9462,66 +9460,934 @@ fn builtin_settings_modules_pass_headless_layout_invariants() {
         }
 
         fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
-            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let cfg = SettingsViewConfig::new(self.locale);
             let mut vs = state.1.clone();
             let mut hooks = NoopSettingsHooks;
             render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
         }
     }
 
-    let modules = [
-        BuiltinSettingsModule::Appearance,
-        BuiltinSettingsModule::Background,
-        BuiltinSettingsModule::Display,
-        BuiltinSettingsModule::Language,
-        BuiltinSettingsModule::Network,
-        BuiltinSettingsModule::Updates,
-        BuiltinSettingsModule::PromptsAndBehavior,
+    let viewports = [Vec2::new(640.0, 900.0), Vec2::new(1000.0, 900.0)];
+    let locales = [Locale::EnUs, Locale::ZhCn];
+
+    // 全量 15 个内置模块（零豁免，含 Network）× 双视口（640px / 1000px）× 双语（EnUs / ZhCn）。
+    for module in BuiltinSettingsModule::ALL {
+        for locale in locales {
+            for viewport in viewports {
+                let mut view_state = SettingsViewState {
+                    active_module: SettingsModuleId::Builtin(module),
+                    ..Default::default()
+                };
+                if module == BuiltinSettingsModule::Updates {
+                    view_state.updates_runtime.release_notes_expanded = true;
+                    view_state.updates_runtime.phase = UpdatePhaseState::Available {
+                        target_version: "2.0.0".to_owned(),
+                        release_notes: vec![
+                            ReleaseNotesGroup {
+                                heading: "Added".to_owned(),
+                                items: vec![
+                                    "First feature".to_owned(),
+                                    "Second feature".to_owned(),
+                                ],
+                            },
+                            ReleaseNotesGroup {
+                                heading: "Fixed".to_owned(),
+                                items: vec!["Spacing fix".to_owned()],
+                            },
+                        ],
+                        raw_release_notes: None,
+                        published_date: Some("2026-12-16".to_owned()),
+                        delta: super::state::UpdateDeltaSummary::default(),
+                    };
+                }
+                let registry = SettingsRegistry::with_default_modules();
+                let mut rt = AppRuntime::new(
+                    InvariantSettingsApp {
+                        locale,
+                        view_state,
+                        registry,
+                    },
+                    viewport,
+                );
+                let _ = rt.frame(0.0);
+                let report = check_headless_layout_invariants(&rt);
+                assert!(
+                    report.is_ok(),
+                    "headless layout invariants failed for module={module:?}, locale={locale:?}, viewport={}x{}: {:?}",
+                    viewport.x,
+                    viewport.y,
+                    report.violations,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invariants() {
+    use super::{
+        NoopSettingsHooks, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
+        SettingsViewConfig, SettingsViewState, render_settings_view,
+    };
+    use serde_json::json;
+    use unbound_app::testing::check_headless_layout_invariants;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, Locale,
+    };
+    use unbound_math::Vec2;
+    use unbound_settings_core::{
+        ControlSpec, LocalizedText, SelectOption, SettingDefinition, SettingEffectLevel,
+        SettingSurface, SettingValueType, SettingsStore,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_9902;
+    const MODULE_ID: &str = "kitchen_sink";
+
+    fn build_kitchen_sink_store() -> SettingsStore {
+        let mut store = SettingsStore::default();
+        let surface = SettingSurface::SettingsPage {
+            module_id: MODULE_ID.to_owned(),
+            subpage_id: None,
+            section_id: None,
+        };
+        let defs = vec![
+            SettingDefinition::new(
+                "ks.toggle",
+                MODULE_ID,
+                SettingValueType::Bool,
+                json!(true),
+                LocalizedText::bilingual("Enable background indexing", "启用后台索引"), // lang-allow
+                ControlSpec::Toggle,
+            )
+            .with_description(LocalizedText::bilingual(
+                "Continuously index workspace changes in background",
+                "在后台持续索引工作区变更", // lang-allow
+            ))
+            .with_surface(surface.clone())
+            .with_effect_level(SettingEffectLevel::SoftRestart),
+            SettingDefinition::new(
+                "ks.select",
+                MODULE_ID,
+                SettingValueType::String,
+                json!("balanced"),
+                LocalizedText::bilingual("Rendering performance profile", "渲染性能配置"), // lang-allow
+                ControlSpec::Select {
+                    options: vec![
+                        SelectOption::new(
+                            "balanced",
+                            LocalizedText::bilingual("Balanced (Recommended)", "均衡（推荐）"), // lang-allow
+                        ),
+                        SelectOption::new(
+                            "quality",
+                            LocalizedText::bilingual(
+                                "Maximum Visual Fidelity",
+                                "最高视觉保真度", // lang-allow
+                            ),
+                        ),
+                    ],
+                },
+            )
+            .with_surface(surface.clone())
+            .with_effect_level(SettingEffectLevel::SoftRestart),
+            SettingDefinition::new(
+                "ks.slider",
+                MODULE_ID,
+                SettingValueType::Float,
+                json!(75.0),
+                LocalizedText::bilingual("Background blur opacity", "背景模糊不透明度"), // lang-allow
+                ControlSpec::Slider {
+                    min: 0.0,
+                    max: 100.0,
+                    step: 5.0,
+                    unit: Some("%".to_owned()),
+                },
+            )
+            .with_surface(surface.clone()),
+            SettingDefinition::new(
+                "ks.number",
+                MODULE_ID,
+                SettingValueType::Int,
+                json!(18420),
+                LocalizedText::bilingual("Listen Port", "监听端口"), // lang-allow
+                ControlSpec::NumberInput {
+                    min: 1024.0,
+                    max: 65535.0,
+                    step: 1.0,
+                    unit: Some("TCP".to_owned()),
+                },
+            )
+            .with_surface(surface.clone()),
+            SettingDefinition::new(
+                "ks.text",
+                MODULE_ID,
+                SettingValueType::String,
+                json!("127.0.0.1"),
+                LocalizedText::bilingual("Bind host address", "绑定主机地址"), // lang-allow
+                ControlSpec::TextInput {
+                    placeholder: Some(LocalizedText::bilingual(
+                        "Enter hostname or IP",
+                        "输入主机名或 IP", // lang-allow
+                    )),
+                },
+            )
+            .with_surface(surface.clone()),
+            SettingDefinition::new(
+                "ks.secret",
+                MODULE_ID,
+                SettingValueType::String,
+                json!(""),
+                LocalizedText::bilingual("Bearer Access Token", "访问令牌"), // lang-allow
+                ControlSpec::SecretInput {
+                    placeholder: Some(LocalizedText::bilingual(
+                        "Paste secret token",
+                        "粘贴密钥令牌", // lang-allow
+                    )),
+                },
+            )
+            .with_surface(surface.clone()),
+            SettingDefinition::new(
+                "ks.color",
+                MODULE_ID,
+                SettingValueType::String,
+                json!("#0067C0"),
+                LocalizedText::bilingual("Custom accent color", "自定义强调色"), // lang-allow
+                ControlSpec::ColorPicker,
+            )
+            .with_surface(surface.clone()),
+            SettingDefinition::new(
+                "ks.path",
+                MODULE_ID,
+                SettingValueType::String,
+                json!("/tmp/cache"),
+                LocalizedText::bilingual("Cache root directory", "缓存根目录"), // lang-allow
+                ControlSpec::PathPicker { directory: true },
+            )
+            .with_surface(surface.clone()),
+            SettingDefinition::new(
+                "ks.keybinding",
+                MODULE_ID,
+                SettingValueType::String,
+                json!("Ctrl+Shift+P"),
+                LocalizedText::bilingual("Quick command shortcut", "快捷命令热键"), // lang-allow
+                ControlSpec::KeybindingRecorder,
+            )
+            .with_surface(surface.clone()),
+            SettingDefinition::new(
+                "ks.custom",
+                MODULE_ID,
+                SettingValueType::String,
+                json!("default"),
+                LocalizedText::bilingual("Host custom widget", "宿主自定义控件"), // lang-allow
+                ControlSpec::Custom {
+                    widget_id: "host.custom.demo".to_owned(),
+                },
+            )
+            .with_surface(surface),
+        ];
+        for def in defs {
+            store.register_definition(def);
+        }
+        store.capture_soft_restart_baseline();
+        store
+    }
+
+    struct KitchenSinkApp {
+        locale: Locale,
+        store: Option<SettingsStore>,
+        view_state: SettingsViewState,
+        registry: SettingsRegistry,
+    }
+
+    impl Application for KitchenSinkApp {
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                self.store.take().expect("kitchen sink store"),
+                self.view_state.clone(),
+                self.registry.clone(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(self.locale);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum BannerCase {
+        PendingExpanded,
+        Deferred,
+        Applied,
+    }
+
+    let viewports = [Vec2::new(640.0, 900.0), Vec2::new(1000.0, 900.0)];
+    let locales = [Locale::EnUs, Locale::ZhCn];
+    let banner_cases = [
+        BannerCase::PendingExpanded,
+        BannerCase::Deferred,
+        BannerCase::Applied,
     ];
 
-    for module in modules {
-        let mut view_state = SettingsViewState {
-            active_module: SettingsModuleId::Builtin(module),
-            ..Default::default()
-        };
-        if module == BuiltinSettingsModule::Updates {
-            view_state.updates_runtime.release_notes_expanded = true;
-            view_state.updates_runtime.phase = UpdatePhaseState::Available {
-                target_version: "2.0.0".to_owned(),
-                release_notes: vec![
-                    ReleaseNotesGroup {
-                        heading: "Added".to_owned(),
-                        items: vec!["First feature".to_owned(), "Second feature".to_owned()],
+    let mut registry = SettingsRegistry::with_default_modules();
+    registry.register_module(SettingsModuleDescriptor::new(
+        SettingsModuleId::Custom(MODULE_ID.to_owned()),
+        super::i18n::LocalizedText::bilingual("Kitchen Sink", "全控件展台"), // lang-allow
+        super::i18n::LocalizedText::bilingual("All 10 ControlSpec variants", "全 10 种控件组合"), // lang-allow
+        unbound_icons::FluentIcon::Settings,
+    ));
+
+    for banner_case in banner_cases {
+        for locale in locales {
+            for viewport in viewports {
+                let mut store = build_kitchen_sink_store();
+                let mut view_state = SettingsViewState {
+                    active_module: SettingsModuleId::Custom(MODULE_ID.to_owned()),
+                    ..Default::default()
+                };
+                // 触发部分控件处于已修改态（展示修改指示点与重置按钮组合）。
+                let _ = store.set_value("ks.number", json!(19000));
+                let _ = store.set_value("ks.color", json!("#107C10"));
+
+                match banner_case {
+                    BannerCase::PendingExpanded => {
+                        let _ = store.set_value("ks.toggle", json!(false));
+                        let _ = store.set_value("ks.select", json!("quality"));
+                        view_state.soft_restart_details_expanded = true;
+                    }
+                    BannerCase::Deferred => {
+                        let _ = store.set_value("ks.toggle", json!(false));
+                        view_state.soft_restart_deferred = true;
+                    }
+                    BannerCase::Applied => {
+                        view_state.soft_restart_applied = true;
+                    }
+                }
+
+                let mut rt = AppRuntime::new(
+                    KitchenSinkApp {
+                        locale,
+                        store: Some(store),
+                        view_state,
+                        registry: registry.clone(),
                     },
-                    ReleaseNotesGroup {
-                        heading: "Fixed".to_owned(),
-                        items: vec!["Spacing fix".to_owned()],
-                    },
-                ],
-                raw_release_notes: None,
-                published_date: Some("2026-12-16".to_owned()),
-                delta: super::state::UpdateDeltaSummary::default(),
-            };
+                    viewport,
+                );
+                let _ = rt.frame(0.0);
+                let report = check_headless_layout_invariants(&rt);
+                assert!(
+                    report.is_ok(),
+                    "kitchen-sink layout invariants failed for banner={banner_case:?}, locale={locale:?}, viewport={}x{}: {:?}",
+                    viewport.x,
+                    viewport.y,
+                    report.violations,
+                );
+            }
         }
-        let registry = SettingsRegistry::with_default_modules();
-        let mut rt = AppRuntime::new(
-            InvariantSettingsApp {
-                view_state,
-                registry,
-            },
-            Vec2::new(1440.0, 1400.0),
-        );
-        let _ = rt.frame(0.0);
-        if module == BuiltinSettingsModule::Network {
-            assert_headless_layout_invariants_with_config(
-                &rt,
-                LayoutInvariantConfig {
-                    check_card_right_overflow: false,
-                    ..LayoutInvariantConfig::default()
+    }
+}
+
+#[test]
+fn register_namespace_default_checks_existing_namespace_and_never_pollutes_soft_restart() {
+    use serde::{Deserialize, Serialize};
+    use serde_json::json;
+    use unbound_settings_core::{
+        ControlSpec, Namespace, SettingDefinition, SettingEffectLevel, SettingValueType,
+    };
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct MediaExtension {
+        hw_decode_enabled: bool,
+    }
+
+    impl Default for MediaExtension {
+        fn default() -> Self {
+            Self {
+                hw_decode_enabled: true,
+            }
+        }
+    }
+
+    let ns = Namespace::<MediaExtension>::new("media_ext");
+    let make_def = || {
+        SettingDefinition::new(
+            "media_ext.hw_decode_enabled",
+            "media_ext",
+            SettingValueType::Bool,
+            json!(false),
+            unbound_settings_core::LocalizedText::new("Hardware Decode"),
+            ControlSpec::Toggle,
+        )
+        .with_effect_level(SettingEffectLevel::SoftRestart)
+    };
+
+    // 1. 空白存储注册默认命名空间：写入 T::default()，同步基线且不污染 pending_soft_restart。
+    let fresh = crate::SettingsSystem::builder()
+        .register_definition(make_def())
+        .register_namespace_default(&ns)
+        .build();
+    assert!(fresh.store().has_namespace("media_ext"));
+    assert_eq!(
+        ns.get(fresh.store()).expect("read fresh namespace"),
+        MediaExtension {
+            hw_decode_enabled: true
+        }
+    );
+    assert!(!fresh.store().is_dirty());
+    assert!(!fresh.store().requires_soft_restart());
+    assert!(fresh.store().pending_soft_restart_changes().is_empty());
+
+    // 2. 已水合存储再次注册默认命名空间：正确判重并保留已水合的非默认值，绝不覆写也不污染待重启状态。
+    let mut hydrated = SettingsStore::new();
+    hydrated.register_definition(make_def());
+    ns.set(
+        &mut hydrated,
+        &MediaExtension {
+            hw_decode_enabled: false,
+        },
+    )
+    .expect("hydrate namespace");
+    hydrated.capture_soft_restart_baseline();
+    hydrated.mark_clean();
+
+    let built = crate::SettingsSystem::builder()
+        .with_store(hydrated)
+        .register_definition(make_def())
+        .register_namespace_default(&ns)
+        .build();
+    assert_eq!(
+        ns.get(built.store()).expect("read hydrated namespace"),
+        MediaExtension {
+            hw_decode_enabled: false
+        }
+    );
+    assert!(!built.store().is_dirty());
+    assert!(!built.store().requires_soft_restart());
+    assert!(built.store().pending_soft_restart_changes().is_empty());
+}
+
+#[test]
+fn soft_restart_revert_requested_event_restores_non_default_baseline() {
+    use serde_json::{Value, json};
+    use unbound_settings_core::{
+        ControlSpec, SettingDefinition, SettingEffectLevel, SettingValueType,
+    };
+
+    let mut store = SettingsStore::new();
+    store.register_definition(
+        SettingDefinition::new(
+            "engine.hw_decode",
+            "engine",
+            SettingValueType::Bool,
+            json!(false),
+            unbound_settings_core::LocalizedText::new("Hardware Decode"),
+            ControlSpec::Toggle,
+        )
+        .with_effect_level(SettingEffectLevel::SoftRestart),
+    );
+    store
+        .set_value("storage.data_root_mode", json!("portable"))
+        .expect("hydrate data_root_mode");
+    store
+        .set_value("engine.hw_decode", json!(true))
+        .expect("hydrate hw_decode");
+    store.capture_soft_restart_baseline();
+    store.mark_clean();
+
+    let mut view_state = SettingsViewState::new();
+    assert_eq!(
+        view_state.soft_restart_banner_state(&store),
+        crate::SoftRestartBannerState::Hidden
+    );
+
+    apply_event(
+        &mut store,
+        &mut view_state,
+        &SettingsEvent::DeclarativeValueChanged {
+            key: "storage.data_root_mode".to_owned(),
+            value: json!("custom"),
+        },
+    );
+    apply_event(
+        &mut store,
+        &mut view_state,
+        &SettingsEvent::DeclarativeValueChanged {
+            key: "engine.hw_decode".to_owned(),
+            value: Value::Bool(false),
+        },
+    );
+    assert_eq!(
+        view_state.soft_restart_banner_state(&store),
+        crate::SoftRestartBannerState::PendingChanges { count: 2 }
+    );
+
+    apply_event(
+        &mut store,
+        &mut view_state,
+        &SettingsEvent::SoftRestartRevertRequested,
+    );
+    assert_eq!(
+        view_state.soft_restart_banner_state(&store),
+        crate::SoftRestartBannerState::Hidden
+    );
+    assert!(!store.requires_soft_restart());
+    assert_eq!(
+        store.get_value("storage.data_root_mode"),
+        Some(json!("portable"))
+    );
+    assert_eq!(store.get_value("engine.hw_decode"), Some(Value::Bool(true)));
+}
+
+#[test]
+fn declarative_mcp_controls_preserve_values_no_dirty_pollution_and_pass_layout_invariants() {
+    use super::view::declarative::{
+        render_declarative_module_definitions, sync_declarative_controls_from_store,
+        sync_declarative_inputs_to_store,
+    };
+    use super::view::keys::{
+        declarative_control_key, declarative_number_dec_key, declarative_number_inc_key,
+    };
+    use super::{
+        BuiltinSettingsModule, NoopSettingsHooks, SettingsModuleId, SettingsViewConfig,
+        SettingsViewState,
+    };
+    use serde_json::json;
+    use unbound_app::testing::assert_headless_layout_invariants;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, Locale,
+    };
+    use unbound_math::Vec2;
+    use unbound_settings_core::{ControlSpec, SettingDefinition, SettingValueType, SettingsStore};
+
+    const ROOT_KEY: u64 = 0x5E77_A205;
+
+    struct DeclarativeRegressionApp;
+
+    impl Application for DeclarativeRegressionApp {
+        type State = (SettingsStore, SettingsViewState);
+
+        fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+            let mut store = SettingsStore::new();
+            // 注册一个声明式 Slider 以同步验证不重复渲染标题且高度保持 32px。
+            store.register_definition(SettingDefinition::new(
+                "mcp.max_concurrency",
+                "mcp",
+                SettingValueType::Int,
+                json!(4),
+                unbound_settings_core::LocalizedText::new("MCP Max Concurrency"),
+                ControlSpec::Slider {
+                    min: 1.0,
+                    max: 16.0,
+                    step: 1.0,
+                    unit: Some("req".to_owned()),
                 },
-            );
-        } else {
-            assert_headless_layout_invariants(&rt);
+            ));
+            store.mark_clean();
+            let mut vs = SettingsViewState {
+                active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Mcp),
+                ..Default::default()
+            };
+            sync_declarative_controls_from_store(ctx, &store, &mut vs);
+            (store, vs)
         }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let mut hooks = NoopSettingsHooks;
+            ui.settings_page(ROOT_KEY, |page| {
+                render_declarative_module_definitions(
+                    page, ROOT_KEY, "mcp", None, false, &cfg, &state.0, &state.1, &mut hooks,
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(DeclarativeRegressionApp, Vec2::new(640.0, 900.0));
+    let _ = rt.frame(0.0);
+    // 再渲染一帧验证 sync_state 不会用标题覆盖数值或空密码框。
+    let _ = rt.frame(0.016);
+
+    let port_key = declarative_control_key("mcp.port");
+    let port_dec_key = declarative_number_dec_key("mcp.port");
+    let port_inc_key = declarative_number_inc_key("mcp.port");
+    let token_key = declarative_control_key("mcp.bearer_token");
+    let slider_key = declarative_control_key("mcp.max_concurrency");
+
+    assert_eq!(
+        rt.context().text_input_value(port_key).as_deref(),
+        Some("18420"),
+        "MCP Listen Port must display numeric value 18420 instead of accessible label"
+    );
+    assert_eq!(
+        rt.context().text_input_value(token_key).as_deref(),
+        Some(""),
+        "MCP Bearer Token with empty default must remain empty"
+    );
+
+    // 验证同步回写 SettingsStore 不会误标脏态。
+    let mut store_copy = SettingsStore::new();
+    store_copy.register_definition(SettingDefinition::new(
+        "mcp.max_concurrency",
+        "mcp",
+        SettingValueType::Int,
+        json!(4),
+        unbound_settings_core::LocalizedText::new("MCP Max Concurrency"),
+        ControlSpec::Slider {
+            min: 1.0,
+            max: 16.0,
+            step: 1.0,
+            unit: Some("req".to_owned()),
+        },
+    ));
+    store_copy.mark_clean();
+    let mut vs_copy = rt.state().1.clone();
+    let emitted = sync_declarative_inputs_to_store(rt.context(), &mut store_copy, &mut vs_copy);
+    assert!(
+        emitted.is_empty(),
+        "untouched declarative inputs must not emit spurious change events: {emitted:?}"
+    );
+    assert!(
+        !store_copy.is_dirty(),
+        "empty SecretInput/TextInput must not pollute SettingsStore dirty state"
+    );
+
+    // 验证步进器 - / input / + 零重叠。
+    let dec_r = rt.widget_rect(port_dec_key).expect("port dec rect");
+    let inp_r = rt.widget_rect(port_key).expect("port input rect");
+    let inc_r = rt.widget_rect(port_inc_key).expect("port inc rect");
+    assert!(
+        dec_r.max().x <= inp_r.origin.x + 0.5 && inp_r.max().x <= inc_r.origin.x + 0.5,
+        "number stepper controls must not overlap: dec={dec_r:?}, inp={inp_r:?}, inc={inc_r:?}"
+    );
+
+    // 验证 Slider 不重复渲染主标题，保持 32px 标准高度而非 44px。
+    let slider_r = rt.widget_rect(slider_key).expect("slider rect");
+    assert!(
+        (slider_r.height() - unbound_theme::typography::geometry::INPUT_HEIGHT).abs() < 1.0,
+        "declarative Slider must use unlabeled INPUT_HEIGHT (32px), got {:?}",
+        slider_r
+    );
+
+    // 640px 窄视口全量无头布局不变量必须零违例。
+    assert_headless_layout_invariants(&rt);
+}
+
+#[test]
+fn b1_to_b7_builtin_pages_zh_cn_zero_hardcoded_english_residuals() {
+    use super::view::render_settings_view;
+    use super::{
+        BuiltinSettingsModule, NoopSettingsHooks, SettingsModuleId, SettingsRegistry,
+        SettingsViewConfig, SettingsViewState,
+    };
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, Locale,
+    };
+    use unbound_math::Vec2;
+    use unbound_settings_core::SettingsStore;
+
+    struct SinglePageApp {
+        module: BuiltinSettingsModule,
+        store: SettingsStore,
+        registry: SettingsRegistry,
+        view_state: SettingsViewState,
+    }
+
+    impl Application for SinglePageApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::ZhCn);
+            let mut hooks = NoopSettingsHooks;
+            let mut vs = self.view_state.clone();
+            vs.active_module = SettingsModuleId::Builtin(self.module);
+            let _ = render_settings_view(
+                ui,
+                0x2054_0001,
+                &cfg,
+                &self.store,
+                &mut vs,
+                &self.registry,
+                &mut hooks,
+            );
+        }
+    }
+
+    // 覆盖 B1–B7 全部 7 个内置设置页：断言中文主文案存在且旧硬编码英文文案彻底清零。
+    let cases: [(BuiltinSettingsModule, &[&str], &[&str]); 7] = [
+        (
+            BuiltinSettingsModule::Mcp,
+            &[
+                "启用 MCP 服务",
+                "传输模式",
+                "轮换令牌",
+                "只读能力权限",
+                "界面操控能力权限",
+            ],
+            &[
+                "Enable MCP service",
+                "Stdio IPC channel",
+                "Transport mode",
+                "Bind host & port",
+                "Rotate token",
+                "Allowed Hosts & Origins",
+                "Read-only capability",
+                "UI control capability",
+                "MCP service is stopped",
+            ],
+        ),
+        (
+            BuiltinSettingsModule::Diagnostics,
+            &[
+                "性能门禁健康与目标档位",
+                "运行日志级别",
+                "打开日志目录",
+                "打开控制台",
+                "导出诊断包",
+            ],
+            &[
+                "Performance gate health & target tier",
+                "Runtime log level",
+                "Write logs to file",
+                "Open log directory",
+                "In-app DevTools console",
+                "Open console",
+                "Anonymous diagnostics telemetry",
+                "Export bundle",
+            ],
+        ),
+        (
+            BuiltinSettingsModule::InputAndSearch,
+            &[
+                "滚轮滚动倍率",
+                "鼠标拖拽防抖阈值",
+                "默认右键菜单模式",
+                "全拼搜索匹配",
+                "双拼键位方案",
+            ],
+            &[
+                "Wheel scroll multiplier",
+                "Mouse drag debounce threshold",
+                "Single-click accidental cooldown",
+                "Disabled (0 ms)",
+                "Default context menu mode",
+                "Quanpin search matching",
+                "Shuangpin keyboard scheme",
+                "Pinyin initials matching",
+            ],
+        ),
+        (
+            BuiltinSettingsModule::Workspace,
+            &[
+                "启动时恢复上次会话",
+                "关闭多个标签页前确认",
+                "垂直标签页",
+                "标签页悬停预览",
+                "页面持久化策略",
+            ],
+            &[
+                "Restore previous session",
+                "Confirm before closing multiple tabs",
+                "Recently closed tab limit",
+                "Vertical tabs",
+                "Pin vertical tab rail",
+                "Tab hover preview",
+                "Show welcome page on startup",
+                "Page persistence policy",
+            ],
+        ),
+        (
+            BuiltinSettingsModule::Shortcuts,
+            &[
+                "当前预设方案",
+                "按作用域与关键词筛选",
+                "仅显示冲突项",
+                "导入 JSON",
+                "命令快捷键绑定",
+            ],
+            &[
+                "Active preset",
+                "Filter by scope & keyword",
+                "Show conflicts only",
+                "Import JSON",
+                "Export Markdown",
+                "Reset defaults",
+                "Command bindings",
+                "No matching shortcuts",
+            ],
+        ),
+        (
+            BuiltinSettingsModule::SystemAndPermissions,
+            &[
+                "登录时自动启动",
+                "启动时最小化到系统托盘",
+                "打开欢迎页",
+                "应用能力权限",
+                "在任务栏隐藏最近使用的项目",
+            ],
+            &[
+                "Launch at login",
+                "Start minimized to tray",
+                "Reopen welcome page",
+                "Open welcome page",
+                "Application capability permissions",
+                "No capability permissions registered",
+                "Hide recent items in taskbar",
+                "Redact local paths in exported reports",
+            ],
+        ),
+        (
+            BuiltinSettingsModule::Storage,
+            &[
+                "缓存目录",
+                "最大缓存容量",
+                "自动清理缺失资源缓存",
+                "数据根目录模式",
+                "切换并迁移",
+            ],
+            &[
+                "Cache directory",
+                "Default application cache directory",
+                "Maximum cache size",
+                "Auto-clean missing assets",
+                "Data root mode",
+                "Custom data root path",
+                "Switch & migrate",
+            ],
+        ),
+    ];
+
+    let registry = SettingsRegistry::with_default_modules();
+    for (module, expected_zh, forbidden_en) in cases {
+        let mut rt = AppRuntime::new(
+            SinglePageApp {
+                module,
+                store: SettingsStore::new(),
+                registry: registry.clone(),
+                view_state: {
+                    let mut vs = SettingsViewState::new();
+                    vs.shortcuts_runtime.enabled = true;
+                    vs.diagnostics_runtime.enabled = true;
+                    vs.mcp_runtime.enabled = true;
+                    vs.system_integration_runtime.enabled = true;
+                    vs
+                },
+            },
+            Vec2::new(1280.0, 1200.0),
+        );
+        let _ = rt.frame(0.016);
+        let sem = rt.semantics();
+        for zh in expected_zh {
+            assert!(
+                sem.contains_text(zh),
+                "module {module:?} in ZhCn missing expected localized text: {zh:?}"
+            );
+        }
+        for en in forbidden_en {
+            assert!(
+                !sem.contains_text(en),
+                "module {module:?} in ZhCn leaked hardcoded English residual: {en:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn declarative_builtin_schema_all_29_items_render_localized_in_zh_cn() {
+    use super::view::declarative::render_declarative_definitions;
+    use super::{NoopSettingsHooks, SettingsViewConfig, SettingsViewState};
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, Locale,
+    };
+    use unbound_math::Vec2;
+    use unbound_settings_core::{SettingDefinition, SettingsStore, default_builtin_schema};
+
+    struct AllBuiltinSchemaApp {
+        store: SettingsStore,
+        view_state: SettingsViewState,
+    }
+
+    impl Application for AllBuiltinSchemaApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::ZhCn);
+            let mut hooks = NoopSettingsHooks;
+            let defs: Vec<&SettingDefinition> = self.store.schema().iter().collect();
+            ui.settings_page(0x2054_0002, |page| {
+                render_declarative_definitions(
+                    page,
+                    0x2054_0002,
+                    &defs,
+                    &cfg,
+                    &self.store,
+                    &self.view_state,
+                    &mut hooks,
+                );
+            });
+        }
+    }
+
+    let reg = default_builtin_schema();
+    let mut rt = AppRuntime::new(
+        AllBuiltinSchemaApp {
+            store: SettingsStore::new(),
+            view_state: SettingsViewState::new(),
+        },
+        Vec2::new(1280.0, 2600.0),
+    );
+    let _ = rt.frame(0.016);
+    let sem = rt.semantics();
+
+    for def in reg.iter() {
+        let zh_title = def.title.resolve_tag("zh-CN");
+        let en_title = def.title.en();
+        assert!(
+            sem.contains_text(zh_title),
+            "builtin schema item {} missing ZhCn title {zh_title:?} in rendered semantics",
+            def.id
+        );
+        assert!(
+            !sem.contains_text(en_title),
+            "builtin schema item {} leaked English title {en_title:?} in ZhCn mode",
+            def.id
+        );
     }
 }

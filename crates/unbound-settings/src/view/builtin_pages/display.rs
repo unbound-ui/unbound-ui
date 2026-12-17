@@ -114,8 +114,8 @@ fn nearest_interactive_cap_index(cap: InteractiveFrameRateCap) -> usize {
         return exact;
     }
     match cap {
-        InteractiveFrameRateCap::MatchDisplay => 3,
-        InteractiveFrameRateCap::Unlimited => 4,
+        InteractiveFrameRateCap::Unlimited => 0,
+        InteractiveFrameRateCap::MatchDisplay => INTERACTIVE_FRAME_RATE_CAP_PRESETS.len() - 1,
         InteractiveFrameRateCap::FollowInputWithCap(target) => INTERACTIVE_FRAME_RATE_CAP_PRESETS
             .iter()
             .enumerate()
@@ -124,7 +124,7 @@ fn nearest_interactive_cap_index(cap: InteractiveFrameRateCap) -> usize {
                 _ => None,
             })
             .min_by_key(|&(_, dist)| dist)
-            .map_or(1, |(idx, _)| idx),
+            .map_or(0, |(idx, _)| idx),
     }
 }
 

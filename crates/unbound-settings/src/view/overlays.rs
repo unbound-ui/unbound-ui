@@ -19,6 +19,7 @@ use unbound_widgets::{
 };
 
 use super::SettingsViewConfig;
+use super::header::builtin_module_section_title;
 use super::keys::{
     SETTINGS_MCP_REMOTE_CANCEL_KEY, SETTINGS_MCP_REMOTE_DIALOG_KEY, SETTINGS_MCP_REMOTE_OK_KEY,
     SETTINGS_MCP_UI_CONTROL_CANCEL_KEY, SETTINGS_MCP_UI_CONTROL_DIALOG_KEY,
@@ -33,6 +34,7 @@ use super::keys::{
 };
 use crate::bridges::StorageMigrationStrategy;
 use crate::event::{SettingsEvent, SettingsViewState};
+use crate::module::BuiltinSettingsModule;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct HexColorSwatchWidget {
@@ -389,16 +391,18 @@ impl<W: UiWidget> UiWidget for DisabledAwareWidget<W> {
     }
 }
 
-/// 渲染设置视图内置标准浮层弹窗（未知字段首次提示弹窗、本页/全部重置二次确认弹窗）。
+/// 渲染设置视图内置标准浮层弹窗（未知字段首次提示弹窗、本页/全部重置及高危确认弹窗）。
 ///
 /// 全部弹窗采用不透明 [`StandardAlertDialog`] 表面、`show_severity_badge(false)`、
-/// 中性克制英文文案与默认焦点落在安全/取消项。
+/// 五语种本地化文案与默认焦点落在安全/取消项。
 pub fn render_overlays(
     view: &mut ViewBuilder<'_>,
     store: &SettingsStore,
     view_state: &SettingsViewState,
-    _config: &SettingsViewConfig<'_>,
+    config: &SettingsViewConfig<'_>,
 ) {
+    let strings = config.resolved_strings();
+
     if store.unknown_fields().should_warn_first_time() && !view_state.unknown_fields_acknowledged {
         let paths = store.unknown_fields().paths();
         let count = paths.len();
@@ -407,9 +411,7 @@ pub fn render_overlays(
         } else {
             format!("{}, ...", paths[..5].join(", "))
         };
-        let message = format!(
-            "Found {count} unrecognized setting(s) ({preview}). They will be preserved untouched when saving."
-        );
+        let message = strings.format_dialog_unknown_fields_message(count, &preview);
         let confirm_key = mix_key(SETTINGS_UNKNOWN_FIELDS_ACK_KEY, 0x1);
         view.unscoped(|ui| {
             ui.bind_action(
@@ -419,13 +421,16 @@ pub fn render_overlays(
             ui.bind_action(confirm_key, SettingsEvent::UnknownFieldsAcknowledged);
             let dialog = StandardAlertDialog::new(
                 SETTINGS_UNKNOWN_FIELDS_DIALOG_KEY,
-                "Unrecognized settings preserved",
+                strings.dialog_unknown_fields_title,
                 message,
             )
             .show_severity_badge(false)
             .initial_focus(AlertFocus::Cancel)
-            .cancel_action(SETTINGS_UNKNOWN_FIELDS_ACK_KEY, "Keep and continue")
-            .confirm_action(confirm_key, "OK");
+            .cancel_action(
+                SETTINGS_UNKNOWN_FIELDS_ACK_KEY,
+                strings.dialog_unknown_fields_cancel,
+            )
+            .confirm_action(confirm_key, strings.dialog_btn_ok);
             ui.alert_dialog(dialog);
         });
         return;
@@ -433,8 +438,10 @@ pub fn render_overlays(
 
     if let Some(domain) = view_state.reset_confirm_domain() {
         let domain_owned = domain.to_owned();
-        let title = format!("Reset {domain_owned} settings?");
-        let message = "Restore all settings on this page to their default values. Other pages will not be affected.";
+        let domain_display = BuiltinSettingsModule::from_id(domain)
+            .map(|builtin| builtin_module_section_title(builtin, &strings, config.locale))
+            .unwrap_or(domain);
+        let title = strings.format_dialog_reset_domain_title(domain_display);
         view.unscoped(|ui| {
             ui.bind_action(
                 SETTINGS_RESET_CONFIRM_CANCEL_KEY,
@@ -444,12 +451,15 @@ pub fn render_overlays(
                 SETTINGS_RESET_CONFIRM_OK_KEY,
                 SettingsEvent::ResetDomainConfirmed(domain_owned),
             );
-            let dialog =
-                StandardAlertDialog::new(SETTINGS_RESET_CONFIRM_DIALOG_KEY, title, message)
-                    .show_severity_badge(false)
-                    .initial_focus(AlertFocus::Cancel)
-                    .cancel_action(SETTINGS_RESET_CONFIRM_CANCEL_KEY, "Cancel")
-                    .confirm_action(SETTINGS_RESET_CONFIRM_OK_KEY, "Reset page");
+            let dialog = StandardAlertDialog::new(
+                SETTINGS_RESET_CONFIRM_DIALOG_KEY,
+                title,
+                strings.dialog_reset_domain_message,
+            )
+            .show_severity_badge(false)
+            .initial_focus(AlertFocus::Cancel)
+            .cancel_action(SETTINGS_RESET_CONFIRM_CANCEL_KEY, strings.dialog_btn_cancel)
+            .confirm_action(SETTINGS_RESET_CONFIRM_OK_KEY, strings.header_btn_reset_page);
             ui.alert_dialog(dialog);
         });
         return;
@@ -457,20 +467,23 @@ pub fn render_overlays(
 
     if view_state.is_reset_all_confirm_open() {
         view.unscoped(|ui| {
-            ui.bind_action(SETTINGS_RESET_CONFIRM_CANCEL_KEY, SettingsEvent::ModalClosed);
+            ui.bind_action(
+                SETTINGS_RESET_CONFIRM_CANCEL_KEY,
+                SettingsEvent::ModalClosed,
+            );
             ui.bind_action(
                 SETTINGS_RESET_CONFIRM_OK_KEY,
                 SettingsEvent::ResetAllConfirmed,
             );
             let dialog = StandardAlertDialog::new(
                 SETTINGS_RESET_CONFIRM_DIALOG_KEY,
-                "Reset all settings?",
-                "Restore all settings to their default values. Custom overrides across all pages will be cleared.",
+                strings.dialog_reset_all_title,
+                strings.dialog_reset_all_message,
             )
             .show_severity_badge(false)
             .initial_focus(AlertFocus::Cancel)
-            .cancel_action(SETTINGS_RESET_CONFIRM_CANCEL_KEY, "Cancel")
-            .confirm_action(SETTINGS_RESET_CONFIRM_OK_KEY, "Reset all");
+            .cancel_action(SETTINGS_RESET_CONFIRM_CANCEL_KEY, strings.dialog_btn_cancel)
+            .confirm_action(SETTINGS_RESET_CONFIRM_OK_KEY, strings.header_btn_reset_all);
             ui.alert_dialog(dialog);
         });
         return;
@@ -478,20 +491,29 @@ pub fn render_overlays(
 
     if view_state.is_mcp_ui_control_confirm_open() {
         view.unscoped(|ui| {
-            ui.bind_action(SETTINGS_MCP_UI_CONTROL_CANCEL_KEY, SettingsEvent::ModalClosed);
+            ui.bind_action(
+                SETTINGS_MCP_UI_CONTROL_CANCEL_KEY,
+                SettingsEvent::ModalClosed,
+            );
             ui.bind_action(
                 SETTINGS_MCP_UI_CONTROL_OK_KEY,
                 SettingsEvent::McpEnableUiControlConfirmed,
             );
             let dialog = StandardAlertDialog::new(
                 SETTINGS_MCP_UI_CONTROL_DIALOG_KEY,
-                "Enable MCP UI control?",
-                "Connected MCP clients will be able to trigger pointer clicks, keyboard input, and window captures.",
+                strings.dialog_mcp_ui_control_title,
+                strings.dialog_mcp_ui_control_message,
             )
             .show_severity_badge(false)
             .initial_focus(AlertFocus::Cancel)
-            .cancel_action(SETTINGS_MCP_UI_CONTROL_CANCEL_KEY, "Cancel")
-            .confirm_action(SETTINGS_MCP_UI_CONTROL_OK_KEY, "Enable UI control");
+            .cancel_action(
+                SETTINGS_MCP_UI_CONTROL_CANCEL_KEY,
+                strings.dialog_btn_cancel,
+            )
+            .confirm_action(
+                SETTINGS_MCP_UI_CONTROL_OK_KEY,
+                strings.dialog_mcp_ui_control_confirm,
+            );
             ui.alert_dialog(dialog);
         });
         return;
@@ -506,13 +528,16 @@ pub fn render_overlays(
             );
             let dialog = StandardAlertDialog::new(
                 SETTINGS_MCP_REMOTE_DIALOG_KEY,
-                "Enable cross-device MCP access?",
-                "The MCP HTTP endpoint will listen on a network interface with bearer token authentication enforced.",
+                strings.dialog_mcp_remote_title,
+                strings.dialog_mcp_remote_message,
             )
             .show_severity_badge(false)
             .initial_focus(AlertFocus::Cancel)
-            .cancel_action(SETTINGS_MCP_REMOTE_CANCEL_KEY, "Cancel")
-            .confirm_action(SETTINGS_MCP_REMOTE_OK_KEY, "Enable remote access");
+            .cancel_action(SETTINGS_MCP_REMOTE_CANCEL_KEY, strings.dialog_btn_cancel)
+            .confirm_action(
+                SETTINGS_MCP_REMOTE_OK_KEY,
+                strings.dialog_mcp_remote_confirm,
+            );
             ui.alert_dialog(dialog);
         });
         return;
@@ -522,9 +547,10 @@ pub fn render_overlays(
         && let Some(conflict) = view_state.shortcuts_runtime.pending_conflict.as_ref()
     {
         let conflicting = conflict.conflicting_commands.join(", ");
-        let message = format!(
-            "{} is currently assigned to {conflicting}. Reassigning it to {} will remove the existing binding.",
-            conflict.chord, conflict.command_id
+        let message = strings.format_dialog_shortcuts_conflict_message(
+            &conflict.chord,
+            &conflicting,
+            &conflict.command_id,
         );
         view.unscoped(|ui| {
             ui.bind_action(
@@ -537,13 +563,19 @@ pub fn render_overlays(
             );
             let dialog = StandardAlertDialog::new(
                 SETTINGS_SHORTCUTS_CONFLICT_DIALOG_KEY,
-                "Reassign conflicting shortcut?",
+                strings.dialog_shortcuts_conflict_title,
                 message,
             )
             .show_severity_badge(false)
             .initial_focus(AlertFocus::Cancel)
-            .cancel_action(SETTINGS_SHORTCUTS_CONFLICT_CANCEL_KEY, "Cancel")
-            .confirm_action(SETTINGS_SHORTCUTS_CONFLICT_OK_KEY, "Reassign shortcut");
+            .cancel_action(
+                SETTINGS_SHORTCUTS_CONFLICT_CANCEL_KEY,
+                strings.dialog_btn_cancel,
+            )
+            .confirm_action(
+                SETTINGS_SHORTCUTS_CONFLICT_OK_KEY,
+                strings.dialog_shortcuts_conflict_confirm,
+            );
             ui.alert_dialog(dialog);
         });
         return;
@@ -551,20 +583,29 @@ pub fn render_overlays(
 
     if view_state.is_shortcuts_reset_confirm_open() {
         view.unscoped(|ui| {
-            ui.bind_action(SETTINGS_SHORTCUTS_RESET_CANCEL_KEY, SettingsEvent::ModalClosed);
+            ui.bind_action(
+                SETTINGS_SHORTCUTS_RESET_CANCEL_KEY,
+                SettingsEvent::ModalClosed,
+            );
             ui.bind_action(
                 SETTINGS_SHORTCUTS_RESET_OK_KEY,
                 SettingsEvent::ShortcutsResetDefaultConfirmed,
             );
             let dialog = StandardAlertDialog::new(
                 SETTINGS_SHORTCUTS_RESET_DIALOG_KEY,
-                "Reset shortcuts to defaults?",
-                "All custom keybindings will be cleared and restored to the active preset defaults.",
+                strings.dialog_shortcuts_reset_title,
+                strings.dialog_shortcuts_reset_message,
             )
             .show_severity_badge(false)
             .initial_focus(AlertFocus::Cancel)
-            .cancel_action(SETTINGS_SHORTCUTS_RESET_CANCEL_KEY, "Cancel")
-            .confirm_action(SETTINGS_SHORTCUTS_RESET_OK_KEY, "Reset shortcuts");
+            .cancel_action(
+                SETTINGS_SHORTCUTS_RESET_CANCEL_KEY,
+                strings.dialog_btn_cancel,
+            )
+            .confirm_action(
+                SETTINGS_SHORTCUTS_RESET_OK_KEY,
+                strings.dialog_shortcuts_reset_confirm,
+            );
             ui.alert_dialog(dialog);
         });
         return;
@@ -579,14 +620,10 @@ pub fn render_overlays(
             conflict.target_path.clone()
         };
         let message = if conflict.existing_entries > 0 {
-            format!(
-                "Target location ({target_label}) already contains {} existing item(s). Confirming switches the data root and requires a soft restart.",
-                conflict.existing_entries
-            )
+            strings
+                .format_dialog_storage_migration_existing(&target_label, conflict.existing_entries)
         } else {
-            format!(
-                "Switch the data root to {target_label} and migrate current data on the next soft restart."
-            )
+            strings.format_dialog_storage_migration_empty(&target_label)
         };
         let strategy = if conflict.existing_entries > 0 {
             StorageMigrationStrategy::UseExisting
@@ -604,13 +641,19 @@ pub fn render_overlays(
             );
             let dialog = StandardAlertDialog::new(
                 SETTINGS_STORAGE_MIGRATION_DIALOG_KEY,
-                "Confirm data root change?",
+                strings.dialog_storage_migration_title,
                 message,
             )
             .show_severity_badge(false)
             .initial_focus(AlertFocus::Cancel)
-            .cancel_action(SETTINGS_STORAGE_MIGRATION_CANCEL_KEY, "Cancel")
-            .confirm_action(SETTINGS_STORAGE_MIGRATION_OK_KEY, "Confirm switch");
+            .cancel_action(
+                SETTINGS_STORAGE_MIGRATION_CANCEL_KEY,
+                strings.dialog_btn_cancel,
+            )
+            .confirm_action(
+                SETTINGS_STORAGE_MIGRATION_OK_KEY,
+                strings.dialog_storage_migration_confirm,
+            );
             ui.alert_dialog(dialog);
         });
     }

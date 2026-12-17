@@ -23,7 +23,7 @@ const FIELD: u64 = 42;
 
 fn desc() -> TextInputDesc {
     TextInputDesc::new(Rect::new(20.0, 20.0, 260.0, 36.0))
-        .with_label("Search")
+        .with_accessible_name("Search")
         .with_placeholder("type to search")
 }
 

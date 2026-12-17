@@ -462,11 +462,11 @@ pub const BASE_FRAME_RATE_CAP_PRESETS: [FrameRateCap; 9] = [
 ];
 /// 主动交互低延迟频率上限预设档位（ADR-0136）。
 pub const INTERACTIVE_FRAME_RATE_CAP_PRESETS: [InteractiveFrameRateCap; 5] = [
+    InteractiveFrameRateCap::Unlimited,
     InteractiveFrameRateCap::FollowInputWithCap(120),
     InteractiveFrameRateCap::FollowInputWithCap(240),
     InteractiveFrameRateCap::FollowInputWithCap(360),
     InteractiveFrameRateCap::MatchDisplay,
-    InteractiveFrameRateCap::Unlimited,
 ];
 /// 呈现同步模式预设档位（ADR-0136）。
 pub const PRESENT_SYNC_MODE_PRESETS: [PresentSyncMode; 3] = [
@@ -645,6 +645,8 @@ pub const SETTINGS_SOFT_RESTART_LATER_KEY: u64 = encode_action_key(KIND_SOFT_RES
 pub const SETTINGS_SOFT_RESTART_REVERT_KEY: u64 = encode_action_key(KIND_SOFT_RESTART, 3);
 /// `SoftRestart` 三态提交栏：「关闭已应用提示」按钮节点键。
 pub const SETTINGS_SOFT_RESTART_DISMISS_APPLIED_KEY: u64 = encode_action_key(KIND_SOFT_RESTART, 4);
+/// `SoftRestart` 三态提交栏：「展开/收起变更详情」按钮节点键。
+pub const SETTINGS_SOFT_RESTART_DETAILS_TOGGLE_KEY: u64 = encode_action_key(KIND_SOFT_RESTART, 5);
 
 /// 未知字段首次告警标准弹窗根键。
 pub const SETTINGS_UNKNOWN_FIELDS_DIALOG_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 1);

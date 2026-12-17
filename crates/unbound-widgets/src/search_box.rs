@@ -603,7 +603,7 @@ impl SearchBoxDesc {
     #[must_use]
     pub fn text_input_desc(&self) -> TextInputDesc {
         TextInputDesc::new(self.rect)
-            .with_label(self.label.clone())
+            .with_accessible_name(self.label.clone())
             .with_placeholder(self.placeholder.clone())
             .disabled(self.disabled)
             .clearable(false)

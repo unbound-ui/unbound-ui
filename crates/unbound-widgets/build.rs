@@ -138,6 +138,14 @@ fn main() {
             );
         }
 
+        // 已弃用历史展台模块：`WidgetCatalogId` 变体已在 `catalog.rs` 迁移至官方
+        // `SurfaceChrome::overlay` / `ZBand` 通道，不再调用旧描述符与旧发射函数，
+        // 仅保留模块声明与顶层重导出维持兼容。
+        const DEPRECATED_CATALOG_EXEMPT_MODS: &[&str] = &["popup"];
+        if DEPRECATED_CATALOG_EXEMPT_MODS.contains(&mod_name) {
+            continue;
+        }
+
         let content = fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
 

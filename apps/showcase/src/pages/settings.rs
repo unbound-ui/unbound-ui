@@ -1506,4 +1506,116 @@ mod tests {
             assert_headless_layout_invariants(&rt);
         }
     }
+
+    #[test]
+    fn showcase_soft_restart_handler_revert_and_bilingual_banner_layout() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use unbound_app::testing::assert_headless_layout_invariants;
+        use unbound_app::{AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+        use unbound_math::Vec2;
+
+        let mut state = GalleryState::default();
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        assert!(
+            !state.settings_controller.store().requires_soft_restart(),
+            "showcase controller must anchor boot baseline on construction"
+        );
+
+        let restart_hits = Arc::new(AtomicUsize::new(0));
+        let restart_hits_cb = Arc::clone(&restart_hits);
+        state
+            .settings_controller
+            .set_soft_restart_handler(Some(Arc::new(move || {
+                restart_hits_cb.fetch_add(1, Ordering::SeqCst);
+            })));
+
+        // 修改 SoftRestart 项后触发待重启态，再执行 Revert 应精确回退至基线 4。
+        apply_settings_event_to_showcase(
+            &mut state,
+            &SettingsEvent::DeclarativeValueChanged {
+                key: SHOWCASE_SETTING_WORKER_THREADS.to_owned(),
+                value: json!(10),
+            },
+            &mut ctx,
+        );
+        assert!(state.settings_controller.store().requires_soft_restart());
+        assert_eq!(
+            state
+                .settings_controller
+                .store()
+                .pending_soft_restart_changes()
+                .len(),
+            1
+        );
+
+        apply_settings_event_to_showcase(
+            &mut state,
+            &SettingsEvent::SoftRestartRevertRequested,
+            &mut ctx,
+        );
+        assert!(!state.settings_controller.store().requires_soft_restart());
+        assert_eq!(
+            state
+                .settings_controller
+                .store()
+                .get_value(SHOWCASE_SETTING_WORKER_THREADS),
+            Some(json!(4))
+        );
+
+        // 再次修改并在中/英文下渲染带软重启横幅的设置页，验证布局不变量无溢出。
+        struct ShowcaseSoftRestartApp {
+            gallery: GalleryState,
+        }
+        impl Application for ShowcaseSoftRestartApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                render_settings_page(ui, Rect::new(0.0, 0.0, 1000.0, 900.0), &mut self.gallery);
+            }
+        }
+
+        for locale in [Locale::EnUs, Locale::ZhCn] {
+            let mut gallery = GalleryState::default();
+            gallery.locale = locale;
+            gallery.settings_controller.parts_mut().1.active_module =
+                SettingsModuleId::Custom(SHOWCASE_CUSTOM_MODULE_ID.to_owned());
+            gallery.settings_controller.handle_settings_event(
+                &SettingsEvent::DeclarativeValueChanged {
+                    key: SHOWCASE_SETTING_WORKER_THREADS.to_owned(),
+                    value: json!(12),
+                },
+                WriteUrgency::Discrete,
+            );
+            let mut rt =
+                AppRuntime::new(ShowcaseSoftRestartApp { gallery }, Vec2::new(1000.0, 900.0));
+            let _ = rt.frame(0.0);
+            assert_headless_layout_invariants(&rt);
+        }
+
+        // 触发 SoftRestartRequested：自动 flush + 调用宿主回调 + 透传至 Showcase SoftRestartApplied。
+        apply_settings_event_to_showcase(
+            &mut state,
+            &SettingsEvent::DeclarativeValueChanged {
+                key: SHOWCASE_SETTING_WORKER_THREADS.to_owned(),
+                value: json!(12),
+            },
+            &mut ctx,
+        );
+        apply_settings_event_to_showcase(
+            &mut state,
+            &SettingsEvent::SoftRestartRequested,
+            &mut ctx,
+        );
+        assert_eq!(restart_hits.load(Ordering::SeqCst), 1);
+        assert!(!state.settings_controller.store().requires_soft_restart());
+        assert!(state.settings_controller.view_state().soft_restart_applied);
+    }
 }

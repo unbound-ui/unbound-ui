@@ -22,9 +22,10 @@ use unbound_app::{
     AppKey, NOTICE_HOST_SUPPRESSION_ACTION_ID, NoticeHostCallbacks, NoticeHostConfig,
     NoticeHostEvent, NoticeHostOutput, PromptDecisionRegistry, PromptDecisionStore,
     PromptDescriptor, PromptSuppressionScope, collect_backdrops, notice_host_drawer_key,
-    notice_host_drawer_scrim_key, notice_host_history_clear_key, notice_host_history_item_key,
-    notice_host_history_item_read_key, notice_host_history_mark_all_key, notice_host_item_key,
-    notice_host_summary_key, notice_host_suppress_key, toast_host_item_key,
+    notice_host_drawer_scrim_key, notice_host_history_clear_key, notice_host_history_close_key,
+    notice_host_history_item_key, notice_host_history_item_read_key,
+    notice_host_history_mark_all_key, notice_host_item_key, notice_host_summary_key,
+    notice_host_suppress_key, toast_host_item_key,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, RectAnchor, Vec2};
@@ -678,5 +679,79 @@ fn legacy_toast_host_keeps_dismissing_entry_mounted_during_exit_animation() {
     assert!(
         rt.world().find_key(item_key).is_some(),
         "upgraded toast_host must keep dismissing toast mounted during exit spring animation"
+    );
+}
+
+#[test]
+fn notice_host_history_drawer_close_button_uses_28px_transparent_close_icon() {
+    let mut rt = AppRuntime::new(NoticeHostTestApp, Vec2::new(1024.0, 720.0));
+    rt.context_mut().set_reduced_motion(true);
+
+    {
+        let mut mgr = rt.state().manager.borrow_mut();
+        for id in 300..304 {
+            mgr.push(
+                NoticeEntry::standard_card(id, format!("Notice {id}"), "Active item")
+                    .with_anchor(RectAnchor::BottomRight),
+            );
+        }
+    }
+
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    let summary_key =
+        notice_host_summary_key(HOST_KEY, NoticeChannel::Transient, RectAnchor::BottomRight);
+    click_widget(&mut rt, summary_key);
+    assert!(rt.state().last_output.borrow().history_drawer_open);
+
+    let close_key = notice_host_history_close_key(HOST_KEY);
+    let close_rect = rt
+        .widget_rect(close_key)
+        .expect("history drawer must mount 28px icon close button");
+    assert!(
+        (close_rect.width() - 28.0).abs() < 0.5 && (close_rect.height() - 28.0).abs() < 0.5,
+        "history drawer close button must be 28x28, got {:?}",
+        close_rect.size
+    );
+
+    let span = rt
+        .scene()
+        .node_spans
+        .get(&close_key)
+        .copied()
+        .expect("history drawer close button span must exist");
+    let close_prims = &rt.scene().primitives[span.0 as usize..span.1 as usize];
+    assert!(
+        close_prims.len() >= 2,
+        "history drawer close button must emit transparent surface and FluentIcon::Close icon primitive"
+    );
+    assert!(
+        close_prims.iter().any(|p| {
+            p.prim_type() == unbound_gpu::PrimType::RoundedRect
+                && p.fill_token_or_uv == u32::from(unbound_theme::Token::NONE.raw())
+        }),
+        "history drawer close button must emit transparent (Token::NONE) ghost background"
+    );
+    assert!(
+        close_prims
+            .iter()
+            .filter(|p| p.prim_type() == unbound_gpu::PrimType::RoundedRect)
+            .all(|p| p.fill_token_or_uv == u32::from(unbound_theme::Token::NONE.raw())),
+        "history drawer close button idle background must not emit solid fill patch"
+    );
+
+    click_widget(&mut rt, close_key);
+    assert!(
+        !rt.state().last_output.borrow().history_drawer_open,
+        "clicking icon close button must close history drawer"
+    );
+    assert!(
+        rt.state()
+            .all_events
+            .borrow()
+            .iter()
+            .any(|ev| matches!(ev, NoticeHostEvent::HistoryDrawerChanged { open: false })),
+        "closing history drawer via icon button must emit HistoryDrawerChanged(false)"
     );
 }

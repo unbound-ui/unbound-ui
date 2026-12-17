@@ -12,7 +12,8 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{glyphs_with_opacity, instance, outlined, surface};
+use crate::primitive::{glyphs_with_opacity, instance, outlined};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 外框圆角半径。
@@ -140,12 +141,7 @@ impl PixelInspectorDesc {
     #[must_use]
     pub fn formatted_readout(&self) -> String {
         match self.sample {
-            Some(s) => format!(
-                "{}  {}  A:{}",
-                s.coord_label(),
-                s.hex_rgb(),
-                s.rgba[3]
-            ),
+            Some(s) => format!("{}  {}  A:{}", s.coord_label(), s.hex_rgb(), s.rgba[3]),
             None => String::new(),
         }
     }
@@ -164,7 +160,7 @@ pub fn emit_pixel_inspector(
 /// 发射悬停像素探针图元，并通过外部字形塑形回调绘制坐标与色值文本。
 #[must_use]
 pub fn emit_pixel_inspector_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
-    _node: u64,
+    node: u64,
     desc: &PixelInspectorDesc,
     state: ControlState,
     mut shape: F,
@@ -172,22 +168,6 @@ pub fn emit_pixel_inspector_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQu
     let is_shown = desc.visible && desc.sample.is_some() && !state.disabled;
     let opacity = if is_shown { 1.0 } else { 0.0 };
     let z = desc.z;
-
-    let mut shadow = instance(
-        desc.rect,
-        [PANEL_RADIUS; 4],
-        Token::NONE,
-        Token::NONE,
-        0.0,
-        10.0,
-        PrimType::Shadow,
-        SubElement::Shadow,
-        z,
-    );
-    shadow.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
-
-    let mut bg = surface(desc.rect, PANEL_RADIUS, Token::HUD_BG, z);
-    bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
 
     let border_token = if state.disabled {
         Token::CONTROL_DISABLED_BORDER
@@ -198,16 +178,15 @@ pub fn emit_pixel_inspector_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQu
             PointerPhase::Idle => Token::OUTLINE,
         }
     };
-    let mut border = outlined(
-        desc.rect,
-        PANEL_RADIUS,
-        Token::NONE,
-        border_token,
-        1.0,
-        0.0,
-        z,
+    let mut surfaces = smallvec::SmallVec::new();
+    surfaces.push(
+        SurfaceChrome::overlay(desc.rect, z)
+            .with_node(node)
+            .with_radius(PANEL_RADIUS)
+            .with_elevation(OverlayElevationTier::Tooltip)
+            .with_border_token(border_token)
+            .with_opacity(opacity),
     );
-    border.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
 
     let swatch_rect = desc.swatch_rect();
     let sample_rgba = desc.sample.map_or([0, 0, 0, 0], |s| s.rgba);
@@ -241,7 +220,7 @@ pub fn emit_pixel_inspector_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQu
     );
     swatch_border.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, opacity);
 
-    let mut primitives = vec![shadow, bg, border, swatch, swatch_border];
+    let mut primitives = vec![swatch, swatch_border];
     let mut payloads: Vec<GpuPayload> = Vec::new();
 
     if is_shown {
@@ -271,6 +250,7 @@ pub fn emit_pixel_inspector_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQu
         payloads,
         a11y: Some(a11y),
         focusable: false,
+        surfaces,
         ..WidgetOutput::default()
     }
 }
@@ -312,7 +292,15 @@ mod tests {
                 selected: false,
             },
         );
-        assert_eq!(out_visible.primitives.len(), 5);
-        assert_eq!(out_hidden.primitives.len(), 5);
+        assert_eq!(out_visible.primitives.len(), 2);
+        assert_eq!(out_hidden.primitives.len(), 2);
+        assert_eq!(out_visible.surfaces.len(), 1);
+        assert_eq!(out_hidden.surfaces.len(), 1);
+        assert!(
+            out_visible
+                .primitives
+                .iter()
+                .all(|p| p.prim_type() != PrimType::Shadow)
+        );
     }
 }

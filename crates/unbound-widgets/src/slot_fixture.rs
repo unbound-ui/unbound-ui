@@ -6,12 +6,13 @@
 //! 3. 通用垂直列表/堆叠插桩辅助：固定输出统一字号与间距的 `Row 1`、`Row 2`、`Row 3`（用于 `StackPanel`、`ScrollView`、`ListView` 等）；
 //! 4. 通用递归禁用态（`disabled`）传播机制：保证容器处于 `disabled` 状态时，所有子插桩文本、图标与指示器同步应用半透明度衰减与变灰。
 
-use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_gpu::data::{GpuPrimitiveInstance, PrimType};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::ergonomics::TextCtx;
 use crate::primitive;
+use crate::surface_chrome::SurfaceChrome;
 use crate::{AlignX, AlignY, ControlState, WidgetOutput};
 
 /// 标准路径插桩文本项（固定 3 级）。
@@ -3111,34 +3112,16 @@ pub fn emit_canonical_flyout_fixture(
     let total_r = Rect::new(rect.origin.x, rect.origin.y, w, h);
     let disabled = state.disabled;
 
-    // 1. 解析阴影：浅色 12px（外扩 7px，对齐 [9..222]）／深色 6px（外扩 2px，对齐 [14..217]）
+    // 1. 通过官方 `SurfaceChrome::overlay` 统一渲染浮层底板、1px 微描边与解析阴影
+    // （浅色 12px 外扩约 7px，深色 6px 外扩约 2px，对齐 WinUI FlyoutPresenter）。
     let shadow_blur = if dark { 6.0 } else { 12.0 };
-    out.primitives.push(primitive::instance(
-        total_r,
-        [8.0; 4],
-        Token::NONE,
-        Token::NONE,
-        0.0,
-        shadow_blur,
-        PrimType::Shadow,
-        SubElement::Shadow,
-        z,
-    ));
-
-    // 2. 浮层底板
-    out.primitives
-        .push(primitive::surface(total_r, 8.0, Token::OVERLAY_BG, z));
-
-    // 3. 1px 微描边（对齐 WinUI FlyoutPresenterBorderBrush：浅 #D7D7D7 / 深 #161616）
-    out.primitives.push(primitive::outlined(
-        total_r,
-        8.0,
-        Token::NONE,
-        Token::new(335),
-        1.0,
-        0.0,
-        z,
-    ));
+    out.surfaces.push(
+        SurfaceChrome::overlay(total_r, z)
+            .with_radius(8.0)
+            .with_shadow(shadow_blur)
+            .with_border_token(Token::new(335))
+            .with_border_width(1.0),
+    );
 
     // 4. 内容文本 "Flyout"
     let text_ink = if disabled {
@@ -3203,34 +3186,17 @@ pub fn emit_canonical_menu_flyout_fixture(
     let total_r = Rect::new(rect.origin.x, rect.origin.y, w, h);
     let disabled = state.disabled;
 
-    // 1. 解析阴影：浅色 12px（外扩 7px，对齐 [9..222]）／深色 6px（外扩 2px，对齐 [14..217]）
+    // 1. 通过官方 `SurfaceChrome::overlay` 统一渲染菜单底板、1px 微描边与解析阴影
+    // （对齐 WinUI MenuFlyoutPresenterBackground / BorderBrush 与浅深色阴影规格）。
     let shadow_blur = if dark { 6.0 } else { 12.0 };
-    out.primitives.push(primitive::instance(
-        total_r,
-        [8.0; 4],
-        Token::NONE,
-        Token::NONE,
-        0.0,
-        shadow_blur,
-        PrimType::Shadow,
-        SubElement::Shadow,
-        z,
-    ));
-
-    // 2. 菜单表面底板（对齐 WinUI MenuFlyoutPresenterBackground：浅 #F3F3F3 / 深 #202020）
-    out.primitives
-        .push(primitive::surface(total_r, 8.0, Token::new(330), z));
-
-    // 3. 1px 微描边（对齐 WinUI MenuFlyoutPresenterBorderBrush：浅 #D7D7D7 / 深 #161616）
-    out.primitives.push(primitive::outlined(
-        total_r,
-        8.0,
-        Token::NONE,
-        Token::new(335),
-        1.0,
-        0.0,
-        z,
-    ));
+    out.surfaces.push(
+        SurfaceChrome::overlay(total_r, z)
+            .with_radius(8.0)
+            .with_shadow(shadow_blur)
+            .with_fill_token(Token::new(330))
+            .with_border_token(Token::new(335))
+            .with_border_width(1.0),
+    );
 
     // 4. 菜单项文本与选中背景
     let text_ink = if disabled {

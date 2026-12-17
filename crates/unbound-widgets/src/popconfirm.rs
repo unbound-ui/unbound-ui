@@ -6,7 +6,7 @@ use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
-use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
+use unbound_theme::Token;
 
 use crate::primitive::{glyphs, outlined, surface};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
@@ -103,7 +103,7 @@ pub fn emit_popconfirm(
         .with_elevation(OverlayElevationTier::Flyout)
         .with_border_width(1.0);
     if state.disabled {
-        chrome = chrome.with_override(SurfaceOverride::Style(SurfaceStyle::Solid));
+        chrome = chrome.with_opacity(crate::WINUI_DISABLED_OPACITY);
     }
 
     // 悬停层：`SubtleFillColorSecondary`；未悬停时靠不透明度隐藏，保持图元数量恒定。

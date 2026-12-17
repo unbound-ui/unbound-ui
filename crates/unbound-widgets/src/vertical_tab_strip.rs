@@ -20,13 +20,13 @@ use unbound_theme::Token;
 
 use crate::button::{BUTTON_LAYER, ButtonVariant};
 use crate::icon_renderer::IconDrawCommand;
-use crate::overlay::BackdropRequest;
 use crate::primitive::{
     curve_stroke, glyphs_colored, glyphs_with_opacity, instance, outlined, surface,
 };
 use crate::scroll::{PersistKey, ScrollPersistence, ScrollableArea};
 use crate::shell::{WidgetIcon, icon_badge_rect, push_widget_icon_command_with_opacity};
 use crate::shell::{icon_motion_action, icon_motion_m1_dense};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::tab_strip_actions::{
     TAB_STRIP_ACTION_BUTTON_WIDTH, TAB_STRIP_ACTION_DIVIDER_GAP, TAB_STRIP_ACTION_DIVIDER_H,
     TAB_STRIP_ACTION_DIVIDER_W, TAB_STRIP_ACTION_GAP, TAB_STRIP_ACTION_RADIUS, TabStripAction,
@@ -1478,8 +1478,8 @@ impl VerticalTabStripWidget {
             } else if is_hovered {
                 Some(surface(rect, TAB_SHELL_CORNER_RADIUS, Token::HOVER, z + 2))
             } else if item.pinned {
-                // 固定方块默认极轻底面，保持网格秩序感。
-                let mut tile = surface(rect, TAB_SHELL_CORNER_RADIUS, Token::SURFACE_RAISED, z + 2);
+                // 固定方块默认极轻底面，保持网格秩序感（非浮层元素，使用标准卡片底色令牌）。
+                let mut tile = surface(rect, TAB_SHELL_CORNER_RADIUS, Token::CARD_BG, z + 2);
                 tile.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, opacity * 0.45);
                 primitives.push(tile);
                 None
@@ -2102,18 +2102,6 @@ impl UiWidget for VerticalTabStripWidget {
             let mut ov_a11y = Vec::new();
             let mut ov_focus = Vec::new();
 
-            let mut ov_bg = outlined(
-                flyout_rect,
-                0.0,
-                Token::OVERLAY_BG,
-                Token::CARD_BORDER,
-                1.0,
-                0.0,
-                0,
-            );
-            ov_bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(0, 0.92);
-            ov_primitives.push(ov_bg);
-
             self.emit_strip_contents(
                 ui_ctx,
                 &flyout_layout,
@@ -2141,8 +2129,12 @@ impl UiWidget for VerticalTabStripWidget {
                 overlay.push_focus_node(FocusNode::new(FocusId::new(key)));
             }
             overlay.end_focus_scope();
-            overlay.backdrop =
-                BackdropRequest::new(flyout_key, flyout_rect, VERTICAL_STRIP_FLYOUT_BLUR);
+            overlay.surface_chrome = Some(
+                SurfaceChrome::overlay(flyout_rect, 0)
+                    .with_node(flyout_key)
+                    .with_radius(8.0)
+                    .with_elevation(OverlayElevationTier::Flyout),
+            );
             out.overlays.push(overlay);
         }
 
@@ -2432,7 +2424,15 @@ mod tests {
         let overlay = &out.overlays[0];
         assert_eq!(overlay.kind, crate::overlay::OverlayKind::Popover);
         assert!((overlay.bounds.size.x - 240.0).abs() < 0.01);
-        assert!(overlay.backdrop.is_some());
+        let chrome = overlay
+            .surface_chrome
+            .expect("hover flyout must attach SurfaceChrome::overlay");
+        assert!(
+            chrome
+                .resolve(crate::SurfaceContext::default())
+                .backdrop
+                .is_some()
+        );
         // 未固定悬停浮层右上角必须渲染 `Pin` 矢量图钉图标。
         assert!(
             overlay
@@ -2908,7 +2908,7 @@ mod tests {
             "transparent docked strip must retain right 1px DIVIDER"
         );
 
-        // 折叠态悬停浮层：无论 transparent_background 取何值均维持 Popover + BackdropRequest + OVERLAY_BG 亚克力。
+        // 折叠态悬停浮层：无论 transparent_background 取何值均经 SurfaceChrome::overlay（8dp 圆角 + Flyout 阴影）渲染。
         let collapsed_rect = Rect::new(0.0, 0.0, VERTICAL_STRIP_COLLAPSED_WIDTH, 600.0);
         for transparent in [false, true] {
             let mut flyout_widget = VerticalTabStripWidget::new(403, items.clone())
@@ -2923,15 +2923,27 @@ mod tests {
             let overlay = &out.overlays[0];
             assert_eq!(overlay.kind, crate::overlay::OverlayKind::Popover);
             assert!(
-                overlay.backdrop.is_some(),
-                "hover flyout must retain BackdropRequest when transparent_background={transparent}"
+                overlay.backdrop.is_none(),
+                "hover flyout must not emit standalone BackdropRequest when transparent_background={transparent}"
             );
-            assert!(
-                overlay.primitives.iter().any(|p| {
-                    p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())
-                        && (p.size[0] - 240.0).abs() < 0.01
-                }),
-                "hover flyout must retain OVERLAY_BG acrylic fill when transparent_background={transparent}"
+            let chrome = overlay
+                .surface_chrome
+                .expect("hover flyout must emit SurfaceChrome::overlay");
+            assert_eq!(chrome.role, crate::surface_chrome::SurfaceRole::Overlay);
+            assert_eq!(chrome.corner_radii, [8.0; 4]);
+            assert_eq!(
+                chrome.elevation_shadow,
+                OverlayElevationTier::Flyout.shadow_radius()
+            );
+            assert!((chrome.rect.size.x - 240.0).abs() < 0.01);
+
+            let mut acrylic = crate::SceneCollector::default();
+            acrylic.set_surface_context(crate::surface_chrome::SurfaceContext::default());
+            acrylic.push(403, out);
+            assert_eq!(
+                acrylic.backdrops.len(),
+                1,
+                "hover flyout must emit acrylic backdrop in SceneCollector when transparent_background={transparent}"
             );
         }
     }
@@ -3086,5 +3098,108 @@ mod tests {
         for p in pressed_prims {
             assert_eq!(p.radii(), [TAB_STRIP_ACTION_RADIUS; 4]);
         }
+    }
+
+    #[test]
+    fn hover_flyout_surface_chrome_responds_to_four_surface_states_and_pinned_tile_is_non_overlay()
+    {
+        use crate::SceneCollector;
+        use crate::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
+        use unbound_theme::ThemeKind;
+
+        let mut pinned_item = WorkspaceTabVisualItem::new(1, "Pinned");
+        pinned_item.pinned = true;
+        let mut active_item = WorkspaceTabVisualItem::new(2, "Active");
+        active_item.active = true;
+        let items = vec![pinned_item, active_item];
+        let collapsed_rect = Rect::new(0.0, 0.0, VERTICAL_STRIP_COLLAPSED_WIDTH, 600.0);
+
+        let mut widget = VerticalTabStripWidget::new(9010, items);
+        widget.collapsed = true;
+        widget.is_pinned = false;
+        widget.hover_flyout_open = true;
+        widget.flyout_width = 240.0;
+
+        let out = emit_for_test(&widget, collapsed_rect);
+        assert_eq!(out.overlays.len(), 1);
+        let ov = &out.overlays[0];
+        assert!(ov.backdrop.is_none());
+        let chrome = ov
+            .surface_chrome
+            .expect("hover flyout must emit SurfaceChrome::overlay");
+        assert_eq!(chrome.role, SurfaceRole::Overlay);
+        assert_eq!(chrome.corner_radii, [8.0; 4]);
+        assert_eq!(
+            chrome.elevation_shadow,
+            OverlayElevationTier::Flyout.shadow_radius()
+        );
+
+        // 固定标签方块为非浮层元素，使用标准 CARD_BG 而非浮层令牌。
+        assert!(
+            ov.primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::CARD_BG.raw())),
+            "pinned tab tile must use non-overlay Token::CARD_BG"
+        );
+        assert!(
+            ov.primitives.iter().all(|p| {
+                p.fill_token_or_uv != u32::from(Token::OVERLAY_BG.raw())
+                    && p.fill_token_or_uv != u32::from(Token::SURFACE_RAISED.raw())
+            }),
+            "hover flyout primitives must not contain handwritten overlay tokens"
+        );
+
+        let wrap_overlay = || {
+            let mut w = WidgetOutput::default();
+            w.overlays.push(ov.clone());
+            w
+        };
+
+        let mut acrylic = SceneCollector::default();
+        acrylic.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        acrylic.push(9010, wrap_overlay());
+        assert_eq!(acrylic.backdrops.len(), 1);
+        assert!(acrylic.primitives[0].opacity() < 1.0);
+        assert!(acrylic.primitives[0].shadow_blur > 0);
+
+        let mut solid = SceneCollector::default();
+        solid.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Solid,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        solid.push(9010, wrap_overlay());
+        assert!(solid.backdrops.is_empty());
+        assert_eq!(solid.primitives[0].opacity(), 1.0);
+        assert!(solid.primitives[0].shadow_blur > 0);
+
+        let mut flat = SceneCollector::default();
+        flat.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Flat,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        flat.push(9010, wrap_overlay());
+        assert!(flat.backdrops.is_empty());
+        assert_eq!(flat.primitives[0].opacity(), 1.0);
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
+
+        let mut hc = SceneCollector::default();
+        hc.set_surface_context(SurfaceContext {
+            theme: ThemeKind::HighContrast,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        hc.push(9010, wrap_overlay());
+        assert!(hc.backdrops.is_empty());
+        assert_eq!(hc.primitives[0].opacity(), 1.0);
     }
 }

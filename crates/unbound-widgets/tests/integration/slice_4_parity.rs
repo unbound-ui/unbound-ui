@@ -27,7 +27,7 @@ use unbound_widgets::slot_fixture::{
 };
 use unbound_widgets::{
     CalendarDisplayMode, CalendarSelectionMode, CalendarState, ControlState, DatePickerDesc,
-    NaiveDate, TextCtx, emit_calendar_view,
+    NaiveDate, SurfaceContext, SurfaceRole, TextCtx, emit_calendar_view,
 };
 
 /// 构造供无头测试使用的测量上下文。
@@ -686,12 +686,22 @@ fn flyout_and_menu_flyout_normal_and_disabled_states() {
         assert_eq!(flyout.total_size.x, CANONICAL_FLYOUT_WIDTH);
         assert_eq!(flyout.total_size.y, CANONICAL_FLYOUT_HEIGHT);
 
-        let has_shadow = flyout
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.prim_type() == PrimType::Shadow);
-        assert!(has_shadow, "Flyout must emit shadow primitive");
+        assert_eq!(
+            flyout.output.surfaces.len(),
+            1,
+            "Flyout must emit SurfaceChrome::overlay"
+        );
+        let chrome = flyout.output.surfaces[0];
+        assert_eq!(chrome.role, SurfaceRole::Overlay);
+        let resolved = chrome.resolve(SurfaceContext::default());
+        assert!(
+            !resolved.primitives.is_empty(),
+            "SurfaceChrome::overlay must resolve into surface primitives"
+        );
+        assert!(
+            resolved.primitives[0].shadow_blur > 0,
+            "Flyout SurfaceChrome::overlay must resolve analytic shadow_blur > 0"
+        );
 
         // 2. MenuFlyout 校验
         let menu_rect = Rect::new(0.0, 0.0, CANONICAL_MENU_FLYOUT_WIDTH, 80.0);

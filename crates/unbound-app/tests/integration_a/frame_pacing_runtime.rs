@@ -8,7 +8,7 @@ use unbound_app::prelude::PointerButton;
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, FramePacingConfig,
     FrameRateCap, InteractiveFrameRateCap, PresentShortCircuitInput, PresentSyncMode, ViewBuilder,
-    should_short_circuit_identical_present,
+    apply_pointer_move_frame_pacing, should_short_circuit_identical_present,
 };
 use unbound_math::Vec2;
 use unbound_platform::{
@@ -478,4 +478,126 @@ fn virtual_desktop_harness_runs_deterministically_with_zero_sleep_under_frame_pa
         started.elapsed() < Duration::from_secs(2),
         "headless VirtualDesktopHarness must stay deterministic with zero real-time sleep"
     );
+}
+
+#[test]
+fn default_unlimited_interactive_cap_unblocks_1000hz_drag_while_idle_sleeps() {
+    let default_cfg = FramePacingConfig::default();
+    assert_eq!(
+        default_cfg.interactive_cap,
+        InteractiveFrameRateCap::Unlimited,
+        "default FramePacingConfig must use InteractiveFrameRateCap::Unlimited"
+    );
+
+    let mut pacer = FramePacer::with_config(default_cfg, 60.0);
+    let t0 = Instant::now();
+    pacer.on_present(t0);
+    pacer.set_animating(false);
+
+    // 默认 Unlimited 契约下，1000 Hz 持续拖拽交互应直接跟随输入率（不受 240 FPS 封顶）。
+    let drag_start = t0 + Duration::from_secs(1);
+    let mut drag_presents = 0u32;
+    for ms in 1..=1000u64 {
+        let now = drag_start + Duration::from_millis(ms);
+        pacer.note_interaction(now);
+        pacer.note_dirty();
+        if evaluate_window_render_gate(&mut pacer, false, false, now) {
+            drag_presents += 1;
+            pacer.on_present(now);
+        }
+    }
+    assert!(
+        drag_presents >= 950,
+        "1000 Hz drag under default Unlimited must follow input rate without 240 FPS cap, got {drag_presents}"
+    );
+    let active_telemetry = pacer.telemetry(drag_start + Duration::from_millis(1000));
+    assert!(active_telemetry.interactive_boost_active);
+    assert_eq!(active_telemetry.effective_cap_hz, None);
+
+    // 交互结束且无动画后，节拍器仍应干净回归 0-FPS 休眠。
+    assert!(
+        pacer
+            .next_wake(drag_start + Duration::from_millis(1010))
+            .is_none(),
+        "pacer must return to 0-FPS sleep once drag stops and no animation is active"
+    );
+}
+
+#[test]
+fn effective_hover_dirty_auto_upgrades_to_interactive_while_empty_hover_stays_zero_redraw() {
+    let mut rt = AppRuntime::new(HoverTestApp { clicks: 0 }, Vec2::new(600.0, 400.0));
+    let _ = rt.frame(0.0);
+
+    let mut pacer = FramePacer::with_config(FramePacingConfig::default(), 60.0);
+    let t0 = Instant::now();
+    pacer.on_present(t0);
+    pacer.set_animating(false);
+
+    // 1) 空白区高频移动：零标脏，不得开启交互升频窗口，也不得触发任何重绘。
+    let mut empty_presents = 0u32;
+    for ms in 1..=100u64 {
+        let now = t0 + Duration::from_millis(ms);
+        let dirty = rt.pointer_move(Vec2::new(350.0 + (ms % 40) as f32, 280.0));
+        assert_eq!(dirty, DirtyFlags::NONE);
+        assert!(
+            !apply_pointer_move_frame_pacing(&mut pacer, dirty, now),
+            "empty-area pointer_move must not auto-upgrade to interactive boost"
+        );
+        if dirty != DirtyFlags::NONE {
+            pacer.note_dirty();
+        }
+        if evaluate_window_render_gate(&mut pacer, false, false, now) {
+            empty_presents += 1;
+            pacer.on_present(now);
+        }
+    }
+    assert_eq!(empty_presents, 0);
+    assert!(
+        !pacer
+            .telemetry(t0 + Duration::from_millis(100))
+            .interactive_boost_active,
+        "empty-area hover must keep interactive_boost_active == false"
+    );
+
+    // 2) 移入按钮产生非空 DirtyFlags::PAINT：自动升级为交互态并按默认 Unlimited 放行。
+    let enter_at = t0 + Duration::from_millis(105);
+    let enter_dirty = rt.pointer_move(Vec2::new(24.0, 16.0));
+    assert_eq!(enter_dirty, DirtyFlags::PAINT);
+    assert!(
+        apply_pointer_move_frame_pacing(&mut pacer, enter_dirty, enter_at),
+        "effective hover state change must auto-upgrade via note_interaction"
+    );
+    let enter_telemetry = pacer.telemetry(enter_at);
+    assert!(enter_telemetry.interactive_boost_active);
+    assert_eq!(enter_telemetry.effective_cap_hz, None);
+    pacer.note_dirty();
+    assert!(evaluate_window_render_gate(
+        &mut pacer, false, false, enter_at
+    ));
+    pacer.on_present(enter_at);
+
+    // 3) 在同一按钮内继续微移无状态变化：零标脏且不再续期交互窗口。
+    let inside_at = enter_at + Duration::from_millis(2);
+    let inside_dirty = rt.pointer_move(Vec2::new(26.0, 16.0));
+    assert_eq!(inside_dirty, DirtyFlags::NONE);
+    assert!(!apply_pointer_move_frame_pacing(
+        &mut pacer,
+        inside_dirty,
+        inside_at
+    ));
+
+    // 4) 移出按钮回到空白区：产生 PAINT 脏标记并再次自动升频，随后空白区移动保持零重绘。
+    let leave_at = enter_at + Duration::from_millis(300);
+    assert!(
+        !pacer.telemetry(leave_at).interactive_boost_active,
+        "interactive boost window must have expired after 300ms idle"
+    );
+    let leave_dirty = rt.pointer_move(Vec2::new(450.0, 320.0));
+    assert_eq!(leave_dirty, DirtyFlags::PAINT);
+    assert!(apply_pointer_move_frame_pacing(
+        &mut pacer,
+        leave_dirty,
+        leave_at
+    ));
+    assert!(pacer.telemetry(leave_at).interactive_boost_active);
 }

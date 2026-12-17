@@ -2376,6 +2376,26 @@ pub const fn should_short_circuit_identical_present(input: PresentShortCircuitIn
         && !input.has_pending_render_capture
 }
 
+/// 根据单次 `pointer_move()` 产出的脏标决定是否自动升级至主动交互加速窗口。
+///
+/// - `dirty != DirtyFlags::NONE`：无按键悬停移动实际引发命中目标、悬停态、光标或悬停光效变化，
+///   自动调用 `FramePacer::note_interaction(now)` 刷新低延迟交互短尾窗口并标记待渲染帧；
+/// - `dirty == DirtyFlags::NONE`：鼠标在无交互空白区空晃零脏标，仅调用 `FramePacer::note_activity(now)`
+///   维持节流活跃态，不标脏、不重绘、不开启交互加速窗口。
+pub fn apply_pointer_move_frame_pacing(
+    pacer: &mut unbound_platform::FramePacer,
+    dirty: DirtyFlags,
+    now: Instant,
+) -> bool {
+    if dirty != DirtyFlags::NONE {
+        pacer.note_interaction(now);
+        true
+    } else {
+        pacer.note_activity(now);
+        false
+    }
+}
+
 #[inline]
 const fn default_frame_pacing_telemetry() -> unbound_platform::FramePacingTelemetry {
     unbound_platform::FramePacingTelemetry {
@@ -2697,7 +2717,7 @@ impl core::fmt::Debug for AppContext {
 }
 
 impl AppContext {
-    /// 运行期更新双预算帧率节拍与呈现同步配置。
+    /// 运行期更新当前窗口的双预算帧率节拍与呈现同步配置（单窗作用域，不隐式跨窗广播）。
     ///
     /// 若 `present_sync_mode` 发生变化，运行器将于下一帧触发干净的 Swapchain 重建；
     /// 其余参数变更零重建即时生效。
@@ -2712,8 +2732,9 @@ impl AppContext {
         self.frame_pacing_config
     }
 
-    /// 显式声明当前正处于延迟敏感的主动交互态（如画布平移、惯性首段等）。
+    /// 低频逃生口：显式声明当前正处于无 OS 输入事件驱动的延迟敏感交互态（如松手合成惯性首段或异步交互帧）。
     ///
+    /// 常规鼠标点击、拖拽、滚轮、键盘长按及有效悬停标脏已由框架自动加速，无需业务代码手工打点。
     /// 运行器将其同步至当前窗口的 `FramePacer::note_interaction(now)`，刷新低延迟交互短尾窗口。
     pub fn notify_interactive(&mut self) {
         self.pending_interactive_notify = true;
@@ -2733,7 +2754,7 @@ impl AppContext {
     }
 
     /// 取出并重置应用排队的主动交互声明标志（由运行器消费）。
-    pub(crate) fn take_pending_interactive_notify(&mut self) -> bool {
+    pub fn take_pending_interactive_notify(&mut self) -> bool {
         core::mem::take(&mut self.pending_interactive_notify)
     }
 
@@ -7234,6 +7255,10 @@ pub struct ActiveSelectPopup {
     pub select_key: u64,
     pub bounds: Rect,
     pub option_keys: Vec<u64>,
+    /// 展开态下拉弹层根节点键（供无头布局不变量检查器精确关联）。
+    pub(crate) popup_key: u64,
+    /// 按真实文本塑形宽度计算的防截断最小弹层宽度（含左右内边距）。
+    pub(crate) required_min_width: f32,
 }
 
 /// 活跃地址栏及其一级下拉与二级快捷键悬停浮层的运行时追踪元数据。
@@ -9728,6 +9753,106 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
+    /// 窄容器安全填充文本输入框原语（`width: 100%`, `min_width: 0`, `flex_shrink: 1.0`, `NodeFlags::CLIP`）。
+    ///
+    /// 彻底避免在窄容器或弹性行中撞穿 [`unbound_widgets::TextInputDesc`] 默认 `160px` 固有宽度导致
+    /// 兄弟重叠或父卡片右溢；同时开启 `NodeFlags::CLIP` 防止长文本字形越界。
+    #[track_caller]
+    pub fn text_input_fill(&mut self, key: u64, desc: unbound_widgets::TextInputDesc) -> NodeId {
+        let mut layout = RawNodeDesc::container()
+            .width(Dim::percent(100.0))
+            .flags(NodeFlags::CLIP);
+        layout.min_width = Dim::px(0.0);
+        layout.flex_shrink = 1.0;
+        let node = self.add_with_layout(key, layout, desc);
+        self.world.set_debug_meta_if_absent(
+            node,
+            NodeDebugMeta::new("TextInput").with_role_name("TextInput"),
+        );
+        node
+    }
+
+    /// 带首选像素宽度且允许窄视口安全收缩与裁剪的文本输入框原语。
+    ///
+    /// 内部强制 `min_width: 0`、`flex_shrink: 1.0` 与 `NodeFlags::CLIP`，
+    /// 即使 `width_px < 160.0` 也不会被 `TextInputDesc::intrinsic_size` 的 `160px` 默认下限撑穿。
+    #[track_caller]
+    pub fn text_input_sized(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::TextInputDesc,
+        width_px: f32,
+    ) -> NodeId {
+        let clamped_w = if width_px.is_finite() {
+            width_px.max(0.0)
+        } else {
+            0.0
+        };
+        let mut layout = RawNodeDesc::container()
+            .width(Dim::px(clamped_w))
+            .flags(NodeFlags::CLIP);
+        layout.min_width = Dim::px(0.0);
+        layout.flex_shrink = 1.0;
+        let node = self.add_with_layout(key, layout, desc);
+        self.world.set_debug_meta_if_absent(
+            node,
+            NodeDebugMeta::new("TextInput").with_role_name("TextInput"),
+        );
+        node
+    }
+
+    /// 窄容器安全的数值步进器组合原语（`-` 按钮 + 自适应裁剪输入框 + `+` 按钮 + 可选单位）。
+    ///
+    /// 输入框通过 [`Self::text_input_sized`] 强制 `min_width = 0`、`flex_shrink = 1.0` 与 `NodeFlags::CLIP`，
+    /// 确保在窄容器或设置行右槽中与 `+`/`-` 按钮零重叠且不越出卡片右边界。
+    #[track_caller]
+    #[expect(clippy::too_many_arguments)]
+    pub fn number_stepper<A: Clone + Send + Sync + 'static>(
+        &mut self,
+        container_key: u64,
+        dec_key: u64,
+        input_key: u64,
+        inc_key: u64,
+        input_desc: unbound_widgets::TextInputDesc,
+        input_width_px: f32,
+        on_dec: A,
+        on_inc: A,
+        unit: Option<&str>,
+    ) -> NodeId {
+        let mut row_desc = RawNodeDesc::container()
+            .row()
+            .align(unbound_abi::Align::Center)
+            .gap(6.0);
+        row_desc.min_width = Dim::px(0.0);
+        row_desc.flex_shrink = 1.0;
+        self.container(container_key, row_desc, |stepper| {
+            stepper.button_action(
+                dec_key,
+                ButtonDesc::label("-")
+                    .variant(unbound_widgets::ButtonVariant::Secondary)
+                    .size(unbound_widgets::ButtonSize::Sm),
+                on_dec,
+            );
+            stepper.text_input_sized(input_key, input_desc, input_width_px);
+            stepper.button_action(
+                inc_key,
+                ButtonDesc::label("+")
+                    .variant(unbound_widgets::ButtonVariant::Secondary)
+                    .size(unbound_widgets::ButtonSize::Sm),
+                on_inc,
+            );
+            if let Some(u) = unit
+                && !u.is_empty()
+            {
+                stepper.text_muted(
+                    mix_key(input_key, 0x4e75_0002),
+                    u,
+                    unbound_theme::typography::font_size::CAPTION,
+                );
+            }
+        })
+    }
+
     /// 声明式搜索框快捷方式（支持行内过滤 `SearchBoxMode::InlineFilter`、搜索图标与一键清除按钮）。
     #[track_caller]
     pub fn search_box(&mut self, key: u64, desc: unbound_widgets::SearchBoxDesc) -> NodeId {
@@ -10617,40 +10742,21 @@ impl<'a> ViewBuilder<'a> {
         desc.rect = floating_rect;
         desc.z = overlay_z;
 
-        // 脱离当前流式父节点，直接以绝对定位 portal_root 挂载到根节点 `ZBand::WindowOverlay`，
-        // 不设遮罩 scrim、不注册 light-dismiss，外部区域完全透传指针与滚轮事件。
-        let parent_saved = core::mem::replace(&mut self.parent, self.world.root());
-        let z_saved = core::mem::replace(&mut self.z_base, overlay_z);
-        let depth_saved = self.depth;
-        self.depth = self.depth.saturating_add(1);
-
+        // 经由统一 `overlay_layer` 通道向 `OverlayManager` 登记为非阻断 `FloatingChrome` 悬浮面：
+        // 挂载至 `ZBand::WindowOverlay`，不设遮罩 scrim、不抢占焦点、不抑制托管 Tooltip，
+        // 外部区域完全透传指针与滚轮事件。
         let container_key = key.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(0x7A5C);
-        let container_desc = RawNodeDesc::container()
-            .column()
-            .absolute()
-            .bounds(
-                floating_rect.origin.x,
-                floating_rect.origin.y,
-                floating_rect.width(),
-                floating_rect.height(),
-            )
-            .z_index(i32::from(overlay_z))
-            .portal_root();
-        let (_, overlay_node) = self.reconcile_node(
-            container_key,
-            container_desc,
-            core::panic::Location::caller(),
-        );
-        self.world.set_debug_meta_if_absent(
-            overlay_node,
-            NodeDebugMeta::new("TaskHudOverlay").with_role_name("Status"),
-        );
-        self.parent = overlay_node;
-        let hud_node = self.add(key, desc);
-
-        self.depth = depth_saved;
-        self.z_base = z_saved;
-        self.parent = parent_saved;
+        let entry = unbound_widgets::overlay::OverlayEntry::floating_chrome(0, floating_rect);
+        let mut hud_node = self.world.root();
+        let overlay_node = self.overlay_layer(container_key, entry, |ui| {
+            hud_node = ui.add(key, desc);
+        });
+        if overlay_node != self.world.root() {
+            self.world.set_debug_meta(
+                overlay_node,
+                NodeDebugMeta::new("TaskHudOverlay").with_role_name("Status"),
+            );
+        }
         hud_node
     }
 
@@ -14577,6 +14683,25 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
+    /// 声明水平弹性左槽容器（`flex_grow = 1.0`, `flex_shrink = 1.0`, `flex_basis = 0`, `min_width = 0`）。
+    ///
+    /// 与 [`Self::row_start`]（固定占满 `width: 100%` 且不可收缩，仅适合独占整行）严格区分：
+    /// 当左侧内容组需要与右侧操作按钮共享同一个 `.row()` / [`Self::row_between`] 父容器时，
+    /// 必须使用本方法以吸收剩余宽度而不把右侧兄弟挤出边界。
+    #[track_caller]
+    pub fn row_start_grow(&mut self, key: u64, gap: f32, build: impl FnOnce(&mut Self)) -> NodeId {
+        let mut desc = RawNodeDesc::container()
+            .row()
+            .align(unbound_abi::Align::Center)
+            .justify(unbound_abi::Justify::FlexStart)
+            .gap(gap);
+        desc.min_width = Dim::px(0.0);
+        desc.flex_grow = 1.0;
+        desc.flex_shrink = 1.0;
+        desc.flex_basis = Dim::px(0.0);
+        self.container(key, desc, build)
+    }
+
     /// 声明垂直居中的水平行容器（`Align::Center`）。
     #[track_caller]
     pub fn row_center(&mut self, key: u64, gap: f32, build: impl FnOnce(&mut Self)) -> NodeId {
@@ -16137,7 +16262,38 @@ impl<'a> ViewBuilder<'a> {
             let anchor = self
                 .widget_rect(select_key)
                 .unwrap_or(Rect::new(0.0, 0.0, 160.0, 32.0));
-            let width = anchor.width().max(120.0);
+            let scale = if self.ctx.effective_scale.is_finite() && self.ctx.effective_scale > 0.0 {
+                self.ctx.effective_scale
+            } else {
+                1.0
+            };
+            let font_scale = if self.ctx.font_scale.is_finite() && self.ctx.font_scale > 0.0 {
+                self.ctx.font_scale
+            } else {
+                1.0
+            };
+            let mut option_style = TextStyle::sized(14.0 * font_scale * scale);
+            option_style.weight = 400;
+            let measured_max_w = desc
+                .options
+                .iter()
+                .map(|opt| self.text_engine.shape(opt, &option_style).width / scale)
+                .fold(0.0_f32, f32::max);
+            let horizontal_pad = (unbound_widgets::select::SELECT_HIGHLIGHT_INSET_X
+                + unbound_widgets::select::SELECT_TEXT_INSET)
+                * 2.0
+                + 8.0;
+            let desired_width = anchor
+                .width()
+                .max(120.0)
+                .max(measured_max_w.ceil() + horizontal_pad);
+            let max_viewport_w =
+                (self.ctx.viewport.x - 2.0 * unbound_widgets::select::SELECT_POPUP_MARGIN).max(0.0);
+            let width = if max_viewport_w > 0.0 {
+                desired_width.min(max_viewport_w)
+            } else {
+                desired_width
+            };
             let total_content_height =
                 desc.options.len() as f32 * unbound_widgets::select::SELECT_ROW_HEIGHT;
             let min_height =
@@ -16409,6 +16565,11 @@ impl<'a> ViewBuilder<'a> {
                 select_key,
                 bounds: placed,
                 option_keys,
+                popup_key,
+                required_min_width: measured_max_w.ceil()
+                    + (unbound_widgets::select::SELECT_HIGHLIGHT_INSET_X
+                        + unbound_widgets::select::SELECT_TEXT_INSET)
+                        * 2.0,
             });
         }
     }
@@ -29594,10 +29755,12 @@ impl<A: Application> AppRuntime<A> {
     fn emit_drag_proxy_view(view: &mut ViewBuilder<'_>, viewport: Vec2, content: DragProxyContent) {
         const DRAG_PROXY_ROOT_KEY: u64 = 0xD2A6_9001_0000_0001;
         const DRAG_PROXY_WIDGET_KEY: u64 = 0xD2A6_9001_0000_0002;
-        const DRAG_PROXY_Z_BASE: u16 = 900;
+        // 拖拽幽灵代理归属 `ZBand::TopMost` 顶层非阻塞反馈带（ADR-0060）。
+        const DRAG_PROXY_Z_BASE: u16 = ZBand::TOP_MOST_BASE;
 
         let vp_w = viewport.x.max(1.0);
         let vp_h = viewport.y.max(1.0);
+        let z_saved = core::mem::replace(&mut view.z_base, DRAG_PROXY_Z_BASE);
         view.scope(DRAG_PROXY_ROOT_KEY, |ui| {
             let has_preview = content.preview_snapshot.is_some()
                 || content.preview_texture_slot.is_some()
@@ -29621,15 +29784,10 @@ impl<A: Application> AppRuntime<A> {
                     inner.add_with_layout(
                         DRAG_PROXY_WIDGET_KEY,
                         hud_desc,
-                        unbound_widgets::DragFeedbackHudWidget::new(
-                            content.hud_spec,
-                            DRAG_PROXY_Z_BASE,
-                        )
-                        .with_surface_override(
-                            unbound_widgets::SurfaceOverride::Style(
+                        unbound_widgets::DragFeedbackHudWidget::new(content.hud_spec, 0)
+                            .with_surface_override(unbound_widgets::SurfaceOverride::Style(
                                 unbound_widgets::SurfaceStyle::Translucent,
-                            ),
-                        ),
+                            )),
                     );
                 });
                 return;
@@ -29664,7 +29822,7 @@ impl<A: Application> AppRuntime<A> {
                     content.total_count,
                     &content.hud_spec,
                     &cfg,
-                    DRAG_PROXY_Z_BASE,
+                    0,
                 )
             });
 
@@ -29698,6 +29856,7 @@ impl<A: Application> AppRuntime<A> {
                     )),
             );
         });
+        view.z_base = z_saved;
     }
 
     /// Queues a command to close the cross-screen drag proxy ghost window.
@@ -46233,6 +46392,175 @@ mod tests {
         assert_eq!(live_sub_widget_rect(&rects, 7, 102), None);
         assert_eq!(live_sub_widget_rect(&rects, 8, 101), None);
         assert_eq!(live_sub_widget_rect(&rects, 7, 999), None);
+    }
+
+    #[test]
+    fn task_hud_registers_non_blocking_floating_chrome_overlay_and_coexists_with_tooltip() {
+        struct TaskHudOverlayApp;
+
+        impl Application for TaskHudOverlayApp {
+            type State = bool;
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+                true
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let tasks = if *state {
+                    vec![unbound_widgets::TaskActivityItem::new(
+                        1u64,
+                        "Indexing workspace",
+                        0.45,
+                    )]
+                } else {
+                    Vec::new()
+                };
+                let _ = ui.task_hud(
+                    0x7A5C_0001,
+                    unbound_widgets::TaskHudDesc::new(Rect::ZERO, tasks),
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(TaskHudOverlayApp, Vec2::new(1024.0, 720.0));
+        let _ = rt.frame(1.0 / 60.0);
+
+        let expected_overlay_key = 0x7A5C_0001u64
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(0x7A5C);
+        assert!(
+            rt.overlays().stack().entries().iter().any(|entry| {
+                entry.node == expected_overlay_key
+                    && entry.kind == unbound_widgets::overlay::OverlayKind::FloatingChrome
+            }),
+            "ViewBuilder::task_hud must register a FloatingChrome entry in OverlayManager"
+        );
+        assert!(
+            !rt.overlays().has_blocking_overlay(),
+            "TaskHud must remain non-blocking"
+        );
+        assert!(
+            !rt.overlays().has_wheel_blocking_overlay(),
+            "TaskHud must not block sibling wheel scrolling"
+        );
+        assert!(
+            !rt.overlays()
+                .has_tooltip_blocking_overlay(Some(0xBEEF), |_, _| false),
+            "TaskHud must coexist with managed tooltips without suppressing them"
+        );
+        assert!(
+            rt.last_frame_z_band_overflows().is_empty(),
+            "TaskHud must not trigger ZBand overflow diagnostics"
+        );
+
+        // 任务清空后，下一帧必须自动从 OverlayManager 注销该声明式浮层条目。
+        *rt.state_mut() = false;
+        rt.invalidate();
+        let _ = rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.overlays()
+                .stack()
+                .entries()
+                .iter()
+                .any(|entry| entry.node == expected_overlay_key),
+            "TaskHud overlay entry must unregister once tasks become empty"
+        );
+    }
+
+    #[test]
+    fn drag_proxy_view_derives_z_order_from_top_most_z_band() {
+        let hud_spec = unbound_widgets::DragFeedbackHudSpec::InAppFileDrag {
+            effect: unbound_workspace::DropEffect::Copy,
+            item_count: 1,
+            target_label: Some("Inbox".to_owned()),
+            hold_progress: None,
+            reject_reason: None,
+        };
+        let mut rt = AppRuntime::new(DummyApp, Vec2::new(320.0, 180.0));
+        rt.set_drag_proxy_content(Some(DragProxyContent::hud_only(hud_spec)));
+        let _ = rt.frame(0.0);
+
+        assert!(
+            !rt.host_primitives().is_empty(),
+            "DragProxy HUD-only view must emit primitives"
+        );
+        for prim in rt.host_primitives() {
+            let z = prim.depth_u16();
+            assert_eq!(
+                ZBand::classify(z),
+                ZBand::TopMost,
+                "DragProxy primitive z={z} must stay inside ZBand::TopMost"
+            );
+        }
+        assert!(
+            rt.last_frame_z_band_overflows().is_empty(),
+            "DragProxy must not trigger ZBand overflow diagnostics"
+        );
+    }
+
+    #[test]
+    fn box_surface_shadow_uses_analytic_rounded_rect_without_handwritten_prim_shadow() {
+        struct ShadowBoxApp;
+
+        impl Application for ShadowBoxApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let mut filled = RawNodeDesc::container()
+                    .absolute()
+                    .bounds(24.0, 24.0, 180.0, 96.0)
+                    .fill_token(u32::from(unbound_theme::Token::SURFACE.raw()))
+                    .radius(8.0);
+                filled.shadow_blur = 16.0;
+                ui.container(0x5A01, filled, |_| {});
+
+                let mut shadow_only = RawNodeDesc::container()
+                    .absolute()
+                    .bounds(240.0, 24.0, 120.0, 64.0)
+                    .radius(8.0);
+                shadow_only.shadow_blur = 12.0;
+                ui.container(0x5A02, shadow_only, |_| {});
+            }
+        }
+
+        let mut rt = AppRuntime::new(ShadowBoxApp, Vec2::new(640.0, 360.0));
+        let _ = rt.frame(1.0 / 60.0);
+
+        assert!(
+            rt.host_primitives()
+                .iter()
+                .all(|p| p.prim_type() != unbound_gpu::PrimType::Shadow),
+            "BoxSurface must not emit handwritten PrimType::Shadow primitives"
+        );
+        let analytic_shadow_count = rt
+            .host_primitives()
+            .iter()
+            .filter(|p| p.prim_type() == unbound_gpu::PrimType::RoundedRect && p.shadow_blur != 0)
+            .count();
+        assert_eq!(
+            analytic_shadow_count, 2,
+            "both filled and shadow-only BoxSurface containers must emit analytic RoundedRect shadows"
+        );
     }
 }
 

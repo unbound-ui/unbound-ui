@@ -367,10 +367,12 @@ pub enum SettingsEvent {
     SoftRestartRequested,
     /// 用户选择稍后重启（三态提交栏收敛至 `RestartDeferred` 态）。
     SoftRestartDeferred,
-    /// 请求撤销所有挂起的 `SoftRestart` 更改并恢复原默认态（纯内存归约）。
+    /// 请求撤销所有挂起的 `SoftRestart` 更改并精确恢复至启动基线值（纯内存归约）。
     SoftRestartRevertRequested,
     /// 标记挂起的 `SoftRestart` 更改已应用生效（清空挂起集并切换至 `Applied` 态）。
     SoftRestartApplied,
+    /// 切换 `SoftRestart` 提示条多项变更详情列表的展开/收起状态（纯内存归约）。
+    SoftRestartDetailsToggled,
     /// 用户已在首次未知字段告警弹窗中确认“保留并继续”（置位不再重复弹出）。
     UnknownFieldsAcknowledged,
     /// 用户取消或关闭当前设置确认弹窗。
@@ -497,6 +499,8 @@ pub struct SettingsViewState {
     pub soft_restart_deferred: bool,
     /// `SoftRestart` 三态提交栏是否刚完成软重启应用反馈。
     pub soft_restart_applied: bool,
+    /// `SoftRestart` 提示条多项变更明细列表是否处于展开状态。
+    pub soft_restart_details_expanded: bool,
     /// 未知字段首次告警弹窗是否已在本视图会话中被用户确认。
     pub unknown_fields_acknowledged: bool,
     /// 当前打开的设置中心模态弹窗标识（如确认弹窗、未知字段告警弹窗）。
@@ -639,6 +643,7 @@ impl Default for SettingsViewState {
             pending_navigation_intent: None,
             soft_restart_deferred: false,
             soft_restart_applied: false,
+            soft_restart_details_expanded: false,
             unknown_fields_acknowledged: false,
             active_modal: None,
             last_synced_store_revision: None,
@@ -1509,6 +1514,8 @@ pub fn apply_event(
                 if patch.requires_soft_restart {
                     view_state.soft_restart_deferred = false;
                     view_state.soft_restart_applied = false;
+                } else if !store.requires_soft_restart() {
+                    view_state.soft_restart_deferred = false;
                 }
             }
         }
@@ -1516,6 +1523,7 @@ pub fn apply_event(
             let _ = store.reset(&ResetLevel::Item { key: key.clone() });
             if !store.requires_soft_restart() {
                 view_state.soft_restart_deferred = false;
+                view_state.soft_restart_details_expanded = false;
             }
         }
         SettingsEvent::DeclarativeActionTriggered { .. }
@@ -1568,22 +1576,23 @@ pub fn apply_event(
             }
         }
         SettingsEvent::SoftRestartRevertRequested => {
-            let pending: Vec<String> = store.pending_soft_restart_keys().iter().cloned().collect();
-            for key in pending {
-                let _ = store.reset(&ResetLevel::Item { key });
-            }
-            store.clear_pending_soft_restart();
+            let _ = store.revert_pending_soft_restart();
             view_state.soft_restart_deferred = false;
             view_state.soft_restart_applied = false;
+            view_state.soft_restart_details_expanded = false;
         }
         SettingsEvent::SoftRestartApplied => {
             if store.requires_soft_restart() {
                 store.clear_pending_soft_restart();
                 view_state.soft_restart_deferred = false;
                 view_state.soft_restart_applied = true;
+                view_state.soft_restart_details_expanded = false;
             } else {
                 view_state.soft_restart_applied = false;
             }
+        }
+        SettingsEvent::SoftRestartDetailsToggled => {
+            view_state.soft_restart_details_expanded = !view_state.soft_restart_details_expanded;
         }
         SettingsEvent::UnknownFieldsAcknowledged => {
             store.unknown_fields_mut().acknowledge_warning();

@@ -26,7 +26,10 @@ use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::scroll::{
     ScrollBarDesc, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
 };
-use crate::shell::{WidgetIcon, icon_motion_active_loop, icon_motion_m1_dense, push_widget_icon_command, push_widget_icon_command_with_motion};
+use crate::shell::{
+    WidgetIcon, icon_motion_active_loop, icon_motion_m1_dense, push_widget_icon_command,
+    push_widget_icon_command_with_motion,
+};
 use crate::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
@@ -2073,9 +2076,10 @@ pub fn emit_menu_with_rows_and_quick_actions(
     let mut out = WidgetOutput::default();
 
     // 统一通过 `SurfaceChrome(SurfaceRole::Overlay)` 提交底板、描边、海拔阴影与按需毛玻璃请求；
-    // 禁用态或显式将 `backdrop_blur` 设为 `0.0` 时降级为 `SurfaceStyle::Solid`（若未显式覆写）。
+    // 显式将 `backdrop_blur` 设为 `0.0` 时降级为 `SurfaceStyle::Solid`（若未显式覆写），
+    // 禁用态通过不透明度衰减避免切换 `SurfaceStyle` 破坏 24 态图元数量恒定契约。
     let effective_override = desc.surface_override.or({
-        if control.disabled || desc.backdrop_blur <= 0.0 {
+        if desc.backdrop_blur <= 0.0 {
             Some(SurfaceOverride::Style(SurfaceStyle::Solid))
         } else {
             None
@@ -2085,6 +2089,11 @@ pub fn emit_menu_with_rows_and_quick_actions(
         .with_node(node)
         .with_radius(desc.radius)
         .with_elevation(OverlayElevationTier::Menu)
+        .with_opacity(if control.disabled {
+            crate::WINUI_DISABLED_OPACITY
+        } else {
+            1.0
+        })
         .with_override_opt(effective_override);
     out = out.with_surface(panel_chrome);
 
@@ -4265,8 +4274,7 @@ mod tests {
             MenuItem::action("Active Check").checked(true),
             MenuItem::switch("opt.mixed", "Mixed Switch", true).with_widget_icon(icon),
         ];
-        let mut mixed_desc =
-            MenuDesc::context_menu(Rect::new(20.0, 30.0, 260.0, 0.0), mixed_items);
+        let mut mixed_desc = MenuDesc::context_menu(Rect::new(20.0, 30.0, 260.0, 0.0), mixed_items);
         mixed_desc.rect = Rect::new(20.0, 30.0, 260.0, mixed_desc.content_height());
         assert!(mixed_desc.has_indicator_column());
         let mixed_out = emit_menu(821, 1, &mixed_desc, &state, ControlState::default()).0;
@@ -4409,4 +4417,3 @@ mod tests {
         assert_eq!(fade.motion, OverlayMotionKind::Fade);
     }
 }
-

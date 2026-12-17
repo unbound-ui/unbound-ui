@@ -1797,7 +1797,7 @@ where
             crate::number_input::emit_number_input(node, &desc, &number, state, &mut glyphs)
         }
         WidgetCatalogId::Overlay => {
-            // 通过真实 `place_adaptive_popup` 计算浮层堆叠并在舞台中可视化锚点与弹出层关系。
+            // 通过真实 `place_adaptive_popup` 计算浮层堆叠，底板统一走 `SurfaceChrome::overlay` 与 `ZBand::Popup`。
             let anchor_r = Rect::new(o.x + 12.0, o.y + 8.0, 132.0, 30.0);
             let popup_sz = Vec2::new(220.0_f32.min(rect.size.x), 56.0);
             let placed = crate::overlay::place_adaptive_popup(
@@ -1809,6 +1809,8 @@ where
                 crate::overlay::TOOLTIP_VIEWPORT_MARGIN,
             )
             .rect;
+            let anchor_z = unbound_abi::ZBand::Flow.base().saturating_add(10);
+            let popup_z = unbound_abi::ZBand::Popup.base();
             let mut out = WidgetOutput::default();
             out.primitives.push(crate::primitive::outlined(
                 anchor_r,
@@ -1817,21 +1819,28 @@ where
                 Token::OUTLINE,
                 1.0,
                 0.0,
-                890,
+                anchor_z,
             ));
-            out.primitives.push(crate::primitive::outlined(
-                placed,
-                8.0,
-                Token::OVERLAY_BG,
-                Token::PRIMARY,
-                1.0,
-                8.0,
-                895,
-            ));
+            out.surfaces.push(
+                crate::SurfaceChrome::overlay(placed, popup_z)
+                    .with_node(node)
+                    .with_radius(8.0)
+                    .with_elevation(crate::OverlayElevationTier::Flyout),
+            );
             let g_anchor = shape_centered(&mut shape, "Anchor Layer", anchor_r, 12.0);
-            let g_popup = shape_centered(&mut shape, "OverlayStack Popup (z=895)", placed, 12.0);
-            push_glyphs(&mut out, &g_anchor, Token::TEXT_PRIMARY, 891);
-            push_glyphs(&mut out, &g_popup, Token::TEXT_PRIMARY, 896);
+            let g_popup = shape_centered(&mut shape, "OverlayStack Popup", placed, 12.0);
+            push_glyphs(
+                &mut out,
+                &g_anchor,
+                Token::TEXT_PRIMARY,
+                anchor_z.saturating_add(1),
+            );
+            push_glyphs(
+                &mut out,
+                &g_popup,
+                Token::TEXT_PRIMARY,
+                popup_z.saturating_add(1),
+            );
             out
         }
         WidgetCatalogId::Flyout => {
@@ -4786,11 +4795,92 @@ where
             crate::frame::emit_frame_with_shaper(node, &desc, state, &mut shape)
         }
         WidgetCatalogId::Popup => {
-            #[expect(deprecated)]
-            {
-                let desc = crate::popup::PopupDesc::default_parity(rect);
-                crate::popup::emit_popup_with_shaper(node, &desc, state, &mut shape)
+            // 保留 `WidgetCatalogId::Popup` 枚举变体兼容第 3 批展台，底层改用官方 `SurfaceChrome::overlay` 与 `ZBand::Popup`。
+            let popup_z = unbound_abi::ZBand::Popup.base();
+            let disabled = state.disabled;
+            let chrome = crate::SurfaceChrome::overlay(rect, popup_z)
+                .with_node(node)
+                .with_radius(8.0)
+                .with_elevation(crate::OverlayElevationTier::Flyout)
+                .with_opacity(if disabled {
+                    crate::WINUI_DISABLED_OPACITY
+                } else {
+                    1.0
+                });
+
+            let mut out = WidgetOutput {
+                hit: (!disabled).then(|| {
+                    unbound_input::HitRegion::new(
+                        node,
+                        crate::popover::POPOVER_LAYER,
+                        u32::from(popup_z),
+                        rect,
+                    )
+                    .with_shape(unbound_input::Shape::Rounded {
+                        radii: [8.0; 4],
+                        corner_n: 2.0,
+                    })
+                }),
+                a11y: Some(
+                    unbound_a11y::A11yNode::new(accesskit::Role::Dialog, "Flyout Surface", rect)
+                        .with_modal(false)
+                        .disabled(disabled),
+                ),
+                focusable: false,
+                ..Default::default()
             }
+            .with_surface(chrome);
+
+            let pad_x = 12.0;
+            let pad_y = 10.0;
+            let inner_w = (rect.width() - pad_x * 2.0).max(0.0);
+            let title_y = rect.origin.y + pad_y;
+            let divider_y = title_y + 22.0 + 4.0;
+            let divider_color = if disabled {
+                Token::CONTROL_DISABLED_BORDER
+            } else {
+                Token::DIVIDER
+            };
+            out.primitives.push(crate::primitive::surface(
+                Rect::new(rect.origin.x + pad_x, divider_y, inner_w, 1.0),
+                0.0,
+                divider_color,
+                popup_z.saturating_add(1),
+            ));
+
+            let title_color = if disabled {
+                Token::TEXT_DISABLED
+            } else {
+                Token::TEXT_PRIMARY
+            };
+            let body_color = if disabled {
+                Token::TEXT_DISABLED
+            } else {
+                Token::TEXT_SECONDARY
+            };
+            let title_glyphs = shape(
+                "Flyout Surface",
+                Vec2::new(rect.origin.x + pad_x, title_y + 4.0),
+                14.0,
+            );
+            let body_glyphs = shape(
+                "Official SurfaceChrome overlay",
+                Vec2::new(rect.origin.x + pad_x, divider_y + 8.0),
+                13.0,
+            );
+            push_glyphs(
+                &mut out,
+                &title_glyphs,
+                title_color,
+                popup_z.saturating_add(1),
+            );
+            push_glyphs(
+                &mut out,
+                &body_glyphs,
+                body_color,
+                popup_z.saturating_add(1),
+            );
+            out
         }
         WidgetCatalogId::TitleBar => {
             let desc = crate::title_bar_widget::TitleBarWidgetDesc::default_parity(rect);
@@ -5496,6 +5586,92 @@ mod interactive_tests {
                             })
                             .collect();
                         assert_eq!(counts, base_counts);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overlay_and_popup_catalog_entries_use_surface_chrome_and_popup_z_band() {
+        let rect = Rect::new(20.0, 20.0, 260.0, 120.0);
+        let mut glyphs = label();
+
+        let overlay_out = emit_widget(
+            WidgetCatalogId::Overlay,
+            41,
+            ControlState::default(),
+            rect,
+            &mut glyphs,
+        );
+        assert_eq!(
+            overlay_out.surfaces.len(),
+            1,
+            "Overlay catalog entry must emit SurfaceChrome::overlay"
+        );
+        let overlay_chrome = overlay_out.surfaces[0];
+        assert_eq!(overlay_chrome.role, crate::SurfaceRole::Overlay);
+        assert_eq!(overlay_chrome.corner_radii, [8.0; 4]);
+        assert_eq!(
+            overlay_chrome.elevation_shadow,
+            crate::OverlayElevationTier::Flyout.shadow_radius()
+        );
+        assert_eq!(overlay_chrome.z, unbound_abi::ZBand::Popup.base());
+        assert!(
+            overlay_out
+                .primitives
+                .iter()
+                .all(|p| Token::new(p.fill_token_or_uv as u16) != Token::OVERLAY_BG),
+            "Overlay catalog entry must not emit handwritten Token::OVERLAY_BG"
+        );
+
+        let popup_out = emit_widget(
+            WidgetCatalogId::Popup,
+            42,
+            ControlState::default(),
+            rect,
+            &mut glyphs,
+        );
+        assert_eq!(
+            popup_out.surfaces.len(),
+            1,
+            "Popup catalog entry must emit SurfaceChrome::overlay"
+        );
+        let popup_chrome = popup_out.surfaces[0];
+        assert_eq!(popup_chrome.role, crate::SurfaceRole::Overlay);
+        assert_eq!(popup_chrome.corner_radii, [8.0; 4]);
+        assert_eq!(
+            popup_chrome.elevation_shadow,
+            crate::OverlayElevationTier::Flyout.shadow_radius()
+        );
+        assert_eq!(popup_chrome.z, unbound_abi::ZBand::Popup.base());
+        assert!(popup_out.hit.is_some());
+        assert!(popup_out.a11y.is_some());
+
+        // 验证 `WidgetCatalogId::Popup` 在全部 24 种控件状态下保持恒定图元数。
+        let baseline = probe_widget(WidgetCatalogId::Popup, ControlState::default())
+            .primitives
+            .len();
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let st = ControlState {
+                            phase,
+                            focused,
+                            focus_visible: focused,
+                            disabled,
+                            selected,
+                        };
+                        assert_eq!(
+                            probe_widget(WidgetCatalogId::Popup, st).primitives.len(),
+                            baseline,
+                            "Popup catalog entry must keep stable primitive count across states"
+                        );
                     }
                 }
             }

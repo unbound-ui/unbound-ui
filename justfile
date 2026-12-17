@@ -289,6 +289,11 @@ check-section-spacing-hygiene:
     @python3 scripts/check_section_spacing_hygiene.py --self-test
     @python3 scripts/check_section_spacing_hygiene.py
 
+# 校验设置视图 i18n、水平容器嵌套 row_start 与 TextInputDesc::with_label 静态防错守卫（零编译门禁，Spec #2052 / #2055）
+check-settings-i18n-and-layout-hygiene:
+    @python3 scripts/check_settings_i18n_and_layout_hygiene.py --self-test
+    @python3 scripts/check_settings_i18n_and_layout_hygiene.py
+
 # ---------------------------------------------------------------------------
 # Diff-scoped 增量静态检查（仅覆盖相对 origin/main 变动文件与受影响 crate）
 # ---------------------------------------------------------------------------
@@ -316,6 +321,7 @@ gate-check:
     @just check-utf8-slice
     @just check-icon-motion-hygiene
     @just check-section-spacing-hygiene
+    @just check-settings-i18n-and-layout-hygiene
     @just check-inventory
 # ---------------------------------------------------------------------------
 # L4 Windows 真机双进程 UIPI 跨权限拖拽自动化验收（ADR-0052）

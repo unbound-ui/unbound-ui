@@ -4904,8 +4904,7 @@ fn emit_styles_tab(
         );
         let forced = state.forced_state_for(detail.key);
         let hov_active = state.show_force_state_bar || forced.any();
-        let mut hov_desc = ToggleButtonDesc::new(hov_rect, strings.force_state_btn, hov_active);
-        hov_desc.radius = 3.0;
+        let hov_desc = ToggleButtonDesc::new(hov_rect, strings.force_state_btn, hov_active);
         emit_native_toggle_button(
             out,
             emitter,
@@ -5001,8 +5000,7 @@ fn emit_styles_tab(
                 let pill_rect = Rect::new(px, pill_y, pill_w, pill_h);
                 let checked = forced.get(kind);
                 let key = devtools_forced_pseudo_state_key(kind);
-                let mut toggle_desc = ToggleButtonDesc::new(pill_rect, kind.label(), checked);
-                toggle_desc.radius = 3.0;
+                let toggle_desc = ToggleButtonDesc::new(pill_rect, kind.label(), checked);
                 emit_native_toggle_button(
                     out,
                     emitter,

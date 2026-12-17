@@ -2007,6 +2007,7 @@ impl SettingsActionDecoder {
                 2 => Some(SettingsEvent::SoftRestartDeferred),
                 3 => Some(SettingsEvent::SoftRestartRevertRequested),
                 4 => Some(SettingsEvent::SoftRestartApplied),
+                5 => Some(SettingsEvent::SoftRestartDetailsToggled),
                 _ => None,
             },
             KIND_DECLARATIVE_TOGGLE => {

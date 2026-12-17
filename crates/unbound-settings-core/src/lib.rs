@@ -17,13 +17,14 @@ pub mod pinyin;
 pub mod redaction;
 pub mod reset;
 pub mod schema;
+mod schema_i18n;
 pub mod store;
 pub mod unknown;
 
 #[cfg(test)]
 mod tests;
 
-pub use i18n::{LocalizedText, normalize_bcp47_tag};
+pub use i18n::{LocalizedText, REQUIRED_BUILTIN_LOCALES, normalize_bcp47_tag};
 pub use migration::{
     CURRENT_SCHEMA_VERSION, Migration, MigrationError, MigrationPipeline, MigrationReport,
 };
@@ -53,7 +54,7 @@ pub use schema::{
     ValueConstraint, default_builtin_schema,
 };
 pub use store::{
-    LoadOutcome, Namespace, SettingChange, SettingsPatch, SettingsStore, StoreError,
-    SubscriptionFilter, SubscriptionId,
+    LoadOutcome, Namespace, PendingSoftRestartChange, SettingChange, SettingsPatch, SettingsStore,
+    StoreError, SubscriptionFilter, SubscriptionId,
 };
 pub use unknown::{UnknownFieldEntry, UnknownFieldsReport, scan_unknown_fields};

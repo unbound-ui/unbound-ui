@@ -1782,8 +1782,8 @@ fn declarative_form_auto_renders_custom_module_and_syncs_by_revision() {
         CoreLocalizedText::new("Backend"),
         ControlSpec::Select {
             options: vec![
-                SelectOption::new("vulkan", "Vulkan"),
-                SelectOption::new("metal", "Metal"),
+                SelectOption::new("vulkan", CoreLocalizedText::new("Vulkan")),
+                SelectOption::new("metal", CoreLocalizedText::new("Metal")),
             ],
         },
     )
@@ -2104,7 +2104,7 @@ fn external_popup_search_hit_emits_open_external_popup_intent() {
     )
     .with_surface(SettingSurface::external_popup(
         "popup.gpu_profiler",
-        "GPU Profiler",
+        CoreLocalizedText::new("GPU Profiler"),
     ));
 
     let mut system = crate::SettingsSystemBuilder::new()
@@ -2680,4 +2680,641 @@ fn unknown_fields_first_time_alert_dialog_renders_once_and_acknowledges() {
             .semantics()
             .contains_text("Unrecognized settings preserved")
     );
+}
+
+#[test]
+fn soft_restart_banner_geometry_contained_in_narrow_and_regular_viewports() {
+    use serde_json::Value;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        mix_key,
+    };
+    use unbound_settings_core::{
+        ControlSpec, LocalizedText as CoreLocalizedText, SettingDefinition, SettingEffectLevel,
+        SettingValueType,
+    };
+
+    const ROOT_KEY: u64 = 0x2039_0001;
+    let banner_key = mix_key(ROOT_KEY, 0x50f7_2e57);
+
+    struct BannerGeomApp {
+        store: SettingsStore,
+        registry: SettingsRegistry,
+        view_state: SettingsViewState,
+        locale: Locale,
+    }
+    impl Application for BannerGeomApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _s: &mut Self::State,
+            _e: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _s: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = super::SettingsViewConfig {
+                locale: self.locale,
+                ..Default::default()
+            };
+            let mut vs = self.view_state.clone();
+            let mut hooks = super::NoopSettingsHooks;
+            super::render_settings_view(
+                ui,
+                ROOT_KEY,
+                &cfg,
+                &self.store,
+                &mut vs,
+                &self.registry,
+                &mut hooks,
+            );
+        }
+    }
+
+    let make_store = || {
+        let mut s = SettingsStore::new();
+        let mut def1 = SettingDefinition::new(
+            "engine.hw_decode",
+            "appearance",
+            SettingValueType::Bool,
+            Value::Bool(false),
+            CoreLocalizedText::new("Hardware Decode Acceleration"),
+            ControlSpec::Toggle,
+        );
+        def1.effect_level = SettingEffectLevel::SoftRestart;
+        let mut def2 = SettingDefinition::new(
+            "engine.refresh_rate",
+            "appearance",
+            SettingValueType::Int,
+            Value::from(60),
+            CoreLocalizedText::new("Target Refresh Rate"),
+            ControlSpec::Slider {
+                min: 30.0,
+                max: 240.0,
+                step: 10.0,
+                unit: Some("Hz".to_owned()),
+            },
+        );
+        def2.effect_level = SettingEffectLevel::SoftRestart;
+        s.register_definition(def1);
+        s.register_definition(def2);
+        s.capture_soft_restart_baseline();
+        s
+    };
+
+    let registry = SettingsRegistry::with_default_modules();
+
+    let assert_buttons_inside_banner =
+        |rt: &AppRuntime<BannerGeomApp>, btn_keys: &[u64], label: &str| {
+            let banner_node = rt
+                .world()
+                .find_key(banner_key)
+                .unwrap_or_else(|| panic!("{label}: banner container node missing"));
+            let banner_rect = rt.world().get(banner_node).unwrap().world_rect;
+            assert!(
+                banner_rect.size.x > 100.0 && banner_rect.size.y > 20.0,
+                "{label}: degenerate banner_rect={banner_rect:?}"
+            );
+            for &btn_key in btn_keys {
+                let btn_rect = rt
+                    .widget_rect(btn_key)
+                    .unwrap_or_else(|| panic!("{label}: button {btn_key:#x} rect missing"));
+                assert!(
+                    btn_rect.origin.x >= banner_rect.origin.x - 0.5,
+                    "{label}: btn {btn_key:#x} left={} < banner left={}",
+                    btn_rect.origin.x,
+                    banner_rect.origin.x
+                );
+                assert!(
+                    btn_rect.max().x <= banner_rect.max().x + 0.5,
+                    "{label}: btn {btn_key:#x} right={} > banner right={}",
+                    btn_rect.max().x,
+                    banner_rect.max().x
+                );
+                assert!(
+                    btn_rect.origin.y >= banner_rect.origin.y - 0.5,
+                    "{label}: btn {btn_key:#x} top={} < banner top={}",
+                    btn_rect.origin.y,
+                    banner_rect.origin.y
+                );
+                assert!(
+                    btn_rect.max().y <= banner_rect.max().y + 0.5,
+                    "{label}: btn {btn_key:#x} bottom={} > banner bottom={}",
+                    btn_rect.max().y,
+                    banner_rect.max().y
+                );
+            }
+        };
+
+    let make_two_pending = || {
+        let mut store = make_store();
+        let mut vs = SettingsViewState::new();
+        apply_event(
+            &mut store,
+            &mut vs,
+            &SettingsEvent::DeclarativeValueChanged {
+                key: "engine.hw_decode".to_owned(),
+                value: Value::Bool(true),
+            },
+        );
+        apply_event(
+            &mut store,
+            &mut vs,
+            &SettingsEvent::DeclarativeValueChanged {
+                key: "engine.refresh_rate".to_owned(),
+                value: Value::from(120),
+            },
+        );
+        apply_event(
+            &mut store,
+            &mut vs,
+            &SettingsEvent::SoftRestartDetailsToggled,
+        );
+        (store, vs)
+    };
+
+    for viewport_width in [640.0_f32, 1000.0_f32] {
+        // 1. PendingChanges (2 items, expanded)
+        let (store_pending, vs_pending) = make_two_pending();
+        let mut rt_pending = AppRuntime::new(
+            BannerGeomApp {
+                store: store_pending,
+                registry: registry.clone(),
+                view_state: vs_pending,
+                locale: Locale::EnUs,
+            },
+            unbound_math::Vec2::new(viewport_width, 800.0),
+        );
+        let _ = rt_pending.frame(0.016);
+        assert_buttons_inside_banner(
+            &rt_pending,
+            &[
+                super::SETTINGS_SOFT_RESTART_DETAILS_TOGGLE_KEY,
+                super::SETTINGS_SOFT_RESTART_REVERT_KEY,
+                super::SETTINGS_SOFT_RESTART_LATER_KEY,
+                super::SETTINGS_SOFT_RESTART_NOW_KEY,
+            ],
+            &format!("PendingChanges@{viewport_width}px"),
+        );
+
+        // 2. RestartDeferred (2 items, expanded)
+        let (mut store_deferred, mut vs_deferred) = make_two_pending();
+        apply_event(
+            &mut store_deferred,
+            &mut vs_deferred,
+            &SettingsEvent::SoftRestartDeferred,
+        );
+        let mut rt_deferred = AppRuntime::new(
+            BannerGeomApp {
+                store: store_deferred,
+                registry: registry.clone(),
+                view_state: vs_deferred,
+                locale: Locale::EnUs,
+            },
+            unbound_math::Vec2::new(viewport_width, 800.0),
+        );
+        let _ = rt_deferred.frame(0.016);
+        assert_buttons_inside_banner(
+            &rt_deferred,
+            &[
+                super::SETTINGS_SOFT_RESTART_DETAILS_TOGGLE_KEY,
+                super::SETTINGS_SOFT_RESTART_REVERT_KEY,
+                super::SETTINGS_SOFT_RESTART_NOW_KEY,
+            ],
+            &format!("RestartDeferred@{viewport_width}px"),
+        );
+
+        // 3. Applied
+        let (mut store_applied, mut vs_applied) = make_two_pending();
+        apply_event(
+            &mut store_applied,
+            &mut vs_applied,
+            &SettingsEvent::SoftRestartApplied,
+        );
+        let mut rt_applied = AppRuntime::new(
+            BannerGeomApp {
+                store: store_applied,
+                registry: registry.clone(),
+                view_state: vs_applied,
+                locale: Locale::EnUs,
+            },
+            unbound_math::Vec2::new(viewport_width, 800.0),
+        );
+        let _ = rt_applied.frame(0.016);
+        assert_buttons_inside_banner(
+            &rt_applied,
+            &[super::SETTINGS_SOFT_RESTART_DISMISS_APPLIED_KEY],
+            &format!("Applied@{viewport_width}px"),
+        );
+    }
+}
+
+#[test]
+fn soft_restart_banner_tiered_details_sensitive_redaction_and_toggle() {
+    use serde_json::Value;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    };
+    use unbound_settings_core::{
+        ControlSpec, LocalizedText as CoreLocalizedText, SelectOption, SettingDefinition,
+        SettingEffectLevel, SettingValueType,
+    };
+
+    struct DetailsApp {
+        store: SettingsStore,
+        registry: SettingsRegistry,
+        view_state: SettingsViewState,
+        locale: Locale,
+    }
+    impl Application for DetailsApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _s: &mut Self::State,
+            _e: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _s: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = super::SettingsViewConfig {
+                locale: self.locale,
+                ..Default::default()
+            };
+            let mut vs = self.view_state.clone();
+            let mut hooks = super::NoopSettingsHooks;
+            super::render_settings_view(
+                ui,
+                0x2039_0002,
+                &cfg,
+                &self.store,
+                &mut vs,
+                &self.registry,
+                &mut hooks,
+            );
+        }
+    }
+
+    let make_store = || {
+        let mut s = SettingsStore::new();
+        let mut toggle_def = SettingDefinition::new(
+            "media.hw_decode",
+            "appearance",
+            SettingValueType::Bool,
+            Value::Bool(false),
+            CoreLocalizedText::new("Hardware Decode"),
+            ControlSpec::Toggle,
+        );
+        toggle_def.effect_level = SettingEffectLevel::SoftRestart;
+
+        let mut select_def = SettingDefinition::new(
+            "media.renderer",
+            "appearance",
+            SettingValueType::String,
+            Value::String("auto".to_owned()),
+            CoreLocalizedText::new("Renderer Backend"),
+            ControlSpec::Select {
+                options: vec![
+                    SelectOption::new("auto", CoreLocalizedText::new("Automatic")),
+                    SelectOption::new("vulkan", CoreLocalizedText::new("Vulkan")),
+                ],
+            },
+        );
+        select_def.effect_level = SettingEffectLevel::SoftRestart;
+
+        let mut secret_def = SettingDefinition::new(
+            "media.api_secret",
+            "appearance",
+            SettingValueType::String,
+            Value::String("old-super-secret".to_owned()),
+            CoreLocalizedText::new("Media API Token"),
+            ControlSpec::SecretInput { placeholder: None },
+        );
+        secret_def.effect_level = SettingEffectLevel::SoftRestart;
+        secret_def.sensitive = true;
+
+        s.register_definition(toggle_def);
+        s.register_definition(select_def);
+        s.register_definition(secret_def);
+        s.capture_soft_restart_baseline();
+        s
+    };
+
+    let registry = SettingsRegistry::with_default_modules();
+
+    // 1 item: sensitive=true -> redacted as •••• → •••• without leaking secret text.
+    let mut store_secret = make_store();
+    let mut vs_secret = SettingsViewState::new();
+    apply_event(
+        &mut store_secret,
+        &mut vs_secret,
+        &SettingsEvent::DeclarativeValueChanged {
+            key: "media.api_secret".to_owned(),
+            value: Value::String("new-top-secret-token".to_owned()),
+        },
+    );
+    let mut rt_secret = AppRuntime::new(
+        DetailsApp {
+            store: store_secret,
+            registry: registry.clone(),
+            view_state: vs_secret,
+            locale: Locale::EnUs,
+        },
+        unbound_math::Vec2::new(1000.0, 800.0),
+    );
+    let _ = rt_secret.frame(0.016);
+    assert!(rt_secret.semantics().contains_text("Media API Token"));
+    assert!(rt_secret.semantics().contains_text("•••• → ••••"));
+    assert!(!rt_secret.semantics().contains_text("old-super-secret"));
+    assert!(!rt_secret.semantics().contains_text("new-top-secret-token"));
+    assert!(
+        rt_secret
+            .world()
+            .find_key(super::SETTINGS_SOFT_RESTART_DETAILS_TOGGLE_KEY)
+            .is_none()
+    );
+
+    // 1-item Toggle inline summary ("Off → On").
+    let mut store_single = make_store();
+    let mut vs_single = SettingsViewState::new();
+    apply_event(
+        &mut store_single,
+        &mut vs_single,
+        &SettingsEvent::DeclarativeValueChanged {
+            key: "media.hw_decode".to_owned(),
+            value: Value::Bool(true),
+        },
+    );
+    let mut rt_single = AppRuntime::new(
+        DetailsApp {
+            store: store_single,
+            registry: registry.clone(),
+            view_state: vs_single,
+            locale: Locale::EnUs,
+        },
+        unbound_math::Vec2::new(1000.0, 800.0),
+    );
+    let _ = rt_single.frame(0.016);
+    assert!(rt_single.semantics().contains_text("Hardware Decode"));
+    assert!(rt_single.semantics().contains_text("Off → On"));
+
+    // 2 items (Toggle + Select): collapsed by default, expanded via SoftRestartDetailsToggled.
+    let make_two = || {
+        let mut s = make_store();
+        let mut vs = SettingsViewState::new();
+        apply_event(
+            &mut s,
+            &mut vs,
+            &SettingsEvent::DeclarativeValueChanged {
+                key: "media.hw_decode".to_owned(),
+                value: Value::Bool(true),
+            },
+        );
+        apply_event(
+            &mut s,
+            &mut vs,
+            &SettingsEvent::DeclarativeValueChanged {
+                key: "media.renderer".to_owned(),
+                value: Value::String("vulkan".to_owned()),
+            },
+        );
+        (s, vs)
+    };
+
+    let (store_collapsed, vs_collapsed) = make_two();
+    let mut rt_collapsed = AppRuntime::new(
+        DetailsApp {
+            store: store_collapsed,
+            registry: registry.clone(),
+            view_state: vs_collapsed,
+            locale: Locale::EnUs,
+        },
+        unbound_math::Vec2::new(1000.0, 800.0),
+    );
+    let _ = rt_collapsed.frame(0.016);
+    assert!(
+        rt_collapsed
+            .world()
+            .find_key(super::SETTINGS_SOFT_RESTART_DETAILS_TOGGLE_KEY)
+            .is_some()
+    );
+    assert!(
+        rt_collapsed
+            .semantics()
+            .contains_text("2 settings require a restart")
+    );
+    assert!(!rt_collapsed.semantics().contains_text("Automatic → Vulkan"));
+
+    // Decode toggle key -> SoftRestartDetailsToggled -> expanded shows both items.
+    let (mut store_expanded, mut vs_expanded) = make_two();
+    let toggle_ev = SettingsActionDecoder::decode(
+        super::SETTINGS_SOFT_RESTART_DETAILS_TOGGLE_KEY,
+        &store_expanded,
+        &mut vs_expanded,
+        &registry,
+    );
+    assert_eq!(toggle_ev, Some(SettingsEvent::SoftRestartDetailsToggled));
+    apply_event(&mut store_expanded, &mut vs_expanded, &toggle_ev.unwrap());
+    assert!(vs_expanded.soft_restart_details_expanded);
+
+    let mut rt_expanded = AppRuntime::new(
+        DetailsApp {
+            store: store_expanded,
+            registry: registry.clone(),
+            view_state: vs_expanded,
+            locale: Locale::EnUs,
+        },
+        unbound_math::Vec2::new(1000.0, 800.0),
+    );
+    let _ = rt_expanded.frame(0.016);
+    assert!(
+        rt_expanded
+            .semantics()
+            .contains_text("Hardware Decode: Off → On")
+    );
+    assert!(
+        rt_expanded
+            .semantics()
+            .contains_text("Renderer Backend: Automatic → Vulkan")
+    );
+
+    // Defer restart -> details remain viewable in RestartDeferred state.
+    let (mut store_deferred, mut vs_deferred) = make_two();
+    apply_event(
+        &mut store_deferred,
+        &mut vs_deferred,
+        &SettingsEvent::SoftRestartDetailsToggled,
+    );
+    apply_event(
+        &mut store_deferred,
+        &mut vs_deferred,
+        &SettingsEvent::SoftRestartDeferred,
+    );
+    let mut rt_deferred = AppRuntime::new(
+        DetailsApp {
+            store: store_deferred,
+            registry,
+            view_state: vs_deferred,
+            locale: Locale::EnUs,
+        },
+        unbound_math::Vec2::new(1000.0, 800.0),
+    );
+    let _ = rt_deferred.frame(0.016);
+    assert!(
+        rt_deferred
+            .semantics()
+            .contains_text("Renderer Backend: Automatic → Vulkan")
+    );
+}
+
+#[test]
+fn settings_view_zh_cn_renders_localized_banner_header_and_dialogs() {
+    use serde_json::Value;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    };
+    use unbound_settings_core::{
+        ControlSpec, LocalizedText as CoreLocalizedText, SettingDefinition, SettingEffectLevel,
+        SettingValueType,
+    };
+
+    struct ZhApp {
+        store: SettingsStore,
+        registry: SettingsRegistry,
+        view_state: SettingsViewState,
+    }
+    impl Application for ZhApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _s: &mut Self::State,
+            _e: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _s: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = super::SettingsViewConfig {
+                locale: Locale::ZhCn,
+                header_actions: super::SettingsHeaderActionsConfig {
+                    show_dirty_badge: true,
+                    show_export_button: true,
+                    show_import_button: true,
+                    show_page_reset_button: true,
+                    show_reset_all_button: true,
+                },
+                ..Default::default()
+            };
+            let mut vs = self.view_state.clone();
+            let mut hooks = super::NoopSettingsHooks;
+            super::render_settings_view(
+                ui,
+                0x2039_0003,
+                &cfg,
+                &self.store,
+                &mut vs,
+                &self.registry,
+                &mut hooks,
+            );
+        }
+    }
+
+    let make_dirty_store = || {
+        let mut s = SettingsStore::new();
+        let mut def = SettingDefinition::new(
+            "engine.gpu_backend",
+            "appearance",
+            SettingValueType::Bool,
+            Value::Bool(false),
+            CoreLocalizedText::new("GPU Backend"),
+            ControlSpec::Toggle,
+        );
+        def.effect_level = SettingEffectLevel::SoftRestart;
+        s.register_definition(def);
+        s.capture_soft_restart_baseline();
+        s
+    };
+
+    let zh = SettingsStrings::for_locale(Locale::ZhCn);
+    let registry = SettingsRegistry::with_default_modules();
+
+    let mut store = make_dirty_store();
+    let mut vs = SettingsViewState::new();
+    apply_event(
+        &mut store,
+        &mut vs,
+        &SettingsEvent::DeclarativeValueChanged {
+            key: "engine.gpu_backend".to_owned(),
+            value: Value::Bool(true),
+        },
+    );
+
+    let mut rt = AppRuntime::new(
+        ZhApp {
+            store,
+            registry: registry.clone(),
+            view_state: vs.clone(),
+        },
+        unbound_math::Vec2::new(1100.0, 800.0),
+    );
+    let _ = rt.frame(0.016);
+
+    // Banner & Header action slot must render ZhCn strings with zero hardcoded English.
+    for expected in [
+        zh.soft_restart_badge_required,
+        zh.soft_restart_btn_revert,
+        zh.soft_restart_btn_later,
+        zh.soft_restart_btn_restart_now,
+        zh.header_unsaved_badge,
+        zh.header_btn_import,
+        zh.header_btn_export,
+        zh.header_btn_reset_page,
+        zh.header_btn_reset_all,
+    ] {
+        assert!(
+            rt.semantics().contains_text(expected),
+            "ZhCn view missing localized label: {expected}"
+        );
+    }
+    for forbidden_en in [
+        "Restart required",
+        "Revert changes",
+        "Later",
+        "Restart now",
+        "Unsaved",
+        "Import",
+        "Export",
+        "Reset page",
+        "Reset all",
+    ] {
+        assert!(
+            !rt.semantics().contains_text(forbidden_en),
+            "ZhCn view leaked hardcoded English: {forbidden_en}"
+        );
+    }
+
+    // Confirmation dialog (Reset all) renders ZhCn title and buttons.
+    let store_modal = make_dirty_store();
+    vs.open_reset_all_confirm();
+    let mut rt_modal = AppRuntime::new(
+        ZhApp {
+            store: store_modal,
+            registry,
+            view_state: vs,
+        },
+        unbound_math::Vec2::new(1100.0, 800.0),
+    );
+    let _ = rt_modal.frame(0.016);
+    assert!(
+        rt_modal
+            .semantics()
+            .contains_text(zh.dialog_reset_all_title)
+    );
+    assert!(rt_modal.semantics().contains_text(zh.dialog_btn_cancel));
+    assert!(!rt_modal.semantics().contains_text("Reset all settings?"));
+    assert!(!rt_modal.semantics().contains_text("Cancel"));
 }

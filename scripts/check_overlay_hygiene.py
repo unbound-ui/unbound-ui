@@ -49,7 +49,7 @@ GLOBAL_SCAN_DIRS: tuple[pathlib.Path, ...] = (
     ROOT / "apps" / "showcase" / "src",
 )
 
-# 第 1 批及 ADR-0126 已完成收敛的核心浮层模块（严禁为其登记材质/模糊豁免）。
+# 第 1/2 批及 ADR-0126 已完成收敛的核心浮层模块（严禁为其登记材质/模糊豁免）。
 CONVERGED_CORE_OVERLAY_FILES: tuple[str, ...] = (
     "crates/unbound-widgets/src/tooltip.rs",
     "crates/unbound-widgets/src/task_hud.rs",
@@ -68,12 +68,6 @@ CONVERGED_CORE_OVERLAY_FILES: tuple[str, ...] = (
     "crates/unbound-widgets/src/scale_osd.rs",
     "crates/unbound-widgets/src/drag_hud.rs",
     "crates/unbound-widgets/src/docking_overlay.rs",
-    "crates/unbound-app/src/floating_surface.rs",
-    "crates/unbound-app/src/notice_host.rs",
-)
-
-# 第 2/3 批待整改的存量带浮层模块（纳入目标清单并以 LEGACY_EXEMPTIONS 棘轮锁死基线）。
-BACKLOG_CORE_OVERLAY_FILES: tuple[str, ...] = (
     "crates/unbound-widgets/src/navigation_view.rs",
     "crates/unbound-widgets/src/vertical_tab_strip.rs",
     "crates/unbound-widgets/src/workspace_chrome.rs",
@@ -89,8 +83,14 @@ BACKLOG_CORE_OVERLAY_FILES: tuple[str, ...] = (
     "crates/unbound-widgets/src/performance_monitor/status_bar_item.rs",
     "crates/unbound-widgets/src/annotated_scroll_bar.rs",
     "crates/unbound-widgets/src/media_transport_controls.rs",
+    "crates/unbound-app/src/floating_surface.rs",
+    "crates/unbound-app/src/notice_host.rs",
     "crates/unbound-app/src/settings.rs",
     "crates/unbound-app/src/inspector.rs",
+)
+
+# 第 3 批待整改的存量带浮层模块（纳入目标清单并以 LEGACY_EXEMPTIONS 棘轮锁死基线）。
+BACKLOG_CORE_OVERLAY_FILES: tuple[str, ...] = (
     "crates/unbound-devtools/src/exploded_hud.rs",
     "crates/unbound-devtools/src/widget_adapter.rs",
 )
@@ -182,121 +182,9 @@ class Violation:
     snippet: str
 
 
-# 第 2/3 批存量历史欠账临时豁免表（严格计数棘轮：只减不增，第 1 批已完成治理项零豁免）。
+# 第 3 批存量历史欠账临时豁免表（严格计数棘轮：只减不增，第 1/2 批已完成治理项零豁免）。
 # 键为 `(相对路径, 规则 ID)`，每条均显式绑定 #1995/#1997 跟踪工单。
 LEGACY_EXEMPTIONS: dict[tuple[str, str], LegacyExemption] = {
-    # --- 第 2 批：unbound-widgets 存量浮层材质与模糊旁路 (#1995 / #1997) ---
-    ("crates/unbound-widgets/src/navigation_view.rs", "overlay-token"): LegacyExemption(
-        4, "#1995/#1997", "Batch 2: NavigationView overflow/flyout handwritten Token::OVERLAY_BG"
-    ),
-    ("crates/unbound-widgets/src/navigation_view.rs", "standalone-backdrop"): LegacyExemption(
-        4, "#1995/#1997", "Batch 2: NavigationView overflow/flyout standalone BackdropRequest::new"
-    ),
-    ("crates/unbound-widgets/src/vertical_tab_strip.rs", "overlay-token"): LegacyExemption(
-        2, "#1995/#1997", "Batch 2: VerticalTabStrip flyout handwritten overlay surface token"
-    ),
-    ("crates/unbound-widgets/src/vertical_tab_strip.rs", "standalone-backdrop"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: VerticalTabStrip flyout standalone BackdropRequest::new"
-    ),
-    ("crates/unbound-widgets/src/workspace_chrome.rs", "overlay-token"): LegacyExemption(
-        2, "#1995/#1997", "Batch 2: WorkspaceColorGroupEditor handwritten overlay surface token"
-    ),
-    ("crates/unbound-widgets/src/workspace_chrome.rs", "standalone-backdrop"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: WorkspaceColorGroupEditor standalone BackdropRequest::new"
-    ),
-    ("crates/unbound-widgets/src/autocomplete.rs", "overlay-token"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: AutoSuggestBox dropdown handwritten Token::OVERLAY_BG"
-    ),
-    ("crates/unbound-widgets/src/calendar_date_picker.rs", "overlay-token"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: CalendarDatePicker popup handwritten Token::OVERLAY_BG"
-    ),
-    ("crates/unbound-widgets/src/date_picker_wheel.rs", "overlay-token"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: DatePickerWheel popup handwritten Token::OVERLAY_BG"
-    ),
-    ("crates/unbound-widgets/src/date_range_picker.rs", "overlay-token"): LegacyExemption(
-        3, "#1995/#1997", "Batch 2: DateRangePicker popup handwritten overlay surface tokens"
-    ),
-    ("crates/unbound-widgets/src/preset_number_input.rs", "overlay-token"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: PresetNumberInput menu handwritten Token::OVERLAY_BG"
-    ),
-    ("crates/unbound-widgets/src/shortcut_bar.rs", "overlay-token"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: ShortcutBar overflow drawer handwritten Token::OVERLAY_BG"
-    ),
-    ("crates/unbound-widgets/src/toolbar.rs", "overlay-token"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: Toolbar overflow menu handwritten Token::OVERLAY_BG"
-    ),
-    ("crates/unbound-widgets/src/performance_monitor/mod.rs", "overlay-token"): LegacyExemption(
-        5, "#1995/#1997", "Batch 2: PerformanceMonitor floating panel handwritten Token::SURFACE_RAISED"
-    ),
-    ("crates/unbound-widgets/src/performance_monitor/mod.rs", "standalone-backdrop"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: PerformanceMonitor standalone BackdropRequest::acrylic"
-    ),
-    (
-        "crates/unbound-widgets/src/performance_monitor/status_bar_item.rs",
-        "standalone-backdrop",
-    ): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: PerfStatusBarItem standalone BackdropRequest::acrylic"
-    ),
-    ("crates/unbound-widgets/src/annotated_scroll_bar.rs", "overlay-token"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: AnnotatedScrollBar hover preview handwritten Token::OVERLAY_BG"
-    ),
-    ("crates/unbound-widgets/src/media_transport_controls.rs", "overlay-token"): LegacyExemption(
-        2, "#1995/#1997", "Batch 2: MediaTransportControls preview/bar handwritten Token::OVERLAY_BG"
-    ),
-    # --- 第 2 批：unbound-app 存量宿主浮层逃逸 (#1995 / #1997) ---
-    ("crates/unbound-app/src/settings.rs", "overlay-token"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: Settings overflow menu handwritten Token::SURFACE_RAISED"
-    ),
-    ("crates/unbound-app/src/settings.rs", "unofficial-portal-root"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: Settings overflow menu naked .portal_root() outside OverlayManager"
-    ),
-    ("crates/unbound-app/src/inspector.rs", "overlay-token"): LegacyExemption(
-        2, "#1995/#1997", "Batch 2: App Inspector panel handwritten Token::SURFACE_RAISED"
-    ),
-    ("crates/unbound-app/src/dialogs.rs", "magic-z-index"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: Modal resize handle magic .z_index(800) pending ZBand migration"
-    ),
-    ("crates/unbound-app/src/notice_host.rs", "text-close-button"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: Notice history drawer text Close button pending FluentIcon::Close"
-    ),
-    # --- 第 2 批：非 SurfaceChrome 手写 PrimType::Shadow (#1995 / #1997) ---
-    ("crates/unbound-widgets/src/button.rs", "handwritten-prim-shadow"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: Legacy button shadow primitive pending SurfaceChrome convergence"
-    ),
-    ("crates/unbound-widgets/src/calendar_date_picker.rs", "handwritten-prim-shadow"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: CalendarDatePicker handwritten PrimType::Shadow"
-    ),
-    ("crates/unbound-widgets/src/date_picker.rs", "handwritten-prim-shadow"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: DatePicker handwritten PrimType::Shadow"
-    ),
-    ("crates/unbound-widgets/src/date_picker_wheel.rs", "handwritten-prim-shadow"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: DatePickerWheel handwritten PrimType::Shadow"
-    ),
-    ("crates/unbound-widgets/src/date_range_picker.rs", "handwritten-prim-shadow"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: DateRangePicker handwritten PrimType::Shadow"
-    ),
-    ("crates/unbound-widgets/src/minimap.rs", "handwritten-prim-shadow"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: Minimap floating shadow pending SurfaceChrome convergence"
-    ),
-    ("crates/unbound-widgets/src/overlay.rs", "handwritten-prim-shadow"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: Legacy acrylic_surface_primitives handwritten PrimType::Shadow"
-    ),
-    ("crates/unbound-widgets/src/pixel_inspector.rs", "handwritten-prim-shadow"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: PixelInspector loupe shadow pending SurfaceChrome convergence"
-    ),
-    ("crates/unbound-widgets/src/shortcut_bar.rs", "handwritten-prim-shadow"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: ShortcutBar overflow drawer handwritten PrimType::Shadow"
-    ),
-    ("crates/unbound-widgets/src/slot_fixture.rs", "handwritten-prim-shadow"): LegacyExemption(
-        2, "#1995/#1997", "Batch 2: Slot fixture legacy shadow primitives"
-    ),
-    ("crates/unbound-app/src/layout_pending/surfaces.rs", "handwritten-prim-shadow"): LegacyExemption(
-        1, "#1995/#1997", "Batch 2: Layout pending surface shadow primitive"
-    ),
-    # --- 第 2 批：已弃用 PopupDesc 存量调用 (#1995 / #1997) ---
-    ("crates/unbound-widgets/src/catalog.rs", "deprecated-popup"): LegacyExemption(
-        2, "#1995/#1997", "Batch 2: Catalog parity entry calling deprecated PopupDesc/emit_popup_with_shaper"
-    ),
     # --- 第 3 批：DevTools 与 Showcase 存量清零 (#1995 / #1997) ---
     ("crates/unbound-devtools/src/exploded_hud.rs", "overlay-token"): LegacyExemption(
         4, "#1995/#1997", "Batch 3: Exploded HUD & wild popup menus handwritten Token::SURFACE_RAISED"
@@ -777,16 +665,19 @@ fn legacy_calls(rect: Rect) {
         f"Expected ratchet failure on exceeded count, got {errs}, {ex}"
     )
 
-    # 12. 校验第 1 批已完成收敛的核心浮层文件严禁存在材质/模糊豁免，且所有豁免均带 Issue 引用。
+    # 12. 校验第 1/2 批已完成收敛的核心浮层文件及核心 crate 严禁存在遗留豁免，且所有豁免均带 Issue 引用。
     converged_set = set(CONVERGED_CORE_OVERLAY_FILES) | set(DRAWER_TOKEN_FILES)
     for (rel, rule_id), entry in LEGACY_EXEMPTIONS.items():
         assert ISSUE_REF_RE.search(entry.issue_ref), (
             f"Legacy exemption {(rel, rule_id)} missing issue ref: {entry.issue_ref}"
         )
         assert entry.max_count > 0, f"Legacy exemption {(rel, rule_id)} must have max_count > 0"
+        assert not rel.startswith(("crates/unbound-widgets/", "crates/unbound-app/")), (
+            f"Batch 2 converged crate must not carry legacy exemption {(rel, rule_id)}"
+        )
         if rel in converged_set:
             assert rule_id not in ("overlay-token", "standalone-backdrop"), (
-                f"Converged Batch 1 overlay file must not carry {rule_id} exemption: {rel}"
+                f"Converged Batch 1/2 overlay file must not carry {rule_id} exemption: {rel}"
             )
 
     # 13. 校验扩展目录覆盖 DevTools、Settings 与 Showcase。
