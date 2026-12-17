@@ -10690,16 +10690,55 @@ impl<'a> ViewBuilder<'a> {
                     );
                 }
 
-                // 无常驻 helper_text 且未开启 reserve_helper_height 时，校验错误仅通过边框色与托管 Tooltip 呈报，
-                // 保证合法态 <-> 校验错误态切换严格 `0×0px` 零布局偏移。
+                // 无常驻 helper_text 且未开启 reserve_helper_height 时，存在校验错误/警告时：
+                // 在输入框聚焦（键入期间）或悬停图标/输入框时，通过 POINTER_THROUGH 不抢焦点浮层
+                // 锚定输入框正下方即刻展示轻量错误提示气泡，严守 ADR-0095 0×0px 零布局偏移与 ADR-0126 ZBand 规范。
                 if !show_helper_slot
+                    && !desc.disabled
                     && validation != unbound_widgets::text_input::ValidationState::None
                     && let Some(err_msg) = message
                 {
-                    let _ = ui.tooltip_for(
-                        input_key,
-                        unbound_widgets::TooltipDesc::labeled(Rect::ZERO, Rect::ZERO, err_msg),
-                    );
+                    ui.memo_cache.record_managed_tooltip_anchor(input_key, 0);
+                    ui.managed_tooltip_anchors.insert(input_key, 0);
+                    let show_validation_bubble =
+                        !ui.blocked_path_picker_roots.contains(&effective_root)
+                            && (ui.ctx.focused == Some(input_key)
+                                || ui.ctx.hovered == Some(input_key)
+                                || ui.active_managed_tooltip_anchor == Some(input_key));
+                    if show_validation_bubble
+                        && let Some(anchor_rect) = ui.widget_rect(input_key)
+                        && anchor_rect.width() > 0.0
+                        && anchor_rect.height() > 0.0
+                    {
+                        let viewport = ui.viewport_rect();
+                        let mut tip_desc =
+                            unbound_widgets::TooltipDesc::labeled(anchor_rect, viewport, err_msg)
+                                .with_placement(unbound_widgets::overlay::Placement::BottomStart);
+                        {
+                            let mut text_ctx = unbound_widgets::TextCtx {
+                                engine: ui.text_engine,
+                                cache: ui.glyph_cache,
+                                atlas_clock: ui.atlas_clock,
+                                raster_scale: ui.ctx.effective_scale,
+                                caret_blink_visible: true,
+                            };
+                            tip_desc = tip_desc.measured_with_text_ctx(&mut text_ctx);
+                        }
+                        let tip_key =
+                            unbound_widgets::PathPickerDesc::validation_tooltip_key(effective_root);
+                        let layer_key = mix_key(tip_key, 0x4C41_5952);
+                        let bounds = tip_desc.rect();
+                        let entry = unbound_widgets::overlay::OverlayEntry::tooltip(
+                            layer_key, input_key, bounds,
+                        );
+                        let _ = ui.overlay_layer(layer_key, entry, |ov| {
+                            let tip_layout = RawNodeDesc::container()
+                                .absolute()
+                                .bounds(0.0, 0.0, bounds.width().max(1.0), bounds.height().max(1.0))
+                                .flags(NodeFlags::POINTER_THROUGH);
+                            ov.add_with_layout(tip_key, tip_layout, tip_desc);
+                        });
+                    }
                 }
             }
 
@@ -12335,7 +12374,7 @@ impl<'a> ViewBuilder<'a> {
         let depth_saved = self.depth;
         self.depth = self.depth.saturating_add(1);
 
-        let container_desc = RawNodeDesc::container()
+        let mut container_desc = RawNodeDesc::container()
             .column()
             .absolute()
             .bounds(
@@ -12346,6 +12385,9 @@ impl<'a> ViewBuilder<'a> {
             )
             .z_index(i32::from(overlay_z))
             .portal_root();
+        if is_tooltip {
+            container_desc = container_desc.flags(NodeFlags::POINTER_THROUGH);
+        }
         let (_, overlay_node) =
             self.reconcile_node(key, container_desc, core::panic::Location::caller());
         self.world.set_debug_meta_if_absent(

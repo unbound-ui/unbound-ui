@@ -531,3 +531,178 @@ fn managed_path_picker_reentrancy_cancel_append_subdir_focus_return_and_modes() 
 
     set_mock_dialog_path(None);
 }
+
+#[test]
+fn path_picker_validation_focus_hover_bubble_zero_layout_shift_and_custom_error_channel() {
+    use unbound_widgets::text_input::ValidationState;
+
+    struct ValidationStateApp {
+        path: String,
+        allow_relative: bool,
+        custom_error: Option<String>,
+        custom_validation: ValidationState,
+        sibling_clicks: usize,
+    }
+
+    struct ValidationApp;
+    impl Application for ValidationApp {
+        type State = ValidationStateApp;
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            ValidationStateApp {
+                path: r"C:\Workspace\ok.png".to_owned(),
+                allow_relative: false,
+                custom_error: None,
+                custom_validation: ValidationState::None,
+                sibling_clicks: 0,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Click { node: 200, .. } = event {
+                state.sibling_clicks += 1;
+                return EventOutcome::new(DirtyFlags::NONE);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let wrap = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(420.0))
+                .gap(8.0);
+            ui.container(10, wrap, |col| {
+                let mut desc = PathPickerDesc::file(state.path.clone())
+                    .with_accept_extensions(["png", "jpg"])
+                    .with_allow_relative(state.allow_relative);
+                if state.custom_validation != ValidationState::None {
+                    desc = desc.with_validation(state.custom_validation);
+                }
+                if let Some(err) = state.custom_error.as_deref() {
+                    desc = desc.with_error_text(err);
+                }
+                col.path_picker_bound::<ValidationStateApp>(100, desc, |s, v| {
+                    s.path = v.to_owned();
+                });
+                col.button(200, ButtonDesc::new(Rect::ZERO, "Sibling"));
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ValidationApp, Vec2::new(640.0, 320.0));
+    let _ = rt.frame(0.0);
+
+    let input_key = PathPickerDesc::input_key(100);
+    let tip_key = PathPickerDesc::validation_tooltip_key(100);
+    let input_rect = rt.widget_rect(input_key).expect("input rect");
+    let sibling_valid_rect = rt.widget_rect(200).expect("sibling rect valid");
+
+    // 1. 合法路径下不展示错误气泡。
+    assert!(
+        rt.widget_rect(tip_key).is_none(),
+        "valid path must not show validation bubble"
+    );
+
+    // 2. 聚焦输入框并键入裸乱码 "asdfgh"：立刻在正下方弹出 POINTER_THROUGH 气泡，
+    //    不抢焦点且后续兄弟控件严格保持 0x0px 零布局偏移。
+    rt.context_mut().request_focus = Some((input_key, FocusCause::Programmatic));
+    let _ = rt.dispatch(AppEvent::Custom {
+        id: 0,
+        payload: String::new(),
+    });
+    rt.state_mut().path = "asdfgh".to_owned();
+    rt.context_mut().set_path_picker_value(100, "asdfgh");
+    rt.request_full_rebuild();
+    let _ = rt.frame(0.016);
+
+    assert_eq!(
+        rt.context().focused_raw(),
+        Some(input_key),
+        "validation bubble must never steal focus from input"
+    );
+    let tip_rect = rt
+        .widget_rect(tip_key)
+        .expect("focused invalid PathPicker must immediately show validation bubble");
+    assert!(
+        tip_rect.origin.y >= input_rect.max().y - 0.5,
+        "validation bubble ({tip_rect:?}) must anchor directly below input ({input_rect:?})"
+    );
+    assert_eq!(
+        rt.widget_rect(200).expect("sibling rect invalid"),
+        sibling_valid_rect,
+        "switching valid -> invalid must produce 0x0px layout shift"
+    );
+
+    // 3. 验证不完整盘符、不完整 UNC、文件末尾分隔符与扩展名不匹配均触发即时气泡。
+    for bad in [
+        "Z:",
+        "Z:foo",
+        r"\\",
+        r"\\server",
+        r"C:\Workspace\",
+        r"C:\Workspace\doc.txt",
+    ] {
+        rt.state_mut().path = bad.to_owned();
+        rt.context_mut().set_path_picker_value(100, bad);
+        rt.request_full_rebuild();
+        let _ = rt.frame(0.032);
+        assert!(
+            rt.widget_rect(tip_key).is_some(),
+            "focused invalid input {bad:?} must display validation bubble"
+        );
+    }
+
+    // 4. 失焦且未悬停时隐藏气泡；悬停输入框（含尾部图标区）时重新展示气泡。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.pointer_move(Vec2::new(600.0, 300.0));
+    let _ = rt.frame(0.048);
+    assert!(
+        rt.widget_rect(tip_key).is_none(),
+        "unfocused and unhovered PathPicker must hide validation bubble"
+    );
+
+    let trailing_icon_point = Vec2::new(input_rect.max().x - 12.0, input_rect.center().y);
+    let _ = rt.pointer_move(trailing_icon_point);
+    let _ = rt.frame(0.064);
+    assert!(
+        rt.widget_rect(tip_key).is_some(),
+        "hovering trailing status icon area must show validation bubble"
+    );
+
+    // 5. 业务侧 with_error_text / with_validation(Warning) 在合法路径上无缝复用同一气泡通道且零抖动。
+    rt.state_mut().path = r"C:\Workspace\ok.png".to_owned();
+    rt.context_mut()
+        .set_path_picker_value(100, r"C:\Workspace\ok.png");
+    rt.state_mut().custom_validation = ValidationState::Warning;
+    rt.state_mut().custom_error = Some("File does not exist on disk yet".to_owned());
+    rt.request_full_rebuild();
+    let _ = rt.frame(0.080);
+    assert!(
+        rt.widget_rect(tip_key).is_some(),
+        "business with_error_text + Warning must reuse validation bubble channel"
+    );
+    assert_eq!(
+        rt.widget_rect(200).expect("sibling rect custom warning"),
+        sibling_valid_rect,
+        "business custom warning must preserve 0x0px layout shift"
+    );
+
+    // 6. 开启 with_allow_relative(true) 且清除自定义错误后，相对路径通过校验并隐藏气泡。
+    rt.state_mut().custom_error = None;
+    rt.state_mut().custom_validation = ValidationState::None;
+    rt.state_mut().allow_relative = true;
+    rt.state_mut().path = "./assets/cover.png".to_owned();
+    rt.context_mut()
+        .set_path_picker_value(100, "./assets/cover.png");
+    rt.request_full_rebuild();
+    let _ = rt.frame(0.096);
+    assert!(
+        rt.widget_rect(tip_key).is_none(),
+        "allow_relative(true) must accept relative file path with matching extension"
+    );
+}

@@ -175,6 +175,12 @@ impl PathPickerLabels {
                 error_invalid_character: "路径包含非法字符“{ch}”".to_owned(),
                 error_trailing_dot_or_space: "路径分段不能以空格或点号结尾".to_owned(),
                 error_reserved_device_name: "路径包含保留设备名“{name}”".to_owned(),
+                error_incomplete_drive_path: "盘符路径缺少根分隔符（例如 C:\\）".to_owned(),
+                error_incomplete_unc_path:
+                    "网络路径必须包含服务器名和共享名（例如 \\\\server\\share）".to_owned(),
+                error_not_absolute: "请输入完整路径（例如 C:\\folder 或 /path）".to_owned(),
+                error_trailing_separator_for_file: "文件路径不能以路径分隔符结尾".to_owned(),
+                error_unsupported_extension: "不支持的文件扩展名（{extensions}）".to_owned(),
                 drop_standby_directory: "拖入文件夹到此处".to_owned(),
                 drop_standby_file: "拖入文件到此处".to_owned(),
                 drop_standby_save_file: "拖入目标文件到此处".to_owned(),
@@ -199,6 +205,12 @@ impl PathPickerLabels {
                 error_invalid_character: "路徑包含無效字元「{ch}」".to_owned(),
                 error_trailing_dot_or_space: "路徑區段不能以空白或句點結尾".to_owned(),
                 error_reserved_device_name: "路徑包含保留裝置名稱「{name}」".to_owned(),
+                error_incomplete_drive_path: "磁碟機路徑缺少根分隔符號（例如 C:\\）".to_owned(),
+                error_incomplete_unc_path:
+                    "網路路徑必須包含伺服器名稱與共用名稱（例如 \\\\server\\share）".to_owned(),
+                error_not_absolute: "請輸入完整路徑（例如 C:\\folder 或 /path）".to_owned(),
+                error_trailing_separator_for_file: "檔案路徑不能以路徑分隔符號結尾".to_owned(),
+                error_unsupported_extension: "不支援的副檔名（{extensions}）".to_owned(),
                 drop_standby_directory: "拖放資料夾至此處".to_owned(),
                 drop_standby_file: "拖放檔案至此處".to_owned(),
                 drop_standby_save_file: "拖放目標檔案至此處".to_owned(),
@@ -224,6 +236,17 @@ impl PathPickerLabels {
                 error_trailing_dot_or_space:
                     "パスセグメントの末尾に空白またはピリオドは使用できません".to_owned(),
                 error_reserved_device_name: "パスに予約済みデバイス名「{name}」が含まれています"
+                    .to_owned(),
+                error_incomplete_drive_path:
+                    "ドライブパスにはルート区切り文字が必要です（例: C:\\）".to_owned(),
+                error_incomplete_unc_path:
+                    "ネットワークパスにはサーバー名と共有名が必要です（例: \\\\server\\share）"
+                        .to_owned(),
+                error_not_absolute:
+                    "完全なパスを入力してください（例: C:\\folder または /path）".to_owned(),
+                error_trailing_separator_for_file: "ファイルパスは区切り文字で終えることはできません"
+                    .to_owned(),
+                error_unsupported_extension: "非対応のファイル拡張子です（{extensions}）"
                     .to_owned(),
                 drop_standby_directory: "ここにフォルダーをドロップ".to_owned(),
                 drop_standby_file: "ここにファイルをドロップ".to_owned(),
@@ -254,6 +277,17 @@ impl PathPickerLabels {
                     .to_owned(),
                 error_reserved_device_name:
                     "경로에 예약된 장치 이름 '{name}'이(가) 포함되어 있습니다".to_owned(),
+                error_incomplete_drive_path:
+                    "드라이브 경로에는 루트 구분 기호가 필요합니다 (예: C:\\)".to_owned(),
+                error_incomplete_unc_path:
+                    "네트워크 경로에는 서버 및 공유 이름이 포함되어야 합니다 (예: \\\\server\\share)"
+                        .to_owned(),
+                error_not_absolute:
+                    "전체 경로를 입력하세요 (예: C:\\folder 또는 /path)".to_owned(),
+                error_trailing_separator_for_file: "파일 경로는 경로 구분 기호로 끝날 수 없습니다"
+                    .to_owned(),
+                error_unsupported_extension: "지원되지 않는 파일 확장자입니다 ({extensions})"
+                    .to_owned(),
                 drop_standby_directory: "여기에 폴더를 놓으세요".to_owned(),
                 drop_standby_file: "여기에 파일을 놓으세요".to_owned(),
                 drop_standby_save_file: "여기에 대상 파일을 놓으세요".to_owned(),
@@ -281,6 +315,18 @@ impl PathPickerLabels {
                     "Ein Pfadabschnitt darf nicht mit einem Leerzeichen oder Punkt enden".to_owned(),
                 error_reserved_device_name:
                     "Der Pfad enthält den reservierten Gerätenamen '{name}'".to_owned(),
+                error_incomplete_drive_path:
+                    "Laufwerkspfad benötigt ein Trennzeichen (z. B. C:\\)".to_owned(),
+                error_incomplete_unc_path:
+                    "Netzwerkpfad muss Server- und Freigabenamen enthalten (z. B. \\\\server\\share)"
+                        .to_owned(),
+                error_not_absolute:
+                    "Bitte einen vollständigen Pfad eingeben (z. B. C:\\folder oder /path)"
+                        .to_owned(),
+                error_trailing_separator_for_file:
+                    "Dateipfad darf nicht mit einem Trennzeichen enden".to_owned(),
+                error_unsupported_extension: "Nicht unterstützte Dateierweiterung ({extensions})"
+                    .to_owned(),
                 drop_standby_directory: "Ordner hier ablegen".to_owned(),
                 drop_standby_file: "Datei hier ablegen".to_owned(),
                 drop_standby_save_file: "Zieldatei hier ablegen".to_owned(),
@@ -312,6 +358,17 @@ impl PathPickerLabels {
                         .to_owned(),
                 error_reserved_device_name:
                     "Le chemin contient un nom de périphérique réservé « {name} »".to_owned(),
+                error_incomplete_drive_path:
+                    "Le chemin de lecteur doit inclure un séparateur racine (ex. C:\\)".to_owned(),
+                error_incomplete_unc_path:
+                    "Le chemin réseau doit inclure le serveur et le partage (ex. \\\\server\\share)"
+                        .to_owned(),
+                error_not_absolute:
+                    "Veuillez saisir un chemin complet (ex. C:\\folder ou /path)".to_owned(),
+                error_trailing_separator_for_file:
+                    "Le chemin du fichier ne peut pas se terminer par un séparateur".to_owned(),
+                error_unsupported_extension: "Extension de fichier non prise en charge ({extensions})"
+                    .to_owned(),
                 drop_standby_directory: "Déposer un dossier ici".to_owned(),
                 drop_standby_file: "Déposer un fichier ici".to_owned(),
                 drop_standby_save_file: "Déposer le fichier cible ici".to_owned(),
@@ -1211,6 +1268,11 @@ mod tests {
             assert!(!pp.error_empty.is_empty());
             assert!(pp.error_invalid_character.contains("{ch}"));
             assert!(pp.error_reserved_device_name.contains("{name}"));
+            assert!(!pp.error_incomplete_drive_path.is_empty());
+            assert!(!pp.error_incomplete_unc_path.is_empty());
+            assert!(!pp.error_not_absolute.is_empty());
+            assert!(!pp.error_trailing_separator_for_file.is_empty());
+            assert!(pp.error_unsupported_extension.contains("{extensions}"));
 
             let cap = WindowCaptionLabels::for_locale(locale);
             assert!(!cap.minimize.is_empty());

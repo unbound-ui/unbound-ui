@@ -248,10 +248,11 @@ pub use unbound_widgets::path_picker::{
     PATH_PICKER_DROP_SUMMARY_MIN_WIDTH, PATH_PICKER_DROP_TWO_LINE_MIN_HEIGHT,
     PATH_PICKER_EXPANDED_BREAKPOINT, PATH_PICKER_GAP, PathPickerDesc, PathPickerDropRejection,
     PathPickerDropVisualState, PathPickerDropZoneDesc, PathPickerLabels, PathPickerMode,
-    PathPickerStandbyOutlineDesc, PathValidationError, PathValidationStatus,
+    PathPickerStandbyOutlineDesc, PathValidationError, PathValidationOptions, PathValidationStatus,
     append_subdir_if_missing, emit_path_picker_drop_zone, emit_path_picker_standby_outline,
-    evaluate_path_status, format_extension_list, normalize_accept_extensions, normalize_path_input,
-    path_matches_accept_extensions, resolve_path_picker_compact, validate_path,
+    evaluate_path_status, evaluate_path_status_with_options, format_extension_list,
+    normalize_accept_extensions, normalize_path_input, path_matches_accept_extensions,
+    resolve_path_picker_compact, validate_path, validate_path_with_options,
 };
 pub use unbound_widgets::title_bar::{
     TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TitleBarBackdropMode, TitleBarChrome, TitleBarDesc,
