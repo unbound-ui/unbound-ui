@@ -132,6 +132,8 @@ fn telemetry_three_tier_modes_and_consumer_decoupling() {
     );
 
     // 2. 仅打开 DevTools（默认停留在 Elements 面板）：采集器仍保持 `Off`。
+    // 放宽右侧停靠抽屉宽度以在英文 TabView 顶栏中完整露出 Performance 页签（#2056 顶栏组件化后默认 380px 仅露出前两项）。
+    harness.runtime_mut().devtools_state_mut().panel_size = 560.0;
     harness.key_tap(AppKey::F(12), Modifiers::default());
     harness.step_frames(1, 1.0 / 60.0);
     assert!(harness.runtime().inspector().enabled());
@@ -280,6 +282,7 @@ fn observer_effect_isolation_excludes_devtools_and_f9_overlay() {
     );
 
     // 2. 同时开启停靠 DevTools（Performance 面板）与 F9 浮层。
+    harness.runtime_mut().devtools_state_mut().panel_size = 560.0;
     harness.key_tap(AppKey::F(12), Modifiers::default());
     harness.step_frames(1, 1.0 / 60.0);
     let perf_tab_pos = devtools_hit_center(

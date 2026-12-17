@@ -14268,6 +14268,7 @@ mod tests {
 
     #[test]
     fn post_frame_roi_gpu_blit_captures_roi_caps_512x320_and_triggers_two_step() {
+        let _guard = crate::device::gpu_test_guard();
         let Some(gpu) = crate::device::try_headless_gpu(64 << 20, 64 << 20) else {
             return;
         };
@@ -14311,7 +14312,8 @@ mod tests {
                     crate::data::BlendMode::Normal,
                     PrimFlags::with_sub(SubElement::Content, PrimFlags::GRADIENT_LINEAR).bits(),
                 ),
-                z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
+                // 主帧业务内容须位于预浮层截断阈值（DEFAULT_PRE_OVERLAY_Z_CUTOFF = 1000）之下（ADR-0133）。
+                z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(100, 1.0),
                 extra_payload_idx: 0,
             },
             GpuPrimitiveInstance {
@@ -14330,7 +14332,7 @@ mod tests {
                     crate::data::BlendMode::Normal,
                     PrimFlags::with_sub(SubElement::Content, PrimFlags::GRADIENT_LINEAR).bits(),
                 ),
-                z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
+                z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(100, 1.0),
                 extra_payload_idx: 1,
             },
         ];
@@ -14354,6 +14356,8 @@ mod tests {
         assert_eq!(captured.texture.physical_size(), (512, 320));
         assert_eq!(captured.clamped_roi_physical, [80, 50, 1200, 750]);
 
+        // 等待主帧与两步 Blit 在共享队列上彻底完成，避免跨 Renderer 并发改写 Bindless 描述符集。
+        shared.wait_idle();
         let slot = sample_r
             .register_external_texture(captured.texture.view(), captured.texture.sampler())
             .expect("register ROI snapshot");

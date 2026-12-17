@@ -50,6 +50,15 @@ impl Application for Counter {
     }
 
     fn view(&mut self, state: &Self::State, view: &mut unbound_app::ViewBuilder) {
+        // 静态背景图元与按钮并存：单图元按钮合并后按钮仅占 2 个图元，需保留未变更背景以验证悬停仅重绘按钮 span（< 50% 阈值）。
+        let mut bg = WidgetOutput::default();
+        bg.primitives.push(unbound_widgets::primitive::surface(
+            Rect::new(0.0, 0.0, 800.0, 600.0),
+            0.0,
+            unbound_theme::Token::SURFACE,
+            0,
+        ));
+        view.push(BACKGROUND, bg);
         let mut desc = ButtonDesc::new(Rect::new(40.0, 40.0, 200.0, 44.0), "Count");
         desc.variant = if state.clicks % 2 == 0 {
             ButtonVariant::Primary
