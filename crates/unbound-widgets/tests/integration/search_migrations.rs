@@ -554,7 +554,7 @@ fn select_searchable_option_filtering() {
     search_state.select.open();
     search_state.set_query(&desc, "shenzhen");
     search_state.step(&desc, true);
-    assert_eq!(search_state.commit(), Some(2));
+    assert_eq!(search_state.commit(&desc), Some(2));
 
     // 负向：无匹配查询返回空列表
     assert!(desc.filtered_options("guangzhou").is_empty());

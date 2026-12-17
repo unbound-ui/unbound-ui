@@ -36,6 +36,8 @@ pub struct ComboItem {
     pub label: String,
     /// 该选项是否不可选择。
     pub disabled: bool,
+    /// 选项被禁用时的原因说明（供悬停提示使用）。
+    pub disabled_reason: Option<String>,
 }
 
 impl ComboItem {
@@ -46,6 +48,7 @@ impl ComboItem {
             value: value.into(),
             label: label.into(),
             disabled: false,
+            disabled_reason: None,
         }
     }
 
@@ -54,6 +57,20 @@ impl ComboItem {
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
+    }
+
+    /// 将选项标记为禁用并附加原因说明。
+    #[must_use]
+    pub fn with_disabled_reason(mut self, reason: impl Into<String>) -> Self {
+        self.disabled = true;
+        self.disabled_reason = Some(reason.into());
+        self
+    }
+
+    /// 读取选项的禁用原因说明。
+    #[must_use]
+    pub fn disabled_reason(&self) -> Option<&str> {
+        self.disabled_reason.as_deref()
     }
 }
 
@@ -1655,5 +1672,24 @@ mod tests {
             .expect("filtered combobox snapshot");
         assert_eq!(ov_filtered.snapshot.items.len(), 1);
         assert_eq!(ov_filtered.snapshot.items[0].key, key_gamma);
+    }
+
+    #[test]
+    fn combo_item_supports_optional_disabled_reason() {
+        let enabled = ComboItem::new("auto", "Auto");
+        assert!(!enabled.disabled);
+        assert_eq!(enabled.disabled_reason(), None);
+
+        let disabled_plain = ComboItem::new("manual", "Manual").disabled(true);
+        assert!(disabled_plain.disabled);
+        assert_eq!(disabled_plain.disabled_reason(), None);
+
+        let disabled_with_reason = ComboItem::new("immediate", "Immediate")
+            .with_disabled_reason("Display does not support tearing");
+        assert!(disabled_with_reason.disabled);
+        assert_eq!(
+            disabled_with_reason.disabled_reason(),
+            Some("Display does not support tearing")
+        );
     }
 }

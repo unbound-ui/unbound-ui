@@ -104,6 +104,12 @@ pub struct SelectOption {
     pub value: String,
     /// 多语种显示文案。
     pub label: LocalizedText,
+    /// 该选项是否不可选择（缺省为 `false`，向后兼容旧版 JSON）。
+    #[serde(default)]
+    pub disabled: bool,
+    /// 选项被禁用时的多语种原因说明（缺省为 `None` 且为空时不序列化）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_reason: Option<LocalizedText>,
 }
 
 impl SelectOption {
@@ -113,7 +119,24 @@ impl SelectOption {
         Self {
             value: value.into(),
             label: label.into(),
+            disabled: false,
+            disabled_reason: None,
         }
+    }
+
+    /// 设置该下拉选择项的禁用状态。
+    #[must_use]
+    pub const fn with_disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// 将该下拉选择项标记为禁用并附加多语种原因说明。
+    #[must_use]
+    pub fn with_disabled_reason(mut self, reason: impl Into<LocalizedText>) -> Self {
+        self.disabled = true;
+        self.disabled_reason = Some(reason.into());
+        self
     }
 }
 

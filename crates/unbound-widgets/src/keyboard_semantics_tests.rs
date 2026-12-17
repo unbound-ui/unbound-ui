@@ -387,6 +387,43 @@ fn select_and_combobox_open_navigation_emit_select_index_on_commit() {
 }
 
 #[test]
+fn select_keyboard_confirm_and_space_reject_disabled_highlight() {
+    let rect = Rect::new(0.0, 0.0, 200.0, 32.0);
+    let ctx = WidgetReduceCtx::default();
+    let select_desc = SelectDesc::new(rect, vec!["One".into(), "Two".into(), "Three".into()])
+        .with_disabled_option_reason(1, "Unavailable");
+    let mut select_state = SelectState {
+        open: true,
+        selected: Some(0),
+        highlighted: Some(1),
+    };
+
+    // Enter 确认禁用高亮项时必须拦截，保持弹窗打开且不改选中态。
+    let enter_res = select_desc.reduce(
+        &mut select_state,
+        rect,
+        &cmd_event(builtin_commands::NAV_CONFIRM),
+        &ctx,
+    );
+    assert!(enter_res.consumed);
+    assert_eq!(enter_res.intent, None);
+    assert!(select_state.open);
+    assert_eq!(select_state.selected, Some(0));
+
+    // Space 激活禁用高亮项同样被拦截。
+    let space_res = select_desc.reduce(
+        &mut select_state,
+        rect,
+        &WidgetInputEvent::KeyDown(named_chord("Space")),
+        &ctx,
+    );
+    assert!(space_res.consumed);
+    assert_eq!(space_res.intent, None);
+    assert!(select_state.open);
+    assert_eq!(select_state.selected, Some(0));
+}
+
+#[test]
 fn settings_expander_filters_modifiers_and_repeat_and_emits_expanded_intent() {
     let rect = Rect::new(0.0, 0.0, 400.0, 64.0);
     let desc = SettingsExpanderDesc::new(rect, "Advanced");

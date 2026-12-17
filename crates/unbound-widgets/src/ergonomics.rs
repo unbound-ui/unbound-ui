@@ -2300,8 +2300,14 @@ impl UiWidget for SelectDesc {
                             WidgetReduceOutcome::consumed()
                         }
                         bc::NAV_CONFIRM => {
-                            if let Some(idx) = state.commit() {
+                            if let Some(idx) = state.commit(self) {
                                 WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
+                            } else if state
+                                .highlighted
+                                .is_some_and(|idx| self.option_disabled(idx))
+                            {
+                                // 当前高亮项被禁用：保持弹窗展开，不修改选中态，不派发提交。
+                                WidgetReduceOutcome::consumed()
                             } else {
                                 state.close();
                                 WidgetReduceOutcome::consumed()
@@ -2319,6 +2325,7 @@ impl UiWidget for SelectDesc {
                             self.step_selection(state, true);
                             state
                                 .selected
+                                .filter(|&idx| !self.option_disabled(idx))
                                 .map_or_else(WidgetReduceOutcome::consumed, |idx| {
                                     WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
                                 })
@@ -2327,6 +2334,7 @@ impl UiWidget for SelectDesc {
                             self.step_selection(state, false);
                             state
                                 .selected
+                                .filter(|&idx| !self.option_disabled(idx))
                                 .map_or_else(WidgetReduceOutcome::consumed, |idx| {
                                     WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
                                 })
@@ -2367,8 +2375,14 @@ impl UiWidget for SelectDesc {
                 match chord.key {
                     KeyName::Named("Space") | KeyName::Char(' ') => {
                         if state.open {
-                            if let Some(idx) = state.commit() {
+                            if let Some(idx) = state.commit(self) {
                                 WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
+                            } else if state
+                                .highlighted
+                                .is_some_and(|idx| self.option_disabled(idx))
+                            {
+                                // 当前高亮项被禁用：保持弹窗展开，不修改选中态，不派发提交。
+                                WidgetReduceOutcome::consumed()
                             } else {
                                 state.close();
                                 WidgetReduceOutcome::consumed()
