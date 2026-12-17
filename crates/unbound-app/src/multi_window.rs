@@ -1528,6 +1528,8 @@ pub struct MultiWindowCoordinator<A: Application> {
     pending_created_configs: VecDeque<PendingWindowRequest>,
     pending_window_close_requests: Vec<WindowId>,
     deferred_window_closes: Vec<WindowId>,
+    /// 是否已收到进程级退出请求（来自 [`WindowCommand::ExitApp`] 或外部工作区宿主透传）。
+    pending_app_exit: bool,
     window_acquire_strategy: WindowAcquireStrategy,
     pending_popup_syncs: Vec<(u64, PopupWindowConfig)>,
     pending_popup_closes: Vec<u64>,
@@ -1694,6 +1696,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             pending_created_configs: VecDeque::new(),
             pending_window_close_requests: Vec::new(),
             deferred_window_closes: Vec::new(),
+            pending_app_exit: false,
             window_acquire_strategy: WindowAcquireStrategy::default(),
             pending_popup_syncs: Vec::new(),
             pending_popup_closes: Vec::new(),
@@ -2144,8 +2147,90 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.deferred_window_closes.len()
     }
 
+    /// 标记协调器请求进程级退出（供工作区宿主等外部协调方透传 [`WindowCommand::ExitApp`]）。
+    pub fn request_app_exit(&mut self) {
+        self.pending_app_exit = true;
+    }
+
+    /// 返回协调器是否已收到进程级退出请求。
+    #[must_use]
+    pub fn is_app_exit_requested(&self) -> bool {
+        self.pending_app_exit
+    }
+
+    /// 按“非主窗先、主窗最后”对全部仍存活窗口各触发恰好一次 [`Application::on_app_exit`]（幂等防重入）。
+    fn invoke_all_on_app_exit(&mut self) {
+        let primary_id = self.registry.primary();
+        let mut order: Vec<WindowId> = self
+            .registry
+            .iter()
+            .map(|slot| slot.id)
+            .filter(|&id| Some(id) != primary_id)
+            .collect();
+        if let Some(pid) = primary_id {
+            if self.registry.get(pid).is_some() {
+                order.push(pid);
+            }
+        }
+        for id in order {
+            if let Some(ctx) = self.registry.get_mut(id) {
+                ctx.runtime.invoke_on_app_exit();
+            }
+        }
+    }
+
+    /// 实时路径执行进程退出前收尾：触发全窗 `on_app_exit`、清空待建窗队列并返回 [`Flow::Exit`]。
+    fn prepare_app_exit_live(&mut self) -> Flow {
+        self.pending_app_exit = true;
+        self.invoke_all_on_app_exit();
+        self.pending_windows.clear();
+        self.pending_devtools_creations.clear();
+        Flow::Exit
+    }
+
+    /// 无头路径执行进程退出：先按“非主窗先、主窗最后”触发全窗 `on_app_exit`，再即时清空注册表全部剩余窗口。
+    fn exit_app_headless(&mut self) -> Vec<WindowId> {
+        self.pending_app_exit = true;
+        self.invoke_all_on_app_exit();
+        self.pending_windows.clear();
+        self.pending_devtools_creations.clear();
+        self.deferred_window_closes.clear();
+
+        let primary_id = self.registry.primary();
+        let mut order: Vec<WindowId> = self
+            .registry
+            .iter()
+            .map(|slot| slot.id)
+            .filter(|&id| Some(id) != primary_id)
+            .collect();
+        if let Some(pid) = primary_id {
+            if self.registry.get(pid).is_some() {
+                order.push(pid);
+            }
+        }
+
+        let mut closed = Vec::with_capacity(order.len());
+        for id in order {
+            if self.close_window(id) {
+                self.pending_window_close_requests.push(id);
+                closed.push(id);
+            }
+        }
+        let leftover: Vec<WindowId> = self.registry.iter().map(|slot| slot.id).collect();
+        for id in leftover {
+            if self.close_window(id) {
+                self.pending_window_close_requests.push(id);
+                closed.push(id);
+            }
+        }
+        closed
+    }
+
     /// 在事件循环帧尾安全排空并销毁所有已预约关闭的窗口，返回本次实际关闭的窗口 ID 列表。
     pub fn drain_deferred_window_closes(&mut self) -> Vec<WindowId> {
+        if self.pending_app_exit {
+            return self.exit_app_headless();
+        }
         if self.deferred_window_closes.is_empty() {
             return Vec::new();
         }
@@ -4035,7 +4120,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 self.registry.set_visible(id, true);
             }
         }
-        self.should_exit_windowless_now()
+        if self.pending_app_exit || self.should_exit_windowless_now() {
+            self.invoke_all_on_app_exit();
+            return true;
+        }
+        false
     }
 
     /// 无头推进指定窗口的自定义托盘菜单请求排空与认领仲裁（供 L2 集成测试使用）。
@@ -4216,6 +4305,14 @@ impl<A: Application> MultiWindowCoordinator<A> {
     }
 
     pub fn close_window(&mut self, id: WindowId) -> bool {
+        let will_exit_process = self.registry.get(id).is_some()
+            && !self
+                .registry
+                .iter()
+                .any(|slot| slot.id != id && slot.context.config.role == WindowRole::Standard);
+        if will_exit_process {
+            self.invoke_all_on_app_exit();
+        }
         if let Some(mut devtools_surf) = self.devtools_windows.remove(&id) {
             devtools_surf.wait_all_in_flight_and_unbind_preview();
             let dt_wid = devtools_surf.window_id();
@@ -4742,6 +4839,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let mut to_close = Vec::new();
         let mut handled_close_or_hide = false;
         let mut handled_request_close = false;
+        let mut exit_app = false;
         let Some(cmds) = self
             .registry
             .get_mut(source_id)
@@ -4839,6 +4937,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 WindowCommand::Close => {
                     handled_close_or_hide = true;
                     to_close.push(source_id);
+                }
+                WindowCommand::ExitApp => {
+                    handled_close_or_hide = true;
+                    exit_app = true;
+                    break;
                 }
                 WindowCommand::SetThrottlePolicy(policy) => {
                     if let Some(ctx) = self.registry.get_mut(source_id) {
@@ -5076,6 +5179,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     let _ = self.activate_target_window(target);
                 }
             }
+        }
+        if exit_app || self.pending_app_exit {
+            let closed = self.exit_app_headless();
+            return (closed, true);
         }
         for target in &to_close {
             if self.close_window(*target) {
@@ -5895,6 +6002,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .and_then(|ghost_id| self.registry.get(ghost_id))
             .and_then(|ghost_ctx| ghost_ctx.native_hwnd);
         let mut outbound_drag_outcome = None;
+        let mut exit_app = false;
 
         if let Some(ctx) = self.registry.get_mut(id) {
             for cmd in ctx.runtime.drain_window_commands() {
@@ -5917,6 +6025,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     WindowCommand::Close => {
                         close_self = true;
                         handled_close_or_hide = true;
+                    }
+                    WindowCommand::ExitApp => {
+                        exit_app = true;
+                        handled_close_or_hide = true;
+                        break;
                     }
                     WindowCommand::ShowSystemMenu { pos } => {
                         let os_scale = (window.scale_factor() as f32).max(0.5);
@@ -6144,6 +6257,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
             if window.current_cursor() != desired_cursor {
                 window.set_cursor(desired_cursor);
             }
+        }
+
+        if exit_app || self.pending_app_exit {
+            return (self.prepare_app_exit_live(), explicit_visible, true);
         }
 
         if let Some(outcome) = outbound_drag_outcome {
@@ -6649,7 +6766,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
 
         if self.should_exit_windowless_now() {
-            return (tray_dirty, Flow::Exit);
+            return (tray_dirty, self.prepare_app_exit_live());
         }
 
         (tray_dirty, Flow::Continue)
@@ -6682,6 +6799,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
 impl<A: Application> Drop for MultiWindowCoordinator<A> {
     fn drop(&mut self) {
+        self.invoke_all_on_app_exit();
         self.devtools_window_to_target.clear();
         for (_, mut surf) in self.devtools_windows.drain() {
             surf.wait_all_in_flight_and_unbind_preview();
@@ -8119,7 +8237,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         let _ = self.poll_deferred_hide_timeout(id, Instant::now(), state, window);
         if self.should_exit_windowless_now() {
-            return Flow::Exit;
+            return self.prepare_app_exit_live();
         }
         let event_now = Instant::now();
         if let Some(ctx) = self.registry.get_mut(id) {
@@ -8271,7 +8389,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         if self.poll_deferred_hide_timeout(id, Instant::now(), state, window) {
             if self.should_exit_windowless_now() {
-                return Flow::Exit;
+                return self.prepare_app_exit_live();
             }
             return Flow::Continue;
         }
@@ -8299,7 +8417,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 if self.flush_deferred_hide_fallback(id, state, window)
                     && self.should_exit_windowless_now()
                 {
-                    return Flow::Exit;
+                    return self.prepare_app_exit_live();
                 }
                 return Flow::Continue;
             }
@@ -8333,7 +8451,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             if self.flush_deferred_hide_fallback(id, state, window)
                 && self.should_exit_windowless_now()
             {
-                return Flow::Exit;
+                return self.prepare_app_exit_live();
             }
             return Flow::Continue;
         }
@@ -8344,7 +8462,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             if self.flush_deferred_hide_fallback(id, state, window)
                 && self.should_exit_windowless_now()
             {
-                return Flow::Exit;
+                return self.prepare_app_exit_live();
             }
             return Flow::Continue;
         }
@@ -8412,7 +8530,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         if self.flush_deferred_hide_fallback(id, state, window)
                             && self.should_exit_windowless_now()
                         {
-                            return Flow::Exit;
+                            return self.prepare_app_exit_live();
                         }
                         return Flow::Continue;
                     }
@@ -8588,7 +8706,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             if self.flush_deferred_hide_fallback(id, state, window)
                 && self.should_exit_windowless_now()
             {
-                return Flow::Exit;
+                return self.prepare_app_exit_live();
             }
             return Flow::Continue;
         }
@@ -9377,7 +9495,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return Flow::Exit;
         }
         if self.should_exit_windowless_now() {
-            return Flow::Exit;
+            return self.prepare_app_exit_live();
         }
         // 每帧渲染后同步 IME 门控与聚焦文本控件光标区域：仅在状态或物理像素区域变化时调用平台层。
         if let Some(ctx) = self.registry.get_mut(id) {
@@ -9410,11 +9528,14 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 surf.mark_dirty_throttled(Instant::now());
             }
         }
+        if self.pending_app_exit {
+            return self.prepare_app_exit_live();
+        }
         if !self.drain_deferred_window_closes().is_empty() && self.registry.is_empty() {
             return Flow::Exit;
         }
         if should_exit_after_first_present {
-            return Flow::Exit;
+            return self.prepare_app_exit_live();
         }
         Flow::Continue
     }

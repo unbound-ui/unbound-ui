@@ -988,3 +988,316 @@ fn hide_to_tray_multi_visible_windows_closes_aux_then_hides_last_primary() {
     assert!(main_ctx.is_suspended());
     assert_eq!(close_requests.load(Ordering::SeqCst), 1);
 }
+
+// ---------------------------------------------------------------------------
+// 进程级退出原语 `WindowCommand::ExitApp` 与 `Application::on_app_exit` L2 集成测试
+// ---------------------------------------------------------------------------
+
+struct ExitHookTraceApp {
+    label: String,
+    policy: WindowClosePolicy,
+    mount_tray: bool,
+    push_reentrant_in_hook: bool,
+    exit_order: Arc<std::sync::Mutex<Vec<String>>>,
+    close_requests: Arc<AtomicUsize>,
+}
+
+impl Application for ExitHookTraceApp {
+    type State = ();
+
+    fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+        ctx.set_window_close_policy(self.policy);
+        if self.mount_tray {
+            let tray_cfg = TrayConfig::new("ExitApp Test Tray")
+                .with_icon(TrayIconSource::app_default())
+                .with_status(TrayStatus::Active);
+            let _ = ctx.mount_tray(tray_cfg);
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        if matches!(event, AppEvent::CloseRequested) {
+            self.close_requests.fetch_add(1, Ordering::SeqCst);
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
+
+    fn on_app_exit(&mut self, _state: &mut Self::State, ctx: &mut AppContext) {
+        self.exit_order
+            .lock()
+            .expect("lock exit_order")
+            .push(self.label.clone());
+        if self.push_reentrant_in_hook {
+            ctx.exit_app();
+            ctx.open_window(WindowConfig::default().with_title("Must Not Open During Exit"));
+            ctx.push_window_command(WindowCommand::Close);
+        }
+    }
+}
+
+type ExitTraceTuple = (
+    MultiWindowCoordinator<ExitHookTraceApp>,
+    WindowId,
+    WindowId,
+    WindowId,
+    Arc<std::sync::Mutex<Vec<String>>>,
+    Arc<AtomicUsize>,
+);
+
+fn new_exit_trace_multi_coordinator(push_reentrant_in_hook: bool) -> ExitTraceTuple {
+    let exit_order = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let close_requests = Arc::new(AtomicUsize::new(0));
+    let factory_order = Arc::clone(&exit_order);
+    let factory_close = Arc::clone(&close_requests);
+    let primary_cfg = WindowConfig::default().with_title("primary");
+
+    let mut coord = MultiWindowCoordinator::new(
+        primary_cfg.clone(),
+        move |_: WindowId, cfg: &WindowConfig| ExitHookTraceApp {
+            label: cfg.title.clone(),
+            policy: WindowClosePolicy::HideToTray,
+            mount_tray: false,
+            push_reentrant_in_hook,
+            exit_order: Arc::clone(&factory_order),
+            close_requests: Arc::clone(&factory_close),
+        },
+    );
+
+    let main_id = WindowId(1);
+    let aux_id = WindowId(2);
+    let ghost_id = WindowId(3);
+
+    coord.register_headless_window(main_id, primary_cfg);
+    {
+        let main_ctx = coord
+            .registry_mut()
+            .get_mut(main_id)
+            .expect("primary window registered");
+        main_ctx
+            .runtime
+            .set_tray_backend(Arc::new(MockTrayBackend::new()));
+        let tray_cfg = TrayConfig::new("ExitApp Test Tray")
+            .with_icon(TrayIconSource::app_default())
+            .with_status(TrayStatus::Active);
+        let _ = main_ctx.runtime.context_mut().mount_tray(tray_cfg);
+    }
+    coord.register_headless_window(aux_id, WindowConfig::default().with_title("secondary"));
+    let mut ghost_cfg = WindowConfig::default().with_title("ghost");
+    ghost_cfg.role = WindowRole::Ghost;
+    coord.register_headless_window(ghost_id, ghost_cfg);
+
+    (coord, main_id, aux_id, ghost_id, exit_order, close_requests)
+}
+
+#[test]
+fn exit_app_from_primary_skips_hide_to_tray_closes_all_windows_and_runs_hooks_in_order() {
+    let (mut coord, main_id, aux_id, ghost_id, exit_order, close_requests) =
+        new_exit_trace_multi_coordinator(false);
+    assert!(coord.has_live_tray());
+    assert_eq!(coord.registry().len(), 3);
+
+    coord
+        .registry_mut()
+        .get_mut(main_id)
+        .expect("primary")
+        .runtime
+        .context_mut()
+        .exit_app();
+
+    let should_exit = coord.step_tray_residency_headless(main_id);
+    assert!(should_exit, "ExitApp must immediately signal process exit");
+    assert!(coord.is_app_exit_requested());
+    assert!(
+        coord.registry().is_empty(),
+        "ExitApp must drain all windows including secondary and ghost"
+    );
+    assert!(
+        !coord.has_live_tray(),
+        "ExitApp must drop runtime holding ManagedTrayHost"
+    );
+    assert_eq!(
+        close_requests.load(Ordering::SeqCst),
+        0,
+        "ExitApp must bypass WindowClosePolicy and CloseRequested"
+    );
+    let _ = (aux_id, ghost_id);
+
+    {
+        let order = exit_order.lock().expect("lock exit_order");
+        assert_eq!(
+            order.len(),
+            3,
+            "each surviving window must run on_app_exit once"
+        );
+        assert_eq!(
+            order.last().map(String::as_str),
+            Some("primary"),
+            "primary window must run on_app_exit last"
+        );
+        assert!(order[..2].contains(&"secondary".to_owned()));
+        assert!(order[..2].contains(&"ghost".to_owned()));
+    }
+
+    // 销毁协调器不应重复触发 on_app_exit。
+    drop(coord);
+    assert_eq!(exit_order.lock().expect("lock exit_order").len(), 3);
+}
+
+#[test]
+fn exit_app_from_secondary_closes_primary_tray_and_ghost_with_primary_hook_last() {
+    let (mut coord, _main_id, aux_id, _ghost_id, exit_order, close_requests) =
+        new_exit_trace_multi_coordinator(false);
+    assert!(coord.has_live_tray());
+
+    coord
+        .registry_mut()
+        .get_mut(aux_id)
+        .expect("secondary")
+        .runtime
+        .context_mut()
+        .exit_app();
+
+    let closed = coord.route_window_commands(aux_id);
+    assert_eq!(closed.len(), 3);
+    assert!(coord.registry().is_empty());
+    assert!(!coord.has_live_tray());
+    assert_eq!(close_requests.load(Ordering::SeqCst), 0);
+
+    let order = exit_order.lock().expect("lock exit_order");
+    assert_eq!(order.len(), 3);
+    assert_eq!(order.last().map(String::as_str), Some("primary"));
+}
+
+#[test]
+fn on_app_exit_reentrant_commands_are_drained_and_ignored() {
+    let (mut coord, main_id, _aux_id, _ghost_id, exit_order, _close_requests) =
+        new_exit_trace_multi_coordinator(true);
+
+    coord
+        .registry_mut()
+        .get_mut(main_id)
+        .expect("primary")
+        .runtime
+        .exit_app();
+
+    let closed = coord.route_window_commands(main_id);
+    assert_eq!(closed.len(), 3);
+    assert!(coord.registry().is_empty());
+    assert_eq!(
+        unbound_platform::PlatformApp::take_window_request(&mut coord),
+        None,
+        "OpenWindow pushed inside on_app_exit must be drained and ignored"
+    );
+
+    let order = exit_order.lock().expect("lock exit_order");
+    assert_eq!(
+        order.len(),
+        3,
+        "reentrant exit_app/Close inside on_app_exit must not re-enter hooks"
+    );
+    assert_eq!(order.last().map(String::as_str), Some("primary"));
+}
+
+#[test]
+fn natural_close_last_standard_window_invokes_on_app_exit_before_destroy() {
+    let (mut coord, main_id, aux_id, _ghost_id, exit_order, _close_requests) =
+        new_exit_trace_multi_coordinator(false);
+
+    // 关闭副标准窗时仍有主标准窗存活：不应触发进程级 on_app_exit。
+    coord
+        .registry_mut()
+        .get_mut(aux_id)
+        .expect("secondary")
+        .runtime
+        .context_mut()
+        .push_window_command(WindowCommand::Close);
+    let closed_aux = coord.route_window_commands(aux_id);
+    assert_eq!(closed_aux, vec![aux_id]);
+    assert!(
+        exit_order.lock().expect("lock exit_order").is_empty(),
+        "closing a non-last standard window must not trigger on_app_exit"
+    );
+
+    // 关闭最后一个标准窗（主窗）时：先对剩余浮窗触发 on_app_exit，再对主窗触发 on_app_exit，随后级联销毁。
+    coord
+        .registry_mut()
+        .get_mut(main_id)
+        .expect("primary")
+        .runtime
+        .context_mut()
+        .push_window_command(WindowCommand::Close);
+    let _ = coord.route_window_commands(main_id);
+    assert!(coord.registry().is_empty());
+    assert!(!coord.has_live_tray());
+
+    let order = exit_order.lock().expect("lock exit_order");
+    assert_eq!(
+        order.as_slice(),
+        &["ghost".to_owned(), "primary".to_owned()]
+    );
+}
+
+#[test]
+fn single_window_runner_exit_app_skips_hide_to_tray_and_invokes_on_app_exit_once() {
+    let exit_order = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let close_requests = Arc::new(AtomicUsize::new(0));
+    let config = WindowConfig::default().with_title("single-primary");
+    let backend = Arc::new(MockTrayBackend::new());
+    let mut runner = WindowedRunner::with_tray_backend(
+        ExitHookTraceApp {
+            label: "single-primary".to_owned(),
+            policy: WindowClosePolicy::HideToTray,
+            mount_tray: true,
+            push_reentrant_in_hook: true,
+            exit_order: Arc::clone(&exit_order),
+            close_requests: Arc::clone(&close_requests),
+        },
+        &config,
+        backend,
+    );
+    let mut state = new_headless_platform_state(&config);
+    assert!(runner.runtime().has_live_tray());
+
+    runner.runtime_mut().context_mut().exit_app();
+    assert!(
+        runner.step_tray_residency_headless(&mut state),
+        "single-window runner must exit on ExitApp even with HideToTray + live tray"
+    );
+    assert_eq!(close_requests.load(Ordering::SeqCst), 0);
+    assert!(
+        runner.runtime_mut().drain_window_commands().is_empty(),
+        "commands pushed inside on_app_exit must be drained"
+    );
+    assert_eq!(
+        exit_order.lock().expect("lock exit_order").as_slice(),
+        &["single-primary".to_owned()]
+    );
+
+    drop(runner);
+    assert_eq!(
+        exit_order.lock().expect("lock exit_order").len(),
+        1,
+        "dropping runner after ExitApp must not invoke on_app_exit twice"
+    );
+}
+
+#[test]
+fn coordinator_request_app_exit_drains_all_windows_via_deferred_close_hook() {
+    let (mut coord, _main_id, _aux_id, _ghost_id, exit_order, _close_requests) =
+        new_exit_trace_multi_coordinator(false);
+    coord.request_app_exit();
+    let closed = coord.drain_deferred_window_closes();
+    assert_eq!(closed.len(), 3);
+    assert!(coord.registry().is_empty());
+    assert!(!coord.has_live_tray());
+    let order = exit_order.lock().expect("lock exit_order");
+    assert_eq!(order.len(), 3);
+    assert_eq!(order.last().map(String::as_str), Some("primary"));
+}

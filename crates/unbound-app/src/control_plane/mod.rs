@@ -1095,19 +1095,24 @@ pub fn run_headless_control_host_with_hooks<A: Application>(
         std::thread::sleep(Duration::from_millis(16));
     }
 
+    runtime.invoke_on_app_exit();
     Ok(())
 }
 
 /// 排空单窗无头控制面宿主的窗口命令并按 `WindowClosePolicy` 仲裁是否退出。
 ///
-/// `WindowCommand::Close` 为已裁决的强制硬关窗；`WindowCommand::RequestClose` 复用
+/// `WindowCommand::Close` 与 `WindowCommand::ExitApp` 为已裁决的强制退出命令；`WindowCommand::RequestClose` 复用
 /// `decide_window_close` + `request_close_outcome()` + 同帧防重入闭环，仅在策略裁决退出、
-/// 应用显式发出 `WindowCommand::Close`、或非 `Custom` 策略下应用未返回 `Propagation::Stop`
-/// 且未自行关闭/隐藏时返回 `true`。
+/// 应用显式发出 `WindowCommand::Close` / `WindowCommand::ExitApp`、或非 `Custom` 策略下应用未返回 `Propagation::Stop`
+/// 且未自行关闭/隐藏时触发 `on_app_exit` 并返回 `true`。
 fn drain_single_window_control_host_should_exit<A: Application>(
     runtime: &mut AppRuntime<A>,
 ) -> bool {
-    drain_single_window_control_host_commands(runtime, true).0
+    let should_exit = drain_single_window_control_host_commands(runtime, true).0;
+    if should_exit {
+        runtime.invoke_on_app_exit();
+    }
+    should_exit
 }
 
 fn drain_single_window_control_host_commands<A: Application>(
@@ -1119,7 +1124,7 @@ fn drain_single_window_control_host_commands<A: Application>(
     let mut handled_request_close = false;
     for cmd in runtime.drain_window_commands() {
         match cmd {
-            crate::WindowCommand::Close => {
+            crate::WindowCommand::Close | crate::WindowCommand::ExitApp => {
                 should_exit = true;
                 handled_close_or_hide = true;
             }
@@ -1378,6 +1383,7 @@ fn run_headless_offscreen_control_host<A: Application>(
         }
     }
 
+    harness.runtime_mut().invoke_on_app_exit();
     Ok(())
 }
 
@@ -1737,3 +1743,63 @@ fn refresh_virtual_desktop_frames<A: Application>(
 
 #[cfg(test)]
 mod render_mcp_1502_tests;
+
+#[cfg(test)]
+mod app_exit_control_host_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::drain_single_window_control_host_should_exit;
+    use crate::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        WindowClosePolicy, WindowCommand,
+    };
+
+    struct ControlHostExitApp {
+        exit_count: Arc<AtomicUsize>,
+    }
+
+    impl Application for ControlHostExitApp {
+        type State = ();
+
+        fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+            ctx.set_window_close_policy(WindowClosePolicy::HideToTray);
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
+
+        fn on_app_exit(&mut self, _state: &mut Self::State, ctx: &mut AppContext) {
+            self.exit_count.fetch_add(1, Ordering::SeqCst);
+            ctx.exit_app();
+            ctx.push_window_command(WindowCommand::Close);
+        }
+    }
+
+    #[test]
+    fn single_window_control_host_exit_app_invokes_hook_once_and_drains_reentrant_commands() {
+        let exit_count = Arc::new(AtomicUsize::new(0));
+        let mut runtime = AppRuntime::new(
+            ControlHostExitApp {
+                exit_count: Arc::clone(&exit_count),
+            },
+            unbound_math::Vec2::new(800.0, 600.0),
+        );
+        runtime.exit_app();
+        assert!(drain_single_window_control_host_should_exit(&mut runtime));
+        assert_eq!(exit_count.load(Ordering::SeqCst), 1);
+        assert!(runtime.drain_window_commands().is_empty());
+
+        // 幂等性校验：再次触发不会重复执行 on_app_exit。
+        runtime.invoke_on_app_exit();
+        assert_eq!(exit_count.load(Ordering::SeqCst), 1);
+    }
+}
