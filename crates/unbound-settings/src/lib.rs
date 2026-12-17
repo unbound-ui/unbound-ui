@@ -20,6 +20,8 @@ pub mod state;
 pub mod view;
 
 #[cfg(test)]
+mod contract_tests;
+#[cfg(test)]
 mod keyboard_rebound_tests;
 #[cfg(test)]
 mod reorder_tests;

@@ -23,6 +23,7 @@
   2. 通过 `sync git_ref` / `sync apply_patch` + `exec` 原地增量改错与定向测试，桌面模式下使用 `screenshot` / `window` / `input` / `app` 验 UI；
   3. 准备合入 `main` 前，在当前活热机原地执行 `sync merge_main`（强制工作区洁净）跑通终检，再推送分支并确认远端 `gate` 全绿后合并 PR；
   4. 任务结束执行 `release` 洗净源码并**完整保留 `target/`** 归还热机池供下个任务复用（仅主动缩容时 `shutdown`）。
+- **跨 crate `showcase` 编译守卫**：修改 `unbound-settings`、`unbound-app` 或 `unbound-ui` 后执行增量检查时，必须顺带运行 `cargo check -p showcase --bin showcase`（可直接调用 `just check-settings` 或 `just check-ui`），以在增量阶段尽早捕获跨 crate 穷尽 `match` 断裂。
 - **`unbound-app` 定向测试提示**：`unbound-app` 包含 10 个 `examples/` 二进制；运行 `unbound-app` 单元与集成测试时务必加 `--lib --tests`（例如 `cargo nextest run -p unbound-app --lib --tests` 或 `just test-fast -p unbound-app`），跳过示例二进制以避免无谓重编耗时；需要验收示例时单独运行 `just test-examples`。
 
 ## 命令排队

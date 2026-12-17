@@ -312,6 +312,26 @@ check-drag-guard-hygiene:
 fmt-diff *ARGS:
     @python3 scripts/diff_scoped_check.py fmt-diff {{ARGS}}
 
+# 增量编译守卫：检查 unbound-settings 及跨 crate showcase 二进制（尽早捕获穷尽 match 断裂）
+[windows]
+check-settings:
+    @bque run -- cargo check -p unbound-settings --all-targets --all-features
+    @bque run -- cargo check -p showcase --bin showcase
+[unix]
+check-settings:
+    @cargo check -p unbound-settings --all-targets --all-features
+    @cargo check -p showcase --bin showcase
+
+# 增量编译守卫：检查 unbound-ui / unbound-app / unbound-settings 及跨 crate showcase 二进制
+[windows]
+check-ui:
+    @bque run -- cargo check -p unbound-ui -p unbound-app -p unbound-settings --lib --tests --all-features
+    @bque run -- cargo check -p showcase --bin showcase
+[unix]
+check-ui:
+    @cargo check -p unbound-ui -p unbound-app -p unbound-settings --lib --tests --all-features
+    @cargo check -p showcase --bin showcase
+
 # 仅对相对 origin/main 发生 Rust 源码或清单变动的 crate 执行 `cargo clippy --all-targets --all-features -- -D warnings`
 [windows]
 clippy-changed *ARGS:
