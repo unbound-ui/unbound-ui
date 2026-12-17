@@ -49,7 +49,7 @@ use crate::prompt_decisions::{
 };
 use crate::resizable_popup::{
     DEFAULT_RESIZE_CORNER_SIZE_DP, DEFAULT_RESIZE_EDGE_THICKNESS_DP, ResizableSpec,
-    ResizeBehaviorMode, ResizeEdges, ResizeHandle, compute_handle_rects,
+    ResizeBehaviorMode, ResizeEdges, ResizeHandle, ResolvedResizeBounds, compute_handle_rects,
 };
 use crate::{ViewBuilder, mix_key};
 
@@ -1359,16 +1359,45 @@ pub struct StandardModal {
     pub surface_role: SurfaceRole,
 }
 
-/// 本帧在 [`ViewBuilder::modal`] 中声明的可缩放标准模态框元数据（供 `AppRuntime` 指针拖拽与双击复位接线）。
+/// 本帧在 [`ViewBuilder::modal`] 中声明、待 `layout_pending` 同帧内容适应测量与局部重排的可缩放标准模态框记录。
+#[derive(Clone, Debug)]
+pub(crate) struct PendingResizableModal {
+    /// 模态浮层根键（已叠加作用域前缀）。
+    pub(crate) overlay_key: u64,
+    /// 模态卡片世界树节点 ID。
+    pub(crate) card_node: NodeId,
+    /// 模态卡片定位策略。
+    pub(crate) placement: ModalPlacement,
+    /// 是否为居中自适应高度模式（保留 `adaptive_scroll_view_with`）。
+    pub(crate) uses_adaptive_height: bool,
+    /// 默认自适应高度的最小下限（逻辑像素）。
+    pub(crate) default_min_adaptive_h: f32,
+    /// 未叠加用户期望尺寸时的默认卡片边界（逻辑像素）。
+    pub(crate) default_card_bounds: Rect,
+    /// 模态卡片内部推入 `pending` 的起止切片范围（用于扫描 `ScrollScopeBegin` 测量未裁切滚动内容）。
+    pub(crate) pending_range: (usize, usize),
+    /// 缩放增量应用模式（居中为 `SymmetricCenter`，非居中为 `SingleEdge`）。
+    pub(crate) mode: ResizeBehaviorMode,
+    /// 启用的 8 向缩放热区位掩码。
+    pub(crate) resize_edges_mask: u8,
+    /// 可缩放规格（含 `UiStateScope`、`PopupMaxSizePolicy` 与双击复位开关）。
+    pub(crate) spec: ResizableSpec,
+    /// 本帧挂载在模态卡片子树内的 `(手柄方向, 已加作用域手柄节点键, 热区节点 ID)` 列表。
+    pub(crate) handles: Vec<(ResizeHandle, u64, NodeId)>,
+}
+
+/// 经 `layout_pending` 同帧内容适应重排与热区同步后产出的可缩放标准模态框唯一真值元数据。
 #[derive(Clone, Debug)]
 pub(crate) struct RegisteredResizableModal {
     /// 模态浮层根键（已叠加作用域前缀）。
     pub(crate) overlay_key: u64,
     /// 缩放增量应用模式（居中为 `SymmetricCenter`，非居中为 `SingleEdge`）。
     pub(crate) mode: ResizeBehaviorMode,
-    /// 本帧模态卡片有效布局矩形（逻辑像素）。
+    /// 本帧模态卡片最终有效布局矩形（逻辑像素）。
     pub(crate) card_rect: Rect,
-    /// 可缩放规格（含 `UiStateScope`、最小/最大尺寸约束与双击复位开关）。
+    /// 当帧唯一真值动态缩放边界（用于拖拽起手零跳变与实时钳制）。
+    pub(crate) bounds: ResolvedResizeBounds,
+    /// 可缩放规格（含 `UiStateScope`、`PopupMaxSizePolicy` 与双击复位开关）。
     pub(crate) spec: ResizableSpec,
     /// 本帧挂载在模态卡片子树内的 `(手柄方向, 已加作用域手柄节点键)` 列表。
     pub(crate) handles: Vec<(ResizeHandle, u64)>,
@@ -1854,32 +1883,14 @@ impl StandardModal {
     pub fn resolve_card_rect_with_desired_size(
         &self,
         viewport: Vec2,
-        desired_size: Option<Vec2>,
+        desired_size: Option<crate::persistence::AxisDesiredSize>,
     ) -> Rect {
         let vp_w = viewport.x.max(0.0);
         let vp_h = viewport.y.max(0.0);
         let vp_rect = Rect::new(0.0, 0.0, vp_w, vp_h);
         let safe_max_w = (vp_w - DIALOG_VIEWPORT_INSET).max(200.0).min(vp_w.max(0.0));
         let safe_max_h = (vp_h - DIALOG_VIEWPORT_INSET).max(160.0).min(vp_h.max(0.0));
-        let centered = if let (Some(desired), Some(spec)) = (desired_size, &self.resizable) {
-            if let Some(effective) =
-                spec.resolve_effective_size(desired, viewport, DIALOG_VIEWPORT_INSET * 0.5)
-            {
-                let w = effective.x;
-                let h = effective.y;
-                Rect::new((vp_w - w) * 0.5, (vp_h - h) * 0.5, w, h)
-            } else if let Some(fixed) = self.fixed_size {
-                let w = fixed.x.max(200.0).min(safe_max_w);
-                let h = fixed.y.max(160.0).min(safe_max_h);
-                Rect::new((vp_w - w) * 0.5, (vp_h - h) * 0.5, w, h)
-            } else if let Some(custom_w) = self.custom_width {
-                let w = custom_w.max(200.0).min(safe_max_w);
-                let h = safe_max_h;
-                Rect::new((vp_w - w) * 0.5, (vp_h - h) * 0.5, w, h)
-            } else {
-                self.size.resolve_centered_rect(vp_rect)
-            }
-        } else if let Some(fixed) = self.fixed_size {
+        let default_centered = if let Some(fixed) = self.fixed_size {
             let w = fixed.x.max(200.0).min(safe_max_w);
             let h = fixed.y.max(160.0).min(safe_max_h);
             Rect::new((vp_w - w) * 0.5, (vp_h - h) * 0.5, w, h)
@@ -1889,6 +1900,20 @@ impl StandardModal {
             Rect::new((vp_w - w) * 0.5, (vp_h - h) * 0.5, w, h)
         } else {
             self.size.resolve_centered_rect(vp_rect)
+        };
+        let centered = if let (Some(desired), Some(spec)) = (desired_size, &self.resizable) {
+            let bounds = crate::resizable_popup::ResolvedResizeBounds::from_viewport(
+                spec,
+                default_centered.size,
+                viewport,
+                DIALOG_VIEWPORT_INSET * 0.5,
+            );
+            let clamped = spec.resolve_effective_size(desired, bounds);
+            let w = clamped.width.unwrap_or(default_centered.width());
+            let h = clamped.height.unwrap_or(default_centered.height());
+            Rect::new((vp_w - w) * 0.5, (vp_h - h) * 0.5, w, h)
+        } else {
+            default_centered
         };
         let w = centered.width();
         let h = centered.height();
@@ -2230,7 +2255,10 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let text = text.into();
         let max_width_hint = self.resolve_wrapped_max_width(key);
-        let mut desc = RawNodeDesc::container().key(key).width(Dim::percent(100.0));
+        let mut desc = RawNodeDesc::container()
+            .key(key)
+            .width(Dim::percent(100.0))
+            .flags(NodeFlags::WRAP);
         desc.min_width = Dim::px(0.0);
         desc.flex_shrink = 0.0;
         let widget = WrappedTextDesc::new(text.clone(), style, color, max_width_hint);
@@ -2532,17 +2560,17 @@ impl<'a> ViewBuilder<'a> {
             footer: custom_footer,
         } = modal.into();
         let effective_key = self.scoped_key(modal.key);
-        let desired_override = modal.resizable.as_ref().and_then(|spec| {
-            let store = self.widget_state.borrow();
-            self.popup_resize_session
-                .resolve_desired_size(effective_key, spec, store.popup_sizes())
-        });
-        let card_bounds =
-            modal.resolve_card_rect_with_desired_size(self.ctx.viewport, desired_override);
+        // 构建期始终按默认自适应结构构建首趟布局，不再因存在 `desired_override` 提前写死根节点尺寸
+        // 或丢失 `adaptive_scroll_view_with`；可缩放模态框的期望尺寸在 `layout_pending` 同帧完成局部重排。
+        let card_bounds = modal.resolve_card_rect(self.ctx.viewport);
         let card_key = modal.resolved_card_key();
         let close_key = modal.resolved_close_key();
         let is_centered = matches!(modal.placement, ModalPlacement::Center);
-        let adaptive_height = desired_override.is_none() && modal.uses_adaptive_height();
+        let adaptive_height = modal.uses_adaptive_height();
+        let default_min_adaptive_h = modal
+            .resizable
+            .as_ref()
+            .map_or(120.0_f32, |s| s.min_size.y.max(120.0));
         let effective_card_rect = if adaptive_height {
             self.widget_rect(card_key)
                 .filter(|r| {
@@ -2612,11 +2640,8 @@ impl<'a> ViewBuilder<'a> {
                     card_desc = card_desc
                         .width(Dim::px(card_bounds.width()))
                         .height(Dim::AUTO);
-                    let min_adaptive_h = modal
-                        .resizable
-                        .as_ref()
-                        .map_or(120.0_f32, |s| s.min_size.y.max(120.0));
-                    card_desc.min_height = Dim::px(min_adaptive_h.min(card_bounds.height()));
+                    card_desc.min_height =
+                        Dim::px(default_min_adaptive_h.min(card_bounds.height()));
                     card_desc.max_height = Dim::px(card_bounds.height());
                 } else {
                     card_desc = card_desc
@@ -2641,6 +2666,8 @@ impl<'a> ViewBuilder<'a> {
                 a11y_label.clone()
             };
             let card_intent = SemanticIntent::new(Role::Dialog, card_label).with_modal(true);
+            let card_pending_start = overlay.pending.len();
+            let mut pending_handles: Vec<(ResizeHandle, u64, NodeId)> = Vec::new();
             let card_node = overlay.container_semantic(card_key, card_desc, card_intent, |card| {
                 if show_header {
                     let mut header_desc = RawNodeDesc::container()
@@ -2826,7 +2853,6 @@ impl<'a> ViewBuilder<'a> {
                         DEFAULT_RESIZE_EDGE_THICKNESS_DP,
                         DEFAULT_RESIZE_CORNER_SIZE_DP,
                     );
-                    let mut registered_handles = Vec::with_capacity(handle_rects.len());
                     for (handle, local_rect) in handle_rects {
                         let raw_handle_key = handle.handle_node_key(modal.key);
                         let scoped_handle_key = card.scoped_key(raw_handle_key);
@@ -2844,27 +2870,38 @@ impl<'a> ViewBuilder<'a> {
                             .z_index(handle_z)
                             .flags(NodeFlags::INTERACTIVE)
                             .cursor_icon(handle.node_cursor());
-                        card.container(raw_handle_key, handle_desc, |_| {});
+                        let handle_node = card.container(raw_handle_key, handle_desc, |_| {});
                         card.collector
                             .hit_owners
                             .push((scoped_handle_key, effective_key));
-                        registered_handles.push((handle, scoped_handle_key));
-                    }
-                    if let Some(resize_spec) = modal.resizable.clone() {
-                        card.widget_state
-                            .borrow_mut()
-                            .use_state_or_init::<()>(effective_key, || ());
-                        card.registered_resizable_modals
-                            .push(RegisteredResizableModal {
-                                overlay_key: effective_key,
-                                mode: resize_mode,
-                                card_rect: effective_card_rect,
-                                spec: resize_spec,
-                                handles: registered_handles,
-                            });
+                        pending_handles.push((handle, scoped_handle_key, handle_node));
                     }
                 }
             });
+            let card_pending_end = overlay.pending.len();
+            if resize_edges_mask != 0
+                && let Some(resize_spec) = modal.resizable.clone()
+            {
+                overlay
+                    .widget_state
+                    .borrow_mut()
+                    .use_state_or_init::<()>(effective_key, || ());
+                overlay
+                    .pending_resizable_modals
+                    .push(PendingResizableModal {
+                        overlay_key: effective_key,
+                        card_node,
+                        placement: modal.placement,
+                        uses_adaptive_height: adaptive_height,
+                        default_min_adaptive_h,
+                        default_card_bounds: card_bounds,
+                        pending_range: (card_pending_start, card_pending_end),
+                        mode: resize_mode,
+                        resize_edges_mask,
+                        spec: resize_spec,
+                        handles: pending_handles,
+                    });
+            }
 
             let is_dragging_or_resizing = modal.is_dragging_or_resizing
                 || overlay

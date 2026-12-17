@@ -4809,8 +4809,16 @@ fn overlays_resizable_popups_demo_supports_anchored_flyout_symmetric_modal_and_s
         .store
         .get(RESIZABLE_FLYOUT_KEY, &flyout_spec.scope)
         .expect("committed flyout desired_size must be stored in Persistent scope");
-    assert!((committed_flyout.x - (RESIZABLE_FLYOUT_DEFAULT_SIZE.x + 30.0)).abs() < 0.5);
-    assert!((committed_flyout.y - (RESIZABLE_FLYOUT_DEFAULT_SIZE.y + 20.0)).abs() < 0.5);
+    assert!(
+        committed_flyout
+            .width
+            .is_some_and(|w| (w - (RESIZABLE_FLYOUT_DEFAULT_SIZE.x + 30.0)).abs() < 0.5)
+    );
+    assert!(
+        committed_flyout
+            .height
+            .is_some_and(|h| (h - (RESIZABLE_FLYOUT_DEFAULT_SIZE.y + 20.0)).abs() < 0.5)
+    );
     assert!(app.state.demo.resizable_popups.store.is_persistent_dirty());
 
     // 3) 双击 Flyout 热区立即复位默认尺寸。
@@ -4843,7 +4851,11 @@ fn overlays_resizable_popups_demo_supports_anchored_flyout_symmetric_modal_and_s
         .store
         .get(RESIZABLE_MODAL_KEY, &modal_spec.scope)
         .expect("committed modal desired_size must be stored");
-    assert!((committed_modal.x - (RESIZABLE_MODAL_DEFAULT_SIZE.x + 40.0)).abs() < 0.5);
+    assert!(
+        committed_modal
+            .width
+            .is_some_and(|w| (w - (RESIZABLE_MODAL_DEFAULT_SIZE.x + 40.0)).abs() < 0.5)
+    );
 
     // 5) 切换旋钮至 Scoped (index 1)，写入后点击 Release Scoped 验证级联清理。
     app.state
@@ -4853,7 +4865,7 @@ fn overlays_resizable_popups_demo_supports_anchored_flyout_symmetric_modal_and_s
     app.state.demo.resizable_popups.store.set(
         RESIZABLE_FLYOUT_KEY,
         &scoped_spec.scope,
-        Vec2::new(280.0, 180.0),
+        unbound_app::AxisDesiredSize::both(280.0, 180.0),
     );
     assert!(
         app.state

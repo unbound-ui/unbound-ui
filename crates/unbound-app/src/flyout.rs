@@ -33,7 +33,7 @@ use unbound_widgets::{
 };
 use unbound_world::{NodeDebugMeta, NodeId};
 
-use crate::resizable_popup::ResizableSpec;
+use crate::resizable_popup::{ResizableSpec, ResolvedResizeBounds};
 use crate::{PendingWidget, ViewBuilder, WidgetSpec};
 
 /// GPU 管线单帧允许的最大后景模糊切分层数（与 `unbound_gpu::MAX_BACKDROP_TIERS` 对齐）。
@@ -885,6 +885,9 @@ pub(crate) struct PendingFlyoutPlacement {
     pub(crate) resizable: Option<ResizableSpec>,
     pub(crate) z_band_override: Option<unbound_abi::ZBand>,
     pub(crate) motion: OverlayMotionKind,
+    pub(crate) pending_range: (usize, usize),
+    pub(crate) virtual_content_height: Option<f32>,
+    pub(crate) virtual_body_node: Option<NodeId>,
 }
 
 impl PendingFlyoutPlacement {
@@ -918,6 +921,7 @@ pub(crate) struct ActiveResizableFlyout {
     pub(crate) spec: ResizableSpec,
     pub(crate) rect: Rect,
     pub(crate) handle_mask: u8,
+    pub(crate) bounds: ResolvedResizeBounds,
 }
 
 /// 非重叠同级 `Flyout` `split_z` 合批计算输入项。
@@ -1047,6 +1051,7 @@ pub struct FlyoutSlots<'a, 'b> {
     sticky_built: bool,
     body_built: bool,
     footer_built: bool,
+    virtual_body_node: Option<NodeId>,
 }
 
 impl<'a, 'b> FlyoutSlots<'a, 'b> {
@@ -1374,9 +1379,10 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
         body_desc.flex_grow = 1.0;
         body_desc.flex_shrink = 1.0;
         body_desc.min_height = Dim::px(0.0);
-        self.ui.container(body_key, body_desc, |ui| {
+        let body_node = self.ui.container(body_key, body_desc, |ui| {
             build(ui, window);
         });
+        self.virtual_body_node = Some(body_node);
     }
 
     /// 声明固定不滚走的底部操作区（自动在顶部插入 1px 细分隔线）。
@@ -1534,47 +1540,32 @@ impl<'a> ViewBuilder<'a> {
             .portal_root();
         container_desc.flex_shrink = 0.0;
 
-        // 若启用可拖拽调尺寸且当前存在预览或作用域保存的期望尺寸，仅按当帧安全视口钳制为
-        // `effective_size` 用于布局测量，绝不回写或污染已保存的 `desired_size`。
-        let resolved_effective_size = desc.resizable.as_ref().and_then(|spec| {
-            let mut store = self.widget_state.borrow_mut();
-            store.retain_key(effective_key);
-            let desired = self.popup_resize_session.resolve_desired_size(
-                effective_key,
-                spec,
-                store.popup_sizes(),
-            )?;
-            spec.resolve_effective_size(desired, self.ctx.viewport, margin)
-        });
+        // 构建期始终按默认自适应结构输出，保留 `retain_key` 维持 Ephemeral 生命周期，
+        // 统一交由 `layout_pending` 首趟测量 `content_fit` 后结合跨层 `ExclusionZone` 求解单一边界并逐轴重排。
+        if desc.resizable.is_some() {
+            self.widget_state.borrow_mut().retain_key(effective_key);
+        }
         let is_popup_resizing = self.popup_resize_session.is_dragging_popup(effective_key);
         let effective_dragging = desc.is_dragging_or_resizing || is_popup_resizing;
 
-        if let Some(eff_size) = resolved_effective_size {
-            container_desc = container_desc
-                .width(Dim::px(eff_size.x.max(1.0).min(safe_size.x)))
-                .height(Dim::px(eff_size.y.max(1.0).min(safe_size.y)));
-        } else {
-            match desc.sizing.width {
-                FlyoutExtent::Fixed(w) => {
-                    container_desc = container_desc.width(Dim::px(w.max(1.0).min(safe_size.x)));
-                }
-                FlyoutExtent::Auto { .. } | FlyoutExtent::Capped { .. } => {
-                    container_desc = container_desc.width(Dim::AUTO);
-                    container_desc.min_width = Dim::px(desc.sizing.width.resolved_min(safe_size.x));
-                    container_desc.max_width = Dim::px(desc.sizing.width.resolved_max(safe_size.x));
-                }
+        match desc.sizing.width {
+            FlyoutExtent::Fixed(w) => {
+                container_desc = container_desc.width(Dim::px(w.max(1.0).min(safe_size.x)));
             }
-            match desc.sizing.height {
-                FlyoutExtent::Fixed(h) => {
-                    container_desc = container_desc.height(Dim::px(h.max(1.0).min(safe_size.y)));
-                }
-                FlyoutExtent::Auto { .. } | FlyoutExtent::Capped { .. } => {
-                    container_desc = container_desc.height(Dim::AUTO);
-                    container_desc.min_height =
-                        Dim::px(desc.sizing.height.resolved_min(safe_size.y));
-                    container_desc.max_height =
-                        Dim::px(desc.sizing.height.resolved_max(safe_size.y));
-                }
+            FlyoutExtent::Auto { .. } | FlyoutExtent::Capped { .. } => {
+                container_desc = container_desc.width(Dim::AUTO);
+                container_desc.min_width = Dim::px(desc.sizing.width.resolved_min(safe_size.x));
+                container_desc.max_width = Dim::px(desc.sizing.width.resolved_max(safe_size.x));
+            }
+        }
+        match desc.sizing.height {
+            FlyoutExtent::Fixed(h) => {
+                container_desc = container_desc.height(Dim::px(h.max(1.0).min(safe_size.y)));
+            }
+            FlyoutExtent::Auto { .. } | FlyoutExtent::Capped { .. } => {
+                container_desc = container_desc.height(Dim::AUTO);
+                container_desc.min_height = Dim::px(desc.sizing.height.resolved_min(safe_size.y));
+                container_desc.max_height = Dim::px(desc.sizing.height.resolved_max(safe_size.y));
             }
         }
         if let FlyoutPlacement::Floating { origin } = desc.placement {
@@ -1648,7 +1639,7 @@ impl<'a> ViewBuilder<'a> {
         let cta_scope_saved = self
             .overlay_primary_cta_scope
             .replace((effective_key, false));
-        {
+        let virtual_body_node = {
             let mut slots = FlyoutSlots {
                 ui: self,
                 flyout_key: effective_key,
@@ -1659,9 +1650,11 @@ impl<'a> ViewBuilder<'a> {
                 sticky_built: false,
                 body_built: false,
                 footer_built: false,
+                virtual_body_node: None,
             };
             build(&mut slots);
-        }
+            slots.virtual_body_node
+        };
         self.overlay_primary_cta_scope = cta_scope_saved;
         if overlay_scope_id.is_some() {
             self.pending.push(PendingWidget {
@@ -1700,6 +1693,14 @@ impl<'a> ViewBuilder<'a> {
             },
             FlyoutPlacement::Floating { origin } => FlyoutPlacement::Floating { origin },
         };
+        let virtual_content_height = match desc.scroll {
+            FlyoutScrollBody::VirtualFixedRow {
+                row_height,
+                total_rows,
+                ..
+            } => Some((total_rows as f32) * row_height.max(1.0)),
+            _ => None,
+        };
         self.pending_flyout_placements.push(PendingFlyoutPlacement {
             overlay_key: effective_key,
             overlay_node,
@@ -1717,6 +1718,9 @@ impl<'a> ViewBuilder<'a> {
             resizable: desc.resizable,
             z_band_override: None,
             motion: desc.motion,
+            pending_range: (pending_start, pending_end),
+            virtual_content_height,
+            virtual_body_node,
         });
 
         overlay_node

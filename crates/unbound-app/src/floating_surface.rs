@@ -674,6 +674,9 @@ impl ViewBuilder<'_> {
             resizable: None,
             z_band_override: (desc.z_band == ZBand::TopMost).then_some(ZBand::TopMost),
             motion: unbound_widgets::OverlayMotionKind::None,
+            pending_range: (pending_start, pending_end),
+            virtual_content_height: None,
+            virtual_body_node: None,
         });
 
         Some(overlay_node)

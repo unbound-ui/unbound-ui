@@ -3134,15 +3134,17 @@ impl GalleryApp {
         if self.state.demo.resizable_popups.session.is_dragging() {
             let rp = &mut self.state.demo.resizable_popups;
             if let Some(commit) = rp.session.commit_drag(&mut rp.store) {
-                let kind_label = if commit.popup_key == pages::layout::RESIZABLE_MODAL_KEY {
-                    "StandardModal"
-                } else {
-                    "Flyout"
-                };
+                let (kind_label, default_size) =
+                    if commit.popup_key == pages::layout::RESIZABLE_MODAL_KEY {
+                        ("StandardModal", pages::layout::RESIZABLE_MODAL_DEFAULT_SIZE)
+                    } else {
+                        ("Flyout", pages::layout::RESIZABLE_FLYOUT_DEFAULT_SIZE)
+                    };
+                let resolved = commit.committed_size.resolve_with_fallback(default_size);
                 rp.last_feedback = format!(
                     "Committed {kind_label} {:.0}x{:.0} dp{}",
-                    commit.committed_size.x,
-                    commit.committed_size.y,
+                    resolved.x,
+                    resolved.y,
                     if commit.marked_persistent_dirty {
                         " (persistent dirty)"
                     } else {
@@ -4847,13 +4849,21 @@ impl GalleryApp {
                     )
                 };
                 let rp = &mut self.state.demo.resizable_popups;
+                let bounds = unbound_app::ResolvedResizeBounds::from_viewport(
+                    &spec,
+                    default_size,
+                    Vec2::new(600.0, 400.0),
+                    8.0,
+                );
                 let start_size = rp
                     .session
                     .resolve_desired_size(popup_key, &spec, &rp.store)
-                    .unwrap_or(default_size);
+                    .map_or(default_size, |axes| {
+                        axes.resolve_with_fallback(default_size)
+                    });
                 let _ = rp
                     .session
-                    .begin_drag(popup_key, &spec, handle, mode, position, start_size);
+                    .begin_drag(popup_key, &spec, handle, mode, position, start_size, bounds);
                 rp.last_feedback = format!(
                     "Dragging {handle:?} from {:.0}x{:.0} dp",
                     start_size.x, start_size.y

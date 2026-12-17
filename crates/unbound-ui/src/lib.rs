@@ -386,13 +386,14 @@ pub use unbound_app::{
     resolve_tab_preview_media, viewport_to_bucket,
 };
 pub use unbound_app::{
-    ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
-    DEFAULT_RESIZE_EDGE_THICKNESS_DP, LinearOrderNode, LinearOrderOverlay,
-    PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedPopupSize, PersistedReorderLayout,
-    PersistedUiStateSnapshot, PopupResizeCommit, PopupResizeReset, PopupResizeSession,
-    PopupSizeStore, ReorderLayoutOverlay, ReorderLayoutStore, ReorderNode, ResizableSpec,
-    ResizeBehaviorMode, ResizeEdges, ResizeHandle, SanitizeConfig, UiStateScope, UserGroupKind,
-    clamp_popup_size_to_bounds, sanitize_persisted_reorder_layout,
+    ActivePopupResizeDrag, AxisDesiredSize, DEFAULT_RESIZABLE_BREATHING_ROOM,
+    DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP, DEFAULT_RESIZE_EDGE_THICKNESS_DP,
+    LinearOrderNode, LinearOrderOverlay, PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedPopupSize,
+    PersistedReorderLayout, PersistedUiStateSnapshot, PopupMaxSizePolicy, PopupResizeCommit,
+    PopupResizeReset, PopupResizeSession, PopupSizeStore, ReorderLayoutOverlay, ReorderLayoutStore,
+    ReorderNode, ResizableSpec, ResizeBehaviorMode, ResizeEdges, ResizeHandle,
+    ResolvedResizeBounds, SanitizeConfig, UiStateScope, UserGroupKind, clamp_popup_size_to_bounds,
+    sanitize_persisted_reorder_layout,
 };
 pub use unbound_app::{
     CollapsiblePaneAnimator, CollapsiblePaneMode, CollapsiblePaneOptions,

@@ -8,6 +8,7 @@ mod canvas;
 mod controls;
 mod flyouts;
 mod media;
+mod modals;
 mod navigation;
 mod overlays;
 mod scopes;
@@ -74,13 +75,13 @@ pub(crate) fn apply_z_base(mut out: WidgetOutput, z_base: u16) -> WidgetOutput {
 
 /// 布局求解期按父容器可用宽度动态测量的文本节点类型（普通换行段落或自动换行富文本）。
 #[derive(Clone, Copy)]
-enum MeasurableText<'a> {
+pub(super) enum MeasurableText<'a> {
     Plain(&'a str, &'a TextStyle),
     Rich(&'a unbound_widgets::RichTextLineDesc),
     Alert(&'a unbound_widgets::AlertDesc),
 }
 
-fn build_measurable_text_map<'a>(
+pub(super) fn build_measurable_text_map<'a>(
     pending: &'a [crate::PendingWidget],
     world: &UiWorld,
 ) -> FxHashMap<NodeId, MeasurableText<'a>> {
@@ -93,23 +94,36 @@ fn build_measurable_text_map<'a>(
             WidgetSpec::RichTextLine(desc) if desc.word_wrap => {
                 Some((entry.node, MeasurableText::Rich(desc)))
             }
-            WidgetSpec::UiWidget(w) => w
-                .as_any()
-                .downcast_ref::<unbound_widgets::AlertDesc>()
-                .filter(|desc| {
-                    desc.rect.height() <= 0.0
-                        && world
-                            .get(entry.node)
-                            .is_some_and(|n| n.desc.has(unbound_abi::NodeFlags::WRAP))
-                        && world.text(entry.node).is_some()
-                })
-                .map(|desc| (entry.node, MeasurableText::Alert(desc))),
+            WidgetSpec::UiWidget(w) => {
+                if let Some(desc) = w.as_any().downcast_ref::<crate::dialogs::WrappedTextDesc>()
+                    && world
+                        .get(entry.node)
+                        .is_some_and(|n| n.desc.has(unbound_abi::NodeFlags::WRAP))
+                    && world.text(entry.node).is_some()
+                {
+                    Some((
+                        entry.node,
+                        MeasurableText::Plain(desc.text.as_str(), &desc.style),
+                    ))
+                } else {
+                    w.as_any()
+                        .downcast_ref::<unbound_widgets::AlertDesc>()
+                        .filter(|desc| {
+                            desc.rect.height() <= 0.0
+                                && world
+                                    .get(entry.node)
+                                    .is_some_and(|n| n.desc.has(unbound_abi::NodeFlags::WRAP))
+                                && world.text(entry.node).is_some()
+                        })
+                        .map(|desc| (entry.node, MeasurableText::Alert(desc)))
+                }
+            }
             _ => None,
         })
         .collect()
 }
 
-fn measure_text_node(
+pub(super) fn measure_text_node(
     text_engine: &mut unbound_text::TextEngine,
     item: MeasurableText<'_>,
     known_width: Option<f32>,
@@ -525,6 +539,7 @@ impl<A: Application> AppRuntime<A> {
         // 锚定浮层单帧自适应落位与非重叠同级 Flyout split_z 合批（位于 Taffy 求解后、图元发射前）。
         let suspended_flyout_nodes =
             self.resolve_adaptive_flyouts_and_batch_split_z(self.ctx.font_scale());
+        self.resolve_resizable_modals(self.ctx.font_scale());
         self.reconcile_active_popup_resize_after_layout();
         // FLIP 集合布局过渡后布局采样（位于 Taffy 求解后、图元发射前，扣除滚动偏移）。
         self.reconcile_layout_transitions_after_layout();

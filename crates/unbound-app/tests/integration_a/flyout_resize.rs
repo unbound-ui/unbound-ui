@@ -11,9 +11,10 @@
 
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::{
-    AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, FlyoutAvoidanceConfig,
-    FlyoutDesc, FlyoutPadding, FlyoutScrollBody, FlyoutSizing, ResizableSpec, ResizeEdges,
-    UiStateScope, ViewBuilder, WindowCommand, collect_backdrops,
+    AppContext, AppEvent, AppRuntime, Application, DEFAULT_RESIZABLE_BREATHING_ROOM, DirtyFlags,
+    EventOutcome, FlyoutAvoidanceConfig, FlyoutDesc, FlyoutPadding, FlyoutScrollBody, FlyoutSizing,
+    PopupMaxSizePolicy, ResizableSpec, ResizeEdges, UiStateScope, ViewBuilder, WindowCommand,
+    collect_backdrops,
 };
 use unbound_input::{CursorKind, PointerButton};
 use unbound_math::{Rect, Vec2};
@@ -26,6 +27,18 @@ const FLYOUT_KEY: u64 = 52_001;
 const PERSIST_KEY_NAME: &str = "popup/test/flyout-resize";
 
 #[derive(Clone)]
+enum FlyoutBodyMode {
+    SingleBox(f32),
+    WrappedParagraph(String),
+    VirtualFixedRow {
+        row_height: f32,
+        total_rows: usize,
+        header_height: f32,
+        footer_height: f32,
+    },
+}
+
+#[derive(Clone)]
 struct FlyoutResizeState {
     open: bool,
     floating_rect: Option<Rect>,
@@ -36,6 +49,7 @@ struct FlyoutResizeState {
     prefer_native_popup: bool,
     avoidance: Option<FlyoutAvoidanceConfig>,
     exclusion_zone: Option<ExclusionZone>,
+    body_mode: FlyoutBodyMode,
     dismissed: Vec<u64>,
     clicks: Vec<u64>,
 }
@@ -50,10 +64,12 @@ impl Default for FlyoutResizeState {
             sizing: FlyoutSizing::fixed(260.0, 180.0),
             resizable: ResizableSpec::new(UiStateScope::Session("flyout-resize-test".to_owned()))
                 .with_edges(ResizeEdges::AutoFromPlacement)
-                .with_size_bounds(Vec2::new(180.0, 120.0), Vec2::new(640.0, 520.0)),
+                .with_min_size(Vec2::new(180.0, 120.0))
+                .with_max_size_policy(PopupMaxSizePolicy::Fixed(Vec2::new(640.0, 520.0))),
             prefer_native_popup: false,
             avoidance: None,
             exclusion_zone: None,
+            body_mode: FlyoutBodyMode::SingleBox(80.0),
             dismissed: Vec::new(),
             clicks: Vec::new(),
         }
@@ -108,6 +124,18 @@ impl Application for FlyoutResizeApp {
             return;
         }
 
+        let scroll_body = match state.body_mode {
+            FlyoutBodyMode::VirtualFixedRow {
+                row_height,
+                total_rows,
+                ..
+            } => FlyoutScrollBody::virtual_fixed_row(
+                row_height,
+                total_rows,
+                ScrollPersistence::Ephemeral,
+            ),
+            _ => FlyoutScrollBody::scrollable(ScrollPersistence::Ephemeral),
+        };
         let mut desc = if let Some(desired_rect) = state.floating_rect {
             FlyoutDesc::floating(desired_rect.origin, desired_rect.width())
         } else {
@@ -115,7 +143,7 @@ impl Application for FlyoutResizeApp {
         }
         .with_sizing(state.sizing)
         .with_padding(FlyoutPadding::Comfortable)
-        .with_scroll(FlyoutScrollBody::scrollable(ScrollPersistence::Ephemeral))
+        .with_scroll(scroll_body)
         .with_prefer_native_popup(state.prefer_native_popup)
         .with_resizable(state.resizable.clone());
 
@@ -123,16 +151,62 @@ impl Application for FlyoutResizeApp {
             desc = desc.with_avoidance(avoid.clone());
         }
 
-        ui.flyout(FLYOUT_KEY, desc, |slots| {
-            slots.body(|body| {
-                body.container(
-                    53_001,
-                    RawNodeDesc::container()
-                        .width(Dim::percent(100.0))
-                        .height(Dim::px(80.0)),
-                    |_| {},
-                );
-            });
+        ui.flyout(FLYOUT_KEY, desc, |slots| match &state.body_mode {
+            FlyoutBodyMode::SingleBox(h) => {
+                slots.body(|body| {
+                    body.container(
+                        53_001,
+                        RawNodeDesc::container()
+                            .width(Dim::percent(100.0))
+                            .height(Dim::px(*h)),
+                        |_| {},
+                    );
+                });
+            }
+            FlyoutBodyMode::WrappedParagraph(text) => {
+                slots.body(|body| {
+                    body.text_primary_wrap(53_002, text, unbound_text::TextStyle::sized(14.0));
+                });
+            }
+            FlyoutBodyMode::VirtualFixedRow {
+                row_height,
+                header_height,
+                footer_height,
+                ..
+            } => {
+                let row_h = *row_height;
+                let hdr_h = *header_height;
+                let ftr_h = *footer_height;
+                slots.header(|hdr| {
+                    hdr.container(
+                        53_010,
+                        RawNodeDesc::container()
+                            .width(Dim::percent(100.0))
+                            .height(Dim::px(hdr_h)),
+                        |_| {},
+                    );
+                });
+                slots.body_virtual(|body, window| {
+                    for row in window.visible_range() {
+                        body.container(
+                            53_100 + row as u64,
+                            RawNodeDesc::container()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(row_h)),
+                            |_| {},
+                        );
+                    }
+                });
+                slots.footer(|ftr| {
+                    ftr.container(
+                        53_020,
+                        RawNodeDesc::container()
+                            .width(Dim::percent(100.0))
+                            .height(Dim::px(ftr_h)),
+                        |_| {},
+                    );
+                });
+            }
         });
     }
 }
@@ -289,7 +363,8 @@ fn floating_flyout_supports_all_eight_single_edge_directions_and_ephemeral_clean
         st.sizing = FlyoutSizing::fixed(280.0, 200.0);
         st.resizable = ResizableSpec::new(UiStateScope::Ephemeral)
             .with_edges(ResizeEdges::AutoFromPlacement)
-            .with_size_bounds(Vec2::new(180.0, 120.0), Vec2::new(600.0, 500.0));
+            .with_min_size(Vec2::new(180.0, 120.0))
+            .with_max_size_policy(PopupMaxSizePolicy::Fixed(Vec2::new(600.0, 500.0)));
     }
     runtime.invalidate();
     let _ = runtime.frame(0.016);
@@ -384,7 +459,8 @@ fn drag_locks_resize_cursor_degrades_backdrop_suppresses_native_popup_and_isolat
         st.prefer_native_popup = true;
         st.resizable = ResizableSpec::new(UiStateScope::Persistent(persist_key.clone()))
             .with_edges(ResizeEdges::AutoFromPlacement)
-            .with_size_bounds(Vec2::new(180.0, 120.0), Vec2::new(640.0, 520.0));
+            .with_min_size(Vec2::new(180.0, 120.0))
+            .with_max_size_policy(PopupMaxSizePolicy::Fixed(Vec2::new(640.0, 520.0)));
     }
     runtime.invalidate();
     let _ = runtime.frame(0.016);
@@ -459,8 +535,14 @@ fn drag_locks_resize_cursor_degrades_backdrop_suppresses_native_popup_and_isolat
         .popup_sizes
         .get(&persist_key)
         .expect("committed size must be exported in PersistedUiStateSnapshot");
-    assert!((saved.width - 360.0).abs() < 1.5, "saved={saved:?}");
-    assert!((saved.height - 180.0).abs() < 1.5, "saved={saved:?}");
+    assert!(
+        saved.width.is_some_and(|w| (w - 360.0).abs() < 1.5),
+        "saved={saved:?}"
+    );
+    assert_eq!(
+        saved.height, None,
+        "single-edge horizontal drag must leave height adaptive: {saved:?}"
+    );
 
     let post_backdrops = collect_backdrops(&runtime.scene().backdrops, 1.0);
     assert!(
@@ -475,7 +557,8 @@ fn viewport_shrink_clamps_effective_size_without_polluting_desired_size() {
     let mut runtime = AppRuntime::new(FlyoutResizeApp, Vec2::new(1000.0, 800.0));
     let spec = ResizableSpec::new(UiStateScope::Persistent(persist_key.clone()))
         .with_edges(ResizeEdges::AutoFromPlacement)
-        .with_size_bounds(Vec2::new(180.0, 120.0), Vec2::new(700.0, 600.0));
+        .with_min_size(Vec2::new(180.0, 120.0))
+        .with_max_size_policy(PopupMaxSizePolicy::Fixed(Vec2::new(700.0, 600.0)));
     runtime.state_mut().resizable = spec.clone();
     runtime.invalidate();
     let _ = runtime.frame(0.016);
@@ -509,8 +592,12 @@ fn viewport_shrink_clamps_effective_size_without_polluting_desired_size() {
         .resolve_popup_desired_size(FLYOUT_KEY, &spec)
         .expect("desired_size must persist during shrink");
     assert!(
-        (desired_during_shrink.x - 520.0).abs() < 1.5
-            && (desired_during_shrink.y - 360.0).abs() < 1.5,
+        desired_during_shrink
+            .width
+            .is_some_and(|w| (w - 520.0).abs() < 1.5)
+            && desired_during_shrink
+                .height
+                .is_some_and(|h| (h - 360.0).abs() < 1.5),
         "desired_size must not be polluted by viewport shrink: {desired_during_shrink:?}"
     );
 
@@ -532,7 +619,8 @@ fn avoidance_shrink_clamps_effective_size_without_polluting_desired_size() {
     let mut runtime = AppRuntime::new(FlyoutResizeApp, Vec2::new(800.0, 600.0));
     let spec = ResizableSpec::new(UiStateScope::Persistent(persist_key))
         .with_edges(ResizeEdges::AutoFromPlacement)
-        .with_size_bounds(Vec2::new(180.0, 120.0), Vec2::new(640.0, 500.0));
+        .with_min_size(Vec2::new(180.0, 120.0))
+        .with_max_size_policy(PopupMaxSizePolicy::Fixed(Vec2::new(640.0, 500.0)));
     {
         let st = runtime.state_mut();
         st.floating_rect = Some(Rect::new(40.0, 40.0, 260.0, 180.0));
@@ -585,7 +673,8 @@ fn avoidance_shrink_clamps_effective_size_without_polluting_desired_size() {
         .resolve_popup_desired_size(FLYOUT_KEY, &spec)
         .expect("desired_size must remain intact");
     assert!(
-        (desired.x - 420.0).abs() < 1.5 && (desired.y - 320.0).abs() < 1.5,
+        desired.width.is_some_and(|w| (w - 420.0).abs() < 1.5)
+            && desired.height.is_some_and(|h| (h - 320.0).abs() < 1.5),
         "desired={desired:?}"
     );
 
@@ -608,7 +697,8 @@ fn double_click_handle_resets_size_and_marks_persistent_dirty_respecting_disable
     let mut runtime = AppRuntime::new(FlyoutResizeApp, Vec2::new(1000.0, 800.0));
     let spec = ResizableSpec::new(UiStateScope::Persistent(persist_key.clone()))
         .with_edges(ResizeEdges::AutoFromPlacement)
-        .with_size_bounds(Vec2::new(180.0, 120.0), Vec2::new(640.0, 520.0))
+        .with_min_size(Vec2::new(180.0, 120.0))
+        .with_max_size_policy(PopupMaxSizePolicy::Fixed(Vec2::new(640.0, 520.0)))
         .with_double_click_reset(true);
     runtime.state_mut().resizable = spec.clone();
     runtime.invalidate();
@@ -727,7 +817,8 @@ fn double_click_disabled_does_not_start_drag_session_on_flyout_handle() {
     let mut runtime = AppRuntime::new(FlyoutResizeApp, Vec2::new(1000.0, 800.0));
     let spec = ResizableSpec::new(UiStateScope::Session("flyout-dbl-disabled".to_owned()))
         .with_edges(ResizeEdges::AutoFromPlacement)
-        .with_size_bounds(Vec2::new(180.0, 120.0), Vec2::new(640.0, 520.0))
+        .with_min_size(Vec2::new(180.0, 120.0))
+        .with_max_size_policy(PopupMaxSizePolicy::Fixed(Vec2::new(640.0, 520.0)))
         .with_double_click_reset(false);
     runtime.state_mut().resizable = spec;
     runtime.invalidate();
@@ -762,5 +853,392 @@ fn double_click_disabled_does_not_start_drag_session_on_flyout_handle() {
     assert!(
         (after.width() - initial.width()).abs() < 1.5,
         "double-click with double_click_reset=false must not resize: initial={initial:?}, after={after:?}"
+    );
+}
+
+#[test]
+fn avoidance_compressed_default_below_min_size_has_zero_jump_on_drag_and_returns_to_default() {
+    let mut runtime = AppRuntime::new(FlyoutResizeApp, Vec2::new(800.0, 600.0));
+    let spec = ResizableSpec::new(UiStateScope::Session("flyout-zero-jump".to_owned()))
+        .with_edges(ResizeEdges::AutoFromPlacement)
+        .with_min_size(Vec2::new(220.0, 220.0))
+        .with_max_size_policy(PopupMaxSizePolicy::SafeArea);
+
+    // 1. 避让区压缩导致 default_rendered_size.y < spec.min_size.y：起手拖拽必须零跳变。
+    {
+        let st = runtime.state_mut();
+        st.floating_rect = Some(Rect::new(40.0, 40.0, 260.0, 260.0));
+        st.sizing = FlyoutSizing::fixed_width_auto_height(260.0, 80.0);
+        st.body_mode = FlyoutBodyMode::SingleBox(260.0);
+        st.resizable = spec.clone();
+        st.avoidance = Some(FlyoutAvoidanceConfig {
+            shrink_axes: AvoidanceShrinkAxes::Both,
+            ..FlyoutAvoidanceConfig::default()
+        });
+        st.exclusion_zone =
+            Some(ExclusionZone::new(Rect::new(0.0, 200.0, 800.0, 400.0)).with_gap(8.0));
+    }
+    runtime.invalidate();
+    for _ in 0..20 {
+        let _ = runtime.frame(0.05);
+    }
+    let compressed = flyout_bounds(&runtime);
+    assert!(
+        compressed.height() < 200.0,
+        "avoidance should compress default height below spec.min_size (220): {compressed:?}"
+    );
+
+    // 按下底边不移动：绝不能被 spec.min_size 强行抬升跳变。
+    let bottom_edge = Vec2::new(compressed.origin.x + 120.0, compressed.max().y - 2.0);
+    runtime.pointer_move(bottom_edge);
+    runtime.pointer_down(bottom_edge, PointerButton::Left);
+    let _ = runtime.frame(0.016);
+    let on_press = flyout_bounds(&runtime);
+    assert!(
+        (on_press.height() - compressed.height()).abs() < 1.0,
+        "begin_drag must have zero jump: before={compressed:?}, on_press={on_press:?}"
+    );
+    runtime.pointer_up(bottom_edge, PointerButton::Left);
+    let _ = runtime.frame(1.0);
+
+    // 2. 默认渲染尺寸小于 spec.min_size 且安全区允许放大：拉大超过 spec.min_size 后可平滑拖回原默认尺寸。
+    let spec2 = ResizableSpec::new(UiStateScope::Session("flyout-return-default".to_owned()))
+        .with_edges(ResizeEdges::AutoFromPlacement)
+        .with_min_size(Vec2::new(220.0, 220.0))
+        .with_max_size_policy(PopupMaxSizePolicy::SafeArea);
+    {
+        let st = runtime.state_mut();
+        st.floating_rect = Some(Rect::new(40.0, 40.0, 260.0, 150.0));
+        st.sizing = FlyoutSizing::fixed(260.0, 150.0);
+        st.body_mode = FlyoutBodyMode::SingleBox(80.0);
+        st.resizable = spec2;
+        st.avoidance = None;
+        st.exclusion_zone =
+            Some(ExclusionZone::new(Rect::new(0.0, 420.0, 800.0, 180.0)).with_gap(8.0));
+    }
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+    let default_rect = flyout_bounds(&runtime);
+    assert!(
+        (default_rect.height() - 150.0).abs() < 1.5,
+        "default_rect={default_rect:?}"
+    );
+
+    // 先放大至 270dp（> spec.min_size.y = 220dp）。
+    let b0 = Vec2::new(default_rect.origin.x + 120.0, default_rect.max().y - 2.0);
+    drag_between(&mut runtime, b0, Vec2::new(b0.x, b0.y + 120.0));
+    let enlarged = flyout_bounds(&runtime);
+    assert!(
+        (enlarged.height() - 270.0).abs() < 1.5,
+        "enlarged={enlarged:?}"
+    );
+
+    // 再平滑拖回原始默认尺寸 150dp（不应卡在 spec.min_size.y = 220dp）。
+    let b1 = Vec2::new(enlarged.origin.x + 120.0, enlarged.max().y - 2.0);
+    drag_between(&mut runtime, b1, Vec2::new(b1.x, b1.y - 120.0));
+    let returned = flyout_bounds(&runtime);
+    assert!(
+        (returned.height() - 150.0).abs() < 1.5,
+        "must smoothly drag back to original default height 150, got {returned:?}"
+    );
+}
+
+#[test]
+fn content_fit_policy_caps_short_flyout_at_content_plus_breathing_room() {
+    let mut runtime = AppRuntime::new(FlyoutResizeApp, Vec2::new(1000.0, 800.0));
+    let spec = ResizableSpec::new(UiStateScope::Session("flyout-short-content-fit".to_owned()))
+        .with_edges(ResizeEdges::AutoFromPlacement)
+        .with_min_size(Vec2::new(160.0, 100.0));
+    {
+        let st = runtime.state_mut();
+        st.floating_rect = Some(Rect::new(80.0, 80.0, 240.0, 120.0));
+        st.sizing = FlyoutSizing::fixed_width_auto_height(240.0, 80.0);
+        st.body_mode = FlyoutBodyMode::SingleBox(80.0);
+        st.resizable = spec;
+    }
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+
+    let default_rect = flyout_bounds(&runtime);
+    let expected_max = default_rect.size + DEFAULT_RESIZABLE_BREATHING_ROOM;
+
+    // 猛拉右下角 (+400, +400)：必须严格封顶在 content_fit + breathing_room。
+    let br = Vec2::new(default_rect.max().x - 4.0, default_rect.max().y - 4.0);
+    drag_between(&mut runtime, br, Vec2::new(br.x + 400.0, br.y + 400.0));
+    let capped = flyout_bounds(&runtime);
+    assert!(
+        (capped.width() - expected_max.x).abs() < 1.5,
+        "short flyout max width should be content_fit.x + breathing_room.x ({}), got {capped:?}",
+        expected_max.x
+    );
+    assert!(
+        (capped.height() - expected_max.y).abs() < 1.5,
+        "short flyout max height should be content_fit.y + breathing_room.y ({}), got {capped:?}",
+        expected_max.y
+    );
+}
+
+#[test]
+fn long_list_content_fit_caps_at_effective_safe_with_zero_deadzone_on_pullback() {
+    let persist_key = PersistKey::new("popup/test/long-list-safe-cap");
+    let mut runtime = AppRuntime::new(FlyoutResizeApp, Vec2::new(800.0, 600.0));
+    let spec = ResizableSpec::new(UiStateScope::Persistent(persist_key))
+        .with_edges(ResizeEdges::AutoFromPlacement)
+        .with_min_size(Vec2::new(180.0, 120.0));
+    // 底部排除区 y=360..600（gap=8） -> effective_safe 为 y=8..352，高度 344dp。
+    {
+        let st = runtime.state_mut();
+        st.floating_rect = Some(Rect::new(40.0, 8.0, 260.0, 220.0));
+        st.sizing = FlyoutSizing::fixed(260.0, 220.0);
+        st.body_mode = FlyoutBodyMode::SingleBox(900.0);
+        st.exclusion_zone =
+            Some(ExclusionZone::new(Rect::new(0.0, 360.0, 800.0, 240.0)).with_gap(8.0));
+        st.resizable = spec.clone();
+    }
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+
+    let initial = flyout_bounds(&runtime);
+    assert!(
+        (initial.height() - 220.0).abs() < 1.5,
+        "initial={initial:?}"
+    );
+    let expected_safe_h = 344.0;
+
+    // 向下猛拖底边 +300dp（远超安全区上限 344dp）并释放。
+    let bottom0 = Vec2::new(initial.origin.x + 120.0, initial.max().y - 2.0);
+    drag_between(
+        &mut runtime,
+        bottom0,
+        Vec2::new(bottom0.x, bottom0.y + 300.0),
+    );
+    let maxed = flyout_bounds(&runtime);
+    assert!(
+        (maxed.height() - expected_safe_h).abs() < 1.5,
+        "long list max height must equal effective_safe.y ({expected_safe_h}), got {maxed:?}"
+    );
+    let saved = runtime
+        .resolve_popup_desired_size(FLYOUT_KEY, &spec)
+        .expect("desired size should be saved");
+    assert!(
+        saved
+            .height
+            .is_some_and(|h| (h - expected_safe_h).abs() < 1.5),
+        "committed height must be clamped to effective_safe.y without overshoot: {saved:?}"
+    );
+
+    // 反向回拉 -40dp：立即响应缩小至 304dp，零回拖死区。
+    let bottom1 = Vec2::new(maxed.origin.x + 120.0, maxed.max().y - 2.0);
+    drag_between(
+        &mut runtime,
+        bottom1,
+        Vec2::new(bottom1.x, bottom1.y - 40.0),
+    );
+    let pulled_back = flyout_bounds(&runtime);
+    assert!(
+        (pulled_back.height() - (expected_safe_h - 40.0)).abs() < 1.5,
+        "pullback from safe cap must respond immediately with zero deadzone: {pulled_back:?}"
+    );
+}
+
+#[test]
+fn single_axis_width_drag_keeps_height_adaptive_for_wrapped_text_and_activates_scroll() {
+    let mut runtime = AppRuntime::new(FlyoutResizeApp, Vec2::new(800.0, 400.0));
+    let spec = ResizableSpec::new(UiStateScope::Session("flyout-single-axis-wrap".to_owned()))
+        .with_edges(ResizeEdges::AutoFromPlacement)
+        .with_min_size(Vec2::new(120.0, 80.0))
+        .with_max_size_policy(PopupMaxSizePolicy::SafeArea);
+    let paragraph = "Adaptive wrapped text content inside a resizable flyout should shrink vertically when widened and grow up to the exclusion-aware safe area with scrollbars when narrowed. "
+        .repeat(2);
+    // 底部排除区 y=320..400（gap=8） -> effective_safe 高度 304dp。
+    {
+        let st = runtime.state_mut();
+        st.floating_rect = Some(Rect::new(40.0, 8.0, 260.0, 160.0));
+        st.sizing = FlyoutSizing::fixed_width_auto_height(260.0, 80.0);
+        st.body_mode = FlyoutBodyMode::WrappedParagraph(paragraph.clone());
+        st.exclusion_zone =
+            Some(ExclusionZone::new(Rect::new(0.0, 320.0, 800.0, 80.0)).with_gap(8.0));
+        st.resizable = spec.clone();
+    }
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+    let initial = flyout_bounds(&runtime);
+
+    // 1. 仅拖右边缘拉宽 +220dp -> height 保持 None，折行减少后高度自动收缩变矮。
+    let right0 = Vec2::new(
+        initial.max().x - 2.0,
+        initial.origin.y + initial.height() * 0.5,
+    );
+    drag_between(&mut runtime, right0, Vec2::new(right0.x + 220.0, right0.y));
+    let widened = flyout_bounds(&runtime);
+    let desired_after_widen = runtime
+        .resolve_popup_desired_size(FLYOUT_KEY, &spec)
+        .expect("width should be locked");
+    assert!(desired_after_widen.width.is_some());
+    assert_eq!(
+        desired_after_widen.height, None,
+        "horizontal edge drag must leave height adaptive (None)"
+    );
+    assert!(
+        widened.height() + 10.0 < initial.height(),
+        "widening wrapped text should automatically shrink height: initial={initial:?}, widened={widened:?}"
+    );
+
+    // 2. 增加文本长度并仅拖右边缘拉窄 -> 高度自动伸展至 effective_safe.y (304dp) 并激活纵向滚动条。
+    runtime.state_mut().body_mode = FlyoutBodyMode::WrappedParagraph(paragraph.repeat(4));
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+    let before_narrow = flyout_bounds(&runtime);
+    let right1 = Vec2::new(
+        before_narrow.max().x - 2.0,
+        before_narrow.origin.y + before_narrow.height() * 0.5,
+    );
+    drag_between(&mut runtime, right1, Vec2::new(right1.x - 320.0, right1.y));
+    let narrowed = flyout_bounds(&runtime);
+    let desired_after_narrow = runtime
+        .resolve_popup_desired_size(FLYOUT_KEY, &spec)
+        .expect("width should remain locked");
+    assert_eq!(
+        desired_after_narrow.height, None,
+        "narrowing horizontal edge must keep height adaptive (None)"
+    );
+    assert!(
+        (narrowed.height() - 304.0).abs() < 1.5,
+        "narrowed long wrapped text must grow to effective_safe.y (304), got {narrowed:?}"
+    );
+    let body_scroll = runtime
+        .scroll_areas()
+        .iter()
+        .find(|area| area.scrollbar_host_rect.is_some())
+        .expect("flyout body scroll area should be registered");
+    assert!(
+        body_scroll.content_size.y > body_scroll.viewport.height() + 1.0,
+        "overflowing wrapped text at safe area cap must activate vertical scrolling: viewport={:?}, content={:?}",
+        body_scroll.viewport,
+        body_scroll.content_size
+    );
+}
+
+#[test]
+fn content_shrink_clamps_effective_size_without_polluting_desired_size() {
+    let persist_key = PersistKey::new("popup/test/content-shrink-clamp");
+    let mut runtime = AppRuntime::new(FlyoutResizeApp, Vec2::new(1000.0, 800.0));
+    let spec = ResizableSpec::new(UiStateScope::Persistent(persist_key))
+        .with_edges(ResizeEdges::AutoFromPlacement)
+        .with_min_size(Vec2::new(160.0, 100.0));
+    {
+        let st = runtime.state_mut();
+        st.floating_rect = Some(Rect::new(80.0, 80.0, 260.0, 260.0));
+        st.sizing = FlyoutSizing::fixed_width_auto_height(260.0, 80.0);
+        st.body_mode = FlyoutBodyMode::SingleBox(260.0);
+        st.resizable = spec.clone();
+    }
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+    let initial = flyout_bounds(&runtime);
+
+    // 拖底边放大 +36dp（位于 content_fit + breathing_room 内）并提交。
+    let bottom = Vec2::new(initial.origin.x + 120.0, initial.max().y - 2.0);
+    drag_between(&mut runtime, bottom, Vec2::new(bottom.x, bottom.y + 36.0));
+    let committed = flyout_bounds(&runtime);
+    let saved_h = committed.height();
+    assert!(
+        (saved_h - (initial.height() + 36.0)).abs() < 1.5,
+        "committed={committed:?}, initial={initial:?}"
+    );
+
+    // 内容临时变短至 100dp：当帧 effective_size 被钳制至新 content_fit + breathing_room，
+    // 但 PopupSizeStore 中保存的 desired_size 绝不被污染。
+    runtime.state_mut().body_mode = FlyoutBodyMode::SingleBox(100.0);
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+    let clamped = flyout_bounds(&runtime);
+    assert!(
+        clamped.height() + 40.0 < saved_h,
+        "effective height should clamp when content shrinks: clamped={clamped:?}, saved_h={saved_h}"
+    );
+    let desired_during_short = runtime
+        .resolve_popup_desired_size(FLYOUT_KEY, &spec)
+        .expect("desired size must stay persisted");
+    assert!(
+        desired_during_short
+            .height
+            .is_some_and(|h| (h - saved_h).abs() < 1.5),
+        "desired_size must not be polluted by temporary content shrink: {desired_during_short:?}"
+    );
+
+    // 内容恢复至 260dp：自动还原先前保存的期望高度。
+    runtime.state_mut().body_mode = FlyoutBodyMode::SingleBox(260.0);
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+    let restored = flyout_bounds(&runtime);
+    assert!(
+        (restored.height() - saved_h).abs() < 1.5,
+        "height must restore after content grows back: restored={restored:?}, saved_h={saved_h}"
+    );
+}
+
+#[test]
+fn virtual_fixed_row_content_fit_includes_header_footer_and_padding_chrome() {
+    let mut runtime = AppRuntime::new(FlyoutResizeApp, Vec2::new(1000.0, 800.0));
+    let spec = ResizableSpec::new(UiStateScope::Session(
+        "flyout-virtual-fixed-row-chrome".to_owned(),
+    ))
+    .with_edges(ResizeEdges::AutoFromPlacement)
+    .with_min_size(Vec2::new(180.0, 120.0));
+    let row_height = 30.0;
+    let total_rows = 10;
+    let virtual_rows_h = row_height * total_rows as f32; // 300dp
+    {
+        let st = runtime.state_mut();
+        st.floating_rect = Some(Rect::new(80.0, 40.0, 260.0, 220.0));
+        st.sizing = FlyoutSizing::fixed(260.0, 220.0);
+        st.body_mode = FlyoutBodyMode::VirtualFixedRow {
+            row_height,
+            total_rows,
+            header_height: 40.0,
+            footer_height: 40.0,
+        };
+        st.resizable = spec.clone();
+    }
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+    let initial = flyout_bounds(&runtime);
+    assert!(
+        (initial.height() - 220.0).abs() < 1.5,
+        "initial capped height should be ~220dp, got {initial:?}"
+    );
+
+    // 向下大跨度拖拽超过内容上限：真实 content_fit.y 必须叠加 Header/Footer/Padding 外框高度，
+    // 显著高于纯行高 + breathing_room（300 + 48 = 348dp），且仍低于安全区上限（784dp）。
+    let bottom0 = Vec2::new(initial.origin.x + 120.0, initial.max().y - 2.0);
+    drag_between(
+        &mut runtime,
+        bottom0,
+        Vec2::new(bottom0.x, bottom0.y + 500.0),
+    );
+    let maxed = flyout_bounds(&runtime);
+    let pure_rows_cap = virtual_rows_h + DEFAULT_RESIZABLE_BREATHING_ROOM.y;
+    assert!(
+        maxed.height() > pure_rows_cap + 100.0,
+        "VirtualFixedRow content_fit.y must include header/footer/padding chrome (> {}): got {maxed:?}",
+        pure_rows_cap + 100.0
+    );
+    assert!(
+        maxed.height() < 700.0,
+        "medium VirtualFixedRow should be capped by content_fit + breathing_room instead of safe_area: {maxed:?}"
+    );
+
+    // 从封顶高度反向回拉 -30dp：零回拖死区立即缩小。
+    let bottom1 = Vec2::new(maxed.origin.x + 120.0, maxed.max().y - 2.0);
+    drag_between(
+        &mut runtime,
+        bottom1,
+        Vec2::new(bottom1.x, bottom1.y - 30.0),
+    );
+    let pulled_back = flyout_bounds(&runtime);
+    assert!(
+        (pulled_back.height() - (maxed.height() - 30.0)).abs() < 1.5,
+        "pullback from VirtualFixedRow cap must respond with zero deadzone: maxed={maxed:?}, pulled_back={pulled_back:?}"
     );
 }
