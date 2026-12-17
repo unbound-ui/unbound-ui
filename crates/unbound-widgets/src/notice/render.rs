@@ -792,66 +792,71 @@ pub fn emit_notice_with_layout(
         .with_value(entry.severity.label())
         .with_live(live);
 
-    overlay
-        .hits
-        .push(HitRegion::new(node, PORTAL_LAYER, 1, shifted_card).with_cursor(CursorKind::Default));
-    if let Some(ref close_h) = close_hit {
-        overlay.with_sub_control(
-            notice_close_node(node),
-            close_h.clone(),
-            A11yNode::new(Role::Button, "Dismiss notification", close_h.bounds).clickable(),
-            false,
+    // 退场态通知完全停止发射本体与子按钮命中区，实现指针穿透且不改变光标。
+    let dismissing = entry.is_dismissing();
+    if !dismissing {
+        overlay.hits.push(
+            HitRegion::new(node, PORTAL_LAYER, 1, shifted_card).with_cursor(CursorKind::Default),
         );
-    }
-    if let Some(ref copy_h) = copy_hit {
-        let builtin = crate::BuiltinWidgetLabels::current();
-        let btn_label = if options.copied {
-            builtin.copied
-        } else {
-            builtin.copy
-        };
-        overlay.with_sub_control(
-            notice_copy_node(node),
-            copy_h.clone(),
-            A11yNode::new(Role::Button, btn_label, copy_h.bounds).clickable(),
-            false,
-        );
-    }
-    if let Some(ref details_h) = details_hit {
-        overlay.with_sub_control(
-            notice_details_node(node),
-            details_h.clone(),
-            A11yNode::new(Role::Button, NOTICE_DETAILS_DEFAULT_LABEL, details_h.bounds).clickable(),
-            false,
-        );
-    }
-    if let Some(ref expand_h) = expand_hit {
-        overlay.with_sub_control(
-            notice_expand_node(node),
-            expand_h.clone(),
-            A11yNode::new(
-                Role::Button,
-                notice_expand_label(options.expanded),
-                expand_h.bounds,
-            )
-            .clickable()
-            .expanded(options.expanded),
-            false,
-        );
-    }
-    for (idx, action_h) in action_hits.iter().enumerate() {
-        let label = entry
-            .actions
-            .get(idx)
-            .map(|a| a.label.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Action");
-        overlay.with_sub_control(
-            notice_action_node(node, idx),
-            action_h.clone(),
-            A11yNode::new(Role::Button, label, action_h.bounds).clickable(),
-            false,
-        );
+        if let Some(ref close_h) = close_hit {
+            overlay.with_sub_control(
+                notice_close_node(node),
+                close_h.clone(),
+                A11yNode::new(Role::Button, "Dismiss notification", close_h.bounds).clickable(),
+                false,
+            );
+        }
+        if let Some(ref copy_h) = copy_hit {
+            let builtin = crate::BuiltinWidgetLabels::current();
+            let btn_label = if options.copied {
+                builtin.copied
+            } else {
+                builtin.copy
+            };
+            overlay.with_sub_control(
+                notice_copy_node(node),
+                copy_h.clone(),
+                A11yNode::new(Role::Button, btn_label, copy_h.bounds).clickable(),
+                false,
+            );
+        }
+        if let Some(ref details_h) = details_hit {
+            overlay.with_sub_control(
+                notice_details_node(node),
+                details_h.clone(),
+                A11yNode::new(Role::Button, NOTICE_DETAILS_DEFAULT_LABEL, details_h.bounds)
+                    .clickable(),
+                false,
+            );
+        }
+        if let Some(ref expand_h) = expand_hit {
+            overlay.with_sub_control(
+                notice_expand_node(node),
+                expand_h.clone(),
+                A11yNode::new(
+                    Role::Button,
+                    notice_expand_label(options.expanded),
+                    expand_h.bounds,
+                )
+                .clickable()
+                .expanded(options.expanded),
+                false,
+            );
+        }
+        for (idx, action_h) in action_hits.iter().enumerate() {
+            let label = entry
+                .actions
+                .get(idx)
+                .map(|a| a.label.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Action");
+            overlay.with_sub_control(
+                notice_action_node(node, idx),
+                action_h.clone(),
+                A11yNode::new(Role::Button, label, action_h.bounds).clickable(),
+                false,
+            );
+        }
     }
 
     let custom_slot = layout.custom_slot_rect.map(|r| shift_rect(r, offset_y));
@@ -864,11 +869,69 @@ pub fn emit_notice_with_layout(
             ..Default::default()
         },
         layout,
-        close: close_hit,
-        copy: copy_hit,
-        details: details_hit,
-        expand: expand_hit,
-        actions: action_hits,
+        close: if dismissing { None } else { close_hit },
+        copy: if dismissing { None } else { copy_hit },
+        details: if dismissing { None } else { details_hit },
+        expand: if dismissing { None } else { expand_hit },
+        actions: if dismissing { Vec::new() } else { action_hits },
         custom_slot,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notice::{NoticeAction, NoticeLifecycle};
+
+    #[test]
+    fn dismissing_notice_emits_zero_overlay_hits_while_preserving_visuals() {
+        let mut entry = NoticeEntry::standard_card(1, "Saved", "Line1\nLine2\nLine3\nLine4\nLine5")
+            .with_copyable(true)
+            .with_details("Full details")
+            .with_action(NoticeAction::primary("open", "Open"));
+        let rect = Rect::new(900.0, 560.0, 360.0, 140.0);
+
+        // 活跃态应发射本体及全部子按钮命中区。
+        let active_out = emit_notice(
+            42,
+            &entry,
+            rect,
+            &NoticeGlyphSet::default(),
+            ControlState::default(),
+            NoticeRenderOptions::default(),
+        );
+        assert!(!active_out.output.overlays[0].hits.is_empty());
+        assert!(active_out.close.is_some());
+        assert!(active_out.copy.is_some());
+        assert!(active_out.details.is_some());
+        assert!(active_out.expand.is_some());
+        assert_eq!(active_out.actions.len(), 1);
+
+        // 退场态必须零命中（本体与所有子按钮均穿透），但仍保留退场视觉图元。
+        entry.lifecycle = NoticeLifecycle::Dismissing;
+        let dismissing_out = emit_notice(
+            42,
+            &entry,
+            rect,
+            &NoticeGlyphSet::default(),
+            ControlState::default(),
+            NoticeRenderOptions {
+                opacity: 0.5,
+                offset_y: 8.0,
+                ..Default::default()
+            },
+        );
+        let ov = &dismissing_out.output.overlays[0];
+        assert!(
+            ov.hits.is_empty(),
+            "dismissing notice must emit zero overlay hits"
+        );
+        assert!(dismissing_out.close.is_none());
+        assert!(dismissing_out.copy.is_none());
+        assert!(dismissing_out.details.is_none());
+        assert!(dismissing_out.expand.is_none());
+        assert!(dismissing_out.actions.is_empty());
+        assert!(ov.surface_chrome.is_some());
+        assert!(!ov.primitives.is_empty());
     }
 }

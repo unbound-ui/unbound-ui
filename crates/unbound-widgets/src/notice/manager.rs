@@ -90,10 +90,18 @@ pub struct NoticeTick {
     pub animating: bool,
 }
 
+/// 退场中条目的原位槽位与起始退场总时长元数据。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DismissingSlotMeta {
+    slot_index: usize,
+    total_duration: Duration,
+}
+
 /// Pure state-machine scheduler for the unified Fluent 2 notice system.
 #[derive(Clone, Debug)]
 pub struct NoticeManager {
     entries: Vec<NoticeEntry>,
+    dismissing_meta: FxHashMap<u64, DismissingSlotMeta>,
     next_id: u64,
     now: Duration,
     default_max_visible: usize,
@@ -121,6 +129,7 @@ impl NoticeManager {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
+            dismissing_meta: FxHashMap::default(),
             next_id: 1,
             now: Duration::ZERO,
             default_max_visible: DEFAULT_NOTICE_MAX_VISIBLE,
@@ -170,6 +179,25 @@ impl NoticeManager {
     pub const fn with_exit_duration(mut self, duration: Duration) -> Self {
         self.exit_duration = duration;
         self
+    }
+
+    /// 返回当前配置的退场动画默认总时长。
+    #[must_use]
+    pub const fn exit_duration(&self) -> Duration {
+        self.exit_duration
+    }
+
+    /// 更新后续进入退场态条目的默认退场动画总时长。
+    pub fn set_exit_duration(&mut self, duration: Duration) {
+        self.exit_duration = duration;
+    }
+
+    /// 返回指定退场中条目进入 `Dismissing` 时的起始退场总时长（宿主单真源分母）。
+    #[must_use]
+    pub fn exit_total_duration(&self, id: u64) -> Option<Duration> {
+        self.dismissing_meta
+            .get(&id)
+            .map(|meta| meta.total_duration)
     }
 
     /// Configures whether reduced motion is enabled (`true` snaps dismissals in `0ms`).
@@ -434,6 +462,7 @@ impl NoticeManager {
         }
 
         let id = entry.id;
+        self.dismissing_meta.remove(&id);
         self.entries.push(entry);
         NoticePushOutcome::Inserted { id }
     }
@@ -453,16 +482,29 @@ impl NoticeManager {
             return false;
         };
 
-        if self.reduced_motion || self.exit_duration.is_zero() {
+        let (channel, anchor) = (self.entries[idx].channel, self.entries[idx].anchor);
+        // 仅当前可见窗口内的条目才播放退场动画并锁定原视觉槽位；隐藏项直接 0ms 移除/归档。
+        let slot_index = self.render_slot_index(channel, anchor, id);
+
+        if self.reduced_motion || self.exit_duration.is_zero() || slot_index.is_none() {
             let mut removed = self.entries.remove(idx);
             removed.lifecycle = NoticeLifecycle::Dismissed;
+            self.dismissing_meta.remove(&removed.id);
             if removed.archive_to_history {
                 self.history.archive_notice(&removed, self.now);
             }
-        } else {
+        } else if let Some(slot_index) = slot_index {
+            let total_duration = self.exit_duration;
             let entry = &mut self.entries[idx];
             entry.lifecycle = NoticeLifecycle::Dismissing;
-            entry.exit_remaining = self.exit_duration;
+            entry.exit_remaining = total_duration;
+            self.dismissing_meta.insert(
+                id,
+                DismissingSlotMeta {
+                    slot_index,
+                    total_duration,
+                },
+            );
         }
         true
     }
@@ -491,6 +533,7 @@ impl NoticeManager {
     pub fn remove(&mut self, id: u64) -> bool {
         let before = self.entries.len();
         self.entries.retain(|entry| entry.id != id);
+        self.dismissing_meta.remove(&id);
         self.entries.len() != before
     }
 
@@ -498,6 +541,7 @@ impl NoticeManager {
     /// without modifying history.
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.dismissing_meta.clear();
         self.source_windows.clear();
     }
 
@@ -512,6 +556,23 @@ impl NoticeManager {
         let paused = self.paused();
         let instant_exit = self.reduced_motion || self.exit_duration.is_zero();
 
+        // 在推进倒计时前先快照当前各槽位可见项下标，确保同帧过期条目锁定原视觉槽位，
+        // 且不在可见窗口内的隐藏过期项直接 0ms 移除而不凭空播放退场动画。
+        let visible_slots: FxHashMap<u64, usize> = if !paused && !dt.is_zero() && !instant_exit {
+            let mut map = FxHashMap::default();
+            for (channel, anchor) in self.occupied_slots() {
+                for (slot_idx, entry) in
+                    self.render_entries(channel, anchor).into_iter().enumerate()
+                {
+                    map.insert(entry.id, slot_idx);
+                }
+            }
+            map
+        } else {
+            FxHashMap::default()
+        };
+
+        let exit_duration = self.exit_duration;
         for entry in &mut self.entries {
             match entry.lifecycle {
                 NoticeLifecycle::Active => {
@@ -525,9 +586,20 @@ impl NoticeManager {
                             if instant_exit {
                                 entry.lifecycle = NoticeLifecycle::Dismissed;
                                 entry.exit_remaining = Duration::ZERO;
-                            } else {
+                            } else if let Some(&slot_index) = visible_slots.get(&entry.id) {
                                 entry.lifecycle = NoticeLifecycle::Dismissing;
-                                entry.exit_remaining = self.exit_duration;
+                                entry.exit_remaining = exit_duration;
+                                self.dismissing_meta.insert(
+                                    entry.id,
+                                    DismissingSlotMeta {
+                                        slot_index,
+                                        total_duration: exit_duration,
+                                    },
+                                );
+                            } else {
+                                // 隐藏溢出项过期直接 0ms 结束，不进入可见退场态。
+                                entry.lifecycle = NoticeLifecycle::Dismissed;
+                                entry.exit_remaining = Duration::ZERO;
                             }
                         }
                     }
@@ -554,6 +626,7 @@ impl NoticeManager {
         for entry in self.entries.drain(..) {
             if entry.lifecycle == NoticeLifecycle::Dismissed {
                 dismissed_ids.push(entry.id);
+                self.dismissing_meta.remove(&entry.id);
                 if entry.archive_to_history {
                     archived_ids.push(entry.id);
                     self.history.archive_notice(&entry, self.now);
@@ -590,31 +663,97 @@ impl NoticeManager {
         active
     }
 
-    /// Returns all entries that should be rendered for `(channel, anchor)`:
-    /// the priority-selected visible `Active` entries followed by any `Dismissing`
-    /// entries still playing their exit animation.
+    /// 返回 `(channel, anchor)` 槽位当前应当渲染的条目序列：
+    /// 正在退场的 `Dismissing` 条目计入 `max_visible` 可见配额并锁定其进入退场时的原视觉槽位，
+    /// 其余空槽位按优先级排序规则填充 `Active` 条目，总长度恒 `<= max_visible`。
     #[must_use]
     pub fn render_entries(
         &self,
         channel: NoticeChannel,
         anchor: NoticeAnchor,
     ) -> Vec<&NoticeEntry> {
-        let mut out = self.visible_entries(channel, anchor);
-        out.extend(self.entries.iter().filter(|entry| {
-            entry.is_dismissing() && entry.channel == channel && entry.anchor == anchor
-        }));
-        out
+        let cap = self.max_visible(channel, anchor);
+        let mut dismissing: Vec<(usize, &NoticeEntry)> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.is_dismissing() && entry.channel == channel && entry.anchor == anchor
+            })
+            .map(|entry| {
+                let slot_idx = self
+                    .dismissing_meta
+                    .get(&entry.id)
+                    .map_or(usize::MAX, |meta| meta.slot_index);
+                (slot_idx, entry)
+            })
+            .collect();
+        dismissing.sort_by_key(|&(slot_idx, entry)| (slot_idx, entry.id));
+        dismissing.truncate(cap);
+
+        let mut active: Vec<&NoticeEntry> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.is_active() && entry.channel == channel && entry.anchor == anchor)
+            .collect();
+        sort_by_visibility_rank(&mut active);
+
+        let total = (dismissing.len() + active.len()).min(cap);
+        let mut slots: Vec<Option<&NoticeEntry>> = vec![None; total];
+        let mut overflow = Vec::new();
+
+        for (desired_slot, entry) in dismissing {
+            if desired_slot < total && slots[desired_slot].is_none() {
+                slots[desired_slot] = Some(entry);
+            } else {
+                overflow.push(entry);
+            }
+        }
+        for entry in overflow {
+            if let Some(slot) = slots.iter_mut().rev().find(|slot| slot.is_none()) {
+                *slot = Some(entry);
+            }
+        }
+
+        let mut active_iter = active.into_iter();
+        for slot in &mut slots {
+            if slot.is_none() {
+                *slot = active_iter.next();
+            }
+        }
+
+        slots.into_iter().flatten().collect()
+    }
+
+    /// 查询指定条目在 `(channel, anchor)` 当前渲染序列中的视觉槽位下标。
+    fn render_slot_index(
+        &self,
+        channel: NoticeChannel,
+        anchor: NoticeAnchor,
+        id: u64,
+    ) -> Option<usize> {
+        self.render_entries(channel, anchor)
+            .into_iter()
+            .position(|entry| entry.id == id)
     }
 
     /// Returns the number of active entries in `(channel, anchor)` hidden behind the visible cap.
     #[must_use]
     pub fn hidden_count_for(&self, channel: NoticeChannel, anchor: NoticeAnchor) -> usize {
-        let active_count = self
-            .entries
-            .iter()
-            .filter(|entry| entry.is_active() && entry.channel == channel && entry.anchor == anchor)
-            .count();
-        active_count.saturating_sub(self.max_visible(channel, anchor))
+        let mut active_count = 0usize;
+        let mut dismissing_count = 0usize;
+        for entry in &self.entries {
+            if entry.channel == channel && entry.anchor == anchor {
+                if entry.is_active() {
+                    active_count += 1;
+                } else if entry.is_dismissing() {
+                    dismissing_count += 1;
+                }
+            }
+        }
+        let active_cap = self
+            .max_visible(channel, anchor)
+            .saturating_sub(dismissing_count);
+        active_count.saturating_sub(active_cap)
     }
 
     /// Returns the total hidden overflow count across all channels at `anchor`.
@@ -1261,5 +1400,177 @@ mod tests {
         assert_eq!(manager.source_windows.len(), 1);
         manager.tick(Duration::from_secs(6));
         assert!(manager.source_windows.is_empty());
+    }
+
+    #[test]
+    fn render_entries_locks_dismissing_slot_and_counts_against_max_visible() {
+        let mut manager = NoticeManager::new()
+            .with_default_max_visible(3)
+            .with_exit_duration(Duration::from_millis(180));
+
+        // 依次推入 4 条通知，最新 3 条（4, 3, 2）可见，id=1 处于隐藏队列。
+        for id in 1..=4 {
+            manager.tick(Duration::from_millis(10));
+            manager.push(NoticeEntry::standard_card(id, format!("N{id}"), "Body"));
+        }
+
+        let before: Vec<u64> = manager
+            .render_entries(NoticeChannel::Transient, RectAnchor::BottomRight)
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(before, vec![4, 3, 2]);
+        assert_eq!(
+            manager.hidden_count_for(NoticeChannel::Transient, RectAnchor::BottomRight),
+            1
+        );
+
+        // 关闭 slot 0（id=4）：必须锁定在 slot 0，不得移至队尾，且隐藏项 id=1 不得提前晋升。
+        assert!(manager.dismiss(4));
+        let after_slot0: Vec<u64> = manager
+            .render_entries(NoticeChannel::Transient, RectAnchor::BottomRight)
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(after_slot0, vec![4, 3, 2]);
+        assert!(after_slot0.len() <= 3);
+        assert_eq!(
+            manager.hidden_count_for(NoticeChannel::Transient, RectAnchor::BottomRight),
+            1
+        );
+
+        // 紧接着快速连点关闭中间项 slot 1（id=3）：两条退场项均保持原位。
+        assert!(manager.dismiss(3));
+        let after_rapid: Vec<u64> = manager
+            .render_entries(NoticeChannel::Transient, RectAnchor::BottomRight)
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(after_rapid, vec![4, 3, 2]);
+        assert!(after_rapid.len() <= 3);
+
+        // 退场完成后再释放槽位，隐藏项 id=1 才晋升可见。
+        let tick = manager.tick(Duration::from_millis(180));
+        assert_eq!(tick.dismissed_ids, vec![3, 4]);
+        let after_exit: Vec<u64> = manager
+            .render_entries(NoticeChannel::Transient, RectAnchor::BottomRight)
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(after_exit, vec![2, 1]);
+    }
+
+    #[test]
+    fn render_entries_keeps_dismissing_slot_pinned_when_higher_priority_arrives() {
+        let mut manager = NoticeManager::new()
+            .with_default_max_visible(3)
+            .with_exit_duration(Duration::from_millis(180));
+
+        for id in 1..=3 {
+            manager.tick(Duration::from_millis(10));
+            manager.push(NoticeEntry::standard_card(id, format!("Info {id}"), "Body"));
+        }
+        // 渲染顺序为 [3, 2, 1]，关闭 slot 0（id=3）。
+        assert!(manager.dismiss(3));
+
+        // 退场期间推入更高优先级的 Critical Error 通知（id=99）。
+        manager.tick(Duration::from_millis(20));
+        manager.push(
+            NoticeEntry::standard_card(99, "Critical", "Disk full").with_severity(Severity::Error),
+        );
+
+        let rendered: Vec<u64> = manager
+            .render_entries(NoticeChannel::Transient, RectAnchor::BottomRight)
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(rendered.len(), 3);
+        assert_eq!(
+            rendered[0], 3,
+            "dismissing entry at slot 0 must not be pushed upward by incoming Critical notice"
+        );
+        assert_eq!(rendered[1], 99);
+        assert_eq!(rendered[2], 2);
+    }
+
+    #[test]
+    fn hidden_notice_dismiss_and_ttl_expiry_snap_immediately_without_entering_render() {
+        let mut manager = NoticeManager::new()
+            .with_default_max_visible(2)
+            .with_exit_duration(Duration::from_millis(180));
+
+        // id=1（短 TTL）和 id=2 将被 id=3, id=4 挤入隐藏队列。
+        manager.push(
+            NoticeEntry::standard_card(1, "Hidden TTL", "Expires while hidden")
+                .with_severity(Severity::Warning)
+                .with_duration(Some(Duration::from_millis(500))),
+        );
+        manager.tick(Duration::from_millis(10));
+        manager.push(
+            NoticeEntry::standard_card(2, "Hidden Dismiss", "Dismissed while hidden")
+                .with_severity(Severity::Warning)
+                .with_duration(Some(Duration::from_secs(10))),
+        );
+        manager.tick(Duration::from_millis(10));
+        manager.push(
+            NoticeEntry::standard_card(3, "Visible A", "Stay")
+                .with_severity(Severity::Warning)
+                .with_duration(Some(Duration::from_secs(10))),
+        );
+        manager.tick(Duration::from_millis(10));
+        manager.push(
+            NoticeEntry::standard_card(4, "Visible B", "Stay")
+                .with_severity(Severity::Warning)
+                .with_duration(Some(Duration::from_secs(10))),
+        );
+
+        // 隐藏项 id=2 主动 dismiss：立即 0ms 移除并归档，绝不进入 render_entries。
+        assert!(manager.dismiss(2));
+        assert!(manager.entry(2).is_none());
+        assert!(manager.history().get(2).is_some());
+        let rendered_ids: Vec<u64> = manager
+            .render_entries(NoticeChannel::Transient, RectAnchor::BottomRight)
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(rendered_ids, vec![4, 3]);
+
+        // 隐藏项 id=1 TTL 过期：立即 0ms 移除并归档，不触发退场动画。
+        let tick = manager.tick(Duration::from_millis(500));
+        assert_eq!(tick.dismissed_ids, vec![1]);
+        assert_eq!(tick.archived_ids, vec![1]);
+        assert!(!tick.animating);
+        assert!(manager.entry(1).is_none());
+    }
+
+    #[test]
+    fn exit_total_duration_records_starting_duration_per_dismissing_entry() {
+        let mut manager = NoticeManager::new().with_exit_duration(Duration::from_millis(240));
+        manager.push(NoticeEntry::standard_card(1, "Title", "Body"));
+
+        assert_eq!(manager.exit_duration(), Duration::from_millis(240));
+        assert_eq!(manager.exit_total_duration(1), None);
+
+        assert!(manager.dismiss(1));
+        assert_eq!(
+            manager.exit_total_duration(1),
+            Some(Duration::from_millis(240))
+        );
+        assert_eq!(
+            manager.entry(1).map(|e| e.exit_remaining),
+            Some(Duration::from_millis(240))
+        );
+
+        // 后续修改管理器默认退场时长，不得篡改已在退场中条目的起始分母。
+        manager.set_exit_duration(Duration::from_millis(120));
+        assert_eq!(manager.exit_duration(), Duration::from_millis(120));
+        assert_eq!(
+            manager.exit_total_duration(1),
+            Some(Duration::from_millis(240))
+        );
+
+        let tick = manager.tick(Duration::from_millis(240));
+        assert_eq!(tick.dismissed_ids, vec![1]);
+        assert_eq!(manager.exit_total_duration(1), None);
     }
 }
