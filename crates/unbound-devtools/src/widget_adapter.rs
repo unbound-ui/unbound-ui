@@ -30,7 +30,7 @@ use unbound_widgets::overlay::Placement;
 use unbound_widgets::primitive::glyphs as emit_glyphs;
 use unbound_widgets::scroll::{ScrollBarDesc, ScrollBarOutput, ScrollPersistence, emit_scrollbar};
 use unbound_widgets::select::{emit_select_with_glyphs, shape_and_emit_select};
-use unbound_widgets::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
+use unbound_widgets::surface_chrome::SurfaceContext;
 use unbound_widgets::tooltip::{TOOLTIP_FONT_SIZE, TOOLTIP_LINE_HEIGHT, TOOLTIP_MAX_WIDTH};
 use unbound_widgets::{
     BadgeDesc, ButtonDesc, ControlState, FocusEmit, FocusVisualSpec, MenuDesc, MenuState,
@@ -454,6 +454,7 @@ impl FocusPayload {
 pub struct DevToolsWidgetAdapter<'a, 't> {
     target: &'a mut WidgetOutput,
     text_ctx: Option<&'a mut TextCtx<'t>>,
+    surface_ctx: SurfaceContext,
 }
 
 impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
@@ -463,6 +464,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         Self {
             target,
             text_ctx: Some(text_ctx),
+            surface_ctx: SurfaceContext::default(),
         }
     }
 
@@ -472,13 +474,25 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         Self {
             target,
             text_ctx: None,
+            surface_ctx: SurfaceContext::default(),
         }
     }
 
     /// 从可选 [`TextCtx`] 构造适配器。
     #[must_use]
     pub fn new(target: &'a mut WidgetOutput, text_ctx: Option<&'a mut TextCtx<'t>>) -> Self {
-        Self { target, text_ctx }
+        Self {
+            target,
+            text_ctx,
+            surface_ctx: SurfaceContext::default(),
+        }
+    }
+
+    /// 设置当前表面材质解析上下文（响应主题模式、[`SurfaceStyle`] 与系统透明策略）。
+    #[must_use]
+    pub fn with_surface_context(mut self, surface_ctx: SurfaceContext) -> Self {
+        self.surface_ctx = surface_ctx;
+        self
     }
 
     /// 访问目标 [`WidgetOutput`] 只读引用。
@@ -567,8 +581,8 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
     }
 
     /// 将任意 `unbound-widgets` 纯发射器产出的 [`WidgetOutput`] 合流至 DevTools 目标输出，
-    /// 并可选对所有热区施加裁剪矩形 `hit_clip`；同时将声明式 [`SurfaceChrome`] 以不透明
-    /// `SurfaceStyle::Solid` 实体化为底板图元，彻底杜绝下拉菜单/浮层透底穿字；
+    /// 并可选对所有热区施加裁剪矩形 `hit_clip`；同时按适配器当前 [`SurfaceContext`]
+    /// 解析声明式 [`SurfaceChrome`]（保留标准 `SurfaceChrome::overlay` 材质响应与 `ZBand` 语义分区）；
     /// 强制提取并返回 `#[must_use]` [`FocusPayload`]（包含 `focus_emits` 与 `focus_visual`），
     /// 严禁静默丢弃焦点元数据（ADR-0087）。
     pub fn merge_output_clipped(
@@ -602,11 +616,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         let payload_base = u32::try_from(self.target.payloads.len()).unwrap_or(u32::MAX);
         let clip_base = u32::try_from(self.target.clips.len()).unwrap_or(CLIP_NONE - 1);
         let transform_base = u32::try_from(self.target.transforms.len()).unwrap_or(u32::MAX);
-        let solid_surface_ctx = SurfaceContext {
-            style: SurfaceStyle::Solid,
-            system_transparency_enabled: false,
-            ..SurfaceContext::default()
-        };
+        let surface_ctx = self.surface_ctx;
 
         let raw_min_z = child
             .primitives
@@ -618,11 +628,8 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             .unwrap_or(0);
 
         let mut materialized_surfaces = Vec::new();
-        for mut sc in child.surfaces.drain(..) {
-            if sc.role == SurfaceRole::Overlay && sc.fill_override.is_none() {
-                sc.fill_override = Some(Token::OVERLAY_BG);
-            }
-            let resolved = sc.resolve(solid_surface_ctx);
+        for sc in child.surfaces.drain(..) {
+            let resolved = sc.resolve(surface_ctx);
             for mut prim in resolved.primitives {
                 let mapped_z = map_devtools_panel_z(base_z, prim.depth_u16(), raw_min_z);
                 prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(mapped_z, prim.opacity());
@@ -741,11 +748,8 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
                     prim.clip_idx = prim.clip_idx.saturating_add(clip_base);
                 }
             }
-            if let Some(mut sc) = ov_surface {
-                if sc.role == SurfaceRole::Overlay && sc.fill_override.is_none() {
-                    sc.fill_override = Some(Token::OVERLAY_BG);
-                }
-                let resolved = sc.resolve(solid_surface_ctx);
+            if let Some(sc) = ov_surface {
+                let resolved = sc.resolve(surface_ctx);
                 let mut bg = Vec::with_capacity(resolved.primitives.len());
                 for mut prim in resolved.primitives {
                     let mapped_z = map_devtools_panel_z(overlay_z_base, prim.depth_u16(), ov_min_z);
@@ -1436,5 +1440,68 @@ mod tests {
         );
         assert!(elided.ends_with('…'));
         assert!(estimate_headless_text_width(&elided, 12.0) <= 40.0 + 0.1);
+    }
+
+    #[test]
+    fn adapter_resolves_overlay_surface_chrome_according_to_surface_context() {
+        use unbound_theme::ThemeKind;
+        use unbound_widgets::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceStyle};
+
+        let rect = Rect::new(10.0, 10.0, 160.0, 96.0);
+        for (theme, style, sys_tx, expected_token, expected_opacity) in [
+            (
+                ThemeKind::Dark,
+                SurfaceStyle::Acrylic,
+                true,
+                Token::ACRYLIC_TINT_TRANSIENT,
+                0.38_f32,
+            ),
+            (
+                ThemeKind::Light,
+                SurfaceStyle::Acrylic,
+                true,
+                Token::ACRYLIC_TINT_TRANSIENT,
+                0.08_f32,
+            ),
+            (
+                ThemeKind::Dark,
+                SurfaceStyle::Solid,
+                true,
+                Token::ACRYLIC_FALLBACK,
+                1.0_f32,
+            ),
+            (
+                ThemeKind::HighContrast,
+                SurfaceStyle::Acrylic,
+                true,
+                Token::ACRYLIC_FALLBACK,
+                1.0_f32,
+            ),
+        ] {
+            let mut child = WidgetOutput::default();
+            child.surfaces.push(
+                SurfaceChrome::overlay(rect, 10)
+                    .with_radius(8.0)
+                    .with_elevation(OverlayElevationTier::Menu),
+            );
+            let mut target = WidgetOutput::default();
+            let ctx = SurfaceContext {
+                theme,
+                style,
+                system_transparency_enabled: sys_tx,
+                ..SurfaceContext::default()
+            };
+            let _ = DevToolsWidgetAdapter::headless(&mut target)
+                .with_surface_context(ctx)
+                .merge_output(child, DEVTOOLS_PANEL_Z_BASE);
+            assert!(target.surfaces.is_empty());
+            assert!(
+                !target.primitives.is_empty(),
+                "expected resolved SurfaceChrome primitive for {theme:?}/{style:?}"
+            );
+            let bg = target.primitives[0];
+            assert_eq!(bg.fill_token_or_uv, u32::from(expected_token.raw()));
+            assert!((bg.opacity() - expected_opacity).abs() < 0.01);
+        }
     }
 }

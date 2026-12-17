@@ -6,7 +6,7 @@
 //!    - `R8_UNORM`：`linear_source == true`，`G/B/A` 通道禁用（不发射热区）；
 //!    - `R8G8B8A8_SRGB` / `R16G16B16A16_SFLOAT`：`linear_source == true`。
 //! 2. 资源图标优先级：`VramCategory::VideoSurface` 即使 `previewable == true` 也必须返回 `FluentIcon::Video`。
-//! 3. 三个 VRAM 下拉菜单（分类 / 排序 / 通道）全部经原生 `Menu` 发射，底板实体化为完全不透明 `Token::OVERLAY_BG`，
+//! 3. 三个 VRAM 下拉菜单（分类 / 排序 / 通道）全部经原生 `Menu` 发射，底板经 `SurfaceChrome::overlay` 实体化，
 //!    `output.surfaces.is_empty()`，绝不透底穿字。
 //! 4. 导出 PNG Toast 经原生 `Toast` 发射且严格锚定在右侧预览画布内，绝不越界遮挡底部属性面板或左侧资源树。
 //! 5. 列表视图 4 列自适应列宽（窄/中/宽视口零重叠、单调递增）且 4 个表头排序热区均落入 `DEBUG_LAYER`。
@@ -317,10 +317,10 @@ fn vram_dropdown_menus_are_native_opaque_overlays_with_zero_unmaterialized_surfa
             .output
             .primitives
             .iter()
-            .any(|p| p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())
+            .any(|p| p.fill_token_or_uv == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
                 && !prim_has_direct_rgba(p)
-                && (p.opacity() - 1.0).abs() < 1e-4),
-        "category dropdown must emit fully opaque Token::OVERLAY_BG background"
+                && (p.opacity() - 0.38).abs() < 0.01),
+        "category dropdown must emit SurfaceChrome::overlay background"
     );
 
     // 2. 排序下拉菜单
@@ -338,10 +338,10 @@ fn vram_dropdown_menus_are_native_opaque_overlays_with_zero_unmaterialized_surfa
             .output
             .primitives
             .iter()
-            .any(|p| p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())
+            .any(|p| p.fill_token_or_uv == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
                 && !prim_has_direct_rgba(p)
-                && (p.opacity() - 1.0).abs() < 1e-4),
-        "sort dropdown must emit fully opaque Token::OVERLAY_BG background"
+                && (p.opacity() - 0.38).abs() < 0.01),
+        "sort dropdown must emit SurfaceChrome::overlay background"
     );
 
     // 3. 通道下拉菜单（窄视口折叠为下拉）
@@ -361,10 +361,10 @@ fn vram_dropdown_menus_are_native_opaque_overlays_with_zero_unmaterialized_surfa
             .output
             .primitives
             .iter()
-            .any(|p| p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())
+            .any(|p| p.fill_token_or_uv == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
                 && !prim_has_direct_rgba(p)
-                && (p.opacity() - 1.0).abs() < 1e-4),
-        "channel dropdown must emit fully opaque Token::OVERLAY_BG background"
+                && (p.opacity() - 0.38).abs() < 0.01),
+        "channel dropdown must emit SurfaceChrome::overlay background"
     );
 }
 
@@ -399,20 +399,20 @@ fn export_png_toast_is_native_and_strictly_anchored_inside_right_preview_canvas(
     let detail_rect = emitted.layout.detail_rect;
     let tree_rect = emitted.layout.tree_rect;
 
-    // 原生 Toast 背景为完全不透明的 Token::OVERLAY_BG 表面图元（兼容 #1532 overlays 通道）
+    // 原生 Toast 背景经由 SurfaceChrome::overlay 解析（兼容 #1532 overlays 通道）
     let toast_bg = emitted
         .output
         .overlays
         .iter()
         .flat_map(|ov| ov.primitives.iter())
         .find(|p| {
-            p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())
+            p.fill_token_or_uv == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
                 && !prim_has_direct_rgba(p)
-                && (p.opacity() - 1.0).abs() < 1e-4
+                && (p.opacity() - 0.38).abs() < 0.01
                 && p.size[0] >= 80.0
                 && p.size[1] >= 24.0
         })
-        .expect("expected native Toast opaque Token::OVERLAY_BG background primitive");
+        .expect("expected native Toast SurfaceChrome::overlay background primitive");
 
     let toast_rect = Rect::new(
         toast_bg.local_pos[0],

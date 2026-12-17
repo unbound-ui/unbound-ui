@@ -22,7 +22,8 @@ use unbound_theme::Token;
 use unbound_widgets::badge::{BadgeDesc, BadgeVariant, emit_badge};
 use unbound_widgets::button::{ButtonDesc, ButtonVariant, emit_button_with_tokens};
 use unbound_widgets::ergonomics::{AlignX, AlignY, TextCtx};
-use unbound_widgets::primitive::{glyphs as emit_glyphs, outlined, surface, surface_colored};
+use unbound_widgets::primitive::{glyphs as emit_glyphs, surface, surface_colored};
+use unbound_widgets::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceContext};
 use unbound_widgets::scroll::{ScrollPersistence, ScrollState, ScrollableArea};
 use unbound_widgets::slider::{Orientation, SliderDesc, SliderTokens, emit_slider};
 use unbound_widgets::{ControlState, FocusVisualSpec, PointerPhase, WidgetOutput};
@@ -596,10 +597,20 @@ pub fn z_spacing_from_slider_x(track_rect: Rect, pointer_x: f32, fine_step: bool
     snapped.clamp(EXPLODED_Z_SPACING_MIN, EXPLODED_Z_SPACING_MAX)
 }
 
-/// 无头测试入口：使用回退文本度量发射爆炸视图顶/底双胶囊 2D 悬浮 HUD。
+/// 无头测试入口：使用回退文本度量与默认 [`SurfaceContext`] 发射爆炸视图顶/底双胶囊 2D 悬浮 HUD。
 #[must_use]
 pub fn emit_exploded_hud(host_content_vp: Rect, state: &ExplodedHudState) -> ExplodedHudOutput {
-    emit_exploded_hud_inner(host_content_vp, state, None)
+    emit_exploded_hud_inner(host_content_vp, state, None, SurfaceContext::default())
+}
+
+/// 无头/主题矩阵入口：按显式 [`SurfaceContext`] 发射爆炸视图顶/底双胶囊 2D 悬浮 HUD。
+#[must_use]
+pub fn emit_exploded_hud_with_surface_context(
+    host_content_vp: Rect,
+    state: &ExplodedHudState,
+    surface_ctx: SurfaceContext,
+) -> ExplodedHudOutput {
+    emit_exploded_hud_inner(host_content_vp, state, None, surface_ctx)
 }
 
 /// 生产主入口：直通框架 [`TextCtx`] 发射爆炸视图顶/底双胶囊 2D 悬浮 HUD。
@@ -609,7 +620,30 @@ pub fn emit_exploded_hud_with_text_ctx(
     state: &ExplodedHudState,
     text_ctx: &mut TextCtx<'_>,
 ) -> ExplodedHudOutput {
-    emit_exploded_hud_inner(host_content_vp, state, Some(text_ctx))
+    emit_exploded_hud_inner(
+        host_content_vp,
+        state,
+        Some(text_ctx),
+        SurfaceContext::default(),
+    )
+}
+
+/// 经官方 [`SurfaceChrome::overlay`] 与 [`OverlayElevationTier`] 发射 HUD 胶囊或弹出菜单外壳。
+fn emit_hud_overlay_surface(
+    out: &mut WidgetOutput,
+    node: u64,
+    rect: Rect,
+    radius: f32,
+    tier: OverlayElevationTier,
+    z: u16,
+    surface_ctx: SurfaceContext,
+) {
+    let resolved = SurfaceChrome::overlay(rect, z)
+        .with_node(node)
+        .with_radius(radius)
+        .with_elevation(tier)
+        .resolve(surface_ctx);
+    out.primitives.extend(resolved.primitives);
 }
 
 /// 将子组件局部深度平稳映射至爆炸视图 HUD 保留区间 `[EXPLODED_HUD_Z_BASE, EXPLODED_HUD_Z_MAX]`。
@@ -818,6 +852,7 @@ fn emit_exploded_hud_inner(
     host_content_vp: Rect,
     state: &ExplodedHudState,
     mut text_ctx: Option<&mut TextCtx<'_>>,
+    surface_ctx: SurfaceContext,
 ) -> ExplodedHudOutput {
     let mut out = WidgetOutput::default();
     let mut layout = ExplodedHudLayout::default();
@@ -904,16 +939,16 @@ fn emit_exploded_hud_inner(
     let top_rect = Rect::new(top_x, top_y, top_w_final, EXPLODED_HUD_TOP_HEIGHT);
     layout.top_capsule_rect = top_rect;
 
-    // 顶栏胶囊外壳（纯色语义 Token + 圆角胶囊边框）与防穿透底热区。
-    out.primitives.push(outlined(
+    // 顶栏胶囊外壳（官方 SurfaceChrome::overlay + Island 档海拔阴影）与防穿透底热区。
+    emit_hud_overlay_surface(
+        &mut out,
+        ExplodedHudControl::TopCapsuleBg.key(),
         top_rect,
         16.0,
-        Token::SURFACE_RAISED,
-        Token::OUTLINE_STRONG,
-        1.0,
-        16.0,
+        OverlayElevationTier::Island,
         EXPLODED_HUD_Z_BASE,
-    ));
+        surface_ctx,
+    );
     out.sub_hits.push(HitRegion::new(
         ExplodedHudControl::TopCapsuleBg.key(),
         DEBUG_LAYER,
@@ -1220,15 +1255,15 @@ fn emit_exploded_hud_inner(
     let bottom_rect = Rect::new(bottom_x, bottom_y, bottom_w, EXPLODED_HUD_BOTTOM_HEIGHT);
     layout.bottom_capsule_rect = bottom_rect;
 
-    out.primitives.push(outlined(
+    emit_hud_overlay_surface(
+        &mut out,
+        ExplodedHudControl::BottomCapsuleBg.key(),
         bottom_rect,
         14.0,
-        Token::SURFACE_RAISED,
-        Token::OUTLINE_STRONG,
-        1.0,
-        14.0,
+        OverlayElevationTier::Island,
         EXPLODED_HUD_Z_BASE + 10,
-    ));
+        surface_ctx,
+    );
     out.sub_hits.push(HitRegion::new(
         ExplodedHudControl::BottomCapsuleBg.key(),
         DEBUG_LAYER,
@@ -1409,6 +1444,7 @@ fn emit_exploded_hud_inner(
             host_content_vp,
             filter_btn_rect,
             state,
+            surface_ctx,
         );
         layout.filter_menu_rect = Some(menu_rect);
     }
@@ -1424,6 +1460,7 @@ fn emit_exploded_hud_inner(
             host_content_vp,
             overflow_btn_rect,
             state,
+            surface_ctx,
         );
         layout.overflow_menu_rect = Some(menu_rect);
     }
@@ -1445,6 +1482,7 @@ fn emit_filter_popup_menu(
     host_content_vp: Rect,
     anchor_btn: Rect,
     state: &ExplodedHudState,
+    surface_ctx: SurfaceContext,
 ) -> Rect {
     let header_h = 20.0;
     let fixed_rows = 6usize;
@@ -1468,15 +1506,15 @@ fn emit_filter_popup_menu(
     let menu_rect = Rect::new(menu_x, menu_y, menu_w, menu_h);
 
     let z_menu = EXPLODED_HUD_Z_BASE + 20;
-    out.primitives.push(outlined(
+    emit_hud_overlay_surface(
+        out,
+        ExplodedHudControl::FilterMenuBg.key(),
         menu_rect,
         8.0,
-        Token::SURFACE_RAISED,
-        Token::OUTLINE_STRONG,
-        1.0,
-        8.0,
+        OverlayElevationTier::Menu,
         z_menu,
-    ));
+        surface_ctx,
+    );
     out.sub_hits.push(HitRegion::new(
         ExplodedHudControl::FilterMenuBg.key(),
         DEBUG_LAYER,
@@ -1812,6 +1850,7 @@ fn emit_overflow_popup_menu(
     host_content_vp: Rect,
     anchor_btn: Rect,
     state: &ExplodedHudState,
+    surface_ctx: SurfaceContext,
 ) -> Rect {
     let row_count = 6usize;
     let content_h = (row_count as f32) * HUD_MENU_ROW_H + HUD_MENU_PAD * 2.0;
@@ -1830,15 +1869,15 @@ fn emit_overflow_popup_menu(
     let menu_rect = Rect::new(menu_x, menu_y, menu_w, menu_h);
 
     let z_menu = EXPLODED_HUD_Z_BASE + 35;
-    out.primitives.push(outlined(
+    emit_hud_overlay_surface(
+        out,
+        ExplodedHudControl::OverflowMenuBg.key(),
         menu_rect,
         8.0,
-        Token::SURFACE_RAISED,
-        Token::OUTLINE_STRONG,
-        1.0,
-        8.0,
+        OverlayElevationTier::Menu,
         z_menu,
-    ));
+        surface_ctx,
+    );
     out.sub_hits.push(HitRegion::new(
         ExplodedHudControl::OverflowMenuBg.key(),
         DEBUG_LAYER,
