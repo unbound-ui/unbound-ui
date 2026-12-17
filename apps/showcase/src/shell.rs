@@ -2519,6 +2519,15 @@ impl GalleryApp {
             self.state.sandbox.tab_hover_preview_card_node.set(None);
             self.state
                 .sandbox
+                .tab_hover_preview_capture_target
+                .set(None);
+            self.state.sandbox.tab_hover_preview_hovered_key.set(None);
+            self.state
+                .sandbox
+                .tab_hover_preview_media
+                .set(unbound_widgets::TabPreviewMedia::MetadataFallback);
+            self.state
+                .sandbox
                 .tab_hover_preview_targets
                 .borrow_mut()
                 .clear();
@@ -2583,6 +2592,76 @@ impl GalleryApp {
     pub fn is_tab_view_active(&self) -> bool {
         self.state.active_page == PageId::Components
             && self.state.active_component == Some(WidgetCatalogId::TabView)
+    }
+
+    /// 同步 `TabView` 演示页的托管实时悬停预览目标与 L1 热快照媒体（ADR-0133）。
+    ///
+    /// 由宿主渲染前钩子调用，将 `navigation.rs` 声明的活跃内容区 ROI 下发给 `AppRuntime`，
+    /// 并实时解析当前悬停标签对应的 L1 托管热快照（缺失或 `Pending` 时平滑退化 L3）。
+    pub fn sync_tab_hover_preview_with_runtime(
+        runtime: &mut unbound_app::AppRuntime<crate::runtime_app::ShowcaseWindowApp>,
+    ) -> unbound_app::DirtyFlags {
+        let (target, hovered_key, prev_media) = match runtime.application() {
+            crate::runtime_app::ShowcaseWindowApp::Gallery(app) if app.is_tab_view_active() => {
+                let hovered_key = if app.state.sandbox.tab_hover_preview_enabled.get() {
+                    app.state
+                        .sandbox
+                        .tab_hover_preview
+                        .borrow()
+                        .active_tab()
+                        .and_then(|(_, tab_id)| {
+                            app.state
+                                .sandbox
+                                .tab_view_tabs
+                                .get(tab_id as usize)
+                                .map(|title| {
+                                    crate::pages::components::navigation::tab_hover_preview_cache_key(
+                                        title.as_str(),
+                                    )
+                                })
+                        })
+                } else {
+                    None
+                };
+                let target = app
+                    .state
+                    .sandbox
+                    .tab_hover_preview_capture_target
+                    .get()
+                    .map(|mut t| {
+                        t.hovering_active_tab = hovered_key == Some(t.active_key);
+                        t
+                    });
+                (
+                    target,
+                    hovered_key,
+                    app.state.sandbox.tab_hover_preview_media.get(),
+                )
+            }
+            _ => {
+                runtime.set_active_preview_capture_target(None);
+                return unbound_app::DirtyFlags::NONE;
+            }
+        };
+        runtime.set_active_preview_capture_target(target);
+        let next_media = if let Some(key) = hovered_key {
+            let resolved = runtime.resolve_preview_source(key, None);
+            unbound_app::resolve_tab_preview_media(resolved, runtime.asset_hub())
+        } else {
+            unbound_widgets::TabPreviewMedia::MetadataFallback
+        };
+        if let crate::runtime_app::ShowcaseWindowApp::Gallery(app) = runtime.application_mut() {
+            app.state
+                .sandbox
+                .tab_hover_preview_hovered_key
+                .set(hovered_key);
+            app.state.sandbox.tab_hover_preview_media.set(next_media);
+            if next_media != prev_media {
+                app.state.bump();
+                return unbound_app::DirtyFlags::PAINT;
+            }
+        }
+        unbound_app::DirtyFlags::NONE
     }
 
     /// 当前是否正处于 `CustomViewport` 组件详情页。

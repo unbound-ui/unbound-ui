@@ -819,13 +819,7 @@ impl<A: Application> OffscreenTestHarness<A> {
             } else {
                 report.diff.ranges()
             };
-            if let Some(pool) = self.runtime.snapshot_cache_pool() {
-                pool.flush_retired_to_renderer(&mut renderer);
-            }
-            let pending_roi_ticket = self.runtime.take_pending_post_frame_roi_capture();
-            if let Some(ticket) = pending_roi_ticket {
-                renderer.request_post_frame_roi_capture(ticket.request);
-            }
+            let pending_roi_ticket = self.runtime.prepare_post_frame_roi_capture(&mut renderer);
             let (scene_data, render_captures) = self.runtime.scene_and_render_captures_mut();
             let scene = crate::scene_upload_with_canvas_camera(
                 scene_data,

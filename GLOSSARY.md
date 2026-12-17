@@ -1859,7 +1859,15 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 位于 `unbound-input`（`PointerConfig` / `PointerState` / `Router`）与 `unbound-app`（`AppRuntime::pointer_down` 前置统一闸门、`AppContext`、`unbound-settings::PromptsAndBehaviorSettings` 及门面 `unbound-ui`）的框架级左键防微动连击机制，默认严格关闭（`0ms`）且全程零磁盘 I/O（`ADR-0062`）。仅作用于 `PointerButton::Left`（右/中/侧键与滚轮完全豁免），严格基于单调事件时间戳 `now: f64` 判定并以最近一次**有效非拖拽左键释放**为锚点（拖拽结束不写锚点）；冷却窗口内拦截新左键按下并成对吞噬对应释放（零孤儿 `Up`/`Click`/`DoubleClick`），绝不刷新 `last_click_time` 与 `click_count`，且在 `overlays` 轻关闭与 `ShortcutEngine` 鼠标快捷键之前统一拦截，`cancel()` 与 `reset_click_sequence()` 同步自愈。
 *避免使用*：将框架默认值设为非零（会破坏 `dt = 0` 无头测试与控制面注入）、把冷却扩展至右键/中键/侧键、或仅在业务层事后丢弃 `Click` 而不拦截前置浮层关闭与快捷键
 
-## 主帧后 ROI GPU Blit 悬停预览与托管快照缓存池（ADR-0133 / Spec #1901）
+## 主帧后 ROI GPU Blit 悬停预览与托管快照缓存池（ADR-0133 / Spec #1901 / #2006）
+
+**预浮层 ROI 捕获（Pre-Overlay ROI Capture）**：
+在主帧内容层（`z < max_z_cutoff`，默认 `1000`）及其对应 `BackdropComposite` 提交之后、`z >= max_z_cutoff` 浮层/弹窗/菜单与预览卡片提交之前执行的主帧 ROI GPU Blit 捕获；配合内容层轻量修订指纹与尾帧保底调度，既杜绝浮层进入自身预览形成画中画残影，也避免重绑预览纹理引发自激重捕。
+*避免使用*：在所有浮层绘制完成后整帧截屏充当悬停预览、或在内容静止时反复盲目重捕
+
+**围栏退役快照回收池（Recycled Snapshot Pool）**：
+与 `DeferredDestroyQueue` 围栏退役机制协同的固定预算同尺寸快照纹理回收池（配合持久可复用两步降采样中间缓冲），用于在悬停预览高频实时更新时实现稳态零新增 GPU 纹理分配，并在 `purge_all()`、显存压力归零、`DeviceLost` 或窗口 Resize 时同步于 1 帧内彻底归零释放。
+*避免使用*：每次实时刷新都重新分配并销毁 GPU 纹理、或绕过围栏直接复用仍在飞的纹理
 
 **主帧后 ROI GPU Blit 快照（Post-Frame ROI GPU Blit Snapshot）**：
 在主帧最终合成 Color Attachment 提交后，按目标内容区 ROI 直接执行 GPU-to-GPU 线性降采样 Blit（物理尺寸硬封顶 `<= 512×320`，`> 2×` 缩放自动两步线性降采样）生成的 `SharedSnapshotTexture`；全程零二次布局、零 `app.view()` 重入、零 CPU 像素回读，天然覆盖 `Canvas`、`CustomViewport` 与滚动态，并由 `AssetHub` 全局透传 `IMAGE_FLAG_LINEAR_SOURCE` 消除硬件 sRGB 二次伽马压暗。

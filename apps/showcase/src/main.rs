@@ -2047,6 +2047,7 @@ fn run_gallery(options: GalleryOptions) {
             }
             other => Err(format!("unknown showcase extension `{other}`")),
         });
+    let preview_snapshot_pool = unbound_app::SnapshotCachePool::with_defaults();
     let mw_config = MultiWindowConfig::new(primary_config)
         .with_control_plane_config(
             unbound_app::control_plane::ControlPlaneConfig::default().with_app_name("showcase"),
@@ -2057,12 +2058,13 @@ fn run_gallery(options: GalleryOptions) {
                 if initialized_windows.insert(window_id) {
                     // 物理隔离运行时字形缓存到高位图集层（8..），避免与展厅/独立演示自持字形缓存（0..8）冲突。
                     runtime.set_glyph_base_layer(8);
+                    runtime.attach_snapshot_cache_pool(preview_snapshot_pool.clone());
                     let backend_name = runtime.tray_host().backend_name().to_owned();
                     if let ShowcaseWindowApp::Gallery(app) = runtime.application_mut() {
                         app.state.tray.backend_name = backend_name;
                     }
                 }
-                DirtyFlags::NONE
+                GalleryApp::sync_tab_hover_preview_with_runtime(runtime)
             },
         );
 

@@ -429,14 +429,15 @@ pub use settings::{
 };
 pub use snapshot_cache_pool::{
     ActiveCaptureInput, ActivePreviewCaptureConfig, ActivePreviewCaptureScheduler,
-    CaptureScheduleDecision, CaptureSkipReason, DEFAULT_ACTIVE_HOVER_OR_PLAYBACK_MIN_INTERVAL_MS,
-    DEFAULT_ACTIVE_STABLE_DELAY_MS, DEFAULT_DIRTY_CAPTURE_MIN_INTERVAL_MS,
-    DEFAULT_SNAPSHOT_POOL_MAX_BYTES, MAX_SNAPSHOT_POOL_SLOTS, MemoryPressureBudgetCallback,
-    PostFrameRoiCaptureTicket, PreviewCaptureGate, ResolvedPreviewTexture, ResolvedSnapshotHandle,
-    SNAPSHOT_BYTES_PER_PIXEL, SnapshotCacheHit, SnapshotCacheKey, SnapshotCachePool,
-    SnapshotCachePoolConfig, SnapshotCachePoolStats, SnapshotEntryStatus, SnapshotEnvironment,
-    SnapshotInsertOutcome, WindowSnapshotPoolBinding, WindowSnapshotSyncReport,
-    dpi_scale_to_bucket, resolve_tab_preview_media, viewport_to_bucket,
+    ActivePreviewCaptureTarget, CaptureScheduleDecision, CaptureSkipReason,
+    DEFAULT_ACTIVE_HOVER_OR_PLAYBACK_MIN_INTERVAL_MS, DEFAULT_ACTIVE_STABLE_DELAY_MS,
+    DEFAULT_DIRTY_CAPTURE_MIN_INTERVAL_MS, DEFAULT_SNAPSHOT_POOL_MAX_BYTES,
+    MAX_SNAPSHOT_POOL_SLOTS, MemoryPressureBudgetCallback, PostFrameRoiCaptureTicket,
+    PreviewCaptureGate, ResolvedPreviewTexture, ResolvedSnapshotHandle, SNAPSHOT_BYTES_PER_PIXEL,
+    SnapshotCacheHit, SnapshotCacheKey, SnapshotCachePool, SnapshotCachePoolConfig,
+    SnapshotCachePoolStats, SnapshotEntryStatus, SnapshotEnvironment, SnapshotInsertOutcome,
+    WindowSnapshotPoolBinding, WindowSnapshotSyncReport, dpi_scale_to_bucket,
+    resolve_tab_preview_media, viewport_to_bucket,
 };
 pub use startup_trace::{
     ARG_EXIT_AFTER_FIRST_PRESENT, ARG_STARTUP_TRACE, ENV_EXIT_AFTER_FIRST_PRESENT,
@@ -2350,7 +2351,7 @@ pub struct PresentShortCircuitInput {
     pub has_gpu_resource_or_atlas_ops: bool,
     /// 当前是否处于延迟显窗/延迟隐窗或启动画面覆盖态。
     pub has_pending_window_transition_or_splash: bool,
-    /// 当前是否存在待执行的 GPU 渲染帧捕获请求。
+    /// 当前是否存在待执行的 GPU 渲染帧捕获或主帧后 ROI 捕获请求。
     pub has_pending_render_capture: bool,
 }
 
@@ -17817,6 +17818,14 @@ impl<'a, A: Application> BeforeRenderContext<'a, A> {
         self.runtime.request_post_frame_roi_capture(ticket);
         true
     }
+
+    /// 设置或清除运行时托管实时悬停预览的声明式捕获目标（ADR-0133）。
+    pub fn set_active_preview_capture_target(
+        &mut self,
+        target: Option<ActivePreviewCaptureTarget>,
+    ) {
+        self.runtime.set_active_preview_capture_target(target);
+    }
 }
 
 pub struct AppRuntime<A: Application> {
@@ -17875,6 +17884,25 @@ pub struct AppRuntime<A: Application> {
     asset_hub: AssetHub,
     /// 可选挂接的进程级跨窗共享托管快照缓存池窗口绑定器（ADR-0133）。
     snapshot_cache_pool: Option<WindowSnapshotPoolBinding>,
+    /// 内置托管激活态实时 ROI Blit 捕获调度器（ADR-0133）。
+    active_preview_scheduler: ActivePreviewCaptureScheduler,
+    /// 当前声明式实时悬停预览捕获目标（`None` 时零检测零唤醒）。
+    active_preview_capture_target: Option<ActivePreviewCaptureTarget>,
+    /// 自定义视口 Pass 调度/尺寸变更单调代次（纳入内容层轻量修订指纹）。
+    active_preview_custom_viewport_epoch: u64,
+    /// 快照环境主题世代号（主题或表面材质上下文变化时递增）。
+    snapshot_theme_generation: u64,
+    /// 上一次观测到的窗口逻辑视口分桶（用于自动检测 Resize 并清空回收池）。
+    snapshot_last_viewport_bucket: Option<(u32, u32)>,
+    /// 上一次观测到的窗口 DPI 分桶（用于自动检测 DPI 变化）。
+    snapshot_last_dpi_bucket: Option<u32>,
+    /// 上一次观测到的快照池 `purge_epoch`（用于单帧联动清空渲染器回收池）。
+    snapshot_pool_last_observed_purge_epoch: u64,
+    /// 上一次观测到的快照池有效显存预算（归零时单帧联动清空渲染器回收池）。
+    snapshot_pool_last_observed_effective_budget: usize,
+    /// 本帧在 `maintain_snapshot_cache_pool_before_present` 中检测到 `purge_all()` 或预算归零时，
+    /// 抑制本帧自动 ROI 捕获回灌的标志（在 `prepare_post_frame_roi_capture` 或短路分支中消费清除）。
+    snapshot_pool_suppress_auto_capture_this_frame: bool,
     /// 本帧待向渲染器排入的主帧后 ROI Blit 捕获票据。
     pending_post_frame_roi_capture: Option<PostFrameRoiCaptureTicket>,
     /// 未挂接托管快照池时暂存的最近一次主帧后 ROI Blit 捕获产物。
@@ -18348,6 +18376,15 @@ impl<A: Application> AppRuntime<A> {
             icon_atlas: unbound_icons::IconAtlas::new(),
             asset_hub: AssetHub::new(),
             snapshot_cache_pool: None,
+            active_preview_scheduler: ActivePreviewCaptureScheduler::default(),
+            active_preview_capture_target: None,
+            active_preview_custom_viewport_epoch: 0,
+            snapshot_theme_generation: 1,
+            snapshot_last_viewport_bucket: None,
+            snapshot_last_dpi_bucket: None,
+            snapshot_pool_last_observed_purge_epoch: 0,
+            snapshot_pool_last_observed_effective_budget: DEFAULT_SNAPSHOT_POOL_MAX_BYTES,
+            snapshot_pool_suppress_auto_capture_this_frame: false,
             pending_post_frame_roi_capture: None,
             completed_post_frame_roi_capture: None,
             pending: Vec::new(),
@@ -20314,6 +20351,9 @@ impl<A: Application> AppRuntime<A> {
             .borrow()
             .loading_discrete_wake;
         let icon_motion_discrete_wake = self.icon_motions.next_discrete_wake_in();
+        let preview_capture_wake = self
+            .active_preview_scheduler
+            .next_wake_in(self.time * 1000.0);
         [
             timer_wake,
             auto_scroll_wake,
@@ -20325,6 +20365,7 @@ impl<A: Application> AppRuntime<A> {
             discrete_anim_wake,
             loading_discrete_wake,
             icon_motion_discrete_wake,
+            preview_capture_wake,
         ]
         .into_iter()
         .flatten()
@@ -20976,11 +21017,22 @@ impl<A: Application> AppRuntime<A> {
         if let Some(mut old) = self.snapshot_cache_pool.take() {
             old.release_all(&mut self.asset_hub);
         }
+        self.snapshot_pool_last_observed_purge_epoch = pool.purge_epoch();
+        self.snapshot_pool_last_observed_effective_budget = pool.effective_max_bytes();
+        self.snapshot_last_viewport_bucket = Some(viewport_to_bucket([
+            self.full_viewport.x,
+            self.full_viewport.y,
+        ]));
+        self.snapshot_last_dpi_bucket = Some(dpi_scale_to_bucket(self.ctx.effective_scale()));
+        self.active_preview_scheduler.reset();
         self.snapshot_cache_pool = Some(WindowSnapshotPoolBinding::new(pool));
     }
 
     /// 解除当前窗口的托管 [`SnapshotCachePool`] 挂接并释放本窗已绑定的全部快照槽位。
     pub fn detach_snapshot_cache_pool(&mut self) {
+        self.active_preview_scheduler.reset();
+        self.active_preview_capture_target = None;
+        self.pending_post_frame_roi_capture = None;
         if let Some(mut old) = self.snapshot_cache_pool.take() {
             old.release_all(&mut self.asset_hub);
         }
@@ -20990,6 +21042,50 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub fn snapshot_cache_pool(&self) -> Option<&SnapshotCachePool> {
         self.snapshot_cache_pool.as_ref().map(|b| b.pool())
+    }
+
+    /// 设置或清除运行时内置托管实时悬停预览的声明式捕获目标（ADR-0133）。
+    ///
+    /// 传入 `Some(target)` 后，宿主每帧自动执行内容层轻量修订指纹计算、调度评估、
+    /// `next_deadline_ms()` 尾帧定时唤醒、预浮层 ROI Blit 与 `commit_capture` 闭环；
+    /// 传入 `None` 时立即停表并清空待补捕尾帧。
+    pub fn set_active_preview_capture_target(
+        &mut self,
+        target: Option<ActivePreviewCaptureTarget>,
+    ) {
+        if target.is_none() {
+            self.active_preview_scheduler.clear_pending_trailing();
+            self.pending_post_frame_roi_capture = None;
+        }
+        self.active_preview_capture_target = target;
+    }
+
+    /// 返回当前已登记的声明式实时悬停预览捕获目标。
+    #[must_use]
+    pub const fn active_preview_capture_target(&self) -> Option<ActivePreviewCaptureTarget> {
+        self.active_preview_capture_target
+    }
+
+    /// 只读访问内置托管 [`ActivePreviewCaptureScheduler`]。
+    #[must_use]
+    pub const fn active_preview_capture_scheduler(&self) -> &ActivePreviewCaptureScheduler {
+        &self.active_preview_scheduler
+    }
+
+    /// 可变访问内置托管 [`ActivePreviewCaptureScheduler`]。
+    pub fn active_preview_capture_scheduler_mut(&mut self) -> &mut ActivePreviewCaptureScheduler {
+        &mut self.active_preview_scheduler
+    }
+
+    /// 更新内置托管 [`ActivePreviewCaptureScheduler`] 的节流与实时捕获配置。
+    pub fn set_active_preview_capture_config(&mut self, config: ActivePreviewCaptureConfig) {
+        self.active_preview_scheduler.set_config(config);
+    }
+
+    /// 返回内置实时悬停预览调度器下一次尾帧补捕的绝对单调时间戳（毫秒）；静止停表时为 `None`。
+    #[must_use]
+    pub const fn active_preview_next_deadline_ms(&self) -> Option<f64> {
+        self.active_preview_scheduler.next_deadline_ms()
     }
 
     /// 将本窗口已绑定的快照句柄与共享 [`SnapshotCachePool`] 同步（释放已淘汰/清零槽位、原位覆写更新槽位）。
@@ -21034,14 +21130,453 @@ impl<A: Application> AppRuntime<A> {
         self.pending_post_frame_roi_capture = None;
     }
 
-    /// 取出本帧待由宿主提交给渲染器的主帧后 ROI Blit 捕获票据。
-    pub(crate) fn take_pending_post_frame_roi_capture(
-        &mut self,
-    ) -> Option<PostFrameRoiCaptureTicket> {
-        self.pending_post_frame_roi_capture.take()
+    /// 计算「与目标 ROI 相交且 `z < max_z_cutoff` 的内容层轻量修订指纹」（ADR-0133）。
+    ///
+    /// 覆盖 `Canvas`、`Flow` 图元、内容层毛玻璃背板、`CustomViewport` 与视频帧上传，
+    /// 并与可选显式 `content_revision` 合并；严格排除 `z >= cutoff` 浮层变化、辅助表索引漂移
+    /// 与 `sync_snapshot_cache_pool` 重绑引起的纯 `PAINT` 重绘，杜绝自激重捕循环。
+    #[must_use]
+    pub fn compute_active_preview_content_revision(
+        &self,
+        target: &ActivePreviewCaptureTarget,
+    ) -> u64 {
+        #[inline]
+        fn fnv1a_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+            for &b in bytes {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0000_0100_0000_01B3);
+            }
+            h
+        }
+        #[inline]
+        fn fnv1a_u32(h: u64, v: u32) -> u64 {
+            fnv1a_bytes(h, &v.to_le_bytes())
+        }
+        #[inline]
+        fn fnv1a_u64(h: u64, v: u64) -> u64 {
+            fnv1a_bytes(h, &v.to_le_bytes())
+        }
+        #[inline]
+        fn fnv1a_f32(h: u64, v: f32) -> u64 {
+            // 归一化 -0.0 到 +0.0，避免浮点符号零抖动误触脏检测。
+            let bits = if v == 0.0 { 0u32 } else { v.to_bits() };
+            fnv1a_u32(h, bits)
+        }
+        #[inline]
+        fn hash_transform(mut h: u64, t: &unbound_gpu::data::GpuTransform) -> u64 {
+            for v in t.linear {
+                h = fnv1a_f32(h, v);
+            }
+            for v in t.translation {
+                h = fnv1a_f32(h, v);
+            }
+            h = fnv1a_f32(h, t.scale_hint);
+            fnv1a_u32(h, t.flags)
+        }
+        #[inline]
+        fn hash_clip(mut h: u64, c: &unbound_gpu::data::GpuClipNode) -> u64 {
+            for v in c.aabb_clip {
+                h = fnv1a_f32(h, v);
+            }
+            for v in c.rounded_clip_0 {
+                h = fnv1a_f32(h, v);
+            }
+            for v in c.rounded_clip_1 {
+                h = fnv1a_f32(h, v);
+            }
+            for v in c.radii_0 {
+                h = fnv1a_u32(h, u32::from(v));
+            }
+            for v in c.radii_1 {
+                h = fnv1a_u32(h, u32::from(v));
+            }
+            for v in c.corner_n {
+                h = fnv1a_f32(h, v);
+            }
+            h
+        }
+        #[inline]
+        fn hash_payload(mut h: u64, p: &unbound_gpu::data::GpuPayload) -> u64 {
+            for v in p.p0 {
+                h = fnv1a_f32(h, v);
+            }
+            for v in p.p1 {
+                h = fnv1a_f32(h, v);
+            }
+            for v in p.p2 {
+                h = fnv1a_f32(h, v);
+            }
+            h = fnv1a_f32(h, p.line_width);
+            h = fnv1a_u32(h, p.extra);
+            fnv1a_u32(h, p.flags)
+        }
+        #[inline]
+        fn hash_primitive_resolved(
+            mut h: u64,
+            prim: &GpuPrimitiveInstance,
+            transforms: &[GpuTransform],
+            clips: &[GpuClipNode],
+            payloads: &[GpuPayload],
+        ) -> u64 {
+            h = fnv1a_u32(h, prim.chunk_id[0] as u32);
+            h = fnv1a_u32(h, prim.chunk_id[1] as u32);
+            h = fnv1a_f32(h, prim.local_pos[0]);
+            h = fnv1a_f32(h, prim.local_pos[1]);
+            h = fnv1a_f32(h, prim.size[0]);
+            h = fnv1a_f32(h, prim.size[1]);
+            for r in prim.corner_radii {
+                h = fnv1a_u32(h, u32::from(r));
+            }
+            h = fnv1a_u32(h, u32::from(prim.border_width));
+            h = fnv1a_u32(h, u32::from(prim.shadow_blur));
+            h = fnv1a_u32(h, prim.fill_token_or_uv);
+            h = fnv1a_u32(h, prim.border_token_or_tex);
+            h = fnv1a_u32(h, prim.prim_type_and_flags);
+            h = fnv1a_u32(h, prim.z_and_opacity);
+            h = fnv1a_u32(
+                h,
+                prim.transform_idx & unbound_gpu::data::TRANSFORM_ANIMATED_BIT,
+            );
+            let t_idx = (prim.transform_idx & unbound_gpu::data::TRANSFORM_INDEX_MASK) as usize;
+            let resolved_t = transforms
+                .get(t_idx)
+                .copied()
+                .unwrap_or(GpuTransform::IDENTITY);
+            h = hash_transform(h, &resolved_t);
+            if prim.clip_idx != unbound_gpu::data::CLIP_NONE
+                && let Some(c) = clips.get(prim.clip_idx as usize)
+            {
+                h = fnv1a_u32(h, 1);
+                h = hash_clip(h, c);
+            } else {
+                h = fnv1a_u32(h, 0);
+            }
+            if prim.extra_payload_idx > 0
+                && let Some(p) = payloads.get(prim.extra_payload_idx as usize)
+            {
+                h = fnv1a_u32(h, 1);
+                h = hash_payload(h, p);
+            } else {
+                h = fnv1a_u32(h, 0);
+            }
+            h
+        }
+
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let [rx, ry, rw, rh] = target.roi_logical;
+        let rx2 = rx + rw;
+        let ry2 = ry + rh;
+
+        // 0. 合并可选显式 content_revision。
+        if let Some(explicit_rev) = target.content_revision {
+            h = fnv1a_u32(h, 0xE1);
+            h = fnv1a_u64(h, explicit_rev);
+        }
+
+        let prims = &self.collector.primitives;
+        let transforms = &self.collector.transforms;
+        let clips = &self.collector.clips;
+        let payloads = &self.collector.payloads;
+        let canvas_count = (self.collector.canvas_primitive_count as usize).min(prims.len());
+
+        // 1. CanvasPass 内容图元及画布相机（恒位于 UI 浮层之下）。
+        h = fnv1a_u64(h, canvas_count as u64);
+        if canvas_count > 0 {
+            if let Some(cam) = self.resolved_canvas_gpu_camera() {
+                h = fnv1a_u32(h, cam.chunk[0] as u32);
+                h = fnv1a_u32(h, cam.chunk[1] as u32);
+                h = fnv1a_f32(h, cam.local[0]);
+                h = fnv1a_f32(h, cam.local[1]);
+                h = fnv1a_f32(h, cam.zoom);
+            }
+            for prim in &prims[..canvas_count] {
+                h = hash_primitive_resolved(h, prim, transforms, clips, payloads);
+            }
+        }
+
+        // 2. UiPass 内容层图元：严格筛选 z < max_z_cutoff 且与 ROI 相交。
+        let mut matched_ui = 0u64;
+        for prim in &prims[canvas_count..] {
+            let z = (prim.z_and_opacity >> 16) as u16;
+            if target.max_z_cutoff.is_some_and(|cutoff| z >= cutoff) {
+                continue;
+            }
+            let x0 = prim.chunk_id[0] as f32 * 4096.0 + prim.local_pos[0];
+            let y0 = prim.chunk_id[1] as f32 * 4096.0 + prim.local_pos[1];
+            let x1 = x0 + prim.size[0];
+            let y1 = y0 + prim.size[1];
+            let t_idx = (prim.transform_idx & unbound_gpu::data::TRANSFORM_INDEX_MASK) as usize;
+            let (min_x, min_y, max_x, max_y) = match transforms.get(t_idx) {
+                Some(t) if !t.is_identity() => {
+                    let m = t.to_affine();
+                    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)];
+                    let mut lo_x = f32::INFINITY;
+                    let mut lo_y = f32::INFINITY;
+                    let mut hi_x = f32::NEG_INFINITY;
+                    let mut hi_y = f32::NEG_INFINITY;
+                    for (cx, cy) in corners {
+                        let tx = m.m00 * cx + m.m01 * cy + m.tx;
+                        let ty = m.m10 * cx + m.m11 * cy + m.ty;
+                        lo_x = lo_x.min(tx);
+                        lo_y = lo_y.min(ty);
+                        hi_x = hi_x.max(tx);
+                        hi_y = hi_y.max(ty);
+                    }
+                    (lo_x, lo_y, hi_x, hi_y)
+                }
+                _ => (x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)),
+            };
+            let pad = if prim.shadow_blur != 0 {
+                64.0
+            } else if prim.border_width != 0 {
+                8.0
+            } else {
+                0.0
+            };
+            if max_x + pad <= rx || min_x - pad >= rx2 || max_y + pad <= ry || min_y - pad >= ry2 {
+                continue;
+            }
+            matched_ui = matched_ui.wrapping_add(1);
+            h = hash_primitive_resolved(h, prim, transforms, clips, payloads);
+        }
+        h = fnv1a_u64(h, matched_ui);
+
+        // 3. 内容层毛玻璃背板（严格排除 z >= cutoff 的浮层背板）。
+        let mut matched_backdrops = 0u64;
+        for b in &self.backdrops {
+            if target.max_z_cutoff.is_some_and(|cutoff| b.z >= cutoff) {
+                continue;
+            }
+            let bx0 = b.rect.origin.x;
+            let by0 = b.rect.origin.y;
+            let bx1 = bx0 + b.rect.size.x;
+            let by1 = by0 + b.rect.size.y;
+            if bx1 <= rx || bx0 >= rx2 || by1 <= ry || by0 >= ry2 {
+                continue;
+            }
+            matched_backdrops = matched_backdrops.wrapping_add(1);
+            h = fnv1a_u32(h, u32::from(b.z));
+            h = fnv1a_f32(h, bx0);
+            h = fnv1a_f32(h, by0);
+            h = fnv1a_f32(h, b.rect.size.x);
+            h = fnv1a_f32(h, b.rect.size.y);
+            h = fnv1a_f32(h, b.blur);
+            for v in b.corner_radii {
+                h = fnv1a_f32(h, v);
+            }
+            if let Some(tint) = b.tint_color {
+                h = fnv1a_u32(h, 1);
+                for v in tint {
+                    h = fnv1a_f32(h, v);
+                }
+            } else {
+                h = fnv1a_u32(h, 0);
+            }
+            h = fnv1a_f32(h, b.opacity);
+        }
+        h = fnv1a_u64(h, matched_backdrops);
+
+        // 4. CustomViewport 内容层与视频帧上传计数。
+        let mut matched_viewports = 0u64;
+        for entry in &self.custom_viewport_last_entries {
+            let vx0 = entry.logical_rect.origin.x;
+            let vy0 = entry.logical_rect.origin.y;
+            let vx1 = vx0 + entry.logical_rect.size.x;
+            let vy1 = vy0 + entry.logical_rect.size.y;
+            if vx1 <= rx || vx0 >= rx2 || vy1 <= ry || vy0 >= ry2 {
+                continue;
+            }
+            matched_viewports = matched_viewports.wrapping_add(1);
+            h = fnv1a_u64(h, entry.viewport_id.0);
+            h = fnv1a_f32(h, vx0);
+            h = fnv1a_f32(h, vy0);
+            h = fnv1a_f32(h, entry.logical_rect.size.x);
+            h = fnv1a_f32(h, entry.logical_rect.size.y);
+            if let Some((pw, ph)) = entry.physical_size {
+                h = fnv1a_u32(h, pw);
+                h = fnv1a_u32(h, ph);
+            }
+            h = fnv1a_f32(h, entry.render_scale);
+        }
+        if matched_viewports > 0 {
+            h = fnv1a_u64(h, matched_viewports);
+            h = fnv1a_u64(h, self.active_preview_custom_viewport_epoch);
+        }
+
+        let video_metrics = self.asset_hub.video_surface_metrics();
+        if video_metrics.active_surfaces > 0 {
+            h = fnv1a_u64(h, video_metrics.frame_upload_count);
+        }
+
+        h
     }
 
-    /// 宿主在主帧渲染提交并取得 ROI Blit 结果后调用：若挂接了 [`SnapshotCachePool`] 则自动入池，
+    /// 在相同帧短路门控之前独立执行快照池退役队列刷新与 `purge_all()` / 预算归零联动（ADR-0133）。
+    ///
+    /// 即使本帧因 `SceneDiff::Identical` 短路跳过 Swapchain 呈现，空闲窗口调用 `purge_all()`
+    /// 或将预算动态归零时也能在 1 帧内将渲染器回收池与持久 `mid_tex` Scratch 显存归零。
+    pub fn maintain_snapshot_cache_pool_before_present(
+        &mut self,
+        renderer: &mut unbound_gpu::Renderer,
+    ) {
+        let Some(pool) = self.snapshot_cache_pool.as_ref().map(|b| b.pool().clone()) else {
+            return;
+        };
+        pool.flush_retired_to_renderer(renderer);
+
+        let vp_logical = [self.full_viewport.x, self.full_viewport.y];
+        let vp_bucket = viewport_to_bucket(vp_logical);
+        if self
+            .snapshot_last_viewport_bucket
+            .is_some_and(|prev| prev != vp_bucket)
+        {
+            let _ = pool.on_viewport_resized(vp_logical);
+            renderer.purge_snapshot_recycle_pool();
+        }
+        self.snapshot_last_viewport_bucket = Some(vp_bucket);
+
+        let dpi_scale = self.ctx.effective_scale();
+        let dpi_bucket = dpi_scale_to_bucket(dpi_scale);
+        if self
+            .snapshot_last_dpi_bucket
+            .is_some_and(|prev| prev != dpi_bucket)
+        {
+            let _ = pool.on_dpi_changed(dpi_scale);
+        }
+        self.snapshot_last_dpi_bucket = Some(dpi_bucket);
+
+        let purge_epoch = pool.purge_epoch();
+        if purge_epoch != self.snapshot_pool_last_observed_purge_epoch {
+            self.snapshot_pool_last_observed_purge_epoch = purge_epoch;
+            renderer.purge_snapshot_recycle_pool();
+            self.active_preview_scheduler.clear_pending_trailing();
+            self.snapshot_pool_suppress_auto_capture_this_frame = true;
+        }
+
+        let effective_budget = pool.effective_max_bytes();
+        if effective_budget == 0 {
+            self.snapshot_pool_suppress_auto_capture_this_frame = true;
+            if self.snapshot_pool_last_observed_effective_budget != 0
+                || renderer.snapshot_recycle_and_scratch_bytes() > 0
+            {
+                renderer.purge_snapshot_recycle_pool();
+            }
+        }
+        self.snapshot_pool_last_observed_effective_budget = effective_budget;
+    }
+
+    /// 清除本帧在短路跳过渲染时未消费的自动捕获抑制标记。
+    #[inline]
+    pub(crate) fn clear_snapshot_pool_suppress_auto_capture_this_frame(&mut self) {
+        self.snapshot_pool_suppress_auto_capture_this_frame = false;
+    }
+
+    /// 查询当前帧是否存在待执行的主帧后 ROI 捕获工作（手动请求、到期尾帧或缺失/`Stale`/变更条目）。
+    ///
+    /// 宿主必须将此结果纳入 [`should_short_circuit_identical_present`]，防止静态收敛帧上的
+    /// 尾帧补捕或手动 ROI 捕获被短路跳过并导致 `trailing_deadline_ms` 持续空转唤醒。
+    #[must_use]
+    pub fn has_pending_post_frame_roi_capture_work(&self) -> bool {
+        if self.pending_post_frame_roi_capture.is_some() {
+            return true;
+        }
+        if self.snapshot_pool_suppress_auto_capture_this_frame {
+            return false;
+        }
+        let (Some(target), Some(binding)) = (
+            self.active_preview_capture_target,
+            self.snapshot_cache_pool.as_ref(),
+        ) else {
+            return false;
+        };
+        let pool = binding.pool();
+        if pool.is_recovering_from_device_lost()
+            || !pool.is_capture_allowed(target.active_key)
+            || pool.effective_max_bytes() == 0
+            || pool.max_slots() == 0
+            || !target.roi_logical.iter().all(|v| v.is_finite())
+            || target.roi_logical[2] < 1.0
+            || target.roi_logical[3] < 1.0
+        {
+            return false;
+        }
+        let now_ms = self.time * 1000.0;
+        if let Some(deadline_ms) = self.active_preview_scheduler.next_deadline_ms() {
+            return now_ms >= deadline_ms;
+        }
+        match pool.entry_status_and_revision(target.active_key) {
+            None | Some((SnapshotEntryStatus::Stale, _)) => true,
+            Some((SnapshotEntryStatus::Fresh, cached_rev)) => {
+                target.active_playback
+                    || cached_rev != self.compute_active_preview_content_revision(&target)
+            }
+        }
+    }
+
+    /// 判断某快照键提交新纹理后，当前窗口是否需要请求一次纯 `PAINT` 重绘以刷新悬停预览卡片。
+    ///
+    /// 仅当当前窗口正在悬停该激活页或本窗 `WindowSnapshotPoolBinding` 已绑定该键时返回 `true`；
+    /// 该重绘仅触发纹理重绑，不改变内容层指纹，因此不会引起自激重捕循环。
+    #[must_use]
+    pub fn should_request_redraw_after_snapshot_commit(&self, key: SnapshotCacheKey) -> bool {
+        if self
+            .active_preview_capture_target
+            .is_some_and(|target| target.active_key == key && target.hovering_active_tab)
+        {
+            return true;
+        }
+        self.snapshot_cache_pool
+            .as_ref()
+            .is_some_and(|binding| binding.has_bound_key(key))
+    }
+
+    /// 宿主渲染提交前统一执行快照池退役刷新、回收池归零联动与托管实时调度评估（ADR-0133）。
+    pub(crate) fn prepare_post_frame_roi_capture(
+        &mut self,
+        renderer: &mut unbound_gpu::Renderer,
+    ) -> Option<PostFrameRoiCaptureTicket> {
+        self.maintain_snapshot_cache_pool_before_present(renderer);
+        let suppress_auto_capture_this_frame =
+            core::mem::take(&mut self.snapshot_pool_suppress_auto_capture_this_frame);
+        let pool_opt = self.snapshot_cache_pool.as_ref().map(|b| b.pool().clone());
+
+        let ticket = if let Some(manual) = self.pending_post_frame_roi_capture.take() {
+            Some(manual)
+        } else if suppress_auto_capture_this_frame {
+            None
+        } else if let (Some(target), Some(pool)) =
+            (self.active_preview_capture_target, pool_opt.as_ref())
+        {
+            let content_revision = self.compute_active_preview_content_revision(&target);
+            let input = ActiveCaptureInput {
+                active_key: target.active_key,
+                content_revision,
+                roi_logical: target.roi_logical,
+                viewport_logical: [self.full_viewport.x, self.full_viewport.y],
+                dpi_scale: self.ctx.effective_scale(),
+                theme_generation: self.snapshot_theme_generation,
+                hovering_active_tab: target.hovering_active_tab,
+                active_playback: target.active_playback,
+                now_ms: self.time * 1000.0,
+                max_target_size: target.max_target_size,
+                max_z_cutoff: target.max_z_cutoff,
+            };
+            match self.active_preview_scheduler.evaluate(pool, input) {
+                CaptureScheduleDecision::Capture(ticket) => Some(ticket),
+                CaptureScheduleDecision::Skip(_) => None,
+            }
+        } else {
+            None
+        };
+
+        if let Some(ticket) = ticket {
+            renderer.request_post_frame_roi_capture(ticket.request);
+        }
+        ticket
+    }
+
+    /// 宿主在主帧渲染提交并取得 ROI Blit 结果后调用：若挂接了 [`SnapshotCachePool`] 则经由
+    /// 内置 [`ActivePreviewCaptureScheduler::commit_capture`] 统一入池并更新节流时间戳与尾帧状态，
     /// 否则暂存供上层通过 [`Self::take_completed_post_frame_roi_capture`] 读取。
     pub(crate) fn finish_post_frame_roi_capture(
         &mut self,
@@ -21050,23 +21585,11 @@ impl<A: Application> AppRuntime<A> {
         renderer: &mut unbound_gpu::Renderer,
     ) -> Option<SnapshotInsertOutcome> {
         if let Some(binding) = self.snapshot_cache_pool.as_ref() {
-            let pool = binding.pool();
-            if ticket.env.device_epoch != pool.device_epoch() {
-                // 旧设备已销毁，直接丢弃旧设备纹理而不送入新设备渲染器延迟销毁队列。
-                return Some(SnapshotInsertOutcome::RejectedStaleDevice);
-            }
-            if ticket.purge_epoch != pool.purge_epoch() {
-                // 同设备发生 purge_all() 时本帧 Blit 命令仍在 GPU 队列在飞，
-                // 必须经 `DeferredDestroyQueue` 按 `frames_in_flight` 延迟销毁。
-                renderer.retire_shared_snapshot_texture(result.texture);
-                return Some(SnapshotInsertOutcome::RejectedStaleDevice);
-            }
-            let outcome = pool.insert_or_overwrite(
-                ticket.key,
-                result.texture,
-                ticket.content_revision,
-                ticket.env,
-            );
+            let pool = binding.pool().clone();
+            let now_ms = self.time * 1000.0;
+            let outcome = self
+                .active_preview_scheduler
+                .commit_capture(&pool, ticket, result, now_ms);
             pool.flush_retired_to_renderer(renderer);
             return Some(outcome);
         }
@@ -21087,12 +21610,14 @@ impl<A: Application> AppRuntime<A> {
         self.completed_post_frame_roi_capture.take()
     }
 
-    /// 在 GPU `DeviceLost` 发生时通知已挂接的快照池与本窗绑定器清空旧设备纹理并进入恢复期。
+    /// 在 GPU `DeviceLost` 发生时通知已挂接的快照池、内置调度器与本窗绑定器清空旧设备纹理并进入恢复期。
     pub(crate) fn on_snapshot_pool_device_lost(&mut self) {
         self.pending_post_frame_roi_capture = None;
         self.completed_post_frame_roi_capture = None;
+        self.active_preview_scheduler.reset();
         if let Some(binding) = self.snapshot_cache_pool.as_mut() {
             binding.on_device_lost();
+            self.snapshot_pool_last_observed_purge_epoch = binding.pool().purge_epoch();
         }
     }
 
@@ -25854,6 +26379,12 @@ impl<A: Application> AppRuntime<A> {
         let current_surface_context = self.ctx.surface_context();
         if current_surface_context != self.applied_surface_context {
             self.applied_surface_context = current_surface_context;
+            self.snapshot_theme_generation = self.snapshot_theme_generation.wrapping_add(1).max(1);
+            if let Some(binding) = self.snapshot_cache_pool.as_ref() {
+                let _ = binding
+                    .pool()
+                    .on_theme_changed(self.snapshot_theme_generation);
+            }
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::ALL;
         }
@@ -25959,6 +26490,10 @@ impl<A: Application> AppRuntime<A> {
             let active_custom_viewports = custom_viewports.len();
             let viewport_pass_dispatches =
                 core::mem::take(&mut self.custom_viewport_pending_dispatches);
+            if viewport_resize_count > 0 || viewport_pass_dispatches > 0 {
+                self.active_preview_custom_viewport_epoch =
+                    self.active_preview_custom_viewport_epoch.wrapping_add(1);
+            }
             if self.asset_hub.finish_bc7_frame_lru() {
                 self.dirty = self.dirty.merge(DirtyFlags::PAINT);
                 self.only_builtin_anim_dirty = false;
@@ -27539,6 +28074,10 @@ impl<A: Application> AppRuntime<A> {
         let viewport_pass_dispatches =
             core::mem::take(&mut self.custom_viewport_pending_dispatches);
         let viewport_resize_count = core::mem::take(&mut self.custom_viewport_frame_resize_count);
+        if viewport_resize_count > 0 || viewport_pass_dispatches > 0 {
+            self.active_preview_custom_viewport_epoch =
+                self.active_preview_custom_viewport_epoch.wrapping_add(1);
+        }
         if self.asset_hub.finish_bc7_frame_lru() {
             self.dirty = self.dirty.merge(DirtyFlags::PAINT);
             self.only_builtin_anim_dirty = false;
@@ -27713,6 +28252,10 @@ impl<A: Application> AppRuntime<A> {
         let viewport_pass_dispatches =
             core::mem::take(&mut self.custom_viewport_pending_dispatches);
         let viewport_resize_count = core::mem::take(&mut self.custom_viewport_frame_resize_count);
+        if viewport_resize_count > 0 || viewport_pass_dispatches > 0 {
+            self.active_preview_custom_viewport_epoch =
+                self.active_preview_custom_viewport_epoch.wrapping_add(1);
+        }
         if self.asset_hub.finish_bc7_frame_lru() {
             self.dirty = self.dirty.merge(DirtyFlags::PAINT);
             self.only_builtin_anim_dirty = false;

@@ -334,14 +334,15 @@ pub use unbound_app::idle_auto_hide::{
 };
 pub use unbound_app::{
     ActiveCaptureInput, ActivePreviewCaptureConfig, ActivePreviewCaptureScheduler,
-    CaptureScheduleDecision, CaptureSkipReason, DEFAULT_ACTIVE_HOVER_OR_PLAYBACK_MIN_INTERVAL_MS,
-    DEFAULT_ACTIVE_STABLE_DELAY_MS, DEFAULT_DIRTY_CAPTURE_MIN_INTERVAL_MS,
-    DEFAULT_SNAPSHOT_POOL_MAX_BYTES, MAX_SNAPSHOT_POOL_SLOTS, MemoryPressureBudgetCallback,
-    PostFrameRoiCaptureTicket, PreviewCaptureGate, ResolvedPreviewTexture, ResolvedSnapshotHandle,
-    SNAPSHOT_BYTES_PER_PIXEL, SnapshotCacheHit, SnapshotCacheKey, SnapshotCachePool,
-    SnapshotCachePoolConfig, SnapshotCachePoolStats, SnapshotEntryStatus, SnapshotEnvironment,
-    SnapshotInsertOutcome, StaticSdrPreviewSlot, WindowSnapshotPoolBinding,
-    WindowSnapshotSyncReport, dpi_scale_to_bucket, resolve_tab_preview_media, viewport_to_bucket,
+    ActivePreviewCaptureTarget, CaptureScheduleDecision, CaptureSkipReason,
+    DEFAULT_ACTIVE_HOVER_OR_PLAYBACK_MIN_INTERVAL_MS, DEFAULT_ACTIVE_STABLE_DELAY_MS,
+    DEFAULT_DIRTY_CAPTURE_MIN_INTERVAL_MS, DEFAULT_SNAPSHOT_POOL_MAX_BYTES,
+    MAX_SNAPSHOT_POOL_SLOTS, MemoryPressureBudgetCallback, PostFrameRoiCaptureTicket,
+    PreviewCaptureGate, ResolvedPreviewTexture, ResolvedSnapshotHandle, SNAPSHOT_BYTES_PER_PIXEL,
+    SnapshotCacheHit, SnapshotCacheKey, SnapshotCachePool, SnapshotCachePoolConfig,
+    SnapshotCachePoolStats, SnapshotEntryStatus, SnapshotEnvironment, SnapshotInsertOutcome,
+    StaticSdrPreviewSlot, WindowSnapshotPoolBinding, WindowSnapshotSyncReport, dpi_scale_to_bucket,
+    resolve_tab_preview_media, viewport_to_bucket,
 };
 pub use unbound_app::{
     ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,

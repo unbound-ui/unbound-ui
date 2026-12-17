@@ -8573,6 +8573,13 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 }
             }
         }
+        if device_lost_origin.is_none()
+            && let Some(renderer) = ctx.renderer.as_mut()
+        {
+            ctx.runtime
+                .maintain_snapshot_cache_pool_before_present(renderer);
+        }
+        let mut committed_snapshot_key: Option<crate::SnapshotCacheKey> = None;
         let short_circuit_present =
             crate::should_short_circuit_identical_present(crate::PresentShortCircuitInput {
                 diff_identical: matches!(report.diff, crate::SceneDiff::Identical),
@@ -8587,7 +8594,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 has_pending_window_transition_or_splash: ctx.deferred_reveal.is_pending()
                     || ctx.deferred_hide.is_pending()
                     || ctx.splash.is_some(),
-                has_pending_render_capture: ctx.runtime.render_captures().is_armed(),
+                has_pending_render_capture: ctx.runtime.render_captures().is_armed()
+                    || ctx.runtime.has_pending_post_frame_roi_capture_work(),
             });
         if !short_circuit_present
             && let Some(renderer) = device_lost_origin
@@ -8772,13 +8780,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             Vec::new()
                         };
                         ctx.runtime.sync_renderer_exploded_view(renderer);
-                        if let Some(pool) = ctx.runtime.snapshot_cache_pool() {
-                            pool.flush_retired_to_renderer(renderer);
-                        }
-                        let pending_roi_ticket = ctx.runtime.take_pending_post_frame_roi_capture();
-                        if let Some(ticket) = pending_roi_ticket {
-                            renderer.request_post_frame_roi_capture(ticket.request);
-                        }
+                        let pending_roi_ticket =
+                            ctx.runtime.prepare_post_frame_roi_capture(renderer);
                         let (scene_data, render_captures) =
                             ctx.runtime.scene_and_render_captures_mut();
                         let capture_node_spans = if capture_armed {
@@ -8895,10 +8898,26 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             Ok((_, dmg)) => {
                                 if let Some(ticket) = pending_roi_ticket
                                     && let Some(roi_result) = renderer.take_post_frame_roi_capture()
+                                    && matches!(
+                                        ctx.runtime.finish_post_frame_roi_capture(
+                                            ticket, roi_result, renderer,
+                                        ),
+                                        Some(
+                                            crate::SnapshotInsertOutcome::Inserted { .. }
+                                                | crate::SnapshotInsertOutcome::OverwrittenInPlace { .. }
+                                        )
+                                    )
                                 {
-                                    let _ = ctx.runtime.finish_post_frame_roi_capture(
-                                        ticket, roi_result, renderer,
-                                    );
+                                    committed_snapshot_key = Some(ticket.key);
+                                    if ctx
+                                        .runtime
+                                        .should_request_redraw_after_snapshot_commit(ticket.key)
+                                    {
+                                        let redraw_now = Instant::now();
+                                        ctx.pacer.request_frame(redraw_now);
+                                        state.pacer.request_frame(redraw_now);
+                                        window.request_redraw();
+                                    }
                                 }
                                 present_damage = dmg;
                                 ctx.frame_dropped = false;
@@ -9092,6 +9111,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
         } else if short_circuit_present {
             let skipped_at = Instant::now();
+            ctx.runtime
+                .clear_snapshot_pool_suppress_auto_capture_this_frame();
             ctx.pacer.on_skipped_present(skipped_at);
             state.pacer.on_skipped_present(skipped_at);
             ctx.runtime
@@ -9206,6 +9227,25 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             self.geometries_dirty = true;
         }
 
+        if let Some(committed_key) = committed_snapshot_key {
+            let redraw_now = Instant::now();
+            let mut woke_peer = false;
+            for slot in self.registry.iter_mut() {
+                if slot.id != id
+                    && slot
+                        .context
+                        .runtime
+                        .should_request_redraw_after_snapshot_commit(committed_key)
+                {
+                    slot.context.runtime.invalidate_paint();
+                    slot.context.pacer.request_frame(redraw_now);
+                    woke_peer = true;
+                }
+            }
+            if woke_peer && let Some(waker) = &self.waker {
+                waker();
+            }
+        }
         let _ = self.sync_all_window_geometries_to_runtimes_if_dirty();
         self.flush_floating_live_sync(id, window);
 

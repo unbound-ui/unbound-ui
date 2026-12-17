@@ -10,6 +10,7 @@
 //! 4. `DragProxy` 离屏快照链路（`rasterize_primitives_offscreen` 与 `rasterize_primitives_offscreen_supersampled`，
 //!    含 `is_using_scratch()` 生效场景）输出经 `IMAGE_FLAG_LINEAR_SOURCE` 采样回读误差 `|ΔRGB| <= 2/255`。
 
+use unbound_gpu::damage::DamageRect;
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, ExternalTextureFilter, GpuPayload, GpuPrimitiveInstance, GpuTransform,
     ImageChannelMask, PassLayer, PrimFlags, PrimType, SubElement,
@@ -17,7 +18,8 @@ use unbound_gpu::data::{
 use unbound_gpu::device::{gpu_test_guard, test_device};
 use unbound_gpu::frame::{BackdropRequest, Camera, Renderer, SceneUpload};
 use unbound_gpu::snapshot::{
-    MAX_PREVIEW_SNAPSHOT_HEIGHT, MAX_PREVIEW_SNAPSHOT_WIDTH, PostFrameRoiCaptureRequest,
+    DEFAULT_PRE_OVERLAY_Z_CUTOFF, MAX_PREVIEW_SNAPSHOT_HEIGHT, MAX_PREVIEW_SNAPSHOT_WIDTH,
+    MAX_RECYCLED_SNAPSHOT_BYTES, MAX_RECYCLED_SNAPSHOT_COUNT, PostFrameRoiCaptureRequest,
     SnapshotFeather,
 };
 use unbound_math::Color;
@@ -715,6 +717,427 @@ fn request_post_frame_roi_capture_retires_unconsumed_texture_via_deferred_queue(
         renderer.retired_snapshot_count(),
         0,
         "DeferredDestroyQueue must drain retired textures after frames_in_flight"
+    );
+
+    renderer.destroy();
+}
+
+/// 场景 6（#2007 AC2）：预浮层 Z 切分隔离像素断言。
+///
+/// 同帧绘制 `Flow` 内容色块 A（`CALIB_BLUE`）、覆盖 ROI 中心的 `Modal (z=50000)`（`CALIB_CORAL`）
+/// 与带 `BackdropRequest(split_z=1000)` 的 `WindowOverlay (z=1000)`，覆盖 `is_using_scratch() ∈ {false, true}`：
+/// 1. 默认 `max_z_cutoff = Some(1000)` 下 ROI 中心与内容 A 误差 `|ΔRGB| <= 2/255`（零弹窗与浮层毛玻璃背板污染）；
+/// 2. 主帧呈现目标中心仍完整包含弹窗像素 `CALIB_CORAL`（误差 `|ΔRGB| <= 2/255`）；
+/// 3. 反证 `with_max_z_cutoff(None)` 全帧模式会捕获弹窗像素 `CALIB_CORAL`，确证截断真实生效。
+#[test]
+fn roi_blit_pre_overlay_z_cutoff_isolates_modal_and_overlay_backdrop() {
+    let _guard = gpu_test_guard();
+    let width = 320u32;
+    let height = 240u32;
+    let mut generation = 100u64;
+
+    for &use_scratch in &[false, true] {
+        let Some(mut renderer) = create_renderer_with_lut(width, height) else {
+            eprintln!("[skip] no Vulkan device available");
+            return;
+        };
+
+        // Flow 内容层（z < 1000）：整页铺满蓝色标定色块 A；
+        // WindowOverlay（z = 1000）与 Modal（z = 50000）覆盖 ROI 中心。
+        let prims = [
+            solid_rect(0.0, 0.0, width as f32, height as f32, TOKEN_BLUE, 10),
+            solid_rect(60.0, 40.0, 200.0, 160.0, TOKEN_DARK_GRAY, 1_000),
+            solid_rect(80.0, 60.0, 160.0, 120.0, TOKEN_CORAL, 50_000),
+        ];
+        let transforms = [GpuTransform::IDENTITY];
+        let backdrops = if use_scratch {
+            vec![BackdropRequest {
+                rect: [60.0, 40.0, 200.0, 160.0],
+                radius: 16.0,
+                corner_radii: [8.0; 4],
+                layer_key_prefix: (PassLayer::Overlay as u64) << 56,
+                split_z: DEFAULT_PRE_OVERLAY_Z_CUTOFF,
+                tint_color: [0.95, 0.95, 0.95, 0.85],
+                luminosity_opacity: 0.90,
+                noise_opacity: 0.0,
+                saturation: 1.0,
+                corner_n: unbound_math::corner::CORNER_N_ROUND,
+                fade_opacity: 1.0,
+            }]
+        } else {
+            Vec::new()
+        };
+
+        let scene = SceneUpload {
+            primitives: &prims,
+            transforms: &transforms,
+            clips: &[],
+            payloads: &[],
+            generation,
+            camera: Camera::ui((width as f32, height as f32), 1.0),
+            key_prefix: (PassLayer::Ui as u64) << 56,
+            dirty_ranges: &[],
+            aux_changed: true,
+            backdrops: &backdrops,
+            canvas_camera: None,
+            canvas_primitive_count: 0,
+        };
+        generation += 1;
+
+        // 1. 默认预浮层截断（max_z_cutoff = Some(1000)）捕获整页 ROI
+        let req = PostFrameRoiCaptureRequest::from_physical_rect([0, 0, width, height], 1.0);
+        assert_eq!(req.max_z_cutoff, Some(DEFAULT_PRE_OVERLAY_Z_CUTOFF));
+        renderer.request_post_frame_roi_capture(req);
+        renderer.render(&scene).expect("render pre-overlay frame");
+
+        // 主帧呈现目标中心必须仍然包含 Modal 珊瑚红像素
+        let main_pixels = renderer.read_pixels().expect("readback main frame");
+        let tag = format!("pre-overlay scratch={use_scratch}");
+        assert_rgb_within(
+            read_rgba_at(&main_pixels, width, width / 2, height / 2),
+            CALIB_CORAL,
+            2,
+            &format!("{tag} main frame center must retain Modal"),
+        );
+
+        // ROI 捕获纹理中心必须只包含 Flow 蓝色内容 A，零弹窗与浮层毛玻璃背板污染
+        let captured = renderer
+            .take_post_frame_roi_capture()
+            .expect("pre-overlay ROI capture must succeed");
+        let sampled = sample_snapshot_via_uber(
+            &mut renderer,
+            &captured.texture,
+            width as f32,
+            height as f32,
+            1.0,
+            true,
+            generation,
+        );
+        generation += 1;
+        assert_rgb_within(
+            read_rgba_at(&sampled, width, width / 2, height / 2),
+            CALIB_BLUE,
+            2,
+            &format!("{tag} ROI center must isolate Modal and WindowOverlay backdrop"),
+        );
+        renderer.retire_shared_snapshot_texture(captured.texture);
+
+        // 2. 反证检查：显式 `with_max_z_cutoff(None)` 全帧模式必须捕获到 Modal 像素
+        let full_scene = SceneUpload {
+            generation,
+            ..scene
+        };
+        generation += 1;
+        renderer.request_post_frame_roi_capture(
+            PostFrameRoiCaptureRequest::from_physical_rect([0, 0, width, height], 1.0)
+                .with_max_z_cutoff(None),
+        );
+        renderer
+            .render(&full_scene)
+            .expect("render full-frame ROI capture");
+        let full_captured = renderer
+            .take_post_frame_roi_capture()
+            .expect("full-frame ROI capture must succeed");
+        let full_sampled = sample_snapshot_via_uber(
+            &mut renderer,
+            &full_captured.texture,
+            width as f32,
+            height as f32,
+            1.0,
+            true,
+            generation,
+        );
+        generation += 1;
+        assert_rgb_within(
+            read_rgba_at(&full_sampled, width, width / 2, height / 2),
+            CALIB_CORAL,
+            2,
+            &format!("{tag} full-frame (max_z_cutoff=None) must include Modal"),
+        );
+        renderer.retire_shared_snapshot_texture(full_captured.texture);
+        renderer.destroy();
+    }
+}
+
+/// 场景 7（#2007 AC3）：连续 20 帧同尺寸两步 ROI Blit 稳态零分配、回收池复用与 1 帧归零断言。
+#[test]
+fn roi_blit_steady_state_zero_alloc_recycle_pool_and_one_frame_purge() {
+    let _guard = gpu_test_guard();
+    let width = 1600u32;
+    let height = 1000u32;
+    let Some(mut renderer) = create_renderer_with_lut(width, height) else {
+        eprintln!("[skip] no Vulkan device available");
+        return;
+    };
+
+    let frames_in_flight = renderer.gpu.frames_in_flight() as u64;
+    let warmup_budget = frames_in_flight + 2;
+    let transforms = [GpuTransform::IDENTITY];
+    let mut held_texture = None;
+    let mut alloc_after_warmup = 0u64;
+
+    for frame in 0u64..20 {
+        let color_token = if frame % 2 == 0 {
+            TOKEN_BLUE
+        } else {
+            TOKEN_DARK_GRAY
+        };
+        let prims = [solid_rect(
+            0.0,
+            0.0,
+            width as f32,
+            height as f32,
+            color_token,
+            1,
+        )];
+        let scene = SceneUpload {
+            primitives: &prims,
+            transforms: &transforms,
+            clips: &[],
+            payloads: &[],
+            generation: frame + 1,
+            camera: Camera::ui((width as f32, height as f32), 1.0),
+            key_prefix: (PassLayer::Ui as u64) << 56,
+            dirty_ranges: &[],
+            aux_changed: true,
+            backdrops: &[],
+            canvas_camera: None,
+            canvas_primitive_count: 0,
+        };
+        renderer.request_post_frame_roi_capture(PostFrameRoiCaptureRequest::from_physical_rect(
+            [0, 0, width, height],
+            1.0,
+        ));
+        renderer.render(&scene).expect("render two-step ROI frame");
+        let captured = renderer
+            .take_post_frame_roi_capture()
+            .expect("two-step ROI capture result");
+        assert!(captured.used_two_step_blit);
+        assert_eq!(
+            captured.texture.physical_size(),
+            (MAX_PREVIEW_SNAPSHOT_WIDTH, MAX_PREVIEW_SNAPSHOT_HEIGHT)
+        );
+        if let Some(prev) = held_texture.replace(captured.texture) {
+            renderer.retire_shared_snapshot_texture(prev);
+        }
+        assert!(renderer.snapshot_recycle_pool_len() <= MAX_RECYCLED_SNAPSHOT_COUNT);
+        assert!(renderer.snapshot_recycle_pool_bytes() <= MAX_RECYCLED_SNAPSHOT_BYTES);
+
+        if frame == warmup_budget {
+            alloc_after_warmup = renderer.snapshot_gpu_alloc_count();
+            assert!(
+                alloc_after_warmup <= warmup_budget,
+                "warmup allocations {alloc_after_warmup} exceeded frames_in_flight+2 ({warmup_budget})"
+            );
+        }
+    }
+
+    // 稳态阶段（热身之后）新增 GPU 分配必须严格为 0，且回收池命中 >= 15 次
+    let final_allocs = renderer.snapshot_gpu_alloc_count();
+    let final_hits = renderer.snapshot_recycle_hit_count();
+    assert_eq!(
+        final_allocs, alloc_after_warmup,
+        "steady-state frames must perform zero new vkAllocateMemory calls (warmup={alloc_after_warmup}, final={final_allocs})"
+    );
+    assert!(
+        final_hits >= 15,
+        "expected >= 15 recycle pool hits across 20 steady-state frames, got {final_hits}"
+    );
+    assert!(renderer.snapshot_mid_scratch_bytes() > 0);
+    let ledger_before_purge = renderer.memory_ledger(0);
+    assert!(
+        ledger_before_purge.external_texture_bytes >= renderer.snapshot_recycle_and_scratch_bytes(),
+        "GpuMemoryLedger must account for recycled snapshot pool and persistent mid_tex scratch"
+    );
+
+    // 模拟 purge_all()：退役当前持有纹理并清空回收池与持久 mid_tex，推进 1 帧后双双归零
+    if let Some(last) = held_texture.take() {
+        renderer.retire_shared_snapshot_texture(last);
+    }
+    renderer.purge_snapshot_recycle_pool();
+    assert_eq!(renderer.snapshot_recycle_pool_bytes(), 0);
+    assert_eq!(renderer.snapshot_mid_scratch_bytes(), 0);
+
+    let idle_prims = [solid_rect(
+        0.0,
+        0.0,
+        width as f32,
+        height as f32,
+        TOKEN_BG_DARK,
+        1,
+    )];
+    let idle_scene = SceneUpload {
+        primitives: &idle_prims,
+        transforms: &transforms,
+        clips: &[],
+        payloads: &[],
+        generation: 100,
+        camera: Camera::ui((width as f32, height as f32), 1.0),
+        key_prefix: (PassLayer::Ui as u64) << 56,
+        dirty_ranges: &[],
+        aux_changed: true,
+        backdrops: &[],
+        canvas_camera: None,
+        canvas_primitive_count: 0,
+    };
+    renderer
+        .render(&idle_scene)
+        .expect("advance 1 frame after purge_snapshot_recycle_pool");
+    assert_eq!(
+        renderer.snapshot_recycle_pool_bytes(),
+        0,
+        "recycled snapshot pool bytes must stay zero 1 frame after purge"
+    );
+    assert_eq!(
+        renderer.snapshot_mid_scratch_bytes(),
+        0,
+        "persistent mid_tex scratch bytes must stay zero 1 frame after purge"
+    );
+    assert_eq!(
+        renderer.memory_ledger(0).external_texture_bytes,
+        0,
+        "GpuMemoryLedger external_texture_bytes must drop to zero after purge"
+    );
+
+    renderer.destroy();
+}
+
+/// 场景 8（#2007 AC4）：`PartialRedraw` 防残影守卫断言。
+///
+/// 在 `wsi_preserves_contents = true` 的离屏保留目标上，先渲染含中心 Modal 的帧 1，
+/// 再以不覆盖中心 Modal 的局部脏区 `damage_rect` 请求预浮层 ROI 捕获：
+/// 1. 守卫必须强制本帧回退全帧重绘（`!last_frame_partial_redraw()`），避免残留帧 1 浮层像素；
+/// 2. 捕获的预浮层 ROI 中心严格等于 Flow 内容 A（`|ΔRGB| <= 2/255`），无任何旧弹窗残影；
+/// 3. 下一非捕获增量帧恢复局部重绘快路径（`last_frame_partial_redraw() == true`）。
+#[test]
+fn roi_blit_partial_redraw_guard_prevents_stale_overlay_ghosting() {
+    let _guard = gpu_test_guard();
+    let width = 320u32;
+    let height = 240u32;
+    let Some(mut renderer) = create_renderer_with_lut(width, height) else {
+        eprintln!("[skip] no Vulkan device available");
+        return;
+    };
+
+    let transforms = [GpuTransform::IDENTITY];
+
+    // 帧 1：渲染 Flow 蓝色背景 + 覆盖中心的 Modal 珊瑚红（无 ROI 捕获）。
+    let prims_with_modal = [
+        solid_rect(0.0, 0.0, width as f32, height as f32, TOKEN_BLUE, 10),
+        solid_rect(80.0, 60.0, 160.0, 120.0, TOKEN_CORAL, 50_000),
+    ];
+    let scene1 = SceneUpload {
+        primitives: &prims_with_modal,
+        transforms: &transforms,
+        clips: &[],
+        payloads: &[],
+        generation: 1,
+        camera: Camera::ui((width as f32, height as f32), 1.0),
+        key_prefix: (PassLayer::Ui as u64) << 56,
+        dirty_ranges: &[],
+        aux_changed: true,
+        backdrops: &[],
+        canvas_camera: None,
+        canvas_primitive_count: 0,
+    };
+    renderer
+        .render_with_damage(&scene1, None)
+        .expect("render frame 1 with modal");
+    let frame1_pixels = renderer.read_pixels().expect("readback frame 1");
+    assert_rgb_within(
+        read_rgba_at(&frame1_pixels, width, width / 2, height / 2),
+        CALIB_CORAL,
+        2,
+        "frame 1 must contain modal at center",
+    );
+
+    // 帧 2：提交仅覆盖左上角 [0, 0, 32, 32] 的局部脏区并预约预浮层 ROI 捕获；
+    // 若未命中 PartialRedrawGuards 全帧回退，中心区域将残留帧 1 的 Modal 像素。
+    let small_damage = DamageRect::from_xywh(0, 0, 32, 32);
+    let scene2 = SceneUpload {
+        primitives: &prims_with_modal,
+        transforms: &transforms,
+        clips: &[],
+        payloads: &[],
+        generation: 1,
+        camera: Camera::ui((width as f32, height as f32), 1.0),
+        key_prefix: (PassLayer::Ui as u64) << 56,
+        dirty_ranges: &[],
+        aux_changed: false,
+        backdrops: &[],
+        canvas_camera: None,
+        canvas_primitive_count: 0,
+    };
+    renderer.request_post_frame_roi_capture(PostFrameRoiCaptureRequest::from_physical_rect(
+        [0, 0, width, height],
+        1.0,
+    ));
+    renderer
+        .render_with_damage(&scene2, Some(small_damage))
+        .expect("render frame 2 with pre-overlay ROI capture");
+    assert!(
+        !renderer.last_frame_partial_redraw(),
+        "pre-overlay ROI capture must force full-frame fallback in PartialRedrawGuards"
+    );
+
+    let captured = renderer
+        .take_post_frame_roi_capture()
+        .expect("frame 2 ROI capture result");
+    let sampled = sample_snapshot_via_uber(
+        &mut renderer,
+        &captured.texture,
+        width as f32,
+        height as f32,
+        1.0,
+        true,
+        2,
+    );
+    assert_rgb_within(
+        read_rgba_at(&sampled, width, width / 2, height / 2),
+        CALIB_BLUE,
+        2,
+        "frame 2 pre-overlay ROI center must have zero stale modal ghosting",
+    );
+    renderer.retire_shared_snapshot_texture(captured.texture);
+
+    // 帧 3 & 帧 4：先全帧建立干净基线，再验证无捕获时的局部重绘快路径完好无损。
+    let scene3 = SceneUpload {
+        primitives: &prims_with_modal,
+        transforms: &transforms,
+        clips: &[],
+        payloads: &[],
+        generation: 3,
+        camera: Camera::ui((width as f32, height as f32), 1.0),
+        key_prefix: (PassLayer::Ui as u64) << 56,
+        dirty_ranges: &[],
+        aux_changed: true,
+        backdrops: &[],
+        canvas_camera: None,
+        canvas_primitive_count: 0,
+    };
+    renderer
+        .render_with_damage(&scene3, None)
+        .expect("render baseline frame 3");
+    let scene4 = SceneUpload {
+        primitives: &prims_with_modal,
+        transforms: &transforms,
+        clips: &[],
+        payloads: &[],
+        generation: 3,
+        camera: Camera::ui((width as f32, height as f32), 1.0),
+        key_prefix: (PassLayer::Ui as u64) << 56,
+        dirty_ranges: &[],
+        aux_changed: false,
+        backdrops: &[],
+        canvas_camera: None,
+        canvas_primitive_count: 0,
+    };
+    renderer
+        .render_with_damage(&scene4, Some(small_damage))
+        .expect("render incremental frame 4 without ROI capture");
+    assert!(
+        renderer.last_frame_partial_redraw(),
+        "non-capture incremental frame must preserve PartialRedraw fast path"
     );
 
     renderer.destroy();

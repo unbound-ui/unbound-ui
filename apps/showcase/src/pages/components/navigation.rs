@@ -550,6 +550,17 @@ fn render_navigation_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     }
 }
 
+/// 计算 `TabView` 演示页标签标题对应的托管快照缓存键（供 `navigation.rs` 与 `shell.rs` 共用）。
+#[must_use]
+pub(crate) fn tab_hover_preview_cache_key(tab_title: &str) -> unbound_app::SnapshotCacheKey {
+    let mut h: u64 = 0x5348_5441_4200_0000 ^ 0xcbf2_9ce4_8422_2325;
+    for &b in tab_title.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    unbound_app::SnapshotCacheKey::new(h)
+}
+
 fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     let selected_idx = ctx.state.sandbox.get_selected(id);
     let titles: Vec<String> = ctx.state.sandbox.tab_view_tabs.clone();
@@ -783,10 +794,38 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
 
     if hover_preview_enabled {
         let active_preview = ctx.state.sandbox.tab_hover_preview.borrow().active_tab();
+        let hovering_active_tab =
+            active_preview.is_some_and(|(g, tid)| g == node && tid as usize == active);
+        if content_r.size.x >= 1.0 && content_r.size.y >= 1.0 {
+            let active_key = tab_hover_preview_cache_key(active_title);
+            let target = unbound_app::ActivePreviewCaptureTarget::new(
+                active_key,
+                [
+                    content_r.origin.x,
+                    content_r.origin.y,
+                    content_r.size.x,
+                    content_r.size.y,
+                ],
+            )
+            .with_hovering_active_tab(hovering_active_tab);
+            ctx.state
+                .sandbox
+                .tab_hover_preview_capture_target
+                .set(Some(target));
+        } else {
+            ctx.state.sandbox.tab_hover_preview_capture_target.set(None);
+        }
+
         if let Some((group_id, tab_id)) = active_preview {
             let preview_idx = tab_id as usize;
             if group_id == node && preview_idx < desc.count() {
                 let preview_title = title_refs.get(preview_idx).copied().unwrap_or("Tab");
+                let preview_key = tab_hover_preview_cache_key(preview_title);
+                ctx.state
+                    .sandbox
+                    .tab_hover_preview_hovered_key
+                    .set(Some(preview_key));
+                let resolved_media = ctx.state.sandbox.tab_hover_preview_media.get();
                 let (live_title, live_summary, live_icon) = match preview_title {
                     "One" => (
                         locale.pick("Tab One — Dashboard", "标签 One — 概览面板"),
@@ -821,10 +860,22 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                         FluentIcon::Documents,
                     ),
                 };
-                let badge = if preview_idx == active {
-                    locale.pick("Active", "当前激活")
-                } else {
-                    locale.pick("Metadata", "元数据卡")
+                let badge = match resolved_media {
+                    TabPreviewMedia::WarmSnapshot { .. } => {
+                        if preview_idx == active {
+                            locale.pick("Live", "实时预览")
+                        } else {
+                            locale.pick("Cached", "热快照")
+                        }
+                    }
+                    TabPreviewMedia::StaticSdrTexture { .. } => locale.pick("SDR", "静态预览"),
+                    TabPreviewMedia::MetadataFallback => {
+                        if preview_idx == active {
+                            locale.pick("Active", "当前激活")
+                        } else {
+                            locale.pick("Metadata", "元数据卡")
+                        }
+                    }
                 };
                 let anchor_rect = desc.tab_rect(preview_idx, 0.0);
                 let anchor_part = ctx.part(10 + preview_idx as u16);
@@ -834,7 +885,7 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                         .with_subtitle(live_summary)
                         .with_badge(badge)
                         .with_icon(IconSource::fluent(live_icon))
-                        .with_media(TabPreviewMedia::MetadataFallback);
+                        .with_media(resolved_media);
                 let mut preview_text_ctx = ctx.canvas.text_ctx(1);
                 let (card_out, _entry, _layout) = emit_tab_hover_preview_card(
                     card_node,
@@ -842,9 +893,31 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                     &card_desc,
                     &mut preview_text_ctx,
                 );
-                ctx.canvas.widget_output(id, card_node, &card_out);
+                ctx.canvas
+                    .with_z_floor(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF, |canvas| {
+                        canvas.widget_output(id, card_node, &card_out);
+                    });
+            } else {
+                ctx.state.sandbox.tab_hover_preview_hovered_key.set(None);
+                ctx.state
+                    .sandbox
+                    .tab_hover_preview_media
+                    .set(TabPreviewMedia::MetadataFallback);
             }
+        } else {
+            ctx.state.sandbox.tab_hover_preview_hovered_key.set(None);
+            ctx.state
+                .sandbox
+                .tab_hover_preview_media
+                .set(TabPreviewMedia::MetadataFallback);
         }
+    } else {
+        ctx.state.sandbox.tab_hover_preview_capture_target.set(None);
+        ctx.state.sandbox.tab_hover_preview_hovered_key.set(None);
+        ctx.state
+            .sandbox
+            .tab_hover_preview_media
+            .set(TabPreviewMedia::MetadataFallback);
     }
 }
 
