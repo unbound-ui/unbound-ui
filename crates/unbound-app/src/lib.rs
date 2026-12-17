@@ -2675,6 +2675,8 @@ pub struct AppContext {
     item_reorder_drag_request: Option<ItemReorderDragRequest>,
     /// 本次回调期间请求的应用内数据拖拽生命周期操作队列。
     data_drag_requests: Vec<DataDragRequest>,
+    /// 最近一次拖拽投放（外部或应用内）是否已被框架内置控件（如 `PathPicker`）消费，供宿主防止底层容器重复处理。
+    last_drag_consumed_by_widget: bool,
     /// 请求运行时在下次布局求解后将指定节点自动滚入安全视口（`BringIntoView`）。
     pub request_bring_into_view: Option<u64>,
     /// 局部状态池，与渲染它的视图共享。
@@ -2997,6 +2999,7 @@ impl AppContext {
             marquee_drag_request: None,
             item_reorder_drag_request: None,
             data_drag_requests: Vec::new(),
+            last_drag_consumed_by_widget: false,
             request_bring_into_view: None,
             widget_state: Rc::new(RefCell::new(WidgetStateStore::new())),
             timer_requests: Vec::new(),
@@ -5290,6 +5293,12 @@ impl AppContext {
     #[must_use]
     pub const fn global_drag_state(&self) -> &GlobalDragState {
         &self.global_drag_state
+    }
+
+    /// 查询最近一次数据拖拽（OS 外部或应用内）是否已被框架内置控件（如 `PathPicker`）消费。
+    #[must_use]
+    pub const fn last_drag_consumed_by_widget(&self) -> bool {
+        self.last_drag_consumed_by_widget
     }
 
     /// 开启进程内数据拖拽会话并写入结构化只读载荷摘要（零磁盘 I/O）。
@@ -10546,37 +10555,14 @@ impl<'a> ViewBuilder<'a> {
             }
         };
 
-        let drop_visual_state = if !desc.accepts_external_drop() {
-            unbound_widgets::PathPickerDropVisualState::Normal
-        } else if self.global_drag_state.is_data_drag()
-            && let Some(summary) = self.global_drag_state.payload()
-        {
-            if self.blocked_path_picker_roots.contains(&effective_root) {
-                unbound_widgets::PathPickerDropVisualState::Normal
-            } else if self.global_drag_state.hovered_target() == Some(effective_root) {
-                match crate::path_picker_drop::evaluate_path_picker_drop_summary(
-                    desc.mode,
-                    &desc.accept_extensions,
-                    summary,
-                ) {
-                    crate::path_picker_drop::PathPickerDropEvaluation::Accept(_)
-                    | crate::path_picker_drop::PathPickerDropEvaluation::OptimisticAccept(_) => {
-                        unbound_widgets::PathPickerDropVisualState::HoverAccept
-                    }
-                    crate::path_picker_drop::PathPickerDropEvaluation::Reject(reason) => {
-                        unbound_widgets::PathPickerDropVisualState::HoverReject(reason)
-                    }
-                }
-            } else if !summary.elevated_mode && !summary.files.is_empty() {
-                // 阶段 1：数据拖拽含本地文件/文件夹进入窗口时，保持输入框与浏览按钮可见，
-                // 叠加浅主色虚线外框提示可投放，不抢占视觉也不引起布局抖动。
-                unbound_widgets::PathPickerDropVisualState::Standby
-            } else {
-                unbound_widgets::PathPickerDropVisualState::Normal
-            }
-        } else {
-            unbound_widgets::PathPickerDropVisualState::Normal
-        };
+        // 阶段 1 按 `DropAcceptance` 前置语义过滤：仅 `DataDrag`（含 `Arming` 起拖即亮）且
+        // 未被模态阻断时参与判定；`Compatible`/`Optimistic` 亮起 `Standby`，已知不兼容保持静默
+        // `Normal`，仅光标悬停其上时切换为 `HoverReject(reason)` 告知具体拒绝原因。
+        let drop_visual_state = desc.resolve_drop_visual_state(
+            self.global_drag_state,
+            self.global_drag_state.hovered_target() == Some(effective_root),
+            self.blocked_path_picker_roots.contains(&effective_root),
+        );
         let is_standby_hint =
             drop_visual_state == unbound_widgets::PathPickerDropVisualState::Standby;
         let is_drop_morphed = matches!(
@@ -10818,6 +10804,34 @@ impl<'a> ViewBuilder<'a> {
         self.form_bindings
             .insert_text_commit::<S>(input_key, on_commit);
         self.path_picker_managed(key, desc, options, on_change)
+    }
+
+    /// 声明式文件拖放区（[`unbound_widgets::FileDropDesc`]），开箱接入单一事实源 [`GlobalDragState`]。
+    ///
+    /// 当全局处于 `ActiveDragKind::DataDrag`（含 `DragGuardPhase::Arming`）且未被模态阻断时，
+    /// 兼容或异步探测乐观兼容载荷会自动点亮引导高亮态；已知不兼容载荷与非 `DataDrag` 拖拽保持静默。
+    #[track_caller]
+    pub fn file_drop(&mut self, key: u64, desc: unbound_widgets::FileDropDesc) -> NodeId {
+        let effective_key = self.scoped_key(key);
+        let blocked_by_modal =
+            self.overlays.top_modal_node().is_some() && self.z_base < ZBand::MODAL_BASE;
+        {
+            let mut store = self.widget_state.borrow_mut();
+            let state = store.use_state::<unbound_widgets::FileDropState>(effective_key);
+            state.sync_global_drag_state(&desc, self.global_drag_state, blocked_by_modal);
+        }
+        let mut layout = RawNodeDesc::container();
+        if desc.rect.width() > 0.0 {
+            layout = layout.width(Dim::px(desc.rect.width()));
+        } else {
+            layout = layout.width(Dim::percent(100.0));
+        }
+        if desc.rect.height() > 0.0 {
+            layout = layout.height(Dim::px(desc.rect.height()));
+        } else {
+            layout = layout.height(Dim::px(80.0));
+        }
+        self.add_with_layout(key, layout, desc)
     }
 
     /// 声明式双向绑定滑块快捷方式。
@@ -24168,6 +24182,24 @@ impl<A: Application> AppRuntime<A> {
             self.force_rebuild = true;
             flags = flags.merge(DirtyFlags::PAINT);
         }
+        if self.global_drag_state.is_in_app_data_drag() {
+            let prev_phase = self.global_drag_state.guard_phase;
+            let prev_hovered = self.global_drag_state.hovered_target;
+            let _ = self
+                .drag_guard
+                .on_pointer_move([f64::from(host_pos.x), f64::from(host_pos.y)], now_ms);
+            self.global_drag_state.cursor = Some([host_pos.x, host_pos.y]);
+            let hovered_target = self.sync_in_app_data_drag_hover(host_pos, now_ms);
+            let next_phase = self.drag_guard.phase();
+            self.global_drag_state.guard_phase = next_phase;
+            self.global_drag_state.hovered_target = hovered_target;
+            if next_phase != prev_phase || hovered_target != prev_hovered {
+                self.bump_global_drag_generation();
+                flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            } else {
+                self.ctx.global_drag_state.cursor = self.global_drag_state.cursor;
+            }
+        }
         if self.update_managed_tooltip_pointer() {
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
@@ -25097,6 +25129,13 @@ impl<A: Application> AppRuntime<A> {
         let synced_cursor = self.router.cursor();
         self.ctx.cursor = synced_cursor;
         let mut flags = DirtyFlags::PAINT;
+        if button == PointerButton::Left && self.global_drag_state.is_in_app_data_drag() {
+            let release_pos = exploded_up_host_pos.unwrap_or(pos);
+            if self.hit_test_path_picker_drop_target(release_pos).is_some() {
+                let _ = self.finish_in_app_data_drag_release(release_pos);
+                flags = flags.merge(DirtyFlags::ALL);
+            }
+        }
         for event in events {
             flags = flags.merge(self.reduce_pointer(event));
         }
@@ -26087,6 +26126,21 @@ impl<A: Application> AppRuntime<A> {
         self.last_inbound_drag_consumed_by_widget
     }
 
+    /// 返回最近一次数据拖拽（应用内或 OS 外部）是否已被框架内置控件（如 `PathPicker`）消费。
+    #[must_use]
+    pub const fn last_data_drag_consumed_by_widget(&self) -> bool {
+        self.last_inbound_drag_consumed_by_widget
+    }
+
+    /// 只读查询指定 `FileDrop` 节点的实时状态（含 `GlobalDragState` 驱动的 `is_standby()` 引导态）。
+    #[must_use]
+    pub fn file_drop_state(&self, key: u64) -> Option<unbound_widgets::FileDropState> {
+        self.widget_state
+            .borrow()
+            .get::<unbound_widgets::FileDropState>(key)
+            .cloned()
+    }
+
     /// 读取当前帧只读 [`PathPickerDropTargetSnapshot`]（供 OS `IDropTarget` 同步返回准确 `*pdwEffect`）。
     #[must_use]
     pub fn path_picker_drop_target_snapshot(&self) -> PathPickerDropTargetSnapshot {
@@ -26139,8 +26193,35 @@ impl<A: Application> AppRuntime<A> {
         (flags, self.last_inbound_drag_consumed_by_widget)
     }
 
+    /// 凭 [`DragGuardSession::evaluate_release`] 签发的 [`DropCommitGrant`] 执行 `PathPicker` 路径回填（ADR-0140 闭环）。
+    ///
+    /// 校验凭证目标与 `root_key` 一致后，执行路径规范化、写回输入框、触发 `on_change` / `on_commit`
+    /// 并记录 [`PathPickerDropOutcome::Accepted`]。
+    fn apply_path_picker_drop(
+        &mut self,
+        grant: &DropCommitGrant,
+        root_key: u64,
+        input_key: u64,
+        path: &std::path::Path,
+    ) -> bool {
+        if grant.target_id() != DropTargetId::new(root_key) {
+            return false;
+        }
+        self.apply_path_picker_drop_inner(root_key, input_key, path);
+        true
+    }
+
     /// 将校验通过的外部 Drop 本地路径规范化并回填至 `PathPicker`，复用既有 `form_binding` 与 `commit` 管道。
     fn apply_path_picker_external_drop(
+        &mut self,
+        root_key: u64,
+        input_key: u64,
+        path: &std::path::Path,
+    ) {
+        self.apply_path_picker_drop_inner(root_key, input_key, path);
+    }
+
+    fn apply_path_picker_drop_inner(
         &mut self,
         root_key: u64,
         input_key: u64,
@@ -26225,7 +26306,8 @@ impl<A: Application> AppRuntime<A> {
     pub fn active_managed_external_drag_hud_spec(
         &mut self,
     ) -> Option<(unbound_widgets::DragFeedbackHudSpec, Option<Vec2>)> {
-        if !self.managed_external_drag_hud_enabled {
+        if !self.managed_external_drag_hud_enabled || !self.drag_arbitrator.allows_file_drop_zone()
+        {
             return None;
         }
         let managed = self.managed_external_drag_hud.as_ref()?.clone();
@@ -26297,11 +26379,16 @@ impl<A: Application> AppRuntime<A> {
     ) -> DirtyFlags {
         let dropped = event.is_drop();
         let hovering = matches!(event.phase, unbound_platform::InboundDragPhase::Hover);
-        if self.window_content_overlay.blocks_workspace_file_drop() {
-            if !hovering {
+        if self.window_content_overlay.blocks_workspace_file_drop()
+            || !self.drag_arbitrator.allows_file_drop_zone()
+        {
+            if !hovering || !self.drag_arbitrator.allows_file_drop_zone() {
                 self.external_drag_hover_active = false;
                 self.managed_external_drag_hud = None;
                 self.external_drag_probe.cancel();
+                self.last_inbound_drag_consumed_by_widget = false;
+                self.ctx.last_drag_consumed_by_widget = false;
+                self.path_picker_drop_targets_handle.clear_hover_state();
             }
             return DirtyFlags::NONE;
         }
@@ -27893,6 +27980,14 @@ impl<A: Application> AppRuntime<A> {
         self.icon_atlas.begin_frame(self.frame_count);
         self.icon_motions.begin_frame(self.frame_count);
         self.advance(dt);
+        if self.global_drag_state.is_in_app_data_drag() {
+            let now_ms = self.now_ms();
+            let next_phase = self.drag_guard.tick(now_ms);
+            if next_phase != self.global_drag_state.guard_phase {
+                self.global_drag_state.guard_phase = next_phase;
+                self.ctx.global_drag_state.guard_phase = next_phase;
+            }
+        }
         // 界面语言切换会改变东亚字体族（简中 / 繁中 / 日文 / 韩文的汉字字形不同）。
         // 这里在视图构建前同步给文本引擎，并强制整帧重排——否则旧字形会留在缓存里。
         if self.ctx.cjk_family != self.applied_cjk_family {
@@ -31076,6 +31171,25 @@ impl<A: Application> AppRuntime<A> {
             changed = true;
         }
         if changed {
+            if let Some(hovered_root) = self.global_drag_state.hovered_target
+                && let Some(target) = self
+                    .path_picker_drop_targets
+                    .iter()
+                    .find(|t| t.root_key == hovered_root && !t.blocked_by_modal)
+                && let Some(summary) = self.global_drag_state.payload.as_ref()
+            {
+                let eval = crate::path_picker_drop::evaluate_path_picker_drop_summary(
+                    target.mode,
+                    &target.accept_extensions,
+                    summary,
+                );
+                self.path_picker_drop_targets_handle.update_hover_state(
+                    Some(hovered_root),
+                    Some(eval.drop_effect()),
+                    eval.rejection().cloned(),
+                    true,
+                );
+            }
             self.bump_global_drag_generation();
         }
         changed
@@ -31171,6 +31285,127 @@ impl<A: Application> AppRuntime<A> {
         self.begin_data_drag_internal(summary, cursor, DropEffect::Copy)
     }
 
+    /// 将 `PathPickerDropEvaluation` 转为 `DragGuardSession` 使用的 `DropResponse`（分级固定为 `Reversible`）。
+    fn path_picker_drop_response(
+        target: &PathPickerDropTargetInfo,
+        eval: &PathPickerDropEvaluation,
+    ) -> DropResponse {
+        match eval {
+            PathPickerDropEvaluation::Accept(_)
+            | PathPickerDropEvaluation::OptimisticAccept(_) => DropResponse::Accept {
+                effect: DropEffect::Copy,
+                target_label: String::new(),
+                highlight_rect: Some([
+                    target.rect.origin.x,
+                    target.rect.origin.y,
+                    target.rect.size.x,
+                    target.rect.size.y,
+                ]),
+                safety: DropSafetyClass::Reversible,
+            },
+            PathPickerDropEvaluation::Reject(reason) => DropResponse::Reject {
+                reason: target.labels.format_drop_rejection(target.mode, reason),
+            },
+        }
+    }
+
+    /// 同步进程内数据拖拽的悬停目标至 `DragGuardSession` 与只读 `PathPickerDropTargetsHandle`。
+    fn sync_in_app_data_drag_hover(&mut self, pos: Vec2, now_ms: u64) -> Option<u64> {
+        let hit_target = self.hit_test_path_picker_drop_target(pos).cloned();
+        if let Some(target) = hit_target
+            && let Some(summary) = self.global_drag_state.payload.as_ref()
+        {
+            let eval = crate::path_picker_drop::evaluate_path_picker_drop_summary(
+                target.mode,
+                &target.accept_extensions,
+                summary,
+            );
+            let response = Self::path_picker_drop_response(&target, &eval);
+            self.drag_guard
+                .update_hover(Some(DropTargetId::new(target.root_key)), &response, now_ms);
+            self.path_picker_drop_targets_handle.update_hover_state(
+                Some(target.root_key),
+                Some(eval.drop_effect()),
+                eval.rejection().cloned(),
+                true,
+            );
+            Some(target.root_key)
+        } else {
+            self.drag_guard
+                .update_hover(None, &DropResponse::Ignore, now_ms);
+            self.path_picker_drop_targets_handle
+                .update_hover_state(None, None, None, false);
+            None
+        }
+    }
+
+    /// 进程内数据拖拽松手闭环：命中 `PathPicker` 时统一经 `DragGuardSession::evaluate_release`
+    /// 签发 `DropCommitGrant` 后调用 `apply_path_picker_drop(&grant, ...)`，返回 `consumed_by_widget`。
+    fn finish_in_app_data_drag_release(&mut self, release_pos: Vec2) -> bool {
+        if !self.global_drag_state.is_in_app_data_drag() {
+            return false;
+        }
+        let kind = self.global_drag_state.kind;
+        let summary = self.global_drag_state.payload.clone();
+        let now_ms = self.now_ms();
+        let hit_target = self.hit_test_path_picker_drop_target(release_pos).cloned();
+        let mut consumed_by_widget = false;
+
+        if let (Some(target), Some(summary)) = (hit_target, summary) {
+            let eval = crate::path_picker_drop::evaluate_path_picker_drop_summary(
+                target.mode,
+                &target.accept_extensions,
+                &summary,
+            );
+            let response = Self::path_picker_drop_response(&target, &eval);
+            let verdict = self.drag_guard.evaluate_release(
+                [f64::from(release_pos.x), f64::from(release_pos.y)],
+                Some(DropTargetId::new(target.root_key)),
+                &response,
+                now_ms,
+            );
+            match (verdict, eval) {
+                (
+                    DropCommitVerdict::Commit(grant),
+                    PathPickerDropEvaluation::Accept(path)
+                    | PathPickerDropEvaluation::OptimisticAccept(path),
+                ) => {
+                    if self.apply_path_picker_drop(&grant, target.root_key, target.input_key, &path)
+                    {
+                        consumed_by_widget = true;
+                    }
+                }
+                (
+                    DropCommitVerdict::Cancel(
+                        unbound_workspace::DragGuardCancelReason::TargetRejected,
+                    ),
+                    PathPickerDropEvaluation::Reject(reason),
+                ) => {
+                    let message = target.labels.format_drop_rejection(target.mode, &reason);
+                    self.last_path_picker_drop_outcome = Some(PathPickerDropOutcome::Rejected {
+                        root_key: target.root_key,
+                        reason,
+                        message,
+                    });
+                    consumed_by_widget = true;
+                }
+                (DropCommitVerdict::Cancel(_), _) | (DropCommitVerdict::Commit(_), _) => {
+                    // `Arming` 快甩、回原点松手或停留不足：由 `DragGuardSession` 安全拦截并静默复位。
+                }
+            }
+        } else if self.drag_guard.phase() != DragGuardPhase::Idle {
+            let _ = self.drag_guard.cancel();
+        }
+
+        let _ = self.drag_arbitrator.end(kind);
+        self.last_inbound_drag_consumed_by_widget = consumed_by_widget;
+        self.ctx.last_drag_consumed_by_widget = consumed_by_widget;
+        self.path_picker_drop_targets_handle
+            .update_hover_state(None, None, None, consumed_by_widget);
+        self.clear_global_drag_state_if_active();
+        consumed_by_widget
+    }
+
     fn begin_data_drag_internal(
         &mut self,
         summary: DragPayloadSummary,
@@ -31183,6 +31418,8 @@ impl<A: Application> AppRuntime<A> {
         };
         self.drag_arbitrator.try_begin(kind)?;
         self.exit_auto_scroll();
+        self.last_inbound_drag_consumed_by_widget = false;
+        self.ctx.last_drag_consumed_by_widget = false;
         let now_ms = self.now_ms();
         let origin = cursor.map_or(
             [f64::from(self.ctx.pointer.x), f64::from(self.ctx.pointer.y)],
@@ -31198,13 +31435,12 @@ impl<A: Application> AppRuntime<A> {
                 None,
             );
         }
-        let hovered_target = cursor
-            .and_then(|pos| self.hit_test_path_picker_drop_target(pos))
-            .map(|target| target.root_key);
         self.global_drag_state.kind = kind;
         self.global_drag_state.payload = Some(summary);
         self.global_drag_state.cursor = cursor.map(|p| [p.x, p.y]);
         self.global_drag_state.effect = effect;
+        let hovered_target = cursor
+            .and_then(|pos| self.sync_in_app_data_drag_hover(pos, now_ms));
         self.global_drag_state.guard_phase = self.drag_guard.phase();
         self.global_drag_state.hovered_target = hovered_target;
         self.bump_global_drag_generation();
@@ -31227,35 +31463,68 @@ impl<A: Application> AppRuntime<A> {
                 .drag_guard
                 .on_pointer_move([f64::from(pos.x), f64::from(pos.y)], now_ms);
             self.global_drag_state.cursor = Some([pos.x, pos.y]);
+        } else {
+            let _ = self.drag_guard.tick(now_ms);
         }
-        let effective_cursor =
-            cursor.or_else(|| self.global_drag_state.cursor.map(|[x, y]| Vec2::new(x, y)));
-        let hovered_target = effective_cursor
-            .and_then(|pos| self.hit_test_path_picker_drop_target(pos))
-            .map(|target| target.root_key);
         if let Some(next_summary) = summary {
             self.global_drag_state.payload = Some(next_summary);
         }
         if let Some(next_effect) = effect {
             self.global_drag_state.effect = next_effect;
         }
+        let effective_cursor =
+            cursor.or_else(|| self.global_drag_state.cursor.map(|[x, y]| Vec2::new(x, y)));
+        let hovered_target =
+            effective_cursor.and_then(|pos| self.sync_in_app_data_drag_hover(pos, now_ms));
         self.global_drag_state.guard_phase = self.drag_guard.phase();
         self.global_drag_state.hovered_target = hovered_target;
         self.bump_global_drag_generation();
         true
     }
 
-    /// 正常结束当前活跃的进程内数据拖拽会话，并递增世代号请求重绘。
+    /// 正常结束当前活跃的进程内数据拖拽会话（若命中可见 `PathPicker` 则经 `DragGuardSession` 闭环投放），并递增世代号请求重绘。
     pub fn end_data_drag(&mut self) -> bool {
+        self.end_data_drag_with_consumption().0
+    }
+
+    /// 正常结束当前活跃的进程内数据拖拽会话，同时返回 `(ended, consumed_by_widget)` 防止底层容器重复消费。
+    pub fn end_data_drag_with_consumption(&mut self) -> (bool, bool) {
         if !self.global_drag_state.is_in_app_data_drag() {
+            return (false, false);
+        }
+        let release_pos = self
+            .global_drag_state
+            .cursor
+            .map(|[x, y]| Vec2::new(x, y))
+            .unwrap_or(self.ctx.pointer);
+        let consumed = self.finish_in_app_data_drag_release(release_pos);
+        (true, consumed)
+    }
+
+    /// 开启工作区结构拖拽会话（`TabDrag` / `WindowDrag` / `SplitResizeDrag`）并同步至 [`GlobalDragState`]（非数据投放区保持静默）。
+    pub fn begin_workspace_drag(&mut self, kind: ActiveDragKind) -> Result<(), DragConflict> {
+        if !kind.is_workspace_drag() {
+            return Err(DragConflict {
+                active: self.drag_arbitrator.active(),
+                requested: kind,
+            });
+        }
+        self.drag_arbitrator.try_begin(kind)?;
+        self.exit_auto_scroll();
+        self.managed_external_drag_hud = None;
+        self.path_picker_drop_targets_handle.clear_hover_state();
+        self.sync_non_data_global_drag_kind();
+        Ok(())
+    }
+
+    /// 结束与 `kind` 匹配的工作区结构拖拽会话并同步至 [`GlobalDragState`]。
+    pub fn end_workspace_drag(&mut self, kind: ActiveDragKind) -> bool {
+        if !kind.is_workspace_drag() {
             return false;
         }
-        let _ = self.drag_arbitrator.end(self.global_drag_state.kind);
-        if self.drag_guard.phase() != DragGuardPhase::Idle {
-            let _ = self.drag_guard.cancel();
-        }
-        self.clear_global_drag_state_if_active();
-        true
+        let ended = self.drag_arbitrator.end(kind);
+        self.sync_non_data_global_drag_kind();
+        ended
     }
 
     /// 取消当前活跃的数据拖拽会话（兼容进程内与 OS 外部拖入），并递增世代号请求重绘。

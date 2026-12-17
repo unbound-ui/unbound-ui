@@ -16,7 +16,7 @@ use unbound_widgets::overlay::OverlayKind;
 use unbound_widgets::{
     PathPickerDropRejection, PathPickerLabels, PathPickerMode, path_matches_accept_extensions,
 };
-use unbound_workspace::{DragEntryKind, DragPayloadSummary, DropEffect};
+use unbound_workspace::{DragEntryKind, DragPayloadSummary, DropAcceptance, DropEffect};
 
 use crate::external_drag_probe::ExternalDragProbeSnapshot;
 
@@ -125,6 +125,18 @@ impl PathPickerDropEvaluation {
         match self {
             Self::Reject(reason) => Some(reason),
             Self::Accept(_) | Self::OptimisticAccept(_) => None,
+        }
+    }
+
+    /// 映射为跨层统一的 [`DropAcceptance`]（供阶段 1 `Standby` 前置兼容过滤使用）。
+    #[must_use]
+    pub fn acceptance(&self, mode: PathPickerMode, labels: &PathPickerLabels) -> DropAcceptance {
+        match self {
+            Self::Accept(_) => DropAcceptance::Compatible,
+            Self::OptimisticAccept(_) => DropAcceptance::Optimistic,
+            Self::Reject(reason) => {
+                DropAcceptance::Incompatible(labels.format_drop_rejection(mode, reason))
+            }
         }
     }
 }

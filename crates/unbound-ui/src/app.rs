@@ -598,6 +598,7 @@ pub struct AppContext {
     pending_interactive_notify: bool,
     frame_pacing_telemetry: FramePacingTelemetry,
     global_drag_state: unbound_workspace::GlobalDragState,
+    last_drag_consumed_by_widget: bool,
     pending_ops: Vec<PendingContextOp>,
     wake: WakeHandle,
 }
@@ -649,6 +650,12 @@ impl AppContext {
     #[must_use]
     pub const fn global_drag_state(&self) -> &unbound_workspace::GlobalDragState {
         &self.global_drag_state
+    }
+
+    /// 查询最近一次数据拖拽（OS 外部或应用内）是否已被框架内置控件（如 `PathPicker`）消费。
+    #[must_use]
+    pub const fn last_drag_consumed_by_widget(&self) -> bool {
+        self.last_drag_consumed_by_widget
     }
 
     /// 开启进程内数据拖拽会话并写入结构化只读载荷摘要（零磁盘 I/O）。
@@ -1506,6 +1513,7 @@ impl AppContext {
                 FramePacingConfig::default(),
             ),
             global_drag_state: unbound_workspace::GlobalDragState::new(),
+            last_drag_consumed_by_widget: false,
             pending_ops: Vec::new(),
             wake: WakeHandle::new(),
         }
@@ -4795,6 +4803,7 @@ fn run_app_headless<A: UnboundApp>(
         pending_interactive_notify: false,
         frame_pacing_telemetry: default_facade_frame_pacing_telemetry(config.frame_pacing),
         global_drag_state: unbound_workspace::GlobalDragState::new(),
+            last_drag_consumed_by_widget: false,
         pending_ops: Vec::new(),
         wake,
     };
@@ -5126,6 +5135,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         pending_interactive_notify: false,
         frame_pacing_telemetry: default_facade_frame_pacing_telemetry(config.frame_pacing),
         global_drag_state: unbound_workspace::GlobalDragState::new(),
+            last_drag_consumed_by_widget: false,
         pending_ops: Vec::new(),
         wake,
     };
@@ -5288,6 +5298,7 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
                 FramePacingConfig::default(),
             ),
             global_drag_state: unbound_workspace::GlobalDragState::new(),
+            last_drag_consumed_by_widget: false,
             pending_ops: Vec::new(),
             wake: WakeHandle::new(),
         };
@@ -5357,6 +5368,7 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
         self.ui_ctx
             .sync_frame_pacing_telemetry(rt_ctx.frame_pacing_telemetry());
         self.ui_ctx.global_drag_state = rt_ctx.global_drag_state().clone();
+        self.ui_ctx.last_drag_consumed_by_widget = rt_ctx.last_drag_consumed_by_widget();
     }
 
     fn flush_pending_ops_to_runtime(&mut self, rt_ctx: &mut RuntimeAppContext) -> bool {
@@ -5682,6 +5694,7 @@ mod tests {
                 FramePacingConfig::default(),
             ),
             global_drag_state: unbound_workspace::GlobalDragState::new(),
+            last_drag_consumed_by_widget: false,
             pending_ops: Vec::new(),
             wake: WakeHandle::new(),
         };
@@ -6042,6 +6055,7 @@ mod tests {
                 FramePacingConfig::default(),
             ),
             global_drag_state: unbound_workspace::GlobalDragState::new(),
+            last_drag_consumed_by_widget: false,
             pending_ops: Vec::new(),
             wake: WakeHandle::new(),
         };

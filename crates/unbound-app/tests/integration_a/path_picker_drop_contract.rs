@@ -784,3 +784,434 @@ fn runtime_locale_auto_injects_five_language_path_picker_drop_labels() {
     }
     assert_eq!(seen_release_labels.len(), 5);
 }
+
+// ============================================================================
+// #2146：全局拖拽语义引导态（PathPicker + FileDrop）与应用内投放 ADR-0140 闭环
+// ============================================================================
+
+const KEY_FD_MULTI: u64 = 3001;
+const KEY_FD_SINGLE: u64 = 3002;
+const KEY_FD_DISABLED: u64 = 3003;
+
+#[derive(Default)]
+struct SemanticGuidanceApp;
+
+impl Application for SemanticGuidanceApp {
+    type State = DropTestState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        DropTestState {
+            dir_path: "/initial/dir".to_owned(),
+            file_path: "/initial/file.png".to_owned(),
+            save_path: "/initial/out.json".to_owned(),
+            ..DropTestState::default()
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::default()
+    }
+
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+        let root_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0))
+            .padding(Edges::all(16.0))
+            .gap(10.0);
+        view.container(3000, root_desc, |col| {
+            col.path_picker_bound_with_commit::<DropTestState>(
+                KEY_DIR_PICKER,
+                PathPickerDesc::directory(state.dir_path.clone()),
+                |s, v| s.dir_path = v.to_owned(),
+                |s, v| s.dir_commits.push(v.to_owned()),
+            );
+            col.path_picker_bound_with_commit::<DropTestState>(
+                KEY_FILE_PICKER,
+                PathPickerDesc::file(state.file_path.clone())
+                    .with_helper_text("Select an image")
+                    .with_accept_extensions([".png", "jpg"]),
+                |s, v| s.file_path = v.to_owned(),
+                |s, v| s.file_commits.push(v.to_owned()),
+            );
+            let mut multi_fd =
+                unbound_widgets::FileDropDesc::new(unbound_math::Rect::new(0.0, 0.0, 260.0, 72.0));
+            multi_fd.hint = "Drop files".to_owned();
+            multi_fd.accept_multiple = true;
+            col.file_drop(KEY_FD_MULTI, multi_fd);
+
+            let mut single_fd =
+                unbound_widgets::FileDropDesc::new(unbound_math::Rect::new(0.0, 0.0, 260.0, 72.0));
+            single_fd.hint = "Drop single file".to_owned();
+            single_fd.accept_multiple = false;
+            col.file_drop(KEY_FD_SINGLE, single_fd);
+
+            let mut disabled_fd =
+                unbound_widgets::FileDropDesc::new(unbound_math::Rect::new(0.0, 0.0, 260.0, 72.0));
+            disabled_fd.hint = "Disabled drop".to_owned();
+            disabled_fd.disabled = true;
+            col.file_drop(KEY_FD_DISABLED, disabled_fd);
+        });
+
+        if state.show_modal {
+            let modal_spec = StandardModal::new(KEY_MODAL_ROOT, ModalSizePreset::Md);
+            view.modal(modal_spec, |body| {
+                body.path_picker_bound::<DropTestState>(
+                    KEY_MODAL_PICKER,
+                    PathPickerDesc::directory(state.modal_path.clone()),
+                    |s, v| s.modal_path = v.to_owned(),
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn path_picker_and_file_drop_prefilter_standby_by_payload_and_isolate_non_data_drags() {
+    use unbound_workspace::{
+        ActiveDragKind, DragGuardPhase, DragPathEntry, DragPayloadSummary, NodeId, SlotId, WindowId,
+    };
+
+    let mut rt = AppRuntime::new(SemanticGuidanceApp, Vec2::new(720.0, 680.0));
+    let _ = rt.step_logic_frame(0.016);
+
+    let dir_rect = rt.widget_rect(KEY_DIR_PICKER).expect("dir picker rect");
+    let file_rect = rt.widget_rect(KEY_FILE_PICKER).expect("file picker rect");
+
+    // 1. 单目录起拖（仍处 Arming 态即应立即亮起）：Directory PathPicker 与通用 FileDrop 亮 Standby；
+    //    File([png, jpg]) PathPicker 与禁用 FileDrop 保持静默 Normal。
+    let _ = rt.pointer_move(Vec2::new(10.0, 650.0));
+    rt.begin_data_drag(DragPayloadSummary::from_directory("/workspace/assets"))
+        .expect("begin dir data drag");
+    let _ = rt.pointer_move(Vec2::new(26.0, 650.0));
+    let _ = rt.step_logic_frame(0.016);
+
+    assert_eq!(
+        rt.global_drag_state().guard_phase,
+        DragGuardPhase::Arming,
+        "drag should still be in Arming phase on first frame"
+    );
+    assert!(
+        rt.widget_rect(PathPickerDesc::drop_hint_key(KEY_DIR_PICKER))
+            .is_some(),
+        "compatible Directory PathPicker must enter Standby immediately in Arming"
+    );
+    assert!(
+        rt.widget_rect(PathPickerDesc::drop_hint_key(KEY_FILE_PICKER))
+            .is_none(),
+        "incompatible File PathPicker must stay silent Normal in Stage 1"
+    );
+    assert!(
+        rt.file_drop_state(KEY_FD_MULTI)
+            .is_some_and(|s| s.is_standby()),
+        "generic multi FileDrop must light up Standby on directory drag"
+    );
+    assert!(
+        rt.file_drop_state(KEY_FD_SINGLE)
+            .is_some_and(|s| s.is_standby()),
+        "single FileDrop must light up Standby on single-item drag"
+    );
+    assert!(
+        rt.file_drop_state(KEY_FD_DISABLED)
+            .is_some_and(|s| !s.is_standby()),
+        "disabled FileDrop must stay silent"
+    );
+    assert_eq!(rt.widget_rect(KEY_DIR_PICKER).unwrap(), dir_rect);
+    assert_eq!(rt.widget_rect(KEY_FILE_PICKER).unwrap(), file_rect);
+
+    // 悬停到不兼容的 File PathPicker 上时切入 HoverReject 告知具体拒收原因，且保持 0x0px 零高度跳动。
+    let _ = rt.pointer_move(file_rect.center());
+    let _ = rt.step_logic_frame(0.016);
+    assert!(
+        rt.widget_rect(PathPickerDesc::drop_zone_key(KEY_FILE_PICKER))
+            .is_some(),
+        "hovering incompatible PathPicker must show HoverReject DropZone"
+    );
+    assert_eq!(
+        rt.path_picker_drop_target_snapshot().hovered_rejection,
+        Some(PathPickerDropRejection::RequiresFile)
+    );
+    assert_eq!(rt.widget_rect(KEY_FILE_PICKER).unwrap(), file_rect);
+
+    rt.cancel_data_drag();
+    let _ = rt.step_logic_frame(0.016);
+
+    // 2. 多选 .png 文件拖拽：所有 PathPicker 静默 Normal；multi FileDrop 亮 Standby；single FileDrop 静默。
+    let multi_png = DragPayloadSummary::from_files([
+        DragPathEntry::file("/tmp/a.png"),
+        DragPathEntry::file("/tmp/b.png"),
+    ]);
+    let _ = rt.pointer_move(Vec2::new(10.0, 650.0));
+    rt.begin_data_drag(multi_png).expect("begin multi png drag");
+    let _ = rt.pointer_move(Vec2::new(26.0, 650.0));
+    let _ = rt.step_logic_frame(0.016);
+    assert!(
+        rt.widget_rect(PathPickerDesc::drop_hint_key(KEY_DIR_PICKER))
+            .is_none()
+    );
+    assert!(
+        rt.widget_rect(PathPickerDesc::drop_hint_key(KEY_FILE_PICKER))
+            .is_none()
+    );
+    assert!(rt.file_drop_state(KEY_FD_MULTI).is_some_and(|s| s.is_standby()));
+    assert!(rt.file_drop_state(KEY_FD_SINGLE).is_some_and(|s| !s.is_standby()));
+    rt.cancel_data_drag();
+    let _ = rt.step_logic_frame(0.016);
+
+    // 3. 非文件载荷（自定义命名空间）：所有 PathPicker 与 FileDrop 一律静默。
+    let _ = rt.pointer_move(Vec2::new(10.0, 650.0));
+    rt.begin_data_drag(DragPayloadSummary::new().with_custom_namespace("app.asset/tag"))
+        .expect("begin custom drag");
+    let _ = rt.pointer_move(Vec2::new(26.0, 650.0));
+    let _ = rt.step_logic_frame(0.016);
+    assert!(
+        rt.widget_rect(PathPickerDesc::drop_hint_key(KEY_DIR_PICKER))
+            .is_none()
+    );
+    assert!(
+        rt.widget_rect(PathPickerDesc::drop_hint_key(KEY_FILE_PICKER))
+            .is_none()
+    );
+    assert!(rt.file_drop_state(KEY_FD_MULTI).is_some_and(|s| !s.is_standby()));
+    assert!(rt.file_drop_state(KEY_FD_SINGLE).is_some_and(|s| !s.is_standby()));
+    rt.cancel_data_drag();
+    let _ = rt.step_logic_frame(0.016);
+
+    // 4. 非 DataDrag 隔离矩阵：TabDrag / WindowDrag / SplitResizeDrag / MarqueeSelect / ItemReorder
+    //    期间所有数据投放区绝对静默，且不叠加外部拖拽 HUD。
+    for kind in [
+        ActiveDragKind::TabDrag {
+            source_window: WindowId::new(0),
+            slot_id: SlotId::new(1),
+            duplicate: false,
+        },
+        ActiveDragKind::WindowDrag {
+            source_window: WindowId::new(0),
+            dockable: true,
+        },
+        ActiveDragKind::SplitResizeDrag {
+            window_id: WindowId::new(0),
+            split_id: NodeId::new(1),
+            divider_index: 0,
+        },
+        ActiveDragKind::MarqueeSelect {
+            window_id: WindowId::new(0),
+            region_id: 1,
+        },
+        ActiveDragKind::ItemReorder {
+            window_id: WindowId::new(0),
+            list_id: 1,
+            item_id: 2,
+        },
+    ] {
+        match kind {
+            ActiveDragKind::MarqueeSelect { region_id, .. } => {
+                rt.begin_marquee_select(region_id)
+                    .expect("begin marquee select");
+            }
+            ActiveDragKind::ItemReorder {
+                list_id, item_id, ..
+            } => {
+                rt.begin_item_reorder(list_id, item_id)
+                    .expect("begin item reorder");
+            }
+            other => {
+                rt.begin_workspace_drag(other)
+                    .expect("begin workspace drag");
+            }
+        }
+        let _ = rt.step_logic_frame(0.016);
+        assert!(
+            rt.widget_rect(PathPickerDesc::drop_hint_key(KEY_DIR_PICKER))
+                .is_none(),
+            "PathPicker must remain silent during {kind:?}"
+        );
+        assert!(
+            rt.widget_rect(PathPickerDesc::drop_hint_key(KEY_FILE_PICKER))
+                .is_none(),
+            "File PathPicker must remain silent during {kind:?}"
+        );
+        assert!(
+            rt.file_drop_state(KEY_FD_MULTI)
+                .is_some_and(|s| !s.is_standby()),
+            "FileDrop must remain silent during {kind:?}"
+        );
+        // 即使期间意外收到外部拖入事件，也不得叠加外部拖拽 HUD。
+        let _ = rt.notify_inbound_drag_event(InboundDragEvent {
+            phase: InboundDragPhase::Hover,
+            pos: Some((10.0, 650.0)),
+            negotiated_effect: DropEffect::Copy,
+            payload: PlatformDragPayload::from_files(vec![PathBuf::from("/tmp/x.png")]),
+            ..InboundDragEvent::default()
+        });
+        assert!(
+            rt.active_managed_external_drag_hud_spec().is_none(),
+            "external drag HUD must not overlay during {kind:?}"
+        );
+        match kind {
+            ActiveDragKind::MarqueeSelect { region_id, .. } => {
+                assert!(rt.finish_marquee_select(region_id));
+            }
+            ActiveDragKind::ItemReorder {
+                list_id, item_id, ..
+            } => {
+                assert!(rt.finish_item_reorder(list_id, item_id));
+            }
+            other => {
+                assert!(rt.end_workspace_drag(other));
+            }
+        }
+        let _ = rt.step_logic_frame(0.016);
+    }
+}
+
+#[test]
+fn os_external_drag_probe_backfill_reverts_incompatible_path_picker_without_blocking() {
+    let tmp = TestTempDir::new("probe_backfill");
+    let folder = tmp.path().join("OnlyDir");
+    std::fs::create_dir(&folder).expect("create folder");
+
+    let mut rt = AppRuntime::new(DropTestApp, Vec2::new(720.0, 600.0));
+    let _ = rt.step_logic_frame(0.016);
+
+    // 拖入真实目录但光标在空白处：等待异步探测完成并由主循环 poll_async 回填 GlobalDragState。
+    let _ = rt.notify_inbound_drag_event(InboundDragEvent {
+        phase: InboundDragPhase::Hover,
+        pos: Some((10.0, 580.0)),
+        negotiated_effect: DropEffect::Copy,
+        payload: PlatformDragPayload::from_files(vec![folder]),
+        ..InboundDragEvent::default()
+    });
+    wait_probe_done(&rt);
+    let _ = rt.poll_async();
+    let _ = rt.step_logic_frame(0.016);
+
+    // 探测回填后 GlobalDragState 已知为目录：Directory PathPicker 保持 Standby，File PathPicker 自动退回静默 Normal。
+    assert!(
+        rt.widget_rect(PathPickerDesc::drop_hint_key(KEY_DIR_PICKER))
+            .is_some(),
+        "Directory PathPicker must stay Standby after probe confirms directory"
+    );
+    assert!(
+        rt.widget_rect(PathPickerDesc::drop_hint_key(KEY_FILE_PICKER))
+            .is_none(),
+        "File PathPicker must revert to silent Normal once async probe confirms directory"
+    );
+}
+
+#[test]
+fn in_app_data_drag_release_on_path_picker_enforces_adr0140_guard_and_consumption() {
+    use unbound_workspace::DragPayloadSummary;
+
+    let tmp = TestTempDir::new("in_app_drop");
+    let folder = tmp.path().join("InAppFolder");
+    std::fs::create_dir(&folder).expect("create folder");
+    let expected_dir = folder.to_string_lossy().into_owned();
+
+    let mut rt = AppRuntime::new(DropTestApp, Vec2::new(720.0, 600.0));
+    let _ = rt.step_logic_frame(0.016);
+
+    let dir_center = rt.widget_rect(KEY_DIR_PICKER).expect("dir rect").center();
+    let file_center = rt.widget_rect(KEY_FILE_PICKER).expect("file rect").center();
+    let origin = Vec2::new(10.0, 580.0);
+
+    let make_dir_summary = || DragPayloadSummary::from_directory(folder.clone());
+
+    // 1. Arming 态极速松手（< 220ms）必须被 DragGuardSession 拦截静默复位，不得改值。
+    let _ = rt.pointer_move(origin);
+    rt.begin_data_drag(make_dir_summary())
+        .expect("begin arming drag");
+    let _ = rt.pointer_move(dir_center);
+    let _ = rt.step_logic_frame(0.050);
+    let _ = rt.pointer_up(dir_center, PointerButton::Left);
+    assert_eq!(rt.state().dir_path, "/initial/dir");
+    assert!(rt.state().dir_commits.is_empty());
+    assert!(rt.take_last_path_picker_drop_outcome().is_none());
+    assert!(!rt.last_data_drag_consumed_by_widget());
+    assert!(!rt.global_drag_state().is_active());
+
+    // 2. 拖出 Armed 后回原点（<= 14dp）松手必须被拦截静默复位，不得改值。
+    let _ = rt.pointer_move(dir_center);
+    rt.begin_data_drag(make_dir_summary())
+        .expect("begin return-to-origin drag");
+    let _ = rt.pointer_move(origin);
+    for _ in 0..16 {
+        let _ = rt.step_logic_frame(0.020);
+    }
+    let _ = rt.pointer_move(dir_center);
+    for _ in 0..6 {
+        let _ = rt.step_logic_frame(0.020);
+    }
+    let _ = rt.pointer_up(dir_center, PointerButton::Left);
+    assert_eq!(rt.state().dir_path, "/initial/dir");
+    assert!(rt.state().dir_commits.is_empty());
+    assert!(rt.take_last_path_picker_drop_outcome().is_none());
+    assert!(!rt.global_drag_state().is_active());
+
+    // 3. 完整防误触闭环（Armed >= 220ms + Reversible 驻留 >= 60ms）：签发 DropCommitGrant -> 回填 + on_change + on_commit + consumed_by_widget=true。
+    let _ = rt.pointer_move(origin);
+    rt.begin_data_drag(make_dir_summary())
+        .expect("begin armed commit drag");
+    let _ = rt.pointer_move(dir_center);
+    for _ in 0..16 {
+        let _ = rt.step_logic_frame(0.020);
+    }
+    let _ = rt.pointer_up(dir_center, PointerButton::Left);
+    assert_eq!(rt.state().dir_path, expected_dir);
+    assert_eq!(rt.state().dir_commits, vec![expected_dir.clone()]);
+    assert!(matches!(
+        rt.take_last_path_picker_drop_outcome(),
+        Some(PathPickerDropOutcome::Accepted {
+            root_key: KEY_DIR_PICKER,
+            ..
+        })
+    ));
+    assert!(rt.last_data_drag_consumed_by_widget());
+    assert!(!rt.global_drag_state().is_active());
+
+    // 4. Armed 态松手落到不兼容的 File PathPicker 上：拒绝且 consumed_by_widget=true，不改值。
+    let _ = rt.pointer_move(origin);
+    rt.begin_data_drag(make_dir_summary())
+        .expect("begin armed reject drag");
+    let _ = rt.pointer_move(file_center);
+    for _ in 0..16 {
+        let _ = rt.step_logic_frame(0.020);
+    }
+    let (ended, consumed) = rt.end_data_drag_with_consumption();
+    assert!(ended);
+    assert!(consumed, "rejected PathPicker drop must still consume the drop");
+    assert!(matches!(
+        rt.take_last_path_picker_drop_outcome(),
+        Some(PathPickerDropOutcome::Rejected {
+            root_key: KEY_FILE_PICKER,
+            reason: PathPickerDropRejection::RequiresFile,
+            ..
+        })
+    ));
+    assert_eq!(rt.state().file_path, "/initial/file.png");
+    assert!(rt.state().file_commits.is_empty());
+
+    // 5. 模态阻断：打开模态后底层 PathPicker 不可被应用内拖拽命中，模态内 PathPicker 可正常投放。
+    rt.state_mut().show_modal = true;
+    let _ = rt.step_logic_frame(0.016);
+    let modal_center = rt
+        .widget_rect(KEY_MODAL_PICKER)
+        .expect("modal picker rect")
+        .center();
+
+    let _ = rt.pointer_move(origin);
+    rt.begin_data_drag(make_dir_summary())
+        .expect("begin modal drag");
+    let _ = rt.pointer_move(modal_center);
+    for _ in 0..16 {
+        let _ = rt.step_logic_frame(0.020);
+    }
+    let _ = rt.pointer_up(modal_center, PointerButton::Left);
+    assert_eq!(rt.state().modal_path, expected_dir);
+    assert!(rt.last_data_drag_consumed_by_widget());
+}

@@ -30,6 +30,7 @@ use crate::{
     WidgetReduceCtx, WidgetReduceOutcome,
 };
 use unbound_anim::{EnterDelayToken, IconMotionOverride};
+use unbound_workspace::{DragEntryKind, DragPayloadSummary, DropAcceptance, GlobalDragState};
 
 /// 紧凑浏览按钮（`...`）的默认宽度（逻辑像素）。
 pub const PATH_PICKER_BROWSE_BUTTON_WIDTH: f32 = 32.0;
@@ -809,6 +810,107 @@ impl PathPickerDesc {
     #[must_use]
     pub fn matches_extension(&self, path: &Path) -> bool {
         path_matches_accept_extensions(path, &self.accept_extensions)
+    }
+
+    /// 基于统一只读 [`DragPayloadSummary`] 判定当前 `PathPicker` 对拖拽载荷的语义兼容性（零磁盘 I/O）。
+    ///
+    /// - `Compatible`：明确满足单选、本地路径、目录/文件类型与扩展名白名单约束；
+    /// - `Optimistic`：OS 外部异步探盘尚未完成（`probe_pending == true`），阶段 1 先行亮起引导态；
+    /// - `Incompatible(reason)`：已知不兼容（多选、非本地载荷、类型不符、扩展名不符或控件禁放），
+    ///   阶段 1 保持静默，仅光标悬停其上时再显式展示拒绝原因。
+    #[must_use]
+    pub fn evaluate_drag_acceptance(&self, summary: &DragPayloadSummary) -> DropAcceptance {
+        if !self.accepts_external_drop() {
+            return DropAcceptance::Incompatible("Drop is disabled".to_owned());
+        }
+        match self.evaluate_drag_rejection(summary) {
+            Ok(true) => DropAcceptance::Optimistic,
+            Ok(false) => DropAcceptance::Compatible,
+            Err(rejection) => DropAcceptance::Incompatible(
+                self.labels.format_drop_rejection(self.mode, &rejection),
+            ),
+        }
+    }
+
+    /// 内部共享评估：`Ok(true)` 表示乐观兼容，`Ok(false)` 表示明确兼容，`Err(reason)` 表示拒绝。
+    fn evaluate_drag_rejection(
+        &self,
+        summary: &DragPayloadSummary,
+    ) -> Result<bool, PathPickerDropRejection> {
+        if summary.elevated_mode || summary.files.is_empty() {
+            return Err(PathPickerDropRejection::NonLocalPayload);
+        }
+        if summary.files.len() > 1 || summary.total_count > 1 {
+            return Err(PathPickerDropRejection::MultipleItems);
+        }
+        let entry = &summary.files[0];
+        if summary.probe_pending {
+            return Ok(true);
+        }
+        match self.mode {
+            PathPickerMode::Directory => match entry.kind {
+                DragEntryKind::Directory => Ok(false),
+                DragEntryKind::File | DragEntryKind::Symlink | DragEntryKind::Unknown => {
+                    Err(PathPickerDropRejection::RequiresDirectory)
+                }
+            },
+            PathPickerMode::File | PathPickerMode::SaveFile => match entry.kind {
+                DragEntryKind::File => {
+                    if path_matches_accept_extensions(&entry.path, &self.accept_extensions) {
+                        Ok(false)
+                    } else {
+                        Err(PathPickerDropRejection::UnsupportedExtension(
+                            self.accept_extensions.clone(),
+                        ))
+                    }
+                }
+                DragEntryKind::Directory | DragEntryKind::Symlink | DragEntryKind::Unknown => {
+                    Err(PathPickerDropRejection::RequiresFile)
+                }
+            },
+        }
+    }
+
+    /// 基于全局拖拽状态快照解析当前 `PathPicker` 应呈现的双阶段拖放视觉态（零磁盘 I/O）。
+    ///
+    /// - 仅在 `ActiveDragKind::DataDrag`（含 `DragGuardPhase::Arming` 起拖即亮）且未被模态阻断时响应；
+    /// - 阶段 1：`Compatible` / `Optimistic` 切换至 [`PathPickerDropVisualState::Standby`]，
+    ///   已知不兼容保持静默 [`PathPickerDropVisualState::Normal`]；
+    /// - 阶段 2（光标悬停命中）：兼容/乐观切换 [`PathPickerDropVisualState::HoverAccept`]，
+    ///   不兼容切换 [`PathPickerDropVisualState::HoverReject`] 明确告知拒绝原因；
+    /// - 非 `DataDrag`（标签/窗口/分屏/框选/重排）绝对静默。
+    #[must_use]
+    pub fn resolve_drop_visual_state(
+        &self,
+        global_drag: &GlobalDragState,
+        is_hovered_target: bool,
+        blocked_by_modal: bool,
+    ) -> PathPickerDropVisualState {
+        if !self.accepts_external_drop()
+            || blocked_by_modal
+            || !global_drag.allows_data_drop_guidance()
+        {
+            return PathPickerDropVisualState::Normal;
+        }
+        let Some(summary) = global_drag.payload() else {
+            return PathPickerDropVisualState::Normal;
+        };
+        match self.evaluate_drag_rejection(summary) {
+            Ok(_) => {
+                if is_hovered_target {
+                    PathPickerDropVisualState::HoverAccept
+                } else {
+                    PathPickerDropVisualState::Standby
+                }
+            }
+            Err(reason) => {
+                if is_hovered_target {
+                    PathPickerDropVisualState::HoverReject(reason)
+                } else {
+                    PathPickerDropVisualState::Normal
+                }
+            }
+        }
     }
 
     /// 派生拖放区变形分支的确定性子节点键。
@@ -2239,5 +2341,164 @@ mod tests {
         assert_eq!(alias.description.as_deref(), Some("Output folder"));
         assert!(!alias.drop_enabled);
         assert!(!alias.accepts_external_drop());
+    }
+
+    #[test]
+    fn path_picker_prefilters_standby_by_payload_acceptance_and_silences_non_data_drags() {
+        use unbound_workspace::{
+            ActiveDragKind, DragGuardPhase, DragPathEntry, NodeId, SlotId, WindowId,
+        };
+
+        let dir_picker = PathPickerDesc::directory(r"C:\Work");
+        let png_picker = PathPickerDesc::file(r"C:\Work\a.png").with_accept_extensions(["png"]);
+
+        let make_drag = |payload: DragPayloadSummary, guard_phase: DragGuardPhase| {
+            GlobalDragState {
+                kind: ActiveDragKind::DataDrag {
+                    source_window: Some(WindowId::new(0)),
+                    is_external: false,
+                },
+                generation: 1,
+                payload: Some(payload),
+                guard_phase,
+                ..GlobalDragState::new()
+            }
+        };
+
+        // 1. Arming 态起拖即亮：目录载荷令目录框立即进入 Standby，文件框保持 Normal，悬停时才 HoverReject。
+        let dir_drag = make_drag(
+            DragPayloadSummary::from_directory(r"Z:\Assets\refs"),
+            DragGuardPhase::Arming,
+        );
+        assert_eq!(
+            dir_picker.evaluate_drag_acceptance(dir_drag.payload().unwrap()),
+            DropAcceptance::Compatible
+        );
+        assert_eq!(
+            dir_picker.resolve_drop_visual_state(&dir_drag, false, false),
+            PathPickerDropVisualState::Standby
+        );
+        assert_eq!(
+            dir_picker.resolve_drop_visual_state(&dir_drag, true, false),
+            PathPickerDropVisualState::HoverAccept
+        );
+        assert!(
+            png_picker
+                .evaluate_drag_acceptance(dir_drag.payload().unwrap())
+                .is_incompatible()
+        );
+        assert_eq!(
+            png_picker.resolve_drop_visual_state(&dir_drag, false, false),
+            PathPickerDropVisualState::Normal
+        );
+        assert_eq!(
+            png_picker.resolve_drop_visual_state(&dir_drag, true, false),
+            PathPickerDropVisualState::HoverReject(PathPickerDropRejection::RequiresFile)
+        );
+
+        // 2. OS 异步探盘未完成前返回 Optimistic，阶段 1 乐观进入 Standby。
+        let pending_drag = make_drag(
+            DragPayloadSummary::from_files([DragPathEntry::unknown(r"Z:\pending_item")])
+                .with_probe_pending(true),
+            DragGuardPhase::Armed,
+        );
+        assert_eq!(
+            dir_picker.evaluate_drag_acceptance(pending_drag.payload().unwrap()),
+            DropAcceptance::Optimistic
+        );
+        assert_eq!(
+            dir_picker.resolve_drop_visual_state(&pending_drag, false, false),
+            PathPickerDropVisualState::Standby
+        );
+
+        // 3. 多选、非文件载荷与扩展名不符：阶段 1 全部保持 Normal，悬停返回对应 HoverReject。
+        let multi_drag = make_drag(
+            DragPayloadSummary::from_files([
+                DragPathEntry::file(r"Z:\a.png"),
+                DragPathEntry::file(r"Z:\b.png"),
+            ]),
+            DragGuardPhase::Armed,
+        );
+        assert_eq!(
+            png_picker.resolve_drop_visual_state(&multi_drag, false, false),
+            PathPickerDropVisualState::Normal
+        );
+        assert_eq!(
+            png_picker.resolve_drop_visual_state(&multi_drag, true, false),
+            PathPickerDropVisualState::HoverReject(PathPickerDropRejection::MultipleItems)
+        );
+
+        let wrong_ext_drag = make_drag(
+            DragPayloadSummary::from_files([DragPathEntry::file(r"Z:\notes.txt")]),
+            DragGuardPhase::Armed,
+        );
+        assert_eq!(
+            png_picker.resolve_drop_visual_state(&wrong_ext_drag, false, false),
+            PathPickerDropVisualState::Normal
+        );
+        assert_eq!(
+            png_picker.resolve_drop_visual_state(&wrong_ext_drag, true, false),
+            PathPickerDropVisualState::HoverReject(PathPickerDropRejection::UnsupportedExtension(
+                vec!["png".to_owned()]
+            ))
+        );
+
+        let non_file_drag = make_drag(
+            DragPayloadSummary::new().with_custom_namespace("app.asset/tag"),
+            DragGuardPhase::Armed,
+        );
+        assert_eq!(
+            dir_picker.resolve_drop_visual_state(&non_file_drag, false, false),
+            PathPickerDropVisualState::Normal
+        );
+        assert_eq!(
+            dir_picker.resolve_drop_visual_state(&non_file_drag, true, false),
+            PathPickerDropVisualState::HoverReject(PathPickerDropRejection::NonLocalPayload)
+        );
+
+        // 4. 模态阻断与 5 类非 DataDrag 拖拽一律绝对静默。
+        assert_eq!(
+            dir_picker.resolve_drop_visual_state(&dir_drag, true, true),
+            PathPickerDropVisualState::Normal
+        );
+        for non_data_kind in [
+            ActiveDragKind::TabDrag {
+                source_window: WindowId::new(0),
+                slot_id: SlotId::new(1),
+                duplicate: false,
+            },
+            ActiveDragKind::WindowDrag {
+                source_window: WindowId::new(0),
+                dockable: true,
+            },
+            ActiveDragKind::SplitResizeDrag {
+                window_id: WindowId::new(0),
+                split_id: NodeId::new(1),
+                divider_index: 0,
+            },
+            ActiveDragKind::MarqueeSelect {
+                window_id: WindowId::new(0),
+                region_id: 1,
+            },
+            ActiveDragKind::ItemReorder {
+                window_id: WindowId::new(0),
+                list_id: 1,
+                item_id: 2,
+            },
+        ] {
+            let state = GlobalDragState {
+                kind: non_data_kind,
+                payload: Some(DragPayloadSummary::from_directory(r"Z:\Assets\refs")),
+                ..GlobalDragState::new()
+            };
+            assert_eq!(
+                dir_picker.resolve_drop_visual_state(&state, false, false),
+                PathPickerDropVisualState::Normal
+            );
+            assert_eq!(
+                dir_picker.resolve_drop_visual_state(&state, true, false),
+                PathPickerDropVisualState::Normal
+            );
+        }
     }
 }
