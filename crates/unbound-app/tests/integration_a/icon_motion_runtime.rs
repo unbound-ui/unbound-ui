@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use unbound_anim::{
     CategoryMotionPolicy, CooldownToken, DurationToken, EasingToken, EnterDelayToken,
-    IconMotionSlot, IconMotionSpec, IconMotionTier, MotionCategory, MotionPolicy, OneShotPlayback,
-    OneShotTrigger, SemanticIconMotion,
+    IconMotionSlot, IconMotionSpec, IconMotionTier, MotionCategory, MotionPolicy, OneShotTrigger,
+    SemanticIconMotion,
 };
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
@@ -39,9 +39,8 @@ fn delayed_hover_spec() -> IconMotionSpec {
     IconMotionSpec::one_shot(
         MotionCategory::Decorative,
         OneShotTrigger::HoverEnter,
-        OneShotPlayback::PingPong,
-        DurationToken::Short,
-        EasingToken::FastOutSlowIn,
+        DurationToken::Gentle,
+        EasingToken::Linear,
         EnterDelayToken::Intent,
         CooldownToken::Standard,
     )
@@ -248,7 +247,7 @@ fn tier_a_and_tier_b_active_motion_hit_local_damage_and_converge_to_identity_zer
 
         // 持续步进直至自然收敛。
         let mut converged = false;
-        for _ in 0..40 {
+        for _ in 0..60 {
             let _ = rt.frame(0.016);
             if !rt.has_active_animations() {
                 converged = true;
@@ -466,62 +465,44 @@ fn all_nine_icon_motion_profiles_evaluate_differentiated_curves_hit_local_damage
     };
 
     let profiles = [
-        ("Lift", IconMotionProfile::Lift, OneShotPlayback::PingPong),
-        (
-            "Bounce",
-            IconMotionProfile::Bounce,
-            OneShotPlayback::PingPong,
-        ),
+        ("Lift", IconMotionProfile::Lift),
+        ("Bounce", IconMotionProfile::Bounce),
         (
             "Spin",
             IconMotionProfile::Spin {
                 direction: RotationDirection::Clockwise,
             },
-            OneShotPlayback::PlayOnce,
         ),
         (
             "HalfTurn",
             IconMotionProfile::HalfTurn {
                 direction: RotationDirection::CounterClockwise,
             },
-            OneShotPlayback::PlayOnce,
         ),
         (
             "QuarterTurn",
             IconMotionProfile::QuarterTurn {
                 direction: RotationDirection::Clockwise,
             },
-            OneShotPlayback::PlayOnce,
         ),
-        (
-            "Wiggle",
-            IconMotionProfile::Wiggle,
-            OneShotPlayback::PingPong,
-        ),
+        ("Wiggle", IconMotionProfile::Wiggle),
         (
             "Nudge",
             IconMotionProfile::Nudge {
                 direction: NudgeDirection::Right,
             },
-            OneShotPlayback::PingPong,
         ),
         (
             "Flip",
             IconMotionProfile::Flip {
                 axis: FlipAxis::Horizontal,
             },
-            OneShotPlayback::PingPong,
         ),
-        (
-            "PulseScale",
-            IconMotionProfile::PulseScale,
-            OneShotPlayback::PingPong,
-        ),
+        ("PulseScale", IconMotionProfile::PulseScale),
     ];
 
     struct ProfileApp {
         profile: IconMotionProfile,
-        playback: OneShotPlayback,
     }
     impl Application for ProfileApp {
         type State = ();
@@ -540,15 +521,7 @@ fn all_nine_icon_motion_profiles_evaluate_differentiated_curves_hit_local_damage
                 hit: Some(HitRegion::new(NODE_A, 0, 10, rect)),
                 ..WidgetOutput::default()
             };
-            let spec = IconMotionSpec::one_shot(
-                MotionCategory::Decorative,
-                OneShotTrigger::HoverEnter,
-                self.playback,
-                DurationToken::Short,
-                EasingToken::FastOutSlowIn,
-                EnterDelayToken::Micro,
-                CooldownToken::Standard,
-            );
+            let spec = self.profile.default_spec();
             out.icons.push(
                 IconDrawCommand::new(
                     IconSource::fluent(FluentIcon::Home),
@@ -565,8 +538,8 @@ fn all_nine_icon_motion_profiles_evaluate_differentiated_curves_hit_local_damage
     }
 
     let mut active_transforms: Vec<unbound_gpu::data::GpuTransform> = Vec::new();
-    for (label, profile, playback) in profiles {
-        let mut rt = AppRuntime::new(ProfileApp { profile, playback }, Vec2::new(800.0, 600.0));
+    for (label, profile) in profiles {
+        let mut rt = AppRuntime::new(ProfileApp { profile }, Vec2::new(800.0, 600.0));
         let _ = rt.frame(0.0);
         assert!(rt.host_primitives().iter().all(|p| p.transform_idx == 0));
 
@@ -594,7 +567,7 @@ fn all_nine_icon_motion_profiles_evaluate_differentiated_curves_hit_local_damage
 
         // 自然收敛至 0-FPS 且 transform_idx 归零。
         let mut converged = false;
-        for _ in 0..40 {
+        for _ in 0..60 {
             let _ = rt.frame(0.016);
             if !rt.has_active_animations() {
                 converged = true;
@@ -716,7 +689,7 @@ fn custom_rig_duotone_and_hover_spin_buttons_hit_local_damage_and_clamp_per_laye
         "non-exempt CustomIconRig layer rotation must be clamped by M3 <= 25 deg, got {}",
         rot_rad.to_degrees()
     );
-    for _ in 0..40 {
+    for _ in 0..60 {
         let _ = rt.frame(0.016);
         if !rt.has_active_animations() {
             break;
@@ -734,7 +707,7 @@ fn custom_rig_duotone_and_hover_spin_buttons_hit_local_damage_and_clamp_per_laye
         .damage_rect
         .expect("DuotonePreset::Delete hover must hit local damage_rect");
     assert!(dt_dmg.width() < 200 && dt_dmg.height() < 200);
-    for _ in 0..40 {
+    for _ in 0..60 {
         let _ = rt.frame(0.016);
         if !rt.has_active_animations() {
             break;
@@ -752,7 +725,7 @@ fn custom_rig_duotone_and_hover_spin_buttons_hit_local_damage_and_clamp_per_laye
         .damage_rect
         .expect("Refresh hover spin must hit local damage_rect");
     assert!(rf_dmg.width() < 200 && rf_dmg.height() < 200);
-    for _ in 0..50 {
+    for _ in 0..60 {
         let _ = rt.frame(0.016);
         if !rt.has_active_animations() {
             break;

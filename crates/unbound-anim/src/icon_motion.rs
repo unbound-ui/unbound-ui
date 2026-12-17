@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use unbound_math::Vec2;
 
 use crate::Spring;
-use crate::tokens::{DurationToken, EasingToken, MotionCategory, MotionPolicy};
+use crate::tokens::{DurationToken, EasingToken, LoopCycleToken, MotionCategory, MotionPolicy};
 
 /// 单窗口悬停 `OneShot` 最大并发活跃槽位数（含 `Finishing` 收尾态）。
 pub const MAX_CONCURRENT_HOVER_ICONS: usize = 4;
@@ -46,8 +46,161 @@ pub const COOLDOWN_STANDARD_MS: u32 = 400;
 /// 交互意图冷却：长冷却窗口（毫秒，如密码框小眼睛眨眼）。
 pub const COOLDOWN_LONG_MS: u32 = 700;
 
-/// `StateMorph` 临界阻尼弹簧无量纲收敛时间常数（`(1 + ωt)e^(-ωt) <= 0.005` 对应 `ωt ≈ 7.4`）。
-const CRITICALLY_DAMPED_SETTLE_OMEGA_T: f32 = 7.4;
+/// 单程非对称包络峰值位置（前 35% 快起冲顶，后 65% 慢落归零）。
+pub const ASYMMETRIC_ENVELOPE_PEAK: f32 = 0.35;
+
+/// 计算单程自闭环非对称包络值（快起慢落，`p = 0.0` 与 `p = 1.0` 严格归零，`p = 0.35` 抵达峰值 `1.0`）。
+///
+/// - 前 `35%`（`[0.0, 0.35]`）采用二次减速快起，迅速建立动作方向感并在峰值处零斜率过渡；
+/// - 后 `65%`（`[0.35, 1.0]`）采用三次 Hermite 平滑缓降，柔和归位至静止态；
+/// - 对 `NaN` / `inf` / 越界输入防御归零。
+#[must_use]
+pub fn asymmetric_one_shot_envelope(progress: f32) -> f32 {
+    if !progress.is_finite() || progress <= 0.0 || progress >= 1.0 {
+        return 0.0;
+    }
+    if progress <= ASYMMETRIC_ENVELOPE_PEAK {
+        let u = progress / ASYMMETRIC_ENVELOPE_PEAK;
+        let inv = 1.0 - u;
+        1.0 - inv * inv
+    } else {
+        let u = (progress - ASYMMETRIC_ENVELOPE_PEAK) / (1.0 - ASYMMETRIC_ENVELOPE_PEAK);
+        let inv = 1.0 - u;
+        inv * inv * (1.0 + 2.0 * u)
+    }
+}
+
+/// `StateMorph` 双通道物理弹簧预设（替代 `ωt = 7.4` 硬编码临界阻尼，ADR-0134）。
+///
+/// 区分空间形变与透明度/颜色效果两类通道：
+/// - [`Self::SpatialStandard`]（`ζ ≈ 0.88`）：M2 空间状态切换（如 `ExpandRotate`），在 M2 下遵循严格零过冲红线；
+/// - [`Self::SpatialExpressive`]（`ζ ≈ 0.72`）：M3 空间状态切换（如 `SortArrows`/`CopyCheck`），放行 `<= 8%` 受控过冲；
+/// - [`Self::EffectsFast`]（`ζ = 1.0`）：严格临界阻尼零过冲，用于透明度/颜色过渡及 `ReducedMotion` 降级。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum IconSpringProfile {
+    /// M2 空间状态切换：`ζ ≈ 0.88`，干脆利落，M2 钳制下零过冲。
+    #[default]
+    SpatialStandard,
+    /// M3 空间状态切换：`ζ ≈ 0.72`，受控过冲 `<= 8%`，自然落位。
+    SpatialExpressive,
+    /// 透明度/颜色类过渡及 `ReducedMotion` 降级：`ζ = 1.0` 严格临界阻尼，零过冲。
+    EffectsFast,
+}
+
+impl IconSpringProfile {
+    /// 返回该弹簧预设的阻尼比 `ζ`。
+    #[must_use]
+    pub const fn damping_ratio(self) -> f32 {
+        match self {
+            Self::SpatialStandard => 0.88,
+            Self::SpatialExpressive => 0.72,
+            Self::EffectsFast => 1.0,
+        }
+    }
+
+    /// 返回无量纲自然角频率系数 `C`，满足 `ω_n = C / T`。
+    #[must_use]
+    pub const fn natural_omega_factor(self) -> f32 {
+        match self {
+            Self::SpatialStandard => 5.2,
+            Self::SpatialExpressive => 6.0,
+            Self::EffectsFast => 6.5,
+        }
+    }
+
+    /// 返回该弹簧预设自身允许的最大进度过冲比例（`0.0` 表示严格零过冲）。
+    #[must_use]
+    pub const fn max_overshoot(self) -> f32 {
+        match self {
+            Self::SpatialStandard | Self::EffectsFast => 0.0,
+            Self::SpatialExpressive => 0.08,
+        }
+    }
+
+    /// 将弹簧预设按目标槽位 [`IconMotionTier`] 降级裁切（M0/M1/M2 不允许 `SpatialExpressive` 过冲）。
+    #[must_use]
+    pub const fn clamped_for_tier(self, tier: IconMotionTier) -> Self {
+        match self {
+            Self::EffectsFast => Self::EffectsFast,
+            Self::SpatialStandard => Self::SpatialStandard,
+            Self::SpatialExpressive => match tier {
+                IconMotionTier::M3 | IconMotionTier::M4 => Self::SpatialExpressive,
+                IconMotionTier::M0 | IconMotionTier::M1 | IconMotionTier::M2 => {
+                    Self::SpatialStandard
+                }
+            },
+        }
+    }
+
+    /// 在 [`MotionPolicy`] 下解析生效弹簧预设：`reduced_motion` 强制降级为严格零过冲的 [`Self::EffectsFast`]。
+    #[must_use]
+    pub const fn resolve_for_policy(self, policy: MotionPolicy) -> Self {
+        if policy.reduced_motion {
+            Self::EffectsFast
+        } else {
+            self
+        }
+    }
+
+    /// 按动效分类与槽位档位推导默认弹簧预设。
+    #[must_use]
+    pub const fn default_for(category: MotionCategory, tier: IconMotionTier) -> Self {
+        match category {
+            MotionCategory::SurfaceFade => Self::EffectsFast,
+            MotionCategory::Movement
+            | MotionCategory::Scrolling
+            | MotionCategory::Decorative
+            | MotionCategory::LayoutTransition => match tier {
+                IconMotionTier::M3 | IconMotionTier::M4 => Self::SpatialExpressive,
+                IconMotionTier::M0 | IconMotionTier::M1 | IconMotionTier::M2 => {
+                    Self::SpatialStandard
+                }
+            },
+        }
+    }
+
+    /// 返回该弹簧预设在指定槽位档位下的最终合法过冲上限（取自身上限与 `tier.limits().max_overshoot` 较小值）。
+    #[must_use]
+    pub fn allowed_overshoot_for_tier(self, tier: IconMotionTier) -> f32 {
+        self.max_overshoot().min(tier.limits().max_overshoot)
+    }
+
+    /// 按弹簧预设与槽位档位钳制 `StateMorph` 进度值；非有限值防御归零。
+    ///
+    /// - `EffectsFast` 及 M0/M1/M2 恒严格钳制在 `[0.0, 1.0]`；
+    /// - `SpatialExpressive` 在 M3/M4 放行 `[-max_overshoot, 1.0 + max_overshoot]` 几何过冲区间。
+    #[must_use]
+    pub fn clamp_progress_for_tier(self, value: f32, tier: IconMotionTier) -> f32 {
+        if !value.is_finite() {
+            return 0.0;
+        }
+        let over = self.allowed_overshoot_for_tier(tier);
+        value.clamp(-over, 1.0 + over)
+    }
+
+    /// 依据标称时长（秒）与初始进度构造对应的物理 [`Spring`]。
+    ///
+    /// 对非有限或非正时长安全回退为 `0.15s`，对非有限初始值安全回退为 `0.0`。
+    #[must_use]
+    pub fn spring_for_duration(self, duration_secs: f32, initial: f32) -> Spring {
+        let clean_initial = if initial.is_finite() { initial } else { 0.0 };
+        let clean_secs = if duration_secs.is_finite() && duration_secs > 1e-4 {
+            duration_secs
+        } else {
+            0.15
+        };
+        let omega = self.natural_omega_factor() / clean_secs;
+        let stiffness = omega * omega;
+        let damping = 2.0 * self.damping_ratio() * omega;
+        Spring {
+            stiffness,
+            damping,
+            value: clean_initial,
+            target: clean_initial,
+            ..Default::default()
+        }
+    }
+}
 
 /// 图标旋转角度的结构化豁免档位（ADR-0134）。
 ///
@@ -83,8 +236,8 @@ impl RotationExemption {
     ///
     /// 严格守住 ADR-0134 边界：
     /// - `StateMorph`：默认放行 [`Self::Half180`]（90° / 180° 状态旋转）；
-    /// - `OneShot::PlayOnce`：仅当显式指定旋转类预设（`QuarterTurn` / `HalfTurn` / `Spin`）时放行对应档位；
-    /// - `OneShot::PingPong`、`AmbientLoop` 及非旋转预设一律返回 [`Self::None`]。
+    /// - `OneShot`（类型层保证单程有界播放）：仅当显式指定旋转类预设（`QuarterTurn` / `HalfTurn` / `Spin`）时放行对应档位；
+    /// - `AmbientLoop` 及非旋转预设一律返回 [`Self::None`]。
     #[must_use]
     pub const fn for_spec_and_profile(
         spec: IconMotionSpec,
@@ -92,18 +245,11 @@ impl RotationExemption {
     ) -> Self {
         match spec {
             IconMotionSpec::StateMorph { .. } => Self::Half180,
-            IconMotionSpec::OneShot {
-                playback: OneShotPlayback::PlayOnce,
-                ..
-            } => match profile {
+            IconMotionSpec::OneShot { .. } => match profile {
                 Some(p) => p.rotation_exemption(),
                 None => Self::None,
             },
-            IconMotionSpec::OneShot {
-                playback: OneShotPlayback::PingPong,
-                ..
-            }
-            | IconMotionSpec::AmbientLoop { .. } => Self::None,
+            IconMotionSpec::AmbientLoop { .. } => Self::None,
         }
     }
 }
@@ -222,37 +368,43 @@ impl IconMotionProfile {
 
     /// 返回该几何动作预设对应的默认触发生命周期 [`IconMotionSpec`]。
     ///
-    /// - 旋转类预设固定采用 `OneShot::PlayOnce`，以便在运行期合法命中 [`RotationExemption`]；
-    /// - 非旋转类预设采用有界 `OneShot`（往返或首尾归零包络），绝不产生无界循环。
+    /// - 全部 `OneShot` 在类型层保证单程有界播放（`0.0 -> 1.0`）；旋转类预设运行期合法命中 [`RotationExemption`]；
+    /// - 非旋转类预设采用首尾归零的自闭环包络，绝不产生无界循环或双重往返抖动。
     #[must_use]
     pub const fn default_spec(self) -> IconMotionSpec {
         match self {
             Self::Lift => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PingPong,
-                duration: DurationToken::Quick,
-                easing: EasingToken::FastOutSlowIn,
-                enter_delay: EnterDelayToken::None,
+                duration: DurationToken::Gentle,
+                easing: EasingToken::Linear,
+                enter_delay: EnterDelayToken::Micro,
                 cooldown: CooldownToken::Standard,
                 interrupt: InterruptPolicy::FinishCurrent,
             },
             Self::Bounce | Self::Wiggle => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PlayOnce,
-                duration: DurationToken::Medium,
+                duration: DurationToken::Moderate,
                 easing: EasingToken::Linear,
                 enter_delay: EnterDelayToken::Micro,
                 cooldown: CooldownToken::Standard,
                 interrupt: InterruptPolicy::FinishCurrent,
             },
-            Self::Spin { .. } | Self::HalfTurn { .. } => IconMotionSpec::OneShot {
+            Self::Spin { .. } => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PlayOnce,
-                duration: DurationToken::Medium,
+                duration: DurationToken::Expressive,
                 easing: EasingToken::FastOutSlowIn,
+                enter_delay: EnterDelayToken::Micro,
+                cooldown: CooldownToken::Standard,
+                interrupt: InterruptPolicy::FinishCurrent,
+            },
+            Self::HalfTurn { .. } => IconMotionSpec::OneShot {
+                category: MotionCategory::Decorative,
+                trigger: OneShotTrigger::HoverEnter,
+                duration: DurationToken::Moderate,
+                easing: EasingToken::Linear,
                 enter_delay: EnterDelayToken::Micro,
                 cooldown: CooldownToken::Standard,
                 interrupt: InterruptPolicy::FinishCurrent,
@@ -260,9 +412,8 @@ impl IconMotionProfile {
             Self::QuarterTurn { .. } => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PlayOnce,
-                duration: DurationToken::Short,
-                easing: EasingToken::FastOutSlowIn,
+                duration: DurationToken::Gentle,
+                easing: EasingToken::Linear,
                 enter_delay: EnterDelayToken::Micro,
                 cooldown: CooldownToken::Standard,
                 interrupt: InterruptPolicy::FinishCurrent,
@@ -270,9 +421,8 @@ impl IconMotionProfile {
             Self::Nudge { .. } | Self::Flip { .. } | Self::PulseScale => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PingPong,
-                duration: DurationToken::Short,
-                easing: EasingToken::FastOutSlowIn,
+                duration: DurationToken::Gentle,
+                easing: EasingToken::Linear,
                 enter_delay: EnterDelayToken::Micro,
                 cooldown: CooldownToken::Standard,
                 interrupt: InterruptPolicy::FinishCurrent,
@@ -296,10 +446,11 @@ impl IconMotionProfile {
         let is_m1 = matches!(tier, IconMotionTier::M1);
         let raw = match self {
             Self::Lift => {
-                let (dy, ds) = if is_m1 { (-0.75, 0.03) } else { (-1.5, 0.06) };
+                let e = asymmetric_one_shot_envelope(p);
+                let (dy, ds) = if is_m1 { (-0.75, 0.03) } else { (-1.8, 0.07) };
                 IconMotionSample {
-                    translate_dp: Vec2::new(0.0, dy * p),
-                    scale_xy: Vec2::new(1.0 + ds * p, 1.0 + ds * p),
+                    translate_dp: Vec2::new(0.0, dy * e),
+                    scale_xy: Vec2::new(1.0 + ds * e, 1.0 + ds * e),
                     rotation_deg: 0.0,
                     overshoot: 0.0,
                 }
@@ -382,20 +533,22 @@ impl IconMotionProfile {
                 }
             }
             Self::Nudge { direction } => {
+                let e = asymmetric_one_shot_envelope(p);
                 let dist = if is_m1 { 0.8 } else { 1.8 };
                 let dir = direction.unit_vec();
                 IconMotionSample {
-                    translate_dp: Vec2::new(dir.x * dist * p, dir.y * dist * p),
+                    translate_dp: Vec2::new(dir.x * dist * e, dir.y * dist * e),
                     scale_xy: Vec2::ONE,
                     rotation_deg: 0.0,
                     overshoot: 0.0,
                 }
             }
             Self::Flip { axis } => {
+                let e = asymmetric_one_shot_envelope(p);
                 let shrink = if is_m1 { 0.04 } else { 0.08 };
                 let scale_xy = match axis {
-                    FlipAxis::Horizontal => Vec2::new(1.0 - shrink * p, 1.0),
-                    FlipAxis::Vertical => Vec2::new(1.0, 1.0 - shrink * p),
+                    FlipAxis::Horizontal => Vec2::new(1.0 - shrink * e, 1.0),
+                    FlipAxis::Vertical => Vec2::new(1.0, 1.0 - shrink * e),
                 };
                 IconMotionSample {
                     translate_dp: Vec2::ZERO,
@@ -405,10 +558,11 @@ impl IconMotionProfile {
                 }
             }
             Self::PulseScale => {
+                let e = asymmetric_one_shot_envelope(p);
                 let ds = if is_m1 { 0.035 } else { 0.07 };
                 IconMotionSample {
                     translate_dp: Vec2::ZERO,
-                    scale_xy: Vec2::new(1.0 + ds * p, 1.0 + ds * p),
+                    scale_xy: Vec2::new(1.0 + ds * e, 1.0 + ds * e),
                     rotation_deg: 0.0,
                     overshoot: 0.0,
                 }
@@ -501,8 +655,8 @@ impl IconMotionTier {
                 max_scale: 1.04,
                 max_rotation_deg: 0.0,
                 max_overshoot: 0.0,
-                max_duration: DurationToken::Quick,
-                max_state_morph_duration: DurationToken::Quick,
+                max_duration: DurationToken::PopupSlide,
+                max_state_morph_duration: DurationToken::PopupSlide,
             },
             Self::M2 => IconMotionLimits {
                 max_translate_dp: 2.0,
@@ -510,8 +664,8 @@ impl IconMotionTier {
                 max_scale: 1.08,
                 max_rotation_deg: 12.0,
                 max_overshoot: 0.0,
-                max_duration: DurationToken::Short,
-                max_state_morph_duration: DurationToken::Medium,
+                max_duration: DurationToken::Gentle,
+                max_state_morph_duration: DurationToken::Slow,
             },
             Self::M3 => IconMotionLimits {
                 max_translate_dp: 2.5,
@@ -519,8 +673,8 @@ impl IconMotionTier {
                 max_scale: 1.12,
                 max_rotation_deg: 25.0,
                 max_overshoot: 0.08,
-                max_duration: DurationToken::Medium,
-                max_state_morph_duration: DurationToken::Medium,
+                max_duration: DurationToken::Long,
+                max_state_morph_duration: DurationToken::Expressive,
             },
             Self::M4 => IconMotionLimits {
                 max_translate_dp: 2.5,
@@ -528,8 +682,8 @@ impl IconMotionTier {
                 max_scale: 1.12,
                 max_rotation_deg: 360.0,
                 max_overshoot: 0.08,
-                max_duration: DurationToken::Slow,
-                max_state_morph_duration: DurationToken::Slow,
+                max_duration: DurationToken::Long,
+                max_state_morph_duration: DurationToken::Long,
             },
         }
     }
@@ -692,6 +846,21 @@ impl SemanticIconMotion {
         }
     }
 
+    /// 返回该语义预设对应的 `StateMorph` 弹簧预设（非状态形变预设返回 [`IconSpringProfile::EffectsFast`]）。
+    #[must_use]
+    pub const fn spring_profile(self) -> IconSpringProfile {
+        match self {
+            Self::ExpandRotate => IconSpringProfile::SpatialStandard,
+            Self::SortArrows | Self::CopyCheck => IconSpringProfile::SpatialExpressive,
+            Self::SubtlePress
+            | Self::ButtonLift
+            | Self::SemanticRig
+            | Self::EyeBlink
+            | Self::HoverDwellPulse
+            | Self::ActiveSpin => IconSpringProfile::EffectsFast,
+        }
+    }
+
     /// 返回该预设对应的标准 [`IconMotionSpec`]。
     #[must_use]
     pub const fn default_spec(self) -> IconMotionSpec {
@@ -699,37 +868,33 @@ impl SemanticIconMotion {
             Self::SubtlePress => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::Press,
-                playback: OneShotPlayback::PingPong,
-                duration: DurationToken::Quick,
-                easing: EasingToken::FastOutSlowIn,
-                enter_delay: EnterDelayToken::Intent,
+                duration: DurationToken::PopupSlide,
+                easing: EasingToken::Linear,
+                enter_delay: EnterDelayToken::None,
                 cooldown: CooldownToken::None,
                 interrupt: InterruptPolicy::FinishCurrent,
             },
             Self::ButtonLift => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PingPong,
-                duration: DurationToken::Quick,
-                easing: EasingToken::FastOutSlowIn,
-                enter_delay: EnterDelayToken::None,
+                duration: DurationToken::Gentle,
+                easing: EasingToken::Linear,
+                enter_delay: EnterDelayToken::Micro,
                 cooldown: CooldownToken::Standard,
                 interrupt: InterruptPolicy::FinishCurrent,
             },
             Self::ExpandRotate => IconMotionSpec::StateMorph {
                 category: MotionCategory::Movement,
                 trigger: MorphTrigger::StateChange,
-                enter_duration: DurationToken::Medium,
-                exit_duration: DurationToken::PanelCollapse,
-                easing: EasingToken::FastOutSlowIn,
+                enter_duration: DurationToken::Gentle,
+                exit_duration: DurationToken::Medium,
                 interrupt: InterruptPolicy::ReverseSmooth,
             },
             Self::SemanticRig => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PingPong,
-                duration: DurationToken::Short,
-                easing: EasingToken::FastOutSlowIn,
+                duration: DurationToken::Moderate,
+                easing: EasingToken::Linear,
                 enter_delay: EnterDelayToken::Micro,
                 cooldown: CooldownToken::Standard,
                 interrupt: InterruptPolicy::FinishCurrent,
@@ -737,9 +902,8 @@ impl SemanticIconMotion {
             Self::EyeBlink => IconMotionSpec::OneShot {
                 category: MotionCategory::Decorative,
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PlayOnce,
-                duration: DurationToken::Medium,
-                easing: EasingToken::FastOutSlowIn,
+                duration: DurationToken::Moderate,
+                easing: EasingToken::Linear,
                 enter_delay: EnterDelayToken::Micro,
                 cooldown: CooldownToken::Long,
                 interrupt: InterruptPolicy::FinishCurrent,
@@ -747,17 +911,15 @@ impl SemanticIconMotion {
             Self::SortArrows => IconMotionSpec::StateMorph {
                 category: MotionCategory::Movement,
                 trigger: MorphTrigger::StateChange,
-                enter_duration: DurationToken::Short,
-                exit_duration: DurationToken::Short,
-                easing: EasingToken::FastOutSlowIn,
+                enter_duration: DurationToken::Moderate,
+                exit_duration: DurationToken::Gentle,
                 interrupt: InterruptPolicy::ReverseSmooth,
             },
             Self::CopyCheck => IconMotionSpec::StateMorph {
                 category: MotionCategory::Movement,
                 trigger: MorphTrigger::StateChange,
-                enter_duration: DurationToken::Short,
-                exit_duration: DurationToken::Quick,
-                easing: EasingToken::FastOutSlowIn,
+                enter_duration: DurationToken::Moderate,
+                exit_duration: DurationToken::Medium,
                 interrupt: InterruptPolicy::ReverseSmooth,
             },
             Self::HoverDwellPulse => IconMotionSpec::AmbientLoop {
@@ -765,11 +927,11 @@ impl SemanticIconMotion {
                     dwell: DwellToken::Standard,
                     cap: LoopCapToken::THREE_CYCLES,
                 },
-                cycle_duration: DurationToken::Slow,
+                cycle_duration: LoopCycleToken::Gentle,
             },
             Self::ActiveSpin => IconMotionSpec::AmbientLoop {
                 kind: AmbientLoopKind::ActiveStateLoop,
-                cycle_duration: DurationToken::Slow,
+                cycle_duration: LoopCycleToken::Standard,
             },
         }
     }
@@ -830,7 +992,6 @@ impl IconMotionSlot {
             IconMotionSpec::OneShot {
                 category,
                 trigger,
-                playback,
                 duration,
                 easing,
                 enter_delay,
@@ -839,7 +1000,6 @@ impl IconMotionSlot {
             } => Some(IconMotionSpec::OneShot {
                 category,
                 trigger,
-                playback,
                 duration: self.max_tier.clamp_duration(duration, false),
                 easing,
                 enter_delay,
@@ -851,7 +1011,6 @@ impl IconMotionSlot {
                 trigger,
                 enter_duration,
                 exit_duration,
-                easing,
                 interrupt,
             } => {
                 let clamped_enter = self.max_tier.clamp_duration(enter_duration, true);
@@ -864,7 +1023,6 @@ impl IconMotionSlot {
                     trigger,
                     enter_duration: clamped_enter,
                     exit_duration: clamped_exit,
-                    easing,
                     interrupt,
                 })
             }
@@ -885,7 +1043,7 @@ impl IconMotionSlot {
                 }
                 Some(IconMotionSpec::AmbientLoop {
                     kind,
-                    cycle_duration: self.max_tier.clamp_duration(cycle_duration, false),
+                    cycle_duration,
                 })
             }
         }
@@ -1156,15 +1314,6 @@ impl OneShotTrigger {
     }
 }
 
-/// `OneShot` 族的播放形态（编译期禁止无界循环）。
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum OneShotPlayback {
-    /// 单程播放 `0.0 -> 1.0` 后复位归零。
-    PlayOnce,
-    /// 往返播放 `0.0 -> 1.0 -> 0.0` 后复位归零。
-    PingPong,
-}
-
 /// `StateMorph` 族的双向状态触发源（天然绑定平滑折返，无 `Dwell`、无 `Cooldown`）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MorphTrigger {
@@ -1216,30 +1365,28 @@ pub enum TriggerPriority {
 /// 三族互斥图标微动效声明模型（编译期排除非法触发-行为组合）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum IconMotionSpec {
-    /// 离散触发的一次性微动效（编译期禁止循环）。
+    /// 离散触发的单程有界微动效（`0.0 -> 1.0` 后归零；编译期禁止循环与双重往返）。
     OneShot {
         category: MotionCategory,
         trigger: OneShotTrigger,
-        playback: OneShotPlayback,
         duration: DurationToken,
         easing: EasingToken,
         enter_delay: EnterDelayToken,
         cooldown: CooldownToken,
         interrupt: InterruptPolicy,
     },
-    /// 双向状态平滑插值（`exit_duration <= enter_duration`，豁免冷却）。
+    /// 双向状态平滑插值（`exit_duration <= enter_duration`，豁免冷却，物理驱动由 [`IconSpringProfile`] 掌控）。
     StateMorph {
         category: MotionCategory,
         trigger: MorphTrigger,
         enter_duration: DurationToken,
         exit_duration: DurationToken,
-        easing: EasingToken,
         interrupt: InterruptPolicy,
     },
-    /// 受控循环（固定归属 [`MotionCategory::Decorative`]）。
+    /// 受控循环（固定归属 [`MotionCategory::Decorative`]，周期独立使用 [`LoopCycleToken`]）。
     AmbientLoop {
         kind: AmbientLoopKind,
-        cycle_duration: DurationToken,
+        cycle_duration: LoopCycleToken,
     },
 }
 
@@ -1257,12 +1404,11 @@ pub const fn effective_exit_duration(
 }
 
 impl IconMotionSpec {
-    /// 构造默认 `InterruptPolicy::FinishCurrent` 的 `OneShot` 声明。
+    /// 构造默认 `InterruptPolicy::FinishCurrent` 的单程 `OneShot` 声明。
     #[must_use]
     pub const fn one_shot(
         category: MotionCategory,
         trigger: OneShotTrigger,
-        playback: OneShotPlayback,
         duration: DurationToken,
         easing: EasingToken,
         enter_delay: EnterDelayToken,
@@ -1271,7 +1417,6 @@ impl IconMotionSpec {
         Self::OneShot {
             category,
             trigger,
-            playback,
             duration,
             easing,
             enter_delay,
@@ -1280,22 +1425,29 @@ impl IconMotionSpec {
         }
     }
 
-    /// 构造 `StateMorph` 声明，自动强制 `exit_duration <= enter_duration` 并默认 `ReverseSmooth`。
+    /// 构造 `StateMorph` 声明（由 [`IconSpringProfile`] 双通道弹簧驱动），自动强制 `exit_duration <= enter_duration` 并默认 `ReverseSmooth`。
     #[must_use]
     pub const fn state_morph(
         category: MotionCategory,
         trigger: MorphTrigger,
         enter_duration: DurationToken,
         exit_duration: DurationToken,
-        easing: EasingToken,
     ) -> Self {
         Self::StateMorph {
             category,
             trigger,
             enter_duration,
             exit_duration: effective_exit_duration(enter_duration, exit_duration),
-            easing,
             interrupt: InterruptPolicy::ReverseSmooth,
+        }
+    }
+
+    /// 依据声明类别与目标槽位档位推导推荐的 [`IconSpringProfile`]。
+    #[must_use]
+    pub const fn default_spring_profile(&self, tier: IconMotionTier) -> IconSpringProfile {
+        match self {
+            Self::StateMorph { category, .. } => IconSpringProfile::default_for(*category, tier),
+            Self::OneShot { .. } | Self::AmbientLoop { .. } => IconSpringProfile::EffectsFast,
         }
     }
 
@@ -1304,7 +1456,7 @@ impl IconMotionSpec {
     pub const fn hover_dwell_loop(
         dwell: DwellToken,
         cap: LoopCapToken,
-        cycle_duration: DurationToken,
+        cycle_duration: LoopCycleToken,
     ) -> Self {
         Self::AmbientLoop {
             kind: AmbientLoopKind::HoverDwellLoop { dwell, cap },
@@ -1314,7 +1466,7 @@ impl IconMotionSpec {
 
     /// 构造 M4 `ActiveStateLoop` 声明（固定归属 `Decorative`，严禁绑定悬停）。
     #[must_use]
-    pub const fn active_state_loop(cycle_duration: DurationToken) -> Self {
+    pub const fn active_state_loop(cycle_duration: LoopCycleToken) -> Self {
         Self::AmbientLoop {
             kind: AmbientLoopKind::ActiveStateLoop,
             cycle_duration,
@@ -1391,15 +1543,14 @@ pub enum IconMotionPhase {
     PendingDelay { fire_at: Instant },
     /// 等待 `DwellToken` 驻留到期（0-FPS，仅通过 `wake_after` 离散唤醒）。
     PendingDwell { fire_at: Instant },
-    /// 正在播放 `OneShot`（连续驱动）。
+    /// 正在播放 `OneShot`（单程连续驱动）。
     Playing {
         progress: f32,
-        forward: bool,
         priority: TriggerPriority,
     },
-    /// `OneShot` 离开后的 `FinishCurrent` 收尾态（连续驱动，属 LRU 优先淘汰候选）。
-    Finishing { progress: f32, forward: bool },
-    /// `StateMorph` 临界阻尼弹簧平滑插值中（连续驱动）。
+    /// `OneShot` 离开后的收尾态（连续驱动，属 LRU 优先淘汰候选）。
+    Finishing { progress: f32 },
+    /// `StateMorph` 双通道物理弹簧平滑插值中（连续驱动）。
     Morphing {
         progress: f32,
         velocity: f32,
@@ -1454,6 +1605,8 @@ pub struct IconMotionState {
     spec: IconMotionSpec,
     phase: IconMotionPhase,
     stable_progress: f32,
+    spring_profile: IconSpringProfile,
+    max_overshoot: f32,
     last_finished_at: Option<Instant>,
     hovered: bool,
     pressed: bool,
@@ -1467,10 +1620,28 @@ impl IconMotionState {
     /// 使用指定 [`IconMotionSpec`] 创建处于静息态（`Idle`）的状态机。
     #[must_use]
     pub const fn new(spec: IconMotionSpec) -> Self {
+        let (spring_profile, max_overshoot) = match spec {
+            IconMotionSpec::StateMorph {
+                category: MotionCategory::SurfaceFade,
+                ..
+            } => (IconSpringProfile::EffectsFast, 0.0),
+            IconMotionSpec::StateMorph { enter_duration, .. } => {
+                if enter_duration.millis() >= DurationToken::Moderate.millis() {
+                    (IconSpringProfile::SpatialExpressive, 0.08)
+                } else {
+                    (IconSpringProfile::SpatialStandard, 0.0)
+                }
+            }
+            IconMotionSpec::OneShot { .. } | IconMotionSpec::AmbientLoop { .. } => {
+                (IconSpringProfile::EffectsFast, 0.0)
+            }
+        };
         Self {
             spec,
             phase: IconMotionPhase::Idle,
             stable_progress: 0.0,
+            spring_profile,
+            max_overshoot,
             last_finished_at: None,
             hovered: false,
             pressed: false,
@@ -1479,6 +1650,26 @@ impl IconMotionState {
             disabled: false,
             suppress_hover_reentry: false,
         }
+    }
+
+    /// 显式绑定 `StateMorph` 双通道弹簧预设并按槽位档位硬钳制过冲上限。
+    #[must_use]
+    pub fn with_spring_profile(mut self, profile: IconSpringProfile, tier: IconMotionTier) -> Self {
+        self.set_spring_profile(profile, tier);
+        self
+    }
+
+    /// 运行期更新 `StateMorph` 双通道弹簧预设并按槽位档位硬钳制过冲上限。
+    pub fn set_spring_profile(&mut self, profile: IconSpringProfile, tier: IconMotionTier) {
+        let clamped = profile.clamped_for_tier(tier);
+        self.spring_profile = clamped;
+        self.max_overshoot = clamped.allowed_overshoot_for_tier(tier);
+    }
+
+    /// 返回当前生效的 `StateMorph` 弹簧预设。
+    #[must_use]
+    pub const fn spring_profile(&self) -> IconSpringProfile {
+        self.spring_profile
     }
 
     /// 为 `StateMorph` 创建带有初始稳态进度（如已展开 `1.0`）的状态机。
@@ -1636,7 +1827,6 @@ impl IconMotionState {
                 } else if now >= fire_at {
                     self.phase = IconMotionPhase::Playing {
                         progress: 0.0,
-                        forward: true,
                         priority: TriggerPriority::HoverOrFocus,
                     };
                 }
@@ -1649,7 +1839,6 @@ impl IconMotionState {
                         IconMotionSpec::OneShot { .. } => {
                             self.phase = IconMotionPhase::Playing {
                                 progress: 0.0,
-                                forward: true,
                                 priority: TriggerPriority::HoverOrFocus,
                             };
                         }
@@ -1669,27 +1858,18 @@ impl IconMotionState {
                     }
                 }
             }
-            IconMotionPhase::Playing {
-                progress,
-                forward,
-                priority,
-            } => {
-                if let IconMotionSpec::OneShot {
-                    playback, duration, ..
-                } = self.spec
-                {
+            IconMotionPhase::Playing { progress, priority } => {
+                if let IconMotionSpec::OneShot { duration, .. } = self.spec {
                     let eff_secs = policy.effective_duration_for(category, duration);
                     if eff_secs <= 0.0 {
                         self.finish_one_shot(now);
                     } else if clean_dt > 0.0 {
-                        let (next_p, next_fwd, done) =
-                            advance_one_shot(progress, forward, playback, clean_dt, eff_secs);
+                        let (next_p, done) = advance_one_shot(progress, clean_dt, eff_secs);
                         if done {
                             self.finish_one_shot(now);
                         } else {
                             self.phase = IconMotionPhase::Playing {
                                 progress: next_p,
-                                forward: next_fwd,
                                 priority,
                             };
                         }
@@ -1698,9 +1878,8 @@ impl IconMotionState {
                     self.phase = IconMotionPhase::Idle;
                 }
             }
-            IconMotionPhase::Finishing { progress, forward } => {
+            IconMotionPhase::Finishing { progress } => {
                 if let IconMotionSpec::OneShot {
-                    playback,
                     duration,
                     interrupt,
                     ..
@@ -1710,24 +1889,21 @@ impl IconMotionState {
                     if eff_secs <= 0.0 {
                         self.finish_one_shot(now);
                     } else if clean_dt > 0.0 {
-                        let (next_p, next_fwd, done) = match interrupt {
+                        let (next_p, done) = match interrupt {
                             InterruptPolicy::ReverseSmooth => {
                                 let step_p = clean_dt / eff_secs;
                                 let p = (progress - step_p).max(0.0);
-                                (p, false, p <= 0.0)
+                                (p, p <= 0.0)
                             }
                             InterruptPolicy::FinishCurrent => {
-                                advance_one_shot(progress, forward, playback, clean_dt, eff_secs)
+                                advance_one_shot(progress, clean_dt, eff_secs)
                             }
-                            InterruptPolicy::SnapReset => (0.0, false, true),
+                            InterruptPolicy::SnapReset => (0.0, true),
                         };
                         if done {
                             self.finish_one_shot(now);
                         } else {
-                            self.phase = IconMotionPhase::Finishing {
-                                progress: next_p,
-                                forward: next_fwd,
-                            };
+                            self.phase = IconMotionPhase::Finishing { progress: next_p };
                         }
                     }
                 } else {
@@ -1750,24 +1926,30 @@ impl IconMotionState {
                     } else {
                         effective_exit_duration(enter_duration, exit_duration)
                     };
+                    let clean_target = sanitize_unit(target);
                     let base_secs = base_token.secs();
-                    if base_secs <= 0.0 {
-                        self.stable_progress = target;
+                    if !progress.is_finite() || !velocity.is_finite() || base_secs <= 0.0 {
+                        self.stable_progress = clean_target;
                         self.phase = IconMotionPhase::Idle;
                     } else if clean_dt > 0.0 {
-                        let omega = CRITICALLY_DAMPED_SETTLE_OMEGA_T / base_secs;
-                        let mut spring = Spring::critically_damped(omega * omega, progress);
+                        let active_profile = self.spring_profile.resolve_for_policy(policy);
+                        let allowed_over = if active_profile == IconSpringProfile::EffectsFast {
+                            0.0
+                        } else {
+                            self.max_overshoot.max(0.0)
+                        };
+                        let mut spring = active_profile.spring_for_duration(base_secs, progress);
                         spring.velocity = velocity;
-                        spring.set_target(target);
+                        spring.set_target(clean_target);
                         let moving = spring.step_with_category(clean_dt, policy, category);
-                        if moving {
+                        if moving && spring.value.is_finite() && spring.velocity.is_finite() {
                             self.phase = IconMotionPhase::Morphing {
-                                progress: spring.value.clamp(0.0, 1.0),
+                                progress: spring.value.clamp(-allowed_over, 1.0 + allowed_over),
                                 velocity: spring.velocity,
-                                target,
+                                target: clean_target,
                             };
                         } else {
-                            self.stable_progress = target;
+                            self.stable_progress = clean_target;
                             self.phase = IconMotionPhase::Idle;
                         }
                     }
@@ -1785,7 +1967,7 @@ impl IconMotionState {
                     cycle_duration,
                 } = self.spec
                 {
-                    let eff_secs = policy.effective_duration_for(category, cycle_duration);
+                    let eff_secs = policy.effective_loop_cycle_for(category, cycle_duration);
                     if eff_secs <= 0.0 {
                         self.phase = IconMotionPhase::Idle;
                     } else {
@@ -1956,7 +2138,6 @@ impl IconMotionState {
                         if enter_delay == EnterDelayToken::None {
                             self.phase = IconMotionPhase::Playing {
                                 progress: 0.0,
-                                forward: true,
                                 priority: TriggerPriority::HoverOrFocus,
                             };
                         } else {
@@ -1983,17 +2164,10 @@ impl IconMotionState {
                 }
                 IconMotionPhase::Playing {
                     progress,
-                    forward,
                     priority: TriggerPriority::HoverOrFocus,
                 } => match interrupt {
-                    InterruptPolicy::FinishCurrent => {
-                        self.phase = IconMotionPhase::Finishing { progress, forward };
-                    }
-                    InterruptPolicy::ReverseSmooth => {
-                        self.phase = IconMotionPhase::Finishing {
-                            progress,
-                            forward: false,
-                        };
+                    InterruptPolicy::FinishCurrent | InterruptPolicy::ReverseSmooth => {
+                        self.phase = IconMotionPhase::Finishing { progress };
                     }
                     InterruptPolicy::SnapReset => {
                         self.phase = IconMotionPhase::Idle;
@@ -2006,7 +2180,6 @@ impl IconMotionState {
                     // Press 100% 豁免冷却，并抢占同槽位低优先级状态。
                     self.phase = IconMotionPhase::Playing {
                         progress: 0.0,
-                        forward: true,
                         priority: TriggerPriority::PressOrRelease,
                     };
                 }
@@ -2016,7 +2189,6 @@ impl IconMotionState {
                     // Release 100% 豁免冷却，并抢占同槽位低优先级状态。
                     self.phase = IconMotionPhase::Playing {
                         progress: 0.0,
-                        forward: true,
                         priority: TriggerPriority::PressOrRelease,
                     };
                 }
@@ -2026,7 +2198,6 @@ impl IconMotionState {
                     // FocusVisible 100% 豁免冷却。
                     self.phase = IconMotionPhase::Playing {
                         progress: 0.0,
-                        forward: true,
                         priority: TriggerPriority::HoverOrFocus,
                     };
                 }
@@ -2305,6 +2476,18 @@ impl IconHoverBudgetManager {
         let _ = self.ensure_slot_mut(key, spec);
     }
 
+    /// 为已注册槽位配置显式 `StateMorph` 弹簧预设与档位过冲上限。
+    pub fn set_slot_spring_profile(
+        &mut self,
+        key: IconMotionSlotKey,
+        profile: IconSpringProfile,
+        tier: IconMotionTier,
+    ) {
+        if let Some(entry) = self.slots.get_mut(&key) {
+            entry.state.set_spring_profile(profile, tier);
+        }
+    }
+
     /// 查询指定槽位的当前状态引用。
     #[must_use]
     pub fn slot_state(&self, key: IconMotionSlotKey) -> Option<&IconMotionState> {
@@ -2462,48 +2645,13 @@ fn sanitize_unit(value: f32) -> f32 {
     }
 }
 
-fn advance_one_shot(
-    progress: f32,
-    forward: bool,
-    playback: OneShotPlayback,
-    dt: f32,
-    effective_secs: f32,
-) -> (f32, bool, bool) {
+fn advance_one_shot(progress: f32, dt: f32, effective_secs: f32) -> (f32, bool) {
     const EPS: f32 = 1e-5;
-    match playback {
-        OneShotPlayback::PlayOnce => {
-            let next = progress + dt / effective_secs;
-            if next >= 1.0 - EPS {
-                (0.0, true, true)
-            } else {
-                (next, true, false)
-            }
-        }
-        OneShotPlayback::PingPong => {
-            let half_secs = (effective_secs * 0.5).max(1e-6);
-            let step = dt / half_secs;
-            if forward {
-                let next = progress + step;
-                if next >= 1.0 - EPS {
-                    let overflow = (next - 1.0).max(0.0);
-                    let back = 1.0 - overflow;
-                    if back <= EPS {
-                        (0.0, false, true)
-                    } else {
-                        (back, false, false)
-                    }
-                } else {
-                    (next, true, false)
-                }
-            } else {
-                let next = progress - step;
-                if next <= EPS {
-                    (0.0, false, true)
-                } else {
-                    (next, false, false)
-                }
-            }
-        }
+    let next = progress + dt / effective_secs;
+    if next >= 1.0 - EPS {
+        (0.0, true)
+    } else {
+        (next, false)
     }
 }
 
@@ -2559,7 +2707,7 @@ mod tests {
             DurationToken::Instant
         );
 
-        // M1：<= 1.0dp, 0.95..=1.04, 0°（即使传入 Full360 豁免也维持 0° 铁律）, 0% 过冲, <= Quick (90ms)
+        // M1：<= 1.0dp, 0.95..=1.04, 0°（即使传入 Full360 豁免也维持 0° 铁律）, 0% 过冲, <= PopupSlide (150ms)
         let m1 = IconMotionTier::M1.clamp_sample(extreme, RotationExemption::Full360);
         assert!((m1.translate_dp.length() - 1.0).abs() < 1e-5);
         assert_eq!(m1.scale_xy, Vec2::new(0.95, 1.04));
@@ -2567,10 +2715,14 @@ mod tests {
         assert_eq!(m1.overshoot, 0.0);
         assert_eq!(
             IconMotionTier::M1.clamp_duration(DurationToken::Medium, false),
-            DurationToken::Quick
+            DurationToken::PopupSlide
+        );
+        assert_eq!(
+            IconMotionTier::M1.clamp_duration(DurationToken::Medium, true),
+            DurationToken::PopupSlide
         );
 
-        // M2：<= 2.0dp, 0.92..=1.08, 非豁免 <= 12° / Half180 豁免放行 90°/180°, 0% 过冲
+        // M2：<= 2.0dp, 0.92..=1.08, 非豁免 <= 12° / Half180 豁免放行 90°/180°, 0% 过冲, <= Gentle (240ms) / StateMorph <= Slow (280ms)
         let m2_normal = IconMotionTier::M2.clamp_sample(extreme, RotationExemption::None);
         assert!((m2_normal.translate_dp.length() - 2.0).abs() < 1e-5);
         assert_eq!(m2_normal.scale_xy, Vec2::new(0.92, 1.08));
@@ -2578,23 +2730,33 @@ mod tests {
         assert_eq!(m2_normal.overshoot, 0.0);
         assert_eq!(
             IconMotionTier::M2.clamp_duration(DurationToken::Slow, false),
-            DurationToken::Short
+            DurationToken::Gentle
         );
         assert_eq!(
-            IconMotionTier::M2.clamp_duration(DurationToken::Slow, true),
-            DurationToken::Medium
+            IconMotionTier::M2.clamp_duration(DurationToken::Moderate, true),
+            DurationToken::Slow
         );
         let m2_morph = IconMotionTier::M2.clamp_sample(extreme, RotationExemption::Half180);
         assert_eq!(m2_morph.rotation_deg, 90.0);
 
-        // M3：<= 2.5dp, <= 25°, 过冲 <= 8%, <= Medium (180ms)
+        // M3：<= 2.5dp, <= 25°, 过冲 <= 8%, <= Long (480ms) / StateMorph <= Expressive (400ms)
         let m3 = IconMotionTier::M3.clamp_sample(extreme, RotationExemption::None);
         assert!((m3.translate_dp.length() - 2.5).abs() < 1e-5);
         assert_eq!(m3.rotation_deg, 25.0);
         assert_eq!(m3.overshoot, 0.08);
         assert_eq!(
-            IconMotionTier::M3.clamp_duration(DurationToken::Slow, false),
-            DurationToken::Medium
+            IconMotionTier::M3.clamp_duration(DurationToken::Long, false),
+            DurationToken::Long
+        );
+        assert_eq!(
+            IconMotionTier::M3.clamp_duration(DurationToken::Long, true),
+            DurationToken::Expressive
+        );
+
+        // M4：离散辅助过渡上限 Long (480ms)，连续循环走 LoopCycleToken 不被截断
+        assert_eq!(
+            IconMotionTier::M4.clamp_duration(DurationToken::Long, false),
+            DurationToken::Long
         );
 
         // 非有限值安全回退
@@ -2645,7 +2807,7 @@ mod tests {
             ),
             None
         );
-        // M1 槽位裁切 M3 OneShot 时长至 Quick (90ms)
+        // M1 槽位裁切 M3 OneShot 时长至 PopupSlide (150ms)
         let clamped = m1_slot
             .resolve_override(
                 SemanticIconMotion::SubtlePress,
@@ -2653,7 +2815,9 @@ mod tests {
             )
             .expect("OneShot clamped to M1 should remain valid");
         match clamped {
-            IconMotionSpec::OneShot { duration, .. } => assert_eq!(duration, DurationToken::Quick),
+            IconMotionSpec::OneShot { duration, .. } => {
+                assert_eq!(duration, DurationToken::PopupSlide);
+            }
             other => panic!("expected OneShot, got {other:?}"),
         }
     }
@@ -2667,7 +2831,6 @@ mod tests {
         let delay_spec = IconMotionSpec::one_shot(
             MotionCategory::Decorative,
             OneShotTrigger::HoverEnter,
-            OneShotPlayback::PlayOnce,
             DurationToken::Quick, // 90ms -> 0.05x 下展开为 1800ms
             EasingToken::Linear,
             EnterDelayToken::Intent,
@@ -2728,7 +2891,7 @@ mod tests {
         let dwell_spec = IconMotionSpec::hover_dwell_loop(
             DwellToken::Standard,
             LoopCapToken::TWO_CYCLES,
-            DurationToken::Quick,
+            LoopCycleToken::Standard,
         );
         let mut dwell_state = IconMotionState::new(dwell_spec);
         let d0 = dwell_state.handle_event(
@@ -2759,7 +2922,6 @@ mod tests {
         let hover_spec = IconMotionSpec::one_shot(
             MotionCategory::Decorative,
             OneShotTrigger::HoverEnter,
-            OneShotPlayback::PlayOnce,
             DurationToken::Quick,
             EasingToken::Linear,
             EnterDelayToken::None,
@@ -2813,7 +2975,6 @@ mod tests {
             let spec = IconMotionSpec::one_shot(
                 MotionCategory::Decorative,
                 trigger,
-                OneShotPlayback::PlayOnce,
                 DurationToken::Quick,
                 EasingToken::Linear,
                 EnterDelayToken::None,
@@ -2850,7 +3011,6 @@ mod tests {
             MorphTrigger::StateChange,
             DurationToken::Short,
             DurationToken::Quick,
-            EasingToken::FastOutSlowIn,
         );
         let mut morph = IconMotionState::new(morph_spec);
         let m1 = morph.handle_event(
@@ -2887,9 +3047,8 @@ mod tests {
         let spec = IconMotionSpec::one_shot(
             MotionCategory::Decorative,
             OneShotTrigger::HoverEnter,
-            OneShotPlayback::PingPong,
-            DurationToken::Medium,
-            EasingToken::FastOutSlowIn,
+            DurationToken::Gentle,
+            EasingToken::Linear,
             EnterDelayToken::Intent,
             CooldownToken::None,
         );
@@ -2937,7 +3096,7 @@ mod tests {
         assert_eq!(state.phase(), IconMotionPhase::Idle);
 
         // M4 ActiveStateLoop 严格忽略 HoverEnter / HoverLeave，仅响应 ActiveStarted / HardSuppress
-        let active_spec = IconMotionSpec::active_state_loop(DurationToken::Slow);
+        let active_spec = IconMotionSpec::active_state_loop(LoopCycleToken::Standard);
         let mut active_state = IconMotionState::new(active_spec);
         assert!(
             !active_state
@@ -2987,9 +3146,8 @@ mod tests {
         let spec = IconMotionSpec::one_shot(
             MotionCategory::Decorative,
             OneShotTrigger::HoverEnter,
-            OneShotPlayback::PingPong,
             DurationToken::Medium, // 180ms
-            EasingToken::FastOutSlowIn,
+            EasingToken::Linear,
             EnterDelayToken::None,
             CooldownToken::None,
         );
@@ -3163,7 +3321,7 @@ mod tests {
         let spec = IconMotionSpec::hover_dwell_loop(
             DwellToken::Short, // 220ms
             LoopCapToken::TWO_CYCLES,
-            DurationToken::Quick, // 90ms per cycle
+            LoopCycleToken::Standard, // 1200ms per cycle
         );
         let mut state = IconMotionState::new(spec);
         let t0 = Instant::now();
@@ -3182,9 +3340,9 @@ mod tests {
         let o1 = state.step(0.22, t1, policy, MotionCategory::Decorative);
         assert!(o1.is_animating);
 
-        // 推进 2 个完整周期（180ms）后进入 CappedRest 并归还 0-FPS
-        let t2 = t1 + Duration::from_millis(190);
-        let o2 = state.step(0.19, t2, policy, MotionCategory::Decorative);
+        // 推进 2 个完整周期（2400ms）后进入 CappedRest 并归还 0-FPS
+        let t2 = t1 + Duration::from_millis(2450);
+        let o2 = state.step(2.45, t2, policy, MotionCategory::Decorative);
         assert_eq!(state.phase(), IconMotionPhase::CappedRest);
         assert!(!o2.is_animating);
         assert_eq!(o2.progress, 0.0);
@@ -3256,7 +3414,7 @@ mod tests {
             -360.0
         );
 
-        // 仅 StateMorph 与显式旋转类 OneShot::PlayOnce 可获豁免；PingPong/AmbientLoop/非旋转预设恒为 None
+        // 仅 StateMorph 与显式旋转类 OneShot 可获豁免；AmbientLoop/非旋转预设恒为 None
         let state_morph = SemanticIconMotion::ExpandRotate.default_spec();
         assert_eq!(
             RotationExemption::for_spec_and_profile(state_morph, None),
@@ -3294,12 +3452,6 @@ mod tests {
             RotationExemption::Quarter90
         );
 
-        // PingPong 即使配合 Spin profile 也不得放行旋转豁免
-        let ping_pong_spec = SemanticIconMotion::ButtonLift.default_spec();
-        assert_eq!(
-            RotationExemption::for_spec_and_profile(ping_pong_spec, Some(spin_profile)),
-            RotationExemption::None
-        );
         // HoverDwellLoop 严禁放行旋转豁免
         let dwell_loop = SemanticIconMotion::HoverDwellPulse.default_spec();
         assert_eq!(
@@ -3370,35 +3522,41 @@ mod tests {
             IconMotionSample::IDENTITY
         );
 
-        // 四向轻推符号正确且 M0 恒归零
+        // 四向轻推在峰值 p=0.35 符号正确，首尾归零且 M0 恒归零
         for (dir, expected_sign) in [
             (NudgeDirection::Left, Vec2::new(-1.0, 0.0)),
             (NudgeDirection::Right, Vec2::new(1.0, 0.0)),
             (NudgeDirection::Up, Vec2::new(0.0, -1.0)),
             (NudgeDirection::Down, Vec2::new(0.0, 1.0)),
         ] {
-            let s = IconMotionProfile::Nudge { direction: dir }.evaluate(1.0, IconMotionTier::M2);
+            let s = IconMotionProfile::Nudge { direction: dir }
+                .evaluate(ASYMMETRIC_ENVELOPE_PEAK, IconMotionTier::M2);
             assert!(
                 s.translate_dp.x * expected_sign.x + s.translate_dp.y * expected_sign.y > 0.5,
                 "nudge {dir:?} must move along its axis: {:?}",
                 s.translate_dp
             );
             assert_eq!(
-                IconMotionProfile::Nudge { direction: dir }.evaluate(1.0, IconMotionTier::M0),
+                IconMotionProfile::Nudge { direction: dir }.evaluate(1.0, IconMotionTier::M2),
+                IconMotionSample::IDENTITY
+            );
+            assert_eq!(
+                IconMotionProfile::Nudge { direction: dir }
+                    .evaluate(ASYMMETRIC_ENVELOPE_PEAK, IconMotionTier::M0),
                 IconMotionSample::IDENTITY
             );
         }
 
-        // Flip 双轴独立缩放
+        // Flip 在峰值 p=0.35 双轴独立缩放，首尾归零
         let flip_h = IconMotionProfile::Flip {
             axis: FlipAxis::Horizontal,
         }
-        .evaluate(1.0, IconMotionTier::M2);
+        .evaluate(ASYMMETRIC_ENVELOPE_PEAK, IconMotionTier::M2);
         assert!(flip_h.scale_xy.x < 1.0 && (flip_h.scale_xy.y - 1.0).abs() < 1e-6);
         let flip_v = IconMotionProfile::Flip {
             axis: FlipAxis::Vertical,
         }
-        .evaluate(1.0, IconMotionTier::M2);
+        .evaluate(ASYMMETRIC_ENVELOPE_PEAK, IconMotionTier::M2);
         assert!(flip_v.scale_xy.y < 1.0 && (flip_v.scale_xy.x - 1.0).abs() < 1e-6);
 
         // Bounce 与 Wiggle 在 p=0.0 和 p=1.0 严格归零恒等
@@ -3436,15 +3594,324 @@ mod tests {
                     direction: RotationDirection::Clockwise,
                 }),
             )
-            .expect("Spin profile on M2 slot should clamp duration to Short");
+            .expect("Spin profile on M2 slot should clamp duration to Gentle");
         match resolved {
-            IconMotionSpec::OneShot {
-                playback, duration, ..
-            } => {
-                assert_eq!(playback, OneShotPlayback::PlayOnce);
-                assert_eq!(duration, DurationToken::Short);
+            IconMotionSpec::OneShot { duration, .. } => {
+                assert_eq!(duration, DurationToken::Gentle);
             }
-            other => panic!("expected OneShot::PlayOnce, got {other:?}"),
+            other => panic!("expected OneShot, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn icon_spring_profile_travel_overshoot_reduced_motion_and_nan_defense() {
+        let policy = MotionPolicy::normal();
+        let t0 = Instant::now();
+
+        // 1. M2 SpatialStandard：零过冲，90% 行程显著慢于旧 63ms 闪切
+        let m2_spec = SemanticIconMotion::ExpandRotate.default_spec();
+        let mut m2_state = IconMotionState::new(m2_spec)
+            .with_spring_profile(IconSpringProfile::SpatialStandard, IconMotionTier::M2);
+        let _ = m2_state.handle_event(
+            IconMotionEvent::StateChange { target: 1.0 },
+            t0,
+            policy,
+            MotionCategory::Movement,
+        );
+        let mut m2_max = 0.0_f32;
+        let mut m2_t90_ms = None;
+        let mut settled = false;
+        for step_idx in 1..=250 {
+            let now = t0 + Duration::from_millis(step_idx * 4);
+            let out = m2_state.step(0.004, now, policy, MotionCategory::Movement);
+            m2_max = m2_max.max(out.progress);
+            if m2_t90_ms.is_none() && out.progress >= 0.9 {
+                m2_t90_ms = Some(step_idx * 4);
+            }
+            if !out.is_animating {
+                assert_eq!(out.progress, 1.0);
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "M2 SpatialStandard must converge to Idle");
+        assert!(
+            m2_max <= 1.0 + 1e-6,
+            "M2 SpatialStandard must enforce zero overshoot, got {m2_max}"
+        );
+        let t90 = m2_t90_ms.expect("M2 SpatialStandard must reach 90% travel");
+        assert!(
+            (100..=220).contains(&t90),
+            "M2 SpatialStandard 90% travel should be legible (100..=220ms), got {t90}ms"
+        );
+
+        // 2. M3 SpatialExpressive：放行合法受控过冲（0 < overshoot <= 8%）并稳定收敛
+        let m3_spec = SemanticIconMotion::SortArrows.default_spec();
+        let mut m3_state = IconMotionState::new(m3_spec)
+            .with_spring_profile(IconSpringProfile::SpatialExpressive, IconMotionTier::M3);
+        let _ = m3_state.handle_event(
+            IconMotionEvent::StateChange { target: 1.0 },
+            t0,
+            policy,
+            MotionCategory::Movement,
+        );
+        let mut m3_max = 0.0_f32;
+        let mut m3_settled = false;
+        for step_idx in 1..=300 {
+            let now = t0 + Duration::from_millis(step_idx * 4);
+            let out = m3_state.step(0.004, now, policy, MotionCategory::Movement);
+            m3_max = m3_max.max(out.progress);
+            if !out.is_animating {
+                assert_eq!(out.progress, 1.0);
+                m3_settled = true;
+                break;
+            }
+        }
+        assert!(m3_settled, "M3 SpatialExpressive must converge to Idle");
+        assert!(
+            m3_max > 1.005 && m3_max <= 1.08 + 1e-6,
+            "M3 SpatialExpressive must overshoot within (0.5%, 8%], got {m3_max}"
+        );
+
+        // 3. M2 槽位尝试绑定 SpatialExpressive 时必须降级并严格零过冲
+        let mut m2_clamped = IconMotionState::new(m3_spec)
+            .with_spring_profile(IconSpringProfile::SpatialExpressive, IconMotionTier::M2);
+        assert_eq!(
+            m2_clamped.spring_profile(),
+            IconSpringProfile::SpatialStandard
+        );
+        let _ = m2_clamped.handle_event(
+            IconMotionEvent::StateChange { target: 1.0 },
+            t0,
+            policy,
+            MotionCategory::Movement,
+        );
+        for step_idx in 1..=250 {
+            let now = t0 + Duration::from_millis(step_idx * 4);
+            let out = m2_clamped.step(0.004, now, policy, MotionCategory::Movement);
+            assert!(
+                out.progress <= 1.0 + 1e-6,
+                "M2 clamped spring must never overshoot, got {}",
+                out.progress
+            );
+            if !out.is_animating {
+                break;
+            }
+        }
+
+        // 4. EffectsFast：严格临界阻尼零过冲（透明度/颜色路径）
+        let fx_spec = IconMotionSpec::state_morph(
+            MotionCategory::SurfaceFade,
+            MorphTrigger::StateChange,
+            DurationToken::PopupSlide,
+            DurationToken::PopupSlide,
+        );
+        let mut fx_state = IconMotionState::new(fx_spec);
+        assert_eq!(fx_state.spring_profile(), IconSpringProfile::EffectsFast);
+        let _ = fx_state.handle_event(
+            IconMotionEvent::StateChange { target: 1.0 },
+            t0,
+            policy,
+            MotionCategory::SurfaceFade,
+        );
+        let mut fx_max = 0.0_f32;
+        for step_idx in 1..=200 {
+            let now = t0 + Duration::from_millis(step_idx * 4);
+            let out = fx_state.step(0.004, now, policy, MotionCategory::SurfaceFade);
+            fx_max = fx_max.max(out.progress);
+            if !out.is_animating {
+                break;
+            }
+        }
+        assert!(
+            fx_max <= 1.0 + 1e-6,
+            "EffectsFast must have zero overshoot, got {fx_max}"
+        );
+
+        // 5. ReducedMotion 降级：resolve_for_policy 降级至 EffectsFast，StateMorph 直接瞬切终态
+        let reduced = MotionPolicy::reduced();
+        assert_eq!(
+            IconSpringProfile::SpatialExpressive.resolve_for_policy(reduced),
+            IconSpringProfile::EffectsFast
+        );
+        let mut rm_state = IconMotionState::new(m3_spec)
+            .with_spring_profile(IconSpringProfile::SpatialExpressive, IconMotionTier::M3);
+        let rm_out = rm_state.handle_event(
+            IconMotionEvent::StateChange { target: 1.0 },
+            t0,
+            reduced,
+            MotionCategory::Movement,
+        );
+        assert!(!rm_out.is_animating);
+        assert_eq!(rm_out.progress, 1.0);
+
+        // 6. NaN / Inf 防御归零
+        assert_eq!(
+            IconSpringProfile::SpatialExpressive
+                .clamp_progress_for_tier(f32::NAN, IconMotionTier::M3),
+            0.0
+        );
+        assert_eq!(
+            IconSpringProfile::SpatialExpressive
+                .clamp_progress_for_tier(f32::INFINITY, IconMotionTier::M3),
+            0.0
+        );
+        assert_eq!(asymmetric_one_shot_envelope(f32::NAN), 0.0);
+        assert_eq!(asymmetric_one_shot_envelope(f32::INFINITY), 0.0);
+        assert_eq!(asymmetric_one_shot_envelope(f32::NEG_INFINITY), 0.0);
+        let nan_spring =
+            IconSpringProfile::SpatialExpressive.spring_for_duration(f32::NAN, f32::NAN);
+        assert!(nan_spring.value.is_finite() && nan_spring.stiffness.is_finite());
+        let mut nan_state = IconMotionState::new(m3_spec);
+        let nan_out = nan_state.handle_event(
+            IconMotionEvent::StateChange { target: f32::NAN },
+            t0,
+            policy,
+            MotionCategory::Movement,
+        );
+        assert!(!nan_out.is_animating);
+        assert_eq!(nan_out.progress, 0.0);
+    }
+
+    #[test]
+    fn asymmetric_envelope_profiles_peak_at_35_percent_and_zero_at_endpoints() {
+        // 包络首尾严格归零，峰值精确位于 0.35
+        assert_eq!(asymmetric_one_shot_envelope(0.0), 0.0);
+        assert_eq!(asymmetric_one_shot_envelope(1.0), 0.0);
+        assert!((asymmetric_one_shot_envelope(ASYMMETRIC_ENVELOPE_PEAK) - 1.0).abs() < 1e-6);
+        // 快起（0.175 过半已达 0.75）+ 慢落（0.675 过半仍保留 0.50）
+        assert!(asymmetric_one_shot_envelope(0.175) > 0.7);
+        assert!(asymmetric_one_shot_envelope(0.675) > 0.45);
+        assert!(asymmetric_one_shot_envelope(0.675) < asymmetric_one_shot_envelope(0.35));
+
+        // Lift / Nudge / Flip / PulseScale 首尾严格恒等归零，并在 p=0.35 达到峰值
+        for profile in [
+            IconMotionProfile::Lift,
+            IconMotionProfile::Nudge {
+                direction: NudgeDirection::Right,
+            },
+            IconMotionProfile::Flip {
+                axis: FlipAxis::Horizontal,
+            },
+            IconMotionProfile::PulseScale,
+        ] {
+            assert_eq!(
+                profile.evaluate(0.0, IconMotionTier::M2),
+                IconMotionSample::IDENTITY,
+                "{profile:?} must be identity at p=0.0"
+            );
+            assert_eq!(
+                profile.evaluate(1.0, IconMotionTier::M2),
+                IconMotionSample::IDENTITY,
+                "{profile:?} must be identity at p=1.0"
+            );
+            let peak = profile.evaluate(ASYMMETRIC_ENVELOPE_PEAK, IconMotionTier::M2);
+            assert_ne!(
+                peak,
+                IconMotionSample::IDENTITY,
+                "{profile:?} must peak at p=0.35"
+            );
+        }
+
+        // Lift 在 M2 限额内温和微调至 (-1.8dp, 1.07x)
+        let lift_peak =
+            IconMotionProfile::Lift.evaluate(ASYMMETRIC_ENVELOPE_PEAK, IconMotionTier::M2);
+        assert!((lift_peak.translate_dp.y - (-1.8)).abs() < 1e-5);
+        assert!((lift_peak.scale_xy.x - 1.07).abs() < 1e-5);
+        assert!((lift_peak.scale_xy.y - 1.07).abs() < 1e-5);
+    }
+
+    #[test]
+    fn semantic_presets_fix_delay_inversion_use_play_once_linear_and_1200ms_active_spin() {
+        // ButtonLift：Micro (24ms) + 单程 Linear + Gentle (240ms)
+        match SemanticIconMotion::ButtonLift.default_spec() {
+            IconMotionSpec::OneShot {
+                duration,
+                easing,
+                enter_delay,
+                ..
+            } => {
+                assert_eq!(duration, DurationToken::Gentle);
+                assert_eq!(easing, EasingToken::Linear);
+                assert_eq!(enter_delay, EnterDelayToken::Micro);
+                assert_eq!(enter_delay.millis(), 24);
+            }
+            other => panic!("expected OneShot for ButtonLift, got {other:?}"),
+        }
+
+        // SubtlePress：None (0ms) + 单程 Linear + PopupSlide (150ms)
+        match SemanticIconMotion::SubtlePress.default_spec() {
+            IconMotionSpec::OneShot {
+                duration,
+                easing,
+                enter_delay,
+                ..
+            } => {
+                assert_eq!(duration, DurationToken::PopupSlide);
+                assert_eq!(easing, EasingToken::Linear);
+                assert_eq!(enter_delay, EnterDelayToken::None);
+                assert_eq!(enter_delay.millis(), 0);
+            }
+            other => panic!("expected OneShot for SubtlePress, got {other:?}"),
+        }
+
+        // SemanticRig 与 EyeBlink：单程 Linear + Moderate (320ms)
+        for preset in [
+            SemanticIconMotion::SemanticRig,
+            SemanticIconMotion::EyeBlink,
+        ] {
+            match preset.default_spec() {
+                IconMotionSpec::OneShot {
+                    duration, easing, ..
+                } => {
+                    assert_eq!(duration, DurationToken::Moderate);
+                    assert_eq!(easing, EasingToken::Linear);
+                }
+                other => panic!("expected OneShot for {preset:?}, got {other:?}"),
+            }
+        }
+
+        // HoverDwellPulse：1500ms (LoopCycleToken::Gentle)
+        match SemanticIconMotion::HoverDwellPulse.default_spec() {
+            IconMotionSpec::AmbientLoop { cycle_duration, .. } => {
+                assert_eq!(cycle_duration, LoopCycleToken::Gentle);
+                assert_eq!(cycle_duration.millis(), 1500);
+            }
+            other => panic!("expected AmbientLoop for HoverDwellPulse, got {other:?}"),
+        }
+
+        // ActiveSpin：1200ms (LoopCycleToken::Standard)，步进 0.6s 对应半圈 0.5
+        let active_spec = SemanticIconMotion::ActiveSpin.default_spec();
+        match active_spec {
+            IconMotionSpec::AmbientLoop {
+                kind: AmbientLoopKind::ActiveStateLoop,
+                cycle_duration,
+            } => {
+                assert_eq!(cycle_duration, LoopCycleToken::Standard);
+                assert_eq!(cycle_duration.millis(), 1200);
+            }
+            other => panic!("expected ActiveStateLoop for ActiveSpin, got {other:?}"),
+        }
+        let t0 = Instant::now();
+        let policy = MotionPolicy::normal();
+        let mut spin_state = IconMotionState::new(active_spec);
+        let _ = spin_state.handle_event(
+            IconMotionEvent::ActiveStarted,
+            t0,
+            policy,
+            MotionCategory::Decorative,
+        );
+        let half = spin_state.step(
+            0.6,
+            t0 + Duration::from_millis(600),
+            policy,
+            MotionCategory::Decorative,
+        );
+        assert!(half.is_animating);
+        assert!(
+            (half.progress - 0.5).abs() < 1e-4,
+            "ActiveSpin at 0.6s should be at phase 0.5 (1.2s/cycle), got {}",
+            half.progress
+        );
     }
 }

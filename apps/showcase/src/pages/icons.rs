@@ -6,9 +6,10 @@ use std::sync::Arc;
 use crate::widgets::{self, ButtonVariant};
 use accesskit::Role;
 use unbound_anim::{
-    CategoryMotionPolicy, EasingToken, EnterDelayToken, FlipAxis, IconMotionOverride,
-    IconMotionProfile, IconMotionSlot, IconMotionTier, MAX_CONCURRENT_HOVER_ICONS, MotionCategory,
-    MotionPolicy, NudgeDirection, RotationDirection, SemanticIconMotion,
+    CategoryMotionPolicy, DurationToken, EasingToken, EnterDelayToken, FlipAxis,
+    IconMotionOverride, IconMotionProfile, IconMotionSlot, IconMotionTier,
+    MAX_CONCURRENT_HOVER_ICONS, MotionCategory, MotionPolicy, NudgeDirection, RotationDirection,
+    SemanticIconMotion,
 };
 use unbound_icons::{
     AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, CustomIconRig, CustomIconRigLayer,
@@ -1385,6 +1386,7 @@ fn custom_showcase_beacon_rig() -> CustomIconRig {
     .with_stroke(1.2);
 
     CustomIconRig::builder()
+        .with_duration(DurationToken::Expressive)
         .with_layer(
             CustomIconRigLayer::from_path(frame_path)
                 .with_color(IconLayerColor::Foreground)
@@ -1513,7 +1515,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         ),
         (
             "M1 Subtle",
-            "Dense Row (40ms, <=1dp)",
+            "Subtle Press (0ms, <=150ms)",
             FluentIcon::Close,
             2,
             Some(IconMotionBinding::new(
@@ -1525,7 +1527,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         ),
         (
             "M2 Standard",
-            "Expander (click 180deg)",
+            "Expander 180deg (240ms)",
             FluentIcon::ChevronDown,
             PART_M2_EXPANDER,
             Some(
@@ -1534,13 +1536,14 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                     IconMotionSlot::new(IconMotionTier::M2),
                     SemanticIconMotion::ExpandRotate.default_spec(),
                 )
+                .with_spring_profile(SemanticIconMotion::ExpandRotate.spring_profile())
                 .with_state_target(if st.expander_open { 1.0 } else { 0.0 }),
             ),
             false,
         ),
         (
             "M3 Semantic Rig",
-            "Bell Tier B (<=8% pop)",
+            "Bell Rig (320ms, <=8%)",
             FluentIcon::Bell,
             4,
             Some(IconMotionBinding::new(
@@ -1552,14 +1555,17 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         ),
         (
             "M4 Active Loop",
-            "Loading Only (no hover)",
+            "ActiveSpin 1.2s (no hover)",
             FluentIcon::Refresh,
             5,
-            Some(IconMotionBinding::new(
-                0,
-                IconMotionSlot::new(IconMotionTier::M4),
-                SemanticIconMotion::ActiveSpin.default_spec(),
-            )),
+            Some(
+                IconMotionBinding::new(
+                    0,
+                    IconMotionSlot::new(IconMotionTier::M4),
+                    SemanticIconMotion::ActiveSpin.default_spec(),
+                )
+                .with_state_target(1.0),
+            ),
             false,
         ),
     ];
@@ -2167,7 +2173,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             AlignY::Center,
         );
         ctx.canvas.text(
-            "3 layers · 4 keyframes · opacity_mul",
+            "3 layers · 4 keyframes · 400ms Expressive",
             Rect::new(
                 card.origin.x + 58.0,
                 card.origin.y + 38.0,
@@ -3143,9 +3149,43 @@ mod tests {
         assert!(!policy_reduced.category(MotionCategory::Decorative).enabled);
         assert!(policy_reduced.category(MotionCategory::Movement).enabled);
 
-        // 验证自定义 CustomIconRig Builder 样例具备 3 层、首尾归零恒等与动态 opacity_mul 调制。
+        // 验证新契约：1.2s ActiveSpin、双通道弹簧 StateMorph 与非对称悬停/按压延迟。
+        assert!(matches!(
+            SemanticIconMotion::ActiveSpin.default_spec(),
+            unbound_anim::IconMotionSpec::AmbientLoop {
+                cycle_duration: unbound_anim::LoopCycleToken::Standard,
+                ..
+            }
+        ));
+        assert_eq!(
+            SemanticIconMotion::ExpandRotate.spring_profile(),
+            unbound_anim::IconSpringProfile::SpatialStandard
+        );
+        assert_eq!(
+            SemanticIconMotion::SortArrows.spring_profile(),
+            unbound_anim::IconSpringProfile::SpatialExpressive
+        );
+        assert!(matches!(
+            SemanticIconMotion::ButtonLift.default_spec(),
+            unbound_anim::IconMotionSpec::OneShot {
+                duration: DurationToken::Gentle,
+                enter_delay: EnterDelayToken::Micro,
+                ..
+            }
+        ));
+        assert!(matches!(
+            SemanticIconMotion::SubtlePress.default_spec(),
+            unbound_anim::IconMotionSpec::OneShot {
+                duration: DurationToken::PopupSlide,
+                enter_delay: EnterDelayToken::None,
+                ..
+            }
+        ));
+
+        // 验证自定义 CustomIconRig Builder 样例具备 3 层、400ms Expressive 时长建议、首尾归零恒等与动态 opacity_mul 调制。
         let beacon = custom_showcase_beacon_rig();
         assert_eq!(beacon.layers().len(), 3);
+        assert_eq!(beacon.preferred_duration(), Some(DurationToken::Expressive));
         let at_start = beacon.evaluate(0.0);
         let at_mid = beacon.evaluate(0.35);
         let at_end = beacon.evaluate(1.0);

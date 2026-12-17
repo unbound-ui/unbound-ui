@@ -9,10 +9,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_anim::{
-    DurationToken, EasingToken, IconMotionSlot, IconMotionSpec, IconMotionTier, InterruptPolicy,
-    MorphTrigger, MotionCategory,
-};
+use unbound_anim::{IconMotionSlot, IconMotionTier, SemanticIconMotion};
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, Shape};
@@ -335,16 +332,13 @@ const fn copy_check_motion_binding(
     } else {
         IconMotionSlot::new(IconMotionTier::M3)
     };
-    let spec = IconMotionSpec::StateMorph {
-        category: MotionCategory::Movement,
-        trigger: MorphTrigger::StateChange,
-        enter_duration: DurationToken::Medium,
-        exit_duration: DurationToken::Quick,
-        easing: EasingToken::FastOutSlowIn,
-        interrupt: InterruptPolicy::ReverseSmooth,
-    };
-    let binding = IconMotionBinding::new(slot_id, slot, spec)
-        .with_state_target(if copied { 1.0 } else { 0.0 });
+    let binding = IconMotionBinding::new(
+        slot_id,
+        slot,
+        SemanticIconMotion::CopyCheck.default_spec(),
+    )
+    .with_spring_profile(SemanticIconMotion::CopyCheck.spring_profile())
+    .with_state_target(if copied { 1.0 } else { 0.0 });
     match trigger_node {
         Some(node_key) => binding.with_trigger_node(node_key),
         None => binding,
@@ -1519,7 +1513,9 @@ mod tests {
     #[test]
     fn copy_button_binds_m3_checkmark_draw_and_read_only_stays_animated() {
         use std::time::Instant;
-        use unbound_anim::{IconMotionEvent, IconMotionState, MotionPolicy};
+        use unbound_anim::{
+            IconMotionEvent, IconMotionState, IconSpringProfile, MotionCategory, MotionPolicy,
+        };
         use unbound_icons::{AnimatedIconPreset, IconMotionRig};
 
         // 1. Copy / Check 均命中修债后的 Tier C CheckmarkDraw Rig
@@ -1555,6 +1551,10 @@ mod tests {
         let b_copied = copied.icons[0].motion_slot.expect("copied binding");
         let b_disabled = disabled.icons[0].motion_slot.expect("disabled binding");
         assert_eq!(b_normal.max_tier(), IconMotionTier::M3);
+        assert_eq!(
+            b_normal.spring_profile,
+            Some(IconSpringProfile::SpatialExpressive)
+        );
         assert_eq!(b_normal.state_target, Some(0.0));
         assert_eq!(b_copied.state_target, Some(1.0));
         assert!(b_disabled.slot.is_silent());

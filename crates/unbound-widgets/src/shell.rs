@@ -13,8 +13,8 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_anim::{
     CooldownToken, DurationToken, EasingToken, EnterDelayToken, IconMotionOverride, IconMotionSlot,
-    IconMotionSpec, IconMotionTier, InterruptPolicy, MotionCategory, OneShotPlayback,
-    OneShotTrigger, SemanticIconMotion,
+    IconMotionSpec, IconMotionTier, InterruptPolicy, MotionCategory, OneShotTrigger,
+    SemanticIconMotion,
 };
 use unbound_gpu::data::{GpuPayload, PrimType, SubElement};
 use unbound_icons::{
@@ -281,7 +281,7 @@ pub const fn icon_motion_disabled_m0(slot_id: u16, trigger_node: Option<u64>) ->
     }
 }
 
-/// 为高频重复行/菜单快捷/标签关闭小按钮构造 M1 硬封顶绑定（强制 `EnterDelayToken::Intent`）。
+/// 为高频重复行/菜单快捷/标签关闭小按钮构造 M1 硬封顶绑定（悬停强制 `EnterDelayToken::Intent`，按压零延迟）。
 #[must_use]
 pub const fn icon_motion_m1_dense(
     slot_id: u16,
@@ -292,18 +292,17 @@ pub const fn icon_motion_m1_dense(
     if disabled {
         return icon_motion_disabled_m0(slot_id, trigger_node);
     }
-    let trigger = if suppressed_hover {
-        OneShotTrigger::Press
+    let (trigger, enter_delay) = if suppressed_hover {
+        (OneShotTrigger::Press, EnterDelayToken::None)
     } else {
-        OneShotTrigger::HoverEnter
+        (OneShotTrigger::HoverEnter, EnterDelayToken::Intent)
     };
     let spec = IconMotionSpec::OneShot {
         category: MotionCategory::Decorative,
         trigger,
-        playback: OneShotPlayback::PingPong,
-        duration: DurationToken::Quick,
-        easing: EasingToken::FastOutSlowIn,
-        enter_delay: EnterDelayToken::Intent,
+        duration: DurationToken::PopupSlide,
+        easing: EasingToken::Linear,
+        enter_delay,
         cooldown: CooldownToken::Standard,
         interrupt: InterruptPolicy::FinishCurrent,
     };
@@ -316,7 +315,7 @@ pub const fn icon_motion_m1_dense(
 
 /// 为标准交互按钮/顶层导航/内嵌按钮构造 M3 封顶绑定（未命中 Rig 且走默认 `Lift` 时按 M2 幅度求值）。
 #[must_use]
-pub const fn icon_motion_action(
+pub fn icon_motion_action(
     slot_id: u16,
     source: &IconSource,
     trigger_node: Option<u64>,
@@ -328,26 +327,31 @@ pub const fn icon_motion_action(
     if disabled {
         return icon_motion_disabled_m0(slot_id, trigger_node);
     }
-    let trigger = if suppressed_hover {
-        OneShotTrigger::Press
+    let (trigger, effective_enter_delay) = if suppressed_hover {
+        (OneShotTrigger::Press, EnterDelayToken::None)
     } else {
-        OneShotTrigger::HoverEnter
+        (OneShotTrigger::HoverEnter, enter_delay)
     };
-    let is_custom_rig = matches!(source, IconSource::Rig(_));
     let is_hover_spin = is_hover_one_shot_spin_rig(source);
     let is_m3 = is_m3_hover_motion_rig(source);
-    let (playback, duration, easing) = if is_custom_rig || is_hover_spin {
+    let (duration, easing) = if let IconSource::Rig(rig) = source {
+        // 自定义刚体优先读取 `preferred_duration()`，缺失时回退 M3 基线 `Expressive (400ms)`，并经槽位档位硬钳制。
+        let preferred = rig
+            .preferred_duration()
+            .unwrap_or(DurationToken::Expressive);
         (
-            OneShotPlayback::PlayOnce,
-            DurationToken::Medium,
-            EasingToken::FastOutSlowIn,
+            IconMotionTier::M3.clamp_duration(preferred, false),
+            EasingToken::Linear,
         )
+    } else if is_hover_spin {
+        (DurationToken::Expressive, EasingToken::FastOutSlowIn)
     } else if is_m3 {
-        (
-            OneShotPlayback::PingPong,
-            DurationToken::Short,
-            EasingToken::FastOutSlowIn,
-        )
+        match SemanticIconMotion::SemanticRig.default_spec() {
+            IconMotionSpec::OneShot {
+                duration, easing, ..
+            } => (duration, easing),
+            _ => (DurationToken::Moderate, EasingToken::Linear),
+        }
     } else if matches!(override_mode, IconMotionOverride::Default) {
         let default_profile = match source {
             IconSource::Fluent { icon, .. } => Some(icon.default_motion_profile()),
@@ -357,37 +361,21 @@ pub const fn icon_motion_action(
         match default_profile {
             Some(profile) => match profile.default_spec() {
                 IconMotionSpec::OneShot {
-                    playback,
-                    duration,
-                    easing,
-                    ..
-                } => (playback, duration, easing),
-                _ => (
-                    OneShotPlayback::PingPong,
-                    DurationToken::Quick,
-                    EasingToken::FastOutSlowIn,
-                ),
+                    duration, easing, ..
+                } => (duration, easing),
+                _ => (DurationToken::Gentle, EasingToken::Linear),
             },
-            None => (
-                OneShotPlayback::PingPong,
-                DurationToken::Quick,
-                EasingToken::FastOutSlowIn,
-            ),
+            None => (DurationToken::Gentle, EasingToken::Linear),
         }
     } else {
-        (
-            OneShotPlayback::PingPong,
-            DurationToken::Quick,
-            EasingToken::FastOutSlowIn,
-        )
+        (DurationToken::Gentle, EasingToken::Linear)
     };
     let spec = IconMotionSpec::OneShot {
         category: MotionCategory::Decorative,
         trigger,
-        playback,
         duration,
         easing,
-        enter_delay,
+        enter_delay: effective_enter_delay,
         cooldown: CooldownToken::Standard,
         interrupt: InterruptPolicy::FinishCurrent,
     };
@@ -416,6 +404,7 @@ pub const fn icon_motion_state_morph(
         IconMotionSlot::new(IconMotionTier::M2),
         SemanticIconMotion::ExpandRotate.default_spec(),
     )
+    .with_spring_profile(SemanticIconMotion::ExpandRotate.spring_profile())
     .with_state_target(target)
     .with_override(override_mode);
     match trigger_node {
@@ -1972,7 +1961,8 @@ mod tests {
             normal_binding.spec,
             IconMotionSpec::OneShot {
                 trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PingPong,
+                duration: DurationToken::Gentle,
+                easing: EasingToken::Linear,
                 ..
             }
         ));
@@ -1987,7 +1977,6 @@ mod tests {
                 binding.spec,
                 IconMotionSpec::OneShot {
                     trigger: OneShotTrigger::HoverEnter,
-                    playback: OneShotPlayback::PlayOnce,
                     ..
                 }
             ));
@@ -1999,8 +1988,17 @@ mod tests {
             .motion_slot
             .expect("Settings IconButton must carry M3 rig binding");
         assert_eq!(settings_binding.max_tier(), IconMotionTier::M3);
+        assert!(matches!(
+            settings_binding.spec,
+            IconMotionSpec::OneShot {
+                trigger: OneShotTrigger::HoverEnter,
+                duration: DurationToken::Moderate,
+                easing: EasingToken::Linear,
+                ..
+            }
+        ));
 
-        // Refresh / RotateCw / Sync 放行悬停单次旋转（M3 OneShot::PlayOnce），仍严禁升级为 M4 悬停循环
+        // Refresh / RotateCw / Sync 放行悬停单次旋转（M3 OneShot），仍严禁升级为 M4 悬停循环
         for spin_icon in [FluentIcon::Refresh, FluentIcon::RotateCw, FluentIcon::Sync] {
             let spin_src = IconSource::fluent(spin_icon);
             assert!(is_m3_hover_motion_rig(&spin_src));
@@ -2013,7 +2011,6 @@ mod tests {
                 refresh_binding.spec,
                 IconMotionSpec::OneShot {
                     trigger: OneShotTrigger::HoverEnter,
-                    playback: OneShotPlayback::PlayOnce,
                     ..
                 }
             ));
@@ -2037,7 +2034,31 @@ mod tests {
         assert!(matches!(
             rig_binding.spec,
             IconMotionSpec::OneShot {
-                playback: OneShotPlayback::PlayOnce,
+                duration: DurationToken::Expressive,
+                easing: EasingToken::Linear,
+                ..
+            }
+        ));
+
+        // 显式 `.with_duration(...)` 优先采用建议时长
+        let custom_rig_moderate = CustomIconRig::builder()
+            .with_duration(DurationToken::Moderate)
+            .with_layer(unbound_icons::CustomIconRigLayer::from_path(
+                unbound_icons::PathIconSource::new("M4 10H16", unbound_icons::RIG_VIEW_BOX_20)
+                    .with_stroke(1.5),
+            ));
+        let rig_mod_desc =
+            IconButtonDesc::new(WidgetIcon::custom_rig(custom_rig_moderate), "CustomMod")
+                .with_rect(rect);
+        let rig_mod_out = emit_icon_button(31, &rig_mod_desc, ControlState::default());
+        let rig_mod_binding = rig_mod_out.icons[0]
+            .motion_slot
+            .expect("CustomRig moderate binding");
+        assert!(matches!(
+            rig_mod_binding.spec,
+            IconMotionSpec::OneShot {
+                duration: DurationToken::Moderate,
+                easing: EasingToken::Linear,
                 ..
             }
         ));

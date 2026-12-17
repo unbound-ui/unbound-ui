@@ -223,7 +223,7 @@ pub fn emit_toggle_button_with_glyphs(
             &desc.icon,
             0,
             None,
-            EnterDelayToken::None,
+            EnterDelayToken::Micro,
             disabled,
             is_checked,
             desc.icon_motion,

@@ -635,7 +635,7 @@ pub fn render_toggle_split_button_with_part_states(
             icon,
             0,
             Some(toggle_split_main_node(node)),
-            EnterDelayToken::None,
+            EnterDelayToken::Micro,
             disabled,
             checked,
             IconMotionOverride::Default,

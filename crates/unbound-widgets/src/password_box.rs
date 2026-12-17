@@ -8,8 +8,8 @@
 use accesskit::{Role, Toggled};
 use unbound_a11y::{A11yAction, A11yNode};
 use unbound_anim::{
-    CooldownToken, DurationToken, EasingToken, EnterDelayToken, IconMotionSlot, IconMotionSpec,
-    IconMotionTier, InterruptPolicy, MorphTrigger, MotionCategory, OneShotPlayback, OneShotTrigger,
+    DurationToken, IconMotionSlot, IconMotionSpec, IconMotionTier, IconSpringProfile,
+    MorphTrigger, MotionCategory, SemanticIconMotion,
 };
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, IconRenderOptions, IconSource};
@@ -353,32 +353,21 @@ pub const fn password_eye_node(node: u64) -> u64 {
     reveal_button_node(node)
 }
 
-/// 密码框眼睛图标通道 1：悬停眨眼 `OneShot` 声明（`Micro(24ms)` + `Cooldown::Long(700ms)` + `Short(120ms)`）。
+/// 密码框眼睛图标通道 1：悬停眨眼 `OneShot` 声明（复用 `SemanticIconMotion::EyeBlink`，单程线性 `Moderate(320ms)`）。
 #[must_use]
 pub const fn password_eye_blink_spec() -> IconMotionSpec {
-    IconMotionSpec::OneShot {
-        category: MotionCategory::Decorative,
-        trigger: OneShotTrigger::HoverEnter,
-        playback: OneShotPlayback::PingPong,
-        duration: DurationToken::Short,
-        easing: EasingToken::FastOutSlowIn,
-        enter_delay: EnterDelayToken::Micro,
-        cooldown: CooldownToken::Long,
-        interrupt: InterruptPolicy::FinishCurrent,
-    }
+    SemanticIconMotion::EyeBlink.default_spec()
 }
 
-/// 密码框眼睛图标通道 2：点击显隐斜杠 `StateMorph` 声明（`Movement` + `Medium(180ms)`）。
+/// 密码框眼睛图标通道 2：点击显隐斜杠 `StateMorph` 声明（`Movement` + `Gentle(240ms)`/`Medium(180ms)`，由 `SpatialStandard` 弹簧驱动）。
 #[must_use]
 pub const fn password_eye_slash_spec() -> IconMotionSpec {
-    IconMotionSpec::StateMorph {
-        category: MotionCategory::Movement,
-        trigger: MorphTrigger::StateChange,
-        enter_duration: DurationToken::Medium,
-        exit_duration: DurationToken::Medium,
-        easing: EasingToken::FastOutSlowIn,
-        interrupt: InterruptPolicy::ReverseSmooth,
-    }
+    IconMotionSpec::state_morph(
+        MotionCategory::Movement,
+        MorphTrigger::StateChange,
+        DurationToken::Gentle,
+        DurationToken::Medium,
+    )
 }
 
 /// 输出密码框的图元、命中区域与语义节点。
@@ -502,6 +491,7 @@ pub fn emit_password_box(
     };
     let eye_binding = IconMotionBinding::new(0, eye_slot, password_eye_blink_spec())
         .with_secondary_spec(password_eye_slash_spec())
+        .with_secondary_spring_profile(IconSpringProfile::SpatialStandard)
         .with_trigger_node(eye_key)
         .with_state_target(slash_target);
     icons.push(
@@ -806,6 +796,10 @@ mod tests {
         assert_eq!(
             binding_hidden.secondary_spec,
             Some(password_eye_slash_spec())
+        );
+        assert_eq!(
+            binding_hidden.secondary_spring_profile,
+            Some(IconSpringProfile::SpatialStandard)
         );
         assert_eq!(binding_hidden.state_target, Some(0.0));
 

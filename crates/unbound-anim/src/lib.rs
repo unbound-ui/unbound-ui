@@ -26,14 +26,15 @@ pub mod tokens;
 
 pub use collapsible_pane::{CollapsiblePaneAnimator, CollapsiblePaneTransition};
 pub use icon_motion::{
-    AmbientLoopKind, COOLDOWN_LONG_MS, COOLDOWN_STANDARD_MS, CooldownToken, DWELL_SHORT_MS,
-    DWELL_STANDARD_MS, DwellToken, ENTER_DELAY_INTENT_MS, ENTER_DELAY_MICRO_MS, EnterDelayToken,
-    FlipAxis, IconHoverBudgetManager, IconMotionEvent, IconMotionLimits, IconMotionOverride,
-    IconMotionPhase, IconMotionProfile, IconMotionSample, IconMotionSlot, IconMotionSlotKey,
-    IconMotionSpec, IconMotionState, IconMotionStepOutcome, IconMotionTier, InterruptPolicy,
-    LoopCapToken, MAX_CONCURRENT_HOVER_ICONS, MAX_HOVER_LOOP_CYCLES, MAX_HOVER_LOOP_SECS,
-    MorphTrigger, NudgeDirection, OneShotPlayback, OneShotTrigger, RotationDirection,
-    RotationExemption, SemanticIconMotion, TriggerPriority, effective_exit_duration,
+    ASYMMETRIC_ENVELOPE_PEAK, AmbientLoopKind, COOLDOWN_LONG_MS, COOLDOWN_STANDARD_MS,
+    CooldownToken, DWELL_SHORT_MS, DWELL_STANDARD_MS, DwellToken, ENTER_DELAY_INTENT_MS,
+    ENTER_DELAY_MICRO_MS, EnterDelayToken, FlipAxis, IconHoverBudgetManager, IconMotionEvent,
+    IconMotionLimits, IconMotionOverride, IconMotionPhase, IconMotionProfile, IconMotionSample,
+    IconMotionSlot, IconMotionSlotKey, IconMotionSpec, IconMotionState, IconMotionStepOutcome,
+    IconMotionTier, IconSpringProfile, InterruptPolicy, LoopCapToken, MAX_CONCURRENT_HOVER_ICONS,
+    MAX_HOVER_LOOP_CYCLES, MAX_HOVER_LOOP_SECS, MorphTrigger, NudgeDirection, OneShotTrigger,
+    RotationDirection, RotationExemption, SemanticIconMotion, TriggerPriority,
+    asymmetric_one_shot_envelope, effective_exit_duration,
 };
 pub use layout_transition::{
     ENTER_INITIAL_SCALE, EXIT_TARGET_SCALE, ExitingLayoutItem, LayoutEnterHint, LayoutItemSnapshot,
@@ -46,8 +47,8 @@ pub use popup_slide::{
     PopupSlideMotion, PopupSlideSample, SlideEdge, clamped_slide_distance, shadow_safe_clip_rect,
 };
 pub use tokens::{
-    CategoryMotionPolicy, DurationToken, EasingToken, MAX_SPEED_SCALE, MIN_SPEED_SCALE,
-    MotionCategory, MotionPolicy, MotionToken, Tween,
+    CategoryMotionPolicy, DurationToken, EasingToken, LoopCycleToken, MAX_SPEED_SCALE,
+    MIN_SPEED_SCALE, MotionCategory, MotionPolicy, MotionToken, Tween,
 };
 
 /// 最大积分时间步长；4 ms 可确保半隐式欧拉法即使面对高刚度弹簧也保持稳定。

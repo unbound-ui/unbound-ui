@@ -459,7 +459,7 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 ## 动效令牌与停靠指示
 
 **动效令牌（Motion Token）**：
-`unbound-anim` 统一治理动画时长、缓动曲线与物理弹簧的语义化契约单元（由基础档位 `DurationToken` / `EasingToken` 组合而成），受全局 `MotionPolicy`（速率倍率 `speed_scale` 与 `reduced_motion` 开关）约束；开启 `reduced_motion` 时自动坍缩为 `0ms` 瞬切。它不是业务控件源码里散落的硬编码秒数字面量，也不直接依赖平台句柄探测。
+`unbound-anim` 统一治理动画时长、循环周期、缓动曲线与物理弹簧的语义化契约单元（由离散时长 `DurationToken`（含 `Gentle 240ms` / `Moderate 320ms` / `Expressive 400ms` / `Long 480ms` 等长档位）、连续循环周期 `LoopCycleToken`、`EasingToken` 与 `IconSpringProfile` 组合而成），受全局 `MotionPolicy`（速率倍率 `speed_scale` 与 `reduced_motion` 开关）约束；开启 `reduced_motion` 时自动坍缩为 `0ms` 瞬切或降级至无过冲路径。它不是业务控件源码里散落的硬编码秒数字面量，也不直接依赖平台句柄探测。
 *避免使用*：硬编码 duration、裸毫秒字面量、局部动画开关
 
 **停靠指示叠加层（Docking Overlay）**：
@@ -1967,11 +1967,19 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 
 ## RotationExemption
 
-定义于 `unbound-anim` 的结构化旋转角度豁免枚举（`None` / `Quarter90` / `Half180` / `Full360`，见 `ADR-0134`），取代早期布尔 `state_morph_exempt`。M0/M1 槽位恒定锁死 `0°`；M2/M3 常规非旋转动作维持 `12°`/`25°` 硬钳制；仅对 `StateMorph` 及显式旋转类 `OneShot::PlayOnce`（`QuarterTurn` / `HalfTurn` / `Spin`）放行对应角度，严禁全局放宽角度上限或允许悬停无限循环。
+定义于 `unbound-anim` 的结构化旋转角度豁免枚举（`None` / `Quarter90` / `Half180` / `Full360`，见 `ADR-0134`），取代早期布尔 `state_morph_exempt`。M0/M1 槽位恒定锁死 `0°`；M2/M3 常规非旋转动作维持 `12°`/`25°` 硬钳制；仅对 `StateMorph` 及显式旋转类 `OneShot`（类型层保证单程有界：`QuarterTurn` / `HalfTurn` / `Spin`）放行对应角度，严禁全局放宽角度上限或允许悬停无限循环。
 
 ## IconMotionSpec
 
-图标交互微动效的三族互斥代数数据类型（`OneShot` 离散触发、`StateMorph` 双向状态插值、`AmbientLoop` 受控循环），在编译期排除 `Press + Dwell`、`Hover + ActiveLoop` 等非法触发/行为组合。播放时长强制使用 `DurationToken`，与不受 `speed_scale` 缩放的交互意图令牌（`EnterDelayToken`/`DwellToken`/`CooldownToken`/`LoopCapToken`）严格分离。
+图标交互微动效的三族互斥代数数据类型（`OneShot` 离散单程自闭环触发、`StateMorph` 双通道弹簧状态插值、`AmbientLoop` 受控循环），在编译期排除 `Press + Dwell`、`Hover + ActiveLoop` 与双重往返（`PingPong` 已彻底移除）等非法组合。离散时长强制使用 `DurationToken`，连续循环周期强制使用独立 `LoopCycleToken`，二者均与不受 `speed_scale` 缩放的交互意图令牌（`EnterDelayToken`/`DwellToken`/`CooldownToken`/`LoopCapToken`）严格分离。
+
+## LoopCycleToken
+
+定义于 `unbound-anim` 的连续循环周期令牌（`Standard = 1200ms`、`Gentle = 1500ms`、`SlowBreath = 1800ms`，见 `ADR-0134`），专供 `IconMotionSpec::AmbientLoop::cycle_duration` 使用并受 `MotionPolicy::speed_scale` 等比缩放。它与离散 `DurationToken` 在类型层严格隔离，既避免 M4 加载旋转被离散上限截断，又在编译期杜绝 `OneShot` 误绑秒级循环。
+
+## IconSpringProfile
+
+定义于 `unbound-anim` 的 `StateMorph` 双通道物理弹簧预设枚举（`SpatialStandard` $\zeta \approx 0.88$、`SpatialExpressive` $\zeta \approx 0.72$、`EffectsFast` $\zeta = 1.0$，见 `ADR-0134`），取代硬编码 `ωt = 7.4` 临界阻尼公式与旧死字段 `StateMorph.easing`。`SpatialExpressive` 在 M3 槽位按 `max_overshoot <= 8%` 放行合法几何过冲，而 M0–M2、`EffectsFast`、透明度/颜色通道及 `ReducedMotion` 降级路径始终严格零过冲。
 
 ## HoverDwellLoop
 
@@ -1987,7 +1995,7 @@ Tier B 多部件刚体图标在 `IconLayer` 上的归一化动态刚体变换（
 
 ## CustomIconRig
 
-经 `crates/unbound-ui` Facade 向业务侧开放的高上限纯声明式多图层刚体图标动效描述符（`MAX_LAYERS = 8`），通过 `IconSource::Rig(Arc<CustomIconRig>)` / `WidgetIcon::custom_rig(...)` 作为资产侧一等挂点接入渲染与控制器主链。支持 8 种闭式 `RigWaveform`（`Linear`/`PingPong`/`DampedSwing`/`BackOut`/`Spring`/`SquashStretch`/`Pulse`/`FullSpin`）、每层最多 `MAX_KEYFRAMES = 6` 帧有界关键帧轨道（`RigKeyframe`）、动态 `opacity_mul ∈ [0.0, 1.0]` 与链式 Builder API（`CustomIconRig::builder()`），保持完整 `PartialEq` 与 `OneShot` 首尾归零契约，无条件接受槽位 `IconMotionTier` 与 `RotationExemption` 运行期硬钳制，不开放任意回调闭包、无界循环或 Tier C 底层图元直写入口。
+经 `crates/unbound-ui` Facade 向业务侧开放的高上限纯声明式多图层刚体图标动效描述符（`MAX_LAYERS = 8`），通过 `IconSource::Rig(Arc<CustomIconRig>)` / `WidgetIcon::custom_rig(...)` 作为资产侧一等挂点接入渲染与控制器主链。支持 8 种闭式 `RigWaveform`（`Linear`/`PingPong`/`DampedSwing`/`BackOut`/`Spring`/`SquashStretch`/`Pulse`/`FullSpin`）、每层最多 `MAX_KEYFRAMES = 6` 帧有界关键帧轨道（`RigKeyframe`）、动态 `opacity_mul ∈ [0.0, 1.0]` 与链式 Builder API（`CustomIconRig::builder()` / `.with_duration(DurationToken)` 可选时长建议，缺省回退 M3 `Expressive 400ms`），保持完整 `PartialEq` 与单程 `OneShot` 首尾归零契约，无条件接受槽位 `IconMotionTier` 与 `RotationExemption` 运行期硬钳制，不开放任意回调闭包、无界循环或 Tier C 底层图元直写入口。
 
 ## RigKeyframe
 

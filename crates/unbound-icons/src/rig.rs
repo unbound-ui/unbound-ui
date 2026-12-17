@@ -12,7 +12,9 @@
 
 use std::f32::consts::{PI, TAU};
 
-use unbound_anim::{EasingToken, FlipAxis, IconMotionProfile, NudgeDirection, RotationDirection};
+use unbound_anim::{
+    DurationToken, EasingToken, FlipAxis, IconMotionProfile, NudgeDirection, RotationDirection,
+};
 use unbound_math::{Rect, Vec2};
 
 use crate::duotone::DuotonePreset;
@@ -811,23 +813,43 @@ impl CustomIconRigLayer {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CustomIconRig {
     layers: Vec<CustomIconRigLayer>,
+    preferred_duration: Option<DurationToken>,
 }
 
 impl CustomIconRig {
     /// 自定义 Rig 允许的最大图层数量（硬上限，防无界图元膨胀）。
     pub const MAX_LAYERS: usize = 8;
 
-    /// 构造受限声明式自定义 Rig（超出 `MAX_LAYERS` 的尾部图层自动截断）。
+    /// 构造受限声明式自定义 Rig（超出 `MAX_LAYERS` 的尾部图层自动截断，默认无建议时长）。
     #[must_use]
     pub fn new(mut layers: Vec<CustomIconRigLayer>) -> Self {
         layers.truncate(Self::MAX_LAYERS);
-        Self { layers }
+        Self {
+            layers,
+            preferred_duration: None,
+        }
     }
 
     /// 构造空的自定义 Rig 起点，供链式 Builder 逐层追加。
     #[must_use]
     pub fn builder() -> Self {
-        Self { layers: Vec::new() }
+        Self {
+            layers: Vec::new(),
+            preferred_duration: None,
+        }
+    }
+
+    /// 声明该自定义 Rig 的可选建议播放时长（运行期仍强制受槽位 `max_tier.clamp_duration` 硬钳制）。
+    #[must_use]
+    pub const fn with_duration(mut self, duration: DurationToken) -> Self {
+        self.preferred_duration = Some(duration);
+        self
+    }
+
+    /// 返回该自定义 Rig 声明的可选建议播放时长（`None` 时由控件槽位回退至 M3 `Expressive` 基线）。
+    #[must_use]
+    pub const fn preferred_duration(&self) -> Option<DurationToken> {
+        self.preferred_duration
     }
 
     /// 链式追加单个自定义子层（达到 `MAX_LAYERS = 8` 后静默截断）。
@@ -2958,5 +2980,41 @@ mod tests {
                 "DuotonePreset::{shared:?} must share a Tier B LayeredRigSpec"
             );
         }
+    }
+
+    #[test]
+    fn custom_icon_rig_with_duration_builder_default_none_and_partial_eq() {
+        use unbound_anim::DurationToken;
+
+        let path = PathIconSource::new("M4 10H16", RIG_VIEW_BOX_20);
+        let layer = CustomIconRigLayer::from_path(path);
+
+        // 默认无建议时长（向后兼容）
+        let rig_default_builder = CustomIconRig::builder().with_layer(layer.clone());
+        let rig_default_new = CustomIconRig::new(vec![layer.clone()]);
+        assert_eq!(rig_default_builder.preferred_duration(), None);
+        assert_eq!(rig_default_new.preferred_duration(), None);
+        assert_eq!(rig_default_builder, rig_default_new);
+
+        // 显式 .with_duration(...) 存储并参与 PartialEq
+        let rig_moderate = rig_default_builder
+            .clone()
+            .with_duration(DurationToken::Moderate);
+        let rig_expressive = rig_default_builder
+            .clone()
+            .with_duration(DurationToken::Expressive);
+        assert_eq!(
+            rig_moderate.preferred_duration(),
+            Some(DurationToken::Moderate)
+        );
+        assert_eq!(
+            rig_expressive.preferred_duration(),
+            Some(DurationToken::Expressive)
+        );
+        assert_ne!(rig_default_builder, rig_moderate);
+        assert_ne!(rig_moderate, rig_expressive);
+
+        let rig_moderate_2 = CustomIconRig::new(vec![layer]).with_duration(DurationToken::Moderate);
+        assert_eq!(rig_moderate, rig_moderate_2);
     }
 }

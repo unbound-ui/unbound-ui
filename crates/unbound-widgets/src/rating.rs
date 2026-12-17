@@ -2,10 +2,7 @@
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
-use unbound_anim::{
-    CooldownToken, DurationToken, EasingToken, EnterDelayToken, IconMotionSlot, IconMotionSpec,
-    IconMotionTier, InterruptPolicy, MotionCategory, OneShotPlayback, OneShotTrigger,
-};
+use unbound_anim::{IconMotionSlot, IconMotionTier, SemanticIconMotion};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
@@ -157,17 +154,11 @@ fn emit_rating_inner(
             } else {
                 IconMotionSlot::new(IconMotionTier::M3)
             };
-            let star_spec = IconMotionSpec::OneShot {
-                category: MotionCategory::Decorative,
-                trigger: OneShotTrigger::HoverEnter,
-                playback: OneShotPlayback::PingPong,
-                duration: DurationToken::Short,
-                easing: EasingToken::FastOutSlowIn,
-                enter_delay: EnterDelayToken::Micro,
-                cooldown: CooldownToken::Standard,
-                interrupt: InterruptPolicy::FinishCurrent,
-            };
-            let star_binding = IconMotionBinding::new(i as u16, star_slot, star_spec)
+            let star_binding = IconMotionBinding::new(
+                i as u16,
+                star_slot,
+                SemanticIconMotion::SemanticRig.default_spec(),
+            )
                 .with_state_target(if filled { 1.0 } else { 0.0 });
             icons.push(
                 IconDrawCommand::centered(

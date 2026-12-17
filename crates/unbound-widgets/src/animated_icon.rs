@@ -8,7 +8,7 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, Shape};
-use unbound_anim::{MotionCategory, MotionPolicy};
+use unbound_anim::{LoopCycleToken, MotionCategory, MotionPolicy};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
@@ -133,7 +133,7 @@ impl AnimatedIconState {
         }
         let effective_dt = policy.effective_dt_for(MotionCategory::Decorative, dt);
         let changed = if effective_dt > 0.0 {
-            self.phase = (self.phase + effective_dt / 1.2).rem_euclid(1.0);
+            self.phase = (self.phase + effective_dt / LoopCycleToken::Standard.secs()).rem_euclid(1.0);
             true
         } else {
             false

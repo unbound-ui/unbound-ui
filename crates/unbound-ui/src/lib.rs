@@ -154,18 +154,19 @@ pub use welcome::{
 
 pub use unbound_app::{
     A11yAction, A11yActions, AUTO_LOCALE_TAG, ActiveLeaseInfo, ByteBudgetLru, CategoryMotionPolicy,
-    DeferredExternalDropValidation, DragHudCarrier, ENTER_INITIAL_SCALE, EXIT_TARGET_SCALE,
-    EXTERNAL_DRAG_PROBE_BUDGET, EXTERNAL_DRAG_PROBE_MAX_ITEMS, Edges, ExitingLayoutItem,
-    ExternalDragHudContext, ExternalDragHudOverride, ExternalDragProbeCoordinator,
-    ExternalDragProbeHandle, ExternalDragProbeSnapshot, ExternalPathKind, ExternalPathProbeEntry,
-    F6Result, FlipAxis, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel,
-    FocusVisualPolicy, FocusVisualState, IconMotionOverride, IconMotionProfile, IconMotionTier,
-    IdleReclaimCallback, InterruptCallback, LaunchMode, LaunchOptions, LayoutDirection,
-    LayoutEnterHint, LayoutItemSnapshot, LayoutItemTransform, LayoutTransitionAxis,
-    LayoutTransitionConfig, LayoutTransitionKind, LayoutTransitionOptions, LayoutTransitionState,
-    LayoutTransitionStepResult, Live, MANAGED_EXTERNAL_DRAG_HUD_KEY, MAX_ANIMATED_ITEMS,
-    MAX_STAGGER_SECS, ModalAction, MotionCategory, MotionPolicy, NudgeDirection,
-    OFFSCREEN_SLIDE_DISTANCE_DP, OperationSilenceGuard, PathPickerDialogOptions,
+    DeferredExternalDropValidation, DragHudCarrier, DurationToken, ENTER_INITIAL_SCALE,
+    EXIT_TARGET_SCALE, EXTERNAL_DRAG_PROBE_BUDGET, EXTERNAL_DRAG_PROBE_MAX_ITEMS, Edges,
+    ExitingLayoutItem, ExternalDragHudContext, ExternalDragHudOverride,
+    ExternalDragProbeCoordinator, ExternalDragProbeHandle, ExternalDragProbeSnapshot,
+    ExternalPathKind, ExternalPathProbeEntry, F6Result, FlipAxis, FocusCause, FocusChanged,
+    FocusId, FocusNode, FocusScope, FocusTrapLevel, FocusVisualPolicy, FocusVisualState,
+    IconMotionOverride, IconMotionProfile, IconMotionTier, IconSpringProfile, IdleReclaimCallback,
+    InterruptCallback, LaunchMode, LaunchOptions, LayoutDirection, LayoutEnterHint,
+    LayoutItemSnapshot, LayoutItemTransform, LayoutTransitionAxis, LayoutTransitionConfig,
+    LayoutTransitionKind, LayoutTransitionOptions, LayoutTransitionState,
+    LayoutTransitionStepResult, Live, LoopCycleToken, MANAGED_EXTERNAL_DRAG_HUD_KEY,
+    MAX_ANIMATED_ITEMS, MAX_STAGGER_SECS, ModalAction, MotionCategory, MotionPolicy,
+    NudgeDirection, OFFSCREEN_SLIDE_DISTANCE_DP, OperationSilenceGuard, PathPickerDialogOptions,
     PathPickerDropEvaluation, PathPickerDropOutcome, PathPickerDropTargetInfo,
     PathPickerDropTargetSnapshot, PathPickerDropTargetsHandle, PathPickerOverlayLayer, ResourceKey,
     ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
@@ -825,6 +826,17 @@ mod a11y_facade_tests {
         )]);
         let layered = rig.evaluate(0.5);
         assert_eq!(layered.layers.len(), 1);
+        let timed_rig =
+            super::CustomIconRig::builder().with_duration(super::DurationToken::Moderate);
+        assert_eq!(
+            timed_rig.preferred_duration(),
+            Some(super::DurationToken::Moderate)
+        );
+        assert_eq!(super::LoopCycleToken::Standard.millis(), 1200);
+        assert_ne!(
+            super::IconSpringProfile::SpatialStandard,
+            super::IconSpringProfile::EffectsFast
+        );
     }
 
     #[test]
