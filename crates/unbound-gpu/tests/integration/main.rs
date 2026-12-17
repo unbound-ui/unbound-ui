@@ -13,6 +13,7 @@ mod external_texture_tiling_clamp;
 mod hard_line_dpi;
 mod hdr_inspector_pipeline;
 mod partial_redraw_parity;
+mod pill_seam_pixel_regression;
 mod pipeline_cache_and_pool;
 mod replay_diag_1498;
 mod sharp_corner_scroll_clip_1864;
