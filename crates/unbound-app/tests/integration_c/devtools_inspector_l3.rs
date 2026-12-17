@@ -156,3 +156,132 @@ fn l3_offscreen_devtools_panel_and_box_model_highlight_pixels_visible() {
         "box-model highlight overlay around {btn_rect:?} must produce visible pixel changes: ratio={highlight_diff_ratio:.4}, max_delta={highlight_max_delta}"
     );
 }
+
+#[derive(Default)]
+struct InspectorSurfaceCoexistState {
+    menu_open: bool,
+}
+
+struct InspectorSurfaceCoexistApp;
+
+const COEXIST_MENU_TRIGGER_KEY: u64 = 5200;
+
+impl Application for InspectorSurfaceCoexistApp {
+    type State = InspectorSurfaceCoexistState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        InspectorSurfaceCoexistState { menu_open: true }
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        if let AppEvent::OverlayDismissed { node } = event
+            && node == unbound_app::settings::overflow_menu_popup_key(COEXIST_MENU_TRIGGER_KEY)
+        {
+            state.menu_open = false;
+            return EventOutcome::new(DirtyFlags::ALL);
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+        view.button(
+            TARGET_BTN_KEY,
+            ButtonDesc::label("HostButton").variant(ButtonVariant::Primary),
+        );
+
+        let mut inspector = unbound_app::inspector::Inspector::new();
+        inspector.set_enabled(true);
+        let _ = view.inspector_floating_surface(&inspector, |panel| {
+            panel.text_muted(5201, "Inspector Surface", 12.0);
+        });
+
+        if state.menu_open {
+            let items = [
+                unbound_widgets::MenuItem::action("Inspect"),
+                unbound_widgets::MenuItem::action("Copy"),
+            ];
+            let _ = view.overflow_menu_popup(
+                COEXIST_MENU_TRIGGER_KEY,
+                Rect::new(40.0, 40.0, 28.0, 28.0),
+                view.ctx.viewport,
+                &items,
+            );
+        }
+    }
+}
+
+#[test]
+fn inspector_floating_surface_coexists_with_escape_and_tooltips() {
+    use unbound_abi::ZBand;
+    use unbound_app::AppRuntime;
+    use unbound_app::inspector::{INSPECTOR_OVERLAY_KEY, INSPECTOR_PANEL_Z_BASE, INSPECTOR_Z};
+    use unbound_app::settings::overflow_menu_popup_key;
+
+    assert_eq!(INSPECTOR_Z, ZBand::TOP_MOST_MAX);
+    assert_eq!(ZBand::classify(INSPECTOR_PANEL_Z_BASE), ZBand::TopMost);
+
+    let popup_key = overflow_menu_popup_key(COEXIST_MENU_TRIGGER_KEY);
+    let mut runtime = AppRuntime::new(InspectorSurfaceCoexistApp, Vec2::new(1000.0, 640.0));
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+
+    assert!(
+        runtime.overlays().stack().contains(INSPECTOR_OVERLAY_KEY),
+        "inspector floating surface must register in OverlayManager"
+    );
+    assert!(
+        runtime.overlays().is_non_blocking_overlay(INSPECTOR_OVERLAY_KEY),
+        "inspector floating surface must be non-blocking FloatingChrome"
+    );
+    assert!(
+        runtime.overlays().stack().contains(popup_key),
+        "foreground overflow menu must register alongside inspector"
+    );
+
+    let inspector_node = runtime
+        .world()
+        .find_key(INSPECTOR_OVERLAY_KEY)
+        .expect("inspector floating surface node must exist");
+    let inspector_z = runtime
+        .world()
+        .get(inspector_node)
+        .expect("inspector node data must exist")
+        .desc
+        .z_index;
+    assert!(
+        (i32::from(ZBand::TOP_MOST_BASE)..=i32::from(ZBand::TOP_MOST_MAX)).contains(&inspector_z),
+        "inspector floating surface z_index={inspector_z} must stay within ZBand::TopMost"
+    );
+
+    // 按下 Esc 仅退栈前景溢出菜单，非阻断 Inspector 保持开启且不抑制宿主 Tooltip。
+    let _ = runtime.dispatch(AppEvent::Key {
+        key: AppKey::Escape,
+        pressed: true,
+        modifiers: Modifiers::default(),
+    });
+    let _ = runtime.frame(0.016);
+
+    assert!(
+        !runtime.overlays().stack().contains(popup_key),
+        "Escape must dismiss foreground overflow menu"
+    );
+    assert!(
+        runtime.overlays().stack().contains(INSPECTOR_OVERLAY_KEY),
+        "Escape must keep non-blocking inspector floating surface open"
+    );
+    assert!(
+        !runtime.overlays().has_blocking_overlay(),
+        "non-blocking inspector alone must not report blocking overlay state"
+    );
+    assert!(
+        !runtime
+            .overlays()
+            .has_tooltip_blocking_overlay(Some(TARGET_BTN_KEY), |_, _| false),
+        "non-blocking inspector must not suppress host managed tooltips"
+    );
+}

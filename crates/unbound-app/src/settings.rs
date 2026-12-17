@@ -18,12 +18,12 @@ use unbound_icons::FluentIcon;
 use unbound_input::commands::builtin_contexts;
 use unbound_input::{FocusCause, FocusScope, PointerButton, ScopeId};
 use unbound_math::{Rect, Vec2};
+use unbound_theme::OverlayElevationTier;
 pub use unbound_theme::SectionDensity;
 use unbound_widgets::divider::DividerDesc;
 use unbound_widgets::kbd::{KbdSize, KbdVariant};
 use unbound_widgets::menu::{
-    MENU_ITEM_HEIGHT, MENU_LABEL_SHORTCUT_GAP, MENU_MIN_LABEL_WIDTH, MENU_RADIUS, MENU_SHADOW,
-    MenuItem,
+    MENU_ITEM_HEIGHT, MENU_LABEL_SHORTCUT_GAP, MENU_MIN_LABEL_WIDTH, MENU_RADIUS, MenuItem,
 };
 use unbound_widgets::overlay::OverlayEntry;
 use unbound_widgets::overlay::{PlacedPopup, Placement, place_adaptive_popup};
@@ -32,7 +32,7 @@ use unbound_widgets::{
     ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ControlState, REORDER_HANDLE_INSET_X,
     REORDER_HANDLE_SLOT_HEIGHT, REORDER_HANDLE_SLOT_WIDTH, ReorderDirection, ReorderGhostBarWidget,
     ReorderHandleSlotWidget, ReorderInsertionLineWidget, ReorderOutcome, ReorderableListController,
-    ShellIconDesc, TextCtx, UiWidget, WidgetOutput, reorder_command_intent_key,
+    ShellIconDesc, SurfaceChrome, TextCtx, UiWidget, WidgetOutput, reorder_command_intent_key,
     reorder_ghost_overlay_key, reorder_grab_cancel_key, reorder_grab_toggle_key,
     reorder_handle_key, reorder_insertion_line_key, reorder_item_scope_key,
     reorder_item_wrapper_key, reorder_live_region_key,
@@ -57,8 +57,6 @@ const OVERFLOW_SEPARATOR_HEIGHT: f32 = 9.0;
 const OVERFLOW_ITEM_INSET_X: f32 = 4.0;
 /// 溢出菜单单行高亮胶囊的垂直内边距（对齐 WinUI `MenuFlyoutItemMargin`）。
 const OVERFLOW_ITEM_INSET_Y: f32 = 2.0;
-/// 溢出菜单弹出浮层的 Portal Z 基准（高于 `PORTAL_Z_BASE` 与下拉框浮层）。
-const OVERFLOW_POPUP_Z: i32 = 1260;
 
 /// `ViewBuilder::settings_expander` 展开/收起过渡时长（秒，对齐 Win11 180ms 规范）。
 const SETTINGS_EXPANDER_ANIM_DURATION_S: f32 = 0.18;
@@ -3670,7 +3668,8 @@ impl<'a> ViewBuilder<'a> {
     /// - `items` 为空时直接返回 `None`；
     /// - 复用 [`unbound_widgets::overlay::place_adaptive_popup`]（首选 [`Placement::BottomEnd`]）
     ///   进行视口边界自动翻转与钳制，保证靠近右侧或底边时不溢出视口；
-    /// - 弹出层挂载至根节点的 Portal 浮层（`z_index = 1260` + `portal_root()`），
+    /// - 弹出层经由官方 [`Self::overlay_layer`] 登记至 [`crate::OverlayManager`]（`OverlayKind::Menu` /
+    ///   [`unbound_abi::ZBand::Popup`]），底板统一走 [`SurfaceChrome::overlay`]，
     ///   每个可交互菜单项按索引确定性绑定 [`overflow_menu_item_key`]，点击即可精确命中。
     pub fn overflow_menu_popup(
         &mut self,
@@ -3745,17 +3744,16 @@ impl<'a> ViewBuilder<'a> {
         let rect = placed.rect;
 
         let popup_key = overflow_menu_popup_key(trigger_key);
-        let mut popup_desc = RawNodeDesc::container()
-            .column()
-            .absolute()
-            .bounds(rect.origin.x, rect.origin.y, rect.width(), rect.height())
-            .z_index(OVERFLOW_POPUP_Z)
-            .portal_root()
-            .flags(NodeFlags::CLIP)
-            .radius(MENU_RADIUS)
-            .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
-            .border(u32::from(unbound_theme::Token::OUTLINE.raw()), 1.0);
-        popup_desc.shadow_blur = MENU_SHADOW;
+        let effective_popup_key = self.scoped_key(popup_key);
+        if self.overlays.is_dismissed(effective_popup_key) {
+            self.declared_overlays.insert(effective_popup_key);
+            return None;
+        }
+        let effective_trigger_key = self.scoped_key(trigger_key);
+        let mut entry = OverlayEntry::menu(effective_popup_key, effective_trigger_key, rect);
+        // 溢出菜单由调用方显式传入 `anchor_rect` 定位，且部分无头测试场景仅渲染弹层而不挂载触发器节点；
+        // 清除 `lifecycle_anchor` 防止 `OverlayManager::prune_anchors` 误裁。
+        entry.lifecycle_anchor = None;
 
         let scroll_desc = RawNodeDesc::container()
             .width(Dim::percent(100.0))
@@ -3769,14 +3767,33 @@ impl<'a> ViewBuilder<'a> {
 
         let slide_edge =
             crate::overlay_motion::slide_edge_from_placement(Some(placed.chosen_placement));
-        let parent_saved = core::mem::replace(&mut self.parent, self.world.root());
-        let popup_node = self.popup_slide_scope(popup_key, rect, slide_edge, |scope_ui| {
-            scope_ui.container(popup_key, popup_desc, |popup_root| {
-                popup_root.adaptive_scroll_view_with(
-                    mix_key(popup_key, 0x5343_524C),
-                    scroll_desc,
-                    unbound_widgets::ScrollPersistence::Ephemeral,
-                    |popup| {
+        let popup_node = self.overlay_layer(popup_key, entry, |overlay| {
+            let overlay_node = overlay.parent;
+            let overlay_z = overlay.z_base;
+            overlay.popup_slide_scope(popup_key, rect, slide_edge, |scope_ui| {
+                let popup_chrome = SurfaceChrome::overlay(Rect::ZERO, overlay_z)
+                    .with_node(effective_popup_key)
+                    .with_radius(MENU_RADIUS)
+                    .with_elevation(OverlayElevationTier::Menu);
+                scope_ui.pending.push(crate::PendingWidget {
+                    key: effective_popup_key,
+                    node: overlay_node,
+                    spec: crate::WidgetSpec::SurfaceChrome(popup_chrome),
+                    z_base: overlay_z,
+                });
+
+                let clip_desc = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::percent(100.0))
+                    .flags(NodeFlags::CLIP)
+                    .radius(MENU_RADIUS);
+                scope_ui.container(mix_key(popup_key, 0x434C_4950), clip_desc, |popup_root| {
+                    popup_root.adaptive_scroll_view_with(
+                        mix_key(popup_key, 0x5343_524C),
+                        scroll_desc,
+                        unbound_widgets::ScrollPersistence::Ephemeral,
+                        |popup| {
                         for (idx, item) in items.iter().enumerate() {
                             if item.separator {
                                 let sep_row_key = mix_key(popup_key, 0x5e9a_0000u64 ^ (idx as u64));
@@ -3884,6 +3901,7 @@ impl<'a> ViewBuilder<'a> {
                                 item_layout.width = Dim::percent(100.0);
                                 item_layout.height =
                                     Dim::px(MENU_ITEM_HEIGHT - 2.0 * OVERFLOW_ITEM_INSET_Y);
+                                let shortcut_hint_z = btn.z.saturating_add(2);
                                 row.add_with_layout(item_key, item_layout, btn);
                                 if let Some(spec) = shortcut_spec {
                                     let content_span =
@@ -3897,12 +3915,7 @@ impl<'a> ViewBuilder<'a> {
                                         .with_variant(KbdVariant::Plain)
                                         .with_overflow_policy(OverflowPolicy::Hide)
                                         .with_available_width(Some(hint_avail))
-                                        .with_z(
-                                            u16::try_from(
-                                                OVERFLOW_POPUP_Z.saturating_add(2).max(0),
-                                            )
-                                            .unwrap_or(u16::MAX),
-                                        );
+                                        .with_z(shortcut_hint_z);
                                     let hint_layout = hint_desc.compute_layout(None);
                                     if !hint_layout.is_hidden() {
                                         let hint_w = hint_layout.bounds.width();
@@ -3923,11 +3936,11 @@ impl<'a> ViewBuilder<'a> {
                                 }
                             });
                         }
-                    },
-                );
-            })
+                        },
+                    );
+                });
+            });
         });
-        self.parent = parent_saved;
 
         Some(popup_node)
     }
