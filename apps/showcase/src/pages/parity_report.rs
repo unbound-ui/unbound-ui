@@ -1322,6 +1322,7 @@ fn draw_master_list(
     };
     canvas.begin_clip(inner);
     let mut y = inner.origin.y - scroll;
+    // list-transition-hygiene-ok: 离线对比报告诊断页静态用例列表，仅用于人工巡检不启用 FLIP
     for (pos, &case_idx) in filtered.iter().enumerate() {
         let row = Rect::new(inner.origin.x, y, row_w, LIST_ROW_H);
         y += LIST_ROW_H + LIST_ROW_GAP;

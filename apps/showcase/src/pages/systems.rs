@@ -515,6 +515,7 @@ fn draw_subsystems_matrix(ctx: &mut DemoCtx<'_, '_>) {
     let cell_w = ((rect.size.x - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(56.0);
     let cell_h = ((grid_h - gap * (rows.saturating_sub(1) as f32)) / rows as f32).clamp(28.0, 56.0);
 
+    // list-transition-hygiene-ok: 架构总览页固定 14 项子系统分类切换网格，按层整组切换
     for (slot, sub) in filtered.iter().copied().enumerate() {
         let col = slot % cols;
         let row = slot / cols;

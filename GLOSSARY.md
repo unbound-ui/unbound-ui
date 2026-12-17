@@ -1859,7 +1859,7 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 检查视图在窗口无关 `InputArbiter` 中遵循的严格全序 `Esc` 降级链路：① 取消活跃 IME `Preedit` 而不失焦搜索框 → ② 取消活跃 `PressedKeySession` → ③ 关闭顶层 `DevToolsOverlaySession` 并恢复 `Return-Focus`（`StrongModal` 时吞没防穿透）→ ④ 聚焦 DevTools 搜索框时有文本先清空、空文本失焦退回当前面板主容器 → ⑤ 退出 `Pick Mode` → ⑥ 兜底退出 3D 爆炸视图。
 *避免使用*：在 Step 1 提前抢跑吞掉 `Esc`、或单次 `Esc` 越级同时关菜单并失焦甚至直接退出爆炸视图
 
-## 集合布局过渡与声明式对称可折叠面板（ADR-0123 / ADR-0129 / Spec #1825）
+## 集合布局过渡与声明式对称可折叠面板（ADR-0123 / ADR-0129 / Spec #1825 / #2086）
 
 **五分类正交动效策略（`MotionCategory`）**：
 `unbound-anim::MotionPolicy` 采用的定长 `Copy` 零堆分配正交动效治理体系，包含 `Movement`（空间位移与转场）、`SurfaceFade`（显隐与材质过渡）、`Scrolling`（平滑滚动与惯性）、`Decorative`（装饰与循环动效）及 `LayoutTransition`（集合布局重排过渡）五个独立分类；支持总开关、减弱动态效果（`reduced_motion`）与单分类非乘法倍速覆写，经 `AppContext::apply_motion_settings` 单一闭环注入全系统。
@@ -1872,6 +1872,18 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 **布局过渡抑制契约（`LayoutTransitionConfig`）**：
 声明式传入 `layout_transition_scope` 的确定性配置结构（含 `dataset_epoch: u64` 与 `suppressed: bool`）；`dataset_epoch` 变更（整批数据集替换/翻页/切换视图模式）自动 `snap_baseline()` 0ms 瞬切，`suppressed == true`（容器 Resize、侧栏推挤过渡期经 `is_pane_transitioning` 联动、手动拖拽重排提交帧等）中止一切补间并同步最新基线，杜绝启发式误判引起的条目乱飞。
 *避免使用*：靠位置偏移阈值猜测是否播放 FLIP、或在手动拖拽排序落位帧叠加回放动画
+
+**声明式统一列表原语（`ViewBuilder::list` / `list_with_config` 与升级版 `virtual_list*`）**：
+建立在 `layout_transition_scope` / `layout_transition_item` 之上的默认内置 FLIP 列表原语（Spec #2086 / ADR-0129）；`ViewBuilder::list*` 通过 `ListConfig` 支持纵向、横向与流式布局并强制传入稳定业务键闭包 `item_key: impl Fn(&T) -> u64`，`virtual_list` / `virtual_list_fixed` / `virtual_list_fixed_with` 同步原生内置 `LayoutTransitionConfig` 与 `item_key` 闭包，消除手写动态列表绕过过渡的逃逸面，同时保留低层作用域原语供极端自定义舞台使用。
+*避免使用*：在动态过滤或排序列表中裸写 `for item in filtered` 绕过过渡引擎、另建第二套黑盒动画列表状态机、或传入视觉下标作为 `item_key`
+
+**原生浮层感知 FLIP 通道（Overlay-aware FLIP）**：
+`LayoutTransitionRuntime` 针对浮层下拉与弹出列表提供的原生 FLIP 管线（`reconcile_overlay_widget_snapshot` / `apply_recorded_overlay_flip`），按 `overlay_key` 与真实 `viewport_rect` 统一归组多波 `WidgetOutput.overlays`、在浮层表面重置变换索引时正确叠加合成浮层自身 `overlay_motion` 变换与单行 FLIP 变换，并在 Ghost 捕获与重放期严格保留浮层 `clip_rect` 裁切边界以防退场项溢出弹窗底板。
+*避免使用*：仅靠事后按矩形反扫主图元集合、硬编码行高/偏移猜测浮层坐标、或在浮层 Ghost 重放时丢弃 `clip_rect`
+
+**浮层下拉统一 FLIP 内核与四条边界抑制契约（`InputDropdown` Overlay FLIP）**：
+以 `InputDropdown` 与 `build_overlay_dropdown_snapshot` 为核心的共享下拉 FLIP 引擎，统一服务 `AddressBar`、`Combobox`、`Select`、`Cascader`、`SearchBox` 与 `AutoComplete`，并强制执行四条边界抑制契约：① 展开首帧 0ms `snap_baseline()` 由 `overlay_motion` 独占进场；② 关闭即时 `clear_scope()` 清场防重开残影；③ 切换面包屑分段或下拉模式变更 `dataset_epoch` 0ms 瞬切；④ 稳定业务键严禁视觉下标或展示文案。
+*避免使用*：在浮层首帧展开时叠加行级 FLIP 导致条目乱飞、对静态 `Menu`/`ContextMenu` 强套 FLIP、或跨模式切换未刷新 `dataset_epoch`
 
 **声明式对称可折叠分栏（`CollapsibleSplitPane` / `ViewBuilder::collapsible_split_pane`）**：
 由 `WidgetStateStore` 与 `AppRuntime` 自动托管 `CollapsiblePaneRuntimeState` 的声明式对称分栏容器；经 `compute_collapsible_split_geometry`（`CollapsibleSplitConfig`）对称支持 `SplitSide::First`（左/上）与 `SplitSide::Second`（右/下，内层定宽且 `inner_axial_offset = 0.0` 贴紧分隔条零回流裁切展开）以及 `collapsed_extent > 0.0` 紧凑图标条形态，内置 `MotionPolicy` 自动步进、ADR-0107 收敛停表、`ScopedFreeze` 后台切页自动吸附终态、运行时分隔条拖拽抢占、`ViewBuilder::is_pane_transitioning(key)` 与 `on_settled` 收敛回调；彻底取代已删除的旧命令式 `collapsible_split_pane_with`。

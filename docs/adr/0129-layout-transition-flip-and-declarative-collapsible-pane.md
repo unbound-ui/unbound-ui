@@ -2,7 +2,7 @@
 
 **Status**: accepted
 
-- **关联议题**：#1825（主 Spec）、#1826（五分类动效策略）、#1827（FLIP 布局过渡引擎）、#1828（内置集合与搜索控件接入）、#1829（声明式对称可折叠面板重构与 `Drawer` 动效接入）、#1935（`TreeView` 互斥抑制）、#1982 / #1987（默认禁用非等比尺寸插值、`SettingsExpander` 首帧测量与互斥抑制）
+- **关联议题**：#1825（主 Spec）、#1826（五分类动效策略）、#1827（FLIP 布局过渡引擎）、#1828（内置集合与搜索控件接入）、#1829（声明式对称可折叠面板重构与 `Drawer` 动效接入）、#1935（`TreeView` 互斥抑制）、#1982 / #1987（默认禁用非等比尺寸插值、`SettingsExpander` 首帧测量与互斥抑制）、#2086（双支柱统一列表原语、原生 Overlay-aware FLIP 通道、浮层边界抑制契约、内建应用统一接入与静态防逃逸门禁，含 #2087–#2091）
 - **演进关系**：演进 `ADR-0037`（两级动效令牌与 `CollapsiblePaneAnimator`）、`ADR-0056`（帧预算）、`ADR-0057`（变换感知裁剪）、`ADR-0107`（声明式动画保活与静息零唤醒）、`ADR-0110`（`ScopedFreeze` 作用域保活）与 `ADR-0123`（五分类正交动效策略）；与 `ADR-0122` / `ADR-0125` 拖拽重排契约协同
 
 ## Context
@@ -38,6 +38,27 @@
      - `suppressed == true` 同步最新基线并跳过/中止补间（用于容器 Resize、侧栏推挤过渡期经 `is_pane_transitioning` 联动、异步尺寸回填与框选冻结等场景）；
    - 框架自动扣除滚动偏移防止滚动误触，并自动绑定 `ADR-0125` `ReorderDragSession` 与 `ADR-0122` `ReorderableList` 拖拽/落位提交帧，确保手动拖拽重排 100% 0ms 瞬切；
    - **控件自有过渡活跃期显式互斥抑制契约（Spec #1935 / #1982 #1987）**：当内置集合控件或声明式折叠卡片自身正运行原生局部过渡动画（如 `TreeView` 的活跃 `SubtreeTransition`，涵盖子树展开、折叠与 `collapsing_rows` 退场期；以及 `ViewBuilder::settings_expander` 的 `SettingsExpanderAnimState` 活跃展开/折叠过渡与最终收敛落位帧）时，分别经 `WidgetLayoutTransitionSnapshot.suppression` 或 `WidgetSpec::LayoutTransitionSuppress` 向所在 `LayoutTransitionScope` 注入显式 `ReorderSuppressionSignal`，令 `LayoutTransitionRuntime` 执行 0ms 静态基线对齐（绝不触发 `Reorder` 弹簧、绝不生成重复的退出 Ghost、绝不对展开卡及下方兄弟卡片产生 `scale_y` 拉伸或二次滞后抖动），由控件自有过渡单一拥有该段动画；同时 `ViewBuilder::settings_expander` 在首次展开且 `measured_body_height == 0.0` 时以 `0px` 裁切壳挂载 `flex_shrink = 0.0` 内容容器完成 Taffy 自然高度测量，根治首帧全展后再骤缩跳变；当自有过渡非活跃（如筛选/排序重排或 `MotionCategory::Movement` 关闭瞬切）时，FLIP 仍按本 ADR 契约正常接管。
+
+5. **双支柱统一列表原语架构与 `virtual_list*` 签名演进（Spec #2086 / #2087）**
+   - **支柱一 — 声明式统一列表原语（`unbound-app`）**：
+     - 在 `ViewBuilder` 新增默认内置 FLIP 的 `list` 与 `list_with_config` 原语（配合 `ListConfig` 与 `ListLayout::{Vertical, Horizontal, Flow}`），强制入参 `scope_id`、`LayoutTransitionConfig` 与稳定业务键闭包 `item_key: impl Fn(&T) -> u64`，底层直接复用 `layout_transition_scope` 与 `layout_transition_item`，绝不另建第二套状态机；
+     - 直接升级 `ViewBuilder::virtual_list`、`virtual_list_fixed`、`virtual_list_fixed_with` 签名，新增 `transition: LayoutTransitionConfig` 与 `item_key: impl FnMut(usize) -> u64` 参数以在虚拟滚动视口内原生内置 FLIP（零兼容层，同步更新全仓调用点）；
+     - 保留低层 `layout_transition_scope` / `layout_transition_item` 专供异步尺寸回填瀑布流、框选冻结、分组横轮播等极端自定义舞台场景。
+   - **支柱二 — 浮层下拉统一内核（`InputDropdown`）**：
+     - 将 `InputDropdown` 升级为所有下拉与弹出过滤列表共享的内置 FLIP 渲染内核（经 `build_overlay_dropdown_snapshot` 基于真实布局几何构造快照），统一服务 `AddressBar`（面包屑过滤、历史记录、编辑补全三类下拉）、`Combobox`、`Select`、`Cascader`、`SearchBox` 与 `AutoComplete`，彻底删除硬编码行高与偏移猜测逻辑。
+
+6. **原生 Overlay-aware FLIP 通道与 4 条浮层边界抑制契约（Spec #2086 / #2087 / #2088）**
+   - **原生 Overlay-aware FLIP 通道**：升级 `LayoutTransitionRuntime`（`reconcile_overlay_widget_snapshot` / `apply_recorded_overlay_flip`），原生支持按 `overlay_key` 与真实 `viewport_rect` 对多波 `WidgetOutput.overlays`（例如底板行高亮与文字覆盖层）统一归组；在祖先容器存在变换且浮层表面重置变换索引的场景下正确叠加合成浮层自身 `overlay_motion` 变换与单行 FLIP 变换；Ghost 捕获与重放严格保留浮层列表 `clip_rect` 裁切边界，杜绝退场项溢出弹窗底板。
+   - **浮层列表 4 条硬性边界抑制契约**：
+     1. **展开首帧 0ms 静默基线**：`closed -> open` 首帧强制 0ms `snap_baseline()`，由 `overlay_motion` 独占整块弹层进场，杜绝首帧条目乱飞或双重动画；
+     2. **关闭即时清场**：`open -> closed` 立即调用 `clear_scope()` 清空活跃补间与 Ghost 快照，杜绝重开闪现残影；
+     3. **`dataset_epoch` 瞬切分界**：切换面包屑分段或切换下拉模式（历史 ↔ 补全 ↔ 面包屑）时变更 `dataset_epoch` 执行 0ms 瞬切，仅在同分段同模式内过滤、排序或删除单条历史时触发 FLIP 与 Ghost 退场；
+     4. **稳定业务键不变量**：一律采用规范化路径、显式条目 ID 或分段与路径组合哈希，严禁循环视觉下标或易变展示文案。
+
+7. **Tier B 孤岛清零、内建应用分层接入与静态防逃逸门禁（Spec #2086 / #2089 / #2090 / #2091）**
+   - **零容忍清零 Tier B 快照孤岛**：将 `GridViewDesc`、`ItemsViewDesc`、`TableDesc`、`VirtualGridDesc`、`VirtualMasonryDesc`、`RichSuggestBoxDesc` 全部接通 `UiWidget::layout_transition_snapshot` 与运行时发射管线，同步接入 `TaskHud` 运行时 FLIP；常规静态菜单（`Menu` / `ContextMenu` / `DropDownButton` / `SplitButton`）与手动拖拽/通知堆叠保持 `overlay_motion` 独占或拖拽互斥抑制，不强套 FLIP。
+   - **内建应用分层接入**：`unbound-settings`（全局搜索结果、快捷键过滤、网络镜像非拖拽期列表）迁至 `ViewBuilder::list*`；处于 `unbound-app` 依赖之下的 Direct-Rect 架构应用（`unbound-devtools` 的 Console / Elements / VRAM 过滤排序，以及 `apps/showcase` 的组件与图标检索）统一复用 ADR-0129 同一底层 FLIP 引擎 `WidgetLayoutTransition`（由宿主透传 `dt_secs` 与 `MotionPolicy` 步进），零第二套状态机、零 crate 依赖环。
+   - **静态防逃逸门禁**：新增 `scripts/check_list_transition_hygiene.py`（支持 `--self-test` 正反例夹具自测，双接线至 `justfile` 与 `.github/workflows/gate.yml`），持续守卫：① 零容忍快照孤岛校验；② 17 类冻结动态/可过滤控件清单 FLIP 接线校验；③ 内建应用动态过滤/排序 UI 列表循环必须使用 `ViewBuilder::list*`、`layout_transition_scope` 或 `WidgetLayoutTransition`（豁免仅限带显式原因的 `// list-transition-hygiene-ok: <原因>`）。
 
 ### 二、声明式对称可折叠分栏 / 侧栏与 `Drawer` 运行时托管架构
 
