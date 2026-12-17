@@ -23,13 +23,14 @@ use unbound_math::Vec2;
 use unbound_platform::{FramePacingConfig, FramePacingTelemetry, RenderThrottleState};
 use unbound_settings::{
     BackdropPreferenceKind, BuiltinSettingsModule, NoopSettingsHooks, PRESENT_SYNC_MODE_PRESETS,
-    ProxyMode, SETTINGS_SELECT_BACKDROP_KEY, SETTINGS_SELECT_PRESENT_SYNC_MODE_KEY,
-    SettingsActionDecoder, SettingsEvent, SettingsModuleId, SettingsRegistry, SettingsStore,
-    SettingsViewConfig, SettingsViewState, StorageMigrationStrategy, apply_event,
-    mirror_rule_section_key, render_settings_view, reset_settings_deserialize_error_count,
-    settings_deserialize_error_count, store_backdrop_preference, store_frame_pacing_config,
-    store_set_backdrop_preference, store_set_background_settings, store_set_corner_settings,
-    store_set_frame_pacing_config, store_set_tab_sizing, store_set_theme_preference,
+    ProxyMode, SETTINGS_SELECT_BACKDROP_KEY, SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY,
+    SETTINGS_SELECT_PRESENT_SYNC_MODE_KEY, SettingsActionDecoder, SettingsEvent, SettingsModuleId,
+    SettingsRegistry, SettingsStore, SettingsViewConfig, SettingsViewState,
+    StorageMigrationStrategy, apply_event, mirror_rule_section_key, render_settings_view,
+    reset_settings_deserialize_error_count, settings_deserialize_error_count,
+    store_backdrop_preference, store_frame_pacing_config, store_set_backdrop_preference,
+    store_set_background_settings, store_set_corner_settings, store_set_frame_pacing_config,
+    store_set_tab_sizing, store_set_theme_preference,
 };
 use unbound_theme::{
     BackgroundMode, BackgroundSettings, CornerPreset, CornerSettings, TabSizingSettings,
@@ -751,4 +752,70 @@ fn builtin_settings_disabled_select_options_e2e_guard_and_tooltip_whitelist() {
         assert_eq!(rt.select_controlled_rollback_count(), 0);
         assert_eq!(settings_deserialize_error_count(), 0);
     }
+}
+
+#[test]
+fn disabled_interactive_frame_cap_select_triggers_managed_tooltip_on_hover() {
+    reset_settings_deserialize_error_count();
+
+    let mut store = SettingsStore::new();
+    store_set_frame_pacing_config(
+        &mut store,
+        FramePacingConfig {
+            low_latency_interaction: false,
+            ..FramePacingConfig::default()
+        },
+    );
+    let mut view_state = SettingsViewState::default();
+    view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Display);
+    ensure_section_expanded(&mut view_state, "display.frame_pacing");
+
+    let mut rt = AppRuntime::new(
+        SettingsE2eApp::new(SettingsE2eState {
+            store,
+            view_state,
+            registry: SettingsRegistry::with_default_modules(),
+            locale: Locale::EnUs,
+            system_transparency_enabled: true,
+            supports_window_backdrop: true,
+            telemetry: None,
+            supports_immediate_present: Some(true),
+            applied_events: Vec::new(),
+        }),
+        Vec2::new(1280.0, 2000.0),
+    );
+    settle_frames(&mut rt);
+
+    let sem = rt
+        .semantics()
+        .get(SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY)
+        .expect("interactive frame cap select semantics");
+    assert!(
+        sem.disabled,
+        "interactive frame cap select must be disabled when low_latency_interaction is false"
+    );
+
+    let cap_rect = rt
+        .widget_rect(SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY)
+        .expect("interactive frame cap select rect");
+    // 悬停禁用态交互帧率上限控件，应稳定命中只读热区并触发托管 Tooltip。
+    let _ = rt.pointer_move(cap_rect.center());
+    let _ = rt.frame(0.016);
+    let _ = rt.frame(0.6);
+    assert_eq!(
+        rt.active_managed_tooltip(),
+        Some(SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY),
+        "hovering disabled interactive frame cap select must trigger managed tooltip"
+    );
+
+    // 点击禁用态控件不得展开弹窗或派发设置事件。
+    click_point(&mut rt, cap_rect.center());
+    assert!(
+        !rt.context()
+            .select_is_open(SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY),
+        "clicking disabled interactive frame cap select must not open popup"
+    );
+    assert!(rt.state().applied_events.is_empty());
+    assert_eq!(rt.select_controlled_rollback_count(), 0);
+    assert_eq!(settings_deserialize_error_count(), 0);
 }

@@ -10770,20 +10770,7 @@ impl<'a> ViewBuilder<'a> {
             .collect();
         let node = self.select(raw_key, desc);
         let effective_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
-        // `effective_key` 已包含当前 `KeyScope` 加盐，且 `render_open_select_popups`
-        // 在根作用域下以 `select_option_key(effective_key, idx)` 挂载选项按钮；
-        // 因此需在根作用域下绑定 Action，避免 `bind_action` 再次叠加当前 `key_scope`。
-        // 禁用选项跳过绑定并清理可能残留的旧 Action，对齐 `segmented_action` 语义。
-        self.unscoped(|ui| {
-            for (idx, is_disabled) in disabled_flags.into_iter().enumerate() {
-                let opt_key = select_option_key(effective_key, idx);
-                if is_disabled {
-                    ui.widget_state.borrow_mut().remove_state::<A>(opt_key);
-                } else {
-                    ui.bind_action(opt_key, action_fn(idx));
-                }
-            }
-        });
+        self.bind_select_option_actions(effective_key, disabled_flags, action_fn);
         node
     }
 
@@ -10803,6 +10790,21 @@ impl<'a> ViewBuilder<'a> {
             .collect();
         let node = self.add_with_layout(raw_key, layout, desc);
         let effective_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
+        self.bind_select_option_actions(effective_key, disabled_flags, action_fn);
+        node
+    }
+
+    /// 在根作用域下为下拉框各可用选项绑定派生 Action，并对禁用项跳过绑定与清理残留旧 Action。
+    fn bind_select_option_actions<A: Clone + Send + Sync + 'static>(
+        &mut self,
+        effective_key: u64,
+        disabled_flags: Vec<bool>,
+        action_fn: impl Fn(usize) -> A + 'static,
+    ) {
+        // `effective_key` 已包含当前 `KeyScope` 加盐，且 `render_open_select_popups`
+        // 在根作用域下以 `select_option_key(effective_key, idx)` 挂载选项按钮；
+        // 因此需在根作用域下绑定 Action，避免 `bind_action` 再次叠加当前 `key_scope`。
+        // 禁用选项跳过绑定并清理可能残留的旧 Action，对齐 `segmented_action` 语义。
         self.unscoped(|ui| {
             for (idx, is_disabled) in disabled_flags.into_iter().enumerate() {
                 let opt_key = select_option_key(effective_key, idx);
@@ -10813,7 +10815,6 @@ impl<'a> ViewBuilder<'a> {
                 }
             }
         });
-        node
     }
 
     /// 声明式分段选择控件快捷方式。
@@ -21930,15 +21931,25 @@ impl<A: Application> AppRuntime<A> {
 
     pub(crate) fn has_tooltip_blocking_overlay_for_anchor(&self, anchor: Option<u64>) -> bool {
         if !self.active_select_popups.is_empty() {
-            if anchor
-                .and_then(|a| self.find_active_select_popup_tooltip_anchor(a))
-                .is_some()
-                && self.active_context_menus.is_empty()
-            {
-                // 活跃下拉弹窗内的禁用选项锚点放行托管 Tooltip，继续屏蔽弹窗外底层主窗 Tooltip。
-                return false;
+            let Some((popup_owner_key, _, _, _)) =
+                anchor.and_then(|a| self.find_active_select_popup_tooltip_anchor(a))
+            else {
+                // 下拉弹窗打开期间，继续屏蔽弹窗外部所有底层主窗控件的工具提示。
+                return true;
+            };
+            if !self.active_context_menus.is_empty() {
+                return true;
             }
-            return true;
+            let entries = self.overlays.stack().entries();
+            if let Some(popup_idx) = entries.iter().position(|e| e.node == popup_owner_key) {
+                // 若下拉弹窗上方叠加更高层阻断浮层（如模态对话框），仍屏蔽底层下拉禁用项 Tooltip。
+                return entries[popup_idx + 1..]
+                    .iter()
+                    .any(|e| e.kind.blocks_tooltips());
+            }
+            // 下拉弹窗注册在 hub 浮层而非 overlay stack 时，若 stack 中存在更高层阻断浮层
+            // （如模态对话框），仍屏蔽底层下拉禁用项 Tooltip。
+            return entries.iter().any(|e| e.kind.blocks_tooltips());
         }
         if !self.active_context_menus.is_empty() {
             let Some((menu_owner_key, _, _)) =
@@ -35413,6 +35424,7 @@ impl<A: Application> AppRuntime<A> {
         let mut ime_absorbed = false;
         let mut nav_context_menu_absorbed = false;
         let mut select_disabled_absorbed = false;
+        let mut select_committed_stop_propagation = false;
         let mut ime_commit_notify: Option<String> = None;
         let mut pending_widget_intent: Option<(u64, Option<u64>, unbound_widgets::WidgetIntent)> =
             None;
@@ -35512,7 +35524,9 @@ impl<A: Application> AppRuntime<A> {
                 SelectOptionClickOutcome::Committed => {
                     widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                     // 命中可用选项后保持 `widget_consumed = false`，确保事件始终可达宿主
-                    // `reduce()` 与 `select_action` / `SettingsActionDecoder`。
+                    // `reduce()` 与 `select_action` / `SettingsActionDecoder`；同时在宿主归约后
+                    // 阻断向弹层容器冒泡，防止父容器误收该选项点击事件。
+                    select_committed_stop_propagation = true;
                 }
                 SelectOptionClickOutcome::BlockedDisabled => {
                     widget_consumed = true;
@@ -36271,7 +36285,10 @@ impl<A: Application> AppRuntime<A> {
         };
         self.ctx.widget_consumed = false;
         outcome.dirty = outcome.dirty.merge(widget_dirty);
-        if widget_consumed || core::mem::take(&mut self.ctx.pointer_propagation_stopped) {
+        if widget_consumed
+            || select_committed_stop_propagation
+            || core::mem::take(&mut self.ctx.pointer_propagation_stopped)
+        {
             outcome.propagation = Propagation::Stop;
         }
         if let Some((intent_host, intent_sub, intent)) = pending_widget_intent {

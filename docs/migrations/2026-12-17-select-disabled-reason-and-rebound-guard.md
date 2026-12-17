@@ -22,7 +22,7 @@ verification:
 - **`unbound-widgets` — `SelectDesc` 与 `ComboItem` 选项级禁用原因（向后兼容）**：
   - `SelectDesc` 新增 `disabled_reasons: BTreeMap<usize, String>`、链式构造 `SelectDesc::with_disabled_option_reason(index, reason)`（自动将 `index` 加入 `disabled_options`）与查询方法 `SelectDesc::option_disabled_reason(index) -> Option<&str>`；
   - `ComboItem` 新增 `disabled_reason: Option<String>` 与链式方法 `ComboItem::with_disabled_reason(reason)`（自动置 `disabled = true`）；
-  - `SelectState::step` / `SelectState::commit` 统一校验选项禁用态，键盘导航自动跳过禁用项且禁止提交禁用项。
+  - `SelectState::step` / `SelectState::commit(&desc)` / `SelectSearchState::commit(&desc)` 统一校验选项禁用态（`commit` 签名由 `commit(&mut self)` 升级为 `commit(&mut self, desc: &SelectDesc)`），键盘导航自动跳过禁用项且禁止提交禁用项。
 - **`unbound-settings-core` — `SelectOption` 声明式禁用契约（向后兼容）**：
   - `SelectOption` 新增 `#[serde(default)] pub disabled: bool` 与 `#[serde(default, skip_serializing_if = "Option::is_none")] pub disabled_reason: Option<LocalizedText>`，及链式方法 `with_disabled(bool)` / `with_disabled_reason(LocalizedText)`；
   - `unbound-settings` 声明式渲染 `ControlSpec::Select` 与 `SettingsActionDecoder` 完整透传并拦截禁用选项。
@@ -38,7 +38,19 @@ verification:
 
 ## 迁移步骤
 
-1. **下游声明不可用下拉选项时，改用 `with_disabled_option_reason` / `ComboItem::with_disabled_reason` / `SelectOption::with_disabled_reason`**：
+1. **直接调用 `SelectState::commit` 或 `SelectSearchState::commit` 时，传入 `&SelectDesc`**：
+
+```rust
+// 变更前：
+let committed = select_state.commit();
+let search_committed = select_search_state.commit();
+
+// 变更后：
+let committed = select_state.commit(&desc);
+let search_committed = select_search_state.commit(&desc);
+```
+
+2. **下游声明不可用下拉选项时，改用 `with_disabled_option_reason` / `ComboItem::with_disabled_reason` / `SelectOption::with_disabled_reason`**：
 
 ```rust
 let desc = SelectDesc::new(rect, options)
@@ -46,7 +58,7 @@ let desc = SelectDesc::new(rect, options)
     .with_disabled_option_reason(1, "Current display does not support Immediate present");
 ```
 
-2. **下游同步内置设置到 `SettingsStore` 时，统一改调公开 `store_set_*` typed setter（禁止手拼 `_ui_*` 私有键或重复做单位换算）**：
+3. **下游同步内置设置到 `SettingsStore` 时，统一改调公开 `store_set_*` typed setter（禁止手拼 `_ui_*` 私有键或重复做单位换算）**：
 
 ```rust
 use unbound_settings::{
@@ -56,7 +68,7 @@ use unbound_settings::{
 };
 ```
 
-3. **下游集成测试与 QA 门禁接入零回弹与零反序列化错误强断言**：
+4. **下游集成测试与 QA 门禁接入零回弹与零反序列化错误强断言**：
 
 ```rust
 assert_eq!(runtime.select_controlled_rollback_count(), 0);
