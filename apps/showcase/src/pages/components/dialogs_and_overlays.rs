@@ -318,7 +318,7 @@ fn draw_stage_header(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId, status: Opt
             rect.size.x - 32.0,
             18.0,
         ),
-        11.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -1300,14 +1300,14 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             ctx.canvas.widget_output(id, 0, &substrate_out);
             let palette = *ctx.canvas.palette;
             ctx.canvas.text(
-                "UNIFIED FLUENT 2 NOTICE HOST · SURFACECHROME::OVERLAY",
+                "Unified Fluent 2 notice host · SurfaceChrome::Overlay",
                 Rect::new(
                     backdrop_area.origin.x + 12.0,
                     backdrop_area.origin.y + 8.0,
                     backdrop_area.size.x - 24.0,
                     20.0,
                 ),
-                11.0,
+                12.0,
                 palette.text,
                 AlignX::Start,
                 AlignY::Center,

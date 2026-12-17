@@ -127,7 +127,7 @@ pub fn backdrop(ctx: &mut DemoCtx<'_, '_>) {
     draw_row_header(
         ctx,
         material_top,
-        locale.pick("MATERIAL", "材质类型 (MATERIAL)"),
+        locale.pick("Material", "材质类型"),
     );
     let material_row_rect = Rect::new(
         rect.origin.x,
@@ -223,7 +223,7 @@ pub fn backdrop(ctx: &mut DemoCtx<'_, '_>) {
     }
 
     let source_top = material_top + row_header_h + 4.0 + button_h + row_gap;
-    draw_row_header(ctx, source_top, locale.pick("SOURCE", "渲染来源 (SOURCE)"));
+    draw_row_header(ctx, source_top, locale.pick("Source", "渲染来源"));
     let source_row_rect = Rect::new(
         rect.origin.x,
         source_top + row_header_h + 4.0,
@@ -309,7 +309,7 @@ pub fn backdrop(ctx: &mut DemoCtx<'_, '_>) {
             (rect.size.x - 20.0).max(40.0),
             hint_h - 4.0,
         ),
-        9.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -364,7 +364,7 @@ fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
     };
     let fields = [
         (
-            locale.pick("USER CHOICE", "用户选择"),
+            locale.pick("User choice", "用户选择"),
             format!(
                 "{} · {}",
                 selection.material.label(),
@@ -373,7 +373,7 @@ fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
             true,
         ),
         (
-            locale.pick("EFFECTIVE", "实际生效"),
+            locale.pick("Effective", "实际生效"),
             format!(
                 "{} · {}",
                 combination.material.label(),
@@ -382,23 +382,23 @@ fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
             false,
         ),
         (
-            locale.pick("WINDOWS BUILD", "Windows 构建号"),
+            locale.pick("Windows build", "Windows 构建号"),
             build_text,
             false,
         ),
         (
-            locale.pick("NATIVE AVAILABLE", "原生可用性"),
+            locale.pick("Native available", "原生可用性"),
             availability_text,
             false,
         ),
         // 色调是我们自己的选择，十六进制展示即可（位序为 AABBGGRR）。
         (
-            locale.pick("ACCENT TINT", "亚克力强调色调"),
+            locale.pick("Accent tint", "亚克力强调色调"),
             format!("#{accent_tint:08X}"),
             false,
         ),
         (
-            locale.pick("STRENGTH", "后景强度"),
+            locale.pick("Strength", "后景强度"),
             format!(
                 "{}% · α={clear_alpha:.2} / op={self_drawn_opacity:.2}",
                 (strength * 100.0).round().clamp(0.0, 100.0) as u32
@@ -421,7 +421,7 @@ fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
         ctx.canvas.text(
             label,
             Rect::new(cell.origin.x, cell.origin.y, cell.size.x, 12.0),
-            8.5,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -456,7 +456,7 @@ fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
             info.size.x - 24.0,
             reason_h,
         ),
-        locale.pick("FALLBACK", "回退原因"),
+        locale.pick("Fallback", "回退原因"),
         combination
             .fallback
             .as_ref()
@@ -470,7 +470,7 @@ fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
             info.size.x - 24.0,
             reason_h,
         ),
-        locale.pick("UNAVAILABLE", "不可用原因"),
+        locale.pick("Unavailable", "不可用原因"),
         combination
             .unavailable
             .as_ref()
@@ -489,7 +489,7 @@ fn draw_reason_row(
     ctx.canvas.text(
         field,
         Rect::new(rect.origin.x, rect.origin.y, FIELD_LABEL_W, rect.size.y),
-        8.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -505,7 +505,7 @@ fn draw_reason_row(
             ctx.canvas.text(
                 reason_label,
                 name,
-                10.0,
+                12.0,
                 palette.warning,
                 AlignX::Start,
                 AlignY::Center,
@@ -518,7 +518,7 @@ fn draw_reason_row(
                     (rect.max().x - name.max().x).max(40.0),
                     rect.size.y,
                 ),
-                9.0,
+                12.0,
                 palette.text_muted,
             );
         }
@@ -526,7 +526,7 @@ fn draw_reason_row(
             ctx.canvas.text(
                 ctx.state.locale.pick("None", "无"),
                 name,
-                10.0,
+                12.0,
                 palette.text_muted,
                 AlignX::Start,
                 AlignY::Center,
@@ -546,7 +546,7 @@ fn draw_row_header(ctx: &mut DemoCtx<'_, '_>, y: f32, title: &str) {
             (ctx.rect.size.x - 20.0).max(40.0),
             13.0,
         ),
-        8.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -576,7 +576,7 @@ fn draw_segment_annotations(ctx: &mut DemoCtx<'_, '_>, cell: Rect, info: Segment
                 (cell.size.x - 16.0).max(8.0),
                 3.0,
             ),
-            1.5,
+            0.0,
             palette.warning,
             palette.warning,
             0.0,
@@ -587,7 +587,7 @@ fn draw_segment_annotations(ctx: &mut DemoCtx<'_, '_>, cell: Rect, info: Segment
     // 实验档在右上角加一枚小标记，让它在材质行里与常规档显式区分。
     let locale = ctx.state.locale;
     if info.experimental && cell.size.x >= 150.0 {
-        let badge = locale.pick("EXPERIMENTAL", "实验特性");
+        let badge = locale.pick("Experimental", "实验特性");
         let badge_glyph_width = ctx.canvas.labels.metrics(badge, 8.0).width;
         ctx.canvas.text(
             badge,
@@ -597,7 +597,7 @@ fn draw_segment_annotations(ctx: &mut DemoCtx<'_, '_>, cell: Rect, info: Segment
                 badge_glyph_width,
                 14.0,
             ),
-            8.0,
+            12.0,
             if info.selected && !info.disabled {
                 palette.on_primary
             } else {
@@ -618,7 +618,7 @@ fn draw_segment_annotations(ctx: &mut DemoCtx<'_, '_>, cell: Rect, info: Segment
         ctx.canvas.text_wrapped(
             &detail,
             Rect::new(cell.origin.x + 8.0, title_bottom, inner, detail_height),
-            9.0,
+            12.0,
             if info.reason.is_some() {
                 palette.warning
             } else if info.selected && !info.disabled {
@@ -630,9 +630,9 @@ fn draw_segment_annotations(ctx: &mut DemoCtx<'_, '_>, cell: Rect, info: Segment
     }
     if info.selected && !info.disabled {
         ctx.canvas.text(
-            locale.pick("SELECTED", "已选中"),
+            locale.pick("Selected", "已选中"),
             Rect::new(cell.origin.x + 8.0, cell.max().y - 16.0, inner, 12.0),
-            8.5,
+            12.0,
             palette.on_primary,
             AlignX::Start,
             AlignY::Center,
@@ -640,7 +640,7 @@ fn draw_segment_annotations(ctx: &mut DemoCtx<'_, '_>, cell: Rect, info: Segment
     }
     // 非法组合的角标：与「SELECTED」同一行、贴右边，宽度够时始终可见。
     if info.illegal && cell.size.x >= 160.0 {
-        let badge = locale.pick("INVALID COMBO", "非法组合");
+        let badge = locale.pick("Invalid combo", "非法组合");
         let badge_width = ctx.canvas.labels.metrics(badge, 8.0).width;
         ctx.canvas.text(
             badge,
@@ -650,7 +650,7 @@ fn draw_segment_annotations(ctx: &mut DemoCtx<'_, '_>, cell: Rect, info: Segment
                 badge_width,
                 12.0,
             ),
-            8.0,
+            12.0,
             palette.warning,
             AlignX::Start,
             AlignY::Center,

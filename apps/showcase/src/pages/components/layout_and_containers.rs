@@ -537,7 +537,7 @@ fn begin_stage(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId, pad_x: f32) -> Re
             rect.size.x - 32.0,
             18.0,
         ),
-        11.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -2629,9 +2629,9 @@ fn emit_interactive_stage_controls(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogI
                     r,
                     label,
                     if active {
-                        ButtonVariant::Primary
-                    } else {
                         ButtonVariant::Secondary
+                    } else {
+                        ButtonVariant::Subtle
                     },
                     true,
                 );
@@ -2654,9 +2654,9 @@ fn emit_interactive_stage_controls(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogI
                     r,
                     label,
                     if idx == preset {
-                        ButtonVariant::Primary
-                    } else {
                         ButtonVariant::Secondary
+                    } else {
+                        ButtonVariant::Subtle
                     },
                     true,
                 );
@@ -2697,9 +2697,9 @@ fn emit_interactive_stage_controls(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogI
                     r,
                     label,
                     if idx == preview_zone {
-                        ButtonVariant::Primary
-                    } else {
                         ButtonVariant::Secondary
+                    } else {
+                        ButtonVariant::Subtle
                     },
                     true,
                 );
@@ -2713,9 +2713,9 @@ fn emit_interactive_stage_controls(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogI
                 split_r,
                 locale.pick("Split", "分屏"),
                 if split_right {
-                    ButtonVariant::Primary
-                } else {
                     ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Subtle
                 },
                 true,
             );

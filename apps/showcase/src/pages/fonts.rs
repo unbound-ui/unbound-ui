@@ -11,7 +11,6 @@ use unbound_text::TextStyle;
 
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};
-use crate::widgets;
 
 pub const FONTS_INFO: PageInfo = PageInfo {
     title: "Multilingual fonts",
@@ -220,7 +219,7 @@ pub fn script_matrix(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             &format!("{} · {}", script.tag, script.name),
             Rect::new(rect.origin.x + 8.0, y, label_w, row_h),
-            9.5,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -239,7 +238,7 @@ pub fn script_matrix(ctx: &mut DemoCtx<'_, '_>) {
         let badge_w = if badge.is_empty() {
             0.0
         } else {
-            ctx.canvas.labels.measure(&badge, 9.0).x + 16.0
+            ctx.canvas.labels.measure(&badge, 12.0).x + 16.0
         };
         let sample_w = rect.size.x - label_w - badge_w - 26.0;
         let sample = Rect::new(rect.origin.x + 8.0 + label_w, y, sample_w.max(40.0), row_h);
@@ -256,18 +255,18 @@ pub fn script_matrix(ctx: &mut DemoCtx<'_, '_>) {
         );
         ctx.canvas.end_clip();
         if !badge.is_empty() {
-            widgets::badge_sized(
-                ctx.canvas,
+            ctx.canvas.text(
+                &badge,
                 Rect::new(
                     rect.max().x - badge_w - 8.0,
                     y + (row_h - 18.0) * 0.5,
                     badge_w,
                     18.0,
                 ),
-                &badge,
+                12.0,
                 palette.text_muted,
-                palette.card_bg,
-                9.0,
+                AlignX::End,
+                AlignY::Center,
             );
         }
     }
@@ -295,7 +294,7 @@ pub fn curve_inspector(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             &format!("{base:.0}pt"),
             Rect::new(rect.origin.x, y, 36.0, size * 1.32),
-            9.0,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -331,7 +330,7 @@ pub fn curve_inspector(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             name,
             Rect::new(rect.origin.x, y, 86.0, row_h),
-            9.0,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -384,7 +383,7 @@ pub fn bidi_sandbox(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             label,
             Rect::new(rect.origin.x, y, 42.0, row_h),
-            9.0,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -419,7 +418,7 @@ pub fn bidi_sandbox(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.text(
         &resolved,
         resolved_rect,
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -503,7 +502,7 @@ pub fn bidi_sandbox(ctx: &mut DemoCtx<'_, '_>) {
         if ctx.state.demo.text.caret_visible() {
             ctx.canvas.rect(
                 Rect::new(caret, line.origin.y, 1.5, line.size.y),
-                0.75,
+                0.0,
                 palette.primary,
                 0,
                 0.0,

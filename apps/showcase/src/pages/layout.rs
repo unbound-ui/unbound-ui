@@ -254,7 +254,7 @@ pub fn flex(ctx: &mut DemoCtx<'_, '_>, box_model: bool) {
         min_y = min_y.min(cell.origin.y);
         max_x = max_x.max(cell.max().x);
         max_y = max_y.max(cell.max().y);
-        ctx.canvas.rect(cell, 10.0, colors[index], 0, 0.0, 0.0);
+        ctx.canvas.rect(cell, 8.0, colors[index], 0, 0.0, 0.0);
         ctx.canvas.text(
             &format!("{}", index + 1),
             cell,
@@ -291,7 +291,7 @@ pub fn flex(ctx: &mut DemoCtx<'_, '_>, box_model: bool) {
             (inner.size.x - 8.0).min(260.0),
             16.0,
         ),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -315,7 +315,7 @@ fn box_model_page(ctx: &mut DemoCtx<'_, '_>) {
     let border = outer.inflate(-margin);
     ctx.canvas.rect(
         border,
-        10.0,
+        8.0,
         palette.secondary_soft,
         palette.secondary,
         2.0,
@@ -351,7 +351,7 @@ fn box_model_page(ctx: &mut DemoCtx<'_, '_>) {
                     area.size.x - 20.0,
                     16.0,
                 ),
-                9.5,
+                12.0,
                 color,
                 AlignX::Start,
                 AlignY::Top,
@@ -373,7 +373,7 @@ fn box_model_page(ctx: &mut DemoCtx<'_, '_>) {
             format!("margin {margin:.0} · padding {padding:.0}")
         },
         Rect::new(outer.origin.x, outer.max().y + 8.0, outer.size.x, 16.0),
-        10.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -444,7 +444,7 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
             rect.size.x - dialog_button.max().x + rect.origin.x - 24.0,
             34.0,
         ),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -547,7 +547,7 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
                         dialog.size.x - 36.0,
                         50.0,
                     ),
-                    11.0,
+                    12.0,
                     palette.text_muted,
                 );
                 widgets::button(
@@ -731,7 +731,7 @@ fn tooltip_page(ctx: &mut DemoCtx<'_, '_>) {
                     button.size.x - 12.0,
                     12.0,
                 ),
-                8.5,
+                12.0,
                 palette.text_muted,
                 AlignX::Start,
                 AlignY::Top,
@@ -745,7 +745,7 @@ fn tooltip_page(ctx: &mut DemoCtx<'_, '_>) {
                     button.size.x - 12.0,
                     12.0,
                 ),
-                8.5,
+                12.0,
                 palette.text_muted,
                 AlignX::End,
                 AlignY::Top,
@@ -803,7 +803,7 @@ fn tooltip_page(ctx: &mut DemoCtx<'_, '_>) {
                         .with_viewport_margin(6.0);
                 let placement_label = localized_placement(ctx.state, probe.chosen_placement());
                 let body_line = format!("{desc_text} · {placement_label}");
-                let body_w = ctx.canvas.labels.measure(&body_line, 11.0).x;
+                let body_w = ctx.canvas.labels.measure(&body_line, 12.0).x;
                 let max_content_w = (TOOLTIP_MAX_WIDTH - TOOLTIP_PADDING.horizontal()).max(1.0);
                 let content_w = row1_w
                     .max(icon_size + icon_gap + body_w)
@@ -916,7 +916,7 @@ fn tooltip_page(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.text(
         ctx.state.t("tooltip.demo.hint"),
         Rect::new(rect.origin.x, rect.max().y - 20.0, rect.size.x, 16.0),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Center,
         AlignY::Center,
@@ -953,11 +953,11 @@ pub fn drag_drop(ctx: &mut DemoCtx<'_, '_>) {
         }
         let drag_index = ctx.state.demo.drag_active;
         if drag_index == Some(index) {
-            ctx.canvas.rect(cell, 9.0, palette.stage_bg, 0, 0.0, 0.0);
+            ctx.canvas.rect(cell, 8.0, palette.stage_bg, 0, 0.0, 0.0);
             ctx.canvas.text(
                 locale.pick("drop here", "放置于此"),
                 cell,
-                9.5,
+                12.0,
                 palette.text_muted,
                 AlignX::Center,
                 AlignY::Center,
@@ -975,7 +975,7 @@ pub fn drag_drop(ctx: &mut DemoCtx<'_, '_>) {
         let hover = ctx.canvas.visual(ctx.part(1 + index as u16), false);
         ctx.canvas.rect(
             card,
-            9.0,
+            8.0,
             if hover.is_hovered() {
                 palette.primary_soft
             } else {
@@ -987,7 +987,7 @@ pub fn drag_drop(ctx: &mut DemoCtx<'_, '_>) {
         );
         ctx.canvas.rect(
             Rect::new(card.origin.x + 10.0, card.origin.y + 10.0, 24.0, 24.0),
-            6.0,
+            4.0,
             palette.primary,
             0,
             0.0,
@@ -996,7 +996,7 @@ pub fn drag_drop(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             &format!("{}", index + 1),
             Rect::new(card.origin.x + 10.0, card.origin.y + 10.0, 24.0, 24.0),
-            11.0,
+            12.0,
             palette.on_primary,
             AlignX::Center,
             AlignY::Center,
@@ -1009,7 +1009,7 @@ pub fn drag_drop(ctx: &mut DemoCtx<'_, '_>) {
                 card.size.x - 50.0,
                 14.0,
             ),
-            10.5,
+            12.0,
             palette.text,
             AlignX::Start,
             AlignY::Top,
@@ -1026,7 +1026,7 @@ pub fn drag_drop(ctx: &mut DemoCtx<'_, '_>) {
                 card.size.x - 20.0,
                 14.0,
             ),
-            9.0,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -1048,7 +1048,7 @@ pub fn drag_drop(ctx: &mut DemoCtx<'_, '_>) {
             card_w,
             card_h,
         );
-        ctx.canvas.rect(card, 9.0, palette.primary, 0, 0.0, 22.0);
+        ctx.canvas.rect(card, 8.0, palette.primary, 0, 0.0, 22.0);
         ctx.canvas.text(
             card_titles[index],
             Rect::new(
@@ -1207,7 +1207,7 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
         let group_token = workspace_space_swatch_token(tab.group_color).raw();
         ctx.canvas.rect(
             item_r,
-            6.0,
+            4.0,
             if is_active {
                 palette.primary_soft
             } else {
@@ -1241,7 +1241,7 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
                 (item_r.size.x - if vertical_tabs { 20.0 } else { 14.0 }).max(20.0),
                 item_r.size.y - if vertical_tabs { 0.0 } else { 3.0 },
             ),
-            10.5,
+            12.0,
             palette.text,
             AlignX::Start,
             AlignY::Center,
@@ -1289,7 +1289,7 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
             (content_r.size.x - 24.0).max(80.0),
             22.0,
         ),
-        11.5,
+        12.0,
         palette.text,
         AlignX::Start,
         AlignY::Center,
@@ -1308,7 +1308,7 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
             (content_r.size.x - 24.0).max(80.0),
             18.0,
         ),
-        10.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1375,7 +1375,7 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
                     (row_r.size.x - 26.0).max(20.0),
                     26.0,
                 ),
-                11.0,
+                12.0,
                 palette.text,
                 AlignX::Start,
                 AlignY::Center,
@@ -1629,7 +1629,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
     let scope_badge = Rect::new(bar.origin.x + 6.0, bar.origin.y + 4.0, 148.0, 22.0);
     ctx.canvas.rect(
         scope_badge,
-        6.0,
+        4.0,
         if dirty {
             palette.warning_soft
         } else {
@@ -1648,7 +1648,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.text(
         &scope_text,
         scope_badge,
-        10.0,
+        12.0,
         if dirty {
             palette.warning
         } else {
@@ -1714,7 +1714,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.text(
         &status_line,
         feedback_r,
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1751,7 +1751,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
     if show_modal {
         ctx.canvas.rect(
             modal_stage,
-            10.0,
+            8.0,
             palette.stage_bg,
             palette.stage_grid,
             1.0,
@@ -1771,7 +1771,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
                 modal_stage.width() - 20.0,
                 18.0,
             ),
-            10.0,
+            12.0,
             palette.text,
             AlignX::Start,
             AlignY::Center,
@@ -1822,7 +1822,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
 
         ctx.canvas.rect(
             modal_rect,
-            12.0,
+            8.0,
             palette.overlay_bg,
             if modal_dragging {
                 palette.primary
@@ -1862,7 +1862,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
                 (modal_rect.width() - 28.0).max(40.0),
                 16.0,
             ),
-            9.5,
+            12.0,
             if modal_dragging {
                 palette.primary
             } else {
@@ -1883,7 +1883,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
                 (modal_rect.width() - 28.0).max(40.0),
                 18.0,
             ),
-            10.5,
+            12.0,
             palette.primary,
             AlignX::Start,
             AlignY::Center,
@@ -1899,7 +1899,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
                 (modal_rect.width() - 28.0).max(40.0),
                 16.0,
             ),
-            9.5,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -1920,7 +1920,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
     if show_flyout {
         ctx.canvas.rect(
             flyout_stage,
-            10.0,
+            8.0,
             palette.stage_bg,
             palette.stage_grid,
             1.0,
@@ -1937,7 +1937,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
                 flyout_stage.width() - 20.0,
                 18.0,
             ),
-            10.0,
+            12.0,
             palette.text,
             AlignX::Start,
             AlignY::Center,
@@ -1952,7 +1952,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
         );
         ctx.canvas.rect(
             anchor_btn,
-            7.0,
+            4.0,
             palette.primary_soft,
             palette.primary,
             1.2,
@@ -1961,7 +1961,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             locale.pick("Shortcuts ?", "快捷键 ?"),
             anchor_btn,
-            10.5,
+            12.0,
             palette.primary,
             AlignX::Center,
             AlignY::Center,
@@ -1983,7 +1983,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
 
         ctx.canvas.rect(
             flyout_rect,
-            10.0,
+            8.0,
             palette.overlay_bg,
             if flyout_dragging {
                 palette.primary
@@ -2035,7 +2035,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
                 (flyout_rect.width() - 28.0).max(40.0),
                 16.0,
             ),
-            9.5,
+            12.0,
             if flyout_dragging {
                 palette.primary
             } else {
@@ -2056,7 +2056,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
                 (flyout_rect.width() - 28.0).max(40.0),
                 18.0,
             ),
-            10.5,
+            12.0,
             palette.primary,
             AlignX::Start,
             AlignY::Center,
@@ -2072,7 +2072,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
                 (flyout_rect.width() - 28.0).max(40.0),
                 16.0,
             ),
-            9.5,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,

@@ -485,7 +485,7 @@ fn draw_section_fluent(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             ic.name(),
             Rect::new(x + 4.0, y + 60.0, cell_w - 8.0, 22.0),
-            11.0,
+            12.0,
             ctx.canvas.palette.text_muted,
             AlignX::Center,
             AlignY::Center,
@@ -505,7 +505,7 @@ fn draw_section_fluent(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.text(
         &footer,
         Rect::new(area.origin.x, area.max().y - 26.0, area.width(), 22.0),
-        11.5,
+        12.0,
         ctx.canvas.palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -555,7 +555,7 @@ fn draw_section_svg(ctx: &mut DemoCtx<'_, '_>) {
         let card = Rect::new(x, y, card_w, card_h);
         ctx.canvas.rect(
             card,
-            10.0,
+            8.0,
             ctx.canvas.palette.surface,
             ctx.canvas.palette.border,
             1.0,
@@ -576,7 +576,7 @@ fn draw_section_svg(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             subtitle,
             Rect::new(x + 12.0, y + 142.0, card_w - 24.0, 24.0),
-            11.0,
+            12.0,
             ctx.canvas.palette.text_muted,
             AlignX::Center,
             AlignY::Center,
@@ -631,7 +631,7 @@ fn draw_section_path(ctx: &mut DemoCtx<'_, '_>) {
         let card = Rect::new(x, y, card_w, card_h);
         ctx.canvas.rect(
             card,
-            10.0,
+            8.0,
             ctx.canvas.palette.surface,
             ctx.canvas.palette.border,
             1.0,
@@ -700,7 +700,7 @@ fn draw_section_font_symbol(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             name,
             Rect::new(x + 4.0, y + 76.0, card_w - 8.0, 20.0),
-            11.5,
+            12.0,
             ctx.canvas.palette.text,
             AlignX::Center,
             AlignY::Center,
@@ -708,7 +708,7 @@ fn draw_section_font_symbol(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             sym.codepoint_label(),
             Rect::new(x + 4.0, y + 98.0, card_w - 8.0, 18.0),
-            10.5,
+            12.0,
             ctx.canvas.palette.text_muted,
             AlignX::Center,
             AlignY::Center,
@@ -738,7 +738,7 @@ fn draw_section_font_symbol(ctx: &mut DemoCtx<'_, '_>) {
             area.width() - 34.0,
             24.0,
         ),
-        11.5,
+        12.0,
         ctx.canvas.palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -804,7 +804,7 @@ fn draw_section_bitmap_image(ctx: &mut DemoCtx<'_, '_>) {
         let card = Rect::new(x, y, card_w, card_h);
         ctx.canvas.rect(
             card,
-            10.0,
+            8.0,
             ctx.canvas.palette.surface,
             ctx.canvas.palette.border,
             1.0,
@@ -825,7 +825,7 @@ fn draw_section_bitmap_image(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             sub,
             Rect::new(x + 12.0, y + 132.0, card_w - 24.0, 24.0),
-            11.0,
+            12.0,
             ctx.canvas.palette.text_muted,
             AlignX::Center,
             AlignY::Center,
@@ -844,7 +844,7 @@ fn draw_section_duotone(ctx: &mut DemoCtx<'_, '_>) {
     let menu_card = Rect::new(area.origin.x, area.origin.y + 6.0, left_w, 250.0);
     ctx.canvas.rect(
         menu_card,
-        10.0,
+        8.0,
         ctx.canvas.palette.surface,
         ctx.canvas.palette.border,
         1.0,
@@ -861,7 +861,7 @@ fn draw_section_duotone(ctx: &mut DemoCtx<'_, '_>) {
             left_w - 28.0,
             22.0,
         ),
-        11.5,
+        12.0,
         ctx.canvas.palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -962,7 +962,7 @@ fn draw_section_duotone(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             preset.name(),
             Rect::new(cx + 4.0, cy + 72.0, cell_w - 8.0, 30.0),
-            10.5,
+            12.0,
             ctx.canvas.palette.text_muted,
             AlignX::Center,
             AlignY::Center,
@@ -977,7 +977,7 @@ fn draw_section_duotone(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.text(
         &proof,
         Rect::new(area.origin.x, area.max().y - 26.0, area.width(), 22.0),
-        11.5,
+        12.0,
         ctx.canvas.palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1044,7 +1044,7 @@ fn draw_section_system(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             label,
             Rect::new(x + 4.0, y + 84.0, card_w - 8.0, 24.0),
-            11.5,
+            12.0,
             ctx.canvas.palette.text,
             AlignX::Center,
             AlignY::Center,
@@ -1059,7 +1059,7 @@ fn draw_section_system(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.text(
         badge,
         Rect::new(area.origin.x, area.origin.y + 162.0, area.width(), 24.0),
-        11.5,
+        12.0,
         ctx.canvas.palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1118,7 +1118,7 @@ fn draw_section_animated(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             label,
             Rect::new(x + 4.0, y + 92.0, card_w - 8.0, 24.0),
-            11.0,
+            12.0,
             ctx.canvas.palette.text,
             AlignX::Center,
             AlignY::Center,
@@ -1133,7 +1133,7 @@ fn draw_section_animated(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.text(
         note,
         Rect::new(area.origin.x, area.origin.y + 170.0, area.width(), 24.0),
-        11.5,
+        12.0,
         ctx.canvas.palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1178,7 +1178,7 @@ fn draw_section_fluent_color(ctx: &mut DemoCtx<'_, '_>) {
         let tile = Rect::new(x, y, cell_w, cell_h);
         ctx.canvas.rect(
             tile,
-            7.0,
+            4.0,
             ctx.canvas.palette.surface,
             ctx.canvas.palette.border,
             1.0,
@@ -1193,7 +1193,7 @@ fn draw_section_fluent_color(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             icon.name(),
             Rect::new(x + 3.0, y + 54.0, cell_w - 6.0, 24.0),
-            10.0,
+            12.0,
             if disabled {
                 ctx.canvas.palette.text_muted
             } else {
@@ -1221,7 +1221,7 @@ fn draw_section_fluent_color(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.text(
         &footer,
         Rect::new(area.origin.x, area.max().y - 26.0, area.width(), 22.0),
-        11.5,
+        12.0,
         ctx.canvas.palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1319,7 +1319,7 @@ fn draw_section_duotone_catalog(ctx: &mut DemoCtx<'_, '_>) {
         let tile = Rect::new(x, y, cell_w, cell_h);
         ctx.canvas.rect(
             tile,
-            7.0,
+            4.0,
             ctx.canvas.palette.surface,
             ctx.canvas.palette.border,
             1.0,
@@ -1334,7 +1334,7 @@ fn draw_section_duotone_catalog(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             preset.name(),
             Rect::new(x + 3.0, y + 54.0, cell_w - 6.0, 24.0),
-            10.0,
+            12.0,
             if disabled {
                 ctx.canvas.palette.text_muted
             } else {
@@ -1363,7 +1363,7 @@ fn draw_section_duotone_catalog(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.text(
         &footer,
         Rect::new(area.origin.x, area.max().y - 26.0, area.width(), 22.0),
-        11.5,
+        12.0,
         ctx.canvas.palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1584,7 +1584,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         } else {
             pal.card_bg
         };
-        ctx.canvas.rect(tile, 6.0, bg, pal.card_border, 1.0, 0.0);
+        ctx.canvas.rect(tile, 4.0, bg, pal.card_border, 1.0, 0.0);
 
         let icon_r = Rect::new(
             tile.origin.x + (tile.size.x - 24.0) * 0.5,
@@ -1626,7 +1626,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 tile.size.x - 12.0,
                 16.0,
             ),
-            11.0,
+            12.0,
             pal.text,
             AlignX::Center,
             AlignY::Center,
@@ -1639,7 +1639,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 tile.size.x - 8.0,
                 16.0,
             ),
-            9.5,
+            12.0,
             pal.text_muted,
             AlignX::Center,
             AlignY::Center,
@@ -1683,7 +1683,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             p2.size.x - 24.0,
             16.0,
         ),
-        10.5,
+        12.0,
         pal.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1754,7 +1754,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         let hovered = ctx.canvas.hovered(node);
         ctx.canvas.rect(
             cell,
-            6.0,
+            4.0,
             if hovered {
                 pal.primary_soft
             } else {
@@ -1800,7 +1800,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 cell.size.x - 4.0,
                 16.0,
             ),
-            9.5,
+            12.0,
             pal.text,
             AlignX::Center,
             AlignY::Center,
@@ -1816,7 +1816,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             p2.size.x - 24.0,
             16.0,
         ),
-        10.5,
+        12.0,
         pal.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1918,7 +1918,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         let hovered = ctx.canvas.hovered(node);
         ctx.canvas.rect(
             cell,
-            6.0,
+            4.0,
             if hovered {
                 pal.primary_soft
             } else {
@@ -1985,7 +1985,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 cell.size.x - 4.0,
                 16.0,
             ),
-            9.5,
+            12.0,
             pal.text,
             AlignX::Center,
             AlignY::Center,
@@ -2001,7 +2001,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             p2.size.x - 24.0,
             16.0,
         ),
-        10.5,
+        12.0,
         pal.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -2039,7 +2039,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         let hovered = ctx.canvas.hovered(node);
         ctx.canvas.rect(
             cell,
-            6.0,
+            4.0,
             if hovered {
                 pal.primary_soft
             } else {
@@ -2086,7 +2086,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 cell.size.x - 4.0,
                 16.0,
             ),
-            10.0,
+            12.0,
             pal.text,
             AlignX::Center,
             AlignY::Center,
@@ -2099,7 +2099,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 cell.size.x - 4.0,
                 14.0,
             ),
-            9.0,
+            12.0,
             pal.text_muted,
             AlignX::Center,
             AlignY::Center,
@@ -2119,7 +2119,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         let hovered = ctx.canvas.hovered(node);
         ctx.canvas.rect(
             card,
-            6.0,
+            4.0,
             if hovered {
                 pal.primary_soft
             } else {
@@ -2161,7 +2161,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 (card.size.x - 66.0).max(80.0),
                 18.0,
             ),
-            11.0,
+            12.0,
             pal.text,
             AlignX::Start,
             AlignY::Center,
@@ -2174,7 +2174,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 (card.size.x - 66.0).max(80.0),
                 16.0,
             ),
-            9.5,
+            12.0,
             pal.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -2187,7 +2187,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 (card.size.x - 66.0).max(80.0),
                 16.0,
             ),
-            9.5,
+            12.0,
             pal.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -2203,7 +2203,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             p2.size.x - 24.0,
             16.0,
         ),
-        10.5,
+        12.0,
         pal.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -2225,7 +2225,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 card.size.x - 16.0,
                 16.0,
             ),
-            10.5,
+            12.0,
             pal.text,
             AlignX::Start,
             AlignY::Center,
@@ -2250,7 +2250,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 box_r.size.x - 38.0,
                 box_r.size.y,
             ),
-            11.0,
+            12.0,
             pal.text,
             AlignX::Start,
             AlignY::Center,
@@ -2300,7 +2300,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 card.size.x - 16.0,
                 16.0,
             ),
-            9.5,
+            12.0,
             pal.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -2320,7 +2320,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         let hovered = ctx.canvas.hovered(node);
         ctx.canvas.rect(
             card,
-            6.0,
+            4.0,
             if hovered {
                 pal.primary_soft
             } else {
@@ -2338,7 +2338,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 card.size.x - 16.0,
                 16.0,
             ),
-            10.5,
+            12.0,
             pal.text,
             AlignX::Start,
             AlignY::Center,
@@ -2384,7 +2384,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 card.size.x - 12.0,
                 16.0,
             ),
-            9.5,
+            12.0,
             pal.text_muted,
             AlignX::Center,
             AlignY::Center,
@@ -2404,7 +2404,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 card.size.x - 16.0,
                 16.0,
             ),
-            10.5,
+            12.0,
             pal.text,
             AlignX::Start,
             AlignY::Center,
@@ -2462,7 +2462,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 card.size.x - 12.0,
                 16.0,
             ),
-            9.5,
+            12.0,
             pal.text_muted,
             AlignX::Center,
             AlignY::Center,
@@ -2482,7 +2482,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 card.size.x - 16.0,
                 16.0,
             ),
-            10.5,
+            12.0,
             pal.text,
             AlignX::Start,
             AlignY::Center,
@@ -2536,7 +2536,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 card.size.x - 12.0,
                 16.0,
             ),
-            9.5,
+            12.0,
             pal.text_muted,
             AlignX::Center,
             AlignY::Center,
@@ -2584,7 +2584,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             st.active_hover_count, MAX_CONCURRENT_HOVER_ICONS, MAX_CONCURRENT_HOVER_ICONS
         ),
         badge_r,
-        10.5,
+        12.0,
         pal.text,
         AlignX::Center,
         AlignY::Center,
@@ -2624,7 +2624,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             col_name,
             Rect::new(cr.origin.x + 8.0, cr.origin.y, cr.size.x - 32.0, cr.size.y),
-            11.0,
+            12.0,
             if is_sorted { pal.primary } else { pal.text },
             AlignX::Start,
             AlignY::Center,
@@ -2664,7 +2664,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             (hdr_r.max().x - cx).max(40.0),
             hdr_r.size.y,
         ),
-        10.5,
+        12.0,
         pal.text_muted,
         AlignX::Center,
         AlignY::Center,
@@ -2714,7 +2714,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             &format!("row_{:02}_asset_item.rs  [M0 leading]", row_idx + 1),
             Rect::new(rr.origin.x + 32.0, rr.origin.y, rr.size.x * 0.44, rr.size.y),
-            11.0,
+            12.0,
             pal.text,
             AlignX::Start,
             AlignY::Center,
@@ -2727,7 +2727,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 rr.size.x * 0.22,
                 rr.size.y,
             ),
-            10.5,
+            12.0,
             pal.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -2740,7 +2740,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
                 rr.size.x * 0.14,
                 rr.size.y,
             ),
-            10.5,
+            12.0,
             pal.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -2794,7 +2794,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             offset + visible_rows
         ),
         Rect::new(p3.origin.x + 12.0, foot_y, p3.size.x - 190.0, 26.0),
-        10.5,
+        12.0,
         pal.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -2851,9 +2851,9 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             br,
             sp_lbl,
             if speed_idx == i {
-                ButtonVariant::Primary
-            } else {
                 ButtonVariant::Secondary
+            } else {
+                ButtonVariant::Subtle
             },
             true,
         );
@@ -2870,9 +2870,9 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             "Reduced Motion: OFF"
         },
         if reduced_motion {
-            ButtonVariant::Primary
-        } else {
             ButtonVariant::Secondary
+        } else {
+            ButtonVariant::Subtle
         },
         true,
     );
@@ -2887,9 +2887,9 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             "Decorative: OFF"
         },
         if decorative_on {
-            ButtonVariant::Primary
-        } else {
             ButtonVariant::Secondary
+        } else {
+            ButtonVariant::Subtle
         },
         true,
     );
@@ -2904,9 +2904,9 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             "Movement: OFF"
         },
         if movement_on {
-            ButtonVariant::Primary
-        } else {
             ButtonVariant::Secondary
+        } else {
+            ButtonVariant::Subtle
         },
         true,
     );
@@ -2930,7 +2930,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             p4.size.x - 24.0,
             22.0,
         ),
-        11.0,
+        12.0,
         pal.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -2970,9 +2970,9 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             "Enable F12 GPU Damage Overlay"
         },
         if st.damage_overlay {
-            ButtonVariant::Primary
-        } else {
             ButtonVariant::Secondary
+        } else {
+            ButtonVariant::Subtle
         },
         true,
     );
@@ -2995,7 +2995,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             (p5.size.x - 298.0).max(120.0),
             30.0,
         ),
-        11.0,
+        12.0,
         if st.has_continuous {
             pal.primary
         } else {
@@ -3007,7 +3007,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.text(
         "Press F12 (or click the button above) to open UI DevTools Frame / Damage view and verify ~24x24px local damage rects & 0-FPS convergence.",
         Rect::new(p5.origin.x + 12.0, p5.origin.y + 74.0, p5.size.x - 24.0, 22.0),
-        10.5,
+        12.0,
         pal.text_muted,
         AlignX::Start,
         AlignY::Center,

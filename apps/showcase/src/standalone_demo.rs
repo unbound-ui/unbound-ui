@@ -1240,15 +1240,16 @@ impl StandaloneDemoApp {
             AlignY::Center,
         );
 
-        let win_badge = format!("Win #{}", self.window_seq);
+        let win_meta = format!("| Win #{}", self.window_seq);
         let title_w = canvas.labels.measure(title_text, 13.5).x;
-        let chip_x = (54.0 + title_w).min((width - 310.0).max(160.0));
-        widgets::badge(
-            canvas,
-            Rect::new(chip_x, 10.0, 66.0, 20.0),
-            &win_badge,
-            pal.primary,
-            pal.primary_soft,
+        let meta_x = (52.0 + title_w).min((width - 320.0).max(160.0));
+        canvas.text(
+            &win_meta,
+            Rect::new(meta_x, 0.0, 80.0, TITLE_BAR_H),
+            12.0,
+            pal.text_muted,
+            AlignX::Start,
+            AlignY::Center,
         );
 
         // 右侧快捷切换 + Win11 三键控制
@@ -1284,29 +1285,39 @@ impl StandaloneDemoApp {
             ButtonVariant::Subtle,
             true,
         );
-        widgets::button(
+        widgets::icon_button(
             canvas,
             NODE_MINIMIZE,
             min_rect,
-            "-",
-            ButtonVariant::Subtle,
-            true,
+            FluentIcon::Minimize,
+            if self.locale.is_zh() { "最小化" } else { "Minimize" },
+            false,
         );
-        widgets::button(
+        widgets::icon_button(
             canvas,
             NODE_MAXIMIZE,
             max_rect,
-            if self.window_maximized { "[]" } else { "+" },
-            ButtonVariant::Subtle,
-            true,
+            if self.window_maximized {
+                FluentIcon::Restore
+            } else {
+                FluentIcon::Maximize
+            },
+            if self.window_maximized {
+                if self.locale.is_zh() { "还原" } else { "Restore" }
+            } else if self.locale.is_zh() {
+                "最大化"
+            } else {
+                "Maximize"
+            },
+            false,
         );
-        widgets::button(
+        widgets::icon_button(
             canvas,
             NODE_CLOSE,
             close_rect,
-            "X",
-            ButtonVariant::Subtle,
-            true,
+            FluentIcon::Close,
+            if self.locale.is_zh() { "关闭" } else { "Close" },
+            false,
         );
     }
 
@@ -1345,7 +1356,7 @@ impl StandaloneDemoApp {
         let summary_box = canvas.text_wrapped(
             self.kind.summary(self.locale),
             Rect::new(rect.origin.x + pad, y, inner_w, 72.0),
-            11.0,
+            12.0,
             pal.text_muted,
         );
         y = (summary_box.max().y + 12.0).max(y + 52.0);
@@ -1366,38 +1377,30 @@ impl StandaloneDemoApp {
             AlignX::Start,
             AlignY::Center,
         );
-        widgets::badge_right_aligned(
-            canvas,
-            rect.max().x - pad,
-            y,
-            20.0,
+        canvas.text(
             &progress,
+            Rect::new(rect.max().x - pad - 44.0, y, 44.0, 20.0),
+            12.0,
             if self.completed_steps() == 4 {
                 pal.success
             } else {
-                pal.primary
+                pal.text_muted
             },
-            if self.completed_steps() == 4 {
-                pal.success_soft
-            } else {
-                pal.primary_soft
-            },
-            10.5,
+            AlignX::End,
+            AlignY::Center,
         );
         y += 26.0;
 
         for (i, step) in self.kind.guide_steps(self.locale).iter().enumerate() {
             let done = self.checklist.get(i).copied().unwrap_or(false);
             let row = Rect::new(rect.origin.x + pad, y, inner_w, 34.0);
-            let fill = if done { pal.success_soft } else { pal.surface };
-            let border = if done { pal.success } else { pal.card_border };
-            canvas.rect(row, 8.0, fill, border, 1.0, 0.0);
+            canvas.rect(row, 4.0, pal.surface, pal.card_border, 1.0, 0.0);
             let mark_rect = Rect::new(row.origin.x + 8.0, row.origin.y + 8.0, 18.0, 18.0);
             canvas.rect(
                 mark_rect,
-                9.0,
+                4.0,
                 if done { pal.success } else { pal.card_bg },
-                border,
+                if done { pal.success } else { pal.card_border },
                 1.0,
                 0.0,
             );
@@ -1414,7 +1417,7 @@ impl StandaloneDemoApp {
                 canvas.text(
                     &num,
                     mark_rect,
-                    10.0,
+                    12.0,
                     pal.text_muted,
                     AlignX::Center,
                     AlignY::Center,
@@ -1423,7 +1426,7 @@ impl StandaloneDemoApp {
             canvas.text_elided(
                 step,
                 Rect::new(row.origin.x + 32.0, row.origin.y, inner_w - 40.0, 34.0),
-                11.0,
+                12.0,
                 if done { pal.text } else { pal.text_muted },
                 AlignX::Start,
                 AlignY::Center,
@@ -1462,7 +1465,7 @@ impl StandaloneDemoApp {
                 "Live Event Echo"
             },
             Rect::new(rect.origin.x + pad, y, inner_w, 18.0),
-            11.5,
+            12.0,
             pal.text,
             AlignX::Start,
             AlignY::Center,
@@ -1475,7 +1478,7 @@ impl StandaloneDemoApp {
             canvas.text_elided(
                 entry,
                 Rect::new(rect.origin.x + pad, y, inner_w, 17.0),
-                10.5,
+                12.0,
                 pal.text_muted,
                 AlignX::Start,
                 AlignY::Center,
@@ -1539,7 +1542,7 @@ impl StandaloneDemoApp {
                 card_w,
                 card_h,
             );
-            canvas.rect(cell, 10.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+            canvas.rect(cell, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
             canvas.text(
                 label,
                 Rect::new(
@@ -1548,7 +1551,7 @@ impl StandaloneDemoApp {
                     card_w - 28.0,
                     16.0,
                 ),
-                11.0,
+                12.0,
                 pal.text_muted,
                 AlignX::Start,
                 AlignY::Center,
@@ -1574,7 +1577,7 @@ impl StandaloneDemoApp {
                     card_w - 28.0,
                     16.0,
                 ),
-                10.5,
+                12.0,
                 pal.text_muted,
                 AlignX::Start,
                 AlignY::Center,
@@ -1584,7 +1587,7 @@ impl StandaloneDemoApp {
 
         // 实时同步操作条
         let action_card = Rect::new(stage.origin.x, y, stage.size.x, 76.0);
-        canvas.rect(action_card, 10.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+        canvas.rect(action_card, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         let btn_y = action_card.origin.y + 20.0;
         let mut bx = action_card.origin.x + 16.0;
         widgets::button(
@@ -1592,7 +1595,7 @@ impl StandaloneDemoApp {
             NODE_MW_INC,
             Rect::new(bx, btn_y, 92.0, 36.0),
             "+1 Sync",
-            ButtonVariant::Primary,
+            ButtonVariant::Secondary,
             true,
         );
         bx += 102.0;
@@ -1635,7 +1638,7 @@ impl StandaloneDemoApp {
         // 跨窗广播消息流面板
         let feed_h = (stage.max().y - y).max(120.0);
         let feed = Rect::new(stage.origin.x, y, stage.size.x, feed_h);
-        canvas.rect(feed, 10.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+        canvas.rect(feed, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         canvas.begin_clip(feed);
         canvas.text(
             if zh {
@@ -1664,7 +1667,7 @@ impl StandaloneDemoApp {
                     "No messages yet — click any action above to broadcast across windows."
                 },
                 Rect::new(feed.origin.x + 16.0, my, feed.size.x - 32.0, 22.0),
-                11.5,
+                12.0,
                 pal.text_muted,
                 AlignX::Start,
                 AlignY::Center,
@@ -1675,11 +1678,11 @@ impl StandaloneDemoApp {
                     break;
                 }
                 let row = Rect::new(feed.origin.x + 14.0, my, feed.size.x - 28.0, 24.0);
-                canvas.rect(row, 6.0, pal.surface, pal.card_border, 1.0, 0.0);
+                canvas.rect(row, 4.0, pal.surface, pal.card_border, 1.0, 0.0);
                 canvas.text_elided(
                     msg,
                     Rect::new(row.origin.x + 10.0, row.origin.y, row.size.x - 20.0, 24.0),
-                    11.0,
+                    12.0,
                     pal.text,
                     AlignX::Start,
                     AlignY::Center,
@@ -1697,7 +1700,7 @@ impl StandaloneDemoApp {
 
         // 1. 命名空间切换栏 + 工具按钮
         let bar = Rect::new(stage.origin.x, y, stage.size.x, 44.0);
-        canvas.rect(bar, 10.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+        canvas.rect(bar, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         let mut sx = bar.origin.x + 10.0;
         for (idx, &space_id) in self.space_ids.iter().enumerate() {
             let name = self
@@ -1712,9 +1715,9 @@ impl StandaloneDemoApp {
                 btn_rect,
                 name,
                 if active {
-                    ButtonVariant::Primary
-                } else {
                     ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Subtle
                 },
                 true,
             );
@@ -1776,7 +1779,7 @@ impl StandaloneDemoApp {
         // 2. 主工作台区（支持真实 horizontal / vertical tab strip 切换）
         let wb_h = (stage.max().y - y).max(180.0);
         let wb_rect = Rect::new(stage.origin.x, y, stage.size.x, wb_h);
-        canvas.rect(wb_rect, 10.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+        canvas.rect(wb_rect, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
 
         let vertical = self.workspace.policy().vertical_tabs;
         let group_id = self.workspace.focused_group_id();
@@ -1786,7 +1789,7 @@ impl StandaloneDemoApp {
         let content_rect = if vertical {
             let strip_w = 196.0f32.min(wb_rect.size.x * 0.35);
             let strip = Rect::new(wb_rect.origin.x, wb_rect.origin.y, strip_w, wb_rect.size.y);
-            canvas.rect(strip, 10.0, pal.surface, pal.card_border, 1.0, 0.0);
+            canvas.rect(strip, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
             let mut ty = strip.origin.y + 10.0;
             if let Some(g) = group {
                 for slot in &g.slots {
@@ -1803,7 +1806,7 @@ impl StandaloneDemoApp {
                         tab_btn,
                         &title,
                         if is_active {
-                            ButtonVariant::Primary
+                            ButtonVariant::Secondary
                         } else {
                             ButtonVariant::Subtle
                         },
@@ -1836,7 +1839,7 @@ impl StandaloneDemoApp {
             )
         } else {
             let strip = Rect::new(wb_rect.origin.x, wb_rect.origin.y, wb_rect.size.x, 42.0);
-            canvas.rect(strip, 10.0, pal.surface, pal.card_border, 1.0, 0.0);
+            canvas.rect(strip, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
             let mut tx = strip.origin.x + 8.0;
             if let Some(g) = group {
                 for slot in &g.slots {
@@ -1852,9 +1855,9 @@ impl StandaloneDemoApp {
                         tab_btn,
                         &title,
                         if is_active {
-                            ButtonVariant::Primary
-                        } else {
                             ButtonVariant::Secondary
+                        } else {
+                            ButtonVariant::Subtle
                         },
                         true,
                     );
@@ -1945,7 +1948,7 @@ impl StandaloneDemoApp {
 
         // 若本窗口是撕出的独立标签窗口，展示专属撕出内容与「合回原工作区」主按钮
         if let Some(tab) = self.detached_tab.clone() {
-            canvas.rect(stage, 12.0, pal.card_bg, pal.primary, 1.5, 0.0);
+            canvas.rect(stage, 8.0, pal.card_bg, pal.primary, 1.5, 0.0);
             canvas.text(
                 if zh {
                     "已从主工作区撕出的独立标签窗口"
@@ -2007,7 +2010,7 @@ impl StandaloneDemoApp {
         let mut y = stage.origin.y;
         // 顶部停靠热区预览与撕出工具条
         let bar = Rect::new(stage.origin.x, y, stage.size.x, 44.0);
-        canvas.rect(bar, 10.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+        canvas.rect(bar, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         let mut zx = bar.origin.x + 10.0;
         for (i, zone) in DockPreviewZone::ALL.iter().copied().enumerate() {
             let w = if zone == DockPreviewZone::CenterMerge {
@@ -2021,9 +2024,9 @@ impl StandaloneDemoApp {
                 Rect::new(zx, bar.origin.y + 6.0, w, 32.0),
                 zone.label(self.locale),
                 if self.dock_preview_zone == zone {
-                    ButtonVariant::Primary
-                } else {
                     ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Subtle
                 },
                 true,
             );
@@ -2071,7 +2074,7 @@ impl StandaloneDemoApp {
         let right_pane = Rect::new(right_x, panes_rect.origin.y, right_w, panes_rect.size.y);
 
         // 左窗格
-        canvas.rect(left_pane, 10.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+        canvas.rect(left_pane, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         let mut ltx = left_pane.origin.x + 8.0;
         for (i, tab) in self.dock_left_tabs.iter().enumerate() {
             if ltx + 104.0 > left_pane.max().x - 8.0 {
@@ -2083,9 +2086,9 @@ impl StandaloneDemoApp {
                 Rect::new(ltx, left_pane.origin.y + 8.0, 100.0, 28.0),
                 &tab.title,
                 if i == self.dock_active_left {
-                    ButtonVariant::Primary
-                } else {
                     ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Subtle
                 },
                 true,
             );
@@ -2131,7 +2134,7 @@ impl StandaloneDemoApp {
                 left_pane.size.x - 32.0,
                 20.0,
             ),
-            11.0,
+            12.0,
             pal.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -2168,7 +2171,7 @@ impl StandaloneDemoApp {
         );
 
         // 右窗格 + 停靠热区可视化预览覆层
-        canvas.rect(right_pane, 10.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+        canvas.rect(right_pane, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         let mut rtx = right_pane.origin.x + 8.0;
         for (i, tab) in self.dock_right_tabs.iter().enumerate() {
             if rtx + 104.0 > right_pane.max().x - 8.0 {
@@ -2180,9 +2183,9 @@ impl StandaloneDemoApp {
                 Rect::new(rtx, right_pane.origin.y + 8.0, 100.0, 28.0),
                 &tab.title,
                 if i == self.dock_active_right {
-                    ButtonVariant::Primary
-                } else {
                     ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Subtle
                 },
                 true,
             );
@@ -2253,7 +2256,7 @@ impl StandaloneDemoApp {
 
         // 后景材质实时切换卡片
         let mat_card = Rect::new(stage.origin.x, y, stage.size.x, 112.0);
-        canvas.rect(mat_card, 10.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+        canvas.rect(mat_card, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         canvas.text(
             if zh {
                 "窗口系统后景材质（实时切换）"
@@ -2289,9 +2292,9 @@ impl StandaloneDemoApp {
                 Rect::new(bx, btn_y, 112.0, 36.0),
                 label,
                 if self.backdrop == mat {
-                    ButtonVariant::Primary
-                } else {
                     ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Subtle
                 },
                 true,
             );
@@ -2320,7 +2323,7 @@ impl StandaloneDemoApp {
             stage.size.x,
             (stage.max().y - y).max(140.0),
         );
-        canvas.rect(tel_card, 10.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+        canvas.rect(tel_card, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         let rows = [
             format!(
                 "Viewport: {} x {} dp (scale {:.2}x)",

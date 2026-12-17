@@ -160,7 +160,7 @@ pub fn viewport(ctx: &mut DemoCtx<'_, '_>, quadtree: bool) {
             while y < rect.max().y {
                 ctx.canvas.rect(
                     Rect::new(x, y, 1.5, 1.5),
-                    0.75,
+                    0.0,
                     palette.grid_dot,
                     0,
                     0.0,
@@ -209,7 +209,7 @@ pub fn viewport(ctx: &mut DemoCtx<'_, '_>, quadtree: bool) {
                         cell.size.x - 8.0,
                         12.0,
                     ),
-                    8.0,
+                    12.0,
                     palette.text_muted,
                     AlignX::Start,
                     AlignY::Top,
@@ -276,7 +276,7 @@ pub fn viewport(ctx: &mut DemoCtx<'_, '_>, quadtree: bool) {
                 node.size.x - 12.0,
                 node.size.y,
             ),
-            9.5,
+            12.0,
             palette.text,
             AlignX::Start,
             AlignY::Center,
@@ -311,7 +311,7 @@ pub fn viewport(ctx: &mut DemoCtx<'_, '_>, quadtree: bool) {
             rect.size.x - 24.0,
             18.0,
         ),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -326,12 +326,13 @@ pub fn viewport(ctx: &mut DemoCtx<'_, '_>, quadtree: bool) {
         locale.pick("Canvas viewport", "无限画布视口"),
         false,
     );
-    widgets::badge(
-        ctx.canvas,
-        Rect::new(rect.max().x - 96.0, rect.origin.y + 10.0, 86.0, 20.0),
+    ctx.canvas.text(
         if quadtree { "quadtree" } else { "cull.comp" },
-        palette.primary,
-        palette.primary_soft,
+        Rect::new(rect.max().x - 96.0, rect.origin.y + 10.0, 86.0, 20.0),
+        12.0,
+        palette.text_muted,
+        AlignX::End,
+        AlignY::Center,
     );
 }
 
@@ -388,7 +389,7 @@ pub fn marquee(ctx: &mut DemoCtx<'_, '_>, snapping: bool) {
         ctx.canvas.text(
             &format!("N{}", index + 1),
             node,
-            10.0,
+            12.0,
             if selected {
                 palette.primary
             } else {
@@ -454,7 +455,7 @@ pub fn marquee(ctx: &mut DemoCtx<'_, '_>, snapping: bool) {
         ctx.canvas.text(
             &format!("{:.0} × {:.0}", marquee.size.x, marquee.size.y),
             Rect::new(marquee.origin.x, marquee.origin.y - 16.0, 96.0, 14.0),
-            9.0,
+            12.0,
             palette.primary,
             AlignX::Start,
             AlignY::Top,
@@ -483,7 +484,7 @@ pub fn marquee(ctx: &mut DemoCtx<'_, '_>, snapping: bool) {
             rect.size.x - 24.0,
             16.0,
         ),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -522,7 +523,7 @@ pub fn undo(ctx: &mut DemoCtx<'_, '_>) {
         124.0,
         60.0,
     );
-    ctx.canvas.rect(node, 9.0, palette.primary, 0, 0.0, 12.0);
+    ctx.canvas.rect(node, 8.0, palette.primary, 0, 0.0, 12.0);
     let locale = ctx.state.locale;
     ctx.canvas.text(
         locale.pick("node", "节点"),
@@ -555,7 +556,7 @@ pub fn undo(ctx: &mut DemoCtx<'_, '_>) {
             stage.size.x - 28.0,
             16.0,
         ),
-        10.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -599,7 +600,7 @@ pub fn undo(ctx: &mut DemoCtx<'_, '_>) {
             panel.max().x - redo.max().x - 18.0,
             30.0,
         ),
-        10.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -647,7 +648,7 @@ pub fn undo(ctx: &mut DemoCtx<'_, '_>) {
             ctx.canvas.text(
                 localized_label,
                 Rect::new(panel.origin.x + 28.0, y, panel.size.x - 40.0, 24.0),
-                10.5,
+                12.0,
                 if active {
                     palette.text
                 } else {
@@ -660,7 +661,7 @@ pub fn undo(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             &format!("{:02}", index + 1),
             Rect::new(panel.max().x - 34.0, y, 22.0, 24.0),
-            9.5,
+            12.0,
             palette.text_muted,
             AlignX::End,
             AlignY::Center,

@@ -7,7 +7,6 @@ use unbound_math::f16::f16_to_f32;
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};
 use crate::theme;
-use crate::widgets;
 
 pub const COLORS_INFO: PageInfo = PageInfo {
     title: "Color palette",
@@ -237,7 +236,7 @@ fn palette_grid(ctx: &mut DemoCtx<'_, '_>) {
             cell.size.x - 16.0,
             30.0,
         );
-        ctx.canvas.rect(chip, 6.0, *token, 0, 0.0, 0.0);
+        ctx.canvas.rect(chip, 4.0, *token, 0, 0.0, 0.0);
         ctx.canvas.text(
             name,
             Rect::new(
@@ -246,7 +245,7 @@ fn palette_grid(ctx: &mut DemoCtx<'_, '_>) {
                 cell.size.x - 20.0,
                 14.0,
             ),
-            11.0,
+            12.0,
             palette.text,
             AlignX::Start,
             AlignY::Top,
@@ -268,7 +267,7 @@ fn palette_grid(ctx: &mut DemoCtx<'_, '_>) {
                 cell.size.x - 20.0,
                 12.0,
             ),
-            9.0,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Top,
@@ -343,7 +342,7 @@ fn palette_compare(ctx: &mut DemoCtx<'_, '_>) {
                 panel.size.x - 28.0,
                 14.0,
             ),
-            10.0,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Top,
@@ -355,12 +354,12 @@ fn palette_compare(ctx: &mut DemoCtx<'_, '_>) {
                 panel.size.x - 28.0,
                 28.0,
             );
-            ctx.canvas.rect(row, 7.0, *token, 0, 0.0, 0.0);
+            ctx.canvas.rect(row, 4.0, *token, 0, 0.0, 0.0);
             let color = table.entries()[*token as usize];
             ctx.canvas.text(
                 role,
                 Rect::new(row.origin.x + 10.0, row.origin.y, 70.0, row.size.y),
-                11.0,
+                12.0,
                 palette.text,
                 AlignX::Start,
                 AlignY::Center,
@@ -369,7 +368,7 @@ fn palette_compare(ctx: &mut DemoCtx<'_, '_>) {
                 ctx.canvas.text(
                     &hex(color),
                     Rect::new(row.max().x - 80.0, row.origin.y, 72.0, row.size.y),
-                    9.5,
+                    12.0,
                     palette.text,
                     AlignX::End,
                     AlignY::Center,
@@ -424,7 +423,7 @@ pub fn typography(ctx: &mut DemoCtx<'_, '_>, scaling: bool) {
         ctx.canvas.text(
             name,
             Rect::new(rect.origin.x, y, 74.0, size),
-            9.5,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -459,7 +458,7 @@ pub fn typography(ctx: &mut DemoCtx<'_, '_>, scaling: bool) {
     ctx.canvas.text(
         "SDF / MTSDF",
         Rect::new(rect.max().x - 160.0, y + 12.0, 160.0, 24.0),
-        10.0,
+        12.0,
         palette.text_muted,
         AlignX::End,
         AlignY::Center,
@@ -493,12 +492,13 @@ fn typography_scaling(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
     let locale = ctx.state.locale;
-    widgets::badge(
-        ctx.canvas,
-        Rect::new(rect.origin.x + 18.0, rect.max().y - 34.0, 96.0, 22.0),
+    ctx.canvas.text(
         &format!("{:.0} % {}", scale * 100.0, locale.pick("zoom", "缩放")),
-        palette.primary,
-        palette.primary_soft,
+        Rect::new(rect.origin.x + 18.0, rect.max().y - 34.0, 96.0, 22.0),
+        12.0,
+        palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
     );
     ctx.canvas.text(
         locale.pick(
@@ -511,7 +511,7 @@ fn typography_scaling(ctx: &mut DemoCtx<'_, '_>) {
             rect.size.x - 144.0,
             22.0,
         ),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -574,7 +574,7 @@ pub fn elevation(ctx: &mut DemoCtx<'_, '_>, clipping: bool) {
                 card.size.x - 28.0,
                 14.0,
             ),
-            10.0,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Top,
@@ -625,7 +625,7 @@ fn elevation_clipping(ctx: &mut DemoCtx<'_, '_>) {
             child.size.x * 0.42,
             22.0,
         ),
-        11.0,
+        8.0,
         palette.hero_end,
         0,
         0.0,
@@ -661,7 +661,7 @@ fn elevation_clipping(ctx: &mut DemoCtx<'_, '_>) {
             card.size.x - 32.0,
             20.0,
         ),
-        10.5,
+        12.0,
         if overflow {
             palette.warning
         } else {
@@ -680,12 +680,13 @@ fn elevation_clipping(ctx: &mut DemoCtx<'_, '_>) {
             6.0,
         );
     }
-    widgets::badge(
-        ctx.canvas,
-        Rect::new(card.max().x - 96.0, card.origin.y + 12.0, 84.0, 20.0),
+    ctx.canvas.text(
         locale.pick("SDF clip", "SDF 裁剪"),
-        palette.primary,
-        palette.primary_soft,
+        Rect::new(card.max().x - 96.0, card.origin.y + 12.0, 84.0, 20.0),
+        12.0,
+        palette.text_muted,
+        AlignX::End,
+        AlignY::Center,
     );
 }
 
@@ -737,7 +738,7 @@ pub fn vector(ctx: &mut DemoCtx<'_, '_>, shapes: bool) {
         ctx.canvas.text(
             &format!("c{index}"),
             Rect::new(rect.max().x - 28.0, y - 8.0, 24.0, 16.0),
-            9.5,
+            12.0,
             palette.text_muted,
             AlignX::End,
             AlignY::Center,
@@ -752,9 +753,10 @@ fn vector_shapes(ctx: &mut DemoCtx<'_, '_>) {
     let fill = ctx.knob_on(1);
     let c = rect.center();
     let ring = Rect::new(c.x - 54.0, c.y - 54.0, 108.0, 108.0);
+    let circle_r = ring.size.x * 0.5;
     ctx.canvas.rect(
         ring,
-        54.0,
+        circle_r,
         if fill { palette.primary_soft } else { 0 },
         0,
         0.0,
@@ -763,7 +765,7 @@ fn vector_shapes(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.stroke(ring, 54.0, palette.primary, stroke);
     ctx.canvas.rect(
         Rect::new(c.x - 26.0, c.y - 26.0, 52.0, 52.0),
-        14.0,
+        8.0,
         if fill { palette.secondary } else { 0 },
         0,
         0.0,
@@ -793,7 +795,7 @@ fn vector_shapes(ctx: &mut DemoCtx<'_, '_>) {
                 82.0,
                 14.0,
             ),
-            9.5,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,

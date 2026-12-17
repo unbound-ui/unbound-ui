@@ -173,9 +173,9 @@ fn draw_bundle_playground(ctx: &mut DemoCtx<'_, '_>) {
         btn_en,
         "English",
         if !zh {
-            ButtonVariant::Primary
-        } else {
             ButtonVariant::Secondary
+        } else {
+            ButtonVariant::Subtle
         },
         true,
     );
@@ -185,9 +185,9 @@ fn draw_bundle_playground(ctx: &mut DemoCtx<'_, '_>) {
         btn_zh,
         "简体中文",
         if zh {
-            ButtonVariant::Primary
-        } else {
             ButtonVariant::Secondary
+        } else {
+            ButtonVariant::Subtle
         },
         true,
     );
@@ -288,17 +288,18 @@ fn draw_bundle_playground(ctx: &mut DemoCtx<'_, '_>) {
             0.0,
         );
         let badge_w = 132.0_f32.min(row_rect.size.x * 0.35);
-        widgets::badge(
-            ctx.canvas,
+        ctx.canvas.text(
+            label,
             Rect::new(
                 row_rect.origin.x + 10.0,
                 row_rect.center().y - 10.0,
                 badge_w,
                 20.0,
             ),
-            label,
-            palette.primary,
-            palette.primary_soft,
+            12.0,
+            palette.text_muted,
+            AlignX::Start,
+            AlignY::Center,
         );
         let text_rect = Rect::new(
             row_rect.origin.x + badge_w + 22.0,
@@ -381,7 +382,7 @@ fn draw_formatting_inspector(ctx: &mut DemoCtx<'_, '_>) {
             header_rect.size.x - 24.0,
             header_rect.size.y,
         ),
-        10.0,
+        12.0,
         palette.primary,
         AlignX::Start,
         AlignY::Center,
@@ -409,7 +410,7 @@ fn draw_formatting_inspector(ctx: &mut DemoCtx<'_, '_>) {
         );
         ctx.canvas.rect(
             row_r,
-            7.0,
+            4.0,
             if is_current {
                 palette.primary_soft
             } else {
@@ -433,7 +434,7 @@ fn draw_formatting_inspector(ctx: &mut DemoCtx<'_, '_>) {
                 col_w - 12.0,
                 row_r.size.y,
             ),
-            10.5,
+            12.0,
             if is_current {
                 palette.primary
             } else {
@@ -450,7 +451,7 @@ fn draw_formatting_inspector(ctx: &mut DemoCtx<'_, '_>) {
                 col_w - 12.0,
                 row_r.size.y,
             ),
-            11.0,
+            12.0,
             palette.text,
             AlignX::Start,
             AlignY::Center,
@@ -463,7 +464,7 @@ fn draw_formatting_inspector(ctx: &mut DemoCtx<'_, '_>) {
                 col_w - 12.0,
                 row_r.size.y,
             ),
-            11.0,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -472,20 +473,13 @@ fn draw_formatting_inspector(ctx: &mut DemoCtx<'_, '_>) {
             LayoutDirection::Ltr => "LTR (->)",
             LayoutDirection::Rtl => "RTL (<-)",
         };
-        widgets::badge(
-            ctx.canvas,
-            Rect::new(row_r.max().x - 84.0, row_r.center().y - 9.0, 72.0, 18.0),
+        ctx.canvas.text(
             dir_label,
-            if dir == LayoutDirection::Rtl {
-                palette.warning
-            } else {
-                palette.success
-            },
-            if dir == LayoutDirection::Rtl {
-                palette.warning_soft
-            } else {
-                palette.success_soft
-            },
+            Rect::new(row_r.max().x - 84.0, row_r.center().y - 9.0, 72.0, 18.0),
+            12.0,
+            palette.text_muted,
+            AlignX::End,
+            AlignY::Center,
         );
     }
 }
@@ -548,7 +542,7 @@ fn draw_integration_guide(ctx: &mut DemoCtx<'_, '_>) {
         let highlighted = idx == active_step;
         ctx.canvas.rect(
             card,
-            10.0,
+            8.0,
             if highlighted {
                 palette.primary_soft
             } else {
@@ -588,7 +582,7 @@ fn draw_integration_guide(ctx: &mut DemoCtx<'_, '_>) {
                 card.size.x - 24.0,
                 card.size.y - 96.0,
             ),
-            10.0,
+            12.0,
             palette.text_muted,
         );
         let code_box = Rect::new(
@@ -599,7 +593,7 @@ fn draw_integration_guide(ctx: &mut DemoCtx<'_, '_>) {
         );
         ctx.canvas.rect(
             code_box,
-            6.0,
+            4.0,
             palette.code_bg,
             palette.card_border,
             1.0,
@@ -614,7 +608,7 @@ fn draw_integration_guide(ctx: &mut DemoCtx<'_, '_>) {
                 code_box.size.x - 16.0,
                 code_box.size.y,
             ),
-            9.0,
+            12.0,
             palette.code_text,
             AlignX::Start,
             AlignY::Center,

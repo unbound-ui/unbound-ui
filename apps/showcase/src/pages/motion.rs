@@ -219,7 +219,7 @@ pub fn springs(ctx: &mut DemoCtx<'_, '_>, easing: bool) {
             );
         }
     }
-    ctx.canvas.rect(chip, 10.0, palette.primary, 0, 0.0, 12.0);
+    ctx.canvas.rect(chip, 8.0, palette.primary, 0, 0.0, 12.0);
     ctx.canvas.text(
         if ctx.state.demo.spring_high { "B" } else { "A" },
         chip,
@@ -273,7 +273,7 @@ pub fn springs(ctx: &mut DemoCtx<'_, '_>, easing: bool) {
             rect.max().x - replay.max().x - 36.0,
             34.0,
         ),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -302,7 +302,7 @@ fn easing_page(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.text(
         &ctx.state.demo.curve_editor.css(),
         Rect::new(plot.origin.x, plot.origin.y + 8.0, plot.size.x, 18.0),
-        11.0,
+        12.0,
         palette.text,
         AlignX::Center,
         AlignY::Top,
@@ -310,7 +310,7 @@ fn easing_page(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.text(
         &format!("{} ms", ctx.knob(1)),
         Rect::new(plot.origin.x, plot.max().y + 6.0, plot.size.x, 16.0),
-        10.0,
+        12.0,
         palette.text_muted,
         AlignX::Center,
         AlignY::Top,
@@ -385,7 +385,7 @@ pub fn a11y(ctx: &mut DemoCtx<'_, '_>, focus_rings: bool) {
             "Tab / Shift+Tab 移动焦点 · Enter 触发激活",
         ),
         Rect::new(left.origin.x, left.max().y - 22.0, left.size.x, 16.0),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -407,7 +407,7 @@ pub fn a11y(ctx: &mut DemoCtx<'_, '_>, focus_rings: bool) {
             tree.size.x - 24.0,
             16.0,
         ),
-        10.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -449,7 +449,7 @@ pub fn a11y(ctx: &mut DemoCtx<'_, '_>, focus_rings: bool) {
         if *focused {
             ctx.canvas.rect(
                 Rect::new(tree.origin.x + 6.0, y - 2.0, tree.size.x - 12.0, 22.0),
-                5.0,
+                4.0,
                 palette.primary_soft,
                 0,
                 0.0,
@@ -459,7 +459,7 @@ pub fn a11y(ctx: &mut DemoCtx<'_, '_>, focus_rings: bool) {
         ctx.canvas.text(
             &format!("{}{}", "· ".repeat(*indent), role),
             Rect::new(tree.origin.x + 12.0, y, tree.size.x * 0.4, 18.0),
-            9.5,
+            12.0,
             if *focused {
                 palette.primary
             } else {
@@ -476,7 +476,7 @@ pub fn a11y(ctx: &mut DemoCtx<'_, '_>, focus_rings: bool) {
                 tree.size.x * 0.56 - 12.0,
                 18.0,
             ),
-            10.0,
+            12.0,
             if *focused {
                 palette.text
             } else {
@@ -486,12 +486,13 @@ pub fn a11y(ctx: &mut DemoCtx<'_, '_>, focus_rings: bool) {
             AlignY::Center,
         );
     }
-    widgets::badge(
-        ctx.canvas,
-        Rect::new(tree.origin.x + 12.0, tree.max().y - 30.0, 92.0, 20.0),
+    ctx.canvas.text(
         "accesskit",
-        palette.primary,
-        palette.primary_soft,
+        Rect::new(tree.origin.x + 12.0, tree.max().y - 30.0, 92.0, 20.0),
+        12.0,
+        palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
     );
 }
 
@@ -514,7 +515,7 @@ fn focus_ring_page(ctx: &mut DemoCtx<'_, '_>) {
         );
         ctx.canvas.rect(
             cell,
-            12.0,
+            8.0,
             if index == 1 {
                 palette.primary_soft
             } else {
@@ -541,7 +542,7 @@ fn focus_ring_page(ctx: &mut DemoCtx<'_, '_>) {
             "焦点环 · 2 px 外扩偏移 · 绝不引起布局抖动",
         ),
         Rect::new(rect.origin.x, rect.max().y - 24.0, rect.size.x, 16.0),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Center,
         AlignY::Center,
@@ -654,7 +655,7 @@ pub fn fps_limit_bar(ctx: &mut DemoCtx<'_, '_>) {
         );
         ctx.canvas.rect(
             chip,
-            7.0,
+            4.0,
             if active {
                 palette.primary
             } else if hover {
@@ -669,7 +670,7 @@ pub fn fps_limit_bar(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             if *label == "0" { "0 ∞" } else { label },
             chip,
-            10.5,
+            12.0,
             if active {
                 palette.on_primary
             } else {
@@ -701,7 +702,7 @@ pub fn fps_limit_bar(ctx: &mut DemoCtx<'_, '_>) {
         let focused = state.fps_input.focused;
         ctx.canvas.rect(
             field,
-            7.0,
+            4.0,
             palette.card_bg,
             if focused {
                 palette.primary
@@ -746,7 +747,7 @@ pub fn fps_limit_bar(ctx: &mut DemoCtx<'_, '_>) {
                         (to - from).max(1.0),
                         line.size.y,
                     ),
-                    1.5,
+                    0.0,
                     palette.selection_fill,
                     0,
                     0.0,
@@ -760,7 +761,7 @@ pub fn fps_limit_bar(ctx: &mut DemoCtx<'_, '_>) {
             view_width,
             field.size.y,
         ));
-        let text_width = ctx.canvas.labels.measure(display, 10.0).x.max(view_width);
+        let text_width = ctx.canvas.labels.measure(display, 12.0).x.max(view_width);
         let text_rect_used = Rect::new(
             line.origin.x - scroll,
             field.origin.y,
@@ -790,7 +791,7 @@ pub fn fps_limit_bar(ctx: &mut DemoCtx<'_, '_>) {
             if state.fps_input.caret_visible() {
                 ctx.canvas.rect(
                     Rect::new(caret, line.origin.y, 1.0, line.size.y),
-                    0.5,
+                    0.0,
                     palette.primary,
                     0,
                     0.0,
@@ -868,7 +869,7 @@ fn frame_graph(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             "16.7 ms",
             Rect::new(inner.max().x - 56.0, y - 14.0, 56.0, 12.0),
-            9.5,
+            12.0,
             palette.warning,
             AlignX::End,
             AlignY::Top,
@@ -887,7 +888,7 @@ fn frame_graph(ctx: &mut DemoCtx<'_, '_>) {
             plot.size.x - 24.0,
             14.0,
         ),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -901,7 +902,7 @@ pub fn about(ctx: &mut DemoCtx<'_, '_>) {
     let palette = *ctx.canvas.palette;
     ctx.canvas.rect(
         Rect::new(rect.origin.x, rect.origin.y, 64.0, 64.0),
-        16.0,
+        8.0,
         palette.primary,
         0,
         0.0,
@@ -936,7 +937,7 @@ pub fn about(ctx: &mut DemoCtx<'_, '_>) {
             rect.size.x - 80.0,
             16.0,
         ),
-        10.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -993,7 +994,7 @@ pub fn about(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             label,
             Rect::new(rect.origin.x, y, 110.0, 18.0),
-            10.0,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -1001,18 +1002,19 @@ pub fn about(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             value,
             Rect::new(rect.origin.x + 116.0, y, rect.size.x - 116.0, 18.0),
-            10.5,
+            12.0,
             palette.text,
             AlignX::Start,
             AlignY::Center,
         );
     }
-    widgets::badge(
-        ctx.canvas,
-        Rect::new(rect.origin.x, rect.max().y - 62.0, 96.0, 20.0),
+    ctx.canvas.text(
         "MIT OR Apache-2.0",
+        Rect::new(rect.origin.x, rect.max().y - 62.0, 140.0, 20.0),
+        12.0,
         palette.text_muted,
-        palette.stage_bg,
+        AlignX::Start,
+        AlignY::Center,
     );
     fps_limit_bar(ctx);
 }
@@ -1090,7 +1092,7 @@ pub fn pinyin_engine(ctx: &mut DemoCtx<'_, '_>) {
             rect.size.x - 32.0,
             18.0,
         ),
-        10.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1131,17 +1133,18 @@ pub fn pinyin_engine(ctx: &mut DemoCtx<'_, '_>) {
                 format!("Full: {full_py}   Shuangpin: {sp_code}   Shuangpin initial: '{init_char}'")
             },
             Rect::new(row_r.origin.x + 176.0, y + 4.0, row_r.size.x - 276.0, 30.0),
-            11.0,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,
         );
-        widgets::badge(
-            ctx.canvas,
+        ctx.canvas.text(
+            &format!("{} {score}", locale.pick("Score", "得分")),
             Rect::new(row_r.max().x - 92.0, y + 9.0, 80.0, 20.0),
-            &format!("{} {score}", locale.pick("score", "得分")),
-            palette.primary,
-            palette.primary_soft,
+            12.0,
+            palette.text_muted,
+            AlignX::End,
+            AlignY::Center,
         );
     }
 }
@@ -1321,7 +1324,7 @@ pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
     if main_rect.width() > 40.0 && main_rect.height() > 40.0 {
         ctx.canvas.rect(
             main_rect,
-            6.0,
+            4.0,
             palette.card_bg,
             palette.card_border,
             1.0,
@@ -1419,7 +1422,7 @@ pub fn icon_motion_link(ctx: &mut DemoCtx<'_, '_>) {
             "前往 Icons 页体验 1.0x/0.25x/0.05x 实时慢放、PasswordBox 与列头排序标杆、及无障碍策略即时切换。",
         ),
         Rect::new(text_x, rect.origin.y + 52.0, text_w, 20.0),
-        11.0,
+        12.0,
         pal.text_muted,
         AlignX::Start,
         AlignY::Center,
