@@ -220,7 +220,7 @@ pub use unbound_icons::{
     PathPaint, RigKeyframe, RigLayerMotion, RigLayerSample, RigWaveform, StockIconId, SvgColorMode,
     SvgData, SvgIconSource, Symbol, SymbolIconSource, SystemIconKind, SystemIconSource,
 };
-pub use unbound_math::{Rect, RectAnchor, Vec2, clamp_safe, clamp_safe_f64};
+pub use unbound_math::{Color, Rect, RectAnchor, Vec2, clamp_safe, clamp_safe_f64};
 pub use unbound_platform::crash_guard;
 pub use unbound_platform::window::{Modifiers, PlatformKey};
 pub use unbound_platform::{
@@ -406,6 +406,7 @@ pub use unbound_app::idle_auto_hide::{
     DEFAULT_IDLE_MOVE_DEADZONE_DP, IdleAutoHideConfig, IdleAutoHideController, IdleAutoHidePhase,
     IdleAutoHideSuppressors,
 };
+pub use unbound_app::prelude::{CommandId, KeyChord};
 pub use unbound_app::{
     ActiveCaptureInput, ActivePreviewCaptureConfig, ActivePreviewCaptureScheduler,
     ActivePreviewCaptureTarget, CaptureScheduleDecision, CaptureSkipReason,
@@ -438,8 +439,18 @@ pub use unbound_app::{
     compute_collapsible_split_geometry, step_tree_view_animations_dirty,
 };
 pub use unbound_app::{DragCancelReason, DragWatchdog};
+pub use unbound_app::{
+    LoadingGateState, LoadingPlaceholder, LoadingTierPolicy, PageTransitionFrame,
+    PageTransitionState, SkeletonDesc, TransitionMode,
+};
 pub use unbound_app::{command_palette_input_key, tour_widget_key};
+pub use unbound_gpu::atlas::AtlasUpload;
+pub use unbound_platform::WindowBackdropMaterial;
+pub use unbound_settings_core::{BuiltinModuleId, DiagnosticsSection};
+pub use unbound_text::{AtlasUpdate, GlyphQuad};
 pub use unbound_widgets::PersistKey;
+pub use unbound_widgets::navigation_view::NavigationViewReorderPersistence;
+pub use unbound_widgets::overlay::BackdropRequest;
 pub use unbound_widgets::overlay::{
     OverlayKind, OverlayMotionKind, OverlayPaddingPreset, ResolvedOverlayMotion,
 };
@@ -450,6 +461,9 @@ pub use unbound_widgets::tab_hover_preview::{
     TAB_PREVIEW_CARD_PADDING, TAB_PREVIEW_CARD_RADIUS, TAB_PREVIEW_CARD_SHADOW,
     TAB_PREVIEW_CARD_WIDTH, TabHoverPreviewCardDesc, TabHoverPreviewCardLayout, TabPreviewHostMode,
     TabPreviewMedia, TabPreviewTier, emit_tab_hover_preview_card,
+};
+pub use unbound_widgets::{
+    AnimatedIconDesc, ProgressDesc, ReorderMenuLabels, SpinnerDesc, TextCtx,
 };
 pub use unbound_widgets::{DragFeedbackHudSpec, DragHudLabels};
 pub use unbound_workspace::{
