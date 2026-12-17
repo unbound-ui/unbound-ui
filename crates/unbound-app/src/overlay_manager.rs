@@ -39,6 +39,7 @@ impl OverlayKeyboardSessionKind {
             OverlayKind::Modal => Some(Self::ModalDialog),
             OverlayKind::Popover => Some(Self::Popover),
             OverlayKind::FloatingChrome
+            | OverlayKind::HoverPreview
             | OverlayKind::Tooltip
             | OverlayKind::Toast
             | OverlayKind::WindowOverlay => None,
@@ -296,6 +297,7 @@ impl OverlayManager {
                 FocusTrapLevel::LightDismiss,
             )),
             OverlayKind::FloatingChrome
+            | OverlayKind::HoverPreview
             | OverlayKind::Tooltip
             | OverlayKind::WindowOverlay
             | OverlayKind::Toast => None,

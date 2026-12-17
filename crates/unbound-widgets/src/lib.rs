@@ -2411,7 +2411,13 @@ impl OverlaySurface {
         Self::new(key, crate::overlay::OverlayKind::Modal, bounds)
     }
 
-    /// 创建提示类浮层表面（落入 [`ZBand::TopMost`]）。
+    /// 创建顶层交互式非阻断悬停预览表面（落入 [`ZBand::TopMost`] 低段，保留命中热区以支撑 Interactive Bridge）。
+    #[must_use]
+    pub fn hover_preview(key: u64, bounds: Rect) -> Self {
+        Self::new(key, crate::overlay::OverlayKind::HoverPreview, bounds)
+    }
+
+    /// 创建提示类浮层表面（落入 [`ZBand::TopMost`] 高段，严格高于 `HoverPreview` 与 `Toast`）。
     #[must_use]
     pub fn tooltip(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::Tooltip, bounds)
@@ -5041,16 +5047,17 @@ impl SceneCollector {
                     .min(unbound_abi::ZBand::MODAL_MAX.saturating_sub(100))
                     .max(self.overlay_z_floor.saturating_add(100))
             }
+            crate::overlay::OverlayKind::HoverPreview => unbound_abi::ZBand::TOP_MOST_BASE,
             crate::overlay::OverlayKind::Tooltip => {
                 let slot = self.next_topmost_slot;
                 self.next_topmost_slot = self.next_topmost_slot.saturating_add(1);
-                unbound_abi::ZBand::TOP_MOST_BASE
+                unbound_abi::ZBand::TOP_MOST_TOOLTIP_BASE
                     .saturating_add(slot.saturating_mul(unbound_abi::ZBand::TOP_MOST_STRIDE))
-                    .min(unbound_abi::ZBand::TOP_MOST_MAX.saturating_sub(100))
+                    .min(unbound_abi::ZBand::TOP_MOST_TOOLTIP_MAX)
             }
             crate::overlay::OverlayKind::Toast => {
-                // ADR-0106：互不相交的同级堆叠 Toast 共享同一 `ZBand::TopMost` 基准 `split_z`，
-                // 确保 N 张堆叠卡片仅消耗 1 段场景切分与 1 轮全屏 Dual-Kawase 模糊金字塔。
+                // ADR-0106：互不相交的同级堆叠 Toast 共享同一 `ZBand::TopMost` 低段基准 `split_z`，
+                // 确保 N 张堆叠卡片仅消耗 1 段场景切分与 1 轮全屏 Dual-Kawase 模糊金字塔，且严格低于 `Tooltip` 高段。
                 let mut reused_z = None;
                 for (tier_z, rects) in &mut self.toast_tier_rects {
                     if !rects
@@ -5067,9 +5074,11 @@ impl SceneCollector {
                 } else {
                     let slot = self.next_topmost_slot;
                     self.next_topmost_slot = self.next_topmost_slot.saturating_add(1);
+                    let low_subband_max = unbound_abi::ZBand::TOP_MOST_LOW_MAX
+                        .saturating_sub(unbound_abi::ZBand::TOP_MOST_STRIDE);
                     let tier_z = unbound_abi::ZBand::TOP_MOST_BASE
                         .saturating_add(slot.saturating_mul(unbound_abi::ZBand::TOP_MOST_STRIDE))
-                        .min(unbound_abi::ZBand::TOP_MOST_MAX.saturating_sub(100));
+                        .min(low_subband_max);
                     self.toast_tier_rects.push((tier_z, vec![screen_bounds]));
                     tier_z
                 }

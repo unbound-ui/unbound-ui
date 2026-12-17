@@ -394,10 +394,16 @@ impl ZBand {
     pub const MODAL_STRIDE: u16 = 500;
     /// 模态对话框层最高深度。
     pub const MODAL_MAX: u16 = 59_999;
-    /// 全局顶层提示与拖拽反馈层起始深度。
+    /// 全局顶层非阻断低子段起始深度（`60_000..=61_999`，供 `Toast`、`HoverPreview` 与拖拽反馈使用）。
     pub const TOP_MOST_BASE: u16 = 60_000;
+    /// 全局顶层低子段最高深度（严格低于 [`Self::TOP_MOST_TOOLTIP_BASE`]）。
+    pub const TOP_MOST_LOW_MAX: u16 = 61_999;
+    /// 全局顶层 `Tooltip` 高子段起始深度（`62_000..=64_899`，严格高于 `Toast` / `HoverPreview`）。
+    pub const TOP_MOST_TOOLTIP_BASE: u16 = 62_000;
     /// 顶层提示之间的默认步进。
     pub const TOP_MOST_STRIDE: u16 = 100;
+    /// 全局顶层 `Tooltip` 高子段最高深度（为 `INSPECTOR_Z` 预留顶部 100 深度槽位）。
+    pub const TOP_MOST_TOOLTIP_MAX: u16 = Self::TOP_MOST_MAX - Self::TOP_MOST_STRIDE;
     /// 全局顶层提示层最高深度。
     pub const TOP_MOST_MAX: u16 = 64_999;
 
@@ -1578,5 +1584,29 @@ mod tests {
             assert!(OUTLINE_Z_ELEVATED > OUTLINE_Z_NORMAL);
             assert!(OUTLINE_Z_ELEVATED <= OUTLINE_Z_MAX && OUTLINE_Z_MAX < 700);
         }
+    }
+
+    #[test]
+    fn zband_top_most_subbands_enforce_strict_total_order() {
+        assert_eq!(ZBand::TOP_MOST_BASE, 60_000);
+        assert_eq!(ZBand::TOP_MOST_LOW_MAX, 61_999);
+        assert_eq!(ZBand::TOP_MOST_TOOLTIP_BASE, 62_000);
+        assert_eq!(ZBand::TOP_MOST_TOOLTIP_MAX, 64_899);
+        assert_eq!(ZBand::TOP_MOST_MAX, 64_999);
+        assert_eq!(ZBand::TOP_MOST_STRIDE, 100);
+        const {
+            assert!(ZBand::MODAL_MAX < ZBand::TOP_MOST_BASE);
+            assert!(ZBand::TOP_MOST_BASE < ZBand::TOP_MOST_LOW_MAX);
+            assert!(ZBand::TOP_MOST_LOW_MAX < ZBand::TOP_MOST_TOOLTIP_BASE);
+            assert!(ZBand::TOP_MOST_TOOLTIP_BASE < ZBand::TOP_MOST_TOOLTIP_MAX);
+            assert!(ZBand::TOP_MOST_TOOLTIP_MAX < ZBand::TOP_MOST_MAX);
+        }
+        assert_eq!(ZBand::classify(ZBand::TOP_MOST_BASE), ZBand::TopMost);
+        assert_eq!(ZBand::classify(ZBand::TOP_MOST_LOW_MAX), ZBand::TopMost);
+        assert_eq!(
+            ZBand::classify(ZBand::TOP_MOST_TOOLTIP_BASE),
+            ZBand::TopMost
+        );
+        assert_eq!(ZBand::classify(ZBand::TOP_MOST_TOOLTIP_MAX), ZBand::TopMost);
     }
 }

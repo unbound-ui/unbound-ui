@@ -52,7 +52,11 @@ impl PathPickerOverlayLayer {
             } => 1,
             Self::Overlay {
                 kind:
-                    OverlayKind::Popover | OverlayKind::Menu | OverlayKind::Tooltip | OverlayKind::Toast,
+                    OverlayKind::Popover
+                    | OverlayKind::Menu
+                    | OverlayKind::HoverPreview
+                    | OverlayKind::Tooltip
+                    | OverlayKind::Toast,
                 ..
             } => 2,
             Self::Overlay {
