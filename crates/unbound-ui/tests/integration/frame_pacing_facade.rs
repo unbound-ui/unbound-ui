@@ -149,3 +149,36 @@ fn facade_click_syncs_frame_pacing_without_bypassing_pacer_gate() {
     );
     assert!(pacer.pending_frame());
 }
+
+#[test]
+fn app_config_default_frame_pacing_uses_unlimited_interactive_cap_and_retains_escape_hatch() {
+    let default_cfg = AppConfig::default();
+    assert_eq!(
+        default_cfg.frame_pacing.interactive_cap,
+        InteractiveFrameRateCap::Unlimited,
+        "AppConfig::default().frame_pacing must default to InteractiveFrameRateCap::Unlimited"
+    );
+
+    // 验证 notify_interactive() 作为非输入驱动场景逃生舱仍完整可用并透传至 RuntimeAppContext。
+    let adapter = FacadeAppAdapter::new(
+        default_cfg,
+        FramePacingFacadeApp {
+            updated_config: FramePacingConfig::default(),
+        },
+    );
+    let mut rt = AppRuntime::new(adapter, Vec2::new(400.0, 240.0));
+    let _ = rt.frame(0.0);
+    assert_eq!(
+        rt.context().frame_pacing_config().interactive_cap,
+        InteractiveFrameRateCap::Unlimited
+    );
+    let _ = rt.pointer_move(Vec2::new(12.0, 12.0));
+    assert!(
+        rt.context_mut().take_pending_interactive_notify(),
+        "notify_interactive() must propagate to RuntimeAppContext"
+    );
+    assert_eq!(
+        rt.context().frame_pacing_config().interactive_cap,
+        InteractiveFrameRateCap::Unlimited
+    );
+}

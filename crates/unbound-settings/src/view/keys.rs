@@ -462,11 +462,11 @@ pub const BASE_FRAME_RATE_CAP_PRESETS: [FrameRateCap; 9] = [
 ];
 /// 主动交互低延迟频率上限预设档位（ADR-0136）。
 pub const INTERACTIVE_FRAME_RATE_CAP_PRESETS: [InteractiveFrameRateCap; 5] = [
+    InteractiveFrameRateCap::Unlimited,
     InteractiveFrameRateCap::FollowInputWithCap(120),
     InteractiveFrameRateCap::FollowInputWithCap(240),
     InteractiveFrameRateCap::FollowInputWithCap(360),
     InteractiveFrameRateCap::MatchDisplay,
-    InteractiveFrameRateCap::Unlimited,
 ];
 /// 呈现同步模式预设档位（ADR-0136）。
 pub const PRESENT_SYNC_MODE_PRESETS: [PresentSyncMode; 3] = [

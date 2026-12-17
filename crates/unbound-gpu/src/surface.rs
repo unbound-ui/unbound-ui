@@ -4,8 +4,8 @@
 //! 可在 CI 上运行。本模块在此基础上补充窗口化能力：[`Surface`] 持有 `VkSurfaceKHR`
 //! 与交换链，[`Swapchain::acquire`] 向调用方返回可绘制的颜色图像视图。
 //!
-//! 呈现模式遵循 [`crate::swapchain`] 中的策略：配合 `VK_EXT_present_mode_fifo_latest_ready`，
-//! FIFO-latest-ready 模式在保持垂直同步的同时呈现最新完成的图像，将输入延迟从三帧降至一帧。
+//! 呈现模式遵循 [`crate::swapchain`] 中的策略：`Auto` 全平台优先选用真无撕裂且非阻塞的
+//! `VK_PRESENT_MODE_MAILBOX_KHR` 并保障三缓冲，不支持时按平台无撕裂边界回退。
 //!
 //! 窗口缩放时，拖拽过程中的几帧会处于过期状态，`vkAcquireNextImageKHR` 与
 //! `vkQueuePresentKHR` 均会返回 `VK_ERROR_OUT_OF_DATE_KHR`。这并非错误——而是驱动请求
@@ -546,27 +546,80 @@ pub(crate) const fn resolve_swapchain_image_usage(
     }
 }
 
+/// 判定当前平台与表面模式在 [`PresentSyncMode::Auto`] 下是否允许回退至
+/// `VK_PRESENT_MODE_IMMEDIATE_KHR`。
+///
+/// 仅 Windows 窗口化（非独占全屏）经 DWM 桌面合成器出屏天然无撕裂，允许在表面不支持
+/// `MAILBOX_KHR` 时回退 `IMMEDIATE_KHR`；Linux Wayland / X11 及独占全屏必须返回 `false`
+/// 以守住 `Auto` 无撕裂边界（ADR-0136）。
+#[must_use]
+pub(crate) const fn auto_allows_immediate_fallback(exclusive_fullscreen: bool) -> bool {
+    cfg!(windows) && !exclusive_fullscreen
+}
+
 /// 将策略模式映射为表面实际支持的 Vulkan 呈现模式。
 ///
-/// - `Auto`（`FifoLatestReady` / `Mailbox`）：按 `FifoLatestReady → Mailbox → Fifo` 回退；
+/// - `Auto`（`Mailbox` / `FifoLatestReady`）：全平台优先 `VK_PRESENT_MODE_MAILBOX_KHR`；
+///   不支持时，若 `allow_auto_immediate` 为 `true`（仅 Windows 窗口化非独占全屏），
+///   按 `IMMEDIATE_KHR → FIFO_LATEST_READY_EXT → FIFO_KHR` 回退；否则（Linux Wayland / X11
+///   及独占全屏）跳过 `IMMEDIATE_KHR`，按 `FIFO_LATEST_READY_EXT → FIFO_KHR` 回退；
 /// - `StrictVSync`（`Fifo`）：强制 `VK_PRESENT_MODE_FIFO_KHR`；
-/// - `LowLatencyTearing`（`Immediate`）：按 `Immediate → Mailbox → Fifo` 回退。
+/// - `LowLatencyTearing`（`Immediate`）：按 `IMMEDIATE_KHR → MAILBOX_KHR → FIFO_KHR` 回退。
 pub(crate) fn resolve_present_mode(
     mode: PresentMode,
     supports_latest_ready: bool,
     supports_mailbox: bool,
     supports_immediate: bool,
+    allow_auto_immediate: bool,
 ) -> vk::PresentModeKHR {
     match mode {
-        PresentMode::FifoLatestReady if supports_latest_ready => PRESENT_MODE_FIFO_LATEST_READY,
-        PresentMode::FifoLatestReady if supports_mailbox => vk::PresentModeKHR::MAILBOX,
-        PresentMode::Mailbox if supports_mailbox => vk::PresentModeKHR::MAILBOX,
-        PresentMode::FifoLatestReady | PresentMode::Mailbox | PresentMode::Fifo => {
-            vk::PresentModeKHR::FIFO
+        PresentMode::Mailbox | PresentMode::FifoLatestReady => {
+            if supports_mailbox {
+                vk::PresentModeKHR::MAILBOX
+            } else if allow_auto_immediate && supports_immediate {
+                vk::PresentModeKHR::IMMEDIATE
+            } else if supports_latest_ready {
+                PRESENT_MODE_FIFO_LATEST_READY
+            } else {
+                vk::PresentModeKHR::FIFO
+            }
         }
-        PresentMode::Immediate if supports_immediate => vk::PresentModeKHR::IMMEDIATE,
-        PresentMode::Immediate if supports_mailbox => vk::PresentModeKHR::MAILBOX,
-        PresentMode::Immediate => vk::PresentModeKHR::FIFO,
+        PresentMode::Fifo => vk::PresentModeKHR::FIFO,
+        PresentMode::Immediate => {
+            if supports_immediate {
+                vk::PresentModeKHR::IMMEDIATE
+            } else if supports_mailbox {
+                vk::PresentModeKHR::MAILBOX
+            } else {
+                vk::PresentModeKHR::FIFO
+            }
+        }
+    }
+}
+
+/// 计算交换链请求的图像数量，并在驱动声明上限时执行合法钳制。
+///
+/// 实际选用 `VK_PRESENT_MODE_MAILBOX_KHR` 时强制至少三缓冲（`(min_image_count + 1).max(3)`），
+/// 保障 1 张扫描输出 + 1 张等待替换槽 + 1 张正在渲染，避免 `vkAcquireNextImageKHR` 被阻塞；
+/// 其余呈现模式维持 `(min_image_count + 1).max(2)`。
+/// Vulkan 规范中 `max_image_count == 0` 表示无上限，仅在 `max_image_count > 0` 时钳制不超过上限。
+#[must_use]
+pub(crate) const fn resolve_swapchain_image_count(
+    present_mode: vk::PresentModeKHR,
+    min_image_count: u32,
+    max_image_count: u32,
+) -> u32 {
+    let floor = if matches!(present_mode, vk::PresentModeKHR::MAILBOX) {
+        3
+    } else {
+        2
+    };
+    let desired = min_image_count.saturating_add(1);
+    let image_count = if desired > floor { desired } else { floor };
+    if max_image_count > 0 && image_count > max_image_count {
+        max_image_count
+    } else {
+        image_count
     }
 }
 
@@ -860,11 +913,14 @@ impl Swapchain {
         let supports_mailbox = modes.contains(&vk::PresentModeKHR::MAILBOX);
         let supports_immediate = modes.contains(&vk::PresentModeKHR::IMMEDIATE);
 
+        // 当前窗口化交换链处于非独占全屏模式，仅 Windows DWM 窗口化允许 Auto 回退 Immediate。
+        let allow_auto_immediate = auto_allows_immediate_fallback(false);
         let present_mode = resolve_present_mode(
             config.mode,
             supports_latest_ready,
             supports_mailbox,
             supports_immediate,
+            allow_auto_immediate,
         );
         // 仅请求表面实际支持的呈现模式。
         let present_mode = if modes.contains(&present_mode) {
@@ -891,13 +947,11 @@ impl Swapchain {
             height,
         );
 
-        let image_count = (capabilities.min_image_count + 1).max(2);
-        // Vulkan 规范中 `max_image_count == 0` 表示无上限，不能直接 `min(0)`。
-        let image_count = if capabilities.max_image_count > 0 {
-            image_count.min(capabilities.max_image_count)
-        } else {
-            image_count
-        };
+        let image_count = resolve_swapchain_image_count(
+            present_mode,
+            capabilities.min_image_count,
+            capabilities.max_image_count,
+        );
 
         let queue_family_index = gpu.families.graphics;
         let queue_family_indices = [queue_family_index];
@@ -1690,53 +1744,85 @@ mod tests {
     }
 
     /// 最低延迟呈现模式拥有独立扩展与枚举值：`1000111000` 是
-    /// `VK_PRESENT_MODE_SHARED_DEMAND_REFRESH_KHR`，并非 latest-ready 模式。
+    /// `VK_PRESENT_MODE_SHARED_DEMAND_REFRESH_KHR`，并非 latest-ready 模式；
+    /// 且 `Auto` 全平台优先 `MAILBOX_KHR`，仅在缺失 `MAILBOX_KHR` 时按平台无撕裂边界回退。
     #[test]
     fn fifo_latest_ready_maps_to_the_extension_present_mode() {
+        // 表面支持 MAILBOX 时，Auto（无论请求 Mailbox 还是旧入口 FifoLatestReady）始终优先 MAILBOX。
         assert_eq!(
-            resolve_present_mode(PresentMode::FifoLatestReady, true, true, true).as_raw(),
+            resolve_present_mode(PresentMode::Mailbox, true, true, true, false),
+            vk::PresentModeKHR::MAILBOX
+        );
+        assert_eq!(
+            resolve_present_mode(PresentMode::Mailbox, true, true, true, true),
+            vk::PresentModeKHR::MAILBOX
+        );
+        assert_eq!(
+            resolve_present_mode(PresentMode::FifoLatestReady, true, true, true, false),
+            vk::PresentModeKHR::MAILBOX
+        );
+
+        // 表面缺失 MAILBOX 且不允许 Auto 回退 Immediate（Linux / 独占全屏）：
+        // 命中 `VK_PRESENT_MODE_FIFO_LATEST_READY_EXT`（1000361000，绝非 1000111000）。
+        let latest_ready_vk = resolve_present_mode(PresentMode::Mailbox, true, false, true, false);
+        assert_eq!(
+            latest_ready_vk.as_raw(),
             1_000_361_000,
             "VK_PRESENT_MODE_FIFO_LATEST_READY_EXT"
         );
         assert_ne!(
-            resolve_present_mode(PresentMode::FifoLatestReady, true, true, true),
+            latest_ready_vk,
             vk::PresentModeKHR::from_raw(1_000_111_000),
             "1000111000 is VK_PRESENT_MODE_SHARED_DEMAND_REFRESH_KHR"
         );
 
-        // Auto：FifoLatestReady → Mailbox → Fifo。
+        // Windows 窗口化（allow_auto_immediate = true）缺失 MAILBOX 时：
+        // Immediate -> FifoLatestReady -> Fifo。
         assert_eq!(
-            resolve_present_mode(PresentMode::FifoLatestReady, false, true, true),
-            vk::PresentModeKHR::MAILBOX
-        );
-        assert_eq!(
-            resolve_present_mode(PresentMode::FifoLatestReady, false, false, true),
-            vk::PresentModeKHR::FIFO
-        );
-        assert_eq!(
-            resolve_present_mode(PresentMode::Mailbox, false, true, true),
-            vk::PresentModeKHR::MAILBOX
-        );
-        assert_eq!(
-            resolve_present_mode(PresentMode::Mailbox, false, false, true),
-            vk::PresentModeKHR::FIFO
-        );
-        // StrictVSync：始终强制 FIFO。
-        assert_eq!(
-            resolve_present_mode(PresentMode::Fifo, true, true, true),
-            vk::PresentModeKHR::FIFO
-        );
-        // LowLatencyTearing：Immediate → Mailbox → Fifo。
-        assert_eq!(
-            resolve_present_mode(PresentMode::Immediate, true, true, true),
+            resolve_present_mode(PresentMode::Mailbox, true, false, true, true),
             vk::PresentModeKHR::IMMEDIATE
         );
         assert_eq!(
-            resolve_present_mode(PresentMode::Immediate, true, true, false),
+            resolve_present_mode(PresentMode::Mailbox, true, false, false, true),
+            PRESENT_MODE_FIFO_LATEST_READY
+        );
+        assert_eq!(
+            resolve_present_mode(PresentMode::Mailbox, false, false, false, true),
+            vk::PresentModeKHR::FIFO
+        );
+
+        // Linux Wayland / X11 与独占全屏（allow_auto_immediate = false）缺失 MAILBOX 时：
+        // 严格跳过 Immediate，按 FifoLatestReady -> Fifo 回退。
+        assert_eq!(
+            resolve_present_mode(PresentMode::Mailbox, false, false, true, false),
+            vk::PresentModeKHR::FIFO
+        );
+        assert_eq!(
+            resolve_present_mode(PresentMode::FifoLatestReady, false, false, true, false),
+            vk::PresentModeKHR::FIFO
+        );
+
+        // StrictVSync：始终强制 FIFO。
+        assert_eq!(
+            resolve_present_mode(PresentMode::Fifo, true, true, true, true),
+            vk::PresentModeKHR::FIFO
+        );
+        assert_eq!(
+            resolve_present_mode(PresentMode::Fifo, true, true, true, false),
+            vk::PresentModeKHR::FIFO
+        );
+
+        // LowLatencyTearing：Immediate → Mailbox → Fifo（不受 allow_auto_immediate 影响）。
+        assert_eq!(
+            resolve_present_mode(PresentMode::Immediate, true, true, true, false),
+            vk::PresentModeKHR::IMMEDIATE
+        );
+        assert_eq!(
+            resolve_present_mode(PresentMode::Immediate, true, true, false, false),
             vk::PresentModeKHR::MAILBOX
         );
         assert_eq!(
-            resolve_present_mode(PresentMode::Immediate, true, false, false),
+            resolve_present_mode(PresentMode::Immediate, true, false, false, true),
             vk::PresentModeKHR::FIFO
         );
 
@@ -1759,44 +1845,120 @@ mod tests {
         );
     }
 
-    /// 穷举 `PresentSyncMode` × 表面能力（latest_ready / mailbox / immediate）全组合矩阵。
+    /// 穷举 `PresentSyncMode` × 平台无撕裂边界 × 表面能力（latest_ready / mailbox / immediate）全组合矩阵。
     #[test]
     fn present_sync_mode_surface_resolution_matrix() {
-        for latest in [false, true] {
-            for mailbox in [false, true] {
-                for immediate in [false, true] {
-                    // Auto: FifoLatestReady -> Mailbox -> Fifo
-                    let auto_req = PresentMode::choose_for_sync(PresentSyncMode::Auto, latest);
-                    let auto_vk = resolve_present_mode(auto_req, latest, mailbox, immediate);
-                    let expected_auto = if latest {
-                        PRESENT_MODE_FIFO_LATEST_READY
-                    } else if mailbox {
-                        vk::PresentModeKHR::MAILBOX
-                    } else {
-                        vk::PresentModeKHR::FIFO
-                    };
-                    assert_eq!(auto_vk, expected_auto);
+        // 平台默认策略边界：独占全屏在任何平台均禁止 Auto 回退 Immediate；窗口化仅 Windows 允许。
+        assert!(!auto_allows_immediate_fallback(true));
+        assert_eq!(auto_allows_immediate_fallback(false), cfg!(windows));
 
-                    // StrictVSync: 始终强制 FIFO
-                    let strict_req =
-                        PresentMode::choose_for_sync(PresentSyncMode::StrictVSync, latest);
-                    let strict_vk = resolve_present_mode(strict_req, latest, mailbox, immediate);
-                    assert_eq!(strict_vk, vk::PresentModeKHR::FIFO);
+        for allow_auto_immediate in [false, true] {
+            for latest in [false, true] {
+                for mailbox in [false, true] {
+                    for immediate in [false, true] {
+                        // Auto: 全平台优先 Mailbox；不支持时 Windows 窗口化回退 Immediate -> FifoLatestReady -> Fifo，
+                        // Linux / 独占全屏跳过 Immediate 回退 FifoLatestReady -> Fifo。
+                        let auto_req = PresentMode::choose_for_sync(PresentSyncMode::Auto, latest);
+                        assert_eq!(auto_req, PresentMode::Mailbox);
+                        let auto_vk = resolve_present_mode(
+                            auto_req,
+                            latest,
+                            mailbox,
+                            immediate,
+                            allow_auto_immediate,
+                        );
+                        let expected_auto = if mailbox {
+                            vk::PresentModeKHR::MAILBOX
+                        } else if allow_auto_immediate && immediate {
+                            vk::PresentModeKHR::IMMEDIATE
+                        } else if latest {
+                            PRESENT_MODE_FIFO_LATEST_READY
+                        } else {
+                            vk::PresentModeKHR::FIFO
+                        };
+                        assert_eq!(
+                            auto_vk, expected_auto,
+                            "Auto mismatch for allow_auto_immediate={allow_auto_immediate}, latest={latest}, mailbox={mailbox}, immediate={immediate}"
+                        );
 
-                    // LowLatencyTearing: Immediate -> Mailbox -> Fifo
-                    let tearing_req =
-                        PresentMode::choose_for_sync(PresentSyncMode::LowLatencyTearing, latest);
-                    let tearing_vk = resolve_present_mode(tearing_req, latest, mailbox, immediate);
-                    let expected_tearing = if immediate {
-                        vk::PresentModeKHR::IMMEDIATE
-                    } else if mailbox {
-                        vk::PresentModeKHR::MAILBOX
-                    } else {
-                        vk::PresentModeKHR::FIFO
-                    };
-                    assert_eq!(tearing_vk, expected_tearing);
+                        // StrictVSync: 始终强制 FIFO
+                        let strict_req =
+                            PresentMode::choose_for_sync(PresentSyncMode::StrictVSync, latest);
+                        let strict_vk = resolve_present_mode(
+                            strict_req,
+                            latest,
+                            mailbox,
+                            immediate,
+                            allow_auto_immediate,
+                        );
+                        assert_eq!(strict_vk, vk::PresentModeKHR::FIFO);
+
+                        // LowLatencyTearing: Immediate -> Mailbox -> Fifo
+                        let tearing_req = PresentMode::choose_for_sync(
+                            PresentSyncMode::LowLatencyTearing,
+                            latest,
+                        );
+                        let tearing_vk = resolve_present_mode(
+                            tearing_req,
+                            latest,
+                            mailbox,
+                            immediate,
+                            allow_auto_immediate,
+                        );
+                        let expected_tearing = if immediate {
+                            vk::PresentModeKHR::IMMEDIATE
+                        } else if mailbox {
+                            vk::PresentModeKHR::MAILBOX
+                        } else {
+                            vk::PresentModeKHR::FIFO
+                        };
+                        assert_eq!(tearing_vk, expected_tearing);
+                    }
                 }
             }
+        }
+    }
+
+    /// 实际选用 `MAILBOX_KHR` 时强制保障至少三缓冲，并在 `max_image_count > 0` 时严格遵守驱动上限。
+    #[test]
+    fn mailbox_swapchain_image_count_enforces_triple_buffering_within_surface_bounds() {
+        // MAILBOX + 无上限（max_image_count == 0）：至少三缓冲。
+        assert_eq!(
+            resolve_swapchain_image_count(vk::PresentModeKHR::MAILBOX, 1, 0),
+            3
+        );
+        assert_eq!(
+            resolve_swapchain_image_count(vk::PresentModeKHR::MAILBOX, 2, 0),
+            3
+        );
+        assert_eq!(
+            resolve_swapchain_image_count(vk::PresentModeKHR::MAILBOX, 3, 0),
+            4
+        );
+
+        // MAILBOX + 驱动声明上限（max_image_count > 0）：严格钳制，不违反 Vulkan 规范。
+        assert_eq!(
+            resolve_swapchain_image_count(vk::PresentModeKHR::MAILBOX, 1, 2),
+            2
+        );
+        assert_eq!(
+            resolve_swapchain_image_count(vk::PresentModeKHR::MAILBOX, 2, 3),
+            3
+        );
+        assert_eq!(
+            resolve_swapchain_image_count(vk::PresentModeKHR::MAILBOX, 3, 3),
+            3
+        );
+
+        // 非 MAILBOX 模式维持 `(min_image_count + 1).max(2)` 并受 `max_image_count` 钳制。
+        for mode in [
+            vk::PresentModeKHR::FIFO,
+            vk::PresentModeKHR::IMMEDIATE,
+            PRESENT_MODE_FIFO_LATEST_READY,
+        ] {
+            assert_eq!(resolve_swapchain_image_count(mode, 1, 0), 2);
+            assert_eq!(resolve_swapchain_image_count(mode, 2, 0), 3);
+            assert_eq!(resolve_swapchain_image_count(mode, 2, 2), 2);
         }
     }
 
@@ -1998,7 +2160,7 @@ mod tests {
     fn swapchain_recreate_retires_the_old_handle_cleanly() {
         // 呈现模式与尺寸是决定驱动是否接受新交换链的两个核心决策。
         assert_eq!(
-            resolve_present_mode(PresentMode::FifoLatestReady, false, false, false),
+            resolve_present_mode(PresentMode::FifoLatestReady, false, false, false, false),
             vk::PresentModeKHR::FIFO
         );
         let extent = resolve_extent((1280, 720), (0, 0), (u32::MAX, u32::MAX), 640, 360);

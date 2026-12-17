@@ -137,9 +137,22 @@ fn frame_pacing_state_reduction_sanitization_serde_reset_and_context_sync() {
         b.network.timeout_secs = 42;
     });
     assert!(DEFAULT_EXPANDED_SECTIONS.contains(&"display.frame_pacing"));
+    let default_pacing = store_frame_pacing_config(&store);
+    assert_eq!(default_pacing, FramePacingConfig::default());
     assert_eq!(
-        store_frame_pacing_config(&store),
-        FramePacingConfig::default()
+        default_pacing.interactive_cap,
+        InteractiveFrameRateCap::Unlimited
+    );
+    assert_eq!(MAX_FRAME_PACING_FPS_CAP, 1000);
+    assert_eq!(
+        INTERACTIVE_FRAME_RATE_CAP_PRESETS,
+        [
+            InteractiveFrameRateCap::Unlimited,
+            InteractiveFrameRateCap::FollowInputWithCap(120),
+            InteractiveFrameRateCap::FollowInputWithCap(240),
+            InteractiveFrameRateCap::FollowInputWithCap(360),
+            InteractiveFrameRateCap::MatchDisplay,
+        ]
     );
 
     // 1. 合法配置归约并同步至 AppContext。
@@ -190,6 +203,53 @@ fn frame_pacing_state_reduction_sanitization_serde_reset_and_context_sync() {
     assert_eq!(
         store_frame_pacing_config(&legacy_store),
         FramePacingConfig::default()
+    );
+    assert_eq!(
+        store_frame_pacing_config(&legacy_store).interactive_cap,
+        InteractiveFrameRateCap::Unlimited
+    );
+
+    // 2b. 旧版显式保存的 FollowInputWithCap(240) 保持向后兼容，不被静默覆写。
+    let legacy_explicit_240 = SettingsStore::from_json_value_with_migrations(
+        serde_json::json!({
+            "schema_version": unbound_settings_core::CURRENT_SCHEMA_VERSION,
+            "display": {
+                "frame_pacing": {
+                    "base_cap": { "kind": "match_display" },
+                    "low_latency_interaction": true,
+                    "interactive_cap": { "kind": "follow_input_with_cap", "fps": 240 },
+                    "present_sync_mode": "auto"
+                }
+            }
+        }),
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .expect("legacy explicit 240 interactive_cap JSON")
+    .store;
+    assert_eq!(
+        store_frame_pacing_config(&legacy_explicit_240).interactive_cap,
+        InteractiveFrameRateCap::FollowInputWithCap(240)
+    );
+
+    // 2c. 仅包含部分字段的 frame_pacing JSON 缺省 interactive_cap 时默认落 Unlimited。
+    let partial_frame_pacing = SettingsStore::from_json_value_with_migrations(
+        serde_json::json!({
+            "schema_version": unbound_settings_core::CURRENT_SCHEMA_VERSION,
+            "display": {
+                "frame_pacing": {
+                    "base_cap": { "kind": "fixed", "fps": 120 }
+                }
+            }
+        }),
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .expect("partial frame_pacing JSON missing interactive_cap")
+    .store;
+    let partial_cfg = store_frame_pacing_config(&partial_frame_pacing);
+    assert_eq!(partial_cfg.base_cap, FrameRateCap::Fixed(120));
+    assert_eq!(
+        partial_cfg.interactive_cap,
+        InteractiveFrameRateCap::Unlimited
     );
 
     // 3. 极端非法值边界钳制。
@@ -364,6 +424,16 @@ fn frame_pacing_bilingual_search_and_five_locale_strings() {
             "display.frame_pacing.low_latency_interaction",
         ),
         (
+            "无上限",
+            Locale::ZhCn,
+            "display.frame_pacing.low_latency_interaction",
+        ),
+        (
+            "unlimited",
+            Locale::EnUs,
+            "display.frame_pacing.low_latency_interaction",
+        ),
+        (
             "严格 VSync",
             Locale::ZhCn,
             "display.frame_pacing.present_sync",
@@ -418,12 +488,12 @@ fn frame_pacing_bilingual_search_and_five_locale_strings() {
 fn frame_pacing_headless_view_renders_telemetry_and_strict_vsync_notice() {
     let telemetry = FramePacingTelemetry {
         display_refresh_hz: 144.0,
-        effective_cap_hz: Some(240.0),
+        effective_cap_hz: None,
         throttle_state: RenderThrottleState::Active,
         present_sync_mode: PresentSyncMode::Auto,
-        actual_present_mode: Some(PresentMode::FifoLatestReady),
+        actual_present_mode: Some(PresentMode::Mailbox),
         interactive_boost_active: true,
-        measured_present_fps: 143.8,
+        measured_present_fps: 980.5,
     };
 
     // 1. 默认 Auto 模式下展示探测 144 Hz、实际呈现模式与交互加速态，且不出现 StrictVSync 钳制横幅。
@@ -436,12 +506,16 @@ fn frame_pacing_headless_view_renders_telemetry_and_strict_vsync_notice() {
         "must render detected 144 Hz refresh rate, got:\n{joined_auto}"
     );
     assert!(
-        joined_auto.contains("FifoLatestReady"),
+        joined_auto.contains("Mailbox"),
         "must render actual present mode, got:\n{joined_auto}"
     );
     assert!(
-        joined_auto.contains("143.8 FPS"),
+        joined_auto.contains("980.5 FPS"),
         "must render measured present FPS, got:\n{joined_auto}"
+    );
+    assert!(
+        joined_auto.contains("无上限"),
+        "must render Unlimited effective cap, got:\n{joined_auto}"
     );
     assert!(
         joined_auto.contains("交互加速中"),

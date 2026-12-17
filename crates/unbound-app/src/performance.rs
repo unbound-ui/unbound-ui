@@ -320,7 +320,7 @@ impl RecordingSession {
             let avg_interval =
                 active_intervals.iter().copied().sum::<f32>() / active_intervals.len() as f32;
             let avg_fps = if avg_interval > 0.05 {
-                (1000.0 / avg_interval).min(2000.0)
+                (1000.0 / avg_interval).min(8000.0)
             } else {
                 0.0
             };
@@ -329,7 +329,7 @@ impl RecordingSession {
                 .saturating_sub(1)
                 .min(active_intervals.len() - 1);
             let worst_interval = active_intervals[low_idx].max(0.1);
-            let fps_1_low = (1000.0 / worst_interval).min(2000.0);
+            let fps_1_low = (1000.0 / worst_interval).min(8000.0);
             (avg_fps, fps_1_low)
         };
 
@@ -877,7 +877,7 @@ impl PerformanceCollector {
             self.smoothed_work_ms += (work_ms - self.smoothed_work_ms) * alpha;
         }
         if !is_idle_wake && interval_ms > 0.05 {
-            let instant_fps = (1000.0 / interval_ms).min(2000.0);
+            let instant_fps = (1000.0 / interval_ms).min(8000.0);
             if self.smoothed_fps <= 0.0 {
                 self.smoothed_fps = instant_fps;
             } else {
@@ -954,7 +954,7 @@ impl PerformanceCollector {
                 .saturating_sub(1)
                 .min(active_intervals.len() - 1);
             let worst_interval = active_intervals[low_idx].max(0.1);
-            (1000.0 / worst_interval).min(2000.0)
+            (1000.0 / worst_interval).min(8000.0)
         };
 
         (avg, p95, fps_1_low)

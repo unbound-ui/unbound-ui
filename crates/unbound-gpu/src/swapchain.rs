@@ -8,10 +8,10 @@
 //! 确保已销毁的交换链在仍在扫描输出时不被复用，并允许指定交换链尺寸与窗口不匹配时的
 //! 缩放方式。
 //!
-//! 在保留垂直同步的同时呈现最新完成图像的 `VK_PRESENT_MODE_FIFO_LATEST_READY_EXT`
-//! 模式来自另一扩展 `VK_EXT_present_mode_fifo_latest_ready`（已晋升为
-//! `VK_KHR_present_mode_fifo_latest_ready`）。此处策略仅表达*偏好*；
-//! 实际 Vulkan 模式在 [`crate::surface`] 中结合驱动真实能力解析。
+//! 默认 `Auto` 策略全平台优先请求真无撕裂且非阻塞的 `VK_PRESENT_MODE_MAILBOX_KHR`；
+//! `VK_PRESENT_MODE_FIFO_LATEST_READY_EXT`（来自 `VK_EXT/KHR_present_mode_fifo_latest_ready`）
+//! 作为缺失 `MAILBOX` 时的次级无撕裂回退。此处策略仅表达*偏好*；
+//! 实际 Vulkan 模式在 [`crate::surface`] 中结合平台无撕裂边界与驱动真实能力解析。
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
@@ -25,7 +25,9 @@ pub const REQUIRED_SWAPCHAIN_EXTENSIONS: [&str; 2] =
 /// 以及运行期切换同步模式时是否需要重建交换链。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PresentSyncMode {
-    /// 自动模式（默认）：按 `FifoLatestReady → Mailbox → Fifo` 解析，无撕裂、不阻塞提交，
+    /// 自动模式（默认）：全平台优先 `Mailbox`（真无撕裂且不阻塞提交）；不支持时
+    /// Windows 窗口化（非独占全屏）回退 `Immediate → FifoLatestReady → Fifo`，
+    /// Linux Wayland / X11 与独占全屏跳过 `Immediate` 回退 `FifoLatestReady → Fifo`；
     /// 常规与交互帧率预算切换零交换链重建，帧率上限由上层 CPU 节拍器守住。
     #[default]
     Auto,
@@ -138,24 +140,18 @@ pub enum PresentMode {
 impl PresentMode {
     /// 根据呈现同步策略与设备低延迟扩展候选能力选择请求的呈现模式。
     ///
-    /// - [`PresentSyncMode::Auto`]：支持 `FifoLatestReady` 候选扩展时优先 `FifoLatestReady`，
-    ///   否则选 `Mailbox`，表面不支持时由 [`crate::surface`] 安全回退至 `Fifo`。
+    /// - [`PresentSyncMode::Auto`]：全平台统一优先选择 `Mailbox`（不被 `FifoLatestReady` 压过），
+    ///   表面不支持时由 [`crate::surface`] 按平台无撕裂边界执行回退。
     /// - [`PresentSyncMode::StrictVSync`]：强制选择 `Fifo`。
     /// - [`PresentSyncMode::LowLatencyTearing`]：优先选择 `Immediate`，表面不支持时由
     ///   [`crate::surface`] 回退 `Mailbox → Fifo`。
     #[must_use]
     pub const fn choose_for_sync(
         sync_mode: PresentSyncMode,
-        has_latest_ready_candidate: bool,
+        _has_latest_ready_candidate: bool,
     ) -> Self {
         match sync_mode {
-            PresentSyncMode::Auto => {
-                if has_latest_ready_candidate {
-                    Self::FifoLatestReady
-                } else {
-                    Self::Mailbox
-                }
-            }
+            PresentSyncMode::Auto => Self::Mailbox,
             PresentSyncMode::StrictVSync => Self::Fifo,
             PresentSyncMode::LowLatencyTearing => Self::Immediate,
         }
@@ -213,8 +209,9 @@ pub struct PresentConfig {
 impl PresentConfig {
     /// 根据设备实际暴露的扩展与呈现同步策略构建呈现策略。
     ///
-    /// - [`PresentSyncMode::Auto`]：沿 `FifoLatestReady → Mailbox → Fifo` 解析，保持无撕裂、
-    ///   不阻塞提交，常规与交互预算切换不触发交换链重建。
+    /// - [`PresentSyncMode::Auto`]：全平台优先 `Mailbox`（表面不支持时由 [`crate::surface`]
+    ///   在 Windows 窗口化回退 `Immediate → FifoLatestReady → Fifo`，Linux / 独占全屏回退
+    ///   `FifoLatestReady → Fifo`），保持无撕裂、不阻塞提交，常规与交互预算切换不触发交换链重建。
     /// - [`PresentSyncMode::StrictVSync`]：强制 `Fifo`，并在设备暴露 `VK_KHR_present_wait`
     ///   时开启呈现等待。
     /// - [`PresentSyncMode::LowLatencyTearing`]：优先 `Immediate`（回退 `Mailbox → Fifo`），
@@ -249,8 +246,18 @@ impl PresentConfig {
     pub fn from_capabilities(extensions: &[String], allow_tearing: bool) -> Self {
         let sync_mode = PresentSyncMode::from_allow_tearing(allow_tearing);
         let mut config = Self::from_sync_mode(extensions, sync_mode);
+        let has_maintenance1 = extensions
+            .iter()
+            .any(|name| name == "VK_EXT_swapchain_maintenance1");
+        let has_latest_ready = extensions.iter().any(|name| {
+            name == "VK_KHR_present_mode_fifo_latest_ready"
+                || name == "VK_EXT_present_mode_fifo_latest_ready"
+        });
         let has_present_wait = extensions.iter().any(|name| name == "VK_KHR_present_wait");
         // 保持既有调用方字段语义直至上层节拍器与运行器统一迁移至 `from_sync_mode`。
+        if !allow_tearing && (has_maintenance1 || has_latest_ready) {
+            config.mode = PresentMode::FifoLatestReady;
+        }
         config.wait_for_present = has_present_wait && !allow_tearing;
         config
     }
@@ -361,7 +368,7 @@ mod tests {
             "VK_KHR_present_wait",
         ]);
 
-        // Auto：有 latest-ready 候选扩展优先 FifoLatestReady，否则 Mailbox；始终不阻塞提交。
+        // Auto：全平台始终优先 Mailbox（真无撕裂且不阻塞提交），不被 FifoLatestReady 压过；始终不阻塞提交。
         let auto_bare = PresentConfig::from_sync_mode(&bare, PresentSyncMode::Auto);
         assert_eq!(auto_bare.sync_mode, PresentSyncMode::Auto);
         assert_eq!(auto_bare.mode, PresentMode::Mailbox);
@@ -369,20 +376,20 @@ mod tests {
         assert!(!auto_bare.present_fence);
 
         let auto_maint = PresentConfig::from_sync_mode(&with_maint, PresentSyncMode::Auto);
-        assert_eq!(auto_maint.mode, PresentMode::FifoLatestReady);
+        assert_eq!(auto_maint.mode, PresentMode::Mailbox);
         assert!(!auto_maint.wait_for_present);
         assert!(auto_maint.present_fence);
 
         let auto_ext = PresentConfig::from_sync_mode(&with_ext_latest, PresentSyncMode::Auto);
-        assert_eq!(auto_ext.mode, PresentMode::FifoLatestReady);
+        assert_eq!(auto_ext.mode, PresentMode::Mailbox);
         assert!(!auto_ext.wait_for_present);
 
         let auto_khr = PresentConfig::from_sync_mode(&with_khr_latest, PresentSyncMode::Auto);
-        assert_eq!(auto_khr.mode, PresentMode::FifoLatestReady);
+        assert_eq!(auto_khr.mode, PresentMode::Mailbox);
         assert!(!auto_khr.wait_for_present);
 
         let auto_full = PresentConfig::from_sync_mode(&full, PresentSyncMode::Auto);
-        assert_eq!(auto_full.mode, PresentMode::FifoLatestReady);
+        assert_eq!(auto_full.mode, PresentMode::Mailbox);
         assert!(!auto_full.wait_for_present);
         assert!(auto_full.present_fence);
 
@@ -509,6 +516,15 @@ mod tests {
     fn tearing_is_only_used_when_allowed() {
         assert_eq!(PresentMode::choose(false, true), PresentMode::Immediate);
         assert_eq!(PresentMode::choose(false, false), PresentMode::Mailbox);
+        assert_eq!(PresentMode::choose(true, false), PresentMode::Mailbox);
+        assert_eq!(
+            PresentMode::choose_for_sync(PresentSyncMode::Auto, true),
+            PresentMode::Mailbox
+        );
+        assert_eq!(
+            PresentMode::choose_for_sync(PresentSyncMode::Auto, false),
+            PresentMode::Mailbox
+        );
     }
 
     #[test]

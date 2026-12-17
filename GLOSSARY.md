@@ -301,11 +301,11 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 *避免使用*：无条件后台降帧
 
 **双预算帧率节拍（Dual-Budget Frame Pacing）**：
-`FramePacer` 实行的两套正交帧率预算机制（详见 ADR-0136）：常规渲染与连续动画遵循 `Base Cap`（默认 `FrameRateCap::MatchDisplay`，对齐窗口所在显示器刷新率），主动交互期间在短尾窗口内叠加 `Interactive Cap`（默认 `FollowInputWithCap(240)`）且保证有效交互上限永不低于常规上限，兼顾低功耗与跟手度。
+`FramePacer` 实行的两套正交帧率预算机制（详见 ADR-0136）：常规渲染与连续动画遵循 `Base Cap`（默认 `FrameRateCap::MatchDisplay`，对齐窗口所在显示器刷新率），主动交互期间在短尾窗口内叠加 `Interactive Cap`（默认 `InteractiveFrameRateCap::Unlimited`，同时保留 `FollowInputWithCap(u32)` 与 `MatchDisplay` 档位供节能用户自选）且保证有效交互上限永不低于常规上限，兼顾低功耗与高回报率外设跟手度。
 *避免使用*：单上限硬锁帧、全局 60 FPS 写死
 
 **主动交互低延迟窗口（Interactive Boost Window）**：
-仅在按键按下拖拽、指针捕获期间移动、滚轮/缩放手势、鼠标点击与键盘按键首帧，以及应用显式调用 `AppContext::notify_interactive()` 时开启的短尾高刷窗口（默认 `150 ms` 衰减回落 `Base Cap`）；普通无按键悬停（hover `CursorMoved`）绝不触发该窗口，防止高回报率鼠标空晃拉高功耗。
+由框架层自动识别真实用户输入开启的短尾高刷窗口（默认 `150 ms` 衰减回落 `Base Cap`）：平台层自动覆盖 `MouseInput`、`MouseWheel`、拖拽/指针捕获期间 `CursorMoved`、`PointerRaw`、含长按重复（`repeat == true`）的 `KeyInput`、`Ime` 与 `FileHover` / `FileDrop`；无按键悬停仅在 `runtime.pointer_move()` 产生非空脏标（命中目标/悬停态/光标/悬停光效变化）时由运行时自动升级触发，空白区空晃零标脏绝不重绘、绝不触发该窗口；`AppContext::notify_interactive()` 保留为无 OS 输入驱动的合成惯性帧低频逃生口。
 *避免使用*：悬停加速、鼠标移动即满帧
 
 **跨帧输入合并（Cross-Frame Input Coalescing）**：
@@ -313,7 +313,7 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 *避免使用*：丢弃多余鼠标事件、无门控立即重绘
 
 **呈现同步模式（PresentSyncMode）**：
-面向交换链与呈现管线的三档同步策略：`Auto`（默认，`FifoLatestReady → Mailbox → Fifo`，无撕裂且常规/交互预算切换零 Swapchain 重建）、`StrictVSync`（强制 `VK_PRESENT_MODE_FIFO_KHR` 并在支持时启用 `VK_KHR_present_wait`，由硬件 VSync 钳制有效帧率不超过显示器刷新率）与 `LowLatencyTearing`（优先 `VK_PRESENT_MODE_IMMEDIATE_KHR`，显式允许撕裂以换取极致低延迟）。
+面向交换链与呈现管线的三档同步策略：`Auto`（默认，全平台优先 `VK_PRESENT_MODE_MAILBOX_KHR` 并强制 `(min_image_count + 1).max(3)` 三缓冲；不支持 `MAILBOX_KHR` 时仅 Windows 窗口化非独占全屏回退经 DWM 合成无撕裂的 `VK_PRESENT_MODE_IMMEDIATE_KHR → FIFO_LATEST_READY_EXT → FIFO_KHR`，Linux Wayland / X11 与独占全屏严格跳过 `IMMEDIATE_KHR` 回退 `FIFO_LATEST_READY_EXT → FIFO_KHR`，且常规/交互预算切换零 Swapchain 重建）、`StrictVSync`（强制 `VK_PRESENT_MODE_FIFO_KHR` 并在支持时启用 `VK_KHR_present_wait`，由硬件 VSync 钳制有效帧率不超过显示器刷新率）与 `LowLatencyTearing`（优先 `VK_PRESENT_MODE_IMMEDIATE_KHR`，显式允许撕裂以换取极致低延迟）。
 *避免使用*：布尔 `vsync` 开关、交互起手重建交换链
 
 **对齐显示器刷新率（`FrameRateCap::MatchDisplay`）**：

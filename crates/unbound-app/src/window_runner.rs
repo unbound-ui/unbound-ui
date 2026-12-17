@@ -3093,8 +3093,12 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             match event {
                 PlatformEvent::CursorMoved { x, y } => {
                     self.pointer = self.map_popup_pointer_to_main_logical(popup_rect, x, y);
-                    state.pacer.note_activity(Instant::now());
-                    self.runtime.pointer_move(self.pointer);
+                    let dirty = self.runtime.pointer_move(self.pointer);
+                    let _ = crate::apply_pointer_move_frame_pacing(
+                        &mut state.pacer,
+                        dirty,
+                        Instant::now(),
+                    );
                 }
                 PlatformEvent::MouseInput {
                     state: btn_state,
@@ -3319,8 +3323,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             PlatformEvent::CursorMoved { x, y } => {
                 let effective_scale = self.runtime.context().effective_scale();
                 self.pointer = Vec2::new(x as f32 / effective_scale, y as f32 / effective_scale);
-                state.pacer.note_activity(Instant::now());
-                self.runtime.pointer_move(self.pointer);
+                let dirty = self.runtime.pointer_move(self.pointer);
+                let _ =
+                    crate::apply_pointer_move_frame_pacing(&mut state.pacer, dirty, Instant::now());
             }
             PlatformEvent::MouseInput {
                 state: input_state,

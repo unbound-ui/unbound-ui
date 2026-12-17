@@ -109,13 +109,30 @@ pub(crate) const fn should_retry_swapchain_after_recreate(
 /// 单个窗口的独立运行时与渲染上下文。
 ///
 /// 底层 [`Gpu`] 与 [`AtlasSet`] 由 [`MultiWindowCoordinator`] 统一共享，
-/// 本结构体仅持有逐窗口独立的 [`AppRuntime`]、[`FramePacer`]、[`Surface`]、
-/// [`Swapchain`] 与 [`Renderer`]。
+/// 本结构体仅持有逐窗口独立的 [`AppRuntime`]、[`Surface`]、
+/// [`Swapchain`] 与 [`Renderer`] 与轻量帧节拍配置/可见性镜像；真实 [`FramePacer`] 实例由平台层
+/// `PlatformState::pacer` 作为单一真相源持有。
 pub struct WindowContext<A: Application> {
     /// 窗口独立的应用运行时。
     pub runtime: AppRuntime<A>,
-    /// 窗口独立的帧节流器（单窗口最小化/遮挡暂停不影响其余存活窗口）。
-    pub pacer: FramePacer,
+    /// 窗口帧率与节流配置（建窗前暂存配置，建窗后与平台 `state.pacer` 保持镜像）。
+    frame_pacing_config: unbound_platform::FramePacingConfig,
+    /// 窗口可见性镜像（用于无平台句柄时的挂起判定与跨窗显隐向 `state.pacer` 落地）。
+    pacer_visible: bool,
+    /// 窗口最小化态镜像（用于无平台句柄时的挂起判定）。
+    pacer_minimized: bool,
+    /// 窗口遮挡态镜像（用于无平台句柄时的挂起判定）。
+    pacer_occluded: bool,
+    /// 窗口前台聚焦态镜像（用于跨窗激活与建窗初始化向 `state.pacer` 落地）。
+    pacer_focused: bool,
+    /// 是否存在尚未同步到平台 `state.pacer` 的配置或显隐/挂起状态（含首次建窗初始化）。
+    pacer_state_dirty: bool,
+    /// 跨窗操作请求的待落地即时唤醒标记。
+    pacer_pending_immediate: bool,
+    /// 跨窗操作请求的待落地常规帧唤醒标记。
+    pacer_pending_frame: bool,
+    /// 跨窗操作记录的待落地活跃信号标记。
+    pacer_pending_activity: bool,
     /// 共享设备上的逐窗口渲染器。
     renderer: Option<Renderer>,
     /// 逐窗口 Vulkan 表面。
@@ -230,15 +247,20 @@ impl<A: Application> WindowContext<A> {
             }
             _ => config.surface_alpha,
         };
-        let initial_hz = unbound_platform::initial_refresh_hz_from_interval(config.refresh);
-        let mut pacer = FramePacer::with_config(config.frame_pacing, initial_hz);
-        pacer.set_visible(config.visible);
         runtime
             .context_mut()
             .sync_initial_frame_pacing_config(config.frame_pacing);
         Box::new(Self {
             runtime,
-            pacer,
+            frame_pacing_config: config.frame_pacing,
+            pacer_visible: config.visible,
+            pacer_minimized: false,
+            pacer_occluded: false,
+            pacer_focused: true,
+            pacer_state_dirty: true,
+            pacer_pending_immediate: false,
+            pacer_pending_frame: false,
+            pacer_pending_activity: false,
             renderer: None,
             surface: None,
             swapchain: None,
@@ -519,7 +541,122 @@ impl<A: Application> WindowContext<A> {
     }
 
     /// 判断本窗口当前是否处于最小化/遮挡暂停态，恢复可见时自动置位首帧强制刷新。
+    /// 返回当前窗口按轻量可见性/最小化/遮挡状态与节流策略是否处于暂停渲染态（`Suspended`）。
+    #[must_use]
+    pub const fn is_suspended(&self) -> bool {
+        !self.pacer_visible
+            || (self.pacer_minimized && self.frame_pacing_config.suspend_when_minimized)
+            || (self.pacer_occluded && self.frame_pacing_config.suspend_when_occluded)
+    }
+
+    /// 返回窗口当前保存的轻量帧率与节流配置快照。
+    #[must_use]
+    pub const fn frame_pacing_config(&self) -> unbound_platform::FramePacingConfig {
+        self.frame_pacing_config
+    }
+
+    /// 记录窗口可见性变更（待下次进入本窗口平台回调时同步到 `state.pacer`）。
+    pub(crate) fn set_pacer_visible(&mut self, visible: bool) {
+        self.pacer_visible = visible;
+        self.pacer_state_dirty = true;
+    }
+
+    /// 记录窗口最小化状态变更（待下次进入本窗口平台回调时同步到 `state.pacer`）。
+    pub(crate) fn set_pacer_minimized(&mut self, minimized: bool) {
+        self.pacer_minimized = minimized;
+        self.pacer_state_dirty = true;
+    }
+
+    /// 记录窗口遮挡状态变更（待下次进入本窗口平台回调时同步到 `state.pacer`）。
+    pub(crate) fn set_pacer_occluded(&mut self, occluded: bool) {
+        self.pacer_occluded = occluded;
+        self.pacer_state_dirty = true;
+    }
+
+    /// 记录窗口前台聚焦状态变更（待下次进入本窗口平台回调时同步到 `state.pacer`）。
+    pub(crate) fn set_pacer_focused(&mut self, focused: bool) {
+        self.pacer_focused = focused;
+        self.pacer_state_dirty = true;
+    }
+
+    /// 更新窗口轻量节流挂起策略（待下次进入本窗口平台回调时同步到 `state.pacer`）。
+    pub(crate) fn set_pacer_throttle_policy(
+        &mut self,
+        policy: unbound_platform::RenderThrottlePolicy,
+    ) {
+        self.frame_pacing_config.suspend_when_minimized = policy.suspend_when_minimized;
+        self.frame_pacing_config.suspend_when_occluded = policy.suspend_when_occluded;
+        self.pacer_state_dirty = true;
+    }
+
+    /// 标记跨窗或离屏路径请求的即时唤醒（在目标窗口下一次平台回调中落地到 `state.pacer`）。
+    pub(crate) fn note_pending_pacer_immediate(&mut self) {
+        self.pacer_pending_immediate = true;
+    }
+
+    /// 标记跨窗或离屏路径请求的常规帧唤醒（在目标窗口下一次平台回调中落地到 `state.pacer`）。
+    pub(crate) fn note_pending_pacer_frame(&mut self) {
+        self.pacer_pending_frame = true;
+    }
+
+    /// 标记跨窗或离屏路径记录的活跃信号（在目标窗口下一次平台回调中落地到 `state.pacer`）。
+    pub(crate) fn note_pending_pacer_activity(&mut self) {
+        self.pacer_pending_activity = true;
+    }
+
+    /// 从平台单一真相源 `state.pacer` 回写轻量配置与可见性/最小化/遮挡/聚焦镜像。
+    pub(crate) fn sync_mirror_from_platform_pacer(&mut self, pacer: &FramePacer) {
+        self.frame_pacing_config = pacer.pacing_config();
+        self.pacer_visible = pacer.is_visible();
+        self.pacer_minimized = pacer.is_minimized();
+        self.pacer_occluded = pacer.is_occluded();
+        self.pacer_focused = pacer.is_focused();
+        self.pacer_state_dirty = false;
+    }
+
+    /// 将首次建窗配置及跨窗挂起的轻量显隐/策略/唤醒意图一次性落地到平台单一真相源 `state.pacer`。
+    pub(crate) fn flush_pending_to_platform_pacer(&mut self, pacer: &mut FramePacer, now: Instant) {
+        if self.pacer_state_dirty {
+            pacer.set_pacing_config(self.frame_pacing_config);
+            pacer.set_visible(self.pacer_visible);
+            pacer.set_minimized(self.pacer_minimized);
+            pacer.set_occluded(self.pacer_occluded);
+            pacer.set_focused(self.pacer_focused);
+            self.pacer_state_dirty = false;
+        }
+        if self.pacer_pending_activity {
+            pacer.note_activity(now);
+            self.pacer_pending_activity = false;
+        }
+        if self.pacer_pending_frame {
+            pacer.request_frame(now);
+            self.pacer_pending_frame = false;
+        }
+        if self.pacer_pending_immediate {
+            pacer.request_immediate(now);
+            self.pacer_pending_immediate = false;
+        }
+    }
+
     pub fn should_skip_frame_for_throttle(&mut self) -> bool {
+        if self.is_suspended() {
+            self.was_suspended = true;
+            self.frame_dropped = true;
+            return true;
+        }
+        if self.was_suspended {
+            self.was_suspended = false;
+            self.frame_dropped = true;
+            self.swapchain_dirty = true;
+            self.runtime.invalidate();
+            // ADR 0030 & ADR 0034：Suspended 窗口恢复可见时直接吸附至目标主题终态，不补播过期动画。
+            self.snap_theme_to_current_context();
+        }
+        false
+    }
+
+    /// 结合平台单一真相源 `state.pacer` 判断当前帧是否应因节流挂起而跳过。
+    pub(crate) fn should_skip_frame_for_throttle_with_pacer(&mut self, pacer: &FramePacer) -> bool {
         let (skip, resumed) = WindowThrottleLifecycle {
             was_suspended: &mut self.was_suspended,
             frame_dropped: &mut self.frame_dropped,
@@ -529,7 +666,8 @@ impl<A: Application> WindowContext<A> {
             deferred_hide: &mut self.deferred_hide,
             runtime: &mut self.runtime,
         }
-        .should_skip_frame_for_throttle(&self.pacer);
+        .should_skip_frame_for_throttle(pacer);
+        self.sync_mirror_from_platform_pacer(pacer);
         if resumed {
             // ADR 0030 & ADR 0034：Suspended 窗口恢复可见时直接吸附至目标主题终态，不补播过期动画。
             self.snap_theme_to_current_context();
@@ -538,21 +676,11 @@ impl<A: Application> WindowContext<A> {
     }
 
     /// 处理操作系统会话锁定/切换或电源休眠/恢复事件，返回是否应立即请求重绘。
-    pub(crate) fn apply_system_session_event(&mut self, event: SystemSessionEvent) -> bool {
-        WindowThrottleLifecycle {
-            was_suspended: &mut self.was_suspended,
-            frame_dropped: &mut self.frame_dropped,
-            swapchain_dirty: &mut self.swapchain_dirty,
-            residency: &mut self.residency,
-            deferred_reveal: &mut self.deferred_reveal,
-            deferred_hide: &mut self.deferred_hide,
-            runtime: &mut self.runtime,
-        }
-        .apply_system_session_event(&mut self.pacer, event)
-    }
-
-    /// 处理窗口最小化状态切换；恢复可见时吸附主题、强制全量失效并标记交换链重建，返回是否应立即请求重绘。
-    pub(crate) fn apply_minimized_event(&mut self, minimized: bool) -> bool {
+    pub(crate) fn apply_system_session_event(
+        &mut self,
+        pacer: &mut FramePacer,
+        event: SystemSessionEvent,
+    ) -> bool {
         let needs_redraw = WindowThrottleLifecycle {
             was_suspended: &mut self.was_suspended,
             frame_dropped: &mut self.frame_dropped,
@@ -562,7 +690,28 @@ impl<A: Application> WindowContext<A> {
             deferred_hide: &mut self.deferred_hide,
             runtime: &mut self.runtime,
         }
-        .apply_minimized_event(&mut self.pacer, minimized);
+        .apply_system_session_event(pacer, event);
+        self.sync_mirror_from_platform_pacer(pacer);
+        needs_redraw
+    }
+
+    /// 处理窗口最小化状态切换；恢复可见时吸附主题、强制全量失效并标记交换链重建，返回是否应立即请求重绘。
+    pub(crate) fn apply_minimized_event(
+        &mut self,
+        pacer: &mut FramePacer,
+        minimized: bool,
+    ) -> bool {
+        let needs_redraw = WindowThrottleLifecycle {
+            was_suspended: &mut self.was_suspended,
+            frame_dropped: &mut self.frame_dropped,
+            swapchain_dirty: &mut self.swapchain_dirty,
+            residency: &mut self.residency,
+            deferred_reveal: &mut self.deferred_reveal,
+            deferred_hide: &mut self.deferred_hide,
+            runtime: &mut self.runtime,
+        }
+        .apply_minimized_event(pacer, minimized);
+        self.sync_mirror_from_platform_pacer(pacer);
         if needs_redraw {
             self.snap_theme_to_current_context();
         }
@@ -592,10 +741,11 @@ impl<A: Application> WindowContext<A> {
         .arm_deferred_reveal(
             currently_visible,
             activate_foreground,
-            &mut self.pacer,
-            Some(&mut state.pacer),
+            &mut state.pacer,
+            None,
             window,
         );
+        self.sync_mirror_from_platform_pacer(&state.pacer);
         if armed {
             self.snap_theme_to_current_context();
         }
@@ -611,7 +761,7 @@ impl<A: Application> WindowContext<A> {
     ) -> Option<crate::DeferredRevealAction> {
         let no_activate =
             self.config.role != WindowRole::Standard && self.config.floating_policy.no_activate;
-        WindowThrottleLifecycle {
+        let action = WindowThrottleLifecycle {
             was_suspended: &mut self.was_suspended,
             frame_dropped: &mut self.frame_dropped,
             swapchain_dirty: &mut self.swapchain_dirty,
@@ -620,13 +770,9 @@ impl<A: Application> WindowContext<A> {
             deferred_hide: &mut self.deferred_hide,
             runtime: &mut self.runtime,
         }
-        .finish_deferred_reveal(
-            state,
-            Some(&mut self.pacer),
-            window,
-            fallback,
-            no_activate,
-        )
+        .finish_deferred_reveal(state, None, window, fallback, no_activate);
+        self.sync_mirror_from_platform_pacer(&state.pacer);
+        action
     }
 
     /// 若当前窗口可见或已在等待净帧隐藏，则保持窗口可见并立即驱动一帧无弹窗干净画面重绘。
@@ -637,7 +783,7 @@ impl<A: Application> WindowContext<A> {
     ) -> bool {
         let currently_visible = self.residency.is_visible()
             && !(self.deferred_show_on_first_frame && !self.first_frame_presented);
-        WindowThrottleLifecycle {
+        let armed = WindowThrottleLifecycle {
             was_suspended: &mut self.was_suspended,
             frame_dropped: &mut self.frame_dropped,
             swapchain_dirty: &mut self.swapchain_dirty,
@@ -649,10 +795,12 @@ impl<A: Application> WindowContext<A> {
         .arm_deferred_hide(
             currently_visible,
             Instant::now(),
-            &mut self.pacer,
-            Some(&mut state.pacer),
+            &mut state.pacer,
+            None,
             Some(window),
-        )
+        );
+        self.sync_mirror_from_platform_pacer(&state.pacer);
+        armed
     }
 
     /// 消费挂起净帧隐藏状态并在原生窗口上执行真实隐藏与节流/驻留态休眠。
@@ -662,7 +810,7 @@ impl<A: Application> WindowContext<A> {
         window: &NativeWindow,
         fallback: bool,
     ) -> bool {
-        WindowThrottleLifecycle {
+        let hid = WindowThrottleLifecycle {
             was_suspended: &mut self.was_suspended,
             frame_dropped: &mut self.frame_dropped,
             swapchain_dirty: &mut self.swapchain_dirty,
@@ -671,7 +819,9 @@ impl<A: Application> WindowContext<A> {
             deferred_hide: &mut self.deferred_hide,
             runtime: &mut self.runtime,
         }
-        .finish_deferred_hide(state, Some(&mut self.pacer), window, fallback)
+        .finish_deferred_hide(state, None, window, fallback);
+        self.sync_mirror_from_platform_pacer(&state.pacer);
+        hid
     }
 
     /// 轮询净帧隐藏极短兜底超时；超时后消费挂起态并立即完成隐藏与休眠。
@@ -681,7 +831,7 @@ impl<A: Application> WindowContext<A> {
         state: &mut PlatformState,
         window: &NativeWindow,
     ) -> bool {
-        WindowThrottleLifecycle {
+        let timed_out = WindowThrottleLifecycle {
             was_suspended: &mut self.was_suspended,
             frame_dropped: &mut self.frame_dropped,
             swapchain_dirty: &mut self.swapchain_dirty,
@@ -690,11 +840,17 @@ impl<A: Application> WindowContext<A> {
             deferred_hide: &mut self.deferred_hide,
             runtime: &mut self.runtime,
         }
-        .poll_deferred_hide_timeout(now, state, Some(&mut self.pacer), window)
+        .poll_deferred_hide_timeout(now, state, None, window);
+        self.sync_mirror_from_platform_pacer(&state.pacer);
+        timed_out
     }
 
     /// 处理窗口可见性切换；恢复可见时吸附主题、强制全量失效并标记交换链重建，返回是否应立即请求重绘。
-    pub(crate) fn apply_visibility_changed_event(&mut self, visible: bool) -> bool {
+    pub(crate) fn apply_visibility_changed_event(
+        &mut self,
+        pacer: &mut FramePacer,
+        visible: bool,
+    ) -> bool {
         let needs_redraw = WindowThrottleLifecycle {
             was_suspended: &mut self.was_suspended,
             frame_dropped: &mut self.frame_dropped,
@@ -704,7 +860,8 @@ impl<A: Application> WindowContext<A> {
             deferred_hide: &mut self.deferred_hide,
             runtime: &mut self.runtime,
         }
-        .apply_visibility_changed_event(&mut self.pacer, visible);
+        .apply_visibility_changed_event(pacer, visible);
+        self.sync_mirror_from_platform_pacer(pacer);
         if needs_redraw {
             self.snap_theme_to_current_context();
         }
@@ -712,7 +869,7 @@ impl<A: Application> WindowContext<A> {
     }
 
     /// 处理窗口遮挡状态切换；解除遮挡时吸附主题并强制全量失效，返回是否应立即请求重绘。
-    pub(crate) fn apply_occluded_event(&mut self, occluded: bool) -> bool {
+    pub(crate) fn apply_occluded_event(&mut self, pacer: &mut FramePacer, occluded: bool) -> bool {
         let needs_redraw = WindowThrottleLifecycle {
             was_suspended: &mut self.was_suspended,
             frame_dropped: &mut self.frame_dropped,
@@ -722,7 +879,8 @@ impl<A: Application> WindowContext<A> {
             deferred_hide: &mut self.deferred_hide,
             runtime: &mut self.runtime,
         }
-        .apply_occluded_event(&mut self.pacer, occluded);
+        .apply_occluded_event(pacer, occluded);
+        self.sync_mirror_from_platform_pacer(pacer);
         if needs_redraw {
             self.snap_theme_to_current_context();
         }
@@ -801,7 +959,7 @@ impl<A: Application> WindowContext<A> {
         shared_trigger_secs: f64,
         policy: unbound_anim::MotionPolicy,
     ) -> bool {
-        if self.pacer.is_suspended() {
+        if self.is_suspended() {
             return false;
         }
         let (key, sys_accent, transition_cfg) = {
@@ -1955,7 +2113,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     let _ = requester_ctx
                         .runtime
                         .dispatch(crate::AppEvent::FloatingWindowCreated { tag, id });
-                    requester_ctx.pacer.note_activity(Instant::now());
+                    requester_ctx.note_pending_pacer_activity();
                 }
             }
         }
@@ -2230,7 +2388,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             self.focused_window_id = None;
         }
         if let Some(ctx) = self.registry.get_mut(id) {
-            ctx.pacer.set_focused(focused);
+            ctx.set_pacer_focused(focused);
             let _ = ctx.runtime.set_window_focused(focused);
         }
     }
@@ -2976,8 +3134,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let Some(target_ctx) = self.registry.get_mut(target_id) else {
             return false;
         };
-        target_ctx.pacer.request_immediate(now);
-        target_ctx.pacer.note_activity(now);
+        let _ = now;
+        target_ctx.note_pending_pacer_immediate();
+        target_ctx.note_pending_pacer_activity();
         target_ctx.runtime.mark(crate::DirtyFlags::PAINT);
         self.cross_drag_wake_count = self.cross_drag_wake_count.saturating_add(1);
         if let Some(waker) = &self.waker {
@@ -3463,7 +3622,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 ctx.release_drag_proxy_snapshot_slot();
             }
             ctx.runtime.set_drag_proxy_content(content);
-            ctx.pacer.request_immediate(Instant::now());
+            ctx.note_pending_pacer_immediate();
         }
     }
 
@@ -3570,7 +3729,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     ctx.config.floating_policy.ghost_purpose = Some(purpose);
                     ctx.set_screen_origin((clamped_rect.x, clamped_rect.y));
                     ctx.set_outer_bounds(clamped_rect);
-                    ctx.pacer.set_visible(true);
+                    ctx.set_pacer_visible(true);
                 }
                 self.geometries_dirty = true;
                 let sync = self.pending_floating_live_syncs.entry(id).or_default();
@@ -3694,7 +3853,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 ctx.config.visible = false;
                 ctx.release_drag_proxy_snapshot_slot();
                 ctx.runtime.set_drag_proxy_content(None);
-                ctx.pacer.set_visible(false);
+                ctx.set_pacer_visible(false);
             }
             let sync = self
                 .pending_floating_live_syncs
@@ -3800,7 +3959,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             if action == crate::CloseAction::HideToTray {
                 let _ = ctx.deferred_reveal.cancel();
                 let _ = ctx.deferred_hide.cancel();
-                ctx.pacer.set_visible(false);
+                ctx.set_pacer_visible(false);
                 ctx.was_suspended = true;
             }
             (policy, action)
@@ -3857,7 +4016,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             let restored = self.registry.get_mut(id).is_some_and(|ctx| {
                 let policy = ctx.runtime.window_close_policy();
                 if ctx.residency.should_restore_on_tray_activate(policy) {
-                    ctx.pacer.set_visible(true);
+                    ctx.set_pacer_visible(true);
                     ctx.was_suspended = false;
                     ctx.frame_dropped = true;
                     ctx.runtime.invalidate();
@@ -4006,7 +4165,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     new_ctx
                         .runtime
                         .set_devtools_target_windows(targets.clone(), new_host.0);
-                    new_ctx.pacer.note_activity(Instant::now());
+                    new_ctx.note_pending_pacer_activity();
                 }
                 let dt_wid = surf.window_id();
                 surf.mark_dirty();
@@ -4085,7 +4244,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     let _ = owner_ctx
                         .runtime
                         .dispatch(crate::AppEvent::FloatingWindowClosed { id });
-                    owner_ctx.pacer.note_activity(Instant::now());
+                    owner_ctx.note_pending_pacer_activity();
                 }
             }
         }
@@ -4396,12 +4555,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
             if !visible {
                 let _ = target_ctx.deferred_reveal.cancel();
             }
-            target_ctx.pacer.set_visible(visible);
+            target_ctx.set_pacer_visible(visible);
             target_ctx.residency.set_visible(visible);
             if visible {
-                target_ctx.pacer.set_occluded(false);
-                target_ctx.pacer.set_minimized(false);
-                target_ctx.pacer.request_immediate(Instant::now());
+                target_ctx.set_pacer_occluded(false);
+                target_ctx.set_pacer_minimized(false);
+                target_ctx.note_pending_pacer_immediate();
                 target_ctx.runtime.mark(crate::DirtyFlags::ALL);
             } else {
                 target_ctx.was_suspended = true;
@@ -4425,7 +4584,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
         self.window_visual_stealth.insert(target, stealth);
         if !stealth && let Some(target_ctx) = self.registry.get_mut(target) {
-            target_ctx.pacer.request_immediate(Instant::now());
+            target_ctx.note_pending_pacer_immediate();
             target_ctx.runtime.mark(crate::DirtyFlags::ALL);
         }
         self.geometries_dirty = true;
@@ -4459,7 +4618,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             self.window_opacities.insert(target, clamped);
         }
         if let Some(target_ctx) = self.registry.get_mut(target) {
-            target_ctx.pacer.request_immediate(Instant::now());
+            target_ctx.note_pending_pacer_immediate();
             target_ctx.runtime.mark(crate::DirtyFlags::ALL);
         }
         let sync = self.pending_floating_live_syncs.entry(target).or_default();
@@ -4529,11 +4688,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
             return false;
         };
         let _ = target_ctx.deferred_hide.cancel();
-        target_ctx.pacer.set_visible(true);
-        target_ctx.pacer.set_occluded(false);
-        target_ctx.pacer.set_minimized(false);
-        target_ctx.pacer.set_focused(true);
-        target_ctx.pacer.request_immediate(Instant::now());
+        target_ctx.set_pacer_visible(true);
+        target_ctx.set_pacer_occluded(false);
+        target_ctx.set_pacer_minimized(false);
+        target_ctx.set_pacer_focused(true);
+        target_ctx.note_pending_pacer_immediate();
         target_ctx.runtime.mark(crate::DirtyFlags::ALL);
         let _ = target_ctx.runtime.set_window_focused(true);
         self.registry.set_visible(target, true);
@@ -4633,7 +4792,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         if action == crate::CloseAction::HideToTray {
                             let _ = ctx.deferred_reveal.cancel();
                             let _ = ctx.deferred_hide.cancel();
-                            ctx.pacer.set_visible(false);
+                            ctx.set_pacer_visible(false);
                             ctx.was_suspended = true;
                         }
                         (policy, action)
@@ -4677,7 +4836,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
                 WindowCommand::SetThrottlePolicy(policy) => {
                     if let Some(ctx) = self.registry.get_mut(source_id) {
-                        ctx.pacer.set_throttle_policy(policy);
+                        ctx.set_pacer_throttle_policy(policy);
                     }
                 }
                 WindowCommand::SyncNativePopup { id, config } => {
@@ -4722,7 +4881,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         if !visible {
                             let _ = ctx.deferred_reveal.cancel();
                         }
-                        ctx.pacer.set_visible(visible);
+                        ctx.set_pacer_visible(visible);
                         ctx.residency.set_visible(visible);
                         if visible {
                             ctx.was_suspended = false;
@@ -4740,24 +4899,18 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     if let Some(ctx) = self.registry.get_mut(source_id) {
                         let currently_visible = ctx.residency.is_visible();
                         let now = Instant::now();
-                        stay_visible = WindowThrottleLifecycle {
-                            was_suspended: &mut ctx.was_suspended,
-                            frame_dropped: &mut ctx.frame_dropped,
-                            swapchain_dirty: &mut ctx.swapchain_dirty,
-                            residency: &mut ctx.residency,
-                            deferred_reveal: &mut ctx.deferred_reveal,
-                            deferred_hide: &mut ctx.deferred_hide,
-                            runtime: &mut ctx.runtime,
-                        }
-                        .arm_deferred_hide(
-                            currently_visible,
-                            now,
-                            &mut ctx.pacer,
-                            None,
-                            None,
-                        );
-                        if !stay_visible {
-                            ctx.pacer.set_visible(false);
+                        let _ = ctx.deferred_reveal.cancel();
+                        stay_visible = ctx.deferred_hide.request_hide(currently_visible, now);
+                        if stay_visible {
+                            ctx.set_pacer_visible(true);
+                            ctx.set_pacer_occluded(false);
+                            ctx.set_pacer_minimized(false);
+                            ctx.was_suspended = false;
+                            ctx.frame_dropped = true;
+                            ctx.runtime.invalidate();
+                            ctx.note_pending_pacer_immediate();
+                        } else {
+                            ctx.set_pacer_visible(false);
                             ctx.residency.set_visible(false);
                             ctx.was_suspended = true;
                         }
@@ -5003,13 +5156,14 @@ impl<A: Application> MultiWindowCoordinator<A> {
             ctx.software_surface_committed = false;
         }
         let reattach_now = Instant::now();
+        ctx.flush_pending_to_platform_pacer(&mut state.pacer, reattach_now);
         sync_window_context_refresh_rate(ctx, state, window, reattach_now);
         sync_window_context_frame_pacing(ctx, state, reattach_now);
         let os_scale = ctx.sync_os_scale(window);
         let composite_alpha = resolve_composite_alpha(ctx.surface_alpha, &surface, &gpu);
         ctx.runtime
             .set_premultiplied_surface(composite_alpha == CompositeAlphaMode::PreMultiplied);
-        let sync_mode = ctx.pacer.pacing_config().present_sync_mode;
+        let sync_mode = state.pacer.pacing_config().present_sync_mode;
         let present = PresentConfig::from_sync_mode(&gpu.enabled_device_extensions, sync_mode)
             .with_composite_alpha(composite_alpha);
         let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
@@ -5084,7 +5238,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .asset_hub_mut()
             .set_video_upload_tier(renderer.video_upload_capabilities().active_tier);
         let actual_mode = Some(swapchain.present_mode());
-        ctx.pacer.set_actual_present_mode(actual_mode);
         state.pacer.set_actual_present_mode(actual_mode);
         ctx.runtime
             .context_mut()
@@ -5347,10 +5500,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
         {
             // 延迟显窗期间保持首帧调度活跃，避免隐藏态被平台帧节流挂起而永远无法触发首帧显窗。
             let now = Instant::now();
+            ctx.set_pacer_visible(true);
             state.pacer.set_visible(true);
             state.pacer.request_immediate(now);
-            ctx.pacer.set_visible(true);
-            ctx.pacer.request_immediate(now);
             window.request_redraw();
         }
         if let Some(waker) = &self.waker {
@@ -5446,12 +5598,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
             window.set_dwm_frame_extension_disabled(true);
         }
         let attach_now = Instant::now();
+        ctx.flush_pending_to_platform_pacer(&mut state.pacer, attach_now);
         sync_window_context_refresh_rate(&mut ctx, state, window, attach_now);
         sync_window_context_frame_pacing(&mut ctx, state, attach_now);
         let composite_alpha = resolve_composite_alpha(ctx.surface_alpha, &surface, &gpu);
         ctx.runtime
             .set_premultiplied_surface(composite_alpha == CompositeAlphaMode::PreMultiplied);
-        let sync_mode = ctx.pacer.pacing_config().present_sync_mode;
+        let sync_mode = state.pacer.pacing_config().present_sync_mode;
         let present = PresentConfig::from_sync_mode(&gpu.enabled_device_extensions, sync_mode)
             .with_composite_alpha(composite_alpha);
         let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
@@ -5468,7 +5621,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         };
 
         let actual_mode = Some(swapchain.present_mode());
-        ctx.pacer.set_actual_present_mode(actual_mode);
         state.pacer.set_actual_present_mode(actual_mode);
         ctx.runtime
             .context_mut()
@@ -5768,7 +5920,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         window.show_system_menu(os_logical_pos);
                     }
                     WindowCommand::SetThrottlePolicy(policy) => {
-                        ctx.pacer.set_throttle_policy(policy);
+                        state.pacer.set_throttle_policy(policy);
+                        ctx.sync_mirror_from_platform_pacer(&state.pacer);
                     }
                     WindowCommand::BeginExternalFileDrag(request) => {
                         outbound_drag = Some(OutboundDragRequest {
@@ -5849,14 +6002,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
                                 deferred_visible = true;
                             } else {
                                 window.set_visible(true);
-                                ctx.pacer.set_visible(true);
                                 state.pacer.set_visible(true);
+                                ctx.sync_mirror_from_platform_pacer(&state.pacer);
                                 ctx.residency.set_visible(true);
                                 ctx.was_suspended = false;
                                 ctx.frame_dropped = true;
                                 ctx.runtime.invalidate();
                                 let now = Instant::now();
-                                ctx.pacer.request_immediate(now);
                                 state.pacer.request_immediate(now);
                                 window.request_redraw();
                                 deferred_visible = false;
@@ -5865,8 +6017,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                             let _ = ctx.deferred_reveal.cancel();
                             let _ = ctx.deferred_hide.cancel();
                             window.set_visible(false);
-                            ctx.pacer.set_visible(false);
                             state.pacer.set_visible(false);
+                            ctx.sync_mirror_from_platform_pacer(&state.pacer);
                             ctx.residency.set_visible(false);
                             ctx.was_suspended = true;
                             deferred_visible = false;
@@ -5879,8 +6031,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                             deferred_visible = true;
                         } else {
                             window.set_visible(false);
-                            ctx.pacer.set_visible(false);
                             state.pacer.set_visible(false);
+                            ctx.sync_mirror_from_platform_pacer(&state.pacer);
                             ctx.residency.set_visible(false);
                             ctx.was_suspended = true;
                             deferred_visible = false;
@@ -5974,6 +6126,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
                 let outcome = run_outbound_drag_realtime(
                     ctx,
+                    &mut state.pacer,
                     &request,
                     driver,
                     || window.request_redraw(),
@@ -6157,8 +6310,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     let _ = ctx.deferred_reveal.cancel();
                     let _ = ctx.deferred_hide.cancel();
                     window.set_visible(false);
-                    ctx.pacer.set_visible(false);
                     state.pacer.set_visible(false);
+                    ctx.sync_mirror_from_platform_pacer(&state.pacer);
                     ctx.was_suspended = true;
                 }
                 (policy, action)
@@ -6177,7 +6330,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     crate::CloseAction::DispatchToApp => {
                         let stopped = self.registry.get_mut(id).is_some_and(|ctx| {
                             let outcome = ctx.runtime.request_close_outcome();
-                            ctx.pacer.note_activity(Instant::now());
+                            state.pacer.note_activity(Instant::now());
                             outcome.propagation == crate::Propagation::Stop
                         });
                         let (nested_flow, nested_visible, nested_handled_close_or_hide) =
@@ -6474,7 +6627,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     // 等待净帧隐藏期间收到托盘激活：取消挂起隐藏并直接将当前可见窗口置顶前台。
                     window.activate_foreground();
                     let now = Instant::now();
-                    ctx.pacer.request_immediate(now);
                     state.pacer.request_immediate(now);
                     window.request_redraw();
                 } else {
@@ -6794,25 +6946,7 @@ where
     rebuild().map_err(SharedGpuRecoveryError::RecoverableFailed)
 }
 
-/// 将多窗上下文节拍器状态同步到平台主循环持有的 `state.pacer`。
-///
-/// 平台层每个窗口自带一份 `state.pacer`（默认 `animating = true, last_present = None`）；
-/// 若多窗协调器仅更新 `ctx.pacer` 而不同步 `state.pacer`，平台事件循环将持续看到已到期的零时长截止时间，
-/// 在静止状态下反复唤醒主循环并触发软光栅（Lavapipe）高 CPU 空转。
-fn sync_platform_pacer(source: &FramePacer, target: &mut FramePacer) {
-    target.set_pacing_config(source.pacing_config());
-    target.set_display_refresh_hz(source.display_refresh_hz());
-    target.set_visible(source.is_visible());
-    target.set_minimized(source.is_minimized());
-    target.set_occluded(source.is_occluded());
-    target.set_focused(source.is_focused());
-    target.set_animating(source.animating());
-    if source.pending_frame() {
-        target.note_dirty();
-    }
-}
-
-/// 探测并同步单个窗口所在显示器刷新率至窗口专属 `ctx.pacer`、`state.pacer` 与遥测快照。
+/// 探测并同步单个窗口所在显示器刷新率至平台单一真相源 `state.pacer` 与遥测快照。
 fn sync_window_context_refresh_rate<A: Application>(
     ctx: &mut WindowContext<A>,
     state: &mut PlatformState,
@@ -6820,14 +6954,13 @@ fn sync_window_context_refresh_rate<A: Application>(
     now: Instant,
 ) {
     let hz = unbound_platform::resolve_display_refresh_hz(window.refresh_rate_hz());
-    ctx.pacer.set_display_refresh_hz(hz);
     state.pacer.set_display_refresh_hz(hz);
     ctx.runtime
         .context_mut()
         .sync_frame_pacing_telemetry(state.pacer.telemetry(now));
 }
 
-/// 排空窗口上下文中应用排队的帧率配置变更与主动交互声明，并同步最新遥测快照。
+/// 排空窗口上下文中应用排队的帧率配置变更与主动交互声明，并直接同步至平台单一真相源 `state.pacer` 与遥测快照。
 fn sync_window_context_frame_pacing<A: Application>(
     ctx: &mut WindowContext<A>,
     state: &mut PlatformState,
@@ -6836,23 +6969,16 @@ fn sync_window_context_frame_pacing<A: Application>(
     let pending_cfg = ctx.runtime.context_mut().take_pending_frame_pacing_config();
     let interactive = ctx.runtime.context_mut().take_pending_interactive_notify();
     let actual_mode = ctx.swapchain.as_ref().map(Swapchain::present_mode);
-    let recreate_ctx = unbound_platform::apply_frame_pacing_context_sync(
-        &mut ctx.pacer,
-        pending_cfg,
-        interactive,
-        actual_mode,
-        now,
-    );
-    let recreate_state = unbound_platform::apply_frame_pacing_context_sync(
+    if unbound_platform::apply_frame_pacing_context_sync(
         &mut state.pacer,
         pending_cfg,
         interactive,
         actual_mode,
         now,
-    );
-    if recreate_ctx || recreate_state {
+    ) {
         ctx.swapchain_dirty = true;
     }
+    ctx.sync_mirror_from_platform_pacer(&state.pacer);
     ctx.runtime
         .context_mut()
         .sync_frame_pacing_telemetry(state.pacer.telemetry(now));
@@ -6935,9 +7061,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             .runtime
             .a11y(request.node, request.action, request.value);
         if dirty != DirtyFlags::NONE {
-            let now = Instant::now();
-            ctx.pacer.note_activity(now);
-            sync_platform_pacer(&ctx.pacer, &mut state.pacer);
+            state.pacer.note_activity(Instant::now());
             window.request_redraw();
         }
         Flow::Continue
@@ -6992,7 +7116,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 Some(Vec2::new(lx, ly)),
                 cursor_screen,
             );
-            ctx.pacer.request_immediate(Instant::now());
+            ctx.note_pending_pacer_immediate();
         }
         window.request_redraw();
     }
@@ -7018,7 +7142,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         if let Some(ctx) = self.registry.get_mut(id) {
             let _ = ctx.runtime.notify_inbound_drag_event(event.clone());
-            ctx.pacer.request_immediate(Instant::now());
+            ctx.note_pending_pacer_immediate();
         }
         window.request_redraw();
     }
@@ -7035,7 +7159,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let window_wake = self
             .registry
             .iter()
-            .filter(|slot| !slot.context.pacer.is_suspended())
+            .filter(|slot| !slot.context.is_suspended())
             .filter_map(|slot| slot.context.runtime.next_wake_in().map(|d| now + d))
             .min();
         let reclaim_wake = crate::resource::ResourceRegistry::global()
@@ -7129,7 +7253,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     let _ = requester_ctx
                         .runtime
                         .dispatch(crate::AppEvent::FloatingWindowCreated { tag, id: new_id });
-                    requester_ctx.pacer.note_activity(Instant::now());
+                    requester_ctx.note_pending_pacer_activity();
                 }
                 // 立即排空请求方在 FloatingWindowCreated 中发出的指令（如松手隐藏/关闭），
                 // 并即时同步至新窗，消除创建期 1 帧闪现。
@@ -7171,7 +7295,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             if let Some(host_ctx) = self.registry.get_mut(host_id) {
                 if host_ctx.runtime.devtools_wants_undocked_window() {
                     host_ctx.runtime.inspector_mut().close();
-                    host_ctx.pacer.note_activity(Instant::now());
+                    host_ctx.note_pending_pacer_activity();
                 }
             }
             return;
@@ -7291,7 +7415,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 .devtools_undocked_ime_cursor_area(surf.scale());
                             surf.sync_ime_cursor_area(window, area);
                         }
-                        host_ctx.pacer.note_activity(Instant::now());
+                        host_ctx.note_pending_pacer_activity();
                     }
                     #[cfg(feature = "control-plane")]
                     if *focused && let Some(ref gw) = self.control_gateway {
@@ -7314,7 +7438,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             .runtime
                             .handle_undocked_devtools_window_event(&logical_event, dt_vp)
                         {
-                            host_ctx.pacer.note_activity(Instant::now());
+                            host_ctx.note_pending_pacer_activity();
                             needs_redraw = true;
                         }
                     }
@@ -7325,7 +7449,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             .runtime
                             .handle_undocked_devtools_window_event(&event, dt_vp)
                         {
-                            host_ctx.pacer.note_activity(Instant::now());
+                            host_ctx.note_pending_pacer_activity();
                             needs_redraw = true;
                         }
                     }
@@ -7448,8 +7572,15 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         let main_phys_y =
                             y as f32 + (popup_rect.y - owner_ctx.screen_origin.1) as f32;
                         owner_ctx.pointer = Vec2::new(main_phys_x / scale, main_phys_y / scale);
-                        owner_ctx.pacer.note_activity(Instant::now());
-                        owner_ctx.runtime.pointer_move(owner_ctx.pointer);
+                        let dirty = owner_ctx.runtime.pointer_move(owner_ctx.pointer);
+                        let _ = crate::apply_pointer_move_frame_pacing(
+                            &mut state.pacer,
+                            dirty,
+                            Instant::now(),
+                        );
+                        if dirty != crate::DirtyFlags::NONE {
+                            owner_ctx.note_pending_pacer_activity();
+                        }
                     }
                     PlatformEvent::MouseInput {
                         state: btn_state,
@@ -7461,11 +7592,13 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             } else {
                                 owner_ctx.runtime.pointer_up(owner_ctx.pointer, btn);
                             }
-                            owner_ctx.pacer.note_activity(Instant::now());
+                            state.pacer.note_activity(Instant::now());
+                            owner_ctx.note_pending_pacer_activity();
                         }
                     }
                     PlatformEvent::MouseWheel { delta_x, delta_y } => {
-                        owner_ctx.pacer.note_activity(Instant::now());
+                        state.pacer.note_activity(Instant::now());
+                        owner_ctx.note_pending_pacer_activity();
                         owner_ctx
                             .runtime
                             .wheel(owner_ctx.pointer, Vec2::new(delta_x as f32, delta_y as f32));
@@ -7474,20 +7607,21 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         if !owner_ctx.runtime.is_outbound_drag_active() {
                             let _ = owner_ctx.runtime.cancel_pointer();
                         }
-                        owner_ctx.pacer.note_activity(Instant::now());
+                        state.pacer.note_activity(Instant::now());
+                        owner_ctx.note_pending_pacer_activity();
                     }
                     PlatformEvent::CloseRequested => {
                         let _ = owner_ctx.popup_host.close_popup(popup_id);
                         let _ = owner_ctx.runtime.notify_native_popup_dismissed(popup_id);
-                        owner_ctx.pacer.note_activity(Instant::now());
+                        state.pacer.note_activity(Instant::now());
+                        owner_ctx.note_pending_pacer_activity();
                     }
                     _ => {}
                 }
-                if owner_ctx.runtime.dirty() != crate::DirtyFlags::NONE
-                    && !owner_ctx.pacer.is_suspended()
+                if owner_ctx.runtime.dirty() != crate::DirtyFlags::NONE && !owner_ctx.is_suspended()
                 {
                     let now = Instant::now();
-                    owner_ctx.pacer.request_immediate(now);
+                    owner_ctx.note_pending_pacer_immediate();
                     state.pacer.request_immediate(now);
                     window.request_redraw();
                 }
@@ -7500,6 +7634,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let Some(ctx) = self.registry.get_mut(id) else {
             return Flow::Continue;
         };
+        ctx.flush_pending_to_platform_pacer(&mut state.pacer, Instant::now());
         let os_scale = ctx.sync_os_scale(window);
         let focused_event = if let PlatformEvent::Focused(focused) = &event {
             Some(*focused)
@@ -7550,8 +7685,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             PlatformEvent::CursorMoved { x, y } => {
                 let effective_scale = ctx.runtime.context().effective_scale();
                 ctx.pointer = Vec2::new(x as f32 / effective_scale, y as f32 / effective_scale);
-                ctx.pacer.note_activity(Instant::now());
-                ctx.runtime.pointer_move(ctx.pointer);
+                let dirty = ctx.runtime.pointer_move(ctx.pointer);
+                let _ =
+                    crate::apply_pointer_move_frame_pacing(&mut state.pacer, dirty, Instant::now());
                 drag_move_local = Some(ctx.pointer);
             }
             PlatformEvent::MouseInput {
@@ -7567,11 +7703,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             drag_finish_cancelled = Some(false);
                         }
                     }
-                    ctx.pacer.note_activity(Instant::now());
+                    state.pacer.note_activity(Instant::now());
                 }
             }
             PlatformEvent::MouseWheel { delta_x, delta_y } => {
-                ctx.pacer.note_activity(Instant::now());
+                state.pacer.note_activity(Instant::now());
                 let prev_scale = ctx.runtime.context().ui_scale;
                 let was_osd_visible = ctx.runtime.context().is_scale_osd_visible();
                 let _ = ctx
@@ -7603,7 +7739,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 let app_k = translate_app_key(&key);
                 let pressed = key_state == ButtonState::Pressed;
                 let modifiers = translate_modifiers(ctx.modifiers);
-                ctx.pacer.note_activity(Instant::now());
+                state.pacer.note_activity(Instant::now());
                 let _ =
                     dispatch_platform_key_input(&mut ctx.runtime, &key, pressed, modifiers, repeat);
                 if pressed && app_k == AppKey::Escape {
@@ -7618,7 +7754,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     .runtime
                     .notify_modifiers_changed_with_active_drag(translated, host_drag_active);
                 if prev != modifiers && dirty != crate::DirtyFlags::NONE {
-                    ctx.pacer.note_activity(Instant::now());
+                    state.pacer.note_activity(Instant::now());
                 }
                 if prev != modifiers && host_drag_active {
                     drag_move_local = Some(ctx.pointer);
@@ -7704,14 +7840,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 let now = Instant::now();
                 sync_window_context_refresh_rate(ctx, state, window, now);
                 let _ = ctx.runtime.notify_display_topology_changed();
-                ctx.pacer.request_frame(now);
                 state.pacer.request_frame(now);
             }
             PlatformEvent::MonitorChanged { monitor_id } => {
                 let now = Instant::now();
                 sync_window_context_refresh_rate(ctx, state, window, now);
                 let _ = ctx.runtime.notify_monitor_changed(monitor_id);
-                ctx.pacer.request_frame(now);
                 state.pacer.request_frame(now);
             }
             PlatformEvent::VirtualDesktopChanged => {
@@ -7719,7 +7853,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 window.request_redraw();
             }
             PlatformEvent::SystemSession(session) => {
-                if ctx.apply_system_session_event(session) {
+                if ctx.apply_system_session_event(&mut state.pacer, session) {
                     window.request_redraw();
                 }
             }
@@ -7779,9 +7913,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     ctx.modifiers = Modifiers::default();
                     let _ = ctx.runtime.set_window_focused(false);
                 } else {
-                    ctx.pacer.set_focused(focused);
+                    state.pacer.set_focused(focused);
+                    ctx.sync_mirror_from_platform_pacer(&state.pacer);
                     if focused {
-                        ctx.pacer.note_activity(Instant::now());
+                        state.pacer.note_activity(Instant::now());
                     } else {
                         ctx.modifiers = Modifiers::default();
                     }
@@ -7792,10 +7927,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 if !ctx.runtime.is_outbound_drag_active() {
                     let _ = ctx.runtime.cancel_pointer();
                 }
-                ctx.pacer.note_activity(Instant::now());
+                state.pacer.note_activity(Instant::now());
             }
             PlatformEvent::Minimized(minimized) => {
-                if ctx.apply_minimized_event(minimized) {
+                if ctx.apply_minimized_event(&mut state.pacer, minimized) {
                     window.request_redraw();
                 }
                 if minimized
@@ -7807,12 +7942,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
             PlatformEvent::VisibilityChanged(visible) => {
                 visibility_changed = Some(visible);
-                if ctx.apply_visibility_changed_event(visible) {
+                if ctx.apply_visibility_changed_event(&mut state.pacer, visible) {
                     window.request_redraw();
                 }
             }
             PlatformEvent::Occluded(occluded) => {
-                if ctx.apply_occluded_event(occluded) {
+                if ctx.apply_occluded_event(&mut state.pacer, occluded) {
                     window.request_redraw();
                 }
             }
@@ -7844,8 +7979,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         let _ = ctx.deferred_reveal.cancel();
                         let _ = ctx.deferred_hide.cancel();
                         window.set_visible(false);
-                        ctx.pacer.set_visible(false);
                         state.pacer.set_visible(false);
+                        ctx.sync_mirror_from_platform_pacer(&state.pacer);
                         ctx.was_suspended = true;
                         visibility_changed = Some(false);
                     }
@@ -7858,7 +7993,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         // 且应用未拦截也未自行关闭/隐藏，则执行兜底关窗。
                         from_close_requested_dispatch = true;
                         let outcome = ctx.runtime.request_close_outcome();
-                        ctx.pacer.note_activity(Instant::now());
+                        state.pacer.note_activity(Instant::now());
                         if policy != crate::WindowClosePolicy::Custom
                             && outcome.propagation != crate::Propagation::Stop
                         {
@@ -7870,11 +8005,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             PlatformEvent::PopupDismissed { id: popup_id } => {
                 let _ = ctx.popup_host.close_popup(popup_id);
                 let _ = ctx.runtime.notify_native_popup_dismissed(popup_id);
-                ctx.pacer.note_activity(Instant::now());
+                state.pacer.note_activity(Instant::now());
             }
             PlatformEvent::RedrawRequested => {
                 let now = Instant::now();
-                ctx.pacer.request_frame(now);
                 state.pacer.request_frame(now);
             }
             _ => {}
@@ -7893,7 +8027,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 surf.mark_dirty();
             }
         }
-        let capture_one_shot_redraw = !ctx.pacer.is_suspended()
+        let capture_one_shot_redraw = !state.pacer.is_suspended()
             && ctx
                 .runtime
                 .render_captures_mut()
@@ -7986,24 +8120,16 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             sync_window_context_frame_pacing(ctx, state, event_now);
         }
         // 在托盘事件与窗口命令同步完成后重新求值挂起态，确保托盘唤醒或延迟显隐立即触发出帧。
-        let (suspended, pending_reveal, pending_hide) =
-            self.registry.get(id).map_or((false, false, false), |ctx| {
-                (
-                    ctx.pacer.is_suspended(),
-                    ctx.deferred_reveal.is_pending(),
-                    ctx.deferred_hide.is_pending(),
-                )
-            });
+        let (pending_reveal, pending_hide) = self.registry.get(id).map_or((false, false), |ctx| {
+            (
+                ctx.deferred_reveal.is_pending(),
+                ctx.deferred_hide.is_pending(),
+            )
+        });
         if pending_reveal || pending_hide {
-            if let Some(ctx) = self.registry.get_mut(id) {
-                ctx.pacer.request_immediate(event_now);
-            }
             state.pacer.request_immediate(event_now);
             window.request_redraw();
-        } else if dirty && !suspended {
-            if let Some(ctx) = self.registry.get_mut(id) {
-                ctx.pacer.note_dirty();
-            }
+        } else if dirty && !state.pacer.is_suspended() {
             state.pacer.note_dirty();
         }
         Flow::Continue
@@ -8190,10 +8316,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let Some(ctx) = self.registry.get_mut(id) else {
             return Flow::Continue;
         };
-        if ctx.should_skip_frame_for_throttle() || window.is_minimized() {
-            sync_platform_pacer(&ctx.pacer, &mut state.pacer);
+        ctx.flush_pending_to_platform_pacer(&mut state.pacer, Instant::now());
+        if ctx.should_skip_frame_for_throttle_with_pacer(&state.pacer) || window.is_minimized() {
             if window.is_minimized() {
                 state.pacer.set_minimized(true);
+                ctx.sync_mirror_from_platform_pacer(&state.pacer);
             }
             state.pacer.set_animating(false);
             self.flush_deferred_reveal_fallback(id, state, window);
@@ -8206,7 +8333,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         let size = window.inner_size();
         if size.width == 0 || size.height == 0 {
-            sync_platform_pacer(&ctx.pacer, &mut state.pacer);
             state.pacer.set_animating(false);
             self.flush_deferred_reveal_fallback(id, state, window);
             if self.flush_deferred_hide_fallback(id, state, window)
@@ -8233,7 +8359,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             .set_window_screen_origin((client_screen.x, client_screen.y), id);
         let now = Instant::now();
         let raw_dt = now.saturating_duration_since(ctx.last_frame).as_secs_f32();
-        let dt = resolve_frame_anim_dt(raw_dt, ctx.pacer.animating());
+        let dt = resolve_frame_anim_dt(raw_dt, state.pacer.animating());
         ctx.last_frame = now;
 
         sync_window_context_frame_pacing(ctx, state, now);
@@ -8245,7 +8371,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             {
                 let composite_alpha =
                     resolve_composite_alpha(ctx.surface_alpha, surface, &renderer.gpu);
-                let sync_mode = ctx.pacer.pacing_config().present_sync_mode;
+                let sync_mode = state.pacer.pacing_config().present_sync_mode;
                 let present = PresentConfig::from_sync_mode(
                     &renderer.gpu.enabled_device_extensions,
                     sync_mode,
@@ -8266,7 +8392,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 }
                 swapchain_recreated_this_frame = true;
                 let actual_mode = Some(swapchain.present_mode());
-                ctx.pacer.set_actual_present_mode(actual_mode);
                 state.pacer.set_actual_present_mode(actual_mode);
                 ctx.runtime.set_premultiplied_surface(
                     composite_alpha == CompositeAlphaMode::PreMultiplied,
@@ -8274,7 +8399,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 let (actual_w, actual_h) = swapchain.extent();
                 if should_retry_swapchain_after_recreate((width, height), (actual_w, actual_h)) {
                     ctx.swapchain_dirty = true;
-                    ctx.pacer.request_immediate(now);
+                    state.pacer.request_immediate(now);
                     window.request_redraw();
                     if actual_w == 0 || actual_h == 0 {
                         self.flush_deferred_reveal_fallback(id, state, window);
@@ -8914,7 +9039,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                         .should_request_redraw_after_snapshot_commit(ticket.key)
                                     {
                                         let redraw_now = Instant::now();
-                                        ctx.pacer.request_frame(redraw_now);
                                         state.pacer.request_frame(redraw_now);
                                         window.request_redraw();
                                     }
@@ -8958,7 +9082,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                     state.resize.mark_out_of_date(unbound_platform::Extent::new(
                                         actual_w, actual_h,
                                     ));
-                                    ctx.pacer.request_immediate(Instant::now());
+                                    state.pacer.request_immediate(Instant::now());
                                     window.request_redraw();
                                     true
                                 }
@@ -9014,9 +9138,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                             window.activate_foreground();
                                         }
                                         ctx.residency.set_visible(true);
-                                        ctx.pacer.set_visible(true);
                                         state.visible = true;
                                         state.pacer.set_visible(true);
+                                        ctx.sync_mirror_from_platform_pacer(&state.pacer);
                                         state.occlusion.set_visible(true);
                                         revealed_deferred_window = true;
                                         should_focus_revealed =
@@ -9033,7 +9157,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                         {
                                             ctx.software_surface_committed = false;
                                             let reveal_now = Instant::now();
-                                            ctx.pacer.request_immediate(reveal_now);
                                             state.pacer.request_immediate(reveal_now);
                                             window.request_redraw();
                                         }
@@ -9073,7 +9196,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                     }
                                 }
                                 let presented_at = Instant::now();
-                                ctx.pacer.on_present(presented_at);
                                 state.pacer.on_present(presented_at);
                                 ctx.runtime.context_mut().sync_frame_pacing_telemetry(
                                     state.pacer.telemetry(presented_at),
@@ -9089,7 +9211,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             .resize
                             .mark_out_of_date(unbound_platform::Extent::new(width, height));
                         let retry_at = Instant::now();
-                        ctx.pacer.request_immediate(retry_at);
                         state.pacer.request_immediate(retry_at);
                         window.request_redraw();
                     }
@@ -9113,7 +9234,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             let skipped_at = Instant::now();
             ctx.runtime
                 .clear_snapshot_pool_suppress_auto_capture_this_frame();
-            ctx.pacer.on_skipped_present(skipped_at);
             state.pacer.on_skipped_present(skipped_at);
             ctx.runtime
                 .context_mut()
@@ -9209,8 +9329,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 || ctx.runtime.has_pending_dirty()
                 || before_render_dirty != DirtyFlags::NONE
                 || splash_keep_animating);
-        ctx.pacer.set_animating(keep_animating);
-        sync_platform_pacer(&ctx.pacer, &mut state.pacer);
+        state.pacer.set_animating(keep_animating);
 
         if revealed_deferred_window {
             self.registry.set_visible(id, true);
@@ -9228,7 +9347,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
 
         if let Some(committed_key) = committed_snapshot_key {
-            let redraw_now = Instant::now();
             let mut woke_peer = false;
             for slot in self.registry.iter_mut() {
                 if slot.id != id
@@ -9238,7 +9356,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         .should_request_redraw_after_snapshot_commit(committed_key)
                 {
                     slot.context.runtime.invalidate_paint();
-                    slot.context.pacer.request_frame(redraw_now);
+                    slot.context.note_pending_pacer_frame();
                     woke_peer = true;
                 }
             }
@@ -9577,6 +9695,7 @@ where
 /// then atomically cleans up pointer and drag-finished state.
 pub(crate) fn run_outbound_drag_realtime<A: Application, R>(
     ctx: &mut WindowContext<A>,
+    pacer: &mut FramePacer,
     request: &OutboundDragRequest,
     driver: OutboundDragModalDriver,
     mut on_redraw: impl FnMut(),
@@ -9609,7 +9728,7 @@ where
     let _ = ctx.runtime.handoff_pointer_to_outbound_drag();
     let active = std::rc::Rc::new(std::cell::Cell::new(true));
     let runtime_ptr = std::ptr::NonNull::from(&mut ctx.runtime);
-    let pacer_ptr = std::ptr::NonNull::from(&mut ctx.pacer);
+    let pacer_ptr = std::ptr::NonNull::from(&mut *pacer);
     let runtime_addr = runtime_ptr.as_ptr() as usize;
     let pacer_addr = pacer_ptr.as_ptr() as usize;
     let _guard = ScopedModalGuard::<A> {
@@ -9651,7 +9770,7 @@ where
     };
     drop(_guard);
     let _ = ctx.runtime.notify_external_file_drag_finished(outcome);
-    ctx.pacer.note_activity(Instant::now());
+    pacer.note_activity(Instant::now());
     on_redraw();
     outcome
 }
@@ -9798,18 +9917,18 @@ mod tests {
         coord.register_headless_window(WindowId(2), cfg);
 
         let policy = RenderThrottlePolicy::default();
+        let mut pacer1 = FramePacer::at_60_hz();
+        let mut pacer2 = FramePacer::at_60_hz();
         coord
             .registry_mut()
             .get_mut(WindowId(1))
             .unwrap()
-            .pacer
-            .set_throttle_policy(policy);
+            .set_pacer_throttle_policy(policy);
         coord
             .registry_mut()
             .get_mut(WindowId(2))
             .unwrap()
-            .pacer
-            .set_throttle_policy(policy);
+            .set_pacer_throttle_policy(policy);
 
         // 窗口 1 被完全遮挡进入暂停态，窗口 2 失焦但仍可见，按 ADR-0030/ADR-0023 独立保持活跃不降帧。
         let t0 = Instant::now();
@@ -9817,27 +9936,25 @@ mod tests {
             .registry_mut()
             .get_mut(WindowId(1))
             .unwrap()
-            .pacer
-            .set_occluded(true);
+            .set_pacer_occluded(true);
         coord
             .registry_mut()
             .get_mut(WindowId(2))
             .unwrap()
-            .pacer
-            .note_activity(t0);
+            .set_pacer_focused(false);
+        coord
+            .registry_mut()
+            .get_mut(WindowId(1))
+            .unwrap()
+            .flush_pending_to_platform_pacer(&mut pacer1, t0);
         coord
             .registry_mut()
             .get_mut(WindowId(2))
             .unwrap()
-            .pacer
-            .set_focused(false);
+            .flush_pending_to_platform_pacer(&mut pacer2, t0);
+        pacer2.note_activity(t0);
         assert_eq!(
-            coord
-                .registry()
-                .get(WindowId(2))
-                .unwrap()
-                .pacer
-                .throttle_state(t0 + std::time::Duration::from_secs(5)),
+            pacer2.throttle_state(t0 + std::time::Duration::from_secs(5)),
             unbound_platform::RenderThrottleState::Active
         );
 
@@ -9856,16 +9973,9 @@ mod tests {
                 .should_skip_frame_for_throttle()
         );
 
-        // 窗口 2 活跃动画时，协调器 `next_wake()` 仅返回离散应用定时器（不重复查询 `ctx.pacer`），
-        // 由平台层 `compute_global_next_wake` 以窗口 `FramePacer` 为单一真相源产出窗口 2 的唤醒时刻。
-        coord
-            .registry_mut()
-            .get_mut(WindowId(2))
-            .unwrap()
-            .pacer
-            .set_animating(true);
-        let pacer1 = coord.registry().get(WindowId(1)).unwrap().pacer;
-        let pacer2 = coord.registry().get(WindowId(2)).unwrap().pacer;
+        // 窗口 2 活跃动画时，协调器 `next_wake()` 仅返回离散应用定时器，
+        // 由平台层 `compute_global_next_wake` 以窗口单一 `FramePacer` 为真相源产出窗口 2 的唤醒时刻。
+        pacer2.set_animating(true);
         assert!(
             unbound_platform::compute_global_next_wake(
                 [&pacer1, &pacer2],
@@ -10037,7 +10147,7 @@ mod tests {
         assert!(!win_a.theme_driver.is_active());
 
         // 第三个窗口进入 Suspended 停绘态。
-        win_suspended.pacer.set_minimized(true);
+        win_suspended.set_pacer_minimized(true);
         assert!(win_suspended.should_skip_frame_for_throttle());
 
         // 全局切换至 Light，所有可见窗口共享 trigger_secs = 1.0。
@@ -10074,7 +10184,7 @@ mod tests {
         assert!(!win_suspended.theme_driver.is_active());
 
         // 恢复可见后直接吸附终态 Light（t = 1.0），不补播过期动画。
-        win_suspended.pacer.set_minimized(false);
+        win_suspended.set_pacer_minimized(false);
         assert!(!win_suspended.should_skip_frame_for_throttle());
         assert!(!win_suspended.theme_driver.is_active());
         assert_eq!(win_suspended.theme_driver.target_kind(), ThemeKind::Light);
@@ -10114,7 +10224,7 @@ mod tests {
         assert!(win_suspended.sync_theme_state_at(0.0, 0.0, unbound_anim::MotionPolicy::normal()));
 
         // 第三个窗口进入 Suspended 停绘态。
-        win_suspended.pacer.set_minimized(true);
+        win_suspended.set_pacer_minimized(true);
         assert!(win_suspended.should_skip_frame_for_throttle());
 
         // 全局切入 HighContrast，共享触发时钟 1.0。
@@ -10159,7 +10269,7 @@ mod tests {
 
         // 恢复可见时直接吸附终态 HighContrast。
         win_suspended.theme_driver.set_transparent_backdrop(false);
-        win_suspended.pacer.set_minimized(false);
+        win_suspended.set_pacer_minimized(false);
         assert!(!win_suspended.should_skip_frame_for_throttle());
         assert!(!win_suspended.theme_driver.is_active());
         assert_eq!(
@@ -10826,8 +10936,7 @@ mod tests {
             .registry_mut()
             .get_mut(WindowId(2))
             .unwrap()
-            .pacer
-            .set_minimized(true);
+            .set_pacer_minimized(true);
         assert!(coord.step_headless_frame(WindowId(2), 1.0 / 60.0).is_none());
         assert_eq!(calls.get(), before_suspended_calls);
     }
@@ -11111,10 +11220,10 @@ mod tests {
         // 模拟幽灵窗休眠态（不可见且已清理脏标记）。
         {
             let ghost_ctx = coord.registry_mut().get_mut(ghost_id).unwrap();
-            ghost_ctx.pacer.set_visible(false);
-            ghost_ctx.pacer.set_occluded(true);
+            ghost_ctx.set_pacer_visible(false);
+            ghost_ctx.set_pacer_occluded(true);
             let _ = ghost_ctx.runtime.frame(0.0);
-            assert!(ghost_ctx.pacer.is_suspended());
+            assert!(ghost_ctx.is_suspended());
             assert_eq!(ghost_ctx.runtime.dirty(), DirtyFlags::NONE);
         }
 
@@ -11129,7 +11238,7 @@ mod tests {
         assert!(coord.route_window_commands(main_id).is_empty());
 
         let ghost_ctx = coord.registry().get(ghost_id).unwrap();
-        assert!(!ghost_ctx.pacer.is_suspended());
+        assert!(!ghost_ctx.is_suspended());
         assert_eq!(ghost_ctx.runtime.dirty(), DirtyFlags::ALL);
     }
 
@@ -11707,8 +11816,8 @@ mod tests {
             });
         coord.register_headless_window(WindowId(1), primary_cfg);
         let ctx = coord.registry_mut().get_mut(WindowId(1)).unwrap();
-        ctx.pacer
-            .set_throttle_policy(RenderThrottlePolicy::default());
+        let mut pacer = FramePacer::at_60_hz();
+        pacer.set_throttle_policy(RenderThrottlePolicy::default());
 
         let _ = ctx.runtime.frame(0.0);
         ctx.frame_dropped = false;
@@ -11716,9 +11825,9 @@ mod tests {
         assert!(!ctx.runtime.needs_full_rebuild());
 
         // 1. 最小化后直接还原（无中间节流 tick）：必须触发全量重建与交换链重建
-        assert!(!ctx.apply_minimized_event(true));
+        assert!(!ctx.apply_minimized_event(&mut pacer, true));
         assert!(ctx.was_suspended);
-        assert!(ctx.apply_minimized_event(false));
+        assert!(ctx.apply_minimized_event(&mut pacer, false));
         assert!(!ctx.was_suspended);
         assert!(ctx.frame_dropped);
         assert!(ctx.swapchain_dirty);
@@ -11729,9 +11838,9 @@ mod tests {
         let _ = ctx.runtime.frame(0.0);
         ctx.frame_dropped = false;
         ctx.swapchain_dirty = false;
-        assert!(!ctx.apply_occluded_event(true));
+        assert!(!ctx.apply_occluded_event(&mut pacer, true));
         assert!(ctx.was_suspended);
-        assert!(ctx.apply_occluded_event(false));
+        assert!(ctx.apply_occluded_event(&mut pacer, false));
         assert!(!ctx.was_suspended);
         assert!(ctx.frame_dropped);
         assert_eq!(ctx.runtime.dirty(), DirtyFlags::ALL);
@@ -11741,9 +11850,9 @@ mod tests {
         let _ = ctx.runtime.frame(0.0);
         ctx.frame_dropped = false;
         ctx.swapchain_dirty = false;
-        assert!(!ctx.apply_visibility_changed_event(false));
+        assert!(!ctx.apply_visibility_changed_event(&mut pacer, false));
         assert!(ctx.was_suspended);
-        assert!(ctx.apply_visibility_changed_event(true));
+        assert!(ctx.apply_visibility_changed_event(&mut pacer, true));
         assert!(!ctx.was_suspended);
         assert!(ctx.frame_dropped);
         assert!(ctx.swapchain_dirty);
@@ -11783,12 +11892,17 @@ mod tests {
 
         for wid in [WindowId(1), WindowId(2)] {
             let ctx = coord.registry_mut().get_mut(wid).unwrap();
-            assert!(ctx.apply_system_session_event(SystemSessionEvent::SessionLocked));
-            assert!(ctx.apply_system_session_event(SystemSessionEvent::SessionSwitched));
-            assert!(ctx.apply_system_session_event(SystemSessionEvent::PowerSuspending));
-            assert!(ctx.apply_system_session_event(SystemSessionEvent::PowerResumed));
-            assert!(!ctx.apply_minimized_event(true));
-            assert!(ctx.apply_minimized_event(false));
+            let mut pacer = FramePacer::at_60_hz();
+            assert!(ctx.apply_system_session_event(&mut pacer, SystemSessionEvent::SessionLocked));
+            assert!(
+                ctx.apply_system_session_event(&mut pacer, SystemSessionEvent::SessionSwitched)
+            );
+            assert!(
+                ctx.apply_system_session_event(&mut pacer, SystemSessionEvent::PowerSuspending)
+            );
+            assert!(ctx.apply_system_session_event(&mut pacer, SystemSessionEvent::PowerResumed));
+            assert!(!ctx.apply_minimized_event(&mut pacer, true));
+            assert!(ctx.apply_minimized_event(&mut pacer, false));
         }
 
         for wid in [WindowId(1), WindowId(2)] {
@@ -12020,7 +12134,7 @@ mod tests {
         // 隐藏窗口且无存活托盘时，正常情况下会触发无窗退出。
         if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
             ctx.residency.set_visible(false);
-            ctx.pacer.set_visible(false);
+            ctx.set_pacer_visible(false);
         }
         coord.registry.set_visible(WindowId(1), false);
         assert!(!coord.has_pending_deferred_show());
@@ -12053,7 +12167,7 @@ mod tests {
                 })
             );
             ctx.residency.set_visible(true);
-            ctx.pacer.set_visible(true);
+            ctx.set_pacer_visible(true);
         }
         coord.registry.set_visible(WindowId(1), true);
         assert!(!coord.has_pending_deferred_show());
@@ -12177,7 +12291,7 @@ mod tests {
         if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
             assert!(ctx.deferred_hide.on_frame_presented());
             ctx.residency.set_visible(false);
-            ctx.pacer.set_visible(false);
+            ctx.set_pacer_visible(false);
             ctx.was_suspended = true;
         }
         assert!(!coord.has_pending_deferred_hide());
@@ -12677,8 +12791,10 @@ mod tests {
         let snap_ref = std::rc::Rc::clone(&snapshot_before_return);
         let seen_inside = std::rc::Rc::clone(&seen_during_modal);
 
+        let mut pacer = FramePacer::at_60_hz();
         let outcome = run_outbound_drag_realtime(
             &mut ctx,
+            &mut pacer,
             &req,
             driver,
             || redraw_count += 1,
@@ -12774,8 +12890,10 @@ mod tests {
         let driver = OutboundDragModalDriver::default();
         assert!(driver.disable_drag_source_helper);
 
+        let mut pacer = FramePacer::at_60_hz();
         let outcome = run_outbound_drag_realtime(
             &mut ctx,
+            &mut pacer,
             &req,
             driver,
             || {},
@@ -12885,30 +13003,67 @@ mod tests {
     }
 
     #[test]
-    fn sync_platform_pacer_stops_idle_busy_spin_and_rearms_when_animating() {
+    fn single_platform_pacer_has_zero_drift_and_single_window_config_scope() {
+        struct DummyApp;
+        impl Application for DummyApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), _: &mut ViewBuilder<'_>) {}
+        }
+
         let now = Instant::now();
-        let mut platform_pacer = FramePacer::at_60_hz();
-        // 平台新窗口节拍器默认处于 animating = true 且无 last_present，直接查询会立即到期。
-        assert!(platform_pacer.animating());
-        assert!(platform_pacer.next_wake(now).is_some());
+        let cfg = WindowConfig::default();
+        let mut ctx1 = WindowContext::new(DummyApp, &cfg);
+        let mut ctx2 = WindowContext::new(DummyApp, &cfg);
+        let mut state1 = PlatformState::new(
+            &cfg,
+            unbound_platform::Extent::new(800, 600),
+            unbound_platform::PresentWaitPolicy::from_extensions(&[]),
+        );
+        let mut state2 = PlatformState::new(
+            &cfg,
+            unbound_platform::Extent::new(800, 600),
+            unbound_platform::PresentWaitPolicy::from_extensions(&[]),
+        );
+        ctx1.flush_pending_to_platform_pacer(&mut state1.pacer, now);
+        ctx2.flush_pending_to_platform_pacer(&mut state2.pacer, now);
 
-        let mut ctx_pacer = FramePacer::at_60_hz();
-        ctx_pacer.on_present(now);
-        ctx_pacer.set_animating(false);
-        platform_pacer.on_present(now);
-        sync_platform_pacer(&ctx_pacer, &mut platform_pacer);
+        // 窗口 1 显式覆写交互上限，绝不隐式广播到窗口 2。
+        let capped = unbound_platform::FramePacingConfig {
+            interactive_cap: unbound_platform::InteractiveFrameRateCap::FollowInputWithCap(120),
+            ..unbound_platform::FramePacingConfig::default()
+        };
+        ctx1.runtime.context_mut().set_frame_pacing_config(capped);
+        sync_window_context_frame_pacing(&mut ctx1, &mut state1, now);
+        sync_window_context_frame_pacing(&mut ctx2, &mut state2, now);
 
-        assert!(!platform_pacer.animating());
-        assert!(
-            platform_pacer.next_wake(now).is_none(),
-            "idle window platform pacer must yield None so the event loop sleeps with 0% CPU"
+        assert_eq!(state1.pacer.pacing_config(), capped);
+        assert_eq!(ctx1.frame_pacing_config(), capped);
+        assert_eq!(
+            ctx1.runtime.context().frame_pacing_telemetry(),
+            state1.pacer.telemetry(now)
+        );
+        assert_eq!(
+            state2.pacer.pacing_config().interactive_cap,
+            unbound_platform::InteractiveFrameRateCap::Unlimited
+        );
+        assert_eq!(
+            ctx2.runtime.context().frame_pacing_telemetry(),
+            state2.pacer.telemetry(now)
         );
 
-        // 恢复动画时应立即同步重新激活平台节拍器。
-        ctx_pacer.set_animating(true);
-        sync_platform_pacer(&ctx_pacer, &mut platform_pacer);
-        assert!(platform_pacer.animating());
-        assert!(platform_pacer.next_wake(now).is_some());
+        // 静止窗口仅由平台单一 state.pacer 控制休眠，无双实例漂移。
+        state1.pacer.on_present(now);
+        state1.pacer.set_animating(false);
+        assert!(
+            state1.pacer.next_wake(now).is_none(),
+            "idle window platform pacer must yield None so the event loop sleeps with 0% CPU"
+        );
+        state1.pacer.set_animating(true);
+        assert!(state1.pacer.next_wake(now).is_some());
     }
 
     #[test]
@@ -13387,7 +13542,7 @@ mod tests {
             .runtime
             .notify_system_accent_changed(unbound_math::Color::from_srgb8(0, 120, 212, 255));
         let _ = owner_ctx.sync_theme_driver_without_renderer();
-        owner_ctx.pacer.set_visible(false);
+        owner_ctx.set_pacer_visible(false);
         let (before_lut, before_dark) = owner_ctx
             .theme_driver
             .lut_for_tray_theme(TrayThemeMode::System);
