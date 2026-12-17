@@ -28,6 +28,8 @@ pub struct LayoutInvariantConfig {
     pub check_sibling_overlap: bool,
     /// 是否校验文本输入家族（`TextInput` / `SearchBox` / `PathPicker`）字形图元均绑定非 `CLIP_NONE` 裁剪节点。
     pub check_text_input_glyph_clip: bool,
+    /// 是否校验分节间距契约（Win11 `32px`/Hero `14px`、通用格式塔接近律及双卡夹裸文本贴卡）。
+    pub check_section_spacing: bool,
 }
 
 impl Default for LayoutInvariantConfig {
@@ -37,6 +39,7 @@ impl Default for LayoutInvariantConfig {
             check_card_right_overflow: true,
             check_sibling_overlap: true,
             check_text_input_glyph_clip: true,
+            check_section_spacing: true,
         }
     }
 }
@@ -66,6 +69,23 @@ pub enum LayoutViolation {
         primitive_index: usize,
         glyph_rect: Rect,
         input_rect: Rect,
+    },
+    /// 分节容器违反首节零多余顶距、Win11 跨节/Hero 间距契约或格式塔接近律。
+    SectionSpacingViolation {
+        parent_key: u64,
+        section_key: u64,
+        reason: String,
+        actual_px: f32,
+        expected_min_px: f32,
+    },
+    /// 双设置卡片之间直接夹带裸文本节点且上距小于等于下距（高置信“标题贴上卡”违例）。
+    NakedSectionHeaderSticking {
+        parent_key: u64,
+        header_key: u64,
+        prev_card_key: u64,
+        next_card_key: u64,
+        gap_above: f32,
+        gap_below: f32,
     },
 }
 
@@ -112,6 +132,27 @@ impl fmt::Display for LayoutViolation {
                 input_rect.origin.y,
                 input_rect.size.x,
                 input_rect.size.y,
+            ),
+            Self::SectionSpacingViolation {
+                parent_key,
+                section_key,
+                reason,
+                actual_px,
+                expected_min_px,
+            } => write!(
+                f,
+                "SectionSpacingViolation(parent=0x{parent_key:x}, section=0x{section_key:x},                  actual_px={actual_px:.2}, expected_min_px={expected_min_px:.2}, reason={reason})"
+            ),
+            Self::NakedSectionHeaderSticking {
+                parent_key,
+                header_key,
+                prev_card_key,
+                next_card_key,
+                gap_above,
+                gap_below,
+            } => write!(
+                f,
+                "NakedSectionHeaderSticking(parent=0x{parent_key:x}, header=0x{header_key:x},                  prev_card=0x{prev_card_key:x}, next_card=0x{next_card_key:x},                  gap_above={gap_above:.2}, gap_below={gap_below:.2})"
             ),
         }
     }
@@ -184,6 +225,39 @@ fn has_invisible_or_collapsed_ancestor(world: &UiWorld, id: NodeId) -> bool {
         }
     }
     false
+}
+
+/// 获取节点确定性 `debug_meta.role_name`。
+#[inline]
+fn node_role_name(world: &UiWorld, id: NodeId) -> Option<&str> {
+    world
+        .debug_meta(id)
+        .and_then(|meta| meta.role_name.as_deref())
+}
+
+/// 判断节点是否存在设置卡片容器祖先（避免穿透卡片内部误报）。
+fn has_settings_card_ancestor(world: &UiWorld, id: NodeId) -> bool {
+    let root = world.root();
+    for anc_id in world.ancestors(id).skip(1) {
+        if anc_id == root {
+            break;
+        }
+        if let Some(anc) = world.get(anc_id) {
+            if is_settings_card_container(world, anc_id, anc) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 判断节点是否为独立的非交互纯文本节点（不含子节点、无填充描边、非交互控件）。
+fn is_standalone_text_node(world: &UiWorld, id: NodeId, node: &NodeData) -> bool {
+    world.child_count(id) == 0
+        && world.text(id).is_some_and(|t| !t.trim().is_empty())
+        && !node.desc.has(NodeFlags::INTERACTIVE)
+        && node.desc.border_width <= 0.0
+        && node.desc.fill == 0
 }
 
 /// 判断节点是否为设置卡片容器（`SettingsCard` / `SettingsExpander` / 带卡片描边的容器节点）。
@@ -397,6 +471,184 @@ pub fn check_headless_layout_invariants_with_config<A: Application>(
             rt.host_primitives(),
             tol,
         ));
+    }
+
+    // 4. 检查分节间距契约（首节零多余顶距、Win11 32px/Hero 14px、通用格式塔接近律与双卡夹裸文本贴卡）。
+    if config.check_section_spacing {
+        for parent_id in world.walk(root) {
+            let Some(parent_node) = world.get(parent_id) else {
+                continue;
+            };
+            if parent_id != root
+                && (!is_flow_visible(parent_node)
+                    || has_invisible_or_collapsed_ancestor(world, parent_id))
+            {
+                continue;
+            }
+
+            let flow_children: Vec<(NodeId, &NodeData)> = world
+                .children(parent_id)
+                .filter_map(|cid| {
+                    let c = world.get(cid)?;
+                    if !is_flow_visible(c) {
+                        return None;
+                    }
+                    Some((cid, c))
+                })
+                .collect();
+
+            if flow_children.is_empty() {
+                continue;
+            }
+
+            // 4.1 首节零多余顶距检查（禁止在首个 SettingsSection / ContentSection 上附加多余 margin.top 或 padding.top）。
+            let (first_id, first_node) = flow_children[0];
+            if matches!(
+                node_role_name(world, first_id),
+                Some("SettingsSection" | "ContentSection")
+            ) {
+                if first_node.desc.margin.top > tol {
+                    report
+                        .violations
+                        .push(LayoutViolation::SectionSpacingViolation {
+                            parent_key: parent_node.desc.key,
+                            section_key: first_node.desc.key,
+                            reason: "first section must not carry spurious top margin".to_owned(),
+                            actual_px: first_node.desc.margin.top,
+                            expected_min_px: 0.0,
+                        });
+                }
+                if first_node.desc.padding.top > tol {
+                    report
+                        .violations
+                        .push(LayoutViolation::SectionSpacingViolation {
+                            parent_key: parent_node.desc.key,
+                            section_key: first_node.desc.key,
+                            reason: "first section must not carry spurious top padding".to_owned(),
+                            actual_px: first_node.desc.padding.top,
+                            expected_min_px: 0.0,
+                        });
+                }
+            }
+
+            // 4.2 非首节跨节间距与格式塔接近律检查。
+            for idx in 1..flow_children.len() {
+                let (prev_id, prev_node) = flow_children[idx - 1];
+                let (cur_id, cur_node) = flow_children[idx];
+                if cur_node.world_rect.origin.y + tol < prev_node.world_rect.max().y {
+                    continue;
+                }
+                let cur_role = node_role_name(world, cur_id);
+                if !matches!(cur_role, Some("SettingsSection" | "ContentSection")) {
+                    continue;
+                }
+
+                let is_after_update_hero =
+                    node_role_name(world, prev_id) == Some("SettingsUpdateHero");
+                let raw_gap = cur_node.world_rect.origin.y - prev_node.world_rect.max().y;
+                let gap_above = if is_after_update_hero {
+                    raw_gap + prev_node.desc.padding.bottom
+                } else {
+                    raw_gap
+                };
+
+                let mut reported_for_section = false;
+                if cur_role == Some("SettingsSection") {
+                    let expected_min = if is_after_update_hero {
+                        unbound_theme::typography::geometry::SETTINGS_UPDATE_HERO_BOTTOM_GAP
+                    } else {
+                        unbound_theme::typography::geometry::SETTINGS_SECTION_GAP
+                    };
+                    if gap_above + tol < expected_min {
+                        report.violations.push(LayoutViolation::SectionSpacingViolation {
+                            parent_key: parent_node.desc.key,
+                            section_key: cur_node.desc.key,
+                            reason: if is_after_update_hero {
+                                "SettingsSection below SettingsUpdateHero violates 14px bottom gap contract"
+                                    .to_owned()
+                            } else {
+                                "SettingsSection violates Win11 32px section gap contract"
+                                    .to_owned()
+                            },
+                            actual_px: gap_above,
+                            expected_min_px: expected_min,
+                        });
+                        reported_for_section = true;
+                    }
+                }
+
+                if !reported_for_section {
+                    let sec_children: Vec<(NodeId, &NodeData)> = world
+                        .children(cur_id)
+                        .filter_map(|cid| {
+                            let c = world.get(cid)?;
+                            is_flow_visible(c).then_some((cid, c))
+                        })
+                        .collect();
+                    if let Some(h_idx) = sec_children
+                        .iter()
+                        .position(|&(cid, _)| node_role_name(world, cid) == Some("SectionHeader"))
+                    {
+                        if let Some(&(_, body_node)) = sec_children.get(h_idx + 1) {
+                            let header_node = sec_children[h_idx].1;
+                            let header_to_body_gap = (body_node.world_rect.origin.y
+                                - header_node.world_rect.max().y)
+                                .max(0.0);
+                            let min_ratio_gap = header_to_body_gap * 1.5;
+                            if gap_above + tol < min_ratio_gap
+                                || gap_above <= header_to_body_gap + tol
+                            {
+                                report.violations.push(LayoutViolation::SectionSpacingViolation {
+                                    parent_key: parent_node.desc.key,
+                                    section_key: cur_node.desc.key,
+                                    reason: format!(
+                                        "section violates Gestalt proximity (gap_above={gap_above:.2}px vs header_to_body_gap={header_to_body_gap:.2}px)"
+                                    ),
+                                    actual_px: gap_above,
+                                    expected_min_px: min_ratio_gap,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4.3 高置信兜底：同父列内双设置卡之间夹带裸文本且 gap_above <= gap_below + tol（绝不穿透卡片内部）。
+            if parent_id == root
+                || (!is_settings_card_container(world, parent_id, parent_node)
+                    && !has_settings_card_ancestor(world, parent_id))
+            {
+                for idx in 1..flow_children.len().saturating_sub(1) {
+                    let (prev_id, prev_node) = flow_children[idx - 1];
+                    let (cur_id, cur_node) = flow_children[idx];
+                    let (next_id, next_node) = flow_children[idx + 1];
+                    if cur_node.world_rect.origin.y + tol < prev_node.world_rect.max().y
+                        || next_node.world_rect.origin.y + tol < cur_node.world_rect.max().y
+                    {
+                        continue;
+                    }
+                    if is_settings_card_container(world, prev_id, prev_node)
+                        && is_settings_card_container(world, next_id, next_node)
+                        && is_standalone_text_node(world, cur_id, cur_node)
+                    {
+                        let gap_above = cur_node.world_rect.origin.y - prev_node.world_rect.max().y;
+                        let gap_below = next_node.world_rect.origin.y - cur_node.world_rect.max().y;
+                        if gap_above <= gap_below + tol {
+                            report
+                                .violations
+                                .push(LayoutViolation::NakedSectionHeaderSticking {
+                                    parent_key: parent_node.desc.key,
+                                    header_key: cur_node.desc.key,
+                                    prev_card_key: prev_node.desc.key,
+                                    next_card_key: next_node.desc.key,
+                                    gap_above,
+                                    gap_below,
+                                });
+                        }
+                    }
+                }
+            }
+        }
     }
 
     report
@@ -664,5 +916,376 @@ mod tests {
         let mut harness = HeadlessTestHarness::new(ShortcutSearchBoxApp, 480, 120);
         let _ = harness.step_frame(0.0);
         harness.assert_layout_invariants();
+    }
+
+    #[test]
+    fn section_spacing_invariants_pass_for_all_four_section_densities() {
+        use crate::SectionDensity;
+
+        struct DensityApp {
+            density: SectionDensity,
+        }
+        impl Application for DensityApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.section_stack(500, self.density, |stack| {
+                    stack.section(501, "General", |sec| {
+                        sec.text_muted(502, "Item A", 12.0);
+                        sec.text_muted(503, "Item B", 12.0);
+                    });
+                    stack.section_with_header(
+                        510,
+                        "Advanced",
+                        |hdr| {
+                            hdr.text_muted(511, "2", 12.0);
+                        },
+                        |sec| {
+                            sec.text_muted(512, "Item C", 12.0);
+                        },
+                    );
+                });
+            }
+        }
+
+        for density in [
+            SectionDensity::Compact,
+            SectionDensity::Balanced,
+            SectionDensity::Spacious,
+            SectionDensity::Settings,
+        ] {
+            let mut harness = HeadlessTestHarness::new(DensityApp { density }, 640, 480);
+            let _ = harness.step_frame(0.0);
+            let report = harness.check_layout_invariants();
+            assert!(
+                report.is_ok(),
+                "{density:?} must pass section spacing invariants, got: {:?}",
+                report.violations
+            );
+        }
+    }
+
+    #[test]
+    fn section_spacing_invariants_detect_first_section_top_margin_pollution() {
+        use crate::SectionDensity;
+
+        struct PollutedFirstSectionApp;
+        impl Application for PollutedFirstSectionApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.section_stack(600, SectionDensity::Balanced, |stack| {
+                    stack.section(601, "First", |sec| {
+                        sec.text_muted(602, "Row", 12.0);
+                    });
+                });
+            }
+        }
+
+        let mut harness = HeadlessTestHarness::new(PollutedFirstSectionApp, 640, 480);
+        let _ = harness.step_frame(0.0);
+        let sec_id = harness
+            .runtime()
+            .world()
+            .find_key(601)
+            .expect("first section node");
+        harness.runtime_mut().world.node_mut(sec_id).desc.margin.top = 12.0;
+        let report = check_headless_layout_invariants(harness.runtime());
+        assert!(
+            report.violations.iter().any(|v| matches!(
+                v,
+                LayoutViolation::SectionSpacingViolation {
+                    section_key: 601,
+                    ..
+                }
+            )),
+            "expected SectionSpacingViolation for polluted first section margin, got: {:?}",
+            report.violations
+        );
+    }
+
+    #[test]
+    fn section_spacing_invariants_enforce_win11_32px_and_update_hero_14px() {
+        use crate::SettingsUpdateHero;
+        use unbound_widgets::WidgetIcon;
+
+        struct TightSettingsSectionApp;
+        impl Application for TightSettingsSectionApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                // 故意在 gap=8.0 列中放入两个 SettingsSection，违反 32px 契约。
+                ui.col_stretch(700, 8.0, |col| {
+                    col.settings_section(701, "First", |sec| {
+                        sec.card(
+                            702,
+                            SettingsIconSlot::ExplicitlyIconless,
+                            "A",
+                            "",
+                            |_, _| {},
+                        );
+                    });
+                    col.settings_section(703, "Second", |sec| {
+                        sec.card(
+                            704,
+                            SettingsIconSlot::ExplicitlyIconless,
+                            "B",
+                            "",
+                            |_, _| {},
+                        );
+                    });
+                });
+            }
+        }
+
+        let mut harness = HeadlessTestHarness::new(TightSettingsSectionApp, 800, 600);
+        let _ = harness.step_frame(0.0);
+        let report = harness.check_layout_invariants();
+        assert!(
+            report.violations.iter().any(|v| matches!(
+                v,
+                LayoutViolation::SectionSpacingViolation {
+                    section_key: 703,
+                    expected_min_px,
+                    ..
+                } if (*expected_min_px - 32.0).abs() < 0.1
+            )),
+            "expected 32px SettingsSection violation, got: {:?}",
+            report.violations
+        );
+
+        struct HeroSectionApp {
+            bottom_gap: f32,
+        }
+        impl Application for HeroSectionApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.col_stretch(750, 0.0, |col| {
+                    let hero = SettingsUpdateHero::new(
+                        SettingsIconSlot::status_ok(WidgetIcon::fluent(FluentIcon::Sync)),
+                        "Up to date",
+                        "Checked just now",
+                        752,
+                        "Check",
+                    )
+                    .with_bottom_gap(self.bottom_gap);
+                    col.settings_update_hero(751, hero);
+                    col.settings_section(753, "More options", |sec| {
+                        sec.card(
+                            754,
+                            SettingsIconSlot::ExplicitlyIconless,
+                            "Option",
+                            "",
+                            |_, _| {},
+                        );
+                    });
+                });
+            }
+        }
+
+        // 正例：14px Hero 底距通过校验。
+        let mut ok_harness =
+            HeadlessTestHarness::new(HeroSectionApp { bottom_gap: 14.0 }, 800, 600);
+        let _ = ok_harness.step_frame(0.0);
+        let ok_report = ok_harness.check_layout_invariants();
+        assert!(
+            ok_report.is_ok(),
+            "14px Hero bottom gap must pass, got: {:?}",
+            ok_report.violations
+        );
+
+        // 反例：6px Hero 底距被拦截。
+        let mut bad_harness =
+            HeadlessTestHarness::new(HeroSectionApp { bottom_gap: 6.0 }, 800, 600);
+        let _ = bad_harness.step_frame(0.0);
+        let bad_report = bad_harness.check_layout_invariants();
+        assert!(
+            bad_report.violations.iter().any(|v| matches!(
+                v,
+                LayoutViolation::SectionSpacingViolation {
+                    section_key: 753,
+                    expected_min_px,
+                    ..
+                } if (*expected_min_px - 14.0).abs() < 0.1
+            )),
+            "expected 14px Hero bottom gap violation, got: {:?}",
+            bad_report.violations
+        );
+    }
+
+    #[test]
+    fn section_spacing_invariants_detect_gestalt_ratio_violation_on_content_section() {
+        struct BadGestaltApp;
+        impl Application for BadGestaltApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                // 故意用 8px 外列包裹两个自带 8px header_gap 的 ContentSection（gap_above == header_to_body_gap）。
+                ui.col_stretch(800, 8.0, |col| {
+                    for (idx, title) in ["Group A", "Group B"].iter().enumerate() {
+                        let sk = 810 + idx as u64 * 10;
+                        let node = col.col_stretch(sk, 8.0, |sec| {
+                            let hdr = sec.text_primary(sk + 1, *title, 14.0, 600);
+                            sec.world.set_debug_meta_if_absent(
+                                hdr,
+                                crate::NodeDebugMeta::new("SectionHeader")
+                                    .with_role_name("SectionHeader"),
+                            );
+                            sec.text_muted(sk + 2, "Detail line", 12.0);
+                        });
+                        col.world.set_debug_meta_if_absent(
+                            node,
+                            crate::NodeDebugMeta::new("ContentSection")
+                                .with_role_name("ContentSection"),
+                        );
+                    }
+                });
+            }
+        }
+
+        let mut harness = HeadlessTestHarness::new(BadGestaltApp, 640, 480);
+        let _ = harness.step_frame(0.0);
+        let report = harness.check_layout_invariants();
+        assert!(
+            report.violations.iter().any(|v| matches!(
+                v,
+                LayoutViolation::SectionSpacingViolation {
+                    section_key: 820,
+                    ..
+                }
+            )),
+            "expected Gestalt SectionSpacingViolation on second ContentSection, got: {:?}",
+            report.violations
+        );
+    }
+
+    #[test]
+    fn section_spacing_invariants_detect_naked_header_between_cards_without_card_false_positives() {
+        struct NakedHeaderApp;
+        impl Application for NakedHeaderApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                // 等距列内双 SettingsCard 之间夹裸文本：gap_above == gap_below == 8px，应触发 NakedSectionHeaderSticking。
+                ui.col_stretch(900, 8.0, |col| {
+                    col.settings_card(901, |card| {
+                        card.row(902, "Card 1", "Inside card text", |_, _| {});
+                    });
+                    col.text_primary(903, "Naked Header", 14.0, 600);
+                    col.settings_card(904, |card| {
+                        card.row(905, "Card 2", "Inside card text", |_, _| {});
+                    });
+                });
+            }
+        }
+
+        let mut bad_harness = HeadlessTestHarness::new(NakedHeaderApp, 640, 480);
+        let _ = bad_harness.step_frame(0.0);
+        let bad_report = bad_harness.check_layout_invariants();
+        assert!(
+            bad_report.violations.iter().any(|v| matches!(
+                v,
+                LayoutViolation::NakedSectionHeaderSticking {
+                    parent_key: 900,
+                    header_key: 903,
+                    prev_card_key: 901,
+                    next_card_key: 904,
+                    ..
+                }
+            )),
+            "expected NakedSectionHeaderSticking for naked text between cards, got: {:?}",
+            bad_report.violations
+        );
+
+        // 反证零误报：卡片内部包含多段文本与嵌套卡片样式绝不触发 NakedSectionHeaderSticking。
+        struct InsideCardTextApp;
+        impl Application for InsideCardTextApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.settings_card(950, |card| {
+                    card.custom_row(951, |row| {
+                        row.col_stretch(952, 4.0, |inner| {
+                            inner.settings_card(953, |c| {
+                                c.row(954, "Inner A", "", |_, _| {});
+                            });
+                            inner.text_primary(955, "Inner label", 12.0, 400);
+                            inner.settings_card(956, |c| {
+                                c.row(957, "Inner B", "", |_, _| {});
+                            });
+                        });
+                    });
+                });
+            }
+        }
+
+        let mut safe_harness = HeadlessTestHarness::new(InsideCardTextApp, 640, 480);
+        let _ = safe_harness.step_frame(0.0);
+        let safe_report = safe_harness.check_layout_invariants();
+        assert!(
+            !safe_report
+                .violations
+                .iter()
+                .any(|v| matches!(v, LayoutViolation::NakedSectionHeaderSticking { .. })),
+            "must not penetrate inside SettingsCard for NakedSectionHeaderSticking, got: {:?}",
+            safe_report.violations
+        );
     }
 }

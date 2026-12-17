@@ -421,12 +421,12 @@ pub use scene_upload::{
 };
 pub use scheduler::{AppWaker, TimerQueue, TimerRequest, TimerToken};
 pub use settings::{
-    ReorderableItemMeta, ReorderableSettingsCardGroup, SettingsCard, SettingsCardDensity,
-    SettingsCardGroup, SettingsCardIconPolicy, SettingsExpandableListItem, SettingsExpanderBody,
-    SettingsHeroHeader, SettingsIconSlot, SettingsIconSlotWidget, SettingsListItemCard,
-    SettingsListToolbar, SettingsPage, SettingsSection, SettingsUpdateHero,
-    format_settings_metadata, overflow_menu_item_key, overflow_menu_popup_key,
-    reduce_reorderable_list_event, select_option_key, select_popup_key,
+    ContentSection, ReorderableItemMeta, ReorderableSettingsCardGroup, SectionDensity,
+    SectionStack, SettingsCard, SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy,
+    SettingsExpandableListItem, SettingsExpanderBody, SettingsHeroHeader, SettingsIconSlot,
+    SettingsIconSlotWidget, SettingsListItemCard, SettingsListToolbar, SettingsPage,
+    SettingsSection, SettingsUpdateHero, format_settings_metadata, overflow_menu_item_key,
+    overflow_menu_popup_key, reduce_reorderable_list_event, select_option_key, select_popup_key,
 };
 pub use snapshot_cache_pool::{
     ActiveCaptureInput, ActivePreviewCaptureConfig, ActivePreviewCaptureScheduler,
@@ -13176,17 +13176,6 @@ impl<'a> ViewBuilder<'a> {
             .gap(2.0);
         desc.flex_shrink = 0.0;
         self.container(key, desc, build)
-    }
-
-    /// 声明设置页的分组小标题（`相关设置` / `相关支持` 那种 15px 半粗小节标题）。
-    pub fn settings_group_header(&mut self, key: u64, text: impl Into<String>) -> NodeId {
-        let text = text.into();
-        self.text_primary(
-            key,
-            text,
-            unbound_theme::typography::font_size::SECTION_TITLE,
-            unbound_theme::typography::weight::SEMIBOLD,
-        )
     }
 
     /// 声明两端对齐的水平行容器（`width: 100%`, `min_width: 0`, `Justify::SpaceBetween`, `Align::Center`）。

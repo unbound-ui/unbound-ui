@@ -480,7 +480,7 @@ impl<'a> ViewBuilder<'a> {
             desc.icon
         };
 
-        self.container(raw_key, outer_desc, |outer| {
+        let node = self.container(raw_key, outer_desc, |outer| {
             // 固定 96px 高度的 Hero 主行，保证检查中/空闲态切换零布局跳动。
             let mut row_desc = RawNodeDesc::container()
                 .row()
@@ -582,7 +582,12 @@ impl<'a> ViewBuilder<'a> {
             });
 
             build_extras(outer);
-        })
+        });
+        self.world.set_debug_meta_if_absent(
+            node,
+            crate::NodeDebugMeta::new("SettingsUpdateHero").with_role_name("SettingsUpdateHero"),
+        );
+        node
     }
 
     /// 声明式挂载 Win11 顶部无框画布 Hero 概览头（适用于系统 / 网络 / 账户类页面摘要区）。
@@ -892,7 +897,7 @@ impl<'a> ViewBuilder<'a> {
 impl<'a, 'b> SettingsPage<'a, 'b> {
     /// 在设置页顶部挂载 Win11 更新页无框 Hero 状态横幅。
     pub fn update_hero(&mut self, key: impl KeyDiscriminator, desc: SettingsUpdateHero) -> NodeId {
-        self.settings_update_hero(key, desc)
+        self.view_mut().settings_update_hero(key, desc)
     }
 
     /// 在设置页顶部挂载带扩展操作与详情行的 Win11 更新页 Hero 状态横幅。
@@ -903,7 +908,12 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
         build_secondary_actions: impl FnOnce(&mut ViewBuilder<'_>),
         build_extras: impl FnOnce(&mut ViewBuilder<'_>),
     ) -> NodeId {
-        self.settings_update_hero_with_extras(key, desc, build_secondary_actions, build_extras)
+        self.view_mut().settings_update_hero_with_extras(
+            key,
+            desc,
+            build_secondary_actions,
+            build_extras,
+        )
     }
 
     /// 在设置页顶部挂载 Win11 无框画布 Hero 概览头。
@@ -913,7 +923,8 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
         desc: SettingsHeroHeader,
         build_trailing: impl FnOnce(&mut ViewBuilder<'_>),
     ) -> NodeId {
-        self.settings_hero_header(key, desc, build_trailing)
+        self.view_mut()
+            .settings_hero_header(key, desc, build_trailing)
     }
 
     /// 在设置页内挂载 Win11 可管理列表页双行工具栏。
@@ -924,7 +935,8 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
         build_top_trailing: impl FnOnce(&mut ViewBuilder<'_>),
         build_filters: impl FnOnce(&mut ViewBuilder<'_>),
     ) -> NodeId {
-        self.settings_list_toolbar(key, desc, build_top_trailing, build_filters)
+        self.view_mut()
+            .settings_list_toolbar(key, desc, build_top_trailing, build_filters)
     }
 }
 
@@ -936,7 +948,8 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         desc: SettingsListItemCard,
         build_trailing: impl FnOnce(&mut ViewBuilder<'_>),
     ) -> NodeId {
-        self.settings_list_item_card(key, desc, build_trailing)
+        self.view_mut()
+            .settings_list_item_card(key, desc, build_trailing)
     }
 
     /// 声明一张基于 `SettingsExpander` 的可展开列表项卡片（零“展开”文字按钮）。
@@ -947,7 +960,8 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         build_header_control: impl FnOnce(&mut ViewBuilder<'_>),
         build_body: impl FnOnce(&mut SettingsExpanderBody<'_, '_>),
     ) -> NodeId {
-        self.settings_expandable_list_item(key, desc, build_header_control, build_body)
+        self.view_mut()
+            .settings_expandable_list_item(key, desc, build_header_control, build_body)
     }
 }
 
@@ -960,7 +974,8 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
         build_top_trailing: impl FnOnce(&mut ViewBuilder<'_>),
         build_filters: impl FnOnce(&mut ViewBuilder<'_>),
     ) -> NodeId {
-        self.settings_list_toolbar(key, desc, build_top_trailing, build_filters)
+        self.view_mut()
+            .settings_list_toolbar(key, desc, build_top_trailing, build_filters)
     }
 
     /// 在分节内声明一张标准 `69px` 非导航列表项卡片。
@@ -970,7 +985,8 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
         desc: SettingsListItemCard,
         build_trailing: impl FnOnce(&mut ViewBuilder<'_>),
     ) -> NodeId {
-        self.settings_list_item_card(key, desc, build_trailing)
+        self.view_mut()
+            .settings_list_item_card(key, desc, build_trailing)
     }
 
     /// 在分节内声明一张可展开列表项卡片。
@@ -981,7 +997,8 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
         build_header_control: impl FnOnce(&mut ViewBuilder<'_>),
         build_body: impl FnOnce(&mut SettingsExpanderBody<'_, '_>),
     ) -> NodeId {
-        self.settings_expandable_list_item(key, desc, build_header_control, build_body)
+        self.view_mut()
+            .settings_expandable_list_item(key, desc, build_header_control, build_body)
     }
 }
 

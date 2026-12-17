@@ -18,6 +18,7 @@ use unbound_icons::FluentIcon;
 use unbound_input::commands::builtin_contexts;
 use unbound_input::{FocusCause, FocusScope, PointerButton, ScopeId};
 use unbound_math::{Rect, Vec2};
+pub use unbound_theme::SectionDensity;
 use unbound_widgets::divider::DividerDesc;
 use unbound_widgets::kbd::{KbdSize, KbdVariant};
 use unbound_widgets::menu::{
@@ -1223,6 +1224,20 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         Self { view }
     }
 
+    #[inline]
+    pub(crate) fn view_mut(&mut self) -> &mut ViewBuilder<'a> {
+        self.view
+    }
+
+    /// 在当前 `3px` 卡片组内声明一行受控自定义卡片或扩展控件（如提示条、定制折叠卡等）。
+    pub fn custom_row(
+        &mut self,
+        key: impl KeyDiscriminator,
+        build: impl FnOnce(&mut ViewBuilder<'_>),
+    ) -> NodeId {
+        self.view.col_stretch(key.into_u64(), 0.0, build)
+    }
+
     /// 声明一张独立静态承载设置卡（`69px` 最小高、`4px` 圆角、`1px` 描边、无悬停高亮、右侧控件对齐 `17px` 独立基线）。
     pub fn card(
         &mut self,
@@ -2128,22 +2143,6 @@ pub fn reduce_reorderable_list_event(
     outcome
 }
 
-impl<'a, 'b> core::ops::Deref for SettingsCardGroup<'a, 'b> {
-    type Target = ViewBuilder<'a>;
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        self.view
-    }
-}
-
-impl<'a, 'b> core::ops::DerefMut for SettingsCardGroup<'a, 'b> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.view
-    }
-}
-
 /// Win11 语义化设置分节容器（`SettingsSection`）。
 ///
 /// 封闭管理分节标题（`14px SemiBold`）到首卡的 **`8px`** 留白（`SETTINGS_SECTION_HEADER_GAP`）
@@ -2159,6 +2158,20 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
         Self {
             group: SettingsCardGroup::new(view),
         }
+    }
+
+    #[inline]
+    pub(crate) fn view_mut(&mut self) -> &mut ViewBuilder<'a> {
+        self.group.view
+    }
+
+    /// 在当前分节的 `3px` 卡片组内声明一行受控自定义卡片或扩展控件。
+    pub fn custom_row(
+        &mut self,
+        key: impl KeyDiscriminator,
+        build: impl FnOnce(&mut ViewBuilder<'_>),
+    ) -> NodeId {
+        self.group.custom_row(key, build)
     }
 
     /// 在当前分节内声明式包裹一组正交可重排设置卡片（透传至 [`SettingsCardGroup::reorderable`]）。
@@ -2371,22 +2384,6 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
     }
 }
 
-impl<'a, 'b> core::ops::Deref for SettingsSection<'a, 'b> {
-    type Target = ViewBuilder<'a>;
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        self.group.view
-    }
-}
-
-impl<'a, 'b> core::ops::DerefMut for SettingsSection<'a, 'b> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.group.view
-    }
-}
-
 /// Win11 语义化设置页面容器（`SettingsPage`）。
 ///
 /// 内部自动套用 `READABLE_FORM_MAX_WIDTH`（`1000px`）可读限宽列与 **`32px`** 跨节间距
@@ -2402,6 +2399,11 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
         Self { view }
     }
 
+    #[inline]
+    pub(crate) fn view_mut(&mut self) -> &mut ViewBuilder<'a> {
+        self.view
+    }
+
     /// 声明一个带标题的设置分节（自动与上一分节保持 `32px` 间距，标题到首卡 `8px`，卡片间 `3px`）。
     pub fn section(
         &mut self,
@@ -2412,6 +2414,21 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
         self.view.settings_section(key.into_u64(), title, build)
     }
 
+    /// 声明一个带标题及右侧尾随槽位（计数徽标、操作按钮等）的设置分节。
+    ///
+    /// 左侧固定渲染 `14px SemiBold` 标准分节标题，右侧由 `build_header_trailing` 注入徽标或按钮，
+    /// 下方严格维持 `SETTINGS_SECTION_HEADER_GAP`（`8px`）与 `SETTINGS_CARD_STACK_GAP`（`3px`）。
+    pub fn section_with_header(
+        &mut self,
+        key: impl KeyDiscriminator,
+        title: impl Into<String>,
+        build_header_trailing: impl FnOnce(&mut ViewBuilder<'_>),
+        build: impl FnOnce(&mut SettingsSection<'_, '_>),
+    ) -> NodeId {
+        self.view
+            .settings_section_with_header(key.into_u64(), title, build_header_trailing, build)
+    }
+
     /// 声明一个无标题设置分节（适用于页顶主要配置组，自动与下一分节保持 `32px` 间距）。
     pub fn section_untitled(
         &mut self,
@@ -2419,6 +2436,19 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
         build: impl FnOnce(&mut SettingsSection<'_, '_>),
     ) -> NodeId {
         self.view.settings_section(key.into_u64(), "", build)
+    }
+
+    /// 声明一个复合子分节容器（分节标题 `14px SemiBold` + `8px` 留白 + 内层 `32px` 子设置页列）。
+    ///
+    /// 用于在复合设置模块内包裹多个子设置分节，维持 Win11 `32px / 8px / 3px` 垂直节奏。
+    pub fn composite_section(
+        &mut self,
+        key: impl KeyDiscriminator,
+        title: impl Into<String>,
+        build: impl FnOnce(&mut SettingsPage<'_, '_>),
+    ) -> NodeId {
+        self.view
+            .settings_composite_section(key.into_u64(), title, build)
     }
 
     /// 直接在页面内声明一个独立卡片组（`3px` 卡片间距）。
@@ -2440,19 +2470,211 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
     }
 }
 
-impl<'a, 'b> core::ops::Deref for SettingsPage<'a, 'b> {
-    type Target = ViewBuilder<'a>;
+/// 跨场景通用内容分节容器（`ContentSection`）。
+///
+/// 由 [`SectionStack`] 构造并锁死单源 [`SectionDensity`] 项间距，不实现 `DerefMut<Target = ViewBuilder>`，
+/// 确保非设置页（弹窗、向导、更新说明、任务列表、侧栏面板等）无法绕过格式塔间距契约。
+pub struct ContentSection<'a, 'b> {
+    view: &'b mut ViewBuilder<'a>,
+    density: SectionDensity,
+}
 
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        self.view
+impl<'a, 'b> ContentSection<'a, 'b> {
+    #[must_use]
+    pub(crate) fn new(view: &'b mut ViewBuilder<'a>, density: SectionDensity) -> Self {
+        Self { view, density }
+    }
+
+    /// 返回当前分节锁定的密度档位。
+    #[must_use]
+    pub const fn density(&self) -> SectionDensity {
+        self.density
+    }
+
+    /// 在当前分节内添加一个受控单列内容项（自动遵守 `density.item_gap()`）。
+    pub fn item(
+        &mut self,
+        key: impl KeyDiscriminator,
+        build: impl FnOnce(&mut ViewBuilder<'_>),
+    ) -> NodeId {
+        self.view.col_stretch(key.into_u64(), 0.0, build)
+    }
+
+    /// 在当前分节内添加一个全宽水平行容器（`width: 100%`, `min_width: 0`, `flex_shrink: 0`）。
+    pub fn row(
+        &mut self,
+        key: impl KeyDiscriminator,
+        gap: f32,
+        build: impl FnOnce(&mut ViewBuilder<'_>),
+    ) -> NodeId {
+        let mut desc = RawNodeDesc::container()
+            .row()
+            .width(Dim::percent(100.0))
+            .gap(gap);
+        desc.flex_shrink = 0.0;
+        desc.min_width = Dim::px(0.0);
+        self.view.container(key.into_u64(), desc, build)
+    }
+
+    /// 在当前分节内放置一行主前景色文本。
+    pub fn text_primary(
+        &mut self,
+        key: impl KeyDiscriminator,
+        text: impl Into<String>,
+        size: f32,
+        weight: u16,
+    ) -> NodeId {
+        self.view.text_primary(key.into_u64(), text, size, weight)
+    }
+
+    /// 在当前分节内放置一行次级柔和色文本。
+    pub fn text_muted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        text: impl Into<String>,
+        size: f32,
+    ) -> NodeId {
+        self.view.text_muted(key.into_u64(), text, size)
+    }
+
+    /// 在当前分节内放置一段自动折行的次级柔和色文本。
+    pub fn text_muted_wrap(
+        &mut self,
+        key: impl KeyDiscriminator,
+        text: impl Into<String>,
+        style: unbound_text::TextStyle,
+    ) -> NodeId {
+        self.view.text_muted_wrap(key.into_u64(), text, style)
+    }
+
+    /// 在当前分节内声明一张独立卡片表面（[`SettingsCard`]）。
+    pub fn card(
+        &mut self,
+        key: impl KeyDiscriminator,
+        build: impl FnOnce(&mut SettingsCard<'_, '_>),
+    ) -> NodeId {
+        self.view.settings_card(key.into_u64(), build)
     }
 }
 
-impl<'a, 'b> core::ops::DerefMut for SettingsPage<'a, 'b> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.view
+/// 跨场景通用分节栈容器（`SectionStack`）。
+///
+/// 通过 [`ViewBuilder::section_stack`] 按 [`SectionDensity`] 构造，外列锁死 `density.section_gap()`，
+/// 内部各分节锁死 `density.header_gap()` 与 `density.item_gap()`，编译期与运行时双重保证格式塔接近律。
+pub struct SectionStack<'a, 'b> {
+    view: &'b mut ViewBuilder<'a>,
+    density: SectionDensity,
+}
+
+impl<'a, 'b> SectionStack<'a, 'b> {
+    #[must_use]
+    pub(crate) fn new(view: &'b mut ViewBuilder<'a>, density: SectionDensity) -> Self {
+        Self { view, density }
+    }
+
+    /// 返回当前分节栈锁定的密度档位。
+    #[must_use]
+    pub const fn density(&self) -> SectionDensity {
+        self.density
+    }
+
+    /// 声明一个带标准标题（`BODY_STRONG` + `SEMIBOLD`）的通用内容分节。
+    pub fn section(
+        &mut self,
+        key: impl KeyDiscriminator,
+        title: impl Into<String>,
+        build: impl FnOnce(&mut ContentSection<'_, '_>),
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let title_str = title.into();
+        let density = self.density;
+        let node = self.view.col_stretch(raw_key, density.header_gap(), |sec| {
+            if !title_str.is_empty() {
+                let hdr_node = sec.text_primary(
+                    mix_key(raw_key, 0x5ec7_0001),
+                    title_str,
+                    unbound_theme::typography::font_size::BODY_STRONG,
+                    unbound_theme::typography::weight::SEMIBOLD,
+                );
+                sec.world.set_debug_meta_if_absent(
+                    hdr_node,
+                    crate::NodeDebugMeta::new("SectionHeader").with_role_name("SectionHeader"),
+                );
+            }
+            sec.col_stretch(mix_key(raw_key, 0x5ec7_0002), density.item_gap(), |body| {
+                let mut content = ContentSection::new(body, density);
+                build(&mut content);
+            });
+        });
+        self.view.world.set_debug_meta_if_absent(
+            node,
+            crate::NodeDebugMeta::new("ContentSection").with_role_name("ContentSection"),
+        );
+        node
+    }
+
+    /// 声明一个无标题通用内容分节（仍与相邻分节保持 `density.section_gap()` 跨节间距）。
+    pub fn section_untitled(
+        &mut self,
+        key: impl KeyDiscriminator,
+        build: impl FnOnce(&mut ContentSection<'_, '_>),
+    ) -> NodeId {
+        self.section(key, "", build)
+    }
+
+    /// 声明一个带标题及右侧尾随槽位（计数徽标、操作按钮、折叠触发器等）的通用内容分节。
+    pub fn section_with_header(
+        &mut self,
+        key: impl KeyDiscriminator,
+        title: impl Into<String>,
+        build_header_trailing: impl FnOnce(&mut ViewBuilder<'_>),
+        build: impl FnOnce(&mut ContentSection<'_, '_>),
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let title_str = title.into();
+        let density = self.density;
+        let node = self.view.col_stretch(raw_key, density.header_gap(), |sec| {
+            let mut hdr_desc = RawNodeDesc::container()
+                .row()
+                .width(Dim::percent(100.0))
+                .gap(8.0)
+                .align(unbound_abi::Align::Center);
+            hdr_desc.flex_shrink = 0.0;
+            hdr_desc.min_width = Dim::px(0.0);
+            let hdr_node = sec.container(mix_key(raw_key, 0x5ec7_0010), hdr_desc, |hdr| {
+                if !title_str.is_empty() {
+                    hdr.text_primary(
+                        mix_key(raw_key, 0x5ec7_0001),
+                        title_str,
+                        unbound_theme::typography::font_size::BODY_STRONG,
+                        unbound_theme::typography::weight::SEMIBOLD,
+                    );
+                }
+                build_header_trailing(hdr);
+            });
+            sec.world.set_debug_meta_if_absent(
+                hdr_node,
+                crate::NodeDebugMeta::new("SectionHeader").with_role_name("SectionHeader"),
+            );
+            sec.col_stretch(mix_key(raw_key, 0x5ec7_0002), density.item_gap(), |body| {
+                let mut content = ContentSection::new(body, density);
+                build(&mut content);
+            });
+        });
+        self.view.world.set_debug_meta_if_absent(
+            node,
+            crate::NodeDebugMeta::new("ContentSection").with_role_name("ContentSection"),
+        );
+        node
+    }
+
+    /// 在分节栈内插入一个受控自定义独立区块（与相邻分节保持 `density.section_gap()`）。
+    pub fn custom_block(
+        &mut self,
+        key: impl KeyDiscriminator,
+        build: impl FnOnce(&mut ViewBuilder<'_>),
+    ) -> NodeId {
+        self.view.col_stretch(key.into_u64(), 0.0, build)
     }
 }
 
@@ -2539,16 +2761,18 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明 Win11 同组设置卡片堆叠容器（内置 [`unbound_theme::typography::geometry::SETTINGS_CARD_STACK_GAP`] = `3px` 外框间距，叠双边 `1px` 描边形成 `5px` 视觉缝隙）。
-    ///
-    /// 用于将同一设置小节下的多张独立 [`Self::settings_card`] 或 [`Self::settings_expander`] 紧密排列，
-    /// 避免调用方手写硬编码间距。
-    pub fn settings_card_stack(&mut self, key: u64, build: impl FnOnce(&mut Self)) -> NodeId {
-        self.col_stretch(
-            key,
-            unbound_theme::typography::geometry::SETTINGS_CARD_STACK_GAP,
-            build,
-        )
+    /// 声明跨场景通用分节栈容器（[`SectionStack`]），按单源 [`SectionDensity`] 锁定跨节、标题下与项间垂直间距。
+    pub fn section_stack(
+        &mut self,
+        key: impl KeyDiscriminator,
+        density: SectionDensity,
+        build: impl FnOnce(&mut SectionStack<'_, '_>),
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        self.col_stretch(raw_key, density.section_gap(), |col| {
+            let mut stack = SectionStack::new(col, density);
+            build(&mut stack);
+        })
     }
 
     /// 声明 Win11 语义化同节设置卡片组容器（[`SettingsCardGroup`]，内置 `3px` 外框间距）。
@@ -2567,27 +2791,29 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明 Win11 规范设置分节容器（分节标题 `14px SemiBold` + `8px` 留白 + `3px` 卡片组）。
-    ///
-    /// 当 `title` 非空时在顶部渲染分节标题，其下自动包裹 [`SettingsCardGroup`]；
-    /// 闭包接收 [`SettingsSection`]（同时实现了 `DerefMut<Target = ViewBuilder>`，完全兼容既有调用）。
-    pub fn settings_section(
+    /// crate 内部 Win11 规范设置分节构造器（外部统一通过 [`SettingsPage::section`] 入口构造，
+    /// 编译期保证父列恒为 `SETTINGS_SECTION_GAP`）。
+    pub(crate) fn settings_section(
         &mut self,
         key: u64,
         title: impl Into<String>,
         build: impl FnOnce(&mut SettingsSection<'_, '_>),
     ) -> NodeId {
         let title_str = title.into();
-        self.col_stretch(
+        let node = self.col_stretch(
             key,
             unbound_theme::typography::geometry::SETTINGS_SECTION_HEADER_GAP,
             |sec| {
                 if !title_str.is_empty() {
-                    sec.text_primary(
+                    let hdr_node = sec.text_primary(
                         mix_key(key, 0x5ec7_0001),
                         title_str,
                         unbound_theme::typography::font_size::BODY_STRONG,
                         unbound_theme::typography::weight::SEMIBOLD,
+                    );
+                    sec.world.set_debug_meta_if_absent(
+                        hdr_node,
+                        crate::NodeDebugMeta::new("SectionHeader").with_role_name("SectionHeader"),
                     );
                 }
                 sec.col_stretch(
@@ -2599,7 +2825,105 @@ impl<'a> ViewBuilder<'a> {
                     },
                 );
             },
-        )
+        );
+        self.world.set_debug_meta_if_absent(
+            node,
+            crate::NodeDebugMeta::new("SettingsSection").with_role_name("SettingsSection"),
+        );
+        node
+    }
+
+    /// crate 内部带自定义尾随头槽位的 Win11 设置分节构造器。
+    pub(crate) fn settings_section_with_header(
+        &mut self,
+        key: u64,
+        title: impl Into<String>,
+        build_header_trailing: impl FnOnce(&mut Self),
+        build: impl FnOnce(&mut SettingsSection<'_, '_>),
+    ) -> NodeId {
+        let title_str = title.into();
+        let node = self.col_stretch(
+            key,
+            unbound_theme::typography::geometry::SETTINGS_SECTION_HEADER_GAP,
+            |sec| {
+                let mut hdr_desc = RawNodeDesc::container()
+                    .row()
+                    .width(Dim::percent(100.0))
+                    .gap(8.0)
+                    .align(unbound_abi::Align::Center);
+                hdr_desc.flex_shrink = 0.0;
+                hdr_desc.min_width = Dim::px(0.0);
+                let hdr_node = sec.container(mix_key(key, 0x5ec7_0010), hdr_desc, |hdr| {
+                    if !title_str.is_empty() {
+                        hdr.text_primary(
+                            mix_key(key, 0x5ec7_0001),
+                            title_str,
+                            unbound_theme::typography::font_size::BODY_STRONG,
+                            unbound_theme::typography::weight::SEMIBOLD,
+                        );
+                    }
+                    build_header_trailing(hdr);
+                });
+                sec.world.set_debug_meta_if_absent(
+                    hdr_node,
+                    crate::NodeDebugMeta::new("SectionHeader").with_role_name("SectionHeader"),
+                );
+                sec.col_stretch(
+                    mix_key(key, 0x5ec7_0002),
+                    unbound_theme::typography::geometry::SETTINGS_CARD_STACK_GAP,
+                    |stack| {
+                        let mut section = SettingsSection::new(stack);
+                        build(&mut section);
+                    },
+                );
+            },
+        );
+        self.world.set_debug_meta_if_absent(
+            node,
+            crate::NodeDebugMeta::new("SettingsSection").with_role_name("SettingsSection"),
+        );
+        node
+    }
+
+    /// crate 内部复合子分节构造器（外层标题 + `8px` 留白 + 内层 `32px` 子设置页列）。
+    pub(crate) fn settings_composite_section(
+        &mut self,
+        key: u64,
+        title: impl Into<String>,
+        build: impl FnOnce(&mut SettingsPage<'_, '_>),
+    ) -> NodeId {
+        let title_str = title.into();
+        let node = self.col_stretch(
+            key,
+            unbound_theme::typography::geometry::SETTINGS_SECTION_HEADER_GAP,
+            |sec| {
+                if !title_str.is_empty() {
+                    let hdr_node = sec.text_primary(
+                        mix_key(key, 0x5ec7_0001),
+                        title_str,
+                        unbound_theme::typography::font_size::BODY_STRONG,
+                        unbound_theme::typography::weight::SEMIBOLD,
+                    );
+                    sec.world.set_debug_meta_if_absent(
+                        hdr_node,
+                        crate::NodeDebugMeta::new("SectionHeader").with_role_name("SectionHeader"),
+                    );
+                }
+                sec.col_stretch(
+                    mix_key(key, 0x5ec7_0002),
+                    unbound_theme::typography::geometry::SETTINGS_SECTION_GAP,
+                    |body| {
+                        let mut sub_page = SettingsPage::new(body);
+                        build(&mut sub_page);
+                    },
+                );
+            },
+        );
+        self.world.set_debug_meta_if_absent(
+            node,
+            crate::NodeDebugMeta::new("SettingsSection").with_role_name("SettingsSection"),
+        );
+        node
     }
 
     /// 声明 Win11 规范透明云母设置侧边栏外壳（标题 + 可选搜索区 + 可滚动导航列表）。
