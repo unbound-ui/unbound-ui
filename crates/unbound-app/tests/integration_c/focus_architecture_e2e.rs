@@ -809,6 +809,93 @@ fn modal_blocks_outside_pointer_and_light_dismiss_absorbs_or_passes_through() {
 }
 
 #[test]
+fn toast_pushed_before_modal_remains_clickable_while_background_is_blocked() {
+    const BG_BTN: u64 = 10_531;
+    const TOAST_NODE: u64 = 10_532;
+    const TOAST_CLOSE_BTN: u64 = 10_533;
+    const MODAL_NODE: u64 = 10_534;
+    const MODAL_BTN: u64 = 10_535;
+
+    #[derive(Default)]
+    struct ToastAboveModalApp {
+        clicks: Vec<u64>,
+    }
+
+    impl Application for ToastAboveModalApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Click { node, .. } = event {
+                self.clicks.push(node);
+                return EventOutcome::stopping(DirtyFlags::NONE);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_530, |col| {
+                col.button(BG_BTN, ButtonDesc::label("Background"));
+                col.button(TOAST_CLOSE_BTN, ButtonDesc::label("Close Toast"));
+                col.focus_scope(FocusScope::new(ScopeId::from_raw(MODAL_NODE)), |scope| {
+                    scope.button(MODAL_BTN, ButtonDesc::label("Modal Action"));
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ToastAboveModalApp::default(), Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+
+    let bg_rect = rt
+        .scene()
+        .semantics
+        .get(BG_BTN)
+        .expect("background button must have a semantic rect")
+        .bounds;
+    let bg_center = Vec2::new(
+        bg_rect.origin.x + bg_rect.size.x * 0.5,
+        bg_rect.origin.y + bg_rect.size.y * 0.5,
+    );
+    let toast_close_rect = rt
+        .scene()
+        .semantics
+        .get(TOAST_CLOSE_BTN)
+        .expect("toast close button must have a semantic rect")
+        .bounds;
+    let toast_close_center = Vec2::new(
+        toast_close_rect.origin.x + toast_close_rect.size.x * 0.5,
+        toast_close_rect.origin.y + toast_close_rect.size.y * 0.5,
+    );
+    let modal_rect = Rect::new(420.0, 320.0, 260.0, 160.0);
+
+    // Toast 先于 Modal 入栈：虽然栈序在 Modal 之前，但处于 ZBand::TopMost（有效 Z 序更高）。
+    rt.open_overlay(OverlayEntry::toast(TOAST_NODE, toast_close_rect));
+    rt.open_overlay(OverlayEntry::modal(
+        MODAL_NODE,
+        modal_rect,
+        ScopeId::from_raw(MODAL_NODE),
+    ));
+
+    // 点击 Toast 内部关闭按钮必须放行并正常触发点击事件。
+    let _ = rt.pointer_down(toast_close_center, PointerButton::Left);
+    let _ = rt.pointer_up(toast_close_center, PointerButton::Left);
+    assert_eq!(rt.application().clicks, vec![TOAST_CLOSE_BTN]);
+
+    // 点击 Modal 外部底层非模态背景按钮仍须被模态遮罩拦截。
+    let _ = rt.pointer_down(bg_center, PointerButton::Left);
+    let _ = rt.pointer_up(bg_center, PointerButton::Left);
+    assert_eq!(rt.application().clicks, vec![TOAST_CLOSE_BTN]);
+    assert!(rt.overlays().stack().contains(MODAL_NODE));
+}
+
+#[test]
 fn declarative_overlay_unmount_and_anchor_clip_restore_focus_and_ring() {
     const TRIGGER_BTN: u64 = 10_551;
     const MODAL_NODE: u64 = 10_560;
