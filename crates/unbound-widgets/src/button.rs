@@ -903,29 +903,17 @@ pub fn emit_button_with_tokens(
         tokens.label
     };
 
-    // 1. 背景与可选解析阴影：收敛至 `PrimType::RoundedRect` 内置 `shadow_blur` 字段，
-    //    不再发射手写独立 `PrimType::Shadow` 图元。
-    //
-    // WinUI 的 `Border` 把 1px 描边画在布局矩形的最外圈，填充只占描边以内；
-    // 因此有描边的变体要把填充内缩 1px。否则描边会叠在填充上，顶边会被
-    // 抬亮约 7 级，与参考截图的 229/53 对不上。
+    // 1. 背景、1px 四边基描边与可选解析阴影合并为单个 `SubElement::Background` 图元：
+    //    直接复用 `uber.frag` 的互斥分环合成公式（外环与内填严格互斥、不叠亮、不透底），
+    //    消除独立双图元导致的圆弧暗缝、分数 DPI 真空缝与阴影向内缩窄 1px 问题；
+    //    无边框变体（`tokens.border == Token::NONE`）由 `primitive::instance` 自动将有效线宽归零。
     let has_border = tokens.border != Token::NONE;
-    let fill_rect = if has_border {
-        rect.inflate(-BUTTON_BORDER)
-    } else {
-        rect
-    };
-    let fill_radii = if has_border {
-        [(desc.radius - BUTTON_BORDER).max(0.0); 4]
-    } else {
-        radii
-    };
     primitives.push(instance(
-        fill_rect,
-        fill_radii,
+        rect,
+        radii,
         bg_token,
-        Token::NONE,
-        0.0,
+        tokens.border,
+        BUTTON_BORDER,
         desc.shadow,
         PrimType::RoundedRect,
         SubElement::Background,
@@ -1115,20 +1103,7 @@ pub fn emit_button_with_tokens(
         );
     }
 
-    // 4. 边框：空心圆角矩形，属于独立子元素。
-    primitives.push(instance(
-        rect,
-        radii,
-        Token::NONE,
-        tokens.border,
-        BUTTON_BORDER,
-        0.0,
-        PrimType::RoundedRect,
-        SubElement::Border,
-        z,
-    ));
-
-    // WinUI 的 `ControlElevationBorderBrush` 在底边换用更深的
+    // 4. 底边层次增强：WinUI 的 `ControlElevationBorderBrush` 在底边换用更深的
     // `ControlStrokeColorSecondary`（浅 204 / 深 48），形成轻微浮起感。
     // 禁用态与按下态（Pressed）均撤除底边 elevation，恢复四边均匀描边；
     // 叠在四边基描边之上时使用残差 alpha 系数（0.67）抵消双层叠加，避免浅色底边过黑（ADR-0128 / #1984）。
@@ -1926,5 +1901,41 @@ mod tests {
                 .any(|p| p.fill_token_or_uv == u32::from(Token::CONTROL_STROKE_SECONDARY.raw())),
             "pressed button must suppress bottom elevation stroke"
         );
+    }
+
+    #[test]
+    fn single_primitive_background_carries_fill_border_and_shadow_without_inset() {
+        let capsule_rect = Rect::new(10.0, 20.0, 38.0, 32.0);
+        let primary = ButtonDesc::new(capsule_rect, "Play")
+            .with_variant(ButtonVariant::Primary)
+            .with_radius(16.0)
+            .with_shadow(8.0);
+        let out = emit_button(1, &primary, ControlState::default(), &mut []);
+        // 仅 1 个背景图元 + 1 个底边增强图元，不再存在独立空心边框图元。
+        assert_eq!(out.primitives.len(), 2);
+        let bg = &out.primitives[0];
+        assert_eq!(bg.prim_type(), PrimType::RoundedRect);
+        assert_eq!(bg.local_pos, [capsule_rect.origin.x, capsule_rect.origin.y]);
+        assert_eq!(bg.size, [capsule_rect.size.x, capsule_rect.size.y]);
+        assert_eq!(bg.radii(), [16.0; 4]);
+        assert_eq!(bg.fill_token_or_uv, u32::from(primary.tokens().fill.raw()));
+        assert_eq!(
+            bg.border_token_or_tex,
+            u32::from(primary.tokens().border.raw())
+        );
+        assert_eq!(bg.border_width(), BUTTON_BORDER);
+        assert_eq!(bg.shadow_blur(), 8.0);
+
+        // 无边框变体（Subtle / Icon）自动归零有效描边宽度，且跨 24 态图元数恒定。
+        for variant in [ButtonVariant::Subtle, ButtonVariant::Icon] {
+            let borderless = ButtonDesc::new(capsule_rect, "More").with_variant(variant);
+            let b_out = emit_button(2, &borderless, ControlState::default(), &mut []);
+            assert_eq!(b_out.primitives.len(), 1);
+            assert_eq!(
+                b_out.primitives[0].border_token_or_tex,
+                u32::from(Token::NONE.raw())
+            );
+            assert_eq!(b_out.primitives[0].border_width(), 0.0);
+        }
     }
 }

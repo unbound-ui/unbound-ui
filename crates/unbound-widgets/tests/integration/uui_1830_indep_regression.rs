@@ -413,7 +413,7 @@ fn select_and_combobox_border_and_accent_stroke_matrix() {
         },
     );
     assert_eq!(
-        s_mouse_open.primitives[1].border_token_or_tex,
+        s_mouse_open.primitives[0].border_token_or_tex,
         u32::from(Token::CONTROL_STROKE.raw())
     );
     assert_eq!(
@@ -434,7 +434,7 @@ fn select_and_combobox_border_and_accent_stroke_matrix() {
         },
     );
     assert_eq!(
-        s_kb_open.primitives[1].border_token_or_tex,
+        s_kb_open.primitives[0].border_token_or_tex,
         u32::from(Token::OUTLINE_STRONG.raw())
     );
     assert_eq!(
@@ -456,7 +456,7 @@ fn select_and_combobox_border_and_accent_stroke_matrix() {
         },
     );
     assert_eq!(
-        s_disabled.primitives[1].border_token_or_tex,
+        s_disabled.primitives[0].border_token_or_tex,
         u32::from(Token::CONTROL_DISABLED_BORDER.raw())
     );
     assert_eq!(

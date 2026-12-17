@@ -40,8 +40,8 @@ fn the_arrow_is_two_curve_strokes_that_stay_pointing_down() {
     let closed = emit_select(4, &desc, &state, ControlState::default());
     assert_eq!(
         closed.primitives.len(),
-        5,
-        "fill, border, 2 strokes, bottom accent"
+        4,
+        "single background+border, 2 strokes, bottom accent"
     );
     assert_eq!(closed.payloads.len(), 2, "one payload per chevron stroke");
     assert!(
@@ -71,7 +71,7 @@ fn an_empty_field_paints_the_placeholder_as_secondary_text() {
 
     assert_eq!(desc.display_text(&state), "Pick one");
     assert_eq!(
-        output.primitives[4].fill_token_or_uv,
+        output.primitives[3].fill_token_or_uv,
         u32::from(Token::TEXT_SECONDARY.raw()),
         "the placeholder glyph is secondary ink"
     );
@@ -82,7 +82,7 @@ fn an_empty_field_paints_the_placeholder_as_secondary_text() {
     let output = emit_select_with_glyphs(4, &desc, &chosen, ControlState::default(), &glyphs);
     assert_eq!(desc.display_text(&chosen), "Beta");
     assert_eq!(
-        output.primitives[4].fill_token_or_uv,
+        output.primitives[3].fill_token_or_uv,
         u32::from(Token::TEXT_PRIMARY.raw()),
         "a real selection is primary ink"
     );
