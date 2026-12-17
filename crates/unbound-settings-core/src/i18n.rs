@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+/// 内置声明式 Schema 必须完整覆盖的 5 个标准 BCP-47 语种标签。
+pub const REQUIRED_BUILTIN_LOCALES: [&str; 5] = ["en-US", "zh-CN", "zh-TW", "ja-JP", "ko-KR"];
+
 /// 规范化 BCP-47 语种标签为小写连字符形式（例如 `"zh_CN"` → `"zh-cn"`）。
 #[must_use]
 pub fn normalize_bcp47_tag(tag: &str) -> String {
@@ -38,6 +41,22 @@ impl LocalizedText {
     #[must_use]
     pub fn bilingual(en: impl Into<String>, zh_cn: impl Into<String>) -> Self {
         Self::new(en).with_tag("zh-CN", zh_cn)
+    }
+
+    /// 创建显式覆盖框架内置 5 语种（`en-US` / `zh-CN` / `zh-TW` / `ja-JP` / `ko-KR`）的 [`LocalizedText`]。
+    #[must_use]
+    pub fn five_locales(
+        en: impl Into<String>,
+        zh_cn: impl Into<String>,
+        zh_tw: impl Into<String>,
+        ja_jp: impl Into<String>,
+        ko_kr: impl Into<String>,
+    ) -> Self {
+        Self::new(en)
+            .with_tag("zh-CN", zh_cn)
+            .with_tag("zh-TW", zh_tw)
+            .with_tag("ja-JP", ja_jp)
+            .with_tag("ko-KR", ko_kr)
     }
 
     /// 从 BCP-47 语种标签键值对构造 [`LocalizedText`]。
@@ -140,14 +159,33 @@ impl LocalizedText {
     pub const fn translations(&self) -> &BTreeMap<String, String> {
         &self.translations
     }
+
+    /// 返回指定规范化 BCP-47 语种标签的显式非空译文（不回退至英文）。
+    #[must_use]
+    pub fn explicit_translation(&self, tag: &str) -> Option<&str> {
+        let normalized = normalize_bcp47_tag(tag);
+        match normalized.as_str() {
+            "en" | "en-us" => (!self.en.trim().is_empty()).then_some(self.en.as_str()),
+            "" => None,
+            _ => self
+                .translations
+                .get(&normalized)
+                .map(String::as_str)
+                .filter(|s| !s.trim().is_empty()),
+        }
+    }
 }
 
+// 收窄单语隐式转换：生产代码必须显式调用 `LocalizedText::five_locales` / `bilingual` / `new`，
+// 仅在 crate 单元测试中保留 `&str` / `String` 便捷转换。
+#[cfg(test)]
 impl From<&str> for LocalizedText {
     fn from(en: &str) -> Self {
         Self::new(en)
     }
 }
 
+#[cfg(test)]
 impl From<String> for LocalizedText {
     fn from(en: String) -> Self {
         Self::new(en)

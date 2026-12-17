@@ -9541,7 +9541,7 @@ fn register_namespace_default_checks_existing_namespace_and_never_pollutes_soft_
             "media_ext",
             SettingValueType::Bool,
             json!(false),
-            "Hardware Decode",
+            unbound_settings_core::LocalizedText::new("Hardware Decode"),
             ControlSpec::Toggle,
         )
         .with_effect_level(SettingEffectLevel::SoftRestart)
@@ -9606,7 +9606,7 @@ fn soft_restart_revert_requested_event_restores_non_default_baseline() {
             "engine",
             SettingValueType::Bool,
             json!(false),
-            "Hardware Decode",
+            unbound_settings_core::LocalizedText::new("Hardware Decode"),
             ControlSpec::Toggle,
         )
         .with_effect_level(SettingEffectLevel::SoftRestart),
@@ -9700,7 +9700,7 @@ fn declarative_mcp_controls_preserve_values_no_dirty_pollution_and_pass_layout_i
                 "mcp",
                 SettingValueType::Int,
                 json!(4),
-                "MCP Max Concurrency",
+                unbound_settings_core::LocalizedText::new("MCP Max Concurrency"),
                 ControlSpec::Slider {
                     min: 1.0,
                     max: 16.0,
@@ -9766,7 +9766,7 @@ fn declarative_mcp_controls_preserve_values_no_dirty_pollution_and_pass_layout_i
         "mcp",
         SettingValueType::Int,
         json!(4),
-        "MCP Max Concurrency",
+        unbound_settings_core::LocalizedText::new("MCP Max Concurrency"),
         ControlSpec::Slider {
             min: 1.0,
             max: 16.0,
@@ -9805,4 +9805,308 @@ fn declarative_mcp_controls_preserve_values_no_dirty_pollution_and_pass_layout_i
 
     // 640px 窄视口全量无头布局不变量必须零违例。
     assert_headless_layout_invariants(&rt);
+}
+
+#[test]
+fn b1_to_b7_builtin_pages_zh_cn_zero_hardcoded_english_residuals() {
+    use super::view::render_settings_view;
+    use super::{
+        BuiltinSettingsModule, NoopSettingsHooks, SettingsModuleId, SettingsRegistry,
+        SettingsViewConfig, SettingsViewState,
+    };
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, Locale,
+    };
+    use unbound_math::Vec2;
+    use unbound_settings_core::SettingsStore;
+
+    struct SinglePageApp {
+        module: BuiltinSettingsModule,
+        store: SettingsStore,
+        registry: SettingsRegistry,
+        view_state: SettingsViewState,
+    }
+
+    impl Application for SinglePageApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::ZhCn);
+            let mut hooks = NoopSettingsHooks;
+            let mut vs = self.view_state.clone();
+            vs.active_module = SettingsModuleId::Builtin(self.module);
+            let _ = render_settings_view(
+                ui,
+                0x2054_0001,
+                &cfg,
+                &self.store,
+                &mut vs,
+                &self.registry,
+                &mut hooks,
+            );
+        }
+    }
+
+    // 覆盖 B1–B7 全部 7 个内置设置页：断言中文主文案存在且旧硬编码英文文案彻底清零。
+    let cases: [(BuiltinSettingsModule, &[&str], &[&str]); 7] = [
+        (
+            BuiltinSettingsModule::Mcp,
+            &[
+                "启用 MCP 服务",
+                "传输模式",
+                "轮换令牌",
+                "只读能力权限",
+                "界面操控能力权限",
+            ],
+            &[
+                "Enable MCP service",
+                "Stdio IPC channel",
+                "Transport mode",
+                "Bind host & port",
+                "Rotate token",
+                "Allowed Hosts & Origins",
+                "Read-only capability",
+                "UI control capability",
+                "MCP service is stopped",
+            ],
+        ),
+        (
+            BuiltinSettingsModule::Diagnostics,
+            &[
+                "性能门禁健康与目标档位",
+                "运行日志级别",
+                "打开日志目录",
+                "打开控制台",
+                "导出诊断包",
+            ],
+            &[
+                "Performance gate health & target tier",
+                "Runtime log level",
+                "Write logs to file",
+                "Open log directory",
+                "In-app DevTools console",
+                "Open console",
+                "Anonymous diagnostics telemetry",
+                "Export bundle",
+            ],
+        ),
+        (
+            BuiltinSettingsModule::InputAndSearch,
+            &[
+                "滚轮滚动倍率",
+                "鼠标拖拽防抖阈值",
+                "默认右键菜单模式",
+                "全拼搜索匹配",
+                "双拼键位方案",
+            ],
+            &[
+                "Wheel scroll multiplier",
+                "Mouse drag debounce threshold",
+                "Single-click accidental cooldown",
+                "Disabled (0 ms)",
+                "Default context menu mode",
+                "Quanpin search matching",
+                "Shuangpin keyboard scheme",
+                "Pinyin initials matching",
+            ],
+        ),
+        (
+            BuiltinSettingsModule::Workspace,
+            &[
+                "启动时恢复上次会话",
+                "关闭多个标签页前确认",
+                "垂直标签页",
+                "标签页悬停预览",
+                "页面持久化策略",
+            ],
+            &[
+                "Restore previous session",
+                "Confirm before closing multiple tabs",
+                "Recently closed tab limit",
+                "Vertical tabs",
+                "Pin vertical tab rail",
+                "Tab hover preview",
+                "Show welcome page on startup",
+                "Page persistence policy",
+            ],
+        ),
+        (
+            BuiltinSettingsModule::Shortcuts,
+            &[
+                "当前预设方案",
+                "按作用域与关键词筛选",
+                "仅显示冲突项",
+                "导入 JSON",
+                "命令快捷键绑定",
+            ],
+            &[
+                "Active preset",
+                "Filter by scope & keyword",
+                "Show conflicts only",
+                "Import JSON",
+                "Export Markdown",
+                "Reset defaults",
+                "Command bindings",
+                "No matching shortcuts",
+            ],
+        ),
+        (
+            BuiltinSettingsModule::SystemAndPermissions,
+            &[
+                "登录时自动启动",
+                "启动时最小化到系统托盘",
+                "打开欢迎页",
+                "应用能力权限",
+                "在任务栏隐藏最近使用的项目",
+            ],
+            &[
+                "Launch at login",
+                "Start minimized to tray",
+                "Reopen welcome page",
+                "Open welcome page",
+                "Application capability permissions",
+                "No capability permissions registered",
+                "Hide recent items in taskbar",
+                "Redact local paths in exported reports",
+            ],
+        ),
+        (
+            BuiltinSettingsModule::Storage,
+            &[
+                "缓存目录",
+                "最大缓存容量",
+                "自动清理缺失资源缓存",
+                "数据根目录模式",
+                "切换并迁移",
+            ],
+            &[
+                "Cache directory",
+                "Default application cache directory",
+                "Maximum cache size",
+                "Auto-clean missing assets",
+                "Data root mode",
+                "Custom data root path",
+                "Switch & migrate",
+            ],
+        ),
+    ];
+
+    let registry = SettingsRegistry::with_default_modules();
+    for (module, expected_zh, forbidden_en) in cases {
+        let mut rt = AppRuntime::new(
+            SinglePageApp {
+                module,
+                store: SettingsStore::new(),
+                registry: registry.clone(),
+                view_state: {
+                    let mut vs = SettingsViewState::new();
+                    vs.shortcuts_runtime.enabled = true;
+                    vs.diagnostics_runtime.enabled = true;
+                    vs.mcp_runtime.enabled = true;
+                    vs.system_integration_runtime.enabled = true;
+                    vs
+                },
+            },
+            Vec2::new(1280.0, 1200.0),
+        );
+        let _ = rt.frame(0.016);
+        let sem = rt.semantics();
+        for zh in expected_zh {
+            assert!(
+                sem.contains_text(zh),
+                "module {module:?} in ZhCn missing expected localized text: {zh:?}"
+            );
+        }
+        for en in forbidden_en {
+            assert!(
+                !sem.contains_text(en),
+                "module {module:?} in ZhCn leaked hardcoded English residual: {en:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn declarative_builtin_schema_all_29_items_render_localized_in_zh_cn() {
+    use super::view::declarative::render_declarative_definitions;
+    use super::{NoopSettingsHooks, SettingsViewConfig, SettingsViewState};
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, Locale,
+    };
+    use unbound_math::Vec2;
+    use unbound_settings_core::{SettingDefinition, SettingsStore, default_builtin_schema};
+
+    struct AllBuiltinSchemaApp {
+        store: SettingsStore,
+        view_state: SettingsViewState,
+    }
+
+    impl Application for AllBuiltinSchemaApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::ZhCn);
+            let mut hooks = NoopSettingsHooks;
+            let defs: Vec<&SettingDefinition> = self.store.schema().iter().collect();
+            ui.settings_page(0x2054_0002, |page| {
+                render_declarative_definitions(
+                    page,
+                    0x2054_0002,
+                    &defs,
+                    &cfg,
+                    &self.store,
+                    &self.view_state,
+                    &mut hooks,
+                );
+            });
+        }
+    }
+
+    let reg = default_builtin_schema();
+    let mut rt = AppRuntime::new(
+        AllBuiltinSchemaApp {
+            store: SettingsStore::new(),
+            view_state: SettingsViewState::new(),
+        },
+        Vec2::new(1280.0, 2600.0),
+    );
+    let _ = rt.frame(0.016);
+    let sem = rt.semantics();
+
+    for def in reg.iter() {
+        let zh_title = def.title.resolve_tag("zh-CN");
+        let en_title = def.title.en();
+        assert!(
+            sem.contains_text(zh_title),
+            "builtin schema item {} missing ZhCn title {zh_title:?} in rendered semantics",
+            def.id
+        );
+        assert!(
+            !sem.contains_text(en_title),
+            "builtin schema item {} leaked English title {en_title:?} in ZhCn mode",
+            def.id
+        );
+    }
 }

@@ -1782,8 +1782,8 @@ fn declarative_form_auto_renders_custom_module_and_syncs_by_revision() {
         CoreLocalizedText::new("Backend"),
         ControlSpec::Select {
             options: vec![
-                SelectOption::new("vulkan", "Vulkan"),
-                SelectOption::new("metal", "Metal"),
+                SelectOption::new("vulkan", CoreLocalizedText::new("Vulkan")),
+                SelectOption::new("metal", CoreLocalizedText::new("Metal")),
             ],
         },
     )
@@ -2104,7 +2104,7 @@ fn external_popup_search_hit_emits_open_external_popup_intent() {
     )
     .with_surface(SettingSurface::external_popup(
         "popup.gpu_profiler",
-        "GPU Profiler",
+        CoreLocalizedText::new("GPU Profiler"),
     ));
 
     let mut system = crate::SettingsSystemBuilder::new()

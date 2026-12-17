@@ -910,3 +910,85 @@ fn soft_restart_baseline_capture_auto_dismiss_mark_clean_and_exact_revert() {
     );
     assert_eq!(store.get_value("engine.hw_decode"), Some(json!(true)));
 }
+
+/// 断言单个 [`LocalizedText`] 完整覆盖 5 个内置必需语种（非空且非英文语种不照搬英文默认值）。
+fn assert_five_locales_complete(context: &str, text: &LocalizedText) {
+    let en = text
+        .explicit_translation("en-US")
+        .unwrap_or_else(|| panic!("{context}: missing non-empty en-US text"));
+    for tag in ["zh-CN", "zh-TW", "ja-JP", "ko-KR"] {
+        let translated = text.explicit_translation(tag).unwrap_or_else(|| {
+            panic!("{context}: missing explicit non-empty translation for {tag}")
+        });
+        assert_ne!(
+            translated.trim(),
+            en.trim(),
+            "{context}: {tag} translation must not fall back verbatim to English ({en:?})"
+        );
+    }
+}
+
+#[test]
+fn builtin_schema_five_locales_completeness_gate() {
+    let reg = crate::default_builtin_schema();
+    assert_eq!(
+        reg.len(),
+        29,
+        "default_builtin_schema() expected 29 SettingDefinitions"
+    );
+
+    let mut select_option_count = 0usize;
+    for def in reg.iter() {
+        assert_five_locales_complete(&format!("{}.title", def.id), &def.title);
+        assert_five_locales_complete(&format!("{}.description", def.id), &def.description);
+
+        if let ControlSpec::Select { options } = &def.control_spec {
+            assert!(
+                !options.is_empty(),
+                "{}: Select ControlSpec must define at least one option",
+                def.id
+            );
+            for opt in options {
+                select_option_count += 1;
+                assert_five_locales_complete(
+                    &format!("{}.option[{}].label", def.id, opt.value),
+                    &opt.label,
+                );
+            }
+        }
+    }
+
+    assert_eq!(
+        select_option_count, 21,
+        "default_builtin_schema() expected 21 SelectOptions across all Select definitions"
+    );
+
+    // 显式抽检 MCP 四项在 zh-CN 下均返回本地化译文而非英文默认值。
+    for (id, expected_zh) in [
+        ("mcp.enabled", "启用 MCP 服务"),
+        ("mcp.port", "MCP 监听端口"),
+        ("mcp.bearer_token", "MCP 访问令牌"),
+        ("mcp.ui_control_enabled", "允许界面操控"),
+    ] {
+        let def = reg
+            .get(id)
+            .unwrap_or_else(|| panic!("missing builtin {id}"));
+        assert_eq!(def.title.resolve_tag("zh-CN"), expected_zh);
+    }
+}
+
+#[test]
+fn localized_text_five_locales_helper_covers_all_required_tags() {
+    let text = LocalizedText::five_locales("Save", "保存", "儲存", "保存する", "저장");
+    for tag in crate::REQUIRED_BUILTIN_LOCALES {
+        assert!(
+            text.explicit_translation(tag).is_some(),
+            "missing required locale {tag}"
+        );
+    }
+    assert_eq!(text.resolve_tag("en-US"), "Save");
+    assert_eq!(text.resolve_tag("zh-CN"), "保存");
+    assert_eq!(text.resolve_tag("zh-TW"), "儲存");
+    assert_eq!(text.resolve_tag("ja-JP"), "保存する");
+    assert_eq!(text.resolve_tag("ko-KR"), "저장");
+}

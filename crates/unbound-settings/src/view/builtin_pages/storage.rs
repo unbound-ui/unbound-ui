@@ -21,11 +21,19 @@ use super::super::keys::{
 use super::super::{SettingsExtensionSlot, SettingsRenderHooks};
 
 const CACHE_LIMIT_PRESETS_MB: [u32; 6] = [256, 512, 1024, 2048, 4096, 8192];
-const DATA_ROOT_MODES: [(DataRootMode, &str); 3] = [
-    (DataRootMode::Standard, "Standard user data"),
-    (DataRootMode::Portable, "Portable (beside executable)"),
-    (DataRootMode::Custom, "Custom directory"),
+const DATA_ROOT_MODE_VARIANTS: [DataRootMode; 3] = [
+    DataRootMode::Standard,
+    DataRootMode::Portable,
+    DataRootMode::Custom,
 ];
+
+fn data_root_mode_label(mode: DataRootMode, strings: &SettingsStrings) -> &'static str {
+    match mode {
+        DataRootMode::Standard => strings.storage_data_root_standard,
+        DataRootMode::Portable => strings.storage_data_root_portable,
+        DataRootMode::Custom => strings.storage_data_root_custom,
+    }
+}
 
 pub(super) fn render_storage_module(
     page: &mut SettingsPage<'_, '_>,
@@ -48,14 +56,14 @@ pub(super) fn render_storage_module(
             view_state.storage_cache_dir_input.clone()
         };
         let cache_subtitle = if st.cache_dir.trim().is_empty() {
-            "Default application cache directory".to_owned()
+            strings.storage_cache_dir_desc_default.to_owned()
         } else {
             st.cache_dir.clone()
         };
         group.card_highlighted(
             mix_key(mod_key, 0x101),
             SettingsIconSlot::fluent(FluentIcon::FolderOpen),
-            "Cache directory",
+            strings.storage_cache_dir_title,
             cache_subtitle,
             hl("storage.cache"),
             |right, _| {
@@ -64,7 +72,8 @@ pub(super) fn render_storage_module(
                 right.unscoped(|ui| {
                     ui.text_input(
                         SETTINGS_STORAGE_CACHE_DIR_INPUT_KEY,
-                        TextInputDesc::new(Rect::ZERO).with_placeholder("Default cache folder"),
+                        TextInputDesc::new(Rect::ZERO)
+                            .with_placeholder(strings.storage_cache_dir_placeholder),
                     );
                     ui.button_action(
                         mix_key(mod_key, 0x201),
@@ -82,7 +91,7 @@ pub(super) fn render_storage_module(
         group.card_highlighted(
             mix_key(mod_key, 0x102),
             SettingsIconSlot::fluent(FluentIcon::Folder),
-            "Maximum cache size",
+            strings.storage_max_cache_title,
             format!("{} MiB", st.max_cache_mb),
             hl("storage.cache"),
             |right, _| {
@@ -113,8 +122,8 @@ pub(super) fn render_storage_module(
         group.card_highlighted(
             mix_key(mod_key, 0x103),
             SettingsIconSlot::fluent(FluentIcon::Refresh),
-            "Auto-clean missing assets",
-            "Automatically prune orphaned cache entries when source files are removed",
+            strings.storage_auto_clean_title,
+            strings.storage_auto_clean_desc,
             hl("storage.cache"),
             |right, _| {
                 let k = mix_key(mod_key, 0x203);
@@ -143,26 +152,27 @@ pub(super) fn render_storage_module(
         group.card_highlighted(
             mix_key(mod_key, 0x104),
             SettingsIconSlot::fluent(FluentIcon::FolderAdd),
-            "Data root mode",
-            "Switching the data root prompts for migration confirmation and requires a soft restart",
+            strings.storage_data_root_mode_title,
+            strings.storage_data_root_mode_desc,
             hl("storage.data_root"),
             |right, _| {
-                let options: Vec<String> = DATA_ROOT_MODES
+                let options: Vec<String> = DATA_ROOT_MODE_VARIANTS
                     .iter()
-                    .map(|(_, label)| (*label).to_owned())
+                    .map(|&mode| data_root_mode_label(mode, strings).to_owned())
                     .collect();
-                let selected = DATA_ROOT_MODES
+                let selected = DATA_ROOT_MODE_VARIANTS
                     .iter()
-                    .position(|(m, _)| *m == current_mode)
+                    .position(|&m| m == current_mode)
                     .unwrap_or(0);
                 let mut desc = SelectDesc::new(Rect::ZERO, options);
                 desc.initial_selection = Some(selected);
                 let path_for_select = custom_root_draft.clone();
                 right.unscoped(|ui| {
                     ui.select_action(mix_key(mod_key, 0x204), desc, move |idx| {
-                        let target_mode = DATA_ROOT_MODES
+                        let target_mode = DATA_ROOT_MODE_VARIANTS
                             .get(idx)
-                            .map_or(DataRootMode::Standard, |(m, _)| *m);
+                            .copied()
+                            .unwrap_or(DataRootMode::Standard);
                         SettingsEvent::StorageDataRootSwitchRequested {
                             mode: target_mode,
                             custom_path: path_for_select.clone(),
@@ -174,14 +184,14 @@ pub(super) fn render_storage_module(
         );
 
         let custom_subtitle = if st.custom_data_root.trim().is_empty() {
-            "Specify a custom folder path before switching to Custom data root mode".to_owned()
+            strings.storage_custom_root_desc_default.to_owned()
         } else {
             st.custom_data_root.clone()
         };
         group.card_highlighted(
             mix_key(mod_key, 0x105),
             SettingsIconSlot::fluent(FluentIcon::Folder),
-            "Custom data root path",
+            strings.storage_custom_root_title,
             custom_subtitle,
             hl("storage.data_root"),
             |right, _| {
@@ -189,11 +199,12 @@ pub(super) fn render_storage_module(
                 right.unscoped(|ui| {
                     ui.text_input(
                         SETTINGS_STORAGE_CUSTOM_ROOT_INPUT_KEY,
-                        TextInputDesc::new(Rect::ZERO).with_placeholder("/path/to/data-root"),
+                        TextInputDesc::new(Rect::ZERO)
+                            .with_placeholder(strings.storage_custom_root_placeholder),
                     );
                     ui.button_action(
                         mix_key(mod_key, 0x205),
-                        ButtonDesc::label("Switch & migrate")
+                        ButtonDesc::label(strings.storage_btn_switch_migrate)
                             .variant(ButtonVariant::Subtle)
                             .size(ButtonSize::Sm),
                         SettingsEvent::StorageDataRootSwitchRequested {

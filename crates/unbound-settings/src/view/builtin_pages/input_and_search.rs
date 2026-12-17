@@ -17,18 +17,34 @@ use super::super::{SettingsExtensionSlot, SettingsRenderHooks};
 const WHEEL_MULTIPLIER_PRESETS: [f32; 6] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0];
 const DRAG_THRESHOLD_PRESETS: [u32; 5] = [2, 4, 6, 8, 12];
 const CLICK_COOLDOWN_PRESETS: [u32; 5] = [0, 80, 150, 250, 400];
-const CONTEXT_MENU_MODES: [(ContextMenuMode, &str); 2] = [
-    (ContextMenuMode::Compact, "Compact"),
-    (ContextMenuMode::Full, "Full"),
+const CONTEXT_MENU_MODE_VARIANTS: [ContextMenuMode; 2] =
+    [ContextMenuMode::Compact, ContextMenuMode::Full];
+const SHUANGPIN_SCHEME_VARIANTS: [ShuangpinScheme; 6] = [
+    ShuangpinScheme::Microsoft,
+    ShuangpinScheme::Xiaohe,
+    ShuangpinScheme::Ziranma,
+    ShuangpinScheme::Sogou,
+    ShuangpinScheme::SmartAbc,
+    ShuangpinScheme::Ziguang,
 ];
-const SHUANGPIN_LABELS: [(ShuangpinScheme, &str); 6] = [
-    (ShuangpinScheme::Microsoft, "Microsoft"),
-    (ShuangpinScheme::Xiaohe, "Xiaohe"),
-    (ShuangpinScheme::Ziranma, "Ziranma"),
-    (ShuangpinScheme::Sogou, "Sogou"),
-    (ShuangpinScheme::SmartAbc, "Smart ABC"),
-    (ShuangpinScheme::Ziguang, "Ziguang"),
-];
+
+fn context_menu_mode_label(mode: ContextMenuMode, strings: &SettingsStrings) -> &'static str {
+    match mode {
+        ContextMenuMode::Compact => strings.input_context_menu_compact,
+        ContextMenuMode::Full => strings.input_context_menu_full,
+    }
+}
+
+fn shuangpin_scheme_label(scheme: ShuangpinScheme, strings: &SettingsStrings) -> &'static str {
+    match scheme {
+        ShuangpinScheme::Microsoft => strings.input_shuangpin_microsoft,
+        ShuangpinScheme::Xiaohe => strings.input_shuangpin_xiaohe,
+        ShuangpinScheme::Ziranma => strings.input_shuangpin_ziranma,
+        ShuangpinScheme::Sogou => strings.input_shuangpin_sogou,
+        ShuangpinScheme::SmartAbc => strings.input_shuangpin_smart_abc,
+        ShuangpinScheme::Ziguang => strings.input_shuangpin_ziguang,
+    }
+}
 
 pub(super) fn render_input_and_search_module(
     page: &mut SettingsPage<'_, '_>,
@@ -48,7 +64,7 @@ pub(super) fn render_input_and_search_module(
         group.card_highlighted(
             mix_key(mod_key, 0x101),
             SettingsIconSlot::fluent(FluentIcon::Settings),
-            "Wheel scroll multiplier",
+            strings.input_wheel_multiplier_title,
             format!("{:.2}x", cfg.wheel_scroll_multiplier),
             hl("input_and_search.pointer"),
             |right, _| {
@@ -79,7 +95,7 @@ pub(super) fn render_input_and_search_module(
         group.card_highlighted(
             mix_key(mod_key, 0x102),
             SettingsIconSlot::fluent(FluentIcon::Grid),
-            "Mouse drag debounce threshold",
+            strings.input_drag_threshold_title,
             format!("{} px", cfg.mouse_drag_threshold_px),
             hl("input_and_search.pointer"),
             |right, _| {
@@ -110,9 +126,9 @@ pub(super) fn render_input_and_search_module(
         group.card_highlighted(
             mix_key(mod_key, 0x103),
             SettingsIconSlot::fluent(FluentIcon::Pulse),
-            "Single-click accidental cooldown",
+            strings.input_click_cooldown_title,
             if cfg.single_click_cooldown_ms == 0 {
-                "Disabled (0 ms)".to_owned()
+                strings.input_click_cooldown_disabled.to_owned()
             } else {
                 format!("{} ms", cfg.single_click_cooldown_ms)
             },
@@ -122,7 +138,7 @@ pub(super) fn render_input_and_search_module(
                     .iter()
                     .map(|&v| {
                         if v == 0 {
-                            "Off".to_owned()
+                            strings.input_click_cooldown_off.to_owned()
                         } else {
                             format!("{v} ms")
                         }
@@ -151,17 +167,17 @@ pub(super) fn render_input_and_search_module(
         group.card_highlighted(
             mix_key(mod_key, 0x104),
             SettingsIconSlot::fluent(FluentIcon::LayoutRow),
-            "Default context menu mode",
-            "Choose compact modern menus or full classic context menus",
+            strings.input_context_menu_title,
+            strings.input_context_menu_desc,
             hl("input_and_search.menus_and_dropdown"),
             |right, _| {
-                let options: Vec<String> = CONTEXT_MENU_MODES
+                let options: Vec<String> = CONTEXT_MENU_MODE_VARIANTS
                     .iter()
-                    .map(|(_, label)| (*label).to_owned())
+                    .map(|&mode| context_menu_mode_label(mode, strings).to_owned())
                     .collect();
-                let selected = CONTEXT_MENU_MODES
+                let selected = CONTEXT_MENU_MODE_VARIANTS
                     .iter()
-                    .position(|(m, _)| *m == base_menu.default_context_menu_mode)
+                    .position(|&m| m == base_menu.default_context_menu_mode)
                     .unwrap_or(0);
                 let mut desc = SelectDesc::new(Rect::ZERO, options);
                 desc.initial_selection = Some(selected);
@@ -169,9 +185,10 @@ pub(super) fn render_input_and_search_module(
                 right.unscoped(|ui| {
                     ui.select_action(mix_key(mod_key, 0x204), desc, move |idx| {
                         let mut next = base.clone();
-                        next.default_context_menu_mode = CONTEXT_MENU_MODES
+                        next.default_context_menu_mode = CONTEXT_MENU_MODE_VARIANTS
                             .get(idx)
-                            .map_or(ContextMenuMode::Compact, |(m, _)| *m);
+                            .copied()
+                            .unwrap_or(ContextMenuMode::Compact);
                         SettingsEvent::InputAndSearchChanged(next)
                     });
                 });
@@ -183,8 +200,8 @@ pub(super) fn render_input_and_search_module(
         group.card_highlighted(
             mix_key(mod_key, 0x105),
             SettingsIconSlot::fluent(FluentIcon::Keyboard),
-            "Dropdown shortcut hint footer",
-            "Display keyboard navigation hints at the bottom of input dropdowns",
+            strings.input_dropdown_footer_title,
+            strings.input_dropdown_footer_desc,
             hl("input_and_search.menus_and_dropdown"),
             |right, _| {
                 let k = mix_key(mod_key, 0x205);
@@ -208,8 +225,8 @@ pub(super) fn render_input_and_search_module(
         group.card_highlighted(
             mix_key(mod_key, 0x106),
             SettingsIconSlot::fluent(FluentIcon::Search),
-            "Quanpin search matching",
-            "Match Chinese setting titles and keywords using full Pinyin",
+            strings.input_quanpin_title,
+            strings.input_quanpin_desc,
             hl("input_and_search.pinyin_search"),
             |right, _| {
                 let k = mix_key(mod_key, 0x206);
@@ -230,8 +247,8 @@ pub(super) fn render_input_and_search_module(
         group.card_highlighted(
             mix_key(mod_key, 0x107),
             SettingsIconSlot::fluent(FluentIcon::Keyboard),
-            "Shuangpin search matching",
-            "Match Chinese setting items using double-pinyin keystrokes",
+            strings.input_shuangpin_title,
+            strings.input_shuangpin_desc,
             hl("input_and_search.pinyin_search"),
             |right, _| {
                 let k = mix_key(mod_key, 0x207);
@@ -252,17 +269,17 @@ pub(super) fn render_input_and_search_module(
         group.card_highlighted(
             mix_key(mod_key, 0x108),
             SettingsIconSlot::fluent(FluentIcon::Settings),
-            "Shuangpin keyboard scheme",
-            "Select one of the 6 supported Shuangpin layouts for settings search",
+            strings.input_shuangpin_scheme_title,
+            strings.input_shuangpin_scheme_desc,
             hl("input_and_search.pinyin_search"),
             |right, _| {
-                let options: Vec<String> = SHUANGPIN_LABELS
+                let options: Vec<String> = SHUANGPIN_SCHEME_VARIANTS
                     .iter()
-                    .map(|(_, label)| (*label).to_owned())
+                    .map(|&scheme| shuangpin_scheme_label(scheme, strings).to_owned())
                     .collect();
-                let selected = SHUANGPIN_LABELS
+                let selected = SHUANGPIN_SCHEME_VARIANTS
                     .iter()
-                    .position(|(s, _)| *s == base_scheme.search_shuangpin_scheme)
+                    .position(|&s| s == base_scheme.search_shuangpin_scheme)
                     .unwrap_or(0);
                 let mut desc = SelectDesc::new(Rect::ZERO, options);
                 desc.initial_selection = Some(selected);
@@ -270,9 +287,10 @@ pub(super) fn render_input_and_search_module(
                 right.unscoped(|ui| {
                     ui.select_action(mix_key(mod_key, 0x208), desc, move |idx| {
                         let mut next = base.clone();
-                        next.search_shuangpin_scheme = SHUANGPIN_LABELS
+                        next.search_shuangpin_scheme = SHUANGPIN_SCHEME_VARIANTS
                             .get(idx)
-                            .map_or(ShuangpinScheme::Microsoft, |(s, _)| *s);
+                            .copied()
+                            .unwrap_or(ShuangpinScheme::Microsoft);
                         SettingsEvent::InputAndSearchChanged(next)
                     });
                 });
@@ -283,8 +301,8 @@ pub(super) fn render_input_and_search_module(
         group.card_highlighted(
             mix_key(mod_key, 0x109),
             SettingsIconSlot::fluent(FluentIcon::Search),
-            "Pinyin initials matching",
-            "Match Chinese setting names by their Pinyin first letters",
+            strings.input_initials_title,
+            strings.input_initials_desc,
             hl("input_and_search.pinyin_search"),
             |right, _| {
                 let k = mix_key(mod_key, 0x209);

@@ -1063,6 +1063,336 @@ pub struct SettingsStrings {
     pub dialog_storage_migration_empty_message: &'static str,
     /// 存储数据根切换二次确认按钮标签。
     pub dialog_storage_migration_confirm: &'static str,
+
+    // ── B1–B7 内置设置页文案 ──
+    /// MCP 传输模式：已禁用。
+    pub mcp_transport_disabled: &'static str,
+    /// MCP 传输模式：仅 Stdio IPC。
+    pub mcp_transport_stdio_only: &'static str,
+    /// MCP 传输模式：仅本机回环 HTTP。
+    pub mcp_transport_loopback_http: &'static str,
+    /// MCP 传输模式：跨设备 HTTP。
+    pub mcp_transport_cross_device_http: &'static str,
+    /// MCP 运行状态徽章：运行中。
+    pub mcp_status_running_badge: &'static str,
+    /// MCP 运行状态徽章：已停止。
+    pub mcp_status_stopped_badge: &'static str,
+    /// MCP 运行状态摘要模板（含 `{endpoint}` 与 `{sessions}`）。
+    pub mcp_status_running_template: &'static str,
+    /// MCP 默认已停止提示。
+    pub mcp_status_stopped_default: &'static str,
+    /// 启用 MCP 服务卡片标题。
+    pub mcp_enable_title: &'static str,
+    /// Stdio IPC 通道卡片标题。
+    pub mcp_stdio_title: &'static str,
+    /// Stdio IPC 通道卡片说明。
+    pub mcp_stdio_desc: &'static str,
+    /// 传输模式卡片标题。
+    pub mcp_transport_title: &'static str,
+    /// 传输模式卡片说明。
+    pub mcp_transport_desc: &'static str,
+    /// 监听地址与端口卡片标题。
+    pub mcp_bind_host_port_title: &'static str,
+    /// 回环强制鉴权卡片标题。
+    pub mcp_token_title: &'static str,
+    /// 未生成令牌时的默认提示。
+    pub mcp_token_empty_hint: &'static str,
+    /// 令牌预览摘要模板（含 `{preview}`）。
+    pub mcp_token_preview_template: &'static str,
+    /// 轮换令牌按钮文案。
+    pub mcp_btn_rotate_token: &'static str,
+    /// 白名单卡片标题。
+    pub mcp_allowlist_title: &'static str,
+    /// 白名单计数摘要模板（含 `{hosts}` 与 `{origins}`）。
+    pub mcp_allowlist_summary_template: &'static str,
+    /// 允许主机输入框占位符。
+    pub mcp_allowed_hosts_placeholder: &'static str,
+    /// 允许来源输入框占位符。
+    pub mcp_allowed_origins_placeholder: &'static str,
+    /// 只读能力权限卡片标题。
+    pub mcp_cap_read_only_title: &'static str,
+    /// 只读能力权限卡片说明。
+    pub mcp_cap_read_only_desc: &'static str,
+    /// 写入能力权限卡片标题。
+    pub mcp_cap_write_title: &'static str,
+    /// 写入能力权限卡片说明。
+    pub mcp_cap_write_desc: &'static str,
+    /// 界面操控能力权限卡片标题。
+    pub mcp_cap_ui_control_title: &'static str,
+    /// 界面操控能力权限卡片说明。
+    pub mcp_cap_ui_control_desc: &'static str,
+    /// 管理能力权限卡片标题。
+    pub mcp_cap_admin_title: &'static str,
+    /// 管理能力权限卡片说明。
+    pub mcp_cap_admin_desc: &'static str,
+    /// 日志级别：错误。
+    pub diag_log_level_error: &'static str,
+    /// 日志级别：警告。
+    pub diag_log_level_warn: &'static str,
+    /// 日志级别：信息。
+    pub diag_log_level_info: &'static str,
+    /// 日志级别：调试。
+    pub diag_log_level_debug: &'static str,
+    /// 日志级别：追踪。
+    pub diag_log_level_trace: &'static str,
+    /// 性能目标档位：节能。
+    pub diag_perf_tier_power_saver: &'static str,
+    /// 性能目标档位：均衡。
+    pub diag_perf_tier_balanced: &'static str,
+    /// 性能目标档位：高性能。
+    pub diag_perf_tier_performance: &'static str,
+    /// 性能健康状态：健康。
+    pub diag_health_healthy: &'static str,
+    /// 性能健康状态：波动。
+    pub diag_health_degraded: &'static str,
+    /// 性能健康状态：告警。
+    pub diag_health_critical: &'static str,
+    /// 性能门禁健康卡片标题。
+    pub diag_perf_gate_title: &'static str,
+    /// 性能摘要模板（含 `{status}`、`{p95}`、`{mem}`）。
+    pub diag_perf_summary_template: &'static str,
+    /// 运行日志级别卡片标题。
+    pub diag_log_level_title: &'static str,
+    /// 运行日志级别卡片说明。
+    pub diag_log_level_desc: &'static str,
+    /// 日志落盘卡片标题。
+    pub diag_log_to_file_title: &'static str,
+    /// 日志落盘默认说明。
+    pub diag_log_to_file_desc_default: &'static str,
+    /// 日志目录路径模板（含 `{dir}`）。
+    pub diag_log_dir_template: &'static str,
+    /// 打开日志目录按钮。
+    pub diag_btn_open_log_dir: &'static str,
+    /// 应用内 DevTools 控制台卡片标题。
+    pub diag_devtools_title: &'static str,
+    /// 应用内 DevTools 控制台卡片说明。
+    pub diag_devtools_desc: &'static str,
+    /// 打开控制台按钮。
+    pub diag_btn_open_console: &'static str,
+    /// 匿名诊断遥测卡片标题。
+    pub diag_telemetry_title: &'static str,
+    /// 匿名诊断遥测卡片说明。
+    pub diag_telemetry_desc: &'static str,
+    /// 离线脱敏诊断包卡片标题。
+    pub diag_bundle_title: &'static str,
+    /// 离线脱敏诊断包默认说明。
+    pub diag_bundle_desc_default: &'static str,
+    /// 导出诊断包按钮。
+    pub diag_btn_export_bundle: &'static str,
+    /// 正在导出诊断包按钮。
+    pub diag_btn_exporting_bundle: &'static str,
+    /// 右键菜单模式：紧凑。
+    pub input_context_menu_compact: &'static str,
+    /// 右键菜单模式：完整。
+    pub input_context_menu_full: &'static str,
+    /// 双拼方案：微软。
+    pub input_shuangpin_microsoft: &'static str,
+    /// 双拼方案：小鹤。
+    pub input_shuangpin_xiaohe: &'static str,
+    /// 双拼方案：自然码。
+    pub input_shuangpin_ziranma: &'static str,
+    /// 双拼方案：搜狗。
+    pub input_shuangpin_sogou: &'static str,
+    /// 双拼方案：智能 ABC。
+    pub input_shuangpin_smart_abc: &'static str,
+    /// 双拼方案：紫光。
+    pub input_shuangpin_ziguang: &'static str,
+    /// 滚轮倍率卡片标题。
+    pub input_wheel_multiplier_title: &'static str,
+    /// 鼠标拖拽防抖阈值卡片标题。
+    pub input_drag_threshold_title: &'static str,
+    /// 单击误触冷却卡片标题。
+    pub input_click_cooldown_title: &'static str,
+    /// 单击误触冷却关闭说明。
+    pub input_click_cooldown_disabled: &'static str,
+    /// 单击误触冷却关闭选项。
+    pub input_click_cooldown_off: &'static str,
+    /// 默认右键菜单模式卡片标题。
+    pub input_context_menu_title: &'static str,
+    /// 默认右键菜单模式卡片说明。
+    pub input_context_menu_desc: &'static str,
+    /// 下拉快捷键提示页脚卡片标题。
+    pub input_dropdown_footer_title: &'static str,
+    /// 下拉快捷键提示页脚卡片说明。
+    pub input_dropdown_footer_desc: &'static str,
+    /// 全拼搜索卡片标题。
+    pub input_quanpin_title: &'static str,
+    /// 全拼搜索卡片说明。
+    pub input_quanpin_desc: &'static str,
+    /// 双拼搜索卡片标题。
+    pub input_shuangpin_title: &'static str,
+    /// 双拼搜索卡片说明。
+    pub input_shuangpin_desc: &'static str,
+    /// 双拼键盘方案卡片标题。
+    pub input_shuangpin_scheme_title: &'static str,
+    /// 双拼键盘方案卡片说明。
+    pub input_shuangpin_scheme_desc: &'static str,
+    /// 拼音首字母匹配卡片标题。
+    pub input_initials_title: &'static str,
+    /// 拼音首字母匹配卡片说明。
+    pub input_initials_desc: &'static str,
+    /// 页面持久化策略：恢复全部标签页。
+    pub workspace_persistence_restore_all: &'static str,
+    /// 页面持久化策略：仅固定标签页。
+    pub workspace_persistence_pinned_only: &'static str,
+    /// 页面持久化策略：全新启动。
+    pub workspace_persistence_clean_start: &'static str,
+    /// 恢复上次会话卡片标题。
+    pub workspace_restore_session_title: &'static str,
+    /// 恢复上次会话卡片说明。
+    pub workspace_restore_session_desc: &'static str,
+    /// 多标签关闭确认卡片标题。
+    pub workspace_confirm_multi_close_title: &'static str,
+    /// 多标签关闭确认卡片说明。
+    pub workspace_confirm_multi_close_desc: &'static str,
+    /// 最近关闭标签页上限卡片标题。
+    pub workspace_recent_tabs_title: &'static str,
+    /// 最近关闭标签页上限副标题模板（含 `{count}`）。
+    pub workspace_recent_tabs_desc_template: &'static str,
+    /// 最近关闭标签页上限下拉选项模板（含 `{count}`）。
+    pub workspace_recent_tabs_option_template: &'static str,
+    /// 水平标签最小宽度卡片标题。
+    pub workspace_tab_min_width_title: &'static str,
+    /// 水平标签最大宽度卡片标题。
+    pub workspace_tab_max_width_title: &'static str,
+    /// 垂直标签页卡片标题。
+    pub workspace_vertical_tabs_title: &'static str,
+    /// 垂直标签页卡片说明。
+    pub workspace_vertical_tabs_desc: &'static str,
+    /// 固定垂直标签栏卡片标题。
+    pub workspace_vertical_tabs_pin_title: &'static str,
+    /// 固定垂直标签栏卡片说明。
+    pub workspace_vertical_tabs_pin_desc: &'static str,
+    /// 垂直标签栏宽度卡片标题。
+    pub workspace_vertical_tabs_width_title: &'static str,
+    /// 标签悬停预览卡片标题。
+    pub workspace_tab_hover_preview_title: &'static str,
+    /// 标签悬停预览卡片说明。
+    pub workspace_tab_hover_preview_desc: &'static str,
+    /// 实时内容预览卡片标题。
+    pub workspace_tab_live_preview_title: &'static str,
+    /// 实时内容预览卡片说明。
+    pub workspace_tab_live_preview_desc: &'static str,
+    /// 启动时显示欢迎页卡片标题。
+    pub workspace_show_welcome_title: &'static str,
+    /// 启动时显示欢迎页卡片说明。
+    pub workspace_show_welcome_desc: &'static str,
+    /// 页面持久化策略卡片标题。
+    pub workspace_persistence_title: &'static str,
+    /// 页面持久化策略卡片说明。
+    pub workspace_persistence_desc: &'static str,
+    /// 当前预设方案卡片标题。
+    pub shortcuts_active_preset_title: &'static str,
+    /// 当前预设方案副标题模板（含 `{preset}`）。
+    pub shortcuts_active_preset_desc_template: &'static str,
+    /// 全部作用域下拉选项。
+    pub shortcuts_all_scopes: &'static str,
+    /// 按作用域与关键词筛选卡片标题。
+    pub shortcuts_filter_title: &'static str,
+    /// 命令与冲突计数模板（含 `{commands}` 与 `{conflicts}`）。
+    pub shortcuts_filter_desc_template: &'static str,
+    /// 快捷键搜索框占位符。
+    pub shortcuts_search_placeholder: &'static str,
+    /// 仅显示冲突卡片标题。
+    pub shortcuts_conflicts_only_title: &'static str,
+    /// 仅显示冲突卡片说明。
+    pub shortcuts_conflicts_only_desc: &'static str,
+    /// 导入导出与重置卡片标题。
+    pub shortcuts_import_export_title: &'static str,
+    /// 导入导出与重置默认说明。
+    pub shortcuts_import_export_desc_default: &'static str,
+    /// 导入 JSON 按钮。
+    pub shortcuts_btn_import_json: &'static str,
+    /// 导出 Markdown 按钮。
+    pub shortcuts_btn_export_markdown: &'static str,
+    /// 恢复默认按钮。
+    pub shortcuts_btn_reset_defaults: &'static str,
+    /// 命令快捷键绑定分区标题。
+    pub shortcuts_section_bindings: &'static str,
+    /// 无匹配快捷键空态标题。
+    pub shortcuts_empty_title: &'static str,
+    /// 无匹配快捷键空态说明。
+    pub shortcuts_empty_desc: &'static str,
+    /// 未绑定按键标签。
+    pub shortcuts_unbound: &'static str,
+    /// 冲突后缀模板（含 `{conflicts}`）。
+    pub shortcuts_conflict_suffix_template: &'static str,
+    /// 取消录制按钮。
+    pub shortcuts_btn_cancel_recording: &'static str,
+    /// 录制快捷键按钮。
+    pub shortcuts_btn_record_binding: &'static str,
+    /// 登录自启卡片标题。
+    pub sys_launch_at_login_title: &'static str,
+    /// 登录自启受支持说明。
+    pub sys_launch_at_login_desc_supported: &'static str,
+    /// 登录自启不支持说明。
+    pub sys_launch_at_login_desc_unsupported: &'static str,
+    /// 静默启动到托盘卡片标题。
+    pub sys_start_minimized_title: &'static str,
+    /// 静默托盘受支持说明。
+    pub sys_start_minimized_desc_supported: &'static str,
+    /// 静默托盘不支持说明。
+    pub sys_start_minimized_desc_unsupported: &'static str,
+    /// 重开欢迎页卡片标题。
+    pub sys_reopen_welcome_title: &'static str,
+    /// 重开欢迎页默认说明。
+    pub sys_reopen_welcome_desc_default: &'static str,
+    /// 打开欢迎页按钮。
+    pub sys_btn_open_welcome: &'static str,
+    /// 应用能力权限分区标题。
+    pub sys_section_permissions: &'static str,
+    /// 无已注册权限空态标题。
+    pub sys_permissions_empty_title: &'static str,
+    /// 无已注册权限空态说明。
+    pub sys_permissions_empty_desc: &'static str,
+    /// 权限更新时间后缀模板（含 `{desc}` 与 `{ts}`）。
+    pub sys_permission_updated_template: &'static str,
+    /// 权限审计记录卡片标题。
+    pub sys_audit_trail_title: &'static str,
+    /// 权限审计记录摘要模板（含 `{count}`、`{id}`、`{action}`、`{ts}`）。
+    pub sys_audit_trail_desc_template: &'static str,
+    /// 任务栏隐藏最近项目卡片标题。
+    pub sys_hide_recent_taskbar_title: &'static str,
+    /// 任务栏隐藏最近项目卡片说明。
+    pub sys_hide_recent_taskbar_desc: &'static str,
+    /// 导出报告脱敏本地路径卡片标题。
+    pub sys_redact_paths_title: &'static str,
+    /// 导出报告脱敏本地路径卡片说明。
+    pub sys_redact_paths_desc: &'static str,
+    /// 数据根模式：标准用户数据目录。
+    pub storage_data_root_standard: &'static str,
+    /// 数据根模式：便携模式。
+    pub storage_data_root_portable: &'static str,
+    /// 数据根模式：自定义目录。
+    pub storage_data_root_custom: &'static str,
+    /// 缓存目录卡片标题。
+    pub storage_cache_dir_title: &'static str,
+    /// 缓存目录默认说明。
+    pub storage_cache_dir_desc_default: &'static str,
+    /// 缓存目录输入框占位符。
+    pub storage_cache_dir_placeholder: &'static str,
+    /// 最大缓存上限卡片标题。
+    pub storage_max_cache_title: &'static str,
+    /// 缺失资源自动清理卡片标题。
+    pub storage_auto_clean_title: &'static str,
+    /// 缺失资源自动清理卡片说明。
+    pub storage_auto_clean_desc: &'static str,
+    /// 数据根模式卡片标题。
+    pub storage_data_root_mode_title: &'static str,
+    /// 数据根模式卡片说明。
+    pub storage_data_root_mode_desc: &'static str,
+    /// 自定义数据根路径卡片标题。
+    pub storage_custom_root_title: &'static str,
+    /// 自定义数据根路径默认说明。
+    pub storage_custom_root_desc_default: &'static str,
+    /// 自定义数据根路径输入框占位符。
+    pub storage_custom_root_placeholder: &'static str,
+    /// 切换并迁移按钮。
+    pub storage_btn_switch_migrate: &'static str,
+    /// 声明式通用分节标题。
+    pub section_general: &'static str,
+    /// 声明式高级分节标题。
+    pub section_advanced: &'static str,
 }
 
 impl SettingsStrings {
@@ -1506,6 +1836,170 @@ impl SettingsStrings {
         dialog_storage_migration_existing_message: "Target location ({target}) already contains {count} existing item(s). Confirming switches the data root and requires a soft restart.",
         dialog_storage_migration_empty_message: "Switch the data root to {target} and migrate current data on the next soft restart.",
         dialog_storage_migration_confirm: "Confirm switch",
+        mcp_transport_disabled: "Disabled",
+        mcp_transport_stdio_only: "Stdio IPC only",
+        mcp_transport_loopback_http: "Loopback HTTP (127.0.0.1)",
+        mcp_transport_cross_device_http: "Cross-device HTTP",
+        mcp_status_running_badge: "Running",
+        mcp_status_stopped_badge: "Stopped",
+        mcp_status_running_template: "Running · {endpoint} ({sessions} active session(s))",
+        mcp_status_stopped_default: "MCP service is stopped",
+        mcp_enable_title: "Enable MCP service",
+        mcp_stdio_title: "Stdio IPC channel",
+        mcp_stdio_desc: "Allow local child-process clients to communicate over standard I/O",
+        mcp_transport_title: "Transport mode",
+        mcp_transport_desc: "Loopback HTTP is local-only; Cross-device HTTP requires explicit confirmation",
+        mcp_bind_host_port_title: "Bind host & port",
+        mcp_token_title: "Require bearer token on loopback",
+        mcp_token_empty_hint: "Token will be generated on start",
+        mcp_token_preview_template: "Token preview: {preview}",
+        mcp_btn_rotate_token: "Rotate token",
+        mcp_allowlist_title: "Allowed Hosts & Origins",
+        mcp_allowlist_summary_template: "{hosts} host(s), {origins} origin(s)",
+        mcp_allowed_hosts_placeholder: "Allowed hosts (CSV)",
+        mcp_allowed_origins_placeholder: "Allowed origins (CSV)",
+        mcp_cap_read_only_title: "Read-only capability",
+        mcp_cap_read_only_desc: "Allow MCP clients to inspect application state and read-only queries",
+        mcp_cap_write_title: "Write capability",
+        mcp_cap_write_desc: "Allow MCP clients to create, modify, or remove application data",
+        mcp_cap_ui_control_title: "UI control capability",
+        mcp_cap_ui_control_desc: "Allow pointer clicks, typing, and window captures (disabled by default; requires confirmation)",
+        mcp_cap_admin_title: "Admin capability",
+        mcp_cap_admin_desc: "Allow administrative commands and diagnostic injectors (disabled by default)",
+        diag_log_level_error: "Error",
+        diag_log_level_warn: "Warn",
+        diag_log_level_info: "Info",
+        diag_log_level_debug: "Debug",
+        diag_log_level_trace: "Trace",
+        diag_perf_tier_power_saver: "Power Saver",
+        diag_perf_tier_balanced: "Balanced",
+        diag_perf_tier_performance: "Performance",
+        diag_health_healthy: "Healthy",
+        diag_health_degraded: "Degraded",
+        diag_health_critical: "Critical",
+        diag_perf_gate_title: "Performance gate health & target tier",
+        diag_perf_summary_template: "Status: {status} · P95 {p95} ms · {mem} MiB",
+        diag_log_level_title: "Runtime log level",
+        diag_log_level_desc: "Adjust verbosity for runtime diagnostic logs",
+        diag_log_to_file_title: "Write logs to file",
+        diag_log_to_file_desc_default: "Persist diagnostic logs locally",
+        diag_log_dir_template: "Log directory: {dir}",
+        diag_btn_open_log_dir: "Open log directory",
+        diag_devtools_title: "In-app DevTools console",
+        diag_devtools_desc: "Enable the integrated DevTools inspector and console window",
+        diag_btn_open_console: "Open console",
+        diag_telemetry_title: "Anonymous diagnostics telemetry",
+        diag_telemetry_desc: "Share anonymized crash and performance counters (disabled by default)",
+        diag_bundle_title: "Offline redacted diagnostic bundle",
+        diag_bundle_desc_default: "Generate an offline bundle with local paths and tokens redacted",
+        diag_btn_export_bundle: "Export bundle",
+        diag_btn_exporting_bundle: "Exporting...",
+        input_context_menu_compact: "Compact",
+        input_context_menu_full: "Full",
+        input_shuangpin_microsoft: "Microsoft",
+        input_shuangpin_xiaohe: "Xiaohe",
+        input_shuangpin_ziranma: "Ziranma",
+        input_shuangpin_sogou: "Sogou",
+        input_shuangpin_smart_abc: "Smart ABC",
+        input_shuangpin_ziguang: "Ziguang",
+        input_wheel_multiplier_title: "Wheel scroll multiplier",
+        input_drag_threshold_title: "Mouse drag debounce threshold",
+        input_click_cooldown_title: "Single-click accidental cooldown",
+        input_click_cooldown_disabled: "Disabled (0 ms)",
+        input_click_cooldown_off: "Off",
+        input_context_menu_title: "Default context menu mode",
+        input_context_menu_desc: "Choose compact modern menus or full classic context menus",
+        input_dropdown_footer_title: "Dropdown shortcut hint footer",
+        input_dropdown_footer_desc: "Display keyboard navigation hints at the bottom of input dropdowns",
+        input_quanpin_title: "Quanpin search matching",
+        input_quanpin_desc: "Match Chinese setting titles and keywords using full Pinyin",
+        input_shuangpin_title: "Shuangpin search matching",
+        input_shuangpin_desc: "Match Chinese setting items using double-pinyin keystrokes",
+        input_shuangpin_scheme_title: "Shuangpin keyboard scheme",
+        input_shuangpin_scheme_desc: "Select one of the 6 supported Shuangpin layouts for settings search",
+        input_initials_title: "Pinyin initials matching",
+        input_initials_desc: "Match Chinese setting names by their Pinyin first letters",
+        workspace_persistence_restore_all: "Restore all tabs",
+        workspace_persistence_pinned_only: "Pinned tabs only",
+        workspace_persistence_clean_start: "Clean start",
+        workspace_restore_session_title: "Restore previous session",
+        workspace_restore_session_desc: "Reopen tabs and windows from your previous session on startup",
+        workspace_confirm_multi_close_title: "Confirm before closing multiple tabs",
+        workspace_confirm_multi_close_desc: "Ask for confirmation when closing a window with multiple open tabs",
+        workspace_recent_tabs_title: "Recently closed tab limit",
+        workspace_recent_tabs_desc_template: "Keep up to {count} recently closed tabs",
+        workspace_recent_tabs_option_template: "{count} tabs",
+        workspace_tab_min_width_title: "Tab minimum width",
+        workspace_tab_max_width_title: "Tab maximum width",
+        workspace_vertical_tabs_title: "Vertical tabs",
+        workspace_vertical_tabs_desc: "Place open tabs in a collapsible side rail",
+        workspace_vertical_tabs_pin_title: "Pin vertical tab rail",
+        workspace_vertical_tabs_pin_desc: "Keep the vertical tab rail expanded instead of auto-collapsing",
+        workspace_vertical_tabs_width_title: "Vertical tab rail width",
+        workspace_tab_hover_preview_title: "Tab hover preview",
+        workspace_tab_hover_preview_desc: "Show a summary card when hovering over inactive tabs",
+        workspace_tab_live_preview_title: "Live content preview",
+        workspace_tab_live_preview_desc: "Render live content thumbnails inside tab hover cards",
+        workspace_show_welcome_title: "Show welcome page on startup",
+        workspace_show_welcome_desc: "Open the onboarding welcome overview when launching a fresh workspace",
+        workspace_persistence_title: "Page persistence policy",
+        workspace_persistence_desc: "Control how open pages are restored between launches",
+        shortcuts_active_preset_title: "Active preset",
+        shortcuts_active_preset_desc_template: "Preset: {preset}",
+        shortcuts_all_scopes: "All scopes",
+        shortcuts_filter_title: "Filter by scope & keyword",
+        shortcuts_filter_desc_template: "{commands} command(s), {conflicts} conflict(s)",
+        shortcuts_search_placeholder: "Search command or shortcut",
+        shortcuts_conflicts_only_title: "Show conflicts only",
+        shortcuts_conflicts_only_desc: "Filter the binding list to commands that share a conflicting chord in the same scope",
+        shortcuts_import_export_title: "Import, export & reset",
+        shortcuts_import_export_desc_default: "Import JSON overrides, export Markdown cheatsheet, or restore defaults",
+        shortcuts_btn_import_json: "Import JSON",
+        shortcuts_btn_export_markdown: "Export Markdown",
+        shortcuts_btn_reset_defaults: "Reset defaults",
+        shortcuts_section_bindings: "Command bindings",
+        shortcuts_empty_title: "No matching shortcuts",
+        shortcuts_empty_desc: "Adjust the scope filter or keyword query to view available command bindings.",
+        shortcuts_unbound: "Unbound",
+        shortcuts_conflict_suffix_template: "(conflict: {conflicts})",
+        shortcuts_btn_cancel_recording: "Cancel recording",
+        shortcuts_btn_record_binding: "Record binding",
+        sys_launch_at_login_title: "Launch at login",
+        sys_launch_at_login_desc_supported: "Automatically start the application when signing in",
+        sys_launch_at_login_desc_unsupported: "Autostart integration is unavailable on this platform",
+        sys_start_minimized_title: "Start minimized to tray",
+        sys_start_minimized_desc_supported: "Launch quietly into the system tray without opening the main window",
+        sys_start_minimized_desc_unsupported: "System tray integration is unavailable on this platform",
+        sys_reopen_welcome_title: "Reopen welcome page",
+        sys_reopen_welcome_desc_default: "Show the onboarding welcome overview again",
+        sys_btn_open_welcome: "Open welcome page",
+        sys_section_permissions: "Application capability permissions",
+        sys_permissions_empty_title: "No capability permissions registered",
+        sys_permissions_empty_desc: "Application capability permissions will appear here once registered by the host.",
+        sys_permission_updated_template: "{desc} · Updated {ts}",
+        sys_audit_trail_title: "Permission audit trail",
+        sys_audit_trail_desc_template: "{count} record(s) · Latest: {id} {action} at {ts}",
+        sys_hide_recent_taskbar_title: "Hide recent items in taskbar",
+        sys_hide_recent_taskbar_desc: "Prevent recent workspaces and documents from appearing in OS jump lists",
+        sys_redact_paths_title: "Redact local paths in exported reports",
+        sys_redact_paths_desc: "Replace user home directories and local file paths with placeholders in exported reports",
+        storage_data_root_standard: "Standard user data",
+        storage_data_root_portable: "Portable (beside executable)",
+        storage_data_root_custom: "Custom directory",
+        storage_cache_dir_title: "Cache directory",
+        storage_cache_dir_desc_default: "Default application cache directory",
+        storage_cache_dir_placeholder: "Default cache folder",
+        storage_max_cache_title: "Maximum cache size",
+        storage_auto_clean_title: "Auto-clean missing assets",
+        storage_auto_clean_desc: "Automatically prune orphaned cache entries when source files are removed",
+        storage_data_root_mode_title: "Data root mode",
+        storage_data_root_mode_desc: "Switching the data root prompts for migration confirmation and requires a soft restart",
+        storage_custom_root_title: "Custom data root path",
+        storage_custom_root_desc_default: "Specify a custom folder path before switching to Custom data root mode",
+        storage_custom_root_placeholder: "/path/to/data-root",
+        storage_btn_switch_migrate: "Switch & migrate",
+        section_general: "General",
+        section_advanced: "Advanced",
     };
 
     /// 简体中文（`zh-CN`）静态文案表。
@@ -1948,6 +2442,170 @@ impl SettingsStrings {
         dialog_storage_migration_existing_message: "目标位置（{target}）已存在 {count} 个条目。确认后将切换数据根目录，并需要软重启生效。",
         dialog_storage_migration_empty_message: "将数据根目录切换至 {target}，并在下次软重启时迁移当前数据。",
         dialog_storage_migration_confirm: "确认切换",
+        mcp_transport_disabled: "已禁用",
+        mcp_transport_stdio_only: "仅 Stdio IPC",
+        mcp_transport_loopback_http: "本机回环 HTTP (127.0.0.1)",
+        mcp_transport_cross_device_http: "跨设备 HTTP",
+        mcp_status_running_badge: "运行中",
+        mcp_status_stopped_badge: "已停止",
+        mcp_status_running_template: "运行中 · {endpoint}（{sessions} 个活跃会话）",
+        mcp_status_stopped_default: "MCP 服务已停止",
+        mcp_enable_title: "启用 MCP 服务",
+        mcp_stdio_title: "Stdio IPC 通道",
+        mcp_stdio_desc: "允许本地子进程客户端通过标准输入输出进行通信",
+        mcp_transport_title: "传输模式",
+        mcp_transport_desc: "本机回环 HTTP 仅限本地访问；跨设备 HTTP 需显式二次确认",
+        mcp_bind_host_port_title: "监听地址与端口",
+        mcp_token_title: "回环地址强制 Bearer Token 鉴权",
+        mcp_token_empty_hint: "启动服务时将自动生成访问令牌",
+        mcp_token_preview_template: "令牌预览：{preview}",
+        mcp_btn_rotate_token: "轮换令牌",
+        mcp_allowlist_title: "允许的主机与来源（白名单）",
+        mcp_allowlist_summary_template: "{hosts} 个主机，{origins} 个来源",
+        mcp_allowed_hosts_placeholder: "允许的主机（逗号分隔）",
+        mcp_allowed_origins_placeholder: "允许的来源（逗号分隔）",
+        mcp_cap_read_only_title: "只读能力权限",
+        mcp_cap_read_only_desc: "允许 MCP 客户端查看应用状态并执行只读查询",
+        mcp_cap_write_title: "写入能力权限",
+        mcp_cap_write_desc: "允许 MCP 客户端创建、修改或删除应用数据",
+        mcp_cap_ui_control_title: "界面操控能力权限",
+        mcp_cap_ui_control_desc: "允许模拟指针点击、键盘输入与窗口截图（默认关闭，开启需二次确认）",
+        mcp_cap_admin_title: "管理员能力权限",
+        mcp_cap_admin_desc: "允许执行管理命令与诊断注入器（默认关闭）",
+        diag_log_level_error: "错误",
+        diag_log_level_warn: "警告",
+        diag_log_level_info: "信息",
+        diag_log_level_debug: "调试",
+        diag_log_level_trace: "追踪",
+        diag_perf_tier_power_saver: "节能优先",
+        diag_perf_tier_balanced: "均衡模式",
+        diag_perf_tier_performance: "性能优先",
+        diag_health_healthy: "健康",
+        diag_health_degraded: "轻微波动",
+        diag_health_critical: "超限告警",
+        diag_perf_gate_title: "性能门禁健康与目标档位",
+        diag_perf_summary_template: "状态：{status} · P95 {p95} ms · {mem} MiB",
+        diag_log_level_title: "运行日志级别",
+        diag_log_level_desc: "调节运行时诊断日志的输出详细程度",
+        diag_log_to_file_title: "将日志写入本地文件",
+        diag_log_to_file_desc_default: "在本地持久化保存诊断日志文件",
+        diag_log_dir_template: "日志目录：{dir}",
+        diag_btn_open_log_dir: "打开日志目录",
+        diag_devtools_title: "应用内 DevTools 控制台",
+        diag_devtools_desc: "启用内置 DevTools 检查器与控制台窗口",
+        diag_btn_open_console: "打开控制台",
+        diag_telemetry_title: "匿名诊断遥测",
+        diag_telemetry_desc: "共享匿名化的崩溃与性能统计指标（默认关闭）",
+        diag_bundle_title: "离线脱敏诊断包",
+        diag_bundle_desc_default: "生成已自动脱敏本地路径与访问令牌的离线诊断包",
+        diag_btn_export_bundle: "导出诊断包",
+        diag_btn_exporting_bundle: "正在导出...",
+        input_context_menu_compact: "紧凑现代",
+        input_context_menu_full: "完整经典",
+        input_shuangpin_microsoft: "微软双拼",
+        input_shuangpin_xiaohe: "小鹤双拼",
+        input_shuangpin_ziranma: "自然码",
+        input_shuangpin_sogou: "搜狗双拼",
+        input_shuangpin_smart_abc: "智能 ABC",
+        input_shuangpin_ziguang: "紫光双拼",
+        input_wheel_multiplier_title: "滚轮滚动倍率",
+        input_drag_threshold_title: "鼠标拖拽防抖阈值",
+        input_click_cooldown_title: "单击误触冷却时间",
+        input_click_cooldown_disabled: "已禁用（0 ms）",
+        input_click_cooldown_off: "关闭",
+        input_context_menu_title: "默认右键菜单模式",
+        input_context_menu_desc: "选择紧凑现代右键菜单或完整经典右键菜单",
+        input_dropdown_footer_title: "下拉列表快捷键提示页脚",
+        input_dropdown_footer_desc: "在输入下拉浮层底部显示键盘导航快捷键提示",
+        input_quanpin_title: "全拼搜索匹配",
+        input_quanpin_desc: "使用完整汉语拼音匹配中文设置标题与关键词",
+        input_shuangpin_title: "双拼搜索匹配",
+        input_shuangpin_desc: "使用双拼按键编码匹配中文设置项",
+        input_shuangpin_scheme_title: "双拼键位方案",
+        input_shuangpin_scheme_desc: "选择设置检索支持的 6 套双拼键位方案之一",
+        input_initials_title: "拼音首字母匹配",
+        input_initials_desc: "按汉字拼音首字母快速匹配中文设置名称",
+        workspace_persistence_restore_all: "恢复全部标签页",
+        workspace_persistence_pinned_only: "仅恢复固定标签页",
+        workspace_persistence_clean_start: "全新空白启动",
+        workspace_restore_session_title: "启动时恢复上次会话",
+        workspace_restore_session_desc: "应用启动时自动重新打开上次会话的标签页与窗口",
+        workspace_confirm_multi_close_title: "关闭多个标签页前确认",
+        workspace_confirm_multi_close_desc: "关闭包含多个已打开标签页的窗口时弹出确认提示",
+        workspace_recent_tabs_title: "最近关闭标签页保留上限",
+        workspace_recent_tabs_desc_template: "最多保留 {count} 个最近关闭的标签页",
+        workspace_recent_tabs_option_template: "{count} 个标签页",
+        workspace_tab_min_width_title: "标签页最小宽度",
+        workspace_tab_max_width_title: "标签页最大宽度",
+        workspace_vertical_tabs_title: "垂直标签页",
+        workspace_vertical_tabs_desc: "将已打开的标签页排列在可折叠的侧边导航栏中",
+        workspace_vertical_tabs_pin_title: "固定垂直标签栏",
+        workspace_vertical_tabs_pin_desc: "保持垂直标签栏始终展开，不自动收起",
+        workspace_vertical_tabs_width_title: "垂直标签栏宽度",
+        workspace_tab_hover_preview_title: "标签页悬停预览",
+        workspace_tab_hover_preview_desc: "鼠标悬停在非活动标签页上时显示摘要预览卡片",
+        workspace_tab_live_preview_title: "实时内容缩略图预览",
+        workspace_tab_live_preview_desc: "在标签悬停卡片中实时渲染页面内容缩略图",
+        workspace_show_welcome_title: "启动时显示欢迎页",
+        workspace_show_welcome_desc: "打开全新工作区时自动展示新手引导欢迎概览页",
+        workspace_persistence_title: "页面持久化策略",
+        workspace_persistence_desc: "控制两次启动之间如何恢复已打开的页面",
+        shortcuts_active_preset_title: "当前预设方案",
+        shortcuts_active_preset_desc_template: "当前方案：{preset}",
+        shortcuts_all_scopes: "全部作用域",
+        shortcuts_filter_title: "按作用域与关键词筛选",
+        shortcuts_filter_desc_template: "{commands} 条命令，{conflicts} 处冲突",
+        shortcuts_search_placeholder: "搜索命令名称或快捷键",
+        shortcuts_conflicts_only_title: "仅显示冲突项",
+        shortcuts_conflicts_only_desc: "仅保留同一作用域内存在按键冲突的命令条目",
+        shortcuts_import_export_title: "导入、导出与重置",
+        shortcuts_import_export_desc_default: "导入 JSON 键位覆写、导出 Markdown 速查表或恢复默认快捷键",
+        shortcuts_btn_import_json: "导入 JSON",
+        shortcuts_btn_export_markdown: "导出 Markdown",
+        shortcuts_btn_reset_defaults: "恢复默认",
+        shortcuts_section_bindings: "命令快捷键绑定",
+        shortcuts_empty_title: "未找到匹配的快捷键",
+        shortcuts_empty_desc: "请调整作用域筛选条件或搜索关键词以查看可用的命令绑定。",
+        shortcuts_unbound: "未绑定",
+        shortcuts_conflict_suffix_template: "（冲突：{conflicts}）",
+        shortcuts_btn_cancel_recording: "取消录制",
+        shortcuts_btn_record_binding: "录制快捷键",
+        sys_launch_at_login_title: "登录时自动启动",
+        sys_launch_at_login_desc_supported: "登录系统后自动启动本应用",
+        sys_launch_at_login_desc_unsupported: "当前平台暂不支持开机自启集成",
+        sys_start_minimized_title: "启动时最小化到系统托盘",
+        sys_start_minimized_desc_supported: "静默启动到系统托盘而不自动弹出主窗口",
+        sys_start_minimized_desc_unsupported: "当前平台暂不支持系统托盘集成",
+        sys_reopen_welcome_title: "重新打开欢迎页",
+        sys_reopen_welcome_desc_default: "再次展示新手引导欢迎概览页面",
+        sys_btn_open_welcome: "打开欢迎页",
+        sys_section_permissions: "应用能力权限",
+        sys_permissions_empty_title: "尚未注册任何能力权限",
+        sys_permissions_empty_desc: "宿主应用注册能力权限项后将在此处统一显示。",
+        sys_permission_updated_template: "{desc} · 更新于 {ts}",
+        sys_audit_trail_title: "权限审计记录",
+        sys_audit_trail_desc_template: "{count} 条记录 · 最新：{id} {action}（{ts}）",
+        sys_hide_recent_taskbar_title: "在任务栏隐藏最近使用的项目",
+        sys_hide_recent_taskbar_desc: "阻止最近访问的工作区与文档出现在系统任务栏跳转列表中",
+        sys_redact_paths_title: "导出报告时脱敏本地路径",
+        sys_redact_paths_desc: "在导出的报告中将用户主目录与本地文件路径替换为脱敏占位符",
+        storage_data_root_standard: "标准用户数据目录",
+        storage_data_root_portable: "便携模式（程序同级目录）",
+        storage_data_root_custom: "自定义目录",
+        storage_cache_dir_title: "缓存目录",
+        storage_cache_dir_desc_default: "默认应用缓存目录",
+        storage_cache_dir_placeholder: "默认缓存文件夹",
+        storage_max_cache_title: "最大缓存容量",
+        storage_auto_clean_title: "自动清理缺失资源缓存",
+        storage_auto_clean_desc: "当源文件被移除时自动清理孤立的缓存条目",
+        storage_data_root_mode_title: "数据根目录模式",
+        storage_data_root_mode_desc: "切换数据根目录将弹出迁移确认并在软重启后生效",
+        storage_custom_root_title: "自定义数据根目录路径",
+        storage_custom_root_desc_default: "切换到自定义数据根目录模式前请先指定目标文件夹路径",
+        storage_custom_root_placeholder: "输入自定义数据目录路径",
+        storage_btn_switch_migrate: "切换并迁移",
+        section_general: "常规",
+        section_advanced: "高级",
     };
 
     /// 繁体中文（`zh-TW`）静态文案表。
@@ -2390,6 +3048,170 @@ impl SettingsStrings {
         dialog_storage_migration_existing_message: "目標位置（{target}）已存在 {count} 個項目。確認後將切換資料根目錄，並需要軟重啟生效。",
         dialog_storage_migration_empty_message: "將資料根目錄切換至 {target}，並在下次軟重啟時遷移目前資料。",
         dialog_storage_migration_confirm: "確認切換",
+        mcp_transport_disabled: "已停用",
+        mcp_transport_stdio_only: "僅 Stdio IPC",
+        mcp_transport_loopback_http: "本機回環 HTTP (127.0.0.1)",
+        mcp_transport_cross_device_http: "跨裝置 HTTP",
+        mcp_status_running_badge: "執行中",
+        mcp_status_stopped_badge: "已停止",
+        mcp_status_running_template: "執行中 · {endpoint}（{sessions} 個作用中工作階段）",
+        mcp_status_stopped_default: "MCP 服務已停止",
+        mcp_enable_title: "啟用 MCP 服務",
+        mcp_stdio_title: "Stdio IPC 通道",
+        mcp_stdio_desc: "允許本機子處理程序用戶端透過標準輸入輸出進行通訊",
+        mcp_transport_title: "傳輸模式",
+        mcp_transport_desc: "本機回環 HTTP 僅限本機存取；跨裝置 HTTP 需明確二次確認",
+        mcp_bind_host_port_title: "監聽位址與連接埠",
+        mcp_token_title: "回環位址強制 Bearer Token 驗證",
+        mcp_token_empty_hint: "啟動服務時將自動產生存取權杖",
+        mcp_token_preview_template: "權杖預覽：{preview}",
+        mcp_btn_rotate_token: "輪換權杖",
+        mcp_allowlist_title: "允許的主機與來源（白名單）",
+        mcp_allowlist_summary_template: "{hosts} 個主機，{origins} 個來源",
+        mcp_allowed_hosts_placeholder: "允許的主機（逗號分隔）",
+        mcp_allowed_origins_placeholder: "允許的來源（逗號分隔）",
+        mcp_cap_read_only_title: "唯讀能力權限",
+        mcp_cap_read_only_desc: "允許 MCP 用戶端檢視應用程式狀態並執行唯讀查詢",
+        mcp_cap_write_title: "寫入能力權限",
+        mcp_cap_write_desc: "允許 MCP 用戶端建立、修改或刪除應用程式資料",
+        mcp_cap_ui_control_title: "介面操控能力權限",
+        mcp_cap_ui_control_desc: "允許模擬指標點擊、鍵盤輸入與視窗擷取（預設關閉，開啟需二次確認）",
+        mcp_cap_admin_title: "管理員能力權限",
+        mcp_cap_admin_desc: "允許執行管理命令與診斷注入器（預設關閉）",
+        diag_log_level_error: "錯誤",
+        diag_log_level_warn: "警告",
+        diag_log_level_info: "資訊",
+        diag_log_level_debug: "偵錯",
+        diag_log_level_trace: "追蹤",
+        diag_perf_tier_power_saver: "節能優先",
+        diag_perf_tier_balanced: "均衡模式",
+        diag_perf_tier_performance: "效能優先",
+        diag_health_healthy: "健康",
+        diag_health_degraded: "輕微波動",
+        diag_health_critical: "超限警示",
+        diag_perf_gate_title: "效能門禁健康與目標檔位",
+        diag_perf_summary_template: "狀態：{status} · P95 {p95} ms · {mem} MiB",
+        diag_log_level_title: "執行日誌層級",
+        diag_log_level_desc: "調整執行階段診斷日誌的輸出詳細程度",
+        diag_log_to_file_title: "將日誌寫入本機檔案",
+        diag_log_to_file_desc_default: "在本機持久化儲存診斷日誌檔案",
+        diag_log_dir_template: "日誌目錄：{dir}",
+        diag_btn_open_log_dir: "開啟日誌目錄",
+        diag_devtools_title: "應用程式內 DevTools 主控台",
+        diag_devtools_desc: "啟用內建 DevTools 檢查器與主控台視窗",
+        diag_btn_open_console: "開啟主控台",
+        diag_telemetry_title: "匿名診斷遙測",
+        diag_telemetry_desc: "分享匿名化的當機與效能統計指標（預設關閉）",
+        diag_bundle_title: "離線遮罩診斷封包",
+        diag_bundle_desc_default: "產生已自動遮罩本機路徑與存取權杖的離線診斷封包",
+        diag_btn_export_bundle: "匯出診斷封包",
+        diag_btn_exporting_bundle: "正在匯出...",
+        input_context_menu_compact: "精簡現代",
+        input_context_menu_full: "完整經典",
+        input_shuangpin_microsoft: "微軟雙拼",
+        input_shuangpin_xiaohe: "小鶴雙拼",
+        input_shuangpin_ziranma: "自然碼",
+        input_shuangpin_sogou: "搜狗雙拼",
+        input_shuangpin_smart_abc: "智慧 ABC",
+        input_shuangpin_ziguang: "紫光雙拼",
+        input_wheel_multiplier_title: "滾輪捲動倍率",
+        input_drag_threshold_title: "滑鼠拖曳防抖閾值",
+        input_click_cooldown_title: "單擊誤觸冷卻時間",
+        input_click_cooldown_disabled: "已停用（0 ms）",
+        input_click_cooldown_off: "關閉",
+        input_context_menu_title: "預設右鍵選單模式",
+        input_context_menu_desc: "選擇精簡現代右鍵選單或完整經典右鍵選單",
+        input_dropdown_footer_title: "下拉選單快捷鍵提示頁尾",
+        input_dropdown_footer_desc: "在輸入下拉浮層底部顯示鍵盤導覽快捷鍵提示",
+        input_quanpin_title: "全拼搜尋匹配",
+        input_quanpin_desc: "使用完整漢語拼音匹配中文設定標題與關鍵字",
+        input_shuangpin_title: "雙拼搜尋匹配",
+        input_shuangpin_desc: "使用雙拼按鍵編碼匹配中文設定項目",
+        input_shuangpin_scheme_title: "雙拼鍵位方案",
+        input_shuangpin_scheme_desc: "選擇設定檢索支援的 6 套雙拼鍵位方案之一",
+        input_initials_title: "拼音首字母匹配",
+        input_initials_desc: "依漢字拼音首字母快速匹配中文設定名稱",
+        workspace_persistence_restore_all: "恢復全部分頁",
+        workspace_persistence_pinned_only: "僅恢復釘選分頁",
+        workspace_persistence_clean_start: "全新空白啟動",
+        workspace_restore_session_title: "啟動時恢復上次工作階段",
+        workspace_restore_session_desc: "應用程式啟動時自動重新開啟上次工作階段的分頁與視窗",
+        workspace_confirm_multi_close_title: "關閉多個分頁前確認",
+        workspace_confirm_multi_close_desc: "關閉包含多個已開啟分頁的視窗時顯示確認提示",
+        workspace_recent_tabs_title: "最近關閉分頁保留上限",
+        workspace_recent_tabs_desc_template: "最多保留 {count} 個最近關閉的分頁",
+        workspace_recent_tabs_option_template: "{count} 個分頁",
+        workspace_tab_min_width_title: "分頁最小寬度",
+        workspace_tab_max_width_title: "分頁最大寬度",
+        workspace_vertical_tabs_title: "垂直分頁",
+        workspace_vertical_tabs_desc: "將已開啟的分頁排列在可摺疊的側邊導覽列中",
+        workspace_vertical_tabs_pin_title: "釘選垂直分頁列",
+        workspace_vertical_tabs_pin_desc: "保持垂直分頁列始終展開，不自動收合",
+        workspace_vertical_tabs_width_title: "垂直分頁列寬度",
+        workspace_tab_hover_preview_title: "分頁懸停預覽",
+        workspace_tab_hover_preview_desc: "滑鼠懸停在非作用中分頁上時顯示摘要預覽卡片",
+        workspace_tab_live_preview_title: "即時內容縮圖預覽",
+        workspace_tab_live_preview_desc: "在分頁懸停卡片中即時算繪頁面內容縮圖",
+        workspace_show_welcome_title: "啟動時顯示歡迎頁",
+        workspace_show_welcome_desc: "開啟全新工作區時自動顯示新手引導歡迎概覽頁",
+        workspace_persistence_title: "頁面持久化策略",
+        workspace_persistence_desc: "控制兩次啟動之間如何恢復已開啟的頁面",
+        shortcuts_active_preset_title: "目前預設方案",
+        shortcuts_active_preset_desc_template: "目前方案：{preset}",
+        shortcuts_all_scopes: "全部作用域",
+        shortcuts_filter_title: "依作用域與關鍵字篩選",
+        shortcuts_filter_desc_template: "{commands} 條命令，{conflicts} 處衝突",
+        shortcuts_search_placeholder: "搜尋命令名稱或快捷鍵",
+        shortcuts_conflicts_only_title: "僅顯示衝突項目",
+        shortcuts_conflicts_only_desc: "僅保留同一作用域內存在按鍵衝突的命令條目",
+        shortcuts_import_export_title: "匯入、匯出與重設",
+        shortcuts_import_export_desc_default: "匯入 JSON 鍵位覆寫、匯出 Markdown 速查表或恢復預設快捷鍵",
+        shortcuts_btn_import_json: "匯入 JSON",
+        shortcuts_btn_export_markdown: "匯出 Markdown",
+        shortcuts_btn_reset_defaults: "恢復預設",
+        shortcuts_section_bindings: "命令快捷鍵繫結",
+        shortcuts_empty_title: "找不到符合的快捷鍵",
+        shortcuts_empty_desc: "請調整作用域篩選條件或搜尋關鍵字以檢視可用的命令繫結。",
+        shortcuts_unbound: "未繫結",
+        shortcuts_conflict_suffix_template: "（衝突：{conflicts}）",
+        shortcuts_btn_cancel_recording: "取消錄製",
+        shortcuts_btn_record_binding: "錄製快捷鍵",
+        sys_launch_at_login_title: "登入時自動啟動",
+        sys_launch_at_login_desc_supported: "登入系統後自動啟動本應用程式",
+        sys_launch_at_login_desc_unsupported: "目前平台暫不支援開機自啟整合",
+        sys_start_minimized_title: "啟動時最小化至系統匣",
+        sys_start_minimized_desc_supported: "靜默啟動至系統匣而不自動彈出主視窗",
+        sys_start_minimized_desc_unsupported: "目前平台暫不支援系統匣整合",
+        sys_reopen_welcome_title: "重新開啟歡迎頁",
+        sys_reopen_welcome_desc_default: "再次顯示新手引導歡迎概覽頁面",
+        sys_btn_open_welcome: "開啟歡迎頁",
+        sys_section_permissions: "應用程式能力權限",
+        sys_permissions_empty_title: "尚未註冊任何能力權限",
+        sys_permissions_empty_desc: "宿主應用程式註冊能力權限項目後將在此處統一顯示。",
+        sys_permission_updated_template: "{desc} · 更新於 {ts}",
+        sys_audit_trail_title: "權限稽核記錄",
+        sys_audit_trail_desc_template: "{count} 筆記錄 · 最新：{id} {action}（{ts}）",
+        sys_hide_recent_taskbar_title: "在工作列隱藏最近使用的項目",
+        sys_hide_recent_taskbar_desc: "阻止最近存取的工作區與文件出現在系統工作列跳轉清單中",
+        sys_redact_paths_title: "匯出報告時遮罩本機路徑",
+        sys_redact_paths_desc: "在匯出的報告中將使用者主目錄與本機檔案路徑替換為遮罩預留位置",
+        storage_data_root_standard: "標準使用者資料目錄",
+        storage_data_root_portable: "可攜模式（程式同級目錄）",
+        storage_data_root_custom: "自訂目錄",
+        storage_cache_dir_title: "快取目錄",
+        storage_cache_dir_desc_default: "預設應用程式快取目錄",
+        storage_cache_dir_placeholder: "預設快取資料夾",
+        storage_max_cache_title: "最大快取容量",
+        storage_auto_clean_title: "自動清理遺失資源快取",
+        storage_auto_clean_desc: "當來源檔案被移除時自動清理孤立的快取條目",
+        storage_data_root_mode_title: "資料根目錄模式",
+        storage_data_root_mode_desc: "切換資料根目錄將顯示遷移確認並在軟重啟後生效",
+        storage_custom_root_title: "自訂資料根目錄路徑",
+        storage_custom_root_desc_default: "切換至自訂資料根目錄模式前請先指定目標資料夾路徑",
+        storage_custom_root_placeholder: "輸入自訂資料目錄路徑",
+        storage_btn_switch_migrate: "切換並遷移",
+        section_general: "一般",
+        section_advanced: "進階",
     };
 
     /// 日语（`ja-JP`）静态文案表。
@@ -2832,6 +3654,170 @@ impl SettingsStrings {
         dialog_storage_migration_existing_message: "指定先（{target}）には既に {count} 件の項目が存在します。確定するとデータルートが切り替わり、再起動が必要になります。",
         dialog_storage_migration_empty_message: "データルートを {target} に切り替え、次回の再起動時に現在のデータを移行します。",
         dialog_storage_migration_confirm: "切り替えを確定",
+        mcp_transport_disabled: "無効",
+        mcp_transport_stdio_only: "Stdio IPC のみ",
+        mcp_transport_loopback_http: "ループバック HTTP (127.0.0.1)",
+        mcp_transport_cross_device_http: "クロスデバイス HTTP",
+        mcp_status_running_badge: "実行中",
+        mcp_status_stopped_badge: "停止中",
+        mcp_status_running_template: "実行中 · {endpoint}（アクティブセッション {sessions} 件）",
+        mcp_status_stopped_default: "MCP サービスは停止しています",
+        mcp_enable_title: "MCP サービスを有効にする",
+        mcp_stdio_title: "Stdio IPC チャネル",
+        mcp_stdio_desc: "ローカル子プロセスのクライアントが標準入出力経由で通信できるようにします",
+        mcp_transport_title: "トランスポートモード",
+        mcp_transport_desc: "ループバック HTTP はローカル専用です。クロスデバイス HTTP には明示的な確認が必要です",
+        mcp_bind_host_port_title: "バインドホストとポート",
+        mcp_token_title: "ループバックでもベアラートークン認証を必須にする",
+        mcp_token_empty_hint: "トークンは起動時に自動生成されます",
+        mcp_token_preview_template: "トークンプレビュー: {preview}",
+        mcp_btn_rotate_token: "トークンを更新",
+        mcp_allowlist_title: "許可ホストとオリジン",
+        mcp_allowlist_summary_template: "ホスト {hosts} 件、オリジン {origins} 件",
+        mcp_allowed_hosts_placeholder: "許可ホスト（カンマ区切り）",
+        mcp_allowed_origins_placeholder: "許可オリジン（カンマ区切り）",
+        mcp_cap_read_only_title: "読み取り専用権限",
+        mcp_cap_read_only_desc: "MCP クライアントによるアプリ状態の参照と読み取り専用クエリを許可します",
+        mcp_cap_write_title: "書き込み権限",
+        mcp_cap_write_desc: "MCP クライアントによるアプリデータの作成・変更・削除を許可します",
+        mcp_cap_ui_control_title: "UI 操作権限",
+        mcp_cap_ui_control_desc: "クリック・入力・ウィンドウ取得を許可します（既定オフ、有効化には確認が必要）",
+        mcp_cap_admin_title: "管理者権限",
+        mcp_cap_admin_desc: "管理コマンドおよび診断インジェクタの実行を許可します（既定オフ）",
+        diag_log_level_error: "エラー",
+        diag_log_level_warn: "警告",
+        diag_log_level_info: "情報",
+        diag_log_level_debug: "デバッグ",
+        diag_log_level_trace: "トレース",
+        diag_perf_tier_power_saver: "省電力",
+        diag_perf_tier_balanced: "バランス",
+        diag_perf_tier_performance: "パフォーマンス",
+        diag_health_healthy: "正常",
+        diag_health_degraded: "低下",
+        diag_health_critical: "危険",
+        diag_perf_gate_title: "パフォーマンス健全性と目標ティア",
+        diag_perf_summary_template: "状態: {status} · P95 {p95} ms · {mem} MiB",
+        diag_log_level_title: "実行時ログレベル",
+        diag_log_level_desc: "実行時の診断ログの詳細度を調整します",
+        diag_log_to_file_title: "ログをファイルへ書き出す",
+        diag_log_to_file_desc_default: "診断ログをローカルに保存します",
+        diag_log_dir_template: "ログディレクトリ: {dir}",
+        diag_btn_open_log_dir: "ログフォルダを開く",
+        diag_devtools_title: "アプリ内 DevTools コンソール",
+        diag_devtools_desc: "内蔵の DevTools インスペクタとコンソールウィンドウを有効にします",
+        diag_btn_open_console: "コンソールを開く",
+        diag_telemetry_title: "匿名の診断テレメトリ",
+        diag_telemetry_desc: "匿名化されたクラッシュおよびパフォーマンス指標を共有します（既定オフ）",
+        diag_bundle_title: "オフライン匿名化診断バンドル",
+        diag_bundle_desc_default: "ローカルパスやトークンをマスクしたオフライン診断バンドルを生成します",
+        diag_btn_export_bundle: "バンドルを書き出す",
+        diag_btn_exporting_bundle: "書き出し中...",
+        input_context_menu_compact: "コンパクト",
+        input_context_menu_full: "フル表示",
+        input_shuangpin_microsoft: "Microsoft 双拼",
+        input_shuangpin_xiaohe: "小鶴双拼",
+        input_shuangpin_ziranma: "自然碼双拼",
+        input_shuangpin_sogou: "Sogou 双拼",
+        input_shuangpin_smart_abc: "スマート ABC",
+        input_shuangpin_ziguang: "紫光双拼",
+        input_wheel_multiplier_title: "ホイールスクロール倍率",
+        input_drag_threshold_title: "マウスドラッグ開始しきい値",
+        input_click_cooldown_title: "シングルクリック誤操作防止クールダウン",
+        input_click_cooldown_disabled: "無効（0 ms）",
+        input_click_cooldown_off: "オフ",
+        input_context_menu_title: "既定のコンテキストメニュー形式",
+        input_context_menu_desc: "コンパクトなモダンメニューまたは従来のフルメニューを選択します",
+        input_dropdown_footer_title: "ドロップダウン下部のショートカットヒント",
+        input_dropdown_footer_desc: "入力ドロップダウンの下部にキーボード操作ヒントを表示します",
+        input_quanpin_title: "全ピンイン検索一致",
+        input_quanpin_desc: "フルピンインで中国語の設定タイトルとキーワードを検索します",
+        input_shuangpin_title: "双ピンイン検索一致",
+        input_shuangpin_desc: "ダブルピンインのキー入力で中国語の設定項目を検索します",
+        input_shuangpin_scheme_title: "双ピンイン配列方式",
+        input_shuangpin_scheme_desc: "設定検索で使用する 6 種類の双ピンイン配列から選択します",
+        input_initials_title: "ピンイン頭文字一致",
+        input_initials_desc: "中国語設定名のピンイン頭文字で一致検索します",
+        workspace_persistence_restore_all: "すべてのタブを復元",
+        workspace_persistence_pinned_only: "固定タブのみ復元",
+        workspace_persistence_clean_start: "クリーン起動",
+        workspace_restore_session_title: "前回のセッションを復元",
+        workspace_restore_session_desc: "起動時に前回のタブとウィンドウを自動的に開き直します",
+        workspace_confirm_multi_close_title: "複数タブを閉じる前に確認",
+        workspace_confirm_multi_close_desc: "複数のタブが開いたウィンドウを閉じる際に確認を求めます",
+        workspace_recent_tabs_title: "最近閉じたタブの保持上限",
+        workspace_recent_tabs_desc_template: "最近閉じたタブを最大 {count} 件まで保持",
+        workspace_recent_tabs_option_template: "{count} タブ",
+        workspace_tab_min_width_title: "タブの最小幅",
+        workspace_tab_max_width_title: "タブの最大幅",
+        workspace_vertical_tabs_title: "垂直タブ",
+        workspace_vertical_tabs_desc: "開いているタブを折りたたみ可能なサイドバーに配置します",
+        workspace_vertical_tabs_pin_title: "垂直タブバーを固定",
+        workspace_vertical_tabs_pin_desc: "垂直タブバーを自動折りたたみせず常に展開したままにします",
+        workspace_vertical_tabs_width_title: "垂直タブバーの幅",
+        workspace_tab_hover_preview_title: "タブのホバープレビュー",
+        workspace_tab_hover_preview_desc: "非アクティブなタブにカーソルを合わせると概要カードを表示します",
+        workspace_tab_live_preview_title: "ライブコンテンツプレビュー",
+        workspace_tab_live_preview_desc: "タブのホバーカード内にライブのコンテンツサムネイルを表示します",
+        workspace_show_welcome_title: "起動時にようこそページを表示",
+        workspace_show_welcome_desc: "新しいワークスペースの起動時にオンボーディング概要を開きます",
+        workspace_persistence_title: "ページ永続化ポリシー",
+        workspace_persistence_desc: "再起動時に開いていたページをどのように復元するか制御します",
+        shortcuts_active_preset_title: "アクティブなプリセット",
+        shortcuts_active_preset_desc_template: "プリセット: {preset}",
+        shortcuts_all_scopes: "すべてのスコープ",
+        shortcuts_filter_title: "スコープとキーワードで絞り込み",
+        shortcuts_filter_desc_template: "コマンド {commands} 件、競合 {conflicts} 件",
+        shortcuts_search_placeholder: "コマンドまたはショートカットを検索",
+        shortcuts_conflicts_only_title: "競合のみ表示",
+        shortcuts_conflicts_only_desc: "同じスコープ内でキーが競合しているコマンドのみ表示します",
+        shortcuts_import_export_title: "インポート・エクスポート・リセット",
+        shortcuts_import_export_desc_default: "JSON のインポート、Markdown チートシート書き出し、または既定値への復元を行います",
+        shortcuts_btn_import_json: "JSON をインポート",
+        shortcuts_btn_export_markdown: "Markdown を書き出す",
+        shortcuts_btn_reset_defaults: "既定値に戻す",
+        shortcuts_section_bindings: "コマンドバインド",
+        shortcuts_empty_title: "一致するショートカットがありません",
+        shortcuts_empty_desc: "スコープフィルタや検索キーワードを変更して利用可能なバインドを表示してください。",
+        shortcuts_unbound: "未割り当て",
+        shortcuts_conflict_suffix_template: "（競合: {conflicts}）",
+        shortcuts_btn_cancel_recording: "記録をキャンセル",
+        shortcuts_btn_record_binding: "キーを記録",
+        sys_launch_at_login_title: "ログイン時に起動",
+        sys_launch_at_login_desc_supported: "サインイン時にアプリを自動的に起動します",
+        sys_launch_at_login_desc_unsupported: "このプラットフォームでは自動起動統合を利用できません",
+        sys_start_minimized_title: "トレイに最小化して起動",
+        sys_start_minimized_desc_supported: "メインウィンドウを開かずシステムトレイへ静かに起動します",
+        sys_start_minimized_desc_unsupported: "このプラットフォームではシステムトレイ統合を利用できません",
+        sys_reopen_welcome_title: "ようこそページを再度開く",
+        sys_reopen_welcome_desc_default: "オンボーディング用のようこそ概要を再度表示します",
+        sys_btn_open_welcome: "ようこそページを開く",
+        sys_section_permissions: "アプリ機能権限",
+        sys_permissions_empty_title: "登録済みの機能権限はありません",
+        sys_permissions_empty_desc: "ホストアプリが機能権限を登録するとここに表示されます。",
+        sys_permission_updated_template: "{desc} · 更新日時 {ts}",
+        sys_audit_trail_title: "権限監査ログ",
+        sys_audit_trail_desc_template: "{count} 件の記録 · 最新: {id} {action}（{ts}）",
+        sys_hide_recent_taskbar_title: "タスクバーの最近使った項目を隠す",
+        sys_hide_recent_taskbar_desc: "最近使ったワークスペースやドキュメントが OS のジャンプリストに表示されないようにします",
+        sys_redact_paths_title: "エクスポート時のローカルパスをマスク",
+        sys_redact_paths_desc: "エクスポートしたレポート内のホームディレクトリやローカルパスをプレースホルダーに置換します",
+        storage_data_root_standard: "標準ユーザーデータ",
+        storage_data_root_portable: "ポータブル（実行ファイル横）",
+        storage_data_root_custom: "カスタムディレクトリ",
+        storage_cache_dir_title: "キャッシュディレクトリ",
+        storage_cache_dir_desc_default: "既定のアプリキャッシュディレクトリ",
+        storage_cache_dir_placeholder: "既定のキャッシュフォルダ",
+        storage_max_cache_title: "最大キャッシュサイズ",
+        storage_auto_clean_title: "欠損アセットを自動クリーンアップ",
+        storage_auto_clean_desc: "元ファイルが削除された際に孤立したキャッシュ項目を自動整理します",
+        storage_data_root_mode_title: "データルートモード",
+        storage_data_root_mode_desc: "データルートの切り替え時は移行確認が表示され、ソフト再起動が必要です",
+        storage_custom_root_title: "カスタムデータルートパス",
+        storage_custom_root_desc_default: "カスタムデータルートモードへ切り替える前にフォルダパスを指定してください",
+        storage_custom_root_placeholder: "カスタムデータディレクトリのパス",
+        storage_btn_switch_migrate: "切り替えて移行",
+        section_general: "一般",
+        section_advanced: "詳細設定",
     };
 
     /// 韩语（`ko-KR`）静态文案表。
@@ -3274,6 +4260,170 @@ impl SettingsStrings {
         dialog_storage_migration_existing_message: "대상 위치({target})에 이미 {count}개의 항목이 있습니다. 확인하면 데이터 루트가 전환되며 다시 시작이 필요합니다.",
         dialog_storage_migration_empty_message: "데이터 루트를 {target}(으)로 전환하고 다음 다시 시작 시 현재 데이터를 마이그레이션합니다.",
         dialog_storage_migration_confirm: "전환 확인",
+        mcp_transport_disabled: "사용 안 함",
+        mcp_transport_stdio_only: "Stdio IPC 전용",
+        mcp_transport_loopback_http: "루프백 HTTP (127.0.0.1)",
+        mcp_transport_cross_device_http: "기기 간 HTTP",
+        mcp_status_running_badge: "실행 중",
+        mcp_status_stopped_badge: "중지됨",
+        mcp_status_running_template: "실행 중 · {endpoint} (활성 세션 {sessions}개)",
+        mcp_status_stopped_default: "MCP 서비스가 중지되었습니다",
+        mcp_enable_title: "MCP 서비스 사용",
+        mcp_stdio_title: "Stdio IPC 채널",
+        mcp_stdio_desc: "로컬 하위 프로세스 클라이언트가 표준 입출력으로 통신하도록 허용합니다",
+        mcp_transport_title: "전송 모드",
+        mcp_transport_desc: "루프백 HTTP는 로컬 전용이며 기기 간 HTTP는 명시적 확인이 필요합니다",
+        mcp_bind_host_port_title: "바인딩 호스트 및 포트",
+        mcp_token_title: "루프백에서 베어러 토큰 인증 필수",
+        mcp_token_empty_hint: "토큰은 서비스 시작 시 자동 생성됩니다",
+        mcp_token_preview_template: "토큰 미리 보기: {preview}",
+        mcp_btn_rotate_token: "토큰 교체",
+        mcp_allowlist_title: "허용된 호스트 및 출처",
+        mcp_allowlist_summary_template: "호스트 {hosts}개, 출처 {origins}개",
+        mcp_allowed_hosts_placeholder: "허용된 호스트(쉼표 구분)",
+        mcp_allowed_origins_placeholder: "허용된 출처(쉼표 구분)",
+        mcp_cap_read_only_title: "읽기 전용 권한",
+        mcp_cap_read_only_desc: "MCP 클라이언트가 앱 상태를 확인하고 읽기 전용 쿼리를 실행하도록 허용합니다",
+        mcp_cap_write_title: "쓰기 권한",
+        mcp_cap_write_desc: "MCP 클라이언트가 앱 데이터를 생성, 수정 또는 삭제하도록 허용합니다",
+        mcp_cap_ui_control_title: "UI 제어 권한",
+        mcp_cap_ui_control_desc: "포인터 클릭, 키보드 입력 및 창 캡처를 허용합니다(기본값 끔, 확인 필요)",
+        mcp_cap_admin_title: "관리자 권한",
+        mcp_cap_admin_desc: "관리 명령 및 진단 인젝터 실행을 허용합니다(기본값 끔)",
+        diag_log_level_error: "오류",
+        diag_log_level_warn: "경고",
+        diag_log_level_info: "정보",
+        diag_log_level_debug: "디버그",
+        diag_log_level_trace: "추적",
+        diag_perf_tier_power_saver: "절전",
+        diag_perf_tier_balanced: "균형",
+        diag_perf_tier_performance: "고성능",
+        diag_health_healthy: "정상",
+        diag_health_degraded: "저하",
+        diag_health_critical: "위험",
+        diag_perf_gate_title: "성능 게이트 상태 및 목표 등급",
+        diag_perf_summary_template: "상태: {status} · P95 {p95} ms · {mem} MiB",
+        diag_log_level_title: "런타임 로그 수준",
+        diag_log_level_desc: "런타임 진단 로그의 상세 수준을 조절합니다",
+        diag_log_to_file_title: "로그를 파일에 기록",
+        diag_log_to_file_desc_default: "진단 로그를 로컬 파일에 저장합니다",
+        diag_log_dir_template: "로그 디렉터리: {dir}",
+        diag_btn_open_log_dir: "로그 폴더 열기",
+        diag_devtools_title: "앱 내 DevTools 콘솔",
+        diag_devtools_desc: "통합 DevTools 검사기 및 콘솔 창을 사용합니다",
+        diag_btn_open_console: "콘솔 열기",
+        diag_telemetry_title: "익명 진단 원격 분석",
+        diag_telemetry_desc: "익명화된 충돌 및 성능 카운터를 공유합니다(기본값 끔)",
+        diag_bundle_title: "오프라인 마스킹 진단 번들",
+        diag_bundle_desc_default: "로컬 경로와 토큰이 마스킹된 오프라인 진단 번들을 생성합니다",
+        diag_btn_export_bundle: "번들 내보내기",
+        diag_btn_exporting_bundle: "내보내는 중...",
+        input_context_menu_compact: "간결하게",
+        input_context_menu_full: "전체 표시",
+        input_shuangpin_microsoft: "Microsoft 쌍병음",
+        input_shuangpin_xiaohe: "샤오허 쌍병음",
+        input_shuangpin_ziranma: "쯔란마 쌍병음",
+        input_shuangpin_sogou: "소고우 쌍병음",
+        input_shuangpin_smart_abc: "스마트 ABC",
+        input_shuangpin_ziguang: "쯔광 쌍병음",
+        input_wheel_multiplier_title: "휠 스크롤 배율",
+        input_drag_threshold_title: "마우스 드래그 시작 임계값",
+        input_click_cooldown_title: "단일 클릭 오작동 방지 대기 시간",
+        input_click_cooldown_disabled: "사용 안 함 (0 ms)",
+        input_click_cooldown_off: "끔",
+        input_context_menu_title: "기본 컨텍스트 메뉴 모드",
+        input_context_menu_desc: "간결한 최신 메뉴 또는 전체 클래식 컨텍스트 메뉴를 선택합니다",
+        input_dropdown_footer_title: "드롭다운 단축키 힌트 바닥글",
+        input_dropdown_footer_desc: "입력 드롭다운 하단에 키보드 탐색 힌트를 표시합니다",
+        input_quanpin_title: "전병음 검색 일치",
+        input_quanpin_desc: "전체 병음으로 중국어 설정 제목 및 키워드를 일치시킵니다",
+        input_shuangpin_title: "쌍병음 검색 일치",
+        input_shuangpin_desc: "쌍병음 키 입력으로 중국어 설정 항목을 일치시킵니다",
+        input_shuangpin_scheme_title: "쌍병음 키보드 배열",
+        input_shuangpin_scheme_desc: "설정 검색에서 지원하는 6가지 쌍병음 배열 중 하나를 선택합니다",
+        input_initials_title: "병음 초성 일치",
+        input_initials_desc: "중국어 설정 이름의 병음 첫 글자로 빠르게 일치시킵니다",
+        workspace_persistence_restore_all: "모든 탭 복원",
+        workspace_persistence_pinned_only: "고정된 탭만 복원",
+        workspace_persistence_clean_start: "새로 시작",
+        workspace_restore_session_title: "이전 세션 복원",
+        workspace_restore_session_desc: "시작 시 이전 세션의 탭과 창을 다시 엽니다",
+        workspace_confirm_multi_close_title: "여러 탭을 닫기 전에 확인",
+        workspace_confirm_multi_close_desc: "여러 탭이 열린 창을 닫을 때 확인을 요청합니다",
+        workspace_recent_tabs_title: "최근 닫은 탭 보관 한도",
+        workspace_recent_tabs_desc_template: "최근 닫은 탭을 최대 {count}개까지 보관",
+        workspace_recent_tabs_option_template: "{count}개 탭",
+        workspace_tab_min_width_title: "탭 최소 너비",
+        workspace_tab_max_width_title: "탭 최대 너비",
+        workspace_vertical_tabs_title: "세로 탭",
+        workspace_vertical_tabs_desc: "열린 탭을 접을 수 있는 측면 막대에 배치합니다",
+        workspace_vertical_tabs_pin_title: "세로 탭 막대 고정",
+        workspace_vertical_tabs_pin_desc: "세로 탭 막대를 자동으로 접지 않고 항상 펼친 상태로 유지합니다",
+        workspace_vertical_tabs_width_title: "세로 탭 막대 너비",
+        workspace_tab_hover_preview_title: "탭 호버 미리 보기",
+        workspace_tab_hover_preview_desc: "비활성 탭 위에 마우스를 올리면 요약 카드를 표시합니다",
+        workspace_tab_live_preview_title: "실시간 콘텐츠 미리 보기",
+        workspace_tab_live_preview_desc: "탭 호버 카드 안에 실시간 콘텐츠 미리 보기 이미지를 표시합니다",
+        workspace_show_welcome_title: "시작 시 시작 페이지 표시",
+        workspace_show_welcome_desc: "새 작업 공간을 시작할 때 온보딩 시작 개요를 엽니다",
+        workspace_persistence_title: "페이지 유지 정책",
+        workspace_persistence_desc: "앱을 다시 시작할 때 열린 페이지를 복원하는 방식을 제어합니다",
+        shortcuts_active_preset_title: "활성 프리셋",
+        shortcuts_active_preset_desc_template: "프리셋: {preset}",
+        shortcuts_all_scopes: "모든 범위",
+        shortcuts_filter_title: "범위 및 키워드로 필터링",
+        shortcuts_filter_desc_template: "명령 {commands}개, 충돌 {conflicts}개",
+        shortcuts_search_placeholder: "명령 또는 단축키 검색",
+        shortcuts_conflicts_only_title: "충돌 항목만 표시",
+        shortcuts_conflicts_only_desc: "같은 범위 내에서 단축키가 충돌하는 명령만 표시합니다",
+        shortcuts_import_export_title: "가져오기, 내보내기 및 재설정",
+        shortcuts_import_export_desc_default: "JSON 재정의 가져오기, Markdown 치트시트 내보내기 또는 기본값 복원을 수행합니다",
+        shortcuts_btn_import_json: "JSON 가져오기",
+        shortcuts_btn_export_markdown: "Markdown 내보내기",
+        shortcuts_btn_reset_defaults: "기본값 재설정",
+        shortcuts_section_bindings: "명령 단축키 바인딩",
+        shortcuts_empty_title: "일치하는 단축키가 없습니다",
+        shortcuts_empty_desc: "범위 필터 또는 검색어를 조정하여 사용 가능한 명령 바인딩을 확인하세요.",
+        shortcuts_unbound: "할당 안 됨",
+        shortcuts_conflict_suffix_template: "(충돌: {conflicts})",
+        shortcuts_btn_cancel_recording: "기록 취소",
+        shortcuts_btn_record_binding: "단축키 기록",
+        sys_launch_at_login_title: "로그인 시 자동 실행",
+        sys_launch_at_login_desc_supported: "로그인할 때 앱을 자동으로 시작합니다",
+        sys_launch_at_login_desc_unsupported: "이 플랫폼에서는 자동 실행 통합을 사용할 수 없습니다",
+        sys_start_minimized_title: "트레이로 최소화하여 시작",
+        sys_start_minimized_desc_supported: "주 창을 열지 않고 시스템 트레이로 조용히 시작합니다",
+        sys_start_minimized_desc_unsupported: "이 플랫폼에서는 시스템 트레이 통합을 사용할 수 없습니다",
+        sys_reopen_welcome_title: "시작 페이지 다시 열기",
+        sys_reopen_welcome_desc_default: "온보딩 시작 개요를 다시 표시합니다",
+        sys_btn_open_welcome: "시작 페이지 열기",
+        sys_section_permissions: "앱 기능 권한",
+        sys_permissions_empty_title: "등록된 기능 권한이 없습니다",
+        sys_permissions_empty_desc: "호스트 앱이 기능 권한을 등록하면 여기에 표시됩니다.",
+        sys_permission_updated_template: "{desc} · 업데이트 {ts}",
+        sys_audit_trail_title: "권한 감사 기록",
+        sys_audit_trail_desc_template: "{count}개 기록 · 최근: {id} {action} ({ts})",
+        sys_hide_recent_taskbar_title: "작업 표시줄에서 최근 항목 숨기기",
+        sys_hide_recent_taskbar_desc: "최근 작업 공간 및 문서가 OS 점프 목록에 표시되지 않도록 합니다",
+        sys_redact_paths_title: "내보낸 보고서에서 로컬 경로 마스킹",
+        sys_redact_paths_desc: "내보낸 보고서에서 사용자 홈 디렉터리와 로컬 파일 경로를 자리 표시자로 대체합니다",
+        storage_data_root_standard: "표준 사용자 데이터",
+        storage_data_root_portable: "포터블(실행 파일 옆)",
+        storage_data_root_custom: "사용자 지정 디렉터리",
+        storage_cache_dir_title: "캐시 디렉터리",
+        storage_cache_dir_desc_default: "기본 앱 캐시 디렉터리",
+        storage_cache_dir_placeholder: "기본 캐시 폴더",
+        storage_max_cache_title: "최대 캐시 크기",
+        storage_auto_clean_title: "누락된 리소스 자동 정리",
+        storage_auto_clean_desc: "원본 파일이 제거되면 고립된 캐시 항목을 자동으로 정리합니다",
+        storage_data_root_mode_title: "데이터 루트 모드",
+        storage_data_root_mode_desc: "데이터 루트를 전환하면 마이그레이션 확인이 표시되며 소프트 재시작이 필요합니다",
+        storage_custom_root_title: "사용자 지정 데이터 루트 경로",
+        storage_custom_root_desc_default: "사용자 지정 데이터 루트 모드로 전환하기 전에 폴더 경로를 지정하세요",
+        storage_custom_root_placeholder: "사용자 지정 데이터 폴더 경로",
+        storage_btn_switch_migrate: "전환 및 마이그레이션",
+        section_general: "일반",
+        section_advanced: "고급",
     };
 
     /// 按当前 [`Locale`] 返回对应的静态文案表。
@@ -3392,6 +4542,104 @@ impl SettingsStrings {
     pub fn format_dialog_storage_migration_empty(&self, target: &str) -> String {
         self.dialog_storage_migration_empty_message
             .replace("{target}", target)
+    }
+
+    /// 格式化 MCP 服务运行态摘要。
+    #[must_use]
+    pub fn format_mcp_status_running(&self, endpoint: &str, sessions: u32) -> String {
+        self.mcp_status_running_template
+            .replace("{endpoint}", endpoint)
+            .replace("{sessions}", &sessions.to_string())
+    }
+
+    /// 格式化 MCP 令牌预览摘要。
+    #[must_use]
+    pub fn format_mcp_token_preview(&self, preview: &str) -> String {
+        self.mcp_token_preview_template
+            .replace("{preview}", preview)
+    }
+
+    /// 格式化 MCP 允许的主机与来源计数摘要。
+    #[must_use]
+    pub fn format_mcp_allowlist_summary(&self, hosts: usize, origins: usize) -> String {
+        self.mcp_allowlist_summary_template
+            .replace("{hosts}", &hosts.to_string())
+            .replace("{origins}", &origins.to_string())
+    }
+
+    /// 格式化性能门禁健康摘要。
+    #[must_use]
+    pub fn format_diag_perf_summary(&self, status: &str, p95_ms: f32, mem_mb: u32) -> String {
+        self.diag_perf_summary_template
+            .replace("{status}", status)
+            .replace("{p95}", &format!("{p95_ms:.1}"))
+            .replace("{mem}", &mem_mb.to_string())
+    }
+
+    /// 格式化日志目录路径副标题。
+    #[must_use]
+    pub fn format_diag_log_dir(&self, dir: &str) -> String {
+        self.diag_log_dir_template.replace("{dir}", dir)
+    }
+
+    /// 格式化最近关闭标签页保留上限副标题。
+    #[must_use]
+    pub fn format_workspace_recent_tabs_desc(&self, count: u32) -> String {
+        self.workspace_recent_tabs_desc_template
+            .replace("{count}", &count.to_string())
+    }
+
+    /// 格式化最近关闭标签页上限下拉选项。
+    #[must_use]
+    pub fn format_workspace_recent_tabs_option(&self, count: u32) -> String {
+        self.workspace_recent_tabs_option_template
+            .replace("{count}", &count.to_string())
+    }
+
+    /// 格式化快捷键当前预设方案副标题。
+    #[must_use]
+    pub fn format_shortcuts_active_preset_desc(&self, preset: &str) -> String {
+        self.shortcuts_active_preset_desc_template
+            .replace("{preset}", preset)
+    }
+
+    /// 格式化快捷键命令与冲突计数摘要。
+    #[must_use]
+    pub fn format_shortcuts_filter_desc(&self, commands: usize, conflicts: usize) -> String {
+        self.shortcuts_filter_desc_template
+            .replace("{commands}", &commands.to_string())
+            .replace("{conflicts}", &conflicts.to_string())
+    }
+
+    /// 格式化快捷键冲突列表后缀。
+    #[must_use]
+    pub fn format_shortcuts_conflict_suffix(&self, conflicts: &str) -> String {
+        self.shortcuts_conflict_suffix_template
+            .replace("{conflicts}", conflicts)
+    }
+
+    /// 格式化系统能力权限更新时间副标题。
+    #[must_use]
+    pub fn format_sys_permission_updated(&self, desc: &str, ts: &str) -> String {
+        self.sys_permission_updated_template
+            .replace("{desc}", desc)
+            .replace("{ts}", ts)
+    }
+
+    /// 格式化权限审计记录摘要。
+    #[must_use]
+    pub fn format_sys_audit_trail_desc(
+        &self,
+        count: usize,
+        id: &str,
+        action: &str,
+        ts: &str,
+    ) -> String {
+        self.sys_audit_trail_desc_template
+            .replace("{count}", &count.to_string())
+            .replace("{id}", id)
+            .replace("{action}", action)
+            .replace("{ts}", ts)
     }
 }
 
@@ -3637,5 +4885,830 @@ mod tests {
         assert_eq!(SettingsStrings::ZH.dialog_btn_cancel, "取消");
         assert_eq!(SettingsStrings::ZH.dialog_reset_all_title, "重置全部设置？");
         assert_eq!(SettingsStrings::ZH.workspace_title, "工作区");
+    }
+
+    #[test]
+    fn b1_to_b7_settings_strings_five_locales_completeness_gate() {
+        let en = SettingsStrings::EN;
+        for locale in [
+            Locale::EnUs,
+            Locale::ZhCn,
+            Locale::ZhTw,
+            Locale::JaJp,
+            Locale::KoKr,
+        ] {
+            let s = SettingsStrings::for_locale(locale);
+            let entries: [(&str, &str, &str); 164] = [
+                (
+                    "mcp_transport_disabled",
+                    s.mcp_transport_disabled,
+                    en.mcp_transport_disabled,
+                ),
+                (
+                    "mcp_transport_stdio_only",
+                    s.mcp_transport_stdio_only,
+                    en.mcp_transport_stdio_only,
+                ),
+                (
+                    "mcp_transport_loopback_http",
+                    s.mcp_transport_loopback_http,
+                    en.mcp_transport_loopback_http,
+                ),
+                (
+                    "mcp_transport_cross_device_http",
+                    s.mcp_transport_cross_device_http,
+                    en.mcp_transport_cross_device_http,
+                ),
+                (
+                    "mcp_status_running_badge",
+                    s.mcp_status_running_badge,
+                    en.mcp_status_running_badge,
+                ),
+                (
+                    "mcp_status_stopped_badge",
+                    s.mcp_status_stopped_badge,
+                    en.mcp_status_stopped_badge,
+                ),
+                (
+                    "mcp_status_running_template",
+                    s.mcp_status_running_template,
+                    en.mcp_status_running_template,
+                ),
+                (
+                    "mcp_status_stopped_default",
+                    s.mcp_status_stopped_default,
+                    en.mcp_status_stopped_default,
+                ),
+                ("mcp_enable_title", s.mcp_enable_title, en.mcp_enable_title),
+                ("mcp_stdio_title", s.mcp_stdio_title, en.mcp_stdio_title),
+                ("mcp_stdio_desc", s.mcp_stdio_desc, en.mcp_stdio_desc),
+                (
+                    "mcp_transport_title",
+                    s.mcp_transport_title,
+                    en.mcp_transport_title,
+                ),
+                (
+                    "mcp_transport_desc",
+                    s.mcp_transport_desc,
+                    en.mcp_transport_desc,
+                ),
+                (
+                    "mcp_bind_host_port_title",
+                    s.mcp_bind_host_port_title,
+                    en.mcp_bind_host_port_title,
+                ),
+                ("mcp_token_title", s.mcp_token_title, en.mcp_token_title),
+                (
+                    "mcp_token_empty_hint",
+                    s.mcp_token_empty_hint,
+                    en.mcp_token_empty_hint,
+                ),
+                (
+                    "mcp_token_preview_template",
+                    s.mcp_token_preview_template,
+                    en.mcp_token_preview_template,
+                ),
+                (
+                    "mcp_btn_rotate_token",
+                    s.mcp_btn_rotate_token,
+                    en.mcp_btn_rotate_token,
+                ),
+                (
+                    "mcp_allowlist_title",
+                    s.mcp_allowlist_title,
+                    en.mcp_allowlist_title,
+                ),
+                (
+                    "mcp_allowlist_summary_template",
+                    s.mcp_allowlist_summary_template,
+                    en.mcp_allowlist_summary_template,
+                ),
+                (
+                    "mcp_allowed_hosts_placeholder",
+                    s.mcp_allowed_hosts_placeholder,
+                    en.mcp_allowed_hosts_placeholder,
+                ),
+                (
+                    "mcp_allowed_origins_placeholder",
+                    s.mcp_allowed_origins_placeholder,
+                    en.mcp_allowed_origins_placeholder,
+                ),
+                (
+                    "mcp_cap_read_only_title",
+                    s.mcp_cap_read_only_title,
+                    en.mcp_cap_read_only_title,
+                ),
+                (
+                    "mcp_cap_read_only_desc",
+                    s.mcp_cap_read_only_desc,
+                    en.mcp_cap_read_only_desc,
+                ),
+                (
+                    "mcp_cap_write_title",
+                    s.mcp_cap_write_title,
+                    en.mcp_cap_write_title,
+                ),
+                (
+                    "mcp_cap_write_desc",
+                    s.mcp_cap_write_desc,
+                    en.mcp_cap_write_desc,
+                ),
+                (
+                    "mcp_cap_ui_control_title",
+                    s.mcp_cap_ui_control_title,
+                    en.mcp_cap_ui_control_title,
+                ),
+                (
+                    "mcp_cap_ui_control_desc",
+                    s.mcp_cap_ui_control_desc,
+                    en.mcp_cap_ui_control_desc,
+                ),
+                (
+                    "mcp_cap_admin_title",
+                    s.mcp_cap_admin_title,
+                    en.mcp_cap_admin_title,
+                ),
+                (
+                    "mcp_cap_admin_desc",
+                    s.mcp_cap_admin_desc,
+                    en.mcp_cap_admin_desc,
+                ),
+                (
+                    "diag_log_level_error",
+                    s.diag_log_level_error,
+                    en.diag_log_level_error,
+                ),
+                (
+                    "diag_log_level_warn",
+                    s.diag_log_level_warn,
+                    en.diag_log_level_warn,
+                ),
+                (
+                    "diag_log_level_info",
+                    s.diag_log_level_info,
+                    en.diag_log_level_info,
+                ),
+                (
+                    "diag_log_level_debug",
+                    s.diag_log_level_debug,
+                    en.diag_log_level_debug,
+                ),
+                (
+                    "diag_log_level_trace",
+                    s.diag_log_level_trace,
+                    en.diag_log_level_trace,
+                ),
+                (
+                    "diag_perf_tier_power_saver",
+                    s.diag_perf_tier_power_saver,
+                    en.diag_perf_tier_power_saver,
+                ),
+                (
+                    "diag_perf_tier_balanced",
+                    s.diag_perf_tier_balanced,
+                    en.diag_perf_tier_balanced,
+                ),
+                (
+                    "diag_perf_tier_performance",
+                    s.diag_perf_tier_performance,
+                    en.diag_perf_tier_performance,
+                ),
+                (
+                    "diag_health_healthy",
+                    s.diag_health_healthy,
+                    en.diag_health_healthy,
+                ),
+                (
+                    "diag_health_degraded",
+                    s.diag_health_degraded,
+                    en.diag_health_degraded,
+                ),
+                (
+                    "diag_health_critical",
+                    s.diag_health_critical,
+                    en.diag_health_critical,
+                ),
+                (
+                    "diag_perf_gate_title",
+                    s.diag_perf_gate_title,
+                    en.diag_perf_gate_title,
+                ),
+                (
+                    "diag_perf_summary_template",
+                    s.diag_perf_summary_template,
+                    en.diag_perf_summary_template,
+                ),
+                (
+                    "diag_log_level_title",
+                    s.diag_log_level_title,
+                    en.diag_log_level_title,
+                ),
+                (
+                    "diag_log_level_desc",
+                    s.diag_log_level_desc,
+                    en.diag_log_level_desc,
+                ),
+                (
+                    "diag_log_to_file_title",
+                    s.diag_log_to_file_title,
+                    en.diag_log_to_file_title,
+                ),
+                (
+                    "diag_log_to_file_desc_default",
+                    s.diag_log_to_file_desc_default,
+                    en.diag_log_to_file_desc_default,
+                ),
+                (
+                    "diag_log_dir_template",
+                    s.diag_log_dir_template,
+                    en.diag_log_dir_template,
+                ),
+                (
+                    "diag_btn_open_log_dir",
+                    s.diag_btn_open_log_dir,
+                    en.diag_btn_open_log_dir,
+                ),
+                (
+                    "diag_devtools_title",
+                    s.diag_devtools_title,
+                    en.diag_devtools_title,
+                ),
+                (
+                    "diag_devtools_desc",
+                    s.diag_devtools_desc,
+                    en.diag_devtools_desc,
+                ),
+                (
+                    "diag_btn_open_console",
+                    s.diag_btn_open_console,
+                    en.diag_btn_open_console,
+                ),
+                (
+                    "diag_telemetry_title",
+                    s.diag_telemetry_title,
+                    en.diag_telemetry_title,
+                ),
+                (
+                    "diag_telemetry_desc",
+                    s.diag_telemetry_desc,
+                    en.diag_telemetry_desc,
+                ),
+                (
+                    "diag_bundle_title",
+                    s.diag_bundle_title,
+                    en.diag_bundle_title,
+                ),
+                (
+                    "diag_bundle_desc_default",
+                    s.diag_bundle_desc_default,
+                    en.diag_bundle_desc_default,
+                ),
+                (
+                    "diag_btn_export_bundle",
+                    s.diag_btn_export_bundle,
+                    en.diag_btn_export_bundle,
+                ),
+                (
+                    "diag_btn_exporting_bundle",
+                    s.diag_btn_exporting_bundle,
+                    en.diag_btn_exporting_bundle,
+                ),
+                (
+                    "input_context_menu_compact",
+                    s.input_context_menu_compact,
+                    en.input_context_menu_compact,
+                ),
+                (
+                    "input_context_menu_full",
+                    s.input_context_menu_full,
+                    en.input_context_menu_full,
+                ),
+                (
+                    "input_shuangpin_microsoft",
+                    s.input_shuangpin_microsoft,
+                    en.input_shuangpin_microsoft,
+                ),
+                (
+                    "input_shuangpin_xiaohe",
+                    s.input_shuangpin_xiaohe,
+                    en.input_shuangpin_xiaohe,
+                ),
+                (
+                    "input_shuangpin_ziranma",
+                    s.input_shuangpin_ziranma,
+                    en.input_shuangpin_ziranma,
+                ),
+                (
+                    "input_shuangpin_sogou",
+                    s.input_shuangpin_sogou,
+                    en.input_shuangpin_sogou,
+                ),
+                (
+                    "input_shuangpin_smart_abc",
+                    s.input_shuangpin_smart_abc,
+                    en.input_shuangpin_smart_abc,
+                ),
+                (
+                    "input_shuangpin_ziguang",
+                    s.input_shuangpin_ziguang,
+                    en.input_shuangpin_ziguang,
+                ),
+                (
+                    "input_wheel_multiplier_title",
+                    s.input_wheel_multiplier_title,
+                    en.input_wheel_multiplier_title,
+                ),
+                (
+                    "input_drag_threshold_title",
+                    s.input_drag_threshold_title,
+                    en.input_drag_threshold_title,
+                ),
+                (
+                    "input_click_cooldown_title",
+                    s.input_click_cooldown_title,
+                    en.input_click_cooldown_title,
+                ),
+                (
+                    "input_click_cooldown_disabled",
+                    s.input_click_cooldown_disabled,
+                    en.input_click_cooldown_disabled,
+                ),
+                (
+                    "input_click_cooldown_off",
+                    s.input_click_cooldown_off,
+                    en.input_click_cooldown_off,
+                ),
+                (
+                    "input_context_menu_title",
+                    s.input_context_menu_title,
+                    en.input_context_menu_title,
+                ),
+                (
+                    "input_context_menu_desc",
+                    s.input_context_menu_desc,
+                    en.input_context_menu_desc,
+                ),
+                (
+                    "input_dropdown_footer_title",
+                    s.input_dropdown_footer_title,
+                    en.input_dropdown_footer_title,
+                ),
+                (
+                    "input_dropdown_footer_desc",
+                    s.input_dropdown_footer_desc,
+                    en.input_dropdown_footer_desc,
+                ),
+                (
+                    "input_quanpin_title",
+                    s.input_quanpin_title,
+                    en.input_quanpin_title,
+                ),
+                (
+                    "input_quanpin_desc",
+                    s.input_quanpin_desc,
+                    en.input_quanpin_desc,
+                ),
+                (
+                    "input_shuangpin_title",
+                    s.input_shuangpin_title,
+                    en.input_shuangpin_title,
+                ),
+                (
+                    "input_shuangpin_desc",
+                    s.input_shuangpin_desc,
+                    en.input_shuangpin_desc,
+                ),
+                (
+                    "input_shuangpin_scheme_title",
+                    s.input_shuangpin_scheme_title,
+                    en.input_shuangpin_scheme_title,
+                ),
+                (
+                    "input_shuangpin_scheme_desc",
+                    s.input_shuangpin_scheme_desc,
+                    en.input_shuangpin_scheme_desc,
+                ),
+                (
+                    "input_initials_title",
+                    s.input_initials_title,
+                    en.input_initials_title,
+                ),
+                (
+                    "input_initials_desc",
+                    s.input_initials_desc,
+                    en.input_initials_desc,
+                ),
+                (
+                    "workspace_persistence_restore_all",
+                    s.workspace_persistence_restore_all,
+                    en.workspace_persistence_restore_all,
+                ),
+                (
+                    "workspace_persistence_pinned_only",
+                    s.workspace_persistence_pinned_only,
+                    en.workspace_persistence_pinned_only,
+                ),
+                (
+                    "workspace_persistence_clean_start",
+                    s.workspace_persistence_clean_start,
+                    en.workspace_persistence_clean_start,
+                ),
+                (
+                    "workspace_restore_session_title",
+                    s.workspace_restore_session_title,
+                    en.workspace_restore_session_title,
+                ),
+                (
+                    "workspace_restore_session_desc",
+                    s.workspace_restore_session_desc,
+                    en.workspace_restore_session_desc,
+                ),
+                (
+                    "workspace_confirm_multi_close_title",
+                    s.workspace_confirm_multi_close_title,
+                    en.workspace_confirm_multi_close_title,
+                ),
+                (
+                    "workspace_confirm_multi_close_desc",
+                    s.workspace_confirm_multi_close_desc,
+                    en.workspace_confirm_multi_close_desc,
+                ),
+                (
+                    "workspace_recent_tabs_title",
+                    s.workspace_recent_tabs_title,
+                    en.workspace_recent_tabs_title,
+                ),
+                (
+                    "workspace_recent_tabs_desc_template",
+                    s.workspace_recent_tabs_desc_template,
+                    en.workspace_recent_tabs_desc_template,
+                ),
+                (
+                    "workspace_recent_tabs_option_template",
+                    s.workspace_recent_tabs_option_template,
+                    en.workspace_recent_tabs_option_template,
+                ),
+                (
+                    "workspace_tab_min_width_title",
+                    s.workspace_tab_min_width_title,
+                    en.workspace_tab_min_width_title,
+                ),
+                (
+                    "workspace_tab_max_width_title",
+                    s.workspace_tab_max_width_title,
+                    en.workspace_tab_max_width_title,
+                ),
+                (
+                    "workspace_vertical_tabs_title",
+                    s.workspace_vertical_tabs_title,
+                    en.workspace_vertical_tabs_title,
+                ),
+                (
+                    "workspace_vertical_tabs_desc",
+                    s.workspace_vertical_tabs_desc,
+                    en.workspace_vertical_tabs_desc,
+                ),
+                (
+                    "workspace_vertical_tabs_pin_title",
+                    s.workspace_vertical_tabs_pin_title,
+                    en.workspace_vertical_tabs_pin_title,
+                ),
+                (
+                    "workspace_vertical_tabs_pin_desc",
+                    s.workspace_vertical_tabs_pin_desc,
+                    en.workspace_vertical_tabs_pin_desc,
+                ),
+                (
+                    "workspace_vertical_tabs_width_title",
+                    s.workspace_vertical_tabs_width_title,
+                    en.workspace_vertical_tabs_width_title,
+                ),
+                (
+                    "workspace_tab_hover_preview_title",
+                    s.workspace_tab_hover_preview_title,
+                    en.workspace_tab_hover_preview_title,
+                ),
+                (
+                    "workspace_tab_hover_preview_desc",
+                    s.workspace_tab_hover_preview_desc,
+                    en.workspace_tab_hover_preview_desc,
+                ),
+                (
+                    "workspace_tab_live_preview_title",
+                    s.workspace_tab_live_preview_title,
+                    en.workspace_tab_live_preview_title,
+                ),
+                (
+                    "workspace_tab_live_preview_desc",
+                    s.workspace_tab_live_preview_desc,
+                    en.workspace_tab_live_preview_desc,
+                ),
+                (
+                    "workspace_show_welcome_title",
+                    s.workspace_show_welcome_title,
+                    en.workspace_show_welcome_title,
+                ),
+                (
+                    "workspace_show_welcome_desc",
+                    s.workspace_show_welcome_desc,
+                    en.workspace_show_welcome_desc,
+                ),
+                (
+                    "workspace_persistence_title",
+                    s.workspace_persistence_title,
+                    en.workspace_persistence_title,
+                ),
+                (
+                    "workspace_persistence_desc",
+                    s.workspace_persistence_desc,
+                    en.workspace_persistence_desc,
+                ),
+                (
+                    "shortcuts_active_preset_title",
+                    s.shortcuts_active_preset_title,
+                    en.shortcuts_active_preset_title,
+                ),
+                (
+                    "shortcuts_active_preset_desc_template",
+                    s.shortcuts_active_preset_desc_template,
+                    en.shortcuts_active_preset_desc_template,
+                ),
+                (
+                    "shortcuts_all_scopes",
+                    s.shortcuts_all_scopes,
+                    en.shortcuts_all_scopes,
+                ),
+                (
+                    "shortcuts_filter_title",
+                    s.shortcuts_filter_title,
+                    en.shortcuts_filter_title,
+                ),
+                (
+                    "shortcuts_filter_desc_template",
+                    s.shortcuts_filter_desc_template,
+                    en.shortcuts_filter_desc_template,
+                ),
+                (
+                    "shortcuts_search_placeholder",
+                    s.shortcuts_search_placeholder,
+                    en.shortcuts_search_placeholder,
+                ),
+                (
+                    "shortcuts_conflicts_only_title",
+                    s.shortcuts_conflicts_only_title,
+                    en.shortcuts_conflicts_only_title,
+                ),
+                (
+                    "shortcuts_conflicts_only_desc",
+                    s.shortcuts_conflicts_only_desc,
+                    en.shortcuts_conflicts_only_desc,
+                ),
+                (
+                    "shortcuts_import_export_title",
+                    s.shortcuts_import_export_title,
+                    en.shortcuts_import_export_title,
+                ),
+                (
+                    "shortcuts_import_export_desc_default",
+                    s.shortcuts_import_export_desc_default,
+                    en.shortcuts_import_export_desc_default,
+                ),
+                (
+                    "shortcuts_btn_import_json",
+                    s.shortcuts_btn_import_json,
+                    en.shortcuts_btn_import_json,
+                ),
+                (
+                    "shortcuts_btn_export_markdown",
+                    s.shortcuts_btn_export_markdown,
+                    en.shortcuts_btn_export_markdown,
+                ),
+                (
+                    "shortcuts_btn_reset_defaults",
+                    s.shortcuts_btn_reset_defaults,
+                    en.shortcuts_btn_reset_defaults,
+                ),
+                (
+                    "shortcuts_section_bindings",
+                    s.shortcuts_section_bindings,
+                    en.shortcuts_section_bindings,
+                ),
+                (
+                    "shortcuts_empty_title",
+                    s.shortcuts_empty_title,
+                    en.shortcuts_empty_title,
+                ),
+                (
+                    "shortcuts_empty_desc",
+                    s.shortcuts_empty_desc,
+                    en.shortcuts_empty_desc,
+                ),
+                (
+                    "shortcuts_unbound",
+                    s.shortcuts_unbound,
+                    en.shortcuts_unbound,
+                ),
+                (
+                    "shortcuts_conflict_suffix_template",
+                    s.shortcuts_conflict_suffix_template,
+                    en.shortcuts_conflict_suffix_template,
+                ),
+                (
+                    "shortcuts_btn_cancel_recording",
+                    s.shortcuts_btn_cancel_recording,
+                    en.shortcuts_btn_cancel_recording,
+                ),
+                (
+                    "shortcuts_btn_record_binding",
+                    s.shortcuts_btn_record_binding,
+                    en.shortcuts_btn_record_binding,
+                ),
+                (
+                    "sys_launch_at_login_title",
+                    s.sys_launch_at_login_title,
+                    en.sys_launch_at_login_title,
+                ),
+                (
+                    "sys_launch_at_login_desc_supported",
+                    s.sys_launch_at_login_desc_supported,
+                    en.sys_launch_at_login_desc_supported,
+                ),
+                (
+                    "sys_launch_at_login_desc_unsupported",
+                    s.sys_launch_at_login_desc_unsupported,
+                    en.sys_launch_at_login_desc_unsupported,
+                ),
+                (
+                    "sys_start_minimized_title",
+                    s.sys_start_minimized_title,
+                    en.sys_start_minimized_title,
+                ),
+                (
+                    "sys_start_minimized_desc_supported",
+                    s.sys_start_minimized_desc_supported,
+                    en.sys_start_minimized_desc_supported,
+                ),
+                (
+                    "sys_start_minimized_desc_unsupported",
+                    s.sys_start_minimized_desc_unsupported,
+                    en.sys_start_minimized_desc_unsupported,
+                ),
+                (
+                    "sys_reopen_welcome_title",
+                    s.sys_reopen_welcome_title,
+                    en.sys_reopen_welcome_title,
+                ),
+                (
+                    "sys_reopen_welcome_desc_default",
+                    s.sys_reopen_welcome_desc_default,
+                    en.sys_reopen_welcome_desc_default,
+                ),
+                (
+                    "sys_btn_open_welcome",
+                    s.sys_btn_open_welcome,
+                    en.sys_btn_open_welcome,
+                ),
+                (
+                    "sys_section_permissions",
+                    s.sys_section_permissions,
+                    en.sys_section_permissions,
+                ),
+                (
+                    "sys_permissions_empty_title",
+                    s.sys_permissions_empty_title,
+                    en.sys_permissions_empty_title,
+                ),
+                (
+                    "sys_permissions_empty_desc",
+                    s.sys_permissions_empty_desc,
+                    en.sys_permissions_empty_desc,
+                ),
+                (
+                    "sys_permission_updated_template",
+                    s.sys_permission_updated_template,
+                    en.sys_permission_updated_template,
+                ),
+                (
+                    "sys_audit_trail_title",
+                    s.sys_audit_trail_title,
+                    en.sys_audit_trail_title,
+                ),
+                (
+                    "sys_audit_trail_desc_template",
+                    s.sys_audit_trail_desc_template,
+                    en.sys_audit_trail_desc_template,
+                ),
+                (
+                    "sys_hide_recent_taskbar_title",
+                    s.sys_hide_recent_taskbar_title,
+                    en.sys_hide_recent_taskbar_title,
+                ),
+                (
+                    "sys_hide_recent_taskbar_desc",
+                    s.sys_hide_recent_taskbar_desc,
+                    en.sys_hide_recent_taskbar_desc,
+                ),
+                (
+                    "sys_redact_paths_title",
+                    s.sys_redact_paths_title,
+                    en.sys_redact_paths_title,
+                ),
+                (
+                    "sys_redact_paths_desc",
+                    s.sys_redact_paths_desc,
+                    en.sys_redact_paths_desc,
+                ),
+                (
+                    "storage_data_root_standard",
+                    s.storage_data_root_standard,
+                    en.storage_data_root_standard,
+                ),
+                (
+                    "storage_data_root_portable",
+                    s.storage_data_root_portable,
+                    en.storage_data_root_portable,
+                ),
+                (
+                    "storage_data_root_custom",
+                    s.storage_data_root_custom,
+                    en.storage_data_root_custom,
+                ),
+                (
+                    "storage_cache_dir_title",
+                    s.storage_cache_dir_title,
+                    en.storage_cache_dir_title,
+                ),
+                (
+                    "storage_cache_dir_desc_default",
+                    s.storage_cache_dir_desc_default,
+                    en.storage_cache_dir_desc_default,
+                ),
+                (
+                    "storage_cache_dir_placeholder",
+                    s.storage_cache_dir_placeholder,
+                    en.storage_cache_dir_placeholder,
+                ),
+                (
+                    "storage_max_cache_title",
+                    s.storage_max_cache_title,
+                    en.storage_max_cache_title,
+                ),
+                (
+                    "storage_auto_clean_title",
+                    s.storage_auto_clean_title,
+                    en.storage_auto_clean_title,
+                ),
+                (
+                    "storage_auto_clean_desc",
+                    s.storage_auto_clean_desc,
+                    en.storage_auto_clean_desc,
+                ),
+                (
+                    "storage_data_root_mode_title",
+                    s.storage_data_root_mode_title,
+                    en.storage_data_root_mode_title,
+                ),
+                (
+                    "storage_data_root_mode_desc",
+                    s.storage_data_root_mode_desc,
+                    en.storage_data_root_mode_desc,
+                ),
+                (
+                    "storage_custom_root_title",
+                    s.storage_custom_root_title,
+                    en.storage_custom_root_title,
+                ),
+                (
+                    "storage_custom_root_desc_default",
+                    s.storage_custom_root_desc_default,
+                    en.storage_custom_root_desc_default,
+                ),
+                (
+                    "storage_custom_root_placeholder",
+                    s.storage_custom_root_placeholder,
+                    en.storage_custom_root_placeholder,
+                ),
+                (
+                    "storage_btn_switch_migrate",
+                    s.storage_btn_switch_migrate,
+                    en.storage_btn_switch_migrate,
+                ),
+                ("section_general", s.section_general, en.section_general),
+                ("section_advanced", s.section_advanced, en.section_advanced),
+            ];
+            for (name, val, en_val) in entries {
+                assert!(
+                    !val.trim().is_empty(),
+                    "empty B1-B7 SettingsStrings field {name} for {locale:?}"
+                );
+                if locale != Locale::EnUs {
+                    assert_ne!(
+                        val.trim(),
+                        en_val.trim(),
+                        "B1-B7 SettingsStrings field {name} for {locale:?} must not copy English verbatim ({en_val:?})"
+                    );
+                }
+            }
+        }
     }
 }

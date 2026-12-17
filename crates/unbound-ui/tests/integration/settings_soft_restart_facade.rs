@@ -39,7 +39,7 @@ fn worker_threads_def() -> SettingDefinition {
         "demo",
         SettingValueType::Int,
         json!(4),
-        "Worker threads",
+        unbound_ui::unbound_settings_core::LocalizedText::new("Worker threads"),
         ControlSpec::Slider {
             min: 1.0,
             max: 16.0,

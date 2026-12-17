@@ -27,6 +27,7 @@ use unbound_widgets::{
 
 use crate::event::{SettingsEvent, SettingsViewState, SoftRestartBannerState};
 use crate::i18n::SettingsStrings;
+use crate::module::BuiltinSettingsModule;
 use crate::search::locale_to_bcp47;
 
 use super::keys::*;
@@ -260,7 +261,7 @@ pub fn render_declarative_definitions(
     for (section_id, items) in &grouped {
         let exp_key = declarative_expander_key(section_id);
         let expanded = view_state.is_section_expanded(section_id);
-        let section_title = format_section_title(section_id);
+        let section_title = format_section_title(section_id, config.locale, &strings);
         let subtitle = strings.format_declarative_settings_count(items.len());
         page.custom_block(mix_key(exp_key, 0x0500), |col| {
             col.unscoped(|ui| {
@@ -980,9 +981,19 @@ const fn icon_for_control_spec(spec: &ControlSpec) -> FluentIcon {
     }
 }
 
-/// 将点分或下划线分节 ID 规范化为可读分节标题。
-fn format_section_title(section_id: &str) -> String {
+/// 将点分或下划线分节 ID 解析为本地化分节标题（内置模块与常见分节走五语种表，其余回退可读标题）。
+fn format_section_title(section_id: &str, locale: Locale, strings: &SettingsStrings) -> String {
     let tail = section_id.rsplit('.').next().unwrap_or(section_id);
+    if let Some(builtin) = BuiltinSettingsModule::from_id(tail) {
+        return crate::module::builtin_module_descriptor(builtin)
+            .title_for(locale)
+            .to_owned();
+    }
+    match tail {
+        "general" => return strings.section_general.to_owned(),
+        "advanced" => return strings.section_advanced.to_owned(),
+        _ => {}
+    }
     let mut out = String::new();
     for (idx, word) in tail.split(['_', '-']).filter(|w| !w.is_empty()).enumerate() {
         if idx > 0 {

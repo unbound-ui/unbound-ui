@@ -101,8 +101,8 @@ fn render_shortcuts_manager_in_page(
         group.card_highlighted(
             mix_key(mod_key, 0x101),
             SettingsIconSlot::fluent(FluentIcon::Keyboard),
-            "Active preset",
-            format!("Preset: {}", cfg.active_preset),
+            strings.shortcuts_active_preset_title,
+            strings.format_shortcuts_active_preset_desc(&cfg.active_preset),
             hl("shortcuts.presets"),
             |right, _| {
                 let mut desc = SelectDesc::new(Rect::ZERO, presets.clone());
@@ -120,7 +120,7 @@ fn render_shortcuts_manager_in_page(
             },
         );
 
-        let mut scope_options = vec!["All scopes".to_owned()];
+        let mut scope_options = vec![strings.shortcuts_all_scopes.to_owned()];
         let available_scopes = rt.available_scopes();
         scope_options.extend(available_scopes.iter().cloned());
         let selected_scope = rt
@@ -131,12 +131,8 @@ fn render_shortcuts_manager_in_page(
         group.card_highlighted(
             mix_key(mod_key, 0x102),
             SettingsIconSlot::fluent(FluentIcon::Search),
-            "Filter by scope & keyword",
-            format!(
-                "{} command(s), {} conflict(s)",
-                rt.entries.len(),
-                rt.conflict_count()
-            ),
+            strings.shortcuts_filter_title,
+            strings.format_shortcuts_filter_desc(rt.entries.len(), rt.conflict_count()),
             hl("shortcuts.presets"),
             |right, _| {
                 let mut desc = SelectDesc::new(Rect::ZERO, scope_options.clone());
@@ -146,7 +142,7 @@ fn render_shortcuts_manager_in_page(
                     ui.text_input(
                         SETTINGS_SHORTCUTS_SEARCH_INPUT_KEY,
                         TextInputDesc::new(Rect::ZERO)
-                            .with_placeholder("Search command or shortcut"),
+                            .with_placeholder(strings.shortcuts_search_placeholder),
                     );
                     ui.select_action(mix_key(mod_key, 0x202), desc, move |idx| {
                         let next_scope = if idx == 0 {
@@ -163,8 +159,8 @@ fn render_shortcuts_manager_in_page(
         group.card_highlighted(
             mix_key(mod_key, 0x103),
             SettingsIconSlot::fluent(FluentIcon::Warning),
-            "Show conflicts only",
-            "Filter the binding list to commands that share a conflicting chord in the same scope",
+            strings.shortcuts_conflicts_only_title,
+            strings.shortcuts_conflicts_only_desc,
             hl("shortcuts.presets"),
             |right, _| {
                 let k = mix_key(mod_key, 0x203);
@@ -185,30 +181,30 @@ fn render_shortcuts_manager_in_page(
         group.card_highlighted(
             mix_key(mod_key, 0x104),
             SettingsIconSlot::fluent(FluentIcon::FileCode),
-            "Import, export & reset",
-            rt.last_status_message.as_deref().unwrap_or(
-                "Import JSON overrides, export Markdown cheatsheet, or restore defaults",
-            ),
+            strings.shortcuts_import_export_title,
+            rt.last_status_message
+                .as_deref()
+                .unwrap_or(strings.shortcuts_import_export_desc_default),
             hl("shortcuts.import_export"),
             |right, _| {
                 right.unscoped(|ui| {
                     ui.button_action(
                         mix_key(mod_key, 0x204),
-                        ButtonDesc::label("Import JSON")
+                        ButtonDesc::label(strings.shortcuts_btn_import_json)
                             .variant(ButtonVariant::Subtle)
                             .size(ButtonSize::Sm),
                         SettingsEvent::ShortcutsImportJsonRequested("{}".to_owned()),
                     );
                     ui.button_action(
                         mix_key(mod_key, 0x205),
-                        ButtonDesc::label("Export Markdown")
+                        ButtonDesc::label(strings.shortcuts_btn_export_markdown)
                             .variant(ButtonVariant::Subtle)
                             .size(ButtonSize::Sm),
                         SettingsEvent::ShortcutsExportMarkdownRequested,
                     );
                     ui.button_action(
                         mix_key(mod_key, 0x206),
-                        ButtonDesc::label("Reset defaults")
+                        ButtonDesc::label(strings.shortcuts_btn_reset_defaults)
                             .variant(ButtonVariant::Subtle)
                             .size(ButtonSize::Sm),
                         SettingsEvent::ShortcutsResetDefaultRequested,
@@ -235,7 +231,7 @@ fn render_shortcuts_manager_in_page(
 
     page.section_with_header(
         mix_key(mod_key, 0x30),
-        "Command bindings",
+        strings.shortcuts_section_bindings,
         |hdr| {
             hdr.badge(
                 mix_key(mod_key, 0x32),
@@ -248,63 +244,62 @@ fn render_shortcuts_manager_in_page(
                     card.row_with_icon_highlighted(
                         mix_key(mod_key, 0x41),
                         FluentIcon::Keyboard,
-                        "No matching shortcuts",
-                        "Adjust the scope filter or keyword query to view available command bindings.",
+                        strings.shortcuts_empty_title,
+                        strings.shortcuts_empty_desc,
                         hl("shortcuts.bindings"),
                         |_, _| {},
                     );
                 });
             } else {
-            for (idx, entry) in filtered.iter().enumerate() {
-                let row_key = mix_key(mod_key, 0x500 + idx as u64);
-                let is_recording =
-                    rt.recording_command_id.as_deref() == Some(entry.command_id.as_str());
-                let bindings_text = if entry.effective_bindings.is_empty() {
-                    "Unbound".to_owned()
-                } else {
-                    entry.effective_bindings.join("  |  ")
-                };
-                let subtitle = if entry.conflict_with.is_empty() {
-                    format!("{} · {} · {}", entry.category, entry.scope, bindings_text)
-                } else {
-                    format!(
-                        "{} · {} · {} (conflict: {})",
-                        entry.category,
-                        entry.scope,
-                        bindings_text,
-                        entry.conflict_with.join(", ")
-                    )
-                };
-                let cmd_id = entry.command_id.clone();
-                group.card_highlighted(
-                    row_key,
-                    SettingsIconSlot::fluent(FluentIcon::Keyboard),
-                    entry.title.clone(),
-                    subtitle,
-                    hl("shortcuts.bindings") || is_recording,
-                    |right, _| {
-                        right.unscoped(|ui| {
-                            if is_recording {
-                                ui.button_action(
-                                    mix_key(row_key, 0x1),
-                                    ButtonDesc::label("Cancel recording")
-                                        .variant(ButtonVariant::Subtle)
-                                        .size(ButtonSize::Sm),
-                                    SettingsEvent::ShortcutsRecordCancelled,
-                                );
-                            } else {
-                                ui.button_action(
-                                    mix_key(row_key, 0x2),
-                                    ButtonDesc::label("Record binding")
-                                        .variant(ButtonVariant::Subtle)
-                                        .size(ButtonSize::Sm),
-                                    SettingsEvent::ShortcutsRecordStarted(cmd_id.clone()),
-                                );
-                            }
-                        });
-                    },
-                );
-            }
+                for (idx, entry) in filtered.iter().enumerate() {
+                    let row_key = mix_key(mod_key, 0x500 + idx as u64);
+                    let is_recording =
+                        rt.recording_command_id.as_deref() == Some(entry.command_id.as_str());
+                    let bindings_text = if entry.effective_bindings.is_empty() {
+                        strings.shortcuts_unbound.to_owned()
+                    } else {
+                        entry.effective_bindings.join("  |  ")
+                    };
+                    let subtitle = if entry.conflict_with.is_empty() {
+                        format!("{} · {} · {}", entry.category, entry.scope, bindings_text)
+                    } else {
+                        let conflict_suffix = strings
+                            .format_shortcuts_conflict_suffix(&entry.conflict_with.join(", "));
+                        format!(
+                            "{} · {} · {} {}",
+                            entry.category, entry.scope, bindings_text, conflict_suffix
+                        )
+                    };
+                    let cmd_id = entry.command_id.clone();
+                    group.card_highlighted(
+                        row_key,
+                        SettingsIconSlot::fluent(FluentIcon::Keyboard),
+                        entry.title.clone(),
+                        subtitle,
+                        hl("shortcuts.bindings") || is_recording,
+                        |right, _| {
+                            right.unscoped(|ui| {
+                                if is_recording {
+                                    ui.button_action(
+                                        mix_key(row_key, 0x1),
+                                        ButtonDesc::label(strings.shortcuts_btn_cancel_recording)
+                                            .variant(ButtonVariant::Subtle)
+                                            .size(ButtonSize::Sm),
+                                        SettingsEvent::ShortcutsRecordCancelled,
+                                    );
+                                } else {
+                                    ui.button_action(
+                                        mix_key(row_key, 0x2),
+                                        ButtonDesc::label(strings.shortcuts_btn_record_binding)
+                                            .variant(ButtonVariant::Subtle)
+                                            .size(ButtonSize::Sm),
+                                        SettingsEvent::ShortcutsRecordStarted(cmd_id.clone()),
+                                    );
+                                }
+                            });
+                        },
+                    );
+                }
             }
         },
     );
