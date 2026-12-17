@@ -263,8 +263,7 @@ mod frame_pacing_serde {
     use serde::{Deserialize, Serialize};
     use unbound_gpu::PresentSyncMode;
     use unbound_platform::{
-        DEFAULT_INTERACTIVE_FPS_CAP, DEFAULT_INTERACTIVE_TAIL_MS, FramePacingConfig, FrameRateCap,
-        InteractiveFrameRateCap,
+        DEFAULT_INTERACTIVE_TAIL_MS, FramePacingConfig, FrameRateCap, InteractiveFrameRateCap,
     };
 
     use super::sanitize_frame_pacing_config;
@@ -278,18 +277,13 @@ mod frame_pacing_serde {
         Unlimited,
     }
 
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Default, Serialize, Deserialize)]
     #[serde(tag = "kind", content = "fps", rename_all = "snake_case")]
     enum InteractiveFrameRateCapRepr {
         MatchDisplay,
         FollowInputWithCap(u32),
+        #[default]
         Unlimited,
-    }
-
-    impl Default for InteractiveFrameRateCapRepr {
-        fn default() -> Self {
-            Self::FollowInputWithCap(DEFAULT_INTERACTIVE_FPS_CAP)
-        }
     }
 
     #[derive(Copy, Clone, Debug, Default, Serialize, Deserialize)]
@@ -320,9 +314,7 @@ mod frame_pacing_serde {
             Self {
                 base_cap: FrameRateCapRepr::MatchDisplay,
                 low_latency_interaction: true,
-                interactive_cap: InteractiveFrameRateCapRepr::FollowInputWithCap(
-                    DEFAULT_INTERACTIVE_FPS_CAP,
-                ),
+                interactive_cap: InteractiveFrameRateCapRepr::Unlimited,
                 interactive_tail_ms: DEFAULT_INTERACTIVE_TAIL_MS,
                 present_sync_mode: PresentSyncModeRepr::Auto,
                 unfocused_idle_fps: None,
