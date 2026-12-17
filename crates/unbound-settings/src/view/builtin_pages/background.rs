@@ -107,6 +107,23 @@ pub(super) fn render_background_module(
                             };
                             let mut desc = SelectDesc::new(Rect::ZERO, options);
                             desc.initial_selection = Some(selected);
+                            let effective_theme =
+                                store_effective_theme_kind(store, config.system_dark);
+                            let backdrop_disabled_reason = if !config.supports_window_backdrop {
+                                Some(strings.backdrop_disabled_unsupported_platform)
+                            } else if effective_theme == ThemeKind::HighContrast {
+                                Some(strings.backdrop_disabled_high_contrast)
+                            } else if !config.system_transparency_enabled {
+                                Some(strings.backdrop_disabled_transparency_off)
+                            } else {
+                                None
+                            };
+                            if let Some(reason) = backdrop_disabled_reason {
+                                // 仅禁用依赖透明/DWM 的云母、标签云母与亚克力，保留「无」始终可选。
+                                for idx in 0..3 {
+                                    desc = desc.with_disabled_option_reason(idx, reason);
+                                }
+                            }
                             right.unscoped(|ui| {
                                 ui.select_action(SETTINGS_SELECT_BACKDROP_KEY, desc, |idx| {
                                     let kind = match idx {

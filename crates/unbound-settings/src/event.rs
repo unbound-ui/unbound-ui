@@ -12,15 +12,15 @@ use unbound_input::FocusVisualPolicy;
 use unbound_math::Rect;
 use unbound_math::corner::CORNER_N_ROUND;
 use unbound_settings_core::{
-    BuiltinModuleId, DataRootMode, DiagnosticsSection, FocusRingPolicy, InputAndSearchSection,
-    McpSection, McpTransportMode, ResetLevel, SettingSurface, SettingsStore, StorageSection,
+    BuiltinModuleId, DataRootMode, DiagnosticsSection, InputAndSearchSection, McpSection,
+    McpTransportMode, ResetLevel, SettingSurface, SettingsStore, StorageSection,
     SystemAndPermissionsSection, WindowClosePolicy, WorkspaceSection,
 };
 use unbound_theme::{
     BackgroundSettings, CornerPreset, CornerRadiusScale, DEFAULT_LOADING_FEEDBACK_DELAY_MS,
     DEFAULT_OUTLINE_OUTSET_GAP, DEFAULT_OUTLINE_PRIMARY_WIDTH, DEFAULT_TAB_FIXED_WIDTH,
-    DateTimeFormatSettings, FontSettings, LoadingFeedbackSettings, MAX_APP_ZOOM, MIN_APP_ZOOM,
-    MotionSettings, SurfaceStyle, TabSizingSettings, TabWidthModePreference, ThemePreference,
+    DateTimeFormatSettings, FontSettings, LoadingFeedbackSettings, MotionSettings, SurfaceStyle,
+    TabSizingSettings, TabWidthModePreference, ThemePreference,
 };
 use unbound_widgets::{
     PageTransitionState, PageTransitionTransform, PersistKey, ReorderableListController,
@@ -47,18 +47,20 @@ use super::state::{
     INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS, InstallArtifactOperation, InstallArtifactsPhase,
     MirrorRuleView, NetworkProfileMode, NetworkSettingsState, UI_APPEARANCE_EXT_NAMESPACE,
     UI_BACKGROUND_EXT_NAMESPACE, UI_PROMPTS_EXT_NAMESPACE, UiAppearanceExtras, UiBackgroundExtras,
-    UiPromptsExtras, UpdateChannel, UpdateSettingsState, backdrop_kind_to_core,
-    devtools_policy_to_core, sanitize_backdrop_strength, sanitize_frame_pacing_config,
+    UiPromptsExtras, UpdateChannel, UpdateSettingsState, sanitize_frame_pacing_config,
     store_accent_mode, store_clamped_ui_scale, store_corner_settings,
     store_date_time_format_settings, store_devtools_policy, store_effective_backdrop_strength,
     store_effective_theme_kind, store_effective_window_backdrop, store_font_settings,
     store_frame_pacing_config, store_loading_feedback, store_motion_settings,
-    store_outline_focus_settings, store_set_accent_mode, store_set_background_settings,
-    store_set_corner_custom_n, store_set_corner_preset, store_set_corner_radius_scale,
-    store_set_date_time_format_settings, store_set_font_settings, store_set_frame_pacing_config,
-    store_set_loading_feedback, store_set_motion_settings, store_set_surface_style,
-    store_set_tab_sizing, store_surface_style, store_sync_network_section, store_tab_sizing,
-    store_theme_preference, theme_preference_to_core, ui_update_channel_to_core,
+    store_outline_focus_settings, store_set_accent_mode, store_set_backdrop_preference,
+    store_set_backdrop_strength, store_set_background_settings, store_set_corner_custom_n,
+    store_set_corner_preset, store_set_corner_radius_scale, store_set_date_time_format_settings,
+    store_set_devtools_policy, store_set_font_settings, store_set_frame_pacing_config,
+    store_set_loading_feedback, store_set_locale_tag, store_set_motion_settings,
+    store_set_outline_focus_settings, store_set_surface_style, store_set_tab_sizing,
+    store_set_theme_preference, store_set_title_bar_accent, store_set_ui_scale,
+    store_set_update_settings, store_set_window_close_policy, store_surface_style,
+    store_sync_network_section, store_tab_sizing, store_theme_preference,
 };
 
 /// 侧边导航栏滚动区的稳定持久化语义键（ADR-0062）。
@@ -1131,10 +1133,7 @@ pub fn apply_event(
 ) {
     match event {
         SettingsEvent::ThemeChanged(theme) => {
-            let core_theme = theme_preference_to_core(*theme);
-            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
-                b.appearance.theme = core_theme;
-            });
+            store_set_theme_preference(store, *theme);
         }
         SettingsEvent::SurfaceStyleChanged(style) => {
             store_set_surface_style(store, *style);
@@ -1151,55 +1150,29 @@ pub fn apply_event(
         SettingsEvent::OutlinePrimaryWidthChanged(width) => {
             let mut next = store_outline_focus_settings(store);
             next.primary_width = *width;
-            let clamped = next.clamped_primary_width();
-            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
-                b.appearance.outline_primary_width = clamped;
-            });
+            store_set_outline_focus_settings(store, next);
         }
         SettingsEvent::OutlineOutsetGapChanged(gap) => {
             let mut next = store_outline_focus_settings(store);
             next.outset_gap = *gap;
-            let clamped = next.clamped_outset_gap();
-            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
-                b.appearance.outline_outset_gap = clamped;
-            });
-            let mut extras: UiAppearanceExtras = store
-                .get_namespace(UI_APPEARANCE_EXT_NAMESPACE)
-                .unwrap_or_default();
-            extras.outline_outset_gap_explicit = Some(clamped);
-            let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
+            store_set_outline_focus_settings(store, next);
         }
         SettingsEvent::FocusVisualPolicyChanged(policy) => {
             let mut next = store_outline_focus_settings(store);
             next.focus_visual_policy = *policy;
-            let effective = next.effective_focus_visual_policy();
-            let core_policy = match effective {
-                FocusVisualPolicy::Auto | FocusVisualPolicy::Never => FocusRingPolicy::KeyboardOnly,
-                FocusVisualPolicy::Always => FocusRingPolicy::Always,
-            };
-            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
-                b.appearance.focus_policy = core_policy;
-            });
+            store_set_outline_focus_settings(store, next);
         }
         SettingsEvent::AccentModeChanged(mode) => {
             store_set_accent_mode(store, *mode);
         }
         SettingsEvent::BackdropChanged(backdrop) => {
-            let core_bd = backdrop_kind_to_core(*backdrop);
-            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
-                b.appearance.backdrop = core_bd;
-            });
+            store_set_backdrop_preference(store, *backdrop);
         }
         SettingsEvent::BackdropStrengthChanged(strength) => {
-            let sanitized = sanitize_backdrop_strength(*strength);
-            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
-                b.appearance.backdrop_strength = sanitized;
-            });
+            store_set_backdrop_strength(store, *strength);
         }
         SettingsEvent::ShowAccentOnTitleBarChanged(show) => {
-            let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
-                b.appearance.title_bar_accent = *show;
-            });
+            store_set_title_bar_accent(store, *show);
         }
         SettingsEvent::TabWidthModeChanged(mode) => {
             let mut sizing = store_tab_sizing(store);
@@ -1313,48 +1286,13 @@ pub fn apply_event(
             view_state
                 .session_prompt_decisions
                 .forget(PROMPT_ID_WINDOW_CLOSE);
-            let _ = store.update_builtin(BuiltinModuleId::PromptsAndBehavior, |b| {
-                match action.as_deref() {
-                    Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY) => {
-                        b.prompts_and_behavior.window_close_policy =
-                            WindowClosePolicy::MinimizeToTray;
-                        b.prompts_and_behavior.remembered_decisions.insert(
-                            PROMPT_ID_WINDOW_CLOSE.to_owned(),
-                            PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY.to_owned(),
-                        );
-                    }
-                    Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT) => {
-                        b.prompts_and_behavior.window_close_policy = WindowClosePolicy::Exit;
-                        b.prompts_and_behavior.remembered_decisions.insert(
-                            PROMPT_ID_WINDOW_CLOSE.to_owned(),
-                            PROMPT_ACTION_WINDOW_CLOSE_EXIT.to_owned(),
-                        );
-                    }
-                    None => {
-                        b.prompts_and_behavior.window_close_policy = WindowClosePolicy::Ask;
-                        b.prompts_and_behavior
-                            .remembered_decisions
-                            .remove(PROMPT_ID_WINDOW_CLOSE);
-                    }
-                    Some(_) => {}
-                }
-            });
+            store_set_window_close_policy(store, action.as_deref());
         }
         SettingsEvent::DevToolsPolicyChanged(policy) => {
-            let core_policy = devtools_policy_to_core(*policy);
-            let _ = store.update_builtin(BuiltinModuleId::PromptsAndBehavior, |b| {
-                b.prompts_and_behavior.devtools_policy = core_policy;
-            });
+            store_set_devtools_policy(store, *policy);
         }
         SettingsEvent::UiScaleChanged(scale) => {
-            let clamped = if scale.is_finite() {
-                scale.clamp(MIN_APP_ZOOM, MAX_APP_ZOOM)
-            } else {
-                1.0
-            };
-            let _ = store.update_builtin(BuiltinModuleId::Display, |b| {
-                b.display.ui_scale = clamped;
-            });
+            store_set_ui_scale(store, *scale);
         }
         SettingsEvent::FontChanged(font) => {
             store_set_font_settings(store, font);
@@ -1363,12 +1301,7 @@ pub fn apply_event(
             store_set_frame_pacing_config(store, sanitize_frame_pacing_config(*config));
         }
         SettingsEvent::LocaleChanged(tag) => {
-            let trimmed = tag.trim();
-            if !trimmed.is_empty() {
-                let _ = store.update_builtin(BuiltinModuleId::Language, |b| {
-                    b.language.locale = trimmed.to_owned();
-                });
-            }
+            store_set_locale_tag(store, tag);
         }
         SettingsEvent::DateTimeFormatChanged(date_time) => {
             store_set_date_time_format_settings(store, *date_time);
@@ -1384,12 +1317,7 @@ pub fn apply_event(
             auto_check,
             apply_on_exit,
         } => {
-            let core_channel = ui_update_channel_to_core(channel);
-            let _ = store.update_builtin(BuiltinModuleId::Updates, |b| {
-                b.updates.channel = core_channel;
-                b.updates.auto_check = *auto_check;
-                b.updates.apply_on_exit = *apply_on_exit;
-            });
+            store_set_update_settings(store, channel, *auto_check, *apply_on_exit);
             view_state.updates_runtime.channel = channel.clone();
             view_state.updates_runtime.auto_check = *auto_check;
             view_state.updates_runtime.apply_on_exit = *apply_on_exit;

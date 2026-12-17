@@ -1174,6 +1174,7 @@ impl SettingsActionDecoder {
                 let ctrl_key = declarative_control_key(&def.id);
                 if let Some(opt_idx) = match_idx(ctrl_key, options.len())
                     && let Some(opt) = options.get(opt_idx)
+                    && !opt.disabled
                 {
                     return Some(SettingsEvent::DeclarativeValueChanged {
                         key: def.id.clone(),

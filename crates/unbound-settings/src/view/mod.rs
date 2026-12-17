@@ -255,8 +255,10 @@ pub struct SettingsViewConfig<'a> {
     pub system_dark: bool,
     /// 可选操作系统强调色（用于实时解析 `AccentMode::System`）。
     pub system_accent: Option<Color>,
-    /// 只读操作系统透明效果策略（`false` 时顶部预览卡同步展示纯色降级效果）。
+    /// 只读操作系统透明效果策略（`false` 时顶部预览卡同步展示纯色降级效果，并禁用依赖透明的后景材质选项）。
     pub system_transparency_enabled: bool,
+    /// 当前平台是否支持系统窗口后景材质（默认 `true`；为 `false` 时禁用云母/标签云母/亚克力选项）。
+    pub supports_window_backdrop: bool,
     /// 右侧居中阅读列最大宽度（默认 `1000.0`）。
     pub max_content_width: f32,
     /// 宽屏左侧导航栏宽度（默认 `260.0`；视口 `< 760px` 自动收敛至不超过 `240.0`）。
@@ -289,6 +291,8 @@ pub struct SettingsViewConfig<'a> {
     pub system_date_time_format: Option<SystemDateTimeFormat>,
     /// 可选实时帧率节拍遥测快照（建议透传 `ctx.frame_pacing_telemetry()`；`None` 时按 60 Hz 兜底展示）。
     pub frame_pacing_telemetry: Option<FramePacingTelemetry>,
+    /// 可选显示管线是否支持 `Immediate` 立即呈现模式（`Some(false)` 时禁用「低延迟（允许撕裂）」选项）。
+    pub supports_immediate_present: Option<bool>,
     /// 设置页滚动区底部标准页尾动作区可见性配置（默认仅开启脏态徽章与本页重置按钮）。
     pub page_footer_actions: SettingsPageFooterActionsConfig,
 }
@@ -305,6 +309,7 @@ impl Default for SettingsViewConfig<'_> {
             system_dark: true,
             system_accent: None,
             system_transparency_enabled: true,
+            supports_window_backdrop: true,
             max_content_width: typography::geometry::READABLE_FORM_MAX_WIDTH,
             sidebar_width: DEFAULT_SETTINGS_SIDEBAR_WIDTH,
             max_search_results: DEFAULT_SETTINGS_MAX_SEARCH_RESULTS,
@@ -321,6 +326,7 @@ impl Default for SettingsViewConfig<'_> {
             preview_date_time: None,
             system_date_time_format: None,
             frame_pacing_telemetry: None,
+            supports_immediate_present: None,
             page_footer_actions: SettingsPageFooterActionsConfig::default(),
         }
     }
@@ -413,6 +419,20 @@ impl<'a> SettingsViewConfig<'a> {
         telemetry: Option<FramePacingTelemetry>,
     ) -> Self {
         self.frame_pacing_telemetry = telemetry;
+        self
+    }
+
+    /// 设置当前平台是否支持窗口后景材质（`false` 时禁用云母/标签云母/亚克力选项并附原因提示）。
+    #[must_use]
+    pub const fn with_supports_window_backdrop(mut self, supported: bool) -> Self {
+        self.supports_window_backdrop = supported;
+        self
+    }
+
+    /// 设置当前显示管线是否支持 `Immediate` 呈现模式（`Some(false)` 时禁用低延迟允许撕裂选项）。
+    #[must_use]
+    pub const fn with_supports_immediate_present(mut self, supported: Option<bool>) -> Self {
+        self.supports_immediate_present = supported;
         self
     }
 
