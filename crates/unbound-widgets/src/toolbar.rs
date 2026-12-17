@@ -1929,16 +1929,12 @@ pub fn emit_toolbar_overflow_menu(
         .items
         .first()
         .map_or(0x5442_4F56_0001, |item| item.id ^ 0x5442_4F56_0001);
-    let mut overlay = crate::OverlaySurface::menu(overlay_key, menu.popup_rect);
-    overlay.primitives.push(outlined(
-        menu.popup_rect,
-        8.0,
-        Token::OVERLAY_BG,
-        Token::CARD_BORDER,
-        1.0,
-        4.0,
-        0,
-    ));
+    let chrome = crate::SurfaceChrome::overlay(menu.popup_rect, 0)
+        .with_node(overlay_key)
+        .with_radius(8.0)
+        .with_elevation(crate::OverlayElevationTier::Menu);
+    let mut overlay =
+        crate::OverlaySurface::menu(overlay_key, menu.popup_rect).with_surface_chrome(chrome);
     overlay.hits.push(
         HitRegion::new(overlay_key, CONTROL_LAYER, 0, menu.popup_rect)
             .with_cursor(CursorKind::Default),
@@ -2887,5 +2883,47 @@ mod tests {
                 crate::FocusEmit::Node(n) if n.shortcut_context.is_none()
             )
         }));
+    }
+
+    #[test]
+    fn toolbar_overflow_menu_uses_surface_chrome_menu_elevation_and_8dp_4dp_radii() {
+        let items: Vec<ToolbarItem> = (0..8)
+            .map(|i| ToolbarItem::button(i as u64 + 1, format!("Tool {i}")))
+            .collect();
+        let desc = ToolbarDesc::new(Rect::new(20.0, 16.0, 140.0, 40.0), items)
+            .with_viewport(Rect::new(0.0, 0.0, 1280.0, 720.0));
+        let layout = desc.layout();
+        let state = ToolbarState {
+            overflow_open: true,
+            ..ToolbarState::new()
+        };
+        let out = emit_toolbar_overflow_menu(&desc, &layout, &state, ToolbarTokens::standard());
+        assert_eq!(out.overlays.len(), 1);
+        let ov = &out.overlays[0];
+        let chrome = ov
+            .surface_chrome
+            .expect("Toolbar overflow menu must attach SurfaceChrome::overlay");
+        assert_eq!(chrome.role, crate::SurfaceRole::Overlay);
+        assert_eq!(chrome.corner_radii, [8.0; 4]);
+        assert_eq!(
+            chrome.elevation_shadow,
+            crate::OverlayElevationTier::Menu.shadow_radius()
+        );
+        assert_eq!(
+            crate::f16::unpack_radii(ov.primitives[0].corner_radii),
+            [4.0; 4]
+        );
+
+        let acrylic = chrome.resolve(crate::SurfaceContext::default());
+        assert!(acrylic.backdrop.is_some());
+        assert_eq!(acrylic.primitives.len(), 2);
+
+        let flat = chrome.resolve(crate::SurfaceContext {
+            style: crate::SurfaceStyle::Flat,
+            ..crate::SurfaceContext::default()
+        });
+        assert!(flat.backdrop.is_none());
+        assert_eq!(flat.primitives.len(), 1);
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
     }
 }

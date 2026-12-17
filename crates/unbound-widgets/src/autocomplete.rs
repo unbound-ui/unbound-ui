@@ -11,7 +11,7 @@ use unbound_theme::Token;
 
 use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, PointerPhase, WidgetOutput};
+use crate::{ControlState, OverlayElevationTier, OverlaySurface, PointerPhase, SurfaceChrome, WidgetOutput};
 
 /// 单条自动补全匹配结果（含综合得分与 UTF-8 字符高亮区间）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,8 +228,8 @@ pub fn emit_autocomplete_with_suggestions(
     label_glyphs: &[GlyphQuad],
     suggestion_glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(3 + label_glyphs.len() + suggestion_glyphs.len());
-    let mut payloads = Vec::with_capacity(label_glyphs.len() + suggestion_glyphs.len());
+    let mut primitives = Vec::with_capacity(3 + label_glyphs.len());
+    let mut payloads = Vec::with_capacity(label_glyphs.len());
 
     let hovered = state.phase == PointerPhase::Hovered;
     // WinUI AutoSuggestBox 沿用 TextBox 模板：MinHeight = TextControlThemeMinHeight = 32，
@@ -333,16 +333,17 @@ pub fn emit_autocomplete_with_suggestions(
                 desc.rect.width(),
                 count as f32 * row_h + 8.0,
             );
-            out.primitives.push(outlined(
-                popup_r,
-                // AutoSuggestBoxSuggestionsList 使用 OverlayCornerRadius = 8。
-                8.0,
-                Token::OVERLAY_BG,
-                Token::CARD_BORDER,
-                1.0,
-                6.0,
-                desc.z + 4,
-            ));
+            let overlay_key = node ^ 0x4143_4F56_0001;
+            // AutoSuggestBoxSuggestionsList 使用 OverlayCornerRadius = 8 与 Menu 阴影阶梯。
+            let chrome = SurfaceChrome::overlay(popup_r, 0)
+                .with_node(overlay_key)
+                .with_radius(8.0)
+                .with_elevation(OverlayElevationTier::Menu);
+            let mut overlay = OverlaySurface::menu(overlay_key, popup_r).with_surface_chrome(chrome);
+            overlay.hits.push(
+                HitRegion::new(overlay_key, CONTROL_LAYER, 0, popup_r)
+                    .with_cursor(CursorKind::Default),
+            );
             for (idx, label) in desc.suggestions.iter().take(count).enumerate() {
                 let row_r = Rect::new(
                     popup_r.origin.x + 4.0,
@@ -356,14 +357,14 @@ pub fn emit_autocomplete_with_suggestions(
                     // ListViewItem 的静息底色是透明，让浮层底色透出来。
                     Token::NONE
                 };
-                out.primitives
+                overlay
+                    .primitives
                     // ListViewItem 圆角 = ControlCornerRadius = 4。
-                    .push(surface(row_r, 4.0, row_fill, desc.z + 5));
+                    .push(surface(row_r, 4.0, row_fill, 1));
                 let key = autocomplete_option_node(node, idx);
-                out.with_sub_control(
+                overlay.with_sub_control(
                     key,
-                    HitRegion::new(key, CONTROL_LAYER, u32::from(desc.z) + 5, row_r)
-                        .with_cursor(CursorKind::Pointer),
+                    HitRegion::new(key, CONTROL_LAYER, 1, row_r).with_cursor(CursorKind::Pointer),
                     A11yNode::new(Role::ListItem, label.clone(), row_r).clickable(),
                     true,
                 );
@@ -372,11 +373,12 @@ pub fn emit_autocomplete_with_suggestions(
                 glyphs(
                     suggestion_glyphs,
                     Token::TEXT_PRIMARY,
-                    desc.z + 6,
-                    &mut out.primitives,
-                    &mut out.payloads,
+                    2,
+                    &mut overlay.primitives,
+                    &mut overlay.payloads,
                 );
             }
+            out.overlays.push(overlay);
         }
     }
 
@@ -421,5 +423,66 @@ mod tests {
         );
         assert_eq!(sp_hits.len(), 1);
         assert_eq!(sp_hits[0].text, "材质球"); // lang-ok: pinyin/shuangpin matching sample
+    }
+
+    #[test]
+    fn suggestions_popup_routes_through_overlay_surface_with_menu_chrome() {
+        let desc = AutoCompleteDesc::new(Rect::new(20.0, 20.0, 240.0, 32.0), "un", 2)
+            .with_suggestions(vec!["Unbound".to_owned(), "Unity".to_owned()], true);
+        let out = emit_autocomplete_with_suggestions(
+            42,
+            &desc,
+            ControlState::default(),
+            Some(0),
+            &[],
+            &[],
+        );
+
+        assert_eq!(out.overlays.len(), 1);
+        let ov = &out.overlays[0];
+        let chrome = ov
+            .surface_chrome
+            .expect("AutoSuggestBox popup must attach SurfaceChrome::overlay");
+        assert_eq!(chrome.role, crate::SurfaceRole::Overlay);
+        assert_eq!(chrome.corner_radii, [8.0; 4]);
+        assert_eq!(
+            chrome.elevation_shadow,
+            OverlayElevationTier::Menu.shadow_radius()
+        );
+        assert_eq!(ov.primitives.len(), 2);
+        assert_eq!(
+            crate::f16::unpack_radii(ov.primitives[0].corner_radii),
+            [4.0; 4]
+        );
+
+        // 验证四档 SurfaceStyle 解析与顶部微高光响应。
+        let acrylic = chrome.resolve(crate::SurfaceContext::default());
+        assert!(acrylic.backdrop.is_some());
+        assert_eq!(acrylic.primitives.len(), 2);
+        assert_ne!(acrylic.primitives[0].shadow_blur, 0);
+
+        let translucent = chrome.resolve(crate::SurfaceContext {
+            style: crate::SurfaceStyle::Translucent,
+            ..crate::SurfaceContext::default()
+        });
+        assert!(translucent.backdrop.is_none());
+        assert_eq!(translucent.primitives.len(), 2);
+        assert_ne!(translucent.primitives[0].shadow_blur, 0);
+
+        let solid = chrome.resolve(crate::SurfaceContext {
+            style: crate::SurfaceStyle::Solid,
+            ..crate::SurfaceContext::default()
+        });
+        assert!(solid.backdrop.is_none());
+        assert_eq!(solid.primitives.len(), 1);
+        assert_ne!(solid.primitives[0].shadow_blur, 0);
+
+        let flat = chrome.resolve(crate::SurfaceContext {
+            style: crate::SurfaceStyle::Flat,
+            ..crate::SurfaceContext::default()
+        });
+        assert!(flat.backdrop.is_none());
+        assert_eq!(flat.primitives.len(), 1);
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
     }
 }

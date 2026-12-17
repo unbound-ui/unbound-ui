@@ -594,3 +594,247 @@ fn modal_size_preset_width_presets_and_adaptive_height_contract() {
     assert!((full_rect.width() - TALL_VIEWPORT.width() * 0.92).abs() < 1.0);
     assert!((full_rect.height() - TALL_VIEWPORT.height() * 0.90).abs() < 1.0);
 }
+
+fn assert_overlay_four_style_contract(
+    chrome: unbound_widgets::SurfaceChrome,
+    expected_tier: unbound_widgets::OverlayElevationTier,
+    label: &str,
+) {
+    assert_eq!(
+        chrome.role,
+        unbound_widgets::SurfaceRole::Overlay,
+        "{label}: chrome role must be Overlay"
+    );
+    assert_eq!(
+        chrome.corner_radii, [8.0; 4],
+        "{label}: outer overlay radius must lock to 8dp"
+    );
+    assert_eq!(
+        chrome.elevation_shadow,
+        expected_tier.shadow_radius(),
+        "{label}: elevation shadow must match {expected_tier:?}"
+    );
+
+    let acrylic = chrome.resolve(unbound_widgets::SurfaceContext::default());
+    assert!(
+        acrylic.backdrop.is_some(),
+        "{label}: Acrylic style must emit backdrop request"
+    );
+    assert_eq!(
+        acrylic.primitives.len(),
+        2,
+        "{label}: Acrylic style must emit base + 1px top highlight"
+    );
+    assert_ne!(
+        acrylic.primitives[0].shadow_blur, 0,
+        "{label}: Acrylic style must keep elevation shadow"
+    );
+
+    let translucent = chrome.resolve(unbound_widgets::SurfaceContext {
+        style: unbound_widgets::SurfaceStyle::Translucent,
+        ..unbound_widgets::SurfaceContext::default()
+    });
+    assert!(
+        translucent.backdrop.is_none(),
+        "{label}: Translucent style must not emit blur backdrop"
+    );
+    assert_eq!(
+        translucent.primitives.len(),
+        2,
+        "{label}: Translucent style must keep 1px top highlight"
+    );
+    assert_ne!(
+        translucent.primitives[0].shadow_blur, 0,
+        "{label}: Translucent style must keep elevation shadow"
+    );
+
+    let solid = chrome.resolve(unbound_widgets::SurfaceContext {
+        style: unbound_widgets::SurfaceStyle::Solid,
+        ..unbound_widgets::SurfaceContext::default()
+    });
+    assert!(
+        solid.backdrop.is_none(),
+        "{label}: Solid style must not emit backdrop"
+    );
+    assert_eq!(
+        solid.primitives.len(),
+        1,
+        "{label}: Solid style must not emit top highlight"
+    );
+    assert_ne!(
+        solid.primitives[0].shadow_blur, 0,
+        "{label}: Solid style must keep elevation shadow"
+    );
+
+    let flat = chrome.resolve(unbound_widgets::SurfaceContext {
+        style: unbound_widgets::SurfaceStyle::Flat,
+        ..unbound_widgets::SurfaceContext::default()
+    });
+    assert!(
+        flat.backdrop.is_none(),
+        "{label}: Flat style must not emit backdrop"
+    );
+    assert_eq!(
+        flat.primitives.len(),
+        1,
+        "{label}: Flat style must not emit top highlight"
+    );
+    assert_eq!(
+        flat.primitives[0].shadow_blur, 0,
+        "{label}: Flat style must zero elevation shadow"
+    );
+}
+
+#[test]
+fn date_picker_family_and_input_overflow_surface_chrome_contract() {
+    use unbound_widgets::autocomplete::{AutoCompleteDesc, emit_autocomplete_with_suggestions};
+    use unbound_widgets::calendar_date_picker::{
+        CalendarDatePickerState, emit_calendar_date_picker,
+    };
+    use unbound_widgets::date_picker::{
+        CalendarSelectionMode, CalendarState, DatePickerDesc, NaiveDate, emit_calendar,
+    };
+    use unbound_widgets::date_picker_wheel::{
+        DatePickerWheelDesc, DatePickerWheelState, emit_date_picker_wheel,
+    };
+    use unbound_widgets::date_range_picker::{DateRangePickerDesc, emit_date_range_picker};
+    use unbound_widgets::preset_number_input::{
+        NumberPreset, PresetNumberInputDesc, emit_preset_number_popup,
+    };
+    use unbound_widgets::OverlayElevationTier;
+
+    // 1. AutoSuggestBox 建议下拉（OverlaySurface + Menu 阴影阶梯）。
+    let ac_desc = AutoCompleteDesc::new(Rect::new(20.0, 20.0, 240.0, 32.0), "un", 2)
+        .with_suggestions(vec!["Unbound".to_owned(), "Unity".to_owned()], true);
+    let ac_out =
+        emit_autocomplete_with_suggestions(1, &ac_desc, ControlState::default(), Some(0), &[], &[]);
+    assert_eq!(ac_out.overlays.len(), 1);
+    assert_overlay_four_style_contract(
+        ac_out.overlays[0]
+            .surface_chrome
+            .expect("AutoSuggestBox overlay chrome"),
+        OverlayElevationTier::Menu,
+        "AutoSuggestBox",
+    );
+
+    // 2. CalendarDatePicker 展开面板（OverlaySurface + Flyout 阴影阶梯）。
+    let cdp_desc = CalendarDatePickerDesc::new(Rect::new(20.0, 20.0, 220.0, 32.0))
+        .with_viewport(TALL_VIEWPORT);
+    let mut cdp_state = CalendarDatePickerState::new();
+    cdp_state.toggle();
+    let cdp_out =
+        emit_calendar_date_picker(2, &cdp_desc, &cdp_state, ControlState::default(), &mut []);
+    assert_eq!(cdp_out.overlays.len(), 1);
+    assert_overlay_four_style_contract(
+        cdp_out.overlays[0]
+            .surface_chrome
+            .expect("CalendarDatePicker overlay chrome"),
+        OverlayElevationTier::Flyout,
+        "CalendarDatePicker",
+    );
+
+    // 3. DatePicker 兼容日历面板（WidgetOutput::surfaces + Flyout 阴影阶梯）。
+    let dp_state = CalendarState::new(
+        NaiveDate::new(2024, 3, 15).expect("valid date"),
+        CalendarSelectionMode::Single,
+    );
+    let dp_out = emit_calendar(
+        3,
+        &DatePickerDesc::new(Rect::new(20.0, 20.0, 280.0, 300.0)),
+        &dp_state,
+        ControlState::default(),
+        &mut [],
+    );
+    assert_eq!(dp_out.surfaces.len(), 1);
+    assert_overlay_four_style_contract(
+        dp_out.surfaces[0],
+        OverlayElevationTier::Flyout,
+        "DatePicker",
+    );
+
+    // 4. DatePickerWheel 展开滚轮面板（WidgetOutput::surfaces + Flyout 阴影阶梯）。
+    let dpw_desc = DatePickerWheelDesc::new(Rect::new(20.0, 20.0, 240.0, 32.0));
+    let mut dpw_state = DatePickerWheelState::new(2024, 3, 15);
+    dpw_state.open = true;
+    let dpw_out =
+        emit_date_picker_wheel(4, &dpw_desc, &dpw_state, ControlState::default(), &mut []);
+    assert_eq!(dpw_out.surfaces.len(), 1);
+    assert_overlay_four_style_contract(
+        dpw_out.surfaces[0],
+        OverlayElevationTier::Flyout,
+        "DatePickerWheel",
+    );
+
+    // 5. DateRangePicker 双面板浮层（WidgetOutput::surfaces + Flyout 阴影阶梯）。
+    let drp_desc = DateRangePickerDesc::new(Rect::new(20.0, 20.0, 320.0, 220.0), None);
+    let drp_out = emit_date_range_picker(5, &drp_desc, ControlState::default(), &[]);
+    assert_eq!(drp_out.surfaces.len(), 1);
+    assert_overlay_four_style_contract(
+        drp_out.surfaces[0],
+        OverlayElevationTier::Flyout,
+        "DateRangePicker",
+    );
+
+    // 6. PresetNumberInput 预设下拉菜单（OverlaySurface + Menu 阴影阶梯）。
+    let pni_desc = PresetNumberInputDesc::new(
+        Rect::new(20.0, 20.0, 180.0, 32.0),
+        0.0,
+        240.0,
+        vec![
+            NumberPreset::new("60 FPS", 60.0),
+            NumberPreset::new("120 FPS", 120.0),
+        ],
+    );
+    let pni_out =
+        emit_preset_number_popup(6, &pni_desc, TALL_VIEWPORT, ControlState::default(), &[]);
+    assert_eq!(pni_out.overlays.len(), 1);
+    assert_overlay_four_style_contract(
+        pni_out.overlays[0]
+            .surface_chrome
+            .expect("PresetNumberInput overlay chrome"),
+        OverlayElevationTier::Menu,
+        "PresetNumberInput",
+    );
+
+    // 7. ShortcutBar 溢出抽屉（OverlaySurface + Menu 阴影阶梯）。
+    let sb_entries: Vec<ShortcutEntry> = (0..6)
+        .map(|i| ShortcutEntry::new(format!("act.{i}"), format!("Action {i}"), "Ctrl+K"))
+        .collect();
+    let sb_desc = ShortcutBarDesc::new(Rect::new(0.0, 1044.0, 220.0, 36.0), sb_entries)
+        .with_viewport(TALL_VIEWPORT);
+    let sb_state = ShortcutBarState {
+        overflow_open: true,
+        ..ShortcutBarState::default()
+    };
+    let sb_out =
+        emit_shortcut_bar_with_state(7, &sb_desc, ControlState::default(), &sb_state, None);
+    assert_eq!(sb_out.overlays.len(), 1);
+    assert_overlay_four_style_contract(
+        sb_out.overlays[0]
+            .surface_chrome
+            .expect("ShortcutBar overflow overlay chrome"),
+        OverlayElevationTier::Menu,
+        "ShortcutBar",
+    );
+
+    // 8. Toolbar 溢出菜单（OverlaySurface + Menu 阴影阶梯）。
+    let tb_items: Vec<ToolbarItem> = (0..8)
+        .map(|i| ToolbarItem::button(i as u64 + 1, format!("Tool {i}")))
+        .collect();
+    let tb_desc =
+        ToolbarDesc::new(Rect::new(20.0, 16.0, 160.0, 40.0), tb_items).with_viewport(TALL_VIEWPORT);
+    let tb_layout = tb_desc.layout();
+    let tb_state = ToolbarState {
+        overflow_open: true,
+        ..ToolbarState::new()
+    };
+    let tb_out = emit_toolbar_overflow_menu(&tb_desc, &tb_layout, &tb_state, ToolbarTokens::standard());
+    assert_eq!(tb_out.overlays.len(), 1);
+    assert_overlay_four_style_contract(
+        tb_out.overlays[0]
+            .surface_chrome
+            .expect("Toolbar overflow overlay chrome"),
+        OverlayElevationTier::Menu,
+        "Toolbar",
+    );
+}

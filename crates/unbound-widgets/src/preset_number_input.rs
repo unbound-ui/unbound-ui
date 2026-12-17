@@ -18,7 +18,7 @@ use crate::overlay::{
 };
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, PointerPhase, WidgetOutput};
+use crate::{ControlState, OverlayElevationTier, PointerPhase, SurfaceChrome, WidgetOutput};
 
 /// 单个数值预设档位。
 #[derive(Clone, Debug, PartialEq)]
@@ -581,16 +581,11 @@ pub fn emit_preset_number_popup(
     label_glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
     let popup_r = desc.popup_rect(viewport);
-    let mut overlay = crate::OverlaySurface::menu(node, popup_r);
-    overlay.primitives.push(outlined(
-        popup_r,
-        8.0,
-        Token::OVERLAY_BG,
-        Token::CARD_BORDER,
-        1.0,
-        12.0,
-        0,
-    ));
+    let chrome = SurfaceChrome::overlay(popup_r, 0)
+        .with_node(node)
+        .with_radius(8.0)
+        .with_elevation(OverlayElevationTier::Menu);
+    let mut overlay = crate::OverlaySurface::menu(node, popup_r).with_surface_chrome(chrome);
     if !state.disabled {
         overlay
             .hits
@@ -753,5 +748,42 @@ mod tests {
         frame.close();
         frame.close();
         assert!(Harness::assert_clean(&frame.build()).is_clean());
+    }
+
+    #[test]
+    fn preset_number_popup_uses_surface_chrome_menu_elevation_and_8dp_4dp_radii() {
+        let rect = Rect::new(20.0, 20.0, 200.0, 32.0);
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let desc = PresetNumberInputDesc::new(rect, 10.0, 240.0, sample_presets())
+            .with_popup_state(true, Some(1));
+        let out = emit_preset_number_popup(501, &desc, viewport, ControlState::default(), &[]);
+        assert_eq!(out.overlays.len(), 1);
+        let ov = &out.overlays[0];
+        let chrome = ov
+            .surface_chrome
+            .expect("PresetNumberInput popup must attach SurfaceChrome::overlay");
+        assert_eq!(chrome.role, crate::SurfaceRole::Overlay);
+        assert_eq!(chrome.corner_radii, [8.0; 4]);
+        assert_eq!(
+            chrome.elevation_shadow,
+            OverlayElevationTier::Menu.shadow_radius()
+        );
+        assert!(!ov.primitives.is_empty());
+        assert_eq!(
+            crate::f16::unpack_radii(ov.primitives[0].corner_radii),
+            [4.0; 4]
+        );
+
+        let acrylic = chrome.resolve(crate::SurfaceContext::default());
+        assert!(acrylic.backdrop.is_some());
+        assert_eq!(acrylic.primitives.len(), 2);
+
+        let flat = chrome.resolve(crate::SurfaceContext {
+            style: crate::SurfaceStyle::Flat,
+            ..crate::SurfaceContext::default()
+        });
+        assert!(flat.backdrop.is_none());
+        assert_eq!(flat.primitives.len(), 1);
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
     }
 }
