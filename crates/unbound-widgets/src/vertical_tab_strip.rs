@@ -20,13 +20,13 @@ use unbound_theme::Token;
 
 use crate::button::{BUTTON_LAYER, ButtonVariant};
 use crate::icon_renderer::IconDrawCommand;
-use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::primitive::{
     curve_stroke, glyphs_colored, glyphs_with_opacity, instance, outlined, surface,
 };
 use crate::scroll::{PersistKey, ScrollPersistence, ScrollableArea};
 use crate::shell::{WidgetIcon, icon_badge_rect, push_widget_icon_command_with_opacity};
 use crate::shell::{icon_motion_action, icon_motion_m1_dense};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::tab_strip_actions::{
     TAB_STRIP_ACTION_BUTTON_WIDTH, TAB_STRIP_ACTION_DIVIDER_GAP, TAB_STRIP_ACTION_DIVIDER_H,
     TAB_STRIP_ACTION_DIVIDER_W, TAB_STRIP_ACTION_GAP, TAB_STRIP_ACTION_RADIUS, TabStripAction,
@@ -2427,7 +2427,12 @@ mod tests {
         let chrome = overlay
             .surface_chrome
             .expect("hover flyout must attach SurfaceChrome::overlay");
-        assert!(chrome.resolve(crate::SurfaceContext::default()).backdrop.is_some());
+        assert!(
+            chrome
+                .resolve(crate::SurfaceContext::default())
+                .backdrop
+                .is_some()
+        );
         // 未固定悬停浮层右上角必须渲染 `Pin` 矢量图钉图标。
         assert!(
             overlay
@@ -3096,7 +3101,8 @@ mod tests {
     }
 
     #[test]
-    fn hover_flyout_surface_chrome_responds_to_four_surface_states_and_pinned_tile_is_non_overlay() {
+    fn hover_flyout_surface_chrome_responds_to_four_surface_states_and_pinned_tile_is_non_overlay()
+    {
         use crate::SceneCollector;
         use crate::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
         use unbound_theme::ThemeKind;

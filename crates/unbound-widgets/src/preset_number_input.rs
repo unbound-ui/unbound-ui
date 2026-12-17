@@ -165,7 +165,12 @@ impl PresetNumberInputState {
     /// 响应基础键盘导航按键：
     /// - 菜单打开时：`ArrowDown`/`ArrowUp` 循环高亮预设，`Enter` 选中高亮预设，`Escape` 关闭菜单；
     /// - 菜单关闭时：`ArrowUp`/`ArrowDown` 复用 `NumberInputState::step_by` 微调数值。
-    pub fn handle_named_key(&mut self, key: &str, _alt: bool, desc: &PresetNumberInputDesc) -> bool {
+    pub fn handle_named_key(
+        &mut self,
+        key: &str,
+        _alt: bool,
+        desc: &PresetNumberInputDesc,
+    ) -> bool {
         if self.popup_open {
             let len = desc.presets.len();
             if len == 0 {
@@ -449,7 +454,6 @@ pub fn emit_preset_number_input(
         }
     }
 
-
     if !text_glyphs.is_empty() {
         let text_tok = if state.disabled {
             Token::TEXT_DISABLED
@@ -673,7 +677,9 @@ mod tests {
 
         // DROPDOWN_OPEN 打开菜单并同步到 OverlayStack。
         assert!(st.handle_command(
-            &unbound_input::CommandId::new(unbound_input::commands::builtin_commands::DROPDOWN_OPEN),
+            &unbound_input::CommandId::new(
+                unbound_input::commands::builtin_commands::DROPDOWN_OPEN
+            ),
             &desc,
         ));
         assert!(st.popup_open);

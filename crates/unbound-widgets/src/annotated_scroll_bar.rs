@@ -214,8 +214,8 @@ pub fn emit_annotated_scroll_bar(
         &mut primitives,
         &mut payloads,
     );
-    let focus_visual = (control.focus_visible && !disabled)
-        .then(|| crate::FocusVisualSpec::standard(rect, 4.0));
+    let focus_visual =
+        (control.focus_visible && !disabled).then(|| crate::FocusVisualSpec::standard(rect, 4.0));
 
     WidgetOutput {
         primitives,

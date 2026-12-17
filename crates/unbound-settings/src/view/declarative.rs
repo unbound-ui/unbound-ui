@@ -19,7 +19,7 @@ use unbound_settings_core::{
     SettingsStore, default_builtin_schema, json_values_equivalent,
 };
 use unbound_text::TextStyle;
-use unbound_theme::{Token, typography};
+use unbound_theme::{CornerRole, Token, typography};
 use unbound_widgets::{
     BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, PathPickerDesc, PathPickerMode,
     SelectDesc, SliderDesc, SwitchDesc, TextInputDesc,
@@ -333,11 +333,11 @@ fn render_declarative_control_with_indicators(
 
     row_end(right, wrap_key, 8.0, |row| {
         if is_modified {
-            // 克制的非默认状态指示圆点（6×6px，消费 Token::ACCENT）。
+            // 克制的非默认状态指示圆点（6×6px，消费 Token::ACCENT，语义 Pill 全圆）。
             let mut dot = RawNodeDesc::container()
                 .width(Dim::px(6.0))
                 .height(Dim::px(6.0))
-                .radius(3.0)
+                .radius(CornerRole::Pill.base_radius())
                 .fill_token(u32::from(Token::ACCENT.raw()));
             dot.flex_shrink = 0.0;
             row.unscoped(|ui| {

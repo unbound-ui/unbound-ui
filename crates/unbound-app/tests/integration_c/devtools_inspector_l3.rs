@@ -235,7 +235,9 @@ fn inspector_floating_surface_coexists_with_escape_and_tooltips() {
         "inspector floating surface must register in OverlayManager"
     );
     assert!(
-        runtime.overlays().is_non_blocking_overlay(INSPECTOR_OVERLAY_KEY),
+        runtime
+            .overlays()
+            .is_non_blocking_overlay(INSPECTOR_OVERLAY_KEY),
         "inspector floating surface must be non-blocking FloatingChrome"
     );
     assert!(

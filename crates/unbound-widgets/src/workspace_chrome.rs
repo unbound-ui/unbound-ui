@@ -3961,7 +3961,8 @@ mod tests {
     }
 
     #[test]
-    fn color_group_editor_surface_chrome_responds_to_four_surface_states_and_inactive_tab_uses_surface() {
+    fn color_group_editor_surface_chrome_responds_to_four_surface_states_and_inactive_tab_uses_surface()
+     {
         use crate::SceneCollector;
         use crate::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
         use unbound_theme::ThemeKind;

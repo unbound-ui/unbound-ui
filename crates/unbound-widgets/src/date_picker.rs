@@ -18,7 +18,6 @@ use unbound_theme::Token;
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
-use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use crate::IconDrawCommand;
 use crate::shell::icon_motion_action;
 use crate::switch::CONTROL_LAYER;
@@ -26,6 +25,7 @@ use crate::{
     AlignX, AlignY, ControlState, OverlayElevationTier, SurfaceChrome, TextCtx, UiWidget,
     WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
 /// 日历显示的单元格总数（6 行 × 7 列）。
 pub const CALENDAR_CELLS: usize = 42;
@@ -1714,7 +1714,11 @@ pub fn emit_calendar_view(
             emit_glyphs(&quads, ink, z + 2, &mut out.primitives, &mut out.payloads);
         } else {
             let nav_src = IconSource::fluent(fallback_icon);
-            let nav_slot = if fallback_icon == FluentIcon::ChevronUp { 1 } else { 2 };
+            let nav_slot = if fallback_icon == FluentIcon::ChevronUp {
+                1
+            } else {
+                2
+            };
             let nav_key = if fallback_icon == FluentIcon::ChevronUp {
                 calendar_prev_node(node)
             } else {
@@ -2824,7 +2828,12 @@ mod tests {
             chrome.elevation_shadow,
             OverlayElevationTier::Flyout.shadow_radius()
         );
-        assert!(chrome.resolve(crate::SurfaceContext::default()).backdrop.is_some());
+        assert!(
+            chrome
+                .resolve(crate::SurfaceContext::default())
+                .backdrop
+                .is_some()
+        );
         assert_eq!(
             chrome
                 .resolve(crate::SurfaceContext {

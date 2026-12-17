@@ -21,11 +21,10 @@ use crate::ergonomics::{
     AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome,
 };
 use crate::overlay::{
-    ACRYLIC_OVERLAY_RADIUS, AcrylicPreset, Placement, TOOLTIP_VIEWPORT_MARGIN,
-    place_adaptive_popup,
+    ACRYLIC_OVERLAY_RADIUS, AcrylicPreset, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
 };
-use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::{ControlState, OverlaySurface, PointerPhase, WidgetOutput};
 
 const LAYER: u8 = 1;

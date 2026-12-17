@@ -24,8 +24,8 @@ use unbound_app::{
     PromptDescriptor, PromptSuppressionScope, collect_backdrops, notice_host_drawer_key,
     notice_host_drawer_scrim_key, notice_host_history_clear_key, notice_host_history_close_key,
     notice_host_history_item_key, notice_host_history_item_read_key,
-    notice_host_history_mark_all_key, notice_host_item_key,
-    notice_host_summary_key, notice_host_suppress_key, toast_host_item_key,
+    notice_host_history_mark_all_key, notice_host_item_key, notice_host_summary_key,
+    notice_host_suppress_key, toast_host_item_key,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, RectAnchor, Vec2};
@@ -681,7 +681,6 @@ fn legacy_toast_host_keeps_dismissing_entry_mounted_during_exit_animation() {
         "upgraded toast_host must keep dismissing toast mounted during exit spring animation"
     );
 }
-
 
 #[test]
 fn notice_host_history_drawer_close_button_uses_28px_transparent_close_icon() {

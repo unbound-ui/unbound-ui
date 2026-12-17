@@ -20,7 +20,9 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
-use crate::overlay::{FixedRowVirtualWindow, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
+use crate::overlay::{
+    FixedRowVirtualWindow, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
+};
 use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::reorder::{
     DragFinish, DropPlacement, LinearDropPosition, LinearOrderOverlay, LinearReconciledNode,
@@ -30,10 +32,13 @@ use crate::reorder::{
     sanitize_linear_overlay,
 };
 use crate::scroll::PersistKey;
-use unbound_anim::{EnterDelayToken, IconMotionOverride};
-use crate::shell::{WidgetIcon, icon_motion_action, push_widget_icon_command, push_widget_icon_command_with_motion, widget_icon_motion_action};
+use crate::shell::{
+    WidgetIcon, icon_motion_action, push_widget_icon_command, push_widget_icon_command_with_motion,
+    widget_icon_motion_action,
+};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
 /// 工具栏中按钮的默认宽度（高低同宽，正方形）。
 ///
@@ -1367,7 +1372,12 @@ impl ToolbarState {
         }
         for (key, rect) in &visible_main {
             let expanded = if rect.size.x < 8.0 {
-                Rect::new(rect.origin.x - 4.0, rect.origin.y, rect.size.x + 8.0, rect.size.y)
+                Rect::new(
+                    rect.origin.x - 4.0,
+                    rect.origin.y,
+                    rect.size.x + 8.0,
+                    rect.size.y,
+                )
             } else {
                 *rect
             };
@@ -1418,9 +1428,7 @@ impl ToolbarState {
         let mut overlay = self
             .reorder_overlay
             .as_ref()
-            .map(|ov| {
-                reconcile_linear(&key_strs, ov, MAX_USER_NODES_PER_CONTAINER).export_overlay
-            })
+            .map(|ov| reconcile_linear(&key_strs, ov, MAX_USER_NODES_PER_CONTAINER).export_overlay)
             .unwrap_or_else(|| {
                 LinearOrderOverlay::from_item_ids(main_keys.iter().map(|(_, k)| k.clone()))
             });
@@ -1482,9 +1490,7 @@ impl ToolbarState {
         let mut overlay = self
             .reorder_overlay
             .as_ref()
-            .map(|ov| {
-                reconcile_linear(&key_strs, ov, MAX_USER_NODES_PER_CONTAINER).export_overlay
-            })
+            .map(|ov| reconcile_linear(&key_strs, ov, MAX_USER_NODES_PER_CONTAINER).export_overlay)
             .unwrap_or_else(|| {
                 LinearOrderOverlay::from_item_ids(main_keys.iter().map(|(_, k)| k.clone()))
             });
@@ -1574,11 +1580,8 @@ pub const fn toolbar_focus_scope(node: u64) -> unbound_input::FocusScope {
     unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
         .with_navigation(unbound_input::TabNavigationMode::Once)
         .with_roving(
-            unbound_input::RovingPolicy::linear(
-                unbound_input::RovingOrientation::Horizontal,
-                true,
-            )
-            .with_activation(unbound_input::RovingActivation::ManualActivate),
+            unbound_input::RovingPolicy::linear(unbound_input::RovingOrientation::Horizontal, true)
+                .with_activation(unbound_input::RovingActivation::ManualActivate),
         )
 }
 
@@ -1620,10 +1623,7 @@ pub fn emit_toolbar(desc: &ToolbarDesc, tokens: ToolbarTokens) -> WidgetOutput {
 
 /// 输出工具栏主区拖拽 Preview 态的 `2px Token::PRIMARY` 垂直插入指示线（静态默认零图元）。
 #[must_use]
-pub fn render_toolbar_reorder_indicator(
-    desc: &ToolbarDesc,
-    state: &ToolbarState,
-) -> WidgetOutput {
+pub fn render_toolbar_reorder_indicator(desc: &ToolbarDesc, state: &ToolbarState) -> WidgetOutput {
     if !desc.allow_reorder || !state.is_reordering() {
         return WidgetOutput::default();
     }
@@ -1804,8 +1804,8 @@ pub fn emit_toolbar_item(
                 &mut primitives,
                 &mut payloads,
             );
-            let focus_visual = (control.focus_visible)
-                .then(|| crate::FocusVisualSpec::standard(rect, 4.0));
+            let focus_visual =
+                (control.focus_visible).then(|| crate::FocusVisualSpec::standard(rect, 4.0));
 
             let hit = (!disabled).then(|| {
                 HitRegion::new(
@@ -1814,7 +1814,10 @@ pub fn emit_toolbar_item(
                     u32::from(desc.z.saturating_add(1)),
                     rect,
                 )
-                .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
+                .with_shape(Shape::Rounded {
+                    radii: [4.0; 4],
+                    corner_n: 2.0,
+                })
                 .with_cursor(CursorKind::Pointer)
             });
             let mut a11y = A11yNode::new(Role::Button, item.label.clone(), rect)
@@ -1887,7 +1890,10 @@ pub fn emit_toolbar_overflow(
     );
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z.saturating_add(1)), rect)
-            .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
+            .with_shape(Shape::Rounded {
+                radii: [4.0; 4],
+                corner_n: 2.0,
+            })
             .with_cursor(CursorKind::Pointer)
     });
     let mut out = WidgetOutput {
@@ -1964,21 +1970,16 @@ pub fn emit_toolbar_overflow_menu(
         let Some(item) = desc.items.get(entry.index) else {
             continue;
         };
-        let row_rect = vwin.row_rect_with_height(row_idx, (OVERFLOW_MENU_ROW_HEIGHT - 2.0).max(1.0));
+        let row_rect =
+            vwin.row_rect_with_height(row_idx, (OVERFLOW_MENU_ROW_HEIGHT - 2.0).max(1.0));
         if !vwin.is_row_visible(row_rect) {
             continue;
         }
         let on = item.kind == ToolbarItemKind::Toggle && state.is_on(item.id);
         let row_fill = if on { tokens.item_on } else { Token::NONE };
-        overlay.primitives.push(outlined(
-            row_rect,
-            4.0,
-            row_fill,
-            Token::NONE,
-            0.0,
-            0.0,
-            1,
-        ));
+        overlay
+            .primitives
+            .push(outlined(row_rect, 4.0, row_fill, Token::NONE, 0.0, 0.0, 1));
         if item.icon != WidgetIcon::None {
             let icon_size = 16.0_f32
                 .min(row_rect.width().max(0.0))
@@ -2004,7 +2005,10 @@ pub fn emit_toolbar_overflow_menu(
         overlay.with_sub_control(
             item.id,
             HitRegion::new(item.id, CONTROL_LAYER, 1, row_rect)
-                .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
+                .with_shape(Shape::Rounded {
+                    radii: [4.0; 4],
+                    corner_n: 2.0,
+                })
                 .with_cursor(CursorKind::Pointer),
             a11y,
             false,
@@ -2490,7 +2494,10 @@ mod tests {
                         );
                         assert_eq!(out.icons.len(), 1);
                         assert_eq!(out.icons[0].options.disabled, disabled);
-                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+                            &mut out,
+                            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+                        );
                         counts.push(out.primitives.len());
                     }
                 }
@@ -2681,7 +2688,10 @@ mod tests {
                 button: PointerButton::Left,
             },
         ));
-        assert_eq!(state.drain_events(), vec![ToolbarEvent::ItemClicked { id: 1 }]);
+        assert_eq!(
+            state.drain_events(),
+            vec![ToolbarEvent::ItemClicked { id: 1 }]
+        );
         assert!(!state.is_persisted_reorder_dirty());
 
         // 2. pinned_right 项不可拖拽重排，仅触发普通点击
@@ -2713,7 +2723,10 @@ mod tests {
                 button: PointerButton::Left,
             },
         ));
-        assert_eq!(state.drain_events(), vec![ToolbarEvent::ItemClicked { id: 99 }]);
+        assert_eq!(
+            state.drain_events(),
+            vec![ToolbarEvent::ItemClicked { id: 99 }]
+        );
         assert!(!state.is_persisted_reorder_dirty());
 
         // 3. pinned_right 项聚焦时键盘重排也豁免
@@ -2739,7 +2752,11 @@ mod tests {
         let layout = d.layout();
 
         // 静态未拖拽时插入指示线零图元
-        assert!(render_toolbar_reorder_indicator(&d, &state).primitives.is_empty());
+        assert!(
+            render_toolbar_reorder_indicator(&d, &state)
+                .primitives
+                .is_empty()
+        );
 
         // 拖拽主区按钮 New(0) 越过 Save(3) 后方
         let btn1 = layout.rects[0].expect("btn1");
@@ -2766,7 +2783,9 @@ mod tests {
 
         let indicator = render_toolbar_reorder_indicator(&d, &state);
         assert_eq!(indicator.primitives.len(), 1);
-        assert!((indicator.primitives[0].size[0] - REORDER_INSERTION_LINE_THICKNESS_DP).abs() < 0.01);
+        assert!(
+            (indicator.primitives[0].size[0] - REORDER_INSERTION_LINE_THICKNESS_DP).abs() < 0.01
+        );
         assert_eq!(
             indicator.primitives[0].fill_token_or_uv as u16,
             Token::PRIMARY.raw()

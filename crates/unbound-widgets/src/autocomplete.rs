@@ -11,7 +11,9 @@ use unbound_theme::Token;
 
 use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, OverlayElevationTier, OverlaySurface, PointerPhase, SurfaceChrome, WidgetOutput};
+use crate::{
+    ControlState, OverlayElevationTier, OverlaySurface, PointerPhase, SurfaceChrome, WidgetOutput,
+};
 
 /// 单条自动补全匹配结果（含综合得分与 UTF-8 字符高亮区间）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -273,7 +275,6 @@ pub fn emit_autocomplete_with_suggestions(
     }
     primitives.push(badge);
 
-
     if !label_glyphs.is_empty() {
         glyphs(
             label_glyphs,
@@ -339,7 +340,8 @@ pub fn emit_autocomplete_with_suggestions(
                 .with_node(overlay_key)
                 .with_radius(8.0)
                 .with_elevation(OverlayElevationTier::Menu);
-            let mut overlay = OverlaySurface::menu(overlay_key, popup_r).with_surface_chrome(chrome);
+            let mut overlay =
+                OverlaySurface::menu(overlay_key, popup_r).with_surface_chrome(chrome);
             overlay.hits.push(
                 HitRegion::new(overlay_key, CONTROL_LAYER, 0, popup_r)
                     .with_cursor(CursorKind::Default),

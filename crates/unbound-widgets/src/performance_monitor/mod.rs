@@ -23,11 +23,11 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::overlay::{ACRYLIC_OVERLAY_RADIUS, AcrylicPreset, BackdropRequest};
-use crate::surface_chrome::{
-    OverlayElevationTier, SurfaceChrome, SurfaceContext, SurfaceOverride, SurfaceStyle,
-};
 use crate::primitive::{
     curve_stroke, dashed_line_stroke, glyphs as emit_glyphs, outlined, polyline_stroke, surface,
+};
+use crate::surface_chrome::{
+    OverlayElevationTier, SurfaceChrome, SurfaceContext, SurfaceOverride, SurfaceStyle,
 };
 use crate::{ControlState, FocusEmit, PointerPhase, WidgetOutput};
 

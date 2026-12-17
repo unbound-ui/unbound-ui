@@ -3210,7 +3210,9 @@ mod tests {
         assert_eq!(INSPECTOR_Z, ZBand::TOP_MOST_MAX);
         assert_eq!(ZBand::classify(INSPECTOR_Z), ZBand::TopMost);
         assert_eq!(ZBand::classify(INSPECTOR_PANEL_Z_BASE), ZBand::TopMost);
-        assert!(INSPECTOR_Z < u16::MAX);
+        const {
+            assert!(INSPECTOR_Z < u16::MAX);
+        }
 
         let mut inspector = Inspector::new();
         inspector.set_enabled(true);

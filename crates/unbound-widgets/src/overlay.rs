@@ -557,8 +557,7 @@ pub const ACRYLIC_SURFACE_GLAZE_OPACITY: f32 = 0.08;
 pub const ACRYLIC_OVERLAY_RADIUS: f32 = 8.0;
 
 /// 应用内亚克力浮层标准海拔阴影半径（对齐 `OverlayElevationTier::Island` = `20.0dp`）。
-pub const ACRYLIC_OVERLAY_SHADOW: f32 =
-    unbound_theme::OverlayElevationTier::Island.shadow_radius();
+pub const ACRYLIC_OVERLAY_SHADOW: f32 = unbound_theme::OverlayElevationTier::Island.shadow_radius();
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BackdropRequest {
@@ -747,10 +746,7 @@ impl AnchoredFlyoutStyle {
 
     /// 设置浮层五档解析阴影海拔阶梯。
     #[must_use]
-    pub const fn with_elevation(
-        mut self,
-        elevation: unbound_theme::OverlayElevationTier,
-    ) -> Self {
+    pub const fn with_elevation(mut self, elevation: unbound_theme::OverlayElevationTier) -> Self {
         self.elevation = elevation;
         self
     }
@@ -799,14 +795,8 @@ impl AnchoredFlyoutFrame {
         placement: Placement,
         style: AnchoredFlyoutStyle,
     ) -> Self {
-        let placed = place_adaptive_popup(
-            anchor,
-            desired_size,
-            desired_size,
-            viewport,
-            placement,
-            0.0,
-        );
+        let placed =
+            place_adaptive_popup(anchor, desired_size, desired_size, viewport, placement, 0.0);
         Self::from_placed(placed, style)
     }
 
@@ -1211,7 +1201,10 @@ impl OverlayMotionKind {
     /// 该语义动效是否包含空间位移或缩放。
     #[must_use]
     pub const fn is_spatial(self) -> bool {
-        matches!(self, Self::PopupSlide | Self::ModalScale | Self::DrawerSlide)
+        matches!(
+            self,
+            Self::PopupSlide | Self::ModalScale | Self::DrawerSlide
+        )
     }
 
     /// 结合全局减弱动效偏好解析生效契约；开启 `reduced_motion` 时一律退化为零时长瞬切且禁用空间位移。
@@ -1264,7 +1257,9 @@ impl OverlayMotionKind {
 ///
 /// 归属同一 [`OverlayGroupId`] 的瞬态浮层在浮层栈中互斥，打开同组新浮层时可自动关闭同组旧浮层，
 /// 防止同区域瞬态弹层相互叠压。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub struct OverlayGroupId(pub u64);
 
 impl OverlayGroupId {
@@ -2855,10 +2850,7 @@ mod tests {
         let anchor = Rect::new(40.0, 680.0, 32.0, 28.0);
         let style = AnchoredFlyoutStyle::default();
         assert_eq!(style.padding, OverlayPaddingPreset::Compact);
-        assert_eq!(
-            style.elevation,
-            unbound_theme::OverlayElevationTier::Flyout
-        );
+        assert_eq!(style.elevation, unbound_theme::OverlayElevationTier::Flyout);
         assert_eq!(style.corner_radius(), ACRYLIC_OVERLAY_RADIUS);
         assert_eq!(style.shadow_radius(), 24.0);
         let frame = AnchoredFlyoutFrame::place(
@@ -3067,7 +3059,8 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_popup_horizontal_flips_to_opposite_side_for_full_width_when_preferred_lacks_space() {
+    fn adaptive_popup_horizontal_flips_to_opposite_side_for_full_width_when_preferred_lacks_space()
+    {
         let viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
         // 锚点靠近右缘，RightStart 右侧不足 320，左侧充裕，应翻转至 LeftStart 全宽展开。
         let anchor_near_right = Rect::new(1140.0, 140.0, 40.0, 32.0);
@@ -3931,7 +3924,10 @@ mod tests {
             assert!(!non_blocking.blocks_tooltips());
             assert!(!non_blocking.blocks_sibling_wheel());
             assert!(!non_blocking.escape_closes());
-            assert_eq!(OverlayLayerKind::from(non_blocking), OverlayLayerKind::Persistent);
+            assert_eq!(
+                OverlayLayerKind::from(non_blocking),
+                OverlayLayerKind::Persistent
+            );
         }
         assert!(!OverlayKind::FloatingChrome.light_dismiss());
         assert!(!OverlayKind::WindowOverlay.light_dismiss());
@@ -3950,7 +3946,10 @@ mod tests {
 
     #[test]
     fn overlay_padding_preset_maps_three_semantic_tiers() {
-        assert_eq!(OverlayPaddingPreset::default(), OverlayPaddingPreset::Comfortable);
+        assert_eq!(
+            OverlayPaddingPreset::default(),
+            OverlayPaddingPreset::Comfortable
+        );
         assert_eq!(OverlayPaddingPreset::None.to_edges(), Edges::ZERO);
         assert_eq!(OverlayPaddingPreset::Compact.to_edges(), Edges::all(4.0));
         assert_eq!(
@@ -4008,8 +4007,7 @@ mod tests {
 
         // 1. Tooltip (8dp): ToolTip
         let tip = crate::tooltip::TooltipDesc::labeled(anchor, vp, "Hint");
-        let (tip_out, _) =
-            crate::tooltip::emit_tooltip(1, 0, &tip, crate::ControlState::default());
+        let (tip_out, _) = crate::tooltip::emit_tooltip(1, 0, &tip, crate::ControlState::default());
         assert_eq!(
             tip_out.surfaces[0].elevation_shadow,
             OverlayElevationTier::Tooltip.shadow_radius()
@@ -4066,12 +4064,8 @@ mod tests {
         // 3. Island (20dp): CanvasToolbar / TaskHud / ScaleOsd / DragFeedbackHud
         let task_desc =
             crate::task_hud::TaskHudDesc::new(Rect::new(20.0, 20.0, 280.0, 72.0), Vec::new());
-        let task_out = crate::task_hud::emit_task_hud(
-            5,
-            &task_desc,
-            crate::ControlState::default(),
-            &[],
-        );
+        let task_out =
+            crate::task_hud::emit_task_hud(5, &task_desc, crate::ControlState::default(), &[]);
         assert_eq!(
             task_out.surfaces[0].elevation_shadow,
             OverlayElevationTier::Island.shadow_radius()
@@ -4080,12 +4074,8 @@ mod tests {
         let mut osd_desc = crate::scale_osd::ScaleOsdDesc::new(vp, 1.0);
         osd_desc.visible = true;
         osd_desc.opacity = 1.0;
-        let osd_out = crate::scale_osd::emit_scale_osd(
-            6,
-            &osd_desc,
-            crate::ControlState::default(),
-            &[],
-        );
+        let osd_out =
+            crate::scale_osd::emit_scale_osd(6, &osd_desc, crate::ControlState::default(), &[]);
         assert_eq!(
             osd_out.overlays[0]
                 .surface_chrome
@@ -4096,17 +4086,14 @@ mod tests {
 
         // 4. Flyout (24dp): Popover / Popconfirm / TeachingTip / Tour / CommandPalette / AnchoredFlyout
         let pop_desc = crate::popover::PopoverDesc::new(anchor, vp, Vec2::new(200.0, 100.0));
-        let pop_out =
-            crate::popover::emit_popover(7, 1, &pop_desc, crate::ControlState::default());
+        let pop_out = crate::popover::emit_popover(7, 1, &pop_desc, crate::ControlState::default());
         assert_eq!(
             pop_out.output.surfaces[0].elevation_shadow,
             OverlayElevationTier::Flyout.shadow_radius()
         );
 
-        let popconfirm_desc = crate::popconfirm::PopconfirmDesc::new(
-            Rect::new(40.0, 40.0, 240.0, 110.0),
-            "Delete?",
-        );
+        let popconfirm_desc =
+            crate::popconfirm::PopconfirmDesc::new(Rect::new(40.0, 40.0, 240.0, 110.0), "Delete?");
         let popconfirm_out = crate::popconfirm::emit_popconfirm(
             8,
             &popconfirm_desc,
@@ -4135,12 +4122,7 @@ mod tests {
         );
 
         let tour_desc = crate::tour::TourDesc::new(vp, anchor, "Step 1");
-        let tour_out = crate::tour::emit_tour(
-            10,
-            &tour_desc,
-            crate::ControlState::default(),
-            &[],
-        );
+        let tour_out = crate::tour::emit_tour(10, &tour_desc, crate::ControlState::default(), &[]);
         assert_eq!(
             tour_out.surfaces[0].elevation_shadow,
             OverlayElevationTier::Flyout.shadow_radius()
@@ -4167,7 +4149,10 @@ mod tests {
             unbound_input::ScopeId::from_raw(11),
             crate::ControlState::default(),
         );
-        assert_eq!(modal_out.output.surfaces[0].role, crate::SurfaceRole::Dialog);
+        assert_eq!(
+            modal_out.output.surfaces[0].role,
+            crate::SurfaceRole::Dialog
+        );
         assert_eq!(
             modal_out.output.surfaces[0].elevation_shadow,
             OverlayElevationTier::Modal.shadow_radius()

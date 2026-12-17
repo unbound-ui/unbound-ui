@@ -500,7 +500,9 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
     use unbound_gpu::data::PrimType;
     use unbound_theme::{SurfaceStyle, ThemeKind};
     use unbound_widgets::button::{ButtonDesc, emit_button};
-    use unbound_widgets::overlay::{ACRYLIC_OVERLAY_RADIUS, AcrylicPreset, acrylic_surface_primitives};
+    use unbound_widgets::overlay::{
+        ACRYLIC_OVERLAY_RADIUS, AcrylicPreset, acrylic_surface_primitives,
+    };
     use unbound_widgets::{
         AnnotatedScrollBarDesc, MediaTransportControlsDesc, MediaTransportControlsState,
         MinimapDesc, MinimapState, OverlayElevationTier, PerfStatusBarItemDesc,
@@ -534,12 +536,20 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
     );
     let perf_out = emit_performance_monitor(9101, &perf_desc, ControlState::default());
     assert_eq!(perf_out.surfaces.len(), 1);
-    assert_eq!(perf_out.surfaces[0].corner_radii, [ACRYLIC_OVERLAY_RADIUS; 4]);
+    assert_eq!(
+        perf_out.surfaces[0].corner_radii,
+        [ACRYLIC_OVERLAY_RADIUS; 4]
+    );
     assert_eq!(
         perf_out.surfaces[0].elevation_shadow,
         OverlayElevationTier::Island.shadow_radius()
     );
-    assert!(perf_out.primitives.iter().all(|p| p.prim_type() != PrimType::Shadow));
+    assert!(
+        perf_out
+            .primitives
+            .iter()
+            .all(|p| p.prim_type() != PrimType::Shadow)
+    );
 
     let mut perf_acrylic = SceneCollector::new(1);
     perf_acrylic.push(9101, perf_out.clone());
@@ -583,11 +593,13 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
     assert_eq!(status_collector.backdrops.len(), 1);
 
     // 3. AnnotatedScrollBar 悬停预览外框统一为 8.0dp 圆角 + SurfaceChrome::overlay。
-    let asb_desc =
-        AnnotatedScrollBarDesc::new(Rect::new(200.0, 40.0, 24.0, 240.0)).preview(0.5);
+    let asb_desc = AnnotatedScrollBarDesc::new(Rect::new(200.0, 40.0, 24.0, 240.0)).preview(0.5);
     let asb_out = emit_annotated_scroll_bar(9103, &asb_desc, ControlState::default(), &mut []);
     assert_eq!(asb_out.surfaces.len(), 1);
-    assert_eq!(asb_out.surfaces[0].corner_radii, [ACRYLIC_OVERLAY_RADIUS; 4]);
+    assert_eq!(
+        asb_out.surfaces[0].corner_radii,
+        [ACRYLIC_OVERLAY_RADIUS; 4]
+    );
     assert_eq!(
         asb_out.surfaces[0].elevation_shadow,
         OverlayElevationTier::Tooltip.shadow_radius()
@@ -599,13 +611,8 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
     mtc_state
         .progress
         .update_hover(240.0, mtc_desc.compute_layout().progress_bar);
-    let mtc_out = emit_media_transport_controls(
-        9104,
-        &mtc_desc,
-        &mtc_state,
-        ControlState::default(),
-        &[],
-    );
+    let mtc_out =
+        emit_media_transport_controls(9104, &mtc_desc, &mtc_state, ControlState::default(), &[]);
     assert_eq!(
         mtc_out.surfaces.len(),
         2,
@@ -625,11 +632,20 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
         OverlayElevationTier::Island.shadow_radius(),
     );
     assert!(!legacy_prims.is_empty());
-    assert!(legacy_prims.iter().all(|p| p.prim_type() != PrimType::Shadow));
+    assert!(
+        legacy_prims
+            .iter()
+            .all(|p| p.prim_type() != PrimType::Shadow)
+    );
 
     let btn_desc = ButtonDesc::label("Action").with_shadow(6.0);
     let btn_out = emit_button(9105, &btn_desc, ControlState::default(), &mut []);
-    assert!(btn_out.primitives.iter().all(|p| p.prim_type() != PrimType::Shadow));
+    assert!(
+        btn_out
+            .primitives
+            .iter()
+            .all(|p| p.prim_type() != PrimType::Shadow)
+    );
     assert!(btn_out.primitives.iter().any(|p| p.shadow_blur() > 0.0));
 
     let mm_desc = MinimapDesc::new(
@@ -637,9 +653,20 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
         Rect::new(0.0, 0.0, 1000.0, 1000.0),
         Rect::new(100.0, 100.0, 300.0, 200.0),
     );
-    let (mm_out, _) = emit_minimap(9106, &mm_desc, &[], &MinimapState::new(), ControlState::default());
+    let (mm_out, _) = emit_minimap(
+        9106,
+        &mm_desc,
+        &[],
+        &MinimapState::new(),
+        ControlState::default(),
+    );
     assert_eq!(mm_out.surfaces.len(), 1);
-    assert!(mm_out.primitives.iter().all(|p| p.prim_type() != PrimType::Shadow));
+    assert!(
+        mm_out
+            .primitives
+            .iter()
+            .all(|p| p.prim_type() != PrimType::Shadow)
+    );
     let mut mm_flat = SceneCollector::new(1);
     mm_flat.set_surface_context(flat_ctx);
     mm_flat.push(9106, mm_out);
@@ -650,7 +677,12 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
         .with_sample(Some(PixelSample::new(32, 64, [255, 128, 0, 255])));
     let pi_out = emit_pixel_inspector(9107, &pi_desc, ControlState::default());
     assert_eq!(pi_out.surfaces.len(), 1);
-    assert!(pi_out.primitives.iter().all(|p| p.prim_type() != PrimType::Shadow));
+    assert!(
+        pi_out
+            .primitives
+            .iter()
+            .all(|p| p.prim_type() != PrimType::Shadow)
+    );
     let mut pi_flat = SceneCollector::new(1);
     pi_flat.set_surface_context(flat_ctx);
     pi_flat.push(9107, pi_out);

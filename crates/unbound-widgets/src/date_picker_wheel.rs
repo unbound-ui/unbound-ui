@@ -313,11 +313,7 @@ impl DatePickerWheelDesc {
             }
             DatePickerColumnOrder::YearMonthDay => {
                 let (div0_x, div1_x) = self.year_month_day_dividers();
-                if index == 0 {
-                    div0_x
-                } else {
-                    div1_x
-                }
+                if index == 0 { div0_x } else { div1_x }
             }
         };
         Rect::new(x, trigger.origin.y + 1.0, 1.0, (visual_h - 2.0).max(0.0))
@@ -740,7 +736,10 @@ pub fn emit_date_picker_wheel(
         surfaces,
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(z), trigger)
-                .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
+                .with_shape(Shape::Rounded {
+                    radii: [4.0; 4],
+                    corner_n: 2.0,
+                })
                 .with_cursor(CursorKind::Pointer)
         }),
         a11y: Some(

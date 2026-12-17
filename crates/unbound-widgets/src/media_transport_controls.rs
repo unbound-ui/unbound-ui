@@ -1897,13 +1897,13 @@ pub fn emit_media_transport_controls(
                 },
                 desc.rect,
             )
-                .with_description(format!(
-                    "{}, {}, {}",
-                    if state.playing { "Playing" } else { "Paused" },
-                    state.progress.formatted_time(),
-                    state.formatted_playback_rate()
-                ))
-                .disabled(control.disabled),
+            .with_description(format!(
+                "{}, {}, {}",
+                if state.playing { "Playing" } else { "Paused" },
+                state.progress.formatted_time(),
+                state.formatted_playback_rate()
+            ))
+            .disabled(control.disabled),
         ),
         sub_a11y: smallvec::SmallVec::new(),
         focusable: !control.disabled,
@@ -2197,7 +2197,10 @@ pub fn emit_media_transport_controls(
 
     // 8. 焦点环与调用方塑形的文字字形（如时间读数与倍速文本）。
     if control.focus_visible && !control.disabled {
-        output.focus_visual = Some(crate::FocusVisualSpec::standard(desc.rect, TRANSPORT_RADIUS));
+        output.focus_visual = Some(crate::FocusVisualSpec::standard(
+            desc.rect,
+            TRANSPORT_RADIUS,
+        ));
     }
     if !text_glyphs.is_empty() {
         emit_glyphs(

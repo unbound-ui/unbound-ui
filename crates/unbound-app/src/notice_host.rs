@@ -1709,6 +1709,7 @@ impl ViewBuilder<'_> {
                     header_key,
                     RawNodeDesc::container()
                         .row()
+                        .align(unbound_abi::Align::Center)
                         .gap(8.0)
                         .width(Dim::percent(100.0)),
                     |header| {

@@ -866,11 +866,7 @@ fn test_overflow_menu_uses_official_overlay_manager_popup_zband_and_escape_dismi
     );
 
     // 2. 按下 Escape 由 OverlayManager 统一退栈并隐藏弹层。
-    let _ = runtime.dispatch(AppEvent::Key {
-        key: AppKey::Escape,
-        pressed: true,
-        modifiers: Modifiers::default(),
-    });
+    let _ = runtime.key(AppKey::Escape, true, Modifiers::default());
     let _ = runtime.frame(0.016);
     assert!(
         !runtime.overlays().stack().contains(popup_key),

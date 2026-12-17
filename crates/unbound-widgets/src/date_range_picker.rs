@@ -266,10 +266,11 @@ mod tests {
             chrome.elevation_shadow,
             OverlayElevationTier::Flyout.shadow_radius()
         );
-        assert!(out
-            .primitives
-            .iter()
-            .all(|p| crate::f16::unpack_radii(p.corner_radii) == [4.0; 4]));
+        assert!(
+            out.primitives
+                .iter()
+                .all(|p| crate::f16::unpack_radii(p.corner_radii) == [4.0; 4])
+        );
 
         let acrylic = chrome.resolve(crate::SurfaceContext::default());
         assert!(acrylic.backdrop.is_some());

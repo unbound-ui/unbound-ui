@@ -29524,6 +29524,7 @@ impl<A: Application> AppRuntime<A> {
 
         let vp_w = viewport.x.max(1.0);
         let vp_h = viewport.y.max(1.0);
+        let z_saved = core::mem::replace(&mut view.z_base, DRAG_PROXY_Z_BASE);
         view.scope(DRAG_PROXY_ROOT_KEY, |ui| {
             let has_preview = content.preview_snapshot.is_some()
                 || content.preview_texture_slot.is_some()
@@ -29547,15 +29548,10 @@ impl<A: Application> AppRuntime<A> {
                     inner.add_with_layout(
                         DRAG_PROXY_WIDGET_KEY,
                         hud_desc,
-                        unbound_widgets::DragFeedbackHudWidget::new(
-                            content.hud_spec,
-                            DRAG_PROXY_Z_BASE,
-                        )
-                        .with_surface_override(
-                            unbound_widgets::SurfaceOverride::Style(
+                        unbound_widgets::DragFeedbackHudWidget::new(content.hud_spec, 0)
+                            .with_surface_override(unbound_widgets::SurfaceOverride::Style(
                                 unbound_widgets::SurfaceStyle::Translucent,
-                            ),
-                        ),
+                            )),
                     );
                 });
                 return;
@@ -29590,7 +29586,7 @@ impl<A: Application> AppRuntime<A> {
                     content.total_count,
                     &content.hud_spec,
                     &cfg,
-                    DRAG_PROXY_Z_BASE,
+                    0,
                 )
             });
 
@@ -29624,6 +29620,7 @@ impl<A: Application> AppRuntime<A> {
                     )),
             );
         });
+        view.z_base = z_saved;
     }
 
     /// Queues a command to close the cross-screen drag proxy ghost window.
@@ -46184,14 +46181,17 @@ mod tests {
             fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
                 let tasks = if *state {
                     vec![unbound_widgets::TaskActivityItem::new(
-                        unbound_widgets::TaskId(1),
+                        1u64,
                         "Indexing workspace",
                         0.45,
                     )]
                 } else {
                     Vec::new()
                 };
-                let _ = ui.task_hud(0x7A5C_0001, unbound_widgets::TaskHudDesc::new(Rect::ZERO, tasks));
+                let _ = ui.task_hud(
+                    0x7A5C_0001,
+                    unbound_widgets::TaskHudDesc::new(Rect::ZERO, tasks),
+                );
             }
         }
 
@@ -46319,9 +46319,7 @@ mod tests {
         let analytic_shadow_count = rt
             .host_primitives()
             .iter()
-            .filter(|p| {
-                p.prim_type() == unbound_gpu::PrimType::RoundedRect && p.shadow_blur != 0
-            })
+            .filter(|p| p.prim_type() == unbound_gpu::PrimType::RoundedRect && p.shadow_blur != 0)
             .count();
         assert_eq!(
             analytic_shadow_count, 2,

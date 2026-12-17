@@ -141,12 +141,7 @@ impl PixelInspectorDesc {
     #[must_use]
     pub fn formatted_readout(&self) -> String {
         match self.sample {
-            Some(s) => format!(
-                "{}  {}  A:{}",
-                s.coord_label(),
-                s.hex_rgb(),
-                s.rgba[3]
-            ),
+            Some(s) => format!("{}  {}  A:{}", s.coord_label(), s.hex_rgb(), s.rgba[3]),
             None => String::new(),
         }
     }

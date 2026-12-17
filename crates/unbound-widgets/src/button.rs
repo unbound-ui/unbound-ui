@@ -31,9 +31,12 @@ use unbound_theme::Token;
 use unbound_world::{NodeId, UiWorld};
 
 use crate::icon_renderer::IconDrawCommand;
-use unbound_anim::{EnterDelayToken, IconMotionOverride};
-use crate::shell::{WidgetIcon, icon_motion_state_morph, push_widget_icon_command_with_motion, widget_icon_motion_action};
+use crate::shell::{
+    WidgetIcon, icon_motion_state_morph, push_widget_icon_command_with_motion,
+    widget_icon_motion_action,
+};
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
 /// 按钮标签字体大小。字形预热必须使用相同字号，否则数字会被光栅化两次。
 pub const BUTTON_FONT_SIZE: f32 = 14.0;
@@ -1257,7 +1260,9 @@ fn widget_icon_at(
         selected,
         icon_motion,
     );
-    push_widget_icon_command_with_motion(icon, icon_rect, side, fg_token, disabled, z, motion, icons);
+    push_widget_icon_command_with_motion(
+        icon, icon_rect, side, fg_token, disabled, z, motion, icons,
+    );
 }
 
 /// 状态绘制使用的填充槽位。

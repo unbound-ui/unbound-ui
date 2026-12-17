@@ -22,16 +22,20 @@ use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, WidgetInputEvent};
 use crate::kbd::{KbdSize, KbdVariant};
-use crate::overlay::{FixedRowVirtualWindow, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
+use crate::overlay::{
+    FixedRowVirtualWindow, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
+};
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
-use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use crate::IconDrawCommand;
 use crate::shell::icon_motion_action;
 use crate::shortcut_hint::{ShortcutHintDesc, ShortcutHintLayout, emit_shortcut_hint};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, OverlayElevationTier, OverlaySurface, PointerPhase, SurfaceChrome, WidgetOutput};
+use crate::{
+    ControlState, OverlayElevationTier, OverlaySurface, PointerPhase, SurfaceChrome, WidgetOutput,
+};
+use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
 const LAYER: u8 = CONTROL_LAYER;
 
@@ -948,9 +952,9 @@ impl ShortcutBarState {
                         self.drawer_scroll_y,
                     );
                     vwin.visible_range().find(|&idx| {
-                        dl.rows
-                            .get(idx)
-                            .is_some_and(|row| !row.disabled && vwin.row_rect(idx).contains_point(*pos))
+                        dl.rows.get(idx).is_some_and(|row| {
+                            !row.disabled && vwin.row_rect(idx).contains_point(*pos)
+                        })
                     })
                 });
                 let changed = self.overflow_hovered != next_overflow_hover
@@ -1553,8 +1557,7 @@ fn build_overflow_drawer_overlay(
         .with_node(overlay_key)
         .with_radius(DRAWER_RADIUS)
         .with_elevation(OverlayElevationTier::Menu);
-    let mut overlay =
-        OverlaySurface::menu(overlay_key, dl.popup_rect).with_surface_chrome(chrome);
+    let mut overlay = OverlaySurface::menu(overlay_key, dl.popup_rect).with_surface_chrome(chrome);
     overlay.hits.push(
         HitRegion::new(overlay_key, PORTAL_LAYER, 0, dl.popup_rect)
             .with_cursor(CursorKind::Default),

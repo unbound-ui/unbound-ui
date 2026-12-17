@@ -687,6 +687,7 @@ fn assert_overlay_four_style_contract(
 
 #[test]
 fn date_picker_family_and_input_overflow_surface_chrome_contract() {
+    use unbound_widgets::OverlayElevationTier;
     use unbound_widgets::autocomplete::{AutoCompleteDesc, emit_autocomplete_with_suggestions};
     use unbound_widgets::calendar_date_picker::{
         CalendarDatePickerState, emit_calendar_date_picker,
@@ -701,7 +702,6 @@ fn date_picker_family_and_input_overflow_surface_chrome_contract() {
     use unbound_widgets::preset_number_input::{
         NumberPreset, PresetNumberInputDesc, emit_preset_number_popup,
     };
-    use unbound_widgets::OverlayElevationTier;
 
     // 1. AutoSuggestBox 建议下拉（OverlaySurface + Menu 阴影阶梯）。
     let ac_desc = AutoCompleteDesc::new(Rect::new(20.0, 20.0, 240.0, 32.0), "un", 2)
@@ -828,7 +828,8 @@ fn date_picker_family_and_input_overflow_surface_chrome_contract() {
         overflow_open: true,
         ..ToolbarState::new()
     };
-    let tb_out = emit_toolbar_overflow_menu(&tb_desc, &tb_layout, &tb_state, ToolbarTokens::standard());
+    let tb_out =
+        emit_toolbar_overflow_menu(&tb_desc, &tb_layout, &tb_state, ToolbarTokens::standard());
     assert_eq!(tb_out.overlays.len(), 1);
     assert_overlay_four_style_contract(
         tb_out.overlays[0]

@@ -14,8 +14,8 @@ use unbound_app::{
     Locale, ModalPlacement, ModalSizePreset, Modifiers, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
     PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY, PROMPT_ID_WINDOW_CLOSE, PromptDecisionError,
     PromptDecisionRegistry, PromptDecisionStore, PromptDescriptor, PromptDisplayPlacement,
-    PromptSuppressionScope, StandardAlertDialog, StandardModal, ViewBuilder, WindowCloseDialogKeys,
-    wrap_text_lines,
+    PromptSuppressionScope, ResizableSpec, ResizeEdges, ResizeHandle, StandardAlertDialog,
+    StandardModal, UiStateScope, ViewBuilder, WindowCloseDialogKeys, wrap_text_lines,
 };
 use unbound_gpu::data::PrimType;
 use unbound_input::PointerButton;
@@ -2723,7 +2723,6 @@ fn single_primary_cta_scope_covers_standard_modal_body_footer_and_actions() {
     );
 }
 
-
 #[test]
 fn resizable_standard_modal_handles_derive_z_within_modal_band() {
     const MODAL_KEY: u64 = 0x2034_0001;
@@ -2745,7 +2744,7 @@ fn resizable_standard_modal_handles_derive_z_within_modal_band() {
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            let modal = StandardModal::new(MODAL_KEY, ModalSizePreset::Medium)
+            let modal = StandardModal::new(MODAL_KEY, ModalSizePreset::Md)
                 .title("Resizable Modal")
                 .with_resizable(
                     ResizableSpec::new(UiStateScope::Ephemeral)
@@ -2762,11 +2761,10 @@ fn resizable_standard_modal_handles_derive_z_within_modal_band() {
 
     let se_handle_key = ResizeHandle::BottomRight.handle_node_key(MODAL_KEY);
     let handle_region = rt
-        .collector()
-        .regions
+        .router()
+        .regions()
         .iter()
         .find(|region| region.node == se_handle_key)
-        .copied()
         .expect("resizable StandardModal must register corner resize handle hit region");
     let handle_z = u16::try_from(handle_region.z).expect("resize handle z fits in u16");
     assert_eq!(
