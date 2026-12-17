@@ -1,6 +1,6 @@
 ---
 id: 2026-12-16-light-theme-ux-and-flip-defaults
-kind: behavior
+kind: breaking
 crates:
   - unbound-anim
   - unbound-widgets

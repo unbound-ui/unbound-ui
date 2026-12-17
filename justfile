@@ -304,6 +304,16 @@ check-drag-guard-hygiene:
     @python3 scripts/check_drag_guard_hygiene.py --self-test
     @python3 scripts/check_drag_guard_hygiene.py
 
+# 校验单背景控件单图元描边防回退静态门禁（零编译门禁，PR #2109）
+check-single-primitive-stroke:
+    @python3 scripts/check_single_primitive_stroke.py --self-test
+    @python3 scripts/check_single_primitive_stroke.py
+
+# 校验技能文档与术语表中的 ADR 引用是否存在对应 ADR 文件（零编译门禁）
+check-adr-refs:
+    @python3 scripts/check_adr_refs.py --self-test
+    @python3 scripts/check_adr_refs.py
+
 # ---------------------------------------------------------------------------
 # Diff-scoped 增量静态检查（仅覆盖相对 origin/main 变动文件与受影响 crate）
 # ---------------------------------------------------------------------------
@@ -332,6 +342,14 @@ check-ui:
     @cargo check -p unbound-ui -p unbound-app -p unbound-settings --lib --tests --all-features
     @cargo check -p showcase --bin showcase
 
+# 跨 crate 反向依赖闭包增量测试（计算受改动影响的反向依赖闭包并执行 nextest + showcase 编译守卫）
+[windows]
+test-affected-closure *ARGS:
+    @python3 scripts/affected_closure.py --bque {{ARGS}}
+[unix]
+test-affected-closure *ARGS:
+    @python3 scripts/affected_closure.py {{ARGS}}
+
 # 仅对相对 origin/main 发生 Rust 源码或清单变动的 crate 执行 `cargo clippy --all-targets --all-features -- -D warnings`
 [windows]
 clippy-changed *ARGS:
@@ -354,6 +372,8 @@ gate-check:
     @just check-settings-i18n-and-layout-hygiene
     @just check-showcase-visual-hygiene
     @just check-drag-guard-hygiene
+    @just check-single-primitive-stroke
+    @just check-adr-refs
     @just check-inventory
 # ---------------------------------------------------------------------------
 # L4 Windows 真机双进程 UIPI 跨权限拖拽自动化验收（ADR-0052）

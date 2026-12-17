@@ -1546,6 +1546,7 @@ impl Inspector {
     /// 当检查器开启时，返回纳入官方非阻断悬浮面通道（`OverlayKind::FloatingChrome`）的浮层条目。
     ///
     /// 该条目不抢占焦点、不触发轻关闭、不消费默认 `Esc`，且绝不抑制宿主窗口托管 Tooltip。
+    /// 最终渲染 `ZBand` 由 `FloatingSurfaceDesc::with_z_band(ZBand::TopMost)` 在 `layout_pending/flyouts.rs` 中覆盖。
     #[must_use]
     pub fn overlay_entry(&self, viewport: Vec2) -> Option<OverlayEntry> {
         if !self.enabled {

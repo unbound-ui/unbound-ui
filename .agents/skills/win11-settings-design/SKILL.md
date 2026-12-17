@@ -67,7 +67,7 @@ description: >-
 
 顶层模块页、二级子页与全页搜索结果页共享内容区顶部唯一的极简冻结标题头容器（位于 `content_transition_host` 与滚动容器之外，仅含单行 `PAGE_TITLE` 大标题或「返回按钮 + 面包屑」），零副标题、零操作槽、零横幅、零预览卡，彻底消除滚动假底错觉。
 
-模块描述文字（`module_subtitle`）与全页搜索命中摘要紧随滚动区首部横幅位点之后渲染并随正文自然滚走；页尾动作区统一位于滚动容器底部，按 `SettingsPageFooterActionsConfig` 依次排布（`gap = 8px`，垂直居中，支持窄屏换行）：
+模块描述文字（`module_subtitle`）与全页搜索命中摘要紧随滚动区首部横幅位点之后渲染并随正文自然滚走；页尾动作区统一位于滚动容器底部，按 `SettingsPageFooterActionsConfig` 依次排布（具体徽章/按钮样式变体与排布以 `crates/unbound-settings/src/view/header.rs` 为唯一真相源）：
 
 | 槽位元素 | 默认显隐 | 启用条件与语义 |
 | --- | --- | --- |
@@ -81,14 +81,14 @@ description: >-
 
 位于滚动容器最顶部（紧接冻结标题头下方，随页面内容自然滚动，无待重启项或无内容时均零高度），依次承载内置 `SoftRestart` 三态提交栏与宿主 `SettingsExtensionSlot::PageTopBanner`（经 `SettingsPage::banner_block` / `alert` / `banner` 受控原语渲染），依据 `SettingsStore::requires_soft_restart()` 与 `SettingsViewState` 严格呈现三态：
 
-1. **`Pending`（待重启）**：存在未应用的 `SoftRestart` 变更时展示，包含受影响项计数摘要与三个标准按钮——主操作 **`Restart now`**（`Accent`）、次操作 **`Later`**（`Secondary`，转入 `Deferred`）、撤销操作 **`Revert`**（`Subtle`，回滚全部待重启项至变更前值）。
+1. **`Pending`（待重启）**：存在未应用的 `SoftRestart` 变更时展示，包含受影响项计数摘要与三个标准动作——主操作（立即重启）、次操作（推迟至 `Deferred`）、撤销操作（回滚全部待重启项至变更前值）；具体按钮文案与 `ButtonVariant` / `BadgeVariant` 变体以 `crates/unbound-settings/src/view/declarative.rs` 为唯一真相源。
 2. **`Deferred`（已推迟）**：用户点击 `Later` 后收敛为克制单行提示条，保留快速 **`Restart now`** 入口而不阻断浏览。
 3. **`Applied`（已应用）**：软重启/重加载完成后展示可关闭的轻量成功确认条，点击关闭即归零隐藏。
 
 ### 3. 未知字段首次告警弹窗与标准化二次确认弹窗
 
-- **未知字段首次告警弹窗（`SETTINGS_UNKNOWN_FIELDS_DIALOG_KEY`）**：当 `UnknownFieldsReport` 非空且尚未确认时弹出一次，列出未识别键名与保留说明（告知用户原字段将无损保留、不会被静默丢弃），仅提供中性确认按钮关闭。
-- **标准化二次确认弹窗（`SETTINGS_RESET_CONFIRM_DIALOG_KEY`）**：用于本页重置、全局重置等破坏性操作，必须同时满足四项硬规约：
+- **未知字段首次告警弹窗**（实现与键值真相源见 `crates/unbound-settings/src/view/overlays.rs` 与 `keys.rs`）：当 `UnknownFieldsReport` 非空且尚未确认时弹出一次，列出未识别键名与保留说明（告知用户原字段将无损保留、不会被静默丢弃），仅提供中性确认按钮关闭。
+- **标准化二次确认弹窗**（实现与键值真相源见 `crates/unbound-settings/src/view/overlays.rs` 与 `keys.rs`）：用于本页重置、全局重置等破坏性操作，必须同时满足四项硬规约：
   1. **不透明实体表面**：弹层容器填充实体背景令牌（严禁半透明透底导致正文文字穿透干扰阅读）；
   2. **禁用严重度图标徽章**：显式调用 `show_severity_badge(false)`，避免大号红/黄惊叹号制造视觉噪音；
   3. **安全默认焦点**：初始键盘焦点强制落于 **`Cancel`** 按钮，防止连按 `Enter`/`Space` 误确认；

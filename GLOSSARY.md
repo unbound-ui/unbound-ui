@@ -2064,3 +2064,7 @@ Tier B 多部件刚体图标在 `IconLayer` 上的归一化动态刚体变换（
 ## 顶层交互非阻断悬停预览通道（OverlayKind::HoverPreview）
 
 位于 `ZBand::TopMost` 低子段（`TOP_MOST_BASE = 60_000` 至 `TOP_MOST_LOW_MAX = 61_999`）的一等非阻断浮层类别，专用于标签页悬停预览卡片（`TabHoverPreviewCard`）等需要压过内容区 `WindowOverlay` 浮动抽屉、同时严格低于顶层 `Tooltip` 高子段（`TOP_MOST_TOOLTIP_BASE = 62_000` 至 `TOP_MOST_TOOLTIP_MAX = 64_899`）的瞬态交互预览。它与纯鼠标穿透的 `Tooltip` 正交：保留 `HitRegion`（非 `POINTER_THROUGH`）以支撑 Interactive Bridge 移入保活，不抢占焦点、不消费 `Esc`、不抑制托管 `Tooltip`、不阻断兄弟滚轮，并在 `OverlayStack::peek_outside_cascade` 中透明跳过以防截断下层 `Popover` / `Menu` 轻关闭（见 ADR-0126 / ADR-0133）。
+
+## DragProxy 跨窗快照与 DWM Acrylic 渲染链路
+
+跨窗口拖拽幽灵代理窗口的离屏快照共享与原生透明材质渲染链路索引：由 `crates/unbound-app/src/multi_window.rs` 负责主窗离屏快照捕获、跨窗外部纹理槽位同步及 `Renderer::retire_shared_snapshot_arc` 延后回收 → `crates/unbound-gpu/src/frame.rs` 负责离屏透明清屏与零二次圆角（`corner_radius = 0.0`）`PrimType::Image` 绘制 → `crates/unbound-platform/src/backend.rs` 承载无激活、点击穿透且置顶的 `FloatingWindowSpec::drag_proxy_ghost` 窗口并下发 DWM `Acrylic` 原生透明材质。
