@@ -1343,13 +1343,10 @@ pub fn emit_text_input(
     } else {
         Token::CONTROL_FILL
     };
-    // WinUI 的 1px 描边占据布局矩形最外圈，填充只画在描边以内。
-    let fill_rect = rect.inflate(-1.0);
-    let fill_radius = (desc.radius - 1.0).max(0.0);
-    primitives.push(surface(fill_rect, fill_radius, fill, z));
-
     // 描边 `ControlStrokeColorDefault` 为 1px（`TextControlBorderThemeThickness = 1`）；
-    // 校验错误/警告改用语义色整圈覆盖。
+    // 校验错误/警告改用语义色整圈覆盖。填充与 1px 基描边合并为单个 `SubElement::Background`
+    // 图元，复用 `uber.frag` 互斥分环公式消除圆弧暗缝；无边框态（`border == Token::NONE`）由
+    // `primitive::instance` 自动将有效线宽归零，无透明外环镂空。
     let border = if desc.borderless {
         Token::NONE
     } else if state.disabled {
@@ -1361,15 +1358,7 @@ pub fn emit_text_input(
             ValidationState::None => Token::CONTROL_STROKE,
         }
     };
-    primitives.push(outlined(
-        rect,
-        desc.radius,
-        Token::NONE,
-        border,
-        1.0,
-        0.0,
-        z,
-    ));
+    primitives.push(outlined(rect, desc.radius, fill, border, 1.0, 0.0, z));
 
     // 局部裁剪表（ADR-0042）：
     // - `clips[0]`（`corner_clip_idx`）：控件外轮廓圆角裁剪，供底边强调条与强描边底线共用；
@@ -2295,7 +2284,7 @@ mod tests {
             d.text_content_rect().to_min_max_array()
         );
 
-        let bar = out.primitives[2];
+        let bar = out.primitives[1];
         assert_eq!(bar.fill_token_or_uv, u32::from(Token::PRIMARY.raw()));
         assert_eq!(
             bar.local_pos,
@@ -2306,7 +2295,7 @@ mod tests {
         assert_eq!(bar.opacity(), 1.0);
 
         let unfocused = emit_text_input(1, &d, ControlState::default(), &edit, &visual, &mut []);
-        assert_eq!(unfocused.primitives[2].opacity(), 0.0);
+        assert_eq!(unfocused.primitives[1].opacity(), 0.0);
         assert_eq!(unfocused.clips.len(), out.clips.len());
     }
 
@@ -2358,10 +2347,11 @@ mod tests {
             u32::from(Token::NONE.raw())
         );
         assert_eq!(
-            out_borderless.primitives[1].border_token_or_tex,
+            out_borderless.primitives[0].border_token_or_tex,
             u32::from(Token::NONE.raw())
         );
-        assert_eq!(out_borderless.primitives[2].opacity(), 0.0);
+        assert_eq!(out_borderless.primitives[0].border_width(), 0.0);
+        assert_eq!(out_borderless.primitives[1].opacity(), 0.0);
         assert!(out_regular.focus_visual.is_none());
         assert!(out_borderless.focus_visual.is_none());
     }
@@ -2405,5 +2395,31 @@ mod tests {
         let rounded = rounded_clip_node(rect, 4.0);
         assert_ne!(rounded.radii_0, [0; 4]);
         assert_eq!(rounded.rounded_clip_0, rect.to_center_half());
+    }
+
+    #[test]
+    fn single_primitive_background_carries_fill_and_border_without_inset() {
+        let d = desc();
+        let edit = TextEditState::with_text("hello");
+        let out = emit_text_input(
+            1,
+            &d,
+            ControlState::default(),
+            &edit,
+            &TextInputVisual::default(),
+            &mut [],
+        );
+        // 0=bg+border, 1=focus_underline, 2=selection, 3=caret, 4=preedit, 5=bottom_stroke。
+        assert_eq!(out.primitives.len(), 6);
+        let bg = &out.primitives[0];
+        assert_eq!(bg.local_pos, [d.rect.origin.x, d.rect.origin.y]);
+        assert_eq!(bg.size, [d.rect.size.x, d.rect.size.y]);
+        assert_eq!(bg.radii(), [d.radius; 4]);
+        assert_eq!(bg.fill_token_or_uv, u32::from(Token::CONTROL_FILL.raw()));
+        assert_eq!(
+            bg.border_token_or_tex,
+            u32::from(Token::CONTROL_STROKE.raw())
+        );
+        assert_eq!(bg.border_width(), 1.0);
     }
 }

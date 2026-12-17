@@ -190,7 +190,7 @@ fn validation_drives_the_border_token() {
     let error = desc().with_validation(ValidationState::Error);
     let output = emit_text_input(1, &error, ControlState::default(), &edit, &visual, &mut []);
     assert_eq!(
-        output.primitives[1].border_token_or_tex,
+        output.primitives[0].border_token_or_tex,
         unbound_theme::Token::INPUT_BORDER_ERROR.raw() as u32
     );
 
@@ -204,7 +204,7 @@ fn validation_drives_the_border_token() {
         &mut [],
     );
     assert_eq!(
-        output.primitives[1].border_token_or_tex,
+        output.primitives[0].border_token_or_tex,
         unbound_theme::Token::INPUT_BORDER_WARNING.raw() as u32
     );
 
@@ -216,14 +216,14 @@ fn validation_drives_the_border_token() {
     // 聚焦不改变整圈描边（`TextControlBorderThemeThickness = 1`），
     // 只把底边强调条点亮为 2px PRIMARY。
     assert_eq!(
-        output.primitives[1].border_token_or_tex,
+        output.primitives[0].border_token_or_tex,
         unbound_theme::Token::CONTROL_STROKE.raw() as u32
     );
     assert_eq!(
-        output.primitives[2].fill_token_or_uv,
+        output.primitives[1].fill_token_or_uv,
         unbound_theme::Token::PRIMARY.raw() as u32
     );
-    assert!((output.primitives[2].opacity() - 1.0).abs() < 0.01);
+    assert!((output.primitives[1].opacity() - 1.0).abs() < 0.01);
 }
 
 #[test]
@@ -242,10 +242,10 @@ fn an_ime_preedit_paints_the_underline_only_while_composing() {
     };
     let composing = emit_text_input(1, &desc(), ControlState::default(), &edit, &visual, &mut []);
     assert_eq!(
-        composing.primitives[5].fill_token_or_uv,
+        composing.primitives[4].fill_token_or_uv,
         unbound_theme::Token::PREEDIT_UNDERLINE.raw() as u32
     );
-    assert!((composing.primitives[5].opacity() - 1.0).abs() < 0.01);
+    assert!((composing.primitives[4].opacity() - 1.0).abs() < 0.01);
 
     let idle = TextInputVisual {
         preedit: Some(Rect::new(38.0, 40.0, 20.0, 2.0)),
@@ -259,7 +259,7 @@ fn an_ime_preedit_paints_the_underline_only_while_composing() {
         &idle,
         &mut [],
     );
-    assert_eq!(output.primitives[5].opacity(), 0.0);
+    assert_eq!(output.primitives[4].opacity(), 0.0);
 }
 
 #[test]
@@ -274,7 +274,7 @@ fn the_caret_respects_its_blink_phase() {
         ..TextInputVisual::default()
     };
     let output = emit_text_input(1, &desc(), focused, &edit, &hidden, &mut []);
-    assert_eq!(output.primitives[4].opacity(), 0.0);
+    assert_eq!(output.primitives[3].opacity(), 0.0);
 
     let shown = emit_text_input(
         1,
@@ -284,7 +284,7 @@ fn the_caret_respects_its_blink_phase() {
         &TextInputVisual::default(),
         &mut [],
     );
-    assert!((shown.primitives[4].opacity() - 1.0).abs() < 0.01);
+    assert!((shown.primitives[3].opacity() - 1.0).abs() < 0.01);
 }
 
 #[test]
@@ -344,10 +344,10 @@ fn emit_text_input_binds_text_clip_to_glyphs_selection_caret_and_preedit() {
         output.clips[TEXT_INPUT_CLIP_IDX as usize].aabb_clip,
         input_desc.text_content_rect().to_min_max_array()
     );
-    // 选区（3）、光标（4）、预编辑下划线（5）与全部字形图元均须绑定局部文本裁剪节点。
+    // 选区（2）、光标（3）、预编辑下划线（4）与全部字形图元均须绑定局部文本裁剪节点。
+    assert_eq!(output.primitives[2].clip_idx, TEXT_INPUT_CLIP_IDX);
     assert_eq!(output.primitives[3].clip_idx, TEXT_INPUT_CLIP_IDX);
     assert_eq!(output.primitives[4].clip_idx, TEXT_INPUT_CLIP_IDX);
-    assert_eq!(output.primitives[5].clip_idx, TEXT_INPUT_CLIP_IDX);
     let glyph_prims: Vec<_> = output
         .primitives
         .iter()
@@ -419,7 +419,7 @@ fn declarative_text_input_scrolls_with_caret_hits_scrolled_offset_and_resets_on_
         "long path at end caret must scroll horizontally when focused, got {scrolled_x}"
     );
     let text_r = input_desc.text_content_rect();
-    let caret = focused_out.primitives[4];
+    let caret = focused_out.primitives[3];
     assert!(
         caret.local_pos[0] >= text_r.origin.x - 0.5
             && caret.local_pos[0] + caret.size[0] <= text_r.max().x + 0.5,

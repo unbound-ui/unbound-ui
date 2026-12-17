@@ -17,7 +17,7 @@ use unbound_theme::Token;
 
 use crate::menu::{MenuItem, MenuState};
 use crate::overlay::{Placement, place_adaptive_popup, place_combo_popup};
-use crate::primitive::{chevron_down_strokes, instance, surface};
+use crate::primitive::{chevron_down_strokes, instance, outlined};
 use crate::search_box::SearchBoxState;
 use crate::text_input::TextEditState;
 use crate::{ControlState, WidgetDesc, WidgetOutput};
@@ -572,32 +572,18 @@ pub fn emit_select_with_glyphs(
         // 常态：叠在卡片之上的 6% 白色薄纱（实测比卡片亮 13 级）。
         Token::CONTROL_FILL
     };
-    // WinUI 的 1px 描边占据布局矩形最外圈，填充只画在描边以内；
-    // 内缩 1px 才能让顶边叠在背板上得到 229 / 53，而不是被填充抬亮。
-    let fill_rect = rect.inflate(-1.0);
-    let fill_radius = (desc.radius - 1.0).max(0.0);
-    let mut primitives: Vec<GpuPrimitiveInstance> = vec![
-        surface(fill_rect, fill_radius, fill, desc.z),
-        instance(
-            rect,
-            radii,
-            Token::NONE,
-            // `ControlStrokeColorDefault`：6% 薄纱，暗色下几乎不可见。
-            // 鼠标点击展开态保持柔和 `CONTROL_STROKE`，仅键盘 `focus_visible` 显示强焦点描边。
-            if control.disabled {
-                Token::CONTROL_DISABLED_BORDER
-            } else if control.focus_visible {
-                Token::OUTLINE_STRONG
-            } else {
-                Token::CONTROL_STROKE
-            },
-            1.0,
-            0.0,
-            PrimType::RoundedRect,
-            SubElement::Border,
-            desc.z,
-        ),
-    ];
+    // 填充与 1px 四边基描边合并为单个 `SubElement::Background` 图元，复用 `uber.frag` 互斥分环公式
+    // 消除圆弧暗缝与叠亮；`ControlStrokeColorDefault` 保持 6% 薄纱，鼠标点击展开态维持柔和
+    // `CONTROL_STROKE`，仅键盘 `focus_visible` 显示强焦点描边。
+    let border = if control.disabled {
+        Token::CONTROL_DISABLED_BORDER
+    } else if control.focus_visible {
+        Token::OUTLINE_STRONG
+    } else {
+        Token::CONTROL_STROKE
+    };
+    let mut primitives: Vec<GpuPrimitiveInstance> =
+        vec![outlined(rect, desc.radius, fill, border, 1.0, 0.0, desc.z)];
     // 底边加深段：WinUI 的 `ControlElevationBorderBrush` 底边使用
     // `ControlStrokeColorSecondary`，常态下比顶边深一档。聚焦/展开/禁用时
     // 边框已换成各自的高对比色，用透明令牌占位以保持图元数量恒定。
@@ -819,7 +805,7 @@ mod tests {
         let mut state = SelectState::new();
         state.selected = Some(1);
         let output = emit_select(4, &desc, &state, ControlState::default());
-        assert_eq!(output.primitives.len(), 5);
+        assert_eq!(output.primitives.len(), 4);
         assert!(output.hit.is_some());
         let a11y = output.a11y.as_ref().unwrap();
         assert_eq!(a11y.role, accesskit::Role::ComboBox);
@@ -909,7 +895,7 @@ mod tests {
             },
         );
         assert_eq!(
-            mouse_open.primitives[1].border_token_or_tex,
+            mouse_open.primitives[0].border_token_or_tex,
             u32::from(Token::CONTROL_STROKE.raw())
         );
         assert!(mouse_open.focus_visual.is_none());
@@ -926,9 +912,26 @@ mod tests {
             },
         );
         assert_eq!(
-            kb_focused.primitives[1].border_token_or_tex,
+            kb_focused.primitives[0].border_token_or_tex,
             u32::from(Token::OUTLINE_STRONG.raw())
         );
         assert!(kb_focused.focus_visual.is_some());
+    }
+
+    #[test]
+    fn single_primitive_background_carries_fill_and_border_without_inset() {
+        let d = desc();
+        let out = emit_select(4, &d, &SelectState::new(), ControlState::default());
+        assert_eq!(out.primitives.len(), 4);
+        let bg = &out.primitives[0];
+        assert_eq!(bg.local_pos, [d.rect.origin.x, d.rect.origin.y]);
+        assert_eq!(bg.size, [d.rect.size.x, d.rect.size.y]);
+        assert_eq!(bg.radii(), [d.radius; 4]);
+        assert_eq!(bg.fill_token_or_uv, u32::from(Token::CONTROL_FILL.raw()));
+        assert_eq!(
+            bg.border_token_or_tex,
+            u32::from(Token::CONTROL_STROKE.raw())
+        );
+        assert_eq!(bg.border_width(), 1.0);
     }
 }

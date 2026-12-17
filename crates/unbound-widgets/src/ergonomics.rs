@@ -10966,8 +10966,8 @@ mod tests {
         let rect = Rect::new(0.0, 0.0, 52.0, 28.0);
         let empty_state = TextEditState::new();
         let out = narrow.emit_laid_out(40, rect, ControlState::default(), &empty_state, &mut ctx);
-        // primitives[4] 为光标槽位，空态居中时位于中心 x = 26.0。
-        assert!((out.primitives[4].local_pos[0] - 26.0).abs() < 0.5);
+        // primitives[3] 为光标槽位，空态居中时位于中心 x = 26.0。
+        assert!((out.primitives[3].local_pos[0] - 26.0).abs() < 0.5);
     }
 
     #[test]

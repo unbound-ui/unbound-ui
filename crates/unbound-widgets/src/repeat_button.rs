@@ -252,23 +252,8 @@ pub fn emit_repeat_button(
     let mut primitives = Vec::with_capacity(4 + glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len());
 
-    let fill_rect = if !disabled { rect.inflate(-1.0) } else { rect };
-    let fill_radius = if !disabled {
-        (desc.radius - 1.0).max(0.0)
-    } else {
-        desc.radius
-    };
-
-    primitives.push(surface(fill_rect, fill_radius, fill, z));
-    primitives.push(outlined(
-        rect,
-        desc.radius,
-        Token::NONE,
-        border,
-        1.0,
-        0.0,
-        z + 1,
-    ));
+    // 填充与 1px 四边基描边合并为单个背景图元，复用 `uber.frag` 互斥分环公式消除圆弧暗缝与叠亮。
+    primitives.push(outlined(rect, desc.radius, fill, border, 1.0, 0.0, z));
     if !disabled {
         let inset = desc.radius.min(rect.size.x * 0.5);
         primitives.push(surface(
@@ -493,5 +478,29 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "{counts:?}"
         );
+    }
+
+    #[test]
+    fn single_primitive_background_carries_fill_and_border_without_inset() {
+        let d = desc();
+        let out = emit_repeat_button(
+            1,
+            &d,
+            &RepeatButtonState::new(),
+            ControlState::default(),
+            &mut [],
+        );
+        // 1 个背景图元 + 1 个底边增强图元。
+        assert_eq!(out.primitives.len(), 2);
+        let bg = &out.primitives[0];
+        assert_eq!(bg.local_pos, [d.rect.origin.x, d.rect.origin.y]);
+        assert_eq!(bg.size, [d.rect.size.x, d.rect.size.y]);
+        assert_eq!(bg.radii(), [d.radius; 4]);
+        assert_eq!(bg.fill_token_or_uv, u32::from(Token::CONTROL_FILL.raw()));
+        assert_eq!(
+            bg.border_token_or_tex,
+            u32::from(Token::CONTROL_STROKE.raw())
+        );
+        assert_eq!(bg.border_width(), 1.0);
     }
 }
