@@ -1,6 +1,6 @@
 ---
 id: 2026-12-16-frame-pacing-and-present-sync-mode
-kind: additive
+kind: new-system
 crates:
   - unbound-gpu
   - unbound-platform

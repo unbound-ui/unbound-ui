@@ -309,6 +309,11 @@ check-single-primitive-stroke:
     @python3 scripts/check_single_primitive_stroke.py --self-test
     @python3 scripts/check_single_primitive_stroke.py
 
+# 校验技能文档与术语表中的 ADR 引用是否存在对应 ADR 文件（零编译门禁）
+check-adr-refs:
+    @python3 scripts/check_adr_refs.py --self-test
+    @python3 scripts/check_adr_refs.py
+
 # ---------------------------------------------------------------------------
 # Diff-scoped 增量静态检查（仅覆盖相对 origin/main 变动文件与受影响 crate）
 # ---------------------------------------------------------------------------
@@ -368,6 +373,7 @@ gate-check:
     @just check-showcase-visual-hygiene
     @just check-drag-guard-hygiene
     @just check-single-primitive-stroke
+    @just check-adr-refs
     @just check-inventory
 # ---------------------------------------------------------------------------
 # L4 Windows 真机双进程 UIPI 跨权限拖拽自动化验收（ADR-0052）

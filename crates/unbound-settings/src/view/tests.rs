@@ -3666,76 +3666,8 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
         s
     }
 
-    fn node_screen_rect(
-        rt: &AppRuntime<MinimalHeaderTestApp>,
-        node_id: NodeId,
-        scroll_id: NodeId,
-        scroll_key: u64,
-    ) -> unbound_math::Rect {
-        let world = rt.world();
-        let mut accum_scroll = Vec2::ZERO;
-        let mut cur = world.get(node_id).unwrap().parent;
-        let mut prev = node_id;
-        while cur != prev {
-            let Some(ancestor) = world.get(cur) else {
-                break;
-            };
-            if cur == scroll_id
-                && (ancestor.desc.has(unbound_abi::NodeFlags::SCROLL_X)
-                    || ancestor.desc.has(unbound_abi::NodeFlags::SCROLL_Y))
-            {
-                accum_scroll += rt.context().scroll_offset(scroll_key);
-            }
-            prev = cur;
-            cur = ancestor.parent;
-        }
-        world
-            .get(node_id)
-            .unwrap()
-            .world_rect
-            .translate(-accum_scroll)
-    }
-
-    fn drive_wheel_scroll(
-        rt: &mut AppRuntime<MinimalHeaderTestApp>,
-        scroll_key: u64,
-        is_search: bool,
-        label: &str,
-    ) -> f32 {
-        let scroll_id = rt
-            .world()
-            .find_key(scroll_key)
-            .unwrap_or_else(|| panic!("[{label}] scroll container must exist"));
-        let scroll_rect = rt.world().get(scroll_id).unwrap().world_rect;
-        let center = Vec2::new(
-            scroll_rect.origin.x + scroll_rect.size.x * 0.5,
-            scroll_rect.origin.y + scroll_rect.size.y * 0.5,
-        );
-        for _ in 0..4 {
-            let _ = rt.wheel(center, Vec2::new(0.0, -240.0));
-            let _ = rt.frame(1.0 / 60.0);
-        }
-        let runtime_offset_y = rt.context().scroll_offset(scroll_key).y;
-        let event_offset_y = if is_search {
-            rt.state().3
-        } else {
-            rt.state().2
-        };
-        assert!(
-            runtime_offset_y > 20.0,
-            "[{label}] wheel scroll must advance runtime scroll_offset > 20px, got {runtime_offset_y}"
-        );
-        assert!(
-            (runtime_offset_y - event_offset_y).abs() < 0.5,
-            "[{label}] runtime scroll_offset ({runtime_offset_y}) must match ScrollChanged event ({event_offset_y})"
-        );
-        runtime_offset_y
-    }
-
-    /// 统一几何与屏幕坐标位移硬断言：
-    /// 1. 冻结头 `header_wrap` 严格位于滚动容器上方外部（`header_wrap.bottom <= scroll_rect.top`）；
-    /// 2. 全部迁入滚动区的目标节点均位于 `scroll_id` 子树内且具有非零高度；
-    /// 3. 滚轮滚动后，冻结头屏幕 Y 坐标零变化，而每个目标节点的屏幕可视 Y 精确上移 `scroll_offset`（误差 < 0.5px）。
+    /// 复用 `unbound_app::testing::assert_scroll_shifts_nodes_visually` 校验冻结头与
+    /// 滚动区目标节点的屏幕坐标位移，并补充断言 `ScrollChanged` 事件偏移与运行时一致。
     fn assert_scroll_shifts_nodes_visually(
         rt: &mut AppRuntime<MinimalHeaderTestApp>,
         header_wrap_key: u64,
@@ -3744,84 +3676,24 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
         targets: &[(&str, u64)],
         label: &str,
     ) -> unbound_math::Rect {
-        let header_wrap_id = rt
-            .world()
-            .find_key(header_wrap_key)
-            .unwrap_or_else(|| panic!("[{label}] header_wrap must exist"));
-        let scroll_id = rt
-            .world()
-            .find_key(scroll_key)
-            .unwrap_or_else(|| panic!("[{label}] scroll container must exist"));
-        let scroll_node = rt.world().get(scroll_id).unwrap();
-        assert!(
-            scroll_node.desc.has(unbound_abi::NodeFlags::SCROLL_Y),
-            "[{label}] scroll container must carry NodeFlags::SCROLL_Y"
+        let verified = unbound_app::testing::assert_scroll_shifts_nodes_visually(
+            rt,
+            header_wrap_key,
+            scroll_key,
+            targets,
+            label,
         );
-        let scroll_rect_before = scroll_node.world_rect;
-        let header_screen_before = node_screen_rect(rt, header_wrap_id, scroll_id, scroll_key);
+        let event_offset_y = if is_search {
+            rt.state().3
+        } else {
+            rt.state().2
+        };
         assert!(
-            header_screen_before.origin.y + header_screen_before.size.y
-                <= scroll_rect_before.origin.y + 0.5,
-            "[{label}] sticky header_wrap bottom ({}) must sit above scroll_rect top ({})",
-            header_screen_before.origin.y + header_screen_before.size.y,
-            scroll_rect_before.origin.y
+            (verified.scroll_offset_y - event_offset_y).abs() < 0.5,
+            "[{label}] runtime scroll_offset ({}) must match ScrollChanged event ({event_offset_y})",
+            verified.scroll_offset_y
         );
-        assert!(
-            !is_descendant_of(rt.world(), header_wrap_id, scroll_id),
-            "[{label}] sticky header_wrap must sit outside scroll container"
-        );
-        assert!(
-            rt.context().scroll_offset(scroll_key).y.abs() < 0.5,
-            "[{label}] initial scroll offset must start near 0"
-        );
-
-        let before_rects: Vec<(&str, u64, unbound_math::Rect)> = targets
-            .iter()
-            .map(|&(name, key)| {
-                let id = rt
-                    .world()
-                    .find_key(key)
-                    .unwrap_or_else(|| panic!("[{label}] target `{name}` must render"));
-                assert!(
-                    is_descendant_of(rt.world(), id, scroll_id),
-                    "[{label}] target `{name}` must live inside scroll container"
-                );
-                let rect = node_screen_rect(rt, id, scroll_id, scroll_key);
-                assert!(
-                    rect.size.y > 0.5,
-                    "[{label}] target `{name}` must have non-zero height, got {}",
-                    rect.size.y
-                );
-                (name, key, rect)
-            })
-            .collect();
-
-        let scroll_offset_y = drive_wheel_scroll(rt, scroll_key, is_search, label);
-        let scroll_id_after = rt.world().find_key(scroll_key).unwrap();
-        let header_wrap_id_after = rt.world().find_key(header_wrap_key).unwrap();
-        let header_screen_after =
-            node_screen_rect(rt, header_wrap_id_after, scroll_id_after, scroll_key);
-        assert!(
-            (header_screen_after.origin.y - header_screen_before.origin.y).abs() < 0.5
-                && (header_screen_after.size.y - header_screen_before.size.y).abs() < 0.5,
-            "[{label}] sticky header_wrap screen rect must stay stationary during scroll: before={header_screen_before:?}, after={header_screen_after:?}"
-        );
-
-        for (name, key, rect_before) in before_rects {
-            let id_after = rt.world().find_key(key).unwrap_or_else(|| {
-                panic!("[{label}] target `{name}` must remain mounted after scroll")
-            });
-            let rect_after = node_screen_rect(rt, id_after, scroll_id_after, scroll_key);
-            let visual_shift_y = rect_before.origin.y - rect_after.origin.y;
-            assert!(
-                (visual_shift_y - scroll_offset_y).abs() < 0.5,
-                "[{label}] target `{name}` visual screen Y must shift up by scroll_offset ({scroll_offset_y}), got shift={visual_shift_y} (before={:.2}, after={:.2})",
-                rect_before.origin.y,
-                rect_after.origin.y
-            );
-        }
-
-        header_screen_before
+        verified.header_screen_rect
     }
 
     let registry = SettingsRegistry::with_default_modules();

@@ -1,6 +1,6 @@
 ---
 id: 2026-12-17-shortcut-hint-popover-and-input-dropdown-footer
-kind: behavior
+kind: new-system
 crates:
   - unbound-widgets
   - unbound-ui

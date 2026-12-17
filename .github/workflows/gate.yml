@@ -240,6 +240,11 @@ jobs:
           python3 scripts/check_single_primitive_stroke.py --self-test
           python3 scripts/check_single_primitive_stroke.py
 
+      - name: 校验技能与术语表 ADR 引用防断链门禁
+        run: |
+          python3 scripts/check_adr_refs.py --self-test
+          python3 scripts/check_adr_refs.py
+
       - name: 校验无障碍覆盖率门禁
         if: steps.changes.outputs.code_changed == 'true'
         run: python3 scripts/check_a11y_coverage.py

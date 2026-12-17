@@ -4,6 +4,7 @@ mod keyboard_a11y;
 mod layout_invariants;
 #[cfg(feature = "offscreen")]
 mod offscreen;
+mod scroll_geometry;
 mod surface_overlap;
 mod virtual_desktop;
 
@@ -16,6 +17,10 @@ pub use layout_invariants::{
 };
 #[cfg(feature = "offscreen")]
 pub use offscreen::{OffscreenInitError, OffscreenTestHarness, RgbaImage, shared_offscreen_gpu};
+pub use scroll_geometry::{
+    ScrollShiftVerification, assert_scroll_shifts_nodes_visually, drive_wheel_scroll,
+    is_descendant_of, node_screen_rect,
+};
 pub use surface_overlap::{
     SameColorSurfaceOverlap, SurfaceOverlapConfig, SurfaceOverlapReport,
     assert_frame_no_same_color_surface_overlap,
