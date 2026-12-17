@@ -328,6 +328,7 @@ impl<A: Application> AppRuntime<A> {
             is_key_repeat: self.ctx.is_key_repeat(),
             active_sub_key: None,
             now_ms: (self.time.max(0.0) * 1000.0).round() as u64,
+            modifiers: unbound_widgets::PointerModifiers::NONE,
         };
         let (outcome, still_open, highlighted) = {
             let mut store = self.widget_state.borrow_mut();

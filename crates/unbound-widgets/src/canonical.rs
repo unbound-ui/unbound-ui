@@ -535,7 +535,7 @@ pub const BASELINE_COUNT: usize = 109;
 pub const COMMUNITY_COUNT: usize = 71;
 
 /// Unbound 自有独有控件总数。
-pub const EXCLUSIVE_COUNT: usize = 52;
+pub const EXCLUSIVE_COUNT: usize = 53;
 
 /// 具备 WinUI 3 / 社区 8.x 原生真机参考配方覆盖的控件总数（Baseline 70 + Community 20）。
 pub const REFERENCE_BACKED_COUNT: usize = 138;
@@ -550,7 +550,7 @@ pub const INTERNAL_PRIMITIVE_COUNT: usize = 5;
 pub const HOST_OR_HARDWARE_DEPENDENT_COUNT: usize = 8;
 
 /// Unbound 自有独有控件的 Parity 边界总数（与 `EXCLUSIVE_COUNT` 一致）。
-pub const EXCLUSIVE_NATIVE_COUNT: usize = 52;
+pub const EXCLUSIVE_NATIVE_COUNT: usize = 53;
 
 impl WidgetCatalogId {
     /// 返回该控件所属的功能分类（编译期穷举，禁止通配符）。
@@ -651,6 +651,7 @@ impl WidgetCatalogId {
             | Self::Expander
             | Self::SettingsExpander
             | Self::ExpanderGroup
+            | Self::PanelStack
             | Self::SplitView
             | Self::SplitPane
             | Self::MultiSplit
@@ -849,6 +850,11 @@ impl WidgetCatalogId {
             }
             Self::ExpanderGroup => {
                 WidgetCapabilities::with_overflow(OverflowStrategy::ExternalScrollView)
+                    .animated_geometry()
+            }
+            Self::PanelStack => {
+                WidgetCapabilities::with_overflow(OverflowStrategy::ExternalScrollView)
+                    .elidable()
                     .animated_geometry()
             }
             Self::DataGrid
@@ -1212,7 +1218,8 @@ impl WidgetCatalogId {
             | Self::CustomViewport
             | Self::CopyButton
             | Self::WizardSteps
-            | Self::TransferStage => ControlClass::Exclusive,
+            | Self::TransferStage
+            | Self::PanelStack => ControlClass::Exclusive,
 
             // 其余全部为 WinUI 3 基准对齐控件。
             Self::ExpanderGroup
@@ -1459,7 +1466,8 @@ impl WidgetCatalogId {
             | Self::CustomViewport
             | Self::CopyButton
             | Self::WizardSteps
-            | Self::TransferStage => ParityCoverage::ExclusiveNative,
+            | Self::TransferStage
+            | Self::PanelStack => ParityCoverage::ExclusiveNative,
 
             // 4. 具备真实 WinUI 3 官方或社区 8.x NuGet 真机参考配方的控件（Baseline 70 + Community 20）。
             Self::ExpanderGroup
@@ -1709,6 +1717,7 @@ impl WidgetCatalogId {
             Self::CopyButton => "CopyButton",
             Self::WizardSteps => "WizardSteps",
             Self::TransferStage => "TransferStage",
+            Self::PanelStack => "PanelStack",
             Self::ShortcutManager => "ShortcutManager",
             Self::StatusBar => "StatusBar",
             Self::Stepper => "Stepper",
@@ -2152,7 +2161,7 @@ mod tests {
 
     #[test]
     fn capability_matrix_covers_all_134_variants_and_adr_0031_contracts() {
-        assert_eq!(WidgetCatalogId::COUNT, 232);
+        assert_eq!(WidgetCatalogId::COUNT, 233);
 
         assert_eq!(
             WidgetCatalogId::ScrollView.capabilities().overflow,

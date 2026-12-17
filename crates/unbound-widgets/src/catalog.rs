@@ -5193,6 +5193,33 @@ where
                 |text, target, size, _| shape_centered(&mut shape, text, target, size),
             )
         }
+        WidgetCatalogId::PanelStack => {
+            let header_rect = Rect::new(
+                rect.origin.x,
+                rect.origin.y,
+                rect.width(),
+                crate::panel_stack::PANEL_STACK_HEADER_BALANCED.min(rect.height()),
+            );
+            let desc = crate::panel_stack::PanelStackHeaderWidget::new(
+                "outline",
+                "Outline",
+                variant_idx % 2 == 0,
+            )
+            .with_variant(if variant_idx % 2 == 0 {
+                crate::panel_stack::PanelStackVariant::Sidebar
+            } else {
+                crate::panel_stack::PanelStackVariant::Card
+            });
+            let text_origin = Vec2::new(header_rect.origin.x + 28.0, header_rect.origin.y + 8.0);
+            let title_glyphs = shape("Outline", text_origin, 13.0);
+            crate::panel_stack::emit_panel_stack_header(
+                node,
+                &desc,
+                header_rect,
+                state,
+                &title_glyphs,
+            )
+        }
     };
     if out.hit.is_none() {
         out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));

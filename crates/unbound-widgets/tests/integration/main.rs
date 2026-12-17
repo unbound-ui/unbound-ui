@@ -29,6 +29,7 @@ mod navigation_view;
 mod notice_geometry_and_glyphs;
 mod overlay_channel_invariants;
 mod overlay_placement;
+mod panel_stack;
 mod pilot_geometry;
 mod popover_arrow;
 mod popup_adaptive_viewport_contract;
