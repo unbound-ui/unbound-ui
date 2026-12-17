@@ -743,8 +743,11 @@ impl IconMotionController {
                         match rig {
                             IconMotionRig::Analytic(preset) => {
                                 cmd.source = IconSource::Animated(
-                                    AnimatedIconSource::new(preset, outcome.progress)
-                                        .with_reduced_motion(reduced_motion),
+                                    AnimatedIconSource::new(
+                                        preset,
+                                        sanitize_unit_progress(outcome.progress),
+                                    )
+                                    .with_reduced_motion(reduced_motion),
                                 );
                                 cmd.transform_idx = 0;
                                 continue;

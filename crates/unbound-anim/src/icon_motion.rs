@@ -1550,7 +1550,7 @@ pub enum IconMotionPhase {
     },
     /// `OneShot` 离开后的收尾态（连续驱动，属 LRU 优先淘汰候选）。
     Finishing { progress: f32 },
-    /// `StateMorph` 临界阻尼弹簧平滑插值中（连续驱动）。
+    /// `StateMorph` 双通道物理弹簧平滑插值中（连续驱动）。
     Morphing {
         progress: f32,
         velocity: f32,
@@ -3599,7 +3599,7 @@ mod tests {
             IconMotionSpec::OneShot { duration, .. } => {
                 assert_eq!(duration, DurationToken::Gentle);
             }
-            other => panic!("expected OneShot::PlayOnce, got {other:?}"),
+            other => panic!("expected OneShot, got {other:?}"),
         }
     }
 

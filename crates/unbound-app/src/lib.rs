@@ -262,9 +262,9 @@ pub use state_store::{
     WINDOW_OCCLUSION_FREEZE_SCOPE_ID,
 };
 pub use unbound_anim::{
-    FlipAxis, IconMotionOverride, IconMotionProfile, IconMotionTier, IconSpringProfile,
-    LoopCycleToken, MotionPolicy, NudgeDirection, RotationDirection, RotationExemption,
-    SemanticIconMotion,
+    DurationToken, FlipAxis, IconMotionOverride, IconMotionProfile, IconMotionTier,
+    IconSpringProfile, LoopCycleToken, MotionPolicy, NudgeDirection, RotationDirection,
+    RotationExemption, SemanticIconMotion,
 };
 pub use unbound_platform::{WindowRegion, WindowRegionPoint, WindowRegionRect, WindowRegionShape};
 pub use unbound_theme::{LoadingFeedbackPolicy, LoadingFeedbackSettings};

@@ -1998,7 +1998,7 @@ mod tests {
             }
         ));
 
-        // Refresh / RotateCw / Sync 放行悬停单次旋转（M3 OneShot::PlayOnce），仍严禁升级为 M4 悬停循环
+        // Refresh / RotateCw / Sync 放行悬停单次旋转（M3 OneShot），仍严禁升级为 M4 悬停循环
         for spin_icon in [FluentIcon::Refresh, FluentIcon::RotateCw, FluentIcon::Sync] {
             let spin_src = IconSource::fluent(spin_icon);
             assert!(is_m3_hover_motion_rig(&spin_src));
