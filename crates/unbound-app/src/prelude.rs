@@ -59,6 +59,17 @@ pub use crate::multi_window::{
     run_multi_window, run_multi_window_with_config,
 };
 pub use crate::multi_window_workspace_host::MultiWindowWorkspaceHost;
+pub use crate::panel_stack::{
+    PANEL_STACK_EDGE_AUTOSCROLL_MARGIN_DP, PanelBodySlotHeight, PanelLayoutInput,
+    PanelStackBuilder, PanelStackConfig, PanelStackContextMenuCallback,
+    PanelStackHostMenuActionCallback, PanelStackLayoutPlan, PanelStackRuntimeState,
+    compute_panel_stack_ghost_bar_rect, compute_panel_stack_insertion_line_rect,
+    compute_panel_stack_layout, panel_stack_body_inner_key, panel_stack_body_slot_key,
+    panel_stack_context_menu_key, panel_stack_ghost_overlay_key, panel_stack_header_main_key,
+    panel_stack_header_row_key, panel_stack_header_trailing_key, panel_stack_insertion_line_key,
+    panel_stack_item_key, panel_stack_live_region_key, panel_stack_scroll_key,
+};
+pub use crate::persistence::{PersistedPanelStackState, sanitize_persisted_panel_stack_state};
 pub use crate::prompt_decisions::{
     PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
     PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY, PROMPT_ID_WINDOW_CLOSE, PromptActionOption,
@@ -112,6 +123,7 @@ pub use crate::tray::{
     TrayMenuPresentationPolicy, TrayMenuRenderFrame, TrayMenuRequestId, build_tray_menu_tree,
     compute_tray_menu_popup_rect,
 };
+pub use crate::ui_state_scope::PanelStackStore;
 pub use crate::window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometryDebouncer};
 pub use crate::window_runner::{
     ViewportPassFactory, WindowedRunner, run_windowed, run_windowed_with_hwnd,
@@ -158,6 +170,18 @@ pub use unbound_anim::{
     ExitingLayoutItem, LayoutEnterHint, LayoutItemSnapshot, LayoutItemTransform,
     LayoutTransitionAxis, LayoutTransitionKind, LayoutTransitionOptions, LayoutTransitionState,
     LayoutTransitionStepResult, MAX_ANIMATED_ITEMS, MAX_STAGGER_SECS, OFFSCREEN_SLIDE_DISTANCE_DP,
+};
+pub use unbound_widgets::panel_stack::{
+    DragHandleVisibility, PANEL_STACK_BODY_SKIP_EPSILON, PANEL_STACK_CARD_GAP,
+    PANEL_STACK_CHEVRON_SIZE, PANEL_STACK_CORNER_RADIUS, PANEL_STACK_DEFAULT_FLEX_MIN_HEIGHT,
+    PANEL_STACK_DEFAULT_FLEX_WEIGHT, PANEL_STACK_DRAG_HANDLE_SIZE, PANEL_STACK_HEADER_BALANCED,
+    PANEL_STACK_HEADER_COMPACT, PANEL_STACK_HEADER_SPACIOUS, PANEL_STACK_ICON_SIZE,
+    PANEL_STACK_MENU_COLLAPSE_ALL, PANEL_STACK_MENU_EXCLUSIVE, PANEL_STACK_MENU_EXPAND_ALL,
+    PANEL_STACK_MENU_RESET_ORDER, PanelSizing, PanelStackDensity, PanelStackHeaderAction,
+    PanelStackHeaderState, PanelStackHeaderWidget, PanelStackItem, PanelStackLabels,
+    PanelStackMenuAction, PanelStackMenuContext, PanelStackPointerOutcome, PanelStackState,
+    PanelStackVariant, build_panel_stack_context_menu, emit_panel_stack_header,
+    is_panel_stack_dragging, parse_panel_reorder_command,
 };
 pub use unbound_widgets::tab_hover_preview::{
     HoverPreviewPhase, HoverPreviewSession, HoverPreviewSessionConfig, HoverPreviewStepInput,

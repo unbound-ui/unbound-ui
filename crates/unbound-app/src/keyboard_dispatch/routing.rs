@@ -26,12 +26,22 @@ impl MountedWidgetRoute {
     /// 构造传递给 [`unbound_widgets::UiWidget::reduce`] 的只读路由上下文。
     #[must_use]
     pub const fn to_reduce_ctx(self, is_key_repeat: bool) -> WidgetReduceCtx {
+        self.to_reduce_ctx_with_modifiers(is_key_repeat, unbound_widgets::PointerModifiers::NONE)
+    }
+
+    /// 构造携带当前键盘/指针修饰键快照的 [`WidgetReduceCtx`]。
+    #[must_use]
+    pub const fn to_reduce_ctx_with_modifiers(
+        self,
+        is_key_repeat: bool,
+        modifiers: unbound_widgets::PointerModifiers,
+    ) -> WidgetReduceCtx {
         WidgetReduceCtx {
             host_key: self.host_key,
             active_sub_key: self.active_sub_key,
             is_key_repeat,
             now_ms: 0,
-            modifiers: unbound_widgets::PointerModifiers::NONE,
+            modifiers,
         }
     }
 }

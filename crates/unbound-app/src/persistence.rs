@@ -11,8 +11,9 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use unbound_math::Vec2;
 use unbound_widgets::{
-    PersistKey, PersistedReorderLayout, SanitizeConfig, ScrollAxis, ScrollPersistence, ScrollState,
-    ScrollViewDesc, ScrollableArea, sanitize_linear_overlay, sanitize_reorder_overlay,
+    LinearOrderOverlay, MAX_USER_NODES_PER_CONTAINER, PersistKey, PersistedReorderLayout,
+    SanitizeConfig, ScrollAxis, ScrollPersistence, ScrollState, ScrollViewDesc, ScrollableArea,
+    sanitize_linear_overlay, sanitize_reorder_overlay,
 };
 
 /// 当前 UI 控件持久化快照协议版本号。
@@ -395,6 +396,44 @@ fn sanitize_persisted_ratio(ratio: f64) -> f64 {
     }
 }
 
+/// 单个 `PanelStack` 的单一强类型持久化状态（ADR-0138）。
+///
+/// 统一按稳定语义键（`String`）存储一维排序覆盖层、面板展开态映射与互斥模式，
+/// 严禁使用数组下标，核心层零磁盘 I/O。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersistedPanelStackState {
+    /// 按稳定语义键存储的一维面板排序覆盖层。
+    #[serde(default, skip_serializing_if = "LinearOrderOverlay::is_empty")]
+    pub order: LinearOrderOverlay,
+    /// 按稳定语义键存储的面板展开/折叠状态映射。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub expanded: BTreeMap<String, bool>,
+    /// 是否开启“同时只展开一个”互斥模式。
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub exclusive_mode: bool,
+}
+
+impl PersistedPanelStackState {
+    /// 判断该持久化条目是否全部为默认值（无自定义顺序、无展开记录且非互斥模式）。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty() && self.expanded.is_empty() && !self.exclusive_mode
+    }
+}
+
+/// 对持久化面板栈状态执行水合安全清洗（纯函数，不置脏标、不递增版本号）。
+#[must_use]
+pub fn sanitize_persisted_panel_stack_state(
+    state: &PersistedPanelStackState,
+) -> PersistedPanelStackState {
+    PersistedPanelStackState {
+        order: sanitize_linear_overlay(&state.order, MAX_USER_NODES_PER_CONTAINER),
+        expanded: state.expanded.clone(),
+        exclusive_mode: state.exclusive_mode,
+    }
+}
+
 /// 纯数据 UI 控件持久化快照（由宿主负责序列化与落盘，框架不碰磁盘 I/O）。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -412,6 +451,9 @@ pub struct PersistedUiStateSnapshot {
     /// 按稳定语义键索引的控件排序与自定义分组/分隔线布局覆盖层表（ADR-0125）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reorder_layouts: BTreeMap<PersistKey, PersistedReorderLayout>,
+    /// 按稳定语义键索引的垂直可折叠面板栈强类型持久化状态表（ADR-0138）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub panel_stacks: BTreeMap<PersistKey, PersistedPanelStackState>,
     /// 预留扩展槽（供后续 `SplitPane`、`TreeView` 展开态等复用，零破坏演进）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extensions: BTreeMap<String, serde_json::Value>,
@@ -425,6 +467,7 @@ impl Default for PersistedUiStateSnapshot {
             logical_scroll_ratios: BTreeMap::new(),
             popup_sizes: BTreeMap::new(),
             reorder_layouts: BTreeMap::new(),
+            panel_stacks: BTreeMap::new(),
             extensions: BTreeMap::new(),
         }
     }
@@ -589,6 +632,7 @@ impl ScrollPersistenceManager {
             logical_scroll_ratios: logical_ratios,
             popup_sizes: BTreeMap::new(),
             reorder_layouts: BTreeMap::new(),
+            panel_stacks: BTreeMap::new(),
             extensions: self.extensions.clone(),
         }
     }

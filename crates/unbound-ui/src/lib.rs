@@ -137,14 +137,40 @@ pub use settings::{
 };
 pub use text::TextSystem;
 pub use unbound_app::icon::AppIcon;
+pub use unbound_app::panel_stack::{
+    PANEL_STACK_EDGE_AUTOSCROLL_MARGIN_DP, PanelBodySlotHeight, PanelLayoutInput,
+    PanelStackBuilder, PanelStackConfig, PanelStackContextMenuCallback,
+    PanelStackHostMenuActionCallback, PanelStackLayoutPlan, PanelStackRuntimeState,
+    compute_panel_stack_ghost_bar_rect, compute_panel_stack_insertion_line_rect,
+    compute_panel_stack_layout, panel_stack_body_inner_key, panel_stack_body_slot_key,
+    panel_stack_context_menu_key, panel_stack_ghost_overlay_key, panel_stack_header_main_key,
+    panel_stack_header_row_key, panel_stack_header_trailing_key, panel_stack_insertion_line_key,
+    panel_stack_item_key, panel_stack_live_region_key, panel_stack_scroll_key,
+};
+pub use unbound_app::persistence::{
+    PersistedPanelStackState, sanitize_persisted_panel_stack_state,
+};
 pub use unbound_app::scale_osd::{ScaleOsdButton, ScaleOsdConfig, ScaleOsdFrame};
 pub use unbound_app::splash::{
     SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, SplashTickResult,
     StartupHandle,
 };
+pub use unbound_app::ui_state_scope::PanelStackStore;
 pub use unbound_widgets as widgets;
 pub use unbound_widgets::ergonomics::{
     UiWidget, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
+};
+pub use unbound_widgets::panel_stack::{
+    DragHandleVisibility, PANEL_STACK_BODY_SKIP_EPSILON, PANEL_STACK_CARD_GAP,
+    PANEL_STACK_CHEVRON_SIZE, PANEL_STACK_CORNER_RADIUS, PANEL_STACK_DEFAULT_FLEX_MIN_HEIGHT,
+    PANEL_STACK_DEFAULT_FLEX_WEIGHT, PANEL_STACK_DRAG_HANDLE_SIZE, PANEL_STACK_HEADER_BALANCED,
+    PANEL_STACK_HEADER_COMPACT, PANEL_STACK_HEADER_SPACIOUS, PANEL_STACK_ICON_SIZE,
+    PANEL_STACK_MENU_COLLAPSE_ALL, PANEL_STACK_MENU_EXCLUSIVE, PANEL_STACK_MENU_EXPAND_ALL,
+    PANEL_STACK_MENU_RESET_ORDER, PanelSizing, PanelStackDensity, PanelStackHeaderAction,
+    PanelStackHeaderState, PanelStackHeaderWidget, PanelStackItem, PanelStackLabels,
+    PanelStackMenuAction, PanelStackMenuContext, PanelStackPointerOutcome, PanelStackState,
+    PanelStackVariant, build_panel_stack_context_menu, emit_panel_stack_header,
+    is_panel_stack_dragging, parse_panel_reorder_command,
 };
 pub use welcome::{
     DEFAULT_WELCOME_MAX_WIDTH_STANDALONE, DEFAULT_WELCOME_MAX_WIDTH_TAB,
