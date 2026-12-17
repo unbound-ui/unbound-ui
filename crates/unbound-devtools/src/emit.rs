@@ -3918,7 +3918,7 @@ pub(super) fn emit_toolbar_dropdown_list(
     );
 }
 
-/// 通过原生不透明 `Menu` 发射支持禁用项与自定义最小宽度的下拉菜单（实色 `Token::OVERLAY_BG` 底板零透底）。
+/// 通过原生 `Menu` 发射支持禁用项与自定义最小宽度的下拉菜单（统一经由 `SurfaceChrome::overlay` 解析材质）。
 #[expect(clippy::too_many_arguments)]
 pub(super) fn emit_toolbar_dropdown_list_with_enabled(
     bg_key: u64,
@@ -3972,9 +3972,7 @@ pub(super) fn emit_toolbar_dropdown_list_with_enabled(
             mi
         })
         .collect();
-    let desc = MenuDesc::new(menu_rect, menu_items)
-        .with_item_height(DROPDOWN_ITEM_H)
-        .with_backdrop_blur(0.0);
+    let desc = MenuDesc::new(menu_rect, menu_items).with_item_height(DROPDOWN_ITEM_H);
     let label_inset_x = desc.label_inset_x();
     let mut state = MenuState::default();
     let mut row_glyphs: Vec<Vec<GlyphQuad>> = Vec::with_capacity(items.len());
@@ -8542,8 +8540,8 @@ mod tests {
         );
         assert_eq!(
             menu_bg.fill_token_or_uv,
-            u32::from(Token::OVERLAY_BG.raw()),
-            "dock dropdown background must bind to Token::OVERLAY_BG"
+            u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw()),
+            "dock dropdown background must resolve via standard SurfaceChrome::overlay"
         );
 
         // 明/暗两套主题解析 Token::OVERLAY_BG 必须产出不同底色。

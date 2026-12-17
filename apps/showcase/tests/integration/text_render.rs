@@ -1526,3 +1526,40 @@ fn text_render_selected_option_contrast_in_dark_and_light_themes() {
         }
     }
 }
+
+/// 验证文本渲染页字体族下拉与展开态回退诊断横幅分别通过官方 `MenuFlyout` 与 `InfoBar` 发射。
+#[test]
+fn text_render_font_dropdown_and_diagnostic_banner_use_official_overlays() {
+    let mut app = App::new();
+    app.navigate(PageId::TextRender);
+    app.state.text_render.family_dropdown_open = true;
+    app.state.text_render.fallback_details_expanded = true;
+    app.rebuild(VIEWPORT);
+
+    assert!(
+        app.emitted_widgets()
+            .contains(&unbound_widgets::WidgetCatalogId::MenuFlyout),
+        "font family dropdown must emit official MenuFlyout"
+    );
+    assert!(
+        app.emitted_widgets()
+            .contains(&unbound_widgets::WidgetCatalogId::InfoBar),
+        "expanded fallback diagnostic banner must emit official InfoBar"
+    );
+    let page_index = PageId::TextRender.index() as u8;
+    let first_family = target::id(Target::Demo(
+        page_index,
+        0,
+        showcase::pages::text_render::FONT_FAMILY_PART_BASE,
+    ));
+    let hit = app
+        .regions
+        .iter()
+        .find(|r| r.node == first_family)
+        .expect("font family option hit region must exist");
+    assert!(
+        hit.z >= u32::from(unbound_abi::ZBand::POPUP_BASE),
+        "font family dropdown must sit inside ZBand::Popup, got {}",
+        hit.z
+    );
+}

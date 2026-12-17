@@ -91,9 +91,9 @@ pub use exploded_hud::{
     EXPLODED_Z_SPACING_STEP, ExplodedCameraPreset, ExplodedGroupingMode, ExplodedHudControl,
     ExplodedHudLayerRow, ExplodedHudLayout, ExplodedHudOutput, ExplodedHudState,
     ExplodedProjectionMode, decode_exploded_hud_key, emit_exploded_hud,
-    emit_exploded_hud_with_text_ctx, exploded_filter_menu_controls,
-    exploded_overflow_menu_controls, is_exploded_hud_focus_id, is_exploded_hud_key,
-    z_spacing_from_slider_x,
+    emit_exploded_hud_with_surface_context, emit_exploded_hud_with_text_ctx,
+    exploded_filter_menu_controls, exploded_overflow_menu_controls, is_exploded_hud_focus_id,
+    is_exploded_hud_key, z_spacing_from_slider_x,
 };
 pub use widget_adapter::{
     DevToolsFocusVisualEntry, DevToolsWidgetAdapter, FocusPayload, ellipsize_text_line,
@@ -5063,9 +5063,7 @@ impl DevToolsContextMenuState {
             menu_items.push(mi);
             item_keys.push(Some(devtools_context_menu_item_key(idx)));
         }
-        let desc = unbound_widgets::MenuDesc::new(rect, menu_items)
-            .with_item_height(item_height)
-            .with_backdrop_blur(0.0);
+        let desc = unbound_widgets::MenuDesc::new(rect, menu_items).with_item_height(item_height);
         (desc, item_keys, logical_to_menu_idx)
     }
 
@@ -5095,9 +5093,7 @@ impl DevToolsContextMenuState {
             menu_items.push(mi);
             item_keys.push(Some(devtools_context_submenu_item_key(parent_idx, c_idx)));
         }
-        let desc = unbound_widgets::MenuDesc::new(rect, menu_items)
-            .with_item_height(item_height)
-            .with_backdrop_blur(0.0);
+        let desc = unbound_widgets::MenuDesc::new(rect, menu_items).with_item_height(item_height);
         Some((desc, item_keys, logical_to_menu_idx))
     }
 }

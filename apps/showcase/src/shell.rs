@@ -3977,25 +3977,38 @@ impl GalleryApp {
                 }
             }
             PlatformKey::Named(name) if name == "Escape" => {
-                let nav_desc = build_navigation_view_desc(
-                    &self.state,
-                    self.layout.viewport,
-                    None,
-                    self.nav_view.is_pane_open,
-                );
-                if self.nav_view.has_open_transient_surface(&nav_desc) {
-                    self.nav_view.request_back(&nav_desc);
-                    self.drain_navigation_view_events();
+                // 按官方浮层栈顺序逐层退栈（Tooltip 非阻断可共存，优先关闭最顶层瞬态浮层）。
+                if self.state.lang_dropdown_open || self.state.zoom_dropdown_open {
+                    self.state.lang_dropdown_open = false;
+                    self.state.zoom_dropdown_open = false;
+                    self.state.bump();
+                } else if self.state.text_render.family_dropdown_open
+                    || self.state.text_render.weight_dropdown_open
+                {
+                    self.state.text_render.family_dropdown_open = false;
+                    self.state.text_render.weight_dropdown_open = false;
+                    self.state.bump();
+                } else if self.state.demo.dropdown_open {
+                    self.state.demo.dropdown_open = false;
+                    self.state.bump();
+                } else if self.state.demo.modal_open {
+                    self.state.demo.modal_open = false;
+                    self.state.bump();
+                } else {
+                    let nav_desc = build_navigation_view_desc(
+                        &self.state,
+                        self.layout.viewport,
+                        None,
+                        self.nav_view.is_pane_open,
+                    );
+                    if self.nav_view.has_open_transient_surface(&nav_desc) {
+                        self.nav_view.request_back(&nav_desc);
+                        self.drain_navigation_view_events();
+                    }
+                    self.state.search.clear_query();
+                    self.state.blur_editors();
+                    self.state.bump();
                 }
-                self.state.demo.modal_open = false;
-                self.state.demo.dropdown_open = false;
-                self.state.lang_dropdown_open = false;
-                self.state.zoom_dropdown_open = false;
-                self.state.text_render.family_dropdown_open = false;
-                self.state.text_render.weight_dropdown_open = false;
-                self.state.search.clear_query();
-                self.state.blur_editors();
-                self.state.bump();
             }
             PlatformKey::Named(name) if name == "F12" => {
                 self.state.show_hud = !self.state.show_hud;
@@ -7470,9 +7483,12 @@ fn draw_sidebar_grouping_switcher(
     let palette = *canvas.palette;
     let zh = state.locale.is_zh();
 
-    // Compact/Minimal 浮层展开态下为顶部切换条补齐不透明面板底色，避免下方页面文字透出。
+    // Compact/Minimal 浮层展开态下统一经声明式 `SurfaceChrome::overlay` 绘制底板（ADR-0085）。
     if nav_layout.overlay_rect.is_some() {
-        canvas.rect(bar_rect, 0.0, palette.overlay_bg, 0, 0.0, 0.0);
+        let chrome = unbound_widgets::SurfaceChrome::overlay(bar_rect, canvas.z())
+            .with_radius(0.0)
+            .with_border_width(0.0);
+        canvas.surface_chrome(chrome);
     }
     canvas.divider(
         bar_rect.origin.x + 8.0,

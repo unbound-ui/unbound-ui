@@ -413,3 +413,94 @@ fn exploded_hud_uses_only_semantic_tokens_and_ephemeral_scroll_persistence() {
         assert!(is_exploded_hud_key(area.id));
     }
 }
+
+/// 验证爆炸视图顶/底胶囊与过滤/溢出菜单均经由官方 `SurfaceChrome::overlay` 与
+/// `OverlayElevationTier`（`Island` / `Menu`）解析，且不再发射手写 `Token::SURFACE_RAISED` 外壳。
+#[test]
+fn exploded_hud_surfaces_follow_official_overlay_chrome_and_elevation_tiers() {
+    use unbound_theme::{ThemeKind, Token};
+    use unbound_widgets::surface_chrome::{OverlayElevationTier, SurfaceContext, SurfaceStyle};
+
+    let narrow_vp = Rect::new(0.0, 0.0, 640.0, 720.0);
+    let state = ExplodedHudState {
+        layer_count: 8,
+        z_spacing: 24.0,
+        filter_menu_open: true,
+        overflow_menu_open: true,
+        ..ExplodedHudState::default()
+    };
+
+    for (theme, style, expected_token, expected_opacity) in [
+        (
+            ThemeKind::Dark,
+            SurfaceStyle::Acrylic,
+            Token::ACRYLIC_TINT_TRANSIENT,
+            0.38_f32,
+        ),
+        (
+            ThemeKind::Light,
+            SurfaceStyle::Acrylic,
+            Token::ACRYLIC_TINT_TRANSIENT,
+            0.08_f32,
+        ),
+        (
+            ThemeKind::Dark,
+            SurfaceStyle::Solid,
+            Token::ACRYLIC_FALLBACK,
+            1.0_f32,
+        ),
+        (
+            ThemeKind::HighContrast,
+            SurfaceStyle::Acrylic,
+            Token::ACRYLIC_FALLBACK,
+            1.0_f32,
+        ),
+    ] {
+        let ctx = SurfaceContext {
+            theme,
+            style,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        };
+        let hud = unbound_devtools::emit_exploded_hud_with_surface_context(narrow_vp, &state, ctx);
+        let top_rect = hud.layout.top_capsule_rect;
+        let bottom_rect = hud.layout.bottom_capsule_rect;
+        let filter_rect = hud.layout.filter_menu_rect.expect("filter menu open");
+        let overflow_rect = hud.layout.overflow_menu_rect.expect("overflow menu open");
+
+        for (label, rect, tier) in [
+            ("top_capsule", top_rect, OverlayElevationTier::Island),
+            ("bottom_capsule", bottom_rect, OverlayElevationTier::Island),
+            ("filter_menu", filter_rect, OverlayElevationTier::Menu),
+            ("overflow_menu", overflow_rect, OverlayElevationTier::Menu),
+        ] {
+            let bg = hud
+                .output
+                .primitives
+                .iter()
+                .find(|p| {
+                    (p.local_pos[0] - rect.origin.x).abs() < 0.5
+                        && (p.local_pos[1] - rect.origin.y).abs() < 0.5
+                        && (p.size[0] - rect.size.x).abs() < 0.5
+                        && (p.size[1] - rect.size.y).abs() < 0.5
+                })
+                .unwrap_or_else(|| panic!("missing {label} overlay surface primitive"));
+            assert_eq!(
+                bg.fill_token_or_uv,
+                u32::from(expected_token.raw()),
+                "{label} must follow SurfaceChrome::overlay under {theme:?}/{style:?}"
+            );
+            assert!(
+                (bg.opacity() - expected_opacity).abs() < 0.01,
+                "{label} opacity mismatch under {theme:?}/{style:?}: {}",
+                bg.opacity()
+            );
+            assert!(
+                (bg.shadow_blur() - tier.shadow_radius()).abs() < 0.5,
+                "{label} shadow_blur {} must match {tier:?} ({})",
+                bg.shadow_blur(),
+                tier.shadow_radius()
+            );
+        }
+    }
+}

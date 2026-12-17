@@ -74,6 +74,8 @@ pub struct CanvasOutput {
     pub node_spans: FxHashMap<u64, (u32, u32)>,
     /// 本帧实际运行的真实控件发射器（覆盖率门禁）。
     pub emitted_widgets: FxHashSet<WidgetCatalogId>,
+    /// 本帧经官方浮层栈登记并按 `ZBand` 分区发射的托管浮层条目（供 `Esc` 退栈与 Tooltip 仲裁）。
+    pub overlay_entries: Vec<(u64, unbound_widgets::overlay::OverlayKind)>,
 }
 
 /// 类似滑块的区域，其值由指针的 x 坐标推导。
@@ -141,6 +143,14 @@ pub struct Canvas<'a> {
     /// 当前帧表面材质解析上下文（透传至 `SurfaceChrome::resolve`，ADR-0085）。
     surface_context: unbound_widgets::SurfaceContext,
     static_ids: u64,
+    /// 本帧 `ZBand::Popup` 已分配槽位计数。
+    popup_slot: u16,
+    /// 本帧 `ZBand::Modal` 已分配槽位计数。
+    modal_slot: u16,
+    /// 本帧 `ZBand::TopMost` 已分配槽位计数。
+    top_most_slot: u16,
+    /// 本帧已登记的托管浮层条目（记录稳定性键与语义类别）。
+    overlay_entries: Vec<(u64, unbound_widgets::overlay::OverlayKind)>,
     /// 每个控件拥有的图元范围。
     node_spans: FxHashMap<u64, (u32, u32)>,
     /// 本帧实际运行的真实 `unbound-widgets` 发射器。
@@ -202,6 +212,10 @@ impl<'a> Canvas<'a> {
             high_contrast: false,
             surface_context: unbound_widgets::SurfaceContext::default(),
             static_ids: 0,
+            popup_slot: 0,
+            modal_slot: 0,
+            top_most_slot: 0,
+            overlay_entries: Vec::new(),
             node_spans: FxHashMap::default(),
             emitted_widgets: FxHashSet::default(),
         }
@@ -364,6 +378,89 @@ impl<'a> Canvas<'a> {
         }
         draw(self);
         self.z = prev_z;
+    }
+
+    /// 返回指定浮层语义类别对应的官方 [`unbound_abi::ZBand`] 分区。
+    #[must_use]
+    pub const fn overlay_z_band(kind: unbound_widgets::overlay::OverlayKind) -> unbound_abi::ZBand {
+        use unbound_abi::ZBand;
+        use unbound_widgets::overlay::OverlayKind;
+        match kind {
+            OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => ZBand::WindowOverlay,
+            OverlayKind::Menu | OverlayKind::Popover => ZBand::Popup,
+            OverlayKind::Modal => ZBand::Modal,
+            OverlayKind::Tooltip | OverlayKind::Toast => ZBand::TopMost,
+        }
+    }
+
+    /// 在当前帧为指定浮层类别分配符合 [`unbound_abi::ZBand`] 契约的起始绘制深度。
+    fn alloc_overlay_z(&mut self, kind: unbound_widgets::overlay::OverlayKind) -> u16 {
+        use unbound_abi::ZBand;
+        use unbound_widgets::overlay::OverlayKind;
+        match kind {
+            OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => ZBand::WINDOW_OVERLAY_BASE,
+            OverlayKind::Menu | OverlayKind::Popover => {
+                let slot = self.popup_slot;
+                self.popup_slot = self.popup_slot.saturating_add(1);
+                ZBand::POPUP_BASE
+                    .saturating_add(slot.saturating_mul(ZBand::POPUP_STRIDE))
+                    .min(ZBand::POPUP_MAX.saturating_sub(100))
+            }
+            OverlayKind::Modal => {
+                let slot = self.modal_slot;
+                self.modal_slot = self.modal_slot.saturating_add(1);
+                ZBand::MODAL_BASE
+                    .saturating_add(slot.saturating_mul(ZBand::MODAL_STRIDE))
+                    .min(ZBand::MODAL_MAX.saturating_sub(100))
+            }
+            OverlayKind::Tooltip | OverlayKind::Toast => {
+                let slot = self.top_most_slot;
+                self.top_most_slot = self.top_most_slot.saturating_add(1);
+                ZBand::TOP_MOST_BASE
+                    .saturating_add(slot.saturating_mul(ZBand::TOP_MOST_STRIDE))
+                    .min(ZBand::TOP_MOST_MAX.saturating_sub(100))
+            }
+        }
+    }
+
+    /// 通过声明式 [`unbound_widgets::SurfaceChrome`] 绘制表面底板（ADR-0085）。
+    pub fn surface_chrome(&mut self, chrome: unbound_widgets::SurfaceChrome) {
+        let outer_clip_idx = self.clip_index();
+        let resolved = chrome.resolve(self.surface_context);
+        let mut first_surface_z = None;
+        for mut primitive in resolved.primitives {
+            let prim_z = self.next_z();
+            if first_surface_z.is_none() {
+                first_surface_z = Some(prim_z);
+            }
+            primitive.z_and_opacity =
+                GpuPrimitiveInstance::pack_z_opacity(prim_z, primitive.opacity());
+            if primitive.clip_idx == CLIP_NONE {
+                primitive.clip_idx = outer_clip_idx;
+            }
+            self.scene.primitives.push(primitive);
+        }
+        if let Some(mut backdrop) = resolved.backdrop {
+            backdrop.z = first_surface_z.unwrap_or(self.z);
+            self.scene.backdrops.push(backdrop);
+        }
+    }
+
+    /// 将阴影模糊半径映射至官方五档 [`unbound_theme::OverlayElevationTier`]。
+    #[must_use]
+    pub fn elevation_tier_for_blur(blur: f32) -> unbound_theme::OverlayElevationTier {
+        use unbound_theme::OverlayElevationTier;
+        if blur <= 10.0 {
+            OverlayElevationTier::Tooltip
+        } else if blur <= 18.0 {
+            OverlayElevationTier::Menu
+        } else if blur <= 20.0 {
+            OverlayElevationTier::Island
+        } else if blur <= 30.0 {
+            OverlayElevationTier::Flyout
+        } else {
+            OverlayElevationTier::Modal
+        }
     }
 
     /// 将逻辑坐标对齐到物理像素网格。
@@ -628,25 +725,20 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// 绘制仅含阴影的圆角矩形。
+    /// 通过官方 `SurfaceChrome` 与 `OverlayElevationTier` 绘制海拔阴影表面。
     pub fn shadow(&mut self, rect: Rect, radius: f32, blur: f32) -> u16 {
-        let z = self.next_z();
-        let start = self.scene.primitives.len();
         let x0 = self.snap_value(rect.origin.x);
         let y0 = self.snap_value(rect.origin.y);
         let x1 = self.snap_value(rect.max().x);
         let y1 = self.snap_value(rect.max().y);
-        self.scene
-            .rect(x0, y0, x1 - x0, y1 - y0, radius, 0, 0, 0.0, blur, z);
-        if let Some(prim) = self.scene.primitives.get_mut(start) {
-            prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
-                unbound_gpu::data::PrimType::Shadow,
-                unbound_gpu::data::BlendMode::Normal,
-                unbound_gpu::data::SubElement::Shadow as u16,
-            );
-        }
-        self.apply_clip(start);
-        z
+        let snapped = Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0));
+        let tier = Self::elevation_tier_for_blur(blur);
+        let z_before = self.z;
+        let chrome = unbound_widgets::SurfaceChrome::overlay(snapped, z_before)
+            .with_radius(radius)
+            .with_elevation(tier);
+        self.surface_chrome(chrome);
+        z_before
     }
 
     /// 绘制空心圆角矩形。
@@ -1014,6 +1106,11 @@ impl<'a> Canvas<'a> {
         if !output.overlays.is_empty() {
             let mut toast_split_z: Option<u16> = None;
             for ov in &output.overlays {
+                let prev_z = self.z;
+                // 按官方 `ZBand` 分区抬升浮层深度；Tooltip 始终落入 `TopMost` 且不阻断底层交互。
+                let band_z = self.alloc_overlay_z(ov.kind);
+                self.z = band_z;
+                self.overlay_entries.push((ov.key, ov.kind));
                 let ov_clip = outer_clip_idx;
                 if let Some(mut chrome) = ov.surface_chrome {
                     if chrome.node == 0 {
@@ -1128,6 +1225,7 @@ impl<'a> Canvas<'a> {
                     }
                     self.a11y_nodes.push(sub_key);
                 }
+                self.z = prev_z;
             }
         }
         if node != 0 {
@@ -1953,6 +2051,7 @@ impl<'a> Canvas<'a> {
             glyph_count: self.glyphs_emitted,
             node_spans: self.node_spans,
             emitted_widgets: self.emitted_widgets,
+            overlay_entries: self.overlay_entries,
         }
     }
 }
@@ -2140,5 +2239,83 @@ mod tests {
         assert_eq!(canvas.scene.clips[1].aabb_clip, [10.0, 40.0, 180.0, 150.0]);
         assert_eq!(radii_of(&canvas.scene.clips[1], 0), [8.0; 4]);
         assert_eq!(canvas.scene.primitives[1].clip_idx, 0);
+    }
+
+    #[test]
+    fn shadow_uses_surface_chrome_and_elevation_tier() {
+        let mut scene = Gallery::new();
+        let mut labels = Labels::new();
+        let palette = palette();
+        let mut canvas = canvas(&mut scene, &mut labels, &palette);
+
+        let rect = Rect::new(20.0, 20.0, 120.0, 60.0);
+        canvas.shadow(rect, 8.0, 20.0);
+
+        assert!(!canvas.scene.primitives.is_empty());
+        assert!(
+            canvas
+                .scene
+                .primitives
+                .iter()
+                .all(|p| p.prim_type() != unbound_gpu::data::PrimType::Shadow)
+        );
+        assert_eq!(
+            Canvas::elevation_tier_for_blur(8.0),
+            unbound_theme::OverlayElevationTier::Tooltip
+        );
+        assert_eq!(
+            Canvas::elevation_tier_for_blur(18.0),
+            unbound_theme::OverlayElevationTier::Menu
+        );
+        assert_eq!(
+            Canvas::elevation_tier_for_blur(20.0),
+            unbound_theme::OverlayElevationTier::Island
+        );
+        assert_eq!(
+            Canvas::elevation_tier_for_blur(24.0),
+            unbound_theme::OverlayElevationTier::Flyout
+        );
+        assert_eq!(
+            Canvas::elevation_tier_for_blur(40.0),
+            unbound_theme::OverlayElevationTier::Modal
+        );
+    }
+
+    #[test]
+    fn overlay_surfaces_partition_by_z_band_and_tooltip_coexists() {
+        use unbound_abi::ZBand;
+        use unbound_widgets::OverlaySurface;
+        use unbound_widgets::overlay::OverlayKind;
+
+        let mut scene = Gallery::new();
+        let mut labels = Labels::new();
+        let palette = palette();
+        let mut canvas = canvas(&mut scene, &mut labels, &palette);
+
+        let mut out = WidgetOutput::default();
+        out.overlays
+            .push(OverlaySurface::menu(1, Rect::new(10.0, 10.0, 100.0, 80.0)));
+        out.overlays.push(OverlaySurface::modal(
+            2,
+            Rect::new(40.0, 40.0, 200.0, 120.0),
+        ));
+        out.overlays.push(OverlaySurface::tooltip(
+            3,
+            Rect::new(12.0, 12.0, 60.0, 24.0),
+        ));
+        canvas.control_output(0, &out);
+
+        let finished = canvas.finish();
+        assert_eq!(finished.overlay_entries.len(), 3);
+        assert_eq!(Canvas::overlay_z_band(OverlayKind::Menu), ZBand::Popup);
+        assert_eq!(Canvas::overlay_z_band(OverlayKind::Modal), ZBand::Modal);
+        assert_eq!(Canvas::overlay_z_band(OverlayKind::Tooltip), ZBand::TopMost);
+        let menu_z = finished.overlay_entries[0];
+        let modal_z = finished.overlay_entries[1];
+        let tip_z = finished.overlay_entries[2];
+        assert_eq!(menu_z.1, OverlayKind::Menu);
+        assert_eq!(modal_z.1, OverlayKind::Modal);
+        assert_eq!(tip_z.1, OverlayKind::Tooltip);
+        assert!(finished.regions.is_empty());
     }
 }

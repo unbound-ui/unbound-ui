@@ -451,148 +451,138 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
     );
 
     if ctx.state.demo.dropdown_open {
+        let menu_w = 178.0;
+        let menu_h = 3.0 * widgets::MENU_ROW_HEIGHT + 8.0;
         let x = match anchor {
             0 => menu_button.origin.x,
-            2 => menu_button.max().x - 178.0,
-            _ => menu_button.center().x - 89.0,
+            2 => menu_button.max().x - menu_w,
+            _ => menu_button.center().x - menu_w * 0.5,
         };
-        let menu = Rect::new(x, menu_button.origin.y - 150.0, 178.0, 142.0);
-        ctx.canvas.rect(
-            menu,
-            10.0,
-            palette.overlay_bg,
-            palette.card_border,
-            1.0,
-            20.0,
-        );
-        for (index, label) in [
-            locale.pick("Rename", "重命名"),
-            locale.pick("Duplicate", "创建副本"),
-            locale.pick("Delete", "删除"),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let item = Rect::new(
-                menu.origin.x + 5.0,
-                menu.origin.y + 5.0 + index as f32 * 42.0,
-                menu.size.x - 10.0,
-                38.0,
-            );
-            let hover = ctx.canvas.visual(ctx.part(10 + index as u16), false);
-            if hover.is_hovered() {
-                ctx.canvas
-                    .rect(item, 7.0, palette.control_hover, 0, 0.0, 0.0);
-            }
-            ctx.canvas.text(
-                label,
-                Rect::new(
-                    item.origin.x + 12.0,
-                    item.origin.y,
-                    item.size.x - 24.0,
-                    item.size.y,
-                ),
-                12.0,
-                if index == 2 {
-                    palette.danger
-                } else {
-                    palette.text
-                },
-                AlignX::Start,
-                AlignY::Center,
-            );
-            ctx.canvas.control_on_layer(
-                ctx.part(10 + index as u16),
-                item,
-                Role::MenuItem,
-                *label,
-                unbound_input::CursorKind::Pointer,
-                false,
-                false,
-                2,
-            );
-        }
+        let menu = Rect::new(x, menu_button.origin.y - menu_h - 6.0, menu_w, menu_h);
+        let page_idx = ctx.page.index() as u8;
+        let card_idx = ctx.card as u8;
+        let options = [
+            (
+                locale.pick("Rename", "重命名"),
+                crate::target::Target::Demo(page_idx, card_idx, 10),
+            ),
+            (
+                locale.pick("Duplicate", "创建副本"),
+                crate::target::Target::Demo(page_idx, card_idx, 11),
+            ),
+            (
+                locale.pick("Delete", "删除"),
+                crate::target::Target::Demo(page_idx, card_idx, 12),
+            ),
+        ];
+        // 通过官方 `MenuFlyout` 原语渲染（8dp 外框 / 4dp 菜单项 / `OverlayElevationTier::Menu` / `ZBand::Popup`）。
+        widgets::dropdown_menu(ctx.canvas, menu, &options, usize::MAX);
     }
 
     if ctx.state.demo.modal_open {
-        if scrim {
-            ctx.canvas.begin_clip(rect);
-            ctx.canvas
-                .rect(rect, 10.0, palette.overlay_scrim, 0, 0.0, 0.0);
-            ctx.canvas.end_clip();
-        }
         let dialog = Rect::new(
             rect.center().x - 170.0,
             rect.center().y - 82.0,
             340.0,
             164.0,
         );
-        ctx.canvas.rect(
-            dialog,
-            14.0,
-            palette.overlay_bg,
-            palette.card_border,
-            1.0,
-            28.0,
-        );
+        let title_label = locale.pick("Delete this item?", "确认删除该条目？");
         let cancel_label = locale.pick("Cancel", "取消");
         let delete_label = locale.pick("Delete", "删除");
-        ctx.canvas.text(
-            locale.pick("Delete this item?", "确认删除该条目？"),
-            Rect::new(
-                dialog.origin.x + 18.0,
-                dialog.origin.y + 16.0,
-                dialog.size.x - 36.0,
-                26.0,
-            ),
-            17.0,
-            palette.text,
-            AlignX::Start,
-            AlignY::Top,
+        let modal_node = ctx.part(19);
+        let cancel_node = ctx.part(20);
+        let delete_node = ctx.part(21);
+        // 通过官方 `ModalDesc` / `emit_modal`（8dp 圆角 + `SurfaceChrome::dialog` + `OverlayElevationTier::Modal` 40dp 阴影 + `ZBand::Modal`）渲染。
+        let modal_desc = unbound_widgets::modal::ModalDesc::new(dialog)
+            .with_label(title_label)
+            .with_footer(48.0);
+        let mut modal_out = unbound_widgets::modal::emit_modal(
+            modal_node,
+            rect,
+            &modal_desc,
+            unbound_input::ScopeId::new(unbound_input::FocusId(modal_node)),
+            unbound_widgets::ControlState::default(),
         );
-        ctx.canvas.text_wrapped(
-            locale.pick(
-                "The action can be undone from the history timeline. The portal captures focus until dismissed.",
-                "此操作可在历史时间线中撤销。关闭前 Portal 会捕获键盘焦点。",
-            ),
-            Rect::new(dialog.origin.x + 18.0, dialog.origin.y + 50.0, dialog.size.x - 36.0, 50.0),
-            11.0,
-            palette.text_muted,
-        );
-        let cancel = Rect::new(dialog.origin.x + 18.0, dialog.max().y - 48.0, 92.0, 32.0);
-        let delete = Rect::new(dialog.max().x - 112.0, cancel.origin.y, 94.0, 32.0);
-        widgets::button(
-            ctx.canvas,
-            ctx.part(20),
-            cancel,
-            cancel_label,
-            ButtonVariant::Secondary,
-            true,
-        );
-        widgets::button(
-            ctx.canvas,
-            ctx.part(21),
-            delete,
-            delete_label,
-            ButtonVariant::Primary,
-            true,
-        );
-        // 在传送门层上重新注册对话框动作。
-        for (node, rect, role, label) in [
-            (ctx.part(20), cancel, Role::Button, cancel_label),
-            (ctx.part(21), delete, Role::Button, delete_label),
-        ] {
-            ctx.canvas.control_on_layer(
-                node,
-                rect,
-                role,
-                label,
-                unbound_input::CursorKind::Pointer,
-                false,
-                false,
-                2,
-            );
+        if !scrim && !modal_out.output.primitives.is_empty() {
+            modal_out.output.primitives.remove(0);
         }
+        // 外壳自身管理示例卡片内按钮命中路由，避免模态底板容器热区吞掉操作按钮点击。
+        modal_out.output.hit = None;
+        let footer = modal_desc.footer_rect().unwrap_or(Rect::new(
+            dialog.origin.x,
+            dialog.max().y - 48.0,
+            dialog.size.x,
+            48.0,
+        ));
+        let cancel = Rect::new(dialog.origin.x + 18.0, footer.origin.y + 8.0, 92.0, 32.0);
+        let delete = Rect::new(dialog.max().x - 112.0, cancel.origin.y, 94.0, 32.0);
+        ctx.canvas
+            .with_z_floor(unbound_abi::ZBand::MODAL_BASE, |canvas| {
+                canvas.widget_output(
+                    unbound_widgets::WidgetCatalogId::ContentDialog,
+                    modal_node,
+                    &modal_out.output,
+                );
+                canvas.text(
+                    title_label,
+                    Rect::new(
+                        dialog.origin.x + 18.0,
+                        dialog.origin.y + 16.0,
+                        dialog.size.x - 36.0,
+                        26.0,
+                    ),
+                    17.0,
+                    palette.text,
+                    AlignX::Start,
+                    AlignY::Top,
+                );
+                canvas.text_wrapped(
+                    locale.pick(
+                        "The action can be undone from the history timeline. The portal captures focus until dismissed.",
+                        "此操作可在历史时间线中撤销。关闭前 Portal 会捕获键盘焦点。",
+                    ),
+                    Rect::new(
+                        dialog.origin.x + 18.0,
+                        dialog.origin.y + 50.0,
+                        dialog.size.x - 36.0,
+                        50.0,
+                    ),
+                    11.0,
+                    palette.text_muted,
+                );
+                widgets::button(
+                    canvas,
+                    cancel_node,
+                    cancel,
+                    cancel_label,
+                    ButtonVariant::Secondary,
+                    true,
+                );
+                widgets::button(
+                    canvas,
+                    delete_node,
+                    delete,
+                    delete_label,
+                    ButtonVariant::Primary,
+                    true,
+                );
+                // 在传送门层上重新注册对话框动作。
+                for (node, btn_rect, role, label) in [
+                    (cancel_node, cancel, Role::Button, cancel_label),
+                    (delete_node, delete, Role::Button, delete_label),
+                ] {
+                    canvas.control_on_layer(
+                        node,
+                        btn_rect,
+                        role,
+                        label,
+                        unbound_input::CursorKind::Pointer,
+                        false,
+                        false,
+                        2,
+                    );
+                }
+            });
     }
 }
 

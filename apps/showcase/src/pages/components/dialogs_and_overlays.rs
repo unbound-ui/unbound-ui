@@ -14,10 +14,10 @@ use unbound_widgets::stacked_notifications_behavior::StackedNotificationItem;
 use unbound_widgets::{
     AlertDialogDesc, HoverCardDesc, ModalDesc, NoticeAction, NoticeAnchor, NoticeControlStates,
     NoticeEntry, NoticeGlyphSet, NoticeRenderOptions, NoticeStackLayout, NotificationHistoryStore,
-    Placement, PopconfirmDesc, PopoverDesc, PopupDesc, Severity, SplashScreenDesc,
-    StackedNotificationsBehaviorDesc, TeachingTipDesc, TeachingTipTail, TooltipDesc, TourDesc,
-    TransitionHelperDesc, WidgetCatalogId, WidgetOutput, emit_alert_dialog, emit_hover_card,
-    emit_modal, emit_notice, emit_popconfirm, emit_popover, emit_popup_with_shaper,
+    OverlayElevationTier, Placement, PopconfirmDesc, PopoverDesc, Severity, SplashScreenDesc,
+    StackedNotificationsBehaviorDesc, SurfaceChrome, TeachingTipDesc, TeachingTipTail, TooltipDesc,
+    TourDesc, TransitionHelperDesc, WINUI_DISABLED_OPACITY, WidgetCatalogId, WidgetOutput,
+    emit_alert_dialog, emit_hover_card, emit_modal, emit_notice, emit_popconfirm, emit_popover,
     emit_splash_screen_with_shaper, emit_stacked_notifications_behavior_with_shaper,
     emit_teaching_tip, emit_tour, emit_transition_helper_with_shaper, layout_notice_card,
     measure_notice_size,
@@ -190,7 +190,7 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
             "let placed = place_adaptive_popup(\n    anchor_rect,\n    Vec2::new(248.0, 72.0),\n    Vec2::new(160.0, 48.0),\n    viewport,\n    Placement::BottomStart,\n    0.0,\n);",
         ),
         WidgetCatalogId::Popup => Some(
-            "let desc = PopupDesc::new(rect, \"Quick Inspector\", \"Unanchored overlay surface • z-index 200\")\n    .with_z(200.0);\nlet output = emit_popup_with_shaper(node, &desc, state, |text, origin, size| {\n    canvas.shape(text, origin, size)\n});",
+            "let mut desc = PopoverDesc::new(anchor_rect, viewport, Vec2::new(320.0, 128.0));\ndesc.placement = Placement::BottomStart;\nlet popover = emit_popover(node, anchor_node, &desc, state);",
         ),
         WidgetCatalogId::StackedNotificationsBehavior => Some(
             "let desc = StackedNotificationsBehaviorDesc::new(\n    rect,\n    StackedNotificationItem::new(\"Project exported\", \"release-v2.4.zip ready • 2 more queued\"),\n    2,\n);\nlet output = emit_stacked_notifications_behavior_with_shaper(node, &desc, state, shaper);",
@@ -1686,8 +1686,19 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             };
             draw_stage_header(ctx, id, Some(&status));
 
-            let mut out = WidgetOutput::default();
-            out.primitives.push(outlined(
+            let ink_primary = if disabled {
+                Token::TEXT_DISABLED
+            } else {
+                Token::TEXT_PRIMARY
+            };
+            let ink_secondary = if disabled {
+                Token::TEXT_DISABLED
+            } else {
+                Token::TEXT_SECONDARY
+            };
+            // 先发射舞台边框与锚点按钮，确保后续浮层表面（`output.surfaces`）严格绘制在其上方。
+            let mut base_out = WidgetOutput::default();
+            base_out.primitives.push(outlined(
                 stage,
                 6.0,
                 Token::NONE,
@@ -1696,7 +1707,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 0.0,
                 888,
             ));
-            out.primitives.push(outlined(
+            base_out.primitives.push(outlined(
                 anchor_r,
                 4.0,
                 if disabled {
@@ -1709,24 +1720,28 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 0.0,
                 890,
             ));
-            out.primitives.push(outlined(
-                placed.rect,
-                8.0,
-                if disabled {
-                    Token::CONTROL_DISABLED_BG
-                } else {
-                    Token::OVERLAY_BG
-                },
-                if disabled {
-                    Token::CONTROL_DISABLED_BORDER
-                } else {
-                    Token::PRIMARY
-                },
-                1.0,
-                8.0,
-                895,
-            ));
             let g_anchor = shape_centered(ctx.canvas, "Anchor Target", anchor_r, 12.0);
+            push_glyphs(&mut base_out, &g_anchor, ink_primary, 891);
+            ctx.canvas.control_output(node, &base_out);
+
+            let mut out = WidgetOutput::default();
+            out.surfaces.push(
+                SurfaceChrome::overlay(placed.rect, 895)
+                    .with_node(node)
+                    .with_radius(8.0)
+                    .with_elevation(OverlayElevationTier::Flyout)
+                    .with_border_token(if disabled {
+                        Token::CONTROL_DISABLED_BORDER
+                    } else {
+                        Token::PRIMARY
+                    })
+                    .with_border_width(1.0)
+                    .with_opacity(if disabled {
+                        WINUI_DISABLED_OPACITY
+                    } else {
+                        1.0
+                    }),
+            );
             let g_title = ctx.canvas.shape(
                 "Overlay Layer",
                 Vec2::new(placed.rect.origin.x + 14.0, placed.rect.origin.y + 14.0),
@@ -1738,17 +1753,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 Vec2::new(placed.rect.origin.x + 14.0, placed.rect.origin.y + 38.0),
                 11.5,
             );
-            let ink_primary = if disabled {
-                Token::TEXT_DISABLED
-            } else {
-                Token::TEXT_PRIMARY
-            };
-            let ink_secondary = if disabled {
-                Token::TEXT_DISABLED
-            } else {
-                Token::TEXT_SECONDARY
-            };
-            push_glyphs(&mut out, &g_anchor, ink_primary, 891);
             push_glyphs(&mut out, &g_title, ink_primary, 896);
             push_glyphs(&mut out, &g_detail, ink_secondary, 896);
             ctx.canvas.widget_output(id, node, &out);
@@ -1763,18 +1767,54 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
             let pop_w = width_val.min(stage.size.x);
             let pop_h = 128.0_f32.min(stage.size.y);
-            let pop_r = Rect::new(
+            let pop_size = Vec2::new(pop_w, pop_h);
+            // 通过居中占位锚点接入官方 `PopoverDesc` 与 `emit_popover`，统一走 `SurfaceChrome::overlay` 通道。
+            let anchor_r = Rect::new(
                 o.x + (stage.size.x - pop_w) * 0.5,
-                o.y + (stage.size.y - pop_h) * 0.5,
+                o.y + (stage.size.y - pop_h) * 0.5 - 8.0,
                 pop_w,
-                pop_h,
+                0.0,
             );
+            let mut desc = PopoverDesc::new(anchor_r, stage, pop_size);
+            desc.placement = Placement::BottomStart;
+            desc.z = z_val as u16;
+            let pop_r = desc.rect();
+            let mut out = emit_popover(node, 2, &desc, state).output;
+
+            let inner_x = pop_r.origin.x + 12.0;
+            let inner_w = (pop_r.width() - 24.0).max(0.0);
+            let title_y = pop_r.origin.y + 10.0;
+            let divider_y = title_y + 26.0;
+            let divider_color = if disabled {
+                Token::CONTROL_DISABLED_BORDER
+            } else {
+                Token::DIVIDER
+            };
+            let title_color = if disabled {
+                Token::TEXT_DISABLED
+            } else {
+                Token::TEXT_PRIMARY
+            };
+            let body_color = if disabled {
+                Token::TEXT_DISABLED
+            } else {
+                Token::TEXT_SECONDARY
+            };
+            out.primitives.push(surface(
+                Rect::new(inner_x, divider_y, inner_w, 1.0),
+                0.0,
+                divider_color,
+                desc.z.saturating_add(1),
+            ));
+            let title_g =
+                ctx.canvas
+                    .shape("Quick Inspector", Vec2::new(inner_x, title_y + 4.0), 14.0);
             let body = format!("Unanchored overlay surface • z-index {z_val:.0}");
-            #[expect(deprecated, reason = "legacy showcase demo")]
-            let desc = PopupDesc::new(pop_r, "Quick Inspector", body).with_z(z_val);
-            let out = emit_popup_with_shaper(node, &desc, state, |text, origin, size| {
-                ctx.canvas.shape(text, origin, size)
-            });
+            let body_g = ctx
+                .canvas
+                .shape(&body, Vec2::new(inner_x, divider_y + 8.0), 13.0);
+            push_glyphs(&mut out, &title_g, title_color, desc.z.saturating_add(2));
+            push_glyphs(&mut out, &body_g, body_color, desc.z.saturating_add(2));
             ctx.canvas.widget_output(id, node, &out);
         }
         WidgetCatalogId::StackedNotificationsBehavior => {

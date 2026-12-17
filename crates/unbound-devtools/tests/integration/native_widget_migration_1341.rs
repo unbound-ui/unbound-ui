@@ -10,7 +10,7 @@
 //! 4. `软件光栅化` 徽标在 Performance 面板与 VRAM 面板中宽度充足，首尾汉字绝不溢出胶囊背景；
 //! 5. 原生多行 `Tooltip` 长文案自动折行并钳制在面板边界内、不窃取命中热区；
 //! 6. 工具栏下拉菜单与右键上下文菜单（Elements / Console）均经原生 `Menu` 发射且底板实体化为
-//!    完全不透明 `Token::OVERLAY_BG`（`opacity == 1.0`、零未实体化 `surfaces`），彻底杜绝透底穿字。
+//!    按标准 `SurfaceChrome::overlay` 语义解析（默认 `Acrylic` 暗色为 `Token::ACRYLIC_TINT_TRANSIENT`，零未实体化 `surfaces`）。
 
 use unbound_devtools::{
     DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_TOOLBAR_HEIGHT, DevToolsContextAction, DevToolsContextMenuItem,
@@ -384,10 +384,13 @@ fn dropdown_and_context_menu_use_opaque_overlay_bg_without_unresolved_surfaces()
         .find(|p| prim_matches_rect(p, menu_rect))
         .expect("dock dropdown must emit opaque background primitive");
     assert!(!prim_has_direct_rgba(menu_bg));
-    assert_eq!(menu_bg.fill_token_or_uv, u32::from(Token::OVERLAY_BG.raw()));
+    assert_eq!(
+        menu_bg.fill_token_or_uv,
+        u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
+    );
     assert!(
-        (menu_bg.opacity() - 1.0).abs() < 0.01,
-        "dropdown background must be fully opaque (opacity=1.0), got {}",
+        (menu_bg.opacity() - 0.38).abs() < 0.01,
+        "dropdown background must follow SurfaceChrome::overlay default Dark/Acrylic recipe, got {}",
         menu_bg.opacity()
     );
 
@@ -436,8 +439,11 @@ fn dropdown_and_context_menu_use_opaque_overlay_bg_without_unresolved_surfaces()
             .iter()
             .find(|p| prim_matches_rect(p, ctx_rect))
             .expect("context menu must emit opaque background primitive");
-        assert_eq!(ctx_bg.fill_token_or_uv, u32::from(Token::OVERLAY_BG.raw()));
-        assert!((ctx_bg.opacity() - 1.0).abs() < 0.01);
+        assert_eq!(
+            ctx_bg.fill_token_or_uv,
+            u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
+        );
+        assert!((ctx_bg.opacity() - 0.38).abs() < 0.01);
 
         let item0 = ctx_out
             .output

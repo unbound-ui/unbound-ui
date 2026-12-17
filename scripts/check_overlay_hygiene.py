@@ -24,9 +24,8 @@ Exemption policy:
   for code rules and inspected only by `text-close-button`.
 - Audited one-off exceptions may carry an inline `overlay-hygiene-ok` marker on the
   same line or the immediately preceding line.
-- Batch 2/3 historical backlog files from #1995/#1997 are tracked in `LEGACY_EXEMPTIONS`
-  with an explicit issue reference and exact per-rule count ratchet so zero new
-  violations can be introduced.
+- Option A Batches 1/2/3 are fully converged with zero temporary exemptions
+  (`LEGACY_EXEMPTIONS == {}` and `BACKLOG_CORE_OVERLAY_FILES == ()`).
 """
 
 from __future__ import annotations
@@ -87,13 +86,16 @@ CONVERGED_CORE_OVERLAY_FILES: tuple[str, ...] = (
     "crates/unbound-app/src/notice_host.rs",
     "crates/unbound-app/src/settings.rs",
     "crates/unbound-app/src/inspector.rs",
-)
-
-# 第 3 批待整改的存量带浮层模块（纳入目标清单并以 LEGACY_EXEMPTIONS 棘轮锁死基线）。
-BACKLOG_CORE_OVERLAY_FILES: tuple[str, ...] = (
     "crates/unbound-devtools/src/exploded_hud.rs",
     "crates/unbound-devtools/src/widget_adapter.rs",
+    "apps/showcase/src/canvas.rs",
+    "apps/showcase/src/shell.rs",
+    "apps/showcase/src/pages/layout.rs",
+    "apps/showcase/src/pages/text_render.rs",
 )
+
+# 方案 A 三批次已全部收口，存量待整改清单严格为空。
+BACKLOG_CORE_OVERLAY_FILES: tuple[str, ...] = ()
 
 CORE_OVERLAY_FILES: tuple[str, ...] = (
     *CONVERGED_CORE_OVERLAY_FILES,
@@ -182,26 +184,8 @@ class Violation:
     snippet: str
 
 
-# 第 3 批存量历史欠账临时豁免表（严格计数棘轮：只减不增，第 1/2 批已完成治理项零豁免）。
-# 键为 `(相对路径, 规则 ID)`，每条均显式绑定 #1995/#1997 跟踪工单。
-LEGACY_EXEMPTIONS: dict[tuple[str, str], LegacyExemption] = {
-    # --- 第 3 批：DevTools 与 Showcase 存量清零 (#1995 / #1997) ---
-    ("crates/unbound-devtools/src/exploded_hud.rs", "overlay-token"): LegacyExemption(
-        4, "#1995/#1997", "Batch 3: Exploded HUD & wild popup menus handwritten Token::SURFACE_RAISED"
-    ),
-    ("crates/unbound-devtools/src/widget_adapter.rs", "overlay-token"): LegacyExemption(
-        2, "#1995/#1997", "Batch 3: DevToolsWidgetAdapter forced Solid Token::OVERLAY_BG override"
-    ),
-    ("apps/showcase/src/canvas.rs", "handwritten-prim-shadow"): LegacyExemption(
-        1, "#1995/#1997", "Batch 3: Showcase custom Canvas handwritten PrimType::Shadow"
-    ),
-    ("apps/showcase/src/pages/components/dialogs_and_overlays.rs", "deprecated-popup"): LegacyExemption(
-        4, "#1995/#1997", "Batch 3: Showcase dialogs page importing/calling deprecated PopupDesc"
-    ),
-    ("apps/showcase/src/parity.rs", "deprecated-popup"): LegacyExemption(
-        2, "#1995/#1997", "Batch 3: Showcase parity harness calling deprecated PopupDesc"
-    ),
-}
+# 方案 A 三批次已全部收口，零临时豁免。
+LEGACY_EXEMPTIONS: dict[tuple[str, str], LegacyExemption] = {}
 
 
 def has_escape_marker(lines: list[str], idx: int) -> bool:
@@ -665,7 +649,13 @@ fn legacy_calls(rect: Rect) {
         f"Expected ratchet failure on exceeded count, got {errs}, {ex}"
     )
 
-    # 12. 校验第 1/2 批已完成收敛的核心浮层文件及核心 crate 严禁存在遗留豁免，且所有豁免均带 Issue 引用。
+    # 12. 方案 A 三批次已全部收口：明确断言零临时豁免与零存量待整改清单。
+    assert LEGACY_EXEMPTIONS == {}, (
+        f"Expected LEGACY_EXEMPTIONS to be strictly empty after Option A closure, got {LEGACY_EXEMPTIONS}"
+    )
+    assert BACKLOG_CORE_OVERLAY_FILES == (), (
+        f"Expected BACKLOG_CORE_OVERLAY_FILES to be empty after Option A closure, got {BACKLOG_CORE_OVERLAY_FILES}"
+    )
     converged_set = set(CONVERGED_CORE_OVERLAY_FILES) | set(DRAWER_TOKEN_FILES)
     for (rel, rule_id), entry in LEGACY_EXEMPTIONS.items():
         assert ISSUE_REF_RE.search(entry.issue_ref), (
