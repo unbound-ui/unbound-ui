@@ -855,6 +855,15 @@ impl TabHoverPreviewCardDesc {
         self.motion.resolve(self.reduced_motion)
     }
 
+    /// 构造该标签悬停预览卡片对应的单一真源 [`OverlayEntry`]（`OverlayKind::HoverPreview`）。
+    ///
+    /// 同时被 [`emit_tab_hover_preview_card`] 内部复用，供宿主直接传入 `ViewBuilder::overlay_layer`，
+    /// 消除手工构造 `OverlayEntry::floating_chrome` 引发的浮层通道漂移。
+    #[must_use]
+    pub fn overlay_entry(&self, overlay_node: u64, anchor_node: u64) -> OverlayEntry {
+        OverlayEntry::hover_preview(overlay_node, anchor_node, self.layout().outer_rect)
+    }
+
     /// 计算当前卡片的布局几何（含自适应防溢出定位与 L1/L2/L3 呈现层级）。
     #[must_use]
     pub fn layout(&self) -> TabHoverPreviewCardLayout {
@@ -1016,8 +1025,9 @@ pub struct TabHoverPreviewCardLayout {
 ///
 /// 关键不变量：
 /// - 底板严格通过 [`SurfaceChrome::overlay`] 发射，自动响应四档 `SurfaceStyle` 并通过浮层材质卫生门禁；
-/// - 浮层通道使用 [`OverlaySurface::floating_chrome`]（非阻断浮层，不抢焦点、不阻断滚轮、不消费 `Esc`），
-///   并携带命中热区以支持指针移入预览卡保活（Interactive Bridge）；
+/// - 浮层通道使用 [`OverlaySurface::hover_preview`]（`OverlayKind::HoverPreview`，落入 `ZBand::TopMost` 低段
+///   `60_000..=61_999`，严格高于窗口级覆盖层且低于 `Tooltip` `62_000+`，不抢焦点、不阻断滚轮、不消费 `Esc`），
+///   并保留命中热区以支持指针移入预览卡保活（Interactive Bridge）；
 /// - L1/L2 有效纹理通过 `PrimType::Image` 绑定 Bindless 外部槽并按需置位 `IMAGE_FLAG_LINEAR_SOURCE`；
 /// - 纹理缺失、`Pending` 或失效时自动退化为 L3 结构化元数据卡，**绝不发射纯黑占位矩形**。
 #[must_use]
@@ -1037,7 +1047,7 @@ pub fn emit_tab_hover_preview_card(
         .with_shadow(desc.elevation_shadow)
         .with_override_opt(desc.surface_override);
 
-    let mut overlay = OverlaySurface::floating_chrome(node, rect)
+    let mut overlay = OverlaySurface::hover_preview(node, rect)
         .with_clip_to_bounds(false)
         .with_surface_chrome(chrome);
 
@@ -1202,9 +1212,7 @@ pub fn emit_tab_hover_preview_card(
 
     let mut out = WidgetOutput::default();
     out.overlays.push(overlay);
-    let mut entry = OverlayEntry::floating_chrome(node, rect);
-    entry.geometry_anchor = Some(anchor_node);
-    entry.lifecycle_anchor = Some(anchor_node);
+    let entry = desc.overlay_entry(node, anchor_node);
     (out, entry, layout)
 }
 
@@ -1393,6 +1401,41 @@ mod tests {
         assert_eq!(
             layout_l1.host_mode,
             TabPreviewHostMode::FloatingHostOverflow
+        );
+    }
+
+    #[test]
+    fn overlay_entry_and_emit_share_hover_preview_single_source_of_truth() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: false,
+        };
+        let anchor = Rect::new(48.0, 12.0, 150.0, 32.0);
+        let viewport = Rect::new(0.0, 0.0, 800.0, 500.0);
+        let desc = TabHoverPreviewCardDesc::new(anchor, viewport, "Preview Tab");
+
+        let direct_entry = desc.overlay_entry(7701, 1001);
+        let (out, emitted_entry, layout) = emit_tab_hover_preview_card(7701, 1001, &desc, &mut ctx);
+
+        assert_eq!(direct_entry.kind, crate::overlay::OverlayKind::HoverPreview);
+        assert_eq!(direct_entry, emitted_entry);
+        assert_eq!(emitted_entry.bounds, layout.outer_rect);
+        assert_eq!(emitted_entry.geometry_anchor, Some(1001));
+        assert_eq!(emitted_entry.lifecycle_anchor, Some(1001));
+        assert_eq!(emitted_entry.focus_scope, None);
+        assert_eq!(out.overlays.len(), 1);
+        assert_eq!(
+            out.overlays[0].kind,
+            crate::overlay::OverlayKind::HoverPreview
+        );
+        assert!(
+            out.overlays[0].hits.iter().any(|h| h.node == 7701),
+            "TabHoverPreviewCard must preserve HitRegion for Interactive Bridge"
         );
     }
 }

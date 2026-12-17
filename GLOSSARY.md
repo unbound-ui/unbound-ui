@@ -2060,3 +2060,7 @@ Tier B 多部件刚体图标在 `IconLayer` 上的归一化动态刚体变换（
 ## 原点取消区（Origin Cancel Zone）
 
 `DragGuardSession` 四层正交防护的第四层（见 `ADR-0140`），指以起拖按下坐标为中心、默认半径 `14.0dp`（安全下限 `>= 8.0dp`）的圆形静默回撤区。无论当前拖拽是否已完成意图武装，只要指针回到该半径内，`DragFeedbackHud` 即切换为 `DragGuardVisualState::OriginCancel`（松手取消提示），松手后一律裁决 `ReturnedToOrigin` 静默取消且不触发任何落盘操作。
+
+## 顶层交互非阻断悬停预览通道（OverlayKind::HoverPreview）
+
+位于 `ZBand::TopMost` 低子段（`TOP_MOST_BASE = 60_000` 至 `TOP_MOST_LOW_MAX = 61_999`）的一等非阻断浮层类别，专用于标签页悬停预览卡片（`TabHoverPreviewCard`）等需要压过内容区 `WindowOverlay` 浮动抽屉、同时严格低于顶层 `Tooltip` 高子段（`TOP_MOST_TOOLTIP_BASE = 62_000` 至 `TOP_MOST_TOOLTIP_MAX = 64_899`）的瞬态交互预览。它与纯鼠标穿透的 `Tooltip` 正交：保留 `HitRegion`（非 `POINTER_THROUGH`）以支撑 Interactive Bridge 移入保活，不抢占焦点、不消费 `Esc`、不抑制托管 `Tooltip`、不阻断兄弟滚轮，并在 `OverlayStack::peek_outside_cascade` 中透明跳过以防截断下层 `Popover` / `Menu` 轻关闭（见 ADR-0126 / ADR-0133）。

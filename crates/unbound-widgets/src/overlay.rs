@@ -1061,9 +1061,13 @@ pub enum OverlayKind {
     Popover,
     /// 上下文或下拉菜单。
     Menu,
-    /// 非交互式工具提示。
+    /// 顶层交互式非阻断悬停预览（如标签页悬停预览卡片；落入 `ZBand::TopMost` 低段 `60_000..=61_999`，
+    /// 严格高于 `WindowOverlay` / `FloatingChrome` 且低于 `Tooltip` `62_000+`，保留命中热区以支撑
+    /// Interactive Bridge，不抢占焦点、不阻断滚轮、不消费 `Esc`、不抑制托管 Tooltip 且对外部点击级联透明）。
+    HoverPreview,
+    /// 非交互式工具提示（落入 `ZBand::TopMost` 高段 `62_000..=64_899`，纯鼠标穿透）。
     Tooltip,
-    /// 顶层通知浮卡（落入 `ZBand::TopMost`，同级互不相交堆叠 Toast 共享 `split_z` 合批，ADR-0060 / ADR-0106）。
+    /// 顶层通知浮卡（落入 `ZBand::TopMost` 低段 `60_000..=61_999`，同级互不相交堆叠 Toast 共享 `split_z` 合批，ADR-0060 / ADR-0106）。
     Toast,
     /// 带遮罩的模态对话框。
     Modal,
@@ -1078,6 +1082,7 @@ impl OverlayKind {
             | Self::WindowOverlay
             | Self::Popover
             | Self::Menu
+            | Self::HoverPreview
             | Self::Tooltip
             | Self::Toast => PassLayer::Overlay,
             Self::Modal => PassLayer::Modal,
@@ -1089,7 +1094,11 @@ impl OverlayKind {
     pub const fn light_dismiss(self) -> bool {
         !matches!(
             self,
-            Self::Modal | Self::FloatingChrome | Self::WindowOverlay | Self::Toast
+            Self::Modal
+                | Self::FloatingChrome
+                | Self::WindowOverlay
+                | Self::HoverPreview
+                | Self::Toast
         )
     }
 
@@ -1098,7 +1107,11 @@ impl OverlayKind {
     pub const fn escape_closes(self) -> bool {
         !matches!(
             self,
-            Self::Tooltip | Self::FloatingChrome | Self::WindowOverlay | Self::Toast
+            Self::Tooltip
+                | Self::HoverPreview
+                | Self::FloatingChrome
+                | Self::WindowOverlay
+                | Self::Toast
         )
     }
 
@@ -1107,7 +1120,11 @@ impl OverlayKind {
     pub const fn is_non_blocking(self) -> bool {
         matches!(
             self,
-            Self::FloatingChrome | Self::WindowOverlay | Self::Tooltip | Self::Toast
+            Self::FloatingChrome
+                | Self::WindowOverlay
+                | Self::HoverPreview
+                | Self::Tooltip
+                | Self::Toast
         )
     }
 
@@ -1193,6 +1210,7 @@ impl OverlayMotionKind {
             OverlayKind::Modal => Self::ModalScale,
             OverlayKind::FloatingChrome
             | OverlayKind::WindowOverlay
+            | OverlayKind::HoverPreview
             | OverlayKind::Tooltip
             | OverlayKind::Toast => Self::Fade,
         }
@@ -1335,6 +1353,27 @@ impl OverlayEntry {
             bounds,
             focus_scope: Some(ScopeId::from_raw(node)),
             pass_through_outside_pointer: false,
+            anchor_clipped: false,
+            prefer_native_popup: false,
+            parent_overlay: None,
+            default_action: DefaultActionPolicy::None,
+            escape_policy: EscapePolicy::Dismiss,
+        }
+    }
+
+    /// 创建锚定到触发器的顶层交互式非阻断悬停预览条目（落入 `ZBand::TopMost` 低段，保留命中热区以支撑
+    /// Interactive Bridge，不抢焦点、不阻断滚轮、不消费 `Esc`、不抑制托管 Tooltip 且对外部点击级联透明）。
+    #[must_use]
+    pub fn hover_preview(node: u64, anchor: u64, bounds: Rect) -> Self {
+        Self {
+            node,
+            geometry_anchor: Some(anchor),
+            lifecycle_anchor: Some(anchor),
+            exclusive_group: None,
+            kind: OverlayKind::HoverPreview,
+            bounds,
+            focus_scope: None,
+            pass_through_outside_pointer: true,
             anchor_clipped: false,
             prefer_native_popup: false,
             parent_overlay: None,
@@ -1712,6 +1751,11 @@ impl OverlayStack {
             let entry = &self.entries[idx];
             if entry.kind == OverlayKind::Tooltip {
                 result.closed_nodes.push(entry.node);
+                continue;
+            }
+            if entry.kind == OverlayKind::HoverPreview {
+                // HoverPreview 生命周期由 HoverPreviewSession 唯一托管：对外部点击级联透明，
+                // 不置 hit_barrier 截断下层 Popover / Menu 轻关闭，也不越权写入 closed_nodes。
                 continue;
             }
             if hit_barrier {
@@ -2127,6 +2171,7 @@ impl From<OverlayKind> for OverlayLayerKind {
             OverlayKind::Popover => Self::Popup,
             OverlayKind::Menu => Self::ContextMenu,
             OverlayKind::FloatingChrome
+            | OverlayKind::HoverPreview
             | OverlayKind::Tooltip
             | OverlayKind::WindowOverlay
             | OverlayKind::Toast => Self::Persistent,
@@ -3917,6 +3962,7 @@ mod tests {
         for non_blocking in [
             OverlayKind::FloatingChrome,
             OverlayKind::WindowOverlay,
+            OverlayKind::HoverPreview,
             OverlayKind::Tooltip,
             OverlayKind::Toast,
         ] {
@@ -3924,13 +3970,19 @@ mod tests {
             assert!(!non_blocking.blocks_tooltips());
             assert!(!non_blocking.blocks_sibling_wheel());
             assert!(!non_blocking.escape_closes());
+            assert_eq!(non_blocking.layer(), PassLayer::Overlay);
             assert_eq!(
                 OverlayLayerKind::from(non_blocking),
                 OverlayLayerKind::Persistent
             );
+            assert_eq!(
+                OverlayMotionKind::default_for_kind(non_blocking),
+                OverlayMotionKind::Fade
+            );
         }
         assert!(!OverlayKind::FloatingChrome.light_dismiss());
         assert!(!OverlayKind::WindowOverlay.light_dismiss());
+        assert!(!OverlayKind::HoverPreview.light_dismiss());
 
         for blocking in [OverlayKind::Popover, OverlayKind::Menu, OverlayKind::Modal] {
             assert!(!blocking.is_non_blocking());
@@ -3942,6 +3994,37 @@ mod tests {
         assert_eq!(entry.kind, OverlayKind::FloatingChrome);
         assert_eq!(entry.focus_scope, None);
         assert!(entry.pass_through_outside_pointer);
+
+        let hp = OverlayEntry::hover_preview(0xF001, 0xA001, Rect::new(16.0, 44.0, 260.0, 180.0));
+        assert_eq!(hp.kind, OverlayKind::HoverPreview);
+        assert_eq!(hp.geometry_anchor, Some(0xA001));
+        assert_eq!(hp.lifecycle_anchor, Some(0xA001));
+        assert_eq!(hp.focus_scope, None);
+        assert!(hp.pass_through_outside_pointer);
+    }
+
+    #[test]
+    fn peek_outside_cascade_passes_through_hover_preview_without_blocking_popover_dismiss() {
+        let mut stack = OverlayStack::new();
+        let popover_rect = Rect::new(20.0, 60.0, 180.0, 140.0);
+        let preview_rect = Rect::new(300.0, 60.0, 240.0, 160.0);
+
+        stack.push(OverlayEntry::popover(101, 10, popover_rect));
+        stack.push(OverlayEntry::hover_preview(202, 20, preview_rect));
+
+        // 点击两张浮层外部：HoverPreview 必须透明跳过（不置 hit_barrier、不写 closed_nodes），
+        // 且下层 Popover 正常被轻关闭。
+        let outside = Vec2::new(600.0, 400.0);
+        let preview = stack.peek_outside_cascade(outside);
+        assert_eq!(preview.closed_nodes, vec![101]);
+        assert!(preview.closed_non_tooltip);
+        assert!(!preview.closed_nodes.contains(&202));
+
+        // 即使点击落在 HoverPreview 内部（但仍在 Popover 外部），HoverPreview 也透明跳过，不截断 Popover 轻关闭。
+        let inside_preview = Vec2::new(340.0, 100.0);
+        let preview_inside = stack.peek_outside_cascade(inside_preview);
+        assert_eq!(preview_inside.closed_nodes, vec![101]);
+        assert!(!preview_inside.closed_nodes.contains(&202));
     }
 
     #[test]

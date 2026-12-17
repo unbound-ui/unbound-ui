@@ -689,3 +689,35 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
     assert!(pi_flat.backdrops.is_empty());
     assert!(pi_flat.primitives.iter().all(|p| p.shadow_blur == 0));
 }
+
+#[test]
+fn hover_preview_and_tooltip_respect_topmost_subband_total_order() {
+    let mut collector = SceneCollector::new(1);
+    let mut out = WidgetOutput::default();
+    let r = Rect::new(20.0, 20.0, 200.0, 120.0);
+
+    out.overlays.push(OverlaySurface::window_overlay(1001, r));
+    out.overlays.push(OverlaySurface::popover(1002, r));
+    out.overlays.push(OverlaySurface::modal(1003, r));
+    out.overlays.push(OverlaySurface::hover_preview(1004, r));
+    out.overlays.push(OverlaySurface::toast(1005, r));
+    out.overlays.push(OverlaySurface::tooltip(1006, r));
+
+    collector.push(999, out);
+
+    let z_win = collector
+        .allocated_overlay_z(1001)
+        .expect("WindowOverlay z");
+    let z_pop = collector.allocated_overlay_z(1002).expect("Popover z");
+    let z_mod = collector.allocated_overlay_z(1003).expect("Modal z");
+    let z_hp = collector.allocated_overlay_z(1004).expect("HoverPreview z");
+    let z_toast = collector.allocated_overlay_z(1005).expect("Toast z");
+    let z_tip = collector.allocated_overlay_z(1006).expect("Tooltip z");
+
+    assert_eq!(z_win, ZBand::WINDOW_OVERLAY_BASE);
+    assert_eq!(z_hp, ZBand::TOP_MOST_BASE);
+    assert!((ZBand::TOP_MOST_BASE..=ZBand::TOP_MOST_LOW_MAX).contains(&z_toast));
+    assert!((ZBand::TOP_MOST_TOOLTIP_BASE..=ZBand::TOP_MOST_TOOLTIP_MAX).contains(&z_tip));
+    assert!(z_tip > z_hp && z_tip > z_toast);
+    assert!(z_hp > z_mod && z_mod > z_pop && z_pop > z_win && z_win > ZBand::FLOW_MAX);
+}

@@ -961,7 +961,7 @@ pub fn assign_non_overlapping_flyout_tiers(
 
     const POPUP_SUBBAND_MAX: u16 = ZBand::POPUP_MAX.saturating_sub(FLYOUT_LAYER_STRIDE - 1);
     const MODAL_SUBBAND_MAX: u16 = ZBand::MODAL_MAX.saturating_sub(FLYOUT_LAYER_STRIDE);
-    const TOPMOST_SUBBAND_MAX: u16 = ZBand::TOP_MOST_MAX.saturating_sub(100);
+    const TOPMOST_SUBBAND_MAX: u16 = ZBand::TOP_MOST_TOOLTIP_MAX;
 
     // 每个同级 popup tier 占用的屏幕矩形列表，用于 O(M) 贪心不相交合批。
     let mut popup_tier_rects: Vec<Vec<Rect>> = Vec::new();
@@ -976,7 +976,8 @@ pub fn assign_non_overlapping_flyout_tiers(
                 .map_or((ZBand::POPUP_BASE, 0usize), |p| (p.batched_z, p.tier_rank));
             let next_rank = parent_rank.saturating_add(1);
             let max_z = match item.kind {
-                OverlayKind::Tooltip | OverlayKind::Toast => TOPMOST_SUBBAND_MAX,
+                OverlayKind::Tooltip => TOPMOST_SUBBAND_MAX,
+                OverlayKind::Toast | OverlayKind::HoverPreview => ZBand::TOP_MOST_LOW_MAX,
                 OverlayKind::Modal => MODAL_SUBBAND_MAX,
                 OverlayKind::Popover | OverlayKind::Menu => POPUP_SUBBAND_MAX,
                 OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => {
@@ -1476,13 +1477,21 @@ impl<'a> ViewBuilder<'a> {
             | OverlayKind::Menu
             | OverlayKind::Popover
             | OverlayKind::WindowOverlay => Some(unbound_input::ScopeId::from_raw(effective_key)),
-            OverlayKind::FloatingChrome | OverlayKind::Tooltip | OverlayKind::Toast => None,
+            OverlayKind::FloatingChrome
+            | OverlayKind::HoverPreview
+            | OverlayKind::Tooltip
+            | OverlayKind::Toast => None,
         };
 
         let mut entry = match desc.kind {
             OverlayKind::Menu => {
                 OverlayEntry::menu(effective_key, geometry_anchor.unwrap_or(0), initial_bounds)
             }
+            OverlayKind::HoverPreview => OverlayEntry::hover_preview(
+                effective_key,
+                geometry_anchor.unwrap_or(0),
+                initial_bounds,
+            ),
             OverlayKind::Tooltip => {
                 OverlayEntry::tooltip(effective_key, geometry_anchor.unwrap_or(0), initial_bounds)
             }

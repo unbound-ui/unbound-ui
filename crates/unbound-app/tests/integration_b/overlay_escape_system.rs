@@ -1412,3 +1412,184 @@ fn non_pass_through_popover_outside_first_click_still_consumes_without_clicking_
     let _ = rt.frame(0.032);
     assert_eq!(rt.app().clicks, vec![BTN_KEY]);
 }
+
+#[test]
+fn hover_preview_topmost_non_blocking_cascade_and_open_overlay_contract() {
+    use unbound_abi::ZBand;
+
+    const ROOT_KEY: u64 = 0x2113_0000;
+    const BTN_WRAP_KEY: u64 = 0x2113_0005;
+    const BTN_KEY: u64 = 0x2113_0001;
+    const POPOVER_KEY: u64 = 0x2113_0002;
+    const HOVER_PREVIEW_KEY: u64 = 0x2113_0003;
+    const IMPERATIVE_HP_KEY: u64 = 0x2113_0004;
+
+    struct HoverPreviewContractApp {
+        popover_open: bool,
+        show_hover_preview: bool,
+        dismissed: Vec<u64>,
+    }
+
+    impl Application for HoverPreviewContractApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::OverlayDismissed { node } = event {
+                self.dismissed.push(node);
+                if node == POPOVER_KEY {
+                    self.popover_open = false;
+                    return EventOutcome::new(DirtyFlags::ALL);
+                }
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container().column().size(800.0, 600.0),
+                |root| {
+                    root.container(
+                        BTN_WRAP_KEY,
+                        RawNodeDesc::container()
+                            .absolute()
+                            .bounds(20.0, 20.0, 140.0, 36.0),
+                        |c| {
+                            c.button(BTN_KEY, ButtonDesc::label("Hover Me"));
+                        },
+                    );
+                },
+            );
+            ui.tooltip_for(
+                BTN_KEY,
+                TooltipDesc::labeled(Rect::new(0.0, 0.0, 0.0, 0.0), viewport, "Managed Tip"),
+            );
+
+            if self.popover_open {
+                ui.overlay_layer(
+                    POPOVER_KEY,
+                    OverlayEntry::popover(
+                        POPOVER_KEY,
+                        BTN_KEY,
+                        Rect::new(20.0, 120.0, 180.0, 100.0),
+                    ),
+                    |ui| {
+                        ui.container(
+                            POPOVER_KEY + 10,
+                            RawNodeDesc::container().size(180.0, 100.0),
+                            |_| {},
+                        );
+                    },
+                );
+            }
+
+            if self.show_hover_preview {
+                ui.overlay_layer(
+                    HOVER_PREVIEW_KEY,
+                    OverlayEntry::hover_preview(
+                        HOVER_PREVIEW_KEY,
+                        BTN_KEY,
+                        Rect::new(300.0, 80.0, 220.0, 140.0),
+                    ),
+                    |ui| {
+                        ui.container(
+                            HOVER_PREVIEW_KEY + 10,
+                            RawNodeDesc::container().size(220.0, 140.0),
+                            |_| {},
+                        );
+                    },
+                );
+            }
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        HoverPreviewContractApp {
+            popover_open: true,
+            show_hover_preview: true,
+            dismissed: Vec::new(),
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    let _ = rt.frame(0.0);
+
+    // 1. HoverPreview 挂载在 ZBand::TopMost 低段（60_000），非阻断、不抢焦。
+    assert!(rt.overlays().stack().contains(POPOVER_KEY));
+    assert!(rt.overlays().stack().contains(HOVER_PREVIEW_KEY));
+    assert!(rt.overlays().is_non_blocking_overlay(HOVER_PREVIEW_KEY));
+
+    // 2. 外部点击穿透 HoverPreview 轻关闭下层 Popover，且不关闭 HoverPreview。
+    let outside = Vec2::new(700.0, 500.0);
+    rt.pointer_down(outside, PointerButton::Left);
+    rt.pointer_up(outside, PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert!(
+        !rt.app().popover_open,
+        "outside click must pass through HoverPreview and dismiss underlying Popover"
+    );
+    assert_eq!(rt.app().dismissed, vec![POPOVER_KEY]);
+    assert!(
+        rt.overlays().stack().contains(HOVER_PREVIEW_KEY),
+        "HoverPreview lifecycle must not be closed by outside click cascade"
+    );
+
+    // 3. 按下 Escape 也不得关闭 HoverPreview，且不消费 Escape。
+    let (_, consumed) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    let _ = rt.frame(0.032);
+    assert!(
+        !consumed,
+        "Escape must not be consumed by OverlayKind::HoverPreview"
+    );
+    assert!(
+        rt.overlays().stack().contains(HOVER_PREVIEW_KEY),
+        "Escape must not dismiss OverlayKind::HoverPreview"
+    );
+
+    // 4. 在 HoverPreview 打开期间悬停按钮仍可激活托管 Tooltip，且指令式 open_overlay(HoverPreview) 不误杀该 Tooltip。
+    let btn_center = rt
+        .widget_rect(BTN_KEY)
+        .expect("button must lay out")
+        .center();
+    rt.pointer_move(btn_center);
+    let _ = rt.tick_with_clock(0.1, 0.50);
+    let _ = rt.frame(0.048);
+    assert_eq!(
+        rt.active_managed_tooltip(),
+        Some(BTN_KEY),
+        "HoverPreview must not suppress managed Tooltip"
+    );
+    assert!(
+        rt.overlays()
+            .stack()
+            .entries()
+            .iter()
+            .any(|e| e.kind == OverlayKind::Tooltip),
+        "managed Tooltip must be mounted in TopMost high subband"
+    );
+
+    let _ = rt.open_overlay(OverlayEntry::hover_preview(
+        IMPERATIVE_HP_KEY,
+        BTN_KEY,
+        Rect::new(400.0, 260.0, 200.0, 120.0),
+    ));
+    assert_eq!(
+        rt.active_managed_tooltip(),
+        Some(BTN_KEY),
+        "AppRuntime::open_overlay with HoverPreview must not dismiss active managed Tooltip"
+    );
+
+    // 5. 验证 Z 序常量契约：Tooltip >= TOP_MOST_TOOLTIP_BASE > HoverPreview == TOP_MOST_BASE。
+    let _ = rt.frame(0.064);
+    const {
+        assert!(ZBand::TOP_MOST_TOOLTIP_BASE > ZBand::TOP_MOST_BASE);
+    }
+}

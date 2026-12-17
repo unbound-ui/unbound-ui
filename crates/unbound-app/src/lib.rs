@@ -11658,7 +11658,8 @@ impl<'a> ViewBuilder<'a> {
 
     /// 计算声明式浮层的确定性基准绘制深度（严格对齐 [`ZBand`] 语义与 `SceneCollector::allocate_overlay_z`）。
     ///
-    /// * `OverlayKind::Tooltip` 统一映射至 `ZBand::TOP_MOST_BASE`（`60_000..=64_899`），绝不被 `Menu` 压制；
+    /// * `OverlayKind::Tooltip` 统一映射至 `ZBand::TOP_MOST_TOOLTIP_BASE`（`62_000..=64_899`），严格高于 `HoverPreview` / `Toast` 与 `Menu`；
+    /// * `OverlayKind::Toast` 与 `OverlayKind::HoverPreview` 映射至 `ZBand::TOP_MOST_BASE`（低段 `60_000..=61_999`）；
     /// * `OverlayKind::Popover` 与 `OverlayKind::Menu` 共用 `ZBand::POPUP_BASE` 递进栈序，消除 `Menu` 硬压制子 `Popover` 的层级倒置；
     /// * `OverlayKind::Modal` 映射至 `ZBand::MODAL_BASE`。
     #[must_use]
@@ -11672,16 +11673,16 @@ impl<'a> ViewBuilder<'a> {
         const LAYER_STRIDE: u16 = 1_000;
         const POPUP_SUBBAND_MAX: u16 = ZBand::POPUP_MAX.saturating_sub(LAYER_STRIDE - 1);
         const MODAL_SUBBAND_MAX: u16 = ZBand::MODAL_MAX.saturating_sub(LAYER_STRIDE);
-        const TOPMOST_SUBBAND_MAX: u16 = ZBand::TOP_MOST_MAX.saturating_sub(100);
 
         let idx = u16::try_from(stack_idx).unwrap_or(40).min(40);
         match kind {
             unbound_widgets::overlay::OverlayKind::FloatingChrome
             | unbound_widgets::overlay::OverlayKind::WindowOverlay => ZBand::WINDOW_OVERLAY_BASE,
-            unbound_widgets::overlay::OverlayKind::Tooltip => ZBand::TOP_MOST_BASE
+            unbound_widgets::overlay::OverlayKind::Tooltip => ZBand::TOP_MOST_TOOLTIP_BASE
                 .saturating_add(idx.saturating_mul(ZBand::TOP_MOST_STRIDE))
-                .min(TOPMOST_SUBBAND_MAX),
-            unbound_widgets::overlay::OverlayKind::Toast => ZBand::TOP_MOST_BASE,
+                .min(ZBand::TOP_MOST_TOOLTIP_MAX),
+            unbound_widgets::overlay::OverlayKind::Toast
+            | unbound_widgets::overlay::OverlayKind::HoverPreview => ZBand::TOP_MOST_BASE,
             unbound_widgets::overlay::OverlayKind::Modal => ZBand::MODAL_BASE
                 .saturating_add(idx.min(8).saturating_mul(LAYER_STRIDE))
                 .min(MODAL_SUBBAND_MAX),
@@ -11701,7 +11702,7 @@ impl<'a> ViewBuilder<'a> {
     ) -> u16 {
         const MAX_PARENT_CHAIN: usize = 16;
         const LAYER_STRIDE: u16 = 1_000;
-        let max_z = unbound_abi::ZBand::TOP_MOST_MAX.saturating_sub(100);
+        let max_z = unbound_abi::ZBand::TOP_MOST_TOOLTIP_MAX;
         let Some(entry) = entries.get(index) else {
             return 0;
         };
@@ -11765,6 +11766,7 @@ impl<'a> ViewBuilder<'a> {
                 Some(sid)
             }
             unbound_widgets::overlay::OverlayKind::FloatingChrome
+            | unbound_widgets::overlay::OverlayKind::HoverPreview
             | unbound_widgets::overlay::OverlayKind::Tooltip
             | unbound_widgets::overlay::OverlayKind::Toast => {
                 entry.focus_scope = None;
@@ -23063,7 +23065,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 打开覆盖层，并自动管理焦点陷阱与焦点恢复。
     pub fn open_overlay(&mut self, entry: unbound_widgets::overlay::OverlayEntry) -> u64 {
-        let is_blocking = entry.kind != unbound_widgets::overlay::OverlayKind::Tooltip;
+        let is_blocking = entry.kind.blocks_tooltips();
         let key = self.overlays.open(entry, &mut self.focus);
         if is_blocking {
             let _ = self.dismiss_managed_tooltip(false);
@@ -36275,20 +36277,34 @@ mod tests {
         use unbound_abi::ZBand;
         use unbound_widgets::overlay::OverlayKind;
 
+        let win_overlay = ViewBuilder::overlay_layer_z(OverlayKind::WindowOverlay, 0);
         let menu_first = ViewBuilder::overlay_layer_z(OverlayKind::Menu, 0);
         let popover_later = ViewBuilder::overlay_layer_z(OverlayKind::Popover, 5);
+        let modal_any = ViewBuilder::overlay_layer_z(OverlayKind::Modal, 0);
+        let hover_preview = ViewBuilder::overlay_layer_z(OverlayKind::HoverPreview, 0);
+        let toast_any = ViewBuilder::overlay_layer_z(OverlayKind::Toast, 0);
         let tooltip_any = ViewBuilder::overlay_layer_z(OverlayKind::Tooltip, 0);
 
+        assert_eq!(ZBand::classify(win_overlay), ZBand::WindowOverlay);
         assert_eq!(ZBand::classify(menu_first), ZBand::Popup);
         assert_eq!(ZBand::classify(popover_later), ZBand::Popup);
+        assert_eq!(ZBand::classify(modal_any), ZBand::Modal);
+        assert_eq!(ZBand::classify(hover_preview), ZBand::TopMost);
+        assert_eq!(ZBand::classify(toast_any), ZBand::TopMost);
         assert_eq!(ZBand::classify(tooltip_any), ZBand::TopMost);
+        assert_eq!(hover_preview, ZBand::TOP_MOST_BASE);
+        assert_eq!(tooltip_any, ZBand::TOP_MOST_TOOLTIP_BASE);
         assert!(
             popover_later > menu_first,
             "nested/later Popover(idx=5, z={popover_later}) must sit above earlier Menu(idx=0, z={menu_first})"
         );
         assert!(
-            tooltip_any > popover_later,
-            "Tooltip(z={tooltip_any}) must sit in TopMost strictly above Popover(z={popover_later})"
+            tooltip_any > hover_preview
+                && hover_preview > modal_any
+                && modal_any > popover_later
+                && menu_first > win_overlay
+                && win_overlay > ZBand::FLOW_MAX,
+            "global overlay Z total order violated: tooltip={tooltip_any}, hover_preview={hover_preview}, modal={modal_any}, popover={popover_later}, menu={menu_first}, window_overlay={win_overlay}"
         );
     }
 
