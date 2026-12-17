@@ -371,7 +371,8 @@ pub use unbound_widgets::{
     tab_trailing_action_node, toast_action_node, toast_close_node, toast_copy_node,
     toast_details_node, toast_expand_node, toggle_split_dropdown_node, toggle_split_main_node,
     triangulate_polygon, validate_path, vertical_tab_footer_action_node,
-    vertical_tab_header_action_node, workspace_overflow_item_node, workspace_tab_add_node,
+    vertical_tab_header_action_node, workspace_overflow_item_node,
+    workspace_tab_add_dropdown_node, workspace_tab_add_node,
     workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node,
 };
 pub use unbound_widgets::{

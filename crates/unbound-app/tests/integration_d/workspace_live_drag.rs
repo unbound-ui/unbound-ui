@@ -2938,7 +2938,7 @@ fn spec_1970_split_narrow_pane_tab_width_adaptive_fixed_pinned_and_hit_snapshot_
         left_snap.tab_bar_rect.height as f32,
     );
     let layout_adaptive =
-        WorkspaceTabStripLayout::compute(strip_rect, &make_items(), 0.0, adaptive, true, false);
+        WorkspaceTabStripLayout::compute(strip_rect, &make_items(), 0.0, adaptive, true, false, false);
     assert!(layout_adaptive.is_overflowing);
     assert!((layout_adaptive.effective_tab_width - 100.0).abs() < 1e-3);
     assert!((layout_adaptive.tab_rects[0].size.x - 56.0).abs() < 1e-3);
@@ -2967,7 +2967,7 @@ fn spec_1970_split_narrow_pane_tab_width_adaptive_fixed_pinned_and_hit_snapshot_
         .find(|g| g.group_id == left_gid)
         .expect("left group fixed snapshot");
     let layout_fixed =
-        WorkspaceTabStripLayout::compute(strip_rect, &make_items(), 0.0, fixed, true, false);
+        WorkspaceTabStripLayout::compute(strip_rect, &make_items(), 0.0, fixed, true, false, false);
     assert!((layout_fixed.effective_tab_width - 160.0).abs() < 1e-3);
     assert!((layout_fixed.tab_rects[0].size.x - 56.0).abs() < 1e-3);
     assert!((layout_fixed.tab_rects[1].size.x - 160.0).abs() < 1e-3);
@@ -2982,7 +2982,7 @@ fn spec_1970_split_narrow_pane_tab_width_adaptive_fixed_pinned_and_hit_snapshot_
         ..WorkspaceTabVisualItem::default()
     }];
     let layout_clamped =
-        WorkspaceTabStripLayout::compute(ultra_narrow, &single_normal, 0.0, fixed, false, false);
+        WorkspaceTabStripLayout::compute(ultra_narrow, &single_normal, 0.0, fixed, false, false, false);
     assert!(
         layout_clamped.tab_rects[0].size.x <= ultra_narrow.size.x + 0.5,
         "ultra-narrow viewport must clamp Fixed tab width within available strip width"

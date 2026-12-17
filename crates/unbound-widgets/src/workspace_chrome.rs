@@ -26,8 +26,14 @@ use crate::primitive::{
 };
 use crate::shell::{WidgetIcon, icon_badge_rect};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride};
-use crate::tab_strip_actions::{TabStripActionButtonSpec, emit_tab_strip_action_button};
-use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS};
+use crate::tab_strip_actions::{
+    TAB_STRIP_ACTION_DIVIDER_GAP, TAB_STRIP_ACTION_DIVIDER_H, TAB_STRIP_ACTION_DIVIDER_W,
+    TabStripActionButtonSpec, emit_tab_strip_action_button, emit_tab_strip_divider,
+};
+use crate::tabs::{
+    TAB_ADD_DROPDOWN_WIDTH, TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH,
+    TAB_SHELL_CORNER_RADIUS,
+};
 use crate::title_bar::{
     TITLE_BAR_CAPTION_Z, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MIN_DRAG_WIDTH,
 };
@@ -94,8 +100,8 @@ pub const WORKSPACE_OVERFLOW_BUTTON_HEIGHT: f32 = 28.0;
 /// 融合态“+”新建标签按钮宽度（逻辑像素）。
 pub const WORKSPACE_ADD_BUTTON_WIDTH: f32 = 28.0;
 
-/// 水平融合标签栏左上角「标签操作与搜索」触发钮预留宽度（dp）。
-pub const WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH: f32 = 34.0;
+/// 水平标签栏尾随 `+ | v` 下拉菜单按钮宽度（逻辑像素，对齐 [`TAB_ADD_DROPDOWN_WIDTH`]）。
+pub const WORKSPACE_ADD_DROPDOWN_WIDTH: f32 = TAB_ADD_DROPDOWN_WIDTH;
 
 /// 标签条内按钮间距（逻辑像素）。
 pub const WORKSPACE_STRIP_BUTTON_GAP: f32 = 4.0;
@@ -603,16 +609,16 @@ pub const fn workspace_tab_overflow_node(group_key: u64) -> u64 {
     group_key ^ 0x5753_4F56_0000_0033u64
 }
 
-/// 标签栏左上角「标签操作与搜索」触发按钮的确定性节点键。
-#[must_use]
-pub const fn workspace_tab_actions_node(group_key: u64) -> u64 {
-    group_key ^ 0x5753_5441_0000_0066u64
-}
-
 /// 工作区标签栏末尾 `+` 新建标签按钮的确定性节点键。
 #[must_use]
 pub const fn workspace_tab_add_node(group_key: u64) -> u64 {
     group_key ^ 0x5753_4144_0000_0044u64
+}
+
+/// 工作区标签栏尾随 `+ | v` 下拉菜单按钮的确定性节点键（水平与垂直形态共用）。
+#[must_use]
+pub const fn workspace_tab_add_dropdown_node(group_key: u64) -> u64 {
+    group_key ^ 0x5753_4452_0000_0045u64
 }
 
 /// 溢出下拉清单单个菜单项的确定性节点键。
@@ -757,6 +763,8 @@ pub struct WorkspaceTabStripLayout {
     pub overflow_button_rect: Option<Rect>,
     /// 末尾 `+` 新建标签按钮矩形（仅在允许新建时存在）。
     pub add_button_rect: Option<Rect>,
+    /// 末尾 `+ | v` 下拉菜单按钮矩形（仅在允许新建且启用 `add_dropdown` 时存在）。
+    pub add_dropdown_button_rect: Option<Rect>,
     /// 标签条实际消耗的右边界 X 坐标（用于壳层融合态紧接其右侧排布标题栏空白拖动带）。
     pub occupied_right_x: f32,
 }
@@ -774,6 +782,8 @@ pub enum WorkspaceTabStripHit {
     OverflowButton,
     /// 命中 `+` 新建标签按钮。
     AddButton,
+    /// 命中 `+ | v` 下拉菜单按钮。
+    AddDropdownButton,
 }
 
 /// 估算水平标签条内单个色彩组胶囊头的紧凑宽度。
@@ -813,13 +823,21 @@ impl WorkspaceTabStripLayout {
         scroll_x: f32,
         tab_sizing: TabSizingSettings,
         allow_add: bool,
+        add_dropdown: bool,
         fused_style: bool,
     ) -> Self {
         let sizing = tab_sizing.sanitized();
         let min_w = sizing.min_width.max(48.0);
         let max_w = sizing.max_width.max(min_w);
         let fixed_w = sizing.clamped_fixed_width();
-        let add_reserve = if allow_add {
+        let show_add_dropdown = allow_add && add_dropdown;
+        let divider_span = TAB_STRIP_ACTION_DIVIDER_GAP * 2.0 + TAB_STRIP_ACTION_DIVIDER_W;
+        let add_reserve = if show_add_dropdown {
+            WORKSPACE_ADD_BUTTON_WIDTH
+                + WORKSPACE_STRIP_BUTTON_GAP
+                + divider_span
+                + WORKSPACE_ADD_DROPDOWN_WIDTH
+        } else if allow_add {
             WORKSPACE_ADD_BUTTON_WIDTH + WORKSPACE_STRIP_BUTTON_GAP
         } else {
             0.0
@@ -1050,6 +1068,15 @@ impl WorkspaceTabStripLayout {
             None
         };
 
+        let add_dropdown_button_rect = if show_add_dropdown {
+            cursor_x += divider_span;
+            let r = Rect::new(cursor_x, btn_y, WORKSPACE_ADD_DROPDOWN_WIDTH, btn_h);
+            cursor_x += WORKSPACE_ADD_DROPDOWN_WIDTH;
+            Some(r)
+        } else {
+            None
+        };
+
         let occupied_right_x = cursor_x.min(bounds.max().x);
 
         // 为每个展开态色彩组计算贯穿组头药丸与全部连续成员的连续无断口 `2px` 组色连线。
@@ -1100,6 +1127,7 @@ impl WorkspaceTabStripLayout {
             pinned_divider_rect,
             overflow_button_rect,
             add_button_rect,
+            add_dropdown_button_rect,
             occupied_right_x,
         }
     }
@@ -1119,6 +1147,11 @@ impl WorkspaceTabStripLayout {
         if let Some(add) = self.add_button_rect {
             if add.contains_point(pos) {
                 return Some(WorkspaceTabStripHit::AddButton);
+            }
+        }
+        if let Some(dropdown) = self.add_dropdown_button_rect {
+            if dropdown.contains_point(pos) {
+                return Some(WorkspaceTabStripHit::AddDropdownButton);
             }
         }
         for header in &self.color_group_headers {
@@ -1195,6 +1228,7 @@ pub fn compute_fused_title_bar_layout(
     scroll_x: f32,
     tab_sizing: TabSizingSettings,
     allow_add: bool,
+    add_dropdown: bool,
     left_reserved_width: f32,
     caption_buttons_width: f32,
 ) -> FusedTitleBarLayout {
@@ -1226,6 +1260,7 @@ pub fn compute_fused_title_bar_layout(
         scroll_x,
         tab_sizing,
         allow_add,
+        add_dropdown,
         true,
     );
 
@@ -1303,12 +1338,12 @@ pub struct WorkspaceTabStripWidget {
     pub tab_sizing: TabSizingSettings,
     /// 是否显示 `+` 新建标签按钮。
     pub allow_add: bool,
+    /// 是否在 `+` 右侧显示 `| v` 下拉菜单按钮（默认 `false`）。
+    pub add_dropdown: bool,
     /// 是否处于单窗格壳层融合模式。
     pub fused_style: bool,
     /// 融合态左侧预留宽度。
     pub left_reserved_width: f32,
-    /// 是否在左侧预留区渲染「标签操作与搜索」触发按钮。
-    pub show_tab_actions_button: bool,
     /// 融合态右侧窗口控制钮预留宽度（仅融合态生效）。
     pub caption_reserved_width: f32,
     /// 融合态空白拖动区归属的节点键（通常为 `TITLE_BAR_DRAG_ID`）。
@@ -1339,9 +1374,9 @@ impl WorkspaceTabStripWidget {
             scroll_x: 0.0,
             tab_sizing: TabSizingSettings::default(),
             allow_add: true,
+            add_dropdown: false,
             fused_style: false,
             left_reserved_width: 0.0,
-            show_tab_actions_button: false,
             caption_reserved_width: 0.0,
             drag_hit_id: None,
             z_layer: WorkspaceZLayer::WorkspacePane,
@@ -1368,9 +1403,9 @@ impl WorkspaceTabStripWidget {
             scroll_x: 0.0,
             tab_sizing: TabSizingSettings::default(),
             allow_add: true,
+            add_dropdown: false,
             fused_style: true,
             left_reserved_width: 0.0,
-            show_tab_actions_button: false,
             caption_reserved_width,
             drag_hit_id: Some(drag_hit_id),
             z_layer: WorkspaceZLayer::FusedTabStrip,
@@ -1381,6 +1416,13 @@ impl WorkspaceTabStripWidget {
             pressed_action_node: None,
             focused_action_node: None,
         }
+    }
+
+    /// 设置是否在 `+` 新建按钮右侧显示 `| v` 下拉菜单按钮。
+    #[must_use]
+    pub const fn with_add_dropdown(mut self, enabled: bool) -> Self {
+        self.add_dropdown = enabled;
+        self
     }
 
     /// 注入操作按钮的悬停/按压/键盘焦点节点键，驱动共享 4px 图标按钮五态反馈。
@@ -1624,6 +1666,7 @@ impl UiWidget for WorkspaceTabStripWidget {
                 self.scroll_x,
                 self.tab_sizing,
                 self.allow_add,
+                self.add_dropdown,
                 self.left_reserved_width,
                 self.caption_reserved_width,
             );
@@ -1636,6 +1679,7 @@ impl UiWidget for WorkspaceTabStripWidget {
                     self.scroll_x,
                     self.tab_sizing,
                     self.allow_add,
+                    self.add_dropdown,
                     false,
                 ),
                 None,
@@ -2095,42 +2139,6 @@ impl UiWidget for WorkspaceTabStripWidget {
             out.append_child_primitives(ov_out);
         }
 
-        // 左上角「标签操作与搜索」触发按钮（常态无实框，复用共享 4px 全圆角图标按钮原语）。
-        if self.show_tab_actions_button && self.left_reserved_width >= 28.0 {
-            let btn_size = 26.0_f32;
-            let btn_rect = Rect::new(
-                rect.origin.x + 4.0,
-                rect.origin.y + (rect.size.y - btn_size) * 0.5,
-                btn_size,
-                btn_size,
-            );
-            let act_key = workspace_tab_actions_node(self.group_key);
-            let act_z = base_z.saturating_add(35);
-            let act_icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
-            let act_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
-                node: act_key,
-                rect: btn_rect,
-                icon: &act_icon,
-                icon_size: 12.0,
-                accessible_name: "Tab actions",
-                control: self.action_control_state(act_key),
-                toggled: false,
-                z: act_z,
-                hit_layer,
-                opacity,
-                motion_slot: 1,
-                trigger_node: Some(act_key),
-                icon_color: Some(Token::TEXT_PRIMARY),
-            });
-            if let Some(hit) = act_out.hit.clone() {
-                out.sub_hits.push(hit);
-            }
-            if let Some(a11y) = act_out.a11y.clone() {
-                out.sub_a11y.push((act_key, a11y));
-            }
-            out.append_child_primitives(act_out);
-        }
-
         // 末尾 `+` 新建标签按钮（常态无实框，复用共享 4px 全圆角图标按钮原语与 FluentIcon::Plus）。
         if let Some(add_rect) = strip_layout.add_button_rect {
             let add_key = workspace_tab_add_node(self.group_key);
@@ -2158,6 +2166,44 @@ impl UiWidget for WorkspaceTabStripWidget {
                 out.sub_a11y.push((add_key, a11y));
             }
             out.append_child_primitives(add_out);
+        }
+
+        // 末尾 `+ | v` 分隔线与下拉菜单按钮（复用共享 4px 全圆角图标按钮原语与单色 FluentIcon::ChevronDown）。
+        if let Some(drop_rect) = strip_layout.add_dropdown_button_rect {
+            let drop_z = base_z.saturating_add(30);
+            let div_h = TAB_STRIP_ACTION_DIVIDER_H.min(drop_rect.size.y);
+            let div_rect = Rect::new(
+                drop_rect.origin.x - TAB_STRIP_ACTION_DIVIDER_GAP - TAB_STRIP_ACTION_DIVIDER_W,
+                drop_rect.origin.y + (drop_rect.size.y - div_h) * 0.5,
+                TAB_STRIP_ACTION_DIVIDER_W,
+                div_h,
+            );
+            out.primitives.push(emit_tab_strip_divider(div_rect, drop_z, opacity));
+
+            let drop_key = workspace_tab_add_dropdown_node(self.group_key);
+            let drop_icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
+            let drop_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                node: drop_key,
+                rect: drop_rect,
+                icon: &drop_icon,
+                icon_size: 12.0,
+                accessible_name: "New tab options",
+                control: self.action_control_state(drop_key),
+                toggled: false,
+                z: drop_z,
+                hit_layer,
+                opacity,
+                motion_slot: 3,
+                trigger_node: Some(drop_key),
+                icon_color: Some(Token::TEXT_PRIMARY),
+            });
+            if let Some(hit) = drop_out.hit.clone() {
+                out.sub_hits.push(hit);
+            }
+            if let Some(a11y) = drop_out.a11y.clone() {
+                out.sub_a11y.push((drop_key, a11y));
+            }
+            out.append_child_primitives(drop_out);
         }
 
         let mut tab_list_a11y = A11yNode::new(Role::TabList, "Workspace Tabs".to_owned(), rect)
@@ -3120,6 +3166,7 @@ mod tests {
             0.0,
             TabSizingSettings::default(),
             true,
+            false,
             0.0,
             138.0,
         );
@@ -3239,6 +3286,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            false,
         );
         assert!((layout.effective_tab_width - WORKSPACE_TAB_MIN_WIDTH).abs() < 1e-4);
         assert!(layout.is_overflowing);
@@ -3317,6 +3365,7 @@ mod tests {
             0.0,
             TabSizingSettings::default(),
             true,
+            false,
             false,
         );
         assert!((layout.tab_rects[0].size.x - WORKSPACE_PINNED_TAB_WIDTH).abs() < 1e-4);
@@ -3398,6 +3447,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            false,
         );
         assert_eq!(expanded_layout.color_group_headers.len(), 1);
         let header = &expanded_layout.color_group_headers[0];
@@ -3447,6 +3497,7 @@ mod tests {
             0.0,
             TabSizingSettings::default(),
             true,
+            false,
             false,
         );
         assert_eq!(collapsed_layout.color_group_headers.len(), 1);
@@ -3590,6 +3641,7 @@ mod tests {
             0.0,
             TabSizingSettings::default(),
             true,
+            false,
             false,
         );
         assert_eq!(layout.color_group_bars.len(), 1);
@@ -3817,6 +3869,7 @@ mod tests {
             fixed_sizing,
             true,
             false,
+            false,
         );
         assert!(layout.is_overflowing);
         assert!(layout.overflow_button_rect.is_some());
@@ -3832,6 +3885,7 @@ mod tests {
             0.0,
             fixed_sizing,
             true,
+            false,
             false,
         );
         assert!(ultra_narrow.is_overflowing);
@@ -4076,5 +4130,148 @@ mod tests {
         hc.push(56, out);
         assert!(hc.backdrops.is_empty());
         assert_eq!(hc.primitives[0].opacity(), 1.0);
+    }
+
+    #[test]
+    fn horizontal_add_dropdown_reserves_width_keeps_zero_drag_overlap_and_hits() {
+        let items = vec![
+            WorkspaceTabVisualItem::new(1, "Alpha"),
+            WorkspaceTabVisualItem::new(2, "Beta"),
+        ];
+        let bar_rect = Rect::new(0.0, 0.0, 1000.0, TITLE_BAR_FUSED_HEIGHT);
+        let without = compute_fused_title_bar_layout(
+            bar_rect,
+            &items,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            138.0,
+        );
+        let with = compute_fused_title_bar_layout(
+            bar_rect,
+            &items,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            true,
+            0.0,
+            138.0,
+        );
+
+        assert!(without.tab_strip.add_dropdown_button_rect.is_none());
+        let add_r = with
+            .tab_strip
+            .add_button_rect
+            .expect("add button rect must exist");
+        let drop_r = with
+            .tab_strip
+            .add_dropdown_button_rect
+            .expect("add dropdown button rect must exist");
+        let divider_span = TAB_STRIP_ACTION_DIVIDER_GAP * 2.0 + TAB_STRIP_ACTION_DIVIDER_W;
+        assert!((drop_r.origin.x - (add_r.max().x + divider_span)).abs() < 1e-4);
+        assert!((drop_r.size.x - WORKSPACE_ADD_DROPDOWN_WIDTH).abs() < 1e-4);
+        assert!(
+            (with.tab_strip.occupied_right_x
+                - (without.tab_strip.occupied_right_x + divider_span + WORKSPACE_ADD_DROPDOWN_WIDTH))
+                .abs()
+                < 1e-4
+        );
+
+        // 严格守住标题栏三区零交集不变量（ADR-0050 / ADR-0067）。
+        let tab_occupied = Rect::new(
+            with.tab_strip.bounds.origin.x,
+            bar_rect.origin.y,
+            with.tab_strip.occupied_right_x - with.tab_strip.bounds.origin.x,
+            bar_rect.size.y,
+        );
+        assert_eq!(tab_occupied.intersect(&with.drag_strip_rect).area(), 0.0);
+        assert_eq!(drop_r.intersect(&with.drag_strip_rect).area(), 0.0);
+        assert_eq!(
+            with.drag_strip_rect
+                .intersect(&with.caption_buttons_rect)
+                .area(),
+            0.0
+        );
+
+        // 命中测试精准返回 AddDropdownButton。
+        let center = Vec2::new(
+            drop_r.origin.x + drop_r.size.x * 0.5,
+            drop_r.origin.y + drop_r.size.y * 0.5,
+        );
+        assert_eq!(
+            with.tab_strip.hit_test(&items, center),
+            Some(WorkspaceTabStripHit::AddDropdownButton)
+        );
+    }
+
+    #[test]
+    fn horizontal_add_dropdown_emits_4px_radii_chevron_down_and_24_state_stable_shape() {
+        use crate::tab_strip_actions::TAB_STRIP_ACTION_RADIUS;
+        use unbound_text::{GlyphCache, TextEngine};
+
+        let group_key = 0x5544_3322u64;
+        let drop_key = workspace_tab_add_dropdown_node(group_key);
+        let add_key = workspace_tab_add_node(group_key);
+        assert_ne!(drop_key, add_key);
+        assert_ne!(drop_key, workspace_tab_overflow_node(group_key));
+
+        let items = vec![WorkspaceTabVisualItem::new(1, "Editor")];
+        let rect = Rect::new(0.0, 0.0, 640.0, TITLE_BAR_FUSED_HEIGHT);
+        let mut engine = TextEngine::new();
+        let mut cache = GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+        };
+
+        // 验证 24 态（idle/hover/pressed × focused × blocked × fused/embedded）下按钮图元数恒定且为 4px 全圆角单色 ChevronDown。
+        let mut fused_prim_counts = Vec::new();
+        for blocked in [false, true] {
+            for focused in [None, Some(drop_key)] {
+                for (hovered, pressed) in [
+                    (None, None),
+                    (Some(drop_key), None),
+                    (Some(drop_key), Some(drop_key)),
+                ] {
+                    let mut widget = WorkspaceTabStripWidget::fused(group_key, items.clone(), 138.0, 99)
+                        .with_add_dropdown(true)
+                        .with_action_pointer_state(hovered, pressed, focused);
+                    widget.interaction_blocked = blocked;
+                    let out = widget.emit_laid_out(
+                        1,
+                        rect,
+                        ControlState::default(),
+                        &(),
+                        &mut text_ctx,
+                    );
+                    fused_prim_counts.push(out.primitives.len());
+                    if !blocked {
+                        assert!(
+                            out.sub_hits.iter().any(|h| h.node == drop_key),
+                            "add dropdown hit region must bind workspace_tab_add_dropdown_node"
+                        );
+                    }
+                    assert!(
+                        out.icons.iter().any(|ic| {
+                            matches!(ic.source, IconSource::Fluent(FluentIcon::ChevronDown))
+                        }),
+                        "add dropdown must render monochrome FluentIcon::ChevronDown"
+                    );
+                    let drop_bg = out
+                        .primitives
+                        .iter()
+                        .rfind(|p| (p.size[0] - WORKSPACE_ADD_DROPDOWN_WIDTH).abs() < 0.01)
+                        .expect("dropdown background primitive");
+                    assert_eq!(drop_bg.radii(), [TAB_STRIP_ACTION_RADIUS; 4]);
+                }
+            }
+        }
+        assert!(
+            fused_prim_counts.windows(2).all(|w| w[0] == w[1]),
+            "horizontal add dropdown must maintain stable primitive count across states: {fused_prim_counts:?}"
+        );
     }
 }

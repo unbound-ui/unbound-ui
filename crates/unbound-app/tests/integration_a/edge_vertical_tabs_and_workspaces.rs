@@ -17,8 +17,8 @@ use unbound_input::PointerButton;
 use unbound_math::Vec2;
 use unbound_widgets::{
     VERTICAL_STRIP_COLLAPSED_WIDTH, VERTICAL_STRIP_DIVIDER_HEIGHT,
-    vertical_tab_workspace_menu_node, workspace_color_group_add_node,
-    workspace_color_group_edit_node, workspace_color_group_preset_rgba, workspace_tab_actions_node,
+    workspace_color_group_add_node, workspace_color_group_edit_node,
+    workspace_color_group_preset_rgba,
 };
 use unbound_workspace::{
     ContentId, OpenSpaceInNewWindowOutcome, SlotId, SplitDirection, TabGroupColor, WindowId,
@@ -694,35 +694,9 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
     let mut rt = AppRuntime::new(app, Vec2::new(1280.0, 760.0));
     rt.frame(0.0);
 
-    // 1. 水平多窗格分屏：验证窗口顶层保留且仅发射 1 个 `TabActions` 按钮与 1 个工作区切换药丸，副窗格零重复。
-    let (window_actions_key, right_key, pill_key) = {
-        let shell = rt.app().shell.borrow();
-        (
-            shell.window_tab_actions_key(),
-            shell.group_node_key(right_group),
-            shell.workspace_switcher_pill_key(),
-        )
-    };
-    let window_actions_count = rt
-        .router()
-        .regions()
-        .iter()
-        .filter(|r| r.node == window_actions_key)
-        .count();
-    assert_eq!(
-        window_actions_count, 1,
-        "multi-pane horizontal window must emit exactly one window-level TabActions trigger"
-    );
-    let right_actions_count = rt
-        .router()
-        .regions()
-        .iter()
-        .filter(|r| r.node == workspace_tab_actions_node(right_key))
-        .count();
-    assert_eq!(
-        right_actions_count, 0,
-        "secondary split pane must never duplicate window-level TabActions trigger"
-    );
+    // 1. 水平多窗格分屏：验证窗口顶层保留且仅发射 1 个工作区切换药丸，旧左上角 `v` 按钮已彻底移除。
+    let _ = right_group;
+    let pill_key = rt.app().shell.borrow().workspace_switcher_pill_key();
     let horiz_pill_count = rt
         .router()
         .regions()
@@ -734,24 +708,10 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
         "multi-pane horizontal window must emit exactly one window-level WorkspaceSwitcherPill"
     );
 
-    // 切换至垂直标签栏多窗格分屏：验证整窗仅发射唯一的垂直标签栏顶栏菜单按钮。
+    // 切换至垂直标签栏多窗格分屏。
     rt.app().shell.borrow_mut().set_vertical_tabs(true);
     rt.request_full_rebuild();
     rt.frame(1.0 / 60.0);
-    let root_key = rt.app().shell.borrow().group_node_key(root_group);
-    let vertical_menu_hits = rt
-        .router()
-        .regions()
-        .iter()
-        .filter(|r| {
-            r.node == vertical_tab_workspace_menu_node(root_key)
-                || r.node == vertical_tab_workspace_menu_node(right_key)
-        })
-        .count();
-    assert_eq!(
-        vertical_menu_hits, 1,
-        "multi-pane vertical window must emit exactly one window-level top-left trigger"
-    );
 
     // 2. 验证窗口顶层工作区切换药丸通过真实 `AppRuntime` 指针命中开关 `WorkspaceSpacesFlyout`（每窗唯一）。
     let vert_pill_count = rt
@@ -916,73 +876,3 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
     }
 }
 
-#[test]
-fn vertical_tab_top_menu_button_hover_and_focus_drive_interactive_fill() {
-    let (ws, root_group, _) = make_workspace_with_tabs(2);
-    let (app, _) = EdgeShellApp::new(ws, WorkspaceShellConfig::default());
-    let mut rt = AppRuntime::new(app, Vec2::new(1200.0, 560.0));
-
-    rt.app().shell.borrow_mut().set_vertical_tabs(true);
-    rt.request_full_rebuild();
-    rt.frame(0.0);
-
-    let layout = rt
-        .app()
-        .shell
-        .borrow()
-        .last_vertical_strip_layout()
-        .expect("vertical strip layout")
-        .clone();
-    let menu_r = layout
-        .workspace_menu_button_rect
-        .expect("top-left workspace menu button");
-    let pin_r = layout
-        .pin_toggle_button_rect
-        .expect("top-right pin toggle button");
-    assert!((menu_r.origin.y - pin_r.origin.y).abs() < 0.01);
-    assert!(menu_r.origin.x < pin_r.origin.x);
-
-    let group_key = rt.app().shell.borrow().group_node_key(root_group);
-    let menu_node = vertical_tab_workspace_menu_node(group_key);
-    let hover_token = u32::from(unbound_theme::Token::HOVER.raw());
-    let has_menu_hover_fill = |rt: &AppRuntime<EdgeShellApp>| {
-        rt.host_primitives().iter().any(|p| {
-            p.fill_token_or_uv == hover_token
-                && (p.local_pos[0] - menu_r.origin.x).abs() < 0.5
-                && (p.local_pos[1] - menu_r.origin.y).abs() < 0.5
-                && (p.size[0] - menu_r.size.x).abs() < 0.5
-                && (p.size[1] - menu_r.size.y).abs() < 0.5
-        })
-    };
-
-    // 常态：左上角 `v` 按钮不绘制死灰底。
-    assert!(
-        !has_menu_hover_fill(&rt),
-        "idle top-left menu button must not emit Token::HOVER fill"
-    );
-
-    // 悬停态：指针移入命中热区后应绘制交互底色，移出后恢复无底色。
-    let menu_center = hit_center_by_node(&rt, menu_node).expect("menu button hit center");
-    rt.pointer_move(menu_center);
-    rt.frame(1.0 / 60.0);
-    assert!(
-        has_menu_hover_fill(&rt),
-        "hovering top-left menu button must emit Token::HOVER interactive fill"
-    );
-
-    rt.pointer_move(Vec2::new(720.0, 320.0));
-    rt.frame(1.0 / 60.0);
-    assert!(
-        !has_menu_hover_fill(&rt),
-        "moving pointer away must clear top-left menu button Token::HOVER fill"
-    );
-
-    // 焦点态：键盘焦点落入左上角 `v` 按钮时应绘制交互底色。
-    rt.focus_node(Some(menu_node));
-    rt.request_full_rebuild();
-    rt.frame(1.0 / 60.0);
-    assert!(
-        has_menu_hover_fill(&rt),
-        "focusing top-left menu button must emit Token::HOVER interactive fill"
-    );
-}
