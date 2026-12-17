@@ -26,21 +26,24 @@ use unbound_widgets::primitive::{outlined, surface};
 use unbound_widgets::scroll::{ScrollPersistence, ScrollableArea};
 use unbound_widgets::{
     BadgeDesc, ButtonDesc, ControlState, FocusVisualMargin, FocusVisualSpec, PointerPhase,
-    Severity, TextEditState, TextInputDesc, TextInputVisual, ToastEntry, ToastSpring, WidgetOutput,
+    Severity, TextEditState, TextInputDesc, TextInputVisual, ToastEntry, ToastSpring, TreeRowIcon,
+    TreeRowOptions, TreeViewTokens, WidgetOutput,
 };
 
 use super::emit::{
-    DevToolsPanelLayout, DevToolsPanelOutput, SpanTextEmitter, TOOLBAR_HEIGHT,
-    emit_dock_dropdown_menu, emit_kv_row, emit_native_badge, emit_native_button,
-    emit_native_button_with_tokens, emit_native_text_input, emit_native_toast, emit_native_tooltip,
-    emit_target_window_dropdown_menu, emit_toolbar_dropdown_list_with_enabled,
-    emit_top_panel_toolbar, push_fluent_icon, push_rgba_rect, soft_primary_button_tokens,
+    DevToolsPanelLayout, DevToolsPanelOutput, SpanTextEmitter, TOOLBAR_HEIGHT, emit_kv_row,
+    emit_native_badge, emit_native_button, emit_native_button_with_tokens, emit_native_text_input,
+    emit_native_toast, emit_native_tooltip, emit_toolbar_active_dropdown,
+    emit_toolbar_dropdown_list_with_enabled, emit_top_panel_toolbar, push_fluent_icon,
+    push_rgba_rect, soft_primary_button_tokens,
 };
 use super::i18n::DevToolsStrings;
 use super::perf_emit::format_bytes;
 use super::texture_inspector::{
     TextureInspectorCaps, TextureInspectorKeys, TextureInspectorSource, emit_texture_inspector,
 };
+use super::tree_bridge::{build_frame_events_tree_forest, frame_tree_desc};
+use super::widget_adapter::{DevToolsTreeRowSpec, DevToolsWidgetAdapter};
 use super::{
     DEVTOOLS_FRAME_CANVAS_FOCUS_ID, DEVTOOLS_FRAME_CANVAS_LANDMARK_SCOPE_ID,
     DEVTOOLS_FRAME_EVENTS_FOCUS_ID, DEVTOOLS_FRAME_EVENTS_LANDMARK_SCOPE_ID,
@@ -83,7 +86,7 @@ const FRAME_WARN_BAR_HEIGHT: f32 = 24.0;
 const FRAME_STEPPER_HEIGHT: f32 = 28.0;
 const FRAME_TAB_BAR_HEIGHT: f32 = 28.0;
 const FRAME_SEARCH_HEIGHT: f32 = 28.0;
-const FRAME_EVENT_ROW_HEIGHT: f32 = 22.0;
+const FRAME_EVENT_ROW_HEIGHT: f32 = 24.0;
 const FRAME_SPLITTER_THICKNESS: f32 = 5.0;
 
 /// `Frame` 面板三档响应式布局档位。
@@ -401,7 +404,12 @@ pub fn resolve_visible_frame_events(
         let mut depth = 0u32;
         let mut cur_parent = ev.parent_id;
         let mut hidden_by_ancestor = false;
+        let mut visited = rustc_hash::FxHashSet::default();
+        visited.insert(ev.event_id);
         while let Some(pid) = cur_parent {
+            if !visited.insert(pid) {
+                break;
+            }
             depth = depth.saturating_add(1);
             if state.frame.collapsed_event_ids.contains(&pid) {
                 hidden_by_ancestor = true;
@@ -412,9 +420,6 @@ pub fn resolve_visible_frame_events(
                 .iter()
                 .find(|p| p.event_id == pid)
                 .and_then(|p| p.parent_id);
-            if depth > 16 {
-                break;
-            }
         }
         if hidden_by_ancestor && query.is_empty() {
             continue;
@@ -489,7 +494,7 @@ pub(super) fn emit_frame_panel(
     }
 
     // 2. 顶部统一 5-Tab 工具栏。
-    let (dock_btn_rect, target_btn_rect) = emit_top_panel_toolbar(
+    let toolbar_anchors = emit_top_panel_toolbar(
         shell.toolbar_rect,
         snapshot,
         state,
@@ -849,26 +854,14 @@ pub(super) fn emit_frame_panel(
         }
     }
 
-    if state.dock_menu_open {
-        emit_dock_dropdown_menu(
-            state,
-            Vec2::new(dock_btn_rect.origin.x, dock_btn_rect.max().y + 2.0),
-            snapshot.viewport,
-            z_handle + 20,
-            &mut out,
-            &mut emitter,
-        );
-    }
-    if state.target_menu_open {
-        emit_target_window_dropdown_menu(
-            state,
-            Vec2::new(target_btn_rect.origin.x, target_btn_rect.max().y + 2.0),
-            snapshot.viewport,
-            z_handle + 20,
-            &mut out,
-            &mut emitter,
-        );
-    }
+    emit_toolbar_active_dropdown(
+        state,
+        toolbar_anchors,
+        snapshot.viewport,
+        z_handle + 20,
+        &mut out,
+        &mut emitter,
+    );
 
     // 10. 非阻断 Toast 轻提示。
     if let Some((msg, frames)) = state.frame.toast.as_ref()
@@ -902,9 +895,29 @@ pub(super) fn emit_frame_panel(
         );
     }
 
+    // 10.5 Frame 事件树级联右键菜单（位于 DEBUG_LAYER 顶层，自动视口边界夹紧）。
+    let (
+        context_menu_rect,
+        context_menu_item_rects,
+        context_submenu_rect,
+        context_submenu_item_rects,
+    ) = if state.context_menu.open && !state.context_menu.items.is_empty() {
+        super::emit::emit_context_menu(
+            &state.context_menu,
+            snapshot.viewport,
+            z_handle + 24,
+            &mut out,
+            &mut emitter,
+        )
+    } else {
+        (Rect::ZERO, Vec::new(), None, Vec::new())
+    };
+
     // 11. 悬停 Tooltip。
     if !state.dock_menu_open
         && !state.target_menu_open
+        && !state.panel_add_menu_open
+        && !state.context_menu.open
         && !state.frame.history_dropdown_open
         && !state.frame.texture.channel_dropdown_open
         && !state.frame.texture.more_menu_open
@@ -936,8 +949,10 @@ pub(super) fn emit_frame_panel(
         tree_content_height: 0.0,
         detail_content_height: 0.0,
         selectable_spans: spans,
-        context_menu_rect: Rect::ZERO,
-        context_menu_item_rects: Vec::new(),
+        context_menu_rect,
+        context_menu_item_rects,
+        context_submenu_rect,
+        context_submenu_item_rects,
         vram_preview_binding: None,
         vram_preview_primitive_index: None,
         preview_slots: tex_res.preview_slots,
@@ -1545,131 +1560,120 @@ fn emit_frame_events_pane(
             Token::TEXT_SECONDARY,
             z_text,
         );
+        out.scroll_areas.push(ScrollableArea::vertical(
+            devtools_frame_events_scroll_key(),
+            list_rect,
+            list_rect.size.y,
+            ScrollPersistence::Ephemeral,
+        ));
+        emitter.focus_payload.end_scope();
+        return 0.0;
     }
-    let content_h = (visible.len() as f32 * FRAME_EVENT_ROW_HEIGHT).max(0.0);
-    out.scroll_areas.push(ScrollableArea::vertical(
-        devtools_frame_events_scroll_key(),
-        list_rect,
-        content_h,
-        ScrollPersistence::Ephemeral,
-    ));
 
-    let scroll_y = state.frame.events_scroll.offset().y.max(0.0);
-    let first_idx = ((scroll_y / FRAME_EVENT_ROW_HEIGHT).floor() as usize).saturating_sub(2);
-    let max_rows = ((list_rect.size.y / FRAME_EVENT_ROW_HEIGHT).ceil() as usize) + 4;
-    let end_idx = (first_idx + max_rows).min(visible.len());
+    let desc = frame_tree_desc(list_rect, z_content);
+    let (forest, _) = build_frame_events_tree_forest(cap, &state.frame.search_query);
+    let mut view_state = state.frame.events_tree.clone();
+    view_state.set_viewport_height(list_rect.size.y);
+    view_state.set_viewport_width(list_rect.size.x);
+    let query_active = !state.frame.search_query.trim().is_empty();
+    let mut expanded_ids = rustc_hash::FxHashSet::default();
+    for ev in &cap.events {
+        if query_active || !state.frame.collapsed_event_ids.contains(&ev.event_id) {
+            expanded_ids.insert(u64::from(ev.event_id));
+        }
+    }
+    view_state.sync_expanded(&expanded_ids);
+    view_state.rebuild(&forest.roots, |pid| forest.children_of(pid));
 
-    let prim_start = out.primitives.len();
-    for (row_pos, &(ev_idx, depth)) in visible
-        .iter()
-        .enumerate()
-        .skip(first_idx)
-        .take(end_idx.saturating_sub(first_idx))
-    {
+    let mut id_to_idx = rustc_hash::FxHashMap::default();
+    let font_size = desc.font_size();
+    for &(ev_idx, _) in &visible {
         let ev = &cap.events[ev_idx];
-        let row_y = list_rect.origin.y + row_pos as f32 * FRAME_EVENT_ROW_HEIGHT - scroll_y;
-        let row_rect = Rect::new(
-            list_rect.origin.x,
-            row_y,
-            list_rect.size.x,
-            FRAME_EVENT_ROW_HEIGHT,
-        );
-        let row_key = devtools_frame_event_row_key(ev.event_id);
-        let selected = state.frame.selected_event_id == Some(ev.event_id);
-        let hovered = state.hovered_key == Some(row_key);
-
-        if selected || hovered {
-            let bg = if selected {
-                Token::PRIMARY_SOFT
-            } else {
-                Token::HOVER
-            };
-            out.primitives.push(surface(row_rect, 0.0, bg, z_content));
-        }
-
-        let has_children = cap
-            .events
-            .iter()
-            .any(|child| child.parent_id == Some(ev.event_id));
-        let indent = 6.0 + (depth.min(6) as f32) * 12.0;
-
-        if has_children {
-            let toggle_key = devtools_frame_event_toggle_key(ev.event_id);
-            let toggle_rect = Rect::new(
-                row_rect.origin.x + indent,
-                row_y + 3.0,
-                16.0,
-                FRAME_EVENT_ROW_HEIGHT - 6.0,
-            );
-            let collapsed = state.frame.collapsed_event_ids.contains(&ev.event_id);
-            push_fluent_icon(
-                out,
-                if collapsed {
-                    FluentIcon::ChevronRight
-                } else {
-                    FluentIcon::ChevronDown
-                },
-                toggle_rect,
-                10.0,
-                Token::TEXT_SECONDARY,
-                z_text,
-            );
-            out.sub_hits.push(
-                HitRegion::new(toggle_key, DEBUG_LAYER, u32::from(z_text + 1), toggle_rect)
-                    .with_clip(list_clip)
-                    .with_cursor(CursorKind::Pointer),
-            );
-        }
-
-        let text_x = row_rect.origin.x + indent + 18.0;
-        let ms_w = 54.0;
-        let name_w = (row_rect.max().x - text_x - ms_w - 6.0).max(20.0);
-        let name_rect = Rect::new(text_x, row_y, name_w, FRAME_EVENT_ROW_HEIGHT);
+        id_to_idx.insert(u64::from(ev.event_id), ev_idx);
         let label = format!("#{} {}", ev.event_id, ev.name);
-        emitter.push_plain(
-            out,
-            &label,
-            name_rect,
-            10.5,
-            if selected { 600 } else { 400 },
-            AlignX::Left,
-            AlignY::Middle,
-            if selected {
-                Token::PRIMARY
-            } else {
-                Token::TEXT_PRIMARY
-            },
-            z_text,
-        );
-
         let ms_label = ev.gpu_ms.map_or_else(
             || strings.frame_timing_unavailable.to_owned(),
             |ms| format!("{ms:.2}ms"),
         );
-        let ms_rect = Rect::new(
-            row_rect.max().x - ms_w - 4.0,
-            row_y,
-            ms_w,
-            FRAME_EVENT_ROW_HEIGHT,
-        );
-        emitter.push_plain(
-            out,
-            &ms_label,
-            ms_rect,
-            10.0,
-            500,
-            AlignX::Right,
-            AlignY::Middle,
-            Token::TEXT_SECONDARY,
-            z_text,
-        );
-
-        out.sub_hits.push(
-            HitRegion::new(row_key, DEBUG_LAYER, u32::from(z_content + 1), row_rect)
-                .with_clip(list_clip)
-                .with_cursor(CursorKind::Pointer),
-        );
+        let label_w = emitter.measure_width(&label, font_size, 500);
+        let ms_w = emitter.measure_width(&ms_label, font_size, 500);
+        view_state.set_row_width(u64::from(ev.event_id), label_w + ms_w + 28.0);
     }
+    let content_h = (view_state.row_count() as f32 * FRAME_EVENT_ROW_HEIGHT).max(0.0);
+    let content_w = view_state.content_width_for_desc(&desc);
+    view_state.set_content_width(content_w);
+
+    let max_scroll_y = (content_h - list_rect.size.y).max(0.0);
+    let raw_scroll_y = state.frame.events_scroll.offset().y;
+    let scroll_y = if raw_scroll_y.is_finite() {
+        raw_scroll_y.clamp(0.0, max_scroll_y)
+    } else {
+        0.0
+    };
+    view_state.set_scroll_offset(scroll_y);
+
+    out.scroll_areas.push(ScrollableArea::both(
+        devtools_frame_events_scroll_key(),
+        list_rect,
+        Vec2::new(
+            content_w.max(list_rect.size.x),
+            content_h.max(list_rect.size.y),
+        ),
+        ScrollPersistence::Ephemeral,
+    ));
+
+    let visible_rows = view_state.visible_rows(&desc);
+    let prim_start = out.primitives.len();
+    let tokens = TreeViewTokens {
+        background: Token::SURFACE,
+        ..TreeViewTokens::standard()
+    };
+    let tree_fp = {
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        adapter.emit_tree_view(
+            devtools_frame_events_scroll_key(),
+            &desc,
+            &view_state,
+            &visible_rows,
+            tokens,
+            z_content,
+            state.hovered_key,
+            |row| {
+                let &ev_idx = id_to_idx.get(&row.row.id)?;
+                let ev = &cap.events[ev_idx];
+                let row_key = devtools_frame_event_row_key(ev.event_id);
+                let toggle_key = devtools_frame_event_toggle_key(ev.event_id);
+                let selected = state.frame.selected_event_id == Some(ev.event_id);
+                let hovered = state.hovered_key == Some(row_key);
+                let label = format!("#{} {}", ev.event_id, ev.name);
+                let ms_label = ev.gpu_ms.map_or_else(
+                    || strings.frame_timing_unavailable.to_owned(),
+                    |ms| format!("{ms:.2}ms"),
+                );
+                let options = TreeRowOptions::default()
+                    .with_label(label.clone())
+                    .with_secondary_text(Some(ms_label), None);
+                Some(DevToolsTreeRowSpec {
+                    row_key,
+                    toggle_key,
+                    icon: TreeRowIcon::None,
+                    plain_label: label,
+                    options,
+                    selected,
+                    control: ControlState {
+                        phase: if hovered {
+                            PointerPhase::Hovered
+                        } else {
+                            PointerPhase::Idle
+                        },
+                        selected,
+                        ..ControlState::default()
+                    },
+                })
+            },
+        )
+    };
+    emitter.focus_payload.extend(tree_fp);
 
     for p in &mut out.primitives[prim_start..] {
         if p.clip_idx == unbound_gpu::CLIP_NONE {

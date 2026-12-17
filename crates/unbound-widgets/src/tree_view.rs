@@ -17,16 +17,19 @@ use unbound_input::{CursorKind, HitRegion, KeyDisplayDialect, Shape, ShortcutDis
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::{LoadingFeedbackPolicy, Token};
-use unbound_world::virtualize::{TreeRow, VirtualTree, WindowUpdate};
+pub use unbound_world::virtualize::TreeRow;
+use unbound_world::virtualize::{VirtualTree, WindowUpdate};
 
-use crate::ergonomics::TextCtx;
+use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::icon_renderer::IconDrawCommand;
 use crate::kbd::{KbdSize, KbdVariant};
+use crate::menu::MenuItem;
 use crate::primitive::{
     curve_stroke, glyphs_with_opacity, instance, outlined, outset_outline, surface,
 };
 use crate::scroll::{
-    ScrollBarDesc, ScrollBarOutput, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
+    ScrollAxis, ScrollBarDesc, ScrollBarOutput, ScrollPointerEvent, ScrollState, ScrollViewDesc,
+    emit_scrollbar,
 };
 use crate::shell::{WidgetIcon, icon_motion_m1_dense, push_icon_badge_command, push_widget_icon_command_with_opacity};
 use crate::shortcut_hint::{
@@ -49,6 +52,9 @@ pub const TREE_ROW: f32 = 36.0;
 /// 紧凑导航窗格行高（`28px`）。
 pub const TREE_ROW_COMPACT: f32 = 28.0;
 
+/// 高密度工具面板行高（`24px`，适用于 DevTools 元素树、帧树与大纲视图）。
+pub const TREE_ROW_DENSE: f32 = 24.0;
+
 /// 每层缩进深度的水平缩进量。对齐 `TreeViewItem::UpdateIndentation`（depth × 16）。
 pub const TREE_INDENT: f32 = 16.0;
 
@@ -66,6 +72,18 @@ pub const TREE_DIVIDER_HEIGHT: f32 = 14.0;
 
 /// 导航树与树形视图默认正文基准字号（`14px`，对齐 Win11 `font_size::BODY`）。
 pub const TREE_FONT_SIZE: f32 = unbound_theme::typography::font_size::BODY;
+
+/// 高密度工具面板正文基准字号（`12px`，对齐 Win11 `font_size::CAPTION`）。
+pub const TREE_FONT_SIZE_DENSE: f32 = unbound_theme::typography::font_size::CAPTION;
+
+/// 水平滚动自动定位时在目标行展开箭头左侧保留的视觉留白（逻辑像素）。
+pub const TREE_REVEAL_HORIZONTAL_MARGIN: f32 = 16.0;
+
+/// 通用树上下文菜单「展开到指定深度」二级子菜单固定标识。
+pub const TREE_CONTEXT_MENU_EXPAND_DEPTH_SUBMENU_ID: &str = "tree.expand_to_depth_submenu";
+
+/// 「展开到指定深度」二级子菜单内联列举的最大深度上限（超过时在末尾追加最深层选项）。
+pub const TREE_CONTEXT_MENU_MAX_INLINE_DEPTH: u16 = 10;
 
 /// 树形行前置图标槽类型别名（向后兼容 [`WidgetIcon`]）。
 pub type TreeRowIcon = WidgetIcon;
@@ -101,6 +119,145 @@ pub const TREE_LOADING_SKELETON_ROWS: usize = 3;
 pub const TREE_LOADING_SKELETON_WIDTH_RATIOS: [f32; TREE_LOADING_SKELETON_ROWS] =
     [0.62, 0.46, 0.54];
 
+/// 行尾语义徽标胶囊（如计数、伪态或类型标签）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeRowBadge {
+    /// 胶囊内显示的短文本。
+    pub text: String,
+    /// 胶囊前景文本颜色令牌。
+    pub text_color: Token,
+    /// 胶囊背景填充颜色令牌。
+    pub background: Token,
+}
+
+impl TreeRowBadge {
+    /// 构造行尾语义徽标胶囊。
+    #[must_use]
+    pub fn new(text: impl Into<String>, text_color: Token, background: Token) -> Self {
+        Self {
+            text: text.into(),
+            text_color,
+            background,
+        }
+    }
+}
+
+/// 行尾辅助状态圆点（如实时覆写、违规或同步状态标记）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TreeRowStatusDot {
+    /// 状态圆点的语义颜色令牌。
+    pub color: Token,
+}
+
+impl TreeRowStatusDot {
+    /// 构造单枚状态圆点。
+    #[must_use]
+    pub const fn new(color: Token) -> Self {
+        Self { color }
+    }
+}
+
+/// 单行多色分段标签的单个文本片段。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeRowLabelSpan {
+    /// 片段文本内容。
+    pub text: String,
+    /// 片段语义前景颜色令牌。
+    pub color: Token,
+}
+
+impl TreeRowLabelSpan {
+    /// 构造单个带颜色的标签片段。
+    #[must_use]
+    pub fn new(text: impl Into<String>, color: Token) -> Self {
+        Self {
+            text: text.into(),
+            color,
+        }
+    }
+}
+
+/// 滚动定位行为（立即跳转或弹簧平滑滚动）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ScrollBehavior {
+    /// 立即跳至目标偏移，零续帧动画。
+    #[default]
+    Instant,
+    /// 通过底层 `ScrollState` 弹簧平滑滚动至目标偏移。
+    Smooth,
+}
+
+/// 滚动定位时的纵向视口对齐策略。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RevealAlign {
+    /// 最小滚动：目标已在视口内则不动，偏上贴顶、偏下贴底。
+    #[default]
+    Nearest,
+    /// 将目标行垂直居中于视口。
+    Center,
+    /// 将目标行顶部对齐视口顶部。
+    Top,
+}
+
+/// `reveal_node` / `reveal_with_options` 的定位行为与对齐配置。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TreeRevealOptions {
+    /// 滚动过渡行为（默认 `Instant`）。
+    pub behavior: ScrollBehavior,
+    /// 纵向视口对齐方式（默认 `Nearest`）。
+    pub align: RevealAlign,
+}
+
+impl TreeRevealOptions {
+    /// 使用默认选项（`Instant` + `Nearest`）。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            behavior: ScrollBehavior::Instant,
+            align: RevealAlign::Nearest,
+        }
+    }
+
+    /// 立即滚动并采用指定对齐方式。
+    #[must_use]
+    pub const fn instant(align: RevealAlign) -> Self {
+        Self {
+            behavior: ScrollBehavior::Instant,
+            align,
+        }
+    }
+
+    /// 平滑滚动并采用指定对齐方式。
+    #[must_use]
+    pub const fn smooth(align: RevealAlign) -> Self {
+        Self {
+            behavior: ScrollBehavior::Smooth,
+            align,
+        }
+    }
+
+    /// 设置滚动过渡行为。
+    #[must_use]
+    pub const fn with_behavior(mut self, behavior: ScrollBehavior) -> Self {
+        self.behavior = behavior;
+        self
+    }
+
+    /// 设置纵向对齐方式。
+    #[must_use]
+    pub const fn with_align(mut self, align: RevealAlign) -> Self {
+        self.align = align;
+        self
+    }
+}
+
+/// 首帧视口尚未布局时暂存的延迟滚动定位票据。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingReveal {
+    occurrence_key: u64,
+    options: TreeRevealOptions,
+}
+
 /// Per-row visual and interaction options for [`TreeViewState`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct TreeRowOptions {
@@ -130,6 +287,16 @@ pub struct TreeRowOptions {
     pub chevron_angle_deg: Option<f32>,
     /// 行级局部 GPU 裁剪矩形（用于子树展开/折叠裁剪窗口；`None` 表示不附加行级裁剪节点）。
     pub clip_rect: Option<Rect>,
+    /// 开启 `TreeViewDesc::horizontal_scroll` 时应用的水平滚动偏移（逻辑像素，默认 `0.0`）。
+    pub scroll_x: f32,
+    /// 可选行尾语义徽标胶囊（未设时零额外图元）。
+    pub trailing_badge: Option<TreeRowBadge>,
+    /// 可选行尾副文本及可选颜色令牌（未设颜色时回退 `Token::TEXT_SECONDARY`）。
+    pub secondary_text: Option<(String, Option<Token>)>,
+    /// 可选行尾辅助状态圆点序列（为空时零额外图元）。
+    pub status_dots: Vec<TreeRowStatusDot>,
+    /// 可选多色分段标签（为空时 100% 沿用原 `label` 路径，零像素变化）。
+    pub label_spans: Vec<TreeRowLabelSpan>,
 }
 
 impl Default for TreeRowOptions {
@@ -156,6 +323,11 @@ impl TreeRowOptions {
             label: None,
             chevron_angle_deg: None,
             clip_rect: None,
+            scroll_x: 0.0,
+            trailing_badge: None,
+            secondary_text: None,
+            status_dots: Vec::new(),
+            label_spans: Vec::new(),
         }
     }
 
@@ -254,6 +426,49 @@ impl TreeRowOptions {
         self.clip_rect = clip_rect;
         self
     }
+
+    /// 配置水平滚动偏移量（仅当 `TreeViewDesc::horizontal_scroll` 开启时生效）。
+    #[must_use]
+    pub fn with_scroll_x(mut self, scroll_x: f32) -> Self {
+        self.scroll_x = if scroll_x.is_finite() {
+            scroll_x.max(0.0)
+        } else {
+            0.0
+        };
+        self
+    }
+
+    /// 配置行尾语义徽标胶囊。
+    #[must_use]
+    pub fn with_trailing_badge(mut self, badge: Option<TreeRowBadge>) -> Self {
+        self.trailing_badge = badge;
+        self
+    }
+
+    /// 配置行尾副文本及可选语义颜色令牌。
+    #[must_use]
+    pub fn with_secondary_text(
+        mut self,
+        text: Option<impl Into<String>>,
+        color: Option<Token>,
+    ) -> Self {
+        self.secondary_text = text.map(|t| (t.into(), color));
+        self
+    }
+
+    /// 配置行尾辅助状态圆点序列。
+    #[must_use]
+    pub fn with_status_dots(mut self, dots: Vec<TreeRowStatusDot>) -> Self {
+        self.status_dots = dots;
+        self
+    }
+
+    /// 配置单行多色分段标签（为空时 100% 沿用原 `label` 路径）。
+    #[must_use]
+    pub fn with_label_spans(mut self, spans: Vec<TreeRowLabelSpan>) -> Self {
+        self.label_spans = spans;
+        self
+    }
 }
 
 /// 树形视图行高密度档位。
@@ -264,6 +479,8 @@ pub enum TreeViewDensity {
     Standard,
     /// 紧凑导航窗格密度（`28px` 行高）。
     Compact,
+    /// 高密度工具面板密度（`24px` 行高，匹配 `12px` 字号）。
+    Dense,
 }
 
 impl TreeViewDensity {
@@ -273,6 +490,16 @@ impl TreeViewDensity {
         match self {
             Self::Standard => TREE_ROW,
             Self::Compact => TREE_ROW_COMPACT,
+            Self::Dense => TREE_ROW_DENSE,
+        }
+    }
+
+    /// 返回该密度档位匹配的正文字号（`Standard`/`Compact` 为 `14px`，`Dense` 为 `12px`）。
+    #[must_use]
+    pub const fn font_size(self) -> f32 {
+        match self {
+            Self::Standard | Self::Compact => TREE_FONT_SIZE,
+            Self::Dense => TREE_FONT_SIZE_DENSE,
         }
     }
 }
@@ -339,6 +566,8 @@ pub struct TreeViewDesc {
     pub shortcut_dialect: KeyDisplayDialect,
     /// 当前拖拽投放命中的单行目标（`occurrence_key`），供纯描述符渲染路径与 `TreeViewState::drop_target` 双向兼容。
     pub drop_target: Option<u64>,
+    /// 是否启用可选水平滚动（默认 `false`，关闭时 100% 保持原垂直滚动与像素布局）。
+    pub horizontal_scroll: bool,
 }
 
 impl TreeViewDesc {
@@ -392,6 +621,7 @@ impl TreeViewDesc {
             selection_indicator: true,
             shortcut_dialect: KeyDisplayDialect::host_default(),
             drop_target: None,
+            horizontal_scroll: false,
         }
     }
 
@@ -414,6 +644,19 @@ impl TreeViewDesc {
     pub fn with_density(mut self, density: TreeViewDensity) -> Self {
         self.density = density;
         self.row_height = density.row_height();
+        self
+    }
+
+    /// 返回当前密度档位对应的正文字号。
+    #[must_use]
+    pub const fn font_size(&self) -> f32 {
+        self.density.font_size()
+    }
+
+    /// 启用或关闭可选水平滚动（无深度截断）。
+    #[must_use]
+    pub const fn with_horizontal_scroll(mut self, enabled: bool) -> Self {
+        self.horizontal_scroll = enabled;
         self
     }
 
@@ -467,6 +710,15 @@ impl TreeViewDesc {
     #[must_use]
     pub fn scrollbar_desc(&self, content_height: f32, scroll_offset: f32) -> ScrollBarDesc {
         let mut bar = ScrollBarDesc::vertical(self.rect, content_height, scroll_offset);
+        bar.z = self.z.saturating_add(2);
+        bar.layer = CONTROL_LAYER;
+        bar
+    }
+
+    /// 构造树形视图内容视口对应的水平按需叠加滚动条描述符。
+    #[must_use]
+    pub fn horizontal_scrollbar_desc(&self, content_width: f32, scroll_x: f32) -> ScrollBarDesc {
+        let mut bar = ScrollBarDesc::horizontal(self.rect, content_width, scroll_x);
         bar.z = self.z.saturating_add(2);
         bar.layer = CONTROL_LAYER;
         bar
@@ -676,6 +928,32 @@ pub struct TreeViewState {
     loading_feedback_policy: LoadingFeedbackPolicy,
     /// 显式覆写的加载占位防闪烁策略（`None` 时自动继承运行时全局策略）。
     loading_feedback_policy_override: Option<LoadingFeedbackPolicy>,
+    /// 上一次调用 [`TreeViewState::rows`] 时使用的视口宽度。
+    viewport_width: f32,
+    /// 最近一次布局是否启用了水平滚动。
+    horizontal_scroll_enabled: bool,
+    /// 最近一次布局使用的每层缩进量（用于水平自动定位估算）。
+    cached_indent: f32,
+    /// 按 `occurrence_key` 索引的可选精确行内容宽度表（供水平滚动精确测宽）。
+    row_widths: FxHashMap<u64, f32>,
+    /// 最近一次 `rebuild` 计算出的内容最大行宽缓存（无深度截断）。
+    cached_max_row_width: f32,
+    /// 调用方显式指定的最小内容宽度下限（逻辑像素）。
+    explicit_content_width: f32,
+    /// 指针是否悬停在水平叠加滚动条热区上。
+    h_scrollbar_hovered: bool,
+    /// 水平滚动条滑块拖拽起始快照 `(start_pointer_x, start_offset_x)`。
+    h_scrollbar_drag: Option<(f32, f32)>,
+    /// 首帧视口尚未布局时暂存的延迟滚动定位票据。
+    pending_reveal: Option<PendingReveal>,
+    /// 按 `occurrence_key` 索引的行尾语义徽标胶囊表。
+    row_trailing_badges: FxHashMap<u64, TreeRowBadge>,
+    /// 按 `occurrence_key` 索引的行尾副文本表。
+    row_secondary_texts: FxHashMap<u64, (String, Option<Token>)>,
+    /// 按 `occurrence_key` 索引的行尾辅助状态圆点表。
+    row_status_dots: FxHashMap<u64, Vec<TreeRowStatusDot>>,
+    /// 按 `occurrence_key` 索引的多色分段标签表。
+    row_label_spans: FxHashMap<u64, Vec<TreeRowLabelSpan>>,
 }
 
 impl TreeViewState {
@@ -720,6 +998,19 @@ impl TreeViewState {
             motion_policy: MotionPolicy::normal(),
             loading_feedback_policy: LoadingFeedbackPolicy::default(),
             loading_feedback_policy_override: None,
+            viewport_width: 0.0,
+            horizontal_scroll_enabled: false,
+            cached_indent: TREE_INDENT,
+            row_widths: FxHashMap::default(),
+            cached_max_row_width: 0.0,
+            explicit_content_width: 0.0,
+            h_scrollbar_hovered: false,
+            h_scrollbar_drag: None,
+            pending_reveal: None,
+            row_trailing_badges: FxHashMap::default(),
+            row_secondary_texts: FxHashMap::default(),
+            row_status_dots: FxHashMap::default(),
+            row_label_spans: FxHashMap::default(),
         }
     }
 
@@ -928,6 +1219,82 @@ impl TreeViewState {
         self.row_tint_fills.get(&occurrence_key).copied()
     }
 
+    /// 设置或清除指定行的行尾语义徽标胶囊。
+    pub fn set_row_trailing_badge(
+        &mut self,
+        occurrence_key: u64,
+        badge: Option<TreeRowBadge>,
+    ) {
+        if let Some(badge) = badge {
+            self.row_trailing_badges.insert(occurrence_key, badge);
+        } else {
+            self.row_trailing_badges.remove(&occurrence_key);
+        }
+    }
+
+    /// 查询指定行的行尾语义徽标胶囊。
+    #[must_use]
+    pub fn row_trailing_badge(&self, occurrence_key: u64) -> Option<&TreeRowBadge> {
+        self.row_trailing_badges.get(&occurrence_key)
+    }
+
+    /// 设置或清除指定行的行尾副文本与可选语义颜色令牌。
+    pub fn set_row_secondary_text(
+        &mut self,
+        occurrence_key: u64,
+        text: Option<impl Into<String>>,
+        color: Option<Token>,
+    ) {
+        if let Some(text) = text {
+            self.row_secondary_texts
+                .insert(occurrence_key, (text.into(), color));
+        } else {
+            self.row_secondary_texts.remove(&occurrence_key);
+        }
+    }
+
+    /// 查询指定行的行尾副文本与颜色令牌。
+    #[must_use]
+    pub fn row_secondary_text(&self, occurrence_key: u64) -> Option<(&str, Option<Token>)> {
+        self.row_secondary_texts
+            .get(&occurrence_key)
+            .map(|(text, color)| (text.as_str(), *color))
+    }
+
+    /// 设置或清除指定行的辅助状态圆点序列。
+    pub fn set_row_status_dots(&mut self, occurrence_key: u64, dots: Vec<TreeRowStatusDot>) {
+        if dots.is_empty() {
+            self.row_status_dots.remove(&occurrence_key);
+        } else {
+            self.row_status_dots.insert(occurrence_key, dots);
+        }
+    }
+
+    /// 查询指定行的辅助状态圆点切片。
+    #[must_use]
+    pub fn row_status_dots(&self, occurrence_key: u64) -> &[TreeRowStatusDot] {
+        self.row_status_dots
+            .get(&occurrence_key)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// 设置或清除指定行的多色分段标签（设为空时恢复原单色标签路径）。
+    pub fn set_row_label_spans(&mut self, occurrence_key: u64, spans: Vec<TreeRowLabelSpan>) {
+        if spans.is_empty() {
+            self.row_label_spans.remove(&occurrence_key);
+        } else {
+            self.row_label_spans.insert(occurrence_key, spans);
+        }
+    }
+
+    /// 查询指定行的多色分段标签切片。
+    #[must_use]
+    pub fn row_label_spans(&self, occurrence_key: u64) -> &[TreeRowLabelSpan] {
+        self.row_label_spans
+            .get(&occurrence_key)
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// Collect all per-row display options for `occurrence_key`.
     #[must_use]
     pub fn row_options(&self, occurrence_key: u64) -> TreeRowOptions {
@@ -945,6 +1312,15 @@ impl TreeViewState {
             label: None,
             chevron_angle_deg: self.chevron_animations.get(&occurrence_key).map(Tween::value),
             clip_rect: None,
+            scroll_x: if self.horizontal_scroll_enabled {
+                self.scroll.offset().x.max(0.0)
+            } else {
+                0.0
+            },
+            trailing_badge: self.row_trailing_badge(occurrence_key).cloned(),
+            secondary_text: self.row_secondary_texts.get(&occurrence_key).cloned(),
+            status_dots: self.row_status_dots(occurrence_key).to_vec(),
+            label_spans: self.row_label_spans(occurrence_key).to_vec(),
         }
     }
 
@@ -1131,6 +1507,9 @@ impl TreeViewState {
                     self.rebuild(roots, children_of);
                     if let Some(active) = self.search_filter.active_match() {
                         self.focused = Some(active);
+                        if let Some(pos) = self.order.iter().position(|r| r.id == active) {
+                            self.reveal(pos);
+                        }
                     }
                 }
             }
@@ -1147,20 +1526,26 @@ impl TreeViewState {
         let _ = self.apply_search_filter("", roots, children_of);
     }
 
-    /// 跳转到下一个搜索命中节点（`F3`），并同步更新树焦点。
+    /// 跳转到下一个搜索命中节点（`F3`），并同步更新树焦点与自动滚动定位。
     pub fn next_search_match(&mut self) -> Option<u64> {
         let hit = self.search_filter.next_match();
         if let Some(id) = hit {
             self.focused = Some(id);
+            if let Some(pos) = self.order.iter().position(|r| r.id == id) {
+                self.reveal(pos);
+            }
         }
         hit
     }
 
-    /// 跳转到上一个搜索命中节点（`Shift+F3`），并同步更新树焦点。
+    /// 跳转到上一个搜索命中节点（`Shift+F3`），并同步更新树焦点与自动滚动定位。
     pub fn prev_search_match(&mut self) -> Option<u64> {
         let hit = self.search_filter.prev_match();
         if let Some(id) = hit {
             self.focused = Some(id);
+            if let Some(pos) = self.order.iter().position(|r| r.id == id) {
+                self.reveal(pos);
+            }
         }
         hit
     }
@@ -1204,6 +1589,7 @@ impl TreeViewState {
                 }
             }
         }
+        self.recompute_max_row_width();
         self.tree.rebuild(roots, children_of);
         self.reconcile_transitions_and_loading_gates_after_rebuild();
     }
@@ -1232,10 +1618,30 @@ impl TreeViewState {
         self.parent.get(&id).copied()
     }
 
-    /// 当前滚动偏移量（含运动中的弹簧）。
+    /// 当前纵向滚动偏移量（含运动中的弹簧）。
     #[must_use]
     pub fn scroll_offset(&self) -> f32 {
         self.scroll.offset().y
+    }
+
+    /// 当前横向滚动偏移量（含运动中的弹簧）。
+    #[must_use]
+    pub fn scroll_offset_x(&self) -> f32 {
+        self.scroll.offset().x
+    }
+
+    /// 当前二维滚动偏移量（`(scroll_x, scroll_y)`）。
+    #[must_use]
+    pub fn scroll_offset_xy(&self) -> Vec2 {
+        self.scroll.offset()
+    }
+
+    /// 判断树形视图是否存在任意需要续帧的动画（滚动弹簧、箭头旋转、子树过渡或加载门控）。
+    ///
+    /// 批量展开/折叠执行后恒为 `false`（守住 ADR-0071 静止零空转不变量）。
+    #[must_use]
+    pub fn is_animating(&self) -> bool {
+        self.scroll.is_animating() || self.has_active_animations(self.motion_policy)
     }
 
     /// 请求展开指定出现键对应的节点。
@@ -2207,6 +2613,563 @@ impl TreeViewState {
     }
 
 
+
+    /// 估算单行在给定缩进下的内容宽度（无任何深度上限截断）。
+    fn estimate_row_width_with_indent(&self, row: TreeRow, indent: f32) -> f32 {
+        if let Some(&w) = self.row_widths.get(&row.id) {
+            return w.max(0.0);
+        }
+        let has_icon = self.row_icons.contains_key(&row.id);
+        let base = f32::from(row.depth) * indent
+            + 32.0
+            + if has_icon {
+                TREE_ICON_SIZE + TREE_ICON_GAP
+            } else {
+                0.0
+            };
+        let char_w = if self.row_height() <= TREE_ROW_DENSE + 0.5 {
+            TREE_FONT_SIZE_DENSE * 0.58
+        } else {
+            TREE_FONT_SIZE * 0.58
+        };
+        let label_w = if let Some(spans) = self.row_label_spans.get(&row.id) {
+            let chars: usize = spans.iter().map(|s| s.text.chars().count()).sum();
+            (chars as f32 * char_w).max(TREE_MIN_LABEL_WIDTH)
+        } else if let Some(label) = self.row_labels.get(&row.id) {
+            (label.chars().count() as f32 * char_w).max(TREE_MIN_LABEL_WIDTH)
+        } else {
+            TREE_MIN_LABEL_WIDTH
+        };
+        let mut trailing_w = 16.0;
+        if let Some(badge) = self.row_trailing_badges.get(&row.id) {
+            trailing_w += badge.text.chars().count() as f32 * (TREE_FONT_SIZE_DENSE * 0.58) + 18.0;
+        }
+        if let Some((sec, _)) = self.row_secondary_texts.get(&row.id) {
+            trailing_w += sec.chars().count() as f32 * (TREE_FONT_SIZE_DENSE * 0.58) + 12.0;
+        }
+        if let Some(dots) = self.row_status_dots.get(&row.id) {
+            trailing_w += dots.len() as f32 * 10.0 + 4.0;
+        }
+        if self.row_trailing_icons.contains_key(&row.id) {
+            trailing_w += TREE_TRAILING_ICON_INSET + TREE_TRAILING_ICON_SIZE + TREE_ICON_GAP;
+        }
+        base + label_w + trailing_w
+    }
+
+    /// 重新统计当前扁平化行集合的最大内容宽度缓存（O(N)，仅在 `rebuild` 或行宽更新时调用）。
+    fn recompute_max_row_width(&mut self) {
+        let indent = self.cached_indent;
+        let mut max_w = 0.0f32;
+        for &row in &self.order {
+            let w = self.estimate_row_width_with_indent(row, indent);
+            if w > max_w {
+                max_w = w;
+            }
+        }
+        self.cached_max_row_width = max_w;
+    }
+
+    /// 为指定行设置精确测量的内容宽度（用于开启水平滚动时的精确滚动条与偏移钳制）。
+    pub fn set_row_width(&mut self, occurrence_key: u64, width: f32) {
+        let w = if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        };
+        self.row_widths.insert(occurrence_key, w);
+        if w > self.cached_max_row_width {
+            self.cached_max_row_width = w;
+        }
+    }
+
+    /// 清空全部自定义行内容宽度并按当前扁平化行重算缓存。
+    pub fn clear_row_widths(&mut self) {
+        self.row_widths.clear();
+        self.recompute_max_row_width();
+    }
+
+    /// 显式设置水平内容宽度下限（逻辑像素）。
+    pub fn set_content_width(&mut self, width: f32) {
+        self.explicit_content_width = if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// 当前追踪的最大内容宽度（逻辑像素，无深度截断）。
+    #[must_use]
+    pub fn content_width(&self) -> f32 {
+        self.cached_max_row_width.max(self.explicit_content_width)
+    }
+
+    /// 在给定描述符下计算有效水平内容宽度（至少不小于视口宽度）。
+    #[must_use]
+    pub fn content_width_for_desc(&self, desc: &TreeViewDesc) -> f32 {
+        if !desc.horizontal_scroll {
+            return desc.rect.size.x;
+        }
+        let base_w = if (desc.indent - self.cached_indent).abs() <= f32::EPSILON {
+            self.cached_max_row_width
+        } else {
+            self.order
+                .iter()
+                .copied()
+                .map(|r| self.estimate_row_width_with_indent(r, desc.indent))
+                .fold(0.0f32, f32::max)
+        };
+        base_w.max(self.explicit_content_width).max(desc.rect.size.x)
+    }
+
+    /// 查询是否存在尚未消费的首帧延迟滚动定位票据。
+    #[must_use]
+    pub const fn has_pending_reveal(&self) -> bool {
+        self.pending_reveal.is_some()
+    }
+
+    /// 清除尚未消费的延迟滚动定位票据。
+    pub fn clear_pending_reveal(&mut self) {
+        self.pending_reveal = None;
+    }
+
+    /// 在整棵树中查找从根节点到 `target_id` 的祖先链（不含 `target_id` 本身）。
+    fn find_ancestor_path<F>(
+        target_id: u64,
+        roots: &[TreeRow],
+        children_of: &F,
+    ) -> Option<Vec<u64>>
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        let mut visited = FxHashSet::default();
+        // 栈元素：(节点 ID, 进入前的路径长度)
+        let mut path: Vec<u64> = Vec::new();
+        let mut stack: Vec<(u64, usize)> = roots.iter().rev().map(|r| (r.id, 0)).collect();
+        while let Some((id, depth_len)) = stack.pop() {
+            path.truncate(depth_len);
+            if id == target_id {
+                return Some(path);
+            }
+            if !visited.insert(id) {
+                continue;
+            }
+            let children = children_of(id);
+            if !children.is_empty() {
+                path.push(id);
+                let next_len = path.len();
+                for child in children.into_iter().rev() {
+                    stack.push((child.id, next_len));
+                }
+            }
+        }
+        None
+    }
+
+    /// 查找指定节点在整棵树中的父节点及其所在同级行列表。
+    fn find_siblings_in_tree<F>(
+        target_id: u64,
+        roots: &[TreeRow],
+        children_of: &F,
+    ) -> Option<Vec<TreeRow>>
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        if roots.iter().any(|r| r.id == target_id) {
+            return Some(roots.to_vec());
+        }
+        let mut visited = FxHashSet::default();
+        let mut stack: Vec<u64> = roots.iter().rev().map(|r| r.id).collect();
+        while let Some(id) = stack.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            let children = children_of(id);
+            if children.iter().any(|c| c.id == target_id) {
+                return Some(children);
+            }
+            for child in children.into_iter().rev() {
+                stack.push(child.id);
+            }
+        }
+        None
+    }
+
+    /// 在整棵树中查找指定出现键对应的 `TreeRow`。
+    fn find_row_in_tree<F>(
+        target_id: u64,
+        roots: &[TreeRow],
+        children_of: &F,
+    ) -> Option<TreeRow>
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        let mut visited = FxHashSet::default();
+        let mut stack: Vec<TreeRow> = roots.iter().rev().copied().collect();
+        while let Some(row) = stack.pop() {
+            if row.id == target_id {
+                return Some(row);
+            }
+            if !visited.insert(row.id) {
+                continue;
+            }
+            for child in children_of(row.id).into_iter().rev() {
+                stack.push(child);
+            }
+        }
+        None
+    }
+
+    /// 计算整棵树的最大深度（根节点深度为 `0`，空树返回 `0`）。
+    ///
+    /// 遍历全树而非仅已展开节点，供「展开到指定深度」子菜单动态生成合法深度上限。
+    #[must_use]
+    pub fn max_depth<F>(&self, roots: &[TreeRow], children_of: F) -> u16
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        if roots.is_empty() {
+            return 0;
+        }
+        let mut visited = FxHashSet::default();
+        let mut max_d = 0u16;
+        let mut stack: Vec<(u64, u16)> = roots.iter().rev().map(|r| (r.id, 0)).collect();
+        while let Some((id, d)) = stack.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            if d > max_d {
+                max_d = d;
+            }
+            let next_d = d.saturating_add(1);
+            for child in children_of(id).into_iter().rev() {
+                stack.push((child.id, next_d));
+            }
+        }
+        max_d
+    }
+
+    /// 批量展开整棵树的所有已加载分支节点，自动跳过海量单节点动画并收敛至静息态。
+    pub fn expand_all<F>(&mut self, roots: &[TreeRow], children_of: F) -> usize
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        let mut changed = 0usize;
+        let mut visited = FxHashSet::default();
+        let mut stack: Vec<TreeRow> = roots.iter().rev().copied().collect();
+        while let Some(row) = stack.pop() {
+            if !visited.insert(row.id) {
+                continue;
+            }
+            let children = children_of(row.id);
+            let expandable = (row.has_children && row.is_loaded) || !children.is_empty();
+            if expandable && !self.tree.is_expanded(row.id) {
+                self.tree.set_expanded(row.id, true);
+                changed += 1;
+            }
+            for child in children.into_iter().rev() {
+                stack.push(child);
+            }
+        }
+        self.rebuild(roots, children_of);
+        self.snap_all_animations();
+        changed
+    }
+
+    /// 批量折叠整棵树的所有已展开节点，并收敛动画至静息态。
+    pub fn collapse_all<F>(&mut self, roots: &[TreeRow], children_of: F) -> usize
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        let mut changed = 0usize;
+        let mut visited = FxHashSet::default();
+        let mut stack: Vec<u64> = roots.iter().rev().map(|r| r.id).collect();
+        while let Some(id) = stack.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            if self.tree.is_expanded(id) {
+                self.tree.set_expanded(id, false);
+                self.requested_loads.remove(&id);
+                self.loading_gates.remove(&id);
+                changed += 1;
+            }
+            for child in children_of(id).into_iter().rev() {
+                stack.push(child.id);
+            }
+        }
+        self.rebuild(roots, children_of);
+        self.snap_all_animations();
+        changed
+    }
+
+    /// 批量递归展开以 `id` 为根的整棵子树（含 `id` 自身），并收敛动画至静息态。
+    pub fn expand_subtree<F>(&mut self, id: u64, roots: &[TreeRow], children_of: F) -> usize
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        let Some(root_row) = Self::find_row_in_tree(id, roots, &children_of) else {
+            return 0;
+        };
+        let mut changed = 0usize;
+        let mut visited = FxHashSet::default();
+        let mut stack = vec![root_row];
+        while let Some(row) = stack.pop() {
+            if !visited.insert(row.id) {
+                continue;
+            }
+            let children = children_of(row.id);
+            let expandable = (row.has_children && row.is_loaded) || !children.is_empty();
+            if expandable && !self.tree.is_expanded(row.id) {
+                self.tree.set_expanded(row.id, true);
+                changed += 1;
+            }
+            for child in children.into_iter().rev() {
+                stack.push(child);
+            }
+        }
+        self.rebuild(roots, children_of);
+        self.snap_all_animations();
+        changed
+    }
+
+    /// 批量递归折叠以 `id` 为根的整棵子树（含 `id` 自身），并收敛动画至静息态。
+    pub fn collapse_subtree<F>(&mut self, id: u64, roots: &[TreeRow], children_of: F) -> usize
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        let Some(root_row) = Self::find_row_in_tree(id, roots, &children_of) else {
+            return 0;
+        };
+        let mut changed = 0usize;
+        let mut visited = FxHashSet::default();
+        let mut stack = vec![root_row.id];
+        while let Some(cur) = stack.pop() {
+            if !visited.insert(cur) {
+                continue;
+            }
+            if self.tree.is_expanded(cur) {
+                self.tree.set_expanded(cur, false);
+                self.requested_loads.remove(&cur);
+                self.loading_gates.remove(&cur);
+                changed += 1;
+            }
+            for child in children_of(cur).into_iter().rev() {
+                stack.push(child.id);
+            }
+        }
+        self.rebuild(roots, children_of);
+        self.snap_all_animations();
+        changed
+    }
+
+    /// 批量展开 `id` 所在层级的全部同级节点（含 `id` 自身），并收敛动画至静息态。
+    pub fn expand_siblings<F>(&mut self, id: u64, roots: &[TreeRow], children_of: F) -> usize
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        let Some(siblings) = Self::find_siblings_in_tree(id, roots, &children_of) else {
+            return 0;
+        };
+        let mut changed = 0usize;
+        for sib in siblings {
+            let expandable = (sib.has_children && sib.is_loaded) || !children_of(sib.id).is_empty();
+            if expandable && !self.tree.is_expanded(sib.id) {
+                self.tree.set_expanded(sib.id, true);
+                changed += 1;
+            }
+        }
+        self.rebuild(roots, children_of);
+        self.snap_all_animations();
+        changed
+    }
+
+    /// 批量折叠 `id` 所在层级的全部同级节点（含 `id` 自身），并收敛动画至静息态。
+    pub fn collapse_siblings<F>(&mut self, id: u64, roots: &[TreeRow], children_of: F) -> usize
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        let Some(siblings) = Self::find_siblings_in_tree(id, roots, &children_of) else {
+            return 0;
+        };
+        let mut changed = 0usize;
+        for sib in siblings {
+            if self.tree.is_expanded(sib.id) {
+                self.tree.set_expanded(sib.id, false);
+                self.requested_loads.remove(&sib.id);
+                self.loading_gates.remove(&sib.id);
+                changed += 1;
+            }
+        }
+        self.rebuild(roots, children_of);
+        self.snap_all_animations();
+        changed
+    }
+
+    /// 将整棵树批量展开至指定绝对深度 `target_depth`（深度 `< target_depth` 展开、`>= target_depth` 折叠），
+    /// 使 `0..=target_depth` 层级全部可见，并收敛动画至静息态。
+    pub fn expand_to_depth<F>(&mut self, target_depth: u16, roots: &[TreeRow], children_of: F) -> usize
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        let mut changed = 0usize;
+        let mut visited = FxHashSet::default();
+        let mut stack: Vec<(TreeRow, u16)> = roots.iter().rev().map(|&r| (r, 0)).collect();
+        while let Some((row, d)) = stack.pop() {
+            if !visited.insert(row.id) {
+                continue;
+            }
+            let children = children_of(row.id);
+            let expandable = (row.has_children && row.is_loaded) || !children.is_empty();
+            let should_expand = d < target_depth && expandable;
+            if self.tree.is_expanded(row.id) != should_expand {
+                self.tree.set_expanded(row.id, should_expand);
+                if !should_expand {
+                    self.requested_loads.remove(&row.id);
+                    self.loading_gates.remove(&row.id);
+                }
+                changed += 1;
+            }
+            let next_d = d.saturating_add(1);
+            for child in children.into_iter().rev() {
+                stack.push((child, next_d));
+            }
+        }
+        self.rebuild(roots, children_of);
+        self.snap_all_animations();
+        changed
+    }
+
+    /// 将以 `id` 为根的子树按相对深度 `rel_depth` 展开（相对深度 `< rel_depth` 展开、`>= rel_depth` 折叠），
+    /// 并收敛动画至静息态。
+    pub fn expand_subtree_to_depth<F>(
+        &mut self,
+        id: u64,
+        rel_depth: u16,
+        roots: &[TreeRow],
+        children_of: F,
+    ) -> usize
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        let Some(root_row) = Self::find_row_in_tree(id, roots, &children_of) else {
+            return 0;
+        };
+        let mut changed = 0usize;
+        let mut visited = FxHashSet::default();
+        let mut stack: Vec<(TreeRow, u16)> = vec![(root_row, 0)];
+        while let Some((row, rel)) = stack.pop() {
+            if !visited.insert(row.id) {
+                continue;
+            }
+            let children = children_of(row.id);
+            let expandable = (row.has_children && row.is_loaded) || !children.is_empty();
+            let should_expand = rel < rel_depth && expandable;
+            if self.tree.is_expanded(row.id) != should_expand {
+                self.tree.set_expanded(row.id, should_expand);
+                if !should_expand {
+                    self.requested_loads.remove(&row.id);
+                    self.loading_gates.remove(&row.id);
+                }
+                changed += 1;
+            }
+            let next_rel = rel.saturating_add(1);
+            for child in children.into_iter().rev() {
+                stack.push((child, next_rel));
+            }
+        }
+        self.rebuild(roots, children_of);
+        self.snap_all_animations();
+        changed
+    }
+
+    /// 按节点出现键自动展开全部祖先路径、重建行表并滚动到可视区。
+    ///
+    /// - 若调用时视口尚未完成首帧布局（`viewport_height <= 0.0`），则自动暂存至内部 `pending_reveal`
+    ///   票据并在首次 [`Self::rows`] 布局时消费生效；
+    /// - 当启用水平滚动时，同步计算横向偏移使目标行展开箭头与标签左侧落入视口并保留约 `16px` 左侧留白。
+    pub fn reveal_node<F>(
+        &mut self,
+        occurrence_key: u64,
+        roots: &[TreeRow],
+        children_of: F,
+        options: TreeRevealOptions,
+    ) -> bool
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        let mut needs_rebuild = false;
+        if !self.order.iter().any(|r| r.id == occurrence_key) {
+            let Some(ancestors) = Self::find_ancestor_path(occurrence_key, roots, &children_of)
+            else {
+                return false;
+            };
+            for anc in ancestors {
+                if !self.tree.is_expanded(anc) {
+                    self.tree.set_expanded(anc, true);
+                    self.chevron_animations.remove(&anc);
+                    self.subtree_transitions.remove(&anc);
+                    self.pending_expand_transitions.remove(&anc);
+                    needs_rebuild = true;
+                }
+            }
+        }
+        if needs_rebuild {
+            self.rebuild(roots, children_of);
+            self.snap_all_animations();
+        }
+        let Some(item) = self.order.iter().position(|r| r.id == occurrence_key) else {
+            return false;
+        };
+        if self.viewport_height <= 0.0 {
+            self.pending_reveal = Some(PendingReveal {
+                occurrence_key,
+                options,
+            });
+            return true;
+        }
+        self.pending_reveal = None;
+        self.reveal_with_options(item, options);
+        true
+    }
+
+    /// 执行通用树右键上下文菜单语义动作，返回是否引起树状态变更。
+    pub fn apply_context_action<F>(
+        &mut self,
+        action: TreeViewContextAction,
+        target_id: u64,
+        roots: &[TreeRow],
+        children_of: F,
+    ) -> bool
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        match action {
+            TreeViewContextAction::ExpandNode => {
+                self.set_expanded(target_id, true, roots, children_of)
+            }
+            TreeViewContextAction::CollapseNode => {
+                self.set_expanded(target_id, false, roots, children_of)
+            }
+            TreeViewContextAction::ExpandSiblings => {
+                self.expand_siblings(target_id, roots, children_of) > 0
+            }
+            TreeViewContextAction::CollapseSiblings => {
+                self.collapse_siblings(target_id, roots, children_of) > 0
+            }
+            TreeViewContextAction::ExpandSubtree => {
+                self.expand_subtree(target_id, roots, children_of) > 0
+            }
+            TreeViewContextAction::CollapseSubtree => {
+                self.collapse_subtree(target_id, roots, children_of) > 0
+            }
+            TreeViewContextAction::ExpandAll => self.expand_all(roots, children_of) > 0,
+            TreeViewContextAction::CollapseAll => self.collapse_all(roots, children_of) > 0,
+            TreeViewContextAction::ExpandToDepth(depth) => {
+                self.expand_to_depth(depth, roots, children_of) > 0
+            }
+        }
+    }
+
     /// 切换指定行的展开状态，随后重建扁平化列表。
     pub fn toggle_expanded<F>(&mut self, id: u64, roots: &[TreeRow], children_of: F) -> bool
     where
@@ -2233,6 +3196,11 @@ impl TreeViewState {
             changed
         };
         self.focused = Some(id);
+        if !additive
+            && let Some(pos) = self.order.iter().position(|row| row.id == id)
+        {
+            self.reveal(pos);
+        }
         if changed {
             let mut selected: Vec<u64> = self.selected.iter().copied().collect();
             selected.sort_unstable();
@@ -2290,7 +3258,22 @@ impl TreeViewState {
         let next = (current + delta).clamp(0, self.order.len() as isize - 1) as usize;
         let id = self.order[next].id;
         self.select(id, false);
+        self.reveal(next);
         true
+    }
+
+    /// 按当前视口可见行数向上或向下翻页移动键盘焦点并自动滚动定位（`PageUp`/`PageDown`）。
+    pub fn focus_page(&mut self, direction: isize) -> bool {
+        if self.order.is_empty() || direction == 0 {
+            return false;
+        }
+        let rh = self.row_height().max(1.0);
+        let page_rows = if self.viewport_height > 0.0 {
+            (self.viewport_height / rh).floor().max(1.0) as isize
+        } else {
+            10
+        };
+        self.focus_step(direction.signum() * page_rows)
     }
 
     /// 将焦点移至父行；若当前聚焦行已展开，则先折叠它。
@@ -2342,6 +3325,7 @@ impl TreeViewState {
         if let Some(child) = self.order.get(position + 1).copied() {
             if self.parent_of(child.id) == Some(id) {
                 self.select(child.id, false);
+                self.reveal(position + 1);
                 return true;
             }
         }
@@ -2392,6 +3376,10 @@ impl TreeViewState {
             self.focus_first()
         } else if cmd == unbound_input::commands::builtin_commands::NAV_END {
             self.focus_last()
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_UP {
+            self.focus_page(-1)
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_DOWN {
+            self.focus_page(1)
         } else if cmd == unbound_input::commands::builtin_commands::TREE_EXPAND
             || cmd == unbound_input::commands::builtin_commands::NAV_RIGHT
         {
@@ -2425,6 +3413,8 @@ impl TreeViewState {
             unbound_input::KeyName::Named("ArrowUp") => self.focus_step(-1),
             unbound_input::KeyName::Named("Home") => self.focus_first(),
             unbound_input::KeyName::Named("End") => self.focus_last(),
+            unbound_input::KeyName::Named("PageUp") => self.focus_page(-1),
+            unbound_input::KeyName::Named("PageDown") => self.focus_page(1),
             unbound_input::KeyName::Named("ArrowRight") => {
                 self.expand_or_first_child(roots, children_of)
             }
@@ -2503,29 +3493,120 @@ impl TreeViewState {
     }
 
     fn effective_scroll_desc(&self, desc: &TreeViewDesc) -> ScrollViewDesc {
-        ScrollViewDesc::new(
-            desc.rect,
-            unbound_math::Vec2::new(
-                desc.rect.size.x,
-                self.content_height_with_row_height(desc.row_height),
-            ),
-        )
+        if desc.horizontal_scroll {
+            let content_w = self.content_width_for_desc(desc);
+            let mut sd = ScrollViewDesc::new(
+                desc.rect,
+                unbound_math::Vec2::new(
+                    content_w,
+                    self.content_height_with_row_height(desc.row_height),
+                ),
+            );
+            sd.axis = ScrollAxis::Both;
+            sd
+        } else {
+            ScrollViewDesc::new(
+                desc.rect,
+                unbound_math::Vec2::new(
+                    desc.rect.size.x,
+                    self.content_height_with_row_height(desc.row_height),
+                ),
+            )
+        }
     }
 
-    /// 滚动使指定扁平化行可见。
+    /// 滚动使指定扁平化行可见（使用默认 `Instant` + `Nearest` 策略）。
     pub fn reveal(&mut self, item: usize) {
-        let desc = ScrollViewDesc::new(
-            Rect::new(0.0, 0.0, 1.0, self.viewport_height),
-            unbound_math::Vec2::new(1.0, self.content_height()),
+        self.reveal_with_options(item, TreeRevealOptions::default());
+    }
+
+    /// 按指定的滚动过渡行为与视口对齐策略滚动使指定扁平化行可见。
+    ///
+    /// 若调用时 `viewport_height <= 0.0`（首帧尚未布局），自动暂存 `pending_reveal` 票据待首次 `rows()` 消费；
+    /// 若已启用水平滚动且视口宽度就绪，同步水平跟进使目标行箭头与标签左侧落入视口并保留约 `16px` 左侧留白。
+    pub fn reveal_with_options(&mut self, item: usize, options: TreeRevealOptions) {
+        let Some(row) = self.order.get(item).copied() else {
+            return;
+        };
+        if self.viewport_height <= 0.0 {
+            self.pending_reveal = Some(PendingReveal {
+                occurrence_key: row.id,
+                options,
+            });
+            return;
+        }
+        let rh = self.row_height();
+        let content_h = self.content_height_with_row_height(rh);
+        let vp_w = if self.horizontal_scroll_enabled && self.viewport_width > 0.0 {
+            self.viewport_width
+        } else {
+            1.0
+        };
+        let content_w = if self.horizontal_scroll_enabled && self.viewport_width > 0.0 {
+            self.content_width().max(vp_w)
+        } else {
+            vp_w
+        };
+        let mut scroll_desc = ScrollViewDesc::new(
+            Rect::new(0.0, 0.0, vp_w, self.viewport_height),
+            Vec2::new(content_w, content_h),
         );
-        let y = self.item_y(item);
-        if y < self.scroll_offset() {
-            self.scroll.jump_to(&desc, unbound_math::Vec2::new(0.0, y));
-        } else if y + self.row_height() > self.scroll_offset() + self.viewport_height {
-            self.scroll.jump_to(
-                &desc,
-                unbound_math::Vec2::new(0.0, y + self.row_height() - self.viewport_height),
-            );
+        if self.horizontal_scroll_enabled {
+            scroll_desc.axis = ScrollAxis::Both;
+        }
+        self.apply_reveal_for_row(item, row, rh, self.cached_indent, &scroll_desc, options);
+    }
+
+    fn apply_reveal_for_row(
+        &mut self,
+        item: usize,
+        row: TreeRow,
+        row_height: f32,
+        indent: f32,
+        scroll_desc: &ScrollViewDesc,
+        options: TreeRevealOptions,
+    ) {
+        let vp_h = scroll_desc.rect.size.y;
+        let current = self.scroll.offset();
+        let y = self.item_y_with_row_height(item, row_height);
+        let target_y = match options.align {
+            RevealAlign::Nearest => {
+                if y < current.y {
+                    y
+                } else if y + row_height > current.y + vp_h {
+                    y + row_height - vp_h
+                } else {
+                    current.y
+                }
+            }
+            RevealAlign::Center => y + row_height * 0.5 - vp_h * 0.5,
+            RevealAlign::Top => y,
+        };
+
+        let target_x = if scroll_desc.axis.horizontal() && scroll_desc.rect.size.x > 0.0 {
+            let chevron_x = f32::from(row.depth) * indent + 14.0;
+            let desired_left = (chevron_x - TREE_REVEAL_HORIZONTAL_MARGIN).max(0.0);
+            let label_lead_end = f32::from(row.depth) * indent + 32.0 + TREE_MIN_LABEL_WIDTH;
+            if chevron_x < current.x + TREE_REVEAL_HORIZONTAL_MARGIN
+                || label_lead_end > current.x + scroll_desc.rect.size.x
+            {
+                desired_left
+            } else {
+                current.x
+            }
+        } else {
+            0.0
+        };
+
+        let target = scroll_desc.clamp_offset(Vec2::new(target_x, target_y));
+        if (target.x - current.x).abs() <= f32::EPSILON
+            && (target.y - current.y).abs() <= f32::EPSILON
+        {
+            return;
+        }
+        match options.behavior {
+            ScrollBehavior::Instant => self.scroll.jump_to(scroll_desc, target),
+            ScrollBehavior::Smooth => self.scroll.scroll_to(scroll_desc, target),
         }
     }
 
@@ -2540,14 +3621,33 @@ impl TreeViewState {
         self.viewport_height = height.max(0.0);
     }
 
+    /// 设置视口宽度（用于水平滚动与横向自动定位）。
+    pub fn set_viewport_width(&mut self, width: f32) {
+        self.viewport_width = width.max(0.0);
+    }
+
     /// 单帧的实例化行列表。
     ///
     /// 仅返回视口内（及紧邻周围）的槽位，这是虚拟化器恒定实体数量的保证；
-    /// 当存在分区分隔线时，自动为每条分隔线预留独立 [`TREE_DIVIDER_HEIGHT`]（`14px`）行高。
+    /// 当存在分区分隔线时，自动为每条分隔线预留独立 [`TREE_DIVIDER_HEIGHT`]（`14px`）行高；
+    /// 若存在首帧暂存的 `pending_reveal` 票据，将在视口尺寸首次就绪时自动消费定位。
     pub fn rows(&mut self, desc: &TreeViewDesc) -> Vec<TreeViewRow> {
         self.set_viewport_height(desc.rect.size.y);
+        self.set_viewport_width(desc.rect.size.x);
+        self.horizontal_scroll_enabled = desc.horizontal_scroll;
+        if (self.cached_indent - desc.indent).abs() > f32::EPSILON {
+            self.cached_indent = desc.indent;
+            self.recompute_max_row_width();
+        }
         if desc.rect.size.x <= 0.0 || desc.rect.size.y <= 0.0 {
             return Vec::new();
+        }
+        if let Some(pending) = self.pending_reveal.take()
+            && let Some(item) = self.order.iter().position(|r| r.id == pending.occurrence_key)
+        {
+            let row = self.order[item];
+            let sd = self.effective_scroll_desc(desc);
+            self.apply_reveal_for_row(item, row, desc.row_height, desc.indent, &sd, pending.options);
         }
         let scroll_desc = self.effective_scroll_desc(desc);
         let clamped_scroll_y = scroll_desc.clamp_offset(self.scroll.offset()).y;
@@ -2654,11 +3754,23 @@ impl TreeViewState {
         self.content_height_with_row_height(self.row_height())
     }
 
-    /// 按滚轮增量滚动。
+    /// 按垂直滚轮增量滚动。
     pub fn scroll_by(&mut self, desc: &TreeViewDesc, delta: f32) -> bool {
         let scroll_desc = self.effective_scroll_desc(desc);
         self.scroll
             .scroll_by(&scroll_desc, unbound_math::Vec2::new(0.0, delta));
+        self.scroll.is_animating()
+    }
+
+    /// 按二维滚轮增量滚动（当 `desc.horizontal_scroll` 关闭时自动忽略水平分量）。
+    pub fn scroll_by_xy(&mut self, desc: &TreeViewDesc, delta: Vec2) -> bool {
+        let scroll_desc = self.effective_scroll_desc(desc);
+        let eff = if desc.horizontal_scroll {
+            delta
+        } else {
+            Vec2::new(0.0, delta.y)
+        };
+        self.scroll.scroll_by(&scroll_desc, eff);
         self.scroll.is_animating()
     }
 
@@ -2734,6 +3846,73 @@ impl TreeViewState {
                 true
             }
             ScrollPointerEvent::Release => self.scrollbar_drag.take().is_some(),
+        }
+    }
+
+    /// 更新水平叠加滚动条热区悬停状态。
+    pub fn set_horizontal_scrollbar_hovered(&mut self, hovered: bool) {
+        self.h_scrollbar_hovered = hovered;
+    }
+
+    /// 当前是否正在拖拽水平叠加滚动条滑块。
+    #[must_use]
+    pub fn is_dragging_horizontal_scrollbar(&self) -> bool {
+        self.h_scrollbar_drag.is_some()
+    }
+
+    /// 构造当前树形视图内容与水平偏移对应的水平按需叠加滚动条描述符。
+    #[must_use]
+    pub fn horizontal_scrollbar_desc(&self, desc: &TreeViewDesc) -> ScrollBarDesc {
+        let content_w = self.content_width_for_desc(desc);
+        let mut bar = desc.horizontal_scrollbar_desc(content_w, self.scroll_offset_x());
+        bar.hovered = self.h_scrollbar_hovered;
+        bar.dragging = self.h_scrollbar_drag.is_some();
+        bar
+    }
+
+    /// 归约作用于水平叠加滚动条的指针手势（滑块拖拽与点击轨道直达跳转）。
+    pub fn reduce_horizontal_scrollbar_pointer(
+        &mut self,
+        desc: &TreeViewDesc,
+        event: ScrollPointerEvent,
+    ) -> bool {
+        if !desc.horizontal_scroll {
+            return false;
+        }
+        let scroll_desc = self.effective_scroll_desc(desc);
+        let current_y = self.scroll_offset();
+        match event {
+            ScrollPointerEvent::Press(pos) => {
+                let bar = self.horizontal_scrollbar_desc(desc);
+                if !bar.is_overflowing() {
+                    return false;
+                }
+                if bar.thumb_rect().contains_point(pos) {
+                    self.h_scrollbar_drag = Some((pos.x, self.scroll_offset_x()));
+                    self.scroll.reveal_scrollbar();
+                    return true;
+                }
+                if let Some(next_x) = bar.jump_offset_for_track_click(pos) {
+                    self.scroll
+                        .jump_to(&scroll_desc, Vec2::new(next_x, current_y));
+                    return true;
+                }
+                false
+            }
+            ScrollPointerEvent::Drag(pos) => {
+                let Some((start_pointer, start_offset)) = self.h_scrollbar_drag else {
+                    return false;
+                };
+                let bar = self.horizontal_scrollbar_desc(desc);
+                if !bar.is_overflowing() {
+                    return false;
+                }
+                let next_x = bar.offset_for_drag(start_offset, start_pointer, pos.x);
+                self.scroll
+                    .jump_to(&scroll_desc, Vec2::new(next_x, current_y));
+                true
+            }
+            ScrollPointerEvent::Release => self.h_scrollbar_drag.take().is_some(),
         }
     }
 }
@@ -2813,6 +3992,22 @@ pub fn tree_row_label_x(desc: &TreeViewDesc, depth: u16, has_icon: bool) -> f32 
     } else {
         base
     }
+}
+
+/// 在考虑水平滚动偏移 `scroll_x` 后计算单行文本标签的起始 X 坐标（`scroll_x == 0.0` 时与 [`tree_row_label_x`] 完全等价）。
+#[must_use]
+pub fn tree_row_label_x_with_scroll(
+    desc: &TreeViewDesc,
+    depth: u16,
+    has_icon: bool,
+    scroll_x: f32,
+) -> f32 {
+    let shift = if desc.horizontal_scroll && scroll_x.is_finite() {
+        scroll_x.max(0.0)
+    } else {
+        0.0
+    };
+    tree_row_label_x(desc, depth, has_icon) - shift
 }
 
 /// 计算树形行右侧尾缀图标槽矩形（`12×12px`，垂直居中并距行右沿保留 `10px` 留白）。
@@ -3144,11 +4339,21 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         outline_role,
     )];
 
+    // 仅当启用水平滚动时扣除 `scroll_x`；默认 `horizontal_scroll == false` 时恒为 `0.0`，保持零像素回归。
+    let scroll_x = if desc.horizontal_scroll && options.scroll_x.is_finite() {
+        options.scroll_x.max(0.0)
+    } else {
+        0.0
+    };
+
     // 每个深度层级一条参考线，停在箭头列之前（导航窗格模式下默认关闭）。
     let indent = desc.indent;
     if desc.indent_guides {
         for level in 0..row.row.depth as usize {
-            let x = rect.origin.x + level as f32 * indent + indent * 0.5;
+            let x = rect.origin.x + level as f32 * indent + indent * 0.5 - scroll_x;
+            if desc.horizontal_scroll && (x < rect.origin.x || x > rect.max().x) {
+                continue;
+            }
             let guide = Rect::new(x, rect.origin.y, 1.0, rect.size.y);
             let mut guide_inst = instance(
                 guide,
@@ -3168,7 +4373,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
 
     // ExpandCollapseChevron 左侧 Padding = 14，字形 12 × 12，独立热区 20 × 20。
     let show_chevron = row.row.has_children && !options.hide_expand_chevron;
-    let arrow_x = rect.origin.x + row.row.depth as f32 * indent + 14.0;
+    let arrow_x = rect.origin.x + row.row.depth as f32 * indent + 14.0 - scroll_x;
     let centre = [arrow_x + 6.0, rect.origin.y + rect.size.y * 0.5];
     if show_chevron {
         // 朝右的箭头；展开状态时向下旋转。加载期间调低对比度提示正在拉取。
@@ -3271,6 +4476,8 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         );
     }
 
+    let mut shaper = shaper;
+    let mut shortcut_right_used = 0.0f32;
     let mut shortcut_a11y = String::new();
     if let Some(spec) = options.shortcut.as_ref().filter(|s| !s.is_empty()) {
         let has_trailing = options.trailing_icon.is_some();
@@ -3304,10 +4511,11 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
                 ..ControlState::default()
             };
             let hint_node = row.row.id ^ 0x5452_4545_0002;
-            let mut hint_out = if let Some(shape_fn) = shaper {
+            shortcut_right_used = layout.bounds.width() + TREE_SHORTCUT_GAP;
+            let mut hint_out = if let Some(shape_fn) = shaper.as_deref_mut() {
                 emit_shortcut_hint_with_shaper(hint_node, &hint_desc, hint_state, shape_fn)
             } else {
-                emit_shortcut_hint(hint_node, &hint_desc, hint_state, text_ctx)
+                emit_shortcut_hint(hint_node, &hint_desc, hint_state, text_ctx.as_deref_mut())
             };
             if row_opacity < 1.0 {
                 for prim in &mut hint_out.primitives {
@@ -3326,20 +4534,228 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         }
     }
 
-    glyphs_with_opacity(
-        label,
-        if disabled {
-            Token::TEXT_DISABLED
-        } else if selected {
-            tokens.text_selected
-        } else {
-            tokens.text
-        },
-        row_opacity,
-        row_z,
-        &mut primitives,
-        &mut payloads,
-    );
+    let row_font_size = desc.font_size();
+    let label_x = tree_row_label_x_with_scroll(desc, row.row.depth, has_icon, scroll_x);
+    let use_label_spans =
+        !options.label_spans.is_empty() && (shaper.is_some() || text_ctx.is_some());
+    if use_label_spans {
+        let mut cursor_x = label_x;
+        let baseline_y = rect.origin.y + (rect.size.y - row_font_size) * 0.5;
+        for span in &options.label_spans {
+            if span.text.is_empty() {
+                continue;
+            }
+            let (quads, advance) = if let Some(shape_fn) = shaper.as_deref_mut() {
+                let q = shape_fn(&span.text, Vec2::new(cursor_x, baseline_y), row_font_size);
+                let adv = q
+                    .iter()
+                    .map(|g| g.rect.max().x - cursor_x)
+                    .fold(0.0f32, f32::max)
+                    .max(span.text.chars().count() as f32 * row_font_size * 0.55);
+                (q, adv)
+            } else if let Some(ctx) = text_ctx.as_deref_mut() {
+                let measured = ctx.measure_line(
+                    &span.text,
+                    row_font_size,
+                    unbound_theme::typography::weight::REGULAR,
+                );
+                let span_rect = Rect::new(cursor_x, rect.origin.y, measured.x.max(1.0), rect.size.y);
+                let q = ctx.shape_line(
+                    &span.text,
+                    span_rect,
+                    row_font_size,
+                    unbound_theme::typography::weight::REGULAR,
+                    AlignX::Left,
+                    AlignY::Middle,
+                );
+                (q, measured.x)
+            } else {
+                (Vec::new(), 0.0)
+            };
+            let span_color = if disabled {
+                Token::TEXT_DISABLED
+            } else {
+                span.color
+            };
+            glyphs_with_opacity(
+                &quads,
+                span_color,
+                row_opacity,
+                row_z,
+                &mut primitives,
+                &mut payloads,
+            );
+            cursor_x += advance;
+        }
+    } else {
+        glyphs_with_opacity(
+            label,
+            if disabled {
+                Token::TEXT_DISABLED
+            } else if selected {
+                tokens.text_selected
+            } else {
+                tokens.text
+            },
+            row_opacity,
+            row_z,
+            &mut primitives,
+            &mut payloads,
+        );
+    }
+
+    // 行尾扩展槽（胶囊徽标、状态圆点、副文本）：未配置时零额外图元，严格守住 ADR-0024 零像素回归。
+    let has_trailing_extras = options.trailing_badge.is_some()
+        || !options.status_dots.is_empty()
+        || options.secondary_text.is_some();
+    if has_trailing_extras {
+        let mut right_cursor = rect.max().x
+            - if options.trailing_icon.is_some() {
+                TREE_TRAILING_ICON_INSET + TREE_TRAILING_ICON_SIZE + TREE_ICON_GAP
+            } else {
+                TREE_TRAILING_ICON_INSET
+            }
+            - shortcut_right_used;
+        let badge_font_size = TREE_FONT_SIZE_DENSE.min(unbound_theme::typography::font_size::MICRO);
+
+        if let Some(badge) = options.trailing_badge.as_ref()
+            && !badge.text.is_empty()
+        {
+            let text_w = if let Some(ctx) = text_ctx.as_deref_mut() {
+                ctx.measure_line(
+                    &badge.text,
+                    badge_font_size,
+                    unbound_theme::typography::weight::REGULAR,
+                )
+                .x
+            } else {
+                badge.text.chars().count() as f32 * badge_font_size * 0.62
+            };
+            let pad_x = 6.0f32;
+            let badge_w = (text_w + pad_x * 2.0).max(16.0);
+            let badge_h = (rect.size.y - 8.0).clamp(14.0, 18.0);
+            let badge_x = (right_cursor - badge_w).max(rect.origin.x);
+            let badge_y = rect.origin.y + (rect.size.y - badge_h) * 0.5;
+            let badge_rect = Rect::new(badge_x, badge_y, badge_w, badge_h);
+            let mut pill = surface(badge_rect, badge_h * 0.5, badge.background, row_z);
+            pill.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(row_z, row_opacity);
+            primitives.push(pill);
+
+            let badge_quads = if let Some(shape_fn) = shaper.as_deref_mut() {
+                shape_fn(
+                    &badge.text,
+                    Vec2::new(badge_x + pad_x, badge_y + (badge_h - badge_font_size) * 0.5),
+                    badge_font_size,
+                )
+            } else if let Some(ctx) = text_ctx.as_deref_mut() {
+                ctx.shape_line(
+                    &badge.text,
+                    badge_rect,
+                    badge_font_size,
+                    unbound_theme::typography::weight::REGULAR,
+                    AlignX::Center,
+                    AlignY::Middle,
+                )
+            } else {
+                Vec::new()
+            };
+            if !badge_quads.is_empty() {
+                glyphs_with_opacity(
+                    &badge_quads,
+                    if disabled {
+                        Token::TEXT_DISABLED
+                    } else {
+                        badge.text_color
+                    },
+                    row_opacity,
+                    row_z,
+                    &mut primitives,
+                    &mut payloads,
+                );
+            }
+            right_cursor = badge_x - 6.0;
+        }
+
+        if !options.status_dots.is_empty() {
+            let dot_size = 6.0f32;
+            let dot_gap = 4.0f32;
+            let dot_y = rect.origin.y + (rect.size.y - dot_size) * 0.5;
+            for dot in options.status_dots.iter().rev() {
+                let dot_x = (right_cursor - dot_size).max(rect.origin.x);
+                let dot_rect = Rect::new(dot_x, dot_y, dot_size, dot_size);
+                let dot_color = if disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    dot.color
+                };
+                let mut dot_inst = instance(
+                    dot_rect,
+                    [dot_size * 0.5; 4],
+                    dot_color,
+                    Token::NONE,
+                    0.0,
+                    0.0,
+                    PrimType::RoundedRect,
+                    SubElement::Content,
+                    row_z,
+                );
+                dot_inst.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(row_z, row_opacity);
+                primitives.push(dot_inst);
+                right_cursor = dot_x - dot_gap;
+            }
+            right_cursor -= 2.0;
+        }
+
+        if let Some((sec_text, sec_color)) = options.secondary_text.as_ref()
+            && !sec_text.is_empty()
+        {
+            let sec_font_size = TREE_FONT_SIZE_DENSE;
+            let sec_w = if let Some(ctx) = text_ctx.as_deref_mut() {
+                ctx.measure_line(
+                    sec_text,
+                    sec_font_size,
+                    unbound_theme::typography::weight::REGULAR,
+                )
+                .x
+            } else {
+                sec_text.chars().count() as f32 * sec_font_size * 0.58
+            };
+            let sec_x = (right_cursor - sec_w).max(rect.origin.x);
+            let sec_rect = Rect::new(sec_x, rect.origin.y, sec_w.max(1.0), rect.size.y);
+            let sec_quads = if let Some(shape_fn) = shaper {
+                shape_fn(
+                    sec_text,
+                    Vec2::new(sec_x, rect.origin.y + (rect.size.y - sec_font_size) * 0.5),
+                    sec_font_size,
+                )
+            } else if let Some(ctx) = text_ctx {
+                ctx.shape_line(
+                    sec_text,
+                    sec_rect,
+                    sec_font_size,
+                    unbound_theme::typography::weight::REGULAR,
+                    AlignX::Right,
+                    AlignY::Middle,
+                )
+            } else {
+                Vec::new()
+            };
+            if !sec_quads.is_empty() {
+                glyphs_with_opacity(
+                    &sec_quads,
+                    if disabled {
+                        Token::TEXT_DISABLED
+                    } else {
+                        sec_color.unwrap_or(Token::TEXT_SECONDARY)
+                    },
+                    row_opacity,
+                    row_z,
+                    &mut primitives,
+                    &mut payloads,
+                );
+            }
+        }
+    }
     let focus_visual =
         (control.focus_visible && !disabled).then(|| crate::FocusVisualSpec::standard(rect, 4.0));
 
@@ -3357,7 +4773,21 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map_or_else(|| format!("Tree item {}", row.item + 1), str::to_owned);
+        .map(str::to_owned)
+        .or_else(|| {
+            if options.label_spans.is_empty() {
+                None
+            } else {
+                let joined: String = options
+                    .label_spans
+                    .iter()
+                    .map(|s| s.text.as_str())
+                    .collect();
+                let trimmed = joined.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }
+        })
+        .unwrap_or_else(|| format!("Tree item {}", row.item + 1));
     let mut a11y = A11yNode::new(Role::TreeItem, row_label, rect)
         .clickable()
         .disabled(disabled)
@@ -3739,6 +5169,264 @@ pub fn emit_tree_scrollbar(
             crate::scroll::ScrollPersistence::Ephemeral,
         ));
     out
+}
+
+
+/// 输出树形视图内容视口底缘的 Win11 按需叠加水平滚动条（未开启 `horizontal_scroll` 或未溢出时返回空输出）。
+#[must_use]
+pub fn emit_tree_horizontal_scrollbar(
+    node: u64,
+    desc: &TreeViewDesc,
+    state: &TreeViewState,
+    control: ControlState,
+) -> ScrollBarOutput {
+    if !desc.horizontal_scroll {
+        return ScrollBarOutput::default();
+    }
+    let mut bar = state.horizontal_scrollbar_desc(desc);
+    bar.hovered = bar.hovered
+        || (!control.disabled
+            && matches!(control.phase, PointerPhase::Hovered | PointerPhase::Pressed));
+    bar.disabled = control.disabled;
+    let mut out = emit_scrollbar(node, &bar);
+    out.output
+        .scroll_areas
+        .push(crate::scroll::ScrollableArea::from_scrollbar_desc(
+            node,
+            &bar,
+            crate::scroll::ScrollPersistence::Ephemeral,
+        ));
+    out
+}
+
+/// 通用树形视图右键上下文菜单语义动作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TreeViewContextAction {
+    /// 展开当前目标节点。
+    ExpandNode,
+    /// 折叠当前目标节点。
+    CollapseNode,
+    /// 展开当前目标节点的全部同级节点。
+    ExpandSiblings,
+    /// 折叠当前目标节点的全部同级节点。
+    CollapseSiblings,
+    /// 递归展开以当前目标节点为根的子树。
+    ExpandSubtree,
+    /// 递归折叠以当前目标节点为根的子树。
+    CollapseSubtree,
+    /// 展开整棵树的全部节点。
+    ExpandAll,
+    /// 折叠整棵树的全部节点。
+    CollapseAll,
+    /// 将整棵树展开至指定绝对深度（`1..=max_depth`）。
+    ExpandToDepth(u16),
+}
+
+impl TreeViewContextAction {
+    /// 返回与原生 [`MenuItem`] 绑定的稳定菜单项标识字符串。
+    #[must_use]
+    pub fn menu_id(self) -> String {
+        match self {
+            Self::ExpandNode => "tree.expand_node".to_owned(),
+            Self::CollapseNode => "tree.collapse_node".to_owned(),
+            Self::ExpandSiblings => "tree.expand_siblings".to_owned(),
+            Self::CollapseSiblings => "tree.collapse_siblings".to_owned(),
+            Self::ExpandSubtree => "tree.expand_subtree".to_owned(),
+            Self::CollapseSubtree => "tree.collapse_subtree".to_owned(),
+            Self::ExpandAll => "tree.expand_all".to_owned(),
+            Self::CollapseAll => "tree.collapse_all".to_owned(),
+            Self::ExpandToDepth(depth) => format!("tree.expand_to_depth.{depth}"),
+        }
+    }
+
+    /// 将菜单项标识字符串反向解析为语义动作。
+    #[must_use]
+    pub fn from_menu_id(id: &str) -> Option<Self> {
+        match id {
+            "tree.expand_node" => Some(Self::ExpandNode),
+            "tree.collapse_node" => Some(Self::CollapseNode),
+            "tree.expand_siblings" => Some(Self::ExpandSiblings),
+            "tree.collapse_siblings" => Some(Self::CollapseSiblings),
+            "tree.expand_subtree" => Some(Self::ExpandSubtree),
+            "tree.collapse_subtree" => Some(Self::CollapseSubtree),
+            "tree.expand_all" => Some(Self::ExpandAll),
+            "tree.collapse_all" => Some(Self::CollapseAll),
+            _ => id
+                .strip_prefix("tree.expand_to_depth.")
+                .and_then(|s| s.parse::<u16>().ok())
+                .map(Self::ExpandToDepth),
+        }
+    }
+}
+
+/// 构建通用树形上下文菜单所需的目标节点与整树深度上下文。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TreeContextMenuContext {
+    /// 目标节点是否包含子节点。
+    pub has_children: bool,
+    /// 目标节点当前是否已展开。
+    pub is_expanded: bool,
+    /// 目标节点所在层级是否存在可展开/折叠的同级节点。
+    pub has_expandable_siblings: bool,
+    /// 整棵树的最大深度（根节点深度为 `0`）。
+    pub max_depth: u16,
+}
+
+/// 树形上下文菜单项文案键（经调用方回调映射为任意语言，不硬编码单一语种）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TreeContextMenuLabel {
+    /// 展开当前节点。
+    ExpandNode,
+    /// 折叠当前节点。
+    CollapseNode,
+    /// 展开同级节点。
+    ExpandSiblings,
+    /// 折叠同级节点。
+    CollapseSiblings,
+    /// 展开子树。
+    ExpandSubtree,
+    /// 折叠子树。
+    CollapseSubtree,
+    /// 全部展开。
+    ExpandAll,
+    /// 全部折叠。
+    CollapseAll,
+    /// 「展开到指定深度」二级子菜单父项标题。
+    ExpandToDepthSubmenu,
+    /// 具体深度项（`is_deepest_overflow` 为 `true` 表示 `max_depth > 10` 时末尾追加的最深层选项）。
+    DepthLevel {
+        depth: u16,
+        is_deepest_overflow: bool,
+    },
+}
+
+/// 树形上下文菜单默认英文文案回调。
+#[must_use]
+pub fn default_tree_context_menu_label(label: TreeContextMenuLabel) -> String {
+    match label {
+        TreeContextMenuLabel::ExpandNode => "Expand".to_owned(),
+        TreeContextMenuLabel::CollapseNode => "Collapse".to_owned(),
+        TreeContextMenuLabel::ExpandSiblings => "Expand Siblings".to_owned(),
+        TreeContextMenuLabel::CollapseSiblings => "Collapse Siblings".to_owned(),
+        TreeContextMenuLabel::ExpandSubtree => "Expand Subtree".to_owned(),
+        TreeContextMenuLabel::CollapseSubtree => "Collapse Subtree".to_owned(),
+        TreeContextMenuLabel::ExpandAll => "Expand All".to_owned(),
+        TreeContextMenuLabel::CollapseAll => "Collapse All".to_owned(),
+        TreeContextMenuLabel::ExpandToDepthSubmenu => "Expand to Depth".to_owned(),
+        TreeContextMenuLabel::DepthLevel {
+            depth,
+            is_deepest_overflow,
+        } => {
+            if is_deepest_overflow {
+                format!("Depth {depth} (Deepest)")
+            } else {
+                format!("Depth {depth}")
+            }
+        }
+    }
+}
+
+/// 构建基于原生 [`MenuItem`]（含 `with_submenu`）的标准树上下文菜单项集合。
+///
+/// - 内置当前节点展开/折叠、同级展开/折叠、子树展开/折叠、全部展开/折叠、
+///   以及动态「展开到指定深度」二级子菜单；
+/// - 二级子菜单按实际树深动态生成 `1..=min(max_depth, 10)`；当 `max_depth > 10` 时，
+///   在末尾追加分隔线与最深层选项（`DepthLevel { depth: max_depth, is_deepest_overflow: true }`）；
+/// - 所有文案均由 `label_of` 回调生成，便于上层按双语/多语言词表本地化。
+#[must_use]
+pub fn build_tree_context_menu_items<F>(
+    ctx: TreeContextMenuContext,
+    mut label_of: F,
+) -> Vec<MenuItem>
+where
+    F: FnMut(TreeContextMenuLabel) -> String,
+{
+    let mut items = Vec::new();
+    let mut has_node_section = false;
+
+    if ctx.has_children {
+        let (action, key) = if ctx.is_expanded {
+            (
+                TreeViewContextAction::CollapseNode,
+                TreeContextMenuLabel::CollapseNode,
+            )
+        } else {
+            (
+                TreeViewContextAction::ExpandNode,
+                TreeContextMenuLabel::ExpandNode,
+            )
+        };
+        items.push(MenuItem::action(label_of(key)).with_id(action.menu_id()));
+        has_node_section = true;
+    }
+
+    if ctx.has_expandable_siblings {
+        items.push(
+            MenuItem::action(label_of(TreeContextMenuLabel::ExpandSiblings))
+                .with_id(TreeViewContextAction::ExpandSiblings.menu_id()),
+        );
+        items.push(
+            MenuItem::action(label_of(TreeContextMenuLabel::CollapseSiblings))
+                .with_id(TreeViewContextAction::CollapseSiblings.menu_id()),
+        );
+        has_node_section = true;
+    }
+
+    if ctx.has_children {
+        items.push(
+            MenuItem::action(label_of(TreeContextMenuLabel::ExpandSubtree))
+                .with_id(TreeViewContextAction::ExpandSubtree.menu_id()),
+        );
+        items.push(
+            MenuItem::action(label_of(TreeContextMenuLabel::CollapseSubtree))
+                .with_id(TreeViewContextAction::CollapseSubtree.menu_id()),
+        );
+        has_node_section = true;
+    }
+
+    if has_node_section {
+        items.push(MenuItem::separator());
+    }
+
+    items.push(
+        MenuItem::action(label_of(TreeContextMenuLabel::ExpandAll))
+            .with_id(TreeViewContextAction::ExpandAll.menu_id()),
+    );
+    items.push(
+        MenuItem::action(label_of(TreeContextMenuLabel::CollapseAll))
+            .with_id(TreeViewContextAction::CollapseAll.menu_id()),
+    );
+
+    if ctx.max_depth >= 1 {
+        let inline_max = ctx.max_depth.min(TREE_CONTEXT_MENU_MAX_INLINE_DEPTH);
+        let mut depth_items = Vec::with_capacity(usize::from(inline_max) + 2);
+        for d in 1..=inline_max {
+            depth_items.push(
+                MenuItem::action(label_of(TreeContextMenuLabel::DepthLevel {
+                    depth: d,
+                    is_deepest_overflow: false,
+                }))
+                .with_id(TreeViewContextAction::ExpandToDepth(d).menu_id()),
+            );
+        }
+        if ctx.max_depth > TREE_CONTEXT_MENU_MAX_INLINE_DEPTH {
+            depth_items.push(MenuItem::separator());
+            depth_items.push(
+                MenuItem::action(label_of(TreeContextMenuLabel::DepthLevel {
+                    depth: ctx.max_depth,
+                    is_deepest_overflow: true,
+                }))
+                .with_id(TreeViewContextAction::ExpandToDepth(ctx.max_depth).menu_id()),
+            );
+        }
+        items.push(
+            MenuItem::action(label_of(TreeContextMenuLabel::ExpandToDepthSubmenu))
+                .with_id(TREE_CONTEXT_MENU_EXPAND_DEPTH_SUBMENU_ID)
+                .with_submenu(depth_items),
+        );
+    }
+
+    items
 }
 
 #[cfg(test)]
@@ -6300,4 +7988,439 @@ mod tests {
             "divider branch must preserve upward-shifted sibling row 2"
         );
     }
+
+    #[test]
+    fn reveal_node_expands_ancestors_and_consumes_pending_reveal_on_first_layout() {
+        // 构造 20 层深树，初始全部折叠
+        let roots = [TreeRow::new(1, 0, true)];
+        let children = |id: u64| -> Vec<TreeRow> {
+            if (1..20).contains(&id) {
+                vec![TreeRow::new(id + 1, id as u16, id + 1 < 20)]
+            } else {
+                Vec::new()
+            }
+        };
+
+        let mut state = TreeViewState::new_with_density(TreeViewDensity::Dense);
+        state.rebuild(&roots, children);
+        assert_eq!(state.row_count(), 1);
+        assert_eq!(state.scroll_offset(), 0.0);
+
+        // 首帧 viewport_height == 0.0 时调用 reveal_node，应展开祖先并存入 pending_reveal
+        assert!(state.reveal_node(
+            20,
+            &roots,
+            children,
+            TreeRevealOptions::instant(RevealAlign::Center),
+        ));
+        assert_eq!(state.row_count(), 20);
+        assert!(state.has_pending_reveal());
+        assert!(!state.is_animating());
+
+        // 首次 rows(desc) 布局消费 pending_reveal 并滚动定位至目标行
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 220.0, TREE_ROW_DENSE * 5.0))
+            .with_density(TreeViewDensity::Dense);
+        let visible = state.rows(&desc);
+        assert!(!state.has_pending_reveal());
+        assert!(
+            state.scroll_offset() > 0.0,
+            "pending_reveal should scroll down to deep target row"
+        );
+        assert!(
+            visible.iter().any(|r| r.row.id == 20),
+            "target row 20 must be visible after pending_reveal consumption"
+        );
+
+        // Top 对齐与 Smooth 滚动行为验证
+        assert!(state.reveal_node(
+            10,
+            &roots,
+            children,
+            TreeRevealOptions::smooth(RevealAlign::Top),
+        ));
+        assert!(state.scroll.is_animating());
+    }
+
+    #[test]
+    fn navigation_page_keys_and_search_match_auto_reveal() {
+        let roots: Vec<TreeRow> = (1..=40u64).map(|id| TreeRow::new(id, 0, false)).collect();
+        let children = |_id: u64| Vec::new();
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, TREE_ROW * 4.0));
+
+        let mut state = TreeViewState::new(TREE_ROW);
+        for id in 1..=40u64 {
+            state.set_row_label(id, format!("Item {id}"));
+        }
+        state.rebuild(&roots, children);
+        let _ = state.rows(&desc);
+        assert_eq!(state.scroll_offset(), 0.0);
+
+        // PageDown 步进并自动滚动
+        let pg_down = unbound_input::KeyChord::named("PageDown");
+        assert!(state.handle_key(&pg_down, &roots, children));
+        assert!(state.handle_key(&pg_down, &roots, children));
+        assert!(
+            state.scroll_offset() > 0.0,
+            "PageDown must advance focus and scroll viewport"
+        );
+
+        // PageUp 回退
+        let before_up = state.scroll_offset();
+        let pg_up = unbound_input::KeyChord::named("PageUp");
+        assert!(state.handle_key(&pg_up, &roots, children));
+        assert!(state.scroll_offset() <= before_up);
+
+        // 搜索高亮跳转自动联动滚动定位
+        state
+            .search_filter_mut()
+            .set_mode(TreeFilterMode::HighlightJump);
+        let _ = state.apply_search_filter("Item 38", &roots, children);
+        assert_eq!(state.next_search_match(), Some(38));
+        assert_eq!(state.focused, Some(38));
+        assert!(
+            state.scroll_offset() > TREE_ROW * 20.0,
+            "HighlightJump match should auto-reveal row 38"
+        );
+    }
+
+    #[test]
+    fn horizontal_scroll_no_depth_truncation_scrollbar_guides_and_reveal_margin() {
+        // 18 层深树，远超旧版 min(12) / min(6) 截断阈值
+        let roots = [TreeRow::new(1, 0, true)];
+        let children = |id: u64| -> Vec<TreeRow> {
+            if (1..=18).contains(&id) {
+                vec![TreeRow::new(id + 1, id as u16, id < 18)]
+            } else {
+                Vec::new()
+            }
+        };
+
+        let mut state = TreeViewState::new_with_density(TreeViewDensity::Dense);
+        for id in 1..=19u64 {
+            state.set_row_label(id, format!("DeepNode_{id}_LongIdentifier"));
+        }
+        state.expand_all(&roots, children);
+        assert!(!state.is_animating());
+
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 200.0, TREE_ROW_DENSE * 8.0))
+            .with_density(TreeViewDensity::Dense)
+            .with_horizontal_scroll(true);
+
+        // 验证任意深度缩进线性递增无截断
+        let x12 = tree_row_label_x(&desc, 12, false);
+        let x18 = tree_row_label_x(&desc, 18, false);
+        assert!((x18 - x12 - 6.0 * desc.indent).abs() < 1e-3);
+
+        // 内容超宽时发射水平滚动条
+        let _ = state.rows(&desc);
+        assert!(
+            state.content_width_for_desc(&desc) > desc.rect.size.x,
+            "deep tree content width must exceed narrow viewport"
+        );
+        let h_bar_out = emit_tree_horizontal_scrollbar(9001, &desc, &state, ControlState::default());
+        assert!(
+            !h_bar_out.output.primitives.is_empty(),
+            "overflowing horizontal_scroll must emit horizontal scrollbar"
+        );
+
+        // reveal_node 自动水平跟进并保留约 16px 左侧留白
+        assert!(state.reveal_node(
+            19,
+            &roots,
+            children,
+            TreeRevealOptions::instant(RevealAlign::Nearest),
+        ));
+        let expected_left = (18.0 * desc.indent + 14.0 - TREE_REVEAL_HORIZONTAL_MARGIN).max(0.0);
+        assert!(
+            (state.scroll_offset_x() - expected_left).abs() <= 1.0,
+            "horizontal reveal should leave ~16px margin before chevron: got {}, expected {}",
+            state.scroll_offset_x(),
+            expected_left
+        );
+
+        // 缩进参考线随水平偏移同步左移并裁剪出界参考线
+        let visible = state.rows(&desc);
+        let target_row = visible
+            .iter()
+            .copied()
+            .find(|r| r.row.id == 19)
+            .expect("row 19 should be visible");
+        let opts_unscrolled = TreeRowOptions::new().with_scroll_x(0.0);
+        let opts_scrolled = state.row_options(19);
+        assert!(opts_scrolled.scroll_x > 0.0);
+        let out_unscrolled = emit_tree_row_with_options(
+            &desc,
+            &target_row,
+            TreeRowIcon::None,
+            opts_unscrolled,
+            false,
+            ControlState::default(),
+            &[],
+            TreeViewTokens::standard(),
+        );
+        let out_scrolled = emit_tree_row_with_options(
+            &desc,
+            &target_row,
+            TreeRowIcon::None,
+            opts_scrolled,
+            false,
+            ControlState::default(),
+            &[],
+            TreeViewTokens::standard(),
+        );
+        let guides_unscrolled: Vec<f32> = out_unscrolled
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Line)
+            .map(|p| p.local_pos[0])
+            .collect();
+        let guides_scrolled: Vec<f32> = out_scrolled
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Line)
+            .map(|p| p.local_pos[0])
+            .collect();
+        assert!(
+            guides_scrolled.len() < guides_unscrolled.len(),
+            "scrolled-out indent guides should be clipped"
+        );
+        assert!(
+            guides_scrolled
+                .iter()
+                .all(|&x| x >= target_row.rect.origin.x && x <= target_row.rect.max().x),
+            "remaining indent guides must stay within row viewport"
+        );
+    }
+
+    #[test]
+    fn batch_expand_collapse_and_depth_apis_are_accurate_with_zero_idle_animation() {
+        // 树结构：
+        // 1 (root A) -> 11 -> 111 -> 1111
+        //            -> 12 -> 121
+        // 2 (root B) -> 21
+        let roots = [TreeRow::new(1, 0, true), TreeRow::new(2, 0, true)];
+        let children = |id: u64| -> Vec<TreeRow> {
+            match id {
+                1 => vec![TreeRow::new(11, 1, true), TreeRow::new(12, 1, true)],
+                11 => vec![TreeRow::new(111, 2, true)],
+                111 => vec![TreeRow::new(1111, 3, false)],
+                12 => vec![TreeRow::new(121, 2, false)],
+                2 => vec![TreeRow::new(21, 1, false)],
+                _ => Vec::new(),
+            }
+        };
+
+        let mut state = TreeViewState::new(TREE_ROW);
+        state.rebuild(&roots, children);
+        assert_eq!(state.max_depth(&roots, children), 3);
+
+        // expand_all (8 nodes: 1, 11, 111, 1111, 12, 121, 2, 21)
+        assert!(state.expand_all(&roots, children) > 0);
+        assert_eq!(state.row_count(), 8);
+        assert!(!state.is_animating());
+
+        // collapse_all
+        assert!(state.collapse_all(&roots, children) > 0);
+        assert_eq!(state.row_count(), 2);
+        assert!(!state.is_animating());
+
+        // expand_siblings on root 1 expands both 1 and 2
+        assert_eq!(state.expand_siblings(1, &roots, children), 2);
+        assert!(state.tree.is_expanded(1));
+        assert!(state.tree.is_expanded(2));
+        assert!(!state.is_animating());
+
+        // collapse_siblings on 1 collapses both 1 and 2
+        assert_eq!(state.collapse_siblings(1, &roots, children), 2);
+        assert!(!state.tree.is_expanded(1));
+        assert!(!state.tree.is_expanded(2));
+        assert!(!state.is_animating());
+
+        // expand_subtree on 1 expands 1, 11, 111, 12 (not 2)
+        assert!(state.expand_subtree(1, &roots, children) > 0);
+        assert!(state.tree.is_expanded(111));
+        assert!(!state.tree.is_expanded(2));
+        assert!(!state.is_animating());
+
+        // collapse_subtree on 11 collapses 11 and 111 only
+        assert_eq!(state.collapse_subtree(11, &roots, children), 2);
+        assert!(!state.tree.is_expanded(11));
+        assert!(!state.tree.is_expanded(111));
+        assert!(state.tree.is_expanded(1));
+        assert!(state.tree.is_expanded(12));
+        assert!(!state.is_animating());
+
+        // expand_to_depth(2): depths 0..=2 visible (1, 11, 111, 12, 121, 2, 21), depth 3 (1111) hidden
+        let _ = state.expand_to_depth(2, &roots, children);
+        assert!(state.row(111).is_some());
+        assert!(state.row(1111).is_none());
+        assert!(!state.is_animating());
+
+        // expand_subtree_to_depth(11, 2): expands 11 (rel 0) and 111 (rel 1) -> 1111 visible
+        let _ = state.expand_subtree_to_depth(11, 2, &roots, children);
+        assert!(state.row(1111).is_some());
+        assert!(!state.is_animating());
+    }
+
+    #[test]
+    fn dense_density_row_extension_slots_and_adr_0024_standard_zero_regression() {
+        assert_eq!(TreeViewDensity::Dense.row_height(), TREE_ROW_DENSE);
+        assert_eq!(TreeViewDensity::Dense.font_size(), TREE_FONT_SIZE_DENSE);
+        assert_eq!(TreeViewDensity::Standard.row_height(), TREE_ROW);
+        assert_eq!(TreeViewDensity::Standard.font_size(), TREE_FONT_SIZE);
+
+        // 1. ADR-0024 零回归：默认 Standard 配置无扩展选项时，图元数与默认水平滚动条输出严格向后兼容
+        let std_desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 280.0, TREE_ROW * 4.0));
+        assert!(!std_desc.horizontal_scroll);
+        assert_eq!(std_desc.density, TreeViewDensity::Standard);
+        assert_eq!(std_desc.row_height, TREE_ROW);
+        let std_row = TreeViewRow {
+            row: TreeRow::new(1, 0, true),
+            item: 0,
+            rect: Rect::new(0.0, 0.0, 280.0, TREE_ROW),
+        };
+        let std_state = TreeViewState::new(TREE_ROW);
+        let h_out_disabled =
+            emit_tree_horizontal_scrollbar(9002, &std_desc, &std_state, ControlState::default());
+        assert!(h_out_disabled.output.primitives.is_empty());
+
+        let base_out = emit_tree_row_with_options(
+            &std_desc,
+            &std_row,
+            TreeRowIcon::None,
+            TreeRowOptions::new(),
+            false,
+            ControlState::default(),
+            &[],
+            TreeViewTokens::standard(),
+        );
+
+        // 2. Dense 档位 + trailing_badge + status_dots + secondary_text + label_spans
+        let dense_desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 280.0, TREE_ROW_DENSE * 4.0))
+            .with_density(TreeViewDensity::Dense);
+        let dense_row = TreeViewRow {
+            row: TreeRow::new(2, 1, false),
+            item: 0,
+            rect: Rect::new(0.0, 0.0, 280.0, TREE_ROW_DENSE),
+        };
+        let opts = TreeRowOptions::new()
+            .with_trailing_badge(Some(TreeRowBadge::new("2p", Token::TEXT_PRIMARY, Token::HOVER)))
+            .with_status_dots(vec![
+                TreeRowStatusDot::new(Token::WARNING),
+                TreeRowStatusDot::new(Token::ERROR),
+            ])
+            .with_secondary_text(Some("1.4ms"), Some(Token::TEXT_SECONDARY))
+            .with_label_spans(vec![
+                TreeRowLabelSpan::new("<Grid>", Token::PRIMARY),
+                TreeRowLabelSpan::new(" #root", Token::TEXT_SECONDARY),
+            ]);
+        let mut shaped_texts = Vec::new();
+        let ext_out = emit_tree_row_with_options_and_shaper(
+            &dense_desc,
+            &dense_row,
+            TreeRowIcon::None,
+            opts,
+            false,
+            ControlState::default(),
+            &[],
+            TreeViewTokens::standard(),
+            |text, pos, size| {
+                shaped_texts.push((text.to_owned(), pos, size));
+                vec![GlyphQuad {
+                    rect: Rect::new(pos.x, pos.y, text.len() as f32 * 6.0, size),
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                    layer: 0,
+                    msdf: false,
+                    color: false,
+                    phase: 0,
+                }]
+            },
+        );
+        // 至少包含 badge 胶囊 + 2 个状态圆点 + 多段 label/badge/secondary 字形
+        assert!(ext_out.primitives.len() > base_out.primitives.len());
+        assert!(shaped_texts.iter().any(|(t, _, _)| t == "<Grid>"));
+        assert!(shaped_texts.iter().any(|(t, _, _)| t == " #root"));
+        assert!(shaped_texts.iter().any(|(t, _, _)| t == "2p"));
+        assert!(shaped_texts.iter().any(|(t, _, _)| t == "1.4ms"));
+        assert_eq!(
+            ext_out.a11y.as_ref().map(|a| a.label.as_str()),
+            Some("<Grid> #root")
+        );
+    }
+
+    #[test]
+    fn context_menu_builder_supports_bilingual_callback_and_dynamic_depth_submenu() {
+        // Case 1: max_depth <= 10 (e.g. 4) -> 4 items, no overflow deepest item
+        let items_shallow = build_tree_context_menu_items(
+            TreeContextMenuContext {
+                has_children: true,
+                is_expanded: false,
+                has_expandable_siblings: true,
+                max_depth: 4,
+            },
+            default_tree_context_menu_label,
+        );
+        let depth_sub = items_shallow
+            .iter()
+            .find(|i| {
+                i.id.as_ref().map(crate::menu::MenuItemId::as_str)
+                    == Some(TREE_CONTEXT_MENU_EXPAND_DEPTH_SUBMENU_ID)
+            })
+            .expect("depth submenu must exist");
+        assert!(depth_sub.has_submenu());
+        let shallow_children = depth_sub.submenu.as_deref().expect("submenu items");
+        assert_eq!(shallow_children.len(), 4);
+        assert_eq!(
+            shallow_children[3]
+                .id
+                .as_ref()
+                .and_then(|id| TreeViewContextAction::from_menu_id(id.as_str())),
+            Some(TreeViewContextAction::ExpandToDepth(4))
+        );
+
+        // Case 2: max_depth > 10 (e.g. 16) -> 1..=10 + separator + Depth 16 (Deepest)
+        let items_deep = build_tree_context_menu_items(
+            TreeContextMenuContext {
+                has_children: true,
+                is_expanded: true,
+                has_expandable_siblings: false,
+                max_depth: 16,
+            },
+            |label| match label {
+                TreeContextMenuLabel::CollapseNode => "L10N_COLLAPSE".to_owned(),
+                TreeContextMenuLabel::DepthLevel {
+                    depth,
+                    is_deepest_overflow: true,
+                } => format!("L10N_DEEPEST_{depth}"),
+                other => default_tree_context_menu_label(other),
+            },
+        );
+        assert_eq!(items_deep[0].label, "L10N_COLLAPSE");
+        assert_eq!(
+            items_deep[0]
+                .id
+                .as_ref()
+                .and_then(|id| TreeViewContextAction::from_menu_id(id.as_str())),
+            Some(TreeViewContextAction::CollapseNode)
+        );
+        let deep_sub = items_deep
+            .iter()
+            .find(|i| {
+                i.id.as_ref().map(crate::menu::MenuItemId::as_str)
+                    == Some(TREE_CONTEXT_MENU_EXPAND_DEPTH_SUBMENU_ID)
+            })
+            .expect("deep submenu must exist");
+        let deep_children = deep_sub.submenu.as_deref().expect("deep submenu items");
+        // 10 个常规深度 + 1 条分隔线 + 1 个最深层项 = 12
+        assert_eq!(deep_children.len(), 12);
+        let last = deep_children.last().expect("deepest item");
+        assert_eq!(last.label, "L10N_DEEPEST_16");
+        assert_eq!(
+            last.id
+                .as_ref()
+                .and_then(|id| TreeViewContextAction::from_menu_id(id.as_str())),
+            Some(TreeViewContextAction::ExpandToDepth(16))
+        );
+    }
 }
+

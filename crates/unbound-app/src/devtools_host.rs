@@ -731,14 +731,26 @@ impl<A: Application> AppRuntime<A> {
         self.inspector.devtools_mut().active_panel = unbound_devtools::DevToolsPanel::Elements;
         self.ctx.devtools_open = true;
         self.sync_devtools_perf_consumer();
-        let host_pos = self.to_host_pointer(pos);
-        self.inspector
-            .update(&self.world, self.router.regions(), host_pos);
+        let host_offset = self.last_host_offset;
+        let scroll_offsets = self.collect_scroll_offsets();
+        let geometry = crate::inspector::NodeScreenGeometry::compute(&self.world, &scroll_offsets);
+        self.inspector.update(
+            &self.world,
+            self.router.regions(),
+            pos,
+            host_offset,
+            &geometry,
+        );
         let picked = if self.exploded_view.is_active() {
             self.pick_exploded_inspector_node(pos, true).map(|(k, _)| k)
         } else {
-            self.inspector
-                .pick_page_node_key(&self.world, self.router.regions(), pos)
+            self.inspector.pick_page_node_key(
+                &self.world,
+                self.router.regions(),
+                pos,
+                host_offset,
+                &geometry,
+            )
         };
         let viewport = self.full_viewport;
         if let Some(target_key) = picked {
@@ -1020,30 +1032,14 @@ impl<A: Application> AppRuntime<A> {
             });
         }
 
-        // 2.6 DevTools 独立右键菜单打开期间：更新悬停条目高亮并严格消费移动事件。
+        // 2.6 DevTools 独立级联右键菜单打开期间：更新根菜单/二级子菜单悬停高亮与展开态并严格消费移动事件。
         if docked && self.inspector.devtools().context_menu.open {
-            let hit_devtools = self.devtools_hit_at(pos);
-            let next_hover = hit_devtools.and_then(|(key, _)| {
-                let unbound_devtools::DevToolsHitTarget::ContextMenuItem(idx) =
-                    unbound_devtools::decode_devtools_key(key)?
-                else {
-                    return None;
-                };
-                self.inspector
-                    .devtools()
-                    .context_menu
-                    .items
-                    .get(idx)
-                    .filter(|item| item.enabled)
-                    .map(|_| idx)
-            });
-            let hover_changed = self.inspector.devtools().context_menu.hovered_index != next_hover;
-            if hover_changed {
-                self.inspector.devtools_mut().context_menu.hovered_index = next_hover;
-            }
+            let hit_key = self.devtools_hit_at(pos).map(|(key, _)| key);
+            let (hover_changed, pointer_over_item) =
+                self.update_devtools_context_menu_hover(hit_key);
             self.ctx.hovered = None;
             self.ctx.hovered_ancestors.clear();
-            self.ctx.cursor = if next_hover.is_some() {
+            self.ctx.cursor = if pointer_over_item {
                 CursorKind::Pointer
             } else {
                 CursorKind::Default
@@ -1188,11 +1184,16 @@ impl<A: Application> AppRuntime<A> {
                 let pick_changed = if self.exploded_view.is_active() {
                     self.update_exploded_3d_hover(pos)
                 } else {
-                    let host_pos = self.to_host_pointer(pos);
+                    let host_offset = self.last_host_offset;
+                    let scroll_offsets = self.collect_scroll_offsets();
+                    let geometry =
+                        crate::inspector::NodeScreenGeometry::compute(&self.world, &scroll_offsets);
                     self.inspector.update_for_page_pick(
                         &self.world,
                         self.router.regions(),
-                        host_pos,
+                        pos,
+                        host_offset,
+                        &geometry,
                     )
                 };
                 self.ctx.hovered = None;
@@ -1365,6 +1366,7 @@ impl<A: Application> AppRuntime<A> {
                 dt.exploded_view_active = self.exploded_view.is_active();
                 dt.dock_menu_open = false;
                 dt.target_menu_open = false;
+                dt.panel_add_menu_open = false;
                 dt.close_context_menu();
                 needs_layout = true;
             }
@@ -1589,12 +1591,22 @@ impl<A: Application> AppRuntime<A> {
             }
             unbound_devtools::DevToolsAction::SearchNext => {
                 if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
-                    let _ = self.inspector.devtools_mut().search_next_match(&snapshot);
+                    let dt = self.inspector.devtools_mut();
+                    if dt.search_next_match(&snapshot)
+                        && let Some(key) = dt.selected_key
+                    {
+                        dt.reveal_elements_node(&snapshot, key);
+                    }
                 }
             }
             unbound_devtools::DevToolsAction::SearchPrev => {
                 if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
-                    let _ = self.inspector.devtools_mut().search_prev_match(&snapshot);
+                    let dt = self.inspector.devtools_mut();
+                    if dt.search_prev_match(&snapshot)
+                        && let Some(key) = dt.selected_key
+                    {
+                        dt.reveal_elements_node(&snapshot, key);
+                    }
                 }
             }
             unbound_devtools::DevToolsAction::ClearSearch => {
@@ -1669,6 +1681,56 @@ impl<A: Application> AppRuntime<A> {
                 } else if panel == unbound_devtools::DevToolsPanel::Vram {
                     self.inspector.request_vram_refresh();
                 }
+            }
+            unbound_devtools::DevToolsAction::ClosePanel(panel) => {
+                let prev_panel = self.inspector.devtools().active_panel;
+                self.inspector.devtools_mut().apply_action(
+                    unbound_devtools::DevToolsAction::ClosePanel(panel),
+                    viewport,
+                );
+                let next_panel = self.inspector.devtools().active_panel;
+                if prev_panel != next_panel {
+                    self.on_devtools_panel_switched();
+                    self.sync_devtools_perf_consumer();
+                    if next_panel == unbound_devtools::DevToolsPanel::Performance
+                        && self.performance.latest_tlsf_topology().is_none()
+                    {
+                        self.performance.request_tlsf_topology();
+                    } else if next_panel == unbound_devtools::DevToolsPanel::Vram {
+                        self.inspector.request_vram_refresh();
+                    }
+                }
+            }
+            unbound_devtools::DevToolsAction::TogglePanelVisible(panel) => {
+                let prev_panel = self.inspector.devtools().active_panel;
+                self.inspector.devtools_mut().apply_action(
+                    unbound_devtools::DevToolsAction::TogglePanelVisible(panel),
+                    viewport,
+                );
+                let next_panel = self.inspector.devtools().active_panel;
+                if prev_panel != next_panel {
+                    self.on_devtools_panel_switched();
+                    self.sync_devtools_perf_consumer();
+                    if next_panel == unbound_devtools::DevToolsPanel::Performance
+                        && self.performance.latest_tlsf_topology().is_none()
+                    {
+                        self.performance.request_tlsf_topology();
+                    } else if next_panel == unbound_devtools::DevToolsPanel::Vram {
+                        self.inspector.request_vram_refresh();
+                    }
+                }
+            }
+            unbound_devtools::DevToolsAction::TogglePanelAddMenu => {
+                self.inspector.devtools_mut().apply_action(
+                    unbound_devtools::DevToolsAction::TogglePanelAddMenu,
+                    viewport,
+                );
+            }
+            unbound_devtools::DevToolsAction::ClosePanelAddMenu => {
+                self.inspector.devtools_mut().apply_action(
+                    unbound_devtools::DevToolsAction::ClosePanelAddMenu,
+                    viewport,
+                );
             }
             unbound_devtools::DevToolsAction::OpenVramInspector {
                 focus_category,
@@ -1895,6 +1957,19 @@ impl<A: Application> AppRuntime<A> {
             )
         {
             self.inspector.devtools_mut().target_menu_open = false;
+            changed = true;
+        }
+        if self.inspector.devtools().panel_add_menu_open
+            && !matches!(
+                target,
+                Some(
+                    unbound_devtools::DevToolsHitTarget::PanelAddButton
+                        | unbound_devtools::DevToolsHitTarget::PanelAddMenu
+                        | unbound_devtools::DevToolsHitTarget::PanelAddMenuItem(_)
+                )
+            )
+        {
+            self.inspector.devtools_mut().panel_add_menu_open = false;
             changed = true;
         }
         if self.inspector.devtools().vram.category_dropdown_open
@@ -2329,6 +2404,27 @@ impl<A: Application> AppRuntime<A> {
                 );
                 changed = true;
             }
+            Some(unbound_devtools::DevToolsHitTarget::PanelTabClose(panel)) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::ClosePanel(panel),
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::PanelAddButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::TogglePanelAddMenu,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::PanelAddMenuItem(panel)) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::TogglePanelVisible(panel),
+                    viewport,
+                );
+                changed = true;
+            }
             Some(unbound_devtools::DevToolsHitTarget::PerfSubViewTab(view)) => {
                 let _ = self.handle_devtools_action(
                     unbound_devtools::DevToolsAction::SelectPerfSubView(view),
@@ -2487,10 +2583,14 @@ impl<A: Application> AppRuntime<A> {
             }
             Some(
                 unbound_devtools::DevToolsHitTarget::Panel
+                | unbound_devtools::DevToolsHitTarget::PanelTabsStrip
+                | unbound_devtools::DevToolsHitTarget::PanelAddMenu
                 | unbound_devtools::DevToolsHitTarget::DockMenu
                 | unbound_devtools::DevToolsHitTarget::TargetWindowMenu
                 | unbound_devtools::DevToolsHitTarget::ContextMenu
-                | unbound_devtools::DevToolsHitTarget::ContextMenuItem(_),
+                | unbound_devtools::DevToolsHitTarget::ContextMenuItem(_)
+                | unbound_devtools::DevToolsHitTarget::ContextSubmenu
+                | unbound_devtools::DevToolsHitTarget::ContextSubmenuItem { .. },
             )
             | None => {}
             Some(unbound_devtools::DevToolsHitTarget::PerfOpenVramInspectorButton) => {
@@ -3361,13 +3461,37 @@ impl<A: Application> AppRuntime<A> {
             match button {
                 PointerButton::Left => match target {
                     Some(unbound_devtools::DevToolsHitTarget::ContextMenuItem(idx)) => {
-                        let maybe_action = self
+                        let item_info = self
                             .inspector
                             .devtools()
                             .context_menu
                             .items
                             .get(idx)
-                            .and_then(|item| item.enabled.then_some(item.action));
+                            .map(|item| (item.enabled, item.has_submenu(), item.action));
+                        if let Some((true, true, _)) = item_info {
+                            self.inspector.devtools_mut().context_menu.open_submenu(idx);
+                            return Some(self.mark_devtools_paint());
+                        }
+                        if let Some((true, false, action)) = item_info {
+                            self.execute_devtools_context_action(action);
+                            self.inspector.devtools_mut().close_context_menu();
+                            self.sync_devtools_overlay_session();
+                            return Some(self.mark_devtools_paint());
+                        }
+                        return Some(DirtyFlags::NONE);
+                    }
+                    Some(unbound_devtools::DevToolsHitTarget::ContextSubmenuItem {
+                        parent_index,
+                        child_index,
+                    }) => {
+                        let maybe_action = self
+                            .inspector
+                            .devtools()
+                            .context_menu
+                            .items
+                            .get(parent_index)
+                            .and_then(|p| p.submenu.get(child_index))
+                            .and_then(|c| c.enabled.then_some(c.action));
                         if let Some(action) = maybe_action {
                             self.execute_devtools_context_action(action);
                             self.inspector.devtools_mut().close_context_menu();
@@ -3376,7 +3500,10 @@ impl<A: Application> AppRuntime<A> {
                         }
                         return Some(DirtyFlags::NONE);
                     }
-                    Some(unbound_devtools::DevToolsHitTarget::ContextMenu) => {
+                    Some(
+                        unbound_devtools::DevToolsHitTarget::ContextMenu
+                        | unbound_devtools::DevToolsHitTarget::ContextSubmenu,
+                    ) => {
                         return Some(DirtyFlags::NONE);
                     }
                     _ => {
@@ -3466,13 +3593,27 @@ impl<A: Application> AppRuntime<A> {
                 let host_pos = self.to_host_pointer(pos);
                 self.ctx.pointer = host_pos;
                 if button == PointerButton::Left {
-                    self.inspector
-                        .update(&self.world, self.router.regions(), host_pos);
+                    let host_offset = self.last_host_offset;
+                    let scroll_offsets = self.collect_scroll_offsets();
+                    let geometry =
+                        crate::inspector::NodeScreenGeometry::compute(&self.world, &scroll_offsets);
+                    self.inspector.update(
+                        &self.world,
+                        self.router.regions(),
+                        pos,
+                        host_offset,
+                        &geometry,
+                    );
                     let picked = if self.exploded_view.is_active() {
                         self.pick_exploded_inspector_node(pos, true).map(|(k, _)| k)
                     } else {
-                        self.inspector
-                            .pick_page_node_key(&self.world, self.router.regions(), pos)
+                        self.inspector.pick_page_node_key(
+                            &self.world,
+                            self.router.regions(),
+                            pos,
+                            host_offset,
+                            &geometry,
+                        )
                     };
                     if let Some(target_key) = picked {
                         let was_open = self.inspector.enabled();
@@ -3534,9 +3675,12 @@ impl<A: Application> AppRuntime<A> {
             }
             if self.inspector.devtools().dock_menu_open
                 || self.inspector.devtools().target_menu_open
+                || self.inspector.devtools().panel_add_menu_open
             {
-                self.inspector.devtools_mut().dock_menu_open = false;
-                self.inspector.devtools_mut().target_menu_open = false;
+                let dt = self.inspector.devtools_mut();
+                dt.dock_menu_open = false;
+                dt.target_menu_open = false;
+                dt.panel_add_menu_open = false;
                 need_repaint = true;
             }
             if need_repaint {
@@ -3632,6 +3776,26 @@ impl<A: Application> AppRuntime<A> {
                 );
                 self.sync_devtools_overlay_session();
                 self.mark_devtools_paint()
+            }
+            Some(
+                unbound_devtools::DevToolsHitTarget::FrameEventRow(event_id)
+                | unbound_devtools::DevToolsHitTarget::FrameEventToggle(event_id),
+            ) => {
+                if let Some(cap) = self
+                    .inspector
+                    .devtools()
+                    .frame
+                    .selected_capture_id
+                    .and_then(|cid| self.render_captures.peek(cid))
+                    .map(|s| s.result.capture.clone())
+                {
+                    let dt = self.inspector.devtools_mut();
+                    dt.frame.selected_event_id = Some(event_id);
+                    dt.open_frame_event_context_menu(&cap, event_id, pos);
+                    self.sync_devtools_overlay_session();
+                    return self.mark_devtools_paint();
+                }
+                DirtyFlags::NONE
             }
             Some(
                 unbound_devtools::DevToolsHitTarget::VramRow(idx)
@@ -3805,6 +3969,12 @@ impl<A: Application> AppRuntime<A> {
                             viewport,
                         );
                     }
+                    unbound_devtools::DevToolsContextAction::TreeAction(tree_act) => {
+                        let _ = self
+                            .inspector
+                            .devtools_mut()
+                            .apply_elements_tree_context_action(&snapshot, node_idx, tree_act);
+                    }
                     _ => {}
                 }
             }
@@ -3942,8 +4112,53 @@ impl<A: Application> AppRuntime<A> {
                 }
                 _ => {}
             },
+            Some(unbound_devtools::DevToolsContextTarget::FrameEvent { event_id }) => {
+                if let Some(cap) = self
+                    .inspector
+                    .devtools()
+                    .frame
+                    .selected_capture_id
+                    .and_then(|cid| self.render_captures.peek(cid))
+                    .map(|s| s.result.capture.clone())
+                {
+                    match action {
+                        unbound_devtools::DevToolsContextAction::TreeAction(tree_act) => {
+                            let _ = self
+                                .inspector
+                                .devtools_mut()
+                                .apply_frame_tree_context_action(&cap, event_id, tree_act);
+                        }
+                        unbound_devtools::DevToolsContextAction::FrameCopyEventName => {
+                            if let Some(ev) = cap.events.iter().find(|e| e.event_id == event_id) {
+                                self.ctx.clipboard_set(&ev.name);
+                                self.inspector.devtools_mut().trigger_copy_feedback();
+                            }
+                        }
+                        unbound_devtools::DevToolsContextAction::FrameCopyEventSummary => {
+                            if let Some(ev) = cap.events.iter().find(|e| e.event_id == event_id) {
+                                let ms = ev
+                                    .gpu_ms
+                                    .map_or_else(|| "N/A".to_owned(), |v| format!("{v:.2}ms"));
+                                let summary = format!("#{} {} ({ms})", ev.event_id, ev.name);
+                                self.ctx.clipboard_set(&summary);
+                                self.inspector.devtools_mut().trigger_copy_feedback();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             Some(unbound_devtools::DevToolsContextTarget::VramRow { kind, .. }) => {
-                self.execute_vram_context_action(action, Some(kind), viewport);
+                if let unbound_devtools::DevToolsContextAction::TreeAction(tree_act) = action {
+                    if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
+                        let _ = self
+                            .inspector
+                            .devtools_mut()
+                            .apply_vram_tree_context_action(&snapshot, kind, tree_act);
+                    }
+                } else {
+                    self.execute_vram_context_action(action, Some(kind), viewport);
+                }
             }
             Some(
                 unbound_devtools::DevToolsContextTarget::VramPreviewCanvas
@@ -4051,9 +4266,6 @@ impl<A: Application> AppRuntime<A> {
         else {
             return false;
         };
-        if axis != unbound_widgets::scroll::ScrollbarAxis::Vertical {
-            return false;
-        }
         let Some(area) = self
             .inspector
             .last_scroll_areas()
@@ -4064,6 +4276,50 @@ impl<A: Application> AppRuntime<A> {
             return false;
         };
         let desc = area.to_scroll_view_desc();
+        let is_horizontal = axis == unbound_widgets::scroll::ScrollbarAxis::Horizontal;
+        if is_horizontal {
+            let max_scroll_x = desc.max_offset().x;
+            if max_scroll_x <= 0.0 {
+                return true;
+            }
+            let cur_x = self
+                .inspector
+                .devtools()
+                .tree_scroll_offset_xy(owner_key)
+                .unwrap_or(Vec2::ZERO)
+                .x
+                .clamp(0.0, max_scroll_x);
+            let thumb = desc.thumb_rect(Vec2::new(cur_x, 0.0), true);
+            if is_thumb {
+                let grab_offset = (pos.x - thumb.origin.x).clamp(0.0, thumb.width());
+                self.inspector
+                    .set_scrollbar_drag(Some(crate::inspector::DevToolsScrollbarDrag {
+                        owner_key,
+                        axis,
+                        area,
+                        grab_offset,
+                        thumb_len: thumb.width(),
+                    }));
+                return true;
+            }
+            let page = (area.viewport.size.x * 0.9).max(24.0);
+            let step_x = if pos.x < thumb.origin.x {
+                -page
+            } else if pos.x > thumb.max().x {
+                page
+            } else {
+                0.0
+            };
+            if step_x != 0.0 {
+                let next_x = (cur_x + step_x).clamp(0.0, max_scroll_x);
+                let _ = self.inspector.devtools_mut().set_tree_scroll_offset_x(
+                    owner_key,
+                    next_x,
+                    max_scroll_x,
+                );
+            }
+            return true;
+        }
         let max_scroll = desc.max_offset().y;
         if max_scroll <= 0.0 {
             return true;
@@ -4076,6 +4332,7 @@ impl<A: Application> AppRuntime<A> {
             self.inspector
                 .set_scrollbar_drag(Some(crate::inspector::DevToolsScrollbarDrag {
                     owner_key,
+                    axis,
                     area,
                     grab_offset,
                     thumb_len: thumb.height(),
@@ -4103,12 +4360,28 @@ impl<A: Application> AppRuntime<A> {
         true
     }
 
-    /// 推进正在拖拽的 DevTools 原生滚动条滑块位置（停靠与独立窗口复用）。
+    /// 推进正在拖拽的 DevTools 原生滚动条滑块位置（垂直与水平滚动条共用，停靠与独立窗口复用）。
     fn update_devtools_scrollbar_drag(&mut self, pos: Vec2) -> bool {
         let Some(drag) = self.inspector.scrollbar_drag().cloned() else {
             return false;
         };
         let desc = drag.area.to_scroll_view_desc();
+        if drag.axis == unbound_widgets::scroll::ScrollbarAxis::Horizontal {
+            let track = desc.track_rect(true);
+            let travel = (track.width() - drag.thumb_len).max(0.0);
+            let max_scroll_x = desc.max_offset().x;
+            let next_x = if travel > 0.0 && max_scroll_x > 0.0 {
+                let thumb_left = (pos.x - drag.grab_offset - track.origin.x).clamp(0.0, travel);
+                (thumb_left / travel * max_scroll_x).clamp(0.0, max_scroll_x)
+            } else {
+                0.0
+            };
+            return self.inspector.devtools_mut().set_tree_scroll_offset_x(
+                drag.owner_key,
+                next_x,
+                max_scroll_x,
+            );
+        }
         let track = desc.track_rect(false);
         let travel = (track.height() - drag.thumb_len).max(0.0);
         let max_scroll = desc.max_offset().y;
@@ -4211,6 +4484,9 @@ impl<A: Application> AppRuntime<A> {
             raster_scale: safe_scale,
             caret_blink_visible: true,
         };
+        self.inspector
+            .devtools_mut()
+            .prepare_trees_for_frame(&snapshot);
         let mut panel_out = unbound_devtools::emit_devtools_panel_with_text_ctx(
             &snapshot,
             self.inspector.devtools(),
@@ -4272,6 +4548,8 @@ impl<A: Application> AppRuntime<A> {
             merged.selectable_spans,
             merged.context_menu_rect,
             merged.context_menu_item_rects,
+            merged.context_submenu_rect,
+            merged.context_submenu_item_rects,
         );
         self.inspector.devtools_mut().decay_copy_feedback_on_frame();
 
@@ -4439,6 +4717,32 @@ impl<A: Application> AppRuntime<A> {
                 unbound_devtools::DevToolsTab::EventsAndHealth => strings.tab_events.to_owned(),
             },
             unbound_devtools::DevToolsHitTarget::PanelTab(panel) => match panel {
+                unbound_devtools::DevToolsPanel::Elements => strings.panel_elements.to_owned(),
+                unbound_devtools::DevToolsPanel::Console => strings.panel_console.to_owned(),
+                unbound_devtools::DevToolsPanel::Performance => {
+                    strings.panel_performance.to_owned()
+                }
+                unbound_devtools::DevToolsPanel::Frame => strings.panel_frame.to_owned(),
+                unbound_devtools::DevToolsPanel::Vram => strings.panel_vram.to_owned(),
+            },
+            unbound_devtools::DevToolsHitTarget::PanelTabsStrip => "DevTools Panels".to_owned(),
+            unbound_devtools::DevToolsHitTarget::PanelTabClose(panel) => {
+                let name = match panel {
+                    unbound_devtools::DevToolsPanel::Elements => strings.panel_elements,
+                    unbound_devtools::DevToolsPanel::Console => strings.panel_console,
+                    unbound_devtools::DevToolsPanel::Performance => strings.panel_performance,
+                    unbound_devtools::DevToolsPanel::Frame => strings.panel_frame,
+                    unbound_devtools::DevToolsPanel::Vram => strings.panel_vram,
+                };
+                format!("{} {name}", strings.tooltip_panel_close)
+            }
+            unbound_devtools::DevToolsHitTarget::PanelAddButton => {
+                strings.tooltip_panel_add.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::PanelAddMenu => {
+                strings.tooltip_panel_add.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::PanelAddMenuItem(panel) => match panel {
                 unbound_devtools::DevToolsPanel::Elements => strings.panel_elements.to_owned(),
                 unbound_devtools::DevToolsPanel::Console => strings.panel_console.to_owned(),
                 unbound_devtools::DevToolsPanel::Performance => {
@@ -4741,25 +5045,7 @@ impl<A: Application> AppRuntime<A> {
                 }
                 let hit = self.devtools_undocked_router.pick(pos).map(|r| r.node);
                 if self.inspector.devtools().context_menu.open {
-                    let next_hover = hit.and_then(|key| {
-                        let unbound_devtools::DevToolsHitTarget::ContextMenuItem(idx) =
-                            unbound_devtools::decode_devtools_key(key)?
-                        else {
-                            return None;
-                        };
-                        self.inspector
-                            .devtools()
-                            .context_menu
-                            .items
-                            .get(idx)
-                            .filter(|item| item.enabled)
-                            .map(|_| idx)
-                    });
-                    let changed =
-                        self.inspector.devtools().context_menu.hovered_index != next_hover;
-                    if changed {
-                        self.inspector.devtools_mut().context_menu.hovered_index = next_hover;
-                    }
+                    let (changed, _) = self.update_devtools_context_menu_hover(hit);
                     return changed;
                 }
                 let ctrl_hover_changed = self.inspector.devtools().hovered_key != hit;
@@ -4842,13 +5128,34 @@ impl<A: Application> AppRuntime<A> {
                     match ptr_btn {
                         PointerButton::Left => match target {
                             Some(unbound_devtools::DevToolsHitTarget::ContextMenuItem(idx)) => {
+                                let item_info =
+                                    self.inspector.devtools().context_menu.items.get(idx).map(
+                                        |item| (item.enabled, item.has_submenu(), item.action),
+                                    );
+                                if let Some((true, true, _)) = item_info {
+                                    self.inspector.devtools_mut().context_menu.open_submenu(idx);
+                                    return true;
+                                }
+                                if let Some((true, false, action)) = item_info {
+                                    self.execute_devtools_context_action(action);
+                                    self.inspector.devtools_mut().close_context_menu();
+                                    self.sync_devtools_overlay_session();
+                                    return true;
+                                }
+                                return cleared_focus_ring;
+                            }
+                            Some(unbound_devtools::DevToolsHitTarget::ContextSubmenuItem {
+                                parent_index,
+                                child_index,
+                            }) => {
                                 let maybe_action = self
                                     .inspector
                                     .devtools()
                                     .context_menu
                                     .items
-                                    .get(idx)
-                                    .and_then(|item| item.enabled.then_some(item.action));
+                                    .get(parent_index)
+                                    .and_then(|p| p.submenu.get(child_index))
+                                    .and_then(|c| c.enabled.then_some(c.action));
                                 if let Some(action) = maybe_action {
                                     self.execute_devtools_context_action(action);
                                     self.inspector.devtools_mut().close_context_menu();
@@ -4857,7 +5164,10 @@ impl<A: Application> AppRuntime<A> {
                                 }
                                 return cleared_focus_ring;
                             }
-                            Some(unbound_devtools::DevToolsHitTarget::ContextMenu) => {
+                            Some(
+                                unbound_devtools::DevToolsHitTarget::ContextMenu
+                                | unbound_devtools::DevToolsHitTarget::ContextSubmenu,
+                            ) => {
                                 return cleared_focus_ring;
                             }
                             _ => {
@@ -5233,31 +5543,84 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    /// 展开 `Frame` 事件树中目标事件的全部祖先节点。
+    /// 根据命中键更新 DevTools 级联右键菜单（根菜单与二级子菜单）悬停态与子菜单展开态。
+    /// 返回 `(state_changed, pointer_over_actionable_item)`。
+    fn update_devtools_context_menu_hover(&mut self, hit_key: Option<u64>) -> (bool, bool) {
+        let target = hit_key.and_then(unbound_devtools::decode_devtools_key);
+        let dt = self.inspector.devtools_mut();
+        let prev_hover = dt.context_menu.hovered_index;
+        let prev_open = dt.context_menu.open_submenu_logical_index;
+        let prev_sub_hover = dt.context_menu.submenu_hovered_index;
+        let mut over_item = false;
+
+        match target {
+            Some(unbound_devtools::DevToolsHitTarget::ContextMenuItem(idx)) => {
+                if let Some(item) = dt.context_menu.items.get(idx)
+                    && item.enabled
+                {
+                    over_item = true;
+                    dt.context_menu.hovered_index = Some(idx);
+                    dt.context_menu.submenu_hovered_index = None;
+                    if item.has_submenu() {
+                        dt.context_menu.open_submenu(idx);
+                    } else {
+                        dt.context_menu.close_submenu();
+                    }
+                } else {
+                    dt.context_menu.hovered_index = None;
+                    dt.context_menu.submenu_hovered_index = None;
+                }
+            }
+            Some(unbound_devtools::DevToolsHitTarget::ContextSubmenuItem {
+                parent_index,
+                child_index,
+            }) => {
+                if let Some(child) = dt
+                    .context_menu
+                    .items
+                    .get(parent_index)
+                    .and_then(|p| p.submenu.get(child_index))
+                    && child.enabled
+                {
+                    over_item = true;
+                    dt.context_menu.hovered_index = Some(parent_index);
+                    dt.context_menu.open_submenu_logical_index = Some(parent_index);
+                    dt.context_menu.submenu_hovered_index = Some(child_index);
+                } else {
+                    dt.context_menu.submenu_hovered_index = None;
+                }
+            }
+            Some(unbound_devtools::DevToolsHitTarget::ContextSubmenu) => {
+                dt.context_menu.submenu_hovered_index = None;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::ContextMenu) => {
+                dt.context_menu.hovered_index = None;
+                dt.context_menu.submenu_hovered_index = None;
+            }
+            _ => {
+                dt.context_menu.hovered_index = None;
+                dt.context_menu.submenu_hovered_index = None;
+            }
+        }
+
+        let changed = dt.context_menu.hovered_index != prev_hover
+            || dt.context_menu.open_submenu_logical_index != prev_open
+            || dt.context_menu.submenu_hovered_index != prev_sub_hover;
+        (changed, over_item)
+    }
+
+    /// 展开 `Frame` 事件树中目标事件的全部祖先节点并触发 `reveal_frame_event` 自动滚动定位。
     fn expand_frame_event_ancestors(&mut self, capture_id: u64, event_id: u32) {
-        let Some(stored) = self.render_captures.peek(capture_id) else {
+        let Some(cap) = self
+            .render_captures
+            .peek(capture_id)
+            .map(|s| s.result.capture.clone())
+        else {
             return;
         };
-        let events = &stored.result.capture.events;
-        let mut cur = Some(event_id);
-        let mut guard = 0usize;
-        while let Some(id) = cur
-            && guard < 64
-        {
-            guard += 1;
-            let parent = events
-                .iter()
-                .find(|e| e.event_id == id)
-                .and_then(|e| e.parent_id);
-            if let Some(pid) = parent {
-                self.inspector
-                    .devtools_mut()
-                    .frame
-                    .collapsed_event_ids
-                    .remove(&pid);
-            }
-            cur = parent;
-        }
+        self.inspector
+            .devtools_mut()
+            .reveal_frame_event(&cap, event_id);
     }
 
     /// 消费 `AppContext` 侧排队的 UI DevTools 策略覆写与动作请求，并同步只读镜像字段。
@@ -5327,6 +5690,8 @@ pub(crate) struct MergedDevToolsPanel {
     pub(crate) selectable_spans: Vec<unbound_devtools::DevToolsSelectableSpan>,
     pub(crate) context_menu_rect: Rect,
     pub(crate) context_menu_item_rects: Vec<Rect>,
+    pub(crate) context_submenu_rect: Option<Rect>,
+    pub(crate) context_submenu_item_rects: Vec<Rect>,
     pub(crate) scroll_areas: Vec<unbound_widgets::scroll::ScrollableArea>,
     /// 本帧聚焦 DevTools 节点的逻辑矩形（供平台层同步 `set_ime_cursor_area`）。
     pub(crate) focused_rect: Option<Rect>,
@@ -5510,6 +5875,8 @@ pub(crate) fn merge_devtools_panel_output(
         selectable_spans: panel_out.selectable_spans,
         context_menu_rect: panel_out.context_menu_rect,
         context_menu_item_rects: panel_out.context_menu_item_rects,
+        context_submenu_rect: panel_out.context_submenu_rect,
+        context_submenu_item_rects: panel_out.context_submenu_item_rects,
         scroll_areas: panel_out.output.scroll_areas.into_vec(),
         focused_rect,
     }
@@ -5677,13 +6044,51 @@ fn apply_devtools_wheel_to_state_with_areas(
         return true;
     }
 
-    // 1. 优先消费最近一帧面板发射产出的统一 `scroll_areas` 真源（精准匹配 list_viewport / props_body_rect）。
+    // 0. 顶栏 Tabs 溢出水平滚轮滚动（横向滚轮优先，纵向滚轮映射为水平偏移）。
+    if layout.toolbar_rect.contains_point(pos) {
+        let tabs_rect = unbound_devtools::estimate_panel_tabs_rect(layout.toolbar_rect, devtools);
+        if tabs_rect.contains_point(pos) {
+            let scroll_delta = if delta.x.is_finite() && delta.x.abs() > 1e-4 {
+                -delta.x * 44.0
+            } else {
+                step_y
+            };
+            if scroll_delta != 0.0 {
+                let (tabs_desc, _) = unbound_devtools::build_panel_tabs_desc(
+                    tabs_rect,
+                    layout.toolbar_rect.size.x,
+                    devtools,
+                    0,
+                    0,
+                );
+                let _ = devtools
+                    .panel_tabs_state
+                    .scroll_by(&tabs_desc, scroll_delta);
+            }
+            return true;
+        }
+    }
+
+    // 1. 优先消费最近一帧面板发射产出的统一 `scroll_areas` 真源（精准匹配 list_viewport / props_body_rect，并同步水平滚动）。
     if let Some(area) = scroll_areas
         .iter()
         .rev()
         .find(|a| a.viewport.contains_point(pos))
     {
-        let max_scroll = area.to_scroll_view_desc().max_offset().y;
+        let desc = area.to_scroll_view_desc();
+        let max_off = desc.max_offset();
+        let step_x = if delta.x.is_finite() {
+            -delta.x * 44.0
+        } else {
+            0.0
+        };
+        if step_x != 0.0
+            && max_off.x > 0.0
+            && let Some(cur_xy) = devtools.tree_scroll_offset_xy(area.id)
+        {
+            let _ = devtools.set_tree_scroll_offset_x(area.id, cur_xy.x + step_x, max_off.x);
+        }
+        let max_scroll = max_off.y;
         if let Some(cur_y) = devtools_scroll_offset_y(devtools, area.id, max_scroll) {
             let _ = set_devtools_scroll_offset_y(
                 devtools,
@@ -6297,6 +6702,8 @@ mod tests {
             selectable_spans: Vec::new(),
             context_menu_rect: Rect::ZERO,
             context_menu_item_rects: Vec::new(),
+            context_submenu_rect: None,
+            context_submenu_item_rects: Vec::new(),
             vram_preview_binding: None,
             vram_preview_primitive_index: Some(0),
             preview_slots: [None, None],
@@ -6465,5 +6872,122 @@ mod tests {
             resolve_replay_target_for_event(&make_ev(0, 0)),
             unbound_gpu::ReplayTarget::FullFrame
         );
+    }
+
+    #[test]
+    fn apply_devtools_wheel_scrolls_narrow_panel_tabs_horizontally() {
+        let mut state = DevToolsState::new();
+        state.open = true;
+        state.dock = unbound_devtools::DevToolsDockSide::Right;
+        state.panel_size = 260.0;
+        let layout = compute_panel_layout(&state, Vec2::new(1280.0, 800.0));
+        let tabs_rect = unbound_devtools::estimate_panel_tabs_rect(layout.toolbar_rect, &state);
+        assert!(tabs_rect.size.x > 0.0);
+
+        let before_x = state.panel_tabs_state.scroll_x;
+        let consumed = apply_devtools_wheel_to_state(
+            &mut state,
+            tabs_rect.center(),
+            Vec2::new(0.0, -1.0),
+            layout,
+            2000.0,
+            2000.0,
+        );
+        assert!(consumed);
+        assert!(
+            state.panel_tabs_state.scroll_x > before_x,
+            "wheel over narrow panel tabs must advance horizontal tab scroll_x"
+        );
+        assert!(state.tree_scroll.offset().y.abs() < 1e-6);
+        assert!(state.detail_scroll.offset().y.abs() < 1e-6);
+    }
+
+    #[test]
+    fn devtools_panel_add_menu_keyboard_loop_works_in_docked_and_undocked_modes() {
+        use crate::devtools_input_host::{DevToolsOverlayMenuKind, DevToolsSurfaceMode};
+        use crate::{
+            AppContext, AppEvent, AppKey, AppRuntime, Application, EventOutcome, Modifiers,
+            ViewBuilder,
+        };
+
+        struct EmptyApp;
+        impl Application for EmptyApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::default()
+            }
+            fn view(&mut self, _state: &Self::State, _view: &mut ViewBuilder<'_>) {}
+        }
+
+        for mode in [DevToolsSurfaceMode::Docked, DevToolsSurfaceMode::Undocked] {
+            let mut rt = AppRuntime::new(EmptyApp, Vec2::new(1280.0, 800.0));
+            rt.inspector.set_enabled(true);
+            rt.inspector.devtools_mut().open = true;
+            rt.inspector.devtools_mut().dock = match mode {
+                DevToolsSurfaceMode::Docked => unbound_devtools::DevToolsDockSide::Right,
+                DevToolsSurfaceMode::Undocked => unbound_devtools::DevToolsDockSide::Undocked,
+            };
+            let _ = rt.frame(0.0);
+
+            // 停靠态先聚焦 DevTools 面板，使仲裁器将浮层键位路由至 PanelAddMenu（与 DockMenu 门禁一致）。
+            let _ = rt.handle_devtools_action(
+                unbound_devtools::DevToolsAction::FocusSearch(false),
+                Vec2::new(1280.0, 800.0),
+            );
+            // Open PanelAddMenu via action and sync overlay session.
+            let _ = rt.handle_devtools_action(
+                unbound_devtools::DevToolsAction::TogglePanelAddMenu,
+                Vec2::new(1280.0, 800.0),
+            );
+            assert!(rt.inspector.devtools().panel_add_menu_open);
+            let _ = rt.frame(1.0 / 60.0);
+
+            // ArrowDown navigates within PanelAddMenu, Enter toggles the highlighted panel.
+            let _ = rt.dispatch_devtools_key_via_arbiter(
+                mode,
+                AppKey::Down,
+                true,
+                Modifiers::default(),
+            );
+            assert_eq!(
+                rt.devtools_overlay_session.as_ref().map(|s| s.menu_kind),
+                Some(DevToolsOverlayMenuKind::PanelAddMenu)
+            );
+            // Advance one frame past opened_frame_id first-frame inertia suppression.
+            rt.frame_count = rt.frame_count.saturating_add(1);
+            let _ = rt.dispatch_devtools_key_via_arbiter(
+                mode,
+                AppKey::Enter,
+                true,
+                Modifiers::default(),
+            );
+            assert!(
+                !rt.inspector.devtools().panel_add_menu_open,
+                "Enter must confirm and close PanelAddMenu in {mode:?} mode"
+            );
+
+            // Re-open and dismiss with Escape.
+            let _ = rt.handle_devtools_action(
+                unbound_devtools::DevToolsAction::TogglePanelAddMenu,
+                Vec2::new(1280.0, 800.0),
+            );
+            let _ = rt.frame(1.0 / 60.0);
+            let _ = rt.dispatch_devtools_key_via_arbiter(
+                mode,
+                AppKey::Escape,
+                true,
+                Modifiers::default(),
+            );
+            assert!(
+                !rt.inspector.devtools().panel_add_menu_open,
+                "Escape must close PanelAddMenu in {mode:?} mode"
+            );
+        }
     }
 }
