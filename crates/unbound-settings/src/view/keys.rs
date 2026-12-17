@@ -431,7 +431,6 @@ pub const NETWORK_TIMEOUT_PRESETS: [u16; 5] = [10, 30, 60, 120, 300];
 
 /// 宽屏默认侧边导航栏宽度（逻辑像素）。
 pub const DEFAULT_SETTINGS_SIDEBAR_WIDTH: f32 = 260.0;
-/// Win11 个性化设置页标题到吸顶实时预览卡的垂直间距（`19px`）。
 /// Win11 个性化设置页可滚动实时预览卡到首张设置卡的垂直间距（`18px`）。
 pub(crate) const SETTINGS_HERO_PREVIEW_TO_CARDS_GAP: f32 = 18.0;
 /// 窄视口（`< 760px`）自动收敛后的侧边导航栏宽度（逻辑像素）。
@@ -627,14 +626,23 @@ pub(crate) fn nearest_preset_index(presets: &[f32], current: f32) -> usize {
 
 /// 设置页滚动区底部页尾动作区：脏态/未保存提示徽章节点键。
 pub const SETTINGS_PAGE_FOOTER_DIRTY_BADGE_KEY: u64 = encode_action_key(KIND_PAGE_FOOTER_ACTION, 1);
-/// 设置页滚动区底部页尾动作区（及可复用备份卡片组）：脱敏导出按钮节点键。
+/// 设置页滚动区底部页尾动作区：脱敏导出按钮节点键。
 pub const SETTINGS_PAGE_FOOTER_EXPORT_KEY: u64 = encode_action_key(KIND_PAGE_FOOTER_ACTION, 2);
-/// 设置页滚动区底部页尾动作区（及可复用备份卡片组）：导入配置按钮节点键。
+/// 设置页滚动区底部页尾动作区：导入配置按钮节点键。
 pub const SETTINGS_PAGE_FOOTER_IMPORT_KEY: u64 = encode_action_key(KIND_PAGE_FOOTER_ACTION, 3);
 /// 设置页滚动区底部页尾动作区：本页重置按钮节点键。
 pub const SETTINGS_PAGE_FOOTER_RESET_PAGE_KEY: u64 = encode_action_key(KIND_PAGE_FOOTER_ACTION, 4);
-/// 设置页滚动区底部页尾动作区（及可复用备份卡片组）：全部重置按钮节点键。
+/// 设置页滚动区底部页尾动作区：全部重置按钮节点键。
 pub const SETTINGS_PAGE_FOOTER_RESET_ALL_KEY: u64 = encode_action_key(KIND_PAGE_FOOTER_ACTION, 5);
+/// 可复用「配置导入、导出与全局重置」标准卡片组：导入配置按钮节点键（独立于页尾动作键，避免同时开启时键冲突）。
+pub(crate) const SETTINGS_BACKUP_SECTION_IMPORT_KEY: u64 =
+    encode_action_key(KIND_PAGE_FOOTER_ACTION, 6);
+/// 可复用「配置导入、导出与全局重置」标准卡片组：脱敏导出按钮节点键（独立于页尾动作键，避免同时开启时键冲突）。
+pub(crate) const SETTINGS_BACKUP_SECTION_EXPORT_KEY: u64 =
+    encode_action_key(KIND_PAGE_FOOTER_ACTION, 7);
+/// 可复用「配置导入、导出与全局重置」标准卡片组：全部重置按钮节点键（独立于页尾动作键，避免同时开启时键冲突）。
+pub(crate) const SETTINGS_BACKUP_SECTION_RESET_ALL_KEY: u64 =
+    encode_action_key(KIND_PAGE_FOOTER_ACTION, 8);
 
 /// `SoftRestart` 三态提交栏：「立即重启」按钮节点键。
 pub const SETTINGS_SOFT_RESTART_NOW_KEY: u64 = encode_action_key(KIND_SOFT_RESTART, 1);

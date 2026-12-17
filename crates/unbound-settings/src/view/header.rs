@@ -447,7 +447,7 @@ pub(super) fn render_content_pane(
                                                 // 滚动区底部统一标准页尾动作区（覆盖内置、复合与自定义模块）。
                                                 render_page_footer_actions(
                                                     page, root_key, config, store, view_state,
-                                                    strings,
+                                                    registry, strings,
                                                 );
                                             },
                                         );
@@ -589,7 +589,8 @@ fn render_full_page_search_results(
                             page.custom_block(mix_key(root_key, 0x5ea2_c02f), |col| {
                                 col.unscoped(|ui| {
                                     for (idx, hit) in hits.iter().enumerate() {
-                                        let hit_key = encode_action_key(KIND_SEARCH_HIT, idx as u32);
+                                        let hit_key =
+                                            encode_action_key(KIND_SEARCH_HIT, idx as u32);
                                         ui.bind_action(hit_key, search_hit_event(hit));
                                     }
                                     ui.settings_card_group(
@@ -669,8 +670,7 @@ pub(super) fn search_hit_event(hit: &SettingsSearchHit) -> SettingsEvent {
     }
 }
 
-/// 判断当前激活模块下是否存在偏离默认值的设置项（用于本页重置按钮启用态判定）。
-pub(super) fn module_has_modified_settings(
+fn single_module_has_modified_settings(
     store: &SettingsStore,
     module_id: &SettingsModuleId,
 ) -> bool {
@@ -698,6 +698,27 @@ pub(super) fn module_has_modified_settings(
         }
         false
     })
+}
+
+/// 判断当前激活模块下是否存在偏离默认值的设置项（用于本页重置按钮启用态判定）。
+///
+/// 对复合模块（[`SettingsModuleKind::Composite`]）同步展开检查其所有内置子模块域。
+pub(super) fn module_has_modified_settings(
+    store: &SettingsStore,
+    module_id: &SettingsModuleId,
+    registry: &SettingsRegistry,
+) -> bool {
+    if single_module_has_modified_settings(store, module_id) {
+        return true;
+    }
+    if let Some(meta) = registry.find_module(module_id)
+        && let SettingsModuleKind::Composite { builtins } = &meta.kind
+    {
+        return builtins.iter().any(|builtin| {
+            single_module_has_modified_settings(store, &SettingsModuleId::Builtin(*builtin))
+        });
+    }
+    false
 }
 
 /// 渲染极简冻结标题头：顶层模块页仅渲染单行大标题，二级子页仅渲染「返回按钮 + 面包屑大标题」，
@@ -806,6 +827,7 @@ fn render_page_footer_actions(
     config: &SettingsViewConfig<'_>,
     store: &SettingsStore,
     view_state: &SettingsViewState,
+    registry: &SettingsRegistry,
     strings: &SettingsStrings,
 ) {
     let actions = config.page_footer_actions;
@@ -818,7 +840,7 @@ fn render_page_footer_actions(
         return;
     }
 
-    let domain_modified = module_has_modified_settings(store, &view_state.active_module);
+    let domain_modified = module_has_modified_settings(store, &view_state.active_module, registry);
     let any_modified = !store.modified_keys().is_empty();
     let active_domain = view_state.active_module.id_str().to_owned();
     let footer_key = mix_key(root_key, 0xc017_f007);
@@ -906,8 +928,8 @@ fn render_page_footer_actions(
 
 /// 渲染框架级可复用「配置导入、导出与全局重置」标准卡片组（供宿主按需挂载至存储或运维类模块）。
 ///
-/// 卡片内操作按钮复用 [`SETTINGS_PAGE_FOOTER_IMPORT_KEY`]、[`SETTINGS_PAGE_FOOTER_EXPORT_KEY`] 与
-/// [`SETTINGS_PAGE_FOOTER_RESET_ALL_KEY`]，自动绑定并解码为
+/// 卡片内操作按钮分配独立于页尾动作区的专属动作键（即使同一模块同时启用
+/// [`SettingsPageFooterActionsConfig::all`] 也不会发生节点键冲突），自动绑定并解码为
 /// [`SettingsEvent::ImportSettingsRequested`]、[`SettingsEvent::ExportSettingsRequested`] 与
 /// [`SettingsEvent::ResetAllRequested`]（全局重置继续走标准化二次确认弹窗）。
 pub fn render_settings_backup_and_reset_section(
@@ -926,7 +948,7 @@ pub fn render_settings_backup_and_reset_section(
             |right, _| {
                 right.unscoped(|ui| {
                     ui.button_action(
-                        SETTINGS_PAGE_FOOTER_IMPORT_KEY,
+                        SETTINGS_BACKUP_SECTION_IMPORT_KEY,
                         ButtonDesc::label(strings.header_btn_import)
                             .variant(ButtonVariant::Subtle)
                             .size(ButtonSize::Sm)
@@ -944,7 +966,7 @@ pub fn render_settings_backup_and_reset_section(
             |right, _| {
                 right.unscoped(|ui| {
                     ui.button_action(
-                        SETTINGS_PAGE_FOOTER_EXPORT_KEY,
+                        SETTINGS_BACKUP_SECTION_EXPORT_KEY,
                         ButtonDesc::label(strings.header_btn_export)
                             .variant(ButtonVariant::Subtle)
                             .size(ButtonSize::Sm)
@@ -967,13 +989,13 @@ pub fn render_settings_backup_and_reset_section(
                 right.unscoped(|ui| {
                     if any_modified {
                         ui.button_action(
-                            SETTINGS_PAGE_FOOTER_RESET_ALL_KEY,
+                            SETTINGS_BACKUP_SECTION_RESET_ALL_KEY,
                             all_reset_btn,
                             SettingsEvent::ResetAllRequested,
                         );
                     } else {
                         ui.add(
-                            SETTINGS_PAGE_FOOTER_RESET_ALL_KEY,
+                            SETTINGS_BACKUP_SECTION_RESET_ALL_KEY,
                             DisabledButtonWidget::new(all_reset_btn, true),
                         );
                     }

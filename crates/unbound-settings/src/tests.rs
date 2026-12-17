@@ -1860,7 +1860,6 @@ fn appearance_module_renders_four_theme_preview_cards_in_order_wraps_and_highlig
 
     struct ThemeSelectorTestApp {
         module: BuiltinSettingsModule,
-        sticky_preview: bool,
     }
 
     impl Application for ThemeSelectorTestApp {
@@ -1878,7 +1877,6 @@ fn appearance_module_renders_four_theme_preview_cards_in_order_wraps_and_highlig
         }
 
         fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
-            let _ = self.sticky_preview;
             let cfg = SettingsViewConfig::new(Locale::EnUs);
             let mut vs = state.1.clone();
             let mut hooks = NoopSettingsHooks;
@@ -1890,7 +1888,6 @@ fn appearance_module_renders_four_theme_preview_cards_in_order_wraps_and_highlig
     let mut rt = AppRuntime::new(
         ThemeSelectorTestApp {
             module: BuiltinSettingsModule::Appearance,
-            sticky_preview: false,
         },
         Vec2::new(1280.0, 900.0),
     );
@@ -1951,7 +1948,6 @@ fn appearance_module_renders_four_theme_preview_cards_in_order_wraps_and_highlig
     let mut rt_narrow = AppRuntime::new(
         ThemeSelectorTestApp {
             module: BuiltinSettingsModule::Appearance,
-            sticky_preview: false,
         },
         Vec2::new(640.0, 900.0),
     );
@@ -1971,7 +1967,6 @@ fn appearance_module_renders_four_theme_preview_cards_in_order_wraps_and_highlig
     let mut rt_bg = AppRuntime::new(
         ThemeSelectorTestApp {
             module: BuiltinSettingsModule::Background,
-            sticky_preview: false,
         },
         Vec2::new(1280.0, 900.0),
     );
@@ -1989,21 +1984,11 @@ fn appearance_module_renders_four_theme_preview_cards_in_order_wraps_and_highlig
         "Background module must suppress duplicate inline preview card"
     );
 
-    // 5. 吸顶预览区启用时依然保留单张预览卡。
-    let mut rt_sticky = AppRuntime::new(
-        ThemeSelectorTestApp {
-            module: BuiltinSettingsModule::Appearance,
-            sticky_preview: true,
-        },
-        Vec2::new(1280.0, 900.0),
-    );
-    let _ = rt_sticky.frame(0.0);
-    let sticky_preview_key = mix_key(ROOT_KEY, 0xc017_a003);
+    // 5. Appearance 模块在滚动列首位统一保留单张实时预览卡。
+    let preview_key = mix_key(ROOT_KEY, 0xc017_a003);
     assert!(
-        rt_sticky
-            .widget_rect(mix_key(sticky_preview_key, 0x0))
-            .is_some(),
-        "sticky preview header must retain its single preview card"
+        rt.widget_rect(mix_key(preview_key, 0x0)).is_some(),
+        "Appearance module must retain its single live preview card at scroll column lead"
     );
 }
 
@@ -4370,7 +4355,7 @@ fn settings_content_pane_hoists_static_header_outside_transition_host_and_scroll
     let body_col_key = mix_key(ROOT_KEY, 0xc017_c010);
 
     let Some(header_wrap_rect) = rt.widget_rect(header_wrap_key) else {
-        panic!("static header wrapper must exist even when sticky_preview_card is false");
+        panic!("minimal sticky header wrapper must exist");
     };
     let Some(header_col_rect) = rt.widget_rect(header_col_key) else {
         panic!("static header readable column must exist");
@@ -5265,11 +5250,10 @@ fn scroll_persist_prefix_and_reset_button_visibility_work_as_configured() {
 
     use super::{
         CONTENT_SCROLL_PERSIST_KEY, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, SettingsViewConfig,
-        encode_action_key, render_settings_view,
+        render_settings_view,
     };
 
     const ROOT_KEY: u64 = 0x5E77_A400;
-    const KIND_RESET_MODULE: u16 = 0x0060;
 
     // 1. 默认无前缀兼容既有键；配置前缀时带命名空间隔离。
     let default_cfg = SettingsViewConfig::default();
@@ -5331,7 +5315,6 @@ fn scroll_persist_prefix_and_reset_button_visibility_work_as_configured() {
         }
     }
 
-    let _ = encode_action_key(KIND_RESET_MODULE, 0);
     let reset_key = super::SETTINGS_PAGE_FOOTER_RESET_PAGE_KEY;
 
     let mut rt_shown = AppRuntime::new(
@@ -7517,8 +7500,6 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
             .is_some(),
         "Display section title must render in multi-builtin composite module"
     );
-
-
 }
 
 #[test]
