@@ -456,6 +456,10 @@ pub struct DevToolsStrings {
     pub tooltip_target_window: &'static str,
     /// 工具提示：关闭 DevTools。
     pub tooltip_close: &'static str,
+    /// 工具提示：顶栏 `+` 面板勾选菜单按钮。
+    pub tooltip_panel_add: &'static str,
+    /// 工具提示：关闭单个顶层面板标签页。
+    pub tooltip_panel_close: &'static str,
     /// 工具提示：上一个搜索匹配。
     pub tooltip_search_prev: &'static str,
     /// 工具提示：下一个搜索匹配。
@@ -1095,6 +1099,8 @@ impl DevToolsStrings {
         tooltip_dock: "Dock side",
         tooltip_target_window: "Select target window",
         tooltip_close: "Close (F12)",
+        tooltip_panel_add: "Show or hide panels",
+        tooltip_panel_close: "Close panel",
         tooltip_search_prev: "Previous match (Shift+Enter)",
         tooltip_search_next: "Next match (Enter)",
         tooltip_search_clear: "Clear filter",
@@ -1541,6 +1547,8 @@ impl DevToolsStrings {
         tooltip_dock: "停靠位置",
         tooltip_target_window: "选择目标窗口",
         tooltip_close: "关闭 (F12)",
+        tooltip_panel_add: "显示或隐藏面板",
+        tooltip_panel_close: "关闭面板",
         tooltip_search_prev: "上一个匹配 (Shift+Enter)",
         tooltip_search_next: "下一个匹配 (Enter)",
         tooltip_search_clear: "清除过滤",

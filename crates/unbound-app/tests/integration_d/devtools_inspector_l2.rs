@@ -1733,6 +1733,7 @@ fn devtools_layout_snapshot_roundtrip_persists_dock_size_tab_and_overlays() {
         show_layout_bounds: true,
         show_hit_regions: true,
         show_health_overlay: false,
+        ..DevToolsLayoutSnapshot::default()
     };
     rt.apply_devtools_layout_snapshot(&saved);
     let _ = rt.frame(1.0 / 60.0);

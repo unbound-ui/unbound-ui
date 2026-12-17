@@ -1367,6 +1367,7 @@ impl<A: Application> AppRuntime<A> {
                 dt.exploded_view_active = self.exploded_view.is_active();
                 dt.dock_menu_open = false;
                 dt.target_menu_open = false;
+                dt.panel_add_menu_open = false;
                 dt.close_context_menu();
                 needs_layout = true;
             }
@@ -1682,6 +1683,56 @@ impl<A: Application> AppRuntime<A> {
                     self.inspector.request_vram_refresh();
                 }
             }
+            unbound_devtools::DevToolsAction::ClosePanel(panel) => {
+                let prev_panel = self.inspector.devtools().active_panel;
+                self.inspector.devtools_mut().apply_action(
+                    unbound_devtools::DevToolsAction::ClosePanel(panel),
+                    viewport,
+                );
+                let next_panel = self.inspector.devtools().active_panel;
+                if prev_panel != next_panel {
+                    self.on_devtools_panel_switched();
+                    self.sync_devtools_perf_consumer();
+                    if next_panel == unbound_devtools::DevToolsPanel::Performance
+                        && self.performance.latest_tlsf_topology().is_none()
+                    {
+                        self.performance.request_tlsf_topology();
+                    } else if next_panel == unbound_devtools::DevToolsPanel::Vram {
+                        self.inspector.request_vram_refresh();
+                    }
+                }
+            }
+            unbound_devtools::DevToolsAction::TogglePanelVisible(panel) => {
+                let prev_panel = self.inspector.devtools().active_panel;
+                self.inspector.devtools_mut().apply_action(
+                    unbound_devtools::DevToolsAction::TogglePanelVisible(panel),
+                    viewport,
+                );
+                let next_panel = self.inspector.devtools().active_panel;
+                if prev_panel != next_panel {
+                    self.on_devtools_panel_switched();
+                    self.sync_devtools_perf_consumer();
+                    if next_panel == unbound_devtools::DevToolsPanel::Performance
+                        && self.performance.latest_tlsf_topology().is_none()
+                    {
+                        self.performance.request_tlsf_topology();
+                    } else if next_panel == unbound_devtools::DevToolsPanel::Vram {
+                        self.inspector.request_vram_refresh();
+                    }
+                }
+            }
+            unbound_devtools::DevToolsAction::TogglePanelAddMenu => {
+                self.inspector.devtools_mut().apply_action(
+                    unbound_devtools::DevToolsAction::TogglePanelAddMenu,
+                    viewport,
+                );
+            }
+            unbound_devtools::DevToolsAction::ClosePanelAddMenu => {
+                self.inspector.devtools_mut().apply_action(
+                    unbound_devtools::DevToolsAction::ClosePanelAddMenu,
+                    viewport,
+                );
+            }
             unbound_devtools::DevToolsAction::OpenVramInspector {
                 focus_category,
                 focus_resource_id,
@@ -1907,6 +1958,19 @@ impl<A: Application> AppRuntime<A> {
             )
         {
             self.inspector.devtools_mut().target_menu_open = false;
+            changed = true;
+        }
+        if self.inspector.devtools().panel_add_menu_open
+            && !matches!(
+                target,
+                Some(
+                    unbound_devtools::DevToolsHitTarget::PanelAddButton
+                        | unbound_devtools::DevToolsHitTarget::PanelAddMenu
+                        | unbound_devtools::DevToolsHitTarget::PanelAddMenuItem(_)
+                )
+            )
+        {
+            self.inspector.devtools_mut().panel_add_menu_open = false;
             changed = true;
         }
         if self.inspector.devtools().vram.category_dropdown_open
@@ -2341,6 +2405,27 @@ impl<A: Application> AppRuntime<A> {
                 );
                 changed = true;
             }
+            Some(unbound_devtools::DevToolsHitTarget::PanelTabClose(panel)) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::ClosePanel(panel),
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::PanelAddButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::TogglePanelAddMenu,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::PanelAddMenuItem(panel)) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::TogglePanelVisible(panel),
+                    viewport,
+                );
+                changed = true;
+            }
             Some(unbound_devtools::DevToolsHitTarget::PerfSubViewTab(view)) => {
                 let _ = self.handle_devtools_action(
                     unbound_devtools::DevToolsAction::SelectPerfSubView(view),
@@ -2499,6 +2584,8 @@ impl<A: Application> AppRuntime<A> {
             }
             Some(
                 unbound_devtools::DevToolsHitTarget::Panel
+                | unbound_devtools::DevToolsHitTarget::PanelTabsStrip
+                | unbound_devtools::DevToolsHitTarget::PanelAddMenu
                 | unbound_devtools::DevToolsHitTarget::DockMenu
                 | unbound_devtools::DevToolsHitTarget::TargetWindowMenu
                 | unbound_devtools::DevToolsHitTarget::ContextMenu
@@ -3591,9 +3678,12 @@ impl<A: Application> AppRuntime<A> {
             }
             if self.inspector.devtools().dock_menu_open
                 || self.inspector.devtools().target_menu_open
+                || self.inspector.devtools().panel_add_menu_open
             {
-                self.inspector.devtools_mut().dock_menu_open = false;
-                self.inspector.devtools_mut().target_menu_open = false;
+                let dt = self.inspector.devtools_mut();
+                dt.dock_menu_open = false;
+                dt.target_menu_open = false;
+                dt.panel_add_menu_open = false;
                 need_repaint = true;
             }
             if need_repaint {
@@ -4630,6 +4720,32 @@ impl<A: Application> AppRuntime<A> {
                 unbound_devtools::DevToolsTab::EventsAndHealth => strings.tab_events.to_owned(),
             },
             unbound_devtools::DevToolsHitTarget::PanelTab(panel) => match panel {
+                unbound_devtools::DevToolsPanel::Elements => strings.panel_elements.to_owned(),
+                unbound_devtools::DevToolsPanel::Console => strings.panel_console.to_owned(),
+                unbound_devtools::DevToolsPanel::Performance => {
+                    strings.panel_performance.to_owned()
+                }
+                unbound_devtools::DevToolsPanel::Frame => strings.panel_frame.to_owned(),
+                unbound_devtools::DevToolsPanel::Vram => strings.panel_vram.to_owned(),
+            },
+            unbound_devtools::DevToolsHitTarget::PanelTabsStrip => "DevTools Panels".to_owned(),
+            unbound_devtools::DevToolsHitTarget::PanelTabClose(panel) => {
+                let name = match panel {
+                    unbound_devtools::DevToolsPanel::Elements => strings.panel_elements,
+                    unbound_devtools::DevToolsPanel::Console => strings.panel_console,
+                    unbound_devtools::DevToolsPanel::Performance => strings.panel_performance,
+                    unbound_devtools::DevToolsPanel::Frame => strings.panel_frame,
+                    unbound_devtools::DevToolsPanel::Vram => strings.panel_vram,
+                };
+                format!("{} {name}", strings.tooltip_panel_close)
+            }
+            unbound_devtools::DevToolsHitTarget::PanelAddButton => {
+                strings.tooltip_panel_add.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::PanelAddMenu => {
+                strings.tooltip_panel_add.to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::PanelAddMenuItem(panel) => match panel {
                 unbound_devtools::DevToolsPanel::Elements => strings.panel_elements.to_owned(),
                 unbound_devtools::DevToolsPanel::Console => strings.panel_console.to_owned(),
                 unbound_devtools::DevToolsPanel::Performance => {
@@ -5934,6 +6050,29 @@ fn apply_devtools_wheel_to_state_with_areas(
         return true;
     }
 
+    // 0. 顶栏 Tabs 溢出水平滚轮滚动（横向滚轮优先，纵向滚轮映射为水平偏移）。
+    if layout.toolbar_rect.contains_point(pos) {
+        let tabs_rect = unbound_devtools::estimate_panel_tabs_rect(layout.toolbar_rect, devtools);
+        if tabs_rect.contains_point(pos) {
+            let scroll_delta = if delta.x.is_finite() && delta.x.abs() > 1e-4 {
+                -delta.x * 44.0
+            } else {
+                step_y
+            };
+            if scroll_delta != 0.0 {
+                let (tabs_desc, _) = unbound_devtools::build_panel_tabs_desc(
+                    tabs_rect,
+                    layout.toolbar_rect.size.x,
+                    devtools,
+                    0,
+                    0,
+                );
+                let _ = devtools.panel_tabs_state.scroll_by(&tabs_desc, scroll_delta);
+            }
+            return true;
+        }
+    }
+
     // 1. 优先消费最近一帧面板发射产出的统一 `scroll_areas` 真源（精准匹配 list_viewport / props_body_rect，并同步水平滚动）。
     if let Some(area) = scroll_areas
         .iter()
@@ -6733,5 +6872,122 @@ mod tests {
             resolve_replay_target_for_event(&make_ev(0, 0)),
             unbound_gpu::ReplayTarget::FullFrame
         );
+    }
+
+    #[test]
+    fn apply_devtools_wheel_scrolls_narrow_panel_tabs_horizontally() {
+        let mut state = DevToolsState::new();
+        state.open = true;
+        state.dock = unbound_devtools::DevToolsDockSide::Right;
+        state.panel_size = 260.0;
+        let layout = compute_panel_layout(&state, Vec2::new(1280.0, 800.0));
+        let tabs_rect = unbound_devtools::estimate_panel_tabs_rect(layout.toolbar_rect, &state);
+        assert!(tabs_rect.size.x > 0.0);
+
+        let before_x = state.panel_tabs_state.scroll_x;
+        let consumed = apply_devtools_wheel_to_state(
+            &mut state,
+            tabs_rect.center(),
+            Vec2::new(0.0, -1.0),
+            layout,
+            2000.0,
+            2000.0,
+        );
+        assert!(consumed);
+        assert!(
+            state.panel_tabs_state.scroll_x > before_x,
+            "wheel over narrow panel tabs must advance horizontal tab scroll_x"
+        );
+        assert!(state.tree_scroll.offset().y.abs() < 1e-6);
+        assert!(state.detail_scroll.offset().y.abs() < 1e-6);
+    }
+
+    #[test]
+    fn devtools_panel_add_menu_keyboard_loop_works_in_docked_and_undocked_modes() {
+        use crate::{
+            AppContext, AppEvent, AppKey, AppRuntime, Application, EventOutcome, Modifiers,
+            ViewBuilder,
+        };
+        use crate::devtools_input_host::{DevToolsOverlayMenuKind, DevToolsSurfaceMode};
+
+        struct EmptyApp;
+        impl Application for EmptyApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::default()
+            }
+            fn view(&mut self, _state: &Self::State, _view: &mut ViewBuilder<'_>) {}
+        }
+
+        for mode in [DevToolsSurfaceMode::Docked, DevToolsSurfaceMode::Undocked] {
+            let mut rt = AppRuntime::new(EmptyApp, Vec2::new(1280.0, 800.0));
+            rt.inspector.set_enabled(true);
+            rt.inspector.devtools_mut().open = true;
+            rt.inspector.devtools_mut().dock = match mode {
+                DevToolsSurfaceMode::Docked => unbound_devtools::DevToolsDockSide::Right,
+                DevToolsSurfaceMode::Undocked => unbound_devtools::DevToolsDockSide::Undocked,
+            };
+            let _ = rt.frame(0.0);
+
+            // 停靠态先聚焦 DevTools 面板，使仲裁器将浮层键位路由至 PanelAddMenu（与 DockMenu 门禁一致）。
+            let _ = rt.handle_devtools_action(
+                unbound_devtools::DevToolsAction::FocusSearch(false),
+                Vec2::new(1280.0, 800.0),
+            );
+            // Open PanelAddMenu via action and sync overlay session.
+            let _ = rt.handle_devtools_action(
+                unbound_devtools::DevToolsAction::TogglePanelAddMenu,
+                Vec2::new(1280.0, 800.0),
+            );
+            assert!(rt.inspector.devtools().panel_add_menu_open);
+            let _ = rt.frame(1.0 / 60.0);
+
+            // ArrowDown navigates within PanelAddMenu, Enter toggles the highlighted panel.
+            let _ = rt.dispatch_devtools_key_via_arbiter(
+                mode,
+                AppKey::Down,
+                true,
+                Modifiers::default(),
+            );
+            assert_eq!(
+                rt.devtools_overlay_session.as_ref().map(|s| s.menu_kind),
+                Some(DevToolsOverlayMenuKind::PanelAddMenu)
+            );
+            // Advance one frame past opened_frame_id first-frame inertia suppression.
+            rt.frame_count = rt.frame_count.saturating_add(1);
+            let _ = rt.dispatch_devtools_key_via_arbiter(
+                mode,
+                AppKey::Enter,
+                true,
+                Modifiers::default(),
+            );
+            assert!(
+                !rt.inspector.devtools().panel_add_menu_open,
+                "Enter must confirm and close PanelAddMenu in {mode:?} mode"
+            );
+
+            // Re-open and dismiss with Escape.
+            let _ = rt.handle_devtools_action(
+                unbound_devtools::DevToolsAction::TogglePanelAddMenu,
+                Vec2::new(1280.0, 800.0),
+            );
+            let _ = rt.frame(1.0 / 60.0);
+            let _ = rt.dispatch_devtools_key_via_arbiter(
+                mode,
+                AppKey::Escape,
+                true,
+                Modifiers::default(),
+            );
+            assert!(
+                !rt.inspector.devtools().panel_add_menu_open,
+                "Escape must close PanelAddMenu in {mode:?} mode"
+            );
+        }
     }
 }

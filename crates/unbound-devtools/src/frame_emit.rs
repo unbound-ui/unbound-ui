@@ -31,11 +31,11 @@ use unbound_widgets::{
 };
 
 use super::emit::{
-    DevToolsPanelLayout, DevToolsPanelOutput, SpanTextEmitter, TOOLBAR_HEIGHT,
-    emit_dock_dropdown_menu, emit_kv_row, emit_native_badge, emit_native_button,
-    emit_native_button_with_tokens, emit_native_text_input, emit_native_toast, emit_native_tooltip,
-    emit_target_window_dropdown_menu, emit_toolbar_dropdown_list_with_enabled,
-    emit_top_panel_toolbar, push_fluent_icon, push_rgba_rect, soft_primary_button_tokens,
+    DevToolsPanelLayout, DevToolsPanelOutput, SpanTextEmitter, TOOLBAR_HEIGHT, emit_kv_row,
+    emit_native_badge, emit_native_button, emit_native_button_with_tokens, emit_native_text_input,
+    emit_native_toast, emit_native_tooltip, emit_toolbar_active_dropdown,
+    emit_toolbar_dropdown_list_with_enabled, emit_top_panel_toolbar, push_fluent_icon,
+    push_rgba_rect, soft_primary_button_tokens,
 };
 use super::i18n::DevToolsStrings;
 use super::perf_emit::format_bytes;
@@ -494,7 +494,7 @@ pub(super) fn emit_frame_panel(
     }
 
     // 2. 顶部统一 5-Tab 工具栏。
-    let (dock_btn_rect, target_btn_rect) = emit_top_panel_toolbar(
+    let toolbar_anchors = emit_top_panel_toolbar(
         shell.toolbar_rect,
         snapshot,
         state,
@@ -854,26 +854,14 @@ pub(super) fn emit_frame_panel(
         }
     }
 
-    if state.dock_menu_open {
-        emit_dock_dropdown_menu(
-            state,
-            Vec2::new(dock_btn_rect.origin.x, dock_btn_rect.max().y + 2.0),
-            snapshot.viewport,
-            z_handle + 20,
-            &mut out,
-            &mut emitter,
-        );
-    }
-    if state.target_menu_open {
-        emit_target_window_dropdown_menu(
-            state,
-            Vec2::new(target_btn_rect.origin.x, target_btn_rect.max().y + 2.0),
-            snapshot.viewport,
-            z_handle + 20,
-            &mut out,
-            &mut emitter,
-        );
-    }
+    emit_toolbar_active_dropdown(
+        state,
+        toolbar_anchors,
+        snapshot.viewport,
+        z_handle + 20,
+        &mut out,
+        &mut emitter,
+    );
 
     // 10. 非阻断 Toast 轻提示。
     if let Some((msg, frames)) = state.frame.toast.as_ref()
@@ -928,6 +916,7 @@ pub(super) fn emit_frame_panel(
     // 11. 悬停 Tooltip。
     if !state.dock_menu_open
         && !state.target_menu_open
+        && !state.panel_add_menu_open
         && !state.context_menu.open
         && !state.frame.history_dropdown_open
         && !state.frame.texture.channel_dropdown_open

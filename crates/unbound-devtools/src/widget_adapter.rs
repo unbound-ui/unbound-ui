@@ -16,7 +16,7 @@
 
 use unbound_gpu::data::{GpuPrimitiveInstance, TRANSFORM_INDEX_MASK};
 use unbound_gpu::{CLIP_NONE, TRANSFORM_ANIMATED_BIT};
-use unbound_input::{ClipRect, DEBUG_LAYER, FocusId, FocusNode, FocusScope, FocusTree};
+use unbound_input::{ClipRect, DEBUG_LAYER, FocusId, FocusNode, FocusScope, ScopeId, FocusTree};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -39,6 +39,13 @@ use unbound_widgets::scroll::{ScrollBarDesc, ScrollBarOutput, ScrollPersistence,
 use unbound_widgets::select::{emit_select_with_glyphs, shape_and_emit_select};
 use unbound_widgets::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
 use unbound_widgets::tooltip::{TOOLTIP_FONT_SIZE, TOOLTIP_LINE_HEIGHT, TOOLTIP_MAX_WIDTH};
+use unbound_widgets::tab_strip_actions::{
+    TabStripAction, TabStripActionButtonSpec, emit_tab_strip_action_button,
+};
+use unbound_widgets::tabs::{
+    TabViewStyle, emit_tab, emit_tab_close, emit_tabs_with_action_control_states, tab_add_node,
+    tab_close_node, tab_item_node,
+};
 use unbound_widgets::{
     BadgeDesc, ButtonDesc, ControlState, FocusEmit, FocusVisualSpec, MenuDesc, MenuState,
     OverlayEntry, PointerPhase, SelectDesc, SelectState, TabsDesc, TabsState, TabsTokens,
@@ -49,6 +56,10 @@ use unbound_widgets::{
 };
 
 use super::emit::{DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX};
+use super::{
+    DevToolsPanel, devtools_panel_add_button_key, devtools_panel_tab_close_key,
+    devtools_panel_tab_key, is_devtools_key,
+};
 
 /// 判断字符是否属于 CJK、全角标点、韩文或日文假名等双宽显示字符。
 #[must_use]
@@ -927,6 +938,258 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output(out, z_base)
     }
 
+    /// 发射 DevTools 顶层面板 `Tabs` 栏（原生 `Tabs` 组件 + 确定性重映射至 `DEVTOOLS_KEY_BASE`）。
+    ///
+    /// 严格守住 ADR-0074/0075/0080 不变量：
+    /// 1. 将 `tab_item_node` / `tab_close_node` / `tab_add_node` 全部确定性重映射为
+    ///    `devtools_panel_tab_key` / `devtools_panel_tab_close_key` / `devtools_panel_add_button_key`；
+    /// 2. 同步重映射 `sub_hits`、`sub_a11y`、`a11y.active_descendant` 与 `focus_emits`；
+    /// 3. 清除容器兜底 `out.hit`，避免吞噬顶栏空白区或污染键空间；
+    /// 4. 全部热区抬升至 `DEBUG_LAYER (255)` 且图元 Z 落入 `DEVTOOLS_PANEL_Z_BASE..=DEVTOOLS_PANEL_Z_MAX`。
+    #[expect(clippy::too_many_arguments)]
+    pub fn emit_panel_tabs(
+        &mut self,
+        strip_node: u64,
+        desc: &TabsDesc,
+        state: &TabsState,
+        panels: &[DevToolsPanel],
+        resolve_tab_control: impl FnMut(usize) -> ControlState,
+        resolve_close_control: impl FnMut(usize) -> ControlState,
+        add_control: ControlState,
+        z_base: u16,
+    ) -> FocusPayload {
+        self.emit_panel_tabs_inner(
+            strip_node,
+            desc,
+            state,
+            panels,
+            resolve_tab_control,
+            resolve_close_control,
+            add_control,
+            z_base,
+            None,
+        )
+    }
+
+    /// 带自定义塑形回调的顶层面板 `Tabs` 发射入口（兼容无头单测 `shaper` 探针）。
+    #[expect(clippy::too_many_arguments)]
+    pub fn emit_panel_tabs_with_shaper(
+        &mut self,
+        strip_node: u64,
+        desc: &TabsDesc,
+        state: &TabsState,
+        panels: &[DevToolsPanel],
+        resolve_tab_control: impl FnMut(usize) -> ControlState,
+        resolve_close_control: impl FnMut(usize) -> ControlState,
+        add_control: ControlState,
+        z_base: u16,
+        mut shape_fn: impl FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
+    ) -> FocusPayload {
+        self.emit_panel_tabs_inner(
+            strip_node,
+            desc,
+            state,
+            panels,
+            resolve_tab_control,
+            resolve_close_control,
+            add_control,
+            z_base,
+            Some(&mut shape_fn),
+        )
+    }
+
+    #[expect(clippy::too_many_arguments, clippy::type_complexity)]
+    fn emit_panel_tabs_inner(
+        &mut self,
+        strip_node: u64,
+        desc: &TabsDesc,
+        state: &TabsState,
+        panels: &[DevToolsPanel],
+        mut resolve_tab_control: impl FnMut(usize) -> ControlState,
+        mut resolve_close_control: impl FnMut(usize) -> ControlState,
+        add_control: ControlState,
+        z_base: u16,
+        mut shaper: Option<&mut dyn FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>>,
+    ) -> FocusPayload {
+        if desc.rect.size.x <= 2.0 || desc.rect.size.y <= 2.0 {
+            return FocusPayload::new();
+        }
+        let add_raw_key = tab_add_node(strip_node);
+        let mut out = if let Some(ctx) = self.text_ctx.as_deref_mut() {
+            emit_tabs_with_action_control_states(
+                strip_node,
+                desc,
+                state,
+                ctx,
+                resolve_tab_control,
+                resolve_close_control,
+                |action_key| {
+                    if action_key == add_raw_key {
+                        add_control
+                    } else {
+                        ControlState::default()
+                    }
+                },
+            )
+        } else {
+            // 无头路径：仍走原生 `emit_tabs_strip` / `emit_tab` / `emit_tab_close` / `emit_tab_strip_action_button`，
+            // 确保无 `TextCtx` 单元测试下拥有完全一致的热区、A11y 与焦点树结构。
+            let st = state.clone();
+            let tokens = TabsTokens::for_desc(desc);
+            let mut out = emit_tabs_strip(desc, &st, tokens);
+            let active_idx = st.active_index(desc);
+            if desc.count() > 0 {
+                if let Some(strip_a11y) = out.a11y.as_mut() {
+                    strip_a11y.active_descendant = Some(tab_item_node(strip_node, active_idx));
+                }
+            }
+            out.begin_focus_scope(
+                FocusScope::new(ScopeId::new(FocusId::new(strip_node)))
+                    .with_shortcut_context(unbound_input::commands::builtin_contexts::TAB_VIEW),
+            );
+            let align_x = match desc.style {
+                TabViewStyle::Standard => AlignX::Center,
+                TabViewStyle::ShellChrome => AlignX::Left,
+            };
+            let base_z = u32::from(desc.z);
+            let close_hit_z = base_z.saturating_add(1);
+            for idx in 0..desc.count() {
+                let tab_r = desc.tab_rect(idx, st.scroll_x);
+                if tab_r.width() <= 0.0 {
+                    continue;
+                }
+                let label_r = desc.label_rect(idx, st.scroll_x);
+                let glyphs = if label_r.width() > 0.0 {
+                    if let Some(ref mut shape_fn) = shaper {
+                        shape_fn(
+                            &desc.items[idx].title,
+                            label_r,
+                            unbound_theme::typography::font_size::BODY,
+                            if idx == active_idx { 600 } else { 400 },
+                            align_x,
+                            AlignY::Middle,
+                        )
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    Vec::new()
+                };
+                let item_key = tab_item_node(strip_node, idx);
+                let tab_ctrl = resolve_tab_control(idx);
+                let tab_out = emit_tab(desc, &st, idx, tab_ctrl, &glyphs, tokens);
+                if let (Some(mut hit), Some(a11y)) = (tab_out.hit.clone(), tab_out.a11y.clone()) {
+                    hit.node = item_key;
+                    hit.z = base_z;
+                    out.with_sub_control(item_key, hit, a11y, false);
+                    if tab_out.focusable {
+                        out.push_focus_node(
+                            FocusNode::new(FocusId::new(item_key))
+                                .with_activation(unbound_input::ActivationPolicy::Button)
+                                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+                        );
+                    }
+                }
+                out.append_child_primitives(tab_out);
+
+                if desc.close_rect(idx, st.scroll_x).is_some() {
+                    let close_key = tab_close_node(strip_node, idx);
+                    let close_ctrl = resolve_close_control(idx);
+                    let close_out = emit_tab_close(close_key, desc, &st, idx, close_ctrl, tokens);
+                    if let (Some(mut close_hit), Some(close_a11y)) =
+                        (close_out.hit.clone(), close_out.a11y.clone())
+                    {
+                        close_hit.z = close_hit_z;
+                        out.with_sub_control(close_key, close_hit, close_a11y, false);
+                        if close_out.focusable {
+                            out.push_focus_node(
+                                FocusNode::new(FocusId::new(close_key))
+                                    .with_activation(unbound_input::ActivationPolicy::Button),
+                            );
+                        }
+                    }
+                    out.append_child_primitives(close_out);
+                }
+            }
+            for (action, action_r) in desc.trailing_action_rects_scrolled(st.scroll_x) {
+                if matches!(action, TabStripAction::NewTab { .. }) {
+                    let add_icon = unbound_widgets::WidgetIcon::from(unbound_widgets::FluentIcon::Plus);
+                    let btn_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                        node: add_raw_key,
+                        rect: action_r,
+                        icon: &add_icon,
+                        icon_size: 12.0,
+                        accessible_name: "Show or hide panels",
+                        control: add_control,
+                        toggled: false,
+                        z: desc.z,
+                        hit_layer: DEBUG_LAYER,
+                        opacity: 1.0,
+                        motion_slot: 0,
+                        trigger_node: Some(add_raw_key),
+                        icon_color: Some(tokens.tab_text),
+                    });
+                    if let (Some(mut hit), Some(a11y)) = (btn_out.hit.clone(), btn_out.a11y.clone()) {
+                        hit.node = add_raw_key;
+                        hit.z = close_hit_z;
+                        out.with_sub_control(add_raw_key, hit, a11y, false);
+                        if btn_out.focusable {
+                            out.push_focus_node(
+                                FocusNode::new(FocusId::new(add_raw_key))
+                                    .with_activation(unbound_input::ActivationPolicy::Button),
+                            );
+                        }
+                    }
+                    out.append_child_primitives(btn_out);
+                }
+            }
+            out.end_focus_scope();
+            out
+        };
+
+        // 确定性重映射全部派生键至 DevTools 保留键空间，并清除容器兜底 out.hit。
+        let remap_key = |raw: u64| -> u64 {
+            if raw == add_raw_key {
+                return devtools_panel_add_button_key();
+            }
+            for (idx, &panel) in panels.iter().enumerate() {
+                if raw == tab_item_node(strip_node, idx) {
+                    return devtools_panel_tab_key(panel);
+                }
+                if raw == tab_close_node(strip_node, idx) {
+                    return devtools_panel_tab_close_key(panel);
+                }
+            }
+            if is_devtools_key(raw) {
+                raw
+            } else {
+                strip_node
+            }
+        };
+        out.hit = None;
+        if let Some(a11y) = out.a11y.as_mut() {
+            a11y.active_descendant = a11y.active_descendant.map(remap_key);
+        }
+        for sub in &mut out.sub_hits {
+            sub.node = remap_key(sub.node);
+        }
+        for (a11y_key, _) in &mut out.sub_a11y {
+            *a11y_key = remap_key(*a11y_key);
+        }
+        for emit in &mut out.focus_emits {
+            match emit {
+                FocusEmit::Node(node) => {
+                    node.id = FocusId::new(remap_key(node.id.raw()));
+                }
+                FocusEmit::BeginScope(scope) => {
+                    scope.id = ScopeId::new(FocusId::new(remap_key(scope.id.raw())));
+                }
+                FocusEmit::EndScope => {}
+            }
+        }
+        self.merge_output_clipped(out, z_base, Some(ClipRect::new(desc.rect)))
+    }
+
     /// 发射框架原生 `TextInput` 并合流至 DevTools 输出。
     #[expect(clippy::too_many_arguments)]
     pub fn emit_text_input(
@@ -1182,19 +1445,35 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         let (mut out, entry) = emit_menu_with_rows(node, anchor_node, desc, state, control, rows);
         let remap_key = |raw: u64| -> u64 {
             for (idx, custom_key) in item_keys.iter().enumerate() {
-                if let Some(key) = *custom_key
-                    && raw == menu_item_node(node, idx)
-                {
-                    return key;
+                if raw == menu_item_node(node, idx) {
+                    return custom_key.unwrap_or(node);
                 }
             }
-            raw
+            if is_devtools_key(raw) {
+                raw
+            } else {
+                node
+            }
         };
+        if let Some(a11y) = out.a11y.as_mut() {
+            a11y.active_descendant = a11y.active_descendant.map(remap_key);
+        }
         for sub in &mut out.sub_hits {
             sub.node = remap_key(sub.node);
         }
         for (a11y_key, _) in &mut out.sub_a11y {
             *a11y_key = remap_key(*a11y_key);
+        }
+        for emit in &mut out.focus_emits {
+            match emit {
+                FocusEmit::Node(fnode) => {
+                    fnode.id = FocusId::new(remap_key(fnode.id.raw()));
+                }
+                FocusEmit::BeginScope(scope) => {
+                    scope.id = ScopeId::new(FocusId::new(remap_key(scope.id.raw())));
+                }
+                FocusEmit::EndScope => {}
+            }
         }
         let fp = self.merge_output(out, z_base);
         (entry, fp)

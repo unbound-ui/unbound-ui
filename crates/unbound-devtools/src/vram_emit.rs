@@ -21,12 +21,11 @@ use unbound_text::search::{SearchField, SearchMatcher};
 use unbound_theme::Token;
 
 use super::emit::{
-    DevToolsPanelLayout, DevToolsPanelOutput, SpanTextEmitter, TOOLBAR_HEIGHT,
-    emit_dock_dropdown_menu, emit_kv_row, emit_native_badge, emit_native_button,
-    emit_native_button_with_tokens, emit_native_text_input, emit_native_toast,
-    emit_native_toggle_button, emit_native_tooltip, emit_target_window_dropdown_menu,
-    emit_toolbar_dropdown_list_with_enabled, push_fluent_icon, push_rgba_rect,
-    soft_primary_button_tokens,
+    DevToolsPanelLayout, DevToolsPanelOutput, SpanTextEmitter, TOOLBAR_HEIGHT, ToolbarEmitAnchors,
+    emit_kv_row, emit_native_badge, emit_native_button, emit_native_button_with_tokens,
+    emit_native_text_input, emit_native_toast, emit_native_toggle_button, emit_native_tooltip,
+    emit_toolbar_active_dropdown, emit_toolbar_dropdown_list_with_enabled, push_fluent_icon,
+    push_rgba_rect, soft_primary_button_tokens,
 };
 use super::i18n::DevToolsStrings;
 use super::perf_emit::{emit_tlsf_block_map, format_bytes};
@@ -1210,8 +1209,7 @@ pub(super) fn build_visible_rows_with_subs(
 #[expect(clippy::too_many_arguments)]
 pub(super) fn emit_vram_panel(
     layout: &DevToolsPanelLayout,
-    dock_btn_rect: Rect,
-    target_btn_rect: Rect,
+    toolbar_anchors: ToolbarEmitAnchors,
     snapshot: &super::DevToolsSnapshot,
     state: &DevToolsState,
     z_bg: u16,
@@ -1460,21 +1458,10 @@ pub(super) fn emit_vram_panel(
         ));
 
     // 5. 顶栏与 VRAM 下拉菜单。
-    if state.dock_menu_open {
-        let anchor = Vec2::new(dock_btn_rect.origin.x, dock_btn_rect.max().y + 2.0);
-        emit_dock_dropdown_menu(
+    if state.dock_menu_open || state.target_menu_open || state.panel_add_menu_open {
+        emit_toolbar_active_dropdown(
             state,
-            anchor,
-            snapshot.viewport,
-            z_handle + 14,
-            &mut out,
-            &mut emitter,
-        );
-    } else if state.target_menu_open && !state.target_windows.is_empty() {
-        let anchor = Vec2::new(target_btn_rect.origin.x, target_btn_rect.max().y + 2.0);
-        emit_target_window_dropdown_menu(
-            state,
-            anchor,
+            toolbar_anchors,
             snapshot.viewport,
             z_handle + 14,
             &mut out,
@@ -1550,6 +1537,7 @@ pub(super) fn emit_vram_panel(
     // 7. 悬停 Tooltip（含堆叠条悬停分段 Tooltip）。
     if !state.dock_menu_open
         && !state.target_menu_open
+        && !state.panel_add_menu_open
         && !state.vram.category_dropdown_open
         && !state.vram.sort_dropdown_open
         && !state.vram.channel_dropdown_open

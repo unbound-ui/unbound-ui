@@ -76,7 +76,8 @@ pub use emit::{
     DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_PANEL_Z_BASE,
     DEVTOOLS_PANEL_Z_MAX, DEVTOOLS_TOOLBAR_HEIGHT, DevToolsPanelLayout, DevToolsPanelOutput,
     ExplodedHighlightOutput, ExplodedHighlightProjection, ExplodedWorldHighlights,
-    compute_char_x_offsets, compute_detail_content_height, compute_panel_layout,
+    build_panel_tabs_desc, compute_char_x_offsets, compute_detail_content_height,
+    compute_panel_layout, estimate_panel_tabs_rect,
     compute_tree_content_height, emit_devtools_exploded_highlight_overlay,
     emit_devtools_exploded_highlight_overlay_with_text_ctx, emit_devtools_highlight_overlay,
     emit_devtools_highlight_overlay_with_text_ctx, emit_devtools_panel,
@@ -439,6 +440,11 @@ const STATIC_FRAME_HDR_EV_INC: u64 = 0x00CB;
 const STATIC_FRAME_HDR_GAMMA_DEC: u64 = 0x00CC;
 const STATIC_FRAME_HDR_GAMMA_INC: u64 = 0x00CD;
 const STATIC_CONTEXT_SUBMENU: u64 = 0x00CE;
+const STATIC_PANEL_TABS_STRIP: u64 = 0x00CF;
+const STATIC_PANEL_ADD_BUTTON: u64 = 0x00D0;
+const STATIC_PANEL_ADD_MENU: u64 = 0x00D1;
+const STATIC_PANEL_CLOSE_BASE: u64 = 0x00D2; // 0x00D2..=0x00D6 (5 面板关闭按钮)
+const STATIC_PANEL_ADD_ITEM_BASE: u64 = 0x00D7; // 0x00D7..=0x00DB (5 面板加号菜单项)
 
 /// 右侧停靠默认抽屉宽度（逻辑像素）。
 pub const DEVTOOLS_DEFAULT_RIGHT_WIDTH: f32 = 380.0;
@@ -628,6 +634,27 @@ pub struct DevToolsLayoutSnapshot {
     pub show_hit_regions: bool,
     /// 是否显示几何体检违规红框叠层。
     pub show_health_overlay: bool,
+    /// 顶部标签栏当前已打开的面板列表（按展示顺序，至少保留 1 项；遵循 ADR-0062 零磁盘 I/O）。
+    pub open_panels: Vec<DevToolsPanel>,
+    /// 当前激活的顶层面板。
+    pub active_panel: DevToolsPanel,
+}
+
+impl Default for DevToolsLayoutSnapshot {
+    fn default() -> Self {
+        Self {
+            dock_side: DevToolsDockSide::Right,
+            panel_size: DEVTOOLS_DEFAULT_RIGHT_WIDTH,
+            split_ratio: DEVTOOLS_DEFAULT_SPLIT_RATIO,
+            active_tab: DevToolsTab::StylesAndLayout,
+            show_box_model: true,
+            show_layout_bounds: false,
+            show_hit_regions: false,
+            show_health_overlay: true,
+            open_panels: DevToolsPanel::ALL.to_vec(),
+            active_panel: DevToolsPanel::Elements,
+        }
+    }
 }
 
 /// 可强制覆写的四种元素交互伪状态。
@@ -1011,6 +1038,43 @@ impl DevToolsPanel {
             Self::Performance => strings.panel_performance,
             Self::Frame => strings.panel_frame,
             Self::Vram => strings.panel_vram,
+        }
+    }
+
+    /// 返回该面板在 [`Self::ALL`] 中的规范下标（`0..5`）。
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Elements => 0,
+            Self::Console => 1,
+            Self::Performance => 2,
+            Self::Frame => 3,
+            Self::Vram => 4,
+        }
+    }
+
+    /// 按 [`Self::ALL`] 规范下标反查顶层面板。
+    #[must_use]
+    pub const fn from_index(index: usize) -> Option<Self> {
+        match index {
+            0 => Some(Self::Elements),
+            1 => Some(Self::Console),
+            2 => Some(Self::Performance),
+            3 => Some(Self::Frame),
+            4 => Some(Self::Vram),
+            _ => None,
+        }
+    }
+
+    /// 返回该面板对应的单色 Fluent 图标（用于顶部 Tab 栏与 `+` 面板勾选菜单，遵循 ADR-0078）。
+    #[must_use]
+    pub const fn icon(self) -> unbound_widgets::FluentIcon {
+        match self {
+            Self::Elements => unbound_widgets::FluentIcon::Code,
+            Self::Console => unbound_widgets::FluentIcon::Terminal,
+            Self::Performance => unbound_widgets::FluentIcon::Pulse,
+            Self::Frame => unbound_widgets::FluentIcon::Layers,
+            Self::Vram => unbound_widgets::FluentIcon::GpuChip,
         }
     }
 }
@@ -2073,8 +2137,18 @@ pub enum DevToolsHitTarget {
         /// 二级子菜单条目逻辑下标。
         child_index: usize,
     },
-    /// 顶部工具栏顶层面板 Tab（`Elements` / `Performance`）。
+    /// 顶部工具栏顶层面板 Tab 容器（仅用于焦点作用域与 A11y `TabList`，不发兜底热区）。
+    PanelTabsStrip,
+    /// 顶部工具栏顶层面板 Tab（`Elements` / `Console` / `Performance` / `Frame` / `VRAM`）。
     PanelTab(DevToolsPanel),
+    /// 顶部工具栏单个顶层面板 Tab 关闭按钮（`×`）。
+    PanelTabClose(DevToolsPanel),
+    /// 顶部工具栏末位 `+` 面板管理菜单触发按钮。
+    PanelAddButton,
+    /// 顶部工具栏 `+` 面板勾选菜单背景容器。
+    PanelAddMenu,
+    /// 顶部工具栏 `+` 面板勾选菜单条目。
+    PanelAddMenuItem(DevToolsPanel),
     /// Performance 面板二级子视图 Tab（`Timeline` / `Memory & VRAM` / `Frame Capture`）。
     PerfSubViewTab(PerformanceSubView),
     /// Performance 工具条录制启停按钮（`Record` / `Stop`）。
@@ -2580,6 +2654,12 @@ pub const fn devtools_context_submenu_item_key(parent_index: usize, child_index:
     DEVTOOLS_KEY_BASE | KIND_CONTEXT_SUBMENU_ITEM | (packed & DEVTOOLS_KEY_PAYLOAD_MASK)
 }
 
+/// 构造顶部工具栏顶层面板 Tab 容器键（供 `Tabs` 焦点作用域与 `TabList` A11y 复用）。
+#[must_use]
+pub const fn devtools_panel_tabs_strip_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_PANEL_TABS_STRIP
+}
+
 /// 构造顶部工具栏顶层面板 Tab 热区键。
 #[must_use]
 pub const fn devtools_panel_tab_key(panel: DevToolsPanel) -> u64 {
@@ -2591,6 +2671,30 @@ pub const fn devtools_panel_tab_key(panel: DevToolsPanel) -> u64 {
         DevToolsPanel::Vram => STATIC_PANEL_VRAM,
     };
     DEVTOOLS_KEY_BASE | KIND_STATIC | code
+}
+
+/// 构造顶部工具栏单个顶层面板 Tab 关闭按钮（`×`）热区键。
+#[must_use]
+pub const fn devtools_panel_tab_close_key(panel: DevToolsPanel) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | (STATIC_PANEL_CLOSE_BASE + panel.index() as u64)
+}
+
+/// 构造顶部工具栏末位 `+` 面板勾选菜单触发按钮热区键。
+#[must_use]
+pub const fn devtools_panel_add_button_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_PANEL_ADD_BUTTON
+}
+
+/// 构造顶部工具栏 `+` 面板勾选菜单背景热区键。
+#[must_use]
+pub const fn devtools_panel_add_menu_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_PANEL_ADD_MENU
+}
+
+/// 构造顶部工具栏 `+` 面板勾选菜单单个条目热区键。
+#[must_use]
+pub const fn devtools_panel_add_menu_item_key(panel: DevToolsPanel) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | (STATIC_PANEL_ADD_ITEM_BASE + panel.index() as u64)
 }
 
 /// 构造 Console 清空按钮热区键。
@@ -3330,7 +3434,12 @@ pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
             parent_index,
             child_index,
         } => devtools_context_submenu_item_key(parent_index, child_index),
+        DevToolsHitTarget::PanelTabsStrip => devtools_panel_tabs_strip_key(),
         DevToolsHitTarget::PanelTab(panel) => devtools_panel_tab_key(panel),
+        DevToolsHitTarget::PanelTabClose(panel) => devtools_panel_tab_close_key(panel),
+        DevToolsHitTarget::PanelAddButton => devtools_panel_add_button_key(),
+        DevToolsHitTarget::PanelAddMenu => devtools_panel_add_menu_key(),
+        DevToolsHitTarget::PanelAddMenuItem(panel) => devtools_panel_add_menu_item_key(panel),
         DevToolsHitTarget::PerfSubViewTab(view) => devtools_perf_subview_key(view),
         DevToolsHitTarget::PerfRecordButton => devtools_perf_record_key(),
         DevToolsHitTarget::PerfCaptureFrameButton => devtools_perf_capture_frame_key(),
@@ -3683,6 +3792,21 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
             STATIC_FRAME_HDR_GAMMA_DEC => Some(DevToolsHitTarget::FrameTexHdrGammaDec),
             STATIC_FRAME_HDR_GAMMA_INC => Some(DevToolsHitTarget::FrameTexHdrGammaInc),
             STATIC_CONTEXT_SUBMENU => Some(DevToolsHitTarget::ContextSubmenu),
+            STATIC_PANEL_TABS_STRIP => Some(DevToolsHitTarget::PanelTabsStrip),
+            STATIC_PANEL_ADD_BUTTON => Some(DevToolsHitTarget::PanelAddButton),
+            STATIC_PANEL_ADD_MENU => Some(DevToolsHitTarget::PanelAddMenu),
+            p if p >= STATIC_PANEL_CLOSE_BASE && p < STATIC_PANEL_CLOSE_BASE + 5 => {
+                match DevToolsPanel::from_index((p - STATIC_PANEL_CLOSE_BASE) as usize) {
+                    Some(panel) => Some(DevToolsHitTarget::PanelTabClose(panel)),
+                    None => None,
+                }
+            }
+            p if p >= STATIC_PANEL_ADD_ITEM_BASE && p < STATIC_PANEL_ADD_ITEM_BASE + 5 => {
+                match DevToolsPanel::from_index((p - STATIC_PANEL_ADD_ITEM_BASE) as usize) {
+                    Some(panel) => Some(DevToolsHitTarget::PanelAddMenuItem(panel)),
+                    None => None,
+                }
+            }
             p if p >= STATIC_FRAME_CH_BASE && p < STATIC_FRAME_CH_BASE + 7 => {
                 let idx = (p - STATIC_FRAME_CH_BASE) as usize;
                 match VramChannelFilter::from_index(idx) {
@@ -4142,8 +4266,16 @@ pub enum DevToolsAction {
     JumpToViolation(u64),
     /// 按逻辑像素增量调整抽屉宽度（Right/Left）或高度（Bottom）。
     ResizeDelta(f32),
-    /// 切换顶层面板（`Elements` / `Performance`）。
+    /// 切换顶层面板（`Elements` / `Console` / `Performance` / `Frame` / `VRAM`）。
     SelectPanel(DevToolsPanel),
+    /// 关闭顶部标签栏中的单个面板（至少保留 1 个可见面板；关闭激活项时自动切换至相邻存活项）。
+    ClosePanel(DevToolsPanel),
+    /// 展开或收起顶栏末位 `+` 面板勾选菜单。
+    TogglePanelAddMenu,
+    /// 显式关闭顶栏末位 `+` 面板勾选菜单。
+    ClosePanelAddMenu,
+    /// 在 `+` 面板勾选菜单中切换某面板的可见性（未打开则打开并激活；已打开且总数 > 1 则关闭）。
+    TogglePanelVisible(DevToolsPanel),
     /// 切换 Performance 二级子视图（`Timeline` / `MemoryVram` / `FrameCapture`）。
     SelectPerfSubView(PerformanceSubView),
     /// 启动或停止 Performance 录制会话。
@@ -4988,8 +5120,14 @@ pub struct DevToolsState {
     pub panel_size: f32,
     /// Elements 树区与详情区分割比例（`0.2..=0.8`）。
     pub split_ratio: f32,
-    /// 当前激活的顶层面板（`Elements` / `Performance`）。
+    /// 当前激活的顶层面板（`Elements` / `Console` / `Performance` / `Frame` / `VRAM`）。
     pub active_panel: DevToolsPanel,
+    /// 顶部标签栏当前可见的已打开面板列表（至少保留 1 项）。
+    pub open_panels: Vec<DevToolsPanel>,
+    /// 顶部面板 `Tabs` 组件状态（维护水平溢出 `scroll_x` 与指示器，严守 ADR-0071 静止零空转）。
+    pub panel_tabs_state: unbound_widgets::TabsState,
+    /// 工具栏末位 `+` 面板勾选菜单是否展开。
+    pub panel_add_menu_open: bool,
     /// 当前激活的 Performance 二级子视图（`Timeline` / `MemoryVram` / `FrameCapture`）。
     pub active_perf_view: PerformanceSubView,
     /// Frame Capture 子视图中当前选中的 Pass 下标（用于按 Pass 筛选图元列表）。
@@ -5146,6 +5284,9 @@ impl DevToolsState {
             panel_size: DEVTOOLS_DEFAULT_RIGHT_WIDTH,
             split_ratio: DEVTOOLS_DEFAULT_SPLIT_RATIO,
             active_panel: DevToolsPanel::Elements,
+            open_panels: DevToolsPanel::ALL.to_vec(),
+            panel_tabs_state: unbound_widgets::TabsState::new(0),
+            panel_add_menu_open: false,
             active_perf_view: PerformanceSubView::Timeline,
             selected_capture_pass: None,
             selected_capture_primitive: None,
@@ -5215,6 +5356,99 @@ impl DevToolsState {
         }
     }
 
+    /// 归一化并返回顶部标签栏当前可见面板列表（去重且至少保留 1 项）。
+    #[must_use]
+    pub fn normalized_open_panels(&self) -> Vec<DevToolsPanel> {
+        let mut out = Vec::with_capacity(self.open_panels.len().max(1));
+        for &panel in &self.open_panels {
+            if !out.contains(&panel) {
+                out.push(panel);
+            }
+        }
+        if out.is_empty() {
+            out.push(self.active_panel);
+        }
+        out
+    }
+
+    /// 返回当前激活面板在 [`Self::normalized_open_panels`] 中的 0-based 下标。
+    #[must_use]
+    pub fn active_panel_tab_index(&self) -> usize {
+        let panels = self.normalized_open_panels();
+        panels
+            .iter()
+            .position(|&p| p == self.active_panel)
+            .unwrap_or(0)
+    }
+
+    /// 确保指定顶层面板位于 `open_panels` 中（按 [`DevToolsPanel::ALL`] 规范顺序插入）。
+    pub fn ensure_panel_open(&mut self, panel: DevToolsPanel) {
+        if self.open_panels.is_empty() {
+            self.open_panels.push(panel);
+            return;
+        }
+        if self.open_panels.contains(&panel) {
+            return;
+        }
+        let target_ord = panel.index();
+        let insert_pos = self
+            .open_panels
+            .iter()
+            .position(|p| p.index() > target_ord)
+            .unwrap_or(self.open_panels.len());
+        self.open_panels.insert(insert_pos, panel);
+    }
+
+    /// 将 `panel_tabs_state` 同步至当前激活面板下标（保持非空转静息态）。
+    pub fn sync_panel_tabs_state(&mut self) {
+        let idx = self.active_panel_tab_index();
+        let scroll_x = self.panel_tabs_state.scroll_x;
+        self.panel_tabs_state = unbound_widgets::TabsState::new(idx);
+        self.panel_tabs_state.scroll_x = scroll_x;
+    }
+
+    /// 关闭单个可见顶层面板；当仅剩 1 个面板时拒绝关闭并返回 `false`。
+    ///
+    /// 若关闭的是当前激活面板，自动切换至相邻存活面板（优先右侧同索引，否则左侧）。
+    pub fn close_panel(&mut self, panel: DevToolsPanel) -> bool {
+        let panels = self.normalized_open_panels();
+        if panels.len() <= 1 {
+            self.open_panels = panels;
+            return false;
+        }
+        let Some(pos) = panels.iter().position(|&p| p == panel) else {
+            self.open_panels = panels;
+            return false;
+        };
+        self.open_panels = panels;
+        self.open_panels.remove(pos);
+        if self.active_panel == panel {
+            let next_idx = pos.min(self.open_panels.len().saturating_sub(1));
+            let next_panel = self.open_panels[next_idx];
+            self.snap_all_tree_animations();
+            self.active_panel = next_panel;
+            self.search_focused = false;
+            self.style_filter_focused = false;
+            self.console_search_focused = false;
+            self.clear_text_selection();
+            self.frame.search_focused = false;
+            self.frame.history_dropdown_open = false;
+            self.frame.texture.channel_dropdown_open = false;
+            let keep_pick = (next_panel == DevToolsPanel::Elements
+                && self.pick_mode == DevToolsPickMode::Element)
+                || (next_panel == DevToolsPanel::Frame
+                    && self.pick_mode == DevToolsPickMode::Pixel);
+            if !keep_pick {
+                self.pick_mode = DevToolsPickMode::Off;
+            }
+        }
+        self.dock_menu_open = false;
+        self.target_menu_open = false;
+        self.panel_add_menu_open = false;
+        self.sync_panel_tabs_state();
+        true
+    }
+
     /// 导出可持久化的布局与诊断叠层快照。
     #[must_use]
     pub fn layout_snapshot(&self) -> DevToolsLayoutSnapshot {
@@ -5227,6 +5461,8 @@ impl DevToolsState {
             show_layout_bounds: self.show_layout_bounds,
             show_hit_regions: self.show_hit_regions,
             show_health_overlay: self.show_violations,
+            open_panels: self.normalized_open_panels(),
+            active_panel: self.active_panel,
         }
     }
 
@@ -5247,6 +5483,23 @@ impl DevToolsState {
         self.show_layout_bounds = snapshot.show_layout_bounds;
         self.show_hit_regions = snapshot.show_hit_regions;
         self.show_violations = snapshot.show_health_overlay;
+        let mut panels = Vec::with_capacity(snapshot.open_panels.len().max(1));
+        for &panel in &snapshot.open_panels {
+            if !panels.contains(&panel) {
+                panels.push(panel);
+            }
+        }
+        if panels.is_empty() {
+            panels = DevToolsPanel::ALL.to_vec();
+        }
+        self.open_panels = panels;
+        self.active_panel = if self.open_panels.contains(&snapshot.active_panel) {
+            snapshot.active_panel
+        } else {
+            self.open_panels[0]
+        };
+        self.panel_add_menu_open = false;
+        self.sync_panel_tabs_state();
     }
 
     /// 返回是否启用了几何体检违规叠层（与 `show_violations` 语义等价）。
@@ -6182,11 +6435,13 @@ impl DevToolsState {
                 }
                 self.dock_menu_open = false;
                 self.target_menu_open = false;
+                self.panel_add_menu_open = false;
             }
             DevToolsAction::ToggleDockMenu => {
                 self.dock_menu_open = !self.dock_menu_open;
                 if self.dock_menu_open {
                     self.target_menu_open = false;
+                    self.panel_add_menu_open = false;
                     self.close_context_menu();
                     self.vram.category_dropdown_open = false;
                     self.vram.sort_dropdown_open = false;
@@ -6197,6 +6452,7 @@ impl DevToolsState {
                 self.target_menu_open = !self.target_menu_open;
                 if self.target_menu_open {
                     self.dock_menu_open = false;
+                    self.panel_add_menu_open = false;
                     self.close_context_menu();
                     self.vram.category_dropdown_open = false;
                     self.vram.sort_dropdown_open = false;
@@ -6206,6 +6462,7 @@ impl DevToolsState {
             DevToolsAction::SelectTargetWindow(window_id) => {
                 self.selected_target_window = Some(window_id);
                 self.target_menu_open = false;
+                self.panel_add_menu_open = false;
                 self.selected_key = None;
                 self.hovered_tree_key = None;
                 self.hovered_key = None;
@@ -6225,6 +6482,7 @@ impl DevToolsState {
             }
             DevToolsAction::Close => {
                 self.open = false;
+                self.panel_add_menu_open = false;
                 self.pick_mode = DevToolsPickMode::Off;
                 self.search_focused = false;
                 self.style_filter_focused = false;
@@ -6331,9 +6589,11 @@ impl DevToolsState {
                 if self.active_panel != panel {
                     self.snap_all_tree_animations();
                 }
+                self.ensure_panel_open(panel);
                 self.active_panel = panel;
                 self.dock_menu_open = false;
                 self.target_menu_open = false;
+                self.panel_add_menu_open = false;
                 self.search_focused = false;
                 self.style_filter_focused = false;
                 self.console_search_focused = false;
@@ -6347,16 +6607,66 @@ impl DevToolsState {
                 if !keep_pick {
                     self.pick_mode = DevToolsPickMode::Off;
                 }
+                self.sync_panel_tabs_state();
+            }
+            DevToolsAction::ClosePanel(panel) => {
+                let _ = self.close_panel(panel);
+            }
+            DevToolsAction::TogglePanelAddMenu => {
+                self.panel_add_menu_open = !self.panel_add_menu_open;
+                if self.panel_add_menu_open {
+                    self.dock_menu_open = false;
+                    self.target_menu_open = false;
+                    self.close_context_menu();
+                    self.vram.category_dropdown_open = false;
+                    self.vram.sort_dropdown_open = false;
+                    self.vram.channel_dropdown_open = false;
+                    self.frame.history_dropdown_open = false;
+                    self.frame.texture.channel_dropdown_open = false;
+                }
+            }
+            DevToolsAction::ClosePanelAddMenu => {
+                self.panel_add_menu_open = false;
+            }
+            DevToolsAction::TogglePanelVisible(panel) => {
+                let panels = self.normalized_open_panels();
+                if panels.contains(&panel) {
+                    if panels.len() > 1 {
+                        let _ = self.close_panel(panel);
+                    }
+                    self.panel_add_menu_open = false;
+                } else {
+                    self.open_panels = panels;
+                    self.ensure_panel_open(panel);
+                    if self.active_panel != panel {
+                        self.snap_all_tree_animations();
+                    }
+                    self.active_panel = panel;
+                    self.dock_menu_open = false;
+                    self.target_menu_open = false;
+                    self.panel_add_menu_open = false;
+                    self.search_focused = false;
+                    self.style_filter_focused = false;
+                    self.console_search_focused = false;
+                    self.clear_text_selection();
+                    self.frame.search_focused = false;
+                    self.frame.history_dropdown_open = false;
+                    self.frame.texture.channel_dropdown_open = false;
+                    self.sync_panel_tabs_state();
+                }
             }
             DevToolsAction::SelectPerfSubView(view) => {
                 self.active_perf_view = view;
                 self.perf_scroll_y = 0.0;
             }
             DevToolsAction::TriggerFrameCapture => {
+                self.ensure_panel_open(DevToolsPanel::Frame);
                 self.active_panel = DevToolsPanel::Frame;
                 self.dock_menu_open = false;
                 self.target_menu_open = false;
+                self.panel_add_menu_open = false;
                 self.pick_mode = DevToolsPickMode::Off;
+                self.sync_panel_tabs_state();
             }
             DevToolsAction::TogglePerfRecording | DevToolsAction::RefreshTlsfTopology => {}
             DevToolsAction::SelectCapturedPass(idx) => {
@@ -6371,11 +6681,14 @@ impl DevToolsState {
                 self.selected_capture_primitive = Some(prim_idx);
             }
             DevToolsAction::JumpToElementByKey(node_key) => {
+                self.ensure_panel_open(DevToolsPanel::Elements);
                 self.active_panel = DevToolsPanel::Elements;
                 self.selected_key = Some(node_key);
                 self.pick_mode = DevToolsPickMode::Off;
                 self.dock_menu_open = false;
                 self.target_menu_open = false;
+                self.panel_add_menu_open = false;
+                self.sync_panel_tabs_state();
             }
             DevToolsAction::ClearConsole => {
                 self.console_scroll.set_offset_unclamped(Vec2::ZERO);
@@ -6448,9 +6761,12 @@ impl DevToolsState {
                 focus_category,
                 focus_resource_id,
             } => {
+                self.ensure_panel_open(DevToolsPanel::Vram);
                 self.active_panel = DevToolsPanel::Vram;
                 self.pick_mode = DevToolsPickMode::Off;
                 self.dock_menu_open = false;
+                self.panel_add_menu_open = false;
+                self.sync_panel_tabs_state();
                 self.target_menu_open = false;
                 self.search_focused = false;
                 self.style_filter_focused = false;
@@ -8256,6 +8572,8 @@ mod tests {
             show_layout_bounds: true,
             show_hit_regions: true,
             show_health_overlay: false,
+            open_panels: vec![DevToolsPanel::Elements, DevToolsPanel::Console],
+            active_panel: DevToolsPanel::Console,
         };
         state.apply_layout_snapshot(&snap, viewport);
         assert_eq!(state.layout_snapshot(), snap);

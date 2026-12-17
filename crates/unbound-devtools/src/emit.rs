@@ -34,7 +34,8 @@ use unbound_widgets::scroll::{
 };
 use unbound_widgets::{
     BadgeDesc, ButtonDesc, ControlState, IconDrawCommand, MenuState, PointerPhase,
-    ScrollPersistence, ScrollableArea, TabsDesc, TabsState, TabsTokens, TextEditState,
+    ScrollPersistence, ScrollableArea, TabItem, TabStripAction, TabViewStyle, TabWidthMode,
+    TabsDesc, TabsState, TabsTokens, TextEditState,
     TextInputDesc, TextInputVisual, ToggleButtonDesc, ToggleButtonState, TreeRowBadge,
     TreeRowIcon, TreeRowLabelSpan, TreeRowOptions, TreeRowStatusDot, TreeViewTokens, WidgetOutput, tree_row_label_x_with_scroll,
 };
@@ -48,7 +49,7 @@ use super::vram_emit::{VramPreviewBinding, compute_vram_panel_layout, emit_vram_
 use super::tree_bridge::{build_elements_tree_forest, elements_tree_desc};
 use super::widget_adapter::{
     DevToolsFocusVisualEntry, DevToolsTreeRowSpec, DevToolsWidgetAdapter, FocusPayload,
-    ellipsize_text_line, estimate_headless_text_width, measure_text_line, shape_text_line,
+    estimate_headless_text_width, measure_text_line, shape_text_line,
 };
 use super::{
     BoxModelMetrics, DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DevToolsContextMenuState,
@@ -62,7 +63,9 @@ use super::{
     devtools_dock_toggle_key, devtools_event_filter_key, devtools_event_jump_key,
     devtools_event_row_key, devtools_events_clear_key, devtools_events_pause_key,
     devtools_exploded_view_button_key, devtools_force_state_toggle_key,
-    devtools_forced_pseudo_state_key, devtools_panel_key, devtools_panel_tab_key,
+    devtools_forced_pseudo_state_key, devtools_panel_add_button_key,
+    devtools_panel_add_menu_item_key, devtools_panel_add_menu_key, devtools_panel_key,
+    devtools_panel_tab_close_key, devtools_panel_tab_key, devtools_panel_tabs_strip_key,
     devtools_perf_scroll_key, devtools_pick_button_key, devtools_resize_handle_key,
     devtools_search_box_key, devtools_search_clear_key, devtools_search_next_key,
     devtools_search_prev_key, devtools_selectable_span_key, devtools_splitter_handle_key,
@@ -980,7 +983,7 @@ fn emit_devtools_panel_inner(
 
     // 3. 顶部工具栏（Pick + 顶层 Elements / Performance Tab + 右侧工具图标组 + Close）。
     let mut tooltip_targets: Vec<(u64, Rect, &'static str)> = Vec::new();
-    let (dock_btn_rect, target_btn_rect) = emit_toolbar(
+    let toolbar_anchors = emit_toolbar(
         &layout.toolbar_rect,
         snapshot,
         state,
@@ -1042,27 +1045,14 @@ fn emit_devtools_panel_inner(
                 z_content_text + 6,
             ));
 
-        if state.dock_menu_open {
-            let anchor = Vec2::new(dock_btn_rect.origin.x, dock_btn_rect.max().y + 2.0);
-            emit_dock_dropdown_menu(
-                state,
-                anchor,
-                snapshot.viewport,
-                z_handle + 14,
-                &mut out,
-                &mut emitter,
-            );
-        } else if state.target_menu_open && !state.target_windows.is_empty() {
-            let anchor = Vec2::new(target_btn_rect.origin.x, target_btn_rect.max().y + 2.0);
-            emit_target_window_dropdown_menu(
-                state,
-                anchor,
-                snapshot.viewport,
-                z_handle + 14,
-                &mut out,
-                &mut emitter,
-            );
-        }
+        emit_toolbar_active_dropdown(
+            state,
+            toolbar_anchors,
+            snapshot.viewport,
+            z_handle + 14,
+            &mut out,
+            &mut emitter,
+        );
 
         let (
             context_menu_rect,
@@ -1083,6 +1073,7 @@ fn emit_devtools_panel_inner(
 
         if !state.dock_menu_open
             && !state.target_menu_open
+            && !state.panel_add_menu_open
             && !state.context_menu.open
             && let Some(hovered_key) = state.hovered_key
             && let Some(&(_, anchor_rect, label)) =
@@ -1140,8 +1131,7 @@ fn emit_devtools_panel_inner(
     if state.active_panel == DevToolsPanel::Vram {
         return emit_vram_panel(
             &layout,
-            dock_btn_rect,
-            target_btn_rect,
+            toolbar_anchors,
             snapshot,
             state,
             z_bg,
@@ -1202,27 +1192,14 @@ fn emit_devtools_panel_inner(
                 z_content_text + 6,
             ));
 
-        if state.dock_menu_open {
-            let anchor = Vec2::new(dock_btn_rect.origin.x, dock_btn_rect.max().y + 2.0);
-            emit_dock_dropdown_menu(
-                state,
-                anchor,
-                snapshot.viewport,
-                z_handle + 14,
-                &mut out,
-                &mut emitter,
-            );
-        } else if state.target_menu_open && !state.target_windows.is_empty() {
-            let anchor = Vec2::new(target_btn_rect.origin.x, target_btn_rect.max().y + 2.0);
-            emit_target_window_dropdown_menu(
-                state,
-                anchor,
-                snapshot.viewport,
-                z_handle + 14,
-                &mut out,
-                &mut emitter,
-            );
-        }
+        emit_toolbar_active_dropdown(
+            state,
+            toolbar_anchors,
+            snapshot.viewport,
+            z_handle + 14,
+            &mut out,
+            &mut emitter,
+        );
 
         let (
             context_menu_rect,
@@ -1253,6 +1230,7 @@ fn emit_devtools_panel_inner(
 
         if !state.dock_menu_open
             && !state.target_menu_open
+            && !state.panel_add_menu_open
             && !state.context_menu.open
             && !state.shortcuts_overlay_open
             && let Some(hovered_key) = state.hovered_key
@@ -1413,28 +1391,15 @@ fn emit_devtools_panel_inner(
         &mut emitter,
     );
 
-    // 12. 工具栏停靠模式下拉菜单与多窗口目标选择器下拉菜单（z_handle + 14）。
-    if state.dock_menu_open {
-        let anchor = Vec2::new(dock_btn_rect.origin.x, dock_btn_rect.max().y + 2.0);
-        emit_dock_dropdown_menu(
-            state,
-            anchor,
-            snapshot.viewport,
-            z_handle + 14,
-            &mut out,
-            &mut emitter,
-        );
-    } else if state.target_menu_open && !state.target_windows.is_empty() {
-        let anchor = Vec2::new(target_btn_rect.origin.x, target_btn_rect.max().y + 2.0);
-        emit_target_window_dropdown_menu(
-            state,
-            anchor,
-            snapshot.viewport,
-            z_handle + 14,
-            &mut out,
-            &mut emitter,
-        );
-    }
+    // 12. 工具栏停靠模式、多窗口目标选择器与 `+` 面板勾选下拉菜单（z_handle + 14）。
+    emit_toolbar_active_dropdown(
+        state,
+        toolbar_anchors,
+        snapshot.viewport,
+        z_handle + 14,
+        &mut out,
+        &mut emitter,
+    );
 
     // 13. DevTools 独立右键菜单（位于 DEBUG_LAYER 顶层 z_handle + 24，自动做视口边界夹紧）。
     let (
@@ -1467,6 +1432,7 @@ fn emit_devtools_panel_inner(
     // 14. 轻量 Fluent 2 浮动 Tooltip（仅在无下拉/右键菜单展开且悬停顶栏或搜索栏图标按钮时显示）。
     if !state.dock_menu_open
         && !state.target_menu_open
+        && !state.panel_add_menu_open
         && !state.context_menu.open
         && !state.shortcuts_overlay_open
         && let Some(hovered_key) = state.hovered_key
@@ -3056,8 +3022,120 @@ fn emit_toolbar_icon_button(
 
 /// 发射 Fluent 2 风格顶部工具栏（左侧 Pick + 顶层面板 Tab，右侧 Subtle 工具图标组 + Close）。
 ///
-/// 返回 `(dock_btn_rect, target_btn_rect)` 供后续在顶层定位下拉菜单。
-/// 供 `frame_emit.rs` 等独立面板复用的统一 5-Tab 顶部工具栏发射入口。
+/// 顶栏下拉菜单锚点集合（停靠菜单、目标窗口菜单、末位 `+` 面板菜单及 Tab 栏区域）。
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub(super) struct ToolbarEmitAnchors {
+    pub dock_btn_rect: Rect,
+    pub target_btn_rect: Rect,
+    pub add_tab_btn_rect: Rect,
+    pub panel_tabs_rect: Rect,
+}
+
+/// 依据顶部工具栏几何与当前 `DevToolsState` 估算顶部面板 `Tabs` 可用区域矩形（供水平滚轮单源复用）。
+#[must_use]
+pub fn estimate_panel_tabs_rect(toolbar_rect: Rect, state: &DevToolsState) -> Rect {
+    if toolbar_rect.size.x <= 2.0 || toolbar_rect.size.y <= 2.0 {
+        return Rect::ZERO;
+    }
+    let ultra_narrow = toolbar_rect.size.x < 280.0;
+    let pad_x = if ultra_narrow { 3.0 } else { 6.0 };
+    let gap = if ultra_narrow { 2.0 } else { 3.0 };
+    let icon_btn_w = if ultra_narrow { 20.0 } else { 26.0 };
+    let mut right_cursor = toolbar_rect.max().x - pad_x;
+    // 1. Close
+    right_cursor = (right_cursor - icon_btn_w).max(toolbar_rect.origin.x) - gap;
+    // 2. Dock
+    let dock_w = if ultra_narrow { 22.0 } else { 34.0 };
+    right_cursor = (right_cursor - dock_w).max(toolbar_rect.origin.x) - gap;
+    // 3. Target Window
+    if state.target_windows.len() > 1 || state.dock == DevToolsDockSide::Undocked {
+        let target_w = if toolbar_rect.size.x >= 480.0 {
+            96.0
+        } else if ultra_narrow {
+            22.0
+        } else {
+            32.0
+        };
+        right_cursor = (right_cursor - target_w).max(toolbar_rect.origin.x) - gap;
+    }
+    // 4. Elements-only Health + BoxModel + divider
+    if state.active_panel == DevToolsPanel::Elements {
+        let div_margin = if ultra_narrow { 2.0 } else { 3.0 };
+        right_cursor = (right_cursor - div_margin * 2.0 - 1.0 - icon_btn_w * 2.0 - gap * 2.0)
+            .max(toolbar_rect.origin.x);
+    }
+    let left_limit = right_cursor.max(toolbar_rect.origin.x + pad_x);
+    let sep_pad = if ultra_narrow { 2.0 } else { 4.0 };
+    let mut cur_x = toolbar_rect.origin.x + pad_x + icon_btn_w + gap + icon_btn_w;
+    if cur_x + sep_pad * 2.0 + 1.0 < left_limit {
+        cur_x += sep_pad * 2.0 + 1.0;
+    }
+    Rect::new(
+        cur_x,
+        toolbar_rect.origin.y + 1.0,
+        (left_limit - cur_x).max(0.0),
+        (toolbar_rect.size.y - 2.0).max(0.0),
+    )
+}
+
+/// 构建 DevTools 顶部面板栏的原生 [`TabsDesc`]（供渲染与水平滚轮溢出计算共享同一真源）。
+#[must_use]
+pub fn build_panel_tabs_desc(
+    tabs_rect: Rect,
+    toolbar_width: f32,
+    state: &DevToolsState,
+    unread_error_count: u32,
+    unread_warn_count: u32,
+) -> (TabsDesc, Vec<DevToolsPanel>) {
+    let strings = DevToolsStrings::for_locale(state.locale);
+    let panels = state.normalized_open_panels();
+    let closable = panels.len() > 1;
+    let ultra_narrow = toolbar_width < 280.0;
+    let min_width = if ultra_narrow { 56.0 } else { 72.0 };
+    let show_icons = toolbar_width >= 440.0;
+    let console_badge_count = if unread_error_count > 0 {
+        unread_error_count
+    } else {
+        unread_warn_count
+    };
+    let badge_token = if unread_error_count > 0 {
+        Token::ERROR
+    } else {
+        Token::WARNING
+    };
+    let items: Vec<TabItem> = panels
+        .iter()
+        .copied()
+        .map(|panel| {
+            let mut item = TabItem::new(
+                devtools_panel_tab_key(panel),
+                panel.localized_label(strings),
+            );
+            if !closable {
+                item = item.fixed();
+            }
+            if show_icons {
+                item = item.with_icon(panel.icon());
+            }
+            if panel == DevToolsPanel::Console && console_badge_count > 0 && show_icons && ultra_narrow {
+                item = item.with_icon_badge(Some((FluentIcon::Dot, Some(badge_token))));
+            }
+            item
+        })
+        .collect();
+    let mut desc = TabsDesc::new(tabs_rect, &[])
+        .with_items(items)
+        .with_style(TabViewStyle::Standard)
+        .with_width_mode(TabWidthMode::Adaptive {
+            min_width,
+            max_width: 144.0,
+        })
+        .with_addable(true);
+    desc.closable = closable;
+    (desc, panels)
+}
+
+/// 供 `frame_emit.rs` 等独立面板复用的统一顶部工具栏发射入口。
 #[expect(clippy::too_many_arguments)]
 pub(super) fn emit_top_panel_toolbar(
     toolbar_rect: Rect,
@@ -3068,7 +3146,7 @@ pub(super) fn emit_top_panel_toolbar(
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_, '_>,
     tooltip_targets: &mut Vec<(u64, Rect, &'static str)>,
-) -> (Rect, Rect) {
+) -> ToolbarEmitAnchors {
     emit_toolbar(
         &toolbar_rect,
         snapshot,
@@ -3091,9 +3169,9 @@ fn emit_toolbar(
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_, '_>,
     tooltip_targets: &mut Vec<(u64, Rect, &'static str)>,
-) -> (Rect, Rect) {
+) -> ToolbarEmitAnchors {
     if toolbar_rect.size.x <= 2.0 || toolbar_rect.size.y <= 2.0 {
-        return (Rect::ZERO, Rect::ZERO);
+        return ToolbarEmitAnchors::default();
     }
 
     // 顶栏底板（SURFACE_RAISED）与底边 1px 分隔线。
@@ -3418,13 +3496,15 @@ fn emit_toolbar(
         cur_x += sep_pad * 2.0 + 1.0;
     }
 
-    // 3. 原生组件化顶层面板 Tab（经由 DevToolsWidgetAdapter + Button/Badge/Tabs 发射，
-    //    真实 TextCtx 测宽并为 Console 未读角标预留独立间距，彻底杜绝遮挡「台」字）。
-    let show_tab_icons = toolbar_rect.size.x >= 440.0;
-    let tab_gap = 2.0;
+    // 3. 原生组件化顶层面板 Tab 栏（经由 DevToolsWidgetAdapter::emit_panel_tabs 复用 tabs.rs：
+    //    TabViewStyle::Standard + Adaptive 自适应宽度 + 36px 零膨胀 + 末位 `+` 菜单 + 水平溢出滚轮）。
     let avail_tabs = (left_limit - cur_x).max(0.0);
-    let tab_count = DevToolsPanel::ALL.len();
-
+    let panel_tabs_rect = Rect::new(
+        cur_x,
+        toolbar_rect.origin.y + 1.0,
+        avail_tabs,
+        (toolbar_rect.size.y - 2.0).max(0.0),
+    );
     let unread_err = snapshot.console_stats.unread_error_count;
     let unread_warn = snapshot.console_stats.unread_warn_count;
     let console_badge_count = if unread_err > 0 {
@@ -3446,229 +3526,280 @@ fn emit_toolbar(
     } else {
         0.0
     };
-    let console_badge_gap = 6.0;
 
-    let desired_widths: Vec<f32> = DevToolsPanel::ALL
-        .iter()
-        .map(|panel| {
-            let label = panel.localized_label(strings);
-            let font_size = if show_tab_icons { 11.5 } else { 11.0 };
-            let text_w = emitter.measure_width(label, font_size, 600);
-            let badge_extra = if *panel == DevToolsPanel::Console && console_badge_w > 0.0 {
-                console_badge_w + console_badge_gap
+    let (mut tabs_desc, open_panels) = build_panel_tabs_desc(
+        panel_tabs_rect,
+        toolbar_rect.size.x,
+        state,
+        unread_err,
+        unread_warn,
+    );
+    let mut tabs_state = state.panel_tabs_state.clone();
+    tabs_state.active = state.active_panel_tab_index();
+    tabs_state.scroll_x = tabs_state.scroll_x.clamp(0.0, tabs_desc.max_scroll());
+    if !open_panels.is_empty() {
+        let raw_r = tabs_desc.raw_tab_rect(tabs_state.active, tabs_state.scroll_x);
+        let strip_left = tabs_desc.rect.origin.x;
+        let strip_right = strip_left + tabs_desc.strip_width();
+        if raw_r.max().x > strip_right {
+            tabs_state.scroll_x = (tabs_state.scroll_x + (raw_r.max().x - strip_right))
+                .clamp(0.0, tabs_desc.max_scroll());
+        } else if raw_r.origin.x < strip_left {
+            tabs_state.scroll_x = (tabs_state.scroll_x - (strip_left - raw_r.origin.x))
+                .clamp(0.0, tabs_desc.max_scroll());
+        }
+    }
+    tabs_state.snap(&tabs_desc);
+
+    // 极窄宽下若 Console 带未读角标且具备前置图标，退化为 TabItem::with_icon_badge 图标角标。
+    let mut console_uses_icon_badge = false;
+    if console_badge_count > 0
+        && let Some(console_idx) = open_panels.iter().position(|&p| p == DevToolsPanel::Console)
+    {
+        let tab_r = tabs_desc.tab_rect(console_idx, tabs_state.scroll_x);
+        let right_edge = tabs_desc
+            .close_rect(console_idx, tabs_state.scroll_x)
+            .map_or(tab_r.max().x - 4.0, |cr| cr.origin.x - 3.0);
+        let fits_pill = console_badge_w > 0.0
+            && tab_r.width() >= 72.0
+            && (right_edge - tab_r.origin.x) >= console_badge_w + 26.0;
+        if !fits_pill && tabs_desc.items[console_idx].icon.is_some() {
+            let badge_token = if unread_err > 0 {
+                Token::ERROR
             } else {
-                0.0
+                Token::WARNING
             };
-            if show_tab_icons {
-                (text_w + 38.0 + badge_extra).clamp(64.0, 160.0)
-            } else {
-                (text_w + 16.0 + badge_extra).clamp(40.0, 118.0)
-            }
-        })
-        .collect();
-    let total_desired: f32 =
-        desired_widths.iter().sum::<f32>() + tab_gap * (tab_count.saturating_sub(1)) as f32;
-    let uniform_cap = if tab_count > 0 {
-        ((avail_tabs - tab_gap * (tab_count.saturating_sub(1)) as f32) / tab_count as f32).max(20.0)
-    } else {
-        0.0
-    };
-
-    for (idx, panel) in DevToolsPanel::ALL.iter().copied().enumerate() {
-        let label = panel.localized_label(strings);
-        let desired_w = desired_widths[idx];
-        let tab_w = if total_desired > avail_tabs {
-            desired_w.min(uniform_cap)
-        } else {
-            desired_w
+            tabs_desc.items[console_idx].icon_badge =
+                Some((FluentIcon::Dot, Some(badge_token)));
+            console_uses_icon_badge = true;
         }
-        .min((left_limit - cur_x).max(0.0));
-        if tab_w < 16.0 {
-            break;
-        }
-        let tab_key = devtools_panel_tab_key(panel);
-        let tab_rect = Rect::new(
-            cur_x,
-            toolbar_rect.origin.y + 1.0,
-            tab_w,
-            (toolbar_rect.size.y - 2.0).max(0.0),
-        );
-        let active = state.active_panel == panel;
-        let hovered = is_hovered(tab_key);
-
-        // 原生 Subtle Button 提供背景悬停态与 DEBUG_LAYER 点击热区。
-        let tab_btn_desc = ButtonDesc::new(tab_rect, "")
-            .with_variant(ButtonVariant::Subtle)
-            .with_radius(4.0);
-        emit_native_button(
-            out,
-            emitter,
-            tab_key,
-            &tab_btn_desc,
-            ControlState {
-                phase: if hovered && !active {
-                    PointerPhase::Hovered
-                } else {
-                    PointerPhase::Idle
-                },
-                ..ControlState::default()
-            },
-            "",
-            11.5,
-            500,
-            z_bg + 2,
-            None,
-        );
-
-        // 原生 Tabs 激活底边指示器。
-        if active {
-            let strip_desc = TabsDesc::new(tab_rect, &[label]).with_tab_width(tab_w);
-            let mut strip_tokens = TabsTokens::standard();
-            strip_tokens.strip = Token::NONE;
-            strip_tokens.border = Token::NONE;
-            strip_tokens.tab_active = Token::NONE;
-            strip_tokens.tab = Token::NONE;
-            strip_tokens.indicator = Token::PRIMARY;
-            let fp = {
-                let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
-                adapter.emit_tabs_strip(&strip_desc, &TabsState::new(0), strip_tokens, z_bg + 3)
-            };
-            emitter.focus_payload.extend(fp);
-        }
-
-        let text_color = if active || hovered {
-            Token::TEXT_PRIMARY
-        } else {
-            Token::TEXT_SECONDARY
-        };
-        let icon_color = if active {
-            Token::PRIMARY
-        } else if hovered {
-            Token::TEXT_PRIMARY
-        } else {
-            Token::TEXT_SECONDARY
-        };
-        let tab_icon = match panel {
-            DevToolsPanel::Elements => FluentIcon::Code,
-            DevToolsPanel::Console => FluentIcon::Terminal,
-            DevToolsPanel::Performance => FluentIcon::Pulse,
-            DevToolsPanel::Frame => FluentIcon::Layers,
-            DevToolsPanel::Vram => FluentIcon::GpuChip,
-        };
-
-        let has_console_pill =
-            panel == DevToolsPanel::Console && console_badge_w > 0.0 && tab_w >= 54.0;
-        let has_console_dot =
-            panel == DevToolsPanel::Console && console_badge_count > 0 && !has_console_pill;
-        let right_pad = if has_console_pill {
-            console_badge_w + console_badge_gap + 6.0
-        } else if has_console_dot {
-            12.0
-        } else {
-            8.0
-        };
-
-        if show_tab_icons && tab_w >= 54.0 {
-            let icon_rect = Rect::new(
-                tab_rect.origin.x + 8.0,
-                tab_rect.origin.y,
-                14.0,
-                tab_rect.size.y,
-            );
-            let label_x = icon_rect.max().x + 5.0;
-            let label_w = (tab_rect.max().x - right_pad - label_x).max(0.0);
-            let label_rect = Rect::new(label_x, tab_rect.origin.y, label_w, tab_rect.size.y);
-            let rendered_label = ellipsize_text_line(
-                emitter.text_ctx_mut(),
-                label,
-                11.5,
-                if active { 600 } else { 500 },
-                label_w,
-            );
-            push_fluent_icon(out, tab_icon, icon_rect, 14.0, icon_color, z_text);
-            emitter.push_plain(
-                out,
-                &rendered_label,
-                label_rect,
-                11.5,
-                if active { 600 } else { 500 },
-                AlignX::Left,
-                AlignY::Middle,
-                text_color,
-                z_text,
-            );
-        } else {
-            let label_x = tab_rect.origin.x + 4.0;
-            let label_w = (tab_rect.max().x - right_pad - label_x).max(0.0);
-            let label_rect = Rect::new(label_x, tab_rect.origin.y, label_w, tab_rect.size.y);
-            let rendered_label = ellipsize_text_line(
-                emitter.text_ctx_mut(),
-                label,
-                11.0,
-                if active { 600 } else { 500 },
-                label_w,
-            );
-            emitter.push_plain(
-                out,
-                &rendered_label,
-                label_rect,
-                11.0,
-                if active { 600 } else { 500 },
-                if has_console_pill {
-                    AlignX::Left
-                } else {
-                    AlignX::Center
-                },
-                AlignY::Middle,
-                text_color,
-                z_text,
-            );
-        }
-
-        if has_console_pill {
-            let bh = 16.0;
-            let badge_rect = Rect::new(
-                (tab_rect.max().x - console_badge_w - 6.0).max(tab_rect.origin.x),
-                tab_rect.origin.y + (tab_rect.size.y - bh) * 0.5,
-                console_badge_w,
-                bh,
-            );
-            let variant = if unread_err > 0 {
-                BadgeVariant::Error
-            } else {
-                BadgeVariant::Warning
-            };
-            let badge_desc = BadgeDesc::new(badge_rect, &console_badge_text).variant(variant);
-            emit_native_badge(
-                out,
-                emitter,
-                &badge_desc,
-                &console_badge_text,
-                9.5,
-                700,
-                z_text,
-            );
-        } else if has_console_dot {
-            let dot_rect = Rect::new(
-                (tab_rect.max().x - 10.0).max(tab_rect.origin.x),
-                tab_rect.origin.y + 3.0,
-                10.0,
-                10.0,
-            );
-            let variant = if unread_err > 0 {
-                BadgeVariant::Error
-            } else {
-                BadgeVariant::Warning
-            };
-            let badge_desc = BadgeDesc::new(dot_rect, &console_badge_text)
-                .variant(variant)
-                .with_dot();
-            emit_native_badge(out, emitter, &badge_desc, "", 9.0, 600, z_text + 1);
-        }
-        cur_x += tab_w + tab_gap;
     }
 
-    (dock_btn_rect, target_btn_rect)
+    let add_btn_key = devtools_panel_add_button_key();
+    let add_control = ControlState {
+        phase: if state.panel_add_menu_open || is_hovered(add_btn_key) {
+            PointerPhase::Hovered
+        } else {
+            PointerPhase::Idle
+        },
+        ..ControlState::default()
+    };
+    let tabs_fp = if emitter.text_ctx_mut().is_some() {
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        adapter.emit_panel_tabs(
+            devtools_panel_tabs_strip_key(),
+            &tabs_desc,
+            &tabs_state,
+            &open_panels,
+            |idx| {
+                let key = devtools_panel_tab_key(open_panels[idx]);
+                ControlState {
+                    phase: if is_hovered(key) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
+                }
+            },
+            |idx| {
+                let key = devtools_panel_tab_close_key(open_panels[idx]);
+                ControlState {
+                    phase: if is_hovered(key) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
+                }
+            },
+            add_control,
+            z_bg + 2,
+        )
+    } else {
+        let mut adapter = DevToolsWidgetAdapter::new(out, None);
+        adapter.emit_panel_tabs_with_shaper(
+            devtools_panel_tabs_strip_key(),
+            &tabs_desc,
+            &tabs_state,
+            &open_panels,
+            |idx| {
+                let key = devtools_panel_tab_key(open_panels[idx]);
+                ControlState {
+                    phase: if is_hovered(key) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
+                }
+            },
+            |idx| {
+                let key = devtools_panel_tab_close_key(open_panels[idx]);
+                ControlState {
+                    phase: if is_hovered(key) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
+                }
+            },
+            add_control,
+            z_bg + 2,
+            |text, rect, size, weight, ax, ay| emitter.shape_line(text, rect, size, weight, ax, ay),
+        )
+    };
+    emitter.focus_payload.extend(tabs_fp);
+
+    // 注册各标签关闭按钮与末位 `+` 按钮 Tooltip，并提取 `+` 按钮锚点矩形。
+    for (idx, &panel) in open_panels.iter().enumerate() {
+        if let Some(cr) = tabs_desc.close_rect(idx, tabs_state.scroll_x) {
+            tooltip_targets.push((
+                devtools_panel_tab_close_key(panel),
+                cr,
+                strings.tooltip_panel_close,
+            ));
+        }
+    }
+    let add_tab_btn_rect = tabs_desc
+        .trailing_action_rects_scrolled(tabs_state.scroll_x)
+        .into_iter()
+        .find_map(|(action, rect)| matches!(action, TabStripAction::NewTab { .. }).then_some(rect))
+        .unwrap_or(Rect::ZERO);
+    if add_tab_btn_rect.size.x > 0.0 && add_tab_btn_rect.size.y > 0.0 {
+        tooltip_targets.push((add_btn_key, add_tab_btn_rect, strings.tooltip_panel_add));
+    }
+
+    // Console 未读计数角标：常规宽度叠加原生 BadgeDesc 胶囊于 tab_rect 与 close_rect 间隙，
+    // 极窄无图标宽度退化为紧凑圆点角标。
+    if console_badge_count > 0
+        && !console_uses_icon_badge
+        && let Some(console_idx) = open_panels.iter().position(|&p| p == DevToolsPanel::Console)
+    {
+        let tab_r = tabs_desc.tab_rect(console_idx, tabs_state.scroll_x);
+        if tab_r.width() > 0.0 {
+            let variant = if unread_err > 0 {
+                BadgeVariant::Error
+            } else {
+                BadgeVariant::Warning
+            };
+            let right_edge = tabs_desc
+                .close_rect(console_idx, tabs_state.scroll_x)
+                .map_or(tab_r.max().x - 4.0, |cr| cr.origin.x - 3.0);
+            if console_badge_w > 0.0
+                && tab_r.width() >= 72.0
+                && (right_edge - tab_r.origin.x) >= console_badge_w + 26.0
+            {
+                let bh = 16.0;
+                let badge_rect = Rect::new(
+                    (right_edge - console_badge_w).max(tab_r.origin.x),
+                    tab_r.origin.y + (tab_r.size.y - bh) * 0.5,
+                    console_badge_w,
+                    bh,
+                );
+                let badge_desc =
+                    BadgeDesc::new(badge_rect, &console_badge_text).variant(variant);
+                emit_native_badge(
+                    out,
+                    emitter,
+                    &badge_desc,
+                    &console_badge_text,
+                    9.5,
+                    700,
+                    z_text + 1,
+                );
+            } else {
+                let dot_rect = Rect::new(
+                    (right_edge - 8.0).max(tab_r.origin.x),
+                    tab_r.origin.y + 3.0,
+                    10.0,
+                    10.0,
+                );
+                let badge_desc = BadgeDesc::new(dot_rect, &console_badge_text)
+                    .variant(variant)
+                    .with_dot();
+                emit_native_badge(out, emitter, &badge_desc, "", 9.0, 600, z_text + 1);
+            }
+        }
+    }
+
+    ToolbarEmitAnchors {
+        dock_btn_rect,
+        target_btn_rect,
+        add_tab_btn_rect,
+        panel_tabs_rect,
+    }
+}
+
+/// 统一发射当前激活的顶栏下拉菜单（Dock / TargetWindow / `+` PanelAddMenu 互斥）。
+pub(super) fn emit_toolbar_active_dropdown(
+    state: &DevToolsState,
+    anchors: ToolbarEmitAnchors,
+    viewport: Vec2,
+    z_menu: u16,
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
+) {
+    if state.dock_menu_open {
+        let anchor = Vec2::new(
+            anchors.dock_btn_rect.origin.x,
+            anchors.dock_btn_rect.max().y + 2.0,
+        );
+        emit_dock_dropdown_menu(state, anchor, viewport, z_menu, out, emitter);
+    } else if state.target_menu_open && !state.target_windows.is_empty() {
+        let anchor = Vec2::new(
+            anchors.target_btn_rect.origin.x,
+            anchors.target_btn_rect.max().y + 2.0,
+        );
+        emit_target_window_dropdown_menu(state, anchor, viewport, z_menu, out, emitter);
+    } else if state.panel_add_menu_open {
+        let anchor = Vec2::new(
+            anchors.add_tab_btn_rect.origin.x,
+            anchors.add_tab_btn_rect.max().y + 2.0,
+        );
+        emit_panel_add_dropdown_menu(state, anchor, viewport, z_menu, out, emitter);
+    }
+}
+
+/// 发射顶栏末位 `+` 按钮弹出的 5 面板勾选菜单（原生 `MenuDesc`，含图标、勾选态与末项禁取消保护）。
+pub(super) fn emit_panel_add_dropdown_menu(
+    state: &DevToolsState,
+    anchor: Vec2,
+    viewport: Vec2,
+    z_menu: u16,
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
+) {
+    let strings = DevToolsStrings::for_locale(state.locale);
+    let open_panels = state.normalized_open_panels();
+    let only_one_open = open_panels.len() <= 1;
+    let items: Vec<(u64, String, bool, bool, Option<FluentIcon>)> = DevToolsPanel::ALL
+        .iter()
+        .copied()
+        .map(|panel| {
+            let checked = open_panels.contains(&panel);
+            let enabled = !(checked && only_one_open);
+            (
+                devtools_panel_add_menu_item_key(panel),
+                panel.localized_label(strings).to_owned(),
+                checked,
+                enabled,
+                Some(panel.icon()),
+            )
+        })
+        .collect();
+    emit_toolbar_dropdown_list_with_enabled(
+        devtools_panel_add_menu_key(),
+        &items,
+        state.hovered_key,
+        anchor,
+        viewport,
+        168.0,
+        z_menu,
+        out,
+        emitter,
+    );
 }
 
 /// 发射工具栏停靠模式下拉菜单（Undock / Left / Bottom / Right，使用主题语义 Token 与矢量图标）。
@@ -8179,10 +8310,7 @@ mod tests {
                 "elements_tab",
                 devtools_panel_tab_key(DevToolsPanel::Elements),
             ),
-            (
-                "performance_tab",
-                devtools_panel_tab_key(DevToolsPanel::Performance),
-            ),
+            ("panel_add", crate::devtools_panel_add_button_key()),
             ("box_model", devtools_toggle_box_model_key()),
             ("violations", devtools_toggle_violations_key()),
             ("dock", devtools_dock_toggle_key()),
@@ -8716,5 +8844,247 @@ mod tests {
         );
         assert!(out_offscreen.hit.is_none());
         assert!(out_offscreen.sub_hits.is_empty());
+    }
+
+    #[test]
+    fn panel_tabs_height_zero_inflation_narrow_tightening_and_console_badge() {
+        let mut snapshot = make_rich_snapshot(6);
+        snapshot.console_stats.unread_error_count = 3;
+        let mut state = DevToolsState::new();
+        state.open = true;
+        state.panel_size = 640.0;
+
+        let out = emit_devtools_panel(&snapshot, &state);
+        assert!(
+            (out.layout.toolbar_rect.size.y - super::TOOLBAR_HEIGHT).abs() < 1e-3,
+            "toolbar height must remain locked at 36px"
+        );
+        // Every PanelTab / PanelTabClose / PanelAddButton hit must stay within the 36px toolbar band.
+        let mut tab_hits = 0usize;
+        let mut close_hits = 0usize;
+        let mut add_hits = 0usize;
+        for h in &out.output.sub_hits {
+            match decode_devtools_key(h.node) {
+                Some(DevToolsHitTarget::PanelTab(_)) => {
+                    tab_hits += 1;
+                    assert!(h.bounds.size.y <= super::TOOLBAR_HEIGHT + 0.5);
+                }
+                Some(DevToolsHitTarget::PanelTabClose(_)) => {
+                    close_hits += 1;
+                    assert!(h.bounds.size.y <= super::TOOLBAR_HEIGHT + 0.5);
+                }
+                Some(DevToolsHitTarget::PanelAddButton) => {
+                    add_hits += 1;
+                    assert!(h.bounds.size.y <= super::TOOLBAR_HEIGHT + 0.5);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(tab_hits, 5);
+        assert_eq!(close_hits, 5);
+        assert_eq!(add_hits, 1);
+
+        // Narrow (< 280px) tightens Adaptive min_width to 56.0 and enables horizontal overflow.
+        let narrow_toolbar = Rect::new(0.0, 0.0, 260.0, super::TOOLBAR_HEIGHT);
+        let narrow_tabs_rect = super::estimate_panel_tabs_rect(narrow_toolbar, &state);
+        let (narrow_desc, panels) =
+            super::build_panel_tabs_desc(narrow_tabs_rect, narrow_toolbar.size.x, &state, 3, 0);
+        assert_eq!(panels.len(), 5);
+        assert_eq!(
+            narrow_desc.width_mode,
+            unbound_widgets::TabWidthMode::Adaptive {
+                min_width: 56.0,
+                max_width: 144.0,
+            }
+        );
+        assert!(
+            narrow_desc.max_scroll() > 0.0,
+            "5 panels inside 260px toolbar must overflow horizontally"
+        );
+        // Wide (>= 280px) uses min_width 72.0 and displays Console unread badge.
+        let wide_toolbar = Rect::new(0.0, 0.0, 640.0, super::TOOLBAR_HEIGHT);
+        let wide_tabs_rect = super::estimate_panel_tabs_rect(wide_toolbar, &state);
+        let (wide_desc, _) =
+            super::build_panel_tabs_desc(wide_tabs_rect, wide_toolbar.size.x, &state, 3, 0);
+        assert_eq!(
+            wide_desc.width_mode,
+            unbound_widgets::TabWidthMode::Adaptive {
+                min_width: 72.0,
+                max_width: 144.0,
+            }
+        );
+        assert_eq!(wide_desc.items.len(), 5);
+        assert!(wide_desc.addable);
+    }
+
+    #[test]
+    fn panel_close_neighbors_sole_panel_guard_and_add_menu_toggle() {
+        use crate::{DevToolsAction, DevToolsLayoutSnapshot};
+
+        let snapshot = make_rich_snapshot(6);
+        let vp = snapshot.viewport;
+        let mut state = DevToolsState::new();
+        state.open = true;
+        state.panel_size = 640.0;
+
+        // Close active middle panel (Console at index 1) -> switches to right neighbor (Performance).
+        state.apply_action(DevToolsAction::SelectPanel(DevToolsPanel::Console), vp);
+        state.apply_action(DevToolsAction::ClosePanel(DevToolsPanel::Console), vp);
+        assert_eq!(state.active_panel, DevToolsPanel::Performance);
+        assert_eq!(state.open_panels.len(), 4);
+
+        // Close active last panel (Vram) -> switches to left neighbor (Frame).
+        state.apply_action(DevToolsAction::SelectPanel(DevToolsPanel::Vram), vp);
+        state.apply_action(DevToolsAction::ClosePanel(DevToolsPanel::Vram), vp);
+        assert_eq!(state.active_panel, DevToolsPanel::Frame);
+
+        // Close until only 1 panel remains (Elements).
+        state.apply_action(DevToolsAction::ClosePanel(DevToolsPanel::Frame), vp);
+        state.apply_action(DevToolsAction::ClosePanel(DevToolsPanel::Performance), vp);
+        assert_eq!(state.open_panels, vec![DevToolsPanel::Elements]);
+        assert_eq!(state.active_panel, DevToolsPanel::Elements);
+
+        // Closing the sole remaining panel is a no-op.
+        state.apply_action(DevToolsAction::ClosePanel(DevToolsPanel::Elements), vp);
+        assert_eq!(state.open_panels, vec![DevToolsPanel::Elements]);
+
+        // Sole remaining panel hides close button in emitted hits.
+        let out_sole = emit_devtools_panel(&snapshot, &state);
+        let close_count = out_sole
+            .output
+            .sub_hits
+            .iter()
+            .filter(|h| matches!(decode_devtools_key(h.node), Some(DevToolsHitTarget::PanelTabClose(_))))
+            .count();
+        assert_eq!(close_count, 0, "sole remaining tab must hide close button");
+
+        // Open '+' add menu -> sole panel item is disabled (cannot uncheck), other 4 items enabled.
+        state.apply_action(DevToolsAction::TogglePanelAddMenu, vp);
+        assert!(state.panel_add_menu_open);
+        let out_menu = emit_devtools_panel(&snapshot, &state);
+        assert!(
+            out_menu
+                .output
+                .sub_hits
+                .iter()
+                .any(|h| decode_devtools_key(h.node) == Some(DevToolsHitTarget::PanelAddMenuItem(DevToolsPanel::Console))),
+            "add menu must expose clickable Console item"
+        );
+        assert!(
+            !out_menu
+                .output
+                .sub_hits
+                .iter()
+                .any(|h| decode_devtools_key(h.node) == Some(DevToolsHitTarget::PanelAddMenuItem(DevToolsPanel::Elements))),
+            "sole remaining Elements item must be disabled in add menu"
+        );
+
+        // Toggling Console re-opens and activates it, closing the add menu.
+        state.apply_action(DevToolsAction::TogglePanelVisible(DevToolsPanel::Console), vp);
+        assert!(!state.panel_add_menu_open);
+        assert_eq!(state.active_panel, DevToolsPanel::Console);
+        assert!(state.open_panels.contains(&DevToolsPanel::Console));
+
+        // Layout snapshot round-trip preserves open_panels & active_panel, and Default works.
+        let snap = state.layout_snapshot();
+        assert_eq!(snap.active_panel, DevToolsPanel::Console);
+        assert_eq!(snap.open_panels, state.open_panels);
+        let mut restored = DevToolsState::new();
+        restored.apply_layout_snapshot(&snap, vp);
+        assert_eq!(restored.active_panel, DevToolsPanel::Console);
+        assert_eq!(restored.open_panels, snap.open_panels);
+        let def = DevToolsLayoutSnapshot::default();
+        assert_eq!(def.open_panels, DevToolsPanel::ALL.to_vec());
+        assert_eq!(def.active_panel, DevToolsPanel::Elements);
+    }
+
+    #[test]
+    fn cross_topic_guardrails_keyspace_layer_z_idle_redraw_and_adr0024_default() {
+        use crate::{DevToolsAction, is_devtools_focus_id};
+
+        let snapshot = make_rich_snapshot(6);
+        let vp = snapshot.viewport;
+
+        // 1. ADR-0024 default TreeView density zero-regression (Standard = 36px).
+        let default_tree = unbound_widgets::TreeViewDesc::new(Rect::new(0.0, 0.0, 240.0, 240.0));
+        assert_eq!(default_tree.density, unbound_widgets::TreeViewDensity::Standard);
+        assert!((default_tree.density.row_height() - 36.0).abs() < 1e-3);
+
+        // 2. Across all 5 panels + open PanelAddMenu:
+        //    100% keys satisfy is_devtools_key(), layer == DEBUG_LAYER, Z within DEVTOOLS_PANEL_Z_BASE..=MAX,
+        //    and no leaked container Tabs fallback hit.
+        let mut state = DevToolsState::new();
+        state.open = true;
+        state.panel_size = 760.0;
+        for &panel in &DevToolsPanel::ALL {
+            state.apply_action(DevToolsAction::SelectPanel(panel), vp);
+            state.panel_add_menu_open = true;
+            let out = emit_devtools_panel(&snapshot, &state);
+            if let Some(panel_hit) = &out.output.hit {
+                assert!(is_devtools_key(panel_hit.node));
+                assert_eq!(panel_hit.layer, DEBUG_LAYER);
+                assert_ne!(
+                    decode_devtools_key(panel_hit.node),
+                    Some(DevToolsHitTarget::PanelTabsStrip)
+                );
+            }
+            for h in &out.output.sub_hits {
+                assert!(
+                    is_devtools_key(h.node),
+                    "non-devtools hit key {:#x} leaked on panel {panel:?}",
+                    h.node
+                );
+                assert_eq!(h.layer, DEBUG_LAYER);
+                assert!(
+                    (u32::from(DEVTOOLS_PANEL_Z_BASE)..=u32::from(DEVTOOLS_PANEL_Z_MAX))
+                        .contains(&h.z),
+                    "hit z_index {} out of panel range on panel {panel:?}",
+                    h.z
+                );
+                assert_ne!(
+                    decode_devtools_key(h.node),
+                    Some(DevToolsHitTarget::PanelTabsStrip),
+                    "Tabs container fallback hit must be cleared"
+                );
+            }
+            for &(a11y_key, _) in &out.output.sub_a11y {
+                assert!(
+                    is_devtools_key(a11y_key),
+                    "non-devtools a11y id {:#x} leaked on panel {panel:?}",
+                    a11y_key
+                );
+            }
+            for emit_cmd in &out.focus_payload.focus_emits {
+                match emit_cmd {
+                    unbound_widgets::FocusEmit::Node(node) => {
+                        let fid = node.id.raw();
+                        assert!(
+                            is_devtools_key(fid) || is_devtools_focus_id(node.id),
+                            "non-devtools focus node id {fid:#x} leaked on panel {panel:?}"
+                        );
+                    }
+                    unbound_widgets::FocusEmit::BeginScope(scope) => {
+                        let sid = scope.id.raw();
+                        assert!(
+                            is_devtools_key(sid)
+                                || is_devtools_focus_id(unbound_input::FocusId::new(sid))
+                                || (sid & 0xFFFF_FFFF_0000_0000) == 0xDE07_0001_0000_0000,
+                            "non-devtools focus scope id {sid:#x} leaked on panel {panel:?}"
+                        );
+                    }
+                    unbound_widgets::FocusEmit::EndScope => {}
+                }
+            }
+            state.panel_add_menu_open = false;
+        }
+
+        // 3. ADR-0071 idle zero-redraw guardrail: at rest and after panel transitions, !is_animating().
+        assert!(!state.is_animating(), "DevToolsState must be idle at rest");
+        state.apply_action(DevToolsAction::ClosePanel(DevToolsPanel::Vram), vp);
+        state.apply_action(DevToolsAction::TogglePanelVisible(DevToolsPanel::Vram), vp);
+        assert!(
+            !state.is_animating(),
+            "DevToolsState must remain idle after panel close/reopen without continuous redraw"
+        );
     }
 }

@@ -602,6 +602,9 @@ impl DevToolsState {
         if !self.open {
             return false;
         }
+        if self.panel_tabs_state.is_animating() {
+            return true;
+        }
         match self.active_panel {
             DevToolsPanel::Elements => self.elements_tree.is_animating(),
             DevToolsPanel::Frame => self.frame.events_tree.is_animating(),

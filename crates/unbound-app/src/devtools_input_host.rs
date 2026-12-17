@@ -25,7 +25,8 @@ use unbound_devtools::{
     VramExportFormat, VramSelection, VramSortBy, VramViewMode, VramVisibleRowKind,
     compute_panel_layout, decode_devtools_key, devtools_capture_pass_row_key,
     devtools_capture_primitive_row_key, devtools_console_row_key, devtools_dock_option_key,
-    devtools_event_row_key, devtools_target_window_item_key, devtools_tree_row_key,
+    devtools_event_row_key, devtools_panel_add_button_key, devtools_panel_add_menu_item_key,
+    devtools_target_window_item_key, devtools_tree_row_key,
     devtools_vram_category_option_key, devtools_vram_channel_key, devtools_vram_row_key,
     devtools_vram_sort_column_key, exploded_filter_menu_controls, exploded_overflow_menu_controls,
     format_vram_resource_display_name, is_devtools_focus_id, is_devtools_text_input_focus_id,
@@ -64,6 +65,8 @@ pub enum DevToolsOverlayMenuKind {
     DockMenu,
     /// 工具栏多窗口目标选择下拉菜单。
     TargetWindowMenu,
+    /// 顶栏末位 `+` 按钮弹出的面板显隐勾选菜单。
+    PanelAddMenu,
     /// VRAM 分类筛选下拉菜单。
     VramCategoryDropdown,
     /// VRAM 排序字段下拉菜单。
@@ -91,6 +94,7 @@ impl DevToolsOverlayMenuKind {
             | Self::VramContextMenu
             | Self::FrameContextMenu
             | Self::ShortcutsOverlay
+            | Self::PanelAddMenu
             | Self::ExplodedFilterMenu
             | Self::ExplodedOverflowMenu => OverlayKeyboardSessionKind::Menu,
             Self::DockMenu
@@ -115,6 +119,7 @@ impl DevToolsOverlayMenuKind {
             Self::FrameContextMenu => Some(DevToolsPanel::Frame),
             Self::DockMenu
             | Self::TargetWindowMenu
+            | Self::PanelAddMenu
             | Self::ShortcutsOverlay
             | Self::ExplodedFilterMenu
             | Self::ExplodedOverflowMenu => None,
@@ -156,6 +161,7 @@ fn close_all_devtools_menus(dt: &mut unbound_devtools::DevToolsState) {
     dt.shortcuts_overlay_open = false;
     dt.dock_menu_open = false;
     dt.target_menu_open = false;
+    dt.panel_add_menu_open = false;
     dt.vram.category_dropdown_open = false;
     dt.vram.sort_dropdown_open = false;
     dt.vram.channel_dropdown_open = false;
@@ -191,6 +197,8 @@ fn detect_open_devtools_menu(
         Some(DevToolsOverlayMenuKind::DockMenu)
     } else if dt.target_menu_open && !dt.target_windows.is_empty() {
         Some(DevToolsOverlayMenuKind::TargetWindowMenu)
+    } else if dt.panel_add_menu_open {
+        Some(DevToolsOverlayMenuKind::PanelAddMenu)
     } else if dt.vram.category_dropdown_open {
         Some(DevToolsOverlayMenuKind::VramCategoryDropdown)
     } else if dt.vram.sort_dropdown_open {
@@ -566,6 +574,20 @@ impl<A: Application> AppRuntime<A> {
                     .or_else(|| (!enabled.is_empty()).then_some(0));
                 (enabled, init)
             }
+            DevToolsOverlayMenuKind::PanelAddMenu => {
+                let open_panels = dt.normalized_open_panels();
+                let sole_panel = (open_panels.len() <= 1).then_some(open_panels[0]);
+                let enabled: Vec<bool> = DevToolsPanel::ALL
+                    .iter()
+                    .map(|&p| sole_panel != Some(p))
+                    .collect();
+                let init = DevToolsPanel::ALL
+                    .iter()
+                    .position(|&p| p == dt.active_panel)
+                    .filter(|&i| enabled.get(i).copied().unwrap_or(false))
+                    .or_else(|| enabled.iter().position(|&ok| ok));
+                (enabled, init)
+            }
             DevToolsOverlayMenuKind::VramCategoryDropdown => {
                 let len = 1 + DevToolsVramCategory::ALL.len();
                 let enabled = vec![true; len];
@@ -656,6 +678,11 @@ impl<A: Application> AppRuntime<A> {
                 dt.hovered_key = highlighted
                     .filter(|&idx| idx < dt.target_windows.len())
                     .map(devtools_target_window_item_key);
+            }
+            DevToolsOverlayMenuKind::PanelAddMenu => {
+                dt.hovered_key = highlighted
+                    .and_then(|idx| DevToolsPanel::ALL.get(idx).copied())
+                    .map(devtools_panel_add_menu_item_key);
             }
             DevToolsOverlayMenuKind::VramCategoryDropdown => {
                 dt.hovered_key = highlighted.and_then(|idx| {
@@ -1144,6 +1171,23 @@ impl<A: Application> AppRuntime<A> {
                             ));
                         } else {
                             self.inspector.devtools_mut().target_menu_open = false;
+                        }
+                    }
+                    DevToolsOverlayMenuKind::PanelAddMenu => {
+                        if let Some(&panel) = DevToolsPanel::ALL.get(idx) {
+                            flags = flags.merge(self.handle_devtools_action(
+                                DevToolsAction::TogglePanelVisible(panel),
+                                viewport,
+                            ));
+                        } else {
+                            self.inspector.devtools_mut().panel_add_menu_open = false;
+                        }
+                        if return_focus.is_none() {
+                            self.set_devtools_focus(
+                                Some(FocusId::new(devtools_panel_add_button_key())),
+                                FocusCause::Keyboard,
+                            );
+                            should_restore_focus = false;
                         }
                     }
                     DevToolsOverlayMenuKind::VramCategoryDropdown => {
@@ -2118,7 +2162,7 @@ impl<A: Application> AppRuntime<A> {
                 && !modifiers.shift
                 && matches!(key, AppKey::Character('[') | AppKey::Character(']'))
             {
-                let panels = DevToolsPanel::ALL;
+                let panels = self.inspector.devtools().normalized_open_panels();
                 let cur_idx = panels.iter().position(|&p| p == active_panel).unwrap_or(0);
                 let next_idx = if key == AppKey::Character('[') {
                     (cur_idx + panels.len() - 1) % panels.len()
@@ -2507,6 +2551,13 @@ impl<A: Application> AppRuntime<A> {
         let target = decode_devtools_key(focused_id.raw())?;
         let action = match (active_panel, target) {
             (_, DevToolsHitTarget::PanelTab(panel)) => Some(DevToolsAction::SelectPanel(panel)),
+            (_, DevToolsHitTarget::PanelTabClose(panel)) => {
+                Some(DevToolsAction::ClosePanel(panel))
+            }
+            (_, DevToolsHitTarget::PanelAddButton) => Some(DevToolsAction::TogglePanelAddMenu),
+            (_, DevToolsHitTarget::PanelAddMenuItem(panel)) => {
+                Some(DevToolsAction::TogglePanelVisible(panel))
+            }
             (DevToolsPanel::Elements, DevToolsHitTarget::Tab(tab)) => {
                 Some(DevToolsAction::SelectTab(tab))
             }
