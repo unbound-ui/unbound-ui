@@ -88,8 +88,9 @@ pub use crate::settings::{
     SectionStack, SettingsCard, SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy,
     SettingsExpandableListItem, SettingsExpanderBody, SettingsHeroHeader, SettingsIconSlot,
     SettingsIconSlotWidget, SettingsListItemCard, SettingsListToolbar, SettingsPage,
-    SettingsSection, SettingsUpdateHero, format_settings_metadata, overflow_menu_item_key,
-    overflow_menu_popup_key, reduce_reorderable_list_event, select_option_key, select_popup_key,
+    SettingsSection, SettingsTrailingAlignment, SettingsUpdateHero, format_settings_metadata,
+    overflow_menu_item_key, overflow_menu_popup_key, reduce_reorderable_list_event,
+    select_option_key, select_popup_key,
 };
 pub use crate::snapshot_cache_pool::{
     ActiveCaptureInput, ActivePreviewCaptureConfig, ActivePreviewCaptureScheduler,

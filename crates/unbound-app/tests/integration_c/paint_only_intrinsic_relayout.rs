@@ -392,7 +392,11 @@ impl Application for SettingsChoiceApp {
                 root.settings_card(SETTINGS_CARD_KEY, |card| {
                     for (idx, (title, subtitle)) in rows.iter().enumerate() {
                         let is_selected = state.selected_index == idx;
-                        let label = if is_selected { "Selected" } else { "Select" };
+                        let label = if is_selected {
+                            "Currently Selected"
+                        } else {
+                            "Select"
+                        };
                         let variant = if is_selected {
                             ButtonVariant::Primary
                         } else {

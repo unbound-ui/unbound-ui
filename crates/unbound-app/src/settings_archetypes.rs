@@ -281,6 +281,8 @@ pub struct SettingsListItemCard {
     pub more_button_key: Option<u64>,
     /// 是否显示搜索定位强调色边框。
     pub highlighted: bool,
+    /// 右侧控件对齐策略覆写（默认 [`crate::settings::SettingsTrailingAlignment::Inherit`]）。
+    pub trailing_alignment: crate::settings::SettingsTrailingAlignment,
 }
 
 impl SettingsListItemCard {
@@ -298,6 +300,7 @@ impl SettingsListItemCard {
             trailing_summary: String::new(),
             more_button_key: None,
             highlighted: false,
+            trailing_alignment: crate::settings::SettingsTrailingAlignment::Inherit,
         }
     }
 
@@ -319,6 +322,16 @@ impl SettingsListItemCard {
     #[must_use]
     pub const fn with_highlighted(mut self, highlighted: bool) -> Self {
         self.highlighted = highlighted;
+        self
+    }
+
+    /// 显式覆写当前列表项卡片的右侧对齐策略（默认 [`crate::settings::SettingsTrailingAlignment::Inherit`]）。
+    #[must_use]
+    pub const fn with_trailing_alignment(
+        mut self,
+        alignment: crate::settings::SettingsTrailingAlignment,
+    ) -> Self {
+        self.trailing_alignment = alignment;
         self
     }
 }
@@ -770,6 +783,16 @@ impl<'a> ViewBuilder<'a> {
         let has_icon = desc.icon.has_icon();
         let subtitle = format_settings_metadata(&desc.metadata);
 
+        let available_width = self
+            .widget_rect(raw_key)
+            .map(|r| r.size.x)
+            .filter(|&w| w > 1.0 && w.is_finite())
+            .unwrap_or_else(|| self.viewport_rect().size.x);
+        let right_inset = if available_width < crate::settings::SETTINGS_CARD_COMPACT_THRESHOLD {
+            16.0
+        } else {
+            self.resolved_settings_trailing_inset(desc.trailing_alignment)
+        };
         let mut card_desc = RawNodeDesc::container()
             .row()
             .width(Dim::percent(100.0))
@@ -777,7 +800,7 @@ impl<'a> ViewBuilder<'a> {
             .padding(Edges::ltrb(
                 geo::SETTINGS_ROW_ICON_INSET,
                 12.0,
-                geo::SETTINGS_TRAILING_INSET,
+                right_inset,
                 12.0,
             ))
             .gap(if has_icon {
@@ -851,7 +874,7 @@ impl<'a> ViewBuilder<'a> {
                         typography::font_size::CAPTION,
                     );
                 }
-                build_trailing(right);
+                right.with_settings_trailing_slot(true, build_trailing);
                 if let Some(more_key) = desc.more_button_key {
                     let mut more_layout = RawNodeDesc::container()
                         .width(Dim::px(geo::SETTINGS_LIST_ITEM_MORE_BUTTON_SIZE))

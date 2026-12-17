@@ -61,7 +61,7 @@ const OVERFLOW_ITEM_INSET_Y: f32 = 2.0;
 /// `ViewBuilder::settings_expander` 展开/收起过渡时长（秒，对齐 Win11 180ms 规范）。
 const SETTINGS_EXPANDER_ANIM_DURATION_S: f32 = 0.18;
 /// 设置卡片与可折叠分组触发窄宽垂直堆叠回流的可用宽度阈值（逻辑像素）。
-const SETTINGS_CARD_COMPACT_THRESHOLD: f32 = 440.0;
+pub(crate) const SETTINGS_CARD_COMPACT_THRESHOLD: f32 = 440.0;
 
 /// 构建带 `min_width = 0` 与 `NodeFlags::CLIP` 的弹性文本列，彻底阻断窄屏文字溢出穿透右侧控件或箭头。
 fn text_col_grow_clipped(
@@ -227,6 +227,20 @@ pub enum SettingsCardDensity {
     Compact,
 }
 
+/// 设置卡片右侧控件对齐策略（ADR-0141）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTrailingAlignment {
+    /// 默认继承当前 `ViewBuilder` 设置容器作用域：
+    /// 位于 `SettingsPage` / `SettingsSection` / `SettingsCardGroup`（含 `reorderable`）内时
+    /// 自动对齐 `45.0px`（`SETTINGS_TRAILING_EXPANDER_INSET`），容器外独立卡片保持 `17.0px`（`SETTINGS_TRAILING_INSET`）。
+    #[default]
+    Inherit,
+    /// 显式强制对齐 `45.0px` 统一右侧基准线（Standard 密度宽屏下生效；`Compact` 与 `< 440px` 窄屏仍保持 `16.0px`）。
+    Unified45,
+    /// 显式强制保持 `17.0px` 独立卡片右侧内边距（特例逃生口；`Compact` 与 `< 440px` 窄屏仍保持 `16.0px`）。
+    Standalone17,
+}
+
 /// 包含自动分割线与行排版管理的 Win11 规范设置卡片构建器。
 /// 设置行/卡片内部槽位回调类型别名，避免动态分发闭包参数触发 `clippy::type_complexity`。
 type SettingsSlotCallback<'a> = &'a mut dyn FnMut(&mut ViewBuilder<'_>, u64);
@@ -237,8 +251,10 @@ pub struct SettingsCard<'a, 'b> {
     pub row_count: usize,
     /// 当前设置卡片的行排版密度模式。
     pub density: SettingsCardDensity,
-    /// 是否处于 `SettingsExpander` 展开体内部（为 `true` 时统一采用 `59px` 左缩进、`45px` 右双基线与 `50px` 子行最小高）。
+    /// 是否处于 `SettingsExpander` 展开体内部（为 `true` 时统一采用 `59px` 左缩进、`45px` 右基准线与 `50px` 子行最小高）。
     pub in_expander: bool,
+    /// 当前卡片的右侧控件对齐覆写策略（默认 [`SettingsTrailingAlignment::Inherit`]）。
+    pub trailing_alignment: SettingsTrailingAlignment,
 }
 
 impl<'a, 'b> SettingsCard<'a, 'b> {
@@ -251,6 +267,7 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
             row_count: 0,
             density: SettingsCardDensity::Standard,
             in_expander: false,
+            trailing_alignment: SettingsTrailingAlignment::Inherit,
         }
     }
 
@@ -263,10 +280,11 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
             row_count: 0,
             density: SettingsCardDensity::Compact,
             in_expander: false,
+            trailing_alignment: SettingsTrailingAlignment::Inherit,
         }
     }
 
-    /// 创建 `SettingsExpander` 展开体内部的标准密度子行构建器（`59px` 左缩进、`45px` 右双基线、`50px` 最小高）。
+    /// 创建 `SettingsExpander` 展开体内部的标准密度子行构建器（`59px` 左缩进、`45px` 右基准线、`50px` 最小高）。
     #[must_use]
     pub fn new_in_expander(view: &'b mut ViewBuilder<'a>, card_key: u64) -> Self {
         Self {
@@ -275,6 +293,7 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
             row_count: 0,
             density: SettingsCardDensity::Standard,
             in_expander: true,
+            trailing_alignment: SettingsTrailingAlignment::Inherit,
         }
     }
 
@@ -287,6 +306,30 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
             row_count: 0,
             density: SettingsCardDensity::Compact,
             in_expander: true,
+            trailing_alignment: SettingsTrailingAlignment::Inherit,
+        }
+    }
+
+    /// 显式设置当前卡片的右侧控件对齐策略（默认 [`SettingsTrailingAlignment::Inherit`]）。
+    pub fn set_trailing_alignment(&mut self, alignment: SettingsTrailingAlignment) -> &mut Self {
+        self.trailing_alignment = alignment;
+        self
+    }
+
+    /// 链式覆盖当前卡片的右侧控件对齐策略。
+    #[must_use]
+    pub fn with_trailing_alignment(mut self, alignment: SettingsTrailingAlignment) -> Self {
+        self.trailing_alignment = alignment;
+        self
+    }
+
+    /// 解析当前卡片在 `Standard` 密度宽屏（`>= 440px`）下的右侧内边距。
+    fn resolved_standard_trailing_inset(&self) -> f32 {
+        if self.in_expander {
+            unbound_theme::typography::geometry::SETTINGS_TRAILING_EXPANDER_INSET
+        } else {
+            self.view
+                .resolved_settings_trailing_inset(self.trailing_alignment)
         }
     }
 
@@ -340,18 +383,11 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
 
         let (base_left_inset, pad_y, pad_right) = match self.density {
             SettingsCardDensity::Standard => {
+                let trailing_inset = self.resolved_standard_trailing_inset();
                 if self.in_expander {
-                    (
-                        geo::SETTINGS_ROW_TEXT_INSET,
-                        10.0,
-                        geo::SETTINGS_TRAILING_EXPANDER_INSET,
-                    )
+                    (geo::SETTINGS_ROW_TEXT_INSET, 10.0, trailing_inset)
                 } else {
-                    (
-                        geo::SETTINGS_ICONLESS_TEXT_INSET,
-                        12.0,
-                        geo::SETTINGS_TRAILING_INSET,
-                    )
+                    (geo::SETTINGS_ICONLESS_TEXT_INSET, 12.0, trailing_inset)
                 }
             }
             SettingsCardDensity::Compact => (16.0, 10.0, 16.0),
@@ -403,7 +439,7 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
                     );
                 });
                 row.row_start(mix_key(raw_key, 0x5E77_0005), 8.0, |right| {
-                    control(right, raw_key)
+                    right.with_settings_trailing_slot(true, |slot| control(slot, raw_key))
                 });
             } else {
                 row.row_space_between_safe(mix_key(raw_key, 0x5E77_0001), 12.0, |r| {
@@ -418,7 +454,7 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
                         );
                     });
                     r.row_center(mix_key(raw_key, 0x5E77_0005), 8.0, |right| {
-                        control(right, raw_key)
+                        right.with_settings_trailing_slot(true, |slot| control(slot, raw_key))
                     });
                 });
             }
@@ -503,11 +539,7 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         let (pad_y, pad_right) = match self.density {
             SettingsCardDensity::Standard => (
                 if self.in_expander { 10.0 } else { 12.0 },
-                if self.in_expander {
-                    geo::SETTINGS_TRAILING_EXPANDER_INSET
-                } else {
-                    geo::SETTINGS_TRAILING_INSET
-                },
+                self.resolved_standard_trailing_inset(),
             ),
             SettingsCardDensity::Compact => (10.0, 16.0),
         };
@@ -584,7 +616,7 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
                     },
                 );
                 row.row_start(mix_key(raw_key, 0x5E77_0006), 8.0, |right| {
-                    control(right, raw_key)
+                    right.with_settings_trailing_slot(true, |slot| control(slot, raw_key))
                 });
             } else {
                 row.row_start(
@@ -612,7 +644,7 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
                             );
                         });
                         r.row_center(mix_key(raw_key, 0x5E77_0006), 8.0, |right| {
-                            control(right, raw_key)
+                            right.with_settings_trailing_slot(true, |slot| control(slot, raw_key))
                         });
                     },
                 );
@@ -786,21 +818,17 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         let narrow = self.is_narrow();
         let (pad_left, pad_y, pad_right, gap) = match self.density {
             SettingsCardDensity::Standard => {
-                if self.in_expander && !narrow {
-                    (
-                        geo::SETTINGS_ROW_TEXT_INSET,
-                        12.0,
-                        geo::SETTINGS_TRAILING_EXPANDER_INSET,
-                        0.0,
-                    )
+                let left = if self.in_expander && !narrow {
+                    geo::SETTINGS_ROW_TEXT_INSET
                 } else {
-                    (
-                        geo::SETTINGS_ICONLESS_TEXT_INSET,
-                        12.0,
-                        geo::SETTINGS_TRAILING_INSET,
-                        0.0,
-                    )
-                }
+                    geo::SETTINGS_ICONLESS_TEXT_INSET
+                };
+                let right = if narrow {
+                    16.0
+                } else {
+                    self.resolved_standard_trailing_inset()
+                };
+                (left, 12.0, right, 0.0)
             }
             SettingsCardDensity::Compact => (16.0, 10.0, 16.0, 6.0),
         };
@@ -817,7 +845,9 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         }
         row_desc.min_width = Dim::px(0.0);
         row_desc.flex_shrink = 0.0;
-        self.view.container(raw_key, row_desc, build)
+        self.view.container(raw_key, row_desc, |row| {
+            row.with_settings_trailing_slot(false, build);
+        })
     }
 
     /// 内部通用双行全宽设置行渲染（上行图标 + 标题/副标题 + 可选右侧操作槽，下行全宽内容槽）。
@@ -843,11 +873,7 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         let (pad_y, pad_right) = match self.density {
             SettingsCardDensity::Standard => (
                 if self.in_expander { 10.0 } else { 12.0 },
-                if self.in_expander {
-                    geo::SETTINGS_TRAILING_EXPANDER_INSET
-                } else {
-                    geo::SETTINGS_TRAILING_INSET
-                },
+                self.resolved_standard_trailing_inset(),
             ),
             SettingsCardDensity::Compact => (10.0, 16.0),
         };
@@ -954,7 +980,9 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
                             });
                             if let Some(action) = inline_action {
                                 r.row_center(mix_key(raw_key, 0x5E77_0007), 8.0, |right| {
-                                    action(right, raw_key);
+                                    right.with_settings_trailing_slot(true, |slot| {
+                                        action(slot, raw_key);
+                                    });
                                 });
                             }
                         },
@@ -973,19 +1001,26 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
                         });
                         if let Some(action) = inline_action {
                             r.row_center(mix_key(raw_key, 0x5E77_0007), 8.0, |right| {
-                                action(right, raw_key);
+                                right.with_settings_trailing_slot(true, |slot| {
+                                    action(slot, raw_key);
+                                });
                             });
                         }
                     });
                 }
                 if let Some(action) = deferred_action {
                     hdr.row_start(mix_key(raw_key, 0x5E77_0008), 8.0, |right| {
-                        action(right, raw_key);
+                        right.with_settings_trailing_slot(true, |slot| {
+                            action(slot, raw_key);
+                        });
                     });
                 }
             });
             row.container(mix_key(raw_key, 0x5E77_000A), content_slot_desc, |slot| {
-                content(slot, raw_key);
+                // 第二行全宽内容槽明确退出右侧槽位标准宽作用域，避免污染全宽输入框/选择器。
+                slot.with_settings_trailing_slot(false, |full_slot| {
+                    content(full_slot, raw_key);
+                });
             });
         })
     }
@@ -1227,6 +1262,18 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         self.view
     }
 
+    /// 在当前卡片组作用域内显式覆盖右侧控件对齐策略（默认 [`SettingsTrailingAlignment::Inherit`]）。
+    pub fn with_trailing_alignment<R>(
+        &mut self,
+        alignment: SettingsTrailingAlignment,
+        build: impl FnOnce(&mut SettingsCardGroup<'_, '_>) -> R,
+    ) -> R {
+        self.view.with_settings_trailing_alignment(alignment, |ui| {
+            let mut scoped = SettingsCardGroup::new(ui);
+            build(&mut scoped)
+        })
+    }
+
     /// 在当前 `3px` 卡片组内声明一行受控自定义卡片或扩展控件（如提示条、定制折叠卡等）。
     pub fn custom_row(
         &mut self,
@@ -1428,7 +1475,9 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
                                 .align(unbound_abi::Align::Center)
                                 .stop_pointer_bubble();
                             right.container(mix_key(raw_key, 0x5E77_0009), ctrl_desc, |ctrl| {
-                                inline_control(ctrl, raw_key);
+                                ctrl.with_settings_trailing_slot(true, |slot| {
+                                    inline_control(slot, raw_key);
+                                });
                             });
                             right.container(mix_key(raw_key, 0x5E77_0007), chevron_box, |chev| {
                                 chev.shell_icon(
@@ -1619,35 +1668,37 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
     ) -> NodeId {
         let raw_list_key = list_key.into_u64();
         let mut emitted_ids = Vec::with_capacity(item_count);
-        let node = self.view.col_stretch(
-            raw_list_key,
-            unbound_theme::typography::geometry::SETTINGS_CARD_STACK_GAP,
-            |ui| {
-                let mut reorder_group = ReorderableSettingsCardGroup {
-                    view: ui,
-                    list_key: raw_list_key,
-                    controller,
-                    item_count,
-                    next_index: 0,
-                    emitted_ids: &mut emitted_ids,
-                };
-                build(&mut reorder_group);
+        let node = self.view.with_settings_container_scope(|view| {
+            view.col_stretch(
+                raw_list_key,
+                unbound_theme::typography::geometry::SETTINGS_CARD_STACK_GAP,
+                |ui| {
+                    let mut reorder_group = ReorderableSettingsCardGroup {
+                        view: ui,
+                        list_key: raw_list_key,
+                        controller,
+                        item_count,
+                        next_index: 0,
+                        emitted_ids: &mut emitted_ids,
+                    };
+                    build(&mut reorder_group);
 
-                // 列表级无障碍 LiveRegion 节点：位置变更或取消时向 AccessKit 发布 Polite 播报。
-                let live_key = reorder_live_region_key(raw_list_key);
-                let live_text = controller.last_announcement.clone().unwrap_or_default();
-                let mut live_desc = RawNodeDesc::container()
-                    .width(Dim::px(0.0))
-                    .height(Dim::px(0.0));
-                live_desc.flex_shrink = 0.0;
-                ui.container_semantic(
-                    live_key,
-                    live_desc,
-                    SemanticIntent::new(Role::Status, live_text).with_live(Live::Polite),
-                    |_| {},
-                );
-            },
-        );
+                    // 列表级无障碍 LiveRegion 节点：位置变更或取消时向 AccessKit 发布 Polite 播报。
+                    let live_key = reorder_live_region_key(raw_list_key);
+                    let live_text = controller.last_announcement.clone().unwrap_or_default();
+                    let mut live_desc = RawNodeDesc::container()
+                        .width(Dim::px(0.0))
+                        .height(Dim::px(0.0));
+                    live_desc.flex_shrink = 0.0;
+                    ui.container_semantic(
+                        live_key,
+                        live_desc,
+                        SemanticIntent::new(Role::Status, live_text).with_live(Live::Polite),
+                        |_| {},
+                    );
+                },
+            )
+        });
 
         // 活跃指针拖拽态：在顶层 Overlay 发射 2px 强调色插入线与紧凑 44px 幽灵条（逃逸 CLIP）。
         if let Some(session) = controller.drag.as_ref().filter(|s| s.active) {
@@ -2171,6 +2222,20 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
         self.group.view
     }
 
+    /// 在当前分节作用域内显式覆盖右侧控件对齐策略（默认 [`SettingsTrailingAlignment::Inherit`]）。
+    pub fn with_trailing_alignment<R>(
+        &mut self,
+        alignment: SettingsTrailingAlignment,
+        build: impl FnOnce(&mut SettingsSection<'_, '_>) -> R,
+    ) -> R {
+        self.group
+            .view_mut()
+            .with_settings_trailing_alignment(alignment, |ui| {
+                let mut scoped = SettingsSection::new(ui);
+                build(&mut scoped)
+            })
+    }
+
     /// 在当前分节的 `3px` 卡片组内声明一行受控自定义卡片或扩展控件。
     pub fn custom_row(
         &mut self,
@@ -2408,6 +2473,18 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
     #[inline]
     pub(crate) fn view_mut(&mut self) -> &mut ViewBuilder<'a> {
         self.view
+    }
+
+    /// 在当前设置页作用域内显式覆盖右侧控件对齐策略（默认 [`SettingsTrailingAlignment::Inherit`]）。
+    pub fn with_trailing_alignment<R>(
+        &mut self,
+        alignment: SettingsTrailingAlignment,
+        build: impl FnOnce(&mut SettingsPage<'_, '_>) -> R,
+    ) -> R {
+        self.view.with_settings_trailing_alignment(alignment, |ui| {
+            let mut scoped = SettingsPage::new(ui);
+            build(&mut scoped)
+        })
     }
 
     /// 声明一个带标题的设置分节（自动与上一分节保持 `32px` 间距，标题到首卡 `8px`，卡片间 `3px`）。
@@ -2769,14 +2846,16 @@ impl<'a> ViewBuilder<'a> {
         key: u64,
         build: impl FnOnce(&mut SettingsPage<'_, '_>),
     ) -> NodeId {
-        self.readable_column(
-            key,
-            unbound_theme::typography::geometry::SETTINGS_SECTION_GAP,
-            |col| {
-                let mut page = SettingsPage::new(col);
-                build(&mut page);
-            },
-        )
+        self.with_settings_container_scope(|view| {
+            view.readable_column(
+                key,
+                unbound_theme::typography::geometry::SETTINGS_SECTION_GAP,
+                |col| {
+                    let mut page = SettingsPage::new(col);
+                    build(&mut page);
+                },
+            )
+        })
     }
 
     /// 声明自定义最大宽度的 Win11 语义化设置页面容器（按 `max_width` 限宽 + 强制 `32px` 跨节间距）。
@@ -2788,15 +2867,17 @@ impl<'a> ViewBuilder<'a> {
         max_width: f32,
         build: impl FnOnce(&mut SettingsPage<'_, '_>),
     ) -> NodeId {
-        self.readable_column_with_max_width(
-            key,
-            max_width,
-            unbound_theme::typography::geometry::SETTINGS_SECTION_GAP,
-            |col| {
-                let mut page = SettingsPage::new(col);
-                build(&mut page);
-            },
-        )
+        self.with_settings_container_scope(|view| {
+            view.readable_column_with_max_width(
+                key,
+                max_width,
+                unbound_theme::typography::geometry::SETTINGS_SECTION_GAP,
+                |col| {
+                    let mut page = SettingsPage::new(col);
+                    build(&mut page);
+                },
+            )
+        })
     }
 
     /// 声明带页面大标题（`28px SemiBold`）的 Win11 语义化设置页面容器。
@@ -2807,22 +2888,24 @@ impl<'a> ViewBuilder<'a> {
         build: impl FnOnce(&mut SettingsPage<'_, '_>),
     ) -> NodeId {
         let title_str = title.into();
-        self.readable_column(
-            key,
-            unbound_theme::typography::geometry::SETTINGS_SECTION_GAP,
-            |col| {
-                if !title_str.is_empty() {
-                    col.text_primary(
-                        mix_key(key, 0x9a9e_0001),
-                        title_str,
-                        unbound_theme::typography::font_size::PAGE_TITLE,
-                        unbound_theme::typography::weight::SEMIBOLD,
-                    );
-                }
-                let mut page = SettingsPage::new(col);
-                build(&mut page);
-            },
-        )
+        self.with_settings_container_scope(|view| {
+            view.readable_column(
+                key,
+                unbound_theme::typography::geometry::SETTINGS_SECTION_GAP,
+                |col| {
+                    if !title_str.is_empty() {
+                        col.text_primary(
+                            mix_key(key, 0x9a9e_0001),
+                            title_str,
+                            unbound_theme::typography::font_size::PAGE_TITLE,
+                            unbound_theme::typography::weight::SEMIBOLD,
+                        );
+                    }
+                    let mut page = SettingsPage::new(col);
+                    build(&mut page);
+                },
+            )
+        })
     }
 
     /// 声明跨场景通用分节栈容器（[`SectionStack`]），按单源 [`SectionDensity`] 锁定跨节、标题下与项间垂直间距。
@@ -2845,14 +2928,16 @@ impl<'a> ViewBuilder<'a> {
         key: u64,
         build: impl FnOnce(&mut SettingsCardGroup<'_, '_>),
     ) -> NodeId {
-        self.col_stretch(
-            key,
-            unbound_theme::typography::geometry::SETTINGS_CARD_STACK_GAP,
-            |ui| {
-                let mut group = SettingsCardGroup::new(ui);
-                build(&mut group);
-            },
-        )
+        self.with_settings_container_scope(|view| {
+            view.col_stretch(
+                key,
+                unbound_theme::typography::geometry::SETTINGS_CARD_STACK_GAP,
+                |ui| {
+                    let mut group = SettingsCardGroup::new(ui);
+                    build(&mut group);
+                },
+            )
+        })
     }
 
     /// crate 内部 Win11 规范设置分节构造器（外部统一通过 [`SettingsPage::section`] 入口构造，
@@ -2880,14 +2965,16 @@ impl<'a> ViewBuilder<'a> {
                         crate::NodeDebugMeta::new("SectionHeader").with_role_name("SectionHeader"),
                     );
                 }
-                sec.col_stretch(
-                    mix_key(key, 0x5ec7_0002),
-                    unbound_theme::typography::geometry::SETTINGS_CARD_STACK_GAP,
-                    |stack| {
-                        let mut section = SettingsSection::new(stack);
-                        build(&mut section);
-                    },
-                );
+                sec.with_settings_container_scope(|scoped| {
+                    scoped.col_stretch(
+                        mix_key(key, 0x5ec7_0002),
+                        unbound_theme::typography::geometry::SETTINGS_CARD_STACK_GAP,
+                        |stack| {
+                            let mut section = SettingsSection::new(stack);
+                            build(&mut section);
+                        },
+                    );
+                });
             },
         );
         self.world.set_debug_meta_if_absent(
@@ -2932,14 +3019,16 @@ impl<'a> ViewBuilder<'a> {
                     hdr_node,
                     crate::NodeDebugMeta::new("SectionHeader").with_role_name("SectionHeader"),
                 );
-                sec.col_stretch(
-                    mix_key(key, 0x5ec7_0002),
-                    unbound_theme::typography::geometry::SETTINGS_CARD_STACK_GAP,
-                    |stack| {
-                        let mut section = SettingsSection::new(stack);
-                        build(&mut section);
-                    },
-                );
+                sec.with_settings_container_scope(|scoped| {
+                    scoped.col_stretch(
+                        mix_key(key, 0x5ec7_0002),
+                        unbound_theme::typography::geometry::SETTINGS_CARD_STACK_GAP,
+                        |stack| {
+                            let mut section = SettingsSection::new(stack);
+                            build(&mut section);
+                        },
+                    );
+                });
             },
         );
         self.world.set_debug_meta_if_absent(
@@ -2973,14 +3062,16 @@ impl<'a> ViewBuilder<'a> {
                         crate::NodeDebugMeta::new("SectionHeader").with_role_name("SectionHeader"),
                     );
                 }
-                sec.col_stretch(
-                    mix_key(key, 0x5ec7_0002),
-                    unbound_theme::typography::geometry::SETTINGS_SECTION_GAP,
-                    |body| {
-                        let mut sub_page = SettingsPage::new(body);
-                        build(&mut sub_page);
-                    },
-                );
+                sec.with_settings_container_scope(|scoped| {
+                    scoped.col_stretch(
+                        mix_key(key, 0x5ec7_0002),
+                        unbound_theme::typography::geometry::SETTINGS_SECTION_GAP,
+                        |body| {
+                            let mut sub_page = SettingsPage::new(body);
+                            build(&mut sub_page);
+                        },
+                    );
+                });
             },
         );
         self.world.set_debug_meta_if_absent(
@@ -3576,7 +3667,9 @@ impl<'a> ViewBuilder<'a> {
                                     .row()
                                     .align(unbound_abi::Align::Center)
                                     .stop_pointer_bubble();
-                                right.container(mix_key(key, 0x5E77_0009), ctrl_desc, ctrl);
+                                right.container(mix_key(key, 0x5E77_0009), ctrl_desc, |slot| {
+                                    slot.with_settings_trailing_slot(true, ctrl);
+                                });
                             }
                             right.container(mix_key(key, 0x5E77_0007), chevron_box, |chev| {
                                 chev.shell_icon(
@@ -3604,7 +3697,9 @@ impl<'a> ViewBuilder<'a> {
                                     .row()
                                     .align(unbound_abi::Align::Center)
                                     .stop_pointer_bubble();
-                                right.container(mix_key(key, 0x5E77_0009), ctrl_desc, ctrl);
+                                right.container(mix_key(key, 0x5E77_0009), ctrl_desc, |slot| {
+                                    slot.with_settings_trailing_slot(true, ctrl);
+                                });
                             }
                             right.container(mix_key(key, 0x5E77_0006), chevron_box, |chev| {
                                 chev.shell_icon(
@@ -3621,7 +3716,9 @@ impl<'a> ViewBuilder<'a> {
                         .align(unbound_abi::Align::Center)
                         .gap(8.0)
                         .stop_pointer_bubble();
-                    header.container(mix_key(key, 0x5E77_0008), ctrl_desc, ctrl);
+                    header.container(mix_key(key, 0x5E77_0008), ctrl_desc, |slot| {
+                        slot.with_settings_trailing_slot(true, ctrl);
+                    });
                 }
             });
 
@@ -4385,7 +4482,7 @@ mod tests {
             .unwrap();
         assert_eq!(stack1_node.desc.gap_row, 3.0);
 
-        // 3. 显式无图标行：左缩进 17px、右独立基线 17px、最小高 69px
+        // 3. 显式无图标行：左缩进 17px、设置布局容器内统一右对齐 45px（ADR-0141）、最小高 69px
         let iconless_row = rt
             .world
             .get(
@@ -4395,7 +4492,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(iconless_row.desc.padding.left, 17.0);
-        assert_eq!(iconless_row.desc.padding.right, 17.0);
+        assert_eq!(iconless_row.desc.padding.right, 45.0);
         assert_eq!(iconless_row.desc.min_height, Dim::px(69.0));
 
         // 4. 含开关 + L2 状态徽章卡：左起 17px 图标槽 + 最小高 70px
