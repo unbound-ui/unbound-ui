@@ -13,7 +13,7 @@
 //!
 //! 1. **常规/动画预算（Base Cap）**：默认 [`FrameRateCap::MatchDisplay`] 对齐窗口当前所在显示器刷新率；
 //! 2. **主动交互预算（Interactive Cap）**：在主动交互及短尾窗口（默认 `150 ms`）内启用低延迟上限
-//!    （默认 [`InteractiveFrameRateCap::FollowInputWithCap`] `240` Hz），且永不低于当前常规预算；
+//!    （默认 [`InteractiveFrameRateCap::Unlimited`]），且永不低于当前常规预算；
 //! 3. **尾帧必达与 0-FPS 休眠**：通过 `pending_frame` 标记确保跨帧合并输入绝不丢失尾帧，
 //!    静止无动画且无待绘帧时事件循环彻底休眠（`0 FPS`）。
 
@@ -40,8 +40,11 @@ pub const MIN_FPS_LIMIT: u32 = 10;
 /// 显式开启失焦降频时的参考低帧率目标（10 Hz；ADR-0030 默认关闭失焦降频）。
 pub const IDLE_FPS_LIMIT: u32 = 10;
 
-/// 主动交互低延迟预算的默认上限（FPS）。
+/// 主动交互有界预设档位的参考上限（FPS，用于 `FollowInputWithCap` 预设与向后兼容）。
 pub const DEFAULT_INTERACTIVE_FPS_CAP: u32 = 240;
+
+/// 实测呈现 FPS 瞬时遥测上限（覆盖 1000–8000 Hz 高回报率外设与高刷显示器叠加）。
+const MAX_MEASURED_PRESENT_FPS: f32 = 8000.0;
 
 /// 主动交互结束后回落常规预算的默认短尾衰减时长（毫秒）。
 pub const DEFAULT_INTERACTIVE_TAIL_MS: u64 = 150;
@@ -109,15 +112,15 @@ pub enum FrameRateCap {
 pub enum InteractiveFrameRateCap {
     /// 主动交互期间对齐当前显示器刷新率。
     MatchDisplay,
-    /// 跟随输入频率并设上限（默认 `240` Hz，运行时钳制至不低于 [`MIN_FPS_LIMIT`]）。
+    /// 跟随输入频率并设上限（运行时钳制至不低于 [`MIN_FPS_LIMIT`]）。
     FollowInputWithCap(u32),
-    /// 主动交互期间不设上限。
+    /// 主动交互期间不设上限（默认）。
     Unlimited,
 }
 
 impl Default for InteractiveFrameRateCap {
     fn default() -> Self {
-        Self::FollowInputWithCap(DEFAULT_INTERACTIVE_FPS_CAP)
+        Self::Unlimited
     }
 }
 
@@ -128,7 +131,7 @@ pub struct FramePacingConfig {
     pub base_cap: FrameRateCap,
     /// 是否在主动交互窗口内启用低延迟交互预算（默认 `true`）。
     pub low_latency_interaction: bool,
-    /// 主动交互期间的帧率上限（默认 [`InteractiveFrameRateCap::FollowInputWithCap`] `240`）。
+    /// 主动交互期间的帧率上限（默认 [`InteractiveFrameRateCap::Unlimited`]）。
     pub interactive_cap: InteractiveFrameRateCap,
     /// 主动交互结束后回落常规预算的短尾衰减时长（毫秒，默认 `150` ms）。
     pub interactive_tail_ms: u64,
@@ -596,7 +599,7 @@ impl FramePacer {
         self.pending_frame = true;
     }
 
-    /// 记录一次主动交互（拖拽、指针捕获移动、滚轮/缩放、点击、按键首帧或应用显式声明）。
+    /// 记录一次主动交互（拖拽、指针捕获/原始移动、滚轮/缩放、点击、按键含长按重复、文件拖放或应用显式声明）。
     ///
     /// 同时置位 `pending_frame = true` 并刷新 150 ms 交互低延迟短尾窗口，但仍受活跃上限门控约束。
     pub fn note_interaction(&mut self, now: Instant) {
@@ -850,7 +853,7 @@ impl FramePacer {
         if let Some(prev_real) = self.last_real_present {
             let dt_secs = now.saturating_duration_since(prev_real).as_secs_f32();
             if dt_secs > 0.000_05 && dt_secs <= IDLE_WAKE_GAP_SECS {
-                let instant_fps = (1.0 / dt_secs).min(2000.0);
+                let instant_fps = (1.0 / dt_secs).min(MAX_MEASURED_PRESENT_FPS);
                 if self.measured_present_fps <= 0.0 {
                     self.measured_present_fps = instant_fps;
                 } else {
@@ -1235,20 +1238,29 @@ mod tests {
 
     #[test]
     fn dual_budget_switches_between_base_and_interactive_with_150ms_tail() {
+        assert_eq!(
+            InteractiveFrameRateCap::default(),
+            InteractiveFrameRateCap::Unlimited
+        );
+        assert_eq!(
+            FramePacingConfig::default().interactive_cap,
+            InteractiveFrameRateCap::Unlimited
+        );
         let mut pacer = FramePacer::with_config(FramePacingConfig::default(), 60.0);
         let t0 = Instant::now();
         assert_eq!(pacer.effective_cap_hz(t0), Some(60.0));
         assert!(!pacer.is_interactive_boost_active(t0));
 
-        // 主动交互进入 240 Hz 交互预算
+        // 主动交互默认进入 Unlimited 交互预算
         pacer.note_interaction(t0);
         assert!(pacer.is_interactive_boost_active(t0));
-        assert_eq!(pacer.effective_cap_hz(t0), Some(240.0));
+        assert_eq!(pacer.effective_cap_hz(t0), None);
+        assert_eq!(pacer.effective_interval(t0), Some(Duration::ZERO));
 
-        // 149 ms 内仍维持交互预算
+        // 149 ms 内仍维持无上限交互预算
         let t_tail = t0 + Duration::from_millis(149);
         assert!(pacer.is_interactive_boost_active(t_tail));
-        assert_eq!(pacer.effective_cap_hz(t_tail), Some(240.0));
+        assert_eq!(pacer.effective_cap_hz(t_tail), None);
 
         // 150 ms 到期回落常规 60 Hz 预算
         let t_after = t0 + Duration::from_millis(150);
@@ -1315,7 +1327,13 @@ mod tests {
 
     #[test]
     fn pending_frame_guarantees_tail_frame_and_coalesces_1000hz_input() {
-        let mut pacer = FramePacer::with_config(FramePacingConfig::default(), 60.0);
+        let mut pacer = FramePacer::with_config(
+            FramePacingConfig {
+                interactive_cap: InteractiveFrameRateCap::FollowInputWithCap(240),
+                ..FramePacingConfig::default()
+            },
+            60.0,
+        );
         pacer.set_animating(false);
         let t0 = Instant::now();
 
@@ -1372,7 +1390,13 @@ mod tests {
 
     #[test]
     fn interval_jump_resets_phase_smoothly_without_accumulating_old_cadence() {
-        let mut pacer = FramePacer::with_config(FramePacingConfig::default(), 60.0);
+        let mut pacer = FramePacer::with_config(
+            FramePacingConfig {
+                interactive_cap: InteractiveFrameRateCap::FollowInputWithCap(240),
+                ..FramePacingConfig::default()
+            },
+            60.0,
+        );
         let t0 = Instant::now();
         // Base 60 Hz 呈现一帧
         pacer.on_present(t0);
@@ -1432,7 +1456,7 @@ mod tests {
 
         let snap = pacer.telemetry(t1);
         assert_eq!(snap.display_refresh_hz, 144.0);
-        assert_eq!(snap.effective_cap_hz, Some(240.0));
+        assert_eq!(snap.effective_cap_hz, None);
         assert_eq!(snap.throttle_state, RenderThrottleState::Active);
         assert_eq!(snap.present_sync_mode, PresentSyncMode::Auto);
         assert_eq!(snap.actual_present_mode, Some(PresentMode::Mailbox));
@@ -1704,5 +1728,43 @@ mod tests {
             baseline_fps,
             "on_skipped_present must not pollute measured_present_fps"
         );
+    }
+
+    #[test]
+    fn measured_present_fps_clamps_at_8000_and_default_unlimited_respects_strict_vsync() {
+        // 4000 Hz（250 µs 间隔）实测 FPS 绝不截断在旧的 2000 FPS 上限。
+        let mut pacer = FramePacer::with_config(FramePacingConfig::default(), 60.0);
+        let t0 = Instant::now();
+        pacer.on_present(t0);
+        let t1 = t0 + Duration::from_micros(250);
+        pacer.on_present(t1);
+        let fps_4k = pacer.telemetry(t1).measured_present_fps;
+        assert!(
+            (fps_4k - 4000.0).abs() < 10.0,
+            "expected ~4000 FPS without 2000 clamp, got {fps_4k}"
+        );
+
+        // 10000 Hz（100 µs 间隔 > 50 µs 下限）钳制至 8000.0 FPS。
+        let mut fast = FramePacer::with_config(FramePacingConfig::default(), 60.0);
+        fast.on_present(t0);
+        let t_fast = t0 + Duration::from_micros(100);
+        fast.on_present(t_fast);
+        let fps_clamped = fast.telemetry(t_fast).measured_present_fps;
+        assert!(
+            (fps_clamped - 8000.0).abs() < 1.0,
+            "expected clamp at 8000.0 FPS, got {fps_clamped}"
+        );
+
+        // 默认 Unlimited 在 StrictVSync 下仍钳制到显示器刷新率。
+        let mut vsync = FramePacer::with_config(
+            FramePacingConfig {
+                present_sync_mode: PresentSyncMode::StrictVSync,
+                ..FramePacingConfig::default()
+            },
+            60.0,
+        );
+        vsync.note_interaction(t0);
+        assert!(vsync.is_interactive_boost_active(t0));
+        assert_eq!(vsync.effective_cap_hz(t0), Some(60.0));
     }
 }

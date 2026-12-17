@@ -424,7 +424,7 @@ pub struct WindowConfig {
     pub visible: bool,
     /// 目标刷新间隔（默认对齐显示器刷新率策略下的回退初始参考值）。
     pub refresh: std::time::Duration,
-    /// 双预算动态帧率节拍与呈现同步配置（默认常规对齐当前显示器、交互 240 Hz 低延迟）。
+    /// 双预算动态帧率节拍与呈现同步配置（默认常规对齐当前显示器、交互无上限低延迟）。
     pub frame_pacing: FramePacingConfig,
     /// 窗口启动时的初始位置策略（默认为主屏幕工作区居中 [`WindowPosition::CenterPrimary`]）。
     pub position: WindowPosition,
@@ -1288,15 +1288,20 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
             state.pacer.request_immediate(now);
             out.push(event.clone());
         }
-        PlatformEvent::CursorMoved { .. } | PlatformEvent::PointerRaw { .. } => {
+        PlatformEvent::CursorMoved { .. } => {
             state.latency.on_input(now);
-            // 仅按键拖拽或指针捕获期间的移动进入低延迟交互加速窗口；
-            // 普通无按键悬停仅刷新活跃时间戳，不触发交互加速，也不强制置位挂起帧。
+            // 仅按键拖拽或指针捕获期间的移动在平台层直接进入低延迟交互加速窗口；
+            // 普通无按键悬停仅刷新活跃时间戳，由上层按是否产生有效脏标决定是否升级。
             if state.is_pointer_dragging_or_captured() {
                 state.pacer.note_interaction(now);
             } else {
                 state.pacer.note_activity(now);
             }
+            out.push(event.clone());
+        }
+        PlatformEvent::PointerRaw { .. } => {
+            state.latency.on_input(now);
+            state.pacer.note_interaction(now);
             out.push(event.clone());
         }
         PlatformEvent::MouseInput {
@@ -1319,18 +1324,10 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
             state.pacer.note_interaction(now);
             out.push(event.clone());
         }
-        PlatformEvent::KeyInput {
-            state: key_state,
-            repeat,
-            ..
-        } => {
+        PlatformEvent::KeyInput { .. } => {
             state.latency.on_input(now);
-            // 仅键盘按键首帧进入主动交互加速；长按重复与松键按常规节拍调度。
-            if *key_state == ButtonState::Pressed && !*repeat {
-                state.pacer.note_interaction(now);
-            } else {
-                state.pacer.request_frame(now);
-            }
+            // 全部键盘输入（含长按 repeat == true 与松键）均自动进入主动交互低延迟预算。
+            state.pacer.note_interaction(now);
             out.push(event.clone());
         }
         PlatformEvent::ModifiersChanged(mods) => {
@@ -1416,8 +1413,16 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
                 sequence_number: *sequence_number,
             });
         }
-        PlatformEvent::FileHover(ev) => out.push(PlatformEvent::FileHover(ev.clone())),
-        PlatformEvent::FileDrop(ev) => out.push(PlatformEvent::FileDrop(ev.clone())),
+        PlatformEvent::FileHover(ev) => {
+            state.latency.on_input(now);
+            state.pacer.note_interaction(now);
+            out.push(PlatformEvent::FileHover(ev.clone()));
+        }
+        PlatformEvent::FileDrop(ev) => {
+            state.latency.on_input(now);
+            state.pacer.note_interaction(now);
+            out.push(PlatformEvent::FileDrop(ev.clone()));
+        }
         PlatformEvent::FileHoverCancelled => out.push(PlatformEvent::FileHoverCancelled),
         PlatformEvent::Ime(ime) => {
             state.ime.apply(ime);
@@ -2241,7 +2246,7 @@ mod tests {
         assert!(!state.pacer.pending_frame());
         assert!(!state.pacer.should_render(t_hover));
 
-        // 2. 鼠标点击进入交互加速，但仍受 240 Hz 门控（不绕过节拍）
+        // 2. 鼠标点击进入默认 Unlimited 交互加速，立即允许出帧
         let t_down = t0 + std::time::Duration::from_millis(3);
         let _ = apply(
             &mut state,
@@ -2254,9 +2259,10 @@ mod tests {
         assert!(state.has_pressed_mouse_button());
         assert!(state.pacer.is_interactive_boost_active(t_down));
         assert!(state.pacer.pending_frame());
-        assert!(!state.pacer.should_render(t_down));
+        assert_eq!(state.pacer.effective_cap_hz(t_down), None);
+        assert!(state.pacer.should_render(t_down));
 
-        // 3. 按键按下期间拖拽移动持续维持交互加速
+        // 3. 按键按下期间拖拽移动持续维持无上限交互加速
         let t_drag = t_down + std::time::Duration::from_millis(100);
         let _ = apply(
             &mut state,
@@ -2264,9 +2270,9 @@ mod tests {
             t_drag,
         );
         assert!(state.pacer.is_interactive_boost_active(t_drag));
-        assert_eq!(state.pacer.effective_cap_hz(t_drag), Some(240.0));
+        assert_eq!(state.pacer.effective_cap_hz(t_drag), None);
 
-        // 4. 松开按键并等待 150 ms 短尾过期后恢复常规 60 Hz
+        // 4. 松开按键并等待 150 ms 短尾过期后恢复常规 60 Hz，无动画无挂起帧维持 0-FPS 休眠
         let t_up = t_drag + std::time::Duration::from_millis(10);
         let _ = apply(
             &mut state,
@@ -2277,9 +2283,11 @@ mod tests {
             t_up,
         );
         assert!(!state.has_pressed_mouse_button());
+        state.pacer.on_present(t_up);
         let t_settled = t_up + std::time::Duration::from_millis(160);
         assert!(!state.pacer.is_interactive_boost_active(t_settled));
         assert_eq!(state.pacer.effective_cap_hz(t_settled), Some(60.0));
+        assert!(state.pacer.next_deadline(t_settled).is_none());
 
         // 5. 指针捕获期间即使无按键也进入交互加速
         state.set_pointer_captured(true);
@@ -2292,7 +2300,7 @@ mod tests {
         let _ = apply(&mut state, &PlatformEvent::CaptureLost, t_settled);
         assert!(!state.pointer_captured);
 
-        // 6. 滚轮与键盘按键首帧进入交互加速；按键长按重复不延长交互窗口
+        // 6. 滚轮、PointerRaw 与键盘输入（含长按 repeat == true 与松键）均自动进入交互加速
         let t_wheel = t_settled + std::time::Duration::from_millis(200);
         assert!(!state.pacer.is_interactive_boost_active(t_wheel));
         let _ = apply(
@@ -2305,8 +2313,17 @@ mod tests {
         );
         assert!(state.pacer.is_interactive_boost_active(t_wheel));
 
-        let t_key = t_wheel + std::time::Duration::from_millis(200);
-        assert!(!state.pacer.is_interactive_boost_active(t_key));
+        let t_raw = t_wheel + std::time::Duration::from_millis(200);
+        assert!(!state.pacer.is_interactive_boost_active(t_raw));
+        let _ = apply(
+            &mut state,
+            &PlatformEvent::PointerRaw { dx: 4.0, dy: -2.0 },
+            t_raw,
+        );
+        assert!(state.pacer.is_interactive_boost_active(t_raw));
+
+        let t_key_repeat = t_raw + std::time::Duration::from_millis(200);
+        assert!(!state.pacer.is_interactive_boost_active(t_key_repeat));
         let _ = apply(
             &mut state,
             &PlatformEvent::KeyInput {
@@ -2316,23 +2333,49 @@ mod tests {
                 scan_code: 0x1e,
                 physical_key: None,
             },
-            t_key,
+            t_key_repeat,
         );
         assert!(
-            !state.pacer.is_interactive_boost_active(t_key),
-            "key repeat must not trigger interactive boost"
+            state.pacer.is_interactive_boost_active(t_key_repeat),
+            "key repeat must trigger interactive boost"
         );
+
+        let t_key_release = t_key_repeat + std::time::Duration::from_millis(200);
+        assert!(!state.pacer.is_interactive_boost_active(t_key_release));
         let _ = apply(
             &mut state,
             &PlatformEvent::KeyInput {
-                state: ButtonState::Pressed,
+                state: ButtonState::Released,
                 key: PlatformKey::Character("a".to_string()),
                 repeat: false,
                 scan_code: 0x1e,
                 physical_key: None,
             },
-            t_key,
+            t_key_release,
         );
-        assert!(state.pacer.is_interactive_boost_active(t_key));
+        assert!(state.pacer.is_interactive_boost_active(t_key_release));
+
+        // 7. 文件拖放悬停与放下自动进入交互加速并原样透传
+        let t_file_hover = t_key_release + std::time::Duration::from_millis(200);
+        assert!(!state.pacer.is_interactive_boost_active(t_file_hover));
+        let hover_ev = PlatformEvent::FileHover(PlatformFileDropEvent::new(
+            Vec::new(),
+            Some((120.0, 90.0)),
+            Modifiers::default(),
+        ));
+        assert_eq!(apply(&mut state, &hover_ev, t_file_hover), vec![hover_ev]);
+        assert!(state.pacer.is_interactive_boost_active(t_file_hover));
+        assert!(state.pacer.pending_frame());
+
+        let t_file_drop = t_file_hover + std::time::Duration::from_millis(200);
+        assert!(!state.pacer.is_interactive_boost_active(t_file_drop));
+        let drop_ev = PlatformEvent::FileDrop(PlatformFileDropEvent::new(
+            vec![std::path::PathBuf::from("sample.png")],
+            Some((120.0, 90.0)),
+            Modifiers::default(),
+        ));
+        assert_eq!(apply(&mut state, &drop_ev, t_file_drop), vec![drop_ev]);
+        assert!(state.pacer.is_interactive_boost_active(t_file_drop));
+        assert!(state.pacer.pending_frame());
     }
 }
