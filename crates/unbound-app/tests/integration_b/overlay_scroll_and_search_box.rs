@@ -80,14 +80,12 @@ impl Application for OverlayPanelApp {
 
         // 顶层浮层：统一 Flyout + search_box + ScrollView（纯文本列表项）。
         let panel_rect = Rect::new(40.0, 32.0, 320.0, 300.0);
-        #[expect(deprecated)]
-        let custom_pad = FlyoutPadding::Custom(Edges::all(12.0));
         view.flyout_simple(
             PANEL_KEY,
             FlyoutDesc::floating(panel_rect.origin, panel_rect.width())
                 .with_height(unbound_app::FlyoutExtent::fixed(panel_rect.height()))
                 .with_lifecycle_anchor(Some(STAGE_KEY))
-                .with_padding(custom_pad)
+                .with_padding(FlyoutPadding::Comfortable)
                 .with_gap(8.0),
             |col| {
                 col.search_box(

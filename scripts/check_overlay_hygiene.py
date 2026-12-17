@@ -9,8 +9,8 @@ against regressions in overlay architecture and Fluent 2 restraint rules:
    - `magic-z-index`: magic integer `.z_index(<literal>)` bypassing `ZBand`;
    - `unofficial-portal-root`: `.portal_root()` outside official overlay host entries;
    - `handwritten-prim-shadow`: `PrimType::Shadow` construction outside `SurfaceChrome`;
-   - `deprecated-popup`: new `PopupDesc` / `emit_popup*` calls;
-   - `deprecated-pill-filter`: new `ButtonDesc::pill_filter` calls;
+   - `deprecated-popup`: any `PopupDesc` / `emit_popup*` re-introduction (physically removed, zero exemptions);
+   - `deprecated-pill-filter`: any `ButtonDesc::pill_filter` re-introduction (physically removed, zero exemptions);
    - `text-close-button`: pure text close buttons (`"Close"` / CJK close / multiply sign)
      instead of `FluentIcon::Close`.
 2. Core overlay modules (`CORE_OVERLAY_FILES`):
@@ -121,12 +121,6 @@ SURFACE_CHROME_FILES: tuple[str, ...] = (
     "crates/unbound-widgets/src/surface_chrome.rs",
 )
 
-# 已弃用 `PopupDesc` / `emit_popup*` 的定义与兼容重导出模块（仅允许保留定义，禁止新增调用）。
-DEPRECATED_POPUP_DEF_FILES: tuple[str, ...] = (
-    "crates/unbound-widgets/src/popup.rs",
-    "crates/unbound-widgets/src/lib.rs",
-)
-
 ESCAPE_MARKER = "overlay-hygiene-ok"
 
 CFG_TEST_RE = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]")
@@ -139,7 +133,6 @@ PRIM_SHADOW_RE = re.compile(r"\bPrimType::Shadow\b")
 PRIM_SHADOW_MATCH_ARM_RE = re.compile(r"\bPrimType::Shadow\b[^\n]*=>")
 DEPRECATED_POPUP_RE = re.compile(r"\b(?:PopupDesc|emit_popup(?:_[A-Za-z0-9_]+)?)\b")
 DEPRECATED_PILL_FILTER_RE = re.compile(r"\bpill_filter\b")
-PILL_FILTER_DEF_RE = re.compile(r"\bfn\s+pill_filter\b")
 # 拦截按钮/动作构造器中直接使用纯文本关闭标签（含英文 "Close"、中文关闭与乘号），支持跨行参数调用。
 TEXT_CLOSE_BUTTON_RE = re.compile(
     r"(?:"
@@ -270,7 +263,6 @@ def scan_text(rel_posix: str, text: str) -> list[Violation]:
     is_drawer_token = rel_posix in DRAWER_TOKEN_FILES
     is_official_portal = rel_posix in OFFICIAL_PORTAL_ROOT_FILES
     is_surface_chrome = rel_posix in SURFACE_CHROME_FILES
-    is_popup_def = rel_posix in DEPRECATED_POPUP_DEF_FILES
 
     pending_cfg_test = False
     cfg_test_brace_depth: int | None = None
@@ -390,26 +382,24 @@ def scan_text(rel_posix: str, text: str) -> list[Violation]:
                 )
             )
 
-        # 规则 6（全局）：禁止新增已弃用 `PopupDesc` / `emit_popup*` 调用。
-        if not is_popup_def and DEPRECATED_POPUP_RE.search(code):
+        # 规则 6（全局零例外）：`PopupDesc` / `emit_popup*` 已物理移除，严禁在任何文件回潮定义或调用。
+        if DEPRECATED_POPUP_RE.search(code):
             violations.append(
                 Violation(
                     idx + 1,
                     "deprecated-popup",
-                    "usage of deprecated `PopupDesc` / `emit_popup*` (migrate to `Flyout` / `Popover` / `MenuFlyout`)",
+                    "re-introduction of removed `PopupDesc` / `emit_popup*` (use `Flyout` / `Popover` / `FloatingSurface`)",
                     stripped,
                 )
             )
 
-        # 规则 7（全局）：禁止新增已弃用 `ButtonDesc::pill_filter` 调用（仅放行原函数定义行）。
-        if DEPRECATED_PILL_FILTER_RE.search(code) and not (
-            rel_posix == "crates/unbound-widgets/src/button.rs" and PILL_FILTER_DEF_RE.search(code)
-        ):
+        # 规则 7（全局零例外）：`ButtonDesc::pill_filter` 已物理移除，严禁在任何文件回潮定义或调用。
+        if DEPRECATED_PILL_FILTER_RE.search(code):
             violations.append(
                 Violation(
                     idx + 1,
                     "deprecated-pill-filter",
-                    "usage of deprecated `ButtonDesc::pill_filter` (use standard 4dp radius toggle/segment controls)",
+                    "re-introduction of removed `ButtonDesc::pill_filter` (use `Segmented` or `ButtonDesc::list_item`)",
                     stripped,
                 )
             )
@@ -583,7 +573,7 @@ fn draw(kind: PrimType) {
     hits_good = scan_text("crates/unbound-widgets/src/surface_chrome.rs", sample_shadow)
     assert len(hits_good) == 0, f"SurfaceChrome module must pass, got {hits_good}"
 
-    # 9. 新规则 `deprecated-popup` 与 `deprecated-pill-filter`：新调用拦截，原定义文件放行。
+    # 9. 规则 `deprecated-popup` 与 `deprecated-pill-filter`：已物理移除，全局零例外拦截（含原定义路径）。
     sample_deprecated = """
 fn legacy_calls(rect: Rect) {
     let d = PopupDesc::new(rect, "Title", "Body");
@@ -599,9 +589,15 @@ fn legacy_calls(rect: Rect) {
         f"Expected 1 deprecated-pill-filter violation, got {hits}"
     )
     sample_pill_def = "pub fn pill_filter(label: impl Into<String>, active: bool) -> Self {}\n"
-    assert len(scan_text("crates/unbound-widgets/src/button.rs", sample_pill_def)) == 0
+    hits_pill_def = scan_text("crates/unbound-widgets/src/button.rs", sample_pill_def)
+    assert len(hits_pill_def) == 1 and hits_pill_def[0].rule_id == "deprecated-pill-filter", (
+        f"Expected removed pill_filter definition to be blocked, got {hits_pill_def}"
+    )
     sample_popup_def = "pub struct PopupDesc {}\npub fn emit_popup() {}\n"
-    assert len(scan_text("crates/unbound-widgets/src/popup.rs", sample_popup_def)) == 0
+    hits_popup_def = scan_text("crates/unbound-widgets/src/popup.rs", sample_popup_def)
+    assert len(hits_popup_def) == 2 and all(h.rule_id == "deprecated-popup" for h in hits_popup_def), (
+        f"Expected removed PopupDesc/emit_popup definitions to be blocked, got {hits_popup_def}"
+    )
 
     # 10. 新规则 `text-close-button`：拦截单行与跨行纯文本关闭按钮，放行 i18n 字段、注释与 `FluentIcon::Close`。
     sample_close_btn = (
@@ -700,7 +696,6 @@ def main() -> int:
         *DRAWER_TOKEN_FILES,
         *OFFICIAL_PORTAL_ROOT_FILES,
         *SURFACE_CHROME_FILES,
-        *DEPRECATED_POPUP_DEF_FILES,
         *(rel for rel, _ in LEGACY_EXEMPTIONS),
     )
     missing_targets = sorted({rel for rel in registered_files if not (ROOT / rel).is_file()})

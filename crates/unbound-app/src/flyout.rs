@@ -250,12 +250,6 @@ pub enum FlyoutPadding {
     Comfortable,
     /// 零内边距（`0dp`）。
     None,
-    /// 自定义四边内边距（已弃用，请改用三档标准内边距 `None` / `Compact` / `Comfortable`）。
-    #[deprecated(
-        since = "0.2.0",
-        note = "Use OverlayPaddingPreset (None / Compact / Comfortable) via with_padding_preset instead"
-    )]
-    Custom(Edges),
 }
 
 impl FlyoutPadding {
@@ -276,8 +270,6 @@ impl FlyoutPadding {
             Self::None => Some(OverlayPaddingPreset::None),
             Self::Compact => Some(OverlayPaddingPreset::Compact),
             Self::Comfortable => Some(OverlayPaddingPreset::Comfortable),
-            #[expect(deprecated)]
-            Self::Custom(_) => None,
         }
     }
 
@@ -288,8 +280,6 @@ impl FlyoutPadding {
             Self::Compact => OverlayPaddingPreset::Compact.to_edges(),
             Self::Comfortable => OverlayPaddingPreset::Comfortable.to_edges(),
             Self::None => OverlayPaddingPreset::None.to_edges(),
-            #[expect(deprecated)]
-            Self::Custom(edges) => edges,
         }
     }
 }

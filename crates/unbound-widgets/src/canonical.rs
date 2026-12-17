@@ -529,7 +529,7 @@ impl ControlCategory {
 }
 
 /// 基准对齐控件总数（WinUI 3 官方标准控件与变体）。
-pub const BASELINE_COUNT: usize = 110;
+pub const BASELINE_COUNT: usize = 109;
 
 /// 社区生态对齐控件总数（含 Windows Community Toolkit 与开源社区组件）。
 pub const COMMUNITY_COUNT: usize = 71;
@@ -538,7 +538,7 @@ pub const COMMUNITY_COUNT: usize = 71;
 pub const EXCLUSIVE_COUNT: usize = 52;
 
 /// 具备 WinUI 3 / 社区 8.x 原生真机参考配方覆盖的控件总数（Baseline 70 + Community 20）。
-pub const REFERENCE_BACKED_COUNT: usize = 139;
+pub const REFERENCE_BACKED_COUNT: usize = 138;
 
 /// 停留在 UWP 7.x 或无原生 WinUI 3 对应包的社区控件总数（`BladeView`、`OrbitView`）。
 pub const NO_UPSTREAM_WINUI3_PACKAGE_COUNT: usize = 29;
@@ -726,7 +726,6 @@ impl WidgetCatalogId {
             | Self::Toast
             | Self::Tour
             | Self::Overlay
-            | Self::Popup
             | Self::StackedNotificationsBehavior
             | Self::TransitionHelper
             | Self::SplashScreen => ControlCategory::DialogsAndOverlays,
@@ -1005,7 +1004,6 @@ impl WidgetCatalogId {
             | Self::ScrollViewer
             | Self::ScrollPresenter
             | Self::Frame
-            | Self::Popup
             | Self::TitleBar
             | Self::MediaTransportControls
             | Self::MediaPlayerElement
@@ -1310,7 +1308,6 @@ impl WidgetCatalogId {
             | Self::ScrollViewer
             | Self::ScrollPresenter
             | Self::Frame
-            | Self::Popup
             | Self::TitleBar
             | Self::MediaTransportControls
             | Self::MediaPlayerElement
@@ -1576,7 +1573,6 @@ impl WidgetCatalogId {
             | Self::ScrollViewer
             | Self::ScrollPresenter
             | Self::Frame
-            | Self::Popup
             | Self::TitleBar
             | Self::MediaTransportControls
             | Self::MediaPlayerElement
@@ -1775,7 +1771,6 @@ impl WidgetCatalogId {
             Self::ScrollViewer => "ScrollViewer",
             Self::ScrollPresenter => "ScrollPresenter",
             Self::Frame => "Frame",
-            Self::Popup => "Popup",
             Self::TitleBar => "TitleBar",
             Self::MediaTransportControls => "MediaTransportControls",
             Self::MediaPlayerElement => "MediaPlayerElement",
@@ -2157,7 +2152,7 @@ mod tests {
 
     #[test]
     fn capability_matrix_covers_all_134_variants_and_adr_0031_contracts() {
-        assert_eq!(WidgetCatalogId::COUNT, 233);
+        assert_eq!(WidgetCatalogId::COUNT, 232);
 
         assert_eq!(
             WidgetCatalogId::ScrollView.capabilities().overflow,

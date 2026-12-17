@@ -25,7 +25,7 @@ use unbound_app::{
     notice_host_drawer_key, notice_host_drawer_scrim_key, notice_host_history_clear_key,
     notice_host_history_close_key, notice_host_history_item_key, notice_host_history_item_read_key,
     notice_host_history_mark_all_key, notice_host_item_key, notice_host_summary_key,
-    notice_host_suppress_key, toast_host_item_key,
+    notice_host_suppress_key,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, RectAnchor, Vec2};
@@ -35,7 +35,7 @@ use unbound_widgets::notice::{
     layout_notice_card,
 };
 use unbound_widgets::overlay::OverlayKind;
-use unbound_widgets::{Severity, SurfaceStyle, ToastAnchor, ToastEntry, ToastStack};
+use unbound_widgets::{Severity, SurfaceStyle};
 
 const HOST_KEY: u64 = 0x1883_0001;
 const FLOATING_TOP_HUD_KEY: u64 = 0x1883_0010;
@@ -628,59 +628,6 @@ fn notice_host_bridges_suppression_key_to_prompt_decision_store() {
             suppression_key,
         } if suppression_key == "notice.tip.auto_sync"
     )));
-}
-
-struct LegacyToastExitApp;
-
-impl Application for LegacyToastExitApp {
-    type State = ToastStack;
-
-    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
-        let mut stack = ToastStack::new();
-        let mut entry = ToastEntry::new(77, "Legacy toast", Severity::Info)
-            .with_message("Exit spring keepalive");
-        entry.opacity_spring.value = 1.0;
-        entry.y_spring.value = 0.0;
-        stack.push(entry);
-        stack
-    }
-
-    fn reduce(
-        &mut self,
-        _state: &mut Self::State,
-        _event: AppEvent,
-        _ctx: &mut AppContext,
-    ) -> EventOutcome {
-        EventOutcome::new(DirtyFlags::NONE)
-    }
-
-    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
-        #[expect(deprecated)]
-        let _ = ui.toast_host(
-            HOST_KEY,
-            state,
-            ToastHostDesc::new().with_anchor(ToastAnchor::BottomEnd),
-        );
-    }
-}
-
-#[test]
-fn legacy_toast_host_keeps_dismissing_entry_mounted_during_exit_animation() {
-    let mut rt = AppRuntime::new(LegacyToastExitApp, Vec2::new(800.0, 600.0));
-    rt.context_mut().set_reduced_motion(false);
-    let _ = rt.frame(1.0 / 60.0);
-
-    let item_key = toast_host_item_key(HOST_KEY, 77);
-    assert!(rt.world().find_key(item_key).is_some());
-
-    // Dismiss the toast so it enters Dismissing state; toast_host must keep it mounted.
-    rt.state_mut().dismiss(77);
-    rt.invalidate();
-    let _ = rt.frame(1.0 / 60.0);
-    assert!(
-        rt.world().find_key(item_key).is_some(),
-        "upgraded toast_host must keep dismissing toast mounted during exit spring animation"
-    );
 }
 
 #[test]

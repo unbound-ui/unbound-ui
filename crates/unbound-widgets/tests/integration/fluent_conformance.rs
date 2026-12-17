@@ -374,7 +374,7 @@ fn collect_non_test_rs_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
 }
 
 /// 跨模块静态防回退门禁：禁止 `unbound-settings` 与 `unbound-devtools` 非测试源码出现
-/// 已弃用的 `ButtonDesc::pill_filter(` 调用及越阶圆角字面量（`3.0` / `11.0` / `13.0`）。
+/// 已物理移除的 `ButtonDesc::pill_filter(` 调用及越阶圆角字面量（`3.0` / `11.0` / `13.0`）。
 #[test]
 fn settings_and_devtools_forbid_pill_filter_and_off_ladder_radii() {
     let crates_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

@@ -64,7 +64,7 @@ Fluent 2 将界面色彩严格划分为三套色板，所有令牌均通过 `unb
 | `Shield`（`ShieldDesc`） | 双段高对比徽章（仅用于 DevWinUI 目录对齐与文档展厅） | 徽章/文档指标展示 | **严禁用于常规业务列表行、表格单元格或设置卡片** |
 
 **容器与筛选按钮补充边界**：
-- `ButtonDesc::pill_filter` 禁用进入桌面工具栏与浮层（ADR-0127）；分段切换统一使用 `Segmented`（`4px` 圆角柔底 + `2px` 指示条），单选列表统一使用 `ButtonDesc::list_item`。
+- 历史 `ButtonDesc::pill_filter` 已物理移除（ADR-0127）；桌面工具栏与浮层内的分段切换统一使用 `Segmented`（`4px` 圆角柔底 + `2px` 指示条），单选列表统一使用 `ButtonDesc::list_item`。
 - 含徽标槽位的标题/卡片构造器（如 `ViewBuilder::showcase_card()` / `ViewBuilder::page_header()`）应恪守**单卡片/单标题最多 `<= 1` 枚中性/柔底徽标**的克制上限，禁止多枚彩色胶囊并排堆砌。
 
 ## 5. 三大高频桌面场景去噪范式

@@ -13,7 +13,7 @@
 | `CheckBoxWithDescription` | 需要副标题解释后果的勾选框 | 同 `CheckBox` | 空间紧张的 `Compact` 工具条 |
 | `ToggleButton` | 工具栏/面板上的模式锁定（如加粗、网格吸附、同步滚动），激活态须走柔底 + 指示条 | 切换即刻生效，靠柔底/指示条反馈 | 长表单中的普通布尔选项，或非主 CTA 满铺 `Token::PRIMARY` 实心块 |
 | `RadioButton` / `RadioButtons` | 2–5 个互斥选项且需要同屏直接对比 | 选中即切换 | 超过 6 项仍铺开（应改用 `ComboBox`） |
-| `Segmented` | 2–4 个同级视图模式或过滤态切换（默认 `4px` 圆角柔底 `Token::PRIMARY_SOFT` + `2px` 指示条） | 切换即刻生效 | 选项文案过长导致截断，或用 `ButtonDesc::pill_filter` 大药丸替代 |
+| `Segmented` | 2–4 个同级视图模式或过滤态切换（默认 `4px` 圆角柔底 `Token::PRIMARY_SOFT` + `2px` 指示条） | 切换即刻生效 | 选项文案过长导致截断，或手写大药丸按钮替代（历史 `ButtonDesc::pill_filter` 已物理移除） |
 
 ### 按钮家族与命令入口
 
@@ -45,7 +45,7 @@
 | 场景意图 | 推荐原语 / 控件 | 视觉与布局契约 | 严禁出现的反模式 |
 | :--- | :--- | :--- | :--- |
 | **工具栏布尔锁定开关** | `AppBarToggleButton` / `ToggleSplitButton` | `Token::PRIMARY_SOFT` 柔底 + `2px` `Token::PRIMARY` 底部指示条 + 高对比文本/图标 | 工具栏出现刺眼 `Token::PRIMARY` 满铺实心块，或切换后按钮扩宽导致兄弟按钮横移 |
-| **浮层内多档/分段切换** | `Segmented`（`4.0 dp` 圆角） | 柔底滑块 + `2px` 指示条；自定义非预设值走 `Option<usize>` 避免误亮第 0 项 | 使用大圆角 `ButtonDesc::pill_filter` 药丸组进入桌面浮层 |
+| **浮层内多档/分段切换** | `Segmented`（`4.0 dp` 圆角） | 柔底滑块 + `2px` 指示条；自定义非预设值走 `Option<usize>` 避免误亮第 0 项 | 使用大圆角药丸按钮组进入桌面浮层（历史 `ButtonDesc::pill_filter` 已物理移除） |
 | **浮层内单选预设/历史列表** | `ButtonDesc::list_item`（或 `ListView` 单选行） | `Token::NAV_SELECTED` 浅底 + 左侧 `3px` `Token::PRIMARY` 竖条 + `Token::TEXT_PRIMARY` | 使用 `ButtonVariant::Primary` 整行实心蓝框堆砌多个单选选项 |
 | **工作区模式提示与页内横幅** | **FloatingSurface**（高频工作区）/ `InfoBar`（低频静态页） | 高频工作区用脱离文档流的底部/角落悬浮胶囊实现 `0px` 纵向推挤；`InfoBar` / `Banner` 仅用于静态页面流 | 在画廊/画布上方流内动态插入条件横幅或筛选芯片条下推主内容区 |
 
@@ -58,9 +58,9 @@
 | `InfoBar` / `Banner` | 低打断（**页内**通知横幅，非浮层） | `InfoBar` 承载静态页面/设置页级通知与弹性修复动作；`Banner` 为**页内**通栏强调说明横幅 | 将页内横幅误当作锚定浮层弹窗使用，或在高频工作区动态插槽下推视口 |
 | `Banner` | 低打断（全局横幅） | 跨页面全局横幅公告（如离线模式、更新就绪） | 局部表单校验错误或高频工作区临时模式条 |
 | **FloatingSurface**（`ViewBuilder::floating_surface()`） / **WindowContentOverlay**（`ViewBuilder::window_content_overlay()`） | 低打断（常驻/半常驻非阻断悬浮面） | 画布浮岛、悬浮工具条、扁平穿透控制胶囊、筛选回显胶囊、媒体播控条（`ZBand::WindowOverlay`，不抢焦、不抑制 Tooltip、不拦截兄弟滚轮，可选分层避让 AvoidanceSession 与空闲隐藏 IdleAutoHideController） | 用裸 `.portal_root()` 或阻断弹层手拼常驻悬浮条，或塞回文档流下推主内容 |
-| **Toast** / **ToastHost** / **NoticeHost**（`ViewBuilder::notice_host()`） / **ScaleOsd** / `TaskHud` | 低打断（顶层状态与反馈） | **NoticeHost** / **Toast** / **ToastHost** 承载瞬时异步结果、多锚点通知栈与右侧历史抽屉；**ScaleOsd** 展示缩放倍率瞬时 OSD；`TaskHud` 展示常驻后台任务进度 | 必须用户做二选一决策的确认；避免自造历史双轨通知卡片（统一走 **NoticeHost** / `StackedNotificationsBehavior`） |
+| **NoticeHost**（`ViewBuilder::notice_host()`） / **Toast** / **ScaleOsd** / `TaskHud` | 低打断（顶层状态与反馈） | **NoticeHost** / **Toast** 承载瞬时异步结果、多锚点通知栈与右侧历史抽屉；**ScaleOsd** 展示缩放倍率瞬时 OSD；`TaskHud` 展示常驻后台任务进度 | 必须用户做二选一决策的确认；历史 ToastHost（`ViewBuilder::toast_host`）已物理移除，严禁自造双轨通知宿主（统一走 **NoticeHost** / `StackedNotificationsBehavior`） |
 | `TeachingTip` / `Tour` | 中打断（提示与引导） | `TeachingTip` 锚定具体控件旁的上下文气泡引导；`Tour` 接入浮层管理器 OverlayManager 执行分步功能导览 | 当作破坏性删除确认框 |
-| `Flyout` | 中打断（瞬态轻关闭弹层） | 临时设置面板、筛选器、快速预览卡片（点外部即关，支持三档 `OverlayPaddingPreset::*` 与可调尺寸配置 ResizableSpec） | 复杂多步向导或不可丢弃的表单；**`Popup` 已弃用**（瞬态改用 `Flyout`，常驻改用 **FloatingSurface**） |
+| `Flyout` | 中打断（瞬态轻关闭弹层） | 临时设置面板、筛选器、快速预览卡片（点外部即关，支持三档 `OverlayPaddingPreset::*` 与可调尺寸配置 ResizableSpec） | 复杂多步向导或不可丢弃的表单；**历史 Popup 已物理移除**（瞬态改用 `Flyout`，常驻改用 **FloatingSurface**） |
 | `Popconfirm` | 中打断（锚点二次确认） | 列表行内轻量删除/重置的就地二次确认 | 高危不可逆全局操作（应用 `ContentDialog`） |
 | `ContentDialog` / **Drawer**（`ViewBuilder::drawer_left()` / `ViewBuilder::drawer_right()`） / `Overlay` | 高打断（模态与停靠抽屉） | `ContentDialog`（含 **StandardModal** / **StandardAlertDialog**）用于不可逆危险确认与阻塞流程；左右停靠抽屉 **Drawer** 收敛为 **StandardModal** 停靠变体（共享 `FocusTrapLevel::Modal`、`EscapePolicy::*`、`DefaultActionPolicy::*` 与可调尺寸配置 ResizableSpec） | 常规成功提示或非关键信息；严禁高危确认框无条件回车确认 |
 
@@ -109,10 +109,10 @@
   - 分栏、折叠与停靠：`SplitView`、`TwoPaneView`、`GridSplitter`、`ContentSizer`、`PropertySizer`、`Dock`、`Expander`、`BladeView`、`FlipSide`
   - 装饰与空态：`EmptyState`、`Watermark`、`NinePatch`、`Shadow`、`DropShadowPanel`、`OpacityMaskView`、`AppWindow`
 - **浮层、通知与悬浮 Chrome（Overlays & Floating Chrome，详参 [overlays-and-floating-chrome.md](overlays-and-floating-chrome.md)）**：
-  - 瞬态轻关闭：`Flyout`、`MenuFlyout`、`CommandBarFlyout`、`Popconfirm`（`Popup` 已弃用）
+  - 瞬态轻关闭：`Flyout`、`MenuFlyout`、`CommandBarFlyout`、`Popconfirm`（历史 Popup 已物理移除）
   - 模态与停靠抽屉：`ContentDialog`、`Overlay`、**Drawer**（`ViewBuilder::drawer_left()` / `ViewBuilder::drawer_right()`）
   - 常驻/半常驻悬浮面：**FloatingSurface**（`ViewBuilder::floating_surface()`）、**WindowContentOverlay**（`ViewBuilder::window_content_overlay()`）、`CanvasToolbar`
-  - 顶层状态与反馈：**NoticeHost**（`ViewBuilder::notice_host()`）、**Toast** / **ToastHost**（`ViewBuilder::toast_host()`）、**ScaleOsd**、`TaskHud`、`StackedNotificationsBehavior`
+  - 顶层状态与反馈：**NoticeHost**（`ViewBuilder::notice_host()`）、**Toast**、**ScaleOsd**、`TaskHud`、`StackedNotificationsBehavior`
   - 提示、引导与页内横幅：`ToolTip`、`CommandPalette`、`TeachingTip`、`Tour`；页内非浮层横幅：`InfoBar`、`Banner`、`InfoBadge`
 - **状态、媒体与滚动（Status, Media & Scrolling）**：
   - 进度与负载：`ProgressBar`（确定/不确定线性进度）、`ProgressRing`（紧凑圆形解析矢量等待，兼作无预设默认回退）、`Shimmer`（结构化 `SkeletonPreset::*` 骨架占位，配合 `LoadingGateState::new()` 防闪烁门控）、`RadialGauge`、`PerformanceMonitor`、`TaskHud`、`Shield`、`MarqueeText`、`SplashScreen`
@@ -128,6 +128,6 @@
 
 1. 若需要**自定义 2D/3D GPU 渲染画布**，选 `CustomViewport` / `Viewport2D` / `SwapChainPanel`，不要用普通 `Image` 逐帧重传。
 2. 若需要**设置页条目**，统一选 `SettingsCard` / `SettingsExpander`，不要用 `Border` + `StackPanel` 手拼；需要承载全宽路径选择器或长文本输入框（`TextBox`）时，使用 `SettingsSection::full_width_card()` / `SettingsSection::full_width_card_with_action()`（或 `SettingsCardGroup::full_width_card()` / `SettingsCardGroup::full_width_card_with_action()`），上行放置图标、标题说明与可选右侧操作按钮，下行全宽内容槽自动遵循有图标 `59px` / 无图标 `17px` 左缩进（ADR-0079），严禁将全宽输入框塞进单行设置卡尾部槽位。
-3. 若需要**任何浮层、抽屉、吐司或常驻悬浮工具条**，先核对 [overlays-and-floating-chrome.md](overlays-and-floating-chrome.md) 五类分类与反模式表：不把页内横幅当浮层、不新写已弃用的 `Popup`、顶层通知统一走 `ViewBuilder::notice_host()`、常驻悬浮面统一走 `ViewBuilder::floating_surface()`，且每张浮层/区块最多 1 个 `Token::PRIMARY` 主 CTA。
+3. 若需要**任何浮层、抽屉、吐司或常驻悬浮工具条**，先核对 [overlays-and-floating-chrome.md](overlays-and-floating-chrome.md) 五类分类与反模式表：不把页内横幅当浮层、不手拼已物理移除的历史 Popup / ToastHost、顶层通知统一走 `ViewBuilder::notice_host()`、常驻悬浮面统一走 `ViewBuilder::floating_surface()`，且每张浮层/区块最多 1 个 `Token::PRIMARY` 主 CTA。
 4. 若需要**状态反馈、角标、短标签或 `Shield` / `Chip` / `TokenView` 选型**，先核对 [visual-restraint-and-badges.md](visual-restraint-and-badges.md) 的 L0–L5 反馈谱系与语义边界，不把静态属性写成彩色大药丸。
 5. 若控件内部有溢出或滚动行为，检查 `canonical.rs` 中对应的 `OverflowStrategy` 并按 `<unbound-ui-root>/docs/persistence-guide.md` 决定是否持久化滚动位置。

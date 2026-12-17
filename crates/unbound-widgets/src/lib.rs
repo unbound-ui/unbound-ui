@@ -582,7 +582,6 @@ define_widget_catalog! {
         scroll_viewer,
         scroll_presenter,
         frame,
-        popup,
         title_bar_widget,
         media_player_element,
         animated_icon,
@@ -765,7 +764,6 @@ define_widget_catalog! {
         ScrollViewer => scroll_viewer,
         ScrollPresenter => scroll_presenter,
         Frame => frame,
-        Popup => popup,
         TitleBar => title_bar_widget,
         MediaTransportControls => media_transport_controls,
         MediaPlayerElement => media_player_element,
@@ -1747,8 +1745,6 @@ pub use path_picker::{
     evaluate_path_status, format_extension_list, normalize_accept_extensions, normalize_path_input,
     path_matches_accept_extensions, resolve_path_picker_compact, validate_path,
 };
-#[expect(deprecated)]
-pub use popup::{PopupDesc, emit_popup, emit_popup_with_shaper};
 pub use radio_buttons::{
     RadioButtonsDesc, emit_radio_buttons, emit_radio_buttons_with_shaper, reduce_radio_buttons_key,
 };

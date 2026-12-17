@@ -406,9 +406,7 @@ pub use unbound_app::{
     compute_collapsible_split_geometry, step_tree_view_animations_dirty,
 };
 pub use unbound_app::{DragCancelReason, DragWatchdog};
-pub use unbound_app::{
-    ToastHostDesc, command_palette_input_key, toast_host_item_key, tour_widget_key,
-};
+pub use unbound_app::{command_palette_input_key, tour_widget_key};
 pub use unbound_widgets::PersistKey;
 pub use unbound_widgets::overlay::{
     OverlayKind, OverlayMotionKind, OverlayPaddingPreset, ResolvedOverlayMotion,
@@ -455,12 +453,7 @@ mod reexport_tests {
 
     #[test]
     fn facade_reexports_overlay_host_descriptors_and_key_helpers() {
-        use super::{
-            ToastHostDesc, command_palette_input_key, toast_host_item_key, tour_widget_key,
-        };
-        let host = ToastHostDesc::new();
-        assert!(host.width > 0.0);
-        assert_ne!(toast_host_item_key(10, 1), toast_host_item_key(10, 2));
+        use super::{command_palette_input_key, tour_widget_key};
         assert_ne!(command_palette_input_key(10), 10);
         assert_ne!(tour_widget_key(10), 10);
     }

@@ -8,18 +8,18 @@
 
 | 维度 | `ControlClass` | 数量 | 说明 |
 | --- | --- | --- | --- |
-| **已实现 · WinUI 3 官方基准对齐控件** | `Baseline` | **110** | 已实现真实发射器并纳入 `WidgetCatalogId`，直接参与 1:1 像素差分（含 1 项内部原语） |
+| **已实现 · WinUI 3 官方基准对齐控件** | `Baseline` | **109** | 已实现真实发射器并纳入 `WidgetCatalogId`，直接参与 1:1 像素差分（含 1 项内部原语） |
 | **已实现 · 社区生态扩展控件** | `Community` | **71** | 对应 Windows Community Toolkit 与主流开源社区库扩展组件（含 `SettingsCard` / `SettingsExpander`） |
 | **已实现 · Unbound 自有独有控件** | `Exclusive` | **52** | WinUI 3 无对应物，面向节点图、时间轴、代码/终端与数据工作台的自有组件 |
-| **已实现小计（`WidgetCatalogId`）** | — | **233** | 全部受 `Stable Shape` 探针与 100% 展台发射器覆盖率门禁约束 |
+| **已实现小计（`WidgetCatalogId`）** | — | **232** | 全部受 `Stable Shape` 探针与 100% 展台发射器覆盖率门禁约束 |
 | **未实现 · 生态规划路线图（`ControlRoadmap`）** | `Baseline` / `Community` | **0** | T1: 0 / T2: 0 / T3: 0，在 `apps/showcase` 以虚线占位呈现 |
-| **生态总计** | — | **233** | 已实现 (233) + 规划中 (0) |
+| **生态总计** | — | **232** | 已实现 (232) + 规划中 (0) |
 
 ## 二、按真机对照覆盖边界（`ParityCoverage`）汇总
 
 | `ParityCoverage` | 显示标签 | Baseline | Community | Exclusive | 合计 | 真机对照资格 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ReferenceBacked` | Reference-Backed | 98 | 41 | 0 | **139** | 纳入 1:1 真机差分 | 具备真实 WinUI 3 / 社区 8.x NuGet 真机参考宿主配方 |
+| `ReferenceBacked` | Reference-Backed | 97 | 41 | 0 | **138** | 纳入 1:1 真机差分 | 具备真实 WinUI 3 / 社区 8.x NuGet 真机参考宿主配方 |
 | `NoUpstreamWinUi3Package` | No Upstream WinUI 3 Package | 5 | 24 | 0 | **29** | 不纳入 1:1 差分 | 停留在 UWP 7.x 或无原生 WinUI 3 对应包，严禁手写假人凑对照 |
 | `InternalPrimitive` | Internal Primitive | 2 | 3 | 0 | **5** | 不纳入 1:1 差分 | 行级或内部合成原语，由上层完整控件承担真机对照 |
 | `HostOrHardwareDependent` | Host or Hardware Dependent | 5 | 3 | 0 | **8** | 不纳入 1:1 差分 | 依赖外部进程、硬件流或顶层 OS 窗口宿主，无法静态离屏截图，走契约与结构单测 |
@@ -29,7 +29,7 @@
 
 | `ControlOrigin` | 显示名称 | `ControlClass` | 已实现 | 规划中 | 合计 | 参考来源 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `WinUi3Official` | Microsoft WinUI 3 | `Baseline` | 110 | 0 | 110 | [Link](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/) |
+| `WinUi3Official` | Microsoft WinUI 3 | `Baseline` | 109 | 0 | 109 | [Link](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/) |
 | `WindowsCommunityToolkit` | Windows Community Toolkit | `Community` | 60 | 0 | 60 | [Link](https://github.com/CommunityToolkit/Windows) |
 | `DevWinUI` | DevWinUI | `Community` | 6 | 0 | 6 | [Link](https://github.com/ghost1372/DevWinUI) |
 | `WinUITableView` | WinUI.TableView | `Community` | 1 | 0 | 1 | [Link](https://github.com/w-ahmad/WinUI.TableView) |
@@ -49,13 +49,13 @@
 | `LayoutAndContainers` | Layout & Containers | 43 | 0 | 43 |
 | `Navigation` | Navigation | 12 | 0 | 12 |
 | `MenusAndToolbars` | Menus & Toolbars | 16 | 0 | 16 |
-| `DialogsAndOverlays` | Dialogs & Overlays | 14 | 0 | 14 |
+| `DialogsAndOverlays` | Dialogs & Overlays | 13 | 0 | 13 |
 | `StatusMediaAndScrolling` | Status, Media & Scrolling | 40 | 0 | 40 |
 | `CanvasGraphAndDevTools` | Canvas, Graph & DevTools | 21 | 0 | 21 |
 
-## 五、已实现控件清单（`WidgetCatalogId` · 共 233 项）
+## 五、已实现控件清单（`WidgetCatalogId` · 共 232 项）
 
-### 5.1 WinUI 3 官方基准对齐控件（Baseline）（110 项）
+### 5.1 WinUI 3 官方基准对齐控件（Baseline）（109 项）
 
 | `WidgetCatalogId` | 规范名 | `ControlCategory` | `ControlOrigin` | `ParityCoverage` | 源码模块 |
 | --- | --- | --- | --- | --- | --- |
@@ -152,7 +152,6 @@
 | `ScrollViewer` | ScrollViewer | `Status, Media & Scrolling` | `Microsoft WinUI 3` | `ReferenceBacked` | `scroll_viewer.rs` |
 | `ScrollPresenter` | ScrollPresenter | `Status, Media & Scrolling` | `Microsoft WinUI 3` | `ReferenceBacked` | `scroll_presenter.rs` |
 | `Frame` | Frame | `Navigation` | `Microsoft WinUI 3` | `ReferenceBacked` | `frame.rs` |
-| `Popup` | Popup | `Dialogs & Overlays` | `Microsoft WinUI 3` | `ReferenceBacked` | `popup.rs` |
 | `TitleBar` | TitleBar | `Navigation` | `Microsoft WinUI 3` | `ReferenceBacked` | `title_bar_widget.rs` |
 | `MediaTransportControls` | MediaTransportControls | `Status, Media & Scrolling` | `Microsoft WinUI 3` | `ReferenceBacked` | `media_transport_controls.rs` |
 | `MediaPlayerElement` | MediaPlayerElement | `Status, Media & Scrolling` | `Microsoft WinUI 3` | `ReferenceBacked` | `media_player_element.rs` |

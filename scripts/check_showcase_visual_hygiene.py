@@ -11,8 +11,8 @@ exemptions:
 3. `micro-text-size`: forbids `canvas.text*` literal font sizes strictly below `12.0`.
 4. `primary-scrollbar-thumb`: forbids painting scrollbar thumbs with `palette.primary` /
    `pal.primary` / `Token::PRIMARY`.
-5. `pill-filter-outside-demo`: forbids `ButtonDesc::pill_filter` outside the explicit
-   control showcase stage whitelist.
+5. `pill-filter-outside-demo`: forbids any `ButtonDesc::pill_filter` usage across all
+   showcase files (physically removed, zero demo-stage exemption).
 
 Exclusion policy (structural only, zero legacy debt table):
 - `#[cfg(test)]` blocks, comments, and string literals (including Rust raw strings).
@@ -80,7 +80,7 @@ SCROLLBAR_THUMB_HINT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Rule 5: deprecated pill_filter outside demo stage.
+# Rule 5: removed ButtonDesc::pill_filter (zero exemption, including demo stages).
 PILL_FILTER_RE = re.compile(r"\bButtonDesc::pill_filter\b")
 
 
@@ -327,13 +327,13 @@ def scan_text(rel_posix: str, text: str) -> list[Violation]:
                 )
             )
 
-        # Rule 5: forbidden `ButtonDesc::pill_filter` outside whitelisted control demo stage.
-        if PILL_FILTER_RE.search(code_line) and not in_ranges(line_no, stage_ranges):
+        # Rule 5: forbidden `ButtonDesc::pill_filter` globally (physically removed, zero demo-stage exemption).
+        if PILL_FILTER_RE.search(code_line):
             violations.append(
                 Violation(
                     line_no,
                     "pill-filter-outside-demo",
-                    "forbidden `ButtonDesc::pill_filter` outside whitelisted control showcase stage (use 4px radius segmented/toggle controls)",
+                    "forbidden removed `ButtonDesc::pill_filter` (use `Segmented` or `ButtonDesc::list_item`)",
                     snippet,
                 )
             )
@@ -552,7 +552,7 @@ fn draw_scroll(ctx: &mut DemoCtx) {
     hits = scan_text("apps/showcase/src/pages/collections.rs", sample_r4_good)
     assert len(hits) == 0, f"Rule 4 good sample failed: {hits}"
 
-    # 5. Rule 5 positive & negative: `ButtonDesc::pill_filter` outside vs inside demo stage.
+    # 5. Rule 5 zero-exemption: `ButtonDesc::pill_filter` is blocked everywhere including demo stages.
     sample_r5_bad = """
 fn draw_filters() {
     let _b = ButtonDesc::pill_filter("All", true);
@@ -563,7 +563,7 @@ fn draw_filters() {
         f"Rule 5 bad sample failed: {hits}"
     )
 
-    sample_r5_stage_good = """
+    sample_r5_stage_bad = """
 fn draw_stage(id: WidgetCatalogId) {
     match id {
         WidgetCatalogId::Chip => {
@@ -573,8 +573,10 @@ fn draw_stage(id: WidgetCatalogId) {
     }
 }
 """
-    hits = scan_text("apps/showcase/src/pages/components/basic_input.rs", sample_r5_stage_good)
-    assert len(hits) == 0, f"Rule 5 whitelisted demo stage failed: {hits}"
+    hits = scan_text("apps/showcase/src/pages/components/basic_input.rs", sample_r5_stage_bad)
+    assert len(hits) == 1 and hits[0].rule_id == "pill-filter-outside-demo", (
+        f"Rule 5 demo stage must also block removed pill_filter: {hits}"
+    )
 
     # 6. Structural exclusions: `#[cfg(test)]` and parity files.
     sample_test_block = """

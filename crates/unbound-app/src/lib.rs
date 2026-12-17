@@ -122,8 +122,8 @@ pub use dialogs::{
     AlertDialogAction, AlertDialogCheckbox, AlertDialogDesc, AlertDialogSeverity, AlertFocus,
     ConfirmTone, DEFAULT_ALERT_DIALOG_WIDTH, DIALOG_VIEWPORT_INSET, ModalAction, ModalDesc,
     ModalPlacement, ModalSizePreset, StandardAlertDialog, StandardModal, StandardModalSpec,
-    StandardModalWithFooter, ToastHostDesc, WindowCloseDialogKeys, WrappedTextDesc,
-    command_palette_input_key, toast_host_item_key, tour_widget_key, wrap_text_lines,
+    StandardModalWithFooter, WindowCloseDialogKeys, WrappedTextDesc, command_palette_input_key,
+    tour_widget_key, wrap_text_lines,
 };
 pub mod avoidance_session;
 mod devtools_host;

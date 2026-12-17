@@ -3336,7 +3336,6 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::SemanticZoom
         | WidgetCatalogId::ScrollPresenter
         | WidgetCatalogId::Frame
-        | WidgetCatalogId::Popup
         | WidgetCatalogId::AnimatedIcon
         | WidgetCatalogId::AnimatedVisualPlayer
         | WidgetCatalogId::ParallaxView
