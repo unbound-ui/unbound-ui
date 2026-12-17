@@ -7234,6 +7234,10 @@ pub struct ActiveSelectPopup {
     pub select_key: u64,
     pub bounds: Rect,
     pub option_keys: Vec<u64>,
+    /// 展开态下拉弹层根节点键（供无头布局不变量检查器精确关联）。
+    pub(crate) popup_key: u64,
+    /// 按真实文本塑形宽度计算的防截断最小弹层宽度（含左右内边距）。
+    pub(crate) required_min_width: f32,
 }
 
 /// 活跃地址栏及其一级下拉与二级快捷键悬停浮层的运行时追踪元数据。
@@ -16540,6 +16544,11 @@ impl<'a> ViewBuilder<'a> {
                 select_key,
                 bounds: placed,
                 option_keys,
+                popup_key,
+                required_min_width: measured_max_w.ceil()
+                    + (unbound_widgets::select::SELECT_HIGHLIGHT_INSET_X
+                        + unbound_widgets::select::SELECT_TEXT_INSET)
+                        * 2.0,
             });
         }
     }

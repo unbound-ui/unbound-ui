@@ -11,7 +11,7 @@ use core::fmt;
 use accesskit::Role;
 use unbound_abi::{NodeFlags, Position};
 use unbound_gpu::data::{CLIP_NONE, GpuPrimitiveInstance, PrimType};
-use unbound_math::Rect;
+use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_world::{NodeData, NodeId, UiWorld};
 
@@ -30,6 +30,8 @@ pub struct LayoutInvariantConfig {
     pub check_text_input_glyph_clip: bool,
     /// 是否校验分节间距契约（Win11 `32px`/Hero `14px`、通用格式塔接近律及双卡夹裸文本贴卡）。
     pub check_section_spacing: bool,
+    /// 是否校验展开态 `Select` 下拉弹层宽度防截断且不超出视口边界。
+    pub check_select_popup_bounds: bool,
 }
 
 impl Default for LayoutInvariantConfig {
@@ -40,6 +42,7 @@ impl Default for LayoutInvariantConfig {
             check_sibling_overlap: true,
             check_text_input_glyph_clip: true,
             check_section_spacing: true,
+            check_select_popup_bounds: true,
         }
     }
 }
@@ -86,6 +89,20 @@ pub enum LayoutViolation {
         next_card_key: u64,
         gap_above: f32,
         gap_below: f32,
+    },
+    /// 展开态 `Select` 下拉弹层越出当前逻辑视口边界。
+    SelectPopupOutOfViewport {
+        popup_key: u64,
+        popup_rect: Rect,
+        viewport: Vec2,
+    },
+    /// 展开态 `Select` 下拉弹层宽度不足以容纳最长选项文本（发生截断）。
+    SelectPopupOptionTruncated {
+        popup_key: u64,
+        option_key: u64,
+        option_label: String,
+        popup_width: f32,
+        required_min_width: f32,
     },
 }
 
@@ -154,6 +171,30 @@ impl fmt::Display for LayoutViolation {
                 f,
                 "NakedSectionHeaderSticking(parent=0x{parent_key:x}, header=0x{header_key:x}, prev_card=0x{prev_card_key:x}, next_card=0x{next_card_key:x}, gap_above={gap_above:.2}, gap_below={gap_below:.2})"
             ),
+            Self::SelectPopupOutOfViewport {
+                popup_key,
+                popup_rect,
+                viewport,
+            } => write!(
+                f,
+                "SelectPopupOutOfViewport(popup=0x{popup_key:x}, rect=({:.2},{:.2},{:.2}x{:.2}), viewport=({:.2}x{:.2}))",
+                popup_rect.origin.x,
+                popup_rect.origin.y,
+                popup_rect.size.x,
+                popup_rect.size.y,
+                viewport.x,
+                viewport.y,
+            ),
+            Self::SelectPopupOptionTruncated {
+                popup_key,
+                option_key,
+                option_label,
+                popup_width,
+                required_min_width,
+            } => write!(
+                f,
+                "SelectPopupOptionTruncated(popup=0x{popup_key:x}, option=0x{option_key:x}, label={option_label:?}, popup_width={popup_width:.2}, required_min_width={required_min_width:.2})"
+            ),
         }
     }
 }
@@ -167,6 +208,8 @@ pub struct LayoutInvariantReport {
     pub checked_cards: usize,
     /// 本次参与检查的文本输入家族控件数量。
     pub checked_text_inputs: usize,
+    /// 本次参与检查的展开态 `Select` 下拉弹层数量。
+    pub checked_select_popups: usize,
 }
 
 impl LayoutInvariantReport {
@@ -181,10 +224,11 @@ impl LayoutInvariantReport {
         if !self.violations.is_empty() {
             let mut msg = format!(
                 "headless layout invariant check failed with {} violation(s) \
-                 (checked_cards={}, checked_text_inputs={}):",
+                 (checked_cards={}, checked_text_inputs={}, checked_select_popups={}):",
                 self.violations.len(),
                 self.checked_cards,
                 self.checked_text_inputs,
+                self.checked_select_popups,
             );
             for (idx, violation) in self.violations.iter().enumerate() {
                 use core::fmt::Write as _;
@@ -651,7 +695,148 @@ pub fn check_headless_layout_invariants_with_config<A: Application>(
         }
     }
 
+    // 5. 检查展开态 `Select` 下拉弹层宽度防截断且不超视口边界。
+    if config.check_select_popup_bounds {
+        let viewport = rt.ctx.viewport;
+        let font_scale = if rt.ctx.font_scale.is_finite() && rt.ctx.font_scale > 0.0 {
+            rt.ctx.font_scale
+        } else {
+            1.0
+        };
+        let max_viewport_w =
+            (viewport.x - 2.0 * unbound_widgets::select::SELECT_POPUP_MARGIN).max(0.0);
+        let horizontal_inset = (unbound_widgets::select::SELECT_HIGHLIGHT_INSET_X
+            + unbound_widgets::select::SELECT_TEXT_INSET)
+            * 2.0;
+
+        for popup_id in world.walk(root) {
+            let Some(popup_node) = world.get(popup_id) else {
+                continue;
+            };
+            if !popup_node.is_visible()
+                || !popup_node.desc.has(NodeFlags::PORTAL_ROOT)
+                || popup_node.world_rect.size.x <= 0.5
+                || popup_node.world_rect.size.y <= 0.5
+            {
+                continue;
+            }
+            let popup_key = popup_node.desc.key;
+            let is_listbox = popup_key != 0
+                && rt
+                    .semantics()
+                    .get(popup_key)
+                    .is_some_and(|a11y| a11y.role == Role::ListBox);
+            let tracked = rt
+                .active_select_popups
+                .iter()
+                .find(|entry| entry.popup_key == popup_key);
+            if !is_listbox && tracked.is_none() {
+                continue;
+            }
+
+            report.checked_select_popups += 1;
+            let popup_rect = popup_node.world_rect;
+
+            if viewport.x > 0.5
+                && viewport.y > 0.5
+                && (popup_rect.origin.x < -tol
+                    || popup_rect.origin.y < -tol
+                    || popup_rect.max().x > viewport.x + tol
+                    || popup_rect.max().y > viewport.y + tol)
+            {
+                report
+                    .violations
+                    .push(LayoutViolation::SelectPopupOutOfViewport {
+                        popup_key,
+                        popup_rect,
+                        viewport,
+                    });
+            }
+
+            // 收集弹层内全部可见选项（用于定位最长选项键与文案，或在合成测试中估算最小宽度）。
+            let mut longest_option: Option<(u64, String, f32)> = None;
+            let mut stack: Vec<NodeId> = world.children(popup_id).collect();
+            while let Some(cid) = stack.pop() {
+                let Some(cnode) = world.get(cid) else {
+                    continue;
+                };
+                if !cnode.is_visible() {
+                    continue;
+                }
+                if cnode.desc.key != 0
+                    && let Some(a11y) = rt.semantics().get(cnode.desc.key)
+                    && a11y.role == Role::ListBoxOption
+                    && !a11y.label.trim().is_empty()
+                {
+                    let est_w = estimate_select_option_text_width(&a11y.label, 14.0 * font_scale);
+                    if longest_option
+                        .as_ref()
+                        .is_none_or(|(_, _, prev_w)| est_w > *prev_w)
+                    {
+                        longest_option = Some((cnode.desc.key, a11y.label.clone(), est_w));
+                    }
+                }
+                stack.extend(world.children(cid));
+            }
+
+            if let Some(entry) = tracked {
+                let required = if max_viewport_w > 0.0 {
+                    entry.required_min_width.min(max_viewport_w)
+                } else {
+                    entry.required_min_width
+                };
+                if popup_rect.width() + tol < required {
+                    let (option_key, option_label) =
+                        longest_option.map_or((popup_key, String::new()), |(k, l, _)| (k, l));
+                    report
+                        .violations
+                        .push(LayoutViolation::SelectPopupOptionTruncated {
+                            popup_key,
+                            option_key,
+                            option_label,
+                            popup_width: popup_rect.width(),
+                            required_min_width: required,
+                        });
+                }
+            } else if let Some((option_key, option_label, est_text_w)) = longest_option {
+                let raw_required = est_text_w.ceil() + horizontal_inset;
+                let required = if max_viewport_w > 0.0 {
+                    raw_required.min(max_viewport_w)
+                } else {
+                    raw_required
+                };
+                if popup_rect.width() + tol < required {
+                    report
+                        .violations
+                        .push(LayoutViolation::SelectPopupOptionTruncated {
+                            popup_key,
+                            option_key,
+                            option_label,
+                            popup_width: popup_rect.width(),
+                            required_min_width: required,
+                        });
+                }
+            }
+        }
+    }
+
     report
+}
+
+/// 为合成 `Role::ListBoxOption` 节点提供保守的文本最小宽度估算（逻辑像素）。
+fn estimate_select_option_text_width(label: &str, font_size: f32) -> f32 {
+    label
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_whitespace() {
+                font_size * 0.28
+            } else if ch.is_ascii() {
+                font_size * 0.52
+            } else {
+                font_size * 0.95
+            }
+        })
+        .sum()
 }
 
 /// 使用默认配置检查无头运行时当前帧的布局与文本裁剪不变量。
@@ -1286,6 +1471,169 @@ mod tests {
                 .any(|v| matches!(v, LayoutViolation::NakedSectionHeaderSticking { .. })),
             "must not penetrate inside SettingsCard for NakedSectionHeaderSticking, got: {:?}",
             safe_report.violations
+        );
+    }
+
+    #[test]
+    fn select_popup_invariants_pass_for_narrow_trigger_with_long_option() {
+        use unbound_widgets::SelectDesc;
+
+        const SELECT_KEY: u64 = 0x5E1E_0001;
+        struct OpenSelectApp;
+        impl Application for OpenSelectApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let mut layout = RawNodeDesc::container().width(Dim::px(56.0));
+                layout.flex_shrink = 0.0;
+                let desc = SelectDesc::new(
+                    Rect::ZERO,
+                    vec![
+                        "Export Commented Template from Built-in Preset".to_owned(),
+                        "Short".to_owned(),
+                    ],
+                );
+                ui.add_with_layout(SELECT_KEY, layout, desc);
+            }
+        }
+
+        let mut rt = AppRuntime::new(OpenSelectApp, Vec2::new(640.0, 480.0));
+        let _ = rt.frame(0.0);
+        let trigger = rt
+            .widget_rect(SELECT_KEY)
+            .expect("narrow select trigger rect");
+        let center = Vec2::new(
+            trigger.origin.x + trigger.width() * 0.5,
+            trigger.origin.y + trigger.height() * 0.5,
+        );
+        let _ = rt.dispatch(AppEvent::PointerDown {
+            pos: center,
+            button: unbound_input::PointerButton::Left,
+            target: Some(SELECT_KEY),
+            click_count: 1,
+        });
+        let _ = rt.frame(0.016);
+        let report = check_headless_layout_invariants(&rt);
+        assert!(
+            report.checked_select_popups >= 1,
+            "expected at least one checked open select popup"
+        );
+        assert!(
+            report.is_ok(),
+            "expected adaptive open select popup to pass invariants, got: {:?}",
+            report.violations
+        );
+    }
+
+    #[test]
+    fn select_popup_invariants_detect_truncated_and_out_of_viewport_popups() {
+        use crate::SemanticIntent;
+
+        const TRUNCATED_POPUP_KEY: u64 = 0x5E1E_1001;
+        const TRUNCATED_OPT_KEY: u64 = 0x5E1E_1002;
+        const OVERFLOW_POPUP_KEY: u64 = 0x5E1E_2001;
+        const OVERFLOW_OPT_KEY: u64 = 0x5E1E_2002;
+
+        struct BadSelectPopupsApp;
+        impl Application for BadSelectPopupsApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                // 反例 1：宽仅 72px 的下拉弹层塞入长文案选项，应触发 SelectPopupOptionTruncated。
+                let narrow_popup = RawNodeDesc::container()
+                    .column()
+                    .absolute()
+                    .bounds(24.0, 40.0, 72.0, 36.0)
+                    .portal_root()
+                    .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP);
+                ui.container_semantic(
+                    TRUNCATED_POPUP_KEY,
+                    narrow_popup,
+                    SemanticIntent::new(Role::ListBox, "Narrow options"),
+                    |popup| {
+                        let opt_desc = RawNodeDesc::container()
+                            .width(Dim::percent(100.0))
+                            .height(Dim::px(32.0));
+                        popup.container_semantic(
+                            TRUNCATED_OPT_KEY,
+                            opt_desc,
+                            SemanticIntent::new(
+                                Role::ListBoxOption,
+                                "Export Commented Template from Built-in Preset",
+                            ),
+                            |_| {},
+                        );
+                    },
+                );
+
+                // 反例 2：下拉弹层右边界越出 400px 视口，应触发 SelectPopupOutOfViewport。
+                let oob_popup = RawNodeDesc::container()
+                    .column()
+                    .absolute()
+                    .bounds(320.0, 100.0, 180.0, 36.0)
+                    .portal_root()
+                    .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP);
+                ui.container_semantic(
+                    OVERFLOW_POPUP_KEY,
+                    oob_popup,
+                    SemanticIntent::new(Role::ListBox, "Overflow options"),
+                    |popup| {
+                        let opt_desc = RawNodeDesc::container()
+                            .width(Dim::percent(100.0))
+                            .height(Dim::px(32.0));
+                        popup.container_semantic(
+                            OVERFLOW_OPT_KEY,
+                            opt_desc,
+                            SemanticIntent::new(Role::ListBoxOption, "OK"),
+                            |_| {},
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut harness = HeadlessTestHarness::new(BadSelectPopupsApp, 400, 300);
+        let _ = harness.step_frame(0.0);
+        let report = harness.check_layout_invariants();
+        assert_eq!(report.checked_select_popups, 2);
+        assert!(
+            report.violations.iter().any(|v| matches!(
+                v,
+                LayoutViolation::SelectPopupOptionTruncated {
+                    popup_key: TRUNCATED_POPUP_KEY,
+                    option_key: TRUNCATED_OPT_KEY,
+                    ..
+                }
+            )),
+            "expected SelectPopupOptionTruncated violation, got: {:?}",
+            report.violations
+        );
+        assert!(
+            report.violations.iter().any(|v| matches!(
+                v,
+                LayoutViolation::SelectPopupOutOfViewport {
+                    popup_key: OVERFLOW_POPUP_KEY,
+                    ..
+                }
+            )),
+            "expected SelectPopupOutOfViewport violation, got: {:?}",
+            report.violations
         );
     }
 }
