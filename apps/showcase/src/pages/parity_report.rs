@@ -1354,7 +1354,14 @@ fn draw_master_list(
             badge_w,
             20.0,
         );
-        widgets::status_dot_label(canvas, badge, status_text, status_fg, palette.text_muted, 12.0);
+        widgets::status_dot_label(
+            canvas,
+            badge,
+            status_text,
+            status_fg,
+            palette.text_muted,
+            12.0,
+        );
 
         let title = if case.control.is_empty() {
             case.name.clone()
@@ -1837,21 +1844,50 @@ fn draw_curtain_view(
     let ref_label = if zh { "WinUI 3 参考" } else { "WinUI 3 ref" };
     let ref_w = widgets::measure_status_dot_label(canvas, ref_label, 12.0) + 14.0;
     let ref_plate = Rect::new(frame.origin.x + 10.0, frame.origin.y + 10.0, ref_w, 22.0);
-    canvas.rect(ref_plate, 4.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+    canvas.rect(
+        ref_plate,
+        4.0,
+        palette.card_bg,
+        palette.card_border,
+        1.0,
+        0.0,
+    );
     widgets::status_dot_label(
         canvas,
-        Rect::new(ref_plate.origin.x + 7.0, ref_plate.origin.y, ref_w - 14.0, 22.0),
+        Rect::new(
+            ref_plate.origin.x + 7.0,
+            ref_plate.origin.y,
+            ref_w - 14.0,
+            22.0,
+        ),
         ref_label,
         palette.primary,
         palette.text,
         12.0,
     );
     let ours_w = widgets::measure_status_dot_label(canvas, "unbound-ui", 12.0) + 14.0;
-    let ours_plate = Rect::new(frame.max().x - ours_w - 10.0, frame.origin.y + 10.0, ours_w, 22.0);
-    canvas.rect(ours_plate, 4.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+    let ours_plate = Rect::new(
+        frame.max().x - ours_w - 10.0,
+        frame.origin.y + 10.0,
+        ours_w,
+        22.0,
+    );
+    canvas.rect(
+        ours_plate,
+        4.0,
+        palette.card_bg,
+        palette.card_border,
+        1.0,
+        0.0,
+    );
     widgets::status_dot_label(
         canvas,
-        Rect::new(ours_plate.origin.x + 7.0, ours_plate.origin.y, ours_w - 14.0, 22.0),
+        Rect::new(
+            ours_plate.origin.x + 7.0,
+            ours_plate.origin.y,
+            ours_w - 14.0,
+            22.0,
+        ),
         "unbound-ui",
         palette.success,
         palette.text,
@@ -1947,10 +1983,22 @@ fn draw_overlay_view(
     };
     let ov_w = widgets::measure_status_dot_label(canvas, overlay_label, 12.0) + 14.0;
     let ov_plate = Rect::new(frame.origin.x + 10.0, frame.origin.y + 10.0, ov_w, 22.0);
-    canvas.rect(ov_plate, 4.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+    canvas.rect(
+        ov_plate,
+        4.0,
+        palette.card_bg,
+        palette.card_border,
+        1.0,
+        0.0,
+    );
     widgets::status_dot_label(
         canvas,
-        Rect::new(ov_plate.origin.x + 7.0, ov_plate.origin.y, ov_w - 14.0, 22.0),
+        Rect::new(
+            ov_plate.origin.x + 7.0,
+            ov_plate.origin.y,
+            ov_w - 14.0,
+            22.0,
+        ),
         overlay_label,
         palette.warning,
         palette.text,

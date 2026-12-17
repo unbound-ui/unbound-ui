@@ -111,7 +111,7 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
         rect.size.y,
     );
     ctx.canvas
-        .rect(list, 10.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+        .rect(list, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
     let header = Rect::new(list.origin.x, list.origin.y, list.size.x, 38.0);
     ctx.canvas.rect(header, 8.0, palette.stage_bg, 0, 0.0, 0.0);
     let locale = ctx.state.locale;
@@ -289,7 +289,7 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
     ctx.canvas.rect(
         Rect::new(track.origin.x, thumb_y, 6.0, thumb_h),
         3.0,
-        palette.primary,
+        unbound_theme::Token::SCROLLBAR_THUMB.raw(),
         0,
         0.0,
         0.0,
@@ -300,7 +300,7 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
     if metrics {
         let panel = Rect::new(rect.max().x - panel_w, rect.origin.y, panel_w, rect.size.y);
         ctx.canvas
-            .rect(panel, 10.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
+            .rect(panel, 8.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
         ctx.canvas.text(
             locale.pick("Virtualize", "虚拟化遥测"),
             Rect::new(
@@ -452,7 +452,7 @@ pub fn asset_grid(ctx: &mut DemoCtx<'_, '_>) {
             .zip(ctx.state.demo.asset_ids.get(index).copied())
             .and_then(|(hub, id)| hub.residency(id).map(|res| (hub, id, res)));
         ctx.canvas
-            .rect(cell, 9.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+            .rect(cell, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
         ctx.canvas.begin_clip(cell);
         let thumb_rect = Rect::new(
             cell.origin.x,

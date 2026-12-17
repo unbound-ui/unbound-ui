@@ -294,6 +294,11 @@ check-settings-i18n-and-layout-hygiene:
     @python3 scripts/check_settings_i18n_and_layout_hygiene.py --self-test
     @python3 scripts/check_settings_i18n_and_layout_hygiene.py
 
+# 校验 Showcase 零豁免视觉卫生防回退门禁（零编译门禁，Spec #2074 / #2077）
+check-showcase-visual-hygiene:
+    @python3 scripts/check_showcase_visual_hygiene.py --self-test
+    @python3 scripts/check_showcase_visual_hygiene.py
+
 # ---------------------------------------------------------------------------
 # Diff-scoped 增量静态检查（仅覆盖相对 origin/main 变动文件与受影响 crate）
 # ---------------------------------------------------------------------------
@@ -322,6 +327,7 @@ gate-check:
     @just check-icon-motion-hygiene
     @just check-section-spacing-hygiene
     @just check-settings-i18n-and-layout-hygiene
+    @just check-showcase-visual-hygiene
     @just check-inventory
 # ---------------------------------------------------------------------------
 # L4 Windows 真机双进程 UIPI 跨权限拖拽自动化验收（ADR-0052）

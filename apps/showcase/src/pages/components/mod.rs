@@ -3506,7 +3506,7 @@ pub fn draw_category_hub(
         0.0,
     );
     let mut fx = body.origin.x + 2.0;
-    for ((idx, class_opt, label), w) in filters.into_iter().zip(filter_widths.into_iter()) {
+    for ((idx, class_opt, label), w) in filters.into_iter().zip(filter_widths) {
         let seg = Rect::new(fx, y + 2.0, w, 24.0);
         let active = state.control_origin_filter == class_opt;
         let node = crate::target::id(crate::target::Target::ControlFilter(idx));
@@ -3818,14 +3818,7 @@ pub fn draw_category_hub(
                 palette.text_muted
             };
             canvas.rect(link_rect, 4.0, fill, 0, 0.0, 0.0);
-            canvas.text(
-                label,
-                link_rect,
-                12.0,
-                fg,
-                AlignX::Center,
-                AlignY::Center,
-            );
+            canvas.text(label, link_rect, 12.0, fg, AlignX::Center, AlignY::Center);
             canvas.control(
                 node,
                 link_rect,

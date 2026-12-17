@@ -1290,7 +1290,11 @@ impl StandaloneDemoApp {
             NODE_MINIMIZE,
             min_rect,
             FluentIcon::Minimize,
-            if self.locale.is_zh() { "最小化" } else { "Minimize" },
+            if self.locale.is_zh() {
+                "最小化"
+            } else {
+                "Minimize"
+            },
             false,
         );
         widgets::icon_button(
@@ -1303,7 +1307,11 @@ impl StandaloneDemoApp {
                 FluentIcon::Maximize
             },
             if self.window_maximized {
-                if self.locale.is_zh() { "还原" } else { "Restore" }
+                if self.locale.is_zh() {
+                    "还原"
+                } else {
+                    "Restore"
+                }
             } else if self.locale.is_zh() {
                 "最大化"
             } else {
@@ -1316,7 +1324,11 @@ impl StandaloneDemoApp {
             NODE_CLOSE,
             close_rect,
             FluentIcon::Close,
-            if self.locale.is_zh() { "关闭" } else { "Close" },
+            if self.locale.is_zh() {
+                "关闭"
+            } else {
+                "Close"
+            },
             false,
         );
     }

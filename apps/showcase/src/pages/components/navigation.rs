@@ -271,7 +271,7 @@ fn draw_detail_card(
     }
     let palette = *ctx.canvas.palette;
     ctx.canvas
-        .rect(rect, 6.0, palette.surface, palette.border, 1.0, 0.0);
+        .rect(rect, 4.0, palette.surface, palette.border, 1.0, 0.0);
 
     let pad = 14.0_f32;
     let inner_x = rect.origin.x + pad;
@@ -1461,7 +1461,7 @@ fn render_address_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     if status_r.size.x >= 160.0 && status_r.size.y >= 64.0 {
         let palette = *ctx.canvas.palette;
         ctx.canvas
-            .rect(status_r, 6.0, palette.surface, palette.border, 1.0, 0.0);
+            .rect(status_r, 4.0, palette.surface, palette.border, 1.0, 0.0);
 
         let pad = 14.0_f32;
         let inner_x = status_r.origin.x + pad;
@@ -1746,7 +1746,7 @@ fn render_step_bar_wizard(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         let locale = ctx.state.locale;
         let summary_r = Rect::new(stage.origin.x, summary_y, stage.size.x, summary_h);
         ctx.canvas
-            .rect(summary_r, 6.0, palette.surface, palette.border, 1.0, 0.0);
+            .rect(summary_r, 4.0, palette.surface, palette.border, 1.0, 0.0);
 
         let pad = 14.0_f32;
         let inner_x = summary_r.origin.x + pad;

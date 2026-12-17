@@ -398,7 +398,7 @@ pub fn a11y(ctx: &mut DemoCtx<'_, '_>, focus_rings: bool) {
         rect.size.y - 32.0,
     );
     ctx.canvas
-        .rect(tree, 10.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
+        .rect(tree, 8.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
     ctx.canvas.text(
         locale.pick("Semantics tree", "无障碍语义树"),
         Rect::new(
@@ -783,7 +783,7 @@ pub fn fps_limit_bar(ctx: &mut DemoCtx<'_, '_>) {
             crate::editor::preedit_underline(ctx.canvas.labels, edit, 10.0, text_rect_used)
         {
             ctx.canvas
-                .rect(underline, 0.5, palette.primary, 0, 0.0, 0.0);
+                .rect(underline, 0.0, palette.primary, 0, 0.0, 0.0);
         }
         if focused {
             let caret = line.origin.x - scroll
@@ -1109,7 +1109,7 @@ pub fn pinyin_engine(ctx: &mut DemoCtx<'_, '_>) {
         let y = rect.origin.y + 62.0 + i as f32 * 44.0;
         let row_r = Rect::new(rect.origin.x + 16.0, y, rect.size.x - 32.0, 38.0);
         ctx.canvas
-            .rect(row_r, 6.0, palette.stage_bg, palette.border, 1.0, 0.0);
+            .rect(row_r, 4.0, palette.stage_bg, palette.border, 1.0, 0.0);
 
         let sp_code = scheme.encode_text(term);
         let init_char = scheme

@@ -229,7 +229,7 @@ fn palette_grid(ctx: &mut DemoCtx<'_, '_>) {
             continue;
         }
         ctx.canvas
-            .rect(cell, 10.0, palette.card_bg, palette.card_border, 1.0, 2.0);
+            .rect(cell, 8.0, palette.card_bg, palette.card_border, 1.0, 2.0);
         let chip = Rect::new(
             cell.origin.x + 8.0,
             cell.origin.y + 8.0,
@@ -320,7 +320,7 @@ fn palette_compare(ctx: &mut DemoCtx<'_, '_>) {
         // 两个面板均使用当前外壳的排版令牌，使文字保持清晰可读，
         // 同时色板展示对应的主题值。
         ctx.canvas
-            .rect(panel, 12.0, palette.card_bg, palette.card_border, 1.0, 4.0);
+            .rect(panel, 8.0, palette.card_bg, palette.card_border, 1.0, 4.0);
         ctx.canvas.text(
             label,
             Rect::new(
@@ -477,7 +477,7 @@ fn typography_scaling(ctx: &mut DemoCtx<'_, '_>) {
     };
     let size = (30.0 * scale).clamp(24.0, 120.0);
     ctx.canvas
-        .rect(rect, 14.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
+        .rect(rect, 8.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
     ctx.canvas.text(
         sample,
         Rect::new(

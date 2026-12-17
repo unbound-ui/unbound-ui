@@ -151,7 +151,7 @@ pub fn viewport(ctx: &mut DemoCtx<'_, '_>, quadtree: bool) {
     };
 
     ctx.canvas
-        .rect(rect, 10.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
+        .rect(rect, 8.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
     ctx.canvas.begin_clip(rect);
     if show_grid {
         let mut x = rect.origin.x + step;
@@ -267,7 +267,7 @@ pub fn viewport(ctx: &mut DemoCtx<'_, '_>, quadtree: bool) {
             palette.secondary_soft,
         ];
         ctx.canvas
-            .rect(node, 6.0, tints[node_color(index)], 0, 0.0, 4.0);
+            .rect(node, 4.0, tints[node_color(index)], 0, 0.0, 4.0);
         ctx.canvas.text(
             label,
             Rect::new(
@@ -344,7 +344,7 @@ pub fn marquee(ctx: &mut DemoCtx<'_, '_>, snapping: bool) {
     let show_guides = ctx.knob_on(1);
     let inner = rect.inflate(-12.0);
     ctx.canvas
-        .rect(rect, 10.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
+        .rect(rect, 8.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
     ctx.canvas.begin_clip(rect);
     let cols = 4;
     let rows = 3;
@@ -515,7 +515,7 @@ pub fn undo(ctx: &mut DemoCtx<'_, '_>) {
         rect.size.y,
     );
     ctx.canvas
-        .rect(stage, 10.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
+        .rect(stage, 8.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
     let progress = applied as f32 / total.max(1) as f32;
     let node = Rect::new(
         stage.origin.x + 24.0 + (stage.size.x - 172.0) * progress,
@@ -569,7 +569,7 @@ pub fn undo(ctx: &mut DemoCtx<'_, '_>) {
         rect.size.y,
     );
     ctx.canvas
-        .rect(panel, 10.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+        .rect(panel, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
     let undo = Rect::new(panel.origin.x + 12.0, panel.origin.y + 12.0, 38.0, 30.0);
     let redo = Rect::new(undo.max().x + 6.0, undo.origin.y, 38.0, 30.0);
     widgets::icon_button(

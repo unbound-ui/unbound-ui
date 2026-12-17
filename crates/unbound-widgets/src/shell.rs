@@ -1685,9 +1685,7 @@ mod tests {
         assert_eq!(card.accent_fg, Token::TEXT_PRIMARY);
         assert_eq!(card.accent_bg, Token::SURFACE_SUNKEN);
 
-        let custom_card = card
-            .radius(4.0)
-            .accent(Token::PRIMARY, Token::PRIMARY_SOFT);
+        let custom_card = card.radius(4.0).accent(Token::PRIMARY, Token::PRIMARY_SOFT);
         assert_eq!(custom_card.radius, 4.0);
         assert_eq!(custom_card.accent_fg, Token::PRIMARY);
         assert_eq!(custom_card.accent_bg, Token::PRIMARY_SOFT);

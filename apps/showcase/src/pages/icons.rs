@@ -901,7 +901,7 @@ fn draw_section_duotone(ctx: &mut DemoCtx<'_, '_>) {
         let row_r = Rect::new(menu_card.origin.x + 8.0, row_y, left_w - 16.0, 34.0);
         if *checked {
             ctx.canvas
-                .rect_faded(row_r, 6.0, ctx.canvas.palette.primary, 0.10);
+                .rect_faded(row_r, 4.0, ctx.canvas.palette.primary, 0.10);
         }
         ctx.canvas.icon(
             Rect::new(row_r.origin.x + 10.0, row_r.origin.y + 5.0, 24.0, 24.0),
@@ -2216,7 +2216,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
     {
         let card = Rect::new(p2.origin.x + 12.0, tc_y, tc_w, tc_h);
         ctx.canvas
-            .rect(card, 6.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+            .rect(card, 4.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         ctx.canvas.text(
             "PasswordBox (Tier C)",
             Rect::new(
@@ -2395,7 +2395,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
     {
         let card = Rect::new(p2.origin.x + 12.0 + 2.0 * (tc_w + 8.0), tc_y, tc_w, tc_h);
         ctx.canvas
-            .rect(card, 6.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+            .rect(card, 4.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         ctx.canvas.text(
             &format!("Rating Star ({}/5 · Tier C)", st.rating_stars),
             Rect::new(
@@ -2473,7 +2473,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
     {
         let card = Rect::new(p2.origin.x + 12.0 + 3.0 * (tc_w + 8.0), tc_y, tc_w, tc_h);
         ctx.canvas
-            .rect(card, 6.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+            .rect(card, 4.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         ctx.canvas.text(
             "Tier A Fallback (M2)",
             Rect::new(

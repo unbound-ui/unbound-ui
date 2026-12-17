@@ -309,7 +309,7 @@ fn draw_bundle_playground(ctx: &mut DemoCtx<'_, '_>) {
         );
         ctx.canvas.begin_clip(text_rect);
         ctx.canvas
-            .text(val, text_rect, 11.5, *color, AlignX::Start, AlignY::Center);
+            .text(val, text_rect, 12.0, *color, AlignX::Start, AlignY::Center);
         ctx.canvas.end_clip();
     }
 }
@@ -369,7 +369,7 @@ fn draw_formatting_inspector(ctx: &mut DemoCtx<'_, '_>) {
         header_h,
     );
     ctx.canvas
-        .rect(header_rect, 6.0, palette.primary_soft, 0, 0.0, 0.0);
+        .rect(header_rect, 4.0, palette.primary_soft, 0, 0.0, 0.0);
     ctx.canvas.text(
         if zh {
             "区域标签 (Locale)          数字格式化 (format_number)          日期格式化 (format_date)          布局方向"

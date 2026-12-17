@@ -2222,7 +2222,7 @@ fn draw_status_bar(
 ) {
     let palette = *ctx.canvas.palette;
     ctx.canvas
-        .rect(rect, 6.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+        .rect(rect, 4.0, palette.card_bg, palette.card_border, 1.0, 0.0);
 
     let locale = ctx.state.locale;
     let backend_text = match report.backend {

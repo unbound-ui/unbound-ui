@@ -124,11 +124,7 @@ pub fn backdrop(ctx: &mut DemoCtx<'_, '_>) {
 
     let material_top = rows_top;
     let locale = ctx.state.locale;
-    draw_row_header(
-        ctx,
-        material_top,
-        locale.pick("Material", "材质类型"),
-    );
+    draw_row_header(ctx, material_top, locale.pick("Material", "材质类型"));
     let material_row_rect = Rect::new(
         rect.origin.x,
         material_top + row_header_h + 4.0,
@@ -351,7 +347,7 @@ fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
         READOUT_H,
     );
     ctx.canvas
-        .rect(info, 10.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+        .rect(info, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
 
     let locale = ctx.state.locale;
     let build_text = windows_build

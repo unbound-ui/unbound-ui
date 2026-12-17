@@ -478,7 +478,7 @@ pub fn selection(ctx: &mut DemoCtx<'_, '_>, segmented: bool) {
         rect.size.y - 32.0,
     );
     ctx.canvas
-        .rect(panel, 12.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
+        .rect(panel, 8.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
     ctx.canvas.text(
         locale.pick("Selection group", "分段选择组"),
         Rect::new(
@@ -861,7 +861,7 @@ pub fn text_field(ctx: &mut DemoCtx<'_, '_>, selection: bool) {
         crate::editor::preedit_underline(ctx.canvas.labels, edit, 15.0, text_rect_used)
     {
         ctx.canvas
-            .rect(underline, 0.5, palette.primary, 0, 0.0, 0.0);
+            .rect(underline, 0.0, palette.primary, 0, 0.0, 0.0);
     }
     if focused {
         let caret = text_rect.origin.x + 4.0 - scroll

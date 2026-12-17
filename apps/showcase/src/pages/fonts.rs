@@ -494,7 +494,7 @@ pub fn bidi_sandbox(ctx: &mut DemoCtx<'_, '_>) {
         crate::editor::preedit_underline(ctx.canvas.labels, edit, 15.0, text_rect_used)
     {
         ctx.canvas
-            .rect(underline, 0.5, palette.primary, 0, 0.0, 0.0);
+            .rect(underline, 0.0, palette.primary, 0, 0.0, 0.0);
     }
     if focused {
         let caret = line.origin.x - scroll

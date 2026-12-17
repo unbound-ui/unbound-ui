@@ -195,7 +195,7 @@ pub fn flex(ctx: &mut DemoCtx<'_, '_>, box_model: bool) {
     let alignment = ctx.knob(2) as usize;
     let inner = rect.inflate(-18.0);
     ctx.canvas
-        .rect(inner, 10.0, palette.stage_bg, palette.stage_grid, 1.0, 0.0);
+        .rect(inner, 8.0, palette.stage_bg, palette.stage_grid, 1.0, 0.0);
     let item = 62.0;
     let count = 4;
 
@@ -311,7 +311,7 @@ fn box_model_page(ctx: &mut DemoCtx<'_, '_>) {
         rect.size.y - 36.0,
     );
     ctx.canvas
-        .rect(outer, 12.0, palette.warning_soft, palette.warning, 1.0, 0.0);
+        .rect(outer, 8.0, palette.warning_soft, palette.warning, 1.0, 0.0);
     let border = outer.inflate(-margin);
     ctx.canvas.rect(
         border,
@@ -399,7 +399,7 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
             76.0,
         );
         ctx.canvas
-            .rect(card, 9.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+            .rect(card, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
         ctx.canvas.rect(
             Rect::new(card.origin.x + 10.0, card.origin.y + 10.0, 48.0, 8.0),
             4.0,
@@ -1093,7 +1093,7 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
 
     let frame = rect.inflate(-8.0);
     ctx.canvas
-        .rect(frame, 10.0, palette.stage_bg, palette.card_border, 1.0, 6.0);
+        .rect(frame, 8.0, palette.stage_bg, palette.card_border, 1.0, 6.0);
 
     // 1. 标签栏（垂直或水平）+ 色彩组着色徽标 + 方向切换与 `+` 新建标签按钮。
     let (strip_r, content_r) = if vertical_tabs {
@@ -1354,7 +1354,7 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
             let is_cur = sp.id == active_space.id;
             if is_cur {
                 ctx.canvas
-                    .rect(row_r, 5.0, palette.primary_soft, 0, 0.0, 0.0);
+                    .rect(row_r, 4.0, palette.primary_soft, 0, 0.0, 0.0);
             }
             let swatch_token = workspace_space_swatch_token(sp.accent_color).raw();
             ctx.canvas.rect(
@@ -1758,7 +1758,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
             0.0,
         );
         ctx.canvas
-            .rect(modal_stage, 10.0, palette.overlay_scrim, 0, 0.0, 0.0);
+            .rect(modal_stage, 8.0, palette.overlay_scrim, 0, 0.0, 0.0);
         // 舞台顶栏标题。
         ctx.canvas.text(
             locale.pick(

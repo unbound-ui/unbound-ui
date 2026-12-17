@@ -8374,7 +8374,11 @@ fn draw_example(
         right_edge
     } else {
         let max_crates_w = (right_edge - (card.rect.origin.x + 170.0)).max(0.0);
-        let crates_w = canvas.labels.measure(&crates_line, 12.0).x.min(max_crates_w);
+        let crates_w = canvas
+            .labels
+            .measure(&crates_line, 12.0)
+            .x
+            .min(max_crates_w);
         if crates_w > 24.0 {
             let crates_x = right_edge - crates_w;
             canvas.text_elided(

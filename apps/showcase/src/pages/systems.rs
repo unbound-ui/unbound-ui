@@ -790,7 +790,7 @@ fn draw_abi_and_headless(ctx: &mut DemoCtx<'_, '_>) {
             row_h - 4.0,
         );
         ctx.canvas
-            .rect(row, 6.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+            .rect(row, 4.0, palette.card_bg, palette.card_border, 1.0, 0.0);
         ctx.canvas.text(
             name,
             Rect::new(row.origin.x + 12.0, row.origin.y, 210.0, row.size.y),
@@ -817,7 +817,12 @@ fn draw_abi_and_headless(ctx: &mut DemoCtx<'_, '_>) {
         let status_w = widgets::measure_status_dot_label(ctx.canvas, status, 12.0);
         widgets::status_dot_label(
             ctx.canvas,
-            Rect::new(row.max().x - status_w - 12.0, row.center().y - 10.0, status_w, 20.0),
+            Rect::new(
+                row.max().x - status_w - 12.0,
+                row.center().y - 10.0,
+                status_w,
+                20.0,
+            ),
             status,
             palette.success,
             palette.text,
@@ -834,14 +839,8 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
 
     // 1. 顶部状态读出面板（高度 128px）
     let readout = Rect::new(rect.origin.x, rect.origin.y + 4.0, rect.size.x, 128.0);
-    ctx.canvas.rect(
-        readout,
-        8.0,
-        palette.card_bg,
-        palette.card_border,
-        1.0,
-        0.0,
-    );
+    ctx.canvas
+        .rect(readout, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
 
     let hb_label = if tray.heartbeat_stalled {
         "HB: Stalled"
