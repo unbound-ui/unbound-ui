@@ -951,7 +951,7 @@ fn draw_toolbar(
 ) {
     let palette = *canvas.palette;
     let inspector = &state.parity_inspector;
-    canvas.rect(rect, 12.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+    canvas.rect(rect, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
 
     // 第一行：汇总进度 + 刷新按钮
     let ratio = (report.passed + report.exempt) as f32 / report.cases.len().max(1) as f32;
@@ -1070,7 +1070,7 @@ fn draw_toolbar(
         ),
     ];
     for (idx, filter, label) in status_pills {
-        let w = canvas.labels.measure(&label, 10.5).x + 18.0;
+        let w = canvas.labels.measure(&label, 12.0).x + 18.0;
         if x + w > rect.max().x - 240.0 {
             break;
         }
@@ -1160,7 +1160,7 @@ fn draw_toolbar(
     let mut rx = rect.max().x - 14.0;
     if inspector.has_active_filters() {
         let reset_label = if zh { "重置" } else { "Reset" };
-        let w = canvas.labels.measure(reset_label, 10.5).x + 16.0;
+        let w = canvas.labels.measure(reset_label, 12.0).x + 16.0;
         rx -= w;
         draw_filter_pill(
             canvas,
@@ -1200,7 +1200,7 @@ fn draw_toolbar(
             inspector.theme_filter != ParityThemeFilter::All,
         ),
     ] {
-        let w = canvas.labels.measure(label, 10.5).x + 16.0;
+        let w = canvas.labels.measure(label, 12.0).x + 16.0;
         if rx - w < x + 8.0 {
             break;
         }
@@ -1238,14 +1238,14 @@ fn draw_filter_pill(canvas: &mut Canvas<'_>, rect: Rect, node: u64, label: &str,
         let bar_x = rect.origin.x + (rect.size.x - bar_w) * 0.5;
         canvas.rect(
             Rect::new(bar_x, rect.max().y - 2.0, bar_w, 2.0),
-            1.0,
+            0.0,
             palette.primary,
             0,
             0.0,
             0.0,
         );
     }
-    canvas.text(label, rect, 10.5, fg, AlignX::Center, AlignY::Center);
+    canvas.text(label, rect, 12.0, fg, AlignX::Center, AlignY::Center);
     canvas.control(
         node,
         rect,
@@ -1267,7 +1267,7 @@ fn draw_master_list(
 ) -> Option<usize> {
     let palette = *canvas.palette;
     let inspector = &state.parity_inspector;
-    canvas.rect(rect, 12.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+    canvas.rect(rect, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
 
     if filtered.is_empty() {
         canvas.text_wrapped(
@@ -1282,7 +1282,7 @@ fn draw_master_list(
                 rect.size.x - 32.0,
                 44.0,
             ),
-            11.5,
+            12.0,
             palette.text_muted,
         );
         widgets::button(
@@ -1346,22 +1346,21 @@ fn draw_master_list(
         };
         canvas.rect(row, 8.0, bg, border, 1.0, 0.0);
 
-        let (status_text, status_fg, status_bg) = status_style(palette, case.status, zh);
-        let badge_w = canvas.labels.measure(status_text, 9.0).x + 12.0;
+        let (status_text, status_fg, _status_bg) = status_style(palette, case.status, zh);
+        let badge_w = widgets::measure_status_dot_label(canvas, status_text, 12.0);
         let badge = Rect::new(
             row.max().x - badge_w - 8.0,
-            row.origin.y + 8.0,
+            row.origin.y + 6.0,
             badge_w,
-            16.0,
+            20.0,
         );
-        canvas.rect(badge, 8.0, status_bg, 0, 0.0, 0.0);
-        canvas.text(
-            status_text,
+        widgets::status_dot_label(
+            canvas,
             badge,
-            9.0,
+            status_text,
             status_fg,
-            AlignX::Center,
-            AlignY::Center,
+            palette.text_muted,
+            12.0,
         );
 
         let title = if case.control.is_empty() {
@@ -1377,7 +1376,7 @@ fn draw_master_list(
                 (row.size.x - badge_w - 24.0).max(40.0),
                 18.0,
             ),
-            11.0,
+            12.0,
             palette.text,
             AlignX::Start,
             AlignY::Center,
@@ -1394,7 +1393,7 @@ fn draw_master_list(
                 row.size.x - 20.0,
                 16.0,
             ),
-            9.5,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -1415,11 +1414,11 @@ fn draw_master_list(
         let bar_node = target::id(Target::ParityListScrollbar);
         let visual = canvas.visual(bar_node, false);
         let thumb_fill = if visual.is_pressed() {
-            palette.primary_pressed
+            palette.text
         } else if visual.is_hovered() {
-            palette.primary_hover
+            palette.text_muted
         } else {
-            palette.primary
+            unbound_theme::Token::SCROLLBAR_THUMB.raw()
         };
         canvas.rect(bar.track, 3.0, palette.control_track, 0, 0.0, 0.0);
         canvas.rect(bar.thumb_rect(scroll), 3.0, thumb_fill, 0, 0.0, 0.0);
@@ -1451,7 +1450,7 @@ fn draw_detail_stage(
 ) {
     let palette = *canvas.palette;
     let inspector = &state.parity_inspector;
-    canvas.rect(rect, 12.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+    canvas.rect(rect, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
 
     let Some(case_idx) = selected_idx else {
         canvas.text(
@@ -1479,23 +1478,15 @@ fn draw_detail_stage(
             case.control, case.state, case.theme, case.backdrop
         )
     };
-    let (status_text, status_fg, status_bg) = status_style(palette, case.status, zh);
-    let badge_w = canvas.labels.measure(status_text, 10.0).x + 18.0;
+    let (status_text, status_fg, _status_bg) = status_style(palette, case.status, zh);
+    let badge_w = widgets::measure_status_dot_label(canvas, status_text, 12.0);
     let badge = Rect::new(
         rect.max().x - badge_w - 14.0,
         rect.origin.y + 12.0,
         badge_w,
         20.0,
     );
-    canvas.rect(badge, 10.0, status_bg, 0, 0.0, 0.0);
-    canvas.text(
-        status_text,
-        badge,
-        10.0,
-        status_fg,
-        AlignX::Center,
-        AlignY::Center,
-    );
+    widgets::status_dot_label(canvas, badge, status_text, status_fg, palette.text, 12.0);
 
     canvas.text(
         &title,
@@ -1534,7 +1525,7 @@ fn draw_detail_stage(
             rect.size.x - 32.0,
             18.0,
         ),
-        10.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1561,7 +1552,7 @@ fn draw_detail_stage(
         ),
     ];
     for (idx, mode, label) in modes {
-        let w = canvas.labels.measure(label, 10.5).x + 18.0;
+        let w = canvas.labels.measure(label, 12.0).x + 18.0;
         draw_filter_pill(
             canvas,
             Rect::new(cx, ctrl_y, w, 26.0),
@@ -1619,7 +1610,7 @@ fn draw_detail_stage(
                 (CURTAIN_AUTO_PART, auto_label, inspector.curtain_auto_sweep),
                 (CURTAIN_DIR_PART, dir_label, inspector.curtain_vertical),
             ] {
-                let w = canvas.labels.measure(label, 10.0).x + 16.0;
+                let w = canvas.labels.measure(label, 12.0).x + 16.0;
                 if ox + w <= rx {
                     draw_filter_pill(
                         canvas,
@@ -1640,7 +1631,7 @@ fn draw_detail_stage(
                 (0u16, src_ours, !inspector.overlay_show_heatmap),
                 (1u16, src_heat, inspector.overlay_show_heatmap),
             ] {
-                let w = canvas.labels.measure(label, 10.0).x + 14.0;
+                let w = canvas.labels.measure(label, 12.0).x + 14.0;
                 if ox + w <= rx {
                     draw_filter_pill(
                         canvas,
@@ -1725,7 +1716,7 @@ fn draw_side_by_side(
         canvas.text(
             captions[which],
             Rect::new(cell.origin.x, cell.max().y + 4.0, cell.size.x, 16.0),
-            10.0,
+            12.0,
             palette.text_muted,
             AlignX::Center,
             AlignY::Top,
@@ -1750,7 +1741,7 @@ fn draw_curtain_view(
     );
     inspector.curtain_stage_rect.set(Some(frame));
 
-    canvas.rect(frame, 10.0, palette.stage_bg, palette.stage_grid, 1.0, 0.0);
+    canvas.rect(frame, 8.0, palette.stage_bg, palette.stage_grid, 1.0, 0.0);
     let zoom = f32::from(inspector.zoom.max(1));
     let ratio = inspector.curtain_ratio.clamp(0.02, 0.98);
     if inspector.curtain_vertical {
@@ -1777,7 +1768,7 @@ fn draw_curtain_view(
 
         canvas.rect(
             Rect::new(frame.origin.x, split_y - 1.0, frame.size.x, 2.0),
-            1.0,
+            0.0,
             palette.primary,
             0,
             0.0,
@@ -1789,7 +1780,7 @@ fn draw_curtain_view(
             28.0,
             28.0,
         );
-        canvas.rect(handle, 14.0, palette.primary, palette.on_primary, 1.5, 4.0);
+        canvas.rect(handle, 8.0, palette.primary, palette.on_primary, 1.5, 4.0);
         canvas.text(
             "↕",
             handle,
@@ -1826,7 +1817,7 @@ fn draw_curtain_view(
         // 分界线与中央抓手胶囊
         canvas.rect(
             Rect::new(split_x - 1.0, frame.origin.y, 2.0, frame.size.y),
-            1.0,
+            0.0,
             palette.primary,
             0,
             0.0,
@@ -1838,7 +1829,7 @@ fn draw_curtain_view(
             28.0,
             28.0,
         );
-        canvas.rect(handle, 14.0, palette.primary, palette.on_primary, 1.5, 4.0);
+        canvas.rect(handle, 8.0, palette.primary, palette.on_primary, 1.5, 4.0);
         canvas.text(
             "↔",
             handle,
@@ -1849,23 +1840,58 @@ fn draw_curtain_view(
         );
     }
 
-    // 左右角标
-    widgets::badge(
-        canvas,
-        Rect::new(frame.origin.x + 10.0, frame.origin.y + 10.0, 96.0, 20.0),
-        if zh { "WinUI 3 参考" } else { "WinUI 3 ref" },
-        palette.primary,
+    // 左右角标（中性 4px 细边衬底 + 语义圆点标签）
+    let ref_label = if zh { "WinUI 3 参考" } else { "WinUI 3 ref" };
+    let ref_w = widgets::measure_status_dot_label(canvas, ref_label, 12.0) + 14.0;
+    let ref_plate = Rect::new(frame.origin.x + 10.0, frame.origin.y + 10.0, ref_w, 22.0);
+    canvas.rect(
+        ref_plate,
+        4.0,
         palette.card_bg,
+        palette.card_border,
+        1.0,
+        0.0,
     );
-    widgets::badge_right_aligned(
+    widgets::status_dot_label(
         canvas,
-        frame.max().x - 10.0,
+        Rect::new(
+            ref_plate.origin.x + 7.0,
+            ref_plate.origin.y,
+            ref_w - 14.0,
+            22.0,
+        ),
+        ref_label,
+        palette.primary,
+        palette.text,
+        12.0,
+    );
+    let ours_w = widgets::measure_status_dot_label(canvas, "unbound-ui", 12.0) + 14.0;
+    let ours_plate = Rect::new(
+        frame.max().x - ours_w - 10.0,
         frame.origin.y + 10.0,
-        20.0,
+        ours_w,
+        22.0,
+    );
+    canvas.rect(
+        ours_plate,
+        4.0,
+        palette.card_bg,
+        palette.card_border,
+        1.0,
+        0.0,
+    );
+    widgets::status_dot_label(
+        canvas,
+        Rect::new(
+            ours_plate.origin.x + 7.0,
+            ours_plate.origin.y,
+            ours_w - 14.0,
+            22.0,
+        ),
         "unbound-ui",
         palette.success,
-        palette.card_bg,
-        11.0,
+        palette.text,
+        12.0,
     );
 
     canvas.text(
@@ -1875,7 +1901,7 @@ fn draw_curtain_view(
             "Move pointer across the stage to scrub; click to lock/unlock split; press ↑/↓/←/→ to switch cases"
         },
         Rect::new(frame.origin.x, frame.max().y + 5.0, frame.size.x, 16.0),
-        10.0,
+        12.0,
         palette.text_muted,
         AlignX::Center,
         AlignY::Top,
@@ -1911,7 +1937,7 @@ fn draw_overlay_view(
         stage.size.x,
         (stage.size.y - 24.0).max(60.0),
     );
-    canvas.rect(frame, 10.0, palette.stage_bg, palette.stage_grid, 1.0, 0.0);
+    canvas.rect(frame, 8.0, palette.stage_bg, palette.stage_grid, 1.0, 0.0);
 
     let zoom = f32::from(inspector.zoom.max(1));
     // 底图：WinUI 3 参考图
@@ -1937,7 +1963,7 @@ fn draw_overlay_view(
         if ratio < 0.99 {
             canvas.rect(
                 Rect::new(clip.max().x - 1.0, frame.origin.y, 2.0, frame.size.y),
-                1.0,
+                0.0,
                 palette.warning,
                 0,
                 0.0,
@@ -1955,12 +1981,28 @@ fn draw_overlay_view(
     } else {
         "unbound-ui"
     };
-    widgets::badge(
+    let ov_w = widgets::measure_status_dot_label(canvas, overlay_label, 12.0) + 14.0;
+    let ov_plate = Rect::new(frame.origin.x + 10.0, frame.origin.y + 10.0, ov_w, 22.0);
+    canvas.rect(
+        ov_plate,
+        4.0,
+        palette.card_bg,
+        palette.card_border,
+        1.0,
+        0.0,
+    );
+    widgets::status_dot_label(
         canvas,
-        Rect::new(frame.origin.x + 10.0, frame.origin.y + 10.0, 148.0, 20.0),
+        Rect::new(
+            ov_plate.origin.x + 7.0,
+            ov_plate.origin.y,
+            ov_w - 14.0,
+            22.0,
+        ),
         overlay_label,
         palette.warning,
-        palette.card_bg,
+        palette.text,
+        12.0,
     );
     canvas.text(
         if zh {
@@ -1969,7 +2011,7 @@ fn draw_overlay_view(
             "Toggle overlay layer (Ours / Heatmap) and coverage ratio above; pair with 2x/4x to inspect 1px drift"
         },
         Rect::new(frame.origin.x, frame.max().y + 5.0, frame.size.x, 16.0),
-        10.0,
+        12.0,
         palette.text_muted,
         AlignX::Center,
         AlignY::Top,
@@ -2052,7 +2094,7 @@ fn draw_empty_card(
     let palette = *canvas.palette;
     let height = if show_refresh { 208.0 } else { 180.0 };
     let card = Rect::new(rect.origin.x, rect.origin.y, rect.size.x, height);
-    canvas.rect(card, 12.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+    canvas.rect(card, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
     canvas.text(
         title,
         Rect::new(
@@ -2075,7 +2117,7 @@ fn draw_empty_card(
                 card.size.x - 40.0,
                 92.0,
             ),
-            10.5,
+            12.0,
             palette.text_muted,
         );
     }

@@ -438,30 +438,31 @@ fn draw_subsystems_matrix(ctx: &mut DemoCtx<'_, '_>) {
     let detail_rect = Rect::new(rect.origin.x, rect.origin.y, rect.size.x, 62.0);
     ctx.canvas.rect(
         detail_rect,
-        10.0,
+        8.0,
         palette.card_bg,
-        palette.primary,
-        1.5,
+        palette.card_border,
+        1.0,
         0.0,
     );
     let locale = ctx.state.locale;
     let layer_badge_label = match selected_sub.layer_group() {
-        0 => locale.pick("LAYER 0 · FOUNDATION & GPU", "第 0 层 · 基础架构与 GPU"),
-        1 => locale.pick("LAYER 1 · SCENE & LAYOUT", "第 1 层 · 场景与布局"),
-        _ => locale.pick("LAYER 2 · RUNTIME & PLATFORM", "第 2 层 · 运行时与平台"),
+        0 => locale.pick("Layer 0 · Foundation & GPU", "第 0 层 · 基础架构与 GPU"),
+        1 => locale.pick("Layer 1 · Scene & Layout", "第 1 层 · 场景与布局"),
+        _ => locale.pick("Layer 2 · Runtime & Platform", "第 2 层 · 运行时与平台"),
     };
-    let badge_w = (ctx.canvas.labels.measure(layer_badge_label, 9.5).x + 16.0).min(210.0);
-    widgets::badge(
-        ctx.canvas,
+    let badge_w = (ctx.canvas.labels.measure(layer_badge_label, 12.0).x + 8.0).min(240.0);
+    ctx.canvas.text(
+        layer_badge_label,
         Rect::new(
             detail_rect.origin.x + 12.0,
             detail_rect.origin.y + 10.0,
             badge_w,
             18.0,
         ),
-        layer_badge_label,
-        palette.primary,
-        palette.primary_soft,
+        12.0,
+        palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
     );
     ctx.canvas.text(
         &format!(
@@ -488,7 +489,7 @@ fn draw_subsystems_matrix(ctx: &mut DemoCtx<'_, '_>) {
             (detail_rect.size.x - 24.0).max(40.0),
             20.0,
         ),
-        10.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -541,7 +542,7 @@ fn draw_subsystems_matrix(ctx: &mut DemoCtx<'_, '_>) {
         } else {
             palette.card_border
         };
-        ctx.canvas.rect(cell, 7.0, bg, border, 1.0, 0.0);
+        ctx.canvas.rect(cell, 4.0, bg, border, 1.0, 0.0);
 
         let short_name = sub
             .crate_name()
@@ -555,7 +556,7 @@ fn draw_subsystems_matrix(ctx: &mut DemoCtx<'_, '_>) {
                 (cell.size.x - 12.0).max(20.0),
                 16.0,
             ),
-            10.5,
+            12.0,
             if is_selected {
                 palette.primary
             } else {
@@ -573,7 +574,7 @@ fn draw_subsystems_matrix(ctx: &mut DemoCtx<'_, '_>) {
                     (cell.size.x - 12.0).max(20.0),
                     14.0,
                 ),
-                8.5,
+                12.0,
                 palette.text_muted,
                 AlignX::Start,
                 AlignY::Center,
@@ -637,7 +638,7 @@ fn draw_pipeline_stage(ctx: &mut DemoCtx<'_, '_>) {
         let highlighted = idx == active_stage;
         ctx.canvas.rect(
             card,
-            10.0,
+            8.0,
             if highlighted {
                 palette.primary_soft
             } else {
@@ -659,7 +660,7 @@ fn draw_pipeline_stage(ctx: &mut DemoCtx<'_, '_>) {
                 card.size.x - 20.0,
                 18.0,
             ),
-            11.0,
+            12.0,
             if highlighted {
                 palette.primary
             } else {
@@ -676,26 +677,27 @@ fn draw_pipeline_stage(ctx: &mut DemoCtx<'_, '_>) {
                 card.size.x - 20.0,
                 36.0,
             ),
-            9.5,
+            12.0,
             palette.text_muted,
         );
-        widgets::badge(
-            ctx.canvas,
+        ctx.canvas.text(
+            krate,
             Rect::new(
                 card.origin.x + 10.0,
                 card.max().y - 28.0,
-                (card.size.x - 20.0).min(126.0),
+                (card.size.x - 20.0).max(40.0),
                 18.0,
             ),
-            krate,
-            palette.primary,
-            palette.stage_bg,
+            12.0,
+            palette.text_muted,
+            AlignX::Start,
+            AlignY::Center,
         );
     }
 
     let footer = Rect::new(rect.origin.x, rect.max().y - 32.0, rect.size.x, 26.0);
     ctx.canvas
-        .rect(footer, 6.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+        .rect(footer, 4.0, palette.card_bg, palette.card_border, 1.0, 0.0);
     ctx.canvas.text(
         &if locale.is_zh() {
             format!(
@@ -728,7 +730,7 @@ fn draw_pipeline_stage(ctx: &mut DemoCtx<'_, '_>) {
             footer.size.x - 24.0,
             footer.size.y,
         ),
-        10.0,
+        12.0,
         palette.text,
         AlignX::Start,
         AlignY::Center,
@@ -788,11 +790,11 @@ fn draw_abi_and_headless(ctx: &mut DemoCtx<'_, '_>) {
             row_h - 4.0,
         );
         ctx.canvas
-            .rect(row, 6.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+            .rect(row, 4.0, palette.card_bg, palette.card_border, 1.0, 0.0);
         ctx.canvas.text(
             name,
             Rect::new(row.origin.x + 12.0, row.origin.y, 210.0, row.size.y),
-            10.5,
+            12.0,
             palette.text,
             AlignX::Start,
             AlignY::Center,
@@ -806,18 +808,25 @@ fn draw_abi_and_headless(ctx: &mut DemoCtx<'_, '_>) {
                     row.size.x - 300.0,
                     row.size.y,
                 ),
-                9.5,
+                12.0,
                 palette.text_muted,
                 AlignX::Start,
                 AlignY::Center,
             );
         }
-        widgets::badge(
+        let status_w = widgets::measure_status_dot_label(ctx.canvas, status, 12.0);
+        widgets::status_dot_label(
             ctx.canvas,
-            Rect::new(row.max().x - 62.0, row.center().y - 9.0, 50.0, 18.0),
+            Rect::new(
+                row.max().x - status_w - 12.0,
+                row.center().y - 10.0,
+                status_w,
+                20.0,
+            ),
             status,
             palette.success,
-            palette.success_soft,
+            palette.text,
+            12.0,
         );
     }
 }
@@ -830,28 +839,22 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
 
     // 1. 顶部状态读出面板（高度 128px）
     let readout = Rect::new(rect.origin.x, rect.origin.y + 4.0, rect.size.x, 128.0);
-    ctx.canvas.rect(
-        readout,
-        10.0,
-        palette.card_bg,
-        palette.card_border,
-        1.0,
-        0.0,
-    );
+    ctx.canvas
+        .rect(readout, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
 
     let hb_label = if tray.heartbeat_stalled {
         "HB: Stalled"
     } else {
         "HB: Healthy"
     };
-    let hb_w = (ctx.canvas.labels.measure(hb_label, 9.5).x + 16.0).clamp(76.0, 110.0);
+    let hb_w = widgets::measure_status_dot_label(ctx.canvas, hb_label, 12.0);
     let hb_rect = Rect::new(
-        readout.max().x - hb_w - 10.0,
-        readout.origin.y + 10.0,
+        readout.max().x - hb_w - 12.0,
+        readout.origin.y + 9.0,
         hb_w,
-        18.0,
+        20.0,
     );
-    widgets::badge(
+    widgets::status_dot_label(
         ctx.canvas,
         hb_rect,
         hb_label,
@@ -860,11 +863,8 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
         } else {
             palette.success
         },
-        if tray.heartbeat_stalled {
-            palette.danger_soft
-        } else {
-            palette.success_soft
-        },
+        palette.text,
+        12.0,
     );
 
     let mount_label = if tray.mounted && tray.visible {
@@ -874,19 +874,20 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
     } else {
         "Unmounted"
     };
-    let mount_w = (ctx.canvas.labels.measure(mount_label, 9.5).x + 16.0).clamp(84.0, 136.0);
+    let mount_w = (ctx.canvas.labels.measure(mount_label, 12.0).x + 8.0).clamp(84.0, 150.0);
     let mount_rect = Rect::new(
-        hb_rect.origin.x - mount_w - 8.0,
-        readout.origin.y + 10.0,
+        hb_rect.origin.x - mount_w - 12.0,
+        readout.origin.y + 9.0,
         mount_w,
-        18.0,
+        20.0,
     );
-    widgets::badge(
-        ctx.canvas,
-        mount_rect,
+    ctx.canvas.text(
         mount_label,
-        palette.primary,
-        palette.primary_soft,
+        mount_rect,
+        12.0,
+        palette.text_muted,
+        AlignX::End,
+        AlignY::Center,
     );
 
     let title_w = (mount_rect.origin.x - readout.origin.x - 20.0).max(80.0);
@@ -898,7 +899,7 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
             title_w,
             20.0,
         ),
-        11.5,
+        12.0,
         palette.text,
         AlignX::Start,
         AlignY::Center,
@@ -920,7 +921,7 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
             tray.status_label()
         ),
         Rect::new(col_left, readout.origin.y + 36.0, half_w, 18.0),
-        10.0,
+        12.0,
         palette.text,
         AlignX::Start,
         AlignY::Center,
@@ -932,7 +933,7 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
             close_policy_label
         ),
         Rect::new(col_right, readout.origin.y + 36.0, half_w, 18.0),
-        10.0,
+        12.0,
         palette.text,
         AlignX::Start,
         AlignY::Center,
@@ -954,7 +955,7 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
             }
         ),
         Rect::new(col_left, readout.origin.y + 58.0, half_w, 18.0),
-        10.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -971,7 +972,7 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
             }
         ),
         Rect::new(col_right, readout.origin.y + 58.0, half_w, 18.0),
-        10.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -988,7 +989,7 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
             }
         ),
         Rect::new(col_left, readout.origin.y + 80.0, half_w, 18.0),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1000,7 +1001,7 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
             tray.last_presentation_outcome_label()
         ),
         Rect::new(col_right, readout.origin.y + 80.0, half_w, 18.0),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1014,7 +1015,7 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
             (readout.size.x - 24.0).max(80.0),
             18.0,
         ),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1116,7 +1117,7 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
     let log_rect = Rect::new(rect.origin.x, log_y, rect.size.x, log_h);
     ctx.canvas.rect(
         log_rect,
-        10.0,
+        8.0,
         palette.card_bg,
         palette.card_border,
         1.0,
@@ -1124,18 +1125,19 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
     );
 
     let count_badge = format!("{} events", tray.event_log.len());
-    let count_w = (ctx.canvas.labels.measure(&count_badge, 9.0).x + 14.0).clamp(58.0, 92.0);
-    widgets::badge(
-        ctx.canvas,
+    let count_w = (ctx.canvas.labels.measure(&count_badge, 12.0).x + 8.0).clamp(64.0, 110.0);
+    ctx.canvas.text(
+        &count_badge,
         Rect::new(
-            log_rect.max().x - count_w - 10.0,
+            log_rect.max().x - count_w - 12.0,
             log_rect.origin.y + 8.0,
             count_w,
             18.0,
         ),
-        &count_badge,
-        palette.primary,
-        palette.primary_soft,
+        12.0,
+        palette.text_muted,
+        AlignX::End,
+        AlignY::Center,
     );
     ctx.canvas.text(
         "TrayEvent Live Log",
@@ -1145,7 +1147,7 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
             (log_rect.size.x - count_w - 30.0).max(80.0),
             18.0,
         ),
-        10.5,
+        12.0,
         palette.text,
         AlignX::Start,
         AlignY::Center,
@@ -1160,7 +1162,7 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
                 (log_rect.size.x - 24.0).max(80.0),
                 18.0,
             ),
-            9.5,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -1179,7 +1181,7 @@ fn draw_tray_console(ctx: &mut DemoCtx<'_, '_>) {
                     (log_rect.size.x - 24.0).max(80.0),
                     18.0,
                 ),
-                9.5,
+                12.0,
                 if idx == 0 {
                     palette.text
                 } else {
@@ -1228,7 +1230,7 @@ fn draw_tray_button_row(
             palette.text
         };
 
-        ctx.canvas.rect(cell, 7.0, bg, border, 1.0, 0.0);
+        ctx.canvas.rect(cell, 4.0, bg, border, 1.0, 0.0);
         ctx.canvas.text(
             label,
             Rect::new(

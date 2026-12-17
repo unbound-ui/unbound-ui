@@ -1196,7 +1196,7 @@ fn draw_groups_panel(
                 header_rect.size.x - 16.0,
                 header_h,
             ),
-            11.5,
+            12.0,
             palette.text,
             AlignX::Start,
             AlignY::Center,
@@ -1233,7 +1233,7 @@ fn draw_groups_panel(
             } else if *group == TextConsoleGroup::Pixel {
                 ctx.canvas.rect(
                     content_rect,
-                    3.0,
+                    4.0,
                     palette.card_border,
                     palette.card_border,
                     0.5,
@@ -1243,7 +1243,7 @@ fn draw_groups_panel(
             } else if *group == TextConsoleGroup::DistanceField {
                 ctx.canvas.rect(
                     content_rect,
-                    3.0,
+                    4.0,
                     palette.card_border,
                     palette.card_border,
                     0.5,
@@ -1253,7 +1253,7 @@ fn draw_groups_panel(
             } else if *group == TextConsoleGroup::Composition {
                 ctx.canvas.rect(
                     content_rect,
-                    3.0,
+                    4.0,
                     palette.card_border,
                     palette.card_border,
                     0.5,
@@ -1263,7 +1263,7 @@ fn draw_groups_panel(
             } else if *group == TextConsoleGroup::Emoji {
                 ctx.canvas.rect(
                     content_rect,
-                    3.0,
+                    4.0,
                     palette.card_border,
                     palette.card_border,
                     0.5,
@@ -1273,7 +1273,7 @@ fn draw_groups_panel(
             } else {
                 ctx.canvas.rect(
                     content_rect,
-                    3.0,
+                    4.0,
                     palette.card_border,
                     palette.card_border,
                     0.5,
@@ -1287,7 +1287,7 @@ fn draw_groups_panel(
                         content_rect.size.x - 12.0,
                         content_rect.size.y,
                     ),
-                    9.5,
+                    12.0,
                     palette.text_muted,
                     AlignX::Start,
                     AlignY::Center,
@@ -1313,7 +1313,7 @@ fn draw_preset_bar(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRenderPage
     ctx.canvas.text(
         locale.pick("Preset:", "预设："),
         label_rect,
-        10.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1391,17 +1391,17 @@ fn draw_font_controls(
     // 第 1 行：字体族（左）与字重（右）采用并排 ComboBox 下拉框，避免 4 槽分段在窄宽下挤叠。
     let row1_y = rect.origin.y + pad_y;
     ctx.canvas.text(
-        locale.pick("FAMILY", "字体族 (FAMILY)"),
+        locale.pick("Family", "字体族"),
         Rect::new(rect.origin.x + pad_x, row1_y, col_w, 10.0),
-        8.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
     );
     ctx.canvas.text(
-        locale.pick("WEIGHT", "字重 (WEIGHT)"),
+        locale.pick("Weight", "字重"),
         Rect::new(rect.origin.x + pad_x + col_w + col_gap, row1_y, col_w, 10.0),
-        8.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1445,9 +1445,9 @@ fn draw_font_controls(
     // 第 2 行：字号（左）与斜体开关（右）
     let row2_y = row1_y + 42.0;
     ctx.canvas.text(
-        locale.pick("SIZE", "字号 (SIZE)"),
+        locale.pick("Size", "字号"),
         Rect::new(rect.origin.x + pad_x, row2_y, col_w, 10.0),
-        8.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1528,7 +1528,7 @@ fn draw_pixel_group_content(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextR
     } else {
         (palette.card_bg, palette.card_border, palette.text)
     };
-    ctx.canvas.rect(dw_rect, 3.0, dw_bg, dw_border, 1.0, 0.0);
+    ctx.canvas.rect(dw_rect, 4.0, dw_bg, dw_border, 1.0, 0.0);
     let dw_btn_title = if dw_selected {
         "[•] DirectWrite"
     } else {
@@ -1537,7 +1537,7 @@ fn draw_pixel_group_content(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextR
     ctx.canvas.text(
         dw_btn_title,
         dw_rect,
-        10.5,
+        12.0,
         dw_text_color,
         AlignX::Center,
         AlignY::Center,
@@ -1577,7 +1577,7 @@ fn draw_pixel_group_content(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextR
     ctx.canvas.text(
         cosmic_btn_title,
         cosmic_rect,
-        10.5,
+        12.0,
         cosmic_text_color,
         AlignX::Center,
         AlignY::Center,
@@ -1628,12 +1628,12 @@ fn draw_pixel_group_content(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextR
             (palette.card_bg, palette.card_border, palette.text)
         };
 
-        ctx.canvas.rect(opt_rect, 3.0, bg, border, 1.0, 0.0);
+        ctx.canvas.rect(opt_rect, 4.0, bg, border, 1.0, 0.0);
 
         ctx.canvas.text(
             opt.label,
             opt_rect,
-            10.0,
+            12.0,
             text_color,
             AlignX::Center,
             AlignY::Center,
@@ -1706,7 +1706,7 @@ fn draw_distance_field_controls(
             rect.size.x - 16.0,
             16.0,
         ),
-        9.0,
+        12.0,
         if is_sdf {
             palette.primary
         } else {
@@ -1730,7 +1730,7 @@ fn draw_composition_controls(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &Text
     ctx.canvas.text(
         locale.pick("Space:", "空间："),
         Rect::new(rect.origin.x + 8.0, row1_y, label_w, row_h),
-        10.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1757,7 +1757,7 @@ fn draw_composition_controls(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &Text
     ctx.canvas.text(
         locale.pick("Layer:", "图层："),
         Rect::new(rect.origin.x + 8.0, row2_y, label_w, row_h),
-        10.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -1943,7 +1943,7 @@ fn draw_typography_group(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRend
         ctx.canvas.text(
             row_title,
             title_rect,
-            10.5,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -2097,14 +2097,14 @@ fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRend
     };
 
     ctx.canvas.text(
-        locale.pick("LIVE PREVIEW SPECIMENS", "实时渲染对照样本"),
+        locale.pick("Live preview specimens", "实时渲染对照样本"),
         Rect::new(
             rect.origin.x + padding,
             rect.origin.y + padding,
             160.0,
             header_h,
         ),
-        10.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -2118,7 +2118,7 @@ fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRend
             (inner_w - 160.0).max(20.0),
             header_h,
         ),
-        10.0,
+        12.0,
         palette.primary,
         AlignX::End,
         AlignY::Center,
@@ -2222,7 +2222,7 @@ fn draw_status_bar(
 ) {
     let palette = *ctx.canvas.palette;
     ctx.canvas
-        .rect(rect, 6.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+        .rect(rect, 4.0, palette.card_bg, palette.card_border, 1.0, 0.0);
 
     let locale = ctx.state.locale;
     let backend_text = match report.backend {
@@ -2253,15 +2253,15 @@ fn draw_status_bar(
 
     let items = [
         (
-            locale.pick("EFFECTIVE BACKEND", "实际光栅后端"),
+            locale.pick("Effective backend", "实际光栅后端"),
             backend_text,
         ),
         (
-            locale.pick("EFFECTIVE PHASES", "实际亚像素相位"),
+            locale.pick("Effective phases", "实际亚像素相位"),
             phases_text,
         ),
-        (locale.pick("EMOJI PATH", "Emoji 路径"), &report.emoji_path),
-        (locale.pick("FALLBACKS", "回退统计"), &fallback_text),
+        (locale.pick("Emoji path", "Emoji 路径"), &report.emoji_path),
+        (locale.pick("Fallbacks", "回退统计"), &fallback_text),
     ];
 
     let col_w = (rect.size.x - 16.0) / 4.0;
@@ -2286,7 +2286,7 @@ fn draw_status_bar(
         ctx.canvas.text_elided(
             title,
             Rect::new(cell.origin.x, cell.origin.y, cell.size.x, 12.0),
-            8.5,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -2299,7 +2299,7 @@ fn draw_status_bar(
                 cell.size.x,
                 cell.size.y - 13.0,
             ),
-            11.5,
+            12.0,
             palette.primary,
             AlignX::Start,
             AlignY::Center,
@@ -2507,7 +2507,7 @@ fn draw_emoji_controls(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRender
         ctx.canvas.text(
             row_title,
             title_rect,
-            10.5,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,

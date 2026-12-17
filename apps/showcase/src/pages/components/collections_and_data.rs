@@ -373,7 +373,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             rect.size.x - 32.0,
             18.0,
         ),
-        11.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -1641,7 +1641,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 ctx.canvas.text(
                     &log_line,
                     Rect::new(o.x + 4.0, pv_r.max().y + 12.0, pv_r.size.x - 8.0, 22.0),
-                    11.5,
+                    12.0,
                     if sel.has_error {
                         palette.text
                     } else {

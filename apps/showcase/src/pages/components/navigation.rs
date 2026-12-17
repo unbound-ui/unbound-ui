@@ -196,7 +196,7 @@ fn begin_stage(
             (rect.size.x - 32.0).max(40.0),
             18.0,
         ),
-        11.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -271,7 +271,7 @@ fn draw_detail_card(
     }
     let palette = *ctx.canvas.palette;
     ctx.canvas
-        .rect(rect, 6.0, palette.surface, palette.border, 1.0, 0.0);
+        .rect(rect, 4.0, palette.surface, palette.border, 1.0, 0.0);
 
     let pad = 14.0_f32;
     let inner_x = rect.origin.x + pad;
@@ -292,7 +292,7 @@ fn draw_detail_card(
         ctx.canvas.text_elided(
             subtitle,
             Rect::new(inner_x, cursor_y, inner_w, 16.0),
-            11.5,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -314,7 +314,7 @@ fn draw_detail_card(
             ctx.canvas.text_elided(
                 label,
                 Rect::new(inner_x, cursor_y, label_w, 18.0),
-                11.5,
+                12.0,
                 palette.text_muted,
                 AlignX::Start,
                 AlignY::Center,
@@ -322,7 +322,7 @@ fn draw_detail_card(
             ctx.canvas.text_elided(
                 value,
                 Rect::new(value_x, cursor_y, value_w, 18.0),
-                11.5,
+                12.0,
                 palette.text,
                 AlignX::End,
                 AlignY::Center,
@@ -337,7 +337,7 @@ fn draw_detail_card(
             ctx.canvas.text_elided(
                 tip,
                 Rect::new(inner_x, foot_y, inner_w, 16.0),
-                11.0,
+                12.0,
                 palette.text_muted,
                 AlignX::Start,
                 AlignY::Center,
@@ -1461,7 +1461,7 @@ fn render_address_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     if status_r.size.x >= 160.0 && status_r.size.y >= 64.0 {
         let palette = *ctx.canvas.palette;
         ctx.canvas
-            .rect(status_r, 6.0, palette.surface, palette.border, 1.0, 0.0);
+            .rect(status_r, 4.0, palette.surface, palette.border, 1.0, 0.0);
 
         let pad = 14.0_f32;
         let inner_x = status_r.origin.x + pad;
@@ -1481,7 +1481,7 @@ fn render_address_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         ctx.canvas.text_elided(
             mode_tag,
             badge_r,
-            11.0,
+            12.0,
             badge_fg,
             AlignX::Center,
             AlignY::Center,
@@ -1528,7 +1528,7 @@ fn render_address_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             ctx.canvas.text_elided(
                 &history_text,
                 Rect::new(inner_x, y, left_w, 18.0),
-                11.5,
+                12.0,
                 palette.text_muted,
                 AlignX::Start,
                 AlignY::Center,
@@ -1541,7 +1541,7 @@ fn render_address_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                     (inner_w - left_w - 8.0).max(40.0),
                     18.0,
                 ),
-                11.5,
+                12.0,
                 palette.text,
                 AlignX::End,
                 AlignY::Center,
@@ -1558,7 +1558,7 @@ fn render_address_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             ctx.canvas.text_elided(
                 tip,
                 Rect::new(inner_x, tip_y, inner_w, 16.0),
-                11.0,
+                12.0,
                 palette.text_muted,
                 AlignX::Start,
                 AlignY::Center,
@@ -1746,7 +1746,7 @@ fn render_step_bar_wizard(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         let locale = ctx.state.locale;
         let summary_r = Rect::new(stage.origin.x, summary_y, stage.size.x, summary_h);
         ctx.canvas
-            .rect(summary_r, 6.0, palette.surface, palette.border, 1.0, 0.0);
+            .rect(summary_r, 4.0, palette.surface, palette.border, 1.0, 0.0);
 
         let pad = 14.0_f32;
         let inner_x = summary_r.origin.x + pad;
@@ -1782,7 +1782,7 @@ fn render_step_bar_wizard(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                 (inner_w - half_w - 8.0).max(40.0),
                 18.0,
             ),
-            11.5,
+            12.0,
             palette.text_muted,
             AlignX::End,
             AlignY::Center,

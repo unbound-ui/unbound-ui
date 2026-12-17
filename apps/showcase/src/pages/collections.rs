@@ -11,7 +11,6 @@ use unbound_widgets::{ControlState, WidgetCatalogId};
 
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};
-use crate::widgets;
 
 pub const LIST_INFO: PageInfo = PageInfo {
     title: "Virtualized ListView",
@@ -112,9 +111,9 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
         rect.size.y,
     );
     ctx.canvas
-        .rect(list, 10.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+        .rect(list, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
     let header = Rect::new(list.origin.x, list.origin.y, list.size.x, 38.0);
-    ctx.canvas.rect(header, 10.0, palette.stage_bg, 0, 0.0, 0.0);
+    ctx.canvas.rect(header, 8.0, palette.stage_bg, 0, 0.0, 0.0);
     let locale = ctx.state.locale;
     ctx.canvas.text(
         &format!("{} {}", format_count(total), locale.pick("items", "项")),
@@ -141,7 +140,7 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
             100.0,
             header.size.y,
         ),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::End,
         AlignY::Center,
@@ -199,7 +198,7 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
                 }
             }
         };
-        ctx.canvas.rect(row, 5.0, row_bg, 0, 0.0, 0.0);
+        ctx.canvas.rect(row, 4.0, row_bg, 0, 0.0, 0.0);
         let marker = Rect::new(
             row.origin.x + 12.0,
             row.origin.y + (row.size.y - 18.0) * 0.5,
@@ -208,7 +207,7 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
         );
         ctx.canvas.rect(
             marker,
-            5.0,
+            4.0,
             if selected {
                 palette.primary
             } else {
@@ -221,7 +220,7 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
         ctx.canvas.text(
             &format!("{:06}", index + 1),
             Rect::new(row.origin.x + 40.0, row.origin.y, 84.0, row.size.y),
-            10.0,
+            12.0,
             if selected {
                 palette.primary
             } else {
@@ -238,7 +237,7 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
                 row.size.x - 148.0,
                 row.size.y,
             ),
-            11.0,
+            12.0,
             palette.text,
             AlignX::Start,
             AlignY::Center,
@@ -246,7 +245,7 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
         ctx.canvas.text(
             locale.pick("recycled", "槽位复用"),
             Rect::new(row.max().x - 84.0, row.origin.y, 72.0, row.size.y),
-            9.5,
+            12.0,
             palette.text_muted,
             AlignX::End,
             AlignY::Center,
@@ -267,7 +266,7 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
             viewport.size.x - 24.0,
             14.0,
         ),
-        9.0,
+        12.0,
         palette.hud_text,
         AlignX::Start,
         AlignY::Center,
@@ -290,7 +289,7 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
     ctx.canvas.rect(
         Rect::new(track.origin.x, thumb_y, 6.0, thumb_h),
         3.0,
-        palette.primary,
+        unbound_theme::Token::SCROLLBAR_THUMB.raw(),
         0,
         0.0,
         0.0,
@@ -301,16 +300,16 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
     if metrics {
         let panel = Rect::new(rect.max().x - panel_w, rect.origin.y, panel_w, rect.size.y);
         ctx.canvas
-            .rect(panel, 10.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
+            .rect(panel, 8.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
         ctx.canvas.text(
-            locale.pick("VIRTUALIZE", "虚拟化遥测"),
+            locale.pick("Virtualize", "虚拟化遥测"),
             Rect::new(
                 panel.origin.x + 12.0,
                 panel.origin.y + 10.0,
                 panel.size.x - 24.0,
                 14.0,
             ),
-            9.0,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Top,
@@ -332,7 +331,7 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
             ctx.canvas.text(
                 label,
                 Rect::new(panel.origin.x + 12.0, y, panel.size.x - 24.0, 12.0),
-                9.0,
+                12.0,
                 palette.text_muted,
                 AlignX::Start,
                 AlignY::Top,
@@ -346,12 +345,13 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
                 AlignY::Top,
             );
         }
-        widgets::badge(
-            ctx.canvas,
-            Rect::new(panel.origin.x + 12.0, panel.max().y - 32.0, 92.0, 20.0),
+        ctx.canvas.text(
             "DOD world",
-            palette.primary,
-            palette.primary_soft,
+            Rect::new(panel.origin.x + 12.0, panel.max().y - 32.0, 92.0, 20.0),
+            12.0,
+            palette.text_muted,
+            AlignX::Start,
+            AlignY::Center,
         );
     }
     let mut registered = 0usize;
@@ -452,7 +452,7 @@ pub fn asset_grid(ctx: &mut DemoCtx<'_, '_>) {
             .zip(ctx.state.demo.asset_ids.get(index).copied())
             .and_then(|(hub, id)| hub.residency(id).map(|res| (hub, id, res)));
         ctx.canvas
-            .rect(cell, 9.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+            .rect(cell, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
         ctx.canvas.begin_clip(cell);
         let thumb_rect = Rect::new(
             cell.origin.x,
@@ -499,7 +499,7 @@ pub fn asset_grid(ctx: &mut DemoCtx<'_, '_>) {
                 cell.size.x - 20.0,
                 14.0,
             ),
-            9.5,
+            12.0,
             palette.text,
             AlignX::Start,
             AlignY::Top,
@@ -532,7 +532,7 @@ pub fn asset_grid(ctx: &mut DemoCtx<'_, '_>) {
                 cell.size.x - 20.0,
                 12.0,
             ),
-            9.5,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Top,

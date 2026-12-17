@@ -2222,7 +2222,7 @@ pub fn component(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             rect.size.x - 32.0,
             18.0,
         ),
-        11.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -3048,26 +3048,27 @@ pub fn draw_control_tile(
     } else {
         palette.card_border
     };
-    canvas.rect(rect, 10.0, bg, border, 1.0, 0.0);
+    canvas.rect(rect, 8.0, bg, border, 1.0, 0.0);
     // 对卡片内部内容施加矩形裁剪，杜绝任何长文本越出卡片边界。
     canvas.begin_clip(rect);
 
-    // 左侧圆角语义图标盒
+    // 左侧 T0 中性图标底座
     let cat = id.category();
-    let (accent_fg, accent_bg) = super::home::category_accent(palette, cat.index());
+    let icon_fg = palette.text;
+    let icon_bg = unbound_theme::Token::SURFACE_SUNKEN.raw();
     let icon_box = Rect::new(
         rect.origin.x + 12.0,
         rect.origin.y + (rect.size.y - 36.0) * 0.5,
         36.0,
         36.0,
     );
-    canvas.rect(icon_box, 8.0, accent_bg, 0, 0.0, 0.0);
+    canvas.rect(icon_box, 4.0, icon_bg, 0, 0.0, 0.0);
     crate::widgets::icon(
         canvas,
         super::home::category_widget_icon(cat),
         icon_box,
-        accent_fg,
-        accent_bg,
+        icon_fg,
+        icon_bg,
     );
 
     // 右上角收藏按钮：固定 24x24 点击热区，经统一图标指令渲染矢量星标
@@ -3081,7 +3082,7 @@ pub fn draw_control_tile(
         0
     };
     // 始终发射背景图元（静止态传透明 0），保持悬停前后图元数恒定以走增量 patch 路径。
-    canvas.rect(star_rect, 6.0, star_bg, 0, 0.0, 0.0);
+    canvas.rect(star_rect, 4.0, star_bg, 0, 0.0, 0.0);
     let star_fg = if starred || star_visual.is_hovered() {
         palette.warning
     } else {
@@ -3105,24 +3106,23 @@ pub fn draw_control_tile(
         star_bg,
     );
 
-    // 来源徽章（按 ControlOrigin 展示具体出处项目）：由 `badge_right_aligned` 精确贴合在星标左侧并保留 8px 间距
-    let badge_text = super::control_origin_badge(id.origin());
-    let (b_fg, b_bg) = super::home::origin_badge_colors_for_origin(palette, id.origin());
-    let badge_rect = crate::widgets::badge_right_aligned(
-        canvas,
-        star_rect.origin.x - 8.0,
-        rect.origin.y + 11.0,
-        18.0,
-        badge_text,
-        b_fg,
-        b_bg,
-        9.5,
+    // 静态出处元数据退回 L0 纯次级文本，紧贴星标左侧保留 8px 间距
+    let origin_text = super::control_origin_badge(id.origin());
+    let origin_w = (canvas.labels.measure(origin_text, 12.0).x + 4.0).min(rect.size.x * 0.42);
+    let origin_x = star_rect.origin.x - 8.0 - origin_w;
+    canvas.text_elided(
+        origin_text,
+        Rect::new(origin_x, rect.origin.y + 11.0, origin_w, 18.0),
+        12.0,
+        palette.text_muted,
+        AlignX::End,
+        AlignY::Center,
     );
 
-    // 控件规范名：严格钳制在徽章左缘留白 8px 之内并执行省略号截断，杜绝任何重叠
+    // 控件规范名：严格钳制在出处文本左缘留白 8px 之内并执行省略号截断，杜绝任何重叠
     let label = component_nav_label_localized(id, state.locale);
     let title_x = icon_box.max().x + 10.0;
-    let title_w = (badge_rect.origin.x - title_x - 8.0).max(24.0);
+    let title_w = (origin_x - title_x - 8.0).max(24.0);
     canvas.text_elided(
         label,
         Rect::new(title_x, rect.origin.y + 11.0, title_w, 18.0),
@@ -3137,7 +3137,7 @@ pub fn draw_control_tile(
     canvas.text_wrapped_clamped(
         desc,
         Rect::new(title_x, rect.origin.y + 34.0, desc_w, 34.0),
-        10.0,
+        12.0,
         palette.text_muted,
         2,
     );
@@ -3231,7 +3231,7 @@ pub fn draw_planned_tile(
     } else {
         palette.surface
     };
-    canvas.rect(rect, 10.0, bg, 0, 0.0, 0.0);
+    canvas.rect(rect, 8.0, bg, 0, 0.0, 0.0);
     draw_dashed_border(
         canvas,
         rect,
@@ -3243,20 +3243,21 @@ pub fn draw_planned_tile(
     );
     canvas.begin_clip(rect);
 
-    let (accent_fg, accent_bg) = super::home::category_accent(palette, entry.category.index());
+    let icon_fg = palette.text;
+    let icon_bg = unbound_theme::Token::SURFACE_SUNKEN.raw();
     let icon_box = Rect::new(
         rect.origin.x + 12.0,
         rect.origin.y + (rect.size.y - 36.0) * 0.5,
         36.0,
         36.0,
     );
-    canvas.rect(icon_box, 8.0, accent_bg, 0, 0.0, 0.0);
+    canvas.rect(icon_box, 4.0, icon_bg, 0, 0.0, 0.0);
     crate::widgets::icon(
         canvas,
         super::home::category_widget_icon(entry.category),
         Rect::new(icon_box.origin.x + 9.0, icon_box.origin.y + 9.0, 18.0, 18.0),
-        accent_fg,
-        accent_bg,
+        icon_fg,
+        icon_bg,
     );
 
     // 右上角克制纯文本元信息（去除双彩色胶囊，改以管道次级文本展示状态与来历）
@@ -3266,12 +3267,12 @@ pub fn draw_planned_tile(
         "Planned"
     };
     let meta_label = format!("{status_label} | {}", entry.origin.badge_label());
-    let meta_w = (canvas.labels.measure(&meta_label, 9.5).x + 4.0).min(rect.size.x * 0.45);
+    let meta_w = (canvas.labels.measure(&meta_label, 12.0).x + 4.0).min(rect.size.x * 0.45);
     let meta_x = rect.max().x - 10.0 - meta_w;
     canvas.text_elided(
         &meta_label,
         Rect::new(meta_x, rect.origin.y + 11.0, meta_w, 18.0),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::End,
         AlignY::Center,
@@ -3291,7 +3292,7 @@ pub fn draw_planned_tile(
     canvas.text_wrapped_clamped(
         entry.summary,
         Rect::new(title_x, rect.origin.y + 34.0, desc_w, 34.0),
-        10.0,
+        12.0,
         palette.text_muted,
         2,
     );
@@ -3318,7 +3319,7 @@ fn draw_planned_detail(
     let palette = *canvas.palette;
     let zh = state.locale.is_zh();
     let stage = Rect::new(body.origin.x, body.origin.y, body.size.x, 260.0);
-    canvas.rect(stage, 12.0, palette.surface, 0, 0.0, 0.0);
+    canvas.rect(stage, 8.0, palette.surface, 0, 0.0, 0.0);
     draw_dashed_border(canvas, stage, palette.text_muted);
 
     let pad = 24.0;
@@ -3380,7 +3381,7 @@ fn draw_planned_detail(
                 inner_w,
                 20.0,
             ),
-            11.5,
+            12.0,
             if i == 3 {
                 palette.warning
             } else {
@@ -3489,55 +3490,73 @@ pub fn draw_category_hub(
             format!("Unbound ({})", fmt_count(n_ex, p_ex)),
         ),
     ];
-    let mut fx = body.origin.x;
-    for (idx, class_opt, label) in filters {
-        let w = canvas.labels.measure(&label, 11.0).x + 20.0;
-        let pill = Rect::new(fx, y, w, 28.0);
+    // 第 1 排：Fluent 2 Segmented 轨道（r=4.0 + 选中柔底 + 2px 底部指示条）
+    let filter_widths: Vec<f32> = filters
+        .iter()
+        .map(|(_, _, label)| canvas.labels.measure(label, 12.0).x + 20.0)
+        .collect();
+    let track_w: f32 = filter_widths.iter().sum::<f32>() + 4.0;
+    let track_rect = Rect::new(body.origin.x, y, track_w, 28.0);
+    canvas.rect(
+        track_rect,
+        4.0,
+        palette.surface,
+        palette.card_border,
+        1.0,
+        0.0,
+    );
+    let mut fx = body.origin.x + 2.0;
+    for ((idx, class_opt, label), w) in filters.into_iter().zip(filter_widths) {
+        let seg = Rect::new(fx, y + 2.0, w, 24.0);
         let active = state.control_origin_filter == class_opt;
         let node = crate::target::id(crate::target::Target::ControlFilter(idx));
         let visual = canvas.visual(node, active);
         let fill = if active {
-            if visual.is_pressed() {
-                palette.primary_pressed
-            } else if visual.is_hovered() {
-                palette.primary_hover
-            } else {
-                palette.primary
-            }
+            palette.primary_soft
         } else if visual.is_pressed() {
             palette.selection_fill
         } else if visual.is_hovered() {
-            palette.primary_soft
+            palette.control_hover
         } else {
-            palette.card_bg
+            0
         };
-        let fg = if active {
-            palette.on_primary
-        } else {
+        let fg = if active || visual.is_hovered() {
             palette.text
+        } else {
+            palette.text_muted
         };
-        canvas.rect(
-            pill,
-            14.0,
-            fill,
-            palette.card_border,
-            if active { 0.0 } else { 1.0 },
-            0.0,
-        );
-        canvas.text(&label, pill, 11.0, fg, AlignX::Center, AlignY::Center);
+        canvas.rect(seg, 4.0, fill, 0, 0.0, 0.0);
+        if active {
+            let bar_w = (seg.size.x - 16.0).max(16.0);
+            canvas.rect(
+                Rect::new(
+                    seg.origin.x + (seg.size.x - bar_w) * 0.5,
+                    seg.max().y - 2.0,
+                    bar_w,
+                    2.0,
+                ),
+                0.0,
+                palette.primary,
+                0,
+                0.0,
+                0.0,
+            );
+        }
+        canvas.text(&label, seg, 12.0, fg, AlignX::Center, AlignY::Center);
         canvas.control(
             node,
-            pill,
+            seg,
             accesskit::Role::Button,
             &label,
             unbound_input::CursorKind::Pointer,
             active,
             false,
         );
-        fx += w + 8.0;
+        fx += w;
     }
+    fx = track_rect.max().x;
 
-    // 1.2 仅看已实现 / 含规划中 切换胶囊与生态进度统计
+    // 1.2 仅看已实现 / 含规划中 中性 r=4.0 柔底切换开关与生态进度统计
     let toggle_label = if zh {
         if state.include_planned_controls {
             format!("含规划中 (+{})", unbound_widgets::ControlRoadmap::COUNT) // lang-ok: zh-CN localized toggle
@@ -3552,50 +3571,55 @@ pub fn draw_category_hub(
     } else {
         "Implemented Only".to_string()
     };
-    let tw = canvas.labels.measure(&toggle_label, 11.0).x + 20.0;
-    let t_pill = Rect::new(fx + 8.0, y, tw, 28.0);
+    let tw = canvas.labels.measure(&toggle_label, 12.0).x + 20.0;
+    let t_rect = Rect::new(fx + 8.0, y, tw, 28.0);
     let t_active = state.include_planned_controls;
     let t_node = crate::target::id(crate::target::Target::RoadmapFilterToggle(u8::from(
         !t_active,
     )));
     let t_visual = canvas.visual(t_node, t_active);
     let t_fill = if t_active {
-        palette.warning_soft
+        palette.primary_soft
     } else if t_visual.is_pressed() {
         palette.selection_fill
     } else if t_visual.is_hovered() {
-        palette.primary_soft
+        palette.control_hover
     } else {
         palette.card_bg
     };
-    let t_fg = if t_active {
-        palette.warning
-    } else {
+    let t_fg = if t_active || t_visual.is_hovered() {
         palette.text
+    } else {
+        palette.text_muted
     };
-    canvas.rect(
-        t_pill,
-        14.0,
-        t_fill,
-        if t_active {
-            palette.warning
-        } else {
-            palette.card_border
-        },
-        1.0,
-        0.0,
-    );
+    canvas.rect(t_rect, 4.0, t_fill, palette.card_border, 1.0, 0.0);
+    if t_active {
+        let bar_w = (t_rect.size.x - 16.0).max(16.0);
+        canvas.rect(
+            Rect::new(
+                t_rect.origin.x + (t_rect.size.x - bar_w) * 0.5,
+                t_rect.max().y - 2.0,
+                bar_w,
+                2.0,
+            ),
+            0.0,
+            palette.primary,
+            0,
+            0.0,
+            0.0,
+        );
+    }
     canvas.text(
         &toggle_label,
-        t_pill,
-        11.0,
+        t_rect,
+        12.0,
         t_fg,
         AlignX::Center,
         AlignY::Center,
     );
     canvas.control(
         t_node,
-        t_pill,
+        t_rect,
         accesskit::Role::Button,
         &toggle_label,
         unbound_input::CursorKind::Pointer,
@@ -3618,12 +3642,12 @@ pub fn draw_category_hub(
             ecosystem_total
         )
     };
-    let pw = canvas.labels.measure(&progress_text, 10.5).x + 12.0;
-    if t_pill.max().x + 12.0 + pw <= body.max().x {
+    let pw = canvas.labels.measure(&progress_text, 12.0).x + 12.0;
+    if t_rect.max().x + 12.0 + pw <= body.max().x {
         canvas.text(
             &progress_text,
             Rect::new(body.max().x - pw, y, pw, 28.0),
-            10.5,
+            12.0,
             palette.text_muted,
             AlignX::End,
             AlignY::Center,
@@ -3631,57 +3655,60 @@ pub fn draw_category_hub(
     }
     y += HUB_FILTER_H + HUB_GAP;
 
-    // 1.5 具体出处项目（ControlOrigin）筛选条：All Origins + 各项目计数（含零实现社区库并自动换行）
+    // 1.5 第 2 排：具体出处项目（ControlOrigin）紧凑 r=4.0 中性细边筛选条（选中态柔底 + 2px 底条，自动换行）
     let mut ox = body.origin.x;
     let all_origins_label = if zh {
         format!("全部出处 ({})", fmt_count(n_all, p_all))
     } else {
         format!("All Origins ({})", fmt_count(n_all, p_all))
     };
-    let all_ow = canvas.labels.measure(&all_origins_label, 10.0).x + 16.0;
-    let all_opill = Rect::new(ox, y, all_ow, HUB_CAT_STRIP_H);
+    let all_ow = canvas.labels.measure(&all_origins_label, 12.0).x + 16.0;
+    let all_orect = Rect::new(ox, y, all_ow, HUB_CAT_STRIP_H);
     let all_oactive = state.control_specific_origin_filter.is_none();
     let all_onode = crate::target::id(crate::target::Target::ControlOriginFilter(0));
     let all_ovisual = canvas.visual(all_onode, all_oactive);
     let all_ofill = if all_oactive {
-        if all_ovisual.is_pressed() {
-            palette.primary_pressed
-        } else if all_ovisual.is_hovered() {
-            palette.primary_hover
-        } else {
-            palette.primary
-        }
+        palette.primary_soft
     } else if all_ovisual.is_pressed() {
         palette.selection_fill
     } else if all_ovisual.is_hovered() {
-        palette.primary_soft
+        palette.control_hover
     } else {
         palette.surface
     };
-    let all_ofg = if all_oactive {
-        palette.on_primary
-    } else {
+    let all_ofg = if all_oactive || all_ovisual.is_hovered() {
         palette.text
+    } else {
+        palette.text_muted
     };
-    canvas.rect(
-        all_opill,
-        12.0,
-        all_ofill,
-        palette.card_border,
-        if all_oactive { 0.0 } else { 1.0 },
-        0.0,
-    );
+    canvas.rect(all_orect, 4.0, all_ofill, palette.card_border, 1.0, 0.0);
+    if all_oactive {
+        let bar_w = (all_orect.size.x - 14.0).max(14.0);
+        canvas.rect(
+            Rect::new(
+                all_orect.origin.x + (all_orect.size.x - bar_w) * 0.5,
+                all_orect.max().y - 2.0,
+                bar_w,
+                2.0,
+            ),
+            0.0,
+            palette.primary,
+            0,
+            0.0,
+            0.0,
+        );
+    }
     canvas.text(
         &all_origins_label,
-        all_opill,
-        10.0,
+        all_orect,
+        12.0,
         all_ofg,
         AlignX::Center,
         AlignY::Center,
     );
     canvas.control(
         all_onode,
-        all_opill,
+        all_orect,
         accesskit::Role::Button,
         &all_origins_label,
         unbound_input::CursorKind::Pointer,
@@ -3708,50 +3735,53 @@ pub fn draw_category_hub(
             origin.badge_label(),
             fmt_count(impl_count, plan_count)
         );
-        let w = canvas.labels.measure(&label, 10.0).x + 16.0;
-        // 胶囊超出当前行宽时自动折行，确保 DevWinUI / WinUI.TableView / WinUIEx / LiveCharts2 / PowerToys 全部可见可点击。
+        let w = canvas.labels.measure(&label, 12.0).x + 16.0;
+        // 筛选项超出当前行宽时自动折行，确保 DevWinUI / WinUI.TableView / WinUIEx / LiveCharts2 / PowerToys 全部可见可点击。
         if ox > body.origin.x && ox + w > body.max().x {
             ox = body.origin.x;
             y += HUB_CAT_STRIP_H + 6.0;
         }
-        let pill = Rect::new(ox, y, w, HUB_CAT_STRIP_H);
+        let item_rect = Rect::new(ox, y, w, HUB_CAT_STRIP_H);
         let active = state.control_specific_origin_filter == Some(origin);
         let node = crate::target::id(crate::target::Target::ControlOriginFilter(
             (o_idx + 1) as u8,
         ));
         let visual = canvas.visual(node, active);
         let fill = if active {
-            if visual.is_pressed() {
-                palette.primary_pressed
-            } else if visual.is_hovered() {
-                palette.primary_hover
-            } else {
-                palette.primary
-            }
+            palette.primary_soft
         } else if visual.is_pressed() {
             palette.selection_fill
         } else if visual.is_hovered() {
-            palette.primary_soft
+            palette.control_hover
         } else {
             palette.surface
         };
-        let fg = if active {
-            palette.on_primary
-        } else {
+        let fg = if active || visual.is_hovered() {
             palette.text
+        } else {
+            palette.text_muted
         };
-        canvas.rect(
-            pill,
-            12.0,
-            fill,
-            palette.card_border,
-            if active { 0.0 } else { 1.0 },
-            0.0,
-        );
-        canvas.text(&label, pill, 10.0, fg, AlignX::Center, AlignY::Center);
+        canvas.rect(item_rect, 4.0, fill, palette.card_border, 1.0, 0.0);
+        if active {
+            let bar_w = (item_rect.size.x - 14.0).max(14.0);
+            canvas.rect(
+                Rect::new(
+                    item_rect.origin.x + (item_rect.size.x - bar_w) * 0.5,
+                    item_rect.max().y - 2.0,
+                    bar_w,
+                    2.0,
+                ),
+                0.0,
+                palette.primary,
+                0,
+                0.0,
+                0.0,
+            );
+        }
+        canvas.text(&label, item_rect, 12.0, fg, AlignX::Center, AlignY::Center);
         canvas.control(
             node,
-            pill,
+            item_rect,
             accesskit::Role::Button,
             &label,
             unbound_input::CursorKind::Pointer,
@@ -3762,38 +3792,36 @@ pub fn draw_category_hub(
     }
     y += HUB_CAT_STRIP_H + HUB_GAP;
 
-    // 2. 在 All Controls 总览页提供快捷分类跳转胶囊
+    // 2. 第 3 排：在 All Controls 总览页提供无框 r=4.0 幽灵文本分类跳转链接行
     if state.active_category.is_none() && state.active_origin.is_none() {
         let mut cx = body.origin.x;
         for cat in unbound_widgets::ControlCategory::ALL {
             let label = super::category_localized_label(cat, state.locale);
-            let w = canvas.labels.measure(label, 10.0).x + 16.0;
+            let w = canvas.labels.measure(label, 12.0).x + 16.0;
             if cx + w > body.max().x {
                 break;
             }
-            let pill = Rect::new(cx, y, w, 24.0);
+            let link_rect = Rect::new(cx, y, w, 24.0);
             let node =
                 crate::target::id(crate::target::Target::ContentNavCategory(cat.index() as u8));
             let visual = canvas.visual(node, false);
             let fill = if visual.is_pressed() {
                 palette.selection_fill
             } else if visual.is_hovered() {
-                palette.primary_soft
+                palette.control_hover
             } else {
-                palette.surface
+                0
             };
-            canvas.rect(pill, 12.0, fill, palette.card_border, 1.0, 0.0);
-            canvas.text(
-                label,
-                pill,
-                10.0,
-                palette.text,
-                AlignX::Center,
-                AlignY::Center,
-            );
+            let fg = if visual.is_hovered() || visual.is_pressed() {
+                palette.text
+            } else {
+                palette.text_muted
+            };
+            canvas.rect(link_rect, 4.0, fill, 0, 0.0, 0.0);
+            canvas.text(label, link_rect, 12.0, fg, AlignX::Center, AlignY::Center);
             canvas.control(
                 node,
-                pill,
+                link_rect,
                 accesskit::Role::Link,
                 label,
                 unbound_input::CursorKind::Pointer,
@@ -3842,7 +3870,7 @@ pub fn draw_category_hub(
                 .to_string()
         };
         let empty = Rect::new(body.origin.x, y, body.size.x, 76.0);
-        canvas.rect(empty, 10.0, palette.card_bg, palette.card_border, 1.0, 0.0);
+        canvas.rect(empty, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
         canvas.text(
             &empty_msg,
             empty,

@@ -842,7 +842,7 @@ impl AppBrandBadgeDesc {
             rect: Rect::ZERO,
             symbol: symbol.into(),
             size: 26.0,
-            radius: 7.0,
+            radius: 8.0,
             z: 702,
         }
     }
@@ -923,8 +923,8 @@ impl UiWidget for AppBrandBadgeDesc {
 /// 展厅特性/能力卡片描述符（下沉自 Showcase `pages/home.rs::capability_grid`）。
 ///
 /// 包含：
-/// - 12px 圆角与 4px 阴影的卡片表面（悬停时高亮为 `Token::CONTROL_HOVER`）；
-/// - 左上角 `36x36` 柔和语义色圆角图标底座 + 居中 [`FluentIcon`]；
+/// - 8px 圆角与 4px 阴影的卡片表面（悬停时高亮为 `Token::CONTROL_HOVER`）；
+/// - 左上角 `36x36` T0 中性圆角图标底座 + 居中 [`FluentIcon`]；
 /// - 标题与副标题；
 /// - 右侧可选徽标或 `→` 跳转箭头。
 #[derive(Clone, Debug, PartialEq)]
@@ -954,7 +954,7 @@ pub struct FeatureCardDesc {
 }
 
 impl FeatureCardDesc {
-    /// 创建特性卡片描述符（默认主强调色图标底座）。
+    /// 创建特性卡片描述符（默认 T0 中性图标底座与 8px 圆角）。
     #[must_use]
     pub fn new(title: impl Into<String>, subtitle: impl Into<String>, icon: FluentIcon) -> Self {
         Self {
@@ -962,11 +962,11 @@ impl FeatureCardDesc {
             title: title.into(),
             subtitle: subtitle.into(),
             icon,
-            accent_fg: Token::PRIMARY,
-            accent_bg: Token::PRIMARY_SOFT,
+            accent_fg: Token::TEXT_PRIMARY,
+            accent_bg: Token::SURFACE_SUNKEN,
             selected: false,
             height: 84.0,
-            radius: 12.0,
+            radius: 8.0,
             z: 610,
             surface_override: None,
         }
@@ -1118,9 +1118,9 @@ pub fn emit_feature_card(
         crate::OutlineWidthRole::LightFocus,
     )];
 
-    // 左上角 36x36 圆角语义色图标底座 + 居中统一图标指令
+    // 左上角 36x36 圆角图标底座 + 居中统一图标指令
     let icon_box = desc.icon_box_rect();
-    primitives.push(surface(icon_box, 9.0, desc.accent_bg, desc.z + 1));
+    primitives.push(surface(icon_box, 4.0, desc.accent_bg, desc.z + 1));
     icons.push(IconDrawCommand::centered(
         IconSource::fluent(desc.icon),
         icon_box,
@@ -1214,13 +1214,13 @@ impl UiWidget for FeatureCardDesc {
         // 单行排版不换行也不裁切，超出矩形宽度的文案会直接压到右下角箭头上；
         // 这里先按可用宽度做省略号截断，保证任何语言的文案都不会溢出版面。
         let title = ellipsize(text_ctx, &desc.title, 14.0, 600, title_rect.width());
-        let subtitle = ellipsize(text_ctx, &desc.subtitle, 11.5, 400, subtitle_rect.width());
+        let subtitle = ellipsize(text_ctx, &desc.subtitle, 12.0, 400, subtitle_rect.width());
         let title_glyphs =
             text_ctx.shape_line(&title, title_rect, 14.0, 600, AlignX::Left, AlignY::Middle);
         let subtitle_glyphs = text_ctx.shape_line(
             &subtitle,
             subtitle_rect,
-            11.5,
+            12.0,
             400,
             AlignX::Left,
             AlignY::Middle,
@@ -1676,6 +1676,23 @@ mod tests {
             assert_eq!(idle_icon.fill_token_or_uv, primary_raw);
             assert_eq!(disabled_icon.fill_token_or_uv, disabled_raw);
         }
+    }
+
+    #[test]
+    fn feature_card_and_brand_badge_defaults_follow_fluent2_restraint() {
+        let card = FeatureCardDesc::new("Icons", "Unified icon system", FluentIcon::Sparkles);
+        assert_eq!(card.radius, 8.0);
+        assert_eq!(card.accent_fg, Token::TEXT_PRIMARY);
+        assert_eq!(card.accent_bg, Token::SURFACE_SUNKEN);
+
+        let custom_card = card.radius(4.0).accent(Token::PRIMARY, Token::PRIMARY_SOFT);
+        assert_eq!(custom_card.radius, 4.0);
+        assert_eq!(custom_card.accent_fg, Token::PRIMARY);
+        assert_eq!(custom_card.accent_bg, Token::PRIMARY_SOFT);
+
+        let badge = AppBrandBadgeDesc::new("U");
+        assert_eq!(badge.radius, 8.0);
+        assert_eq!(badge.radius(4.0).radius, 4.0);
     }
 
     #[test]

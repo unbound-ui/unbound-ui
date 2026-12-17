@@ -255,7 +255,7 @@ pub fn buttons(ctx: &mut DemoCtx<'_, '_>, icons: bool) {
     ctx.canvas.text(
         &format!("{}: {label}", locale.pick("state", "状态")),
         Rect::new(main.origin.x, main.max().y + 8.0, main.size.x, 16.0),
-        10.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -308,7 +308,7 @@ pub fn buttons(ctx: &mut DemoCtx<'_, '_>, icons: bool) {
             rect.size.x - 48.0,
             18.0,
         ),
-        10.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -344,7 +344,7 @@ fn icon_buttons(ctx: &mut DemoCtx<'_, '_>) {
         let visual = ctx.canvas.visual(ctx.part(10 + index as u16), disabled);
         ctx.canvas.rect(
             cell,
-            10.0,
+            8.0,
             if selected {
                 palette.primary_soft
             } else if visual.is_hovered() {
@@ -390,7 +390,7 @@ fn icon_buttons(ctx: &mut DemoCtx<'_, '_>) {
             rect.size.x - 24.0,
             16.0,
         ),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -464,7 +464,7 @@ pub fn selection(ctx: &mut DemoCtx<'_, '_>, segmented: bool) {
                 "已禁用：指针事件已屏蔽",
             ),
             Rect::new(left.origin.x, left.max().y - 18.0, left.size.x, 14.0),
-            9.5,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Top,
@@ -478,7 +478,7 @@ pub fn selection(ctx: &mut DemoCtx<'_, '_>, segmented: bool) {
         rect.size.y - 32.0,
     );
     ctx.canvas
-        .rect(panel, 12.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
+        .rect(panel, 8.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
     ctx.canvas.text(
         locale.pick("Selection group", "分段选择组"),
         Rect::new(
@@ -526,7 +526,7 @@ pub fn selection(ctx: &mut DemoCtx<'_, '_>, segmented: bool) {
             panel.size.x - 28.0,
             16.0,
         ),
-        10.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -576,7 +576,7 @@ fn segmented_page(ctx: &mut DemoCtx<'_, '_>) {
             format!("SegmentedControl · {count} options")
         },
         Rect::new(pill.origin.x, pill.max().y + 14.0, pill.size.x, 18.0),
-        11.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -597,7 +597,7 @@ fn segmented_page(ctx: &mut DemoCtx<'_, '_>) {
             "选中指示胶囊由 unbound-anim 物理弹簧驱动",
         ),
         Rect::new(pill.origin.x, indicator.max().y + 6.0, pill.size.x, 16.0),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -632,7 +632,7 @@ pub fn sliders(ctx: &mut DemoCtx<'_, '_>, progress: bool) {
         ctx.canvas.text(
             &format!("{:.0} %", ctx.state.demo.sliders[index] * 100.0),
             Rect::new(rect.max().x - 92.0, row_y, 74.0, 16.0),
-            11.0,
+            12.0,
             palette.text_muted,
             AlignX::End,
             AlignY::Top,
@@ -653,7 +653,7 @@ pub fn sliders(ctx: &mut DemoCtx<'_, '_>, progress: bool) {
                 let x = track.origin.x + track.size.x * tick as f32 / 4.0;
                 ctx.canvas.rect(
                     Rect::new(x - 1.0, track.max().y + 2.0, 2.0, 4.0),
-                    1.0,
+                    0.0,
                     palette.stage_grid,
                     0,
                     0.0,
@@ -673,7 +673,7 @@ pub fn sliders(ctx: &mut DemoCtx<'_, '_>, progress: bool) {
             rect.size.x - 36.0,
             16.0,
         ),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Center,
@@ -696,16 +696,17 @@ fn progress_bar(ctx: &mut DemoCtx<'_, '_>) {
         (rect.size.x - 160.0).max(120.0),
         12.0,
     );
-    widgets::badge(
-        ctx.canvas,
-        Rect::new(track.origin.x, rect.origin.y + 8.0, 90.0, 20.0),
+    ctx.canvas.text(
         if indeterminate {
             ctx.state.locale.pick("Indeterminate", "不确定态")
         } else {
             ctx.state.locale.pick("Determinate", "确定态")
         },
-        palette.primary,
-        palette.primary_soft,
+        Rect::new(track.origin.x, rect.origin.y + 8.0, 120.0, 20.0),
+        12.0,
+        palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
     );
     ctx.canvas.text(
         &format!("{:.0} %", value * 100.0),
@@ -747,7 +748,7 @@ fn progress_bar(ctx: &mut DemoCtx<'_, '_>) {
             locale.pick("paced by the animation clock", "由动画时钟实时驱动")
         },
         Rect::new(track.origin.x, track.max().y + 16.0, track.size.x, 16.0),
-        10.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -758,7 +759,7 @@ fn progress_bar(ctx: &mut DemoCtx<'_, '_>) {
             "进度条 + 进度环 · 共用同一圆角矩形着色器",
         ),
         Rect::new(track.origin.x, track.max().y + 38.0, track.size.x, 16.0),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -783,7 +784,7 @@ pub fn text_field(ctx: &mut DemoCtx<'_, '_>, selection: bool) {
     let focused = ctx.state.demo.text.focused;
     ctx.canvas.rect(
         field,
-        9.0,
+        8.0,
         palette.card_bg,
         if focused {
             palette.primary
@@ -860,7 +861,7 @@ pub fn text_field(ctx: &mut DemoCtx<'_, '_>, selection: bool) {
         crate::editor::preedit_underline(ctx.canvas.labels, edit, 15.0, text_rect_used)
     {
         ctx.canvas
-            .rect(underline, 0.5, palette.primary, 0, 0.0, 0.0);
+            .rect(underline, 0.0, palette.primary, 0, 0.0, 0.0);
     }
     if focused {
         let caret = text_rect.origin.x + 4.0 - scroll
@@ -868,7 +869,7 @@ pub fn text_field(ctx: &mut DemoCtx<'_, '_>, selection: bool) {
         if ctx.state.demo.text.caret_visible() {
             ctx.canvas.rect(
                 Rect::new(caret, line.origin.y, 1.5, line.size.y),
-                0.75,
+                0.0,
                 palette.primary,
                 0,
                 0.0,
@@ -884,7 +885,7 @@ pub fn text_field(ctx: &mut DemoCtx<'_, '_>, selection: bool) {
             "点击即可键入 · Backspace 删除 · Esc 释放焦点",
         ),
         Rect::new(field.origin.x, field.max().y + 8.0, field.size.x, 16.0),
-        9.5,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,
@@ -923,19 +924,20 @@ pub fn text_field(ctx: &mut DemoCtx<'_, '_>, selection: bool) {
                 "IME 候选词条 · 提交前即实时塑形渲染",
             ),
             Rect::new(ime.origin.x, ime.max().y + 8.0, rect.size.x - 40.0, 16.0),
-            9.5,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Top,
         );
     }
     if read_only {
-        widgets::badge(
-            ctx.canvas,
+        ctx.canvas.text(
+            locale.pick("Read only", "只读"),
             Rect::new(field.max().x - 78.0, field.origin.y + 12.0, 66.0, 20.0),
-            locale.pick("read only", "只读"),
+            12.0,
             palette.text_muted,
-            palette.stage_bg,
+            AlignX::End,
+            AlignY::Center,
         );
     }
     if !read_only {
@@ -1004,7 +1006,7 @@ pub fn pinyin_sandbox(ctx: &mut DemoCtx<'_, '_>) {
         let is_hit = hit.is_some();
         ctx.canvas.rect(
             row,
-            6.0,
+            4.0,
             if is_hit {
                 palette.primary_soft
             } else {
@@ -1042,7 +1044,7 @@ pub fn pinyin_sandbox(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             &detail,
             Rect::new(row.origin.x + 216.0, y, row.size.x - 228.0, row.size.y),
-            10.5,
+            12.0,
             if is_hit {
                 palette.primary
             } else {

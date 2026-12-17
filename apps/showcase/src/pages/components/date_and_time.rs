@@ -159,7 +159,7 @@ fn prepare_stage(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId, subtitle: Optio
             rect.size.x - 32.0,
             18.0,
         ),
-        11.0,
+        12.0,
         palette.text_muted,
         AlignX::Start,
         AlignY::Top,

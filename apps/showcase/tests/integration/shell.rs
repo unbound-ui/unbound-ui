@@ -3189,9 +3189,9 @@ fn top_bar_dropdown_and_editor_context_menu_emit_real_menu_widget() {
         "wide top bar must emit real BreadcrumbBar widget"
     );
     assert!(
-        app.emitted_widgets()
+        !app.emitted_widgets()
             .contains(&unbound_widgets::WidgetCatalogId::InfoBadge),
-        "top bar and page header badges must emit real InfoBadge widget"
+        "static home header must not emit decorative InfoBadge widget"
     );
 
     // 语言下拉菜单：打开后发射 MenuFlyout，选择中文后切换语言并关闭菜单。
@@ -3234,6 +3234,15 @@ fn top_bar_dropdown_and_editor_context_menu_emit_real_menu_widget() {
     click_node(&mut app, target::id(Target::EditorMenuItem(4)));
     assert!(!app.editor_menu_open());
     assert_eq!(app.state.search.edit.selected_text(), Some("menu"));
+
+    // 切换到 InfoBadge 控件演示页后，应发射真实的 InfoBadge 组件。
+    app.navigate_to_component(unbound_widgets::WidgetCatalogId::InfoBadge);
+    app.rebuild(VIEWPORT);
+    assert!(
+        app.emitted_widgets()
+            .contains(&unbound_widgets::WidgetCatalogId::InfoBadge),
+        "InfoBadge component showcase must emit real InfoBadge widget"
+    );
 }
 
 /// 示例卡片折叠代码栏通过 `CollapsibleDesc` + `CodeBlockDesc` 渲染，支持展开与收起。
