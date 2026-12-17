@@ -322,18 +322,6 @@ impl ReorderableListController {
         text
     }
 
-    /// 在指定条目的左侧六点抓手上按下主键时记录潜在拖拽起点（`now_ms = 0` 兼容入口）。
-    pub fn begin_pointer_press(
-        &mut self,
-        item_id: u64,
-        index: usize,
-        pointer: Vec2,
-        ghost_title: impl Into<String>,
-        was_expanded: bool,
-    ) {
-        self.begin_pointer_press_at(item_id, index, pointer, ghost_title, was_expanded, 0);
-    }
-
     /// 在指定条目的抓手上按下主键并以显式单调时间戳 `now_ms` 启动统一 `LayoutReorder` 守卫会话。
     pub fn begin_pointer_press_at(
         &mut self,
@@ -360,18 +348,9 @@ impl ReorderableListController {
         });
     }
 
-    /// 指针移动时更新拖拽激活态、当前目标索引与插入线槽位（`now_ms = 0` 兼容入口）。
+    /// 指针移动时以显式单调时间戳 `now_ms` 推进统一 `ReorderDragSession` 与插入槽位。
     ///
     /// `item_rects` 为当前有序条目列表的 `(stable_item_id, layout_rect)` 切片。
-    pub fn update_pointer_move(
-        &mut self,
-        pointer: Vec2,
-        item_rects: &[(u64, Rect)],
-    ) -> ReorderOutcome {
-        self.update_pointer_move_at(pointer, item_rects, 0)
-    }
-
-    /// 指针移动时以显式单调时间戳 `now_ms` 推进统一 `ReorderDragSession` 与插入槽位。
     pub fn update_pointer_move_at(
         &mut self,
         pointer: Vec2,
@@ -421,15 +400,6 @@ impl ReorderableListController {
             crate::reorder::DropPlacement::Before,
         )));
         outcome
-    }
-
-    /// 指针释放时结束拖拽会话（无时钟兼容入口，仍执行原点取消门控）。
-    pub fn finish_pointer_release(&mut self, ordered_ids: &[u64]) -> ReorderOutcome {
-        let min_intent_ms = self
-            .drag
-            .as_ref()
-            .map_or(120, |d| d.session.guard_session().config().reorder_min_intent_ms());
-        self.finish_pointer_release_at(ordered_ids, min_intent_ms)
     }
 
     /// 指针释放时以显式单调时间戳 `now_ms` 经统一守卫评估提交或取消。
@@ -1153,14 +1123,14 @@ mod tests {
         let rects = sample_rects();
         let ids = [101, 102, 103];
 
-        ctrl.begin_pointer_press(101, 0, Vec2::new(25.0, 34.0), "Alpha", true);
-        // 低于 5dp 阈值不触发拖拽。
-        let small = ctrl.update_pointer_move(Vec2::new(25.0, 37.0), &rects);
+        ctrl.begin_pointer_press_at(101, 0, Vec2::new(25.0, 34.0), "Alpha", true, 1_000);
+        // 低于 6dp 阈值不触发拖拽。
+        let small = ctrl.update_pointer_move_at(Vec2::new(25.0, 37.0), &rects, 1_020);
         assert!(!ctrl.is_dragging());
         assert_eq!(small.begin_drag_item, None);
 
         // 越过阈值拖到第三张卡下方。
-        let active = ctrl.update_pointer_move(Vec2::new(25.0, 200.0), &rects);
+        let active = ctrl.update_pointer_move_at(Vec2::new(25.0, 200.0), &rects, 1_060);
         assert!(ctrl.is_dragging());
         assert_eq!(active.begin_drag_item, Some(101));
         assert!(
@@ -1169,7 +1139,7 @@ mod tests {
         );
         assert!(ctrl.ghost_bar_rect(400.0).is_some());
 
-        let drop = ctrl.finish_pointer_release(&ids);
+        let drop = ctrl.finish_pointer_release_at(&ids, 1_200);
         assert!(!ctrl.is_dragging());
         assert_eq!(drop.finish_drag_item, Some(101));
         assert_eq!(
@@ -1193,8 +1163,8 @@ mod tests {
         let mut ctrl = ReorderableListController::new();
         let rects = sample_rects();
 
-        ctrl.begin_pointer_press(102, 1, Vec2::new(25.0, 100.0), "Beta", false);
-        let _ = ctrl.update_pointer_move(Vec2::new(25.0, 10.0), &rects);
+        ctrl.begin_pointer_press_at(102, 1, Vec2::new(25.0, 100.0), "Beta", false, 1_000);
+        let _ = ctrl.update_pointer_move_at(Vec2::new(25.0, 10.0), &rects, 1_050);
         assert!(ctrl.is_dragging());
 
         let cancelled = ctrl.cancel_pointer_drag();

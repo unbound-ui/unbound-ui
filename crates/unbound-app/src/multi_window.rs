@@ -13547,6 +13547,7 @@ mod tests {
             target_label: Some("Inbox".to_owned()),
             hold_progress: None,
             reject_reason: None,
+            guard_state: unbound_workspace::DragGuardVisualState::Armed,
         };
         let hud_copy = unbound_widgets::DragFeedbackHudSpec::InAppFileDrag {
             effect: unbound_workspace::DropEffect::Copy,
@@ -13554,6 +13555,7 @@ mod tests {
             target_label: Some("Inbox".to_owned()),
             hold_progress: None,
             reject_reason: None,
+            guard_state: unbound_workspace::DragGuardVisualState::Armed,
         };
 
         // 1. 首次创建并注册 DragProxy 代理窗。

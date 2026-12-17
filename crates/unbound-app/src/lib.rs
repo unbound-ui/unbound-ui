@@ -23160,14 +23160,16 @@ impl<A: Application> AppRuntime<A> {
             self.exit_auto_scroll();
             return DirtyFlags::PAINT;
         }
-        let right_cancel_active_drag = self.drag_arbitrator.active().is_marquee_select()
-            || matches!(
-                self.drag_arbitrator.active(),
-                ActiveDragKind::ItemReorder { .. } | ActiveDragKind::DataDrag { .. }
-            )
-            || (self.drag_guard.is_dragging()
-                && self.drag_guard.profile()
-                    != unbound_workspace::DragGuardProfile::InteractiveMenu);
+        let is_interactive_menu_drag = self.drag_guard.phase()
+            != unbound_workspace::DragGuardPhase::Idle
+            && self.drag_guard.profile() == unbound_workspace::DragGuardProfile::InteractiveMenu;
+        let right_cancel_active_drag = !is_interactive_menu_drag
+            && (self.drag_arbitrator.active().is_marquee_select()
+                || matches!(
+                    self.drag_arbitrator.active(),
+                    ActiveDragKind::ItemReorder { .. } | ActiveDragKind::DataDrag { .. }
+                )
+                || self.drag_guard.is_dragging());
         if button == PointerButton::Right && right_cancel_active_drag {
             self.ctx.pointer = pos;
             let flags = self.cancel_pointer();
@@ -33673,7 +33675,8 @@ impl<A: Application> AppRuntime<A> {
                                     pos: leave_pos,
                                 };
                                 let mut store = self.widget_state.borrow_mut();
-                                let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(prev_key);
+                                let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(prev_key)
+                                    .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64);
                                 let changed = prev_widget
                                     .reduce_erased(
                                         prev_key,
@@ -33701,7 +33704,8 @@ impl<A: Application> AppRuntime<A> {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&target_key).cloned() {
                         let w_evt = unbound_widgets::WidgetInputEvent::PointerMove { pos: *pos };
                         let mut store = self.widget_state.borrow_mut();
-                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(target_key);
+                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(target_key)
+                            .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64);
                         let changed = widget
                             .reduce_erased(target_key, rect, &w_evt, &reduce_ctx, &mut store)
                             .consumed;
@@ -33885,7 +33889,8 @@ impl<A: Application> AppRuntime<A> {
                                 let mut store = self.widget_state.borrow_mut();
                                 let sub_key = (*target_key != owner_key).then_some(*target_key);
                                 let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
-                                    .with_sub_key(sub_key);
+                                    .with_sub_key(sub_key)
+                                    .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64);
                                 let reduce_outcome = widget.reduce_erased(
                                     owner_key,
                                     rect,
@@ -33935,7 +33940,8 @@ impl<A: Application> AppRuntime<A> {
                     if let Some((rect, widget)) = self.mounted_widgets.get(node).cloned() {
                         let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
                         let mut store = self.widget_state.borrow_mut();
-                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(*node);
+                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(*node)
+                            .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64);
                         let changed = widget
                             .reduce_erased(*node, rect, &w_evt, &reduce_ctx, &mut store)
                             .consumed;
@@ -34043,8 +34049,9 @@ impl<A: Application> AppRuntime<A> {
                             button: *button,
                         };
                         let sub_key = (*target_key != owner_key).then_some(*target_key);
-                        let reduce_ctx =
-                            unbound_widgets::WidgetReduceCtx::new(owner_key).with_sub_key(sub_key);
+                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
+                            .with_sub_key(sub_key)
+                            .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64);
                         let mut store = self.widget_state.borrow_mut();
                         let reduce_outcome =
                             widget.reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store);
@@ -46238,6 +46245,7 @@ mod tests {
             target_label: Some("Archive".to_owned()),
             hold_progress: None,
             reject_reason: None,
+            guard_state: unbound_workspace::DragGuardVisualState::Armed,
         };
         let dummy_snapshot = Arc::new(unbound_widgets::DragSnapshotComposite {
             primitives: Vec::new(),

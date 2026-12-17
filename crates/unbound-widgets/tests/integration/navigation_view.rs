@@ -180,7 +180,7 @@ fn compact_and_minimal_overlays_emit_backdrop_and_light_dismiss() {
     );
 
     // 点击 Overlay 外部区域触发轻闭。
-    let dismissed = state.handle_pointer_down(&desc, &open.layout, Vec2::new(600.0, 300.0));
+    let dismissed = state.handle_pointer_down(&desc, &open.layout, Vec2::new(600.0, 300.0), 1_000);
     assert!(dismissed);
     assert!(!state.is_pane_open);
     assert!(
@@ -647,7 +647,12 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
     assert!((idle_thumb_prim.opacity() - SCROLLBAR_IDLE_OPACITY).abs() < 0.02);
 
     // 3. 悬停滚动条热区展开为 6px 粗滑块 + 半透明轨道胶囊，且图元数量保持恒定。
-    assert!(state.handle_pointer_move(&overflow_desc, &idle.layout, track_hit.bounds.center()));
+    assert!(state.handle_pointer_move(
+        &overflow_desc,
+        &idle.layout,
+        track_hit.bounds.center(),
+        1_060
+    ));
     assert!(state.scrollbar_hovered);
     let hovered = emit_navigation_view(
         owner_node,
@@ -891,7 +896,7 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
 
     // 3. 紧凑折叠态悬停窗格：按需显现 2px 细指示条，且紧贴 48px 图标轨外右缘。
     let pane_center = compact_idle.layout.pane_rect.center();
-    assert!(state.handle_pointer_move(&desc, &compact_idle.layout, pane_center));
+    assert!(state.handle_pointer_move(&desc, &compact_idle.layout, pane_center, 1_060));
     assert!(state.pane_hovered);
     let compact_pane_hov =
         emit_navigation_view(owner_node, &desc, ControlState::default(), &state, &mut ctx);
@@ -910,7 +915,8 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
     assert!(state.handle_pointer_move(
         &desc,
         &compact_pane_hov.layout,
-        compact_track.bounds.center()
+        compact_track.bounds.center(),
+        1_060
     ));
     assert!(state.scrollbar_hovered);
     let compact_bar_hov =
@@ -922,7 +928,12 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
     );
 
     // 指针移出窗格：重新隐藏滚动条。
-    assert!(state.handle_pointer_move(&desc, &compact_bar_hov.layout, Vec2::new(600.0, 120.0)));
+    assert!(state.handle_pointer_move(
+        &desc,
+        &compact_bar_hov.layout,
+        Vec2::new(600.0, 120.0),
+        1_060
+    ));
     assert!(!state.pane_hovered);
     assert!(!state.scrollbar_hovered);
     let compact_left =
@@ -1169,16 +1180,16 @@ fn reorder_click_vs_4dp_drag_arbitration_and_esc_abort() {
         .rect;
 
     // 1. 按下进入 Pending，位移 < 4dp 松手应正常触发 ItemInvoked / SelectionChanged。
-    assert!(state.handle_pointer_down(&desc, &layout, row2.center()));
+    assert!(state.handle_pointer_down(&desc, &layout, row2.center(), 1_000));
     assert_eq!(state.drag_session.phase(), DragPhase::Pending);
     assert!(
         state.drain_events().is_empty(),
         "pointer_down with allow_reorder=true must defer activation"
     );
     let tiny_move = Vec2::new(row2.center().x + 2.0, row2.center().y + 1.5);
-    assert!(!state.handle_pointer_drag(&desc, &layout, tiny_move));
+    assert!(!state.handle_pointer_drag(&desc, &layout, tiny_move, 1_060));
     assert_eq!(state.drag_session.phase(), DragPhase::Pending);
-    assert!(state.handle_pointer_up_with_desc(&desc, &layout, tiny_move));
+    assert!(state.handle_pointer_up_with_desc(&desc, &layout, tiny_move, 1_200));
     assert_eq!(state.selected_item_id, Some(2));
     let click_events = state.drain_events();
     assert!(
@@ -1204,9 +1215,9 @@ fn reorder_click_vs_4dp_drag_arbitration_and_esc_abort() {
         .primitives
         .len();
 
-    assert!(state.handle_pointer_down(&desc, &layout, row1.center()));
+    assert!(state.handle_pointer_down(&desc, &layout, row1.center(), 1_000));
     let drop_after_row3 = Vec2::new(row3.center().x, row3.max().y - 2.0);
-    assert!(state.handle_pointer_drag(&desc, &layout, drop_after_row3));
+    assert!(state.handle_pointer_drag(&desc, &layout, drop_after_row3, 1_060));
     assert_eq!(state.drag_session.phase(), DragPhase::Dragging);
     assert_eq!(
         state.selected_item_id,
@@ -1229,9 +1240,9 @@ fn reorder_click_vs_4dp_drag_arbitration_and_esc_abort() {
     assert_eq!(state.reorder_revision(), 0);
 
     // 3. 完整拖拽释放提交排序：顺序变为 [2, 3, 1]，置脏并递增版本号。
-    assert!(state.handle_pointer_down(&desc, &layout, row1.center()));
-    assert!(state.handle_pointer_drag(&desc, &layout, drop_after_row3));
-    assert!(state.handle_pointer_up_with_desc(&desc, &layout, drop_after_row3));
+    assert!(state.handle_pointer_down(&desc, &layout, row1.center(), 1_000));
+    assert!(state.handle_pointer_drag(&desc, &layout, drop_after_row3, 1_060));
+    assert!(state.handle_pointer_up_with_desc(&desc, &layout, drop_after_row3, 1_200));
     assert!(state.is_reorder_dirty());
     assert_eq!(state.reorder_revision(), 1);
     let next_layout = desc.compute_layout(&state);
@@ -1283,7 +1294,7 @@ fn reorder_multimode_boundaries_left_compact_top_footer_and_locked_settings() {
         .find(|r| r.item_id() == Some(NAVIGATION_VIEW_SETTINGS_ID))
         .expect("settings row")
         .rect;
-    assert!(state.handle_pointer_down(&desc_left, &layout, settings_rect.center()));
+    assert!(state.handle_pointer_down(&desc_left, &layout, settings_rect.center(), 1_000));
     assert_eq!(
         state.drag_session.phase(),
         DragPhase::Idle,
@@ -1304,10 +1315,10 @@ fn reorder_multimode_boundaries_left_compact_top_footer_and_locked_settings() {
         .find(|r| r.item_id() == Some(91))
         .expect("f91")
         .rect;
-    assert!(state.handle_pointer_down(&desc_left, &layout, f90.center()));
+    assert!(state.handle_pointer_down(&desc_left, &layout, f90.center(), 1_000));
     let f91_bottom = Vec2::new(f91.center().x, f91.max().y - 2.0);
-    assert!(state.handle_pointer_drag(&desc_left, &layout, f91_bottom));
-    assert!(state.handle_pointer_up_with_desc(&desc_left, &layout, f91_bottom));
+    assert!(state.handle_pointer_drag(&desc_left, &layout, f91_bottom, 1_060));
+    assert!(state.handle_pointer_up_with_desc(&desc_left, &layout, f91_bottom, 1_200));
     let after_footer = desc_left.compute_layout(&state);
     let footer_ids: Vec<u64> = after_footer
         .rows
@@ -1331,9 +1342,9 @@ fn reorder_multimode_boundaries_left_compact_top_footer_and_locked_settings() {
         .find(|r| r.item_id() == Some(1))
         .expect("r1")
         .rect;
-    assert!(state.handle_pointer_down(&desc_left, &after_footer, r1.center()));
-    let _ = state.handle_pointer_drag(&desc_left, &after_footer, f91.center());
-    assert!(state.handle_pointer_up_with_desc(&desc_left, &after_footer, f91.center()));
+    assert!(state.handle_pointer_down(&desc_left, &after_footer, r1.center(), 1_000));
+    let _ = state.handle_pointer_drag(&desc_left, &after_footer, f91.center(), 1_060);
+    assert!(state.handle_pointer_up_with_desc(&desc_left, &after_footer, f91.center(), 1_200));
     assert!(!state.is_reorder_dirty());
     assert_eq!(state.reorder_revision(), rev_before);
 
@@ -1355,9 +1366,9 @@ fn reorder_multimode_boundaries_left_compact_top_footer_and_locked_settings() {
         .find(|r| r.item_id() == Some(2))
         .expect("r2")
         .rect;
-    assert!(state.handle_pointer_down(&desc_left, &layout_grp, r2.center()));
-    assert!(state.handle_pointer_drag(&desc_left, &layout_grp, grp_rect.center()));
-    assert!(state.handle_pointer_up_with_desc(&desc_left, &layout_grp, grp_rect.center()));
+    assert!(state.handle_pointer_down(&desc_left, &layout_grp, r2.center(), 1_000));
+    assert!(state.handle_pointer_drag(&desc_left, &layout_grp, grp_rect.center(), 1_060));
+    assert!(state.handle_pointer_up_with_desc(&desc_left, &layout_grp, grp_rect.center(), 1_200));
     let overlay = state.export_reorder_overlay(&desc_left).expect("overlay");
     let has_child = overlay.nodes.iter().any(|n| {
         matches!(
@@ -1388,10 +1399,10 @@ fn reorder_multimode_boundaries_left_compact_top_footer_and_locked_settings() {
         .find(|r| r.item_id() == Some(3))
         .expect("t3")
         .rect;
-    assert!(state_top.handle_pointer_down(&desc_top, &layout_top, t1.center()));
+    assert!(state_top.handle_pointer_down(&desc_top, &layout_top, t1.center(), 1_000));
     let t3_right = Vec2::new(t3.max().x - 2.0, t3.center().y);
-    assert!(state_top.handle_pointer_drag(&desc_top, &layout_top, t3_right));
-    assert!(state_top.handle_pointer_up_with_desc(&desc_top, &layout_top, t3_right));
+    assert!(state_top.handle_pointer_drag(&desc_top, &layout_top, t3_right, 1_060));
+    assert!(state_top.handle_pointer_up_with_desc(&desc_top, &layout_top, t3_right, 1_200));
     let top_after = desc_top.compute_layout(&state_top);
     let top_order: Vec<u64> = top_after
         .rows
@@ -1423,10 +1434,15 @@ fn reorder_multimode_boundaries_left_compact_top_footer_and_locked_settings() {
         .find(|r| r.item_id() == Some(3))
         .expect("c3")
         .rect;
-    assert!(state_compact.handle_pointer_down(&desc_compact, &layout_compact, c1.center()));
+    assert!(state_compact.handle_pointer_down(&desc_compact, &layout_compact, c1.center(), 1_000));
     let c3_bottom = Vec2::new(c3.center().x, c3.max().y - 2.0);
-    assert!(state_compact.handle_pointer_drag(&desc_compact, &layout_compact, c3_bottom));
-    assert!(state_compact.handle_pointer_up_with_desc(&desc_compact, &layout_compact, c3_bottom));
+    assert!(state_compact.handle_pointer_drag(&desc_compact, &layout_compact, c3_bottom, 1_060));
+    assert!(state_compact.handle_pointer_up_with_desc(
+        &desc_compact,
+        &layout_compact,
+        c3_bottom,
+        1_200
+    ));
     let compact_after = desc_compact.compute_layout(&state_compact);
     let compact_order: Vec<u64> = compact_after
         .rows
@@ -1676,12 +1692,12 @@ fn reorder_edge_auto_scroll_and_lossless_hydrate_export() {
         .find(|r| r.item_id() == Some(1))
         .expect("r1")
         .rect;
-    assert!(state.handle_pointer_down(&desc, &layout, r1.center()));
+    assert!(state.handle_pointer_down(&desc, &layout, r1.center(), 1_000));
     let bottom_hotspot = Vec2::new(
         layout.menu_viewport_rect.center().x,
         layout.menu_viewport_rect.max().y - 6.0,
     );
-    assert!(state.handle_pointer_drag(&desc, &layout, bottom_hotspot));
+    assert!(state.handle_pointer_drag(&desc, &layout, bottom_hotspot, 1_060));
     assert!(state.tick(0.2, &desc));
     assert!(
         state.scroll_offset > 0.0,

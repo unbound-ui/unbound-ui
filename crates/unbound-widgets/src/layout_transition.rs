@@ -684,8 +684,8 @@ mod tests {
         assert!(!ctrl.reconcile(&snap(vec![item(ka, 0.0), item(kb, 32.0)]), 0, false, policy));
 
         let mut session = ReorderDragSession::new(ReorderAxis::Vertical);
-        session.begin_press("a", Vec2::new(10.0, 10.0));
-        let _ = session.update_pointer(Vec2::new(10.0, 48.0));
+        session.begin_press_at("a", Vec2::new(10.0, 10.0), 1_000);
+        let _ = session.update_pointer_at(Vec2::new(10.0, 48.0), 1_060);
         session.set_drop_target(Some(ReorderDropTarget::new("b", DropPlacement::After)));
         assert!(session.is_dragging());
 
@@ -697,7 +697,7 @@ mod tests {
         assert!(!ctrl.is_animating());
 
         // 落位提交帧（DragFinish::Drop）同帧 0ms 瞬切，不回放动画
-        let _ = session.finish_pointer_up();
+        let _ = session.finish_pointer_up_at(1_180);
         assert!(!session.is_dragging());
         assert_eq!(session.drop_commit_revision(), 1);
         let mut drop_snap = snap(vec![item(kb, 0.0), item(ka, 32.0)]);

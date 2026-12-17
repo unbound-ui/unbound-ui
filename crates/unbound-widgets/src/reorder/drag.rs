@@ -269,11 +269,6 @@ impl ReorderDragSession {
         self.drop_target.as_ref()
     }
 
-    /// 在 `pointer_down` 时登记候选拖拽起点并启动 `LayoutReorder` 守卫（`now_ms = 0` 兼容入口）。
-    pub fn begin_press(&mut self, source_id: impl Into<String>, pointer: Vec2) {
-        self.begin_press_at(source_id, pointer, 0);
-    }
-
     /// 在 `pointer_down` 时以显式单调时间戳 `now_ms` 启动 `LayoutReorder` 守卫会话。
     pub fn begin_press_at(&mut self, source_id: impl Into<String>, pointer: Vec2, now_ms: u64) {
         self.phase = DragPhase::Pending;
@@ -290,11 +285,6 @@ impl ReorderDragSession {
             None,
             None,
         );
-    }
-
-    /// 在 `pointer_move` 时更新指针位置并检查是否跨越 `LayoutReorder` 起拖阈值（`now_ms = 0` 兼容入口）。
-    pub fn update_pointer(&mut self, pointer: Vec2) -> DragUpdate {
-        self.update_pointer_at(pointer, 0)
     }
 
     /// 在 `pointer_move` 时以显式单调时间戳 `now_ms` 推进守卫状态机。
@@ -354,12 +344,6 @@ impl ReorderDragSession {
         self.source_id = None;
         self.drop_target = None;
         was_active
-    }
-
-    /// 在 `pointer_up` 时结束会话并仲裁是普通点击还是拖拽投放（无时钟兼容入口，仍执行原点取消门控）。
-    pub fn finish_pointer_up(&mut self) -> DragFinish {
-        let min_intent_ms = self.guard.config().reorder_min_intent_ms();
-        self.finish_pointer_up_at(min_intent_ms)
     }
 
     /// 在 `pointer_up` 时以显式单调时间戳 `now_ms` 经 `DragGuardSession::evaluate_release` 仲裁提交或取消。

@@ -161,6 +161,7 @@ fn mirror_rules_remove_old_move_buttons_and_wire_reorderable_drag_and_keyboard()
         pos: end_pos,
         hovered: None,
     });
+    let _ = rt.frame(0.15);
     rt.dispatch(AppEvent::PointerUp {
         pos: end_pos,
         button: PointerButton::Left,

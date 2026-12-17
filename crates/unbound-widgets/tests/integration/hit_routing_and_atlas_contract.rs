@@ -241,7 +241,7 @@ fn navigation_view_clips_scrolled_out_menu_hits_against_footer() {
         .find(|row| matches!(&row.kind, NavigationViewRowKind::FooterItem { item } if item.id == footer_id))
         .expect("footer item row must be present in layout");
     let click_pos = footer_row.rect.center();
-    let handled = state.handle_pointer_down(&desc, &layout, click_pos);
+    let handled = state.handle_pointer_down(&desc, &layout, click_pos, 1_000);
     assert!(handled, "clicking footer row must be handled");
     assert_eq!(
         state.selected_item_id,

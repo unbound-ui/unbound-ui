@@ -970,6 +970,7 @@ impl SettingsSidebarReorderOps {
         let Some(node_key) = target_node else {
             return SidebarReorderOutcome::Ignored;
         };
+        let now_ms = (ctx.time.max(0.0) * 1000.0).round() as u64;
 
         // 1. 侧边栏主滚动区与底栏拖拽起点登记。
         if config.allow_sidebar_reorder {
@@ -979,14 +980,14 @@ impl SettingsSidebarReorderOps {
                 view_state
                     .sidebar_reorder
                     .footer_drag
-                    .begin_press(footer_id, pos);
+                    .begin_press_at(footer_id, pos, now_ms);
                 return SidebarReorderOutcome::Consumed { focus_node: None };
             }
             if let Some(main_id) = find_main_node_id_by_key(&projection, node_key) {
                 view_state
                     .sidebar_reorder
                     .main_drag
-                    .begin_press(main_id, pos);
+                    .begin_press_at(main_id, pos, now_ms);
                 return SidebarReorderOutcome::Consumed { focus_node: None };
             }
         }
@@ -1002,10 +1003,11 @@ impl SettingsSidebarReorderOps {
                 if node_key == settings_mirror_rule_expander_key_for_id(&rule.id)
                     || node_key == settings_mirror_rule_expander_key(idx)
                 {
-                    view_state
-                        .sidebar_reorder
-                        .mirror_drag
-                        .begin_press(idx.to_string(), pos);
+                    view_state.sidebar_reorder.mirror_drag.begin_press_at(
+                        idx.to_string(),
+                        pos,
+                        now_ms,
+                    );
                     view_state.sidebar_reorder.mirror_drop_index = None;
                     view_state.sidebar_reorder.mirror_drop_after = false;
                     return SidebarReorderOutcome::Consumed { focus_node: None };
@@ -1025,12 +1027,16 @@ impl SettingsSidebarReorderOps {
         pos: Vec2,
         dt_s: f32,
     ) -> SidebarReorderOutcome {
+        let now_ms = (ctx.time.max(0.0) * 1000.0).round() as u64;
         // 1. 侧边栏主滚动区拖拽 Preview。
         if !matches!(
             view_state.sidebar_reorder.main_drag.phase(),
             DragPhase::Idle
         ) {
-            let update = view_state.sidebar_reorder.main_drag.update_pointer(pos);
+            let update = view_state
+                .sidebar_reorder
+                .main_drag
+                .update_pointer_at(pos, now_ms);
             if matches!(update, DragUpdate::StartedDragging | DragUpdate::Dragging) {
                 let source_id = view_state
                     .sidebar_reorder
@@ -1098,7 +1104,10 @@ impl SettingsSidebarReorderOps {
             view_state.sidebar_reorder.footer_drag.phase(),
             DragPhase::Idle
         ) {
-            let update = view_state.sidebar_reorder.footer_drag.update_pointer(pos);
+            let update = view_state
+                .sidebar_reorder
+                .footer_drag
+                .update_pointer_at(pos, now_ms);
             if matches!(update, DragUpdate::StartedDragging | DragUpdate::Dragging) {
                 let source_id = view_state
                     .sidebar_reorder
@@ -1149,7 +1158,10 @@ impl SettingsSidebarReorderOps {
             view_state.sidebar_reorder.mirror_drag.phase(),
             DragPhase::Idle
         ) {
-            let update = view_state.sidebar_reorder.mirror_drag.update_pointer(pos);
+            let update = view_state
+                .sidebar_reorder
+                .mirror_drag
+                .update_pointer_at(pos, now_ms);
             if matches!(update, DragUpdate::StartedDragging | DragUpdate::Dragging) {
                 let source_idx = view_state
                     .sidebar_reorder
@@ -1206,12 +1218,16 @@ impl SettingsSidebarReorderOps {
         config: &SettingsViewConfig<'_>,
         _pos: Vec2,
     ) -> SidebarReorderOutcome {
+        let now_ms = (ctx.time.max(0.0) * 1000.0).round() as u64;
         // 1. 主滚动区结束拖拽或点击。
         if !matches!(
             view_state.sidebar_reorder.main_drag.phase(),
             DragPhase::Idle
         ) {
-            let finish = view_state.sidebar_reorder.main_drag.finish_pointer_up();
+            let finish = view_state
+                .sidebar_reorder
+                .main_drag
+                .finish_pointer_up_at(now_ms);
             return match finish {
                 DragFinish::None => SidebarReorderOutcome::Ignored,
                 DragFinish::Click { item_id } => {
@@ -1273,7 +1289,10 @@ impl SettingsSidebarReorderOps {
             view_state.sidebar_reorder.footer_drag.phase(),
             DragPhase::Idle
         ) {
-            let finish = view_state.sidebar_reorder.footer_drag.finish_pointer_up();
+            let finish = view_state
+                .sidebar_reorder
+                .footer_drag
+                .finish_pointer_up_at(now_ms);
             return match finish {
                 DragFinish::None => SidebarReorderOutcome::Ignored,
                 DragFinish::Click { item_id } => {
@@ -1341,7 +1360,10 @@ impl SettingsSidebarReorderOps {
             view_state.sidebar_reorder.mirror_drag.phase(),
             DragPhase::Idle
         ) {
-            let finish = view_state.sidebar_reorder.mirror_drag.finish_pointer_up();
+            let finish = view_state
+                .sidebar_reorder
+                .mirror_drag
+                .finish_pointer_up_at(now_ms);
             let drop_after = view_state.sidebar_reorder.mirror_drop_after;
             view_state.sidebar_reorder.mirror_drop_index = None;
             view_state.sidebar_reorder.mirror_drop_after = false;

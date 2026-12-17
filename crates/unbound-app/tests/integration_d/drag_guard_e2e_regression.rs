@@ -417,6 +417,27 @@ fn runtime_esc_right_click_capture_lost_and_watchdog_atomically_clear_drag_guard
     assert_eq!(rt.active_drag_kind(), ActiveDragKind::None);
     assert_eq!(rt.drag_guard().phase(), DragGuardPhase::Idle);
 
+    // 场景 B2（M3 回归）：InteractiveMenu 菜单模式即使仲裁器持有活跃拖拽锁，右键按下也不得短路误取消。
+    assert!(rt.begin_item_reorder(10, 45).is_ok());
+    rt.drag_guard_mut().begin_pointer_down(
+        DragGuardProfile::InteractiveMenu,
+        [10.0, 10.0],
+        610,
+        1,
+        None,
+        None,
+    );
+    let _ = rt.drag_guard_mut().on_pointer_move([50.0, 10.0], 650);
+    assert!(rt.drag_guard().is_armed());
+    let _ = rt.pointer_down(Vec2::new(50.0, 10.0), PointerButton::Right);
+    assert_ne!(
+        rt.active_drag_kind(),
+        ActiveDragKind::None,
+        "InteractiveMenu drag must be exempted from right-click cancel"
+    );
+    assert!(rt.drag_guard().is_armed());
+    let _ = rt.cancel_active_drag_session();
+
     // 场景 C：CaptureLost（cancel_pointer）原子清空。
     assert!(rt.begin_item_reorder(10, 44).is_ok());
     rt.drag_guard_mut().begin_pointer_down(

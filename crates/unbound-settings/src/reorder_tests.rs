@@ -776,6 +776,7 @@ fn pointer_drag_preview_esc_rollback_has_zero_dirty_and_commit_persists() {
         &cfg,
         0.016,
     );
+    let _ = rt.frame(0.15);
     let up = SettingsActionDecoder::handle_reorder_pointer_up(
         drop_below_bg,
         rt.context(),

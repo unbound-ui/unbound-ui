@@ -758,6 +758,8 @@ pub struct WidgetReduceCtx {
     pub active_sub_key: Option<u64>,
     /// 当前键盘事件是否属于操作系统按键连发（`repeat`）。
     pub is_key_repeat: bool,
+    /// 当前事件的单调时间戳（毫秒），供重排守卫等时钟驱动状态机消费。
+    pub now_ms: u64,
 }
 
 impl WidgetReduceCtx {
@@ -768,6 +770,7 @@ impl WidgetReduceCtx {
             host_key,
             active_sub_key: None,
             is_key_repeat: false,
+            now_ms: 0,
         }
     }
 
@@ -782,6 +785,13 @@ impl WidgetReduceCtx {
     #[must_use]
     pub const fn with_key_repeat(mut self, is_key_repeat: bool) -> Self {
         self.is_key_repeat = is_key_repeat;
+        self
+    }
+
+    /// 指定当前事件的单调时间戳（毫秒）。
+    #[must_use]
+    pub const fn with_now_ms(mut self, now_ms: u64) -> Self {
+        self.now_ms = now_ms;
         self
     }
 }
@@ -10513,7 +10523,7 @@ impl UiWidget for crate::list_box::ListBoxDesc {
         state: &mut Self::State,
         rect: Rect,
         event: &WidgetInputEvent,
-        _ctx: &WidgetReduceCtx,
+        ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
         let mut desc = self.clone();
         desc.rect = rect;
@@ -10531,6 +10541,7 @@ impl UiWidget for crate::list_box::ListBoxDesc {
                     button: *button,
                     click_count: *click_count,
                 },
+                ctx.now_ms,
             ),
             WidgetInputEvent::PointerMove { pos } => state.handle_pointer_event(
                 &desc,
@@ -10539,6 +10550,7 @@ impl UiWidget for crate::list_box::ListBoxDesc {
                     position: *pos,
                     delta: Vec2::ZERO,
                 },
+                ctx.now_ms,
             ),
             WidgetInputEvent::PointerUp { pos, button } => state.handle_pointer_event(
                 &desc,
@@ -10547,6 +10559,7 @@ impl UiWidget for crate::list_box::ListBoxDesc {
                     position: *pos,
                     button: *button,
                 },
+                ctx.now_ms,
             ),
             // shortcut-gate: allow: 转发至 ListBoxState 内部列表项键盘导航与选中状态机
             WidgetInputEvent::KeyDown(chord) => state.handle_key_event(&desc, chord),

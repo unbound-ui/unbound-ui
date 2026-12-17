@@ -1083,7 +1083,7 @@ impl ToolbarState {
 
     /// 统一处理工具栏指针事件：主区非 `pinned_right` 项与分隔线支持 `4dp` 阈值水平拖拽换序，
     /// 未超阈值点击正常触发按钮动作，`pinned_right` 固定区完全豁免排序。
-    pub fn handle_pointer_event(&mut self, desc: &ToolbarDesc, event: PointerEvent) -> bool {
+    pub fn handle_pointer_event(&mut self, desc: &ToolbarDesc, event: PointerEvent, now_ms: u64) -> bool {
         match event {
             PointerEvent::Down {
                 position,
@@ -1112,7 +1112,7 @@ impl ToolbarState {
                         return true;
                     }
                     self.pressed_pinned_item = None;
-                    self.reorder_drag.begin_press(key, position);
+                    self.reorder_drag.begin_press_at(key, position, now_ms);
                     return true;
                 }
 
@@ -1127,7 +1127,7 @@ impl ToolbarState {
                 if desc.allow_reorder
                     && (self.reorder_drag.is_pending() || self.reorder_drag.is_dragging())
                 {
-                    let _ = self.reorder_drag.update_pointer(position);
+                    let _ = self.reorder_drag.update_pointer_at(position, now_ms);
                     if self.reorder_drag.is_dragging() {
                         let target = self.compute_main_zone_drop_target(desc, position);
                         self.reorder_drag.set_drop_target(target);
@@ -1163,7 +1163,7 @@ impl ToolbarState {
                 if desc.allow_reorder
                     && (self.reorder_drag.is_pending() || self.reorder_drag.is_dragging())
                 {
-                    match self.reorder_drag.finish_pointer_up() {
+                    match self.reorder_drag.finish_pointer_up_at(now_ms) {
                         DragFinish::Click { item_id } => {
                             let main_keys = desc.resolved_main_item_keys();
                             if let Some((src_idx, _)) =
@@ -2670,6 +2670,7 @@ mod tests {
                 button: PointerButton::Left,
                 click_count: 1,
             },
+        1_000,
         ));
         assert!(state.handle_pointer_event(
             &d,
@@ -2678,6 +2679,7 @@ mod tests {
                 position: Vec2::new(btn1_center.x + 2.0, btn1_center.y),
                 delta: Vec2::new(2.0, 0.0),
             },
+        1_060,
         ));
         assert!(!state.is_reordering());
         assert!(state.handle_pointer_event(
@@ -2687,6 +2689,7 @@ mod tests {
                 position: Vec2::new(btn1_center.x + 2.0, btn1_center.y),
                 button: PointerButton::Left,
             },
+        1_200,
         ));
         assert_eq!(
             state.drain_events(),
@@ -2705,6 +2708,7 @@ mod tests {
                 button: PointerButton::Left,
                 click_count: 1,
             },
+        1_000,
         ));
         assert!(!state.handle_pointer_event(
             &d,
@@ -2713,6 +2717,7 @@ mod tests {
                 position: Vec2::new(20.0, pinned_center.y),
                 delta: Vec2::new(-300.0, 0.0),
             },
+        1_060,
         ));
         assert!(!state.is_reordering());
         assert!(state.handle_pointer_event(
@@ -2722,6 +2727,7 @@ mod tests {
                 position: pinned_center,
                 button: PointerButton::Left,
             },
+        1_200,
         ));
         assert_eq!(
             state.drain_events(),
@@ -2769,6 +2775,7 @@ mod tests {
                 button: PointerButton::Left,
                 click_count: 1,
             },
+        1_000,
         ));
         assert!(state.handle_pointer_event(
             &d,
@@ -2777,6 +2784,7 @@ mod tests {
                 position: Vec2::new(btn3.max().x - 2.0, btn1.origin.y + 16.0),
                 delta: Vec2::new(100.0, 0.0),
             },
+        1_060,
         ));
         assert!(state.is_reordering());
         assert!(!state.is_persisted_reorder_dirty());
@@ -2798,6 +2806,7 @@ mod tests {
                 position: Vec2::new(btn3.max().x - 2.0, btn1.origin.y + 16.0),
                 button: PointerButton::Left,
             },
+        1_200,
         ));
         assert!(!state.is_reordering());
         assert_eq!(state.projected_main_item_indices(&d), vec![1, 2, 3, 0]);
@@ -2847,6 +2856,7 @@ mod tests {
                 button: PointerButton::Left,
                 click_count: 1,
             },
+        1_000,
         ));
         assert!(state.handle_pointer_event(
             &d,
@@ -2855,6 +2865,7 @@ mod tests {
                 position: Vec2::new(first.origin.x + 120.0, first.origin.y + 16.0),
                 delta: Vec2::new(110.0, 0.0),
             },
+        1_060,
         ));
         assert!(state.is_reordering());
         assert!(state.handle_key_event(&d, &KeyChord::new(KeyName::Named("Escape"))));

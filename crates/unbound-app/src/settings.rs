@@ -1989,6 +1989,7 @@ pub fn reduce_reorderable_list_event(
         })
         .collect();
 
+    let now_ms = (ctx.time.max(0.0) * 1000.0).round() as u64;
     let mut outcome: Option<ReorderOutcome> = None;
 
     match event {
@@ -2000,7 +2001,14 @@ pub fn reduce_reorderable_list_event(
         } => {
             for (idx, item) in items.iter().enumerate() {
                 if *target == reorder_handle_key(list_key, item.id) {
-                    controller.begin_pointer_press(item.id, idx, *pos, item.label, item.expanded);
+                    controller.begin_pointer_press_at(
+                        item.id,
+                        idx,
+                        *pos,
+                        item.label,
+                        item.expanded,
+                        now_ms,
+                    );
                     ctx.request_capture(*target);
                     outcome = Some(ReorderOutcome {
                         consumed: true,
@@ -2015,7 +2023,7 @@ pub fn reduce_reorderable_list_event(
         | AppEvent::DragStart { pos, .. }
         | AppEvent::Drag { pos, .. } => {
             if controller.drag.is_some() {
-                let res = controller.update_pointer_move(*pos, &item_rects);
+                let res = controller.update_pointer_move_at(*pos, &item_rects, now_ms);
                 if res.consumed || res.begin_drag_item.is_some() {
                     outcome = Some(res);
                 }
@@ -2030,7 +2038,7 @@ pub fn reduce_reorderable_list_event(
             ..
         } => {
             if controller.drag.is_some() {
-                let res = controller.finish_pointer_release(&ordered_ids);
+                let res = controller.finish_pointer_release_at(&ordered_ids, now_ms);
                 if res.consumed || res.finish_drag_item.is_some() {
                     outcome = Some(res);
                 }

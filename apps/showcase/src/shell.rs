@@ -2841,9 +2841,10 @@ impl GalleryApp {
             self.nav_view.is_pane_open,
         );
         if self.nav_view.scrollbar_drag.is_some() {
+            let now_ms = self.clock_ms();
             if self
                 .nav_view
-                .handle_pointer_drag(&nav_desc, &self.nav_layout, position)
+                .handle_pointer_drag(&nav_desc, &self.nav_layout, position, now_ms)
             {
                 self.state.bump();
             }
@@ -3090,10 +3091,13 @@ impl GalleryApp {
         if button == PointerButton::Left {
             if let Some(node) = target {
                 if node == NAV_SCROLLBAR_THUMB_NODE || node == NAV_SCROLLBAR_TRACK_NODE {
-                    if self
-                        .nav_view
-                        .handle_pointer_down(&nav_desc, &self.nav_layout, position)
-                    {
+                    let now_ms = self.clock_ms();
+                    if self.nav_view.handle_pointer_down(
+                        &nav_desc,
+                        &self.nav_layout,
+                        position,
+                        now_ms,
+                    ) {
                         self.state.bump();
                     }
                     return;

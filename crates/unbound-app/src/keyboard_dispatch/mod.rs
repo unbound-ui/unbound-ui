@@ -327,6 +327,7 @@ impl<A: Application> AppRuntime<A> {
             host_key: select_key,
             is_key_repeat: self.ctx.is_key_repeat(),
             active_sub_key: None,
+            now_ms: (self.time.max(0.0) * 1000.0).round() as u64,
         };
         let (outcome, still_open, highlighted) = {
             let mut store = self.widget_state.borrow_mut();

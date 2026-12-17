@@ -235,6 +235,8 @@ fn pointer_drag_reorder_commits_with_overlay_ghost_insertion_line_and_item_reord
         "2px accent insertion line must be mounted while dragging"
     );
 
+    // 推进单调时钟跨越 LayoutReorder 120ms 意图时长门控后释放提交。
+    let _ = rt.frame(0.15);
     // 释放完成重排：顺序更新、锁释放、展开草稿保留且 LiveRegion 播报新位置。
     rt.pointer_up(target_pos, PointerButton::Left);
     let _ = rt.frame(0.016);

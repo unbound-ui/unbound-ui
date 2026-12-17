@@ -222,6 +222,7 @@ fn adr0125_list_box_and_column_header_bar_drag_and_drop_snap_0ms() {
             button: PointerButton::Left,
             click_count: 1,
         },
+        1_000,
     ));
     assert!(lb_state.handle_pointer_event(
         &lb_desc,
@@ -230,6 +231,7 @@ fn adr0125_list_box_and_column_header_bar_drag_and_drop_snap_0ms() {
             position: Vec2::new(40.0, 92.0),
             delta: Vec2::new(0.0, 76.0),
         },
+        1_060,
     ));
     assert!(lb_state.is_reordering());
 
@@ -249,6 +251,7 @@ fn adr0125_list_box_and_column_header_bar_drag_and_drop_snap_0ms() {
             position: Vec2::new(40.0, 92.0),
             button: PointerButton::Left,
         },
+        1_200,
     ));
     assert!(!lb_state.is_reordering());
     assert_eq!(lb_state.projected_item_indices(&lb_desc), vec![1, 2, 0]);
@@ -315,6 +318,7 @@ fn adr0125_list_box_and_column_header_bar_drag_and_drop_snap_0ms() {
             button: PointerButton::Left,
             click_count: 1,
         },
+        1_000,
     ));
     assert!(ch_state.handle_pointer_event(
         &ch_desc,
@@ -323,6 +327,7 @@ fn adr0125_list_box_and_column_header_bar_drag_and_drop_snap_0ms() {
             position: Vec2::new(330.0, 16.0),
             delta: Vec2::new(290.0, 0.0),
         },
+        1_060,
     ));
     assert!(ch_state.is_reordering());
     ch_rt.state_mut().snapshot = ch_desc.layout_transition_snapshot(Some(&ch_state));
@@ -337,6 +342,7 @@ fn adr0125_list_box_and_column_header_bar_drag_and_drop_snap_0ms() {
             position: Vec2::new(330.0, 16.0),
             button: PointerButton::Left,
         },
+        1_200,
     ));
     assert!(!ch_state.is_reordering());
     assert_eq!(ch_state.projected_column_indices(&ch_desc), vec![1, 2, 0]);
@@ -383,20 +389,20 @@ fn adr0122_reorderable_list_drag_and_keyboard_commit_snap_0ms() {
     assert!(!rt.has_active_layout_transitions());
 
     // 1. 指针拖拽超过 5dp 阈值并落位提交
-    ctrl.begin_pointer_press(order[0], 0, Vec2::new(10.0, 20.0), "Rule A", false);
+    ctrl.begin_pointer_press_at(order[0], 0, Vec2::new(10.0, 20.0), "Rule A", false, 1_000);
     let slot_rects = vec![
         (order[0], Rect::new(0.0, 0.0, 320.0, 40.0)),
         (order[1], Rect::new(0.0, 44.0, 320.0, 40.0)),
         (order[2], Rect::new(0.0, 88.0, 320.0, 40.0)),
     ];
-    let _ = ctrl.update_pointer_move(Vec2::new(10.0, 110.0), &slot_rects);
+    let _ = ctrl.update_pointer_move_at(Vec2::new(10.0, 110.0), &slot_rects, 1_060);
     assert!(ctrl.is_dragging());
     rt.state_mut().snapshot = build_snap(&order, ctrl.layout_transition_suppression());
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
     assert!(!rt.has_active_layout_transitions());
 
-    let drop_outcome = ctrl.finish_pointer_release(&order);
+    let drop_outcome = ctrl.finish_pointer_release_at(&order, 1_200);
     let mv = drop_outcome.moved.expect("pointer drop should commit move");
     assert!(mv.apply_to(&mut order));
     rt.state_mut().snapshot = build_snap(&order, ctrl.layout_transition_suppression());
@@ -605,6 +611,7 @@ fn real_column_header_bar_view_builder_manual_drag_snaps_and_programmatic_reorde
             button: PointerButton::Left,
             click_count: 1,
         },
+        1_000,
     ));
     assert!(rt.state_mut().header_state.handle_pointer_event(
         &ch_desc,
@@ -613,6 +620,7 @@ fn real_column_header_bar_view_builder_manual_drag_snaps_and_programmatic_reorde
             position: Vec2::new(330.0, 16.0),
             delta: Vec2::new(290.0, 0.0),
         },
+        1_060,
     ));
     assert!(rt.state().header_state.is_reordering());
     rt.invalidate();
@@ -629,6 +637,7 @@ fn real_column_header_bar_view_builder_manual_drag_snaps_and_programmatic_reorde
             position: Vec2::new(330.0, 16.0),
             button: PointerButton::Left,
         },
+        1_200,
     ));
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);

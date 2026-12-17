@@ -37,7 +37,7 @@ verification:
 
 | 旧 API / 行为 | 新 API / 行为 | 迁移要求 |
 |---|---|---|
-| `DropResponse::Accept { effect, label, requires_hold_gate: bool }` | `DropResponse::Accept { effect, label, safety: DropSafetyClass }` | 按下方风险映射表显式声明 `DropSafetyClass` |
+| `DropResponse::Accept { effect, target_label, highlight_rect, requires_hold_gate: bool }` | `DropResponse::Accept { effect, target_label, highlight_rect, safety: DropSafetyClass }` | 按下方风险映射表显式声明 `DropSafetyClass` |
 | `DragFeedbackHudSpec::InAppFileDrag { .. }`（无守卫态） | 新增必填字段 `guard_state: DragGuardVisualState` | 传入 `guard.visual_state(now_ms).unwrap_or(DragGuardVisualState::Armed)` |
 | `unbound_widgets::reorderable_list::ReorderDragSession` / `ReorderOverlayDragSession` | 统一收敛为 `unbound_widgets::reorder::ReorderDragSession`（卡片侧薄壳 `ReorderableCardDrag`） | 替换导入路径并使用显式时钟接口 `begin_press_at` / `update_pointer_at` / `finish_pointer_up_at` |
 | `OVERLAY_REORDER_DRAG_THRESHOLD_DP` | `REORDER_DRAG_THRESHOLD_DP`（等价于 `DEFAULT_GUARD_REORDER_DRAG_START_DP as f32`，`6.0dp`） | 移除旧常量引用 |
@@ -52,7 +52,7 @@ verification:
 | 目录树节点、文件列表、面包屑、标签栏（移动语义） | `DropSafetyClass::Mutating` | `120ms` / `80ms` | 修饰键或跨卷推导为 `DropEffect::Copy` 时自动降档为 `Reversible` 停留时长 |
 | 画布置入、查看器打开、收藏夹固定、显式复制目标 | `DropSafetyClass::Reversible` | `60ms` / `40ms` | 轻量切目标防抖，防末帧擦边误落 |
 | 右键拖拽或 `Alt` 拖放菜单目标 | `DropSafetyClass::InteractiveMenu` | `0ms` | 松手即弹确认菜单，豁免意图时长与落点停留 |
-| 只读容器、智能筛选区、非法目标 | 返回 `DropResponse::Reject(reason)` | 不适用 | 直接拒绝提交，不签发 `DropCommitGrant` |
+| 只读容器、智能筛选区、非法目标 | 返回 `DropResponse::Reject { reason }` | 不适用 | 直接拒绝提交，不签发 `DropCommitGrant` |
 
 ## `DragGuardProfile` 选型指南
 
@@ -79,18 +79,19 @@ verification:
 `DragGuardSession` 全程由显式单调时间戳 `now_ms: u64` 驱动，严禁在测试中使用 `std::thread::sleep` 或添加 `#[cfg(test)]` 跳过门控。升级下游既有拖拽测试辅助函数并补充负面防误触回归时，按以下范式推进虚拟时钟：
 
 ```rust
-let mut guard = DragGuardSession::new(DragGuardConfig::from_preset(DragGuardPreset::Standard));
+let mut guard = DragGuardSession::with_config(DragGuardConfig::from_preset(DragGuardPreset::Standard));
 let origin = [100.0, 100.0];
 let target_pos = [260.0, 180.0];
 let target_id = DropTargetId::new(42);
 let accept = DropResponse::Accept {
     effect: DropEffect::Move,
-    label: "Move to Folder".into(),
+    target_label: "Move to Folder".into(),
+    highlight_rect: None,
     safety: DropSafetyClass::Mutating,
 };
 
 // 1. 按下与起拖越阈值（>= 8.0dp），进入 Arming 态
-guard.begin_pointer_down(DragGuardProfile::DataPayload, origin, 1, None, 1_000);
+guard.begin_pointer_down(DragGuardProfile::DataPayload, origin, 1_000, 1, None, None);
 guard.on_pointer_move([112.0, 100.0], 1_040);
 
 // 2. 推进至满足意图武装（>= 220ms 且 >= 16.0dp），进入 Armed 态
