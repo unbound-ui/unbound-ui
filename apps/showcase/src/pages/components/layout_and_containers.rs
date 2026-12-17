@@ -422,7 +422,7 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
             "let desc = AccordionDesc::new(rect, sections).exclusive();\nemit_accordion_header(&desc, &accordion, 0, state, &glyphs, AccordionTokens::standard())",
         ),
         WidgetCatalogId::PanelStack => Some(
-            "view.panel_stack(PanelStackConfig::new(UiStateScope::session(\"inspector\"))\n    .with_variant(PanelStackVariant::Sidebar)\n    .with_density(PanelStackDensity::Balanced), |stack| {\n    stack.panel_with_trailing(PanelStackItem::new(\"layers\", \"Layers\").with_sizing(PanelSizing::flex()), trailing, body);\n});",
+            "view.panel_stack(ui_key!(\"inspector.panels\"), PanelStackConfig::new(UiStateScope::session(\"inspector\"), ScrollPersistence::Ephemeral)\n    .with_variant(PanelStackVariant::Sidebar)\n    .with_density(PanelStackDensity::Balanced), |stack| {\n    stack.panel_with_trailing(PanelStackItem::new(\"layers\", \"Layers\").with_sizing(PanelSizing::flex()), trailing, body);\n});",
         ),
         WidgetCatalogId::SplitView => Some(
             "let desc = DrawerDesc::new(rect, DrawerSide::Right, 200.0);\nemit_drawer(node, &desc, &DrawerState::new(true), &[], &glyphs, state)",

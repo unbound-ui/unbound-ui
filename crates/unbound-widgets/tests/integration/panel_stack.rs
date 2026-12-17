@@ -1,4 +1,4 @@
-//! `PanelStack` 控件层综合集成契约测试（#2094 / ADR-0138）。
+//! `PanelStack` 控件层综合集成契约测试（#2094 / ADR-0141）。
 //!
 //! 验证：
 //! 1. `PointerModifiers` 经 `WidgetReduceCtx.modifiers` 透传而不破坏 `PointerDown` 签名；

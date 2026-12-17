@@ -191,9 +191,13 @@ ExampleDef::new(
         "unbound-app/src/panel_stack.rs",
     ],
     r#"view.panel_stack(
-    PanelStackConfig::new(UiStateScope::persistent(PersistKey::new("inspector/stack")))
-        .with_variant(PanelStackVariant::Sidebar)
-        .with_density(PanelStackDensity::Balanced),
+    ui_key!("inspector.panels"),
+    PanelStackConfig::new(
+        UiStateScope::persistent(PersistKey::new("inspector/stack")),
+        ScrollPersistence::Persist(PersistKey::new("inspector/stack/scroll")),
+    )
+    .with_variant(PanelStackVariant::Sidebar)
+    .with_density(PanelStackDensity::Balanced),
     |stack| {
         stack.panel(PanelStackItem::new("properties", "Properties"), |v| { ... });
         stack.panel_with_trailing(
@@ -2281,6 +2285,18 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
         let panel_rect = Rect::new(stack_x, cursor_y, stack_w, panel_h);
         rects_out.push((item.id.clone(), panel_rect));
 
+        // Card 变体由面板外层统一绘制整卡底色与 1px 外描边，消除分槽竖线与双层边框。
+        if variant == PanelStackVariant::Card {
+            ctx.canvas.rect(
+                panel_rect,
+                4.0,
+                palette.card_bg,
+                palette.card_border,
+                1.0,
+                0.0,
+            );
+        }
+
         // 标题栏物理分槽：右侧为计数徽章 + `+` 按钮，左侧为独立折叠/拖拽主热区。
         let trailing_count = demo.trailing_count(&item.id);
         let trailing_w = if trailing_count.is_some() { 64.0 } else { 0.0 };
@@ -2299,6 +2315,8 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
             .with_variant(variant)
             .with_dragging(is_dragging_this)
             .with_drag_handle_visibility(DragHandleVisibility::Always)
+            .with_card_chrome(false)
+            .with_bottom_divider(false)
             .with_position_in_set(idx + 1, ordered.len());
         let title_x = hdr_main_r.origin.x + density.horizontal_padding() + 40.0;
         let title_r = Rect::new(
@@ -2352,23 +2370,27 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
             );
         }
 
+        // Sidebar 变体在面板最底部绘整宽 1px 分割线（涵盖展开态与折叠态，绝不在 header_trailing 截断）。
+        if variant == PanelStackVariant::Sidebar && idx + 1 < ordered.len() {
+            ctx.canvas.rect(
+                Rect::new(
+                    panel_rect.origin.x,
+                    panel_rect.max().y - 1.0,
+                    panel_rect.width(),
+                    1.0,
+                ),
+                0.0,
+                palette.card_border,
+                0,
+                0.0,
+                0.0,
+            );
+        }
+
         // 面板内容体（折叠时跳过构建）。
         let avail_body_h = (panel_rect.max().y - (cursor_y + header_h)).max(0.0);
         if avail_body_h >= 12.0 && (expanded || !item.collapsible) {
             let body_r = Rect::new(stack_x, cursor_y + header_h, stack_w, avail_body_h);
-            if variant == PanelStackVariant::Card {
-                ctx.canvas
-                    .rect(body_r, 4.0, palette.card_bg, palette.card_border, 1.0, 0.0);
-            } else {
-                ctx.canvas.rect(
-                    Rect::new(body_r.origin.x, body_r.max().y - 1.0, body_r.width(), 1.0),
-                    0.0,
-                    palette.card_border,
-                    0,
-                    0.0,
-                    0.0,
-                );
-            }
 
             match item.id.as_str() {
                 "properties" => {

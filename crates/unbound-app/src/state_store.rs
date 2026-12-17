@@ -511,7 +511,7 @@ pub struct WidgetStateStore {
     popup_sizes: PopupSizeStore,
     /// 按四级 `UiStateScope` 分层托管的控件排序布局覆盖层存储（ADR-0125，与 `release_scope` 级联联动）。
     reorder_layouts: ReorderLayoutStore,
-    /// 按四级 `UiStateScope` 分层托管的垂直面板栈强类型状态存储（ADR-0138，与 `release_scope` 级联联动）。
+    /// 按四级 `UiStateScope` 分层托管的垂直面板栈强类型状态存储（ADR-0141，与 `release_scope` 级联联动）。
     panel_stacks: PanelStackStore,
 }
 
@@ -750,30 +750,30 @@ impl WidgetStateStore {
         self.reorder_layouts.persistent_revision()
     }
 
-    /// 只读访问按四级 [`crate::ui_state_scope::UiStateScope`] 托管的面板栈状态存储（ADR-0138）。
+    /// 只读访问按四级 [`crate::ui_state_scope::UiStateScope`] 托管的面板栈状态存储（ADR-0141）。
     #[must_use]
     pub const fn panel_stacks(&self) -> &PanelStackStore {
         &self.panel_stacks
     }
 
-    /// 可变访问按四级 [`crate::ui_state_scope::UiStateScope`] 托管的面板栈状态存储（ADR-0138）。
+    /// 可变访问按四级 [`crate::ui_state_scope::UiStateScope`] 托管的面板栈状态存储（ADR-0141）。
     pub const fn panel_stacks_mut(&mut self) -> &mut PanelStackStore {
         &mut self.panel_stacks
     }
 
-    /// 查询持久化面板栈状态是否存在尚未消费的变更脏标（ADR-0138）。
+    /// 查询持久化面板栈状态是否存在尚未消费的变更脏标（ADR-0141）。
     #[must_use]
     pub const fn is_persisted_panel_stacks_dirty(&self) -> bool {
         self.panel_stacks.is_persistent_dirty()
     }
 
-    /// 消费并返回持久化面板栈状态脏标（读取后重置为 `false`，ADR-0138）。
+    /// 消费并返回持久化面板栈状态脏标（读取后重置为 `false`，ADR-0141）。
     #[must_use]
     pub fn take_persisted_panel_stacks_dirty(&mut self) -> bool {
         self.panel_stacks.take_persistent_dirty()
     }
 
-    /// 返回持久化面板栈状态单调递增版本号（ADR-0138）。
+    /// 返回持久化面板栈状态单调递增版本号（ADR-0141）。
     #[must_use]
     pub const fn persisted_panel_stacks_revision(&self) -> u64 {
         self.panel_stacks.persistent_revision()

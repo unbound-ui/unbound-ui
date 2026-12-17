@@ -396,7 +396,7 @@ fn sanitize_persisted_ratio(ratio: f64) -> f64 {
     }
 }
 
-/// 单个 `PanelStack` 的单一强类型持久化状态（ADR-0138）。
+/// 单个 `PanelStack` 的单一强类型持久化状态（ADR-0141）。
 ///
 /// 统一按稳定语义键（`String`）存储一维排序覆盖层、面板展开态映射与互斥模式，
 /// 严禁使用数组下标，核心层零磁盘 I/O。
@@ -451,7 +451,7 @@ pub struct PersistedUiStateSnapshot {
     /// 按稳定语义键索引的控件排序与自定义分组/分隔线布局覆盖层表（ADR-0125）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reorder_layouts: BTreeMap<PersistKey, PersistedReorderLayout>,
-    /// 按稳定语义键索引的垂直可折叠面板栈强类型持久化状态表（ADR-0138）。
+    /// 按稳定语义键索引的垂直可折叠面板栈强类型持久化状态表（ADR-0141）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub panel_stacks: BTreeMap<PersistKey, PersistedPanelStackState>,
     /// 预留扩展槽（供后续 `SplitPane`、`TreeView` 展开态等复用，零破坏演进）。

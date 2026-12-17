@@ -749,7 +749,7 @@ impl WidgetTickOutcome {
     }
 }
 
-/// 指针与键盘交互共享的轻量修饰键状态快照（ADR-0138）。
+/// 指针与键盘交互共享的轻量修饰键状态快照（ADR-0141）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PointerModifiers {
     /// Shift 键是否按下。

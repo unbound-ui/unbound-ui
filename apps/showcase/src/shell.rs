@@ -3037,12 +3037,13 @@ impl GalleryApp {
             || self.state.demo.panel_stack.stack.drag.is_dragging()
         {
             let rects = self.state.demo.panel_stack.panel_rects.borrow().clone();
+            let now_ms = self.clock_ms();
             let _ = self
                 .state
                 .demo
                 .panel_stack
                 .stack
-                .update_header_drag(position, &rects);
+                .update_header_drag_at(position, &rects, now_ms);
             if self.state.demo.panel_stack.stack.drag.is_dragging() {
                 self.state.demo.panel_stack.last_action =
                     "Reordering panel (Esc to cancel)".to_owned();
@@ -4962,12 +4963,13 @@ impl GalleryApp {
                     alt: self.alt_held,
                     ..unbound_widgets::PointerModifiers::default()
                 };
+                let now_ms = self.clock_ms();
                 let _ = self
                     .state
                     .demo
                     .panel_stack
                     .stack
-                    .begin_header_press(&item.id, position, modifiers, true, &items);
+                    .begin_header_press_at(&item.id, position, modifiers, true, &items, now_ms);
                 self.state.bump();
             }
         }
@@ -6145,12 +6147,13 @@ impl GalleryApp {
             || self.state.demo.panel_stack.stack.drag.is_dragging()
         {
             let items = self.state.demo.panel_stack.items.clone();
+            let now_ms = self.clock_ms();
             let outcome = self
                 .state
                 .demo
                 .panel_stack
                 .stack
-                .finish_header_pointer_up(&items);
+                .finish_header_pointer_up_at(&items, now_ms);
             match outcome {
                 unbound_widgets::panel_stack::PanelStackPointerOutcome::Toggled { panel_id } => {
                     self.state.demo.panel_stack.last_action = format!("Toggled '{panel_id}'");

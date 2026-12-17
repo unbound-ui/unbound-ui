@@ -13164,7 +13164,7 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式托管垂直可折叠、可排序面板栈容器（ADR-0138）。
+    /// 声明式托管垂直可折叠、可排序面板栈容器（ADR-0141）。
     ///
     /// - 强制显式声明 [`UiStateScope`] 与外层 [`ScrollPersistence`]；
     /// - 标题栏采用物理分槽 `Row`：左侧主热区（`flex_grow(1.0)`）独立处理左键折叠、`Alt+Click` 与
@@ -13227,7 +13227,6 @@ impl<'a> ViewBuilder<'a> {
         struct DisplayPanelSnapshot {
             entry_idx: usize,
             expanded: bool,
-            should_build_body: bool,
             is_drag_source: bool,
         }
 
@@ -13301,7 +13300,6 @@ impl<'a> ViewBuilder<'a> {
                 snapshots.push(DisplayPanelSnapshot {
                     entry_idx,
                     expanded,
-                    should_build_body,
                     is_drag_source: drag_source_id.as_deref() == Some(item.id.as_str()),
                 });
                 inputs.push(PanelLayoutInput {
@@ -13458,13 +13456,30 @@ impl<'a> ViewBuilder<'a> {
                                     .with_density(density)
                                     .with_variant(variant)
                                     .with_drag_handle_visibility(drag_handle_visibility)
-                                    .with_bottom_divider(
-                                        variant == unbound_widgets::PanelStackVariant::Sidebar
-                                            && (!snap.should_build_body
-                                                || slot_idx + 1 < total_panels),
-                                    )
+                                    .with_card_chrome(false)
+                                    .with_bottom_divider(false)
                                     .with_position_in_set(slot_idx + 1, total_panels);
-                                row.add_with_layout(header_main_raw_key, main_desc, header_widget);
+                                if allow_reorder && entry.item.draggable {
+                                    let reorder_scope = FocusScope::new(ScopeId::from_raw(
+                                        mix_key(header_main_raw_key, 0xF0C0_0001),
+                                    ))
+                                    .with_shortcut_context(
+                                        unbound_input::commands::builtin_contexts::REORDERABLE_ITEM,
+                                    );
+                                    row.focus_scope(reorder_scope, |scoped| {
+                                        scoped.add_with_layout(
+                                            header_main_raw_key,
+                                            main_desc,
+                                            header_widget,
+                                        );
+                                    });
+                                } else {
+                                    row.add_with_layout(
+                                        header_main_raw_key,
+                                        main_desc,
+                                        header_widget,
+                                    );
+                                }
 
                                 if let Some(trailing_fn) = entry.header_trailing {
                                     let mut trailing_desc = RawNodeDesc::container()
@@ -13530,6 +13545,20 @@ impl<'a> ViewBuilder<'a> {
                                         slot.container(body_inner_raw_key, inner_desc, entry.body);
                                     });
                                 }
+                            }
+
+                            // Sidebar 变体在面板最底部绘整宽 1px Token::DIVIDER，避免 header_trailing 处截断与展开态横线错位。
+                            if !is_card && slot_idx + 1 < total_panels {
+                                let div_raw_key = mix_key(item_raw_key, 0xD171_0001);
+                                let mut div_desc = RawNodeDesc::container()
+                                    .width(Dim::percent(100.0))
+                                    .height(Dim::px(1.0));
+                                div_desc.flex_shrink = 0.0;
+                                panel_ui.add_with_layout(
+                                    div_raw_key,
+                                    div_desc,
+                                    unbound_widgets::DividerDesc::rule(),
+                                );
                             }
                         });
 
@@ -29243,6 +29272,11 @@ impl<A: Application> AppRuntime<A> {
         any_cancelled
     }
 
+    #[inline]
+    fn panel_stack_now_ms(&self) -> u64 {
+        (self.time.max(0.0) * 1000.0).round() as u64
+    }
+
     fn try_panel_stack_pointer_down(&mut self, pos: Vec2, button: PointerButton) {
         if button != PointerButton::Left {
             return;
@@ -29265,6 +29299,7 @@ impl<A: Application> AppRuntime<A> {
             return;
         }
         let modifiers = self.current_pointer_modifiers();
+        let now_ms = self.panel_stack_now_ms();
         let mut store = self.widget_state.borrow_mut();
         for stack_key in active_keys {
             if let Some(ps) = store.get_mut::<PanelStackRuntimeState>(stack_key)
@@ -29272,9 +29307,14 @@ impl<A: Application> AppRuntime<A> {
             {
                 let items = ps.items.clone();
                 let allow_reorder = ps.allow_reorder;
-                let _ =
-                    ps.state
-                        .begin_header_press(&panel_id, pos, modifiers, allow_reorder, &items);
+                let _ = ps.state.begin_header_press_at(
+                    &panel_id,
+                    pos,
+                    modifiers,
+                    allow_reorder,
+                    &items,
+                    now_ms,
+                );
                 break;
             }
         }
@@ -29319,10 +29359,11 @@ impl<A: Application> AppRuntime<A> {
         }
         let (stack_key, scroll_key, panel_rects) = candidate?;
 
+        let now_ms = self.panel_stack_now_ms();
         let (update, is_dragging, source_id_opt) = {
             let mut store = self.widget_state.borrow_mut();
             let ps = store.get_mut::<PanelStackRuntimeState>(stack_key)?;
-            let upd = ps.state.update_header_drag(pos, &panel_rects);
+            let upd = ps.state.update_header_drag_at(pos, &panel_rects, now_ms);
             let dragging = unbound_widgets::is_panel_stack_dragging(&ps.state);
             let sid = ps.state.drag.source_id().map(ToOwned::to_owned);
             (upd, dragging, sid)
@@ -29368,7 +29409,7 @@ impl<A: Application> AppRuntime<A> {
 
     fn try_panel_stack_pointer_up(
         &mut self,
-        _pos: Vec2,
+        pos: Vec2,
         button: PointerButton,
     ) -> Option<DirtyFlags> {
         if button != PointerButton::Left {
@@ -29380,6 +29421,7 @@ impl<A: Application> AppRuntime<A> {
         }
 
         let policy = self.ctx.motion_policy;
+        let now_ms = self.panel_stack_now_ms();
         let mut anim_stack: Option<u64> = None;
         let mut handled: Option<(u64, bool, Option<u64>)> = None;
         {
@@ -29395,8 +29437,28 @@ impl<A: Application> AppRuntime<A> {
                         .drag
                         .source_id()
                         .map(unbound_widgets::stable_reorder_item_id);
+
+                    // 非拖拽点击结算：若松手坐标已离开原标题栏主热区，静默取消，绝不误触发折叠或 Alt+Click。
+                    if !was_dragging
+                        && let Some(pending_pid) =
+                            ps.state.pending_press_panel_id().map(ToOwned::to_owned)
+                    {
+                        let released_inside_header = ps
+                            .header_main_keys
+                            .iter()
+                            .find_map(|(hk, pid)| (*pid == pending_pid).then_some(*hk))
+                            .and_then(|hk| self.widget_rect(hk))
+                            .is_some_and(|r| r.contains_point(pos));
+                        if !released_inside_header {
+                            let _ = ps.state.cancel_drag();
+                            header_keys_to_clear.extend(ps.header_main_keys.keys().copied());
+                            handled = Some((stack_key, false, None));
+                            break;
+                        }
+                    }
+
                     let items = ps.items.clone();
-                    let outcome = ps.state.finish_header_pointer_up(&items);
+                    let outcome = ps.state.finish_header_pointer_up_at(&items, now_ms);
                     let did_handle = was_dragging
                         || !matches!(outcome, unbound_widgets::PanelStackPointerOutcome::None);
                     if did_handle {
@@ -29405,17 +29467,8 @@ impl<A: Application> AppRuntime<A> {
                             anim_stack = Some(stack_key);
                         }
                         header_keys_to_clear.extend(ps.header_main_keys.keys().copied());
-                        if ps.state.is_dirty() {
-                            committed_sync = Some((
-                                stack_key,
-                                ps.scope.clone(),
-                                PersistedPanelStackState {
-                                    order: ps.state.order.clone(),
-                                    expanded: ps.state.expanded.clone(),
-                                    exclusive_mode: ps.state.exclusive_mode,
-                                },
-                            ));
-                            ps.state.clear_dirty();
+                        if let Some((scope, snap)) = ps.take_dirty_persisted() {
+                            committed_sync = Some((stack_key, scope, snap));
                         }
                         handled = Some((stack_key, was_dragging, source_num));
                         break;
@@ -29537,17 +29590,8 @@ impl<A: Application> AppRuntime<A> {
                         if anim_out.keep_animating {
                             anim_stack = Some(stack_key);
                         }
-                        if ps.state.is_dirty() {
-                            committed_sync = Some((
-                                stack_key,
-                                ps.scope.clone(),
-                                PersistedPanelStackState {
-                                    order: ps.state.order.clone(),
-                                    expanded: ps.state.expanded.clone(),
-                                    exclusive_mode: ps.state.exclusive_mode,
-                                },
-                            ));
-                            ps.state.clear_dirty();
+                        if let Some((scope, snap)) = ps.take_dirty_persisted() {
+                            committed_sync = Some((stack_key, scope, snap));
                         }
                         // 保活开关行（Single-Expand Mode）原地刷新菜单项，保持菜单开启且同步最新状态。
                         if builtin == unbound_widgets::PanelStackMenuAction::ToggleExclusiveMode
@@ -29702,17 +29746,8 @@ impl<A: Application> AppRuntime<A> {
                             anim_stack = Some(stack_key);
                         }
                     }
-                    if ps.state.is_dirty() {
-                        committed_sync = Some((
-                            stack_key,
-                            ps.scope.clone(),
-                            PersistedPanelStackState {
-                                order: ps.state.order.clone(),
-                                expanded: ps.state.expanded.clone(),
-                                exclusive_mode: ps.state.exclusive_mode,
-                            },
-                        ));
-                        ps.state.clear_dirty();
+                    if let Some((scope, snap)) = ps.take_dirty_persisted() {
+                        committed_sync = Some((stack_key, scope, snap));
                     }
                     break;
                 }

@@ -603,7 +603,7 @@ impl ReorderLayoutStore {
     }
 }
 
-/// 按四级 [`UiStateScope`] 分层管理垂直可折叠面板栈状态的纯内存存储（ADR-0138）。
+/// 按四级 [`UiStateScope`] 分层管理垂直可折叠面板栈状态的纯内存存储（ADR-0141）。
 ///
 /// 严格遵循 Preview vs Commit 隔离与零磁盘 I/O 红线（ADR-0062 / ADR-0118 / ADR-0125）：
 /// - 拖拽 Preview 期与 `Esc` 取消绝不写入本存储、绝不置脏标、绝不递增版本号；

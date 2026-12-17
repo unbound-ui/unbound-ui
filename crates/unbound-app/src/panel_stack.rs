@@ -1,4 +1,4 @@
-//! 声明式托管垂直可折叠、可排序面板栈容器与混合高度布局（ADR-0138）。
+//! 声明式托管垂直可折叠、可排序面板栈容器与混合高度布局（ADR-0141）。
 //!
 //! 本模块提供 `PanelStack` 的双层架构上层（应用组合层）：
 //! - 确定性节点键派生（基于稳定语义 `panel_id: &str`，绝不依赖数组下标）；
@@ -29,7 +29,7 @@ use crate::persistence::PersistedPanelStackState;
 use crate::ui_state_scope::{PanelStackStore, UiStateScope};
 use crate::{ViewBuilder, mix_key};
 
-/// 边缘自动滚动触发热区宽度（24dp，ADR-0138）。
+/// 边缘自动滚动触发热区宽度（24dp，ADR-0141）。
 pub const PANEL_STACK_EDGE_AUTOSCROLL_MARGIN_DP: f32 = 24.0;
 
 const MASK_SCROLL: u64 = 0x5053_5F53_4352_0001;
@@ -647,22 +647,29 @@ impl PanelStackRuntimeState {
     }
 
     /// 将核心状态机的已提交快照同步回 [`PanelStackStore`]（仅在 `state.is_dirty()` 时写入）。
-    pub fn sync_committed_to_store(
-        &mut self,
-        widget_key: u64,
-        store: &mut PanelStackStore,
-    ) -> bool {
+    /// 若内部状态已脏，则构造持久化快照并清除脏标，返回 `(scope, snapshot)` 供外部写入存储。
+    pub fn take_dirty_persisted(&mut self) -> Option<(UiStateScope, PersistedPanelStackState)> {
         if !self.state.is_dirty() {
-            return false;
+            return None;
         }
         let snapshot = PersistedPanelStackState {
             order: self.state.order.clone(),
             expanded: self.state.expanded.clone(),
             exclusive_mode: self.state.exclusive_mode,
         };
-        let changed = store.set(widget_key, &self.scope, snapshot);
         self.state.clear_dirty();
-        changed
+        Some((self.scope.clone(), snapshot))
+    }
+
+    pub fn sync_committed_to_store(
+        &mut self,
+        widget_key: u64,
+        store: &mut PanelStackStore,
+    ) -> bool {
+        let Some((scope, snapshot)) = self.take_dirty_persisted() else {
+            return false;
+        };
+        store.set(widget_key, &scope, snapshot)
     }
 
     /// 查询指定面板当前是否处于展开/折叠过渡动画中。

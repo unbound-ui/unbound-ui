@@ -997,7 +997,7 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
             "view.add(ui_key!(\"transfer_stage\"), TransferStageDesc::default_parity(rect));"
         }
         WidgetCatalogId::PanelStack => {
-            "view.panel_stack(PanelStackConfig::new(UiStateScope::session(\"sidebar\")), |s| { s.panel(item, |v| { ... }); });"
+            "view.panel_stack(ui_key!(\"sidebar.panels\"), PanelStackConfig::new(UiStateScope::session(\"sidebar\"), ScrollPersistence::Ephemeral), |s| { s.panel(item, |v| { ... }); });"
         }
     }
 }

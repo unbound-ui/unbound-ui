@@ -26,7 +26,25 @@ verification:
 ## 迁移步骤
 
 1. **接入 `PanelStack`（可选新能力）**：
-   - 使用 `view.panel_stack(config, |stack| { ... })` 声明垂直可折叠、可拖拽排序的面板栈，为每个面板指定稳定 `panel_id`、`PanelSizing::Intrinsic` 或 `PanelSizing::Flex`、可选 `header_trailing` 与任意 `body` 子视图。
+   - 使用真实三参签名 `view.panel_stack(key, config, |stack| { ... })` 与两参 `PanelStackConfig::new(scope, scroll_persistence)` 声明垂直可折叠、可拖拽排序的面板栈，为每个面板指定稳定 `panel_id`、`PanelSizing::Intrinsic` 或 `PanelSizing::Flex`、可选 `header_trailing` 与任意 `body` 子视图：
+     ```rust
+     view.panel_stack(
+         ui_key!("inspector.panels"),
+         PanelStackConfig::new(
+             UiStateScope::session("inspector"),
+             ScrollPersistence::Ephemeral,
+         )
+         .with_variant(PanelStackVariant::Sidebar)
+         .with_density(PanelStackDensity::Balanced),
+         |stack| {
+             stack.panel_with_trailing(
+                 PanelStackItem::new("layers", "Layers").with_sizing(PanelSizing::flex()),
+                 trailing,
+                 body,
+             );
+         },
+     );
+     ```
 2. **自定义构造 `WidgetReduceCtx` 或穷举匹配 `WidgetCatalogId` 的下游代码（如适用）**：
    - 若下游测试或自定义控件以结构体字面量直接构造 `WidgetReduceCtx`，请补齐 `modifiers: PointerModifiers::default()`（或改用 `WidgetReduceCtx::new(...).with_modifiers(...)`）；
    - 若下游存在无通配符的 `match WidgetCatalogId` 穷举分支，请补充 `WidgetCatalogId::PanelStack`。

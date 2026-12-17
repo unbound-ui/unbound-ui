@@ -1,4 +1,4 @@
-//! L2 无头集成测试：`ViewBuilder::panel_stack` 托管面板栈容器全链路验收（ADR-0138 / #2095）。
+//! L2 无头集成测试：`ViewBuilder::panel_stack` 托管面板栈容器全链路验收（ADR-0141 / #2095）。
 //!
 //! 覆盖验收范围：
 //! 1. `WidgetReduceCtx.modifiers` 修饰键注入与 `Alt + LeftClick` Solo / 严格反转；
@@ -49,6 +49,7 @@ struct PanelStackTestApp {
     scope: UiStateScope,
     variant: PanelStackVariant,
     sizing_mode: SizingMode,
+    allow_reorder: bool,
 }
 
 #[derive(Copy, Clone)]
@@ -63,6 +64,7 @@ impl PanelStackTestApp {
             scope,
             variant: PanelStackVariant::Sidebar,
             sizing_mode: SizingMode::Hybrid,
+            allow_reorder: true,
         }
     }
 
@@ -73,6 +75,11 @@ impl PanelStackTestApp {
 
     fn with_variant(mut self, variant: PanelStackVariant) -> Self {
         self.variant = variant;
+        self
+    }
+
+    fn with_allow_reorder(mut self, allow_reorder: bool) -> Self {
+        self.allow_reorder = allow_reorder;
         self
     }
 }
@@ -127,6 +134,7 @@ impl Application for PanelStackTestApp {
         )
         .with_variant(self.variant)
         .with_density(PanelStackDensity::Balanced)
+        .with_allow_reorder(self.allow_reorder)
         .with_on_context_menu_items(|_ctx| {
             vec![MenuItem::action("Export Panel").with_id(MenuItemId::new(HOST_MENU_ITEM_ID))]
         })
@@ -635,7 +643,7 @@ fn drag_reorder_overlays_esc_cancel_and_three_isolation_boundaries() {
     let _ = rt.pointer_move(start);
     let _ = rt.pointer_down(start, PointerButton::Left);
     let _ = rt.pointer_move(drop_pos);
-    let _ = rt.frame(0.016);
+    let _ = rt.frame(0.25);
     let _ = rt.pointer_up(drop_pos, PointerButton::Left);
     let _ = rt.frame(0.016);
 
@@ -709,5 +717,164 @@ fn persistence_roundtrip_backward_compat_and_zero_dirty_hydration() {
         rt2.widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
             .is_some(),
         "beta should remain expanded after hydration"
+    );
+}
+
+#[test]
+fn keyboard_reorder_moves_panel_keeps_focus_and_updates_live_region() {
+    let mut rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.keyboard_reorder",
+        ))),
+        Vec2::new(320.0, 600.0),
+    );
+    rt.register_builtin_commands();
+    let _ = rt.frame(0.016);
+
+    let alpha_hdr_key = panel_stack_header_main_key(STACK_KEY, "alpha");
+    rt.focus_node(Some(alpha_hdr_key));
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.focus().focused().map(FocusId::raw),
+        Some(alpha_hdr_key),
+        "alpha header should hold focus before keyboard reorder"
+    );
+
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+
+    // Ctrl+Shift+Down (REORDER_MOVE_DOWN): alpha 0 -> 1，焦点始终锁定同一 panel_id 且 LiveRegion 更新。
+    let _ = rt.key(AppKey::Down, true, ctrl_shift);
+    let _ = rt.frame(0.016);
+    {
+        let store = rt.state_store();
+        let ps = store
+            .get::<PanelStackRuntimeState>(STACK_KEY)
+            .expect("panel stack runtime state");
+        assert_eq!(
+            ps.state.ordered_ids(&ps.items),
+            vec!["beta".to_owned(), "alpha".to_owned(), "gamma".to_owned()]
+        );
+        let msg = ps
+            .state
+            .live_announcement()
+            .expect("LiveRegion announcement must be populated after keyboard reorder");
+        assert!(
+            msg.contains("Alpha") && msg.contains('2') && msg.contains('3'),
+            "unexpected LiveRegion announcement: {msg}"
+        );
+    }
+    assert_eq!(
+        rt.focus().focused().map(FocusId::raw),
+        Some(alpha_hdr_key),
+        "focus must remain pinned to the moved panel's header_main_key"
+    );
+    assert!(rt.is_panel_stack_persistent_dirty());
+
+    // Ctrl+Shift+Up (REORDER_MOVE_UP): alpha 1 -> 0，焦点依旧跟随且 LiveRegion 更新。
+    let _ = rt.key(AppKey::Up, true, ctrl_shift);
+    let _ = rt.frame(0.016);
+    {
+        let store = rt.state_store();
+        let ps = store
+            .get::<PanelStackRuntimeState>(STACK_KEY)
+            .expect("panel stack runtime state");
+        assert_eq!(
+            ps.state.ordered_ids(&ps.items),
+            vec!["alpha".to_owned(), "beta".to_owned(), "gamma".to_owned()]
+        );
+        let msg = ps
+            .state
+            .live_announcement()
+            .expect("LiveRegion announcement must update on REORDER_MOVE_UP");
+        assert!(
+            msg.contains("Alpha") && msg.contains('1') && msg.contains('3'),
+            "unexpected LiveRegion announcement after move up: {msg}"
+        );
+    }
+    assert_eq!(
+        rt.focus().focused().map(FocusId::raw),
+        Some(alpha_hdr_key),
+        "focus must remain pinned to alpha header after moving back up"
+    );
+}
+
+#[test]
+fn non_draggable_pointer_up_outside_header_cancels_without_toggling() {
+    let mut rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.static_escape",
+        )))
+        .with_allow_reorder(false),
+        Vec2::new(320.0, 600.0),
+    );
+
+    let alpha_hdr = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("alpha header");
+    let start = rect_center(alpha_hdr);
+    let far_outside = Vec2::new(start.x, alpha_hdr.max().y + 220.0);
+
+    let _ = rt.pointer_move(start);
+    let _ = rt.pointer_down(start, PointerButton::Left);
+    let _ = rt.pointer_move(far_outside);
+    let _ = rt.frame(0.016);
+    let _ = rt.pointer_up(far_outside, PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+            .is_some(),
+        "releasing pointer far outside a non-draggable header must not toggle collapse"
+    );
+    assert!(
+        !rt.is_panel_stack_persistent_dirty(),
+        "cancelled press outside header must remain zero-dirty"
+    );
+}
+
+#[test]
+fn drag_beyond_last_panel_bounds_clamps_to_bottom_and_commits() {
+    let mut rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.clamp_bounds",
+        ))),
+        Vec2::new(320.0, 600.0),
+    );
+
+    let alpha_hdr = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("alpha header");
+    let gamma_item = rt
+        .widget_rect(panel_stack_item_key(STACK_KEY, "gamma"))
+        .expect("gamma item");
+    let start = rect_center(alpha_hdr);
+    let beyond_bottom = Vec2::new(start.x, gamma_item.max().y + 40.0);
+
+    let _ = rt.pointer_move(start);
+    let _ = rt.pointer_down(start, PointerButton::Left);
+    let _ = rt.pointer_move(beyond_bottom);
+    let _ = rt.frame(0.25);
+    assert!(
+        rt.overlays()
+            .stack()
+            .entries()
+            .iter()
+            .any(|e| e.node == panel_stack_insertion_line_key(STACK_KEY)),
+        "insertion line must remain visible when pointer is clamped below last panel"
+    );
+    let _ = rt.pointer_up(beyond_bottom, PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    let store = rt.state_store();
+    let ps = store
+        .get::<PanelStackRuntimeState>(STACK_KEY)
+        .expect("panel stack state");
+    assert_eq!(
+        ps.state.ordered_ids(&ps.items),
+        vec!["beta".to_owned(), "gamma".to_owned(), "alpha".to_owned()]
     );
 }

@@ -1,4 +1,4 @@
-//! Fluent 2 垂直可折叠、可排序面板栈核心状态机、标题栏原语与多语种右键菜单（ADR-0138）。
+//! Fluent 2 垂直可折叠、可排序面板栈核心状态机、标题栏原语与多语种右键菜单（ADR-0141）。
 //!
 //! 本模块提供 `PanelStack` 的双层架构底层（控件与状态层）：
 //! - 纯逻辑状态机 [`PanelStackState`]：复用 [`LinearOrderOverlay`]、[`reconcile_linear`]、
@@ -900,7 +900,39 @@ impl PanelStackState {
         }
     }
 
-    /// 在标题栏主热区 `pointer_down` 时登记候选点击/拖拽会话（绝不置脏标）。
+    /// 返回当前持有待决点击或待决拖拽按压会话的面板 ID（用于 `pointer_up` 越界取消校验）。
+    #[must_use]
+    pub fn pending_press_panel_id(&self) -> Option<&str> {
+        self.pending_static_click_panel
+            .as_deref()
+            .or_else(|| self.drag.source_id())
+    }
+
+    /// 在标题栏主热区 `pointer_down` 时以显式单调时间戳 `now_ms` 登记候选点击/拖拽会话（绝不置脏标）。
+    pub fn begin_header_press_at(
+        &mut self,
+        panel_id: &str,
+        pointer: Vec2,
+        modifiers: PointerModifiers,
+        allow_reorder: bool,
+        items: &[PanelStackItem],
+        now_ms: u64,
+    ) -> bool {
+        let Some(item) = items.iter().find(|it| it.id == panel_id) else {
+            return false;
+        };
+        self.pending_alt_click = modifiers.alt;
+        if allow_reorder && item.draggable {
+            self.pending_static_click_panel = None;
+            self.drag.begin_press_at(panel_id, pointer, now_ms);
+        } else {
+            self.drag.cancel();
+            self.pending_static_click_panel = Some(panel_id.to_owned());
+        }
+        true
+    }
+
+    /// 在标题栏主热区 `pointer_down` 时登记候选点击/拖拽会话（单元测试便捷封装，等价于 `now_ms = 0`）。
     pub fn begin_header_press(
         &mut self,
         panel_id: &str,
@@ -909,29 +941,20 @@ impl PanelStackState {
         allow_reorder: bool,
         items: &[PanelStackItem],
     ) -> bool {
-        let Some(item) = items.iter().find(|it| it.id == panel_id) else {
-            return false;
-        };
-        self.pending_alt_click = modifiers.alt;
-        if allow_reorder && item.draggable {
-            self.pending_static_click_panel = None;
-            self.drag.begin_press_at(panel_id, pointer, 0);
-        } else {
-            self.drag.cancel();
-            self.pending_static_click_panel = Some(panel_id.to_owned());
-        }
-        true
+        self.begin_header_press_at(panel_id, pointer, modifiers, allow_reorder, items, 0)
     }
 
-    /// 在指针移动时推进 `4.0dp` 拖拽阈值仲裁并按目标面板矩形中线（`50%`）计算 `Before/After` 投放点。
+    /// 在指针移动时以显式单调时间戳 `now_ms` 推进 `DragGuardSession` 阈值仲裁，并按目标面板矩形计算 `Before/After` 投放点。
     ///
-    /// 全程仅维护瞬态 Preview，绝不置脏标或递增 `revision`。
-    pub fn update_header_drag(
+    /// 当指针拖出首个面板上方或末个面板下方（含边缘自动滚动热区与底部空白区）时，
+    /// 自动钳制至首个非源面板的 `Before` 或末尾非源面板的 `After`。全程仅维护瞬态 Preview，绝不置脏标。
+    pub fn update_header_drag_at(
         &mut self,
         pointer: Vec2,
         panel_rects: &[(String, Rect)],
+        now_ms: u64,
     ) -> DragUpdate {
-        let update = self.drag.update_pointer_at(pointer, 250);
+        let update = self.drag.update_pointer_at(pointer, now_ms);
         if self.drag.is_dragging() {
             let source_id = self.drag.source_id().map(ToOwned::to_owned);
             let mut resolved_target = None;
@@ -953,17 +976,55 @@ impl PanelStackState {
                     break;
                 }
             }
+            if resolved_target.is_none() && !panel_rects.is_empty() {
+                if let Some((_, first_rect)) = panel_rects.first()
+                    && pointer.y < first_rect.origin.y
+                {
+                    if let Some((first_non_src, _)) = panel_rects
+                        .iter()
+                        .find(|(id, _)| source_id.as_deref() != Some(id.as_str()))
+                    {
+                        resolved_target = Some(crate::reorder::ReorderDropTarget::new(
+                            first_non_src.clone(),
+                            DropPlacement::Before,
+                        ));
+                    }
+                } else if let Some((_, last_rect)) = panel_rects.last()
+                    && pointer.y > last_rect.max().y
+                {
+                    if let Some((last_non_src, _)) = panel_rects
+                        .iter()
+                        .rev()
+                        .find(|(id, _)| source_id.as_deref() != Some(id.as_str()))
+                    {
+                        resolved_target = Some(crate::reorder::ReorderDropTarget::new(
+                            last_non_src.clone(),
+                            DropPlacement::After,
+                        ));
+                    }
+                }
+            }
             self.drag.set_drop_target(resolved_target);
         }
         update
     }
 
-    /// 在标题栏主热区 `pointer_up` 时结束会话：
-    /// - 未跨 `4.0dp` 阈值：执行常规切换或 `Alt + Left Click` Solo/严格反转；
-    /// - 已跨 `4.0dp` 阈值：仅执行拖拽投放排序，绝不触发 `Alt + Click`。
-    pub fn finish_header_pointer_up(
+    /// 在指针移动时推进拖拽阈值仲裁与投放点计算（单元测试便捷封装，等价于 `now_ms = 250`）。
+    pub fn update_header_drag(
+        &mut self,
+        pointer: Vec2,
+        panel_rects: &[(String, Rect)],
+    ) -> DragUpdate {
+        self.update_header_drag_at(pointer, panel_rects, 250)
+    }
+
+    /// 在标题栏主热区 `pointer_up` 时以显式单调时间戳 `now_ms` 结束会话：
+    /// - 未跨拖拽阈值：执行常规切换或 `Alt + Left Click` Solo/严格反转；
+    /// - 已跨拖拽阈值：经 `DragGuardSession` 校验后仅执行拖拽投放排序，绝不触发 `Alt + Click`。
+    pub fn finish_header_pointer_up_at(
         &mut self,
         items: &[PanelStackItem],
+        now_ms: u64,
     ) -> PanelStackPointerOutcome {
         let was_alt = self.pending_alt_click;
         self.pending_alt_click = false;
@@ -986,7 +1047,7 @@ impl PanelStackState {
             };
         }
 
-        match self.drag.finish_pointer_up_at(400) {
+        match self.drag.finish_pointer_up_at(now_ms) {
             DragFinish::None => PanelStackPointerOutcome::None,
             DragFinish::Click { item_id } => {
                 if was_alt {
@@ -1029,6 +1090,14 @@ impl PanelStackState {
                 }
             }
         }
+    }
+
+    /// 在标题栏主热区 `pointer_up` 时结束会话（单元测试便捷封装，等价于 `now_ms = 400`）。
+    pub fn finish_header_pointer_up(
+        &mut self,
+        items: &[PanelStackItem],
+    ) -> PanelStackPointerOutcome {
+        self.finish_header_pointer_up_at(items, 400)
     }
 
     /// 取消活跃拖拽或待决按下（如 `Esc`、窗口失焦或外部拖放抢占）：零脏标、不递增 `revision`。
@@ -1233,6 +1302,8 @@ pub struct PanelStackHeaderWidget {
     pub drag_handle_visibility: DragHandleVisibility,
     /// 是否在底部绘制 `1px Token::DIVIDER`（仅 `Sidebar` 变体生效，隐藏时透明以保持图元数恒定）。
     pub show_bottom_divider: bool,
+    /// 是否由标题栏自身绘制 `Card` 变体底色与外描边（独立展示默认 `true`；托管容器内嵌时置 `false` 由外层卡片统一承载）。
+    pub show_card_chrome: bool,
     /// 可选无障碍集合位置（1-based 序号与总数）。
     pub position_in_set: Option<(usize, usize)>,
     /// 基础绘制层序键。
@@ -1256,6 +1327,7 @@ impl PanelStackHeaderWidget {
             variant: PanelStackVariant::Sidebar,
             drag_handle_visibility: DragHandleVisibility::OnHover,
             show_bottom_divider: true,
+            show_card_chrome: true,
             position_in_set: None,
             z: 600,
         }
@@ -1333,6 +1405,13 @@ impl PanelStackHeaderWidget {
         self
     }
 
+    /// 设置是否由标题栏自身绘制 `Card` 变体底色与外描边（托管容器内嵌时应置 `false` 避免双层描边与分槽竖线）。
+    #[must_use]
+    pub const fn with_card_chrome(mut self, show: bool) -> Self {
+        self.show_card_chrome = show;
+        self
+    }
+
     /// 设置无障碍集合位置（1-based 序号与总数）。
     #[must_use]
     pub const fn with_position_in_set(mut self, position: usize, total: usize) -> Self {
@@ -1381,7 +1460,7 @@ impl PanelStackHeaderWidget {
     }
 }
 
-/// 使用预先排版的标题字形发射固定形状的面板标题栏原语（3 个基础图元 + 标题字形 + 统一图标指令）。
+/// 使用预先排版的标题字形发射固定形状的面板标题栏原语（2 个基础图元 + 标题字形 + 统一图标指令）。
 #[must_use]
 pub fn emit_panel_stack_header(
     node: u64,
@@ -1390,7 +1469,7 @@ pub fn emit_panel_stack_header(
     control: ControlState,
     title_glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(3 + title_glyphs.len());
+    let mut primitives = Vec::with_capacity(2 + title_glyphs.len());
     let mut payloads = Vec::with_capacity(title_glyphs.len());
     let mut icons: Vec<IconDrawCommand> = Vec::with_capacity(3);
 
@@ -1413,19 +1492,23 @@ pub fn emit_panel_stack_header(
         }
         PanelStackVariant::Card => {
             if disabled {
-                Token::CARD_BG
+                if desc.show_card_chrome {
+                    Token::CARD_BG
+                } else {
+                    Token::NONE
+                }
             } else if pressed {
                 Token::CARD_BG_PRESSED
             } else if hovered || control.selected {
                 Token::CARD_BG_HOVER
-            } else {
+            } else if desc.show_card_chrome {
                 Token::CARD_BG
+            } else {
+                Token::NONE
             }
         }
     };
-    primitives.push(surface(rect, PANEL_STACK_CORNER_RADIUS, bg_token, desc.z));
-
-    // 2. 卡片描边 / 选中强调边框（Sidebar 静息时透明以保持 24 态图元数恒定）。
+    // 1. 单图元背景 + 描边（Sidebar 或托管内嵌 Card 静息时透明以保持 24 态图元数恒定且消除同位双图元暗缝）。
     let border_token = match desc.variant {
         PanelStackVariant::Sidebar => {
             if desc.dragging && !disabled {
@@ -1437,6 +1520,8 @@ pub fn emit_panel_stack_header(
         PanelStackVariant::Card => {
             if desc.dragging && !disabled {
                 Token::ACCENT
+            } else if !desc.show_card_chrome {
+                Token::NONE
             } else if hovered || pressed {
                 Token::CARD_BORDER_HOVER
             } else {
@@ -1447,7 +1532,7 @@ pub fn emit_panel_stack_header(
     primitives.push(outlined(
         rect,
         PANEL_STACK_CORNER_RADIUS,
-        Token::NONE,
+        bg_token,
         border_token,
         1.0,
         0.0,
@@ -1651,7 +1736,9 @@ impl UiWidget for PanelStackHeaderWidget {
         } else {
             PANEL_STACK_ICON_SIZE + 6.0
         };
-        let grip_w = if self.can_reorder() {
+        let grip_w = if self.can_reorder()
+            && self.drag_handle_visibility != DragHandleVisibility::Hidden
+        {
             PANEL_STACK_DRAG_HANDLE_SIZE + 6.0
         } else {
             0.0
@@ -1667,7 +1754,7 @@ impl UiWidget for PanelStackHeaderWidget {
     fn reduce(
         &self,
         state: &mut Self::State,
-        _rect: Rect,
+        rect: Rect,
         event: &WidgetInputEvent,
         ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
@@ -1684,11 +1771,11 @@ impl UiWidget for PanelStackHeaderWidget {
                 }
                 _ => WidgetReduceOutcome::ignored(),
             },
-            WidgetInputEvent::PointerUp { button, .. } => {
+            WidgetInputEvent::PointerUp { pos, button } => {
                 if *button == PointerButton::Left && state.pressed_origin.take().is_some() {
                     let alt = state.pressed_alt;
                     state.pressed_alt = false;
-                    if !self.collapsible {
+                    if !rect.contains_point(*pos) || !self.collapsible {
                         return WidgetReduceOutcome::consumed();
                     }
                     state.pending_action = Some(if alt {
@@ -1703,11 +1790,14 @@ impl UiWidget for PanelStackHeaderWidget {
                 WidgetReduceOutcome::ignored()
             }
             WidgetInputEvent::Command { id, phase } => {
-                if *phase != TriggerPhase::Press {
+                if !matches!(*phase, TriggerPhase::Press | TriggerPhase::PressRepeat) {
                     return WidgetReduceOutcome::ignored();
                 }
                 match id.as_str() {
                     builtin_commands::NAV_CONFIRM => {
+                        if *phase != TriggerPhase::Press {
+                            return WidgetReduceOutcome::ignored();
+                        }
                         if !self.collapsible {
                             return WidgetReduceOutcome::consumed();
                         }
@@ -1719,6 +1809,9 @@ impl UiWidget for PanelStackHeaderWidget {
                         WidgetReduceOutcome::with_intent(WidgetIntent::Expanded(!self.expanded))
                     }
                     builtin_commands::NAV_CANCEL => {
+                        if *phase != TriggerPhase::Press {
+                            return WidgetReduceOutcome::ignored();
+                        }
                         state.pressed_origin = None;
                         state.pressed_alt = false;
                         state.pending_action = Some(PanelStackHeaderAction::CancelDrag);
@@ -1813,8 +1906,15 @@ impl UiWidget for PanelStackHeaderWidget {
         } else {
             PANEL_STACK_ICON_SIZE + 6.0
         };
+        let grip_w = if self.can_reorder()
+            && self.drag_handle_visibility != DragHandleVisibility::Hidden
+        {
+            PANEL_STACK_DRAG_HANDLE_SIZE + 6.0
+        } else {
+            0.0
+        };
         let text_left = rect.origin.x + pad_x + PANEL_STACK_CHEVRON_SIZE + 6.0 + icon_offset;
-        let text_right = (rect.max().x - pad_x - PANEL_STACK_DRAG_HANDLE_SIZE - 6.0).max(text_left);
+        let text_right = (rect.max().x - pad_x - grip_w).max(text_left);
         let text_rect = Rect::new(
             text_left,
             rect.origin.y,
@@ -2083,5 +2183,111 @@ mod tests {
             h_state.take_action(),
             Some(PanelStackHeaderAction::OpenContextMenu(Vec2::new(20.0, 12.0)))
         );
+    }
+
+    #[test]
+    fn drag_clamps_above_first_and_below_last_panel_bounds() {
+        let items = sample_items();
+        let mut state = PanelStackState::new();
+        let rects = vec![
+            ("outline".to_owned(), Rect::new(0.0, 40.0, 240.0, 80.0)),
+            ("properties".to_owned(), Rect::new(0.0, 120.0, 240.0, 80.0)),
+            ("layers".to_owned(), Rect::new(0.0, 200.0, 240.0, 80.0)),
+        ];
+
+        // 拖出末尾面板下方（如底部 24dp 自动滚动热区或空白区）-> 钳制至末尾非源面板 After。
+        assert!(state.begin_header_press_at(
+            "outline",
+            Vec2::new(10.0, 50.0),
+            PointerModifiers::default(),
+            true,
+            &items,
+            100,
+        ));
+        let _ = state.update_header_drag_at(Vec2::new(10.0, 360.0), &rects, 150);
+        let drop_bottom = state
+            .drag
+            .drop_target()
+            .expect("pointer below last panel should clamp to last panel After");
+        assert_eq!(drop_bottom.target_id, "layers");
+        assert_eq!(drop_bottom.placement, DropPlacement::After);
+        assert_eq!(
+            state.finish_header_pointer_up_at(&items, 420),
+            PanelStackPointerOutcome::Dropped {
+                source_id: "outline".to_owned(),
+                reordered: true,
+            }
+        );
+        assert_eq!(
+            state.ordered_ids(&items),
+            vec!["properties", "layers", "outline"]
+        );
+
+        // 拖出首个面板上方 -> 钳制至首个非源面板 Before。
+        let rects_after = vec![
+            ("properties".to_owned(), Rect::new(0.0, 40.0, 240.0, 80.0)),
+            ("layers".to_owned(), Rect::new(0.0, 120.0, 240.0, 80.0)),
+            ("outline".to_owned(), Rect::new(0.0, 200.0, 240.0, 80.0)),
+        ];
+        assert!(state.begin_header_press_at(
+            "outline",
+            Vec2::new(10.0, 210.0),
+            PointerModifiers::default(),
+            true,
+            &items,
+            500,
+        ));
+        let _ = state.update_header_drag_at(Vec2::new(10.0, 5.0), &rects_after, 550);
+        let drop_top = state
+            .drag
+            .drop_target()
+            .expect("pointer above first panel should clamp to first panel Before");
+        assert_eq!(drop_top.target_id, "properties");
+        assert_eq!(drop_top.placement, DropPlacement::Before);
+        assert_eq!(
+            state.finish_header_pointer_up_at(&items, 820),
+            PanelStackPointerOutcome::Dropped {
+                source_id: "outline".to_owned(),
+                reordered: true,
+            }
+        );
+        assert_eq!(
+            state.ordered_ids(&items),
+            vec!["outline", "properties", "layers"]
+        );
+    }
+
+    #[test]
+    fn drag_guard_real_timestamps_reject_sub_intent_jitter_and_commit_after_dwell() {
+        let items = sample_items();
+        let mut state = PanelStackState::new();
+        let rects = vec![
+            ("outline".to_owned(), Rect::new(0.0, 0.0, 240.0, 80.0)),
+            ("properties".to_owned(), Rect::new(0.0, 80.0, 240.0, 80.0)),
+            ("layers".to_owned(), Rect::new(0.0, 160.0, 240.0, 80.0)),
+        ];
+
+        // 瞬时抖动（仅经过 10ms，远低于 reorder_min_intent_ms）松手不得提交重排。
+        assert!(state.begin_header_press_at(
+            "outline",
+            Vec2::new(10.0, 10.0),
+            PointerModifiers::default(),
+            true,
+            &items,
+            1_000,
+        ));
+        let _ = state.update_header_drag_at(Vec2::new(10.0, 220.0), &rects, 1_005);
+        assert_eq!(
+            state.finish_header_pointer_up_at(&items, 1_010),
+            PanelStackPointerOutcome::Dropped {
+                source_id: "outline".to_owned(),
+                reordered: false,
+            }
+        );
+        assert_eq!(
+            state.ordered_ids(&items),
+            vec!["outline", "properties", "layers"]
+        );
+        assert!(!state.is_dirty());
     }
 }
