@@ -773,6 +773,10 @@ L4 真机交互式桌面下由非管理员（Medium IL）与管理员（High IL�
 应用在全部可见窗口隐藏或关闭后，凭借存活的托管系统托盘保持进程运行并自动进入零帧率渲染休眠、直至托盘交互唤醒恢复的生命周期模式。
 *避免使用*：把窗口移出屏幕假装隐藏、无可见窗时继续空转渲染
 
+**单窗关闭与进程级退出正交契约（Single-Window Close vs. Process-Wide App Exit）**：
+`WindowCommand::RequestClose`、`WindowCommand::Close` 与 `WindowCommand::CloseWindow(id)` 严格限定为单窗级语义（服从或跳过当前窗 `WindowClosePolicy`，存在其他标准窗时不终止进程）；进程级退出统一通过 `WindowCommand::ExitApp`（`AppContext::exit_app()` / `AppRuntime::exit_app()`）表达，无条件跳过所有窗口的 `WindowClosePolicy` 与 `HideToTray`，并在销毁渲染资源与运行时之前按“非主窗先、主窗最后”对全部存活窗口各触发恰好一次不可拦截同步钩子 `Application::on_app_exit`（幂等防重入且排空忽略钩子内新推入的 `WindowCommand`）。
+*避免使用*：在多窗口宿主中复用单窗 `WindowCommand::Close` 实现托盘退出或更新重启、手拼遍历 `CloseWindow` 胶水模拟进程退出
+
 **托盘激活降级（Tray Activation Degradation）**：
 当目标桌面环境不支持将托盘左键单击与右键菜单分离（或不支持双击）时，将点击交互诚实降级为展开原生菜单而非伪造合成事件的跨平台语义契约。
 *避免使用*：用定时器在 Linux/macOS 上强行模拟托盘双击、为兼容受限桌面砍掉所有平台的左键直切窗口

@@ -1966,7 +1966,11 @@ pub enum BridgeHostAction {
         /// 已脱敏的 TOML 文本内容。
         suggested_toml: String,
     },
-    /// 已成功拉起外部更新器，宿主应立即优雅退出主进程。
+    /// 已成功拉起外部更新器，宿主应立即优雅退出整个主进程。
+    ///
+    /// 多窗口宿主应调用 `AppContext::exit_app()`（发出 `WindowCommand::ExitApp`）而非单窗
+    /// `WindowCommand::Close`，确保关闭全部标准窗/浮窗并注销托管系统托盘，避免外部更新器
+    /// 等待主进程 PID 退出时超时卡死。
     RequestAppExitAfterHandoff(ExternalUpdaterLaunchPlan),
 }
 

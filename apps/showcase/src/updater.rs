@@ -191,6 +191,12 @@ impl ShowcaseUpdater {
     ) -> BridgeEventOutcome {
         let outcome = self.bridge.handle_event(event, store, view_state);
         if matches!(
+            outcome,
+            BridgeEventOutcome::HostAction(BridgeHostAction::RequestAppExitAfterHandoff(_))
+        ) {
+            let _ = self.exit_handoff_dispatched.swap(true, Ordering::AcqRel);
+        }
+        if matches!(
             event,
             SettingsEvent::UpdateCheckRequested
                 | SettingsEvent::UpdateDownloadRequested

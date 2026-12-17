@@ -34,3 +34,8 @@
 | `MultiWindowHostPool` | `unbound_platform::overlay_host::MultiWindowHostPool<C>`（宿主侧窗口池） |
 
 跨窗拖拽/撕出仍走 `MultiWindowCommand` 与 `CrossWindowDrop`；遮挡与降频由每窗 `pacer` 独立判定。
+
+## 演进补充（2026-12-17）：进程级退出原语与退出前每窗同步清理钩子
+
+- 明确“单窗关闭”与“进程级退出”的严格正交边界：`WindowCommand::RequestClose` / `Close` / `CloseWindow(id)` 保持纯单窗语义（仅当最后一个 `WindowRole::Standard` 窗口关闭时级联退出）；新增 `WindowCommand::ExitApp` 及 `AppContext::exit_app()` / `AppRuntime::exit_app()` 表达进程级无条件退出，跳过全部窗口的 `WindowClosePolicy` 与 `HideToTray`。
+- 新增 `Application::on_app_exit(&mut self, state, ctx)` 不可拦截同步清理钩子：无论经由 `ExitApp` 还是自然关闭最后标准窗触发进程退出，协调器与单窗运行器均在销毁渲染资源与 `drop` 运行时之前，按“非主窗先、主窗最后”对全部仍存活窗口各触发恰好一次（幂等防重入，钩子内新推入的 `WindowCommand` 排空忽略）。Live 路径返回 `Flow::Exit` 交由原生平台后端与协调器 `Drop` 零残留销毁全窗与托盘；Headless 路径即时清空窗口注册表。

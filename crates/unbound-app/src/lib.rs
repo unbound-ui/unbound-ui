@@ -4761,6 +4761,11 @@ impl AppContext {
             .push(WindowCommand::CloseWindow(id));
     }
 
+    /// 请求应用框架无条件关闭全部窗口并有序退出整个进程（跳过所有窗口的 [`WindowClosePolicy`] 与 `HideToTray`）。
+    pub fn exit_app(&mut self) {
+        self.pending_window_commands.push(WindowCommand::ExitApp);
+    }
+
     /// 注册自定义 RGBA8 位图光标并返回句柄；输入尺寸或缓冲无效时返回占位句柄 `CustomCursorId(0)`（呈现时安全降级为默认光标）。
     #[must_use]
     pub fn register_custom_cursor(
@@ -17708,6 +17713,14 @@ pub trait Application {
     ///
     /// 与 [`Self::snapshot_state`] 配对。默认什么都不做。
     fn restore_state(&mut self, _state: &mut Self::State, _snapshot: &dyn Any) {}
+
+    /// 进程退出前的不可拦截同步清理钩子。
+    ///
+    /// 无论进程经由 [`WindowCommand::ExitApp`] 还是自然关闭最后一个标准窗口触发退出，
+    /// 框架均在销毁渲染资源与 `drop` 运行时之前，按“非主窗先、主窗最后”对全部仍存活窗口
+    /// 各触发恰好一次本钩子（幂等防重入）；钩子执行期间新推入的任何 [`WindowCommand`]
+    /// 一律排空忽略，防止退出阶段再开窗或触发嵌套关窗。默认空实现。
+    fn on_app_exit(&mut self, _state: &mut Self::State, _ctx: &mut AppContext) {}
 }
 
 /// 声明式窗口关闭策略：控制原生关闭请求（点击关闭按钮或系统 `CloseRequested`）时的生命周期决策。
@@ -18236,6 +18249,9 @@ pub enum WindowCommand {
     RequestClose,
     /// 已裁决的强制硬关窗命令（跳过 [`WindowClosePolicy`] 策略仲裁，直接关闭当前窗口）。
     Close,
+    /// 进程级强制退出命令：无条件跳过所有窗口的 [`WindowClosePolicy`] 与 `HideToTray`，
+    /// 按“非主窗先、主窗最后”对全部存活窗口各触发恰好一次 [`Application::on_app_exit`] 后有序退出整个进程。
+    ExitApp,
     /// 在指定逻辑坐标处弹出系统原生窗口菜单（Win32 系统菜单，供标题栏空白区右键使用）。
     ShowSystemMenu {
         /// 客户区逻辑像素坐标；`None` 时由平台回落至当前光标位置。
@@ -19329,6 +19345,8 @@ pub struct AppRuntime<A: Application> {
     title_bar_slot_shields: FxHashSet<u64>,
     /// 冒泡终点兜底产出的待执行窗口命令队列。
     window_commands: Vec<WindowCommand>,
+    /// 进程退出前同步清理钩子 [`Application::on_app_exit`] 是否已触发（幂等防重入）。
+    app_exit_invoked: bool,
     /// 上一帧生效的总缩放比（`os_scale * ui_scale`），用于检测 `reduce` 内缩放变更并同帧重排。
     last_effective_scale: f32,
     /// 已同步到文本引擎的东亚字体族（用于检测界面语言切换）。
@@ -19716,6 +19734,7 @@ impl<A: Application> AppRuntime<A> {
             title_bar_binding_seq: 0,
             title_bar_slot_shields: FxHashSet::default(),
             window_commands: Vec::new(),
+            app_exit_invoked: false,
             last_effective_scale: 1.0,
             applied_cjk_family: None,
             applied_ui_font_family: None,
@@ -31164,6 +31183,25 @@ impl<A: Application> AppRuntime<A> {
     /// 请求多窗口协调器关闭指定标识的窗口。
     pub fn close_window(&mut self, id: unbound_platform::WindowId) {
         self.window_commands.push(WindowCommand::CloseWindow(id));
+    }
+
+    /// 请求应用框架无条件关闭全部窗口并有序退出整个进程（跳过所有窗口的 [`WindowClosePolicy`] 与 `HideToTray`）。
+    pub fn exit_app(&mut self) {
+        self.window_commands.push(WindowCommand::ExitApp);
+    }
+
+    /// 向应用触发一次性进程退出前同步清理钩子 [`Application::on_app_exit`]（幂等防重入）。
+    ///
+    /// 首次调用时先置位幂等标志，随后执行 `self.app.on_app_exit(&mut self.state, &mut self.ctx)`，
+    /// 并在钩子返回后排空并忽略期间新推入的任何 [`WindowCommand`]；重复调用为空操作。
+    pub fn invoke_on_app_exit(&mut self) {
+        if self.app_exit_invoked {
+            return;
+        }
+        self.app_exit_invoked = true;
+        self.app.on_app_exit(&mut self.state, &mut self.ctx);
+        self.ctx.pending_window_commands.clear();
+        self.window_commands.clear();
     }
 
     /// 请求多窗口协调器按给定配置与可选定位策略打开幽灵窗或悬浮浮岛。

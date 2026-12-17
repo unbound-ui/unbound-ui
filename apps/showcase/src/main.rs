@@ -333,7 +333,7 @@ impl Showcase {
                     window.activate_foreground();
                     state.pacer.request_immediate(Instant::now());
                 }
-                RuntimeWindowCommand::Close => {
+                RuntimeWindowCommand::Close | RuntimeWindowCommand::ExitApp => {
                     return Flow::Exit;
                 }
                 _ => {}

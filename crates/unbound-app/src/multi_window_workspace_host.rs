@@ -755,6 +755,9 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
                 WindowCommand::CloseWindow(target) => {
                     let _ = coordinator.schedule_deferred_window_close(target);
                 }
+                WindowCommand::ExitApp => {
+                    coordinator.request_app_exit();
+                }
                 WindowCommand::SetTargetOuterPosition { target, x, y } => {
                     let _ = coordinator.set_target_window_outer_position(target, x, y);
                 }

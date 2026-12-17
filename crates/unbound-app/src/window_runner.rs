@@ -1508,7 +1508,7 @@ impl<A: Application> WindowedRunner<A> {
                         }
                     }
                 }
-                crate::WindowCommand::Close => {
+                crate::WindowCommand::Close | crate::WindowCommand::ExitApp => {
                     self.destroy_vulkan();
                     return (Flow::Exit, explicit_visible, true);
                 }
@@ -2008,6 +2008,7 @@ impl<A: Application> WindowedRunner<A> {
                             handled_close_or_hide = true;
                         }
                         crate::CloseAction::Exit => {
+                            self.runtime.invoke_on_app_exit();
                             return (true, explicit_visible, true);
                         }
                         crate::CloseAction::DispatchToApp => {
@@ -2021,20 +2022,24 @@ impl<A: Application> WindowedRunner<A> {
                                 handled_close_or_hide = true;
                             }
                             if nested_exit {
+                                self.runtime.invoke_on_app_exit();
                                 return (true, explicit_visible, true);
                             }
                             if policy == crate::WindowClosePolicy::ExitOnLastWindow
                                 && outcome.propagation != crate::Propagation::Stop
                                 && !nested_handled_close_or_hide
                             {
+                                self.runtime.invoke_on_app_exit();
                                 return (true, explicit_visible, true);
                             }
                         }
                     }
                 }
                 crate::WindowCommand::Close
+                | crate::WindowCommand::ExitApp
                 | crate::WindowCommand::CloseWindow(_)
                 | crate::WindowCommand::CloseFloatingWindow(_) => {
+                    self.runtime.invoke_on_app_exit();
                     return (true, explicit_visible, true);
                 }
                 crate::WindowCommand::SetVisible(visible) => {
@@ -2100,22 +2105,32 @@ impl<A: Application> WindowedRunner<A> {
                 self.was_suspended = true;
                 false
             }
-            crate::CloseAction::Exit => true,
+            crate::CloseAction::Exit => {
+                self.runtime.invoke_on_app_exit();
+                true
+            }
             crate::CloseAction::DispatchToApp => {
                 let outcome = self.runtime.request_close_outcome();
                 let (should_exit, _, handled_close_or_hide) =
                     self.drain_runtime_commands_headless_inner(state, false);
                 if should_exit {
+                    self.runtime.invoke_on_app_exit();
                     return true;
                 }
                 if policy == crate::WindowClosePolicy::ExitOnLastWindow
                     && outcome.propagation != crate::Propagation::Stop
                     && !handled_close_or_hide
                 {
+                    self.runtime.invoke_on_app_exit();
                     return true;
                 }
-                self.residency
-                    .should_exit_zombie(self.runtime.has_live_tray())
+                let zombie_exit = self
+                    .residency
+                    .should_exit_zombie(self.runtime.has_live_tray());
+                if zombie_exit {
+                    self.runtime.invoke_on_app_exit();
+                }
+                zombie_exit
             }
         }
     }
@@ -2147,8 +2162,13 @@ impl<A: Application> WindowedRunner<A> {
             self.runtime.invalidate();
         }
 
-        self.residency
-            .should_exit_zombie(self.runtime.has_live_tray())
+        let zombie_exit = self
+            .residency
+            .should_exit_zombie(self.runtime.has_live_tray());
+        if zombie_exit {
+            self.runtime.invoke_on_app_exit();
+        }
+        zombie_exit
     }
 
     /// 无头推进一次自定义托盘菜单请求排空与认领仲裁（供 L2 集成测试使用）。
@@ -2275,6 +2295,7 @@ impl<A: Application> WindowedRunner<A> {
     }
 
     fn destroy_vulkan(&mut self) {
+        self.runtime.invoke_on_app_exit();
         self.devtools_window_pending = false;
         if let Some(mut devtools_surface) = self.devtools_window.take() {
             devtools_surface.wait_all_in_flight_and_unbind_preview();
