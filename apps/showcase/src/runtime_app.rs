@@ -278,6 +278,10 @@ impl Application for GalleryApp {
         ctx: &mut AppContext,
     ) -> EventOutcome {
         self.set_effective_scale(ctx.effective_scale());
+        self.state
+            .list_transitions
+            .borrow_mut()
+            .set_motion_policy(ctx.motion_policy);
         self.shift_held = ctx.modifiers.shift;
         let prev_revision = self.state.revision;
         let mut is_tick_event = false;

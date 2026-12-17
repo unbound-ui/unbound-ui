@@ -675,6 +675,10 @@ impl GalleryApp {
     /// 更新外壳顶层导航与内容切换宿主消费的全局 [`MotionPolicy`]（减弱动效立即瞬切）。
     pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
         self.content_motion_policy = policy;
+        self.state
+            .list_transitions
+            .borrow_mut()
+            .set_motion_policy(policy);
         let nav_desc = build_navigation_view_desc(
             &self.state,
             self.layout.viewport,

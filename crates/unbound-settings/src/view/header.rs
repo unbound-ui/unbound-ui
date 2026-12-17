@@ -4,13 +4,15 @@ use unbound_abi::{Align, Dim, Edges, Justify, NodeFlags, RawNodeDesc};
 use unbound_app::i18n::Locale;
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_app::{
-    ContentPageSpec, ContentTransitionHostDesc, ViewBuilder, mix_key, win11_breadcrumb_segment_key,
+    ContentPageSpec, ContentTransitionHostDesc, LayoutTransitionConfig, ListConfig, ViewBuilder,
+    mix_key, win11_breadcrumb_segment_key,
 };
 use unbound_icons::FluentIcon;
 use unbound_input::ScopeId;
 use unbound_math::Rect;
 use unbound_settings_core::{SettingSurface, SettingsStore};
 use unbound_theme::typography;
+use unbound_widgets::layout_transition::stable_layout_item_key_pair;
 use unbound_widgets::{
     BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, NavigationViewPaneDisplayMode,
 };
@@ -593,29 +595,47 @@ fn render_full_page_search_results(
                                             encode_action_key(KIND_SEARCH_HIT, idx as u32);
                                         ui.bind_action(hit_key, search_hit_event(hit));
                                     }
-                                    ui.settings_card_group(
+                                    let indexed_hits: Vec<(usize, &SettingsSearchHit)> =
+                                        hits.iter().enumerate().collect();
+                                    ui.list_with_config(
                                         mix_key(root_key, 0x5ea2_c030),
-                                        |group| {
-                                            for (idx, hit) in hits.iter().enumerate() {
-                                                let hit_key =
-                                                    encode_action_key(KIND_SEARCH_HIT, idx as u32);
-                                                let subtitle = if hit.description.trim().is_empty()
-                                                {
-                                                    hit.module_title.clone()
-                                                } else {
-                                                    format!(
-                                                        "{} · {}",
-                                                        hit.module_title, hit.description
-                                                    )
-                                                };
-                                                group.drill_in_card(
-                                                    hit_key,
-                                                    SettingsIconSlot::fluent(FluentIcon::Search),
-                                                    hit.title.clone(),
-                                                    subtitle,
-                                                    |_, _| {},
-                                                );
-                                            }
+                                        &indexed_hits,
+                                        ListConfig::vertical(
+                                            typography::geometry::SETTINGS_CARD_STACK_GAP,
+                                        ),
+                                        LayoutTransitionConfig::default(),
+                                        |(_, hit)| {
+                                            stable_layout_item_key_pair(
+                                                "settings.search_hit",
+                                                hit.module_id.id_str(),
+                                                &hit.item_id,
+                                            )
+                                        },
+                                        |item_ui, (idx, hit)| {
+                                            let hit_key =
+                                                encode_action_key(KIND_SEARCH_HIT, *idx as u32);
+                                            let subtitle = if hit.description.trim().is_empty() {
+                                                hit.module_title.clone()
+                                            } else {
+                                                format!(
+                                                    "{} · {}",
+                                                    hit.module_title, hit.description
+                                                )
+                                            };
+                                            item_ui.settings_card_group(
+                                                mix_key(hit_key, 0x5ea2_0001),
+                                                |group| {
+                                                    group.drill_in_card(
+                                                        hit_key,
+                                                        SettingsIconSlot::fluent(
+                                                            FluentIcon::Search,
+                                                        ),
+                                                        hit.title.clone(),
+                                                        subtitle,
+                                                        |_, _| {},
+                                                    );
+                                                },
+                                            );
                                         },
                                     );
                                 });

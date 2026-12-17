@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 unbound-widgets = { workspace = true, default-features = false }
+unbound-anim.workspace = true
 unbound-math.workspace = true
 unbound-theme.workspace = true
 unbound-text.workspace = true

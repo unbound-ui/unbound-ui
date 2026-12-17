@@ -5,6 +5,7 @@
 
 use std::cmp::Ordering;
 
+use unbound_anim::{LayoutItemSnapshot, LayoutTransitionAxis};
 use unbound_gpu::data::{ExternalTextureFilter, GpuPrimitiveInstance};
 use unbound_gpu::device::VramBudgetAvailability;
 use unbound_gpu::{
@@ -17,6 +18,11 @@ use unbound_input::{
     RovingOrientation, RovingPolicy, TabNavigationMode,
 };
 use unbound_math::{Rect, Vec2};
+use unbound_widgets::layout_transition::{
+    ReorderSuppressionSignal, WidgetLayoutTransitionSnapshot, to_container_local_rect,
+};
+
+use super::list_transitions::{apply_flip_rect_offset, vram_row_stable_key};
 use unbound_text::search::{SearchField, SearchMatcher};
 use unbound_theme::Token;
 
@@ -568,7 +574,7 @@ fn format_resource_props_text(res: &VramResourceSummary, strings: &DevToolsStrin
     )
 }
 
-const fn vram_category_stable_key(cat: VramCategory) -> &'static str {
+pub(crate) const fn vram_category_stable_key(cat: VramCategory) -> &'static str {
     match cat {
         VramCategory::GlyphAtlas => "GlyphAtlas",
         VramCategory::ImageAtlas => "ImageAtlas",
@@ -737,7 +743,7 @@ pub(super) fn compute_vram_panel_layout(
 
 /// 树/列表可见行模型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(super) enum VramVisibleRow {
+pub(crate) enum VramVisibleRow {
     Category {
         category: VramCategory,
         total_bytes: u64,
@@ -2318,6 +2324,77 @@ fn emit_vram_controls_bar(
 
     emitter.focus_payload.end_scope();
     (cat_btn_rect, sort_btn_rect)
+}
+
+/// 构建 VRAM 列表视图（过滤与排序）的 ADR-0129 FLIP 布局快照（使用 `resource.id` 作为稳定业务键）。
+pub(crate) fn build_vram_list_layout_snapshot(
+    rect: Rect,
+    snapshot: &super::DevToolsSnapshot,
+    state: &DevToolsState,
+) -> Option<(u64, WidgetLayoutTransitionSnapshot)> {
+    if rect.size.x <= 4.0 || rect.size.y <= 4.0 || state.vram.view_mode != VramViewMode::List {
+        return None;
+    }
+    let inv = snapshot.vram_inventory.as_ref()?;
+    let header_h = VRAM_LIST_HEADER_HEIGHT.min(rect.size.y);
+    let list_viewport = Rect::new(
+        rect.origin.x,
+        rect.origin.y + header_h,
+        rect.size.x,
+        (rect.size.y - header_h).max(0.0),
+    );
+    let strings = DevToolsStrings::for_locale(state.locale);
+    let ctx = VramRowsContext {
+        snapshot: inv,
+        sub_items_map: &snapshot.vram_sub_items,
+    };
+    let rows = build_visible_rows_with_subs(&ctx, state, strings);
+    let scroll_y = state.vram.list_scroll.offset().y.max(0.0);
+    let scroll_offset = Vec2::new(0.0, scroll_y);
+    let start_idx =
+        ((scroll_y / VRAM_ROW_HEIGHT).floor() as usize).saturating_sub(VRAM_VIRTUAL_OVERSCAN);
+    let visible_count =
+        (list_viewport.size.y / VRAM_ROW_HEIGHT).ceil() as usize + VRAM_VIRTUAL_OVERSCAN * 2 + 2;
+    let end_idx = (start_idx + visible_count).min(rows.len());
+
+    let mut items = Vec::with_capacity(end_idx.saturating_sub(start_idx));
+    for (vis_idx, row) in rows.iter().enumerate().take(end_idx).skip(start_idx) {
+        let row_y = list_viewport.origin.y + (vis_idx as f32) * VRAM_ROW_HEIGHT - scroll_y;
+        let layout_row_rect = Rect::new(
+            list_viewport.origin.x,
+            row_y,
+            list_viewport.size.x,
+            VRAM_ROW_HEIGHT,
+        );
+        if layout_row_rect.max().y < list_viewport.origin.y
+            || layout_row_rect.origin.y > list_viewport.max().y
+        {
+            continue;
+        }
+        let row_rect = apply_flip_rect_offset(
+            layout_row_rect,
+            state
+                .list_transitions
+                .vram_list
+                .item_transform(vram_row_stable_key(row, inv)),
+        );
+        items.push(LayoutItemSnapshot::new(
+            vram_row_stable_key(row, inv),
+            to_container_local_rect(row_rect, list_viewport.origin, scroll_offset),
+            true,
+        ));
+    }
+
+    Some((
+        state.vram.view_mode as u64,
+        WidgetLayoutTransitionSnapshot {
+            viewport_rect: list_viewport,
+            scroll_offset,
+            axis: LayoutTransitionAxis::Vertical,
+            items,
+            suppression: ReorderSuppressionSignal::none(),
+        },
+    ))
 }
 
 #[expect(clippy::too_many_arguments)]

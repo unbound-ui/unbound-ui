@@ -669,6 +669,9 @@ impl DevToolsState {
             }
             DevToolsPanel::Console | DevToolsPanel::Performance => {}
         }
+        let dt_secs = self.list_transitions.pending_dt_secs;
+        let policy = self.list_transitions.motion_policy;
+        let _ = self.step_layout_transitions(snapshot, dt_secs, policy);
     }
 
     /// 同步 Elements 树至 `self.elements_tree`，可选传入当前帧视口以消费 `pending_reveal`。

@@ -10,12 +10,17 @@
 
 use std::sync::Arc;
 
+use super::list_transitions::{apply_flip_rect_offset, console_row_stable_key};
+use unbound_anim::{LayoutItemSnapshot, LayoutTransitionAxis};
 use unbound_icons::FluentIcon;
 use unbound_input::{CursorKind, DEBUG_LAYER, HitRegion};
-use unbound_math::Rect;
+use unbound_math::{Rect, Vec2};
 use unbound_text::SpanColor;
 use unbound_text::ansi::AnsiSpan;
 use unbound_theme::Token;
+use unbound_widgets::layout_transition::{
+    ReorderSuppressionSignal, WidgetLayoutTransitionSnapshot, to_container_local_rect,
+};
 
 use unbound_widgets::button::{ButtonTokens, ButtonVariant};
 use unbound_widgets::ergonomics::{AlignX, AlignY};
@@ -512,6 +517,127 @@ pub(super) fn emit_console_sub_toolbar(
     }
 }
 
+/// 构建 Console 过滤日志视口的 ADR-0129 FLIP 布局快照（使用单调 `entry.seq` 作为稳定业务键）。
+pub(crate) fn build_console_layout_snapshot(
+    panel_rect: Rect,
+    snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
+) -> Option<WidgetLayoutTransitionSnapshot> {
+    if panel_rect.size.x <= 2.0 || panel_rect.size.y <= 2.0 {
+        return None;
+    }
+    let header_h = 26.0_f32.min(panel_rect.size.y);
+    let sub_h =
+        console_sub_toolbar_height(panel_rect.size.x).min((panel_rect.size.y - header_h).max(0.0));
+    let viewport_rect = Rect::new(
+        panel_rect.origin.x,
+        panel_rect.origin.y + header_h + sub_h,
+        panel_rect.size.x,
+        (panel_rect.size.y - header_h - sub_h).max(0.0),
+    );
+    if viewport_rect.size.x <= 2.0 || viewport_rect.size.y <= 2.0 {
+        return None;
+    }
+    let query_lower = state.console_search_query_lower();
+    let filtered: Vec<&DevToolsConsoleEntry> = snapshot
+        .console_entries
+        .iter()
+        .map(Arc::as_ref)
+        .filter(|e| state.console_matches_entry_with_query(e, query_lower.as_deref()))
+        .collect();
+    if filtered.is_empty() {
+        return Some(WidgetLayoutTransitionSnapshot::empty(
+            viewport_rect,
+            LayoutTransitionAxis::Vertical,
+        ));
+    }
+
+    let prefix_w = if state.console_show_timestamps {
+        132.0
+    } else {
+        54.0
+    };
+    let text_w = (viewport_rect.size.x - CONSOLE_HPAD * 2.0 - prefix_w).max(60.0);
+    let mut items = Vec::new();
+    let scroll_y;
+
+    if !state.console_wrap_lines {
+        let content_height = filtered.len() as f32 * CONSOLE_ROW_HEIGHT + CONSOLE_VPAD * 2.0;
+        let max_scroll = (content_height - viewport_rect.size.y).max(0.0);
+        scroll_y = if state.console_follow_tail {
+            max_scroll
+        } else {
+            state.console_scroll.offset().y.clamp(0.0, max_scroll)
+        };
+        let scroll_offset = Vec2::new(0.0, scroll_y);
+        let first_idx = ((scroll_y - CONSOLE_VPAD).max(0.0) / CONSOLE_ROW_HEIGHT).floor() as usize;
+        let visible_count = (viewport_rect.size.y / CONSOLE_ROW_HEIGHT).ceil() as usize + 2;
+        let end_idx = (first_idx + visible_count).min(filtered.len());
+        for (filtered_idx, entry) in filtered.iter().enumerate().take(end_idx).skip(first_idx) {
+            let row_y =
+                viewport_rect.origin.y + CONSOLE_VPAD + filtered_idx as f32 * CONSOLE_ROW_HEIGHT
+                    - scroll_y;
+            if row_y + CONSOLE_ROW_HEIGHT < viewport_rect.origin.y || row_y > viewport_rect.max().y
+            {
+                continue;
+            }
+            let row_rect = Rect::new(
+                viewport_rect.origin.x,
+                row_y,
+                viewport_rect.size.x,
+                CONSOLE_ROW_HEIGHT,
+            );
+            items.push(LayoutItemSnapshot::new(
+                console_row_stable_key(entry.seq),
+                to_container_local_rect(row_rect, viewport_rect.origin, scroll_offset),
+                true,
+            ));
+        }
+    } else {
+        let mut row_heights: Vec<f32> = Vec::with_capacity(filtered.len());
+        let mut total_h = CONSOLE_VPAD * 2.0;
+        for entry in &filtered {
+            let lines = entry_visual_line_count(entry, text_w, true);
+            let h = lines as f32 * CONSOLE_ROW_HEIGHT;
+            row_heights.push(h);
+            total_h += h;
+        }
+        let max_scroll = (total_h - viewport_rect.size.y).max(0.0);
+        scroll_y = if state.console_follow_tail {
+            max_scroll
+        } else {
+            state.console_scroll.offset().y.clamp(0.0, max_scroll)
+        };
+        let scroll_offset = Vec2::new(0.0, scroll_y);
+        let mut cur_y = viewport_rect.origin.y + CONSOLE_VPAD - scroll_y;
+        for (entry, &h) in filtered.iter().zip(row_heights.iter()) {
+            let next_y = cur_y + h;
+            if next_y < viewport_rect.origin.y {
+                cur_y = next_y;
+                continue;
+            }
+            if cur_y > viewport_rect.max().y {
+                break;
+            }
+            let row_rect = Rect::new(viewport_rect.origin.x, cur_y, viewport_rect.size.x, h);
+            items.push(LayoutItemSnapshot::new(
+                console_row_stable_key(entry.seq),
+                to_container_local_rect(row_rect, viewport_rect.origin, scroll_offset),
+                true,
+            ));
+            cur_y = next_y;
+        }
+    }
+
+    Some(WidgetLayoutTransitionSnapshot {
+        viewport_rect,
+        scroll_offset: Vec2::new(0.0, scroll_y),
+        axis: LayoutTransitionAxis::Vertical,
+        items,
+        suppression: ReorderSuppressionSignal::none(),
+    })
+}
+
 /// 发射 Console 虚拟化 ANSI 日志视口，返回内容总高度（逻辑像素）。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_console_workspace(
@@ -595,11 +721,14 @@ pub(super) fn emit_console_workspace(
             {
                 continue;
             }
-            let row_rect = Rect::new(
-                viewport_rect.origin.x,
-                row_y,
-                viewport_rect.size.x,
-                CONSOLE_ROW_HEIGHT,
+            let row_rect = apply_flip_rect_offset(
+                Rect::new(
+                    viewport_rect.origin.x,
+                    row_y,
+                    viewport_rect.size.x,
+                    CONSOLE_ROW_HEIGHT,
+                ),
+                state.console_row_transform(entry.seq),
             );
             let is_selected = state.console_is_seq_selected(entry.seq);
             emit_console_row(
@@ -647,7 +776,10 @@ pub(super) fn emit_console_workspace(
         if cur_y > viewport_rect.max().y {
             break;
         }
-        let row_rect = Rect::new(viewport_rect.origin.x, cur_y, viewport_rect.size.x, h);
+        let row_rect = apply_flip_rect_offset(
+            Rect::new(viewport_rect.origin.x, cur_y, viewport_rect.size.x, h),
+            state.console_row_transform(entry.seq),
+        );
         let is_selected = state.console_is_seq_selected(entry.seq);
         emit_console_row_wrapped(
             filtered_idx,
