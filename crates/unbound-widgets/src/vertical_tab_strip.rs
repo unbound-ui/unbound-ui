@@ -2424,7 +2424,10 @@ mod tests {
         let overlay = &out.overlays[0];
         assert_eq!(overlay.kind, crate::overlay::OverlayKind::Popover);
         assert!((overlay.bounds.size.x - 240.0).abs() < 0.01);
-        assert!(overlay.backdrop.is_some());
+        let chrome = overlay
+            .surface_chrome
+            .expect("hover flyout must attach SurfaceChrome::overlay");
+        assert!(chrome.resolve(crate::SurfaceContext::default()).backdrop.is_some());
         // 未固定悬停浮层右上角必须渲染 `Pin` 矢量图钉图标。
         assert!(
             overlay

@@ -8,7 +8,7 @@ use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
-use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
+use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
@@ -156,7 +156,7 @@ pub fn emit_command_bar_flyout(
     if disabled {
         chrome = chrome
             .with_border_token(Token::CONTROL_DISABLED_BORDER)
-            .with_override(SurfaceOverride::Style(SurfaceStyle::Solid));
+            .with_opacity(crate::WINUI_DISABLED_OPACITY);
     }
 
     let divider = desc.divider_rect();

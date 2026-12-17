@@ -146,14 +146,18 @@ pub fn emit_popover(
     let rect = placed.rect;
     let radii = [desc.radius; 4];
     let effective_override = desc.surface_override.or_else(|| {
-        (desc.backdrop_blur <= 0.0 || state.disabled)
-            .then_some(SurfaceOverride::Style(SurfaceStyle::Solid))
+        (desc.backdrop_blur <= 0.0).then_some(SurfaceOverride::Style(SurfaceStyle::Solid))
     });
     let chrome = SurfaceChrome::overlay(rect, desc.z)
         .with_node(node)
         .with_radius(desc.radius)
         .with_elevation(OverlayElevationTier::Flyout)
         .with_border_width(POPOVER_BORDER_WIDTH)
+        .with_opacity(if state.disabled {
+            crate::WINUI_DISABLED_OPACITY
+        } else {
+            1.0
+        })
         .with_override_opt(effective_override);
 
     let mut primitives: Vec<GpuPrimitiveInstance> = Vec::new();

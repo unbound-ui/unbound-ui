@@ -685,7 +685,7 @@ fn surface_chrome_card_zero_attenuation_and_control_pressed_button_slots() {
         &mut [],
     );
     assert_eq!(
-        sec_pressed.primitives[1].fill_token_or_uv,
+        sec_pressed.primitives[0].fill_token_or_uv,
         u32::from(Token::CONTROL_PRESSED.raw())
     );
 
@@ -711,11 +711,11 @@ fn surface_chrome_card_zero_attenuation_and_control_pressed_button_slots() {
         &mut [],
     );
     assert_eq!(
-        sub_hover.primitives[1].fill_token_or_uv,
+        sub_hover.primitives[0].fill_token_or_uv,
         u32::from(Token::HOVER.raw())
     );
     assert_eq!(
-        sub_pressed.primitives[1].fill_token_or_uv,
+        sub_pressed.primitives[0].fill_token_or_uv,
         u32::from(Token::PRESSED.raw())
     );
 

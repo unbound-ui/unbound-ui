@@ -8,7 +8,7 @@ use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
-use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
+use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
 use crate::primitive::{glyphs as emit_glyphs, outlined};
@@ -219,7 +219,7 @@ pub fn emit_teaching_tip(
         chrome = chrome
             .with_fill_token(Token::CONTROL_DISABLED_BG)
             .with_border_token(Token::CONTROL_DISABLED_BORDER)
-            .with_override(SurfaceOverride::Style(SurfaceStyle::Solid));
+            .with_opacity(crate::WINUI_DISABLED_OPACITY);
     } else if hovered {
         chrome = chrome.with_border_token(Token::FOCUS_RING);
     }
@@ -233,7 +233,7 @@ pub fn emit_teaching_tip(
     if disabled {
         tail_chrome = tail_chrome
             .with_fill_token(Token::CONTROL_DISABLED_BG)
-            .with_override(SurfaceOverride::Style(SurfaceStyle::Solid));
+            .with_opacity(crate::WINUI_DISABLED_OPACITY);
     }
     primitives.push(outlined(
         desc.primary_rect(),
@@ -363,6 +363,7 @@ pub fn emit_teaching_tip(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unbound_theme::SurfaceStyle;
 
     fn desc() -> TeachingTipDesc {
         TeachingTipDesc::new(
