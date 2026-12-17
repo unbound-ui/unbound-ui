@@ -1680,7 +1680,8 @@ impl FrameFlightRecorder {
     /// 零堆分配、无锁捕获一致性只读快照。
     ///
     /// 若写线程在崩溃中途死亡导致序列号长期为奇数，达到有界重试上限后自动回落为
-    /// 尽力读取，保证崩溃/转储线程绝不死锁。
+    /// 尽力读取，保证崩溃/转储线程绝不死锁；若回退读取仍未通过 Seqlock 一致性校验，
+    /// 会将快照序列号强制标记为奇数，避免调用方将撕裂快照误判为一致。
     #[must_use]
     pub fn snapshot(&self) -> FrameFlightSnapshot {
         for _ in 0..MAX_FLIGHT_SNAPSHOT_RETRIES {
@@ -1697,8 +1698,15 @@ impl FrameFlightRecorder {
             }
             core::hint::spin_loop();
         }
-        let seq = self.seq.load(Ordering::Acquire);
-        self.read_raw(seq)
+        let seq1 = self.seq.load(Ordering::Acquire);
+        let mut snap = self.read_raw(seq1);
+        core::sync::atomic::fence(Ordering::Acquire);
+        let seq2 = self.seq.load(Ordering::Relaxed);
+        if (seq1 & 1) != 0 || seq1 != seq2 {
+            // 兜底读取期间存在并发写或写线程中途死亡，强制置奇数标记避免误判为一致。
+            snap.seq = seq2 | 1;
+        }
+        snap
     }
 }
 
