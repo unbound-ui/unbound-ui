@@ -1403,7 +1403,7 @@ pub struct ActivePreviewCaptureTarget {
     pub hovering_active_tab: bool,
     /// 当前激活页是否处于活跃播放态（放宽连续变化节流至默认 `33 ms` 并允许持续跟进）。
     pub active_playback: bool,
-    /// 可选自定义目标最大物理尺寸（自动封顶 `<= 512×320`）。
+    /// 可选自定义目标最大物理尺寸（自动封顶 `<= 768×768`）。
     pub max_target_size: Option<(u32, u32)>,
     /// 预浮层深度截断阈值（默认 `Some(DEFAULT_PRE_OVERLAY_Z_CUTOFF)` 即 `1000`；`None` 仅用于显式全帧截屏）。
     pub max_z_cutoff: Option<u16>,
@@ -1445,7 +1445,7 @@ impl ActivePreviewCaptureTarget {
         self
     }
 
-    /// 设置自定义目标最大物理尺寸（自动封顶 `<= 512×320`）。
+    /// 设置自定义目标最大物理尺寸（自动封顶 `<= 768×768`）。
     #[must_use]
     pub const fn with_max_target_size(mut self, width: u32, height: u32) -> Self {
         self.max_target_size = Some((width, height));
@@ -1481,7 +1481,7 @@ pub struct ActiveCaptureInput {
     pub active_playback: bool,
     /// 当前单调时间戳（毫秒）。
     pub now_ms: f64,
-    /// 可选自定义目标最大物理尺寸（仍自动封顶 `<= 512×320`）。
+    /// 可选自定义目标最大物理尺寸（仍自动封顶 `<= 768×768`）。
     pub max_target_size: Option<(u32, u32)>,
     /// 预浮层深度截断阈值（默认 `Some(DEFAULT_PRE_OVERLAY_Z_CUTOFF)`）。
     pub max_z_cutoff: Option<u16>,
@@ -1992,7 +1992,7 @@ mod tests {
             panic!("expected immediate 0ms capture on first frame");
         };
         assert_eq!(ticket0.key, SnapshotCacheKey(7));
-        assert_eq!(ticket0.request.max_target_size, (512, 320));
+        assert_eq!(ticket0.request.max_target_size, (768, 768));
         assert_eq!(
             ticket0.request.max_z_cutoff,
             Some(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF)

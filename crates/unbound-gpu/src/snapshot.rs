@@ -62,10 +62,10 @@ pub fn compute_snapshot_physical_size(logical_size: [f32; 2], dpi_scale: f32) ->
 }
 
 /// 主帧后 ROI GPU Blit 降采样捕获最大目标物理宽度（像素）。
-pub const MAX_PREVIEW_SNAPSHOT_WIDTH: u32 = 512;
+pub const MAX_PREVIEW_SNAPSHOT_WIDTH: u32 = 768;
 
 /// 主帧后 ROI GPU Blit 降采样捕获最大目标物理高度（像素）。
-pub const MAX_PREVIEW_SNAPSHOT_HEIGHT: u32 = 320;
+pub const MAX_PREVIEW_SNAPSHOT_HEIGHT: u32 = 768;
 
 /// 默认预浮层深度截断阈值（与 `unbound_abi::ZBand::WINDOW_OVERLAY_BASE` 对齐）。
 ///
@@ -76,8 +76,8 @@ pub const DEFAULT_PRE_OVERLAY_Z_CUTOFF: u16 = 1_000;
 /// 围栏退役快照纹理有界回收池最大驻留条目硬顶。
 pub const MAX_RECYCLED_SNAPSHOT_COUNT: usize = 4;
 
-/// 围栏退役快照纹理有界回收池最大总显存字节硬顶（2.5 MiB）。
-pub const MAX_RECYCLED_SNAPSHOT_BYTES: u64 = 2_621_440;
+/// 围栏退役快照纹理有界回收池最大总显存字节硬顶（6 MiB）。
+pub const MAX_RECYCLED_SNAPSHOT_BYTES: u64 = 6_291_456;
 
 /// 将请求物理像素 ROI `[x, y, width, height]` 夹紧至主帧实际颜色附件边界 `(src_w, src_h)` 内。
 ///
@@ -104,7 +104,7 @@ pub fn clamp_roi_physical(roi: [u32; 4], src_extent: (u32, u32)) -> Option<[u32;
 /// 计算主帧后 ROI GPU Blit 降采样捕获的目标物理尺寸 `(dst_w, dst_h)`。
 ///
 /// * 保持源 ROI 纵横比；
-/// * 目标尺寸自动封顶不超过 `max_size` 且强制不超过 `512×320`；
+/// * 目标尺寸自动封顶不超过 `max_size` 且强制不超过 `768×768`；
 /// * 仅降采样不放大（源 ROI 小于上限时保留原尺寸，最小 `1×1`）。
 #[must_use]
 pub fn compute_roi_blit_target_size(src_roi_size: (u32, u32), max_size: (u32, u32)) -> (u32, u32) {
@@ -132,7 +132,7 @@ pub const fn needs_two_step_roi_blit(src_roi_size: (u32, u32), dst_size: (u32, u
 /// 计算两步线性 Blit 降采样的中间过渡纹理物理尺寸 `(mid_w, mid_h)`。
 ///
 /// 取目标尺寸的 `2×` 并夹紧至源 ROI 尺寸，使第二步恰好执行 `2:1` 均匀双线性滤波，
-/// 同时将瞬态中间纹理封顶在 `<= 1024×640` 物理像素以内。
+/// 同时将瞬态中间纹理封顶在 `<= 1536×1536` 物理像素以内。
 #[must_use]
 pub fn compute_two_step_intermediate_size(
     src_roi_size: (u32, u32),
@@ -152,7 +152,7 @@ pub fn compute_two_step_intermediate_size(
 pub struct PostFrameRoiCaptureRequest {
     /// 源 ROI 物理像素矩形 `[x, y, width, height]`（超出主帧颜色附件时自动夹紧）。
     pub roi_physical: [u32; 4],
-    /// 目标最大物理尺寸 `(max_w, max_h)`（自动封顶 `<= 512×320`）。
+    /// 目标最大物理尺寸 `(max_w, max_h)`（自动封顶 `<= 768×768`）。
     pub max_target_size: (u32, u32),
     /// 写入产物 [`SharedSnapshotTexture::logical_size`] 的逻辑尺寸（dp）。
     pub logical_size: [f32; 2],
@@ -167,7 +167,7 @@ pub struct PostFrameRoiCaptureRequest {
 }
 
 impl PostFrameRoiCaptureRequest {
-    /// 以物理像素 ROI `[x, y, width, height]` 构造主帧后捕获请求（默认封顶 `512×320`，预浮层截断 `1000`）。
+    /// 以物理像素 ROI `[x, y, width, height]` 构造主帧后捕获请求（默认封顶 `768×768`，预浮层截断 `1000`）。
     #[must_use]
     pub fn from_physical_rect(roi_physical: [u32; 4], dpi_scale: f32) -> Self {
         let scale = if dpi_scale.is_finite() {
@@ -233,7 +233,7 @@ impl PostFrameRoiCaptureRequest {
         }
     }
 
-    /// 覆盖目标最大物理尺寸（仍受全局 `512×320` 硬顶约束）。
+    /// 覆盖目标最大物理尺寸（仍受全局 `768×768` 硬顶约束）。
     #[must_use]
     pub const fn with_max_target_size(mut self, max_w: u32, max_h: u32) -> Self {
         self.max_target_size = (max_w, max_h);
@@ -364,7 +364,7 @@ pub(crate) struct RetiredSnapshotEntry {
     pub(crate) recycle_epoch: u64,
 }
 
-/// 围栏退役后的同尺寸快照纹理有界回收池（FIFO 淘汰，硬顶 `<= 4` 项且 `<= 2.5 MiB`）。
+/// 围栏退役后的同尺寸快照纹理有界回收池（FIFO 淘汰，硬顶 `<= 4` 项且 `<= 6 MiB`）。
 ///
 /// 仅接纳已确认无外部引用且经 `DeferredDestroyQueue` 完成 `frames_in_flight` 围栏退役的
 /// 闲置 Vulkan 资源，杜绝跨帧/跨窗原位覆写竞争，并在稳态高频更新下实现零 `vkAllocateMemory`。
@@ -604,44 +604,53 @@ mod tests {
     }
 
     #[test]
-    fn compute_roi_blit_target_size_preserves_aspect_and_caps_512x320() {
-        // 16:10 高分屏整窗降采样封顶 512x320。
+    fn compute_roi_blit_target_size_preserves_aspect_and_caps_768x768() {
+        // 16:10 高分屏整窗降采样按长边封顶 768x480。
         assert_eq!(
             compute_roi_blit_target_size(
                 (2560, 1600),
                 (MAX_PREVIEW_SNAPSHOT_WIDTH, MAX_PREVIEW_SNAPSHOT_HEIGHT)
             ),
-            (512, 320)
+            (768, 480)
         );
         // 16:9 保持纵横比。
         assert_eq!(
             compute_roi_blit_target_size((1920, 1080), (1024, 1024)),
-            (512, 288)
+            (768, 432)
         );
-        // 竖屏按高封顶保持纵横比。
+        // 1:1 方屏整窗降采样封顶 768x768。
         assert_eq!(
-            compute_roi_blit_target_size((800, 1200), (512, 320)),
-            (213, 320)
+            compute_roi_blit_target_size((1600, 1600), (1024, 1024)),
+            (768, 768)
+        );
+        // 竖屏按高封顶 768 保持纵横比。
+        assert_eq!(
+            compute_roi_blit_target_size((800, 1200), (768, 768)),
+            (512, 768)
         );
         // 小于上限不放大。
         assert_eq!(
-            compute_roi_blit_target_size((240, 150), (512, 320)),
+            compute_roi_blit_target_size((240, 150), (768, 768)),
             (240, 150)
         );
     }
 
     #[test]
     fn two_step_roi_blit_threshold_and_intermediate_size() {
-        assert!(!needs_two_step_roi_blit((1024, 640), (512, 320)));
-        assert!(needs_two_step_roi_blit((1025, 640), (512, 320)));
-        assert!(needs_two_step_roi_blit((1024, 641), (512, 320)));
+        assert!(!needs_two_step_roi_blit((1536, 960), (768, 480)));
+        assert!(needs_two_step_roi_blit((1537, 960), (768, 480)));
+        assert!(needs_two_step_roi_blit((1536, 961), (768, 480)));
         assert_eq!(
-            compute_two_step_intermediate_size((2560, 1600), (512, 320)),
-            (1024, 640)
+            compute_two_step_intermediate_size((2560, 1600), (768, 480)),
+            (1536, 960)
         );
         assert_eq!(
-            compute_two_step_intermediate_size((1920, 1080), (512, 288)),
-            (1024, 576)
+            compute_two_step_intermediate_size((1920, 1080), (768, 432)),
+            (1536, 864)
+        );
+        assert_eq!(
+            compute_two_step_intermediate_size((2000, 2000), (768, 768)),
+            (1536, 1536)
         );
     }
 
@@ -654,7 +663,7 @@ mod tests {
         assert_eq!(clamp_roi_physical([0, 0, 10, 10], (0, 480)), None);
         let req = PostFrameRoiCaptureRequest::from_logical_rect([10.0, 20.0, 400.0, 250.0], 1.5);
         assert_eq!(req.roi_physical, [15, 30, 600, 375]);
-        assert_eq!(req.max_target_size, (512, 320));
+        assert_eq!(req.max_target_size, (768, 768));
         assert_eq!(req.logical_size, [400.0, 250.0]);
         assert_eq!(req.max_z_cutoff, Some(DEFAULT_PRE_OVERLAY_Z_CUTOFF));
         let full = req.with_max_z_cutoff(None);
@@ -662,6 +671,6 @@ mod tests {
         let custom = req.with_max_z_cutoff(Some(10_000));
         assert_eq!(custom.max_z_cutoff, Some(10_000));
         assert_eq!(MAX_RECYCLED_SNAPSHOT_COUNT, 4);
-        assert_eq!(MAX_RECYCLED_SNAPSHOT_BYTES, 2_621_440);
+        assert_eq!(MAX_RECYCLED_SNAPSHOT_BYTES, 6_291_456);
     }
 }

@@ -6,7 +6,7 @@
 //!    同时反证未置位 `IMAGE_FLAG_LINEAR_SOURCE` 时 `#2B2B2B` 必然二次伽马压暗。
 //! 2. `is_using_scratch() ∈ {false, true}` × 亮/暗主题 × `100%/150%/200%` DPI 共 12 组合全矩阵：
 //!    断言主帧 ROI Blit 采样输出非黑、结构保真且标定块误差 `|ΔRGB| <= 2/255`。
-//! 3. `<= 512×320` 物理尺寸硬顶、`> 2×` 自动两步线性降采样与越界 ROI 夹紧契约。
+//! 3. `<= 768×768` 物理尺寸硬顶、`> 2×` 自动两步线性降采样与越界 ROI 夹紧契约。
 //! 4. `DragProxy` 离屏快照链路（`rasterize_primitives_offscreen` 与 `rasterize_primitives_offscreen_supersampled`，
 //!    含 `is_using_scratch()` 生效场景）输出经 `IMAGE_FLAG_LINEAR_SOURCE` 采样回读误差 `|ΔRGB| <= 2/255`。
 
@@ -393,7 +393,7 @@ fn roi_blit_full_matrix_scratch_theme_dpi_fidelity() {
                 let (tw, th) = captured.texture.physical_size();
                 assert!(
                     tw <= MAX_PREVIEW_SNAPSHOT_WIDTH && th <= MAX_PREVIEW_SNAPSHOT_HEIGHT,
-                    "texture exceeded 512x320 cap: ({tw}, {th})"
+                    "texture exceeded 768x768 cap: ({tw}, {th})"
                 );
 
                 // 将捕获快照采样渲染回视口并回读断言
@@ -441,7 +441,7 @@ fn roi_blit_full_matrix_scratch_theme_dpi_fidelity() {
     }
 }
 
-/// 场景 3：`<= 512×320` 物理尺寸封顶、`> 2×` 自动两步线性降采样与越界 ROI 夹紧。
+/// 场景 3：`<= 768×768` 物理尺寸封顶、`> 2×` 自动两步线性降采样与越界 ROI 夹紧。
 #[test]
 fn roi_blit_caps_physical_size_and_triggers_two_step_downsample() {
     let _guard = gpu_test_guard();
@@ -478,24 +478,21 @@ fn roi_blit_caps_physical_size_and_triggers_two_step_downsample() {
         canvas_primitive_count: 0,
     };
 
-    // 1. 请求超大目标尺寸 (1024, 640) 与越界 ROI (0, 0, 2400, 1600)：
-    //    必须夹紧到 (1600, 1000) 并强制封顶到 (512, 320)，且源/目标 = 3.125x > 2x 触发两步 Blit。
+    // 1. 请求超大目标尺寸 (1024, 1024) 与越界 ROI (0, 0, 2400, 1600)：
+    //    必须夹紧到 (1600, 1000) 并按 768x768 对称包络保比封顶到 (768, 480)，且源/目标 = 2.083x > 2x 触发两步 Blit。
     renderer.request_post_frame_roi_capture(
         PostFrameRoiCaptureRequest::from_physical_rect([0, 0, 2400, 1600], 2.0)
-            .with_max_target_size(1024, 640),
+            .with_max_target_size(1024, 1024),
     );
     renderer.render(&scene).expect("render 1600x1000 frame");
     let two_step = renderer
         .take_post_frame_roi_capture()
         .expect("two-step ROI capture");
     assert_eq!(two_step.clamped_roi_physical, [0, 0, 1600, 1000]);
-    assert_eq!(
-        two_step.texture.physical_size(),
-        (MAX_PREVIEW_SNAPSHOT_WIDTH, MAX_PREVIEW_SNAPSHOT_HEIGHT)
-    );
+    assert_eq!(two_step.texture.physical_size(), (768, 480));
     assert!(
         two_step.used_two_step_blit,
-        "1600x1000 -> 512x320 (>2x) must trigger two-step linear blit"
+        "1600x1000 -> 768x480 (>2x) must trigger two-step linear blit"
     );
 
     // 验证两步降采样后的色彩精度与高频条纹平均亮度（不塌黑）
@@ -521,7 +518,7 @@ fn roi_blit_caps_physical_size_and_triggers_two_step_downsample() {
     );
     renderer.retire_shared_snapshot_texture(two_step.texture);
 
-    // 2. 源 ROI 800x500 -> 512x320（缩放比 1.56x <= 2x）：不应触发两步 Blit。
+    // 2. 源 ROI 800x500 -> 768x480（缩放比 1.04x <= 2x）：不应触发两步 Blit。
     renderer.request_post_frame_roi_capture(PostFrameRoiCaptureRequest::from_physical_rect(
         [0, 0, 800, 500],
         1.0,
@@ -534,13 +531,10 @@ fn roi_blit_caps_physical_size_and_triggers_two_step_downsample() {
     let single_step = renderer
         .take_post_frame_roi_capture()
         .expect("single-step ROI capture");
-    assert_eq!(
-        single_step.texture.physical_size(),
-        (MAX_PREVIEW_SNAPSHOT_WIDTH, MAX_PREVIEW_SNAPSHOT_HEIGHT)
-    );
+    assert_eq!(single_step.texture.physical_size(), (768, 480));
     assert!(
         !single_step.used_two_step_blit,
-        "800x500 -> 512x320 (<=2x) must stay single-step blit"
+        "800x500 -> 768x480 (<=2x) must stay single-step blit"
     );
     renderer.retire_shared_snapshot_texture(single_step.texture);
     renderer.destroy();
@@ -913,10 +907,7 @@ fn roi_blit_steady_state_zero_alloc_recycle_pool_and_one_frame_purge() {
             .take_post_frame_roi_capture()
             .expect("two-step ROI capture result");
         assert!(captured.used_two_step_blit);
-        assert_eq!(
-            captured.texture.physical_size(),
-            (MAX_PREVIEW_SNAPSHOT_WIDTH, MAX_PREVIEW_SNAPSHOT_HEIGHT)
-        );
+        assert_eq!(captured.texture.physical_size(), (768, 480));
         if let Some(prev) = held_texture.replace(captured.texture) {
             renderer.retire_shared_snapshot_texture(prev);
         }

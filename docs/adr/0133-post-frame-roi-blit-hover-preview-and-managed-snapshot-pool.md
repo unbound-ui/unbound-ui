@@ -1,7 +1,7 @@
 # ADR-0133：主帧后 ROI GPU Blit 悬停预览架构、硬件 sRGB 契约与托管快照缓存池
 
-- **状态**：已采纳（2026-12-16，已依 `#2006` / `#2007` / `#2008` 及 `#2112` / `#2113` / `#2114` 修订）
-- **关联工单**：`unbound-ui/unbound-ui#1901`（首期 Spec）、`#1902`、`#1903`、`#1904`、`#1905`；`#2006`（预浮层实时更新与零分配回收池 Spec）、`#2007`、`#2008`；`#2112`（`OverlayKind::HoverPreview` 顶层通道与 `TopMost` 子段分层 Spec）、`#2113`、`#2114`
+- **状态**：已采纳（2026-12-16，已依 `#2006` / `#2007` / `#2008`、`#2112` / `#2113` / `#2114` 及 `#2155` / `#2156` 修订）
+- **关联工单**：`unbound-ui/unbound-ui#1901`（首期 Spec）、`#1902`、`#1903`、`#1904`、`#1905`；`#2006`（预浮层实时更新与零分配回收池 Spec）、`#2007`、`#2008`；`#2112`（`OverlayKind::HoverPreview` 顶层通道与 `TopMost` 子段分层 Spec）、`#2113`、`#2114`；`#2155`（标签悬停预览比例保真、去描边、视口自适应高度与放大尺寸 Spec）、`#2156`
 - **取代 / 关联 ADR**：部分取代 ADR-0117（废除旧离屏子树与沙盒捕获路径，保留 `ADR-0105` `DragProxy` 元素快照契约）；对齐 ADR-0035、ADR-0062、ADR-0105、ADR-0107、ADR-0123、ADR-0126、ADR-0128
 
 ## 背景
@@ -25,11 +25,11 @@ ADR-0117 曾为框架提供了离屏子树光栅化与隔离 `ViewBuilder` 沙�
 - **全局硬件 sRGB 线性源透传**：资产中枢（`AssetHub`）全局识别硬件 sRGB 纹理（含 `SharedSnapshotTexture`）并在着色器采样路径统一透传 `IMAGE_FLAG_LINEAR_SOURCE`，同时惠及标签悬停预览与 `DragProxy`，彻底消除二次伽马压暗（标定色块误差 `|ΔRGB| <= 2/255`）。
 - **预浮层（Pre-Overlay）Z 切分插入点**：`PostFrameRoiCaptureRequest` 新增 `max_z_cutoff: Option<u16>`（默认 `Some(DEFAULT_PRE_OVERLAY_Z_CUTOFF)` = `Some(1000)`）。在主帧合成序列中，渲染器在 `z < max_z_cutoff` 的内容层及其对应的 `BackdropComposite` 完成后、任何 `z >= max_z_cutoff` 的浮层/弹窗/菜单/预览卡片提交之前，从当前最终合成目标（支持 `is_using_scratch() ∈ {false, true}` 与 `SurfaceStyle::Solid/Mica/Acrylic`）执行 ROI GPU Blit，彻底杜绝预览卡片或弹窗进入自身截图。当显式指定 `max_z_cutoff: None` 时退化为整帧末捕获。
 - **`PartialRedrawGuards` 局部重绘守卫**：当该帧存在预浮层 ROI 捕获请求（`req.max_z_cutoff.is_some()`）或需要镜像回拷（`needs_mirror`）时，强制该帧跳过 `PartialRedraw` 局部脏区裁剪并走全帧提交（`FullRedrawReason::PostFrameRoiCapture`），确保整块 ROI 像素完整且不被上一帧残留浮层或局部裁剪污染；不捕获的常规帧继续享受 `PartialRedraw` 快路径。
-- **两步线性降采样与零回读**：目标 `SharedSnapshotTexture` 物理尺寸硬封顶 `<= 512×320`（保持源 ROI 纵横比）；源 ROI 长边超过目标尺寸 `2×` 时执行两步线性降采样抑制细线与文字缩小混叠。全程零二次布局、零 `app.view()` 重入、零 CPU 像素回读，天然覆盖 `Canvas`、`CustomViewport` 与滚动态。
+- **两步线性降采样与零回读**：目标 `SharedSnapshotTexture` 物理尺寸硬封顶对称包络 `<= 768×768`（保持源 ROI 纵横比）；源 ROI 长边超过目标尺寸 `2×` 时执行两步线性降采样抑制细线与文字缩小混叠（瞬态中间纹理封顶 `<= 1536×1536`）。全程零二次布局、零 `app.view()` 重入、零 CPU 像素回读，天然覆盖 `Canvas`、`CustomViewport` 与滚动态。
 
 ### 2. 围栏退役快照回收池与持久 `mid_tex` Scratch（`#2007` / `#2008`）
 
-- **围栏退役零分配复用（`RecycledSnapshotPool`）**：被覆写或淘汰的 `SharedSnapshotTexture` 经 `DeferredDestroyQueue` 按 `frames_in_flight` 围栏退役后，在尺寸与格式完全匹配且未超过回收池预算上限（`MAX_RECYCLED_SNAPSHOT_COUNT = 4`、`MAX_RECYCLED_SNAPSHOT_BYTES = 2.5 MiB`）时回流至回收池，供后续同尺寸 ROI 捕获直接复用，实现稳态高频实时更新期间 `snapshot_gpu_alloc_count` 零增长。
+- **围栏退役零分配复用（`RecycledSnapshotPool`）**：被覆写或淘汰的 `SharedSnapshotTexture` 经 `DeferredDestroyQueue` 按 `frames_in_flight` 围栏退役后，在尺寸与格式完全匹配且未超过回收池预算上限（`MAX_RECYCLED_SNAPSHOT_COUNT = 4`、`MAX_RECYCLED_SNAPSHOT_BYTES = 6 MiB`）时回流至回收池，供后续同尺寸 ROI 捕获直接复用，实现稳态高频实时更新期间 `snapshot_gpu_alloc_count` 零增长。
 - **持久可复用 `mid_tex` Scratch**：两步降采样所需的中间纹理持久化缓存于渲染器内部，仅在中间尺寸变化时按需重建，避免每帧创建销毁。
 - **单帧归零联防红线**：`Renderer::purge_snapshot_recycle_pool(&mut self)` 与 `SnapshotCachePool::purge_all()`、外部显存压力动态归零（`effective_max_bytes() == 0`）、`DeviceLost` 与窗口 Resize 联动，保证 `purge_all()` 后 1 帧内同时清零池中条目、回收池与 `mid_tex` 临时缓冲（`snapshot_recycle_and_scratch_bytes() == 0`）。
 
@@ -56,6 +56,7 @@ ADR-0117 曾为框架提供了离屏子树光栅化与隔离 `ViewBuilder` 沙�
 - **声明式 `TabHoverPreviewCardDesc` & `emit_tab_hover_preview_card`**：
   - 严格通过 `SurfaceChrome::overlay` 渲染顶层交互非阻断浮层底板（`OverlaySurface::hover_preview` / `OverlayKind::HoverPreview`，落入 `ZBand::TopMost` 低段 `60_000..=61_999`，严格高于 `WindowOverlay` 浮动抽屉并低于 `Tooltip` 高段 `62_000+`），暴露单一真源 `TabHoverPreviewCardDesc::overlay_entry(overlay_node, anchor_node) -> OverlayEntry` 并由 `emit_tab_hover_preview_card` 内部复用，保留命中热区以支撑 Interactive Bridge，同时保持 `z >= DEFAULT_PRE_OVERLAY_Z_CUTOFF (1_000)` 自动排除于预浮层 ROI 捕获，纳入 `scripts/check_overlay_hygiene.py` 静态防回退门禁零告警；
   - 自动响应四档 `SurfaceStyle` 与 `reduced_motion` 零延迟瞬切契约（ADR-0123 / ADR-0126）；
+  - **真实纵横比自适应高度、去内描边与放大默认宽度（`#2155` / `#2156`）**：默认卡片宽度 `TAB_PREVIEW_CARD_WIDTH = 360.0dp`（内容槽宽 `336.0dp`），已物理移除固定图像高度配置（`TAB_PREVIEW_CARD_IMAGE_HEIGHT` / `image_height` / `with_image_height`）；L1/L2 有效纹理依据真实 `physical_size` 推导自然图像高度并经 `place_adaptive_popup`（ADR-0106 单一真源）按窗口安全视口自适应落位，不设固定像素高度上限；高度受限时维持稳定外框宽度并在可用槽内执行严格 `contain` 等比缩放与水平居中（极小槽 `< 16.0dp` 或零维纹理安全跳过图像槽）；移除 `media_rect` 上的 1px `Token::CONTROL_STROKE` 内描边，保留图像 `4.0dp` 内圆角与外层 `SurfaceChrome::overlay` 浮层边框；
   - 内置三层退化模型（`TabPreviewMedia` / `resolve_tab_preview_media`）：L1 主帧热快照 → L2 静态 SDR 零拷贝 → L3 结构化元数据兜底卡（图标 + 标题 + 摘要 + 可选状态徽章），当纹理缺失、`Pending`、失效或被门控拦截时自动退化至 L3，**结构性消灭纯黑占位块**；
   - 首期默认采用主窗非阻断内联浮层（`TabPreviewHostMode::InlineOverlay`），并在平台层与浮窗宿主预留 `GhostPurpose::PreviewPopup`、`TabPreviewHostMode::FloatingHostOverflow` 及 `FloatingWindowSpec::preview_popup_ghost` 原生透明溢出浮窗扩展口。
 
@@ -63,7 +64,7 @@ ADR-0117 曾为框架提供了离屏子树光栅化与隔离 `ViewBuilder` 沙�
 
 1. **单向隔离与零业务耦合**：所有类型、接口、文档与测试均以通用 GUI 原语建模，严禁耦合任何下游应用概念。
 2. **零 CPU 像素回读与无磁盘 I/O（ADR-0062 / ADR-0105）**：捕获与缓存全驻留 GPU/内存，严禁 GPU→CPU 回读再上传或磁盘持久化读写。
-3. **色彩、预浮层洁净与配额硬不变量**：`SharedSnapshotTexture` 采样标定误差 `|ΔRGB| <= 2/255`；默认 `max_z_cutoff = Some(1000)` 严禁浮层进入预览截图；单张预览物理尺寸 `<= 512×320`；池严格受字节硬顶与 `<= 48` Bindless 槽位硬顶约束；稳态连续更新零新增 GPU 分配；`purge_all()` 在 1 帧内将池、回收池与 `mid_tex` 显存一并归零。
+3. **色彩、预浮层洁净与配额硬不变量**：`SharedSnapshotTexture` 采样标定误差 `|ΔRGB| <= 2/255`；默认 `max_z_cutoff = Some(1000)` 严禁浮层进入预览截图；单张预览物理尺寸 `<= 768×768`（两步降采样中间纹理 `<= 1536×1536`，回收池预算 `<= 6 MiB`）；池严格受字节硬顶与 `<= 48` Bindless 槽位硬顶约束；稳态连续更新零新增 GPU 分配；`purge_all()` 在 1 帧内将池、回收池与 `mid_tex` 显存一并归零。
 4. **静止停表与零自激不变量**：内容未变化时不得因悬停卡片展示或 `sync_snapshot_cache_pool` 重绑触发新一轮捕获，尾帧收敛后 `next_deadline_ms()` 必须归零停表。
 5. **浮层材质门禁与 `DragProxy` 无损保留**：`tab_hover_preview.rs` 严禁手写 `Token::OVERLAY_BG`、`Token::SURFACE_RAISED` 或独立 `BackdropRequest`；`capture_element_snapshot` 与跨窗 `DragProxy` 链路保持完整可用。
 
