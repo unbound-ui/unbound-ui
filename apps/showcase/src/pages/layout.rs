@@ -2182,15 +2182,15 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas
         .rect(bar, 4.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
     let hint_text = locale.pick(
-        "Alt+Click header: Solo/Invert · Right-click: Menu · Drag >4dp: Reorder",
-        "Alt+左键标题：独奏/反转 · 右键：开关菜单 · 拖过 4dp：排序",
+        "Alt+Click: Solo · Right-click: Menu · Drag: Reorder",
+        "Alt+点击：独奏 · 右键：菜单 · 拖拽：排序",
     );
-    ctx.canvas.text(
+    ctx.canvas.text_elided(
         hint_text,
         Rect::new(
             bar.origin.x + 10.0,
             bar.origin.y,
-            bar.width() * 0.56,
+            bar.width() * 0.54 - 14.0,
             bar.height(),
         ),
         12.0,
@@ -2198,12 +2198,12 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
         AlignX::Start,
         AlignY::Center,
     );
-    ctx.canvas.text(
+    ctx.canvas.text_elided(
         &demo.last_action,
         Rect::new(
-            bar.origin.x + bar.width() * 0.56,
+            bar.origin.x + bar.width() * 0.54 + 4.0,
             bar.origin.y,
-            bar.width() * 0.44 - 10.0,
+            bar.width() * 0.46 - 14.0,
             bar.height(),
         ),
         12.0,
