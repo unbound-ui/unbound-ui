@@ -3910,8 +3910,13 @@ pub fn draw_category_hub(
         entry_keys.push(key);
         crate::list_transitions::push_grid_item(&mut flip_snapshot, key, local_rect);
     }
+    let category_epoch = state
+        .active_category
+        .map_or(0u64, |c| (c.index() as u64) + 1);
+    let origin_epoch = state.active_origin.map_or(0u64, |o| (o as u64) + 1);
+    let hub_dataset_epoch = (category_epoch << 8) | origin_epoch;
     let mut transitions = state.list_transitions.borrow_mut();
-    let _ = transitions.reconcile_components_hub(&flip_snapshot, 0);
+    let _ = transitions.reconcile_components_hub(&flip_snapshot, hub_dataset_epoch);
 
     for (idx, entry) in items.iter().copied().enumerate() {
         let col = idx % cols;

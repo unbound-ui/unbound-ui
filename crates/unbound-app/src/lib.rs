@@ -20820,6 +20820,8 @@ impl<A: Application> AppRuntime<A> {
             || self.is_edge_autoscroll_moving()
             || self.exploded_view.is_animating()
             || self.layout_transitions.has_active_animations()
+            || (self.inspector.enabled()
+                && self.inspector.devtools().has_active_layout_transitions())
             || self.overlay_motion.has_active_animations()
             || self.icon_motions.has_continuous_animations()
     }
@@ -26585,6 +26587,12 @@ impl<A: Application> AppRuntime<A> {
             if lt_step.any_changed || lt_step.active || lt_step.converged_this_frame {
                 // FLIP 过渡帧严格走 CPU Tier 1 ZeroLayout：仅标记 `DirtyFlags::PAINT`，
                 // 绝不置位 `force_rebuild` 或 `DirtyFlags::LAYOUT`，100% 兼容 `ViewBuilder::memo`。
+                self.mark(DirtyFlags::PAINT);
+                content_anim_dirty = content_anim_dirty.merge(DirtyFlags::PAINT);
+            }
+            if self.inspector.enabled() && self.inspector.devtools().has_active_layout_transitions()
+            {
+                // DevTools 列表 FLIP 活跃期保活重绘（仅标 `DirtyFlags::PAINT`，收敛后自动 0 FPS 停表）。
                 self.mark(DirtyFlags::PAINT);
                 content_anim_dirty = content_anim_dirty.merge(DirtyFlags::PAINT);
             }

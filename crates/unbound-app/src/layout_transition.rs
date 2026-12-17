@@ -523,7 +523,6 @@ impl LayoutTransitionRuntime {
     }
 
     /// 立即清空指定作用域的活跃补间与 Ghost 快照（用于浮层关闭即时清场，杜绝重开残影）。
-    #[allow(dead_code)]
     pub(crate) fn clear_scope(&mut self, scope_key: u64) {
         self.scopes.remove(&scope_key);
         self.seen_scopes_scratch.remove(&scope_key);

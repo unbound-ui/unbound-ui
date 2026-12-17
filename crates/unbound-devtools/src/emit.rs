@@ -3675,8 +3675,11 @@ fn emit_toolbar(
     }
     tabs_state.snap(&tabs_desc);
 
-    // 极窄宽下若 Console 带未读角标且具备前置图标，退化为 TabItem::with_icon_badge 图标角标。
+    // 极窄宽下若 Console 带未读角标且具备前置图标，退化为 TabItem::with_icon_badge 图标角标；
+    // 判定阈值显式计入左侧内边距(8px) + 前置图标(12+4px) + 标题实测宽 + 4px 安全间距，杜绝胶囊叠字。
+    let console_label_w = emitter.measure_width(strings.panel_console, 11.5, 500);
     let mut console_uses_icon_badge = false;
+    let mut console_fits_pill = false;
     if console_badge_count > 0
         && let Some(console_idx) = open_panels
             .iter()
@@ -3686,10 +3689,16 @@ fn emit_toolbar(
         let right_edge = tabs_desc
             .close_rect(console_idx, tabs_state.scroll_x)
             .map_or(tab_r.max().x - 4.0, |cr| cr.origin.x - 3.0);
-        let fits_pill = console_badge_w > 0.0
+        let icon_reserve = if tabs_desc.items[console_idx].icon.is_some() {
+            16.0
+        } else {
+            0.0
+        };
+        let min_pill_span = 8.0 + icon_reserve + console_label_w + 4.0 + console_badge_w;
+        console_fits_pill = console_badge_w > 0.0
             && tab_r.width() >= 72.0
-            && (right_edge - tab_r.origin.x) >= console_badge_w + 26.0;
-        if !fits_pill && tabs_desc.items[console_idx].icon.is_some() {
+            && (right_edge - tab_r.origin.x) >= min_pill_span;
+        if !console_fits_pill && tabs_desc.items[console_idx].icon.is_some() {
             let badge_token = if unread_err > 0 {
                 Token::ERROR
             } else {
@@ -3814,10 +3823,7 @@ fn emit_toolbar(
             let right_edge = tabs_desc
                 .close_rect(console_idx, tabs_state.scroll_x)
                 .map_or(tab_r.max().x - 4.0, |cr| cr.origin.x - 3.0);
-            if console_badge_w > 0.0
-                && tab_r.width() >= 72.0
-                && (right_edge - tab_r.origin.x) >= console_badge_w + 26.0
-            {
+            if console_fits_pill {
                 let bh = 16.0;
                 let badge_rect = Rect::new(
                     (right_edge - console_badge_w).max(tab_r.origin.x),

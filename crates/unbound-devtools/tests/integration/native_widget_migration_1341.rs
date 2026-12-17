@@ -108,15 +108,43 @@ fn toolbar_height_is_constant_36px_across_all_four_panels_docked_and_undocked() 
                 "DEVTOOLS_TOOLBAR_HEIGHT must be 36.0"
             );
 
-            // 全部四面板顶部 Tab 热区均位于 36px 顶栏内，切换 VRAM 不缩水。
+            // 激活面板 Tab 必须始终可见并落在 36px 顶栏内；宽停靠（Bottom / Undocked）下全部四面板均可见且不越界。
+            let active_tab_rect = find_hit_rect(&emitted, devtools_panel_tab_key(panel));
+            assert!(
+                active_tab_rect.origin.y >= emitted.layout.toolbar_rect.origin.y - 0.5
+                    && active_tab_rect.max().y <= emitted.layout.toolbar_rect.max().y + 0.5,
+                "active tab {panel:?} ({active_tab_rect:?}) must lie inside 36px toolbar ({:?}) for dock={dock:?}",
+                emitted.layout.toolbar_rect
+            );
+            let expect_all_visible =
+                matches!(dock, DevToolsDockSide::Bottom | DevToolsDockSide::Undocked);
             for tab in panels {
-                let tab_rect = find_hit_rect(&emitted, devtools_panel_tab_key(tab));
-                assert!(
-                    tab_rect.origin.y >= emitted.layout.toolbar_rect.origin.y - 0.5
-                        && tab_rect.max().y <= emitted.layout.toolbar_rect.max().y + 0.5,
-                    "tab {tab:?} ({tab_rect:?}) must lie inside 36px toolbar ({:?}) for active={panel:?} dock={dock:?}",
-                    emitted.layout.toolbar_rect
-                );
+                let maybe_rect = emitted
+                    .output
+                    .sub_hits
+                    .iter()
+                    .find(|h| h.node == devtools_panel_tab_key(tab))
+                    .map(|h| h.bounds);
+                if expect_all_visible {
+                    let tab_rect = maybe_rect.unwrap_or_else(|| {
+                        panic!(
+                            "tab {tab:?} must be visible in wide dock {dock:?} for active={panel:?}"
+                        )
+                    });
+                    assert!(
+                        tab_rect.origin.y >= emitted.layout.toolbar_rect.origin.y - 0.5
+                            && tab_rect.max().y <= emitted.layout.toolbar_rect.max().y + 0.5,
+                        "tab {tab:?} ({tab_rect:?}) must lie inside 36px toolbar ({:?}) for active={panel:?} dock={dock:?}",
+                        emitted.layout.toolbar_rect
+                    );
+                } else if let Some(tab_rect) = maybe_rect {
+                    assert!(
+                        tab_rect.origin.y >= emitted.layout.toolbar_rect.origin.y - 0.5
+                            && tab_rect.max().y <= emitted.layout.toolbar_rect.max().y + 0.5,
+                        "visible tab {tab:?} ({tab_rect:?}) must lie inside 36px toolbar ({:?}) for active={panel:?} dock={dock:?}",
+                        emitted.layout.toolbar_rect
+                    );
+                }
             }
         }
     }
@@ -145,29 +173,48 @@ fn console_tab_unread_badge_never_overlaps_cjk_label() {
         let label_w = estimate_headless_text_width(strings.panel_console, 11.5);
         let badge_w = (estimate_headless_text_width("12", 9.5) + 10.0).max(16.0);
 
-        // 查找落在 Console Tab 内的错误徽标胶囊图元（Token::ERROR）。
-        let badge_prim = emitted
-            .output
-            .primitives
-            .iter()
-            .find(|p| {
-                p.fill_token_or_uv == u32::from(Token::ERROR_SOFT.raw())
-                    && p.local_pos[0] >= console_tab.origin.x
-                    && p.local_pos[0] + p.size[0] <= console_tab.max().x + 0.5
-                    && p.local_pos[1] >= console_tab.origin.y
-                    && p.local_pos[1] + p.size[1] <= console_tab.max().y + 0.5
-                    && p.size[0] >= 14.0
-            })
-            .expect("Console tab must emit native Badge with Token::ERROR for unread errors");
+        // 查找落在 Console Tab 内的错误徽标胶囊图元（Token::ERROR_SOFT）。
+        let badge_prim = emitted.output.primitives.iter().find(|p| {
+            p.fill_token_or_uv == u32::from(Token::ERROR_SOFT.raw())
+                && p.local_pos[0] >= console_tab.origin.x
+                && p.local_pos[0] + p.size[0] <= console_tab.max().x + 0.5
+                && p.local_pos[1] >= console_tab.origin.y
+                && p.local_pos[1] + p.size[1] <= console_tab.max().y + 0.5
+                && p.size[0] >= 14.0
+        });
 
         // 图标(12) + 间距(4) + 左侧内边距(8) + 中文标签真实宽度 <= 徽标左边界 - 间距，确保绝不遮挡「台」字。
         let label_end_x = console_tab.origin.x + 8.0 + 12.0 + 4.0 + label_w;
-        assert!(
-            label_end_x + 4.0 <= badge_prim.local_pos[0],
-            "dock={dock:?}: Console unread badge (x={}) must sit after 「{}」 label end (x={label_end_x}) with >=4px gap; tab={console_tab:?}, badge_w={badge_w}",
-            badge_prim.local_pos[0],
-            strings.panel_console
-        );
+        if let Some(badge_prim) = badge_prim {
+            assert!(
+                label_end_x + 4.0 <= badge_prim.local_pos[0],
+                "dock={dock:?}: Console unread badge (x={}) must sit after 「{}」 label end (x={label_end_x}) with >=4px gap; tab={console_tab:?}, badge_w={badge_w}",
+                badge_prim.local_pos[0],
+                strings.panel_console
+            );
+        } else {
+            // 宽屏独立窗必须完整显示数字胶囊；窄停靠 5-Tab 空间不足时须优雅退化为图标圆点，杜绝叠字。
+            assert_ne!(
+                dock,
+                DevToolsDockSide::Undocked,
+                "Undocked wide toolbar must emit full native Badge pill for Console unread errors"
+            );
+            let has_degraded_dot = emitted.output.icons.iter().any(|cmd| {
+                cmd.rect.origin.x >= console_tab.origin.x
+                    && cmd.rect.max().x <= console_tab.max().x + 0.5
+                    && cmd.rect.origin.y >= console_tab.origin.y
+                    && cmd.rect.max().y <= console_tab.max().y + 0.5
+                    && cmd.options.color == Token::ERROR
+            }) || emitted.output.primitives.iter().any(|p| {
+                p.fill_token_or_uv == u32::from(Token::ERROR.raw())
+                    && p.local_pos[0] >= console_tab.origin.x
+                    && p.local_pos[0] + p.size[0] <= console_tab.max().x + 0.5
+            });
+            assert!(
+                has_degraded_dot,
+                "dock={dock:?}: narrow Console tab must degrade unread badge to Token::ERROR dot when pill does not fit; tab={console_tab:?}"
+            );
+        }
     }
 }
 

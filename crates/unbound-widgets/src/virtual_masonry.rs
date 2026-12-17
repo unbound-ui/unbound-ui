@@ -8,8 +8,7 @@ use unbound_theme::Token;
 use unbound_workspace::{
     DragGuardCancelReason, DragGuardPhase, DragGuardProfile, DragGuardSession,
     DragGuardVisualState, DragPayload, DragSessionArbitrator, DragTypeId, DropCommitVerdict,
-    DropContext, DropResponse, DropSafetyClass, DropTarget, DropTargetId,
-    resolve_file_drop_effect,
+    DropContext, DropResponse, DropSafetyClass, DropTarget, DropTargetId, resolve_file_drop_effect,
 };
 
 use crate::button::BUTTON_LAYER;
@@ -399,7 +398,6 @@ pub fn emit_virtual_masonry(
     out.focusable = !control.disabled;
     out
 }
-
 
 /// 虚拟瀑布流卡片载荷防误触拖拽状态机（与 0ms 橡皮筋框选 [`VirtualMarqueeState`] 正交解耦）。
 #[derive(Clone, Debug, Default, PartialEq)]
