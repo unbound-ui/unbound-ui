@@ -329,8 +329,11 @@ impl<A: Application> AppRuntime<A> {
             active_sub_key: None,
             now_ms: (self.time.max(0.0) * 1000.0).round() as u64,
         };
-        let (outcome, still_open, highlighted) = {
+        let (prev_selected, outcome, still_open, highlighted) = {
             let mut store = self.widget_state.borrow_mut();
+            let prev_selected = store
+                .get::<unbound_widgets::SelectState>(select_key)
+                .and_then(|s| s.selected);
             let mut outcome = unbound_widgets::WidgetReduceOutcome::ignored();
             for m in matches {
                 let w_evt = unbound_widgets::WidgetInputEvent::Command {
@@ -350,6 +353,7 @@ impl<A: Application> AppRuntime<A> {
             }
             let st = store.get::<unbound_widgets::SelectState>(select_key);
             (
+                prev_selected,
                 outcome,
                 st.is_some_and(|s| s.open),
                 st.and_then(|s| s.highlighted),
@@ -378,6 +382,15 @@ impl<A: Application> AppRuntime<A> {
             dirty = self.finalize_escape_dismissed_overlay(popup_key, dirty);
         }
         if let Some(intent) = outcome.intent {
+            if let unbound_widgets::WidgetIntent::SelectIndex(idx) = intent {
+                self.pending_select_commits.insert(
+                    select_key,
+                    crate::PendingSelectCommit {
+                        prev_idx: prev_selected,
+                        committed_idx: idx,
+                    },
+                );
+            }
             dirty = dirty.merge(self.dispatch_widget_intent(select_key, None, intent));
         } else {
             let _ = self.sync_form_binding(select_key);

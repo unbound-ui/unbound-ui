@@ -7259,8 +7259,108 @@ pub struct ActiveSelectPopup {
     pub option_keys: Vec<u64>,
     /// 展开态下拉弹层根节点键（供无头布局不变量检查器精确关联）。
     pub(crate) popup_key: u64,
+    /// 展开态下拉弹层基准渲染深度（确保弹窗内托管工具提示严格位于弹层上方）。
+    pub(crate) popup_z: u16,
     /// 按真实文本塑形宽度计算的防截断最小弹层宽度（含左右内边距）。
     pub(crate) required_min_width: f32,
+    /// 禁止选中的选项索引列表。
+    pub(crate) disabled_options: Vec<usize>,
+    /// 禁用选项的原因说明映射（选项索引 -> 悬停提示文案）。
+    pub(crate) disabled_reasons: std::collections::BTreeMap<usize, String>,
+}
+
+impl ActiveSelectPopup {
+    /// 查询弹窗内指定索引选项是否被禁用。
+    #[inline]
+    pub(crate) fn is_option_disabled(&self, index: usize) -> bool {
+        self.disabled_options.contains(&index) || self.disabled_reasons.contains_key(&index)
+    }
+
+    /// 查询弹窗内指定禁用选项的原因提示文案。
+    #[inline]
+    pub(crate) fn option_disabled_reason(&self, index: usize) -> Option<&str> {
+        self.disabled_reasons.get(&index).map(String::as_str)
+    }
+}
+
+/// 挂起待下帧校验的下拉选择提交记录（用于检测受控 `Select` 静默回弹）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PendingSelectCommit {
+    pub(crate) prev_idx: Option<usize>,
+    pub(crate) committed_idx: usize,
+}
+
+/// 下拉弹窗选项点击处理结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectOptionClickOutcome {
+    /// 未命中任何活跃下拉弹窗的选项节点。
+    NotHandled,
+    /// 命中可用选项并完成提交（保持 `widget_consumed = false`，确保事件可达宿主 `reduce`）。
+    Committed,
+    /// 命中禁用选项并拦截（置 `widget_consumed = true`，不关窗、不改值、不派发宿主 Action）。
+    BlockedDisabled,
+}
+
+/// 下拉弹窗内禁用选项的只读悬停承载控件：
+///
+/// 以 `ControlState::disabled = true` 渲染按钮（彻底关闭 hover/pressed 背景高亮与可聚焦态，
+/// 并向无障碍树输出 `disabled = true`），同时保留 `CursorKind::Default` 的悬停命中区，
+/// 以便指针悬停时驱动弹窗内托管 Tooltip 展示 `disabled_reason`。
+#[derive(Clone, Debug)]
+struct DisabledSelectOptionWidget(ButtonDesc);
+
+impl unbound_widgets::UiWidget for DisabledSelectOptionWidget {
+    type State = unbound_widgets::spinner::SpinnerState;
+
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        _event: &unbound_widgets::WidgetInputEvent,
+        _ctx: &unbound_widgets::WidgetReduceCtx,
+    ) -> unbound_widgets::WidgetReduceOutcome {
+        unbound_widgets::WidgetReduceOutcome::ignored()
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut unbound_widgets::TextCtx<'_>) -> Vec2 {
+        self.0.intrinsic_size(text_ctx)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: unbound_widgets::ControlState,
+        state: &Self::State,
+        text_ctx: &mut unbound_widgets::TextCtx<'_>,
+    ) -> unbound_widgets::WidgetOutput {
+        let disabled_control = unbound_widgets::ControlState {
+            phase: unbound_widgets::PointerPhase::Idle,
+            focused: false,
+            focus_visible: false,
+            disabled: true,
+            selected: control.selected,
+        };
+        let mut out = self
+            .0
+            .emit_laid_out(node, rect, disabled_control, state, text_ctx);
+        // 保留默认光标悬停热区以驱动 `disabled_reason` 托管 Tooltip，同时禁止可点击光标。
+        out.hit = Some(
+            unbound_input::HitRegion::new(
+                node,
+                unbound_widgets::button::BUTTON_LAYER,
+                u32::from(self.0.z),
+                rect,
+            )
+            .with_shape(unbound_input::Shape::Rounded {
+                radii: [self.0.radius; 4],
+                corner_n: 2.0,
+            })
+            .with_cursor(unbound_input::CursorKind::Default),
+        );
+        out.focusable = false;
+        out
+    }
 }
 
 /// 活跃地址栏及其一级下拉与二级快捷键悬停浮层的运行时追踪元数据。
@@ -10401,15 +10501,23 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let raw_key = key.into_u64();
         let option_count = desc.options.len();
+        let disabled_flags: Vec<bool> = (0..option_count)
+            .map(|idx| desc.option_disabled(idx))
+            .collect();
         let node = self.select(raw_key, desc);
         let effective_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
         // `effective_key` 已包含当前 `KeyScope` 加盐，且 `render_open_select_popups`
         // 在根作用域下以 `select_option_key(effective_key, idx)` 挂载选项按钮；
         // 因此需在根作用域下绑定 Action，避免 `bind_action` 再次叠加当前 `key_scope`。
+        // 禁用选项跳过绑定并清理可能残留的旧 Action，对齐 `segmented_action` 语义。
         self.unscoped(|ui| {
-            for idx in 0..option_count {
+            for (idx, is_disabled) in disabled_flags.into_iter().enumerate() {
                 let opt_key = select_option_key(effective_key, idx);
-                ui.bind_action(opt_key, action_fn(idx));
+                if is_disabled {
+                    ui.widget_state.borrow_mut().remove_state::<A>(opt_key);
+                } else {
+                    ui.bind_action(opt_key, action_fn(idx));
+                }
             }
         });
         node
@@ -10426,12 +10534,19 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let raw_key = key.into_u64();
         let option_count = desc.options.len();
+        let disabled_flags: Vec<bool> = (0..option_count)
+            .map(|idx| desc.option_disabled(idx))
+            .collect();
         let node = self.add_with_layout(raw_key, layout, desc);
         let effective_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
         self.unscoped(|ui| {
-            for idx in 0..option_count {
+            for (idx, is_disabled) in disabled_flags.into_iter().enumerate() {
                 let opt_key = select_option_key(effective_key, idx);
-                ui.bind_action(opt_key, action_fn(idx));
+                if is_disabled {
+                    ui.widget_state.borrow_mut().remove_state::<A>(opt_key);
+                } else {
+                    ui.bind_action(opt_key, action_fn(idx));
+                }
             }
         });
         node
@@ -16397,7 +16512,23 @@ impl<'a> ViewBuilder<'a> {
                             let option_key = select_option_key(select_key, idx);
                             option_keys.push(option_key);
 
-                            let tokens = if is_selected {
+                            let tokens = if is_disabled {
+                                let static_fill = if is_selected {
+                                    unbound_theme::Token::HOVER
+                                } else {
+                                    unbound_theme::Token::NONE
+                                };
+                                unbound_widgets::ButtonTokens {
+                                    fill: static_fill,
+                                    fill_hover: static_fill,
+                                    fill_pressed: static_fill,
+                                    fill_disabled: static_fill,
+                                    border: unbound_theme::Token::NONE,
+                                    label: unbound_theme::Token::TEXT_DISABLED,
+                                    label_disabled: unbound_theme::Token::TEXT_DISABLED,
+                                    focus_ring: unbound_theme::Token::NONE,
+                                }
+                            } else if is_selected {
                                 unbound_widgets::ButtonTokens {
                                     fill: unbound_theme::Token::HOVER,
                                     fill_hover: unbound_theme::Token::HOVER,
@@ -16415,11 +16546,7 @@ impl<'a> ViewBuilder<'a> {
                                     fill_pressed: unbound_theme::Token::SURFACE_SUNKEN,
                                     fill_disabled: unbound_theme::Token::NONE,
                                     border: unbound_theme::Token::NONE,
-                                    label: if is_disabled {
-                                        unbound_theme::Token::TEXT_DISABLED
-                                    } else {
-                                        unbound_theme::Token::TEXT_PRIMARY
-                                    },
+                                    label: unbound_theme::Token::TEXT_PRIMARY,
                                     label_disabled: unbound_theme::Token::ON_DISABLED,
                                     focus_ring: unbound_theme::Token::NONE,
                                 }
@@ -16435,10 +16562,21 @@ impl<'a> ViewBuilder<'a> {
                             btn.radius = 4.0;
                             btn.shadow = 0.0;
 
+                            if is_disabled
+                                && desc
+                                    .option_disabled_reason(idx)
+                                    .is_some_and(|r| !r.is_empty())
+                            {
+                                list_host
+                                    .managed_tooltip_anchors
+                                    .insert(option_key, unbound_widgets::TOOLTIP_DELAY_MS as u64);
+                            }
+
                             list_host.declare_semantics(
                                 option_key,
                                 SemanticIntent::new(Role::ListBoxOption, label.clone())
-                                    .with_selected(is_selected),
+                                    .with_selected(is_selected)
+                                    .with_disabled(is_disabled),
                             );
 
                             let mut row_desc = RawNodeDesc::container().column();
@@ -16459,7 +16597,15 @@ impl<'a> ViewBuilder<'a> {
                                     unbound_widgets::select::SELECT_ROW_HEIGHT
                                         - 2.0 * unbound_widgets::select::SELECT_HIGHLIGHT_INSET_Y,
                                 );
-                                row.add_with_layout(option_key, item_layout, btn);
+                                if is_disabled {
+                                    row.add_with_layout(
+                                        option_key,
+                                        item_layout,
+                                        DisabledSelectOptionWidget(btn),
+                                    );
+                                } else {
+                                    row.add_with_layout(option_key, item_layout, btn);
+                                }
                             });
                         }
                     };
@@ -16565,15 +16711,21 @@ impl<'a> ViewBuilder<'a> {
                     opened_frame_id: self.overlays.current_frame_id(),
                 },
             );
+            let disabled_options: Vec<usize> = (0..desc.options.len())
+                .filter(|&idx| desc.option_disabled(idx))
+                .collect();
             self.active_select_popups.push(ActiveSelectPopup {
                 select_key,
                 bounds: placed,
                 option_keys,
                 popup_key,
+                popup_z: popup_z_u16,
                 required_min_width: measured_max_w.ceil()
                     + (unbound_widgets::select::SELECT_HIGHLIGHT_INSET_X
                         + unbound_widgets::select::SELECT_TEXT_INSET)
                         * 2.0,
+                disabled_options,
+                disabled_reasons: desc.disabled_reasons.clone(),
             });
         }
     }
@@ -18370,6 +18522,12 @@ pub struct AppRuntime<A: Application> {
     bound_action_keys: FxHashSet<u64>,
     registered_selects: Vec<(u64, unbound_widgets::SelectDesc)>,
     active_select_popups: Vec<ActiveSelectPopup>,
+    /// 挂起待下帧校验的下拉选择提交（用于检测受控 `Select` 静默回弹）。
+    pending_select_commits: FxHashMap<u64, PendingSelectCommit>,
+    /// 受控 `Select` 提交后在下一帧被旧 `initial_selection` 回弹覆盖的累计诊断次数。
+    select_controlled_rollback_count: u64,
+    /// 最近一次完成左键点击的节点键（用于展开下拉弹窗内跨目标选项点击放行左键冷却）。
+    last_left_click_target: Option<u64>,
     active_address_bars: Vec<ActiveAddressBarOverlay>,
     /// 已向 `OverlayManager` 登记的地址栏内置浮层键集合（每帧差集清理陈旧条目）。
     registered_address_bar_overlays: FxHashSet<u64>,
@@ -18740,6 +18898,9 @@ impl<A: Application> AppRuntime<A> {
             bound_action_keys: FxHashSet::default(),
             registered_selects: Vec::new(),
             active_select_popups: Vec::new(),
+            pending_select_commits: FxHashMap::default(),
+            select_controlled_rollback_count: 0,
+            last_left_click_target: None,
             active_address_bars: Vec::new(),
             registered_address_bar_overlays: FxHashSet::default(),
             frame_address_bar_overlays: FxHashSet::default(),
@@ -20908,8 +21069,44 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
+    /// 返回受控 `Select` 提交后在下一帧被旧 `initial_selection` 覆盖回弹的累计诊断次数。
+    #[must_use]
+    pub const fn select_controlled_rollback_count(&self) -> u64 {
+        self.select_controlled_rollback_count
+    }
+
+    /// 查找锚点是否属于当前活跃下拉弹窗的禁用选项且携带非空禁用原因提示。
+    pub(crate) fn find_active_select_popup_tooltip_anchor(
+        &self,
+        anchor: u64,
+    ) -> Option<(u64, &str, Rect, u16)> {
+        for popup in self.active_select_popups.iter().rev() {
+            if let Some(idx) = popup.option_keys.iter().position(|&k| k == anchor) {
+                if let Some(reason) = popup.option_disabled_reason(idx).filter(|t| !t.is_empty()) {
+                    let rect = self
+                        .mounted_widgets
+                        .get(&anchor)
+                        .map(|(r, _)| *r)
+                        .or_else(|| self.widget_rect(anchor))
+                        .unwrap_or(popup.bounds);
+                    return Some((popup.popup_key, reason, rect, popup.popup_z));
+                }
+                return None;
+            }
+        }
+        None
+    }
+
     pub(crate) fn has_tooltip_blocking_overlay_for_anchor(&self, anchor: Option<u64>) -> bool {
         if !self.active_select_popups.is_empty() {
+            if anchor
+                .and_then(|a| self.find_active_select_popup_tooltip_anchor(a))
+                .is_some()
+                && self.active_context_menus.is_empty()
+            {
+                // 活跃下拉弹窗内的禁用选项锚点放行托管 Tooltip，继续屏蔽弹窗外底层主窗 Tooltip。
+                return false;
+            }
             return true;
         }
         if !self.active_context_menus.is_empty() {
@@ -23114,7 +23311,25 @@ impl<A: Application> AppRuntime<A> {
                 } => (true, window_pos, host_pos, plane),
             };
         self.sync_pointer_cooldown_from_context();
-        if button == PointerButton::Left && self.router.is_left_click_in_cooldown(self.time) {
+        let bypass_select_popup_cooldown =
+            button == PointerButton::Left && !self.active_select_popups.is_empty() && {
+                let hit_node = if exploded_resolved {
+                    self.router.pick_resolved(exploded_host_pos).map(|h| h.node)
+                } else {
+                    self.router.pick(pos).map(|h| h.node)
+                };
+                hit_node.is_some_and(|node| {
+                    Some(node) != self.last_left_click_target
+                        && self
+                            .active_select_popups
+                            .iter()
+                            .any(|popup| popup.option_keys.contains(&node))
+                })
+            };
+        if button == PointerButton::Left
+            && !bypass_select_popup_cooldown
+            && self.router.is_left_click_in_cooldown(self.time)
+        {
             // 框架级左键单击误触冷却前置统一闸门：在浮层轻关闭与鼠标快捷键之前拦截微动连击，
             // 并置位成对释放吞噬标记，不刷新双击时间与点击计数。
             self.ctx.pointer = if exploded_resolved {
@@ -23573,6 +23788,13 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         self.active_pointer_down_button = Some(button);
+        let saved_cooldown_ms = if bypass_select_popup_cooldown {
+            let prev = self.router.single_click_cooldown_ms();
+            self.router.set_single_click_cooldown_ms(0);
+            Some(prev)
+        } else {
+            None
+        };
         let event = if exploded_resolved {
             self.router.pointer_down_button_resolved(
                 pos,
@@ -23584,6 +23806,9 @@ impl<A: Application> AppRuntime<A> {
         } else {
             self.router.pointer_down_button(pos, button, self.time)
         };
+        if let Some(prev) = saved_cooldown_ms {
+            self.router.set_single_click_cooldown_ms(prev);
+        }
         self.ctx.pointer = if exploded_resolved {
             exploded_host_pos
         } else {
@@ -25628,8 +25853,10 @@ impl<A: Application> AppRuntime<A> {
 
     /// 第一级无障碍 `Click` 自动派发：托管控件状态切换、`Select` 弹层、折叠卡与 `bind_action`。
     fn handle_a11y_click(&mut self, target: u64) -> Option<DirtyFlags> {
-        if self.handle_select_option_click(target) {
-            return Some(DirtyFlags::ALL);
+        match self.handle_select_option_click(target) {
+            SelectOptionClickOutcome::Committed => return Some(DirtyFlags::ALL),
+            SelectOptionClickOutcome::BlockedDisabled => return Some(DirtyFlags::NONE),
+            SelectOptionClickOutcome::NotHandled => {}
         }
         if self.trigger_managed_path_picker_browse(target) {
             return Some(DirtyFlags::PAINT);
@@ -25814,6 +26041,9 @@ impl<A: Application> AppRuntime<A> {
                         .iter()
                         .position(|opt| opt == trimmed || opt.eq_ignore_ascii_case(trimmed))
                 })?;
+            if desc.option_disabled(resolved_idx) {
+                return None;
+            }
             {
                 let mut store = self.widget_state.borrow_mut();
                 let st = store.use_state_or_init(owner_key, || unbound_widgets::SelectState {
@@ -31762,6 +31992,35 @@ impl<A: Application> AppRuntime<A> {
                     self.suppress_scrollbar_click = false;
                     return DirtyFlags::NONE;
                 }
+                if button == PointerButton::Left && !self.active_select_popups.is_empty() {
+                    let down_matches = self
+                        .last_pointer_down_target
+                        .is_none_or(|down| down == target);
+                    let is_enabled_select_option = self.active_select_popups.iter().any(|popup| {
+                        popup
+                            .option_keys
+                            .iter()
+                            .position(|&k| k == target)
+                            .is_some_and(|idx| !popup.is_option_disabled(idx))
+                    });
+                    let up_same_option = self
+                        .router
+                        .pick(position)
+                        .is_some_and(|hit| hit.node == target);
+                    if down_matches && is_enabled_select_option && up_same_option {
+                        // 下拉弹窗可用选项内发生微抖动拖拽（起止点落在同一选项内）：兜底按有效点击提交。
+                        self.last_pointer_down_target = None;
+                        self.last_pointer_down_path.clear();
+                        self.last_left_click_target = Some(target);
+                        return self.dispatch_bubbling("Click", target, |ancestor| {
+                            AppEvent::Click {
+                                node: ancestor,
+                                pos: position,
+                                count: 1,
+                            }
+                        });
+                    }
+                }
                 let effective_target = self.active_split_drag.unwrap_or(target);
                 self.dispatch(AppEvent::DragEnd {
                     node: effective_target,
@@ -31967,6 +32226,7 @@ impl<A: Application> AppRuntime<A> {
                     self.suppress_next_double_click = true;
                     return DirtyFlags::NONE;
                 }
+                self.last_left_click_target = Some(target);
                 if let Some((tabs_key, sub_hit)) = self.resolve_tab_sub_hit(target) {
                     match sub_hit {
                         TabSubHit::Close(hit_target) => {
@@ -33336,22 +33596,40 @@ impl<A: Application> AppRuntime<A> {
         Some(dirty)
     }
 
-    fn handle_select_option_click(&mut self, target_key: u64) -> bool {
+    fn handle_select_option_click(&mut self, target_key: u64) -> SelectOptionClickOutcome {
         let mut hit = None;
         for popup in &self.active_select_popups {
             if let Some(pos) = popup.option_keys.iter().position(|k| *k == target_key) {
-                hit = Some((popup.select_key, pos));
+                hit = Some((popup.select_key, pos, popup.is_option_disabled(pos)));
                 break;
             }
         }
-        if let Some((select_key, idx)) = hit {
-            {
+        if let Some((select_key, idx, popup_disabled)) = hit {
+            let desc_disabled = self
+                .mounted_widgets
+                .get(&select_key)
+                .and_then(|(_, w)| w.as_any().downcast_ref::<unbound_widgets::SelectDesc>())
+                .is_some_and(|desc| desc.option_disabled(idx));
+            if popup_disabled || desc_disabled {
+                // 禁用选项拦截：不关闭弹窗、不修改 selected、不触发 form binding、不派发宿主 Action。
+                return SelectOptionClickOutcome::BlockedDisabled;
+            }
+            let prev_idx = {
                 let mut store = self.widget_state.borrow_mut();
                 let st = store.entry::<unbound_widgets::SelectState>(select_key);
+                let prev = st.selected;
                 st.selected = Some(idx);
                 st.highlighted = Some(idx);
                 st.close();
-            }
+                prev
+            };
+            self.pending_select_commits.insert(
+                select_key,
+                PendingSelectCommit {
+                    prev_idx,
+                    committed_idx: idx,
+                },
+            );
             self.sync_form_binding(select_key);
             let popup_key = select_popup_key(select_key);
             self.dismissed_select_popups.insert(popup_key);
@@ -33379,9 +33657,9 @@ impl<A: Application> AppRuntime<A> {
             self.sync_focus_context();
             self.sync_overlay_context();
             self.mark(DirtyFlags::ALL);
-            return true;
+            return SelectOptionClickOutcome::Committed;
         }
-        false
+        SelectOptionClickOutcome::NotHandled
     }
 
     /// 统一拦截已挂载只读输入、通用可选文本与 5 类提示组件的挂起剪贴板复制请求。
@@ -33655,6 +33933,7 @@ impl<A: Application> AppRuntime<A> {
         let mut widget_consumed = false;
         let mut ime_absorbed = false;
         let mut nav_context_menu_absorbed = false;
+        let mut select_disabled_absorbed = false;
         let mut ime_commit_notify: Option<String> = None;
         let mut pending_widget_intent: Option<(u64, Option<u64>, unbound_widgets::WidgetIntent)> =
             None;
@@ -33748,21 +34027,29 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
             }
-            AppEvent::Click { node, .. } => {
-                if self.handle_select_option_click(*node) {
+            AppEvent::Click { node, .. } => match self.handle_select_option_click(*node) {
+                SelectOptionClickOutcome::Committed => {
                     widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                    widget_consumed = true;
-                } else if self.trigger_managed_path_picker_browse(*node)
-                    || self
-                        .resolve_mounted_widget_key(*node)
-                        .and_then(|owner| self.mounted_widgets.get(&owner))
-                        .is_some_and(|(_, widget)| {
-                            widget.as_any().is::<unbound_widgets::SelectDesc>()
-                        })
-                {
-                    widget_consumed = true;
+                    // 命中可用选项后保持 `widget_consumed = false`，确保事件始终可达宿主
+                    // `reduce()` 与 `select_action` / `SettingsActionDecoder`。
                 }
-            }
+                SelectOptionClickOutcome::BlockedDisabled => {
+                    widget_consumed = true;
+                    select_disabled_absorbed = true;
+                }
+                SelectOptionClickOutcome::NotHandled => {
+                    if self.trigger_managed_path_picker_browse(*node)
+                        || self
+                            .resolve_mounted_widget_key(*node)
+                            .and_then(|owner| self.mounted_widgets.get(&owner))
+                            .is_some_and(|(_, widget)| {
+                                widget.as_any().is::<unbound_widgets::SelectDesc>()
+                            })
+                    {
+                        widget_consumed = true;
+                    }
+                }
+            },
             AppEvent::PathPickerDialogCompleted { key, path } => {
                 let append_subdir = self.in_flight_path_pickers.remove(key).flatten();
                 let browse_key = unbound_widgets::PathPickerDesc::browse_key(*key);
@@ -34452,9 +34739,9 @@ impl<A: Application> AppRuntime<A> {
             } else {
                 EventOutcome::new(widget_dirty)
             }
-        } else if escape_absorbed || nav_context_menu_absorbed {
-            // 已被内部控件或运行时托管弹层消费的 `Escape` 或 `NavigationView` 排序右键菜单立即吸收，
-            // 防止同一事件继续冒泡造成重复触发或外层菜单冲突。
+        } else if escape_absorbed || nav_context_menu_absorbed || select_disabled_absorbed {
+            // 已被内部控件或运行时托管弹层消费的 `Escape`、`NavigationView` 排序右键菜单
+            // 或被拦截的下拉禁用选项点击立即吸收，防止继续冒泡或派发宿主 Action。
             EventOutcome::stopping(widget_dirty)
         } else {
             self.app.reduce(&mut self.state, event, &mut self.ctx)

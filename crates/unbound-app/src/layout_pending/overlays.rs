@@ -547,13 +547,18 @@ impl<A: Application> AppRuntime<A> {
                 .filter(|&anchor| !self.has_tooltip_blocking_overlay_for_anchor(Some(anchor)))
                 .and_then(|anchor| {
                     self.find_active_context_menu_tooltip_anchor(anchor)
-                        .map(|(_, text, rect)| (anchor, text.to_owned(), rect))
+                        .map(|(_, text, rect)| (anchor, text.to_owned(), rect, 0u16))
+                        .or_else(|| {
+                            self.find_active_select_popup_tooltip_anchor(anchor).map(
+                                |(_, text, rect, popup_z)| (anchor, text.to_owned(), rect, popup_z),
+                            )
+                        })
                 })
         } else {
             None
         };
 
-        let Some((active_anchor, tooltip_text, anchor_rect)) = active_tip else {
+        let Some((active_anchor, tooltip_text, anchor_rect, min_owner_z)) = active_tip else {
             if let Some(prev_key) = self.active_context_menu_tooltip_overlay.take() {
                 let _ = self
                     .overlays
@@ -585,8 +590,9 @@ impl<A: Application> AppRuntime<A> {
         let mut tip_desc =
             unbound_widgets::TooltipDesc::labeled(anchor_rect, viewport_rect, tooltip_text)
                 .measured_with_text_ctx(&mut text_ctx);
-        let tip_z_base =
+        let default_tip_z =
             crate::ViewBuilder::overlay_layer_z(unbound_widgets::overlay::OverlayKind::Tooltip, 0);
+        let tip_z_base = default_tip_z.max(min_owner_z.saturating_add(10));
         tip_desc.z = tip_z_base.saturating_add(tip_desc.z.min(100));
         let bounds = tip_desc.rect();
         let (mut tip_out, _) = tip_desc.render_with_text_ctx(
