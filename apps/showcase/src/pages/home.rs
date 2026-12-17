@@ -6,7 +6,8 @@ use accesskit::Role;
 use unbound_app::Locale;
 use unbound_input::CursorKind;
 use unbound_math::Rect;
-use unbound_widgets::{ControlCategory, ControlClass, ControlOrigin, WidgetCatalogId};
+use unbound_theme::Token;
+use unbound_widgets::{ControlCategory, WidgetCatalogId};
 
 use super::{
     DemoCtx, DemoKind, ExampleDef, PageId, PageInfo, category_localized_label,
@@ -267,26 +268,27 @@ pub fn draw_landing(canvas: &mut Canvas<'_>, state: &GalleryState, body: Rect) {
         } else {
             demo_palette.card_border
         };
-        canvas.rect(cell, 10.0, bg, border, 1.0, 0.0);
+        canvas.rect(cell, 8.0, bg, border, 1.0, 0.0);
         canvas.begin_clip(cell);
-        let (accent_fg, accent_bg) = category_accent(demo_palette, index);
+        let icon_fg = demo_palette.text;
+        let icon_bg = Token::SURFACE_SUNKEN.raw();
         let icon_box = Rect::new(cell.origin.x + 12.0, cell.origin.y + 12.0, 34.0, 34.0);
-        canvas.rect(icon_box, 8.0, accent_bg, 0, 0.0, 0.0);
-        widgets::icon(canvas, kind.icon(), icon_box, accent_fg, accent_bg);
+        canvas.rect(icon_box, 4.0, icon_bg, 0, 0.0, 0.0);
+        widgets::icon(canvas, kind.icon(), icon_box, icon_fg, icon_bg);
 
-        let launch_badge = if zh { "新窗体验" } else { "Open Window" };
-        let badge_rect = widgets::badge_right_aligned(
-            canvas,
-            cell.max().x - 10.0,
-            cell.origin.y + 12.0,
-            18.0,
-            launch_badge,
-            demo_palette.primary,
-            demo_palette.primary_soft,
-            9.5,
+        let launch_label = if zh { "新窗体验" } else { "Open window" };
+        let launch_w = canvas.labels.measure(launch_label, 12.0).x + 4.0;
+        let launch_x = cell.max().x - 10.0 - launch_w;
+        canvas.text(
+            launch_label,
+            Rect::new(launch_x, cell.origin.y + 12.0, launch_w, 18.0),
+            12.0,
+            demo_palette.text_muted,
+            AlignX::End,
+            AlignY::Top,
         );
         let title_x = icon_box.max().x + 10.0;
-        let title_w = (badge_rect.origin.x - title_x - 6.0).max(40.0);
+        let title_w = (launch_x - title_x - 6.0).max(40.0);
         let title = kind.title(state.locale);
         canvas.text_elided(
             title,
@@ -304,7 +306,7 @@ pub fn draw_landing(canvas: &mut Canvas<'_>, state: &GalleryState, body: Rect) {
                 (cell.max().x - title_x - 10.0).max(60.0),
                 44.0,
             ),
-            10.5,
+            12.0,
             demo_palette.text_muted,
         );
         canvas.end_clip();
@@ -365,7 +367,7 @@ pub fn draw_landing(canvas: &mut Canvas<'_>, state: &GalleryState, body: Rect) {
             index as u16 + 1,
         ));
         canvas.begin_clip(cell);
-        widgets::feature_card(canvas, node, cell, *icon, title, subtitle, title, index);
+        widgets::feature_card(canvas, node, cell, *icon, title, subtitle, title);
         canvas.end_clip();
     }
     let cap_rows = CAPABILITIES.len().div_ceil(cap_cols);
@@ -387,7 +389,7 @@ pub fn draw_landing(canvas: &mut Canvas<'_>, state: &GalleryState, body: Rect) {
         let empty_rect = Rect::new(body.origin.x, y, width, QUICK_CARD_H);
         canvas.rect(
             empty_rect,
-            10.0,
+            8.0,
             palette.card_bg,
             palette.card_border,
             1.0,
@@ -472,36 +474,37 @@ pub fn draw_landing(canvas: &mut Canvas<'_>, state: &GalleryState, body: Rect) {
         } else {
             palette.card_border
         };
-        canvas.rect(cell, 10.0, bg, border, 1.0, 0.0);
+        canvas.rect(cell, 8.0, bg, border, 1.0, 0.0);
         // 裁剪分类卡片内部内容，防止长标题或简介溢出卡片边界。
         canvas.begin_clip(cell);
 
-        let (accent_fg, accent_bg) = category_accent(palette, idx);
+        let icon_fg = palette.text;
+        let icon_bg = Token::SURFACE_SUNKEN.raw();
         let icon_box = Rect::new(cell.origin.x + 12.0, cell.origin.y + 14.0, 36.0, 36.0);
-        canvas.rect(icon_box, 8.0, accent_bg, 0, 0.0, 0.0);
+        canvas.rect(icon_box, 4.0, icon_bg, 0, 0.0, 0.0);
         widgets::icon(
             canvas,
             category_widget_icon(cat),
             icon_box,
-            accent_fg,
-            accent_bg,
+            icon_fg,
+            icon_bg,
         );
 
         let title = category_localized_label(cat, state.locale);
         let count_text = format!("{}", cat.count());
-        let badge_rect = widgets::badge_right_aligned(
-            canvas,
-            cell.max().x - 10.0,
-            cell.origin.y + 12.0,
-            18.0,
+        let count_w = canvas.labels.measure(&count_text, 12.0).x + 4.0;
+        let count_x = cell.max().x - 10.0 - count_w;
+        canvas.text(
             &count_text,
-            accent_fg,
-            accent_bg,
-            10.0,
+            Rect::new(count_x, cell.origin.y + 12.0, count_w, 18.0),
+            12.0,
+            palette.text_muted,
+            AlignX::End,
+            AlignY::Top,
         );
 
         let title_x = icon_box.max().x + 10.0;
-        let title_w = (badge_rect.origin.x - title_x - 8.0).max(40.0);
+        let title_w = (count_x - title_x - 8.0).max(40.0);
         canvas.text_elided(
             title,
             Rect::new(title_x, cell.origin.y + 12.0, title_w, 18.0),
@@ -519,7 +522,7 @@ pub fn draw_landing(canvas: &mut Canvas<'_>, state: &GalleryState, body: Rect) {
                 (cell.max().x - title_x - 10.0).max(60.0),
                 40.0,
             ),
-            10.5,
+            12.0,
             palette.text_muted,
         );
         canvas.end_clip();
@@ -555,7 +558,7 @@ fn draw_section_heading(canvas: &mut Canvas<'_>, rect: Rect, title: &str, subtit
                 rect.size.x - title_w - 4.0,
                 20.0,
             ),
-            11.0,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,
@@ -591,16 +594,16 @@ fn draw_quick_access_header(canvas: &mut Canvas<'_>, state: &GalleryState, rect:
         AlignY::Center,
     );
 
-    // Recent | Favorites 轻量切换胶囊
+    // Recent | Favorites 轻量分段切换条（Fluent 2 r=4.0 柔底 + 2px 底部指示条）
     let tabs = [
         (0u8, if zh { "最近" } else { "Recent" }),
         (1u8, if zh { "收藏" } else { "Favorites" }),
     ];
     let mut x = rect.max().x;
     for &(tab_idx, label) in tabs.iter().rev() {
-        let w = canvas.labels.measure(label, 11.0).x + 22.0;
+        let w = canvas.labels.measure(label, 12.0).x + 22.0;
         x -= w;
-        let pill = Rect::new(x, rect.origin.y, w, 24.0);
+        let seg = Rect::new(x, rect.origin.y, w, 26.0);
         let active = state.home_quick_tab == tab_idx;
         let node = target::id(Target::Demo(
             PageId::Home.index() as u8,
@@ -609,37 +612,40 @@ fn draw_quick_access_header(canvas: &mut Canvas<'_>, state: &GalleryState, rect:
         ));
         let visual = canvas.visual(node, active);
         let fill = if active {
-            if visual.is_pressed() {
-                palette.primary_pressed
-            } else if visual.is_hovered() {
-                palette.primary_hover
-            } else {
-                palette.primary
-            }
+            palette.primary_soft
         } else if visual.is_pressed() {
             palette.selection_fill
         } else if visual.is_hovered() {
-            palette.primary_soft
+            palette.control_hover
         } else {
             palette.card_bg
         };
-        let fg = if active {
-            palette.on_primary
-        } else {
+        let fg = if active || visual.is_hovered() {
             palette.text
+        } else {
+            palette.text_muted
         };
-        canvas.rect(
-            pill,
-            12.0,
-            fill,
-            palette.card_border,
-            if active { 0.0 } else { 1.0 },
-            0.0,
-        );
-        canvas.text(label, pill, 11.0, fg, AlignX::Center, AlignY::Center);
+        canvas.rect(seg, 4.0, fill, palette.card_border, 1.0, 0.0);
+        if active {
+            let bar_w = (seg.size.x - 16.0).max(16.0);
+            canvas.rect(
+                Rect::new(
+                    seg.origin.x + (seg.size.x - bar_w) * 0.5,
+                    seg.max().y - 2.0,
+                    bar_w,
+                    2.0,
+                ),
+                0.0,
+                palette.primary,
+                0,
+                0.0,
+                0.0,
+            );
+        }
+        canvas.text(label, seg, 12.0, fg, AlignX::Center, AlignY::Center);
         canvas.control(
             node,
-            pill,
+            seg,
             Role::Tab,
             label,
             CursorKind::Pointer,
@@ -663,68 +669,8 @@ fn draw_landing_hero(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect, 
         rect.size.y - pad_y * 2.0,
     );
 
-    canvas.rect(rect, 16.0, palette.hero_start, 0, 0.0, 20.0);
-    canvas.begin_clip_rounded(rect, 16.0);
-    canvas.rect(
-        Rect::new(
-            rect.max().x - rect.size.x * 0.52,
-            rect.origin.y - rect.size.y * 0.45,
-            rect.size.x * 0.78,
-            rect.size.y * 1.5,
-        ),
-        rect.size.y * 0.75,
-        palette.hero_end,
-        0,
-        0.0,
-        0.0,
-    );
-    canvas.rect(
-        Rect::new(
-            rect.max().x - rect.size.x * 0.3,
-            rect.max().y - rect.size.y * 0.42,
-            rect.size.x * 0.34,
-            rect.size.y * 0.42,
-        ),
-        90.0,
-        palette.secondary,
-        0,
-        0.0,
-        0.0,
-    );
-    // 装饰波浪线严格限制在右侧状态卡片之外，避免横穿卡片与按钮文字。
-    let wave_end_x = if compact {
-        rect.max().x + 14.0
-    } else {
-        (stat.origin.x - 16.0).max(rect.origin.x)
-    };
-    if !compact {
-        canvas.begin_clip(Rect::new(
-            rect.origin.x,
-            rect.origin.y,
-            (wave_end_x - rect.origin.x).max(0.0),
-            rect.size.y,
-        ));
-    }
-    for index in 0..4 {
-        let f = index as f32;
-        let start_x = if compact {
-            rect.origin.x + rect.size.x * (0.56 + f * 0.03)
-        } else {
-            (wave_end_x - rect.size.x * 0.22 + f * 12.0).max(rect.origin.x + rect.size.x * 0.42)
-        };
-        let ctrl_x = (start_x + wave_end_x) * 0.5;
-        canvas.curve(
-            [start_x, rect.max().y + 8.0],
-            [ctrl_x, rect.origin.y + rect.size.y * 0.52 + f * 14.0],
-            [wave_end_x, rect.origin.y + rect.size.y * 0.85 - f * 12.0],
-            2.0,
-            palette.on_hero,
-        );
-    }
-    if !compact {
-        canvas.end_clip();
-    }
-    canvas.end_clip();
+    // 首页 Hero 采用 Fluent 2 沉静中性卡片基底（r=8.0 + 1px CARD_BORDER），移除高饱和装饰色块与波浪。
+    canvas.rect(rect, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
     let left_w = if compact {
         rect.size.x - pad_x * 2.0
     } else {
@@ -737,29 +683,28 @@ fn draw_landing_hero(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect, 
         rect.size.y - pad_y * 2.0,
     );
 
-    let badge_text = "UNBOUND UI · VULKAN 1.3";
-    let badge_w = canvas.labels.measure(badge_text, 10.0).x + 18.0;
-    widgets::badge(
-        canvas,
-        Rect::new(left.origin.x, left.origin.y, badge_w, 22.0),
-        badge_text,
-        palette.on_hero,
-        palette.hero_end,
+    canvas.text(
+        "Unbound UI · Vulkan 1.3",
+        Rect::new(left.origin.x, left.origin.y, left.size.x, 20.0),
+        12.0,
+        palette.text_muted,
+        AlignX::Start,
+        AlignY::Top,
     );
 
     canvas.text(
         state.t("home.hero.title"),
-        Rect::new(left.origin.x, left.origin.y + 28.0, left.size.x, 44.0),
+        Rect::new(left.origin.x, left.origin.y + 24.0, left.size.x, 44.0),
         if compact { 30.0 } else { 36.0 },
-        palette.on_hero,
+        palette.text,
         AlignX::Start,
         AlignY::Top,
     );
     canvas.text_wrapped(
         state.t("home.hero.subtitle"),
-        Rect::new(left.origin.x, left.origin.y + 74.0, left.size.x, 42.0),
+        Rect::new(left.origin.x, left.origin.y + 70.0, left.size.x, 42.0),
         12.5,
-        palette.on_hero,
+        palette.text_muted,
     );
 
     let cta_y = left.max().y - 34.0;
@@ -783,7 +728,7 @@ fn draw_landing_hero(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect, 
         target::id(Target::Demo(PageId::Home.index() as u8, 0, 1)),
         primary,
         primary_label,
-        ButtonVariant::OnHero,
+        ButtonVariant::Primary,
         true,
     );
     let secondary_label = if zh {
@@ -802,14 +747,21 @@ fn draw_landing_hero(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect, 
             target::id(Target::Demo(PageId::Home.index() as u8, 0, 2)),
             secondary,
             secondary_label,
-            ButtonVariant::OnHeroSecondary,
+            ButtonVariant::Secondary,
             true,
         );
     }
 
-    // 右侧实时引擎状态胶囊（仅宽屏展示，使用标准卡片表面令牌以保障深浅双主题可读性）
+    // 右侧实时引擎状态子卡（使用下沉中性表面避免与 Hero 卡片同色叠压）
     if !compact {
-        canvas.rect(stat, 12.0, palette.card_bg, palette.border, 1.0, 0.0);
+        canvas.rect(
+            stat,
+            8.0,
+            Token::SURFACE_SUNKEN.raw(),
+            palette.card_border,
+            1.0,
+            0.0,
+        );
         canvas.begin_clip(stat);
         canvas.text(
             if zh {
@@ -868,7 +820,7 @@ fn draw_landing_hero(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect, 
                 stat.size.x - 28.0,
                 18.0,
             ),
-            10.5,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Top,
@@ -888,7 +840,7 @@ fn draw_landing_hero(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect, 
             } else {
                 "Open Parity Inspector →"
             },
-            ButtonVariant::Primary,
+            ButtonVariant::Secondary,
             true,
         );
         canvas.end_clip();
@@ -899,48 +851,6 @@ fn draw_landing_hero(canvas: &mut Canvas<'_>, state: &GalleryState, rect: Rect, 
         state.t("app.title"),
         Rect::new(left.origin.x, left.origin.y + 28.0, left.size.x, 44.0),
     );
-}
-
-/// 按分类索引分配稳定的语义色板组合。
-#[must_use]
-pub const fn category_accent(palette: crate::gallery::Palette, index: usize) -> (u16, u16) {
-    match index % 4 {
-        0 => (palette.primary, palette.primary_soft),
-        1 => (palette.success, palette.success_soft),
-        2 => (palette.warning, palette.warning_soft),
-        _ => (palette.secondary, palette.secondary_soft),
-    }
-}
-
-/// 按来源层级返回徽章配色。
-#[must_use]
-pub const fn origin_badge_colors(
-    palette: crate::gallery::Palette,
-    class: ControlClass,
-) -> (u16, u16) {
-    match class {
-        ControlClass::Baseline => (palette.primary, palette.primary_soft),
-        ControlClass::Community => (palette.success, palette.success_soft),
-        ControlClass::Exclusive => (palette.secondary, palette.secondary_soft),
-    }
-}
-
-/// 按具体出处项目返回徽章配色。
-#[must_use]
-pub const fn origin_badge_colors_for_origin(
-    palette: crate::gallery::Palette,
-    origin: ControlOrigin,
-) -> (u16, u16) {
-    match origin {
-        ControlOrigin::WinUi3Official => (palette.primary, palette.primary_soft),
-        ControlOrigin::WindowsCommunityToolkit => (palette.success, palette.success_soft),
-        ControlOrigin::DevWinUI
-        | ControlOrigin::WinUITableView
-        | ControlOrigin::WinUIEx
-        | ControlOrigin::LiveCharts2
-        | ControlOrigin::PowerToys => (palette.warning, palette.warning_soft),
-        ControlOrigin::UnboundNative => (palette.secondary, palette.secondary_soft),
-    }
 }
 
 /// 为 10 个功能分类返回直观的展台矢量图标。
@@ -992,7 +902,6 @@ pub fn capability_grid(ctx: &mut DemoCtx<'_, '_>) {
             title,
             subtitle,
             &label,
-            index,
         );
     }
 }

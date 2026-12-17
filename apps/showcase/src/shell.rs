@@ -6325,7 +6325,7 @@ impl GalleryApp {
                         rect.size.x - 24.0,
                         14.0,
                     ),
-                    "LIVE FRAME",
+                    "Live frame",
                 );
                 for index in 0..6 {
                     hud_text(
@@ -6684,14 +6684,14 @@ fn draw_editor_menu(canvas: &mut Canvas<'_>, paint: Option<&EditorMenuPaint>) {
             None,
         );
         let fitted_label =
-            ellipsize_menu_label(canvas.labels, &item.label, 11.5, arb.label_max_width);
+            ellipsize_menu_label(canvas.labels, &item.label, 12.0, arb.label_max_width);
         let (label_quads, _) = if fitted_label.is_empty() {
             (Vec::new(), Rect::ZERO)
         } else {
             canvas.layout_text(
                 &fitted_label,
                 Rect::new(content_left, row.origin.y, arb.label_max_width, row.size.y),
-                11.5,
+                12.0,
                 AlignX::Start,
                 AlignY::Center,
             )
@@ -7508,7 +7508,7 @@ fn draw_sidebar_grouping_switcher(
     } else {
         "Planned"
     };
-    let planned_w = (canvas.labels.measure(planned_label, 11.0).x + 18.0).clamp(52.0, 74.0);
+    let planned_w = (canvas.labels.measure(planned_label, 12.0).x + 18.0).clamp(56.0, 78.0);
     let seg_w = (inner_w - planned_w - gap).max(96.0);
     let seg_rect = Rect::new(inner_x, ctrl_y, seg_w, ctrl_h);
     let planned_x = seg_rect.max().x + gap;
@@ -7522,7 +7522,7 @@ fn draw_sidebar_grouping_switcher(
     // 左侧分段切换条外轨：与导航项行样式清晰区隔，仅切换分组模式不改变当前页面高亮。
     canvas.rect(
         seg_rect,
-        6.0,
+        4.0,
         palette.surface,
         palette.card_border,
         1.0,
@@ -7581,8 +7581,8 @@ fn draw_sidebar_grouping_switcher(
         } else {
             palette.text_muted
         };
-        canvas.rect(rect, 4.5, fill, border, border_w, 0.0);
-        canvas.text(label, rect, 11.0, fg, AlignX::Center, AlignY::Center);
+        canvas.rect(rect, 4.0, fill, border, border_w, 0.0);
+        canvas.text(label, rect, 12.0, fg, AlignX::Center, AlignY::Center);
         canvas.record_span(node, start);
         canvas.control(
             node,
@@ -7595,35 +7595,45 @@ fn draw_sidebar_grouping_switcher(
         );
     }
 
-    // 右侧轻量 Planned 显隐胶囊开关：与内容页 `include_planned_controls` 双向同步。
+    // 右侧轻量 Planned 中性柔底切换开关：与内容页 `include_planned_controls` 双向同步。
     let planned_active = state.include_planned_controls;
     let planned_node = target::id(Target::ControlPlannedToggle(u8::from(!planned_active)));
     let start = canvas.span_start();
     let visual = canvas.visual(planned_node, false);
     let fill = if planned_active {
-        palette.warning_soft
-    } else if visual.is_hovered() {
         palette.primary_soft
+    } else if visual.is_hovered() {
+        palette.control_hover
     } else {
         palette.card_bg
     };
-    let border = if planned_active {
-        palette.warning
-    } else {
-        palette.card_border
-    };
-    let fg = if planned_active {
-        palette.warning
-    } else if visual.is_hovered() {
+    let border = palette.card_border;
+    let fg = if planned_active || visual.is_hovered() {
         palette.text
     } else {
         palette.text_muted
     };
-    canvas.rect(planned_rect, ctrl_h * 0.5, fill, border, 1.0, 0.0);
+    canvas.rect(planned_rect, 4.0, fill, border, 1.0, 0.0);
+    if planned_active {
+        let bar_w = (planned_rect.size.x - 12.0).max(12.0);
+        canvas.rect(
+            Rect::new(
+                planned_rect.origin.x + (planned_rect.size.x - bar_w) * 0.5,
+                planned_rect.max().y - 2.0,
+                bar_w,
+                2.0,
+            ),
+            0.0,
+            palette.primary,
+            0,
+            0.0,
+            0.0,
+        );
+    }
     canvas.text(
         planned_label,
         planned_rect,
-        11.0,
+        12.0,
         fg,
         AlignX::Center,
         AlignY::Center,
@@ -8084,13 +8094,13 @@ fn draw_page(
                     let cat_label = pages::category_localized_label(cat, state.locale);
                     let all_label = PageId::Components.localized_info(state.locale).short;
                     // 面包屑导航条：All Controls / <Category> / <Control>
-                    let all_w = canvas.labels.measure(all_label, 11.0).x + 8.0;
+                    let all_w = canvas.labels.measure(all_label, 12.0).x + 8.0;
                     let all_rect =
                         Rect::new(page.header.origin.x, page.header.origin.y, all_w, 18.0);
                     canvas.text(
                         all_label,
                         all_rect,
-                        11.0,
+                        12.0,
                         palette.primary,
                         AlignX::Start,
                         AlignY::Center,
@@ -8108,17 +8118,17 @@ fn draw_page(
                     canvas.text(
                         "/",
                         Rect::new(sep_x, page.header.origin.y, 10.0, 18.0),
-                        11.0,
+                        12.0,
                         palette.text_muted,
                         AlignX::Center,
                         AlignY::Center,
                     );
-                    let cat_w = canvas.labels.measure(cat_label, 11.0).x + 8.0;
+                    let cat_w = canvas.labels.measure(cat_label, 12.0).x + 8.0;
                     let cat_rect = Rect::new(sep_x + 12.0, page.header.origin.y, cat_w, 18.0);
                     canvas.text(
                         cat_label,
                         cat_rect,
-                        11.0,
+                        12.0,
                         palette.primary,
                         AlignX::Start,
                         AlignY::Center,
@@ -8182,7 +8192,7 @@ fn draw_page(
                     );
                     canvas.rect(
                         card_rect,
-                        6.0,
+                        4.0,
                         palette.card_bg,
                         palette.card_border,
                         1.0,
@@ -8209,7 +8219,7 @@ fn draw_page(
                             (card_rect.size.x - 20.0).max(40.0),
                             card_rect.size.y,
                         ),
-                        11.0,
+                        12.0,
                         palette.text_muted,
                         AlignX::Start,
                         AlignY::Center,
@@ -8220,7 +8230,7 @@ fn draw_page(
                     } else {
                         "☆ Favorite"
                     };
-                    let fav_w = canvas.labels.measure(fav_label, 11.0).x + 22.0;
+                    let fav_w = canvas.labels.measure(fav_label, 12.0).x + 22.0;
                     widgets::button(
                         canvas,
                         target::id(Target::FavoriteToggle(comp_id as u8)),
@@ -8275,17 +8285,22 @@ fn draw_page(
                     12.5,
                     palette.text_muted,
                 );
-                let mut badge_x = page.header.origin.x;
-                for krate in info.crates {
-                    let width = canvas.labels.measure(krate, 11.0).x + 16.0;
-                    widgets::badge(
-                        canvas,
-                        Rect::new(badge_x, page.header.origin.y + 92.0, width, 20.0),
-                        krate,
-                        palette.primary,
-                        palette.primary_soft,
+                if !info.crates.is_empty() {
+                    // 页头 crate 元数据退回 L0 管道纯次级文本，禁止套用强调色胶囊。
+                    let crates_line = info.crates.join(" | ");
+                    canvas.text_elided(
+                        &crates_line,
+                        Rect::new(
+                            page.header.origin.x,
+                            page.header.origin.y + 92.0,
+                            page.header.size.x,
+                            20.0,
+                        ),
+                        12.0,
+                        palette.text_muted,
+                        AlignX::Start,
+                        AlignY::Center,
                     );
-                    badge_x += width + 6.0;
                 }
             }
 
@@ -8310,7 +8325,7 @@ fn draw_page(
             6.0,
             thumb_h,
         );
-        canvas.rect(thumb, 3.0, palette.primary, 0, 0.0, 0.0);
+        canvas.rect(thumb, 3.0, Token::SCROLLBAR_THUMB.raw(), 0, 0.0, 0.0);
         // 整条轨道都是控件：滑块可拖拽，点击轨道可使滑块跳转到该处。
         // 14px 热区比 6px 滚动条更宽以便抓取，且停留在窗口内部，
         // 避免宿主的调整大小边框抢走按压事件。
@@ -8344,37 +8359,38 @@ fn draw_example(
     let (localized_title, localized_desc) = example.localized_header(state.locale);
     canvas.rect(
         card.rect,
-        14.0,
+        8.0,
         palette.card_bg,
         palette.card_border,
         1.0,
         4.0,
     );
     canvas.begin_clip(card.rect);
-    // 先自右向左排布 crate 徽章并记录最左缘，再以该左缘约束标题宽度并做省略截断。
-    let mut badge_right = card.rect.max().x - 18.0;
-    let badge_limit = card.rect.origin.x + 170.0;
-    let mut badges_left_x = card.rect.max().x - 18.0;
-    for krate in example.crates.iter().rev() {
-        let width = widgets::measure_badge(canvas, krate, 9.5);
-        if badge_right - width < badge_limit {
-            break;
-        }
-        let badge = widgets::badge_right_aligned(
-            canvas,
-            badge_right,
-            card.rect.origin.y + 14.0,
-            18.0,
-            krate,
-            palette.text_muted,
-            palette.stage_bg,
-            9.5,
-        );
-        badges_left_x = badge.origin.x;
-        badge_right = badge.origin.x - 6.0;
-    }
+    // 示例卡片 crate 列表退回 L0 右对齐管道纯次级文本，再以左缘约束标题宽度并省略截断。
     let title_x = card.rect.origin.x + 18.0;
-    let title_w = (badges_left_x - title_x - 8.0).max(40.0);
+    let right_edge = card.rect.max().x - 18.0;
+    let crates_line = example.crates.join(" | ");
+    let crates_left_x = if crates_line.is_empty() {
+        right_edge
+    } else {
+        let max_crates_w = (right_edge - (card.rect.origin.x + 170.0)).max(0.0);
+        let crates_w = canvas.labels.measure(&crates_line, 12.0).x.min(max_crates_w);
+        if crates_w > 24.0 {
+            let crates_x = right_edge - crates_w;
+            canvas.text_elided(
+                &crates_line,
+                Rect::new(crates_x, card.rect.origin.y + 14.0, crates_w, 18.0),
+                12.0,
+                palette.text_muted,
+                AlignX::End,
+                AlignY::Center,
+            );
+            crates_x
+        } else {
+            right_edge
+        }
+    };
+    let title_w = (crates_left_x - title_x - 8.0).max(40.0);
     canvas.text_elided(
         localized_title,
         Rect::new(title_x, card.rect.origin.y + 12.0, title_w, 24.0),
@@ -8391,20 +8407,20 @@ fn draw_example(
             card.rect.size.x - 36.0,
             30.0,
         ),
-        10.5,
+        12.0,
         palette.text_muted,
     );
 
     // 实时舞台。
     canvas.rect(
         card.stage,
-        10.0,
+        4.0,
         palette.stage_bg,
         palette.stage_grid,
         1.0,
         0.0,
     );
-    canvas.begin_clip_rounded(card.stage, 10.0);
+    canvas.begin_clip_rounded(card.stage, 4.0);
     let demo_rect = card.stage.inflate(-10.0);
     let knobs = state.knob_values(page.page, card.index, example);
     {
@@ -8430,7 +8446,7 @@ fn draw_example(
                 card.knobs.size.x,
                 18.0,
             ),
-            9.5,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Top,
@@ -8492,7 +8508,7 @@ fn draw_knob_row(
             canvas.text(
                 localized_label,
                 row.label.unwrap_or(row.row),
-                9.5,
+                12.0,
                 palette.text_muted,
                 AlignX::Start,
                 AlignY::Top,
@@ -8505,7 +8521,7 @@ fn draw_knob_row(
             canvas.text(
                 &shown,
                 Rect::new(row.row.origin.x, row.row.origin.y, row.row.size.x, 16.0),
-                9.5,
+                12.0,
                 palette.primary,
                 AlignX::End,
                 AlignY::Top,
@@ -8521,7 +8537,7 @@ fn draw_knob_row(
             canvas.text(
                 localized_label,
                 row.label.unwrap_or(row.row),
-                9.5,
+                12.0,
                 palette.text_muted,
                 AlignX::Start,
                 AlignY::Top,
@@ -8580,7 +8596,7 @@ fn draw_code_bar(
             (card.code_bar.size.x - 46.0).max(0.0),
             card.code_bar.size.y,
         ),
-        10.0,
+        12.0,
         AlignX::Start,
         AlignY::Center,
     );
@@ -8615,7 +8631,7 @@ fn draw_code_bar(
                     (gutter.size.x - 10.0).max(16.0),
                     14.0,
                 ),
-                9.0,
+                12.0,
                 AlignX::End,
                 AlignY::Top,
             );
@@ -8628,7 +8644,7 @@ fn draw_code_bar(
                     (code_area.size.x - 16.0).max(0.0),
                     14.0,
                 ),
-                9.5,
+                12.0,
                 AlignX::Start,
                 AlignY::Top,
             );
@@ -8652,8 +8668,8 @@ fn draw_code_bar(
                 (panel.size.x - 24.0).max(0.0),
                 14.0,
             ),
-            9.0,
-            palette.primary,
+            12.0,
+            palette.text_muted,
             AlignX::Start,
             AlignY::Top,
         );
@@ -8994,7 +9010,7 @@ fn emit_showcase_search_overlay(
             let (quads, _) = canvas.layout_text_styled(
                 &entry.item.title,
                 header_rect,
-                &TextStyle::sized(10.0),
+                &TextStyle::sized(12.0),
                 AlignX::Start,
                 AlignY::Center,
             );
@@ -9018,7 +9034,7 @@ fn emit_showcase_search_overlay(
                 let (quads, _) = canvas.layout_text_styled(
                     subtitle,
                     sub_rect,
-                    &TextStyle::sized(9.5),
+                    &TextStyle::sized(12.0),
                     AlignX::End,
                     AlignY::Center,
                 );
@@ -9093,7 +9109,7 @@ fn emit_showcase_search_overlay(
         let (count_quads, _) = canvas.layout_text_styled(
             &count_label,
             count_rect,
-            &TextStyle::sized(9.5),
+            &TextStyle::sized(12.0),
             AlignX::Start,
             AlignY::Center,
         );
@@ -9107,9 +9123,9 @@ fn emit_showcase_search_overlay(
 
         if query_empty && !state.search.history.is_empty() {
             let clear_label = "Clear history";
-            let clear_w = canvas.labels.measure(clear_label, 9.5).x + 12.0;
+            let clear_w = canvas.labels.measure(clear_label, 12.0).x + 12.0;
             let clear_rect = Rect::new(
-                count_rect.origin.x + canvas.labels.measure(&count_label, 9.5).x + 12.0,
+                count_rect.origin.x + canvas.labels.measure(&count_label, 12.0).x + 12.0,
                 footer_rect.origin.y + 4.0,
                 clear_w,
                 footer_h - 8.0,
@@ -9128,7 +9144,7 @@ fn emit_showcase_search_overlay(
             let (clear_quads, _) = canvas.layout_text_styled(
                 clear_label,
                 clear_rect,
-                &TextStyle::sized(9.5),
+                &TextStyle::sized(12.0),
                 AlignX::Center,
                 AlignY::Center,
             );
@@ -9163,7 +9179,7 @@ fn emit_showcase_search_overlay(
         let (hint_quads, _) = canvas.layout_text_styled(
             "Up/Down Move · Enter Open · Esc Close",
             hint_rect,
-            &TextStyle::sized(9.5),
+            &TextStyle::sized(12.0),
             AlignX::End,
             AlignY::Center,
         );

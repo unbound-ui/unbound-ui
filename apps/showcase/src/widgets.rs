@@ -9,7 +9,6 @@ use unbound_input::CursorKind;
 use unbound_input::HitRegion;
 use unbound_math::Rect;
 use unbound_theme::Token;
-use unbound_widgets::badge::{BadgeDesc, BadgeVariant, emit_badge};
 use unbound_widgets::breadcrumb::{
     BreadcrumbDesc, BreadcrumbTokens, Crumb, emit_crumb, emit_crumb_separator,
 };
@@ -447,7 +446,7 @@ pub fn select_trigger(
         (rect.size.x - 28.0).max(0.0),
         rect.size.y,
     );
-    let (quads, _) = canvas.layout_text(display, text_rect, 11.5, AlignX::Start, AlignY::Center);
+    let (quads, _) = canvas.layout_text(display, text_rect, 12.0, AlignX::Start, AlignY::Center);
     let output = emit_select_with_glyphs(node, &desc, &select_state, state, &quads);
     canvas.widget_output(WidgetCatalogId::ComboBox, node, &output);
     canvas.record_span(node, start);
@@ -496,7 +495,7 @@ pub fn dropdown_menu(
                 (row.size.x - 24.0).max(0.0),
                 row.size.y,
             ),
-            11.5,
+            12.0,
             AlignX::Start,
             AlignY::Center,
         );
@@ -571,7 +570,7 @@ pub fn breadcrumb(canvas: &mut Canvas<'_>, rect: Rect, labels: &[&str]) {
         .collect();
     let widths: Vec<f32> = labels
         .iter()
-        .map(|label| canvas.labels.measure(label, 10.5).x)
+        .map(|label| canvas.labels.measure(label, 12.0).x)
         .collect();
     let desc = BreadcrumbDesc::new(rect, crumbs);
     let slots = desc.layout(&widths);
@@ -586,7 +585,7 @@ pub fn breadcrumb(canvas: &mut Canvas<'_>, rect: Rect, labels: &[&str]) {
             let (quads, _) = canvas.layout_text(
                 &desc.crumbs[index].label,
                 slot.rect,
-                10.5,
+                12.0,
                 AlignX::Start,
                 AlignY::Center,
             );
@@ -627,7 +626,7 @@ pub fn nav_row(
     } else {
         palette.nav_bg
     };
-    canvas.rect(rect, 8.0, background, 0, 0.0, 0.0);
+    canvas.rect(rect, 4.0, background, 0, 0.0, 0.0);
     canvas.rect_faded(
         Rect::new(
             rect.origin.x - 10.0,
@@ -668,82 +667,55 @@ pub fn nav_row(
     canvas.record_span(node, start);
 }
 
-/// 小号胶囊徽章。
-pub fn badge(
-    canvas: &mut Canvas<'_>,
-    rect: Rect,
-    label: &str,
-    foreground: u16,
-    background: u16,
-) -> Rect {
-    badge_sized(canvas, rect, label, foreground, background, 11.0)
-}
-
-/// 将展厅调色板前/背景槽位映射为 [`BadgeVariant`]。
-fn badge_variant_for(foreground: u16, background: u16) -> BadgeVariant {
-    if foreground == Token::SUCCESS.raw() || background == Token::SUCCESS_SOFT.raw() {
-        BadgeVariant::Success
-    } else if foreground == Token::WARNING.raw() || background == Token::WARNING_SOFT.raw() {
-        BadgeVariant::Warning
-    } else if foreground == Token::ERROR.raw() || background == Token::ERROR_SOFT.raw() {
-        BadgeVariant::Error
-    } else if foreground == Token::PRIMARY.raw()
-        || foreground == Token::ON_PRIMARY.raw()
-        || background == Token::PRIMARY.raw()
-        || background == Token::PRIMARY_SOFT.raw()
-    {
-        BadgeVariant::Primary
-    } else {
-        BadgeVariant::Neutral
-    }
-}
-
-/// 测量胶囊徽章在指定字号下的渲染宽度（全站徽章测宽单一事实源）。
+/// 测量运行态语义圆点标签的渲染宽度（6px 圆点 + 6px 间距 + 文本宽度）。
 #[must_use]
-pub fn measure_badge(canvas: &mut Canvas<'_>, label: &str, size: f32) -> f32 {
-    let measured = canvas.labels.measure(label, size);
-    (measured.x + 16.0).max(28.0)
+pub fn measure_status_dot_label(canvas: &mut Canvas<'_>, label: &str, size: f32) -> f32 {
+    let font_size = size.max(12.0);
+    let measured = canvas.labels.measure(label, font_size);
+    6.0 + 6.0 + measured.x
 }
 
-/// 指定字号的胶囊徽章（基于 [`BadgeDesc`] 与 [`emit_badge`]）。
+/// 运行态语义圆点 + 纯文本标签（6px 语义圆点 + `>= 12.0px` 纯文本，供 Pass/Fail/Live 等运行态使用）。
 ///
-/// 宽度始终由 [`measure_badge`] 依据同一字号计算，
-/// 以便调用方按返回的矩形推进游标，避免胶囊之间发生重叠。
-///
-pub fn badge_sized(
+/// 返回实际占用的矩形区域，便于调用方推进水平游标。
+pub fn status_dot_label(
     canvas: &mut Canvas<'_>,
     rect: Rect,
     label: &str,
-    foreground: u16,
-    background: u16,
+    dot_color: u16,
+    text_color: u16,
     size: f32,
 ) -> Rect {
-    let width = measure_badge(canvas, label, size);
-    let rect = Rect::new(rect.origin.x, rect.origin.y, width, rect.size.y);
-    let desc = BadgeDesc::new(rect, label).variant(badge_variant_for(foreground, background));
-    let (quads, _) = canvas.layout_text(label, rect, size, AlignX::Center, AlignY::Center);
-    let mut output = emit_badge(&desc, &quads);
-    // 装饰性徽章使用 `node = 0`，避免在语义树中覆写节点 0。
-    output.a11y = None;
-    canvas.widget_output(WidgetCatalogId::InfoBadge, 0, &output);
-    rect
-}
-
-/// 以右边缘 `right_x` 为锚点绘制右对齐胶囊徽章，返回实际渲染矩形。
-#[allow(clippy::too_many_arguments)]
-pub fn badge_right_aligned(
-    canvas: &mut Canvas<'_>,
-    right_x: f32,
-    y: f32,
-    h: f32,
-    label: &str,
-    fg: u16,
-    bg: u16,
-    size: f32,
-) -> Rect {
-    let width = measure_badge(canvas, label, size);
-    let rect = Rect::new(right_x - width, y, width, h);
-    badge_sized(canvas, rect, label, fg, bg, size)
+    let font_size = size.max(12.0);
+    let dot_size = 6.0;
+    let gap = 6.0;
+    let width = measure_status_dot_label(canvas, label, font_size);
+    let actual_rect = Rect::new(rect.origin.x, rect.origin.y, width, rect.size.y);
+    let dot_y = rect.origin.y + (rect.size.y - dot_size) * 0.5;
+    // 6px 直径语义圆点使用半径 3.0（满圆半宽），严禁套用彩色胶囊外框。
+    canvas.rect(
+        Rect::new(rect.origin.x, dot_y, dot_size, dot_size),
+        3.0,
+        dot_color,
+        0,
+        0.0,
+        0.0,
+    );
+    let text_rect = Rect::new(
+        rect.origin.x + dot_size + gap,
+        rect.origin.y,
+        (width - dot_size - gap).max(1.0),
+        rect.size.y,
+    );
+    canvas.text(
+        label,
+        text_rect,
+        font_size,
+        text_color,
+        AlignX::Start,
+        AlignY::Center,
+    );
+    actual_rect
 }
 
 pub use unbound_icons::FluentIcon as Icon;
@@ -778,7 +750,7 @@ pub fn brand_badge(canvas: &mut Canvas<'_>, rect: Rect, letter: &str) {
     canvas.control_output(0, &output);
 }
 
-/// 展厅特性入口卡片（基于 [`FeatureCardDesc`] 与 [`emit_feature_card`]）。
+/// 展厅特性入口卡片（基于 [`FeatureCardDesc`] 与 [`emit_feature_card`]，统一 T0 中性图标底座与 8px 圆角）。
 #[allow(clippy::too_many_arguments)]
 pub fn feature_card(
     canvas: &mut Canvas<'_>,
@@ -788,18 +760,11 @@ pub fn feature_card(
     title: &str,
     subtitle: &str,
     a11y_label: &str,
-    accent_index: usize,
 ) {
     let start = canvas.span_start();
-    let (accent_fg, accent_bg) = match accent_index {
-        0 => (Token::PRIMARY, Token::PRIMARY_SOFT),
-        1 => (Token::SUCCESS, Token::SUCCESS_SOFT),
-        2 => (Token::WARNING, Token::WARNING_SOFT),
-        _ => (Token::SECONDARY, Token::SECONDARY_SOFT),
-    };
     let desc = FeatureCardDesc::new(title, subtitle, kind)
         .with_rect(cell)
-        .accent(accent_fg, accent_bg);
+        .radius(8.0);
     let state = canvas.control_state(node, false, false);
     let (title_quads, _) = canvas.layout_text(
         &desc.title,
@@ -814,7 +779,7 @@ pub fn feature_card(
     let subtitle_quads = canvas.labels.layout_wrapped(
         &desc.subtitle,
         unbound_math::Vec2::new(sub_x, sub_y),
-        11.5,
+        12.0,
         sub_rect.size.x.max(1.0),
     );
     let mut output = emit_feature_card(node, &desc, state, &title_quads, &subtitle_quads);
@@ -841,7 +806,7 @@ pub fn icon_button(
     let desc = IconButtonDesc::new(kind, label)
         .with_rect(rect)
         .selected(selected)
-        .radius(8.0);
+        .radius(4.0);
     let output = emit_icon_button(node, &desc, state);
     canvas.widget_output(WidgetCatalogId::Button, node, &output);
     canvas.record_span(node, start);
