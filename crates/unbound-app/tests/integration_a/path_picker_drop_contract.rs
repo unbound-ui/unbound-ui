@@ -958,8 +958,14 @@ fn path_picker_and_file_drop_prefilter_standby_by_payload_and_isolate_non_data_d
         rt.widget_rect(PathPickerDesc::drop_hint_key(KEY_FILE_PICKER))
             .is_none()
     );
-    assert!(rt.file_drop_state(KEY_FD_MULTI).is_some_and(|s| s.is_standby()));
-    assert!(rt.file_drop_state(KEY_FD_SINGLE).is_some_and(|s| !s.is_standby()));
+    assert!(
+        rt.file_drop_state(KEY_FD_MULTI)
+            .is_some_and(|s| s.is_standby())
+    );
+    assert!(
+        rt.file_drop_state(KEY_FD_SINGLE)
+            .is_some_and(|s| !s.is_standby())
+    );
     rt.cancel_data_drag();
     let _ = rt.step_logic_frame(0.016);
 
@@ -977,8 +983,14 @@ fn path_picker_and_file_drop_prefilter_standby_by_payload_and_isolate_non_data_d
         rt.widget_rect(PathPickerDesc::drop_hint_key(KEY_FILE_PICKER))
             .is_none()
     );
-    assert!(rt.file_drop_state(KEY_FD_MULTI).is_some_and(|s| !s.is_standby()));
-    assert!(rt.file_drop_state(KEY_FD_SINGLE).is_some_and(|s| !s.is_standby()));
+    assert!(
+        rt.file_drop_state(KEY_FD_MULTI)
+            .is_some_and(|s| !s.is_standby())
+    );
+    assert!(
+        rt.file_drop_state(KEY_FD_SINGLE)
+            .is_some_and(|s| !s.is_standby())
+    );
     rt.cancel_data_drag();
     let _ = rt.step_logic_frame(0.016);
 
@@ -1184,7 +1196,10 @@ fn in_app_data_drag_release_on_path_picker_enforces_adr0140_guard_and_consumptio
     }
     let (ended, consumed) = rt.end_data_drag_with_consumption();
     assert!(ended);
-    assert!(consumed, "rejected PathPicker drop must still consume the drop");
+    assert!(
+        consumed,
+        "rejected PathPicker drop must still consume the drop"
+    );
     assert!(matches!(
         rt.take_last_path_picker_drop_outcome(),
         Some(PathPickerDropOutcome::Rejected {

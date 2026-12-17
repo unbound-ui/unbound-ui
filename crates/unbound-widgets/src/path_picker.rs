@@ -2518,8 +2518,8 @@ mod tests {
         let dir_picker = PathPickerDesc::directory(r"C:\Work");
         let png_picker = PathPickerDesc::file(r"C:\Work\a.png").with_accept_extensions(["png"]);
 
-        let make_drag = |payload: DragPayloadSummary, guard_phase: DragGuardPhase| {
-            GlobalDragState {
+        let make_drag =
+            |payload: DragPayloadSummary, guard_phase: DragGuardPhase| GlobalDragState {
                 kind: ActiveDragKind::DataDrag {
                     source_window: Some(WindowId::new(0)),
                     is_external: false,
@@ -2528,8 +2528,7 @@ mod tests {
                 payload: Some(payload),
                 guard_phase,
                 ..GlobalDragState::new()
-            }
-        };
+            };
 
         // 1. Arming 态起拖即亮：目录载荷令目录框立即进入 Standby，文件框保持 Normal，悬停时才 HoverReject。
         let dir_drag = make_drag(

@@ -666,6 +666,30 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 **全维度拖拽反馈胶囊（DragFeedbackHud）**：
 由框架 `GhostPurpose::DragProxy` 统一渲染的无焦点跟随提示胶囊，**仅适用于 ADR-0105 跨窗口与跨进程数据/元素拖拽**（文本、文件、图片与自定义业务载荷），严禁用于 ADR-0067 工作区标签实时停靠路径（工作区停靠完全由真实布局实时让位表达，禁止态仅保留 `CursorKind::NotAllowed` 光标）。
 *避免使用*：在工作区标签拖拽中叠加 HUD 胶囊、多套重叠提示浮层
+
+**全局拖拽状态上下文（GlobalDragState）**：
+定义于 `unbound-workspace`、全框架单一事实源的只读拖拽状态快照，统一汇流 OS 外部拖入与应用内数据拖拽（`begin_data_drag` / `update_data_drag` / `end_data_drag` / `cancel_data_drag`）；经 `ViewBuilder::global_drag_state()` 与 `AppContext::global_drag_state()` 零拷贝透传，配合 `ViewContext` 轻量 `drag_generation` 与 `MemoContextStamp` 确保起拖、载荷变更或后台异步探盘回填首帧即刻刷新下游控件（详见 ADR-0142）。
+*避免使用*：仅面向外拖的私有分叉上下文（如已移除的 `PathPickerExternalDragContext`）、控件各自维护的布尔拖拽标志
+
+**拖拽载荷摘要（DragPayloadSummary）**：
+面向下游控件零样板过滤的轻量只读拖拽载荷元数据快照，承载条目总数、`files: Vec<DragPathEntry>`、`probe_pending`、`elevated_mode`、文本/URL/图像/虚拟文件标记、MIME 类型、自定义命名空间与 `TypeId` 及主标签，并提供 `from_files`、`from_directory`、`has_custom_namespace`、`has_custom_type`、`matches_extension` 等便捷辅助，严守 ADR-0062 零磁盘 I/O 红线（详见 ADR-0142）。
+*避免使用*：每帧在渲染层直接扫盘判断拖入文件类型
+
+**拖拽条目类型（DragEntryKind）**：
+标识拖拽路径条目种类的统一四态枚举（`Directory`、`File`、`Symlink`、`Unknown`），定义于 `unbound-workspace` 并收敛原 `ExternalPathKind`；应用内起拖可 0-ms 精确标注，OS 外拖首帧标为 `Unknown` 并由后台限时异步探盘完成后原地回填（详见 ADR-0142）。
+*避免使用*：重复定义的 `ExternalPathKind` 枚举
+
+**投放兼容性判定（DropAcceptance）**：
+下游投放控件基于 `DragPayloadSummary` 执行阶段 1（`Standby`）语义前置过滤的纯逻辑三态结果：`Compatible`（确认兼容，立即亮起 `Standby`）、`Optimistic`（OS 异步探测未完成，乐观亮起 `Standby`）与 `Incompatible(reason)`（已知不兼容，阶段 1 保持静默 `Normal` 不误导，仅光标悬停时切入 `HoverReject(reason)`）（详见 ADR-0142）。
+*避免使用*：阶段 1 仅判断 `!files.is_empty()` 无差别亮框
+
+**路径静态校验选项（PathValidationOptions）**：
+`PathPicker` 零磁盘 I/O 静态路径校验配置（含 `mode`、`require_absolute` 与 `accept_extensions`）；默认开启 `require_absolute: true` 拦截裸乱码与相对路径（支持 `.with_allow_relative(true)` 显式放行），并同步检查不完整盘符、不完整 UNC、文件模式末尾分隔符与扩展名白名单（详见 ADR-0142）。
+*避免使用*：在输入阶段同步调用 `std::path::Path::exists()` 阻塞 UI 线程
+
+**PathPicker 聚焦浮层错误气泡（PathPicker Focused Error Bubble）**：
+当 `PathPicker` 未预留内联辅助文本槽位（`show_helper_slot == false`）且存在校验错误或警告时，在输入框聚焦（键入期间）或鼠标悬停时自动于正下方锚定展示的 `POINTER_THROUGH` 不抢焦点轻量浮层（遵循 ADR-0126 `ZBand` 规范），配合聚焦错误态 2px 底部强调条与尾部内嵌单色状态图标（ADR-0078），实现“键入即刻可见”且严守 ADR-0095 / ADR-0086 `0×0px` 零布局偏移不变量（详见 ADR-0142）。
+*避免使用*：出错时动态增删底部文本行造成表单跳动
 ## 多窗无头测试与增强控制面
 
 **虚拟桌面测试宿主（Virtual Desktop Harness）**：

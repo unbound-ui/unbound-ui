@@ -31333,18 +31333,19 @@ impl<A: Application> AppRuntime<A> {
         eval: &PathPickerDropEvaluation,
     ) -> DropResponse {
         match eval {
-            PathPickerDropEvaluation::Accept(_)
-            | PathPickerDropEvaluation::OptimisticAccept(_) => DropResponse::Accept {
-                effect: DropEffect::Copy,
-                target_label: String::new(),
-                highlight_rect: Some([
-                    target.rect.origin.x,
-                    target.rect.origin.y,
-                    target.rect.size.x,
-                    target.rect.size.y,
-                ]),
-                safety: DropSafetyClass::Reversible,
-            },
+            PathPickerDropEvaluation::Accept(_) | PathPickerDropEvaluation::OptimisticAccept(_) => {
+                DropResponse::Accept {
+                    effect: DropEffect::Copy,
+                    target_label: String::new(),
+                    highlight_rect: Some([
+                        target.rect.origin.x,
+                        target.rect.origin.y,
+                        target.rect.size.x,
+                        target.rect.size.y,
+                    ]),
+                    safety: DropSafetyClass::Reversible,
+                }
+            }
             PathPickerDropEvaluation::Reject(reason) => DropResponse::Reject {
                 reason: target.labels.format_drop_rejection(target.mode, reason),
             },
@@ -31363,8 +31364,11 @@ impl<A: Application> AppRuntime<A> {
                 summary,
             );
             let response = Self::path_picker_drop_response(&target, &eval);
-            self.drag_guard
-                .update_hover(Some(DropTargetId::new(target.root_key)), &response, now_ms);
+            self.drag_guard.update_hover(
+                Some(DropTargetId::new(target.root_key)),
+                &response,
+                now_ms,
+            );
             self.path_picker_drop_targets_handle.update_hover_state(
                 Some(target.root_key),
                 Some(eval.drop_effect()),
@@ -31442,8 +31446,12 @@ impl<A: Application> AppRuntime<A> {
         let _ = self.drag_arbitrator.end(kind);
         self.last_inbound_drag_consumed_by_widget = consumed_by_widget;
         self.ctx.last_drag_consumed_by_widget = consumed_by_widget;
-        self.path_picker_drop_targets_handle
-            .update_hover_state(None, None, None, consumed_by_widget);
+        self.path_picker_drop_targets_handle.update_hover_state(
+            None,
+            None,
+            None,
+            consumed_by_widget,
+        );
         self.clear_global_drag_state_if_active();
         consumed_by_widget
     }
@@ -31481,8 +31489,7 @@ impl<A: Application> AppRuntime<A> {
         self.global_drag_state.payload = Some(summary);
         self.global_drag_state.cursor = cursor.map(|p| [p.x, p.y]);
         self.global_drag_state.effect = effect;
-        let hovered_target = cursor
-            .and_then(|pos| self.sync_in_app_data_drag_hover(pos, now_ms));
+        let hovered_target = cursor.and_then(|pos| self.sync_in_app_data_drag_hover(pos, now_ms));
         self.global_drag_state.guard_phase = self.drag_guard.phase();
         self.global_drag_state.hovered_target = hovered_target;
         self.bump_global_drag_generation();

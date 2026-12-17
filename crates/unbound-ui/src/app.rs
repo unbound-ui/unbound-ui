@@ -4803,7 +4803,7 @@ fn run_app_headless<A: UnboundApp>(
         pending_interactive_notify: false,
         frame_pacing_telemetry: default_facade_frame_pacing_telemetry(config.frame_pacing),
         global_drag_state: unbound_workspace::GlobalDragState::new(),
-            last_drag_consumed_by_widget: false,
+        last_drag_consumed_by_widget: false,
         pending_ops: Vec::new(),
         wake,
     };
@@ -5135,7 +5135,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         pending_interactive_notify: false,
         frame_pacing_telemetry: default_facade_frame_pacing_telemetry(config.frame_pacing),
         global_drag_state: unbound_workspace::GlobalDragState::new(),
-            last_drag_consumed_by_widget: false,
+        last_drag_consumed_by_widget: false,
         pending_ops: Vec::new(),
         wake,
     };
