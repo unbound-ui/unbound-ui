@@ -11,14 +11,28 @@
 //! 4. **可选分层避让与空闲自动隐藏**：按需组合 [`FlyoutAvoidanceConfig`]（接入视口级
 //!    [`crate::avoidance_session::AvoidanceSession`]）与 [`IdleAutoHideController`]（空闲淡出与
 //!    隐藏态零命中穿透），以及三档语义内边距 [`OverlayPaddingPreset`] 与动效契约 [`OverlayMotionKind`]。
+//! 5. **36dp 单行紧凑浮岛预设（[`FloatingSurfaceDesc::compact_toolbar`]）**：统一收敛
+//!    `36dp` 高度、`OverlayPaddingPreset::Compact`、`28×28` 幽灵图标按钮（[`CompactToolbarButtonDesc`]）、
+//!    `1px×16dp` 竖分割线（[`ViewBuilder::compact_toolbar_divider`]）与柔底 + `2px` 底部 Accent 激活态。
 
+use unbound_a11y::A11yNode;
 use unbound_abi::{Align, Dim, Edges, FlexDirection, Justify, NodeFlags, RawNodeDesc, ZBand};
+use unbound_gpu::data::GpuPrimitiveInstance;
+use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
-use unbound_theme::{SurfaceOverride, SurfaceStyle};
+use unbound_theme::{OverlayElevationTier, SurfaceOverride, SurfaceStyle, Token};
+use unbound_widgets::ergonomics::{
+    UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome,
+};
 use unbound_widgets::overlay::{
     OverlayEntry, OverlayKind, OverlayMotionKind, OverlayPaddingPreset, ResolvedOverlayMotion,
 };
-use unbound_widgets::{ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, SurfaceChrome};
+use unbound_widgets::primitive::surface;
+use unbound_widgets::shell::push_widget_icon_command;
+use unbound_widgets::{
+    ACRYLIC_OVERLAY_RADIUS, CONTROL_LAYER, ControlState, FocusVisualSpec, PointerPhase,
+    SurfaceChrome, TextCtx, WidgetIcon, WidgetOutput,
+};
 use unbound_world::{NodeDebugMeta, NodeId};
 
 use crate::flyout::{
@@ -30,6 +44,181 @@ use crate::{PendingWidget, ViewBuilder, WidgetSpec};
 
 /// 默认常驻悬浮面子项间距（逻辑像素）。
 pub const DEFAULT_FLOATING_SURFACE_GAP: f32 = 6.0;
+/// 36dp 单行紧凑悬浮工具岛固定高度（逻辑像素）。
+pub const COMPACT_TOOLBAR_HEIGHT: f32 = 36.0;
+/// 36dp 紧凑浮岛内置幽灵图标按钮边长（`28×28dp`）。
+pub const COMPACT_TOOLBAR_BUTTON_SIZE: f32 = 28.0;
+/// 36dp 紧凑浮岛内置幽灵图标按钮圆角（`4dp`）。
+pub const COMPACT_TOOLBAR_BUTTON_RADIUS: f32 = 4.0;
+/// 36dp 紧凑浮岛子项间距（`4dp`）。
+pub const COMPACT_TOOLBAR_GAP: f32 = 4.0;
+/// 36dp 紧凑浮岛内置竖分割线高度（`1px×16dp`）。
+pub const COMPACT_TOOLBAR_DIVIDER_HEIGHT: f32 = 16.0;
+/// 36dp 紧凑浮岛激活态底部 Accent 指示条高度（`2px`）。
+pub const COMPACT_TOOLBAR_ACTIVE_INDICATOR_HEIGHT: f32 = 2.0;
+/// 36dp 紧凑浮岛激活态底部 Accent 指示条水平内缩（逻辑像素）。
+const COMPACT_TOOLBAR_ACTIVE_INDICATOR_INSET_X: f32 = 6.0;
+
+/// 36dp 紧凑悬浮工具岛内置 `28×28` 幽灵图标按钮描述符。
+///
+/// - 非激活态保持 `Token::NONE` 透明幽灵底，仅在悬停/按压时显现微柔底；
+/// - 激活态采用 `Token::PRIMARY_SOFT` 柔底 + 底部 `2px` `Token::PRIMARY` Accent 指示条，
+///   严禁实心蓝底，确保工具岛内多工具切换保持轻量克制且图元序列在各状态间恒定。
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompactToolbarButtonDesc {
+    /// 图标源（支持单色 `FluentIcon` 或主题感知 `DuotonePreset`）。
+    pub icon: WidgetIcon,
+    /// 无障碍标签与提示文本。
+    pub label: String,
+    /// 是否处于激活/选中态（渲染 `Token::PRIMARY_SOFT` 柔底 + `2px` 底部 Accent 指示条）。
+    pub active: bool,
+    /// 是否禁用交互。
+    pub disabled: bool,
+    /// 按钮方形边长（固定默认 `28.0dp`）。
+    pub size: f32,
+    /// 按钮圆角（固定默认 `4.0dp`）。
+    pub radius: f32,
+    /// 基础绘制深度。
+    pub z: u16,
+}
+
+impl CompactToolbarButtonDesc {
+    /// 创建 `28×28` 紧凑工具岛幽灵图标按钮描述符。
+    #[must_use]
+    pub fn new(icon: impl Into<WidgetIcon>, label: impl Into<String>) -> Self {
+        Self {
+            icon: icon.into(),
+            label: label.into(),
+            active: false,
+            disabled: false,
+            size: COMPACT_TOOLBAR_BUTTON_SIZE,
+            radius: COMPACT_TOOLBAR_BUTTON_RADIUS,
+            z: 702,
+        }
+    }
+
+    /// 设置激活态（启用柔底 `Token::PRIMARY_SOFT` + `2px` 底部 `Token::PRIMARY` 指示条）。
+    #[must_use]
+    pub const fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    /// 设置禁用状态。
+    #[must_use]
+    pub const fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl UiWidget for CompactToolbarButtonDesc {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let s = self.size.max(COMPACT_TOOLBAR_BUTTON_SIZE);
+        Vec2::new(s, s)
+    }
+
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = !self.disabled && matches!(event, WidgetInputEvent::PointerDown { .. });
+        WidgetReduceOutcome::from_consumed(consumed)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        _text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let disabled = self.disabled || control.disabled;
+        let active = !disabled && (self.active || control.selected);
+
+        // 恒定 2 图元序列（底板 + 2px 底部 Accent 指示条），保证各状态间零拓扑重排。
+        let mut primitives = Vec::with_capacity(2);
+        let fill = if disabled {
+            Token::NONE
+        } else if active {
+            Token::PRIMARY_SOFT
+        } else {
+            match control.phase {
+                PointerPhase::Hovered => Token::CONTROL_HOVER,
+                PointerPhase::Pressed => Token::NAV_SELECTED,
+                PointerPhase::Idle => Token::NONE,
+            }
+        };
+        primitives.push(surface(rect, self.radius, fill, self.z));
+
+        let bar_w = (rect.width() - COMPACT_TOOLBAR_ACTIVE_INDICATOR_INSET_X * 2.0).max(4.0);
+        let bar_rect = Rect::new(
+            rect.origin.x + (rect.width() - bar_w) * 0.5,
+            rect.max().y - COMPACT_TOOLBAR_ACTIVE_INDICATOR_HEIGHT,
+            bar_w,
+            COMPACT_TOOLBAR_ACTIVE_INDICATOR_HEIGHT,
+        );
+        let mut indicator = surface(
+            bar_rect,
+            COMPACT_TOOLBAR_ACTIVE_INDICATOR_HEIGHT * 0.5,
+            Token::PRIMARY,
+            self.z.saturating_add(1),
+        );
+        indicator.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+            indicator.depth_u16(),
+            if active { 1.0 } else { 0.0 },
+        );
+        primitives.push(indicator);
+
+        let fg = if disabled {
+            Token::TEXT_DISABLED
+        } else if active {
+            Token::PRIMARY
+        } else {
+            Token::TEXT_PRIMARY
+        };
+        let optical_size = 16.0_f32.min(rect.width().min(rect.height())).max(10.0);
+        let mut icons = Vec::with_capacity(1);
+        push_widget_icon_command(
+            &self.icon,
+            rect,
+            optical_size,
+            fg,
+            disabled,
+            self.z.saturating_add(1),
+            &mut icons,
+        );
+
+        let focus_visual = (!disabled && control.focus_visible)
+            .then(|| FocusVisualSpec::standard(rect, self.radius));
+        let mut a11y = A11yNode::new(accesskit::Role::Button, self.label.clone(), rect)
+            .clickable()
+            .disabled(disabled);
+        if active {
+            a11y = a11y.with_toggled(accesskit::Toggled::True);
+        }
+
+        let hit = (!disabled).then(|| {
+            HitRegion::new(node, CONTROL_LAYER, u32::from(self.z), rect)
+                .with_cursor(CursorKind::Pointer)
+        });
+
+        WidgetOutput {
+            primitives,
+            icons,
+            hit,
+            focus_visual,
+            a11y: Some(a11y),
+            ..WidgetOutput::default()
+        }
+    }
+}
 
 /// 声明式常驻/半常驻非阻断悬浮面描述符。
 #[derive(Clone, Debug, PartialEq)]
@@ -44,10 +233,10 @@ pub struct FloatingSurfaceDesc {
     pub padding: OverlayPaddingPreset,
     /// 子控件间距（逻辑像素，默认 `6.0dp`）。
     pub gap: f32,
-    /// 圆角半径（默认 [`ACRYLIC_OVERLAY_RADIUS`] = `8.0dp`）。
-    pub radius: f32,
-    /// 海拔阴影模糊半径（默认 [`ACRYLIC_OVERLAY_SHADOW`]）。
-    pub elevation_shadow: f32,
+    /// 锁定浮层圆角半径（`8.0dp`，私有字段禁止外部裸覆写）。
+    radius: f32,
+    /// 锁定浮层阴影档位（固定 [`OverlayElevationTier::Island`] = `20.0dp`，私有字段禁止外部裸覆写）。
+    elevation: OverlayElevationTier,
     /// 目标 Z 域分区（默认 [`ZBand::WindowOverlay`]；支持 [`ZBand::TopMost`] 顶层状态反馈）。
     pub z_band: ZBand,
     /// 可选显式表面材质覆写（未设置时遵循全局 `SurfaceStyle`）。
@@ -90,7 +279,39 @@ impl FloatingSurfaceDesc {
             padding: OverlayPaddingPreset::Compact,
             gap: DEFAULT_FLOATING_SURFACE_GAP,
             radius: ACRYLIC_OVERLAY_RADIUS,
-            elevation_shadow: ACRYLIC_OVERLAY_SHADOW,
+            elevation: OverlayElevationTier::Island,
+            z_band: ZBand::WindowOverlay,
+            surface_override: None,
+            avoidance: None,
+            safe_margin: DEFAULT_FLYOUT_SAFE_MARGIN,
+            motion: OverlayMotionKind::Fade,
+            align: Align::Center,
+            justify: Justify::default(),
+            idle_opacity: 1.0,
+            idle_hidden: false,
+            is_dragging_or_resizing: false,
+        }
+    }
+
+    /// 创建 `36dp` 单行紧凑悬浮工具岛预设。
+    ///
+    /// 固定 `36.0dp` 高度、`OverlayPaddingPreset::Compact`（四周 `4dp`）、`4.0dp` 子项间距、
+    /// `8.0dp` 圆角与 [`OverlayElevationTier::Island`]（`20.0dp`）阴影；
+    /// 配合 [`ViewBuilder::compact_toolbar_button`]（`28×28` 幽灵图标按钮 + 柔底/`2px` Accent 激活态）
+    /// 与 [`ViewBuilder::compact_toolbar_divider`]（`1px×16dp` 竖分割线）开箱即用。
+    #[must_use]
+    pub fn compact_toolbar(origin: Vec2) -> Self {
+        Self {
+            origin,
+            direction: FlexDirection::Row,
+            sizing: FlyoutSizing {
+                width: FlyoutExtent::auto(1.0),
+                height: FlyoutExtent::Fixed(COMPACT_TOOLBAR_HEIGHT),
+            },
+            padding: OverlayPaddingPreset::Compact,
+            gap: COMPACT_TOOLBAR_GAP,
+            radius: ACRYLIC_OVERLAY_RADIUS,
+            elevation: OverlayElevationTier::Island,
             z_band: ZBand::WindowOverlay,
             surface_override: None,
             avoidance: None,
@@ -111,6 +332,24 @@ impl FloatingSurfaceDesc {
         desc.direction = FlexDirection::Column;
         desc.align = Align::Stretch;
         desc
+    }
+
+    /// 只读返回锁定的浮层圆角半径（固定 `8.0dp`）。
+    #[must_use]
+    pub const fn radius(&self) -> f32 {
+        self.radius
+    }
+
+    /// 只读返回锁定的五档阴影语义层级（固定 [`OverlayElevationTier::Island`]）。
+    #[must_use]
+    pub const fn elevation(&self) -> OverlayElevationTier {
+        self.elevation
+    }
+
+    /// 只读返回由 [`OverlayElevationTier::Island`] 推导的海拔阴影模糊半径（`20.0dp`）。
+    #[must_use]
+    pub const fn elevation_shadow(&self) -> f32 {
+        self.elevation.shadow_radius()
     }
 
     /// 设置主轴排布方向。
@@ -152,20 +391,6 @@ impl FloatingSurfaceDesc {
     #[must_use]
     pub const fn with_gap(mut self, gap: f32) -> Self {
         self.gap = gap;
-        self
-    }
-
-    /// 设置圆角半径（逻辑像素）。
-    #[must_use]
-    pub const fn with_radius(mut self, radius: f32) -> Self {
-        self.radius = radius;
-        self
-    }
-
-    /// 设置海拔阴影模糊半径。
-    #[must_use]
-    pub const fn with_elevation_shadow(mut self, shadow: f32) -> Self {
-        self.elevation_shadow = shadow;
         self
     }
 
@@ -274,11 +499,39 @@ impl FloatingSurfaceDesc {
 }
 
 impl ViewBuilder<'_> {
+    /// 在 `36dp` 紧凑悬浮工具岛内放置 `28×28` 幽灵图标按钮（支持柔底 + `2px` 底部 Accent 激活态）。
+    #[track_caller]
+    pub fn compact_toolbar_button(&mut self, key: u64, desc: CompactToolbarButtonDesc) -> NodeId {
+        let node = self.add(key, desc);
+        self.world.set_debug_meta_if_absent(
+            node,
+            NodeDebugMeta::new("CompactToolbarButton").with_role_name("Button"),
+        );
+        node
+    }
+
+    /// 在 `36dp` 紧凑悬浮工具岛内插入 `1px×16dp` 竖向微分割线（`Token::DIVIDER`）。
+    #[track_caller]
+    pub fn compact_toolbar_divider(&mut self, key: u64) -> NodeId {
+        let mut div_desc = RawNodeDesc::container()
+            .width(Dim::px(1.0))
+            .height(Dim::px(COMPACT_TOOLBAR_DIVIDER_HEIGHT))
+            .fill_token(u32::from(Token::DIVIDER.raw()));
+        div_desc.flex_shrink = 0.0;
+        let node = self.container(key, div_desc, |_| {});
+        self.world.set_debug_meta_if_absent(
+            node,
+            NodeDebugMeta::new("CompactToolbarDivider").with_role_name("Separator"),
+        );
+        node
+    }
+
     /// 声明式挂载非阻断常驻/半常驻悬浮面（[`OverlayKind::FloatingChrome`]）。
     ///
     /// - 当关联的 [`IdleAutoHideController`] 处于完全隐藏态时，不挂载浮层条目、底板与命中热区并返回 `None`；
     /// - 挂载时统一经 [`SurfaceChrome::overlay`] 渲染底板，并自动接入 `AvoidanceSession` 与 `split_z` 合批；
-    /// - 保证不抑制宿主与浮岛内部控件的托管 Tooltip、不抢占焦点、不触发轻关闭且不拦截兄弟滚动区滚轮。
+    /// - 保证不抑制宿主与浮岛内部控件的托管 Tooltip、不抢占焦点、不触发轻关闭且不拦截兄弟滚动区滚轮；
+    /// - 内部自由子树自动启用单 `Token::PRIMARY` 主 CTA 运行时守卫（第 2 个起降级为 `Secondary`）。
     #[track_caller]
     pub fn floating_surface(
         &mut self,
@@ -363,7 +616,7 @@ impl ViewBuilder<'_> {
         let chrome = SurfaceChrome::overlay(Rect::ZERO, initial_z)
             .with_node(effective_key)
             .with_radius(desc.radius)
-            .with_shadow(desc.elevation_shadow)
+            .with_elevation(desc.elevation)
             .with_opacity(opacity)
             .with_override_opt(initial_override);
         self.pending.push(PendingWidget {
@@ -374,6 +627,9 @@ impl ViewBuilder<'_> {
         });
 
         self.parent = overlay_node;
+        let cta_scope_saved = self
+            .overlay_primary_cta_scope
+            .replace((effective_key, false));
         let apply_child_opacity = opacity < 0.9999;
         if apply_child_opacity {
             self.pending.push(PendingWidget {
@@ -392,6 +648,7 @@ impl ViewBuilder<'_> {
                 z_base: initial_z,
             });
         }
+        self.overlay_primary_cta_scope = cta_scope_saved;
         let pending_end = self.pending.len();
 
         self.depth = depth_saved;

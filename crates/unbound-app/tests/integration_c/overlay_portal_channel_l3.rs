@@ -420,13 +420,14 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
                     OVERFLOW_BACKDROP,
                     unbound_widgets::WidgetOutput::default().with_surface(chrome),
                 );
-                let direct_req = unbound_widgets::BackdropRequest::new(
-                    OVERFLOW_DIRECT_BACKDROP,
+                let direct_req = unbound_widgets::SurfaceChrome::overlay(
                     Rect::new(30.0, 30.0, 100.0, 50.0),
-                    16.0,
+                    10_600,
                 )
-                .expect("valid direct backdrop")
-                .with_z(10_600);
+                .with_node(OVERFLOW_DIRECT_BACKDROP)
+                .resolve(unbound_widgets::SurfaceContext::default())
+                .backdrop
+                .expect("valid direct backdrop");
                 ov.request_backdrop(direct_req);
             });
 

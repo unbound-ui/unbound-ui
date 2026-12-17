@@ -591,7 +591,7 @@ pub struct BackdropRequest {
 impl BackdropRequest {
     /// 构造请求；半径为零时返回 `None`。
     #[must_use]
-    pub fn new(node: u64, rect: Rect, blur: f32) -> Option<Self> {
+    pub(crate) fn new(node: u64, rect: Rect, blur: f32) -> Option<Self> {
         (blur > 0.0 && !rect.is_empty()).then_some(Self {
             node,
             rect,
@@ -610,7 +610,7 @@ impl BackdropRequest {
 
     /// 按 Fluent 2 语义预设直接构造应用内亚克力请求；[`AcrylicPreset::Solid`] 返回 `None`。
     #[must_use]
-    pub fn acrylic(node: u64, rect: Rect, preset: AcrylicPreset) -> Option<Self> {
+    pub(crate) fn acrylic(node: u64, rect: Rect, preset: AcrylicPreset) -> Option<Self> {
         let blur = preset.default_blur();
         Self::new(node, rect, blur).map(|req| req.with_preset(preset))
     }

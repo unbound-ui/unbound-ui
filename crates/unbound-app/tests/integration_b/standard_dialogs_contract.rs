@@ -704,9 +704,7 @@ fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
                 unbound_app::FlyoutDesc::floating(unbound_math::Vec2::new(40.0, 40.0), 620.0)
                     .with_height(unbound_app::FlyoutExtent::fixed(400.0))
                     .with_kind(unbound_widgets::overlay::OverlayKind::WindowOverlay)
-                    .with_padding(unbound_app::FlyoutPadding::Custom(unbound_abi::Edges::all(
-                        20.0,
-                    )))
+                    .with_padding(unbound_app::FlyoutPadding::Comfortable)
                     .with_gap(12.0),
                 |island| {
                     island.text_primary(ISLAND_TEXT_KEY, "Floating Acrylic Island", 16.0, 600);
