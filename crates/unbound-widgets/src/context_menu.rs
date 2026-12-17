@@ -232,6 +232,35 @@ impl ContextMenuService {
         Some(self.session_token)
     }
 
+    /// 围绕触发控件矩形按指定 [`Placement`] 打开或原子替换上下文菜单会话（自动视口防裁切）。
+    ///
+    /// 若清理分隔符后没有任何非分隔项，返回 `None` 且不改变原状态与令牌。
+    pub fn open_anchored(
+        &mut self,
+        anchor_rect: Rect,
+        placement: Placement,
+        target: u64,
+        return_focus: Option<u64>,
+        items: Vec<MenuItem>,
+    ) -> Option<SessionToken> {
+        let cleaned = sanitize_menu_separators(items);
+        if !cleaned.iter().any(|item| !item.separator) {
+            return None;
+        }
+        if self.open {
+            self.last_dismiss_reason = Some(ContextMenuDismissReason::Replaced);
+            self.state.close(ContextClose::ClickOutside);
+        }
+        self.session_token = SessionToken(self.session_token.0.saturating_add(1).max(1));
+        self.open = true;
+        self.quick_actions = Vec::new();
+        self.items = cleaned;
+        self.state
+            .open_anchored(anchor_rect, placement, target, return_focus);
+        self.state.set_session_token(self.session_token);
+        Some(self.session_token)
+    }
+
     /// 当 `token` 匹配当前活跃会话时原地修补主菜单项列表（不关闭菜单、不重置会话令牌与方向锁）。
     pub fn patch_items(&mut self, token: SessionToken, items: Vec<MenuItem>) -> bool {
         if !self.open || token != self.session_token {
@@ -819,6 +848,10 @@ pub struct ContextMenuState {
     pub open: bool,
     /// 打开菜单时的指针位置。
     pub anchor: Vec2,
+    /// 可选触发控件锚定矩形（设置后按 `placement` 执行自适应弹出定位与视口防裁切）。
+    pub anchor_rect: Option<Rect>,
+    /// 矩形锚定模式下的期望展开方向（默认 [`Placement::BottomStart`]）。
+    pub placement: Placement,
     /// 菜单所作用的节点。
     pub target: Option<u64>,
     /// 菜单打开前持有焦点的节点。
@@ -846,6 +879,8 @@ impl ContextMenuState {
         Self {
             open: false,
             anchor: Vec2::ZERO,
+            anchor_rect: None,
+            placement: Placement::BottomStart,
             target: None,
             return_focus: None,
             menu: MenuState::new(),
@@ -859,6 +894,28 @@ impl ContextMenuState {
     pub fn open_at(&mut self, anchor: Vec2, target: u64, return_focus: Option<u64>) {
         self.open = true;
         self.anchor = anchor;
+        self.anchor_rect = None;
+        self.placement = Placement::BottomStart;
+        self.target = Some(target);
+        self.return_focus = return_focus;
+        self.menu = MenuState::new();
+        self.close_reason = None;
+        self.session_token = SessionToken(self.session_token.0.saturating_add(1).max(1));
+        self.direction_lock.set(None);
+    }
+
+    /// 围绕指定控件锚定矩形按 [`Placement`] 打开菜单，并记录目标节点与原焦点所有者。
+    pub fn open_anchored(
+        &mut self,
+        anchor_rect: Rect,
+        placement: Placement,
+        target: u64,
+        return_focus: Option<u64>,
+    ) {
+        self.open = true;
+        self.anchor = anchor_rect.origin;
+        self.anchor_rect = Some(anchor_rect);
+        self.placement = placement;
         self.target = Some(target);
         self.return_focus = return_focus;
         self.menu = MenuState::new();
@@ -894,6 +951,8 @@ impl ContextMenuState {
             return;
         }
         self.open = false;
+        self.anchor_rect = None;
+        self.placement = Placement::BottomStart;
         self.close_reason = Some(reason);
         self.menu = MenuState::new();
         self.direction_lock.set(None);
@@ -917,6 +976,20 @@ impl ContextMenuState {
     ///   绝不从光标下方突然翻转到上方导致误点。
     #[must_use]
     pub fn place(&self, size: Vec2, viewport: Rect) -> Rect {
+        if let Some(anchor_rect) = self.anchor_rect {
+            let width = size.x.max(0.0).min(viewport.size.x.max(0.0));
+            let natural_h = size.y.max(0.0);
+            let min_h = (crate::menu::CONTEXT_MENU_ITEM_HEIGHT * 3.0 + 8.0).min(natural_h);
+            return place_adaptive_popup(
+                anchor_rect,
+                Vec2::new(width, natural_h),
+                Vec2::new(width, min_h),
+                viewport,
+                self.placement,
+                TOOLTIP_VIEWPORT_MARGIN,
+            )
+            .rect;
+        }
         let max = viewport.max();
         let width = size.x.max(0.0).min(viewport.size.x.max(0.0));
         let natural_h = size.y.max(0.0);
@@ -1056,12 +1129,15 @@ impl ContextMenuState {
     #[must_use]
     pub fn placed(&self, size: Vec2, viewport: Rect) -> Rect {
         let min_h = (crate::menu::CONTEXT_MENU_ITEM_HEIGHT * 3.0 + 8.0).min(size.y.max(0.0));
+        let anchor_rect = self
+            .anchor_rect
+            .unwrap_or_else(|| Rect::new(self.anchor.x, self.anchor.y, 0.0, 0.0));
         place_adaptive_popup(
-            Rect::new(self.anchor.x, self.anchor.y, 0.0, 0.0),
+            anchor_rect,
             size,
             Vec2::new(size.x, min_h),
             viewport,
-            Placement::BottomStart,
+            self.placement,
             TOOLTIP_VIEWPORT_MARGIN,
         )
         .rect

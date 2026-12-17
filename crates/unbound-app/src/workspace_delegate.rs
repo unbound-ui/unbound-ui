@@ -255,6 +255,17 @@ pub struct TabContextMenuContext {
     pub pinned: bool,
 }
 
+/// 触发标签栏 `+` 新建按钮或 `+ | v` 附属下拉按钮菜单时传递的上下文信息。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabAddMenuContext {
+    /// 所属窗口标识。
+    pub window_id: WindowId,
+    /// 所属标签组标识。
+    pub group_id: WorkspaceNodeId,
+    /// 当前是否处于垂直标签栏模式。
+    pub is_vertical_tabs: bool,
+}
+
 /// 定制无焦点拖拽反馈胶囊（`DragFeedbackHud`）时的上下文信息。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DragHudCustomizeContext {
@@ -386,6 +397,22 @@ pub trait WorkspaceDelegate {
 
     /// 响应标签右键菜单中宿主自定义扩展项的点击（默认空实现）。
     fn on_context_menu_action(&mut self, _action_id: &str, _ctx: &TabContextMenuContext) {}
+
+    /// 为标签栏 `+` 新建按钮提供下拉菜单项（默认空列表；返回空时壳层回退调用 [`Self::create_default_content`]）。
+    fn add_tab_menu_items(&self, _ctx: &TabAddMenuContext) -> Vec<WorkspaceMenuAction> {
+        Vec::new()
+    }
+
+    /// 响应标签栏 `+` 新建按钮下拉菜单中条目的点击（默认空实现）。
+    fn on_add_tab_menu_action(&mut self, _action_id: &str, _ctx: &TabAddMenuContext) {}
+
+    /// 为标签栏 `+ | v` 附属下拉按钮提供菜单项（默认空列表；返回空时点击不弹出空白菜单）。
+    fn add_dropdown_menu_items(&self, _ctx: &TabAddMenuContext) -> Vec<WorkspaceMenuAction> {
+        Vec::new()
+    }
+
+    /// 响应标签栏 `+ | v` 附属下拉按钮菜单中条目的点击（默认空实现）。
+    fn on_add_dropdown_action(&mut self, _action_id: &str, _ctx: &TabAddMenuContext) {}
 
     /// 定制拖拽反馈胶囊规格（默认直接沿用框架生成的 `default_spec`）。
     fn customize_drag_hud(

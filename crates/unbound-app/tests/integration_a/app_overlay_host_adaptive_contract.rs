@@ -136,7 +136,7 @@ fn open_workspace_overflow_and_frame(
 #[test]
 fn workspace_shell_overflow_dropdown_three_tier_viewport_contract() {
     // 1. 短内容 + 高窗（1920x1080）：紧贴内容自然高度，不激活滚动条。
-    let (short_rt, short_popup_key) = open_workspace_overflow_and_frame(4, TALL_VP);
+    let (short_rt, short_popup_key) = open_workspace_overflow_and_frame(5, TALL_VP);
     let short_bounds = short_rt
         .overlays()
         .stack()

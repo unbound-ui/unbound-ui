@@ -676,7 +676,7 @@ pub use window_runner::{
 };
 pub use workspace_delegate::{
     DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext,
-    STANDARD_TAB_CONTENT_INSET_X, STANDARD_TAB_CONTENT_INSET_Y, TabContentInset,
+    STANDARD_TAB_CONTENT_INSET_X, STANDARD_TAB_CONTENT_INSET_Y, TabAddMenuContext, TabContentInset,
     TabContextMenuContext, WorkspaceContentRenderContext, WorkspaceContentSnapshot,
     WorkspaceDelegate, WorkspaceMenuAction, WorkspaceTabMeta,
 };

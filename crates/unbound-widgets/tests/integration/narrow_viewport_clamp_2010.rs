@@ -35,6 +35,7 @@ fn vertical_tab_strip_color_group_pill_survives_narrow_widths() {
             0.0,
             true,
             false,
+            false,
             true,
             true,
         );

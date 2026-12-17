@@ -28,16 +28,18 @@ use crate::shell::{WidgetIcon, icon_badge_rect, push_widget_icon_command_with_op
 use crate::shell::{icon_motion_action, icon_motion_m1_dense};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::tab_strip_actions::{
-    TAB_STRIP_ACTION_BUTTON_WIDTH, TAB_STRIP_ACTION_DIVIDER_GAP, TAB_STRIP_ACTION_DIVIDER_H,
-    TAB_STRIP_ACTION_DIVIDER_W, TAB_STRIP_ACTION_GAP, TAB_STRIP_ACTION_RADIUS, TabStripAction,
-    TabStripActionButtonSpec, emit_tab_strip_action_button, emit_tab_strip_divider,
+    TAB_STRIP_ACTION_BUTTON_HEIGHT, TAB_STRIP_ACTION_BUTTON_WIDTH, TAB_STRIP_ACTION_DIVIDER_GAP,
+    TAB_STRIP_ACTION_DIVIDER_H, TAB_STRIP_ACTION_DIVIDER_W, TAB_STRIP_ACTION_GAP,
+    TAB_STRIP_ACTION_RADIUS, TabStripAction, TabStripActionButtonSpec,
+    emit_tab_strip_action_button, emit_tab_strip_divider,
 };
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_SHELL_CORNER_RADIUS};
 use crate::workspace_chrome::{
     ColorGroupHeaderLayout, WorkspaceTabVisualItem, WorkspaceZLayer,
     workspace_color_group_add_node, workspace_color_group_contrast_fg,
-    workspace_color_group_edit_node, workspace_color_group_header_node, workspace_tab_add_node,
-    workspace_tab_card_node, workspace_tab_close_node,
+    workspace_color_group_edit_node, workspace_color_group_header_node,
+    workspace_tab_add_dropdown_node, workspace_tab_add_node, workspace_tab_card_node,
+    workspace_tab_close_node,
 };
 use crate::{
     AlignX, AlignY, ControlState, OverlaySurface, PointerPhase, TextCtx, UiWidget,
@@ -109,12 +111,6 @@ pub const fn vertical_tab_resize_edge_node(group_key: u64) -> u64 {
 #[must_use]
 pub const fn vertical_tab_pin_toggle_node(group_key: u64) -> u64 {
     group_key ^ 0x5654_5049_0000_0072u64
-}
-
-/// 垂直标签栏左上角标签操作菜单触发按钮的确定性节点键。
-#[must_use]
-pub const fn vertical_tab_workspace_menu_node(group_key: u64) -> u64 {
-    group_key ^ 0x5654_5753_0000_0073u64
 }
 
 /// 垂直标签栏持久化可滚动区域（`ScrollableArea`）的确定性节点键。
@@ -258,8 +254,6 @@ pub struct VerticalTabStripLayout {
     pub pinned_columns: usize,
     /// 顶部工具按钮行区域矩形。
     pub top_slot_rect: Option<Rect>,
-    /// 左上角紧凑标签操作（`v`）图标按钮矩形。
-    pub workspace_menu_button_rect: Option<Rect>,
     /// 右上角固定/折叠切换矢量按钮矩形。
     pub pin_toggle_button_rect: Option<Rect>,
     /// 顶部固定标签图标网格矩形。
@@ -290,6 +284,8 @@ pub struct VerticalTabStripLayout {
     pub add_divider_rect: Option<Rect>,
     /// `+ New Tab` 新建标签按钮矩形（未溢出紧跟末标签，溢出时吸底固定）。
     pub add_button_rect: Option<Rect>,
+    /// `+ | v` 下拉菜单按钮矩形（展开态与悬停浮层位于 `+ New Tab` 行右侧，48dp 折叠态叠放于 `+` 正下方）。
+    pub add_dropdown_button_rect: Option<Rect>,
     /// `+ New Tab` 当前是否处于溢出吸底固定态。
     pub add_button_sticky: bool,
     /// 右边缘 `5dp` 调宽手柄矩形（仅非折叠展开态存在）。
@@ -299,11 +295,13 @@ pub struct VerticalTabStripLayout {
 impl VerticalTabStripLayout {
     /// 计算给定边界、标签列表与滚动偏移下的垂直标签栏精确几何布局。
     #[must_use]
+    #[expect(clippy::too_many_arguments)]
     pub fn compute(
         bounds: Rect,
         items: &[WorkspaceTabVisualItem],
         scroll_y: f32,
         allow_add: bool,
+        add_dropdown: bool,
         collapsed_mode: bool,
         show_top_slot: bool,
         show_pin_toggle: bool,
@@ -313,7 +311,7 @@ impl VerticalTabStripLayout {
         let inner_w = (bounds.size.x - pad_x * 2.0).max(24.0);
         let mut cursor_y = bounds.origin.y + 6.0;
 
-        let (top_slot_rect, workspace_menu_button_rect, pin_toggle_button_rect) = if show_top_slot {
+        let (top_slot_rect, pin_toggle_button_rect) = if show_top_slot && !collapsed_mode {
             let slot_r = Rect::new(
                 bounds.origin.x + pad_x,
                 cursor_y,
@@ -322,14 +320,7 @@ impl VerticalTabStripLayout {
             );
             let btn_size = 28.0_f32.min(inner_w);
             let btn_y = slot_r.origin.y + (slot_r.size.y - btn_size) * 0.5;
-            // 左上角改为 Edge 风格紧凑 `v` 图标钮（展开与 48dp 折叠态均居中/左对齐保持紧凑方块）。
-            let menu_x = if collapsed_mode {
-                slot_r.origin.x + (slot_r.size.x - btn_size) * 0.5
-            } else {
-                slot_r.origin.x
-            };
-            let menu_r = Rect::new(menu_x, btn_y, btn_size, btn_size);
-            let pin_r = if show_pin_toggle && !collapsed_mode {
+            let pin_r = if show_pin_toggle {
                 Some(Rect::new(
                     slot_r.max().x - btn_size,
                     btn_y,
@@ -340,7 +331,7 @@ impl VerticalTabStripLayout {
                 None
             };
             cursor_y = slot_r.max().y + 6.0;
-            (Some(slot_r), Some(menu_r), pin_r)
+            (Some(slot_r), pin_r)
         } else if show_pin_toggle && !collapsed_mode {
             let btn_size = 26.0_f32;
             let pin_r = Rect::new(
@@ -350,9 +341,9 @@ impl VerticalTabStripLayout {
                 btn_size,
             );
             cursor_y += btn_size + 4.0;
-            (None, None, Some(pin_r))
+            (None, Some(pin_r))
         } else {
-            (None, None, None)
+            (None, None)
         };
 
         let mut tab_rects = vec![Rect::ZERO; count];
@@ -456,8 +447,18 @@ impl VerticalTabStripLayout {
             }
         }
 
+        let show_add_dropdown = allow_add && add_dropdown;
+        let collapsed_dropdown_extra_h = if show_add_dropdown && collapsed_mode {
+            4.0 + TAB_STRIP_ACTION_BUTTON_HEIGHT
+        } else {
+            0.0
+        };
         let add_section_h = if allow_add {
-            4.0 + VERTICAL_STRIP_DIVIDER_HEIGHT + 4.0 + VERTICAL_TAB_ROW_HEIGHT + 6.0
+            4.0 + VERTICAL_STRIP_DIVIDER_HEIGHT
+                + 4.0
+                + VERTICAL_TAB_ROW_HEIGHT
+                + collapsed_dropdown_extra_h
+                + 6.0
         } else {
             6.0
         };
@@ -637,45 +638,72 @@ impl VerticalTabStripLayout {
             }
         }
 
-        // 4. 双态 `+ New Tab` 按钮与上方 `1px` 分割线：未溢出紧跟末标签，溢出时吸底固定。
-        let (add_divider_rect, add_button_rect) = if allow_add {
-            if add_button_sticky {
-                let div_y = scroll_viewport_rect.max().y + 2.0;
-                let btn_y = div_y + VERTICAL_STRIP_DIVIDER_HEIGHT + 4.0;
-                (
-                    Some(Rect::new(
-                        bounds.origin.x + pad_x,
-                        div_y,
-                        inner_w,
-                        VERTICAL_STRIP_DIVIDER_HEIGHT,
-                    )),
-                    Some(Rect::new(
-                        bounds.origin.x + pad_x,
-                        btn_y,
-                        inner_w,
-                        VERTICAL_TAB_ROW_HEIGHT,
-                    )),
-                )
+        // 4. 双态 `+ New Tab` 按钮、`+ | v` 下拉钮与上方 `1px` 分割线：未溢出紧跟末标签，溢出时吸底固定。
+        let (add_divider_rect, add_button_rect, add_dropdown_button_rect) = if allow_add {
+            let div_y = if add_button_sticky {
+                scroll_viewport_rect.max().y + 2.0
             } else {
-                let div_y = flow_y + 4.0;
-                let btn_y = div_y + VERTICAL_STRIP_DIVIDER_HEIGHT + 4.0;
-                (
-                    Some(Rect::new(
-                        bounds.origin.x + pad_x,
-                        div_y,
-                        inner_w,
-                        VERTICAL_STRIP_DIVIDER_HEIGHT,
-                    )),
-                    Some(Rect::new(
+                flow_y + 4.0
+            };
+            let btn_y = div_y + VERTICAL_STRIP_DIVIDER_HEIGHT + 4.0;
+            let div_rect = Rect::new(
+                bounds.origin.x + pad_x,
+                div_y,
+                inner_w,
+                VERTICAL_STRIP_DIVIDER_HEIGHT,
+            );
+            if show_add_dropdown {
+                if collapsed_mode {
+                    let add_rect = Rect::new(
                         bounds.origin.x + pad_x,
                         btn_y,
                         inner_w,
                         VERTICAL_TAB_ROW_HEIGHT,
-                    )),
-                )
+                    );
+                    let drop_w = TAB_STRIP_ACTION_BUTTON_WIDTH.min(inner_w);
+                    let drop_h = TAB_STRIP_ACTION_BUTTON_HEIGHT;
+                    let drop_x = bounds.origin.x + pad_x + (inner_w - drop_w) * 0.5;
+                    let drop_y = btn_y + VERTICAL_TAB_ROW_HEIGHT + 4.0;
+                    let drop_rect = Rect::new(drop_x, drop_y, drop_w, drop_h);
+                    (Some(div_rect), Some(add_rect), Some(drop_rect))
+                } else {
+                    let divider_span =
+                        TAB_STRIP_ACTION_DIVIDER_GAP * 2.0 + TAB_STRIP_ACTION_DIVIDER_W;
+                    let drop_w = TAB_STRIP_ACTION_BUTTON_WIDTH;
+                    let drop_h = TAB_STRIP_ACTION_BUTTON_HEIGHT.min(VERTICAL_TAB_ROW_HEIGHT);
+                    if inner_w > divider_span + drop_w + 56.0 {
+                        let drop_x = bounds.origin.x + pad_x + inner_w - drop_w;
+                        let drop_y = btn_y + (VERTICAL_TAB_ROW_HEIGHT - drop_h) * 0.5;
+                        let add_w = (drop_x - divider_span - (bounds.origin.x + pad_x)).max(24.0);
+                        let add_rect = Rect::new(
+                            bounds.origin.x + pad_x,
+                            btn_y,
+                            add_w,
+                            VERTICAL_TAB_ROW_HEIGHT,
+                        );
+                        let drop_rect = Rect::new(drop_x, drop_y, drop_w, drop_h);
+                        (Some(div_rect), Some(add_rect), Some(drop_rect))
+                    } else {
+                        let add_rect = Rect::new(
+                            bounds.origin.x + pad_x,
+                            btn_y,
+                            inner_w,
+                            VERTICAL_TAB_ROW_HEIGHT,
+                        );
+                        (Some(div_rect), Some(add_rect), None)
+                    }
+                }
+            } else {
+                let add_rect = Rect::new(
+                    bounds.origin.x + pad_x,
+                    btn_y,
+                    inner_w,
+                    VERTICAL_TAB_ROW_HEIGHT,
+                );
+                (Some(div_rect), Some(add_rect), None)
             }
         } else {
-            (None, None)
+            (None, None, None)
         };
 
         let resize_edge_rect = if !collapsed_mode {
@@ -694,7 +722,6 @@ impl VerticalTabStripLayout {
             collapsed_mode,
             pinned_columns,
             top_slot_rect,
-            workspace_menu_button_rect,
             pin_toggle_button_rect,
             pinned_grid_rect,
             pinned_divider_rect,
@@ -710,6 +737,7 @@ impl VerticalTabStripLayout {
             collapsed_group_dots,
             add_divider_rect,
             add_button_rect,
+            add_dropdown_button_rect,
             add_button_sticky,
             resize_edge_rect,
         }
@@ -756,7 +784,9 @@ pub struct VerticalTabStripWidget {
     pub flyout_width: f32,
     /// 是否显示 `+ New Tab` 新建标签按钮。
     pub allow_add: bool,
-    /// 是否在顶部预留标签操作与折叠/图钉按钮槽位。
+    /// 是否显示 `+ | v` 下拉菜单按钮（展开态与悬停浮层在 `+ New Tab` 右侧，48dp 折叠态叠放于 `+` 正下方）。
+    pub add_dropdown: bool,
+    /// 是否在顶部预留扩展操作与折叠/图钉按钮槽位。
     pub show_top_slot: bool,
     /// 是否显示右上角固定/折叠切换按钮。
     pub show_pin_toggle: bool,
@@ -770,12 +800,6 @@ pub struct VerticalTabStripWidget {
     pub hovered_add_button: bool,
     /// 当前指针是否正按下 `+ New Tab` 按钮。
     pub pressed_add_button: bool,
-    /// 当前指针是否悬停在左上角标签操作菜单（`v`）按钮上。
-    pub hovered_workspace_menu_button: bool,
-    /// 当前指针是否正按下左上角标签操作菜单（`v`）按钮。
-    pub pressed_workspace_menu_button: bool,
-    /// 左上角标签操作菜单（`v`）按钮当前是否获得键盘焦点。
-    pub focused_workspace_menu_button: bool,
     /// 当前指针是否悬停在右上角固定/取消固定图钉按钮上。
     pub hovered_pin_toggle_button: bool,
     /// 当前指针是否正按下右上角固定/取消固定图钉按钮。
@@ -820,6 +844,7 @@ impl VerticalTabStripWidget {
             hover_flyout_open: false,
             flyout_width: VERTICAL_STRIP_DEFAULT_WIDTH,
             allow_add: true,
+            add_dropdown: false,
             show_top_slot: true,
             show_pin_toggle: true,
             is_pinned: true,
@@ -827,9 +852,6 @@ impl VerticalTabStripWidget {
             hovered_slot_id: None,
             hovered_add_button: false,
             pressed_add_button: false,
-            hovered_workspace_menu_button: false,
-            pressed_workspace_menu_button: false,
-            focused_workspace_menu_button: false,
             hovered_pin_toggle_button: false,
             pressed_pin_toggle_button: false,
             focused_pin_toggle_button: false,
@@ -846,6 +868,13 @@ impl VerticalTabStripWidget {
             z: WorkspaceZLayer::FusedTabStrip.z_base(),
             persistence_key: PersistKey::new("workspace.vertical_tab_strip"),
         }
+    }
+
+    /// 设置是否显示 `+ | v` 下拉菜单按钮。
+    #[must_use]
+    pub const fn with_add_dropdown(mut self, enabled: bool) -> Self {
+        self.add_dropdown = enabled;
+        self
     }
 
     /// 设置停靠态是否省略全宽不透明实底，直接透出窗口底层云母或自绘背景。
@@ -929,6 +958,7 @@ impl VerticalTabStripWidget {
                 &self.items,
                 self.scroll_y,
                 self.allow_add,
+                self.add_dropdown,
                 false,
                 self.show_top_slot,
                 self.show_pin_toggle,
@@ -939,6 +969,7 @@ impl VerticalTabStripWidget {
                 &self.items,
                 self.scroll_y,
                 self.allow_add,
+                self.add_dropdown,
                 self.collapsed,
                 self.show_top_slot,
                 self.show_pin_toggle,
@@ -990,59 +1021,14 @@ impl VerticalTabStripWidget {
     ) {
         let opacity = self.opacity.clamp(0.0, 1.0);
 
-        // 1. 顶部共享 4px 全圆角矢量图标按钮：左侧紧凑 `v` 标签操作菜单钮 + 自定义 header_actions + 右上角图钉钮。
-        if let Some(menu_r) = layout.workspace_menu_button_rect {
-            let menu_key = vertical_tab_workspace_menu_node(self.group_key);
-            let menu_phase = if self.pressed_workspace_menu_button {
-                PointerPhase::Pressed
-            } else if self.hovered_workspace_menu_button || self.focused_workspace_menu_button {
-                PointerPhase::Hovered
-            } else {
-                PointerPhase::Idle
-            };
-            let menu_icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
-            let menu_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
-                node: menu_key,
-                rect: menu_r,
-                icon: &menu_icon,
-                icon_size: 14.0,
-                accessible_name: "Tab Actions",
-                control: ControlState {
-                    phase: menu_phase,
-                    focused: self.focused_workspace_menu_button,
-                    focus_visible: self.focused_workspace_menu_button,
-                    disabled: self.interaction_blocked,
-                    selected: false,
-                },
-                toggled: false,
-                z: z + 2,
-                hit_layer: layer,
-                opacity,
-                motion_slot: 1,
-                trigger_node: Some(menu_key),
-                icon_color: Some(Token::TEXT_PRIMARY),
-            });
-            primitives.extend(menu_out.primitives);
-            icons.extend(menu_out.icons);
-            if let Some(mut hit) = menu_out.hit {
-                hit.z = u32::from(z + 3);
-                hits.push(hit);
-                focus_order.push(menu_key);
-            }
-            if let Some(a11y) = menu_out.a11y {
-                a11y_children.push((menu_key, a11y));
-            }
-        }
-
+        // 1. 顶部共享 4px 全圆角矢量图标按钮：自定义 header_actions + 右上角图钉钮。
         if !layout.collapsed_mode
             && !self.header_actions.is_empty()
             && let Some(slot_r) = layout.top_slot_rect
         {
             let btn_size = 28.0_f32.min(slot_r.size.y);
             let btn_y = slot_r.origin.y + (slot_r.size.y - btn_size) * 0.5;
-            let mut cursor_x = layout
-                .workspace_menu_button_rect
-                .map_or(slot_r.origin.x, |r| r.max().x + TAB_STRIP_ACTION_GAP);
+            let mut cursor_x = slot_r.origin.x;
             let max_x = layout
                 .pin_toggle_button_rect
                 .map_or(slot_r.max().x, |r| r.origin.x - TAB_STRIP_ACTION_GAP);
@@ -1104,7 +1090,7 @@ impl VerticalTabStripWidget {
                         if cursor_x + btn_size > max_x {
                             break;
                         }
-                        let key = vertical_tab_workspace_menu_node(self.group_key);
+                        let key = workspace_tab_add_dropdown_node(self.group_key);
                         let btn_r = Rect::new(cursor_x, btn_y, btn_size, btn_size);
                         let icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
                         let label = if accessible_name.is_empty() {
@@ -1873,7 +1859,7 @@ impl VerticalTabStripWidget {
                             let btn_r =
                                 Rect::new(cursor_x, btn_y, TAB_STRIP_ACTION_BUTTON_WIDTH, btn_h);
                             let icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
-                            let key = vertical_tab_workspace_menu_node(self.group_key);
+                            let key = workspace_tab_add_dropdown_node(self.group_key);
                             let label = if accessible_name.is_empty() {
                                 "New tab options"
                             } else {
@@ -1951,6 +1937,47 @@ impl VerticalTabStripWidget {
             }
         }
 
+        // 5. 原生 `+ | v` 下拉菜单按钮（展开态与悬停浮层带 1px 竖分隔线位于 `+ New Tab` 右侧，48dp 折叠态叠放于 `+` 正下方）。
+        if let Some(drop_r) = layout.add_dropdown_button_rect {
+            if !layout.collapsed_mode {
+                let div_h = TAB_STRIP_ACTION_DIVIDER_H.min(drop_r.size.y);
+                let div_r = Rect::new(
+                    drop_r.origin.x - TAB_STRIP_ACTION_DIVIDER_GAP - TAB_STRIP_ACTION_DIVIDER_W,
+                    drop_r.origin.y + (drop_r.size.y - div_h) * 0.5,
+                    TAB_STRIP_ACTION_DIVIDER_W,
+                    div_h,
+                );
+                primitives.push(emit_tab_strip_divider(div_r, z + 2, opacity));
+            }
+            let drop_key = workspace_tab_add_dropdown_node(self.group_key);
+            let drop_icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
+            let drop_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                node: drop_key,
+                rect: drop_r,
+                icon: &drop_icon,
+                icon_size: 12.0,
+                accessible_name: "New tab options",
+                control: self.custom_action_control_state(drop_key, false),
+                toggled: false,
+                z: z + 2,
+                hit_layer: layer,
+                opacity,
+                motion_slot: 4,
+                trigger_node: Some(drop_key),
+                icon_color: Some(Token::TEXT_PRIMARY),
+            });
+            primitives.extend(drop_out.primitives);
+            icons.extend(drop_out.icons);
+            if let Some(mut hit) = drop_out.hit {
+                hit.z = u32::from(z + 3);
+                hits.push(hit);
+                focus_order.push(drop_key);
+            }
+            if let Some(a11y) = drop_out.a11y {
+                a11y_children.push((drop_key, a11y));
+            }
+        }
+
         // 6. 右边缘调宽手柄。
         if let Some(edge_r) = layout.resize_edge_rect {
             if !self.interaction_blocked {
@@ -2000,6 +2027,7 @@ impl UiWidget for VerticalTabStripWidget {
             &self.items,
             self.scroll_y,
             self.allow_add,
+            self.add_dropdown,
             self.collapsed,
             self.show_top_slot,
             self.show_pin_toggle,
@@ -2089,6 +2117,7 @@ impl UiWidget for VerticalTabStripWidget {
                 &self.items,
                 self.scroll_y,
                 self.allow_add,
+                self.add_dropdown,
                 false,
                 self.show_top_slot,
                 self.show_pin_toggle,
@@ -2285,6 +2314,7 @@ mod tests {
             0.0,
             true,
             false,
+            false,
             true,
             true,
         );
@@ -2313,6 +2343,7 @@ mod tests {
             0.0,
             true,
             false,
+            false,
             true,
             true,
         );
@@ -2334,6 +2365,7 @@ mod tests {
             &long_items,
             0.0,
             true,
+            false,
             false,
             true,
             true,
@@ -2397,6 +2429,7 @@ mod tests {
             &widget.items,
             0.0,
             true,
+            false,
             true,
             true,
             true,
@@ -2414,9 +2447,9 @@ mod tests {
             out.scroll_areas[0].persistence,
             ScrollPersistence::Persist(_)
         ));
-        // 折叠窄条左上角仍渲染 `ChevronDown` 图标钮，绝不空白。
+        // 旧左上角 `ChevronDown` 按钮已移除，默认未启用 `+ | v` 下拉时折叠窄条不得再渲染该图标。
         assert!(
-            out.icons
+            !out.icons
                 .iter()
                 .any(|ic| ic.source == IconSource::fluent(FluentIcon::ChevronDown))
         );
@@ -2542,6 +2575,7 @@ mod tests {
             0.0,
             true,
             false,
+            false,
             true,
             true,
         );
@@ -2598,6 +2632,7 @@ mod tests {
             false,
             false,
             false,
+            false,
         );
         assert_eq!(layout.color_group_headers.len(), 1);
         assert!(layout.color_group_headers[0].contains_active);
@@ -2637,12 +2672,7 @@ mod tests {
             .expect("Lock icon badge must be emitted");
         assert!((lock_icon.options.opacity - 1.0).abs() < 0.001);
         assert_eq!(lock_icon.options.color, Token::ACCENT);
-        // 展开态顶部双矢量按钮也必须同时发射。
-        assert!(
-            out.icons
-                .iter()
-                .any(|ic| ic.source == IconSource::fluent(FluentIcon::ChevronDown))
-        );
+        // 展开态顶部取消固定矢量按钮必须发射（旧左上角菜单钮已移除）。
         assert!(
             out.icons
                 .iter()
@@ -2725,7 +2755,7 @@ mod tests {
                         let state = ();
                         let mut out = widget.emit_laid_out(300, rect, ctrl, &state, &mut text_ctx);
                         icon_counts.push(out.icons.len());
-                        assert_eq!(out.icons.len(), 6);
+                        assert_eq!(out.icons.len(), 5);
                         assert!(
                             out.icons
                                 .iter()
@@ -2754,7 +2784,7 @@ mod tests {
                 }
             }
         }
-        assert!(icon_counts.iter().all(|&c| c == 6));
+        assert!(icon_counts.iter().all(|&c| c == 5));
         assert!(prim_counts.iter().all(|&c| c == prim_counts[0]));
     }
 
@@ -2997,64 +3027,155 @@ mod tests {
     }
 
     #[test]
-    fn workspace_menu_button_layout_and_hover_focus_interactive_fill() {
+    fn vertical_add_dropdown_expanded_and_flyout_layout_and_hover_focus_fill() {
         let items = vec![WorkspaceTabVisualItem::new(1, "Alpha")];
         let rect = Rect::new(0.0, 0.0, 240.0, 500.0);
-        let layout = VerticalTabStripLayout::compute(rect, &items, 0.0, true, false, true, true);
-        let menu_r = layout
-            .workspace_menu_button_rect
-            .expect("top-left workspace menu button rect");
-        let pin_r = layout
-            .pin_toggle_button_rect
-            .expect("top-right pin toggle button rect");
+        let layout =
+            VerticalTabStripLayout::compute(rect, &items, 0.0, true, true, false, true, true);
+        let add_r = layout.add_button_rect.expect("add button rect");
+        let drop_r = layout
+            .add_dropdown_button_rect
+            .expect("expanded add dropdown button rect");
 
-        // 左上角 `v` 按钮必须与右上角图钉按钮同行且位于最左侧。
-        assert!((menu_r.origin.y - pin_r.origin.y).abs() < 0.01);
-        assert!(menu_r.origin.x < pin_r.origin.x);
+        // 展开态 `| v` 按钮位于 `+ New Tab` 行右侧，二者不重叠且同行垂直居中。
+        let divider_span = TAB_STRIP_ACTION_DIVIDER_GAP * 2.0 + TAB_STRIP_ACTION_DIVIDER_W;
+        assert!((drop_r.origin.x - (add_r.max().x + divider_span)).abs() < 0.01);
+        assert_eq!(add_r.intersect(&drop_r).area(), 0.0);
+        assert!(drop_r.origin.y >= add_r.origin.y && drop_r.max().y <= add_r.max().y);
 
+        let group_key = 420u64;
+        let drop_key = workspace_tab_add_dropdown_node(group_key);
         let hover_fill = u32::from(ButtonVariant::Icon.tokens().fill_hover.raw());
-        let has_menu_hover_fill = |out: &WidgetOutput| {
+        let has_drop_hover_fill = |out: &WidgetOutput| {
             out.primitives.iter().any(|p| {
                 p.fill_token_or_uv == hover_fill
-                    && (p.local_pos[0] - menu_r.origin.x).abs() < 0.01
-                    && (p.local_pos[1] - menu_r.origin.y).abs() < 0.01
-                    && (p.size[0] - menu_r.size.x).abs() < 0.01
-                    && (p.size[1] - menu_r.size.y).abs() < 0.01
+                    && (p.local_pos[0] - drop_r.origin.x).abs() < 0.01
+                    && (p.local_pos[1] - drop_r.origin.y).abs() < 0.01
+                    && (p.size[0] - drop_r.size.x).abs() < 0.01
+                    && (p.size[1] - drop_r.size.y).abs() < 0.01
             })
         };
 
-        // 常态：不得绘制 Token::HOVER 实心灰底。
-        let mut widget = VerticalTabStripWidget::new(420, items);
+        // 常态：不得绘制 Token::HOVER 实心灰底，且 24 态图元数恒定。
+        let mut widget =
+            VerticalTabStripWidget::new(group_key, items.clone()).with_add_dropdown(true);
         let idle_out = emit_for_test(&widget, rect);
-        assert!(
-            !has_menu_hover_fill(&idle_out),
-            "idle workspace menu button must not draw static Token::HOVER background"
-        );
+        assert!(!has_drop_hover_fill(&idle_out));
+        assert!(idle_out.sub_hits.iter().any(|h| h.node == drop_key));
 
         // 悬停态：必须绘制交互底色。
-        widget.hovered_workspace_menu_button = true;
+        widget.hovered_action_node = Some(drop_key);
         let hover_out = emit_for_test(&widget, rect);
-        assert!(
-            has_menu_hover_fill(&hover_out),
-            "hovered workspace menu button must draw Token::HOVER fill"
-        );
+        assert!(has_drop_hover_fill(&hover_out));
+        assert_eq!(idle_out.primitives.len(), hover_out.primitives.len());
 
-        // 焦点态：必须绘制交互底色。
-        widget.hovered_workspace_menu_button = false;
-        widget.focused_workspace_menu_button = true;
+        // 按压态：必须绘制按压底色且图元数恒定。
+        let pressed_fill = u32::from(ButtonVariant::Icon.tokens().fill_pressed.raw());
+        let has_drop_pressed_fill = |out: &WidgetOutput| {
+            out.primitives.iter().any(|p| {
+                p.fill_token_or_uv == pressed_fill
+                    && (p.local_pos[0] - drop_r.origin.x).abs() < 0.01
+                    && (p.local_pos[1] - drop_r.origin.y).abs() < 0.01
+                    && (p.size[0] - drop_r.size.x).abs() < 0.01
+                    && (p.size[1] - drop_r.size.y).abs() < 0.01
+            })
+        };
+        widget.hovered_action_node = None;
+        widget.pressed_action_node = Some(drop_key);
+        let pressed_out = emit_for_test(&widget, rect);
+        assert!(has_drop_pressed_fill(&pressed_out));
+        assert_eq!(idle_out.primitives.len(), pressed_out.primitives.len());
+
+        // 焦点态：保持透明底色与恒定图元数。
+        widget.pressed_action_node = None;
+        widget.focused_action_node = Some(drop_key);
         let focus_out = emit_for_test(&widget, rect);
-        assert!(
-            has_menu_hover_fill(&focus_out),
-            "focused workspace menu button must draw Token::HOVER fill"
-        );
+        assert!(!has_drop_hover_fill(&focus_out));
+        assert_eq!(idle_out.primitives.len(), focus_out.primitives.len());
 
-        // 交互屏蔽态：不绘制交互底色。
-        widget.interaction_blocked = true;
-        let blocked_out = emit_for_test(&widget, rect);
+        // 悬停亚克力展开浮层同样在 `+ New Tab` 右侧渲染 `| v` 且绑定统一节点键。
+        let mut flyout_widget =
+            VerticalTabStripWidget::new(group_key, items).with_add_dropdown(true);
+        flyout_widget.collapsed = true;
+        flyout_widget.is_pinned = false;
+        flyout_widget.hover_flyout_open = true;
+        let collapsed_rect = Rect::new(0.0, 0.0, VERTICAL_STRIP_COLLAPSED_WIDTH, 500.0);
+        let eff_layout = flyout_widget.effective_layout(collapsed_rect);
+        let flyout_drop_r = eff_layout
+            .add_dropdown_button_rect
+            .expect("hover flyout must export add_dropdown_button_rect");
+        let flyout_add_r = eff_layout.add_button_rect.expect("flyout add button rect");
+        assert!(flyout_drop_r.origin.x > flyout_add_r.max().x);
+        let flyout_out = emit_for_test(&flyout_widget, collapsed_rect);
+        let overlay = flyout_out
+            .overlays
+            .first()
+            .expect("hover flyout overlay must exist");
         assert!(
-            !has_menu_hover_fill(&blocked_out),
-            "interaction_blocked must suppress menu button interactive fill"
+            overlay.hits.iter().any(|h| h.node == drop_key),
+            "hover flyout must bind workspace_tab_add_dropdown_node"
         );
+    }
+
+    #[test]
+    fn vertical_48dp_collapsed_add_dropdown_stacks_28x28_below_plus_button() {
+        let items = vec![
+            WorkspaceTabVisualItem::new(1, "Alpha"),
+            WorkspaceTabVisualItem::new(2, "Beta"),
+        ];
+        let collapsed_rect = Rect::new(0.0, 0.0, VERTICAL_STRIP_COLLAPSED_WIDTH, 480.0);
+        let layout = VerticalTabStripLayout::compute(
+            collapsed_rect,
+            &items,
+            0.0,
+            true,
+            true,
+            true,
+            true,
+            true,
+        );
+        let add_r = layout.add_button_rect.expect("collapsed add button");
+        let drop_r = layout
+            .add_dropdown_button_rect
+            .expect("collapsed 28x28 dropdown button");
+
+        assert!((drop_r.size.x - 28.0).abs() < 0.01);
+        assert!((drop_r.size.y - 28.0).abs() < 0.01);
+        assert!((drop_r.origin.y - (add_r.max().y + 4.0)).abs() < 0.01);
+        assert!(drop_r.origin.x >= collapsed_rect.origin.x);
+        assert!(drop_r.max().x <= collapsed_rect.max().x);
+        assert!(drop_r.max().y <= collapsed_rect.max().y);
+        assert_eq!(add_r.intersect(&drop_r).area(), 0.0);
+
+        // 溢出吸底态下 `28×28` 下拉按钮仍不越出底部边界且保持紧跟 `+` 正下方。
+        let many_items: Vec<_> = (1..=30)
+            .map(|i| WorkspaceTabVisualItem::new(i, format!("Tab {i}")))
+            .collect();
+        let sticky_layout = VerticalTabStripLayout::compute(
+            collapsed_rect,
+            &many_items,
+            0.0,
+            true,
+            true,
+            true,
+            true,
+            true,
+        );
+        assert!(sticky_layout.add_button_sticky);
+        let sticky_add = sticky_layout.add_button_rect.expect("sticky add button");
+        let sticky_drop = sticky_layout
+            .add_dropdown_button_rect
+            .expect("sticky collapsed dropdown button");
+        assert!((sticky_drop.origin.y - (sticky_add.max().y + 4.0)).abs() < 0.01);
+        assert!(sticky_drop.max().y <= collapsed_rect.max().y);
+
+        let group_key = 777u64;
+        let drop_key = workspace_tab_add_dropdown_node(group_key);
+        let mut widget = VerticalTabStripWidget::new(group_key, items).with_add_dropdown(true);
+        widget.collapsed = true;
+        widget.is_pinned = false;
+        let out = emit_for_test(&widget, collapsed_rect);
+        assert!(out.sub_hits.iter().any(|h| h.node == drop_key));
     }
 
     #[test]
@@ -3063,6 +3184,7 @@ mod tests {
         const FTR_ID: u64 = 72;
         let group_key = 9009u64;
         let mut widget = VerticalTabStripWidget::new(group_key, vec![])
+            .with_add_dropdown(true)
             .with_header_actions(vec![TabStripAction::fluent_icon_button(
                 HDR_ID,
                 FluentIcon::ChevronDown,
@@ -3075,15 +3197,16 @@ mod tests {
             )]);
         widget.transparent_background = true;
         widget.pressed_add_button = true;
-        widget.pressed_workspace_menu_button = true;
         let hdr_key = vertical_tab_header_action_node(group_key, HDR_ID);
         let ftr_key = vertical_tab_footer_action_node(group_key, FTR_ID);
+        let drop_key = workspace_tab_add_dropdown_node(group_key);
         widget.hovered_action_node = Some(hdr_key);
         widget.pressed_action_node = Some(ftr_key);
 
         let out = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 480.0));
         assert!(out.sub_hits.iter().any(|h| h.node == hdr_key));
         assert!(out.sub_hits.iter().any(|h| h.node == ftr_key));
+        assert!(out.sub_hits.iter().any(|h| h.node == drop_key));
 
         let btn_tokens = ButtonVariant::Icon.tokens();
         let pressed_prims: Vec<_> = out
@@ -3092,8 +3215,8 @@ mod tests {
             .filter(|p| p.fill_token_or_uv == u32::from(btn_tokens.fill_pressed.raw()))
             .collect();
         assert!(
-            pressed_prims.len() >= 3,
-            "workspace menu, add button, and footer action must emit Pressed fill"
+            pressed_prims.len() >= 2,
+            "add button and footer action must emit Pressed fill"
         );
         for p in pressed_prims {
             assert_eq!(p.radii(), [TAB_STRIP_ACTION_RADIUS; 4]);

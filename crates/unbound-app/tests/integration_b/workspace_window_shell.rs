@@ -682,3 +682,283 @@ fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
     );
     assert!(!rt.app().shell.borrow().is_shell_fused());
 }
+
+#[test]
+fn horizontal_add_dropdown_hooks_fallback_and_switcher_pill_toggle() {
+    use unbound_app::{TabAddMenuContext, WorkspaceMenuAction};
+    use unbound_math::Rect;
+    use unbound_widgets::Placement;
+
+    #[derive(Default)]
+    struct AddMenuLog {
+        add_tab_actions: Vec<(String, TabAddMenuContext)>,
+        dropdown_actions: Vec<(String, TabAddMenuContext)>,
+    }
+
+    struct AddDropdownDelegate {
+        next_id: u64,
+        provide_add_menu: bool,
+        log: Arc<Mutex<AddMenuLog>>,
+    }
+
+    impl WorkspaceDelegate for AddDropdownDelegate {
+        fn tab_meta(&self, content_id: ContentId) -> WorkspaceTabMeta {
+            WorkspaceTabMeta::new(format!("Tab {}", content_id.raw()))
+        }
+
+        fn render_content(
+            &mut self,
+            _content_id: ContentId,
+            ctx: &WorkspaceContentRenderContext,
+            ui: &mut ViewBuilder<'_>,
+        ) {
+            let mut desc = RawNodeDesc::container()
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0))
+                .flags(NodeFlags::CLIP);
+            desc.min_width = Dim::px(0.0);
+            desc.min_height = Dim::px(0.0);
+            ui.container(ctx.mount_key ^ 0x2, desc, |_| {});
+        }
+
+        fn create_default_content(&mut self) -> Option<ContentId> {
+            self.next_id += 1;
+            Some(ContentId::new(self.next_id))
+        }
+
+        fn add_tab_menu_items(&self, _ctx: &TabAddMenuContext) -> Vec<WorkspaceMenuAction> {
+            if !self.provide_add_menu {
+                return Vec::new();
+            }
+            vec![
+                WorkspaceMenuAction::new("new_terminal", "New Terminal"),
+                WorkspaceMenuAction::new("new_browser", "New Browser"),
+            ]
+        }
+
+        fn on_add_tab_menu_action(&mut self, action_id: &str, ctx: &TabAddMenuContext) {
+            self.log
+                .lock()
+                .expect("lock")
+                .add_tab_actions
+                .push((action_id.to_owned(), *ctx));
+        }
+
+        fn add_dropdown_menu_items(&self, _ctx: &TabAddMenuContext) -> Vec<WorkspaceMenuAction> {
+            vec![
+                WorkspaceMenuAction::new("profile_default", "Default Profile"),
+                WorkspaceMenuAction::new("profile_split", "Split Profile")
+                    .with_separator_before(true),
+            ]
+        }
+
+        fn on_add_dropdown_action(&mut self, action_id: &str, ctx: &TabAddMenuContext) {
+            self.log
+                .lock()
+                .expect("lock")
+                .dropdown_actions
+                .push((action_id.to_owned(), *ctx));
+        }
+    }
+
+    struct AddMenuApp {
+        shell: std::cell::RefCell<WorkspaceWindowShell>,
+        delegate: std::cell::RefCell<AddDropdownDelegate>,
+    }
+
+    impl Application for AddMenuApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            let mut shell = self.shell.borrow_mut();
+            let mut delegate = self.delegate.borrow_mut();
+            shell
+                .handle_event(&event, ctx, &mut *delegate)
+                .into_event_outcome()
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let mut shell = self.shell.borrow_mut();
+            let mut delegate = self.delegate.borrow_mut();
+            shell.render(ui, &mut *delegate);
+        }
+    }
+
+    let ws = Workspace::new(
+        WindowId::new(1),
+        true,
+        ContentId::new(1),
+        WorkspacePolicy::default(),
+    );
+    let root_group = ws.root().first_group_id().expect("root group");
+    let log = Arc::new(Mutex::new(AddMenuLog::default()));
+    let cfg = WorkspaceShellConfig {
+        show_add_dropdown: true,
+        show_workspace_switcher_pill: false,
+        ..WorkspaceShellConfig::default()
+    };
+    let app = AddMenuApp {
+        shell: std::cell::RefCell::new(WorkspaceWindowShell::new(ws, cfg)),
+        delegate: std::cell::RefCell::new(AddDropdownDelegate {
+            next_id: 10,
+            provide_add_menu: false,
+            log: Arc::clone(&log),
+        }),
+    };
+    let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
+    rt.frame(0.0);
+
+    // 1. 验证 show_workspace_switcher_pill = false 释放左侧保留区，且 + | v 与 drag_strip 零交集。
+    let fused_layout = rt
+        .app()
+        .shell
+        .borrow()
+        .last_fused_layout()
+        .expect("fused layout")
+        .clone();
+    assert!(
+        fused_layout.tab_strip.tab_rects[0].origin.x < 24.0,
+        "hiding switcher pill must release left reserve in fused title bar"
+    );
+    let add_rect = fused_layout
+        .tab_strip
+        .add_button_rect
+        .expect("add button rect");
+    let drop_rect = fused_layout
+        .tab_strip
+        .add_dropdown_button_rect
+        .expect("add dropdown rect");
+    assert!(
+        drop_rect.origin.x >= add_rect.max().x,
+        "dropdown button must sit to the right of add button"
+    );
+    assert!(
+        fused_layout.drag_strip_rect.origin.x >= drop_rect.max().x - 0.5,
+        "dropdown button must not overlap drag strip"
+    );
+
+    // 2. add_tab_menu_items 为空时，点击 `+` 回退调用 create_default_content() 新建标签。
+    let add_center = add_rect.center();
+    rt.pointer_move(add_center);
+    rt.pointer_down(add_center, PointerButton::Left);
+    rt.pointer_up(add_center, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.app().shell.borrow().has_open_context_menu(),
+        "empty add_tab_menu_items must fall back to creating a default tab"
+    );
+    assert_eq!(
+        rt.app()
+            .shell
+            .borrow()
+            .workspace()
+            .root()
+            .find_group(root_group)
+            .expect("group")
+            .slots
+            .len(),
+        2
+    );
+
+    // 3. 启用 add_tab_menu_items：点击 `+` 弹出 BottomStart 锚定菜单并回调 on_add_tab_menu_action。
+    rt.app().delegate.borrow_mut().provide_add_menu = true;
+    let fused_layout = rt
+        .app()
+        .shell
+        .borrow()
+        .last_fused_layout()
+        .expect("fused layout")
+        .clone();
+    let add_rect = fused_layout
+        .tab_strip
+        .add_button_rect
+        .expect("add button rect");
+    let add_center = add_rect.center();
+    rt.pointer_move(add_center);
+    rt.pointer_down(add_center, PointerButton::Left);
+    rt.pointer_up(add_center, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    {
+        let shell = rt.app().shell.borrow();
+        assert!(shell.has_open_context_menu());
+        let cm = shell.context_menu_state();
+        assert_eq!(cm.placement, Placement::BottomStart);
+        assert_eq!(cm.anchor_rect, Some(add_rect));
+        let placed = cm.place(Vec2::new(180.0, 72.0), Rect::new(0.0, 0.0, 1000.0, 600.0));
+        assert!(placed.origin.y >= add_rect.max().y - 1.0);
+    }
+    let menu_key = rt.app().shell.borrow().context_menu_key();
+    let mut dummy_ctx = AppContext::new(Vec2::new(1000.0, 600.0));
+    {
+        let mut shell = rt.app().shell.borrow_mut();
+        let mut delegate = rt.app().delegate.borrow_mut();
+        let out = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: menu_key,
+                path: vec![0],
+            },
+            &mut dummy_ctx,
+            &mut *delegate,
+        );
+        assert!(out.handled);
+        assert!(!shell.has_open_context_menu());
+    }
+    {
+        let recorded = log.lock().expect("lock");
+        assert_eq!(recorded.add_tab_actions.len(), 1);
+        assert_eq!(recorded.add_tab_actions[0].0, "new_terminal");
+        assert!(!recorded.add_tab_actions[0].1.is_vertical_tabs);
+        assert_eq!(recorded.add_tab_actions[0].1.group_id, root_group);
+    }
+
+    // 4. 点击 `+ | v` 下拉钮：弹出 BottomStart 锚定菜单并回调 on_add_dropdown_action。
+    rt.frame(1.0 / 60.0);
+    let drop_rect = rt
+        .app()
+        .shell
+        .borrow()
+        .last_fused_layout()
+        .expect("fused layout")
+        .tab_strip
+        .add_dropdown_button_rect
+        .expect("dropdown rect");
+    let drop_center = drop_rect.center();
+    rt.pointer_move(drop_center);
+    rt.pointer_down(drop_center, PointerButton::Left);
+    rt.pointer_up(drop_center, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    {
+        let shell = rt.app().shell.borrow();
+        assert!(shell.has_open_context_menu());
+        let cm = shell.context_menu_state();
+        assert_eq!(cm.placement, Placement::BottomStart);
+        assert_eq!(cm.anchor_rect, Some(drop_rect));
+    }
+    {
+        let mut shell = rt.app().shell.borrow_mut();
+        let mut delegate = rt.app().delegate.borrow_mut();
+        let out = shell.handle_event(
+            &AppEvent::ContextMenuAction {
+                menu: menu_key,
+                path: vec![2],
+            },
+            &mut dummy_ctx,
+            &mut *delegate,
+        );
+        assert!(out.handled);
+        assert!(!shell.has_open_context_menu());
+    }
+    {
+        let recorded = log.lock().expect("lock");
+        assert_eq!(recorded.dropdown_actions.len(), 1);
+        assert_eq!(recorded.dropdown_actions[0].0, "profile_split");
+        assert!(!recorded.dropdown_actions[0].1.is_vertical_tabs);
+    }
+}
