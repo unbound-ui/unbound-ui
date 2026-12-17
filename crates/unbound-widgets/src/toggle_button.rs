@@ -8,7 +8,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::button::{BUTTON_LAYER, ink_bounds};
-use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined};
 use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use crate::shell::{WidgetIcon, push_widget_icon_command_with_motion, widget_icon_motion_action};
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -155,18 +155,16 @@ pub fn emit_toggle_button_with_glyphs(
         (Token::CONTROL_FILL, Token::CONTROL_STROKE)
     };
 
-    // 1. 表面背景
-    out.primitives.push(surface(rect, desc.radius, bg_token, z));
-
-    // 2. 边框轮廓：WinUI ToggleButtonBorderThemeThickness = 1，各状态宽度一致。
+    // 1. 表面与 1px 边框（WinUI ToggleButtonBorderThemeThickness = 1）合并为单个背景图元，
+    // 复用 `uber.frag` 互斥分环公式消除半透明描边叠亮；无边框态由 `primitive::instance` 自动将有效线宽归零。
     out.primitives.push(outlined(
         rect,
         desc.radius,
-        Token::NONE,
+        bg_token,
         border_token,
         1.0,
         0.0,
-        z + 1,
+        z,
     ));
 
     let ink = if disabled {
@@ -306,7 +304,7 @@ mod tests {
             ControlState::default(),
         );
         assert!(out.icons.is_empty());
-        assert_eq!(out.primitives.len(), 2);
+        assert_eq!(out.primitives.len(), 1);
     }
 
     #[test]
@@ -346,7 +344,7 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "ToggleButton 24-state primitive counts diverged: {counts:?}"
         );
-        assert!(counts[0] > 2);
+        assert!(counts[0] > 1);
 
         let color_desc = ToggleButtonDesc::new(Rect::new(0.0, 0.0, 112.0, 32.0), "Settings", false)
             .with_icon(FluentColorIcon::Settings);
@@ -358,7 +356,47 @@ mod tests {
         );
         assert_eq!(color_out.icons.len(), 1);
         IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut color_out, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
-        assert_eq!(color_out.primitives.len(), 3);
+        assert_eq!(color_out.primitives.len(), 2);
+    }
+
+    #[test]
+    fn single_primitive_background_carries_fill_and_border_and_zeros_width_when_none() {
+        let desc = ToggleButtonDesc::new(Rect::new(8.0, 12.0, 96.0, 32.0), "Pin", false);
+        let out = emit_toggle_button(
+            1,
+            &desc,
+            &ToggleButtonState::default(),
+            ControlState::default(),
+        );
+        assert_eq!(out.primitives.len(), 1);
+        let bg = &out.primitives[0];
+        assert_eq!(bg.local_pos, [desc.rect.origin.x, desc.rect.origin.y]);
+        assert_eq!(bg.size, [desc.rect.size.x, desc.rect.size.y]);
+        assert_eq!(bg.radii(), [desc.radius; 4]);
+        assert_eq!(bg.fill_token_or_uv, u32::from(Token::CONTROL_FILL.raw()));
+        assert_eq!(
+            bg.border_token_or_tex,
+            u32::from(Token::CONTROL_STROKE.raw())
+        );
+        assert_eq!(bg.border_width(), 1.0);
+
+        let checked_pressed = emit_toggle_button(
+            1,
+            &ToggleButtonDesc::new(desc.rect, "Pin", true),
+            &ToggleButtonState::new(true),
+            ControlState {
+                phase: PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+        );
+        assert_eq!(checked_pressed.primitives.len(), 1);
+        let cp_bg = &checked_pressed.primitives[0];
+        assert_eq!(
+            cp_bg.fill_token_or_uv,
+            u32::from(Token::PRIMARY_PRESSED.raw())
+        );
+        assert_eq!(cp_bg.border_token_or_tex, u32::from(Token::NONE.raw()));
+        assert_eq!(cp_bg.border_width(), 0.0);
     }
 
     #[test]

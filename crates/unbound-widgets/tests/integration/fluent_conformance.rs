@@ -431,3 +431,187 @@ fn settings_and_devtools_forbid_pill_filter_and_off_ladder_radii() {
         failures.join("\n")
     );
 }
+
+/// 剥离单行 `//` 注释，避免注释文本干扰静态调用扫描。
+fn strip_line_comments(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    for line in source.lines() {
+        let code = line.split_once("//").map_or(line, |(before, _)| before);
+        out.push_str(code);
+        out.push('\n');
+    }
+    out
+}
+
+/// 在源码中提取指定函数调用的行号与顶层逗号分隔参数列表。
+fn extract_fn_calls(source: &str, fn_name: &str) -> Vec<(usize, Vec<String>)> {
+    let bytes = source.as_bytes();
+    let name_bytes = fn_name.as_bytes();
+    let mut calls = Vec::new();
+    let mut i = 0;
+
+    while i + name_bytes.len() < bytes.len() {
+        if &bytes[i..i + name_bytes.len()] == name_bytes {
+            let prev_is_ident =
+                i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            if !prev_is_ident {
+                let mut j = i + name_bytes.len();
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'(' {
+                    let line_no = bytes[..i].iter().filter(|&&b| b == b'\n').count() + 1;
+                    let mut depth = 1usize;
+                    let mut k = j + 1;
+                    let mut args = Vec::new();
+                    let mut cur_start = k;
+                    while k < bytes.len() && depth > 0 {
+                        match bytes[k] {
+                            b'(' | b'[' | b'{' => depth += 1,
+                            b')' | b']' | b'}' => {
+                                depth -= 1;
+                                if depth == 0
+                                    && let Some(arg) = source.get(cur_start..k)
+                                {
+                                    args.push(arg.trim().to_owned());
+                                }
+                            }
+                            b',' if depth == 1 => {
+                                if let Some(arg) = source.get(cur_start..k) {
+                                    args.push(arg.trim().to_owned());
+                                }
+                                cur_start = k + 1;
+                            }
+                            _ => {}
+                        }
+                        k += 1;
+                    }
+                    calls.push((line_no, args));
+                    i = k;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    calls
+}
+
+/// 归一化表达式字符串（剔除所有空白字符）用于矩形实参等价比对。
+fn normalize_expr(expr: &str) -> String {
+    expr.chars().filter(|ch| !ch.is_whitespace()).collect()
+}
+
+/// 全仓静态防回退守卫（#2102 / #2104）：
+/// 1. 禁止在 `unbound-widgets/src/` 生产代码中重新引入 `.inflate(-1.0)` 内缩填充反模式（全仓零豁免）；
+/// 2. 禁止单背景控件将同矩形填充与空心边框拆分为 `surface(r, ...)` + `outlined(r, ..., Token::NONE, border, ...)`，
+///    对 12 个目标单背景控件（A 组 5 个 + B 组 7 个）严格零豁免，仅显式豁免双区异色填充控件与非单背景装饰框/夹具。
+#[test]
+fn single_background_widgets_forbid_inset_and_split_hollow_border() {
+    let src_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+
+    // 12 个目标单背景控件（A 组 5 个内缩控件 + B 组 7 个同位双图元控件）：严禁任何豁免。
+    const TARGET_12_SINGLE_BG_WIDGETS: &[&str] = &[
+        "button.rs",
+        "drop_down_button.rs",
+        "repeat_button.rs",
+        "select.rs",
+        "text_input.rs",
+        "toggle_button.rs",
+        "password_box.rs",
+        "text_area.rs",
+        "number_input.rs",
+        "calendar_date_picker.rs",
+        "date_picker_wheel.rs",
+        "tag_input.rs",
+    ];
+
+    // 左右双区异色填充控件：必须由两块异色填充与外框空心边框组成，属架构允许豁免。
+    const DUAL_ZONE_FILL_EXEMPT: &[&str] = &["split_button.rs", "toggle_split_button.rs"];
+
+    // 非单背景装饰框、动态叠加环与像素对照夹具的显式豁免清单。
+    const NON_SINGLE_BG_DECORATIVE_EXEMPT: &[&str] = &[
+        "address_bar.rs",
+        "color_picker.rs",
+        "color_swatch.rs",
+        "combobox.rs",
+        "command_palette.rs",
+        "curve_editor.rs",
+        "date_picker.rs",
+        "slot_fixture.rs",
+        "workspace_chrome.rs",
+    ];
+
+    for target in TARGET_12_SINGLE_BG_WIDGETS {
+        assert!(
+            src_root.join(target).is_file(),
+            "expected target widget source file to exist: {target}"
+        );
+        assert!(
+            !DUAL_ZONE_FILL_EXEMPT.contains(target)
+                && !NON_SINGLE_BG_DECORATIVE_EXEMPT.contains(target),
+            "target single-background widget must never be exempt: {target}"
+        );
+    }
+
+    let mut files = Vec::new();
+    collect_non_test_rs_files(&src_root, &mut files);
+    files.sort();
+    assert!(!files.is_empty(), "expected widget source files under src/");
+
+    let mut failures = Vec::new();
+    for path in files {
+        let rel = path
+            .strip_prefix(&src_root)
+            .expect("path must be under src/")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+        let prod = strip_line_comments(&production_source(&source));
+
+        // 规则 1：全仓零豁免拦截 `.inflate(-1.0)` 内缩填充反模式。
+        if prod.contains(".inflate(-1.0)") {
+            failures.push(format!(
+                "{rel}: forbidden .inflate(-1.0) inset fill anti-pattern"
+            ));
+        }
+
+        // 规则 2：拦截同矩形 `surface(rect, ...)` + 空心 `outlined(rect, ..., Token::NONE, border, ...)`。
+        if DUAL_ZONE_FILL_EXEMPT.contains(&rel.as_str())
+            || NON_SINGLE_BG_DECORATIVE_EXEMPT.contains(&rel.as_str())
+        {
+            continue;
+        }
+
+        let surfaces = extract_fn_calls(&prod, "surface");
+        let outlined_calls = extract_fn_calls(&prod, "outlined");
+        for (surf_line, surf_args) in &surfaces {
+            let Some(surf_rect_raw) = surf_args.first() else {
+                continue;
+            };
+            let surf_rect = normalize_expr(surf_rect_raw);
+            for (out_line, out_args) in &outlined_calls {
+                if *out_line < *surf_line || *out_line - *surf_line > 25 || out_args.len() < 4 {
+                    continue;
+                }
+                let out_rect = normalize_expr(&out_args[0]);
+                let out_fill = normalize_expr(&out_args[2]);
+                let out_border = normalize_expr(&out_args[3]);
+                if out_rect == surf_rect && out_fill == "Token::NONE" && out_border != "Token::NONE"
+                {
+                    failures.push(format!(
+                        "{rel}: split surface(L{surf_line}) + hollow outlined(L{out_line}) on same rect `{surf_rect}`"
+                    ));
+                }
+            }
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "Single-primitive background anti-regression guard failures:\n{}",
+        failures.join("\n")
+    );
+}

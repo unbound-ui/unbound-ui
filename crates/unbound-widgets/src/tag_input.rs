@@ -508,20 +508,13 @@ pub fn render_tag_input_with_blink(
     } else {
         Token::CONTROL_FILL
     };
-    primitives.push(surface(rect, TAG_RADIUS, fill, desc.z));
-    primitives.push(outlined(
-        rect,
-        TAG_RADIUS,
-        Token::NONE,
-        if control.disabled {
-            Token::CONTROL_DISABLED_BORDER
-        } else {
-            Token::CONTROL_STROKE
-        },
-        1.0,
-        0.0,
-        desc.z,
-    ));
+    // 填充与 1px 四边基描边合并为单个背景图元，复用 `uber.frag` 互斥分环公式消除半透明描边叠亮。
+    let border = if control.disabled {
+        Token::CONTROL_DISABLED_BORDER
+    } else {
+        Token::CONTROL_STROKE
+    };
+    primitives.push(outlined(rect, TAG_RADIUS, fill, border, 1.0, 0.0, desc.z));
 
     // 底边强描边（WinUI `ControlStrongStrokeColorDefault`，与 TextBox 保持一致）。
     let underline_inset = TAG_RADIUS.min(rect.size.x * 0.5);
@@ -828,5 +821,25 @@ mod tests {
         assert_eq!(outcome.committed, ["TypeScript"]);
         assert_eq!(state.tags(), ["TypeScript"]);
         assert!(state.input().text().is_empty());
+    }
+
+    #[test]
+    fn single_primitive_background_carries_fill_and_border_without_inset() {
+        let d = desc();
+        let state = TagInputState::new();
+        let layout = layout_tags(&d, &state, |tag| tag.len() as f32 * 8.0);
+        let out = emit_tag_input(11, &d, &state, ControlState::default(), &layout, &mut []);
+        // 0=bg+border, 1=bottom_stroke, 2=focus_underline, 3=caret。
+        assert_eq!(out.primitives.len(), 4);
+        let bg = &out.primitives[0];
+        assert_eq!(bg.local_pos, [d.rect.origin.x, d.rect.origin.y]);
+        assert_eq!(bg.size, [d.rect.size.x, d.rect.size.y]);
+        assert_eq!(bg.radii(), [TAG_RADIUS; 4]);
+        assert_eq!(bg.fill_token_or_uv, u32::from(Token::CONTROL_FILL.raw()));
+        assert_eq!(
+            bg.border_token_or_tex,
+            u32::from(Token::CONTROL_STROKE.raw())
+        );
+        assert_eq!(bg.border_width(), 1.0);
     }
 }
