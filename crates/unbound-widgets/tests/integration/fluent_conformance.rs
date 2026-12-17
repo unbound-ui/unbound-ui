@@ -503,9 +503,65 @@ fn normalize_expr(expr: &str) -> String {
     expr.chars().filter(|ch| !ch.is_whitespace()).collect()
 }
 
+/// 扫描单文件生产代码中的同矩形「背景填充 + 空心边框」拆分违规（同时覆盖 `outlined` 与直接手写 `instance(..., Token::NONE, ..., SubElement::Border, ...)`）。
+fn find_split_hollow_border_violations(prod: &str) -> Vec<String> {
+    let mut fill_calls: Vec<(&'static str, usize, String)> = Vec::new();
+    for (line, args) in extract_fn_calls(prod, "surface") {
+        if let Some(rect_raw) = args.first() {
+            fill_calls.push(("surface", line, normalize_expr(rect_raw)));
+        }
+    }
+    for (line, args) in extract_fn_calls(prod, "surface_color") {
+        if let Some(rect_raw) = args.first() {
+            fill_calls.push(("surface_color", line, normalize_expr(rect_raw)));
+        }
+    }
+    for (line, args) in extract_fn_calls(prod, "instance") {
+        if args.len() >= 8
+            && normalize_expr(&args[2]) != "Token::NONE"
+            && normalize_expr(&args[3]) == "Token::NONE"
+            && normalize_expr(&args[7]) == "SubElement::Background"
+        {
+            fill_calls.push(("instance(Background)", line, normalize_expr(&args[0])));
+        }
+    }
+
+    let mut hollow_border_calls: Vec<(&'static str, usize, String)> = Vec::new();
+    for (line, args) in extract_fn_calls(prod, "outlined") {
+        if args.len() >= 4
+            && normalize_expr(&args[2]) == "Token::NONE"
+            && normalize_expr(&args[3]) != "Token::NONE"
+        {
+            hollow_border_calls.push(("outlined", line, normalize_expr(&args[0])));
+        }
+    }
+    for (line, args) in extract_fn_calls(prod, "instance") {
+        if args.len() >= 8
+            && normalize_expr(&args[2]) == "Token::NONE"
+            && normalize_expr(&args[3]) != "Token::NONE"
+            && normalize_expr(&args[7]) == "SubElement::Border"
+        {
+            hollow_border_calls.push(("instance(Border)", line, normalize_expr(&args[0])));
+        }
+    }
+
+    let mut violations = Vec::new();
+    for (fill_kind, fill_line, fill_rect) in &fill_calls {
+        for (border_kind, border_line, border_rect) in &hollow_border_calls {
+            if border_rect == fill_rect && border_line.abs_diff(*fill_line) <= 25 {
+                violations.push(format!(
+                    "split {fill_kind}(L{fill_line}) + hollow {border_kind}(L{border_line}) on same rect `{fill_rect}`"
+                ));
+            }
+        }
+    }
+    violations
+}
+
 /// 全仓静态防回退守卫（#2102 / #2104）：
 /// 1. 禁止在 `unbound-widgets/src/` 生产代码中重新引入 `.inflate(-1.0)` 内缩填充反模式（全仓零豁免）；
-/// 2. 禁止单背景控件将同矩形填充与空心边框拆分为 `surface(r, ...)` + `outlined(r, ..., Token::NONE, border, ...)`，
+/// 2. 禁止单背景控件将同矩形填充与空心边框拆分为 `surface`/`surface_color`/`instance(..., SubElement::Background, ...)`
+///    与 `outlined(..., Token::NONE, border, ...)` 或直接手写 `instance(..., Token::NONE, border, ..., SubElement::Border, ...)`，
 ///    对 12 个目标单背景控件（A 组 5 个 + B 组 7 个）严格零豁免，仅显式豁免双区异色填充控件与非单背景装饰框/夹具。
 #[test]
 fn single_background_widgets_forbid_inset_and_split_hollow_border() {
@@ -578,34 +634,15 @@ fn single_background_widgets_forbid_inset_and_split_hollow_border() {
             ));
         }
 
-        // 规则 2：拦截同矩形 `surface(rect, ...)` + 空心 `outlined(rect, ..., Token::NONE, border, ...)`。
+        // 规则 2：拦截同矩形背景填充 + 空心边框拆分（含 `outlined` 与手写 `instance(..., Token::NONE, ..., SubElement::Border, ...)`）。
         if DUAL_ZONE_FILL_EXEMPT.contains(&rel.as_str())
             || NON_SINGLE_BG_DECORATIVE_EXEMPT.contains(&rel.as_str())
         {
             continue;
         }
 
-        let surfaces = extract_fn_calls(&prod, "surface");
-        let outlined_calls = extract_fn_calls(&prod, "outlined");
-        for (surf_line, surf_args) in &surfaces {
-            let Some(surf_rect_raw) = surf_args.first() else {
-                continue;
-            };
-            let surf_rect = normalize_expr(surf_rect_raw);
-            for (out_line, out_args) in &outlined_calls {
-                if *out_line < *surf_line || *out_line - *surf_line > 25 || out_args.len() < 4 {
-                    continue;
-                }
-                let out_rect = normalize_expr(&out_args[0]);
-                let out_fill = normalize_expr(&out_args[2]);
-                let out_border = normalize_expr(&out_args[3]);
-                if out_rect == surf_rect && out_fill == "Token::NONE" && out_border != "Token::NONE"
-                {
-                    failures.push(format!(
-                        "{rel}: split surface(L{surf_line}) + hollow outlined(L{out_line}) on same rect `{surf_rect}`"
-                    ));
-                }
-            }
+        for violation in find_split_hollow_border_violations(&prod) {
+            failures.push(format!("{rel}: {violation}"));
         }
     }
 
@@ -613,5 +650,34 @@ fn single_background_widgets_forbid_inset_and_split_hollow_border() {
         failures.is_empty(),
         "Single-primitive background anti-regression guard failures:\n{}",
         failures.join("\n")
+    );
+}
+
+#[test]
+fn split_hollow_border_guard_catches_direct_instance_border_split() {
+    let sample = r#"
+        out.push(surface(bounds, radius, Token::CONTROL_FILL, z));
+        out.push(instance(
+            bounds,
+            [radius; 4],
+            Token::NONE,
+            Token::CONTROL_STROKE,
+            1.0,
+            0.0,
+            PrimType::RoundedRect,
+            SubElement::Border,
+            z,
+        ));
+    "#;
+    let violations = find_split_hollow_border_violations(sample);
+    assert_eq!(
+        violations.len(),
+        1,
+        "expected direct instance(SubElement::Border) split to be caught: {violations:?}"
+    );
+    assert!(
+        violations[0].contains("hollow instance(Border)"),
+        "unexpected violation message: {}",
+        violations[0]
     );
 }
