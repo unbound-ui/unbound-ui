@@ -1537,12 +1537,12 @@ fn text_render_font_dropdown_and_diagnostic_banner_use_official_overlays() {
     app.rebuild(VIEWPORT);
 
     assert!(
-        app.emitted_widgets
+        app.emitted_widgets()
             .contains(&unbound_widgets::WidgetCatalogId::MenuFlyout),
         "font family dropdown must emit official MenuFlyout"
     );
     assert!(
-        app.emitted_widgets
+        app.emitted_widgets()
             .contains(&unbound_widgets::WidgetCatalogId::InfoBar),
         "expanded fallback diagnostic banner must emit official InfoBar"
     );

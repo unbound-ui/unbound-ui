@@ -5209,7 +5209,7 @@ fn showcase_overlays_use_official_primitives_z_bands_and_ordered_escape() {
     app.rebuild(VIEWPORT);
     use unbound_widgets::WidgetCatalogId;
     assert!(
-        app.emitted_widgets.contains(&WidgetCatalogId::MenuFlyout),
+        app.emitted_widgets().contains(&WidgetCatalogId::MenuFlyout),
         "top-bar language dropdown must emit MenuFlyout"
     );
     let lang_item_node = target::id(Target::Lang(0));
@@ -5230,9 +5230,9 @@ fn showcase_overlays_use_official_primitives_z_bands_and_ordered_escape() {
     app.state.demo.modal_open = true;
     app.state.demo.dropdown_open = true;
     app.rebuild(VIEWPORT);
-    assert!(app.emitted_widgets.contains(&WidgetCatalogId::MenuFlyout));
+    assert!(app.emitted_widgets().contains(&WidgetCatalogId::MenuFlyout));
     assert!(
-        app.emitted_widgets
+        app.emitted_widgets()
             .contains(&WidgetCatalogId::ContentDialog)
     );
 
