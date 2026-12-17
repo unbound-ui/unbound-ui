@@ -32,23 +32,23 @@ ADR-0079 建立了框架级模块化 Win11 设置系统，但在后续演进与�
 ### 3. 八大内置模块、复合模块、侧栏布局与全语种检索
 
 - **默认平铺八大内置模块**：`SettingsRegistry::with_default_modules()` 默认平铺全部 8 大内置模块（`Appearance`、`Background`、`Display`、`Language`、`Motion`、`Network`、`Updates`、`PromptsAndBehavior`），保证中小应用开箱即用。
-- **复合模块（`SettingsModuleKind::Composite`）**：原生支持将多个有序内置模块聚合至单一侧栏入口与同一滚动页内，提供 `registry.module_contains_builtin(&module_id, builtin)` 查询方法；`SettingsActionDecoder::sync_text_inputs` 与内容区吸顶预览判定统一改查包含关系，复合页天然保留吸顶预览与输入框同步能力。
+- **复合模块（`SettingsModuleKind::Composite`）**：原生支持将多个有序内置模块聚合至单一侧栏入口与同一滚动页内，提供 `registry.module_contains_builtin(&module_id, builtin)` 查询方法；`SettingsActionDecoder::sync_text_inputs` 与内容区实时预览卡判定统一改查包含关系，复合页天然保留滚动区首位实时预览卡与输入框同步能力。
 - **侧栏轻量分组与置底固定**：`SettingsModuleDescriptor` 支持可选 `LocalizedText` 轻量分组头与 `placement: SettingsModulePlacement::{Primary, PinnedBottom}`（默认 `Primary`）。
 - **全语种聚合搜索**：`SettingsSearchIndex` 索引全部已注册语种文本与 `keywords`，并自动将复合模块所含全部内置模块的检索条目聚合至该复合模块入口，确保跨语种与复合架构下检索直达无遗漏。
 
 ### 4. 对称结构化扩展插槽与渲染钩子闭环
 
 - **彻底删除旧版兜底钩子**：移除 `SettingsRenderHooks::render_module_extra`，消除双轨扩展面。
-- **对称结构化 `SettingsExtensionSlot<'a>` 与强类型钩子（2026-12-16 经 ADR-0079 Phase 7 升级）**：
-  - 滚动区外固定顶栏拆分为独立钩子 `SettingsRenderHooks::render_top_banner(&mut self, _view: &mut ViewBuilder<'_>)`；
-  - `SettingsExtensionSlot<'a>` 聚焦滚动区内强类型分节位点：`ModuleExtraOptions(BuiltinSettingsModule)`（紧随对应内置模块主选项区后）、`ModuleFooterSections(BuiltinSettingsModule)`（对应内置模块底部）与 `CompositeFooterSections(&'a str)`（复合模块整体末尾）；
+- **对称结构化 `SettingsExtensionSlot<'a>` 与强类型钩子（2026-12-16 经 ADR-0079 Phase 7 升级，2026-12-17 `#2121` 极简冻结头收口）**：
+  - 冻结标题头严格仅保留单行大标题或「返回按钮 + 面包屑」，彻底移除滚动区外固定横幅容器与旧钩子 `SettingsRenderHooks::render_top_banner`；
+  - `SettingsExtensionSlot<'a>` 聚焦滚动区内强类型位点：`PageTopBanner`（滚动区首部，位于 `SoftRestart` 横幅之后、`module_subtitle`/搜索摘要之前，经 `SettingsPage::banner_block` / `alert` / `banner` 受控原语渲染）、`ModuleExtraOptions(BuiltinSettingsModule)`（紧随对应内置模块主选项区后）、`ModuleFooterSections(BuiltinSettingsModule)`（对应内置模块底部）与 `CompositeFooterSections(&'a str)`（复合模块整体末尾）；
   - `render_slot`、`render_custom_module` 与 `render_subpage` 统一接收强类型 `&mut SettingsPage<'_, '_>`。
   复合页按声明顺序渲染各内置模块并依次触发对应选项与底部插槽，最后触发复合底部插槽。
 - **完备渲染钩子闭环（`SettingsRenderHooks`）**：补齐 `render_overlays`（渲染于页面脚手架之外的顶层非裁切模态/弹窗浮层）、`subpage_title`（解析含动态参数的子页本地化面包屑标题）、`render_subpage`（返回 `true` 时接管任意内置、复合或自定义模块的子页渲染，返回 `false` 回退默认渲染）与 `module_badge`（返回 `Option<SettingsBadge>`，支持红点 `Dot` 与数字 `Count(u32)` 徽标）。
 
 ### 5. 侧栏材质、响应式断点、统一搜索浮层与面包屑轻转场
 
-- **可配置外壳材质与持久化命名空间**：`SettingsViewConfig` 支持 `sidebar_surface: SettingsSidebarSurface::{Transparent, NavBg}`（默认 `Transparent`）、可配置滚动持久化命名空间前缀（满足 ADR-0062 且默认兼容既有键）、内置重置按钮显隐开关以及内置响应式断点（宽屏 `260px`、`< 760px` 收窄至 `240px`、`< 900px` 自动折叠为汉堡抽屉）。
+- **可配置外壳材质与持久化命名空间**：`SettingsViewConfig` 支持 `sidebar_surface: SettingsSidebarSurface::{Transparent, NavBg}`（默认 `Transparent`）、可配置滚动持久化命名空间前缀（满足 ADR-0062 且默认兼容既有键）、滚动区页尾动作配置（`SettingsPageFooterActionsConfig`）以及内置响应式断点（宽屏 `260px`、`< 760px` 收窄至 `240px`、`< 900px` 自动折叠为汉堡抽屉）。
 - **标准 `InputDropdown` 搜索浮层与可选全页搜索**：侧栏搜索升级为统一 `InputDropdown` 浮层（支持键盘上下选择、Enter 跳转、Esc 清空、前置模块图标与尾部所属模块副标）；通过 `search_result_mode: SettingsSearchResultMode::{DropdownOnly, DropdownAndFullPage}` 支持在搜索词非空时于右侧展示带命中数徽标的完整全页搜索结果视图。
 - **标准面包屑与单一托管转场**：子页头部升级为标准 `win11_breadcrumb_header`，模块切换与 `subpage_stack` 父子页切换统一通过将路由编码进 `content_transition_host` 的 `active_page_id` 承载自动步进转场；所有新增滚动区显式声明 `ScrollPersistence::Persist(PersistKey)` 或 `ScrollPersistence::Ephemeral`。
 
@@ -84,7 +84,7 @@ ADR-0079 建立了框架级模块化 Win11 设置系统，但在后续演进与�
 
 为根治设置扩展钩子与非设置页（如发布说明、向导与表单页）手拼分节标题导致的贴卡回归，补充以下双向契约：
 
-- **强类型设置扩展边界（`SettingsRenderHooks`）**：`ContentTopBanner` 从 `SettingsExtensionSlot` 拆出为独立方法 `render_top_banner(&mut self, _view: &mut ViewBuilder<'_>)`，使其与滚动区内的 `SettingsPage` 语义解耦；`render_slot`、`render_custom_module` 与 `render_subpage` 一律升级为 `&mut SettingsPage<'_, '_>`（且 `SettingsPage` / `SettingsSection` / `SettingsCardGroup` 移除 `DerefMut<Target = ViewBuilder>`），在编译期确保所有业务扩展分节严格遵循 `32px / 8px / 3px` 节奏。
+- **强类型设置扩展边界（`SettingsRenderHooks`，2026-12-17 `#2121` 收口）**：全面取消滚动区外固定顶栏与 `render_top_banner` 裸 `ViewBuilder` 逃生口，宿主顶部横幅统一经 `SettingsExtensionSlot::PageTopBanner` 渲染于滚动区首部；`render_slot`、`render_custom_module` 与 `render_subpage` 一律接收强类型 `&mut SettingsPage<'_, '_>`（且 `SettingsPage` / `SettingsSection` / `SettingsCardGroup` 保持零 `DerefMut<Target = ViewBuilder>`，通过受控 `banner_block` / `alert` / `banner` 原语承载横幅），在编译期确保冻结头绝对极简且所有业务扩展分节严格遵循 `32px / 8px / 3px` 节奏。
 - **跨场景通用分节原语（`SectionDensity` + `SectionStack` / `ContentSection`）**：对于不属于 Win11 设置卡片流的通用分节视图（发布说明、引导向导、弹窗与属性表单），统一消费 `unbound-theme::SectionDensity` 四档单源契约（`Compact` `12/4/4`、`Balanced` `16/6/4`、`Spacious` `24/8/8`、`Settings` `32/8/3`，编译期 `const` 断言 `section_gap >= 2.0 * header_gap`）与 `ViewBuilder::section_stack(key, density, |stack| ...)`（提供 `section` / `section_untitled` / `section_with_header` / `custom_block`），并统一使用 `font_size::BODY_STRONG`（`14.0px`）+ `weight::SEMIBOLD` 作为分节标题字阶（彻底移除孤儿常量 `font_size::SECTION_TITLE`）。
 - **运行时与静态双重防回归**：无头布局不变量默认启用 `check_section_spacing: true`（校验 `SectionSpacingViolation` 与 `NakedSectionHeaderSticking`），并由零编译门禁 `scripts/check_section_spacing_hygiene.py` 在本地与 CI 双挂守卫。
 

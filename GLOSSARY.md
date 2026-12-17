@@ -1155,7 +1155,7 @@ Layer 0（`unbound-settings-core`）的纯内存、零 UI、零磁盘 I/O 设置
 *避免使用*：将外部浮层开关排除在全局设置搜索与统一重置体系之外
 
 **设置生效级别（`SettingEffectLevel`）**：
-声明设置项修改后的运行时生效语义，包含立即热生效（`HotApply`，默认）与需软重启确认生效（`SoftRestart`）。修改任意 `SoftRestart` 项会自动登记至 `SettingsStore::pending_soft_restart_keys` 并在设置页内容区顶部驱动三态提交栏（待重启 / 已推迟 / 已应用）。
+声明设置项修改后的运行时生效语义，包含立即热生效（`HotApply`，默认）与需软重启确认生效（`SoftRestart`）。修改任意 `SoftRestart` 项会自动登记至 `SettingsStore::pending_soft_restart_keys` 并在设置页滚动区首部驱动三态提交栏（待重启 / 已推迟 / 已应用；随正文自然滚动，冻结标题头严格仅保留单行大标题或返回加面包屑）。
 *避免使用*：靠散落的静态提示文案提醒重启、缺少一键回退或推迟确认机制
 
 **声明式重置注册表（`ResetRegistry`）**：
@@ -1175,11 +1175,11 @@ Layer 2（`unbound-ui::settings::controller`）提供的设置生命周期编排
 *避免使用*：硬编码中英双语字段、在渲染钩子中覆写多语种标题导致搜索脱离索引
 
 **复合设置模块（Composite Settings Module / `SettingsModuleKind::Composite`）**：
-将多个有序内置设置模块聚合至同一侧栏入口与同一滚动页的声明式模块形态，通过 `SettingsRegistry::module_contains_builtin` 自动延续吸顶预览、输入框同步与全语种搜索聚合，并按顺序触发各内置模块插槽及末尾 `CompositeFooterSections`。
+将多个有序内置设置模块聚合至同一侧栏入口与同一滚动页的声明式模块形态，通过 `SettingsRegistry::module_contains_builtin` 自动延续滚动区首位实时预览卡、输入框同步与全语种搜索聚合，并按顺序触发各内置模块插槽及末尾 `CompositeFooterSections`。
 *避免使用*：绕开 `render_settings_view` 散调内置卡片函数拼装自定义页面、仅靠侧栏折叠组拆散单页连续阅读体验
 
 **语义扩展插槽（Semantic Extension Slot / `SettingsExtensionSlot`）**：
-编译期受控的对称结构化扩展位点枚举，覆盖内置模块主选项区后（`ModuleExtraOptions`）、内置模块底部（`ModuleFooterSections`）与复合模块末尾（`CompositeFooterSections`），经强类型 `SettingsRenderHooks::render_slot(&mut self, page: &mut SettingsPage, slot)` 注入；滚动区外顶部横幅由独立钩子 `render_top_banner(&mut self, view: &mut ViewBuilder)` 承载，并与 `render_custom_module`、`render_subpage`（均接收 `&mut SettingsPage`）、`render_overlays`、`subpage_title`、`module_badge` 共同组成完备扩展闭环。
+编译期受控的对称结构化扩展位点枚举，覆盖滚动区首部顶部横幅（`PageTopBanner`，位于 `SoftRestart` 横幅之后、`module_subtitle`/搜索摘要之前，经 `SettingsPage::banner_block` / `alert` / `banner` 受控原语渲染）、内置模块主选项区后（`ModuleExtraOptions`）、内置模块底部（`ModuleFooterSections`）与复合模块末尾（`CompositeFooterSections`），统一经强类型 `SettingsRenderHooks::render_slot(&mut self, page: &mut SettingsPage, slot, store)` 注入，并与 `render_custom_module`、`render_subpage`（均接收 `&mut SettingsPage`）、`render_overlays`、`subpage_title`、`module_badge` 共同组成完备扩展闭环；冻结标题头严格仅保留单行大标题或「返回按钮 + 面包屑」。
 *避免使用*：无位点约束的旧版兜底钩子 `render_module_extra`、侵入框架内部源码追加业务卡片
 
 **全出血设置宿主契约（Full-Bleed Settings Host Contract）**：

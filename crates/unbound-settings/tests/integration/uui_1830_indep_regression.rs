@@ -1,6 +1,6 @@
 //! Spec #1830（#1833 + #1834）独立回归测试：
 //! 1. 设置页（外观、网络）与全页搜索页经真实滚轮交互滚至底部后，末卡完整可见且保留 32px 留白；
-//! 2. `SettingsViewConfig::default().sticky_preview_card == false`、非吸顶复合页（含 `[Display, Background]`
+//! 2. 预览卡始终随滚动区正文滚动，复合页（含 `[Display, Background]`
 //!    次序反转）预览卡唯一且位于首位、`show_preview_card: false` 屏蔽预览、2+ 无预览复合子模块补齐
 //!    59px 跨节节奏、单子模块复合页不注入冗余分节标题、外观/网络卡片严格 3px 间距；
 //! 3. 浅色材质令牌、深色透明云母 `+10..+13` 抬升基线、`ThemeSet::standard()` 浅色零深色残留、
@@ -27,7 +27,6 @@ const ROOT_KEY: u64 = 0x1830_7e57;
 struct SettingsRegressionApp {
     registry: SettingsRegistry,
     active_module: SettingsModuleId,
-    sticky_preview: bool,
     show_preview_card: bool,
     search_query: String,
 }
@@ -66,7 +65,6 @@ impl Application for SettingsRegressionApp {
     }
 
     fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
-        let _ = self.sticky_preview;
         let cfg = SettingsViewConfig::new(Locale::EnUs)
             .with_preview_card(self.show_preview_card)
             .with_search_result_mode(SettingsSearchResultMode::DropdownAndFullPage)
@@ -84,7 +82,6 @@ fn scroll_view_and_settings_pages_bottom_inset_with_live_scroll_to_max() {
         SettingsRegressionApp {
             registry: SettingsRegistry::with_default_modules(),
             active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
-            sticky_preview: false,
             show_preview_card: true,
             search_query: String::new(),
         },
@@ -136,7 +133,6 @@ fn scroll_view_and_settings_pages_bottom_inset_with_live_scroll_to_max() {
         SettingsRegressionApp {
             registry: SettingsRegistry::with_default_modules(),
             active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
-            sticky_preview: false,
             show_preview_card: true,
             search_query: "a".to_owned(),
         },
@@ -207,7 +203,6 @@ fn settings_hero_preview_composite_order_and_show_preview_false_matrix() {
         SettingsRegressionApp {
             registry: reg_rev,
             active_module: rev_id,
-            sticky_preview: false,
             show_preview_card: true,
             search_query: String::new(),
         },
@@ -247,7 +242,6 @@ fn settings_hero_preview_composite_order_and_show_preview_false_matrix() {
         SettingsRegressionApp {
             registry: reg_no_prev,
             active_module: no_prev_id,
-            sticky_preview: false,
             show_preview_card: false,
             search_query: String::new(),
         },
@@ -283,7 +277,6 @@ fn settings_hero_preview_composite_order_and_show_preview_false_matrix() {
         SettingsRegressionApp {
             registry: reg_single,
             active_module: single_id,
-            sticky_preview: false,
             show_preview_card: true,
             search_query: String::new(),
         },

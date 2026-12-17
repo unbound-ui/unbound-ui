@@ -3375,3 +3375,856 @@ fn settings_view_zh_cn_renders_localized_banner_header_and_dialogs() {
     assert!(!rt_modal.semantics().contains_text("Reset all settings?"));
     assert!(!rt_modal.semantics().contains_text("Cancel"));
 }
+
+#[test]
+fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
+    use serde_json::Value;
+    use unbound_app::settings::SettingsPage;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        mix_key,
+    };
+    use unbound_icons::FluentIcon;
+    use unbound_math::Vec2;
+    use unbound_settings_core::{
+        ControlSpec, LocalizedText as CoreLocalizedText, SettingDefinition, SettingEffectLevel,
+        SettingValueType,
+    };
+    use unbound_widgets::{AlertDesc, Severity};
+    use unbound_world::{NodeId, UiWorld};
+
+    const ROOT_KEY: u64 = 0x2124_0001;
+    const HOST_TOP_BANNER_KEY: u64 = 0x2124_b001;
+    const SUBPAGE_BODY_KEY: u64 = 0x2124_50b9;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ExpectedHeaderKind {
+        SingleTitle,
+        BackAndBreadcrumb,
+    }
+
+    fn is_descendant_of(world: &UiWorld, mut node_id: NodeId, ancestor_id: NodeId) -> bool {
+        while let Some(node) = world.get(node_id) {
+            if node_id == ancestor_id {
+                return true;
+            }
+            if node.parent == node_id {
+                break;
+            }
+            node_id = node.parent;
+        }
+        false
+    }
+
+    fn collect_subtree(world: &UiWorld, root: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            out.push(id);
+            for child in world.children(id) {
+                stack.push(child);
+            }
+        }
+        out
+    }
+
+    fn assert_minimal_header_purity(
+        world: &UiWorld,
+        root_key: u64,
+        expected: ExpectedHeaderKind,
+        label: &str,
+    ) {
+        // 1. 严禁存在滚动区外固定横幅容器 0xc017_ba11 / 0xc017_ba12。
+        assert!(
+            world.find_key(mix_key(root_key, 0xc017_ba11)).is_none(),
+            "[{label}] forbidden banner_wrap (0xc017_ba11) must not exist"
+        );
+        assert!(
+            world.find_key(mix_key(root_key, 0xc017_ba12)).is_none(),
+            "[{label}] forbidden banner_wrap inner (0xc017_ba12) must not exist"
+        );
+
+        // 2. 冻结头容器 0xc017_a001 必须存在，且其子树内绝不包含任何迁出元素。
+        let header_wrap = world
+            .find_key(mix_key(root_key, 0xc017_a001))
+            .unwrap_or_else(|| panic!("[{label}] header_wrap (0xc017_a001) must exist"));
+        for (name, forbidden_key) in [
+            ("SoftRestart banner", mix_key(root_key, 0x50f7_2e57)),
+            ("Host PageTopBanner", HOST_TOP_BANNER_KEY),
+            ("module_subtitle", mix_key(root_key, 0xc017_50b1)),
+            ("search_summary", mix_key(root_key, 0x5ea2_c010)),
+            ("page_footer_actions", mix_key(root_key, 0xc017_f007)),
+            ("dirty_badge", super::SETTINGS_PAGE_FOOTER_DIRTY_BADGE_KEY),
+            ("export_btn", super::SETTINGS_PAGE_FOOTER_EXPORT_KEY),
+            ("import_btn", super::SETTINGS_PAGE_FOOTER_IMPORT_KEY),
+            ("reset_page_btn", super::SETTINGS_PAGE_FOOTER_RESET_PAGE_KEY),
+            ("reset_all_btn", super::SETTINGS_PAGE_FOOTER_RESET_ALL_KEY),
+            ("preview_card", mix_key(mix_key(root_key, 0xc017_a003), 0x1)),
+        ] {
+            if let Some(node_id) = world.find_key(forbidden_key) {
+                assert!(
+                    !is_descendant_of(world, node_id, header_wrap),
+                    "[{label}] {name} must never be inside sticky header_wrap"
+                );
+            }
+        }
+
+        // 3. 冻结头内部子树严格纯净：仅含单行大标题或「返回按钮 + 面包屑」。
+        let header_row = world
+            .find_key(mix_key(root_key, 0x4ead_0001))
+            .unwrap_or_else(|| panic!("[{label}] header row (0x4ead_0001) must exist"));
+        assert!(
+            is_descendant_of(world, header_row, header_wrap),
+            "[{label}] header row must sit inside header_wrap"
+        );
+        let row_children: Vec<NodeId> = world.children(header_row).collect();
+        match expected {
+            ExpectedHeaderKind::SingleTitle => {
+                assert_eq!(
+                    row_children.len(),
+                    1,
+                    "[{label}] sticky header row must have exactly 1 title child, got {}",
+                    row_children.len()
+                );
+                let title_id = world
+                    .find_key(mix_key(mix_key(root_key, 0x4ead_0001), 0x1))
+                    .unwrap_or_else(|| panic!("[{label}] single title text node must exist"));
+                assert_eq!(row_children[0], title_id);
+                assert_eq!(
+                    world.children(title_id).count(),
+                    0,
+                    "[{label}] single title node must have zero children"
+                );
+                // 整个 header_wrap 子树节点数恒为 4：header_wrap -> readable_column -> header_row -> title_text。
+                assert_eq!(
+                    collect_subtree(world, header_wrap).len(),
+                    4,
+                    "[{label}] sticky header_wrap subtree must stay strictly minimal (4 nodes)"
+                );
+            }
+            ExpectedHeaderKind::BackAndBreadcrumb => {
+                assert_eq!(
+                    row_children.len(),
+                    1,
+                    "[{label}] subpage sticky header row must wrap Back + Breadcrumb in 1 row"
+                );
+                let inner_row = world
+                    .find_key(mix_key(mix_key(root_key, 0x4ead_0001), 0x3))
+                    .unwrap_or_else(|| panic!("[{label}] subpage inner row must exist"));
+                assert_eq!(row_children[0], inner_row);
+                let inner_children: Vec<NodeId> = world.children(inner_row).collect();
+                assert_eq!(
+                    inner_children.len(),
+                    2,
+                    "[{label}] subpage sticky header must contain only Back button + Breadcrumb header"
+                );
+                let back_id = world
+                    .find_key(encode_action_key(super::KIND_NAV_BACK, 0))
+                    .unwrap_or_else(|| panic!("[{label}] Back button must exist"));
+                let breadcrumb_id = world
+                    .find_key(super::SETTINGS_BREADCRUMB_HEADER_KEY)
+                    .unwrap_or_else(|| panic!("[{label}] Breadcrumb header must exist"));
+                assert_eq!(inner_children[0], back_id);
+                assert_eq!(inner_children[1], breadcrumb_id);
+            }
+        }
+    }
+
+    struct TestHooks {
+        emit_host_banner: bool,
+    }
+
+    impl super::SettingsRenderHooks for TestHooks {
+        fn render_slot(
+            &mut self,
+            page: &mut SettingsPage<'_, '_>,
+            slot: super::SettingsExtensionSlot<'_>,
+            _store: &SettingsStore,
+        ) {
+            if self.emit_host_banner && slot == super::SettingsExtensionSlot::PageTopBanner {
+                page.alert(
+                    HOST_TOP_BANNER_KEY,
+                    AlertDesc::message(
+                        Severity::Info,
+                        "Host Banner",
+                        "Host staged banner inside scroll container",
+                    ),
+                );
+            }
+        }
+
+        fn subpage_title(
+            &self,
+            _module_id: &SettingsModuleId,
+            subpage_id: &str,
+            _locale: Locale,
+        ) -> Option<String> {
+            (subpage_id == "detail").then(|| "Detail Subpage".to_owned())
+        }
+
+        fn render_subpage(
+            &mut self,
+            page: &mut SettingsPage<'_, '_>,
+            _module_id: &SettingsModuleId,
+            subpage_id: &str,
+            _store: &SettingsStore,
+        ) -> bool {
+            if subpage_id != "detail" {
+                return false;
+            }
+            page.section(SUBPAGE_BODY_KEY, "Subpage Details", |sec| {
+                for idx in 0..8u64 {
+                    sec.card(
+                        mix_key(SUBPAGE_BODY_KEY, idx + 1),
+                        unbound_app::settings::SettingsIconSlot::fluent(FluentIcon::Settings),
+                        format!("Subpage item {idx}"),
+                        "Detail description",
+                        |_, _| {},
+                    );
+                }
+            });
+            true
+        }
+    }
+
+    struct MinimalHeaderTestApp {
+        store: SettingsStore,
+        registry: SettingsRegistry,
+        view_state: SettingsViewState,
+        page_footer_actions: super::SettingsPageFooterActionsConfig,
+        emit_host_banner: bool,
+    }
+
+    impl Application for MinimalHeaderTestApp {
+        type State = (SettingsViewState, SettingsRegistry, f32, f32);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (self.view_state.clone(), self.registry.clone(), 0.0, 0.0)
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::ScrollChanged { target, offset, .. } = event {
+                if target == state.0.content_scroll.id {
+                    state.2 = offset.y;
+                } else if target == state.0.search_results_scroll.id {
+                    state.3 = offset.y;
+                }
+                return EventOutcome::new(DirtyFlags::PAINT);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = super::SettingsViewConfig::new(Locale::EnUs)
+                .with_search_result_mode(super::SettingsSearchResultMode::DropdownAndFullPage)
+                .with_page_footer_actions(self.page_footer_actions);
+            let mut vs = state.0.clone();
+            let mut hooks = TestHooks {
+                emit_host_banner: self.emit_host_banner,
+            };
+            super::render_settings_view(
+                ui,
+                ROOT_KEY,
+                &cfg,
+                &self.store,
+                &mut vs,
+                &state.1,
+                &mut hooks,
+            );
+        }
+    }
+
+    fn make_store_with_soft_restart(trigger_pending: bool) -> SettingsStore {
+        let mut s = SettingsStore::new();
+        let mut def = SettingDefinition::new(
+            "engine.render_pipeline",
+            "appearance",
+            SettingValueType::Bool,
+            Value::Bool(false),
+            CoreLocalizedText::new("Render Pipeline"),
+            ControlSpec::Toggle,
+        );
+        def.effect_level = SettingEffectLevel::SoftRestart;
+        s.register_definition(def);
+        s.capture_soft_restart_baseline();
+        if trigger_pending {
+            let mut vs = SettingsViewState::new();
+            apply_event(
+                &mut s,
+                &mut vs,
+                &SettingsEvent::DeclarativeValueChanged {
+                    key: "engine.render_pipeline".to_owned(),
+                    value: Value::Bool(true),
+                },
+            );
+        }
+        s
+    }
+
+    fn drive_wheel_scroll(
+        rt: &mut AppRuntime<MinimalHeaderTestApp>,
+        scroll_key: u64,
+        is_search: bool,
+        label: &str,
+    ) -> f32 {
+        let scroll_id = rt
+            .world()
+            .find_key(scroll_key)
+            .unwrap_or_else(|| panic!("[{label}] scroll container must exist"));
+        let scroll_rect = rt.world().get(scroll_id).unwrap().world_rect;
+        let center = Vec2::new(
+            scroll_rect.origin.x + scroll_rect.size.x * 0.5,
+            scroll_rect.origin.y + scroll_rect.size.y * 0.5,
+        );
+        for _ in 0..4 {
+            let _ = rt.wheel(center, Vec2::new(0.0, -240.0));
+            let _ = rt.frame(1.0 / 60.0);
+        }
+        let offset_y = if is_search {
+            rt.state().3
+        } else {
+            rt.state().2
+        };
+        assert!(
+            offset_y > 20.0,
+            "[{label}] wheel scroll must advance scroll offset > 20px, got {offset_y}"
+        );
+        offset_y
+    }
+
+    let registry = SettingsRegistry::with_default_modules();
+    let header_wrap_key = mix_key(ROOT_KEY, 0xc017_a001);
+    let viewport = Vec2::new(1280.0, 420.0);
+
+    // 1. 默认态：极简单行大标题，默认页尾仅呈现本页重置（无脏态徽章、无导入导出/全局重置），
+    //    预览卡与页尾均位于滚动容器内并随滚动偏移同步位移，冻结头绝对静止。
+    let mut rt_default = AppRuntime::new(
+        MinimalHeaderTestApp {
+            store: SettingsStore::default(),
+            registry: registry.clone(),
+            view_state: SettingsViewState::new(),
+            page_footer_actions: super::SettingsPageFooterActionsConfig::default(),
+            emit_host_banner: false,
+        },
+        viewport,
+    );
+    let _ = rt_default.frame(0.0);
+    assert_minimal_header_purity(
+        rt_default.world(),
+        ROOT_KEY,
+        ExpectedHeaderKind::SingleTitle,
+        "default",
+    );
+    let default_header_rect_before = rt_default.widget_rect(header_wrap_key).unwrap();
+    let default_scroll_key = rt_default.state().0.content_scroll.id;
+    let default_scroll_id = rt_default.world().find_key(default_scroll_key).unwrap();
+    let default_footer_id = rt_default
+        .world()
+        .find_key(mix_key(ROOT_KEY, 0xc017_f007))
+        .expect("[default] page footer actions must exist");
+    let default_preview_id = rt_default
+        .world()
+        .find_key(mix_key(mix_key(ROOT_KEY, 0xc017_a003), 0x1))
+        .expect("[default] preview card must exist");
+    assert!(is_descendant_of(
+        rt_default.world(),
+        default_footer_id,
+        default_scroll_id
+    ));
+    assert!(is_descendant_of(
+        rt_default.world(),
+        default_preview_id,
+        default_scroll_id
+    ));
+    assert!(
+        rt_default
+            .world()
+            .find_key(super::SETTINGS_PAGE_FOOTER_RESET_PAGE_KEY)
+            .is_some()
+    );
+    assert!(
+        rt_default
+            .world()
+            .find_key(super::SETTINGS_PAGE_FOOTER_DIRTY_BADGE_KEY)
+            .is_none()
+    );
+    assert!(
+        rt_default
+            .world()
+            .find_key(super::SETTINGS_PAGE_FOOTER_IMPORT_KEY)
+            .is_none()
+    );
+    assert!(
+        rt_default
+            .world()
+            .find_key(super::SETTINGS_PAGE_FOOTER_EXPORT_KEY)
+            .is_none()
+    );
+    assert!(
+        rt_default
+            .world()
+            .find_key(super::SETTINGS_PAGE_FOOTER_RESET_ALL_KEY)
+            .is_none()
+    );
+    let default_preview_y_before = rt_default
+        .world()
+        .get(default_preview_id)
+        .unwrap()
+        .world_rect
+        .origin
+        .y;
+    let default_footer_y_before = rt_default
+        .world()
+        .get(default_footer_id)
+        .unwrap()
+        .world_rect
+        .origin
+        .y;
+    let default_scroll_offset =
+        drive_wheel_scroll(&mut rt_default, default_scroll_key, false, "default");
+    assert_eq!(
+        rt_default.widget_rect(header_wrap_key).unwrap(),
+        default_header_rect_before,
+        "[default] sticky header_wrap must stay stationary during scroll"
+    );
+    assert_eq!(
+        rt_default.state().2,
+        default_scroll_offset,
+        "[default] preview and footer visual Y must shift synchronously by scroll_offset"
+    );
+    assert!(default_footer_y_before > default_preview_y_before);
+
+    // 2. 脏态（store.is_dirty() == true）：脏态徽章与本页重置均位于滚动容器底部，冻结头零污染。
+    let mut dirty_store = SettingsStore::default();
+    let mut dirty_vs = SettingsViewState::new();
+    apply_event(
+        &mut dirty_store,
+        &mut dirty_vs,
+        &SettingsEvent::ThemeChanged(ThemePreference::Dark),
+    );
+    assert!(dirty_store.is_dirty());
+    let mut rt_dirty = AppRuntime::new(
+        MinimalHeaderTestApp {
+            store: dirty_store,
+            registry: registry.clone(),
+            view_state: dirty_vs,
+            page_footer_actions: super::SettingsPageFooterActionsConfig::default(),
+            emit_host_banner: false,
+        },
+        viewport,
+    );
+    let _ = rt_dirty.frame(0.0);
+    assert_minimal_header_purity(
+        rt_dirty.world(),
+        ROOT_KEY,
+        ExpectedHeaderKind::SingleTitle,
+        "dirty",
+    );
+    let dirty_header_rect_before = rt_dirty.widget_rect(header_wrap_key).unwrap();
+    let dirty_scroll_key = rt_dirty.state().0.content_scroll.id;
+    let dirty_scroll_id = rt_dirty.world().find_key(dirty_scroll_key).unwrap();
+    let dirty_badge_id = rt_dirty
+        .world()
+        .find_key(super::SETTINGS_PAGE_FOOTER_DIRTY_BADGE_KEY)
+        .expect("[dirty] dirty badge must render when store.is_dirty()");
+    assert!(is_descendant_of(
+        rt_dirty.world(),
+        dirty_badge_id,
+        dirty_scroll_id
+    ));
+    let _ = drive_wheel_scroll(&mut rt_dirty, dirty_scroll_key, false, "dirty");
+    assert_eq!(
+        rt_dirty.widget_rect(header_wrap_key).unwrap(),
+        dirty_header_rect_before,
+        "[dirty] sticky header_wrap must stay stationary during scroll"
+    );
+
+    // 3. SoftRestart::Pending 态 + 宿主 PageTopBanner：两者均位于滚动区首部并随滚动偏移同步位移。
+    let mut rt_soft = AppRuntime::new(
+        MinimalHeaderTestApp {
+            store: make_store_with_soft_restart(true),
+            registry: registry.clone(),
+            view_state: SettingsViewState::new(),
+            page_footer_actions: super::SettingsPageFooterActionsConfig::default(),
+            emit_host_banner: true,
+        },
+        viewport,
+    );
+    let _ = rt_soft.frame(0.0);
+    assert_minimal_header_purity(
+        rt_soft.world(),
+        ROOT_KEY,
+        ExpectedHeaderKind::SingleTitle,
+        "soft_restart_pending",
+    );
+    let soft_header_rect_before = rt_soft.widget_rect(header_wrap_key).unwrap();
+    let soft_scroll_key = rt_soft.state().0.content_scroll.id;
+    let soft_scroll_id = rt_soft.world().find_key(soft_scroll_key).unwrap();
+    let soft_banner_id = rt_soft
+        .world()
+        .find_key(mix_key(ROOT_KEY, 0x50f7_2e57))
+        .expect("[soft_restart] SoftRestart banner must render");
+    let host_banner_id = rt_soft
+        .world()
+        .find_key(HOST_TOP_BANNER_KEY)
+        .expect("[soft_restart] host PageTopBanner must render");
+    assert!(is_descendant_of(
+        rt_soft.world(),
+        soft_banner_id,
+        soft_scroll_id
+    ));
+    assert!(is_descendant_of(
+        rt_soft.world(),
+        host_banner_id,
+        soft_scroll_id
+    ));
+    let soft_banner_rect = rt_soft.world().get(soft_banner_id).unwrap().world_rect;
+    let host_banner_rect = rt_soft.world().get(host_banner_id).unwrap().world_rect;
+    assert!(
+        soft_banner_rect.origin.y + soft_banner_rect.size.y <= host_banner_rect.origin.y + 0.5,
+        "[soft_restart] SoftRestart banner must precede host PageTopBanner inside scroll container"
+    );
+    let _ = drive_wheel_scroll(&mut rt_soft, soft_scroll_key, false, "soft_restart_pending");
+    assert_eq!(
+        rt_soft.widget_rect(header_wrap_key).unwrap(),
+        soft_header_rect_before,
+        "[soft_restart] sticky header_wrap must stay stationary during scroll"
+    );
+
+    // 4. 含 module_subtitle 态：描述文字严格位于滚动区首部（在 PageTopBanner 之后、首张卡片之前），冻结头零副标题。
+    let mut rt_sub = AppRuntime::new(
+        MinimalHeaderTestApp {
+            store: SettingsStore::default(),
+            registry: registry.clone(),
+            view_state: SettingsViewState::new(),
+            page_footer_actions: super::SettingsPageFooterActionsConfig::default(),
+            emit_host_banner: true,
+        },
+        viewport,
+    );
+    let _ = rt_sub.frame(0.0);
+    assert_minimal_header_purity(
+        rt_sub.world(),
+        ROOT_KEY,
+        ExpectedHeaderKind::SingleTitle,
+        "module_subtitle",
+    );
+    let sub_scroll_key = rt_sub.state().0.content_scroll.id;
+    let sub_scroll_id = rt_sub.world().find_key(sub_scroll_key).unwrap();
+    let subtitle_id = rt_sub
+        .world()
+        .find_key(mix_key(ROOT_KEY, 0xc017_50b1))
+        .expect("[module_subtitle] subtitle block must render for Appearance module");
+    assert!(is_descendant_of(rt_sub.world(), subtitle_id, sub_scroll_id));
+    let sub_host_banner_rect = rt_sub.widget_rect(HOST_TOP_BANNER_KEY).unwrap();
+    let subtitle_rect = rt_sub.world().get(subtitle_id).unwrap().world_rect;
+    let sub_preview_rect = rt_sub
+        .widget_rect(mix_key(mix_key(ROOT_KEY, 0xc017_a003), 0x1))
+        .expect("[module_subtitle] preview card must render");
+    assert!(
+        sub_host_banner_rect.origin.y + sub_host_banner_rect.size.y <= subtitle_rect.origin.y + 0.5,
+        "[module_subtitle] subtitle must follow host PageTopBanner"
+    );
+    assert!(
+        subtitle_rect.origin.y + subtitle_rect.size.y <= sub_preview_rect.origin.y + 0.5,
+        "[module_subtitle] subtitle must precede first content block"
+    );
+    let sub_header_rect_before = rt_sub.widget_rect(header_wrap_key).unwrap();
+    let _ = drive_wheel_scroll(&mut rt_sub, sub_scroll_key, false, "module_subtitle");
+    assert_eq!(
+        rt_sub.widget_rect(header_wrap_key).unwrap(),
+        sub_header_rect_before
+    );
+
+    // 5. 二级子页态：冻结头仅含「返回按钮 + 面包屑」，零描述文字与操作槽，子页正文位于滚动区内。
+    let mut subpage_vs = SettingsViewState::new();
+    subpage_vs.subpage_stack.push("detail".to_owned());
+    let mut rt_subpage = AppRuntime::new(
+        MinimalHeaderTestApp {
+            store: SettingsStore::default(),
+            registry: registry.clone(),
+            view_state: subpage_vs,
+            page_footer_actions: super::SettingsPageFooterActionsConfig::default(),
+            emit_host_banner: false,
+        },
+        viewport,
+    );
+    let _ = rt_subpage.frame(0.0);
+    assert_minimal_header_purity(
+        rt_subpage.world(),
+        ROOT_KEY,
+        ExpectedHeaderKind::BackAndBreadcrumb,
+        "subpage",
+    );
+    assert!(
+        rt_subpage
+            .world()
+            .find_key(mix_key(ROOT_KEY, 0xc017_50b1))
+            .is_none(),
+        "[subpage] module_subtitle must not render on subpages"
+    );
+    let subpage_scroll_key = rt_subpage.state().0.content_scroll.id;
+    let subpage_scroll_id = rt_subpage.world().find_key(subpage_scroll_key).unwrap();
+    let subpage_body_id = rt_subpage
+        .world()
+        .find_key(SUBPAGE_BODY_KEY)
+        .expect("[subpage] subpage section must render");
+    assert!(is_descendant_of(
+        rt_subpage.world(),
+        subpage_body_id,
+        subpage_scroll_id
+    ));
+    let subpage_header_rect_before = rt_subpage.widget_rect(header_wrap_key).unwrap();
+    let _ = drive_wheel_scroll(&mut rt_subpage, subpage_scroll_key, false, "subpage");
+    assert_eq!(
+        rt_subpage.widget_rect(header_wrap_key).unwrap(),
+        subpage_header_rect_before
+    );
+
+    // 6. 全页搜索态：与顶层模块页共享同一极简冻结大标题容器（零高度跳变），
+    //    SoftRestart / PageTopBanner / 搜索命中摘要均位于搜索滚动容器内部并随滚动同步位移。
+    let mut search_vs = SettingsViewState::new();
+    search_vs.search_query = "a".to_owned();
+    let mut rt_search = AppRuntime::new(
+        MinimalHeaderTestApp {
+            store: make_store_with_soft_restart(true),
+            registry,
+            view_state: search_vs,
+            page_footer_actions: super::SettingsPageFooterActionsConfig::default(),
+            emit_host_banner: true,
+        },
+        viewport,
+    );
+    let _ = rt_search.frame(0.0);
+    assert_minimal_header_purity(
+        rt_search.world(),
+        ROOT_KEY,
+        ExpectedHeaderKind::SingleTitle,
+        "full_page_search",
+    );
+    let search_header_rect_before = rt_search.widget_rect(header_wrap_key).unwrap();
+    assert!(
+        (search_header_rect_before.size.y - default_header_rect_before.size.y).abs() < 0.5,
+        "[full_page_search] sticky header height ({}) must match regular module page ({}) with zero jump",
+        search_header_rect_before.size.y,
+        default_header_rect_before.size.y
+    );
+    let search_scroll_key = rt_search.state().0.search_results_scroll.id;
+    let search_scroll_id = rt_search.world().find_key(search_scroll_key).unwrap();
+    let search_summary_id = rt_search
+        .world()
+        .find_key(mix_key(ROOT_KEY, 0x5ea2_c010))
+        .expect("[full_page_search] hit summary must render");
+    let search_soft_id = rt_search
+        .world()
+        .find_key(mix_key(ROOT_KEY, 0x50f7_2e57))
+        .expect("[full_page_search] SoftRestart banner must render");
+    let search_host_banner_id = rt_search
+        .world()
+        .find_key(HOST_TOP_BANNER_KEY)
+        .expect("[full_page_search] host PageTopBanner must render");
+    assert!(is_descendant_of(
+        rt_search.world(),
+        search_summary_id,
+        search_scroll_id
+    ));
+    assert!(is_descendant_of(
+        rt_search.world(),
+        search_soft_id,
+        search_scroll_id
+    ));
+    assert!(is_descendant_of(
+        rt_search.world(),
+        search_host_banner_id,
+        search_scroll_id
+    ));
+    let _ = drive_wheel_scroll(&mut rt_search, search_scroll_key, true, "full_page_search");
+    assert_eq!(
+        rt_search.widget_rect(header_wrap_key).unwrap(),
+        search_header_rect_before,
+        "[full_page_search] sticky header_wrap must stay stationary during scroll"
+    );
+}
+
+#[test]
+fn reusable_backup_and_reset_section_renders_in_scroll_and_decodes_events() {
+    use unbound_app::settings::SettingsPage;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        mix_key,
+    };
+    use unbound_math::Vec2;
+    use unbound_world::{NodeId, UiWorld};
+
+    const ROOT_KEY: u64 = 0x2124_0002;
+    const BACKUP_SECTION_KEY: u64 = 0x2124_5ec0;
+
+    fn is_descendant_of(world: &UiWorld, mut node_id: NodeId, ancestor_id: NodeId) -> bool {
+        while let Some(node) = world.get(node_id) {
+            if node_id == ancestor_id {
+                return true;
+            }
+            if node.parent == node_id {
+                break;
+            }
+            node_id = node.parent;
+        }
+        false
+    }
+
+    struct BackupSlotHooks;
+    impl super::SettingsRenderHooks for BackupSlotHooks {
+        fn render_slot(
+            &mut self,
+            page: &mut SettingsPage<'_, '_>,
+            slot: super::SettingsExtensionSlot<'_>,
+            store: &SettingsStore,
+        ) {
+            if slot
+                == super::SettingsExtensionSlot::ModuleFooterSections(
+                    BuiltinSettingsModule::Storage,
+                )
+            {
+                let strings = SettingsStrings::for_locale(Locale::EnUs);
+                super::render_settings_backup_and_reset_section(
+                    page,
+                    BACKUP_SECTION_KEY,
+                    store,
+                    &strings,
+                );
+            }
+        }
+    }
+
+    struct BackupSectionApp {
+        store: SettingsStore,
+    }
+    impl Application for BackupSectionApp {
+        type State = (SettingsViewState, SettingsRegistry);
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let mut vs = SettingsViewState::new();
+            vs.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Storage);
+            (vs, SettingsRegistry::with_default_modules())
+        }
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = super::SettingsViewConfig::new(Locale::EnUs)
+                .with_page_footer_actions(super::SettingsPageFooterActionsConfig::hidden());
+            let mut vs = state.0.clone();
+            let mut hooks = BackupSlotHooks;
+            super::render_settings_view(
+                ui,
+                ROOT_KEY,
+                &cfg,
+                &self.store,
+                &mut vs,
+                &state.1,
+                &mut hooks,
+            );
+        }
+    }
+
+    let make_modified_store = || {
+        let mut s = SettingsStore::default();
+        let mut tmp_vs = SettingsViewState::new();
+        apply_event(
+            &mut s,
+            &mut tmp_vs,
+            &SettingsEvent::ThemeChanged(ThemePreference::Dark),
+        );
+        s
+    };
+
+    let mut rt = AppRuntime::new(
+        BackupSectionApp {
+            store: make_modified_store(),
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt.frame(0.0);
+
+    let scroll_id = rt
+        .world()
+        .find_key(rt.state().0.content_scroll.id)
+        .expect("storage content scroll node");
+    let header_wrap_id = rt
+        .world()
+        .find_key(mix_key(ROOT_KEY, 0xc017_a001))
+        .expect("sticky header_wrap");
+
+    for (label, key) in [
+        ("backup section", BACKUP_SECTION_KEY),
+        ("import button", super::SETTINGS_PAGE_FOOTER_IMPORT_KEY),
+        ("export button", super::SETTINGS_PAGE_FOOTER_EXPORT_KEY),
+        (
+            "reset all button",
+            super::SETTINGS_PAGE_FOOTER_RESET_ALL_KEY,
+        ),
+    ] {
+        let id = rt
+            .world()
+            .find_key(key)
+            .unwrap_or_else(|| panic!("{label} must render"));
+        assert!(
+            is_descendant_of(rt.world(), id, scroll_id),
+            "{label} must live inside content scroll container"
+        );
+        assert!(
+            !is_descendant_of(rt.world(), id, header_wrap_id),
+            "{label} must never live inside sticky header_wrap"
+        );
+    }
+
+    let mut store = make_modified_store();
+    let mut vs = SettingsViewState::new();
+    vs.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Storage);
+    let registry = SettingsRegistry::with_default_modules();
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            super::SETTINGS_PAGE_FOOTER_IMPORT_KEY,
+            &store,
+            &mut vs,
+            &registry,
+        ),
+        Some(SettingsEvent::ImportSettingsRequested)
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            super::SETTINGS_PAGE_FOOTER_EXPORT_KEY,
+            &store,
+            &mut vs,
+            &registry,
+        ),
+        Some(SettingsEvent::ExportSettingsRequested)
+    );
+    let reset_all_ev = SettingsActionDecoder::decode(
+        super::SETTINGS_PAGE_FOOTER_RESET_ALL_KEY,
+        &store,
+        &mut vs,
+        &registry,
+    );
+    assert_eq!(reset_all_ev, Some(SettingsEvent::ResetAllRequested));
+    apply_event(&mut store, &mut vs, &reset_all_ev.unwrap());
+    assert_eq!(
+        vs.active_modal.as_deref(),
+        Some(crate::MODAL_ID_CONFIRM_RESET_ALL),
+        "ResetAllRequested from backup/reset card group must open standardized confirmation modal"
+    );
+
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            super::SETTINGS_PAGE_FOOTER_RESET_PAGE_KEY,
+            &store,
+            &mut vs,
+            &registry,
+        ),
+        Some(SettingsEvent::ResetDomainRequested("storage".to_owned()))
+    );
+}
