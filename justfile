@@ -299,6 +299,11 @@ check-showcase-visual-hygiene:
     @python3 scripts/check_showcase_visual_hygiene.py --self-test
     @python3 scripts/check_showcase_visual_hygiene.py
 
+# 校验防误触拖拽守卫防绕过静态门禁（零编译门禁，ADR-0140 / #2069）
+check-drag-guard-hygiene:
+    @python3 scripts/check_drag_guard_hygiene.py --self-test
+    @python3 scripts/check_drag_guard_hygiene.py
+
 # ---------------------------------------------------------------------------
 # Diff-scoped 增量静态检查（仅覆盖相对 origin/main 变动文件与受影响 crate）
 # ---------------------------------------------------------------------------
@@ -328,6 +333,7 @@ gate-check:
     @just check-section-spacing-hygiene
     @just check-settings-i18n-and-layout-hygiene
     @just check-showcase-visual-hygiene
+    @just check-drag-guard-hygiene
     @just check-inventory
 # ---------------------------------------------------------------------------
 # L4 Windows 真机双进程 UIPI 跨权限拖拽自动化验收（ADR-0052）
