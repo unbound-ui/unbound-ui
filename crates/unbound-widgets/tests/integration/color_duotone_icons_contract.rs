@@ -671,7 +671,7 @@ fn navigation_view_and_vertical_tab_strip_high_contrast_and_disabled_contract() 
             &state,
             &mut text_ctx,
         );
-        assert_eq!(out.icons.len(), 6);
+        assert_eq!(out.icons.len(), 5);
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
             .resolve_widget_output(

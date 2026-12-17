@@ -32,36 +32,35 @@ use unbound_widgets::text_input::TextInputEvent;
 use unbound_widgets::{
     ButtonDesc, ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase,
     ChromeCollapseState, ColorGroupEditorPopoverWidget, ContextMenuDismissReason, ContextMenuState,
-    ControlState,
-    CrossSpaceJumpRequest, DragFeedbackHudSpec, EditTrigger, ExternalSpaceTabEntry, FluentIcon,
-    FusedTitleBarLayout, IconDrawCommand, IconRenderOptions, IconSource, InlineEditableTextState,
-    MULTI_SPLIT_GUTTER_SIZE, MenuDesc, NestedFrameMetrics, OpenTabFlyoutEntry, ScrollAxis,
-    ScrollPersistence, SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID,
-    TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TabActionsFlyoutState, TabActionsFlyoutWidget,
-    TabActionsTopAction, TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
-    VERTICAL_STRIP_COLLAPSED_WIDTH, VerticalTabStripHoverState, VerticalTabStripLayout,
-    VerticalTabStripWidget, WORKSPACE_PINNED_TAB_WIDTH,
-    WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim,
-    WorkspaceDockingPreviewMotionState, WorkspaceDockingPreviewSpec, WorkspaceDockingPreviewWidget,
-    WorkspacePaneFrameWidget, WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry,
-    WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget, WorkspaceTabColorGroupTag,
-    WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
+    ControlState, CrossSpaceJumpRequest, DragFeedbackHudSpec, EditTrigger, ExternalSpaceTabEntry,
+    FluentIcon, FusedTitleBarLayout, IconDrawCommand, IconRenderOptions, IconSource,
+    InlineEditableTextState, MULTI_SPLIT_GUTTER_SIZE, MenuDesc, NestedFrameMetrics,
+    OpenTabFlyoutEntry, ScrollAxis, ScrollPersistence, SplitPane, TAB_ACTIONS_SEARCH_HEIGHT,
+    TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TabActionsFlyoutState,
+    TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow, TabFlyoutRowKind, TextCtx,
+    TitleBarDesc, UiWidget, VERTICAL_STRIP_COLLAPSED_WIDTH, VerticalTabStripHoverState,
+    VerticalTabStripLayout, VerticalTabStripWidget, WORKSPACE_PINNED_TAB_WIDTH, WidgetOutput,
+    WindowCaptionButtons, WorkspaceContentOverlayScrim, WorkspaceDockingPreviewMotionState,
+    WorkspaceDockingPreviewSpec, WorkspaceDockingPreviewWidget, WorkspacePaneFrameWidget,
+    WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState,
+    WorkspaceSpacesFlyoutWidget, WorkspaceTabColorGroupTag, WorkspaceTabStripLayout,
+    WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
     collect_recently_closed_entries, compute_fused_title_bar_layout, format_unnamed_nested_title,
     tab_actions_flyout_action_node, tab_actions_flyout_item_node, tab_actions_flyout_overlay_node,
     tab_actions_flyout_scroll_node, tab_actions_flyout_search_node, vertical_tab_pin_toggle_node,
-    vertical_tab_resize_edge_node, vertical_tab_scroll_area_node,
-    workspace_color_group_add_node, workspace_color_group_edit_node,
-    workspace_color_group_editor_close_group_node, workspace_color_group_editor_input_node,
-    workspace_color_group_editor_overlay_node, workspace_color_group_editor_swatch_node,
-    workspace_color_group_editor_ungroup_node, workspace_color_group_header_node,
-    workspace_overflow_item_node, workspace_spaces_flyout_cancel_node,
-    workspace_spaces_flyout_color_node, workspace_spaces_flyout_delete_node,
-    workspace_spaces_flyout_edit_node, workspace_spaces_flyout_icon_node,
-    workspace_spaces_flyout_item_node, workspace_spaces_flyout_name_input_node,
-    workspace_spaces_flyout_new_space_node, workspace_spaces_flyout_new_win_node,
-    workspace_spaces_flyout_overlay_node, workspace_spaces_flyout_save_node,
-    workspace_spaces_flyout_scroll_node, workspace_tab_add_dropdown_node, workspace_tab_add_node,
-    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node,
+    vertical_tab_resize_edge_node, vertical_tab_scroll_area_node, workspace_color_group_add_node,
+    workspace_color_group_edit_node, workspace_color_group_editor_close_group_node,
+    workspace_color_group_editor_input_node, workspace_color_group_editor_overlay_node,
+    workspace_color_group_editor_swatch_node, workspace_color_group_editor_ungroup_node,
+    workspace_color_group_header_node, workspace_overflow_item_node,
+    workspace_spaces_flyout_cancel_node, workspace_spaces_flyout_color_node,
+    workspace_spaces_flyout_delete_node, workspace_spaces_flyout_edit_node,
+    workspace_spaces_flyout_icon_node, workspace_spaces_flyout_item_node,
+    workspace_spaces_flyout_name_input_node, workspace_spaces_flyout_new_space_node,
+    workspace_spaces_flyout_new_win_node, workspace_spaces_flyout_overlay_node,
+    workspace_spaces_flyout_save_node, workspace_spaces_flyout_scroll_node,
+    workspace_tab_add_dropdown_node, workspace_tab_add_node, workspace_tab_card_node,
+    workspace_tab_close_node, workspace_tab_overflow_node,
 };
 use unbound_workspace::{
     BatchCloseScope, BatchRestoreItemPlan, CloseTabOutcome, ClosedEntry, ClosedTabCapturePolicy,
@@ -83,8 +82,7 @@ use crate::shell_context_menu::{
 };
 use crate::workspace_delegate::{
     DelegateCloneProvider, DelegateCloseHook, TabAddMenuContext, TabContentInset,
-    WorkspaceContentRenderContext,
-    WorkspaceDelegate,
+    WorkspaceContentRenderContext, WorkspaceDelegate,
 };
 use crate::workspace_drag::{
     DragCancelReason, TitleBarDragAction, WorkspaceDragCoordinator, WorkspaceDragModifiers,
@@ -2113,7 +2111,9 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                if self.is_tab_strip_action_node(hit_node) && self.pressed_action_node != Some(hit_node) {
+                if self.is_tab_strip_action_node(hit_node)
+                    && self.pressed_action_node != Some(hit_node)
+                {
                     self.pressed_action_node = Some(hit_node);
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
@@ -2617,8 +2617,7 @@ impl WorkspaceWindowShell {
                     let host_actions = delegate.add_tab_menu_items(&menu_ctx);
                     if !host_actions.is_empty() {
                         let items = build_host_menu_items(&host_actions);
-                        let (anchor_rect, placement) =
-                            self.resolve_add_button_anchor(group_id);
+                        let (anchor_rect, placement) = self.resolve_add_button_anchor(group_id);
                         if self
                             .context_menu
                             .open_anchored(
@@ -2663,8 +2662,7 @@ impl WorkspaceWindowShell {
                     let host_actions = delegate.add_dropdown_menu_items(&menu_ctx);
                     if !host_actions.is_empty() {
                         let items = build_host_menu_items(&host_actions);
-                        let (anchor_rect, placement) =
-                            self.resolve_add_dropdown_anchor(group_id);
+                        let (anchor_rect, placement) = self.resolve_add_dropdown_anchor(group_id);
                         if self
                             .context_menu
                             .open_anchored(
@@ -3386,6 +3384,8 @@ impl WorkspaceWindowShell {
                                     true,
                                     true,
                                 );
+                                let v_add_rect = v_layout.add_button_rect;
+                                let v_add_dropdown_rect = v_layout.add_dropdown_button_rect;
                                 self.last_vertical_strip_layout = Some(v_layout);
                                 let flyout_open =
                                     !v_pinned && self.vertical_hover_state.flyout_open;
@@ -3422,8 +3422,8 @@ impl WorkspaceWindowShell {
                                     };
                                     self.record_add_anchors(
                                         v_group.id,
-                                        v_layout.add_button_rect,
-                                        v_layout.add_dropdown_button_rect,
+                                        v_add_rect,
+                                        v_add_dropdown_rect,
                                         placement,
                                     );
                                 }
@@ -3624,6 +3624,8 @@ impl WorkspaceWindowShell {
                                     true,
                                     true,
                                 );
+                                let v_add_rect = v_layout.add_button_rect;
+                                let v_add_dropdown_rect = v_layout.add_dropdown_button_rect;
                                 self.last_vertical_strip_layout = Some(v_layout);
                                 let flyout_open =
                                     !v_pinned && self.vertical_hover_state.flyout_open;
@@ -3660,8 +3662,8 @@ impl WorkspaceWindowShell {
                                     };
                                     self.record_add_anchors(
                                         v_group.id,
-                                        v_layout.add_button_rect,
-                                        v_layout.add_dropdown_button_rect,
+                                        v_add_rect,
+                                        v_add_dropdown_rect,
                                         placement,
                                     );
                                 }
@@ -3845,12 +3847,7 @@ impl WorkspaceWindowShell {
                                 let pill_y = (effective_bar_h - pill_h) * 0.5;
                                 self.emit_window_switcher_pill(
                                     bar,
-                                    Rect::new(
-                                        8.0,
-                                        pill_y,
-                                        WORKSPACE_SWITCHER_PILL_WIDTH,
-                                        pill_h,
-                                    ),
+                                    Rect::new(8.0, pill_y, WORKSPACE_SWITCHER_PILL_WIDTH, pill_h),
                                     blocked,
                                 );
                             }
@@ -3896,7 +3893,8 @@ impl WorkspaceWindowShell {
                     if effective_bar_h > 1.0 {
                         let pill_h = 24.0_f32.min((effective_bar_h - 4.0).max(16.0));
                         let pill_y = (effective_bar_h - pill_h) * 0.5;
-                        let pill_rect = Rect::new(8.0, pill_y, WORKSPACE_SWITCHER_PILL_WIDTH, pill_h);
+                        let pill_rect =
+                            Rect::new(8.0, pill_y, WORKSPACE_SWITCHER_PILL_WIDTH, pill_h);
                         self.last_tab_actions_anchor_rect = Some(pill_rect);
                         if self.config.show_workspace_switcher_pill {
                             self.emit_window_switcher_pill(root_ui, pill_rect, blocked);
@@ -6004,7 +6002,9 @@ impl WorkspaceWindowShell {
                 (can_clone, closable, Some(menu_ctx), host_actions)
             }
             ShellContextMenuTarget::ColorGroupHeader { .. }
-            | ShellContextMenuTarget::TabStrip { .. } => (false, true, None, Vec::new()),
+            | ShellContextMenuTarget::TabStrip { .. }
+            | ShellContextMenuTarget::TabAdd { .. }
+            | ShellContextMenuTarget::TabAddDropdown { .. } => (false, true, None, Vec::new()),
         };
 
         let menu_ctx = ShellMenuContext {
@@ -6711,7 +6711,14 @@ mod tests {
         let host_item = find_menu_item_by_path(&items, &host_path).expect("host menu item");
         let host_item_id = host_item.id.as_ref().expect("host menu item id");
         assert_eq!(
-            resolve_shell_action(host_item_id, target, 0, Vec2::ZERO, Some(tab_menu_ctx), None),
+            resolve_shell_action(
+                host_item_id,
+                target,
+                0,
+                Vec2::ZERO,
+                Some(tab_menu_ctx),
+                None
+            ),
             Some(ShellContextAction::HostExtension {
                 action_id: "host.inspect.dom".to_owned(),
                 ctx: TabContextMenuContext {
@@ -7822,8 +7829,9 @@ mod tests {
         shell.strip_rects.insert(gid, strip_rect);
         let group = shell.workspace().root().find_group(gid).expect("group");
         let items = shell.build_tab_items(group, &delegate);
-        let v_layout =
-            VerticalTabStripLayout::compute(strip_rect, &items, 0.0, true, false, false, true, true);
+        let v_layout = VerticalTabStripLayout::compute(
+            strip_rect, &items, 0.0, true, false, false, true, true,
+        );
         assert!(v_layout.max_scroll_y > 0.0);
         shell.last_vertical_strip_layout = Some(v_layout);
 
@@ -7862,8 +7870,9 @@ mod tests {
         shell.strip_rects.insert(gid, strip_rect);
         let group = shell.workspace().root().find_group(gid).expect("group");
         let items = shell.build_tab_items(group, &delegate);
-        let v_layout =
-            VerticalTabStripLayout::compute(strip_rect, &items, 0.0, true, false, false, true, true);
+        let v_layout = VerticalTabStripLayout::compute(
+            strip_rect, &items, 0.0, true, false, false, true, true,
+        );
         let s0_rect = v_layout.tab_rects[0];
         let s1_rect = v_layout.tab_rects[1];
         shell.last_vertical_strip_layout = Some(v_layout);

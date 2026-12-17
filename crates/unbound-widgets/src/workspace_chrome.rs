@@ -2178,7 +2178,8 @@ impl UiWidget for WorkspaceTabStripWidget {
                 TAB_STRIP_ACTION_DIVIDER_W,
                 div_h,
             );
-            out.primitives.push(emit_tab_strip_divider(div_rect, drop_z, opacity));
+            out.primitives
+                .push(emit_tab_strip_divider(div_rect, drop_z, opacity));
 
             let drop_key = workspace_tab_add_dropdown_node(self.group_key);
             let drop_icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
@@ -4174,7 +4175,9 @@ mod tests {
         assert!((drop_r.size.x - WORKSPACE_ADD_DROPDOWN_WIDTH).abs() < 1e-4);
         assert!(
             (with.tab_strip.occupied_right_x
-                - (without.tab_strip.occupied_right_x + divider_span + WORKSPACE_ADD_DROPDOWN_WIDTH))
+                - (without.tab_strip.occupied_right_x
+                    + divider_span
+                    + WORKSPACE_ADD_DROPDOWN_WIDTH))
                 .abs()
                 < 1e-4
         );
@@ -4225,6 +4228,8 @@ mod tests {
             engine: &mut engine,
             cache: &mut cache,
             atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         // 验证 24 态（idle/hover/pressed × focused × blocked × fused/embedded）下按钮图元数恒定且为 4px 全圆角单色 ChevronDown。
@@ -4236,17 +4241,13 @@ mod tests {
                     (Some(drop_key), None),
                     (Some(drop_key), Some(drop_key)),
                 ] {
-                    let mut widget = WorkspaceTabStripWidget::fused(group_key, items.clone(), 138.0, 99)
-                        .with_add_dropdown(true)
-                        .with_action_pointer_state(hovered, pressed, focused);
+                    let mut widget =
+                        WorkspaceTabStripWidget::fused(group_key, items.clone(), 138.0, 99)
+                            .with_add_dropdown(true)
+                            .with_action_pointer_state(hovered, pressed, focused);
                     widget.interaction_blocked = blocked;
-                    let out = widget.emit_laid_out(
-                        1,
-                        rect,
-                        ControlState::default(),
-                        &(),
-                        &mut text_ctx,
-                    );
+                    let out =
+                        widget.emit_laid_out(1, rect, ControlState::default(), &(), &mut text_ctx);
                     fused_prim_counts.push(out.primitives.len());
                     if !blocked {
                         assert!(
@@ -4256,7 +4257,13 @@ mod tests {
                     }
                     assert!(
                         out.icons.iter().any(|ic| {
-                            matches!(ic.source, IconSource::Fluent(FluentIcon::ChevronDown))
+                            matches!(
+                                ic.source,
+                                IconSource::Fluent {
+                                    icon: FluentIcon::ChevronDown,
+                                    ..
+                                }
+                            )
                         }),
                         "add dropdown must render monochrome FluentIcon::ChevronDown"
                     );

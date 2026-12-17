@@ -654,8 +654,12 @@ impl VerticalTabStripLayout {
             );
             if show_add_dropdown {
                 if collapsed_mode {
-                    let add_rect =
-                        Rect::new(bounds.origin.x + pad_x, btn_y, inner_w, VERTICAL_TAB_ROW_HEIGHT);
+                    let add_rect = Rect::new(
+                        bounds.origin.x + pad_x,
+                        btn_y,
+                        inner_w,
+                        VERTICAL_TAB_ROW_HEIGHT,
+                    );
                     let drop_w = TAB_STRIP_ACTION_BUTTON_WIDTH.min(inner_w);
                     let drop_h = TAB_STRIP_ACTION_BUTTON_HEIGHT;
                     let drop_x = bounds.origin.x + pad_x + (inner_w - drop_w) * 0.5;
@@ -690,8 +694,12 @@ impl VerticalTabStripLayout {
                     }
                 }
             } else {
-                let add_rect =
-                    Rect::new(bounds.origin.x + pad_x, btn_y, inner_w, VERTICAL_TAB_ROW_HEIGHT);
+                let add_rect = Rect::new(
+                    bounds.origin.x + pad_x,
+                    btn_y,
+                    inner_w,
+                    VERTICAL_TAB_ROW_HEIGHT,
+                );
                 (Some(div_rect), Some(add_rect), None)
             }
         } else {
@@ -2439,9 +2447,9 @@ mod tests {
             out.scroll_areas[0].persistence,
             ScrollPersistence::Persist(_)
         ));
-        // 折叠窄条左上角仍渲染 `ChevronDown` 图标钮，绝不空白。
+        // 旧左上角 `ChevronDown` 按钮已移除，默认未启用 `+ | v` 下拉时折叠窄条不得再渲染该图标。
         assert!(
-            out.icons
+            !out.icons
                 .iter()
                 .any(|ic| ic.source == IconSource::fluent(FluentIcon::ChevronDown))
         );
@@ -2664,12 +2672,7 @@ mod tests {
             .expect("Lock icon badge must be emitted");
         assert!((lock_icon.options.opacity - 1.0).abs() < 0.001);
         assert_eq!(lock_icon.options.color, Token::ACCENT);
-        // 展开态顶部双矢量按钮也必须同时发射。
-        assert!(
-            out.icons
-                .iter()
-                .any(|ic| ic.source == IconSource::fluent(FluentIcon::ChevronDown))
-        );
+        // 展开态顶部取消固定矢量按钮必须发射（旧左上角菜单钮已移除）。
         assert!(
             out.icons
                 .iter()
@@ -2752,7 +2755,7 @@ mod tests {
                         let state = ();
                         let mut out = widget.emit_laid_out(300, rect, ctrl, &state, &mut text_ctx);
                         icon_counts.push(out.icons.len());
-                        assert_eq!(out.icons.len(), 6);
+                        assert_eq!(out.icons.len(), 5);
                         assert!(
                             out.icons
                                 .iter()
@@ -2781,7 +2784,7 @@ mod tests {
                 }
             }
         }
-        assert!(icon_counts.iter().all(|&c| c == 6));
+        assert!(icon_counts.iter().all(|&c| c == 5));
         assert!(prim_counts.iter().all(|&c| c == prim_counts[0]));
     }
 
@@ -3054,7 +3057,8 @@ mod tests {
         };
 
         // 常态：不得绘制 Token::HOVER 实心灰底，且 24 态图元数恒定。
-        let mut widget = VerticalTabStripWidget::new(group_key, items.clone()).with_add_dropdown(true);
+        let mut widget =
+            VerticalTabStripWidget::new(group_key, items.clone()).with_add_dropdown(true);
         let idle_out = emit_for_test(&widget, rect);
         assert!(!has_drop_hover_fill(&idle_out));
         assert!(idle_out.sub_hits.iter().any(|h| h.node == drop_key));
@@ -3065,16 +3069,33 @@ mod tests {
         assert!(has_drop_hover_fill(&hover_out));
         assert_eq!(idle_out.primitives.len(), hover_out.primitives.len());
 
-        // 焦点态：必须绘制交互底色。
+        // 按压态：必须绘制按压底色且图元数恒定。
+        let pressed_fill = u32::from(ButtonVariant::Icon.tokens().fill_pressed.raw());
+        let has_drop_pressed_fill = |out: &WidgetOutput| {
+            out.primitives.iter().any(|p| {
+                p.fill_token_or_uv == pressed_fill
+                    && (p.local_pos[0] - drop_r.origin.x).abs() < 0.01
+                    && (p.local_pos[1] - drop_r.origin.y).abs() < 0.01
+                    && (p.size[0] - drop_r.size.x).abs() < 0.01
+                    && (p.size[1] - drop_r.size.y).abs() < 0.01
+            })
+        };
         widget.hovered_action_node = None;
+        widget.pressed_action_node = Some(drop_key);
+        let pressed_out = emit_for_test(&widget, rect);
+        assert!(has_drop_pressed_fill(&pressed_out));
+        assert_eq!(idle_out.primitives.len(), pressed_out.primitives.len());
+
+        // 焦点态：保持透明底色与恒定图元数。
+        widget.pressed_action_node = None;
         widget.focused_action_node = Some(drop_key);
         let focus_out = emit_for_test(&widget, rect);
-        assert!(has_drop_hover_fill(&focus_out));
+        assert!(!has_drop_hover_fill(&focus_out));
         assert_eq!(idle_out.primitives.len(), focus_out.primitives.len());
 
         // 悬停亚克力展开浮层同样在 `+ New Tab` 右侧渲染 `| v` 且绑定统一节点键。
-        let mut flyout_widget = VerticalTabStripWidget::new(group_key, items)
-            .with_add_dropdown(true);
+        let mut flyout_widget =
+            VerticalTabStripWidget::new(group_key, items).with_add_dropdown(true);
         flyout_widget.collapsed = true;
         flyout_widget.is_pinned = false;
         flyout_widget.hover_flyout_open = true;

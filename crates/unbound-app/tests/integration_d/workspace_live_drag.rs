@@ -1437,7 +1437,7 @@ fn workspace_shell_multi_window_host_bridge_emits_commands_and_syncs_workspace()
         .expect("tab 0 hit region")
         .bounds;
     let start = Vec2::new(
-        tab0_rect.origin.x + tab0_rect.width() * 0.5,
+        tab0_rect.origin.x + (tab0_rect.width() * 0.25).clamp(8.0, 20.0),
         tab0_rect.origin.y + tab0_rect.height() * 0.5,
     );
 
@@ -2937,8 +2937,15 @@ fn spec_1970_split_narrow_pane_tab_width_adaptive_fixed_pinned_and_hit_snapshot_
         left_snap.tab_bar_rect.width as f32,
         left_snap.tab_bar_rect.height as f32,
     );
-    let layout_adaptive =
-        WorkspaceTabStripLayout::compute(strip_rect, &make_items(), 0.0, adaptive, true, false, false);
+    let layout_adaptive = WorkspaceTabStripLayout::compute(
+        strip_rect,
+        &make_items(),
+        0.0,
+        adaptive,
+        true,
+        false,
+        false,
+    );
     assert!(layout_adaptive.is_overflowing);
     assert!((layout_adaptive.effective_tab_width - 100.0).abs() < 1e-3);
     assert!((layout_adaptive.tab_rects[0].size.x - 56.0).abs() < 1e-3);
@@ -2981,8 +2988,15 @@ fn spec_1970_split_narrow_pane_tab_width_adaptive_fixed_pinned_and_hit_snapshot_
         title: "UltraNarrow".to_owned(),
         ..WorkspaceTabVisualItem::default()
     }];
-    let layout_clamped =
-        WorkspaceTabStripLayout::compute(ultra_narrow, &single_normal, 0.0, fixed, false, false, false);
+    let layout_clamped = WorkspaceTabStripLayout::compute(
+        ultra_narrow,
+        &single_normal,
+        0.0,
+        fixed,
+        false,
+        false,
+        false,
+    );
     assert!(
         layout_clamped.tab_rects[0].size.x <= ultra_narrow.size.x + 0.5,
         "ultra-narrow viewport must clamp Fixed tab width within available strip width"

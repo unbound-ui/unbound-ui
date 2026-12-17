@@ -683,7 +683,6 @@ fn real_pointer_flow_verifies_chrome_collapse_and_cascading_nested_top_inset() {
     assert!(!rt.app().shell.borrow().is_shell_fused());
 }
 
-
 #[test]
 fn horizontal_add_dropdown_hooks_fallback_and_switcher_pill_toggle() {
     use unbound_app::{TabAddMenuContext, WorkspaceMenuAction};
@@ -825,7 +824,7 @@ fn horizontal_add_dropdown_hooks_fallback_and_switcher_pill_toggle() {
         .expect("fused layout")
         .clone();
     assert!(
-        fused_layout.tab_strip.card_rects[0].origin.x < 24.0,
+        fused_layout.tab_strip.tab_rects[0].origin.x < 24.0,
         "hiding switcher pill must release left reserve in fused title bar"
     );
     let add_rect = fused_layout

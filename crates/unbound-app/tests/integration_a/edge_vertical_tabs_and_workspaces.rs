@@ -16,9 +16,8 @@ use unbound_app::{
 use unbound_input::PointerButton;
 use unbound_math::Vec2;
 use unbound_widgets::{
-    VERTICAL_STRIP_COLLAPSED_WIDTH, VERTICAL_STRIP_DIVIDER_HEIGHT,
-    workspace_color_group_add_node, workspace_color_group_edit_node,
-    workspace_color_group_preset_rgba,
+    VERTICAL_STRIP_COLLAPSED_WIDTH, VERTICAL_STRIP_DIVIDER_HEIGHT, workspace_color_group_add_node,
+    workspace_color_group_edit_node, workspace_color_group_preset_rgba,
 };
 use unbound_workspace::{
     ContentId, OpenSpaceInNewWindowOutcome, SlotId, SplitDirection, TabGroupColor, WindowId,
@@ -875,8 +874,6 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
         );
     }
 }
-
-
 
 #[test]
 fn vertical_expanded_and_48dp_collapsed_add_dropdown_menu_placement_and_ctrl_shift_a() {
