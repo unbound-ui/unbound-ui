@@ -18,7 +18,7 @@ use unbound_theme::Token;
 use crate::modal::{MODAL_ACTION_GAP, MODAL_ACTION_WIDTH, MODAL_LAYER};
 use crate::overlay::{BackdropRequest, OverlayEntry};
 use crate::primitive::{instance, surface};
-use crate::surface_chrome::{SurfaceChrome, SurfaceOverride, SurfaceStyle};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::{ControlState, WidgetOutput};
 
 /// 对话框内容区内边距。对齐 WinUI `ContentDialogPadding = 24`。
@@ -32,7 +32,7 @@ pub const DIALOG_ICON: f32 = 22.0;
 /// 默认圆角半径。对齐 WinUI `OverlayCornerRadius = 8`（ContentDialog 的 CornerRadius）。
 pub const DIALOG_RADIUS: f32 = 8.0;
 /// 对话框海拔阴影模糊半径。对齐 WinUI 3 `DialogElevation`（40px 解析阴影）。
-pub const DIALOG_SHADOW: f32 = 40.0;
+pub const DIALOG_SHADOW: f32 = OverlayElevationTier::Modal.shadow_radius();
 /// 对话框外描边厚度。对齐 WinUI 3 `SurfaceStroke`（1px 微描边）。
 pub const DIALOG_BORDER_WIDTH: f32 = 1.0;
 
@@ -364,7 +364,7 @@ pub fn emit_alert_dialog(
 ) -> AlertDialogOutput {
     let layout = desc.layout();
     let accent = desc.tone.accent();
-    // 遮罩层位于相对深度 `0`（`desc.z`），对话框底板经 `SurfaceChrome(SurfaceRole::Overlay)` 置于相对深度 `1`，
+    // 遮罩层位于相对深度 `0`（`desc.z`），对话框底板经 `SurfaceChrome::dialog`（0 模糊高对比实底）置于相对深度 `1`，
     // 图标/分隔线/按钮置于相对深度 `2`（`desc.z + 2`），字形与图标前景色置于相对深度 `3`（`desc.z + 3`）。
     let mut primitives: Vec<GpuPrimitiveInstance> = vec![
         surface(viewport, 0.0, Token::SCRIM, desc.z),
@@ -490,10 +490,10 @@ pub fn emit_alert_dialog(
     let effective_override = desc.surface_override.or_else(|| {
         (desc.backdrop_blur <= 0.0).then_some(SurfaceOverride::Style(SurfaceStyle::Solid))
     });
-    let chrome = SurfaceChrome::overlay(desc.rect, 1)
+    let chrome = SurfaceChrome::dialog(desc.rect, 1)
         .with_node(node)
         .with_radius(desc.radius)
-        .with_shadow(DIALOG_SHADOW)
+        .with_elevation(OverlayElevationTier::Modal)
         .with_border_width(DIALOG_BORDER_WIDTH)
         .with_override_opt(effective_override);
     let overlay = crate::OverlaySurface::from_widget_output(
@@ -628,14 +628,23 @@ mod tests {
     }
 
     #[test]
-    fn the_backdrop_request_follows_the_blur_setting() {
+    fn alert_dialog_uses_dialog_solid_chrome_with_modal_elevation_and_zero_backdrop() {
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
         let output = emit_alert_dialog(7, viewport, &desc(), &[], ControlState::default());
-        assert!(output.output.overlays[0].surface_chrome.is_some());
+        let chrome = output.output.overlays[0]
+            .surface_chrome
+            .expect("AlertDialog must attach SurfaceChrome::dialog");
+        assert_eq!(chrome.role, crate::SurfaceRole::Dialog);
+        assert_eq!(
+            chrome.elevation_shadow,
+            OverlayElevationTier::Modal.shadow_radius()
+        );
         let mut collector = crate::SceneCollector::new(0);
         collector.push(7, output.output);
-        assert_eq!(collector.backdrops.len(), 1);
-        assert_eq!(collector.backdrops[0].rect, desc().rect);
+        assert!(
+            collector.backdrops.is_empty(),
+            "AlertDialog uses SurfaceChrome::dialog (0-blur opaque solid)"
+        );
 
         let sharp = AlertDialogDesc {
             backdrop_blur: 0.0,

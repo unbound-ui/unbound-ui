@@ -29,7 +29,8 @@ use crate::primitive::surface;
 use crate::selectable_text::{SelectableTextLine, approx_char_advance};
 use crate::shell::{WidgetIcon, push_widget_icon_command_with_opacity};
 use crate::{
-    ControlState, OverlaySurface, PointerPhase, SurfaceChrome, SurfaceOverride, WidgetOutput,
+    ControlState, OverlayElevationTier, OverlaySurface, PointerPhase, SurfaceChrome,
+    SurfaceOverride, WidgetOutput,
 };
 
 use accesskit::{Live, Role};
@@ -80,7 +81,6 @@ pub const TOAST_SCROLLBAR_WIDTH: f32 = 3.0;
 /// 单次滚轮刻度在展开态正文上的滚动步长（逻辑像素，固定 3 行）。
 pub const TOAST_WHEEL_STEP: f32 = TOAST_BODY_LINE_HEIGHT * 3.0;
 
-const TOAST_SHADOW: f32 = 18.0;
 const TOAST_PAD_X: f32 = 16.0;
 const TOAST_PAD_Y: f32 = 12.0;
 const TOAST_ICON_GAP: f32 = 10.0;
@@ -1541,7 +1541,7 @@ pub fn render_toast_with_button_glyphs(
             SurfaceChrome::overlay(rect, 0)
                 .with_node(node)
                 .with_radius(TOAST_RADIUS)
-                .with_shadow(TOAST_SHADOW)
+                .with_elevation(OverlayElevationTier::Menu)
                 .with_opacity(effective_opacity)
                 .with_override_opt(entry.surface_override),
         );

@@ -37,6 +37,9 @@ const BODY_FONT_SIZE: f32 = 13.0;
 const POPUP_SHADOW: f32 = 0.0;
 
 /// 非锚定浮层表面描述符（历史展台组件，已弃用；新代码请使用 `Flyout` / `Popover` / `OverlaySurface`）。
+#[deprecated(
+    note = "Legacy showcase control; prefer Flyout, Popover, or OverlaySurface with SurfaceChrome::overlay instead."
+)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct PopupDesc {
     /// 浮层外框矩形。
@@ -49,6 +52,7 @@ pub struct PopupDesc {
     pub z: f32,
 }
 
+#[expect(deprecated)]
 impl PopupDesc {
     /// 创建非锚定浮层表面描述符（已弃用，请改用 `Flyout` / `Popover` / `OverlaySurface`）。
     #[deprecated(
@@ -75,6 +79,9 @@ impl PopupDesc {
     }
 
     /// 构造标准对等展示示例（`"Popup Surface"` / `"Unanchored overlay"`，仅供历史展台兼容）。
+    #[deprecated(
+        note = "Legacy showcase control; prefer Flyout, Popover, or OverlaySurface with SurfaceChrome::overlay instead."
+    )]
     #[must_use]
     pub fn default_parity(rect: Rect) -> Self {
         Self {
@@ -92,12 +99,20 @@ fn z_to_u16(z: f32) -> u16 {
 }
 
 /// 发射非锚定浮层表面图元（历史展台组件，已弃用；新代码请使用 `Flyout` / `Popover` / `OverlaySurface`）。
+#[deprecated(
+    note = "Legacy showcase control; prefer Flyout, Popover, or OverlaySurface with SurfaceChrome::overlay instead."
+)]
+#[expect(deprecated)]
 #[must_use]
 pub fn emit_popup(node: u64, desc: &PopupDesc, state: ControlState) -> WidgetOutput {
     emit_popup_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
 /// 发射非锚定浮层表面图元，并通过外部字形塑形回调绘制标题与正文文本（历史展台组件，已弃用；新代码请使用 `Flyout` / `Popover` / `OverlaySurface`）。
+#[deprecated(
+    note = "Legacy showcase control; prefer Flyout, Popover, or OverlaySurface with SurfaceChrome::overlay instead."
+)]
+#[expect(deprecated)]
 #[must_use]
 pub fn emit_popup_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -225,6 +240,7 @@ pub fn emit_popup_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
 }
 
 #[cfg(test)]
+#[expect(deprecated)]
 mod tests {
     use unbound_math::Rect;
     use unbound_theme::Token;

@@ -19,14 +19,15 @@ use unbound_icons::FluentIcon;
 use unbound_input::{DefaultActionPolicy, EscapePolicy, FocusCause};
 use unbound_math::{Rect, Vec2};
 use unbound_text::TextStyle;
-use unbound_theme::Token;
+use unbound_theme::{OverlayElevationTier, Token};
+use unbound_widgets::SurfaceRole;
 use unbound_widgets::alert_dialog::{
-    DIALOG_BORDER_WIDTH, DIALOG_ICON, DIALOG_PADDING, DIALOG_RADIUS, DIALOG_SHADOW,
-    alert_cancel_node, alert_confirm_node,
+    DIALOG_BORDER_WIDTH, DIALOG_ICON, DIALOG_PADDING, DIALOG_RADIUS, alert_cancel_node,
+    alert_confirm_node,
 };
 use unbound_widgets::button::{ButtonDesc, ButtonTokens, ButtonVariant};
 use unbound_widgets::checkbox::{CheckState, CheckboxDesc};
-use unbound_widgets::modal::{MODAL_ACTION_GAP, MODAL_BORDER_WIDTH, MODAL_RADIUS, MODAL_SHADOW};
+use unbound_widgets::modal::{MODAL_ACTION_GAP, MODAL_BORDER_WIDTH, MODAL_RADIUS};
 use unbound_widgets::overlay::{OverlayEntry, OverlayPaddingPreset};
 use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
 use unbound_widgets::shell::IconButtonDesc;
@@ -447,6 +448,27 @@ fn destructive_button_tokens() -> ButtonTokens {
     }
 }
 
+/// 单浮层单 `Primary` 主 CTA 运行时解析器：仅保留首个 `Primary`，第 2 个起自动降级为 `Secondary` 并输出 debug 诊断日志。
+fn resolve_single_primary_variant(
+    overlay_key: u64,
+    action_key: u64,
+    requested: ButtonVariant,
+    primary_seen: &mut bool,
+) -> ButtonVariant {
+    if matches!(requested, ButtonVariant::Primary) {
+        if *primary_seen {
+            tracing::debug!(
+                overlay_key,
+                action_key,
+                "demoted extra Primary CTA to Secondary to enforce single-primary-CTA contract"
+            );
+            return ButtonVariant::Secondary;
+        }
+        *primary_seen = true;
+    }
+    requested
+}
+
 // ============================================================================
 // 标准确认弹窗（StandardAlertDialog）
 // ============================================================================
@@ -508,6 +530,8 @@ pub struct AlertDialogAction {
     pub label: String,
     /// 是否禁用该按钮。
     pub disabled: bool,
+    /// 可选显式按钮语义变体（`None` 时按槽位默认：`cancel`/`secondary` 为 `Secondary`，`confirm` 为 `Primary`）。
+    pub variant: Option<ButtonVariant>,
 }
 
 impl AlertDialogAction {
@@ -518,6 +542,7 @@ impl AlertDialogAction {
             key,
             label: label.into(),
             disabled: false,
+            variant: None,
         }
     }
 
@@ -525,6 +550,13 @@ impl AlertDialogAction {
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// 显式设置按钮语义变体（同一弹窗内第 2 个起 `Primary` 将在运行时自动降级为 `Secondary`）。
+    #[must_use]
+    pub const fn variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = Some(variant);
         self
     }
 }
@@ -1158,10 +1190,117 @@ pub enum ModalPlacement {
     Anchored(Rect),
 }
 
+/// 标准模态框底部沉降操作托盘中的单个结构化操作按钮（方案 A · WinUI 3 双区模态标准）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModalAction {
+    /// 按钮控件键（在 `reduce` 中通过 `AppEvent::Click { node, .. }` 识别）。
+    pub key: u64,
+    /// 按钮标签文本。
+    pub label: String,
+    /// 按钮语义变体（默认 [`ButtonVariant::Secondary`]；单个模态框内第 2 个起 `Primary` 自动降级为 `Secondary`）。
+    pub variant: ButtonVariant,
+    /// 是否禁用该按钮。
+    pub disabled: bool,
+    /// 是否为高危破坏性操作（`true` 且最终生效为 `Primary` 时应用错误红语义令牌）。
+    pub destructive: bool,
+}
+
+impl ModalAction {
+    /// 创建默认次级（[`ButtonVariant::Secondary`]）操作按钮。
+    #[must_use]
+    pub fn new(key: u64, label: impl Into<String>) -> Self {
+        Self {
+            key,
+            label: label.into(),
+            variant: ButtonVariant::Secondary,
+            disabled: false,
+            destructive: false,
+        }
+    }
+
+    /// 创建主确认（[`ButtonVariant::Primary`]）操作按钮。
+    #[must_use]
+    pub fn primary(key: u64, label: impl Into<String>) -> Self {
+        Self::new(key, label).variant(ButtonVariant::Primary)
+    }
+
+    /// 创建次级（[`ButtonVariant::Secondary`]）操作按钮。
+    #[must_use]
+    pub fn secondary(key: u64, label: impl Into<String>) -> Self {
+        Self::new(key, label).variant(ButtonVariant::Secondary)
+    }
+
+    /// 创建低强调（[`ButtonVariant::Subtle`]）操作按钮。
+    #[must_use]
+    pub fn subtle(key: u64, label: impl Into<String>) -> Self {
+        Self::new(key, label).variant(ButtonVariant::Subtle)
+    }
+
+    /// 创建高危破坏性主确认操作按钮。
+    #[must_use]
+    pub fn destructive(key: u64, label: impl Into<String>) -> Self {
+        Self::primary(key, label).with_destructive(true)
+    }
+
+    /// 设置按钮语义变体。
+    #[must_use]
+    pub const fn variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    /// 设置按钮禁用状态。
+    #[must_use]
+    pub const fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// 设置是否为高危破坏性操作。
+    #[must_use]
+    pub const fn with_destructive(mut self, destructive: bool) -> Self {
+        self.destructive = destructive;
+        self
+    }
+}
+
+/// 标准模态框自定义底部操作托盘闭包类型别名。
+type ModalFooterBuilder<'f> = Box<dyn for<'v> FnOnce(&mut ViewBuilder<'v>) + 'f>;
+
+/// 携带自定义底部操作托盘闭包的 [`StandardModal`] 包装类型（由 [`StandardModal::footer`] 构造）。
+pub struct StandardModalWithFooter<'f> {
+    modal: StandardModal,
+    footer: ModalFooterBuilder<'f>,
+}
+
+/// [`ViewBuilder::modal`] 接受的统一模态配置规格（支持直接传入 [`StandardModal`] 或 [`StandardModalWithFooter`]）。
+pub struct StandardModalSpec<'f> {
+    modal: StandardModal,
+    footer: Option<ModalFooterBuilder<'f>>,
+}
+
+impl From<StandardModal> for StandardModalSpec<'_> {
+    fn from(modal: StandardModal) -> Self {
+        Self {
+            modal,
+            footer: None,
+        }
+    }
+}
+
+impl<'f> From<StandardModalWithFooter<'f>> for StandardModalSpec<'f> {
+    fn from(value: StandardModalWithFooter<'f>) -> Self {
+        Self {
+            modal: value.modal,
+            footer: Some(value.footer),
+        }
+    }
+}
+
 /// 声明式标准通用模态框配置（基于 [`ModalDesc`] 与 [`ModalSizePreset`]）。
 ///
 /// 统一封装全屏遮罩、视口定位与安全区钳制（`vp - 32px`）、可选标题栏与关闭按钮、
-/// 内容区闭包以及 `Esc` / 遮罩点击控制，作为 [`ViewBuilder::modal_scrim`] 的标准升级替代品。
+/// 内容区闭包、双区沉降底部操作托盘以及 `Esc` / 遮罩点击控制，作为 [`ViewBuilder::modal_scrim`] 的标准升级替代品。
 #[derive(Clone, Debug, PartialEq)]
 pub struct StandardModal {
     /// 模态框根浮层键（接入 `OverlayManager` 退栈与 `AppEvent::OverlayDismissed`）。
@@ -1212,6 +1351,10 @@ pub struct StandardModal {
     pub resizable: Option<ResizableSpec>,
     /// 是否处于外部显式拖拽或缩放过渡态（`true` 时触发 ADR-0106 `Translucent` 材质降级）。
     pub is_dragging_or_resizing: bool,
+    /// 可选结构化底部操作托盘按钮列表（非空时自动渲染顶部 `1px Token::DIVIDER` + `Token::SURFACE_SUNKEN` 沉降托盘）。
+    pub actions: Vec<ModalAction>,
+    /// 卡片表面语义角色（普通模态框默认 [`SurfaceRole::Dialog`] 0 模糊实底；左右抽屉为 [`SurfaceRole::Panel`] 亚克力透底）。
+    pub surface_role: SurfaceRole,
 }
 
 /// 本帧在 [`ViewBuilder::modal`] 中声明的可缩放标准模态框元数据（供 `AppRuntime` 指针拖拽与双击复位接线）。
@@ -1258,16 +1401,17 @@ impl StandardModal {
             escape_policy: None,
             resizable: None,
             is_dragging_or_resizing: false,
+            actions: Vec::new(),
+            surface_role: SurfaceRole::Dialog,
         }
     }
 
     /// 从底层 [`ModalDesc`] 桥接构造标准通用模态框。
     #[must_use]
     pub fn from_desc(key: u64, desc: &ModalDesc) -> Self {
-        let mut out = Self::new(key, ModalSizePreset::Md)
-            .close_button(desc.close_button)
-            .radius(desc.radius)
-            .backdrop_blur(desc.backdrop_blur);
+        let mut out = Self::new(key, ModalSizePreset::Md).close_button(desc.close_button);
+        out.radius = desc.radius;
+        out.backdrop_blur = desc.backdrop_blur;
         out.title_bar_height = desc.title_bar_height;
         if !desc.label.is_empty() {
             out.label = desc.label.clone();
@@ -1385,6 +1529,9 @@ impl StandardModal {
     }
 
     /// 设置内容区内边距（逻辑像素，同时清除三档语义内边距预设）。
+    #[deprecated(
+        note = "Use `StandardModal::content_padding_preset(OverlayPaddingPreset)` instead of raw pixel padding."
+    )]
     #[must_use]
     pub fn content_padding(mut self, padding: f32) -> Self {
         self.content_padding = padding;
@@ -1416,6 +1563,9 @@ impl StandardModal {
     }
 
     /// 设置卡片圆角半径。
+    #[deprecated(
+        note = "Modal corner radius is fixed to the 8dp Fluent 2 standard; custom radius overrides will be removed in a future release."
+    )]
     #[must_use]
     pub fn radius(mut self, radius: f32) -> Self {
         self.radius = radius;
@@ -1423,10 +1573,45 @@ impl StandardModal {
     }
 
     /// 设置背景模糊半径。
+    #[deprecated(
+        note = "Modal and drawer backdrop blur is managed by `SurfaceChrome` and `SurfaceRole`; raw blur overrides will be removed in a future release."
+    )]
     #[must_use]
     pub fn backdrop_blur(mut self, blur: f32) -> Self {
         self.backdrop_blur = blur;
         self
+    }
+
+    /// 设置结构化底部操作托盘按钮列表（首选入口）。
+    ///
+    /// 非空时将在正文下方固定渲染顶部 `1px Token::DIVIDER` 分割线与 `Token::SURFACE_SUNKEN`
+    /// 沉降底色托盘，并自动保证单个模态框内最多仅保留 1 个 `Primary` 主 CTA。
+    #[must_use]
+    pub fn actions(mut self, actions: impl Into<Vec<ModalAction>>) -> Self {
+        self.actions = actions.into();
+        self
+    }
+
+    /// 追加单个结构化底部操作按钮。
+    #[must_use]
+    pub fn action(mut self, action: ModalAction) -> Self {
+        self.actions.push(action);
+        self
+    }
+
+    /// 附加自定义底部操作托盘闭包（作为 `.actions(...)` 的结构化兜底入口）。
+    ///
+    /// 托盘同样固定带有顶部 `1px Token::DIVIDER` 分割线与 `Token::SURFACE_SUNKEN` 沉降底色；
+    /// 若同时配置了 `.actions(...)`，自定义内容将位于托盘左侧、结构化按钮位于右侧。
+    #[must_use]
+    pub fn footer<'f>(
+        self,
+        build_footer: impl for<'v> FnOnce(&mut ViewBuilder<'v>) + 'f,
+    ) -> StandardModalWithFooter<'f> {
+        StandardModalWithFooter {
+            modal: self,
+            footer: Box::new(build_footer),
+        }
     }
 
     /// 设置模态焦点陷阱内的可聚焦控件键列表。
@@ -1487,7 +1672,7 @@ impl StandardModal {
         width: f32,
         placement: ModalPlacement,
     ) -> Self {
-        Self::new(scrim_key, ModalSizePreset::Sm)
+        let mut cfg = Self::new(scrim_key, ModalSizePreset::Sm)
             .scrim_key(scrim_key)
             .card_key(drawer_key)
             .with_width(width)
@@ -1497,7 +1682,9 @@ impl StandardModal {
             .escape_policy(EscapePolicy::Dismiss)
             .default_action(DefaultActionPolicy::None)
             .content_padding_preset(OverlayPaddingPreset::Comfortable)
-            .label("Drawer")
+            .label("Drawer");
+        cfg.surface_role = SurfaceRole::Panel;
+        cfg
     }
 
     /// 快捷设为锚定到指定视口矩形定位（自动防越界钳制）。
@@ -1911,7 +2098,12 @@ impl<'a> ViewBuilder<'a> {
             .unwrap_or_else(|| self.world.root())
     }
 
-    /// 在模态遮罩层内为已创建的模态卡片容器插入统一的 `SurfaceChrome::dialog` 底板（`card_z = overlay.z_base + 10`）。
+    /// 在模态遮罩层内为已创建的模态卡片或抽屉容器插入统一的 [`unbound_widgets::SurfaceChrome`] 底板
+    /// （`card_z = overlay.z_base + 10`）。
+    ///
+    /// - 模态对话框与确认弹窗使用 [`SurfaceRole::Dialog`]（0 模糊高对比实底）；
+    /// - 左右停靠抽屉使用 [`SurfaceRole::Panel`]（亚克力透底）；
+    /// - 阴影统一归口至 [`OverlayElevationTier::Modal`]（`40.0dp`）。
     ///
     /// 确保 `scrim_z (z_base) < card_surface_z (z_base + 10) < card_hit_z (z_base + 11) < child_z`。
     #[expect(clippy::too_many_arguments)]
@@ -1920,20 +2112,34 @@ impl<'a> ViewBuilder<'a> {
         surface_insert_idx: usize,
         card_node: NodeId,
         effective_card_key: u64,
+        role: SurfaceRole,
         radius: f32,
-        shadow: f32,
+        elevation: OverlayElevationTier,
         border_width: f32,
         surface_override: Option<unbound_widgets::SurfaceOverride>,
     ) -> u16 {
         let card_z = self.z_base.saturating_add(10);
-        let chrome = unbound_widgets::SurfaceChrome::dialog(Rect::ZERO, card_z)
+        let chrome = unbound_widgets::SurfaceChrome::new(role, Rect::ZERO, card_z)
             .with_node(effective_card_key)
             .with_radius(radius)
-            .with_shadow(shadow)
+            .with_elevation(elevation)
             .with_border_width(border_width)
             .with_override_opt(surface_override);
+        // 若容器自身在 `surface_insert_idx` 处前置推入了同键 `InteractiveHit`，
+        // 将 `SurfaceChrome` 紧跟其后（仍位于 `ClipScopeBegin` 与子控件之前）插入，
+        // 避免零图元的 `InteractiveHit` 覆写 `node_spans[effective_card_key]` 为空区间。
+        let mut insert_at = surface_insert_idx.min(self.pending.len());
+        while insert_at < self.pending.len()
+            && self.pending[insert_at].key == effective_card_key
+            && matches!(
+                self.pending[insert_at].spec,
+                crate::WidgetSpec::InteractiveHit { .. }
+            )
+        {
+            insert_at += 1;
+        }
         self.pending.insert(
-            surface_insert_idx,
+            insert_at,
             crate::PendingWidget {
                 key: effective_card_key,
                 node: card_node,
@@ -2093,10 +2299,10 @@ impl<'a> ViewBuilder<'a> {
                 .column()
                 .width(Dim::px(card_bounds.width()))
                 .height(Dim::AUTO)
-                .padding(Edges::all(DIALOG_PADDING))
-                .gap(14.0)
+                .padding(Edges::ZERO)
+                .gap(0.0)
                 .radius(DIALOG_RADIUS)
-                .flags(NodeFlags::CLIP)
+                .flags(NodeFlags::CLIP | NodeFlags::INTERACTIVE)
                 .stop_pointer_bubble()
                 .cursor_icon(NodeCursorIcon::Default);
             card_desc.min_height = Dim::px(140.0_f32.min(card_bounds.height()));
@@ -2105,72 +2311,84 @@ impl<'a> ViewBuilder<'a> {
             let effective_card_key = overlay.scoped_key(card_key);
 
             let card_node = overlay.container(card_key, card_desc, |card| {
-                // 头部：可选严重级别图标 + 自动折行标题。
-                let mut header_desc = RawNodeDesc::container()
-                    .row()
+                // 上半区：标题、正文与可选勾选槽位（保留标准 DIALOG_PADDING 内边距）。
+                let mut content_desc = RawNodeDesc::container()
+                    .column()
                     .width(Dim::percent(100.0))
-                    .align(Align::Center)
-                    .gap(12.0);
-                header_desc.flex_shrink = 0.0;
-                card.container(mix_key(dialog.key, 1), header_desc, |hdr| {
-                    if dialog.show_severity_badge {
-                        hdr.add(
-                            mix_key(dialog.key, 2),
-                            AlertSeverityBadge {
-                                severity: dialog.severity,
-                                size: DIALOG_ICON,
-                                z: 706,
-                            },
-                        );
-                    }
-                    hdr.col_grow(mix_key(dialog.key, 3), 0.0, |title_col| {
-                        title_col.text_wrapped(
-                            mix_key(dialog.key, 4),
-                            dialog.title.as_str(),
-                            17.0,
-                            600,
-                        );
+                    .padding(Edges::all(DIALOG_PADDING))
+                    .gap(14.0)
+                    .flags(NodeFlags::CLIP);
+                content_desc.flex_shrink = 1.0;
+                content_desc.min_height = Dim::px(0.0);
+                card.container(mix_key(dialog.key, 9), content_desc, |content| {
+                    // 头部：可选严重级别图标 + 自动折行标题。
+                    let mut header_desc = RawNodeDesc::container()
+                        .row()
+                        .width(Dim::percent(100.0))
+                        .align(Align::Center)
+                        .gap(12.0);
+                    header_desc.flex_shrink = 0.0;
+                    content.container(mix_key(dialog.key, 1), header_desc, |hdr| {
+                        if dialog.show_severity_badge {
+                            hdr.add(
+                                mix_key(dialog.key, 2),
+                                AlertSeverityBadge {
+                                    severity: dialog.severity,
+                                    size: DIALOG_ICON,
+                                    z: 706,
+                                },
+                            );
+                        }
+                        hdr.col_grow(mix_key(dialog.key, 3), 0.0, |title_col| {
+                            title_col.text_wrapped(
+                                mix_key(dialog.key, 4),
+                                dialog.title.as_str(),
+                                17.0,
+                                600,
+                            );
+                        });
                     });
-                });
 
-                // 正文：自动折行 + 按需垂直滚动（遵循 ADR-0062 显式声明瞬态滚动策略）。
-                let body_scroll_desc = RawNodeDesc::container().column().width(Dim::percent(100.0));
-                card.adaptive_scroll_view_with(
-                    mix_key(dialog.key, 5),
-                    body_scroll_desc,
-                    unbound_widgets::ScrollPersistence::Ephemeral,
-                    |body| {
-                        body.text_wrapped_muted(
-                            mix_key(dialog.key, 6),
-                            dialog.message.as_str(),
-                            14.0,
-                        );
-                    },
-                );
-
-                // 可选底部勾选槽位（受 `NeverSuppress` 安全护栏保护）。
-                if let Some(cb) = dialog.effective_checkbox() {
-                    let cb_desc = CheckboxDesc::new(Rect::ZERO, cb.label.as_str()).with_state(
-                        if cb.checked {
-                            CheckState::Checked
-                        } else {
-                            CheckState::Unchecked
+                    // 正文：自动折行 + 按需垂直滚动（遵循 ADR-0062 显式声明瞬态滚动策略）。
+                    let body_scroll_desc =
+                        RawNodeDesc::container().column().width(Dim::percent(100.0));
+                    content.adaptive_scroll_view_with(
+                        mix_key(dialog.key, 5),
+                        body_scroll_desc,
+                        unbound_widgets::ScrollPersistence::Ephemeral,
+                        |body| {
+                            body.text_wrapped_muted(
+                                mix_key(dialog.key, 6),
+                                dialog.message.as_str(),
+                                14.0,
+                            );
                         },
                     );
-                    if cb.disabled {
-                        card.add(
-                            cb.key,
-                            DisabledAwareWidget {
-                                inner: cb_desc,
-                                disabled: true,
+
+                    // 可选底部勾选槽位（受 `NeverSuppress` 安全护栏保护）。
+                    if let Some(cb) = dialog.effective_checkbox() {
+                        let cb_desc = CheckboxDesc::new(Rect::ZERO, cb.label.as_str()).with_state(
+                            if cb.checked {
+                                CheckState::Checked
+                            } else {
+                                CheckState::Unchecked
                             },
                         );
-                    } else {
-                        card.checkbox(cb.key, cb_desc);
+                        if cb.disabled {
+                            content.add(
+                                cb.key,
+                                DisabledAwareWidget {
+                                    inner: cb_desc,
+                                    disabled: true,
+                                },
+                            );
+                        } else {
+                            content.checkbox(cb.key, cb_desc);
+                        }
                     }
-                }
+                });
 
-                // 底部分隔线。
+                // 底部分隔线（1px Token::DIVIDER）。
                 let mut div_desc = RawNodeDesc::container()
                     .width(Dim::percent(100.0))
                     .height(Dim::px(1.0))
@@ -2178,21 +2396,30 @@ impl<'a> ViewBuilder<'a> {
                 div_desc.flex_shrink = 0.0;
                 card.container(mix_key(dialog.key, 7), div_desc, |_| {});
 
-                // 底部操作按钮行（右对齐，支持 2~3 个操作：可选第三安全操作、取消、确认；
-                // 开启自动换行，避免窄视口或长本地化文案下按钮横向挤压或裁切）。
+                // 底部沉降操作托盘（Token::SURFACE_SUNKEN 沉降底色，右对齐，支持 2~3 个操作；
+                // 开启自动换行，避免窄视口或长本地化文案下按钮横向挤压或裁切；
+                // 运行时强制单浮层最多 1 个 Primary 主 CTA，第 2 个起自动降级为 Secondary）。
                 let mut footer_desc = RawNodeDesc::container()
                     .row()
                     .width(Dim::percent(100.0))
+                    .padding(Edges::ltrb(DIALOG_PADDING, 14.0, DIALOG_PADDING, 14.0))
                     .align(Align::Center)
                     .justify(Justify::FlexEnd)
                     .gap(MODAL_ACTION_GAP)
+                    .fill_token(u32::from(Token::SURFACE_SUNKEN.raw()))
                     .flags(NodeFlags::WRAP);
                 footer_desc.min_width = Dim::px(0.0);
                 footer_desc.flex_shrink = 0.0;
                 card.container(mix_key(dialog.key, 8), footer_desc, |footer| {
+                    let mut primary_seen = false;
                     if let Some(sec) = &dialog.secondary {
-                        let sec_desc =
-                            ButtonDesc::label(sec.label.as_str()).variant(ButtonVariant::Secondary);
+                        let sec_variant = resolve_single_primary_variant(
+                            dialog.key,
+                            sec.key,
+                            sec.variant.unwrap_or(ButtonVariant::Secondary),
+                            &mut primary_seen,
+                        );
+                        let sec_desc = ButtonDesc::label(sec.label.as_str()).variant(sec_variant);
                         if sec.disabled {
                             footer.add(
                                 sec.key,
@@ -2206,8 +2433,14 @@ impl<'a> ViewBuilder<'a> {
                         }
                     }
 
-                    let cancel_desc = ButtonDesc::label(dialog.cancel.label.as_str())
-                        .variant(ButtonVariant::Secondary);
+                    let cancel_variant = resolve_single_primary_variant(
+                        dialog.key,
+                        dialog.cancel.key,
+                        dialog.cancel.variant.unwrap_or(ButtonVariant::Secondary),
+                        &mut primary_seen,
+                    );
+                    let cancel_desc =
+                        ButtonDesc::label(dialog.cancel.label.as_str()).variant(cancel_variant);
                     if dialog.cancel.disabled {
                         footer.add(
                             dialog.cancel.key,
@@ -2220,9 +2453,15 @@ impl<'a> ViewBuilder<'a> {
                         footer.button(dialog.cancel.key, cancel_desc);
                     }
 
-                    let mut confirm_desc = ButtonDesc::label(dialog.confirm.label.as_str())
-                        .variant(ButtonVariant::Primary);
-                    if is_destructive {
+                    let confirm_variant = resolve_single_primary_variant(
+                        dialog.key,
+                        dialog.confirm.key,
+                        dialog.confirm.variant.unwrap_or(ButtonVariant::Primary),
+                        &mut primary_seen,
+                    );
+                    let mut confirm_desc =
+                        ButtonDesc::label(dialog.confirm.label.as_str()).variant(confirm_variant);
+                    if is_destructive && matches!(confirm_variant, ButtonVariant::Primary) {
                         confirm_desc = confirm_desc.with_tokens(destructive_button_tokens());
                     }
                     if dialog.confirm.disabled {
@@ -2243,8 +2482,9 @@ impl<'a> ViewBuilder<'a> {
                 surface_insert_idx,
                 card_node,
                 effective_card_key,
+                SurfaceRole::Dialog,
                 DIALOG_RADIUS,
-                DIALOG_SHADOW,
+                OverlayElevationTier::Modal,
                 DIALOG_BORDER_WIDTH,
                 None,
             );
@@ -2265,11 +2505,30 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
+    /// 声明携带自定义底部沉降操作托盘的标准通用模态框（等价于 `self.modal(modal.footer(build_footer), build_body)`）。
+    pub fn modal_with_footer(
+        &mut self,
+        modal: StandardModal,
+        build_body: impl FnOnce(&mut Self),
+        build_footer: impl for<'v> FnOnce(&mut ViewBuilder<'v>),
+    ) -> NodeId {
+        self.modal(modal.footer(build_footer), build_body)
+    }
+
     /// 声明标准通用模态框（基于 [`ModalDesc`] 与 [`ModalSizePreset`]）。
     ///
     /// 统一提供全屏遮罩、视口定位与安全区钳制（`vp - 32px`）、可选标题栏与关闭按钮、
-    /// 内容区闭包以及 `Esc` / 遮罩点击控制；保留 [`Self::modal_scrim`] 兼容老代码。
-    pub fn modal(&mut self, modal: StandardModal, build: impl FnOnce(&mut Self)) -> NodeId {
+    /// 内容区闭包、可选双区沉降底部操作托盘（`.actions(...)` / `.footer(...)`）以及 `Esc` / 遮罩点击控制；
+    /// 保留 [`Self::modal_scrim`] 兼容老代码。
+    pub fn modal<'f>(
+        &mut self,
+        modal: impl Into<StandardModalSpec<'f>>,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let StandardModalSpec {
+            modal,
+            footer: custom_footer,
+        } = modal.into();
         let effective_key = self.scoped_key(modal.key);
         let desired_override = modal.resizable.as_ref().and_then(|spec| {
             let store = self.widget_state.borrow();
@@ -2306,6 +2565,14 @@ impl<'a> ViewBuilder<'a> {
             let scoped_close = self.scoped_key(close_key);
             if !scoped_focus.contains(&scoped_close) {
                 scoped_focus.push(scoped_close);
+            }
+        }
+        for action in &modal.actions {
+            if !action.disabled {
+                let scoped_action = self.scoped_key(action.key);
+                if !scoped_focus.contains(&scoped_action) {
+                    scoped_focus.push(scoped_action);
+                }
             }
         }
 
@@ -2404,7 +2671,8 @@ impl<'a> ViewBuilder<'a> {
                             let mut close_btn = IconButtonDesc::new(FluentIcon::Close, close_label)
                                 .size(28.0)
                                 .radius(4.0);
-                            close_btn.background = Token::OVERLAY_BG;
+                            // 关闭按钮采用透明幽灵底，避免在实底或亚克力头部留下实底补丁。
+                            close_btn.background = Token::NONE;
                             hdr.icon_button(close_key, close_btn);
                         }
                     });
@@ -2417,6 +2685,9 @@ impl<'a> ViewBuilder<'a> {
                     card.container(mix_key(modal.key, 5), div_desc, |_| {});
                 }
 
+                let cta_scope_saved = card
+                    .overlay_primary_cta_scope
+                    .replace((effective_key, false));
                 let mut body_desc = RawNodeDesc::container()
                     .column()
                     .width(Dim::percent(100.0))
@@ -2439,6 +2710,106 @@ impl<'a> ViewBuilder<'a> {
                     body_desc.min_height = Dim::px(0.0);
                     card.container(mix_key(modal.key, 6), body_desc, build);
                 }
+
+                // 可选 WinUI 3 双区底部沉降操作托盘（顶部 1px Token::DIVIDER + Token::SURFACE_SUNKEN 沉降底色）。
+                let has_actions = !modal.actions.is_empty();
+                let has_custom_footer = custom_footer.is_some();
+                if has_actions || has_custom_footer {
+                    let mut footer_div_desc = RawNodeDesc::container()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::px(1.0))
+                        .fill_token(u32::from(Token::DIVIDER.raw()));
+                    footer_div_desc.flex_shrink = 0.0;
+                    card.container(mix_key(modal.key, 7), footer_div_desc, |_| {});
+
+                    let mut tray_desc = RawNodeDesc::container()
+                        .row()
+                        .width(Dim::percent(100.0))
+                        .padding(Edges::ltrb(20.0, 12.0, 20.0, 12.0))
+                        .align(Align::Center)
+                        .justify(if has_actions && has_custom_footer {
+                            Justify::SpaceBetween
+                        } else {
+                            Justify::FlexEnd
+                        })
+                        .gap(MODAL_ACTION_GAP)
+                        .fill_token(u32::from(Token::SURFACE_SUNKEN.raw()))
+                        .flags(NodeFlags::WRAP);
+                    tray_desc.min_width = Dim::px(0.0);
+                    tray_desc.flex_shrink = 0.0;
+
+                    let modal_key = modal.key;
+                    let actions = modal.actions.clone();
+                    card.container(mix_key(modal.key, 8), tray_desc, |tray| {
+                        let emit_actions = |row: &mut ViewBuilder<'_>| {
+                            let mut primary_seen = row
+                                .overlay_primary_cta_scope
+                                .as_ref()
+                                .is_some_and(|(_, seen)| *seen);
+                            for action in &actions {
+                                let resolved_variant = resolve_single_primary_variant(
+                                    modal_key,
+                                    action.key,
+                                    action.variant,
+                                    &mut primary_seen,
+                                );
+                                let mut btn_desc = ButtonDesc::label(action.label.as_str())
+                                    .variant(resolved_variant);
+                                if action.destructive
+                                    && matches!(resolved_variant, ButtonVariant::Primary)
+                                {
+                                    btn_desc = btn_desc.with_tokens(destructive_button_tokens());
+                                }
+                                if action.disabled {
+                                    if let Some((_, seen)) = row.overlay_primary_cta_scope.as_mut()
+                                    {
+                                        *seen = primary_seen;
+                                    }
+                                    row.add(
+                                        action.key,
+                                        DisabledAwareWidget {
+                                            inner: btn_desc,
+                                            disabled: true,
+                                        },
+                                    );
+                                } else {
+                                    row.button(action.key, btn_desc);
+                                }
+                            }
+                        };
+
+                        match (custom_footer, has_actions) {
+                            (Some(build_footer), true) => {
+                                let mut left_desc = RawNodeDesc::container()
+                                    .row()
+                                    .align(Align::Center)
+                                    .gap(MODAL_ACTION_GAP)
+                                    .flags(NodeFlags::WRAP);
+                                left_desc.flex_shrink = 1.0;
+                                left_desc.min_width = Dim::px(0.0);
+                                tray.container(mix_key(modal_key, 9), left_desc, build_footer);
+
+                                let mut right_desc = RawNodeDesc::container()
+                                    .row()
+                                    .align(Align::Center)
+                                    .justify(Justify::FlexEnd)
+                                    .gap(MODAL_ACTION_GAP)
+                                    .flags(NodeFlags::WRAP);
+                                right_desc.flex_shrink = 0.0;
+                                right_desc.min_width = Dim::px(0.0);
+                                tray.container(mix_key(modal_key, 10), right_desc, emit_actions);
+                            }
+                            (Some(build_footer), false) => {
+                                build_footer(tray);
+                            }
+                            (None, true) => {
+                                emit_actions(tray);
+                            }
+                            (None, false) => {}
+                        }
+                    });
+                }
+                card.overlay_primary_cta_scope = cta_scope_saved;
 
                 if resize_edges_mask != 0 {
                     let local_card_rect = Rect::new(
@@ -2501,8 +2872,9 @@ impl<'a> ViewBuilder<'a> {
                 surface_insert_idx,
                 card_node,
                 effective_card_key,
+                modal.surface_role,
                 modal.radius,
-                MODAL_SHADOW,
+                OverlayElevationTier::Modal,
                 MODAL_BORDER_WIDTH,
                 surface_override,
             );
@@ -2641,6 +3013,9 @@ impl ViewBuilder<'_> {
     /// `SurfaceChrome::overlay` 渲染，并自动向视口级避让会话注册堆栈包围盒排除区。
     ///
     /// 当堆栈无可见条目时返回 `None`，不挂载空浮层且不占用避让区域。
+    #[deprecated(
+        note = "Use `ViewBuilder::notice_host` (four-channel notification engine) instead of the legacy `toast_host`."
+    )]
     #[track_caller]
     pub fn toast_host(
         &mut self,

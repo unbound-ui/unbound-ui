@@ -23,7 +23,7 @@ use crate::avoidance::{
     AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig, LayeredAvoidanceSolver,
 };
 use crate::primitive::{glyphs as emit_glyphs, surface};
-use crate::surface_chrome::SurfaceChrome;
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::{ControlState, OverlaySurface, WidgetOutput};
 
 const LAYER: u8 = 1;
@@ -1215,11 +1215,11 @@ pub fn emit_task_hud(
     let r = desc.rect;
     let z = desc.z;
 
-    // 浮层底板、1px 微描边与 12px 海拔阴影统一交由 `SurfaceChrome::overlay` 解析。
+    // 浮层底板、1px 微描边与 Island(20dp) 海拔阴影统一交由 `SurfaceChrome::overlay` 解析。
     let chrome = SurfaceChrome::overlay(r, z)
         .with_node(node)
         .with_radius(8.0)
-        .with_shadow(12.0)
+        .with_elevation(OverlayElevationTier::Island)
         .with_border_width(1.0);
 
     if !control.disabled && (desc.collapsed || desc.total_task_count > 1 || desc.tasks.len() > 1) {

@@ -704,9 +704,7 @@ fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
                 unbound_app::FlyoutDesc::floating(unbound_math::Vec2::new(40.0, 40.0), 620.0)
                     .with_height(unbound_app::FlyoutExtent::fixed(400.0))
                     .with_kind(unbound_widgets::overlay::OverlayKind::WindowOverlay)
-                    .with_padding(unbound_app::FlyoutPadding::Custom(unbound_abi::Edges::all(
-                        20.0,
-                    )))
+                    .with_padding(unbound_app::FlyoutPadding::Comfortable)
                     .with_gap(12.0),
                 |island| {
                     island.text_primary(ISLAND_TEXT_KEY, "Floating Acrylic Island", 16.0, 600);
@@ -2091,5 +2089,636 @@ fn alert_dialog_show_severity_badge_false_hides_header_badge() {
     assert!(
         !rt_without_badge.scene().node_spans.contains_key(&badge_key),
         "StandardAlertDialog::show_severity_badge(false) must hide header AlertSeverityBadge"
+    );
+}
+
+// ============================================================================
+// #2002 WinUI 3 双区沉降操作托盘、材质分层、透明关闭钮与单主 CTA 自动降级契约
+// ============================================================================
+
+#[test]
+fn standard_modal_actions_and_footer_render_sunken_tray_with_top_divider() {
+    use unbound_app::{ModalAction, mix_key};
+    use unbound_theme::Token;
+
+    const MDL_ACTIONS_KEY: u64 = 0x2002_0001;
+    const ACT_CANCEL_KEY: u64 = 0x2002_0002;
+    const ACT_SAVE_KEY: u64 = 0x2002_0003;
+    const MDL_FOOTER_KEY: u64 = 0x2002_0010;
+    const FOOTER_BTN_KEY: u64 = 0x2002_0011;
+
+    struct DualZoneModalApp {
+        use_footer: bool,
+        clicked: Vec<u64>,
+    }
+
+    impl Application for DualZoneModalApp {
+        type State = Vec<u64>;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            Vec::new()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Click { node, .. } = event {
+                state.push(node);
+                self.clicked.push(node);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            if !self.use_footer {
+                let modal = StandardModal::new(MDL_ACTIONS_KEY, ModalSizePreset::Md)
+                    .title("Preferences")
+                    .actions(vec![
+                        ModalAction::secondary(ACT_CANCEL_KEY, "Cancel"),
+                        ModalAction::primary(ACT_SAVE_KEY, "Save"),
+                    ]);
+                ui.modal(modal, |body| {
+                    body.text_wrapped_muted(
+                        mix_key(MDL_ACTIONS_KEY, 90),
+                        "Configure application settings.",
+                        14.0,
+                    );
+                });
+            } else {
+                let modal = StandardModal::new(MDL_FOOTER_KEY, ModalSizePreset::Md)
+                    .title("Custom Footer")
+                    .footer(|tray| {
+                        tray.button(FOOTER_BTN_KEY, ButtonDesc::label("Apply Custom"));
+                    });
+                ui.modal(modal, |body| {
+                    body.text_wrapped_muted(
+                        mix_key(MDL_FOOTER_KEY, 90),
+                        "Custom footer modal body.",
+                        14.0,
+                    );
+                });
+            }
+        }
+    }
+
+    // 1. 结构化 `.actions(Vec<ModalAction>)` 渲染 1px Token::DIVIDER + Token::SURFACE_SUNKEN 托盘，且按钮可点击。
+    let mut rt = AppRuntime::new(
+        DualZoneModalApp {
+            use_footer: false,
+            clicked: Vec::new(),
+        },
+        Vec2::new(960.0, 640.0),
+    );
+    let _ = rt.frame(1.0 / 60.0);
+
+    let div_node = rt
+        .world()
+        .find_key(mix_key(MDL_ACTIONS_KEY, 7))
+        .expect("StandardModal::actions must emit top 1px divider node");
+    let div_desc = rt.world().get(div_node).expect("divider node").desc;
+    assert_eq!(
+        div_desc.fill,
+        u32::from(Token::DIVIDER.raw()),
+        "footer divider must use Token::DIVIDER"
+    );
+    assert_eq!(div_desc.height, Dim::px(1.0));
+
+    let tray_node = rt
+        .world()
+        .find_key(mix_key(MDL_ACTIONS_KEY, 8))
+        .expect("StandardModal::actions must emit sunken tray node");
+    let tray_desc = rt.world().get(tray_node).expect("tray node").desc;
+    assert_eq!(
+        tray_desc.fill,
+        u32::from(Token::SURFACE_SUNKEN.raw()),
+        "StandardModal action tray must use Token::SURFACE_SUNKEN"
+    );
+
+    let save_rect = rt
+        .widget_rect(ACT_SAVE_KEY)
+        .expect("Save action button must lay out");
+    let click_pt = Vec2::new(
+        save_rect.origin.x + save_rect.width() * 0.5,
+        save_rect.origin.y + save_rect.height() * 0.5,
+    );
+    let _ = rt.pointer_down(click_pt, PointerButton::Left);
+    let _ = rt.pointer_up(click_pt, PointerButton::Left);
+    assert!(
+        rt.state().contains(&ACT_SAVE_KEY),
+        "clicking Save action inside StandardModal tray must dispatch Click event"
+    );
+
+    // 2. `.footer(...)` 兜底插槽同样渲染 1px Token::DIVIDER + Token::SURFACE_SUNKEN 托盘。
+    let mut rt_footer = AppRuntime::new(
+        DualZoneModalApp {
+            use_footer: true,
+            clicked: Vec::new(),
+        },
+        Vec2::new(960.0, 640.0),
+    );
+    let _ = rt_footer.frame(1.0 / 60.0);
+
+    let footer_div = rt_footer
+        .world()
+        .find_key(mix_key(MDL_FOOTER_KEY, 7))
+        .expect("StandardModal::footer must emit top 1px divider node");
+    assert_eq!(
+        rt_footer.world().get(footer_div).expect("div").desc.fill,
+        u32::from(Token::DIVIDER.raw())
+    );
+    let footer_tray = rt_footer
+        .world()
+        .find_key(mix_key(MDL_FOOTER_KEY, 8))
+        .expect("StandardModal::footer must emit sunken tray node");
+    assert_eq!(
+        rt_footer.world().get(footer_tray).expect("tray").desc.fill,
+        u32::from(Token::SURFACE_SUNKEN.raw())
+    );
+    assert!(
+        rt_footer.widget_rect(FOOTER_BTN_KEY).is_some(),
+        "custom footer child button must lay out inside sunken tray"
+    );
+}
+
+#[test]
+fn standard_alert_dialog_footer_uses_sunken_tray_and_modal_elevation() {
+    use unbound_app::{collect_backdrops, mix_key};
+    use unbound_theme::{OverlayElevationTier, SurfaceStyle, Token};
+
+    const DLG_KEY: u64 = 0x2002_0020;
+
+    struct AlertTrayApp;
+
+    impl Application for AlertTrayApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.alert_dialog(StandardAlertDialog::new(
+                DLG_KEY,
+                "Confirm Export",
+                "Export all selected assets to disk?",
+            ));
+        }
+    }
+
+    let mut rt = AppRuntime::new(AlertTrayApp, Vec2::new(960.0, 640.0));
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 底部操作托盘具备顶部 1px Token::DIVIDER 与 Token::SURFACE_SUNKEN 沉降底色。
+    let div_node = rt
+        .world()
+        .find_key(mix_key(DLG_KEY, 7))
+        .expect("alert dialog divider node");
+    assert_eq!(
+        rt.world().get(div_node).expect("div").desc.fill,
+        u32::from(Token::DIVIDER.raw())
+    );
+    let footer_node = rt
+        .world()
+        .find_key(mix_key(DLG_KEY, 8))
+        .expect("alert dialog footer tray node");
+    assert_eq!(
+        rt.world().get(footer_node).expect("footer").desc.fill,
+        u32::from(Token::SURFACE_SUNKEN.raw()),
+        "StandardAlertDialog footer tray must use Token::SURFACE_SUNKEN"
+    );
+
+    // SurfaceChrome::dialog 在 Acrylic 下保持 0 模糊实底，阴影归口至 OverlayElevationTier::Modal (40.0)。
+    let backdrops = collect_backdrops(&rt.scene().backdrops, 1.0);
+    assert!(
+        backdrops.is_empty(),
+        "StandardAlertDialog must remain opaque SurfaceChrome::dialog with zero backdrop blur"
+    );
+    let card_key = StandardAlertDialog::new(DLG_KEY, "", "").resolved_card_key();
+    let card_span = rt
+        .scene()
+        .node_spans
+        .get(&card_key)
+        .copied()
+        .expect("alert dialog card span must exist");
+    let has_modal_shadow = rt.scene().primitives[card_span.0 as usize..card_span.1 as usize]
+        .iter()
+        .any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && (p.shadow_blur() - OverlayElevationTier::Modal.shadow_radius()).abs() < 0.5
+        });
+    assert!(
+        has_modal_shadow,
+        "StandardAlertDialog card surface must use OverlayElevationTier::Modal (40.0) shadow"
+    );
+}
+
+#[test]
+fn standard_modal_close_button_uses_transparent_ghost_background() {
+    use unbound_theme::Token;
+
+    const MDL_KEY: u64 = 0x2002_0030;
+    const CLOSE_KEY: u64 = 0x2002_0031;
+
+    struct CloseBtnApp;
+
+    impl Application for CloseBtnApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let modal = StandardModal::new(MDL_KEY, ModalSizePreset::Sm)
+                .title("Inspector")
+                .close_button(true)
+                .close_key(CLOSE_KEY);
+            ui.modal(modal, |body| {
+                body.text_wrapped_muted(0x2002_0032, "Details", 14.0);
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(CloseBtnApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(1.0 / 60.0);
+
+    let span = rt
+        .scene()
+        .node_spans
+        .get(&CLOSE_KEY)
+        .copied()
+        .expect("modal close button span must exist");
+    let close_prims = &rt.scene().primitives[span.0 as usize..span.1 as usize];
+    let has_overlay_bg_patch = close_prims.iter().any(|p| {
+        p.prim_type() == PrimType::RoundedRect
+            && p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())
+    });
+    assert!(
+        !has_overlay_bg_patch,
+        "StandardModal close button must not emit solid Token::OVERLAY_BG patch"
+    );
+    let has_ghost_surface = close_prims.iter().any(|p| {
+        p.prim_type() == PrimType::RoundedRect && p.fill_token_or_uv == u32::from(Token::NONE.raw())
+    });
+    assert!(
+        has_ghost_surface,
+        "StandardModal close button must use Token::NONE ghost background"
+    );
+}
+
+#[test]
+fn modal_vs_drawer_surface_role_layering_invariant() {
+    use unbound_app::collect_backdrops;
+    use unbound_theme::{OverlayElevationTier, SurfaceStyle};
+
+    const MODAL_KEY: u64 = 0x2002_0040;
+    const DRAWER_SCRIM_KEY: u64 = 0x2002_0041;
+    const DRAWER_CARD_KEY: u64 = 0x2002_0042;
+
+    enum Mode {
+        Modal,
+        DrawerLeft,
+        DrawerRight,
+    }
+
+    struct LayeringApp(Mode);
+
+    impl Application for LayeringApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            match self.0 {
+                Mode::Modal => {
+                    ui.modal(
+                        StandardModal::new(MODAL_KEY, ModalSizePreset::Md).title("Solid Modal"),
+                        |body| {
+                            body.text_wrapped_muted(0x2002_0043, "Modal body", 14.0);
+                        },
+                    );
+                }
+                Mode::DrawerLeft => {
+                    ui.drawer_left(DRAWER_SCRIM_KEY, DRAWER_CARD_KEY, 320.0, |body| {
+                        body.text_wrapped_muted(0x2002_0044, "Left drawer", 14.0);
+                    });
+                }
+                Mode::DrawerRight => {
+                    ui.drawer_right(DRAWER_SCRIM_KEY, DRAWER_CARD_KEY, 320.0, |body| {
+                        body.text_wrapped_muted(0x2002_0045, "Right drawer", 14.0);
+                    });
+                }
+            }
+        }
+    }
+
+    // StandardModal 保持 SurfaceChrome::dialog（0 模糊实底），阴影 40.0。
+    let mut rt_modal = AppRuntime::new(LayeringApp(Mode::Modal), Vec2::new(960.0, 640.0));
+    rt_modal
+        .context_mut()
+        .set_surface_style(SurfaceStyle::Acrylic);
+    let _ = rt_modal.frame(1.0 / 60.0);
+    assert!(
+        collect_backdrops(&rt_modal.scene().backdrops, 1.0).is_empty(),
+        "StandardModal must use opaque SurfaceChrome::dialog with zero backdrop blur"
+    );
+    let modal_card_key = StandardModal::new(MODAL_KEY, ModalSizePreset::Md).resolved_card_key();
+    let modal_span = rt_modal
+        .scene()
+        .node_spans
+        .get(&modal_card_key)
+        .copied()
+        .expect("modal card span");
+    assert!(
+        rt_modal.scene().primitives[modal_span.0 as usize..modal_span.1 as usize]
+            .iter()
+            .any(|p| p.prim_type() == PrimType::RoundedRect
+                && (p.shadow_blur() - OverlayElevationTier::Modal.shadow_radius()).abs() < 0.5),
+        "StandardModal must use OverlayElevationTier::Modal (40.0) shadow"
+    );
+
+    // drawer_left / drawer_right 保持 SurfaceRole::Panel 亚克力透底，且阴影同为 OverlayElevationTier::Modal (40.0)。
+    for mode in [Mode::DrawerLeft, Mode::DrawerRight] {
+        let mut rt_drawer = AppRuntime::new(LayeringApp(mode), Vec2::new(960.0, 640.0));
+        rt_drawer
+            .context_mut()
+            .set_surface_style(SurfaceStyle::Acrylic);
+        let _ = rt_drawer.frame(1.0 / 60.0);
+        let backdrops = collect_backdrops(&rt_drawer.scene().backdrops, 1.0);
+        assert!(
+            !backdrops.is_empty(),
+            "drawer_left/drawer_right must preserve SurfaceRole::Panel acrylic backdrop"
+        );
+        let drawer_span = rt_drawer
+            .scene()
+            .node_spans
+            .get(&DRAWER_CARD_KEY)
+            .copied()
+            .expect("drawer card span");
+        assert!(
+            rt_drawer.scene().primitives[drawer_span.0 as usize..drawer_span.1 as usize]
+                .iter()
+                .any(|p| p.prim_type() == PrimType::RoundedRect
+                    && (p.shadow_blur() - OverlayElevationTier::Modal.shadow_radius()).abs() < 0.5),
+            "drawer must use OverlayElevationTier::Modal (40.0) shadow"
+        );
+    }
+}
+
+#[test]
+fn single_primary_cta_demotes_extra_primary_actions_in_modal_and_alert_dialog() {
+    use unbound_app::ModalAction;
+    use unbound_theme::Token;
+
+    const MDL_KEY: u64 = 0x2002_0050;
+    const MDL_PRIMARY_1: u64 = 0x2002_0051;
+    const MDL_PRIMARY_2: u64 = 0x2002_0052;
+    const MDL_PRIMARY_3: u64 = 0x2002_0053;
+
+    const ALT_KEY: u64 = 0x2002_0060;
+    const ALT_SEC: u64 = 0x2002_0061;
+    const ALT_CANCEL: u64 = 0x2002_0062;
+    const ALT_CONFIRM: u64 = 0x2002_0063;
+
+    fn button_uses_primary_fill(rt: &AppRuntime<impl Application>, key: u64) -> bool {
+        let span = rt
+            .scene()
+            .node_spans
+            .get(&key)
+            .copied()
+            .expect("button span must exist");
+        rt.scene().primitives[span.0 as usize..span.1 as usize]
+            .iter()
+            .any(|p| {
+                p.prim_type() == PrimType::RoundedRect
+                    && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+            })
+    }
+
+    struct MultiPrimaryModalApp;
+    impl Application for MultiPrimaryModalApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let modal = StandardModal::new(MDL_KEY, ModalSizePreset::Md)
+                .title("Multi Primary Test")
+                .actions(vec![
+                    ModalAction::primary(MDL_PRIMARY_1, "First Primary"),
+                    ModalAction::primary(MDL_PRIMARY_2, "Second Primary"),
+                    ModalAction::primary(MDL_PRIMARY_3, "Third Primary"),
+                ]);
+            ui.modal(modal, |body| {
+                body.text_wrapped_muted(0x2002_0054, "Body", 14.0);
+            });
+        }
+    }
+
+    let mut rt_modal = AppRuntime::new(MultiPrimaryModalApp, Vec2::new(960.0, 640.0));
+    let _ = rt_modal.frame(1.0 / 60.0);
+    assert!(
+        button_uses_primary_fill(&rt_modal, MDL_PRIMARY_1),
+        "first Primary action in StandardModal::actions must keep Token::PRIMARY fill"
+    );
+    assert!(
+        !button_uses_primary_fill(&rt_modal, MDL_PRIMARY_2),
+        "second Primary action in StandardModal::actions must be demoted to Secondary"
+    );
+    assert!(
+        !button_uses_primary_fill(&rt_modal, MDL_PRIMARY_3),
+        "third Primary action in StandardModal::actions must be demoted to Secondary"
+    );
+
+    struct MultiPrimaryAlertApp;
+    impl Application for MultiPrimaryAlertApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let dialog = StandardAlertDialog::new(ALT_KEY, "Multi Primary Alert", "Choose one.")
+                .with_secondary_action(
+                    AlertDialogAction::new(ALT_SEC, "First Primary")
+                        .variant(ButtonVariant::Primary),
+                )
+                .with_actions(
+                    AlertDialogAction::new(ALT_CANCEL, "Cancel Primary")
+                        .variant(ButtonVariant::Primary),
+                    AlertDialogAction::new(ALT_CONFIRM, "Confirm Primary")
+                        .variant(ButtonVariant::Primary),
+                );
+            ui.alert_dialog(dialog);
+        }
+    }
+
+    let mut rt_alert = AppRuntime::new(MultiPrimaryAlertApp, Vec2::new(960.0, 640.0));
+    let _ = rt_alert.frame(1.0 / 60.0);
+    assert!(
+        button_uses_primary_fill(&rt_alert, ALT_SEC),
+        "first Primary action in StandardAlertDialog must keep Token::PRIMARY fill"
+    );
+    assert!(
+        !button_uses_primary_fill(&rt_alert, ALT_CANCEL),
+        "second Primary action in StandardAlertDialog must be demoted to Secondary"
+    );
+    assert!(
+        !button_uses_primary_fill(&rt_alert, ALT_CONFIRM),
+        "third Primary action in StandardAlertDialog must be demoted to Secondary"
+    );
+}
+
+#[test]
+fn single_primary_cta_scope_covers_standard_modal_body_footer_and_actions() {
+    use unbound_app::ModalAction;
+    use unbound_theme::Token;
+
+    const MDL_BODY_KEY: u64 = 0x2002_0070;
+    const BODY_PRIMARY: u64 = 0x2002_0071;
+    const ACTION_PRIMARY: u64 = 0x2002_0072;
+
+    const MDL_FOOTER_KEY: u64 = 0x2002_0080;
+    const FOOTER_PRIMARY_1: u64 = 0x2002_0081;
+    const FOOTER_PRIMARY_2: u64 = 0x2002_0082;
+    const FOOTER_ACTION_PRIMARY: u64 = 0x2002_0083;
+
+    fn button_uses_primary_fill(rt: &AppRuntime<impl Application>, key: u64) -> bool {
+        let span = rt
+            .scene()
+            .node_spans
+            .get(&key)
+            .copied()
+            .expect("button span must exist");
+        rt.scene().primitives[span.0 as usize..span.1 as usize]
+            .iter()
+            .any(|p| {
+                p.prim_type() == PrimType::RoundedRect
+                    && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+            })
+    }
+
+    struct BodyAndActionsModalApp;
+    impl Application for BodyAndActionsModalApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let modal = StandardModal::new(MDL_BODY_KEY, ModalSizePreset::Md)
+                .title("Body Primary Scope")
+                .actions(vec![ModalAction::primary(ACTION_PRIMARY, "Action Primary")]);
+            ui.modal(modal, |body| {
+                body.button(
+                    BODY_PRIMARY,
+                    ButtonDesc::label("Body Primary").variant(ButtonVariant::Primary),
+                );
+            });
+        }
+    }
+
+    let mut rt_body = AppRuntime::new(BodyAndActionsModalApp, Vec2::new(960.0, 640.0));
+    let _ = rt_body.frame(1.0 / 60.0);
+    assert!(
+        button_uses_primary_fill(&rt_body, BODY_PRIMARY),
+        "first Primary button in StandardModal body must keep Token::PRIMARY fill"
+    );
+    assert!(
+        !button_uses_primary_fill(&rt_body, ACTION_PRIMARY),
+        "Primary action in StandardModal::actions must be demoted when body already rendered a Primary CTA"
+    );
+
+    struct FooterMultiPrimaryModalApp;
+    impl Application for FooterMultiPrimaryModalApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let modal = StandardModal::new(MDL_FOOTER_KEY, ModalSizePreset::Md)
+                .title("Footer Primary Scope")
+                .actions(vec![ModalAction::primary(
+                    FOOTER_ACTION_PRIMARY,
+                    "Tray Action Primary",
+                )])
+                .footer(|tray| {
+                    tray.button(
+                        FOOTER_PRIMARY_1,
+                        ButtonDesc::label("Footer Primary 1").variant(ButtonVariant::Primary),
+                    );
+                    tray.button(
+                        FOOTER_PRIMARY_2,
+                        ButtonDesc::label("Footer Primary 2").variant(ButtonVariant::Primary),
+                    );
+                });
+            ui.modal(modal, |body| {
+                body.text_wrapped_muted(0x2002_0084, "Modal body text", 14.0);
+            });
+        }
+    }
+
+    let mut rt_footer = AppRuntime::new(FooterMultiPrimaryModalApp, Vec2::new(960.0, 640.0));
+    let _ = rt_footer.frame(1.0 / 60.0);
+    assert!(
+        button_uses_primary_fill(&rt_footer, FOOTER_PRIMARY_1),
+        "first Primary button in StandardModal::footer must keep Token::PRIMARY fill"
+    );
+    assert!(
+        !button_uses_primary_fill(&rt_footer, FOOTER_PRIMARY_2),
+        "second Primary button in StandardModal::footer must be demoted to Secondary"
+    );
+    assert!(
+        !button_uses_primary_fill(&rt_footer, FOOTER_ACTION_PRIMARY),
+        "Primary action after StandardModal::footer Primary must be demoted to Secondary"
     );
 }

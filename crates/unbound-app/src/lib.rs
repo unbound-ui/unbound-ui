@@ -120,10 +120,10 @@ pub use date_time::{
 mod dialogs;
 pub use dialogs::{
     AlertDialogAction, AlertDialogCheckbox, AlertDialogDesc, AlertDialogSeverity, AlertFocus,
-    ConfirmTone, DEFAULT_ALERT_DIALOG_WIDTH, DIALOG_VIEWPORT_INSET, ModalDesc, ModalPlacement,
-    ModalSizePreset, StandardAlertDialog, StandardModal, ToastHostDesc, WindowCloseDialogKeys,
-    WrappedTextDesc, command_palette_input_key, toast_host_item_key, tour_widget_key,
-    wrap_text_lines,
+    ConfirmTone, DEFAULT_ALERT_DIALOG_WIDTH, DIALOG_VIEWPORT_INSET, ModalAction, ModalDesc,
+    ModalPlacement, ModalSizePreset, StandardAlertDialog, StandardModal, StandardModalSpec,
+    StandardModalWithFooter, ToastHostDesc, WindowCloseDialogKeys, WrappedTextDesc,
+    command_palette_input_key, toast_host_item_key, tour_widget_key, wrap_text_lines,
 };
 pub mod avoidance_session;
 mod devtools_host;
@@ -183,13 +183,19 @@ pub use avoidance_session::{
     AvoidanceSession, AvoidanceSessionConfig, AvoidanceSessionOutput, DEFAULT_SIDE_STICKINESS_DP,
     DEFAULT_UPGRADE_COOLDOWN_MS, DEFAULT_UPGRADE_MARGIN_DP, DragBarrierSnapshot,
 };
-pub use floating_surface::{DEFAULT_FLOATING_SURFACE_GAP, FloatingSurfaceDesc};
+pub use floating_surface::{
+    COMPACT_TOOLBAR_ACTIVE_INDICATOR_HEIGHT, COMPACT_TOOLBAR_BUTTON_RADIUS,
+    COMPACT_TOOLBAR_BUTTON_SIZE, COMPACT_TOOLBAR_DIVIDER_HEIGHT, COMPACT_TOOLBAR_GAP,
+    COMPACT_TOOLBAR_HEIGHT, CompactToolbarButtonDesc, DEFAULT_FLOATING_SURFACE_GAP,
+    FloatingSurfaceDesc,
+};
 pub use flyout::{
     DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutAvoidanceConfig, FlyoutBatchInput, FlyoutDesc, FlyoutExtent,
     FlyoutPadding, FlyoutPlacement, FlyoutScrollBody, FlyoutSizing, FlyoutSlot, FlyoutSlots,
     FlyoutTierAssignment, FrameExclusionZoneDecl, MAX_FLYOUT_BACKDROP_TIERS,
     assign_non_overlapping_flyout_tiers,
 };
+pub use unbound_theme::OverlayElevationTier;
 pub use unbound_widgets::overlay::{
     OverlayMotionKind, OverlayPaddingPreset, ResolvedOverlayMotion,
 };
@@ -7460,6 +7466,10 @@ pub struct ViewBuilder<'a> {
     workspace_pending_ranges: &'a mut Vec<(usize, usize)>,
     /// 当前是否处于 `OverlayKind::Tooltip` 构建作用域内（用于强制剥离命中区与焦点）。
     in_tooltip_overlay: bool,
+    /// 当前浮层自由子树作用域（`Flyout` / `FloatingSurface` / `StandardModal`）的单主 CTA 守卫状态：
+    /// `Some((overlay_key, primary_seen))` 表示正在构建该浮层子树，第 2 个起 `ButtonVariant::Primary`
+    /// 将在运行时自动降级为 `ButtonVariant::Secondary` 并输出 debug 诊断日志。
+    overlay_primary_cta_scope: Option<(u64, bool)>,
     /// 本帧通过 `tooltip_for` / `tooltip_for_with` 声明的托管工具提示锚点表：`anchor_key -> delay_ms`。
     managed_tooltip_anchors: &'a mut FxHashMap<u64, u64>,
     /// 本帧处于激活显示态的托管工具提示锚点键（未激活时 `tooltip_for_with` 闭包不求值）。
@@ -9120,6 +9130,7 @@ impl<'a> ViewBuilder<'a> {
         let saved_z_base = self.z_base;
         let saved_key_scope = self.key_scope;
         let saved_in_tooltip = self.in_tooltip_overlay;
+        let saved_overlay_cta_scope = self.overlay_primary_cta_scope;
         let saved_pending_len = self.pending.len();
         let saved_ephemeral_len = self.ephemeral_nodes.len();
         let saved_parent_children_len = self
@@ -9145,6 +9156,7 @@ impl<'a> ViewBuilder<'a> {
                 self.z_base = saved_z_base;
                 self.key_scope = saved_key_scope;
                 self.in_tooltip_overlay = saved_in_tooltip;
+                self.overlay_primary_cta_scope = saved_overlay_cta_scope;
                 self.pending.truncate(saved_pending_len);
                 self.ephemeral_nodes.truncate(saved_ephemeral_len);
                 self.overlay_pending_ranges
@@ -9632,6 +9644,22 @@ impl<'a> ViewBuilder<'a> {
         let effective_zoom =
             apply_global_font_scale_to_widget(&mut widget as &mut dyn Any, self.ctx.font_scale());
         let (effective_key, node) = self.reconcile_node(key, desc, core::panic::Location::caller());
+        if let Some(btn) =
+            (&mut widget as &mut dyn Any).downcast_mut::<unbound_widgets::ButtonDesc>()
+            && matches!(btn.variant, unbound_widgets::ButtonVariant::Primary)
+            && let Some((overlay_key, primary_seen)) = self.overlay_primary_cta_scope.as_mut()
+        {
+            if *primary_seen {
+                tracing::debug!(
+                    overlay_key = *overlay_key,
+                    action_key = effective_key,
+                    "demoted extra Primary CTA in overlay subtree to Secondary to enforce single-primary-CTA contract"
+                );
+                btn.variant = unbound_widgets::ButtonVariant::Secondary;
+            } else {
+                *primary_seen = true;
+            }
+        }
         if let Some(zoom) = effective_zoom {
             self.world
                 .set_measure_fingerprint(node, compute_zoom_measure_fingerprint(zoom));
@@ -12771,8 +12799,9 @@ impl<'a> ViewBuilder<'a> {
                         surface_insert_idx,
                         dlg_node,
                         effective_dlg_key,
+                        unbound_widgets::SurfaceRole::Dialog,
                         8.0,
-                        24.0,
+                        unbound_theme::OverlayElevationTier::Modal,
                         1.0,
                         None,
                     );
@@ -12782,7 +12811,8 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 声明右侧滑出抽屉浮层容器（[`StandardModal::drawer_right`] 的语义化薄包装，
-    /// 统一走 `SurfaceChrome::overlay`、`FocusTrapLevel::Modal`、`EscapePolicy` 与 `DefaultActionPolicy`）。
+    /// 保持 `SurfaceRole::Panel` 亚克力透底与 `OverlayElevationTier::Modal` 阴影，
+    /// 统一走 `FocusTrapLevel::Modal`、`EscapePolicy` 与 `DefaultActionPolicy`）。
     #[track_caller]
     pub fn drawer_right(
         &mut self,
@@ -26753,6 +26783,7 @@ impl<A: Application> AppRuntime<A> {
                 window_content_overlay: &mut self.window_content_overlay,
                 workspace_pending_ranges: &mut workspace_pending_ranges,
                 in_tooltip_overlay: false,
+                overlay_primary_cta_scope: None,
                 managed_tooltip_anchors: &mut self.managed_tooltip.registered_anchors,
                 active_managed_tooltip_anchor,
                 command_registry: &self.command_registry,
@@ -42090,9 +42121,7 @@ mod tests {
                             FlyoutDesc::floating(Vec2::new(120.0, 16.0), 480.0)
                                 .with_height(FlyoutExtent::fixed(40.0))
                                 .with_kind(OverlayKind::WindowOverlay)
-                                .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::xy(
-                                    8.0, 4.0,
-                                )))
+                                .with_padding(FlyoutPadding::Compact)
                                 .with_gap(0.0),
                             |body| {
                                 body.container(
@@ -42129,9 +42158,7 @@ mod tests {
                             FlyoutDesc::floating(Vec2::new(16.0, 80.0), 48.0)
                                 .with_height(FlyoutExtent::fixed(140.0))
                                 .with_kind(OverlayKind::WindowOverlay)
-                                .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::xy(
-                                    6.0, 8.0,
-                                )))
+                                .with_padding(FlyoutPadding::Compact)
                                 .with_gap(6.0),
                             |col| {
                                 col.shell_icon(
@@ -42153,7 +42180,7 @@ mod tests {
                         OVERLAY_FLYOUT,
                         FlyoutDesc::floating(Vec2::new(200.0, 64.0), 180.0)
                             .with_height(FlyoutExtent::fixed(80.0))
-                            .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::all(8.0)))
+                            .with_padding(FlyoutPadding::Compact)
                             .with_gap(4.0),
                         |menu| {
                             menu.button(OVERLAY_BTN, ButtonDesc::label("Menu Action"));
@@ -42318,7 +42345,7 @@ mod tests {
                     ACRYLIC_FLYOUT,
                     FlyoutDesc::floating(Vec2::new(16.0, 16.0), 200.0)
                         .with_height(FlyoutExtent::fixed(64.0))
-                        .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::all(8.0))),
+                        .with_padding(FlyoutPadding::Compact),
                     |flyout| {
                         flyout.button(ACRYLIC_BTN, ButtonDesc::label("Acrylic"));
                     },
@@ -42327,7 +42354,7 @@ mod tests {
                     SOLID_FLYOUT,
                     FlyoutDesc::floating(Vec2::new(16.0, 120.0), 200.0)
                         .with_height(FlyoutExtent::fixed(64.0))
-                        .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::xy(8.0, 4.0)))
+                        .with_padding(FlyoutPadding::Compact)
                         .with_surface_override(SurfaceOverride::Style(SurfaceStyle::Solid)),
                     |flyout| {
                         flyout.button(SOLID_BTN, ButtonDesc::label("Solid Fallback"));
@@ -42416,7 +42443,7 @@ mod tests {
                             .with_height(FlyoutExtent::fixed(48.0))
                             .with_kind(OverlayKind::WindowOverlay)
                             .with_scroll(FlyoutScrollBody::None)
-                            .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::xy(16.0, 8.0)))
+                            .with_padding(FlyoutPadding::Comfortable)
                             .with_gap(8.0),
                         |island| {
                             island.button(ISLAND_BTN, ButtonDesc::label("Action"));
@@ -44815,13 +44842,14 @@ mod tests {
                     );
                     island.text_primary(ISLAND_TEXT_KEY, "Island Caption", 14.0, 500);
                     if self.inject_overflow_backdrop {
-                        let req = unbound_widgets::BackdropRequest::new(
-                            OVERFLOW_BD_KEY,
+                        let req = unbound_widgets::SurfaceChrome::overlay(
                             Rect::new(24.0, 24.0, 120.0, 48.0),
-                            18.0,
+                            10_500,
                         )
-                        .expect("valid backdrop")
-                        .with_z(10_500);
+                        .with_node(OVERFLOW_BD_KEY)
+                        .resolve(unbound_widgets::SurfaceContext::default())
+                        .backdrop
+                        .expect("valid backdrop");
                         island.request_backdrop(req);
                     }
                 });

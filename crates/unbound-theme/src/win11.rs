@@ -68,6 +68,7 @@ pub(crate) fn apply_transparent_mica_srgb_calibration(kind: ThemeKind, entries: 
             entries[Token::ITEM_SELECTED_BG.index()] = c(255, 255, 255, 28);
             entries[Token::ITEM_SELECTED_BORDER.index()] = c(255, 255, 255, 110);
             entries[Token::FLYOUT_STROKE.index()] = c(255, 255, 255, 18);
+            entries[Token::SURFACE_TOP_HIGHLIGHT.index()] = c(255, 255, 255, 20);
             entries[Token::DIVIDER.index()] = c(255, 255, 255, 14);
             entries[Token::CARD_BORDER_HOVER.index()] = c(255, 255, 255, 18);
             entries[Token::CARD_BORDER_HOVER_TOP.index()] = c(255, 255, 255, 24);
@@ -167,6 +168,8 @@ pub fn dark() -> Palette {
         (Token::ACRYLIC_FALLBACK, c(44, 44, 44, 255)),
         // 暗色浮层细描边经 veil(18) 线性校正（a=4），避免线性混合下发白至 #5C5C5C。
         (Token::FLYOUT_STROKE, c(255, 255, 255, veil(18))),
+        // 暗色浮层顶部 1px 微高光：约 8% 白薄纱（经 veil(20) 线性校正）。
+        (Token::SURFACE_TOP_HIGHLIGHT, c(255, 255, 255, veil(20))),
         (Token::CAPTION_CLOSE_HOVER, c(196, 43, 28, 255)),
         (Token::CAPTION_CLOSE_PRESSED, c(178, 42, 26, 255)),
         (Token::ON_CAPTION_CLOSE, c(255, 255, 255, 255)),
@@ -380,6 +383,8 @@ pub fn light() -> Palette {
         (Token::ACRYLIC_TINT_TRANSIENT, c(252, 252, 252, 255)),
         (Token::ACRYLIC_FALLBACK, c(249, 249, 249, 255)),
         (Token::FLYOUT_STROKE, c(0, 0, 0, 15)),
+        // 浅色浮层顶部 1px 微高光：约 70% 白薄纱（178 / 255）。
+        (Token::SURFACE_TOP_HIGHLIGHT, c(255, 255, 255, 178)),
         (Token::CAPTION_CLOSE_HOVER, c(196, 43, 28, 255)),
         (Token::CAPTION_CLOSE_PRESSED, c(178, 42, 26, 255)),
         (Token::ON_CAPTION_CLOSE, c(255, 255, 255, 255)),

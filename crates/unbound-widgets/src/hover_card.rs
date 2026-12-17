@@ -9,7 +9,7 @@ use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
-use unbound_theme::Token;
+use unbound_theme::{OverlayElevationTier, Token};
 
 use crate::overlay::{OverlayEntry, PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
 use crate::primitive::surface;
@@ -22,7 +22,6 @@ pub const HOVER_CARD_DELAY_MS: f32 = 500.0;
 pub const HOVER_CARD_GRACE_MS: f32 = 150.0;
 /// 卡片圆角半径。对齐 WinUI `OverlayCornerRadius = 8`（Flyout/TeachingTip）。
 pub const HOVER_CARD_RADIUS: f32 = 8.0;
-const HOVER_CARD_SHADOW: f32 = 22.0;
 
 /// 悬停卡片描述符。
 #[derive(Clone, Debug, PartialEq)]
@@ -197,7 +196,7 @@ pub fn emit_hover_card(
     let chrome = SurfaceChrome::overlay(rect, 0)
         .with_node(node)
         .with_radius(desc.radius)
-        .with_shadow(HOVER_CARD_SHADOW)
+        .with_elevation(OverlayElevationTier::Flyout)
         .with_override_opt(desc.surface_override);
     let mut overlay = crate::OverlaySurface::popover(node, rect)
         .with_clip_to_bounds(false)
@@ -492,7 +491,8 @@ mod tests {
         assert!(output.overlays[0].surface_chrome.is_some());
         let mut collector = crate::SceneCollector::new(0);
         collector.push(9, output);
-        assert_eq!(collector.primitives.len(), 1);
+        // 亚克力浮层底板 + 1px 顶部微高光（#2000）。
+        assert_eq!(collector.primitives.len(), 2);
         assert_eq!(collector.backdrops.len(), 1);
     }
 

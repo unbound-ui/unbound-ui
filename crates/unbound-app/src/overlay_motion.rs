@@ -242,7 +242,6 @@ mod tests {
     use super::*;
     use unbound_anim::{CategoryMotionPolicy, shadow_safe_clip_rect};
     use unbound_math::Vec2;
-    use unbound_widgets::overlay::BackdropRequest;
 
     #[test]
     fn first_appearance_starts_at_t0_and_height_change_never_replays() {
@@ -431,7 +430,11 @@ mod tests {
                     ..Default::default()
                 };
                 c.push(0x3002, out);
-                let req = BackdropRequest::new(0x3002, panel_rect, 24.0).expect("valid");
+                let req = unbound_widgets::SurfaceChrome::overlay(panel_rect, 0)
+                    .with_node(0x3002)
+                    .resolve(unbound_widgets::SurfaceContext::default())
+                    .backdrop
+                    .expect("valid");
                 c.push_backdrop(req);
             },
         );

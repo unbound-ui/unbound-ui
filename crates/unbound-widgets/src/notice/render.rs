@@ -35,10 +35,9 @@ use crate::primitive::surface;
 use crate::shell::{WidgetIcon, push_widget_icon_command_with_opacity};
 use crate::toast::TOAST_SCROLLBAR_WIDTH;
 use crate::{
-    ControlState, OverlaySurface, PointerPhase, SurfaceChrome, SurfaceOverride, WidgetOutput,
+    ControlState, OverlayElevationTier, OverlaySurface, PointerPhase, SurfaceChrome,
+    SurfaceOverride, WidgetOutput,
 };
-
-const NOTICE_SHADOW: f32 = 18.0;
 
 /// Returns the sub-control hit node ID for a notice's close button.
 #[must_use]
@@ -444,7 +443,7 @@ pub fn emit_notice_with_layout(
                 .with_radius(NOTICE_RADIUS)
                 .with_border_token(Token::CARD_BORDER)
                 .with_border_width(1.0)
-                .with_shadow(NOTICE_SHADOW)
+                .with_elevation(OverlayElevationTier::Menu)
                 .with_opacity(effective_opacity)
                 .with_override_opt(options.surface_override),
         );

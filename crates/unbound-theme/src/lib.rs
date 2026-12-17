@@ -62,7 +62,9 @@ pub use settings_model::{
     resolve_effective_backdrop_preference,
 };
 pub use snapping::{edge_screen, edge_screen_snapped, jitter, snap_error, snap_screen};
-pub use surface::{SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle};
+pub use surface::{
+    OverlayElevationTier, SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle,
+};
 pub use transition::{
     DEFAULT_THEME_TRANSITION_DURATION_SECS, ThemeTransition, ThemeTransitionConfig,
     ease_out_cubic_bezier, interpolate_color_oklab,
@@ -526,6 +528,8 @@ impl Token {
     pub const SKELETON_BASE: Self = Self(154);
     /// 骨架屏（Skeleton）扫光峰值不透明高光色（Dark `#3E3E3E` / Light `#F5F5F5` / HighContrast `#484848`）。
     pub const SKELETON_SHIMMER: Self = Self(155);
+    /// 浮层与面板表面顶部 `1px` 微高光描边颜色（深色约 8% 白薄纱、浅色约 70% 白薄纱、高对比度关闭）。
+    pub const SURFACE_TOP_HIGHLIGHT: Self = Self(156);
 
     /// 按 0..=15 索引返回对应的主题自适应 ANSI 16 色令牌（按位掩码 `idx & 0x0F` 安全收敛）。
     #[must_use]
@@ -713,6 +717,7 @@ impl Token {
             Self::CONTROL_PRESSED => Some("CONTROL_PRESSED"),
             Self::SKELETON_BASE => Some("SKELETON_BASE"),
             Self::SKELETON_SHIMMER => Some("SKELETON_SHIMMER"),
+            Self::SURFACE_TOP_HIGHLIGHT => Some("SURFACE_TOP_HIGHLIGHT"),
             _ => None,
         }
     }
@@ -725,7 +730,7 @@ impl Token {
 ///
 /// [`Token::NONE`] 不在此列表中：它是引擎保留槽位，而非语义颜色。
 ///
-pub const TOKENS: [Token; 153] = [
+pub const TOKENS: [Token; 154] = [
     Token::SURFACE,
     Token::SURFACE_RAISED,
     Token::SURFACE_SUNKEN,
@@ -879,6 +884,7 @@ pub const TOKENS: [Token; 153] = [
     Token::CONTROL_PRESSED,
     Token::SKELETON_BASE,
     Token::SKELETON_SHIMMER,
+    Token::SURFACE_TOP_HIGHLIGHT,
 ];
 
 /// 当前激活的主题。
@@ -1163,6 +1169,10 @@ impl ThemeSet {
                     Color::from_srgb8(249, 249, 249, 255),
                 ),
                 (Token::FLYOUT_STROKE, Color::from_srgb8(0, 0, 0, 15)),
+                (
+                    Token::SURFACE_TOP_HIGHLIGHT,
+                    Color::from_srgb8(255, 255, 255, 178),
+                ),
                 (
                     Token::CAPTION_CLOSE_HOVER,
                     Color::from_srgb8(196, 43, 28, 255),
@@ -1451,6 +1461,10 @@ impl ThemeSet {
                 (Token::ACRYLIC_FALLBACK, Color::from_srgb8(44, 44, 44, 255)),
                 (Token::FLYOUT_STROKE, Color::from_srgb8(255, 255, 255, 24)),
                 (
+                    Token::SURFACE_TOP_HIGHLIGHT,
+                    Color::from_srgb8(255, 255, 255, crate::win11::veil(20)),
+                ),
+                (
                     Token::CAPTION_CLOSE_HOVER,
                     Color::from_srgb8(196, 43, 28, 255),
                 ),
@@ -1726,6 +1740,7 @@ impl ThemeSet {
             (Token::ACRYLIC_TINT_TRANSIENT, Color::BLACK),
             (Token::ACRYLIC_FALLBACK, Color::BLACK),
             (Token::FLYOUT_STROKE, Color::WHITE),
+            (Token::SURFACE_TOP_HIGHLIGHT, Color::TRANSPARENT),
             (
                 Token::CAPTION_CLOSE_HOVER,
                 Color::from_srgb8(196, 43, 28, 255),
@@ -2400,7 +2415,12 @@ mod tests {
         ];
         for token in TOKENS {
             let alpha = palette.color(token).to_array()[3];
-            if translucent.contains(&token) {
+            if token == Token::SURFACE_TOP_HIGHLIGHT {
+                assert_eq!(
+                    alpha, 0.0,
+                    "SURFACE_TOP_HIGHLIGHT must be disabled (transparent) in high contrast"
+                );
+            } else if translucent.contains(&token) {
                 assert!(alpha < 1.0, "token {} should be translucent", token.raw());
             } else {
                 assert_eq!(alpha, 1.0, "token {} must be opaque", token.raw());
@@ -2469,6 +2489,10 @@ mod tests {
         assert_eq!(Token::CONTROL_PRESSED.name(), Some("CONTROL_PRESSED"));
         assert_eq!(Token::SKELETON_BASE.name(), Some("SKELETON_BASE"));
         assert_eq!(Token::SKELETON_SHIMMER.name(), Some("SKELETON_SHIMMER"));
+        assert_eq!(
+            Token::SURFACE_TOP_HIGHLIGHT.name(),
+            Some("SURFACE_TOP_HIGHLIGHT")
+        );
 
         // 未分配的槽位 ID 必须返回 None。
         assert_eq!(Token::new(126).name(), None);
@@ -2830,5 +2854,48 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn surface_top_highlight_token_resolves_across_light_dark_and_high_contrast() {
+        assert_eq!(Token::SURFACE_TOP_HIGHLIGHT.raw(), 156);
+        assert_eq!(
+            Token::SURFACE_TOP_HIGHLIGHT.name(),
+            Some("SURFACE_TOP_HIGHLIGHT")
+        );
+        assert!(TOKENS.contains(&Token::SURFACE_TOP_HIGHLIGHT));
+
+        for set in [ThemeSet::default_set(), ThemeSet::standard()] {
+            // 浅色主题约 70% 白薄纱（178 / 255）。
+            let light = set
+                .palette(ThemeKind::Light)
+                .color(Token::SURFACE_TOP_HIGHLIGHT);
+            assert_eq!(light, Color::from_srgb8(255, 255, 255, 178));
+            assert!(light.a > 0.65 && light.a < 0.75);
+
+            // 深色主题约 8% 白薄纱（经线性空间 veil(20) 校正，保持可见且克制）。
+            let dark = set
+                .palette(ThemeKind::Dark)
+                .color(Token::SURFACE_TOP_HIGHLIGHT);
+            assert_eq!(
+                dark,
+                Color::from_srgb8(255, 255, 255, crate::win11::veil(20))
+            );
+            assert!(dark.a > 0.0 && dark.a < 0.15);
+
+            // 高对比度主题关闭顶部微高光（全透明）。
+            let hc = set
+                .palette(ThemeKind::HighContrast)
+                .color(Token::SURFACE_TOP_HIGHLIGHT);
+            assert_eq!(hc, Color::TRANSPARENT);
+            assert_eq!(hc.a, 0.0);
+        }
+
+        // 深色透明 Mica 校准下还原为真实 sRGB 8% 白薄纱（20 / 255）。
+        let dark_mica = win11::dark().with_transparent_mica_calibration(true);
+        assert_eq!(
+            dark_mica.color(Token::SURFACE_TOP_HIGHLIGHT),
+            Color::from_srgb8(255, 255, 255, 20)
+        );
     }
 }

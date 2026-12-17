@@ -3,9 +3,7 @@
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::{AppEvent, AppRuntime, Application, EventOutcome, WidgetSpec};
 use unbound_math::{Rect, Vec2};
-use unbound_theme::{
-    AcrylicPreset, SurfaceOverride, SurfaceRecipe, SurfaceStyle, ThemeKind, Token,
-};
+use unbound_theme::{AcrylicPreset, SurfaceOverride, SurfaceStyle, ThemeKind, Token};
 use unbound_widgets::{CardDesc, SurfaceChrome};
 
 const CARD_KEY: u64 = 1001;
@@ -206,19 +204,21 @@ fn surface_override_locks_card_against_global_style_switches() {
         assert_ne!(locked[0].shadow_blur, 0);
     }
 
-    // 确认自定义配方逃生舱字段不丢失
-    let custom = SurfaceRecipe {
-        fill_token: Token::SURFACE_SUNKEN,
-        fill_opacity: 0.88,
-        border_token: Token::CARD_BORDER,
-        border_width: 1.5,
-        top_highlight_token: Token::NONE,
-        shadow_scale: 0.5,
-        acrylic_preset: None,
-        blur_radius: None,
-    };
-    let resolved = SurfaceChrome::card(Rect::new(0.0, 0.0, 120.0, 60.0), 100)
-        .with_override(SurfaceOverride::Recipe(custom))
+    // 确认风格覆写对浮层生效且仍受高对比度无障碍闸门约束
+    let resolved_translucent = SurfaceChrome::overlay(Rect::new(0.0, 0.0, 120.0, 60.0), 100)
+        .with_override(SurfaceOverride::Style(SurfaceStyle::Translucent))
         .resolve(rt.context().surface_context());
-    assert_eq!(resolved.recipe, custom);
+    assert!(resolved_translucent.backdrop.is_none());
+    assert_eq!(
+        resolved_translucent.recipe.top_highlight_token,
+        Token::SURFACE_TOP_HIGHLIGHT
+    );
+
+    rt.set_theme(ThemeKind::HighContrast);
+    let resolved_hc = SurfaceChrome::overlay(Rect::new(0.0, 0.0, 120.0, 60.0), 100)
+        .with_override(SurfaceOverride::Style(SurfaceStyle::Acrylic))
+        .resolve(rt.context().surface_context());
+    assert!(resolved_hc.backdrop.is_none());
+    assert_eq!(resolved_hc.recipe.fill_opacity, 1.0);
+    assert_eq!(resolved_hc.recipe.top_highlight_token, Token::NONE);
 }

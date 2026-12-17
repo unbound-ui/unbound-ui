@@ -9,11 +9,15 @@
 //!    覆盖全部 11 个核心浮层原语（`Menu`、`ContextMenu`、`Popover`、`Combobox`、`InputDropdown`、
 //!    `HoverCard`、`AddressBar` 下拉、`ScaleOsd`、`AlertDialog`、`Modal`、`AnchoredFlyoutFrame`）。
 
-use unbound_app::{AppEvent, AppRuntime, Application, EventOutcome, FlyoutDesc, FlyoutSizing};
-use unbound_math::{Rect, Vec2};
-use unbound_theme::{
-    AcrylicPreset, SurfaceOverride, SurfaceRecipe, SurfaceStyle, ThemeKind, Token,
+use unbound_app::{
+    AppEvent, AppRuntime, Application, COMPACT_TOOLBAR_ACTIVE_INDICATOR_HEIGHT,
+    COMPACT_TOOLBAR_BUTTON_SIZE, COMPACT_TOOLBAR_DIVIDER_HEIGHT, COMPACT_TOOLBAR_HEIGHT,
+    CompactToolbarButtonDesc, EventOutcome, FloatingSurfaceDesc, FlyoutDesc, FlyoutSizing,
+    OverlayElevationTier,
 };
+use unbound_icons::FluentIcon;
+use unbound_math::{Rect, Vec2};
+use unbound_theme::{AcrylicPreset, SurfaceOverride, SurfaceStyle, ThemeKind, Token};
 use unbound_widgets::address_bar::{AddressBarDesc, AddressBarState, emit_address_bar};
 use unbound_widgets::alert_dialog::{AlertDialogDesc, emit_alert_dialog};
 use unbound_widgets::combobox::{ComboItem, ComboboxDesc, ComboboxState, emit_combobox_popup};
@@ -25,11 +29,11 @@ use unbound_widgets::input_dropdown::{
 use unbound_widgets::menu::{MenuDesc, MenuItem, MenuState, emit_menu};
 use unbound_widgets::modal::{ModalDesc, emit_modal};
 use unbound_widgets::overlay::{
-    ACRYLIC_OVERLAY_SHADOW, AnchoredFlyoutFrame, AnchoredFlyoutStyle, Placement,
+    AnchoredFlyoutFrame, AnchoredFlyoutStyle, OverlayPaddingPreset, Placement,
 };
 use unbound_widgets::popover::{PopoverDesc, emit_popover};
 use unbound_widgets::scale_osd::{ScaleOsdDesc, emit_scale_osd};
-use unbound_widgets::{ButtonDesc, ControlState, SceneCollector, SurfaceContext};
+use unbound_widgets::{ButtonDesc, ButtonVariant, ControlState, SceneCollector, SurfaceContext};
 
 const ANCHOR_KEY: u64 = 2001;
 const POPOVER_KEY: u64 = 2002;
@@ -216,7 +220,8 @@ fn collect_overlay_with_context(
             collector.push(310, out.output);
         }
         "anchored_flyout" => {
-            let mut style = AnchoredFlyoutStyle::default().with_shadow_blur(ACRYLIC_OVERLAY_SHADOW);
+            let mut style =
+                AnchoredFlyoutStyle::default().with_elevation(OverlayElevationTier::Flyout);
             style.surface_override = override_opt;
             let frame = AnchoredFlyoutFrame::place(
                 anchor,
@@ -372,12 +377,24 @@ fn runtime_surface_context_drives_all_eleven_overlay_primitives() {
     let acrylic_ctx = rt.context().surface_context();
     for kind in ALL_OVERLAY_KINDS {
         let c = collect_overlay_with_context(kind, acrylic_ctx, None);
-        assert_eq!(
-            c.backdrops.len(),
-            1,
-            "{kind}: Acrylic must emit 1 BackdropRequest"
-        );
-        assert_eq!(c.backdrops[0].preset, AcrylicPreset::Transient);
+        if matches!(kind, "modal" | "alert_dialog") {
+            // 方案 A：Modal / AlertDialog 走 `SurfaceRole::Dialog`（高对比全不透明实底，0 模糊 Pass）。
+            assert!(
+                c.backdrops.is_empty(),
+                "{kind}: Dialog role must emit 0 BackdropRequests under Acrylic"
+            );
+            assert!(c.primitives.iter().any(|p| {
+                p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                    && (p.opacity() - 1.0).abs() < 0.02
+            }));
+        } else {
+            assert_eq!(
+                c.backdrops.len(),
+                1,
+                "{kind}: Acrylic must emit 1 BackdropRequest"
+            );
+            assert_eq!(c.backdrops[0].preset, AcrylicPreset::Transient);
+        }
     }
 
     // 2. Solid / Translucent / Flat
@@ -428,24 +445,349 @@ fn runtime_surface_context_drives_all_eleven_overlay_primitives() {
         );
     }
 
-    // 4. 显式自定义配方逃生舱
-    let custom = SurfaceRecipe {
-        fill_token: Token::SURFACE_SUNKEN,
-        fill_opacity: 0.89,
-        border_token: Token::CARD_BORDER,
-        border_width: 1.5,
-        top_highlight_token: Token::NONE,
-        shadow_scale: 0.0,
-        acrylic_preset: None,
-        blur_radius: None,
-    };
+    // 4. 显式风格覆写（Translucent 跳过模糊，且 HighContrast 下强制降级为不透明纯色）
     for kind in ALL_OVERLAY_KINDS {
-        let c =
-            collect_overlay_with_context(kind, acrylic_ctx, Some(SurfaceOverride::Recipe(custom)));
+        let c = collect_overlay_with_context(
+            kind,
+            acrylic_ctx,
+            Some(SurfaceOverride::Style(SurfaceStyle::Translucent)),
+        );
         assert!(c.backdrops.is_empty());
-        assert!(c.primitives.iter().any(|p| {
-            p.fill_token_or_uv == u32::from(Token::SURFACE_SUNKEN.raw())
-                && (p.opacity() - 0.89).abs() < 0.02
+        if matches!(kind, "modal" | "alert_dialog") {
+            assert!(c.primitives.iter().any(|p| {
+                p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                    && (p.opacity() - 1.0).abs() < 0.02
+            }));
+        } else {
+            assert!(c.primitives.iter().any(|p| {
+                p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                    && p.opacity() > 0.5
+                    && p.opacity() < 1.0
+            }));
+        }
+
+        let c_hc = collect_overlay_with_context(
+            kind,
+            hc_ctx,
+            Some(SurfaceOverride::Style(SurfaceStyle::Acrylic)),
+        );
+        assert!(c_hc.backdrops.is_empty());
+        assert!(c_hc.primitives.iter().any(|p| {
+            p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                && (p.opacity() - 1.0).abs() < 0.02
         }));
+    }
+}
+
+#[test]
+fn compact_toolbar_floating_surface_preset_emits_36dp_island_with_ghost_buttons_divider_and_accent_bar()
+ {
+    const TOOLBAR_KEY: u64 = 0x2003_0001;
+    const BTN_ACTIVE_KEY: u64 = 0x2003_0002;
+    const DIVIDER_KEY: u64 = 0x2003_0003;
+    const BTN_IDLE_KEY: u64 = 0x2003_0004;
+
+    struct CompactToolbarApp;
+    impl Application for CompactToolbarApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut unbound_app::AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut unbound_app::AppContext,
+        ) -> EventOutcome {
+            EventOutcome::default()
+        }
+        fn view(&mut self, _state: &Self::State, view: &mut unbound_app::ViewBuilder) {
+            let desc = FloatingSurfaceDesc::compact_toolbar(Vec2::new(40.0, 40.0));
+            assert_eq!(desc.padding, OverlayPaddingPreset::Compact);
+            assert_eq!(desc.radius(), 8.0);
+            assert_eq!(desc.elevation(), OverlayElevationTier::Island);
+            assert_eq!(desc.elevation_shadow(), 20.0);
+
+            let _ = view.floating_surface(TOOLBAR_KEY, desc, |bar| {
+                bar.compact_toolbar_button(
+                    BTN_ACTIVE_KEY,
+                    CompactToolbarButtonDesc::new(FluentIcon::Edit, "Edit").active(true),
+                );
+                bar.compact_toolbar_divider(DIVIDER_KEY);
+                bar.compact_toolbar_button(
+                    BTN_IDLE_KEY,
+                    CompactToolbarButtonDesc::new(FluentIcon::Delete, "Delete"),
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(CompactToolbarApp, Vec2::new(800.0, 600.0));
+    rt.frame(0.016);
+
+    // 1. 浮岛容器固定 36dp 高、8dp 圆角与 Island(20) 阴影。
+    let bar_span = rt
+        .scene()
+        .node_spans
+        .get(&TOOLBAR_KEY)
+        .copied()
+        .expect("compact toolbar must emit surface span");
+    let bar_prims = &rt.scene().primitives[bar_span.0 as usize..bar_span.1 as usize];
+    let bg = bar_prims
+        .iter()
+        .find(|p| (p.size[1] - COMPACT_TOOLBAR_HEIGHT).abs() < 0.5)
+        .expect("compact toolbar background must be 36dp tall");
+    assert!((bg.radii()[0] - 8.0).abs() < 0.1);
+    assert!((bg.shadow_blur() - 20.0).abs() < 0.1);
+
+    // 2. 激活态 28x28 按钮：采用 Token::PRIMARY_SOFT 柔底 + 2px 底部 Token::PRIMARY 指示条（严禁实心蓝填充）。
+    let active_span = rt
+        .scene()
+        .node_spans
+        .get(&BTN_ACTIVE_KEY)
+        .copied()
+        .expect("active compact toolbar button span");
+    let active_prims = &rt.scene().primitives[active_span.0 as usize..active_span.1 as usize];
+    assert!(
+        active_prims.iter().any(|p| {
+            (p.size[0] - COMPACT_TOOLBAR_BUTTON_SIZE).abs() < 0.5
+                && (p.size[1] - COMPACT_TOOLBAR_BUTTON_SIZE).abs() < 0.5
+                && p.fill_token_or_uv == u32::from(Token::PRIMARY_SOFT.raw())
+        }),
+        "active compact toolbar button must use Token::PRIMARY_SOFT soft fill"
+    );
+    assert!(
+        active_prims.iter().any(|p| {
+            (p.size[1] - COMPACT_TOOLBAR_ACTIVE_INDICATOR_HEIGHT).abs() < 0.1
+                && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+                && p.opacity() > 0.95
+        }),
+        "active compact toolbar button must emit visible 2px bottom Token::PRIMARY indicator"
+    );
+
+    // 3. 竖分割线严格为 1px x 16dp，Token::DIVIDER（容器表面图元由 BoxSurface 发射）。
+    let div_rect = rt
+        .widget_rect(DIVIDER_KEY)
+        .expect("compact toolbar divider layout rect");
+    assert!((div_rect.width() - 1.0).abs() < 0.1);
+    assert!((div_rect.height() - COMPACT_TOOLBAR_DIVIDER_HEIGHT).abs() < 0.5);
+    assert!(
+        rt.scene().primitives.iter().any(|p| {
+            (p.local_pos[0] - div_rect.origin.x).abs() < 0.5
+                && (p.local_pos[1] - div_rect.origin.y).abs() < 0.5
+                && (p.size[0] - 1.0).abs() < 0.1
+                && (p.size[1] - COMPACT_TOOLBAR_DIVIDER_HEIGHT).abs() < 0.5
+                && p.fill_token_or_uv == u32::from(Token::DIVIDER.raw())
+        }),
+        "expected 1x{COMPACT_TOOLBAR_DIVIDER_HEIGHT} Token::DIVIDER primitive at {div_rect:?}"
+    );
+
+    // 4. 非激活态 28x28 幽灵按钮：Token::NONE 透明底 + 0 透明度底部指示条。
+    let idle_span = rt
+        .scene()
+        .node_spans
+        .get(&BTN_IDLE_KEY)
+        .copied()
+        .expect("idle compact toolbar button span");
+    let idle_prims = &rt.scene().primitives[idle_span.0 as usize..idle_span.1 as usize];
+    assert!(
+        idle_prims.iter().any(|p| {
+            (p.size[0] - COMPACT_TOOLBAR_BUTTON_SIZE).abs() < 0.5
+                && (p.size[1] - COMPACT_TOOLBAR_BUTTON_SIZE).abs() < 0.5
+                && p.fill_token_or_uv == u32::from(Token::NONE.raw())
+        }),
+        "idle compact toolbar button must use Token::NONE ghost background"
+    );
+    assert!(
+        idle_prims
+            .iter()
+            .filter(|p| (p.size[1] - COMPACT_TOOLBAR_ACTIVE_INDICATOR_HEIGHT).abs() < 0.1)
+            .all(|p| p.opacity() < 0.01),
+        "idle compact toolbar button must hide bottom Accent indicator"
+    );
+}
+
+#[test]
+fn flyout_header_close_button_uses_transparent_ghost_background_without_solid_patch() {
+    const FLYOUT_KEY: u64 = 0x2003_0101;
+    const CLOSE_BTN_KEY: u64 = 0x2003_0102;
+    const BODY_TEXT_KEY: u64 = 0x2003_0103;
+
+    struct FlyoutCloseApp;
+    impl Application for FlyoutCloseApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut unbound_app::AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut unbound_app::AppContext,
+        ) -> EventOutcome {
+            EventOutcome::default()
+        }
+        fn view(&mut self, _state: &Self::State, view: &mut unbound_app::ViewBuilder) {
+            view.flyout(
+                FLYOUT_KEY,
+                FlyoutDesc::floating(Vec2::new(60.0, 60.0), 260.0)
+                    .with_motion(unbound_widgets::OverlayMotionKind::None),
+                |slots| {
+                    slots.header_with_close("Properties", CLOSE_BTN_KEY);
+                    slots.body(|body| {
+                        body.text_primary(BODY_TEXT_KEY, "Content", 13.0, 400);
+                    });
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(FlyoutCloseApp, Vec2::new(800.0, 600.0));
+    rt.frame(0.016);
+
+    let close_span = rt
+        .scene()
+        .node_spans
+        .get(&CLOSE_BTN_KEY)
+        .copied()
+        .expect("flyout close button must emit primitive span");
+    let close_prims = &rt.scene().primitives[close_span.0 as usize..close_span.1 as usize];
+    assert!(
+        close_prims
+            .iter()
+            .any(|p| p.fill_token_or_uv == u32::from(Token::NONE.raw())),
+        "flyout close button idle background must be Token::NONE"
+    );
+    assert!(
+        close_prims
+            .iter()
+            .all(|p| p.fill_token_or_uv != u32::from(Token::OVERLAY_BG.raw())),
+        "flyout close button must not emit Token::OVERLAY_BG solid patch"
+    );
+}
+
+#[test]
+fn overlay_free_subtree_demotes_extra_primary_cta_to_secondary_in_flyout_and_floating_surface() {
+    const OUTSIDE_PRIMARY_1: u64 = 0x2003_0201;
+    const OUTSIDE_PRIMARY_2: u64 = 0x2003_0202;
+    const FLYOUT_KEY: u64 = 0x2003_0210;
+    const FLYOUT_PRIMARY_1: u64 = 0x2003_0211;
+    const FLYOUT_PRIMARY_2: u64 = 0x2003_0212;
+    const ISLAND_KEY: u64 = 0x2003_0220;
+    const ISLAND_PRIMARY_1: u64 = 0x2003_0221;
+    const ISLAND_PRIMARY_2: u64 = 0x2003_0222;
+
+    struct PrimaryCtaScopeApp;
+    impl Application for PrimaryCtaScopeApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut unbound_app::AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut unbound_app::AppContext,
+        ) -> EventOutcome {
+            EventOutcome::default()
+        }
+        fn view(&mut self, _state: &Self::State, view: &mut unbound_app::ViewBuilder) {
+            // 常规流内不受单浮层主 CTA 守卫限制，两个 Primary 均保留 Token::PRIMARY。
+            view.button(
+                OUTSIDE_PRIMARY_1,
+                ButtonDesc::label("Flow Primary 1").variant(ButtonVariant::Primary),
+            );
+            view.button(
+                OUTSIDE_PRIMARY_2,
+                ButtonDesc::label("Flow Primary 2").variant(ButtonVariant::Primary),
+            );
+
+            // Flyout 自由子树内第 1 个 Primary 保留，第 2 个自动降级为 Secondary。
+            view.flyout_simple(
+                FLYOUT_KEY,
+                FlyoutDesc::floating(Vec2::new(40.0, 120.0), 260.0)
+                    .with_motion(unbound_widgets::OverlayMotionKind::None),
+                |pop| {
+                    pop.button(
+                        FLYOUT_PRIMARY_1,
+                        ButtonDesc::label("Apply").variant(ButtonVariant::Primary),
+                    );
+                    pop.button(
+                        FLYOUT_PRIMARY_2,
+                        ButtonDesc::label("Apply All").variant(ButtonVariant::Primary),
+                    );
+                },
+            );
+
+            // FloatingSurface 自由子树内同样独立执行单 Primary 自动降级。
+            let _ = view.floating_surface(
+                ISLAND_KEY,
+                FloatingSurfaceDesc::row(Vec2::new(360.0, 120.0))
+                    .with_motion(unbound_widgets::OverlayMotionKind::None),
+                |island| {
+                    island.button(
+                        ISLAND_PRIMARY_1,
+                        ButtonDesc::label("Run").variant(ButtonVariant::Primary),
+                    );
+                    island.button(
+                        ISLAND_PRIMARY_2,
+                        ButtonDesc::label("Run All").variant(ButtonVariant::Primary),
+                    );
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(PrimaryCtaScopeApp, Vec2::new(960.0, 640.0));
+    rt.frame(0.016);
+
+    let has_fill = |key: u64, token: Token| -> bool {
+        let span = rt
+            .scene()
+            .node_spans
+            .get(&key)
+            .copied()
+            .unwrap_or_else(|| panic!("missing span for key {key:#x}"));
+        rt.scene().primitives[span.0 as usize..span.1 as usize]
+            .iter()
+            .any(|p| p.fill_token_or_uv == u32::from(token.raw()))
+    };
+
+    // 常规流：两个主按钮都保留 Token::PRIMARY。
+    assert!(has_fill(OUTSIDE_PRIMARY_1, Token::PRIMARY));
+    assert!(has_fill(OUTSIDE_PRIMARY_2, Token::PRIMARY));
+
+    // Flyout：首个保留 Primary，第 2 个降级为 Secondary（CONTROL_FILL 且不含 Token::PRIMARY）。
+    assert!(has_fill(FLYOUT_PRIMARY_1, Token::PRIMARY));
+    assert!(!has_fill(FLYOUT_PRIMARY_2, Token::PRIMARY));
+    assert!(has_fill(FLYOUT_PRIMARY_2, Token::CONTROL_FILL));
+
+    // FloatingSurface：首个保留 Primary，第 2 个降级为 Secondary。
+    assert!(has_fill(ISLAND_PRIMARY_1, Token::PRIMARY));
+    assert!(!has_fill(ISLAND_PRIMARY_2, Token::PRIMARY));
+    assert!(has_fill(ISLAND_PRIMARY_2, Token::CONTROL_FILL));
+}
+
+#[test]
+fn flyout_and_floating_surface_lock_8dp_radius_and_derive_five_tier_elevation_shadows() {
+    let default_flyout = FlyoutDesc::floating(Vec2::new(20.0, 20.0), 220.0);
+    assert_eq!(default_flyout.radius(), 8.0);
+    assert_eq!(default_flyout.elevation(), OverlayElevationTier::Flyout);
+    assert_eq!(default_flyout.elevation_shadow(), 24.0);
+
+    for (tier, expected_shadow) in [
+        (OverlayElevationTier::Tooltip, 8.0),
+        (OverlayElevationTier::Menu, 18.0),
+        (OverlayElevationTier::Island, 20.0),
+        (OverlayElevationTier::Flyout, 24.0),
+        (OverlayElevationTier::Modal, 40.0),
+    ] {
+        let d = FlyoutDesc::floating(Vec2::new(20.0, 20.0), 220.0).with_elevation(tier);
+        assert_eq!(d.radius(), 8.0);
+        assert_eq!(d.elevation(), tier);
+        assert_eq!(d.elevation_shadow(), expected_shadow);
+    }
+
+    let island_row = FloatingSurfaceDesc::row(Vec2::new(10.0, 10.0));
+    let island_col = FloatingSurfaceDesc::column(Vec2::new(10.0, 10.0));
+    let island_bar = FloatingSurfaceDesc::compact_toolbar(Vec2::new(10.0, 10.0));
+    for d in [island_row, island_col, island_bar] {
+        assert_eq!(d.radius(), 8.0);
+        assert_eq!(d.elevation(), OverlayElevationTier::Island);
+        assert_eq!(d.elevation_shadow(), 20.0);
     }
 }

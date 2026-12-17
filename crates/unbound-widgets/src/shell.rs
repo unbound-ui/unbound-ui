@@ -1803,27 +1803,17 @@ mod tests {
         assert_eq!(flat.primitives[0].shadow_blur, 0);
         assert_eq!(flat.primitives[0].opacity(), 1.0);
 
-        // 悬浮画布卡片通过 SurfaceOverride::Recipe 显式启用 Pane 模糊
-        let floating_recipe = crate::SurfaceRecipe {
-            fill_token: Token::CARD_BG,
-            fill_opacity: 0.72,
-            border_token: Token::FLYOUT_STROKE,
-            border_width: 1.0,
-            top_highlight_token: Token::NONE,
-            shadow_scale: 1.0,
-            acrylic_preset: Some(unbound_theme::AcrylicPreset::Pane),
-            blur_radius: Some(unbound_theme::AcrylicPreset::Pane.default_blur()),
-        };
-        let floating_desc = desc.with_surface_override(SurfaceOverride::Recipe(floating_recipe));
-        let floating_out = emit_feature_card(51, &floating_desc, ControlState::default(), &[], &[]);
-        let mut floating_col = crate::SceneCollector::new(0);
-        floating_col.set_surface_context(crate::SurfaceContext::default());
-        floating_col.push(51, floating_out);
-        assert_eq!(floating_col.backdrops.len(), 1);
-        assert_eq!(
-            floating_col.backdrops[0].preset,
-            unbound_theme::AcrylicPreset::Pane
-        );
+        // 卡片通过 SurfaceOverride::Style(Flat) 局部锁定扁平样式：不受全局 Acrylic 影响且阴影归零
+        let flat_override_desc =
+            desc.with_surface_override(SurfaceOverride::Style(crate::SurfaceStyle::Flat));
+        let flat_override_out =
+            emit_feature_card(51, &flat_override_desc, ControlState::default(), &[], &[]);
+        let mut flat_override_col = crate::SceneCollector::new(0);
+        flat_override_col.set_surface_context(crate::SurfaceContext::default());
+        flat_override_col.push(51, flat_override_out);
+        assert!(flat_override_col.backdrops.is_empty());
+        assert_eq!(flat_override_col.primitives[0].shadow_blur, 0);
+        assert_eq!(flat_override_col.primitives[0].opacity(), 1.0);
     }
 
     #[test]

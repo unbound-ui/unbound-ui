@@ -18,15 +18,15 @@ use crate::avoidance::{
 };
 use crate::overlay::{BackdropRequest, OverlayKind, Placement};
 use crate::primitive::surface;
-use crate::surface_chrome::SurfaceChrome;
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::switch::CONTROL_LAYER;
 use crate::tooltip::TooltipDesc;
 use crate::{ControlState, OverlaySurface, WidgetOutput};
 
-/// 工具栏高度。对齐 WinUI `AppBarThemeCompactHeight = 48`（`CommandBar_themeresources.xaml`）。
-pub const TOOLBAR_HEIGHT: f32 = 48.0;
-/// 单个工具按钮尺寸。对齐 WinUI `AppBarButton` 32 × 32。
-pub const TOOL_BUTTON: f32 = 32.0;
+/// 工具栏高度。收口为方案 A `36.0dp` 单行紧凑悬浮工具岛标准。
+pub const TOOLBAR_HEIGHT: f32 = 36.0;
+/// 单个工具按钮尺寸。收口为 `28 × 28dp` 幽灵图标按钮。
+pub const TOOL_BUTTON: f32 = 28.0;
 /// 按钮间距。对齐 WinUI CommandBar 分组间距 4。
 pub const TOOL_GAP: f32 = 4.0;
 /// 缩放读数区域宽度。
@@ -38,12 +38,14 @@ pub const ZOOM_RANGE: (f32, f32) = (0.05, 64.0);
 
 /// 浮动工具栏圆角。对齐 WinUI `OverlayCornerRadius = 8`（浮层容器）。
 const TOOLBAR_RADIUS: f32 = 8.0;
-/// 浮动工具栏基础海拔阴影模糊半径（逻辑像素）。
-const TOOLBAR_SHADOW: f32 = 18.0;
 /// 按钮与缩放读数圆角。对齐 WinUI `ControlCornerRadius = 4`。
 const BUTTON_RADIUS: f32 = 4.0;
-/// 分隔线上下留白。对齐 WinUI `AppBarSeparatorMargin = 2,8,2,8`。
-const SEPARATOR_MARGIN: f32 = 8.0;
+/// 分隔线上下留白（`36 - 10 * 2 = 16dp` 竖分割线高度）。
+const SEPARATOR_MARGIN: f32 = 10.0;
+/// 选中态底部 Accent 指示条高度（`2px`）。
+const ACTIVE_INDICATOR_HEIGHT: f32 = 2.0;
+/// 选中态底部 Accent 指示条水平内缩。
+const ACTIVE_INDICATOR_INSET_X: f32 = 6.0;
 
 /// 画布工具类型。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -295,7 +297,7 @@ impl CanvasToolbarDesc {
         let mut chrome = SurfaceChrome::overlay(rect, z)
             .with_node(node)
             .with_radius(TOOLBAR_RADIUS)
-            .with_shadow(TOOLBAR_SHADOW)
+            .with_elevation(OverlayElevationTier::Island)
             .with_border_width(1.0);
         if self.backdrop_blur <= 0.0 {
             chrome = chrome.with_override(SurfaceOverride::Style(SurfaceStyle::Solid));
@@ -386,10 +388,11 @@ pub fn emit_canvas_toolbar(
             break;
         }
         let active = tool == state.active;
-        // 每个可见工具在池中始终占有一个槽位：激活工具绘制主填充色，
-        // 其余工具保留悬停底色，悬停仅改变其不透明度，因此图元序列永不重排。
+        // 每个可见工具在池中恒定占据 2 个槽位（底板 + 2px 底部 Accent 指示条）：
+        // 选中态采用 `Token::PRIMARY_SOFT` 柔底 + `2px Token::PRIMARY` 底部指示条（禁用实心蓝填充），
+        // 非选中态保持透明幽灵底（悬停显现 `Token::HOVER`）与 0 透明度指示条，确保图元序列恒定不重排。
         let slot = if active {
-            surface(button, BUTTON_RADIUS, Token::PRIMARY, desc.z + 1)
+            surface(button, BUTTON_RADIUS, Token::PRIMARY_SOFT, desc.z + 1)
         } else {
             // 悬停底色对齐 WinUI `AppBarButtonBackgroundPointerOver`
             // （`SubtleFillColorSecondary`，即 HOVER 令牌）。
@@ -401,6 +404,25 @@ pub fn emit_canvas_toolbar(
             wash
         };
         primitives.push(slot);
+
+        let bar_w = (button.width() - ACTIVE_INDICATOR_INSET_X * 2.0).max(4.0);
+        let bar_rect = Rect::new(
+            button.origin.x + (button.width() - bar_w) * 0.5,
+            button.max().y - ACTIVE_INDICATOR_HEIGHT,
+            bar_w,
+            ACTIVE_INDICATOR_HEIGHT,
+        );
+        let mut indicator = surface(
+            bar_rect,
+            ACTIVE_INDICATOR_HEIGHT * 0.5,
+            Token::PRIMARY,
+            desc.z + 2,
+        );
+        indicator.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+            indicator.depth_u16(),
+            if active { 1.0 } else { 0.0 },
+        );
+        primitives.push(indicator);
         tools.push((
             tool,
             HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), button)
@@ -758,6 +780,71 @@ mod tests {
             "avoided toolbar {:?} must not overlap blocker {:?}",
             avoided.rect,
             blocker
+        );
+    }
+
+    #[test]
+    fn canvas_toolbar_compact_36dp_geometry_and_soft_bottom_accent_selection() {
+        assert_eq!(TOOLBAR_HEIGHT, 36.0);
+        assert_eq!(TOOL_BUTTON, 28.0);
+
+        let desc = desc();
+        assert_eq!(desc.rect().height(), 36.0);
+        assert_eq!(desc.separator_rect().height(), 16.0);
+
+        let mut state = CanvasToolbarState::new(1.0);
+        state.set_tool(CanvasTool::Pen);
+        let emitted = emit_canvas_toolbar(6, &desc, &state, &[], ControlState::default());
+
+        // 浮岛阴影严格对齐 `OverlayElevationTier::Island` (`20.0dp`)。
+        assert_eq!(
+            emitted.output.surfaces[0].elevation_shadow,
+            OverlayElevationTier::Island.shadow_radius()
+        );
+
+        let pen_rect = desc.tool_rect(CanvasTool::Pen);
+        assert_eq!(pen_rect.width(), 28.0);
+        assert_eq!(pen_rect.height(), 28.0);
+
+        // 选中工具底板使用 `Token::PRIMARY_SOFT` 柔底，禁用实心 `Token::PRIMARY` 填充。
+        let pen_bg = emitted
+            .output
+            .primitives
+            .iter()
+            .find(|p| {
+                (p.local_pos[0] - pen_rect.origin.x).abs() < 0.01
+                    && (p.local_pos[1] - pen_rect.origin.y).abs() < 0.01
+                    && (p.size[0] - 28.0).abs() < 0.01
+                    && (p.size[1] - 28.0).abs() < 0.01
+            })
+            .expect("active tool background slot");
+        assert_eq!(pen_bg.fill_token_or_uv, u32::from(Token::PRIMARY_SOFT.raw()));
+        assert_ne!(pen_bg.fill_token_or_uv, u32::from(Token::PRIMARY.raw()));
+
+        // 选中工具底部携带 `2.0dp` 高的 `Token::PRIMARY` Accent 指示条，且不透明度为 1.0。
+        let active_bar = emitted
+            .output
+            .primitives
+            .iter()
+            .find(|p| {
+                p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+                    && (p.size[1] - 2.0).abs() < 0.01
+                    && p.opacity() > 0.99
+            })
+            .expect("active tool 2px bottom Accent indicator bar");
+        assert!(
+            (active_bar.local_pos[1] + active_bar.size[1] - pen_rect.max().y).abs() < 0.01,
+            "indicator bar must align with bottom of active tool button"
+        );
+
+        // 切换选中工具时图元总数严格恒定。
+        let mut other_state = CanvasToolbarState::new(1.0);
+        other_state.set_tool(CanvasTool::Select);
+        let other_emitted =
+            emit_canvas_toolbar(6, &desc, &other_state, &[], ControlState::default());
+        assert_eq!(
+            emitted.output.primitives.len(),
+            other_emitted.output.primitives.len()
         );
     }
 }

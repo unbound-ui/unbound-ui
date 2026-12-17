@@ -9,14 +9,12 @@ use unbound_text::GlyphQuad;
 use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
 
 use crate::primitive::{glyphs, outlined, surface};
-use crate::surface_chrome::SurfaceChrome;
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 气泡圆角半径。对齐 WinUI `OverlayCornerRadius = 8`（`FlyoutPresenter` 的 `CornerRadius`）。
 const POPCONFIRM_RADIUS: f32 = 8.0;
-/// 气泡阴影模糊半径，与菜单/Toast 的屏幕级浮层阴影同档。
-const POPCONFIRM_SHADOW: f32 = 18.0;
 /// 按钮圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 const POPCONFIRM_BUTTON_RADIUS: f32 = 4.0;
 /// 按钮高度上限。对齐 WinUI 标准 `Button` 的 `MinHeight = 32`。
@@ -102,7 +100,7 @@ pub fn emit_popconfirm(
     let mut chrome = SurfaceChrome::overlay(desc.rect, desc.z)
         .with_node(node)
         .with_radius(POPCONFIRM_RADIUS)
-        .with_shadow(POPCONFIRM_SHADOW)
+        .with_elevation(OverlayElevationTier::Flyout)
         .with_border_width(1.0);
     if state.disabled {
         chrome = chrome.with_override(SurfaceOverride::Style(SurfaceStyle::Solid));

@@ -10,7 +10,9 @@ use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_math::Rect;
 use unbound_theme::{CornerContext, ThemeKind, Token};
 
-pub use unbound_theme::{SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle};
+pub use unbound_theme::{
+    OverlayElevationTier, SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle,
+};
 
 use crate::overlay::BackdropRequest;
 use crate::primitive::instance;
@@ -157,6 +159,13 @@ impl SurfaceChrome {
         self
     }
 
+    /// 按五档浮层解析阴影阶梯（[`OverlayElevationTier`]）设置基础海拔阴影模糊半径。
+    #[must_use]
+    pub const fn with_elevation(mut self, tier: OverlayElevationTier) -> Self {
+        self.elevation_shadow = tier.shadow_radius();
+        self
+    }
+
     /// 局部覆写填充语义令牌。
     #[must_use]
     pub const fn with_fill_token(mut self, token: Token) -> Self {
@@ -256,7 +265,7 @@ impl SurfaceChrome {
         );
         primitives.push(base);
 
-        // `Acrylic` 风格下的 `Card` 附加 1px 顶部微高光描边，提升透底薄纱的边缘层次感。
+        // `Acrylic` / `Translucent` 风格下的 `Overlay` / `Panel` 附加 1px 顶部微高光描边，提升浮层边缘层次感。
         if recipe.top_highlight_token != Token::NONE {
             let inset_left = resolved_corner.radii[0].max(0.0);
             let inset_right = resolved_corner.radii[1].max(0.0);
@@ -404,5 +413,34 @@ mod tests {
             clamped_nan.backdrop.expect("nan fallback backdrop").opacity,
             1.0
         );
+    }
+
+    #[test]
+    fn with_elevation_maps_five_canonical_tiers_and_flat_zeroes_shadow() {
+        let rect = Rect::new(0.0, 0.0, 220.0, 120.0);
+        let expected = [
+            (OverlayElevationTier::Tooltip, 8.0_f32),
+            (OverlayElevationTier::Menu, 18.0_f32),
+            (OverlayElevationTier::Island, 20.0_f32),
+            (OverlayElevationTier::Flyout, 24.0_f32),
+            (OverlayElevationTier::Modal, 40.0_f32),
+        ];
+        for (tier, radius) in expected {
+            let chrome = SurfaceChrome::overlay(rect, 100)
+                .with_node(21)
+                .with_elevation(tier);
+            assert_eq!(chrome.elevation_shadow, radius);
+
+            let acrylic = chrome.resolve(SurfaceContext::default());
+            assert_ne!(acrylic.primitives[0].shadow_blur, 0);
+
+            let flat = chrome.resolve(SurfaceContext {
+                theme: ThemeKind::Dark,
+                style: SurfaceStyle::Flat,
+                system_transparency_enabled: true,
+                ..SurfaceContext::default()
+            });
+            assert_eq!(flat.primitives[0].shadow_blur, 0);
+        }
     }
 }

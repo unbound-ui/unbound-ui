@@ -4,9 +4,7 @@ use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::{AppEvent, AppRuntime, Application, EventOutcome};
 use unbound_icons::FluentIcon;
 use unbound_math::{Rect, Vec2};
-use unbound_theme::{
-    AcrylicPreset, SurfaceOverride, SurfaceRecipe, SurfaceStyle, ThemeKind, Token,
-};
+use unbound_theme::{AcrylicPreset, SurfaceOverride, SurfaceStyle, ThemeKind, Token};
 use unbound_widgets::{
     FeatureCardDesc, NavigationViewDesc, NavigationViewItem, NavigationViewMenuItem,
     NavigationViewPaneDisplayMode, SettingsCardDesc, SettingsExpanderDesc, SettingsExpanderItem,
@@ -67,20 +65,10 @@ impl Application for CardPanelContractApp {
                     FeatureCardDesc::new("HUD", "Locked solid card", FluentIcon::Sparkles)
                         .with_surface_override(SurfaceOverride::Style(SurfaceStyle::Solid)),
                 );
-                let floating_recipe = SurfaceRecipe {
-                    fill_token: Token::CARD_BG,
-                    fill_opacity: 0.72,
-                    border_token: Token::FLYOUT_STROKE,
-                    border_width: 1.0,
-                    top_highlight_token: Token::NONE,
-                    shadow_scale: 1.0,
-                    acrylic_preset: Some(AcrylicPreset::Pane),
-                    blur_radius: Some(AcrylicPreset::Pane.default_blur()),
-                };
                 col.feature_card(
                     FLOATING_BLUR_CARD_KEY,
-                    FeatureCardDesc::new("Floating", "Canvas overlay card", FluentIcon::Sparkles)
-                        .with_surface_override(SurfaceOverride::Recipe(floating_recipe)),
+                    FeatureCardDesc::new("Flat", "Locked flat card", FluentIcon::Sparkles)
+                        .with_surface_override(SurfaceOverride::Style(SurfaceStyle::Flat)),
                 );
             }
 
@@ -279,12 +267,15 @@ fn special_cards_honor_surface_override_to_lock_solid_or_enable_blur() {
                 .any(|b| b.node == LOCKED_SOLID_CARD_KEY)
         );
 
-        // 显式通过 SurfaceOverride::Recipe 启用模糊的悬浮卡片恒产出 Pane 模糊请求
+        // 显式通过 SurfaceOverride::Style(Flat) 锁定的卡片在任何全局风格下阴影归零且不产出模糊请求
+        let locked_flat = node_primitives(&rt, FLOATING_BLUR_CARD_KEY);
+        assert_eq!(locked_flat[0].opacity(), 1.0);
+        assert_eq!(locked_flat[0].shadow_blur, 0);
         assert!(
-            rt.scene()
+            !rt.scene()
                 .backdrops
                 .iter()
-                .any(|b| b.node == FLOATING_BLUR_CARD_KEY && b.preset == AcrylicPreset::Pane)
+                .any(|b| b.node == FLOATING_BLUR_CARD_KEY)
         );
     }
 }

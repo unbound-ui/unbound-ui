@@ -21,10 +21,10 @@ use unbound_theme::Token;
 use unbound_workspace::DropEffect;
 
 use crate::icon_renderer::IconDrawCommand;
-use crate::overlay::{ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW};
+use crate::overlay::ACRYLIC_OVERLAY_RADIUS;
 use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::snapshot::DragSnapshotComposite;
-use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride};
 use std::sync::Arc;
 
 use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetOutput};
@@ -1371,20 +1371,8 @@ pub fn emit_drag_feedback_hud_with_surface_override(
         .with_radius(ACRYLIC_OVERLAY_RADIUS)
         .with_border_token(border_token)
         .with_border_width(DRAG_HUD_BORDER_WIDTH)
-        .with_shadow(ACRYLIC_OVERLAY_SHADOW)
+        .with_elevation(OverlayElevationTier::Island)
         .with_override_opt(surface_override);
-
-    // 1b. 1px 顶部微高光条带，强化 Fluent 毛玻璃胶囊顶边层次感。
-    let edge_inset = ACRYLIC_OVERLAY_RADIUS.min(rect.size.x * 0.5);
-    let edge_w = (rect.size.x - edge_inset * 2.0).max(0.0);
-    if edge_w > 0.0 {
-        primitives.push(surface(
-            Rect::new(rect.origin.x + edge_inset, rect.origin.y, edge_w, 1.0),
-            0.0,
-            Token::CARD_BORDER_HOVER_TOP,
-            z,
-        ));
-    }
 
     // 2. 左侧 3px 语义色条。
     let bar_inset = 6.0_f32.min((rect.size.y - 2.0).max(0.0) * 0.5);
@@ -1525,7 +1513,12 @@ pub fn emit_drag_feedback_hud_with_surface_override(
                 badge_w,
                 badge_h,
             );
-            primitives.push(surface(badge_rect, badge_h * 0.5, tokens.badge_bg, z));
+            primitives.push(surface(
+                badge_rect,
+                DRAG_COUNT_BADGE_CORNER_RADIUS.min(badge_h * 0.5),
+                tokens.badge_bg,
+                z,
+            ));
             if let Some(ctx) = text_ctx.as_mut() {
                 let shaped = ctx.shape_line_ellipsized(
                     badge,
@@ -1694,8 +1687,10 @@ pub const DRAG_COUNT_BADGE_GAP_DP: f32 = 4.0;
 /// Logical height of the multi-selection count badge pill.
 pub const DRAG_COUNT_BADGE_HEIGHT_DP: f32 = 20.0;
 
-/// Minimum logical width of the multi-selection count badge pill.
+/// 多选计数微标签的最小逻辑宽度。
 pub const DRAG_COUNT_BADGE_MIN_WIDTH_DP: f32 = 22.0;
+/// 多选计数微标签圆角半径（严格收口为 `4.0dp` 圆角微标签，禁止全圆药丸）。
+pub const DRAG_COUNT_BADGE_CORNER_RADIUS: f32 = 4.0;
 
 /// Maximum exact count displayed before switching to `"9999+"`.
 pub const DRAG_COUNT_BADGE_MAX_DISPLAY: usize = 9999;
@@ -2285,9 +2280,9 @@ pub fn emit_drag_composite_with_surface_override(
         }
     }
 
-    // 2. Emit high-contrast accent count badge at the top-right outer edge when `total_count >= 2`.
+    // 2. 在多选（`total_count >= 2`）时于右上外缘绘制 `4.0dp` 圆角高对比计数微标签。
     if let Some(badge) = &layout.count_badge {
-        let radius = badge.rect.size.y * 0.5;
+        let radius = DRAG_COUNT_BADGE_CORNER_RADIUS.min(badge.rect.size.y * 0.5);
         primitives.push(outlined(
             badge.rect,
             radius,
@@ -2593,7 +2588,7 @@ impl UiWidget for DragCompositeWidget {
                 let mut primitives = Vec::new();
                 let mut payloads = Vec::new();
                 if let Some(badge) = &local_layout.count_badge {
-                    let radius = badge.rect.size.y * 0.5;
+                    let radius = DRAG_COUNT_BADGE_CORNER_RADIUS.min(badge.rect.size.y * 0.5);
                     primitives.push(outlined(
                         badge.rect,
                         radius,
@@ -2815,8 +2810,9 @@ mod tests {
         assert!(out.hit.is_none());
         assert!(out.a11y.is_none());
         assert!(!out.focusable);
-        // 底板 + 左侧色条 + 进度条底槽 + 进度条填充 = 至少 4 个图元。
-        assert!(out.primitives.len() >= 4);
+        // 左侧色条 + 进度条底槽 + 进度条填充 = 至少 3 个图元（底板与顶边高光由 SurfaceChrome::overlay 承载）。
+        assert_eq!(out.surfaces.len(), 1);
+        assert!(out.primitives.len() >= 3);
 
         let tab_spec = DragFeedbackHudSpec::TabDrag {
             intent_label: "Merge Tab".to_owned(),
@@ -2829,8 +2825,9 @@ mod tests {
         };
         let tab_out =
             emit_drag_feedback_hud(&tab_spec, rect, DragHudTokens::standard(), &[], &[], 900);
-        // 底板 + 左侧色条 + `+ Copy` 角标底板 = 至少 3 个图元。
-        assert!(tab_out.primitives.len() >= 3);
+        // 左侧色条 + `+ Copy` 角标底板 = 至少 2 个图元（底板与顶边高光由 SurfaceChrome::overlay 承载）。
+        assert_eq!(tab_out.surfaces.len(), 1);
+        assert!(tab_out.primitives.len() >= 2);
     }
 
     #[test]
@@ -2893,8 +2890,9 @@ mod tests {
             &[],
             900,
         );
-        // 底板 + 左侧色条 + 底部按键提示分隔线 = 至少 3 个图元。
-        assert!(out.primitives.len() >= 3);
+        // 左侧色条 + 底部按键提示分隔线 = 至少 2 个图元（底板与顶边高光由 SurfaceChrome::overlay 承载）。
+        assert_eq!(out.surfaces.len(), 1);
+        assert!(out.primitives.len() >= 2);
         assert!(out.hit.is_none());
         assert!(!out.focusable);
     }
@@ -3868,5 +3866,80 @@ mod tests {
         let resolved_ghost = ghost_out.surfaces[0].resolve(ctx);
         assert!(resolved_ghost.backdrop.is_none());
         assert!(!resolved_ghost.primitives.is_empty());
+
+        // 顶部高光完全交由 SurfaceChrome::overlay 按 4×4×3 材质矩阵处理，不得残留手写 CARD_BORDER_HOVER_TOP 条带。
+        assert!(
+            in_window_out
+                .primitives
+                .iter()
+                .all(|p| p.fill_token_or_uv != u32::from(Token::CARD_BORDER_HOVER_TOP.raw())),
+            "drag HUD must not emit handwritten top highlight strip outside SurfaceChrome::overlay"
+        );
+        assert!(
+            ghost_out
+                .primitives
+                .iter()
+                .all(|p| p.fill_token_or_uv != u32::from(Token::CARD_BORDER_HOVER_TOP.raw())),
+            "ghost drag HUD must not emit handwritten top highlight strip outside SurfaceChrome::overlay"
+        );
+    }
+
+    #[test]
+    fn drag_hud_uses_island_elevation_and_4dp_count_badge_micro_tag() {
+        let spec = DragFeedbackHudSpec::InboundExternalDrag {
+            hint: ExternalDropHint::ElevatedGenericImport,
+            effect: DropEffect::Copy,
+            target_label: Some("Assets".to_owned()),
+            reject_reason: None,
+        };
+        let work_area = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let layout = DragCompositeLayout::solve(
+            Vec2::new(240.0, 200.0),
+            work_area,
+            Vec2::new(96.0, 72.0),
+            5,
+            &spec,
+            &DragCompositeLayoutConfig::default(),
+            900,
+        );
+        let badge = layout
+            .count_badge
+            .as_ref()
+            .expect("multi-select count badge");
+        let out = emit_drag_composite(
+            DragPreviewSource::Texture {
+                tex_slot: 1,
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                corner_radius: 8.0,
+                opacity: 1.0,
+            },
+            &spec,
+            &layout,
+            DragHudTokens::standard(),
+            None,
+        );
+
+        // HUD 底板阴影严格对齐 `OverlayElevationTier::Island` (`20.0dp`)，外框 `8.0dp`。
+        let hud_chrome = out
+            .surfaces
+            .iter()
+            .find(|s| (s.rect.width() - layout.hud_rect.width()).abs() < 0.01)
+            .expect("DragFeedbackHud SurfaceChrome");
+        assert_eq!(hud_chrome.corner_radii, [8.0; 4]);
+        assert_eq!(
+            hud_chrome.elevation_shadow,
+            OverlayElevationTier::Island.shadow_radius()
+        );
+
+        // 多选计数徽章圆角收口为 `4.0dp` 微标签，禁止 `height * 0.5` 全圆药丸。
+        let badge_prim = out
+            .primitives
+            .iter()
+            .find(|p| {
+                (p.size[0] - badge.rect.width()).abs() < 0.01
+                    && (p.size[1] - badge.rect.height()).abs() < 0.01
+            })
+            .expect("multi-select count badge primitive");
+        assert_eq!(crate::f16::unpack_radii(badge_prim.corner_radii), [4.0; 4]);
     }
 }

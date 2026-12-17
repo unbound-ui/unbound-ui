@@ -60,11 +60,12 @@ impl Application for Counter {
         let output: WidgetOutput = emit_button(BUTTON, &desc, control, &mut []);
         view.push(BUTTON, output);
         if state.clicks == 0 {
-            if let Some(request) = unbound_widgets::BackdropRequest::new(
-                BUTTON,
-                Rect::new(20.0, 20.0, 240.0, 80.0),
-                12.0,
-            ) {
+            if let Some(request) =
+                unbound_widgets::SurfaceChrome::overlay(Rect::new(20.0, 20.0, 240.0, 80.0), 0)
+                    .with_node(BUTTON)
+                    .resolve(unbound_widgets::SurfaceContext::default())
+                    .backdrop
+            {
                 view.request_backdrop(request);
             }
         }
@@ -299,7 +300,7 @@ fn backdrop_requests_reach_the_frame_report() {
     let mut runtime = runtime();
     let report = runtime.frame(0.0);
     assert_eq!(report.backdrops.len(), 1);
-    assert_eq!(report.backdrops[0].blur, 12.0);
+    assert!(report.backdrops[0].blur > 0.0);
 
     runtime.pointer_move(Vec2::new(100.0, 60.0));
     runtime.pointer_down(Vec2::new(100.0, 60.0), PointerButton::Left);

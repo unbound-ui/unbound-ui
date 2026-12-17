@@ -9,7 +9,7 @@ crates:
   - unbound-updater-ui
   - unbound-ui
 adrs:
-  - ADR-0137
+  - ADR-0138
 summary: 落地三层统一声明式设置系统（unbound-settings-core / unbound-settings / unbound-ui::settings），彻底移除旧封闭 SettingsState 与 unbound-app::mcp_settings 双套实现，新增 7 大内置桌面模块与 4 大零重依赖 Bridge。
 verification:
   - cargo check --workspace

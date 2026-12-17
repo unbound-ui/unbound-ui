@@ -15,7 +15,6 @@ use unbound_widgets::address_bar::{
 use unbound_widgets::alert_dialog::{AlertDialogDesc, emit_alert_dialog};
 use unbound_widgets::combobox::{ComboItem, ComboboxDesc, ComboboxState, emit_combobox_popup};
 use unbound_widgets::hover_card::{HoverCardDesc, emit_hover_card};
-use unbound_widgets::overlay::BackdropRequest;
 use unbound_widgets::preset_number_input::{
     NumberPreset, PresetNumberInputDesc, emit_preset_number_popup,
 };
@@ -88,7 +87,10 @@ fn overlay_surface_escapes_clip_elevates_z_portal_hit_opacity_transform_and_back
         ..Default::default()
     });
     ov.hits.push(HitRegion::new(9001, 0, 1, popup_rect));
-    ov.backdrop = BackdropRequest::new(overlay_key, popup_rect, 12.0);
+    ov.backdrop = unbound_widgets::SurfaceChrome::overlay(popup_rect, 0)
+        .with_node(overlay_key)
+        .resolve(unbound_widgets::SurfaceContext::default())
+        .backdrop;
 
     let mut out = WidgetOutput::default();
     out.overlays.push(ov);

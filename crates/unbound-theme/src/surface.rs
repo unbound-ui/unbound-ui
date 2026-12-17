@@ -5,7 +5,8 @@
 //! 及自定义壁纸（`BackgroundSettings`）正交解耦：
 //! - [`SurfaceRole`]：四层语义表面角色（`Card` / `Panel` / `Overlay` / `Dialog`）；
 //! - [`SurfaceStyle`]：四档内置表面材质风格（`Acrylic` / `Solid` / `Translucent` / `Flat`）；
-//! - [`SurfaceOverride`]：局部控件材质逃生舱（锁定风格或自定义物理配方）；
+//! - [`OverlayElevationTier`]：五档浮层解析阴影海拔阶梯（`Tooltip` / `Menu` / `Island` / `Flyout` / `Modal`）；
+//! - [`SurfaceOverride`]：局部控件材质覆写（仅允许锁定内置风格，严禁绕过无障碍降级闸门）；
 //! - [`SurfaceRecipe`]：经主题、风格、角色与系统透明策略确定性解析后的物理材质配方。
 
 use serde::{Deserialize, Serialize};
@@ -78,6 +79,66 @@ impl SurfaceStyle {
     }
 }
 
+/// 悬浮组件五档解析阴影海拔阶梯（方案 A · WinUI 3 原生标准）。
+///
+/// 取代控件层碎片化魔数阴影，为 `unbound-widgets` 与 `unbound-app` 提供统一的海拔深度真源：
+/// - [`Self::Tooltip`]：`8.0dp`（`ToolTip`）；
+/// - [`Self::Menu`]：`18.0dp`（`MenuFlyout`、`ContextMenu`、`Select`、`ComboBox`、`CommandBarFlyout`、`Notice`）；
+/// - [`Self::Island`]：`20.0dp`（`FloatingSurface`、`CanvasToolbar`、`TaskHud`、`ScaleOsd`、`DragFeedbackHud`）；
+/// - [`Self::Flyout`]：`24.0dp`（`Flyout`、`Popover`、`Popconfirm`、`TeachingTip`、`Tour`、`CommandPalette`、`TabActionsFlyout`、`WorkspaceSpacesFlyout`）；
+/// - [`Self::Modal`]：`40.0dp`（`StandardModal`、`StandardAlertDialog`、`ContentDialog`、`drawer_left`、`drawer_right`）。
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum OverlayElevationTier {
+    /// 轻量提示浮层（`8.0dp`）。
+    Tooltip,
+    /// 菜单、下拉列表与通知卡片（`18.0dp`）。
+    Menu,
+    /// 悬浮工具岛、HUD 与 OSD（`20.0dp`）。
+    Island,
+    /// 标准锚定浮层、命令面板与引导提示（`24.0dp`）。
+    #[default]
+    Flyout,
+    /// 模态对话框与停靠抽屉（`40.0dp`）。
+    Modal,
+}
+
+impl OverlayElevationTier {
+    /// 全部五档阴影海拔阶梯，按海拔从低到高排列。
+    pub const ALL: [Self; 5] = [
+        Self::Tooltip,
+        Self::Menu,
+        Self::Island,
+        Self::Flyout,
+        Self::Modal,
+    ];
+
+    /// 返回该阶梯对应的标准解析阴影模糊半径（逻辑像素 `dp`）。
+    #[must_use]
+    pub const fn shadow_radius(self) -> f32 {
+        match self {
+            Self::Tooltip => 8.0,
+            Self::Menu => 18.0,
+            Self::Island => 20.0,
+            Self::Flyout => 24.0,
+            Self::Modal => 40.0,
+        }
+    }
+
+    /// 返回该阶梯的稳定英文标识符。
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Tooltip => "tooltip",
+            Self::Menu => "menu",
+            Self::Island => "island",
+            Self::Flyout => "flyout",
+            Self::Modal => "modal",
+        }
+    }
+}
+
 /// 经主题、风格、表面角色与只读系统透明策略解析后的开放物理材质配方（ADR-0085）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct SurfaceRecipe {
@@ -99,16 +160,15 @@ pub struct SurfaceRecipe {
     pub blur_radius: Option<f32>,
 }
 
-/// 局部控件表面材质覆写逃生舱（ADR-0085）。
+/// 局部控件表面材质覆写（ADR-0085）。
 ///
-/// 供视频播放 HUD、颜色拾取器或悬浮于动态画布之上的特殊卡片锁定自身材质表现，
-/// 避免被全局 [`SurfaceStyle`] 切换破坏。
-#[derive(Copy, Clone, Debug, PartialEq)]
+/// 供视频播放 HUD、拖拽/缩放过渡帧或特殊卡片局部锁定内置 [`SurfaceStyle`]，
+/// 避免被全局风格切换破坏；所有覆写仍强制经过高对比度与系统透明策略无障碍降级闸门，
+/// 不允许外部传入绕过闸门的自定义 [`SurfaceRecipe`]。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SurfaceOverride {
     /// 局部锁定为指定内置风格（忽略全局 [`SurfaceStyle`]，仍遵循高对比度与系统透明策略降级闸门）。
     Style(SurfaceStyle),
-    /// 局部锁定为完整自定义物理配方。
-    Recipe(SurfaceRecipe),
 }
 
 impl SurfaceRecipe {
@@ -141,7 +201,7 @@ impl SurfaceRecipe {
                 fill_opacity: if is_light { 0.08 } else { 0.38 },
                 border_token: Token::FLYOUT_STROKE,
                 border_width: 1.0,
-                top_highlight_token: Token::NONE,
+                top_highlight_token: Token::SURFACE_TOP_HIGHLIGHT,
                 shadow_scale: 1.0,
                 acrylic_preset: Some(AcrylicPreset::Transient),
                 blur_radius: Some(AcrylicPreset::Transient.default_blur()),
@@ -151,7 +211,7 @@ impl SurfaceRecipe {
                 fill_opacity: if is_light { 0.36 } else { 0.32 },
                 border_token: Token::FLYOUT_STROKE,
                 border_width: 1.0,
-                top_highlight_token: Token::NONE,
+                top_highlight_token: Token::SURFACE_TOP_HIGHLIGHT,
                 shadow_scale: 1.0,
                 acrylic_preset: Some(AcrylicPreset::Pane),
                 blur_radius: Some(AcrylicPreset::Pane.default_blur()),
@@ -203,7 +263,7 @@ impl SurfaceRecipe {
                 fill_opacity: if is_light { 0.84 } else { 0.82 },
                 border_token: Token::FLYOUT_STROKE,
                 border_width: 1.0,
-                top_highlight_token: Token::NONE,
+                top_highlight_token: Token::SURFACE_TOP_HIGHLIGHT,
                 shadow_scale: 1.0,
                 acrylic_preset: None,
                 blur_radius: None,
@@ -213,7 +273,7 @@ impl SurfaceRecipe {
                 fill_opacity: if is_light { 0.80 } else { 0.76 },
                 border_token: Token::CARD_BORDER,
                 border_width: 1.0,
-                top_highlight_token: Token::NONE,
+                top_highlight_token: Token::SURFACE_TOP_HIGHLIGHT,
                 shadow_scale: 1.0,
                 acrylic_preset: None,
                 blur_radius: None,
@@ -297,7 +357,6 @@ impl SurfaceRecipe {
         surface_override: Option<SurfaceOverride>,
     ) -> Self {
         match surface_override {
-            Some(SurfaceOverride::Recipe(custom)) => custom,
             Some(SurfaceOverride::Style(locked_style)) => {
                 Self::resolve(theme, locked_style, role, system_transparency_enabled)
             }
@@ -419,28 +478,9 @@ mod tests {
     }
 
     #[test]
-    fn surface_override_isolates_widget_from_global_style_changes() {
-        let custom = SurfaceRecipe {
-            fill_token: Token::SURFACE_SUNKEN,
-            fill_opacity: 0.92,
-            border_token: Token::CARD_BORDER,
-            border_width: 2.0,
-            top_highlight_token: Token::NONE,
-            shadow_scale: 0.5,
-            acrylic_preset: Some(AcrylicPreset::Pane),
-            blur_radius: Some(18.0),
-        };
+    fn surface_override_isolates_widget_from_global_style_changes_and_honors_a11y_gates() {
         for global_style in SurfaceStyle::ALL {
-            let resolved_custom = SurfaceRecipe::resolve_with_override(
-                ThemeKind::Dark,
-                global_style,
-                SurfaceRole::Card,
-                true,
-                Some(SurfaceOverride::Recipe(custom)),
-            );
-            assert_eq!(resolved_custom, custom);
-
-            let resolved_locked = SurfaceRecipe::resolve_with_override(
+            let resolved_solid = SurfaceRecipe::resolve_with_override(
                 ThemeKind::Dark,
                 global_style,
                 SurfaceRole::Overlay,
@@ -448,7 +488,7 @@ mod tests {
                 Some(SurfaceOverride::Style(SurfaceStyle::Solid)),
             );
             assert_eq!(
-                resolved_locked,
+                resolved_solid,
                 SurfaceRecipe::resolve(
                     ThemeKind::Dark,
                     SurfaceStyle::Solid,
@@ -456,6 +496,117 @@ mod tests {
                     true
                 )
             );
+
+            let resolved_translucent = SurfaceRecipe::resolve_with_override(
+                ThemeKind::Light,
+                global_style,
+                SurfaceRole::Panel,
+                true,
+                Some(SurfaceOverride::Style(SurfaceStyle::Translucent)),
+            );
+            assert_eq!(
+                resolved_translucent,
+                SurfaceRecipe::resolve(
+                    ThemeKind::Light,
+                    SurfaceStyle::Translucent,
+                    SurfaceRole::Panel,
+                    true
+                )
+            );
+
+            // 高对比度与关闭系统透明效果时，即使局部锁定 Acrylic 也必须强制降级为 Solid。
+            let hc_override = SurfaceRecipe::resolve_with_override(
+                ThemeKind::HighContrast,
+                global_style,
+                SurfaceRole::Overlay,
+                true,
+                Some(SurfaceOverride::Style(SurfaceStyle::Acrylic)),
+            );
+            assert_eq!(
+                hc_override,
+                SurfaceRecipe::resolve(
+                    ThemeKind::HighContrast,
+                    SurfaceStyle::Solid,
+                    SurfaceRole::Overlay,
+                    true
+                )
+            );
+            assert_eq!(hc_override.top_highlight_token, Token::NONE);
+
+            let no_trans_override = SurfaceRecipe::resolve_with_override(
+                ThemeKind::Dark,
+                global_style,
+                SurfaceRole::Overlay,
+                false,
+                Some(SurfaceOverride::Style(SurfaceStyle::Acrylic)),
+            );
+            assert_eq!(
+                no_trans_override,
+                SurfaceRecipe::resolve(
+                    ThemeKind::Dark,
+                    SurfaceStyle::Solid,
+                    SurfaceRole::Overlay,
+                    false
+                )
+            );
+            assert_eq!(no_trans_override.top_highlight_token, Token::NONE);
+        }
+    }
+
+    #[test]
+    fn top_highlight_activates_only_for_acrylic_and_translucent_overlay_or_panel() {
+        for theme in ThemeKind::ALL {
+            for style in SurfaceStyle::ALL {
+                for role in SurfaceRole::ALL {
+                    for system_transparency in [true, false] {
+                        let recipe =
+                            SurfaceRecipe::resolve(theme, style, role, system_transparency);
+                        let should_highlight = system_transparency
+                            && !matches!(theme, ThemeKind::HighContrast)
+                            && matches!(style, SurfaceStyle::Acrylic | SurfaceStyle::Translucent)
+                            && matches!(role, SurfaceRole::Overlay | SurfaceRole::Panel);
+                        let expected = if should_highlight {
+                            Token::SURFACE_TOP_HIGHLIGHT
+                        } else {
+                            Token::NONE
+                        };
+                        assert_eq!(
+                            recipe.top_highlight_token, expected,
+                            "mismatch for theme={theme:?}, style={style:?}, role={role:?}, trans={system_transparency}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overlay_elevation_tier_maps_five_canonical_shadow_radii_in_order() {
+        let expected = [
+            (OverlayElevationTier::Tooltip, 8.0, "tooltip"),
+            (OverlayElevationTier::Menu, 18.0, "menu"),
+            (OverlayElevationTier::Island, 20.0, "island"),
+            (OverlayElevationTier::Flyout, 24.0, "flyout"),
+            (OverlayElevationTier::Modal, 40.0, "modal"),
+        ];
+        assert_eq!(OverlayElevationTier::ALL.len(), expected.len());
+        assert_eq!(
+            OverlayElevationTier::default(),
+            OverlayElevationTier::Flyout
+        );
+
+        let mut prev_radius = 0.0_f32;
+        for (idx, (tier, radius, name)) in expected.into_iter().enumerate() {
+            assert_eq!(OverlayElevationTier::ALL[idx], tier);
+            assert_eq!(tier.shadow_radius(), radius);
+            assert_eq!(tier.name(), name);
+            assert!(tier.shadow_radius() > prev_radius);
+            prev_radius = tier.shadow_radius();
+
+            let json = serde_json::to_string(&tier).expect("serialize OverlayElevationTier");
+            let back: OverlayElevationTier =
+                serde_json::from_str(&json).expect("deserialize OverlayElevationTier");
+            assert_eq!(back, tier);
         }
     }
 

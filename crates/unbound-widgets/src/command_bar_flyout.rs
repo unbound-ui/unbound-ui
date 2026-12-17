@@ -12,7 +12,7 @@ use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
 
 use crate::button::BUTTON_LAYER;
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
-use crate::surface_chrome::SurfaceChrome;
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 浮层圆角。
@@ -151,7 +151,7 @@ pub fn emit_command_bar_flyout(
     let mut chrome = SurfaceChrome::overlay(rect, z)
         .with_node(node)
         .with_radius(desc.radius)
-        .with_shadow(4.0)
+        .with_elevation(OverlayElevationTier::Menu)
         .with_border_width(1.0);
     if disabled {
         chrome = chrome

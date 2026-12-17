@@ -14,13 +14,13 @@ use unbound_theme::Token;
 
 use crate::overlay::{OverlayEntry, PlacedPopup, Placement};
 use crate::primitive::instance;
-use crate::surface_chrome::{SurfaceChrome, SurfaceOverride, SurfaceStyle};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::{ControlState, SceneCollector, WidgetDesc, WidgetOutput};
 
 /// 气泡框的命中测试层：Portal 层级。
 pub const POPOVER_LAYER: u8 = PORTAL_LAYER;
 /// 气泡框阴影模糊半径。对齐 WinUI 3 `FlyoutElevation`（24px 解析阴影）。
-pub const POPOVER_SHADOW: f32 = 24.0;
+pub const POPOVER_SHADOW: f32 = OverlayElevationTier::Flyout.shadow_radius();
 /// 气泡框默认圆角半径。对齐 WinUI `OverlayCornerRadius = 8`（FlyoutPresenter 的 CornerRadius）。
 pub const POPOVER_RADIUS: f32 = 8.0;
 /// 气泡框外描边厚度。对齐 WinUI 3 `SurfaceStroke`（1px 微描边）。
@@ -152,7 +152,7 @@ pub fn emit_popover(
     let chrome = SurfaceChrome::overlay(rect, desc.z)
         .with_node(node)
         .with_radius(desc.radius)
-        .with_shadow(POPOVER_SHADOW)
+        .with_elevation(OverlayElevationTier::Flyout)
         .with_border_width(POPOVER_BORDER_WIDTH)
         .with_override_opt(effective_override);
 
@@ -327,7 +327,8 @@ mod tests {
 
         let mut collector = SceneCollector::new(0);
         collector.push(1, output.output);
-        assert_eq!(collector.primitives.len(), 1);
+        // 亚克力浮层底板 + 1px 顶部微高光（#2000）。
+        assert_eq!(collector.primitives.len(), 2);
         assert_eq!(collector.backdrops.len(), 1);
     }
 }

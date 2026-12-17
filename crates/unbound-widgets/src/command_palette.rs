@@ -22,7 +22,7 @@ use crate::menu::arbitrate_row_shortcut;
 use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::search_box::SearchBoxState;
 use crate::shortcut_hint::emit_shortcut_hint;
-use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
     focus_underline, reduce_text_input, TextEditState, TextInputDesc, TextInputEvent,
@@ -739,7 +739,7 @@ pub fn emit_command_palette(
     // 面板底板统一经 `SurfaceChrome::overlay` 解析（圆角 `OverlayCornerRadius = 8`）。
     let panel_chrome = SurfaceChrome::overlay(desc.rect, desc.z)
         .with_radius(PALETTE_RADIUS)
-        .with_shadow(24.0)
+        .with_elevation(OverlayElevationTier::Flyout)
         .with_override_opt(desc.surface_override);
     let content_z = desc.z.saturating_add(1);
     let input = desc.input_rect();

@@ -18,13 +18,13 @@ use unbound_theme::Token;
 
 use crate::overlay::{BackdropRequest, OverlayEntry};
 use crate::primitive::{instance, surface};
-use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride};
 use crate::{ControlState, WidgetDesc, WidgetOutput};
 
 /// 模态框的命中测试层级：高于普通浮层。
 pub const MODAL_LAYER: u8 = PORTAL_LAYER + 1;
 /// 模态对话框海拔阴影模糊半径。对齐 WinUI 3 `DialogElevation`（40px 解析阴影）。
-pub const MODAL_SHADOW: f32 = 40.0;
+pub const MODAL_SHADOW: f32 = OverlayElevationTier::Modal.shadow_radius();
 /// 模态对话框默认圆角半径。对齐 WinUI 3 `OverlayCornerRadius = 8`（ContentDialog 标准圆角）。
 pub const MODAL_RADIUS: f32 = 8.0;
 /// 模态对话框外描边厚度。对齐 WinUI 3 `SurfaceStroke`（1px 微描边）。
@@ -377,11 +377,11 @@ pub fn emit_modal(
     let rect = desc.rect;
     let card_z = desc.z.saturating_add(1);
     let content_z = desc.z.saturating_add(2);
-    // 遮罩层位于 `desc.z`，模态卡片经 `SurfaceChrome(SurfaceRole::Overlay)` 置于 `card_z`，关闭叉号置于 `content_z`。
-    let chrome = SurfaceChrome::overlay(rect, card_z)
+    // 遮罩层位于 `desc.z`，模态卡片经 `SurfaceChrome::dialog`（0 模糊高对比实底）置于 `card_z`，关闭叉号置于 `content_z`。
+    let chrome = SurfaceChrome::dialog(rect, card_z)
         .with_node(node)
         .with_radius(desc.radius)
-        .with_shadow(MODAL_SHADOW)
+        .with_elevation(OverlayElevationTier::Modal)
         .with_border_width(MODAL_BORDER_WIDTH)
         .with_override_opt(desc.surface_override);
     let mut primitives: Vec<GpuPrimitiveInstance> =
@@ -549,6 +549,11 @@ mod tests {
         );
         assert_eq!(output.output.primitives.len(), 1);
         assert_eq!(output.output.surfaces.len(), 1);
+        assert_eq!(output.output.surfaces[0].role, crate::SurfaceRole::Dialog);
+        assert_eq!(
+            output.output.surfaces[0].elevation_shadow,
+            OverlayElevationTier::Modal.shadow_radius()
+        );
         assert_eq!(output.scrim.bounds, viewport());
         assert_eq!(output.scrim.layer, PORTAL_LAYER);
         assert_eq!(output.output.hit.as_ref().unwrap().layer, MODAL_LAYER);
@@ -560,7 +565,10 @@ mod tests {
         let mut collector = crate::SceneCollector::new(0);
         collector.push(5, output.output);
         assert_eq!(collector.primitives.len(), 2);
-        assert_eq!(collector.backdrops.len(), 1);
+        assert!(
+            collector.backdrops.is_empty(),
+            "Modal uses SurfaceChrome::dialog (0-blur opaque solid)"
+        );
     }
 
     #[test]

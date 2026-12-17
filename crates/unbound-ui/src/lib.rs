@@ -164,17 +164,17 @@ pub use unbound_app::{
     LayoutEnterHint, LayoutItemSnapshot, LayoutItemTransform, LayoutTransitionAxis,
     LayoutTransitionConfig, LayoutTransitionKind, LayoutTransitionOptions, LayoutTransitionState,
     LayoutTransitionStepResult, Live, MANAGED_EXTERNAL_DRAG_HUD_KEY, MAX_ANIMATED_ITEMS,
-    MAX_STAGGER_SECS, MotionCategory, MotionPolicy, NudgeDirection, OFFSCREEN_SLIDE_DISTANCE_DP,
-    OperationSilenceGuard, PathPickerDialogOptions, PathPickerDropEvaluation,
-    PathPickerDropOutcome, PathPickerDropTargetInfo, PathPickerDropTargetSnapshot,
-    PathPickerDropTargetsHandle, PathPickerOverlayLayer, ResourceKey, ResourceLease,
-    ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry, ResourceTelemetrySnapshot, Role,
-    RotationDirection, RotationExemption, RovingPolicy, ScopeId, SemanticIconMotion,
-    SemanticIntent, SemanticRegion, SemanticRegionSpace, StandardAlertDialog, StandardModal,
-    TabNavigationMode, TextInputMode, TextOverflow, Toggled, WrappedTextDesc, app_args,
-    build_external_drop_hint_from_payload, drag_hud_labels, evaluate_path_picker_drop,
-    hit_test_path_picker_targets, is_headless_requested, launch_options, path_picker_labels,
-    strip_framework_args,
+    MAX_STAGGER_SECS, ModalAction, MotionCategory, MotionPolicy, NudgeDirection,
+    OFFSCREEN_SLIDE_DISTANCE_DP, OperationSilenceGuard, PathPickerDialogOptions,
+    PathPickerDropEvaluation, PathPickerDropOutcome, PathPickerDropTargetInfo,
+    PathPickerDropTargetSnapshot, PathPickerDropTargetsHandle, PathPickerOverlayLayer, ResourceKey,
+    ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
+    ResourceTelemetrySnapshot, Role, RotationDirection, RotationExemption, RovingPolicy, ScopeId,
+    SemanticIconMotion, SemanticIntent, SemanticRegion, SemanticRegionSpace, StandardAlertDialog,
+    StandardModal, StandardModalSpec, StandardModalWithFooter, TabNavigationMode, TextInputMode,
+    TextOverflow, Toggled, WrappedTextDesc, app_args, build_external_drop_hint_from_payload,
+    drag_hud_labels, evaluate_path_picker_drop, hit_test_path_picker_targets,
+    is_headless_requested, launch_options, path_picker_labels, strip_framework_args,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{
@@ -229,11 +229,11 @@ pub use unbound_widgets::title_bar_widget::TitleBarWidgetDesc;
 pub use unbound_widgets::{
     AcrylicPreset, ControlState, IconDrawCommand, IconEmitContext, InputDropdownDesc,
     InputDropdownFooter, InputDropdownItem, InputDropdownLayout, InputDropdownShortcutItem,
-    InputDropdownState, InputDropdownStyle, NestedHoverPopoverState, Placement, PointerPhase,
-    ResolvedSurfaceChrome, SurfaceChrome, SurfaceContext, SurfaceOverride, SurfaceRecipe,
-    SurfaceRole, SurfaceStyle, ToggleSplitButtonDesc, ToggleSplitButtonState, ToggleSplitKey,
-    ToggleSplitPart, WidgetIcon, WidgetOutput, compute_input_dropdown_layout, emit_input_dropdown,
-    emit_input_dropdown_with_shaper, emit_toggle_split_button,
+    InputDropdownState, InputDropdownStyle, NestedHoverPopoverState, OverlayElevationTier,
+    Placement, PointerPhase, ResolvedSurfaceChrome, SurfaceChrome, SurfaceContext, SurfaceOverride,
+    SurfaceRecipe, SurfaceRole, SurfaceStyle, ToggleSplitButtonDesc, ToggleSplitButtonState,
+    ToggleSplitKey, ToggleSplitPart, WidgetIcon, WidgetOutput, compute_input_dropdown_layout,
+    emit_input_dropdown, emit_input_dropdown_with_shaper, emit_toggle_split_button,
     render_toggle_split_button_with_part_states, toggle_split_dropdown_node,
     toggle_split_main_node,
 };
@@ -342,7 +342,12 @@ pub use unbound_app::date_time::{
     set_global_date_time_format, system_date_time_format_from_platform, weekday_long_name,
     weekday_short_name,
 };
-pub use unbound_app::floating_surface::{DEFAULT_FLOATING_SURFACE_GAP, FloatingSurfaceDesc};
+pub use unbound_app::floating_surface::{
+    COMPACT_TOOLBAR_ACTIVE_INDICATOR_HEIGHT, COMPACT_TOOLBAR_BUTTON_RADIUS,
+    COMPACT_TOOLBAR_BUTTON_SIZE, COMPACT_TOOLBAR_DIVIDER_HEIGHT, COMPACT_TOOLBAR_GAP,
+    COMPACT_TOOLBAR_HEIGHT, CompactToolbarButtonDesc, DEFAULT_FLOATING_SURFACE_GAP,
+    FloatingSurfaceDesc,
+};
 pub use unbound_app::flyout::{
     DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutAvoidanceConfig, FlyoutBatchInput, FlyoutDesc, FlyoutExtent,
     FlyoutPadding, FlyoutPlacement, FlyoutScrollBody, FlyoutSizing, FlyoutSlot, FlyoutSlots,
@@ -649,6 +654,36 @@ mod reexport_tests {
         );
         let _sys = super::probe_system_date_time_format();
         let _global_fp = super::global_date_time_format_fingerprint();
+    }
+
+    #[test]
+    fn facade_reexports_overlay_elevation_modal_action_and_compact_toolbar() {
+        assert_eq!(super::OverlayElevationTier::Tooltip.shadow_radius(), 8.0);
+        assert_eq!(super::OverlayElevationTier::Menu.shadow_radius(), 18.0);
+        assert_eq!(super::OverlayElevationTier::Island.shadow_radius(), 20.0);
+        assert_eq!(super::OverlayElevationTier::Flyout.shadow_radius(), 24.0);
+        assert_eq!(super::OverlayElevationTier::Modal.shadow_radius(), 40.0);
+
+        let action = super::ModalAction::primary(0xA001, "Apply");
+        assert_eq!(action.key, 0xA001);
+        let modal = super::StandardModal::new(0xA002, unbound_app::ModalSizePreset::Sm);
+        let _spec: super::StandardModalSpec<'_> = modal.clone().into();
+        let with_footer: super::StandardModalWithFooter<'_> = modal.footer(|_| {});
+        let _spec2: super::StandardModalSpec<'_> = with_footer.into();
+
+        let toolbar = super::FloatingSurfaceDesc::compact_toolbar(super::Vec2::new(16.0, 16.0));
+        assert_eq!(toolbar.radius(), 8.0);
+        assert_eq!(toolbar.elevation(), super::OverlayElevationTier::Island);
+        assert_eq!(toolbar.elevation_shadow(), 20.0);
+        assert_eq!(toolbar.padding, super::OverlayPaddingPreset::Compact);
+        assert_eq!(super::COMPACT_TOOLBAR_HEIGHT, 36.0);
+        assert_eq!(super::COMPACT_TOOLBAR_BUTTON_SIZE, 28.0);
+        assert_eq!(super::COMPACT_TOOLBAR_DIVIDER_HEIGHT, 16.0);
+        let btn =
+            super::CompactToolbarButtonDesc::new(super::FluentIcon::Edit, "Edit").active(true);
+        assert!(btn.active);
+        assert_eq!(btn.size, 28.0);
+        assert_eq!(btn.radius, 4.0);
     }
 }
 

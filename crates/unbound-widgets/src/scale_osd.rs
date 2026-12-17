@@ -17,9 +17,9 @@ use unbound_theme::{CANONICAL_SCALE_STEPS, Token};
 use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use crate::icon_renderer::IconDrawCommand;
 use crate::shell::icon_motion_action;
-use crate::overlay::{ACRYLIC_OVERLAY_SHADOW, AcrylicPreset, OverlayEntry, OverlayStack};
+use crate::overlay::{ACRYLIC_OVERLAY_RADIUS, AcrylicPreset, OverlayEntry, OverlayStack};
 use crate::primitive::{glyphs as emit_glyphs, surface};
-use crate::surface_chrome::{SurfaceChrome, SurfaceOverride, SurfaceStyle};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::{ControlState, OverlaySurface, PointerPhase, WidgetOutput};
 
 /// 默认自动隐藏倒计时（毫秒，对齐 ADR-0081 的 1.6s）。
@@ -55,11 +55,17 @@ pub const SCALE_OSD_ICON_SIZE: f32 = 16.0;
 /// 胶囊外框极细半透明描边基准宽度（OS 逻辑像素）。
 pub const SCALE_OSD_BORDER_WIDTH: f32 = 1.0;
 
-/// 胶囊海拔阴影基准模糊半径（OS 逻辑像素）。
-pub const SCALE_OSD_SHADOW_BLUR: f32 = ACRYLIC_OVERLAY_SHADOW;
+/// 胶囊海拔阴影基准模糊半径（OS 逻辑像素，对齐 `OverlayElevationTier::Island = 20.0dp`）。
+pub const SCALE_OSD_SHADOW_BLUR: f32 = OverlayElevationTier::Island.shadow_radius();
 
-/// 中央百分比区悬停圆角底板基准圆角半径（OS 逻辑像素）。
-pub const SCALE_OSD_RESET_CORNER_RADIUS: f32 = 10.0;
+/// 缩放浮层外框圆角基准半径（OS 逻辑像素，严格收口为 `8.0dp`）。
+pub const SCALE_OSD_OUTER_CORNER_RADIUS: f32 = ACRYLIC_OVERLAY_RADIUS;
+
+/// 缩放浮层内部 `-` / `+` 按钮圆角基准半径（OS 逻辑像素，严格 `8dp / 4dp` 2:1 嵌套）。
+pub const SCALE_OSD_BUTTON_CORNER_RADIUS: f32 = 4.0;
+
+/// 中央百分比区悬停圆角底板基准圆角半径（OS 逻辑像素，统一收口为 `4.0dp`）。
+pub const SCALE_OSD_RESET_CORNER_RADIUS: f32 = 4.0;
 
 /// 缩放浮层胶囊内部按钮的确定性子节点 ID（缩小按钮）。
 #[must_use]
@@ -610,10 +616,21 @@ impl ScaleOsdDesc {
         self.anchor.place_in(self.viewport, size, margin)
     }
 
-    /// 胶囊完全圆角半径（`height * 0.5`）。
+    /// 胶囊外框圆角半径（反缩放后的逻辑像素，基准 `8.0 * factor`，极端窄视口下受 `height * 0.5` 钳制）。
     #[must_use]
     pub fn pill_corner_radius(&self) -> f32 {
-        self.pill_rect().height() * 0.5
+        let r = self.pill_rect();
+        let scale_h = self.layout_scale(r);
+        (SCALE_OSD_OUTER_CORNER_RADIUS * scale_h).min(r.height() * 0.5)
+    }
+
+    /// 两侧 `-` / `+` 内部按钮圆角半径（反缩放后的逻辑像素，基准 `4.0 * factor`）。
+    #[must_use]
+    pub fn button_corner_radius(&self) -> f32 {
+        let r = self.pill_rect();
+        let scale_h = self.layout_scale(r);
+        let btn_r = self.zoom_out_rect();
+        (SCALE_OSD_BUTTON_CORNER_RADIUS * scale_h).min(btn_r.height() * 0.5)
     }
 
     /// 内部几何比例因子：常规视口下等于 [`Self::inverse_scale_factor`]，极端窄视口下随胶囊高度等比收缩。
@@ -808,7 +825,7 @@ pub fn emit_scale_osd(
     let out_r = desc.zoom_out_rect();
     let reset_r = desc.reset_rect();
     let in_r = desc.zoom_in_rect();
-    let btn_radius = out_r.height() * 0.5;
+    let btn_radius = desc.button_corner_radius();
     let reset_radius = desc.reset_corner_radius();
 
     // 4. 左侧 `-` 圆形幽灵按钮底板（常态无硬框，悬停/按下显现柔和圆底）。
@@ -1101,7 +1118,9 @@ mod tests {
         assert_eq!(desc.anchor, RectAnchor::Center);
         let center_pill = desc.pill_rect();
         assert_eq!(center_pill, Rect::new(532.0, 334.0, 216.0, 52.0));
-        assert!((desc.pill_corner_radius() - 26.0).abs() < 1e-4);
+        assert!((desc.pill_corner_radius() - 8.0).abs() < 1e-4);
+        assert!((desc.button_corner_radius() - 4.0).abs() < 1e-4);
+        assert!((desc.reset_corner_radius() - 4.0).abs() < 1e-4);
 
         let mut rects = Vec::with_capacity(9);
         for anchor in RectAnchor::ALL {
@@ -1135,7 +1154,9 @@ mod tests {
 
             assert!((pill.width() * ui_scale - SCALE_OSD_WIDTH).abs() < 1e-3);
             assert!((pill.height() * ui_scale - SCALE_OSD_HEIGHT).abs() < 1e-3);
-            assert!((desc.pill_corner_radius() * ui_scale - 26.0).abs() < 1e-3);
+            assert!((desc.pill_corner_radius() * ui_scale - 8.0).abs() < 1e-3);
+            assert!((desc.button_corner_radius() * ui_scale - 4.0).abs() < 1e-3);
+            assert!((desc.reset_corner_radius() * ui_scale - 4.0).abs() < 1e-3);
             assert!((out_r.width() * ui_scale - SCALE_OSD_BUTTON_DIAMETER).abs() < 1e-3);
             assert!((out_r.height() * ui_scale - SCALE_OSD_BUTTON_DIAMETER).abs() < 1e-3);
             assert!((in_r.width() * ui_scale - SCALE_OSD_BUTTON_DIAMETER).abs() < 1e-3);

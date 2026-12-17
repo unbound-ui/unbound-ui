@@ -1,4 +1,4 @@
-# ADR-0137: 统一声明式三层设置系统架构（SettingsStore、持久化与运行时 Bridge）
+# ADR-0138: 统一声明式三层设置系统架构（SettingsStore、持久化与运行时 Bridge）
 
 - **状态**：已接受（Accepted）
 - **日期**：2026-12-16

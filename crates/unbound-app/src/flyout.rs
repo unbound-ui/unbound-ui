@@ -18,7 +18,7 @@
 use rustc_hash::FxHashMap;
 use unbound_abi::{Dim, Edges, NodeFlags, RawNodeDesc};
 use unbound_math::{Rect, Vec2};
-use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
+use unbound_theme::{OverlayElevationTier, SurfaceOverride, SurfaceStyle, Token};
 use unbound_widgets::avoidance::{
     AvoidanceDirection, AvoidanceItem, AvoidanceLayerId, AvoidanceRole, AvoidanceShrinkAxes,
     DEFAULT_AVOIDANCE_DIRECTIONS, OverflowPolicy,
@@ -28,8 +28,8 @@ use unbound_widgets::overlay::{
     OverlayPaddingPreset, POPUP_GAP, ResolvedOverlayMotion,
 };
 use unbound_widgets::{
-    ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, Placement, ScrollAxis, ScrollBarStyle,
-    ScrollBarVisibility, ScrollPersistence, ScrollState, ScrollableArea, SurfaceChrome,
+    ACRYLIC_OVERLAY_RADIUS, Placement, ScrollAxis, ScrollBarStyle, ScrollBarVisibility,
+    ScrollPersistence, ScrollState, ScrollableArea, SurfaceChrome,
 };
 use unbound_world::{NodeDebugMeta, NodeId};
 
@@ -250,7 +250,11 @@ pub enum FlyoutPadding {
     Comfortable,
     /// 零内边距（`0dp`）。
     None,
-    /// 自定义四边内边距。
+    /// 自定义四边内边距（已弃用，请改用三档标准内边距 `None` / `Compact` / `Comfortable`）。
+    #[deprecated(
+        since = "0.2.0",
+        note = "Use OverlayPaddingPreset (None / Compact / Comfortable) via with_padding_preset instead"
+    )]
     Custom(Edges),
 }
 
@@ -272,6 +276,7 @@ impl FlyoutPadding {
             Self::None => Some(OverlayPaddingPreset::None),
             Self::Compact => Some(OverlayPaddingPreset::Compact),
             Self::Comfortable => Some(OverlayPaddingPreset::Comfortable),
+            #[expect(deprecated)]
             Self::Custom(_) => None,
         }
     }
@@ -283,6 +288,7 @@ impl FlyoutPadding {
             Self::Compact => OverlayPaddingPreset::Compact.to_edges(),
             Self::Comfortable => OverlayPaddingPreset::Comfortable.to_edges(),
             Self::None => OverlayPaddingPreset::None.to_edges(),
+            #[expect(deprecated)]
             Self::Custom(edges) => edges,
         }
     }
@@ -475,10 +481,10 @@ pub struct FlyoutDesc {
     pub padding: FlyoutPadding,
     /// 主体内容纵向子项间距（逻辑像素）。
     pub gap: f32,
-    /// 圆角半径（默认 [`ACRYLIC_OVERLAY_RADIUS`] = `8.0dp`）。
-    pub radius: f32,
-    /// 海拔阴影模糊半径（默认 [`ACRYLIC_OVERLAY_SHADOW`]）。
-    pub elevation_shadow: f32,
+    /// 锁定浮层圆角半径（`8.0dp`，私有字段禁止外部裸覆写）。
+    radius: f32,
+    /// 五档浮层阴影语义层级（默认 [`OverlayElevationTier::Flyout`] = `24.0dp`）。
+    elevation: OverlayElevationTier,
     /// 浮层语义类别（默认 [`OverlayKind::Popover`]）。
     pub kind: OverlayKind,
     /// 主体滚动与持久化配置（默认 `Scrollable` + `ScrollPersistence::Ephemeral`）。
@@ -520,7 +526,7 @@ impl FlyoutDesc {
             padding: FlyoutPadding::Comfortable,
             gap: 8.0,
             radius: ACRYLIC_OVERLAY_RADIUS,
-            elevation_shadow: ACRYLIC_OVERLAY_SHADOW,
+            elevation: OverlayElevationTier::Flyout,
             kind: OverlayKind::Popover,
             scroll: FlyoutScrollBody::default(),
             surface_override: None,
@@ -558,7 +564,7 @@ impl FlyoutDesc {
             padding: FlyoutPadding::Comfortable,
             gap: 8.0,
             radius: ACRYLIC_OVERLAY_RADIUS,
-            elevation_shadow: ACRYLIC_OVERLAY_SHADOW,
+            elevation: OverlayElevationTier::Flyout,
             kind: OverlayKind::Popover,
             scroll: FlyoutScrollBody::default(),
             surface_override: None,
@@ -655,11 +661,29 @@ impl FlyoutDesc {
         self
     }
 
-    /// 设置圆角半径。
+    /// 按五档浮层阴影阶梯设置海拔阴影（默认 [`OverlayElevationTier::Flyout`] = `24.0dp`）。
     #[must_use]
-    pub const fn with_radius(mut self, radius: f32) -> Self {
-        self.radius = radius;
+    pub const fn with_elevation(mut self, elevation: OverlayElevationTier) -> Self {
+        self.elevation = elevation;
         self
+    }
+
+    /// 只读返回锁定的浮层圆角半径（固定 `8.0dp`）。
+    #[must_use]
+    pub const fn radius(&self) -> f32 {
+        self.radius
+    }
+
+    /// 只读返回当前五档阴影语义层级。
+    #[must_use]
+    pub const fn elevation(&self) -> OverlayElevationTier {
+        self.elevation
+    }
+
+    /// 只读返回由 [`OverlayElevationTier`] 推导的海拔阴影模糊半径。
+    #[must_use]
+    pub const fn elevation_shadow(&self) -> f32 {
+        self.elevation.shadow_radius()
     }
 
     /// 设置浮层语义类别（`Popover` / `Menu` / `WindowOverlay` 等）。
@@ -1108,7 +1132,7 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
                 unbound_widgets::IconButtonDesc::new(unbound_icons::FluentIcon::Close, close_label)
                     .size(28.0)
                     .radius(4.0);
-            close_btn.background = Token::OVERLAY_BG;
+            close_btn.background = Token::NONE;
             hdr.icon_button(close_action, close_btn);
         });
     }
@@ -1594,7 +1618,7 @@ impl<'a> ViewBuilder<'a> {
         let chrome = SurfaceChrome::overlay(Rect::ZERO, initial_z)
             .with_node(effective_key)
             .with_radius(desc.radius)
-            .with_shadow(desc.elevation_shadow)
+            .with_elevation(desc.elevation)
             .with_override_opt(initial_override);
         self.pending.push(PendingWidget {
             key: effective_key,
@@ -1621,6 +1645,9 @@ impl<'a> ViewBuilder<'a> {
                 z_base: initial_z,
             });
         }
+        let cta_scope_saved = self
+            .overlay_primary_cta_scope
+            .replace((effective_key, false));
         {
             let mut slots = FlyoutSlots {
                 ui: self,
@@ -1635,6 +1662,7 @@ impl<'a> ViewBuilder<'a> {
             };
             build(&mut slots);
         }
+        self.overlay_primary_cta_scope = cta_scope_saved;
         if overlay_scope_id.is_some() {
             self.pending.push(PendingWidget {
                 key: mix_flyout_key(effective_key, 0x464C_594D),

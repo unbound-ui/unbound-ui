@@ -16,7 +16,7 @@ use unbound_theme::Token;
 use crate::modal::MODAL_LAYER;
 use crate::overlay::{BackdropRequest, OverlayEntry};
 use crate::primitive::surface;
-use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride};
 use crate::{ControlState, WidgetOutput};
 
 /// 抽屉滑入的边缘方向。
@@ -37,7 +37,6 @@ pub enum DrawerSide {
 pub const DRAWER_BLUR: f32 = 12.0;
 /// 默认内侧圆角半径。对齐 WinUI `OverlayCornerRadius = 8`（浮层类容器）。
 pub const DRAWER_RADIUS: f32 = 8.0;
-const DRAWER_SHADOW: f32 = 32.0;
 
 /// 抽屉描述符。
 #[derive(Clone, Debug, PartialEq)]
@@ -286,7 +285,7 @@ pub fn emit_drawer(
     let panel_chrome = SurfaceChrome::overlay(rect, desc.z)
         .with_node(node)
         .with_radius(radius)
-        .with_shadow(DRAWER_SHADOW)
+        .with_elevation(OverlayElevationTier::Modal)
         .with_override_opt(desc.surface_override);
 
     let a11y = A11yNode::new(Role::Dialog, "Drawer", rect)
@@ -440,6 +439,11 @@ mod tests {
         );
         assert_eq!(emitted.output.surfaces.len(), 1);
         assert_eq!(emitted.output.surfaces[0].role, crate::SurfaceRole::Overlay);
+        assert_eq!(
+            emitted.output.surfaces[0].elevation_shadow,
+            OverlayElevationTier::Modal.shadow_radius()
+        );
+        assert_eq!(OverlayElevationTier::Modal.shadow_radius(), 40.0);
 
         // Acrylic：产出 Transient 档亚克力浮层模糊请求
         let mut acrylic = crate::SceneCollector::new(0);
