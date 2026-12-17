@@ -1084,7 +1084,30 @@ impl LayoutEngine {
             return LayoutStats::default();
         }
         if boundaries.len() == 1 {
-            return self.solve_subtree_with_measurer(world, boundaries[0], viewport, measure_fn);
+            let boundary = boundaries[0];
+            let prev_size = self
+                .rects
+                .get(&boundary)
+                .map_or_else(|| world.node(boundary).rect.size, |r| r.size);
+            let available_space = Vec2::new(
+                if prev_size.x > 0.0 {
+                    prev_size.x
+                } else {
+                    viewport.x
+                },
+                if prev_size.y > 0.0 {
+                    prev_size.y
+                } else {
+                    viewport.y
+                },
+            );
+            return self.solve_subtree_with_measurer_and_available_space(
+                world,
+                boundary,
+                viewport,
+                available_space,
+                measure_fn,
+            );
         }
 
         let sync_start = std::time::Instant::now();
@@ -1159,51 +1182,17 @@ impl LayoutEngine {
         }
     }
 
-    /// 携带自定义文本测量回调重新求解单个重布局边界子树。
-    pub fn solve_subtree_with_measurer<F>(
-        &mut self,
-        world: &mut UiWorld,
-        boundary: NodeId,
-        viewport: Vec2,
-        measure_fn: F,
-    ) -> LayoutStats
-    where
-        F: FnMut(NodeId, Option<f32>, taffy::Size<AvailableSpace>) -> Vec2,
-    {
-        self.solve_subtree_with_measurer_impl(world, boundary, viewport, None, measure_fn)
-    }
-
     /// 携带自定义文本测量回调与显式可用空间重新求解单个重布局边界子树。
     ///
     /// 当节点某轴为定长（`Dim::px`）时仍使用该定长作为包含块尺寸；当某轴为非定长（`Dim::AUTO`）时，
-    /// 优先使用 `available_space`（而非回退到上一次布局尺寸 `prev_size`），
-    /// 避免单轴锁定重排时未锁轴因折行增高而被旧尺寸截断。
+    /// 强制使用调用方显式传入的 `available_space`（非有限或非正轴安全回退至 `viewport`），
+    /// 从类型签名层杜绝隐式回退到上一次布局尺寸 `prev_size` 截断折行高度的问题。
     pub fn solve_subtree_with_measurer_and_available_space<F>(
         &mut self,
         world: &mut UiWorld,
         boundary: NodeId,
         viewport: Vec2,
         available_space: Vec2,
-        measure_fn: F,
-    ) -> LayoutStats
-    where
-        F: FnMut(NodeId, Option<f32>, taffy::Size<AvailableSpace>) -> Vec2,
-    {
-        self.solve_subtree_with_measurer_impl(
-            world,
-            boundary,
-            viewport,
-            Some(available_space),
-            measure_fn,
-        )
-    }
-
-    fn solve_subtree_with_measurer_impl<F>(
-        &mut self,
-        world: &mut UiWorld,
-        boundary: NodeId,
-        viewport: Vec2,
-        explicit_available_space: Option<Vec2>,
         mut measure_fn: F,
     ) -> LayoutStats
     where
@@ -1217,27 +1206,17 @@ impl LayoutEngine {
         self.sync(world, boundary);
         let sync_us = sync_start.elapsed().as_micros() as u64;
 
-        let prev_size = self
-            .rects
-            .get(&boundary)
-            .map_or_else(|| world.node(boundary).rect.size, |r| r.size);
         let (fixed_w, fixed_h) = definite_size(world, boundary);
-        let fallback_w = explicit_available_space
-            .map(|s| s.x)
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .unwrap_or(if prev_size.x > 0.0 {
-                prev_size.x
-            } else {
-                viewport.x
-            });
-        let fallback_h = explicit_available_space
-            .map(|s| s.y)
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .unwrap_or(if prev_size.y > 0.0 {
-                prev_size.y
-            } else {
-                viewport.y
-            });
+        let fallback_w = if available_space.x.is_finite() && available_space.x > 0.0 {
+            available_space.x
+        } else {
+            viewport.x
+        };
+        let fallback_h = if available_space.y.is_finite() && available_space.y > 0.0 {
+            available_space.y
+        } else {
+            viewport.y
+        };
         let space = Vec2::new(fixed_w.unwrap_or(fallback_w), fixed_h.unwrap_or(fallback_h));
         let start = std::time::Instant::now();
         let (chunk, measured) =

@@ -314,6 +314,11 @@ check-adr-refs:
     @python3 scripts/check_adr_refs.py --self-test
     @python3 scripts/check_adr_refs.py
 
+# 校验非测试 Rust 源码不新增裸 #[allow(clippy::...)] 棘轮门禁（零编译门禁）
+check-bare-allow:
+    @python3 scripts/check_bare_allow.py --self-test
+    @python3 scripts/check_bare_allow.py
+
 # 校验列表过渡快照孤岛、冻结动态控件清单与内建应用动态列表循环静态防逃逸守卫（零编译门禁，Spec #2086 / ADR-0129）
 check-list-transition-hygiene:
     @python3 scripts/check_list_transition_hygiene.py --self-test
@@ -380,6 +385,7 @@ gate-check:
     @just check-single-primitive-stroke
     @just check-adr-refs
     @just check-list-transition-hygiene
+    @just check-bare-allow
     @just check-inventory
 # ---------------------------------------------------------------------------
 # L4 Windows 真机双进程 UIPI 跨权限拖拽自动化验收（ADR-0052）

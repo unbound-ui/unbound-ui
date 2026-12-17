@@ -24073,7 +24073,7 @@ impl<A: Application> AppRuntime<A> {
         self.resize_settle_deadline_ms = Some(self.now_ms().saturating_add(180));
     }
 
-    /// 查询最近一帧因空间不足触发 `solve_subtree_with_measurer` 局部子树重排的 Flyout 次数。
+    /// 查询最近一帧因空间不足触发 `solve_subtree_with_measurer_and_available_space` 局部子树重排的 Flyout 次数。
     #[must_use]
     pub const fn flyout_subtree_relayout_count(&self) -> usize {
         self.flyout_subtree_relayout_count
