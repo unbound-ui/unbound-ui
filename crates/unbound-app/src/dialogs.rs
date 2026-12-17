@@ -14,7 +14,9 @@
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode, SemanticIntent};
-use unbound_abi::{Align, Dim, DimUnit, Edges, Justify, NodeCursorIcon, NodeFlags, RawNodeDesc};
+use unbound_abi::{
+    Align, Dim, DimUnit, Edges, Justify, NodeCursorIcon, NodeFlags, RawNodeDesc, ZBand,
+};
 use unbound_icons::FluentIcon;
 use unbound_input::{DefaultActionPolicy, EscapePolicy, FocusCause};
 use unbound_math::{Rect, Vec2};
@@ -2828,6 +2830,9 @@ impl<'a> ViewBuilder<'a> {
                     for (handle, local_rect) in handle_rects {
                         let raw_handle_key = handle.handle_node_key(modal.key);
                         let scoped_handle_key = card.scoped_key(raw_handle_key);
+                        // 模态卡片内缩放热区位于 sub-portal 顶部（由 `ZBand::FLOW_MAX` 派生），
+                        // 叠加于卡片内部常规控件之上且严格留在当前 `ZBand::Modal` 分区内。
+                        let handle_z = i32::from(ZBand::FLOW_MAX);
                         let handle_desc = RawNodeDesc::container()
                             .absolute()
                             .bounds(
@@ -2836,7 +2841,7 @@ impl<'a> ViewBuilder<'a> {
                                 local_rect.width(),
                                 local_rect.height(),
                             )
-                            .z_index(800)
+                            .z_index(handle_z)
                             .flags(NodeFlags::INTERACTIVE)
                             .cursor_icon(handle.node_cursor());
                         card.container(raw_handle_key, handle_desc, |_| {});

@@ -10617,40 +10617,21 @@ impl<'a> ViewBuilder<'a> {
         desc.rect = floating_rect;
         desc.z = overlay_z;
 
-        // 脱离当前流式父节点，直接以绝对定位 portal_root 挂载到根节点 `ZBand::WindowOverlay`，
-        // 不设遮罩 scrim、不注册 light-dismiss，外部区域完全透传指针与滚轮事件。
-        let parent_saved = core::mem::replace(&mut self.parent, self.world.root());
-        let z_saved = core::mem::replace(&mut self.z_base, overlay_z);
-        let depth_saved = self.depth;
-        self.depth = self.depth.saturating_add(1);
-
+        // 经由统一 `overlay_layer` 通道向 `OverlayManager` 登记为非阻断 `FloatingChrome` 悬浮面：
+        // 挂载至 `ZBand::WindowOverlay`，不设遮罩 scrim、不抢占焦点、不抑制托管 Tooltip，
+        // 外部区域完全透传指针与滚轮事件。
         let container_key = key.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(0x7A5C);
-        let container_desc = RawNodeDesc::container()
-            .column()
-            .absolute()
-            .bounds(
-                floating_rect.origin.x,
-                floating_rect.origin.y,
-                floating_rect.width(),
-                floating_rect.height(),
-            )
-            .z_index(i32::from(overlay_z))
-            .portal_root();
-        let (_, overlay_node) = self.reconcile_node(
-            container_key,
-            container_desc,
-            core::panic::Location::caller(),
-        );
-        self.world.set_debug_meta_if_absent(
-            overlay_node,
-            NodeDebugMeta::new("TaskHudOverlay").with_role_name("Status"),
-        );
-        self.parent = overlay_node;
-        let hud_node = self.add(key, desc);
-
-        self.depth = depth_saved;
-        self.z_base = z_saved;
-        self.parent = parent_saved;
+        let entry = unbound_widgets::overlay::OverlayEntry::floating_chrome(0, floating_rect);
+        let mut hud_node = self.world.root();
+        let overlay_node = self.overlay_layer(container_key, entry, |ui| {
+            hud_node = ui.add(key, desc);
+        });
+        if overlay_node != self.world.root() {
+            self.world.set_debug_meta(
+                overlay_node,
+                NodeDebugMeta::new("TaskHudOverlay").with_role_name("Status"),
+            );
+        }
         hud_node
     }
 
@@ -29538,7 +29519,8 @@ impl<A: Application> AppRuntime<A> {
     fn emit_drag_proxy_view(view: &mut ViewBuilder<'_>, viewport: Vec2, content: DragProxyContent) {
         const DRAG_PROXY_ROOT_KEY: u64 = 0xD2A6_9001_0000_0001;
         const DRAG_PROXY_WIDGET_KEY: u64 = 0xD2A6_9001_0000_0002;
-        const DRAG_PROXY_Z_BASE: u16 = 900;
+        // 拖拽幽灵代理归属 `ZBand::TopMost` 顶层非阻塞反馈带（ADR-0060）。
+        const DRAG_PROXY_Z_BASE: u16 = ZBand::TOP_MOST_BASE;
 
         let vp_w = viewport.x.max(1.0);
         let vp_h = viewport.y.max(1.0);
@@ -46177,6 +46159,174 @@ mod tests {
         assert_eq!(live_sub_widget_rect(&rects, 7, 102), None);
         assert_eq!(live_sub_widget_rect(&rects, 8, 101), None);
         assert_eq!(live_sub_widget_rect(&rects, 7, 999), None);
+    }
+
+    #[test]
+    fn task_hud_registers_non_blocking_floating_chrome_overlay_and_coexists_with_tooltip() {
+        struct TaskHudOverlayApp;
+
+        impl Application for TaskHudOverlayApp {
+            type State = bool;
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+                true
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let tasks = if *state {
+                    vec![unbound_widgets::TaskActivityItem::new(
+                        unbound_widgets::TaskId(1),
+                        "Indexing workspace",
+                        0.45,
+                    )]
+                } else {
+                    Vec::new()
+                };
+                let _ = ui.task_hud(0x7A5C_0001, unbound_widgets::TaskHudDesc::new(Rect::ZERO, tasks));
+            }
+        }
+
+        let mut rt = AppRuntime::new(TaskHudOverlayApp, Vec2::new(1024.0, 720.0));
+        let _ = rt.frame(1.0 / 60.0);
+
+        let expected_overlay_key = 0x7A5C_0001u64
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(0x7A5C);
+        assert!(
+            rt.overlays().stack().entries().iter().any(|entry| {
+                entry.node == expected_overlay_key
+                    && entry.kind == unbound_widgets::overlay::OverlayKind::FloatingChrome
+            }),
+            "ViewBuilder::task_hud must register a FloatingChrome entry in OverlayManager"
+        );
+        assert!(
+            !rt.overlays().has_blocking_overlay(),
+            "TaskHud must remain non-blocking"
+        );
+        assert!(
+            !rt.overlays().has_wheel_blocking_overlay(),
+            "TaskHud must not block sibling wheel scrolling"
+        );
+        assert!(
+            !rt.overlays()
+                .has_tooltip_blocking_overlay(Some(0xBEEF), |_, _| false),
+            "TaskHud must coexist with managed tooltips without suppressing them"
+        );
+        assert!(
+            rt.last_frame_z_band_overflows().is_empty(),
+            "TaskHud must not trigger ZBand overflow diagnostics"
+        );
+
+        // 任务清空后，下一帧必须自动从 OverlayManager 注销该声明式浮层条目。
+        *rt.state_mut() = false;
+        rt.invalidate();
+        let _ = rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.overlays()
+                .stack()
+                .entries()
+                .iter()
+                .any(|entry| entry.node == expected_overlay_key),
+            "TaskHud overlay entry must unregister once tasks become empty"
+        );
+    }
+
+    #[test]
+    fn drag_proxy_view_derives_z_order_from_top_most_z_band() {
+        let hud_spec = unbound_widgets::DragFeedbackHudSpec::InAppFileDrag {
+            effect: unbound_workspace::DropEffect::Copy,
+            item_count: 1,
+            target_label: Some("Inbox".to_owned()),
+            hold_progress: None,
+            reject_reason: None,
+        };
+        let mut rt = AppRuntime::new(DummyApp, Vec2::new(320.0, 180.0));
+        rt.set_drag_proxy_content(Some(DragProxyContent::hud_only(hud_spec)));
+        let _ = rt.frame(0.0);
+
+        assert!(
+            !rt.host_primitives().is_empty(),
+            "DragProxy HUD-only view must emit primitives"
+        );
+        for prim in rt.host_primitives() {
+            let z = prim.depth_u16();
+            assert_eq!(
+                ZBand::classify(z),
+                ZBand::TopMost,
+                "DragProxy primitive z={z} must stay inside ZBand::TopMost"
+            );
+        }
+        assert!(
+            rt.last_frame_z_band_overflows().is_empty(),
+            "DragProxy must not trigger ZBand overflow diagnostics"
+        );
+    }
+
+    #[test]
+    fn box_surface_shadow_uses_analytic_rounded_rect_without_handwritten_prim_shadow() {
+        struct ShadowBoxApp;
+
+        impl Application for ShadowBoxApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let mut filled = RawNodeDesc::container()
+                    .absolute()
+                    .bounds(24.0, 24.0, 180.0, 96.0)
+                    .fill_token(u32::from(unbound_theme::Token::SURFACE.raw()))
+                    .radius(8.0);
+                filled.shadow_blur = 16.0;
+                ui.container(0x5A01, filled, |_| {});
+
+                let mut shadow_only = RawNodeDesc::container()
+                    .absolute()
+                    .bounds(240.0, 24.0, 120.0, 64.0)
+                    .radius(8.0);
+                shadow_only.shadow_blur = 12.0;
+                ui.container(0x5A02, shadow_only, |_| {});
+            }
+        }
+
+        let mut rt = AppRuntime::new(ShadowBoxApp, Vec2::new(640.0, 360.0));
+        let _ = rt.frame(1.0 / 60.0);
+
+        assert!(
+            rt.host_primitives()
+                .iter()
+                .all(|p| p.prim_type() != unbound_gpu::PrimType::Shadow),
+            "BoxSurface must not emit handwritten PrimType::Shadow primitives"
+        );
+        let analytic_shadow_count = rt
+            .host_primitives()
+            .iter()
+            .filter(|p| {
+                p.prim_type() == unbound_gpu::PrimType::RoundedRect && p.shadow_blur != 0
+            })
+            .count();
+        assert_eq!(
+            analytic_shadow_count, 2,
+            "both filled and shadow-only BoxSurface containers must emit analytic RoundedRect shadows"
+        );
     }
 }
 

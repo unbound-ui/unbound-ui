@@ -2722,3 +2722,64 @@ fn single_primary_cta_scope_covers_standard_modal_body_footer_and_actions() {
         "Primary action after StandardModal::footer Primary must be demoted to Secondary"
     );
 }
+
+
+#[test]
+fn resizable_standard_modal_handles_derive_z_within_modal_band() {
+    const MODAL_KEY: u64 = 0x2034_0001;
+
+    struct ResizableModalApp;
+
+    impl Application for ResizableModalApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let modal = StandardModal::new(MODAL_KEY, ModalSizePreset::Medium)
+                .title("Resizable Modal")
+                .with_resizable(
+                    ResizableSpec::new(UiStateScope::Ephemeral)
+                        .with_edges(ResizeEdges::AutoFromPlacement),
+                );
+            ui.modal(modal, |body| {
+                body.text_wrapped_muted(0x2034_0002, "Modal body", 14.0);
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ResizableModalApp, Vec2::new(1024.0, 720.0));
+    let _ = rt.frame(1.0 / 60.0);
+
+    let se_handle_key = ResizeHandle::BottomRight.handle_node_key(MODAL_KEY);
+    let handle_region = rt
+        .collector()
+        .regions
+        .iter()
+        .find(|region| region.node == se_handle_key)
+        .copied()
+        .expect("resizable StandardModal must register corner resize handle hit region");
+    let handle_z = u16::try_from(handle_region.z).expect("resize handle z fits in u16");
+    assert_eq!(
+        ZBand::classify(handle_z),
+        ZBand::Modal,
+        "modal resize handle z={handle_z} must stay inside ZBand::Modal"
+    );
+    assert!(
+        handle_z >= ZBand::MODAL_BASE.saturating_add(ZBand::FLOW_MAX),
+        "modal resize handle z={handle_z} must sit at sub-portal top above modal card content"
+    );
+    assert!(
+        rt.last_frame_z_band_overflows().is_empty(),
+        "resizable StandardModal must not trigger ZBand overflow diagnostics"
+    );
+}

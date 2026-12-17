@@ -28,6 +28,7 @@ use core::time::Duration;
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
+use unbound_icons::FluentIcon;
 use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
 use unbound_math::{Rect, RectAnchor, Vec2};
 use unbound_theme::Token;
@@ -44,10 +45,11 @@ use unbound_widgets::notice::{
 };
 use unbound_widgets::overlay::OverlayEntry;
 use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
+use unbound_widgets::shell::IconButtonDesc;
 use unbound_widgets::{
-    AlignX, AlignY, ButtonDesc, ButtonVariant, ControlState, OverlaySurface, PointerPhase,
-    SurfaceChrome, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput, WidgetReduceCtx,
-    WidgetReduceOutcome,
+    AlignX, AlignY, BuiltinWidgetLabels, ButtonDesc, ButtonVariant, ControlState, OverlaySurface,
+    PointerPhase, SurfaceChrome, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+    WidgetReduceCtx, WidgetReduceOutcome,
 };
 
 use crate::dialogs::StandardModal;
@@ -166,7 +168,7 @@ pub const fn notice_host_history_clear_key(host_key: u64) -> u64 {
     mix_key(host_key, 0x4E48_434C_4541_0004)
 }
 
-/// Returns the deterministic node key for the `"Close"` button inside the history drawer.
+/// 返回通知历史抽屉头部 `FluentIcon::Close` 图标关闭按钮的确定性节点键。
 #[must_use]
 pub const fn notice_host_history_close_key(host_key: u64) -> u64 {
     mix_key(host_key, 0x4E48_434C_4F53_0005)
@@ -948,12 +950,69 @@ impl NoticeHostDrawerButtonWidget {
             variant: ButtonVariant::Secondary,
         }
     }
+}
 
-    fn subtle(label: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            variant: ButtonVariant::Subtle,
+/// 通知历史抽屉头部标准 `28px` 透明底 `FluentIcon::Close` 图标关闭按钮。
+///
+/// 视觉渲染与无障碍标签委托给 [`IconButtonDesc`]，点击状态记录于 [`NoticeHostClickState`]
+/// 供 `NoticeHost` 内部收口关闭历史抽屉。
+#[derive(Clone, Debug)]
+struct NoticeHostDrawerCloseButtonWidget {
+    label: &'static str,
+}
+
+impl NoticeHostDrawerCloseButtonWidget {
+    fn new(label: &'static str) -> Self {
+        Self { label }
+    }
+
+    fn icon_desc(&self) -> IconButtonDesc {
+        let mut desc = IconButtonDesc::new(FluentIcon::Close, self.label)
+            .size(28.0)
+            .radius(NOTICE_CONTROL_RADIUS);
+        // 关闭按钮采用透明幽灵底，避免在抽屉头部留下实底补丁。
+        desc.background = Token::NONE;
+        desc
+    }
+}
+
+impl UiWidget for NoticeHostDrawerCloseButtonWidget {
+    type State = NoticeHostClickState;
+
+    fn initial_state(&self) -> Self::State {
+        NoticeHostClickState::default()
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        self.icon_desc().intrinsic_size(text_ctx)
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        if let WidgetInputEvent::PointerDown { pos, .. } = event
+            && rect.contains_point(*pos)
+        {
+            state.clicked = true;
+            return WidgetReduceOutcome::consumed();
         }
+        WidgetReduceOutcome::ignored()
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        self.icon_desc()
+            .emit_laid_out(node, rect, control, &(), text_ctx)
     }
 }
 
@@ -1671,9 +1730,10 @@ impl ViewBuilder<'_> {
                             notice_host_history_clear_key(key),
                             NoticeHostDrawerButtonWidget::secondary("Clear all"),
                         );
+                        let close_label = BuiltinWidgetLabels::for_locale(header.ctx.locale).close;
                         header.add(
                             notice_host_history_close_key(key),
-                            NoticeHostDrawerButtonWidget::subtle("Close"),
+                            NoticeHostDrawerCloseButtonWidget::new(close_label),
                         );
                     },
                 );

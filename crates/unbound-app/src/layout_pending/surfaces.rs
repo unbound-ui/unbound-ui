@@ -153,21 +153,7 @@ impl<A: Application> AppRuntime<A> {
         if rect.width() > 0.0 && rect.height() > 0.0 {
             let mut primitives = Vec::with_capacity(2);
             let clamped_opacity = opacity.clamp(0.0, 1.0);
-            if *shadow_blur > 0.0 {
-                let mut shadow = unbound_widgets::primitive::instance(
-                    rect,
-                    *radii,
-                    unbound_theme::Token::NONE,
-                    unbound_theme::Token::NONE,
-                    0.0,
-                    *shadow_blur,
-                    PrimType::Shadow,
-                    SubElement::Shadow,
-                    *z,
-                );
-                shadow.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(*z, clamped_opacity);
-                primitives.push(shadow);
-            }
+            let clamped_shadow_blur = shadow_blur.max(0.0);
             let mut extra_flags = unbound_gpu::PrimFlags::EMPTY;
             let (fill_word, fill_tok) = match *fill {
                 unbound_abi::FillColor::Token(tok) => {
@@ -202,12 +188,35 @@ impl<A: Application> AppRuntime<A> {
                     )
                 }
             };
-            if fill.is_visible() || eff_border_width > 0.0 {
-                let border_only = !fill.is_visible() && eff_border_width > 0.0;
+            let has_visible_surface = fill.is_visible() || eff_border_width > 0.0;
+            let border_only = !fill.is_visible() && eff_border_width > 0.0;
+            // 收敛至与 `SurfaceChrome` 一致的 `PrimType::RoundedRect` 解析阴影：
+            // 常规填充表面直接通过 `shadow_blur` 字段承载阴影；仅边框或纯阴影容器以透明 `RoundedRect` 承载。
+            if clamped_shadow_blur > 0.0 && (!has_visible_surface || border_only) {
+                let mut shadow = unbound_widgets::primitive::instance(
+                    rect,
+                    *radii,
+                    unbound_theme::Token::NONE,
+                    unbound_theme::Token::NONE,
+                    0.0,
+                    clamped_shadow_blur,
+                    PrimType::RoundedRect,
+                    SubElement::Shadow,
+                    *z,
+                );
+                shadow.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(*z, clamped_opacity);
+                primitives.push(shadow);
+            }
+            if has_visible_surface {
                 let (prim_type, sub_elem) = if border_only {
                     (PrimType::Stroke, SubElement::Border)
                 } else {
                     (PrimType::RoundedRect, SubElement::Background)
+                };
+                let surface_shadow = if border_only {
+                    0.0
+                } else {
+                    clamped_shadow_blur
                 };
                 let mut surface = unbound_widgets::primitive::instance(
                     rect,
@@ -219,7 +228,7 @@ impl<A: Application> AppRuntime<A> {
                     },
                     border_tok,
                     eff_border_width,
-                    0.0,
+                    surface_shadow,
                     prim_type,
                     sub_elem,
                     *z,
