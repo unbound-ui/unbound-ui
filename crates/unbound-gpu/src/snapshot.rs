@@ -364,7 +364,7 @@ pub(crate) struct RetiredSnapshotEntry {
     pub(crate) recycle_epoch: u64,
 }
 
-/// 围栏退役后的同尺寸快照纹理有界回收池（FIFO 淘汰，硬顶 `<= 4` 项且 `<= 2.5 MiB`）。
+/// 围栏退役后的同尺寸快照纹理有界回收池（FIFO 淘汰，硬顶 `<= 4` 项且 `<= 6 MiB`）。
 ///
 /// 仅接纳已确认无外部引用且经 `DeferredDestroyQueue` 完成 `frames_in_flight` 围栏退役的
 /// 闲置 Vulkan 资源，杜绝跨帧/跨窗原位覆写竞争，并在稳态高频更新下实现零 `vkAllocateMemory`。

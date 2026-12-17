@@ -883,9 +883,9 @@ pub struct Renderer {
     /// 待在飞帧围栏退役且外部槽位解绑后再释放强引用的共享快照 `Arc` 队列。
     deferred_shared_snapshot_arcs:
         DeferredDestroyQueue<std::sync::Arc<crate::snapshot::SharedSnapshotTexture>>,
-    /// 围栏退役后的同尺寸快照纹理有界回收池（硬顶 `<= 4` 项且 `<= 2.5 MiB`）。
+    /// 围栏退役后的同尺寸快照纹理有界回收池（硬顶 `<= 4` 项且 `<= 6 MiB`）。
     recycled_snapshots: crate::snapshot::RecycledSnapshotPool,
-    /// 两步线性 ROI Blit 降采样持久化中间纹理（懒分配单队列复用，`<= 1024×640` / `<= 2.5 MiB`）。
+    /// 两步线性 ROI Blit 降采样持久化中间纹理（懒分配单队列复用，`<= 1536×1536` / `<= 9 MiB`）。
     roi_mid_scratch: Option<crate::snapshot::SharedSnapshotGpuResources>,
     /// 快照回收池清理世代号（`purge_snapshot_recycle_pool` 时递增，阻断旧在飞纹理退役后回池）。
     snapshot_recycle_epoch: u64,
@@ -4982,7 +4982,7 @@ impl Renderer {
         self.snapshot_recycle_hit_count
     }
 
-    /// 返回当前围栏退役快照回收池驻留的总显存字节数（硬顶 `<= 2.5 MiB`）。
+    /// 返回当前围栏退役快照回收池驻留的总显存字节数（硬顶 `<= 6 MiB`）。
     #[must_use]
     pub const fn snapshot_recycle_pool_bytes(&self) -> u64 {
         self.recycled_snapshots.total_bytes()
@@ -4994,7 +4994,7 @@ impl Renderer {
         self.recycled_snapshots.len()
     }
 
-    /// 返回当前持久两步降采样中间纹理 `mid_tex` 占用的显存字节数（`<= 2.5 MiB`）。
+    /// 返回当前持久两步降采样中间纹理 `mid_tex` 占用的显存字节数（`<= 9 MiB`）。
     #[must_use]
     pub fn snapshot_mid_scratch_bytes(&self) -> u64 {
         self.roi_mid_scratch.as_ref().map_or(

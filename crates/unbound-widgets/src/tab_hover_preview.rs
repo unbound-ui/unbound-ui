@@ -870,7 +870,13 @@ impl TabHoverPreviewCardDesc {
             32.0
         };
         let media_gap = if has_media { 8.0 } else { 0.0 };
-        let natural_inner_w = (width - pad * 2.0).max(0.0);
+        let safe_vp_w = (self.viewport.size.x - TOOLTIP_VIEWPORT_MARGIN * 2.0).max(0.0);
+        let effective_w = if safe_vp_w > 0.0 {
+            width.min(safe_vp_w)
+        } else {
+            width
+        };
+        let natural_inner_w = (effective_w - pad * 2.0).max(0.0);
         let natural_mh = match ready_media {
             Some((_, [phys_w, phys_h], _)) if phys_w > 0 && phys_h > 0 => {
                 natural_inner_w * (phys_h as f32 / phys_w as f32)
@@ -878,8 +884,8 @@ impl TabHoverPreviewCardDesc {
             _ => 0.0,
         };
         let natural_h = pad * 2.0 + header_h + media_gap + natural_mh;
-        let natural_size = Vec2::new(width, natural_h);
-        let min_size = Vec2::new(width.min(180.0), natural_h.min(64.0));
+        let natural_size = Vec2::new(effective_w, natural_h);
+        let min_size = Vec2::new(effective_w.min(180.0), natural_h.min(64.0));
 
         let placed: PlacedPopup = place_adaptive_popup(
             self.anchor,
@@ -971,7 +977,7 @@ impl TabHoverPreviewCardDesc {
                 };
                 if avail_mh >= TAB_PREVIEW_MIN_MEDIA_EXTENT
                     && fitted_w >= TAB_PREVIEW_MIN_MEDIA_EXTENT
-                    && fitted_h > 0.0
+                    && fitted_h >= TAB_PREVIEW_MIN_MEDIA_EXTENT
                 {
                     let mx = outer.origin.x + pad + (inner_w - fitted_w) * 0.5;
                     Some(Rect::new(mx, my, fitted_w, fitted_h))
@@ -1682,6 +1688,53 @@ mod tests {
                 .primitives
                 .iter()
                 .any(|p| p.prim_type() == PrimType::Image)
+        );
+    }
+
+    #[test]
+    fn narrow_tall_viewport_clamps_effective_width_without_bottom_dead_space() {
+        let anchor = Rect::new(16.0, 12.0, 120.0, 32.0);
+        let narrow_tall_vp = Rect::new(0.0, 0.0, 260.0, 800.0);
+        let expected_w = narrow_tall_vp.size.x - TOOLTIP_VIEWPORT_MARGIN * 2.0;
+
+        for (label, [pw, ph]) in [
+            ("square_narrow", [600, 600]),
+            ("landscape_narrow", [768, 432]),
+        ] {
+            let desc = TabHoverPreviewCardDesc::new(anchor, narrow_tall_vp, label)
+                .with_subtitle("Narrow viewport")
+                .with_media(TabPreviewMedia::warm_snapshot(51, [pw, ph], true, false));
+            let layout = desc.layout();
+            let outer = layout.outer_rect;
+            assert!(
+                (outer.size.x - expected_w).abs() < 1e-2,
+                "{label}: outer width should match safe viewport width {expected_w}, got {}",
+                outer.size.x
+            );
+            let mr = layout
+                .media_rect
+                .unwrap_or_else(|| panic!("{label}: expected media_rect"));
+            let expected_aspect = pw as f32 / ph as f32;
+            let actual_aspect = mr.size.x / mr.size.y;
+            assert!(
+                (actual_aspect - expected_aspect).abs() < 1e-3,
+                "{label}: aspect ratio mismatch expected={expected_aspect} actual={actual_aspect}"
+            );
+            let bottom_slack = (outer.max().y - TAB_PREVIEW_CARD_PADDING) - mr.max().y;
+            assert!(
+                bottom_slack.abs() < 1e-2,
+                "{label}: narrow-tall viewport should not leave excess bottom dead space (slack={bottom_slack})"
+            );
+        }
+
+        // 极端细扁横条导致 fitted_h < 16.0 时安全跳过图像槽。
+        let flat_strip =
+            TabHoverPreviewCardDesc::new(anchor, Rect::new(0.0, 0.0, 1280.0, 720.0), "Flat Strip")
+                .with_media(TabPreviewMedia::warm_snapshot(52, [768, 10], true, false))
+                .layout();
+        assert!(
+            flat_strip.media_rect.is_none(),
+            "fitted_h < 16.0 must safely skip media_rect"
         );
     }
 }
