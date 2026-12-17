@@ -19,13 +19,13 @@ use unbound_theme::{CornerRole, TabSizingSettings, TabWidthModePreference, Token
 
 use crate::button::BUTTON_LAYER;
 use crate::icon_renderer::IconDrawCommand;
-use crate::overlay::{BackdropRequest, OverlayMotionKind, ResolvedOverlayMotion};
+use crate::overlay::{OverlayMotionKind, ResolvedOverlayMotion};
 use crate::primitive::{
     curve_stroke, glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline,
     surface,
 };
 use crate::shell::{WidgetIcon, icon_badge_rect};
-use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride};
 use crate::tab_strip_actions::{TabStripActionButtonSpec, emit_tab_strip_action_button};
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS};
 use crate::title_bar::{
@@ -1778,7 +1778,8 @@ impl UiWidget for WorkspaceTabStripWidget {
             let card_bg = if item.active {
                 Token::WORKSPACE_SURFACE
             } else {
-                Token::SURFACE_RAISED
+                // 非活跃标签卡为非浮层工作区壳层元素，使用标准表面令牌避免误用浮层令牌。
+                Token::SURFACE
             };
             let radii = if self.fused_style {
                 [TAB_SHELL_CORNER_RADIUS, TAB_SHELL_CORNER_RADIUS, 0.0, 0.0]
@@ -2870,18 +2871,6 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
         let mut a11y = Vec::new();
         let mut focus_order = Vec::new();
 
-        let mut bg = outlined(
-            geom.bounds,
-            8.0,
-            Token::OVERLAY_BG,
-            Token::CARD_BORDER,
-            1.0,
-            0.0,
-            0,
-        );
-        bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(0, 0.96);
-        primitives.push(bg);
-
         // 1. 名称输入区。
         let input_key = workspace_color_group_editor_input_node(self.base_key);
         primitives.push(outlined(
@@ -3056,7 +3045,12 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
             overlay.push_focus_node(focus_node);
         }
         overlay.end_focus_scope();
-        overlay.backdrop = BackdropRequest::new(overlay_key, geom.bounds, 16.0);
+        overlay.surface_chrome = Some(
+            SurfaceChrome::overlay(geom.bounds, 0)
+                .with_node(overlay_key)
+                .with_radius(8.0)
+                .with_elevation(OverlayElevationTier::Flyout),
+        );
 
         let mut out = WidgetOutput::default();
         out.overlays.push(overlay);
@@ -3655,7 +3649,16 @@ mod tests {
         let out = widget.emit_laid_out(55, geom.bounds, ControlState::default(), &(), &mut ctx);
         assert_eq!(out.overlays.len(), 1);
         let ov = &out.overlays[0];
-        assert!(ov.backdrop.is_some());
+        assert!(ov.backdrop.is_none());
+        let chrome = ov
+            .surface_chrome
+            .expect("WorkspaceColorGroupEditor must emit SurfaceChrome::overlay");
+        assert_eq!(chrome.role, crate::surface_chrome::SurfaceRole::Overlay);
+        assert_eq!(chrome.corner_radii, [8.0; 4]);
+        assert_eq!(
+            chrome.elevation_shadow,
+            OverlayElevationTier::Flyout.shadow_radius()
+        );
         assert!(
             ov.hits
                 .iter()
@@ -3955,5 +3958,122 @@ mod tests {
         assert!((snap_r.origin.x - 400.0).abs() < 1e-4);
         reduced.set_target(None, true);
         assert!(reduced.current_render_state().is_none());
+    }
+
+    #[test]
+    fn color_group_editor_surface_chrome_responds_to_four_surface_states_and_inactive_tab_uses_surface() {
+        use crate::SceneCollector;
+        use crate::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
+        use unbound_theme::ThemeKind;
+
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        // 1. 非活跃标签卡保持非浮层合规底面（Token::SURFACE，不误用浮层令牌）。
+        let mut active_tab = WorkspaceTabVisualItem::new(1, "Active");
+        active_tab.active = true;
+        let tab_strip = WorkspaceTabStripWidget::embedded(
+            77,
+            vec![active_tab, WorkspaceTabVisualItem::new(2, "Inactive")],
+        );
+        let strip_out = tab_strip.emit_laid_out(
+            77,
+            Rect::new(0.0, 0.0, 480.0, 34.0),
+            ControlState::default(),
+            &(),
+            &mut ctx,
+        );
+        assert!(
+            strip_out
+                .primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::SURFACE.raw())),
+            "inactive tab card must use non-overlay Token::SURFACE"
+        );
+        assert!(
+            strip_out
+                .primitives
+                .iter()
+                .all(|p| p.fill_token_or_uv != u32::from(Token::SURFACE_RAISED.raw())),
+            "inactive tab card must not use guarded Token::SURFACE_RAISED"
+        );
+
+        // 2. ColorGroupEditorPopoverWidget 浮层四态响应（Acrylic / Solid / Flat / HighContrast）。
+        let widget = ColorGroupEditorPopoverWidget::new(
+            56,
+            Rect::new(40.0, 60.0, 100.0, 28.0),
+            Rect::new(0.0, 0.0, 1280.0, 720.0),
+            "Docs",
+            2,
+            true,
+        );
+        let geom = widget.compute_geometry();
+        let out = widget.emit_laid_out(56, geom.bounds, ControlState::default(), &(), &mut ctx);
+        assert_eq!(out.overlays.len(), 1);
+        let ov = &out.overlays[0];
+        assert!(ov.backdrop.is_none());
+        let chrome = ov
+            .surface_chrome
+            .expect("ColorGroupEditorPopover must emit SurfaceChrome::overlay");
+        assert_eq!(chrome.role, SurfaceRole::Overlay);
+        assert_eq!(chrome.corner_radii, [8.0; 4]);
+        assert_eq!(
+            chrome.elevation_shadow,
+            OverlayElevationTier::Flyout.shadow_radius()
+        );
+
+        let mut acrylic = SceneCollector::default();
+        acrylic.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        acrylic.push(56, out.clone());
+        assert_eq!(acrylic.backdrops.len(), 1);
+        assert!(acrylic.primitives[0].opacity() < 1.0);
+        assert!(acrylic.primitives[0].shadow_blur > 0);
+
+        let mut solid = SceneCollector::default();
+        solid.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Solid,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        solid.push(56, out.clone());
+        assert!(solid.backdrops.is_empty());
+        assert_eq!(solid.primitives[0].opacity(), 1.0);
+        assert!(solid.primitives[0].shadow_blur > 0);
+
+        let mut flat = SceneCollector::default();
+        flat.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Flat,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        flat.push(56, out.clone());
+        assert!(flat.backdrops.is_empty());
+        assert_eq!(flat.primitives[0].opacity(), 1.0);
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
+
+        let mut hc = SceneCollector::default();
+        hc.set_surface_context(SurfaceContext {
+            theme: ThemeKind::HighContrast,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        });
+        hc.push(56, out);
+        assert!(hc.backdrops.is_empty());
+        assert_eq!(hc.primitives[0].opacity(), 1.0);
     }
 }
