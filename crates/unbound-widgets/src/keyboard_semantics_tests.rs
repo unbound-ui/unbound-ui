@@ -135,6 +135,7 @@ fn segmented_unifies_slot_and_item_keys_and_emits_select_intent() {
         host_key,
         active_sub_key: Some(segmented_slot_node(host_key, 2)),
         is_key_repeat: false,
+        now_ms: 0,
     };
 
     // 方向键命令产出受控 SelectIndex 意图
@@ -212,6 +213,7 @@ fn tabs_manual_activate_and_sub_key_enter_emits_select_index() {
         host_key,
         active_sub_key: Some(tab_item_node(host_key, 2)),
         is_key_repeat: false,
+        now_ms: 0,
     };
     let enter = desc.reduce(
         &mut state,

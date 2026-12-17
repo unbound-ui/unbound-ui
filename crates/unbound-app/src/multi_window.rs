@@ -12954,6 +12954,7 @@ mod tests {
             target_label: Some("Favorites".to_owned()),
             hold_progress: None,
             reject_reason: None,
+            guard_state: unbound_workspace::DragGuardVisualState::Armed,
         };
         let content = crate::DragProxyContent::hud_only(hud_spec).with_total_count(6);
         let screen_rect = ScreenRect::new(120, 140, 320, 120);
@@ -13169,6 +13170,7 @@ mod tests {
             target_label: Some("Projects".to_owned()),
             hold_progress: None,
             reject_reason: None,
+            guard_state: unbound_workspace::DragGuardVisualState::Armed,
         };
         let content =
             crate::DragProxyContent::with_texture_slot(hud_spec, 64, Vec2::new(160.0, 96.0), 2);
@@ -13330,6 +13332,7 @@ mod tests {
             target_label: Some("FolderA".to_owned()),
             hold_progress: None,
             reject_reason: None,
+            guard_state: unbound_workspace::DragGuardVisualState::Armed,
         };
         let hud_copy = unbound_widgets::DragFeedbackHudSpec::InAppFileDrag {
             effect: unbound_workspace::DropEffect::Copy,
@@ -13337,6 +13340,7 @@ mod tests {
             target_label: Some("FolderA".to_owned()),
             hold_progress: None,
             reject_reason: None,
+            guard_state: unbound_workspace::DragGuardVisualState::Armed,
         };
 
         // 1. 通过 DragProxyContent::with_shared_snapshot 构造并验证 Arc::ptr_eq 语义与逻辑尺寸。
@@ -13543,6 +13547,7 @@ mod tests {
             target_label: Some("Inbox".to_owned()),
             hold_progress: None,
             reject_reason: None,
+            guard_state: unbound_workspace::DragGuardVisualState::Armed,
         };
         let hud_copy = unbound_widgets::DragFeedbackHudSpec::InAppFileDrag {
             effect: unbound_workspace::DropEffect::Copy,
@@ -13550,6 +13555,7 @@ mod tests {
             target_label: Some("Inbox".to_owned()),
             hold_progress: None,
             reject_reason: None,
+            guard_state: unbound_workspace::DragGuardVisualState::Armed,
         };
 
         // 1. 首次创建并注册 DragProxy 代理窗。

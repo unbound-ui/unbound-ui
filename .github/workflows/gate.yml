@@ -228,6 +228,12 @@ jobs:
           python3 scripts/check_settings_i18n_and_layout_hygiene.py --self-test
           python3 scripts/check_settings_i18n_and_layout_hygiene.py
 
+      - name: 校验防误触拖拽守卫防绕过静态门禁
+        if: steps.changes.outputs.code_changed == 'true'
+        run: |
+          python3 scripts/check_drag_guard_hygiene.py --self-test
+          python3 scripts/check_drag_guard_hygiene.py
+
       - name: 校验无障碍覆盖率门禁
         if: steps.changes.outputs.code_changed == 'true'
         run: python3 scripts/check_a11y_coverage.py

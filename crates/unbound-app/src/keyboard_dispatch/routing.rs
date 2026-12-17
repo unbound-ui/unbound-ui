@@ -30,6 +30,7 @@ impl MountedWidgetRoute {
             host_key: self.host_key,
             active_sub_key: self.active_sub_key,
             is_key_repeat,
+            now_ms: 0,
         }
     }
 }
@@ -171,6 +172,7 @@ mod tests {
                     host_key: host,
                     active_sub_key: None,
                     is_key_repeat: true,
+                    now_ms: 0,
                 }
             );
         }
@@ -190,6 +192,7 @@ mod tests {
                     host_key: host,
                     active_sub_key: Some(sub),
                     is_key_repeat: false,
+                    now_ms: 0,
                 }
             );
         }

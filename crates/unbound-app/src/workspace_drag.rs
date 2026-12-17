@@ -884,6 +884,8 @@ struct ActiveSplitResizeSession {
 /// 与 `16ms` 异常中断看门狗（[`DragWatchdog`]）。
 pub struct WorkspaceDragCoordinator {
     arbitrator: DragSessionArbitrator,
+    /// 进程级防误触拖拽守卫会话（与 `arbitrator`、`watchdog` 同步原子清零）。
+    drag_guard: unbound_workspace::DragGuardSession,
     motion_policy: MotionPolicy,
     monitor_bounds: Vec<Rect>,
     watchdog: DragWatchdog,
@@ -959,6 +961,7 @@ impl WorkspaceDragCoordinator {
     pub fn new() -> Self {
         Self {
             arbitrator: DragSessionArbitrator::new(),
+            drag_guard: unbound_workspace::DragGuardSession::new(),
             motion_policy: MotionPolicy::normal(),
             monitor_bounds: Vec::new(),
             watchdog: DragWatchdog::default(),
@@ -1112,6 +1115,22 @@ impl WorkspaceDragCoordinator {
     #[must_use]
     pub const fn arbitrator(&self) -> &DragSessionArbitrator {
         &self.arbitrator
+    }
+
+    /// 返回进程级防误触拖拽守卫只读引用。
+    #[must_use]
+    pub const fn drag_guard(&self) -> &unbound_workspace::DragGuardSession {
+        &self.drag_guard
+    }
+
+    /// 返回进程级防误触拖拽守卫可变引用。
+    pub fn drag_guard_mut(&mut self) -> &mut unbound_workspace::DragGuardSession {
+        &mut self.drag_guard
+    }
+
+    /// 更新进程级防误触拖拽守卫配置（自动强制执行安全下限钳制）。
+    pub fn set_drag_guard_config(&mut self, config: unbound_workspace::DragGuardConfig) {
+        self.drag_guard.set_config(config);
     }
 
     /// 返回看门狗状态只读引用。
@@ -2122,7 +2141,7 @@ impl WorkspaceDragCoordinator {
     }
 
     fn cancel_with_reason(&mut self, reason: DragCancelReason) -> ActiveDragKind {
-        let prev = self.arbitrator.force_cancel();
+        let prev = self.drag_guard.cancel_with_arbitrator(&mut self.arbitrator);
         self.watchdog.disarm();
         if let Some(mut live) = self.live_tab_drag.take() {
             self.last_live_rollback = Some(live.cancel());

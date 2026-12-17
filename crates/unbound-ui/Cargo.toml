@@ -34,6 +34,7 @@ unbound-installer-bridge.workspace = true
 unbound-settings.workspace = true
 unbound-settings-core.workspace = true
 unbound-welcome.workspace = true
+unbound-workspace.workspace = true
 unbound-world.workspace = true
 unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
 

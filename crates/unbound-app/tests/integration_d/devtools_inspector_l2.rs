@@ -1174,7 +1174,7 @@ fn click_devtools_menu_action<A: Application>(
         .context_menu
         .items
         .iter()
-        .position(|item| item.action == action && item.enabled)
+        .position(|item| item.action == action && item.enabled && item.submenu.is_empty())
         .unwrap_or_else(|| panic!("expected enabled DevTools menu action {action:?}"));
     let pos = devtools_hit_center(rt, unbound_devtools::devtools_context_menu_item_key(idx));
     rt.pointer_move(pos);
@@ -1259,6 +1259,7 @@ fn devtools_detail_text_drag_double_click_and_ctrl_c_copy() {
 #[test]
 fn devtools_tree_context_menu_isolated_and_all_actions_work() {
     use unbound_devtools::DevToolsContextAction;
+    use unbound_widgets::TreeViewContextAction;
 
     let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
     assert!(rt.toggle_devtools());
@@ -1338,14 +1339,20 @@ fn devtools_tree_context_menu_isolated_and_all_actions_work() {
         .expect("CopyNodeSummary must write clipboard");
     assert!(copied_summary.contains("rect="));
 
-    // 5. CollapseChildren -> ExpandRecursively
+    // 5. TreeAction(CollapseSubtree) -> TreeAction(ExpandSubtree)（Elements 树已迁移至统一 TreeView 级联菜单）
     open_browser_menu(&mut rt);
-    click_devtools_menu_action(&mut rt, DevToolsContextAction::CollapseChildren);
+    click_devtools_menu_action(
+        &mut rt,
+        DevToolsContextAction::TreeAction(TreeViewContextAction::CollapseSubtree),
+    );
     assert!(!rt.devtools_state().expanded_keys.contains(&UX_BROWSER_KEY));
     assert!(!rt.devtools_state().expanded_keys.contains(&UX_GRID_KEY));
 
     open_browser_menu(&mut rt);
-    click_devtools_menu_action(&mut rt, DevToolsContextAction::ExpandRecursively);
+    click_devtools_menu_action(
+        &mut rt,
+        DevToolsContextAction::TreeAction(TreeViewContextAction::ExpandSubtree),
+    );
     assert!(rt.devtools_state().expanded_keys.contains(&UX_BROWSER_KEY));
     assert!(rt.devtools_state().expanded_keys.contains(&UX_GRID_KEY));
 

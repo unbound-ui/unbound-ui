@@ -237,6 +237,21 @@ pub fn dispatch_linux_outbound_file_drag(
     backend.begin_file_drag(request)
 }
 
+/// 带防误触外拖门控的 Linux 文件外拖派发入口：
+/// 须上层 `DragGuardSession::can_start_outbound_external_drag` 返回 `true` 才允许拉起 XDND/Wayland 外拖。
+///
+/// # Errors
+/// 透传底层后端的拖放初始化错误。
+pub fn dispatch_linux_outbound_file_drag_guarded(
+    request: &OutboundFileDragRequest,
+    guard_allows_outbound: bool,
+) -> Result<OutboundFileDragOutcome, PlatformError> {
+    if !guard_allows_outbound {
+        return Ok(OutboundFileDragOutcome::Cancelled);
+    }
+    dispatch_linux_outbound_file_drag(request)
+}
+
 /// Premultiplied or straight RGBA8 bitmap attached to Wayland `wl_data_device::start_drag`
 /// as the compositor-tracked `icon` surface fallback.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -328,6 +343,8 @@ pub struct XdndSourceState {
     accepted_by_target: bool,
     accepted_action_atom: u32,
     awaiting_finished: bool,
+    /// 上层防误触守卫是否已放行 XDND 系统外拖交棒。
+    outbound_guard_allowed: bool,
     excluded_windows: Vec<u32>,
 }
 
@@ -341,7 +358,25 @@ impl XdndSourceState {
         self.accepted_by_target = false;
         self.accepted_action_atom = 0;
         self.awaiting_finished = false;
+        self.outbound_guard_allowed = true;
         self.excluded_windows = excluded_windows;
+    }
+
+    /// 以防误触门控初始闭锁态启动 XDND 外拖源状态机，须经 [`Self::set_outbound_guard_allowed`] 放行。
+    pub fn begin_guarded(&mut self, source_window: u32, excluded_windows: Vec<u32>) {
+        self.begin(source_window, excluded_windows);
+        self.outbound_guard_allowed = false;
+    }
+
+    /// 同步上层 `DragGuardSession::can_start_outbound_external_drag` 外拖交棒门控状态。
+    pub fn set_outbound_guard_allowed(&mut self, allowed: bool) {
+        self.outbound_guard_allowed = allowed;
+    }
+
+    /// 返回当前是否已获防误触守卫放行 XDND 外拖协议协商。
+    #[must_use]
+    pub const fn is_outbound_guard_allowed(&self) -> bool {
+        self.outbound_guard_allowed
     }
 
     /// Returns `true` while an XDND source drag session is active.
@@ -365,7 +400,7 @@ impl XdndSourceState {
         root_x: i16,
         root_y: i16,
     ) -> Vec<XdndSourceAction> {
-        if !self.active || self.awaiting_finished {
+        if !self.active || self.awaiting_finished || !self.outbound_guard_allowed {
             return Vec::new();
         }
         let valid_target = target_window
@@ -647,5 +682,28 @@ mod tests {
             rgba8: Vec::new(),
         };
         assert_eq!(invalid.to_premultiplied_argb8888(), None);
+    }
+
+    #[test]
+    fn xdnd_source_guarded_blocks_protocol_until_drag_guard_allows() {
+        let mut xdnd = XdndSourceState::default();
+        xdnd.begin_guarded(10, vec![99]);
+        assert!(!xdnd.is_outbound_guard_allowed());
+        assert!(xdnd.on_pointer_motion(Some(20), 5, 100, 100).is_empty());
+
+        xdnd.set_outbound_guard_allowed(true);
+        let actions = xdnd.on_pointer_motion(Some(20), 5, 120, 140);
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            XdndSourceAction::SendEnter {
+                target_window: 20,
+                ..
+            }
+        )));
+        let req = OutboundFileDragRequest::new(vec![PathBuf::from("/tmp/a.txt")]);
+        assert_eq!(
+            dispatch_linux_outbound_file_drag_guarded(&req, false).expect("guarded cancel"),
+            OutboundFileDragOutcome::Cancelled
+        );
     }
 }

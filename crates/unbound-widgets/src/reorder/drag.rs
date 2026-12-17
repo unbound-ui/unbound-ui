@@ -1,15 +1,21 @@
 //! 通用拖拽排序状态机、落点分区计算与滚动边缘自动滚动计算。
 //!
-//! 本模块保持零渲染与零持久化依赖，仅封装纯几何与交互状态转换：
-//! - `4dp` 拖拽阈值仲裁（未超阈值松手触发点击，超阈值切入 Preview 拖拽态）；
+//! 本模块保持零渲染与零持久化依赖，统一由 [`DragGuardSession`]（`DragGuardProfile::LayoutReorder`）
+//! 驱动纯几何与防误触交互状态转换：
+//! - `6.0dp` 起拖阈值 + `120ms` 意图武装 + `14.0dp` 原点取消；
 //! - `25% / 50% / 25%` 落点分区（插前 / 拖入组内 / 插后）；
 //! - `24dp` 滚动容器首尾热点区平滑边缘自动滚动速率计算；
-//! - `Esc` 取消回滚（恢复 `Idle` 且绝不触发脏标）。
+//! - `Esc` 取消回滚并与进程级 [`DragSessionArbitrator`]（`ActiveDragKind::ItemReorder`）原子同步。
 
 use unbound_math::{Rect, Vec2};
+use unbound_workspace::{
+    DEFAULT_GUARD_REORDER_DRAG_START_DP, DragGuardCancelReason, DragGuardConfig, DragGuardPhase,
+    DragGuardProfile, DragGuardSession, DragGuardVisualState, DragSessionArbitrator, DropEffect,
+    DropResponse, DropSafetyClass, DropTargetId,
+};
 
-/// 指针拖拽激活阈值（逻辑像素，dp）。
-pub const REORDER_DRAG_THRESHOLD_DP: f32 = 4.0;
+/// 指针拖拽激活阈值（逻辑像素，dp），单一真相源对齐 `DragGuardProfile::LayoutReorder`。
+pub const REORDER_DRAG_THRESHOLD_DP: f32 = DEFAULT_GUARD_REORDER_DRAG_START_DP as f32;
 
 /// 悬停可折叠分组时顶部“插前”分区占比（`0.0..0.25`）。
 pub const REORDER_DROP_BEFORE_RATIO: f32 = 0.25;
@@ -135,7 +141,10 @@ pub enum DragFinish {
     },
 }
 
-/// 跨控件共享的瞬态拖拽会话状态机（Preview 与 Commit 严格隔离）。
+/// 跨控件共享的唯一瞬态拖拽重排会话状态机（Preview 与 Commit 严格隔离）。
+///
+/// 底层统一由 [`DragGuardSession`]（[`DragGuardProfile::LayoutReorder`]）驱动，
+/// 提供 `6.0dp` 起拖消歧、`120ms` 意图武装、`14.0dp` 原点取消与 `Esc` 原子回滚。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReorderDragSession {
     phase: DragPhase,
@@ -144,7 +153,8 @@ pub struct ReorderDragSession {
     current_pointer: Vec2,
     axis: ReorderAxis,
     drop_target: Option<ReorderDropTarget>,
-    threshold_dp: f32,
+    guard: DragGuardSession,
+    last_cancel_reason: Option<DragGuardCancelReason>,
     drop_commit_revision: u64,
 }
 
@@ -155,7 +165,7 @@ impl Default for ReorderDragSession {
 }
 
 impl ReorderDragSession {
-    /// 使用默认 `4dp` 阈值创建拖拽会话状态机。
+    /// 使用默认 `LayoutReorder` 守卫配置（`6.0dp` 起拖）创建拖拽会话状态机。
     #[must_use]
     pub const fn new(axis: ReorderAxis) -> Self {
         Self {
@@ -165,23 +175,44 @@ impl ReorderDragSession {
             current_pointer: Vec2::new(0.0, 0.0),
             axis,
             drop_target: None,
-            threshold_dp: REORDER_DRAG_THRESHOLD_DP,
+            guard: DragGuardSession::new(),
+            last_cancel_reason: None,
             drop_commit_revision: 0,
         }
     }
 
-    /// 使用自定义拖拽阈值创建会话状态机（非有限或负值回退至默认 `4dp`）。
+    /// 使用自定义拖拽阈值创建会话状态机（自动经 [`DragGuardConfig`] 安全下限钳制 `>= 5.0dp`）。
     #[must_use]
     pub fn with_threshold(axis: ReorderAxis, threshold_dp: f32) -> Self {
-        let threshold = if threshold_dp.is_finite() && threshold_dp >= 0.0 {
-            threshold_dp
-        } else {
-            REORDER_DRAG_THRESHOLD_DP
-        };
+        let config = DragGuardConfig::default().with_reorder_drag_start_dp(f64::from(threshold_dp));
+        Self::with_guard_config(axis, config)
+    }
+
+    /// 使用指定 [`DragGuardConfig`] 创建拖拽重排会话状态机。
+    #[must_use]
+    pub fn with_guard_config(axis: ReorderAxis, config: DragGuardConfig) -> Self {
         Self {
-            threshold_dp: threshold,
+            guard: DragGuardSession::with_config(config.sanitized()),
             ..Self::new(axis)
         }
+    }
+
+    /// 返回底层 [`DragGuardSession`] 只读引用。
+    #[must_use]
+    pub const fn guard_session(&self) -> &DragGuardSession {
+        &self.guard
+    }
+
+    /// 返回当前时刻投射给 HUD 的守卫视觉状态。
+    #[must_use]
+    pub fn guard_visual_state(&self, now_ms: u64) -> Option<DragGuardVisualState> {
+        self.guard.visual_state(now_ms)
+    }
+
+    /// 返回最近一次被守卫拦截或取消的原因。
+    #[must_use]
+    pub const fn last_cancel_reason(&self) -> Option<DragGuardCancelReason> {
+        self.last_cancel_reason
     }
 
     /// 返回当前排序主轴。
@@ -193,7 +224,7 @@ impl ReorderDragSession {
     /// 返回当前拖拽阈值（dp）。
     #[must_use]
     pub const fn threshold_dp(&self) -> f32 {
-        self.threshold_dp
+        self.guard.config().reorder_drag_start_dp() as f32
     }
 
     /// 返回当前所处拖拽阶段。
@@ -238,29 +269,37 @@ impl ReorderDragSession {
         self.drop_target.as_ref()
     }
 
-    /// 在 `pointer_down` 时登记候选拖拽起点并进入 `Pending` 态。
-    pub fn begin_press(&mut self, source_id: impl Into<String>, pointer: Vec2) {
+    /// 在 `pointer_down` 时以显式单调时间戳 `now_ms` 启动 `LayoutReorder` 守卫会话。
+    pub fn begin_press_at(&mut self, source_id: impl Into<String>, pointer: Vec2, now_ms: u64) {
         self.phase = DragPhase::Pending;
         self.source_id = Some(source_id.into());
         self.press_origin = pointer;
         self.current_pointer = pointer;
         self.drop_target = None;
+        self.last_cancel_reason = None;
+        let _ = self.guard.begin_pointer_down(
+            DragGuardProfile::LayoutReorder,
+            [f64::from(pointer.x), f64::from(pointer.y)],
+            now_ms,
+            1,
+            None,
+            None,
+        );
     }
 
-    /// 在 `pointer_move` 时更新指针位置并检查是否跨越 `4dp` 阈值。
-    pub fn update_pointer(&mut self, pointer: Vec2) -> DragUpdate {
+    /// 在 `pointer_move` 时以显式单调时间戳 `now_ms` 推进守卫状态机。
+    pub fn update_pointer_at(&mut self, pointer: Vec2, now_ms: u64) -> DragUpdate {
         if self.phase == DragPhase::Idle {
             return DragUpdate::Idle;
         }
         self.current_pointer = pointer;
+        let guard_phase = self
+            .guard
+            .on_pointer_move([f64::from(pointer.x), f64::from(pointer.y)], now_ms);
         match self.phase {
             DragPhase::Idle => DragUpdate::Idle,
             DragPhase::Pending => {
-                let dx = pointer.x - self.press_origin.x;
-                let dy = pointer.y - self.press_origin.y;
-                let dist_sq = dx * dx + dy * dy;
-                let threshold_sq = self.threshold_dp * self.threshold_dp;
-                if dist_sq.is_finite() && dist_sq >= threshold_sq {
+                if matches!(guard_phase, DragGuardPhase::Arming | DragGuardPhase::Armed) {
                     self.phase = DragPhase::Dragging;
                     DragUpdate::StartedDragging
                 } else {
@@ -282,32 +321,86 @@ impl ReorderDragSession {
     ///
     /// 调用方收到 `true` 时仅需清除 Preview 视觉，严禁置持久化脏标。
     pub fn cancel(&mut self) -> bool {
-        let was_active = self.phase != DragPhase::Idle;
+        let was_active = self.phase != DragPhase::Idle || self.guard.is_dragging();
+        if was_active {
+            self.last_cancel_reason = Some(self.guard.cancel());
+        } else {
+            let _ = self.guard.cancel();
+        }
         self.phase = DragPhase::Idle;
         self.source_id = None;
         self.drop_target = None;
         was_active
     }
 
-    /// 在 `pointer_up` 时结束会话并仲裁是普通点击还是拖拽投放。
-    pub fn finish_pointer_up(&mut self) -> DragFinish {
+    /// 原子取消当前重排会话与进程级 [`DragSessionArbitrator`]（`ActiveDragKind::ItemReorder`）。
+    pub fn cancel_with_arbitrator(&mut self, arbitrator: &mut DragSessionArbitrator) -> bool {
+        let was_active = self.phase != DragPhase::Idle || self.guard.is_dragging();
+        let _ = self.guard.cancel_with_arbitrator(arbitrator);
+        if was_active {
+            self.last_cancel_reason = Some(DragGuardCancelReason::ExplicitCancel);
+        }
+        self.phase = DragPhase::Idle;
+        self.source_id = None;
+        self.drop_target = None;
+        was_active
+    }
+
+    /// 在 `pointer_up` 时以显式单调时间戳 `now_ms` 经 `DragGuardSession::evaluate_release` 仲裁提交或取消。
+    pub fn finish_pointer_up_at(&mut self, now_ms: u64) -> DragFinish {
         let phase = self.phase;
         let source_id = self.source_id.take();
         let drop_target = self.drop_target.take();
         self.phase = DragPhase::Idle;
 
         match (phase, source_id) {
-            (DragPhase::Pending, Some(item_id)) => DragFinish::Click { item_id },
+            (DragPhase::Pending, Some(item_id)) => {
+                let _ = self.guard.cancel();
+                DragFinish::Click { item_id }
+            }
             (DragPhase::Dragging, Some(source_id)) => {
-                if drop_target.is_some() {
+                let Some(target) = drop_target else {
+                    let _ = self.guard.cancel();
+                    return DragFinish::Drop {
+                        source_id,
+                        target: None,
+                    };
+                };
+                let target_id = DropTargetId::new(1);
+                let response = DropResponse::Accept {
+                    effect: DropEffect::Move,
+                    target_label: target.target_id.clone(),
+                    highlight_rect: None,
+                    safety: DropSafetyClass::InteractiveMenu,
+                };
+                let verdict = self.guard.evaluate_release(
+                    [
+                        f64::from(self.current_pointer.x),
+                        f64::from(self.current_pointer.y),
+                    ],
+                    Some(target_id),
+                    &response,
+                    now_ms,
+                );
+                if verdict.is_commit() {
+                    self.last_cancel_reason = None;
                     self.drop_commit_revision = self.drop_commit_revision.saturating_add(1);
-                }
-                DragFinish::Drop {
-                    source_id,
-                    target: drop_target,
+                    DragFinish::Drop {
+                        source_id,
+                        target: Some(target),
+                    }
+                } else {
+                    self.last_cancel_reason = verdict.cancel_reason();
+                    DragFinish::Drop {
+                        source_id,
+                        target: None,
+                    }
                 }
             }
-            _ => DragFinish::None,
+            _ => {
+                let _ = self.guard.cancel();
+                DragFinish::None
+            }
         }
     }
 

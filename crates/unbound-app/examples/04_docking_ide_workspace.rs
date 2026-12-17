@@ -20,9 +20,9 @@ use std::path::PathBuf;
 use unbound_abi::{Dim, Edges, NodeFlags, RawNodeDesc};
 use unbound_app::prelude::*;
 use unbound_app::{
-    DragFeedbackHudLayout, DragFeedbackHudSpec, DragModifiers, DragPayload, DragTypeId,
-    DropContext, DropEffect, DropResponse, DropTarget, MultiWindowWorkspaceHost, StandardPayload,
-    build_drag_hud_layout, negotiate_drop_target,
+    DragFeedbackHudLayout, DragFeedbackHudSpec, DragGuardVisualState, DragModifiers, DragPayload,
+    DragTypeId, DropContext, DropEffect, DropResponse, DropSafetyClass, DropTarget,
+    MultiWindowWorkspaceHost, StandardPayload, build_drag_hud_layout, negotiate_drop_target,
 };
 use unbound_input::PointerButton;
 use unbound_math::Vec2;
@@ -83,7 +83,7 @@ impl DropTarget for IdeDropZoneTarget {
                 effect: DropEffect::Copy,
                 target_label: format!("Asset Dock ({}: {})", asset.kind, asset.asset_id),
                 highlight_rect: None,
-                requires_hold_gate: false,
+                safety: DropSafetyClass::Reversible,
             };
         }
         if let Some(files) = payload.files() {
@@ -101,7 +101,11 @@ impl DropTarget for IdeDropZoneTarget {
                 effect,
                 target_label: format!("Editor Workspace ({} files)", files.len()),
                 highlight_rect: None,
-                requires_hold_gate: effect == DropEffect::Move && !ctx.is_external,
+                safety: if effect == DropEffect::Copy {
+                    DropSafetyClass::Reversible
+                } else {
+                    DropSafetyClass::Mutating
+                },
             };
         }
         if let Some((url, _)) = payload.url() {
@@ -109,7 +113,7 @@ impl DropTarget for IdeDropZoneTarget {
                 effect: DropEffect::Link,
                 target_label: format!("Reference Link ({url})"),
                 highlight_rect: None,
-                requires_hold_gate: false,
+                safety: DropSafetyClass::Reversible,
             };
         }
         if let Some(text) = payload.text() {
@@ -117,7 +121,7 @@ impl DropTarget for IdeDropZoneTarget {
                 effect: DropEffect::Copy,
                 target_label: format!("Snippet Buffer ({} chars)", text.len()),
                 highlight_rect: None,
-                requires_hold_gate: false,
+                safety: DropSafetyClass::Reversible,
             };
         }
         DropResponse::Ignore
@@ -993,21 +997,38 @@ impl IdeWorkspaceApp {
             DropResponse::Accept {
                 effect,
                 target_label,
-                requires_hold_gate,
+                safety,
                 ..
-            } => DragFeedbackHudSpec::InAppFileDrag {
-                effect,
-                item_count,
-                target_label: Some(target_label),
-                hold_progress: requires_hold_gate.then_some(0.65),
-                reject_reason: None,
-            },
+            } => {
+                let guard_state = match safety {
+                    DropSafetyClass::Destructive => DragGuardVisualState::DwellConfirming {
+                        progress: 0.65,
+                        destructive: true,
+                    },
+                    DropSafetyClass::Mutating => DragGuardVisualState::DwellConfirming {
+                        progress: 0.65,
+                        destructive: false,
+                    },
+                    DropSafetyClass::Reversible | DropSafetyClass::InteractiveMenu => {
+                        DragGuardVisualState::Armed
+                    }
+                };
+                DragFeedbackHudSpec::InAppFileDrag {
+                    effect,
+                    item_count,
+                    target_label: Some(target_label),
+                    hold_progress: None,
+                    reject_reason: None,
+                    guard_state,
+                }
+            }
             DropResponse::Reject { reason } => DragFeedbackHudSpec::InAppFileDrag {
                 effect: DropEffect::None,
                 item_count,
                 target_label: None,
                 hold_progress: None,
                 reject_reason: Some(reason),
+                guard_state: DragGuardVisualState::Armed,
             },
             DropResponse::Ignore => DragFeedbackHudSpec::InAppFileDrag {
                 effect: DropEffect::None,
@@ -1015,6 +1036,7 @@ impl IdeWorkspaceApp {
                 target_label: None,
                 hold_progress: None,
                 reject_reason: Some("Ignored incompatible payload".to_owned()),
+                guard_state: DragGuardVisualState::Armed,
             },
         };
         let layout = build_drag_hud_layout(&spec);

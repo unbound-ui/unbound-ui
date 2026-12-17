@@ -389,6 +389,7 @@ pub use unbound_app::{
     collapsible_split_spacer_key, compute_collapsible_side_pane_geometry,
     compute_collapsible_split_geometry, step_tree_view_animations_dirty,
 };
+pub use unbound_app::{DragCancelReason, DragWatchdog};
 pub use unbound_app::{
     ToastHostDesc, command_palette_input_key, toast_host_item_key, tour_widget_key,
 };
@@ -403,6 +404,29 @@ pub use unbound_widgets::tab_hover_preview::{
     TAB_PREVIEW_CARD_PADDING, TAB_PREVIEW_CARD_RADIUS, TAB_PREVIEW_CARD_SHADOW,
     TAB_PREVIEW_CARD_WIDTH, TabHoverPreviewCardDesc, TabHoverPreviewCardLayout, TabPreviewHostMode,
     TabPreviewMedia, TabPreviewTier, emit_tab_hover_preview_card,
+};
+pub use unbound_widgets::{DragFeedbackHudSpec, DragHudLabels};
+pub use unbound_workspace::{
+    ActiveDragKind, DEFAULT_DOUBLE_CLICK_GUARD_MS, DEFAULT_DRAG_START_THRESHOLD_DP,
+    DEFAULT_GUARD_CHAIN_WINDOW_MS, DEFAULT_GUARD_DESTRUCTIVE_CHAIN_HOLD_MS,
+    DEFAULT_GUARD_DESTRUCTIVE_HOLD_MS, DEFAULT_GUARD_DOUBLE_CLICK_EARLY_UNLOCK_DP,
+    DEFAULT_GUARD_DRAG_START_DP, DEFAULT_GUARD_EXTERNAL_MUTATING_DWELL_MS,
+    DEFAULT_GUARD_EXTERNAL_REVERSIBLE_DWELL_MS, DEFAULT_GUARD_INTENT_DISTANCE_DP,
+    DEFAULT_GUARD_INTENT_MS, DEFAULT_GUARD_MUTATING_CHAIN_DWELL_MS,
+    DEFAULT_GUARD_MUTATING_DWELL_MS, DEFAULT_GUARD_ORIGIN_CANCEL_RADIUS_DP,
+    DEFAULT_GUARD_REORDER_DRAG_START_DP, DEFAULT_GUARD_REORDER_INTENT_MS,
+    DEFAULT_GUARD_REVERSIBLE_CHAIN_DWELL_MS, DEFAULT_GUARD_REVERSIBLE_DWELL_MS,
+    DEFAULT_HOLD_GATE_CHAIN_MS, DEFAULT_HOLD_GATE_CHAIN_WINDOW_MS, DEFAULT_HOLD_GATE_INITIAL_MS,
+    DragConflict, DragGatePhase, DragGuardCancelReason, DragGuardConfig, DragGuardPhase,
+    DragGuardPreset, DragGuardProfile, DragGuardSession, DragGuardVisualState, DragImageData,
+    DragModifiers, DragMoveOutcome, DragPayload, DragReleaseOutcome, DragSessionArbitrator,
+    DragSourceGate, DragStartSurface, DragTypeId, DropCommitGrant, DropCommitVerdict, DropContext,
+    DropEffect, DropResponse, DropSafetyClass, DropTarget, DropTargetId, HoldGate,
+    MIN_GUARD_DESTRUCTIVE_CHAIN_HOLD_MS, MIN_GUARD_DESTRUCTIVE_HOLD_MS,
+    MIN_GUARD_DOUBLE_CLICK_EARLY_UNLOCK_DP, MIN_GUARD_DRAG_START_DP, MIN_GUARD_INTENT_DISTANCE_DP,
+    MIN_GUARD_INTENT_MS, MIN_GUARD_ORIGIN_CANCEL_RADIUS_DP, MIN_GUARD_TARGET_DWELL_MS,
+    StandardPayload, VirtualFileDesc, negotiate_drop_target, resolve_effective_safety,
+    resolve_file_drop_effect,
 };
 
 #[cfg(test)]
@@ -684,6 +708,41 @@ mod reexport_tests {
         assert!(btn.active);
         assert_eq!(btn.size, 28.0);
         assert_eq!(btn.radius, 4.0);
+    }
+
+    #[test]
+    fn facade_reexports_drag_guard_arbitration_and_hud_types() {
+        let mut arb = super::DragSessionArbitrator::new();
+        assert_eq!(arb.active(), super::ActiveDragKind::None);
+        let mut guard = super::DragGuardSession::with_preset(super::DragGuardPreset::Standard);
+        assert_eq!(guard.phase(), super::DragGuardPhase::Idle);
+        let _cfg = super::DragGuardConfig::from_preset(super::DragGuardPreset::Strict);
+        let _visual = super::DragGuardVisualState::Armed;
+        let _payload = super::DragPayload::from_text("demo");
+        let _std_payload = super::StandardPayload::Text("demo".to_owned());
+        let _ty = super::DragTypeId::Files;
+        let _cancel = super::DragCancelReason::EscapeKey;
+        let _labels = super::DragHudLabels::default();
+        let _ = guard.begin_pointer_down(
+            super::DragGuardProfile::InteractiveMenu,
+            [0.0, 0.0],
+            100,
+            1,
+            None,
+            None,
+        );
+        let _ = guard.on_pointer_move([10.0, 0.0], 110);
+        let resp = super::DropResponse::Accept {
+            effect: super::DropEffect::Move,
+            target_label: "Folder".to_owned(),
+            highlight_rect: None,
+            safety: super::DropSafetyClass::InteractiveMenu,
+        };
+        let verdict =
+            guard.evaluate_release([10.0, 0.0], Some(super::DropTargetId::new(1)), &resp, 110);
+        let grant: super::DropCommitGrant = verdict.into_grant().expect("must issue grant");
+        assert_eq!(grant.target_id(), super::DropTargetId::new(1));
+        assert_eq!(arb.force_cancel(), super::ActiveDragKind::None);
     }
 }
 

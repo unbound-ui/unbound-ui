@@ -846,6 +846,7 @@ impl ColumnHeaderBarState {
         &mut self,
         desc: &ColumnHeaderBarDesc,
         event: PointerEvent,
+        now_ms: u64,
     ) -> bool {
         match event {
             PointerEvent::Move { position, .. } => {
@@ -855,7 +856,7 @@ impl ColumnHeaderBarState {
                 if desc.allow_column_reorder
                     && (self.reorder_drag.is_pending() || self.reorder_drag.is_dragging())
                 {
-                    return self.update_reorder_drag(desc, position);
+                    return self.update_reorder_drag(desc, position, now_ms);
                 }
                 let next_hover = self.hit_test(desc, position);
                 let changed = next_hover != self.hovered_hit;
@@ -898,7 +899,8 @@ impl ColumnHeaderBarState {
                         if desc.allow_column_reorder {
                             let keys = desc.resolved_column_keys();
                             if let Some(key) = keys.get(idx) {
-                                self.reorder_drag.begin_press(key.clone(), position);
+                                self.reorder_drag
+                                    .begin_press_at(key.clone(), position, now_ms);
                             }
                         }
                         true
@@ -928,7 +930,7 @@ impl ColumnHeaderBarState {
                 if desc.allow_column_reorder
                     && (self.reorder_drag.is_pending() || self.reorder_drag.is_dragging())
                 {
-                    return self.update_reorder_drag(desc, position);
+                    return self.update_reorder_drag(desc, position, now_ms);
                 }
                 false
             }
@@ -939,7 +941,7 @@ impl ColumnHeaderBarState {
                 if desc.allow_column_reorder
                     && (self.reorder_drag.is_pending() || self.reorder_drag.is_dragging())
                 {
-                    return self.update_reorder_drag(desc, position);
+                    return self.update_reorder_drag(desc, position, now_ms);
                 }
                 false
             }
@@ -963,7 +965,7 @@ impl ColumnHeaderBarState {
                     && (self.reorder_drag.is_pending() || self.reorder_drag.is_dragging())
                 {
                     let pressed = self.pressed_hit.take();
-                    match self.reorder_drag.finish_pointer_up() {
+                    match self.reorder_drag.finish_pointer_up_at(now_ms) {
                         DragFinish::Drop { source_id, target } => {
                             if let Some(drop_target) = target {
                                 let linear_pos = match drop_target.placement {
@@ -1100,8 +1102,13 @@ impl ColumnHeaderBarState {
         self.reorder_focused_column(desc, direction)
     }
 
-    fn update_reorder_drag(&mut self, desc: &ColumnHeaderBarDesc, position: Vec2) -> bool {
-        let _ = self.reorder_drag.update_pointer(position);
+    fn update_reorder_drag(
+        &mut self,
+        desc: &ColumnHeaderBarDesc,
+        position: Vec2,
+        now_ms: u64,
+    ) -> bool {
+        let _ = self.reorder_drag.update_pointer_at(position, now_ms);
         if self.reorder_drag.is_dragging() {
             let target = self.compute_horizontal_drop_target(desc, position);
             self.reorder_drag.set_drop_target(target);
@@ -1774,6 +1781,7 @@ mod tests {
                 button: PointerButton::Left,
                 click_count: 1,
             },
+            1_000,
         ));
         assert!(state.is_resizing());
         assert_eq!(state.resizing_column(), Some(0));
@@ -1786,6 +1794,7 @@ mod tests {
                 position: Vec2::new(240.0, 16.0),
                 delta: Vec2::new(40.0, 0.0),
             },
+            1_060,
         ));
         // 向左极限拖拽 -300px -> 夹紧到 min_width=80.0
         assert!(state.handle_pointer_event(
@@ -1795,6 +1804,7 @@ mod tests {
                 position: Vec2::new(-100.0, 16.0),
                 delta: Vec2::new(-340.0, 0.0),
             },
+            1_060,
         ));
         assert!(state.handle_pointer_event(
             &desc,
@@ -1803,6 +1813,7 @@ mod tests {
                 position: Vec2::new(-100.0, 16.0),
                 button: PointerButton::Left,
             },
+            1_200,
         ));
         assert!(!state.is_resizing());
 
@@ -1837,6 +1848,7 @@ mod tests {
                 target: 1,
                 position: Vec2::new(200.0, 16.0),
             },
+            1_000,
         ));
         assert_eq!(
             state.drain_events(),
@@ -1859,6 +1871,7 @@ mod tests {
                 button: PointerButton::Left,
                 click_count: 1,
             },
+            1_000,
         ));
         assert!(state.handle_pointer_event(
             &desc,
@@ -1867,6 +1880,7 @@ mod tests {
                 position: filter_pt,
                 button: PointerButton::Left,
             },
+            1_200,
         ));
         let events = state.drain_events();
         assert_eq!(
@@ -1887,6 +1901,7 @@ mod tests {
                 button: PointerButton::Left,
                 click_count: 1,
             },
+            1_000,
         ));
         assert!(state.handle_pointer_event(
             &desc,
@@ -1895,6 +1910,7 @@ mod tests {
                 position: col_pt,
                 button: PointerButton::Left,
             },
+            1_200,
         ));
         assert_eq!(
             state.drain_events(),
@@ -1974,6 +1990,7 @@ mod tests {
                 button: PointerButton::Left,
                 click_count: 1,
             },
+            1_000,
         ));
         assert!(state.is_resizing());
         assert!(!state.is_reordering());
@@ -1984,6 +2001,7 @@ mod tests {
                 position: Vec2::new(230.0, 16.0),
                 delta: Vec2::new(30.0, 0.0),
             },
+            1_060,
         ));
         assert!(state.is_resizing());
         assert!(!state.is_reordering());
@@ -1994,6 +2012,7 @@ mod tests {
                 position: Vec2::new(230.0, 16.0),
                 button: PointerButton::Left,
             },
+            1_200,
         ));
         assert!(!state.is_persisted_reorder_dirty());
         let _ = state.drain_events();
@@ -2008,6 +2027,7 @@ mod tests {
                 button: PointerButton::Left,
                 click_count: 1,
             },
+            1_000,
         ));
         assert!(!state.is_reordering());
         assert!(state.handle_pointer_event(
@@ -2017,6 +2037,7 @@ mod tests {
                 position: filter_pt,
                 button: PointerButton::Left,
             },
+            1_200,
         ));
         assert_eq!(
             state.drain_events(),
@@ -2035,6 +2056,7 @@ mod tests {
                 button: PointerButton::Left,
                 click_count: 1,
             },
+            1_000,
         ));
         assert!(state.handle_pointer_event(
             &desc,
@@ -2043,6 +2065,7 @@ mod tests {
                 position: Vec2::new(62.0, 16.0),
                 delta: Vec2::new(2.0, 0.0),
             },
+            1_060,
         ));
         assert!(!state.is_reordering());
         assert!(state.handle_pointer_event(
@@ -2052,6 +2075,7 @@ mod tests {
                 position: Vec2::new(62.0, 16.0),
                 button: PointerButton::Left,
             },
+            1_200,
         ));
         assert_eq!(
             state.drain_events(),
@@ -2068,6 +2092,7 @@ mod tests {
                 button: PointerButton::Left,
                 click_count: 1,
             },
+            1_000,
         ));
         assert!(state.handle_pointer_event(
             &desc,
@@ -2076,6 +2101,7 @@ mod tests {
                 position: Vec2::new(430.0, 16.0),
                 delta: Vec2::new(370.0, 0.0),
             },
+            1_060,
         ));
         assert!(state.is_reordering());
         assert!(!state.is_persisted_reorder_dirty());
@@ -2092,6 +2118,7 @@ mod tests {
                 position: Vec2::new(430.0, 16.0),
                 button: PointerButton::Left,
             },
+            1_200,
         ));
         assert!(!state.is_reordering());
         assert_eq!(state.projected_column_indices(&desc), vec![1, 2, 0]);
@@ -2135,6 +2162,7 @@ mod tests {
                 button: PointerButton::Left,
                 click_count: 1,
             },
+            1_000,
         ));
         assert!(state.handle_pointer_event(
             &desc,
@@ -2143,6 +2171,7 @@ mod tests {
                 position: Vec2::new(380.0, 16.0),
                 delta: Vec2::new(340.0, 0.0),
             },
+            1_060,
         ));
         assert!(state.is_reordering());
         let esc = KeyChord::new(KeyName::Named("Escape"));

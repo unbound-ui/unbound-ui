@@ -528,9 +528,11 @@ pub use unbound_widgets::{
     SanitizeConfig, UserGroupKind,
 };
 pub use unbound_workspace::{
-    ActiveDragKind, DragConflict, DragGatePhase, DragImageData, DragModifiers, DragMoveOutcome,
-    DragPayload, DragReleaseOutcome, DragSessionArbitrator, DragSourceGate, DragStartSurface,
-    DragTypeId, DropContext, DropEffect, DropResponse, DropTarget, HoldGate, StandardPayload,
+    ActiveDragKind, DragConflict, DragGatePhase, DragGuardCancelReason, DragGuardConfig,
+    DragGuardPhase, DragGuardProfile, DragGuardSession, DragGuardVisualState, DragImageData,
+    DragModifiers, DragMoveOutcome, DragPayload, DragReleaseOutcome, DragSessionArbitrator,
+    DragSourceGate, DragStartSurface, DragTypeId, DropCommitGrant, DropCommitVerdict, DropContext,
+    DropEffect, DropResponse, DropSafetyClass, DropTarget, DropTargetId, HoldGate, StandardPayload,
     TabHoverActivateTimer, TabHoverActivated, TabHoverTarget, VirtualFileDesc,
     negotiate_drop_target, resolve_file_drop_effect,
 };
@@ -18297,6 +18299,8 @@ pub struct AppRuntime<A: Application> {
     auto_scroll_disabled: FxHashSet<u64>,
     edge_autoscroll: Option<EdgeAutoScrollLease>,
     drag_arbitrator: DragSessionArbitrator,
+    /// 窗口级框架防误触拖拽守卫状态机（与 `drag_arbitrator` 同步原子取消）。
+    drag_guard: unbound_workspace::DragGuardSession,
     suppress_pointer_up_button: Option<PointerButton>,
     /// 当前窗口是否正处于原生外拖（`DoDragDrop`）模态接管期间；期间禁止失焦或 `CaptureLost` 误发 `PointerCancel`。
     outbound_drag_active: bool,
@@ -18693,6 +18697,7 @@ impl<A: Application> AppRuntime<A> {
             auto_scroll_disabled: FxHashSet::default(),
             edge_autoscroll: None,
             drag_arbitrator: DragSessionArbitrator::new(),
+            drag_guard: unbound_workspace::DragGuardSession::new(),
             suppress_pointer_up_button: None,
             outbound_drag_active: false,
             external_drag_hover_active: false,
@@ -23155,7 +23160,17 @@ impl<A: Application> AppRuntime<A> {
             self.exit_auto_scroll();
             return DirtyFlags::PAINT;
         }
-        if button == PointerButton::Right && self.drag_arbitrator.active().is_marquee_select() {
+        let is_interactive_menu_drag = self.drag_guard.phase()
+            != unbound_workspace::DragGuardPhase::Idle
+            && self.drag_guard.profile() == unbound_workspace::DragGuardProfile::InteractiveMenu;
+        let right_cancel_active_drag = !is_interactive_menu_drag
+            && (self.drag_arbitrator.active().is_marquee_select()
+                || matches!(
+                    self.drag_arbitrator.active(),
+                    ActiveDragKind::ItemReorder { .. } | ActiveDragKind::DataDrag { .. }
+                )
+                || self.drag_guard.is_dragging());
+        if button == PointerButton::Right && right_cancel_active_drag {
             self.ctx.pointer = pos;
             let flags = self.cancel_pointer();
             self.suppress_pointer_up_button = Some(PointerButton::Right);
@@ -23887,6 +23902,12 @@ impl<A: Application> AppRuntime<A> {
         self.clear_edge_autoscroll();
         let _ = self.cancel_marquee_select();
         let _ = self.cancel_item_reorder();
+        if !self.outbound_drag_active {
+            let _ = self
+                .drag_guard
+                .cancel_with_arbitrator(&mut self.drag_arbitrator);
+            self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        }
         let cancelled = self.router.cancel();
         self.sync_router_context();
         let mut flags = DirtyFlags::LAYOUT;
@@ -29010,6 +29031,35 @@ impl<A: Application> AppRuntime<A> {
         &self.drag_arbitrator
     }
 
+    /// 只读访问窗口级防误触拖拽守卫状态机。
+    #[must_use]
+    pub const fn drag_guard(&self) -> &unbound_workspace::DragGuardSession {
+        &self.drag_guard
+    }
+
+    /// 可变访问窗口级防误触拖拽守卫状态机。
+    pub fn drag_guard_mut(&mut self) -> &mut unbound_workspace::DragGuardSession {
+        &mut self.drag_guard
+    }
+
+    /// 运行期更新窗口级防误触拖拽守卫配置（自动强制执行安全下限钳制）。
+    pub fn set_drag_guard_config(&mut self, config: unbound_workspace::DragGuardConfig) {
+        self.drag_guard.set_config(config);
+    }
+
+    /// 原子取消当前活跃拖拽会话（清空 `DragGuardSession`、`DragSessionArbitrator`、边缘滚动与指针捕获）。
+    pub fn cancel_active_drag_session(&mut self) -> ActiveDragKind {
+        let prev = self
+            .drag_guard
+            .cancel_with_arbitrator(&mut self.drag_arbitrator);
+        self.clear_edge_autoscroll();
+        self.ctx.active_drag_kind = self.drag_arbitrator.active();
+        self.ctx.marquee_drag_request = None;
+        self.ctx.item_reorder_drag_request = None;
+        let _ = self.cancel_pointer();
+        prev
+    }
+
     /// 开启 `ActiveDragKind::MarqueeSelect` 框选拖拽会话锁（同时退出活跃的中键自动滚动）。
     pub fn begin_marquee_select(&mut self, region_id: u64) -> Result<(), DragConflict> {
         self.drag_arbitrator
@@ -33625,7 +33675,8 @@ impl<A: Application> AppRuntime<A> {
                                     pos: leave_pos,
                                 };
                                 let mut store = self.widget_state.borrow_mut();
-                                let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(prev_key);
+                                let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(prev_key)
+                                    .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64);
                                 let changed = prev_widget
                                     .reduce_erased(
                                         prev_key,
@@ -33653,7 +33704,8 @@ impl<A: Application> AppRuntime<A> {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&target_key).cloned() {
                         let w_evt = unbound_widgets::WidgetInputEvent::PointerMove { pos: *pos };
                         let mut store = self.widget_state.borrow_mut();
-                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(target_key);
+                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(target_key)
+                            .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64);
                         let changed = widget
                             .reduce_erased(target_key, rect, &w_evt, &reduce_ctx, &mut store)
                             .consumed;
@@ -33837,7 +33889,8 @@ impl<A: Application> AppRuntime<A> {
                                 let mut store = self.widget_state.borrow_mut();
                                 let sub_key = (*target_key != owner_key).then_some(*target_key);
                                 let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
-                                    .with_sub_key(sub_key);
+                                    .with_sub_key(sub_key)
+                                    .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64);
                                 let reduce_outcome = widget.reduce_erased(
                                     owner_key,
                                     rect,
@@ -33887,7 +33940,8 @@ impl<A: Application> AppRuntime<A> {
                     if let Some((rect, widget)) = self.mounted_widgets.get(node).cloned() {
                         let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
                         let mut store = self.widget_state.borrow_mut();
-                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(*node);
+                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(*node)
+                            .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64);
                         let changed = widget
                             .reduce_erased(*node, rect, &w_evt, &reduce_ctx, &mut store)
                             .consumed;
@@ -33995,8 +34049,9 @@ impl<A: Application> AppRuntime<A> {
                             button: *button,
                         };
                         let sub_key = (*target_key != owner_key).then_some(*target_key);
-                        let reduce_ctx =
-                            unbound_widgets::WidgetReduceCtx::new(owner_key).with_sub_key(sub_key);
+                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
+                            .with_sub_key(sub_key)
+                            .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64);
                         let mut store = self.widget_state.borrow_mut();
                         let reduce_outcome =
                             widget.reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store);
@@ -46136,6 +46191,7 @@ mod tests {
             target_label: Some("Archive".to_owned()),
             hold_progress: None,
             reject_reason: None,
+            guard_state: unbound_workspace::DragGuardVisualState::Armed,
         };
         let mut content =
             DragProxyContent::with_texture_slot(hud_spec, 77, Vec2::new(140.0, 96.0), 3);
@@ -46189,6 +46245,7 @@ mod tests {
             target_label: Some("Archive".to_owned()),
             hold_progress: None,
             reject_reason: None,
+            guard_state: unbound_workspace::DragGuardVisualState::Armed,
         };
         let dummy_snapshot = Arc::new(unbound_widgets::DragSnapshotComposite {
             primitives: Vec::new(),
@@ -46616,6 +46673,7 @@ mod tests {
             target_label: Some("Inbox".to_owned()),
             hold_progress: None,
             reject_reason: None,
+            guard_state: unbound_workspace::DragGuardVisualState::Armed,
         };
         let mut rt = AppRuntime::new(DummyApp, Vec2::new(320.0, 180.0));
         rt.set_drag_proxy_content(Some(DragProxyContent::hud_only(hud_spec)));

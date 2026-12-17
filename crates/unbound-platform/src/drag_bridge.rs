@@ -367,6 +367,8 @@ pub struct InProcessFileDragSession {
     cursor_screen: (i32, i32),
     modifiers: Modifiers,
     hold_gate_armed: bool,
+    /// 上层防误触守卫（`DragGuardSession::can_start_outbound_external_drag`）是否已放行系统级外拖交棒。
+    outbound_guard_allowed: bool,
     external_ole_handed_off: bool,
 }
 
@@ -398,8 +400,27 @@ impl InProcessFileDragSession {
         self.cursor_screen = cursor_screen;
         self.modifiers = Modifiers::default();
         self.hold_gate_armed = false;
+        self.outbound_guard_allowed = true;
         self.external_ole_handed_off = false;
         true
+    }
+
+    /// 以防误触外拖门控初始闭锁态启动进程内文件拖拽直通会话。
+    ///
+    /// 须待上层 `DragGuardSession::can_start_outbound_external_drag` 返回 `true` 并同步
+    /// [`Self::set_outbound_guard_allowed`] 后，才允许交棒系统级 OLE `DoDragDrop`。
+    pub fn begin_guarded(
+        &mut self,
+        source_hwnd: isize,
+        payload: PlatformDragPayload,
+        allowed_effect_mask: u32,
+        cursor_screen: (i32, i32),
+    ) -> bool {
+        let ok = self.begin(source_hwnd, payload, allowed_effect_mask, cursor_screen);
+        if ok {
+            self.outbound_guard_allowed = false;
+        }
+        ok
     }
 
     /// 基于最新屏幕坐标、修饰键与 OS 真实 Z 序探测结果更新当前直通路由。
@@ -457,6 +478,17 @@ impl InProcessFileDragSession {
         self.hold_gate_armed = armed;
     }
 
+    /// 同步上层 `DragGuardSession::can_start_outbound_external_drag` 延迟外拖交棒门控状态。
+    pub fn set_outbound_guard_allowed(&mut self, allowed: bool) {
+        self.outbound_guard_allowed = allowed;
+    }
+
+    /// 返回当前是否已获上层防误触守卫批准进行系统级外拖交棒。
+    #[must_use]
+    pub const fn is_outbound_guard_allowed(&self) -> bool {
+        self.outbound_guard_allowed
+    }
+
     /// 当前是否处于活跃进程内直通会话中。
     #[must_use]
     pub const fn is_active(&self) -> bool {
@@ -487,7 +519,17 @@ impl InProcessFileDragSession {
     /// trigger OLE `DoDragDrop`.
     #[must_use]
     pub const fn should_handoff_to_external_ole(&self) -> bool {
+        self.should_handoff_to_external_ole_with_guard(self.outbound_guard_allowed)
+    }
+
+    /// 结合上层 `DragGuardSession::can_start_outbound_external_drag` 显式门控结果判定是否允许交棒 OLE。
+    #[must_use]
+    pub const fn should_handoff_to_external_ole_with_guard(
+        &self,
+        guard_allows_outbound: bool,
+    ) -> bool {
         self.active
+            && guard_allows_outbound
             && !self.hold_gate_armed
             && !self.external_ole_handed_off
             && matches!(
@@ -541,6 +583,7 @@ impl InProcessFileDragSession {
         self.allowed_effect_mask = 0;
         self.route = None;
         self.hold_gate_armed = false;
+        self.outbound_guard_allowed = false;
         self.external_ole_handed_off = false;
     }
 }
@@ -3725,5 +3768,31 @@ mod tests {
         );
         clear_inbound_drop_negotiator(hwnd);
         assert!(lookup_inbound_drop_negotiator(hwnd).is_none());
+    }
+
+    #[test]
+    fn guarded_in_process_session_blocks_ole_handoff_until_drag_guard_allows() {
+        let mut session = InProcessFileDragSession::new();
+        let payload = PlatformDragPayload::from_files(vec![PathBuf::from("C:\\tmp\\doc.txt")]);
+        assert!(session.begin_guarded(100, payload, 1, (10, 10)));
+        assert!(!session.is_outbound_guard_allowed());
+
+        let _ = session.update_pointer(
+            (900, 300),
+            Modifiers::default(),
+            &ZOrderHitTarget::ExternalWindow {
+                hwnd: 999,
+                process_id: 7777,
+                rect: ScreenRect::new(800, 0, 500, 500),
+            },
+        );
+        // 未通过 DragGuard 武装或跨窗门控前严禁交棒系统级 OLE。
+        assert!(!session.should_handoff_to_external_ole());
+        assert!(!session.should_handoff_to_external_ole_with_guard(false));
+
+        // 通过 DragGuard 放行后才允许延迟交棒。
+        session.set_outbound_guard_allowed(true);
+        assert!(session.should_handoff_to_external_ole());
+        assert!(session.should_handoff_to_external_ole_with_guard(true));
     }
 }

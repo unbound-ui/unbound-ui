@@ -192,8 +192,9 @@ pub use linux_backend::{
 pub use linux_dnd::{
     DragIconBitmap, LinuxOutboundDragBackend, TabTearDragState, TabTearDropOutcome, TabTearPayload,
     UNBOUND_TAB_TEAR_MIME, URI_LIST_MIME, XdndSourceAction, XdndSourceState,
-    active_drag_icon_bitmap, decode_uri_list, dispatch_linux_outbound_file_drag, encode_uri_list,
-    register_linux_outbound_drag, set_active_drag_icon_bitmap,
+    active_drag_icon_bitmap, decode_uri_list, dispatch_linux_outbound_file_drag,
+    dispatch_linux_outbound_file_drag_guarded, encode_uri_list, register_linux_outbound_drag,
+    set_active_drag_icon_bitmap,
 };
 pub use linux_session_logic::{
     DBUS_PROPERTIES_IFACE, FREEDESKTOP_SCREENSAVER_IFACE, GNOME_SCREENSAVER_IFACE, LOGIN1_BUS_NAME,

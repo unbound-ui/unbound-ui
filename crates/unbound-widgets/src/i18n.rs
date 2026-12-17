@@ -424,6 +424,9 @@ impl DragHudLabels {
                 import_image_sized: "图片 ({width}×{height})".to_owned(),
                 import_image_generic: "图片".to_owned(),
                 import_unknown_items: "{count} 个未知项目".to_owned(),
+                keep_dragging_to_activate: "继续拖动以激活".to_owned(),
+                release_to_cancel: "松开以取消".to_owned(),
+                hold_to_confirm_destructive: "长按以确认高危操作".to_owned(),
             },
             Locale::ZhTw => Self {
                 drop_blocked: "無法放置".to_owned(),
@@ -467,6 +470,9 @@ impl DragHudLabels {
                 import_image_sized: "圖片 ({width}×{height})".to_owned(),
                 import_image_generic: "圖片".to_owned(),
                 import_unknown_items: "{count} 個未知項目".to_owned(),
+                keep_dragging_to_activate: "繼續拖曳以啟用".to_owned(),
+                release_to_cancel: "放開以取消".to_owned(),
+                hold_to_confirm_destructive: "長按以確認高危操作".to_owned(),
             },
             Locale::JaJp => Self {
                 drop_blocked: "ドロップ不可".to_owned(),
@@ -510,6 +516,9 @@ impl DragHudLabels {
                 import_image_sized: "画像 ({width}×{height})".to_owned(),
                 import_image_generic: "画像".to_owned(),
                 import_unknown_items: "{count} 件の不明な項目".to_owned(),
+                keep_dragging_to_activate: "ドラッグを続けて有効化".to_owned(),
+                release_to_cancel: "離してキャンセル".to_owned(),
+                hold_to_confirm_destructive: "長押しして危険な操作を確定".to_owned(),
             },
             Locale::KoKr => Self {
                 drop_blocked: "놓기 차단됨".to_owned(),
@@ -553,6 +562,9 @@ impl DragHudLabels {
                 import_image_sized: "이미지 ({width}×{height})".to_owned(),
                 import_image_generic: "이미지".to_owned(),
                 import_unknown_items: "알 수 없는 항목 {count}개".to_owned(),
+                keep_dragging_to_activate: "계속 드래그하여 활성화".to_owned(),
+                release_to_cancel: "놓아서 취소".to_owned(),
+                hold_to_confirm_destructive: "길게 눌러 위험한 작업 확인".to_owned(),
             },
             Locale::DeDe => Self {
                 drop_blocked: "Ablegen blockiert".to_owned(),
@@ -597,6 +609,9 @@ impl DragHudLabels {
                 import_image_sized: "Bild ({width}×{height})".to_owned(),
                 import_image_generic: "Bild".to_owned(),
                 import_unknown_items: "{count} unbekannte Elemente".to_owned(),
+                keep_dragging_to_activate: "Weiterziehen zum Aktivieren".to_owned(),
+                release_to_cancel: "Loslassen zum Abbrechen".to_owned(),
+                hold_to_confirm_destructive: "Gedrückt halten für kritische Aktion".to_owned(),
             },
             Locale::FrFr => Self {
                 drop_blocked: "Dépôt bloqué".to_owned(),
@@ -641,6 +656,10 @@ impl DragHudLabels {
                 import_image_sized: "Image ({width}×{height})".to_owned(),
                 import_image_generic: "Image".to_owned(),
                 import_unknown_items: "{count} éléments inconnus".to_owned(),
+                keep_dragging_to_activate: "Continuer à glisser pour activer".to_owned(),
+                release_to_cancel: "Relâcher pour annuler".to_owned(),
+                hold_to_confirm_destructive: "Maintenir pour confirmer l'action critique"
+                    .to_owned(),
             },
         }
     }

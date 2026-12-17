@@ -1001,7 +1001,7 @@ impl ListBoxState {
     }
 
     /// 统一处理指针事件（`allow_reorder == false` 保持按下即选中；开启后启用 `4dp` 拖拽阈值仲裁）。
-    pub fn handle_pointer_event(&mut self, desc: &ListBoxDesc, event: PointerEvent) -> bool {
+    pub fn handle_pointer_event(&mut self, desc: &ListBoxDesc, event: PointerEvent, now_ms: u64) -> bool {
         if desc.disabled {
             return false;
         }
@@ -1010,7 +1010,7 @@ impl ListBoxState {
                 if desc.allow_reorder
                     && (self.reorder_drag.is_pending() || self.reorder_drag.is_dragging())
                 {
-                    return self.update_reorder_drag(desc, position);
+                    return self.update_reorder_drag(desc, position, now_ms);
                 }
                 let next_hover = self.hit_test_row(desc, position).map(|(_, src)| src);
                 let changed = next_hover != self.hovered;
@@ -1030,7 +1030,7 @@ impl ListBoxState {
                 if desc.allow_reorder {
                     let keys = desc.resolved_item_keys();
                     if let Some(key) = keys.get(src_idx) {
-                        self.reorder_drag.begin_press(key.clone(), position);
+                        self.reorder_drag.begin_press_at(key.clone(), position, now_ms);
                     }
                     true
                 } else {
@@ -1044,7 +1044,7 @@ impl ListBoxState {
                 if desc.allow_reorder
                     && (self.reorder_drag.is_pending() || self.reorder_drag.is_dragging())
                 {
-                    return self.update_reorder_drag(desc, position);
+                    return self.update_reorder_drag(desc, position, now_ms);
                 }
                 false
             }
@@ -1057,7 +1057,7 @@ impl ListBoxState {
                 if !desc.allow_reorder {
                     return false;
                 }
-                match self.reorder_drag.finish_pointer_up() {
+                match self.reorder_drag.finish_pointer_up_at(now_ms) {
                     DragFinish::Click { item_id } => {
                         let keys = desc.resolved_item_keys();
                         if let Some(src_idx) = keys.iter().position(|k| k == &item_id) {
@@ -1187,8 +1187,8 @@ impl ListBoxState {
         self.persisted_reorder_revision = self.persisted_reorder_revision.saturating_add(1);
     }
 
-    fn update_reorder_drag(&mut self, desc: &ListBoxDesc, position: Vec2) -> bool {
-        let _ = self.reorder_drag.update_pointer(position);
+    fn update_reorder_drag(&mut self, desc: &ListBoxDesc, position: Vec2, now_ms: u64) -> bool {
+        let _ = self.reorder_drag.update_pointer_at(position, now_ms);
         if self.reorder_drag.is_dragging() {
             let target = self.compute_vertical_drop_target(desc, position);
             self.reorder_drag.set_drop_target(target);
@@ -1640,6 +1640,7 @@ mod tests {
                 button: PointerButton::Left,
                 click_count: 1,
             },
+        1_000,
         ));
         assert!(state.handle_pointer_event(
             &d,
@@ -1648,6 +1649,7 @@ mod tests {
                 position: Vec2::new(40.0, 96.0),
                 delta: Vec2::new(0.0, 80.0),
             },
+        1_060,
         ));
         assert!(!state.is_reordering());
         assert_eq!(state.selected, Some(0));
@@ -1673,6 +1675,7 @@ mod tests {
                 button: PointerButton::Left,
                 click_count: 1,
             },
+        1_000,
         ));
         assert!(state.handle_pointer_event(
             &d,
@@ -1681,6 +1684,7 @@ mod tests {
                 position: Vec2::new(40.0, 18.0),
                 delta: Vec2::new(0.0, 2.0),
             },
+        1_060,
         ));
         assert!(!state.is_reordering());
         assert!(state.handle_pointer_event(
@@ -1690,6 +1694,7 @@ mod tests {
                 position: Vec2::new(40.0, 18.0),
                 button: PointerButton::Left,
             },
+        1_200,
         ));
         assert_eq!(state.drain_events(), vec![ListBoxEvent::Selected { item_index: 0 }]);
         assert!(!state.is_persisted_reorder_dirty());
@@ -1703,6 +1708,7 @@ mod tests {
                 button: PointerButton::Left,
                 click_count: 1,
             },
+        1_000,
         ));
         assert!(state.handle_pointer_event(
             &d,
@@ -1711,6 +1717,7 @@ mod tests {
                 position: Vec2::new(40.0, 90.0),
                 delta: Vec2::new(0.0, 74.0),
             },
+        1_060,
         ));
         assert!(state.is_reordering());
         assert!(!state.is_persisted_reorder_dirty());
@@ -1733,6 +1740,7 @@ mod tests {
                 position: Vec2::new(40.0, 90.0),
                 button: PointerButton::Left,
             },
+        1_200,
         ));
         assert!(!state.is_reordering());
         assert!(state.take_persisted_reorder_dirty());
@@ -1772,6 +1780,7 @@ mod tests {
                 button: PointerButton::Left,
                 click_count: 1,
             },
+        1_000,
         ));
         assert!(state.handle_pointer_event(
             &d,
@@ -1780,6 +1789,7 @@ mod tests {
                 position: Vec2::new(40.0, 110.0),
                 delta: Vec2::new(0.0, 94.0),
             },
+        1_060,
         ));
         assert!(state.is_reordering());
         let esc = KeyChord::new(KeyName::Named("Escape"));

@@ -14,11 +14,11 @@ use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_app::{
     ActiveDragKind, AppContext, AppEvent, AppRuntime, Application, DelegateCloneProvider,
     DragConflict, DragFeedbackHudSpec, DragHudTokens, DragModifiers, DragPayload, DragTypeId,
-    DropContext, DropEffect, DropResponse, DropTarget, EventOutcome, MultiWindowCoordinator,
-    StandardPayload, ViewBuilder, WindowCommand, WorkspaceContentRenderContext, WorkspaceDelegate,
-    WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceShellConfig, WorkspaceTabMeta,
-    WorkspaceWindowDescriptor, WorkspaceWindowShell, emit_drag_feedback_hud, negotiate_drop_target,
-    resolve_file_drop_effect,
+    DropContext, DropEffect, DropResponse, DropSafetyClass, DropTarget, EventOutcome,
+    MultiWindowCoordinator, StandardPayload, ViewBuilder, WindowCommand,
+    WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceDragCoordinator,
+    WorkspaceDragModifiers, WorkspaceShellConfig, WorkspaceTabMeta, WorkspaceWindowDescriptor,
+    WorkspaceWindowShell, emit_drag_feedback_hud, negotiate_drop_target, resolve_file_drop_effect,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
@@ -64,7 +64,7 @@ impl DropTarget for CustomAssetTarget {
                 effect: DropEffect::Copy,
                 target_label: format!("CustomTarget({}:{})", tag.category, tag.id),
                 highlight_rect: Some([0.0, 0.0, 240.0, 120.0]),
-                requires_hold_gate: false,
+                safety: DropSafetyClass::Reversible,
             };
         }
         DropResponse::Ignore
@@ -94,7 +94,11 @@ impl DropTarget for FilesOnlyTarget {
             effect,
             target_label: format!("FilesDropZone({})", files.len()),
             highlight_rect: None,
-            requires_hold_gate: effect == DropEffect::Move && !ctx.is_external,
+            safety: if effect == DropEffect::Copy {
+                DropSafetyClass::Reversible
+            } else {
+                DropSafetyClass::Mutating
+            },
         }
     }
 }
@@ -114,7 +118,7 @@ impl DropTarget for TextUrlTarget {
                 effect: DropEffect::Link,
                 target_label: format!("UrlTarget({url})"),
                 highlight_rect: None,
-                requires_hold_gate: false,
+                safety: DropSafetyClass::Reversible,
             };
         }
         if let Some(text) = payload.text() {
@@ -122,7 +126,7 @@ impl DropTarget for TextUrlTarget {
                 effect: DropEffect::Copy,
                 target_label: format!("TextTarget({})", text.len()),
                 highlight_rect: None,
-                requires_hold_gate: false,
+                safety: DropSafetyClass::Reversible,
             };
         }
         DropResponse::Ignore
@@ -143,7 +147,7 @@ impl DropTarget for ImageOnlyTarget {
             effect: DropEffect::Copy,
             target_label: "ImageTarget".to_owned(),
             highlight_rect: None,
-            requires_hold_gate: false,
+            safety: DropSafetyClass::Reversible,
         }
     }
 }
@@ -557,7 +561,7 @@ fn l1_four_state_closed_history_singleton_protection_and_typed_payload_negotiati
         negotiate_drop_target(&files_target, &mixed_payload, &ctx_ctrl),
         DropResponse::Accept {
             effect: DropEffect::Copy,
-            requires_hold_gate: false,
+            safety: DropSafetyClass::Reversible,
             ..
         }
     ));
@@ -1203,6 +1207,7 @@ fn l3_theme_token_sync_across_light_dark_high_contrast_and_valid_primitives() {
             target_label: Some("Workspace".to_owned()),
             hold_progress: Some(0.5),
             reject_reason: None,
+            guard_state: unbound_workspace::DragGuardVisualState::Armed,
         },
         DragFeedbackHudSpec::TabDrag {
             intent_label: "Split Right".to_owned(),

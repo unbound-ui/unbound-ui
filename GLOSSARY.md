@@ -2024,3 +2024,27 @@ Tier B 多部件刚体图标在 `IconLayer` 上的归一化动态刚体变换（
 ## TabStripAction
 
 标签栏水平与垂直操作区的共享声明式动作枚举（`crates/unbound-widgets/src/tab_strip_actions.rs`，`NewTab` / `TabListDropdown` / `Separator` / `IconButton`），配套统一 `4px` 全圆角（`TAB_STRIP_ACTION_RADIUS = BUTTON_RADIUS`）、复用 `ButtonVariant::Icon` 语义色的 5 态紧凑图标按钮图元发射器（`emit_tab_strip_action_button`）与两侧各 `2px` 呼吸间隙的 `1px` `Token::DIVIDER` 分隔线（`emit_tab_strip_divider`）。它被 `TabsDesc`（`leading_actions` / `trailing_actions`）、`WorkspaceTabStripWidget` 与 `VerticalTabStripWidget`（`header_actions` / `footer_actions`）共同复用，使水平与垂直标签栏在视觉圆角、静默态透明、悬停/按下反馈与 `AppContext::take_tab_action_request` 运行时锚点路由上保持完全一致。
+
+## 防误触拖拽守卫（DragGuardSession）
+
+位于 `unbound-workspace::drag_guard`（并经 `unbound-ui` Facade 完整重导出）的纯逻辑、零平台、零磁盘 I/O 框架级多层防误触状态机（见 `ADR-0140`）。全程由显式单调时间戳 `now_ms: u64` 确定性驱动（严禁读取系统墙钟或植入 `#[cfg(test)]` 门控旁路），按六档正交策略（`DragGuardProfile`）统一编排起拖消歧、意图武装、目标切换分级停留与原点/自落取消，并在释放时作为 `DropCommitGrant` 的唯一签发入口。
+
+## 落点安全分级（DropSafetyClass）
+
+取代旧版裸布尔开关 `requires_hold_gate` 的强类型四态风险枚举（见 `ADR-0140`），作为 `DropResponse::Accept::safety` 的必填字段：涵盖 `Destructive`（回收站/永久删除，默认 `500ms`/`200ms` 且永不降档）、`Mutating`（目录/列表/标签栏移动，默认 `120ms`/`80ms`，`DropEffect::Copy` 语义下自动降档为 `Reversible`）、`Reversible`（复制/查看器/画布/收藏固定，默认 `60ms`/`40ms`）与 `InteractiveMenu`（右键/`Alt` 拖放菜单，`0ms` 豁免）。
+
+## 拖拽提交凭证（DropCommitGrant）
+
+采用私有字段构造（含 `_private: ()`）的零开销编译期能力令牌（见 `ADR-0140`），仅能由 `DragGuardSession::evaluate_release(...) -> DropCommitVerdict::Commit(DropCommitGrant)` 唯一签发。内置控件与下游应用的最终落盘执行函数以 `&DropCommitGrant`（或消费该凭证）为参数，从类型系统层面杜绝绕过防误触守卫的旁路提交。
+
+## 意图武装门控（Intent Arming Guard）
+
+`DragGuardSession` 四层正交防护的第二层（见 `ADR-0140`），专用于拦截桌面场景下 `80–219ms` 的快速误甩松手。指针越过起拖消歧阈值（默认 `8.0dp`，重排 `6.0dp`）后即刻进入 `Arming` 态并展示跟手预览，但须同时满足持续拖拽时长（默认 `>= 220ms`，`LayoutReorder` `>= 120ms`）与有效离原点位移（默认 `>= 16.0dp`）才晋升为 `Armed`；未武装前松手一律裁决 `AccidentalQuickRelease` 静默取消，且跨窗/回窗时不将已 `Armed` 会话回退至 `Arming`。
+
+## 落点切换驻留（Target Dwell Guard）
+
+`DragGuardSession` 四层正交防护的第三层（见 `ADR-0140`），专用于拦截高速掠过多个落点时的末帧擦边误落。每次悬停切换至不同稳定 `DropTargetId` 时自动重置驻留计时器，并按当前生效的 `DropSafetyClass` 及 `3500ms` 快速连拖记忆窗口执行分级停留确认（同时向 `DragFeedbackHud` 投射 `DragGuardVisualState::DwellConfirming` 进度）；未满停留时长松手一律裁决 `TargetDwellNotMet`。
+
+## 原点取消区（Origin Cancel Zone）
+
+`DragGuardSession` 四层正交防护的第四层（见 `ADR-0140`），指以起拖按下坐标为中心、默认半径 `14.0dp`（安全下限 `>= 8.0dp`）的圆形静默回撤区。无论当前拖拽是否已完成意图武装，只要指针回到该半径内，`DragFeedbackHud` 即切换为 `DragGuardVisualState::OriginCancel`（松手取消提示），松手后一律裁决 `ReturnedToOrigin` 静默取消且不触发任何落盘操作。

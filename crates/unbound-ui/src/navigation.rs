@@ -426,11 +426,13 @@ impl NavigationShell {
     }
 
     /// 路由指针移动事件并更新导航项悬停态；若视觉状态发生变化则返回 `true`。
-    pub fn on_pointer_move(&mut self, bounds: Rect, pos: Vec2) -> bool {
+    pub fn on_pointer_move(&mut self, bounds: Rect, pos: Vec2, now_ms: u64) -> bool {
         self.desc.rect = bounds;
         self.state.sync_viewport(&self.desc, bounds.size.x);
         let layout = self.desc.compute_layout(&self.state);
-        let mut changed = self.state.handle_pointer_move(&self.desc, &layout, pos);
+        let mut changed = self
+            .state
+            .handle_pointer_move(&self.desc, &layout, pos, now_ms);
 
         let hovered = layout
             .rows
@@ -446,34 +448,48 @@ impl NavigationShell {
     }
 
     /// 路由鼠标左键按下事件（开启排序时进入 `4dp` 拖拽待决态）。
-    pub fn on_pointer_down(&mut self, bounds: Rect, pos: Vec2) -> Vec<NavigationViewEvent> {
-        let prev_selected = self.selected_id();
-        self.desc.rect = bounds;
-        self.state.sync_viewport(&self.desc, bounds.size.x);
-        let layout = self.desc.compute_layout(&self.state);
-        let _ = self.state.handle_pointer_down(&self.desc, &layout, pos);
-        self.finish_navigation_events(prev_selected)
-    }
-
-    /// 路由鼠标左键按住移动事件，驱动 `4dp` 拖拽阈值与排序落点预览。
-    pub fn on_pointer_drag(&mut self, bounds: Rect, pos: Vec2) -> bool {
-        self.desc.rect = bounds;
-        self.state.sync_viewport(&self.desc, bounds.size.x);
-        let layout = self.desc.compute_layout(&self.state);
-        let changed = self.state.handle_pointer_drag(&self.desc, &layout, pos);
-        self.last_layout = self.desc.compute_layout(&self.state);
-        changed
-    }
-
-    /// 路由鼠标左键抬起事件（短按 `< 4dp` 触发点击激活，拖拽 `>= 4dp` 提交排序）。
-    pub fn on_pointer_up(&mut self, bounds: Rect, pos: Vec2) -> Vec<NavigationViewEvent> {
+    pub fn on_pointer_down(
+        &mut self,
+        bounds: Rect,
+        pos: Vec2,
+        now_ms: u64,
+    ) -> Vec<NavigationViewEvent> {
         let prev_selected = self.selected_id();
         self.desc.rect = bounds;
         self.state.sync_viewport(&self.desc, bounds.size.x);
         let layout = self.desc.compute_layout(&self.state);
         let _ = self
             .state
-            .handle_pointer_up_with_desc(&self.desc, &layout, pos);
+            .handle_pointer_down(&self.desc, &layout, pos, now_ms);
+        self.finish_navigation_events(prev_selected)
+    }
+
+    /// 路由鼠标左键按住移动事件，驱动 `4dp` 拖拽阈值与排序落点预览。
+    pub fn on_pointer_drag(&mut self, bounds: Rect, pos: Vec2, now_ms: u64) -> bool {
+        self.desc.rect = bounds;
+        self.state.sync_viewport(&self.desc, bounds.size.x);
+        let layout = self.desc.compute_layout(&self.state);
+        let changed = self
+            .state
+            .handle_pointer_drag(&self.desc, &layout, pos, now_ms);
+        self.last_layout = self.desc.compute_layout(&self.state);
+        changed
+    }
+
+    /// 路由鼠标左键抬起事件（短按 `< 4dp` 触发点击激活，拖拽 `>= 4dp` 提交排序）。
+    pub fn on_pointer_up(
+        &mut self,
+        bounds: Rect,
+        pos: Vec2,
+        now_ms: u64,
+    ) -> Vec<NavigationViewEvent> {
+        let prev_selected = self.selected_id();
+        self.desc.rect = bounds;
+        self.state.sync_viewport(&self.desc, bounds.size.x);
+        let layout = self.desc.compute_layout(&self.state);
+        let _ = self
+            .state
+            .handle_pointer_up_with_desc(&self.desc, &layout, pos, now_ms);
         self.finish_navigation_events(prev_selected)
     }
 
@@ -515,10 +531,10 @@ impl NavigationShell {
         self.desc.rect = bounds;
         self.state.sync_viewport(&self.desc, bounds.size.x);
         let layout = self.desc.compute_layout(&self.state);
-        let _ = self.state.handle_pointer_down(&self.desc, &layout, pos);
+        let _ = self.state.handle_pointer_down(&self.desc, &layout, pos, 0);
         let _ = self
             .state
-            .handle_pointer_up_with_desc(&self.desc, &layout, pos);
+            .handle_pointer_up_with_desc(&self.desc, &layout, pos, 0);
         self.finish_navigation_events(prev_selected)
     }
 
@@ -755,10 +771,18 @@ mod tests {
             .rect;
 
         // 拖拽第 1 项到第 3 项底部（超过 4dp 阈值），提交重排并置脏。
-        let down_events = shell.on_pointer_down(bounds, row1.center());
+        let down_events = shell.on_pointer_down(bounds, row1.center(), 1_000);
         assert!(down_events.is_empty());
-        assert!(shell.on_pointer_drag(bounds, Vec2::new(row3.center().x, row3.max().y - 2.0)));
-        let up_events = shell.on_pointer_up(bounds, Vec2::new(row3.center().x, row3.max().y - 2.0));
+        assert!(shell.on_pointer_drag(
+            bounds,
+            Vec2::new(row3.center().x, row3.max().y - 2.0),
+            1_060,
+        ));
+        let up_events = shell.on_pointer_up(
+            bounds,
+            Vec2::new(row3.center().x, row3.max().y - 2.0),
+            1_200,
+        );
         assert!(up_events.is_empty());
         assert!(shell.is_reorder_dirty());
         assert_eq!(shell.reorder_revision(), 1);

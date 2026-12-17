@@ -7,6 +7,12 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_text::search::{SearchConfig, SearchField, SearchMatcher};
 use unbound_theme::Token;
+use unbound_workspace::{
+    DragGuardCancelReason, DragGuardPhase, DragGuardProfile, DragGuardSession,
+    DragGuardVisualState, DragPayload, DragSessionArbitrator, DragTypeId, DropCommitVerdict,
+    DropContext, DropResponse, DropSafetyClass, DropTarget, DropTargetId,
+    resolve_file_drop_effect,
+};
 
 use crate::marquee::{MarqueeMode, MarqueeSession, rects_strictly_intersect};
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
@@ -110,6 +116,10 @@ pub struct GenericDataTableState {
     column_drag: Option<(usize, f32, f32)>,
     marquee_session: MarqueeSession,
     marquee_baseline_selection: Option<Vec<usize>>,
+    /// 数据表行载荷防误触拖拽守卫（滚动条与列宽拖拽仍走 0ms 直接操纵通道）。
+    drag_guard: DragGuardSession,
+    /// 当前拖拽悬停命中的数据行索引。
+    pub drop_target_row: Option<usize>,
 }
 
 impl GenericDataTableState {
@@ -117,6 +127,94 @@ impl GenericDataTableState {
     pub fn new() -> Self {
         Self::default()
     }
+    /// 只读访问数据表行载荷防误触拖拽守卫。
+    #[must_use]
+    pub const fn drag_guard(&self) -> &DragGuardSession {
+        &self.drag_guard
+    }
+
+    /// 可变访问数据表行载荷防误触拖拽守卫。
+    pub fn drag_guard_mut(&mut self) -> &mut DragGuardSession {
+        &mut self.drag_guard
+    }
+
+    /// 在数据表选中行上按下指针时启动 `DataPayload` 防误触拖拽守卫。
+    pub fn begin_row_drag_press(
+        &mut self,
+        row_id: u64,
+        container_id: Option<DropTargetId>,
+        pointer: Vec2,
+        now_ms: u64,
+        click_count: u8,
+    ) -> DragGuardPhase {
+        self.drag_guard.begin_pointer_down(
+            DragGuardProfile::DataPayload,
+            [f64::from(pointer.x), f64::from(pointer.y)],
+            now_ms,
+            click_count,
+            Some(DropTargetId::new(row_id)),
+            container_id,
+        )
+    }
+
+    /// 推进数据表行载荷拖拽指针并同步目标行悬停驻留计时。
+    pub fn update_row_drag_pointer(
+        &mut self,
+        pointer: Vec2,
+        target_row: Option<(usize, DropTargetId)>,
+        response: &DropResponse,
+        now_ms: u64,
+    ) -> DragGuardPhase {
+        let phase = self
+            .drag_guard
+            .on_pointer_move([f64::from(pointer.x), f64::from(pointer.y)], now_ms);
+        if !self.drag_guard.is_dragging() {
+            self.drop_target_row = None;
+            return phase;
+        }
+        self.drop_target_row = target_row.map(|(row, _)| row);
+        self.drag_guard
+            .update_hover(target_row.map(|(_, tid)| tid), response, now_ms);
+        phase
+    }
+
+    /// 在数据表行拖拽松手时经 [`DragGuardSession::evaluate_release`] 裁决提交或取消。
+    pub fn evaluate_row_drop_release(
+        &mut self,
+        release_pos: Vec2,
+        target_id: Option<DropTargetId>,
+        response: &DropResponse,
+        now_ms: u64,
+    ) -> DropCommitVerdict {
+        self.drop_target_row = None;
+        self.drag_guard.evaluate_release(
+            [f64::from(release_pos.x), f64::from(release_pos.y)],
+            target_id,
+            response,
+            now_ms,
+        )
+    }
+
+    /// 原子取消数据表行载荷拖拽会话与可选进程级仲裁锁。
+    pub fn cancel_row_drag(
+        &mut self,
+        arbitrator: Option<&mut DragSessionArbitrator>,
+    ) -> DragGuardCancelReason {
+        self.drop_target_row = None;
+        if let Some(arb) = arbitrator {
+            let _ = self.drag_guard.cancel_with_arbitrator(arb);
+            DragGuardCancelReason::ExplicitCancel
+        } else {
+            self.drag_guard.cancel()
+        }
+    }
+
+    /// 查询当前数据表行拖拽投射给 HUD 的守卫视觉状态。
+    #[must_use]
+    pub fn drag_guard_visual_state(&self, now_ms: u64) -> Option<DragGuardVisualState> {
+        self.drag_guard.visual_state(now_ms)
+    }
+
 
     /// 切换指定列的排序状态（升序 -> 降序 -> 取消排序）。
     pub fn cycle_sort(&mut self, col_idx: usize) {
@@ -1268,6 +1366,64 @@ pub fn emit_generic_data_table(
         }
     }
     out
+}
+
+
+const DATA_TABLE_ACCEPTED_TYPES: &[DragTypeId] = &[DragTypeId::Files];
+
+/// 泛型数据表行/容器标准 [`DropTarget`] 协商适配器。
+#[derive(Clone, Debug, PartialEq)]
+pub struct DataTableDropTarget {
+    /// 目标行或容器稳定标识。
+    pub target_id: DropTargetId,
+    /// 目标展示名称（英文）。
+    pub label: String,
+    /// 高亮矩形。
+    pub highlight_rect: Option<Rect>,
+    /// 落点安全分级（默认 [`DropSafetyClass::Mutating`]）。
+    pub safety: DropSafetyClass,
+    /// 是否只读禁止投放。
+    pub read_only: bool,
+}
+
+impl DataTableDropTarget {
+    /// 创建数据表投放目标（默认 [`DropSafetyClass::Mutating`]）。
+    #[must_use]
+    pub fn new(target_id: DropTargetId, label: impl Into<String>) -> Self {
+        Self {
+            target_id,
+            label: label.into(),
+            highlight_rect: None,
+            safety: DropSafetyClass::Mutating,
+            read_only: false,
+        }
+    }
+}
+
+impl DropTarget for DataTableDropTarget {
+    fn accepted_types(&self) -> &[DragTypeId] {
+        DATA_TABLE_ACCEPTED_TYPES
+    }
+
+    fn negotiate(&self, payload: &DragPayload, ctx: &DropContext) -> DropResponse {
+        if payload.files().is_none_or(<[std::path::PathBuf]>::is_empty) {
+            return DropResponse::Ignore;
+        }
+        if self.read_only {
+            return DropResponse::Reject {
+                reason: "Target table is read-only".to_owned(),
+            };
+        }
+        let effect = resolve_file_drop_effect(ctx.modifiers, ctx.same_volume);
+        DropResponse::Accept {
+            effect,
+            target_label: self.label.clone(),
+            highlight_rect: self
+                .highlight_rect
+                .map(|r| [r.origin.x, r.origin.y, r.size.x, r.size.y]),
+            safety: self.safety,
+        }
+    }
 }
 
 #[cfg(test)]

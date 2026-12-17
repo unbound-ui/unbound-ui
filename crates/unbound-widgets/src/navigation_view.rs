@@ -1567,6 +1567,7 @@ impl NavigationViewState {
         desc: &NavigationViewDesc,
         layout: &NavigationViewLayout,
         pos: Vec2,
+        now_ms: u64,
     ) -> bool {
         if let Some(menu) = self.context_menu.as_mut() {
             let menu_rect = compute_context_menu_rect(menu.anchor, menu.entries.len(), desc.rect);
@@ -1595,7 +1596,7 @@ impl NavigationViewState {
         if self.scrollbar_drag.is_some()
             || self.drag_session.phase() != crate::reorder::DragPhase::Idle
         {
-            let dragged = self.handle_pointer_drag(desc, layout, pos);
+            let dragged = self.handle_pointer_drag(desc, layout, pos, now_ms);
             return pane_changed || dragged;
         }
         let hovered = desc
@@ -1611,6 +1612,7 @@ impl NavigationViewState {
         desc: &NavigationViewDesc,
         layout: &NavigationViewLayout,
         pos: Vec2,
+        now_ms: u64,
     ) -> bool {
         if let Some((start_pointer_y, start_offset)) = self.scrollbar_drag {
             let Some(bar) = desc.menu_scrollbar_desc(layout, self, false) else {
@@ -1630,7 +1632,7 @@ impl NavigationViewState {
             return false;
         }
 
-        let update = self.drag_session.update_pointer(pos);
+        let update = self.drag_session.update_pointer_at(pos, now_ms);
         match update {
             crate::reorder::DragUpdate::Idle | crate::reorder::DragUpdate::Pending => false,
             crate::reorder::DragUpdate::StartedDragging | crate::reorder::DragUpdate::Dragging => {
@@ -1681,6 +1683,7 @@ impl NavigationViewState {
         desc: &NavigationViewDesc,
         layout: &NavigationViewLayout,
         pos: Vec2,
+        now_ms: u64,
     ) -> bool {
         if self.scrollbar_drag.take().is_some() {
             return true;
@@ -1690,7 +1693,7 @@ impl NavigationViewState {
         let pending_group = self.pending_click_group_id.take();
         self.drag_auto_scroll_velocity = 0.0;
 
-        match self.drag_session.finish_pointer_up() {
+        match self.drag_session.finish_pointer_up_at(now_ms) {
             crate::reorder::DragFinish::None => false,
             crate::reorder::DragFinish::Click { .. } => {
                 if let Some(group_id) = pending_group {
@@ -1788,6 +1791,7 @@ impl NavigationViewState {
         desc: &NavigationViewDesc,
         layout: &NavigationViewLayout,
         pos: Vec2,
+        now_ms: u64,
     ) -> bool {
         // 0.1 若右键排序上下文菜单已打开：优先处理菜单项点击，点击外部则轻闭。
         if let Some(menu) = self.context_menu.clone() {
@@ -1954,7 +1958,7 @@ impl NavigationViewState {
                             ReorderAxis::Vertical
                         };
                         self.drag_session = ReorderDragSession::new(axis);
-                        self.drag_session.begin_press(key.clone(), pos);
+                        self.drag_session.begin_press_at(key.clone(), pos, now_ms);
                         self.drag_zone = Some(zone);
                         self.pending_click_item_id = if row.is_user_group {
                             None
@@ -6253,7 +6257,7 @@ impl UiWidget for NavigationViewDesc {
         state: &mut Self::State,
         rect: Rect,
         event: &WidgetInputEvent,
-        _ctx: &WidgetReduceCtx,
+        ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
         let consumed = {
             let mut laid = self.clone();
@@ -6265,16 +6269,16 @@ impl UiWidget for NavigationViewDesc {
 
             match event {
                 WidgetInputEvent::PointerDown { pos, .. } => {
-                    state.handle_pointer_down(&laid, &layout, *pos)
+                    state.handle_pointer_down(&laid, &layout, *pos, ctx.now_ms)
                 }
                 WidgetInputEvent::PointerMove { pos } => {
-                    state.handle_pointer_move(&laid, &layout, *pos)
+                    state.handle_pointer_move(&laid, &layout, *pos, ctx.now_ms)
                 }
                 WidgetInputEvent::PointerDrag { pos } => {
-                    state.handle_pointer_drag(&laid, &layout, *pos)
+                    state.handle_pointer_drag(&laid, &layout, *pos, ctx.now_ms)
                 }
                 WidgetInputEvent::PointerUp { pos, .. } => {
-                    state.handle_pointer_up_with_desc(&laid, &layout, *pos)
+                    state.handle_pointer_up_with_desc(&laid, &layout, *pos, ctx.now_ms)
                 }
                 WidgetInputEvent::Wheel { delta } => state.handle_wheel(&layout, -delta.y),
                 WidgetInputEvent::Command { id, .. } => {
@@ -7091,7 +7095,7 @@ mod tests {
             .iter()
             .find(|row| row.item_id() == Some(2))
             .expect("second row");
-        assert!(state.handle_pointer_down(&desc, &layout, second_row.rect.center()));
+        assert!(state.handle_pointer_down(&desc, &layout, second_row.rect.center(), 1_000));
         assert_eq!(state.focused_item_id, None);
     }
 

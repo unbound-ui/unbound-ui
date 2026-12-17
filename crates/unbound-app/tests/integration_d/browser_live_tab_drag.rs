@@ -888,7 +888,8 @@ fn cjk_drag_feedback_hud_in_compact_viewport_folds_without_bottom_clipping() {
         target_label: Some("项目资产目录/纹理资源".to_owned()), // lang-ok: CJK layout test fixture
         effect: DropEffect::Copy,
         hold_progress: None,
-        reject_reason: Some("目标分组已锁定，无法直接投递".to_owned()), // lang-ok: CJK layout test fixture
+        reject_reason: Some("目标分组已锁定，无法直接投递".to_owned()), // lang-ok: CJK layout test fixture,
+        guard_state: unbound_workspace::DragGuardVisualState::Armed,
     };
 
     // 1. 紧凑视口（36dp）：外层不强行压扁至静态裁切，协同控件层逐级折叠且全部图元不超出视口底边。
