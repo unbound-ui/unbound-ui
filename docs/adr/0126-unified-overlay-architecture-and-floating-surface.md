@@ -24,8 +24,8 @@
 | **① 瞬态轻关闭弹层** | `Flyout`、`MenuFlyout`、`CommandBarFlyout`、`ComboBox`、`Select`、`Popover`、`Popconfirm` | `Popover` / `Menu` | `Popup`（`10_000..=49_999`） | `LightDismiss` / `EscapePolicy::Dismiss` | 是 | 是 | `PopupSlide` |
 | **② 模态与停靠抽屉** | `StandardModal`、`StandardAlertDialog` / `ContentDialog`、`drawer_left` / `drawer_right` | `Modal` | `Modal`（`50_000..=59_999`） | `FocusTrapLevel::Modal` / 显式 `EscapePolicy` + `DefaultActionPolicy` | 仅可配置背景点击 | 是（裁剪背景 A11y） | `ModalScale` / `DrawerSlide` |
 | **③ 常驻与半常驻悬浮面** | `ViewBuilder::floating_surface()`（`FloatingSurfaceDesc`）、`window_content_overlay()`、`CanvasToolbar` | `FloatingChrome` / `WindowOverlay` | `WindowOverlay`（`1_000..=9_999`） | 不抢焦点、不消费默认 `Esc` | 否 | **否（严格共存）** | `Fade` |
-| **④ 顶层状态与反馈** | `Toast` / `ToastHost`、`ScaleOsd`、`TaskHud` | `Toast` / `FloatingChrome` | `TopMost`（`60_000..=64_999`；`TaskHud` 默认 `WindowOverlay`） | 不抢焦点、不消费默认 `Esc` | 否 | **否（严格共存）** | `Fade` / `None` |
-| **⑤ 提示与引导** | `ToolTip`、`CommandPalette`、`TeachingTip`、`Tour` | `Tooltip` / `Modal` / `Popover` | `TopMost`（`ToolTip`）/ `Modal`（`CommandPalette`）/ `Popup`（`TeachingTip`、`Tour`） | `ToolTip` 不抢焦；`CommandPalette` / `Tour` 接入 `OverlayManager` 焦点与 `Esc` 退栈 | 按子类 | `ToolTip` 否；其余是 | `Fade` / `ModalScale` / `PopupSlide` |
+| **④ 顶层状态与反馈** | `Toast` / `ToastHost`、`ScaleOsd`、`TaskHud`、`TabHoverPreviewCard` | `Toast` / `HoverPreview` / `FloatingChrome` | `TopMost` 低段（`60_000..=61_999`；`TaskHud` 默认 `WindowOverlay`） | 不抢焦点、不消费默认 `Esc`；`HoverPreview` 保留命中热区且对外部点击级联透明 | 否 | **否（严格共存）** | `Fade` / `None` |
+| **⑤ 提示与引导** | `ToolTip`、`CommandPalette`、`TeachingTip`、`Tour` | `Tooltip` / `Modal` / `Popover` | `TopMost` 高段（`ToolTip`，`62_000..=64_899`）/ `Modal`（`CommandPalette`）/ `Popup`（`TeachingTip`、`Tour`） | `ToolTip` 不抢焦且纯鼠标穿透；`CommandPalette` / `Tour` 接入 `OverlayManager` 焦点与 `Esc` 退栈 | 按子类 | `ToolTip` 否；其余是 | `Fade` / `ModalScale` / `PopupSlide` |
 
 ### 2. 非阻断 `FloatingSurface` 原语与 `FloatingChrome` 机制
 
@@ -92,3 +92,9 @@
 ## 后续修订注记（#1930）
 
 - **拖拽预览窗内/窗外双轨载体路由（`DragHudCarrier`）**：`DragFeedbackHud` 统一经 `SurfaceChrome::overlay(rect, z).with_radius(8.0)` 提交底板并纳入 `scripts/check_overlay_hygiene.py` 强守卫。光标位于主窗视口内时走 `DragHudCarrier::InWindowOverlay`（`ZBand::TopMost` + `NodeFlags::POINTER_THROUGH`），产出真实应用内两 Pass `BackdropRequest::acrylic` 毛玻璃模糊；仅当跨窗拖出至主窗视口外时切换至 `DragHudCarrier::GhostDragProxy`（`GhostPurpose::DragProxy` 透明幽灵窗 + `SurfaceOverride::Style(SurfaceStyle::Translucent)` 降级，0 模糊 Pass），移回视口或结束拖拽时自动关闭幽灵窗。
+
+## 后续修订注记（#2112 / #2113 / #2114）
+
+- **顶层交互非阻断悬停预览通道（`OverlayKind::HoverPreview`）与 `ZBand::TopMost` 高低子段固化**：
+  - 在 `unbound_abi::ZBand` 中将 `TopMost`（`60_000..=64_999`）正式划分为单一真源高低子段：低段 `TOP_MOST_BASE (60_000)..=TOP_MOST_LOW_MAX (61_999)` 供 `Toast` 与 `HoverPreview` 使用；高段 `TOP_MOST_TOOLTIP_BASE (62_000)..=TOP_MOST_TOOLTIP_MAX (64_899)` 供 `Tooltip` 按 `TOP_MOST_STRIDE (100)` 递增，顶部 `64_900..=64_999` 留给 `INSPECTOR_Z (64_999)`。`ViewBuilder::overlay_layer_z` 与 `SceneCollector::allocate_overlay_z` 共同消费同一套常量。
+  - 新增 `OverlayKind::HoverPreview`（及 `OverlayEntry::hover_preview` / `OverlaySurface::hover_preview`），与纯鼠标穿透的 `Tooltip` 及窗口内 `WindowOverlay` 层的 `FloatingChrome` 正交解耦：满足 `is_non_blocking() == true`、无焦点陷阱、不消费 `Esc`、不抑制托管 `Tooltip`、不截断兄弟滚轮、保留 `HitRegion`（非 `POINTER_THROUGH`）以支撑 Interactive Bridge，且在 `OverlayStack::peek_outside_cascade` 中透明跳过，不截断下层 `Popover`/`Menu` 轻关闭；同步将 `AppRuntime::open_overlay` 阻断判定修正为 `entry.kind.blocks_tooltips()`。

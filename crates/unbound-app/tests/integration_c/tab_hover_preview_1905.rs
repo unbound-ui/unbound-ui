@@ -1564,3 +1564,227 @@ fn m1_multi_window_purge_all_delayed_unwrap_never_resurrects_recycle_pool() {
         "textures retired by purge_all() must never resurrect into RecycledSnapshotPool"
     );
 }
+
+#[test]
+fn tab_hover_preview_card_topmost_z_interactive_bridge_and_roi_cutoff_regression() {
+    use unbound_abi::ZBand;
+    use unbound_widgets::overlay::OverlayKind;
+    use unbound_widgets::{ButtonDesc, TooltipDesc};
+
+    const ROOT_KEY: u64 = 0x2114_0000;
+    const TAB_WRAP_KEY: u64 = 0x2114_0001;
+    const TAB_KEY: u64 = 0x2114_0002;
+    const DRAWER_LOW_KEY: u64 = 0x2114_0003;
+    const DRAWER_HIGH_KEY: u64 = 0x2114_0004;
+    const PREVIEW_KEY: u64 = 0x2114_0005;
+    const PREVIEW_INNER_KEY: u64 = 0x2114_0006;
+
+    struct TabPreviewZOrderApp {
+        anchor: Rect,
+        viewport: Rect,
+    }
+
+    impl Application for TabPreviewZOrderApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let desc = TabHoverPreviewCardDesc::new(self.anchor, self.viewport, "Document.pdf")
+                .with_subtitle("Page 1 / 24")
+                .with_badge("PDF");
+
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container().column().size(800.0, 600.0),
+                |root| {
+                    root.container(
+                        TAB_WRAP_KEY,
+                        RawNodeDesc::container().absolute().bounds(
+                            self.anchor.origin.x,
+                            self.anchor.origin.y,
+                            self.anchor.size.x,
+                            self.anchor.size.y,
+                        ),
+                        |c| {
+                            c.button(TAB_KEY, ButtonDesc::label("Document.pdf"));
+                        },
+                    );
+                    // 模拟窗口级高优先级浮动抽屉（WindowOverlay z = 1_170 与 5_000）。
+                    root.container(
+                        DRAWER_LOW_KEY,
+                        RawNodeDesc::container()
+                            .absolute()
+                            .bounds(16.0, 48.0, 260.0, 320.0)
+                            .z_index(1_170),
+                        |_| {},
+                    );
+                    root.container(
+                        DRAWER_HIGH_KEY,
+                        RawNodeDesc::container()
+                            .absolute()
+                            .bounds(16.0, 48.0, 260.0, 320.0)
+                            .z_index(5_000),
+                        |_| {},
+                    );
+                },
+            );
+
+            // 托管 Tooltip（落入 ZBand::TopMost 高段 62_000+）。
+            ui.tooltip_for(
+                TAB_KEY,
+                TooltipDesc::labeled(Rect::new(0.0, 0.0, 0.0, 0.0), self.viewport, "Close tab"),
+            );
+
+            // 通过单一真源 TabHoverPreviewCardDesc::overlay_entry 挂载悬停预览卡片。
+            let entry = desc.overlay_entry(PREVIEW_KEY, TAB_KEY);
+            let entry_bounds = entry.bounds;
+            assert_eq!(entry.kind, OverlayKind::HoverPreview);
+            ui.overlay_layer(PREVIEW_KEY, entry, |ov| {
+                ov.button(
+                    PREVIEW_INNER_KEY,
+                    ButtonDesc::new(
+                        Rect::new(0.0, 0.0, entry_bounds.width(), entry_bounds.height()),
+                        "Preview Card",
+                    ),
+                );
+            });
+        }
+    }
+
+    let anchor = Rect::new(40.0, 10.0, 160.0, 32.0);
+    let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+    let mut rt = AppRuntime::new(
+        TabPreviewZOrderApp { anchor, viewport },
+        Vec2::new(800.0, 600.0),
+    );
+    let _ = rt.frame(0.0);
+
+    // 1. 悬停标签激活托管 Tooltip，使 WindowOverlay(1_170 / 5_000)、HoverPreview(60_000) 与 Tooltip(62_000+) 同帧共存。
+    let tab_center = anchor.center();
+    rt.pointer_move(tab_center);
+    let _ = rt.tick_with_clock(0.1, 0.50);
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.active_managed_tooltip(), Some(TAB_KEY));
+
+    let preview_entry = rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == PREVIEW_KEY)
+        .expect("TabHoverPreviewCard overlay entry must be mounted");
+    assert_eq!(preview_entry.kind, OverlayKind::HoverPreview);
+
+    // 2. 验证 Z 序全序：WindowOverlay(1_170 / 5_000) < HoverPreview(60_000) < Tooltip(62_000+)。
+    let preview_node_id = rt
+        .world()
+        .find_key(PREVIEW_KEY)
+        .expect("preview overlay node must exist");
+    let preview_z = rt
+        .world()
+        .get(preview_node_id)
+        .expect("preview overlay node data")
+        .desc
+        .z_index;
+    let tooltip_entry = rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.kind == OverlayKind::Tooltip)
+        .expect("managed tooltip entry must be mounted");
+    let tooltip_node_id = rt
+        .world()
+        .find_key(tooltip_entry.node)
+        .expect("tooltip overlay node must exist");
+    let tooltip_z = rt
+        .world()
+        .get(tooltip_node_id)
+        .expect("tooltip overlay node data")
+        .desc
+        .z_index;
+
+    let drawer_low_z = rt
+        .world()
+        .get(
+            rt.world()
+                .find_key(DRAWER_LOW_KEY)
+                .expect("drawer low node"),
+        )
+        .expect("drawer low data")
+        .desc
+        .z_index;
+    let drawer_high_z = rt
+        .world()
+        .get(
+            rt.world()
+                .find_key(DRAWER_HIGH_KEY)
+                .expect("drawer high node"),
+        )
+        .expect("drawer high data")
+        .desc
+        .z_index;
+    assert_eq!(drawer_low_z, 1_170);
+    assert_eq!(drawer_high_z, 5_000);
+    assert_eq!(preview_z, i32::from(ZBand::TOP_MOST_BASE));
+    assert!(
+        preview_z > drawer_low_z && preview_z > drawer_high_z,
+        "TabHoverPreviewCard(z={preview_z}) must strictly sit above high-priority WindowOverlay ({drawer_low_z} / {drawer_high_z})"
+    );
+    assert!(
+        tooltip_z >= i32::from(ZBand::TOP_MOST_TOOLTIP_BASE),
+        "Tooltip(z={tooltip_z}) must sit in TopMost high subband (>= 62_000)"
+    );
+    assert!(
+        tooltip_z > preview_z,
+        "Tooltip(z={tooltip_z}) must strictly sit above TabHoverPreviewCard(z={preview_z})"
+    );
+
+    // 3. 验证 Interactive Bridge 命中热区保活（非 POINTER_THROUGH）：指针移入预览卡片中心可命中预览子树节点。
+    let preview_center = preview_entry.bounds.center();
+    rt.pointer_move(preview_center);
+    let _ = rt.frame(0.032);
+    assert!(
+        rt.context().is_hovered_in_subtree(PREVIEW_KEY)
+            || rt.context().is_hovered(PREVIEW_INNER_KEY),
+        "pointer inside TabHoverPreviewCard must hit preview node for Interactive Bridge"
+    );
+    // 验证 emit_tab_hover_preview_card 产出的 OverlaySurface 同样落入 TopMost 低段且保留命中热区。
+    let mut text_engine = TextEngine::new();
+    let mut glyph_cache = GlyphCache::new();
+    let mut text_ctx = TextCtx {
+        engine: &mut text_engine,
+        cache: &mut glyph_cache,
+        atlas_clock: 1,
+        raster_scale: 1.0,
+        caret_blink_visible: false,
+    };
+    let card_desc = TabHoverPreviewCardDesc::new(anchor, viewport, "Document.pdf");
+    let (card_out, card_entry, _) =
+        emit_tab_hover_preview_card(PREVIEW_KEY, TAB_KEY, &card_desc, &mut text_ctx);
+    assert_eq!(card_entry.kind, OverlayKind::HoverPreview);
+    assert_eq!(card_out.overlays[0].kind, OverlayKind::HoverPreview);
+    assert!(
+        card_out.overlays[0]
+            .hits
+            .iter()
+            .any(|h| h.node == PREVIEW_KEY)
+    );
+
+    // 4. 验证 DEFAULT_PRE_OVERLAY_Z_CUTOFF 仍锁定为 1_000，且 HoverPreview (60_000) 自动被预浮层 ROI 捕获排除。
+    assert_eq!(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF, 1_000);
+    assert!(
+        preview_z >= i32::from(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF),
+        "HoverPreview(z={preview_z}) must remain >= DEFAULT_PRE_OVERLAY_Z_CUTOFF(1_000) so pre-overlay ROI capture excludes it"
+    );
+}

@@ -36,8 +36,8 @@
 | **① 瞬态轻关闭弹层** | `Flyout`、`MenuFlyout`、`CommandBarFlyout`、`ComboBox`、`Popconfirm` | `Popover` / `Menu` | `Popup`（`10_000..=49_999`） | `LightDismiss` / `EscapePolicy::Dismiss` | 是 | 是 | `PopupSlide` |
 | **② 模态与停靠抽屉** | `StandardModal`、`StandardAlertDialog` / `ContentDialog`、`drawer_left` / `drawer_right` | `Modal` | `Modal`（`50_000..=59_999`） | `FocusTrapLevel::Modal` / 显式 `EscapePolicy` + `DefaultActionPolicy` | 仅可配置背景点击 | 是（裁剪背景 A11y） | `ModalScale` / `DrawerSlide` |
 | **③ 常驻与半常驻悬浮面** | `ViewBuilder::floating_surface()`（`FloatingSurfaceDesc`）、`window_content_overlay()`、`CanvasToolbar` | `FloatingChrome` / `WindowOverlay` | `WindowOverlay`（`1_000..=9_999`） | **不抢焦点**、不消费默认 `Esc` | **否** | **否（严格共存）** | `Fade` |
-| **④ 顶层状态与反馈** | `NoticeManager` / `NoticeHost`（`CompactPill` / `StandardCard` / `SystemBannerCard`）、`Toast` / `ToastHost`、`ScaleOsd`、`TaskHud`、`DragFeedbackHud` | `Toast` / `FloatingChrome` | `TopMost`（`60_000..=64_999`，`TaskHud` 默认 `WindowOverlay`） | **不抢焦点**、不消费默认 `Esc` | **否** | **否（严格共存）** | `Fade` / `None` |
-| **⑤ 提示与引导** | `ToolTip`、`CommandPalette`、`TeachingTip`、`Tour` | `Tooltip` / `Modal` / `Popover` | `TopMost`（`ToolTip`）/ `Modal`（`CommandPalette`）/ `Popup`（`TeachingTip`、`Tour`） | `ToolTip` 不抢焦；`CommandPalette` / `Tour` 接入 `OverlayManager` 焦点与 `Esc` 退栈 | 按子类 | `ToolTip` 否；其余是 | `Fade` / `ModalScale` / `PopupSlide` |
+| **④ 顶层状态与反馈** | `NoticeManager` / `NoticeHost`（`CompactPill` / `StandardCard` / `SystemBannerCard`）、`Toast` / `ToastHost`、`TabHoverPreviewCard`、`ScaleOsd`、`TaskHud`、`DragFeedbackHud` | `Toast` / `HoverPreview` / `FloatingChrome` | `TopMost` 低段（`60_000..=61_999`，`TaskHud` 默认 `WindowOverlay`） | **不抢焦点**、不消费默认 `Esc`；`HoverPreview` 保留命中热区且对外部点击级联透明 | **否** | **否（严格共存）** | `Fade` / `None` |
+| **⑤ 提示与引导** | `ToolTip`、`CommandPalette`、`TeachingTip`、`Tour` | `Tooltip` / `Modal` / `Popover` | `TopMost` 高段（`ToolTip`，`62_000..=64_899`）/ `Modal`（`CommandPalette`）/ `Popup`（`TeachingTip`、`Tour`） | `ToolTip` 不抢焦且纯鼠标穿透；`CommandPalette` / `Tour` 接入 `OverlayManager` 焦点与 `Esc` 退栈 | 按子类 | `ToolTip` 否；其余是 | `Fade` / `ModalScale` / `PopupSlide` |
 
 > **历史组件边界收口（ADR-0131）**：
 > - **页内状态反馈统一使用 `InfoBar`（`AlertDesc`）与 `BannerDesc`**：历史 `Callout` 已零兼容层移除，页内多动作补救横幅直接由增强版 `AlertDesc` / `BannerDesc` 承担。
@@ -121,7 +121,7 @@
 
 ### 3.2 Tooltip 与兄弟滚轮共存不变量（ADR-0060 / ADR-0100 / ADR-0126）
 
-- **非阻断通道铁律**：凡 `OverlayKind::is_non_blocking() == true`（`FloatingChrome`、`WindowOverlay`、`Tooltip`、`Toast`），`OverlayManager` 必须保证：
+- **非阻断通道铁律**：凡 `OverlayKind::is_non_blocking() == true`（`FloatingChrome`、`WindowOverlay`、`HoverPreview`、`Tooltip`、`Toast`），`OverlayManager` 必须保证：
   - `blocks_tooltips() == false`：既不抑制宿主窗口控件的托管 Tooltip，也不抑制悬浮面自身内部图标按钮的托管 Tooltip；
   - `blocks_sibling_wheel() == false`：指针位于悬浮面之外时，底层画布与兄弟 `ScrollView` 滚轮事件正常投递。
 - **阻断通道铁律**：`Popover`、`Menu`、`Modal` 激活时 `blocks_tooltips() == true` 且 `blocks_sibling_wheel() == true`，防止点击穿透或底层误滚动。
@@ -141,7 +141,7 @@
 | `OverlayMotionKind` | 默认适用 `OverlayKind` | 含空间位移/缩放（`is_spatial()`） | `reduced_motion = true` 退化行为 |
 | :--- | :--- | :--- | :--- |
 | **`None`** | 高频 OSD / 静态状态面 | 否 | `None`（`0ms` 瞬切） |
-| **`Fade`** | `FloatingChrome`、`WindowOverlay`、`Tooltip`、`Toast` | 否 | 退化为 `None`（`0ms` 瞬切，`allow_spatial_motion = false`） |
+| **`Fade`** | `FloatingChrome`、`WindowOverlay`、`HoverPreview`、`Tooltip`、`Toast` | 否 | 退化为 `None`（`0ms` 瞬切，`allow_spatial_motion = false`） |
 | **`PopupSlide`** | `Popover`、`Menu`（`Flyout` / `MenuFlyout`） | 是 | 退化为 `None`（禁用位移，`0ms` 瞬切） |
 | **`ModalScale`** | `Modal`（`StandardModal` / `ContentDialog`） | 是 | 退化为 `None`（禁用缩放，`0ms` 瞬切） |
 | **`DrawerSlide`** | 边缘停靠抽屉（`drawer_left` / `drawer_right`） | 是 | 退化为 `None`（禁用滑入位移，`0ms` 瞬切） |
@@ -173,6 +173,6 @@
 - [ ] **统一材质渲染**：底板统一走 `SurfaceChrome::overlay`，零手写 `Token::OVERLAY_BG` / `Token::SURFACE_RAISED` / 独立 `BackdropRequest` / 裸固定透明度；暗色瞬态亚克力保持防透脏低饱和配方（`saturation <= 1.0`），在各 `SurfaceStyle` 与高对比度下均清晰可读。
 - [ ] **Accent 预算与几何内边距**：单浮层/区块最多 1 个 `Token::PRIMARY` 主 CTA，禁用 `pill_filter` 大药丸进入桌面浮层；外框圆角 `8.0 dp`、`1px CARD_BORDER` 与标准解析阴影阶梯；设置/信息弹层使用 `OverlayPaddingPreset::Comfortable`（`>= 16 dp` 主侧留白）。
 - [ ] **自适应高度与有效锚点**：无硬编码经验高度上限（`320/340/360/520 dp`）；锚点键指向当帧真实挂载节点，贴近视口边缘可自动翻转并钳制在 `safe_margin` 内。
-- [ ] **非阻断共存不变量**：常驻/半常驻 `FloatingSurface` / `WindowContentOverlay` / `Toast` 不抑制宿主与自身内部托管 Tooltip、不抢占焦点、不拦截兄弟滚动区滚轮；接入 `IdleAutoHideController` 时完全隐藏态零命中穿透。
+- [ ] **非阻断共存不变量**：常驻/半常驻 `FloatingSurface` / `WindowContentOverlay` / `HoverPreview` / `Toast` 不抑制宿主与自身内部托管 Tooltip、不抢占焦点、不拦截兄弟滚动区滚轮；`HoverPreview` 位于 `TopMost` 低段（`60_000..=61_999`）且对外部点击级联透明、`Tooltip` 位于 `TopMost` 高段（`62_000..=64_899`）；接入 `IdleAutoHideController` 时完全隐藏态零命中穿透。
 - [ ] **键盘、焦点与无障碍**：模态与停靠抽屉具备 `FocusTrapLevel::Modal`、焦点归还、显式 `EscapePolicy`、安全 `DefaultActionPolicy` 及背景无障碍裁剪；`CommandPalette` / `Tour` 接入 `OverlayManager` 退栈闭环。
 - [ ] **动效与状态作用域**：声明了正确的 `OverlayMotionKind` 且在 `reduced_motion = true` 下退化为 `0ms` 瞬切；可调尺寸浮层通过 `ResizableSpec` 显式声明 `UiStateScope` 且零框架侧磁盘 I/O。

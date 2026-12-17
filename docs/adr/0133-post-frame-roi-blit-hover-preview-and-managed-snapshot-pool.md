@@ -1,7 +1,7 @@
 # ADR-0133：主帧后 ROI GPU Blit 悬停预览架构、硬件 sRGB 契约与托管快照缓存池
 
-- **状态**：已采纳（2026-12-16，已依 `#2006` / `#2007` / `#2008` 修订）
-- **关联工单**：`unbound-ui/unbound-ui#1901`（首期 Spec）、`#1902`、`#1903`、`#1904`、`#1905`；`#2006`（预浮层实时更新与零分配回收池 Spec）、`#2007`、`#2008`
+- **状态**：已采纳（2026-12-16，已依 `#2006` / `#2007` / `#2008` 及 `#2112` / `#2113` / `#2114` 修订）
+- **关联工单**：`unbound-ui/unbound-ui#1901`（首期 Spec）、`#1902`、`#1903`、`#1904`、`#1905`；`#2006`（预浮层实时更新与零分配回收池 Spec）、`#2007`、`#2008`；`#2112`（`OverlayKind::HoverPreview` 顶层通道与 `TopMost` 子段分层 Spec）、`#2113`、`#2114`
 - **取代 / 关联 ADR**：部分取代 ADR-0117（废除旧离屏子树与沙盒捕获路径，保留 `ADR-0105` `DragProxy` 元素快照契约）；对齐 ADR-0035、ADR-0062、ADR-0105、ADR-0107、ADR-0123、ADR-0126、ADR-0128
 
 ## 背景
@@ -54,7 +54,7 @@ ADR-0117 曾为框架提供了离屏子树光栅化与隔离 `ViewBuilder` 沙�
   - 自动联动拖拽抑制（`is_hover_preview_suppressed()`）与垂直标签栏展开稳态（`is_expand_steady()`），非稳态或抑制期间强制收起并清空预热窗口；
   - 提供 `needs_timer_tick()` / `next_deadline_ms()` 支持静止零唤醒停表。
 - **声明式 `TabHoverPreviewCardDesc` & `emit_tab_hover_preview_card`**：
-  - 严格通过 `SurfaceChrome::overlay` 渲染非阻断浮层底板（`OverlaySurface::floating_chrome`），纳入 `scripts/check_overlay_hygiene.py` 静态防回退门禁零告警；
+  - 严格通过 `SurfaceChrome::overlay` 渲染顶层交互非阻断浮层底板（`OverlaySurface::hover_preview` / `OverlayKind::HoverPreview`，落入 `ZBand::TopMost` 低段 `60_000..=61_999`，严格高于 `WindowOverlay` 浮动抽屉并低于 `Tooltip` 高段 `62_000+`），暴露单一真源 `TabHoverPreviewCardDesc::overlay_entry(overlay_node, anchor_node) -> OverlayEntry` 并由 `emit_tab_hover_preview_card` 内部复用，保留命中热区以支撑 Interactive Bridge，同时保持 `z >= DEFAULT_PRE_OVERLAY_Z_CUTOFF (1_000)` 自动排除于预浮层 ROI 捕获，纳入 `scripts/check_overlay_hygiene.py` 静态防回退门禁零告警；
   - 自动响应四档 `SurfaceStyle` 与 `reduced_motion` 零延迟瞬切契约（ADR-0123 / ADR-0126）；
   - 内置三层退化模型（`TabPreviewMedia` / `resolve_tab_preview_media`）：L1 主帧热快照 → L2 静态 SDR 零拷贝 → L3 结构化元数据兜底卡（图标 + 标题 + 摘要 + 可选状态徽章），当纹理缺失、`Pending`、失效或被门控拦截时自动退化至 L3，**结构性消灭纯黑占位块**；
   - 首期默认采用主窗非阻断内联浮层（`TabPreviewHostMode::InlineOverlay`），并在平台层与浮窗宿主预留 `GhostPurpose::PreviewPopup`、`TabPreviewHostMode::FloatingHostOverflow` 及 `FloatingWindowSpec::preview_popup_ghost` 原生透明溢出浮窗扩展口。
