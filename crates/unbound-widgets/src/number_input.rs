@@ -17,7 +17,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, focus_underline, reduce_text_input,
@@ -468,8 +468,8 @@ pub fn emit_number_input(
     } else {
         Token::CONTROL_FILL
     };
-    primitives.push(surface(rect, NUMBER_RADIUS, fill, desc.z));
-    // 描边 `ControlStrokeColorDefault` 为 1px（`TextControlBorderThemeThickness = 1`）。
+    // 填充与 1px 描边（`TextControlBorderThemeThickness = 1`）合并为单个背景图元，
+    // 复用 `uber.frag` 互斥分环公式消除半透明描边叠亮。
     let border = if control.disabled {
         Token::CONTROL_DISABLED_BORDER
     } else {
@@ -478,7 +478,7 @@ pub fn emit_number_input(
     primitives.push(outlined(
         rect,
         NUMBER_RADIUS,
-        Token::NONE,
+        fill,
         border,
         1.0,
         0.0,
@@ -822,5 +822,50 @@ mod tests {
         fn emit(&self, state: ControlState, glyphs: &mut [GlyphQuad]) -> WidgetOutput {
             emit_number_input(self.node, &self.desc, &self.state, state, glyphs)
         }
+    }
+
+    #[test]
+    fn single_primitive_background_carries_fill_and_border_and_keeps_24_state_stable_shape() {
+        let d = desc();
+        let state = NumberInputState::new(42.0);
+        let out = emit_number_input(9, &d, &state, ControlState::default(), &mut []);
+        // 0=bg+border, 1=focus_underline, 2=up_btn, 3=down_btn, 4..8=4 条箭头线段。
+        assert_eq!(out.primitives.len(), 8);
+        let bg = &out.primitives[0];
+        assert_eq!(bg.local_pos, [d.rect.origin.x, d.rect.origin.y]);
+        assert_eq!(bg.size, [d.rect.size.x, d.rect.size.y]);
+        assert_eq!(bg.radii(), [NUMBER_RADIUS; 4]);
+        assert_eq!(bg.fill_token_or_uv, u32::from(Token::CONTROL_FILL.raw()));
+        assert_eq!(
+            bg.border_token_or_tex,
+            u32::from(Token::CONTROL_STROKE.raw())
+        );
+        assert_eq!(bg.border_width(), 1.0);
+
+        let mut counts = Vec::new();
+        for phase in [
+            crate::PointerPhase::Idle,
+            crate::PointerPhase::Hovered,
+            crate::PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let ctrl = ControlState {
+                            phase,
+                            focused,
+                            focus_visible: focused,
+                            disabled,
+                            selected,
+                        };
+                        counts.push(emit_number_input(9, &d, &state, ctrl, &mut []).primitives.len());
+                    }
+                }
+            }
+        }
+        assert!(
+            counts.windows(2).all(|pair| pair[0] == pair[1]),
+            "NumberInput 24-state primitive counts diverged: {counts:?}"
+        );
     }
 }

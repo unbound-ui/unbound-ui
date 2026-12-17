@@ -634,16 +634,9 @@ pub fn emit_date_picker_wheel(
         trigger.size.x,
         trigger.size.y.min(DATE_PICKER_WHEEL_VISUAL_TRIGGER_HEIGHT),
     );
-    primitives.push(surface(visual_trigger, 4.0, fill, z));
-    primitives.push(outlined(
-        visual_trigger,
-        4.0,
-        Token::NONE,
-        border,
-        1.0,
-        0.0,
-        z + 1,
-    ));
+    // 触发器填充与 1px 四边基描边合并为单个背景图元，复用 `uber.frag` 互斥分环公式消除半透明描边叠亮；
+    // 底边强调线与列分割线保持在 z + 1 层不被背景遮挡。
+    primitives.push(outlined(visual_trigger, 4.0, fill, border, 1.0, 0.0, z));
     // 底边强调线在所有状态保留图元槽位，禁用/聚焦态以 NONE 隐藏，维持恒定形状契约。
     primitives.push(surface(
         Rect::new(
@@ -1240,5 +1233,29 @@ mod tests {
         assert!(flat.backdrop.is_none());
         assert_eq!(flat.primitives.len(), 1);
         assert_eq!(flat.primitives[0].shadow_blur, 0);
+    }
+
+    #[test]
+    fn single_primitive_background_carries_fill_and_border_and_keeps_z_order() {
+        let d = desc();
+        let state = DatePickerWheelState::new(2024, 3, 15);
+        let out = emit_date_picker_wheel(1, &d, &state, ControlState::default(), &mut []);
+        // 0=bg+border, 1=bottom_line, 2..4=两根列分割线。
+        assert_eq!(out.primitives.len(), 4);
+        let bg = &out.primitives[0];
+        let expected_h = d.trigger_rect().size.y.min(DATE_PICKER_WHEEL_VISUAL_TRIGGER_HEIGHT);
+        assert_eq!(bg.local_pos, [d.rect.origin.x, d.rect.origin.y]);
+        assert_eq!(bg.size, [d.rect.size.x, expected_h]);
+        assert_eq!(bg.radii(), [4.0; 4]);
+        assert_eq!(bg.fill_token_or_uv, u32::from(Token::CONTROL_FILL.raw()));
+        assert_eq!(
+            bg.border_token_or_tex,
+            u32::from(Token::CONTROL_STROKE.raw())
+        );
+        assert_eq!(bg.border_width(), 1.0);
+        assert_eq!(bg.depth_u16(), d.z);
+        assert_eq!(out.primitives[1].depth_u16(), d.z + 1);
+        assert_eq!(out.primitives[2].depth_u16(), d.z + 1);
+        assert_eq!(out.primitives[3].depth_u16(), d.z + 1);
     }
 }

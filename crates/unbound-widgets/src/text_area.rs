@@ -514,22 +514,14 @@ pub fn emit_text_area(
         Token::CONTROL_FILL
     };
     let radius = desc.effective_radius();
-    primitives.push(surface(rect, radius, fill, desc.z));
-    // 描边 `ControlStrokeColorDefault` 为 1px（`TextControlBorderThemeThickness = 1`）。
+    // 填充与 1px 描边（`TextControlBorderThemeThickness = 1`）合并为单个背景图元，
+    // 复用 `uber.frag` 互斥分环公式消除半透明描边叠亮。
     let border = if control.disabled {
         Token::CONTROL_DISABLED_BORDER
     } else {
         Token::CONTROL_STROKE
     };
-    primitives.push(outlined(
-        rect,
-        radius,
-        Token::NONE,
-        border,
-        1.0,
-        0.0,
-        desc.z,
-    ));
+    primitives.push(outlined(rect, radius, fill, border, 1.0, 0.0, desc.z));
 
     // 聚焦态底部 2px 强调条（`TextControlBorderThemeThicknessFocused = 1,1,1,2`）。
     // 始终写入图元池，仅调整不透明度。
@@ -775,8 +767,8 @@ mod tests {
         let a11y = output.a11y.expect("reachable");
         assert_eq!(a11y.role, Role::MultilineTextInput);
         assert_eq!(a11y.value, "one\ntwo");
-        // 表面、边框、聚焦强调条以及始终存在的光标槽位（文本输入不发射外围焦点框）。
-        assert_eq!(output.primitives.len(), 4 + visual.selection.len());
+        // 单图元背景（含边框）、聚焦强调条以及始终存在的光标槽位（文本输入不发射外围焦点框）。
+        assert_eq!(output.primitives.len(), 3 + visual.selection.len());
         assert_eq!(
             output.hit.as_ref().map(|hit| hit.cursor),
             Some(Some(CursorKind::Text))
@@ -849,7 +841,7 @@ mod tests {
             &visual,
             &mut [],
         );
-        assert_eq!(short_out.primitives.len(), 4);
+        assert_eq!(short_out.primitives.len(), 3);
         assert!(short_out.sub_hits.is_empty());
 
         // 溢出：15 行（300px > text_rect 109px）发射 2 个稳定槽位与轨道/滑块命中区。
@@ -866,7 +858,7 @@ mod tests {
             &visual,
             &mut [],
         );
-        assert_eq!(idle_out.primitives.len(), 6);
+        assert_eq!(idle_out.primitives.len(), 5);
         let track_hit = idle_out
             .sub_hits
             .iter()
@@ -879,8 +871,8 @@ mod tests {
             .expect("text area thumb hit");
         assert!(desc.text_rect().contains_rect(&track_hit.bounds));
         assert!(desc.text_rect().contains_rect(&thumb_hit.bounds));
-        assert_eq!(idle_out.primitives[4].opacity(), 0.0);
-        assert!((idle_out.primitives[5].size[0] - SCROLLBAR_THUMB_IDLE_WIDTH).abs() < 0.01);
+        assert_eq!(idle_out.primitives[3].opacity(), 0.0);
+        assert!((idle_out.primitives[4].size[0] - SCROLLBAR_THUMB_IDLE_WIDTH).abs() < 0.01);
 
         // 悬停展开为 6px 粗滑块与半透明轨道胶囊，图元总数恒定。
         tall_state.set_scrollbar_hovered(true);
@@ -892,9 +884,9 @@ mod tests {
             &visual,
             &mut [],
         );
-        assert_eq!(hovered_out.primitives.len(), 6);
-        assert!(hovered_out.primitives[4].opacity() > 0.0);
-        assert!((hovered_out.primitives[5].size[0] - SCROLLBAR_THUMB_WIDTH).abs() < 0.01);
+        assert_eq!(hovered_out.primitives.len(), 5);
+        assert!(hovered_out.primitives[3].opacity() > 0.0);
+        assert!((hovered_out.primitives[4].size[0] - SCROLLBAR_THUMB_WIDTH).abs() < 0.01);
 
         // 点击轨道翻页与拖拽滑块。
         let content_h = tall_state.effective_content_height(&desc);
@@ -922,5 +914,31 @@ mod tests {
         assert!(tall_state.scroll.offset().y > 0.0);
         assert!(tall_state.reduce_scrollbar_pointer(&desc, content_h, ScrollPointerEvent::Release));
         assert!(!tall_state.is_dragging_scrollbar());
+    }
+
+    #[test]
+    fn single_primitive_background_carries_fill_and_border_without_inset() {
+        let d = desc();
+        let state = TextAreaState::with_text("hello");
+        let out = emit_text_area(
+            5,
+            &d,
+            &state,
+            ControlState::default(),
+            &TextAreaVisual::default(),
+            &mut [],
+        );
+        // 0=bg+border, 1=focus_underline, 2=caret。
+        assert_eq!(out.primitives.len(), 3);
+        let bg = &out.primitives[0];
+        assert_eq!(bg.local_pos, [d.rect.origin.x, d.rect.origin.y]);
+        assert_eq!(bg.size, [d.rect.size.x, d.rect.size.y]);
+        assert_eq!(bg.radii(), [d.effective_radius(); 4]);
+        assert_eq!(bg.fill_token_or_uv, u32::from(Token::CONTROL_FILL.raw()));
+        assert_eq!(
+            bg.border_token_or_tex,
+            u32::from(Token::CONTROL_STROKE.raw())
+        );
+        assert_eq!(bg.border_width(), 1.0);
     }
 }

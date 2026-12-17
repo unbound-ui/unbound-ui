@@ -422,16 +422,9 @@ pub fn emit_password_box(
     let mut payloads = Vec::with_capacity(glyphs.len());
     let mut icons = Vec::with_capacity(1);
 
-    primitives.push(surface(rect, desc.radius, fill, z));
-    primitives.push(outlined(
-        rect,
-        desc.radius,
-        Token::NONE,
-        border,
-        1.0,
-        0.0,
-        z + 1,
-    ));
+    // 填充与 1px 四边基描边合并为单个背景图元，复用 `uber.frag` 互斥分环公式消除半透明描边叠亮；
+    // 底边强描边、聚焦强调线、眼睛按钮与字形均位于 z + 1 / z + 2 层不被背景遮挡。
+    primitives.push(outlined(rect, desc.radius, fill, border, 1.0, 0.0, z));
     // 底边强描边：WinUI 输入框下沿使用 ControlStrongStrokeColorDefault。
     let underline = if disabled || control.focused {
         Token::NONE
@@ -763,7 +756,7 @@ mod tests {
         let eye_key = password_eye_node(node);
         assert_eq!(eye_key, reveal_button_node(node));
         assert_ne!(eye_key, node);
-        assert_eq!(out_hidden.primitives[4], out_box_hover.primitives[4]);
+        assert_eq!(out_hidden.primitives[3], out_box_hover.primitives[3]);
 
         // 已清除手绘圆环/瞳孔，迁入统一 IconDrawCommand（恒定 4 图元/3 载荷 EyeBlink + 双通道绑定）。
         assert_eq!(out_hidden.icons.len(), 1);
@@ -954,5 +947,34 @@ mod tests {
             }
         }
         assert!(baseline.is_some());
+    }
+
+    #[test]
+    fn single_primitive_background_preserves_z_order_and_adr0128_bottom_opacity() {
+        let d = desc();
+        let state = PasswordBoxState::with_text("abc");
+        let out = emit_password_box(1, &d, &state, ControlState::default(), &mut []);
+        // 0=bg+border, 1=bottom_stroke, 2=focus_underline, 3=eye_bg。
+        assert_eq!(out.primitives.len(), 4);
+        let bg = &out.primitives[0];
+        assert_eq!(bg.local_pos, [d.rect.origin.x, d.rect.origin.y]);
+        assert_eq!(bg.size, [d.rect.size.x, d.rect.size.y]);
+        assert_eq!(bg.radii(), [d.radius; 4]);
+        assert_eq!(bg.fill_token_or_uv, u32::from(Token::CONTROL_FILL.raw()));
+        assert_eq!(
+            bg.border_token_or_tex,
+            u32::from(Token::CONTROL_STROKE.raw())
+        );
+        assert_eq!(bg.border_width(), 1.0);
+        assert_eq!(bg.depth_u16(), d.z);
+
+        // 底边强描边保留 ADR-0128 残差透明度 0.92 且位于背景之上。
+        let bottom = &out.primitives[1];
+        assert_eq!(bottom.depth_u16(), d.z + 1);
+        assert!((bottom.opacity() - 0.92).abs() < 0.01);
+        assert_eq!(out.primitives[2].depth_u16(), d.z + 1);
+        assert_eq!(out.primitives[3].depth_u16(), d.z + 1);
+        assert_eq!(out.icons.len(), 1);
+        assert_eq!(out.icons[0].options.z, d.z + 2);
     }
 }

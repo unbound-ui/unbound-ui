@@ -275,7 +275,7 @@ fn calendar_date_picker_falls_back_to_calendar_icon_and_keeps_24_state_invariant
                     p.prim_type() != PrimType::Glyph && p.prim_type() != PrimType::GlyphColor
                 })
                 .count();
-            assert_eq!(non_glyph, 4);
+            assert_eq!(non_glyph, 3);
             icon_ctx.resolve_widget_output(
                 &mut out,
                 &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],

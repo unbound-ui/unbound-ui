@@ -566,16 +566,9 @@ fn emit_calendar_date_picker_with_icon(
     let mut payloads = Vec::with_capacity(glyphs.len() + icon_glyphs.len() + 2);
     let mut icons = Vec::new();
 
-    primitives.push(surface(rect, desc.radius, fill, z));
-    primitives.push(outlined(
-        rect,
-        desc.radius,
-        Token::NONE,
-        border,
-        1.0,
-        0.0,
-        z + 1,
-    ));
+    // 填充与 1px 四边基描边合并为单个背景图元，复用 `uber.frag` 互斥分环公式消除半透明描边叠亮；
+    // 聚焦强调线、底边强调线与图标/文本均位于 z + 1 / z + 2 层不被背景遮挡。
+    primitives.push(outlined(rect, desc.radius, fill, border, 1.0, 0.0, z));
     primitives.push(focus_underline(
         rect,
         desc.radius,
@@ -1015,5 +1008,34 @@ mod tests {
         assert!(drilled);
         assert!(state.open);
         assert_eq!(state.calendar.display_mode, CalendarDisplayMode::Year);
+    }
+
+    #[test]
+    fn single_primitive_background_carries_fill_and_border_and_keeps_z_order() {
+        let d = desc();
+        let out = emit_calendar_date_picker(
+            1,
+            &d,
+            &CalendarDatePickerState::new(),
+            ControlState::default(),
+            &mut [],
+        );
+        // 0=bg+border, 1=focus_underline, 2=bottom_line。
+        assert_eq!(out.primitives.len(), 3);
+        let bg = &out.primitives[0];
+        assert_eq!(bg.local_pos, [d.rect.origin.x, d.rect.origin.y]);
+        assert_eq!(bg.size, [d.rect.size.x, d.rect.size.y]);
+        assert_eq!(bg.radii(), [d.radius; 4]);
+        assert_eq!(bg.fill_token_or_uv, u32::from(Token::CONTROL_FILL.raw()));
+        assert_eq!(
+            bg.border_token_or_tex,
+            u32::from(Token::CONTROL_STROKE.raw())
+        );
+        assert_eq!(bg.border_width(), 1.0);
+        assert_eq!(bg.depth_u16(), d.z);
+        assert_eq!(out.primitives[1].depth_u16(), d.z + 1);
+        assert_eq!(out.primitives[2].depth_u16(), d.z + 1);
+        assert_eq!(out.icons.len(), 1);
+        assert_eq!(out.icons[0].options.z, d.z + 2);
     }
 }
