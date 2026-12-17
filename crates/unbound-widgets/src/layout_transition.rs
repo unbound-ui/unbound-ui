@@ -203,6 +203,66 @@ pub fn stable_layout_item_key(namespace: &str, business_id: &str) -> u64 {
     if hash == 0 { 1 } else { hash }
 }
 
+/// 以命名空间与双段稳定业务键（如 `(segment_key, path)`）派生跨帧不变的 64 位业务键（永不为 0）。
+///
+/// 通过分隔字节避免两段字符串拼接歧义，严禁传入视觉下标。
+#[must_use]
+pub fn stable_layout_item_key_pair(namespace: &str, scope_part: &str, item_part: &str) -> u64 {
+    let mut hash = FNV1A_OFFSET_BASIS;
+    for &b in namespace.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(FNV1A_PRIME);
+    }
+    hash ^= 0xFD;
+    hash = hash.wrapping_mul(FNV1A_PRIME);
+    for &b in scope_part.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(FNV1A_PRIME);
+    }
+    hash ^= 0xFC;
+    hash = hash.wrapping_mul(FNV1A_PRIME);
+    for &b in item_part.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(FNV1A_PRIME);
+    }
+    if hash == 0 { 1 } else { hash }
+}
+
+/// 规范化路径字符串以生成跨平台一致的稳定业务键（统一 `/` 分隔符并折叠末尾冗余斜杠，保留根目录）。
+#[must_use]
+pub fn normalize_path_for_layout_key(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let mut out = String::with_capacity(normalized.len());
+    let mut prev_slash = false;
+    for (idx, ch) in normalized.chars().enumerate() {
+        if ch == '/' {
+            // 保留 UNC 前缀 `//`，其余连续斜杠折叠为单个 `/`
+            if !prev_slash || idx == 1 {
+                out.push('/');
+            }
+            prev_slash = true;
+        } else {
+            out.push(ch);
+            prev_slash = false;
+        }
+    }
+    // 去除末尾冗余斜杠，但保留根 `/`、UNC 根 `//` 与盘符根 `C:/`
+    while out.len() > 1 && out.ends_with('/') {
+        let bytes = out.as_bytes();
+        let is_drive_root = bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+        let is_unc_root = bytes == b"//";
+        if is_drive_root || is_unc_root {
+            break;
+        }
+        out.pop();
+    }
+    out
+}
+
 /// 以命名空间与稳定 64 位业务标识派生跨帧不变的布局过渡条目键（永不为 0）。
 #[must_use]
 pub fn stable_layout_item_key_u64(namespace: &str, business_id: u64) -> u64 {
@@ -422,6 +482,60 @@ impl WidgetLayoutTransitionSnapshot {
     }
 }
 
+/// 浮层下拉列表产出的 Overlay-aware FLIP 布局过渡快照。
+///
+/// 供运行时原生 Overlay-aware FLIP 通道按 `overlay_key` 统一归组多波浮层图元、
+/// 按 `clip_rect` 严格裁切条目与退场 Ghost，并遵循浮层 4 条边界抑制契约：
+/// 1. `closed -> open` 首帧 0ms 静默基线由 `overlay_motion` 独占进场；
+/// 2. `open -> closed` 返回 `None` 触发运行时即时清场；
+/// 3. 切换分段或下拉模式时变更 `dataset_epoch` 执行 0ms 瞬切；
+/// 4. 条目键严格基于稳定业务键哈希，严禁视觉下标。
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverlayLayoutTransitionSnapshot {
+    /// 浮层表面稳定键（与 `OverlaySurface::key` 对齐）。
+    pub overlay_key: u64,
+    /// 浮层列表内容裁切矩形（未变换坐标，Ghost 与条目严格不溢出弹窗底板）。
+    pub clip_rect: Rect,
+    /// 确定性数据集世代号（切换分段、下拉模式或数据源时变更以 0ms 瞬切）。
+    pub dataset_epoch: u64,
+    /// 显式抑制标志（为 `true` 时 0ms 瞬切并清空退场 Ghost）。
+    pub suppressed: bool,
+    /// 真实布局几何快照（含 `viewport_rect`、`scroll_offset` 与稳定业务键条目）。
+    pub snapshot: WidgetLayoutTransitionSnapshot,
+}
+
+impl OverlayLayoutTransitionSnapshot {
+    /// 使用浮层表面键、内容裁切区与真实布局几何快照构造浮层 FLIP 快照。
+    #[must_use]
+    pub const fn new(
+        overlay_key: u64,
+        clip_rect: Rect,
+        snapshot: WidgetLayoutTransitionSnapshot,
+    ) -> Self {
+        Self {
+            overlay_key,
+            clip_rect,
+            dataset_epoch: 0,
+            suppressed: false,
+            snapshot,
+        }
+    }
+
+    /// 设置数据集世代号（切换分段或下拉模式时变更以执行 0ms 瞬切）。
+    #[must_use]
+    pub const fn with_dataset_epoch(mut self, dataset_epoch: u64) -> Self {
+        self.dataset_epoch = dataset_epoch;
+        self
+    }
+
+    /// 设置显式抑制标志（为 `true` 时 0ms 瞬切同步基线）。
+    #[must_use]
+    pub const fn with_suppressed(mut self, suppressed: bool) -> Self {
+        self.suppressed = suppressed;
+        self
+    }
+}
+
 /// 面向内置集合、表格、树与搜索控件的统一 FLIP 布局过渡控制器。
 #[derive(Clone, Debug, Default)]
 pub struct WidgetLayoutTransition {
@@ -482,15 +596,38 @@ impl WidgetLayoutTransition {
         extra_suppressed: bool,
         policy: MotionPolicy,
     ) -> bool {
+        self.reconcile_inner(snapshot, dataset_epoch, extra_suppressed, false, policy)
+    }
+
+    /// 对主轴随内容自适应伸缩的浮层列表（如 `InputDropdown`）执行对账，
+    /// 允许主轴高度随过滤增减自然变化而不误判为窗口 Resize 抑制。
+    pub fn reconcile_auto_main_axis(
+        &mut self,
+        snapshot: &WidgetLayoutTransitionSnapshot,
+        dataset_epoch: u64,
+        extra_suppressed: bool,
+        policy: MotionPolicy,
+    ) -> bool {
+        self.reconcile_inner(snapshot, dataset_epoch, extra_suppressed, true, policy)
+    }
+
+    fn reconcile_inner(
+        &mut self,
+        snapshot: &WidgetLayoutTransitionSnapshot,
+        dataset_epoch: u64,
+        extra_suppressed: bool,
+        main_axis_auto: bool,
+        policy: MotionPolicy,
+    ) -> bool {
         let decision = self.gate.evaluate(SuppressionEvalInput {
             axis: snapshot.axis,
             dataset_epoch,
             explicit_suppressed: extra_suppressed,
             reorder: snapshot.suppression,
             window_viewport_size: None,
-            outer_viewport_size: Some(snapshot.viewport_rect.size),
+            outer_viewport_size: (!main_axis_auto).then_some(snapshot.viewport_rect.size),
             scope_size: snapshot.viewport_rect.size,
-            main_axis_auto: false,
+            main_axis_auto,
             scroll_offset: snapshot.scroll_offset,
             scroll_ratio: None,
             policy,
@@ -1179,5 +1316,28 @@ mod tests {
 
         let dg = DataGridDesc::new(rect, (0, 0), false);
         assert!(dg.layout_transition_snapshot(0.0).items.is_empty());
+    }
+
+    #[test]
+    fn stable_key_pair_and_path_normalization_are_deterministic() {
+        let a = stable_layout_item_key_pair("bdd", "seg:0", "/workspace/src");
+        let b = stable_layout_item_key_pair("bdd", "seg:0", "/workspace/src");
+        let c = stable_layout_item_key_pair("bdd", "seg:1", "/workspace/src");
+        let d = stable_layout_item_key_pair("bdd", "seg:", "0/workspace/src");
+        assert_eq!(a, b);
+        assert_ne!(a, 0);
+        assert_ne!(a, c);
+        assert_ne!(a, d);
+
+        assert_eq!(
+            normalize_path_for_layout_key(r" C:\Users\dev\\docs\ "),
+            "C:/Users/dev/docs"
+        );
+        assert_eq!(normalize_path_for_layout_key("C:\\"), "C:/");
+        assert_eq!(normalize_path_for_layout_key("/"), "/");
+        assert_eq!(
+            normalize_path_for_layout_key(r#"\\server\share\"#),
+            "//server/share"
+        );
     }
 }

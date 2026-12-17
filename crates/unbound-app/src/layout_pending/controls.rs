@@ -11,6 +11,7 @@ use crate::PendingWidget;
 use crate::WORKSPACE_CONTENT_OVERLAY_NODE_KEY;
 use crate::WidgetSpec;
 use crate::WidgetStateStore;
+use crate::layout_transition::{LayoutTransitionRuntime, OverlayFlipOptions, OverlayFlipWave};
 use crate::push_resolved_widget_output;
 use crate::resolve_widget_icon;
 use std::sync::Arc;
@@ -460,23 +461,183 @@ impl<A: Application> AppRuntime<A> {
             .as_any()
             .downcast_ref::<unbound_widgets::ComboboxDesc>()
         {
-            if combo_desc.viewport.is_none()
-                && self.ctx.viewport.x > 0.0
-                && self.ctx.viewport.y > 0.0
+            let mut resolved = combo_desc.clone();
+            if resolved.viewport.is_none() && self.ctx.viewport.x > 0.0 && self.ctx.viewport.y > 0.0
             {
-                let mut resolved = combo_desc.clone();
                 resolved.viewport = Some(unbound_math::Rect::new(
                     0.0,
                     0.0,
                     self.ctx.viewport.x,
                     self.ctx.viewport.y,
                 ));
-                resolved.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
-            } else {
-                widget.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
             }
+            resolved.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
+        } else if let Some(select_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::SelectDesc>()
+        {
+            let mut resolved = select_desc.clone();
+            if resolved.viewport.is_none() && self.ctx.viewport.x > 0.0 && self.ctx.viewport.y > 0.0
+            {
+                resolved.viewport = Some(unbound_math::Rect::new(
+                    0.0,
+                    0.0,
+                    self.ctx.viewport.x,
+                    self.ctx.viewport.y,
+                ));
+            }
+            resolved.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
+        } else if let Some(cascader_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::CascaderDesc>()
+        {
+            let mut resolved = cascader_desc.clone();
+            if resolved.viewport.is_none() && self.ctx.viewport.x > 0.0 && self.ctx.viewport.y > 0.0
+            {
+                resolved.viewport = Some(unbound_math::Rect::new(
+                    0.0,
+                    0.0,
+                    self.ctx.viewport.x,
+                    self.ctx.viewport.y,
+                ));
+            }
+            resolved.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
+        } else if let Some(sb_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::SearchBoxDesc>()
+        {
+            let mut resolved = sb_desc.clone();
+            if resolved.viewport.is_none() && self.ctx.viewport.x > 0.0 && self.ctx.viewport.y > 0.0
+            {
+                resolved.viewport = Some(unbound_math::Rect::new(
+                    0.0,
+                    0.0,
+                    self.ctx.viewport.x,
+                    self.ctx.viewport.y,
+                ));
+            }
+            resolved.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
+        } else if let Some(ac_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::AutoCompleteDesc>()
+        {
+            let mut resolved = ac_desc.clone();
+            if resolved.viewport.is_none() && self.ctx.viewport.x > 0.0 && self.ctx.viewport.y > 0.0
+            {
+                resolved.viewport = Some(unbound_math::Rect::new(
+                    0.0,
+                    0.0,
+                    self.ctx.viewport.x,
+                    self.ctx.viewport.y,
+                ));
+            }
+            resolved.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
         } else {
             widget.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
+        };
+        let fallback_viewport = if self.ctx.viewport.x > 0.0 && self.ctx.viewport.y > 0.0 {
+            unbound_math::Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y)
+        } else {
+            unbound_math::Rect::new(0.0, 0.0, rect.max().x.max(1280.0), rect.max().y.max(800.0))
+        };
+        let overlay_dropdown_flip: Option<(
+            u64,
+            Option<unbound_widgets::layout_transition::OverlayLayoutTransitionSnapshot>,
+        )> = if let Some(combo_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::ComboboxDesc>()
+        {
+            let mut resolved = combo_desc.clone();
+            resolved.rect = rect;
+            let vp = resolved.viewport.unwrap_or(fallback_viewport);
+            let cb_state = store
+                .get::<unbound_widgets::ComboboxState>(entry.key)
+                .cloned()
+                .unwrap_or_default();
+            let snap = (!state.disabled)
+                .then(|| resolved.overlay_layout_transition_snapshot(entry.key, &cb_state, vp))
+                .flatten();
+            Some((
+                unbound_widgets::combobox::combobox_overlay_key(entry.key),
+                snap,
+            ))
+        } else if let Some(select_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::SelectDesc>()
+        {
+            let mut resolved = select_desc.clone();
+            resolved.rect = rect;
+            let vp = resolved.viewport.unwrap_or(fallback_viewport);
+            let sel_state = store
+                .get::<unbound_widgets::SelectState>(entry.key)
+                .cloned()
+                .unwrap_or_default();
+            let snap = (!state.disabled)
+                .then(|| resolved.overlay_layout_transition_snapshot(entry.key, &sel_state, vp))
+                .flatten();
+            Some((unbound_widgets::select::select_overlay_key(entry.key), snap))
+        } else if let Some(cascader_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::CascaderDesc>()
+        {
+            let mut resolved = cascader_desc.clone();
+            resolved.rect = rect;
+            let vp = resolved.viewport.unwrap_or(fallback_viewport);
+            let cas_state = store
+                .get::<unbound_widgets::cascader::CascaderState>(entry.key)
+                .cloned()
+                .unwrap_or_default();
+            let snap = (!state.disabled)
+                .then(|| resolved.overlay_layout_transition_snapshot(entry.key, &cas_state, vp))
+                .flatten();
+            Some((
+                unbound_widgets::cascader::cascader_overlay_key(entry.key),
+                snap,
+            ))
+        } else if let Some(sb_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::SearchBoxDesc>()
+        {
+            let mut resolved = sb_desc.clone();
+            resolved.rect = rect;
+            let vp = resolved.viewport.unwrap_or(fallback_viewport);
+            let sb_state = store
+                .get::<unbound_widgets::SearchBoxState>(entry.key)
+                .cloned()
+                .unwrap_or_default();
+            let snap = (!state.disabled)
+                .then(|| resolved.overlay_layout_transition_snapshot(entry.key, &sb_state, vp))
+                .flatten();
+            Some((
+                unbound_widgets::search_box::search_box_overlay_key(entry.key),
+                snap,
+            ))
+        } else if let Some(ac_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::AutoCompleteDesc>()
+        {
+            let mut resolved = ac_desc.clone();
+            resolved.rect = rect;
+            let ac_state = store
+                .get::<unbound_widgets::AutoCompleteState>(entry.key)
+                .cloned()
+                .unwrap_or_default();
+            resolved.open = resolved.open || ac_state.open;
+            resolved.suggestions = ac_state
+                .filter(&ac_desc.suggestions)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let vp = resolved.viewport.or(Some(fallback_viewport));
+            let snap = (!state.disabled)
+                .then(|| resolved.overlay_layout_transition_snapshot(entry.key, vp))
+                .flatten();
+            Some((
+                unbound_widgets::autocomplete::autocomplete_overlay_key(entry.key),
+                snap,
+            ))
+        } else {
+            None
         };
         let mut output = apply_z_base(raw_output, entry.z_base);
         if entry.key == WORKSPACE_CONTENT_OVERLAY_NODE_KEY
@@ -498,19 +659,43 @@ impl<A: Application> AppRuntime<A> {
                 sub_hit.z = u32::from(scrim_z);
             }
         }
-        let lt_snapshot = widget.layout_transition_snapshot_erased(entry.key, rect, &store);
-        if let Some(snap) = lt_snapshot.as_ref() {
-            self.layout_transitions.reconcile_widget_snapshot(
-                entry.key,
-                snap,
-                self.ctx.viewport,
-                self.ctx.motion_policy,
-            );
-        }
+        let mut ov_flip_opts = None;
+        let lt_snapshot = if let Some((ov_key, ov_snap_opt)) = overlay_dropdown_flip.as_ref() {
+            if let Some(ov_snap) = ov_snap_opt {
+                let opts = OverlayFlipOptions::new()
+                    .with_dataset_epoch(ov_snap.dataset_epoch)
+                    .with_suppressed(ov_snap.suppressed)
+                    .with_clip_rect(ov_snap.clip_rect);
+                self.layout_transitions.reconcile_overlay_widget_snapshot(
+                    *ov_key,
+                    &ov_snap.snapshot,
+                    opts,
+                    self.ctx.viewport,
+                    self.ctx.motion_policy,
+                );
+                ov_flip_opts = Some(opts);
+            } else {
+                // 浮层收起或禁用时立即清理旧基线，避免下次打开继承陈旧快照。
+                self.layout_transitions.clear_scope(*ov_key);
+            }
+            None
+        } else {
+            let snap = widget.layout_transition_snapshot_erased(entry.key, rect, &store);
+            if let Some(snap_ref) = snap.as_ref() {
+                self.layout_transitions.reconcile_widget_snapshot(
+                    entry.key,
+                    snap_ref,
+                    self.ctx.viewport,
+                    self.ctx.motion_policy,
+                );
+            }
+            snap
+        };
         let lt_prims_start = self.collector.primitives.len();
         let lt_base_tx = self.collector.active_transform_index();
         let can_record_tier2 = is_active_tick
             && lt_snapshot.is_none()
+            && overlay_dropdown_flip.is_none()
             && widget.supports_tier2_direct_patch_erased()
             && output.pass_layer == unbound_gpu::data::PassLayer::Ui
             && output.surfaces.is_empty()
@@ -531,6 +716,12 @@ impl<A: Application> AppRuntime<A> {
         });
         self.overlay_motion
             .apply_to_widget_overlays(&mut output, self.ctx.motion_policy);
+        let ov_wave_meta = overlay_dropdown_flip
+            .as_ref()
+            .and_then(|(ov_key, snap_opt)| {
+                snap_opt.as_ref()?;
+                LayoutTransitionRuntime::inspect_widget_overlay(&output, *ov_key)
+            });
         push_resolved_widget_output(
             &mut self.collector,
             entry.key,
@@ -542,7 +733,27 @@ impl<A: Application> AppRuntime<A> {
             raster_scale,
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
-        if let Some(snap) = lt_snapshot.as_ref() {
+        if let (Some((ov_key, Some(ov_snap))), Some(opts)) =
+            (overlay_dropdown_flip.as_ref(), ov_flip_opts)
+        {
+            if let Some((overlay_bounds, slide_sample)) = ov_wave_meta {
+                self.layout_transitions
+                    .record_overlay_wave(OverlayFlipWave {
+                        overlay_key: *ov_key,
+                        prims_start: lt_prims_start,
+                        prims_end: self.collector.primitives.len(),
+                        overlay_bounds,
+                        slide_sample,
+                    });
+            }
+            self.layout_transitions.apply_recorded_overlay_flip(
+                *ov_key,
+                ov_snap.overlay_key,
+                &ov_snap.snapshot,
+                opts,
+                &mut self.collector,
+            );
+        } else if let Some(snap) = lt_snapshot.as_ref() {
             self.layout_transitions
                 .apply_widget_snapshot_transforms_and_ghosts(
                     entry.key,

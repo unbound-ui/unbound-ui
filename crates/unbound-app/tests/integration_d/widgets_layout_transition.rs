@@ -1093,3 +1093,508 @@ fn tree_view_active_subtree_transition_suppresses_flip_and_forbids_node_id_fallb
         "expanding SubtreeTransition must also suppress FLIP"
     );
 }
+
+// =========================================================================
+// 工单 #2088：InputDropdown / AddressBar 三浮层与下拉控件族原生 Overlay-aware FLIP
+// =========================================================================
+
+const AB_OVERLAY_TEST_KEY: u64 = 0x2088_0001;
+
+struct AddressBarOverlayFlipState {
+    desc: unbound_widgets::AddressBarDesc,
+    ab_state: unbound_widgets::AddressBarState,
+}
+
+struct AddressBarOverlayFlipApp {
+    initial_desc: unbound_widgets::AddressBarDesc,
+    initial_state: unbound_widgets::AddressBarState,
+}
+
+impl Application for AddressBarOverlayFlipApp {
+    type State = AddressBarOverlayFlipState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        AddressBarOverlayFlipState {
+            desc: self.initial_desc.clone(),
+            ab_state: self.initial_state.clone(),
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+        view.address_bar(AB_OVERLAY_TEST_KEY, state.desc.clone(), &state.ab_state);
+    }
+}
+
+#[test]
+fn address_bar_breadcrumb_dropdown_flip_segment_epoch_snap_and_close_clear() {
+    use unbound_widgets::address_bar::{
+        AddressBarDesc, AddressBarState, BreadcrumbDropdownAnchor, BreadcrumbDropdownItem,
+        address_bar_breadcrumb_dropdown_overlay_key,
+    };
+
+    let bdd_scope = address_bar_breadcrumb_dropdown_overlay_key(AB_OVERLAY_TEST_KEY);
+    let initial_desc = AddressBarDesc::new(
+        Rect::new(0.0, 0.0, 560.0, 32.0),
+        vec![
+            "Workspace".to_owned(),
+            "Projects".to_owned(),
+            "App".to_owned(),
+        ],
+    )
+    .with_breadcrumb_dropdown_items(vec![
+        BreadcrumbDropdownItem::new("Alpha", "/Workspace/Projects/Alpha"),
+        BreadcrumbDropdownItem::new("Beta", "/Workspace/Projects/Beta"),
+        BreadcrumbDropdownItem::new("Gamma", "/Workspace/Projects/Gamma"),
+        BreadcrumbDropdownItem::new("Delta", "/Workspace/Projects/Delta"),
+    ]);
+
+    let initial_state = AddressBarState::new();
+
+    let mut rt = AppRuntime::new(
+        AddressBarOverlayFlipApp {
+            initial_desc,
+            initial_state,
+        },
+        Vec2::new(800.0, 480.0),
+    );
+    rt.set_motion_policy(MotionPolicy::normal());
+
+    // 1. 初始关闭态：零 FLIP 活动。
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.has_active_layout_transitions());
+
+    // 2. closed -> open 首帧：0ms 静默建基线，绝不与 overlay_motion 叠播。
+    rt.state_mut().ab_state.breadcrumb_dropdown_anchor = Some(BreadcrumbDropdownAnchor::Segment(1));
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "breadcrumb dropdown first open must snap baseline at 0ms"
+    );
+
+    // 3. 同一段（segment 1）实时过滤移除 Beta/Gamma，Delta 上移：触发 FLIP 与退场 Ghost。
+    rt.state_mut().desc.breadcrumb_dropdown_items = vec![
+        BreadcrumbDropdownItem::new("Alpha", "/Workspace/Projects/Alpha"),
+        BreadcrumbDropdownItem::new("Delta", "/Workspace/Projects/Delta"),
+    ];
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.has_active_layout_transitions(),
+        "breadcrumb dropdown live filter on same segment must trigger FLIP"
+    );
+    assert!(
+        rt.active_layout_transition_item_count(bdd_scope) > 0
+            || rt.active_layout_transition_ghost_count(bdd_scope) > 0,
+        "breadcrumb dropdown overlay scope must carry active FLIP items or ghosts"
+    );
+
+    // 4. 切换面包屑段（segment 1 -> segment 0）：dataset_epoch 变更执行 0ms 瞬切。
+    rt.state_mut().ab_state.breadcrumb_dropdown_anchor = Some(BreadcrumbDropdownAnchor::Segment(0));
+    rt.state_mut().desc.breadcrumb_dropdown_items = vec![
+        BreadcrumbDropdownItem::new("Docs", "/Workspace/Docs"),
+        BreadcrumbDropdownItem::new("Projects", "/Workspace/Projects"),
+    ];
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "switching breadcrumb segment must snap at 0ms via dataset_epoch"
+    );
+
+    // 5. open -> closed 立即清空作用域，后续重新打开仍为 0ms 静默首帧。
+    rt.state_mut().ab_state.breadcrumb_dropdown_anchor = None;
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.has_active_layout_transitions());
+
+    rt.state_mut().ab_state.breadcrumb_dropdown_anchor = Some(BreadcrumbDropdownAnchor::Segment(0));
+    rt.state_mut().desc.breadcrumb_dropdown_items = vec![
+        BreadcrumbDropdownItem::new("Projects", "/Workspace/Projects"),
+        BreadcrumbDropdownItem::new("Docs", "/Workspace/Docs"),
+    ];
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "reopening breadcrumb dropdown after close must start from a clean 0ms baseline"
+    );
+}
+
+#[test]
+fn address_bar_history_delete_flip_and_mode_switch_epoch_snap() {
+    use unbound_widgets::address_bar::{
+        AddressBarDesc, AddressBarState, address_bar_dropdown_overlay_key,
+    };
+
+    let dd_scope = address_bar_dropdown_overlay_key(AB_OVERLAY_TEST_KEY);
+    let mut initial_desc = AddressBarDesc::new(
+        Rect::new(0.0, 0.0, 560.0, 32.0),
+        vec!["Workspace".to_owned(), "App".to_owned()],
+    )
+    .with_history_paths(vec![
+        "/Workspace/Alpha".to_owned(),
+        "/Workspace/Beta".to_owned(),
+        "/Workspace/Gamma".to_owned(),
+        "/Workspace/Delta".to_owned(),
+    ]);
+    initial_desc.completion_suggestions = vec![
+        "/Workspace/CompA".to_owned(),
+        "/Workspace/CompB".to_owned(),
+        "/Workspace/CompC".to_owned(),
+    ];
+
+    let mut initial_state = AddressBarState::new();
+    initial_state.editing = false;
+    initial_state.dropdown_open = false;
+
+    let mut rt = AppRuntime::new(
+        AddressBarOverlayFlipApp {
+            initial_desc,
+            initial_state,
+        },
+        Vec2::new(800.0, 480.0),
+    );
+    rt.set_motion_policy(MotionPolicy::normal());
+
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.has_active_layout_transitions());
+
+    // 1. 历史下拉首帧展开：0ms 静默建基线。
+    rt.state_mut().ab_state.dropdown_open = true;
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "history dropdown first open must snap baseline at 0ms"
+    );
+
+    // 2. 历史下拉单条删除（移除 Beta）：Gamma/Delta 上移并触发退场 Ghost。
+    rt.state_mut().desc.history_paths = vec![
+        "/Workspace/Alpha".to_owned(),
+        "/Workspace/Gamma".to_owned(),
+        "/Workspace/Delta".to_owned(),
+    ];
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.has_active_layout_transitions(),
+        "deleting a history item must trigger FLIP on the history dropdown overlay"
+    );
+    assert!(
+        rt.active_layout_transition_item_count(dd_scope) > 0,
+        "remaining history rows should animate smoothly upward"
+    );
+    assert!(
+        rt.active_layout_transition_ghost_count(dd_scope) > 0,
+        "deleted history row should produce a clip-safe exiting Ghost"
+    );
+
+    // 3. History -> Completion 模式切换（dataset_epoch 从 1 切至 2）：0ms 瞬切。
+    rt.state_mut().ab_state.editing = true;
+    rt.state_mut().ab_state.dropdown_open = true;
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "switching between History and Completion modes must snap at 0ms"
+    );
+
+    // 4. Completion 模式下实时过滤（移除 CompA，CompB/CompC 上移）：触发 FLIP。
+    rt.state_mut().desc.completion_suggestions =
+        vec!["/Workspace/CompB".to_owned(), "/Workspace/CompC".to_owned()];
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.has_active_layout_transitions(),
+        "live filtering completions must trigger FLIP"
+    );
+    assert!(
+        rt.active_layout_transition_item_count(dd_scope) > 0
+            || rt.active_layout_transition_ghost_count(dd_scope) > 0
+    );
+
+    // 5. 关闭下拉后立即清理作用域。
+    rt.state_mut().ab_state.dropdown_open = false;
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.has_active_layout_transitions());
+}
+
+const COMBO_OVERLAY_KEY: u64 = 0x2088_0101;
+const SELECT_OVERLAY_KEY: u64 = 0x2088_0102;
+const CASCADER_OVERLAY_KEY: u64 = 0x2088_0103;
+const SEARCHBOX_OVERLAY_KEY: u64 = 0x2088_0104;
+const AUTOCOMPLETE_OVERLAY_KEY: u64 = 0x2088_0105;
+
+struct DropdownFamilyState {
+    combo_items: Vec<unbound_widgets::ComboItem>,
+    select_query: String,
+    search_items: Vec<unbound_widgets::SearchItem>,
+    ac_suggestions: Vec<String>,
+}
+
+struct DropdownFamilyApp;
+
+impl Application for DropdownFamilyApp {
+    type State = DropdownFamilyState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        DropdownFamilyState {
+            combo_items: vec![
+                unbound_widgets::ComboItem::new("c1", "Alpha"),
+                unbound_widgets::ComboItem::new("c2", "Beta"),
+                unbound_widgets::ComboItem::new("c3", "Gamma"),
+                unbound_widgets::ComboItem::new("c4", "Delta"),
+                unbound_widgets::ComboItem::new("c5", "Epsilon"),
+            ],
+            select_query: String::new(),
+            search_items: vec![
+                unbound_widgets::SearchItem::new("s1", "Rust Compiler"),
+                unbound_widgets::SearchItem::new("s2", "Cargo Workspace"),
+                unbound_widgets::SearchItem::new("s3", "Rust Analyzer"),
+                unbound_widgets::SearchItem::new("s4", "Clippy Lint"),
+            ],
+            ac_suggestions: vec![
+                "apple".to_owned(),
+                "apricot".to_owned(),
+                "banana".to_owned(),
+                "blueberry".to_owned(),
+            ],
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+        use unbound_widgets::autocomplete::AutoCompleteDesc;
+        use unbound_widgets::cascader::{CascaderDesc, CascaderOption};
+        use unbound_widgets::combobox::ComboboxDesc;
+        use unbound_widgets::search_box::{SearchBoxDesc, SearchBoxMode};
+        use unbound_widgets::select::SelectDesc;
+
+        // 贴底布局（y = 216, viewport 高 260），强制触发向上翻转以验证真实几何与视口透传。
+        view.add_with_layout(
+            COMBO_OVERLAY_KEY,
+            RawNodeDesc::container()
+                .absolute()
+                .bounds(20.0, 216.0, 220.0, 32.0),
+            ComboboxDesc::new(Rect::ZERO, state.combo_items.clone()).max_visible(3),
+        );
+
+        view.add_with_layout(
+            SELECT_OVERLAY_KEY,
+            RawNodeDesc::container()
+                .absolute()
+                .bounds(260.0, 216.0, 220.0, 32.0),
+            SelectDesc::new(
+                Rect::ZERO,
+                vec![
+                    "Alpha".to_owned(),
+                    "Beta".to_owned(),
+                    "Gamma".to_owned(),
+                    "Delta".to_owned(),
+                ],
+            )
+            .with_searchable(true)
+            .with_search_query(state.select_query.clone()),
+        );
+
+        let cascader_opts = vec![
+            CascaderOption::branch(
+                "us",
+                "United States",
+                vec![
+                    CascaderOption::leaf("ca", "California"),
+                    CascaderOption::leaf("ny", "New York"),
+                ],
+            ),
+            CascaderOption::branch("jp", "Japan", vec![CascaderOption::leaf("tyo", "Tokyo")]),
+        ];
+        view.add_with_layout(
+            CASCADER_OVERLAY_KEY,
+            RawNodeDesc::container()
+                .absolute()
+                .bounds(500.0, 216.0, 220.0, 32.0),
+            CascaderDesc::new(Rect::ZERO, cascader_opts, Vec::new()).with_searchable(true),
+        );
+
+        view.add_with_layout(
+            SEARCHBOX_OVERLAY_KEY,
+            RawNodeDesc::container()
+                .absolute()
+                .bounds(20.0, 20.0, 220.0, 32.0),
+            SearchBoxDesc::new(Rect::ZERO)
+                .with_mode(SearchBoxMode::DropdownSuggest)
+                .with_items(state.search_items.clone()),
+        );
+
+        view.add_with_layout(
+            AUTOCOMPLETE_OVERLAY_KEY,
+            RawNodeDesc::container()
+                .absolute()
+                .bounds(260.0, 20.0, 220.0, 32.0),
+            AutoCompleteDesc::new(Rect::ZERO, "", state.ac_suggestions.len())
+                .with_suggestions(state.ac_suggestions.clone(), false),
+        );
+    }
+}
+
+#[test]
+fn dropdown_widgets_overlay_flip_real_geometry_flip_up_and_scroll() {
+    use unbound_widgets::autocomplete::{AutoCompleteState, autocomplete_overlay_key};
+    use unbound_widgets::cascader::{CascaderState, cascader_overlay_key};
+    use unbound_widgets::combobox::{ComboboxDesc, ComboboxState, combobox_overlay_key};
+    use unbound_widgets::search_box::{SearchBoxState, SearchItem, search_box_overlay_key};
+    use unbound_widgets::select::{SelectState, select_overlay_key};
+
+    let mut rt = AppRuntime::new(DropdownFamilyApp, Vec2::new(760.0, 260.0));
+    rt.set_motion_policy(MotionPolicy::normal());
+
+    // 1. 初始全部关闭：零 FLIP 活动。
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.has_active_layout_transitions());
+
+    // 2. 同时打开五个下拉浮层（含贴底翻转向上）：首帧 0ms 静默。
+    let combo_desc = ComboboxDesc::new(
+        Rect::new(20.0, 216.0, 220.0, 32.0),
+        rt.state().combo_items.clone(),
+    )
+    .max_visible(3);
+    {
+        let mut store = rt.context().state_store_mut();
+        let mut cb = ComboboxState::new(&combo_desc);
+        cb.open(&combo_desc);
+        store.insert_state(COMBO_OVERLAY_KEY, cb);
+
+        let mut sel = SelectState::new();
+        sel.open();
+        store.insert_state(SELECT_OVERLAY_KEY, sel);
+
+        let cas = CascaderState {
+            open: true,
+            ..Default::default()
+        };
+        store.insert_state(CASCADER_OVERLAY_KEY, cas);
+
+        let mut sb = SearchBoxState::new();
+        sb.open = true;
+        store.insert_state(SEARCHBOX_OVERLAY_KEY, sb);
+
+        let ac = AutoCompleteState {
+            open: true,
+            ..Default::default()
+        };
+        store.insert_state(AUTOCOMPLETE_OVERLAY_KEY, ac);
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "all five dropdown overlays must snap baseline at 0ms on first open"
+    );
+
+    // 2.5 纯滚动 Combobox 列表（贴底翻转向上 + 非零 scroll_offset_y）：滚动帧必须 0ms 抑制，绝不误触 FLIP。
+    {
+        let mut store = rt.context().state_store_mut();
+        if let Some(cb) = store.get_mut::<ComboboxState>(COMBO_OVERLAY_KEY) {
+            cb.set_scroll_offset_y(&combo_desc, 16.0);
+        }
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "pure scroll on flipped-up Combobox must suppress FLIP"
+    );
+    {
+        let mut store = rt.context().state_store_mut();
+        if let Some(cb) = store.get_mut::<ComboboxState>(COMBO_OVERLAY_KEY) {
+            cb.set_scroll_offset_y(&combo_desc, 0.0);
+        }
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.has_active_layout_transitions());
+
+    // 3. 五个控件同步执行实时过滤/重排：各自独立 overlay_key 均应准确触发 FLIP。
+    {
+        let mut store = rt.context().state_store_mut();
+        if let Some(cb) = store.get_mut::<ComboboxState>(COMBO_OVERLAY_KEY) {
+            cb.set_query(&combo_desc, "d");
+        }
+        if let Some(cas) = store.get_mut::<CascaderState>(CASCADER_OVERLAY_KEY) {
+            cas.set_search_query("Tokyo");
+        }
+        if let Some(ac) = store.get_mut::<AutoCompleteState>(AUTOCOMPLETE_OVERLAY_KEY) {
+            ac.query = "b".to_owned();
+        }
+    }
+    rt.state_mut().select_query = "a".to_owned();
+    rt.state_mut().search_items = vec![
+        SearchItem::new("s3", "Rust Analyzer"),
+        SearchItem::new("s1", "Rust Compiler"),
+    ];
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    for (name, scope) in [
+        ("Combobox", combobox_overlay_key(COMBO_OVERLAY_KEY)),
+        ("Select", select_overlay_key(SELECT_OVERLAY_KEY)),
+        ("Cascader", cascader_overlay_key(CASCADER_OVERLAY_KEY)),
+        ("SearchBox", search_box_overlay_key(SEARCHBOX_OVERLAY_KEY)),
+        (
+            "AutoComplete",
+            autocomplete_overlay_key(AUTOCOMPLETE_OVERLAY_KEY),
+        ),
+    ] {
+        let active = rt.active_layout_transition_item_count(scope)
+            + rt.active_layout_transition_ghost_count(scope);
+        assert!(
+            active > 0,
+            "{name} live filter/reorder must activate native overlay FLIP (scope={scope:#x})"
+        );
+    }
+
+    // 4. 全部关闭：所有浮层作用域立即清理。
+    {
+        let mut store = rt.context().state_store_mut();
+        if let Some(cb) = store.get_mut::<ComboboxState>(COMBO_OVERLAY_KEY) {
+            cb.close();
+        }
+        if let Some(sel) = store.get_mut::<SelectState>(SELECT_OVERLAY_KEY) {
+            sel.close();
+        }
+        if let Some(cas) = store.get_mut::<CascaderState>(CASCADER_OVERLAY_KEY) {
+            cas.open = false;
+        }
+        if let Some(sb) = store.get_mut::<SearchBoxState>(SEARCHBOX_OVERLAY_KEY) {
+            sb.open = false;
+        }
+        if let Some(ac) = store.get_mut::<AutoCompleteState>(AUTOCOMPLETE_OVERLAY_KEY) {
+            ac.open = false;
+        }
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.has_active_layout_transitions(),
+        "closing all dropdown overlays must immediately clear FLIP scopes"
+    );
+}

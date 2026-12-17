@@ -5,14 +5,14 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
-use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_text::GlyphQuad;
+use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_theme::Token;
 
 use crate::primitive::{curve_stroke, glyphs, outlined, surface};
 use crate::search_box::SearchBoxState;
-use crate::text_input::TextEditState;
 use crate::switch::CONTROL_LAYER;
+use crate::text_input::TextEditState;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 const MAX_LEVELS: usize = 3;
@@ -105,6 +105,12 @@ pub struct CascaderDesc {
     pub path: Vec<String>,
     /// 是否启用全局路径搜索模式（默认 `false`）。
     pub searchable: bool,
+    /// 全局路径搜索下拉单行高度（dp，默认 `32.0`）。
+    pub row_height: f32,
+    /// 全局路径搜索下拉纵向滚动偏移（dp）。
+    pub scroll_offset_y: f32,
+    /// 可选窗口视口矩形（供搜索路径下拉浮层自适应向上翻转与防越界钳制）。
+    pub viewport: Option<Rect>,
     /// 无障碍标签。
     pub label: String,
     /// 基础 z-index。
@@ -120,6 +126,9 @@ impl CascaderDesc {
             options,
             path,
             searchable: false,
+            row_height: 32.0,
+            scroll_offset_y: 0.0,
+            viewport: None,
             label: "Cascader".to_owned(),
             z: 600,
         }
@@ -129,6 +138,27 @@ impl CascaderDesc {
     #[must_use]
     pub const fn with_searchable(mut self, searchable: bool) -> Self {
         self.searchable = searchable;
+        self
+    }
+
+    /// 设置全局路径搜索下拉单行高度（dp）。
+    #[must_use]
+    pub const fn with_row_height(mut self, row_height: f32) -> Self {
+        self.row_height = row_height.max(1.0);
+        self
+    }
+
+    /// 设置全局路径搜索下拉纵向滚动偏移（dp）。
+    #[must_use]
+    pub const fn with_scroll_offset_y(mut self, offset: f32) -> Self {
+        self.scroll_offset_y = offset.max(0.0);
+        self
+    }
+
+    /// 设置窗口视口矩形（供搜索路径下拉浮层自适应向上翻转与防越界钳制）。
+    #[must_use]
+    pub const fn with_viewport(mut self, viewport: Rect) -> Self {
+        self.viewport = Some(viewport);
         self
     }
 
@@ -165,20 +195,163 @@ impl CascaderDesc {
         let mut matched: Vec<CascaderFlatPath> = all
             .into_iter()
             .filter_map(|mut item| {
-                matcher.match_text(&item.display_path, query).map(|outcome| {
-                    item.score = outcome.score;
-                    item.char_ranges = outcome
-                        .field_matches
-                        .first()
-                        .map(|fm| fm.char_ranges.clone())
-                        .unwrap_or_default();
-                    item
-                })
+                matcher
+                    .match_text(&item.display_path, query)
+                    .map(|outcome| {
+                        item.score = outcome.score;
+                        item.char_ranges = outcome
+                            .field_matches
+                            .first()
+                            .map(|fm| fm.char_ranges.clone())
+                            .unwrap_or_default();
+                        item
+                    })
             })
             .collect();
         matched.sort_by_key(|item| std::cmp::Reverse(item.score));
         matched
     }
+
+    /// 构建可搜索级联路径下拉的共享 [`crate::input_dropdown::InputDropdownDesc`]，
+    /// 供真实布局、渲染与 FLIP 快照共用单一事实源。
+    #[must_use]
+    pub fn searchable_dropdown_desc(
+        &self,
+        state: &CascaderState,
+        viewport: Rect,
+    ) -> crate::input_dropdown::InputDropdownDesc {
+        let query = state.search.query();
+        let hits = self.search_paths(query);
+        let active_path = if state.path.is_empty() {
+            &self.path
+        } else {
+            &state.path
+        };
+        let mut selected_pos = None;
+        let items: Vec<crate::input_dropdown::InputDropdownItem> = hits
+            .iter()
+            .enumerate()
+            .map(|(pos, flat)| {
+                if !active_path.is_empty() && flat.values == *active_path {
+                    selected_pos = Some(pos);
+                }
+                let stable_id = flat.values.join("/");
+                crate::input_dropdown::InputDropdownItem::new(stable_id, flat.display_path.clone())
+            })
+            .collect();
+        let mut dd = crate::input_dropdown::InputDropdownDesc::new(self.rect, viewport)
+            .with_items(items)
+            .with_show_leading_icons(false)
+            .with_row_height(self.row_height)
+            .with_selected_index(selected_pos);
+        if !query.trim().is_empty() {
+            dd = dd.with_highlight_query(query);
+        }
+        dd
+    }
+
+    /// 基于真实 `InputDropdown` 布局几何（含向上翻转与滚动偏移）生成级联搜索下拉 FLIP 快照。
+    #[must_use]
+    pub fn layout_transition_snapshot(
+        &self,
+        state: &CascaderState,
+        viewport: Rect,
+    ) -> crate::layout_transition::WidgetLayoutTransitionSnapshot {
+        let dd_desc = self.searchable_dropdown_desc(state, viewport);
+        let dd_state = crate::input_dropdown::InputDropdownState {
+            open: state.open && self.searchable && !dd_desc.items.is_empty(),
+            scroll_offset: self.scroll_offset_y.max(0.0),
+            ..crate::input_dropdown::InputDropdownState::new()
+        };
+        dd_desc.layout_transition_snapshot(&dd_state)
+    }
+
+    /// 生成供原生 Overlay-aware FLIP 通道消费的级联搜索下拉浮层快照。
+    #[must_use]
+    pub fn overlay_layout_transition_snapshot(
+        &self,
+        node: u64,
+        state: &CascaderState,
+        viewport: Rect,
+    ) -> Option<crate::layout_transition::OverlayLayoutTransitionSnapshot> {
+        if !self.searchable || !state.open {
+            return None;
+        }
+        let dd_desc = self.searchable_dropdown_desc(state, viewport);
+        if dd_desc.items.is_empty() {
+            return None;
+        }
+        let dd_state = crate::input_dropdown::InputDropdownState {
+            open: true,
+            scroll_offset: self.scroll_offset_y.max(0.0),
+            ..crate::input_dropdown::InputDropdownState::new()
+        };
+        let snap = dd_desc.layout_transition_snapshot(&dd_state);
+        Some(crate::input_dropdown::build_overlay_dropdown_snapshot(
+            cascader_overlay_key(node),
+            snap.viewport_rect,
+            snap.scroll_offset.y,
+            0,
+            false,
+            snap.items,
+        ))
+    }
+
+    /// 复用统一 [`crate::input_dropdown::emit_input_dropdown_with_shaper`] 发射级联搜索下拉浮层。
+    #[must_use]
+    pub fn render_searchable_dropdown_overlay(
+        &self,
+        node: u64,
+        state: &CascaderState,
+        viewport: Rect,
+        text_ctx: &mut crate::ergonomics::TextCtx<'_>,
+    ) -> WidgetOutput {
+        if !self.searchable || !state.open {
+            return WidgetOutput::default();
+        }
+        let dd_desc = self.searchable_dropdown_desc(state, viewport);
+        if dd_desc.items.is_empty() {
+            return WidgetOutput::default();
+        }
+        let mut dd_state = crate::input_dropdown::InputDropdownState {
+            open: true,
+            scroll_offset: self.scroll_offset_y.max(0.0),
+            ..crate::input_dropdown::InputDropdownState::new()
+        };
+        let mut out = crate::input_dropdown::emit_input_dropdown_with_shaper(
+            node,
+            &dd_desc,
+            &mut dd_state,
+            |text, pos, size| {
+                text_ctx.shape_line(
+                    text,
+                    Rect::new(
+                        pos.x,
+                        pos.y,
+                        dd_desc.anchor_rect.width().max(200.0),
+                        size + 6.0,
+                    ),
+                    size,
+                    400,
+                    crate::ergonomics::AlignX::Left,
+                    crate::ergonomics::AlignY::Top,
+                )
+            },
+        );
+        let key = cascader_overlay_key(node);
+        for overlay in &mut out.overlays {
+            if overlay.key == crate::input_dropdown::input_dropdown_overlay_key(node) {
+                overlay.key = key;
+            }
+        }
+        out
+    }
+}
+
+/// 级联搜索下拉浮层的确定性表面键。
+#[must_use]
+pub const fn cascader_overlay_key(node: u64) -> u64 {
+    node ^ 0x4341_5343_0001u64
 }
 
 fn flatten_option(
@@ -300,8 +473,8 @@ pub fn emit_cascader(
         &mut payloads,
     );
 
-    let focus_visual = (state.focus_visible)
-        .then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
+    let focus_visual =
+        (state.focus_visible).then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
 
     if !label_glyphs.is_empty() {
         glyphs(
@@ -385,5 +558,59 @@ mod tests {
         assert_eq!(state.path, vec!["asia", "jp"]);
         assert!(!state.open);
         assert!(state.search.query().is_empty());
+    }
+
+    #[test]
+    fn cascader_overlay_snapshot_uses_stable_value_path_keys_flip_up_and_scroll() {
+        let viewport = Rect::new(0.0, 0.0, 640.0, 220.0);
+        let options = vec![
+            CascaderOption::branch(
+                "asia",
+                "Asia",
+                vec![
+                    CascaderOption::leaf("jp", "Japan"),
+                    CascaderOption::leaf("cn", "China"),
+                    CascaderOption::leaf("kr", "Korea"),
+                ],
+            ),
+            CascaderOption::branch(
+                "eu",
+                "Europe",
+                vec![
+                    CascaderOption::leaf("de", "Germany"),
+                    CascaderOption::leaf("fr", "France"),
+                    CascaderOption::leaf("es", "Spain"),
+                    CascaderOption::leaf("it", "Italy"),
+                    CascaderOption::leaf("nl", "Netherlands"),
+                ],
+            ),
+        ];
+        let desc = CascaderDesc::new(Rect::new(20.0, 175.0, 240.0, 36.0), options, Vec::new())
+            .with_searchable(true)
+            .with_scroll_offset_y(32.0)
+            .with_viewport(viewport);
+
+        let mut state = CascaderState::default();
+        assert!(
+            desc.overlay_layout_transition_snapshot(0xCA01, &state, viewport)
+                .is_none()
+        );
+
+        state.open = true;
+        let ov = desc
+            .overlay_layout_transition_snapshot(0xCA01, &state, viewport)
+            .expect("open searchable cascader snapshot");
+        assert_eq!(ov.overlay_key, super::cascader_overlay_key(0xCA01));
+        assert!(ov.clip_rect.max().y <= desc.rect.origin.y + 1.0);
+        assert!((ov.snapshot.scroll_offset.y - 32.0).abs() < 1e-3);
+        let key_germany = ov.snapshot.items[3].key;
+
+        state.set_search_query("germany");
+        let desc_top = desc.clone().with_scroll_offset_y(0.0);
+        let ov_filtered = desc_top
+            .overlay_layout_transition_snapshot(0xCA01, &state, viewport)
+            .expect("filtered cascader snapshot");
+        assert_eq!(ov_filtered.snapshot.items.len(), 1);
+        assert_eq!(ov_filtered.snapshot.items[0].key, key_germany);
     }
 }
