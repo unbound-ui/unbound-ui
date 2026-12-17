@@ -4,8 +4,9 @@
 use accesskit::Role;
 use unbound_abi::{Align, Justify, RawNodeDesc};
 use unbound_app::{
-    DEFAULT_RESIZE_CORNER_SIZE_DP, DEFAULT_RESIZE_EDGE_THICKNESS_DP, ResizableSpec, ResizeEdges,
-    ResizeHandle, UiStateScope, compute_handle_rects,
+    AxisDesiredSize, DEFAULT_RESIZE_CORNER_SIZE_DP, DEFAULT_RESIZE_EDGE_THICKNESS_DP,
+    PopupMaxSizePolicy, ResizableSpec, ResizeEdges, ResizeHandle, ResolvedResizeBounds,
+    UiStateScope, compute_handle_rects,
 };
 use unbound_layout::LayoutEngine;
 use unbound_math::{Rect, Vec2};
@@ -130,7 +131,8 @@ let placed = tip.placed();"#,
     "showcase/overlays/anchored_flyout",
 )))
 .with_edges(ResizeEdges::AutoFromPlacement)
-.with_size_bounds(Vec2::new(172.0, 108.0), Vec2::new(360.0, 232.0));
+.with_min_size(Vec2::new(172.0, 108.0))
+.with_max_size_policy(PopupMaxSizePolicy::Fixed(Vec2::new(360.0, 232.0)));
 let modal_spec = ResizableSpec::new(UiStateScope::session("showcase/overlays/standard_modal"))
     .with_edges(ResizeEdges::AutoFromPlacement);"#,
         "Interactive anchored resizable Flyout (TopEnd 3-way) and centered symmetric StandardModal (8-way) with live desired/effective size, UiStateScope selector, and double-click reset feedback.",
@@ -1456,7 +1458,8 @@ pub const fn resizable_scope_label(scope_idx: usize) -> &'static str {
 pub fn resizable_flyout_spec(scope_idx: usize) -> ResizableSpec {
     ResizableSpec::new(resizable_demo_scope(scope_idx, RESIZABLE_FLYOUT_STATE_KEY))
         .with_edges(ResizeEdges::AutoFromPlacement)
-        .with_size_bounds(Vec2::new(172.0, 108.0), Vec2::new(360.0, 232.0))
+        .with_min_size(Vec2::new(172.0, 108.0))
+        .with_max_size_policy(PopupMaxSizePolicy::Fixed(Vec2::new(360.0, 232.0)))
         .with_double_click_reset(true)
 }
 
@@ -1465,7 +1468,8 @@ pub fn resizable_flyout_spec(scope_idx: usize) -> ResizableSpec {
 pub fn resizable_modal_spec(scope_idx: usize) -> ResizableSpec {
     ResizableSpec::new(resizable_demo_scope(scope_idx, RESIZABLE_MODAL_STATE_KEY))
         .with_edges(ResizeEdges::AutoFromPlacement)
-        .with_size_bounds(Vec2::new(176.0, 112.0), Vec2::new(380.0, 236.0))
+        .with_min_size(Vec2::new(176.0, 112.0))
+        .with_max_size_policy(PopupMaxSizePolicy::Fixed(Vec2::new(380.0, 236.0)))
         .with_double_click_reset(true)
 }
 
@@ -1607,14 +1611,16 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
     let modal_dragging = rp.session.is_dragging_popup(RESIZABLE_MODAL_KEY);
     let active_handle = rp.session.active().map(|drag| drag.handle);
 
-    let flyout_desired = rp
+    let flyout_desired_axes = rp
         .session
         .resolve_desired_size(RESIZABLE_FLYOUT_KEY, &flyout_spec, &rp.store)
-        .unwrap_or(RESIZABLE_FLYOUT_DEFAULT_SIZE);
-    let modal_desired = rp
+        .unwrap_or(AxisDesiredSize::NONE);
+    let flyout_desired = flyout_desired_axes.resolve_with_fallback(RESIZABLE_FLYOUT_DEFAULT_SIZE);
+    let modal_desired_axes = rp
         .session
         .resolve_desired_size(RESIZABLE_MODAL_KEY, &modal_spec, &rp.store)
-        .unwrap_or(RESIZABLE_MODAL_DEFAULT_SIZE);
+        .unwrap_or(AxisDesiredSize::NONE);
+    let modal_desired = modal_desired_axes.resolve_with_fallback(RESIZABLE_MODAL_DEFAULT_SIZE);
 
     // 顶部状态与快捷控制栏。
     let bar = Rect::new(
@@ -1781,9 +1787,13 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
             (modal_stage.width() - 24.0).max(120.0),
             (modal_stage.height() - 42.0).max(90.0),
         );
-        let modal_eff = modal_spec
-            .resolve_effective_size(modal_desired, safe_box, 4.0)
-            .unwrap_or(RESIZABLE_MODAL_DEFAULT_SIZE);
+        let modal_bounds = ResolvedResizeBounds::from_viewport(
+            &modal_spec,
+            RESIZABLE_MODAL_DEFAULT_SIZE,
+            safe_box,
+            4.0,
+        );
+        let modal_eff = modal_bounds.resolve_effective_size(modal_desired_axes);
         let center_y = modal_stage.origin.y + 26.0 + (modal_stage.height() - 32.0) * 0.5;
         let modal_rect = Rect::new(
             modal_stage.center().x - modal_eff.x * 0.5,
@@ -1969,9 +1979,13 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
 
         let avail_w = (anchor_btn.max().x - flyout_stage.origin.x - 16.0).max(120.0);
         let avail_h = (anchor_btn.origin.y - flyout_stage.origin.y - 34.0).max(88.0);
-        let flyout_eff = flyout_spec
-            .resolve_effective_size(flyout_desired, Vec2::new(avail_w, avail_h), 0.0)
-            .unwrap_or(RESIZABLE_FLYOUT_DEFAULT_SIZE);
+        let flyout_bounds = ResolvedResizeBounds::from_viewport(
+            &flyout_spec,
+            RESIZABLE_FLYOUT_DEFAULT_SIZE,
+            Vec2::new(avail_w, avail_h),
+            0.0,
+        );
+        let flyout_eff = flyout_bounds.resolve_effective_size(flyout_desired_axes);
 
         // 右下角对齐锚点上方：向左与向上扩展，右下角贴齐 anchor_btn 右缘与上缘。
         let flyout_rect = Rect::new(

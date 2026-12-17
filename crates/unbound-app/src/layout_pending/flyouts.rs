@@ -3,18 +3,22 @@
 //! 在 `layout_pending` 首趟 Taffy 求解结束之后、图元发射循环开始之前运行：
 //! 1. 先实时解析本帧声明式 [`crate::flyout::FrameExclusionZoneDecl`]（绑定 `NodeKey` 的条目直接读取
 //!    Taffy 刚算出的 `world_rect`，零帧滞后），无条件刷新 `AvoidanceSession` 帧级排除区；
-//! 2. 对配置了 `avoidance` 的自由定位 `Flyout` 使用尊重节点 `safe_margin` 的安全视口（不对贴边
+//! 2. 基于首趟自然测量尺寸、内部滚动区未裁切内容尺寸与扣除跨层 `ExclusionZone` 的 `effective_safe`，
+//!    统一求解当帧唯一 [`crate::resizable_popup::ResolvedResizeBounds`]；对仅锁定单轴的 `Flyout`
+//!    以显式 `effective_safe` 可用空间执行局部子树重排，保持未锁轴自适应跟随折行变化；
+//! 3. 对配置了 `avoidance` 的自由定位 `Flyout` 使用尊重节点 `safe_margin` 的安全视口（不对贴边
 //!    `ExclusionZone` 双重扣减）调用 `AvoidanceSession::solve`，传入真实 `dt_sec` 与
 //!    `motion_policy.reduced_motion`，并在 `out.animating == true` 时调度重绘唤醒；
-//! 3. 对判定为 `AutoSuspended` 的浮层归零其边界并返回整棵子树 `NodeId`，在图元发射阶段彻底跳过
+//! 4. 对判定为 `AutoSuspended` 的浮层归零其边界并返回整棵子树 `NodeId`，在图元发射阶段彻底跳过
 //!    图元、命中区、滚动区与焦点注册；
-//! 4. 对存活的 `Anchored` / `Floating` 浮层执行无压缩平移或单次局部子树重排，并完成非重叠同级
-//!    `split_z` 合批与材质降级。
+//! 5. 对存活的 `Anchored` / `Floating` 浮层执行无压缩平移或单次局部子树重排，完成非重叠同级
+//!    `split_z` 合批与材质降级，并基于最终矩形发射 8 向缩放热区与唯一边界记录。
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_abi::Dim;
+use unbound_layout::LayoutEngine;
 use unbound_math::{Rect, Vec2};
-use unbound_text::TextStyle;
+use unbound_text::TextEngine;
 use unbound_theme::SurfaceOverride;
 use unbound_widgets::Placement;
 use unbound_widgets::avoidance::{
@@ -24,14 +28,26 @@ use unbound_widgets::overlay::{OverlayKind, POPUP_GAP, place_adaptive_popup};
 use unbound_world::{NodeId, UiWorld};
 
 use crate::flyout::{
-    ActiveResizableFlyout, DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutBatchInput, FlyoutPlacement,
-    FrameExclusionZoneDecl, PendingFlyoutPlacement, assign_non_overlapping_flyout_tiers,
-    resolve_flyout_surface_override,
+    ActiveResizableFlyout, DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutBatchInput, FlyoutExtent,
+    FlyoutPlacement, FlyoutSizing, FrameExclusionZoneDecl, PendingFlyoutPlacement,
+    assign_non_overlapping_flyout_tiers, resolve_flyout_surface_override,
 };
+use crate::persistence::AxisDesiredSize;
 use crate::resizable_popup::{
-    DEFAULT_RESIZE_CORNER_SIZE_DP, DEFAULT_RESIZE_EDGE_THICKNESS_DP, compute_handle_rects,
+    DEFAULT_RESIZE_CORNER_SIZE_DP, DEFAULT_RESIZE_EDGE_THICKNESS_DP, ResolvedResizeBounds,
+    compute_handle_rects,
 };
-use crate::{AppRuntime, Application, DirtyFlags, WidgetSpec, scale_text_style};
+use crate::{AppRuntime, Application, DirtyFlags, PendingWidget, WidgetSpec};
+
+/// 单个存活 `Flyout` 在首趟测量与单轴预重排后的中间状态。
+struct PreparedFlyout {
+    effective_safe: Rect,
+    content_fit: Vec2,
+    target_size: Vec2,
+    current_node_size: Vec2,
+    bounds: Option<ResolvedResizeBounds>,
+    has_user_desired: bool,
+}
 
 impl<A: Application> AppRuntime<A> {
     /// 在 Taffy 首趟布局求解后实时解析本帧声明式排除区，并无条件刷新 `AvoidanceSession` 帧级存储。
@@ -101,40 +117,158 @@ impl<A: Application> AppRuntime<A> {
             return FxHashSet::default();
         }
 
-        // 若存在配置了 `avoidance` 的自由定位 Flyout，先统一经由视口级 `AvoidanceSession` 求解。
+        // 第一阶段：基于首趟自然测量尺寸计算 `content_fit`、`effective_safe` 与初始 `ResolvedResizeBounds`；
+        // 对仅锁定单轴的可缩放 Flyout 执行带显式 `effective_safe` 可用空间的局部子树重排，
+        // 使未锁轴随文本折行与内容变化自动伸缩。
+        let mut prepared: Vec<PreparedFlyout> = Vec::with_capacity(surviving.len());
+        for p in &surviving {
+            let measured_rect = self
+                .world
+                .get(p.overlay_node)
+                .map_or(Rect::ZERO, |n| n.world_rect);
+            let measured_size = Vec2::new(
+                measured_rect.width().max(1.0),
+                measured_rect.height().max(1.0),
+            );
+            let margin = sanitize_margin(p.safe_margin);
+            let excl_safe = self
+                .avoidance_session
+                .compute_safe_viewport(viewport_rect, margin);
+            // 与基础 `margin` 内缩视口取交集，确保已由排除区扣减的边界不再被二次扣减 `safe_margin`。
+            let effective_safe = merge_safe_viewport_with_margin(viewport_rect, excl_safe, margin);
+            let content_fit =
+                measure_flyout_content_fit(&self.world, &self.pending, p, measured_size);
+            let default_rendered_size = self.estimate_default_rendered_size(
+                p,
+                measured_rect,
+                measured_size,
+                effective_safe,
+            );
+
+            let mut target_size = measured_size;
+            let mut current_node_size = measured_size;
+            let mut bounds = None;
+            let mut has_user_desired = false;
+
+            if let Some(ref spec) = p.resizable {
+                let mut resolved =
+                    spec.resolve_bounds(content_fit, default_rendered_size, effective_safe.size);
+                if let Some(active) = self.popup_resize_session.active()
+                    && active.popup_key == p.overlay_key
+                {
+                    resolved.min = resolved
+                        .min
+                        .min(active.bounds.min)
+                        .min(active.start_size)
+                        .min(resolved.max);
+                }
+                let clamped_desired = self
+                    .resolve_popup_desired_size(p.overlay_key, spec)
+                    .and_then(|d| resolved.clamp_axis_desired(d).validated());
+
+                if let Some(desired_axes) = clamped_desired {
+                    has_user_desired = true;
+                    match (desired_axes.width, desired_axes.height) {
+                        (Some(eff_w), Some(eff_h)) => {
+                            target_size = Vec2::new(eff_w, eff_h);
+                        }
+                        (Some(_), None) | (None, Some(_)) => {
+                            let needs_single_axis_relayout =
+                                match (desired_axes.width, desired_axes.height) {
+                                    (Some(eff_w), None) => {
+                                        (eff_w - measured_size.x).abs() > 0.5
+                                            || measured_size.y > effective_safe.height() + 0.5
+                                    }
+                                    (None, Some(eff_h)) => {
+                                        (eff_h - measured_size.y).abs() > 0.5
+                                            || measured_size.x > effective_safe.width() + 0.5
+                                    }
+                                    _ => false,
+                                };
+                            if needs_single_axis_relayout {
+                                apply_single_axis_relayout_desc(
+                                    &mut self.world,
+                                    p.overlay_node,
+                                    p.sizing,
+                                    desired_axes,
+                                    effective_safe.size,
+                                );
+                                solve_popup_subtree(
+                                    &mut self.layout,
+                                    &mut self.world,
+                                    &mut self.text_engine,
+                                    &self.pending,
+                                    p.pending_range,
+                                    p.overlay_node,
+                                    self.ctx.viewport,
+                                    effective_safe.size,
+                                    font_scale,
+                                );
+                                self.flyout_subtree_relayout_count =
+                                    self.flyout_subtree_relayout_count.saturating_add(1);
+                                let relaid_size =
+                                    self.world.get(p.overlay_node).map_or(measured_size, |n| {
+                                        Vec2::new(
+                                            n.world_rect.width().max(1.0),
+                                            n.world_rect.height().max(1.0),
+                                        )
+                                    });
+                                target_size = relaid_size;
+                                current_node_size = relaid_size;
+                            } else {
+                                target_size = Vec2::new(
+                                    desired_axes.width.unwrap_or(measured_size.x),
+                                    desired_axes.height.unwrap_or(measured_size.y),
+                                );
+                            }
+                        }
+                        (None, None) => {}
+                    }
+                }
+                bounds = Some(resolved);
+            }
+
+            prepared.push(PreparedFlyout {
+                effective_safe,
+                content_fit,
+                target_size,
+                current_node_size,
+                bounds,
+                has_user_desired,
+            });
+        }
+
+        // 第二阶段：若存在配置了 `avoidance` 的自由定位 Flyout，统一经由视口级 `AvoidanceSession` 求解。
         let mut avoidance_rects: FxHashMap<u64, Rect> = FxHashMap::default();
         let mut suspended_keys: FxHashSet<u64> = FxHashSet::default();
         let mut avoidance_items: Vec<AvoidanceItem> = Vec::new();
         let mut effective_safe_margin: Option<f32> = None;
 
-        for p in &surviving {
+        for (p, prep) in surviving.iter().zip(prepared.iter()) {
             if let (Some(avoid_cfg), FlyoutPlacement::Floating { origin }) =
                 (&p.avoidance, p.placement)
             {
-                if let Some(node) = self.world.get(p.overlay_node) {
-                    let margin = if p.safe_margin.is_finite() && p.safe_margin >= 0.0 {
-                        p.safe_margin
-                    } else {
-                        DEFAULT_FLYOUT_SAFE_MARGIN
-                    };
-                    effective_safe_margin =
-                        Some(effective_safe_margin.map_or(margin, |cur| cur.max(margin)));
-                    let measured_size = node.world_rect.size;
-                    let safe_for_sizing = inset_viewport(viewport_rect, margin);
-                    let desired = Rect::new(
-                        origin.x,
-                        origin.y,
-                        measured_size.x.max(1.0),
-                        measured_size.y.max(1.0),
-                    );
-                    let min_sz = p.resolved_min_size(safe_for_sizing.size);
-                    let mut item =
-                        avoid_cfg.to_avoidance_item(p.overlay_key, desired, Some(min_sz));
-                    if self.is_popup_resizing_node(p.overlay_key) {
-                        item.role = AvoidanceRole::Dragging;
-                    }
-                    avoidance_items.push(item);
+                let margin = sanitize_margin(p.safe_margin);
+                effective_safe_margin =
+                    Some(effective_safe_margin.map_or(margin, |cur| cur.max(margin)));
+                let desired = Rect::new(
+                    origin.x,
+                    origin.y,
+                    prep.target_size.x.max(1.0),
+                    prep.target_size.y.max(1.0),
+                );
+                let min_sz = if !prep.has_user_desired && p.resizable.is_some() {
+                    let sizing_min = p.sizing.min_size(prep.effective_safe.size);
+                    let spec_min = p.resolved_min_size(prep.effective_safe.size);
+                    Vec2::new(sizing_min.x.min(spec_min.x), sizing_min.y.min(spec_min.y))
+                } else {
+                    p.resolved_min_size(prep.effective_safe.size)
+                };
+                let mut item = avoid_cfg.to_avoidance_item(p.overlay_key, desired, Some(min_sz));
+                if self.is_popup_resizing_node(p.overlay_key) {
+                    item.role = AvoidanceRole::Dragging;
                 }
+                avoidance_items.push(item);
             }
         }
 
@@ -175,12 +309,17 @@ impl<A: Application> AppRuntime<A> {
             self.has_active_avoidance_animations = false;
         }
 
+        // 第三阶段：最终落位、按需局部子树重排、回写唯一 `ResolvedResizeBounds` 与合批准备。
         let mut suspended_nodes: FxHashSet<NodeId> = FxHashSet::default();
-        let mut active_surviving: Vec<(&PendingFlyoutPlacement, Rect, Option<Placement>)> =
-            Vec::with_capacity(surviving.len());
+        let mut active_surviving: Vec<(
+            &PendingFlyoutPlacement,
+            Rect,
+            Option<Placement>,
+            Option<ResolvedResizeBounds>,
+        )> = Vec::with_capacity(surviving.len());
         let mut batch_inputs: Vec<FlyoutBatchInput> = Vec::with_capacity(surviving.len());
 
-        for p in &surviving {
+        for (p, prep) in surviving.iter().zip(prepared.iter()) {
             if suspended_keys.contains(&p.overlay_key) {
                 // `AutoSuspended` 真隐藏：归零子树边界与浮层命中区，登记整棵子树以跳过全部发射。
                 zero_and_collect_subtree(&mut self.world, p.overlay_node, &mut suspended_nodes);
@@ -192,24 +331,10 @@ impl<A: Application> AppRuntime<A> {
                     .push((p.overlay_key, scope_id));
             }
 
-            let Some(measured_rect) = self.world.get(p.overlay_node).map(|n| n.world_rect) else {
+            let Some(current_rect) = self.world.get(p.overlay_node).map(|n| n.world_rect) else {
                 continue;
             };
-            let measured_size = Vec2::new(
-                measured_rect.width().max(1.0),
-                measured_rect.height().max(1.0),
-            );
-            let margin = if p.safe_margin.is_finite() && p.safe_margin >= 0.0 {
-                p.safe_margin
-            } else {
-                DEFAULT_FLYOUT_SAFE_MARGIN
-            };
-            let excl_safe = self
-                .avoidance_session
-                .compute_safe_viewport(viewport_rect, margin);
-            // 与基础 `margin` 内缩视口取交集，确保已由排除区扣减的边界不再被二次扣减 `safe_margin`。
-            let effective_safe = merge_safe_viewport_with_margin(viewport_rect, excl_safe, margin);
-            let min_size = p.resolved_min_size(effective_safe.size);
+            let min_size = p.resolved_min_size(prep.effective_safe.size);
 
             let (placed_rect, chosen_anchored_placement) = match p.placement {
                 FlyoutPlacement::Anchored {
@@ -221,9 +346,9 @@ impl<A: Application> AppRuntime<A> {
                         let effective_anchor = adjust_anchor_for_gap(anchor_rect, placement, gap);
                         let placed = place_adaptive_popup(
                             effective_anchor,
-                            measured_size,
+                            prep.target_size,
                             min_size,
-                            effective_safe,
+                            prep.effective_safe,
                             placement,
                             0.0,
                         );
@@ -232,12 +357,12 @@ impl<A: Application> AppRuntime<A> {
                         (
                             clamp_floating_to_safe(
                                 Rect::new(
-                                    measured_rect.origin.x,
-                                    measured_rect.origin.y,
-                                    measured_size.x,
-                                    measured_size.y,
+                                    current_rect.origin.x,
+                                    current_rect.origin.y,
+                                    prep.target_size.x,
+                                    prep.target_size.y,
                                 ),
-                                effective_safe,
+                                prep.effective_safe,
                             ),
                             Some(placement),
                         )
@@ -248,62 +373,44 @@ impl<A: Application> AppRuntime<A> {
                         solved_rect
                     } else {
                         clamp_floating_to_safe(
-                            Rect::new(origin.x, origin.y, measured_size.x, measured_size.y),
-                            effective_safe,
+                            Rect::new(origin.x, origin.y, prep.target_size.x, prep.target_size.y),
+                            prep.effective_safe,
                         )
                     };
                     (rect, None)
                 }
             };
 
-            let needs_shrink = (placed_rect.width() + 0.5 < measured_size.x)
-                || (placed_rect.height() + 0.5 < measured_size.y);
+            let needs_relayout = (placed_rect.width() - prep.current_node_size.x).abs() > 0.5
+                || (placed_rect.height() - prep.current_node_size.y).abs() > 0.5;
 
-            if !needs_shrink {
-                // 快路径：无尺寸压缩，仅原地平移子树，零二次 Taffy 求解。
-                let delta = placed_rect.origin - measured_rect.origin;
+            if !needs_relayout {
+                // 快路径：目标尺寸与当前子树一致，仅原地平移子树，零二次 Taffy 求解。
+                let delta = placed_rect.origin - current_rect.origin;
                 translate_subtree(&mut self.world, p.overlay_node, delta);
             } else {
-                // 压缩路径：将根节点约束为压缩后尺寸并调用一次局部子树重排，不重排主界面。
+                // 重排路径：将根节点约束为最终目标尺寸并调用一次局部子树重排，不重排主界面。
                 if let Some(mut desc) = self.world.get(p.overlay_node).map(|n| n.desc) {
-                    desc.width = Dim::px(placed_rect.width().max(1.0));
-                    desc.height = Dim::px(placed_rect.height().max(1.0));
+                    let final_w = placed_rect.width().max(1.0);
+                    let final_h = placed_rect.height().max(1.0);
+                    desc.width = Dim::px(final_w);
+                    desc.height = Dim::px(final_h);
                     desc.min_width = Dim::px(0.0);
                     desc.min_height = Dim::px(0.0);
-                    desc.max_width = Dim::px(placed_rect.width().max(1.0));
-                    desc.max_height = Dim::px(placed_rect.height().max(1.0));
+                    desc.max_width = Dim::px(final_w);
+                    desc.max_height = Dim::px(final_h);
                     self.world.set_desc(p.overlay_node, desc);
                 }
-                let text_map: FxHashMap<NodeId, (&str, &TextStyle)> = self
-                    .pending
-                    .iter()
-                    .filter_map(|entry| match &entry.spec {
-                        WidgetSpec::Text { text, style, .. } => {
-                            Some((entry.node, (text.as_str(), style)))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                let viewport = self.ctx.viewport;
-                let world = &mut self.world;
-                let text_engine = &mut self.text_engine;
-                let _ = self.layout.solve_subtree_with_measurer(
-                    world,
+                solve_popup_subtree(
+                    &mut self.layout,
+                    &mut self.world,
+                    &mut self.text_engine,
+                    &self.pending,
+                    p.pending_range,
                     p.overlay_node,
-                    viewport,
-                    |id, known_width, available| {
-                        let Some((text, style)) = text_map.get(&id).copied() else {
-                            return Vec2::ZERO;
-                        };
-                        let space = match available.width {
-                            unbound_layout::AvailableSpace::Definite(width) => Some(width),
-                            _ => None,
-                        };
-                        let width = known_width.or(space).unwrap_or(viewport.x).max(1.0);
-                        let scaled = scale_text_style(style, font_scale);
-                        let wrapped = text_engine.wrap(text, &scaled, width);
-                        Vec2::new(wrapped.width, wrapped.height)
-                    },
+                    self.ctx.viewport,
+                    prep.effective_safe.size,
+                    font_scale,
                 );
                 if let Some(new_origin) =
                     self.world.get(p.overlay_node).map(|n| n.world_rect.origin)
@@ -322,7 +429,38 @@ impl<A: Application> AppRuntime<A> {
                 .map_or(placed_rect, |n| n.world_rect);
             let _ = self.overlays.set_entry_bounds(p.overlay_key, final_rect);
 
-            active_surviving.push((p, final_rect, chosen_anchored_placement));
+            // 细化当帧唯一真值 `ResolvedResizeBounds`：
+            // 当处于默认态（无用户期望尺寸）时，以经过避让后的真实 `final_rect.size` 作为默认渲染尺寸，
+            // 确保 `effective_min` 向下兼容默认避让压缩尺寸，彻底消除起手拖拽跳变。
+            let final_bounds = p.resizable.as_ref().map(|spec| {
+                let b = if !prep.has_user_desired {
+                    spec.resolve_bounds(prep.content_fit, final_rect.size, prep.effective_safe.size)
+                } else {
+                    prep.bounds.unwrap_or_else(|| {
+                        spec.resolve_bounds(
+                            prep.content_fit,
+                            final_rect.size,
+                            prep.effective_safe.size,
+                        )
+                    })
+                };
+                if let Some(active) = self.popup_resize_session.active()
+                    && active.popup_key == p.overlay_key
+                {
+                    let safe_bounds = ResolvedResizeBounds {
+                        min: b.min.min(active.start_size).min(b.max),
+                        max: b.max,
+                        default_size: b.default_size,
+                    };
+                    self.popup_resize_session
+                        .update_bounds(p.overlay_key, safe_bounds);
+                    safe_bounds
+                } else {
+                    b
+                }
+            });
+
+            active_surviving.push((p, final_rect, chosen_anchored_placement, final_bounds));
             batch_inputs.push(FlyoutBatchInput {
                 key: p.overlay_key,
                 bounds: final_rect,
@@ -338,7 +476,7 @@ impl<A: Application> AppRuntime<A> {
         let mut popup_slide_map: FxHashMap<u64, (Rect, unbound_anim::SlideEdge)> =
             FxHashMap::default();
         let mut topmost_tier: u16 = 0;
-        for ((p, final_rect, chosen_anchored_placement), assign) in
+        for ((p, final_rect, chosen_anchored_placement, final_bounds), assign) in
             active_surviving.iter().zip(assignments.iter())
         {
             let rendered_in_native_popup =
@@ -377,7 +515,7 @@ impl<A: Application> AppRuntime<A> {
 
             // 挂载可拖拽调尺寸边/角热区，并将 hit_owners 归属到浮层根节点保证 Light-Dismiss 子树保护。
             if p.kind != OverlayKind::Tooltip
-                && let Some(ref spec) = p.resizable
+                && let (Some(spec), Some(bounds)) = (&p.resizable, *final_bounds)
             {
                 let handle_mask = match chosen_anchored_placement {
                     Some(placement) => spec.edges.resolve_mask_for_anchored(*placement),
@@ -409,6 +547,7 @@ impl<A: Application> AppRuntime<A> {
                         spec: spec.clone(),
                         rect: *final_rect,
                         handle_mask,
+                        bounds,
                     });
                 }
             }
@@ -458,6 +597,56 @@ impl<A: Application> AppRuntime<A> {
         suspended_nodes
     }
 
+    /// 估算 `Flyout` 在未手动缩放时的默认落位渲染尺寸（用于构建 `ResolvedResizeBounds::min`）。
+    fn estimate_default_rendered_size(
+        &self,
+        p: &PendingFlyoutPlacement,
+        measured_rect: Rect,
+        measured_size: Vec2,
+        effective_safe: Rect,
+    ) -> Vec2 {
+        let min_size = p.resolved_min_size(effective_safe.size);
+        match p.placement {
+            FlyoutPlacement::Anchored {
+                anchor_key,
+                placement,
+                gap,
+            } => {
+                if let Some(anchor_rect) = self.resolve_live_anchor_rect(anchor_key) {
+                    let effective_anchor = adjust_anchor_for_gap(anchor_rect, placement, gap);
+                    place_adaptive_popup(
+                        effective_anchor,
+                        measured_size,
+                        min_size,
+                        effective_safe,
+                        placement,
+                        0.0,
+                    )
+                    .rect
+                    .size
+                } else {
+                    clamp_floating_to_safe(
+                        Rect::new(
+                            measured_rect.origin.x,
+                            measured_rect.origin.y,
+                            measured_size.x,
+                            measured_size.y,
+                        ),
+                        effective_safe,
+                    )
+                    .size
+                }
+            }
+            FlyoutPlacement::Floating { origin } => {
+                clamp_floating_to_safe(
+                    Rect::new(origin.x, origin.y, measured_size.x, measured_size.y),
+                    effective_safe,
+                )
+                .size
+            }
+        }
+    }
+
     /// 优先从本帧最新布局树读取锚点矩形，消除上一帧缓存导致的 1 帧滞后。
     pub(super) fn resolve_live_anchor_rect(&self, anchor_key: u64) -> Option<Rect> {
         if let Some(&anchor_node) = self.node_keys.get(&anchor_key) {
@@ -479,6 +668,196 @@ impl<A: Application> AppRuntime<A> {
             .map(|(rect, _)| *rect)
             .filter(|rect| !rect.is_empty())
     }
+}
+
+/// 清洗浮层安全边距，非有限或负值回退默认安全边距。
+#[inline]
+fn sanitize_margin(raw: f32) -> f32 {
+    if raw.is_finite() && raw >= 0.0 {
+        raw
+    } else {
+        DEFAULT_FLYOUT_SAFE_MARGIN
+    }
+}
+
+/// 结合首趟自然测量尺寸与内部 `ScrollableArea` / 虚拟滚动未裁切内容尺寸，计算真实 `content_fit`。
+///
+/// 对存在固定默认宽度或折行文本的浮层，水平基准取 `default_measured_size.x.max(unclipped_scroll_w)`，
+/// 垂直基准取 `default_measured_size.y.max(unclipped_scroll_h)`，既防止无折行长段撑爆整屏，
+/// 又保证长列表可识别完整未裁切高度并平滑贴合安全区上限。
+fn measure_flyout_content_fit(
+    world: &UiWorld,
+    pending: &[PendingWidget],
+    p: &PendingFlyoutPlacement,
+    measured_size: Vec2,
+) -> Vec2 {
+    measure_subtree_content_fit(
+        world,
+        pending,
+        p.pending_range,
+        measured_size,
+        p.virtual_content_height.map(|vh| (vh, p.virtual_body_node)),
+    )
+}
+
+/// 结合首趟自然测量尺寸与子树内部 `ScrollScopeBegin` / 虚拟滚动未裁切内容尺寸，计算真实 `content_fit`。
+pub(super) fn measure_subtree_content_fit(
+    world: &UiWorld,
+    pending: &[PendingWidget],
+    pending_range: (usize, usize),
+    measured_size: Vec2,
+    virtual_content: Option<(f32, Option<NodeId>)>,
+) -> Vec2 {
+    let mut fit_w = measured_size.x.max(1.0);
+    let mut fit_h = measured_size.y.max(1.0);
+
+    let (start, end) = pending_range;
+    if start < end && end <= pending.len() {
+        for entry in &pending[start..end] {
+            if let WidgetSpec::ScrollScopeBegin(spec) = &entry.spec {
+                let scroll_size = world
+                    .get(entry.node)
+                    .map(|n| n.world_rect.size)
+                    .unwrap_or(Vec2::ZERO);
+                let content_size = world
+                    .get(spec.content_node)
+                    .map(|n| n.world_rect.size)
+                    .unwrap_or(Vec2::ZERO);
+                if scroll_size.x.is_finite()
+                    && scroll_size.y.is_finite()
+                    && content_size.x.is_finite()
+                    && content_size.y.is_finite()
+                {
+                    let chrome_w = (measured_size.x - scroll_size.x).max(0.0);
+                    let chrome_h = (measured_size.y - scroll_size.y).max(0.0);
+                    if content_size.x > 0.0 {
+                        fit_w = fit_w.max(chrome_w + content_size.x);
+                    }
+                    if content_size.y > 0.0 {
+                        fit_h = fit_h.max(chrome_h + content_size.y);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((vh, body_node)) = virtual_content
+        && vh.is_finite()
+        && vh > 0.0
+    {
+        let chrome_h = body_node.and_then(|id| world.get(id)).map_or(0.0, |node| {
+            let body_h = node.world_rect.size.y;
+            if !body_h.is_finite() {
+                return 0.0;
+            }
+            let pad_v = (node.desc.padding.top + node.desc.padding.bottom).max(0.0);
+            (measured_size.y - body_h).max(0.0) + pad_v
+        });
+        fit_h = fit_h.max(chrome_h + vh);
+    }
+
+    Vec2::new(fit_w.max(1.0), fit_h.max(1.0))
+}
+
+/// 为仅锁定单轴的 `Flyout` 覆写根节点布局样式：锁定轴写为 `Dim::px`，未锁轴保留默认自适应并以 `effective_safe` 封顶。
+fn apply_single_axis_relayout_desc(
+    world: &mut UiWorld,
+    overlay_node: NodeId,
+    sizing: FlyoutSizing,
+    clamped_desired: AxisDesiredSize,
+    effective_safe_size: Vec2,
+) {
+    let Some(mut desc) = world.get(overlay_node).map(|n| n.desc) else {
+        return;
+    };
+    let safe_w = effective_safe_size.x.max(1.0);
+    let safe_h = effective_safe_size.y.max(1.0);
+
+    if let Some(eff_w) = clamped_desired.width {
+        let w = eff_w.max(1.0).min(safe_w);
+        desc.width = Dim::px(w);
+        desc.min_width = Dim::px(w);
+        desc.max_width = Dim::px(w);
+    } else {
+        match sizing.width {
+            FlyoutExtent::Fixed(w) => {
+                let clamped = w.max(1.0).min(safe_w);
+                desc.width = Dim::px(clamped);
+                desc.min_width = Dim::px(0.0);
+                desc.max_width = Dim::px(clamped);
+            }
+            FlyoutExtent::Auto { .. } | FlyoutExtent::Capped { .. } => {
+                desc.width = Dim::AUTO;
+                desc.min_width = Dim::px(sizing.width.resolved_min(safe_w).min(safe_w));
+                desc.max_width = Dim::px(safe_w);
+            }
+        }
+    }
+
+    if let Some(eff_h) = clamped_desired.height {
+        let h = eff_h.max(1.0).min(safe_h);
+        desc.height = Dim::px(h);
+        desc.min_height = Dim::px(h);
+        desc.max_height = Dim::px(h);
+    } else {
+        match sizing.height {
+            FlyoutExtent::Fixed(h) => {
+                let clamped = h.max(1.0).min(safe_h);
+                desc.height = Dim::px(clamped);
+                desc.min_height = Dim::px(0.0);
+                desc.max_height = Dim::px(clamped);
+            }
+            FlyoutExtent::Auto { .. } | FlyoutExtent::Capped { .. } => {
+                desc.height = Dim::AUTO;
+                desc.min_height = Dim::px(sizing.height.resolved_min(safe_h).min(safe_h));
+                desc.max_height = Dim::px(safe_h);
+            }
+        }
+    }
+
+    world.set_desc(overlay_node, desc);
+}
+
+/// 携带文本折行测量回调与显式 `available_space` 对单个弹窗/浮层子树执行局部重排。
+#[expect(clippy::too_many_arguments)]
+pub(super) fn solve_popup_subtree(
+    layout: &mut LayoutEngine,
+    world: &mut UiWorld,
+    text_engine: &mut TextEngine,
+    pending: &[PendingWidget],
+    pending_range: (usize, usize),
+    overlay_node: NodeId,
+    viewport: Vec2,
+    available_space: Vec2,
+    font_scale: f32,
+) {
+    let (start, end) = pending_range;
+    let pending_slice = if start < end && end <= pending.len() {
+        &pending[start..end]
+    } else {
+        &[]
+    };
+    let text_map = super::build_measurable_text_map(pending_slice, world);
+    let viewport_width = viewport.x;
+    let _ = layout.solve_subtree_with_measurer_and_available_space(
+        world,
+        overlay_node,
+        viewport,
+        available_space,
+        |id, known_width, available| {
+            let Some(item) = text_map.get(&id).copied() else {
+                return Vec2::ZERO;
+            };
+            super::measure_text_node(
+                text_engine,
+                item,
+                known_width,
+                available.width,
+                viewport_width,
+                font_scale,
+            )
+        },
+    );
 }
 
 /// 按给定边缘留白内缩主视口（确保内缩量不超过视口半宽/半高，绝不产出负尺寸）。
@@ -573,7 +952,7 @@ fn zero_and_collect_subtree(world: &mut UiWorld, root: NodeId, out: &mut FxHashS
 }
 
 /// 递归平移指定子树全部节点的 `world_rect`（根节点同步平移局部 `rect`）。
-fn translate_subtree(world: &mut UiWorld, root: NodeId, delta: Vec2) {
+pub(super) fn translate_subtree(world: &mut UiWorld, root: NodeId, delta: Vec2) {
     if delta.length_squared() <= 1e-6 {
         return;
     }

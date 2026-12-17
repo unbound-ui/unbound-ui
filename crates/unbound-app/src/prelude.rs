@@ -379,14 +379,14 @@ pub use unbound_widgets::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
 pub use unbound_text::{SpanColor, TextSpan};
 
 pub use crate::persistence::{
-    PersistedPopupSize, PersistedScrollEntry, PersistedUiStateSnapshot, ScrollRestoreTicket,
-    clamp_popup_size_to_bounds, sanitize_persisted_reorder_layout,
+    AxisDesiredSize, PersistedPopupSize, PersistedScrollEntry, PersistedUiStateSnapshot,
+    ScrollRestoreTicket, clamp_popup_size_to_bounds, sanitize_persisted_reorder_layout,
 };
 pub use crate::resizable_popup::{
-    ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
-    DEFAULT_RESIZE_EDGE_THICKNESS_DP, PopupResizeCommit, PopupResizeReset, PopupResizeSession,
-    ResizableSpec, ResizeBehaviorMode, ResizeEdges, ResizeHandle, compute_handle_rects,
-    compute_resized_size,
+    ActivePopupResizeDrag, DEFAULT_RESIZABLE_BREATHING_ROOM, DEFAULT_RESIZABLE_MIN_SIZE,
+    DEFAULT_RESIZE_CORNER_SIZE_DP, DEFAULT_RESIZE_EDGE_THICKNESS_DP, PopupMaxSizePolicy,
+    PopupResizeCommit, PopupResizeReset, PopupResizeSession, ResizableSpec, ResizeBehaviorMode,
+    ResizeEdges, ResizeHandle, ResolvedResizeBounds, compute_handle_rects, compute_resized_size,
 };
 pub use crate::ui_state_scope::{PopupSizeStore, ReorderLayoutStore, UiStateScope};
 pub use unbound_widgets::{

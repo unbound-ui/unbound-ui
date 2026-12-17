@@ -387,7 +387,7 @@ pub use performance::{
     TelemetryConsumers, TelemetryMode, compute_performance_diff, is_perf_monitor_focus_id,
 };
 pub use persistence::{
-    DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, LogicalScrollRestoreTicket,
+    AxisDesiredSize, DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, LogicalScrollRestoreTicket,
     PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedPopupSize, PersistedScrollEntry,
     PersistedUiStateSnapshot, ScrollPersistenceManager, ScrollRestoreTicket,
     clamp_popup_size_to_bounds, sanitize_persisted_reorder_layout,
@@ -401,10 +401,10 @@ pub use render_capture_store::{
     is_include_devtools_allowed,
 };
 pub use resizable_popup::{
-    ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
-    DEFAULT_RESIZE_EDGE_THICKNESS_DP, PopupResizeCommit, PopupResizeReset, PopupResizeSession,
-    ResizableSpec, ResizeBehaviorMode, ResizeEdges, ResizeHandle, compute_handle_rects,
-    compute_resized_size,
+    ActivePopupResizeDrag, DEFAULT_RESIZABLE_BREATHING_ROOM, DEFAULT_RESIZABLE_MIN_SIZE,
+    DEFAULT_RESIZE_CORNER_SIZE_DP, DEFAULT_RESIZE_EDGE_THICKNESS_DP, PopupMaxSizePolicy,
+    PopupResizeCommit, PopupResizeReset, PopupResizeSession, ResizableSpec, ResizeBehaviorMode,
+    ResizeEdges, ResizeHandle, ResolvedResizeBounds, compute_handle_rects, compute_resized_size,
 };
 pub use resource::{
     ActiveLeaseInfo, ByteBudgetLru, IdleReclaimCallback, InterruptCallback, OperationSilenceGuard,
@@ -7376,6 +7376,7 @@ struct MemoImpureSnapshot {
     overlay_pending_ranges_len: usize,
     workspace_pending_ranges_len: usize,
     pending_flyout_placements_len: usize,
+    pending_resizable_modals_len: usize,
     avoidance_exclusion_zones_len: usize,
     window_content_overlay_active: Option<u64>,
     title_bar_bindings_len: usize,
@@ -7525,7 +7526,7 @@ pub struct ViewBuilder<'a> {
     /// 只读访问共享弹窗缩放会话引擎（供 `StandardModal` 读取 Preview 尺寸与拖拽降级态）。
     popup_resize_session: &'a PopupResizeSession,
     /// 本帧声明的可缩放标准模态框元数据列表（供 `AppRuntime` 指针拖拽与双击复位接线）。
-    registered_resizable_modals: &'a mut Vec<dialogs::RegisteredResizableModal>,
+    pending_resizable_modals: &'a mut Vec<dialogs::PendingResizableModal>,
 }
 
 impl<'a> ViewBuilder<'a> {
@@ -9121,6 +9122,7 @@ impl<'a> ViewBuilder<'a> {
             overlay_pending_ranges_len: self.overlay_pending_ranges.len(),
             workspace_pending_ranges_len: self.workspace_pending_ranges.len(),
             pending_flyout_placements_len: self.pending_flyout_placements.len(),
+            pending_resizable_modals_len: self.pending_resizable_modals.len(),
             avoidance_exclusion_zones_len: self.avoidance_exclusion_zones.len(),
             window_content_overlay_active: self
                 .window_content_overlay
@@ -18288,6 +18290,7 @@ pub struct AppRuntime<A: Application> {
     /// 共享弹窗拖拽缩放会话引擎（ADR-0118：Preview/Commit 隔离、光标锁定与原生弹出窗切换抑制）。
     popup_resize_session: PopupResizeSession,
     /// 本帧声明的可缩放标准模态框元数据表（每帧重建前清空）。
+    pending_resizable_modals: Vec<dialogs::PendingResizableModal>,
     registered_resizable_modals: Vec<dialogs::RegisteredResizableModal>,
     /// 当前是否由 `AppRuntime` 指针命中标准模态框手柄启动的缩放拖拽（避免劫持外部直接驱动的 `PopupResizeSession`）。
     active_modal_resize_drag: bool,
@@ -18689,6 +18692,7 @@ impl<A: Application> AppRuntime<A> {
             spinner_phase: 0.0,
             scroll_persistence: ScrollPersistenceManager::new(),
             popup_resize_session: PopupResizeSession::new(),
+            pending_resizable_modals: Vec::new(),
             registered_resizable_modals: Vec::new(),
             active_modal_resize_drag: false,
             popup_resize_drag_moved: false,
@@ -26831,7 +26835,7 @@ impl<A: Application> AppRuntime<A> {
             self.form_bindings.clear();
             self.bound_action_keys.clear();
             self.registered_selects.clear();
-            self.registered_resizable_modals.clear();
+            self.pending_resizable_modals.clear();
             let _ = self.poll_pending_path_picker_drop();
             self.registered_path_pickers.clear();
             self.registered_path_pickers_meta.clear();
@@ -26995,7 +26999,7 @@ impl<A: Application> AppRuntime<A> {
                 extra_atlas_uploads: &mut self.deferred_atlas_uploads,
                 memo_cache: &mut self.memo_cache,
                 popup_resize_session: &self.popup_resize_session,
-                registered_resizable_modals: &mut self.registered_resizable_modals,
+                pending_resizable_modals: &mut self.pending_resizable_modals,
             };
             crate::crash::record_breadcrumb(
                 self.frame_count,
@@ -28662,6 +28666,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 启动弹窗拖拽缩放会话，立即锁定对应方向的缩放光标并置位原生弹出窗切换抑制标志。
+    #[expect(clippy::too_many_arguments)]
     pub fn begin_popup_resize(
         &mut self,
         popup_key: u64,
@@ -28670,6 +28675,7 @@ impl<A: Application> AppRuntime<A> {
         mode: ResizeBehaviorMode,
         start_pointer: Vec2,
         start_size: Vec2,
+        bounds: ResolvedResizeBounds,
     ) -> CursorKind {
         let cursor = self.popup_resize_session.begin_drag(
             popup_key,
@@ -28678,6 +28684,7 @@ impl<A: Application> AppRuntime<A> {
             mode,
             start_pointer,
             start_size,
+            bounds,
         );
         self.app_cursor_override = Some(cursor);
         self.ctx.cursor = cursor;
@@ -28739,9 +28746,13 @@ impl<A: Application> AppRuntime<A> {
         Some(reset)
     }
 
-    /// 解析指定弹窗当帧应使用的期望尺寸（拖拽期间优先返回 Preview 尺寸，屏蔽外部覆盖）。
+    /// 解析指定弹窗当帧应使用的逐轴期望尺寸（拖拽期间优先返回 Preview 尺寸，屏蔽外部覆盖）。
     #[must_use]
-    pub fn resolve_popup_desired_size(&self, popup_key: u64, spec: &ResizableSpec) -> Option<Vec2> {
+    pub fn resolve_popup_desired_size(
+        &self,
+        popup_key: u64,
+        spec: &ResizableSpec,
+    ) -> Option<AxisDesiredSize> {
         let store = self.widget_state.borrow();
         self.popup_resize_session
             .resolve_desired_size(popup_key, spec, store.popup_sizes())
@@ -31025,8 +31036,17 @@ impl<A: Application> AppRuntime<A> {
                                         .is_some_and(|n| n.desc.has(NodeFlags::WRAP))
                                     && self.world.text(entry.node).is_some()
                             });
-                        if wrap_alert {
-                            // 带 `NodeFlags::WRAP` 且未锁定固定高度的 Alert 交由布局求解期按父容器可用宽度动态折行测高。
+                        let wrap_text = w
+                            .as_any()
+                            .downcast_ref::<crate::dialogs::WrappedTextDesc>()
+                            .is_some()
+                            && self
+                                .world
+                                .get(entry.node)
+                                .is_some_and(|n| n.desc.has(NodeFlags::WRAP))
+                            && self.world.text(entry.node).is_some();
+                        if wrap_alert || wrap_text {
+                            // 带 `NodeFlags::WRAP` 的折行文本与未定高 Alert 交由布局求解期按父容器可用宽度动态折行测高。
                             None
                         } else {
                             Some(w.intrinsic_size_erased(&mut text_ctx))
@@ -31256,12 +31276,18 @@ impl<A: Application> AppRuntime<A> {
     fn resolve_resizable_flyout_handle(
         &self,
         node_key: u64,
-    ) -> Option<(u64, ResizeHandle, ResizableSpec, Rect)> {
+    ) -> Option<(u64, ResizeHandle, ResizableSpec, Rect, ResolvedResizeBounds)> {
         for entry in self.active_resizable_flyouts.iter().rev() {
             if let Some(handle) = ResizeHandle::decode_handle_node_key(entry.overlay_key, node_key)
                 && (entry.handle_mask & handle.bit()) != 0
             {
-                return Some((entry.overlay_key, handle, entry.spec.clone(), entry.rect));
+                return Some((
+                    entry.overlay_key,
+                    handle,
+                    entry.spec.clone(),
+                    entry.rect,
+                    entry.bounds,
+                ));
             }
         }
         None
@@ -31362,6 +31388,7 @@ impl<A: Application> AppRuntime<A> {
                             modal.mode,
                             position,
                             modal.card_rect.size,
+                            modal.bounds,
                         );
                         self.active_modal_resize_drag = true;
                         let dirty = DirtyFlags::PAINT;
@@ -31369,7 +31396,7 @@ impl<A: Application> AppRuntime<A> {
                         return dirty;
                     }
                     if let Some(node) = target {
-                        if let Some((overlay_key, handle, spec, rect)) =
+                        if let Some((overlay_key, handle, spec, rect, bounds)) =
                             self.resolve_resizable_flyout_handle(node)
                         {
                             if click_count >= 2 {
@@ -31387,6 +31414,7 @@ impl<A: Application> AppRuntime<A> {
                                     ResizeBehaviorMode::SingleEdge,
                                     position,
                                     rect.size,
+                                    bounds,
                                 );
                                 self.active_flyout_resize_drag =
                                     Some(ActiveFlyoutResizeDrag { moved: false });
@@ -32135,7 +32163,7 @@ impl<A: Application> AppRuntime<A> {
             PointerEvent::DoubleClick { target, position } => {
                 let suppressed = core::mem::take(&mut self.suppress_scrollbar_double_click)
                     || core::mem::take(&mut self.suppress_next_double_click);
-                if let Some((overlay_key, _, spec, _)) =
+                if let Some((overlay_key, _, spec, _, _)) =
                     self.resolve_resizable_flyout_handle(target)
                 {
                     if !suppressed && spec.double_click_reset {

@@ -14,8 +14,8 @@ use unbound_math::{Rect, Vec2};
 use unbound_widgets::Placement;
 
 use crate::mix_key;
-use crate::persistence::clamp_popup_size_to_bounds;
-use crate::ui_state_scope::{PopupSizeStore, UiStateScope, is_valid_popup_size};
+use crate::persistence::AxisDesiredSize;
+use crate::ui_state_scope::{PopupSizeStore, UiStateScope};
 
 /// 默认边缘拖拽热区厚度（逻辑像素，6–8dp 规范取 6dp）。
 pub const DEFAULT_RESIZE_EDGE_THICKNESS_DP: f32 = 6.0;
@@ -25,6 +25,9 @@ pub const DEFAULT_RESIZE_CORNER_SIZE_DP: f32 = 12.0;
 
 /// 默认可缩放弹窗最小逻辑尺寸（dp）。
 pub const DEFAULT_RESIZABLE_MIN_SIZE: Vec2 = Vec2::new(200.0, 120.0);
+
+/// 默认可缩放弹窗内容适应上限之外的留白距离（8dp 网格倍数，dp）。
+pub const DEFAULT_RESIZABLE_BREATHING_ROOM: Vec2 = Vec2::new(64.0, 48.0);
 
 /// 弹窗手柄节点键派生盐值基址。
 const RESIZE_HANDLE_KEY_SALT: u64 = 0x5253_5A48_0000_0000;
@@ -120,6 +123,18 @@ impl ResizeHandle {
             Self::Bottom | Self::BottomLeft | Self::BottomRight => 1.0,
             Self::Left | Self::Right => 0.0,
         }
+    }
+
+    /// 该手柄拖拽是否调整宽度轴（左右边及四角为 `true`，纯上下边为 `false`）。
+    #[must_use]
+    pub const fn affects_width(self) -> bool {
+        !matches!(self, Self::Top | Self::Bottom)
+    }
+
+    /// 该手柄拖拽是否调整高度轴（上下边及四角为 `true`，纯左右边为 `false`）。
+    #[must_use]
+    pub const fn affects_height(self) -> bool {
+        !matches!(self, Self::Left | Self::Right)
     }
 
     /// 返回该手柄对应的指针缩放光标形态。
@@ -364,6 +379,192 @@ pub enum ResizeBehaviorMode {
     SymmetricCenter,
 }
 
+/// 可缩放弹窗动态最大尺寸上限策略（ADR-0118）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum PopupMaxSizePolicy {
+    /// 默认策略：单轴动态上限 = `min(content_fit + breathing_room, safe_area_max)`。
+    ///
+    /// 当长列表或宽内容超过安全区时，自动退化为 `safe_area_max`。
+    ContentFit {
+        /// 在内容适应宽高之外允许额外展开的留白距离（逻辑像素）。
+        breathing_room: Vec2,
+    },
+    /// 仅受扣除 `ExclusionZone`（`Flyout`）或视口边距（`StandardModal`）后的安全区上限约束。
+    SafeArea,
+    /// 显式逻辑像素上限（仍与 `safe_area_max` 取最小值，仅用于极少数硬上限特例）。
+    Fixed(Vec2),
+}
+
+impl Default for PopupMaxSizePolicy {
+    fn default() -> Self {
+        Self::ContentFit {
+            breathing_room: DEFAULT_RESIZABLE_BREATHING_ROOM,
+        }
+    }
+}
+
+impl PopupMaxSizePolicy {
+    /// 按策略与当帧内容适应尺寸、安全区上限求解有效最大尺寸（每轴保底 `1.0`）。
+    #[must_use]
+    pub fn resolve_max(self, content_fit: Vec2, safe_area_max: Vec2) -> Vec2 {
+        let safe_w = sanitize_upper_limit(safe_area_max.x);
+        let safe_h = sanitize_upper_limit(safe_area_max.y);
+        let policy_max = match self {
+            Self::ContentFit { breathing_room } => {
+                let bw = if breathing_room.x.is_finite() {
+                    breathing_room.x.max(0.0)
+                } else {
+                    0.0
+                };
+                let bh = if breathing_room.y.is_finite() {
+                    breathing_room.y.max(0.0)
+                } else {
+                    0.0
+                };
+                let cw = if content_fit.x.is_finite() && content_fit.x > 0.0 {
+                    content_fit.x + bw
+                } else {
+                    safe_w
+                };
+                let ch = if content_fit.y.is_finite() && content_fit.y > 0.0 {
+                    content_fit.y + bh
+                } else {
+                    safe_h
+                };
+                Vec2::new(cw, ch)
+            }
+            Self::SafeArea => Vec2::new(safe_w, safe_h),
+            Self::Fixed(limit) => {
+                Vec2::new(sanitize_upper_limit(limit.x), sanitize_upper_limit(limit.y))
+            }
+        };
+        Vec2::new(
+            policy_max.x.min(safe_w).max(1.0),
+            policy_max.y.min(safe_h).max(1.0),
+        )
+    }
+}
+
+/// 当帧唯一真值的弹窗缩放边界（由待决布局阶段结合安全区、内容适应尺寸与策略统一产出）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ResolvedResizeBounds {
+    /// 允许缩小的最小逻辑尺寸（dp）；当默认避让渲染尺寸小于 `spec.min_size` 时向下兼容至默认尺寸。
+    pub min: Vec2,
+    /// 允许放大的最大逻辑尺寸（dp）；严格受当前安全区与 [`PopupMaxSizePolicy`] 约束。
+    pub max: Vec2,
+    /// 当帧默认自适应或避让渲染尺寸（dp）。
+    pub default_size: Vec2,
+}
+
+impl ResolvedResizeBounds {
+    /// 结合 [`ResizableSpec`]、内容适应尺寸、默认渲染尺寸与有效安全区上限计算当帧唯一缩放边界。
+    ///
+    /// - `max = policy_max.min(safe_area_max)`（各轴独立取小且保底 `1.0`）；
+    /// - `min = spec.min_size.min(default_rendered_size).min(max)`（消除起手跳变并允许拖回默认尺寸）。
+    #[must_use]
+    pub fn resolve(
+        spec: &ResizableSpec,
+        content_fit: Vec2,
+        default_rendered_size: Vec2,
+        safe_area_max: Vec2,
+    ) -> Self {
+        let effective_max = spec.max_size_policy.resolve_max(content_fit, safe_area_max);
+        let spec_min_w = sanitize_min_extent(spec.min_size.x);
+        let spec_min_h = sanitize_min_extent(spec.min_size.y);
+        let default_w = if default_rendered_size.x.is_finite() && default_rendered_size.x > 0.0 {
+            default_rendered_size.x.max(1.0).min(effective_max.x)
+        } else {
+            spec_min_w.min(effective_max.x)
+        };
+        let default_h = if default_rendered_size.y.is_finite() && default_rendered_size.y > 0.0 {
+            default_rendered_size.y.max(1.0).min(effective_max.y)
+        } else {
+            spec_min_h.min(effective_max.y)
+        };
+        let effective_min = Vec2::new(
+            spec_min_w.min(default_w).min(effective_max.x).max(1.0),
+            spec_min_h.min(default_h).min(effective_max.y).max(1.0),
+        );
+        Self {
+            min: effective_min,
+            max: effective_max,
+            default_size: Vec2::new(default_w, default_h),
+        }
+    }
+
+    /// 便捷构造：以 `viewport_size - 2 * safe_margin` 为安全区上限、`default_size` 同时作为内容适应基准求解边界。
+    #[must_use]
+    pub fn from_viewport(
+        spec: &ResizableSpec,
+        default_size: Vec2,
+        viewport_size: Vec2,
+        safe_margin: f32,
+    ) -> Self {
+        let margin = if safe_margin.is_finite() {
+            safe_margin.max(0.0)
+        } else {
+            0.0
+        };
+        let safe_w = if viewport_size.x.is_finite() && viewport_size.x > 0.0 {
+            (viewport_size.x - margin * 2.0).max(1.0)
+        } else {
+            f32::INFINITY
+        };
+        let safe_h = if viewport_size.y.is_finite() && viewport_size.y > 0.0 {
+            (viewport_size.y - margin * 2.0).max(1.0)
+        } else {
+            f32::INFINITY
+        };
+        Self::resolve(spec, default_size, default_size, Vec2::new(safe_w, safe_h))
+    }
+
+    /// 将二维逻辑尺寸安全钳制到 `[self.min, self.max]`。
+    #[must_use]
+    pub fn clamp_size(&self, size: Vec2) -> Vec2 {
+        let min_w = sanitize_min_extent(self.min.x);
+        let min_h = sanitize_min_extent(self.min.y);
+        let max_w = sanitize_max_extent(self.max.x, min_w);
+        let max_h = sanitize_max_extent(self.max.y, min_h);
+        let w = if size.x.is_finite() {
+            size.x.clamp(min_w, max_w)
+        } else {
+            self.default_size.x.clamp(min_w, max_w)
+        };
+        let h = if size.y.is_finite() {
+            size.y.clamp(min_h, max_h)
+        } else {
+            self.default_size.y.clamp(min_h, max_h)
+        };
+        Vec2::new(w, h)
+    }
+
+    /// 对逐轴期望尺寸中的已锁定轴按 `[self.min, self.max]` 钳制，未锁定轴保持 `None`。
+    #[must_use]
+    pub fn clamp_axis_desired(&self, desired: AxisDesiredSize) -> AxisDesiredSize {
+        let min_w = sanitize_min_extent(self.min.x);
+        let min_h = sanitize_min_extent(self.min.y);
+        let max_w = sanitize_max_extent(self.max.x, min_w);
+        let max_h = sanitize_max_extent(self.max.y, min_h);
+        AxisDesiredSize {
+            width: desired
+                .width
+                .filter(|w| w.is_finite() && *w > 0.0)
+                .map(|w| w.clamp(min_w, max_w)),
+            height: desired
+                .height
+                .filter(|h| h.is_finite() && *h > 0.0)
+                .map(|h| h.clamp(min_h, max_h)),
+        }
+    }
+
+    /// 结合 `self.default_size` 解析逐轴期望尺寸为当帧有效二维渲染尺寸（不污染持久化存储）。
+    #[must_use]
+    pub fn resolve_effective_size(&self, desired: AxisDesiredSize) -> Vec2 {
+        let merged = desired.resolve_with_fallback(self.default_size);
+        self.clamp_size(merged)
+    }
+}
+
 /// 统一声明式弹窗可缩放规格配置（ADR-0118）。
 ///
 /// 刻意不实现 `Default`，强制调用方显式传入 [`UiStateScope`]，
@@ -376,21 +577,23 @@ pub struct ResizableSpec {
     pub edges: ResizeEdges,
     /// 允许缩小的最小逻辑尺寸（dp）。
     pub min_size: Vec2,
-    /// 允许放大的最大逻辑尺寸（dp）。
-    pub max_size: Vec2,
+    /// 动态最大尺寸上限策略（默认 [`PopupMaxSizePolicy::ContentFit`] 叠加 [`DEFAULT_RESIZABLE_BREATHING_ROOM`]）。
+    pub max_size_policy: PopupMaxSizePolicy,
     /// 是否允许双击可拖拽边缘或角点复位为默认尺寸（默认 `true`）。
     pub double_click_reset: bool,
 }
 
 impl ResizableSpec {
-    /// 使用显式 [`UiStateScope`] 构造可缩放规格（默认 `AutoFromPlacement`、`double_click_reset = true`）。
+    /// 使用显式 [`UiStateScope`] 构造可缩放规格（默认 `AutoFromPlacement`、`ContentFit` 留白策略、`double_click_reset = true`）。
     #[must_use]
     pub const fn new(scope: UiStateScope) -> Self {
         Self {
             scope,
             edges: ResizeEdges::AutoFromPlacement,
             min_size: DEFAULT_RESIZABLE_MIN_SIZE,
-            max_size: Vec2::new(f32::INFINITY, f32::INFINITY),
+            max_size_policy: PopupMaxSizePolicy::ContentFit {
+                breathing_room: DEFAULT_RESIZABLE_BREATHING_ROOM,
+            },
             double_click_reset: true,
         }
     }
@@ -409,18 +612,17 @@ impl ResizableSpec {
         self
     }
 
-    /// 配置最大逻辑尺寸。
+    /// 配置动态最大尺寸上限策略。
     #[must_use]
-    pub const fn with_max_size(mut self, max_size: Vec2) -> Self {
-        self.max_size = max_size;
+    pub const fn with_max_size_policy(mut self, policy: PopupMaxSizePolicy) -> Self {
+        self.max_size_policy = policy;
         self
     }
 
-    /// 同时配置最小与最大逻辑尺寸约束。
+    /// 配置 `ContentFit` 策略下内容适应宽高之外的留白距离（逻辑像素）。
     #[must_use]
-    pub const fn with_size_bounds(mut self, min_size: Vec2, max_size: Vec2) -> Self {
-        self.min_size = min_size;
-        self.max_size = max_size;
+    pub const fn with_breathing_room(mut self, breathing_room: Vec2) -> Self {
+        self.max_size_policy = PopupMaxSizePolicy::ContentFit { breathing_room };
         self
     }
 
@@ -431,39 +633,25 @@ impl ResizableSpec {
         self
     }
 
-    /// 将期望尺寸清洗并钳制到 `[min_size, max_size]`（不叠加视口裁切，避免污染持久化偏好）。
+    /// 结合内容适应尺寸、默认渲染尺寸与有效安全区上限解析当帧唯一 [`ResolvedResizeBounds`]。
     #[must_use]
-    pub fn clamp_desired_size(&self, desired_size: Vec2) -> Option<Vec2> {
-        if !is_valid_popup_size(desired_size) {
-            return None;
-        }
-        let min_w = sanitize_min_extent(self.min_size.x);
-        let min_h = sanitize_min_extent(self.min_size.y);
-        let max_w = sanitize_max_extent(self.max_size.x, min_w);
-        let max_h = sanitize_max_extent(self.max_size.y, min_h);
-        Some(Vec2::new(
-            desired_size.x.clamp(min_w, max_w),
-            desired_size.y.clamp(min_h, max_h),
-        ))
+    pub fn resolve_bounds(
+        &self,
+        content_fit: Vec2,
+        default_rendered_size: Vec2,
+        safe_area_max: Vec2,
+    ) -> ResolvedResizeBounds {
+        ResolvedResizeBounds::resolve(self, content_fit, default_rendered_size, safe_area_max)
     }
 
-    /// 计算当帧有效渲染尺寸（在 `[min_size, max_size]` 与 `viewport_size - 2 * safe_margin` 之间安全钳制）。
-    ///
-    /// 该函数纯计算且绝不回写或污染已保存的 `desired_size`。
+    /// 基于当帧 [`ResolvedResizeBounds`] 钳制逐轴期望尺寸（纯计算，绝不回写或污染已保存的 `desired_size`）。
     #[must_use]
     pub fn resolve_effective_size(
         &self,
-        desired_size: Vec2,
-        viewport_size: Vec2,
-        safe_margin: f32,
-    ) -> Option<Vec2> {
-        clamp_popup_size_to_bounds(
-            desired_size,
-            self.min_size,
-            self.max_size,
-            viewport_size,
-            safe_margin,
-        )
+        desired: AxisDesiredSize,
+        bounds: ResolvedResizeBounds,
+    ) -> AxisDesiredSize {
+        bounds.clamp_axis_desired(desired)
     }
 }
 
@@ -641,14 +829,31 @@ pub struct ActivePopupResizeDrag {
     pub mode: ResizeBehaviorMode,
     /// 按下拖拽起始时的指针位置（逻辑像素）。
     pub start_pointer: Vec2,
-    /// 按下拖拽起始时的弹窗尺寸（逻辑像素）。
+    /// 按下拖拽起始时的弹窗真实渲染尺寸（逻辑像素，起手零跳变保留）。
     pub start_size: Vec2,
     /// 拖拽过程中实时更新的预览尺寸（仅 Preview，未提交至作用域存储）。
     pub preview_size: Vec2,
-    /// 允许的最小尺寸（逻辑像素）。
-    pub min_size: Vec2,
-    /// 允许的最大尺寸（逻辑像素）。
-    pub max_size: Vec2,
+    /// 本次拖拽当帧唯一真值缩放边界。
+    pub bounds: ResolvedResizeBounds,
+}
+
+impl ActivePopupResizeDrag {
+    /// 返回本次拖拽所涉及轴的预览期望尺寸（单边拖拽仅填充目标轴，另一轴为 `None`；角点填充双轴）。
+    #[must_use]
+    pub const fn preview_axes(&self) -> AxisDesiredSize {
+        AxisDesiredSize {
+            width: if self.handle.affects_width() {
+                Some(self.preview_size.x)
+            } else {
+                None
+            },
+            height: if self.handle.affects_height() {
+                Some(self.preview_size.y)
+            } else {
+                None
+            },
+        }
+    }
 }
 
 /// 拖拽缩放提交结果（指针释放时一次性返回）。
@@ -658,8 +863,8 @@ pub struct PopupResizeCommit {
     pub popup_key: u64,
     /// 目标生命周期作用域。
     pub scope: UiStateScope,
-    /// 最终提交的逻辑像素期望尺寸。
-    pub committed_size: Vec2,
+    /// 最终提交的逐轴逻辑像素期望尺寸（单边拖拽保留未触及轴原状）。
+    pub committed_size: AxisDesiredSize,
     /// 本次提交是否触发了 `Persistent` 持久化脏标。
     pub marked_persistent_dirty: bool,
 }
@@ -677,7 +882,7 @@ pub struct PopupResizeReset {
     pub marked_persistent_dirty: bool,
 }
 
-/// 共享弹窗拖拽缩放会话引擎（Preview vs Commit 隔离、光标锁定与原生弹出窗切换抑制）。
+/// 共享弹窗拖拽缩放会话引擎（Preview vs Commit 隔离、逐轴独立期望尺寸、光标锁定与原生弹出窗切换抑制）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PopupResizeSession {
     active: Option<ActivePopupResizeDrag>,
@@ -726,7 +931,7 @@ impl PopupResizeSession {
         self.active.is_some()
     }
 
-    /// 查询指定弹窗当前正在进行的预览尺寸（仅当该弹窗正处于拖拽态时返回 `Some`）。
+    /// 查询指定弹窗当前正在进行的预览二维尺寸（仅当该弹窗正处于拖拽态时返回 `Some`）。
     #[must_use]
     pub const fn preview_size_for(&self, popup_key: u64) -> Option<Vec2> {
         match &self.active {
@@ -735,7 +940,26 @@ impl PopupResizeSession {
         }
     }
 
-    /// 启动一次弹窗拖拽缩放会话，返回应立即锁定的缩放光标形态。
+    /// 查询指定弹窗当前拖拽所涉及轴的预览期望尺寸（未触及轴为 `None`）。
+    #[must_use]
+    pub const fn preview_axes_for(&self, popup_key: u64) -> Option<AxisDesiredSize> {
+        match &self.active {
+            Some(drag) if drag.popup_key == popup_key => Some(drag.preview_axes()),
+            _ => None,
+        }
+    }
+
+    /// 拖拽期间动态刷新当帧 [`ResolvedResizeBounds`]（例如视口或安全区发生变化时）。
+    pub fn update_bounds(&mut self, popup_key: u64, bounds: ResolvedResizeBounds) {
+        if let Some(drag) = self.active.as_mut()
+            && drag.popup_key == popup_key
+        {
+            drag.bounds = bounds;
+        }
+    }
+
+    /// 启动一次弹窗拖拽缩放会话，零跳变保留 `start_size` 并返回应立即锁定的缩放光标形态。
+    #[expect(clippy::too_many_arguments)]
     pub fn begin_drag(
         &mut self,
         popup_key: u64,
@@ -744,13 +968,30 @@ impl PopupResizeSession {
         mode: ResizeBehaviorMode,
         start_pointer: Vec2,
         start_size: Vec2,
+        bounds: ResolvedResizeBounds,
     ) -> CursorKind {
-        let clamped_start = spec.clamp_desired_size(start_size).unwrap_or_else(|| {
-            Vec2::new(
-                sanitize_min_extent(spec.min_size.x),
-                sanitize_min_extent(spec.min_size.y),
-            )
-        });
+        let safe_start = Vec2::new(
+            if start_size.x.is_finite() && start_size.x > 0.0 {
+                start_size.x.max(1.0)
+            } else {
+                sanitize_min_extent(bounds.default_size.x)
+            },
+            if start_size.y.is_finite() && start_size.y > 0.0 {
+                start_size.y.max(1.0)
+            } else {
+                sanitize_min_extent(bounds.default_size.y)
+            },
+        );
+        // 保证有效下限不高于起手真实渲染尺寸，确保起手零跳变且放大后可平滑拖回原尺寸。
+        let min_w = sanitize_min_extent(bounds.min.x).min(safe_start.x);
+        let min_h = sanitize_min_extent(bounds.min.y).min(safe_start.y);
+        let max_w = sanitize_max_extent(bounds.max.x, min_w);
+        let max_h = sanitize_max_extent(bounds.max.y, min_h);
+        let effective_bounds = ResolvedResizeBounds {
+            min: Vec2::new(min_w, min_h),
+            max: Vec2::new(max_w, max_h),
+            default_size: bounds.default_size,
+        };
         let cursor = handle.cursor();
         self.active = Some(ActivePopupResizeDrag {
             popup_key,
@@ -758,43 +999,62 @@ impl PopupResizeSession {
             handle,
             mode,
             start_pointer,
-            start_size: clamped_start,
-            preview_size: clamped_start,
-            min_size: spec.min_size,
-            max_size: spec.max_size,
+            start_size: safe_start,
+            preview_size: safe_start,
+            bounds: effective_bounds,
         });
         cursor
     }
 
-    /// 拖拽移动中更新预览尺寸（仅修改 Preview 态，绝不写入 [`PopupSizeStore`] 或置位持久化脏标）。
+    /// 拖拽移动中更新预览尺寸（实时按 `ResolvedResizeBounds` 钳制，仅修改 Preview 态，绝不写入 [`PopupSizeStore`] 或置位持久化脏标）。
     pub fn drag_to_preview(&mut self, current_pointer: Vec2) -> Option<Vec2> {
         let drag = self.active.as_mut()?;
         let delta = current_pointer - drag.start_pointer;
-        let next_size = compute_resized_size(
+        let resized = compute_resized_size(
             drag.start_size,
             drag.handle,
             delta,
             drag.mode,
-            drag.min_size,
-            drag.max_size,
+            drag.bounds.min,
+            drag.bounds.max,
+        );
+        let next_size = Vec2::new(
+            if drag.handle.affects_width() {
+                resized.x
+            } else {
+                drag.start_size.x
+            },
+            if drag.handle.affects_height() {
+                resized.y
+            } else {
+                drag.start_size.y
+            },
         );
         drag.preview_size = next_size;
         Some(next_size)
     }
 
-    /// 指针释放时一次性将预览尺寸提交至目标 [`UiStateScope`] 存储。
+    /// 指针释放时一次性将预览尺寸按轴合并并提交至目标 [`UiStateScope`] 存储。
     ///
-    /// 仅当作用域为 [`UiStateScope::Persistent`] 且值发生变更时触发持久化脏标。
+    /// - 仅拖拽水平边时写入 `width`，保留 `height` 原状；
+    /// - 仅拖拽垂直边时写入 `height`，保留 `width` 原状；
+    /// - 拖拽角点时同时写入双轴；
+    /// - 仅当作用域为 [`UiStateScope::Persistent`] 且值发生变更时触发持久化脏标。
     pub fn commit_drag(&mut self, store: &mut PopupSizeStore) -> Option<PopupResizeCommit> {
         let drag = self.active.take()?;
+        let existing = store
+            .get(drag.popup_key, &drag.scope)
+            .unwrap_or(AxisDesiredSize::NONE);
+        let clamped_preview = drag.bounds.clamp_axis_desired(drag.preview_axes());
+        let committed_size = existing.merge_with(clamped_preview);
         let rev_before = store.persistent_revision();
-        let _ = store.set(drag.popup_key, &drag.scope, drag.preview_size);
+        let _ = store.set(drag.popup_key, &drag.scope, committed_size);
         let marked_persistent_dirty =
             drag.scope.is_persistent() && store.persistent_revision() > rev_before;
         Some(PopupResizeCommit {
             popup_key: drag.popup_key,
             scope: drag.scope,
-            committed_size: drag.preview_size,
+            committed_size,
             marked_persistent_dirty,
         })
     }
@@ -804,7 +1064,7 @@ impl PopupResizeSession {
         self.active.take()
     }
 
-    /// 双击边缘/角点时复位弹窗默认尺寸（若 `spec.double_click_reset` 为 `false` 则忽略）。
+    /// 双击边缘/角点时复位弹窗默认尺寸（一键清空双轴；若 `spec.double_click_reset` 为 `false` 则忽略）。
     pub fn double_click_reset(
         &mut self,
         popup_key: u64,
@@ -829,20 +1089,22 @@ impl PopupResizeSession {
         })
     }
 
-    /// 解析指定弹窗当帧应采用的期望尺寸（Preview 优先，拖拽期间屏蔽外部受控覆盖）。
+    /// 解析指定弹窗当帧应采用的逐轴期望尺寸（Preview 优先并按轴叠加，拖拽期间屏蔽外部受控覆盖）。
     #[must_use]
     pub fn resolve_desired_size(
         &self,
         popup_key: u64,
         spec: &ResizableSpec,
         store: &PopupSizeStore,
-    ) -> Option<Vec2> {
-        if let Some(preview) = self.preview_size_for(popup_key) {
-            return Some(preview);
+    ) -> Option<AxisDesiredSize> {
+        let stored = store.get(popup_key, &spec.scope);
+        if let Some(preview_axes) = self.preview_axes_for(popup_key) {
+            return stored
+                .unwrap_or(AxisDesiredSize::NONE)
+                .merge_with(preview_axes)
+                .validated();
         }
-        store
-            .get(popup_key, &spec.scope)
-            .and_then(|stored| spec.clamp_desired_size(stored))
+        stored
     }
 }
 
@@ -871,5 +1133,22 @@ fn sanitize_max_extent(value: f32, min_extent: f32) -> f32 {
         }
     } else {
         value.max(min_extent)
+    }
+}
+
+/// 清洗安全区可用边界或策略显式上限，有限值保底 `1.0`，`+Inf`/`NaN` 视为无额外限制。
+#[inline]
+#[must_use]
+fn sanitize_upper_limit(value: f32) -> f32 {
+    if value.is_nan() {
+        f32::INFINITY
+    } else if value.is_infinite() {
+        if value.is_sign_positive() {
+            f32::INFINITY
+        } else {
+            1.0
+        }
+    } else {
+        value.max(1.0)
     }
 }

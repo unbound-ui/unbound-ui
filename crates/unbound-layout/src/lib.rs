@@ -1165,6 +1165,45 @@ impl LayoutEngine {
         world: &mut UiWorld,
         boundary: NodeId,
         viewport: Vec2,
+        measure_fn: F,
+    ) -> LayoutStats
+    where
+        F: FnMut(NodeId, Option<f32>, taffy::Size<AvailableSpace>) -> Vec2,
+    {
+        self.solve_subtree_with_measurer_impl(world, boundary, viewport, None, measure_fn)
+    }
+
+    /// 携带自定义文本测量回调与显式可用空间重新求解单个重布局边界子树。
+    ///
+    /// 当节点某轴为定长（`Dim::px`）时仍使用该定长作为包含块尺寸；当某轴为非定长（`Dim::AUTO`）时，
+    /// 优先使用 `available_space`（而非回退到上一次布局尺寸 `prev_size`），
+    /// 避免单轴锁定重排时未锁轴因折行增高而被旧尺寸截断。
+    pub fn solve_subtree_with_measurer_and_available_space<F>(
+        &mut self,
+        world: &mut UiWorld,
+        boundary: NodeId,
+        viewport: Vec2,
+        available_space: Vec2,
+        measure_fn: F,
+    ) -> LayoutStats
+    where
+        F: FnMut(NodeId, Option<f32>, taffy::Size<AvailableSpace>) -> Vec2,
+    {
+        self.solve_subtree_with_measurer_impl(
+            world,
+            boundary,
+            viewport,
+            Some(available_space),
+            measure_fn,
+        )
+    }
+
+    fn solve_subtree_with_measurer_impl<F>(
+        &mut self,
+        world: &mut UiWorld,
+        boundary: NodeId,
+        viewport: Vec2,
+        explicit_available_space: Option<Vec2>,
         mut measure_fn: F,
     ) -> LayoutStats
     where
@@ -1183,18 +1222,23 @@ impl LayoutEngine {
             .get(&boundary)
             .map_or_else(|| world.node(boundary).rect.size, |r| r.size);
         let (fixed_w, fixed_h) = definite_size(world, boundary);
-        let space = Vec2::new(
-            fixed_w.unwrap_or(if prev_size.x > 0.0 {
+        let fallback_w = explicit_available_space
+            .map(|s| s.x)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(if prev_size.x > 0.0 {
                 prev_size.x
             } else {
                 viewport.x
-            }),
-            fixed_h.unwrap_or(if prev_size.y > 0.0 {
+            });
+        let fallback_h = explicit_available_space
+            .map(|s| s.y)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(if prev_size.y > 0.0 {
                 prev_size.y
             } else {
                 viewport.y
-            }),
-        );
+            });
+        let space = Vec2::new(fixed_w.unwrap_or(fallback_w), fixed_h.unwrap_or(fallback_h));
         let start = std::time::Instant::now();
         let (chunk, measured) =
             solve_isolated_with_measurer(world, boundary, space, &mut measure_fn);
@@ -2660,5 +2704,98 @@ mod tests {
         engine.sync(&w, root);
         assert_eq!(engine.node_count(), 2);
         assert!(engine.rect(card_b).is_none());
+    }
+
+    /// 显式传入较大 `available_space` 后，单轴锁定宽度的子树其未锁高度轴可随折行变化自由伸展与收缩。
+    #[test]
+    fn solve_subtree_with_available_space_lets_unlocked_height_grow_and_shrink_on_wrap() {
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(800.0);
+        w.node_mut(root).desc.height = Dim::px(600.0);
+
+        let mut popup_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::px(300.0))
+            .height(Dim::AUTO)
+            .flags(NodeFlags::CLIP);
+        popup_desc.max_height = Dim::px(500.0);
+        let popup = w.insert(root, popup_desc, loc());
+
+        let text_desc = RawNodeDesc::text()
+            .width(Dim::percent(100.0))
+            .height(Dim::AUTO)
+            .flags(NodeFlags::WRAP);
+        let text_node = w.insert(popup, text_desc, loc());
+        w.set_text(text_node, "wrapped paragraph".to_owned());
+
+        let measure_wrap =
+            |_id: NodeId, known_w: Option<f32>, avail: taffy::Size<AvailableSpace>| {
+                let max_w = known_w
+                    .or(match avail.width {
+                        AvailableSpace::Definite(v) => Some(v),
+                        _ => None,
+                    })
+                    .unwrap_or(300.0)
+                    .max(1.0);
+                let lines = (1000.0 / max_w).ceil().max(1.0);
+                Vec2::new(max_w, lines * 20.0)
+            };
+
+        let mut engine = LayoutEngine::new();
+        engine.solve_with_measurer(&mut w, root, Vec2::new(800.0, 600.0), measure_wrap);
+        let initial_h = engine.rect(popup).expect("initial popup rect").height();
+        assert!(
+            (initial_h - 80.0).abs() < 0.5,
+            "initial wrapped height at 300dp width should be 80dp, got {initial_h}"
+        );
+
+        // 缩窄宽度至 150dp（7 行 = 140dp）：显式传入安全区 available_space (800x500)，
+        // 未锁高度轴必须自由伸展至 140dp，而不得被上一次的 80dp 截断。
+        w.node_mut(popup).desc.width = Dim::px(150.0);
+        w.node_mut(popup).desc.height = Dim::AUTO;
+        w.node_mut(popup).desc.max_height = Dim::px(500.0);
+        engine.solve_subtree_with_measurer_and_available_space(
+            &mut w,
+            popup,
+            Vec2::new(800.0, 600.0),
+            Vec2::new(800.0, 500.0),
+            measure_wrap,
+        );
+        let taller_h = engine.rect(popup).expect("narrow popup rect").height();
+        assert!(
+            (taller_h - 140.0).abs() < 0.5,
+            "unlocked height should grow to 140dp at 150dp width, got {taller_h}"
+        );
+
+        // 拉宽至 500dp（2 行 = 40dp）：未锁高度轴必须自动收缩回 40dp。
+        w.node_mut(popup).desc.width = Dim::px(500.0);
+        engine.solve_subtree_with_measurer_and_available_space(
+            &mut w,
+            popup,
+            Vec2::new(800.0, 600.0),
+            Vec2::new(800.0, 500.0),
+            measure_wrap,
+        );
+        let shorter_h = engine.rect(popup).expect("wide popup rect").height();
+        assert!(
+            (shorter_h - 40.0).abs() < 0.5,
+            "unlocked height should shrink to 40dp at 500dp width, got {shorter_h}"
+        );
+
+        // 极窄 20dp（50 行 = 1000dp > max_height 500dp）：受安全区 max_height 封顶在 500dp。
+        w.node_mut(popup).desc.width = Dim::px(20.0);
+        engine.solve_subtree_with_measurer_and_available_space(
+            &mut w,
+            popup,
+            Vec2::new(800.0, 600.0),
+            Vec2::new(800.0, 500.0),
+            measure_wrap,
+        );
+        let capped_h = engine.rect(popup).expect("capped popup rect").height();
+        assert!(
+            (capped_h - 500.0).abs() < 0.5,
+            "unlocked height should cap at safe max_height 500dp, got {capped_h}"
+        );
     }
 }

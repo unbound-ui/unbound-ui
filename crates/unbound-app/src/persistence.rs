@@ -57,51 +57,225 @@ impl PersistedScrollEntry {
     }
 }
 
-/// 单条持久化弹窗逻辑像素尺寸记录（ADR-0118）。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PersistedPopupSize {
-    /// 逻辑宽度（dp）。
-    pub width: f32,
-    /// 逻辑高度（dp）。
-    pub height: f32,
+/// 逐轴独立的弹窗期望逻辑尺寸（dp，ADR-0118）。
+///
+/// - 仅拖拽水平边时写入 `width = Some(w)`，保留 `height` 原状（未锁定时维持 `None` 自动跟随内容与安全区）；
+/// - 仅拖拽垂直边时写入 `height = Some(h)`，保留 `width` 原状；
+/// - 拖拽角点时同时写入双轴；
+/// - 双击启用句柄复位清空双轴。
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct AxisDesiredSize {
+    /// 用户主动锁定的逻辑宽度（dp）；`None` 表示宽度保持默认自适应。
+    pub width: Option<f32>,
+    /// 用户主动锁定的逻辑高度（dp）；`None` 表示高度保持默认自适应。
+    pub height: Option<f32>,
 }
 
-impl PersistedPopupSize {
-    /// 使用逻辑宽高构造持久化弹窗尺寸条目。
+impl AxisDesiredSize {
+    /// 双轴均未锁定（完全默认自适应）。
+    pub const NONE: Self = Self {
+        width: None,
+        height: None,
+    };
+
+    /// 构造逐轴期望尺寸。
     #[must_use]
-    pub const fn new(width: f32, height: f32) -> Self {
+    pub const fn new(width: Option<f32>, height: Option<f32>) -> Self {
         Self { width, height }
     }
 
-    /// 从二维尺寸向量构造持久化条目。
+    /// 同时锁定宽与高。
     #[must_use]
-    pub const fn from_vec2(size: Vec2) -> Self {
+    pub const fn both(width: f32, height: f32) -> Self {
         Self {
-            width: size.x,
-            height: size.y,
+            width: Some(width),
+            height: Some(height),
         }
     }
 
-    /// 若二维尺寸为有限正数则构造持久化条目，否则返回 `None`。
+    /// 从二维逻辑尺寸向量构造双轴锁定值。
+    #[must_use]
+    pub const fn from_vec2(size: Vec2) -> Self {
+        Self::both(size.x, size.y)
+    }
+
+    /// 仅锁定宽度，高度保持默认自适应（`None`）。
+    #[must_use]
+    pub const fn width_only(width: f32) -> Self {
+        Self {
+            width: Some(width),
+            height: None,
+        }
+    }
+
+    /// 仅锁定高度，宽度保持默认自适应（`None`）。
+    #[must_use]
+    pub const fn height_only(height: f32) -> Self {
+        Self {
+            width: None,
+            height: Some(height),
+        }
+    }
+
+    /// 是否双轴均未设置。
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.width.is_none() && self.height.is_none()
+    }
+
+    /// 校验是否至少有一轴为有限正数，且所有已设置轴均为有限正数（过滤 `NaN`/`±Inf`/非正值）。
+    #[must_use]
+    pub fn is_valid(self) -> bool {
+        let width_ok = self.width.is_none_or(|w| w.is_finite() && w > 0.0);
+        let height_ok = self.height.is_none_or(|h| h.is_finite() && h > 0.0);
+        (self.width.is_some() || self.height.is_some()) && width_ok && height_ok
+    }
+
+    /// 若校验合法则返回自身，否则返回 `None`。
+    #[must_use]
+    pub fn validated(self) -> Option<Self> {
+        self.is_valid().then_some(self)
+    }
+
+    /// 以 `override_axes` 中非 `None` 的轴覆盖当前值，保留其余轴不变。
+    #[must_use]
+    pub const fn merge_with(self, override_axes: Self) -> Self {
+        Self {
+            width: match override_axes.width {
+                Some(w) => Some(w),
+                None => self.width,
+            },
+            height: match override_axes.height {
+                Some(h) => Some(h),
+                None => self.height,
+            },
+        }
+    }
+
+    /// 结合默认回退尺寸解析为完整二维逻辑尺寸（未锁定轴回退至 `fallback`）。
+    #[must_use]
+    pub const fn resolve_with_fallback(self, fallback: Vec2) -> Vec2 {
+        Vec2::new(
+            match self.width {
+                Some(w) => w,
+                None => fallback.x,
+            },
+            match self.height {
+                Some(h) => h,
+                None => fallback.y,
+            },
+        )
+    }
+
+    /// 仅当双轴均已锁定且合法时转换为 `Vec2`。
+    #[must_use]
+    pub fn to_both_vec2(self) -> Option<Vec2> {
+        match (self.width, self.height) {
+            (Some(w), Some(h)) if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 => {
+                Some(Vec2::new(w, h))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// 单条持久化弹窗逻辑像素尺寸记录（ADR-0118）。
+///
+/// 支持逐轴独立持久化（单轴为 `None` 时序列化自动省略），并维持 Schema v1
+/// 天然向后兼容旧版 `{ "width": 400.0, "height": 300.0 }` 双轴快照 JSON。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PersistedPopupSize {
+    /// 逻辑宽度（dp）；`None` 表示宽度保持默认自适应。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+    /// 逻辑高度（dp）；`None` 表示高度保持默认自适应。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f32>,
+}
+
+impl PersistedPopupSize {
+    /// 使用双轴逻辑宽高构造持久化弹窗尺寸条目。
+    #[must_use]
+    pub const fn new(width: f32, height: f32) -> Self {
+        Self {
+            width: Some(width),
+            height: Some(height),
+        }
+    }
+
+    /// 使用可选双轴构造持久化弹窗尺寸条目。
+    #[must_use]
+    pub const fn from_axes(width: Option<f32>, height: Option<f32>) -> Self {
+        Self { width, height }
+    }
+
+    /// 构造仅锁定宽度的持久化弹窗尺寸条目。
+    #[must_use]
+    pub const fn width_only(width: f32) -> Self {
+        Self {
+            width: Some(width),
+            height: None,
+        }
+    }
+
+    /// 构造仅锁定高度的持久化弹窗尺寸条目。
+    #[must_use]
+    pub const fn height_only(height: f32) -> Self {
+        Self {
+            width: None,
+            height: Some(height),
+        }
+    }
+
+    /// 从逐轴期望尺寸构造持久化条目。
+    #[must_use]
+    pub const fn from_axis_desired(size: AxisDesiredSize) -> Self {
+        Self {
+            width: size.width,
+            height: size.height,
+        }
+    }
+
+    /// 若逐轴期望尺寸合法（至少一轴为有限正数且无非法浮点）则构造持久化条目，否则返回 `None`。
+    #[must_use]
+    pub fn try_from_axis_desired(size: AxisDesiredSize) -> Option<Self> {
+        let entry = Self::from_axis_desired(size);
+        entry.is_valid().then_some(entry)
+    }
+
+    /// 从二维尺寸向量构造双轴持久化条目。
+    #[must_use]
+    pub const fn from_vec2(size: Vec2) -> Self {
+        Self::new(size.x, size.y)
+    }
+
+    /// 若二维尺寸为有限正数则构造双轴持久化条目，否则返回 `None`。
     #[must_use]
     pub fn try_from_vec2(size: Vec2) -> Option<Self> {
         let entry = Self::from_vec2(size);
         entry.is_valid().then_some(entry)
     }
 
-    /// 校验宽高是否均为有限正数（过滤 `NaN`、`Inf` 与非正值）。
+    /// 校验是否至少有一轴为有限正数，且所有已设置轴均无 `NaN`/`±Inf`/非正值。
     #[must_use]
     pub fn is_valid(self) -> bool {
-        self.width.is_finite() && self.height.is_finite() && self.width > 0.0 && self.height > 0.0
+        AxisDesiredSize::new(self.width, self.height).is_valid()
     }
 
-    /// 转换为经过合法性校验的二维逻辑尺寸向量。
+    /// 转换为经过合法性校验的逐轴期望尺寸。
+    #[must_use]
+    pub fn to_axis_desired(self) -> Option<AxisDesiredSize> {
+        AxisDesiredSize::new(self.width, self.height).validated()
+    }
+
+    /// 仅当双轴均已设置且为有限正数时转换为二维逻辑尺寸向量。
     #[must_use]
     pub fn to_sanitized_vec2(self) -> Option<Vec2> {
-        self.is_valid().then(|| Vec2::new(self.width, self.height))
+        self.to_axis_desired()
+            .and_then(AxisDesiredSize::to_both_vec2)
     }
 
-    /// 清洗并按 `[min_size, max_size]` 与当前 `viewport_size - 2 * safe_margin` 边界钳制尺寸。
+    /// 清洗并按 `[min_size, max_size]` 与当前 `viewport_size - 2 * safe_margin` 边界钳制双轴尺寸。
     #[must_use]
     pub fn clamp_to_bounds(
         self,

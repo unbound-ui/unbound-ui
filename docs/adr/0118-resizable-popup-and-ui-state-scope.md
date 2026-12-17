@@ -1,7 +1,7 @@
 # ADR-0118：弹窗与浮层可拖拽调尺寸原语及四级 UI 状态作用域
 
-- **状态**：已采纳（2026-12-14）
-- **关联工单**：`unbound-ui/unbound-ui#1586`（父 Spec）、`#1588`、`#1589`、`#1590`、`#1591`
+- **状态**：已采纳（2026-12-14；2026-12-17 经 `#2082` 修订）
+- **关联工单**：`unbound-ui/unbound-ui#1586`（首期父 Spec）、`#1588`、`#1589`、`#1590`、`#1591`；`#2082`（动态最大尺寸与逐轴自适应修订父 Spec）、`#2083`、`#2084`、`#2085`
 - **编号说明**：原 Spec `#1586` 与子工单 `#1591` 草案记作 `ADR-0112`；因主干先行合入后景强度连续化决策并顺延占用 `ADR-0112`（`#1593`），本决策在落盘时因 `ADR-0116`（渲染管线帧调试器）与 `ADR-0117` 已占用，顺延编号为 **`ADR-0118`** 以满足仓库 ADR 编号唯一性门禁。
 - **关联 ADR**：ADR-0062（UI 状态持久化与零磁盘 I/O）、ADR-0087（Light-Dismiss 与模态边界）、ADR-0092（提示决策与作用域）、ADR-0106（统一浮层自适应避让与材质降级）、ADR-0110（`ScopedFreeze` 与作用域释放）
 
@@ -47,26 +47,42 @@ pub enum UiStateScope {
   - **`FlyoutPlacement::Floating`（`ResizeBehaviorMode::SingleEdge`）**：`AutoFromPlacement` 默认 8 向全开，按 `1× delta` 单侧扩展。
   - **居中 `StandardModal`（`ResizeBehaviorMode::SymmetricCenter`）**：`AutoFromPlacement` 默认 8 向全开，拖拽任意边或角时按 `2× delta` 对称扩展宽高，始终保持弹窗视觉居中且无需持久化额外坐标偏移。
 - **热区几何规范**：边热区默认厚度 `DEFAULT_RESIZE_EDGE_THICKNESS_DP = 6.0`（6–8dp 规范），角点热区默认 `DEFAULT_RESIZE_CORNER_SIZE_DP = 12.0`（12×12dp），由 `compute_handle_rects` 严格内嵌生成于弹窗矩形内部，默认最小尺寸 `DEFAULT_RESIZABLE_MIN_SIZE = Vec2::new(200.0, 120.0)`。
+- **强类型动态最大尺寸策略（`PopupMaxSizePolicy`，2026-12-17 修订）**：
+  - 彻底移除静态 `ResizableSpec::max_size` 字段及 `with_max_size` / `with_size_bounds` 方法（零兼容层），改为挂载强类型策略 `ResizableSpec::max_size_policy: PopupMaxSizePolicy`：
+    - `PopupMaxSizePolicy::ContentFit { breathing_room }`（默认，采用 8dp 网格常量 `DEFAULT_RESIZABLE_BREATHING_ROOM = Vec2::new(64.0, 48.0)`）：单轴动态上限 `min(content_fit + breathing_room, safe_area_max)`；当长列表内容高度超过安全区时自动平滑贴合 `safe_area_max`；
+    - `PopupMaxSizePolicy::SafeArea`：仅受扣除 `ExclusionZone`（`Flyout`）或整窗视口边距 `DIALOG_VIEWPORT_INSET`（`StandardModal`）后的安全区上限约束；
+    - `PopupMaxSizePolicy::Fixed(Vec2)`：显式逻辑像素硬上限（仍与 `safe_area_max` 取最小值）。
 
-### 3. `desired_size` 与 `effective_size` 严格分离不变量
+### 3. 单帧零闪烁内容适应测量、单一真值 `ResolvedResizeBounds` 与逐轴 `AxisDesiredSize`
 
-- **`desired_size`（期望尺寸）**：用户主动拖拽提交后存入 `PopupSizeStore`（并在 `Persistent` 作用域下写入快照）的逻辑像素尺寸，仅受 `ResizableSpec::clamp_desired_size` 的 `[min_size, max_size]` 约束。
-- **`effective_size`（有效渲染尺寸）**：单帧布局阶段经 `ResizableSpec::resolve_effective_size` / `clamp_popup_size_to_bounds` 叠加 `viewport_size - 2 * safe_margin` 及 `AvoidanceSession` 避让钳制后实际用于排布与绘制的尺寸。
-- **单向不污染规则**：当主窗口临时缩小或发生避让收缩时，仅缩小当帧 `effective_size`，**严禁**回写覆盖 `PopupSizeStore` 中的 `desired_size`。主窗口恢复尺寸后，弹窗自动还原至用户先前设定的 `desired_size`。当视口临时小于 `min_size` 时，安全收窄至可用视口，绝不发生 `f32::clamp` panic。
-- **非法值清洗**：读取、写入与快照水合均通过 `PersistedPopupSize::is_valid` 严格过滤 `NaN`、`±Inf` 与 `<= 0.0` 的非正数。
+- **单帧内容适应测量与局部子树重排**：
+  - `view()` 构建期 `Flyout` 与 `StandardModal` 始终按默认自适应结构构建（`StandardModal` 始终保留 `adaptive_scroll_view_with` 纵向滚动与内容自然高度测量，不再因存在手动期望尺寸而退化为普通容器）。
+  - `layout_pending` 首趟 Taffy 求解测得默认态尺寸 `default_measured_size`，并结合内部 `ScrollScopeBegin` 未裁切内容节点尺寸算出真实 `content_fit`。仅当解析后的有效尺寸与首趟测量尺寸任一轴偏差超过 `0.5dp` 时，调用 `LayoutEngine::solve_subtree_with_measurer_and_available_space` 传入显式安全区 `available_space` 执行单次局部子树重排，确保单轴锁宽时未锁高度轴随折行变化自由伸缩至安全区上限。
+  - `StandardModal` 在局部重排后同步按 `ModalPlacement` 平移居中坐标并更新 8 向缩放热区节点，彻底消除首帧或高度自适应变化时的热区漂移；且严格遵循整窗对称安全区，不扣除底层非模态 `ExclusionZone`。
+- **当帧单一真值 `ResolvedResizeBounds` 与起手零跳变**：
+  - 在 `layout_pending` 统一产出当帧唯一 `ResolvedResizeBounds { min, max, default_size }` 下发至指针交互与 `PopupResizeSession`：
+    - `effective_max = policy_max.min(effective_safe)`（各轴独立取小且保底 `1.0`）；
+    - `effective_min = spec.min_size.min(default_rendered_size).min(effective_max)`（当默认避让/自适应渲染尺寸小于 `spec.min_size` 时允许起手零跳变并可平滑拖回原默认尺寸）。
+  - 拖拽预览与提交实时受 `[bounds.min, bounds.max]` 钳制，消除拖出安全区或内容上限后的回拖死区。
+- **逐轴独立期望尺寸（`AxisDesiredSize`）与单向不污染不变量**：
+  - **`desired_size`（`AxisDesiredSize { width: Option<f32>, height: Option<f32> }`）**：用户主动拖拽提交后存入 `PopupSizeStore` 的逐轴独立逻辑像素偏好——仅拖拽水平边只写入 `width`（未锁高度轴保持 `None` 继续自适应），仅拖拽垂直边只写入 `height`，拖拽角点写入双轴，双击启用手柄清除双轴恢复默认自适应。
+  - **`effective_size`（有效渲染尺寸）**：单帧布局阶段将 `desired_size`（或拖拽期 `preview_size`）经当帧 `ResolvedResizeBounds` 联合钳制后实际用于排布与绘制的瞬时尺寸。
+  - **单向不污染规则**：当主窗口临时缩小、内容临时变短或发生避让收缩时，仅缩小当帧 `effective_size`，**严禁**回写覆盖 `PopupSizeStore` 中的 `desired_size`。恢复后自动还原用户先前的偏好尺寸。
+  - **非法值清洗**：读取、写入与快照水合均通过 `PersistedPopupSize::is_valid`（至少一轴为有限正数）严格过滤 `NaN`、`±Inf` 与 `<= 0.0` 的非正数。
 
 ### 4. Preview vs Commit 隔离、双击复位与强类型快照协议
 
 - **Preview vs Commit 会话（`PopupResizeSession`）**：
-  - 复用 `SplitPane` 模式：拖拽期间（`begin_popup_resize` → `update_popup_resize_preview`）仅更新会话内存中的 `preview_size`，且 `resolve_desired_size` 优先返回 `preview_size` 以屏蔽外部受控覆盖；此阶段不写入 `PopupSizeStore`，不置持久化脏标。
-  - 指针释放（`commit_popup_resize`）时一次性提交至目标 `UiStateScope`；异常取消（`cancel_popup_resize`）时干净丢弃预览态。
-  - 双击任意启用热区（且 `spec.double_click_reset == true`，默认开启）触发 `reset_popup_size` / `double_click_reset`，移除当前作用域内保存的尺寸记录以恢复默认尺寸。
+  - 复用 `SplitPane` 模式：拖拽期间（`begin_popup_resize` → `update_popup_resize_preview`）仅更新会话内存中的逐轴 `preview_size`（并实时同步当帧 `ResolvedResizeBounds`），且 `resolve_desired_size` 优先返回 `preview_size` 以屏蔽外部受控覆盖；此阶段不写入 `PopupSizeStore`，不置持久化脏标。
+  - 指针释放（`commit_popup_resize`）时一次性提交至目标 `UiStateScope`（仅覆盖本次拖拽触及的轴）；异常取消（`cancel_popup_resize`）时干净丢弃预览态。
+  - 双击任意启用热区（且 `spec.double_click_reset == true`，默认开启）触发 `reset_popup_size` / `double_click_reset`，一键清除双轴保存记录以恢复完全默认自适应。
 - **强类型快照 Schema 演进（`PersistedUiStateSnapshot::popup_sizes`）**：
-  - 维持 `PERSISTED_UI_STATE_SCHEMA_VERSION = 1` 向后兼容，在 `PersistedUiStateSnapshot` 中新增一级强类型字段：
+  - 维持 `PERSISTED_UI_STATE_SCHEMA_VERSION = 1` 向后兼容，在 `PersistedUiStateSnapshot` 中通过一级强类型字段承载逐轴可选尺寸：
     ```rust
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub popup_sizes: BTreeMap<PersistKey, PersistedPopupSize>,
     ```
+    其中 `PersistedPopupSize` 的 `width: Option<f32>` 与 `height: Option<f32>` 均标注 `#[serde(default, skip_serializing_if = "Option::is_none")]`，天然反序列化兼容既有双轴 `{ "width": ..., "height": ... }` 快照。
   - 仅 `UiStateScope::Persistent` 条目参与 `export_persisted_ui_state` / `hydrate_persisted_ui_state`；`Ephemeral`、`Scoped`、`Session` 条目严禁进入快照。
 - **脏标与版本号通知**：
   - `AppRuntime` 暴露 `is_persisted_popup_sizes_dirty()`、`take_persisted_popup_sizes_dirty()` 与单调递增 `persisted_popup_sizes_revision()`。
@@ -84,7 +100,7 @@ pub enum UiStateScope {
 
 ## 跨仓契约（下游宿主接入）
 
-- 下游桌面应用（如 Dunting）在冷启动读盘后调用 `AppRuntime::hydrate_persisted_ui_state(snapshot)`，自动恢复 `popup_sizes` 与滚动偏移。
+- 下游桌面宿主应用在冷启动读盘后调用 `AppRuntime::hydrate_persisted_ui_state(snapshot)`，自动恢复 `popup_sizes` 与滚动偏移。
 - 宿主在帧末或定时器轮询 `AppRuntime::take_persisted_popup_sizes_dirty()`（或对比 `persisted_popup_sizes_revision()`），按宿主防抖策略调用 `export_persisted_ui_state()` 落盘或执行多窗口合并。
 - 当宿主执行全局 UI 偏好重置（如 `ResetScope::All`）时，可经快照置空重新水合或调用 `PopupSizeStore::clear_all_persistent()` 统一清理。
 

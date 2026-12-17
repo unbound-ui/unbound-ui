@@ -12,10 +12,9 @@
 use std::collections::BTreeMap;
 
 use rustc_hash::FxHashMap;
-use unbound_math::Vec2;
 use unbound_widgets::{PersistKey, PersistedReorderLayout, SanitizeConfig};
 
-use crate::persistence::{PersistedPopupSize, sanitize_persisted_reorder_layout};
+use crate::persistence::{AxisDesiredSize, PersistedPopupSize, sanitize_persisted_reorder_layout};
 
 /// 通用四级 UI 状态生命周期作用域（ADR-0118）。
 ///
@@ -111,11 +110,11 @@ impl UiStateScope {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PopupSizeStore {
     /// 瞬态尺寸表（按弹窗节点键索引；弹窗卸载或关闭时自动回收）。
-    ephemeral: FxHashMap<u64, Vec2>,
+    ephemeral: FxHashMap<u64, AxisDesiredSize>,
     /// 作用域级尺寸表（外层键为 `scope_id`，`release_scope` 可 O(1) 级联清理）。
-    scoped: FxHashMap<u64, FxHashMap<String, Vec2>>,
+    scoped: FxHashMap<u64, FxHashMap<String, AxisDesiredSize>>,
     /// 进程会话级尺寸表（不参与 `PersistedUiStateSnapshot` 导出）。
-    session: FxHashMap<String, Vec2>,
+    session: FxHashMap<String, AxisDesiredSize>,
     /// 跨重启持久化尺寸表（导出与水合至 `PersistedUiStateSnapshot::popup_sizes`）。
     persistent: BTreeMap<PersistKey, PersistedPopupSize>,
     /// 持久化尺寸自上次消费脏标以来是否发生过用户变更（提交缩放或双击复位）。
@@ -131,9 +130,9 @@ impl PopupSizeStore {
         Self::default()
     }
 
-    /// 读取指定弹窗在对应作用域下已记录的期望尺寸（已过滤非法浮点与非正值）。
+    /// 读取指定弹窗在对应作用域下已记录的逐轴期望尺寸（已过滤非法浮点与非正值）。
     #[must_use]
-    pub fn get(&self, popup_key: u64, scope: &UiStateScope) -> Option<Vec2> {
+    pub fn get(&self, popup_key: u64, scope: &UiStateScope) -> Option<AxisDesiredSize> {
         let candidate = match scope {
             UiStateScope::Ephemeral => self.ephemeral.get(&popup_key).copied(),
             UiStateScope::Scoped { scope_id, key } => self
@@ -145,20 +144,20 @@ impl PopupSizeStore {
             UiStateScope::Persistent(key) => self
                 .persistent
                 .get(key)
-                .and_then(|entry| entry.to_sanitized_vec2()),
+                .and_then(|entry| entry.to_axis_desired()),
         };
-        candidate.filter(|size| is_valid_popup_size(*size))
+        candidate.and_then(AxisDesiredSize::validated)
     }
 
-    /// 写入指定弹窗在对应作用域下的期望尺寸。
+    /// 写入指定弹窗在对应作用域下的逐轴期望尺寸。
     ///
     /// 返回 `true` 表示输入合法且已写入；若为 `UiStateScope::Persistent` 且值实际变化，
     /// 会同步置位持久化脏标并递增版本号。
-    pub fn set(&mut self, popup_key: u64, scope: &UiStateScope, size: Vec2) -> bool {
-        let Some(entry) = PersistedPopupSize::try_from_vec2(size) else {
+    pub fn set(&mut self, popup_key: u64, scope: &UiStateScope, size: AxisDesiredSize) -> bool {
+        let Some(entry) = PersistedPopupSize::try_from_axis_desired(size) else {
             return false;
         };
-        let sanitized = Vec2::new(entry.width, entry.height);
+        let sanitized = AxisDesiredSize::new(entry.width, entry.height);
         match scope {
             UiStateScope::Ephemeral => {
                 self.ephemeral.insert(popup_key, sanitized);
@@ -305,13 +304,6 @@ impl PopupSizeStore {
     pub fn persistent_len(&self) -> usize {
         self.persistent.len()
     }
-}
-
-/// 校验逻辑像素尺寸是否为有限正数。
-#[inline]
-#[must_use]
-pub(crate) fn is_valid_popup_size(size: Vec2) -> bool {
-    size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0
 }
 
 /// 按四级 [`UiStateScope`] 分层管理控件排序布局覆盖层的纯内存存储（ADR-0125）。

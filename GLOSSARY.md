@@ -1754,30 +1754,34 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 由 `SettingsRegistry::project_sidebar` / `project_sidebar_with_overlay` 产出的纯函数侧栏视图模型，包含 `SidebarEntry::{Header, Separator, UserSeparator, CollapsibleGroup, Item}` 与固定 `footer_items`；无用户覆盖层时严格保持 ADR-0079 默认基线零视觉侵入，存在覆盖层时自动执行 1 层分组深度上限与无损调和、首尾/连续孤儿分隔线剔除、关键词过滤及可聚焦模块下标映射，供声明式视图与门面共享消费。
 *避免使用*：在视图层各自遍历扁平 `modules()` 列表并手写分隔线、分组裁剪或焦点跳过逻辑
 
-## 可缩放弹窗与四级 UI 状态作用域（ADR-0118 / Spec #1586）
+## 可缩放弹窗与四级 UI 状态作用域（ADR-0118 / Spec #1586 & #2082）
 
 **四级 UI 状态作用域（`UiStateScope`）**：
 框架运行时统一的 UI 控件状态生命周期显式声明枚举，严格划分为 `Ephemeral`（关闭即失）、`Scoped { scope_id, key }`（随 `ScopedFreeze` 作用域存活并在 `release_scope` 时自动级联 GC）、`Session(String)`（本次进程内跨开关与跨 Tab 保留、不入持久化快照）与 `Persistent(PersistKey)`（唯一纳入 `PersistedUiStateSnapshot` 导出与水合的跨重启层级）。
 *避免使用*：为弹窗单独造专有生命周期枚举、隐式全局持久化或不声明作用域的默认记忆
 
 **声明式弹窗可缩放规格（`ResizableSpec`）**：
-挂载于 `FlyoutDesc::with_resizable` 与 `StandardModal::with_resizable` 的统一可缩放配置结构，强制显式传入 `UiStateScope`（刻意不实现 `Default`），并声明 `edges: ResizeEdges`、`min_size`、`max_size` 与默认开启的 `double_click_reset`；由共享缩放引擎统一驱动热区生成、光标锁定、材质降级与 Preview/Commit 提交。
-*避免使用*：在业务页面手写拖拽坐标计算、忽略作用域声明的可缩放开关
+挂载于 `FlyoutDesc::with_resizable` 与 `StandardModal::with_resizable` 的统一可缩放配置结构，强制显式传入 `UiStateScope`（刻意不实现 `Default`），并声明 `edges: ResizeEdges`、`min_size`、动态最大尺寸策略 `max_size_policy: PopupMaxSizePolicy` 与默认开启的 `double_click_reset`；由共享缩放引擎统一驱动热区生成、光标锁定、材质降级与 Preview/Commit 提交。
+*避免使用*：在业务页面手写拖拽坐标计算、忽略作用域声明或重新引入静态 `max_size` 封顶字段
 
-**方向感知缩放边集合（`ResizeEdges` / `AutoFromPlacement`）**：
-描述可缩放弹窗启用哪些边与角热区的配置枚举；默认变体 `AutoFromPlacement` 针对锚定 `Flyout` 自动锁定贴近锚点的边、仅开放自由扩展侧边与角点（如右下角锚定 `Placement::TopEnd` 仅开放左、上、左上 3 向且自动反转左/上增量符号），针对自由浮动浮层与居中 `StandardModal` 则默认开放全部 8 向热区。
-*避免使用*：锚定浮层开放全部 8 条边导致拖拽时锚点漂移、居中模态框采用单侧扩展导致偏心
+**弹窗动态最大尺寸策略（`PopupMaxSizePolicy`）**：
+控制可缩放弹窗单帧动态最大尺寸上限的强类型策略枚举：默认变体 `ContentFit { breathing_room }` 以首趟内容适应尺寸叠加默认留白 `DEFAULT_RESIZABLE_BREATHING_ROOM`（`64×48dp`）并与安全区取小（长列表自动贴合安全区）；`SafeArea` 仅受扣除避让区或视口边距后的安全区约束；`Fixed(Vec2)` 为极少数硬像素上限特例（仍与安全区取小）。
+*避免使用*：对所有弹窗统一放开无限拉大造成空洞，或在 `ResizableSpec` 上叠加静态最大尺寸兼容壳
 
-**期望尺寸（`desired_size`）**：
-用户通过拖拽提交后保存在对应 `UiStateScope` 存储（及 `PersistedUiStateSnapshot::popup_sizes`）中的弹窗逻辑像素偏好尺寸，仅受 `ResizableSpec` 的 `[min_size, max_size]` 约束；主窗口临时缩小或避让收缩绝不覆写 `desired_size`，确保窗口恢复后能准确还原用户偏好。
-*避免使用*：把经过当前小视口裁切后的实际绘制矩形直接回写进持久化偏好
+**当帧唯一缩放边界（`ResolvedResizeBounds`）**：
+在 `layout_pending` 首趟自然测量后基于真实 `content_fit`、默认渲染尺寸与安全区统一计算出的当帧唯一真值边界 `{ min, max, default_size }`：`max` 为策略上限与安全区取小，`min` 在默认避让渲染尺寸小于 `spec.min_size` 时向下兼容以保证起手拖拽零跳变并可平滑拖回原默认尺寸。
+*避免使用*：在构建期与布局期分轨计算两套不一致的最小/最大缩放边界
+
+**逐轴独立期望尺寸（`AxisDesiredSize` / `desired_size`）**：
+用户通过拖拽提交后保存在对应 `UiStateScope` 存储（及 `PersistedUiStateSnapshot::popup_sizes`）中的逐轴独立逻辑像素偏好 `{ width: Option<f32>, height: Option<f32> }`：仅拖水平边只锁定 `width`（未锁高度轴保持 `None` 继续随折行自动伸缩），仅拖垂直边只锁定 `height`，拖角点锁定双轴，双击启用手柄清除双轴；主窗口临时缩小、内容临时变短或避让收缩绝不覆写 `desired_size`。
+*避免使用*：把经过当前小视口裁切后的实际绘制矩形直接回写进持久化偏好，或单边拖拽时强行锁死另一轴
 
 **有效渲染尺寸（`effective_size`）**：
-单帧布局阶段将 `desired_size`（或拖拽期 `preview_size`）经 `[min_size, max_size]`、当前 `viewport_size - 2 * safe_margin` 与 `AvoidanceSession` 安全避让联合钳制后实际用于排布与渲染的瞬时逻辑尺寸；它只作用于当帧布局，永不反向污染 `desired_size`。
+单帧布局阶段将逐轴 `desired_size`（或拖拽期 `preview_size`）经当帧 `ResolvedResizeBounds` 联合钳制后实际用于局部子树重排与渲染的瞬时逻辑尺寸；它只作用于当帧布局，永不反向污染 `desired_size`。
 *避免使用*：将当帧视口钳制结果与用户期望尺寸混存为同一字段
 
 **弹窗缩放会话（`PopupResizeSession`）**：
-复用 `SplitPane` Preview vs Commit 隔离模式的共享拖拽缩放状态机：拖拽期间仅在会话内存更新 `preview_size`、通过 `app_cursor_override` 锁定对应方向缩放光标、联动 `is_dragging_or_resizing` 触发 ADR-0106 材质降级并屏蔽外部受控覆盖；仅在指针释放 `commit_drag` 或双击热区 `double_click_reset` 时一次性写入目标作用域并按需置位持久化脏标。
+复用 `SplitPane` Preview vs Commit 隔离模式的共享拖拽缩放状态机：拖拽期间实时消费当帧 `ResolvedResizeBounds`、仅在会话内存更新逐轴 `preview_size` 并按边界实时钳制（消除超限回拖死区）、通过 `app_cursor_override` 锁定对应方向缩放光标、联动 `is_dragging_or_resizing` 触发 ADR-0106 材质降级并屏蔽外部受控覆盖；仅在指针释放 `commit_drag` 或双击热区 `double_click_reset` 时一次性写入目标作用域并按需置位持久化脏标。
 *避免使用*：拖拽每一帧直接写持久化存储并频繁触发脏标落盘
 
 **原生弹出窗拖拽锁定（Native Popup Resize Lock）**：
