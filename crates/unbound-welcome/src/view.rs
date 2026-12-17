@@ -11,6 +11,7 @@
 use accesskit::Role;
 use unbound_abi::{Align, Dim, Edges, Justify, NodeFlags, RawNodeDesc};
 use unbound_app::i18n::Locale;
+use unbound_app::settings::{ContentSection, SectionStack};
 use unbound_app::{ViewBuilder, mix_key};
 use unbound_icons::FluentIcon;
 use unbound_input::ScopeId;
@@ -268,10 +269,15 @@ pub fn render_welcome_view(
 
                     scroll.container(mix_key(key, 0x5745_c000), center_desc, |center| {
                         let content_key = mix_key(key, 0x5745_c001);
+                        let section_density = if is_narrow {
+                            typography::geometry::SectionDensity::Balanced
+                        } else {
+                            typography::geometry::SectionDensity::Spacious
+                        };
                         let mut surface_desc = RawNodeDesc::container()
                             .column()
                             .width(Dim::percent(100.0))
-                            .gap(if is_narrow { 16.0 } else { 20.0 });
+                            .gap(section_density.section_gap());
                         surface_desc.max_width = Dim::px(max_width);
                         surface_desc.min_width = Dim::px(0.0);
                         surface_desc.flex_shrink = 0.0;
@@ -302,7 +308,7 @@ pub fn render_welcome_view(
                                     view_state,
                                     &strings,
                                     1,
-                                    is_narrow,
+                                    section_density,
                                     hooks,
                                 );
                                 let qa_columns = if is_narrow { 1 } else { 2 };
@@ -315,6 +321,7 @@ pub fn render_welcome_view(
                                     &step.quick_actions,
                                     &strings,
                                     qa_columns,
+                                    section_density,
                                 );
                                 render_wizard_step_note(col, key, step_idx, step);
                             } else {
@@ -327,7 +334,7 @@ pub fn render_welcome_view(
                                     view_state,
                                     &strings,
                                     columns,
-                                    is_narrow,
+                                    section_density,
                                     hooks,
                                 );
                                 render_quick_actions_slice(
@@ -337,6 +344,7 @@ pub fn render_welcome_view(
                                     &model.quick_actions,
                                     &strings,
                                     columns,
+                                    section_density,
                                 );
                                 render_footer(col, key, model, &strings, is_narrow, hooks);
                             }
@@ -465,7 +473,7 @@ fn render_hero(
     });
 }
 
-/// 渲染全部功能引导分组与响应式卡片网格。
+/// 渲染全部功能引导分组与响应式卡片网格（接入 [`SectionStack`] + [`typography::geometry::SectionDensity`]）。
 #[expect(
     clippy::too_many_arguments,
     reason = "declarative renderer passes layout context explicitly without extra wrapper struct"
@@ -478,7 +486,7 @@ fn render_sections_slice(
     view_state: &WelcomeViewState,
     strings: &WelcomeStrings,
     columns: usize,
-    is_narrow: bool,
+    density: typography::geometry::SectionDensity,
     hooks: &mut dyn WelcomeRenderHooks,
 ) {
     if sections.is_empty() {
@@ -486,23 +494,16 @@ fn render_sections_slice(
     }
 
     let sections_key = mix_key(root_key, 0x5745_2000);
-    let mut sections_desc = RawNodeDesc::container()
-        .column()
-        .width(Dim::percent(100.0))
-        .gap(if is_narrow { 14.0 } else { 18.0 });
-    sections_desc.flex_shrink = 0.0;
-    sections_desc.min_width = Dim::px(0.0);
-
     col.landmark_scope(ScopeId::from_raw(mix_key(sections_key, 0x00f6)), |col| {
         col.declare_semantic(
             sections_key,
             Role::Region,
             strings.sections_landmark_label.as_ref(),
         );
-        col.container(sections_key, sections_desc, |list| {
+        col.section_stack(sections_key, density, |stack| {
             for (section_idx, section) in sections.iter().enumerate() {
                 render_section(
-                    list,
+                    stack,
                     root_key,
                     section_idx,
                     section,
@@ -523,7 +524,7 @@ fn render_sections_slice(
     reason = "declarative section renderer passes index, state, and render hooks explicitly"
 )]
 fn render_section(
-    list: &mut ViewBuilder<'_>,
+    stack: &mut SectionStack<'_, '_>,
     root_key: u64,
     section_idx: usize,
     section: &WelcomeSection,
@@ -540,43 +541,8 @@ fn render_section(
             || wizard_step_title
                 .is_some_and(|step_title| section.title.trim() == step_title.trim()));
 
-    let mut sec_desc = RawNodeDesc::container()
-        .column()
-        .width(Dim::percent(100.0))
-        .gap(4.0);
-    sec_desc.flex_shrink = 0.0;
-    sec_desc.min_width = Dim::px(0.0);
-
-    list.container(sec_key, sec_desc, |sec| {
+    let render_body = |sec: &mut ContentSection<'_, '_>, hooks: &mut dyn WelcomeRenderHooks| {
         if !skip_header {
-            // 分组标题行（可折叠分组渲染为可键盘激活按钮，普通分组渲染静态标题）。
-            if section.collapsible {
-                let toggle_key = WelcomeActionDecoder::section_toggle_key(section_idx);
-                let indicator = if expanded { "▾" } else { "▸" };
-                let label = format!("{indicator} {}", section.title);
-                let hint = if expanded {
-                    strings.collapse_section_label.as_ref()
-                } else {
-                    strings.expand_section_label.as_ref()
-                };
-                sec.unscoped(|ui| {
-                    ui.button(
-                        toggle_key,
-                        ButtonDesc::new(Rect::ZERO, label)
-                            .with_variant(ButtonVariant::Subtle)
-                            .left_align()
-                            .with_accessible_name(format!("{}: {hint}", section.title)),
-                    );
-                });
-            } else {
-                sec.text_primary(
-                    mix_key(sec_key, 0x01),
-                    &section.title,
-                    typography::font_size::TITLE,
-                    typography::weight::SEMIBOLD,
-                );
-            }
-
             if let Some(desc) = &section.description {
                 if !desc.is_empty() {
                     sec.text_muted_wrap(
@@ -592,14 +558,7 @@ fn render_section(
             let chunk_size = columns.max(1);
             for (row_idx, chunk) in section.cards.chunks(chunk_size).enumerate() {
                 let row_key = mix_key(sec_key, 0x100 + row_idx as u64);
-                let mut row_desc = RawNodeDesc::container()
-                    .row()
-                    .width(Dim::percent(100.0))
-                    .gap(12.0);
-                row_desc.flex_shrink = 0.0;
-                row_desc.min_width = Dim::px(0.0);
-
-                sec.container(row_key, row_desc, |row| {
+                sec.row(row_key, 12.0, |row| {
                     for (offset, card) in chunk.iter().enumerate() {
                         let card_idx = row_idx * chunk_size + offset;
                         render_card(row, root_key, section_idx, card_idx, card, strings, hooks);
@@ -616,10 +575,49 @@ fn render_section(
             }
 
             if let Some(slot_id) = &section.custom_slot {
-                hooks.render_section_extra(sec, &section.id, slot_id);
+                sec.item(mix_key(sec_key, 0x200), |extra| {
+                    hooks.render_section_extra(extra, &section.id, slot_id);
+                });
             }
         }
-    });
+    };
+
+    if skip_header {
+        stack.section_untitled(sec_key, |sec| {
+            render_body(sec, hooks);
+        });
+    } else if section.collapsible {
+        let toggle_key = WelcomeActionDecoder::section_toggle_key(section_idx);
+        let indicator = if expanded { "▾" } else { "▸" };
+        let label = format!("{indicator} {}", section.title);
+        let hint = if expanded {
+            strings.collapse_section_label.as_ref()
+        } else {
+            strings.expand_section_label.as_ref()
+        };
+        stack.section_with_header(
+            sec_key,
+            "",
+            |hdr| {
+                hdr.unscoped(|ui| {
+                    ui.button(
+                        toggle_key,
+                        ButtonDesc::new(Rect::ZERO, label)
+                            .with_variant(ButtonVariant::Subtle)
+                            .left_align()
+                            .with_accessible_name(format!("{}: {hint}", section.title)),
+                    );
+                });
+            },
+            |sec| {
+                render_body(sec, hooks);
+            },
+        );
+    } else {
+        stack.section(sec_key, &section.title, |sec| {
+            render_body(sec, hooks);
+        });
+    }
 }
 
 /// 渲染单张引导卡片及其尾部交互控件或自定义插槽。
@@ -731,7 +729,7 @@ fn render_card(
     });
 }
 
-/// 渲染快捷操作瓷贴组。
+/// 渲染快捷操作瓷贴组（接入 [`SectionStack`] + [`typography::geometry::SectionDensity`]）。
 fn render_quick_actions_slice(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -739,53 +737,44 @@ fn render_quick_actions_slice(
     actions: &[WelcomeQuickAction],
     strings: &WelcomeStrings,
     columns: usize,
+    density: typography::geometry::SectionDensity,
 ) {
     if actions.is_empty() {
         return;
     }
 
     let qa_key = mix_key(root_key, 0x5745_4000);
-    let mut qa_desc = RawNodeDesc::container()
-        .column()
-        .width(Dim::percent(100.0))
-        .gap(10.0);
-    qa_desc.flex_shrink = 0.0;
-    qa_desc.min_width = Dim::px(0.0);
+    let heading = title_override.unwrap_or(strings.quick_actions_title.as_ref());
+    col.section_stack(qa_key, density, |stack| {
+        stack.section(mix_key(qa_key, 0x0010), heading, |sec| {
+            let chunk_size = columns.max(1);
+            for (row_idx, chunk) in actions.chunks(chunk_size).enumerate() {
+                let row_key = mix_key(qa_key, 0x100 + row_idx as u64);
+                sec.item(mix_key(qa_key, 0x200 + row_idx as u64), |wrap| {
+                    let mut row_desc = RawNodeDesc::container()
+                        .row()
+                        .align(Align::Stretch)
+                        .width(Dim::percent(100.0))
+                        .gap(10.0);
+                    row_desc.flex_shrink = 0.0;
+                    row_desc.min_width = Dim::px(0.0);
 
-    col.container(qa_key, qa_desc, |qa| {
-        let heading = title_override.unwrap_or(strings.quick_actions_title.as_ref());
-        qa.text_primary(
-            mix_key(qa_key, 0x01),
-            heading,
-            typography::font_size::TITLE,
-            typography::weight::SEMIBOLD,
-        );
-
-        let chunk_size = columns.max(1);
-        for (row_idx, chunk) in actions.chunks(chunk_size).enumerate() {
-            let row_key = mix_key(qa_key, 0x100 + row_idx as u64);
-            let mut row_desc = RawNodeDesc::container()
-                .row()
-                .align(Align::Stretch)
-                .width(Dim::percent(100.0))
-                .gap(10.0);
-            row_desc.flex_shrink = 0.0;
-            row_desc.min_width = Dim::px(0.0);
-
-            qa.container(row_key, row_desc, |row| {
-                for (offset, action) in chunk.iter().enumerate() {
-                    let action_idx = row_idx * chunk_size + offset;
-                    render_quick_action_tile(row, action_idx, action);
-                }
-                if chunk.len() < chunk_size {
-                    let mut spacer = RawNodeDesc::container().column();
-                    spacer.flex_grow = 1.0;
-                    spacer.flex_basis = Dim::px(0.0);
-                    spacer.min_width = Dim::px(0.0);
-                    row.container(mix_key(row_key, 0x00ff), spacer, |_| {});
-                }
-            });
-        }
+                    wrap.container(row_key, row_desc, |row| {
+                        for (offset, action) in chunk.iter().enumerate() {
+                            let action_idx = row_idx * chunk_size + offset;
+                            render_quick_action_tile(row, action_idx, action);
+                        }
+                        if chunk.len() < chunk_size {
+                            let mut spacer = RawNodeDesc::container().column();
+                            spacer.flex_grow = 1.0;
+                            spacer.flex_basis = Dim::px(0.0);
+                            spacer.min_width = Dim::px(0.0);
+                            row.container(mix_key(row_key, 0x00ff), spacer, |_| {});
+                        }
+                    });
+                });
+            }
+        });
     });
 }
 
