@@ -278,4 +278,72 @@ mod tests {
         assert!(!slots.is_allocated(slot_a));
         assert_eq!(slots.allocate(), Some(slot_a));
     }
+
+    #[test]
+    fn external_texture_deferred_shared_snapshot_arc_retires_after_slot_unbind() {
+        use std::sync::{Arc, Mutex};
+
+        struct DropProbe {
+            label: &'static str,
+            log: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl Drop for DropProbe {
+            fn drop(&mut self) {
+                self.log
+                    .lock()
+                    .unwrap()
+                    .push(format!("arc_drop:{}", self.label));
+            }
+        }
+
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut slot_unbinds: DeferredDestroyQueue<u32> = DeferredDestroyQueue::new();
+        let mut snapshot_arcs: DeferredDestroyQueue<Arc<DropProbe>> = DeferredDestroyQueue::new();
+
+        let snap_1 = Arc::new(DropProbe {
+            label: "snap_1",
+            log: Arc::clone(&log),
+        });
+        let snap_2 = Arc::new(DropProbe {
+            label: "snap_2",
+            log: Arc::clone(&log),
+        });
+
+        // 模拟 release_drag_proxy_snapshot_slot：先登记外部槽位解绑，再登记共享快照 Arc 延迟退役。
+        slot_unbinds.defer(1, 2, 7);
+        snapshot_arcs.defer(1, 2, snap_1);
+        slot_unbinds.defer(2, 2, 8);
+        snapshot_arcs.defer(2, 2, snap_2);
+
+        // completed_generation = 2 尚未越过 frames_in_flight = 2，两队列均不得提前回收。
+        slot_unbinds.drain_ready_with(2, |slot| {
+            log.lock().unwrap().push(format!("unbind:{slot}"));
+        });
+        snapshot_arcs.drain_ready_with(2, drop);
+        assert!(log.lock().unwrap().is_empty());
+        assert_eq!(slot_unbinds.len(), 2);
+        assert_eq!(snapshot_arcs.len(), 2);
+
+        // completed_generation = 3：先排空 deferred_external_slot_unbinds，再排空 deferred_shared_snapshot_arcs。
+        slot_unbinds.drain_ready_with(3, |slot| {
+            log.lock().unwrap().push(format!("unbind:{slot}"));
+        });
+        snapshot_arcs.drain_ready_with(3, drop);
+        assert_eq!(*log.lock().unwrap(), vec!["unbind:7", "arc_drop:snap_1"]);
+        assert_eq!(slot_unbinds.len(), 1);
+        assert_eq!(snapshot_arcs.len(), 1);
+
+        // 渲染器销毁阶段强制排空剩余条目，同样先解绑槽位再释放 Arc。
+        slot_unbinds.drain_all_with(|slot| {
+            log.lock().unwrap().push(format!("unbind:{slot}"));
+        });
+        snapshot_arcs.drain_all_with(drop);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["unbind:7", "arc_drop:snap_1", "unbind:8", "arc_drop:snap_2"]
+        );
+        assert!(slot_unbinds.is_empty());
+        assert!(snapshot_arcs.is_empty());
+    }
 }

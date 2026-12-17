@@ -881,7 +881,8 @@ pub struct Renderer {
     /// 待在飞帧围栏退役的离屏 `SharedSnapshotTexture` 资源队列（退役后按策略回池或销毁）。
     retired_snapshots: DeferredDestroyQueue<crate::snapshot::RetiredSnapshotEntry>,
     /// 待在飞帧围栏退役且外部槽位解绑后再释放强引用的共享快照 `Arc` 队列。
-    deferred_shared_snapshot_arcs: DeferredDestroyQueue<std::sync::Arc<crate::snapshot::SharedSnapshotTexture>>,
+    deferred_shared_snapshot_arcs:
+        DeferredDestroyQueue<std::sync::Arc<crate::snapshot::SharedSnapshotTexture>>,
     /// 围栏退役后的同尺寸快照纹理有界回收池（硬顶 `<= 4` 项且 `<= 2.5 MiB`）。
     recycled_snapshots: crate::snapshot::RecycledSnapshotPool,
     /// 两步线性 ROI Blit 降采样持久化中间纹理（懒分配单队列复用，`<= 1024×640` / `<= 2.5 MiB`）。

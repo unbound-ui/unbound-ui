@@ -954,4 +954,96 @@ mod tests {
         win.set_click_through(false);
         assert!(!win.is_click_through());
     }
+
+    #[test]
+    fn floating_live_sync_request_redraw_triggers_native_redraw_without_visibility_change() {
+        use std::sync::atomic::Ordering;
+
+        let redraw_flag = Arc::new(AtomicBool::new(false));
+        let win = NativeWindow::from_win32(Win32Window::new(
+            0,
+            0,
+            false,
+            Arc::new(AtomicU32::new(CursorIcon::Default.to_u32())),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(Win32WindowGeometryControl::default())),
+            Arc::clone(&redraw_flag),
+            Arc::new(AtomicBool::new(false)),
+        ));
+
+        // 1. 默认 FloatingLiveSync 或仅移动外框（request_redraw = false）不应误触发重绘。
+        let default_sync = crate::floating::FloatingLiveSync::default();
+        assert!(!default_sync.request_redraw);
+        crate::backend::apply_floating_live_sync(&win, default_sync);
+        assert!(!redraw_flag.load(Ordering::Acquire));
+
+        crate::backend::apply_floating_live_sync(
+            &win,
+            crate::floating::FloatingLiveSync {
+                outer_rect: Some(crate::window::ScreenRect::new(100, 120, 240, 140)),
+                ..Default::default()
+            },
+        );
+        assert!(!redraw_flag.load(Ordering::Acquire));
+
+        // 2. 代理窗已可见且仅推送内容更新时（visible = None, request_redraw = true），必须主动唤醒重绘。
+        crate::backend::apply_floating_live_sync(
+            &win,
+            crate::floating::FloatingLiveSync {
+                request_redraw: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            redraw_flag.load(Ordering::Acquire),
+            "FloatingLiveSync.request_redraw = true must call window.request_redraw()"
+        );
+
+        // 3. visual_alpha 非 255 且 request_redraw = false 不触发，置位 request_redraw = true 必须触发。
+        redraw_flag.store(false, Ordering::Release);
+        crate::backend::apply_floating_live_sync(
+            &win,
+            crate::floating::FloatingLiveSync {
+                visual_alpha: Some(128),
+                request_redraw: false,
+                ..Default::default()
+            },
+        );
+        assert!(!redraw_flag.load(Ordering::Acquire));
+
+        crate::backend::apply_floating_live_sync(
+            &win,
+            crate::floating::FloatingLiveSync {
+                visual_alpha: Some(128),
+                request_redraw: true,
+                ..Default::default()
+            },
+        );
+        assert!(redraw_flag.load(Ordering::Acquire));
+
+        // 4. visual_stealth = true 且 request_redraw = true 同样不遗漏重绘请求。
+        redraw_flag.store(false, Ordering::Release);
+        crate::backend::apply_floating_live_sync(
+            &win,
+            crate::floating::FloatingLiveSync {
+                visual_stealth: Some(true),
+                request_redraw: true,
+                ..Default::default()
+            },
+        );
+        assert!(redraw_flag.load(Ordering::Acquire));
+
+        // 5. visible = Some(true) 仍保持原有自动唤醒重绘契约。
+        redraw_flag.store(false, Ordering::Release);
+        crate::backend::apply_floating_live_sync(
+            &win,
+            crate::floating::FloatingLiveSync {
+                visible: Some(true),
+                request_redraw: false,
+                ..Default::default()
+            },
+        );
+        assert!(redraw_flag.load(Ordering::Acquire));
+    }
 }

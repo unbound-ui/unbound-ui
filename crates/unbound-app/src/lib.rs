@@ -46182,6 +46182,129 @@ mod tests {
         );
     }
     #[test]
+    fn drag_proxy_content_defaults_corner_radius_to_zero_and_respects_explicit_override() {
+        let hud_spec = unbound_widgets::DragFeedbackHudSpec::InAppFileDrag {
+            effect: unbound_workspace::DropEffect::Copy,
+            item_count: 2,
+            target_label: Some("Archive".to_owned()),
+            hold_progress: None,
+            reject_reason: None,
+        };
+        let dummy_snapshot = Arc::new(unbound_widgets::DragSnapshotComposite {
+            primitives: Vec::new(),
+            transforms: vec![unbound_gpu::GpuTransform::IDENTITY],
+            clips: Vec::new(),
+            payloads: Vec::new(),
+            content_size: Vec2::new(140.0, 96.0),
+            envelope_size: Vec2::new(140.0, 96.0),
+            feather: unbound_gpu::SnapshotFeather::NONE,
+            sampled_count: 1,
+            synthesized_backplate_count: 0,
+        });
+
+        // 1. hud_only / with_snapshot / with_texture_slot 默认 corner_radius 必须全为 0.0。
+        let hud_only = DragProxyContent::hud_only(hud_spec.clone());
+        let with_snap = DragProxyContent::with_snapshot(hud_spec.clone(), dummy_snapshot, 2);
+        let with_slot =
+            DragProxyContent::with_texture_slot(hud_spec.clone(), 88, Vec2::new(140.0, 96.0), 2);
+        assert_eq!(hud_only.corner_radius, 0.0);
+        assert_eq!(with_snap.corner_radius, 0.0);
+        assert_eq!(with_slot.corner_radius, 0.0);
+
+        // 2. emit_drag_proxy_view 默认路径发射的 PrimType::Image 的 corner_radii 必须全为 0.0（不再以 8.0 二次切角）。
+        let mut rt = AppRuntime::new(DummyApp, Vec2::new(320.0, 180.0));
+        rt.set_drag_proxy_content(Some(with_slot.clone()));
+        let _ = rt.frame(0.0);
+        let default_img = rt
+            .host_primitives()
+            .iter()
+            .find(|p| p.prim_type() == unbound_gpu::PrimType::Image && p.border_token_or_tex == 88)
+            .expect("DragProxy default preview must emit PrimType::Image for slot 88");
+        assert_eq!(
+            default_img.radii(),
+            [0.0; 4],
+            "default DragProxyContent must not apply secondary corner_radius clipping"
+        );
+
+        // 3. 显式调用 .with_corner_radius(6.0) 后必须按调用方需求生效。
+        let rounded_slot = with_slot.clone().with_corner_radius(6.0);
+        assert_eq!(rounded_slot.corner_radius, 6.0);
+        rt.set_drag_proxy_content(Some(rounded_slot));
+        let _ = rt.frame(0.0);
+        let rounded_img = rt
+            .host_primitives()
+            .iter()
+            .find(|p| p.prim_type() == unbound_gpu::PrimType::Image && p.border_token_or_tex == 88)
+            .expect("DragProxy rounded preview must emit PrimType::Image for slot 88");
+        assert_eq!(
+            rounded_img.radii(),
+            [6.0; 4],
+            "explicit with_corner_radius(6.0) must propagate to PrimType::Image corner_radii"
+        );
+
+        // 4. 负圆角边界值在发射阶段应钳制为 0.0。
+        rt.set_drag_proxy_content(Some(with_slot.with_corner_radius(-4.0)));
+        let _ = rt.frame(0.0);
+        let clamped_img = rt
+            .host_primitives()
+            .iter()
+            .find(|p| p.prim_type() == unbound_gpu::PrimType::Image && p.border_token_or_tex == 88)
+            .expect("DragProxy negative corner_radius preview must emit PrimType::Image");
+        assert_eq!(clamped_img.radii(), [0.0; 4]);
+
+        // 5. 直接验证 emit_drag_composite_with_surface_override 在 0.0 与 6.0 下的图元圆角输出。
+        let layout = unbound_widgets::DragCompositeLayout::solve(
+            Vec2::ZERO,
+            Rect::new(0.0, 0.0, 320.0, 180.0),
+            Vec2::new(140.0, 96.0),
+            2,
+            &hud_spec,
+            &unbound_widgets::DragCompositeLayoutConfig::default(),
+            900,
+        );
+        let tokens = unbound_widgets::DragHudTokens::default();
+        let out_zero = unbound_widgets::emit_drag_composite_with_surface_override(
+            unbound_widgets::DragPreviewSource::Texture {
+                tex_slot: 91,
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                corner_radius: 0.0,
+                opacity: 0.94,
+            },
+            &hud_spec,
+            &layout,
+            tokens,
+            None,
+            None,
+        );
+        let zero_prim = out_zero
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == unbound_gpu::PrimType::Image && p.border_token_or_tex == 91)
+            .expect("emit_drag_composite_with_surface_override must emit Image prim");
+        assert_eq!(zero_prim.radii(), [0.0; 4]);
+
+        let out_six = unbound_widgets::emit_drag_composite_with_surface_override(
+            unbound_widgets::DragPreviewSource::Texture {
+                tex_slot: 92,
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                corner_radius: 6.0,
+                opacity: 0.94,
+            },
+            &hud_spec,
+            &layout,
+            tokens,
+            None,
+            None,
+        );
+        let six_prim = out_six
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == unbound_gpu::PrimType::Image && p.border_token_or_tex == 92)
+            .expect("emit_drag_composite_with_surface_override must emit Image prim for 6.0");
+        assert_eq!(six_prim.radii(), [6.0; 4]);
+    }
+
+    #[test]
     fn vram_readback_request_linear_source_matches_gpu_format_rules() {
         use unbound_devtools::VramChannelFilter;
         use unbound_gpu::vram_inventory::{VramCategory, VramResourceKind, VramResourceSummary};
