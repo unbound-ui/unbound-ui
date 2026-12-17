@@ -1014,13 +1014,14 @@ impl<A: Application> WindowContext<A> {
     /// 在共享 GPU 设备丢失时失效本窗口全部 GPU 侧缓存、主题 LUT 快照、字形图集、图标图集与资产图集。
     /// 释放本窗口独立 `Renderer` 上绑定的 `DragProxy` 共享快照外部纹理槽位。
     fn release_drag_proxy_snapshot_slot(&mut self) {
-        let Some((_snapshot, slot)) = self.drag_proxy_bound_snapshot.take() else {
+        let Some((snapshot, slot)) = self.drag_proxy_bound_snapshot.take() else {
             return;
         };
         if let Some(renderer) = self.renderer.as_mut() {
-            // 先等待本窗口上一帧命令缓冲完成，避免在 GPU 仍在采样时解绑并销毁共享快照图像。
-            let _ = renderer.wait_for_previous_frame();
+            // 先将外部槽位推入延迟解绑队列，再把共享快照 Arc 移交至 Renderer 延迟退役队列，
+            // 确保其存活周期 >= deferred_external_slot_unbinds 解绑帧数，杜绝悬垂描述符与过早销毁。
             let _ = renderer.release_external_texture(slot);
+            renderer.retire_shared_snapshot_arc(snapshot);
         }
     }
 
@@ -3623,6 +3624,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
             ctx.runtime.set_drag_proxy_content(content);
             ctx.note_pending_pacer_immediate();
+            // DragProxy 为 no_activate + click_through 窗口，内容变更后需通过原生同步队列主动触发重绘。
+            self.pending_floating_live_syncs
+                .entry(proxy_id)
+                .or_default()
+                .request_redraw = true;
         }
     }
 

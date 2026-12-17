@@ -880,6 +880,8 @@ pub struct Renderer {
     deferred_ring_destroys: DeferredDestroyQueue<Buffer>,
     /// 待在飞帧围栏退役的离屏 `SharedSnapshotTexture` 资源队列（退役后按策略回池或销毁）。
     retired_snapshots: DeferredDestroyQueue<crate::snapshot::RetiredSnapshotEntry>,
+    /// 待在飞帧围栏退役且外部槽位解绑后再释放强引用的共享快照 `Arc` 队列。
+    deferred_shared_snapshot_arcs: DeferredDestroyQueue<std::sync::Arc<crate::snapshot::SharedSnapshotTexture>>,
     /// 围栏退役后的同尺寸快照纹理有界回收池（硬顶 `<= 4` 项且 `<= 2.5 MiB`）。
     recycled_snapshots: crate::snapshot::RecycledSnapshotPool,
     /// 两步线性 ROI Blit 降采样持久化中间纹理（懒分配单队列复用，`<= 1024×640` / `<= 2.5 MiB`）。
@@ -946,6 +948,8 @@ pub struct Renderer {
     last_target_extent: Option<(u32, u32)>,
     /// 离屏快照渲染借用共享 SSBO 后保留的主窗已提交场景代数，用于避免误判 `SceneDiffWhole`。
     offscreen_preserved_generation: Option<u64>,
+    /// 是否存在尚未被主渲染通道消费的外部 Bindless 纹理原位换绑（用于使局部重绘失效）。
+    external_texture_rebound: bool,
     /// 局部重绘允许的最大脏区面积占比（默认 40%）。
     partial_redraw_max_area_ratio: f32,
     /// 最近一帧是否实际执行了局部重绘。
@@ -1507,6 +1511,7 @@ impl Renderer {
             external_color: None,
             deferred_ring_destroys: DeferredDestroyQueue::new(),
             retired_snapshots: DeferredDestroyQueue::new(),
+            deferred_shared_snapshot_arcs: DeferredDestroyQueue::new(),
             recycled_snapshots: crate::snapshot::RecycledSnapshotPool::default(),
             roi_mid_scratch: None,
             snapshot_recycle_epoch: 0,
@@ -1535,6 +1540,7 @@ impl Renderer {
             last_clear_color: [0.07, 0.07, 0.08, 1.0],
             last_target_extent: None,
             offscreen_preserved_generation: None,
+            external_texture_rebound: false,
             partial_redraw_max_area_ratio: crate::damage::DEFAULT_PARTIAL_REDRAW_MAX_AREA_RATIO,
             last_frame_partial_redraw: false,
             last_frame_render_damage: None,
@@ -2747,6 +2753,9 @@ impl Renderer {
                 let _ = self.pipelines.unbind_external_texture(&self.gpu, slot);
                 self.external_slots.release(slot);
             });
+        // 严格位于 deferred_external_slot_unbinds 之后排空，确保外部描述符槽位完成解绑后再释放 Arc。
+        self.deferred_shared_snapshot_arcs
+            .drain_ready_with(completed_generation, drop);
         let recycle_epoch = self.snapshot_recycle_epoch;
         let recycled_snapshots = &mut self.recycled_snapshots;
         self.retired_snapshots
@@ -2849,6 +2858,7 @@ impl Renderer {
             camera_changed: self.last_camera != Some(scene.camera),
             theme_changed: self.last_theme_generation != self.lut_generation
                 || self.last_clear_color != self.clear_color,
+            external_texture_rebound: self.external_texture_rebound,
             backdrop_active: !scene.backdrops.is_empty() || self.needs_srgb_premul_resolve(),
             custom_viewport_active: self.custom_viewport.has_active_passes(),
             canvas_layer_active: scene.canvas_primitive_count > 0,
@@ -3003,6 +3013,7 @@ impl Renderer {
         self.last_theme_generation = self.lut_generation;
         self.last_clear_color = self.clear_color;
         self.last_target_extent = Some(target_extent);
+        self.external_texture_rebound = false;
 
         // 记录本帧瞬态上传环用量并在持续低水位时弹性缩容，旧环经 `deferred_ring_destroys` 安全回收。
         let ring_usage = u64::from(upload.bytes).saturating_mul(u64::from(frame_count));
@@ -5170,7 +5181,10 @@ impl Renderer {
         sampler: vk::Sampler,
     ) -> Result<(), GpuError> {
         self.pipelines
-            .bind_external_texture(&self.gpu, slot, view, sampler)
+            .bind_external_texture(&self.gpu, slot, view, sampler)?;
+        // 原位换绑保持 Bindless 槽位号与图元字节不变，必须显式使下一帧局部重绘失效。
+        self.external_texture_rebound = true;
+        Ok(())
     }
 
     /// 释放外部槽位并重绑回 1×1 占位纹理。
@@ -7912,6 +7926,7 @@ impl Renderer {
             camera_changed: self.last_camera != Some(scene.camera),
             theme_changed: self.last_theme_generation != self.lut_generation
                 || self.last_clear_color != self.clear_color,
+            external_texture_rebound: self.external_texture_rebound,
             backdrop_active: !scene.backdrops.is_empty()
                 || should_enable_srgb_premul_resolve(
                     self.clear_alpha,
@@ -7939,7 +7954,10 @@ impl Renderer {
         )?;
         if matches!(
             self.last_frame_full_redraw_reason,
-            Some(crate::damage::FullRedrawReason::SceneDiffWhole)
+            Some(
+                crate::damage::FullRedrawReason::SceneDiffWhole
+                    | crate::damage::FullRedrawReason::ExternalTextureRebound
+            )
         ) {
             swapchain.damage_ring_mut().invalidate_all();
         }
@@ -8055,6 +8073,7 @@ impl Renderer {
         let prev_last_frame_partial_redraw = self.last_frame_partial_redraw;
         let prev_last_frame_render_damage = self.last_frame_render_damage;
         let prev_last_frame_full_redraw_reason = self.last_frame_full_redraw_reason;
+        let prev_external_texture_rebound = self.external_texture_rebound;
         let prev_pending_roi_capture = self.pending_roi_capture.take();
         let prev_completed_roi_capture = self.completed_roi_capture.take();
         self.clear_color = [0.0, 0.0, 0.0, 0.0];
@@ -8213,6 +8232,7 @@ impl Renderer {
         self.last_frame_partial_redraw = prev_last_frame_partial_redraw;
         self.last_frame_render_damage = prev_last_frame_render_damage;
         self.last_frame_full_redraw_reason = prev_last_frame_full_redraw_reason;
+        self.external_texture_rebound = prev_external_texture_rebound;
         self.pending_roi_capture = prev_pending_roi_capture;
         self.completed_roi_capture = prev_completed_roi_capture;
         self.generation.invalidate();
@@ -8237,6 +8257,17 @@ impl Renderer {
         tex: crate::snapshot::SharedSnapshotTexture,
     ) {
         self.retire_shared_snapshot_texture_with_recycle(tex, false);
+    }
+
+    /// 将共享快照纹理的 [`std::sync::Arc`] 强引用移交至渲染器延迟退役队列，
+    /// 确保其在 `frames_in_flight` 帧完成且外部 Bindless 槽位解绑之前绝不提前 `Drop`。
+    pub fn retire_shared_snapshot_arc(
+        &mut self,
+        snapshot: std::sync::Arc<crate::snapshot::SharedSnapshotTexture>,
+    ) {
+        let frames_in_flight = u32::try_from(self.frames.len()).unwrap_or(2);
+        self.deferred_shared_snapshot_arcs
+            .defer(self.frame_index, frames_in_flight, snapshot);
     }
 
     fn retire_shared_snapshot_texture_with_recycle(
@@ -11092,6 +11123,7 @@ impl Renderer {
             this.retired_snapshots.drain_all_with(|entry| {
                 entry.resources.destroy_now();
             });
+            this.deferred_shared_snapshot_arcs.drain_all_with(drop);
             this.deferred_ring_destroys.drain_all_with(|buffer| {
                 this.gpu.destroy_buffer(&buffer);
             });

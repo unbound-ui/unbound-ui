@@ -31,6 +31,7 @@ pub enum Flow {
 /// 当 `visible == Some(true)` 时严格按 `set_outer_rect` -> `set_visible_no_activate(true)`
 /// -> `request_redraw()` 执行，确保 `SW_HIDE` 休眠窗 0ms 就位唤醒。
 pub fn apply_floating_live_sync(window: &NativeWindow, sync: crate::floating::FloatingLiveSync) {
+    let mut redraw_requested = false;
     if let Some(fullscreen) = sync.fullscreen {
         window.set_fullscreen(fullscreen);
     }
@@ -44,12 +45,14 @@ pub fn apply_floating_live_sync(window: &NativeWindow, sync: crate::floating::Fl
         window.set_visual_stealth(visual_stealth);
         if !visual_stealth {
             window.request_redraw();
+            redraw_requested = true;
         }
     }
     if let Some(visual_alpha) = sync.visual_alpha {
         window.set_visual_opacity(f32::from(visual_alpha) / 255.0);
         if visual_alpha == 255 {
             window.request_redraw();
+            redraw_requested = true;
         }
     }
     if let Some(rect) = sync.outer_rect {
@@ -59,7 +62,11 @@ pub fn apply_floating_live_sync(window: &NativeWindow, sync: crate::floating::Fl
         window.set_visible_no_activate(visible);
         if visible {
             window.request_redraw();
+            redraw_requested = true;
         }
+    }
+    if sync.request_redraw && !redraw_requested {
+        window.request_redraw();
     }
 }
 

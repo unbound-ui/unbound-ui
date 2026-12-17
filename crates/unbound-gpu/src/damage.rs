@@ -222,6 +222,8 @@ pub enum FullRedrawReason {
     CameraChanged,
     /// 主题 LUT 或清屏颜色发生变化。
     ThemeChanged,
+    /// 已分配外部 Bindless 纹理槽位发生原位换绑，图元字节未变但采样像素已更新。
+    ExternalTextureRebound,
     /// 存在活跃的毛玻璃 `BackdropRequest`（跨像素模糊不可局部裁剪）。
     BackdropActive,
     /// 存在活跃的自定义离屏 3D 视口 Pass。
@@ -248,6 +250,7 @@ pub struct PartialRedrawGuards {
     pub scene_diff_whole: bool,
     pub camera_changed: bool,
     pub theme_changed: bool,
+    pub external_texture_rebound: bool,
     pub backdrop_active: bool,
     pub custom_viewport_active: bool,
     pub canvas_layer_active: bool,
@@ -271,6 +274,9 @@ impl PartialRedrawGuards {
         if self.theme_changed {
             return Some(FullRedrawReason::ThemeChanged);
         }
+        if self.external_texture_rebound {
+            return Some(FullRedrawReason::ExternalTextureRebound);
+        }
         if self.backdrop_active {
             return Some(FullRedrawReason::BackdropActive);
         }
@@ -292,6 +298,7 @@ impl PartialRedrawGuards {
         self.scene_diff_whole
             || self.camera_changed
             || self.theme_changed
+            || self.external_texture_rebound
             || self.backdrop_active
             || self.custom_viewport_active
             || self.canvas_layer_active

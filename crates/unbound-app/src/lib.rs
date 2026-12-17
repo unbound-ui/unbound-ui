@@ -17089,7 +17089,7 @@ pub struct DragProxyContent {
     pub preview_size: Vec2,
     /// Total selected item count (`>= 2` renders the multi-selection count badge).
     pub total_count: usize,
-    /// Rounded corner radius of the preview body in dp.
+    /// 预览主体的额外圆角裁剪半径（逻辑 dp；默认为 `0.0`，避免对自带圆角与描边的离屏快照做二次过裁）。
     pub corner_radius: f32,
     /// Preview opacity in `0.0..=1.0`.
     pub opacity: f32,
@@ -17130,7 +17130,9 @@ impl DragProxyContent {
             preview_texture_slot: None,
             preview_size: Vec2::ZERO,
             total_count: 1,
-            corner_radius: 8.0,
+            // 离屏透明快照本身已自带源节点原生圆角与描边，外层 PrimType::Image 默认不做二次圆角裁剪，
+            // 避免切掉紧贴外缘的圆角描边；调用方如确需额外圆角裁剪仍可通过 with_corner_radius 显式设置。
+            corner_radius: 0.0,
             opacity: 0.94,
             layout: None,
         }
@@ -17151,7 +17153,9 @@ impl DragProxyContent {
             preview_texture_slot: None,
             preview_size,
             total_count,
-            corner_radius: 8.0,
+            // 离屏透明快照本身已自带源节点原生圆角与描边，外层 PrimType::Image 默认不做二次圆角裁剪，
+            // 避免切掉紧贴外缘的圆角描边；调用方如确需额外圆角裁剪仍可通过 with_corner_radius 显式设置。
+            corner_radius: 0.0,
             opacity: 0.94,
             layout: None,
         }
@@ -17173,7 +17177,9 @@ impl DragProxyContent {
             preview_texture_slot: None,
             preview_size,
             total_count,
-            corner_radius: 8.0,
+            // 离屏透明快照本身已自带源节点原生圆角与描边，外层 PrimType::Image 默认不做二次圆角裁剪，
+            // 避免切掉紧贴外缘的圆角描边；调用方如确需额外圆角裁剪仍可通过 with_corner_radius 显式设置。
+            corner_radius: 0.0,
             opacity: 0.94,
             layout: None,
         }
@@ -17194,7 +17200,9 @@ impl DragProxyContent {
             preview_texture_slot: Some(tex_slot),
             preview_size,
             total_count,
-            corner_radius: 8.0,
+            // 离屏透明快照本身已自带源节点原生圆角与描边，外层 PrimType::Image 默认不做二次圆角裁剪，
+            // 避免切掉紧贴外缘的圆角描边；调用方如确需额外圆角裁剪仍可通过 with_corner_radius 显式设置。
+            corner_radius: 0.0,
             opacity: 0.94,
             layout: None,
         }
