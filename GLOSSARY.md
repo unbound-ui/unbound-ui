@@ -1179,7 +1179,7 @@ Layer 2（`unbound-ui::settings::controller`）提供的设置生命周期编排
 *避免使用*：绕开 `render_settings_view` 散调内置卡片函数拼装自定义页面、仅靠侧栏折叠组拆散单页连续阅读体验
 
 **语义扩展插槽（Semantic Extension Slot / `SettingsExtensionSlot`）**：
-编译期受控的对称结构化扩展位点枚举，覆盖内容区固定顶栏（`ContentTopBanner`）、内置模块主选项区后（`ModuleExtraOptions`）、内置模块底部（`ModuleFooterSections`）与复合模块末尾（`CompositeFooterSections`），并与 `SettingsRenderHooks` 的 `render_overlays`、`subpage_title`、`render_subpage`、`module_badge` 共同组成完备扩展闭环。
+编译期受控的对称结构化扩展位点枚举，覆盖内置模块主选项区后（`ModuleExtraOptions`）、内置模块底部（`ModuleFooterSections`）与复合模块末尾（`CompositeFooterSections`），经强类型 `SettingsRenderHooks::render_slot(&mut self, page: &mut SettingsPage, slot)` 注入；滚动区外顶部横幅由独立钩子 `render_top_banner(&mut self, view: &mut ViewBuilder)` 承载，并与 `render_custom_module`、`render_subpage`（均接收 `&mut SettingsPage`）、`render_overlays`、`subpage_title`、`module_badge` 共同组成完备扩展闭环。
 *避免使用*：无位点约束的旧版兜底钩子 `render_module_extra`、侵入框架内部源码追加业务卡片
 
 **全出血设置宿主契约（Full-Bleed Settings Host Contract）**：
@@ -1187,8 +1187,20 @@ Layer 2（`unbound-ui::settings::controller`）提供的设置生命周期编排
 *避免使用*：双宽侧栏并排、在设置中心外再套冗余标题头与内边距边框、保留命令式遗留设置视图
 
 **语义化设置容器族（Semantic Settings Container Family）**：
-按交互职责与视觉层级划分的一组标准设置布局原语，涵盖钻入卡、静态承载卡、折叠展开卡、开关钻入复合卡、三点菜单列表卡与分节容器，统一封装卡片几何、内部分隔与对齐契约。
-*避免使用*：通用裸卡片、手写间距设置列表、文字“展开”按钮
+按交互职责与视觉层级划分的一组强类型防逃逸标准设置布局原语，涵盖 `SettingsPage`、`SettingsSection`、`SettingsCardGroup` 及钻入卡、静态承载卡、折叠展开卡、开关钻入复合卡与三点菜单列表卡；已移除 `DerefMut<Target = ViewBuilder>`、`settings_group_header` 与 `settings_card_stack` 逃生舱，并将 `ViewBuilder::settings_section` 收口为 `pub(crate)`，在编译期锁定 `32px / 8px / 3px` 几何与对齐契约。
+*避免使用*：通用裸卡片、手写间距设置列表、`settings_group_header` / `settings_card_stack`、文字“展开”按钮
+
+**四档分节密度契约（`SectionDensity`）**：
+定义于 `unbound-theme::typography::geometry` 并重导出至 `unbound-app` / `unbound-ui` 的单源分节间距枚举，包含 `Compact`（`12 / 4 / 4 px`）、`Balanced`（`16 / 6 / 4 px`）、`Spacious`（`24 / 8 / 8 px`）与 `Settings`（`32 / 8 / 3 px`）四档（分别对应跨节距 `section_gap`、标题下距 `header_gap` 与项间距 `item_gap`），通过编译期 `const` 断言强制锁定全部档位满足格式塔接近律 `section_gap >= 2.0 * header_gap`。
+*避免使用*：散落魔数 `gap(0.0)` / 等距 `col_stretch` 手拼分节、已移除的孤儿常量 `font_size::SECTION_TITLE`
+
+**通用分节容器（`SectionStack` / `ContentSection`）**：
+面向非设置页（向导、发布说明、表单、任务列表与弹窗等）的强类型防逃逸分节布局容器，通过 `ViewBuilder::section_stack(key, SectionDensity::..., |stack| ...)` 驱动，提供 `section`、`section_untitled`、`section_with_header`（支持尾随操作/徽标槽）与 `custom_block`，并自动以 `font_size::BODY_STRONG`（`14px`）+ `weight::SEMIBOLD` 渲染分节标题与写入语义角色标记。
+*避免使用*：在非设置页的等距列中混排裸 `text` 标题与卡片、手写分节外边距
+
+**格式塔分节间距不变量（`SectionSpacingViolation` / `NakedSectionHeaderSticking`）**：
+`unbound-app::testing::layout_invariants` 默认启用（`check_section_spacing: true`）的无头运行时几何门禁，基于 `SettingsSection` / `ContentSection` / `SectionHeader` / `SettingsUpdateHero` 确定性 `debug_meta.role_name` 校验跨节间距下限与上下距比例，并兜底拦截同父列内相邻卡片间夹持贴卡裸文本的回归；配合零编译静态门禁 `scripts/check_section_spacing_hygiene.py` 形成纵深防御。
+*避免使用*：仅靠目视检查分节间距、在测试中关闭 `check_section_spacing` 掩盖贴卡缺陷
 
 **显式图标槽位策略（Explicit Icon Slot Policy）**：
 设置卡片依据是否显式声明前导图标决定正文左缩进的排版契约——带图标时保留固定图标槽位并与展开子行齐平，无图标纯文本卡片则直接贴合左内边距起排，绝不为缺省图标预留空白占位。

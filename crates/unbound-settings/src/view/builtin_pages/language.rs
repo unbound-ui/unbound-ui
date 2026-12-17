@@ -1,8 +1,8 @@
 //! 语言与区域内置模块（BCP-47 显示语言与日期时间四维格式配置）。
 
 use unbound_app::i18n::Locale;
-use unbound_app::settings::SettingsIconSlot;
-use unbound_app::{ViewBuilder, mix_key};
+use unbound_app::mix_key;
+use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_settings_core::SettingsStore;
@@ -93,7 +93,7 @@ const DATE_TIME_OPTION_SAMPLE: DateTimeParts = DateTimeParts::new(
 /// 渲染「语言与区域（Language）」内置模块：顶节「显示语言」+「日期与时间格式」分节（实时预览 + 四维配置卡）。
 #[expect(clippy::too_many_arguments)]
 pub(super) fn render_language_module(
-    col: &mut ViewBuilder<'_>,
+    page: &mut SettingsPage<'_, '_>,
     root_key: u64,
     config: &SettingsViewConfig<'_>,
     store: &SettingsStore,
@@ -106,7 +106,7 @@ pub(super) fn render_language_module(
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
 
     // 顶节：显示语言卡组（L3 单色 Globe 图标，静态承载卡）。
-    col.settings_card_group(mix_key(mod_key, 0x10), |group| {
+    page.card_group(mix_key(mod_key, 0x10), |group| {
         let locales = registry.locales();
         let options: Vec<String> = locales
             .iter()
@@ -185,7 +185,7 @@ pub(super) fn render_language_module(
         formatter.format_date_time(preview_parts, SecondsOverride::FollowPreference);
     let source_summary = format_date_time_preview_source(&resolved, strings);
 
-    col.settings_section(
+    page.section(
         mix_key(mod_key, 0x20),
         strings.date_time_section_title,
         |sec| {
@@ -370,12 +370,12 @@ pub(super) fn render_language_module(
     );
 
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Language),
         store,
     );
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Language),
         store,
     );

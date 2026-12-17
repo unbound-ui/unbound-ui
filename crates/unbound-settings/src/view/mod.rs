@@ -21,6 +21,7 @@ mod tests;
 
 use unbound_abi::{Align, Dim, Edges, Justify, NodeFlags, RawNodeDesc};
 use unbound_app::i18n::Locale;
+use unbound_app::settings::SettingsPage;
 use unbound_app::{UiStateScope, ViewBuilder, const_fnv1a_hash, mix_key};
 use unbound_asset::AssetId;
 use unbound_icons::FluentIcon;
@@ -644,11 +645,9 @@ impl<'a> SettingsViewConfig<'a> {
     }
 }
 
-/// 宿主向设置视图顶栏、内置模块或复合模块挂载专属控件或区块的对称结构化语义扩展插槽。
+/// 宿主向内置模块或复合模块挂载强类型设置分节或卡片组的对称结构化语义扩展插槽。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsExtensionSlot<'a> {
-    /// 固定于内容区顶部、滚动区之外的全局横幅或暂存提交栏位点。
-    ContentTopBanner,
     /// 紧随指定内置模块主选项区之后的扩展选项位点。
     ModuleExtraOptions(BuiltinSettingsModule),
     /// 指定内置模块底部的扩展区块位点。
@@ -657,12 +656,15 @@ pub enum SettingsExtensionSlot<'a> {
     CompositeFooterSections(&'a str),
 }
 
-/// 宿主自定义模块、结构化插槽、顶层浮层、子页接管与侧栏徽标渲染钩子契约。
+/// 宿主自定义模块、顶部横幅、结构化插槽、顶层浮层、子页接管与侧栏徽标渲染钩子契约。
 pub trait SettingsRenderHooks {
-    /// 向设置视图顶栏、内置模块或复合模块指定语义扩展插槽注入宿主专属控件或区块。
+    /// 向固定于内容区顶部、滚动区之外的全局横幅或暂存提交栏位点注入宿主专属内容。
+    fn render_top_banner(&mut self, _view: &mut ViewBuilder<'_>, _store: &SettingsStore) {}
+
+    /// 向内置模块或复合模块指定语义扩展插槽注入强类型 [`SettingsPage`] 设置分节或卡片组。
     fn render_slot(
         &mut self,
-        _view: &mut ViewBuilder<'_>,
+        _page: &mut SettingsPage<'_, '_>,
         _slot: SettingsExtensionSlot<'_>,
         _store: &SettingsStore,
     ) {
@@ -671,7 +673,7 @@ pub trait SettingsRenderHooks {
     /// 渲染宿主通过 [`SettingsRegistry::register_module`] 注册的自定义业务模块。
     fn render_custom_module(
         &mut self,
-        _view: &mut ViewBuilder<'_>,
+        _page: &mut SettingsPage<'_, '_>,
         _custom_id: &str,
         _subpage: Option<&str>,
         _store: &SettingsStore,
@@ -702,7 +704,7 @@ pub trait SettingsRenderHooks {
     /// 返回 `true` 表示宿主已接管并完成该子页面渲染；返回 `false` 时回退至默认模块渲染流程。
     fn render_subpage(
         &mut self,
-        _view: &mut ViewBuilder<'_>,
+        _page: &mut SettingsPage<'_, '_>,
         _module_id: &SettingsModuleId,
         _subpage_id: &str,
         _store: &SettingsStore,

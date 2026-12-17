@@ -2,7 +2,7 @@
 
 use unbound_abi::{Align, Dim, Edges, Justify, RawNodeDesc};
 use unbound_app::i18n::Locale;
-use unbound_app::settings::SettingsIconSlot;
+use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_app::{
     ContentPageSpec, ContentTransitionHostDesc, ViewBuilder, mix_key, win11_breadcrumb_segment_key,
 };
@@ -133,7 +133,7 @@ pub(super) fn render_content_pane(
                     0.0,
                     |banner_col| {
                         render_soft_restart_banner(banner_col, root_key, store, view_state);
-                        hooks.render_slot(banner_col, SettingsExtensionSlot::ContentTopBanner, store);
+                        hooks.render_top_banner(banner_col, store);
                     },
                 );
             });
@@ -203,17 +203,16 @@ pub(super) fn render_content_pane(
                                     mix_key(root_key, 0xc017_ee11),
                                     center_desc,
                                     |center| {
-                                        center.readable_column_with_max_width(
+                                        center.settings_page_with_width(
                                             mix_key(root_key, 0xc017_c010),
                                             config.max_content_width,
-                                            typography::geometry::SETTINGS_SECTION_GAP,
-                                            |col| {
+                                            |page| {
                                                 // 优先允许宿主接管任意模块的子页面渲染；返回 `false` 时回退默认渲染。
                                                 if let Some(subpage_id) =
                                                     view_state.current_subpage()
                                                 {
                                                     if hooks.render_subpage(
-                                                        col,
+                                                        page,
                                                         &view_state.active_module,
                                                         subpage_id,
                                                         store,
@@ -242,35 +241,43 @@ pub(super) fn render_content_pane(
                                                         builtins.iter().enumerate()
                                                     {
                                                         if idx == 0 && use_scrolling_preview {
-                                                            col.col_stretch(
-                                                                mix_key(root_key, 0xc017_a004),
-                                                                SETTINGS_HERO_PREVIEW_TO_CARDS_GAP,
-                                                                |lead| {
-                                                                    render_settings_preview_card(
-                                                                        lead,
+                                                            page.custom_block(
+                                                                mix_key(root_key, 0xc017_a005),
+                                                                |lead_wrap| {
+                                                                    lead_wrap.col_stretch(
                                                                         mix_key(
                                                                             root_key,
-                                                                            0xc017_a003,
+                                                                            0xc017_a004,
                                                                         ),
-                                                                        config,
-                                                                        store,
-                                                                    );
-                                                                    lead.col_stretch(
-                                                                        mix_key(
-                                                                            root_key,
-                                                                            0xc017_b000,
-                                                                        ),
-                                                                        typography::geometry::SETTINGS_SECTION_GAP,
-                                                                        |body| {
-                                                                            render_builtin_module_cards_with_hooks(
-                                                                                body,
-                                                                                root_key,
-                                                                                builtin,
-                                                                                &inline_config,
+                                                                        SETTINGS_HERO_PREVIEW_TO_CARDS_GAP,
+                                                                        |lead| {
+                                                                            render_settings_preview_card(
+                                                                                lead,
+                                                                                mix_key(
+                                                                                    root_key,
+                                                                                    0xc017_a003,
+                                                                                ),
+                                                                                config,
                                                                                 store,
-                                                                                view_state,
-                                                                                registry,
-                                                                                hooks,
+                                                                            );
+                                                                            lead.settings_page_with_width(
+                                                                                mix_key(
+                                                                                    root_key,
+                                                                                    0xc017_b000,
+                                                                                ),
+                                                                                config.max_content_width,
+                                                                                |sub_page| {
+                                                                                    render_builtin_module_cards_with_hooks(
+                                                                                        sub_page,
+                                                                                        root_key,
+                                                                                        builtin,
+                                                                                        &inline_config,
+                                                                                        store,
+                                                                                        view_state,
+                                                                                        registry,
+                                                                                        hooks,
+                                                                                    );
+                                                                                },
                                                                             );
                                                                         },
                                                                     );
@@ -279,7 +286,7 @@ pub(super) fn render_content_pane(
                                                         } else if needs_section_titles
                                                             && (idx > 0 || !show_module_preview)
                                                         {
-                                                            // 复合模块包含 2 个及以上内置子模块时，按 Win11 规范补齐标准分节标题（32px + 19px + 8px = 59px 跨节节奏）。
+                                                            // 复合模块包含 2 个及以上内置子模块时，通过 SettingsPage::composite_section 按 Win11 规范补齐标准分节标题。
                                                             let sec_key = mix_key(
                                                                 root_key,
                                                                 0xc017_5ec0
@@ -289,47 +296,29 @@ pub(super) fn render_content_pane(
                                                                         ),
                                                                     ),
                                                             );
-                                                            col.col_stretch(
+                                                            page.composite_section(
                                                                 sec_key,
-                                                                typography::geometry::SETTINGS_SECTION_HEADER_GAP,
-                                                                |sec| {
-                                                                    sec.text_primary(
-                                                                        mix_key(
-                                                                            sec_key,
-                                                                            0x5ec7_0001,
-                                                                        ),
-                                                                        builtin_module_section_title(
-                                                                            builtin,
-                                                                            strings,
-                                                                            config.locale,
-                                                                        ),
-                                                                        typography::font_size::BODY_STRONG,
-                                                                        typography::weight::SEMIBOLD,
-                                                                    );
-                                                                    sec.col_stretch(
-                                                                        mix_key(
-                                                                            sec_key,
-                                                                            0x5ec7_0002,
-                                                                        ),
-                                                                        typography::geometry::SETTINGS_SECTION_GAP,
-                                                                        |body| {
-                                                                            render_builtin_module_cards_with_hooks(
-                                                                                body,
-                                                                                root_key,
-                                                                                builtin,
-                                                                                &inline_config,
-                                                                                store,
-                                                                                view_state,
-                                                                                registry,
-                                                                                hooks,
-                                                                            );
-                                                                        },
+                                                                builtin_module_section_title(
+                                                                    builtin,
+                                                                    strings,
+                                                                    config.locale,
+                                                                ),
+                                                                |sub_page| {
+                                                                    render_builtin_module_cards_with_hooks(
+                                                                        sub_page,
+                                                                        root_key,
+                                                                        builtin,
+                                                                        &inline_config,
+                                                                        store,
+                                                                        view_state,
+                                                                        registry,
+                                                                        hooks,
                                                                     );
                                                                 },
                                                             );
                                                         } else {
                                                             render_builtin_module_cards_with_hooks(
-                                                                col,
+                                                                page,
                                                                 root_key,
                                                                 builtin,
                                                                 &inline_config,
@@ -341,47 +330,56 @@ pub(super) fn render_content_pane(
                                                         }
                                                         if config.show_reset_button {
                                                             render_builtin_reset_button(
-                                                                col, root_key, builtin, strings,
+                                                                page, root_key, builtin, strings,
                                                             );
                                                         }
                                                     }
                                                     hooks.render_slot(
-                                                        col,
-                                                        SettingsExtensionSlot::CompositeFooterSections(composite_id), store,
+                                                        page,
+                                                        SettingsExtensionSlot::CompositeFooterSections(composite_id),
+                                                        store,
                                                     );
                                                 } else {
                                                     match &view_state.active_module {
                                                         SettingsModuleId::Builtin(builtin) => {
                                                             if use_scrolling_preview {
-                                                                col.col_stretch(
-                                                                    mix_key(root_key, 0xc017_a004),
-                                                                    SETTINGS_HERO_PREVIEW_TO_CARDS_GAP,
-                                                                    |lead| {
-                                                                        render_settings_preview_card(
-                                                                            lead,
+                                                                page.custom_block(
+                                                                    mix_key(root_key, 0xc017_a005),
+                                                                    |lead_wrap| {
+                                                                        lead_wrap.col_stretch(
                                                                             mix_key(
                                                                                 root_key,
-                                                                                0xc017_a003,
+                                                                                0xc017_a004,
                                                                             ),
-                                                                            config,
-                                                                            store,
-                                                                        );
-                                                                        lead.col_stretch(
-                                                                            mix_key(
-                                                                                root_key,
-                                                                                0xc017_b000,
-                                                                            ),
-                                                                            typography::geometry::SETTINGS_SECTION_GAP,
-                                                                            |body| {
-                                                                                render_builtin_module_cards_with_hooks(
-                                                                                    body,
-                                                                                    root_key,
-                                                                                    *builtin,
-                                                                                    &inline_config,
+                                                                            SETTINGS_HERO_PREVIEW_TO_CARDS_GAP,
+                                                                            |lead| {
+                                                                                render_settings_preview_card(
+                                                                                    lead,
+                                                                                    mix_key(
+                                                                                        root_key,
+                                                                                        0xc017_a003,
+                                                                                    ),
+                                                                                    config,
                                                                                     store,
-                                                                                    view_state,
-                                                                                    registry,
-                                                                                    hooks,
+                                                                                );
+                                                                                lead.settings_page_with_width(
+                                                                                    mix_key(
+                                                                                        root_key,
+                                                                                        0xc017_b000,
+                                                                                    ),
+                                                                                    config.max_content_width,
+                                                                                    |sub_page| {
+                                                                                        render_builtin_module_cards_with_hooks(
+                                                                                            sub_page,
+                                                                                            root_key,
+                                                                                            *builtin,
+                                                                                            &inline_config,
+                                                                                            store,
+                                                                                            view_state,
+                                                                                            registry,
+                                                                                            hooks,
+                                                                                        );
+                                                                                    },
                                                                                 );
                                                                             },
                                                                         );
@@ -389,7 +387,7 @@ pub(super) fn render_content_pane(
                                                                 );
                                                             } else {
                                                                 render_builtin_module_cards_with_hooks(
-                                                                    col,
+                                                                    page,
                                                                     root_key,
                                                                     *builtin,
                                                                     &inline_config,
@@ -400,7 +398,7 @@ pub(super) fn render_content_pane(
                                                                 );
                                                             }
                                                             render_declarative_module_definitions(
-                                                                col,
+                                                                page,
                                                                 root_key,
                                                                 builtin.id(),
                                                                 view_state.current_subpage(),
@@ -412,20 +410,20 @@ pub(super) fn render_content_pane(
                                                             );
                                                             if config.show_reset_button {
                                                                 render_builtin_reset_button(
-                                                                    col, root_key, *builtin,
+                                                                    page, root_key, *builtin,
                                                                     strings,
                                                                 );
                                                             }
                                                         }
                                                         SettingsModuleId::Custom(custom_id) => {
                                                             hooks.render_custom_module(
-                                                                col,
+                                                                page,
                                                                 custom_id,
                                                                 view_state.current_subpage(),
                                                                 store,
                                                             );
                                                             render_declarative_module_definitions(
-                                                                col,
+                                                                page,
                                                                 root_key,
                                                                 custom_id,
                                                                 view_state.current_subpage(),
@@ -628,23 +626,25 @@ pub(super) fn builtin_module_section_title(
 
 /// 渲染单个内置模块底部的「重置本页默认设置」按钮。
 pub(super) fn render_builtin_reset_button(
-    col: &mut ViewBuilder<'_>,
+    page: &mut SettingsPage<'_, '_>,
     root_key: u64,
     builtin: BuiltinSettingsModule,
     strings: &SettingsStrings,
 ) {
     let reset_key = encode_action_key(KIND_RESET_MODULE, builtin_module_index(builtin));
     let reset_ev = SettingsEvent::ResetRequested(Some(builtin));
-    col.row_start(mix_key(root_key, 0x2e5e_7001), 8.0, |row| {
-        row.unscoped(|ui| {
-            ui.button_action(
-                reset_key,
-                ButtonDesc::label(strings.reset_module)
-                    .variant(ButtonVariant::Subtle)
-                    .size(ButtonSize::Sm)
-                    .shell_icon(FluentIcon::Refresh),
-                reset_ev,
-            );
+    page.custom_block(mix_key(root_key, 0x2e5e_7000), |col| {
+        col.row_start(mix_key(root_key, 0x2e5e_7001), 8.0, |row| {
+            row.unscoped(|ui| {
+                ui.button_action(
+                    reset_key,
+                    ButtonDesc::label(strings.reset_module)
+                        .variant(ButtonVariant::Subtle)
+                        .size(ButtonSize::Sm)
+                        .shell_icon(FluentIcon::Refresh),
+                    reset_ev,
+                );
+            });
         });
     });
 }

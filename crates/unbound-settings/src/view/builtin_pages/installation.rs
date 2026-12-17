@@ -1,8 +1,8 @@
 //! 安装产物管理条件内置模块（ADR-0135：快捷方式、文件关联、PATH 与 UAC 批量暂存提交）。
 
 use unbound_abi::{Align, Dim, Edges, RawNodeDesc};
-use unbound_app::settings::SettingsIconSlot;
-use unbound_app::{ViewBuilder, mix_key};
+use unbound_app::mix_key;
+use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_settings_core::SettingsStore;
@@ -26,7 +26,7 @@ use super::super::overlays::DisabledAwareWidget;
 use super::super::{SettingsExtensionSlot, SettingsRenderHooks, SettingsViewConfig};
 
 pub(super) fn render_installation_module(
-    col: &mut ViewBuilder<'_>,
+    page: &mut SettingsPage<'_, '_>,
     root_key: u64,
     config: &SettingsViewConfig<'_>,
     store: &SettingsStore,
@@ -57,7 +57,7 @@ pub(super) fn render_installation_module(
         },
     };
 
-    col.settings_card_group(mix_key(mod_key, 0x01), |group| {
+    page.card_group(mix_key(mod_key, 0x01), |group| {
         group.card_highlighted(
             mix_key(mod_key, 0x02),
             SettingsIconSlot::fluent(FluentIcon::Package),
@@ -92,124 +92,130 @@ pub(super) fn render_installation_module(
 
     // 2. 作用域模式横幅与暂存批量提交栏。
     if inst.uses_staged_batch_mode() {
-        col.alert(
-            mix_key(mod_key, 0x10),
-            AlertDesc::new(
-                Rect::ZERO,
-                Severity::Info,
-                i18n.per_machine_elevation_banner,
-            )
-            .copyable(false),
-        );
-
-        if matches!(inst.phase, InstallArtifactsPhase::ElevationCancelled) {
-            let cancel_text = inst
-                .last_message
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(i18n.elevation_cancelled_banner);
+        page.custom_block(mix_key(mod_key, 0x0F), |col| {
             col.alert(
-                mix_key(mod_key, 0x11),
-                AlertDesc::new(Rect::ZERO, Severity::Warning, cancel_text).copyable(false),
-            );
-        }
-
-        if inst.has_pending_changes() {
-            let mut batch_bar = RawNodeDesc::container()
-                .row()
-                .width(Dim::percent(100.0))
-                .padding(Edges::ltrb(16.0, 12.0, 16.0, 12.0))
-                .gap(12.0)
-                .align(Align::Center)
-                .radius(CornerRole::Card.base_radius())
-                .fill_token(u32::from(Token::CARD_BG.raw()))
-                .border(u32::from(Token::PRIMARY.raw()), 1.0);
-            batch_bar.flex_shrink = 0.0;
-            let pending_ops = inst.pending_operations_vec();
-            let summary_text = format!(
-                "{} {}",
-                i18n.pending_changes_summary_prefix,
-                inst.pending_count()
-            );
-            col.container(mix_key(mod_key, 0x12), batch_bar, |bar| {
-                bar.shell_icon(
-                    mix_key(mod_key, 0x13),
-                    ShellIconDesc::new(FluentIcon::Shield).size(18.0),
-                );
-                bar.col_grow(mix_key(mod_key, 0x14), 2.0, |msg| {
-                    msg.text_primary(
-                        mix_key(mod_key, 0x15),
-                        summary_text,
-                        typography::font_size::BODY,
-                        typography::weight::SEMIBOLD,
-                    );
-                });
-                bar.unscoped(|ui| {
-                    let apply_btn = ButtonDesc::label(i18n.btn_apply_changes)
-                        .variant(ButtonVariant::Primary)
-                        .size(ButtonSize::Sm)
-                        .shell_icon(FluentIcon::Shield);
-                    let discard_btn = ButtonDesc::label(i18n.btn_discard_changes)
-                        .variant(ButtonVariant::Secondary)
-                        .size(ButtonSize::Sm);
-                    if is_busy {
-                        ui.add(
-                            SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY,
-                            DisabledAwareWidget {
-                                inner: apply_btn,
-                                disabled: true,
-                            },
-                        );
-                        ui.add(
-                            SETTINGS_INSTALL_ARTIFACT_DISCARD_PENDING_KEY,
-                            DisabledAwareWidget {
-                                inner: discard_btn,
-                                disabled: true,
-                            },
-                        );
-                    } else {
-                        ui.button_action(
-                            SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY,
-                            apply_btn,
-                            SettingsEvent::InstallArtifactApplyBatch {
-                                operations: pending_ops,
-                            },
-                        );
-                        ui.button_action(
-                            SETTINGS_INSTALL_ARTIFACT_DISCARD_PENDING_KEY,
-                            discard_btn,
-                            SettingsEvent::InstallArtifactDiscardPending,
-                        );
-                    }
-                });
-            });
-        }
-    } else if inst.is_read_only() {
-        col.alert(
-            mix_key(mod_key, 0x16),
-            AlertDesc::new(Rect::ZERO, Severity::Warning, i18n.linux_readonly_banner)
+                mix_key(mod_key, 0x10),
+                AlertDesc::new(
+                    Rect::ZERO,
+                    Severity::Info,
+                    i18n.per_machine_elevation_banner,
+                )
                 .copyable(false),
-        );
-        col.alert(
-            mix_key(mod_key, 0x17),
-            AlertDesc::new(
-                Rect::ZERO,
-                Severity::Info,
-                format!(
-                    "{}: {}",
-                    i18n.linux_readonly_command_label,
-                    inst.effective_readonly_command_hint()
-                ),
-            )
-            .copyable(true),
-        );
+            );
+
+            if matches!(inst.phase, InstallArtifactsPhase::ElevationCancelled) {
+                let cancel_text = inst
+                    .last_message
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(i18n.elevation_cancelled_banner);
+                col.alert(
+                    mix_key(mod_key, 0x11),
+                    AlertDesc::new(Rect::ZERO, Severity::Warning, cancel_text).copyable(false),
+                );
+            }
+
+            if inst.has_pending_changes() {
+                let mut batch_bar = RawNodeDesc::container()
+                    .row()
+                    .width(Dim::percent(100.0))
+                    .padding(Edges::ltrb(16.0, 12.0, 16.0, 12.0))
+                    .gap(12.0)
+                    .align(Align::Center)
+                    .radius(CornerRole::Card.base_radius())
+                    .fill_token(u32::from(Token::CARD_BG.raw()))
+                    .border(u32::from(Token::PRIMARY.raw()), 1.0);
+                batch_bar.flex_shrink = 0.0;
+                let pending_ops = inst.pending_operations_vec();
+                let summary_text = format!(
+                    "{} {}",
+                    i18n.pending_changes_summary_prefix,
+                    inst.pending_count()
+                );
+                col.container(mix_key(mod_key, 0x12), batch_bar, |bar| {
+                    bar.shell_icon(
+                        mix_key(mod_key, 0x13),
+                        ShellIconDesc::new(FluentIcon::Shield).size(18.0),
+                    );
+                    bar.col_grow(mix_key(mod_key, 0x14), 2.0, |msg| {
+                        msg.text_primary(
+                            mix_key(mod_key, 0x15),
+                            summary_text,
+                            typography::font_size::BODY,
+                            typography::weight::SEMIBOLD,
+                        );
+                    });
+                    bar.unscoped(|ui| {
+                        let apply_btn = ButtonDesc::label(i18n.btn_apply_changes)
+                            .variant(ButtonVariant::Primary)
+                            .size(ButtonSize::Sm)
+                            .shell_icon(FluentIcon::Shield);
+                        let discard_btn = ButtonDesc::label(i18n.btn_discard_changes)
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Sm);
+                        if is_busy {
+                            ui.add(
+                                SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY,
+                                DisabledAwareWidget {
+                                    inner: apply_btn,
+                                    disabled: true,
+                                },
+                            );
+                            ui.add(
+                                SETTINGS_INSTALL_ARTIFACT_DISCARD_PENDING_KEY,
+                                DisabledAwareWidget {
+                                    inner: discard_btn,
+                                    disabled: true,
+                                },
+                            );
+                        } else {
+                            ui.button_action(
+                                SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY,
+                                apply_btn,
+                                SettingsEvent::InstallArtifactApplyBatch {
+                                    operations: pending_ops,
+                                },
+                            );
+                            ui.button_action(
+                                SETTINGS_INSTALL_ARTIFACT_DISCARD_PENDING_KEY,
+                                discard_btn,
+                                SettingsEvent::InstallArtifactDiscardPending,
+                            );
+                        }
+                    });
+                });
+            }
+        });
+    } else if inst.is_read_only() {
+        page.custom_block(mix_key(mod_key, 0x15), |col| {
+            col.alert(
+                mix_key(mod_key, 0x16),
+                AlertDesc::new(Rect::ZERO, Severity::Warning, i18n.linux_readonly_banner)
+                    .copyable(false),
+            );
+            col.alert(
+                mix_key(mod_key, 0x17),
+                AlertDesc::new(
+                    Rect::ZERO,
+                    Severity::Info,
+                    format!(
+                        "{}: {}",
+                        i18n.linux_readonly_command_label,
+                        inst.effective_readonly_command_hint()
+                    ),
+                )
+                .copyable(true),
+            );
+        });
     }
 
     if let InstallArtifactsPhase::Failed(err_msg) = &inst.phase {
-        col.alert(
-            mix_key(mod_key, 0x18),
-            AlertDesc::new(Rect::ZERO, Severity::Error, err_msg.clone()).copyable(false),
-        );
+        page.custom_block(mix_key(mod_key, 0x19), |col| {
+            col.alert(
+                mix_key(mod_key, 0x18),
+                AlertDesc::new(Rect::ZERO, Severity::Error, err_msg.clone()).copyable(false),
+            );
+        });
     }
 
     // 3. 按分类渲染全部安装产物卡片（含已知内置 7 语种与未来未知扩展产物）。
@@ -229,7 +235,7 @@ pub(super) fn render_installation_module(
             InstallArtifactCategory::SystemIntegration => FluentIcon::Terminal,
             InstallArtifactCategory::Maintenance => FluentIcon::Settings,
         };
-        col.settings_section(
+        page.section(
             mix_key(mod_key, 0x20 + cat_idx as u64),
             section_title,
             |section| {
@@ -369,12 +375,12 @@ pub(super) fn render_installation_module(
 
     // 4. 宿主扩展插槽。
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Installation),
         store,
     );
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Installation),
         store,
     );

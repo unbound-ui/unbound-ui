@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 use unbound_abi::{Align, Dim, Edges, Justify, Position, RawNodeDesc};
+use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_app::{AppContext, Locale, ViewBuilder, mix_key};
 use unbound_backdrop::MaterialKind;
 use unbound_icons::FluentColorIcon;
@@ -380,7 +381,7 @@ impl ShowcaseSettingsHooks {
 impl SettingsRenderHooks for ShowcaseSettingsHooks {
     fn render_slot(
         &mut self,
-        view: &mut ViewBuilder<'_>,
+        page: &mut SettingsPage<'_, '_>,
         slot: SettingsExtensionSlot<'_>,
         _store: &SettingsStore,
     ) {
@@ -393,43 +394,57 @@ impl SettingsRenderHooks for ShowcaseSettingsHooks {
         } else {
             "Showcase rendering extensions"
         };
-        view.text_primary(
+        let pixel_snap = self.pixel_snap;
+        let show_hud = self.show_hud;
+        page.section(
             mix_key(ACTION_EXTRA_PIXEL_SNAP, 0x10),
             section_title,
-            typography::font_size::BODY_STRONG,
-            typography::weight::SEMIBOLD,
-        );
-        Self::render_switch_card(
-            view,
-            mix_key(ACTION_EXTRA_PIXEL_SNAP, 0x20),
-            ACTION_EXTRA_PIXEL_SNAP,
-            if is_zh {
-                "像素网格对齐（Pixel Snap）"
-            } else {
-                "Pixel Snap alignment"
+            |sec| {
+                sec.toggle_card(
+                    mix_key(ACTION_EXTRA_PIXEL_SNAP, 0x20),
+                    SettingsIconSlot::ExplicitlyIconless,
+                    if is_zh {
+                        "像素网格对齐（Pixel Snap）"
+                    } else {
+                        "Pixel Snap alignment"
+                    },
+                    if is_zh {
+                        "将布局边界贴合物理像素网格，保持边缘锐利清晰。"
+                    } else {
+                        "Snap layout geometry to physical device pixels for crisp edges."
+                    },
+                    |right, _| {
+                        right.unscoped(|ui| {
+                            ui.switch(
+                                ACTION_EXTRA_PIXEL_SNAP,
+                                SwitchDesc::new(Rect::ZERO, "").with_on(pixel_snap),
+                            );
+                        });
+                    },
+                );
+                sec.toggle_card(
+                    mix_key(ACTION_EXTRA_HUD_OVERLAY, 0x20),
+                    SettingsIconSlot::ExplicitlyIconless,
+                    if is_zh {
+                        "实时帧率 HUD 浮窗"
+                    } else {
+                        "Live FPS HUD overlay"
+                    },
+                    if is_zh {
+                        "在窗口右上角叠加显示实时帧率、图元数与帧耗时面板。"
+                    } else {
+                        "Show floating frame-rate and primitive count telemetry overlay."
+                    },
+                    |right, _| {
+                        right.unscoped(|ui| {
+                            ui.switch(
+                                ACTION_EXTRA_HUD_OVERLAY,
+                                SwitchDesc::new(Rect::ZERO, "").with_on(show_hud),
+                            );
+                        });
+                    },
+                );
             },
-            if is_zh {
-                "将布局边界贴合物理像素网格，保持边缘锐利清晰。"
-            } else {
-                "Snap layout geometry to physical device pixels for crisp edges."
-            },
-            self.pixel_snap,
-        );
-        Self::render_switch_card(
-            view,
-            mix_key(ACTION_EXTRA_HUD_OVERLAY, 0x20),
-            ACTION_EXTRA_HUD_OVERLAY,
-            if is_zh {
-                "实时帧率 HUD 浮窗"
-            } else {
-                "Live FPS HUD overlay"
-            },
-            if is_zh {
-                "在窗口右上角叠加显示实时帧率、图元数与帧耗时面板。"
-            } else {
-                "Show floating frame-rate and primitive count telemetry overlay."
-            },
-            self.show_hud,
         );
     }
 
@@ -1448,5 +1463,47 @@ mod tests {
                 .map(|a| a.state),
             Some(InstallArtifactStatus::Present)
         );
+    }
+
+    #[test]
+    fn showcase_settings_page_passes_headless_layout_invariants() {
+        use unbound_app::testing::assert_headless_layout_invariants;
+        use unbound_app::{AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+        use unbound_math::Vec2;
+
+        struct ShowcaseSettingsApp {
+            gallery: GalleryState,
+        }
+
+        impl Application for ShowcaseSettingsApp {
+            type State = ();
+
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                render_settings_page(ui, Rect::new(0.0, 0.0, 1280.0, 1400.0), &mut self.gallery);
+            }
+        }
+
+        for module in [
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+            SettingsModuleId::Custom(SHOWCASE_CUSTOM_MODULE_ID.to_owned()),
+        ] {
+            let mut gallery = GalleryState::default();
+            gallery.settings_controller.parts_mut().1.active_module = module;
+            let mut rt =
+                AppRuntime::new(ShowcaseSettingsApp { gallery }, Vec2::new(1280.0, 1400.0));
+            let _ = rt.frame(0.0);
+            assert_headless_layout_invariants(&rt);
+        }
     }
 }

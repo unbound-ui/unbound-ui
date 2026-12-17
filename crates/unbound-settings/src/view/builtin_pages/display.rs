@@ -1,7 +1,7 @@
 //! 显示与字体内置模块（UI 缩放比例、界面主字体、等宽字体与字号缩放）。
 
-use unbound_app::settings::SettingsIconSlot;
-use unbound_app::{ViewBuilder, mix_key};
+use unbound_app::mix_key;
+use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_gpu::{PresentMode, PresentSyncMode};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
@@ -145,7 +145,7 @@ fn nearest_unfocused_idle_index(fps: Option<u32>) -> usize {
 }
 
 pub(super) fn render_display_module(
-    col: &mut ViewBuilder<'_>,
+    page: &mut SettingsPage<'_, '_>,
     root_key: u64,
     config: &SettingsViewConfig<'_>,
     store: &SettingsStore,
@@ -158,7 +158,7 @@ pub(super) fn render_display_module(
     let current_scale = store_clamped_ui_scale(store);
     let scale_pct = (current_scale * 100.0).round() as u32;
 
-    col.settings_card_group(mix_key(mod_key, 0x10), |group| {
+    page.card_group(mix_key(mod_key, 0x10), |group| {
         group.card_highlighted(
             mix_key(mod_key, 0x101),
             SettingsIconSlot::fluent(FluentIcon::Desktop),
@@ -353,224 +353,231 @@ pub(super) fn render_display_module(
     telemetry_parts.push(boost_status.to_owned());
     let telemetry_summary = telemetry_parts.join(" · ");
 
-    col.unscoped(|ui| {
-        ui.settings_expander_with_icon_slot(
-            SETTINGS_EXPANDER_FRAME_PACING_KEY,
-            SettingsIconSlot::fluent(FluentIcon::Pulse),
-            strings.frame_pacing_label,
-            frame_pacing_subtitle,
-            frame_pacing_expanded,
-            |card| {
-                // 子行 1：显示器探测与实时遥测透明状态摘要。
-                card.custom_row_highlighted(
-                    mix_key(mod_key, 0x201),
-                    hl("display.frame_pacing"),
-                    |row| {
-                        row.col_stretch(mix_key(mod_key, 0x2010), 4.0, |inner| {
-                            inner.text_primary(
-                                mix_key(mod_key, 0x2011),
-                                strings.frame_pacing_telemetry_label,
-                                typography::font_size::BODY,
-                                typography::weight::REGULAR,
-                            );
-                            inner.text_muted_wrap(
-                                mix_key(mod_key, 0x2012),
-                                telemetry_summary,
-                                TextStyle::sized(typography::font_size::CAPTION),
-                            );
-                        });
-                    },
-                );
-
-                // 子行 2：常规与动画帧率上限（Base Cap）。
-                card.row_highlighted(
-                    mix_key(mod_key, 0x202),
-                    strings.frame_pacing_base_cap_label,
-                    strings.frame_pacing_base_cap_description,
-                    hl("display.frame_pacing.base_cap"),
-                    |right, _| {
-                        let options: Vec<String> = BASE_FRAME_RATE_CAP_PRESETS
-                            .iter()
-                            .map(|&cap| format_base_frame_cap_label(cap, strings))
-                            .collect();
-                        let selected = nearest_base_cap_index(pacing.base_cap);
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected);
-                        right.unscoped(|u| {
-                            u.select_action(SETTINGS_SELECT_BASE_FRAME_CAP_KEY, desc, move |idx| {
-                                let mut next = pacing;
-                                next.base_cap = BASE_FRAME_RATE_CAP_PRESETS
-                                    .get(idx)
-                                    .copied()
-                                    .unwrap_or(FrameRateCap::MatchDisplay);
-                                SettingsEvent::FramePacingChanged(next)
-                            });
-                        });
-                    },
-                );
-
-                // 子行 3：主动交互低延迟开关（Low-Latency Interaction Boost）。
-                card.row_highlighted(
-                    mix_key(mod_key, 0x203),
-                    strings.frame_pacing_low_latency_label,
-                    strings.frame_pacing_low_latency_description,
-                    hl("display.frame_pacing.low_latency_interaction"),
-                    |right, _| {
-                        let mut next = pacing;
-                        next.low_latency_interaction = !pacing.low_latency_interaction;
-                        right.unscoped(|u| {
-                            u.bind_action(
-                                SETTINGS_SWITCH_LOW_LATENCY_INTERACTION_KEY,
-                                SettingsEvent::FramePacingChanged(next),
-                            );
-                            u.switch(
-                                SETTINGS_SWITCH_LOW_LATENCY_INTERACTION_KEY,
-                                SwitchDesc::labeled("", pacing.low_latency_interaction)
-                                    .with_state_labels(strings.toggle_on, strings.toggle_off),
-                            );
-                        });
-                    },
-                );
-
-                // 子行 4：主动交互频率上限（Interactive Cap；关闭低延迟开关时自动禁用）。
-                card.row_highlighted(
-                    mix_key(mod_key, 0x204),
-                    strings.frame_pacing_interactive_cap_label,
-                    strings.frame_pacing_interactive_cap_description,
-                    hl("display.frame_pacing.low_latency_interaction"),
-                    |right, _| {
-                        let options: Vec<String> = INTERACTIVE_FRAME_RATE_CAP_PRESETS
-                            .iter()
-                            .map(|&cap| format_interactive_frame_cap_label(cap, strings))
-                            .collect();
-                        let selected = nearest_interactive_cap_index(pacing.interactive_cap);
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected);
-                        right.unscoped(|u| {
-                            if pacing.low_latency_interaction {
-                                u.select_action(
-                                    SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY,
-                                    desc,
-                                    move |idx| {
-                                        let mut next = pacing;
-                                        next.interactive_cap = INTERACTIVE_FRAME_RATE_CAP_PRESETS
-                                            .get(idx)
-                                            .copied()
-                                            .unwrap_or_default();
-                                        SettingsEvent::FramePacingChanged(next)
-                                    },
-                                );
-                            } else {
-                                u.add(
-                                    SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY,
-                                    DisabledAwareWidget {
-                                        inner: desc,
-                                        disabled: true,
-                                    },
-                                );
-                            }
-                        });
-                    },
-                );
-
-                // 子行 5：呈现同步模式（PresentSyncMode）。
-                card.row_highlighted(
-                    mix_key(mod_key, 0x205),
-                    strings.frame_pacing_present_sync_label,
-                    strings.frame_pacing_present_sync_description,
-                    hl("display.frame_pacing.present_sync"),
-                    |right, _| {
-                        let options: Vec<String> = PRESENT_SYNC_MODE_PRESETS
-                            .iter()
-                            .map(|&mode| present_sync_mode_label(mode, strings).to_owned())
-                            .collect();
-                        let selected = PRESENT_SYNC_MODE_PRESETS
-                            .iter()
-                            .position(|&mode| mode == pacing.present_sync_mode)
-                            .unwrap_or(0);
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected);
-                        right.unscoped(|u| {
-                            u.select_action(
-                                SETTINGS_SELECT_PRESENT_SYNC_MODE_KEY,
-                                desc,
-                                move |idx| {
-                                    let mut next = pacing;
-                                    next.present_sync_mode = PRESENT_SYNC_MODE_PRESETS
-                                        .get(idx)
-                                        .copied()
-                                        .unwrap_or(PresentSyncMode::Auto);
-                                    SettingsEvent::FramePacingChanged(next)
-                                },
-                            );
-                        });
-                    },
-                );
-
-                // 条件提示：StrictVSync 下透明告知有效帧率受当前显示器刷新率硬件钳制。
-                if pacing.present_sync_mode == PresentSyncMode::StrictVSync {
-                    let strict_notice = format!(
-                        "{}{display_hz_text}{}",
-                        strings.frame_pacing_strict_vsync_notice_prefix,
-                        strings.frame_pacing_strict_vsync_notice_suffix
-                    );
+    page.custom_block(mix_key(mod_key, 0x50), |col| {
+        col.unscoped(|ui| {
+            ui.settings_expander_with_icon_slot(
+                SETTINGS_EXPANDER_FRAME_PACING_KEY,
+                SettingsIconSlot::fluent(FluentIcon::Pulse),
+                strings.frame_pacing_label,
+                frame_pacing_subtitle,
+                frame_pacing_expanded,
+                |card| {
+                    // 子行 1：显示器探测与实时遥测透明状态摘要。
                     card.custom_row_highlighted(
-                        mix_key(mod_key, 0x206),
-                        hl("display.frame_pacing.present_sync"),
+                        mix_key(mod_key, 0x201),
+                        hl("display.frame_pacing"),
                         |row| {
-                            row.unscoped(|u| {
-                                u.add(
-                                    mix_key(mod_key, 0x2061),
-                                    AlertDesc::new(
-                                        Rect::ZERO,
-                                        Severity::Info,
-                                        strict_notice.as_str(),
-                                    ),
+                            row.col_stretch(mix_key(mod_key, 0x2010), 4.0, |inner| {
+                                inner.text_primary(
+                                    mix_key(mod_key, 0x2011),
+                                    strings.frame_pacing_telemetry_label,
+                                    typography::font_size::BODY,
+                                    typography::weight::REGULAR,
+                                );
+                                inner.text_muted_wrap(
+                                    mix_key(mod_key, 0x2012),
+                                    telemetry_summary,
+                                    TextStyle::sized(typography::font_size::CAPTION),
                                 );
                             });
                         },
                     );
-                }
 
-                // 子行 6：后台失焦降帧策略（Unfocused Idle FPS）。
-                card.row_highlighted(
-                    mix_key(mod_key, 0x207),
-                    strings.frame_pacing_unfocused_idle_label,
-                    strings.frame_pacing_unfocused_idle_description,
-                    hl("display.frame_pacing.unfocused_idle"),
-                    |right, _| {
-                        let options: Vec<String> = UNFOCUSED_IDLE_FPS_PRESETS
-                            .iter()
-                            .map(|&fps| format_unfocused_idle_label(fps, strings))
-                            .collect();
-                        let selected = nearest_unfocused_idle_index(pacing.unfocused_idle_fps);
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected);
-                        right.unscoped(|u| {
-                            u.select_action(
-                                SETTINGS_SELECT_UNFOCUSED_IDLE_FPS_KEY,
-                                desc,
-                                move |idx| {
-                                    let mut next = pacing;
-                                    next.unfocused_idle_fps =
-                                        UNFOCUSED_IDLE_FPS_PRESETS.get(idx).copied().flatten();
-                                    SettingsEvent::FramePacingChanged(next)
-                                },
-                            );
-                        });
-                    },
-                );
-            },
-        );
+                    // 子行 2：常规与动画帧率上限（Base Cap）。
+                    card.row_highlighted(
+                        mix_key(mod_key, 0x202),
+                        strings.frame_pacing_base_cap_label,
+                        strings.frame_pacing_base_cap_description,
+                        hl("display.frame_pacing.base_cap"),
+                        |right, _| {
+                            let options: Vec<String> = BASE_FRAME_RATE_CAP_PRESETS
+                                .iter()
+                                .map(|&cap| format_base_frame_cap_label(cap, strings))
+                                .collect();
+                            let selected = nearest_base_cap_index(pacing.base_cap);
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(selected);
+                            right.unscoped(|u| {
+                                u.select_action(
+                                    SETTINGS_SELECT_BASE_FRAME_CAP_KEY,
+                                    desc,
+                                    move |idx| {
+                                        let mut next = pacing;
+                                        next.base_cap = BASE_FRAME_RATE_CAP_PRESETS
+                                            .get(idx)
+                                            .copied()
+                                            .unwrap_or(FrameRateCap::MatchDisplay);
+                                        SettingsEvent::FramePacingChanged(next)
+                                    },
+                                );
+                            });
+                        },
+                    );
+
+                    // 子行 3：主动交互低延迟开关（Low-Latency Interaction Boost）。
+                    card.row_highlighted(
+                        mix_key(mod_key, 0x203),
+                        strings.frame_pacing_low_latency_label,
+                        strings.frame_pacing_low_latency_description,
+                        hl("display.frame_pacing.low_latency_interaction"),
+                        |right, _| {
+                            let mut next = pacing;
+                            next.low_latency_interaction = !pacing.low_latency_interaction;
+                            right.unscoped(|u| {
+                                u.bind_action(
+                                    SETTINGS_SWITCH_LOW_LATENCY_INTERACTION_KEY,
+                                    SettingsEvent::FramePacingChanged(next),
+                                );
+                                u.switch(
+                                    SETTINGS_SWITCH_LOW_LATENCY_INTERACTION_KEY,
+                                    SwitchDesc::labeled("", pacing.low_latency_interaction)
+                                        .with_state_labels(strings.toggle_on, strings.toggle_off),
+                                );
+                            });
+                        },
+                    );
+
+                    // 子行 4：主动交互频率上限（Interactive Cap；关闭低延迟开关时自动禁用）。
+                    card.row_highlighted(
+                        mix_key(mod_key, 0x204),
+                        strings.frame_pacing_interactive_cap_label,
+                        strings.frame_pacing_interactive_cap_description,
+                        hl("display.frame_pacing.low_latency_interaction"),
+                        |right, _| {
+                            let options: Vec<String> = INTERACTIVE_FRAME_RATE_CAP_PRESETS
+                                .iter()
+                                .map(|&cap| format_interactive_frame_cap_label(cap, strings))
+                                .collect();
+                            let selected = nearest_interactive_cap_index(pacing.interactive_cap);
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(selected);
+                            right.unscoped(|u| {
+                                if pacing.low_latency_interaction {
+                                    u.select_action(
+                                        SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY,
+                                        desc,
+                                        move |idx| {
+                                            let mut next = pacing;
+                                            next.interactive_cap =
+                                                INTERACTIVE_FRAME_RATE_CAP_PRESETS
+                                                    .get(idx)
+                                                    .copied()
+                                                    .unwrap_or_default();
+                                            SettingsEvent::FramePacingChanged(next)
+                                        },
+                                    );
+                                } else {
+                                    u.add(
+                                        SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY,
+                                        DisabledAwareWidget {
+                                            inner: desc,
+                                            disabled: true,
+                                        },
+                                    );
+                                }
+                            });
+                        },
+                    );
+
+                    // 子行 5：呈现同步模式（PresentSyncMode）。
+                    card.row_highlighted(
+                        mix_key(mod_key, 0x205),
+                        strings.frame_pacing_present_sync_label,
+                        strings.frame_pacing_present_sync_description,
+                        hl("display.frame_pacing.present_sync"),
+                        |right, _| {
+                            let options: Vec<String> = PRESENT_SYNC_MODE_PRESETS
+                                .iter()
+                                .map(|&mode| present_sync_mode_label(mode, strings).to_owned())
+                                .collect();
+                            let selected = PRESENT_SYNC_MODE_PRESETS
+                                .iter()
+                                .position(|&mode| mode == pacing.present_sync_mode)
+                                .unwrap_or(0);
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(selected);
+                            right.unscoped(|u| {
+                                u.select_action(
+                                    SETTINGS_SELECT_PRESENT_SYNC_MODE_KEY,
+                                    desc,
+                                    move |idx| {
+                                        let mut next = pacing;
+                                        next.present_sync_mode = PRESENT_SYNC_MODE_PRESETS
+                                            .get(idx)
+                                            .copied()
+                                            .unwrap_or(PresentSyncMode::Auto);
+                                        SettingsEvent::FramePacingChanged(next)
+                                    },
+                                );
+                            });
+                        },
+                    );
+
+                    // 条件提示：StrictVSync 下透明告知有效帧率受当前显示器刷新率硬件钳制。
+                    if pacing.present_sync_mode == PresentSyncMode::StrictVSync {
+                        let strict_notice = format!(
+                            "{}{display_hz_text}{}",
+                            strings.frame_pacing_strict_vsync_notice_prefix,
+                            strings.frame_pacing_strict_vsync_notice_suffix
+                        );
+                        card.custom_row_highlighted(
+                            mix_key(mod_key, 0x206),
+                            hl("display.frame_pacing.present_sync"),
+                            |row| {
+                                row.unscoped(|u| {
+                                    u.add(
+                                        mix_key(mod_key, 0x2061),
+                                        AlertDesc::new(
+                                            Rect::ZERO,
+                                            Severity::Info,
+                                            strict_notice.as_str(),
+                                        ),
+                                    );
+                                });
+                            },
+                        );
+                    }
+
+                    // 子行 6：后台失焦降帧策略（Unfocused Idle FPS）。
+                    card.row_highlighted(
+                        mix_key(mod_key, 0x207),
+                        strings.frame_pacing_unfocused_idle_label,
+                        strings.frame_pacing_unfocused_idle_description,
+                        hl("display.frame_pacing.unfocused_idle"),
+                        |right, _| {
+                            let options: Vec<String> = UNFOCUSED_IDLE_FPS_PRESETS
+                                .iter()
+                                .map(|&fps| format_unfocused_idle_label(fps, strings))
+                                .collect();
+                            let selected = nearest_unfocused_idle_index(pacing.unfocused_idle_fps);
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(selected);
+                            right.unscoped(|u| {
+                                u.select_action(
+                                    SETTINGS_SELECT_UNFOCUSED_IDLE_FPS_KEY,
+                                    desc,
+                                    move |idx| {
+                                        let mut next = pacing;
+                                        next.unfocused_idle_fps =
+                                            UNFOCUSED_IDLE_FPS_PRESETS.get(idx).copied().flatten();
+                                        SettingsEvent::FramePacingChanged(next)
+                                    },
+                                );
+                            });
+                        },
+                    );
+                },
+            );
+        });
     });
 
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Display),
         store,
     );
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Display),
         store,
     );

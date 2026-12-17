@@ -1,12 +1,11 @@
 //! 系统集成与权限条件内置模块（开机自启与静默托盘、重开欢迎页、应用能力权限授权/撤销/审计与隐私开关）。
 
-use unbound_abi::{Align, Dim, RawNodeDesc};
-use unbound_app::settings::SettingsIconSlot;
-use unbound_app::{ViewBuilder, mix_key};
+use unbound_app::mix_key;
+use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_settings_core::SettingsStore;
-use unbound_theme::typography;
+
 use unbound_widgets::{BadgeDesc, ButtonDesc, ButtonSize, ButtonVariant, SwitchDesc};
 
 use crate::event::{SettingsEvent, SettingsViewState};
@@ -16,7 +15,7 @@ use crate::module::BuiltinSettingsModule;
 use super::super::{SettingsExtensionSlot, SettingsRenderHooks};
 
 pub(super) fn render_system_and_permissions_module(
-    col: &mut ViewBuilder<'_>,
+    page: &mut SettingsPage<'_, '_>,
     root_key: u64,
     store: &SettingsStore,
     view_state: &SettingsViewState,
@@ -29,7 +28,7 @@ pub(super) fn render_system_and_permissions_module(
     let rt = &view_state.system_integration_runtime;
 
     // 1. 开机自启、静默托盘与重新打开欢迎页
-    col.settings_card_group(mix_key(mod_key, 0x10), |group| {
+    page.card_group(mix_key(mod_key, 0x10), |group| {
         let base_login = sys.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x101),
@@ -105,38 +104,28 @@ pub(super) fn render_system_and_permissions_module(
     });
 
     // 2. 通用应用能力权限管理子节（授权 / 撤销 / 审计）
-    let mut hdr_desc = RawNodeDesc::container()
-        .row()
-        .width(Dim::percent(100.0))
-        .gap(8.0)
-        .align(Align::Center);
-    hdr_desc.flex_shrink = 0.0;
-    col.container(mix_key(mod_key, 0x20), hdr_desc, |hdr| {
-        hdr.text_primary(
-            mix_key(mod_key, 0x21),
-            "Application capability permissions",
-            typography::font_size::BODY_STRONG,
-            typography::weight::SEMIBOLD,
-        );
-        hdr.badge(
-            mix_key(mod_key, 0x22),
-            BadgeDesc::new(Rect::ZERO, rt.permissions.len().to_string()),
-        );
-    });
-
-    if rt.permissions.is_empty() {
-        col.settings_card(mix_key(mod_key, 0x23), |card| {
-            card.row_with_icon_highlighted(
-                mix_key(mod_key, 0x24),
-                FluentIcon::Shield,
-                "No capability permissions registered",
-                "Application capability permissions will appear here once registered by the host.",
-                hl("system_and_permissions.permissions"),
-                |_, _| {},
+    page.section_with_header(
+        mix_key(mod_key, 0x20),
+        "Application capability permissions",
+        |hdr| {
+            hdr.badge(
+                mix_key(mod_key, 0x22),
+                BadgeDesc::new(Rect::ZERO, rt.permissions.len().to_string()),
             );
-        });
-    } else {
-        col.settings_card_group(mix_key(mod_key, 0x25), |group| {
+        },
+        |group| {
+            if rt.permissions.is_empty() {
+                group.card_surface(mix_key(mod_key, 0x23), |card| {
+                    card.row_with_icon_highlighted(
+                        mix_key(mod_key, 0x24),
+                        FluentIcon::Shield,
+                        "No capability permissions registered",
+                        "Application capability permissions will appear here once registered by the host.",
+                        hl("system_and_permissions.permissions"),
+                        |_, _| {},
+                    );
+                });
+            } else {
             for (idx, perm) in rt.permissions.iter().enumerate() {
                 let row_key = mix_key(mod_key, 0x400 + idx as u64);
                 let granted = sys
@@ -174,11 +163,9 @@ pub(super) fn render_system_and_permissions_module(
                     },
                 );
             }
-        });
-    }
-
-    if !rt.audit_log.is_empty() {
-        col.settings_card(mix_key(mod_key, 0x28), |card| {
+            }
+            if !rt.audit_log.is_empty() {
+                group.card_surface(mix_key(mod_key, 0x28), |card| {
             let latest = &rt.audit_log[rt.audit_log.len() - 1];
             card.row_with_icon_highlighted(
                 mix_key(mod_key, 0x29),
@@ -194,11 +181,13 @@ pub(super) fn render_system_and_permissions_module(
                 hl("system_and_permissions.permissions"),
                 |_, _| {},
             );
-        });
-    }
+                });
+            }
+        },
+    );
 
     // 3. 通用隐私保护开关
-    col.settings_card_group(mix_key(mod_key, 0x30), |group| {
+    page.card_group(mix_key(mod_key, 0x30), |group| {
         let base_taskbar = sys.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x104),
@@ -245,12 +234,12 @@ pub(super) fn render_system_and_permissions_module(
     });
 
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::SystemAndPermissions),
         store,
     );
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::SystemAndPermissions),
         store,
     );

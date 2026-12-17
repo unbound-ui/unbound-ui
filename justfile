@@ -284,6 +284,11 @@ check-icon-motion-hygiene:
     @python3 scripts/check_icon_motion_hygiene.py --self-test
     @python3 scripts/check_icon_motion_hygiene.py
 
+# 校验分节间距与强类型设置容器静态防回潮守卫（零编译门禁，Spec #2017 / ADR-0079 Phase 7）
+check-section-spacing-hygiene:
+    @python3 scripts/check_section_spacing_hygiene.py --self-test
+    @python3 scripts/check_section_spacing_hygiene.py
+
 # ---------------------------------------------------------------------------
 # Diff-scoped 增量静态检查（仅覆盖相对 origin/main 变动文件与受影响 crate）
 # ---------------------------------------------------------------------------
@@ -310,6 +315,7 @@ gate-check:
     @just check-no-hardcoded-shortcuts
     @just check-utf8-slice
     @just check-icon-motion-hygiene
+    @just check-section-spacing-hygiene
     @just check-inventory
 # ---------------------------------------------------------------------------
 # L4 Windows 真机双进程 UIPI 跨权限拖拽自动化验收（ADR-0052）

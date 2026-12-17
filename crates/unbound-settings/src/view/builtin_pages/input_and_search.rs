@@ -1,7 +1,7 @@
 //! 输入与搜索内置模块（滚轮倍率、拖拽防抖、单击冷却、右键菜单模式与拼音/双拼/首字母检索）。
 
-use unbound_app::settings::SettingsIconSlot;
-use unbound_app::{ViewBuilder, mix_key};
+use unbound_app::mix_key;
+use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_settings_core::{ContextMenuMode, SettingsStore, ShuangpinScheme};
@@ -31,7 +31,7 @@ const SHUANGPIN_LABELS: [(ShuangpinScheme, &str); 6] = [
 ];
 
 pub(super) fn render_input_and_search_module(
-    col: &mut ViewBuilder<'_>,
+    page: &mut SettingsPage<'_, '_>,
     root_key: u64,
     store: &SettingsStore,
     view_state: &SettingsViewState,
@@ -42,7 +42,7 @@ pub(super) fn render_input_and_search_module(
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
     let cfg = &store.builtin().input_and_search;
 
-    col.settings_card_group(mix_key(mod_key, 0x10), |group| {
+    page.card_group(mix_key(mod_key, 0x10), |group| {
         // 1. 滚轮倍率
         let base_wheel = cfg.clone();
         group.card_highlighted(
@@ -203,7 +203,7 @@ pub(super) fn render_input_and_search_module(
     });
 
     // 6. 拼音 / 6 套双拼 / 首字母检索配置（直接赋能 SettingsSearchIndex）
-    col.settings_card_group(mix_key(mod_key, 0x20), |group| {
+    page.card_group(mix_key(mod_key, 0x20), |group| {
         let base_qp = cfg.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x106),
@@ -303,12 +303,12 @@ pub(super) fn render_input_and_search_module(
     });
 
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::InputAndSearch),
         store,
     );
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::InputAndSearch),
         store,
     );

@@ -18,7 +18,7 @@ description: >-
 - [ ] **设置侧栏 `12px` 对称边距与头部齐平**：全部设置侧栏入口统一消费单一真相源常量 `SETTINGS_SIDEBAR_PADDING_X = 12.0`（左右对称 **`12px`** 内边距，`36px` 项高 + `4px` 项间距，总节距 **`40px`**，L1 分类图标 **`20px`**）；顶部标题与搜索框额外水平内缩归零（`0px`），与导航选中胶囊左缘在 **`12px`** 处严格垂直齐平（严禁各视图硬编码魔数或退回窄边距）。
 - [ ] **设置侧栏三段式分区、单源投影与权威命名（ADR-0079 / ADR-0137）**：设置侧栏必须通过 `SettingsRegistry::project_sidebar` / `project_sidebar_for_state` 渲染三段式首尾锚定（`Experience` 7 项置顶 → `App` 业务区居中 → `System` 8 项+宿主尾项置底，含 5 个条件内置模块，固定 `Footer <= 2` 项），自动去孤儿分隔线；分隔线高 `SETTINGS_SIDEBAR_SEPARATOR_HEIGHT = 9.0`（`1px` `NO_AA` `Token::DIVIDER` 对齐 `12px`），可选分组头高 `SETTINGS_SIDEBAR_GROUP_HEADER_HEIGHT = 24.0`（`11px` 次级灰 Regular，非交互跳过焦点链）；内置模块权威命名锁定（含 `Language & Region` / `语言与区域`、`Network & Proxy` / `网络与代理`、`Updates` / `更新`），严禁下游绕过注册表手写侧栏或篡改内置图标/命名。
 - [ ] **外框间距与视觉缝隙**：同节相邻卡片外框间距严格 **`3px`**（含上下各 `1px` 描边形成 **`5px`** 视觉填充缝隙，节距 `72px`/`73px`），严禁硬编码 `4px` 或把独立设置项塞进无间距单卡。
-- [ ] **分节节奏**：上节末卡到底下分节标题 **`32px`**，分节标题高 **`19px`**，标题到首张卡片 **`8px`**（跨节卡到卡总距 `59px`）。
+- [ ] **分节节奏与强类型防逃逸（ADR-0079 Phase 7）**：上节末卡到底下分节标题 **`32px`**（`SectionDensity::Settings`），分节标题统一 `14px` SemiBold（`font_size::BODY_STRONG` + `weight::SEMIBOLD`，行高 **`19px`**），标题到首张卡片 **`8px`**（跨节卡到卡总距 `59px`）；所有设置分节必须经由 `SettingsPage::section*` / `section_with_header` / `composite_section` 构造，且 `SettingsRenderHooks` 的 `render_slot` / `render_custom_module` / `render_subpage` 均强类型接收 `&mut SettingsPage`（顶部横幅走独立 `render_top_banner`）。
 - [ ] **卡片基准尺寸**：内容列限宽 **`1000px`**（内填充 `998px`），圆角 **`4px`**，描边 **`1px`**；标准卡最小高 **`69px`**，含 `ToggleSwitch` 卡 **`70px`**（仅当文案超 2 行自然增高，如 3 行 `81px`）。
 - [ ] **显式图标槽位与左缩进**：带前置图标时图标槽 `24×20px`（位图 `24×24px`）位于 `dx = 17px`，文案左缩进 **`59px`**；无图标纯文本卡片文案直接左对齐 **`17px`**（绝不为无图标行保留空白缩进）。
 - [ ] **折叠展开体单外框与 `1px` 接缝**：`SettingsExpander` 由外层单一容器承载唯一 `1px CARD_BORDER`、`[4, 4, 4, 4]` 圆角、`NodeFlags::CLIP` 裁剪与 `gap(0.0)`，内部头卡（`CARD_BG`）与展开体（`EXPANDER_CONTENT_BG`）不重复绘制各自四边 `1px` 外描边（彻底杜绝交界 `3px` 暗带）；严格维持头卡高 **`68px`**（含开关 `70px`）+ 头体交界唯一一条 **`1px` 全宽无缩进分隔线** + **`50px`** 标准子行（左缩进 **`59px`** 与头卡标题严格齐平）。
@@ -109,7 +109,7 @@ description: >-
 
 ## 防逃逸门禁要点
 
-1. **禁止业务侧手写裸布局**：设置页必须消费框架语义化设置容器族（`SettingsCard` / `SettingsExpander` / `SettingsSection` / `SettingsPageScaffold`），禁止手写卡片 `gap`、手动插入内部分割线或自造折叠按钮。
+1. **禁止业务侧手写裸布局与绕过强类型容器**：设置页必须消费强类型语义容器族（`SettingsPage` / `SettingsSection` / `SettingsCardGroup` / `SettingsCard` / `SettingsExpander`，已移除 `DerefMut`、`settings_group_header` 与 `settings_card_stack` 逃生舱），非设置页分节统一使用 `SectionStack` + `SectionDensity`；禁止在 `.gap(0.0)` 或等距 `col_stretch` 中手拼分节标题与卡片（受 `check_section_spacing_hygiene.py` 与无头 `check_section_spacing` 不变量双重门禁守卫）。
 2. **禁止跳过主题 Token 硬编码颜色**：明暗表面、描边、悬停态、设置卡片分隔线（`Token::SETTINGS_CARD_DIVIDER`）与强调色必须走语义 Token，并核对深色中性控件「Hover 亮、Pressed 暗」与 `AccentButton` 反向契约。
 3. **单向隔离铁律**：`unbound-ui` 内任何设置组件、技能、示例与测试严禁耦合或提及具体下游业务应用名称。
 

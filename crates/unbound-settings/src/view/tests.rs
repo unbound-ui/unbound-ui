@@ -1637,7 +1637,7 @@ fn settings_system_builder_wires_store_hooks_extension_slots_and_subscriptions()
     impl SettingsRenderHooks for StoreReadingHooks {
         fn render_slot(
             &mut self,
-            _view: &mut ViewBuilder<'_>,
+            _page: &mut unbound_app::settings::SettingsPage<'_, '_>,
             slot: SettingsExtensionSlot<'_>,
             store: &SettingsStore,
         ) {

@@ -1140,3 +1140,62 @@ fn headless_wizard_hero_gating_dedup_header_and_sticky_footer_in_800x600() {
         "last step finish button must stay within 800x600 viewport: {finish_2:?}"
     );
 }
+
+#[test]
+fn welcome_standard_and_wizard_views_pass_headless_layout_invariants() {
+    use super::{NoopWelcomeHooks, WelcomeViewConfig, render_welcome_view};
+    use unbound_app::testing::assert_headless_layout_invariants;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    };
+    use unbound_math::Vec2;
+
+    const ROOT_KEY: u64 = 0x5745_9901;
+
+    struct InvariantWelcomeApp {
+        model: WelcomePageModel,
+        state: WelcomeViewState,
+    }
+
+    impl Application for InvariantWelcomeApp {
+        type State = (WelcomePageModel, WelcomeViewState);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (self.model.clone(), self.state.clone())
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = WelcomeViewConfig::new(Locale::EnUs);
+            let mut hooks = NoopWelcomeHooks;
+            render_welcome_view(ui, ROOT_KEY, &cfg, &state.0, &state.1, &mut hooks);
+        }
+    }
+
+    // 1. 标准多分组欢迎页（宽窗双列 + 窄窗单列）。
+    for viewport in [Vec2::new(1200.0, 900.0), Vec2::new(640.0, 900.0)] {
+        let model = sample_model();
+        let mut state = WelcomeViewState::new();
+        state.layout_mode = WelcomeLayoutMode::WorkspaceTab;
+        let mut rt = AppRuntime::new(InvariantWelcomeApp { model, state }, viewport);
+        let _ = rt.frame(0.0);
+        assert_headless_layout_invariants(&rt);
+    }
+
+    // 2. 多步骤向导欢迎页（Step 0 与 Step 1）。
+    for step_idx in [0usize, 1usize] {
+        let model = sample_wizard_model();
+        let mut state = WelcomeViewState::new();
+        state.layout_mode = WelcomeLayoutMode::StandaloneCentered;
+        state.current_step = step_idx;
+        let mut rt = AppRuntime::new(
+            InvariantWelcomeApp { model, state },
+            Vec2::new(960.0, 760.0),
+        );
+        let _ = rt.frame(0.0);
+        assert_headless_layout_invariants(&rt);
+    }
+}

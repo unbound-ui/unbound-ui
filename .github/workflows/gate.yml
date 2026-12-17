@@ -210,6 +210,18 @@ jobs:
           python3 scripts/check_utf8_slice.py --self-test
           python3 scripts/check_utf8_slice.py
 
+      - name: 校验图标交互微动效静态防回潮门禁
+        if: steps.changes.outputs.code_changed == 'true'
+        run: |
+          python3 scripts/check_icon_motion_hygiene.py --self-test
+          python3 scripts/check_icon_motion_hygiene.py
+
+      - name: 校验分节间距与强类型设置容器静态防回潮门禁
+        if: steps.changes.outputs.code_changed == 'true'
+        run: |
+          python3 scripts/check_section_spacing_hygiene.py --self-test
+          python3 scripts/check_section_spacing_hygiene.py
+
       - name: 校验无障碍覆盖率门禁
         if: steps.changes.outputs.code_changed == 'true'
         run: python3 scripts/check_a11y_coverage.py

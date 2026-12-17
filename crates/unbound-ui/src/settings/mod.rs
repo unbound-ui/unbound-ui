@@ -45,10 +45,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use unbound_app::i18n::Locale;
 pub use unbound_app::settings::{
-    SettingsCard, SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy,
-    SettingsExpandableListItem, SettingsExpanderBody, SettingsHeroHeader, SettingsIconSlot,
-    SettingsIconSlotWidget, SettingsListItemCard, SettingsListToolbar, SettingsPage,
-    SettingsSection, SettingsUpdateHero, format_settings_metadata,
+    ContentSection, SectionDensity, SectionStack, SettingsCard, SettingsCardDensity,
+    SettingsCardGroup, SettingsCardIconPolicy, SettingsExpandableListItem, SettingsExpanderBody,
+    SettingsHeroHeader, SettingsIconSlot, SettingsIconSlotWidget, SettingsListItemCard,
+    SettingsListToolbar, SettingsPage, SettingsSection, SettingsUpdateHero,
+    format_settings_metadata,
 };
 pub use unbound_installer_bridge::{
     ARTIFACTS_PROTOCOL_VERSION, ArtifactOperationOutcome, ArtifactOperationResult,

@@ -69,6 +69,7 @@ pub use transition::{
     DEFAULT_THEME_TRANSITION_DURATION_SECS, ThemeTransition, ThemeTransitionConfig,
     ease_out_cubic_bezier, interpolate_color_oklab,
 };
+pub use typography::SectionDensity;
 pub use win11::Win11AccentPalette;
 pub use zoom::{MAX_APP_ZOOM, MIN_APP_ZOOM, ZoomLayers};
 

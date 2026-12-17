@@ -37,7 +37,7 @@ description: >-
 ## 组装红线（所有档位通用）
 
 1. **禁止硬编码 RGB**：颜色一律走 `unbound_theme::Token` / 语义令牌，确保浅色、深色、高对比度三主题零适配成本。
-2. **禁止裸拼设置页**：设置项统一使用 `SettingsCard` / `SettingsExpander` 语义容器族，并遵守 `win11-settings-design` 像素契约。
+2. **禁止裸拼设置页与分节标题**：设置页统一使用强类型 `SettingsPage` / `SettingsSection` / `SettingsCardGroup`（及 `SettingsCard` / `SettingsExpander`），非设置页分节统一使用 `ViewBuilder::section_stack`（`SectionStack` + 四档 `SectionDensity`），严禁在 `.gap(0.0)` 或等距 `col_stretch` 中混排裸标题与卡片。
 3. **禁止裸拼浮层与野生 Z 序**：所有浮层与常驻悬浮面必须按 [overlays-and-floating-chrome.md](references/overlays-and-floating-chrome.md) 走标准通道、`ZBand`、`SurfaceChrome::overlay` 与三档 `OverlayPaddingPreset`，严禁裸 `.portal_root()`、魔法 `.z_index()` 或手写 `OVERLAY_BG`。
 4. **默认单色图标，内容优先**：工具栏、菜单、HUD 与常规列表行默认 T0 单色（或 T1 主题双色），把彩色留给真实媒体缩略图、T3 实体对象与 T4 顶层导航/品牌。
 5. **溢出与持久化显式声明**：可滚动区域与可调尺寸浮层显式声明 `ScrollPersistence` / `UiStateScope`，避免无意图落盘或丢失用户状态。

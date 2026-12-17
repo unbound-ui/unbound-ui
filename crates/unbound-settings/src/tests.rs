@@ -2671,7 +2671,7 @@ fn prompts_and_behavior_section2_controls_conditional_visibility_and_extension_s
     impl SettingsRenderHooks for SlotTestHooks {
         fn render_slot(
             &mut self,
-            view: &mut unbound_app::ViewBuilder<'_>,
+            page: &mut unbound_app::settings::SettingsPage<'_, '_>,
             slot: SettingsExtensionSlot<'_>,
             _store: &SettingsStore,
         ) {
@@ -2679,12 +2679,16 @@ fn prompts_and_behavior_section2_controls_conditional_visibility_and_extension_s
                 SettingsExtensionSlot::ModuleExtraOptions(
                     BuiltinSettingsModule::PromptsAndBehavior,
                 ) => {
-                    view.text_muted(EXTRA_SLOT_KEY, "Host extra option", 12.0);
+                    page.custom_block(EXTRA_SLOT_KEY ^ 0x100, |view| {
+                        view.text_muted(EXTRA_SLOT_KEY, "Host extra option", 12.0);
+                    });
                 }
                 SettingsExtensionSlot::ModuleFooterSections(
                     BuiltinSettingsModule::PromptsAndBehavior,
                 ) => {
-                    view.text_muted(FOOTER_SLOT_KEY, "Host footer section", 12.0);
+                    page.custom_block(FOOTER_SLOT_KEY ^ 0x100, |view| {
+                        view.text_muted(FOOTER_SLOT_KEY, "Host footer section", 12.0);
+                    });
                 }
                 _ => {}
             }
@@ -4774,35 +4778,50 @@ fn structured_slots_composite_rendering_and_sticky_preview_work_together() {
     }
 
     impl SettingsRenderHooks for CompositeSlotHooks {
-        fn render_slot(
+        fn render_top_banner(
             &mut self,
             view: &mut unbound_app::ViewBuilder<'_>,
+            _store: &SettingsStore,
+        ) {
+            view.text_muted(TOP_BANNER_KEY, "Pending changes banner", 12.0);
+            self.recorded.borrow_mut().push("banner".to_owned());
+        }
+
+        fn render_slot(
+            &mut self,
+            page: &mut unbound_app::settings::SettingsPage<'_, '_>,
             slot: SettingsExtensionSlot<'_>,
             _store: &SettingsStore,
         ) {
             let tag = match slot {
-                SettingsExtensionSlot::ContentTopBanner => {
-                    view.text_muted(TOP_BANNER_KEY, "Pending changes banner", 12.0);
-                    "banner".to_owned()
-                }
                 SettingsExtensionSlot::ModuleExtraOptions(m) => {
                     if m == BuiltinSettingsModule::Appearance {
-                        view.text_muted(APPEARANCE_EXTRA_KEY, "Appearance extra", 12.0);
+                        page.custom_block(APPEARANCE_EXTRA_KEY ^ 0x100, |view| {
+                            view.text_muted(APPEARANCE_EXTRA_KEY, "Appearance extra", 12.0);
+                        });
                     } else if m == BuiltinSettingsModule::Display {
-                        view.text_muted(DISPLAY_EXTRA_KEY, "Display extra", 12.0);
+                        page.custom_block(DISPLAY_EXTRA_KEY ^ 0x100, |view| {
+                            view.text_muted(DISPLAY_EXTRA_KEY, "Display extra", 12.0);
+                        });
                     }
                     format!("extra:{}", m.id())
                 }
                 SettingsExtensionSlot::ModuleFooterSections(m) => {
                     if m == BuiltinSettingsModule::Appearance {
-                        view.text_muted(APPEARANCE_FOOTER_KEY, "Appearance footer", 12.0);
+                        page.custom_block(APPEARANCE_FOOTER_KEY ^ 0x100, |view| {
+                            view.text_muted(APPEARANCE_FOOTER_KEY, "Appearance footer", 12.0);
+                        });
                     } else if m == BuiltinSettingsModule::Display {
-                        view.text_muted(DISPLAY_FOOTER_KEY, "Display footer", 12.0);
+                        page.custom_block(DISPLAY_FOOTER_KEY ^ 0x100, |view| {
+                            view.text_muted(DISPLAY_FOOTER_KEY, "Display footer", 12.0);
+                        });
                     }
                     format!("footer:{}", m.id())
                 }
                 SettingsExtensionSlot::CompositeFooterSections(id) => {
-                    view.text_muted(COMPOSITE_FOOTER_KEY, "Composite footer", 12.0);
+                    page.custom_block(COMPOSITE_FOOTER_KEY ^ 0x100, |view| {
+                        view.text_muted(COMPOSITE_FOOTER_KEY, "Composite footer", 12.0);
+                    });
                     format!("composite:{id}")
                 }
             };
@@ -4949,13 +4968,15 @@ fn render_overlays_subpage_title_and_render_subpage_hooks_form_complete_loop() {
 
         fn render_subpage(
             &mut self,
-            view: &mut unbound_app::ViewBuilder<'_>,
+            page: &mut unbound_app::settings::SettingsPage<'_, '_>,
             _module_id: &SettingsModuleId,
             subpage_id: &str,
             _store: &SettingsStore,
         ) -> bool {
             if self.take_over && subpage_id == "accent_editor" {
-                view.text_muted(SUBPAGE_BODY_KEY, "Custom subpage body", 14.0);
+                page.custom_block(SUBPAGE_BODY_KEY ^ 0x100, |view| {
+                    view.text_muted(SUBPAGE_BODY_KEY, "Custom subpage body", 14.0);
+                });
                 true
             } else {
                 false
@@ -5682,18 +5703,20 @@ fn settings_win11_breadcrumb_header_click_and_page_transition_lifecycle() {
 
         fn render_subpage(
             &mut self,
-            view: &mut ViewBuilder<'_>,
+            page: &mut unbound_app::settings::SettingsPage<'_, '_>,
             _module_id: &SettingsModuleId,
             subpage_id: &str,
             _store: &SettingsStore,
         ) -> bool {
-            view.unscoped(|ui| {
-                ui.text_primary(
-                    SUBPAGE_BODY_KEY,
-                    format!("Subpage: {subpage_id}"),
-                    14.0,
-                    400,
-                );
+            page.custom_block(SUBPAGE_BODY_KEY ^ 0x100, |view| {
+                view.unscoped(|ui| {
+                    ui.text_primary(
+                        SUBPAGE_BODY_KEY,
+                        format!("Subpage: {subpage_id}"),
+                        14.0,
+                        400,
+                    );
+                });
             });
             true
         }
@@ -5830,18 +5853,20 @@ fn settings_managed_transition_keeps_content_subpage_and_full_search_opaque_with
 
         fn render_subpage(
             &mut self,
-            view: &mut ViewBuilder<'_>,
+            page: &mut unbound_app::settings::SettingsPage<'_, '_>,
             _module_id: &SettingsModuleId,
             subpage_id: &str,
             _store: &SettingsStore,
         ) -> bool {
-            view.unscoped(|ui| {
-                ui.text_primary(
-                    SUBPAGE_CARD_KEY,
-                    format!("Subpage content: {subpage_id}"),
-                    14.0,
-                    400,
-                );
+            page.custom_block(SUBPAGE_CARD_KEY ^ 0x100, |view| {
+                view.unscoped(|ui| {
+                    ui.text_primary(
+                        SUBPAGE_CARD_KEY,
+                        format!("Subpage content: {subpage_id}"),
+                        14.0,
+                        400,
+                    );
+                });
             });
             true
         }
@@ -9395,4 +9420,108 @@ fn apply_settings_to_context_syncs_tab_sizing() {
         ctx.tab_sizing().fixed_width,
         unbound_theme::MAX_TAB_FIXED_WIDTH
     );
+}
+
+#[test]
+fn builtin_settings_modules_pass_headless_layout_invariants() {
+    use super::state::{ReleaseNotesGroup, UpdatePhaseState};
+    use super::{
+        BuiltinSettingsModule, NoopSettingsHooks, SettingsModuleId, SettingsRegistry,
+        SettingsViewConfig, SettingsViewState, render_settings_view,
+    };
+    use unbound_app::testing::{
+        LayoutInvariantConfig, assert_headless_layout_invariants,
+        assert_headless_layout_invariants_with_config,
+    };
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, Locale,
+    };
+    use unbound_math::Vec2;
+    use unbound_settings_core::SettingsStore;
+
+    const ROOT_KEY: u64 = 0x5E77_9901;
+
+    struct InvariantSettingsApp {
+        view_state: SettingsViewState,
+        registry: SettingsRegistry,
+    }
+
+    impl Application for InvariantSettingsApp {
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsStore::default(),
+                self.view_state.clone(),
+                self.registry.clone(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let modules = [
+        BuiltinSettingsModule::Appearance,
+        BuiltinSettingsModule::Background,
+        BuiltinSettingsModule::Display,
+        BuiltinSettingsModule::Language,
+        BuiltinSettingsModule::Network,
+        BuiltinSettingsModule::Updates,
+        BuiltinSettingsModule::PromptsAndBehavior,
+    ];
+
+    for module in modules {
+        let mut view_state = SettingsViewState {
+            active_module: SettingsModuleId::Builtin(module),
+            ..Default::default()
+        };
+        if module == BuiltinSettingsModule::Updates {
+            view_state.updates_runtime.release_notes_expanded = true;
+            view_state.updates_runtime.phase = UpdatePhaseState::Available {
+                target_version: "2.0.0".to_owned(),
+                release_notes: vec![
+                    ReleaseNotesGroup {
+                        heading: "Added".to_owned(),
+                        items: vec!["First feature".to_owned(), "Second feature".to_owned()],
+                    },
+                    ReleaseNotesGroup {
+                        heading: "Fixed".to_owned(),
+                        items: vec!["Spacing fix".to_owned()],
+                    },
+                ],
+                raw_release_notes: None,
+                published_date: Some("2026-12-16".to_owned()),
+                delta: super::state::UpdateDeltaSummary::default(),
+            };
+        }
+        let registry = SettingsRegistry::with_default_modules();
+        let mut rt = AppRuntime::new(
+            InvariantSettingsApp {
+                view_state,
+                registry,
+            },
+            Vec2::new(1440.0, 1400.0),
+        );
+        let _ = rt.frame(0.0);
+        if module == BuiltinSettingsModule::Network {
+            assert_headless_layout_invariants_with_config(
+                &rt,
+                LayoutInvariantConfig {
+                    check_card_right_overflow: false,
+                    ..LayoutInvariantConfig::default()
+                },
+            );
+        } else {
+            assert_headless_layout_invariants(&rt);
+        }
+    }
 }

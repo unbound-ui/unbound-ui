@@ -19,6 +19,7 @@ pub(super) mod workspace;
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, SemanticIntent};
 use unbound_abi::{Align, Dim, Edges, NodeFlags, RawNodeDesc};
+use unbound_app::settings::SettingsPage;
 use unbound_app::{ViewBuilder, mix_key};
 use unbound_math::Color;
 use unbound_settings_core::SettingsStore;
@@ -122,15 +123,21 @@ pub(crate) fn render_builtin_module_cards(
     registry: &SettingsRegistry,
 ) {
     let mut noop = NoopSettingsHooks;
-    render_builtin_module_cards_with_hooks(
-        col, root_key, module, config, store, view_state, registry, &mut noop,
+    col.settings_page_with_width(
+        mix_key(root_key, 0x0b17_0001),
+        config.max_content_width,
+        |page| {
+            render_builtin_module_cards_with_hooks(
+                page, root_key, module, config, store, view_state, registry, &mut noop,
+            );
+        },
     );
 }
 
 /// crate 内部声明式渲染单内置模块设置卡片，并允许挂载 [`SettingsRenderHooks`] 语义扩展插槽。
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn render_builtin_module_cards_with_hooks(
-    col: &mut ViewBuilder<'_>,
+    page: &mut SettingsPage<'_, '_>,
     root_key: u64,
     module: BuiltinSettingsModule,
     config: &SettingsViewConfig<'_>,
@@ -142,53 +149,63 @@ pub(crate) fn render_builtin_module_cards_with_hooks(
     let strings = config.resolved_strings();
     match module {
         BuiltinSettingsModule::Appearance => {
-            render_appearance_module(col, root_key, config, store, view_state, &strings, hooks);
+            render_appearance_module(page, root_key, config, store, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::Background => {
-            render_background_module(col, root_key, config, store, view_state, &strings, hooks);
+            render_background_module(page, root_key, config, store, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::Display => {
-            render_display_module(col, root_key, config, store, view_state, &strings, hooks);
+            render_display_module(page, root_key, config, store, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::Language => {
             render_language_module(
-                col, root_key, config, store, view_state, registry, &strings, hooks,
+                page, root_key, config, store, view_state, registry, &strings, hooks,
             );
         }
         BuiltinSettingsModule::Network => {
-            render_network_module(col, root_key, store, view_state, &strings, hooks);
+            render_network_module(page, root_key, store, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::Updates => {
-            render_updates_module(col, root_key, store, view_state, &strings, hooks);
+            render_updates_module(
+                page,
+                root_key,
+                config.max_content_width,
+                store,
+                view_state,
+                &strings,
+                hooks,
+            );
         }
         BuiltinSettingsModule::PromptsAndBehavior => {
             render_prompts_and_behavior_module(
-                col, root_key, config, store, view_state, registry, &strings, hooks,
+                page, root_key, config, store, view_state, registry, &strings, hooks,
             );
         }
         BuiltinSettingsModule::Workspace => {
-            render_workspace_module(col, root_key, store, view_state, &strings, hooks);
+            render_workspace_module(page, root_key, store, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::InputAndSearch => {
-            render_input_and_search_module(col, root_key, store, view_state, &strings, hooks);
+            render_input_and_search_module(page, root_key, store, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::Shortcuts => {
-            render_shortcuts_module(col, root_key, store, view_state, &strings, hooks);
+            render_shortcuts_module(page, root_key, store, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::Storage => {
-            render_storage_module(col, root_key, store, view_state, &strings, hooks);
+            render_storage_module(page, root_key, store, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::Diagnostics => {
-            render_diagnostics_module(col, root_key, store, view_state, &strings, hooks);
+            render_diagnostics_module(page, root_key, store, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::Mcp => {
-            render_mcp_module(col, root_key, store, view_state, &strings, hooks);
+            render_mcp_module(page, root_key, store, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::SystemAndPermissions => {
-            render_system_and_permissions_module(col, root_key, store, view_state, &strings, hooks);
+            render_system_and_permissions_module(
+                page, root_key, store, view_state, &strings, hooks,
+            );
         }
         BuiltinSettingsModule::Installation => {
-            render_installation_module(col, root_key, config, store, view_state, &strings, hooks);
+            render_installation_module(page, root_key, config, store, view_state, &strings, hooks);
         }
     }
 }
