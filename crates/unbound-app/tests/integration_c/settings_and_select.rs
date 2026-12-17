@@ -877,3 +877,654 @@ fn test_overflow_menu_uses_official_overlay_manager_popup_zband_and_escape_dismi
         "dismissed overflow menu must not remain mounted"
     );
 }
+
+// =============================================================================
+// #2127: 下拉弹窗禁用态全链路拦截、托管 Tooltip 白名单、受控回弹诊断与点击鲁棒性
+// =============================================================================
+
+#[test]
+fn select_disabled_option_full_pipeline_blocks_click_keyboard_a11y_and_clears_stale_action() {
+    const ROOT_KEY: u64 = 0x2127_0000;
+    const SELECT_KEY: u64 = 0x2127_0001;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum PickAction {
+        Choose(usize),
+    }
+
+    struct DisabledSelectState {
+        selected: usize,
+        disable_beta: bool,
+        received: Vec<usize>,
+    }
+
+    struct DisabledSelectApp;
+
+    impl Application for DisabledSelectApp {
+        type State = DisabledSelectState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            DisabledSelectState {
+                selected: 0,
+                disable_beta: false,
+                received: Vec::new(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if matches!(event, AppEvent::Click { .. })
+                && let Some(PickAction::Choose(idx)) = event.action::<PickAction>(ctx)
+            {
+                state.received.push(idx);
+                state.selected = idx;
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container()
+                    .column()
+                    .size(480.0, 360.0)
+                    .padding(unbound_abi::Edges::all(24.0)),
+                |ui| {
+                    let mut desc = SelectDesc::new(
+                        unbound_math::Rect::new(0.0, 0.0, 200.0, 32.0),
+                        vec!["Alpha".to_owned(), "Beta".to_owned(), "Gamma".to_owned()],
+                    )
+                    .selected(state.selected);
+                    if state.disable_beta {
+                        desc = desc.with_disabled_option_reason(1, "Unavailable on this display");
+                    }
+                    ui.select_action(SELECT_KEY, desc, PickAction::Choose);
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(DisabledSelectApp, Vec2::new(480.0, 360.0));
+    let _ = rt.frame(0.016);
+
+    // 1. 先在 Beta 可用时绑定过 Action，随后切换为禁用态，验证残留旧 Action 被清理。
+    rt.state_mut().disable_beta = true;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+
+    let trigger_rect = rt.widget_rect(SELECT_KEY).expect("select trigger rect");
+    let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    let opt1_key = unbound_app::select_option_key(SELECT_KEY, 1);
+    let opt2_key = unbound_app::select_option_key(SELECT_KEY, 2);
+    let opt1_rect = rt.widget_rect(opt1_key).expect("disabled option rect");
+
+    // 2. 验证禁用项保留 hover 命中区但使用默认光标（非可点击手形光标），且语义树标记 disabled = true。
+    let _ = rt.pointer_move(opt1_rect.center());
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.context().hovered,
+        Some(opt1_key),
+        "disabled option must keep hover hit region for tooltip"
+    );
+    assert_eq!(
+        rt.context().cursor,
+        unbound_input::CursorKind::Default,
+        "disabled option must not show clickable pointer cursor"
+    );
+    let opt1_sem = rt
+        .semantics()
+        .get(opt1_key)
+        .expect("disabled option must exist in semantics tree");
+    assert!(
+        opt1_sem.disabled,
+        "disabled option must expose disabled=true in semantics tree"
+    );
+
+    // 3. 点击禁用项：不关闭弹窗、不改变 selected、不派发宿主 Action。
+    let _ = rt.pointer_down(opt1_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    let _ = rt.pointer_up(opt1_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    assert!(
+        rt.widget_rect(opt1_key).is_some(),
+        "clicking disabled option must keep select popup open"
+    );
+    assert_eq!(rt.state().selected, 0);
+    assert!(
+        rt.state().received.is_empty(),
+        "clicking disabled option must not dispatch host Action"
+    );
+    assert_eq!(rt.context().select_index(SELECT_KEY), Some(0));
+
+    // 4. 键盘方向键跳过禁用项，直接高亮并回车提交可用项 Gamma（索引 2）。
+    let _ = rt.key(AppKey::Down, true, Modifiers::default());
+    let _ = rt.frame(0.016);
+    let _ = rt.key(AppKey::Enter, true, Modifiers::default());
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.state().selected, 2);
+    assert_eq!(rt.state().received, vec![2]);
+    assert!(
+        rt.widget_rect(opt2_key).is_none(),
+        "committing enabled option via keyboard must close popup"
+    );
+
+    // 5. A11y SetValue 拒绝禁用索引与禁用标签，放行可用索引。
+    let _ = rt.a11y(SELECT_KEY, A11yAction::SetValue, Some("1".to_owned()));
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.context().select_index(SELECT_KEY),
+        Some(2),
+        "a11y SetValue must reject disabled option index"
+    );
+    let _ = rt.a11y(SELECT_KEY, A11yAction::SetValue, Some("Beta".to_owned()));
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.context().select_index(SELECT_KEY),
+        Some(2),
+        "a11y SetValue must reject disabled option label"
+    );
+    let dirty_disabled_idx = rt.a11y(SELECT_KEY, A11yAction::SetValue, Some("1".to_owned()));
+    assert_eq!(dirty_disabled_idx, DirtyFlags::NONE);
+    let dirty_enabled = rt.a11y(SELECT_KEY, A11yAction::SetValue, Some("0".to_owned()));
+    assert_ne!(dirty_enabled, DirtyFlags::NONE);
+    assert_eq!(rt.context().select_index(SELECT_KEY), Some(0));
+}
+
+#[test]
+fn select_disabled_option_tooltip_whitelist_shows_above_popup_and_blocks_main_window() {
+    const ROOT_KEY: u64 = 0x2127_1000;
+    const SELECT_KEY: u64 = 0x2127_1001;
+    const MAIN_BTN_KEY: u64 = 0x2127_1002;
+
+    struct TooltipSelectApp;
+
+    impl Application for TooltipSelectApp {
+        type State = usize;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            0
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container()
+                    .column()
+                    .size(520.0, 360.0)
+                    .padding(unbound_abi::Edges::all(24.0))
+                    .gap(16.0),
+                |ui| {
+                    let desc = SelectDesc::new(
+                        unbound_math::Rect::new(0.0, 0.0, 200.0, 32.0),
+                        vec![
+                            "Auto".to_owned(),
+                            "Low Latency".to_owned(),
+                            "Strict VSync".to_owned(),
+                        ],
+                    )
+                    .selected(*state)
+                    .with_disabled_option_reason(1, "Display does not support Immediate present");
+                    ui.select(SELECT_KEY, desc);
+
+                    let btn = unbound_widgets::ButtonDesc::label("Main Action");
+                    ui.button(MAIN_BTN_KEY, btn);
+                    ui.tooltip_for(
+                        MAIN_BTN_KEY,
+                        unbound_widgets::TooltipDesc::labeled(
+                            unbound_math::Rect::ZERO,
+                            unbound_math::Rect::ZERO,
+                            "Main window tooltip",
+                        ),
+                    );
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(TooltipSelectApp, Vec2::new(520.0, 360.0));
+    let _ = rt.frame(0.016);
+
+    // 1. 展开下拉弹窗。
+    let trigger_rect = rt.widget_rect(SELECT_KEY).expect("select trigger rect");
+    let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    let opt1_key = unbound_app::select_option_key(SELECT_KEY, 1);
+    let opt1_rect = rt.widget_rect(opt1_key).expect("disabled option rect");
+    let main_btn_rect = rt.widget_rect(MAIN_BTN_KEY).expect("main button rect");
+
+    // 2. 弹窗展开时悬停底层主窗按钮：主窗托管 Tooltip 必须继续被屏蔽。
+    let _ = rt.pointer_move(main_btn_rect.center());
+    let _ = rt.frame(0.6);
+    assert_eq!(
+        rt.active_managed_tooltip(),
+        None,
+        "main window tooltip must remain blocked while select popup is open"
+    );
+
+    // 3. 悬停弹窗内禁用选项超过延迟阈值：白名单放行托管 Tooltip，且不触发 light-dismiss。
+    let _ = rt.pointer_move(opt1_rect.center());
+    let _ = rt.frame(0.016);
+    let _ = rt.frame(0.6);
+    assert_eq!(
+        rt.active_managed_tooltip(),
+        Some(opt1_key),
+        "disabled select option must trigger managed tooltip via whitelist"
+    );
+    assert!(
+        rt.widget_rect(opt1_key).is_some(),
+        "showing disabled option tooltip must not dismiss select popup"
+    );
+    let has_tooltip_overlay = rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .any(|e| e.kind == unbound_widgets::overlay::OverlayKind::Tooltip);
+    assert!(
+        has_tooltip_overlay,
+        "select disabled option tooltip must be mounted as Tooltip overlay"
+    );
+
+    // 4. 点击禁用项本身不应触发 light-dismiss 关闭下拉弹窗。
+    let _ = rt.pointer_down(opt1_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    let _ = rt.pointer_up(opt1_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.widget_rect(opt1_key).is_some(),
+        "clicking disabled option must not light-dismiss select popup"
+    );
+}
+
+#[test]
+fn select_enabled_option_click_keeps_widget_consumed_false_and_detects_controlled_rollback() {
+    const ROOT_KEY: u64 = 0x2127_2000;
+    const CONTROLLED_KEY: u64 = 0x2127_2001;
+    const UNCONTROLLED_KEY: u64 = 0x2127_2002;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum SelectPick {
+        Controlled(usize),
+    }
+
+    struct ReboundState {
+        controlled_idx: usize,
+        allow_writeback: bool,
+        saw_widget_consumed_values: Vec<bool>,
+    }
+
+    struct ReboundApp;
+
+    impl Application for ReboundApp {
+        type State = ReboundState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            ReboundState {
+                controlled_idx: 0,
+                allow_writeback: true,
+                saw_widget_consumed_values: Vec::new(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if matches!(event, AppEvent::Click { .. })
+                && let Some(SelectPick::Controlled(idx)) = event.action::<SelectPick>(ctx)
+            {
+                state
+                    .saw_widget_consumed_values
+                    .push(ctx.is_widget_consumed());
+                // 模拟真实业务侧常见的 `if ctx.is_widget_consumed() { return; }` 守卫。
+                if ctx.is_widget_consumed() {
+                    return EventOutcome::new(DirtyFlags::NONE);
+                }
+                if state.allow_writeback {
+                    state.controlled_idx = idx;
+                }
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container()
+                    .column()
+                    .size(480.0, 360.0)
+                    .padding(unbound_abi::Edges::all(24.0))
+                    .gap(16.0),
+                |ui| {
+                    let controlled = SelectDesc::new(
+                        unbound_math::Rect::new(0.0, 0.0, 200.0, 32.0),
+                        vec!["One".to_owned(), "Two".to_owned(), "Three".to_owned()],
+                    )
+                    .selected(state.controlled_idx);
+                    ui.select_action(CONTROLLED_KEY, controlled, SelectPick::Controlled);
+
+                    // 非受控 Select（initial_selection == None）：严禁产生回弹误报。
+                    let uncontrolled = SelectDesc::new(
+                        unbound_math::Rect::new(0.0, 0.0, 200.0, 32.0),
+                        vec!["Red".to_owned(), "Green".to_owned(), "Blue".to_owned()],
+                    );
+                    ui.select(UNCONTROLLED_KEY, uncontrolled);
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(ReboundApp, Vec2::new(480.0, 360.0));
+    let _ = rt.frame(0.016);
+
+    // 1. 正常受控写回：widget_consumed == false，宿主守卫放行并写回，rollback_count == 0。
+    let ctrl_rect = rt
+        .widget_rect(CONTROLLED_KEY)
+        .expect("controlled select rect");
+    let _ = rt.pointer_down(ctrl_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    let _ = rt.pointer_up(ctrl_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    let ctrl_opt1 = unbound_app::select_option_key(CONTROLLED_KEY, 1);
+    let ctrl_opt1_rect = rt.widget_rect(ctrl_opt1).expect("option 1 rect");
+    let _ = rt.pointer_down(ctrl_opt1_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    let _ = rt.pointer_up(ctrl_opt1_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    assert_eq!(rt.state().saw_widget_consumed_values, vec![false]);
+    assert_eq!(rt.state().controlled_idx, 1);
+    assert_eq!(rt.select_controlled_rollback_count(), 0);
+
+    // 2. 受控未写回：下帧 rebuild 检测到 initial_selection(1) != committed_idx(2)，递增 rollback_count。
+    rt.state_mut().allow_writeback = false;
+    let _ = rt.pointer_down(ctrl_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    let _ = rt.pointer_up(ctrl_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    let ctrl_opt2 = unbound_app::select_option_key(CONTROLLED_KEY, 2);
+    let ctrl_opt2_rect = rt.widget_rect(ctrl_opt2).expect("option 2 rect");
+    let _ = rt.pointer_down(ctrl_opt2_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    let _ = rt.pointer_up(ctrl_opt2_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    assert_eq!(rt.state().controlled_idx, 1);
+    assert_eq!(
+        rt.select_controlled_rollback_count(),
+        1,
+        "stale controlled initial_selection on rebuild must increment rollback_count"
+    );
+
+    // 3. 非受控 Select（initial_selection == None）：切换选项不得误报回弹。
+    let unctrl_rect = rt
+        .widget_rect(UNCONTROLLED_KEY)
+        .expect("uncontrolled select rect");
+    let _ = rt.pointer_down(unctrl_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    let _ = rt.pointer_up(unctrl_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    let unctrl_opt2 = unbound_app::select_option_key(UNCONTROLLED_KEY, 2);
+    let unctrl_opt2_rect = rt
+        .widget_rect(unctrl_opt2)
+        .expect("uncontrolled opt 2 rect");
+    let _ = rt.pointer_down(unctrl_opt2_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    let _ = rt.pointer_up(unctrl_opt2_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    assert_eq!(rt.context().select_index(UNCONTROLLED_KEY), Some(2));
+    assert_eq!(
+        rt.select_controlled_rollback_count(),
+        1,
+        "uncontrolled Select must never trigger false-positive rollback_count"
+    );
+}
+
+#[test]
+fn select_popup_click_robustness_cooldown_bypass_and_micro_jitter_drag_end() {
+    const ROOT_KEY: u64 = 0x2127_3000;
+    const SELECT_KEY: u64 = 0x2127_3001;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum RobustPick {
+        Choose(usize),
+    }
+
+    struct RobustApp;
+
+    impl Application for RobustApp {
+        type State = usize;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            0
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if matches!(event, AppEvent::Click { .. })
+                && !ctx.is_widget_consumed()
+                && let Some(RobustPick::Choose(idx)) = event.action::<RobustPick>(ctx)
+            {
+                *state = idx;
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container()
+                    .column()
+                    .size(480.0, 360.0)
+                    .padding(unbound_abi::Edges::all(24.0)),
+                |ui| {
+                    let desc = SelectDesc::new(
+                        unbound_math::Rect::new(0.0, 0.0, 220.0, 32.0),
+                        vec![
+                            "Alpha".to_owned(),
+                            "Beta".to_owned(),
+                            "Gamma".to_owned(),
+                            "Delta (Disabled)".to_owned(),
+                        ],
+                    )
+                    .selected(*state)
+                    .with_disabled_option_reason(3, "Blocked");
+                    ui.select_action(SELECT_KEY, desc, RobustPick::Choose);
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(RobustApp, Vec2::new(480.0, 360.0));
+    rt.set_single_click_cooldown_ms(200);
+    let _ = rt.frame(0.016);
+
+    // 1. 启用 200ms 单击冷却：点开触发器后 16ms 内立即点击选项 2，必须放行不误吞。
+    let trigger_rect = rt.widget_rect(SELECT_KEY).expect("trigger rect");
+    let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    let opt2_key = unbound_app::select_option_key(SELECT_KEY, 2);
+    let opt2_rect = rt.widget_rect(opt2_key).expect("option 2 rect");
+    let _ = rt.pointer_down(opt2_rect.center(), PointerButton::Left);
+    let _ = rt.pointer_up(opt2_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    assert_eq!(
+        *rt.state(),
+        2,
+        "rapid trigger->option click within single_click_cooldown_ms must not be swallowed"
+    );
+    assert_eq!(rt.select_controlled_rollback_count(), 0);
+
+    // 2. 同选项内微抖动 DragEnd 兜底提交（超过拖拽阈值但起止点仍在同一可用选项内）。
+    let _ = rt.frame(0.300);
+    let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    let opt1_key = unbound_app::select_option_key(SELECT_KEY, 1);
+    let opt1_rect = rt.widget_rect(opt1_key).expect("option 1 rect");
+    let start = Vec2::new(opt1_rect.origin.x + 12.0, opt1_rect.center().y);
+    let end = Vec2::new(opt1_rect.origin.x + 28.0, opt1_rect.center().y);
+    let _ = rt.pointer_down(start, PointerButton::Left);
+    let _ = rt.pointer_move(end);
+    let _ = rt.pointer_up(end, PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    assert_eq!(
+        *rt.state(),
+        1,
+        "micro-jitter DragEnd starting and ending within same enabled option must commit"
+    );
+
+    // 3. 按下选项 0 拖出到选项 2 抬起：跨选项拖拽不得提交。
+    let _ = rt.frame(0.300);
+    let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    let opt0_rect = rt
+        .widget_rect(unbound_app::select_option_key(SELECT_KEY, 0))
+        .expect("option 0 rect");
+    let opt2_rect_again = rt.widget_rect(opt2_key).expect("option 2 rect");
+    let _ = rt.pointer_down(opt0_rect.center(), PointerButton::Left);
+    let _ = rt.pointer_move(opt2_rect_again.center());
+    let _ = rt.pointer_up(opt2_rect_again.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert_eq!(*rt.state(), 1, "cross-option drag must not commit");
+
+    // 4. 在禁用选项内微抖动 DragEnd 也不得提交且不关窗。
+    let opt3_key = unbound_app::select_option_key(SELECT_KEY, 3);
+    let opt3_rect = rt.widget_rect(opt3_key).expect("disabled option 3 rect");
+    let d_start = Vec2::new(opt3_rect.origin.x + 12.0, opt3_rect.center().y);
+    let d_end = Vec2::new(opt3_rect.origin.x + 28.0, opt3_rect.center().y);
+    let _ = rt.pointer_down(d_start, PointerButton::Left);
+    let _ = rt.pointer_move(d_end);
+    let _ = rt.pointer_up(d_end, PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert_eq!(*rt.state(), 1);
+    assert!(
+        rt.widget_rect(opt3_key).is_some(),
+        "micro-jitter DragEnd on disabled option must keep popup open"
+    );
+}
+
+#[test]
+fn select_popup_slide_in_animation_does_not_offset_option_hit_region() {
+    const ROOT_KEY: u64 = 0x2127_4000;
+    const SELECT_KEY: u64 = 0x2127_4001;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum SlidePick {
+        Choose(usize),
+    }
+
+    struct SlideSelectApp;
+
+    impl Application for SlideSelectApp {
+        type State = usize;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            0
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if matches!(event, AppEvent::Click { .. })
+                && !ctx.is_widget_consumed()
+                && let Some(SlidePick::Choose(idx)) = event.action::<SlidePick>(ctx)
+            {
+                *state = idx;
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container()
+                    .column()
+                    .size(480.0, 360.0)
+                    .padding(unbound_abi::Edges::all(24.0)),
+                |ui| {
+                    let desc = SelectDesc::new(
+                        unbound_math::Rect::new(0.0, 0.0, 200.0, 32.0),
+                        vec!["First".to_owned(), "Second".to_owned(), "Third".to_owned()],
+                    )
+                    .selected(*state);
+                    ui.select_action(SELECT_KEY, desc, SlidePick::Choose);
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(SlideSelectApp, Vec2::new(480.0, 360.0));
+    rt.set_motion_policy(unbound_anim::MotionPolicy::normal());
+    let _ = rt.frame(0.016);
+
+    // 展开弹窗并在滑入动画早期帧（dt = 0.016）校验选项命中框无视觉位偏移。
+    let trigger_rect = rt.widget_rect(SELECT_KEY).expect("trigger rect");
+    let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    let opt2_key = unbound_app::select_option_key(SELECT_KEY, 2);
+    let opt2_rect = rt
+        .widget_rect(opt2_key)
+        .expect("option 2 rect during slide-in");
+
+    let _ = rt.pointer_move(opt2_rect.center());
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.context().hovered,
+        Some(opt2_key),
+        "PopupSlideScopeBegin visual slide transform must not offset option hit region"
+    );
+
+    let _ = rt.pointer_down(opt2_rect.center(), PointerButton::Left);
+    let _ = rt.pointer_up(opt2_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert_eq!(*rt.state(), 2);
+    assert_eq!(rt.select_controlled_rollback_count(), 0);
+}

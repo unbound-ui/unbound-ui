@@ -333,8 +333,28 @@ impl UiWidget for DisabledButtonWidget {
             disabled: control.disabled || self.disabled,
             ..control
         };
-        self.inner
-            .emit_laid_out(node, rect, effective, state, text_ctx)
+        let mut out = self
+            .inner
+            .emit_laid_out(node, rect, effective, state, text_ctx);
+        if effective.disabled {
+            // 保留默认光标只读悬停热区，确保挂载在禁用控件上的托管 Tooltip 可由指针悬停稳定触发，
+            // 同时保持不可聚焦且禁止可点击交互。
+            if out.hit.is_none() {
+                let z = out
+                    .primitives
+                    .iter()
+                    .map(|p| u32::from(p.depth_u16()))
+                    .max()
+                    .unwrap_or(0);
+                out.hit = Some(
+                    HitRegion::new(node, 1, z, rect)
+                        .with_shape(Shape::Rect)
+                        .with_cursor(CursorKind::Default),
+                );
+            }
+            out.focusable = false;
+        }
+        out
     }
 }
 
@@ -386,8 +406,28 @@ impl<W: UiWidget> UiWidget for DisabledAwareWidget<W> {
             disabled: control.disabled || self.disabled,
             ..control
         };
-        self.inner
-            .emit_laid_out(node, rect, effective, state, text_ctx)
+        let mut out = self
+            .inner
+            .emit_laid_out(node, rect, effective, state, text_ctx);
+        if effective.disabled {
+            // 保留默认光标只读悬停热区，确保挂载在禁用控件上的托管 Tooltip 可由指针悬停稳定触发，
+            // 同时保持不可聚焦且禁止可点击交互。
+            if out.hit.is_none() {
+                let z = out
+                    .primitives
+                    .iter()
+                    .map(|p| u32::from(p.depth_u16()))
+                    .max()
+                    .unwrap_or(0);
+                out.hit = Some(
+                    HitRegion::new(node, 1, z, rect)
+                        .with_shape(Shape::Rect)
+                        .with_cursor(CursorKind::Default),
+                );
+            }
+            out.focusable = false;
+        }
+        out
     }
 }
 

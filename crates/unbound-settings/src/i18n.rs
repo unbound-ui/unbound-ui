@@ -279,6 +279,12 @@ pub struct SettingsStrings {
     pub backdrop_label: &'static str,
     /// 后景材质行说明副标题。
     pub backdrop_description: &'static str,
+    /// 高对比度主题启用时禁用窗口后景材质的悬停原因提示。
+    pub backdrop_disabled_high_contrast: &'static str,
+    /// 系统透明效果关闭时禁用窗口后景材质的悬停原因提示。
+    pub backdrop_disabled_transparency_off: &'static str,
+    /// 当前平台不支持窗口后景材质时的悬停原因提示。
+    pub backdrop_disabled_unsupported_platform: &'static str,
     /// 后景材质：Mica。
     pub backdrop_mica: &'static str,
     /// 后景材质：Tabbed。
@@ -489,6 +495,10 @@ pub struct SettingsStrings {
     pub frame_pacing_strict_vsync_notice_prefix: &'static str,
     /// 严格 VSync 硬件钳制透明提示横幅后缀。
     pub frame_pacing_strict_vsync_notice_suffix: &'static str,
+    /// 关闭主动交互低延迟开关时禁用交互频率上限下拉框的悬停原因提示。
+    pub frame_pacing_interactive_cap_disabled_reason: &'static str,
+    /// 显示管线不支持 Immediate 立即呈现模式时禁用「低延迟（允许撕裂）」选项的悬停原因提示。
+    pub frame_pacing_immediate_unsupported_reason: &'static str,
     /// 后台失焦降帧策略设置行标题。
     pub frame_pacing_unfocused_idle_label: &'static str,
     /// 后台失焦降帧策略设置行说明。
@@ -1464,6 +1474,9 @@ impl SettingsStrings {
         accent_title_bar_label: "Show accent color on title bar and borders",
         backdrop_label: "Backdrop material",
         backdrop_description: "Choose the window backdrop material",
+        backdrop_disabled_high_contrast: "Unavailable while High Contrast theme is active",
+        backdrop_disabled_transparency_off: "Unavailable while system transparency effects are turned off",
+        backdrop_disabled_unsupported_platform: "Not supported on the current platform",
         backdrop_mica: "Mica",
         backdrop_tabbed: "Mica Alt (Tabbed)",
         backdrop_acrylic: "Acrylic",
@@ -1569,6 +1582,8 @@ impl SettingsStrings {
         frame_pacing_sync_low_latency_tearing: "Low latency (allow tearing)",
         frame_pacing_strict_vsync_notice_prefix: "Strict VSync is active: hardware VSync clamps the effective frame rate to your current monitor refresh rate (",
         frame_pacing_strict_vsync_notice_suffix: "), even when higher standard or interactive caps are configured.",
+        frame_pacing_interactive_cap_disabled_reason: "Enable Low-Latency Interaction Boost first to configure the interactive cap",
+        frame_pacing_immediate_unsupported_reason: "Unavailable because the current display pipeline does not support Immediate present mode",
         frame_pacing_unfocused_idle_label: "Unfocused idle frame rate",
         frame_pacing_unfocused_idle_description: "Optionally reduce rendering frame rate after the window stays unfocused and idle",
         frame_pacing_unfocused_keep_active: "No throttling (keep standard cap)",
@@ -2077,6 +2092,9 @@ impl SettingsStrings {
         accent_title_bar_label: "在标题栏和窗口边框上显示强调色",
         backdrop_label: "后景材质",
         backdrop_description: "选择窗口底层云母、亚克力或纯色后景材质",
+        backdrop_disabled_high_contrast: "高对比度主题启用时不可用",
+        backdrop_disabled_transparency_off: "系统透明效果已关闭时不可用",
+        backdrop_disabled_unsupported_platform: "当前平台不支持此窗口后景材质",
         backdrop_mica: "云母 (Mica)",
         backdrop_tabbed: "云母替代 (Tabbed)",
         backdrop_acrylic: "亚克力 (Acrylic)",
@@ -2182,6 +2200,8 @@ impl SettingsStrings {
         frame_pacing_sync_low_latency_tearing: "低延迟（允许撕裂）",
         frame_pacing_strict_vsync_notice_prefix: "当前已启用严格 VSync：硬件垂直同步会将有效帧率钳制为不超过当前显示器刷新率（",
         frame_pacing_strict_vsync_notice_suffix: "），即使配置了更高的常规或主动交互上限。",
+        frame_pacing_interactive_cap_disabled_reason: "请先开启「主动交互低延迟」，再配置交互频率上限",
+        frame_pacing_immediate_unsupported_reason: "当前显示管线不支持 Immediate 立即呈现模式",
         frame_pacing_unfocused_idle_label: "后台失焦降帧策略",
         frame_pacing_unfocused_idle_description: "窗口失去焦点并超过空闲宽限期后，可选降低渲染帧率以进一步节能",
         frame_pacing_unfocused_keep_active: "不降帧（保持常规上限）",
@@ -2690,6 +2710,9 @@ impl SettingsStrings {
         accent_title_bar_label: "在標題列與視窗框線顯示強調色",
         backdrop_label: "後景材質",
         backdrop_description: "選擇視窗底層雲母、壓克力或純色後景材質",
+        backdrop_disabled_high_contrast: "高對比主題啟用時無法使用",
+        backdrop_disabled_transparency_off: "系統透明效果已關閉時無法使用",
+        backdrop_disabled_unsupported_platform: "目前平台不支援此視窗背景材質",
         backdrop_mica: "雲母 (Mica)",
         backdrop_tabbed: "雲母替代 (Tabbed)",
         backdrop_acrylic: "壓克力 (Acrylic)",
@@ -2795,6 +2818,8 @@ impl SettingsStrings {
         frame_pacing_sync_low_latency_tearing: "低延遲（允許撕裂）",
         frame_pacing_strict_vsync_notice_prefix: "目前已啟用嚴格 VSync：硬體垂直同步會將有效幀率鉗制為不超過目前顯示器更新率（",
         frame_pacing_strict_vsync_notice_suffix: "），即使設定了更高的一般或主動互動上限。",
+        frame_pacing_interactive_cap_disabled_reason: "請先開啟「主動互動低延遲」，再設定互動頻率上限",
+        frame_pacing_immediate_unsupported_reason: "目前顯示管線不支援 Immediate 立即呈現模式",
         frame_pacing_unfocused_idle_label: "背景失焦降幀策略",
         frame_pacing_unfocused_idle_description: "視窗失去焦點並超過閒置寬限期後，可選降低彩現幀率以節省功耗",
         frame_pacing_unfocused_keep_active: "不降幀（保持一般上限）",
@@ -3303,6 +3328,9 @@ impl SettingsStrings {
         accent_title_bar_label: "タイトルバーとウィンドウ境界線にアクセントカラーを表示",
         backdrop_label: "背景マテリアル",
         backdrop_description: "ウィンドウの背景マテリアルを選択します",
+        backdrop_disabled_high_contrast: "ハイコントラスト テーマが有効な場合は使用できません",
+        backdrop_disabled_transparency_off: "システムの透明効果がオフの場合は使用できません",
+        backdrop_disabled_unsupported_platform: "現在のプラットフォームではこの背景マテリアルはサポートされていません",
         backdrop_mica: "Mica",
         backdrop_tabbed: "Mica Alt (Tabbed)",
         backdrop_acrylic: "Acrylic",
@@ -3408,6 +3436,8 @@ impl SettingsStrings {
         frame_pacing_sync_low_latency_tearing: "低遅延（ティアリング許可）",
         frame_pacing_strict_vsync_notice_prefix: "厳格 VSync が有効です：ハードウェア VSync により有効フレームレートは現在のモニター更新率（",
         frame_pacing_strict_vsync_notice_suffix: "）以下に制限されます。",
+        frame_pacing_interactive_cap_disabled_reason: "インタラクティブ上限を設定するには、先に低遅延インタラクションを有効にしてください",
+        frame_pacing_immediate_unsupported_reason: "現在の表示パイプラインは Immediate プレゼンモードをサポートしていません",
         frame_pacing_unfocused_idle_label: "非アクティブ時の降フレーム",
         frame_pacing_unfocused_idle_description: "ウィンドウが非アクティブかつアイドル状態になった後にフレームレートを制限します",
         frame_pacing_unfocused_keep_active: "制限なし（通常上限を維持）",
@@ -3916,6 +3946,9 @@ impl SettingsStrings {
         accent_title_bar_label: "제목 표시줄 및 창 테두리에 강조 색 표시",
         backdrop_label: "배경 재질",
         backdrop_description: "창 배경 재질을 선택합니다",
+        backdrop_disabled_high_contrast: "고대비 테마가 활성화된 동안에는 사용할 수 없습니다",
+        backdrop_disabled_transparency_off: "시스템 투명 효과가 꺼져 있는 동안에는 사용할 수 없습니다",
+        backdrop_disabled_unsupported_platform: "현재 플랫폼에서는 이 창 배경 재질을 지원하지 않습니다",
         backdrop_mica: "Mica",
         backdrop_tabbed: "Mica Alt (Tabbed)",
         backdrop_acrylic: "Acrylic",
@@ -4021,6 +4054,8 @@ impl SettingsStrings {
         frame_pacing_sync_low_latency_tearing: "저지연 (티어링 허용)",
         frame_pacing_strict_vsync_notice_prefix: "엄격한 VSync가 활성화되어 있습니다: 하드웨어 VSync가 유효 프레임 속도를 현재 모니터 주사율(",
         frame_pacing_strict_vsync_notice_suffix: ") 이하로 제한합니다.",
+        frame_pacing_interactive_cap_disabled_reason: "상호작용 프레임 상한을 설정하려면 먼저 저지연 상호작용을 활성화하세요",
+        frame_pacing_immediate_unsupported_reason: "현재 디스플레이 파이프라인에서 Immediate 프레젠트 모드를 지원하지 않습니다",
         frame_pacing_unfocused_idle_label: "백그라운드 비활성 프레임 제한",
         frame_pacing_unfocused_idle_description: "창이 비활성 유휴 상태가 되면 렌더링 프레임 속도를 낮춰 전력을 절약합니다",
         frame_pacing_unfocused_keep_active: "제한 없음 (일반 상한 유지)",

@@ -313,6 +313,26 @@ impl<A: Application> AppRuntime<A> {
         let scrolled_rect = rect.translate(self.collector.active_offset());
         self.mounted_widgets
             .insert(entry.key, (scrolled_rect, Arc::clone(widget)));
+        if let Some(select_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::SelectDesc>()
+        {
+            if let Some(pending) = self.pending_select_commits.remove(&entry.key) {
+                if let Some(controlled_idx) = select_desc.initial_selection {
+                    if controlled_idx != pending.committed_idx {
+                        self.select_controlled_rollback_count =
+                            self.select_controlled_rollback_count.saturating_add(1);
+                        tracing::warn!(
+                            select_key = entry.key,
+                            prev_idx = ?pending.prev_idx,
+                            committed_idx = pending.committed_idx,
+                            controlled_idx,
+                            "controlled Select rolled back to stale initial_selection on rebuild"
+                        );
+                    }
+                }
+            }
+        }
         let is_active_tick = {
             let mut store_mut = self.widget_state.borrow_mut();
             widget.ensure_state_erased(entry.key, &mut store_mut);

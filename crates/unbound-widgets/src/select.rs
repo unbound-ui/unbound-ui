@@ -8,6 +8,8 @@
 //! 键盘交互符合常规预期：`Up`/`Down` 移动高亮，`Enter` 确认选择，`Escape` 取消并关闭。
 //!
 
+use std::collections::BTreeMap;
+
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
@@ -69,6 +71,8 @@ pub struct SelectDesc {
     pub placeholder: String,
     /// 禁止选中的选项索引列表。
     pub disabled_options: Vec<usize>,
+    /// 禁用选项的原因说明映射（选项索引 -> 悬停提示文案）。
+    pub disabled_reasons: BTreeMap<usize, String>,
     /// 供声明式构建器使用的可选初始选中索引。
     pub initial_selection: Option<usize>,
     /// 圆角半径。
@@ -94,6 +98,7 @@ impl SelectDesc {
             label: String::new(),
             placeholder: String::new(),
             disabled_options: Vec::new(),
+            disabled_reasons: BTreeMap::new(),
             initial_selection: None,
             // Win11 的控件圆角是 4px（`ControlCornerRadius`），不是 8px：
             // 8px 那套圆角属于菜单与对话框，输入框/下拉框一律 4px。
@@ -157,10 +162,26 @@ impl SelectDesc {
         self
     }
 
+    /// 禁用指定选项并附加原因说明（供弹窗悬停提示使用）。
+    #[must_use]
+    pub fn with_disabled_option_reason(mut self, index: usize, reason: impl Into<String>) -> Self {
+        if !self.disabled_options.contains(&index) {
+            self.disabled_options.push(index);
+        }
+        self.disabled_reasons.insert(index, reason.into());
+        self
+    }
+
     /// 查询某个选项是否被禁用。
     #[must_use]
     pub fn option_disabled(&self, index: usize) -> bool {
-        self.disabled_options.contains(&index)
+        self.disabled_options.contains(&index) || self.disabled_reasons.contains_key(&index)
+    }
+
+    /// 查询某个禁用选项的原因说明。
+    #[must_use]
+    pub fn option_disabled_reason(&self, index: usize) -> Option<&str> {
+        self.disabled_reasons.get(&index).map(String::as_str)
     }
 
     /// 收起状态下显示的文本。
@@ -310,13 +331,15 @@ impl SelectDesc {
                 .iter()
                 .enumerate()
                 .map(|(index, option)| {
-                    let item =
+                    let mut item =
                         MenuItem::action(option.clone()).selected(state.selected == Some(index));
                     if self.option_disabled(index) {
-                        item.disabled()
-                    } else {
-                        item
+                        item = item.disabled();
                     }
+                    if let Some(reason) = self.option_disabled_reason(index) {
+                        item = item.with_tooltip(reason);
+                    }
+                    item
                 })
                 .collect(),
         );
@@ -443,12 +466,15 @@ impl SelectDesc {
             filtered
                 .into_iter()
                 .map(|(orig_idx, label, _)| {
-                    let item = MenuItem::action(label).selected(state.selected == Some(orig_idx));
+                    let mut item =
+                        MenuItem::action(label).selected(state.selected == Some(orig_idx));
                     if self.option_disabled(orig_idx) {
-                        item.disabled()
-                    } else {
-                        item
+                        item = item.disabled();
                     }
+                    if let Some(reason) = self.option_disabled_reason(orig_idx) {
+                        item = item.with_tooltip(reason);
+                    }
+                    item
                 })
                 .collect(),
         );
@@ -666,6 +692,7 @@ impl SelectState {
         }
         let start = self
             .highlighted
+            .filter(|&h| h < count)
             .unwrap_or(if forward { count - 1 } else { 0 });
         for offset in 1..=count {
             let index = if forward {
@@ -681,8 +708,14 @@ impl SelectState {
     }
 
     /// 提交当前高亮项，返回选中的索引。
-    pub fn commit(&mut self) -> Option<usize> {
+    ///
+    /// 若当前无高亮项、索引越界或高亮项处于禁用状态，则拒绝提交，
+    /// 保持弹窗展开且不修改 `selected`，返回 `None`。
+    pub fn commit(&mut self, desc: &SelectDesc) -> Option<usize> {
         let index = self.highlighted?;
+        if index >= desc.options.len() || desc.option_disabled(index) {
+            return None;
+        }
         self.selected = Some(index);
         self.close();
         Some(index)
@@ -775,9 +808,9 @@ impl SelectSearchState {
             .step_filtered(desc, self.search.query(), forward);
     }
 
-    /// 提交当前高亮项并清空搜索词。
-    pub fn commit(&mut self) -> Option<usize> {
-        let committed = self.select.commit()?;
+    /// 提交当前高亮项并清空搜索词；若高亮项被禁用则拒绝提交。
+    pub fn commit(&mut self, desc: &SelectDesc) -> Option<usize> {
+        let committed = self.select.commit(desc)?;
         self.clear_query();
         Some(committed)
     }
@@ -1060,7 +1093,7 @@ mod tests {
         assert_eq!(state.highlighted, Some(0));
         state.step(&desc, true);
         assert_eq!(state.highlighted, Some(1));
-        assert_eq!(state.commit(), Some(1));
+        assert_eq!(state.commit(&desc), Some(1));
         assert_eq!(state.selected, Some(1));
         assert!(!state.open);
         assert_eq!(state.label(&desc), Some("Banana"));
@@ -1150,7 +1183,7 @@ mod tests {
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].0, 2);
         assert_eq!(filtered[0].1, "Blueberry");
-        assert_eq!(state.commit(), Some(2));
+        assert_eq!(state.commit(&desc), Some(2));
         assert_eq!(state.select.selected, Some(2));
         assert!(state.search.query().is_empty());
     }
@@ -1284,5 +1317,70 @@ mod tests {
             .expect("filtered select snapshot");
         assert_eq!(ov_filtered.snapshot.items.len(), 1);
         assert_eq!(ov_filtered.snapshot.items[0].key, key_gamma);
+    }
+
+    #[test]
+    fn disabled_option_reason_marks_option_disabled_and_propagates_to_menu() {
+        let d = desc()
+            .with_disabled_option(0)
+            .with_disabled_option_reason(1, "Unavailable on this display");
+        assert!(d.option_disabled(0));
+        assert_eq!(d.option_disabled_reason(0), None);
+        assert!(d.option_disabled(1));
+        assert_eq!(
+            d.option_disabled_reason(1),
+            Some("Unavailable on this display")
+        );
+        assert!(!d.option_disabled(2));
+        assert_eq!(d.option_disabled_reason(2), None);
+
+        let menu = d.menu(&SelectState::new(), viewport());
+        assert!(menu.items[0].disabled);
+        assert_eq!(menu.items[0].tooltip, None);
+        assert!(menu.items[1].disabled);
+        assert_eq!(
+            menu.items[1].tooltip.as_deref(),
+            Some("Unavailable on this display")
+        );
+        assert!(!menu.items[2].disabled);
+    }
+
+    #[test]
+    fn commit_rejects_disabled_highlighted_option_without_closing_or_changing_selection() {
+        let d = desc().with_disabled_option_reason(1, "Blocked by policy");
+        let mut state = SelectState::new();
+        state.selected = Some(0);
+        state.open();
+        state.highlighted = Some(1);
+
+        assert_eq!(state.commit(&d), None);
+        assert_eq!(state.selected, Some(0));
+        assert!(state.open);
+        assert_eq!(state.highlighted, Some(1));
+
+        // 方向导航跳过禁用项后即可正常提交。
+        state.step(&d, true);
+        assert_eq!(state.highlighted, Some(2));
+        assert_eq!(state.commit(&d), Some(2));
+        assert_eq!(state.selected, Some(2));
+        assert!(!state.open);
+    }
+
+    #[test]
+    fn search_state_commit_rejects_disabled_option_and_keeps_query() {
+        let d = desc()
+            .with_searchable(true)
+            .with_disabled_option_reason(1, "Disabled");
+        let mut state = SelectSearchState::new();
+        state.select.selected = Some(0);
+        state.select.open();
+        state.set_query(&d, "ban");
+        // 匹配结果全部被禁用时，高亮为 None；即使手动高亮禁用项也拒绝提交。
+        assert_eq!(state.select.highlighted, None);
+        state.select.highlighted = Some(1);
+        assert_eq!(state.commit(&d), None);
+        assert_eq!(state.select.selected, Some(0));
+        assert!(state.select.open);
+        assert_eq!(state.search.query(), "ban");
     }
 }

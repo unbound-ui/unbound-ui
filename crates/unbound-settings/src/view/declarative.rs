@@ -414,6 +414,19 @@ fn render_declarative_primary_control(
                 .unwrap_or(0);
             let mut desc = SelectDesc::new(Rect::ZERO, labels);
             desc.initial_selection = Some(selected);
+            for (idx, opt) in options.iter().enumerate() {
+                if opt.disabled {
+                    let resolved_reason = opt
+                        .disabled_reason
+                        .as_ref()
+                        .map(|reason| reason.resolve_tag(bcp47))
+                        .filter(|text| !text.is_empty());
+                    desc = match resolved_reason {
+                        Some(reason) => desc.with_disabled_option_reason(idx, reason),
+                        None => desc.with_disabled_option(idx),
+                    };
+                }
+            }
             let id_owned = def.id.clone();
             let opt_values: Vec<String> = options.iter().map(|opt| opt.value.clone()).collect();
             row.unscoped(|ui| {
