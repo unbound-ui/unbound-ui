@@ -14,8 +14,8 @@ use unbound_icons::FluentIcon;
 use unbound_math::{Color, Vec2};
 use unbound_settings::{
     BuiltinSettingsModule, LocalizedText, NoopSettingsHooks, SettingsModuleDescriptor,
-    SettingsModuleId, SettingsRegistry, SettingsSearchResultMode, SettingsStore,
-    SettingsViewConfig, SettingsViewState, render_settings_view,
+    SettingsModuleId, SettingsPageFooterActionsConfig, SettingsRegistry, SettingsSearchResultMode,
+    SettingsStore, SettingsViewConfig, SettingsViewState, render_settings_view,
 };
 use unbound_theme::{
     AcrylicPreset, AcrylicRecipe, SurfaceRecipe, SurfaceRole, SurfaceStyle, ThemeKind, ThemeSet,
@@ -66,11 +66,11 @@ impl Application for SettingsRegressionApp {
     }
 
     fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        let _ = self.sticky_preview;
         let cfg = SettingsViewConfig::new(Locale::EnUs)
-            .with_sticky_preview_card(self.sticky_preview)
             .with_preview_card(self.show_preview_card)
             .with_search_result_mode(SettingsSearchResultMode::DropdownAndFullPage)
-            .with_reset_button(false);
+            .with_page_footer_actions(SettingsPageFooterActionsConfig::hidden());
         let mut vs = state.1.clone();
         let mut hooks = NoopSettingsHooks;
         render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
@@ -186,11 +186,6 @@ fn scroll_view_and_settings_pages_bottom_inset_with_live_scroll_to_max() {
 
 #[test]
 fn settings_hero_preview_composite_order_and_show_preview_false_matrix() {
-    assert!(
-        !SettingsViewConfig::default().sticky_preview_card,
-        "default sticky_preview_card must be false"
-    );
-
     let preview_card_key = mix_key(mix_key(ROOT_KEY, 0xc017_a003), 0x1);
     let bg_inline_preview_key = mix_key(mix_key(ROOT_KEY, 0xbac4_0000), 0x0);
 

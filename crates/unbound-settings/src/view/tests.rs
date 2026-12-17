@@ -2154,7 +2154,7 @@ fn header_right_action_slot_respects_config_and_decodes_actions() {
 
     assert_eq!(
         SettingsActionDecoder::decode(
-            super::SETTINGS_HEADER_EXPORT_KEY,
+            super::SETTINGS_PAGE_FOOTER_EXPORT_KEY,
             &store,
             &mut view_state,
             &registry
@@ -2163,7 +2163,7 @@ fn header_right_action_slot_respects_config_and_decodes_actions() {
     );
     assert_eq!(
         SettingsActionDecoder::decode(
-            super::SETTINGS_HEADER_IMPORT_KEY,
+            super::SETTINGS_PAGE_FOOTER_IMPORT_KEY,
             &store,
             &mut view_state,
             &registry
@@ -2172,21 +2172,30 @@ fn header_right_action_slot_respects_config_and_decodes_actions() {
     );
     assert_eq!(
         SettingsActionDecoder::decode(
-            super::SETTINGS_HEADER_RESET_PAGE_KEY,
+            super::SETTINGS_PAGE_FOOTER_RESET_PAGE_KEY,
             &store,
             &mut view_state,
             &registry
         ),
         Some(SettingsEvent::ResetDomainRequested("appearance".to_owned()))
     );
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            super::SETTINGS_PAGE_FOOTER_RESET_ALL_KEY,
+            &store,
+            &mut view_state,
+            &registry
+        ),
+        Some(SettingsEvent::ResetAllRequested)
+    );
 
-    struct HeaderApp {
+    struct FooterApp {
         store: SettingsStore,
         registry: SettingsRegistry,
         view_state: SettingsViewState,
-        actions: super::SettingsHeaderActionsConfig,
+        actions: super::SettingsPageFooterActionsConfig,
     }
-    impl Application for HeaderApp {
+    impl Application for FooterApp {
         type State = ();
         fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
         fn reduce(
@@ -2198,7 +2207,7 @@ fn header_right_action_slot_respects_config_and_decodes_actions() {
             EventOutcome::new(DirtyFlags::NONE)
         }
         fn view(&mut self, _s: &Self::State, ui: &mut ViewBuilder<'_>) {
-            let cfg = super::SettingsViewConfig::default().with_header_actions(self.actions);
+            let cfg = super::SettingsViewConfig::default().with_page_footer_actions(self.actions);
             let mut vs = self.view_state.clone();
             let mut hooks = super::NoopSettingsHooks;
             super::render_settings_view(
@@ -2213,49 +2222,97 @@ fn header_right_action_slot_respects_config_and_decodes_actions() {
         }
     }
 
-    // 默认启用标准操作槽。
-    let mut rt_visible = AppRuntime::new(
-        HeaderApp {
+    // 默认页尾动作区仅开启脏态徽章与本页重置，隐藏全局导入/导出/全部重置。
+    let mut rt_default = AppRuntime::new(
+        FooterApp {
             store,
             registry: registry.clone(),
             view_state: view_state.clone(),
-            actions: super::SettingsHeaderActionsConfig::default(),
+            actions: super::SettingsPageFooterActionsConfig::default(),
         },
         unbound_math::Vec2::new(1200.0, 800.0),
     );
-    let _ = rt_visible.frame(0.016);
+    let _ = rt_default.frame(0.016);
     assert!(
-        rt_visible
+        rt_default
             .world()
-            .find_key(super::SETTINGS_HEADER_DIRTY_BADGE_KEY)
+            .find_key(super::SETTINGS_PAGE_FOOTER_DIRTY_BADGE_KEY)
             .is_some()
     );
     assert!(
-        rt_visible
+        rt_default
             .world()
-            .find_key(super::SETTINGS_HEADER_EXPORT_KEY)
+            .find_key(super::SETTINGS_PAGE_FOOTER_RESET_PAGE_KEY)
             .is_some()
     );
     assert!(
-        rt_visible
+        rt_default
             .world()
-            .find_key(super::SETTINGS_HEADER_IMPORT_KEY)
+            .find_key(super::SETTINGS_PAGE_FOOTER_EXPORT_KEY)
+            .is_none()
+    );
+    assert!(
+        rt_default
+            .world()
+            .find_key(super::SETTINGS_PAGE_FOOTER_IMPORT_KEY)
+            .is_none()
+    );
+    assert!(
+        rt_default
+            .world()
+            .find_key(super::SETTINGS_PAGE_FOOTER_RESET_ALL_KEY)
+            .is_none()
+    );
+
+    // 显式开启 all() 时全部 5 项均渲染。
+    let mut rt_all = AppRuntime::new(
+        FooterApp {
+            store: make_dirty_store(),
+            registry: registry.clone(),
+            view_state: view_state.clone(),
+            actions: super::SettingsPageFooterActionsConfig::all(),
+        },
+        unbound_math::Vec2::new(1200.0, 800.0),
+    );
+    let _ = rt_all.frame(0.016);
+    assert!(
+        rt_all
+            .world()
+            .find_key(super::SETTINGS_PAGE_FOOTER_DIRTY_BADGE_KEY)
             .is_some()
     );
     assert!(
-        rt_visible
+        rt_all
             .world()
-            .find_key(super::SETTINGS_HEADER_RESET_PAGE_KEY)
+            .find_key(super::SETTINGS_PAGE_FOOTER_EXPORT_KEY)
+            .is_some()
+    );
+    assert!(
+        rt_all
+            .world()
+            .find_key(super::SETTINGS_PAGE_FOOTER_IMPORT_KEY)
+            .is_some()
+    );
+    assert!(
+        rt_all
+            .world()
+            .find_key(super::SETTINGS_PAGE_FOOTER_RESET_PAGE_KEY)
+            .is_some()
+    );
+    assert!(
+        rt_all
+            .world()
+            .find_key(super::SETTINGS_PAGE_FOOTER_RESET_ALL_KEY)
             .is_some()
     );
 
-    // 宿主隐藏操作槽配置生效。
+    // 宿主隐藏页尾动作区配置生效。
     let mut rt_hidden = AppRuntime::new(
-        HeaderApp {
+        FooterApp {
             store: make_dirty_store(),
             registry,
             view_state,
-            actions: super::SettingsHeaderActionsConfig::hidden(),
+            actions: super::SettingsPageFooterActionsConfig::hidden(),
         },
         unbound_math::Vec2::new(1200.0, 800.0),
     );
@@ -2263,25 +2320,31 @@ fn header_right_action_slot_respects_config_and_decodes_actions() {
     assert!(
         rt_hidden
             .world()
-            .find_key(super::SETTINGS_HEADER_DIRTY_BADGE_KEY)
+            .find_key(super::SETTINGS_PAGE_FOOTER_DIRTY_BADGE_KEY)
             .is_none()
     );
     assert!(
         rt_hidden
             .world()
-            .find_key(super::SETTINGS_HEADER_EXPORT_KEY)
+            .find_key(super::SETTINGS_PAGE_FOOTER_EXPORT_KEY)
             .is_none()
     );
     assert!(
         rt_hidden
             .world()
-            .find_key(super::SETTINGS_HEADER_IMPORT_KEY)
+            .find_key(super::SETTINGS_PAGE_FOOTER_IMPORT_KEY)
             .is_none()
     );
     assert!(
         rt_hidden
             .world()
-            .find_key(super::SETTINGS_HEADER_RESET_PAGE_KEY)
+            .find_key(super::SETTINGS_PAGE_FOOTER_RESET_PAGE_KEY)
+            .is_none()
+    );
+    assert!(
+        rt_hidden
+            .world()
+            .find_key(super::SETTINGS_PAGE_FOOTER_RESET_ALL_KEY)
             .is_none()
     );
 }
@@ -3200,13 +3263,7 @@ fn settings_view_zh_cn_renders_localized_banner_header_and_dialogs() {
         fn view(&mut self, _s: &Self::State, ui: &mut ViewBuilder<'_>) {
             let cfg = super::SettingsViewConfig {
                 locale: Locale::ZhCn,
-                header_actions: super::SettingsHeaderActionsConfig {
-                    show_dirty_badge: true,
-                    show_export_button: true,
-                    show_import_button: true,
-                    show_page_reset_button: true,
-                    show_reset_all_button: true,
-                },
+                page_footer_actions: super::SettingsPageFooterActionsConfig::all(),
                 ..Default::default()
             };
             let mut vs = self.view_state.clone();

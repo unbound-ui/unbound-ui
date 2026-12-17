@@ -2466,6 +2466,44 @@ impl<'a, 'b> SettingsPage<'a, 'b> {
         self.view.settings_card_group(key.into_u64(), build)
     }
 
+    /// 在页面内声明一个受控的强类型横幅通知块（自动锁定全宽、`CARD_BG` + `CARD_BORDER` 表面、
+    /// `16×12` 内边距与 `8px` 纵距，供内置 `SoftRestart` 三态提交栏与宿主 `PageTopBanner` 复用）。
+    pub fn banner_block(
+        &mut self,
+        key: impl KeyDiscriminator,
+        build: impl FnOnce(&mut ViewBuilder<'_>),
+    ) -> NodeId {
+        let mut card_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .padding(Edges::ltrb(16.0, 12.0, 16.0, 12.0))
+            .gap(8.0)
+            .radius(4.0)
+            .fill_token(u32::from(unbound_theme::Token::CARD_BG.raw()))
+            .border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0);
+        card_desc.min_width = Dim::px(0.0);
+        card_desc.flex_shrink = 0.0;
+        self.view.container(key.into_u64(), card_desc, build)
+    }
+
+    /// 在页面内插入标准语义化提示条（[`unbound_widgets::AlertDesc`]），常用于滚动区首部 `PageTopBanner` 状态通知。
+    pub fn alert(
+        &mut self,
+        key: impl KeyDiscriminator,
+        desc: unbound_widgets::AlertDesc,
+    ) -> NodeId {
+        self.view.alert(key.into_u64(), desc)
+    }
+
+    /// 在页面内插入标准语义化横幅（[`unbound_widgets::BannerDesc`]），常用于滚动区首部 `PageTopBanner` 提示栏。
+    pub fn banner(
+        &mut self,
+        key: impl KeyDiscriminator,
+        desc: unbound_widgets::BannerDesc,
+    ) -> NodeId {
+        self.view.banner(key.into_u64(), desc)
+    }
+
     /// 在页面内插入自定义区块（如 Hero 预览卡、顶部状态横幅或页脚辅助链接）。
     pub fn custom_block(
         &mut self,

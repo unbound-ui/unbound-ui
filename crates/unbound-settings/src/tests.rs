@@ -1288,17 +1288,9 @@ fn preview_card_config_propagates_real_handles_and_backdrop_metadata() {
     }
 
     let default_config = super::view::SettingsViewConfig::default();
-    assert!(
-        !default_config.sticky_preview_card,
-        "SettingsViewConfig::default().sticky_preview_card must default to false"
-    );
-
     let config = default_config
-        .with_sticky_preview_card(true)
         .with_preview_backdrop_visual(PreviewBackdropVisual::VideoSurface(VideoSurfaceHandle(19)))
         .with_preview_blurred_backdrop_asset(Some(AssetId(23)));
-
-    assert!(config.sticky_preview_card);
     assert_eq!(
         config.preview_backdrop_visual,
         PreviewBackdropVisual::VideoSurface(VideoSurfaceHandle(19))
@@ -1886,8 +1878,8 @@ fn appearance_module_renders_four_theme_preview_cards_in_order_wraps_and_highlig
         }
 
         fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
-            let cfg =
-                SettingsViewConfig::new(Locale::EnUs).with_sticky_preview_card(self.sticky_preview);
+            let _ = self.sticky_preview;
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
             let mut vs = state.1.clone();
             let mut hooks = NoopSettingsHooks;
             render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
@@ -3805,9 +3797,7 @@ fn appearance_corner_preview_mounts_responsive_layout_and_readonly_image_a11y() 
         }
 
         fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
-            let cfg = SettingsViewConfig::new(self.locale)
-                .with_sidebar(false)
-                .with_sticky_preview_card(false);
+            let cfg = SettingsViewConfig::new(self.locale).with_sidebar(false);
             let mut vs = state.1.clone();
             let mut hooks = NoopSettingsHooks;
             render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
@@ -4358,7 +4348,7 @@ fn settings_content_pane_hoists_static_header_outside_transition_host_and_scroll
         }
 
         fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
-            let cfg = SettingsViewConfig::new(Locale::EnUs).with_sticky_preview_card(false);
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
             let mut vs = state.1.clone();
             let mut hooks = NoopSettingsHooks;
             render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
@@ -4778,15 +4768,6 @@ fn structured_slots_composite_rendering_and_sticky_preview_work_together() {
     }
 
     impl SettingsRenderHooks for CompositeSlotHooks {
-        fn render_top_banner(
-            &mut self,
-            view: &mut unbound_app::ViewBuilder<'_>,
-            _store: &SettingsStore,
-        ) {
-            view.text_muted(TOP_BANNER_KEY, "Pending changes banner", 12.0);
-            self.recorded.borrow_mut().push("banner".to_owned());
-        }
-
         fn render_slot(
             &mut self,
             page: &mut unbound_app::settings::SettingsPage<'_, '_>,
@@ -4794,6 +4775,12 @@ fn structured_slots_composite_rendering_and_sticky_preview_work_together() {
             _store: &SettingsStore,
         ) {
             let tag = match slot {
+                SettingsExtensionSlot::PageTopBanner => {
+                    page.banner_block(TOP_BANNER_KEY ^ 0x100, |view| {
+                        view.text_muted(TOP_BANNER_KEY, "Pending changes banner", 12.0);
+                    });
+                    "banner".to_owned()
+                }
                 SettingsExtensionSlot::ModuleExtraOptions(m) => {
                     if m == BuiltinSettingsModule::Appearance {
                         page.custom_block(APPEARANCE_EXTRA_KEY ^ 0x100, |view| {
@@ -4851,7 +4838,7 @@ fn structured_slots_composite_rendering_and_sticky_preview_work_together() {
         }
 
         fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
-            let cfg = SettingsViewConfig::new(Locale::EnUs).with_sticky_preview_card(true);
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
             let mut vs = state.1.clone();
             let mut hooks = CompositeSlotHooks {
                 recorded: Rc::clone(&self.recorded),
@@ -5309,7 +5296,7 @@ fn scroll_persist_prefix_and_reset_button_visibility_work_as_configured() {
         )))
     );
 
-    // 2. 验证内置重置按钮显隐开关。
+    // 2. 验证滚动区页尾动作区本页重置按钮显隐开关。
     struct ResetToggleApp {
         show_reset: bool,
     }
@@ -5330,16 +5317,22 @@ fn scroll_persist_prefix_and_reset_button_visibility_work_as_configured() {
         }
 
         fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let footer = if self.show_reset {
+                super::SettingsPageFooterActionsConfig::default()
+            } else {
+                super::SettingsPageFooterActionsConfig::hidden()
+            };
             let cfg = SettingsViewConfig::new(Locale::EnUs)
                 .with_scroll_persist_prefix(Some("host_app"))
-                .with_reset_button(self.show_reset);
+                .with_page_footer_actions(footer);
             let mut vs = state.1.clone();
             let mut hooks = NoopSettingsHooks;
             render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
         }
     }
 
-    let reset_key = encode_action_key(KIND_RESET_MODULE, 0);
+    let _ = encode_action_key(KIND_RESET_MODULE, 0);
+    let reset_key = super::SETTINGS_PAGE_FOOTER_RESET_PAGE_KEY;
 
     let mut rt_shown = AppRuntime::new(
         ResetToggleApp { show_reset: true },
@@ -5348,7 +5341,7 @@ fn scroll_persist_prefix_and_reset_button_visibility_work_as_configured() {
     let _ = rt_shown.frame(0.0);
     assert!(
         rt_shown.widget_rect(reset_key).is_some(),
-        "Reset button must render when show_reset_button is true"
+        "Footer page reset button must render when page_footer_actions is default"
     );
 
     let mut rt_hidden = AppRuntime::new(
@@ -5358,7 +5351,7 @@ fn scroll_persist_prefix_and_reset_button_visibility_work_as_configured() {
     let _ = rt_hidden.frame(0.0);
     assert!(
         rt_hidden.widget_rect(reset_key).is_none(),
-        "Reset button must be hidden when show_reset_button is false"
+        "Footer page reset button must be hidden when page_footer_actions is hidden"
     );
 }
 
@@ -7368,8 +7361,6 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
     struct HeroLayoutApp {
         registry: SettingsRegistry,
         active_module: SettingsModuleId,
-        sticky_preview: bool,
-        show_reset_button: bool,
     }
 
     impl Application for HeroLayoutApp {
@@ -7387,30 +7378,25 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
 
         fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
             let cfg = SettingsViewConfig::new(Locale::EnUs)
-                .with_sticky_preview_card(self.sticky_preview)
-                .with_reset_button(self.show_reset_button);
+                .with_page_footer_actions(super::SettingsPageFooterActionsConfig::hidden());
             let mut vs = state.1.clone();
             let mut hooks = NoopSettingsHooks;
             render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
         }
     }
 
-    let preview_row_key = mix_key(mix_key(ROOT_KEY, 0xc017_a003), 0x0);
     let preview_card_key = mix_key(mix_key(ROOT_KEY, 0xc017_a003), 0x1);
-    let header_key = mix_key(ROOT_KEY, 0x4ead_0001);
     let host_key = mix_key(ROOT_KEY, 0xc017_72a5);
     let app_mod_key = mix_key(ROOT_KEY, 0xa99e_a200);
     let app_first_card_key = mix_key(app_mod_key, 0x100);
     let bg_mod_key = mix_key(ROOT_KEY, 0xbac4_0000);
     let bg_first_card_key = mix_key(bg_mod_key, 0x10);
 
-    // 1. 默认非吸顶模式：Appearance 单页预览卡位于滚动区主列首位，距首张设置卡 18px。
+    // 1. 默认滚动预览模式：Appearance 单页预览卡位于滚动区主列内，距首张设置卡 18px。
     let mut rt_app = AppRuntime::new(
         HeroLayoutApp {
             registry: SettingsRegistry::with_default_modules(),
             active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
-            sticky_preview: SettingsViewConfig::default().sticky_preview_card,
-            show_reset_button: false,
         },
         Vec2::new(1280.0, 900.0),
     );
@@ -7437,8 +7423,6 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
         HeroLayoutApp {
             registry: SettingsRegistry::with_default_modules(),
             active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Background),
-            sticky_preview: false,
-            show_reset_button: false,
         },
         Vec2::new(1280.0, 900.0),
     );
@@ -7478,8 +7462,6 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
         HeroLayoutApp {
             registry: composite_reg,
             active_module: composite_id,
-            sticky_preview: false,
-            show_reset_button: false,
         },
         Vec2::new(1280.0, 900.0),
     );
@@ -7536,35 +7518,7 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
         "Display section title must render in multi-builtin composite module"
     );
 
-    // 4. 显式开启 sticky_preview_card: true 时，标题到预览卡间距严格为 19px 且位于滚动区外上方。
-    let mut rt_sticky = AppRuntime::new(
-        HeroLayoutApp {
-            registry: SettingsRegistry::with_default_modules(),
-            active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
-            sticky_preview: true,
-            show_reset_button: false,
-        },
-        Vec2::new(1280.0, 900.0),
-    );
-    let _ = rt_sticky.frame(0.0);
-    let sticky_header_rect = rt_sticky
-        .widget_rect(header_key)
-        .expect("module header rect");
-    let sticky_preview_row_rect = rt_sticky
-        .widget_rect(preview_row_key)
-        .expect("sticky preview row rect");
-    let sticky_host_rect = rt_sticky.widget_rect(host_key).expect("sticky host rect");
-    assert!(
-        sticky_preview_row_rect.origin.y + sticky_preview_row_rect.size.y
-            <= sticky_host_rect.origin.y + 0.5,
-        "sticky preview must sit above ScrollView host"
-    );
-    let title_to_preview = sticky_preview_row_rect.origin.y
-        - (sticky_header_rect.origin.y + sticky_header_rect.size.y);
-    assert!(
-        (title_to_preview - 19.0).abs() < 1.0,
-        "sticky header title to preview card gap must be 19px, got {title_to_preview}"
-    );
+
 }
 
 #[test]
@@ -7702,7 +7656,7 @@ fn settings_and_full_page_search_preserve_bottom_inset_at_max_scroll() {
         fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
             let cfg = SettingsViewConfig::new(Locale::EnUs)
                 .with_search_result_mode(SettingsSearchResultMode::DropdownAndFullPage)
-                .with_reset_button(false);
+                .with_page_footer_actions(super::SettingsPageFooterActionsConfig::hidden());
             let mut vs = state.1.clone();
             let mut hooks = NoopSettingsHooks;
             render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);

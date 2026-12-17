@@ -106,7 +106,7 @@ pub(crate) const KIND_DECLARATIVE_NUMBER_INC: u16 = 0x00D3;
 pub(crate) const KIND_DECLARATIVE_EXPANDER: u16 = 0x00D4;
 pub(crate) const KIND_DECLARATIVE_CONTROL: u16 = 0x00D5;
 pub(crate) const KIND_DECLARATIVE_ACTION: u16 = 0x00D6;
-pub(crate) const KIND_HEADER_ACTION: u16 = 0x00E0;
+pub(crate) const KIND_PAGE_FOOTER_ACTION: u16 = 0x00E0;
 pub(crate) const KIND_SOFT_RESTART: u16 = 0x00E1;
 pub(crate) const KIND_MODAL_ACTION: u16 = 0x00E2;
 
@@ -432,7 +432,6 @@ pub const NETWORK_TIMEOUT_PRESETS: [u16; 5] = [10, 30, 60, 120, 300];
 /// 宽屏默认侧边导航栏宽度（逻辑像素）。
 pub const DEFAULT_SETTINGS_SIDEBAR_WIDTH: f32 = 260.0;
 /// Win11 个性化设置页标题到吸顶实时预览卡的垂直间距（`19px`）。
-pub(crate) const SETTINGS_HERO_TITLE_TO_PREVIEW_GAP: f32 = 19.0;
 /// Win11 个性化设置页可滚动实时预览卡到首张设置卡的垂直间距（`18px`）。
 pub(crate) const SETTINGS_HERO_PREVIEW_TO_CARDS_GAP: f32 = 18.0;
 /// 窄视口（`< 760px`）自动收敛后的侧边导航栏宽度（逻辑像素）。
@@ -626,16 +625,16 @@ pub(crate) fn nearest_preset_index(presets: &[f32], current: f32) -> usize {
         .map_or(0, |(idx, _)| idx)
 }
 
-/// 内容区固定 Header 右侧：脏态/未保存提示徽章节点键。
-pub const SETTINGS_HEADER_DIRTY_BADGE_KEY: u64 = encode_action_key(KIND_HEADER_ACTION, 1);
-/// 内容区固定 Header 右侧：脱敏导出按钮节点键。
-pub const SETTINGS_HEADER_EXPORT_KEY: u64 = encode_action_key(KIND_HEADER_ACTION, 2);
-/// 内容区固定 Header 右侧：导入配置按钮节点键。
-pub const SETTINGS_HEADER_IMPORT_KEY: u64 = encode_action_key(KIND_HEADER_ACTION, 3);
-/// 内容区固定 Header 右侧：本页重置按钮节点键。
-pub const SETTINGS_HEADER_RESET_PAGE_KEY: u64 = encode_action_key(KIND_HEADER_ACTION, 4);
-/// 内容区固定 Header 右侧：全部重置按钮节点键。
-pub const SETTINGS_HEADER_RESET_ALL_KEY: u64 = encode_action_key(KIND_HEADER_ACTION, 5);
+/// 设置页滚动区底部页尾动作区：脏态/未保存提示徽章节点键。
+pub const SETTINGS_PAGE_FOOTER_DIRTY_BADGE_KEY: u64 = encode_action_key(KIND_PAGE_FOOTER_ACTION, 1);
+/// 设置页滚动区底部页尾动作区（及可复用备份卡片组）：脱敏导出按钮节点键。
+pub const SETTINGS_PAGE_FOOTER_EXPORT_KEY: u64 = encode_action_key(KIND_PAGE_FOOTER_ACTION, 2);
+/// 设置页滚动区底部页尾动作区（及可复用备份卡片组）：导入配置按钮节点键。
+pub const SETTINGS_PAGE_FOOTER_IMPORT_KEY: u64 = encode_action_key(KIND_PAGE_FOOTER_ACTION, 3);
+/// 设置页滚动区底部页尾动作区：本页重置按钮节点键。
+pub const SETTINGS_PAGE_FOOTER_RESET_PAGE_KEY: u64 = encode_action_key(KIND_PAGE_FOOTER_ACTION, 4);
+/// 设置页滚动区底部页尾动作区（及可复用备份卡片组）：全部重置按钮节点键。
+pub const SETTINGS_PAGE_FOOTER_RESET_ALL_KEY: u64 = encode_action_key(KIND_PAGE_FOOTER_ACTION, 5);
 
 /// `SoftRestart` 三态提交栏：「立即重启」按钮节点键。
 pub const SETTINGS_SOFT_RESTART_NOW_KEY: u64 = encode_action_key(KIND_SOFT_RESTART, 1);
