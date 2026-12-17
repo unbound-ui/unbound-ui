@@ -1374,18 +1374,6 @@ pub fn emit_drag_feedback_hud_with_surface_override(
         .with_elevation(OverlayElevationTier::Island)
         .with_override_opt(surface_override);
 
-    // 1b. 1px 顶部微高光条带，强化 Fluent 毛玻璃胶囊顶边层次感。
-    let edge_inset = ACRYLIC_OVERLAY_RADIUS.min(rect.size.x * 0.5);
-    let edge_w = (rect.size.x - edge_inset * 2.0).max(0.0);
-    if edge_w > 0.0 {
-        primitives.push(surface(
-            Rect::new(rect.origin.x + edge_inset, rect.origin.y, edge_w, 1.0),
-            0.0,
-            Token::CARD_BORDER_HOVER_TOP,
-            z,
-        ));
-    }
-
     // 2. 左侧 3px 语义色条。
     let bar_inset = 6.0_f32.min((rect.size.y - 2.0).max(0.0) * 0.5);
     let bar_rect = Rect::new(
@@ -2822,8 +2810,9 @@ mod tests {
         assert!(out.hit.is_none());
         assert!(out.a11y.is_none());
         assert!(!out.focusable);
-        // 底板 + 左侧色条 + 进度条底槽 + 进度条填充 = 至少 4 个图元。
-        assert!(out.primitives.len() >= 4);
+        // 左侧色条 + 进度条底槽 + 进度条填充 = 至少 3 个图元（底板与顶边高光由 SurfaceChrome::overlay 承载）。
+        assert_eq!(out.surfaces.len(), 1);
+        assert!(out.primitives.len() >= 3);
 
         let tab_spec = DragFeedbackHudSpec::TabDrag {
             intent_label: "Merge Tab".to_owned(),
@@ -2836,8 +2825,9 @@ mod tests {
         };
         let tab_out =
             emit_drag_feedback_hud(&tab_spec, rect, DragHudTokens::standard(), &[], &[], 900);
-        // 底板 + 左侧色条 + `+ Copy` 角标底板 = 至少 3 个图元。
-        assert!(tab_out.primitives.len() >= 3);
+        // 左侧色条 + `+ Copy` 角标底板 = 至少 2 个图元（底板与顶边高光由 SurfaceChrome::overlay 承载）。
+        assert_eq!(tab_out.surfaces.len(), 1);
+        assert!(tab_out.primitives.len() >= 2);
     }
 
     #[test]
@@ -2900,8 +2890,9 @@ mod tests {
             &[],
             900,
         );
-        // 底板 + 左侧色条 + 底部按键提示分隔线 = 至少 3 个图元。
-        assert!(out.primitives.len() >= 3);
+        // 左侧色条 + 底部按键提示分隔线 = 至少 2 个图元（底板与顶边高光由 SurfaceChrome::overlay 承载）。
+        assert_eq!(out.surfaces.len(), 1);
+        assert!(out.primitives.len() >= 2);
         assert!(out.hit.is_none());
         assert!(!out.focusable);
     }
@@ -3875,6 +3866,22 @@ mod tests {
         let resolved_ghost = ghost_out.surfaces[0].resolve(ctx);
         assert!(resolved_ghost.backdrop.is_none());
         assert!(!resolved_ghost.primitives.is_empty());
+
+        // 顶部高光完全交由 SurfaceChrome::overlay 按 4×4×3 材质矩阵处理，不得残留手写 CARD_BORDER_HOVER_TOP 条带。
+        assert!(
+            in_window_out
+                .primitives
+                .iter()
+                .all(|p| p.fill_token_or_uv != u32::from(Token::CARD_BORDER_HOVER_TOP.raw())),
+            "drag HUD must not emit handwritten top highlight strip outside SurfaceChrome::overlay"
+        );
+        assert!(
+            ghost_out
+                .primitives
+                .iter()
+                .all(|p| p.fill_token_or_uv != u32::from(Token::CARD_BORDER_HOVER_TOP.raw())),
+            "ghost drag HUD must not emit handwritten top highlight strip outside SurfaceChrome::overlay"
+        );
     }
 
     #[test]

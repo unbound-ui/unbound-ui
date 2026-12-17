@@ -7466,7 +7466,7 @@ pub struct ViewBuilder<'a> {
     workspace_pending_ranges: &'a mut Vec<(usize, usize)>,
     /// 当前是否处于 `OverlayKind::Tooltip` 构建作用域内（用于强制剥离命中区与焦点）。
     in_tooltip_overlay: bool,
-    /// 当前浮层自由子树作用域（`Flyout` / `FloatingSurface`）的单主 CTA 守卫状态：
+    /// 当前浮层自由子树作用域（`Flyout` / `FloatingSurface` / `StandardModal`）的单主 CTA 守卫状态：
     /// `Some((overlay_key, primary_seen))` 表示正在构建该浮层子树，第 2 个起 `ButtonVariant::Primary`
     /// 将在运行时自动降级为 `ButtonVariant::Secondary` 并输出 debug 诊断日志。
     overlay_primary_cta_scope: Option<(u64, bool)>,
@@ -12801,7 +12801,7 @@ impl<'a> ViewBuilder<'a> {
                         effective_dlg_key,
                         unbound_widgets::SurfaceRole::Dialog,
                         8.0,
-                        unbound_theme::OverlayElevationTier::Modal.shadow_radius(),
+                        unbound_theme::OverlayElevationTier::Modal,
                         1.0,
                         None,
                     );

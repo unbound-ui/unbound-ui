@@ -563,19 +563,22 @@ fn compact_toolbar_floating_surface_preset_emits_36dp_island_with_ghost_buttons_
         "active compact toolbar button must emit visible 2px bottom Token::PRIMARY indicator"
     );
 
-    // 3. 竖分割线严格为 1px x 16dp，Token::DIVIDER。
-    let div_span = rt
-        .scene()
-        .node_spans
-        .get(&DIVIDER_KEY)
-        .copied()
-        .expect("compact toolbar divider span");
-    let div_prims = &rt.scene().primitives[div_span.0 as usize..div_span.1 as usize];
-    assert!(div_prims.iter().any(|p| {
-        (p.size[0] - 1.0).abs() < 0.1
-            && (p.size[1] - COMPACT_TOOLBAR_DIVIDER_HEIGHT).abs() < 0.5
-            && p.fill_token_or_uv == u32::from(Token::DIVIDER.raw())
-    }));
+    // 3. 竖分割线严格为 1px x 16dp，Token::DIVIDER（容器表面图元由 BoxSurface 发射）。
+    let div_rect = rt
+        .widget_rect(DIVIDER_KEY)
+        .expect("compact toolbar divider layout rect");
+    assert!((div_rect.width() - 1.0).abs() < 0.1);
+    assert!((div_rect.height() - COMPACT_TOOLBAR_DIVIDER_HEIGHT).abs() < 0.5);
+    assert!(
+        rt.scene().primitives.iter().any(|p| {
+            (p.local_pos[0] - div_rect.origin.x).abs() < 0.5
+                && (p.local_pos[1] - div_rect.origin.y).abs() < 0.5
+                && (p.size[0] - 1.0).abs() < 0.1
+                && (p.size[1] - COMPACT_TOOLBAR_DIVIDER_HEIGHT).abs() < 0.5
+                && p.fill_token_or_uv == u32::from(Token::DIVIDER.raw())
+        }),
+        "expected 1x{COMPACT_TOOLBAR_DIVIDER_HEIGHT} Token::DIVIDER primitive at {div_rect:?}"
+    );
 
     // 4. 非激活态 28x28 幽灵按钮：Token::NONE 透明底 + 0 透明度底部指示条。
     let idle_span = rt

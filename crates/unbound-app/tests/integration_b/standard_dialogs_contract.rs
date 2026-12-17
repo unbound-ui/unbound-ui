@@ -2606,3 +2606,119 @@ fn single_primary_cta_demotes_extra_primary_actions_in_modal_and_alert_dialog() 
         "third Primary action in StandardAlertDialog must be demoted to Secondary"
     );
 }
+
+#[test]
+fn single_primary_cta_scope_covers_standard_modal_body_footer_and_actions() {
+    use unbound_app::ModalAction;
+    use unbound_theme::Token;
+
+    const MDL_BODY_KEY: u64 = 0x2002_0070;
+    const BODY_PRIMARY: u64 = 0x2002_0071;
+    const ACTION_PRIMARY: u64 = 0x2002_0072;
+
+    const MDL_FOOTER_KEY: u64 = 0x2002_0080;
+    const FOOTER_PRIMARY_1: u64 = 0x2002_0081;
+    const FOOTER_PRIMARY_2: u64 = 0x2002_0082;
+    const FOOTER_ACTION_PRIMARY: u64 = 0x2002_0083;
+
+    fn button_uses_primary_fill(rt: &AppRuntime<impl Application>, key: u64) -> bool {
+        let span = rt
+            .scene()
+            .node_spans
+            .get(&key)
+            .copied()
+            .expect("button span must exist");
+        rt.scene().primitives[span.0 as usize..span.1 as usize]
+            .iter()
+            .any(|p| {
+                p.prim_type() == PrimType::RoundedRect
+                    && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+            })
+    }
+
+    struct BodyAndActionsModalApp;
+    impl Application for BodyAndActionsModalApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let modal = StandardModal::new(MDL_BODY_KEY, ModalSizePreset::Md)
+                .title("Body Primary Scope")
+                .actions(vec![ModalAction::primary(ACTION_PRIMARY, "Action Primary")]);
+            ui.modal(modal, |body| {
+                body.button(
+                    BODY_PRIMARY,
+                    ButtonDesc::label("Body Primary").variant(ButtonVariant::Primary),
+                );
+            });
+        }
+    }
+
+    let mut rt_body = AppRuntime::new(BodyAndActionsModalApp, Vec2::new(960.0, 640.0));
+    let _ = rt_body.frame(1.0 / 60.0);
+    assert!(
+        button_uses_primary_fill(&rt_body, BODY_PRIMARY),
+        "first Primary button in StandardModal body must keep Token::PRIMARY fill"
+    );
+    assert!(
+        !button_uses_primary_fill(&rt_body, ACTION_PRIMARY),
+        "Primary action in StandardModal::actions must be demoted when body already rendered a Primary CTA"
+    );
+
+    struct FooterMultiPrimaryModalApp;
+    impl Application for FooterMultiPrimaryModalApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let modal = StandardModal::new(MDL_FOOTER_KEY, ModalSizePreset::Md)
+                .title("Footer Primary Scope")
+                .actions(vec![ModalAction::primary(
+                    FOOTER_ACTION_PRIMARY,
+                    "Tray Action Primary",
+                )])
+                .footer(|tray| {
+                    tray.button(
+                        FOOTER_PRIMARY_1,
+                        ButtonDesc::label("Footer Primary 1").variant(ButtonVariant::Primary),
+                    );
+                    tray.button(
+                        FOOTER_PRIMARY_2,
+                        ButtonDesc::label("Footer Primary 2").variant(ButtonVariant::Primary),
+                    );
+                });
+            ui.modal(modal, |body| {
+                body.text_wrapped_muted(0x2002_0084, "Modal body text", 14.0);
+            });
+        }
+    }
+
+    let mut rt_footer = AppRuntime::new(FooterMultiPrimaryModalApp, Vec2::new(960.0, 640.0));
+    let _ = rt_footer.frame(1.0 / 60.0);
+    assert!(
+        button_uses_primary_fill(&rt_footer, FOOTER_PRIMARY_1),
+        "first Primary button in StandardModal::footer must keep Token::PRIMARY fill"
+    );
+    assert!(
+        !button_uses_primary_fill(&rt_footer, FOOTER_PRIMARY_2),
+        "second Primary button in StandardModal::footer must be demoted to Secondary"
+    );
+    assert!(
+        !button_uses_primary_fill(&rt_footer, FOOTER_ACTION_PRIMARY),
+        "Primary action after StandardModal::footer Primary must be demoted to Secondary"
+    );
+}

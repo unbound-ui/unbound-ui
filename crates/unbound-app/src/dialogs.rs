@@ -2114,7 +2114,7 @@ impl<'a> ViewBuilder<'a> {
         effective_card_key: u64,
         role: SurfaceRole,
         radius: f32,
-        shadow: f32,
+        elevation: OverlayElevationTier,
         border_width: f32,
         surface_override: Option<unbound_widgets::SurfaceOverride>,
     ) -> u16 {
@@ -2122,7 +2122,7 @@ impl<'a> ViewBuilder<'a> {
         let chrome = unbound_widgets::SurfaceChrome::new(role, Rect::ZERO, card_z)
             .with_node(effective_card_key)
             .with_radius(radius)
-            .with_shadow(shadow)
+            .with_elevation(elevation)
             .with_border_width(border_width)
             .with_override_opt(surface_override);
         // 若容器自身在 `surface_insert_idx` 处前置推入了同键 `InteractiveHit`，
@@ -2484,7 +2484,7 @@ impl<'a> ViewBuilder<'a> {
                 effective_card_key,
                 SurfaceRole::Dialog,
                 DIALOG_RADIUS,
-                OverlayElevationTier::Modal.shadow_radius(),
+                OverlayElevationTier::Modal,
                 DIALOG_BORDER_WIDTH,
                 None,
             );
@@ -2685,6 +2685,9 @@ impl<'a> ViewBuilder<'a> {
                     card.container(mix_key(modal.key, 5), div_desc, |_| {});
                 }
 
+                let cta_scope_saved = card
+                    .overlay_primary_cta_scope
+                    .replace((effective_key, false));
                 let mut body_desc = RawNodeDesc::container()
                     .column()
                     .width(Dim::percent(100.0))
@@ -2739,7 +2742,10 @@ impl<'a> ViewBuilder<'a> {
                     let actions = modal.actions.clone();
                     card.container(mix_key(modal.key, 8), tray_desc, |tray| {
                         let emit_actions = |row: &mut ViewBuilder<'_>| {
-                            let mut primary_seen = false;
+                            let mut primary_seen = row
+                                .overlay_primary_cta_scope
+                                .as_ref()
+                                .is_some_and(|(_, seen)| *seen);
                             for action in &actions {
                                 let resolved_variant = resolve_single_primary_variant(
                                     modal_key,
@@ -2755,6 +2761,10 @@ impl<'a> ViewBuilder<'a> {
                                     btn_desc = btn_desc.with_tokens(destructive_button_tokens());
                                 }
                                 if action.disabled {
+                                    if let Some((_, seen)) = row.overlay_primary_cta_scope.as_mut()
+                                    {
+                                        *seen = primary_seen;
+                                    }
                                     row.add(
                                         action.key,
                                         DisabledAwareWidget {
@@ -2799,6 +2809,7 @@ impl<'a> ViewBuilder<'a> {
                         }
                     });
                 }
+                card.overlay_primary_cta_scope = cta_scope_saved;
 
                 if resize_edges_mask != 0 {
                     let local_card_rect = Rect::new(
@@ -2863,7 +2874,7 @@ impl<'a> ViewBuilder<'a> {
                 effective_card_key,
                 modal.surface_role,
                 modal.radius,
-                OverlayElevationTier::Modal.shadow_radius(),
+                OverlayElevationTier::Modal,
                 MODAL_BORDER_WIDTH,
                 surface_override,
             );

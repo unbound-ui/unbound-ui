@@ -616,7 +616,7 @@ impl ScaleOsdDesc {
         self.anchor.place_in(self.viewport, size, margin)
     }
 
-    /// 胶囊完全圆角半径（`height * 0.5`）。
+    /// 胶囊外框圆角半径（反缩放后的逻辑像素，基准 `8.0 * factor`，极端窄视口下受 `height * 0.5` 钳制）。
     #[must_use]
     pub fn pill_corner_radius(&self) -> f32 {
         let r = self.pill_rect();

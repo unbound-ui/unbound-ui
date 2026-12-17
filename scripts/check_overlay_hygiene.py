@@ -137,13 +137,13 @@ PRIM_SHADOW_MATCH_ARM_RE = re.compile(r"\bPrimType::Shadow\b[^\n]*=>")
 DEPRECATED_POPUP_RE = re.compile(r"\b(?:PopupDesc|emit_popup(?:_[A-Za-z0-9_]+)?)\b")
 DEPRECATED_PILL_FILTER_RE = re.compile(r"\bpill_filter\b")
 PILL_FILTER_DEF_RE = re.compile(r"\bfn\s+pill_filter\b")
-# 拦截按钮/动作构造器中直接使用纯文本关闭标签（含英文 "Close"、中文关闭与乘号）。
+# 拦截按钮/动作构造器中直接使用纯文本关闭标签（含英文 "Close"、中文关闭与乘号），支持跨行参数调用。
 TEXT_CLOSE_BUTTON_RE = re.compile(
     r"(?:"
     r"\b(?:[A-Za-z0-9_]*Button(?:Desc|Widget)?|ModalAction)\s*::\s*[A-Za-z0-9_]+\s*\("
     r"|\.\s*(?:close_button|button|action_button)\s*\("
     r")"
-    r"[^;\n]*?"
+    r"(?:[^;{}()]|\([^;{}()]*\))*?"
     r'"(?:Close|\u5173\u95ed|\u00d7)"'
 )
 ISSUE_REF_RE = re.compile(r"#\d+")
@@ -403,6 +403,7 @@ def scan_text(rel_posix: str, text: str) -> list[Violation]:
     cfg_test_brace_depth: int | None = None
     block_comment_depth = 0
     block_comment_depth_raw = 0
+    clean_lines_with_strings: list[str] = [""] * len(lines)
 
     for idx, line in enumerate(lines):
         stripped = line.strip()
@@ -447,10 +448,14 @@ def scan_text(rel_posix: str, text: str) -> list[Violation]:
                 pending_cfg_test = True
             continue
 
-        if not code_stripped:
+        if not code_stripped and not code_with_strings.strip():
             continue
 
         if has_escape_marker(lines, idx):
+            continue
+
+        clean_lines_with_strings[idx] = code_with_strings
+        if not code_stripped:
             continue
 
         # 规则 1（全局）：严禁重新引入已移除的旧版非 Portal Z 序常量。
@@ -536,17 +541,20 @@ def scan_text(rel_posix: str, text: str) -> list[Violation]:
                 )
             )
 
-        # 规则 8（全局）：禁止浮层/抽屉关闭按钮使用纯文本标签（须使用 `FluentIcon::Close`）。
-        if TEXT_CLOSE_BUTTON_RE.search(code_with_strings):
-            violations.append(
-                Violation(
-                    idx + 1,
-                    "text-close-button",
-                    "pure text close button label in overlay/drawer control (use `FluentIcon::Close` 28px ghost icon button)",
-                    stripped,
-                )
+    # 规则 8（全局）：禁止浮层/抽屉关闭按钮使用纯文本标签（须使用 `FluentIcon::Close`），支持跨行调用匹配。
+    joined_with_strings = "\n".join(clean_lines_with_strings)
+    for match in TEXT_CLOSE_BUTTON_RE.finditer(joined_with_strings):
+        line_no = joined_with_strings.count("\n", 0, match.start()) + 1
+        violations.append(
+            Violation(
+                line_no,
+                "text-close-button",
+                "pure text close button label in overlay/drawer control (use `FluentIcon::Close` 28px ghost icon button)",
+                lines[line_no - 1].strip(),
             )
+        )
 
+    violations.sort(key=lambda v: (v.line_no, v.rule_id))
     return violations
 
 
@@ -722,20 +730,28 @@ fn legacy_calls(rect: Rect) {
     sample_popup_def = "pub struct PopupDesc {}\npub fn emit_popup() {}\n"
     assert len(scan_text("crates/unbound-widgets/src/popup.rs", sample_popup_def)) == 0
 
-    # 10. 新规则 `text-close-button`：拦截纯文本关闭按钮，放行 i18n 字段、注释与 `FluentIcon::Close`。
+    # 10. 新规则 `text-close-button`：拦截单行与跨行纯文本关闭按钮，放行 i18n 字段、注释与 `FluentIcon::Close`。
     sample_close_btn = (
         '// Do not write ButtonDesc::subtle("Close") in overlays\n'
         "fn build_header() {\n"
         '    let _bad1 = ButtonDesc::subtle("Close");\n'
         '    let _bad2 = NoticeHostDrawerButtonWidget::subtle("\u5173\u95ed");\n'
         '    let _bad3 = ButtonDesc::ghost("\u00d7");\n'
+        "    let _bad4 = ButtonDesc::label(\n"
+        '        "Close"\n'
+        "    );\n"
+        "    let _bad5 = ModalAction::secondary(\n"
+        "        KEY,\n"
+        '        "Close",\n'
+        "    );\n"
         '    let _i18n = Strings { close: "Close", dismiss: "\u5173\u95ed" };\n'
+        "    let _good_tuple = (ButtonDesc::icon_ghost(FluentIcon::Close), \"Close\");\n"
         "    let _good = ButtonDesc::icon_ghost(FluentIcon::Close);\n"
         "}\n"
     )
     hits = scan_text("crates/unbound-app/src/sample_drawer.rs", sample_close_btn)
-    assert len(hits) == 3 and all(h.rule_id == "text-close-button" for h in hits), (
-        f"Expected 3 text-close-button violations, got {hits}"
+    assert len(hits) == 5 and all(h.rule_id == "text-close-button" for h in hits), (
+        f"Expected 5 text-close-button violations, got {hits}"
     )
 
     # 11. 存量豁免棘轮：未超限放行，超限立刻拦截，未豁免规则不受影响。
