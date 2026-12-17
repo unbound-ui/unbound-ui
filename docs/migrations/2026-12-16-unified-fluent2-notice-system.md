@@ -49,10 +49,10 @@ vb.callout(CalloutDesc::warning("Index outdated"));
 
 // After
 vb.alert(
-    AlertDesc::warning("Index outdated")
+    AlertDesc::new(rect, Severity::Warning, "Index outdated")
         .with_actions(vec![
             NoticeAction::primary("rebuild", "Rebuild"),
-            NoticeAction::secondary("dismiss", "Later"),
+            NoticeAction::subtle("dismiss", "Later"),
         ]),
 );
 ```

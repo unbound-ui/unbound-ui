@@ -258,6 +258,11 @@ jobs:
           python3 scripts/check_facade_reexports.py --self-test
           python3 scripts/check_facade_reexports.py
 
+      - name: 校验迁移台账 Rust 代码示例符号防漂移门禁
+        run: |
+          python3 scripts/check_migration_snippets.py --self-test
+          python3 scripts/check_migration_snippets.py
+
       - name: 校验列表过渡静态防逃逸守卫门禁
         if: steps.changes.outputs.code_changed == 'true'
         run: |

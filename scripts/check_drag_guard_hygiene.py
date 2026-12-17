@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static anti-bypass gate for the multi-layer drag guard system (ADR-0140 / #2069).
 
-Enforces four anti-regression invariants without requiring compilation:
+Enforces five anti-regression invariants without requiring compilation:
 1. `legacy-requires-hold-gate`: zero residual or reintroduced `requires_hold_gate`
    boolean bypass fields/references across `crates/` and `apps/`.
 2. `duplicate-reorder-drag-session`: exactly one `struct ReorderDragSession`
@@ -13,12 +13,16 @@ Enforces four anti-regression invariants without requiring compilation:
 4. `scattered-drag-threshold`: no handwritten drag threshold/dwell/hold numeric
    constants in `crates/unbound-widgets/src/` bypassing `DragGuardSession` /
    `DEFAULT_GUARD_*` (excluding explicitly audited non-payload exemptions).
+5. `synthetic-drag-guard-clock`: zero production calls to `finish_pointer_up_at`
+   or `evaluate_release` passing `min_intent_ms`, `MIN_GUARD_INTENT_MS`, or a
+   hardcoded non-zero numeric literal as `now_ms`.
 
 Exemption policy:
-- Comments and string literals are stripped before code pattern checks.
+- Comments, multiline strings, and Rust raw strings (`r"..."`, `r#"..."#`, etc.)
+  are stripped before code pattern checks.
 - Audited one-off exceptions for `scattered-drag-threshold` may carry an inline
   `drag-guard-hygiene-ok` marker on the same line or the immediately preceding line.
-- Rules 1, 2, and 3 accept zero exemptions.
+- Rules 1, 2, 3, and 5 accept zero exemptions.
 """
 
 from __future__ import annotations
@@ -77,7 +81,12 @@ WIDGET_DRAG_THRESHOLD_CONST_RE = re.compile(
 NUMERIC_LITERAL_RE = re.compile(
     r"^\s*-?(?:0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)(?:f32|f64|u64|u32|usize|i32|i64)?\s*$"
 )
+INT_LITERAL_RE = re.compile(
+    r"^\s*(?P<val>0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|\d[\d_]*)(?:_?(?:u64|u32|u128|usize|i64|i32|isize))?\s*$"
+)
 GUARD_CONST_REF_RE = re.compile(r"\b(?:DEFAULT_GUARD_|MIN_GUARD_)")
+SYNTHETIC_CLOCK_IDENT_RE = re.compile(r"\b(?:min_intent_ms|MIN_GUARD_INTENT_MS)\b")
+RELEASE_CALL_RE = re.compile(r"\.\s*(?P<method>finish_pointer_up_at|evaluate_release)\s*\(")
 
 
 @dataclass(frozen=True)
@@ -89,6 +98,13 @@ class Violation:
     snippet: str
 
 
+@dataclass
+class LexerState:
+    block_comment_depth: int = 0
+    in_string: bool = False
+    raw_string_hashes: int | None = None
+
+
 def has_escape_marker(lines: list[str], idx: int) -> bool:
     if ESCAPE_MARKER in lines[idx]:
         return True
@@ -97,44 +113,109 @@ def has_escape_marker(lines: list[str], idx: int) -> bool:
     return False
 
 
-def strip_comments_and_strings(line: str, block_comment_depth: int) -> tuple[str, int]:
-    """Strip `//`, nested `/* ... */` comments, and string/char literals."""
+def is_test_only_path(rel_path: str) -> bool:
+    name = pathlib.PurePosixPath(rel_path).name
+    return (
+        "/tests/" in rel_path
+        or "/benches/" in rel_path
+        or "/examples/" in rel_path
+        or name == "tests.rs"
+        or name.endswith("_tests.rs")
+        or name.endswith("_test.rs")
+    )
+
+
+def _match_raw_string_start(line: str, i: int) -> tuple[int, int] | None:
+    """If `line[i:]` starts a Rust raw string (`r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`),
+    return `(hash_count, next_index_after_opening_quote)`.
+    """
+    n = len(line)
+    # Must not be part of a longer identifier (e.g. `foo_r"`).
+    if i > 0 and (line[i - 1].isalnum() or line[i - 1] == "_"):
+        return None
+    j = i
+    if line[j] in ("b", "c") and j + 1 < n and line[j + 1] == "r":
+        j += 2
+    elif line[j] == "r":
+        j += 1
+    else:
+        return None
+    hashes = 0
+    while j < n and line[j] == "#":
+        hashes += 1
+        j += 1
+    if j < n and line[j] == '"':
+        return hashes, j + 1
+    return None
+
+
+def strip_comments_and_strings(line: str, state: LexerState) -> str:
+    """Strip `//`, nested `/* ... */` comments, multiline strings, raw strings, and char literals."""
     out: list[str] = []
     i = 0
     n = len(line)
-    in_string = False
     while i < n:
         ch = line[i]
         nxt = line[i + 1] if i + 1 < n else ""
-        if block_comment_depth > 0:
+
+        if state.block_comment_depth > 0:
             if ch == "/" and nxt == "*":
-                block_comment_depth += 1
+                state.block_comment_depth += 1
                 i += 2
             elif ch == "*" and nxt == "/":
-                block_comment_depth -= 1
+                state.block_comment_depth -= 1
                 i += 2
             else:
                 i += 1
             continue
-        if in_string:
+
+        if state.raw_string_hashes is not None:
+            if ch == '"':
+                hashes = state.raw_string_hashes
+                end_idx = i + 1 + hashes
+                if end_idx <= n and line[i + 1 : end_idx] == "#" * hashes:
+                    state.raw_string_hashes = None
+                    i = end_idx
+                    continue
+            i += 1
+            continue
+
+        if state.in_string:
             if ch == "\\" and i + 1 < n:
                 i += 2
             elif ch == '"':
-                in_string = False
+                state.in_string = False
                 i += 1
             else:
                 i += 1
             continue
+
         if ch == "/" and nxt == "/":
             break
         if ch == "/" and nxt == "*":
-            block_comment_depth += 1
+            state.block_comment_depth += 1
             i += 2
             continue
+
+        raw_match = _match_raw_string_start(line, i)
+        if raw_match is not None:
+            hashes, next_i = raw_match
+            state.raw_string_hashes = hashes
+            i = next_i
+            continue
+
+        if ch in ("b", "c") and nxt == '"' and (
+            i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")
+        ):
+            state.in_string = True
+            i += 2
+            continue
+
         if ch == '"':
-            in_string = True
+            state.in_string = True
             i += 1
             continue
+
         if ch == "'" and i + 2 < n:
             if line[i + 1] == "\\" and i + 3 < n and line[i + 3] == "'":
                 i += 4
@@ -142,18 +223,18 @@ def strip_comments_and_strings(line: str, block_comment_depth: int) -> tuple[str
             if line[i + 1] != "\\" and line[i + 2] == "'":
                 i += 3
                 continue
+
         out.append(ch)
         i += 1
-    return "".join(out), block_comment_depth
+    return "".join(out)
 
 
 def split_code_lines(text: str) -> list[str]:
     """Return comment- and string-stripped lines preserving 1-to-1 line indexing."""
     stripped: list[str] = []
-    block_depth = 0
+    state = LexerState()
     for raw in text.splitlines():
-        code, block_depth = strip_comments_and_strings(raw, block_depth)
-        stripped.append(code)
+        stripped.append(strip_comments_and_strings(raw, state))
     return stripped
 
 
@@ -193,6 +274,116 @@ def compute_test_block_mask(code_lines: list[str]) -> list[bool]:
         brace_depth += code.count("{") - code.count("}")
 
     return in_test
+
+
+def _extract_balanced_call_args(joined_code: str, open_paren_idx: int) -> list[str] | None:
+    """Extract top-level comma-separated argument expressions starting at `(`."""
+    depth = 0
+    bracket_depth = 0
+    brace_depth = 0
+    args: list[str] = []
+    cur: list[str] = []
+    i = open_paren_idx
+    n = len(joined_code)
+    while i < n:
+        ch = joined_code[i]
+        if ch == "(":
+            depth += 1
+            if depth > 1:
+                cur.append(ch)
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                tail = "".join(cur).strip()
+                if tail or args:
+                    args.append(tail)
+                return args
+            cur.append(ch)
+        elif ch == "[":
+            bracket_depth += 1
+            cur.append(ch)
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+            cur.append(ch)
+        elif ch == "{":
+            brace_depth += 1
+            cur.append(ch)
+        elif ch == "}":
+            brace_depth = max(0, brace_depth - 1)
+            cur.append(ch)
+        elif ch == "," and depth == 1 and bracket_depth == 0 and brace_depth == 0:
+            args.append("".join(cur).strip())
+            cur = []
+        else:
+            if depth >= 1:
+                cur.append(ch)
+        i += 1
+    return None
+
+
+def _is_nonzero_int_literal(expr: str) -> bool:
+    m = INT_LITERAL_RE.match(expr)
+    if not m:
+        return False
+    raw = m.group("val").replace("_", "")
+    try:
+        return int(raw, 0) != 0
+    except ValueError:
+        return False
+
+
+def check_synthetic_clock_bypass(rel_path: str, text: str) -> list[Violation]:
+    """Forbid production code from passing `min_intent_ms`, `MIN_GUARD_INTENT_MS`,
+    or a hardcoded non-zero numeric literal as `now_ms` to `finish_pointer_up_at`
+    or `evaluate_release`.
+    """
+    if is_test_only_path(rel_path):
+        return []
+    raw_lines = text.splitlines()
+    code_lines = split_code_lines(text)
+    test_mask = compute_test_block_mask(code_lines)
+
+    # Mask test lines with empty strings while keeping 1-to-1 line offsets.
+    prod_lines = ["" if test_mask[i] else code_lines[i] for i in range(len(code_lines))]
+    joined = "\n".join(prod_lines)
+
+    violations: list[Violation] = []
+    for match in RELEASE_CALL_RE.finditer(joined):
+        method = match.group("method")
+        open_paren_idx = match.end() - 1
+        args = _extract_balanced_call_args(joined, open_paren_idx)
+        if not args:
+            continue
+        # Remove empty trailing element from trailing comma.
+        if args and args[-1] == "":
+            args = args[:-1]
+        now_arg_idx = 0 if method == "finish_pointer_up_at" else 3
+        if len(args) <= now_arg_idx:
+            continue
+        now_expr = args[now_arg_idx].strip()
+        if not now_expr:
+            continue
+
+        is_forbidden_ident = bool(SYNTHETIC_CLOCK_IDENT_RE.search(now_expr))
+        is_forbidden_literal = _is_nonzero_int_literal(now_expr)
+        if not (is_forbidden_ident or is_forbidden_literal):
+            continue
+
+        line_no = joined.count("\n", 0, match.start()) + 1
+        snippet = raw_lines[line_no - 1].strip() if 0 < line_no <= len(raw_lines) else ""
+        violations.append(
+            Violation(
+                rel_path=rel_path,
+                line_no=line_no,
+                rule_id="synthetic-drag-guard-clock",
+                reason=(
+                    f"production `{method}` passes synthetic `now_ms` (`{now_expr}`); "
+                    "pass a real monotonic event timestamp instead of bypassing the 120ms intent gate"
+                ),
+                snippet=snippet,
+            )
+        )
+    return violations
 
 
 def check_requires_hold_gate(rel_path: str, text: str) -> list[Violation]:
@@ -327,13 +518,6 @@ def check_drag_guard_core_purity(rel_path: str, text: str) -> list[Violation]:
             if is_top_level_test_mod:
                 if "{" in code:
                     in_test_mod_depth = brace_depth
-                else:
-                    # 推迟到真正遇到 `mod tests {` 时再进入 test_mod。
-                    for lookahead in range(idx + 1, min(idx + 5, len(code_lines))):
-                        if "{" in code_lines[lookahead]:
-                            # 标记将在后续循环处理。
-                            break
-                # 如果下一行就是 `mod tests {`，在下一行开始跳过。
             else:
                 violations.append(
                     Violation(
@@ -422,6 +606,7 @@ def run_workspace_check() -> list[Violation]:
 
     for rel_path, text in sorted(files_text.items()):
         violations.extend(check_requires_hold_gate(rel_path, text))
+        violations.extend(check_synthetic_clock_bypass(rel_path, text))
         if rel_path.startswith("crates/unbound-widgets/src/"):
             violations.extend(check_widget_drag_thresholds(rel_path, text))
 
@@ -448,7 +633,22 @@ def run_workspace_check() -> list[Violation]:
 
 
 def run_self_test() -> int:
-    """Self-test covering positive and negative cases for all 4 anti-bypass rules."""
+    """Self-test covering positive and negative cases for all 5 anti-bypass rules and lexer."""
+    # 0. Multiline string & raw string stripping.
+    raw_and_multi = (
+        'let a = "line1\nrequires_hold_gate\nline3";\n'
+        'let b = r#"raw1\nrequires_hold_gate\n"not_end"\n"#;\n'
+        'let c = r##"raw2\n"# still raw requires_hold_gate\n"##;\n'
+        'let d = r"single raw requires_hold_gate";\n'
+    )
+    assert not check_requires_hold_gate(
+        "crates/demo/src/lib.rs", raw_and_multi
+    ), "multiline and raw strings must be stripped cleanly"
+    assert check_requires_hold_gate(
+        "crates/demo/src/lib.rs",
+        'let c = r#"ok"#;\nlet bad = requires_hold_gate;\n',
+    ), "code immediately following raw string must still be scanned"
+
     # 1. requires_hold_gate：代码命中必拦截，注释/字符串忽略。
     assert check_requires_hold_gate(
         "crates/demo/src/lib.rs",
@@ -527,7 +727,41 @@ def run_self_test() -> int:
     )
     assert not good_marker
 
-    print("PASS: check_drag_guard_hygiene.py --self-test (all 4 rules verified)")
+    # 5. 生产代码合成时钟旁路：拦截 finish_pointer_up_at / evaluate_release 传入 min_intent_ms / MIN_GUARD_INTENT_MS / 非零硬编码数字。
+    bad_synth_calls = (
+        "fn on_up(session: &mut S, guard: &mut G, cfg: &C, start: u64) {\n"
+        "    let _ = session.finish_pointer_up_at(120);\n"
+        "    let _ = session.finish_pointer_up_at(start + cfg.min_intent_ms);\n"
+        "    let _ = session.finish_pointer_up_at(MIN_GUARD_INTENT_MS);\n"
+        "    let _ = guard.evaluate_release(\n"
+        "        [10.0, 20.0],\n"
+        "        Some(target),\n"
+        "        &resp,\n"
+        "        1_500u64,\n"
+        "    );\n"
+        "    let _ = guard.evaluate_release([0.0, 0.0], None, &resp, start + MIN_GUARD_INTENT_MS);\n"
+        "}\n"
+    )
+    synth_res = check_synthetic_clock_bypass("crates/unbound-widgets/src/list.rs", bad_synth_calls)
+    assert len(synth_res) == 5 and all(v.rule_id == "synthetic-drag-guard-clock" for v in synth_res), synth_res
+
+    good_synth_calls = (
+        "fn on_up(session: &mut S, guard: &mut G, now_ms: u64) {\n"
+        "    let _ = session.finish_pointer_up_at(now_ms);\n"
+        "    let _ = guard.evaluate_release([10.0, 20.0], Some(target), &resp, now_ms);\n"
+        "}\n"
+        "#[cfg(test)]\n"
+        "mod tests {\n"
+        "    fn ok(session: &mut S) { let _ = session.finish_pointer_up_at(120); }\n"
+        "}\n"
+    )
+    assert not check_synthetic_clock_bypass("crates/unbound-widgets/src/list.rs", good_synth_calls)
+    assert not check_synthetic_clock_bypass(
+        "crates/unbound-widgets/src/reorder/tests.rs",
+        "fn ok(session: &mut S) { let _ = session.finish_pointer_up_at(120); }\n",
+    )
+
+    print("PASS: check_drag_guard_hygiene.py --self-test (all 5 rules + lexer verified)")
     return 0
 
 
@@ -552,7 +786,8 @@ def main(argv: list[str]) -> int:
 
     print(
         "PASS: check_drag_guard_hygiene.py "
-        "(zero requires_hold_gate, single ReorderDragSession, deterministic DragGuardSession, clean widget thresholds)"
+        "(zero requires_hold_gate, single ReorderDragSession, deterministic DragGuardSession, "
+        "clean widget thresholds, zero synthetic clock bypasses)"
     )
     return 0
 
