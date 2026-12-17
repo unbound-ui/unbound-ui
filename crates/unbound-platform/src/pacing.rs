@@ -108,20 +108,15 @@ pub enum FrameRateCap {
 }
 
 /// 主动交互期间的低延迟帧率上限策略（Interactive Cap）。
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum InteractiveFrameRateCap {
     /// 主动交互期间对齐当前显示器刷新率。
     MatchDisplay,
     /// 跟随输入频率并设上限（运行时钳制至不低于 [`MIN_FPS_LIMIT`]）。
     FollowInputWithCap(u32),
     /// 主动交互期间不设上限（默认）。
+    #[default]
     Unlimited,
-}
-
-impl Default for InteractiveFrameRateCap {
-    fn default() -> Self {
-        Self::Unlimited
-    }
 }
 
 /// 统一帧率节拍与呈现同步配置。

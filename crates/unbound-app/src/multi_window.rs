@@ -5156,6 +5156,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             ctx.software_surface_committed = false;
         }
         let reattach_now = Instant::now();
+        ctx.flush_pending_to_platform_pacer(&mut state.pacer, reattach_now);
         sync_window_context_refresh_rate(ctx, state, window, reattach_now);
         sync_window_context_frame_pacing(ctx, state, reattach_now);
         let os_scale = ctx.sync_os_scale(window);
@@ -9727,7 +9728,7 @@ where
     let _ = ctx.runtime.handoff_pointer_to_outbound_drag();
     let active = std::rc::Rc::new(std::cell::Cell::new(true));
     let runtime_ptr = std::ptr::NonNull::from(&mut ctx.runtime);
-    let pacer_ptr = std::ptr::NonNull::from(pacer);
+    let pacer_ptr = std::ptr::NonNull::from(&mut *pacer);
     let runtime_addr = runtime_ptr.as_ptr() as usize;
     let pacer_addr = pacer_ptr.as_ptr() as usize;
     let _guard = ScopedModalGuard::<A> {
@@ -9769,11 +9770,7 @@ where
     };
     drop(_guard);
     let _ = ctx.runtime.notify_external_file_drag_finished(outcome);
-    // SAFETY: `pacer` lives for the entire call and the modal callback has already been disarmed.
-    unsafe {
-        let pacer = &mut *(pacer_addr as *mut FramePacer);
-        pacer.note_activity(Instant::now());
-    }
+    pacer.note_activity(Instant::now());
     on_redraw();
     outcome
 }

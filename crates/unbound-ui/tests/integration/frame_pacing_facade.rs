@@ -173,6 +173,10 @@ fn app_config_default_frame_pacing_uses_unlimited_interactive_cap_and_retains_es
         InteractiveFrameRateCap::Unlimited
     );
     let _ = rt.pointer_move(Vec2::new(12.0, 12.0));
+    assert!(
+        rt.context_mut().take_pending_interactive_notify(),
+        "notify_interactive() must propagate to RuntimeAppContext"
+    );
     assert_eq!(
         rt.context().frame_pacing_config().interactive_cap,
         InteractiveFrameRateCap::Unlimited

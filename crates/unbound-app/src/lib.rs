@@ -2754,7 +2754,7 @@ impl AppContext {
     }
 
     /// 取出并重置应用排队的主动交互声明标志（由运行器消费）。
-    pub(crate) fn take_pending_interactive_notify(&mut self) -> bool {
+    pub fn take_pending_interactive_notify(&mut self) -> bool {
         core::mem::take(&mut self.pending_interactive_notify)
     }
 
