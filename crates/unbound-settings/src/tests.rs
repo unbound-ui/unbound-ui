@@ -4778,7 +4778,11 @@ fn structured_slots_composite_rendering_and_sticky_preview_work_together() {
     }
 
     impl SettingsRenderHooks for CompositeSlotHooks {
-        fn render_top_banner(&mut self, view: &mut unbound_app::ViewBuilder<'_>) {
+        fn render_top_banner(
+            &mut self,
+            view: &mut unbound_app::ViewBuilder<'_>,
+            _store: &SettingsStore,
+        ) {
             view.text_muted(TOP_BANNER_KEY, "Pending changes banner", 12.0);
             self.recorded.borrow_mut().push("banner".to_owned());
         }
@@ -9423,7 +9427,7 @@ fn builtin_settings_modules_pass_headless_layout_invariants() {
     use super::state::{ReleaseNotesGroup, UpdatePhaseState};
     use super::{
         BuiltinSettingsModule, NoopSettingsHooks, SettingsModuleId, SettingsRegistry,
-        SettingsState, SettingsViewConfig, SettingsViewState, render_settings_view,
+        SettingsViewConfig, SettingsViewState, render_settings_view,
     };
     use unbound_app::testing::{
         LayoutInvariantConfig, assert_headless_layout_invariants,
@@ -9433,21 +9437,21 @@ fn builtin_settings_modules_pass_headless_layout_invariants() {
         AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, Locale,
     };
     use unbound_math::Vec2;
+    use unbound_settings_core::SettingsStore;
 
     const ROOT_KEY: u64 = 0x5E77_9901;
 
     struct InvariantSettingsApp {
-        state: SettingsState,
         view_state: SettingsViewState,
         registry: SettingsRegistry,
     }
 
     impl Application for InvariantSettingsApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
             (
-                self.state.clone(),
+                SettingsStore::default(),
                 self.view_state.clone(),
                 self.registry.clone(),
             )
@@ -9476,10 +9480,13 @@ fn builtin_settings_modules_pass_headless_layout_invariants() {
     ];
 
     for module in modules {
-        let mut state = SettingsState::default();
+        let mut view_state = SettingsViewState {
+            active_module: SettingsModuleId::Builtin(module),
+            ..Default::default()
+        };
         if module == BuiltinSettingsModule::Updates {
-            state.updates.release_notes_expanded = true;
-            state.updates.phase = UpdatePhaseState::Available {
+            view_state.updates_runtime.release_notes_expanded = true;
+            view_state.updates_runtime.phase = UpdatePhaseState::Available {
                 target_version: "2.0.0".to_owned(),
                 release_notes: vec![
                     ReleaseNotesGroup {
@@ -9496,14 +9503,9 @@ fn builtin_settings_modules_pass_headless_layout_invariants() {
                 delta: super::state::UpdateDeltaSummary::default(),
             };
         }
-        let view_state = SettingsViewState {
-            active_module: SettingsModuleId::Builtin(module),
-            ..Default::default()
-        };
         let registry = SettingsRegistry::with_default_modules();
         let mut rt = AppRuntime::new(
             InvariantSettingsApp {
-                state,
                 view_state,
                 registry,
             },

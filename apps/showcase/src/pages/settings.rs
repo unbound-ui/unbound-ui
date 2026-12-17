@@ -1499,7 +1499,7 @@ mod tests {
             SettingsModuleId::Custom(SHOWCASE_CUSTOM_MODULE_ID.to_owned()),
         ] {
             let mut gallery = GalleryState::default();
-            gallery.settings_view_state.active_module = module;
+            gallery.settings_controller.parts_mut().1.active_module = module;
             let mut rt =
                 AppRuntime::new(ShowcaseSettingsApp { gallery }, Vec2::new(1280.0, 1400.0));
             let _ = rt.frame(0.0);

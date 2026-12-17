@@ -1,7 +1,7 @@
 //! 工作区与标签页内置模块（会话恢复、多标签关闭确认、标签尺寸、垂直标签页、预览与欢迎页）。
 
-use unbound_app::settings::SettingsIconSlot;
-use unbound_app::{ViewBuilder, mix_key};
+use unbound_app::mix_key;
+use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_settings_core::{PagePersistencePolicy, SettingsStore};
@@ -24,7 +24,7 @@ const PERSISTENCE_POLICIES: [(PagePersistencePolicy, &str); 3] = [
 ];
 
 pub(super) fn render_workspace_module(
-    col: &mut ViewBuilder<'_>,
+    page: &mut SettingsPage<'_, '_>,
     root_key: u64,
     store: &SettingsStore,
     view_state: &SettingsViewState,
@@ -35,7 +35,7 @@ pub(super) fn render_workspace_module(
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
     let ws = &store.builtin().workspace;
 
-    col.settings_card_group(mix_key(mod_key, 0x10), |group| {
+    page.card_group(mix_key(mod_key, 0x10), |group| {
         // 1. 启动时恢复上次会话
         let ws_restore = ws.clone();
         group.card_highlighted(
@@ -173,7 +173,7 @@ pub(super) fn render_workspace_module(
         );
     });
 
-    col.settings_card_group(mix_key(mod_key, 0x20), |group| {
+    page.card_group(mix_key(mod_key, 0x20), |group| {
         // 5. 垂直标签页开关、固定与宽度
         let ws_vtab = ws.clone();
         group.card_highlighted(
@@ -350,12 +350,12 @@ pub(super) fn render_workspace_module(
     });
 
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Workspace),
         store,
     );
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Workspace),
         store,
     );

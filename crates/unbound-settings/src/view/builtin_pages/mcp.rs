@@ -3,8 +3,8 @@
 //! 默认安全收口：远程暴露（`CrossDeviceHttp`）与底层 UI 操控（`ui_control_enabled`）默认关闭，
 //! 开启时必须经标准化不透明 `StandardAlertDialog` 二次确认。
 
-use unbound_app::settings::SettingsIconSlot;
-use unbound_app::{ViewBuilder, mix_key};
+use unbound_app::mix_key;
+use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_settings_core::{McpTransportMode, SettingsStore};
@@ -38,7 +38,7 @@ fn parse_csv_list(raw: &str) -> Vec<String> {
 }
 
 pub(super) fn render_mcp_module(
-    col: &mut ViewBuilder<'_>,
+    page: &mut SettingsPage<'_, '_>,
     root_key: u64,
     store: &SettingsStore,
     view_state: &SettingsViewState,
@@ -51,7 +51,7 @@ pub(super) fn render_mcp_module(
     let rt = &view_state.mcp_runtime;
 
     // 1. 总开关、Stdio IPC 与传输模式
-    col.settings_card_group(mix_key(mod_key, 0x10), |group| {
+    page.card_group(mix_key(mod_key, 0x10), |group| {
         let status_label = if rt.server_running {
             format!(
                 "Running · {} ({} active session(s))",
@@ -199,7 +199,7 @@ pub(super) fn render_mcp_module(
     });
 
     // 2. 回环 Token 强制鉴权与 Allowed Hosts / Origins 白名单
-    col.settings_card_group(mix_key(mod_key, 0x20), |group| {
+    page.card_group(mix_key(mod_key, 0x20), |group| {
         let base_token = mcp.clone();
         let token_preview = if rt.masked_token_preview.is_empty() {
             "Token will be generated on start".to_owned()
@@ -281,7 +281,7 @@ pub(super) fn render_mcp_module(
     });
 
     // 3. 分级能力权限（UI 操控开启经二次确认弹窗）
-    col.settings_card_group(mix_key(mod_key, 0x30), |group| {
+    page.card_group(mix_key(mod_key, 0x30), |group| {
         let base_ro = mcp.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x107),
@@ -377,12 +377,12 @@ pub(super) fn render_mcp_module(
     });
 
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Mcp),
         store,
     );
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Mcp),
         store,
     );

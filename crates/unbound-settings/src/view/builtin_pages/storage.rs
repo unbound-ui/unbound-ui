@@ -2,8 +2,8 @@
 //!
 //! 严格不含任何具体数据库引擎实现；数据根切换通过标准化 `StandardAlertDialog` 迁移冲突弹窗确认。
 
-use unbound_app::settings::SettingsIconSlot;
-use unbound_app::{ViewBuilder, mix_key};
+use unbound_app::mix_key;
+use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_settings_core::{DataRootMode, SettingsStore};
@@ -28,7 +28,7 @@ const DATA_ROOT_MODES: [(DataRootMode, &str); 3] = [
 ];
 
 pub(super) fn render_storage_module(
-    col: &mut ViewBuilder<'_>,
+    page: &mut SettingsPage<'_, '_>,
     root_key: u64,
     store: &SettingsStore,
     view_state: &SettingsViewState,
@@ -39,7 +39,7 @@ pub(super) fn render_storage_module(
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
     let st = &store.builtin().storage;
 
-    col.settings_card_group(mix_key(mod_key, 0x10), |group| {
+    page.card_group(mix_key(mod_key, 0x10), |group| {
         // 1. 通用缓存目录
         let base_cache = st.clone();
         let cache_dir_draft = if view_state.storage_cache_dir_input.trim().is_empty() {
@@ -133,7 +133,7 @@ pub(super) fn render_storage_module(
     });
 
     // 4. 数据根模式切换与迁移冲突决策弹窗骨架
-    col.settings_card_group(mix_key(mod_key, 0x20), |group| {
+    page.card_group(mix_key(mod_key, 0x20), |group| {
         let custom_root_draft = if view_state.storage_custom_root_input.trim().is_empty() {
             st.custom_data_root.clone()
         } else {
@@ -208,12 +208,12 @@ pub(super) fn render_storage_module(
     });
 
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Storage),
         store,
     );
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Storage),
         store,
     );

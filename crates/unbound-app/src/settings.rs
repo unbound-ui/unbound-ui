@@ -1218,9 +1218,9 @@ pub struct SettingsCardGroup<'a, 'b> {
 }
 
 impl<'a, 'b> SettingsCardGroup<'a, 'b> {
-    /// 包装当前处于卡片堆叠列内的 [`ViewBuilder`]。
+    /// crate 内部构造器：包装已锁定 `SETTINGS_CARD_STACK_GAP` 的 [`ViewBuilder`]。
     #[must_use]
-    pub fn new(view: &'b mut ViewBuilder<'a>) -> Self {
+    pub(crate) fn new(view: &'b mut ViewBuilder<'a>) -> Self {
         Self { view }
     }
 
@@ -2152,9 +2152,9 @@ pub struct SettingsSection<'a, 'b> {
 }
 
 impl<'a, 'b> SettingsSection<'a, 'b> {
-    /// 包装当前处于分节卡片组容器内的 [`ViewBuilder`]。
+    /// crate 内部构造器：包装已锁定分节间距的 [`ViewBuilder`]。
     #[must_use]
-    pub fn new(view: &'b mut ViewBuilder<'a>) -> Self {
+    pub(crate) fn new(view: &'b mut ViewBuilder<'a>) -> Self {
         Self {
             group: SettingsCardGroup::new(view),
         }
@@ -2393,9 +2393,9 @@ pub struct SettingsPage<'a, 'b> {
 }
 
 impl<'a, 'b> SettingsPage<'a, 'b> {
-    /// 包装当前处于设置页主列内的 [`ViewBuilder`]。
+    /// crate 内部构造器：包装已锁定 `SETTINGS_SECTION_GAP` 的 [`ViewBuilder`]。
     #[must_use]
-    pub fn new(view: &'b mut ViewBuilder<'a>) -> Self {
+    pub(crate) fn new(view: &'b mut ViewBuilder<'a>) -> Self {
         Self { view }
     }
 
@@ -2727,6 +2727,26 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         self.readable_column(
             key,
+            unbound_theme::typography::geometry::SETTINGS_SECTION_GAP,
+            |col| {
+                let mut page = SettingsPage::new(col);
+                build(&mut page);
+            },
+        )
+    }
+
+    /// 声明自定义最大宽度的 Win11 语义化设置页面容器（按 `max_width` 限宽 + 强制 `32px` 跨节间距）。
+    ///
+    /// 供需要覆盖默认 `1000px` 可读限宽的设置宿主与内部子页入口使用；内部强制锁定 `SETTINGS_SECTION_GAP`。
+    pub fn settings_page_with_width(
+        &mut self,
+        key: u64,
+        max_width: f32,
+        build: impl FnOnce(&mut SettingsPage<'_, '_>),
+    ) -> NodeId {
+        self.readable_column_with_max_width(
+            key,
+            max_width,
             unbound_theme::typography::geometry::SETTINGS_SECTION_GAP,
             |col| {
                 let mut page = SettingsPage::new(col);

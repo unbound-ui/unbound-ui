@@ -141,7 +141,7 @@ impl fmt::Display for LayoutViolation {
                 expected_min_px,
             } => write!(
                 f,
-                "SectionSpacingViolation(parent=0x{parent_key:x}, section=0x{section_key:x},                  actual_px={actual_px:.2}, expected_min_px={expected_min_px:.2}, reason={reason})"
+                "SectionSpacingViolation(parent=0x{parent_key:x}, section=0x{section_key:x}, actual_px={actual_px:.2}, expected_min_px={expected_min_px:.2}, reason={reason})"
             ),
             Self::NakedSectionHeaderSticking {
                 parent_key,
@@ -152,7 +152,7 @@ impl fmt::Display for LayoutViolation {
                 gap_below,
             } => write!(
                 f,
-                "NakedSectionHeaderSticking(parent=0x{parent_key:x}, header=0x{header_key:x},                  prev_card=0x{prev_card_key:x}, next_card=0x{next_card_key:x},                  gap_above={gap_above:.2}, gap_below={gap_below:.2})"
+                "NakedSectionHeaderSticking(parent=0x{parent_key:x}, header=0x{header_key:x}, prev_card=0x{prev_card_key:x}, next_card=0x{next_card_key:x}, gap_above={gap_above:.2}, gap_below={gap_below:.2})"
             ),
         }
     }

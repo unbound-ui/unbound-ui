@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use unbound_abi::{Align, Dim, Edges, Justify, RawNodeDesc};
-use unbound_app::settings::SettingsIconSlot;
+use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_app::{AppContext, ViewBuilder, mix_key};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
@@ -176,7 +176,7 @@ pub fn sync_declarative_inputs_to_store(
 /// - 当 `only_host_extensions == false`（自定义模块）时，渲染该模块下全部 `SettingsPage` 声明式设置项。
 #[expect(clippy::too_many_arguments)]
 pub fn render_declarative_module_definitions(
-    col: &mut ViewBuilder<'_>,
+    page: &mut SettingsPage<'_, '_>,
     root_key: u64,
     module_id: &str,
     subpage_id: Option<&str>,
@@ -211,7 +211,7 @@ pub fn render_declarative_module_definitions(
         return 0;
     }
 
-    render_declarative_definitions(col, root_key, &defs, config, store, view_state, hooks);
+    render_declarative_definitions(page, root_key, &defs, config, store, view_state, hooks);
     defs.len()
 }
 
@@ -221,7 +221,7 @@ pub fn render_declarative_module_definitions(
 /// - 含 `section_id` 的同组项自动收敛进单一外框 `settings_expander`（`68px` 头卡 + `1px` 硬边线 + `50px` 子行），
 ///   展开态由 [`SettingsViewState::is_section_expanded`] 驱动，支持搜索命中自动展开父折叠卡。
 pub fn render_declarative_definitions(
-    col: &mut ViewBuilder<'_>,
+    page: &mut SettingsPage<'_, '_>,
     root_key: u64,
     definitions: &[&SettingDefinition],
     config: &SettingsViewConfig<'_>,
@@ -246,7 +246,7 @@ pub fn render_declarative_definitions(
 
     if !ungrouped.is_empty() {
         let group_key = mix_key(root_key, 0xDEC1_0001);
-        col.settings_card_group(group_key, |group| {
+        page.card_group(group_key, |group| {
             for def in &ungrouped {
                 render_declarative_card_in_group(group, def, config, store, view_state, hooks);
             }
@@ -258,29 +258,31 @@ pub fn render_declarative_definitions(
         let expanded = view_state.is_section_expanded(section_id);
         let section_title = format_section_title(section_id);
         let subtitle = format!("{} setting(s)", items.len());
-        col.unscoped(|ui| {
-            ui.settings_expander(
-                exp_key,
-                Some(FluentIcon::Settings),
-                section_title,
-                subtitle,
-                expanded,
-                |card| {
-                    for def in items {
-                        let bcp47 = locale_to_bcp47(config.locale);
-                        let title = def.title.resolve_tag(bcp47).to_owned();
-                        let desc = def.description.resolve_tag(bcp47).to_owned();
-                        let highlighted =
-                            view_state.highlighted_item_id.as_deref() == Some(def.id.as_str());
-                        let row_key = declarative_item_card_key(&def.id);
-                        card.row_highlighted(row_key, title, desc, highlighted, |right, _| {
-                            render_declarative_control_with_indicators(
-                                right, def, config, store, hooks,
-                            );
-                        });
-                    }
-                },
-            );
+        page.custom_block(mix_key(exp_key, 0x0500), |col| {
+            col.unscoped(|ui| {
+                ui.settings_expander(
+                    exp_key,
+                    Some(FluentIcon::Settings),
+                    section_title,
+                    subtitle,
+                    expanded,
+                    |card| {
+                        for def in items {
+                            let bcp47 = locale_to_bcp47(config.locale);
+                            let title = def.title.resolve_tag(bcp47).to_owned();
+                            let desc = def.description.resolve_tag(bcp47).to_owned();
+                            let highlighted =
+                                view_state.highlighted_item_id.as_deref() == Some(def.id.as_str());
+                            let row_key = declarative_item_card_key(&def.id);
+                            card.row_highlighted(row_key, title, desc, highlighted, |right, _| {
+                                render_declarative_control_with_indicators(
+                                    right, def, config, store, hooks,
+                                );
+                            });
+                        }
+                    },
+                );
+            });
         });
     }
 }

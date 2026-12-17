@@ -3,13 +3,11 @@
 //! 支持作用域筛选、冲突筛选、关键词与拼音搜索、预设方案、单动作多键位录制、
 //! 冲突覆盖与恢复默认二次确认、JSON 导入与 Markdown 速查表导出。
 
-use unbound_abi::{Align, Dim, RawNodeDesc};
-use unbound_app::settings::SettingsIconSlot;
+use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_app::{ViewBuilder, mix_key};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_settings_core::{PinyinMatcher, SettingsStore};
-use unbound_theme::typography;
 use unbound_widgets::{
     BadgeDesc, ButtonDesc, ButtonSize, ButtonVariant, SelectDesc, SwitchDesc, TextInputDesc,
 };
@@ -72,13 +70,25 @@ pub fn render_shortcuts_manager_content(
     view_state: &SettingsViewState,
     strings: &SettingsStrings,
 ) {
+    col.settings_page(mix_key(root_key, 0x5c07_0001), |page| {
+        render_shortcuts_manager_in_page(page, root_key, store, view_state, strings);
+    });
+}
+
+fn render_shortcuts_manager_in_page(
+    page: &mut SettingsPage<'_, '_>,
+    root_key: u64,
+    store: &SettingsStore,
+    view_state: &SettingsViewState,
+    strings: &SettingsStrings,
+) {
     let mod_key = mix_key(root_key, 0x5c07_0000);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
     let rt = &view_state.shortcuts_runtime;
     let cfg = &store.builtin().shortcuts;
 
     // 1. 预设方案、筛选栏与导入导出工具卡
-    col.settings_card_group(mix_key(mod_key, 0x10), |group| {
+    page.card_group(mix_key(mod_key, 0x10), |group| {
         let presets = if rt.presets.is_empty() {
             vec!["default".to_owned(), "compact".to_owned()]
         } else {
@@ -223,38 +233,28 @@ pub fn render_shortcuts_manager_content(
         })
         .collect();
 
-    let mut hdr_desc = RawNodeDesc::container()
-        .row()
-        .width(Dim::percent(100.0))
-        .gap(8.0)
-        .align(Align::Center);
-    hdr_desc.flex_shrink = 0.0;
-    col.container(mix_key(mod_key, 0x30), hdr_desc, |hdr| {
-        hdr.text_primary(
-            mix_key(mod_key, 0x31),
-            "Command bindings",
-            typography::font_size::BODY_STRONG,
-            typography::weight::SEMIBOLD,
-        );
-        hdr.badge(
-            mix_key(mod_key, 0x32),
-            BadgeDesc::new(Rect::ZERO, filtered.len().to_string()),
-        );
-    });
-
-    if filtered.is_empty() {
-        col.settings_card(mix_key(mod_key, 0x40), |card| {
-            card.row_with_icon_highlighted(
-                mix_key(mod_key, 0x41),
-                FluentIcon::Keyboard,
-                "No matching shortcuts",
-                "Adjust the scope filter or keyword query to view available command bindings.",
-                hl("shortcuts.bindings"),
-                |_, _| {},
+    page.section_with_header(
+        mix_key(mod_key, 0x30),
+        "Command bindings",
+        |hdr| {
+            hdr.badge(
+                mix_key(mod_key, 0x32),
+                BadgeDesc::new(Rect::ZERO, filtered.len().to_string()),
             );
-        });
-    } else {
-        col.settings_card_group(mix_key(mod_key, 0x50), |group| {
+        },
+        |group| {
+            if filtered.is_empty() {
+                group.card_surface(mix_key(mod_key, 0x40), |card| {
+                    card.row_with_icon_highlighted(
+                        mix_key(mod_key, 0x41),
+                        FluentIcon::Keyboard,
+                        "No matching shortcuts",
+                        "Adjust the scope filter or keyword query to view available command bindings.",
+                        hl("shortcuts.bindings"),
+                        |_, _| {},
+                    );
+                });
+            } else {
             for (idx, entry) in filtered.iter().enumerate() {
                 let row_key = mix_key(mod_key, 0x500 + idx as u64);
                 let is_recording =
@@ -305,27 +305,28 @@ pub fn render_shortcuts_manager_content(
                     },
                 );
             }
-        });
-    }
+            }
+        },
+    );
 }
 
 pub(super) fn render_shortcuts_module(
-    col: &mut ViewBuilder<'_>,
+    page: &mut SettingsPage<'_, '_>,
     root_key: u64,
     store: &SettingsStore,
     view_state: &SettingsViewState,
     strings: &SettingsStrings,
     hooks: &mut dyn SettingsRenderHooks,
 ) {
-    render_shortcuts_manager_content(col, root_key, store, view_state, strings);
+    render_shortcuts_manager_in_page(page, root_key, store, view_state, strings);
 
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Shortcuts),
         store,
     );
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Shortcuts),
         store,
     );

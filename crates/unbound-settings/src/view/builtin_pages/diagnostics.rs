@@ -1,7 +1,7 @@
 //! 诊断与性能条件内置模块（日志级别、日志落盘、日志目录、DevTools、遥测、脱敏诊断包与性能门禁）。
 
-use unbound_app::settings::SettingsIconSlot;
-use unbound_app::{ViewBuilder, mix_key};
+use unbound_app::mix_key;
+use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_settings_core::{LogLevel, PerformanceTargetTier, SettingsStore};
@@ -28,7 +28,7 @@ const PERF_TIERS: [(PerformanceTargetTier, &str); 3] = [
 ];
 
 pub(super) fn render_diagnostics_module(
-    col: &mut ViewBuilder<'_>,
+    page: &mut SettingsPage<'_, '_>,
     root_key: u64,
     store: &SettingsStore,
     view_state: &SettingsViewState,
@@ -41,7 +41,7 @@ pub(super) fn render_diagnostics_module(
     let rt = &view_state.diagnostics_runtime;
 
     // 1. 性能门禁健康胶囊与目标档位
-    col.settings_card_group(mix_key(mod_key, 0x10), |group| {
+    page.card_group(mix_key(mod_key, 0x10), |group| {
         let perf_summary = format!(
             "Status: {} · P95 {:.1} ms · {} MiB",
             rt.performance_health.label(),
@@ -85,7 +85,7 @@ pub(super) fn render_diagnostics_module(
     });
 
     // 2. 运行日志级别、日志落盘与打开日志目录
-    col.settings_card_group(mix_key(mod_key, 0x20), |group| {
+    page.card_group(mix_key(mod_key, 0x20), |group| {
         let base_level = diag.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x102),
@@ -150,7 +150,7 @@ pub(super) fn render_diagnostics_module(
     });
 
     // 3. DevTools 控制台、匿名遥测与离线脱敏诊断包导出
-    col.settings_card_group(mix_key(mod_key, 0x30), |group| {
+    page.card_group(mix_key(mod_key, 0x30), |group| {
         let base_devtools = diag.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x104),
@@ -232,12 +232,12 @@ pub(super) fn render_diagnostics_module(
     });
 
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Diagnostics),
         store,
     );
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Diagnostics),
         store,
     );

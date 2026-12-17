@@ -1,12 +1,11 @@
 //! 提示与行为内置模块（已记忆弹窗决策、主窗口关闭行为、加载延迟防闪烁与 DevTools 策略）。
 
-use unbound_abi::{Align, Dim, RawNodeDesc};
 use unbound_app::DevToolsPolicy;
+use unbound_app::mix_key;
 use unbound_app::prompt_decisions::{
     PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
 };
-use unbound_app::settings::SettingsIconSlot;
-use unbound_app::{ViewBuilder, mix_key};
+use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_settings_core::SettingsStore;
@@ -24,7 +23,7 @@ use super::super::{SettingsExtensionSlot, SettingsRenderHooks, SettingsViewConfi
 
 #[expect(clippy::too_many_arguments)]
 pub(super) fn render_prompts_and_behavior_module(
-    col: &mut ViewBuilder<'_>,
+    page: &mut SettingsPage<'_, '_>,
     root_key: u64,
     config: &SettingsViewConfig<'_>,
     store: &SettingsStore,
@@ -41,60 +40,46 @@ pub(super) fn render_prompts_and_behavior_module(
     let generic_count = generic_entries.len();
 
     // ── 分节 1：已记忆弹窗决策（所见即所清，绝不包含 DedicatedControl 项）──
-    col.col_stretch(
+    page.section_with_header(
         mix_key(mod_key, 0x10),
-        typography::geometry::SETTINGS_SECTION_HEADER_GAP,
-        |sec| {
-            // 分节标题行：标题 + 通用列表计数徽标 + 「清空全部决策」按钮。
-            let mut hdr_desc = RawNodeDesc::container()
-                .row()
-                .width(Dim::percent(100.0))
-                .gap(8.0)
-                .align(Align::Center);
-            hdr_desc.flex_shrink = 0.0;
-            sec.container(mix_key(mod_key, 0x11), hdr_desc, |hdr| {
-                hdr.text_primary(
-                    mix_key(mod_key, 0x12),
-                    strings.prompts_section_remembered_title,
-                    typography::font_size::BODY_STRONG,
-                    typography::weight::SEMIBOLD,
-                );
-                hdr.badge(
-                    mix_key(mod_key, 0x13),
-                    BadgeDesc::new(Rect::ZERO, generic_count.to_string()),
-                );
-                hdr.spacer(mix_key(mod_key, 0x14));
-                let clear_btn = ButtonDesc::label(strings.prompts_btn_clear_all)
-                    .variant(ButtonVariant::Subtle)
-                    .size(ButtonSize::Sm)
-                    .shell_icon(FluentIcon::Trash);
-                if generic_entries.is_empty() {
-                    hdr.unscoped(|ui| {
-                        ui.add(
-                            SETTINGS_PROMPT_CLEAR_ALL_KEY,
-                            DisabledAwareWidget {
-                                inner: clear_btn,
-                                disabled: true,
-                            },
-                        );
-                    });
-                } else {
-                    let prompt_ids: Vec<String> = generic_entries
-                        .iter()
-                        .map(|rec| rec.prompt_id.clone())
-                        .collect();
-                    hdr.unscoped(|ui| {
-                        ui.button_action(
-                            SETTINGS_PROMPT_CLEAR_ALL_KEY,
-                            clear_btn,
-                            SettingsEvent::PromptDecisionsCleared { prompt_ids },
-                        );
-                    });
-                }
-            });
-
+        strings.prompts_section_remembered_title,
+        |hdr| {
+            hdr.badge(
+                mix_key(mod_key, 0x13),
+                BadgeDesc::new(Rect::ZERO, generic_count.to_string()),
+            );
+            hdr.spacer(mix_key(mod_key, 0x14));
+            let clear_btn = ButtonDesc::label(strings.prompts_btn_clear_all)
+                .variant(ButtonVariant::Subtle)
+                .size(ButtonSize::Sm)
+                .shell_icon(FluentIcon::Trash);
             if generic_entries.is_empty() {
-                sec.settings_card(mix_key(mod_key, 0x15), |card| {
+                hdr.unscoped(|ui| {
+                    ui.add(
+                        SETTINGS_PROMPT_CLEAR_ALL_KEY,
+                        DisabledAwareWidget {
+                            inner: clear_btn,
+                            disabled: true,
+                        },
+                    );
+                });
+            } else {
+                let prompt_ids: Vec<String> = generic_entries
+                    .iter()
+                    .map(|rec| rec.prompt_id.clone())
+                    .collect();
+                hdr.unscoped(|ui| {
+                    ui.button_action(
+                        SETTINGS_PROMPT_CLEAR_ALL_KEY,
+                        clear_btn,
+                        SettingsEvent::PromptDecisionsCleared { prompt_ids },
+                    );
+                });
+            }
+        },
+        |group| {
+            if generic_entries.is_empty() {
+                group.card_surface(mix_key(mod_key, 0x15), |card| {
                     card.row_with_icon_highlighted(
                         mix_key(mod_key, 0x16),
                         FluentIcon::Info,
@@ -105,112 +90,104 @@ pub(super) fn render_prompts_and_behavior_module(
                     );
                 });
             } else {
-                sec.settings_card_group(mix_key(mod_key, 0x17), |group| {
-                    for (row_idx, rec) in generic_entries.iter().enumerate() {
-                        let row_key = mix_key(mod_key, 0x100 + (row_idx as u64));
-                        let row_item_id =
-                            format!("prompts_and_behavior.decision.{}", rec.prompt_id);
-                        let is_hl =
-                            hl("prompts_and_behavior.remembered_decisions") || hl(&row_item_id);
+                for (row_idx, rec) in generic_entries.iter().enumerate() {
+                    let row_key = mix_key(mod_key, 0x100 + (row_idx as u64));
+                    let row_item_id = format!("prompts_and_behavior.decision.{}", rec.prompt_id);
+                    let is_hl = hl("prompts_and_behavior.remembered_decisions") || hl(&row_item_id);
 
-                        if let Some(desc) = prompt_reg.get(&rec.prompt_id) {
-                            if !desc.actions.is_empty() {
-                                let title = desc.title_for(config.locale).to_owned();
-                                let raw_desc = desc.description_for(config.locale);
-                                let subtitle = if rec.scope.is_session_only() {
-                                    if raw_desc.is_empty() {
-                                        strings.prompts_badge_session_only.to_owned()
-                                    } else {
-                                        format!(
-                                            "{raw_desc} · {}",
-                                            strings.prompts_badge_session_only
-                                        )
-                                    }
+                    if let Some(desc) = prompt_reg.get(&rec.prompt_id) {
+                        if !desc.actions.is_empty() {
+                            let title = desc.title_for(config.locale).to_owned();
+                            let raw_desc = desc.description_for(config.locale);
+                            let subtitle = if rec.scope.is_session_only() {
+                                if raw_desc.is_empty() {
+                                    strings.prompts_badge_session_only.to_owned()
                                 } else {
-                                    raw_desc.to_owned()
-                                };
-                                let mut options: Vec<String> = desc
-                                    .actions
-                                    .iter()
-                                    .map(|opt| opt.label_for(config.locale).to_owned())
-                                    .collect();
-                                options.push(strings.prompts_action_ask_every_time.to_owned());
+                                    format!("{raw_desc} · {}", strings.prompts_badge_session_only)
+                                }
+                            } else {
+                                raw_desc.to_owned()
+                            };
+                            let mut options: Vec<String> = desc
+                                .actions
+                                .iter()
+                                .map(|opt| opt.label_for(config.locale).to_owned())
+                                .collect();
+                            options.push(strings.prompts_action_ask_every_time.to_owned());
 
-                                let action_ids: Vec<String> = desc
-                                    .actions
-                                    .iter()
-                                    .map(|opt| opt.action_id.clone())
-                                    .collect();
-                                let selected =
-                                    action_ids.iter().position(|id| id == &rec.action_id);
-                                let prompt_id = rec.prompt_id.clone();
-                                let scope = desc.scope;
-                                let select_key = settings_prompt_decision_select_key(row_idx);
+                            let action_ids: Vec<String> = desc
+                                .actions
+                                .iter()
+                                .map(|opt| opt.action_id.clone())
+                                .collect();
+                            let selected = action_ids.iter().position(|id| id == &rec.action_id);
+                            let prompt_id = rec.prompt_id.clone();
+                            let scope = desc.scope;
+                            let select_key = settings_prompt_decision_select_key(row_idx);
 
-                                group.card_highlighted(
-                                    row_key,
-                                    SettingsIconSlot::fluent(FluentIcon::Info),
-                                    title,
-                                    subtitle,
-                                    is_hl,
-                                    |right, _| {
-                                        let mut select_desc = SelectDesc::new(Rect::ZERO, options);
-                                        select_desc.initial_selection = selected;
-                                        right.unscoped(|ui| {
-                                            ui.select_action(select_key, select_desc, move |idx| {
-                                                if let Some(action_id) = action_ids.get(idx) {
-                                                    SettingsEvent::PromptDecisionChanged {
-                                                        prompt_id: prompt_id.clone(),
-                                                        action_id: action_id.clone(),
-                                                        scope,
-                                                    }
-                                                } else {
-                                                    SettingsEvent::PromptDecisionForgotten(
-                                                        prompt_id.clone(),
-                                                    )
+                            group.card_highlighted(
+                                row_key,
+                                SettingsIconSlot::fluent(FluentIcon::Info),
+                                title,
+                                subtitle,
+                                is_hl,
+                                |right, _| {
+                                    let mut select_desc = SelectDesc::new(Rect::ZERO, options);
+                                    select_desc.initial_selection = selected;
+                                    right.unscoped(|ui| {
+                                        ui.select_action(select_key, select_desc, move |idx| {
+                                            if let Some(action_id) = action_ids.get(idx) {
+                                                SettingsEvent::PromptDecisionChanged {
+                                                    prompt_id: prompt_id.clone(),
+                                                    action_id: action_id.clone(),
+                                                    scope,
                                                 }
-                                            });
+                                            } else {
+                                                SettingsEvent::PromptDecisionForgotten(
+                                                    prompt_id.clone(),
+                                                )
+                                            }
                                         });
-                                    },
-                                );
-                                continue;
-                            }
+                                    });
+                                },
+                            );
+                            continue;
                         }
-
-                        // 未注册残留旧键（或无合法动作列表）：回退只读文案 + 「清除」按钮（副标题已含 action_id，不再重复挂 Neutral 胶囊）。
-                        let orphan_title = rec.prompt_id.clone();
-                        let orphan_subtitle =
-                            format!("{} · {}", strings.prompts_badge_unregistered, rec.action_id);
-                        let orphan_prompt_id = rec.prompt_id.clone();
-                        let clear_key = settings_prompt_decision_clear_key(row_idx);
-
-                        group.card_highlighted(
-                            row_key,
-                            SettingsIconSlot::fluent(FluentIcon::Warning),
-                            orphan_title,
-                            orphan_subtitle,
-                            is_hl,
-                            |right, _| {
-                                right.unscoped(|ui| {
-                                    ui.button_action(
-                                        clear_key,
-                                        ButtonDesc::label(strings.prompts_btn_clear_one)
-                                            .variant(ButtonVariant::Secondary)
-                                            .size(ButtonSize::Sm)
-                                            .shell_icon(FluentIcon::Trash),
-                                        SettingsEvent::PromptDecisionForgotten(orphan_prompt_id),
-                                    );
-                                });
-                            },
-                        );
                     }
-                });
+
+                    // 未注册残留旧键（或无合法动作列表）：回退只读文案 + 「清除」按钮（副标题已含 action_id，不再重复挂 Neutral 胶囊）。
+                    let orphan_title = rec.prompt_id.clone();
+                    let orphan_subtitle =
+                        format!("{} · {}", strings.prompts_badge_unregistered, rec.action_id);
+                    let orphan_prompt_id = rec.prompt_id.clone();
+                    let clear_key = settings_prompt_decision_clear_key(row_idx);
+
+                    group.card_highlighted(
+                        row_key,
+                        SettingsIconSlot::fluent(FluentIcon::Warning),
+                        orphan_title,
+                        orphan_subtitle,
+                        is_hl,
+                        |right, _| {
+                            right.unscoped(|ui| {
+                                ui.button_action(
+                                    clear_key,
+                                    ButtonDesc::label(strings.prompts_btn_clear_one)
+                                        .variant(ButtonVariant::Secondary)
+                                        .size(ButtonSize::Sm)
+                                        .shell_icon(FluentIcon::Trash),
+                                    SettingsEvent::PromptDecisionForgotten(orphan_prompt_id),
+                                );
+                            });
+                        },
+                    );
+                }
             }
         },
     );
 
     // ── 分节 2：窗口与调试行为（全部使用 Select 下拉控件）──
-    col.settings_section(
+    page.section(
         mix_key(mod_key, 0x20),
         strings.prompts_section_behavior_title,
         |section| {
@@ -333,12 +310,12 @@ pub(super) fn render_prompts_and_behavior_module(
 
     // 3. 宿主扩展插槽（额外行为行与底部扩展区块）。
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::PromptsAndBehavior),
         store,
     );
     hooks.render_slot(
-        col,
+        page,
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::PromptsAndBehavior),
         store,
     );
