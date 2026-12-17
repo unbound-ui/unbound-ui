@@ -19,11 +19,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use unbound_anim::{
-    CooldownToken, DurationToken, EasingToken, EnterDelayToken, IconMotionSlot, IconMotionSpec,
-    IconMotionTier, InterruptPolicy, MorphTrigger, MotionCategory, OneShotPlayback, OneShotTrigger,
-    SemanticIconMotion,
-};
+use unbound_anim::{IconMotionSlot, IconMotionTier, SemanticIconMotion};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
 use crate::primitive::{glyphs as emit_glyphs, instance, surface};
@@ -1346,56 +1342,42 @@ pub fn emit_column_header_bar_chrome(
             let col_sort_dir = desc
                 .sort
                 .and_then(|(sort_idx, dir)| (sort_idx == cell.index).then_some(dir));
-            let (sort_icon, arrow_color, arrow_opacity, sort_spec, sort_target) = match col_sort_dir
-            {
-                Some(dir) => (
-                    match dir {
-                        SortDir::Ascending => FluentIcon::SortAsc,
-                        SortDir::Descending => FluentIcon::SortDesc,
-                    },
-                    if control.disabled {
-                        Token::TEXT_DISABLED
-                    } else {
-                        Token::TEXT_PRIMARY
-                    },
-                    1.0,
-                    IconMotionSpec::StateMorph {
-                        category: MotionCategory::Movement,
-                        trigger: MorphTrigger::StateChange,
-                        enter_duration: DurationToken::Medium,
-                        exit_duration: DurationToken::Medium,
-                        easing: EasingToken::FastOutSlowIn,
-                        interrupt: InterruptPolicy::ReverseSmooth,
-                    },
-                    Some(match dir {
-                        SortDir::Ascending => 0.0,
-                        SortDir::Descending => 1.0,
-                    }),
-                ),
-                None => {
-                    let hover_visible = !control.disabled && (cell_hovered || cell_pressed);
-                    (
-                        FluentIcon::Sort,
+            let (sort_icon, arrow_color, arrow_opacity, sort_spec, sort_spring, sort_target) =
+                match col_sort_dir {
+                    Some(dir) => (
+                        match dir {
+                            SortDir::Ascending => FluentIcon::SortAsc,
+                            SortDir::Descending => FluentIcon::SortDesc,
+                        },
                         if control.disabled {
                             Token::TEXT_DISABLED
                         } else {
-                            Token::TEXT_SECONDARY
+                            Token::TEXT_PRIMARY
                         },
-                        if hover_visible { 1.0 } else { 0.0 },
-                        IconMotionSpec::OneShot {
-                            category: MotionCategory::Decorative,
-                            trigger: OneShotTrigger::HoverEnter,
-                            playback: OneShotPlayback::PingPong,
-                            duration: DurationToken::Short,
-                            easing: EasingToken::FastOutSlowIn,
-                            enter_delay: EnterDelayToken::Micro,
-                            cooldown: CooldownToken::Standard,
-                            interrupt: InterruptPolicy::FinishCurrent,
-                        },
-                        None,
-                    )
-                }
-            };
+                        1.0,
+                        SemanticIconMotion::SortArrows.default_spec(),
+                        Some(SemanticIconMotion::SortArrows.spring_profile()),
+                        Some(match dir {
+                            SortDir::Ascending => 0.0,
+                            SortDir::Descending => 1.0,
+                        }),
+                    ),
+                    None => {
+                        let hover_visible = !control.disabled && (cell_hovered || cell_pressed);
+                        (
+                            FluentIcon::Sort,
+                            if control.disabled {
+                                Token::TEXT_DISABLED
+                            } else {
+                                Token::TEXT_SECONDARY
+                            },
+                            if hover_visible { 1.0 } else { 0.0 },
+                            SemanticIconMotion::SemanticRig.default_spec(),
+                            None,
+                            None,
+                        )
+                    }
+                };
             let sort_slot = if control.disabled {
                 IconMotionSlot::new(IconMotionTier::M0)
             } else {
@@ -1403,6 +1385,9 @@ pub fn emit_column_header_bar_chrome(
             };
             let mut sort_binding = IconMotionBinding::new(cell.index as u16, sort_slot, sort_spec)
                 .with_trigger_node(col_key);
+            if let Some(profile) = sort_spring {
+                sort_binding = sort_binding.with_spring_profile(profile);
+            }
             if let Some(target) = sort_target {
                 sort_binding = sort_binding.with_state_target(target);
             }
@@ -2258,13 +2243,14 @@ mod tests {
             assert_eq!(binding.state_target, None);
             assert!(matches!(
                 binding.spec,
-                IconMotionSpec::OneShot {
-                    category: MotionCategory::Decorative,
-                    trigger: OneShotTrigger::HoverEnter,
-                    playback: OneShotPlayback::PingPong,
-                    duration: DurationToken::Short,
-                    enter_delay: EnterDelayToken::Micro,
-                    cooldown: CooldownToken::Standard,
+                unbound_anim::IconMotionSpec::OneShot {
+                    category: unbound_anim::MotionCategory::Decorative,
+                    trigger: unbound_anim::OneShotTrigger::HoverEnter,
+                    playback: unbound_anim::OneShotPlayback::PlayOnce,
+                    duration: unbound_anim::DurationToken::Moderate,
+                    easing: unbound_anim::EasingToken::Linear,
+                    enter_delay: unbound_anim::EnterDelayToken::Micro,
+                    cooldown: unbound_anim::CooldownToken::Standard,
                     ..
                 }
             ));
@@ -2297,7 +2283,7 @@ mod tests {
         let filter_binding = filter_icon.motion_slot.expect("filter M1 binding");
         assert_eq!(filter_binding.max_tier(), IconMotionTier::M1);
 
-        // 3. 已排序列：常驻高亮 TEXT_PRIMARY，升序 SortAsc 与降序 SortDesc 稳态明确区分，点击切换走 Movement StateMorph (Medium 180ms)
+        // 3. 已排序列：常驻高亮 TEXT_PRIMARY，升序 SortAsc 与降序 SortDesc 稳态明确区分，点击切换走 Movement StateMorph (SortArrows + SpatialExpressive)
         let out_asc =
             emit_column_header_bar(node, &asc_desc, &idle_state, ControlState::default(), &[]);
         let out_desc =
@@ -2319,13 +2305,17 @@ mod tests {
         let desc_binding = out_desc.icons[0].motion_slot.expect("desc binding");
         assert_eq!(asc_binding.state_target, Some(0.0));
         assert_eq!(desc_binding.state_target, Some(1.0));
+        assert_eq!(
+            asc_binding.spring_profile,
+            Some(unbound_anim::IconSpringProfile::SpatialExpressive)
+        );
         assert!(matches!(
             asc_binding.spec,
-            IconMotionSpec::StateMorph {
-                category: MotionCategory::Movement,
-                trigger: MorphTrigger::StateChange,
-                enter_duration: DurationToken::Medium,
-                exit_duration: DurationToken::Medium,
+            unbound_anim::IconMotionSpec::StateMorph {
+                category: unbound_anim::MotionCategory::Movement,
+                trigger: unbound_anim::MorphTrigger::StateChange,
+                enter_duration: unbound_anim::DurationToken::Moderate,
+                exit_duration: unbound_anim::DurationToken::Gentle,
                 ..
             }
         ));

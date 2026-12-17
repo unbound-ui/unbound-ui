@@ -1255,7 +1255,7 @@ fn widget_icon_at(
         icon,
         0,
         None,
-        EnterDelayToken::None,
+        EnterDelayToken::Micro,
         disabled,
         selected,
         icon_motion,

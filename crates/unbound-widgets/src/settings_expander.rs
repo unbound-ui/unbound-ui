@@ -716,6 +716,7 @@ pub fn shape_and_emit_settings_expander(
         chevron_slot,
         SemanticIconMotion::ExpandRotate.default_spec(),
     )
+    .with_spring_profile(SemanticIconMotion::ExpandRotate.spring_profile())
     .with_state_target(if desc.expanded { 1.0 } else { 0.0 });
     icons.push(
         IconDrawCommand::centered(
@@ -1519,6 +1520,10 @@ mod tests {
         let b_collapsed = collapsed.icons[1].motion_slot.expect("chevron binding");
         let b_expanded = expanded.icons[1].motion_slot.expect("chevron binding");
         assert_eq!(b_collapsed.max_tier(), IconMotionTier::M2);
+        assert_eq!(
+            b_collapsed.spring_profile,
+            Some(unbound_anim::IconSpringProfile::SpatialStandard)
+        );
         assert_eq!(b_collapsed.state_target, Some(0.0));
         assert_eq!(b_expanded.state_target, Some(1.0));
         assert!(matches!(

@@ -17,7 +17,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_anim::{
     IconHoverBudgetManager, IconMotionEvent, IconMotionOverride, IconMotionSample,
     IconMotionSlotKey, IconMotionSpec, IconMotionTier, MotionCategory, MotionPolicy,
-    OneShotPlayback, OneShotTrigger, RotationExemption,
+    OneShotPlayback, OneShotTrigger, RotationExemption, asymmetric_one_shot_envelope,
 };
 use unbound_gpu::data::{GpuTransform, TRANSFORM_ANIMATED_BIT, TRANSFORM_INDEX_MASK};
 use unbound_icons::{
@@ -382,16 +382,23 @@ impl IconMotionController {
                 continue;
             };
 
-            let eff_spec = match binding.override_mode {
+            let raw_spec = match binding.override_mode {
                 IconMotionOverride::Disabled => None,
-                IconMotionOverride::Default => binding.slot.clamp_spec(binding.spec),
-                IconMotionOverride::Profile(profile) => {
-                    binding.slot.clamp_spec(profile.default_spec())
+                IconMotionOverride::Default => {
+                    let mut spec = binding.spec;
+                    // 自定义刚体图标若声明 `preferred_duration()`，运行期接入并经槽位 `clamp_spec` 按 `max_tier` 硬钳制。
+                    if let (IconSource::Rig(rig), IconMotionSpec::OneShot { duration, .. }) =
+                        (&cmd.source, &mut spec)
+                        && let Some(pref) = rig.preferred_duration()
+                    {
+                        *duration = pref;
+                    }
+                    Some(spec)
                 }
-                IconMotionOverride::Preset(preset) => {
-                    binding.slot.clamp_spec(preset.default_spec())
-                }
+                IconMotionOverride::Profile(profile) => Some(profile.default_spec()),
+                IconMotionOverride::Preset(preset) => Some(preset.default_spec()),
             };
+            let eff_spec = raw_spec.and_then(|spec| binding.slot.clamp_spec(spec));
             let Some(eff_spec) = eff_spec else {
                 // M0 静默槽位或显式 Disabled：强制归零，绝不压入 GpuTransform。
                 cmd.transform_idx = 0;
@@ -407,6 +414,17 @@ impl IconMotionController {
             let is_new = !self.slot_meta.contains_key(&key);
 
             self.budget.ensure_slot(key, eff_spec);
+            if matches!(eff_spec, IconMotionSpec::StateMorph { .. }) {
+                let spring_profile = binding
+                    .spring_profile
+                    .or_else(|| match binding.override_mode {
+                        IconMotionOverride::Preset(preset) => Some(preset.spring_profile()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| eff_spec.default_spring_profile(binding.slot.max_tier()));
+                self.budget
+                    .set_slot_spring_profile(key, spring_profile, binding.slot.max_tier());
+            }
             self.upsert_slot_meta(key, trigger_node, eff_spec);
 
             // 首帧注册 `StateMorph` 且带有非零初始目标时，直接瞬切至稳态目标避免首帧误播动画。
@@ -444,6 +462,17 @@ impl IconMotionController {
                 let sec_category = sec_spec.category();
                 let sec_is_new = !self.slot_meta.contains_key(&sec_key);
                 self.budget.ensure_slot(sec_key, sec_spec);
+                if matches!(sec_spec, IconMotionSpec::StateMorph { .. }) {
+                    let sec_spring_profile =
+                        binding.secondary_spring_profile.unwrap_or_else(|| {
+                            sec_spec.default_spring_profile(binding.slot.max_tier())
+                        });
+                    self.budget.set_slot_spring_profile(
+                        sec_key,
+                        sec_spring_profile,
+                        binding.slot.max_tier(),
+                    );
+                }
                 self.upsert_slot_meta(sec_key, trigger_node, sec_spec);
 
                 if sec_is_new
@@ -638,13 +667,13 @@ impl IconMotionController {
             if !any_animating && !has_static_morph {
                 cmd.transform_idx = 0;
                 if let IconSource::Animated(ref mut anim) = cmd.source {
-                    anim.progress = outcome.progress;
+                    anim.progress = sanitize_unit_progress(outcome.progress);
                     if let Some((sec_spec, sec_out)) = sec_outcome {
                         if let AnimatedIconPreset::EyeBlink {
                             ref mut slash_progress,
                         } = anim.preset
                         {
-                            *slash_progress = sec_out.progress;
+                            *slash_progress = sanitize_unit_progress(sec_out.progress);
                         }
                         anim.reduced_motion = disabled
                             || effective_policy.should_snap_for(sec_spec.category(), false);
@@ -666,13 +695,13 @@ impl IconMotionController {
             if active_profile.is_none() {
                 // Tier C（原生 `IconSource::Animated`）：就地写 progress 与 reduced_motion，不新增 GpuTransform。
                 if let IconSource::Animated(ref mut anim) = cmd.source {
-                    anim.progress = outcome.progress;
+                    anim.progress = sanitize_unit_progress(outcome.progress);
                     if let Some((sec_spec, sec_out)) = sec_outcome {
                         if let AnimatedIconPreset::EyeBlink {
                             ref mut slash_progress,
                         } = anim.preset
                         {
-                            *slash_progress = sec_out.progress;
+                            *slash_progress = sanitize_unit_progress(sec_out.progress);
                         }
                         anim.reduced_motion = disabled
                             || effective_policy.should_snap_for(sec_spec.category(), false);
@@ -964,6 +993,8 @@ fn evaluate_clamped_layered_rig(
         let layer_exemption =
             resolve_layer_rotation_exemption(spec, spec_layer.motion.waveform, base_exemption);
         layer.transform = clamp_layer_transform(layer.transform, side, max_tier, layer_exemption);
+        // 透明度严格钳制在 [0.0, 1.0]，杜绝欠阻尼过冲污染 Alpha 通道。
+        layer.opacity = sanitize_unit_opacity(layer.opacity);
     }
     layered
 }
@@ -984,6 +1015,8 @@ fn evaluate_clamped_custom_rig(
         let layer_exemption =
             resolve_layer_rotation_exemption(spec, spec_layer.motion.waveform, base_exemption);
         layer.transform = clamp_layer_transform(layer.transform, side, max_tier, layer_exemption);
+        // 透明度严格钳制在 [0.0, 1.0]，杜绝欠阻尼过冲污染 Alpha 通道。
+        layer.opacity = sanitize_unit_opacity(layer.opacity);
     }
     layered
 }
@@ -1029,40 +1062,74 @@ fn apply_duotone_rig_colors(
     }
 }
 
+/// 将任意进度值安全钳制至 `[0.0, 1.0]`（非有限值归零，供非过冲通道使用）。
+#[inline]
+fn sanitize_unit_progress(progress: f32) -> f32 {
+    if progress.is_finite() {
+        progress.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// 将图层不透明度倍率安全钳制至 `[0.0, 1.0]`（非有限值回退 `1.0`）。
+#[inline]
+fn sanitize_unit_opacity(opacity: f32) -> f32 {
+    if opacity.is_finite() {
+        opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
 /// 为 Tier A 整体仿射微动效按三族规范与档位求值未钳制几何采样（随后统一过 `max_tier.clamp_sample`）。
 fn evaluate_tier_a_sample(
     spec: IconMotionSpec,
     max_tier: IconMotionTier,
     progress: f32,
 ) -> IconMotionSample {
-    let p = if progress.is_finite() {
-        progress.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    if p <= 1e-4 {
+    if !progress.is_finite() {
         return IconMotionSample::IDENTITY;
     }
     match spec {
-        IconMotionSpec::StateMorph { .. } => IconMotionSample {
-            translate_dp: Vec2::ZERO,
-            scale_xy: Vec2::ONE,
-            rotation_deg: 180.0 * p,
-            overshoot: 0.0,
-        },
+        IconMotionSpec::StateMorph { .. } => {
+            // `StateMorph` 按档位 `max_overshoot` 放行合法几何过冲（M0/M1/M2 为 0.0，M3/M4 放行 <= 8%）。
+            let allowed_over = max_tier.limits().max_overshoot;
+            let p = progress.clamp(-allowed_over, 1.0 + allowed_over);
+            if p.abs() <= 1e-4 {
+                return IconMotionSample::IDENTITY;
+            }
+            let over = (p - p.clamp(0.0, 1.0)).abs();
+            IconMotionSample {
+                translate_dp: Vec2::ZERO,
+                scale_xy: Vec2::ONE,
+                rotation_deg: 180.0 * p,
+                overshoot: over,
+            }
+        }
         IconMotionSpec::AmbientLoop {
             kind: unbound_anim::AmbientLoopKind::ActiveStateLoop,
             ..
-        } => IconMotionSample {
-            translate_dp: Vec2::ZERO,
-            scale_xy: Vec2::ONE,
-            rotation_deg: 360.0 * p,
-            overshoot: 0.0,
-        },
+        } => {
+            let p = progress.clamp(0.0, 1.0);
+            if p <= 1e-4 {
+                return IconMotionSample::IDENTITY;
+            }
+            IconMotionSample {
+                translate_dp: Vec2::ZERO,
+                scale_xy: Vec2::ONE,
+                rotation_deg: 360.0 * p,
+                overshoot: 0.0,
+            }
+        }
         IconMotionSpec::AmbientLoop {
             kind: unbound_anim::AmbientLoopKind::HoverDwellLoop { .. },
             ..
         } => {
+            let p = progress.clamp(0.0, 1.0);
+            if p <= 1e-4 {
+                return IconMotionSample::IDENTITY;
+            }
             let wave = (std::f32::consts::TAU * p).sin();
             let scale = 1.0 + 0.05 * wave;
             IconMotionSample {
@@ -1072,38 +1139,45 @@ fn evaluate_tier_a_sample(
                 overshoot: 0.0,
             }
         }
-        IconMotionSpec::OneShot { trigger, .. } => match trigger {
-            OneShotTrigger::Press | OneShotTrigger::Release => {
-                let scale = match max_tier {
-                    IconMotionTier::M0 => 1.0,
-                    IconMotionTier::M1 => 1.0 - 0.04 * p,
-                    _ => 1.0 - 0.06 * p,
-                };
-                IconMotionSample {
-                    translate_dp: Vec2::ZERO,
-                    scale_xy: Vec2::new(scale, scale),
-                    rotation_deg: 0.0,
-                    overshoot: 0.0,
-                }
+        IconMotionSpec::OneShot { trigger, .. } => {
+            // 单程自闭环非对称包络（前 35% 快起冲顶，后 65% 慢落归零，`p = 0.0 / 1.0` 严格恒等）。
+            let e = asymmetric_one_shot_envelope(progress.clamp(0.0, 1.0));
+            if e <= 1e-4 {
+                return IconMotionSample::IDENTITY;
             }
-            OneShotTrigger::HoverEnter
-            | OneShotTrigger::HoverDwell(_)
-            | OneShotTrigger::FocusVisible => match max_tier {
-                IconMotionTier::M0 => IconMotionSample::IDENTITY,
-                IconMotionTier::M1 => IconMotionSample {
-                    translate_dp: Vec2::new(0.0, -0.75 * p),
-                    scale_xy: Vec2::new(1.0 + 0.03 * p, 1.0 + 0.03 * p),
-                    rotation_deg: 0.0,
-                    overshoot: 0.0,
+            match trigger {
+                OneShotTrigger::Press | OneShotTrigger::Release => {
+                    let scale = match max_tier {
+                        IconMotionTier::M0 => 1.0,
+                        IconMotionTier::M1 => 1.0 - 0.04 * e,
+                        _ => 1.0 - 0.06 * e,
+                    };
+                    IconMotionSample {
+                        translate_dp: Vec2::ZERO,
+                        scale_xy: Vec2::new(scale, scale),
+                        rotation_deg: 0.0,
+                        overshoot: 0.0,
+                    }
+                }
+                OneShotTrigger::HoverEnter
+                | OneShotTrigger::HoverDwell(_)
+                | OneShotTrigger::FocusVisible => match max_tier {
+                    IconMotionTier::M0 => IconMotionSample::IDENTITY,
+                    IconMotionTier::M1 => IconMotionSample {
+                        translate_dp: Vec2::new(0.0, -0.75 * e),
+                        scale_xy: Vec2::new(1.0 + 0.03 * e, 1.0 + 0.03 * e),
+                        rotation_deg: 0.0,
+                        overshoot: 0.0,
+                    },
+                    _ => IconMotionSample {
+                        translate_dp: Vec2::new(0.0, -1.8 * e),
+                        scale_xy: Vec2::new(1.0 + 0.07 * e, 1.0 + 0.07 * e),
+                        rotation_deg: 0.0,
+                        overshoot: 0.0,
+                    },
                 },
-                _ => IconMotionSample {
-                    translate_dp: Vec2::new(0.0, -1.5 * p),
-                    scale_xy: Vec2::new(1.0 + 0.05 * p, 1.0 + 0.05 * p),
-                    rotation_deg: 0.0,
-                    overshoot: 0.0,
-                },
-            },
-        },
+            }
+        }
     }
 }
 
@@ -1131,9 +1205,9 @@ mod tests {
         let spec = IconMotionSpec::one_shot(
             MotionCategory::Decorative,
             OneShotTrigger::HoverEnter,
-            OneShotPlayback::PingPong,
-            DurationToken::Quick,
-            EasingToken::FastOutSlowIn,
+            OneShotPlayback::PlayOnce,
+            DurationToken::Gentle,
+            EasingToken::Linear,
             EnterDelayToken::Intent,
             CooldownToken::None,
         );
@@ -1426,9 +1500,9 @@ mod tests {
             panic!("expected Animated EyeBlink source");
         }
 
-        // Converge critically-damped StateMorph spring to 1.0 and 0-FPS sleep
+        // Converge StateMorph spring to 1.0 and 0-FPS sleep
         let mut clock = 0.145;
-        for _ in 0..30 {
+        for _ in 0..60 {
             clock += 0.016;
             let _ = ctrl.step(0.016, clock, policy);
             if !ctrl.has_continuous_animations() {
@@ -1456,14 +1530,7 @@ mod tests {
         let mut ctrl = IconMotionController::new();
         let policy = MotionPolicy::normal();
         let mut transforms = vec![GpuTransform::IDENTITY];
-        let spec = IconMotionSpec::StateMorph {
-            category: MotionCategory::Movement,
-            trigger: unbound_anim::MorphTrigger::StateChange,
-            enter_duration: DurationToken::Medium,
-            exit_duration: DurationToken::Medium,
-            easing: EasingToken::FastOutSlowIn,
-            interrupt: unbound_anim::InterruptPolicy::ReverseSmooth,
-        };
+        let spec = SemanticIconMotion::SortArrows.default_spec();
 
         let make_cmd = |icon: FluentIcon, target: f32| {
             IconDrawCommand::new(
@@ -1485,7 +1552,7 @@ mod tests {
         ctrl.begin_frame(2);
         let mut desc_cmds = vec![make_cmd(FluentIcon::SortDesc, 1.0)];
         ctrl.apply_to_commands(88, &mut desc_cmds, &mut transforms, None, policy);
-        let _ = ctrl.step(0.250, 0.250, policy);
+        let _ = ctrl.step(0.600, 0.600, policy);
         ctrl.begin_frame(3);
         let mut desc_final = vec![make_cmd(FluentIcon::SortDesc, 1.0)];
         ctrl.apply_to_commands(88, &mut desc_final, &mut transforms, None, policy);
@@ -1564,5 +1631,199 @@ mod tests {
             search.layers[1].color,
             IconLayerColor::Token(Token::ICON_PRIMARY)
         );
+    }
+
+    #[test]
+    fn custom_rig_preferred_duration_is_clamped_by_slot_max_tier_at_runtime() {
+        use unbound_icons::{CustomIconRigLayer, PathIconSource, RIG_VIEW_BOX_20, RigLayerMotion};
+
+        let make_rig_cmd = |tier: IconMotionTier, rig: CustomIconRig| {
+            let spec = IconMotionSpec::one_shot(
+                MotionCategory::Decorative,
+                OneShotTrigger::HoverEnter,
+                OneShotPlayback::PlayOnce,
+                DurationToken::Expressive,
+                EasingToken::Linear,
+                EnterDelayToken::None,
+                CooldownToken::None,
+            );
+            IconDrawCommand::new(
+                IconSource::rig(rig),
+                Rect::new(0.0, 0.0, 20.0, 20.0),
+                IconRenderOptions::default(),
+            )
+            .with_motion_slot(IconMotionBinding::new(
+                0,
+                IconMotionSlot::new(tier),
+                spec,
+            ))
+        };
+
+        let rig_long = CustomIconRig::builder()
+            .with_duration(DurationToken::Long)
+            .with_layer(
+                CustomIconRigLayer::from_path(
+                    PathIconSource::new("M4 10H16", RIG_VIEW_BOX_20).with_stroke(1.5),
+                )
+                .with_motion(RigLayerMotion::new().with_rotation_deg(15.0)),
+            );
+
+        // M2 槽位硬钳制 `Long (480ms)` -> `Gentle (240ms)`：步进 260ms 后应已收敛休眠。
+        let mut ctrl_m2 = IconMotionController::new();
+        let policy = MotionPolicy::normal();
+        let mut transforms = vec![GpuTransform::IDENTITY];
+        ctrl_m2.begin_frame(1);
+        let mut cmds = vec![make_rig_cmd(IconMotionTier::M2, rig_long.clone())];
+        ctrl_m2.apply_to_commands(1, &mut cmds, &mut transforms, None, policy);
+        let _ = ctrl_m2.on_node_pointer_enter(1, policy);
+        let _ = ctrl_m2.step(0.260, 0.260, policy);
+        assert!(
+            !ctrl_m2.has_continuous_animations(),
+            "M2 slot must clamp CustomIconRig Long(480ms) to Gentle(240ms)"
+        );
+
+        // M3 槽位放行 `Long (480ms)`：步进 260ms 时仍在播放，步进 520ms 后收敛归零。
+        let mut ctrl_m3 = IconMotionController::new();
+        ctrl_m3.begin_frame(1);
+        let mut cmds = vec![make_rig_cmd(IconMotionTier::M3, rig_long)];
+        ctrl_m3.apply_to_commands(2, &mut cmds, &mut transforms, None, policy);
+        let _ = ctrl_m3.on_node_pointer_enter(2, policy);
+        let _ = ctrl_m3.step(0.260, 0.260, policy);
+        assert!(
+            ctrl_m3.has_continuous_animations(),
+            "M3 slot must preserve CustomIconRig Long(480ms) duration beyond 260ms"
+        );
+        let _ = ctrl_m3.step(0.260, 0.520, policy);
+        assert!(!ctrl_m3.has_continuous_animations());
+    }
+
+    #[test]
+    fn managed_active_spin_uses_1200ms_loop_cycle_and_scales_with_speed_scale() {
+        let mut ctrl = IconMotionController::new();
+        let mut transforms = vec![GpuTransform::IDENTITY];
+
+        let make_spinner_cmd = || {
+            let binding = IconMotionBinding::new(
+                0,
+                IconMotionSlot::new(IconMotionTier::M4),
+                SemanticIconMotion::ActiveSpin.default_spec(),
+            )
+            .with_state_target(1.0);
+            IconDrawCommand::new(
+                IconSource::Animated(AnimatedIconSource::new(AnimatedIconPreset::Spinner, 0.0)),
+                Rect::new(0.0, 0.0, 24.0, 24.0),
+                IconRenderOptions::default(),
+            )
+            .with_motion_slot(binding)
+        };
+
+        // 默认 1.0x 速度：0.3s 应前进 0.3 / 1.2 = 0.25 圈（而非旧 280ms 下的 1.07 圈）。
+        let normal = MotionPolicy::normal();
+        ctrl.begin_frame(1);
+        let mut cmds = vec![make_spinner_cmd()];
+        ctrl.apply_to_commands(90, &mut cmds, &mut transforms, None, normal);
+        assert!(ctrl.has_continuous_animations());
+
+        let _ = ctrl.step(0.30, 0.30, normal);
+        ctrl.begin_frame(2);
+        let mut cmds = vec![make_spinner_cmd()];
+        ctrl.apply_to_commands(90, &mut cmds, &mut transforms, None, normal);
+        let progress_normal = match cmds[0].source {
+            IconSource::Animated(anim) => anim.progress,
+            _ => panic!("expected Animated Spinner"),
+        };
+        assert!(
+            (progress_normal - 0.25).abs() < 0.02,
+            "ActiveSpin must advance by dt/1.2s (~0.25 at 0.3s), got {progress_normal}"
+        );
+
+        // 0.5x 慢放：再推进 0.3s 仅前进 0.125 圈（累计 ~0.375）。
+        let slow = MotionPolicy::new(false, 0.5);
+        let _ = ctrl.step(0.30, 0.60, slow);
+        ctrl.begin_frame(3);
+        let mut cmds = vec![make_spinner_cmd()];
+        ctrl.apply_to_commands(90, &mut cmds, &mut transforms, None, slow);
+        let progress_slow = match cmds[0].source {
+            IconSource::Animated(anim) => anim.progress,
+            _ => panic!("expected Animated Spinner"),
+        };
+        assert!(
+            (progress_slow - 0.375).abs() < 0.02,
+            "ActiveSpin at 0.5x speed_scale must advance by ~0.125 (total ~0.375), got {progress_slow}"
+        );
+    }
+
+    #[test]
+    fn state_morph_spring_overshoot_safe_and_opacity_clamped() {
+        use unbound_anim::IconSpringProfile;
+
+        // M3 SpatialExpressive 放行几何过冲且 <= 8%；M2 SpatialStandard 严格零过冲。
+        let mut ctrl = IconMotionController::new();
+        let policy = MotionPolicy::normal();
+        let mut transforms = vec![GpuTransform::IDENTITY];
+
+        let make_sort_cmd = |target: f32| {
+            IconDrawCommand::new(
+                IconSource::fluent(FluentIcon::SortDesc),
+                Rect::new(0.0, 0.0, 16.0, 16.0),
+                IconRenderOptions::default(),
+            )
+            .with_motion_slot(
+                IconMotionBinding::new(
+                    0,
+                    IconMotionSlot::new(IconMotionTier::M3),
+                    SemanticIconMotion::SortArrows.default_spec(),
+                )
+                .with_spring_profile(IconSpringProfile::SpatialExpressive)
+                .with_state_target(target),
+            )
+        };
+
+        ctrl.begin_frame(1);
+        let mut cmds = vec![make_sort_cmd(0.0)];
+        ctrl.apply_to_commands(120, &mut cmds, &mut transforms, None, policy);
+
+        // 触发状态切换 0.0 -> 1.0，采样全程验证过冲受控、所有子层 opacity_mul ∈ [0, 1]，最终收敛。
+        ctrl.begin_frame(2);
+        let mut cmds = vec![make_sort_cmd(1.0)];
+        ctrl.apply_to_commands(120, &mut cmds, &mut transforms, None, policy);
+        let mut max_seen_progress = 0.0_f32;
+        let mut clock = 0.0_f64;
+        for frame in 3..80_u64 {
+            clock += 0.016;
+            let _ = ctrl.step(0.016, clock, policy);
+            let slot_key = IconMotionSlotKey::new(120, 0);
+            if let Some(st) = ctrl.budget.slot_state(slot_key) {
+                let p = st
+                    .resolve(ctrl.now_instant(), policy, MotionCategory::Movement)
+                    .progress;
+                max_seen_progress = max_seen_progress.max(p);
+                assert!(
+                    (-0.081..=1.081).contains(&p),
+                    "M3 SpatialExpressive progress must stay within [-0.08, 1.08], got {p}"
+                );
+            }
+            ctrl.begin_frame(frame);
+            let mut cmds = vec![make_sort_cmd(1.0)];
+            transforms.truncate(1);
+            ctrl.apply_to_commands(120, &mut cmds, &mut transforms, None, policy);
+            if let IconSource::Layered(ref layered) = cmds[0].source {
+                for layer in &layered.layers {
+                    assert!(
+                        (0.0..=1.0).contains(&layer.opacity),
+                        "layer opacity must stay clamped in [0, 1], got {}",
+                        layer.opacity
+                    );
+                }
+            }
+            if !ctrl.has_continuous_animations() {
+                break;
+            }
+        }
+        assert!(
+            max_seen_progress > 1.0 && max_seen_progress <= 1.081,
+            "M3 SpatialExpressive must exhibit controlled overshoot in (1.0, 1.08], got {max_seen_progress}"
+        );
+        assert!(!ctrl.has_continuous_animations());
     }
 }

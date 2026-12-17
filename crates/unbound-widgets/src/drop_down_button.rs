@@ -310,7 +310,7 @@ pub fn emit_drop_down_button(
             &desc.icon,
             0,
             None,
-            EnterDelayToken::None,
+            EnterDelayToken::Micro,
             disabled,
             state.open || control.selected,
             IconMotionOverride::Default,

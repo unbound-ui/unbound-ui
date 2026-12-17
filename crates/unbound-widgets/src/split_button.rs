@@ -305,7 +305,7 @@ pub fn emit_split_button_with_glyphs(
             &desc.icon,
             0,
             None,
-            EnterDelayToken::None,
+            EnterDelayToken::Micro,
             disabled,
             control.selected,
             desc.icon_motion,

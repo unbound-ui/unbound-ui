@@ -7,7 +7,9 @@
 //! - 动态矢量图标 → 解析曲线图元（零图集抖动，支持 `reduced_motion` 静态关键帧降级）
 //! - 延迟图标指令（[`IconDrawCommand`]）与统一上下文（[`IconEmitContext`]）确保全部控件与宿主共享单一 `IconAtlas` 并满足 1:1 物理像素对齐。
 
-use unbound_anim::{IconMotionOverride, IconMotionSlot, IconMotionSpec, IconMotionTier};
+use unbound_anim::{
+    IconMotionOverride, IconMotionSlot, IconMotionSpec, IconMotionTier, IconSpringProfile,
+};
 use unbound_gpu::data::{
     CLIP_NONE, ExternalTextureFilter, GpuPayload, GpuPrimitiveInstance, GpuTransform,
     ImageChannelMask, PrimFlags, PrimType, SubElement, TRANSFORM_ANIMATED_BIT,
@@ -61,6 +63,10 @@ pub struct IconMotionBinding {
     pub state_target: Option<f32>,
     /// 业务侧收窄动效覆写模式（`Default` / `Disabled` / `Preset(..)`）。
     pub override_mode: IconMotionOverride,
+    /// 可选显式 `StateMorph` 主通道物理弹簧预设（`None` 时按声明类别与槽位档位自动推导）。
+    pub spring_profile: Option<IconSpringProfile>,
+    /// 可选显式次级 `StateMorph` 通道物理弹簧预设（`None` 时按次级声明类别与槽位档位自动推导）。
+    pub secondary_spring_profile: Option<IconSpringProfile>,
 }
 
 impl IconMotionBinding {
@@ -75,13 +81,29 @@ impl IconMotionBinding {
             secondary_spec: None,
             state_target: None,
             override_mode: IconMotionOverride::Default,
+            spring_profile: None,
+            secondary_spring_profile: None,
         }
     }
 
-    /// 附加可选次级状态形变通道（如密码框眼睛的 180ms `StateMorph` 斜杠绘制，P3 自动抢占 P1 主通道）。
+    /// 附加可选次级状态形变通道（如密码框眼睛的 `StateMorph` 斜杠绘制，P3 自动抢占 P1 主通道）。
     #[must_use]
     pub const fn with_secondary_spec(mut self, spec: IconMotionSpec) -> Self {
         self.secondary_spec = Some(spec);
+        self
+    }
+
+    /// 显式指定主通道 `StateMorph` 的物理弹簧预设（运行期按槽位 `max_tier` 与 `MotionPolicy` 钳制）。
+    #[must_use]
+    pub const fn with_spring_profile(mut self, profile: IconSpringProfile) -> Self {
+        self.spring_profile = Some(profile);
+        self
+    }
+
+    /// 显式指定次级通道 `StateMorph` 的物理弹簧预设（运行期按槽位 `max_tier` 与 `MotionPolicy` 钳制）。
+    #[must_use]
+    pub const fn with_secondary_spring_profile(mut self, profile: IconSpringProfile) -> Self {
+        self.secondary_spring_profile = Some(profile);
         self
     }
 
