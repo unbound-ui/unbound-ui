@@ -2634,6 +2634,11 @@ where
                 &mut out,
                 crate::tree_view::emit_tree_scrollbar(node, &desc, &tree_state, state).output,
             );
+            merge_output(
+                &mut out,
+                crate::tree_view::emit_tree_horizontal_scrollbar(node, &desc, &tree_state, state)
+                    .output,
+            );
             out
         }
         WidgetCatalogId::ListView => {
