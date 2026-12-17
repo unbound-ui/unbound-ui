@@ -1354,6 +1354,7 @@ impl KnobSpec {
             "Transition" => "转场效果",
             "Artifacts Preset" => "安装产物预设",
             "Simulate UAC Cancel" => "模拟 UAC 取消",
+            "Single-Expand" => "单展开模式",
             other => other,
         }
     }
@@ -1699,6 +1700,10 @@ impl KnobSpec {
             "Win PerMachine" => "Win 机器级",
             "Linux PerMachine" => "Linux 机器级",
             "Unknown Ext" => "未知扩展",
+            "Sidebar" => "侧边栏",
+            "Card" => "卡片",
+            "Balanced" => "均衡",
+            "Spacious" => "宽松",
             other => other,
         }
     }

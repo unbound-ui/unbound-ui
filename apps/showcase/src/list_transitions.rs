@@ -215,9 +215,23 @@ pub fn new_grid_snapshot(
 /// 向展厅网格 FLIP 快照推入一条可见条目。
 #[inline]
 pub fn push_grid_item(snapshot: &mut WidgetLayoutTransitionSnapshot, key: u64, rect: Rect) {
+    push_grid_item_with_visibility(snapshot, key, rect, true);
+}
+
+/// 向展厅网格 FLIP 快照推入一条带真实视口可见性的条目。
+///
+/// 视口外条目（`visible == false`）在筛选后迁入视口时将走 `EnterOffscreen` 短距滑入，
+/// 避免把数千像素外的旧坐标直接当作重排位移叠加到首帧命中区导致卡片被视口裁剪。
+#[inline]
+pub fn push_grid_item_with_visibility(
+    snapshot: &mut WidgetLayoutTransitionSnapshot,
+    key: u64,
+    rect: Rect,
+    visible: bool,
+) {
     snapshot
         .items
-        .push(LayoutItemSnapshot::new(key, rect, true));
+        .push(LayoutItemSnapshot::new(key, rect, visible));
 }
 
 #[cfg(test)]

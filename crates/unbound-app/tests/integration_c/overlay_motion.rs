@@ -273,9 +273,14 @@ fn context_menu_sibling_submenu_switch_replays_new_and_clears_old() {
         "submenu B should still be animating after 100ms"
     );
 
-    // 再推进 60ms（累计 160ms > 150ms）-> 精确收敛且停表归 NONE。
+    // 再推进 60ms（累计 160ms > 150ms）-> 弹层滑出动效精确收敛。
     let _ = harness.advance_ms(60);
     assert!(!harness.runtime().has_active_overlay_motions());
+
+    // 悬停行自带 M1 子菜单箭头图标微动效（40ms Intent 防抖 + 150ms PopupSlide 时长 = 190ms），
+    // 继续推进 40ms（累计 200ms > 190ms）后整机所有动效彻底停表归 NONE。
+    let _ = harness.advance_ms(40);
+    assert!(!harness.runtime().has_active_animations());
     assert_eq!(harness.runtime_mut().tick(0.016), DirtyFlags::NONE);
 }
 
