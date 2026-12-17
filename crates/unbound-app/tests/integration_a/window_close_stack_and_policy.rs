@@ -539,7 +539,7 @@ fn hide_to_tray_request_close_hides_with_live_tray_and_exits_without_tray_multi_
         assert!(to_close.is_empty());
         assert_eq!(coord.visible_window_count(), 0);
         let main_ctx = coord.registry().get(main_id).expect("main stays alive");
-        assert!(main_ctx.pacer.is_suspended());
+        assert!(main_ctx.is_suspended());
         assert_eq!(main_ctx.runtime.state().close_requests, 0);
 
         let (mut runner, mut state) = new_single_runner(
@@ -719,7 +719,6 @@ fn title_bar_close_button_click_honors_close_policies_end_to_end() {
                 .registry()
                 .get(main_id)
                 .expect("main window kept hidden")
-                .pacer
                 .is_suspended()
         );
     }
@@ -986,6 +985,6 @@ fn hide_to_tray_multi_visible_windows_closes_aux_then_hides_last_primary() {
         .get(main_id)
         .expect("primary window stays registered while hidden to tray");
     assert_eq!(coord.visible_window_count(), 0);
-    assert!(main_ctx.pacer.is_suspended());
+    assert!(main_ctx.is_suspended());
     assert_eq!(close_requests.load(Ordering::SeqCst), 1);
 }

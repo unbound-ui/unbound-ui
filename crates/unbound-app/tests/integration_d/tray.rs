@@ -543,7 +543,6 @@ fn windowless_exits_cleanly_when_all_trays_unmounted_single_and_multi_window() {
             .registry()
             .get(main_id)
             .expect("main alive")
-            .pacer
             .is_suspended()
     );
     assert!(!coord.step_tray_residency_headless(main_id));
@@ -560,7 +559,6 @@ fn windowless_exits_cleanly_when_all_trays_unmounted_single_and_multi_window() {
             .registry()
             .get(main_id)
             .expect("main restored")
-            .pacer
             .is_suspended()
     );
 

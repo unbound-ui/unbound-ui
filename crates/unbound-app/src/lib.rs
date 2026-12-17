@@ -2376,6 +2376,26 @@ pub const fn should_short_circuit_identical_present(input: PresentShortCircuitIn
         && !input.has_pending_render_capture
 }
 
+/// 根据单次 `pointer_move()` 产出的脏标决定是否自动升级至主动交互加速窗口。
+///
+/// - `dirty != DirtyFlags::NONE`：无按键悬停移动实际引发命中目标、悬停态、光标或悬停光效变化，
+///   自动调用 `FramePacer::note_interaction(now)` 刷新低延迟交互短尾窗口并标记待渲染帧；
+/// - `dirty == DirtyFlags::NONE`：鼠标在无交互空白区空晃零脏标，仅调用 `FramePacer::note_activity(now)`
+///   维持节流活跃态，不标脏、不重绘、不开启交互加速窗口。
+pub fn apply_pointer_move_frame_pacing(
+    pacer: &mut unbound_platform::FramePacer,
+    dirty: DirtyFlags,
+    now: Instant,
+) -> bool {
+    if dirty != DirtyFlags::NONE {
+        pacer.note_interaction(now);
+        true
+    } else {
+        pacer.note_activity(now);
+        false
+    }
+}
+
 #[inline]
 const fn default_frame_pacing_telemetry() -> unbound_platform::FramePacingTelemetry {
     unbound_platform::FramePacingTelemetry {
@@ -2697,7 +2717,7 @@ impl core::fmt::Debug for AppContext {
 }
 
 impl AppContext {
-    /// 运行期更新双预算帧率节拍与呈现同步配置。
+    /// 运行期更新当前窗口的双预算帧率节拍与呈现同步配置（单窗作用域，不隐式跨窗广播）。
     ///
     /// 若 `present_sync_mode` 发生变化，运行器将于下一帧触发干净的 Swapchain 重建；
     /// 其余参数变更零重建即时生效。
@@ -2712,8 +2732,9 @@ impl AppContext {
         self.frame_pacing_config
     }
 
-    /// 显式声明当前正处于延迟敏感的主动交互态（如画布平移、惯性首段等）。
+    /// 低频逃生口：显式声明当前正处于无 OS 输入事件驱动的延迟敏感交互态（如松手合成惯性首段或异步交互帧）。
     ///
+    /// 常规鼠标点击、拖拽、滚轮、键盘长按及有效悬停标脏已由框架自动加速，无需业务代码手工打点。
     /// 运行器将其同步至当前窗口的 `FramePacer::note_interaction(now)`，刷新低延迟交互短尾窗口。
     pub fn notify_interactive(&mut self) {
         self.pending_interactive_notify = true;

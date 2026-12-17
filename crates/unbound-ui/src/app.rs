@@ -365,7 +365,7 @@ pub struct AppConfig {
     pub devtools_policy: DevToolsPolicy,
     /// 运行时托管的界面缩放浮层（`ScaleOsd`）配置（默认开启、居中、应用内亚克力，ADR-0081）。
     pub scale_osd: ScaleOsdConfig,
-    /// 双预算动态帧率节拍与呈现同步配置（默认常规对齐当前显示器、主动交互 240 Hz 低延迟）。
+    /// 双预算动态帧率节拍与呈现同步配置（默认常规对齐当前显示器、主动交互无限制低延迟）。
     pub frame_pacing: FramePacingConfig,
 }
 
@@ -607,7 +607,7 @@ const fn default_facade_frame_pacing_telemetry(config: FramePacingConfig) -> Fra
 }
 
 impl AppContext {
-    /// 运行期更新双预算帧率节拍与呈现同步配置。
+    /// 运行期更新当前窗口的双预算帧率节拍与呈现同步配置（单窗作用域，不隐式跨窗广播）。
     ///
     /// 若 `present_sync_mode` 发生变化，运行器将于下一帧触发干净的 Swapchain 重建；
     /// 其余参数变更零重建即时生效。
@@ -622,8 +622,9 @@ impl AppContext {
         self.frame_pacing_config
     }
 
-    /// 显式声明当前正处于延迟敏感的主动交互态（如画布平移、惯性首段等）。
+    /// 低频逃生口：显式声明当前正处于无 OS 输入事件驱动的延迟敏感交互态（如松手合成惯性首段或异步交互帧）。
     ///
+    /// 常规鼠标点击、拖拽、滚轮、键盘长按及有效悬停标脏已由框架自动加速，无需业务代码手工打点。
     /// 运行器将其同步至当前窗口的 `FramePacer::note_interaction(now)`，刷新低延迟交互短尾窗口。
     pub fn notify_interactive(&mut self) {
         self.pending_interactive_notify = true;
@@ -3976,11 +3977,12 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                     self.app.on_pointer_move(&mut self.ctx, pos.x, pos.y);
                 }
 
-                self.sync_frame_pacing_from_context(state, Instant::now());
+                let move_now = Instant::now();
                 if caption_changed || self.ctx.dirty {
                     self.ctx.dirty = true;
-                    state.pacer.note_dirty();
+                    state.pacer.note_interaction(move_now);
                 }
+                self.sync_frame_pacing_from_context(state, move_now);
                 Flow::Continue
             }
             PlatformEvent::MouseInput {
