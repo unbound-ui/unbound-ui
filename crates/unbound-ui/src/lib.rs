@@ -227,15 +227,29 @@ pub use unbound_widgets::title_bar::{
 };
 pub use unbound_widgets::title_bar_widget::TitleBarWidgetDesc;
 pub use unbound_widgets::{
-    AcrylicPreset, ControlState, IconDrawCommand, IconEmitContext, InputDropdownDesc,
-    InputDropdownFooter, InputDropdownItem, InputDropdownLayout, InputDropdownShortcutItem,
-    InputDropdownState, InputDropdownStyle, NestedHoverPopoverState, OverlayElevationTier,
-    Placement, PointerPhase, ResolvedSurfaceChrome, SurfaceChrome, SurfaceContext, SurfaceOverride,
-    SurfaceRecipe, SurfaceRole, SurfaceStyle, ToggleSplitButtonDesc, ToggleSplitButtonState,
-    ToggleSplitKey, ToggleSplitPart, WidgetIcon, WidgetOutput, compute_input_dropdown_layout,
-    emit_input_dropdown, emit_input_dropdown_with_shaper, emit_toggle_split_button,
-    render_toggle_split_button_with_part_states, toggle_split_dropdown_node,
-    toggle_split_main_node,
+    AcrylicPreset, CONTROL_RADIUS, ControlState, IconDrawCommand, IconEmitContext,
+    InputDropdownDesc, InputDropdownFooter, InputDropdownItem, InputDropdownLayout,
+    InputDropdownShortcutItem, InputDropdownState, InputDropdownStyle, KbdChordDesc, KbdContent,
+    KbdDesc, KbdSize, KbdVariant, NestedHoverPopoverState, OverflowPolicy, OverlayElevationTier,
+    Placement, PointerPhase, ResolvedSurfaceChrome, SHORTCUT_HINT_POPOVER_BODY_FONT_SIZE,
+    SHORTCUT_HINT_POPOVER_DESCRIPTION_LINE_HEIGHT, SHORTCUT_HINT_POPOVER_DIVIDER_GAP,
+    SHORTCUT_HINT_POPOVER_DIVIDER_HEIGHT, SHORTCUT_HINT_POPOVER_MAX_WIDTH,
+    SHORTCUT_HINT_POPOVER_MIN_WIDTH, SHORTCUT_HINT_POPOVER_NESTED_SHADOW,
+    SHORTCUT_HINT_POPOVER_PADDING, SHORTCUT_HINT_POPOVER_ROW_GAP, SHORTCUT_HINT_POPOVER_ROW_HEIGHT,
+    SHORTCUT_HINT_POPOVER_TITLE_FONT_SIZE, SHORTCUT_HINT_POPOVER_TITLE_HEIGHT,
+    SHORTCUT_HINT_POPOVER_TRIGGER_ICON_SIZE, SHORTCUT_HINT_POPOVER_TRIGGER_RADIUS,
+    ShortcutHintDegradeLevel, ShortcutHintDesc, ShortcutHintItem, ShortcutHintLayout,
+    ShortcutHintPopoverDesc, ShortcutHintPopoverLayout, ShortcutHintPopoverRowLayout,
+    ShortcutHintPopoverState, SurfaceChrome, SurfaceContext, SurfaceOverride, SurfaceRecipe,
+    SurfaceRole, SurfaceStyle, ToggleSplitButtonDesc, ToggleSplitButtonState, ToggleSplitKey,
+    ToggleSplitPart, WidgetIcon, WidgetOutput, compute_input_dropdown_layout,
+    compute_shortcut_hint_popover_layout, compute_shortcut_hint_popover_layout_with_shaper,
+    emit_input_dropdown, emit_input_dropdown_with_shaper, emit_kbd, emit_kbd_chord,
+    emit_kbd_with_shaper, emit_kbd_with_text_ctx, emit_shortcut_hint,
+    emit_shortcut_hint_popover_into_overlay_with_shaper, emit_shortcut_hint_popover_with_shaper,
+    emit_shortcut_hint_popover_with_text_ctx, emit_shortcut_hint_with_shaper,
+    emit_toggle_split_button, normalize_key_label, render_toggle_split_button_with_part_states,
+    shortcut_hint_popover_overlay_key, toggle_split_dropdown_node, toggle_split_main_node,
 };
 pub use unbound_widgets::{
     COPY_BUTTON_GUTTER_WIDTH, COPY_BUTTON_HIT_SIZE, COPY_BUTTON_ICON_SIZE, COPY_BUTTON_LABEL_GAP,
@@ -751,5 +765,48 @@ mod a11y_facade_tests {
         )]);
         let layered = rig.evaluate(0.5);
         assert_eq!(layered.layers.len(), 1);
+    }
+
+    #[test]
+    fn facade_reexports_kbd_shortcut_hint_and_popover_types() {
+        use super::{
+            InputDropdownFooter, InputDropdownShortcutItem, KbdDesc, KbdSize, KbdVariant,
+            OverflowPolicy, Rect, ShortcutHintDegradeLevel, ShortcutHintDesc, ShortcutHintItem,
+            ShortcutHintPopoverDesc, ShortcutHintPopoverState,
+            compute_shortcut_hint_popover_layout, emit_kbd, emit_shortcut_hint,
+            emit_shortcut_hint_popover_with_shaper, emit_shortcut_hint_popover_with_text_ctx,
+            shortcut_hint_popover_overlay_key,
+        };
+        let item: InputDropdownShortcutItem = ShortcutHintItem::new("Filter", "Ctrl+F");
+        let footer = InputDropdownFooter::new()
+            .with_shortcut_popover_description("Type to filter")
+            .with_shortcuts(vec![item.clone()]);
+        assert_eq!(
+            footer.effective_shortcut_popover_description(),
+            Some("Type to filter")
+        );
+        let desc = ShortcutHintPopoverDesc::new(
+            Rect::new(200.0, 200.0, 28.0, 28.0),
+            Rect::new(0.0, 0.0, 1280.0, 720.0),
+        )
+        .with_items(vec![item]);
+        let layout = compute_shortcut_hint_popover_layout(&desc, None);
+        assert!(!layout.popover_rect.is_empty());
+        let mut state = ShortcutHintPopoverState::new();
+        let _ = emit_shortcut_hint_popover_with_text_ctx(1, &desc, &mut state, None);
+        let _ = emit_shortcut_hint_popover_with_shaper(1, &desc, &mut state, |_, _, _| Vec::new());
+        assert_ne!(shortcut_hint_popover_overlay_key(1), 1);
+        let _kbd_fn = emit_kbd;
+        let _hint_fn = emit_shortcut_hint;
+        let _ = (
+            KbdDesc::new(Rect::ZERO, "Ctrl")
+                .with_size(KbdSize::Xs)
+                .with_variant(KbdVariant::Subtle),
+            OverflowPolicy::Hide,
+            ShortcutHintDegradeLevel::Full,
+            ShortcutHintItem::new("Quick open", "Ctrl+K")
+                .display_spec()
+                .map(|spec| ShortcutHintDesc::from_spec(Rect::ZERO, spec)),
+        );
     }
 }

@@ -40,6 +40,7 @@ mod search_migrations;
 mod segmented_nav;
 mod select_control;
 mod shortcut_hint_contract;
+mod shortcut_hint_popover_contract;
 mod shortcut_hosts_contract;
 mod showcase_audit_regression;
 mod slice_1_parity;

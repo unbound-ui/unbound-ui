@@ -10,29 +10,27 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{
-    CursorKind, HitRegion, KeyCapTokenIr, Shape, ShortcutBranchIr, ShortcutDisplaySpec,
-    ShortcutStepIr, parse_shortcut_str,
-};
+use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::icon_renderer::IconDrawCommand;
-use crate::kbd::{KbdSize, KbdVariant};
+use crate::kbd::{align_glyphs_left_middle, glyphs_visual_bounds};
 use crate::overlay::{
     ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, ANCHORED_FLYOUT_DEFAULT_BLUR, AcrylicPreset,
     FixedRowVirtualWindow, NestedHoverPopoverState, POPUP_GAP, Placement, TOOLTIP_VIEWPORT_MARGIN,
     place_adaptive_popup,
 };
 use crate::primitive::{glyphs as emit_glyphs, surface};
-use crate::shell::{WidgetIcon, icon_motion_action, push_widget_icon_command};
-use crate::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint_with_shaper};
+use crate::shell::{WidgetIcon, push_widget_icon_command};
+use crate::shortcut_hint_popover::{
+    ShortcutHintItem, ShortcutHintPopoverDesc, compute_shortcut_hint_popover_layout,
+    ellipsize_text_with_measurer, emit_shortcut_hint_popover_into_overlay_with_shaper,
+    estimate_popover_text_width,
+};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, OverlaySurface, WidgetOutput};
-use unbound_anim::{EnterDelayToken, IconMotionOverride};
+use crate::{OverlaySurface, WidgetOutput};
 
 /// 下拉列表单行默认高度（逻辑像素）。
 pub const INPUT_DROPDOWN_DEFAULT_ROW_HEIGHT: f32 = 36.0;
@@ -59,115 +57,23 @@ pub const INPUT_DROPDOWN_BODY_FONT_SIZE: f32 = 14.0;
 /// 辅助与 Footer 文案字号（逻辑像素）。
 pub const INPUT_DROPDOWN_CAPTION_FONT_SIZE: f32 = 12.0;
 
-const SHORTCUT_POPOVER_PADDING: f32 = 10.0;
-const SHORTCUT_POPOVER_ROW_HEIGHT: f32 = 28.0;
-const SHORTCUT_POPOVER_TITLE_HEIGHT: f32 = 22.0;
-const SHORTCUT_POPOVER_MIN_WIDTH: f32 = 220.0;
-const SHORTCUT_POPOVER_MAX_WIDTH: f32 = 340.0;
-
-/// 二级快捷键浮层中的单条快捷键说明项。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InputDropdownShortcutItem {
-    /// 左侧动作名称（英文文案）。
-    pub label: String,
-    /// 组合键字符串表示（如 `"Ctrl+L"`、`"Up / Down"`）。
-    pub chord: String,
-    /// 可选拆解后的键帽标签序列；为空时自动按 `'+'` 拆分 `chord`。
-    pub keys: Vec<String>,
-}
-
-impl InputDropdownShortcutItem {
-    /// 创建单条快捷键说明项，并自动按 `'+'` 拆分 `chord` 为键帽序列。
-    #[must_use]
-    pub fn new(label: impl Into<String>, chord: impl Into<String>) -> Self {
-        let chord = chord.into();
-        let keys = split_chord_keys(&chord);
-        Self {
-            label: label.into(),
-            chord,
-            keys,
-        }
-    }
-
-    /// 显式覆写键帽标签序列。
-    #[must_use]
-    pub fn with_keys(mut self, keys: Vec<String>) -> Self {
-        self.keys = keys;
-        self
-    }
-
-    /// 返回用于渲染键帽的有效键名列表。
-    #[must_use]
-    pub fn resolved_keys(&self) -> Vec<String> {
-        if !self.keys.is_empty() {
-            return self.keys.clone();
-        }
-        split_chord_keys(&self.chord)
-    }
-
-    /// 解析为统一 [`ShortcutDisplaySpec`]（优先解析 `chord`，失败时回退按 `resolved_keys()` 组装）。
-    #[must_use]
-    pub fn display_spec(&self) -> Option<ShortcutDisplaySpec> {
-        if !self.chord.trim().is_empty()
-            && let Ok(spec) = parse_shortcut_str(&self.chord)
-            && !spec.is_empty()
-        {
-            return Some(spec);
-        }
-        let keys = self.resolved_keys();
-        if keys.is_empty() {
-            return None;
-        }
-        let joined = keys.join("+");
-        if let Ok(spec) = parse_shortcut_str(&joined)
-            && !spec.is_empty()
-        {
-            return Some(spec);
-        }
-        let tokens: Vec<KeyCapTokenIr> = keys
-            .into_iter()
-            .filter_map(|k| {
-                let trimmed = k.trim();
-                (!trimmed.is_empty()).then(|| KeyCapTokenIr::Keyboard(trimmed.to_owned()))
-            })
-            .collect();
-        if tokens.is_empty() {
-            return None;
-        }
-        Some(ShortcutDisplaySpec::from_branches(
-            vec![ShortcutBranchIr {
-                steps: vec![ShortcutStepIr { tokens }],
-            }],
-            None,
-        ))
-    }
-}
-
-fn split_chord_keys(chord: &str) -> Vec<String> {
-    let parts: Vec<String> = chord
-        .split('+')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if parts.is_empty() && !chord.trim().is_empty() {
-        vec![chord.trim().to_owned()]
-    } else {
-        parts
-    }
-}
+/// 二级快捷键浮层中的单条快捷键说明项（零破坏兼容类型别名，指向 [`ShortcutHintItem`]）。
+pub type InputDropdownShortcutItem = ShortcutHintItem;
 
 /// 输入下拉浮层底部可选 Footer 配置（支持运行时显隐与二级快捷键悬停弹层）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InputDropdownFooter {
     /// 是否显示底部 Footer 栏（支持运行时动态开关，默认 `true`）。
     pub visible: bool,
-    /// Footer 左侧说明文案（如 `"Search results"` 或操作提示）。
+    /// Footer 说明文案兼容字段：当 `shortcuts` 非空时不再绘制在页脚底栏，
+    /// 而是自动收敛入悬停弹窗说明区；仅当 `shortcuts` 为空时在页脚截断兜底绘制。
     pub caption: Option<String>,
-    /// 快捷键说明列表；非空时在 Footer 右侧绘制 `FluentIcon::Keyboard` 悬停触发图标。
+    /// 快捷键说明列表；非空时在 Footer 右侧仅绘制 `FluentIcon::Keyboard` 悬停触发图标。
     pub shortcuts: Vec<InputDropdownShortcutItem>,
     /// 二级快捷键悬停弹层可选标题。
     pub shortcut_popover_title: Option<String>,
+    /// 二级快捷键悬停弹层说明文案（自动折行展示于标题与快捷键列表之间）。
+    pub shortcut_popover_description: Option<String>,
 }
 
 impl Default for InputDropdownFooter {
@@ -185,6 +91,7 @@ impl InputDropdownFooter {
             caption: None,
             shortcuts: Vec::new(),
             shortcut_popover_title: None,
+            shortcut_popover_description: None,
         }
     }
 
@@ -195,7 +102,7 @@ impl InputDropdownFooter {
         self
     }
 
-    /// 设置 Footer 左侧说明文案。
+    /// 设置 Footer 说明文案（兼容字段；存在快捷键时自动收敛入悬停弹窗说明区）。
     #[must_use]
     pub fn with_caption(mut self, caption: impl Into<String>) -> Self {
         self.caption = Some(caption.into());
@@ -214,6 +121,45 @@ impl InputDropdownFooter {
     pub fn with_shortcut_popover_title(mut self, title: impl Into<String>) -> Self {
         self.shortcut_popover_title = Some(title.into());
         self
+    }
+
+    /// 设置二级快捷键浮层的说明文案（自动折行展示于标题与快捷键行之间）。
+    #[must_use]
+    pub fn with_shortcut_popover_description(mut self, description: impl Into<String>) -> Self {
+        self.shortcut_popover_description = Some(description.into());
+        self
+    }
+
+    /// 解析悬停弹窗最终展示的说明文案：`shortcut_popover_description.or(caption)`。
+    #[must_use]
+    pub fn effective_shortcut_popover_description(&self) -> Option<&str> {
+        self.shortcut_popover_description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.caption
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+    }
+
+    /// 构造委托给 [`ShortcutHintPopoverDesc`] 的嵌套二级快捷键悬停弹窗描述符。
+    #[must_use]
+    pub fn to_shortcut_popover_desc(
+        &self,
+        trigger_rect: Rect,
+        viewport_rect: Rect,
+    ) -> ShortcutHintPopoverDesc {
+        ShortcutHintPopoverDesc::new(trigger_rect, viewport_rect)
+            .with_nested(true)
+            .with_title_opt(self.shortcut_popover_title.clone())
+            .with_description_opt(
+                self.effective_shortcut_popover_description()
+                    .map(str::to_owned),
+            )
+            .with_items(self.shortcuts.clone())
     }
 
     /// 判断当前 Footer 是否处于激活展示状态。
@@ -558,7 +504,7 @@ pub fn compute_input_dropdown_footer_height(footer: Option<&InputDropdownFooter>
     }
 }
 
-/// 计算二级快捷键悬停浮层的防越界外框矩形（锚定于键盘图标上方并自动翻转/钳制于视口内）。
+/// 计算二级快捷键悬停浮层的防越界外框矩形（委托 [`compute_shortcut_hint_popover_layout`]）。
 #[must_use]
 pub fn compute_shortcut_popover_rect(
     keyboard_rect: Rect,
@@ -568,59 +514,8 @@ pub fn compute_shortcut_popover_rect(
     if keyboard_rect.is_empty() || footer.shortcuts.is_empty() {
         return Rect::ZERO;
     }
-    let title_h = if footer.shortcut_popover_title.is_some() {
-        SHORTCUT_POPOVER_TITLE_HEIGHT
-    } else {
-        0.0
-    };
-    let rows_h = footer.shortcuts.len() as f32 * SHORTCUT_POPOVER_ROW_HEIGHT;
-    let desired_h = SHORTCUT_POPOVER_PADDING * 2.0 + title_h + rows_h;
-    let max_label_chars = footer
-        .shortcuts
-        .iter()
-        .map(|item| item.label.chars().count())
-        .max()
-        .unwrap_or(8);
-    let max_keys_w = footer
-        .shortcuts
-        .iter()
-        .map(estimate_shortcut_item_width)
-        .fold(64.0f32, f32::max);
-    let estimated_w =
-        SHORTCUT_POPOVER_PADDING * 2.0 + (max_label_chars as f32 * 7.2) + 20.0 + max_keys_w;
-    let desired_w = estimated_w.clamp(SHORTCUT_POPOVER_MIN_WIDTH, SHORTCUT_POPOVER_MAX_WIDTH);
-    if viewport.is_empty() {
-        return Rect::new(
-            (keyboard_rect.max().x - desired_w).max(0.0),
-            (keyboard_rect.origin.y - POPUP_GAP - desired_h).max(0.0),
-            desired_w,
-            desired_h,
-        );
-    }
-    let min_size = Vec2::new(
-        desired_w.min(SHORTCUT_POPOVER_MIN_WIDTH),
-        desired_h.min(64.0),
-    );
-    place_adaptive_popup(
-        keyboard_rect,
-        Vec2::new(desired_w, desired_h),
-        min_size,
-        viewport,
-        Placement::TopEnd,
-        TOOLTIP_VIEWPORT_MARGIN,
-    )
-    .rect
-}
-
-fn estimate_shortcut_item_width(item: &InputDropdownShortcutItem) -> f32 {
-    let Some(spec) = item.display_spec() else {
-        return 44.0;
-    };
-    let layout = ShortcutHintDesc::from_spec(Rect::ZERO, spec)
-        .with_size(KbdSize::Xs)
-        .with_variant(KbdVariant::Subtle)
-        .compute_layout(None);
-    (layout.bounds.width() + 8.0).max(48.0)
+    let popover_desc = footer.to_shortcut_popover_desc(keyboard_rect, viewport);
+    compute_shortcut_hint_popover_layout(&popover_desc, None).popover_rect
 }
 
 /// 计算 `InputDropdown` 一级浮层、列表视口、Footer 与二级快捷键浮层的确定性几何布局。
@@ -700,13 +595,16 @@ pub fn compute_input_dropdown_layout(desc: &InputDropdownDesc) -> InputDropdownL
                 btn,
             ))
         };
-        let caption_right = kb_rect.map_or(footer_rect.max().x - 10.0, |r| r.origin.x - 8.0);
-        let footer_caption_rect = Rect::new(
-            footer_rect.origin.x + 12.0,
-            footer_rect.origin.y,
-            (caption_right - (footer_rect.origin.x + 12.0)).max(0.0),
-            footer_rect.height(),
-        );
+        let footer_caption_rect = if footer.shortcuts.is_empty() {
+            Some(Rect::new(
+                footer_rect.origin.x + 12.0,
+                footer_rect.origin.y,
+                (footer_rect.width() - 24.0).max(0.0),
+                footer_rect.height(),
+            ))
+        } else {
+            None
+        };
         let shortcut_popover_rect = kb_rect
             .map(|r| compute_shortcut_popover_rect(r, footer, desc.viewport_rect))
             .filter(|r| !r.is_empty());
@@ -716,7 +614,7 @@ pub fn compute_input_dropdown_layout(desc: &InputDropdownDesc) -> InputDropdownL
             list_viewport,
             footer_rect: Some(footer_rect),
             footer_divider_rect: Some(footer_divider_rect),
-            footer_caption_rect: Some(footer_caption_rect),
+            footer_caption_rect,
             footer_keyboard_rect: kb_rect,
             shortcut_popover_rect,
         }
@@ -862,178 +760,56 @@ pub fn emit_input_dropdown_footer_and_popover_with_shaper<F>(
     };
     *out_keyboard_rect = kb_rect;
 
-    // 左侧 Footer 辅助说明文案（12px，Token::TEXT_SECONDARY）。
-    if let Some(caption) = footer.caption.as_deref() {
-        if !caption.is_empty() {
-            let cap_y = footer_rect.origin.y
-                + (footer_rect.height() - INPUT_DROPDOWN_CAPTION_FONT_SIZE) * 0.5;
-            let cap_glyphs = shape(
-                caption,
-                Vec2::new(footer_rect.origin.x + 12.0, cap_y),
-                INPUT_DROPDOWN_CAPTION_FONT_SIZE,
-            );
-            if !cap_glyphs.is_empty() {
-                emit_glyphs(
-                    &cap_glyphs,
-                    Token::TEXT_SECONDARY,
-                    3,
-                    &mut overlay.primitives,
-                    &mut overlay.payloads,
-                );
-            }
-        }
-    }
-
-    // 右侧键盘图标按钮与二级快捷键悬停浮层。
+    // 当 shortcuts 非空时：页脚底栏仅渲染右侧键盘图标，不再绘制 caption，
+    // 并委托 ShortcutHintPopover 将 `shortcut_popover_description.or(caption)` 收敛展示至悬停弹窗说明区。
     if !kb_rect.is_empty() {
-        let popover_rect = compute_shortcut_popover_rect(kb_rect, footer, viewport);
-        shortcut_popover.set_geometry(kb_rect, popover_rect);
-
-        let kb_fill = if shortcut_popover.hover_on_trigger || shortcut_popover.open {
-            Token::HOVER
-        } else {
-            Token::NONE
-        };
-        overlay
-            .primitives
-            .push(surface(kb_rect, INPUT_DROPDOWN_ROW_RADIUS, kb_fill, 2));
-        let kb_key = input_dropdown_keyboard_node(node);
-        let kb_src = IconSource::fluent(FluentIcon::Keyboard);
-        overlay.icons.push(
-            IconDrawCommand::centered(
-                kb_src.clone(),
-                kb_rect,
-                16.0,
-                IconRenderOptions::new(if shortcut_popover.open {
-                    Token::TEXT_PRIMARY
-                } else {
-                    Token::TEXT_SECONDARY
-                })
-                .with_z(3),
-            )
-            .with_motion_slot(icon_motion_action(
-                1,
-                &kb_src,
-                Some(kb_key),
-                EnterDelayToken::Micro,
-                false,
-                shortcut_popover.open,
-                IconMotionOverride::Default,
-            )),
+        let popover_desc = footer.to_shortcut_popover_desc(kb_rect, viewport);
+        emit_shortcut_hint_popover_into_overlay_with_shaper(
+            input_dropdown_keyboard_node(node),
+            input_dropdown_shortcut_popover_key(node),
+            overlay,
+            &popover_desc,
+            shortcut_popover,
+            out,
+            &mut shape,
         );
-        overlay.with_sub_control(
-            kb_key,
-            HitRegion::new(kb_key, CONTROL_LAYER, 3, kb_rect)
-                .with_shape(Shape::Rounded {
-                    radii: [INPUT_DROPDOWN_ROW_RADIUS; 4],
-                    corner_n: 2.0,
-                })
-                .with_cursor(CursorKind::Pointer),
-            A11yNode::new(Role::Button, "Keyboard shortcuts", kb_rect).clickable(),
-            true,
-        );
-
-        if shortcut_popover.open && !popover_rect.is_empty() {
-            let pop_key = input_dropdown_shortcut_popover_key(node);
-            let pop_chrome = SurfaceChrome::overlay(popover_rect, 0)
-                .with_node(pop_key)
-                .with_radius(ACRYLIC_OVERLAY_RADIUS)
-                .with_shadow(INPUT_DROPDOWN_POPOVER_SHADOW);
-            let mut pop_surface = OverlaySurface::nested_popover(pop_key, popover_rect)
-                .with_surface_chrome(pop_chrome);
-            pop_surface.hits.push(
-                HitRegion::new(pop_key, CONTROL_LAYER, 0, popover_rect)
-                    .with_cursor(CursorKind::Default),
-            );
-
-            let mut cur_y = popover_rect.origin.y + SHORTCUT_POPOVER_PADDING;
-            if let Some(title) = footer.shortcut_popover_title.as_deref() {
-                if !title.is_empty() {
-                    let title_glyphs = shape(
-                        title,
-                        Vec2::new(
-                            popover_rect.origin.x + SHORTCUT_POPOVER_PADDING,
-                            cur_y + 2.0,
-                        ),
-                        INPUT_DROPDOWN_CAPTION_FONT_SIZE,
-                    );
-                    if !title_glyphs.is_empty() {
-                        emit_glyphs(
-                            &title_glyphs,
-                            Token::TEXT_SECONDARY,
-                            2,
-                            &mut pop_surface.primitives,
-                            &mut pop_surface.payloads,
-                        );
-                    }
-                    cur_y += SHORTCUT_POPOVER_TITLE_HEIGHT;
-                }
-            }
-
-            let inner_left = popover_rect.origin.x + SHORTCUT_POPOVER_PADDING;
-            let inner_right = popover_rect.max().x - SHORTCUT_POPOVER_PADDING;
-            for (idx, item) in footer.shortcuts.iter().enumerate() {
-                let row_rect = Rect::new(
-                    inner_left,
-                    cur_y,
-                    (inner_right - inner_left).max(0.0),
-                    SHORTCUT_POPOVER_ROW_HEIGHT,
-                );
-                let label_y = row_rect.origin.y
-                    + (row_rect.height() - INPUT_DROPDOWN_CAPTION_FONT_SIZE) * 0.5;
-                let label_glyphs = shape(
-                    &item.label,
-                    Vec2::new(row_rect.origin.x, label_y),
-                    INPUT_DROPDOWN_CAPTION_FONT_SIZE,
-                );
-                if !label_glyphs.is_empty() {
-                    emit_glyphs(
-                        &label_glyphs,
-                        Token::TEXT_PRIMARY,
-                        2,
-                        &mut pop_surface.primitives,
-                        &mut pop_surface.payloads,
-                    );
-                }
-
-                if let Some(spec) = item.display_spec() {
-                    let avail_w = (row_rect.width() * 0.6).max(48.0);
-                    let hint_h = KbdSize::Xs.height();
-                    let probe = ShortcutHintDesc::from_spec(
-                        Rect::new(row_rect.origin.x, row_rect.origin.y, avail_w, hint_h),
-                        spec,
-                    )
-                    .with_size(KbdSize::Xs)
-                    .with_variant(KbdVariant::Subtle)
-                    .with_available_width(Some(avail_w))
-                    .with_overflow_policy(OverflowPolicy::Visible)
-                    .with_z(2);
-                    let hint_layout = probe.compute_layout(None);
-                    let hint_w = hint_layout.bounds.width().min(avail_w);
-                    let hint_x = (row_rect.max().x - hint_w).max(row_rect.origin.x);
-                    let hint_y = row_rect.origin.y + (row_rect.height() - hint_h).max(0.0) * 0.5;
-                    let mut hint_desc = probe;
-                    hint_desc.rect = Rect::new(hint_x, hint_y, hint_w, hint_h);
-                    let hint_node = pop_key ^ (0x534B_0000 + idx as u64);
-                    let hint_out = emit_shortcut_hint_with_shaper(
-                        hint_node,
-                        &hint_desc,
-                        ControlState::default(),
-                        &mut shape,
-                    );
-                    pop_surface.append_child_primitives(hint_out);
-                }
-                cur_y += SHORTCUT_POPOVER_ROW_HEIGHT;
-            }
-
-            pop_surface.a11y.push((
-                pop_key,
-                A11yNode::new(Role::Group, "Keyboard shortcuts", popover_rect),
-            ));
-            out.overlays.push(pop_surface);
-        }
     } else {
         shortcut_popover.close();
+        // 仅当 shortcuts 为空且存在 caption 时，在页脚截断兜底绘制说明文案。
+        if let Some(caption) = footer.caption.as_deref()
+            && !caption.is_empty()
+        {
+            let max_w = (footer_rect.width() - 24.0).max(0.0);
+            let fitted = {
+                let mut measure = |s: &str, fs: f32, _w: u16| -> f32 {
+                    let q = shape(s, Vec2::ZERO, fs);
+                    glyphs_visual_bounds(&q)
+                        .map(|b| b.width())
+                        .filter(|&w| w > 0.0)
+                        .unwrap_or_else(|| estimate_popover_text_width(s, fs))
+                };
+                ellipsize_text_with_measurer(
+                    caption,
+                    max_w,
+                    INPUT_DROPDOWN_CAPTION_FONT_SIZE,
+                    400,
+                    &mut measure,
+                )
+            };
+            if !fitted.is_empty() {
+                let mut cap_glyphs = shape(&fitted, Vec2::ZERO, INPUT_DROPDOWN_CAPTION_FONT_SIZE);
+                align_glyphs_left_middle(&mut cap_glyphs, footer_rect.origin.x + 12.0, footer_rect);
+                if !cap_glyphs.is_empty() {
+                    emit_glyphs(
+                        &cap_glyphs,
+                        Token::TEXT_SECONDARY,
+                        3,
+                        &mut overlay.primitives,
+                        &mut overlay.payloads,
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -1252,6 +1028,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unbound_icons::{FluentIcon, IconSource};
 
     fn sample_items() -> Vec<InputDropdownItem> {
         vec![
@@ -1462,5 +1239,57 @@ mod tests {
             (short_layout.list_viewport.height() - INPUT_DROPDOWN_DEFAULT_ROW_HEIGHT * 2.0).abs()
                 < 1e-3
         );
+    }
+
+    #[test]
+    fn input_dropdown_footer_omits_caption_when_shortcuts_exist_and_keeps_fallback_when_empty() {
+        let anchor = Rect::new(40.0, 40.0, 320.0, 32.0);
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+
+        // 1. 有快捷键时：布局不再分配 footer_caption_rect，页脚底栏仅绘制键盘图标。
+        let desc_with_shortcuts = InputDropdownDesc::new(anchor, viewport)
+            .with_items(sample_items())
+            .with_footer(
+                InputDropdownFooter::new()
+                    .with_caption("Fallback caption")
+                    .with_shortcut_popover_description("Explicit popover description")
+                    .with_shortcuts(vec![InputDropdownShortcutItem::new("Confirm", "Enter")]),
+            );
+        let layout_with = compute_input_dropdown_layout(&desc_with_shortcuts);
+        assert!(layout_with.footer_caption_rect.is_none());
+        assert!(layout_with.footer_keyboard_rect.is_some());
+        assert_eq!(
+            desc_with_shortcuts
+                .footer
+                .as_ref()
+                .and_then(InputDropdownFooter::effective_shortcut_popover_description),
+            Some("Explicit popover description")
+        );
+
+        let mut state = InputDropdownState {
+            open: true,
+            ..InputDropdownState::new()
+        };
+        let mut shaped_when_closed = Vec::new();
+        let _ =
+            emit_input_dropdown_with_shaper(700, &desc_with_shortcuts, &mut state, |t, _, _| {
+                shaped_when_closed.push(t.to_owned());
+                Vec::new()
+            });
+        assert!(!shaped_when_closed.iter().any(|t| t == "Fallback caption"));
+
+        // 2. 无快捷键时：保留 footer_caption_rect 并兜底绘制 caption。
+        let desc_caption_only = InputDropdownDesc::new(anchor, viewport)
+            .with_items(sample_items())
+            .with_footer(InputDropdownFooter::new().with_caption("Caption only footer"));
+        let layout_only = compute_input_dropdown_layout(&desc_caption_only);
+        assert!(layout_only.footer_caption_rect.is_some());
+        assert!(layout_only.footer_keyboard_rect.is_none());
+        let mut shaped_only = Vec::new();
+        let _ = emit_input_dropdown_with_shaper(701, &desc_caption_only, &mut state, |t, _, _| {
+            shaped_only.push(t.to_owned());
+            Vec::new()
+        });
+        assert!(shaped_only.iter().any(|t| t == "Caption only footer"));
     }
 }
