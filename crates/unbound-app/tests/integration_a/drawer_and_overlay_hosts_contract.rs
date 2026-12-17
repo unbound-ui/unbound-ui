@@ -687,3 +687,115 @@ fn managed_drawer_auto_steps_and_respects_motion_policy_reduced_and_speed_scale(
     assert!(!rt.has_active_animations());
     assert_eq!(rt.tick(1.0 / 60.0), DirtyFlags::NONE);
 }
+
+struct ToastDismissDirectionState {
+    stack: ToastStack,
+    anchor: ToastAnchor,
+}
+
+struct ToastDismissDirectionApp;
+
+impl Application for ToastDismissDirectionApp {
+    type State = ToastDismissDirectionState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        let mut stack = ToastStack::new();
+        for id in 1..=3 {
+            let mut entry = ToastEntry::new(id, format!("Toast {id}"), Severity::Info)
+                .with_message("Exit direction contract");
+            entry.opacity_spring.value = 1.0;
+            entry.y_spring.value = 0.0;
+            stack.push(entry);
+        }
+        ToastDismissDirectionState {
+            stack,
+            anchor: ToastAnchor::BottomEnd,
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        #[expect(deprecated)]
+        let _ = ui.toast_host(
+            TOAST_HOST_KEY,
+            &state.stack,
+            ToastHostDesc::new()
+                .with_anchor(state.anchor)
+                .with_width(320.0),
+        );
+    }
+}
+
+#[test]
+fn toast_host_dismissing_first_item_slides_toward_anchor_without_reverse_jump() {
+    for (anchor, expect_downward) in [(ToastAnchor::BottomEnd, true), (ToastAnchor::TopEnd, false)]
+    {
+        let mut rt = AppRuntime::new(ToastDismissDirectionApp, Vec2::new(800.0, 600.0));
+        rt.context_mut().set_reduced_motion(false);
+        rt.state_mut().anchor = anchor;
+        rt.invalidate();
+        let _ = rt.frame(1.0 / 60.0);
+
+        let first_id = rt.state().stack.render_entries()[0].id;
+        let first_key = toast_host_item_key(TOAST_HOST_KEY, first_id);
+        let span_before = rt
+            .scene()
+            .node_spans
+            .get(&first_key)
+            .copied()
+            .expect("toast span before dismiss");
+        let y_before = rt.scene().primitives[span_before.0 as usize].local_pos[1];
+
+        // 关闭首项：立即保持原槽位，绝不因队尾追加产生反向弹跳。
+        rt.state_mut().stack.dismiss(first_id);
+        rt.invalidate();
+        let _ = rt.frame(1.0 / 60.0);
+        let span_first = rt
+            .scene()
+            .node_spans
+            .get(&first_key)
+            .copied()
+            .expect("toast span on first dismissing frame");
+        let y_first = rt.scene().primitives[span_first.0 as usize].local_pos[1];
+        assert!(
+            (y_first - y_before).abs() < 1e-2,
+            "{anchor:?}: first dismissing frame must stay pinned at slot 0: before={y_before}, first={y_first}"
+        );
+
+        // 推进 3 帧退场弹簧：BottomEnd 单调向下滑出，TopEnd 单调向上滑出。
+        for _ in 0..3 {
+            let _ = rt
+                .state_mut()
+                .stack
+                .tick(16.0, unbound_anim::MotionPolicy::normal());
+        }
+        rt.invalidate();
+        let _ = rt.frame(1.0 / 60.0);
+        let span_mid = rt
+            .scene()
+            .node_spans
+            .get(&first_key)
+            .copied()
+            .expect("toast span mid-dismiss");
+        let y_mid = rt.scene().primitives[span_mid.0 as usize].local_pos[1];
+        if expect_downward {
+            assert!(
+                y_mid > y_before + 1.0,
+                "{anchor:?}: dismissing toast must slide downward: before={y_before}, mid={y_mid}"
+            );
+        } else {
+            assert!(
+                y_mid < y_before - 1.0,
+                "{anchor:?}: dismissing toast must slide upward: before={y_before}, mid={y_mid}"
+            );
+        }
+    }
+}

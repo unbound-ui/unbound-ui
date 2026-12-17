@@ -3065,23 +3065,27 @@ impl ViewBuilder<'_> {
         stack: &unbound_widgets::ToastStack,
         desc: ToastHostDesc,
     ) -> Option<NodeId> {
-        let mut owned_entries: Vec<unbound_widgets::ToastEntry> =
-            stack.visible_entries().into_iter().cloned().collect();
-        let mut any_dismissing = false;
-        for entry in stack.entries() {
-            if entry.is_dismissing() {
-                any_dismissing = true;
-                if !self.ctx.motion_policy.reduced_motion
-                    && !owned_entries.iter().any(|e| e.id == entry.id)
-                {
-                    owned_entries.push(entry.clone());
-                }
-            }
-        }
+        let motion_policy = self.ctx.motion_policy;
+        let snap_move =
+            motion_policy.should_snap_for(unbound_anim::MotionCategory::Movement, false);
+        let snap_fade =
+            motion_policy.should_snap_for(unbound_anim::MotionCategory::SurfaceFade, false);
+        let snap_exit = !motion_policy.enabled || (snap_move && snap_fade);
+        // 统一消费 `ToastStack::render_entries()` 锁定退场原位槽位，并注入宿主锚点以对齐滑移方向。
+        let owned_entries: Vec<unbound_widgets::ToastEntry> = stack
+            .render_entries()
+            .into_iter()
+            .filter(|entry| !(snap_exit && entry.is_dismissing()))
+            .cloned()
+            .map(|entry| entry.with_anchor(desc.anchor))
+            .collect();
         if owned_entries.is_empty() {
             return None;
         }
-        if any_dismissing && !self.ctx.motion_policy.reduced_motion {
+        let any_dismissing = owned_entries
+            .iter()
+            .any(unbound_widgets::ToastEntry::is_dismissing);
+        if any_dismissing && !snap_exit {
             self.request_animation_demand(crate::AnimationDemand::Continuous);
         }
 
