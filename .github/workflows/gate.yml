@@ -2,6 +2,7 @@ name: 提交门禁
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
   push:
     branches: [main, master]
@@ -251,6 +252,12 @@ jobs:
           python3 scripts/check_bare_allow.py --self-test
           python3 scripts/check_bare_allow.py
 
+      - name: 校验 unbound-ui 门面公开 API 重导出闭包门禁
+        if: steps.changes.outputs.code_changed == 'true'
+        run: |
+          python3 scripts/check_facade_reexports.py --self-test
+          python3 scripts/check_facade_reexports.py
+
       - name: 校验列表过渡静态防逃逸守卫门禁
         if: steps.changes.outputs.code_changed == 'true'
         run: |
@@ -285,7 +292,7 @@ jobs:
           exit "$status"
 
       - name: 校验视觉交付证据
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && !github.event.pull_request.draft
         env:
           GATE_BASE: ${{ github.event.pull_request.base.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}

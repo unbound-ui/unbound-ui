@@ -319,6 +319,11 @@ check-bare-allow:
     @python3 scripts/check_bare_allow.py --self-test
     @python3 scripts/check_bare_allow.py
 
+# 校验 unbound-ui 门面 crate 公开函数签名引用的子 crate 类型均已顶层重导出（零编译门禁）
+check-facade-reexports:
+    @python3 scripts/check_facade_reexports.py --self-test
+    @python3 scripts/check_facade_reexports.py
+
 # 校验列表过渡快照孤岛、冻结动态控件清单与内建应用动态列表循环静态防逃逸守卫（零编译门禁，Spec #2086 / ADR-0129）
 check-list-transition-hygiene:
     @python3 scripts/check_list_transition_hygiene.py --self-test
@@ -386,6 +391,7 @@ gate-check:
     @just check-adr-refs
     @just check-list-transition-hygiene
     @just check-bare-allow
+    @just check-facade-reexports
     @just check-inventory
 # ---------------------------------------------------------------------------
 # L4 Windows 真机双进程 UIPI 跨权限拖拽自动化验收（ADR-0052）
