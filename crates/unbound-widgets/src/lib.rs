@@ -1508,8 +1508,9 @@ pub use select::{SelectDesc, SelectState, SelectWidget, emit_select};
 pub use skeleton::{
     DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS, LOADING_ENTRANCE_OFFSET_Y,
     LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingPlaceholder, LoadingRevealMode,
-    LoadingTier, LoadingTierPolicy, LoadingVisualStrategy, SKELETON_PERIOD, SKELETON_SHIMMER,
-    SkeletonBlockSpec, SkeletonDesc, SkeletonPreset, SkeletonState,
+    LoadingTier, LoadingTierPolicy, LoadingVisualStrategy, SKELETON_ACTIVE_DUTY,
+    SKELETON_DEFAULT_WAVE_SPAN_PX, SKELETON_PERIOD, SKELETON_SHIMMER, SKELETON_SHIMMER_BAND_PX,
+    SKELETON_SHIMMER_EXPONENT, SkeletonBlockSpec, SkeletonDesc, SkeletonPreset, SkeletonState,
 };
 pub use slider::{Orientation, SliderDesc, SliderOrientation, SliderTokens};
 pub use soft_wrap::{

@@ -1,7 +1,7 @@
 # ADR-0115：框架级柔和流光骨架屏、分级加载门控（`LoadingTierPolicy`）与解析旋转加载按钮
 
-- **状态**：已采纳（2026-12-14；2026-12-16 演进补充全局加载延迟策略与 `TreeView` 原生骨架行）
-- **关联工单**：`unbound-ui/unbound-ui#1618`、`#1619`、`#1620`、`#1885`、`#1887`、`#1888`
+- **状态**：已采纳（2026-12-14；2026-12-16 演进补充全局加载延迟策略、`TreeView` 原生骨架行与 Fluent 2 预乘扫光/物理统一波前/`TileGrid` 预设）
+- **关联工单**：`unbound-ui/unbound-ui#1618`、`#1619`、`#1620`、`#1885`、`#1887`、`#1888`、`#2022`、`#2023`、`#2024`、`#2025`
 - **关联 ADR**：ADR-0024（虚拟化导航 `TreeView` 契约）、ADR-0037（动效令牌与 `MotionPolicy`）、ADR-0062（`ScrollPersistence` 与延迟滚动恢复）、ADR-0107（声明式动画保活与局部重绘）、ADR-0110（内容切换宿主与 `LoadingGateState`）、ADR-0123（五分类动效策略与强制显式传入）
 
 ## 背景
@@ -67,10 +67,18 @@ ADR-0110 已在 `unbound-widgets` 与 `unbound-app` 中建立了通用骨架预�
   - 越过 `delay_ms` 后，在目标父节点下方**虚拟注入 3 条等高树形骨架行**（`depth = parent.depth + 1`，由 `16×16` 圆角图标块 + 宽度比例 `[0.62, 0.46, 0.54]` 的标签条组成，经 `emit_tree_skeleton_row` 复用 `SkeletonDesc::render_with_policy` 与全局同步 `ShimmerClock` 相位），绝不污染 `TreeViewState::order` 数据集；
   - 懒加载完成后严格遵守 `min_visible_ms` 最短停留防闪烁，随后以 `120ms` `SurfaceFade` 交叉淡变（`CrossFade`）切换为真实子节点；若在 `PendingDelay` 或骨架 `Visible` 期间用户折叠该父节点，立即零等待销毁门控与骨架行。
 
+### 7. Fluent 2 预乘扫光根治、专用不透明令牌、物理统一波前与 `TileGrid` 预设（2026-12-16 演进补充，Spec #2022）
+
+- **GPU 线性预乘渐变插值（`unbound-gpu`）**：`shaders/common.glsl::gradient_color()` 全局由非预乘（straight）RGBA `mix` 切换为线性预乘 Alpha 插值并在 `pm.a > 1e-6` 时解预乘返回 straight RGBA，同步经 `glslc --target-env=vulkan1.3 -O` 重编并通过 `spirv-val` 校验签入 `uber.frag.spv` 与 `exploded_uber.frag.spv`，根治跨透明度渐变色标在暗色背景上的二次抛物线双白峰与暗凹槽。
+- **专用不透明骨架语义令牌（`unbound-theme`）**：新增 `Token::SKELETON_BASE`（槽位 154）与 `Token::SKELETON_SHIMMER`（槽位 155），全主题采用不透明实色（Win11 Dark `#2E2E2E`/`#3E3E3E`、Win11 Light `#E6E6E6`/`#F5F5F5`、HighContrast `#262626`/`#484848`），在 Opaque 与 Transparent Mica 窗口下表现一致。`SkeletonDesc` 静态/减弱动效态回退为 `Token::SKELETON_BASE`，动画态采用 `(Token::SKELETON_BASE, Token::SKELETON_SHIMMER)`。
+- **纯水平 `0°` 物理像素统一波前（`unbound-widgets`）**：移除归一化 UV 纵向偏移分量（固定 `p0.y == p1.y == 0.0`），以 `SKELETON_SHIMMER_BAND_PX = 220.0`、`SKELETON_DEFAULT_WAVE_SPAN_PX = 960.0`、`SKELETON_PERIOD = 1.8`、`SKELETON_ACTIVE_DUTY = 0.84`（尾部约 16% 纯底色静息缓冲）与 `SKELETON_SHIMMER_EXPONENT = 1.25` 驱动跨任意宽高比等速扫光。`SkeletonDesc` 增量提供 `.with_wave_span` / `.with_wave_bounds`，`SkeletonPreset::layout` 与 `LoadingPlaceholder` 自动注入容器原点与跨度，完全兼容 Tier 2 直接补丁且不触发 relayout。
+- **通用 `TileGrid` 预设与合规收口**：新增 `SkeletonPreset::TileGrid { columns, count, tile_height, gap, leading_size }`（左侧方形图标占位 + 右侧主/副两行文本占位）及 `SkeletonPreset::tile_grid`；将 `CardGrid` 媒体块与 `DetailSplit` 主图块圆角由 `6.0` 修正为 `8.0`；将运行时 `SkeletonBoxWidget` / `SkeletonPresetWidget` 的 `tick` 与 `supports_tier2_direct_patch` 门控统一为 `policy.should_snap_for(MotionCategory::Decorative, false)`。
+
 ## 不变量与验证
 
-1. **图元与载荷恒定性不变量**：动画态 `SkeletonDesc` 恒定 1 图元 + 1 `GRADIENT_MIRRORED` 载荷；加载态 `ButtonDesc` 恒定增加 2 `PrimType::Arc` + 2 载荷；跨帧推进相位绝不增减图元/载荷数量，兼容 Tier 2。
-2. **静默期与减弱动效 0-FPS 不变量**：`LoadingGateState::needs_continuous_animation` 在 `PendingDelay`、`Ready` 与 `reduced_motion == true`（或 `Decorative` 关闭）时恒为 `false`；离散阈值统一由 `next_discrete_wake_ms` 精确暴露。
+1. **图元与载荷恒定性不变量**：动画态 `SkeletonDesc` 恒定 1 图元 + 1 `GRADIENT_MIRRORED` 载荷（纯水平 `p0.y == p1.y == 0.0`、`exponent = 1.25`）；静态/`Decorative` 关闭态回退为 1 个 `Token::SKELETON_BASE` 块 + 0 载荷；加载态 `ButtonDesc` 恒定增加 2 `PrimType::Arc` + 2 载荷；跨帧推进相位绝不增减图元/载荷数量，兼容 Tier 2。
+2. **预乘单调性与物理等速不变量**：线性预乘渐变合成亮度在 `t ∈ [0, 1]` 内严格单调无双峰溢出；同一容器/视口波前下任意宽高比骨架块保持 `220dp` 恒定物理带宽与一致物理移动速度。
+3. **静默期与减弱动效 0-FPS 不变量**：`LoadingGateState::needs_continuous_animation` 在 `PendingDelay`、`Ready` 与 `should_snap_for(MotionCategory::Decorative, false) == true` 时恒为 `false`，运行时 `SkeletonBoxWidget` / `SkeletonPresetWidget` 在 `Decorative` 关闭时立即返回 `WidgetTickOutcome::IDLE`；离散阈值统一由 `next_discrete_wake_ms` 精确暴露。
 3. **共享最短停留预算不变量**：T1 与 T2 共享自 T1 显现起算的单次 `min_visible_ms`，T2 升级不重置停留计时。
 4. **虚拟骨架零污染不变量**：`TreeView` 懒加载骨架行仅在视觉投影与渲染层虚拟注入，绝不写入 `TreeViewState::order`，折叠取消后零残留。
 5. **着色器与单测门禁**：`uber.frag.spv` / `exploded_uber.frag.spv` 经 `glslc` 编译并通过 `spirv-val` 校验；`unbound-gpu`、`unbound-widgets` 与 `unbound-app` 单元测试及集成测试全覆盖上述所有不变量。

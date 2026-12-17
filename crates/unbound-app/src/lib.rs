@@ -265,8 +265,9 @@ pub use unbound_widgets::{
     LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingOverlayDesc, LoadingPlaceholder,
     LoadingRevealMode, LoadingTier, LoadingTierPolicy, LoadingVisualStrategy, NavigationAxis,
     NavigationTransitionInfo, PageTransitionFrame, PageTransitionState, PageTransitionTransform,
-    SKELETON_PERIOD, SKELETON_SHIMMER, SPINNER_PERIOD, SkeletonBlockSpec, SkeletonDesc,
-    SkeletonPreset, SkeletonState, SpinnerDesc, SpinnerState, TransitionMode,
+    SKELETON_ACTIVE_DUTY, SKELETON_DEFAULT_WAVE_SPAN_PX, SKELETON_PERIOD, SKELETON_SHIMMER,
+    SKELETON_SHIMMER_BAND_PX, SKELETON_SHIMMER_EXPONENT, SPINNER_PERIOD, SkeletonBlockSpec,
+    SkeletonDesc, SkeletonPreset, SkeletonState, SpinnerDesc, SpinnerState, TransitionMode,
     infer_horizontal_transition, infer_navigation_transition, infer_vertical_transition,
 };
 

@@ -1687,8 +1687,8 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 *避免使用*：用布尔标志硬编码猜测展示转圈还是骨架屏
 
 **全局流光时钟（`ShimmerClock`）**：
-由运行时统一维护的骨架屏扫光归一化相位时钟（`[0.0, 1.0)`），通过 `SkeletonDesc::with_shared_phase` 注入同屏全部活跃骨架块，使多区域骨架保持同相流畅波动，并在无活跃骨架或 `MotionPolicy::reduced_motion == true` 时自动停表归零以维持静止零功耗。
-*避免使用*：每个骨架块各自独立起表导致同屏扫光相位错乱、在无骨架可见时持续空转时钟
+由运行时统一维护的骨架屏扫光归一化相位时钟（`[0.0, 1.0)`，周期 `SKELETON_PERIOD = 1.8s`，含尾部约 16% 静息缓冲），配合纯水平 `0°` **物理像素统一波前**（`SKELETON_SHIMMER_BAND_PX = 220dp`、`SkeletonDesc::with_wave_span` / `with_wave_bounds`）与专用不透明语义令牌 `Token::SKELETON_BASE` / `Token::SKELETON_SHIMMER`，使同屏任意宽高比骨架块以一致物理速度柔和扫过，并在无活跃骨架或 `MotionCategory::Decorative` 关闭时自动停表归零以维持静止 0-FPS 零功耗。
+*避免使用*：每个骨架块各自独立起表或按自身宽度归一化扫光带宽、复用半透明薄纱令牌导致跨透明度插值双峰、在 `Decorative` 关闭时持续空转时钟
 
 **对称钟形包络渐变（`GRADIENT_MIRRORED`）**：
 `GpuPayload::flags` 中的线性渐变修饰标志（对应常量 `GRADIENT_FLAG_MIRRORED = 1 << 1`），指示片元着色器对钳制后的线性参数 `t ∈ [0, 1]` 施加对称钟形包络 `smoothstep(0, 1, 1 - |2t - 1|)`，使单个圆角矩形图元即可呈现两端柔和羽化、中段平滑高光的骨架流光带（`0 → 高光 → 0`）；它不是双色单向渐变，也无需叠加第二个扫光矩形图元。

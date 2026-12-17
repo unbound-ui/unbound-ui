@@ -18,10 +18,18 @@ use crate::primitive::surface;
 use crate::spinner::{SpinnerDesc, SpinnerState};
 use crate::{ControlState, WidgetOutput};
 
-/// 扫光宽度占骨架宽度的比例。
+/// 扫光宽度占骨架宽度的比例（保留供 [`SkeletonDesc::shimmer_rect`] 向后兼容）。
 pub const SKELETON_SHIMMER: f32 = 0.32;
-/// 默认速度下的扫光周期（秒）。
-pub const SKELETON_PERIOD: f32 = 1.6;
+/// 骨架屏物理像素扫光带宽（逻辑像素，对齐 Fluent 2 统一波前）。
+pub const SKELETON_SHIMMER_BAND_PX: f32 = 220.0;
+/// 骨架屏默认物理波前参考跨度（逻辑像素）。
+pub const SKELETON_DEFAULT_WAVE_SPAN_PX: f32 = 960.0;
+/// 默认速度下的扫光周期（秒，含尾部约 16% 静息缓冲）。
+pub const SKELETON_PERIOD: f32 = 1.8;
+/// 单周期内有效扫光占空比（`t ∈ (0.84, 1.0)` 处于纯 `SKELETON_BASE` 尾部静息态）。
+pub const SKELETON_ACTIVE_DUTY: f32 = 0.84;
+/// 骨架屏对称钟形包络指数（柔和收窄高光芯部、拉宽羽化过渡翼）。
+pub const SKELETON_SHIMMER_EXPONENT: f32 = 1.25;
 /// 加载门控默认延迟显现阈值（毫秒）：短于该时长的加载不显示占位符以防瞬闪。
 pub const DEFAULT_LOADING_DELAY_MS: u32 = 250;
 /// 加载门控默认最短停留时长（毫秒）：占位符显现后至少保留该时长以防瞬闪。
@@ -40,6 +48,10 @@ pub struct SkeletonDesc {
     pub animated: bool,
     /// 可选外部注入的全局同步扫光相位 `[0.0, 1.0)`；为 `None` 时回退消费 [`SkeletonState::phase`]。
     pub shared_phase: Option<f32>,
+    /// 可选外部注入的物理波前跨度（逻辑像素）；为 `None` 时默认使用 [`SKELETON_DEFAULT_WAVE_SPAN_PX`]。
+    pub wave_span_px: Option<f32>,
+    /// 可选外部注入的物理波前起点 X 坐标（逻辑像素）；为 `None` 时默认以 `0.0` 为全局起点。
+    pub wave_origin_x: Option<f32>,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -54,6 +66,8 @@ impl SkeletonDesc {
             radius: 4.0,
             animated: false,
             shared_phase: None,
+            wave_span_px: None,
+            wave_origin_x: None,
             z: 400,
         }
     }
@@ -69,6 +83,24 @@ impl SkeletonDesc {
     #[must_use]
     pub fn with_shared_phase(mut self, phase: Option<f32>) -> Self {
         self.shared_phase = phase.map(|p| if p.is_finite() { p.rem_euclid(1.0) } else { 0.0 });
+        self
+    }
+
+    /// 注入物理统一波前跨度（逻辑像素，自动钳制不小于 [`SKELETON_SHIMMER_BAND_PX`]）。
+    #[must_use]
+    pub fn with_wave_span(mut self, span_px: Option<f32>) -> Self {
+        self.wave_span_px = span_px
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v.max(SKELETON_SHIMMER_BAND_PX));
+        self
+    }
+
+    /// 注入容器对齐的物理统一波前起点与跨度（逻辑像素，跨度自动钳制不小于 [`SKELETON_SHIMMER_BAND_PX`]）。
+    #[must_use]
+    pub fn with_wave_bounds(mut self, origin_x: f32, span_px: f32) -> Self {
+        self.wave_origin_x = origin_x.is_finite().then_some(origin_x);
+        self.wave_span_px = (span_px.is_finite() && span_px > 0.0)
+            .then(|| span_px.max(SKELETON_SHIMMER_BAND_PX));
         self
     }
 
@@ -125,7 +157,7 @@ impl SkeletonDesc {
                 primitives: vec![surface(
                     self.rect,
                     self.radius,
-                    Token::SURFACE_SUNKEN,
+                    Token::SKELETON_BASE,
                     self.z,
                 )],
                 payloads: Vec::new(),
@@ -143,20 +175,41 @@ impl SkeletonDesc {
         } else {
             0.0
         };
-        // 宽幅柔和流光带自左侧平滑滑入并完全滑出右侧，配合 `GRADIENT_FLAG_MIRRORED` 钟形包络无硬边。
-        let band_w = (SKELETON_SHIMMER * 2.0).clamp(0.25, 0.9);
-        let start_x = -band_w + t * (1.0 + band_w);
-        let end_x = start_x + band_w;
+        // Fluent 2 纯水平 0° 物理像素统一波前：跨任意宽高比保持恒定逻辑像素带宽与等速移动，
+        // 尾部约 16% 处于静息缓冲（光带完全位于跨度右侧外，呈现纯 SKELETON_BASE 避免循环突跳）。
+        let band_px = SKELETON_SHIMMER_BAND_PX;
+        let span_px = self
+            .wave_span_px
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(SKELETON_DEFAULT_WAVE_SPAN_PX)
+            .max(band_px);
+        let origin_x = if let Some(explicit_origin) = self.wave_origin_x.filter(|v| v.is_finite()) {
+            explicit_origin
+        } else if self.wave_span_px.is_none()
+            && self.rect.origin.x.is_finite()
+            && self.rect.origin.x >= span_px
+        {
+            // 超宽屏独立骨架块超出默认跨度时按跨度平移对齐，确保右侧区域仍可见等速扫光。
+            (self.rect.origin.x / span_px).floor() * span_px
+        } else {
+            0.0
+        };
+        let u = (t / SKELETON_ACTIVE_DUTY).min(1.0);
+        let wave_start_px = origin_x - band_px + u * (span_px + band_px);
+        let wave_end_px = wave_start_px + band_px;
+        let rect_w = self.rect.width().max(1e-3);
+        let start_x = (wave_start_px - self.rect.origin.x) / rect_w;
+        let end_x = (wave_end_px - self.rect.origin.x) / rect_w;
 
         let payload = GpuPayload::gradient_linear_mirrored(
             [start_x, 0.0],
-            [end_x, 0.18],
-            u32::from(Token::SURFACE_SUNKEN.raw()),
-            u32::from(Token::CONTROL_HOVER.raw()),
-            1.0,
+            [end_x, 0.0],
+            u32::from(Token::SKELETON_BASE.raw()),
+            u32::from(Token::SKELETON_SHIMMER.raw()),
+            SKELETON_SHIMMER_EXPONENT,
         );
 
-        let mut prim = surface(self.rect, self.radius, Token::SURFACE_SUNKEN, self.z);
+        let mut prim = surface(self.rect, self.radius, Token::SKELETON_BASE, self.z);
         prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
             PrimType::RoundedRect,
             BlendMode::Normal,
@@ -271,6 +324,19 @@ pub enum SkeletonPreset {
         /// 网格横纵间距（逻辑像素，默认 `12.0`）。
         gap: f32,
     },
+    /// 通用横向紧凑磁贴网格骨架：多列等宽磁贴（左侧方形图标占位 + 右侧主/副两行文本占位）。
+    TileGrid {
+        /// 网格列数（至少 1）。
+        columns: usize,
+        /// 磁贴总数；为 `0` 时按容器高度与列数自动估算。
+        count: usize,
+        /// 单张磁贴高度（逻辑像素，默认 `56.0`）。
+        tile_height: f32,
+        /// 网格横纵间距（逻辑像素，默认 `10.0`）。
+        gap: f32,
+        /// 左侧方形图标占位尺寸（逻辑像素，默认 `32.0`）。
+        leading_size: f32,
+    },
     /// 通用设置卡片堆栈骨架：默认 69px 卡片高度 + 3px 卡片间距，对齐 Win11 设置卡片几何。
     SettingsCards {
         /// 卡片数量；为 `0` 时按容器高度自动估算（至少 1 张）。
@@ -324,6 +390,18 @@ impl SkeletonPreset {
             count,
             card_height: 168.0,
             gap: 12.0,
+        }
+    }
+
+    /// 构造默认参数的横向紧凑磁贴网格骨架预设。
+    #[must_use]
+    pub const fn tile_grid(columns: usize, count: usize) -> Self {
+        Self::TileGrid {
+            columns,
+            count,
+            tile_height: 56.0,
+            gap: 10.0,
+            leading_size: 32.0,
         }
     }
 
@@ -411,6 +489,23 @@ impl SkeletonPreset {
                 z,
                 &mut blocks,
             ),
+            Self::TileGrid {
+                columns,
+                count,
+                tile_height,
+                gap,
+                leading_size,
+            } => layout_tile_grid(
+                bounds,
+                *columns,
+                *count,
+                *tile_height,
+                *gap,
+                *leading_size,
+                animated,
+                z,
+                &mut blocks,
+            ),
             Self::SettingsCards {
                 count,
                 card_height,
@@ -455,6 +550,11 @@ impl SkeletonPreset {
                     push_clipped_block(bounds, translated, spec.radius, animated, z, &mut blocks);
                 }
             }
+        }
+        // 为容器内所有骨架块统一注入容器级物理波前原点与跨度，保证跨块等速同相扫过。
+        let wave_span = bounds.width().max(SKELETON_SHIMMER_BAND_PX);
+        for block in &mut blocks {
+            *block = block.with_wave_bounds(bounds.origin.x, wave_span);
         }
         blocks
     }
@@ -607,7 +707,7 @@ fn layout_card_grid(
         push_clipped_block(
             bounds,
             Rect::new(x, y, card_w, media_h),
-            6.0,
+            8.0,
             animated,
             z,
             out,
@@ -632,6 +732,98 @@ fn layout_card_grid(
             push_clipped_block(
                 bounds,
                 Rect::new(x, sub_y, card_w * 0.46, sub_h),
+                4.0,
+                animated,
+                z,
+                out,
+            );
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn layout_tile_grid(
+    bounds: Rect,
+    columns: usize,
+    count: usize,
+    tile_height: f32,
+    gap: f32,
+    leading_size: f32,
+    animated: bool,
+    z: u16,
+    out: &mut Vec<SkeletonDesc>,
+) {
+    let cols = columns.max(1);
+    let g = sanitize_non_negative(gap, 10.0);
+    let th = sanitize_positive(tile_height, 56.0).max(28.0);
+    let total_gap_x = g * (cols.saturating_sub(1) as f32);
+    let tile_w = (bounds.width() - total_gap_x) / (cols as f32);
+    if tile_w < 36.0 {
+        return;
+    }
+
+    let stride_y = th + g;
+    let visible_rows = ((bounds.height() + g) / stride_y).floor().max(1.0) as usize;
+    let total = if count == 0 {
+        visible_rows.saturating_mul(cols)
+    } else {
+        count
+    };
+
+    for idx in 0..total {
+        let col = idx % cols;
+        let row = idx / cols;
+        let x = bounds.origin.x + (col as f32) * (tile_w + g);
+        let y = bounds.origin.y + (row as f32) * stride_y;
+        if y >= bounds.origin.y + bounds.height() {
+            break;
+        }
+        let avail_h = (bounds.origin.y + bounds.height() - y).min(th);
+        if avail_h < 20.0 {
+            break;
+        }
+
+        let lead_sz = sanitize_positive(leading_size, 32.0)
+            .min((avail_h - 4.0).max(12.0))
+            .min(tile_w * 0.38)
+            .max(12.0);
+        let icon_y = y + (avail_h - lead_sz) * 0.5;
+        push_clipped_block(
+            bounds,
+            Rect::new(x, icon_y, lead_sz, lead_sz),
+            4.0,
+            animated,
+            z,
+            out,
+        );
+
+        let text_x = x + lead_sz + 10.0;
+        let text_w = (x + tile_w - text_x).max(0.0);
+        if text_w < 12.0 {
+            continue;
+        }
+
+        let title_h = (avail_h * 0.24).clamp(8.0, 13.0);
+        let sub_h = (avail_h * 0.18).clamp(6.0, 10.0);
+        let line_gap = 6.0;
+        let block_h = title_h + sub_h + line_gap;
+        let title_y = y + (avail_h - block_h).max(0.0) * 0.5;
+        let title_ratio = if idx % 2 == 0 { 0.72 } else { 0.62 };
+        let sub_ratio = if idx % 3 == 0 { 0.88 } else { 0.76 };
+
+        push_clipped_block(
+            bounds,
+            Rect::new(text_x, title_y, text_w * title_ratio, title_h),
+            4.0,
+            animated,
+            z,
+            out,
+        );
+        let sub_y = title_y + title_h + line_gap;
+        if sub_y + sub_h <= y + avail_h {
+            push_clipped_block(
+                bounds,
+                Rect::new(text_x, sub_y, text_w * sub_ratio, sub_h),
                 4.0,
                 animated,
                 z,
@@ -787,7 +979,7 @@ fn layout_detail_split(
                     right_w,
                     hero_h.min(bounds.origin.y + bounds.height() - hero_y),
                 ),
-                6.0,
+                8.0,
                 animated,
                 z,
                 out,
@@ -1810,7 +2002,7 @@ impl LoadingPlaceholder {
 #[cfg(test)]
 mod tests {
     use accesskit::{Live, Role};
-    use unbound_anim::MotionPolicy;
+    use unbound_anim::{CategoryMotionPolicy, MotionCategory, MotionPolicy};
     use unbound_gpu::data::{PrimFlags, PrimType};
     use unbound_math::Rect;
     use unbound_theme::Token;
@@ -1818,8 +2010,9 @@ mod tests {
     use crate::skeleton::{
         DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS, LoadingGateConfig,
         LoadingGatePhase, LoadingGateState, LoadingPlaceholder, LoadingRevealMode, LoadingTier,
-        LoadingTierPolicy, LoadingVisualStrategy, SKELETON_PERIOD, SkeletonBlockSpec, SkeletonDesc,
-        SkeletonPreset, SkeletonState,
+        LoadingTierPolicy, LoadingVisualStrategy, SKELETON_ACTIVE_DUTY,
+        SKELETON_DEFAULT_WAVE_SPAN_PX, SKELETON_PERIOD, SKELETON_SHIMMER_BAND_PX,
+        SKELETON_SHIMMER_EXPONENT, SkeletonBlockSpec, SkeletonDesc, SkeletonPreset, SkeletonState,
     };
     use crate::spinner::SpinnerState;
 
@@ -1833,7 +2026,7 @@ mod tests {
         assert_eq!(output.primitives.len(), 1);
         assert_eq!(
             output.primitives[0].fill_token_or_uv,
-            u32::from(Token::SURFACE_SUNKEN.raw())
+            u32::from(Token::SKELETON_BASE.raw())
         );
         assert!(output.a11y.is_none());
         assert!(output.hit.is_none());
@@ -1854,10 +2047,13 @@ mod tests {
         assert_eq!(
             output0.payloads[0].gradient_tokens(),
             (
-                u32::from(Token::SURFACE_SUNKEN.raw()),
-                u32::from(Token::CONTROL_HOVER.raw()),
+                u32::from(Token::SKELETON_BASE.raw()),
+                u32::from(Token::SKELETON_SHIMMER.raw()),
             )
         );
+        assert_eq!(output0.payloads[0].p0[1], 0.0);
+        assert_eq!(output0.payloads[0].p1[1], 0.0);
+        assert_eq!(output0.payloads[0].p2[1], SKELETON_SHIMMER_EXPONENT);
 
         // 推进相位后图元与载荷数量保持恒定（兼容 Tier 2），仅扫光坐标平移。
         assert!(state.tick_with_policy(SKELETON_PERIOD * 0.4, true, MotionPolicy::normal()));
@@ -1890,7 +2086,7 @@ mod tests {
         assert_eq!(output.primitives.len(), 1);
         assert_eq!(
             output.primitives[0].fill_token_or_uv,
-            u32::from(Token::SURFACE_SUNKEN.raw())
+            u32::from(Token::SKELETON_BASE.raw())
         );
 
         let mut state = SkeletonState::new();
@@ -1942,11 +2138,12 @@ mod tests {
         let presets = [
             SkeletonPreset::list(4),
             SkeletonPreset::card_grid(3, 6),
+            SkeletonPreset::tile_grid(3, 6),
             SkeletonPreset::settings_cards(4),
             SkeletonPreset::detail_split(),
             SkeletonPreset::text_block(5),
             SkeletonPreset::custom(vec![
-                SkeletonBlockSpec::new(Rect::new(0.0, 0.0, 120.0, 24.0)).with_radius(6.0),
+                SkeletonBlockSpec::new(Rect::new(0.0, 0.0, 120.0, 24.0)).with_radius(8.0),
                 SkeletonBlockSpec::new(Rect::new(0.0, 32.0, 300.0, 80.0)),
             ]),
         ];
@@ -2285,5 +2482,123 @@ mod tests {
         let tier_skel = LoadingTierPolicy::from_policy_skeleton(policy, SkeletonPreset::list(3));
         assert_eq!(tier_skel.delay_ms, 400);
         assert_eq!(tier_skel.min_visible_ms, 350);
+    }
+
+    #[test]
+    fn physical_wavefront_is_pure_horizontal_with_constant_band_width_and_resting_tail() {
+        let state = SkeletonState::new();
+        let policy = MotionPolicy::normal();
+        let blocks = [
+            SkeletonDesc::new(Rect::new(20.0, 20.0, 24.0, 24.0))
+                .animated()
+                .with_shared_phase(Some(0.42))
+                .with_wave_bounds(0.0, SKELETON_DEFAULT_WAVE_SPAN_PX),
+            SkeletonDesc::new(Rect::new(120.0, 20.0, 160.0, 50.0))
+                .animated()
+                .with_shared_phase(Some(0.42))
+                .with_wave_bounds(0.0, SKELETON_DEFAULT_WAVE_SPAN_PX),
+            SkeletonDesc::new(Rect::new(40.0, 100.0, 750.0, 12.0))
+                .animated()
+                .with_shared_phase(Some(0.42))
+                .with_wave_bounds(0.0, SKELETON_DEFAULT_WAVE_SPAN_PX),
+        ];
+
+        let mut physical_starts = Vec::new();
+        for block in &blocks {
+            let out = block.render_with_policy(&state, policy);
+            assert_eq!(out.primitives.len(), 1);
+            assert_eq!(out.payloads.len(), 1);
+            let pl = out.payloads[0];
+            assert_eq!(
+                pl.p0[1], 0.0,
+                "pure horizontal wavefront must have p0.y == 0.0"
+            );
+            assert_eq!(
+                pl.p1[1], 0.0,
+                "pure horizontal wavefront must have p1.y == 0.0"
+            );
+            assert_eq!(pl.p2[1], SKELETON_SHIMMER_EXPONENT);
+
+            let phys_start = block.rect.origin.x + pl.p0[0] * block.rect.width();
+            let phys_end = block.rect.origin.x + pl.p1[0] * block.rect.width();
+            assert!(
+                ((phys_end - phys_start) - SKELETON_SHIMMER_BAND_PX).abs() < 1e-2,
+                "physical band width must stay 220dp across aspect ratios, got {}",
+                phys_end - phys_start
+            );
+            physical_starts.push(phys_start);
+        }
+        assert!((physical_starts[0] - physical_starts[1]).abs() < 1e-2);
+        assert!((physical_starts[1] - physical_starts[2]).abs() < 1e-2);
+
+        // 尾部静息缓冲期（t >= SKELETON_ACTIVE_DUTY）：光带完全移出容器右侧，p0.x >= 1.0 呈现纯底色。
+        let tail_block = SkeletonDesc::new(Rect::new(100.0, 20.0, 200.0, 16.0))
+            .animated()
+            .with_shared_phase(Some(SKELETON_ACTIVE_DUTY + 0.08))
+            .with_wave_bounds(0.0, 600.0);
+        let tail_out = tail_block.render_with_policy(&state, policy);
+        assert!(
+            tail_out.payloads[0].p0[0] >= 1.0,
+            "resting tail must push wavefront past block right edge, got p0.x = {}",
+            tail_out.payloads[0].p0[0]
+        );
+    }
+
+    #[test]
+    fn tile_grid_preset_and_card_detail_radii_follow_fluent_0_4_8_contract() {
+        let bounds = Rect::new(20.0, 24.0, 640.0, 240.0);
+        let tile_preset = SkeletonPreset::tile_grid(3, 6);
+        assert_eq!(
+            tile_preset,
+            SkeletonPreset::TileGrid {
+                columns: 3,
+                count: 6,
+                tile_height: 56.0,
+                gap: 10.0,
+                leading_size: 32.0,
+            }
+        );
+
+        let tile_blocks = tile_preset.layout(bounds, true, 400);
+        // 6 张磁贴 ×（左侧方形图标 + 右侧主副两行文本）= 18 个骨架块。
+        assert_eq!(tile_blocks.len(), 18);
+        for block in &tile_blocks {
+            assert!(bounds.inflate(0.01).contains_rect(&block.rect));
+            assert_eq!(block.wave_origin_x, Some(bounds.origin.x));
+            assert_eq!(block.wave_span_px, Some(bounds.width()));
+            assert!(
+                [0.0, 4.0, 8.0].contains(&block.radius),
+                "TileGrid block radius must obey 0/4/8 contract, got {}",
+                block.radius
+            );
+        }
+
+        // CardGrid 媒体块与 DetailSplit 主图块均应使用合规 8.0 圆角（清除历史 6.0）。
+        let card_blocks = SkeletonPreset::card_grid(3, 3).layout(bounds, true, 400);
+        assert!(card_blocks.iter().any(|b| (b.radius - 8.0).abs() < 1e-3));
+        assert!(card_blocks.iter().all(|b| (b.radius - 6.0).abs() > 1e-3));
+
+        let split_blocks = SkeletonPreset::detail_split().layout(bounds, true, 400);
+        assert!(split_blocks.iter().any(|b| (b.radius - 8.0).abs() < 1e-3));
+        assert!(split_blocks.iter().all(|b| (b.radius - 6.0).abs() > 1e-3));
+    }
+
+    #[test]
+    fn decorative_category_disabled_degrades_skeleton_to_static_base_without_payloads() {
+        let deco_off = MotionPolicy::normal()
+            .with_category(MotionCategory::Decorative, CategoryMotionPolicy::new(false, 1.0));
+        assert!(!deco_off.reduced_motion);
+
+        let mut state = SkeletonState::new();
+        assert!(!state.tick_with_policy(0.1, true, deco_off));
+        assert_eq!(state.phase(), 0.0);
+
+        let out = desc().animated().render_with_policy(&state, deco_off);
+        assert_eq!(out.primitives.len(), 1);
+        assert!(out.payloads.is_empty());
+        assert_eq!(
+            out.primitives[0].fill_token_or_uv,
+            u32::from(Token::SKELETON_BASE.raw())
+        );
     }
 }
