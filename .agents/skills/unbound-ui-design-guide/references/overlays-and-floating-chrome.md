@@ -55,18 +55,24 @@
   - **`Translucent`（无模糊薄纱）**：保留通透透色感、零模糊 GPU Pass；
   - **`Solid`（不透明纯色）**：纯色实底 + `1px` 描边 + 解析阴影（同时作为高对比度与关闭透明效果时的零抖动回退态）；
   - **`Flat`（扁平纯色）**：实底 + 弱化阴影，纯靠明度阶梯与细描边分层。
+- **顶部微高光令牌**：`SurfaceChrome` 默认联动 **`Token::SURFACE_TOP_HIGHLIGHT`** 输出顶部 `1px` 内沿微高光以强化悬浮立体层次；高对比度主题（`ThemeKind::HighContrast`）下自动置为透明禁用，业务层严禁硬编码白色高光线。
 - **拖拽/缩放降级**：浮层处于拖拽或调尺寸过渡帧时，设置 `is_dragging_or_resizing = true`（自动经 `SurfaceOverride` 跳过实时模糊 Pass 保持 60fps），禁止手动拼接裸 `.opacity(...)`。
 
-### 2.2 圆角、描边与解析阴影阶梯
+### 2.2 圆角、描边与 `OverlayElevationTier` 五档解析阴影阶梯
 
 | 视觉维度 | 锁定规范（逻辑像素 DIP） | 说明 |
 | :--- | :--- | :--- |
-| **浮层外框圆角** | **`8.0 dp`**（`ACRYLIC_OVERLAY_RADIUS`） | 与内部控件 `4.0 dp` 圆角形成 2:1 嵌套比；停靠抽屉贴边侧可为 `0 dp` |
-| **外框微描边** | **`1.0 px` `Token::CARD_BORDER`** | 浅色 5.9% 黑薄纱 / 深色 5.1% 白薄纱，严禁实色灰描边 |
-| **菜单层级阴影** | **`18.0 dp`** | `MenuFlyout`、`ContextMenu`、下拉菜单 |
-| **标准悬浮面阴影** | **`20.0 dp`**（`ACRYLIC_OVERLAY_SHADOW`） | `FloatingSurface`、常规亚克力浮岛与工具条 |
-| **锚定弹层/引导阴影** | **`24.0 dp`** | `Flyout`、`Popover`、`TeachingTip`（含指示尖角） |
-| **模态对话框阴影** | **`40.0 dp`** + `Token::SCRIM` | `StandardModal`、`ContentDialog`、`StandardAlertDialog` |
+| **浮层外框圆角** | **`8.0 dp`**（`ACRYLIC_OVERLAY_RADIUS`） | 与内部控件 `4.0 dp` 圆角形成严格 2:1 嵌套比；停靠抽屉贴边侧可为 `0 dp` |
+| **外框微描边与高光** | **`1.0 px` `Token::CARD_BORDER`** + **`Token::SURFACE_TOP_HIGHLIGHT`** | 浅/深色薄纱描边配顶部内沿微高光（高对比度下高光自动透明），严禁实色灰描边 |
+| **`OverlayElevationTier::Tooltip`** | **`8.0 dp`** | `ToolTip` 轻量悬停提示 |
+| **`OverlayElevationTier::Menu`** | **`18.0 dp`** | `MenuFlyout`、`ContextMenu`、下拉菜单 |
+| **`OverlayElevationTier::Island`** | **`20.0 dp`**（`ACRYLIC_OVERLAY_SHADOW`） | `FloatingSurface`、常规亚克力浮岛与紧凑工具条 |
+| **`OverlayElevationTier::Flyout`**（默认） | **`24.0 dp`** | `Flyout`、`Popover`、`TeachingTip`（含指示尖角） |
+| **`OverlayElevationTier::Modal`** | **`40.0 dp`** + `Token::SCRIM` | `StandardModal`、`ContentDialog`、`StandardAlertDialog` |
+
+> **紧凑悬浮工具条与双区模态托盘预设**：
+> - **`FloatingSurfaceDesc::compact_toolbar(origin)`**：官方 **`36 dp`** 紧凑悬浮工具条预设（搭配 `compact_toolbar_button` 幽灵图标按钮与 `compact_toolbar_divider` 分隔线），自动继承 `OverlayElevationTier::Island`、`8.0 dp` 圆角与非阻断共存契约。
+> - **`StandardModal` 双区底部沉降托盘**：存在结构化底部操作列表时，正文下方固定渲染顶部 `1px Token::DIVIDER` 分割线 + **`Token::SURFACE_SUNKEN`** 沉降操作托盘，统一拉开内容区与操作区层次。
 
 ### 2.3 三档语义内边距 `OverlayPaddingPreset`（ADR-0126）
 
@@ -91,7 +97,7 @@
 ### 2.5 浮层视觉克制、Accent 实心预算与暗色亚克力不透脏（ADR-0127）
 
 - **Accent 实心色块预算（整张浮层 / 每独立区块最多 1 个 `Token::PRIMARY` 主 CTA）**：
-  - **唯一主 CTA**：仅主要提交、应用或确认按钮允许使用实心 `Token::PRIMARY` 底色 + `Token::ON_PRIMARY` 前景，确保视觉焦点唯一。
+  - **唯一主 CTA 与自动降级**：仅主要提交、应用或确认按钮允许使用实心 `Token::PRIMARY` 底色 + `Token::ON_PRIMARY` 前景；`StandardModal` 双区底部托盘与操作栏内置单主 CTA 自动降级（`resolve_single_primary_variant`），若出现多余 `Primary` 动作将自动降级为 `Secondary`，确保整张浮层焦点唯一。
   - **多选/分段与工具栏开关**：`Segmented`、`ToggleSplitButton`、`AppBarToggleButton` 及工具栏/浮层内的激活态开关，统一采用 **`4.0 dp` 圆角柔底**（`Token::PRIMARY_SOFT` / `Token::NAV_SELECTED`）+ **`2px` `Token::PRIMARY` 底部指示条** + 正文/强调色前景，严禁整块满铺高饱和 `Token::PRIMARY` 实心色块。
   - **单选选项列表**：浮层内的单选档位、预设与历史记录列表统一走 **`ButtonDesc::list_item`**（`Token::NAV_SELECTED` 浅底 + 左侧 `3px` `Token::PRIMARY` 竖条 + `Token::TEXT_PRIMARY`），严禁将多个单选行写成 `ButtonVariant::Primary` 实心蓝框。
   - **禁止 `pill_filter` 大药丸进入桌面浮层**：禁止在桌面端工具栏、设置浮层与面板中使用大圆角 `ButtonDesc::pill_filter` 药丸组；桌面浮层内选项组一律收敛为 `4.0 dp` 圆角分段控件、标准勾选框（行高 `>= 32 dp`）或 `list_item` 列表行。
@@ -163,7 +169,7 @@
 提交任何涉及浮层、菜单、模态、抽屉或悬浮 Chrome 的代码前，逐项核对：
 
 - [ ] **五类归位清晰**：已对照第 1 节决策树落入五类官方浮层之一，页内状态走 `InfoBar`/`Banner`，顶层通知走 `NoticeHost`，未误用已弃用的 `Popup`。
-- [ ] **通道与 Z 域合规**：未出现裸 `.portal_root()`、魔法整数 `.z_index()` 或 `FLOATING_ACRYLIC_Z_BASE`；所有浮层均走标准声明式入口并落入正确 `ZBand`。
+- [ ] **通道、Z 域与零豁免门禁合规**：未出现裸 `.portal_root()`、魔法整数 `.z_index()` 或 `FLOATING_ACRYLIC_Z_BASE`；所有浮层均走标准声明式入口并落入正确 `ZBand`；`unbound-ui` 本仓 `scripts/check_overlay_hygiene.py` 已实现零历史豁免收口（`LEGACY_EXEMPTIONS == {}`，6 大核心目录全绿）。
 - [ ] **统一材质渲染**：底板统一走 `SurfaceChrome::overlay`，零手写 `Token::OVERLAY_BG` / `Token::SURFACE_RAISED` / 独立 `BackdropRequest` / 裸固定透明度；暗色瞬态亚克力保持防透脏低饱和配方（`saturation <= 1.0`），在各 `SurfaceStyle` 与高对比度下均清晰可读。
 - [ ] **Accent 预算与几何内边距**：单浮层/区块最多 1 个 `Token::PRIMARY` 主 CTA，禁用 `pill_filter` 大药丸进入桌面浮层；外框圆角 `8.0 dp`、`1px CARD_BORDER` 与标准解析阴影阶梯；设置/信息弹层使用 `OverlayPaddingPreset::Comfortable`（`>= 16 dp` 主侧留白）。
 - [ ] **自适应高度与有效锚点**：无硬编码经验高度上限（`320/340/360/520 dp`）；锚点键指向当帧真实挂载节点，贴近视口边缘可自动翻转并钳制在 `safe_margin` 内。
