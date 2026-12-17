@@ -1008,6 +1008,7 @@ impl<A: Application> AppRuntime<A> {
         }
         let post_menu_prims_before = self.collector.primitives.len();
         let post_menu_regions_before = self.collector.regions.len();
+        self.pending_select_commits.clear();
         self.emit_builtin_text_context_menu(raster_scale);
         self.emit_active_context_menu_tooltip();
         if capture_exploded_layers {
