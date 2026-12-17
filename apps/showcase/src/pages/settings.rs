@@ -27,8 +27,9 @@ use unbound_settings::{
     SettingDefinition, SettingEffectLevel, SettingSurface, SettingValueType, SettingsActionDecoder,
     SettingsEvent, SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor,
     SettingsModuleId, SettingsNavigationIntent, SettingsRegistry, SettingsRenderHooks,
-    SettingsStore, SettingsSystemBuilder, SettingsViewBuilderExt, SettingsViewConfig,
-    SettingsViewState, ValueConstraint, store_backdrop_preference, store_background_settings,
+    SettingsStore, SettingsStrings, SettingsSystemBuilder, SettingsViewBuilderExt,
+    SettingsViewConfig, SettingsViewState, ValueConstraint,
+    render_settings_backup_and_reset_section, store_backdrop_preference, store_background_settings,
     store_clamped_ui_scale, store_devtools_policy, store_effective_backdrop_strength,
     store_effective_theme_kind, store_resolve_accent_color, store_theme_preference,
     sync_declarative_controls_from_store, sync_declarative_inputs_to_store,
@@ -383,8 +384,18 @@ impl SettingsRenderHooks for ShowcaseSettingsHooks {
         &mut self,
         page: &mut SettingsPage<'_, '_>,
         slot: SettingsExtensionSlot<'_>,
-        _store: &SettingsStore,
+        store: &SettingsStore,
     ) {
+        if slot == SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Storage) {
+            let strings = SettingsStrings::for_locale(self.locale);
+            render_settings_backup_and_reset_section(
+                page,
+                mix_key(SETTINGS_VIEW_ROOT_KEY, 0x570a_bace),
+                store,
+                &strings,
+            );
+            return;
+        }
         if slot != SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Appearance) {
             return;
         }

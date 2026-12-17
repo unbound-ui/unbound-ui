@@ -158,9 +158,9 @@
    - 通过编译期 `const` 断言强制锁定全部四档恒满足格式塔接近律 `section_gap >= 2.0 * header_gap`。
    - 移除零生产调用的孤儿字号常量 `font_size::SECTION_TITLE`，全框架分节标题统一使用 `font_size::BODY_STRONG`（`14.0px`）+ `weight::SEMIBOLD`。
    - 新增通用非设置页分节容器 `ViewBuilder::section_stack(key, SectionDensity::..., |stack| ...)`（`SectionStack` + `ContentSection`，提供 `section` / `section_untitled` / `section_with_header` / `custom_block` 与 `item` / `row` / `text_primary` / `text_muted` / `text_muted_wrap` / `card`），承接向导、发布说明、表单、任务列表与弹窗等全部非设置页分节场景。
-3. **强类型升级 `SettingsRenderHooks`（同步互引 ADR-0114）**：
-   - 将位于滚动区外的顶部横幅位点从 `SettingsExtensionSlot` 拆分为独立钩子 `SettingsRenderHooks::render_top_banner(&mut self, _view: &mut ViewBuilder<'_>)`；
-   - `SettingsRenderHooks::render_slot`（保留 `ModuleExtraOptions` / `ModuleFooterSections` / `CompositeFooterSections`）、`render_custom_module` 与 `render_subpage` 统一升级为强类型 `&mut SettingsPage<'_, '_>`，从接口签名层杜绝下游扩展钩子绕开 `SettingsPage` 裸排分节。
+3. **强类型升级 `SettingsRenderHooks`（同步互引 ADR-0114；2026-12-17 `#2121` 极简冻结头收口）**：
+   - 冻结标题头严格仅保留单行大标题或「返回按钮 + 面包屑」，彻底移除滚动区外固定横幅容器与旧钩子 `SettingsRenderHooks::render_top_banner`；宿主顶部横幅统一收口为滚动区首部强类型插槽 `SettingsExtensionSlot::PageTopBanner`，经 `SettingsPage::banner_block` / `alert` / `banner` 受控原语渲染并随正文自然滚动；
+   - `SettingsRenderHooks::render_slot`（覆盖 `PageTopBanner` / `ModuleExtraOptions` / `ModuleFooterSections` / `CompositeFooterSections`）、`render_custom_module` 与 `render_subpage` 统一保持强类型 `&mut SettingsPage<'_, '_>`，从接口签名层杜绝下游扩展钩子绕开 `SettingsPage` 裸排分节。
 4. **运行时无头布局不变量与零编译静态卫生门禁（`unbound-app::testing` + `scripts/`）**：
    - 为 `SettingsSection`、`ContentSection`、`SectionHeader` 与 `SettingsUpdateHero` 写入确定性 `debug_meta.role_name`；
    - 扩展 `LayoutInvariantConfig`（新增 `check_section_spacing: bool`，默认 `true`）与 `LayoutViolation`（新增 `SectionSpacingViolation` 与 `NakedSectionHeaderSticking`），在无头回归测试中自动拦截跨节间距不足（`SettingsSection < 32px`、`SettingsUpdateHero` 后 `< 14px`、通用分节 `gap_above < 1.5 * header_to_body_gap`）以及相邻卡片间直接夹着贴卡裸文本的回归；

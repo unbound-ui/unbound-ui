@@ -601,10 +601,10 @@ fn render_declarative_primary_control(
 
 /// 渲染 `SoftRestart` 防溢出分级提交栏（`PendingChanges` / `RestartDeferred` / `Applied`）。
 ///
-/// 位于内容区顶部固定横幅槽（滚动区之外）；处于 [`SoftRestartBannerState::Hidden`] 时零高度。
-/// 外层采用纵向弹性卡片与自动换行操作区，确保窄视口（`640px`）下按钮严格落在卡片矩形内部。
+/// 位于滚动容器首部（随页面正文自然滚动）；处于 [`SoftRestartBannerState::Hidden`] 时零占位。
+/// 经 [`SettingsPage::banner_block`] 受控横幅原语构建，确保窄视口（`640px`）下按钮严格落在卡片矩形内部。
 pub fn render_soft_restart_banner(
-    col: &mut ViewBuilder<'_>,
+    page: &mut SettingsPage<'_, '_>,
     root_key: u64,
     store: &SettingsStore,
     view_state: &SettingsViewState,
@@ -617,19 +617,8 @@ pub fn render_soft_restart_banner(
     }
 
     let changes = store.pending_soft_restart_changes();
-    let mut card_desc = RawNodeDesc::container()
-        .column()
-        .width(Dim::percent(100.0))
-        .padding(Edges::ltrb(16.0, 12.0, 16.0, 12.0))
-        .gap(8.0)
-        .radius(4.0)
-        .fill_token(u32::from(Token::CARD_BG.raw()))
-        .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
-    card_desc.min_width = Dim::px(0.0);
-    card_desc.flex_shrink = 0.0;
-
     let banner_key = mix_key(root_key, 0x50f7_2e57);
-    col.container(banner_key, card_desc, |bar| match banner_state {
+    page.banner_block(banner_key, |bar| match banner_state {
         SoftRestartBannerState::Hidden => {}
         SoftRestartBannerState::PendingChanges { count } => {
             let summary = if changes.len() == 1 {

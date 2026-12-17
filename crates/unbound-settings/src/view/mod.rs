@@ -68,6 +68,7 @@ pub use self::declarative::{
     sync_declarative_inputs_to_store,
 };
 pub use self::decoder::SettingsActionDecoder;
+pub use self::header::render_settings_backup_and_reset_section;
 pub use self::keys::{
     ANIMATION_SPEED_PRESETS, BASE_FRAME_RATE_CAP_PRESETS, BG_BLUR_PRESETS, BG_OPACITY_PRESETS,
     BG_SCRIM_PRESETS, DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH,
@@ -80,11 +81,12 @@ pub use self::keys::{
     SETTINGS_DEVTOOLS_OPEN_KEY, SETTINGS_EXPANDER_ACCENT_KEY, SETTINGS_EXPANDER_ANIMATIONS_KEY,
     SETTINGS_EXPANDER_CORNER_KEY, SETTINGS_EXPANDER_FRAME_PACING_KEY,
     SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY, SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY,
-    SETTINGS_EXPANDER_RELEASE_NOTES_KEY, SETTINGS_HEADER_DIRTY_BADGE_KEY,
-    SETTINGS_HEADER_EXPORT_KEY, SETTINGS_HEADER_IMPORT_KEY, SETTINGS_HEADER_RESET_ALL_KEY,
-    SETTINGS_HEADER_RESET_PAGE_KEY, SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY,
+    SETTINGS_EXPANDER_RELEASE_NOTES_KEY, SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY,
     SETTINGS_INSTALL_ARTIFACT_DISCARD_PENDING_KEY, SETTINGS_INSTALL_ARTIFACT_REFRESH_KEY,
-    SETTINGS_MIRROR_RULES_LIST_KEY, SETTINGS_MIRROR_UNDO_REMOVE_KEY, SETTINGS_PAGE_TRANSITION_KEY,
+    SETTINGS_MIRROR_RULES_LIST_KEY, SETTINGS_MIRROR_UNDO_REMOVE_KEY,
+    SETTINGS_PAGE_FOOTER_DIRTY_BADGE_KEY, SETTINGS_PAGE_FOOTER_EXPORT_KEY,
+    SETTINGS_PAGE_FOOTER_IMPORT_KEY, SETTINGS_PAGE_FOOTER_RESET_ALL_KEY,
+    SETTINGS_PAGE_FOOTER_RESET_PAGE_KEY, SETTINGS_PAGE_TRANSITION_KEY,
     SETTINGS_PROMPT_CLEAR_ALL_KEY, SETTINGS_PROXY_BYPASS_INPUT_KEY, SETTINGS_PROXY_HOST_INPUT_KEY,
     SETTINGS_PROXY_PORT_INPUT_KEY, SETTINGS_RESET_CONFIRM_CANCEL_KEY,
     SETTINGS_RESET_CONFIRM_DIALOG_KEY, SETTINGS_RESET_CONFIRM_OK_KEY, SETTINGS_SEARCH_DROPDOWN_KEY,
@@ -177,35 +179,39 @@ pub enum SettingsKeyOutcome {
     Event(SettingsEvent),
 }
 
-/// 内容区固定 Header 右侧标准操作槽可见性配置（默认启用脏态徽章、导出/导入与本页重置）。
+/// 设置页滚动区底部标准页尾动作区可见性配置。
+///
+/// 默认仅开启脏态徽章（仅 `store.is_dirty()` 时显现）与本页重置按钮；
+/// 全局性的导入、导出与全量重置默认关闭，可按需开启或通过
+/// [`render_settings_backup_and_reset_section`] 挂载至存储或运维类模块。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct SettingsHeaderActionsConfig {
+pub struct SettingsPageFooterActionsConfig {
     /// 是否在存在未保存变更时展示「Unsaved」提示徽章（默认 `true`）。
     pub show_dirty_badge: bool,
     /// 是否展示「Reset page」本页重置按钮（默认 `true`，仅当前页存在非默认项时启用）。
     pub show_page_reset_button: bool,
     /// 是否展示「Reset all」全部重置按钮（默认 `false`，避免误触；需要时宿主可开启）。
     pub show_reset_all_button: bool,
-    /// 是否展示「Export」脱敏导出配置按钮（默认 `true`）。
+    /// 是否展示「Export」脱敏导出配置按钮（默认 `false`）。
     pub show_export_button: bool,
-    /// 是否展示「Import」导入配置按钮（默认 `true`）。
+    /// 是否展示「Import」导入配置按钮（默认 `false`）。
     pub show_import_button: bool,
 }
 
-impl Default for SettingsHeaderActionsConfig {
+impl Default for SettingsPageFooterActionsConfig {
     fn default() -> Self {
         Self {
             show_dirty_badge: true,
             show_page_reset_button: true,
             show_reset_all_button: false,
-            show_export_button: true,
-            show_import_button: true,
+            show_export_button: false,
+            show_import_button: false,
         }
     }
 }
 
-impl SettingsHeaderActionsConfig {
-    /// 隐藏全部 Header 右侧标准操作槽项。
+impl SettingsPageFooterActionsConfig {
+    /// 隐藏全部滚动区页尾动作区项。
     #[must_use]
     pub const fn hidden() -> Self {
         Self {
@@ -217,7 +223,7 @@ impl SettingsHeaderActionsConfig {
         }
     }
 
-    /// 启用全部 Header 右侧标准操作槽项（含全局全部重置按钮）。
+    /// 启用全部滚动区页尾动作区项（含导入、导出与全局全部重置按钮）。
     #[must_use]
     pub const fn all() -> Self {
         Self {
@@ -237,10 +243,8 @@ pub struct SettingsViewConfig<'a> {
     pub show_sidebar: bool,
     /// 左侧导航栏背景材质模式（默认 [`SettingsSidebarSurface::Transparent`]）。
     pub sidebar_surface: SettingsSidebarSurface,
-    /// 是否在外观与背景模块顶部渲染紧凑实时预览卡（默认 `true`）。
+    /// 是否在外观与背景模块顶部渲染紧凑实时预览卡（默认 `true`，始终随滚动区正文滚动）。
     pub show_preview_card: bool,
-    /// 是否在完整设置视图中将外观/背景页顶部预览卡固定常驻于滚动区上方（默认 `false`，随正文滚动）。
-    pub sticky_preview_card: bool,
     /// 顶部预览卡底层真实壁纸/图片/共享视频表面句柄（默认回退至解析矢量渐变）。
     pub preview_backdrop_visual: PreviewBackdropVisual,
     /// 顶部预览卡微型窗口可选预模糊底板图像资源。
@@ -269,8 +273,6 @@ pub struct SettingsViewConfig<'a> {
     pub supports_window_close_policy: bool,
     /// 可选滚动持久化命名空间前缀（ADR-0062；`None` 时兼容既有持久化键）。
     pub scroll_persist_prefix: Option<&'a str>,
-    /// 是否在内置模块底部渲染「重置本页默认设置」按钮（默认 `true`）。
-    pub show_reset_button: bool,
     /// 可选自定义设置文案表覆写（用于注入额外 BCP-47 语种或业务定制文案；`None` 时按 `locale` 使用内置表）。
     pub strings_override: Option<&'a SettingsStrings>,
     /// 可选操作系统减弱动态效果标志覆写（`None` 时实时读取 `unbound_platform::prefers_reduced_motion()`）。
@@ -287,8 +289,8 @@ pub struct SettingsViewConfig<'a> {
     pub system_date_time_format: Option<SystemDateTimeFormat>,
     /// 可选实时帧率节拍遥测快照（建议透传 `ctx.frame_pacing_telemetry()`；`None` 时按 60 Hz 兜底展示）。
     pub frame_pacing_telemetry: Option<FramePacingTelemetry>,
-    /// 内容区固定 Header 右侧标准操作槽可见性配置（默认启用标准槽位）。
-    pub header_actions: SettingsHeaderActionsConfig,
+    /// 设置页滚动区底部标准页尾动作区可见性配置（默认仅开启脏态徽章与本页重置按钮）。
+    pub page_footer_actions: SettingsPageFooterActionsConfig,
 }
 
 impl Default for SettingsViewConfig<'_> {
@@ -297,7 +299,6 @@ impl Default for SettingsViewConfig<'_> {
             show_sidebar: true,
             sidebar_surface: SettingsSidebarSurface::Transparent,
             show_preview_card: true,
-            sticky_preview_card: false,
             preview_backdrop_visual: PreviewBackdropVisual::None,
             preview_blurred_backdrop_asset: None,
             locale: Locale::EnUs,
@@ -312,7 +313,6 @@ impl Default for SettingsViewConfig<'_> {
             title_override: None,
             supports_window_close_policy: false,
             scroll_persist_prefix: None,
-            show_reset_button: true,
             strings_override: None,
             system_reduced_motion: None,
             allow_sidebar_reorder: true,
@@ -321,7 +321,7 @@ impl Default for SettingsViewConfig<'_> {
             preview_date_time: None,
             system_date_time_format: None,
             frame_pacing_telemetry: None,
-            header_actions: SettingsHeaderActionsConfig::default(),
+            page_footer_actions: SettingsPageFooterActionsConfig::default(),
         }
     }
 }
@@ -354,13 +354,6 @@ impl<'a> SettingsViewConfig<'a> {
     #[must_use]
     pub const fn with_preview_card(mut self, show_preview_card: bool) -> Self {
         self.show_preview_card = show_preview_card;
-        self
-    }
-
-    /// 控制是否将外观与背景页顶部预览卡固定吸顶于滚动内容区上方。
-    #[must_use]
-    pub const fn with_sticky_preview_card(mut self, sticky_preview_card: bool) -> Self {
-        self.sticky_preview_card = sticky_preview_card;
         self
     }
 
@@ -513,20 +506,13 @@ impl<'a> SettingsViewConfig<'a> {
         self
     }
 
-    /// 控制内置设置模块底部是否渲染「重置本页默认设置」按钮（默认 `true`）。
+    /// 配置设置页滚动区底部标准页尾动作区可见性。
     #[must_use]
-    pub const fn with_reset_button(mut self, show_reset_button: bool) -> Self {
-        self.show_reset_button = show_reset_button;
-        self
-    }
-
-    /// 配置内容区固定 Header 右侧标准操作槽可见性。
-    #[must_use]
-    pub const fn with_header_actions(
+    pub const fn with_page_footer_actions(
         mut self,
-        header_actions: SettingsHeaderActionsConfig,
+        page_footer_actions: SettingsPageFooterActionsConfig,
     ) -> Self {
-        self.header_actions = header_actions;
+        self.page_footer_actions = page_footer_actions;
         self
     }
 
@@ -646,9 +632,11 @@ impl<'a> SettingsViewConfig<'a> {
     }
 }
 
-/// 宿主向内置模块或复合模块挂载强类型设置分节或卡片组的对称结构化语义扩展插槽。
+/// 宿主向设置页滚动区首部、内置模块或复合模块挂载强类型横幅、分节或卡片组的对称结构化语义扩展插槽。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsExtensionSlot<'a> {
+    /// 滚动容器首部、紧随内置 `SoftRestart` 三态提交栏之后的宿主顶部横幅位点（随正文自然滚动）。
+    PageTopBanner,
     /// 紧随指定内置模块主选项区之后的扩展选项位点。
     ModuleExtraOptions(BuiltinSettingsModule),
     /// 指定内置模块底部的扩展区块位点。
@@ -657,11 +645,8 @@ pub enum SettingsExtensionSlot<'a> {
     CompositeFooterSections(&'a str),
 }
 
-/// 宿主自定义模块、顶部横幅、结构化插槽、顶层浮层、子页接管与侧栏徽标渲染钩子契约。
+/// 宿主自定义模块、滚动区结构化插槽、顶层浮层、子页接管与侧栏徽标渲染钩子契约。
 pub trait SettingsRenderHooks {
-    /// 向固定于内容区顶部、滚动区之外的全局横幅或暂存提交栏位点注入宿主专属内容。
-    fn render_top_banner(&mut self, _view: &mut ViewBuilder<'_>, _store: &SettingsStore) {}
-
     /// 向内置模块或复合模块指定语义扩展插槽注入强类型 [`SettingsPage`] 设置分节或卡片组。
     fn render_slot(
         &mut self,

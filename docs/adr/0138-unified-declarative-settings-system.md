@@ -37,7 +37,7 @@ Layer 1: unbound-settings（声明式 UI 视图、统一搜索与交互解码，
   ├── SettingsSystemBuilder / SettingsRegistry（15 大内置模块权威分区 + 自定义/复合模块）
   ├── render_declarative_module_definitions（Schema 自动表单渲染 + store.revision() 双向同步）
   ├── SettingsSearchIndex（跨语种 + 全拼/6 套双拼/首字母 + ExternalPopup 统一检索）
-  ├── 固定 Header 操作槽、SoftRestart 三态提交栏、未知字段首告弹窗、标准化二次确认弹窗
+  ├── 极简冻结标题头、滚动区首部 SoftRestart 三态提交栏与 PageTopBanner、滚动区页尾动作区、未知字段首告弹窗、标准化二次确认弹窗
   └── SettingsActionDecoder / 4 大零重依赖 Bridge trait 定义与运行时状态投影
             │
             ▼
@@ -62,6 +62,7 @@ Layer 0: unbound-settings-core（纯数据核心引擎，零 UI、零平台、�
   - `render_declarative_module_definitions` 按 `SettingDefinition::control_spec` 自动渲染 Win11 Fluent 2 标准控件，附带非默认指示圆点与单项重置按钮；
   - `sync_declarative_controls_from_store` 仅在 `store.revision()` 变化时将值增量同步到 `AppContext` 控件，避免每帧投影抖动；
   - `sync_declarative_inputs_to_store` 将连续控件编辑写回 `SettingsStore` 并产出强类型 `SettingsEvent::DeclarativeValueChanged`。
+- **极简冻结标题头与滚动区首尾槽位（2026-12-17 修订，关联 `#2121`）**：顶层模块页、二级子页与全页搜索结果页共享唯一极简冻结标题头容器（仅含单行大标题或「返回按钮 + 面包屑」，严禁放置副标题、操作按钮槽、横幅或吸顶预览卡，彻底消除滚动假底错觉）；`SoftRestart` 三态提交栏、宿主 `SettingsExtensionSlot::PageTopBanner` 与 `module_subtitle`/搜索命中摘要依次位于滚动容器首部并随正文自然滚动；单页页尾动作区由 `SettingsPageFooterActionsConfig`（默认仅开启脏态徽章与本页重置，全局导入/导出/全部重置默认关闭）统一收口至滚动区底部，并提供可复用标准卡片组 `render_settings_backup_and_reset_section` 供宿主按需挂载至存储/运维模块。
 - **统一搜索与 `ExternalPopup` 导航意图**：`SettingsSearchIndex::search_with_store` 统一索引内置模块、自定义模块与 `SettingSurface::ExternalPopup` 项，支持英文、中文、全拼、6 套双拼方案与首字母匹配；命中 `SettingsPage` 时自动切页/展开父折叠卡/滚动定位，命中 `ExternalPopup` 时发射 `SettingsNavigationIntent::OpenExternalPopup { surface_id, item_id }` 交由宿主拉起并高亮目标浮层。
 
 ### 2.3 Layer 2：`unbound-ui::settings`（门面编排、持久化与 Bridge 沙箱）
@@ -85,7 +86,7 @@ Layer 0: unbound-settings-core（纯数据核心引擎，零 UI、零平台、�
 - **`ControlSpec` 控件规约**：`Toggle`、`Select`、`Slider`、`NumberInput`、`TextInput`、`SecretInput`、`ColorPicker`、`PathPicker`、`KeybindingRecorder`、`Custom { widget_id }`。
 - **`SettingEffectLevel` 生效级别**：
   - `HotApply`（默认）：修改立即生效，无额外提示；
-  - `SoftRestart`：修改写入后自动登记结构化待重启条目 `PendingSoftRestartChange { key, baseline_value, current_value }`，在内容区固定顶栏驱动 **三态提交栏**（`Pending` 待重启：提供 *Restart now / Later / Revert*；`Deferred` 已推迟：克制提醒；`Applied` 已应用：可关闭确认条；单项内联展示本地化项名与 `旧值 → 新值`，多项支持 `SoftRestartDetailsToggled` 展开/收起明细）：
+  - `SoftRestart`：修改写入后自动登记结构化待重启条目 `PendingSoftRestartChange { key, baseline_value, current_value }`，在滚动区首部驱动 **三态提交栏**（随正文自然滚动，无待重启项时零占位；`Pending` 待重启：提供 *Restart now / Later / Revert*；`Deferred` 已推迟：克制提醒；`Applied` 已应用：可关闭确认条；单项内联展示本地化项名与 `旧值 → 新值`，多项支持 `SoftRestartDetailsToggled` 展开/收起明细）：
     - **启动基线与 `mark_clean` 职责隔离**：`SettingsStore` 维护进程启动基线 `soft_restart_baselines`；仅在初始加载/启动水合完成时调用 `capture_soft_restart_baseline()` 采集当前值并清空待重启集（运行期周期快照同步严禁重置基线）；`mark_clean()` 严格仅清除 `dirty` 写盘标，绝不触碰 `pending_soft_restart`；
     - **自动消退与精确回退**：`commit_changes` 通过 `json_values_equivalent` 比对当前值与基线值，若用户将配置改回原值（`A -> B -> A`）则自动移出待重启集；触发 `SoftRestartRevertRequested` 时调用 `revert_pending_soft_restart()` 逐项恢复至 `baseline_value`（而非 `ResetLevel::Item` 出厂默认值）并产出变更补丁；
     - **控制器软重启落盘回调钩子**：Layer 2 `SettingsController` 在初始构造/`load_from_file` 后自动锚定基线，并提供 `with_soft_restart_handler` / `set_soft_restart_handler` 可选回调；收到 `SettingsEvent::SoftRestartRequested` 时先同步执行 `self.flush()` 将防抖队列脏数据落盘，再触发 `on_soft_restart` 回调，并继续向调用方透传该事件以保持向后兼容。

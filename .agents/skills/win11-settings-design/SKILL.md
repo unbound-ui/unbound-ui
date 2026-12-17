@@ -16,9 +16,9 @@ description: >-
 在提交任何设置页或设置容器改动前，必须逐项核对以下硬约束：
 
 - [ ] **设置侧栏 `12px` 对称边距与头部齐平**：全部设置侧栏入口统一消费单一真相源常量 `SETTINGS_SIDEBAR_PADDING_X = 12.0`（左右对称 **`12px`** 内边距，`36px` 项高 + `4px` 项间距，总节距 **`40px`**，L1 分类图标 **`20px`**）；顶部标题与搜索框额外水平内缩归零（`0px`），与导航选中胶囊左缘在 **`12px`** 处严格垂直齐平（严禁各视图硬编码魔数或退回窄边距）。
-- [ ] **设置侧栏三段式分区、单源投影与权威命名（ADR-0079 / ADR-0137）**：设置侧栏必须通过 `SettingsRegistry::project_sidebar` / `project_sidebar_for_state` 渲染三段式首尾锚定（`Experience` 7 项置顶 → `App` 业务区居中 → `System` 8 项+宿主尾项置底，含 5 个条件内置模块，固定 `Footer <= 2` 项），自动去孤儿分隔线；分隔线高 `SETTINGS_SIDEBAR_SEPARATOR_HEIGHT = 9.0`（`1px` `NO_AA` `Token::DIVIDER` 对齐 `12px`），可选分组头高 `SETTINGS_SIDEBAR_GROUP_HEADER_HEIGHT = 24.0`（`11px` 次级灰 Regular，非交互跳过焦点链）；内置模块权威命名锁定（含 `Language & Region` / `语言与区域`、`Network & Proxy` / `网络与代理`、`Updates` / `更新`），严禁下游绕过注册表手写侧栏或篡改内置图标/命名。
+- [ ] **设置侧栏三段式分区、单源投影与权威命名（ADR-0079 / ADR-0138）**：设置侧栏必须通过 `SettingsRegistry::project_sidebar` / `project_sidebar_for_state` 渲染三段式首尾锚定（`Experience` 7 项置顶 → `App` 业务区居中 → `System` 8 项+宿主尾项置底，含 5 个条件内置模块，固定 `Footer <= 2` 项），自动去孤儿分隔线；分隔线高 `SETTINGS_SIDEBAR_SEPARATOR_HEIGHT = 9.0`（`1px` `NO_AA` `Token::DIVIDER` 对齐 `12px`），可选分组头高 `SETTINGS_SIDEBAR_GROUP_HEADER_HEIGHT = 24.0`（`11px` 次级灰 Regular，非交互跳过焦点链）；内置模块权威命名锁定（含 `Language & Region` / `语言与区域`、`Network & Proxy` / `网络与代理`、`Updates` / `更新`），严禁下游绕过注册表手写侧栏或篡改内置图标/命名。
 - [ ] **外框间距与视觉缝隙**：同节相邻卡片外框间距严格 **`3px`**（含上下各 `1px` 描边形成 **`5px`** 视觉填充缝隙，节距 `72px`/`73px`），严禁硬编码 `4px` 或把独立设置项塞进无间距单卡。
-- [ ] **分节节奏与强类型防逃逸（ADR-0079 Phase 7）**：上节末卡到底下分节标题 **`32px`**（`SectionDensity::Settings`），分节标题统一 `14px` SemiBold（`font_size::BODY_STRONG` + `weight::SEMIBOLD`，行高 **`19px`**），标题到首张卡片 **`8px`**（跨节卡到卡总距 `59px`）；所有设置分节必须经由 `SettingsPage::section*` / `section_with_header` / `composite_section` 构造，且 `SettingsRenderHooks` 的 `render_slot` / `render_custom_module` / `render_subpage` 均强类型接收 `&mut SettingsPage`（顶部横幅走独立 `render_top_banner`）。
+- [ ] **分节节奏与强类型防逃逸（ADR-0079 Phase 7）**：上节末卡到底下分节标题 **`32px`**（`SectionDensity::Settings`），分节标题统一 `14px` SemiBold（`font_size::BODY_STRONG` + `weight::SEMIBOLD`，行高 **`19px`**），标题到首张卡片 **`8px`**（跨节卡到卡总距 `59px`）；所有设置分节必须经由 `SettingsPage::section*` / `section_with_header` / `composite_section` 构造，且 `SettingsRenderHooks` 的 `render_slot`（含 `PageTopBanner`）/ `render_custom_module` / `render_subpage` 均强类型接收 `&mut SettingsPage`（顶部横幅经 `SettingsPage::banner_block` / `alert` / `banner` 渲染于滚动区首部）。
 - [ ] **卡片基准尺寸**：内容列限宽 **`1000px`**（内填充 `998px`），圆角 **`4px`**，描边 **`1px`**；标准卡最小高 **`69px`**，含 `ToggleSwitch` 卡 **`70px`**（仅当文案超 2 行自然增高，如 3 行 `81px`）。
 - [ ] **显式图标槽位与左缩进**：带前置图标时图标槽 `24×20px`（位图 `24×24px`）位于 `dx = 17px`，文案左缩进 **`59px`**；无图标纯文本卡片文案直接左对齐 **`17px`**（绝不为无图标行保留空白缩进）。
 - [ ] **折叠展开体单外框与 `1px` 接缝**：`SettingsExpander` 由外层单一容器承载唯一 `1px CARD_BORDER`、`[4, 4, 4, 4]` 圆角、`NodeFlags::CLIP` 裁剪与 `gap(0.0)`，内部头卡（`CARD_BG`）与展开体（`EXPANDER_CONTENT_BG`）不重复绘制各自四边 `1px` 外描边（彻底杜绝交界 `3px` 暗带）；严格维持头卡高 **`68px`**（含开关 `70px`）+ 头体交界唯一一条 **`1px` 全宽无缩进分隔线** + **`50px`** 标准子行（左缩进 **`59px`** 与头卡标题严格齐平）。
@@ -57,26 +57,28 @@ description: >-
 | **3. 单色 Fluent 线框（默认）** | 绝大多数标准 `SettingsCard`、`SettingsExpander` 与页脚辅助链接（`16×16px`） | 无（系统默认层级） | 槽位 `24×20px`（`dx = 17px`），正文 `dx = 59px` |
 | **4. 无图标（纯文本）** | 顶部整句行动横幅卡、设备/账户状态摘要卡、子节内独立滑块/开关行 | 与同组带图标卡片混排导致标题参差不齐时 | 无槽位，正文直接 **`dx = 17px`** |
 
-- [ ] **固定 Header 右侧标准操作槽与二次确认弹窗（ADR-0137）**：内容区固定页头右侧按 `SettingsHeaderActionsConfig` 承载标准操作槽（脏态 `Unsaved` 徽章、脱敏 `Export` / `Import` 按钮、`Reset page` 本页重置按钮与可选 `Reset all` 按钮）；本页/全局重置一律经标准化二次确认弹窗（不透明实体表面、`show_severity_badge(false)`、默认焦点落于 `Cancel`、中性英文文案），严禁静默覆盖或裸红字警告。
-- [ ] **`SoftRestart` 三态提交栏与未知字段首告弹窗**：修改 `SettingEffectLevel::SoftRestart` 项必须在固定顶部横幅槽弹出三态提交栏（`Pending` 待重启：`Restart now / Later / Revert`；`Deferred` 已推迟克制提示；`Applied` 已应用可关闭确认条）；首次加载含未识别键的配置时弹出一次性未知字段告警弹窗，确认后同会话不再重复打扰且底层无损保真。
+- [ ] **极简冻结标题头红线与滚动区页尾动作区（ADR-0138 / `#2121`）**：滚动容器外部上方的冻结标题头严格仅保留单行大标题（顶层模块页 / 全页搜索结果页）或「返回按钮 + 面包屑大标题」（二级子页），严禁放置副标题、操作按钮槽、横幅或吸顶预览卡；单页重置与脏态指示统一收口至滚动区底部的标准页尾动作区（`SettingsPageFooterActionsConfig`），全局导入/导出/全部重置默认关闭并支持通过可复用卡片组 `render_settings_backup_and_reset_section` 按需挂载至存储/运维模块；本页/全局重置一律经标准化二次确认弹窗（不透明实体表面、`show_severity_badge(false)`、默认焦点落于 `Cancel`、中性文案），严禁静默覆盖或裸红字警告。
+- [ ] **`SoftRestart` 三态提交栏、`PageTopBanner` 与未知字段首告弹窗**：修改 `SettingEffectLevel::SoftRestart` 项必须在滚动区首部（冻结标题头下方、模块正文之前）渲染三态提交栏并随正文自然滚动（`Pending` 待重启：`Restart now / Later / Revert`；`Deferred` 已推迟克制提示；`Applied` 已应用可关闭确认条）；宿主顶部状态/暂存横幅统一经 `SettingsExtensionSlot::PageTopBanner` 渲染于其后；首次加载含未识别键的配置时弹出一次性未知字段告警弹窗，确认后同会话不再重复打扰且底层无损保真。
 
-## 统一声明式设置交互规范（ADR-0137）
+## 统一声明式设置交互规范（ADR-0138）
 
-### 1. 固定 Header 右侧标准操作槽
+### 1. 极简冻结标题头与滚动区页尾动作区
 
-内容区顶部固定页头位于 `content_transition_host` 与滚动容器之外，左侧展示模块标题/面包屑，右侧按 `SettingsHeaderActionsConfig` 依次排布（`gap = 8px`，垂直居中）：
+顶层模块页、二级子页与全页搜索结果页共享内容区顶部唯一的极简冻结标题头容器（位于 `content_transition_host` 与滚动容器之外，仅含单行 `PAGE_TITLE` 大标题或「返回按钮 + 面包屑」），零副标题、零操作槽、零横幅、零预览卡，彻底消除滚动假底错觉。
+
+模块描述文字（`module_subtitle`）与全页搜索命中摘要紧随滚动区首部横幅位点之后渲染并随正文自然滚走；页尾动作区统一位于滚动容器底部，按 `SettingsPageFooterActionsConfig` 依次排布（`gap = 8px`，垂直居中，支持窄屏换行）：
 
 | 槽位元素 | 默认显隐 | 启用条件与语义 |
 | --- | --- | --- |
-| **脏态徽章（`Unsaved`）** | `show_dirty_badge = true` | 仅当 `SettingsStore::is_dirty()` 为 `true` 时显现，使用克制次级徽章（`BadgeVariant::Subtle`），防抖写盘完成后自动消退。 |
-| **脱敏导出（`Export`）** | `show_export_button = true` | 触发脱敏导出事件（默认剥离全部 `sensitive = true` 凭据字段）。 |
-| **配置导入（`Import`）** | `show_import_button = true` | 触发安全导入流程（按 `ImportStrategy` 与 `ImportSecretPolicy` 校验落盘）。 |
-| **本页重置（`Reset page`）** | `show_page_reset_button = true` | 仅当前页存在非默认项时启用；点击后打开标准化二次确认弹窗，绝不直接清空。 |
-| **全部重置（`Reset all`）** | `show_reset_all_button = false` | 默认关闭防误触；宿主显式开启时同样必须走标准化二次确认弹窗。 |
+| **脏态徽章（`Unsaved`）** | `show_dirty_badge = true` | 仅当 `SettingsStore::is_dirty()` 为 `true` 时显现，防抖写盘完成后自动消退。 |
+| **本页重置（`Reset page`）** | `show_page_reset_button = true` | 仅当前页存在非默认项时启用；统一覆盖内置、复合与自定义模块，点击后打开标准化二次确认弹窗，绝不直接清空。 |
+| **配置导入（`Import`）** | `show_import_button = false` | 默认关闭，避免污染每个普通设置页；推荐通过可复用标准卡片组 `render_settings_backup_and_reset_section` 按需挂载至存储/运维类模块，或显式开启页尾开关。 |
+| **脱敏导出（`Export`）** | `show_export_button = false` | 默认关闭（触发脱敏导出，默认剥离全部 `sensitive = true` 凭据字段）；推荐挂载至存储/运维类模块。 |
+| **全部重置（`Reset all`）** | `show_reset_all_button = false` | 默认关闭防误触；经页尾或可复用备份重置卡片组开启时均须走标准化二次确认弹窗。 |
 
-### 2. `SoftRestart` 三态提交栏
+### 2. `SoftRestart` 三态提交栏与 `PageTopBanner`（滚动区首部）
 
-位于内容区顶部固定横幅槽（滚动区之外，无待重启项时零高度），依据 `SettingsStore::requires_soft_restart()` 与 `SettingsViewState` 严格呈现三态：
+位于滚动容器最顶部（紧接冻结标题头下方，随页面内容自然滚动，无待重启项或无内容时均零高度），依次承载内置 `SoftRestart` 三态提交栏与宿主 `SettingsExtensionSlot::PageTopBanner`（经 `SettingsPage::banner_block` / `alert` / `banner` 受控原语渲染），依据 `SettingsStore::requires_soft_restart()` 与 `SettingsViewState` 严格呈现三态：
 
 1. **`Pending`（待重启）**：存在未应用的 `SoftRestart` 变更时展示，包含受影响项计数摘要与三个标准按钮——主操作 **`Restart now`**（`Accent`）、次操作 **`Later`**（`Secondary`，转入 `Deferred`）、撤销操作 **`Revert`**（`Subtle`，回滚全部待重启项至变更前值）。
 2. **`Deferred`（已推迟）**：用户点击 `Later` 后收敛为克制单行提示条，保留快速 **`Restart now`** 入口而不阻断浏览。

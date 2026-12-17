@@ -1993,13 +1993,13 @@ impl SettingsActionDecoder {
                 Some(SettingsEvent::ResetRequested(Some(module)))
             }
             KIND_RESET_ALL => Some(SettingsEvent::ResetRequested(None)),
-            KIND_HEADER_ACTION => match payload {
-                2 => Some(SettingsEvent::ExportSettingsRequested),
-                3 => Some(SettingsEvent::ImportSettingsRequested),
+            KIND_PAGE_FOOTER_ACTION => match payload {
+                2 | 7 => Some(SettingsEvent::ExportSettingsRequested),
+                3 | 6 => Some(SettingsEvent::ImportSettingsRequested),
                 4 => Some(SettingsEvent::ResetDomainRequested(
                     view_state.active_module.id_str().to_owned(),
                 )),
-                5 => Some(SettingsEvent::ResetAllRequested),
+                5 | 8 => Some(SettingsEvent::ResetAllRequested),
                 _ => None,
             },
             KIND_SOFT_RESTART => match payload {
