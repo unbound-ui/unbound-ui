@@ -295,9 +295,11 @@ pub struct Inspector {
 pub struct DevToolsScrollbarDrag {
     /// 对应可滚动区域的所有者键（`devtools_*_scroll_key()`）。
     pub owner_key: u64,
+    /// 拖拽轴向（垂直或水平滚动条）。
+    pub axis: unbound_widgets::scroll::ScrollbarAxis,
     /// 拖拽启动时锁定的可滚动区域快照，确保拖拽行程稳定。
     pub area: unbound_widgets::scroll::ScrollableArea,
-    /// 拖拽启动时指针在滑块内的纵向偏移（逻辑像素）。
+    /// 拖拽启动时指针在滑块内的轴向偏移（逻辑像素）。
     pub grab_offset: f32,
     /// 拖拽启动时的滑块长度（逻辑像素）。
     pub thumb_len: f32,
@@ -522,17 +524,21 @@ impl Inspector {
         self.last_detail_content_height = detail_content_height;
     }
 
-    /// 同步本帧面板发射产出的可选中文本跨度列表与右键菜单布局矩形。
+    /// 同步本帧面板发射产出的可选中文本跨度列表与右键菜单/级联子菜单布局矩形。
     pub fn sync_emitted_panel_state(
         &mut self,
         selectable_spans: Vec<DevToolsSelectableSpan>,
         context_menu_rect: Rect,
         context_menu_item_rects: Vec<Rect>,
+        context_submenu_rect: Option<Rect>,
+        context_submenu_item_rects: Vec<Rect>,
     ) {
         self.devtools.selectable_spans = selectable_spans;
         if self.devtools.context_menu.open {
             self.devtools.context_menu.menu_rect = context_menu_rect;
             self.devtools.context_menu.item_rects = context_menu_item_rects;
+            self.devtools.context_menu.submenu_rect = context_submenu_rect;
+            self.devtools.context_menu.submenu_item_rects = context_submenu_item_rects;
         }
     }
 
@@ -970,16 +976,18 @@ impl Inspector {
         self.pick.take().is_some()
     }
 
-    /// 选中目标节点、退出 Pick 模式并自动展开其全部祖先路径，确保其在 Elements 树中立即可见。
+    /// 选中目标节点、退出 Pick 模式并自动展开其全部祖先路径且滚动定位至视口内。
     pub fn select_node_and_expand(&mut self, node_key: u64, viewport: Vec2) {
         self.devtools
             .apply_action(DevToolsAction::SelectNode(node_key), viewport);
         if let Some(snapshot) = self.last_snapshot.as_ref() {
-            self.devtools.expand_ancestors_of(node_key, &snapshot.nodes);
+            self.devtools.reveal_elements_node(snapshot, node_key);
+        } else {
+            self.devtools.pending_elements_reveal = Some(node_key);
         }
     }
 
-    /// 根据违规列表索引跳转选中对应节点并展开其全部祖先路径；索引越界时返回 `false`。
+    /// 根据违规列表索引跳转选中对应节点并展开其全部祖先路径且滚动定位；索引越界时返回 `false`。
     pub fn jump_to_violation_and_expand(&mut self, index: usize, viewport: Vec2) -> bool {
         let Some(node_key) = self
             .last_snapshot
@@ -992,7 +1000,9 @@ impl Inspector {
         self.devtools
             .apply_action(DevToolsAction::JumpToViolation(node_key), viewport);
         if let Some(snapshot) = self.last_snapshot.as_ref() {
-            self.devtools.expand_ancestors_of(node_key, &snapshot.nodes);
+            self.devtools.reveal_elements_node(snapshot, node_key);
+        } else {
+            self.devtools.pending_elements_reveal = Some(node_key);
         }
         true
     }

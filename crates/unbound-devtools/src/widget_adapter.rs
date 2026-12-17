@@ -26,6 +26,13 @@ use unbound_widgets::ergonomics::{AlignX, AlignY, TextCtx};
 use unbound_widgets::menu::{
     MenuItemRenderRow, emit_menu_with_rows, emit_menu_with_text_ctx, menu_item_node,
 };
+use unbound_widgets::tree_view::{
+    TreeRowIcon, TreeRowOptions, TreeViewDesc, TreeViewRow, TreeViewState, TreeViewTokens,
+    emit_tree_background_with_hit, emit_tree_horizontal_scrollbar,
+    emit_tree_row_with_options_and_shaper, emit_tree_row_with_options_and_text_ctx,
+    emit_tree_scrollbar, tree_row_label_x_with_scroll,
+    tree_toggle_node,
+};
 use unbound_widgets::overlay::Placement;
 use unbound_widgets::primitive::glyphs as emit_glyphs;
 use unbound_widgets::scroll::{ScrollBarDesc, ScrollBarOutput, ScrollPersistence, emit_scrollbar};
@@ -450,6 +457,25 @@ impl FocusPayload {
     }
 }
 
+/// 单行 `DevToolsWidgetAdapter::emit_tree_view` 渲染规格（携带 DevTools 保留热区键与行扩展选项）。
+#[derive(Clone, Debug)]
+pub struct DevToolsTreeRowSpec {
+    /// 行主热区保留键（必须满足 [`super::is_devtools_key`]）。
+    pub row_key: u64,
+    /// 展开/折叠箭头热区保留键（必须满足 [`super::is_devtools_key`]）。
+    pub toggle_key: u64,
+    /// 行前置图标或外部纹理缩略图。
+    pub icon: TreeRowIcon,
+    /// 当 `options.label_spans` 为空时使用的纯文本标签。
+    pub plain_label: String,
+    /// 行级扩展选项（徽标、副文本、状态圆点、多色分段标签等）。
+    pub options: TreeRowOptions,
+    /// 当前行是否处于选中态。
+    pub selected: bool,
+    /// 当前行交互控制态（悬停/按下/禁用）。
+    pub control: ControlState,
+}
+
 /// DevTools 原生组件适配器：零 `UiWorld` 污染（ADR-0080）合流 `unbound-widgets` 纯发射器输出。
 pub struct DevToolsWidgetAdapter<'a, 't> {
     target: &'a mut WidgetOutput,
@@ -793,6 +819,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             self.target.scroll_areas.push(area);
         }
 
+        self.target.sub_a11y.extend(child.sub_a11y);
         self.target.primitives.extend(materialized_surfaces);
         self.target.primitives.extend(child.primitives);
         self.target.payloads.extend(child.payloads);
@@ -1138,7 +1165,8 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output_clipped(out, z_base, hit_clip)
     }
 
-    /// 以调用方预塑形行字形与 DevTools 稳定热区键发射框架原生不透明 `Menu`。
+    /// 以调用方预塑形行字形与 DevTools 稳定热区键发射框架原生不透明 `Menu`，
+    /// 同步重映射全部 `sub_hits` 与 `sub_a11y` 键空间以守住 `is_devtools_key()` 隔离不变量。
     #[expect(clippy::too_many_arguments)]
     pub fn emit_menu_with_rows_and_keys(
         &mut self,
@@ -1152,18 +1180,332 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         z_base: u16,
     ) -> (OverlayEntry, FocusPayload) {
         let (mut out, entry) = emit_menu_with_rows(node, anchor_node, desc, state, control, rows);
-        for sub in &mut out.sub_hits {
+        let remap_key = |raw: u64| -> u64 {
             for (idx, custom_key) in item_keys.iter().enumerate() {
-                if let Some(key) = *custom_key {
-                    if sub.node == menu_item_node(node, idx) {
-                        sub.node = key;
-                        break;
-                    }
+                if let Some(key) = *custom_key
+                    && raw == menu_item_node(node, idx)
+                {
+                    return key;
                 }
             }
+            raw
+        };
+        for sub in &mut out.sub_hits {
+            sub.node = remap_key(sub.node);
+        }
+        for (a11y_key, _) in &mut out.sub_a11y {
+            *a11y_key = remap_key(*a11y_key);
         }
         let fp = self.merge_output(out, z_base);
         (entry, fp)
+    }
+
+    /// 发射 DevTools 级联上下文菜单（原生 `MenuDesc`/`MenuState` 驱动根菜单 + 可选二级子菜单），
+    /// 全部热区、A11y 与 Focus 节点 100% 映射至 `is_devtools_key()` 与 `DEBUG_LAYER`。
+    #[expect(clippy::too_many_arguments, clippy::type_complexity)]
+    pub fn emit_cascading_menu(
+        &mut self,
+        root_node: u64,
+        root_desc: &MenuDesc,
+        root_state: &MenuState,
+        root_rows: &[MenuItemRenderRow<'_>],
+        root_item_keys: &[Option<u64>],
+        submenu: Option<(
+            u64,
+            &MenuDesc,
+            &MenuState,
+            &[MenuItemRenderRow<'_>],
+            &[Option<u64>],
+        )>,
+        z_base: u16,
+    ) -> FocusPayload {
+        let (_root_entry, mut fp) = self.emit_menu_with_rows_and_keys(
+            root_node,
+            root_node,
+            root_desc,
+            root_state,
+            ControlState::default(),
+            root_rows,
+            root_item_keys,
+            z_base,
+        );
+        if let Some((sub_node, sub_desc, sub_state, sub_rows, sub_item_keys)) = submenu {
+            let sub_z = z_base
+                .saturating_add(8)
+                .clamp(DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX);
+            let (_sub_entry, sub_fp) = self.emit_menu_with_rows_and_keys(
+                sub_node,
+                root_node,
+                sub_desc,
+                sub_state,
+                ControlState::default(),
+                sub_rows,
+                sub_item_keys,
+                sub_z,
+            );
+            fp.extend(sub_fp);
+        }
+        fp
+    }
+
+    /// 经由通用 `unbound-widgets::TreeView` 发射 DevTools 树形视图（背景、可见行、垂直与水平滚动条）。
+    ///
+    /// 严格守住 ADR-0074/0075/0080 与 ADR-0062 不变量：
+    /// 1. 清除容器兜底 `out.hit` 防遮挡，同时保留 `owner_scroll_key` 焦点作用域；
+    /// 2. 将每行主热区重映射至调用方提供的 `row_key`、将展开箭头 `sub_hits`/`sub_a11y` 重映射至 `toggle_key`；
+    /// 3. 全部热区抬升至 `DEBUG_LAYER (255)`，图元 Z 落入 `DEVTOOLS_PANEL_Z_BASE..=DEVTOOLS_PANEL_Z_MAX`；
+    /// 4. 垂直与水平滚动条对应的 `scroll_areas` 强制 `ScrollPersistence::Ephemeral`。
+    #[expect(clippy::too_many_arguments)]
+    pub fn emit_tree_view(
+        &mut self,
+        owner_scroll_key: u64,
+        desc: &TreeViewDesc,
+        state: &TreeViewState,
+        visible_rows: &[TreeViewRow],
+        tokens: TreeViewTokens,
+        z_base: u16,
+        hovered_key: Option<u64>,
+        build_row: impl FnMut(&TreeViewRow) -> Option<DevToolsTreeRowSpec>,
+    ) -> FocusPayload {
+        self.emit_tree_view_inner(
+            owner_scroll_key,
+            desc,
+            state,
+            visible_rows,
+            tokens,
+            z_base,
+            hovered_key,
+            build_row,
+            None,
+        )
+    }
+
+    /// 发射 DevTools 隔离态原生 `TreeView`，并经外部自定义塑形回调输出行文本（供 `emit_devtools_panel_with_shaper` 使用）。
+    #[expect(clippy::too_many_arguments)]
+    pub fn emit_tree_view_with_shaper(
+        &mut self,
+        owner_scroll_key: u64,
+        desc: &TreeViewDesc,
+        state: &TreeViewState,
+        visible_rows: &[TreeViewRow],
+        tokens: TreeViewTokens,
+        z_base: u16,
+        hovered_key: Option<u64>,
+        build_row: impl FnMut(&TreeViewRow) -> Option<DevToolsTreeRowSpec>,
+        mut shape_fn: impl FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
+    ) -> FocusPayload {
+        self.emit_tree_view_inner(
+            owner_scroll_key,
+            desc,
+            state,
+            visible_rows,
+            tokens,
+            z_base,
+            hovered_key,
+            build_row,
+            Some(&mut shape_fn),
+        )
+    }
+
+    #[expect(clippy::too_many_arguments, clippy::type_complexity)]
+    fn emit_tree_view_inner(
+        &mut self,
+        owner_scroll_key: u64,
+        desc: &TreeViewDesc,
+        state: &TreeViewState,
+        visible_rows: &[TreeViewRow],
+        tokens: TreeViewTokens,
+        z_base: u16,
+        hovered_key: Option<u64>,
+        mut build_row: impl FnMut(&TreeViewRow) -> Option<DevToolsTreeRowSpec>,
+        mut shaper: Option<&mut dyn FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>>,
+    ) -> FocusPayload {
+        let mut fp = FocusPayload::new();
+        if desc.rect.size.x <= 2.0 || desc.rect.size.y <= 2.0 {
+            return fp;
+        }
+        let hit_clip = Some(ClipRect::new(desc.rect));
+
+        // 1. 树容器背景与焦点作用域（清除容器兜底 out.hit，避免吞噬或污染面板命中）。
+        let mut bg_out = emit_tree_background_with_hit(owner_scroll_key, desc, tokens);
+        bg_out.hit = None;
+        bg_out.sub_hits.clear();
+        fp.extend(self.merge_output_clipped(bg_out, z_base, hit_clip));
+
+        let scroll_x = if desc.horizontal_scroll {
+            state.scroll_offset_x().max(0.0)
+        } else {
+            0.0
+        };
+        let row_z_base = z_base
+            .saturating_add(2)
+            .clamp(DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX);
+        let font_size = desc.font_size();
+
+        // 2. 逐行发射可见行并重映射热区与 A11y 键空间。
+        for row in visible_rows {
+            if row.rect.max().y <= desc.rect.origin.y || row.rect.origin.y >= desc.rect.max().y {
+                continue;
+            }
+            let Some(mut spec) = build_row(row) else {
+                continue;
+            };
+            spec.options.scroll_x = scroll_x;
+            spec.options.clip_rect = Some(desc.rect);
+            let label_glyphs = if spec.options.label_spans.is_empty() && !spec.plain_label.is_empty() {
+                let label_x = tree_row_label_x_with_scroll(
+                    desc,
+                    row.row.depth,
+                    !matches!(spec.icon, TreeRowIcon::None),
+                    scroll_x,
+                );
+                let label_rect = Rect::new(
+                    label_x,
+                    row.rect.origin.y,
+                    (row.rect.max().x - label_x - 8.0).max(1.0),
+                    row.rect.size.y,
+                );
+                let weight = if spec.selected { 600 } else { 400 };
+                if let Some(ref mut shape_fn) = shaper {
+                    shape_fn(
+                        &spec.plain_label,
+                        label_rect,
+                        font_size,
+                        weight,
+                        AlignX::Left,
+                        AlignY::Middle,
+                    )
+                } else {
+                    self.shape_line(
+                        &spec.plain_label,
+                        label_rect,
+                        font_size,
+                        weight,
+                        AlignX::Left,
+                        AlignY::Middle,
+                    )
+                }
+            } else {
+                Vec::new()
+            };
+
+            let mut row_out = if let Some(ref mut shape_fn) = shaper {
+                emit_tree_row_with_options_and_shaper(
+                    desc,
+                    row,
+                    spec.icon,
+                    spec.options,
+                    spec.selected,
+                    spec.control,
+                    &label_glyphs,
+                    tokens,
+                    |text, origin, size| {
+                        shape_fn(
+                            text,
+                            Rect::new(origin.x, origin.y, 1.0, size),
+                            size,
+                            400,
+                            AlignX::Left,
+                            AlignY::Middle,
+                        )
+                    },
+                )
+            } else {
+                emit_tree_row_with_options_and_text_ctx(
+                    desc,
+                    row,
+                    spec.icon,
+                    spec.options,
+                    spec.selected,
+                    spec.control,
+                    &label_glyphs,
+                    tokens,
+                    self.text_ctx.as_deref_mut(),
+                )
+            };
+            let raw_toggle = tree_toggle_node(row.row.id);
+            if let Some(hit) = row_out.hit.as_mut() {
+                hit.node = spec.row_key;
+            }
+            if let Some(a11y) = row_out.a11y.take() {
+                row_out.sub_a11y.push((spec.row_key, a11y));
+            }
+            for sub in &mut row_out.sub_hits {
+                if sub.node == raw_toggle {
+                    sub.node = spec.toggle_key;
+                } else if sub.node == row.row.id {
+                    sub.node = spec.row_key;
+                }
+            }
+            for (a11y_key, _) in &mut row_out.sub_a11y {
+                if *a11y_key == raw_toggle {
+                    *a11y_key = spec.toggle_key;
+                } else if *a11y_key == row.row.id {
+                    *a11y_key = spec.row_key;
+                }
+            }
+            fp.extend(self.merge_output_clipped(row_out, row_z_base, hit_clip));
+        }
+
+        // 3. 发射垂直与水平滚动条（严格 Ephemeral + DEBUG_LAYER）。
+        let sb_z = z_base
+            .saturating_add(10)
+            .clamp(DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX);
+        let v_hovered = hovered_key.is_some_and(|k| {
+            matches!(
+                super::decode_devtools_scrollbar_key(k),
+                Some((owner, unbound_widgets::scroll::ScrollbarAxis::Vertical, _))
+                    if owner == owner_scroll_key
+            )
+        });
+        let mut v_bar = emit_tree_scrollbar(
+            owner_scroll_key,
+            desc,
+            state,
+            ControlState {
+                phase: if v_hovered {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                ..ControlState::default()
+            },
+        );
+        if !v_bar.is_empty() {
+            let mut out = core::mem::take(&mut v_bar.output);
+            out.sub_hits.extend(v_bar.hits);
+            fp.extend(self.merge_output(out, sb_z));
+        }
+
+        if desc.horizontal_scroll {
+            let h_hovered = hovered_key.is_some_and(|k| {
+                matches!(
+                    super::decode_devtools_scrollbar_key(k),
+                    Some((owner, unbound_widgets::scroll::ScrollbarAxis::Horizontal, _))
+                        if owner == owner_scroll_key
+                )
+            });
+            let mut h_bar = emit_tree_horizontal_scrollbar(
+                owner_scroll_key,
+                desc,
+                state,
+                ControlState {
+                    phase: if h_hovered {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
+                },
+            );
+            if !h_bar.is_empty() {
+                let mut out = core::mem::take(&mut h_bar.output);
+                out.sub_hits.extend(h_bar.hits);
+                fp.extend(self.merge_output(out, sb_z));
+            }
+        }
+
+        fp
     }
 
     /// 通过框架原生 [`emit_tooltip`] + 自动软折行发射多行不越框 `Tooltip`。

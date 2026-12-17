@@ -27800,6 +27800,9 @@ impl<A: Application> AppRuntime<A> {
                 if docked {
                     crate::crash::GLOBAL_FLIGHT_RECORDER
                         .set_phase(crate::crash::FlightFramePhase::DevTools);
+                    self.inspector
+                        .devtools_mut()
+                        .prepare_trees_for_frame(&snapshot);
                     let mut panel_out = unbound_devtools::emit_devtools_panel_with_text_ctx(
                         &snapshot,
                         self.inspector.devtools(),
@@ -27866,6 +27869,8 @@ impl<A: Application> AppRuntime<A> {
                         merged.selectable_spans,
                         merged.context_menu_rect,
                         merged.context_menu_item_rects,
+                        merged.context_submenu_rect,
+                        merged.context_submenu_item_rects,
                     );
                     self.inspector.devtools_mut().decay_copy_feedback_on_frame();
                 } else {

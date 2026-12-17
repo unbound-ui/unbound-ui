@@ -34,7 +34,11 @@ use super::texture_inspector::{
     TextureInspectorCaps, TextureInspectorKeys, TextureInspectorSource, TextureInspectorState,
     emit_texture_inspector,
 };
-use super::widget_adapter::ellipsize_text_line;
+use super::tree_bridge::{
+    build_vram_tree_forest, vram_tree_category_key, vram_tree_empty_category_key,
+    vram_tree_resource_key, vram_tree_show_all_key, vram_tree_sub_item_key,
+};
+use super::widget_adapter::{DevToolsTreeRowSpec, DevToolsWidgetAdapter, ellipsize_text_line};
 use super::{
     DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DEVTOOLS_VRAM_LIST_FOCUS_ID,
     DEVTOOLS_VRAM_LIST_LANDMARK_SCOPE_ID, DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID,
@@ -63,9 +67,11 @@ use unbound_widgets::button::ButtonVariant;
 use unbound_widgets::ergonomics::{AlignX, AlignY};
 use unbound_widgets::primitive::{outlined, surface};
 use unbound_widgets::toast::ToastSpring;
+use unbound_widgets::scroll::{ScrollPersistence, ScrollableArea};
 use unbound_widgets::{
     BadgeDesc, ButtonDesc, ControlState, FocusEmit, FocusVisualMargin, FocusVisualSpec,
-    PointerPhase, TextInputDesc, TextInputVisual, ToastEntry, ToggleButtonDesc, WidgetOutput,
+    PointerPhase, TextInputDesc, TextInputVisual, ToastEntry, ToggleButtonDesc, TreeRowBadge, TreeRowIcon,
+    TreeRowOptions, TreeViewTokens, WidgetOutput,
 };
 
 /// 12 类显存资源标准调色板（按 [`VramCategory::ALL`] 索引顺序一一对应）。
@@ -732,7 +738,7 @@ pub(super) fn compute_vram_panel_layout(
 
 /// 树/列表可见行模型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum VramVisibleRow {
+pub(super) enum VramVisibleRow {
     Category {
         category: VramCategory,
         total_bytes: u64,
@@ -1032,12 +1038,12 @@ trait VramSnapshotExt {
 
 impl VramSnapshotExt for GpuVramInventorySnapshot {}
 
-struct VramRowsContext<'a> {
-    snapshot: &'a GpuVramInventorySnapshot,
-    sub_items_map: &'a rustc_hash::FxHashMap<u64, std::sync::Arc<[VramSubItem]>>,
+pub(super) struct VramRowsContext<'a> {
+    pub(super) snapshot: &'a GpuVramInventorySnapshot,
+    pub(super) sub_items_map: &'a rustc_hash::FxHashMap<u64, std::sync::Arc<[VramSubItem]>>,
 }
 
-fn build_visible_rows_with_subs(
+pub(super) fn build_visible_rows_with_subs(
     ctx: &VramRowsContext<'_>,
     state: &DevToolsState,
     strings: &DevToolsStrings,
@@ -1315,7 +1321,7 @@ pub(super) fn emit_vram_panel(
         ));
     }
 
-    let (tree_content_height, list_viewport, tree_start) =
+    let (tree_content_height, tree_content_width, list_viewport, tree_start) =
         if let Some(inv) = snapshot.vram_inventory.as_ref() {
             let ctx = VramRowsContext {
                 snapshot: inv,
@@ -1347,30 +1353,43 @@ pub(super) fn emit_vram_panel(
                 Token::TEXT_SECONDARY,
                 z_content_text,
             );
-            (0.0, layout.tree_rect, start)
+            (0.0, layout.tree_rect.size.x, layout.tree_rect, start)
         };
     let tree_end = out.primitives.len();
     if has_list_landmark {
         emitter.focus_payload.end_scope();
     }
 
-    // 显式声明 ScrollPersistence::Ephemeral（ADR-0062）并发射原生叠加滚动条。
-    out.scroll_areas.push(state.vram_list_scrollable_area(
-        devtools_vram_list_scroll_key(),
-        list_viewport,
-        tree_content_height,
-    ));
-    emitter
-        .focus_payload
-        .extend(super::emit::emit_devtools_vertical_scrollbar(
-            &mut out,
+    // 显式声明 ScrollPersistence::Ephemeral（ADR-0062）：
+    // Tree 模式已由 `TreeView` 发射垂直+水平滚动条，此处注册双向滚动容器；List 模式保持垂直表格滚动。
+    if state.vram.view_mode == VramViewMode::Tree && snapshot.vram_inventory.is_some() {
+        out.scroll_areas.push(ScrollableArea::both(
+            devtools_vram_list_scroll_key(),
+            list_viewport,
+            Vec2::new(
+                tree_content_width.max(list_viewport.size.x),
+                tree_content_height.max(list_viewport.size.y),
+            ),
+            ScrollPersistence::Ephemeral,
+        ));
+    } else {
+        out.scroll_areas.push(state.vram_list_scrollable_area(
             devtools_vram_list_scroll_key(),
             list_viewport,
             tree_content_height,
-            state.vram.list_scroll.offset().y,
-            state.hovered_key,
-            z_content_text + 6,
         ));
+        emitter
+            .focus_payload
+            .extend(super::emit::emit_devtools_vertical_scrollbar(
+                &mut out,
+                devtools_vram_list_scroll_key(),
+                list_viewport,
+                tree_content_height,
+                state.vram.list_scroll.offset().y,
+                state.hovered_key,
+                z_content_text + 6,
+            ));
+    }
 
     // 3. 分隔条。
     if layout.splitter_rect.size.x > 0.0 && layout.splitter_rect.size.y > 0.0 {
@@ -1503,18 +1522,22 @@ pub(super) fn emit_vram_panel(
     }
 
     // 5.5 VRAM 上下文菜单（资源行 / 纹理预览画布 / 属性卡右键或 Shift+F10/Menu 唤起）。
-    let (context_menu_rect, context_menu_item_rects) =
-        if state.context_menu.open && !state.context_menu.items.is_empty() {
-            super::emit::emit_context_menu(
-                &state.context_menu,
-                snapshot.viewport,
-                z_handle + 22,
-                &mut out,
-                &mut emitter,
-            )
-        } else {
-            (Rect::ZERO, Vec::new())
-        };
+    let (
+        context_menu_rect,
+        context_menu_item_rects,
+        context_submenu_rect,
+        context_submenu_item_rects,
+    ) = if state.context_menu.open && !state.context_menu.items.is_empty() {
+        super::emit::emit_context_menu(
+            &state.context_menu,
+            snapshot.viewport,
+            z_handle + 22,
+            &mut out,
+            &mut emitter,
+        )
+    } else {
+        (Rect::ZERO, Vec::new(), None, Vec::new())
+    };
 
     // 6. 轻量原生 Toast（导出反馈或复制反馈，严格锚定在右侧预览画布区内，绝不遮挡属性面板或越入左侧资源树）。
     let toast_bounds = if preview_canvas_rect.size.x >= 80.0 && preview_canvas_rect.size.y >= 36.0 {
@@ -1580,6 +1603,8 @@ pub(super) fn emit_vram_panel(
         selectable_spans: emitter.spans,
         context_menu_rect,
         context_menu_item_rects,
+        context_submenu_rect,
+        context_submenu_item_rects,
         vram_preview_binding: preview_binding,
         vram_preview_primitive_index: preview_prim_idx,
         preview_slots: [preview_slot_0, None],
@@ -2319,9 +2344,9 @@ fn emit_vram_list_pane(
     z_text: u16,
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_, '_>,
-) -> (f32, Rect, usize) {
+) -> (f32, f32, Rect, usize) {
     if rect.size.x <= 4.0 || rect.size.y <= 4.0 {
-        return (0.0, rect, out.primitives.len());
+        return (0.0, rect.size.x, rect, out.primitives.len());
     }
 
     let is_list = state.vram.view_mode == VramViewMode::List;
@@ -2367,11 +2392,312 @@ fn emit_vram_list_pane(
             Token::TEXT_SECONDARY,
             z_text,
         );
-        return (0.0, list_viewport, body_start);
+        return (0.0, list_viewport.size.x, list_viewport, body_start);
     }
 
     let content_height = (rows.len() as f32) * VRAM_ROW_HEIGHT;
     let scroll_y = state.vram.list_scroll.offset().y.max(0.0);
+
+    // Tree 视图迁移至通用 `unbound-widgets::TreeView`（保留 List 表格视图不变）。
+    if !is_list {
+        let desc = super::tree_bridge::vram_tree_desc(list_viewport, z_content);
+        let (forest, _, _) = build_vram_tree_forest(snapshot, state);
+        let mut view_state = state.vram.resource_tree.clone();
+        view_state.set_viewport_height(list_viewport.size.y);
+        view_state.set_viewport_width(list_viewport.size.x);
+        let mut expanded = rustc_hash::FxHashSet::default();
+        for &cat in &state.vram.expanded_categories {
+            expanded.insert(vram_tree_category_key(cat));
+        }
+        for &res_id in &state.vram.expanded_pages {
+            expanded.insert(vram_tree_resource_key(res_id));
+        }
+        view_state.sync_expanded(&expanded);
+        view_state.rebuild(&forest.roots, |pid| forest.children_of(pid));
+
+        let mut key_to_row = rustc_hash::FxHashMap::default();
+        let font_size = desc.font_size();
+        let mut current_cat = VramCategory::GlyphAtlas;
+        for (vis_idx, row) in rows.iter().enumerate() {
+            let (key, text_w) = match *row {
+                VramVisibleRow::Category {
+                    category,
+                    total_bytes: cat_bytes,
+                    resource_count,
+                    ..
+                } => {
+                    current_cat = category;
+                    let label = format!(
+                        "{} ({resource_count} {})",
+                        vram_category_label(category, strings),
+                        strings.vram_items_unit
+                    );
+                    let w = emitter.measure_width(&label, font_size, 600)
+                        + emitter.measure_width(&format_bytes(cat_bytes), font_size, 600)
+                        + 44.0;
+                    (vram_tree_category_key(category), w)
+                }
+                VramVisibleRow::Resource { resource_index, .. } => {
+                    let res = &inv.resources[resource_index];
+                    let name = format_vram_resource_display_name(res, strings);
+                    let w = emitter.measure_width(&name, font_size, 500)
+                        + emitter.measure_width(&format_bytes(res.allocation_bytes), font_size, 500)
+                        + 44.0;
+                    (vram_tree_resource_key(res.id), w)
+                }
+                VramVisibleRow::SubItem {
+                    resource_id,
+                    sub_item_index,
+                    ..
+                } => {
+                    let w = snapshot
+                        .vram_sub_items
+                        .get(&resource_id)
+                        .and_then(|s| s.get(sub_item_index as usize))
+                        .map_or(140.0, |item| {
+                            let title = format!(
+                                "{} ({}x{})",
+                                item.label, item.pixel_rect.width, item.pixel_rect.height
+                            );
+                            emitter.measure_width(&title, font_size, 400)
+                                + emitter.measure_width(&format_bytes(item.bytes), font_size, 400)
+                                + 40.0
+                        });
+                    (vram_tree_sub_item_key(resource_id, sub_item_index), w)
+                }
+                VramVisibleRow::SubItemShowAll {
+                    resource_id,
+                    shown,
+                    total,
+                    ..
+                } => {
+                    let info = format!("{} {shown} / {total}", strings.vram_showing_word);
+                    let w = emitter.measure_width(&info, font_size, 500)
+                        + emitter.measure_width(strings.vram_show_all, font_size, 600)
+                        + 48.0;
+                    (vram_tree_show_all_key(resource_id), w)
+                }
+                VramVisibleRow::EmptyCategory { .. } => {
+                    let w =
+                        emitter.measure_width(strings.vram_no_allocated_resources, font_size, 400)
+                            + 36.0;
+                    (vram_tree_empty_category_key(current_cat), w)
+                }
+            };
+            key_to_row.insert(key, vis_idx);
+            view_state.set_row_width(key, text_w);
+        }
+
+        let content_width = view_state.content_width_for_desc(&desc);
+        view_state.set_content_width(content_width);
+        let max_scroll_y = (content_height - list_viewport.size.y).max(0.0);
+        view_state.set_scroll_offset(scroll_y.clamp(0.0, max_scroll_y));
+        let visible_rows = view_state.visible_rows(&desc);
+        let tokens = TreeViewTokens {
+            background: Token::SURFACE_SUNKEN,
+            ..TreeViewTokens::standard()
+        };
+
+        let build_vram_row = |trow: &unbound_widgets::TreeViewRow| {
+                    let &vis_idx = key_to_row.get(&trow.row.id)?;
+                    let row = &rows[vis_idx];
+                    let row_key = devtools_vram_row_key(vis_idx);
+                    let toggle_key = devtools_vram_row_toggle_key(vis_idx);
+                    let hovered = state.hovered_key == Some(row_key);
+                    match *row {
+                        VramVisibleRow::Category {
+                            category,
+                            total_bytes: cat_bytes,
+                            resource_count,
+                            ..
+                        } => {
+                            let selected = state.vram.is_selected(VramSelection::Category(category));
+                            let label = format!(
+                                "{} ({resource_count} {})",
+                                vram_category_label(category, strings),
+                                strings.vram_items_unit
+                            );
+                            let options = TreeRowOptions::default()
+                                .with_label(label.clone())
+                                .with_secondary_text(Some(format_bytes(cat_bytes)), None);
+                            Some(DevToolsTreeRowSpec {
+                                row_key,
+                                toggle_key,
+                                icon: TreeRowIcon::None,
+                                plain_label: label,
+                                options,
+                                selected,
+                                control: ControlState {
+                                    phase: if hovered {
+                                        PointerPhase::Hovered
+                                    } else {
+                                        PointerPhase::Idle
+                                    },
+                                    selected,
+                                    ..ControlState::default()
+                                },
+                            })
+                        }
+                        VramVisibleRow::Resource { resource_index, .. } => {
+                            let res = &inv.resources[resource_index];
+                            let selected = state.vram.is_selected(VramSelection::Resource(res.id));
+                            let name = format_vram_resource_display_name(res, strings);
+                            let icon = if res.previewable
+                                && let Some(slot) = res.bindless_slot.or(res.layer_index)
+                            {
+                                TreeRowIcon::external_texture(u64::from(slot))
+                            } else {
+                                TreeRowIcon::fluent(vram_resource_icon(res))
+                            };
+                            let options = TreeRowOptions::default()
+                                .with_label(name.clone())
+                                .with_secondary_text(Some(format_bytes(res.allocation_bytes)), None);
+                            Some(DevToolsTreeRowSpec {
+                                row_key,
+                                toggle_key,
+                                icon,
+                                plain_label: name,
+                                options,
+                                selected,
+                                control: ControlState {
+                                    phase: if hovered {
+                                        PointerPhase::Hovered
+                                    } else {
+                                        PointerPhase::Idle
+                                    },
+                                    selected,
+                                    ..ControlState::default()
+                                },
+                            })
+                        }
+                        VramVisibleRow::SubItem {
+                            resource_id,
+                            sub_item_index,
+                            ..
+                        } => {
+                            let selected = state.vram.is_selected(VramSelection::SubItem {
+                                resource_id,
+                                sub_item_index,
+                            });
+                            let (title, bytes_str) = snapshot
+                                .vram_sub_items
+                                .get(&resource_id)
+                                .and_then(|s| s.get(sub_item_index as usize))
+                                .map_or_else(
+                                    || (format!("#{sub_item_index}"), String::new()),
+                                    |item| {
+                                        (
+                                            format!(
+                                                "{} ({}x{})",
+                                                item.label,
+                                                item.pixel_rect.width,
+                                                item.pixel_rect.height
+                                            ),
+                                            format_bytes(item.bytes),
+                                        )
+                                    },
+                                );
+                            let options = TreeRowOptions::default()
+                                .with_label(title.clone())
+                                .with_secondary_text(Some(bytes_str), None);
+                            Some(DevToolsTreeRowSpec {
+                                row_key,
+                                toggle_key,
+                                icon: TreeRowIcon::fluent(FluentIcon::Image),
+                                plain_label: title,
+                                options,
+                                selected,
+                                control: ControlState {
+                                    phase: if hovered {
+                                        PointerPhase::Hovered
+                                    } else {
+                                        PointerPhase::Idle
+                                    },
+                                    selected,
+                                    ..ControlState::default()
+                                },
+                            })
+                        }
+                        VramVisibleRow::SubItemShowAll {
+                            resource_id,
+                            shown,
+                            total,
+                            ..
+                        } => {
+                            let selected = state
+                                .vram
+                                .is_selected(VramSelection::UncapPage(resource_id));
+                            let info = format!("{} {shown} / {total}", strings.vram_showing_word);
+                            let options = TreeRowOptions::default()
+                                .with_label(info.clone())
+                                .with_trailing_badge(Some(TreeRowBadge::new(strings.vram_show_all, Token::PRIMARY, Token::SURFACE_RAISED)));
+                            Some(DevToolsTreeRowSpec {
+                                row_key,
+                                toggle_key,
+                                icon: TreeRowIcon::fluent(FluentIcon::MoreHorizontal),
+                                plain_label: info,
+                                options,
+                                selected,
+                                control: ControlState {
+                                    phase: if hovered {
+                                        PointerPhase::Hovered
+                                    } else {
+                                        PointerPhase::Idle
+                                    },
+                                    selected,
+                                    ..ControlState::default()
+                                },
+                            })
+                        }
+                        VramVisibleRow::EmptyCategory { .. } => {
+                            let label = strings.vram_no_allocated_resources.to_owned();
+                            let options = TreeRowOptions::default()
+                                .with_label(label.clone())
+                                .with_opacity(0.6);
+                            Some(DevToolsTreeRowSpec {
+                                row_key,
+                                toggle_key,
+                                icon: TreeRowIcon::None,
+                                plain_label: label,
+                                options,
+                                selected: false,
+                                control: ControlState {
+                                    disabled: true,
+                                    ..ControlState::default()
+                                },
+                            })
+                        }
+                    }
+        };
+        let tree_fp = if let Some(ctx) = emitter.text_ctx_mut() {
+            let mut adapter = DevToolsWidgetAdapter::new(out, Some(ctx));
+            adapter.emit_tree_view(
+                devtools_vram_list_scroll_key(),
+                &desc,
+                &view_state,
+                &visible_rows,
+                tokens,
+                z_content,
+                state.hovered_key,
+                build_vram_row,
+            )
+        } else {
+            let mut adapter = DevToolsWidgetAdapter::new(out, None);
+            adapter.emit_tree_view_with_shaper(
+                devtools_vram_list_scroll_key(),
+                &desc,
+                &view_state,
+                &visible_rows,
+                tokens,
+                z_content,
+                state.hovered_key,
+                build_vram_row,
+                |text, rect, fs, w, ax, ay| emitter.shape_line(text, rect, fs, w, ax, ay),
+            )
+        };
+        emitter.focus_payload.extend(tree_fp);
+        return (content_height, content_width, list_viewport, body_start);
+    }
     let start_idx =
         ((scroll_y / VRAM_ROW_HEIGHT).floor() as usize).saturating_sub(VRAM_VIRTUAL_OVERSCAN);
     let visible_count =
@@ -2778,7 +3104,7 @@ fn emit_vram_list_pane(
         }
     }
 
-    (content_height, list_viewport, body_start)
+    (content_height, list_viewport.size.x, list_viewport, body_start)
 }
 
 /// 按可用宽度自适应分配 VRAM 列表视图 4 列（名称 / 分类 / 格式与尺寸 / 显存占用），保证任意宽度下零重叠。

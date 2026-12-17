@@ -17,7 +17,8 @@ use unbound_input::{CursorKind, HitRegion, KeyDisplayDialect, Shape, ShortcutDis
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::{LoadingFeedbackPolicy, Token};
-use unbound_world::virtualize::{TreeRow, VirtualTree, WindowUpdate};
+pub use unbound_world::virtualize::TreeRow;
+use unbound_world::virtualize::{VirtualTree, WindowUpdate};
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::icon_renderer::IconDrawCommand;
