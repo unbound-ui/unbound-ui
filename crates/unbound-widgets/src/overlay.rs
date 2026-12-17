@@ -678,11 +678,11 @@ impl BackdropRequest {
     }
 }
 
-/// 生成标准的 Win11 亚克力浮层底板图元序列（海拔阴影 + 釉面/回退填充 + 1px 高光微描边）。
+/// 生成标准的 Win11 亚克力浮层底板图元序列（经由 [`crate::surface_chrome::SurfaceChrome::overlay`] 解析）。
 ///
-/// 当 `preset` 为 [`AcrylicPreset::Solid`] 时输出不透明的 [`unbound_theme::Token::ACRYLIC_FALLBACK`]
-/// 与 [`unbound_theme::Token::CARD_BORDER`]；否则输出极轻釉面与 [`unbound_theme::Token::FLYOUT_STROKE`]，
-/// 由底层 GPU `backdrop.frag` 承载真实的明度混合、色调叠层与微噪点。
+/// 保留兼容入口并彻底收敛手写 `PrimType::Shadow`：当 `preset` 为 [`AcrylicPreset::Solid`] 时通过
+/// [`unbound_theme::SurfaceOverride::Style`] 锁定纯色回退，否则按默认亚克力表面上下文解析底板、
+/// 1px 顶部微高光与内置解析阴影；新控件应直接声明 [`crate::surface_chrome::SurfaceChrome::overlay`]。
 #[must_use]
 pub fn acrylic_surface_primitives(
     rect: Rect,
@@ -691,52 +691,19 @@ pub fn acrylic_surface_primitives(
     preset: AcrylicPreset,
     shadow_blur: f32,
 ) -> Vec<unbound_gpu::GpuPrimitiveInstance> {
-    use unbound_gpu::{GpuPrimitiveInstance, PrimType, SubElement};
-    use unbound_theme::Token;
-    let radii = [radius; 4];
-    let solid = matches!(preset, AcrylicPreset::Solid);
-    let mut fill = crate::primitive::surface(
-        rect,
-        radius,
-        if solid {
-            Token::ACRYLIC_FALLBACK
-        } else {
-            Token::OVERLAY_BG
-        },
-        z,
-    );
-    if !solid {
-        fill.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, ACRYLIC_SURFACE_GLAZE_OPACITY);
+    let mut chrome = crate::surface_chrome::SurfaceChrome::overlay(rect, z)
+        .with_radius(radius)
+        .with_shadow(shadow_blur);
+    if matches!(preset, AcrylicPreset::Solid) {
+        chrome = chrome.with_override(unbound_theme::SurfaceOverride::Style(
+            unbound_theme::SurfaceStyle::Solid,
+        ));
     }
-    vec![
-        crate::primitive::instance(
-            rect,
-            radii,
-            Token::NONE,
-            Token::NONE,
-            0.0,
-            shadow_blur,
-            PrimType::Shadow,
-            SubElement::Shadow,
-            z,
-        ),
-        fill,
-        crate::primitive::instance(
-            rect,
-            radii,
-            Token::NONE,
-            if solid {
-                Token::CARD_BORDER
-            } else {
-                Token::FLYOUT_STROKE
-            },
-            1.0,
-            0.0,
-            PrimType::RoundedRect,
-            SubElement::Border,
-            z,
-        ),
-    ]
+    chrome
+        .resolve(crate::surface_chrome::SurfaceContext::default())
+        .primitives
+        .into_iter()
+        .collect()
 }
 
 /// 锚定亚克力浮层壳默认模糊半径（逻辑像素，ADR-0069）。

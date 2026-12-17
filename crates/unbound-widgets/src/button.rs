@@ -900,20 +900,8 @@ pub fn emit_button_with_tokens(
         tokens.label
     };
 
-    // 1. 阴影：专用 Shadow 图元，填充与边框均透明，因此仅绘制解析阴影。
-    primitives.push(instance(
-        rect,
-        radii,
-        Token::NONE,
-        Token::NONE,
-        0.0,
-        desc.shadow,
-        PrimType::Shadow,
-        SubElement::Shadow,
-        z,
-    ));
-
-    // 2. 背景：状态颜色来自颜色表槽位。
+    // 1. 背景与可选解析阴影：收敛至 `PrimType::RoundedRect` 内置 `shadow_blur` 字段，
+    //    不再发射手写独立 `PrimType::Shadow` 图元。
     //
     // WinUI 的 `Border` 把 1px 描边画在布局矩形的最外圈，填充只占描边以内；
     // 因此有描边的变体要把填充内缩 1px。否则描边会叠在填充上，顶边会被
@@ -935,7 +923,7 @@ pub fn emit_button_with_tokens(
         bg_token,
         Token::NONE,
         0.0,
-        0.0,
+        desc.shadow,
         PrimType::RoundedRect,
         SubElement::Background,
         z,
@@ -1707,13 +1695,19 @@ mod tests {
             let d = desc().with_variant(variant);
             assert_eq!(d.shadow, 0.0, "{variant:?} default shadow must be 0.0");
             let out = emit_button(1, &d, ControlState::default(), &mut []);
-            let shadow_prim = out
+            assert!(
+                out.primitives
+                    .iter()
+                    .all(|p| p.prim_type() != PrimType::Shadow),
+                "{variant:?} must not emit handwritten PrimType::Shadow"
+            );
+            let bg_prim = out
                 .primitives
                 .iter()
-                .find(|p| p.prim_type() == PrimType::Shadow)
-                .expect("button keeps stable shadow slot");
+                .find(|p| p.prim_type() == PrimType::RoundedRect)
+                .expect("button emits rounded rect background");
             assert_eq!(
-                shadow_prim.shadow_blur(),
+                bg_prim.shadow_blur(),
                 0.0,
                 "{variant:?} emitted shadow blur must be 0.0"
             );

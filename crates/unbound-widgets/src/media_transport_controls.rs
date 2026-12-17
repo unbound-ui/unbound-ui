@@ -16,7 +16,9 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::avoidance::{AvoidanceItem, AvoidanceLayerId, AvoidanceRole};
+use crate::overlay::ACRYLIC_OVERLAY_RADIUS;
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -899,7 +901,8 @@ pub fn emit_media_progress_bar(
         primitives.push(surface(fill_rect, track_radius, fill_token, desc.z + 2));
     }
 
-    // 4. 悬停/擦洗指示线与缩略图预览槽位（禁用时保持 Stable Shape，仅将不透明度置零）。
+    // 4. 悬停/擦洗指示线与缩略图预览槽位（缩略图预览外框统一经由 `SurfaceChrome::overlay` 解析）。
+    let mut surfaces = smallvec::SmallVec::new();
     if let Some(preview_ratio) = state.scrub_ratio.or(state.hover_ratio) {
         let preview_opacity = if control.disabled { 0.0 } else { 1.0 };
         let marker_x = track.origin.x + track.size.x * preview_ratio.clamp(0.0, 1.0);
@@ -927,18 +930,13 @@ pub fn emit_media_progress_bar(
             if let Some(preview_rect) =
                 state.thumbnail_preview_rect(track, eff_preview_size, bounds)
             {
-                let mut preview = outlined(
-                    preview_rect,
-                    BUTTON_RADIUS,
-                    Token::OVERLAY_BG,
-                    Token::CONTROL_STROKE,
-                    1.0,
-                    6.0,
-                    desc.z + 5,
+                surfaces.push(
+                    SurfaceChrome::overlay(preview_rect, desc.z + 5)
+                        .with_node(node)
+                        .with_radius(ACRYLIC_OVERLAY_RADIUS)
+                        .with_elevation(OverlayElevationTier::Tooltip)
+                        .with_opacity(preview_opacity),
                 );
-                preview.z_and_opacity =
-                    GpuPrimitiveInstance::pack_z_opacity(preview.depth_u16(), preview_opacity);
-                primitives.push(preview);
             }
         }
     }
@@ -1068,7 +1066,7 @@ pub fn emit_media_progress_bar(
             .collect(),
         overlays: smallvec::SmallVec::new(),
         icons: Vec::new(),
-        surfaces: smallvec::SmallVec::new(),
+        surfaces,
         inspector_params: Vec::new(),
         outset_outlines: Vec::new(),
         focus_visual,
@@ -1864,19 +1862,17 @@ pub fn emit_media_transport_controls(
     text_glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
     let layout = desc.compute_layout();
-    let mut primitives = Vec::with_capacity(32 + text_glyphs.len());
+    let primitives = Vec::with_capacity(32 + text_glyphs.len());
     let payloads = Vec::with_capacity(16 + text_glyphs.len());
 
-    // 1. 控制条悬浮表面背景（无外扩投影，与 WinUI 3 内嵌控制条包围盒一致）。
-    primitives.push(outlined(
-        desc.rect,
-        TRANSPORT_RADIUS,
-        Token::OVERLAY_BG,
-        Token::CONTROL_STROKE,
-        1.0,
-        0.0,
-        desc.z,
-    ));
+    // 1. 控制条悬浮表面背景统一经由 `SurfaceChrome::overlay` 解析（8dp 圆角、0 外扩投影）。
+    let mut surfaces = smallvec::SmallVec::new();
+    surfaces.push(
+        SurfaceChrome::overlay(desc.rect, desc.z)
+            .with_node(node)
+            .with_radius(TRANSPORT_RADIUS)
+            .with_shadow(0.0),
+    );
 
     let mut output = WidgetOutput {
         primitives,
@@ -1925,7 +1921,7 @@ pub fn emit_media_transport_controls(
             .collect(),
         overlays: smallvec::SmallVec::new(),
         icons: Vec::new(),
-        surfaces: smallvec::SmallVec::new(),
+        surfaces,
         inspector_params: Vec::new(),
         outset_outlines: Vec::new(),
         focus_visual: None,
@@ -1961,6 +1957,7 @@ pub fn emit_media_transport_controls(
         output.primitives.push(prim);
     }
     output.payloads.extend(progress_out.payloads);
+    output.surfaces.extend(progress_out.surfaces);
     if let (Some(hit), Some(a11y)) = (progress_out.hit, progress_out.a11y) {
         output.with_sub_control(progress_node, hit, a11y, !control.disabled);
     }
@@ -2624,8 +2621,14 @@ mod tests {
         let out = emit_media_progress_bar(42, &desc, &state, idle(), &[]);
         assert!(out.hit.is_some());
         assert!(out.a11y.is_some());
-        // 轨道 + 缓冲 + 进度 + 悬停线 + 预览槽 + 拇指外盘 + 拇指内芯 = 7 个图元。
-        assert!(out.primitives.len() >= 7);
+        // 轨道 + 缓冲 + 进度 + 悬停线 + 拇指外盘 + 拇指内芯 = 6 个图元，缩略图预览外框经 `SurfaceChrome::overlay` 发射。
+        assert!(out.primitives.len() >= 6);
+        assert_eq!(out.surfaces.len(), 1);
+        assert_eq!(out.surfaces[0].corner_radii, [ACRYLIC_OVERLAY_RADIUS; 4]);
+        assert_eq!(
+            out.surfaces[0].elevation_shadow,
+            OverlayElevationTier::Tooltip.shadow_radius()
+        );
     }
 
     #[test]

@@ -21,9 +21,10 @@ use crate::ergonomics::{
     AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome,
 };
 use crate::overlay::{
-    ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, AcrylicPreset, BackdropRequest, Placement,
-    TOOLTIP_VIEWPORT_MARGIN, acrylic_surface_primitives, place_adaptive_popup,
+    ACRYLIC_OVERLAY_RADIUS, AcrylicPreset, Placement, TOOLTIP_VIEWPORT_MARGIN,
+    place_adaptive_popup,
 };
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, OverlaySurface, PointerPhase, WidgetOutput};
 
@@ -872,19 +873,15 @@ where
         return overlay;
     }
 
-    if let Some(req) = BackdropRequest::acrylic(overlay_key, flyout_rect, desc.style.flyout_acrylic)
-    {
-        overlay = overlay.with_backdrop(req.with_corner_radius(ACRYLIC_OVERLAY_RADIUS));
+    // 亚克力浮层底板与背板模糊统一经由 `SurfaceChrome::overlay` + `OverlayElevationTier::Island` 解析。
+    let mut chrome = SurfaceChrome::overlay(flyout_rect, 0)
+        .with_node(overlay_key)
+        .with_radius(ACRYLIC_OVERLAY_RADIUS)
+        .with_elevation(OverlayElevationTier::Island);
+    if matches!(desc.style.flyout_acrylic, AcrylicPreset::Solid) {
+        chrome = chrome.with_override(SurfaceOverride::Style(SurfaceStyle::Solid));
     }
-
-    // 亚克力浮层底板（含阴影、毛玻璃底色与 `Token::FLYOUT_STROKE` 描边）。
-    overlay.primitives.extend(acrylic_surface_primitives(
-        flyout_rect,
-        ACRYLIC_OVERLAY_RADIUS,
-        0,
-        desc.style.flyout_acrylic,
-        ACRYLIC_OVERLAY_SHADOW,
-    ));
+    overlay = overlay.with_surface_chrome(chrome);
 
     let content_x = flyout_rect.origin.x + FLYOUT_PAD_X;
     let content_w = (flyout_rect.size.x - FLYOUT_PAD_X * 2.0).max(0.0);
@@ -1378,7 +1375,18 @@ mod tests {
         let ov = &hovered_out.overlays[0];
         assert_eq!(ov.kind, OverlayKind::Tooltip);
         assert!(ov.hits.is_empty());
-        assert!(ov.backdrop.is_some());
+        assert!(
+            ov.backdrop.is_none(),
+            "backdrop must be resolved via SurfaceChrome::overlay instead of standalone BackdropRequest"
+        );
+        let chrome = ov
+            .surface_chrome
+            .expect("PerfStatusBarItem flyout must attach SurfaceChrome::overlay");
+        assert_eq!(chrome.corner_radii, [ACRYLIC_OVERLAY_RADIUS; 4]);
+        assert_eq!(
+            chrome.elevation_shadow,
+            OverlayElevationTier::Island.shadow_radius()
+        );
         assert!(!ov.primitives.is_empty());
 
         // `force_flyout_open = true` 在非悬停态下也会产出浮层。

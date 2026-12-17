@@ -10,7 +10,9 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
+use crate::overlay::ACRYLIC_OVERLAY_RADIUS;
+use crate::primitive::{glyphs as emit_glyphs, surface};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -192,23 +194,15 @@ pub fn emit_annotated_scroll_bar(
             z + 2,
         ));
     }
-    primitives.push(outlined(
-        desc.preview_rect(),
-        4.0,
-        if desc.preview_norm.is_some() {
-            Token::OVERLAY_BG
-        } else {
-            Token::NONE
-        },
-        if desc.preview_norm.is_some() {
-            Token::CARD_BORDER
-        } else {
-            Token::NONE
-        },
-        1.0,
-        4.0,
-        z + 3,
-    ));
+    let mut surfaces = smallvec::SmallVec::new();
+    if desc.preview_norm.is_some() {
+        surfaces.push(
+            SurfaceChrome::overlay(desc.preview_rect(), z + 3)
+                .with_node(node)
+                .with_radius(ACRYLIC_OVERLAY_RADIUS)
+                .with_elevation(OverlayElevationTier::Tooltip),
+        );
+    }
     emit_glyphs(
         label_glyphs,
         if disabled {
@@ -235,6 +229,7 @@ pub fn emit_annotated_scroll_bar(
                 .disabled(disabled),
         ),
         focusable: !disabled,
+        surfaces,
         focus_visual,
         ..Default::default()
     }

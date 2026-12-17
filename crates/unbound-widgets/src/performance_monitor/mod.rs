@@ -22,9 +22,9 @@ use unbound_math::{Rect, RectAnchor, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::overlay::{
-    ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, AcrylicPreset, BackdropRequest,
-    acrylic_surface_primitives,
+use crate::overlay::{ACRYLIC_OVERLAY_RADIUS, AcrylicPreset, BackdropRequest};
+use crate::surface_chrome::{
+    OverlayElevationTier, SurfaceChrome, SurfaceContext, SurfaceOverride, SurfaceStyle,
 };
 use crate::primitive::{
     curve_stroke, dashed_line_stroke, glyphs as emit_glyphs, outlined, polyline_stroke, surface,
@@ -940,16 +940,30 @@ impl PerformanceMonitorDesc {
         self
     }
 
-    /// 若当前配置需要实时应用内亚克力背板模糊，则返回对应的 [`BackdropRequest`]。
+    /// 构造当前性能监测浮层对应的声明式表面材质（[`SurfaceChrome::overlay`] + [`OverlayElevationTier::Island`]）。
     #[must_use]
-    pub fn backdrop_request(&self, node: u64) -> Option<BackdropRequest> {
+    pub fn surface_chrome(&self, node: u64) -> SurfaceChrome {
         let radius = if self.mode == PerformanceMonitorMode::Compact {
             (self.rect.size.y * 0.5).min(16.0)
         } else {
             ACRYLIC_OVERLAY_RADIUS
         };
-        BackdropRequest::acrylic(node, self.rect, self.acrylic)
-            .map(|req| req.with_corner_radius(radius).with_z(self.z))
+        let mut chrome = SurfaceChrome::overlay(self.rect, self.z)
+            .with_node(node)
+            .with_radius(radius)
+            .with_elevation(OverlayElevationTier::Island);
+        if matches!(self.acrylic, AcrylicPreset::Solid) {
+            chrome = chrome.with_override(SurfaceOverride::Style(SurfaceStyle::Solid));
+        }
+        chrome
+    }
+
+    /// 若当前配置需要实时应用内亚克力背板模糊，则返回经由 [`SurfaceChrome::overlay`] 解析的 [`BackdropRequest`]。
+    #[must_use]
+    pub fn backdrop_request(&self, node: u64) -> Option<BackdropRequest> {
+        self.surface_chrome(node)
+            .resolve(SurfaceContext::default())
+            .backdrop
     }
 }
 
@@ -1020,18 +1034,11 @@ where
         } else {
             ACRYLIC_OVERLAY_RADIUS
         };
-        let shadow = if matches!(desc.acrylic, AcrylicPreset::Solid) {
-            8.0
-        } else {
-            ACRYLIC_OVERLAY_SHADOW
-        };
-        out.primitives.extend(acrylic_surface_primitives(
-            rect,
-            radius,
-            z,
-            desc.acrylic,
-            shadow,
-        ));
+        let mut chrome = desc.surface_chrome(node);
+        if matches!(control.phase, PointerPhase::Hovered | PointerPhase::Pressed) {
+            chrome = chrome.with_border_token(Token::PRIMARY);
+        }
+        out.surfaces.push(chrome);
         // 恒定图元数外框描边，确保悬停/按下态具备清晰视觉反馈且满足 Stable Shape 契约。
         out.primitives.push(outlined(
             rect,
@@ -1171,11 +1178,11 @@ fn emit_compact<T>(
         z + 2,
     );
 
-    // 最右侧展开图标按钮（`+` 解析矢量十字）
+    // 最右侧展开图标按钮（`+` 解析矢量十字，使用内部控件底色令牌而非浮层壳）
     out.primitives.push(outlined(
         expand_rect,
         5.0,
-        Token::SURFACE_RAISED,
+        Token::CONTROL_FILL,
         Token::CARD_BORDER,
         1.0,
         0.0,
@@ -1308,7 +1315,7 @@ fn emit_standard<T>(
             if active {
                 Token::PRIMARY
             } else {
-                Token::SURFACE_RAISED
+                Token::CONTROL_FILL
             },
             Token::CARD_BORDER,
             1.0,
@@ -1391,7 +1398,7 @@ fn emit_standard<T>(
     out.primitives.push(outlined(
         Rect::new(kcx - 1.5, kcy - 4.0, 5.5, 6.0),
         1.0,
-        Token::SURFACE_RAISED,
+        Token::CONTROL_FILL,
         Token::TEXT_PRIMARY,
         1.1,
         0.0,
@@ -1937,7 +1944,7 @@ fn emit_expanded<T>(
     out.primitives.push(outlined(
         metric_rect,
         5.0,
-        Token::SURFACE_RAISED,
+        Token::CONTROL_FILL,
         Token::CARD_BORDER,
         1.0,
         0.0,
@@ -1980,7 +1987,7 @@ fn emit_expanded<T>(
             if active {
                 Token::PRIMARY
             } else {
-                Token::SURFACE_RAISED
+                Token::CONTROL_FILL
             },
             Token::CARD_BORDER,
             1.0,

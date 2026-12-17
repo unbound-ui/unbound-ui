@@ -13,7 +13,9 @@ use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
-use crate::primitive::{instance, outlined, polyline_stroke, surface};
+use crate::overlay::ACRYLIC_OVERLAY_RADIUS;
+use crate::primitive::{outlined, polyline_stroke, surface};
+use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
@@ -689,31 +691,14 @@ pub fn emit_minimap(
     state: &MinimapState,
     control: ControlState,
 ) -> (WidgetOutput, HitRegion) {
-    let mut primitives: Vec<GpuPrimitiveInstance> = vec![
-        instance(
-            desc.rect,
-            [10.0; 4],
-            Token::NONE,
-            Token::NONE,
-            0.0,
-            14.0,
-            unbound_gpu::data::PrimType::Shadow,
-            unbound_gpu::data::SubElement::Shadow,
-            desc.z,
-        ),
-        surface(desc.rect, 10.0, Token::HUD_BG, desc.z),
-        instance(
-            desc.rect,
-            [10.0; 4],
-            Token::NONE,
-            Token::OUTLINE,
-            1.0,
-            0.0,
-            unbound_gpu::data::PrimType::RoundedRect,
-            unbound_gpu::data::SubElement::Border,
-            desc.z,
-        ),
-    ];
+    let mut surfaces = smallvec::SmallVec::new();
+    surfaces.push(
+        SurfaceChrome::overlay(desc.rect, desc.z)
+            .with_node(node)
+            .with_radius(ACRYLIC_OVERLAY_RADIUS)
+            .with_elevation(OverlayElevationTier::Island),
+    );
+    let mut primitives: Vec<GpuPrimitiveInstance> = Vec::with_capacity(items.len() + 2);
     let mut payloads = Vec::new();
     for item in items {
         let block = desc.project_rect(item.bounds);
@@ -753,7 +738,7 @@ pub fn emit_minimap(
     // 拖拽/焦点轮廓线始终占用一个槽位；仅通过不透明度控制可见性，因此图元数量永不变化。
     let mut ring = outlined(
         desc.rect,
-        10.0,
+        ACRYLIC_OVERLAY_RADIUS,
         Token::NONE,
         Token::FOCUS_RING,
         1.5,
@@ -788,6 +773,7 @@ pub fn emit_minimap(
             ),
             a11y: Some(a11y),
             focusable: false,
+            surfaces,
             ..Default::default()
         },
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect),
@@ -866,8 +852,15 @@ mod tests {
             output.hit.as_ref().unwrap().cursor,
             Some(CursorKind::Pointer)
         );
-        // 阴影、背景、边框、一个色块、一个视口轮廓线以及始终存在（不可见）的拖拽/焦点环槽位。
-        assert_eq!(output.primitives.len(), 6);
+        // 浮岛底板/阴影/描边由 `SurfaceChrome::overlay` 承载；图元包含一个色块、一个视口轮廓线以及拖拽/焦点环槽位。
+        assert_eq!(output.surfaces.len(), 1);
+        assert_eq!(output.primitives.len(), 3);
+        assert!(
+            output
+                .primitives
+                .iter()
+                .all(|p| p.prim_type() != unbound_gpu::data::PrimType::Shadow)
+        );
         assert_eq!(
             output.a11y.as_ref().map(|node| node.role),
             Some(Role::Group)
