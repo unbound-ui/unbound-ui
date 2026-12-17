@@ -14,25 +14,26 @@ use unbound_app::{
 use unbound_input::FocusVisualPolicy;
 use unbound_math::Vec2;
 use unbound_settings::{
-    BuiltinSettingsModule, NoopSettingsHooks, OutlineFocusSettings,
+    BuiltinSettingsModule, MigrationPipeline, NoopSettingsHooks, OutlineFocusSettings,
     SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY, SETTINGS_SELECT_FOCUS_POLICY_KEY,
     SETTINGS_SLIDER_OUTLINE_GAP_KEY, SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, SettingsEvent,
-    SettingsModuleId, SettingsRegistry, SettingsSearchIndex, SettingsState, SettingsViewConfig,
+    SettingsModuleId, SettingsRegistry, SettingsSearchIndex, SettingsStore, SettingsViewConfig,
     SettingsViewState, apply_event, apply_settings_to_context, render_settings_view,
+    store_outline_focus_settings,
 };
 
 struct OutlineSettingsTestApp {
     locale: Locale,
-    state: SettingsState,
+    state: Option<SettingsStore>,
     view_state: SettingsViewState,
 }
 
 impl Application for OutlineSettingsTestApp {
-    type State = (SettingsState, SettingsViewState, SettingsRegistry);
+    type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
     fn init(&mut self, _: &mut AppContext) -> Self::State {
         (
-            self.state.clone(),
+            self.state.take().unwrap_or_default(),
             self.view_state.clone(),
             SettingsRegistry::with_default_modules(),
         )
@@ -64,7 +65,7 @@ impl Application for OutlineSettingsTestApp {
 
 fn render_outline_settings(
     locale: Locale,
-    state: SettingsState,
+    state: SettingsStore,
     expand_outline_card: bool,
 ) -> AppRuntime<OutlineSettingsTestApp> {
     let mut view_state = SettingsViewState::default();
@@ -76,7 +77,7 @@ fn render_outline_settings(
     let mut rt = AppRuntime::new(
         OutlineSettingsTestApp {
             locale,
-            state,
+            state: Some(state),
             view_state,
         },
         Vec2::new(1280.0, 1400.0),
@@ -107,20 +108,30 @@ fn collect_semantic_texts(rt: &AppRuntime<OutlineSettingsTestApp>) -> Vec<String
 
 #[test]
 fn outline_focus_reduction_clamps_bounds_switches_policy_resets_module_and_syncs_context() {
-    let mut state = SettingsState::default();
-    state.network.proxy.timeout_secs = 42;
+    let mut state = SettingsStore::default();
+    let mut vs = SettingsViewState::default();
+    vs.network_draft.proxy.timeout_secs = 42;
 
     // 1. 合法区间内归约。
-    apply_event(&mut state, &SettingsEvent::OutlinePrimaryWidthChanged(3.0));
-    apply_event(&mut state, &SettingsEvent::OutlineOutsetGapChanged(2.0));
     apply_event(
         &mut state,
+        &mut vs,
+        &SettingsEvent::OutlinePrimaryWidthChanged(3.0),
+    );
+    apply_event(
+        &mut state,
+        &mut vs,
+        &SettingsEvent::OutlineOutsetGapChanged(2.0),
+    );
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Always),
     );
-    assert_eq!(state.appearance.outline_focus.primary_width, 3.0);
-    assert_eq!(state.appearance.outline_focus.outset_gap, 2.0);
+    assert_eq!(store_outline_focus_settings(&state).primary_width, 3.0);
+    assert_eq!(store_outline_focus_settings(&state).outset_gap, 2.0);
     assert_eq!(
-        state.appearance.outline_focus.focus_visual_policy,
+        store_outline_focus_settings(&state).focus_visual_policy,
         FocusVisualPolicy::Always
     );
 
@@ -133,9 +144,10 @@ fn outline_focus_reduction_clamps_bounds_switches_policy_resets_module_and_syncs
     ] {
         apply_event(
             &mut state,
+            &mut SettingsViewState::default(),
             &SettingsEvent::OutlinePrimaryWidthChanged(input),
         );
-        assert_eq!(state.appearance.outline_focus.primary_width, expected);
+        assert_eq!(store_outline_focus_settings(&state).primary_width, expected);
     }
     for (input, expected) in [
         (-1.5_f32, 0.0_f32),
@@ -143,31 +155,45 @@ fn outline_focus_reduction_clamps_bounds_switches_policy_resets_module_and_syncs
         (f32::INFINITY, 0.0),
         (f32::NAN, 0.0),
     ] {
-        apply_event(&mut state, &SettingsEvent::OutlineOutsetGapChanged(input));
-        assert_eq!(state.appearance.outline_focus.outset_gap, expected);
+        apply_event(
+            &mut state,
+            &mut vs,
+            &SettingsEvent::OutlineOutsetGapChanged(input),
+        );
+        assert_eq!(store_outline_focus_settings(&state).outset_gap, expected);
     }
 
     // 3. 焦点显示策略切换与 Never -> Auto 规范化。
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Never),
     );
     assert_eq!(
-        state.appearance.outline_focus.focus_visual_policy,
+        store_outline_focus_settings(&state).focus_visual_policy,
         FocusVisualPolicy::Auto
     );
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Always),
     );
     assert_eq!(
-        state.appearance.outline_focus.focus_visual_policy,
+        store_outline_focus_settings(&state).focus_visual_policy,
         FocusVisualPolicy::Always
     );
 
     // 4. 同步至 AppContext 后 ThemeState 度量与策略严格一致。
-    apply_event(&mut state, &SettingsEvent::OutlinePrimaryWidthChanged(4.0));
-    apply_event(&mut state, &SettingsEvent::OutlineOutsetGapChanged(2.0));
+    apply_event(
+        &mut state,
+        &mut vs,
+        &SettingsEvent::OutlinePrimaryWidthChanged(4.0),
+    );
+    apply_event(
+        &mut state,
+        &mut vs,
+        &SettingsEvent::OutlineOutsetGapChanged(2.0),
+    );
     let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
     apply_settings_to_context(&state, &mut ctx, false, None);
     let metrics = ctx.outline_metrics();
@@ -181,18 +207,24 @@ fn outline_focus_reduction_clamps_bounds_switches_policy_resets_module_and_syncs
     // 5. Appearance 模块重置必须恢复 outline_focus 默认值，且不影响 Network 模块。
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Appearance)),
     );
     assert_eq!(
-        state.appearance.outline_focus,
+        store_outline_focus_settings(&state),
         OutlineFocusSettings::default()
     );
-    assert_eq!(state.network.proxy.timeout_secs, 42);
+    assert_eq!(vs.network_draft.proxy.timeout_secs, 42);
 
     // 6. 旧版 JSON 缺省反序列化向后兼容。
-    let legacy: SettingsState = serde_json::from_str("{}").expect("legacy empty json");
+    let legacy = SettingsStore::from_json_value_with_migrations(
+        serde_json::json!({}),
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .expect("legacy empty json")
+    .store;
     assert_eq!(
-        legacy.appearance.outline_focus,
+        store_outline_focus_settings(&legacy),
         OutlineFocusSettings::default()
     );
 }
@@ -251,7 +283,7 @@ fn outline_focus_bilingual_search_hits_chinese_and_english_terms() {
 fn outline_focus_card_builds_expands_and_displays_live_readouts_without_panic() {
     // 1. 默认态（2.0px / 0.0px / Auto）：中英文展开渲染无 panic，读数包含 2.00px、1.50px、2.00 / 1.00px、0.0px。
     for locale in [Locale::ZhCn, Locale::EnUs] {
-        let rt = render_outline_settings(locale, SettingsState::default(), true);
+        let rt = render_outline_settings(locale, SettingsStore::default(), true);
         assert!(
             rt.widget_rect(SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY)
                 .is_some_and(|r| r.size.x > 0.0 && r.size.y > 0.0),
@@ -285,16 +317,32 @@ fn outline_focus_card_builds_expands_and_displays_live_readouts_without_panic() 
     }
 
     // 2. 自定义态（3.0px / 2.0px / Always）：验证实时读数动态更新为 3.00px / 2.25px / 3.00 / 1.50px / 2.0px。
-    let mut custom = SettingsState::default();
-    apply_event(&mut custom, &SettingsEvent::OutlinePrimaryWidthChanged(3.0));
-    apply_event(&mut custom, &SettingsEvent::OutlineOutsetGapChanged(2.0));
+    let mut custom = SettingsStore::default();
+    let mut custom_vs = SettingsViewState::default();
     apply_event(
         &mut custom,
+        &mut custom_vs,
+        &SettingsEvent::OutlinePrimaryWidthChanged(3.0),
+    );
+    apply_event(
+        &mut custom,
+        &mut custom_vs,
+        &SettingsEvent::OutlineOutsetGapChanged(2.0),
+    );
+    apply_event(
+        &mut custom,
+        &mut SettingsViewState::default(),
         &SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Always),
     );
 
     for locale in [Locale::ZhCn, Locale::EnUs] {
-        let rt = render_outline_settings(locale, custom.clone(), true);
+        let cloned_custom = SettingsStore::from_json_value_with_migrations(
+            custom.to_json_value().expect("json"),
+            &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+        )
+        .expect("clone")
+        .store;
+        let rt = render_outline_settings(locale, cloned_custom, true);
         let texts = collect_semantic_texts(&rt);
         let joined = texts.join(" | ");
         assert!(

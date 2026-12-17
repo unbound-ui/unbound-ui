@@ -387,7 +387,7 @@ pub struct GalleryApp {
     pub(crate) updater_badge_phase: f32,
     /// 主壳层真实安装产物运行时桥接器（严格独立于 `Components` 页安装产物沙箱）。
     pub install_artifacts: unbound_installer_bridge::InstallArtifactsSettingsBridge,
-    /// 已同步至 `SettingsState` 的最近安装产物运行时版本号。
+    /// 已同步至 `SettingsViewState` 的最近安装产物运行时版本号。
     pub(crate) install_artifacts_revision: u64,
     /// 安装产物切页防抖刷新单调时钟起点。
     pub(crate) install_artifacts_clock: std::time::Instant,
@@ -518,7 +518,7 @@ impl GalleryApp {
         let mut state = GalleryState::default();
         state.text_render.report = labels.cache.report();
         let mut updater = crate::updater::ShowcaseUpdater::new_default();
-        let _ = updater.sync_to_settings(&mut state.settings_state);
+        let _ = updater.sync_to_settings(state.settings_controller.view_state_mut());
         let install_artifacts =
             unbound_installer_bridge::InstallArtifactsSettingsBridge::from_config(
                 unbound_installer_bridge::InstallArtifactsConfig::new(),
@@ -1394,7 +1394,7 @@ impl GalleryApp {
     ///
     /// 替换主壳层的真实自更新控制器（供确定性离线测试或自定义发布端点使用）。
     pub fn set_updater(&mut self, mut updater: crate::updater::ShowcaseUpdater) {
-        let _ = updater.sync_to_settings(&mut self.state.settings_state);
+        let _ = updater.sync_to_settings(self.state.settings_controller.view_state_mut());
         self.updater = updater;
         self.state.bump();
     }
@@ -1410,19 +1410,20 @@ impl GalleryApp {
         &mut self,
         bridge: unbound_installer_bridge::InstallArtifactsSettingsBridge,
     ) {
-        bridge.sync(&mut self.state.settings_state);
+        bridge.sync(self.state.settings_controller.view_state_mut());
         self.install_artifacts_revision = bridge.revision();
         self.install_artifacts = bridge;
         self.state.bump();
     }
 
-    /// 若后台安装产物运行时版本号已推进，同步投影至 [`SettingsState::install_artifacts`]。
+    /// 若后台安装产物运行时版本号已推进，同步投影至 [`SettingsViewState::install_artifacts`]。
     pub fn sync_install_artifacts_to_settings(&mut self) -> bool {
         let rev = self.install_artifacts.revision();
         if rev == self.install_artifacts_revision {
             return false;
         }
-        self.install_artifacts.sync(&mut self.state.settings_state);
+        self.install_artifacts
+            .sync(self.state.settings_controller.view_state_mut());
         self.install_artifacts_revision = rev;
         self.state.bump();
         true
@@ -1454,16 +1455,18 @@ impl GalleryApp {
         self.install_artifacts_preview_locked = true;
         self.set_install_artifacts_bridge(bridge);
         self.state.active_page = PageId::Settings;
-        self.state.settings_view_state.active_module =
-            if matches!(preset, InstallArtifactsSandboxPreset::Unavailable) {
-                unbound_settings::SettingsModuleId::Builtin(
-                    unbound_settings::BuiltinSettingsModule::Appearance,
-                )
-            } else {
-                unbound_settings::SettingsModuleId::Builtin(
-                    unbound_settings::BuiltinSettingsModule::Installation,
-                )
-            };
+        self.state
+            .settings_controller
+            .view_state_mut()
+            .active_module = if matches!(preset, InstallArtifactsSandboxPreset::Unavailable) {
+            unbound_settings::SettingsModuleId::Builtin(
+                unbound_settings::BuiltinSettingsModule::Appearance,
+            )
+        } else {
+            unbound_settings::SettingsModuleId::Builtin(
+                unbound_settings::BuiltinSettingsModule::Installation,
+            )
+        };
         self.state.content_scroll = 0.0;
         self.sync_settings_nav_pane_collapse(self.layout.viewport);
         self.state.bump();
@@ -1472,7 +1475,10 @@ impl GalleryApp {
     /// 导航至设置页的内置 `Updates` 模块。
     pub fn open_updates_settings(&mut self) {
         self.state.active_page = PageId::Settings;
-        self.state.settings_view_state.active_module = unbound_settings::SettingsModuleId::Builtin(
+        self.state
+            .settings_controller
+            .view_state_mut()
+            .active_module = unbound_settings::SettingsModuleId::Builtin(
             unbound_settings::BuiltinSettingsModule::Updates,
         );
         self.state.content_scroll = 0.0;
@@ -2213,8 +2219,10 @@ impl GalleryApp {
             .apply_settings(&state.text_render.settings, None);
         state.text_render.report = labels.cache.report();
         state.text_render.settings.raster_backend = state.text_render.report.backend;
-        let high_contrast = state.settings_state.effective_theme_kind(state.system_dark)
-            == unbound_theme::ThemeKind::HighContrast;
+        let high_contrast = unbound_settings::store_effective_theme_kind(
+            state.settings_controller.store(),
+            state.system_dark,
+        ) == unbound_theme::ThemeKind::HighContrast;
         let icon_motion_policy = if state.active_page == PageId::Icons {
             let section = pages::icons::ICON_MOTION_SECTION;
             let knobs = state.knob_values(
@@ -4002,13 +4010,9 @@ impl GalleryApp {
                 self.scroll_page(name);
             }
             PlatformKey::Character(text) if text.eq_ignore_ascii_case("t") => {
-                self.state.settings_state.appearance.theme = self
-                    .state
-                    .settings_state
-                    .appearance
-                    .theme
-                    .cycle_four_state();
-                pages::settings::sync_theme_from_preference(&mut self.state);
+                let next_pref =
+                    pages::settings::current_theme_preference(&self.state).cycle_four_state();
+                pages::settings::set_showcase_theme_preference(&mut self.state, next_pref);
                 self.state.bump();
             }
             _ => {}
@@ -4571,13 +4575,9 @@ impl GalleryApp {
                 self.state.bump();
             }
             Target::Theme(_) => {
-                self.state.settings_state.appearance.theme = self
-                    .state
-                    .settings_state
-                    .appearance
-                    .theme
-                    .cycle_four_state();
-                pages::settings::sync_theme_from_preference(&mut self.state);
+                let next_pref =
+                    pages::settings::current_theme_preference(&self.state).cycle_four_state();
+                pages::settings::set_showcase_theme_preference(&mut self.state, next_pref);
                 self.state.bump();
             }
             Target::ZoomMenu => {
@@ -4589,7 +4589,13 @@ impl GalleryApp {
                 let idx = (step as usize).min(ZOOM_STEPS.len() - 1);
                 self.state.zoom_step = idx;
                 self.state.custom_ui_scale = None;
-                self.state.settings_state.display.ui_scale = ZOOM_STEPS[idx];
+                let _ = self.state.settings_controller.update_builtin(
+                    unbound_settings::BuiltinModuleId::Display,
+                    unbound_ui::settings::WriteUrgency::Discrete,
+                    |data| {
+                        data.display.ui_scale = ZOOM_STEPS[idx];
+                    },
+                );
                 self.state.zoom_dropdown_open = false;
                 self.state.bump();
             }
@@ -5504,9 +5510,28 @@ impl GalleryApp {
                         self.state.knob(PageId::Corners, 1, 0, &knobs[0]).round() as usize;
                     let scale_idx =
                         self.state.knob(PageId::Corners, 1, 1, &knobs[1]).round() as usize;
-                    let custom_n = self.state.settings_state.appearance.corner.custom_n;
-                    self.state.settings_state.appearance.corner =
+                    let custom_n = unbound_settings::store_corner_settings(
+                        self.state.settings_controller.store(),
+                    )
+                    .custom_n;
+                    let next_corner =
                         pages::corners::wall_settings_from_knobs(preset_idx, scale_idx, custom_n);
+                    unbound_settings::store_set_corner_preset(
+                        self.state.settings_controller.store_mut(),
+                        next_corner.preset,
+                    );
+                    unbound_settings::store_set_corner_radius_scale(
+                        self.state.settings_controller.store_mut(),
+                        next_corner.radius_scale,
+                    );
+                    unbound_settings::store_set_corner_custom_n(
+                        self.state.settings_controller.store_mut(),
+                        next_corner.custom_n,
+                    );
+                    let _ = self
+                        .state
+                        .settings_controller
+                        .schedule_save_if_dirty(unbound_ui::settings::WriteUrgency::Discrete);
                     self.state.bump();
                 }
             }
@@ -6480,8 +6505,12 @@ fn draw_top_bar(
     if layout.theme.size.x >= 24.0 {
         let theme_node = target::id(Target::Theme(0));
         let control = canvas.control_state(theme_node, false, false);
-        let resolved_kind = state.settings_state.effective_theme_kind(state.system_dark);
-        let desc = ThemeModeToggleDesc::new(state.settings_state.appearance.theme, resolved_kind)
+        let pref = pages::settings::current_theme_preference(state);
+        let resolved_kind = unbound_settings::store_effective_theme_kind(
+            state.settings_controller.store(),
+            state.system_dark,
+        );
+        let desc = ThemeModeToggleDesc::new(pref, resolved_kind)
             .with_include_high_contrast(true)
             .with_state(control)
             .with_size(layout.theme.size.y)
@@ -6847,7 +6876,7 @@ fn tooltip_target_of(
             placement: Placement::Bottom,
         },
         Target::Theme(_) => {
-            let key = match state.settings_state.appearance.theme {
+            let key = match pages::settings::current_theme_preference(state) {
                 ThemePreference::Light => "tooltip.theme.cycle_light",
                 ThemePreference::Dark => "tooltip.theme.cycle_dark",
                 ThemePreference::System => {

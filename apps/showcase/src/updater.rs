@@ -4,7 +4,7 @@
 //! 接入 Showcase 桌面宿主，负责：
 //! - 构造面向公开仓库 `unbound-ui/unbound-ui` Releases 的真实更新配置与运行时；
 //! - 将设置页 `SettingsEvent::Network*` / `Update*` 事件转发给 [`UpdateSettingsBridge`]，
-//!   并将后台线程进度、镜像测速、代理热重载与安装权限形态投影回 `SettingsState`；
+//!   并将后台线程进度、镜像测速、代理热重载与安装权限形态投影回 `SettingsViewState`；
 //! - 将运行时的 [`UpdateBannerSnapshot`] / [`UpdateStatusBadgeSnapshot`] 投影为纯视图
 //!   `UpdateBannerState` / `UpdateStatusBadgeState`，供主壳层顶部横幅与侧边栏徽标绘制；
 //! - 处理启动自动检查（`maybe_trigger_startup_auto_check`）与应用正常退出时的延迟交接（`on_exit`）；
@@ -13,7 +13,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use unbound_settings::{SettingsEvent, SettingsState};
+use unbound_settings::{SettingsEvent, SettingsStore, SettingsViewState};
 use unbound_updater_ui::{
     AppUpdaterConfig, AppUpdaterRuntime, BridgeEventOutcome, BridgeHostAction,
     ExternalUpdaterLaunchPlan, UpdateBannerSnapshot, UpdateSettingsBridge,
@@ -136,31 +136,31 @@ impl ShowcaseUpdater {
     }
 
     /// 在应用初始化阶段同步初始状态，并按开关幂等触发启动 `auto_check`。
-    pub fn on_startup(&self, settings: &mut SettingsState) -> bool {
-        self.bridge.sync(settings);
+    pub fn on_startup(&self, view_state: &mut SettingsViewState) -> bool {
+        self.bridge.sync(view_state);
         if self.startup_auto_check_enabled {
             let started = self.bridge.maybe_trigger_startup_auto_check();
-            self.bridge.sync(settings);
+            self.bridge.sync(view_state);
             started
         } else {
             false
         }
     }
 
-    /// 将后台线程最新状态投影同步回 [`SettingsState`]；若阶段有变化返回 `true`。
-    pub fn sync_to_settings(&mut self, settings: &mut SettingsState) -> bool {
-        let prev_updates = settings.updates.clone();
-        let prev_network_status = settings.network.connectivity_status.clone();
-        let prev_probing = settings.network.probing_all;
-        let prev_detected_proxy = settings.network.proxy.detected_system_proxy.clone();
-        let prev_probe_statuses: Vec<_> = settings
-            .network
+    /// 将后台线程最新状态投影同步回 [`SettingsViewState`]；若阶段有变化返回 `true`。
+    pub fn sync_to_settings(&mut self, view_state: &mut SettingsViewState) -> bool {
+        let prev_updates = view_state.updates_runtime.clone();
+        let prev_network_status = view_state.network_draft.connectivity_status.clone();
+        let prev_probing = view_state.network_draft.probing_all;
+        let prev_detected_proxy = view_state.network_draft.proxy.detected_system_proxy.clone();
+        let prev_probe_statuses: Vec<_> = view_state
+            .network_draft
             .mirror_rules
             .iter()
             .map(|r| (r.id.clone(), r.probe_status.clone()))
             .collect();
 
-        self.bridge.sync(settings);
+        self.bridge.sync(view_state);
 
         // 若更新横幅进入与上次收起不同的新阶段/版本，自动重新显现。
         let current_sig = banner_signature(&self.bridge.banner_snapshot());
@@ -168,17 +168,17 @@ impl ShowcaseUpdater {
             self.banner_dismissed_signature = None;
         }
 
-        let next_probe_statuses: Vec<_> = settings
-            .network
+        let next_probe_statuses: Vec<_> = view_state
+            .network_draft
             .mirror_rules
             .iter()
             .map(|r| (r.id.clone(), r.probe_status.clone()))
             .collect();
 
-        settings.updates != prev_updates
-            || settings.network.connectivity_status != prev_network_status
-            || settings.network.probing_all != prev_probing
-            || settings.network.proxy.detected_system_proxy != prev_detected_proxy
+        view_state.updates_runtime != prev_updates
+            || view_state.network_draft.connectivity_status != prev_network_status
+            || view_state.network_draft.probing_all != prev_probing
+            || view_state.network_draft.proxy.detected_system_proxy != prev_detected_proxy
             || next_probe_statuses != prev_probe_statuses
     }
 
@@ -186,9 +186,10 @@ impl ShowcaseUpdater {
     pub fn handle_settings_event(
         &mut self,
         event: &SettingsEvent,
-        settings: &mut SettingsState,
+        store: &mut SettingsStore,
+        view_state: &mut SettingsViewState,
     ) -> BridgeEventOutcome {
-        let outcome = self.bridge.handle_event(event, settings);
+        let outcome = self.bridge.handle_event(event, store, view_state);
         if matches!(
             event,
             SettingsEvent::UpdateCheckRequested
@@ -244,7 +245,8 @@ impl ShowcaseUpdater {
     pub fn handle_banner_action(
         &mut self,
         action: UpdateBannerAction,
-        settings: &mut SettingsState,
+        store: &mut SettingsStore,
+        view_state: &mut SettingsViewState,
     ) -> BannerActionOutcome {
         let snapshot = self.bridge.banner_snapshot();
         match action {
@@ -262,19 +264,27 @@ impl ShowcaseUpdater {
                     managed_readonly: false,
                     ..
                 } => {
-                    let _ = self
-                        .handle_settings_event(&SettingsEvent::UpdateDownloadRequested, settings);
+                    let _ = self.handle_settings_event(
+                        &SettingsEvent::UpdateDownloadRequested,
+                        store,
+                        view_state,
+                    );
                     BannerActionOutcome::RuntimeActionDispatched
                 }
                 UpdateBannerSnapshot::Downloading { .. } => {
-                    let _ =
-                        self.handle_settings_event(&SettingsEvent::UpdateCancelRequested, settings);
+                    let _ = self.handle_settings_event(
+                        &SettingsEvent::UpdateCancelRequested,
+                        store,
+                        view_state,
+                    );
                     BannerActionOutcome::RuntimeActionDispatched
                 }
                 UpdateBannerSnapshot::ReadyToRestart { .. } => {
-                    match self
-                        .handle_settings_event(&SettingsEvent::UpdateRestartNowRequested, settings)
-                    {
+                    match self.handle_settings_event(
+                        &SettingsEvent::UpdateRestartNowRequested,
+                        store,
+                        view_state,
+                    ) {
                         BridgeEventOutcome::HostAction(
                             BridgeHostAction::RequestAppExitAfterHandoff(plan),
                         ) => BannerActionOutcome::RequestAppExit(plan),
@@ -287,7 +297,7 @@ impl ShowcaseUpdater {
                     } else {
                         SettingsEvent::UpdateCheckRequested
                     };
-                    let _ = self.handle_settings_event(&evt, settings);
+                    let _ = self.handle_settings_event(&evt, store, view_state);
                     BannerActionOutcome::RuntimeActionDispatched
                 }
             },

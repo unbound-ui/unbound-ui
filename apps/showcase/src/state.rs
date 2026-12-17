@@ -22,7 +22,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_platform::{
     DEFAULT_CUSTOM_MENU_TIMEOUT_MS, TrayId, TrayMenuPresentationPolicy, TrayStatus,
 };
-use unbound_settings::{SettingsRegistry, SettingsState, SettingsViewState};
+use unbound_ui::settings::{SettingsController, WriteUrgency};
 use unbound_widgets::curve_editor::CurveEditorState;
 use unbound_widgets::progress::ProgressState;
 use unbound_widgets::text_input::TextEditState;
@@ -1158,16 +1158,10 @@ pub struct GalleryState {
     pub system_accent: Option<unbound_math::Color>,
     /// 只读操作系统透明效果策略信号（`false` 时无损降级纯色，不改写用户外观偏好）。
     pub system_transparency_enabled: bool,
-    /// 模块化 Win11 设置系统持久化纯数据状态。
-    pub settings_state: SettingsState,
-    /// 模块化 Win11 设置视图瞬态交互状态（搜索词、展开分组、滚动区等）。
-    pub settings_view_state: SettingsViewState,
-    /// 模块化 Win11 设置注册表（7 大内置模块 + 1 个自定义示例模块 + 扩展行元数据）。
-    pub settings_registry: SettingsRegistry,
-    /// 自定义示例模块状态：诊断遥测采集开关。
-    pub custom_telemetry_opt_in: bool,
-    /// 自定义示例模块状态：紧凑卡片密度开关。
-    pub custom_compact_cards: bool,
+    /// 统一声明式 Win11 设置控制器（托管 `SettingsStore`、`SettingsRegistry`、`SettingsViewState`、防抖持久化与四大沙箱 Bridge）。
+    pub settings_controller: SettingsController,
+    /// 外部弹窗表面演示浮层瞬态状态（响应 `SettingsNavigationIntent::OpenExternalPopup`）。
+    pub external_popup_demo: crate::pages::settings::ExternalPopupDemoState,
     /// 设置页连续 UI 缩放覆写（`None` 时按 `zoom_step` 查表）。
     pub custom_ui_scale: Option<f32>,
     pub zoom_step: usize,
@@ -1244,11 +1238,8 @@ impl Default for GalleryState {
             system_dark: true,
             system_accent: None,
             system_transparency_enabled: true,
-            settings_state: SettingsState::default(),
-            settings_view_state: SettingsViewState::new(),
-            settings_registry: crate::pages::settings::build_showcase_settings_registry(),
-            custom_telemetry_opt_in: true,
-            custom_compact_cards: false,
+            settings_controller: crate::pages::settings::build_showcase_settings_controller(),
+            external_popup_demo: crate::pages::settings::ExternalPopupDemoState::default(),
             custom_ui_scale: None,
             zoom_step: 0,
             pixel_snap: true,
@@ -1598,8 +1589,16 @@ impl GalleryState {
         let sanitized = sanitize_backdrop_strength(strength);
         let changed = (self.backdrop_strength - sanitized).abs() > f32::EPSILON;
         self.backdrop_strength = sanitized;
-        self.settings_state.appearance.backdrop_strength = sanitized;
-        self.settings_view_state.backdrop_strength_input = sanitized;
+        let _ = self.settings_controller.update_builtin(
+            unbound_settings::BuiltinModuleId::Appearance,
+            WriteUrgency::Continuous,
+            |data| {
+                data.appearance.backdrop_strength = sanitized;
+            },
+        );
+        self.settings_controller
+            .view_state_mut()
+            .backdrop_strength_input = sanitized;
         self.knobs.insert(
             Self::knob_key(PageId::Backdrop, 0, 0),
             (sanitized * 100.0).round(),
@@ -1652,7 +1651,14 @@ impl GalleryState {
 
     /// 切换 Showcase 激活语言并同步更新内置 `I18nBundle`、设置状态与全局语言状态。
     pub fn set_locale(&mut self, locale: Locale) {
-        self.settings_state.language.locale_tag = locale.tag().to_owned();
+        let tag = locale.tag().to_owned();
+        let _ = self.settings_controller.update_builtin(
+            unbound_settings::BuiltinModuleId::Language,
+            WriteUrgency::Discrete,
+            |data| {
+                data.language.locale = tag;
+            },
+        );
         self.apply_resolved_locale(locale);
     }
 

@@ -1,0 +1,332 @@
+//! 快捷键条件内置模块与独立弹窗/标签页复用入口。
+//!
+//! 支持作用域筛选、冲突筛选、关键词与拼音搜索、预设方案、单动作多键位录制、
+//! 冲突覆盖与恢复默认二次确认、JSON 导入与 Markdown 速查表导出。
+
+use unbound_abi::{Align, Dim, RawNodeDesc};
+use unbound_app::settings::SettingsIconSlot;
+use unbound_app::{ViewBuilder, mix_key};
+use unbound_icons::FluentIcon;
+use unbound_math::Rect;
+use unbound_settings_core::{PinyinMatcher, SettingsStore};
+use unbound_theme::typography;
+use unbound_widgets::{
+    BadgeDesc, ButtonDesc, ButtonSize, ButtonVariant, SelectDesc, SwitchDesc, TextInputDesc,
+};
+
+use crate::bridges::ShortcutEntrySnapshot;
+use crate::event::{SettingsEvent, SettingsViewState};
+use crate::i18n::SettingsStrings;
+use crate::module::BuiltinSettingsModule;
+
+use super::super::keys::SETTINGS_SHORTCUTS_SEARCH_INPUT_KEY;
+use super::super::{SettingsExtensionSlot, SettingsRenderHooks};
+
+/// 判断单条快捷键条目是否命中当前页内筛选条件（作用域、冲突筛选与关键词/拼音匹配）。
+#[must_use]
+pub fn shortcut_entry_matches_filters(
+    entry: &ShortcutEntrySnapshot,
+    scope_filter: Option<&str>,
+    conflicts_only: bool,
+    query: &str,
+    store: &SettingsStore,
+) -> bool {
+    if let Some(scope) = scope_filter
+        && !scope.is_empty()
+        && !entry.scope.eq_ignore_ascii_case(scope)
+    {
+        return false;
+    }
+    if conflicts_only && entry.conflict_with.is_empty() {
+        return false;
+    }
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if entry.command_id.to_ascii_lowercase().contains(&lower)
+        || entry.title.to_ascii_lowercase().contains(&lower)
+        || entry.category.to_ascii_lowercase().contains(&lower)
+        || entry.scope.to_ascii_lowercase().contains(&lower)
+        || entry
+            .effective_bindings
+            .iter()
+            .any(|b| b.to_ascii_lowercase().contains(&lower))
+    {
+        return true;
+    }
+    let matcher = PinyinMatcher::new(crate::search::pinyin_config_from_store(store));
+    matcher.match_text(&entry.title, trimmed).is_some()
+        || matcher.match_text(&entry.category, trimmed).is_some()
+}
+
+/// 独立弹窗或标签页可直接复用的快捷键管理核心内容渲染入口。
+///
+/// 宿主应用在独立快捷键弹窗、独立标签页或设置中心内置页中均可调用本函数，
+/// 复用同一套筛选栏、预设切换、多键位录制、导入导出与二次确认事件流。
+pub fn render_shortcuts_manager_content(
+    col: &mut ViewBuilder<'_>,
+    root_key: u64,
+    store: &SettingsStore,
+    view_state: &SettingsViewState,
+    strings: &SettingsStrings,
+) {
+    let mod_key = mix_key(root_key, 0x5c07_0000);
+    let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
+    let rt = &view_state.shortcuts_runtime;
+    let cfg = &store.builtin().shortcuts;
+
+    // 1. 预设方案、筛选栏与导入导出工具卡
+    col.settings_card_group(mix_key(mod_key, 0x10), |group| {
+        let presets = if rt.presets.is_empty() {
+            vec!["default".to_owned(), "compact".to_owned()]
+        } else {
+            rt.presets.clone()
+        };
+        let selected_preset = presets
+            .iter()
+            .position(|p| p == &cfg.active_preset)
+            .unwrap_or(0);
+        group.card_highlighted(
+            mix_key(mod_key, 0x101),
+            SettingsIconSlot::fluent(FluentIcon::Keyboard),
+            "Active preset",
+            format!("Preset: {}", cfg.active_preset),
+            hl("shortcuts.presets"),
+            |right, _| {
+                let mut desc = SelectDesc::new(Rect::ZERO, presets.clone());
+                desc.initial_selection = Some(selected_preset);
+                let choices = presets.clone();
+                right.unscoped(|ui| {
+                    ui.select_action(mix_key(mod_key, 0x201), desc, move |idx| {
+                        let chosen = choices
+                            .get(idx)
+                            .cloned()
+                            .unwrap_or_else(|| "default".to_owned());
+                        SettingsEvent::ShortcutsPresetSelected(chosen)
+                    });
+                });
+            },
+        );
+
+        let mut scope_options = vec!["All scopes".to_owned()];
+        let available_scopes = rt.available_scopes();
+        scope_options.extend(available_scopes.iter().cloned());
+        let selected_scope = rt
+            .scope_filter
+            .as_deref()
+            .and_then(|s| available_scopes.iter().position(|x| x == s).map(|i| i + 1))
+            .unwrap_or(0);
+        group.card_highlighted(
+            mix_key(mod_key, 0x102),
+            SettingsIconSlot::fluent(FluentIcon::Search),
+            "Filter by scope & keyword",
+            format!(
+                "{} command(s), {} conflict(s)",
+                rt.entries.len(),
+                rt.conflict_count()
+            ),
+            hl("shortcuts.presets"),
+            |right, _| {
+                let mut desc = SelectDesc::new(Rect::ZERO, scope_options.clone());
+                desc.initial_selection = Some(selected_scope);
+                let scopes_clone = available_scopes.clone();
+                right.unscoped(|ui| {
+                    ui.text_input(
+                        SETTINGS_SHORTCUTS_SEARCH_INPUT_KEY,
+                        TextInputDesc::new(Rect::ZERO)
+                            .with_placeholder("Search command or shortcut"),
+                    );
+                    ui.select_action(mix_key(mod_key, 0x202), desc, move |idx| {
+                        let next_scope = if idx == 0 {
+                            None
+                        } else {
+                            scopes_clone.get(idx - 1).cloned()
+                        };
+                        SettingsEvent::ShortcutsScopeFilterChanged(next_scope)
+                    });
+                });
+            },
+        );
+
+        group.card_highlighted(
+            mix_key(mod_key, 0x103),
+            SettingsIconSlot::fluent(FluentIcon::Warning),
+            "Show conflicts only",
+            "Filter the binding list to commands that share a conflicting chord in the same scope",
+            hl("shortcuts.presets"),
+            |right, _| {
+                let k = mix_key(mod_key, 0x203);
+                right.unscoped(|ui| {
+                    ui.bind_action(
+                        k,
+                        SettingsEvent::ShortcutsConflictsOnlyToggled(!rt.conflicts_only),
+                    );
+                    ui.switch(
+                        k,
+                        SwitchDesc::labeled("", rt.conflicts_only)
+                            .with_state_labels(strings.toggle_on, strings.toggle_off),
+                    );
+                });
+            },
+        );
+
+        group.card_highlighted(
+            mix_key(mod_key, 0x104),
+            SettingsIconSlot::fluent(FluentIcon::FileCode),
+            "Import, export & reset",
+            rt.last_status_message.as_deref().unwrap_or(
+                "Import JSON overrides, export Markdown cheatsheet, or restore defaults",
+            ),
+            hl("shortcuts.import_export"),
+            |right, _| {
+                right.unscoped(|ui| {
+                    ui.button_action(
+                        mix_key(mod_key, 0x204),
+                        ButtonDesc::label("Import JSON")
+                            .variant(ButtonVariant::Subtle)
+                            .size(ButtonSize::Sm),
+                        SettingsEvent::ShortcutsImportJsonRequested("{}".to_owned()),
+                    );
+                    ui.button_action(
+                        mix_key(mod_key, 0x205),
+                        ButtonDesc::label("Export Markdown")
+                            .variant(ButtonVariant::Subtle)
+                            .size(ButtonSize::Sm),
+                        SettingsEvent::ShortcutsExportMarkdownRequested,
+                    );
+                    ui.button_action(
+                        mix_key(mod_key, 0x206),
+                        ButtonDesc::label("Reset defaults")
+                            .variant(ButtonVariant::Subtle)
+                            .size(ButtonSize::Sm),
+                        SettingsEvent::ShortcutsResetDefaultRequested,
+                    );
+                });
+            },
+        );
+    });
+
+    // 2. 命令多键位列表与录制入口
+    let filtered: Vec<&ShortcutEntrySnapshot> = rt
+        .entries
+        .iter()
+        .filter(|entry| {
+            shortcut_entry_matches_filters(
+                entry,
+                rt.scope_filter.as_deref(),
+                rt.conflicts_only,
+                &rt.search_query,
+                store,
+            )
+        })
+        .collect();
+
+    let mut hdr_desc = RawNodeDesc::container()
+        .row()
+        .width(Dim::percent(100.0))
+        .gap(8.0)
+        .align(Align::Center);
+    hdr_desc.flex_shrink = 0.0;
+    col.container(mix_key(mod_key, 0x30), hdr_desc, |hdr| {
+        hdr.text_primary(
+            mix_key(mod_key, 0x31),
+            "Command bindings",
+            typography::font_size::BODY_STRONG,
+            typography::weight::SEMIBOLD,
+        );
+        hdr.badge(
+            mix_key(mod_key, 0x32),
+            BadgeDesc::new(Rect::ZERO, filtered.len().to_string()),
+        );
+    });
+
+    if filtered.is_empty() {
+        col.settings_card(mix_key(mod_key, 0x40), |card| {
+            card.row_with_icon_highlighted(
+                mix_key(mod_key, 0x41),
+                FluentIcon::Keyboard,
+                "No matching shortcuts",
+                "Adjust the scope filter or keyword query to view available command bindings.",
+                hl("shortcuts.bindings"),
+                |_, _| {},
+            );
+        });
+    } else {
+        col.settings_card_group(mix_key(mod_key, 0x50), |group| {
+            for (idx, entry) in filtered.iter().enumerate() {
+                let row_key = mix_key(mod_key, 0x500 + idx as u64);
+                let is_recording =
+                    rt.recording_command_id.as_deref() == Some(entry.command_id.as_str());
+                let bindings_text = if entry.effective_bindings.is_empty() {
+                    "Unbound".to_owned()
+                } else {
+                    entry.effective_bindings.join("  |  ")
+                };
+                let subtitle = if entry.conflict_with.is_empty() {
+                    format!("{} · {} · {}", entry.category, entry.scope, bindings_text)
+                } else {
+                    format!(
+                        "{} · {} · {} (conflict: {})",
+                        entry.category,
+                        entry.scope,
+                        bindings_text,
+                        entry.conflict_with.join(", ")
+                    )
+                };
+                let cmd_id = entry.command_id.clone();
+                group.card_highlighted(
+                    row_key,
+                    SettingsIconSlot::fluent(FluentIcon::Keyboard),
+                    entry.title.clone(),
+                    subtitle,
+                    hl("shortcuts.bindings") || is_recording,
+                    |right, _| {
+                        right.unscoped(|ui| {
+                            if is_recording {
+                                ui.button_action(
+                                    mix_key(row_key, 0x1),
+                                    ButtonDesc::label("Cancel recording")
+                                        .variant(ButtonVariant::Subtle)
+                                        .size(ButtonSize::Sm),
+                                    SettingsEvent::ShortcutsRecordCancelled,
+                                );
+                            } else {
+                                ui.button_action(
+                                    mix_key(row_key, 0x2),
+                                    ButtonDesc::label("Record binding")
+                                        .variant(ButtonVariant::Subtle)
+                                        .size(ButtonSize::Sm),
+                                    SettingsEvent::ShortcutsRecordStarted(cmd_id.clone()),
+                                );
+                            }
+                        });
+                    },
+                );
+            }
+        });
+    }
+}
+
+pub(super) fn render_shortcuts_module(
+    col: &mut ViewBuilder<'_>,
+    root_key: u64,
+    store: &SettingsStore,
+    view_state: &SettingsViewState,
+    strings: &SettingsStrings,
+    hooks: &mut dyn SettingsRenderHooks,
+) {
+    render_shortcuts_manager_content(col, root_key, store, view_state, strings);
+
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Shortcuts),
+        store,
+    );
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Shortcuts),
+        store,
+    );
+}

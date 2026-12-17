@@ -12,7 +12,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_settings::{
     BuiltinSettingsModule, NoopSettingsHooks, SETTINGS_EXPANDER_ACCENT_KEY,
     SETTINGS_SELECT_ACCENT_MODE_KEY, SettingsActionDecoder, SettingsModuleId, SettingsRegistry,
-    SettingsState, SettingsViewConfig, SettingsViewState, apply_event, render_settings_view,
+    SettingsStore, SettingsViewConfig, SettingsViewState, apply_event, render_settings_view,
 };
 use unbound_theme::Token;
 
@@ -21,7 +21,7 @@ struct AccentExpanderTestApp {
 }
 
 struct AccentExpanderState {
-    settings: SettingsState,
+    settings: SettingsStore,
     view: SettingsViewState,
     registry: SettingsRegistry,
 }
@@ -36,7 +36,7 @@ impl Application for AccentExpanderTestApp {
             view.toggle_section("appearance.accent");
         }
         AccentExpanderState {
-            settings: SettingsState::default(),
+            settings: SettingsStore::new(),
             view,
             registry: SettingsRegistry::with_default_modules(),
         }
@@ -60,7 +60,7 @@ impl Application for AccentExpanderTestApp {
                     &mut state.view,
                     &state.registry,
                 ) {
-                    apply_event(&mut state.settings, &ev);
+                    apply_event(&mut state.settings, &mut state.view, &ev);
                 }
                 dirty = DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT);
             }

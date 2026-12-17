@@ -602,20 +602,49 @@ impl ControlPlaneGateway {
         });
     }
 
-    /// 将原生 MCP 设置配置同步应用到控制面策略容器（热更新，无需重启网关）。
+    /// 将统一 MCP 设置段（[`unbound_settings_core::McpSection`]）转换为控制面策略。
+    #[must_use]
+    pub fn mcp_section_to_policy(
+        settings: &unbound_settings_core::McpSection,
+        call_guard: Option<unbound_mcp::ToolCallGuard>,
+    ) -> unbound_mcp::McpPolicy {
+        let mut policy =
+            unbound_mcp::McpPolicy::allow_only([unbound_mcp::McpCapabilityTier::Public]);
+        if settings.read_only_enabled {
+            policy.enable_tier(unbound_mcp::McpCapabilityTier::ReadOnly);
+        }
+        if settings.write_enabled {
+            policy.enable_tier(unbound_mcp::McpCapabilityTier::Write);
+        }
+        if settings.ui_control_enabled {
+            policy.enable_tier(unbound_mcp::McpCapabilityTier::UiControl);
+        }
+        if settings.admin_enabled {
+            policy.enable_tier(unbound_mcp::McpCapabilityTier::Admin);
+        }
+        for (scope, enabled) in &settings.custom_tiers {
+            if *enabled {
+                policy.enable_tier(unbound_mcp::McpCapabilityTier::custom(scope.clone()));
+            }
+        }
+        policy.set_call_guard(call_guard);
+        policy
+    }
+
+    /// 将统一 MCP 设置配置同步应用到控制面策略容器（热更新，无需重启网关）。
     pub fn apply_mcp_settings(
         &self,
-        settings: &crate::mcp_settings::McpSettingsConfig,
+        settings: &unbound_settings_core::McpSection,
         guard: Option<unbound_mcp::ToolCallGuard>,
     ) {
-        let next_policy = settings.to_mcp_policy(guard);
+        let next_policy = Self::mcp_section_to_policy(settings, guard);
         self.state.mcp_policy.update(|policy| {
             *policy = next_policy;
         });
         self.state.cross_device_http.store(
             matches!(
                 settings.transport,
-                crate::mcp_settings::McpTransportMode::CrossDeviceHttp
+                unbound_settings_core::McpTransportMode::CrossDeviceHttp
             ),
             Ordering::Relaxed,
         );

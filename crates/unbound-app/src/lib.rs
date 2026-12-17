@@ -153,8 +153,6 @@ pub mod layer_transition;
 mod layout_pending;
 pub mod layout_transition;
 pub mod local_hover;
-#[cfg(feature = "control-plane")]
-pub mod mcp_settings;
 pub mod memo;
 pub(crate) mod overlay_motion;
 pub use memo::{MemoContextStamp, MemoEntry, MemoInteractionStamp, MemoStats, ViewMemoCache};
@@ -367,13 +365,6 @@ pub use layer_transition::{
 };
 pub use layout_transition::LayoutTransitionConfig;
 pub use local_hover::LocalHoverState;
-#[cfg(feature = "control-plane")]
-pub use mcp_settings::{
-    DEFAULT_MCP_HTTP_PORT, McpCapabilityToggle, McpClientKind, McpClientSnippet, McpExtensionHooks,
-    McpSettingsAction, McpSettingsCardKeys, McpSettingsConfig, McpSettingsController,
-    McpSettingsDescriptor, McpSettingsSnapshot, McpTransportMode, build_mcp_settings_section,
-    mask_token_preview,
-};
 pub use multi_window::{
     BeforeGpuRecoveryHook, BeforeRenderContextHook, BeforeRenderHook, DragProxyCompositePayload,
     GhostPurpose, MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory,
@@ -492,6 +483,8 @@ pub use unbound_devtools::{
 pub use unbound_gpu::ViewportId;
 pub use unbound_input::CustomCursorId;
 pub use unbound_math::RectAnchor;
+#[cfg(feature = "control-plane")]
+pub use unbound_settings_core::{McpSection, McpTransportMode};
 pub use unbound_widgets::tab_hover_preview::{
     HoverPreviewPhase, HoverPreviewSession, HoverPreviewSessionConfig, HoverPreviewStepInput,
     HoverPreviewTarget, HoverPreviewTransition, TAB_HOVER_PREVIEW_BRIDGE_GRACE_MS,

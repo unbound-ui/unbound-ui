@@ -27,7 +27,6 @@ use crate::ctl::{
     parse_render_diff_args, parse_render_events_args, parse_render_inspect_args,
     parse_render_pixel_args, parse_render_readback_args,
 };
-use crate::mcp_settings::{McpSettingsConfig, McpTransportMode};
 use crate::render_capture_store::WindowRenderability;
 use crate::{AppContext, AppEvent, AppRuntime, Application, EventOutcome, ViewBuilder};
 use serde_json::{Value, json};
@@ -36,6 +35,7 @@ use unbound_gpu::capture::{
     PixelHistoryKind,
 };
 use unbound_math::Vec2;
+use unbound_settings_core::{McpSection, McpTransportMode};
 
 struct MinimalApp;
 
@@ -540,10 +540,10 @@ fn render_1502_full_three_tier_matrix_and_zero_legacy_debt() {
     );
 
     // 13. CrossDeviceHttp 禁用 png_path（REST 403 + MCP isError），允许 stats_only
-    let mut settings = McpSettingsConfig {
+    let mut settings = McpSection {
         transport: McpTransportMode::CrossDeviceHttp,
         ui_control_enabled: true,
-        ..McpSettingsConfig::default()
+        ..McpSection::default()
     };
     gateway.apply_mcp_settings(&settings, None);
 

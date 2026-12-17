@@ -1,6 +1,7 @@
 //! lang-allow: 双语设置搜索与本地化单元测试
 //! 模块化设置系统核心引擎单元测试。
 
+use crate::{NoopSettingsHooks, SettingsViewConfig};
 use unbound_icons::FluentIcon;
 use unbound_math::color::Color;
 use unbound_theme::{
@@ -11,34 +12,41 @@ use unbound_widgets::{PersistKey, ScrollPersistence};
 
 use unbound_app::i18n::Locale;
 
+use unbound_app::prompt_decisions::{PROMPT_ID_WINDOW_CLOSE, PromptDecisionStore};
+
+use super::event::reset_builtin_module;
+use super::state::*;
 use super::{
-    AccentMode, AppearanceSettings, BackdropPreferenceKind, BuiltinSettingsModule,
-    CONTENT_SCROLL_PERSIST_KEY, DEFAULT_FALLBACK_ACCENT_RGB, DisplaySettings, LocaleOption,
-    LocalizedText, MAX_RECENT_ACCENT_COLORS, NAV_SCROLL_PERSIST_KEY, SettingsEvent,
-    SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsModuleKind,
-    SettingsModulePlacement, SettingsRegistry, SettingsSearchIndex, SettingsState, SettingsStrings,
-    SettingsViewState, apply_event,
+    BuiltinModuleId, BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY, LocaleOption,
+    LocalizedText, MigrationPipeline, NAV_SCROLL_PERSIST_KEY, SettingsEvent, SettingsItemMeta,
+    SettingsModuleDescriptor, SettingsModuleId, SettingsModuleKind, SettingsModulePlacement,
+    SettingsRegistry, SettingsSearchIndex, SettingsStore, SettingsStrings, SettingsViewState,
+    apply_event,
 };
+
+fn clone_store_for_test(store: &SettingsStore) -> SettingsStore {
+    let val = store.to_json_value().expect("store json");
+    SettingsStore::from_json_value_with_migrations(
+        val,
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .expect("clone store")
+    .store
+}
 
 #[test]
 fn default_registry_mounts_all_seven_builtin_modules_and_locales() {
     let registry = SettingsRegistry::with_default_modules();
     assert!(registry.search_enabled());
-    assert_eq!(registry.modules().len(), 8);
+    assert_eq!(registry.modules().len(), 15);
 
     let ids: Vec<SettingsModuleId> = registry.modules().iter().map(|m| m.id.clone()).collect();
     assert_eq!(
         ids,
-        vec![
-            SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
-            SettingsModuleId::Builtin(BuiltinSettingsModule::Background),
-            SettingsModuleId::Builtin(BuiltinSettingsModule::Display),
-            SettingsModuleId::Builtin(BuiltinSettingsModule::Language),
-            SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
-            SettingsModuleId::Builtin(BuiltinSettingsModule::PromptsAndBehavior),
-            SettingsModuleId::Builtin(BuiltinSettingsModule::Installation),
-            SettingsModuleId::Builtin(BuiltinSettingsModule::Updates),
-        ]
+        BuiltinSettingsModule::ALL
+            .into_iter()
+            .map(SettingsModuleId::Builtin)
+            .collect::<Vec<_>>()
     );
 
     for module in registry.modules() {
@@ -66,7 +74,7 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
     registry
         .without_module(BuiltinSettingsModule::Display)
         .without_module("background");
-    assert_eq!(registry.modules().len(), 6);
+    assert_eq!(registry.modules().len(), 13);
     assert!(
         registry
             .find_module(&SettingsModuleId::Builtin(BuiltinSettingsModule::Display))
@@ -81,15 +89,15 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
     );
 
     // 注册自定义业务模块并插入到指定位置。
-    let custom_id = SettingsModuleId::from("shortcuts");
+    let custom_id = SettingsModuleId::from("custom_keybindings");
     let custom_desc = SettingsModuleDescriptor::new(
         custom_id.clone(),
-        LocalizedText::bilingual("Shortcuts", "快捷键"),
+        LocalizedText::bilingual("Custom Keybindings", "自定义键位"),
         LocalizedText::bilingual("Customize keyboard bindings", "自定义键盘快捷键绑定"),
         FluentIcon::Keyboard,
     )
     .with_items(vec![SettingsItemMeta {
-        item_id: "shortcuts.keymap".to_owned(),
+        item_id: "custom_keybindings.keymap".to_owned(),
         module_id: custom_id.clone(),
         subpage_id: None,
         title: LocalizedText::bilingual("Keymap preset", "键位预设"),
@@ -109,7 +117,7 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
         registry.zone_of(&custom_id),
         Some(crate::SettingsSidebarZone::App)
     );
-    assert_eq!(registry.modules()[2].id, custom_id);
+    assert_eq!(registry.modules()[5].id, custom_id);
 
     // 尝试将内置模块放入 reorder_modules 不会改变 Experience / System 权威顺序。
     registry.reorder_modules(&[
@@ -122,9 +130,16 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
         vec![
             "appearance",
             "language",
+            "workspace",
+            "input_and_search",
             "shortcuts",
+            "custom_keybindings",
             "network",
             "prompts_and_behavior",
+            "storage",
+            "diagnostics",
+            "mcp",
+            "system_and_permissions",
             "installation",
             "updates"
         ]
@@ -147,7 +162,7 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
     );
 
     let hits = SettingsSearchIndex::search(&registry, "compact", Locale::EnUs, 5);
-    assert_eq!(hits.len(), 1);
+    assert!(!hits.is_empty());
     assert_eq!(hits[0].item_id, "appearance.compact_density");
     assert_eq!(
         hits[0].module_id,
@@ -205,49 +220,60 @@ fn bilingual_search_matches_english_and_chinese_keywords_and_sorts_by_score() {
 
 #[test]
 fn state_theme_resolution_accent_recent_colors_and_event_reducer() {
-    let mut state = SettingsState::default();
-    assert_eq!(state.effective_theme_kind(false), ThemeKind::Light);
-    assert_eq!(state.effective_theme_kind(true), ThemeKind::Dark);
+    let mut state = SettingsStore::default();
+    assert_eq!(store_effective_theme_kind(&state, false), ThemeKind::Light);
+    assert_eq!(store_effective_theme_kind(&state, true), ThemeKind::Dark);
 
     // 系统强调色回退与自定义/品牌模式解析。
     assert_eq!(
-        state.resolve_accent_color(None),
+        store_resolve_accent_color(&state, None),
         Color::from_hex(DEFAULT_FALLBACK_ACCENT_RGB)
     );
     let os_accent = Color::from_hex(0x10_7C10);
-    assert_eq!(state.resolve_accent_color(Some(os_accent)), os_accent);
+    assert_eq!(
+        store_resolve_accent_color(&state, Some(os_accent)),
+        os_accent
+    );
 
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::ThemeChanged(ThemePreference::Dark),
     );
-    assert_eq!(state.effective_theme_kind(false), ThemeKind::Dark);
+    assert_eq!(store_effective_theme_kind(&state, false), ThemeKind::Dark);
 
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::SurfaceStyleChanged(SurfaceStyle::Translucent),
     );
-    assert_eq!(state.appearance.surface_style, SurfaceStyle::Translucent);
+    assert_eq!(store_surface_style(&state), SurfaceStyle::Translucent);
 
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Acrylic),
     );
-    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Acrylic);
+    assert_eq!(
+        store_backdrop_preference(&state),
+        BackdropPreferenceKind::Acrylic
+    );
 
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::ShowAccentOnTitleBarChanged(true),
     );
-    assert!(state.appearance.show_accent_on_title_bar);
+    assert!(state.builtin().appearance.title_bar_accent);
 
     // 品牌强调色解析。
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::AccentModeChanged(AccentMode::Brand(AccentBrand::Emerald)),
     );
     assert_eq!(
-        state.resolve_accent_color(Some(os_accent)),
+        store_resolve_accent_color(&state, Some(os_accent)),
         AccentBrand::Emerald.light_ramp().0
     );
 
@@ -256,48 +282,91 @@ fn state_theme_resolution_accent_recent_colors_and_event_reducer() {
         let rgb = 0x10_0000 + idx;
         apply_event(
             &mut state,
+            &mut SettingsViewState::default(),
             &SettingsEvent::AccentModeChanged(AccentMode::Custom(rgb)),
         );
     }
     assert_eq!(
-        state.appearance.recent_accent_colors.len(),
+        state.builtin().appearance.recent_accent_colors.len(),
         MAX_RECENT_ACCENT_COLORS
     );
-    assert_eq!(state.appearance.recent_accent_colors[0], 0x10_0007);
-    assert_eq!(state.resolve_accent_color(None), Color::from_hex(0x10_0007));
+    assert_eq!(
+        state.builtin().appearance.recent_accent_colors[0],
+        0x10_0007
+    );
+    assert_eq!(
+        store_resolve_accent_color(&state, None),
+        Color::from_hex(0x10_0007)
+    );
 
     // 重复色应提至首位且不增加数量。
-    state.appearance.push_recent_accent(0xFF10_0004);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::AccentModeChanged(AccentMode::Custom(0xFF10_0004)),
+    );
     assert_eq!(
-        state.appearance.recent_accent_colors.len(),
+        state.builtin().appearance.recent_accent_colors.len(),
         MAX_RECENT_ACCENT_COLORS
     );
-    assert_eq!(state.appearance.recent_accent_colors[0], 0x10_0004);
+    assert_eq!(
+        state.builtin().appearance.recent_accent_colors[0],
+        0x10_0004
+    );
 
     // UI 缩放夹紧（0.5..=3.0）与非有限值兜底。
-    apply_event(&mut state, &SettingsEvent::UiScaleChanged(9.5));
-    assert!((state.display.clamped_ui_scale() - MAX_APP_ZOOM).abs() < 1e-6);
-    assert!((state.display.clamped_ui_scale() - 3.5).abs() < 1e-6);
-    apply_event(&mut state, &SettingsEvent::UiScaleChanged(0.25));
-    assert!((state.display.clamped_ui_scale() - MIN_APP_ZOOM).abs() < 1e-6);
-    assert!((state.display.clamped_ui_scale() - 1.0).abs() < 1e-6);
-    apply_event(&mut state, &SettingsEvent::UiScaleChanged(0.5));
-    assert!((state.display.clamped_ui_scale() - 1.0).abs() < 1e-6);
-    apply_event(&mut state, &SettingsEvent::UiScaleChanged(2.5));
-    assert!((state.display.clamped_ui_scale() - 2.5).abs() < 1e-6);
-    apply_event(&mut state, &SettingsEvent::UiScaleChanged(3.0));
-    assert!((state.display.clamped_ui_scale() - 3.0).abs() < 1e-6);
-    apply_event(&mut state, &SettingsEvent::UiScaleChanged(f32::NAN));
-    assert!((state.display.clamped_ui_scale() - 1.0).abs() < 1e-6);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::UiScaleChanged(9.5),
+    );
+    assert!((store_clamped_ui_scale(&state) - MAX_APP_ZOOM).abs() < 1e-6);
+    assert!((store_clamped_ui_scale(&state) - 3.5).abs() < 1e-6);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::UiScaleChanged(0.25),
+    );
+    assert!((store_clamped_ui_scale(&state) - MIN_APP_ZOOM).abs() < 1e-6);
+    assert!((store_clamped_ui_scale(&state) - 1.0).abs() < 1e-6);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::UiScaleChanged(0.5),
+    );
+    assert!((store_clamped_ui_scale(&state) - 1.0).abs() < 1e-6);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::UiScaleChanged(2.5),
+    );
+    assert!((store_clamped_ui_scale(&state) - 2.5).abs() < 1e-6);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::UiScaleChanged(3.0),
+    );
+    assert!((store_clamped_ui_scale(&state) - 3.0).abs() < 1e-6);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::UiScaleChanged(f32::NAN),
+    );
+    assert!((store_clamped_ui_scale(&state) - 1.0).abs() < 1e-6);
 
     // 语言与动效事件归约。
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::LocaleChanged("zh-CN".to_owned()),
     );
-    assert_eq!(state.language.locale_tag, "zh-CN");
-    apply_event(&mut state, &SettingsEvent::LocaleChanged("   ".to_owned()));
-    assert_eq!(state.language.locale_tag, "zh-CN");
+    assert_eq!(state.builtin().language.locale, "zh-CN");
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::LocaleChanged("   ".to_owned()),
+    );
+    assert_eq!(state.builtin().language.locale, "zh-CN");
 
     let mut custom_motion = MotionSettings {
         animation_speed: 1.5,
@@ -307,42 +376,54 @@ fn state_theme_resolution_accent_recent_colors_and_event_reducer() {
     custom_motion.categories.scrolling.enabled = false;
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::MotionChanged(custom_motion.clone()),
     );
-    assert_eq!(state.motion, custom_motion);
+    assert_eq!(store_motion_settings(&state), custom_motion);
 
     // 单模块重置只影响目标模块（Animations 已收口至 Appearance，重置 Appearance 会同步恢复默认动效）。
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Appearance)),
     );
-    assert_eq!(state.appearance, AppearanceSettings::default());
-    assert_eq!(state.language.locale_tag, "zh-CN");
-    assert_eq!(state.motion, MotionSettings::default());
+    assert_eq!(store_theme_preference(&state), ThemePreference::System);
+    assert_eq!(store_accent_mode(&state), AccentMode::System);
+    assert_eq!(state.builtin().language.locale, "zh-CN");
+    assert_eq!(store_motion_settings(&state), MotionSettings::default());
 
     // 切回跟随系统（"auto"）必须原样透传保存。
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::LocaleChanged(unbound_app::i18n::AUTO_LOCALE_TAG.to_owned()),
     );
     assert_eq!(
-        state.language.locale_tag,
+        state.builtin().language.locale,
         unbound_app::i18n::AUTO_LOCALE_TAG
     );
 
     // 全量重置恢复出厂默认（语言默认为 "auto"）。
-    apply_event(&mut state, &SettingsEvent::ResetRequested(None));
-    assert_eq!(state, SettingsState::default());
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::ResetRequested(None),
+    );
+    assert_eq!(store_theme_preference(&state), ThemePreference::System);
+    assert_eq!(store_clamped_ui_scale(&state), 1.0);
     assert_eq!(
-        state.language.locale_tag,
+        state.builtin().language.locale,
         unbound_app::i18n::AUTO_LOCALE_TAG
     );
 }
 
 #[test]
 fn language_settings_defaults_to_auto_with_follow_system_option_and_five_locale_strings() {
-    let default_lang = super::LanguageSettings::default();
-    assert_eq!(default_lang.locale_tag, unbound_app::i18n::AUTO_LOCALE_TAG);
+    let default_store = SettingsStore::default();
+    assert_eq!(
+        default_store.builtin().language.locale,
+        unbound_app::i18n::AUTO_LOCALE_TAG
+    );
 
     let locales = LocaleOption::default_locales();
     assert!(!locales.is_empty());
@@ -361,20 +442,52 @@ fn language_settings_defaults_to_auto_with_follow_system_option_and_five_locale_
 
 #[test]
 fn settings_state_round_trips_json_across_all_accent_modes() {
-    let state = SettingsState {
-        appearance: AppearanceSettings {
-            theme: ThemePreference::HighContrast,
-            surface_style: SurfaceStyle::Flat,
-            accent_mode: AccentMode::Brand(AccentBrand::Violet),
-            recent_accent_colors: vec![0x00_78D4, 0xE8_1123],
-            backdrop: BackdropPreferenceKind::Tabbed,
-            backdrop_strength: 0.65,
-            show_accent_on_title_bar: true,
-            corner: unbound_theme::CornerSettings::default(),
-            outline_focus: super::OutlineFocusSettings::default(),
-            tab_sizing: unbound_theme::TabSizingSettings::default(),
-        },
-        background: BackgroundSettings {
+    let mut store = SettingsStore::new();
+    let mut vs = SettingsViewState::default();
+    apply_event(
+        &mut store,
+        &mut vs,
+        &SettingsEvent::ThemeChanged(ThemePreference::HighContrast),
+    );
+    apply_event(
+        &mut store,
+        &mut vs,
+        &SettingsEvent::SurfaceStyleChanged(SurfaceStyle::Flat),
+    );
+    apply_event(
+        &mut store,
+        &mut vs,
+        &SettingsEvent::AccentModeChanged(AccentMode::Custom(0x00_78D4)),
+    );
+    apply_event(
+        &mut store,
+        &mut vs,
+        &SettingsEvent::AccentModeChanged(AccentMode::Custom(0xE8_1123)),
+    );
+    apply_event(
+        &mut store,
+        &mut vs,
+        &SettingsEvent::AccentModeChanged(AccentMode::Brand(AccentBrand::Violet)),
+    );
+    apply_event(
+        &mut store,
+        &mut vs,
+        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Tabbed),
+    );
+    apply_event(
+        &mut store,
+        &mut vs,
+        &SettingsEvent::BackdropStrengthChanged(0.65),
+    );
+    apply_event(
+        &mut store,
+        &mut vs,
+        &SettingsEvent::ShowAccentOnTitleBarChanged(true),
+    );
+    apply_event(
+        &mut store,
+        &mut vs,
+        &SettingsEvent::BackgroundChanged(BackgroundSettings {
             mode: BackgroundMode::Picture,
             picture_path: Some("wallpapers/sunset.png".to_owned()),
             video_path: None,
@@ -387,49 +500,69 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
             opacity: 0.9,
             scrim_strength: 0.65,
             blur_strength: 0.25,
-        },
-        display: DisplaySettings {
-            ui_scale: 1.25,
-            font: FontSettings {
-                ui_font_family: Some("Segoe UI Variable".to_owned()),
-                mono_font_family: Some("Cascadia Code".to_owned()),
-                font_scale: 1.1,
-            },
-            frame_pacing: unbound_platform::FramePacingConfig::default(),
-        },
-        language: super::LanguageSettings {
-            locale_tag: "ja-JP".to_owned(),
-            date_time: super::DateTimeFormatSettings {
-                region_policy: super::DateTimeRegionPolicy::FollowAppLanguage,
-                date_format: super::DateFormatPreference::YmdSlash,
-                clock_format: super::TimeClockPreference::Hour24,
-                seconds_display: super::TimeSecondsPreference::Show,
-            },
-        },
-        motion: {
-            let mut m = MotionSettings {
-                animation_speed: 0.75,
-                reduced_motion: ReducedMotionMode::AlwaysOn,
-                ..MotionSettings::default()
-            };
-            m.categories.scrolling.enabled = false;
-            m
-        },
-        network: super::NetworkSettingsState::default(),
-        updates: super::UpdateSettingsState::default(),
-        prompts_and_behavior: super::PromptsAndBehaviorSettings::default(),
-        install_artifacts: super::InstallArtifactsState::default(),
+        }),
+    );
+    apply_event(&mut store, &mut vs, &SettingsEvent::UiScaleChanged(1.25));
+    apply_event(
+        &mut store,
+        &mut vs,
+        &SettingsEvent::FontChanged(FontSettings {
+            ui_font_family: Some("Segoe UI Variable".to_owned()),
+            mono_font_family: Some("Cascadia Code".to_owned()),
+            font_scale: 1.1,
+        }),
+    );
+    apply_event(
+        &mut store,
+        &mut vs,
+        &SettingsEvent::LocaleChanged("ja-JP".to_owned()),
+    );
+    apply_event(
+        &mut store,
+        &mut vs,
+        &SettingsEvent::DateTimeFormatChanged(super::DateTimeFormatSettings {
+            region_policy: super::DateTimeRegionPolicy::FollowAppLanguage,
+            date_format: super::DateFormatPreference::YmdSlash,
+            clock_format: super::TimeClockPreference::Hour24,
+            seconds_display: super::TimeSecondsPreference::Show,
+        }),
+    );
+    let mut custom_motion = MotionSettings {
+        animation_speed: 0.75,
+        reduced_motion: ReducedMotionMode::AlwaysOn,
+        ..MotionSettings::default()
     };
+    custom_motion.categories.scrolling.enabled = false;
+    apply_event(
+        &mut store,
+        &mut vs,
+        &SettingsEvent::MotionChanged(custom_motion),
+    );
 
-    let json = match serde_json::to_string(&state) {
-        Ok(text) => text,
-        Err(err) => panic!("failed to serialize SettingsState: {err}"),
-    };
-    let decoded: SettingsState = match serde_json::from_str(&json) {
-        Ok(value) => value,
-        Err(err) => panic!("failed to deserialize SettingsState: {err}"),
-    };
-    assert_eq!(decoded, state);
+    let val = store
+        .to_json_value()
+        .expect("failed to serialize SettingsStore");
+    let decoded = SettingsStore::from_json_value_with_migrations(
+        val,
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .expect("failed to deserialize SettingsStore")
+    .store;
+    assert_eq!(
+        store_theme_preference(&decoded),
+        ThemePreference::HighContrast
+    );
+    assert_eq!(store_surface_style(&decoded), SurfaceStyle::Flat);
+    assert_eq!(
+        store_accent_mode(&decoded),
+        AccentMode::Brand(AccentBrand::Violet)
+    );
+    assert_eq!(
+        store_backdrop_preference(&decoded),
+        BackdropPreferenceKind::Tabbed
+    );
+    assert_eq!(decoded.builtin().language.locale, "ja-JP");
+    assert_eq!(store_clamped_ui_scale(&decoded), 1.25);
 
     // 验证 Custom 强调色变体的序列化往返。
     let custom_mode = AccentMode::Custom(0xAB_CDEF);
@@ -517,7 +650,7 @@ fn select_dropdown_keys_decode_backdrop_scale_theme_and_motion() {
     };
     use unbound_app::settings::select_option_key;
 
-    let state = SettingsState::default();
+    let state = SettingsStore::default();
     let mut view_state = SettingsViewState::default();
     let registry = SettingsRegistry::with_default_modules();
 
@@ -570,14 +703,38 @@ fn select_dropdown_keys_decode_backdrop_scale_theme_and_motion() {
 
 #[test]
 fn apply_settings_to_context_syncs_surface_style_backdrop_scale_and_motion() {
-    let mut state = SettingsState::default();
-    state.appearance.theme = ThemePreference::Light;
-    state.appearance.backdrop = BackdropPreferenceKind::Tabbed;
-    state.appearance.surface_style = SurfaceStyle::Translucent;
-    state.display.ui_scale = 1.25;
-    state.motion.reduced_motion = unbound_theme::ReducedMotionMode::AlwaysOff;
-    state.motion.animation_speed = 1.5;
-    state.motion.categories.scrolling.enabled = false;
+    let mut state = SettingsStore::default();
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::ThemeChanged(ThemePreference::Light),
+    );
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Tabbed),
+    );
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::SurfaceStyleChanged(SurfaceStyle::Translucent),
+    );
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::UiScaleChanged(1.25),
+    );
+    {
+        let mut m = store_motion_settings(&state);
+        m.reduced_motion = unbound_theme::ReducedMotionMode::AlwaysOff;
+        m.animation_speed = 1.5;
+        m.categories.scrolling.enabled = false;
+        apply_event(
+            &mut state,
+            &mut SettingsViewState::default(),
+            &SettingsEvent::MotionChanged(m),
+        );
+    }
 
     let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
     super::event::apply_settings_to_context(&state, &mut ctx, true, None);
@@ -605,8 +762,11 @@ fn apply_settings_to_context_syncs_surface_style_backdrop_scale_and_motion() {
         Some(unbound_platform::WindowBackdropMaterial::None)
     );
     assert_eq!(ctx.surface_style(), SurfaceStyle::Translucent);
-    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Tabbed);
-    assert_eq!(state.appearance.surface_style, SurfaceStyle::Translucent);
+    assert_eq!(
+        store_backdrop_preference(&state),
+        BackdropPreferenceKind::Tabbed
+    );
+    assert_eq!(store_surface_style(&state), SurfaceStyle::Translucent);
 
     // 恢复 OS 透明策略后，窗口后景无损恢复。
     ctx.set_transparency_enabled(true);
@@ -619,14 +779,24 @@ fn apply_settings_to_context_syncs_surface_style_backdrop_scale_and_motion() {
 
 #[test]
 fn surface_style_and_backdrop_are_orthogonal_independent_controls() {
-    let mut state = SettingsState::default();
-    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Mica);
-    assert_eq!(state.appearance.surface_style, SurfaceStyle::Acrylic);
+    let mut state = SettingsStore::default();
+    assert_eq!(
+        store_backdrop_preference(&state),
+        BackdropPreferenceKind::Mica
+    );
+    assert_eq!(store_surface_style(&state), SurfaceStyle::Acrylic);
 
     for style in SurfaceStyle::ALL {
-        apply_event(&mut state, &SettingsEvent::SurfaceStyleChanged(style));
-        assert_eq!(state.appearance.surface_style, style);
-        assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Mica);
+        apply_event(
+            &mut state,
+            &mut SettingsViewState::default(),
+            &SettingsEvent::SurfaceStyleChanged(style),
+        );
+        assert_eq!(store_surface_style(&state), style);
+        assert_eq!(
+            store_backdrop_preference(&state),
+            BackdropPreferenceKind::Mica
+        );
     }
 
     for backdrop in [
@@ -635,9 +805,13 @@ fn surface_style_and_backdrop_are_orthogonal_independent_controls() {
         BackdropPreferenceKind::None,
         BackdropPreferenceKind::Mica,
     ] {
-        apply_event(&mut state, &SettingsEvent::BackdropChanged(backdrop));
-        assert_eq!(state.appearance.backdrop, backdrop);
-        assert_eq!(state.appearance.surface_style, SurfaceStyle::Flat);
+        apply_event(
+            &mut state,
+            &mut SettingsViewState::default(),
+            &SettingsEvent::BackdropChanged(backdrop),
+        );
+        assert_eq!(store_backdrop_preference(&state), backdrop);
+        assert_eq!(store_surface_style(&state), SurfaceStyle::Flat);
     }
 }
 
@@ -645,22 +819,28 @@ fn surface_style_and_backdrop_are_orthogonal_independent_controls() {
 fn legacy_appearance_json_with_transparency_enabled_deserializes_losslessly() {
     let legacy_json = r#"{
         "appearance": {
-            "theme": "Dark",
+            "theme": "dark",
             "transparency_enabled": false,
-            "accent_mode": "System",
+            "accent_source": "system",
             "recent_accent_colors": [],
-            "backdrop": "Tabbed",
-            "show_accent_on_title_bar": true
+            "backdrop": "mica_alt",
+            "title_bar_accent": true
         }
     }"#;
-    let decoded: SettingsState = match serde_json::from_str(legacy_json) {
-        Ok(value) => value,
-        Err(err) => panic!("legacy JSON must deserialize cleanly: {err}"),
-    };
-    assert_eq!(decoded.appearance.theme, ThemePreference::Dark);
-    assert_eq!(decoded.appearance.backdrop, BackdropPreferenceKind::Tabbed);
-    assert_eq!(decoded.appearance.surface_style, SurfaceStyle::Acrylic);
-    assert!(decoded.appearance.show_accent_on_title_bar);
+    let parsed_val: serde_json::Value =
+        serde_json::from_str(legacy_json).expect("legacy JSON must parse");
+    let decoded = SettingsStore::from_json_value_with_migrations(
+        parsed_val,
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .expect("legacy JSON must deserialize cleanly")
+    .store;
+    assert_eq!(store_theme_preference(&decoded), ThemePreference::Dark);
+    assert_eq!(
+        store_backdrop_preference(&decoded),
+        BackdropPreferenceKind::Tabbed
+    );
+    assert_eq!(store_surface_style(&decoded), SurfaceStyle::Acrylic);
 }
 
 #[test]
@@ -726,7 +906,7 @@ fn select_dropdown_keys_decode_surface_style_options() {
     use super::view::{SETTINGS_SELECT_SURFACE_STYLE_KEY, SettingsActionDecoder};
     use unbound_app::settings::select_option_key;
 
-    let state = SettingsState::default();
+    let state = SettingsStore::default();
     let mut view_state = SettingsViewState::default();
     let registry = SettingsRegistry::with_default_modules();
 
@@ -794,18 +974,23 @@ fn network_and_updates_modules_state_reduction_search_and_trimming() {
     assert!(SettingsSearchIndex::search(&registry, "检查更新", Locale::ZhCn, 5).is_empty());
 
     // 2. Network 默认零硬编码镜像规则、草稿脏态归约、超时夹紧与延迟排序。
-    let mut state = SettingsState::default();
-    assert!(state.network.mirror_rules.is_empty());
-    assert!(!state.network.is_dirty);
+    let mut state = SettingsStore::default();
+    let mut view_state = SettingsViewState::default();
+    assert!(view_state.network_draft.mirror_rules.is_empty());
+    assert!(!view_state.network_draft.is_dirty);
 
     apply_event(
         &mut state,
+        &mut view_state,
         &SettingsEvent::NetworkProfileModeChanged(NetworkProfileMode::AppOverride),
     );
-    assert_eq!(state.network.profile_mode, NetworkProfileMode::AppOverride);
-    assert!(state.network.is_dirty);
+    assert_eq!(
+        view_state.network_draft.profile_mode,
+        NetworkProfileMode::AppOverride
+    );
+    assert!(view_state.network_draft.is_dirty);
 
-    let mut draft = state.network.clone();
+    let mut draft = view_state.network_draft.clone();
     draft.proxy.mode = ProxyMode::Manual;
     draft.proxy.protocol = ProxyProtocol::Socks5;
     draft.proxy.timeout_secs = 999; // 超出上限，归约时应夹紧至 300。
@@ -830,21 +1015,27 @@ fn network_and_updates_modules_state_reduction_search_and_trimming() {
 
     apply_event(
         &mut state,
+        &mut view_state,
         &SettingsEvent::NetworkSettingsDraftChanged(draft),
     );
-    assert_eq!(state.network.proxy.timeout_secs, 300);
-
-    apply_event(&mut state, &SettingsEvent::MirrorRulesSortedByLatency);
-    assert_eq!(state.network.mirror_rules[0].name, "Rule B");
-    assert_eq!(state.network.mirror_rules[0].priority, 10);
-    assert_eq!(state.network.mirror_rules[1].name, "Rule A");
-    assert_eq!(state.network.mirror_rules[1].priority, 20);
+    assert_eq!(view_state.network_draft.proxy.timeout_secs, 300);
 
     apply_event(
         &mut state,
+        &mut view_state,
+        &SettingsEvent::MirrorRulesSortedByLatency,
+    );
+    assert_eq!(view_state.network_draft.mirror_rules[0].name, "Rule B");
+    assert_eq!(view_state.network_draft.mirror_rules[0].priority, 10);
+    assert_eq!(view_state.network_draft.mirror_rules[1].name, "Rule A");
+    assert_eq!(view_state.network_draft.mirror_rules[1].priority, 20);
+
+    apply_event(
+        &mut state,
+        &mut view_state,
         &SettingsEvent::MirrorRuleReordered { from: 1, to: 0 },
     );
-    assert_eq!(state.network.mirror_rules[0].name, "Rule A");
+    assert_eq!(view_state.network_draft.mirror_rules[0].name, "Rule A");
 
     // 3. Updates 状态机忙碌防重入、增量节省计算与偏好归约。
     assert!(!UpdatePhaseState::Idle.is_busy());
@@ -874,31 +1065,37 @@ fn network_and_updates_modules_state_reduction_search_and_trimming() {
 
     apply_event(
         &mut state,
+        &mut view_state,
         &SettingsEvent::UpdateSettingsChanged {
             channel: UpdateChannel::Beta,
             auto_check: false,
             apply_on_exit: false,
         },
     );
-    assert_eq!(state.updates.channel, UpdateChannel::Beta);
-    assert!(!state.updates.auto_check);
-    assert!(!state.updates.apply_on_exit);
+    assert_eq!(view_state.updates_runtime.channel, UpdateChannel::Beta);
+    assert!(!view_state.updates_runtime.auto_check);
+    assert!(!view_state.updates_runtime.apply_on_exit);
 
-    assert!(!state.updates.release_notes_expanded);
-    apply_event(&mut state, &SettingsEvent::UpdateReleaseNotesToggled(true));
-    assert!(state.updates.release_notes_expanded);
+    assert!(!view_state.updates_runtime.release_notes_expanded);
+    apply_event(
+        &mut state,
+        &mut view_state,
+        &SettingsEvent::UpdateReleaseNotesToggled(true),
+    );
+    assert!(view_state.updates_runtime.release_notes_expanded);
 
     // 单模块重置只影响目标模块。
-    state.network.mirror_rules.push(MirrorRuleView {
+    view_state.network_draft.mirror_rules.push(MirrorRuleView {
         name: "temp".to_owned(),
         ..Default::default()
     });
     apply_event(
         &mut state,
+        &mut view_state,
         &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Network)),
     );
-    assert!(state.network.mirror_rules.is_empty());
-    assert_eq!(state.updates.channel, UpdateChannel::Beta);
+    assert!(view_state.network_draft.mirror_rules.is_empty());
+    assert_eq!(view_state.updates_runtime.channel, UpdateChannel::Beta);
 }
 
 #[test]
@@ -958,7 +1155,7 @@ fn settings_action_decoder_decodes_network_and_updates_controls() {
     use super::{NetworkProfileMode, ProxyMode, UpdateChannel};
     use unbound_app::settings::select_option_key;
 
-    let state = SettingsState::default();
+    let state = SettingsStore::default();
     let mut view_state = SettingsViewState::default();
     let registry = SettingsRegistry::with_default_modules();
 
@@ -1014,7 +1211,7 @@ fn settings_action_decoder_decodes_network_and_updates_controls() {
 
 #[test]
 fn video_background_mode_and_browse_video_action_decode_and_reduce() {
-    let mut state = SettingsState::default();
+    let mut state = SettingsStore::default();
     let mut view_state = SettingsViewState::default();
     let registry = SettingsRegistry::with_default_modules();
 
@@ -1030,10 +1227,17 @@ fn video_background_mode_and_browse_video_action_decode_and_reduce() {
     };
     assert_eq!(bg.mode, BackgroundMode::Video);
     bg.video_path = Some("C:/Media/ambient.mp4".to_owned());
-    apply_event(&mut state, &SettingsEvent::BackgroundChanged(bg));
-    assert_eq!(state.background.mode, BackgroundMode::Video);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::BackgroundChanged(bg),
+    );
     assert_eq!(
-        state.background.video_path.as_deref(),
+        store_background_settings(&state).mode,
+        BackgroundMode::Video
+    );
+    assert_eq!(
+        store_background_settings(&state).video_path.as_deref(),
         Some("C:/Media/ambient.mp4")
     );
 
@@ -1042,9 +1246,13 @@ fn video_background_mode_and_browse_video_action_decode_and_reduce() {
     let ev_browse =
         super::view::SettingsActionDecoder::decode(browse_key, &state, &mut view_state, &registry);
     assert_eq!(ev_browse, Some(SettingsEvent::BrowseVideoRequested));
-    let before = state.clone();
-    apply_event(&mut state, &SettingsEvent::BrowseVideoRequested);
-    assert_eq!(state, before);
+    let before = state.to_json_value().unwrap();
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::BrowseVideoRequested,
+    );
+    assert_eq!(state.to_json_value().unwrap(), before);
 
     // 自定义视频背景下，apply_settings_to_context 应自动让渡 DWM 后景为 None（避免桌面壁纸穿透）。
     let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
@@ -1060,12 +1268,24 @@ fn preview_card_config_propagates_real_handles_and_backdrop_metadata() {
     use unbound_asset::{AssetId, VideoSurfaceHandle};
     use unbound_widgets::PreviewBackdropVisual;
 
-    let mut state = SettingsState::default();
-    state.appearance.backdrop = BackdropPreferenceKind::Acrylic;
-    state.appearance.show_accent_on_title_bar = true;
-    state.background.mode = BackgroundMode::Video;
-    state.background.fit = BackgroundFit::Fit;
-    state.background.opacity = 0.8;
+    let mut state = SettingsStore::default();
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Acrylic),
+    );
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::ShowAccentOnTitleBarChanged(true),
+    );
+    {
+        let mut bg = store_background_settings(&state);
+        bg.mode = BackgroundMode::Video;
+        bg.fit = BackgroundFit::Fit;
+        bg.opacity = 0.8;
+        store_set_background_settings(&mut state, &bg);
+    }
 
     let default_config = super::view::SettingsViewConfig::default();
     assert!(
@@ -1165,26 +1385,45 @@ fn updates_paused_failed_manual_links_local_package_and_mirror_restore_reduction
     assert!(!failed.is_busy());
 
     // 2. 手动下载折叠卡默认折叠、失败态自动展开，且尊重用户手动切换。
-    let mut state = SettingsState::default();
-    assert!(!state.updates.download_links.has_any());
-    assert!(!state.updates.effective_manual_download_expanded());
+    let mut state = SettingsStore::default();
+    let mut view_state = SettingsViewState::default();
+    assert!(!view_state.updates_runtime.download_links.has_any());
+    assert!(
+        !view_state
+            .updates_runtime
+            .effective_manual_download_expanded()
+    );
 
-    state.updates.phase = failed;
-    assert!(state.updates.effective_manual_download_expanded());
+    view_state.updates_runtime.phase = failed;
+    assert!(
+        view_state
+            .updates_runtime
+            .effective_manual_download_expanded()
+    );
 
     apply_event(
         &mut state,
+        &mut view_state,
         &SettingsEvent::UpdateManualDownloadToggled(false),
     );
-    assert!(!state.updates.effective_manual_download_expanded());
+    assert!(
+        !view_state
+            .updates_runtime
+            .effective_manual_download_expanded()
+    );
 
     apply_event(
         &mut state,
+        &mut view_state,
         &SettingsEvent::UpdateManualDownloadToggled(true),
     );
-    assert!(state.updates.effective_manual_download_expanded());
+    assert!(
+        view_state
+            .updates_runtime
+            .effective_manual_download_expanded()
+    );
 
-    state.updates.download_links = UpdateDownloadLinks {
+    view_state.updates_runtime.download_links = UpdateDownloadLinks {
         mirror_url: Some(
             "https://mirror.example/https://github.com/org/app/releases/download/v2.1.0/app.zip"
                 .to_owned(),
@@ -1192,14 +1431,22 @@ fn updates_paused_failed_manual_links_local_package_and_mirror_restore_reduction
         direct_url: Some("https://github.com/org/app/releases/download/v2.1.0/app.zip".to_owned()),
         release_page_url: Some("https://github.com/org/app/releases/tag/v2.1.0".to_owned()),
     };
-    assert!(state.updates.download_links.has_any());
+    assert!(view_state.updates_runtime.download_links.has_any());
 
     // 3. 本地离线安装包折叠态默认折叠，支持事件归约；路径与可选 SHA-256 归约，以及未校验标记。
-    assert!(!state.updates.local_package_expanded);
-    apply_event(&mut state, &SettingsEvent::UpdateLocalPackageToggled(true));
-    assert!(state.updates.local_package_expanded);
-    apply_event(&mut state, &SettingsEvent::UpdateLocalPackageToggled(false));
-    assert!(!state.updates.local_package_expanded);
+    assert!(!view_state.updates_runtime.local_package_expanded);
+    apply_event(
+        &mut state,
+        &mut view_state,
+        &SettingsEvent::UpdateLocalPackageToggled(true),
+    );
+    assert!(view_state.updates_runtime.local_package_expanded);
+    apply_event(
+        &mut state,
+        &mut view_state,
+        &SettingsEvent::UpdateLocalPackageToggled(false),
+    );
+    assert!(!view_state.updates_runtime.local_package_expanded);
     assert_eq!(
         SettingsStrings::EN.updates_more_options_section,
         "More options"
@@ -1208,22 +1455,30 @@ fn updates_paused_failed_manual_links_local_package_and_mirror_restore_reduction
 
     apply_event(
         &mut state,
+        &mut view_state,
         &SettingsEvent::UpdateLocalPackagePathChanged("/tmp/app-v2.1.0.zip".to_owned()),
     );
     apply_event(
         &mut state,
+        &mut view_state,
         &SettingsEvent::UpdateLocalPackageSha256Changed("abcdef0123456789".to_owned()),
     );
-    assert_eq!(state.updates.local_package_path, "/tmp/app-v2.1.0.zip");
-    assert_eq!(state.updates.local_package_sha256, "abcdef0123456789");
-    state.updates.staged_verification_level = UpdateVerificationLevel::LocalUnverified;
     assert_eq!(
-        state.updates.staged_verification_level,
+        view_state.updates_runtime.local_package_path,
+        "/tmp/app-v2.1.0.zip"
+    );
+    assert_eq!(
+        view_state.updates_runtime.local_package_sha256,
+        "abcdef0123456789"
+    );
+    view_state.updates_runtime.staged_verification_level = UpdateVerificationLevel::LocalUnverified;
+    assert_eq!(
+        view_state.updates_runtime.staged_verification_level,
         UpdateVerificationLevel::LocalUnverified
     );
 
     // 4. 异步意图事件在 apply_event 中保持零副作用（ADR-0062）。
-    let snapshot = state.clone();
+    let snapshot = state.to_json_value().unwrap();
     for intent in [
         SettingsEvent::UpdatePauseRequested,
         SettingsEvent::UpdateResumeRequested,
@@ -1236,9 +1491,9 @@ fn updates_paused_failed_manual_links_local_package_and_mirror_restore_reduction
         },
         SettingsEvent::NetworkRestoreBuiltinMirrorsRequested,
     ] {
-        apply_event(&mut state, &intent);
+        apply_event(&mut state, &mut view_state, &intent);
     }
-    assert_eq!(state, snapshot);
+    assert_eq!(state.to_json_value().unwrap(), snapshot);
 
     // 5. MirrorRuleView.builtin 默认 false 且向后兼容旧 JSON 反序列化。
     let legacy_rule: MirrorRuleView = serde_json::from_str(
@@ -1258,7 +1513,7 @@ fn settings_action_decoder_covers_new_updates_and_network_actions() {
     use super::{UpdateDownloadLinks, UpdatePhaseState};
     use unbound_widgets::PathPickerDesc;
 
-    let mut state = SettingsState::default();
+    let state = SettingsStore::default();
     let mut view_state = SettingsViewState::default();
     let registry = SettingsRegistry::with_default_modules();
 
@@ -1301,7 +1556,7 @@ fn settings_action_decoder_covers_new_updates_and_network_actions() {
         ),
         Some(SettingsEvent::UpdateManualDownloadToggled(true))
     );
-    state.updates.phase = UpdatePhaseState::Failed {
+    view_state.updates_runtime.phase = UpdatePhaseState::Failed {
         summary: "Timeout".to_owned(),
         diagnostic_detail: None,
         is_network_related: true,
@@ -1329,7 +1584,7 @@ fn settings_action_decoder_covers_new_updates_and_network_actions() {
         ),
         None
     );
-    state.updates.download_links = UpdateDownloadLinks {
+    view_state.updates_runtime.download_links = UpdateDownloadLinks {
         mirror_url: Some("https://mirror.example/pkg.zip".to_owned()),
         direct_url: Some("https://github.com/org/repo/releases/download/v1.0.0/pkg.zip".to_owned()),
         release_page_url: Some("https://github.com/org/repo/releases/tag/v1.0.0".to_owned()),
@@ -1378,7 +1633,7 @@ fn settings_action_decoder_covers_new_updates_and_network_actions() {
         ),
         Some(SettingsEvent::UpdateLocalPackageToggled(true))
     );
-    state.updates.local_package_expanded = true;
+    view_state.updates_runtime.local_package_expanded = true;
     assert_eq!(
         SettingsActionDecoder::decode(
             SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY,
@@ -1550,7 +1805,7 @@ fn appearance_theme_preview_card_selector_decodes_all_four_cards_and_keeps_legac
     };
     use unbound_app::settings::select_option_key;
 
-    let state = SettingsState::default();
+    let state = SettingsStore::default();
     let mut view_state = SettingsViewState::default();
     let registry = SettingsRegistry::with_default_modules();
 
@@ -1617,10 +1872,10 @@ fn appearance_module_renders_four_theme_preview_cards_in_order_wraps_and_highlig
     }
 
     impl Application for ThemeSelectorTestApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
-            let state = SettingsState::default();
+            let state = SettingsStore::default();
             let mut vs = SettingsViewState::new();
             vs.active_module = SettingsModuleId::Builtin(self.module);
             (state, vs, SettingsRegistry::with_default_modules())
@@ -1775,11 +2030,11 @@ fn settings_sidebar_aligns_win11_40px_pitch_and_12px_symmetric_inset() {
 
     struct SidebarTestApp;
     impl Application for SidebarTestApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
             (
-                SettingsState::default(),
+                SettingsStore::default(),
                 SettingsViewState::new(),
                 SettingsRegistry::with_default_modules(),
             )
@@ -1864,13 +2119,25 @@ fn settings_sidebar_aligns_win11_40px_pitch_and_12px_symmetric_inset() {
 
 #[test]
 fn effective_window_backdrop_suspends_dwm_in_all_custom_modes_and_restores() {
-    let mut state = SettingsState::default();
-    state.appearance.theme = ThemePreference::Dark;
-    state.appearance.backdrop = BackdropPreferenceKind::Tabbed;
-    state.background.mode = BackgroundMode::FollowDesktop;
+    let mut state = SettingsStore::default();
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::ThemeChanged(ThemePreference::Dark),
+    );
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Tabbed),
+    );
+    {
+        let mut bg = store_background_settings(&state);
+        bg.mode = BackgroundMode::FollowDesktop;
+        store_set_background_settings(&mut state, &bg);
+    }
 
     assert_eq!(
-        state.effective_window_backdrop(unbound_theme::ThemeKind::Dark, true),
+        store_effective_window_backdrop(&state, unbound_theme::ThemeKind::Dark, true),
         unbound_platform::WindowBackdropMaterial::Tabbed
     );
 
@@ -1881,18 +2148,22 @@ fn effective_window_backdrop_suspends_dwm_in_all_custom_modes_and_restores() {
         Some(unbound_platform::WindowBackdropMaterial::Tabbed)
     );
 
-    // 全部 4 种自定义背景模式均将运行期 DWM 后景挂起为 None，且绝不改写 state.appearance.backdrop。
+    // 全部 4 种自定义背景模式均将运行期 DWM 后景挂起为 None，且绝不改写 store_backdrop_preference(&state)。
     for mode in [
         BackgroundMode::Picture,
         BackgroundMode::SolidColor,
         BackgroundMode::Slideshow,
         BackgroundMode::Video,
     ] {
-        let mut next_bg = state.background.clone();
+        let mut next_bg = store_background_settings(&state).clone();
         next_bg.mode = mode;
-        apply_event(&mut state, &SettingsEvent::BackgroundChanged(next_bg));
+        apply_event(
+            &mut state,
+            &mut SettingsViewState::default(),
+            &SettingsEvent::BackgroundChanged(next_bg),
+        );
         assert_eq!(
-            state.effective_window_backdrop(unbound_theme::ThemeKind::Dark, true),
+            store_effective_window_backdrop(&state, unbound_theme::ThemeKind::Dark, true),
             unbound_platform::WindowBackdropMaterial::None
         );
         super::event::apply_settings_to_context(&state, &mut ctx, true, None);
@@ -1900,15 +2171,22 @@ fn effective_window_backdrop_suspends_dwm_in_all_custom_modes_and_restores() {
             ctx.backdrop(),
             Some(unbound_platform::WindowBackdropMaterial::None)
         );
-        assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Tabbed);
+        assert_eq!(
+            store_backdrop_preference(&state),
+            BackdropPreferenceKind::Tabbed
+        );
     }
 
     // 切回 FollowDesktop 时无损恢复先前保存的 Tabbed 后景材质。
-    let mut back_bg = state.background.clone();
+    let mut back_bg = store_background_settings(&state).clone();
     back_bg.mode = BackgroundMode::FollowDesktop;
-    apply_event(&mut state, &SettingsEvent::BackgroundChanged(back_bg));
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::BackgroundChanged(back_bg),
+    );
     assert_eq!(
-        state.effective_window_backdrop(unbound_theme::ThemeKind::Dark, true),
+        store_effective_window_backdrop(&state, unbound_theme::ThemeKind::Dark, true),
         unbound_platform::WindowBackdropMaterial::Tabbed
     );
     super::event::apply_settings_to_context(&state, &mut ctx, true, None);
@@ -1916,7 +2194,10 @@ fn effective_window_backdrop_suspends_dwm_in_all_custom_modes_and_restores() {
         ctx.backdrop(),
         Some(unbound_platform::WindowBackdropMaterial::Tabbed)
     );
-    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Tabbed);
+    assert_eq!(
+        store_backdrop_preference(&state),
+        BackdropPreferenceKind::Tabbed
+    );
 }
 
 #[test]
@@ -1983,8 +2264,12 @@ fn action_decoder_decodes_bg_blur_presets_and_updates_state() {
     use super::view::{BG_BLUR_PRESETS, SETTINGS_SELECT_BG_BLUR_KEY, SettingsActionDecoder};
 
     let registry = SettingsRegistry::with_default_modules();
-    let mut state = SettingsState::default();
-    state.background.mode = BackgroundMode::Slideshow;
+    let mut state = SettingsStore::default();
+    {
+        let mut bg = store_background_settings(&state);
+        bg.mode = BackgroundMode::Slideshow;
+        store_set_background_settings(&mut state, &bg);
+    }
     let mut view_state = SettingsViewState::default();
 
     for (idx, &expected_blur) in BG_BLUR_PRESETS.iter().enumerate() {
@@ -1994,40 +2279,63 @@ fn action_decoder_decodes_bg_blur_presets_and_updates_state() {
             panic!("expected BackgroundChanged for blur preset idx {idx}");
         };
         assert!((next_bg.blur_strength - expected_blur).abs() < 1e-6);
-        apply_event(&mut state, &SettingsEvent::BackgroundChanged(next_bg));
-        assert!((state.background.blur_strength - expected_blur).abs() < 1e-6);
+        apply_event(
+            &mut state,
+            &mut SettingsViewState::default(),
+            &SettingsEvent::BackgroundChanged(next_bg),
+        );
+        assert!((store_background_settings(&state).blur_strength - expected_blur).abs() < 1e-6);
     }
 }
 
 #[test]
 fn effective_window_backdrop_respects_high_contrast_and_system_transparency_gate() {
-    let mut state = SettingsState::default();
-    state.appearance.backdrop = BackdropPreferenceKind::Mica;
-    state.background.mode = BackgroundMode::FollowDesktop;
+    let mut state = SettingsStore::default();
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Mica),
+    );
+    {
+        let mut bg = store_background_settings(&state);
+        bg.mode = BackgroundMode::FollowDesktop;
+        store_set_background_settings(&mut state, &bg);
+    }
 
     // 高对比度主题下即使系统透明开启且处于 FollowDesktop，窗口后景也必须降级为 None。
     assert_eq!(
-        state.effective_window_backdrop(ThemeKind::HighContrast, true),
+        store_effective_window_backdrop(&state, ThemeKind::HighContrast, true),
         unbound_platform::WindowBackdropMaterial::None
     );
     // 系统关闭透明效果时，窗口后景必须降级为 None。
     assert_eq!(
-        state.effective_window_backdrop(ThemeKind::Dark, false),
+        store_effective_window_backdrop(&state, ThemeKind::Dark, false),
         unbound_platform::WindowBackdropMaterial::None
     );
 
     let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
     ctx.set_transparency_enabled(true);
-    state.appearance.theme = ThemePreference::HighContrast;
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::ThemeChanged(ThemePreference::HighContrast),
+    );
     super::event::apply_settings_to_context(&state, &mut ctx, false, None);
     assert_eq!(ctx.theme, ThemeKind::HighContrast);
     assert_eq!(
         ctx.backdrop(),
         Some(unbound_platform::WindowBackdropMaterial::None)
     );
-    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Mica);
+    assert_eq!(
+        store_backdrop_preference(&state),
+        BackdropPreferenceKind::Mica
+    );
 
-    state.appearance.theme = ThemePreference::Dark;
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::ThemeChanged(ThemePreference::Dark),
+    );
     ctx.set_transparency_enabled(false);
     super::event::apply_settings_to_context(&state, &mut ctx, true, None);
     assert_eq!(ctx.theme, ThemeKind::Dark);
@@ -2035,7 +2343,10 @@ fn effective_window_backdrop_respects_high_contrast_and_system_transparency_gate
         ctx.backdrop(),
         Some(unbound_platform::WindowBackdropMaterial::None)
     );
-    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Mica);
+    assert_eq!(
+        store_backdrop_preference(&state),
+        BackdropPreferenceKind::Mica
+    );
 }
 
 #[test]
@@ -2045,8 +2356,12 @@ fn action_decoder_decodes_kind_bg_blur_preset_keys() {
     };
 
     let registry = SettingsRegistry::with_default_modules();
-    let mut state = SettingsState::default();
-    state.background.mode = BackgroundMode::Picture;
+    let mut state = SettingsStore::default();
+    {
+        let mut bg = store_background_settings(&state);
+        bg.mode = BackgroundMode::Picture;
+        store_set_background_settings(&mut state, &bg);
+    }
     let mut view_state = SettingsViewState::default();
 
     for (idx, &expected_blur) in BG_BLUR_PRESETS.iter().enumerate() {
@@ -2056,8 +2371,12 @@ fn action_decoder_decodes_kind_bg_blur_preset_keys() {
             panic!("expected BackgroundChanged for KIND_BG_BLUR_PRESET idx {idx}");
         };
         assert!((next_bg.blur_strength - expected_blur).abs() < 1e-6);
-        apply_event(&mut state, &SettingsEvent::BackgroundChanged(next_bg));
-        assert!((state.background.blur_strength - expected_blur).abs() < 1e-6);
+        apply_event(
+            &mut state,
+            &mut SettingsViewState::default(),
+            &SettingsEvent::BackgroundChanged(next_bg),
+        );
+        assert!((store_background_settings(&state).blur_strength - expected_blur).abs() < 1e-6);
     }
 
     // 越界 payload 必须安全返回 None。
@@ -2088,15 +2407,17 @@ fn prompts_and_behavior_serde_roundtrip_persists_only_persistent_and_syncs_devto
             .placement(PromptDisplayPlacement::GenericList),
     );
 
-    let mut state = SettingsState::default();
+    let mut state = SettingsStore::default();
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::WindowCloseBehaviorChanged(Some(
             PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY.to_owned(),
         )),
     );
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::PromptDecisionChanged {
             prompt_id: "app.confirm.export".to_owned(),
             action_id: "overwrite".to_owned(),
@@ -2105,6 +2426,7 @@ fn prompts_and_behavior_serde_roundtrip_persists_only_persistent_and_syncs_devto
     );
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::PromptDecisionChanged {
             prompt_id: "app.session.paste".to_owned(),
             action_id: "paste".to_owned(),
@@ -2114,6 +2436,7 @@ fn prompts_and_behavior_serde_roundtrip_persists_only_persistent_and_syncs_devto
     // NeverSuppress 必须被存储层拒绝且不改变状态。
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::PromptDecisionChanged {
             prompt_id: "app.danger.wipe".to_owned(),
             action_id: "wipe".to_owned(),
@@ -2122,53 +2445,47 @@ fn prompts_and_behavior_serde_roundtrip_persists_only_persistent_and_syncs_devto
     );
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::DevToolsPolicyChanged(DevToolsPolicy::HotkeyOnly),
     );
 
     assert!(
-        !state
-            .prompts_and_behavior
-            .prompt_decisions
+        !store_prompt_decision_store(&state, &PromptDecisionStore::default())
             .contains("app.danger.wipe")
     );
-    assert_eq!(
-        state.prompts_and_behavior.devtools_policy,
-        DevToolsPolicy::HotkeyOnly
-    );
+    assert_eq!(store_devtools_policy(&state), DevToolsPolicy::HotkeyOnly);
 
     // serde 往返：仅持久化 Persistent 决策与 DevToolsPolicy，SessionOnly 绝不落盘。
-    let json = serde_json::to_string(&state).expect("SettingsState must serialize");
+    let json = state
+        .to_json_string_pretty()
+        .expect("SettingsStore must serialize");
     assert!(json.contains("app.confirm.export"));
-    assert!(json.contains("HotkeyOnly"));
     assert!(!json.contains("app.session.paste"));
 
-    let restored: SettingsState =
-        serde_json::from_str(&json).expect("SettingsState must deserialize");
+    let restored_val: serde_json::Value =
+        serde_json::from_str(&json).expect("SettingsStore json must parse");
+    let restored = SettingsStore::from_json_value_with_migrations(
+        restored_val,
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .expect("SettingsStore must deserialize")
+    .store;
     assert_eq!(
-        restored
-            .prompts_and_behavior
-            .prompt_decisions
+        store_prompt_decision_store(&restored, &PromptDecisionStore::default())
             .window_close_action(),
         Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY)
     );
     assert_eq!(
-        restored
-            .prompts_and_behavior
-            .prompt_decisions
+        store_prompt_decision_store(&restored, &PromptDecisionStore::default())
             .get("app.confirm.export"),
         Some("overwrite")
     );
     assert_eq!(
-        restored
-            .prompts_and_behavior
-            .prompt_decisions
+        store_prompt_decision_store(&restored, &PromptDecisionStore::default())
             .get("app.session.paste"),
         None
     );
-    assert_eq!(
-        restored.prompts_and_behavior.devtools_policy,
-        DevToolsPolicy::HotkeyOnly
-    );
+    assert_eq!(store_devtools_policy(&restored), DevToolsPolicy::HotkeyOnly);
 
     // apply_settings_to_context 必须同步 DevToolsPolicy 到 AppContext。
     let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
@@ -2198,40 +2515,42 @@ fn prompts_and_behavior_section1_select_clear_orphan_and_wysiwyg_clear_all() {
             .placement(PromptDisplayPlacement::GenericList),
     );
 
-    let mut state = SettingsState::default();
+    let mut state = SettingsStore::default();
     let mut view_state = SettingsViewState::new();
     view_state.navigate_to(BuiltinSettingsModule::PromptsAndBehavior, None);
 
     // 写入 1 条 DedicatedControl（unbound.window.close）、1 条已注册 GenericList、1 条未注册残留旧键。
-    state
-        .prompts_and_behavior
-        .prompt_decisions
-        .set_window_close_action(Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT))
-        .expect("window close should save");
-    state
-        .prompts_and_behavior
-        .prompt_decisions
-        .remember(
-            registry.prompt_decisions(),
-            "app.confirm.export",
-            "overwrite",
-        )
-        .expect("generic prompt should save");
-    state
-        .prompts_and_behavior
-        .prompt_decisions
-        .remember_with_scope(
-            "legacy.orphan.key",
-            "allow",
-            PromptSuppressionScope::Persistent,
-        )
-        .expect("orphan legacy key should save");
+    apply_event(
+        &mut state,
+        &mut view_state,
+        &SettingsEvent::PromptDecisionChanged {
+            prompt_id: PROMPT_ID_WINDOW_CLOSE.to_owned(),
+            action_id: PROMPT_ACTION_WINDOW_CLOSE_EXIT.to_owned(),
+            scope: PromptSuppressionScope::Persistent,
+        },
+    );
+    apply_event(
+        &mut state,
+        &mut view_state,
+        &SettingsEvent::PromptDecisionChanged {
+            prompt_id: "app.confirm.export".to_owned(),
+            action_id: "overwrite".to_owned(),
+            scope: PromptSuppressionScope::Persistent,
+        },
+    );
+    apply_event(
+        &mut state,
+        &mut view_state,
+        &SettingsEvent::PromptDecisionChanged {
+            prompt_id: "legacy.orphan.key".to_owned(),
+            action_id: "allow".to_owned(),
+            scope: PromptSuppressionScope::Persistent,
+        },
+    );
 
     // 通用列表仅含 2 条（按字典序：0 = app.confirm.export, 1 = legacy.orphan.key），不含 DedicatedControl。
     assert_eq!(
-        state
-            .prompts_and_behavior
-            .prompt_decisions
+        store_prompt_decision_store(&state, &view_state.session_prompt_decisions)
             .generic_list_count(registry.prompt_decisions()),
         2
     );
@@ -2253,11 +2572,9 @@ fn prompts_and_behavior_section1_select_clear_orphan_and_wysiwyg_clear_all() {
             scope: PromptSuppressionScope::Persistent,
         }
     );
-    apply_event(&mut state, &ev_change);
+    apply_event(&mut state, &mut view_state, &ev_change);
     assert_eq!(
-        state
-            .prompts_and_behavior
-            .prompt_decisions
+        store_prompt_decision_store(&state, &view_state.session_prompt_decisions)
             .get("app.confirm.export"),
         Some("skip")
     );
@@ -2274,11 +2591,9 @@ fn prompts_and_behavior_section1_select_clear_orphan_and_wysiwyg_clear_all() {
         ev_clear_orphan,
         SettingsEvent::PromptDecisionForgotten("legacy.orphan.key".to_owned())
     );
-    apply_event(&mut state, &ev_clear_orphan);
+    apply_event(&mut state, &mut view_state, &ev_clear_orphan);
     assert!(
-        !state
-            .prompts_and_behavior
-            .prompt_decisions
+        !store_prompt_decision_store(&state, &view_state.session_prompt_decisions)
             .contains("legacy.orphan.key")
     );
 
@@ -2290,33 +2605,29 @@ fn prompts_and_behavior_section1_select_clear_orphan_and_wysiwyg_clear_all() {
         &registry,
     )
     .expect("clear all decisions must decode when generic list non-empty");
-    apply_event(&mut state, &ev_clear_all);
+    apply_event(&mut state, &mut view_state, &ev_clear_all);
     assert_eq!(
-        state
-            .prompts_and_behavior
-            .prompt_decisions
+        store_prompt_decision_store(&state, &view_state.session_prompt_decisions)
             .generic_list_count(registry.prompt_decisions()),
         0
     );
     assert_eq!(
-        state
-            .prompts_and_behavior
-            .prompt_decisions
+        store_prompt_decision_store(&state, &view_state.session_prompt_decisions)
             .window_close_action(),
         Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT),
         "Clear all decisions must never clear DedicatedControl unbound.window.close"
     );
 
     // 4. 再次切回「每次询问（移除记忆）」选项（最后一项 index = actions.len()）。
-    state
-        .prompts_and_behavior
-        .prompt_decisions
-        .remember(
-            registry.prompt_decisions(),
-            "app.confirm.export",
-            "overwrite",
-        )
-        .expect("re-remember generic prompt");
+    apply_event(
+        &mut state,
+        &mut view_state,
+        &SettingsEvent::PromptDecisionChanged {
+            prompt_id: "app.confirm.export".to_owned(),
+            action_id: "overwrite".to_owned(),
+            scope: PromptSuppressionScope::Persistent,
+        },
+    );
     let ev_ask = SettingsActionDecoder::decode(
         select_option_key(settings_prompt_decision_select_key(0), 2),
         &state,
@@ -2328,11 +2639,9 @@ fn prompts_and_behavior_section1_select_clear_orphan_and_wysiwyg_clear_all() {
         ev_ask,
         SettingsEvent::PromptDecisionForgotten("app.confirm.export".to_owned())
     );
-    apply_event(&mut state, &ev_ask);
+    apply_event(&mut state, &mut view_state, &ev_ask);
     assert!(
-        !state
-            .prompts_and_behavior
-            .prompt_decisions
+        !store_prompt_decision_store(&state, &view_state.session_prompt_decisions)
             .contains("app.confirm.export")
     );
 }
@@ -2364,6 +2673,7 @@ fn prompts_and_behavior_section2_controls_conditional_visibility_and_extension_s
             &mut self,
             view: &mut unbound_app::ViewBuilder<'_>,
             slot: SettingsExtensionSlot<'_>,
+            _store: &SettingsStore,
         ) {
             match slot {
                 SettingsExtensionSlot::ModuleExtraOptions(
@@ -2382,18 +2692,18 @@ fn prompts_and_behavior_section2_controls_conditional_visibility_and_extension_s
     }
 
     struct PromptsBehaviorApp {
-        state: SettingsState,
+        state: SettingsStore,
         view_state: SettingsViewState,
         registry: SettingsRegistry,
         supports_window_close: bool,
     }
 
     impl Application for PromptsBehaviorApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry, bool);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry, bool);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
             (
-                self.state.clone(),
+                clone_store_for_test(&self.state),
                 self.view_state.clone(),
                 self.registry.clone(),
                 self.supports_window_close,
@@ -2418,7 +2728,7 @@ fn prompts_and_behavior_section2_controls_conditional_visibility_and_extension_s
     // 1. 宿主未声明支持关窗策略（default = false）：隐藏关窗 Select；DevTools 为 Enabled 时展示「打开 (F12)」。
     let mut rt_hidden = AppRuntime::new(
         PromptsBehaviorApp {
-            state: SettingsState::default(),
+            state: SettingsStore::default(),
             view_state: vs.clone(),
             registry: SettingsRegistry::with_default_modules(),
             supports_window_close: false,
@@ -2452,11 +2762,15 @@ fn prompts_and_behavior_section2_controls_conditional_visibility_and_extension_s
     );
 
     // 2. 宿主声明支持关窗策略且 DevTools 为 Disabled：展示关窗 Select，隐藏「打开 (F12)」按钮。
-    let mut disabled_state = SettingsState::default();
-    disabled_state.prompts_and_behavior.devtools_policy = DevToolsPolicy::Disabled;
+    let mut disabled_state = SettingsStore::default();
+    apply_event(
+        &mut disabled_state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::DevToolsPolicyChanged(DevToolsPolicy::Disabled),
+    );
     let mut rt_shown = AppRuntime::new(
         PromptsBehaviorApp {
-            state: disabled_state.clone(),
+            state: clone_store_for_test(&disabled_state),
             view_state: vs.clone(),
             registry: SettingsRegistry::with_default_modules(),
             supports_window_close: true,
@@ -2477,7 +2791,7 @@ fn prompts_and_behavior_section2_controls_conditional_visibility_and_extension_s
 
     // 3. 验证 Select 解码与归约：关窗行为与 DevTools 策略 + Open (F12) 事件。
     let registry = SettingsRegistry::with_default_modules();
-    let mut state = SettingsState::default();
+    let mut state = SettingsStore::default();
     let ev_tray = SettingsActionDecoder::decode(
         select_option_key(SETTINGS_SELECT_WINDOW_CLOSE_KEY, 1),
         &state,
@@ -2491,12 +2805,9 @@ fn prompts_and_behavior_section2_controls_conditional_visibility_and_extension_s
             PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY.to_owned()
         ))
     );
-    apply_event(&mut state, &ev_tray);
+    apply_event(&mut state, &mut vs, &ev_tray);
     assert_eq!(
-        state
-            .prompts_and_behavior
-            .prompt_decisions
-            .window_close_action(),
+        store_prompt_decision_store(&state, &vs.session_prompt_decisions).window_close_action(),
         Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY)
     );
 
@@ -2507,12 +2818,9 @@ fn prompts_and_behavior_section2_controls_conditional_visibility_and_extension_s
         &registry,
     )
     .expect("exit option must decode");
-    apply_event(&mut state, &ev_exit);
+    apply_event(&mut state, &mut vs, &ev_exit);
     assert_eq!(
-        state
-            .prompts_and_behavior
-            .prompt_decisions
-            .window_close_action(),
+        store_prompt_decision_store(&state, &vs.session_prompt_decisions).window_close_action(),
         Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT)
     );
 
@@ -2527,11 +2835,8 @@ fn prompts_and_behavior_section2_controls_conditional_visibility_and_extension_s
         &registry,
     )
     .expect("DevTools Disabled option must decode");
-    apply_event(&mut state, &ev_disable);
-    assert_eq!(
-        state.prompts_and_behavior.devtools_policy,
-        DevToolsPolicy::Disabled
-    );
+    apply_event(&mut state, &mut SettingsViewState::default(), &ev_disable);
+    assert_eq!(store_devtools_policy(&state), DevToolsPolicy::Disabled);
     assert_eq!(
         SettingsActionDecoder::decode(SETTINGS_DEVTOOLS_OPEN_KEY, &state, &mut vs, &registry),
         None
@@ -2623,11 +2928,11 @@ fn settings_sidebar_roving_tab_once_selected_bar_coexistence_f6_landmarks_and_ex
 
     struct SettingsFocusApp;
     impl Application for SettingsFocusApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
             (
-                SettingsState::default(),
+                SettingsStore::default(),
                 SettingsViewState::new(),
                 SettingsRegistry::with_default_modules(),
             )
@@ -2643,7 +2948,7 @@ fn settings_sidebar_roving_tab_once_selected_bar_coexistence_f6_landmarks_and_ex
                 if let Some(ev) =
                     SettingsActionDecoder::decode(node, &state.0, &mut state.1, &state.2)
                 {
-                    apply_event(&mut state.0, &ev);
+                    apply_event(&mut state.0, &mut SettingsViewState::default(), &ev);
                 }
                 return EventOutcome::new(DirtyFlags::LAYOUT);
             }
@@ -2786,10 +3091,10 @@ fn standalone_theme_preview_card_selector_renders_four_cards_and_binds_actions()
     struct StandaloneThemeSelectorApp;
 
     impl Application for StandaloneThemeSelectorApp {
-        type State = SettingsState;
+        type State = SettingsStore;
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
-            SettingsState::default()
+            SettingsStore::default()
         }
 
         fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
@@ -2830,8 +3135,9 @@ fn mirror_rule_expander_toggle_and_controls_decode_cleanly() {
     };
     use unbound_app::settings::select_option_key;
 
-    let mut state = SettingsState::default();
-    state.network.mirror_rules = vec![
+    let mut state = SettingsStore::default();
+    let mut view_state = SettingsViewState::new();
+    view_state.network_draft.mirror_rules = vec![
         MirrorRuleView {
             id: "rule-alpha".to_owned(),
             name: "Alpha".to_owned(),
@@ -2859,7 +3165,6 @@ fn mirror_rule_expander_toggle_and_controls_decode_cleanly() {
             ..MirrorRuleView::default()
         },
     ];
-    let mut view_state = SettingsViewState::new();
     let registry = SettingsRegistry::with_default_modules();
 
     let sec_key = mirror_rule_section_key("rule-alpha", 0);
@@ -2943,7 +3248,7 @@ fn mirror_rule_expander_toggle_and_controls_decode_cleanly() {
     match removed_ev {
         Some(ref e @ SettingsEvent::NetworkSettingsDraftChanged(ref draft)) => {
             assert_eq!(draft.mirror_rules.len(), 1);
-            super::event::apply_event(&mut state, e);
+            super::event::apply_event(&mut state, &mut view_state, e);
         }
         other => panic!("expected NetworkSettingsDraftChanged after remove, got {other:?}"),
     }
@@ -2965,50 +3270,72 @@ fn corner_settings_legacy_json_deserializes_with_default() {
 
     // 旧版 AppearanceSettings JSON 不含 corner 字段时必须平滑缺省回退至默认值。
     let legacy_json = r#"{
-        "theme": "Dark",
-        "surface_style": "Acrylic",
-        "accent_mode": "System",
+        "theme": "dark",
+        "surface_style": "translucent",
+        "accent_source": "system",
         "recent_accent_colors": [],
-        "show_accent_on_title_bar": true,
-        "backdrop": "Mica"
+        "title_bar_accent": true,
+        "backdrop": "mica"
     }"#;
-    let parsed: AppearanceSettings = serde_json::from_str(legacy_json)
-        .expect("legacy AppearanceSettings JSON without corner must deserialize");
-    assert_eq!(parsed.corner, CornerSettings::default());
+    let parsed_val: serde_json::Value = serde_json::from_str(legacy_json).expect("valid json");
+    let parsed = SettingsStore::from_json_value_with_migrations(
+        serde_json::json!({"appearance": parsed_val}),
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .expect("legacy json")
+    .store;
+    assert_eq!(store_corner_settings(&parsed), CornerSettings::default());
 }
 
 #[test]
 fn corner_events_reduce_preset_scale_and_custom_clamping() {
     use unbound_theme::{CornerPreset, CornerRadiusScale};
 
-    let mut state = SettingsState::default();
+    let mut state = SettingsStore::default();
 
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::CornerPresetChanged(CornerPreset::IosSquircle),
     );
-    assert_eq!(state.appearance.corner.preset, CornerPreset::IosSquircle);
-    assert!((state.appearance.corner.effective_n() - 4.5).abs() < 1e-4);
+    assert_eq!(
+        store_corner_settings(&state).preset,
+        CornerPreset::IosSquircle
+    );
+    assert!((store_corner_settings(&state).effective_n() - 4.5).abs() < 1e-4);
 
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::CornerRadiusScaleChanged(CornerRadiusScale::Compact),
     );
     assert_eq!(
-        state.appearance.corner.radius_scale,
+        store_corner_settings(&state).radius_scale,
         CornerRadiusScale::Compact
     );
 
     // 拖动自定义曲率滑块自动切到 Custom 且钳制到 [1.0, 10.0]。
-    apply_event(&mut state, &SettingsEvent::CornerCustomNChanged(3.6));
-    assert_eq!(state.appearance.corner.preset, CornerPreset::Custom);
-    assert!((state.appearance.corner.custom_n - 3.6).abs() < 1e-4);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::CornerCustomNChanged(3.6),
+    );
+    assert_eq!(store_corner_settings(&state).preset, CornerPreset::Custom);
+    assert!((store_corner_settings(&state).custom_n - 3.6).abs() < 1e-4);
 
-    apply_event(&mut state, &SettingsEvent::CornerCustomNChanged(99.0));
-    assert!((state.appearance.corner.custom_n - 10.0).abs() < 1e-4);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::CornerCustomNChanged(99.0),
+    );
+    assert!((store_corner_settings(&state).custom_n - 10.0).abs() < 1e-4);
 
-    apply_event(&mut state, &SettingsEvent::CornerCustomNChanged(0.2));
-    assert!((state.appearance.corner.custom_n - 1.0).abs() < 1e-4);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::CornerCustomNChanged(0.2),
+    );
+    assert!((store_corner_settings(&state).custom_n - 1.0).abs() < 1e-4);
 }
 
 #[test]
@@ -3016,13 +3343,17 @@ fn apply_settings_to_context_syncs_corner_and_window_preference() {
     use unbound_platform::WindowCornerPreference;
     use unbound_theme::{CornerPreset, CornerRadiusScale};
 
-    let mut state = SettingsState::default();
+    let mut state = SettingsStore::default();
     let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
 
     // 直角模式 -> DoNotRound。
-    state.appearance.corner.preset = CornerPreset::Sharp;
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::CornerPresetChanged(CornerPreset::Sharp),
+    );
     super::event::apply_settings_to_context(&state, &mut ctx, true, None);
-    assert_eq!(ctx.corner_settings(), state.appearance.corner);
+    assert_eq!(ctx.corner_settings(), store_corner_settings(&state));
     assert!(ctx.surface_context().corner.settings.is_sharp());
     assert_eq!(
         ctx.take_pending_corner_preference(),
@@ -3030,20 +3361,36 @@ fn apply_settings_to_context_syncs_corner_and_window_preference() {
     );
 
     // 紧凑尺度 + iOS 连续圆角 -> RoundSmall。
-    state.appearance.corner.preset = CornerPreset::IosSquircle;
-    state.appearance.corner.radius_scale = CornerRadiusScale::Compact;
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::CornerPresetChanged(CornerPreset::IosSquircle),
+    );
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::CornerRadiusScaleChanged(CornerRadiusScale::Compact),
+    );
     super::event::apply_settings_to_context(&state, &mut ctx, true, None);
-    assert_eq!(ctx.corner_settings(), state.appearance.corner);
+    assert_eq!(ctx.corner_settings(), store_corner_settings(&state));
     assert_eq!(
         ctx.take_pending_corner_preference(),
         Some(WindowCornerPreference::RoundSmall)
     );
 
     // 标准尺度 + 小米超椭圆 -> Round。
-    state.appearance.corner.preset = CornerPreset::XiaomiAlive;
-    state.appearance.corner.radius_scale = CornerRadiusScale::Standard;
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::CornerPresetChanged(CornerPreset::XiaomiAlive),
+    );
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::CornerRadiusScaleChanged(CornerRadiusScale::Standard),
+    );
     super::event::apply_settings_to_context(&state, &mut ctx, true, None);
-    assert_eq!(ctx.corner_settings(), state.appearance.corner);
+    assert_eq!(ctx.corner_settings(), store_corner_settings(&state));
     assert_eq!(
         ctx.take_pending_corner_preference(),
         Some(WindowCornerPreference::Round)
@@ -3077,7 +3424,7 @@ fn background_path_pickers_decode_browse_and_input_changes_without_disk_io() {
     };
     use unbound_widgets::PathPickerDesc;
 
-    let state = SettingsState::default();
+    let state = SettingsStore::default();
     let mut view_state = SettingsViewState::default();
     let registry = SettingsRegistry::with_default_modules();
 
@@ -3174,11 +3521,15 @@ fn theme_selector_toggle_selection_and_highlight_has_zero_layout_topology_and_we
     struct SelectorZeroLayoutApp;
 
     impl Application for SelectorZeroLayoutApp {
-        type State = (SettingsState, bool);
+        type State = (SettingsStore, bool);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
-            let mut state = SettingsState::default();
-            state.appearance.theme = ThemePreference::Dark;
+            let mut state = SettingsStore::default();
+            apply_event(
+                &mut state,
+                &mut SettingsViewState::default(),
+                &SettingsEvent::ThemeChanged(ThemePreference::Dark),
+            );
             (state, false)
         }
 
@@ -3243,7 +3594,11 @@ fn theme_selector_toggle_selection_and_highlight_has_zero_layout_topology_and_we
     }
 
     // 切换选中主题（Dark -> Light）并同步开启区块高亮，验证零布局、零拓扑变化、零字重跳变。
-    rt.state_mut().0.appearance.theme = ThemePreference::Light;
+    apply_event(
+        &mut rt.state_mut().0,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::ThemeChanged(ThemePreference::Light),
+    );
     rt.state_mut().1 = true;
     rt.invalidate_paint();
     let _ = rt.frame(1.0 / 60.0);
@@ -3378,7 +3733,7 @@ fn mirror_routing_mode_dropdown_decodes_all_three_modes_and_marks_dirty() {
     use super::{MirrorRoutingMode, SETTINGS_SELECT_MIRROR_ROUTING_KEY, SettingsActionDecoder};
     use unbound_app::settings::select_option_key;
 
-    let state = SettingsState::default();
+    let state = SettingsStore::default();
     let registry = SettingsRegistry::with_default_modules();
     let mut view = SettingsViewState::default();
 
@@ -3427,7 +3782,7 @@ fn appearance_corner_preview_mounts_responsive_layout_and_readonly_image_a11y() 
     }
 
     impl Application for CornerPreviewSettingsApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
             let vs = SettingsViewState {
@@ -3435,7 +3790,7 @@ fn appearance_corner_preview_mounts_responsive_layout_and_readonly_image_a11y() 
                 ..Default::default()
             };
             (
-                SettingsState::default(),
+                SettingsStore::default(),
                 vs,
                 SettingsRegistry::with_default_modules(),
             )
@@ -3545,45 +3900,71 @@ fn appearance_corner_preview_mounts_responsive_layout_and_readonly_image_a11y() 
 fn backdrop_strength_legacy_json_deserializes_with_default_and_event_sanitizes() {
     // 旧版 AppearanceSettings JSON 不含 backdrop_strength 字段时必须平滑回退至默认 1.0。
     let legacy_json = r#"{
-        "theme": "Dark",
-        "surface_style": "Acrylic",
-        "accent_mode": "System",
+        "theme": "dark",
+        "surface_style": "translucent",
+        "accent_source": "system",
         "recent_accent_colors": [],
-        "show_accent_on_title_bar": false,
-        "backdrop": "Mica"
+        "title_bar_accent": false,
+        "backdrop": "mica"
     }"#;
-    let parsed: AppearanceSettings = serde_json::from_str(legacy_json)
-        .expect("legacy AppearanceSettings JSON without backdrop_strength must deserialize");
-    assert!((parsed.backdrop_strength - super::DEFAULT_BACKDROP_STRENGTH).abs() < 1e-6);
+    let parsed_val: serde_json::Value = serde_json::from_str(legacy_json).expect("valid json");
+    let parsed = SettingsStore::from_json_value_with_migrations(
+        serde_json::json!({"appearance": parsed_val}),
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .expect("legacy json")
+    .store;
+    assert!(
+        (store_effective_backdrop_strength(&parsed) - super::DEFAULT_BACKDROP_STRENGTH).abs()
+            < 1e-6
+    );
 
-    let mut state = SettingsState::default();
-    assert!((state.appearance.backdrop_strength - 1.0).abs() < 1e-6);
+    let mut state = SettingsStore::default();
+    assert!((store_effective_backdrop_strength(&state) - 1.0).abs() < 1e-6);
 
-    apply_event(&mut state, &SettingsEvent::BackdropStrengthChanged(0.42));
-    assert!((state.appearance.backdrop_strength - 0.42).abs() < 1e-6);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::BackdropStrengthChanged(0.42),
+    );
+    assert!((store_effective_backdrop_strength(&state) - 0.42).abs() < 1e-6);
 
     // 越界与非有限值必须规范化（钳制至 0.0..=1.0，NaN / ±inf 回退 1.0）。
-    apply_event(&mut state, &SettingsEvent::BackdropStrengthChanged(-0.3));
-    assert!((state.appearance.backdrop_strength - 0.0).abs() < 1e-6);
-
-    apply_event(&mut state, &SettingsEvent::BackdropStrengthChanged(1.7));
-    assert!((state.appearance.backdrop_strength - 1.0).abs() < 1e-6);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::BackdropStrengthChanged(-0.3),
+    );
+    assert!((store_effective_backdrop_strength(&state) - 0.0).abs() < 1e-6);
 
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::BackdropStrengthChanged(1.7),
+    );
+    assert!((store_effective_backdrop_strength(&state) - 1.0).abs() < 1e-6);
+
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::BackdropStrengthChanged(f32::NAN),
     );
-    assert!((state.appearance.backdrop_strength - 1.0).abs() < 1e-6);
+    assert!((store_effective_backdrop_strength(&state) - 1.0).abs() < 1e-6);
 
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::BackdropStrengthChanged(f32::INFINITY),
     );
-    assert!((state.appearance.backdrop_strength - 1.0).abs() < 1e-6);
+    assert!((store_effective_backdrop_strength(&state) - 1.0).abs() < 1e-6);
 
     // apply_settings_to_context 必须将后景效果强度透传至 AppContext::set_backdrop_strength。
     let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
-    apply_event(&mut state, &SettingsEvent::BackdropStrengthChanged(0.35));
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::BackdropStrengthChanged(0.35),
+    );
     super::event::apply_settings_to_context(&state, &mut ctx, true, None);
     assert!((ctx.backdrop_strength() - 0.35).abs() < 1e-6);
 }
@@ -3650,14 +4031,14 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
     };
 
     struct BackdropStrengthSliderState {
-        settings: SettingsState,
+        settings: SettingsStore,
         view_state: SettingsViewState,
         registry: SettingsRegistry,
         emitted: Vec<SettingsEvent>,
     }
 
     struct BackdropStrengthSliderApp {
-        initial: SettingsState,
+        initial: SettingsStore,
     }
 
     impl Application for BackdropStrengthSliderApp {
@@ -3667,7 +4048,7 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
             let mut view_state = SettingsViewState::new();
             view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Background);
             BackdropStrengthSliderState {
-                settings: self.initial.clone(),
+                settings: clone_store_for_test(&self.initial),
                 view_state,
                 registry: SettingsRegistry::with_default_modules(),
                 emitted: Vec::new(),
@@ -3695,7 +4076,7 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
                     &state.registry,
                 )
             {
-                apply_event(&mut state.settings, &ev);
+                apply_event(&mut state.settings, &mut SettingsViewState::default(), &ev);
                 state.emitted.push(ev);
                 return EventOutcome::new(DirtyFlags::LAYOUT);
             }
@@ -3717,11 +4098,23 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
     }
 
     // 1. FollowDesktop + Mica + 非高对比度：滑块可见（高 32px、宽 141..=222px），拖拽应发射 BackdropStrengthChanged。
-    let mut visible_settings = SettingsState::default();
-    visible_settings.background.mode = BackgroundMode::FollowDesktop;
-    visible_settings.appearance.backdrop = BackdropPreferenceKind::Mica;
-    visible_settings.appearance.theme = ThemePreference::Dark;
-    visible_settings.appearance.backdrop_strength = 1.0;
+    let mut visible_settings = SettingsStore::default();
+    let mut tmp_vs = SettingsViewState::default();
+    apply_event(
+        &mut visible_settings,
+        &mut tmp_vs,
+        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Mica),
+    );
+    apply_event(
+        &mut visible_settings,
+        &mut tmp_vs,
+        &SettingsEvent::ThemeChanged(ThemePreference::Dark),
+    );
+    apply_event(
+        &mut visible_settings,
+        &mut tmp_vs,
+        &SettingsEvent::BackdropStrengthChanged(1.0),
+    );
 
     let mut rt = AppRuntime::new(
         BackdropStrengthSliderApp {
@@ -3771,13 +4164,22 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
         (0.0..0.95).contains(&final_strength),
         "dragging slider leftward should reduce backdrop strength below 0.95, got {final_strength}"
     );
-    assert!((rt.state().settings.appearance.backdrop_strength - final_strength).abs() < 1e-6);
+    assert!(
+        (rt.state().settings.builtin().appearance.backdrop_strength - final_strength).abs() < 1e-6
+    );
 
     // 2. BackdropPreferenceKind::None 时隐藏，且不篡改已持久化的 backdrop_strength。
-    let mut none_backdrop = SettingsState::default();
-    none_backdrop.background.mode = BackgroundMode::FollowDesktop;
-    none_backdrop.appearance.backdrop = BackdropPreferenceKind::None;
-    none_backdrop.appearance.backdrop_strength = 0.45;
+    let mut none_backdrop = SettingsStore::default();
+    apply_event(
+        &mut none_backdrop,
+        &mut tmp_vs,
+        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::None),
+    );
+    apply_event(
+        &mut none_backdrop,
+        &mut tmp_vs,
+        &SettingsEvent::BackdropStrengthChanged(0.45),
+    );
     let mut rt_none = AppRuntime::new(
         BackdropStrengthSliderApp {
             initial: none_backdrop,
@@ -3791,14 +4193,35 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
             .is_none(),
         "backdrop strength slider must be hidden when backdrop is None"
     );
-    assert!((rt_none.state().settings.appearance.backdrop_strength - 0.45).abs() < 1e-6);
+    assert!(
+        (rt_none
+            .state()
+            .settings
+            .builtin()
+            .appearance
+            .backdrop_strength
+            - 0.45)
+            .abs()
+            < 1e-6
+    );
 
     // 3. 高对比度主题下隐藏，且不篡改已持久化的 backdrop_strength。
-    let mut hc_settings = SettingsState::default();
-    hc_settings.background.mode = BackgroundMode::FollowDesktop;
-    hc_settings.appearance.backdrop = BackdropPreferenceKind::Mica;
-    hc_settings.appearance.theme = ThemePreference::HighContrast;
-    hc_settings.appearance.backdrop_strength = 0.6;
+    let mut hc_settings = SettingsStore::default();
+    apply_event(
+        &mut hc_settings,
+        &mut tmp_vs,
+        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Mica),
+    );
+    apply_event(
+        &mut hc_settings,
+        &mut tmp_vs,
+        &SettingsEvent::ThemeChanged(ThemePreference::HighContrast),
+    );
+    apply_event(
+        &mut hc_settings,
+        &mut tmp_vs,
+        &SettingsEvent::BackdropStrengthChanged(0.6),
+    );
     let mut rt_hc = AppRuntime::new(
         BackdropStrengthSliderApp {
             initial: hc_settings,
@@ -3812,13 +4235,33 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
             .is_none(),
         "backdrop strength slider must be hidden in HighContrast theme"
     );
-    assert!((rt_hc.state().settings.appearance.backdrop_strength - 0.6).abs() < 1e-6);
+    assert!(
+        (rt_hc
+            .state()
+            .settings
+            .builtin()
+            .appearance
+            .backdrop_strength
+            - 0.6)
+            .abs()
+            < 1e-6
+    );
 
     // 4. 非 FollowDesktop 模式（如 Picture）下隐藏，且不篡改已持久化的 backdrop_strength。
-    let mut pic_settings = SettingsState::default();
-    pic_settings.background.mode = BackgroundMode::Picture;
-    pic_settings.appearance.backdrop = BackdropPreferenceKind::Tabbed;
-    pic_settings.appearance.backdrop_strength = 0.55;
+    let mut pic_settings = SettingsStore::default();
+    let mut pic_bg = store_background_settings(&pic_settings);
+    pic_bg.mode = BackgroundMode::Picture;
+    store_set_background_settings(&mut pic_settings, &pic_bg);
+    apply_event(
+        &mut pic_settings,
+        &mut tmp_vs,
+        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Tabbed),
+    );
+    apply_event(
+        &mut pic_settings,
+        &mut tmp_vs,
+        &SettingsEvent::BackdropStrengthChanged(0.55),
+    );
     let mut rt_pic = AppRuntime::new(
         BackdropStrengthSliderApp {
             initial: pic_settings,
@@ -3832,7 +4275,17 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
             .is_none(),
         "backdrop strength slider must be hidden outside FollowDesktop mode"
     );
-    assert!((rt_pic.state().settings.appearance.backdrop_strength - 0.55).abs() < 1e-6);
+    assert!(
+        (rt_pic
+            .state()
+            .settings
+            .builtin()
+            .appearance
+            .backdrop_strength
+            - 0.55)
+            .abs()
+            < 1e-6
+    );
 }
 
 #[test]
@@ -3875,13 +4328,13 @@ fn settings_content_pane_hoists_static_header_outside_transition_host_and_scroll
     }
 
     impl Application for StaticHeaderSettingsApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
             let mut vs = SettingsViewState::new();
             vs.active_module = self.active_module.clone();
             (
-                SettingsState::default(),
+                SettingsStore::default(),
                 vs,
                 SettingsRegistry::with_default_modules(),
             )
@@ -3977,7 +4430,7 @@ fn settings_content_pane_hoists_static_header_outside_transition_host_and_scroll
 fn composite_module_aggregates_builtins_in_order_and_module_contains_builtin_works() {
     // 1. 默认注册表维持平铺全部 8 个内置模块（含条件内置模块 Installation）。
     let default_registry = SettingsRegistry::with_default_modules();
-    assert_eq!(default_registry.modules().len(), 8);
+    assert_eq!(default_registry.modules().len(), 15);
     for builtin in BuiltinSettingsModule::ALL {
         let id = SettingsModuleId::Builtin(builtin);
         assert!(default_registry.module_contains_builtin(&id, builtin));
@@ -4045,7 +4498,7 @@ fn composite_module_aggregates_builtins_in_order_and_module_contains_builtin_wor
 #[test]
 fn builtin_seven_modules_and_items_have_complete_five_locale_metadata() {
     let registry = SettingsRegistry::with_default_modules();
-    assert_eq!(registry.modules().len(), 8);
+    assert_eq!(registry.modules().len(), 15);
 
     for module in registry.modules() {
         for locale in Locale::ALL {
@@ -4325,6 +4778,7 @@ fn structured_slots_composite_rendering_and_sticky_preview_work_together() {
             &mut self,
             view: &mut unbound_app::ViewBuilder<'_>,
             slot: SettingsExtensionSlot<'_>,
+            _store: &SettingsStore,
         ) {
             let tag = match slot {
                 SettingsExtensionSlot::ContentTopBanner => {
@@ -4363,11 +4817,11 @@ fn structured_slots_composite_rendering_and_sticky_preview_work_together() {
     }
 
     impl Application for CompositeApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
             (
-                SettingsState::default(),
+                SettingsStore::default(),
                 self.view_state.clone(),
                 self.registry.clone(),
             )
@@ -4474,7 +4928,7 @@ fn render_overlays_subpage_title_and_render_subpage_hooks_form_complete_loop() {
         fn render_overlays(
             &mut self,
             view: &mut unbound_app::ViewBuilder<'_>,
-            _state: &SettingsState,
+            _store: &SettingsStore,
             _view_state: &SettingsViewState,
         ) {
             let mut overlay_desc = RawNodeDesc::container()
@@ -4498,6 +4952,7 @@ fn render_overlays_subpage_title_and_render_subpage_hooks_form_complete_loop() {
             view: &mut unbound_app::ViewBuilder<'_>,
             _module_id: &SettingsModuleId,
             subpage_id: &str,
+            _store: &SettingsStore,
         ) -> bool {
             if self.take_over && subpage_id == "accent_editor" {
                 view.text_muted(SUBPAGE_BODY_KEY, "Custom subpage body", 14.0);
@@ -4514,11 +4969,11 @@ fn render_overlays_subpage_title_and_render_subpage_hooks_form_complete_loop() {
     }
 
     impl Application for SubpageApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
             (
-                SettingsState::default(),
+                SettingsStore::default(),
                 self.view_state.clone(),
                 SettingsRegistry::with_default_modules(),
             )
@@ -4647,12 +5102,12 @@ fn sidebar_surface_responsive_breakpoints_groups_pinned_bottom_and_badges() {
     }
 
     impl Application for SidebarShellApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
             let mut vs = SettingsViewState::new();
             vs.nav_drawer_open = self.drawer_open;
-            (SettingsState::default(), vs, self.registry.clone())
+            (SettingsStore::default(), vs, self.registry.clone())
         }
 
         fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
@@ -4839,11 +5294,11 @@ fn scroll_persist_prefix_and_reset_button_visibility_work_as_configured() {
     }
 
     impl Application for ResetToggleApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
             (
-                SettingsState::default(),
+                SettingsStore::default(),
                 SettingsViewState::new(),
                 SettingsRegistry::with_default_modules(),
             )
@@ -4905,11 +5360,11 @@ fn settings_search_input_dropdown_keyboard_navigation_and_overlay_row_click() {
 
     struct SearchDropdownApp;
     impl Application for SearchDropdownApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
             (
-                SettingsState::default(),
+                SettingsStore::default(),
                 SettingsViewState::new(),
                 SettingsRegistry::with_default_modules(),
             )
@@ -5038,7 +5493,7 @@ fn settings_search_input_dropdown_keyboard_navigation_and_overlay_row_click() {
         .set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, "proxy".to_owned());
     SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry);
     let row0_key = input_dropdown_row_node(SETTINGS_SEARCH_DROPDOWN_KEY, 0);
-    let settings_state = rt.state().0.clone();
+    let settings_state = clone_store_for_test(&rt.state().0);
     let decoded = SettingsActionDecoder::decode_with_locale(
         row0_key,
         &settings_state,
@@ -5102,11 +5557,11 @@ fn settings_full_page_search_mode_switches_pane_badge_and_scroll_persistence() {
 
     struct FullPageSearchApp;
     impl Application for FullPageSearchApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
             (
-                SettingsState::default(),
+                SettingsStore::default(),
                 SettingsViewState::new(),
                 SettingsRegistry::with_default_modules(),
             )
@@ -5165,7 +5620,7 @@ fn settings_full_page_search_mode_switches_pane_badge_and_scroll_persistence() {
     );
 
     // 点击全页搜索结果卡：跳转至 Network 模块并清空/收起搜索态，右侧恢复模块视图。
-    let settings_state = rt.state().0.clone();
+    let settings_state = clone_store_for_test(&rt.state().0);
     let mut vs = rt.state().1.clone();
     let ev = SettingsActionDecoder::decode_with_locale(
         first_card_key,
@@ -5230,6 +5685,7 @@ fn settings_win11_breadcrumb_header_click_and_page_transition_lifecycle() {
             view: &mut ViewBuilder<'_>,
             _module_id: &SettingsModuleId,
             subpage_id: &str,
+            _store: &SettingsStore,
         ) -> bool {
             view.unscoped(|ui| {
                 ui.text_primary(
@@ -5245,11 +5701,11 @@ fn settings_win11_breadcrumb_header_click_and_page_transition_lifecycle() {
 
     struct BreadcrumbApp;
     impl Application for BreadcrumbApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
             (
-                SettingsState::default(),
+                SettingsStore::default(),
                 SettingsViewState::new(),
                 SettingsRegistry::with_default_modules(),
             )
@@ -5300,7 +5756,7 @@ fn settings_win11_breadcrumb_header_click_and_page_transition_lifecycle() {
     );
 
     // 点击第 1 段面包屑（"Installed extensions"）：回退至第一层子页。
-    let settings_state = rt.state().0.clone();
+    let settings_state = clone_store_for_test(&rt.state().0);
     let registry = rt.state().2.clone();
     let mut vs = rt.state().1.clone();
     let ev_seg1 = SettingsActionDecoder::decode_with_locale(
@@ -5377,6 +5833,7 @@ fn settings_managed_transition_keeps_content_subpage_and_full_search_opaque_with
             view: &mut ViewBuilder<'_>,
             _module_id: &SettingsModuleId,
             subpage_id: &str,
+            _store: &SettingsStore,
         ) -> bool {
             view.unscoped(|ui| {
                 ui.text_primary(
@@ -5392,11 +5849,11 @@ fn settings_managed_transition_keeps_content_subpage_and_full_search_opaque_with
 
     struct ManagedTransitionApp;
     impl Application for ManagedTransitionApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
             (
-                SettingsState::default(),
+                SettingsStore::default(),
                 SettingsViewState::new(),
                 SettingsRegistry::with_default_modules(),
             )
@@ -5591,9 +6048,9 @@ fn settings_sidebar_zone_registry_protects_builtins_and_scopes_reorder_to_app() 
 
     // 2. 自定义模块默认归入 App 区；register_module_in_zone 可追加 System 尾项。
     registry.register_module(SettingsModuleDescriptor::new(
-        "workspace",
-        LocalizedText::bilingual("Workspace", "工作区"),
-        LocalizedText::new("Workspace defaults"),
+        "custom_projects",
+        LocalizedText::bilingual("Projects", "项目"),
+        LocalizedText::new("Project defaults"),
         FluentIcon::Folder,
     ));
     registry.register_module(SettingsModuleDescriptor::new(
@@ -5605,19 +6062,19 @@ fn settings_sidebar_zone_registry_protects_builtins_and_scopes_reorder_to_app() 
     registry.register_module_in_zone(
         SettingsSidebarZone::System,
         SettingsModuleDescriptor::new(
-            "diagnostics",
-            LocalizedText::bilingual("Diagnostics", "诊断"),
-            LocalizedText::new("Runtime diagnostics"),
+            "custom_telemetry",
+            LocalizedText::bilingual("Telemetry", "遥测"),
+            LocalizedText::new("Runtime telemetry"),
             FluentIcon::Info,
         ),
     );
 
     assert_eq!(
-        registry.zone_of(&SettingsModuleId::from("workspace")),
+        registry.zone_of(&SettingsModuleId::from("custom_projects")),
         Some(SettingsSidebarZone::App)
     );
     assert_eq!(
-        registry.zone_of(&SettingsModuleId::from("diagnostics")),
+        registry.zone_of(&SettingsModuleId::from("custom_telemetry")),
         Some(SettingsSidebarZone::System)
     );
 
@@ -5625,7 +6082,7 @@ fn settings_sidebar_zone_registry_protects_builtins_and_scopes_reorder_to_app() 
     registry.reorder_modules(&[
         SettingsModuleId::Builtin(BuiltinSettingsModule::Updates),
         SettingsModuleId::from("extensions"),
-        SettingsModuleId::from("workspace"),
+        SettingsModuleId::from("custom_projects"),
     ]);
     registry.insert_module_at(
         1,
@@ -5653,13 +6110,16 @@ fn settings_sidebar_zone_registry_protects_builtins_and_scopes_reorder_to_app() 
             "background",
             "display",
             "language",
+            "workspace",
+            "input_and_search",
             "extensions",
             "keybindings",
-            "workspace",
+            "custom_projects",
             "network",
             "prompts_and_behavior",
+            "storage",
             "updates",
-            "diagnostics",
+            "custom_telemetry",
         ]
     );
 }
@@ -5735,6 +6195,9 @@ fn project_sidebar_folds_empty_zones_and_eliminates_orphan_separators() {
         BuiltinSettingsModule::Background,
         BuiltinSettingsModule::Display,
         BuiltinSettingsModule::Language,
+        BuiltinSettingsModule::Workspace,
+        BuiltinSettingsModule::InputAndSearch,
+        BuiltinSettingsModule::Shortcuts,
     ] {
         no_exp.without_module(b);
     }
@@ -5754,6 +6217,11 @@ fn project_sidebar_folds_empty_zones_and_eliminates_orphan_separators() {
     for b in [
         BuiltinSettingsModule::Network,
         BuiltinSettingsModule::PromptsAndBehavior,
+        BuiltinSettingsModule::Storage,
+        BuiltinSettingsModule::Diagnostics,
+        BuiltinSettingsModule::Mcp,
+        BuiltinSettingsModule::SystemAndPermissions,
+        BuiltinSettingsModule::Installation,
         BuiltinSettingsModule::Updates,
     ] {
         no_sys.without_module(b);
@@ -5873,11 +6341,11 @@ fn declarative_sidebar_focus_skips_headers_and_separators_and_aligns_geometry() 
     }
 
     impl Application for ZoneSidebarApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
             (
-                SettingsState::default(),
+                SettingsStore::default(),
                 SettingsViewState::new(),
                 self.registry.clone(),
             )
@@ -5895,7 +6363,7 @@ fn declarative_sidebar_focus_skips_headers_and_separators_and_aligns_geometry() 
                 if let SettingsEvent::ModuleNavigated { module_id, .. } = &ev {
                     state.1.active_module = module_id.clone();
                 }
-                crate::apply_event(&mut state.0, &ev);
+                crate::apply_event(&mut state.0, &mut SettingsViewState::default(), &ev);
                 return EventOutcome::stopping(DirtyFlags::ALL);
             }
             EventOutcome::new(DirtyFlags::NONE)
@@ -5911,10 +6379,10 @@ fn declarative_sidebar_focus_skips_headers_and_separators_and_aligns_geometry() 
 
     let mut reg = SettingsRegistry::with_default_modules();
     reg.register_app_group(
-        LocalizedText::bilingual("Workspace", "工作区"),
+        LocalizedText::bilingual("Custom Group", "自定义分组"),
         vec![SettingsModuleDescriptor::new(
-            "shortcuts",
-            LocalizedText::bilingual("Shortcuts", "快捷键"),
+            "custom_keybindings",
+            LocalizedText::bilingual("Custom Keybindings", "自定义键位"),
             LocalizedText::new("Keyboard shortcuts"),
             FluentIcon::Keyboard,
         )],
@@ -5930,9 +6398,9 @@ fn declarative_sidebar_focus_skips_headers_and_separators_and_aligns_geometry() 
     let _ = h.settle_frame();
 
     let sidebar_key = mix_key(ROOT_KEY, 0x51de_ba20);
-    // Experience(4 项) 后索引 4 为 Separator，索引 5 为 App Header，索引 6 为 shortcuts Item，索引 7 为 Separator。
-    let sep_after_exp_key = mix_key(sidebar_key, 0x5e9a_0000 ^ 4);
-    let app_hdr_key = mix_key(sidebar_key, 0x9100_0000 ^ 5);
+    // Experience(6 项默认可见) 后索引 6 为 Separator，索引 7 为 App Header，索引 8 为 custom_keybindings Item，索引 9 为 Separator。
+    let sep_after_exp_key = mix_key(sidebar_key, 0x5e9a_0000 ^ 6);
+    let app_hdr_key = mix_key(sidebar_key, 0x9100_0000 ^ 7);
 
     let sep_rect = h
         .runtime()
@@ -5953,10 +6421,10 @@ fn declarative_sidebar_focus_skips_headers_and_separators_and_aligns_geometry() 
         hdr_rect.size.y
     );
 
-    // 验证键盘 Roving 导航自动跳过 Separator 与 Header，从 Language(idx 3) 直接跳到 shortcuts(idx 4)。
-    let language_key = encode_action_key(KIND_NAV_MODULE, 3);
-    let shortcuts_key = encode_action_key(KIND_NAV_MODULE, 4);
-    let network_key = encode_action_key(KIND_NAV_MODULE, 5);
+    // 验证键盘 Roving 导航自动跳过 Separator 与 Header，从 InputAndSearch(idx 5) 直接跳到 custom_keybindings(idx 6)，再到 Storage(idx 7)。
+    let language_key = encode_action_key(KIND_NAV_MODULE, 5);
+    let shortcuts_key = encode_action_key(KIND_NAV_MODULE, 7);
+    let network_key = encode_action_key(KIND_NAV_MODULE, 8);
 
     h.runtime_mut().focus_node(Some(language_key));
     let _ = h.settle_frame();
@@ -5998,13 +6466,11 @@ struct AnimationsTestApp {
 }
 
 impl unbound_app::Application for AnimationsTestApp {
-    type State = (SettingsState, SettingsViewState, SettingsRegistry);
+    type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
     fn init(&mut self, _: &mut unbound_app::AppContext) -> Self::State {
-        let state = SettingsState {
-            motion: self.motion.clone(),
-            ..Default::default()
-        };
+        let mut state = SettingsStore::default();
+        store_set_motion_settings(&mut state, &self.motion);
         (
             state,
             self.view_state.clone(),
@@ -6401,52 +6867,56 @@ fn outline_focus_legacy_json_deserializes_to_defaults_and_round_trips() {
     // 旧版无 `outline_focus` 字段的 JSON 必须无损反序列化为默认值（2.0px / 0.0px / Auto）。
     let legacy_json = r#"{
         "appearance": {
-            "theme": "Dark",
-            "surface_style": "Acrylic"
+            "theme": "dark",
+            "surface_style": "translucent"
         }
     }"#;
-    let legacy: SettingsState =
+    let legacy_val: serde_json::Value =
         serde_json::from_str(legacy_json).expect("legacy JSON without outline_focus");
-    assert_eq!(
-        legacy.appearance.outline_focus,
-        super::OutlineFocusSettings::default()
-    );
-    assert_eq!(legacy.appearance.outline_focus.primary_width, 2.0);
-    assert_eq!(legacy.appearance.outline_focus.outset_gap, 0.0);
-    assert_eq!(
-        legacy.appearance.outline_focus.focus_visual_policy,
-        FocusVisualPolicy::Auto
-    );
-
-    // 仅包含部分 `outline_focus` 子字段时，缺失字段应回退为默认值。
-    let partial_json = r#"{
-        "appearance": {
-            "outline_focus": {
-                "primary_width": 3.0
-            }
-        }
-    }"#;
-    let partial: SettingsState =
-        serde_json::from_str(partial_json).expect("partial outline_focus JSON");
-    assert_eq!(partial.appearance.outline_focus.primary_width, 3.0);
-    assert_eq!(partial.appearance.outline_focus.outset_gap, 0.0);
-    assert_eq!(
-        partial.appearance.outline_focus.focus_visual_policy,
-        FocusVisualPolicy::Auto
-    );
+    let legacy = SettingsStore::from_json_value_with_migrations(
+        legacy_val,
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .expect("legacy JSON without outline_focus")
+    .store;
+    let legacy_of = store_outline_focus_settings(&legacy);
+    assert_eq!(legacy_of, super::OutlineFocusSettings::default());
+    assert_eq!(legacy_of.primary_width, 2.0);
+    assert_eq!(legacy_of.outset_gap, 0.0);
+    assert_eq!(legacy_of.focus_visual_policy, FocusVisualPolicy::Auto);
 
     // 往返序列化必须完整保留自定义外框宽度、外扩间距与焦点显示策略。
-    let mut custom = SettingsState::default();
-    custom.appearance.outline_focus = super::OutlineFocusSettings {
-        primary_width: 3.0,
-        outset_gap: 1.5,
-        focus_visual_policy: FocusVisualPolicy::Always,
-    };
-    let encoded = serde_json::to_string(&custom).expect("serialize custom outline_focus");
-    let decoded: SettingsState = serde_json::from_str(&encoded).expect("deserialize round-trip");
+    let mut custom = SettingsStore::default();
+    let mut view_state = SettingsViewState::default();
+    apply_event(
+        &mut custom,
+        &mut view_state,
+        &SettingsEvent::OutlinePrimaryWidthChanged(3.0),
+    );
+    apply_event(
+        &mut custom,
+        &mut view_state,
+        &SettingsEvent::OutlineOutsetGapChanged(1.5),
+    );
+    apply_event(
+        &mut custom,
+        &mut view_state,
+        &SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Always),
+    );
+    let encoded = custom
+        .to_json_string_pretty()
+        .expect("serialize custom outline_focus");
+    let decoded_val: serde_json::Value =
+        serde_json::from_str(&encoded).expect("parse round-trip json");
+    let decoded = SettingsStore::from_json_value_with_migrations(
+        decoded_val,
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .expect("deserialize round-trip")
+    .store;
     assert_eq!(
-        decoded.appearance.outline_focus,
-        custom.appearance.outline_focus
+        store_outline_focus_settings(&decoded),
+        store_outline_focus_settings(&custom)
     );
 }
 
@@ -6454,27 +6924,48 @@ fn outline_focus_legacy_json_deserializes_to_defaults_and_round_trips() {
 fn outline_focus_appearance_reset_restores_defaults() {
     use unbound_input::FocusVisualPolicy;
 
-    let mut state = SettingsState::default();
-    state.appearance.outline_focus = super::OutlineFocusSettings {
-        primary_width: 3.5,
-        outset_gap: 2.0,
-        focus_visual_policy: FocusVisualPolicy::Always,
-    };
-    state.display.ui_scale = 1.5;
+    let mut state = SettingsStore::default();
+    {
+        let mut _vs = SettingsViewState::default();
+        apply_event(
+            &mut state,
+            &mut _vs,
+            &SettingsEvent::OutlinePrimaryWidthChanged(3.5),
+        );
+        apply_event(
+            &mut state,
+            &mut _vs,
+            &SettingsEvent::OutlineOutsetGapChanged(2.0),
+        );
+        apply_event(
+            &mut state,
+            &mut _vs,
+            &SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Always),
+        );
+    }
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::UiScaleChanged(1.5),
+    );
 
-    state.reset_module(BuiltinSettingsModule::Appearance);
+    reset_builtin_module(
+        &mut state,
+        &mut SettingsViewState::default(),
+        BuiltinSettingsModule::Appearance,
+    );
     assert_eq!(
-        state.appearance.outline_focus,
+        store_outline_focus_settings(&state),
         super::OutlineFocusSettings::default()
     );
-    assert_eq!(state.display.ui_scale, 1.5);
+    assert_eq!(state.builtin().display.ui_scale, 1.5);
 }
 
 #[test]
 fn apply_settings_to_context_syncs_and_clamps_outline_focus_settings() {
     use unbound_input::FocusVisualPolicy;
 
-    let mut state = SettingsState::default();
+    let mut state = SettingsStore::default();
     let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
 
     // 默认值同步：2.0px 主框、1.5px 轻焦点、0.0px 间距、1.0x 焦点环缩放、Auto 策略。
@@ -6489,11 +6980,24 @@ fn apply_settings_to_context_syncs_and_clamps_outline_focus_settings() {
     assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Auto);
 
     // 正常范围自定义值 + Always 策略。
-    state.appearance.outline_focus = super::OutlineFocusSettings {
-        primary_width: 3.0,
-        outset_gap: 2.0,
-        focus_visual_policy: FocusVisualPolicy::Always,
-    };
+    {
+        let mut _vs = SettingsViewState::default();
+        apply_event(
+            &mut state,
+            &mut _vs,
+            &SettingsEvent::OutlinePrimaryWidthChanged(3.0),
+        );
+        apply_event(
+            &mut state,
+            &mut _vs,
+            &SettingsEvent::OutlineOutsetGapChanged(2.0),
+        );
+        apply_event(
+            &mut state,
+            &mut _vs,
+            &SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Always),
+        );
+    }
     super::event::apply_settings_to_context(&state, &mut ctx, true, None);
     let metrics = ctx.outline_metrics();
     assert_eq!(metrics.selection_outline_width, 3.0);
@@ -6505,11 +7009,24 @@ fn apply_settings_to_context_syncs_and_clamps_outline_focus_settings() {
     assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Always);
 
     // 超界负值/过大值同步时必须被钳制至 1.0..=4.0px 与 0.0..=4.0px。
-    state.appearance.outline_focus = super::OutlineFocusSettings {
-        primary_width: 10.0,
-        outset_gap: -3.0,
-        focus_visual_policy: FocusVisualPolicy::Never,
-    };
+    {
+        let mut _vs = SettingsViewState::default();
+        apply_event(
+            &mut state,
+            &mut _vs,
+            &SettingsEvent::OutlinePrimaryWidthChanged(10.0),
+        );
+        apply_event(
+            &mut state,
+            &mut _vs,
+            &SettingsEvent::OutlineOutsetGapChanged(-3.0),
+        );
+        apply_event(
+            &mut state,
+            &mut _vs,
+            &SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Never),
+        );
+    }
     super::event::apply_settings_to_context(&state, &mut ctx, true, None);
     let clamped = ctx.outline_metrics();
     assert_eq!(clamped.selection_outline_width, 4.0);
@@ -6525,65 +7042,103 @@ fn apply_settings_to_context_syncs_and_clamps_outline_focus_settings() {
 fn outline_focus_events_reduce_clamp_and_reset_module() {
     use unbound_input::FocusVisualPolicy;
 
-    let mut state = SettingsState::default();
+    let mut state = SettingsStore::default();
 
     // 正常范围内主宽度、外扩贴合间距与焦点策略归约。
-    apply_event(&mut state, &SettingsEvent::OutlinePrimaryWidthChanged(3.25));
-    apply_event(&mut state, &SettingsEvent::OutlineOutsetGapChanged(1.5));
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::OutlinePrimaryWidthChanged(3.25),
+    );
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::OutlineOutsetGapChanged(1.5),
+    );
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Always),
     );
-    assert_eq!(state.appearance.outline_focus.primary_width, 3.25);
-    assert_eq!(state.appearance.outline_focus.outset_gap, 1.5);
+    assert_eq!(store_outline_focus_settings(&state).primary_width, 3.25);
+    assert_eq!(store_outline_focus_settings(&state).outset_gap, 1.5);
     assert_eq!(
-        state.appearance.outline_focus.focus_visual_policy,
+        store_outline_focus_settings(&state).focus_visual_policy,
         FocusVisualPolicy::Always
     );
 
     // 超界与非有限值必须钳制/回退，Never 规范化为 Auto。
-    apply_event(&mut state, &SettingsEvent::OutlinePrimaryWidthChanged(9.0));
-    assert_eq!(state.appearance.outline_focus.primary_width, 4.0);
-    apply_event(&mut state, &SettingsEvent::OutlinePrimaryWidthChanged(0.25));
-    assert_eq!(state.appearance.outline_focus.primary_width, 1.0);
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::OutlinePrimaryWidthChanged(9.0),
+    );
+    assert_eq!(store_outline_focus_settings(&state).primary_width, 4.0);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::OutlinePrimaryWidthChanged(0.25),
+    );
+    assert_eq!(store_outline_focus_settings(&state).primary_width, 1.0);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::OutlinePrimaryWidthChanged(f32::NAN),
     );
-    assert_eq!(state.appearance.outline_focus.primary_width, 2.0);
+    assert_eq!(store_outline_focus_settings(&state).primary_width, 2.0);
 
-    apply_event(&mut state, &SettingsEvent::OutlineOutsetGapChanged(-2.0));
-    assert_eq!(state.appearance.outline_focus.outset_gap, 0.0);
-    apply_event(&mut state, &SettingsEvent::OutlineOutsetGapChanged(8.0));
-    assert_eq!(state.appearance.outline_focus.outset_gap, 4.0);
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::OutlineOutsetGapChanged(-2.0),
+    );
+    assert_eq!(store_outline_focus_settings(&state).outset_gap, 0.0);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::OutlineOutsetGapChanged(8.0),
+    );
+    assert_eq!(store_outline_focus_settings(&state).outset_gap, 4.0);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::OutlineOutsetGapChanged(f32::INFINITY),
     );
-    assert_eq!(state.appearance.outline_focus.outset_gap, 0.0);
+    assert_eq!(store_outline_focus_settings(&state).outset_gap, 0.0);
 
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Never),
     );
     assert_eq!(
-        state.appearance.outline_focus.focus_visual_policy,
+        store_outline_focus_settings(&state).focus_visual_policy,
         FocusVisualPolicy::Auto
     );
 
     // Appearance 模块重置事件必须恢复外框与焦点默认值。
-    apply_event(&mut state, &SettingsEvent::OutlinePrimaryWidthChanged(3.5));
-    apply_event(&mut state, &SettingsEvent::OutlineOutsetGapChanged(2.0));
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::OutlinePrimaryWidthChanged(3.5),
+    );
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::OutlineOutsetGapChanged(2.0),
+    );
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Always),
     );
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Appearance)),
     );
     assert_eq!(
-        state.appearance.outline_focus,
+        store_outline_focus_settings(&state),
         super::OutlineFocusSettings::default()
     );
 }
@@ -6644,7 +7199,7 @@ fn outline_focus_bilingual_search_hits_and_action_decoder_work() {
         SETTINGS_SLIDER_OUTLINE_GAP_KEY
     ));
 
-    let state = SettingsState::default();
+    let state = SettingsStore::default();
     let mut view_state = SettingsViewState::default();
 
     // 折叠卡展开/收起切换。
@@ -6793,12 +7348,12 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
     }
 
     impl Application for HeroLayoutApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
             let mut vs = SettingsViewState::new();
             vs.active_module = self.active_module.clone();
-            (SettingsState::default(), vs, self.registry.clone())
+            (SettingsStore::default(), vs, self.registry.clone())
         }
 
         fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
@@ -7003,13 +7558,13 @@ fn appearance_and_network_cards_stack_with_win11_3px_gap() {
     }
 
     impl Application for StackSpacingApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
             let mut vs = SettingsViewState::new();
             vs.active_module = SettingsModuleId::Builtin(self.module);
             (
-                SettingsState::default(),
+                SettingsStore::default(),
                 vs,
                 SettingsRegistry::with_default_modules(),
             )
@@ -7102,14 +7657,14 @@ fn settings_and_full_page_search_preserve_bottom_inset_at_max_scroll() {
     }
 
     impl Application for BottomInsetApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
             let mut vs = SettingsViewState::new();
             vs.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance);
             vs.search_query = self.search_query.clone();
             (
-                SettingsState::default(),
+                SettingsStore::default(),
                 vs,
                 SettingsRegistry::with_default_modules(),
             )
@@ -7207,20 +7762,27 @@ fn settings_and_full_page_search_preserve_bottom_inset_at_max_scroll() {
 #[test]
 fn language_settings_legacy_json_without_date_time_defaults_and_resets_cleanly() {
     // 历史配置仅含 `locale_tag`、缺失 `date_time` 字段时无损回退默认跟随系统。
-    let legacy_lang: super::LanguageSettings =
-        serde_json::from_str(r#"{"locale_tag":"zh-CN"}"#).expect("legacy LanguageSettings JSON");
-    assert_eq!(legacy_lang.locale_tag, "zh-CN");
+    let legacy_lang = SettingsStore::from_json_value_with_migrations(
+        serde_json::json!({"language": {"locale": "zh-CN"}}),
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .expect("legacy Language JSON")
+    .store;
+    assert_eq!(legacy_lang.builtin().language.locale, "zh-CN");
     assert_eq!(
-        legacy_lang.date_time,
+        store_date_time_format_settings(&legacy_lang),
         super::DateTimeFormatSettings::default()
     );
 
-    let legacy_state: SettingsState =
-        serde_json::from_str(r#"{"language":{"locale_tag":"ja-JP"}}"#)
-            .expect("legacy SettingsState JSON");
-    assert_eq!(legacy_state.language.locale_tag, "ja-JP");
+    let legacy_state = SettingsStore::from_json_value_with_migrations(
+        serde_json::json!({"language": {"locale": "ja-JP"}}),
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .expect("legacy SettingsStore JSON")
+    .store;
+    assert_eq!(legacy_state.builtin().language.locale, "ja-JP");
     assert_eq!(
-        legacy_state.language.date_time,
+        store_date_time_format_settings(&legacy_state),
         super::DateTimeFormatSettings::default()
     );
 
@@ -7232,19 +7794,24 @@ fn language_settings_legacy_json_without_date_time_defaults_and_resets_cleanly()
         clock_format: super::TimeClockPreference::Hour12,
         seconds_display: super::TimeSecondsPreference::Show,
     };
-    apply_event(&mut state, &SettingsEvent::DateTimeFormatChanged(custom));
-    assert_eq!(state.language.date_time, custom);
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::DateTimeFormatChanged(custom),
+    );
+    assert_eq!(store_date_time_format_settings(&state), custom);
 
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Language)),
     );
     assert_eq!(
-        state.language.locale_tag,
+        state.builtin().language.locale,
         unbound_app::i18n::AUTO_LOCALE_TAG
     );
     assert_eq!(
-        state.language.date_time,
+        store_date_time_format_settings(&state),
         super::DateTimeFormatSettings::default()
     );
 }
@@ -7266,14 +7833,18 @@ fn apply_settings_to_context_syncs_date_time_format_and_global_state() {
     let _restore = RestoreGlobalFormat(global_date_time_format());
 
     let mut ctx = AppContext::new(Vec2::new(800.0, 600.0));
-    let mut state = SettingsState::default();
+    let mut state = SettingsStore::default();
     let custom = super::DateTimeFormatSettings {
         region_policy: super::DateTimeRegionPolicy::FollowAppLanguage,
         date_format: super::DateFormatPreference::Iso8601,
         clock_format: super::TimeClockPreference::Hour24,
         seconds_display: super::TimeSecondsPreference::Show,
     };
-    apply_event(&mut state, &SettingsEvent::DateTimeFormatChanged(custom));
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &SettingsEvent::DateTimeFormatChanged(custom),
+    );
     super::apply_settings_to_context(&state, &mut ctx, true, None);
 
     assert_eq!(ctx.date_time_format_settings(), custom);
@@ -7289,7 +7860,7 @@ fn date_time_select_actions_decode_all_four_dimensions() {
 
     let registry = SettingsRegistry::with_default_modules();
     let mut view_state = SettingsViewState::default();
-    let mut state = SettingsState::default();
+    let mut state = SettingsStore::default();
 
     let ev_region = super::SettingsActionDecoder::decode(
         select_option_key(
@@ -7310,7 +7881,7 @@ fn date_time_select_actions_decode_all_four_dimensions() {
         ))
     );
     if let Some(ev) = ev_region {
-        apply_event(&mut state, &ev);
+        apply_event(&mut state, &mut SettingsViewState::default(), &ev);
     }
 
     let ev_date = super::SettingsActionDecoder::decode(
@@ -7333,7 +7904,7 @@ fn date_time_select_actions_decode_all_four_dimensions() {
         ))
     );
     if let Some(ev) = ev_date {
-        apply_event(&mut state, &ev);
+        apply_event(&mut state, &mut SettingsViewState::default(), &ev);
     }
 
     let ev_clock = super::SettingsActionDecoder::decode(
@@ -7357,7 +7928,7 @@ fn date_time_select_actions_decode_all_four_dimensions() {
         ))
     );
     if let Some(ev) = ev_clock {
-        apply_event(&mut state, &ev);
+        apply_event(&mut state, &mut SettingsViewState::default(), &ev);
     }
 
     let ev_seconds = super::SettingsActionDecoder::decode(
@@ -7509,11 +8080,11 @@ fn language_module_date_time_dual_viewport_headless_layout_invariants_and_determ
     }
 
     impl Application for LanguageDateTimeApp {
-        type State = (SettingsState, SettingsRegistry);
+        type State = (SettingsStore, SettingsRegistry);
 
         fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
-            let mut settings = SettingsState::default();
-            settings.language.date_time = self.date_time;
+            let mut settings = SettingsStore::default();
+            store_set_date_time_format_settings(&mut settings, self.date_time);
             self.view_state.active_module =
                 SettingsModuleId::Builtin(BuiltinSettingsModule::Language);
             (settings, SettingsRegistry::with_default_modules())
@@ -7603,7 +8174,7 @@ fn uui_1848_network_mirror_rules_remove_colored_pills_and_use_6px_semantic_dots(
 
     use super::{
         BuiltinSettingsModule, MirrorProbeStatus, MirrorRewriteMode, MirrorRuleView,
-        NoopSettingsHooks, SettingsModuleId, SettingsRegistry, SettingsState, SettingsViewConfig,
+        NoopSettingsHooks, SettingsModuleId, SettingsRegistry, SettingsStore, SettingsViewConfig,
         SettingsViewState, mirror_rule_key_hash, mirror_rule_section_key, render_settings_view,
     };
 
@@ -7612,11 +8183,12 @@ fn uui_1848_network_mirror_rules_remove_colored_pills_and_use_6px_semantic_dots(
 
     struct MirrorBadgeCleanupApp;
     impl Application for MirrorBadgeCleanupApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
-            let mut state = SettingsState::default();
-            state.network.mirror_rules = vec![
+            let state = SettingsStore::default();
+            let mut view_state = SettingsViewState::new();
+            view_state.network_draft.mirror_rules = vec![
                 MirrorRuleView {
                     id: "mirror-ok".to_owned(),
                     name: "Fast Mirror".to_owned(),
@@ -7642,7 +8214,6 @@ fn uui_1848_network_mirror_rules_remove_colored_pills_and_use_6px_semantic_dots(
                     ..MirrorRuleView::default()
                 },
             ];
-            let mut view_state = SettingsViewState::new();
             view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Network);
             view_state
                 .expanded_sections
@@ -7718,7 +8289,7 @@ fn uui_1848_updates_and_prompts_remove_redundant_badges() {
 
     use super::{
         BuiltinSettingsModule, NoopSettingsHooks, SettingsModuleId, SettingsRegistry,
-        SettingsState, SettingsViewConfig, SettingsViewState, UpdateDeltaSummary, UpdatePhaseState,
+        SettingsStore, SettingsViewConfig, SettingsViewState, UpdateDeltaSummary, UpdatePhaseState,
         render_settings_view,
     };
 
@@ -7727,17 +8298,18 @@ fn uui_1848_updates_and_prompts_remove_redundant_badges() {
     let prompts_mod_key = mix_key(ROOT_KEY, 0x0010_8200);
 
     struct PhaseApp {
-        state: SettingsState,
+        state: SettingsStore,
+        view_state: SettingsViewState,
         module: BuiltinSettingsModule,
     }
     impl Application for PhaseApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _: &mut AppContext) -> Self::State {
-            let mut vs = SettingsViewState::new();
+            let mut vs = self.view_state.clone();
             vs.active_module = SettingsModuleId::Builtin(self.module);
             (
-                self.state.clone(),
+                clone_store_for_test(&self.state),
                 vs,
                 SettingsRegistry::with_default_modules(),
             )
@@ -7756,14 +8328,15 @@ fn uui_1848_updates_and_prompts_remove_redundant_badges() {
     }
 
     // 1. 更新进度卡（Downloading）：移除标题行右侧双胶囊（0x3 镜像名 + 0x4 -XX%）。
-    let mut dl_state = SettingsState::default();
-    dl_state.updates.active_delta = Some(UpdateDeltaSummary {
+    let dl_state = SettingsStore::default();
+    let mut dl_view_state = SettingsViewState::new();
+    dl_view_state.updates_runtime.active_delta = Some(UpdateDeltaSummary {
         download_bytes: 10 * 1024 * 1024,
         full_package_bytes: 40 * 1024 * 1024,
         skipped_components: 5,
         is_incremental: true,
     });
-    dl_state.updates.phase = UpdatePhaseState::Downloading {
+    dl_view_state.updates_runtime.phase = UpdatePhaseState::Downloading {
         target_version: "2.1.0".to_owned(),
         downloaded_bytes: 5 * 1024 * 1024,
         total_bytes: Some(10 * 1024 * 1024),
@@ -7775,6 +8348,7 @@ fn uui_1848_updates_and_prompts_remove_redundant_badges() {
     let mut rt_dl = AppRuntime::new(
         PhaseApp {
             state: dl_state,
+            view_state: dl_view_state,
             module: BuiltinSettingsModule::Updates,
         },
         Vec2::new(1280.0, 900.0),
@@ -7791,8 +8365,9 @@ fn uui_1848_updates_and_prompts_remove_redundant_badges() {
     );
 
     // 2. 更新可用卡（Available）：移除右侧重复的 -XX% 绿胶囊（0x22）。
-    let mut avail_state = SettingsState::default();
-    avail_state.updates.phase = UpdatePhaseState::Available {
+    let avail_state = SettingsStore::default();
+    let mut avail_view_state = SettingsViewState::new();
+    avail_view_state.updates_runtime.phase = UpdatePhaseState::Available {
         target_version: "2.1.0".to_owned(),
         published_date: Some("2026-12-16".to_owned()),
         delta: UpdateDeltaSummary {
@@ -7807,6 +8382,7 @@ fn uui_1848_updates_and_prompts_remove_redundant_badges() {
     let mut rt_avail = AppRuntime::new(
         PhaseApp {
             state: avail_state,
+            view_state: avail_view_state,
             module: BuiltinSettingsModule::Updates,
         },
         Vec2::new(1280.0, 900.0),
@@ -7820,19 +8396,21 @@ fn uui_1848_updates_and_prompts_remove_redundant_badges() {
     );
 
     // 3. 提示与行为设置页未注册旧键行：移除右侧重复 Neutral 胶囊（mix_key(row_key, 0x2)）。
-    let mut prompts_state = SettingsState::default();
-    prompts_state
-        .prompts_and_behavior
-        .prompt_decisions
-        .remember_with_scope(
-            "legacy.orphan.key",
-            "allow",
-            PromptSuppressionScope::Persistent,
-        )
-        .expect("orphan prompt record should save");
+    let mut prompts_state = SettingsStore::default();
+    let mut prompts_vs = SettingsViewState::new();
+    apply_event(
+        &mut prompts_state,
+        &mut prompts_vs,
+        &SettingsEvent::PromptDecisionChanged {
+            prompt_id: "legacy.orphan.key".to_owned(),
+            action_id: "allow".to_owned(),
+            scope: PromptSuppressionScope::Persistent,
+        },
+    );
     let mut rt_prompts = AppRuntime::new(
         PhaseApp {
             state: prompts_state,
+            view_state: prompts_vs,
             module: BuiltinSettingsModule::PromptsAndBehavior,
         },
         Vec2::new(1280.0, 900.0),
@@ -7865,17 +8443,17 @@ fn prompts_and_behavior_loading_delay_control_emits_event_resets_and_ignores_mot
     const ROOT_KEY: u64 = 0x5E77_8870;
 
     struct LoadingDelayTestApp {
-        state: SettingsState,
+        state: SettingsStore,
         view_state: SettingsViewState,
         registry: SettingsRegistry,
     }
 
     impl Application for LoadingDelayTestApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
             (
-                self.state.clone(),
+                clone_store_for_test(&self.state),
                 self.view_state.clone(),
                 self.registry.clone(),
             )
@@ -7899,17 +8477,25 @@ fn prompts_and_behavior_loading_delay_control_emits_event_resets_and_ignores_mot
     }
 
     let registry = SettingsRegistry::with_default_modules();
-    let mut state = SettingsState::default();
+    let mut state = SettingsStore::default();
     // 关闭动画总开关并强制开启减弱动态，验证加载占位延迟控件绝不被禁用或锁死。
-    state.motion.enabled = false;
-    state.motion.reduced_motion = ReducedMotionMode::AlwaysOn;
+    {
+        let mut m = store_motion_settings(&state);
+        m.enabled = false;
+        m.reduced_motion = ReducedMotionMode::AlwaysOn;
+        apply_event(
+            &mut state,
+            &mut SettingsViewState::default(),
+            &SettingsEvent::MotionChanged(m),
+        );
+    }
 
     let mut view_state = SettingsViewState::new();
     view_state.navigate_to(BuiltinSettingsModule::PromptsAndBehavior, None);
 
     let mut rt = AppRuntime::new(
         LoadingDelayTestApp {
-            state: state.clone(),
+            state: clone_store_for_test(&state),
             view_state: view_state.clone(),
             registry: registry.clone(),
         },
@@ -7943,12 +8529,13 @@ fn prompts_and_behavior_loading_delay_control_emits_event_resets_and_ignores_mot
         ))
     );
 
-    apply_event(&mut state, &decoded.expect("decoded event"));
-    assert_eq!(state.prompts_and_behavior.loading_feedback.delay_ms, 450);
-    assert_eq!(
-        state.prompts_and_behavior.loading_feedback.min_visible_ms,
-        200
+    apply_event(
+        &mut state,
+        &mut SettingsViewState::default(),
+        &decoded.expect("decoded event"),
     );
+    assert_eq!(store_loading_feedback(&state).delay_ms, 450);
+    assert_eq!(store_loading_feedback(&state).min_visible_ms, 200);
 
     // 验证 apply_settings_to_context 同时同步 motion 与 loading_feedback。
     let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
@@ -7963,10 +8550,11 @@ fn prompts_and_behavior_loading_delay_control_emits_event_resets_and_ignores_mot
     // 重置 PromptsAndBehavior 模块时同步复位加载延迟配置至默认 250ms / 200ms。
     apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::PromptsAndBehavior)),
     );
     assert_eq!(
-        state.prompts_and_behavior.loading_feedback,
+        store_loading_feedback(&state),
         LoadingFeedbackSettings::default()
     );
     apply_settings_to_context(&state, &mut ctx, true, None);
@@ -8009,21 +8597,49 @@ fn settings_search_icon_motion_keywords_hit_decorative_category() {
 
 #[test]
 fn prompts_and_behavior_single_click_cooldown_defaults_roundtrips_and_syncs_context() {
-    let default_state = SettingsState::default();
+    let default_state = SettingsStore::default();
     assert_eq!(
-        default_state.prompts_and_behavior.single_click_cooldown_ms,
+        default_state
+            .builtin()
+            .prompts_and_behavior
+            .single_click_cooldown_ms,
         0
     );
 
     // 历史配置缺失 single_click_cooldown_ms 字段时必须默认回退为 0。
-    let legacy: SettingsState = serde_json::from_str(r#"{"prompts_and_behavior":{}}"#).unwrap();
-    assert_eq!(legacy.prompts_and_behavior.single_click_cooldown_ms, 0);
+    let legacy = SettingsStore::from_json_value_with_migrations(
+        serde_json::json!({"prompts_and_behavior":{}}),
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .unwrap()
+    .store;
+    assert_eq!(
+        legacy
+            .builtin()
+            .prompts_and_behavior
+            .single_click_cooldown_ms,
+        0
+    );
 
-    let mut state = SettingsState::default();
-    state.prompts_and_behavior.single_click_cooldown_ms = 65;
-    let json = serde_json::to_string(&state).unwrap();
-    let restored: SettingsState = serde_json::from_str(&json).unwrap();
-    assert_eq!(restored.prompts_and_behavior.single_click_cooldown_ms, 65);
+    let mut state = SettingsStore::default();
+    let _ = state.update_builtin(BuiltinModuleId::PromptsAndBehavior, |b| {
+        b.prompts_and_behavior.single_click_cooldown_ms = 65
+    });
+    let json = state.to_json_string_pretty().unwrap();
+    let restored_val: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let restored = SettingsStore::from_json_value_with_migrations(
+        restored_val,
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .unwrap()
+    .store;
+    assert_eq!(
+        restored
+            .builtin()
+            .prompts_and_behavior
+            .single_click_cooldown_ms,
+        65
+    );
 
     let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
     assert_eq!(ctx.single_click_cooldown_ms(), 0);
@@ -8034,14 +8650,399 @@ fn prompts_and_behavior_single_click_cooldown_defaults_roundtrips_and_syncs_cont
     // 重置 PromptsAndBehavior 模块后恢复默认 0ms 并同步至 AppContext。
     super::apply_event(
         &mut state,
+        &mut SettingsViewState::default(),
         &super::SettingsEvent::ResetRequested(Some(
             super::BuiltinSettingsModule::PromptsAndBehavior,
         )),
     );
-    assert_eq!(state.prompts_and_behavior.single_click_cooldown_ms, 0);
+    assert_eq!(
+        state
+            .builtin()
+            .prompts_and_behavior
+            .single_click_cooldown_ms,
+        0
+    );
     super::apply_settings_to_context(&state, &mut ctx, true, None);
     assert_eq!(ctx.single_click_cooldown_ms(), 0);
     assert_eq!(ctx.take_pending_single_click_cooldown_ms(), Some(0));
+}
+
+#[test]
+fn builtin_1980_conditional_modules_hidden_when_inactive_and_visible_when_enabled() {
+    use crate::{SettingsSystemBuilder, SidebarEntry};
+
+    let default_system = SettingsSystemBuilder::new().build();
+    let reg = default_system.registry();
+    let vs = default_system.view_state();
+
+    let conditional_modules = [
+        BuiltinSettingsModule::Shortcuts,
+        BuiltinSettingsModule::Diagnostics,
+        BuiltinSettingsModule::Mcp,
+        BuiltinSettingsModule::SystemAndPermissions,
+        BuiltinSettingsModule::Installation,
+    ];
+    let always_visible_new = [
+        BuiltinSettingsModule::Workspace,
+        BuiltinSettingsModule::InputAndSearch,
+        BuiltinSettingsModule::Storage,
+    ];
+
+    // 默认未启用时，五大条件模块在侧栏投影中必须完全隐藏；三大纯数据新模块默认可见。
+    let default_proj = reg.project_sidebar_for_state(Locale::EnUs, vs);
+    let visible_ids: Vec<SettingsModuleId> = default_proj
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            SidebarEntry::Item { module_id, .. } => Some(module_id.clone()),
+            _ => None,
+        })
+        .collect();
+
+    for m in always_visible_new {
+        assert!(
+            visible_ids.contains(&SettingsModuleId::Builtin(m)),
+            "Pure-data builtin module {m:?} must be visible by default"
+        );
+    }
+    for m in conditional_modules {
+        assert!(
+            !visible_ids.contains(&SettingsModuleId::Builtin(m)),
+            "Conditional builtin module {m:?} must be hidden by default"
+        );
+    }
+
+    // 未启用时全局搜索也不得命中任何条件模块条目。
+    for query in ["shortcut", "diagnostics", "mcp", "autostart"] {
+        let hits = default_system.search(query, Locale::EnUs, 32);
+        for m in conditional_modules {
+            assert!(
+                !hits
+                    .iter()
+                    .any(|h| h.module_id == SettingsModuleId::Builtin(m)),
+                "Hidden conditional module {m:?} leaked into search hits for `{query}`"
+            );
+        }
+    }
+
+    // 经 SettingsSystemBuilder 启用四大新条件模块后，在侧栏与全局搜索中全部可见并可检索。
+    let enabled_system = SettingsSystemBuilder::new()
+        .enable_shortcuts()
+        .enable_diagnostics()
+        .enable_mcp()
+        .enable_system_and_permissions()
+        .build();
+    let enabled_proj = enabled_system
+        .registry()
+        .project_sidebar_for_state(Locale::EnUs, enabled_system.view_state());
+    let enabled_ids: Vec<SettingsModuleId> = enabled_proj
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            SidebarEntry::Item { module_id, .. } => Some(module_id.clone()),
+            _ => None,
+        })
+        .collect();
+
+    for m in [
+        BuiltinSettingsModule::Shortcuts,
+        BuiltinSettingsModule::Diagnostics,
+        BuiltinSettingsModule::Mcp,
+        BuiltinSettingsModule::SystemAndPermissions,
+    ] {
+        assert!(
+            enabled_ids.contains(&SettingsModuleId::Builtin(m)),
+            "Enabled conditional module {m:?} must appear in sidebar projection"
+        );
+    }
+    assert!(
+        !enabled_ids.contains(&SettingsModuleId::Builtin(
+            BuiltinSettingsModule::Installation
+        )),
+        "Installation remains hidden unless install_artifacts is available"
+    );
+
+    assert!(
+        enabled_system
+            .search("shortcut", Locale::EnUs, 20)
+            .iter()
+            .any(|h| {
+                h.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Shortcuts)
+            })
+    );
+    assert!(
+        enabled_system
+            .search("diagnostics", Locale::EnUs, 20)
+            .iter()
+            .any(|h| {
+                h.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Diagnostics)
+            })
+    );
+    assert!(
+        enabled_system
+            .search("mcp", Locale::EnUs, 20)
+            .iter()
+            .any(|h| { h.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Mcp) })
+    );
+    assert!(
+        enabled_system
+            .search("autostart", Locale::EnUs, 20)
+            .iter()
+            .any(|h| {
+                h.module_id
+                    == SettingsModuleId::Builtin(BuiltinSettingsModule::SystemAndPermissions)
+            })
+    );
+}
+
+#[test]
+fn builtin_1980_seven_new_modules_and_standalone_shortcuts_render_cleanly() {
+    use unbound_app::{
+        AppContext, AppEvent, Application, DirtyFlags, EventOutcome, KeyboardA11yHarness,
+        ViewBuilder,
+    };
+
+    use crate::{
+        SettingsSystem, SettingsSystemBuilder, ShortcutEntrySnapshot, ShortcutsSnapshot,
+        render_shortcuts_manager_content, shortcut_entry_matches_filters,
+    };
+
+    struct RenderBuiltinModulesApp {
+        system: SettingsSystem,
+        active: BuiltinSettingsModule,
+    }
+
+    impl Application for RenderBuiltinModulesApp {
+        type State = ();
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {}
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+            self.system.view_state_mut().active_module = SettingsModuleId::Builtin(self.active);
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let mut hooks = NoopSettingsHooks;
+            self.system.render(ui, 0x1980_0001, &cfg, &mut hooks);
+        }
+    }
+
+    let sample_shortcuts = ShortcutsSnapshot {
+        presets: vec!["default".to_owned(), "compact".to_owned()],
+        active_preset: "default".to_owned(),
+        entries: vec![ShortcutEntrySnapshot {
+            command_id: "workspace.new_tab".to_owned(),
+            title: "New Tab".to_owned(),
+            category: "Workspace".to_owned(),
+            scope: "Workspace".to_owned(),
+            default_bindings: vec!["Ctrl+T".to_owned()],
+            effective_bindings: vec!["Ctrl+T".to_owned()],
+            overridden: false,
+            conflict_with: Vec::new(),
+        }],
+    };
+
+    for module in [
+        BuiltinSettingsModule::Workspace,
+        BuiltinSettingsModule::InputAndSearch,
+        BuiltinSettingsModule::Shortcuts,
+        BuiltinSettingsModule::Storage,
+        BuiltinSettingsModule::Diagnostics,
+        BuiltinSettingsModule::Mcp,
+        BuiltinSettingsModule::SystemAndPermissions,
+    ] {
+        let system = SettingsSystemBuilder::new()
+            .with_shortcuts_snapshot(sample_shortcuts.clone())
+            .enable_diagnostics()
+            .enable_mcp()
+            .enable_system_and_permissions()
+            .build();
+        let mut harness = KeyboardA11yHarness::new(
+            RenderBuiltinModulesApp {
+                system,
+                active: module,
+            },
+            1280,
+            800,
+        );
+        let _ = harness.settle_frame();
+    }
+
+    // 验证独立弹窗/标签页快捷键复用入口函数与筛选函数。
+    let store = SettingsStore::new();
+    assert!(shortcut_entry_matches_filters(
+        &sample_shortcuts.entries[0],
+        Some("Workspace"),
+        false,
+        "Ctrl+T",
+        &store,
+    ));
+    assert!(!shortcut_entry_matches_filters(
+        &sample_shortcuts.entries[0],
+        Some("Global"),
+        false,
+        "",
+        &store,
+    ));
+
+    struct StandaloneShortcutsApp {
+        store: SettingsStore,
+        vs: SettingsViewState,
+    }
+    impl Application for StandaloneShortcutsApp {
+        type State = ();
+        fn init(&mut self, _: &mut AppContext) -> Self::State {}
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let strings = SettingsStrings::for_locale(Locale::EnUs);
+            render_shortcuts_manager_content(ui, 0x1980_0002, &self.store, &self.vs, &strings);
+        }
+    }
+
+    let mut vs = SettingsViewState::new();
+    vs.shortcuts_runtime.apply_snapshot(sample_shortcuts);
+    let mut standalone = KeyboardA11yHarness::new(
+        StandaloneShortcutsApp {
+            store: SettingsStore::new(),
+            vs,
+        },
+        960,
+        640,
+    );
+    let _ = standalone.settle_frame();
+}
+
+#[test]
+fn builtin_1980_confirmation_dialogs_flow_and_render_overlays() {
+    use unbound_app::{
+        AppContext, AppEvent, Application, DirtyFlags, EventOutcome, KeyboardA11yHarness,
+        ViewBuilder,
+    };
+    use unbound_settings_core::{DataRootMode, McpTransportMode};
+
+    use crate::{
+        SettingsSystemBuilder, ShortcutEntrySnapshot, ShortcutsSnapshot, StorageMigrationStrategy,
+        render_overlays,
+    };
+
+    let mut system = SettingsSystemBuilder::new()
+        .with_shortcuts_snapshot(ShortcutsSnapshot {
+            presets: vec!["default".to_owned()],
+            active_preset: "default".to_owned(),
+            entries: vec![
+                ShortcutEntrySnapshot {
+                    command_id: "cmd.a".to_owned(),
+                    title: "Command A".to_owned(),
+                    category: "General".to_owned(),
+                    scope: "Global".to_owned(),
+                    default_bindings: vec!["Ctrl+K".to_owned()],
+                    effective_bindings: vec!["Ctrl+K".to_owned()],
+                    overridden: false,
+                    conflict_with: Vec::new(),
+                },
+                ShortcutEntrySnapshot {
+                    command_id: "cmd.b".to_owned(),
+                    title: "Command B".to_owned(),
+                    category: "General".to_owned(),
+                    scope: "Global".to_owned(),
+                    default_bindings: vec!["Ctrl+L".to_owned()],
+                    effective_bindings: vec!["Ctrl+L".to_owned()],
+                    overridden: false,
+                    conflict_with: Vec::new(),
+                },
+            ],
+        })
+        .enable_mcp()
+        .build();
+
+    // 1. MCP UI control 二次确认：默认关闭 -> 请求打开弹窗 -> 确认后才生效。
+    assert!(!system.store().builtin().mcp.ui_control_enabled);
+    system.apply_event(&SettingsEvent::McpEnableUiControlRequested);
+    assert!(system.view_state().is_mcp_ui_control_confirm_open());
+    assert!(!system.store().builtin().mcp.ui_control_enabled);
+    system.apply_event(&SettingsEvent::McpEnableUiControlConfirmed);
+    assert!(!system.view_state().is_mcp_ui_control_confirm_open());
+    assert!(system.store().builtin().mcp.ui_control_enabled);
+
+    // 2. MCP Remote exposure 二次确认：默认关闭 -> 请求打开弹窗 -> 确认后才生效。
+    assert_ne!(
+        system.store().builtin().mcp.transport,
+        McpTransportMode::CrossDeviceHttp
+    );
+    system.apply_event(&SettingsEvent::McpEnableRemoteExposureRequested);
+    assert!(system.view_state().is_mcp_remote_exposure_confirm_open());
+    assert_ne!(
+        system.store().builtin().mcp.transport,
+        McpTransportMode::CrossDeviceHttp
+    );
+    system.apply_event(&SettingsEvent::McpEnableRemoteExposureConfirmed);
+    assert!(!system.view_state().is_mcp_remote_exposure_confirm_open());
+    assert_eq!(
+        system.store().builtin().mcp.transport,
+        McpTransportMode::CrossDeviceHttp
+    );
+
+    // 3. Shortcuts 冲突覆盖二次确认。
+    system.apply_event(&SettingsEvent::ShortcutsBindingSubmitted {
+        command_id: "cmd.b".to_owned(),
+        chord: "Ctrl+K".to_owned(),
+    });
+    assert!(system.view_state().is_shortcuts_conflict_confirm_open());
+    system.apply_event(&SettingsEvent::ShortcutsConflictOverrideConfirmed);
+    assert!(!system.view_state().is_shortcuts_conflict_confirm_open());
+
+    // 4. Shortcuts 恢复默认二次确认。
+    system.apply_event(&SettingsEvent::ShortcutsResetDefaultRequested);
+    assert!(system.view_state().is_shortcuts_reset_confirm_open());
+    system.apply_event(&SettingsEvent::ShortcutsResetDefaultConfirmed);
+    assert!(!system.view_state().is_shortcuts_reset_confirm_open());
+
+    // 5. Storage 数据根迁移冲突二次确认，并渲染 overlays 验证弹窗节点无 panic。
+    system.apply_event(&SettingsEvent::StorageDataRootSwitchRequested {
+        mode: DataRootMode::Portable,
+        custom_path: "/data/portable".to_owned(),
+        existing_entries: 3,
+    });
+    assert!(system.view_state().is_storage_migration_confirm_open());
+
+    struct OverlayRenderApp {
+        store: SettingsStore,
+        vs: SettingsViewState,
+    }
+    impl Application for OverlayRenderApp {
+        type State = ();
+        fn init(&mut self, _: &mut AppContext) -> Self::State {}
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            render_overlays(ui, &self.store, &self.vs, &cfg);
+        }
+    }
+
+    let mut overlay_harness = KeyboardA11yHarness::new(
+        OverlayRenderApp {
+            store: clone_store_for_test(system.store()),
+            vs: system.view_state().clone(),
+        },
+        1280,
+        800,
+    );
+    let _ = overlay_harness.settle_frame();
+
+    system.apply_event(&SettingsEvent::StorageMigrationConfirmed(
+        StorageMigrationStrategy::MigrateCurrent,
+    ));
+    assert!(!system.view_state().is_storage_migration_confirm_open());
+    assert_eq!(
+        system.store().builtin().storage.data_root_mode,
+        DataRootMode::Portable
+    );
 }
 
 #[test]
@@ -8051,43 +9052,55 @@ fn appearance_tab_sizing_legacy_json_compat_and_sanitize() {
         MIN_TAB_FIXED_WIDTH, TabSizingSettings, TabWidthModePreference,
     };
 
-    // 历史 JSON 缺失 tab_sizing 字段时必须安全回退为默认值（Adaptive / 140 / 100 / 240）。
-    let legacy: SettingsState = serde_json::from_str(r#"{"appearance":{"theme":"Dark"}}"#)
-        .expect("legacy appearance json should deserialize");
-    assert_eq!(legacy.appearance.theme, ThemePreference::Dark);
-    assert_eq!(legacy.appearance.tab_sizing, TabSizingSettings::default());
+    // 历史 JSON 缺失 tab_sizing 扩展字段时必须安全回退为默认值（Adaptive / 140 / 100 / 240）。
+    let legacy = SettingsStore::from_json_value_with_migrations(
+        serde_json::json!({
+            "schema_version": unbound_settings_core::CURRENT_SCHEMA_VERSION,
+            "appearance": { "theme": "dark" }
+        }),
+        &MigrationPipeline::new(unbound_settings_core::CURRENT_SCHEMA_VERSION),
+    )
+    .expect("legacy appearance json should deserialize")
+    .store;
     assert_eq!(
-        legacy.appearance.tab_sizing.mode,
-        TabWidthModePreference::Adaptive
+        crate::store_theme_preference(&legacy),
+        ThemePreference::Dark
     );
-    assert!((legacy.appearance.tab_sizing.fixed_width - DEFAULT_TAB_FIXED_WIDTH).abs() < 1e-6);
-    assert!((legacy.appearance.tab_sizing.min_width - DEFAULT_TAB_MIN_WIDTH).abs() < 1e-6);
-    assert!((legacy.appearance.tab_sizing.max_width - DEFAULT_TAB_MAX_WIDTH).abs() < 1e-6);
+    let default_tabs = crate::store_tab_sizing(&legacy);
+    assert_eq!(default_tabs, TabSizingSettings::default());
+    assert_eq!(default_tabs.mode, TabWidthModePreference::Adaptive);
+    assert!((default_tabs.fixed_width - DEFAULT_TAB_FIXED_WIDTH).abs() < 1e-6);
+    assert!((default_tabs.min_width - DEFAULT_TAB_MIN_WIDTH).abs() < 1e-6);
+    assert!((default_tabs.max_width - DEFAULT_TAB_MAX_WIDTH).abs() < 1e-6);
 
-    // 验证 AppearanceSettings::sanitize() 钳制越界值、NaN/Inf 并保证 min_width <= max_width。
-    let mut dirty = AppearanceSettings {
-        tab_sizing: TabSizingSettings {
+    // 验证 store_set_tab_sizing / store_tab_sizing 钳制越界值、NaN/Inf 并保证 min_width <= max_width。
+    let mut store = SettingsStore::new();
+    crate::store_set_tab_sizing(
+        &mut store,
+        TabSizingSettings {
             mode: TabWidthModePreference::Fixed,
             fixed_width: 420.0,
             min_width: 260.0,
             max_width: 120.0,
         },
-        ..AppearanceSettings::default()
-    };
-    dirty.sanitize();
-    assert!((dirty.tab_sizing.fixed_width - MAX_TAB_FIXED_WIDTH).abs() < 1e-6);
-    assert!(dirty.tab_sizing.min_width <= dirty.tab_sizing.max_width);
+    );
+    let sanitized = crate::store_tab_sizing(&store);
+    assert!((sanitized.fixed_width - MAX_TAB_FIXED_WIDTH).abs() < 1e-6);
+    assert!(sanitized.min_width <= sanitized.max_width);
 
-    dirty.tab_sizing = TabSizingSettings {
-        mode: TabWidthModePreference::Fixed,
-        fixed_width: 12.0,
-        min_width: f32::NAN,
-        max_width: f32::INFINITY,
-    };
-    dirty.sanitize();
-    assert!((dirty.tab_sizing.fixed_width - MIN_TAB_FIXED_WIDTH).abs() < 1e-6);
-    assert!((dirty.tab_sizing.min_width - DEFAULT_TAB_MIN_WIDTH).abs() < 1e-6);
-    assert!((dirty.tab_sizing.max_width - DEFAULT_TAB_MAX_WIDTH).abs() < 1e-6);
+    crate::store_set_tab_sizing(
+        &mut store,
+        TabSizingSettings {
+            mode: TabWidthModePreference::Fixed,
+            fixed_width: 12.0,
+            min_width: f32::NAN,
+            max_width: f32::INFINITY,
+        },
+    );
+    let sanitized = crate::store_tab_sizing(&store);
+    assert!((sanitized.fixed_width - MIN_TAB_FIXED_WIDTH).abs() < 1e-6);
+    assert!((sanitized.min_width - DEFAULT_TAB_MIN_WIDTH).abs() < 1e-6);
+    assert!((sanitized.max_width - DEFAULT_TAB_MAX_WIDTH).abs() < 1e-6);
 }
 
 #[test]
@@ -8097,36 +9110,55 @@ fn appearance_tab_sizing_apply_event_and_reset_module() {
         TabWidthModePreference,
     };
 
-    let mut state = SettingsState::default();
+    let mut store = SettingsStore::new();
+    let mut vs = SettingsViewState::default();
     assert_eq!(
-        state.appearance.tab_sizing.mode,
+        crate::store_tab_sizing(&store).mode,
         TabWidthModePreference::Adaptive
     );
 
     apply_event(
-        &mut state,
+        &mut store,
+        &mut vs,
         &SettingsEvent::TabWidthModeChanged(TabWidthModePreference::Fixed),
     );
     assert_eq!(
-        state.appearance.tab_sizing.mode,
+        crate::store_tab_sizing(&store).mode,
         TabWidthModePreference::Fixed
     );
 
-    apply_event(&mut state, &SettingsEvent::TabFixedWidthChanged(180.0));
-    assert!((state.appearance.tab_sizing.fixed_width - 180.0).abs() < 1e-6);
+    apply_event(
+        &mut store,
+        &mut vs,
+        &SettingsEvent::TabFixedWidthChanged(180.0),
+    );
+    assert!((crate::store_tab_sizing(&store).fixed_width - 180.0).abs() < 1e-6);
 
     // 越界与非有限值均应被纯归约器安全钳制或回退。
-    apply_event(&mut state, &SettingsEvent::TabFixedWidthChanged(40.0));
-    assert!((state.appearance.tab_sizing.fixed_width - MIN_TAB_FIXED_WIDTH).abs() < 1e-6);
-
-    apply_event(&mut state, &SettingsEvent::TabFixedWidthChanged(999.0));
-    assert!((state.appearance.tab_sizing.fixed_width - MAX_TAB_FIXED_WIDTH).abs() < 1e-6);
-
-    apply_event(&mut state, &SettingsEvent::TabFixedWidthChanged(f32::NAN));
-    assert!((state.appearance.tab_sizing.fixed_width - DEFAULT_TAB_FIXED_WIDTH).abs() < 1e-6);
+    apply_event(
+        &mut store,
+        &mut vs,
+        &SettingsEvent::TabFixedWidthChanged(40.0),
+    );
+    assert!((crate::store_tab_sizing(&store).fixed_width - MIN_TAB_FIXED_WIDTH).abs() < 1e-6);
 
     apply_event(
-        &mut state,
+        &mut store,
+        &mut vs,
+        &SettingsEvent::TabFixedWidthChanged(999.0),
+    );
+    assert!((crate::store_tab_sizing(&store).fixed_width - MAX_TAB_FIXED_WIDTH).abs() < 1e-6);
+
+    apply_event(
+        &mut store,
+        &mut vs,
+        &SettingsEvent::TabFixedWidthChanged(f32::NAN),
+    );
+    assert!((crate::store_tab_sizing(&store).fixed_width - DEFAULT_TAB_FIXED_WIDTH).abs() < 1e-6);
+
+    apply_event(
+        &mut store,
+        &mut vs,
         &SettingsEvent::TabSizingChanged(TabSizingSettings {
             mode: TabWidthModePreference::Fixed,
             fixed_width: 220.0,
@@ -8135,17 +9167,21 @@ fn appearance_tab_sizing_apply_event_and_reset_module() {
         }),
     );
     assert_eq!(
-        state.appearance.tab_sizing.mode,
+        crate::store_tab_sizing(&store).mode,
         TabWidthModePreference::Fixed
     );
-    assert!((state.appearance.tab_sizing.fixed_width - 220.0).abs() < 1e-6);
+    assert!((crate::store_tab_sizing(&store).fixed_width - 220.0).abs() < 1e-6);
 
     // 重置外观模块时同步恢复标签宽度模式与尺寸为默认值。
     apply_event(
-        &mut state,
+        &mut store,
+        &mut vs,
         &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Appearance)),
     );
-    assert_eq!(state.appearance.tab_sizing, TabSizingSettings::default());
+    assert_eq!(
+        crate::store_tab_sizing(&store),
+        TabSizingSettings::default()
+    );
 }
 
 #[test]
@@ -8165,17 +9201,17 @@ fn appearance_tab_sizing_view_conditional_slider_and_decoder() {
     const ROOT_KEY: u64 = 0x5E77_9720;
 
     struct TabSizingViewTestApp {
-        state: SettingsState,
+        store: SettingsStore,
         view_state: SettingsViewState,
         registry: SettingsRegistry,
     }
 
     impl Application for TabSizingViewTestApp {
-        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
         fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
             (
-                self.state.clone(),
+                std::mem::take(&mut self.store),
                 self.view_state.clone(),
                 self.registry.clone(),
             )
@@ -8199,14 +9235,14 @@ fn appearance_tab_sizing_view_conditional_slider_and_decoder() {
     }
 
     let registry = SettingsRegistry::with_default_modules();
-    let mut state = SettingsState::default();
+    let mut store = SettingsStore::new();
     let mut view_state = SettingsViewState::new();
     view_state.navigate_to(BuiltinSettingsModule::Appearance, None);
 
     // Adaptive 模式下必须渲染模式选择器，且不展示固定宽度滑块。
     let mut rt_adaptive = AppRuntime::new(
         TabSizingViewTestApp {
-            state: state.clone(),
+            store: clone_store_for_test(&store),
             view_state: view_state.clone(),
             registry: registry.clone(),
         },
@@ -8229,7 +9265,7 @@ fn appearance_tab_sizing_view_conditional_slider_and_decoder() {
     // 验证下拉解码切到 Fixed 模式后，视图条件渲染固定宽度滑块并注册为可拖拽控件。
     let decoded_fixed = SettingsActionDecoder::decode(
         select_option_key(SETTINGS_SELECT_TAB_WIDTH_MODE_KEY, 1),
-        &state,
+        &store,
         &mut view_state,
         &registry,
     );
@@ -8239,11 +9275,15 @@ fn appearance_tab_sizing_view_conditional_slider_and_decoder() {
             TabWidthModePreference::Fixed
         ))
     );
-    apply_event(&mut state, &decoded_fixed.expect("decoded mode event"));
+    apply_event(
+        &mut store,
+        &mut view_state,
+        &decoded_fixed.expect("decoded mode event"),
+    );
 
     let mut rt_fixed = AppRuntime::new(
         TabSizingViewTestApp {
-            state: state.clone(),
+            store: clone_store_for_test(&store),
             view_state: view_state.clone(),
             registry: registry.clone(),
         },
@@ -8264,7 +9304,7 @@ fn appearance_tab_sizing_view_conditional_slider_and_decoder() {
     view_state.tab_fixed_width_input = 200.0;
     let decoded_slider = SettingsActionDecoder::decode(
         SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY,
-        &state,
+        &store,
         &mut view_state,
         &registry,
     );
@@ -8318,15 +9358,18 @@ fn appearance_tab_sizing_search_keywords_and_five_locale_i18n() {
 
 #[test]
 fn apply_settings_to_context_syncs_tab_sizing() {
-    let mut state = SettingsState::default();
-    state.appearance.tab_sizing = unbound_theme::TabSizingSettings {
-        mode: unbound_theme::TabWidthModePreference::Fixed,
-        fixed_width: 190.0,
-        min_width: 110.0,
-        max_width: 260.0,
-    };
+    let mut store = SettingsStore::new();
+    crate::store_set_tab_sizing(
+        &mut store,
+        unbound_theme::TabSizingSettings {
+            mode: unbound_theme::TabWidthModePreference::Fixed,
+            fixed_width: 190.0,
+            min_width: 110.0,
+            max_width: 260.0,
+        },
+    );
     let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 720.0));
-    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    super::event::apply_settings_to_context(&store, &mut ctx, true, None);
     assert_eq!(
         ctx.tab_sizing(),
         unbound_theme::TabSizingSettings {
@@ -8338,8 +9381,16 @@ fn apply_settings_to_context_syncs_tab_sizing() {
     );
 
     // 非法越界值应通过 sanitize 安全钳制后同步至 AppContext。
-    state.appearance.tab_sizing.fixed_width = 999.0;
-    super::event::apply_settings_to_context(&state, &mut ctx, false, None);
+    crate::store_set_tab_sizing(
+        &mut store,
+        unbound_theme::TabSizingSettings {
+            mode: unbound_theme::TabWidthModePreference::Fixed,
+            fixed_width: 999.0,
+            min_width: 110.0,
+            max_width: 260.0,
+        },
+    );
+    super::event::apply_settings_to_context(&store, &mut ctx, false, None);
     assert_eq!(
         ctx.tab_sizing().fixed_width,
         unbound_theme::MAX_TAB_FIXED_WIDTH

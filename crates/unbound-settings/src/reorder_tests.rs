@@ -18,7 +18,7 @@ use crate::{
     SETTINGS_SIDEBAR_FOOTER_LAYOUT_PERSIST_KEY, SETTINGS_SIDEBAR_LAYOUT_PERSIST_KEY,
     SETTINGS_SIDEBAR_RENAME_INPUT_KEY, SettingsActionDecoder, SettingsEvent,
     SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry, SettingsSidebarReorderOps,
-    SettingsSidebarZone, SettingsState, SettingsStrings, SettingsViewConfig, SettingsViewState,
+    SettingsSidebarZone, SettingsStore, SettingsStrings, SettingsViewConfig, SettingsViewState,
     SidebarContextTarget, SidebarEntry, SidebarReorderOutcome, apply_event, encode_action_key,
     project_settings_sidebar_for_store, render_settings_view,
     settings_mirror_rule_expander_key_for_id, settings_sidebar_group_key,
@@ -52,7 +52,7 @@ fn nav_key_for_module(registry: &SettingsRegistry, module_id: &SettingsModuleId)
 }
 
 struct ReorderTestHarnessState {
-    settings: SettingsState,
+    settings: SettingsStore,
     view_state: SettingsViewState,
     registry: SettingsRegistry,
 }
@@ -66,9 +66,10 @@ impl Application for ReorderTestApp {
     type State = ReorderTestHarnessState;
 
     fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
-        let mut settings = SettingsState::default();
+        let settings = SettingsStore::default();
+        let mut view_state = SettingsViewState::default();
         if self.with_mirrors {
-            settings.network.mirror_rules = vec![
+            view_state.network_draft.mirror_rules = vec![
                 MirrorRuleView::blank_skeleton("m1", "Mirror 1", vec![], 1),
                 MirrorRuleView::blank_skeleton("m2", "Mirror 2", vec![], 2),
                 MirrorRuleView::blank_skeleton("m3", "Mirror 3", vec![], 3),
@@ -79,7 +80,6 @@ impl Application for ReorderTestApp {
         } else {
             SettingsRegistry::with_default_modules()
         };
-        let mut view_state = SettingsViewState::default();
         if self.with_mirrors {
             view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Network);
         }
@@ -158,8 +158,8 @@ fn cross_zone_reorder_preserves_registry_baseline_and_resets_cleanly() {
     let registry = SettingsRegistry::with_default_modules();
     let cfg = SettingsViewConfig::default();
     let ctx = AppContext::new(Vec2::new(1280.0, 800.0));
-    let state = SettingsState::default();
-    let state_before = state.clone();
+    let store = SettingsStore::default();
+    let rev_before = store.revision();
 
     // 默认无覆盖层时严格等于 ADR-0079 三段式基线投影。
     let baseline = {
@@ -192,8 +192,9 @@ fn cross_zone_reorder_preserves_registry_baseline_and_resets_cleanly() {
     assert_eq!(flat_ids.first().map(String::as_str), Some("updates"));
     assert_eq!(flat_ids.get(1).map(String::as_str), Some("appearance"));
 
-    // 单一真源验证：SettingsState 零变更，且 PersistedUiStateSnapshot::reorder_layouts 仅包含该键。
-    assert_eq!(state, state_before);
+    // 单一真源验证：SettingsStore 零变更，且 PersistedUiStateSnapshot::reorder_layouts 仅包含该键。
+    assert_eq!(store.revision(), rev_before);
+    assert!(!store.is_dirty());
     let persisted = ctx.state_store().reorder_layouts().export_persisted();
     assert!(persisted.contains_key(&PersistKey::new(SETTINGS_SIDEBAR_LAYOUT_PERSIST_KEY)));
 
@@ -215,7 +216,8 @@ fn cross_zone_reorder_preserves_registry_baseline_and_resets_cleanly() {
     };
     assert_eq!(after_reset, baseline);
     assert!(ctx.state_store().reorder_layouts().persistent_revision() > rev_after_move);
-    assert_eq!(state, state_before);
+    assert_eq!(store.revision(), rev_before);
+    assert!(!store.is_dirty());
 }
 
 #[test]
@@ -509,7 +511,7 @@ fn footer_stays_anchored_and_only_supports_internal_swap() {
     let help_key = nav_key_for_module(&registry, &SettingsModuleId::Custom("help".to_owned()));
     rt.focus_node(Some(help_key));
     let mut view_state = rt.state().view_state.clone();
-    let settings = rt.state().settings.clone();
+    let settings = SettingsStore::default();
     let outcome = SettingsActionDecoder::handle_reorder_command(
         builtin_commands::REORDER_MOVE_UP,
         rt.context(),
@@ -557,7 +559,7 @@ fn keyboard_reorder_commands_move_sidebar_and_mirror_rules_with_focus_follow() {
 
     let cfg = SettingsViewConfig::default();
     let registry = rt.state().registry.clone();
-    let mut settings = rt.state().settings.clone();
+    let mut settings = SettingsStore::default();
     let mut view_state = rt.state().view_state.clone();
 
     // 1. 侧栏模块键盘下移与置底，焦点跟随被移动模块。
@@ -568,7 +570,6 @@ fn keyboard_reorder_commands_move_sidebar_and_mirror_rules_with_focus_follow() {
     rt.focus_node(Some(app_key));
     assert!(SettingsSidebarReorderOps::is_reorderable_item_focused(
         rt.context(),
-        &settings,
         &view_state,
         &registry,
         &cfg,
@@ -630,7 +631,6 @@ fn keyboard_reorder_commands_move_sidebar_and_mirror_rules_with_focus_follow() {
     rt.focus_node(Some(m3_key));
     assert!(SettingsSidebarReorderOps::is_reorderable_item_focused(
         rt.context(),
-        &settings,
         &view_state,
         &registry,
         &cfg,
@@ -651,10 +651,10 @@ fn keyboard_reorder_commands_move_sidebar_and_mirror_rules_with_focus_follow() {
         }
     );
     if let SidebarReorderOutcome::Event { event, .. } = mirror_out {
-        apply_event(&mut settings, &event);
+        apply_event(&mut settings, &mut view_state, &event);
     }
-    let rule_ids: Vec<&str> = settings
-        .network
+    let rule_ids: Vec<&str> = view_state
+        .network_draft
         .mirror_rules
         .iter()
         .map(|r| r.id.as_str())
@@ -675,7 +675,7 @@ fn pointer_drag_preview_esc_rollback_has_zero_dirty_and_commit_persists() {
 
     let cfg = SettingsViewConfig::default();
     let registry = rt.state().registry.clone();
-    let settings = rt.state().settings.clone();
+    let settings = SettingsStore::default();
     let mut view_state = rt.state().view_state.clone();
 
     let app_key = nav_key_for_module(

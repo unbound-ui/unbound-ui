@@ -1,13 +1,20 @@
-//! 模块化 Win11 设置系统演示页（基于 `unbound_settings`）。
+//! 模块化 Win11 统一声明式设置系统演示页（基于 `unbound_ui::settings::SettingsController` 与 `unbound_settings`）。
 //! lang-allow: bilingual settings module metadata; Chinese is the zh-CN half
 //!
-//! 展示下游桌面应用如何零样板接入框架级模块化设置系统：
-//! - 默认装配全部 7 大内置模块（Appearance、Background、Display、Language、Network、Updates、PromptsAndBehavior）；
-//! - 额外注册自定义业务模块 `"showcase_custom"`（`"Showcase Demo"`）；
-//! - 向内置 `Appearance` 模块注入 Showcase 专属扩展行插槽（Pixel Snap 与 Live FPS HUD）；
-//! - 将设置事件流实时联动至 Showcase 的主题、缩放、语言、动效、窗口后景与真实自更新运行时状态。
+//! 展示下游桌面应用如何零样板接入三层统一设置架构：
+//! - 通过 [`SettingsSystemBuilder`] + [`SettingsController`] + [`InMemorySettingsPersistence`] 驱动统一状态与防抖落盘；
+//! - 注入四大零重依赖纯内存沙箱伪后端（`InMemoryShortcutsBridge`、`InMemoryDiagnosticsBridge`、
+//!   `InMemoryMcpSettingsBridge`、`InMemorySystemIntegrationBridge`），在展厅完整开放全部新增内置模块隔离沙箱；
+//! - 示范声明式自定义业务模块 `"showcase_custom"`（通过 [`SettingDefinition`] 注册 Toggle / Select / SoftRestart Slider，
+//!   由声明式表单渲染器自动渲染与 `revision` 双向同步，零手写胶水）；
+//! - 示范外部弹窗表面设置项（[`SettingSurface::ExternalPopup`]），全局搜索命中后响应
+//!   [`SettingsNavigationIntent::OpenExternalPopup`] 并打开高亮轻量演示浮层；
+//! - 向内置 `Appearance` 模块注入 Showcase 专属扩展行插槽（Pixel Snap 与 Live FPS HUD）。
 
-use unbound_abi::{Align, Dim, Edges, Position, RawNodeDesc};
+use std::sync::Arc;
+
+use serde_json::json;
+use unbound_abi::{Align, Dim, Edges, Justify, Position, RawNodeDesc};
 use unbound_app::{AppContext, Locale, ViewBuilder, mix_key};
 use unbound_backdrop::MaterialKind;
 use unbound_icons::FluentColorIcon;
@@ -15,24 +22,46 @@ use unbound_installer_bridge::{InstallArtifactsBridgeOutcome, InstallArtifactsSe
 use unbound_math::{Color, Rect};
 use unbound_platform::WindowBackdropMaterial;
 use unbound_settings::{
-    BackdropPreferenceKind, BuiltinSettingsModule, LocalizedText, SettingsActionDecoder,
+    BackdropPreferenceKind, BuiltinSettingsModule, ControlSpec, LocalizedText, ResetScope,
+    SettingDefinition, SettingEffectLevel, SettingSurface, SettingValueType, SettingsActionDecoder,
     SettingsEvent, SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor,
-    SettingsModuleId, SettingsRegistry, SettingsRenderHooks, SettingsState, SettingsViewBuilderExt,
-    SettingsViewConfig, apply_event,
+    SettingsModuleId, SettingsNavigationIntent, SettingsRegistry, SettingsRenderHooks,
+    SettingsStore, SettingsSystemBuilder, SettingsViewBuilderExt, SettingsViewConfig,
+    SettingsViewState, ValueConstraint, store_backdrop_preference, store_background_settings,
+    store_clamped_ui_scale, store_devtools_policy, store_effective_backdrop_strength,
+    store_effective_theme_kind, store_resolve_accent_color, store_theme_preference,
+    sync_declarative_controls_from_store, sync_declarative_inputs_to_store,
 };
+use unbound_settings_core::LocalizedText as CoreLocalizedText;
+use unbound_settings_core::SelectOption;
 use unbound_theme::{
     CornerRole, ThemeKind, ThemePreference, Token, resolve_effective_backdrop_preference,
     typography,
 };
+use unbound_ui::settings::{
+    InMemoryDiagnosticsBridge, InMemoryMcpSettingsBridge, InMemorySettingsPersistence,
+    InMemoryShortcutsBridge, InMemorySystemIntegrationBridge, SettingsController, WriteUrgency,
+};
 use unbound_updater_ui::{BridgeEventOutcome, BridgeHostAction};
-use unbound_widgets::SwitchDesc;
+use unbound_widgets::{ButtonDesc, ButtonSize, ButtonVariant, SwitchDesc};
 
 use crate::pages::{ExampleDef, PageInfo};
 use crate::state::{GalleryState, ZOOM_STEPS};
 use crate::updater::ShowcaseUpdater;
 
-/// 自定义示例模块的稳定标识符。
+/// 声明式自定义示例模块的稳定标识符。
 pub const SHOWCASE_CUSTOM_MODULE_ID: &str = "showcase_custom";
+/// 声明式自定义示例项：遥测数据采集开关（`ControlSpec::Toggle`）。
+pub const SHOWCASE_SETTING_TELEMETRY_OPT_IN: &str = "showcase_custom.telemetry_opt_in";
+/// 声明式自定义示例项：卡片密度枚举选择（`ControlSpec::Select`）。
+pub const SHOWCASE_SETTING_CARD_DENSITY: &str = "showcase_custom.card_density";
+/// 声明式自定义示例项：后台工作线程数（`ControlSpec::Slider` + `SettingEffectLevel::SoftRestart`）。
+pub const SHOWCASE_SETTING_WORKER_THREADS: &str = "showcase_custom.worker_threads";
+
+/// 外部弹窗表面演示 ID（供 [`SettingSurface::ExternalPopup`] 与全局搜索导航意图演示）。
+pub const SHOWCASE_EXTERNAL_POPUP_SURFACE_ID: &str = "showcase.quick_inspector";
+/// 归属外部弹窗表面的声明式设置项 ID。
+pub const SHOWCASE_SETTING_QUICK_INSPECTOR_OVERLAY: &str = "showcase_popup.quick_inspector_overlay";
 
 /// 设置视图顶层容器的稳定节点键。
 const SETTINGS_VIEW_ROOT_KEY: u64 = 0x5348_5345_5454_0001;
@@ -43,25 +72,164 @@ const SETTINGS_VIEW_HOST_KEY: u64 = 0x5348_5345_5454_0002;
 pub const ACTION_EXTRA_PIXEL_SNAP: u64 = 0x5348_5345_5454_1001;
 /// 内置 `Appearance` 模块扩展行插槽：实时帧率 HUD 浮窗开关动作键。
 pub const ACTION_EXTRA_HUD_OVERLAY: u64 = 0x5348_5345_5454_1002;
-/// 自定义模块 `"showcase_custom"`：遥测数据上报开关动作键。
-pub const ACTION_CUSTOM_TELEMETRY_OPT_IN: u64 = 0x5348_5345_5454_2001;
-/// 自定义模块 `"showcase_custom"`：紧凑卡片密度开关动作键。
-pub const ACTION_CUSTOM_COMPACT_CARDS: u64 = 0x5348_5345_5454_2003;
+/// 外部弹窗表面演示浮层：关闭按钮动作键。
+pub const ACTION_EXTERNAL_POPUP_CLOSE: u64 = 0x5348_5345_5454_3001;
+/// 外部弹窗表面演示浮层：切换演示项开关动作键。
+pub const ACTION_EXTERNAL_POPUP_TOGGLE: u64 = 0x5348_5345_5454_3002;
+
+/// 外部弹窗表面演示浮层的瞬态状态（由 `SettingsNavigationIntent::OpenExternalPopup` 驱动打开）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExternalPopupDemoState {
+    /// 演示浮层当前是否处于打开状态。
+    pub open: bool,
+    /// 最近命中的外部弹窗表面 ID。
+    pub surface_id: String,
+    /// 最近命中并高亮的设置项 ID。
+    pub highlighted_item_id: String,
+}
+
+impl ExternalPopupDemoState {
+    /// 打开并高亮目标外部弹窗表面与设置项。
+    pub fn open_for(&mut self, surface_id: impl Into<String>, item_id: impl Into<String>) {
+        self.open = true;
+        self.surface_id = surface_id.into();
+        self.highlighted_item_id = item_id.into();
+    }
+
+    /// 关闭外部弹窗演示浮层。
+    pub fn close(&mut self) {
+        self.open = false;
+    }
+}
 
 /// 设置页静态元数据。
 pub const SETTINGS_INFO: PageInfo = PageInfo {
     title: "Settings",
     short: "Settings",
-    description: "Modular Windows 11 settings system with three-state theme following, background personalization, display scaling, open i18n, motion controls, and zero-boilerplate custom module extension.",
-    crates: &["unbound-app", "unbound-theme", "unbound-widgets"],
-    keywords: "settings personalization theme accent backdrop background scale font language motion custom module",
+    description: "Unified declarative Windows 11 settings system backed by SettingsStore, SettingsController, four in-memory runtime bridges, SoftRestart workflow, and ExternalPopup search intents.",
+    crates: &[
+        "unbound-ui",
+        "unbound-settings",
+        "unbound-settings-core",
+        "unbound-theme",
+    ],
+    keywords: "settings personalization theme accent backdrop background scale font language motion shortcuts diagnostics mcp storage workspace custom module declarative external popup",
 };
 
 /// 设置页改由 `ViewBuilder::settings_system` 声明式渲染，不再使用旧版静态示例卡片列表。
 pub const SETTINGS_EXAMPLES: &[ExampleDef] = &[];
 
+/// 构造展厅声明式自定义模块与外部弹窗表面的全部 [`SettingDefinition`] 描述符。
+#[must_use]
+pub fn build_showcase_declarative_definitions() -> Vec<SettingDefinition> {
+    vec![
+        SettingDefinition::new(
+            SHOWCASE_SETTING_TELEMETRY_OPT_IN,
+            SHOWCASE_CUSTOM_MODULE_ID,
+            SettingValueType::Bool,
+            json!(true),
+            CoreLocalizedText::bilingual("Diagnostics telemetry opt-in", "诊断遥测采集开关"),
+            ControlSpec::Toggle,
+        )
+        .with_description(CoreLocalizedText::bilingual(
+            "Collect local frame-time histograms for Showcase diagnostics.",
+            "采集本地帧耗时直方图用于展厅性能诊断分析。",
+        ))
+        .with_search_aliases([
+            CoreLocalizedText::bilingual("telemetry", "遥测"),
+            CoreLocalizedText::bilingual("histogram", "直方图"),
+        ]),
+        SettingDefinition::new(
+            SHOWCASE_SETTING_CARD_DENSITY,
+            SHOWCASE_CUSTOM_MODULE_ID,
+            SettingValueType::String,
+            json!("comfortable"),
+            CoreLocalizedText::bilingual("Card layout density", "卡片布局密度"),
+            ControlSpec::Select {
+                options: vec![
+                    SelectOption::new(
+                        "comfortable",
+                        CoreLocalizedText::bilingual("Comfortable", "标准舒适"),
+                    ),
+                    SelectOption::new(
+                        "compact",
+                        CoreLocalizedText::bilingual("Compact", "紧凑密集"),
+                    ),
+                    SelectOption::new(
+                        "relaxed",
+                        CoreLocalizedText::bilingual("Relaxed", "宽松舒展"),
+                    ),
+                ],
+            },
+        )
+        .with_description(CoreLocalizedText::bilingual(
+            "Select spacing density for Showcase gallery cards.",
+            "为展厅示例卡片选择合适的排版与间距密度。",
+        ))
+        .with_constraint(ValueConstraint::EnumValues {
+            allowed: vec![
+                "comfortable".to_owned(),
+                "compact".to_owned(),
+                "relaxed".to_owned(),
+            ],
+        })
+        .with_search_aliases([
+            CoreLocalizedText::bilingual("compact", "紧凑"),
+            CoreLocalizedText::bilingual("density", "密度"),
+        ]),
+        SettingDefinition::new(
+            SHOWCASE_SETTING_WORKER_THREADS,
+            SHOWCASE_CUSTOM_MODULE_ID,
+            SettingValueType::Int,
+            json!(4),
+            CoreLocalizedText::bilingual("Background worker threads", "后台工作线程数"),
+            ControlSpec::Slider {
+                min: 1.0,
+                max: 16.0,
+                step: 1.0,
+                unit: Some("threads".to_owned()),
+            },
+        )
+        .with_description(CoreLocalizedText::bilingual(
+            "Adjust sandbox worker thread pool size (demonstrates SoftRestart commit bar).",
+            "调整沙箱后台线程池规模（用于演示 SoftRestart 三态提交栏）。",
+        ))
+        .with_constraint(ValueConstraint::IntRange {
+            min: 1,
+            max: 16,
+            clamp: true,
+        })
+        .with_effect_level(SettingEffectLevel::SoftRestart)
+        .with_search_aliases([
+            CoreLocalizedText::bilingual("threads", "线程"),
+            CoreLocalizedText::bilingual("soft restart", "软重启"),
+        ]),
+        SettingDefinition::new(
+            SHOWCASE_SETTING_QUICK_INSPECTOR_OVERLAY,
+            SHOWCASE_CUSTOM_MODULE_ID,
+            SettingValueType::Bool,
+            json!(false),
+            CoreLocalizedText::bilingual("Quick Inspector floating overlay", "快速检视浮动面板"),
+            ControlSpec::Toggle,
+        )
+        .with_description(CoreLocalizedText::bilingual(
+            "Lives in an external popup surface; searching opens and highlights the Quick Inspector overlay.",
+            "归属外部独立浮层表面；在全局设置搜索中命中后会发射 OpenExternalPopup 意图并高亮弹出该演示浮层。",
+        ))
+        .with_surface(SettingSurface::external_popup(
+            SHOWCASE_EXTERNAL_POPUP_SURFACE_ID,
+            CoreLocalizedText::bilingual("Quick Inspector Popup", "快速检视浮层"),
+        ))
+        .with_reset_scope(ResetScope::ItemAndDomainAndAll)
+        .with_search_aliases([
+            CoreLocalizedText::bilingual("quick inspector", "快速检视"),
+            CoreLocalizedText::bilingual("external popup", "外部弹窗"),
+        ]),
+    ]
+}
+
 /// 构建 Showcase 专属的 [`SettingsRegistry`]：
-/// 保留全部 7 大内置模块（含 Network 与 Updates），追加 1 个自定义示例模块 `"showcase_custom"`，
+/// 保留全部 15 大内置模块权威注册表（常显 10 项 + 条件 5 项），追加 1 个声明式自定义模块 `"showcase_custom"`，
 /// 并向内置 `Appearance` 模块注入可搜索的扩展行元数据。
 #[must_use]
 pub fn build_showcase_settings_registry() -> SettingsRegistry {
@@ -109,223 +277,246 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
         ],
     );
 
-    // 在中部 App 分区注册分组头与自定义示例模块，完整演练 Experience -> App -> System 三段式侧栏。
+    // 在中部 App 分区注册分组头与声明式自定义模块，完整演练 Experience -> App -> System 三段式侧栏。
     let custom_module_id = SettingsModuleId::Custom(SHOWCASE_CUSTOM_MODULE_ID.to_owned());
     registry.register_app_group(
         LocalizedText::bilingual("Showcase", "展厅扩展"),
         [SettingsModuleDescriptor::new(
-            custom_module_id.clone(),
+            custom_module_id,
             LocalizedText::bilingual("Showcase Demo", "展厅自定义模块"),
             LocalizedText::bilingual(
-                "Example custom business module registered via SettingsRegistry without boilerplate.",
-                "通过 SettingsRegistry 零样板注册的自定义业务模块示例，支持全局搜索直达。",
+                "Declarative custom module auto-rendered from SettingDefinition with zero manual glue.",
+                "基于 SettingDefinition 自动渲染与 revision 双向同步的声明式自定义模块（零手写胶水）。",
             ),
             FluentColorIcon::Apps,
-        )
-        .with_items(vec![
-            SettingsItemMeta {
-                item_id: "showcase_custom.telemetry_opt_in".to_owned(),
-                module_id: custom_module_id.clone(),
-                subpage_id: None,
-                title: LocalizedText::bilingual(
-                    "Diagnostics telemetry opt-in",
-                    "诊断遥测采集开关",
-                ),
-                description: LocalizedText::bilingual(
-                    "Collect local frame-time histograms for Showcase diagnostics.",
-                    "在本地收集帧耗时分布直方图用于展厅性能分析。",
-                ),
-                keywords: vec![
-                    "telemetry".to_owned(),
-                    "diagnostics".to_owned(),
-                    "showcase".to_owned(),
-                    "遥测".to_owned(),
-                ],
-            },
-            SettingsItemMeta {
-                item_id: "showcase_custom.compact_cards".to_owned(),
-                module_id: custom_module_id,
-                subpage_id: None,
-                title: LocalizedText::bilingual("Compact demo card density", "紧凑示例卡片密度"),
-                description: LocalizedText::bilingual(
-                    "Use tighter vertical spacing across custom demo cards.",
-                    "在自定义演示卡片之间采用更紧凑的纵向间距。",
-                ),
-                keywords: vec![
-                    "compact".to_owned(),
-                    "density".to_owned(),
-                    "cards".to_owned(),
-                    "紧凑".to_owned(),
-                ],
-            },
-        ])],
+        )],
     );
 
     registry
 }
 
-/// Showcase 设置扩展钩子：向内置 `Appearance` 模块注入扩展行，并渲染自定义 `"showcase_custom"` 模块。
+/// 构建 Showcase 统一设置控制器：
+/// 使用 [`SettingsSystemBuilder`] 装配全部内置模块、声明式自定义模块与 `ExternalPopup` 设置项，
+/// 绑定纯内存隔离持久化后端，并注入四大零重依赖纯内存沙箱 Bridge。
+#[must_use]
+pub fn build_showcase_settings_controller() -> SettingsController {
+    let mut builder =
+        SettingsSystemBuilder::new().with_registry(build_showcase_settings_registry());
+    for def in build_showcase_declarative_definitions() {
+        builder = builder.register_definition(def);
+    }
+    let (store, registry, view_state) = builder.build().into_parts();
+
+    let mut controller =
+        SettingsController::new(store, Arc::new(InMemorySettingsPersistence::new()));
+    *controller.registry_mut() = registry;
+    *controller.view_state_mut() = view_state;
+
+    // 注入四大纯内存沙箱伪后端，完整开放 Shortcuts / Diagnostics / Mcp / SystemAndPermissions 模块隔离沙箱。
+    controller
+        .with_shortcuts_bridge(Arc::new(InMemoryShortcutsBridge::new()))
+        .with_diagnostics_bridge(Arc::new(InMemoryDiagnosticsBridge::new()))
+        .with_mcp_bridge(Arc::new(InMemoryMcpSettingsBridge::new()))
+        .with_system_integration_bridge(Arc::new(InMemorySystemIntegrationBridge::new()))
+}
+
 struct ShowcaseSettingsHooks {
     locale: Locale,
     pixel_snap: bool,
     show_hud: bool,
-    telemetry_opt_in: bool,
-    compact_cards: bool,
-    theme_summary: String,
-    scale_summary: String,
+    external_popup: ExternalPopupDemoState,
 }
 
 impl ShowcaseSettingsHooks {
-    /// 渲染一行带标题、说明与右侧布尔开关的标准化设置卡片行。
-    fn render_toggle_row(
+    fn render_switch_card(
         view: &mut ViewBuilder<'_>,
-        row_key: u64,
-        action_key: u64,
+        card_key: u64,
+        switch_key: u64,
         title: &str,
         description: &str,
         checked: bool,
     ) {
-        let mut card_desc = RawNodeDesc::container()
+        let mut card = RawNodeDesc::container()
             .row()
             .width(Dim::percent(100.0))
+            .align(Align::Center)
+            .justify(Justify::SpaceBetween)
             .padding(Edges::ltrb(16.0, 12.0, 16.0, 12.0))
-            .gap(12.0)
-            .radius(CornerRole::Card.base_radius())
-            .fill_token(u32::from(Token::CARD_BG.raw()))
-            .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
-        card_desc.align_items = Align::Center as u8;
-        card_desc.flex_shrink = 0.0;
+            .gap(16.0)
+            .fill(u32::from(Token::CARD_BG.raw()))
+            .border(u32::from(Token::CARD_BORDER.raw()), 1.0)
+            .radius(CornerRole::Card.base_radius());
+        card.min_height = Dim::px(typography::geometry::SETTINGS_CARD_MIN_HEIGHT);
+        card.flex_shrink = 0.0;
+        card.min_width = Dim::px(0.0);
 
-        view.container(row_key, card_desc, |row| {
+        view.container(card_key, card, |row| {
             let mut text_col = RawNodeDesc::container().column().gap(2.0);
             text_col.flex_grow = 1.0;
             text_col.min_width = Dim::px(0.0);
-            row.container(mix_key(row_key, 0x1), text_col, |col| {
+            row.container(mix_key(card_key, 0x01), text_col, |col| {
                 col.text_primary(
-                    mix_key(row_key, 0x2),
+                    mix_key(card_key, 0x02),
                     title,
                     typography::font_size::BODY,
-                    typography::weight::SEMIBOLD,
+                    typography::weight::REGULAR,
                 );
                 col.text_muted(
-                    mix_key(row_key, 0x3),
+                    mix_key(card_key, 0x03),
                     description,
                     typography::font_size::CAPTION,
                 );
             });
-            row.unscoped(|ui| {
-                ui.switch(action_key, SwitchDesc::on(checked));
-            });
+            row.switch(
+                switch_key,
+                SwitchDesc::new(Rect::ZERO, "")
+                    .with_on(checked)
+                    .with_accessible_name(title),
+            );
         });
     }
 }
 
 impl SettingsRenderHooks for ShowcaseSettingsHooks {
-    fn render_slot(&mut self, view: &mut ViewBuilder<'_>, slot: SettingsExtensionSlot<'_>) {
+    fn render_slot(
+        &mut self,
+        view: &mut ViewBuilder<'_>,
+        slot: SettingsExtensionSlot<'_>,
+        _store: &SettingsStore,
+    ) {
         if slot != SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Appearance) {
             return;
         }
-        let section_title = self.locale.pick(
-            "Showcase Extensions (Injected via SettingsRenderHooks)",
-            "展厅扩展插槽（通过 SettingsRenderHooks 注入）",
-        );
+        let is_zh = self.locale.is_zh();
+        let section_title = if is_zh {
+            "展厅渲染扩展"
+        } else {
+            "Showcase rendering extensions"
+        };
         view.text_primary(
             mix_key(ACTION_EXTRA_PIXEL_SNAP, 0x10),
             section_title,
             typography::font_size::BODY_STRONG,
             typography::weight::SEMIBOLD,
         );
-        Self::render_toggle_row(
+        Self::render_switch_card(
             view,
             mix_key(ACTION_EXTRA_PIXEL_SNAP, 0x20),
             ACTION_EXTRA_PIXEL_SNAP,
-            self.locale
-                .pick("Pixel Snap alignment", "像素网格对齐（Pixel Snap）"),
-            self.locale.pick(
-                "Align layout coordinates to physical pixels for crisp lines and borders.",
-                "将布局坐标贴合物理像素网格，保持线条与边框锐利清晰。",
-            ),
+            if is_zh {
+                "像素网格对齐（Pixel Snap）"
+            } else {
+                "Pixel Snap alignment"
+            },
+            if is_zh {
+                "将布局边界贴合物理像素网格，保持边缘锐利清晰。"
+            } else {
+                "Snap layout geometry to physical device pixels for crisp edges."
+            },
             self.pixel_snap,
         );
-        Self::render_toggle_row(
+        Self::render_switch_card(
             view,
             mix_key(ACTION_EXTRA_HUD_OVERLAY, 0x20),
             ACTION_EXTRA_HUD_OVERLAY,
-            self.locale
-                .pick("Live FPS HUD overlay", "实时帧率 HUD 浮窗"),
-            self.locale.pick(
-                "Toggle the floating frame-time and primitive telemetry HUD in the title bar.",
-                "切换显示右上角悬浮帧耗时与图元统计 HUD 面板。",
-            ),
+            if is_zh {
+                "实时帧率 HUD 浮窗"
+            } else {
+                "Live FPS HUD overlay"
+            },
+            if is_zh {
+                "在窗口右上角叠加显示实时帧率、图元数与帧耗时面板。"
+            } else {
+                "Show floating frame-rate and primitive count telemetry overlay."
+            },
             self.show_hud,
         );
     }
 
-    fn render_custom_module(
+    fn render_overlays(
         &mut self,
         view: &mut ViewBuilder<'_>,
-        custom_id: &str,
-        _subpage: Option<&str>,
+        store: &SettingsStore,
+        _view_state: &SettingsViewState,
     ) {
-        if custom_id != SHOWCASE_CUSTOM_MODULE_ID {
+        if !self.external_popup.open {
             return;
         }
-        let summary_title = self
-            .locale
-            .pick("Live Showcase Binding", "展厅实时联动状态");
-        let summary_desc = format!("{} · {}", self.theme_summary, self.scale_summary);
+        let is_zh = self.locale.is_zh();
+        let overlay_enabled = store
+            .get_value(SHOWCASE_SETTING_QUICK_INSPECTOR_OVERLAY)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
 
-        let mut summary_card = RawNodeDesc::container()
+        let mut popup = RawNodeDesc::container()
             .column()
-            .width(Dim::percent(100.0))
+            .width(Dim::px(380.0))
             .padding(Edges::ltrb(16.0, 14.0, 16.0, 14.0))
-            .gap(4.0)
-            .radius(CornerRole::Card.base_radius())
-            .fill_token(u32::from(Token::CARD_BG.raw()))
-            .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
-        summary_card.flex_shrink = 0.0;
-        view.container(
-            mix_key(ACTION_CUSTOM_TELEMETRY_OPT_IN, 0x5),
-            summary_card,
-            |card| {
-                card.text_primary(
-                    mix_key(ACTION_CUSTOM_TELEMETRY_OPT_IN, 0x6),
-                    summary_title,
+            .gap(10.0)
+            .fill(u32::from(Token::CARD_BG.raw()))
+            .border(u32::from(Token::ACCENT.raw()), 1.5)
+            .radius(CornerRole::Overlay.base_radius());
+        popup.position = Position::Absolute as u8;
+        popup.inset = Edges {
+            left: 0.0,
+            top: 20.0,
+            right: 24.0,
+            bottom: 0.0,
+        };
+
+        let popup_key = mix_key(ACTION_EXTERNAL_POPUP_CLOSE, 0x9001);
+        view.container(popup_key, popup, |card| {
+            let header_row = RawNodeDesc::container()
+                .row()
+                .width(Dim::percent(100.0))
+                .align(Align::Center)
+                .justify(Justify::SpaceBetween)
+                .gap(8.0);
+            card.container(mix_key(popup_key, 0x01), header_row, |hdr| {
+                hdr.text_primary(
+                    mix_key(popup_key, 0x02),
+                    if is_zh {
+                        "外部弹窗表面演示 · Quick Inspector"
+                    } else {
+                        "External Popup Surface · Quick Inspector"
+                    },
                     typography::font_size::BODY_STRONG,
                     typography::weight::SEMIBOLD,
                 );
-                card.text_muted(
-                    mix_key(ACTION_CUSTOM_TELEMETRY_OPT_IN, 0x7),
-                    summary_desc,
-                    typography::font_size::CAPTION,
+                hdr.button(
+                    ACTION_EXTERNAL_POPUP_CLOSE,
+                    ButtonDesc::label(if is_zh { "关闭" } else { "Close" })
+                        .variant(ButtonVariant::Subtle)
+                        .size(ButtonSize::Sm),
                 );
-            },
-        );
+            });
 
-        Self::render_toggle_row(
-            view,
-            mix_key(ACTION_CUSTOM_TELEMETRY_OPT_IN, 0x20),
-            ACTION_CUSTOM_TELEMETRY_OPT_IN,
-            self.locale
-                .pick("Diagnostics telemetry opt-in", "诊断遥测采集开关"),
-            self.locale.pick(
-                "Collect local frame-time histograms for Showcase performance demos.",
-                "在本地收集帧耗时分布直方图用于展厅性能演示。",
-            ),
-            self.telemetry_opt_in,
-        );
-        Self::render_toggle_row(
-            view,
-            mix_key(ACTION_CUSTOM_COMPACT_CARDS, 0x20),
-            ACTION_CUSTOM_COMPACT_CARDS,
-            self.locale
-                .pick("Compact demo card density", "紧凑示例卡片密度"),
-            self.locale.pick(
-                "Demonstrates custom module boolean state persisted alongside built-in modules.",
-                "演示自定义业务模块布尔状态与内置设置模块协同管理。",
-            ),
-            self.compact_cards,
-        );
+            card.text_muted(
+                mix_key(popup_key, 0x03),
+                format!(
+                    "surface_id: {} · item_id: {}",
+                    self.external_popup.surface_id, self.external_popup.highlighted_item_id
+                ),
+                typography::font_size::CAPTION,
+            );
+
+            Self::render_switch_card(
+                card,
+                mix_key(popup_key, 0x04),
+                ACTION_EXTERNAL_POPUP_TOGGLE,
+                if is_zh {
+                    "快速检视浮动面板"
+                } else {
+                    "Quick Inspector floating overlay"
+                },
+                if is_zh {
+                    "由全局搜索 OpenExternalPopup 意图拉起并高亮定位，修改直接写入 SettingsStore。"
+                } else {
+                    "Opened via OpenExternalPopup search intent; toggling writes directly to SettingsStore."
+                },
+                overlay_enabled,
+            );
+        });
     }
 }
 
@@ -341,26 +532,11 @@ pub fn render_settings_page(
         .with_system_accent(state.system_accent)
         .with_system_transparency(state.system_transparency_enabled);
 
-    let theme_summary = match state.settings_state.appearance.theme {
-        ThemePreference::System => format!(
-            "Theme: Follow System ({})",
-            if state.system_dark { "Dark" } else { "Light" }
-        ),
-        ThemePreference::Light => "Theme: Light".to_owned(),
-        ThemePreference::Dark => "Theme: Dark".to_owned(),
-        ThemePreference::HighContrast => "Theme: High Contrast".to_owned(),
-    };
-    let scale_pct = (state.settings_state.display.clamped_ui_scale() * 100.0).round() as u32;
-    let scale_summary = format!("UI Scale: {scale_pct}% · Locale: {}", state.locale.tag());
-
     let mut hooks = ShowcaseSettingsHooks {
         locale: state.locale,
         pixel_snap: state.pixel_snap,
         show_hud: state.show_hud,
-        telemetry_opt_in: state.custom_telemetry_opt_in,
-        compact_cards: state.custom_compact_cards,
-        theme_summary,
-        scale_summary,
+        external_popup: state.external_popup_demo.clone(),
     };
 
     let mut host_desc = RawNodeDesc::container()
@@ -375,24 +551,25 @@ pub fn render_settings_page(
         bottom: 0.0,
     };
 
+    let (store, view_state, registry) = state.settings_controller.parts_mut();
     view.container(SETTINGS_VIEW_HOST_KEY, host_desc, |host| {
         let _ = host.settings_system(
             SETTINGS_VIEW_ROOT_KEY,
             &config,
-            &state.settings_state,
-            &mut state.settings_view_state,
-            &state.settings_registry,
+            store,
+            view_state,
+            registry,
             &mut hooks,
         );
     });
 }
 
-/// 根据 `settings_state.appearance.theme` 与当前 `system_dark` 同步 Showcase 实际生效的三态主题。
+/// 根据 `SettingsStore` 中的主题偏好与当前 `system_dark` 同步 Showcase 实际生效的三态主题。
 pub fn sync_theme_from_preference(state: &mut GalleryState) {
-    state.theme = state.settings_state.effective_theme_kind(state.system_dark);
+    state.theme = store_effective_theme_kind(state.settings_controller.store(), state.system_dark);
 }
 
-/// 将线性 sRGB 颜色转换为窗口亚克力后景使用的 ARGB8  tint 色值。
+/// 将线性 sRGB 颜色转换为窗口亚克力后景使用的 ARGB8 tint 色值。
 fn color_to_acrylic_tint_argb(color: Color) -> u32 {
     let r = (unbound_math::color::linear_to_srgb(color.r.clamp(0.0, 1.0)) * 255.0).round() as u32;
     let g = (unbound_math::color::linear_to_srgb(color.g.clamp(0.0, 1.0)) * 255.0).round() as u32;
@@ -400,300 +577,244 @@ fn color_to_acrylic_tint_argb(color: Color) -> u32 {
     (0xCCu32 << 24) | ((r & 0xFF) << 16) | ((g & 0xFF) << 8) | (b & 0xFF)
 }
 
-/// 查找与给定连续 UI 缩放最接近的顶栏快捷缩放档位下标。
+/// 查找与给定缩放比例最接近的 `ZOOM_STEPS` 索引。
 #[must_use]
 pub fn nearest_zoom_step(scale: f32) -> usize {
-    let mut best_idx = 0usize;
-    let mut best_dist = f32::MAX;
-    for (idx, &step) in ZOOM_STEPS.iter().enumerate() {
-        let dist = (step - scale).abs();
-        if dist < best_dist {
-            best_dist = dist;
-            best_idx = idx;
-        }
-    }
-    best_idx
+    ZOOM_STEPS
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| {
+            (*a - scale)
+                .abs()
+                .partial_cmp(&(*b - scale).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map_or(0, |(idx, _)| idx)
 }
 
-/// 将设置系统的后景偏好映射为 `unbound_backdrop::MaterialKind`。
+/// 将设置系统后景偏好映射为 Showcase 的 `MaterialKind`。
+#[must_use]
 pub const fn map_backdrop_material(kind: BackdropPreferenceKind) -> MaterialKind {
     match kind {
+        BackdropPreferenceKind::None => MaterialKind::None,
         BackdropPreferenceKind::Mica => MaterialKind::Mica,
         BackdropPreferenceKind::Tabbed => MaterialKind::MicaAlt,
         BackdropPreferenceKind::Acrylic => MaterialKind::Acrylic,
-        BackdropPreferenceKind::None => MaterialKind::None,
     }
 }
 
-/// 计算当前设置态在给定主题与系统透明闸门下的生效后景材质与窗口后景（ADR-0091 二选一契约）。
-///
-/// 当处于任意自定义背景模式、高对比度主题或系统关闭透明效果时，运行时后景挂起为 `None`
-/// 且绝不改写持久化 `settings.appearance.backdrop`。
+/// 按统一生效规则（ADR-0091 / ADR-0102）解析 Showcase 实际应激活的后景材质与窗口后景枚举：
+/// 当主题为高对比度、系统关闭透明效果或背景模式不为 `FollowDesktop` 时，运行时无损挂起为 `None`。
 #[must_use]
 pub fn resolve_showcase_effective_backdrop(
-    settings: &SettingsState,
-    theme: ThemeKind,
+    store: &SettingsStore,
+    resolved_theme: ThemeKind,
     system_transparency_enabled: bool,
 ) -> (MaterialKind, WindowBackdropMaterial) {
-    let effective_pref = resolve_effective_backdrop_preference(
-        settings.background.mode,
-        settings.appearance.backdrop,
-        theme,
+    let preferred = store_backdrop_preference(store);
+    let bg_mode = store_background_settings(store).mode;
+    let effective = resolve_effective_backdrop_preference(
+        bg_mode,
+        preferred,
+        resolved_theme,
         system_transparency_enabled,
     );
     (
-        map_backdrop_material(effective_pref),
-        settings.effective_window_backdrop(theme, system_transparency_enabled),
+        map_backdrop_material(effective),
+        match effective {
+            BackdropPreferenceKind::None => WindowBackdropMaterial::None,
+            BackdropPreferenceKind::Mica => WindowBackdropMaterial::Mica,
+            BackdropPreferenceKind::Tabbed => WindowBackdropMaterial::Tabbed,
+            BackdropPreferenceKind::Acrylic => WindowBackdropMaterial::Acrylic,
+        },
     )
 }
 
-/// 将当前设置态的生效后景与后景强度同步至 Showcase 材质选择与 [`AppContext`]。
+/// 根据当前 [`SettingsStore`]、解析后主题与系统透明开关，同步 Showcase 与 [`AppContext`] 的实际生效后景。
 pub fn sync_effective_backdrop_to_showcase(state: &mut GalleryState, ctx: &mut AppContext) {
+    let resolved_theme =
+        store_effective_theme_kind(state.settings_controller.store(), state.system_dark);
     let (material, window_backdrop) = resolve_showcase_effective_backdrop(
-        &state.settings_state,
-        ctx.theme,
+        state.settings_controller.store(),
+        resolved_theme,
         state.system_transparency_enabled,
     );
-    let strength = state.settings_state.effective_backdrop_strength();
+    let strength = store_effective_backdrop_strength(state.settings_controller.store());
     state.backdrop_selection.material = material;
     state.set_backdrop_strength(strength);
     ctx.set_backdrop(Some(window_backdrop));
     ctx.set_backdrop_strength(strength);
+    ctx.set_transparency_enabled(state.system_transparency_enabled);
 }
 
-/// 将 `SettingsState` 的全部核心偏好一次性同步至 Showcase 状态与 [`AppContext`]（用于重置后回写）。
-fn sync_all_settings_to_showcase(state: &mut GalleryState, ctx: &mut AppContext) {
-    sync_theme_from_preference(state);
-    ctx.theme = state.settings_state.effective_theme_kind(state.system_dark);
+/// 将 [`SettingsStore`] 的全部核心偏好同步至 Showcase 壳层镜像字段与 [`AppContext`]。
+pub fn sync_showcase_shell_from_store(state: &mut GalleryState, ctx: &mut AppContext) {
+    state
+        .settings_controller
+        .apply_to_context(ctx, state.system_dark, state.system_accent);
 
-    let accent = state
-        .settings_state
-        .resolve_accent_color(state.system_accent);
+    let store = state.settings_controller.store();
+    let resolved_theme = store_effective_theme_kind(store, state.system_dark);
+    state.theme = resolved_theme;
+    ctx.theme = resolved_theme;
+
+    let accent = store_resolve_accent_color(store, state.system_accent);
     state.backdrop_accent_tint = color_to_acrylic_tint_argb(accent);
 
-    ctx.set_surface_style(state.settings_state.appearance.surface_style);
-    ctx.set_corner_settings(state.settings_state.appearance.corner);
-    ctx.set_tab_sizing(state.settings_state.appearance.tab_sizing);
-    ctx.set_outline_settings(
-        state
-            .settings_state
-            .appearance
-            .outline_focus
-            .to_theme_outline(),
-    );
-    ctx.set_focus_visual_policy(
-        state
-            .settings_state
-            .appearance
-            .outline_focus
-            .effective_focus_visual_policy(),
-    );
+    let ui_scale = store_clamped_ui_scale(store);
+    let applied_scale = ctx.set_ui_scale(ui_scale);
+    state.custom_ui_scale = Some(applied_scale);
+    state.zoom_step = nearest_zoom_step(applied_scale);
+
+    let locale_tag = store.builtin().language.locale.clone();
+    let devtools_policy = store_devtools_policy(store);
+    let resolved_locale = Locale::resolve_tag_or_system(&locale_tag);
+    if state.locale != resolved_locale {
+        state.apply_resolved_locale(resolved_locale);
+    }
+    ctx.set_locale_enum(resolved_locale);
+
+    if devtools_policy == unbound_settings::DevToolsPolicy::Disabled {
+        state.show_devtools = false;
+    }
+
+    {
+        let (store, view_state, _) = state.settings_controller.parts_mut();
+        let _ = sync_declarative_controls_from_store(ctx, store, view_state);
+    }
+
     sync_effective_backdrop_to_showcase(state, ctx);
-
-    let scale = state.settings_state.display.clamped_ui_scale();
-    state.custom_ui_scale = None;
-    state.zoom_step = nearest_zoom_step(scale);
-    let _ = ctx.set_ui_scale(scale);
-
-    let parsed_locale = Locale::resolve_tag_or_system(&state.settings_state.language.locale_tag);
-    state.apply_resolved_locale(parsed_locale);
-    ctx.set_locale_enum(parsed_locale);
-    let _ = ctx.set_date_time_format_settings(state.settings_state.language.date_time);
-
-    apply_motion_to_context(&state.settings_state.motion, ctx);
-    ctx.set_devtools_policy(state.settings_state.prompts_and_behavior.devtools_policy);
 }
 
-/// 将动效设置同步至运行时 [`AppContext::apply_motion_settings`]。
-fn apply_motion_to_context(motion: &unbound_theme::MotionSettings, ctx: &mut AppContext) {
-    ctx.apply_motion_settings(motion);
-}
-
-/// 将解码出的强类型 [`SettingsEvent`] 实时联动至 Showcase 自身状态与 [`AppContext`]。
+/// 将单条 [`SettingsEvent`] 同步应用至 [`SettingsController`]、[`AppContext`] 与 Showcase 壳层状态。
 pub fn apply_settings_event_to_showcase(
     state: &mut GalleryState,
     event: &SettingsEvent,
     ctx: &mut AppContext,
 ) {
-    match event {
-        SettingsEvent::ThemeChanged(_) => {
-            sync_theme_from_preference(state);
-            ctx.theme = state.settings_state.effective_theme_kind(state.system_dark);
-            sync_effective_backdrop_to_showcase(state, ctx);
-        }
-        SettingsEvent::SurfaceStyleChanged(style) => {
-            ctx.set_surface_style(*style);
-        }
-        SettingsEvent::CornerPresetChanged(_)
-        | SettingsEvent::CornerRadiusScaleChanged(_)
-        | SettingsEvent::CornerCustomNChanged(_) => {
-            ctx.set_corner_settings(state.settings_state.appearance.corner);
-        }
-        SettingsEvent::TabWidthModeChanged(_)
-        | SettingsEvent::TabFixedWidthChanged(_)
-        | SettingsEvent::TabSizingChanged(_) => {
-            ctx.set_tab_sizing(state.settings_state.appearance.tab_sizing);
-        }
-        SettingsEvent::OutlinePrimaryWidthChanged(_)
-        | SettingsEvent::OutlineOutsetGapChanged(_)
-        | SettingsEvent::FocusVisualPolicyChanged(_) => {
-            ctx.set_outline_settings(
-                state
-                    .settings_state
-                    .appearance
-                    .outline_focus
-                    .to_theme_outline(),
-            );
-            ctx.set_focus_visual_policy(
-                state
-                    .settings_state
-                    .appearance
-                    .outline_focus
-                    .effective_focus_visual_policy(),
-            );
-        }
-        SettingsEvent::AccentModeChanged(_) => {
-            let accent = state
-                .settings_state
-                .resolve_accent_color(state.system_accent);
-            state.backdrop_accent_tint = color_to_acrylic_tint_argb(accent);
-        }
-        SettingsEvent::BackdropChanged(_)
-        | SettingsEvent::BackdropStrengthChanged(_)
-        | SettingsEvent::BackgroundChanged(_) => {
-            sync_effective_backdrop_to_showcase(state, ctx);
-        }
-        SettingsEvent::UiScaleChanged(_) => {
-            let scale = state.settings_state.display.clamped_ui_scale();
-            state.custom_ui_scale = Some(scale);
-            state.zoom_step = nearest_zoom_step(scale);
-            let _ = ctx.set_ui_scale(scale);
-        }
-        SettingsEvent::LocaleChanged(tag) => {
-            let parsed = Locale::resolve_tag_or_system(tag);
-            state.apply_resolved_locale(parsed);
-            ctx.set_locale_enum(parsed);
-        }
-        SettingsEvent::DateTimeFormatChanged(dt) => {
-            let _ = ctx.set_date_time_format_settings(*dt);
-        }
-        SettingsEvent::MotionChanged(motion) => {
-            apply_motion_to_context(motion, ctx);
-        }
-        SettingsEvent::LoadingFeedbackChanged(loading_feedback) => {
-            ctx.apply_loading_feedback_settings(loading_feedback);
-        }
-        SettingsEvent::DevToolsPolicyChanged(policy) => {
-            ctx.set_devtools_policy(*policy);
-        }
-        SettingsEvent::ResetRequested(_) => {
-            sync_all_settings_to_showcase(state, ctx);
-        }
-        SettingsEvent::ShowAccentOnTitleBarChanged(_)
-        | SettingsEvent::FontChanged(_)
-        | SettingsEvent::BrowsePictureRequested
-        | SettingsEvent::BrowseSlideshowFolderRequested
-        | SettingsEvent::UpdateSettingsChanged { .. }
-        | SettingsEvent::UpdateReleaseNotesToggled(_)
-        | SettingsEvent::UpdateManualDownloadToggled(_)
-        | SettingsEvent::UpdateLocalPackageToggled(_)
-        | SettingsEvent::UpdateLocalPackagePathChanged(_)
-        | SettingsEvent::UpdateLocalPackageSha256Changed(_)
-        | SettingsEvent::UpdateCheckRequested
-        | SettingsEvent::UpdateDownloadRequested
-        | SettingsEvent::UpdatePauseRequested
-        | SettingsEvent::UpdateResumeRequested
-        | SettingsEvent::UpdateCancelRequested
-        | SettingsEvent::UpdateRestartNowRequested
-        | SettingsEvent::UpdateCopyDownloadLinkRequested(_)
-        | SettingsEvent::UpdateOpenDownloadLinkRequested(_)
-        | SettingsEvent::UpdateBrowseLocalPackageRequested
-        | SettingsEvent::UpdateInstallLocalPackageRequested { .. }
-        | SettingsEvent::NetworkProfileModeChanged(_)
-        | SettingsEvent::NetworkSettingsDraftChanged(_)
-        | SettingsEvent::MirrorRuleReordered { .. }
-        | SettingsEvent::MirrorRulesSortedByLatency
-        | SettingsEvent::NetworkSaveRequested
-        | SettingsEvent::NetworkDiscardDraftRequested
-        | SettingsEvent::NetworkDetectSystemProxyRequested
-        | SettingsEvent::NetworkTestConnectivityRequested
-        | SettingsEvent::NetworkProbeMirrorsRequested
-        | SettingsEvent::NetworkProbeSingleMirrorRequested(_)
-        | SettingsEvent::NetworkImportProfileRequested
-        | SettingsEvent::NetworkExportProfileRequested
-        | SettingsEvent::NetworkImportRulesFromUrlRequested(_)
-        | SettingsEvent::NetworkRestoreBuiltinMirrorsRequested
-        | SettingsEvent::PromptDecisionChanged { .. }
-        | SettingsEvent::PromptDecisionForgotten { .. }
-        | SettingsEvent::PromptDecisionsCleared { .. }
-        | SettingsEvent::WindowCloseBehaviorChanged(_)
-        | SettingsEvent::DevToolsOpenRequested
-        | SettingsEvent::BrowseVideoRequested
-        | SettingsEvent::InstallArtifactRefresh
-        | SettingsEvent::InstallArtifactSetEnabled { .. }
-        | SettingsEvent::InstallArtifactRepair { .. }
-        | SettingsEvent::InstallArtifactApplyBatch { .. }
-        | SettingsEvent::InstallArtifactDiscardPending
-        | SettingsEvent::ModuleNavigated { .. } => {}
-        SettingsEvent::FramePacingChanged(_) => {
-            ctx.set_frame_pacing_config(state.settings_state.display.sanitized_frame_pacing());
-        }
+    state
+        .settings_controller
+        .handle_settings_event(event, WriteUrgency::Discrete);
+
+    // 消费待处理的统一导航意图（例如全局搜索命中 ExternalPopup）。
+    if let Some(SettingsNavigationIntent::OpenExternalPopup {
+        surface_id,
+        item_id,
+    }) = state
+        .settings_controller
+        .view_state_mut()
+        .take_pending_navigation_intent()
+    {
+        state.external_popup_demo.open_for(surface_id, item_id);
     }
+
+    match event {
+        SettingsEvent::FramePacingChanged(_) => {
+            ctx.set_frame_pacing_config(unbound_settings::store_frame_pacing_config(
+                state.settings_controller.store(),
+            ));
+        }
+        SettingsEvent::SoftRestartRequested => {
+            state
+                .settings_controller
+                .handle_settings_event(&SettingsEvent::SoftRestartApplied, WriteUrgency::Discrete);
+        }
+        SettingsEvent::DevToolsOpenRequested => {
+            if store_devtools_policy(state.settings_controller.store())
+                != unbound_settings::DevToolsPolicy::Disabled
+            {
+                state.show_devtools = true;
+            }
+        }
+        SettingsEvent::DevToolsPolicyChanged(policy)
+            if *policy == unbound_settings::DevToolsPolicy::Disabled =>
+        {
+            state.show_devtools = false;
+        }
+        _ => {}
+    }
+
+    sync_showcase_shell_from_store(state, ctx);
     state.bump();
 }
 
-/// 同步设置视图内的文本输入框（搜索框、Hex 颜色、网络代理与离线安装包路径/SHA-256）最新缓冲值。
+/// 同步设置视图内文本输入（搜索框、Hex、代理、本地包路径）与全部声明式控件输入回 [`SettingsStore`]。
 pub fn sync_settings_text_inputs(ctx: &AppContext, state: &mut GalleryState) -> bool {
-    let prev_query = state.settings_view_state.search_query.clone();
-    let prev_hex = state.settings_view_state.hex_input.clone();
-    let prev_proxy_host = state.settings_view_state.proxy_host_input.clone();
-    let prev_proxy_port = state.settings_view_state.proxy_port_input.clone();
-    let prev_proxy_bypass = state.settings_view_state.proxy_bypass_input.clone();
-    let prev_local_path = state.settings_view_state.local_package_path_input.clone();
-    let prev_local_sha = state.settings_view_state.local_package_sha256_input.clone();
+    let prev_query = state.settings_controller.view_state().search_query.clone();
+    let prev_hex = state.settings_controller.view_state().hex_input.clone();
+    let prev_proxy_host = state
+        .settings_controller
+        .view_state()
+        .proxy_host_input
+        .clone();
+    let prev_proxy_port = state
+        .settings_controller
+        .view_state()
+        .proxy_port_input
+        .clone();
+    let prev_proxy_bypass = state
+        .settings_controller
+        .view_state()
+        .proxy_bypass_input
+        .clone();
+    let prev_local_path = state
+        .settings_controller
+        .view_state()
+        .local_package_path_input
+        .clone();
+    let prev_local_sha = state
+        .settings_controller
+        .view_state()
+        .local_package_sha256_input
+        .clone();
 
-    SettingsActionDecoder::sync_text_inputs(
-        ctx,
-        &mut state.settings_view_state,
-        &state.settings_registry,
-    );
+    let declarative_events = {
+        let (store, view_state, registry) = state.settings_controller.parts_mut();
+        SettingsActionDecoder::sync_text_inputs(ctx, view_state, registry);
+        if view_state.local_package_path_input != prev_local_path {
+            view_state.updates_runtime.local_package_path =
+                view_state.local_package_path_input.clone();
+        }
+        if view_state.local_package_sha256_input != prev_local_sha {
+            view_state.updates_runtime.local_package_sha256 =
+                view_state.local_package_sha256_input.clone();
+        }
+        sync_declarative_inputs_to_store(ctx, store, view_state)
+    };
 
-    if state.settings_view_state.local_package_path_input != prev_local_path {
-        state.settings_state.updates.local_package_path =
-            state.settings_view_state.local_package_path_input.clone();
+    if !declarative_events.is_empty() {
+        let _ = state
+            .settings_controller
+            .schedule_save_if_dirty(WriteUrgency::Continuous);
     }
-    if state.settings_view_state.local_package_sha256_input != prev_local_sha {
-        state.settings_state.updates.local_package_sha256 =
-            state.settings_view_state.local_package_sha256_input.clone();
-    }
 
-    let changed = state.settings_view_state.search_query != prev_query
-        || state.settings_view_state.hex_input != prev_hex
-        || state.settings_view_state.proxy_host_input != prev_proxy_host
-        || state.settings_view_state.proxy_port_input != prev_proxy_port
-        || state.settings_view_state.proxy_bypass_input != prev_proxy_bypass
-        || state.settings_view_state.local_package_path_input != prev_local_path
-        || state.settings_view_state.local_package_sha256_input != prev_local_sha;
+    let vs = state.settings_controller.view_state();
+    let changed = !declarative_events.is_empty()
+        || vs.search_query != prev_query
+        || vs.hex_input != prev_hex
+        || vs.proxy_host_input != prev_proxy_host
+        || vs.proxy_port_input != prev_proxy_port
+        || vs.proxy_bypass_input != prev_proxy_bypass
+        || vs.local_package_path_input != prev_local_path
+        || vs.local_package_sha256_input != prev_local_sha;
     if changed {
         state.bump();
     }
     changed
 }
 
-/// 设置页点击分发结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 设置页交互事件分发结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsClickOutcome {
     /// 目标节点不属于设置页控件。
     NotHandled,
-    /// 设置页已消费并完成状态归约。
+    /// 已在设置页或更新桥接器内部消费完成。
     Handled,
-    /// 设置页已消费并需要桌面宿主执行平台边界动作（剪贴板、外部链接、文件框或退出交接）。
+    /// 需要由宿主壳层执行的受控系统边界动作（剪贴板、外部链接、本地包选择、重启退出等）。
     HostAction(BridgeHostAction),
 }
 
-/// 处理设置页面内支持连续拖拽控件（滑块、色盘等）的实时预览分发。
-///
-/// 非拖拽型控件返回 [`SettingsClickOutcome::NotHandled`]，交由外层回退常规指针移动逻辑。
+/// 处理设置页内的滑块与颜色选择器连续拖拽交互（仅解码可拖拽控件键，避免拖拽误触开关）。
 pub fn handle_settings_drag(
     node: u64,
     state: &mut GalleryState,
@@ -707,7 +828,7 @@ pub fn handle_settings_drag(
     handle_settings_click(node, state, ctx, updater, install_artifacts)
 }
 
-/// 处理设置页面内控件的点击动作（含扩展行插槽、自定义模块、内置设置事件、安装产物与真实更新桥接）。
+/// 统一处理设置页内所有节点点击（含 Showcase 扩展开关、外部弹窗演示、内置与声明式设置动作）。
 pub fn handle_settings_click(
     node: u64,
     state: &mut GalleryState,
@@ -726,87 +847,159 @@ pub fn handle_settings_click(
             state.bump();
             return SettingsClickOutcome::Handled;
         }
-        ACTION_CUSTOM_TELEMETRY_OPT_IN => {
-            state.custom_telemetry_opt_in = !state.custom_telemetry_opt_in;
+        ACTION_EXTERNAL_POPUP_CLOSE => {
+            state.external_popup_demo.close();
             state.bump();
             return SettingsClickOutcome::Handled;
         }
-        ACTION_CUSTOM_COMPACT_CARDS => {
-            state.custom_compact_cards = !state.custom_compact_cards;
+        ACTION_EXTERNAL_POPUP_TOGGLE => {
+            let current = state
+                .settings_controller
+                .store()
+                .get_value(SHOWCASE_SETTING_QUICK_INSPECTOR_OVERLAY)
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let _ = state.settings_controller.set_value(
+                SHOWCASE_SETTING_QUICK_INSPECTOR_OVERLAY,
+                json!(!current),
+                WriteUrgency::Discrete,
+            );
             state.bump();
             return SettingsClickOutcome::Handled;
         }
         _ => {}
     }
 
-    // 先拉取最新滑块与文本输入瞬态缓冲，确保点击或拖拽滑块时解码读到当前帧数值。
-    SettingsActionDecoder::sync_text_inputs(
+    let prev_view_state = state.settings_controller.view_state().clone();
+    let Some(event) = state.settings_controller.decode_and_handle_action(
+        node,
         ctx,
-        &mut state.settings_view_state,
-        &state.settings_registry,
-    );
-
-    let decoded = if state.locale == Locale::EnUs {
-        SettingsActionDecoder::decode(
-            node,
-            &state.settings_state,
-            &mut state.settings_view_state,
-            &state.settings_registry,
-        )
-    } else {
-        SettingsActionDecoder::decode_with_locale(
-            node,
-            &state.settings_state,
-            &mut state.settings_view_state,
-            &state.settings_registry,
-            state.locale,
-        )
-    };
-
-    if let Some(event) = decoded {
-        if install_artifacts.handle_event(&event, &mut state.settings_state)
-            == InstallArtifactsBridgeOutcome::Handled
-        {
+        state.system_dark,
+        state.system_accent,
+    ) else {
+        if *state.settings_controller.view_state() != prev_view_state {
+            if let Some(SettingsNavigationIntent::OpenExternalPopup {
+                surface_id,
+                item_id,
+            }) = state
+                .settings_controller
+                .view_state_mut()
+                .take_pending_navigation_intent()
+            {
+                state.external_popup_demo.open_for(surface_id, item_id);
+            }
             state.bump();
             return SettingsClickOutcome::Handled;
         }
-        match updater.handle_settings_event(&event, &mut state.settings_state) {
-            BridgeEventOutcome::Handled => {
-                state.bump();
-                return SettingsClickOutcome::Handled;
+        return SettingsClickOutcome::NotHandled;
+    };
+
+    // 检查是否产生了 ExternalPopup 导航意图。
+    if let Some(SettingsNavigationIntent::OpenExternalPopup {
+        surface_id,
+        item_id,
+    }) = state
+        .settings_controller
+        .view_state_mut()
+        .take_pending_navigation_intent()
+    {
+        state.external_popup_demo.open_for(surface_id, item_id);
+    }
+
+    // 路由安装产物事件。
+    let install_outcome = {
+        let (_, view_state, _) = state.settings_controller.parts_mut();
+        install_artifacts.handle_event(&event, view_state)
+    };
+    if matches!(install_outcome, InstallArtifactsBridgeOutcome::Handled) {
+        state.bump();
+        return SettingsClickOutcome::Handled;
+    }
+
+    // 路由自更新与共享网络档案事件。
+    let updater_outcome = {
+        let (store, view_state, _) = state.settings_controller.parts_mut();
+        updater.handle_settings_event(&event, store, view_state)
+    };
+    match updater_outcome {
+        BridgeEventOutcome::Handled => {
+            sync_showcase_shell_from_store(state, ctx);
+            state.bump();
+            SettingsClickOutcome::Handled
+        }
+        BridgeEventOutcome::HostAction(action) => {
+            sync_showcase_shell_from_store(state, ctx);
+            state.bump();
+            SettingsClickOutcome::HostAction(action)
+        }
+        BridgeEventOutcome::Ignored => {
+            match &event {
+                SettingsEvent::FramePacingChanged(_) => {
+                    ctx.set_frame_pacing_config(unbound_settings::store_frame_pacing_config(
+                        state.settings_controller.store(),
+                    ));
+                }
+                SettingsEvent::SoftRestartRequested => {
+                    state.settings_controller.handle_settings_event(
+                        &SettingsEvent::SoftRestartApplied,
+                        WriteUrgency::Discrete,
+                    );
+                }
+                SettingsEvent::DevToolsOpenRequested
+                    if store_devtools_policy(state.settings_controller.store())
+                        != unbound_settings::DevToolsPolicy::Disabled =>
+                {
+                    state.show_devtools = true;
+                }
+                _ => {}
             }
-            BridgeEventOutcome::HostAction(action) => {
-                state.bump();
-                return SettingsClickOutcome::HostAction(action);
-            }
-            BridgeEventOutcome::Ignored => {
-                apply_event(&mut state.settings_state, &event);
-                apply_settings_event_to_showcase(state, &event, ctx);
-                return SettingsClickOutcome::Handled;
-            }
+            sync_showcase_shell_from_store(state, ctx);
+            state.bump();
+            SettingsClickOutcome::Handled
         }
     }
-    SettingsClickOutcome::NotHandled
+}
+
+/// 将主题偏好写回 `SettingsController` 并同步到 Showcase 状态。
+pub fn set_showcase_theme_preference(state: &mut GalleryState, preference: ThemePreference) {
+    state.settings_controller.handle_settings_event(
+        &SettingsEvent::ThemeChanged(preference),
+        WriteUrgency::Discrete,
+    );
+    sync_theme_from_preference(state);
+}
+
+/// 读取当前 `SettingsStore` 中的主题偏好。
+#[must_use]
+pub fn current_theme_preference(state: &GalleryState) -> ThemePreference {
+    store_theme_preference(state.settings_controller.store())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unbound_icons::IconSource;
-    use unbound_widgets::WidgetIcon;
 
     #[test]
-    fn showcase_settings_l1_sidebar_uses_fluent_color_icons() {
-        let registry = build_showcase_settings_registry();
-        let modules = registry.modules();
+    fn showcase_settings_registry_exposes_all_builtin_and_custom_modules() {
+        let controller = build_showcase_settings_controller();
+        let registry = controller.registry();
+        assert_eq!(registry.modules().len(), 16);
         assert!(
-            modules.len() >= 8,
-            "expected 7 builtin modules + 1 showcase custom module"
+            registry
+                .find_module(&SettingsModuleId::Custom(
+                    SHOWCASE_CUSTOM_MODULE_ID.to_owned()
+                ))
+                .is_some()
         );
-        for module in modules {
+        for module in registry.modules() {
             assert!(
-                matches!(module.icon, WidgetIcon::Source(IconSource::FluentColor(_))),
-                "settings L1 sidebar module {:?} should use FluentColorIcon, got {:?}",
+                matches!(
+                    module.icon,
+                    unbound_widgets::WidgetIcon::Source(unbound_widgets::IconSource::FluentColor(
+                        _
+                    ))
+                ),
+                "settings module {:?} must use color icon in L1 sidebar, got {:?}",
                 module.id,
                 module.icon
             );
@@ -819,8 +1012,16 @@ mod tests {
 
         let mut state = GalleryState::default();
         state.system_transparency_enabled = true;
-        state.settings_state.appearance.backdrop = BackdropPreferenceKind::Acrylic;
-        state.settings_state.background.mode = BackgroundMode::FollowDesktop;
+        state.settings_controller.handle_settings_event(
+            &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Acrylic),
+            WriteUrgency::Discrete,
+        );
+        let mut init_bg = store_background_settings(state.settings_controller.store());
+        init_bg.mode = BackgroundMode::FollowDesktop;
+        state.settings_controller.handle_settings_event(
+            &SettingsEvent::BackgroundChanged(init_bg),
+            WriteUrgency::Discrete,
+        );
 
         let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
         ctx.theme = ThemeKind::Dark;
@@ -837,10 +1038,9 @@ mod tests {
             BackgroundMode::Slideshow,
             BackgroundMode::Video,
         ] {
-            let mut next_bg = state.settings_state.background.clone();
+            let mut next_bg = store_background_settings(state.settings_controller.store());
             next_bg.mode = mode;
             let ev = SettingsEvent::BackgroundChanged(next_bg);
-            apply_event(&mut state.settings_state, &ev);
             apply_settings_event_to_showcase(&mut state, &ev, &mut ctx);
 
             assert_eq!(
@@ -854,31 +1054,33 @@ mod tests {
                 "mode {mode:?} must suspend AppContext window backdrop"
             );
             assert_eq!(
-                state.settings_state.appearance.backdrop,
+                store_backdrop_preference(state.settings_controller.store()),
                 BackdropPreferenceKind::Acrylic
             );
         }
 
         // 3. 切回 FollowDesktop 时无损恢复 Acrylic。
-        let mut back_bg = state.settings_state.background.clone();
+        let mut back_bg = store_background_settings(state.settings_controller.store());
         back_bg.mode = BackgroundMode::FollowDesktop;
         let ev = SettingsEvent::BackgroundChanged(back_bg);
-        apply_event(&mut state.settings_state, &ev);
         apply_settings_event_to_showcase(&mut state, &ev, &mut ctx);
         assert_eq!(state.backdrop_selection.material, MaterialKind::Acrylic);
         assert_eq!(ctx.backdrop(), Some(WindowBackdropMaterial::Acrylic));
 
         // 4. 高对比度或系统关闭透明时均挂起为 None。
         let (mat_hc, win_hc) = resolve_showcase_effective_backdrop(
-            &state.settings_state,
+            state.settings_controller.store(),
             ThemeKind::HighContrast,
             true,
         );
         assert_eq!(mat_hc, MaterialKind::None);
         assert_eq!(win_hc, WindowBackdropMaterial::None);
 
-        let (mat_off, win_off) =
-            resolve_showcase_effective_backdrop(&state.settings_state, ThemeKind::Dark, false);
+        let (mat_off, win_off) = resolve_showcase_effective_backdrop(
+            state.settings_controller.store(),
+            ThemeKind::Dark,
+            false,
+        );
         assert_eq!(mat_off, MaterialKind::None);
         assert_eq!(win_off, WindowBackdropMaterial::None);
     }
@@ -890,14 +1092,12 @@ mod tests {
         ctx.theme = ThemeKind::Dark;
 
         let ev = SettingsEvent::BackdropStrengthChanged(0.42);
-        apply_event(&mut state.settings_state, &ev);
         apply_settings_event_to_showcase(&mut state, &ev, &mut ctx);
         assert!((state.backdrop_strength - 0.42).abs() < 1e-6);
         assert!((ctx.backdrop_strength() - 0.42).abs() < 1e-6);
 
         // 非有限与越界值应经统一入口规范化。
         let nan_ev = SettingsEvent::BackdropStrengthChanged(f32::NAN);
-        apply_event(&mut state.settings_state, &nan_ev);
         apply_settings_event_to_showcase(&mut state, &nan_ev, &mut ctx);
         assert!((state.backdrop_strength - 1.0).abs() < 1e-6);
         assert!((ctx.backdrop_strength() - 1.0).abs() < 1e-6);
@@ -927,7 +1127,10 @@ mod tests {
         assert_eq!(state.pixel_snap, prev_pixel_snap);
 
         // 后景强度滑块拖拽经通用设置页分发更新状态与上下文。
-        state.settings_view_state.backdrop_strength_input = 0.35;
+        state
+            .settings_controller
+            .view_state_mut()
+            .backdrop_strength_input = 0.35;
         assert_eq!(
             handle_settings_drag(
                 unbound_settings::SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY,
@@ -942,7 +1145,10 @@ mod tests {
         assert!((ctx.backdrop_strength() - 0.35).abs() < 1e-6);
 
         // 圆角超椭圆指数滑块同样走统一拖拽通道。
-        state.settings_view_state.corner_custom_n_input = 3.5;
+        state
+            .settings_controller
+            .view_state_mut()
+            .corner_custom_n_input = 3.5;
         assert_eq!(
             handle_settings_drag(
                 unbound_settings::SETTINGS_SLIDER_CORNER_N_KEY,
@@ -953,26 +1159,33 @@ mod tests {
             ),
             SettingsClickOutcome::Handled
         );
-        assert!((state.settings_state.appearance.corner.custom_n - 3.5).abs() < 1e-6);
+        assert!(
+            (unbound_settings::store_corner_settings(state.settings_controller.store()).custom_n
+                - 3.5)
+                .abs()
+                < 1e-6
+        );
     }
 
     #[test]
-    fn showcase_settings_three_zone_sidebar_bilingual_and_custom_module_interaction() {
+    fn showcase_settings_three_zone_sidebar_bilingual_and_declarative_custom_module() {
         use unbound_settings::SidebarEntry;
 
-        let registry = build_showcase_settings_registry();
+        let controller = build_showcase_settings_controller();
 
-        // 1. 验证英文与中文下均投影为 Experience(4 项) -> Separator -> App(Header + Showcase Demo) -> Separator -> System(3 项)。
+        // 1. 验证英文与中文下均投影为 Experience(7 项) -> Separator -> App(Header + Showcase Demo) -> Separator -> System(7 项，Installation 条件隐藏)。
         for (locale, expected_header) in [
             (Locale::EnUs, "Showcase"),
             (Locale::ZhCn, "展厅扩展"), // lang-allow: bilingual ZhCn header assertion
         ] {
-            let projection = registry.project_sidebar(locale);
+            let projection = controller
+                .registry()
+                .project_sidebar_for_state(locale, controller.view_state());
             assert!(projection.footer_items.is_empty());
-            assert_eq!(projection.entries.len(), 11);
+            assert_eq!(projection.entries.len(), 18);
 
-            // 顶部 Experience 4 项。
-            let exp_ids: Vec<_> = projection.entries[..4]
+            // 顶部 Experience 7 项（含 Workspace / InputAndSearch / Shortcuts）。
+            let exp_ids: Vec<_> = projection.entries[..7]
                 .iter()
                 .map(|entry| match entry {
                     SidebarEntry::Item { module_id, .. } => module_id.clone(),
@@ -986,28 +1199,31 @@ mod tests {
                     SettingsModuleId::Builtin(BuiltinSettingsModule::Background),
                     SettingsModuleId::Builtin(BuiltinSettingsModule::Display),
                     SettingsModuleId::Builtin(BuiltinSettingsModule::Language),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::Workspace),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::InputAndSearch),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::Shortcuts),
                 ]
             );
 
-            // 自动分隔线 + App 分组头 + 自定义模块 + 自动分隔线。
-            assert_eq!(projection.entries[4], SidebarEntry::Separator);
+            // 自动分隔线 + App 分组头 + 声明式自定义模块 + 自动分隔线。
+            assert_eq!(projection.entries[7], SidebarEntry::Separator);
             assert_eq!(
-                projection.entries[5],
+                projection.entries[8],
                 SidebarEntry::Header {
                     title: expected_header.to_owned(),
                 }
             );
             assert!(matches!(
-                &projection.entries[6],
+                &projection.entries[9],
                 SidebarEntry::Item {
                     module_id: SettingsModuleId::Custom(id),
                     ..
                 } if id == SHOWCASE_CUSTOM_MODULE_ID
             ));
-            assert_eq!(projection.entries[7], SidebarEntry::Separator);
+            assert_eq!(projection.entries[10], SidebarEntry::Separator);
 
-            // 末尾 System 3 项。
-            let sys_ids: Vec<_> = projection.entries[8..11]
+            // 末尾 System 7 项（含 Storage / Diagnostics / Mcp / SystemAndPermissions，Installation 默认隐藏）。
+            let sys_ids: Vec<_> = projection.entries[11..18]
                 .iter()
                 .map(|entry| match entry {
                     SidebarEntry::Item { module_id, .. } => module_id.clone(),
@@ -1019,12 +1235,16 @@ mod tests {
                 vec![
                     SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
                     SettingsModuleId::Builtin(BuiltinSettingsModule::PromptsAndBehavior),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::Storage),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::Diagnostics),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::Mcp),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::SystemAndPermissions),
                     SettingsModuleId::Builtin(BuiltinSettingsModule::Updates),
                 ]
             );
         }
 
-        // 2. 验证语言切换与自定义模块交互行为一致。
+        // 2. 验证声明式自定义模块开关与 SoftRestart 项经 SettingsController 零胶水闭环。
         let mut state = GalleryState::default();
         let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
         let mut updater = ShowcaseUpdater::new_default();
@@ -1033,35 +1253,36 @@ mod tests {
         );
 
         let zh_ev = SettingsEvent::LocaleChanged("zh-CN".to_owned());
-        apply_event(&mut state.settings_state, &zh_ev);
         apply_settings_event_to_showcase(&mut state, &zh_ev, &mut ctx);
         assert_eq!(state.locale, Locale::ZhCn);
 
-        let prev_telemetry = state.custom_telemetry_opt_in;
+        let toggle_key =
+            unbound_settings::declarative_toggle_key(SHOWCASE_SETTING_TELEMETRY_OPT_IN);
         assert_eq!(
             handle_settings_click(
-                ACTION_CUSTOM_TELEMETRY_OPT_IN,
+                toggle_key,
                 &mut state,
                 &mut ctx,
                 &mut updater,
-                &install_artifacts,
+                &install_artifacts
             ),
             SettingsClickOutcome::Handled
         );
-        assert_eq!(state.custom_telemetry_opt_in, !prev_telemetry);
+        assert_eq!(
+            state
+                .settings_controller
+                .store()
+                .get_value(SHOWCASE_SETTING_TELEMETRY_OPT_IN),
+            Some(json!(false))
+        );
 
-        let prev_compact = state.custom_compact_cards;
-        assert_eq!(
-            handle_settings_click(
-                ACTION_CUSTOM_COMPACT_CARDS,
-                &mut state,
-                &mut ctx,
-                &mut updater,
-                &install_artifacts,
-            ),
-            SettingsClickOutcome::Handled
-        );
-        assert_eq!(state.custom_compact_cards, !prev_compact);
+        // 修改 SoftRestart 项应自动标记 pending_soft_restart。
+        let soft_ev = SettingsEvent::DeclarativeValueChanged {
+            key: SHOWCASE_SETTING_WORKER_THREADS.to_owned(),
+            value: json!(8),
+        };
+        apply_settings_event_to_showcase(&mut state, &soft_ev, &mut ctx);
+        assert!(state.settings_controller.store().requires_soft_restart());
     }
 
     #[test]
@@ -1078,7 +1299,6 @@ mod tests {
             SettingsEvent::OutlineOutsetGapChanged(2.5),
             SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Always),
         ] {
-            apply_event(&mut state.settings_state, &ev);
             apply_settings_event_to_showcase(&mut state, &ev, &mut ctx);
         }
         assert!((ctx.outline_metrics().selection_outline_width - 3.5).abs() < 1e-4);
@@ -1088,7 +1308,6 @@ mod tests {
         // 2. 重置 Appearance 模块后，AppContext 内的外框度量与焦点策略必须同步清零回默认值。
         let reset_appearance =
             SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Appearance));
-        apply_event(&mut state.settings_state, &reset_appearance);
         apply_settings_event_to_showcase(&mut state, &reset_appearance, &mut ctx);
         assert_eq!(ctx.outline_metrics(), OutlineMetrics::default());
         assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Auto);
@@ -1099,14 +1318,12 @@ mod tests {
             SettingsEvent::OutlineOutsetGapChanged(1.5),
             SettingsEvent::FocusVisualPolicyChanged(FocusVisualPolicy::Always),
         ] {
-            apply_event(&mut state.settings_state, &ev);
             apply_settings_event_to_showcase(&mut state, &ev, &mut ctx);
         }
         assert!((ctx.outline_metrics().selection_outline_width - 1.25).abs() < 1e-4);
         assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Always);
 
         let reset_all = SettingsEvent::ResetRequested(None);
-        apply_event(&mut state.settings_state, &reset_all);
         apply_settings_event_to_showcase(&mut state, &reset_all, &mut ctx);
         assert_eq!(ctx.outline_metrics(), OutlineMetrics::default());
         assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Auto);
@@ -1119,19 +1336,20 @@ mod tests {
 
         // 1. 先显式切到具体语种，确认 locale_tag 被同步为该语种。
         let zh_ev = SettingsEvent::LocaleChanged("zh-CN".to_owned());
-        apply_event(&mut state.settings_state, &zh_ev);
         apply_settings_event_to_showcase(&mut state, &zh_ev, &mut ctx);
-        assert_eq!(state.settings_state.language.locale_tag, "zh-CN");
+        assert_eq!(
+            state.settings_controller.store().builtin().language.locale,
+            "zh-CN"
+        );
         assert_eq!(state.locale, Locale::ZhCn);
         assert_eq!(ctx.locale(), Locale::ZhCn);
 
         // 2. 选择「跟随系统」（"auto"）后，运行时生效语种按系统解析，但设置态必须保留 "auto"。
         let auto_ev = SettingsEvent::LocaleChanged(unbound_app::AUTO_LOCALE_TAG.to_owned());
-        apply_event(&mut state.settings_state, &auto_ev);
         apply_settings_event_to_showcase(&mut state, &auto_ev, &mut ctx);
         let expected_system = Locale::from_system();
         assert_eq!(
-            state.settings_state.language.locale_tag,
+            state.settings_controller.store().builtin().language.locale,
             unbound_app::AUTO_LOCALE_TAG
         );
         assert_eq!(state.locale, expected_system);
@@ -1139,15 +1357,16 @@ mod tests {
 
         // 3. 切回非默认语种后执行全局重置，locale_tag 同样必须恢复并保持为 "auto"。
         let ja_ev = SettingsEvent::LocaleChanged("ja-JP".to_owned());
-        apply_event(&mut state.settings_state, &ja_ev);
         apply_settings_event_to_showcase(&mut state, &ja_ev, &mut ctx);
-        assert_eq!(state.settings_state.language.locale_tag, "ja-JP");
+        assert_eq!(
+            state.settings_controller.store().builtin().language.locale,
+            "ja-JP"
+        );
 
         let reset_all = SettingsEvent::ResetRequested(None);
-        apply_event(&mut state.settings_state, &reset_all);
         apply_settings_event_to_showcase(&mut state, &reset_all, &mut ctx);
         assert_eq!(
-            state.settings_state.language.locale_tag,
+            state.settings_controller.store().builtin().language.locale,
             unbound_app::AUTO_LOCALE_TAG
         );
         assert_eq!(state.locale, expected_system);
@@ -1166,8 +1385,9 @@ mod tests {
         // 1. 默认开发态/便携态：`Installation` 条件内置模块自动隐藏，不污染侧栏。
         let mut state = GalleryState::default();
         let default_proj = state
-            .settings_registry
-            .project_sidebar_for_state(Locale::EnUs, &state.settings_state);
+            .settings_controller
+            .registry()
+            .project_sidebar_for_state(Locale::EnUs, state.settings_controller.view_state());
         assert!(
             !default_proj.entries.iter().any(|entry| matches!(
                 entry,
@@ -1185,11 +1405,12 @@ mod tests {
                 .into_bridge();
         assert!(bridge.start_probe());
         assert!(bridge.wait_idle(Duration::from_secs(2)));
-        bridge.sync(&mut state.settings_state);
+        bridge.sync(state.settings_controller.view_state_mut());
 
         let installed_proj = state
-            .settings_registry
-            .project_sidebar_for_state(Locale::EnUs, &state.settings_state);
+            .settings_controller
+            .registry()
+            .project_sidebar_for_state(Locale::EnUs, state.settings_controller.view_state());
         assert!(
             installed_proj.entries.iter().any(|entry| matches!(
                 entry,
@@ -1204,7 +1425,8 @@ mod tests {
         let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
         let mut updater = ShowcaseUpdater::new_default();
         let path_idx = state
-            .settings_state
+            .settings_controller
+            .view_state()
             .install_artifacts
             .artifacts
             .iter()
@@ -1216,10 +1438,11 @@ mod tests {
             SettingsClickOutcome::Handled
         );
         assert!(bridge.wait_idle(Duration::from_secs(2)));
-        bridge.sync(&mut state.settings_state);
+        bridge.sync(state.settings_controller.view_state_mut());
         assert_eq!(
             state
-                .settings_state
+                .settings_controller
+                .view_state()
                 .install_artifacts
                 .find_artifact("integration.path")
                 .map(|a| a.state),

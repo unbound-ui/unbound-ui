@@ -10,15 +10,19 @@ use std::collections::BTreeSet;
 
 use unbound_app::i18n::Locale;
 use unbound_app::prompt_decisions::{PROMPT_ID_WINDOW_CLOSE, PromptDescriptor};
+use unbound_settings_core::{
+    PinyinMatcher, PinyinSearchConfig, SettingDefinition, SettingSchemaRegistry, SettingSurface,
+    SettingsStore, ShuangpinScheme as CoreShuangpinScheme,
+};
 use unbound_text::search::{SearchConfig, SearchField, SearchMatcher};
 
+use super::event::SettingsViewState;
 use super::i18n::LocalizedText;
 use super::install_artifacts::InstallArtifactDescriptor;
 use super::module::{
     BuiltinSettingsModule, SettingsItemMeta, SettingsModuleId, SettingsModuleKind,
     SettingsRegistry, builtin_module_descriptor,
 };
-use super::state::SettingsState;
 
 /// 标题字段权重（当前界面语种）。
 const WEIGHT_TITLE_PRIMARY: u32 = 120;
@@ -50,6 +54,10 @@ pub struct SettingsSearchHit {
     pub module_id: SettingsModuleId,
     /// 可选所属子页面标识（用于钻入跳转）。
     pub subpage_id: Option<String>,
+    /// 可选所属折叠卡或分节标识（命中时自动展开父 `SettingsExpander`）。
+    pub section_id: Option<String>,
+    /// 命中项归属表面（主设置中心页面或外部独立弹窗）。
+    pub surface: SettingSurface,
     /// 命中设置项的稳定唯一键。
     pub item_id: String,
     /// 按当前语种解析后的设置项标题。
@@ -73,6 +81,59 @@ struct SearchQueryContext<'a> {
     full_query_lower: String,
     primary_matcher: SearchMatcher,
     fuzzy_matcher: Option<SearchMatcher>,
+    core_pinyin_matcher: Option<PinyinMatcher>,
+}
+
+/// 将标准 [`Locale`] 转换为规范 BCP-47 语种标签字符串。
+#[must_use]
+pub const fn locale_to_bcp47(locale: Locale) -> &'static str {
+    match locale {
+        Locale::EnUs => "en-US",
+        Locale::ZhCn => "zh-CN",
+        Locale::ZhTw => "zh-TW",
+        Locale::JaJp => "ja-JP",
+        Locale::KoKr => "ko-KR",
+        Locale::DeDe => "de-DE",
+        Locale::FrFr => "fr-FR",
+    }
+}
+
+/// 从 [`SettingsStore`] 的 `input_and_search` 段构建 [`PinyinSearchConfig`]。
+#[must_use]
+pub fn pinyin_config_from_store(store: &SettingsStore) -> PinyinSearchConfig {
+    let sec = &store.builtin().input_and_search;
+    PinyinSearchConfig {
+        enable_quanpin: sec.search_quanpin_enabled,
+        enable_shuangpin: sec.search_shuangpin_enabled,
+        shuangpin_scheme: sec.search_shuangpin_scheme,
+        enable_initials: sec.search_initials_enabled,
+    }
+}
+
+/// 将 `unbound-settings-core` 双拼方案枚举映射至 `unbound-text` 双拼方案枚举。
+pub const fn core_shuangpin_to_text(
+    scheme: CoreShuangpinScheme,
+) -> unbound_text::pinyin::ShuangpinScheme {
+    match scheme {
+        CoreShuangpinScheme::Microsoft => unbound_text::pinyin::ShuangpinScheme::Microsoft,
+        CoreShuangpinScheme::Xiaohe => unbound_text::pinyin::ShuangpinScheme::Xiaohe,
+        CoreShuangpinScheme::Ziranma => unbound_text::pinyin::ShuangpinScheme::Natural,
+        CoreShuangpinScheme::Sogou => unbound_text::pinyin::ShuangpinScheme::Sogou,
+        CoreShuangpinScheme::SmartAbc => unbound_text::pinyin::ShuangpinScheme::SmartAbc,
+        CoreShuangpinScheme::Ziguang => unbound_text::pinyin::ShuangpinScheme::Ziguang,
+    }
+}
+
+/// 将字符串模块标识解析为 [`SettingsModuleId`]（优先匹配内置模块，否则归为自定义模块）。
+pub(crate) fn resolve_module_id_from_str(module_id: &str) -> SettingsModuleId {
+    if let Some(builtin) = BuiltinSettingsModule::ALL
+        .into_iter()
+        .find(|m| m.id() == module_id)
+    {
+        SettingsModuleId::Builtin(builtin)
+    } else {
+        SettingsModuleId::Custom(module_id.to_owned())
+    }
 }
 
 impl SettingsSearchIndex {
@@ -106,17 +167,26 @@ impl SettingsSearchIndex {
         max_results: usize,
         config: SearchConfig,
     ) -> Vec<SettingsSearchHit> {
-        Self::search_internal(registry, None, query, locale, max_results, config)
+        Self::search_internal(
+            registry,
+            None,
+            None,
+            query,
+            locale,
+            max_results,
+            config,
+            None,
+        )
     }
 
-    /// 结合运行期 [`SettingsState`] 在 `registry` 中检索与 `query` 匹配的设置项。
+    /// 结合运行期 [`SettingsViewState`] 在 `registry` 中检索与 `query` 匹配的设置项。
     ///
     /// 当 `state.install_artifacts.is_available()` 为 `true` 时，条件内置模块「安装」及其动态产物列表
     /// （含已知内置 7 语种文案与未知扩展产物的协议多语种文案）自动纳入跨语种全局搜索；不可用时完全过滤。
     #[must_use]
     pub fn search_for_state(
         registry: &SettingsRegistry,
-        state: &SettingsState,
+        state: &SettingsViewState,
         query: &str,
         locale: Locale,
         max_results: usize,
@@ -131,26 +201,144 @@ impl SettingsSearchIndex {
         )
     }
 
-    /// 结合运行期 [`SettingsState`] 与指定 [`SearchConfig`] 在 `registry` 中检索设置项。
+    /// 结合运行期 [`SettingsViewState`] 与指定 [`SearchConfig`] 在 `registry` 中检索设置项。
     #[must_use]
     pub fn search_for_state_with_config(
         registry: &SettingsRegistry,
-        state: &SettingsState,
+        state: &SettingsViewState,
         query: &str,
         locale: Locale,
         max_results: usize,
         config: SearchConfig,
     ) -> Vec<SettingsSearchHit> {
-        Self::search_internal(registry, Some(state), query, locale, max_results, config)
+        Self::search_internal(
+            registry,
+            None,
+            Some(state),
+            query,
+            locale,
+            max_results,
+            config,
+            None,
+        )
     }
 
+    /// 结合 [`SettingsStore`]（自动索引全部已注册 [`SettingDefinition`] 并应用 `input_and_search` 中的
+    /// 拼音/双拼配置）执行统一多入口检索。
+    #[must_use]
+    pub fn search_with_store(
+        registry: &SettingsRegistry,
+        store: &SettingsStore,
+        state: Option<&SettingsViewState>,
+        query: &str,
+        locale: Locale,
+        max_results: usize,
+    ) -> Vec<SettingsSearchHit> {
+        let pinyin_cfg = pinyin_config_from_store(store);
+        Self::search_with_pinyin_config(
+            registry,
+            store,
+            state,
+            query,
+            locale,
+            max_results,
+            pinyin_cfg,
+        )
+    }
+
+    /// 使用显式 [`PinyinSearchConfig`] 结合 [`SettingsStore`] 执行统一检索（覆盖全拼、6 套双拼与首字母）。
+    #[must_use]
+    pub fn search_with_pinyin_config(
+        registry: &SettingsRegistry,
+        store: &SettingsStore,
+        state: Option<&SettingsViewState>,
+        query: &str,
+        locale: Locale,
+        max_results: usize,
+        pinyin_config: PinyinSearchConfig,
+    ) -> Vec<SettingsSearchHit> {
+        let text_pinyin = unbound_text::pinyin::PinyinConfig::new()
+            .with_scheme(core_shuangpin_to_text(pinyin_config.shuangpin_scheme));
+        let cfg = SearchConfig::new().with_pinyin_config(text_pinyin);
+        Self::search_internal(
+            registry,
+            Some(store),
+            state,
+            query,
+            locale,
+            max_results,
+            cfg,
+            Some(pinyin_config),
+        )
+    }
+
+    /// 便捷入口：使用指定 [`CoreShuangpinScheme`]（6 套主流双拼之一）结合 [`SettingsStore`] 执行检索。
+    #[must_use]
+    pub fn search_with_shuangpin_scheme(
+        registry: &SettingsRegistry,
+        store: &SettingsStore,
+        state: Option<&SettingsViewState>,
+        query: &str,
+        locale: Locale,
+        max_results: usize,
+        scheme: CoreShuangpinScheme,
+    ) -> Vec<SettingsSearchHit> {
+        let pinyin_config = PinyinSearchConfig {
+            enable_quanpin: true,
+            enable_shuangpin: true,
+            shuangpin_scheme: scheme,
+            enable_initials: true,
+        };
+        Self::search_with_pinyin_config(
+            registry,
+            store,
+            state,
+            query,
+            locale,
+            max_results,
+            pinyin_config,
+        )
+    }
+
+    /// 直接对 [`SettingSchemaRegistry`] 中的声明式 [`SettingDefinition`]（含 `SettingsPage` 与 `ExternalPopup`）
+    /// 执行纯内存拼音/双拼/首字母检索。
+    #[must_use]
+    pub fn search_definitions(
+        schema: &SettingSchemaRegistry,
+        query: &str,
+        locale: Locale,
+        max_results: usize,
+        pinyin_config: PinyinSearchConfig,
+    ) -> Vec<SettingsSearchHit> {
+        if max_results == 0 {
+            return Vec::new();
+        }
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        let matcher = PinyinMatcher::new(pinyin_config);
+        let mut scored: Vec<(usize, SettingsSearchHit)> = Vec::new();
+        for (idx, def) in schema.iter().enumerate() {
+            if let Some(hit) = score_definition(def, None, locale, trimmed, &matcher) {
+                scored.push((idx, hit));
+            }
+        }
+        scored.sort_by(|a, b| b.1.score.cmp(&a.1.score).then_with(|| a.0.cmp(&b.0)));
+        scored.truncate(max_results);
+        scored.into_iter().map(|(_, hit)| hit).collect()
+    }
+
+    #[expect(clippy::too_many_arguments)]
     fn search_internal(
         registry: &SettingsRegistry,
-        state: Option<&SettingsState>,
+        store: Option<&SettingsStore>,
+        state: Option<&SettingsViewState>,
         query: &str,
         locale: Locale,
         max_results: usize,
         config: SearchConfig,
+        core_pinyin: Option<PinyinSearchConfig>,
     ) -> Vec<SettingsSearchHit> {
         if !registry.search_enabled() || max_results == 0 {
             return Vec::new();
@@ -160,6 +348,7 @@ impl SettingsSearchIndex {
             return Vec::new();
         }
 
+        let core_pinyin_matcher = core_pinyin.map(PinyinMatcher::new);
         let ctx = SearchQueryContext {
             locale,
             trimmed_query: trimmed,
@@ -170,6 +359,7 @@ impl SettingsSearchIndex {
             fuzzy_matcher: config
                 .enable_fuzzy_subsequence
                 .then(|| SearchMatcher::with_config(config)),
+            core_pinyin_matcher,
         };
 
         let mut scored: Vec<(usize, usize, SettingsSearchHit)> = Vec::new();
@@ -189,8 +379,8 @@ impl SettingsSearchIndex {
                     .map(|item| item.item_id.as_str())
                     .collect();
                 for &builtin in builtins {
-                    if builtin == BuiltinSettingsModule::Installation
-                        && !state.is_some_and(|s| s.install_artifacts.is_available())
+                    if builtin.is_conditional()
+                        && !state.is_some_and(|s| s.is_builtin_conditional_active(builtin))
                     {
                         continue;
                     }
@@ -204,19 +394,25 @@ impl SettingsSearchIndex {
                         if let Some(score) =
                             score_item(item, &module.title, Some(&builtin_desc.title), &ctx)
                         {
-                            scored.push((
-                                module_idx,
-                                item_idx,
+                            scored.push((module_idx, item_idx, {
+                                let (section_id, surface) = resolve_hit_surface(
+                                    store,
+                                    &item.item_id,
+                                    &module.id,
+                                    item.subpage_id.as_deref(),
+                                );
                                 SettingsSearchHit {
                                     module_id: module.id.clone(),
                                     subpage_id: item.subpage_id.clone(),
+                                    section_id,
+                                    surface,
                                     item_id: item.item_id.clone(),
                                     title: item.title_for(locale).to_owned(),
                                     description: item.description_for(locale).to_owned(),
                                     module_title: mod_title_primary.to_owned(),
                                     score,
-                                },
-                            ));
+                                }
+                            }));
                         }
                     }
                 }
@@ -227,19 +423,25 @@ impl SettingsSearchIndex {
                 let item_idx = next_item_idx;
                 next_item_idx += 1;
                 if let Some(score) = score_item(item, &module.title, None, &ctx) {
-                    scored.push((
-                        module_idx,
-                        item_idx,
+                    scored.push((module_idx, item_idx, {
+                        let (section_id, surface) = resolve_hit_surface(
+                            store,
+                            &item.item_id,
+                            &module.id,
+                            item.subpage_id.as_deref(),
+                        );
                         SettingsSearchHit {
                             module_id: module.id.clone(),
                             subpage_id: item.subpage_id.clone(),
+                            section_id,
+                            surface,
                             item_id: item.item_id.clone(),
                             title: item.title_for(locale).to_owned(),
                             description: item.description_for(locale).to_owned(),
                             module_title: mod_title_primary.to_owned(),
                             score,
-                        },
-                    ));
+                        }
+                    }));
                 }
             }
 
@@ -262,19 +464,25 @@ impl SettingsSearchIndex {
                     if let Some(score) =
                         score_item(&meta, &module.title, extra_mod_title.as_ref(), &ctx)
                     {
-                        scored.push((
-                            module_idx,
-                            item_idx,
+                        scored.push((module_idx, item_idx, {
+                            let (section_id, surface) = resolve_hit_surface(
+                                store,
+                                &meta.item_id,
+                                &meta.module_id,
+                                meta.subpage_id.as_deref(),
+                            );
                             SettingsSearchHit {
                                 module_id: meta.module_id,
                                 subpage_id: meta.subpage_id,
+                                section_id,
+                                surface,
                                 item_id: meta.item_id,
                                 title: desc.title_for(locale).to_owned(),
                                 description: desc.description_for(locale).to_owned(),
                                 module_title: mod_title_primary.to_owned(),
                                 score,
-                            },
-                        ));
+                            }
+                        }));
                     }
                 }
             }
@@ -295,20 +503,76 @@ impl SettingsSearchIndex {
                     if let Some(score) =
                         score_item(&meta, &module.title, extra_mod_title.as_ref(), &ctx)
                     {
-                        scored.push((
-                            module_idx,
-                            item_idx,
+                        scored.push((module_idx, item_idx, {
+                            let (section_id, surface) = resolve_hit_surface(
+                                store,
+                                &meta.item_id,
+                                &meta.module_id,
+                                meta.subpage_id.as_deref(),
+                            );
                             SettingsSearchHit {
                                 module_id: meta.module_id,
                                 subpage_id: meta.subpage_id,
+                                section_id,
+                                surface,
                                 item_id: meta.item_id,
                                 title: artifact.resolved_label(locale).to_owned(),
                                 description: artifact.resolved_description(locale).to_owned(),
                                 module_title: mod_title_primary.to_owned(),
                                 score,
-                            },
-                        ));
+                            }
+                        }));
                     }
+                }
+            }
+        }
+
+        if let Some(active_store) = store {
+            let existing_ids: BTreeSet<String> =
+                scored.iter().map(|(_, _, h)| h.item_id.clone()).collect();
+            let matcher = ctx
+                .core_pinyin_matcher
+                .unwrap_or_else(|| PinyinMatcher::new(pinyin_config_from_store(active_store)));
+            let builtin_defaults = SettingSchemaRegistry::with_builtin_defaults();
+            let base_module_idx = registry.modules().len();
+            for (def_idx, def) in active_store.schema().iter().enumerate() {
+                if existing_ids.contains(&def.id) {
+                    continue;
+                }
+                if let SettingSurface::SettingsPage { module_id, .. } = &def.surface {
+                    let builtin = BuiltinSettingsModule::from_id(module_id);
+                    let module_visible = registry.modules().iter().any(|m| {
+                        if !SettingsRegistry::is_module_visible(m, state) {
+                            return false;
+                        }
+                        if m.id.id_str() == module_id {
+                            return true;
+                        }
+                        if let Some(b) = builtin {
+                            if b.is_conditional()
+                                && !state.is_some_and(|st| st.is_builtin_conditional_active(b))
+                            {
+                                return false;
+                            }
+                            return m.kind.contains_builtin(b);
+                        }
+                        false
+                    });
+                    if !module_visible {
+                        continue;
+                    }
+                    // 框架内置默认 Schema 定义已在上方通过 `builtin_module_descriptor` 索引，避免重复命中；
+                    // 宿主通过 `register_definition` 附加到内置页面的自定义项照常参与全局检索。
+                    if let Some(b) = builtin
+                        && !builtin_module_descriptor(b).items.is_empty()
+                        && builtin_defaults.get(&def.id).is_some()
+                    {
+                        continue;
+                    }
+                }
+                if let Some(hit) = score_definition(def, Some(registry), locale, trimmed, &matcher)
+                {
+                    scored.push((base_module_idx, def_idx, hit));
                 }
             }
         }
@@ -433,16 +697,21 @@ fn score_item(
         }
     }
 
-    let outcome = ctx
+    let base_score = ctx
         .primary_matcher
         .match_fields(&fields, ctx.trimmed_query)
         .or_else(|| {
             ctx.fuzzy_matcher
                 .as_ref()?
                 .match_fields(&fields[..short_fields_len], ctx.trimmed_query)
+        })
+        .map(|outcome| outcome.score)
+        .or_else(|| {
+            let pinyin = ctx.core_pinyin_matcher.as_ref()?;
+            score_fields_with_core_pinyin(&fields, ctx.trimmed_query, pinyin)
         })?;
 
-    let mut total_score = outcome.score;
+    let mut total_score = base_score;
 
     // 整句短语直接命中任一已注册语种标题时给予额外排序加权，确保精确标题短语稳定排在多词分散命中之上。
     let full = ctx.full_query_lower.as_str();
@@ -461,6 +730,164 @@ fn score_item(
     total_score = total_score.saturating_add(best_title_bonus);
 
     Some(total_score)
+}
+
+/// 结合 `SettingsStore::schema()` 解析命中项的 `section_id` 与 [`SettingSurface`]。
+fn resolve_hit_surface(
+    store: Option<&SettingsStore>,
+    item_id: &str,
+    module_id: &SettingsModuleId,
+    subpage_id: Option<&str>,
+) -> (Option<String>, SettingSurface) {
+    if let Some(def) = store.and_then(|s| s.schema().get(item_id)) {
+        let section_id = match &def.surface {
+            SettingSurface::SettingsPage { section_id, .. } => section_id.clone(),
+            SettingSurface::ExternalPopup { .. } => None,
+        };
+        return (section_id, def.surface.clone());
+    }
+    (
+        None,
+        SettingSurface::SettingsPage {
+            module_id: module_id.id_str().to_owned(),
+            section_id: None,
+            subpage_id: subpage_id.map(str::to_owned),
+        },
+    )
+}
+
+/// 使用 `unbound-settings-core::pinyin::PinyinMatcher` 对多字段执行空白分词 `AND` 加权匹配。
+fn score_fields_with_core_pinyin(
+    fields: &[SearchField<'_>],
+    query: &str,
+    matcher: &PinyinMatcher,
+) -> Option<u32> {
+    let tokens: Vec<&str> = query.split_whitespace().collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut sum = 0u32;
+    for token in tokens {
+        let mut best_token_score = 0u32;
+        for field in fields {
+            if let Some(res) = matcher.match_text(field.text, token) {
+                let weighted = res.score.saturating_mul(field.weight);
+                best_token_score = best_token_score.max(weighted);
+            }
+        }
+        if best_token_score == 0 {
+            return None;
+        }
+        sum = sum.saturating_add(best_token_score);
+    }
+    Some(sum)
+}
+
+/// 使用 `unbound-settings-core::pinyin::PinyinMatcher` 检索单条声明式 [`SettingDefinition`]。
+fn score_definition(
+    def: &SettingDefinition,
+    registry: Option<&SettingsRegistry>,
+    locale: Locale,
+    query: &str,
+    matcher: &PinyinMatcher,
+) -> Option<SettingsSearchHit> {
+    let bcp47 = locale_to_bcp47(locale);
+    let title_primary = def.title.resolve_tag(bcp47);
+    let desc_primary = def.description.resolve_tag(bcp47);
+
+    let (module_id, subpage_id, section_id, module_title) = match &def.surface {
+        SettingSurface::SettingsPage {
+            module_id,
+            section_id,
+            subpage_id,
+        } => {
+            let resolved_mod_id = resolve_module_id_from_str(module_id);
+            let mod_title = registry
+                .and_then(|reg| reg.find_module(&resolved_mod_id))
+                .map(|m| m.title_for(locale).to_owned())
+                .unwrap_or_else(|| module_id.clone());
+            (
+                resolved_mod_id,
+                subpage_id.clone(),
+                section_id.clone(),
+                mod_title,
+            )
+        }
+        SettingSurface::ExternalPopup { surface_id, label } => {
+            let popup_title = label.resolve_tag(bcp47);
+            let display_title = if popup_title.is_empty() {
+                surface_id.clone()
+            } else {
+                popup_title.to_owned()
+            };
+            (
+                SettingsModuleId::Custom(surface_id.clone()),
+                None,
+                None,
+                display_title,
+            )
+        }
+    };
+
+    let mut fields = Vec::with_capacity(12 + def.search_aliases.len() * 2);
+    fields.push(SearchField::new(title_primary, WEIGHT_TITLE_PRIMARY));
+    for alt in def.title.all_texts() {
+        if alt != title_primary {
+            fields.push(SearchField::new(alt, WEIGHT_TITLE_ALT));
+        }
+    }
+    for alias in &def.search_aliases {
+        for text in alias.all_texts() {
+            fields.push(SearchField::new(text, WEIGHT_KEYWORD));
+        }
+    }
+    fields.push(SearchField::new(
+        module_title.as_str(),
+        WEIGHT_MODULE_TITLE_PRIMARY,
+    ));
+    if let SettingSurface::ExternalPopup { surface_id, label } = &def.surface {
+        fields.push(SearchField::new(surface_id.as_str(), WEIGHT_KEYWORD));
+        for alt in label.all_texts() {
+            if alt != module_title.as_str() {
+                fields.push(SearchField::new(alt, WEIGHT_MODULE_TITLE_ALT));
+            }
+        }
+    }
+    fields.push(SearchField::new(def.id.as_str(), WEIGHT_ITEM_ID));
+    fields.push(SearchField::new(desc_primary, WEIGHT_DESC_PRIMARY));
+    for alt in def.description.all_texts() {
+        if alt != desc_primary {
+            fields.push(SearchField::new(alt, WEIGHT_DESC_ALT));
+        }
+    }
+
+    let mut total_score = score_fields_with_core_pinyin(&fields, query, matcher)?;
+    let full = query.to_lowercase();
+    let mut best_title_bonus = 0u32;
+    for candidate in def.title.all_texts() {
+        let lower = candidate.to_lowercase();
+        if lower == full {
+            best_title_bonus = BONUS_FULL_QUERY_TITLE_EXACT;
+            break;
+        } else if lower.starts_with(&full) {
+            best_title_bonus = best_title_bonus.max(BONUS_FULL_QUERY_TITLE_PREFIX);
+        } else if lower.contains(&full) {
+            best_title_bonus = best_title_bonus.max(BONUS_FULL_QUERY_TITLE_CONTAINS);
+        }
+    }
+    total_score = total_score.saturating_add(best_title_bonus);
+
+    Some(SettingsSearchHit {
+        module_id,
+        subpage_id,
+        section_id,
+        surface: def.surface.clone(),
+        item_id: def.id.clone(),
+        title: title_primary.to_owned(),
+        description: desc_primary.to_owned(),
+        module_title,
+        score: total_score,
+    })
 }
 
 #[cfg(test)]

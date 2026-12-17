@@ -1134,11 +1134,41 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 
 ## 模块化设置系统（Modular Settings System）
 
-定义于 ADR-0079 与 ADR-0115。`unbound-ui` 框架内置的 Win11 Fluent 2 风格统一声明式模块化设置中心（唯一公开渲染入口 `render_settings_view` / `ViewBuilder::settings_system`），由以下核心机制协同构成：
+定义于 ADR-0079、ADR-0115 与 ADR-0137。`unbound-ui` 框架内置的 Win11 Fluent 2 风格三层统一声明式模块化设置系统（Layer 0 `unbound-settings-core` → Layer 1 `unbound-settings` → Layer 2 `unbound-ui::settings`，唯一公开渲染入口 `render_settings_view` / `ViewBuilder::settings_system`），由以下核心机制协同构成：
 - **三态主题偏好（ThemePreference）**：支持浅色（`Light`）、深色（`Dark`）、跟随系统（`System`，实时监听 Win32 `WM_SETTINGCHANGE` 与 Linux `xdg-desktop-portal`）与高对比度（`HighContrast`），提供标准三态循环 `cycle_three_state()` 与含高对比度的四态循环 `cycle_four_state()`；配套标题栏切换控件 `ThemeModeToggle` 默认三态兼容，支持经 `.with_include_high_contrast(true)` 启用四态循环切换。
 - **背景个性化与明暗可读性薄纱（BackgroundSettings & Readability Scrim）**：支持跟随桌面（`FollowDesktop`）、图片（`Picture`）、纯色（`SolidColor`）、幻灯片放映（`Slideshow`）与动态视频（`Video`）五种背景模式及六种适应模式（`Fill`/`Fit`/`Stretch`/`Tile`/`Center`/`Span`）；按 ADR-0091 与窗口后景材质严格二选一，且可读性薄纱（`effective_scrim_strength`）与独立背景模糊（`blur_strength`）仅作用于自定义媒体（`Picture`/`Slideshow`/`Video`），与表面材质（`SurfaceStyle`）正交解耦。
-- **设置模块注册表（SettingsRegistry）**：默认平铺装配 8 大内置模块（外观与颜色 `Appearance`、背景与材质 `Background`、显示与字体 `Display`、语言与区域 `Language`、动效与辅助 `Motion`、网络与代理 `Network`、软件更新 `Updates`、提示与行为 `PromptsAndBehavior`）并开启全语种全局设置搜索（`SettingsSearchIndex`，配合标准 `InputDropdown` 浮层与可选全页搜索视图）；支持侧栏轻量分组头、置底固定布局（`SettingsModulePlacement::PinnedBottom`）、模块徽标（`SettingsBadge`）、自由裁剪内置模块、注册自定义业务模块与复合模块。
-- **零磁盘 I/O 状态契约**：核心层 `SettingsState` 与 `SettingsEvent` 严格遵守 ADR-0062 不执行磁盘 I/O；可选文件持久化适配器（如 `JsonSettingsStore`）仅由 `unbound-ui` 高层门面按需提供，与声明式渲染解耦。
+- **15 大内置模块权威分区矩阵（`BuiltinSettingsModule::ALL`）**：按 `Experience`（7 项）→ 宿主 `App` 业务区 → `System`（8 项）三段式顺序权威注册，共含 10 个常显通用模块与 5 个条件内置模块（条件模块默认隐藏，注入对应 Bridge 且运行期就绪后自动显现并参与搜索）：
+  - **Experience（7 项）**：`Appearance`（外观与动效）、`Background`（个性化背景）、`Display`（显示与字体）、`Language`（语言与区域）、`Workspace`（工作区与标签页）、`InputAndSearch`（输入与搜索）、`Shortcuts`（快捷键管理，条件模块）；
+  - **System（8 项）**：`Network`（网络与代理）、`PromptsAndBehavior`（提示与行为）、`Storage`（存储与缓存）、`Diagnostics`（诊断与性能，条件模块）、`Mcp`（MCP 服务与权限，条件模块）、`SystemAndPermissions`（系统集成与权限，条件模块）、`Installation`（安装产物管理，条件模块，位于 `Updates` 之上）、`Updates`（应用更新）。
+- **零磁盘 I/O 分层契约**：Layer 0 `SettingsStore` 与 Layer 1 `unbound-settings` 视图/解码器严格遵守 ADR-0062 零磁盘 I/O 红线；格式无关文件持久化（`FileSettingsPersistence`）与防抖写盘编排（`SettingsController`）严格收敛于 Layer 2 `unbound-ui::settings`。
+
+**设置存储引擎（`SettingsStore`）**：
+Layer 0（`unbound-settings-core`）的纯内存、零 UI、零磁盘 I/O 设置单一真相源（演进替代旧封闭 `SettingsState`）。统一托管强类型 `BuiltinSettingsData`、开放扩展命名空间（`extensions`）、Schema 注册表、`revision` 单调递增版本号、`dirty` 脏标、未知字段无损保真区、`pending_soft_restart_keys`、版本迁移（`MigrationPipeline`）、脱敏导入导出以及按过滤条件派发的变更订阅（`on_change`）。
+*避免使用*：封闭式旧 `SettingsState`、在宿主侧平行维护业务设置副本与手工反向翻译
+
+**声明式设置项定义（`SettingDefinition`）**：
+单个设置项的完整声明式 Schema 描述符，集中声明点分唯一键 `id`、逻辑域 `domain`、值类型 `SettingValueType` 与钳制约束 `ValueConstraint`、默认值、多语种标题/说明/搜索别名、控件规约 `ControlSpec`、生效级别 `SettingEffectLevel`、所属表面 `SettingSurface`、重置粒度 `ResetScope` 与敏感脱敏标记 `sensitive`，作为校验、自动表单渲染、全局搜索与重置的单一真相源。
+*避免使用*：在视图代码里硬编码控件键与重复校验逻辑、脱离 Schema 的孤立配置键
+
+**设置归属表面（`SettingSurface`）**：
+声明设置项所处 UI 载体位置的枚举，包含主设置中心页内（`SettingsPage { module_id, section_id, subpage_id }`）与外部独立浮层/工具栏（`ExternalPopup { surface_id, label }`）。两者统一纳入 `SettingsSearchIndex` 与 `ResetRegistry`；搜索命中 `ExternalPopup` 时发射 `SettingsNavigationIntent::OpenExternalPopup`，由宿主拉起并高亮目标浮层。
+*避免使用*：将外部浮层开关排除在全局设置搜索与统一重置体系之外
+
+**设置生效级别（`SettingEffectLevel`）**：
+声明设置项修改后的运行时生效语义，包含立即热生效（`HotApply`，默认）与需软重启确认生效（`SoftRestart`）。修改任意 `SoftRestart` 项会自动登记至 `SettingsStore::pending_soft_restart_keys` 并在设置页内容区顶部驱动三态提交栏（待重启 / 已推迟 / 已应用）。
+*避免使用*：靠散落的静态提示文案提醒重启、缺少一键回退或推迟确认机制
+
+**声明式重置注册表（`ResetRegistry`）**：
+与 `SettingsStore` 协同工作的三档重置引擎，依据每条 `SettingDefinition` 的 `ResetScope`（`ItemAndDomainAndAll` / `DomainAndAllOnly` / `Excluded`）统一执行单项（`ResetLevel::Item`）、按域/按页（`ResetLevel::Domain`）与全局（`ResetLevel::All`）重置，覆盖全部内置模块、宿主自定义声明式项与外部弹窗表面项。
+*避免使用*：仅针对硬编码内置字段的局部重置逻辑
+
+**格式无关文件持久化适配器（`FileSettingsPersistence`）**：
+Layer 2（`unbound-ui::settings::persistence`）实现的 `SettingsPersistenceBackend` 文件落盘适配器，默认支持 JSON 并通过可选 `toml` feature 支持 TOML；写盘采用同目录临时文件原子替换（`write_bytes_atomic`），加载时执行 Schema 版本迁移与未知字段无损保留，检测到高版本配置文件（`FutureSchemaVersion`）时自动进入只读拒写保护状态。
+*避免使用*：在渲染线程直接 `fs::write` 覆盖原文件、遇到未来版本配置静默降级覆写
+
+**统一设置控制器（`SettingsController`）**：
+Layer 2（`unbound-ui::settings::controller`）提供的设置生命周期编排中枢，统一托管 `SettingsStore`、`SettingsRegistry`、`SettingsViewState`、4 大可选零重依赖 Bridge（Shortcuts / Diagnostics / Mcp / SystemIntegration）与后台防抖写盘线程；通过 `decode_and_handle_action` 一站式驱动事件归约与分级防抖落盘（`Discrete` / `Continuous` / `Immediate`），通过 `apply_to_context` 热联动 `AppContext`，并通过 `poll_bridges` 轮询后台修订号与 `WakeHandle` 唤醒 UI。
+*避免使用*：在宿主事件循环中手写多段状态同步、防抖定时器与 Bridge 轮询胶水
 
 **多语种本地化文本（`LocalizedText`）**：
 面向 5 语种内置 `Locale`（`EnUs` / `ZhCn` / `ZhTw` / `JaJp` / `KoKr`）及扩展语种的纯数据本地化值类型，必含英文回退与多语种映射表，统一承载设置模块、设置项与侧栏分组头文案，并直接供 `SettingsSearchIndex` 执行跨语种全局检索；配合 `SettingsViewConfig::strings_override` 支持宿主覆写自定义文案。
@@ -1697,8 +1727,8 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 ## 模块化设置侧栏分区与投影（ADR-0079）
 
 **三段式设置侧栏分区（`SettingsSidebarZone`）**：
-设置中心侧栏的跨应用首尾空间契约枚举，包含顶部通用体验区（`Experience`：外观/背景/显示与字体/语言与区域/动效）、中间宿主应用业务区（`App`，支持可选命名分组与区内排序）及末尾系统与维护区（`System`：网络与代理/提示与行为/更新及宿主系统尾项）；另有硬限 `<= 2` 项的固定底栏（`Footer`，仅支持内部互换且严禁与主滚动区混排）。在 ADR-0124 双层契约下，三段式分区作为开发者默认基线与一键「恢复默认排序」单一真源，其上允许叠加单层用户覆盖层（`ReorderLayoutOverlay`，托管于 `PersistedUiStateSnapshot::reorder_layouts`，绝不写入 `SettingsState`）以支持主滚动区跨区拖拽、自定义分隔线与单层可折叠分组。
-*避免使用*：将框架内置项与宿主业务项无分隔纯平铺、将用户侧栏排序快照回写进 `SettingsState` 或破坏注册表默认基线
+设置中心侧栏的跨应用首尾空间契约枚举，包含顶部通用体验区（`Experience` 7 项：外观/背景/显示与字体/语言与区域/工作区/输入与搜索/快捷键）、中间宿主应用业务区（`App`，支持可选命名分组与区内排序）及末尾系统与维护区（`System` 8 项：网络与代理/提示与行为/存储/诊断/MCP/系统集成与权限/安装产物/更新及宿主系统尾项）；另有硬限 `<= 2` 项的固定底栏（`Footer`，仅支持内部互换且严禁与主滚动区混排）。在 ADR-0124 与 ADR-0137 双层契约下，三段式分区作为开发者默认基线与一键「恢复默认排序」单一真源，其上允许叠加单层用户覆盖层（`ReorderLayoutOverlay`，托管于 `PersistedUiStateSnapshot::reorder_layouts`，绝不写入 `SettingsStore`）以支持主滚动区跨区拖拽、自定义分隔线与单层可折叠分组。
+*避免使用*：将框架内置项与宿主业务项无分隔纯平铺、将用户侧栏排序快照回写进 `SettingsStore` 或破坏注册表默认基线
 
 **单源侧栏投影（`SidebarProjection` / `SidebarEntry`）**：
 由 `SettingsRegistry::project_sidebar` / `project_sidebar_with_overlay` 产出的纯函数侧栏视图模型，包含 `SidebarEntry::{Header, Separator, UserSeparator, CollapsibleGroup, Item}` 与固定 `footer_items`；无用户覆盖层时严格保持 ADR-0079 默认基线零视觉侵入，存在覆盖层时自动执行 1 层分组深度上限与无损调和、首尾/连续孤儿分隔线剔除、关键词过滤及可聚焦模块下标映射，供声明式视图与门面共享消费。

@@ -1,0 +1,1172 @@
+//! 强类型内置设置模块数据模型（覆盖既有 8 大模块与新增 B1–B7 共 15 大模块）。
+//!
+//! 本模块保持严格纯内存与零 UI/GPU/平台依赖（ADR-0062），仅使用基础值类型与
+//! `serde` 序列化契约，供无头服务、CLI、测试与设置 UI 层共享同一状态真相源。
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// 默认 MCP HTTP/SSE 监听端口。
+pub const DEFAULT_MCP_PORT: u16 = 18420;
+/// 默认网络超时秒数。
+pub const DEFAULT_NETWORK_TIMEOUT_SECS: u32 = 30;
+/// 默认最大缓存容量（MiB）。
+pub const DEFAULT_MAX_CACHE_MB: u32 = 2048;
+
+/// 侧栏三大权威分区。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarZone {
+    /// 顶部体验与个性化区。
+    Experience,
+    /// 中部应用与工作流区。
+    App,
+    /// 底部系统与维护区。
+    System,
+}
+
+/// 15 大内置设置模块标识（既有 8 大模块 + 新增 B1–B7 通用桌面模块）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuiltinModuleId {
+    /// 外观与主题（含圆角、外框焦点与五分类动效）。
+    Appearance,
+    /// 个性化背景。
+    Background,
+    /// 显示缩放与字体。
+    Display,
+    /// 语言与日期时间格式。
+    Language,
+    /// B2：工作区与标签页。
+    Workspace,
+    /// B4：输入与中文检索。
+    InputAndSearch,
+    /// B1（条件内置）：快捷键。
+    Shortcuts,
+    /// 网络与代理镜像。
+    Network,
+    /// 提示与交互行为。
+    PromptsAndBehavior,
+    /// B7：存储与缓存。
+    Storage,
+    /// B3（条件内置）：诊断与性能。
+    Diagnostics,
+    /// B5（条件内置）：MCP 服务与权限。
+    Mcp,
+    /// B6（条件内置）：系统集成与权限隐私。
+    SystemAndPermissions,
+    /// 条件内置：安装产物管理。
+    Installation,
+    /// 应用更新。
+    Updates,
+}
+
+impl BuiltinModuleId {
+    /// 全部 15 个内置模块的权威注册顺序。
+    pub const ALL: [Self; 15] = [
+        Self::Appearance,
+        Self::Background,
+        Self::Display,
+        Self::Language,
+        Self::Workspace,
+        Self::InputAndSearch,
+        Self::Shortcuts,
+        Self::Network,
+        Self::PromptsAndBehavior,
+        Self::Storage,
+        Self::Diagnostics,
+        Self::Mcp,
+        Self::SystemAndPermissions,
+        Self::Installation,
+        Self::Updates,
+    ];
+
+    /// 返回稳定的小写模块键名。
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Appearance => "appearance",
+            Self::Background => "background",
+            Self::Display => "display",
+            Self::Language => "language",
+            Self::Workspace => "workspace",
+            Self::InputAndSearch => "input_and_search",
+            Self::Shortcuts => "shortcuts",
+            Self::Network => "network",
+            Self::PromptsAndBehavior => "prompts_and_behavior",
+            Self::Storage => "storage",
+            Self::Diagnostics => "diagnostics",
+            Self::Mcp => "mcp",
+            Self::SystemAndPermissions => "system_and_permissions",
+            Self::Installation => "installation",
+            Self::Updates => "updates",
+        }
+    }
+
+    /// 按字符串键名解析内置模块标识。
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "appearance" => Some(Self::Appearance),
+            "background" => Some(Self::Background),
+            "display" => Some(Self::Display),
+            "language" => Some(Self::Language),
+            "workspace" => Some(Self::Workspace),
+            "input_and_search" => Some(Self::InputAndSearch),
+            "shortcuts" => Some(Self::Shortcuts),
+            "network" => Some(Self::Network),
+            "prompts_and_behavior" => Some(Self::PromptsAndBehavior),
+            "storage" => Some(Self::Storage),
+            "diagnostics" => Some(Self::Diagnostics),
+            "mcp" => Some(Self::Mcp),
+            "system_and_permissions" => Some(Self::SystemAndPermissions),
+            "installation" => Some(Self::Installation),
+            "updates" => Some(Self::Updates),
+            _ => None,
+        }
+    }
+
+    /// 返回模块所属权威侧栏分区。
+    #[must_use]
+    pub const fn default_zone(self) -> SidebarZone {
+        match self {
+            Self::Appearance | Self::Background | Self::Display | Self::Language => {
+                SidebarZone::Experience
+            }
+            Self::Workspace | Self::InputAndSearch | Self::Shortcuts => SidebarZone::App,
+            Self::Network
+            | Self::PromptsAndBehavior
+            | Self::Storage
+            | Self::Diagnostics
+            | Self::Mcp
+            | Self::SystemAndPermissions
+            | Self::Installation
+            | Self::Updates => SidebarZone::System,
+        }
+    }
+
+    /// 判断是否为条件内置模块（ADR-0135：未注入对应运行时桥接时自动隐藏）。
+    #[must_use]
+    pub const fn is_conditional(self) -> bool {
+        matches!(
+            self,
+            Self::Shortcuts
+                | Self::Diagnostics
+                | Self::Mcp
+                | Self::SystemAndPermissions
+                | Self::Installation
+        )
+    }
+}
+
+/// 主题偏好。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    /// 跟随操作系统主题。
+    #[default]
+    System,
+    /// 浅色主题。
+    Light,
+    /// 深色主题。
+    Dark,
+    /// 高对比度主题。
+    HighContrast,
+}
+
+/// 表面材质风格。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceStyle {
+    /// 标准 Fluent 2 层级材质。
+    #[default]
+    Standard,
+    /// 通透玻璃质感。
+    Translucent,
+    /// 纯实色高清晰度。
+    Solid,
+}
+
+/// 强调色来源模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccentSource {
+    /// 跟随系统强调色。
+    #[default]
+    System,
+    /// 内置品牌预设。
+    Brand,
+    /// 用户自定义 RGB 十六进制颜色。
+    Custom,
+}
+
+/// 窗口后景材质偏好。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackdropPreference {
+    /// 无后景材质。
+    None,
+    /// Mica 材质。
+    #[default]
+    Mica,
+    /// Mica Alt 材质。
+    MicaAlt,
+    /// Acrylic 亚克力材质。
+    Acrylic,
+}
+
+/// 圆角风格预设。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CornerPreset {
+    /// 直角。
+    Sharp,
+    /// 默认 Fluent 2 圆角。
+    #[default]
+    Rounded,
+    /// 大圆角。
+    Soft,
+    /// 自定义超椭圆参数。
+    Custom,
+}
+
+/// 焦点环显示策略。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FocusRingPolicy {
+    /// 仅键盘导航时显示（默认）。
+    #[default]
+    KeyboardOnly,
+    /// 始终显示。
+    Always,
+    /// 高对比度增强。
+    HighContrast,
+}
+
+/// 减弱动态效果策略。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReducedMotionPolicy {
+    /// 跟随操作系统设置。
+    #[default]
+    System,
+    /// 强制减弱动画。
+    Reduce,
+    /// 完整动画。
+    Full,
+}
+
+/// 外观与动效设置段（既有模块 1）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceSection {
+    /// 主题模式。
+    pub theme: ThemeMode,
+    /// 表面材质风格。
+    pub surface_style: SurfaceStyle,
+    /// 强调色来源。
+    pub accent_source: AccentSource,
+    /// 自定义强调色 RGB（`0xRRGGBB`）。
+    pub accent_custom_rgb: u32,
+    /// 最近使用的自定义强调色列表（最多 6 项）。
+    pub recent_accent_colors: Vec<u32>,
+    /// 标题栏应用强调色。
+    pub title_bar_accent: bool,
+    /// 窗口后景材质偏好。
+    pub backdrop: BackdropPreference,
+    /// 连续后景强度（`0.0..=1.0`）。
+    pub backdrop_strength: f32,
+    /// 圆角预设。
+    pub corner_preset: CornerPreset,
+    /// 圆角缩放倍率（`0.0..=2.0`）。
+    pub corner_scale: f32,
+    /// 超椭圆指数 `n`（`2.0..=8.0`）。
+    pub corner_superellipse_n: f32,
+    /// 外框主宽度（px，`1.0..=4.0`）。
+    pub outline_primary_width: f32,
+    /// 外框外扩间距（px，`0.0..=6.0`）。
+    pub outline_outset_gap: f32,
+    /// 焦点环策略。
+    pub focus_policy: FocusRingPolicy,
+    /// 动画总开关。
+    pub animations_enabled: bool,
+    /// 减弱动态策略。
+    pub reduced_motion: ReducedMotionPolicy,
+    /// 默认动效速度倍率（`0.25..=3.0`）。
+    pub animation_speed: f32,
+    /// 五分类动画开关：位移动画。
+    pub anim_movement: bool,
+    /// 五分类动画开关：表面淡入淡出。
+    pub anim_surface_fade: bool,
+    /// 五分类动画开关：平滑滚动。
+    pub anim_scrolling: bool,
+    /// 五分类动画开关：装饰微动效。
+    pub anim_decorative: bool,
+    /// 五分类动画开关：布局过渡。
+    pub anim_layout_transition: bool,
+}
+
+impl Default for AppearanceSection {
+    fn default() -> Self {
+        Self {
+            theme: ThemeMode::System,
+            surface_style: SurfaceStyle::Standard,
+            accent_source: AccentSource::System,
+            accent_custom_rgb: 0x0000_78D4,
+            recent_accent_colors: Vec::new(),
+            title_bar_accent: false,
+            backdrop: BackdropPreference::Mica,
+            backdrop_strength: 1.0,
+            corner_preset: CornerPreset::Rounded,
+            corner_scale: 1.0,
+            corner_superellipse_n: 4.0,
+            outline_primary_width: 2.0,
+            outline_outset_gap: 2.0,
+            focus_policy: FocusRingPolicy::KeyboardOnly,
+            animations_enabled: true,
+            reduced_motion: ReducedMotionPolicy::System,
+            animation_speed: 1.0,
+            anim_movement: true,
+            anim_surface_fade: true,
+            anim_scrolling: true,
+            anim_decorative: true,
+            anim_layout_transition: true,
+        }
+    }
+}
+
+/// 背景模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundMode {
+    /// 跟随桌面壁纸/后景材质。
+    #[default]
+    FollowDesktop,
+    /// 单张图片。
+    Picture,
+    /// 纯色背景。
+    SolidColor,
+    /// 幻灯片轮播。
+    Slideshow,
+    /// 视频背景。
+    Video,
+}
+
+/// 背景填充适应模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundFit {
+    /// 等比裁剪铺满。
+    #[default]
+    Fill,
+    /// 等比完整适应。
+    Fit,
+    /// 拉伸铺满。
+    Stretch,
+    /// 平铺。
+    Tile,
+    /// 居中。
+    Center,
+}
+
+/// 个性化背景设置段（既有模块 2）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BackgroundSection {
+    /// 背景模式。
+    pub mode: BackgroundMode,
+    /// 单张图片路径。
+    pub picture_path: String,
+    /// 幻灯片目录路径。
+    pub slideshow_dir: String,
+    /// 视频文件路径。
+    pub video_path: String,
+    /// 纯色 RGB（`0xRRGGBB`）。
+    pub solid_color_rgb: u32,
+    /// 适应模式。
+    pub fit: BackgroundFit,
+    /// 模糊半径（px，`0.0..=64.0`）。
+    pub blur: f32,
+    /// 不透明度（`0.0..=1.0`）。
+    pub opacity: f32,
+    /// 可读性薄纱强度（`0.0..=1.0`）。
+    pub scrim: f32,
+    /// 幻灯片轮播间隔（秒，`5..=86400`）。
+    pub slideshow_interval_secs: u32,
+}
+
+impl Default for BackgroundSection {
+    fn default() -> Self {
+        Self {
+            mode: BackgroundMode::FollowDesktop,
+            picture_path: String::new(),
+            slideshow_dir: String::new(),
+            video_path: String::new(),
+            solid_color_rgb: 0x0020_2020,
+            fit: BackgroundFit::Fill,
+            blur: 0.0,
+            opacity: 1.0,
+            scrim: 0.25,
+            slideshow_interval_secs: 600,
+        }
+    }
+}
+
+/// 显示缩放、字体与帧率调度设置段（既有模块 3）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DisplaySection {
+    /// UI 缩放倍率（`1.0..=3.5`）。
+    pub ui_scale: f32,
+    /// 界面主字体家族名称（空字符串表示系统默认）。
+    pub ui_font: String,
+    /// 等宽字体家族名称（空字符串表示系统默认）。
+    pub mono_font: String,
+    /// 文字字号缩放倍率（`0.75..=2.0`）。
+    pub font_scale: f32,
+    /// 动态帧率节拍与低延迟主动交互调度配置 JSON 表示（ADR-0136；`null` 表示默认配置）。
+    #[serde(default)]
+    pub frame_pacing: serde_json::Value,
+}
+
+impl Default for DisplaySection {
+    fn default() -> Self {
+        Self {
+            ui_scale: 1.0,
+            ui_font: String::new(),
+            mono_font: String::new(),
+            font_scale: 1.0,
+            frame_pacing: serde_json::Value::Null,
+        }
+    }
+}
+
+/// 日期时间区域策略。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DateTimeRegionPolicy {
+    /// 跟随操作系统区域格式。
+    #[default]
+    System,
+    /// 跟随应用界面语言。
+    AppLocale,
+    /// 自定义格式。
+    Custom,
+}
+
+/// 小时制偏好。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClockFormat {
+    /// 跟随系统。
+    #[default]
+    System,
+    /// 12 小时制。
+    Hour12,
+    /// 24 小时制。
+    Hour24,
+}
+
+/// 秒数显示偏好。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecondsDisplay {
+    /// 跟随系统。
+    #[default]
+    System,
+    /// 显示秒数。
+    Show,
+    /// 隐藏秒数。
+    Hide,
+}
+
+/// 语言与区域设置段（既有模块 4）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LanguageSection {
+    /// BCP-47 语言标签（`"auto"` 表示跟随系统）。
+    pub locale: String,
+    /// 日期时间区域策略。
+    pub date_time_region: DateTimeRegionPolicy,
+    /// 日期格式预设标识（如 `"iso"`, `"ymd_slash"`, `"mdy_slash"` 等）。
+    pub date_format: String,
+    /// 小时制偏好。
+    pub clock_format: ClockFormat,
+    /// 秒数显隐偏好。
+    pub seconds_display: SecondsDisplay,
+}
+
+impl Default for LanguageSection {
+    fn default() -> Self {
+        Self {
+            locale: "auto".to_owned(),
+            date_time_region: DateTimeRegionPolicy::System,
+            date_format: "system".to_owned(),
+            clock_format: ClockFormat::System,
+            seconds_display: SecondsDisplay::System,
+        }
+    }
+}
+
+/// 网络档案模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkProfileMode {
+    /// 共享系统/全局网络档案。
+    #[default]
+    Shared,
+    /// 应用独立网络档案。
+    Independent,
+}
+
+/// 代理模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyMode {
+    /// 跟随系统代理。
+    #[default]
+    System,
+    /// 禁用代理（直连）。
+    Direct,
+    /// 手动指定代理服务器。
+    Manual,
+}
+
+/// 代理协议。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyProtocol {
+    /// HTTP 代理。
+    #[default]
+    Http,
+    /// HTTPS 代理。
+    Https,
+    /// SOCKS5 代理。
+    Socks5,
+}
+
+/// URL 镜像重写规则条目。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MirrorRule {
+    /// 规则唯一标识。
+    pub id: String,
+    /// 规则显示名称。
+    pub name: String,
+    /// 是否启用。
+    pub enabled: bool,
+    /// 匹配的源主机名列表。
+    pub hosts: Vec<String>,
+    /// 重写目标模板 URL。
+    pub target_template: String,
+}
+
+/// 网络与代理镜像设置段（既有模块 5）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkSection {
+    /// 网络档案模式。
+    pub profile_mode: NetworkProfileMode,
+    /// 代理模式。
+    pub proxy_mode: ProxyMode,
+    /// 代理协议。
+    pub proxy_protocol: ProxyProtocol,
+    /// 代理主机地址。
+    pub proxy_host: String,
+    /// 代理端口（`1..=65535`）。
+    pub proxy_port: u16,
+    /// 代理认证用户名。
+    pub proxy_username: String,
+    /// 代理认证密码（敏感字段：导出时强制脱敏剥离）。
+    pub proxy_password: String,
+    /// 代理绕过列表（逗号或换行分隔）。
+    pub proxy_bypass: String,
+    /// 网络超时（秒，`1..=300`）。
+    pub timeout_secs: u32,
+    /// URL 镜像重写规则列表。
+    pub mirrors: Vec<MirrorRule>,
+}
+
+impl Default for NetworkSection {
+    fn default() -> Self {
+        Self {
+            profile_mode: NetworkProfileMode::Shared,
+            proxy_mode: ProxyMode::System,
+            proxy_protocol: ProxyProtocol::Http,
+            proxy_host: String::new(),
+            proxy_port: 7890,
+            proxy_username: String::new(),
+            proxy_password: String::new(),
+            proxy_bypass: "localhost,127.0.0.1".to_owned(),
+            timeout_secs: DEFAULT_NETWORK_TIMEOUT_SECS,
+            mirrors: Vec::new(),
+        }
+    }
+}
+
+/// 主窗口关闭行为。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowClosePolicy {
+    /// 每次询问。
+    #[default]
+    Ask,
+    /// 最小化至系统托盘。
+    MinimizeToTray,
+    /// 直接退出应用。
+    Exit,
+}
+
+/// UI 调试工具（DevTools）开放策略。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DevToolsAccessPolicy {
+    /// 禁用。
+    Disabled,
+    /// 仅开发或显式命令开启。
+    #[default]
+    OnDemand,
+    /// 始终允许快捷键（F12）开启。
+    AlwaysEnabled,
+}
+
+/// 提示与行为设置段（既有模块 6）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PromptsAndBehaviorSection {
+    /// 主窗口关闭行为。
+    pub window_close_policy: WindowClosePolicy,
+    /// 已记忆的弹窗决策映射（`prompt_id -> action_id`）。
+    pub remembered_decisions: BTreeMap<String, String>,
+    /// DevTools 开放策略。
+    pub devtools_policy: DevToolsAccessPolicy,
+    /// 全局加载态延迟显现时长（毫秒，`0..=1000`）。
+    pub loading_delay_ms: u32,
+    /// 左键单击误触冷却时长（毫秒，`0..=1000`）。
+    pub single_click_cooldown_ms: u32,
+}
+
+impl Default for PromptsAndBehaviorSection {
+    fn default() -> Self {
+        Self {
+            window_close_policy: WindowClosePolicy::Ask,
+            remembered_decisions: BTreeMap::new(),
+            devtools_policy: DevToolsAccessPolicy::OnDemand,
+            loading_delay_ms: 150,
+            single_click_cooldown_ms: 0,
+        }
+    }
+}
+
+/// 安装产物管理设置段（既有条件模块 7）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InstallationSection {
+    /// 进入安装产物页面时是否自动触发重新探测。
+    pub auto_refresh_on_enter: bool,
+    /// 偏好维护的安装产物键集合。
+    pub preferred_artifacts: Vec<String>,
+}
+
+impl Default for InstallationSection {
+    fn default() -> Self {
+        Self {
+            auto_refresh_on_enter: true,
+            preferred_artifacts: Vec::new(),
+        }
+    }
+}
+
+/// 应用更新通道。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    /// 稳定版通道。
+    #[default]
+    Stable,
+    /// 测试版通道。
+    Beta,
+    /// 每夜构建通道。
+    Nightly,
+}
+
+/// 应用更新设置段（既有模块 8）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdatesSection {
+    /// 发布通道。
+    pub channel: UpdateChannel,
+    /// 启动时自动检查更新。
+    pub auto_check: bool,
+    /// 退出应用时自动应用已下载更新。
+    pub apply_on_exit: bool,
+}
+
+impl Default for UpdatesSection {
+    fn default() -> Self {
+        Self {
+            channel: UpdateChannel::Stable,
+            auto_check: true,
+            apply_on_exit: true,
+        }
+    }
+}
+
+/// 页面状态持久化策略（B2 Workspace）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PagePersistencePolicy {
+    /// 完整恢复上次打开的标签页与滚动位置。
+    #[default]
+    RestoreAll,
+    /// 仅恢复固定标签页。
+    PinnedOnly,
+    /// 每次启动打开空白初始页。
+    CleanStart,
+}
+
+/// B2：工作区与标签页设置段。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceSection {
+    /// 启动时恢复上次会话。
+    pub restore_session: bool,
+    /// 关闭多个标签页时弹出确认。
+    pub confirm_multi_tab_close: bool,
+    /// 最近关闭标签页历史上限（`5..=200`）。
+    pub max_recent_tabs: u32,
+    /// 水平标签页最小宽度（px，`60..=400`）。
+    pub tab_min_width: u32,
+    /// 水平标签页最大宽度（px，`120..=600`）。
+    pub tab_max_width: u32,
+    /// 是否启用垂直标签页。
+    pub vertical_tabs: bool,
+    /// 垂直标签栏是否固定展开。
+    pub vertical_tabs_pinned: bool,
+    /// 垂直标签栏宽度（px，`160..=480`）。
+    pub vertical_tabs_width: u32,
+    /// 标签悬停预览。
+    pub tab_hover_preview: bool,
+    /// 标签实时内容预览。
+    pub tab_live_preview: bool,
+    /// 首次启动展示欢迎页。
+    pub show_welcome_on_startup: bool,
+    /// 页面持久化策略。
+    pub page_persistence_policy: PagePersistencePolicy,
+}
+
+impl Default for WorkspaceSection {
+    fn default() -> Self {
+        Self {
+            restore_session: true,
+            confirm_multi_tab_close: true,
+            max_recent_tabs: 30,
+            tab_min_width: 96,
+            tab_max_width: 240,
+            vertical_tabs: false,
+            vertical_tabs_pinned: true,
+            vertical_tabs_width: 240,
+            tab_hover_preview: true,
+            tab_live_preview: false,
+            show_welcome_on_startup: true,
+            page_persistence_policy: PagePersistencePolicy::RestoreAll,
+        }
+    }
+}
+
+/// 默认右键菜单模式（B4 InputAndSearch）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextMenuMode {
+    /// 精简现代菜单。
+    #[default]
+    Compact,
+    /// 完整经典菜单。
+    Full,
+}
+
+/// 六套主流双拼键盘方案（供纯内存中文检索与 B4 InputAndSearch 共享）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShuangpinScheme {
+    /// 微软双拼。
+    #[default]
+    Microsoft,
+    /// 小鹤双拼。
+    Xiaohe,
+    /// 自然码双拼。
+    Ziranma,
+    /// 搜狗双拼。
+    Sogou,
+    /// 智能 ABC 双拼。
+    SmartAbc,
+    /// 紫光双拼。
+    Ziguang,
+}
+
+impl ShuangpinScheme {
+    /// 全部六套主流双拼方案列表。
+    pub const ALL: [Self; 6] = [
+        Self::Microsoft,
+        Self::Xiaohe,
+        Self::Ziranma,
+        Self::Sogou,
+        Self::SmartAbc,
+        Self::Ziguang,
+    ];
+
+    /// 返回方案稳定字符串标识。
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Microsoft => "microsoft",
+            Self::Xiaohe => "xiaohe",
+            Self::Ziranma => "ziranma",
+            Self::Sogou => "sogou",
+            Self::SmartAbc => "smart_abc",
+            Self::Ziguang => "ziguang",
+        }
+    }
+
+    /// 按字符串标识解析双拼方案。
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "microsoft" => Some(Self::Microsoft),
+            "xiaohe" => Some(Self::Xiaohe),
+            "ziranma" => Some(Self::Ziranma),
+            "sogou" => Some(Self::Sogou),
+            "smart_abc" => Some(Self::SmartAbc),
+            "ziguang" => Some(Self::Ziguang),
+            _ => None,
+        }
+    }
+}
+
+/// B4：输入与搜索设置段。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InputAndSearchSection {
+    /// 鼠标滚轮滚动倍率（`0.25..=5.0`）。
+    pub wheel_scroll_multiplier: f32,
+    /// 鼠标拖拽防抖阈值（px，`1..=32`）。
+    pub mouse_drag_threshold_px: u32,
+    /// 单击误触冷却（毫秒，`0..=1000`）。
+    pub single_click_cooldown_ms: u32,
+    /// 默认右键菜单模式。
+    pub default_context_menu_mode: ContextMenuMode,
+    /// 输入联想下拉是否展示快捷键提示页脚。
+    pub show_dropdown_shortcut_footer: bool,
+    /// 搜索启用全拼匹配。
+    pub search_quanpin_enabled: bool,
+    /// 搜索启用双拼匹配。
+    pub search_shuangpin_enabled: bool,
+    /// 双拼方案选择。
+    pub search_shuangpin_scheme: ShuangpinScheme,
+    /// 搜索启用拼音首字母匹配。
+    pub search_initials_enabled: bool,
+}
+
+impl Default for InputAndSearchSection {
+    fn default() -> Self {
+        Self {
+            wheel_scroll_multiplier: 1.0,
+            mouse_drag_threshold_px: 4,
+            single_click_cooldown_ms: 0,
+            default_context_menu_mode: ContextMenuMode::Compact,
+            show_dropdown_shortcut_footer: true,
+            search_quanpin_enabled: true,
+            search_shuangpin_enabled: false,
+            search_shuangpin_scheme: ShuangpinScheme::Microsoft,
+            search_initials_enabled: true,
+        }
+    }
+}
+
+/// 数据根目录模式（B7 Storage）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataRootMode {
+    /// 标准系统用户数据目录。
+    #[default]
+    Standard,
+    /// 便携模式（紧邻可执行文件目录）。
+    Portable,
+    /// 自定义数据根目录。
+    Custom,
+}
+
+/// B7：存储与缓存设置段。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StorageSection {
+    /// 通用缓存目录（空字符串表示默认缓存目录）。
+    pub cache_dir: String,
+    /// 最大缓存容量上限（MiB，`64..=1048576`）。
+    pub max_cache_mb: u32,
+    /// 自动清理缺失资源的孤儿缓存。
+    pub auto_clean_missing_assets: bool,
+    /// 数据根目录模式（切换需软重启）。
+    pub data_root_mode: DataRootMode,
+    /// 自定义数据根目录路径（`data_root_mode == Custom` 时生效，需软重启）。
+    pub custom_data_root: String,
+}
+
+impl Default for StorageSection {
+    fn default() -> Self {
+        Self {
+            cache_dir: String::new(),
+            max_cache_mb: DEFAULT_MAX_CACHE_MB,
+            auto_clean_missing_assets: true,
+            data_root_mode: DataRootMode::Standard,
+            custom_data_root: String::new(),
+        }
+    }
+}
+
+/// B1（条件内置）：快捷键设置段。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShortcutsSection {
+    /// 当前启用的快捷键预设方案名称。
+    pub active_preset: String,
+    /// 用户自定义快捷键覆写（`action_id -> 多个键位组合字符串`）。
+    pub custom_bindings: BTreeMap<String, Vec<String>>,
+    /// 录制冲突键位时弹出覆盖确认。
+    pub confirm_conflict_override: bool,
+}
+
+impl Default for ShortcutsSection {
+    fn default() -> Self {
+        Self {
+            active_preset: "default".to_owned(),
+            custom_bindings: BTreeMap::new(),
+            confirm_conflict_override: true,
+        }
+    }
+}
+
+/// 运行日志级别（B3 Diagnostics）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    /// 仅错误。
+    Error,
+    /// 警告及以上。
+    Warn,
+    /// 常规信息（默认）。
+    #[default]
+    Info,
+    /// 调试详情。
+    Debug,
+    /// 追踪级详尽日志。
+    Trace,
+}
+
+/// 性能门禁目标档位（B3 Diagnostics）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PerformanceTargetTier {
+    /// 节能优先。
+    PowerSaver,
+    /// 均衡模式（默认）。
+    #[default]
+    Balanced,
+    /// 高刷新性能优先。
+    Performance,
+}
+
+/// B3（条件内置）：诊断与性能设置段。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiagnosticsSection {
+    /// 运行日志级别。
+    pub log_level: LogLevel,
+    /// 是否将日志落盘至文件。
+    pub log_to_file: bool,
+    /// 是否启用应用内 DevTools 控制台。
+    pub devtools_console_enabled: bool,
+    /// 是否允许匿名诊断遥测（默认关闭）。
+    pub anonymous_telemetry: bool,
+    /// 性能门禁目标档位。
+    pub performance_target_tier: PerformanceTargetTier,
+}
+
+impl Default for DiagnosticsSection {
+    fn default() -> Self {
+        Self {
+            log_level: LogLevel::Info,
+            log_to_file: true,
+            devtools_console_enabled: false,
+            anonymous_telemetry: false,
+            performance_target_tier: PerformanceTargetTier::Balanced,
+        }
+    }
+}
+
+/// MCP 传输模式（B5 Mcp）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpTransportMode {
+    /// 彻底关闭外部监听。
+    Disabled,
+    /// 仅允许 Stdio IPC 子进程桥接。
+    StdioOnly,
+    /// 本机回环 HTTP/SSE（默认安全模式）。
+    #[default]
+    LoopbackHttp,
+    /// 跨设备局域网固定端口（强制高熵 Bearer Token 鉴权）。
+    CrossDeviceHttp,
+}
+
+/// B5（条件内置）：MCP 服务与权限设置段。
+///
+/// 默认安全收口：`enabled = false`、`transport = LoopbackHttp`、
+/// `read_only_enabled = true`、`write/ui_control/admin` 全部默认关闭。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpSection {
+    /// MCP 服务总开关（默认关闭）。
+    pub enabled: bool,
+    /// 是否允许 Stdio IPC 通道。
+    pub stdio_ipc_enabled: bool,
+    /// 传输模式。
+    pub transport: McpTransportMode,
+    /// 绑定监听地址。
+    pub bind_host: String,
+    /// 监听端口（`0..=65535`，默认 `18420`）。
+    pub port: u16,
+    /// 回环模式是否同样强制要求 Bearer Token 鉴权。
+    pub require_token_on_loopback: bool,
+    /// MCP Bearer 认证令牌（敏感字段：导出时强制脱敏剥离）。
+    pub bearer_token: String,
+    /// 允许的 Host 白名单。
+    pub allowed_hosts: Vec<String>,
+    /// 允许的 Origin 白名单。
+    pub allowed_origins: Vec<String>,
+    /// 只读查询能力权限（默认开启）。
+    pub read_only_enabled: bool,
+    /// 写入能力权限（默认关闭）。
+    pub write_enabled: bool,
+    /// 高危 UI 操控权限（默认关闭，需二次确认）。
+    pub ui_control_enabled: bool,
+    /// 高危管理权限（默认关闭，需二次确认）。
+    pub admin_enabled: bool,
+    /// 业务自定义权限档位开关表。
+    pub custom_tiers: BTreeMap<String, bool>,
+}
+
+impl Default for McpSection {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            stdio_ipc_enabled: false,
+            transport: McpTransportMode::LoopbackHttp,
+            bind_host: "127.0.0.1".to_owned(),
+            port: DEFAULT_MCP_PORT,
+            require_token_on_loopback: true,
+            bearer_token: String::new(),
+            allowed_hosts: Vec::new(),
+            allowed_origins: Vec::new(),
+            read_only_enabled: true,
+            write_enabled: false,
+            ui_control_enabled: false,
+            admin_enabled: false,
+            custom_tiers: BTreeMap::new(),
+        }
+    }
+}
+
+/// B6（条件内置）：系统集成与权限隐私设置段。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SystemAndPermissionsSection {
+    /// 开机自启。
+    pub launch_at_login: bool,
+    /// 自启时静默最小化到系统托盘。
+    pub start_minimized_to_tray: bool,
+    /// 隐私保护：在系统任务栏跳转列表隐藏最近项目。
+    pub hide_recent_in_taskbar: bool,
+    /// 隐私保护：崩溃或诊断报告自动脱敏本地路径。
+    pub redact_paths_in_reports: bool,
+    /// 通用应用能力权限授权表（`capability_id -> granted`）。
+    pub granted_permissions: BTreeMap<String, bool>,
+}
+
+impl Default for SystemAndPermissionsSection {
+    fn default() -> Self {
+        Self {
+            launch_at_login: false,
+            start_minimized_to_tray: false,
+            hide_recent_in_taskbar: false,
+            redact_paths_in_reports: true,
+            granted_permissions: BTreeMap::new(),
+        }
+    }
+}
+
+/// 强类型内置设置数据总集合（15 大内置模块）。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuiltinSettingsData {
+    /// 外观与动效。
+    pub appearance: AppearanceSection,
+    /// 个性化背景。
+    pub background: BackgroundSection,
+    /// 显示与字体。
+    pub display: DisplaySection,
+    /// 语言与日期时间格式。
+    pub language: LanguageSection,
+    /// B2：工作区与标签页。
+    pub workspace: WorkspaceSection,
+    /// B4：输入与检索。
+    pub input_and_search: InputAndSearchSection,
+    /// B1：快捷键。
+    pub shortcuts: ShortcutsSection,
+    /// 网络与代理镜像。
+    pub network: NetworkSection,
+    /// 提示与行为。
+    pub prompts_and_behavior: PromptsAndBehaviorSection,
+    /// B7：存储与缓存。
+    pub storage: StorageSection,
+    /// B3：诊断与性能。
+    pub diagnostics: DiagnosticsSection,
+    /// B5：MCP 服务与权限。
+    pub mcp: McpSection,
+    /// B6：系统集成与权限隐私。
+    pub system_and_permissions: SystemAndPermissionsSection,
+    /// 安装产物管理。
+    pub installation: InstallationSection,
+    /// 应用更新。
+    pub updates: UpdatesSection,
+}
+
+impl BuiltinSettingsData {
+    /// 按内置模块标识重置单个模块为出厂默认值。
+    pub fn reset_module(&mut self, module: BuiltinModuleId) {
+        match module {
+            BuiltinModuleId::Appearance => self.appearance = AppearanceSection::default(),
+            BuiltinModuleId::Background => self.background = BackgroundSection::default(),
+            BuiltinModuleId::Display => self.display = DisplaySection::default(),
+            BuiltinModuleId::Language => self.language = LanguageSection::default(),
+            BuiltinModuleId::Workspace => self.workspace = WorkspaceSection::default(),
+            BuiltinModuleId::InputAndSearch => {
+                self.input_and_search = InputAndSearchSection::default();
+            }
+            BuiltinModuleId::Shortcuts => self.shortcuts = ShortcutsSection::default(),
+            BuiltinModuleId::Network => self.network = NetworkSection::default(),
+            BuiltinModuleId::PromptsAndBehavior => {
+                self.prompts_and_behavior = PromptsAndBehaviorSection::default();
+            }
+            BuiltinModuleId::Storage => self.storage = StorageSection::default(),
+            BuiltinModuleId::Diagnostics => self.diagnostics = DiagnosticsSection::default(),
+            BuiltinModuleId::Mcp => self.mcp = McpSection::default(),
+            BuiltinModuleId::SystemAndPermissions => {
+                self.system_and_permissions = SystemAndPermissionsSection::default();
+            }
+            BuiltinModuleId::Installation => self.installation = InstallationSection::default(),
+            BuiltinModuleId::Updates => self.updates = UpdatesSection::default(),
+        }
+    }
+}

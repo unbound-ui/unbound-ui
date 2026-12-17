@@ -151,8 +151,8 @@ mod mcp_e2e {
         decode_base64,
     };
     use unbound_app::ctl::run_ctl_args;
-    use unbound_app::mcp_settings::{McpSettingsConfig, McpTransportMode};
     use unbound_app::render_capture_store::{CaptureStatePhase, WindowRenderability};
+    use unbound_app::{McpSection, McpTransportMode};
     use unbound_gpu::PixelHistoryQuery;
     use unbound_gpu::Renderer;
     use unbound_gpu::capture::PixelHistoryEntry;
@@ -1167,10 +1167,10 @@ mod mcp_e2e {
         ));
         let cid = cap["captureId"].as_u64().expect("cid");
 
-        let cross_settings = McpSettingsConfig {
+        let cross_settings = McpSection {
             transport: McpTransportMode::CrossDeviceHttp,
             ui_control_enabled: true,
-            ..McpSettingsConfig::default()
+            ..McpSection::default()
         };
         gateway.apply_mcp_settings(&cross_settings, None);
 

@@ -637,7 +637,8 @@ pub fn component_wall(ctx: &mut DemoCtx<'_, '_>) {
 
     let preset_idx = (ctx.knob(0).round() as usize).min(3);
     let scale_idx = (ctx.knob(1).round() as usize).min(3);
-    let current_global = ctx.state.settings_state.appearance.corner;
+    let current_global =
+        unbound_settings::store_corner_settings(ctx.state.settings_controller.store());
     let preview_settings = wall_settings_from_knobs(preset_idx, scale_idx, current_global.custom_n);
     let corner_ctx = CornerContext::new(preview_settings);
 

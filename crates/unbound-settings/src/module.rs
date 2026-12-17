@@ -17,14 +17,14 @@ use unbound_widgets::reorder::{
 use unbound_app::i18n::Locale;
 use unbound_app::prompt_decisions::{PromptDecisionRegistry, PromptDescriptor};
 
+use super::event::SettingsViewState;
 use super::i18n::{LocalizedText, SettingsStrings};
 use super::install_artifacts::{
     installation_module_description, installation_module_title, installation_overview_description,
     installation_overview_title,
 };
-use super::state::SettingsState;
 
-/// 八大内置设置模块枚举（含条件内置模块 `Installation`）。
+/// 十五大内置设置模块枚举（含 10 个常显通用模块 + 5 个条件内置模块）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BuiltinSettingsModule {
     /// 外观与主题（主题模式、界面风格预设、表面材质、强调色、圆角系统与四分类动画）。
@@ -35,25 +35,46 @@ pub enum BuiltinSettingsModule {
     Display,
     /// 语言与区域（开放式 BCP-47 语种选择器）。
     Language,
+    /// 工作区与标签页（会话恢复、标签页尺寸、垂直标签页、悬停/实时预览与欢迎页）。
+    Workspace,
+    /// 输入与搜索（滚轮倍率、拖拽防抖、单击冷却、右键菜单模式与拼音/双拼/首字母检索）。
+    InputAndSearch,
+    /// 快捷键管理（条件内置模块：作用域/冲突筛选、预设方案、多键位录制与导入导出）。
+    Shortcuts,
     /// 网络与代理（共享网络档案、代理配置、URL 镜像重写与测速）。
     Network,
     /// 应用更新（检查更新、增量差分下载、脱敏更新日志与重启交接）。
     Updates,
     /// 提示与行为（已记忆弹窗决策、主窗口关闭行为与 UI 调试工具策略）。
     PromptsAndBehavior,
+    /// 存储与缓存（缓存目录、容量上限、自动清理与数据根模式切换）。
+    Storage,
+    /// 诊断与性能（条件内置模块：日志级别、日志落盘、DevTools、遥测、脱敏诊断包与性能门禁）。
+    Diagnostics,
+    /// MCP 服务与权限（条件内置模块：传输模式、监听端口、Token 鉴权、白名单与分级能力权限）。
+    Mcp,
+    /// 系统集成与权限（条件内置模块：开机自启、静默托盘、欢迎页、应用能力权限与隐私保护）。
+    SystemAndPermissions,
     /// 安装产物管理（条件内置模块：快捷方式、PATH 环境变量、文件关联与修复维护）。
     Installation,
 }
 
 impl BuiltinSettingsModule {
-    /// 全部八大内置模块的权威默认注册顺序（Experience 4 项 + System 4 项，`Installation` 位于 `Updates` 之上）。
-    pub const ALL: [Self; 8] = [
+    /// 全部十五大内置模块的权威默认注册顺序（Experience 7 项 + System 8 项，`Installation` 位于 `Updates` 之上）。
+    pub const ALL: [Self; 15] = [
         Self::Appearance,
         Self::Background,
         Self::Display,
         Self::Language,
+        Self::Workspace,
+        Self::InputAndSearch,
+        Self::Shortcuts,
         Self::Network,
         Self::PromptsAndBehavior,
+        Self::Storage,
+        Self::Diagnostics,
+        Self::Mcp,
+        Self::SystemAndPermissions,
         Self::Installation,
         Self::Updates,
     ];
@@ -62,12 +83,21 @@ impl BuiltinSettingsModule {
     #[must_use]
     pub const fn default_zone(self) -> SettingsSidebarZone {
         match self {
-            Self::Appearance | Self::Background | Self::Display | Self::Language => {
-                SettingsSidebarZone::Experience
-            }
-            Self::Network | Self::PromptsAndBehavior | Self::Installation | Self::Updates => {
-                SettingsSidebarZone::System
-            }
+            Self::Appearance
+            | Self::Background
+            | Self::Display
+            | Self::Language
+            | Self::Workspace
+            | Self::InputAndSearch
+            | Self::Shortcuts => SettingsSidebarZone::Experience,
+            Self::Network
+            | Self::PromptsAndBehavior
+            | Self::Storage
+            | Self::Diagnostics
+            | Self::Mcp
+            | Self::SystemAndPermissions
+            | Self::Installation
+            | Self::Updates => SettingsSidebarZone::System,
         }
     }
 
@@ -79,9 +109,16 @@ impl BuiltinSettingsModule {
             Self::Background => "background",
             Self::Display => "display",
             Self::Language => "language",
+            Self::Workspace => "workspace",
+            Self::InputAndSearch => "input_and_search",
+            Self::Shortcuts => "shortcuts",
             Self::Network => "network",
             Self::Updates => "updates",
             Self::PromptsAndBehavior => "prompts_and_behavior",
+            Self::Storage => "storage",
+            Self::Diagnostics => "diagnostics",
+            Self::Mcp => "mcp",
+            Self::SystemAndPermissions => "system_and_permissions",
             Self::Installation => "installation",
         }
     }
@@ -94,9 +131,16 @@ impl BuiltinSettingsModule {
             Self::Background => FluentIcon::Image,
             Self::Display => FluentIcon::Desktop,
             Self::Language => FluentIcon::Globe,
+            Self::Workspace => FluentIcon::Window,
+            Self::InputAndSearch => FluentIcon::Search,
+            Self::Shortcuts => FluentIcon::Keyboard,
             Self::Network => FluentIcon::Cloud,
             Self::Updates => FluentIcon::Sync,
             Self::PromptsAndBehavior => FluentIcon::Settings,
+            Self::Storage => FluentIcon::Folder,
+            Self::Diagnostics => FluentIcon::Pulse,
+            Self::Mcp => FluentIcon::Terminal,
+            Self::SystemAndPermissions => FluentIcon::Shield,
             Self::Installation => FluentIcon::Package,
         }
     }
@@ -109,9 +153,16 @@ impl BuiltinSettingsModule {
             Self::Background => FluentColorIcon::Background,
             Self::Display => FluentColorIcon::Display,
             Self::Language => FluentColorIcon::Language,
+            Self::Workspace => FluentColorIcon::Workspace,
+            Self::InputAndSearch => FluentColorIcon::Accessibility,
+            Self::Shortcuts => FluentColorIcon::Shortcuts,
             Self::Network => FluentColorIcon::Network,
             Self::Updates => FluentColorIcon::Updates,
             Self::PromptsAndBehavior => FluentColorIcon::Settings,
+            Self::Storage => FluentColorIcon::Storage,
+            Self::Diagnostics => FluentColorIcon::Performance,
+            Self::Mcp => FluentColorIcon::Advanced,
+            Self::SystemAndPermissions => FluentColorIcon::PrivacySecurity,
             Self::Installation => FluentColorIcon::Apps,
         }
     }
@@ -119,7 +170,14 @@ impl BuiltinSettingsModule {
     /// 判断该内置模块是否为条件内置模块（默认隐藏，仅在运行期激活后展示与参与搜索）。
     #[must_use]
     pub const fn is_conditional(self) -> bool {
-        matches!(self, Self::Installation)
+        matches!(
+            self,
+            Self::Shortcuts
+                | Self::Diagnostics
+                | Self::Mcp
+                | Self::SystemAndPermissions
+                | Self::Installation
+        )
     }
 
     /// 按字符串标识符匹配内置模块。
@@ -130,9 +188,16 @@ impl BuiltinSettingsModule {
             "background" => Some(Self::Background),
             "display" => Some(Self::Display),
             "language" => Some(Self::Language),
+            "workspace" => Some(Self::Workspace),
+            "input_and_search" => Some(Self::InputAndSearch),
+            "shortcuts" => Some(Self::Shortcuts),
             "network" => Some(Self::Network),
             "updates" => Some(Self::Updates),
             "prompts_and_behavior" => Some(Self::PromptsAndBehavior),
+            "storage" => Some(Self::Storage),
+            "diagnostics" => Some(Self::Diagnostics),
+            "mcp" => Some(Self::Mcp),
+            "system_and_permissions" => Some(Self::SystemAndPermissions),
             "installation" => Some(Self::Installation),
             _ => None,
         }
@@ -912,18 +977,19 @@ impl SettingsRegistry {
     #[must_use]
     pub fn is_module_visible(
         module: &SettingsModuleDescriptor,
-        state: Option<&SettingsState>,
+        state: Option<&SettingsViewState>,
     ) -> bool {
         if !module.conditional {
             return true;
         }
-        if module
-            .kind
-            .contains_builtin(BuiltinSettingsModule::Installation)
-        {
-            return state.is_some_and(|s| s.install_artifacts.is_available());
+        let builtins = module.kind.builtins();
+        if builtins.is_empty() {
+            return false;
         }
-        false
+        builtins
+            .iter()
+            .filter(|b| b.is_conditional())
+            .any(|&b| state.is_some_and(|s| s.is_builtin_conditional_active(b)))
     }
 
     /// 判断指定模块标识在当前注册表与运行期状态下是否已注册且可见。
@@ -931,7 +997,7 @@ impl SettingsRegistry {
     pub fn is_module_id_visible(
         &self,
         id: &SettingsModuleId,
-        state: Option<&SettingsState>,
+        state: Option<&SettingsViewState>,
     ) -> bool {
         self.find_module(id)
             .is_some_and(|module| Self::is_module_visible(module, state))
@@ -941,7 +1007,7 @@ impl SettingsRegistry {
     #[must_use]
     pub fn first_visible_module_id(
         &self,
-        state: Option<&SettingsState>,
+        state: Option<&SettingsViewState>,
     ) -> Option<SettingsModuleId> {
         let proj = self.project_sidebar_filtered(Locale::EnUs, state);
         if let Some((_, first_main)) = proj.flatten_main_items().into_iter().next() {
@@ -958,7 +1024,7 @@ impl SettingsRegistry {
     pub fn resolve_visible_active_module(
         &self,
         current: &SettingsModuleId,
-        state: Option<&SettingsState>,
+        state: Option<&SettingsViewState>,
     ) -> SettingsModuleId {
         if self.is_module_id_visible(current, state) {
             return current.clone();
@@ -975,12 +1041,12 @@ impl SettingsRegistry {
         self.project_sidebar_filtered(locale, None)
     }
 
-    /// 按运行期 [`SettingsState`] 条件过滤的纯函数侧栏投影器。
+    /// 按运行期 [`SettingsViewState`] 条件过滤的纯函数侧栏投影器。
     #[must_use]
     pub fn project_sidebar_for_state(
         &self,
         locale: Locale,
-        state: &SettingsState,
+        state: &SettingsViewState,
     ) -> SidebarProjection {
         self.project_sidebar_filtered(locale, Some(state))
     }
@@ -989,7 +1055,7 @@ impl SettingsRegistry {
     fn project_sidebar_filtered(
         &self,
         locale: Locale,
-        state: Option<&SettingsState>,
+        state: Option<&SettingsViewState>,
     ) -> SidebarProjection {
         let mut exp: Vec<(usize, &SettingsModuleDescriptor)> = Vec::new();
         let mut app: Vec<(usize, &SettingsModuleDescriptor)> = Vec::new();
@@ -1056,15 +1122,18 @@ impl SettingsRegistry {
         self.default_sidebar_overlay_filtered(None)
     }
 
-    /// 按运行期 [`SettingsState`] 过滤生成主滚动区的初始 [`ReorderLayoutOverlay`]。
+    /// 按运行期 [`SettingsViewState`] 过滤生成主滚动区的初始 [`ReorderLayoutOverlay`]。
     #[must_use]
-    pub fn default_sidebar_overlay_for_state(&self, state: &SettingsState) -> ReorderLayoutOverlay {
+    pub fn default_sidebar_overlay_for_state(
+        &self,
+        state: &SettingsViewState,
+    ) -> ReorderLayoutOverlay {
         self.default_sidebar_overlay_filtered(Some(state))
     }
 
     fn default_sidebar_overlay_filtered(
         &self,
-        state: Option<&SettingsState>,
+        state: Option<&SettingsViewState>,
     ) -> ReorderLayoutOverlay {
         let mut exp = Vec::new();
         let mut app = Vec::new();
@@ -1132,12 +1201,12 @@ impl SettingsRegistry {
         )
     }
 
-    /// 结合运行期 [`SettingsState`] 与用户布局覆盖层的单源侧栏投影器。
+    /// 结合运行期 [`SettingsViewState`] 与用户布局覆盖层的单源侧栏投影器。
     #[must_use]
     pub fn project_sidebar_with_overlay_for_state(
         &self,
         locale: Locale,
-        state: &SettingsState,
+        state: &SettingsViewState,
         main_overlay: Option<&ReorderLayoutOverlay>,
         footer_overlay: Option<&LinearOrderOverlay>,
         fallback_group_title: &str,
@@ -1154,7 +1223,7 @@ impl SettingsRegistry {
     fn project_sidebar_with_overlay_filtered(
         &self,
         locale: Locale,
-        state: Option<&SettingsState>,
+        state: Option<&SettingsViewState>,
         main_overlay: Option<&ReorderLayoutOverlay>,
         footer_overlay: Option<&LinearOrderOverlay>,
         fallback_group_title: &str,
@@ -3102,6 +3171,813 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
                         "遅延",
                         "로딩",
                         "지연",
+                    ],
+                ),
+            ],
+        },
+        BuiltinSettingsModule::Workspace => SettingsModuleDescriptor {
+            id: SettingsModuleId::Builtin(module),
+            kind: SettingsModuleKind::Builtin(module),
+            title: five_locale(
+                "Workspace",
+                "工作区",
+                "工作區",
+                "ワークスペース",
+                "작업 공간",
+            ),
+            description: five_locale(
+                "Session restore, tab sizing, vertical tabs, hover previews, and startup welcome page",
+                "会话恢复、标签页尺寸、垂直标签页、悬停预览与首启欢迎页",
+                "工作階段還原、分頁大小、垂直分頁、懸停預覽與首次啟動歡迎頁",
+                "セッション復元、タブ幅、垂直タブ、ホバープレビュー、起動時ウェルカムページ",
+                "세션 복원, 탭 크기, 세로 탭, 호버 미리 보기 및 시작 환영 페이지",
+            ),
+            icon: WidgetIcon::fluent_color(module.color_icon()),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
+            conditional: false,
+            items: vec![
+                builtin_item(
+                    module,
+                    "workspace.restore_session",
+                    five_locale(
+                        "Restore previous session",
+                        "恢复上次会话",
+                        "還原上次工作階段",
+                        "前回のセッションを復元",
+                        "이전 세션 복원",
+                    ),
+                    five_locale(
+                        "Reopen tabs and windows from your previous session on startup",
+                        "启动时自动恢复上次打开的标签页与窗口",
+                        "啟動時自動還原上次開啟的分頁與視窗",
+                        "起動時に前回のタブとウィンドウを復元",
+                        "시작 시 이전 세션의 탭과 창을 다시 엽니다",
+                    ),
+                    &[
+                        "workspace",
+                        "session",
+                        "restore",
+                        "startup",
+                        "tabs",
+                        "工作区",
+                        "会话",
+                        "恢复",
+                        "标签页",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "workspace.confirm_multi_tab_close",
+                    five_locale(
+                        "Confirm before closing multiple tabs",
+                        "多标签关闭确认",
+                        "關閉多個分頁前確認",
+                        "複数タブを閉じる前に確認",
+                        "여러 탭 닫기 확인",
+                    ),
+                    five_locale(
+                        "Show a confirmation prompt when closing a window with multiple open tabs",
+                        "关闭包含多个标签页的窗口前弹出确认提示",
+                        "關閉包含多個分頁的視窗前彈出確認提示",
+                        "複数タブが開いたウィンドウを閉じる前に確認",
+                        "여러 탭이 열린 창을 닫기 전에 확인",
+                    ),
+                    &["workspace", "tab", "close", "confirm", "标签页", "关闭确认"],
+                ),
+                builtin_item(
+                    module,
+                    "workspace.tab_sizing",
+                    five_locale(
+                        "Tab sizing & recent tabs",
+                        "标签宽度与最近标签上限",
+                        "分頁寬度與最近分頁上限",
+                        "タブ幅と最近のタブ上限",
+                        "탭 크기 및 최근 탭 한도",
+                    ),
+                    five_locale(
+                        "Configure horizontal tab min/max width and recently closed tab history limit",
+                        "调整水平标签最小/最大宽度与最近关闭标签保留上限",
+                        "調整水平分頁最小/最大寬度與最近關閉分頁保留上限",
+                        "水平タブの最小・最大幅と履歴上限を設定",
+                        "가로 탭 최소/최대 너비와 최근 닫은 탭 한도를 설정",
+                    ),
+                    &[
+                        "workspace",
+                        "tab width",
+                        "recent tabs",
+                        "min width",
+                        "max width",
+                        "标签宽度",
+                        "最近标签",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "workspace.vertical_tabs",
+                    five_locale(
+                        "Vertical tabs",
+                        "垂直标签页",
+                        "垂直分頁",
+                        "垂直タブ",
+                        "세로 탭",
+                    ),
+                    five_locale(
+                        "Display tabs along the side rail with pinned state and custom rail width",
+                        "在侧栏以垂直方式展示标签页并配置固定状态与宽度",
+                        "在側欄以垂直方式顯示分頁並設定固定狀態與寬度",
+                        "サイドレールに垂直タブを表示し幅と固定状態を設定",
+                        "측면 레일에 세로 탭을 표시하고 고정 상태와 너비를 설정",
+                    ),
+                    &[
+                        "workspace",
+                        "vertical",
+                        "tabs",
+                        "sidebar",
+                        "pinned",
+                        "垂直标签",
+                        "侧边栏",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "workspace.tab_previews",
+                    five_locale(
+                        "Tab hover & live previews",
+                        "标签悬停与实时预览",
+                        "分頁懸停與即時預覽",
+                        "タブのホバーとライブプレビュー",
+                        "탭 호버 및 실시간 미리 보기",
+                    ),
+                    five_locale(
+                        "Preview tab titles and live content thumbnails when hovering over tabs",
+                        "鼠标悬停标签页时展示摘要或实时内容缩略图预览",
+                        "滑鼠懸停分頁時顯示摘要或即時內容縮圖預覽",
+                        "タブにホバーした際のプレビューとライブサムネイルを設定",
+                        "탭 위에 마우스를 올릴 때 미리 보기와 실시간 썸네일을 표시",
+                    ),
+                    &[
+                        "workspace",
+                        "hover",
+                        "preview",
+                        "live preview",
+                        "悬停预览",
+                        "实时预览",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "workspace.welcome_and_persistence",
+                    five_locale(
+                        "Welcome page & persistence policy",
+                        "首启欢迎页与页面持久化策略",
+                        "歡迎頁與頁面持久化原則",
+                        "ウェルカムページと永続化ポリシー",
+                        "환영 페이지 및 유지 정책",
+                    ),
+                    five_locale(
+                        "Control whether the welcome page opens on startup and how open pages persist",
+                        "控制首次启动欢迎页与标签页状态持久化策略",
+                        "控制首次啟動歡迎頁與分頁狀態持久化原則",
+                        "ウェルカムページの表示とページ状態の永続化方針を設定",
+                        "시작 환영 페이지 표시 및 페이지 상태 유지 정책을 설정",
+                    ),
+                    &[
+                        "workspace",
+                        "welcome",
+                        "persistence",
+                        "pinned only",
+                        "clean start",
+                        "欢迎页",
+                        "持久化",
+                    ],
+                ),
+            ],
+        },
+        BuiltinSettingsModule::InputAndSearch => SettingsModuleDescriptor {
+            id: SettingsModuleId::Builtin(module),
+            kind: SettingsModuleKind::Builtin(module),
+            title: five_locale(
+                "Input & Search",
+                "输入与搜索",
+                "輸入與搜尋",
+                "入力と検索",
+                "입력 및 검색",
+            ),
+            description: five_locale(
+                "Scroll speed, pointer debounce, context menus, and Pinyin / Shuangpin search matching",
+                "滚轮倍率、鼠标防抖、右键菜单模式与拼音/双拼/首字母检索配置",
+                "滾輪倍率、滑鼠防抖、右鍵選單模式與拼音/雙拼/首字母檢索設定",
+                "スクロール倍率、ドラッグ閾値、右クリックメニュー、ピンイン検索設定",
+                "스크롤 배율, 포인터 디바운스, 컨텍스트 메뉴 및 병음/쌍병 검색 설정",
+            ),
+            icon: WidgetIcon::fluent_color(module.color_icon()),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
+            conditional: false,
+            items: vec![
+                builtin_item(
+                    module,
+                    "input_and_search.pointer",
+                    five_locale(
+                        "Wheel scroll & pointer thresholds",
+                        "滚轮倍率与鼠标防抖",
+                        "滾輪倍率與滑鼠防抖",
+                        "スクロール倍率とドラッグ閾値",
+                        "휠 스크롤 및 포인터 임계값",
+                    ),
+                    five_locale(
+                        "Adjust wheel scroll multiplier, drag debounce threshold, and single-click cooldown",
+                        "调整鼠标滚轮倍率、拖拽防抖阈值与单击误触冷却时长",
+                        "調整滑鼠滾輪倍率、拖曳防抖閾值與單擊誤觸冷卻時長",
+                        "ホイール倍率、ドラッグ判定、クリック冷却時間を調整",
+                        "휠 스크롤 배율, 드래그 임계값 및 단일 클릭 쿨다운 조정",
+                    ),
+                    &[
+                        "input", "wheel", "scroll", "drag", "debounce", "cooldown", "click",
+                        "滚轮", "拖拽", "防抖", "冷却",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "input_and_search.menus_and_dropdown",
+                    five_locale(
+                        "Context menu & dropdown footer",
+                        "右键菜单与下拉提示页脚",
+                        "右鍵選單與下拉提示頁尾",
+                        "コンテキストメニューとショートカットフッター",
+                        "컨텍스트 메뉴 및 드롭다운 바닥글",
+                    ),
+                    five_locale(
+                        "Choose compact or full context menus and toggle dropdown keyboard shortcut hints",
+                        "选择精简或完整右键菜单并切换输入联想下拉快捷键提示页脚",
+                        "選擇精簡或完整右鍵選單並切換輸入聯想下拉快捷鍵提示頁尾",
+                        "右クリックメニュー形式とドロップダウンのショートカット表示を設定",
+                        "간소화 또는 전체 컨텍스트 메뉴와 드롭다운 단축키 힌트 설정",
+                    ),
+                    &[
+                        "input",
+                        "context menu",
+                        "right click",
+                        "dropdown",
+                        "footer",
+                        "右键菜单",
+                        "下拉提示",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "input_and_search.pinyin_search",
+                    five_locale(
+                        "Pinyin, Shuangpin & initials search",
+                        "拼音、双拼与首字母检索",
+                        "拼音、雙拼與首字母檢索",
+                        "ピンイン・双拼・頭文字検索",
+                        "병음, 쌍병 및 초성 검색",
+                    ),
+                    five_locale(
+                        "Enable Quanpin, 6 Shuangpin keyboard schemes, and initials matching in settings search",
+                        "启用全拼、六套双拼方案与拼音首字母检索，直接赋能全局设置搜索",
+                        "啟用全拼、六套雙拼方案與拼音首字母檢索，直接賦能全域設定搜尋",
+                        "全拼・6種の双拼配列・頭文字検索を設定検索に適用",
+                        "전병, 6종 쌍병 배열 및 이니셜 검색을 설정 검색에 적용",
+                    ),
+                    &[
+                        "search",
+                        "pinyin",
+                        "quanpin",
+                        "shuangpin",
+                        "xiaohe",
+                        "ziranma",
+                        "microsoft",
+                        "sogou",
+                        "initials",
+                        "拼音",
+                        "全拼",
+                        "双拼",
+                        "小鹤",
+                        "自然码",
+                        "首字母",
+                    ],
+                ),
+            ],
+        },
+        BuiltinSettingsModule::Shortcuts => SettingsModuleDescriptor {
+            id: SettingsModuleId::Builtin(module),
+            kind: SettingsModuleKind::Builtin(module),
+            title: five_locale("Shortcuts", "快捷键", "快捷鍵", "ショートカット", "단축키"),
+            description: five_locale(
+                "Keybinding presets, multi-chord recording, conflict detection, and JSON / Markdown export",
+                "快捷键预设方案、作用域与冲突筛选、多键位录制、JSON 导入与 Markdown 速查表导出",
+                "快捷鍵預設方案、作用域與衝突篩選、多鍵位錄製、JSON 匯入與 Markdown 速查表匯出",
+                "キーバインドプリセット、競合検出、マルチキー録音、JSON/Markdown 出力",
+                "단축키 프리셋, 충돌 감지, 다중 키 녹화 및 JSON/Markdown 내보내기",
+            ),
+            icon: WidgetIcon::fluent_color(module.color_icon()),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
+            conditional: true,
+            items: vec![
+                builtin_item(
+                    module,
+                    "shortcuts.presets",
+                    five_locale(
+                        "Shortcut preset & filters",
+                        "预设方案与作用域筛选",
+                        "預設方案與作用域篩選",
+                        "プリセットとスコープ絞り込み",
+                        "프리셋 및 범위 필터",
+                    ),
+                    five_locale(
+                        "Switch keymap presets and filter commands by scope, conflicts, or keyword",
+                        "切换快捷键预设方案，并按作用域、冲突或关键词/拼音筛选命令",
+                        "切換快捷鍵預設方案，並依作用域、衝突或關鍵字篩選命令",
+                        "キーマッププリセット切替とスコープ・競合フィルタ",
+                        "키맵 프리셋 전환 및 범위/충돌/키워드 필터링",
+                    ),
+                    &[
+                        "shortcuts",
+                        "keymap",
+                        "hotkey",
+                        "preset",
+                        "scope",
+                        "conflict",
+                        "快捷键",
+                        "热键",
+                        "预设",
+                        "冲突",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "shortcuts.bindings",
+                    five_locale(
+                        "Command keybindings & recording",
+                        "命令多键位录制与冲突覆盖",
+                        "命令多鍵位錄製與衝突覆蓋",
+                        "コマンドキー割り当てと録音",
+                        "명령 키 바인딩 및 녹화",
+                    ),
+                    five_locale(
+                        "Record multiple keybindings per action with conflict confirmation and reset",
+                        "为单个动作录制多个键位组合，支持冲突二次确认与恢复默认",
+                        "為單一動作錄製多個鍵位組合，支援衝突二次確認與恢復預設",
+                        "アクションごとの複数キー割り当て・競合確認・リセット",
+                        "동작별 다중 키 바인딩 녹화, 충돌 확인 및 기본값 복원",
+                    ),
+                    &[
+                        "shortcuts",
+                        "record",
+                        "binding",
+                        "chord",
+                        "override",
+                        "reset",
+                        "录制",
+                        "键位",
+                        "恢复默认",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "shortcuts.import_export",
+                    five_locale(
+                        "Import JSON & export Markdown cheatsheet",
+                        "JSON 导入与 Markdown 速查表导出",
+                        "JSON 匯入與 Markdown 速查表匯出",
+                        "JSON 読込と Markdown チートシート出力",
+                        "JSON 가져오기 및 Markdown 치트시트 내보내기",
+                    ),
+                    five_locale(
+                        "Import custom shortcut overrides or export a printable Markdown reference table",
+                        "导入自定义快捷键 JSON 配置或导出 Markdown 快捷键速查表",
+                        "匯入自訂快捷鍵 JSON 設定或匯出 Markdown 快捷鍵速查表",
+                        "カスタムキー設定の JSON インポートと Markdown 出力",
+                        "사용자 지정 단축키 JSON 가져오기 또는 Markdown 치트시트 내보내기",
+                    ),
+                    &[
+                        "shortcuts",
+                        "import",
+                        "export",
+                        "json",
+                        "markdown",
+                        "cheatsheet",
+                        "导入",
+                        "导出",
+                        "速查表",
+                    ],
+                ),
+            ],
+        },
+        BuiltinSettingsModule::Storage => SettingsModuleDescriptor {
+            id: SettingsModuleId::Builtin(module),
+            kind: SettingsModuleKind::Builtin(module),
+            title: five_locale(
+                "Storage",
+                "存储与缓存",
+                "儲存與快取",
+                "ストレージ",
+                "저장소",
+            ),
+            description: five_locale(
+                "Cache directory, capacity limit, missing-asset cleanup, and data root mode",
+                "通用缓存目录、最大缓存上限、缺失资源自动清理与数据根目录模式",
+                "通用快取目錄、最大快取上限、遺失資源自動清理與資料根目錄模式",
+                "キャッシュ保存先、容量上限、欠損アセット自動掃除、データルート設定",
+                "캐시 디렉터리, 용량 한도, 누락 리소스 자동 정리 및 데이터 루트 모드",
+            ),
+            icon: WidgetIcon::fluent_color(module.color_icon()),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
+            conditional: false,
+            items: vec![
+                builtin_item(
+                    module,
+                    "storage.cache",
+                    five_locale(
+                        "Cache directory & size limit",
+                        "缓存目录与容量上限",
+                        "快取目錄與容量上限",
+                        "キャッシュディレクトリと容量上限",
+                        "캐시 디렉터리 및 용량 한도",
+                    ),
+                    five_locale(
+                        "Configure the cache location, maximum cache size in MiB, and automatic cleanup",
+                        "设置通用缓存目录路径、最大缓存容量上限及缺失资源自动清理",
+                        "設定通用快取目錄路徑、最大快取容量上限及遺失資源自動清理",
+                        "キャッシュ保存先、最大容量（MiB）、欠損アセット自動削除を設定",
+                        "캐시 위치, 최대 용량(MiB) 및 누락 리소스 자동 정리를 설정",
+                    ),
+                    &[
+                        "storage",
+                        "cache",
+                        "directory",
+                        "limit",
+                        "clean",
+                        "cleanup",
+                        "存储",
+                        "缓存",
+                        "目录",
+                        "清理",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "storage.data_root",
+                    five_locale(
+                        "Data root mode & migration",
+                        "数据根模式与迁移",
+                        "資料根模式與遷移",
+                        "データルートモードと移行",
+                        "데이터 루트 모드 및 마이그레이션",
+                    ),
+                    five_locale(
+                        "Switch between Standard, Portable, and Custom data root directories with migration confirmation",
+                        "在标准、便携与自定义数据根目录间切换，并在迁移冲突时二次确认",
+                        "在標準、可攜與自訂資料根目錄間切換，並在遷移衝突時二次確認",
+                        "標準・ポータブル・カスタムのデータルート切替と移行確認",
+                        "표준, 포터블 및 사용자 지정 데이터 루트 전환 및 마이그레이션 확인",
+                    ),
+                    &[
+                        "storage",
+                        "data root",
+                        "portable",
+                        "custom",
+                        "migration",
+                        "数据根",
+                        "便携",
+                        "迁移",
+                    ],
+                ),
+            ],
+        },
+        BuiltinSettingsModule::Diagnostics => SettingsModuleDescriptor {
+            id: SettingsModuleId::Builtin(module),
+            kind: SettingsModuleKind::Builtin(module),
+            title: five_locale(
+                "Diagnostics",
+                "诊断与性能",
+                "診斷與效能",
+                "診断とパフォーマンス",
+                "진단 및 성능",
+            ),
+            description: five_locale(
+                "Log level, file logging, DevTools console, telemetry, redacted bundles, and performance gate",
+                "运行日志级别、日志落盘、DevTools 控制台、匿名遥测、离线脱敏诊断包与性能门禁",
+                "執行日誌層級、日誌寫入、DevTools 主控台、匿名遙測、離線去識別診斷包與效能門檻",
+                "ログレベル、ファイル出力、DevTools、匿名テレメトリ、診断バンドル、性能ゲート",
+                "로그 수준, 파일 로깅, DevTools 콘솔, 익명 텔레메트리, 진단 번들 및 성능 게이트",
+            ),
+            icon: WidgetIcon::fluent_color(module.color_icon()),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
+            conditional: true,
+            items: vec![
+                builtin_item(
+                    module,
+                    "diagnostics.logging",
+                    five_locale(
+                        "Runtime log level & log directory",
+                        "运行日志级别与日志落盘",
+                        "執行日誌層級與日誌目錄",
+                        "ログレベルとログ出力先",
+                        "런타임 로그 수준 및 로그 디렉터리",
+                    ),
+                    five_locale(
+                        "Adjust runtime log verbosity, toggle file logging, and open the log folder",
+                        "调整运行日志详细级别、切换日志落盘开关并打开日志目录",
+                        "調整執行日誌詳細層級、切換日誌寫入開關並開啟日誌目錄",
+                        "ログ詳細度、ファイル出力切替、ログフォルダ表示を設定",
+                        "런타임 로그 수준, 파일 로깅 토글 및 로그 폴더 열기",
+                    ),
+                    &[
+                        "diagnostics",
+                        "log",
+                        "logging",
+                        "trace",
+                        "debug",
+                        "info",
+                        "warn",
+                        "error",
+                        "日志",
+                        "诊断",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "diagnostics.tools_and_bundle",
+                    five_locale(
+                        "DevTools console, telemetry & diagnostic bundle",
+                        "DevTools、遥测与离线脱敏诊断包",
+                        "DevTools、遙測與離線診斷包",
+                        "DevTools・テレメトリ・診断バンドル",
+                        "DevTools, 텔레메트리 및 진단 번들",
+                    ),
+                    five_locale(
+                        "Control in-app DevTools console, anonymous telemetry, and export a redacted offline bundle",
+                        "管理应用内 DevTools 控制台、匿名诊断遥测并导出离线脱敏诊断包",
+                        "管理應用程式內 DevTools 主控台、匿名診斷遙測並匯出離線去識別診斷包",
+                        "アプリ内 DevTools、匿名テレメトリ、オフライン診断バンドル出力",
+                        "앱 내 DevTools 콘솔, 익명 텔레메트리 및 오프라인 진단 번들 내보내기",
+                    ),
+                    &[
+                        "diagnostics",
+                        "devtools",
+                        "console",
+                        "telemetry",
+                        "bundle",
+                        "redact",
+                        "export",
+                        "诊断包",
+                        "遥测",
+                        "脱敏",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "diagnostics.performance_gate",
+                    five_locale(
+                        "Performance gate health & target tier",
+                        "性能门禁健康状态与目标档位",
+                        "效能門檻健康狀態與目標檔位",
+                        "パフォーマンスゲートと目標ティア",
+                        "성능 게이트 상태 및 목표 티어",
+                    ),
+                    five_locale(
+                        "Inspect live frame-time health status and select Power Saver, Balanced, or Performance tier",
+                        "查看性能门禁健康胶囊指标并选择节能、均衡或性能优先目标档位",
+                        "檢視效能門檻健康狀態並選擇節能、均衡或效能優先目標檔位",
+                        "フレーム時間ヘルス状態と省電力・バランス・高パフォーマンス切替",
+                        "성능 게이트 상태 확인 및 절전/균형/고성능 목표 티어 선택",
+                    ),
+                    &[
+                        "diagnostics",
+                        "performance",
+                        "health",
+                        "fps",
+                        "frame time",
+                        "tier",
+                        "性能",
+                        "门禁",
+                        "档位",
+                    ],
+                ),
+            ],
+        },
+        BuiltinSettingsModule::Mcp => SettingsModuleDescriptor {
+            id: SettingsModuleId::Builtin(module),
+            kind: SettingsModuleKind::Builtin(module),
+            title: five_locale("MCP", "MCP 服务", "MCP 服務", "MCP サービス", "MCP 서비스"),
+            description: five_locale(
+                "Model Context Protocol transport, loopback token auth, host allowlists, and capability tiers",
+                "MCP 总开关、Stdio IPC、传输模式、监听端口、回环 Token 鉴权、白名单与分级能力权限",
+                "MCP 總開關、Stdio IPC、傳輸模式、監聽連接埠、回環 Token 驗證、白名單與分級能力權限",
+                "MCP サーバー有効化、Stdio/HTTP 転送、トークン認証、許可ホストと権限ティア",
+                "MCP 서버 활성화, Stdio/HTTP 전송, 토큰 인증, 허용 호스트 및 권한 티어",
+            ),
+            icon: WidgetIcon::fluent_color(module.color_icon()),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
+            conditional: true,
+            items: vec![
+                builtin_item(
+                    module,
+                    "mcp.service_and_transport",
+                    five_locale(
+                        "MCP service & transport mode",
+                        "MCP 总开关与传输模式",
+                        "MCP 總開關與傳輸模式",
+                        "MCP サービスと転送モード",
+                        "MCP 서비스 및 전송 모드",
+                    ),
+                    five_locale(
+                        "Enable MCP service, Stdio IPC, loopback HTTP, or cross-device HTTP with host and port",
+                        "控制 MCP 总开关、Stdio IPC、传输模式及监听地址与端口",
+                        "控制 MCP 總開關、Stdio IPC、傳輸模式及監聽位址與連接埠",
+                        "MCP 有効化、Stdio IPC、転送モード、ホスト・ポートを設定",
+                        "MCP 활성화, Stdio IPC, 전송 모드 및 호스트/포트 설정",
+                    ),
+                    &[
+                        "mcp",
+                        "stdio",
+                        "ipc",
+                        "http",
+                        "transport",
+                        "port",
+                        "host",
+                        "remote",
+                        "cross device",
+                        "传输",
+                        "端口",
+                        "远程暴露",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "mcp.auth_and_allowlist",
+                    five_locale(
+                        "Token authentication & allowlists",
+                        "Token 鉴权与 Host / Origin 白名单",
+                        "Token 驗證與 Host / Origin 白名單",
+                        "トークン認証と許可リスト",
+                        "토큰 인증 및 허용 목록",
+                    ),
+                    five_locale(
+                        "Enforce bearer token authentication on loopback and manage Allowed Hosts and Origins",
+                        "配置回环 Bearer Token 强制鉴权、令牌轮换与 Allowed Hosts / Origins 白名单",
+                        "設定回環 Bearer Token 強制驗證、權杖輪換與 Allowed Hosts / Origins 白名單",
+                        "ループバック認証トークン、トークン再生成、許可 Host/Origin 管理",
+                        "루프백 토큰 인증, 토큰 순환 및 허용 Host/Origin 관리",
+                    ),
+                    &[
+                        "mcp",
+                        "token",
+                        "bearer",
+                        "auth",
+                        "loopback",
+                        "allowed hosts",
+                        "allowed origins",
+                        "鉴权",
+                        "令牌",
+                        "白名单",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "mcp.capabilities",
+                    five_locale(
+                        "Capability permissions",
+                        "分级能力权限",
+                        "分級能力權限",
+                        "機能権限ティア",
+                        "기능 권한 티어",
+                    ),
+                    five_locale(
+                        "Manage Read-only, Write, UI control, and Admin capability tiers with confirmation for high-risk access",
+                        "管理只读、写入、UI 操控与管理权限档位，高危能力默认关闭并需二次确认",
+                        "管理唯讀、寫入、UI 操控與管理權限檔位，高危能力預設關閉並需二次確認",
+                        "読取・書込・UI 操作・管理ティアの権限を管理（高リスク機能は確認必須）",
+                        "읽기 전용, 쓰기, UI 제어 및 관리자 권한 티어 관리",
+                    ),
+                    &[
+                        "mcp",
+                        "permission",
+                        "capability",
+                        "read only",
+                        "write",
+                        "ui control",
+                        "admin",
+                        "权限",
+                        "操控",
+                    ],
+                ),
+            ],
+        },
+        BuiltinSettingsModule::SystemAndPermissions => SettingsModuleDescriptor {
+            id: SettingsModuleId::Builtin(module),
+            kind: SettingsModuleKind::Builtin(module),
+            title: five_locale(
+                "System & Permissions",
+                "系统集成与权限",
+                "系統整合與權限",
+                "システムと権限",
+                "시스템 및 권한",
+            ),
+            description: five_locale(
+                "Launch at login, tray startup, welcome page, capability permissions audit, and privacy toggles",
+                "开机自启与静默托盘、重新打开欢迎页、应用能力权限授权审计与通用隐私保护开关",
+                "開機自動啟動與背景系統列、重新開啟歡迎頁、應用程式能力權限與隱私保護",
+                "ログイン時起動、トレイ格納、ウェルカムページ、機能権限管理とプライバシー",
+                "로그인 시 시작, 트레이 시작, 환영 페이지, 기능 권한 감사 및 개인정보 보호",
+            ),
+            icon: WidgetIcon::fluent_color(module.color_icon()),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
+            conditional: true,
+            items: vec![
+                builtin_item(
+                    module,
+                    "system_and_permissions.startup",
+                    five_locale(
+                        "Launch at login & tray startup",
+                        "开机自启与静默托盘",
+                        "開機自啟與靜默系統列",
+                        "ログイン時起動とトレイ起動",
+                        "로그인 시 시작 및 트레이 시작",
+                    ),
+                    five_locale(
+                        "Start automatically when you sign in, launch minimized to tray, or reopen the welcome page",
+                        "配置开机自启、启动时最小化到系统托盘及重新打开首启欢迎页",
+                        "設定開機自啟、啟動時最小化至系統列及重新開啟歡迎頁",
+                        "自動起動・トレイ最小化起動・ウェルカムページ再表示を設定",
+                        "로그인 시 자동 시작, 트레이 최소화 시작 및 환영 페이지 다시 열기",
+                    ),
+                    &[
+                        "system",
+                        "autostart",
+                        "login",
+                        "tray",
+                        "minimized",
+                        "welcome",
+                        "开机自启",
+                        "托盘",
+                        "欢迎页",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "system_and_permissions.permissions",
+                    five_locale(
+                        "App capability permissions & audit",
+                        "应用能力权限与审计",
+                        "應用程式能力權限與稽核",
+                        "アプリ機能権限と監査ログ",
+                        "앱 기능 권한 및 감사",
+                    ),
+                    five_locale(
+                        "Grant or revoke application capability permissions and review the recent permission audit trail",
+                        "授权或撤销通用应用能力权限并查看近期权限变更审计记录",
+                        "授權或撤銷通用應用程式能力權限並檢視近期權限變更稽核紀錄",
+                        "アプリ機能権限の許可・取消と直近の監査履歴を確認",
+                        "앱 기능 권한 부여/철회 및 최근 권한 감사 기록 확인",
+                    ),
+                    &[
+                        "permissions",
+                        "grant",
+                        "revoke",
+                        "audit",
+                        "capability",
+                        "security",
+                        "权限",
+                        "授权",
+                        "撤销",
+                        "审计",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "system_and_permissions.privacy",
+                    five_locale(
+                        "Privacy protection",
+                        "隐私保护开关",
+                        "隱私保護開關",
+                        "プライバシー保護",
+                        "개인정보 보호",
+                    ),
+                    five_locale(
+                        "Hide recent items from the taskbar and redact local file paths in exported reports",
+                        "在任务栏隐藏最近项目并在导出报告时自动脱敏本地路径",
+                        "在工作列隱藏最近項目並在匯出報告時自動去識別本地路徑",
+                        "タスクバーの履歴非表示とレポート内のパス秘匿化を設定",
+                        "작업 표시줄 최근 항목 숨기기 및 보고서 경로 마스킹 설정",
+                    ),
+                    &[
+                        "privacy",
+                        "taskbar",
+                        "redact",
+                        "paths",
+                        "隐私",
+                        "脱敏",
+                        "任务栏",
                     ],
                 ),
             ],

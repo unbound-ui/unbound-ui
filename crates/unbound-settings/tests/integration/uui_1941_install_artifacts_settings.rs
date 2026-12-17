@@ -22,7 +22,7 @@ use unbound_settings::{
     InstallArtifactsStrings, InstallScope, LocalizedText, NoopSettingsHooks,
     SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY, SETTINGS_INSTALL_ARTIFACT_DISCARD_PENDING_KEY,
     SETTINGS_INSTALL_ARTIFACT_REFRESH_KEY, SettingsActionDecoder, SettingsEvent, SettingsModuleId,
-    SettingsRegistry, SettingsSearchIndex, SettingsState, SettingsViewConfig, SettingsViewState,
+    SettingsRegistry, SettingsSearchIndex, SettingsStore, SettingsViewConfig, SettingsViewState,
     apply_event, render_settings_view, settings_install_artifact_repair_key,
     settings_install_artifact_toggle_key,
 };
@@ -78,8 +78,8 @@ fn sample_artifacts() -> Vec<InstallArtifactDescriptor> {
     ]
 }
 
-fn state_with_scope(scope: InstallScope, elevation_supported: bool) -> SettingsState {
-    let mut state = SettingsState::default();
+fn state_with_scope(scope: InstallScope, elevation_supported: bool) -> SettingsViewState {
+    let mut state = SettingsViewState::default();
     state.install_artifacts.apply_snapshot(
         "com.unbound.demo",
         scope,
@@ -92,17 +92,17 @@ fn state_with_scope(scope: InstallScope, elevation_supported: bool) -> SettingsS
 
 struct InstallSettingsTestApp {
     locale: Locale,
-    state: SettingsState,
+    state: Option<SettingsStore>,
     view_state: SettingsViewState,
     registry: SettingsRegistry,
 }
 
 impl Application for InstallSettingsTestApp {
-    type State = (SettingsState, SettingsViewState, SettingsRegistry);
+    type State = (SettingsStore, SettingsViewState, SettingsRegistry);
 
     fn init(&mut self, _: &mut AppContext) -> Self::State {
         (
-            self.state.clone(),
+            self.state.take().unwrap_or_default(),
             self.view_state.clone(),
             self.registry.clone(),
         )
@@ -135,7 +135,7 @@ impl Application for InstallSettingsTestApp {
 #[test]
 fn conditional_visibility_sidebar_order_and_active_fallback() {
     let registry = SettingsRegistry::with_default_modules();
-    let default_state = SettingsState::default();
+    let default_state = SettingsViewState::default();
     assert!(!default_state.install_artifacts.is_available());
 
     // 默认无运行期快照时，既有 project_sidebar 与 project_sidebar_for_state 均隐藏 Installation。
@@ -196,7 +196,7 @@ fn conditional_visibility_sidebar_order_and_active_fallback() {
 #[test]
 fn dual_layer_i18n_seven_locales_and_cross_locale_search() {
     let registry = SettingsRegistry::with_default_modules();
-    let unavailable = SettingsState::default();
+    let unavailable = SettingsViewState::default();
 
     // 不可用时全局搜索严禁返回任何 Installation 命中。
     assert!(
@@ -275,13 +275,12 @@ fn dual_layer_i18n_seven_locales_and_cross_locale_search() {
 fn per_user_immediate_and_mandatory_repair_only_contract() {
     let registry = SettingsRegistry::with_default_modules();
     let mut state = state_with_scope(InstallScope::PerUser, false);
-    let mut view_state = SettingsViewState::default();
 
     // 1. 普通开关可切换，立即进入 busy_artifact_ids 反馈态。
     let toggle_ev = SettingsActionDecoder::decode(
         settings_install_artifact_toggle_key(0),
-        &state,
-        &mut view_state,
+        &SettingsStore::default(),
+        &mut state,
         &registry,
     );
     assert_eq!(
@@ -291,7 +290,11 @@ fn per_user_immediate_and_mandatory_repair_only_contract() {
             enabled: false,
         })
     );
-    apply_event(&mut state, &toggle_ev.expect("toggle event"));
+    apply_event(
+        &mut SettingsStore::default(),
+        &mut state,
+        &toggle_ev.expect("toggle event"),
+    );
     assert!(state.install_artifacts.is_artifact_busy("shortcut.desktop"));
     // 模拟首条单点操作回执完成，恢复空闲态后再验证强制产物修复动作。
     state.install_artifacts.phase = InstallArtifactsPhase::Ready;
@@ -301,16 +304,16 @@ fn per_user_immediate_and_mandatory_repair_only_contract() {
     assert_eq!(
         SettingsActionDecoder::decode(
             settings_install_artifact_toggle_key(1),
-            &state,
-            &mut view_state,
-            &registry,
+            &SettingsStore::default(),
+            &mut state,
+            &registry
         ),
         None
     );
     let repair_ev = SettingsActionDecoder::decode(
         settings_install_artifact_repair_key(1),
-        &state,
-        &mut view_state,
+        &SettingsStore::default(),
+        &mut state,
         &registry,
     );
     assert_eq!(
@@ -319,7 +322,11 @@ fn per_user_immediate_and_mandatory_repair_only_contract() {
             id: "shortcut.start_menu".to_owned(),
         })
     );
-    apply_event(&mut state, &repair_ev.expect("repair event"));
+    apply_event(
+        &mut SettingsStore::default(),
+        &mut state,
+        &repair_ev.expect("repair event"),
+    );
     assert!(
         state
             .install_artifacts
@@ -331,13 +338,13 @@ fn per_user_immediate_and_mandatory_repair_only_contract() {
 fn windows_per_machine_staged_batch_and_uac_cancel_preserves_drafts() {
     let registry = SettingsRegistry::with_default_modules();
     let mut state = state_with_scope(InstallScope::PerMachine, true);
-    let mut view_state = SettingsViewState::default();
 
     assert!(state.install_artifacts.uses_staged_batch_mode());
     assert!(!state.install_artifacts.is_read_only());
 
     // 暂存多条变更（关闭桌面快捷方式 + 修复开始菜单 + 启用 PATH）。
     apply_event(
+        &mut SettingsStore::default(),
         &mut state,
         &SettingsEvent::InstallArtifactSetEnabled {
             id: "shortcut.desktop".to_owned(),
@@ -345,12 +352,14 @@ fn windows_per_machine_staged_batch_and_uac_cancel_preserves_drafts() {
         },
     );
     apply_event(
+        &mut SettingsStore::default(),
         &mut state,
         &SettingsEvent::InstallArtifactRepair {
             id: "shortcut.start_menu".to_owned(),
         },
     );
     apply_event(
+        &mut SettingsStore::default(),
         &mut state,
         &SettingsEvent::InstallArtifactSetEnabled {
             id: "integration.path".to_owned(),
@@ -362,8 +371,8 @@ fn windows_per_machine_staged_batch_and_uac_cancel_preserves_drafts() {
     // 批量提交按钮解码出按声明顺序排列的全部操作。
     let batch_ev = SettingsActionDecoder::decode(
         SETTINGS_INSTALL_ARTIFACT_APPLY_BATCH_KEY,
-        &state,
-        &mut view_state,
+        &SettingsStore::default(),
+        &mut state,
         &registry,
     );
     assert_eq!(
@@ -378,7 +387,11 @@ fn windows_per_machine_staged_batch_and_uac_cancel_preserves_drafts() {
     );
 
     // 模拟用户取消 UAC：优雅保留全部已暂存草稿。
-    apply_event(&mut state, &batch_ev.expect("batch event"));
+    apply_event(
+        &mut SettingsStore::default(),
+        &mut state,
+        &batch_ev.expect("batch event"),
+    );
     assert_eq!(
         state.install_artifacts.phase,
         InstallArtifactsPhase::Applying
@@ -395,15 +408,19 @@ fn windows_per_machine_staged_batch_and_uac_cancel_preserves_drafts() {
     // 放弃更改清空全部草稿并回到 Ready。
     let discard_ev = SettingsActionDecoder::decode(
         SETTINGS_INSTALL_ARTIFACT_DISCARD_PENDING_KEY,
-        &state,
-        &mut view_state,
+        &SettingsStore::default(),
+        &mut state,
         &registry,
     );
     assert_eq!(
         discard_ev,
         Some(SettingsEvent::InstallArtifactDiscardPending)
     );
-    apply_event(&mut state, &discard_ev.expect("discard event"));
+    apply_event(
+        &mut SettingsStore::default(),
+        &mut state,
+        &discard_ev.expect("discard event"),
+    );
     assert!(!state.install_artifacts.has_pending_changes());
     assert_eq!(state.install_artifacts.phase, InstallArtifactsPhase::Ready);
 }
@@ -411,8 +428,7 @@ fn windows_per_machine_staged_batch_and_uac_cancel_preserves_drafts() {
 #[test]
 fn linux_per_machine_readonly_blocks_mutations_and_provides_sudo_hint() {
     let registry = SettingsRegistry::with_default_modules();
-    let state = state_with_scope(InstallScope::PerMachine, false);
-    let mut view_state = SettingsViewState::default();
+    let mut state = state_with_scope(InstallScope::PerMachine, false);
 
     assert!(state.install_artifacts.is_read_only());
 
@@ -430,27 +446,27 @@ fn linux_per_machine_readonly_blocks_mutations_and_provides_sudo_hint() {
     assert_eq!(
         SettingsActionDecoder::decode(
             settings_install_artifact_toggle_key(0),
-            &state,
-            &mut view_state,
-            &registry,
+            &SettingsStore::default(),
+            &mut state,
+            &registry
         ),
         None
     );
     assert_eq!(
         SettingsActionDecoder::decode(
             settings_install_artifact_repair_key(1),
-            &state,
-            &mut view_state,
-            &registry,
+            &SettingsStore::default(),
+            &mut state,
+            &registry
         ),
         None
     );
     assert_eq!(
         SettingsActionDecoder::decode(
             SETTINGS_INSTALL_ARTIFACT_REFRESH_KEY,
-            &state,
-            &mut view_state,
-            &registry,
+            &SettingsStore::default(),
+            &mut state,
+            &registry
         ),
         Some(SettingsEvent::InstallArtifactRefresh)
     );
@@ -459,31 +475,29 @@ fn linux_per_machine_readonly_blocks_mutations_and_provides_sudo_hint() {
 #[test]
 fn enter_page_refresh_is_debounced() {
     let registry = SettingsRegistry::with_default_modules();
-    let state = state_with_scope(InstallScope::PerUser, false);
-    let mut view_state = SettingsViewState::default();
+    let mut view_state = state_with_scope(InstallScope::PerUser, false);
     view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Installation);
 
     // 首次进入立即触发。
     assert_eq!(
-        view_state.poll_install_artifacts_enter_refresh(&state, &registry, 10_000),
+        view_state.poll_install_artifacts_enter_refresh(&registry, 10_000),
         Some(SettingsEvent::InstallArtifactRefresh)
     );
     // 停留在同一页不重复触发。
     assert_eq!(
-        view_state.poll_install_artifacts_enter_refresh(&state, &registry, 10_500),
+        view_state.poll_install_artifacts_enter_refresh(&registry, 10_500),
         None
     );
 
     // 切走并在防抖窗口内切回：被防抖拦截。
     view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance);
     assert_eq!(
-        view_state.poll_install_artifacts_enter_refresh(&state, &registry, 10_600),
+        view_state.poll_install_artifacts_enter_refresh(&registry, 10_600),
         None
     );
     view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Installation);
     assert_eq!(
         view_state.poll_install_artifacts_enter_refresh(
-            &state,
             &registry,
             10_000 + INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS - 1,
         ),
@@ -493,13 +507,12 @@ fn enter_page_refresh_is_debounced() {
     // 超过防抖窗口再次切入：允许触发。
     view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance);
     assert_eq!(
-        view_state.poll_install_artifacts_enter_refresh(&state, &registry, 12_000),
+        view_state.poll_install_artifacts_enter_refresh(&registry, 12_000),
         None
     );
     view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Installation);
     assert_eq!(
         view_state.poll_install_artifacts_enter_refresh(
-            &state,
             &registry,
             10_000 + INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS,
         ),
@@ -517,14 +530,13 @@ fn headless_runtime_renders_all_three_modes_with_deterministic_keys() {
         .install_artifacts
         .stage_toggle("shortcut.desktop", false);
     win_state.install_artifacts.mark_elevation_cancelled(None);
-    let mut vs = SettingsViewState::default();
-    vs.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Installation);
+    win_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Installation);
 
     let mut rt = AppRuntime::new(
         InstallSettingsTestApp {
             locale: Locale::ZhCn,
-            state: win_state,
-            view_state: vs.clone(),
+            state: Some(SettingsStore::default()),
+            view_state: win_state,
             registry: registry.clone(),
         },
         Vec2::new(1280.0, 900.0),
@@ -552,12 +564,13 @@ fn headless_runtime_renders_all_three_modes_with_deterministic_keys() {
     );
 
     // 2. Linux PerMachine 只读态：不渲染批量提交按钮，但渲染重新检查与禁用开关。
-    let linux_state = state_with_scope(InstallScope::PerMachine, false);
+    let mut linux_state = state_with_scope(InstallScope::PerMachine, false);
+    linux_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Installation);
     let mut rt_linux = AppRuntime::new(
         InstallSettingsTestApp {
             locale: Locale::EnUs,
-            state: linux_state,
-            view_state: vs,
+            state: Some(SettingsStore::default()),
+            view_state: linux_state,
             registry,
         },
         Vec2::new(1280.0, 900.0),

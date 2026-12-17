@@ -303,18 +303,24 @@ fn live_updater_check_download_banner_badge_and_on_exit_handoff() {
     app.set_updater(updater);
 
     // 1. 触发真实更新检查
-    let _ = app.updater.handle_settings_event(
-        &SettingsEvent::UpdateCheckRequested,
-        &mut app.state.settings_state,
-    );
+    {
+        let (store, view_state, _) = app.state.settings_controller.parts_mut();
+        let _ = app.updater.handle_settings_event(
+            &SettingsEvent::UpdateCheckRequested,
+            store,
+            view_state,
+        );
+    }
     assert!(
         app.updater.runtime().wait_for_idle(Duration::from_secs(5)),
         "check_for_updates worker should settle"
     );
-    assert!(app.updater.sync_to_settings(&mut app.state.settings_state));
+    let _ = app
+        .updater
+        .sync_to_settings(app.state.settings_controller.view_state_mut());
 
     assert!(matches!(
-        app.state.settings_state.updates.phase,
+        app.state.settings_controller.view_state().updates_runtime.phase,
         UpdatePhaseState::Available {
             ref target_version,
             ..
@@ -364,18 +370,25 @@ fn live_updater_check_download_banner_badge_and_on_exit_handoff() {
     );
 
     // 3. 用户从设置中心发起下载后，横幅才接管「需要行动」的阶段
-    let _ = app.updater.handle_settings_event(
-        &SettingsEvent::UpdateDownloadRequested,
-        &mut app.state.settings_state,
-    );
+    {
+        let (store, view_state, _) = app.state.settings_controller.parts_mut();
+        let _ = app.updater.handle_settings_event(
+            &SettingsEvent::UpdateDownloadRequested,
+            store,
+            view_state,
+        );
+    }
     assert!(
         app.updater.runtime().wait_for_idle(Duration::from_secs(5)),
         "download_update worker should settle"
     );
-    assert!(app.updater.sync_to_settings(&mut app.state.settings_state));
+    assert!(
+        app.updater
+            .sync_to_settings(app.state.settings_controller.view_state_mut())
+    );
 
     assert!(matches!(
-        app.state.settings_state.updates.phase,
+        app.state.settings_controller.view_state().updates_runtime.phase,
         UpdatePhaseState::ReadyToRestart {
             ref target_version,
             ..
@@ -422,7 +435,11 @@ fn live_updater_strictly_isolated_from_components_update_sandbox() {
     app.state.active_component = Some(WidgetCatalogId::Banner);
     let knobs_before = app.state.knobs.clone();
     assert_eq!(
-        app.state.settings_state.updates.phase,
+        app.state
+            .settings_controller
+            .view_state()
+            .updates_runtime
+            .phase,
         UpdatePhaseState::Idle
     );
     assert!(app.updater.active_banner_state().is_none());
@@ -434,7 +451,12 @@ fn live_updater_strictly_isolated_from_components_update_sandbox() {
         .set_knob(showcase::pages::PageId::Components, 0, 3, 3.0);
     assert_ne!(rt.application().state.knobs, knobs_before);
     assert_eq!(
-        rt.application().state.settings_state.updates.phase,
+        rt.application()
+            .state
+            .settings_controller
+            .view_state()
+            .updates_runtime
+            .phase,
         UpdatePhaseState::Idle,
         "mutating Components update_sandbox knobs must not pollute live updater state"
     );
@@ -444,10 +466,14 @@ fn live_updater_strictly_isolated_from_components_update_sandbox() {
     let sandbox_knobs_snapshot = rt.application().state.knobs.clone();
     {
         let app_mut = rt.application_mut();
-        let _ = app_mut.updater.handle_settings_event(
-            &SettingsEvent::UpdateCheckRequested,
-            &mut app_mut.state.settings_state,
-        );
+        {
+            let (store, view_state, _) = app_mut.state.settings_controller.parts_mut();
+            let _ = app_mut.updater.handle_settings_event(
+                &SettingsEvent::UpdateCheckRequested,
+                store,
+                view_state,
+            );
+        }
         assert!(
             app_mut
                 .updater
@@ -456,10 +482,15 @@ fn live_updater_strictly_isolated_from_components_update_sandbox() {
         );
         let _ = app_mut
             .updater
-            .sync_to_settings(&mut app_mut.state.settings_state);
+            .sync_to_settings(app_mut.state.settings_controller.view_state_mut());
     }
     assert!(matches!(
-        rt.application().state.settings_state.updates.phase,
+        rt.application()
+            .state
+            .settings_controller
+            .view_state()
+            .updates_runtime
+            .phase,
         UpdatePhaseState::Available { .. }
     ));
     assert_eq!(

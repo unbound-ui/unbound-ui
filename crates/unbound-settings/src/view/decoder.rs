@@ -1,0 +1,2089 @@
+//! 设置视图强类型动作与键盘事件解码器（[`SettingsActionDecoder`]）。
+
+use serde_json::Value;
+use unbound_app::i18n::Locale;
+use unbound_app::prompt_decisions::{
+    PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
+};
+use unbound_app::settings::ReorderableItemMeta;
+use unbound_app::settings::{reduce_reorderable_list_event, select_option_key};
+use unbound_app::{AppContext, AppKey, DevToolsPolicy, Modifiers, win11_breadcrumb_segment_key};
+use unbound_input::FocusVisualPolicy;
+use unbound_math::Color;
+use unbound_math::Vec2;
+use unbound_settings_core::{ControlSpec, SettingSurface, SettingsStore};
+use unbound_theme::{
+    AccentBrand, BackgroundFit, BackgroundMode, CornerPreset, CornerRadiusScale,
+    DEFAULT_TAB_FIXED_WIDTH, DateFormatPreference, DateTimeRegionPolicy, MAX_APP_ZOOM,
+    MAX_TAB_FIXED_WIDTH, MIN_APP_ZOOM, MIN_TAB_FIXED_WIDTH, ReducedMotionMode, SurfaceStyle,
+    TabWidthModePreference, ThemePreference, TimeClockPreference, TimeSecondsPreference,
+    WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, step_ui_scale,
+};
+use unbound_widgets::ColorPickerState;
+use unbound_widgets::{PathPickerDesc, input_dropdown_row_node};
+
+use crate::event::{SettingsEvent, SettingsNavigationIntent, SettingsViewState};
+use crate::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
+use crate::reorder::{SettingsSidebarReorderOps, SidebarReorderOutcome};
+use crate::search::SettingsSearchIndex;
+use crate::state::{
+    AccentMode, BackdropPreferenceKind, MirrorRewriteMode, MirrorRoutingMode, MirrorRuleView,
+    NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel, sanitize_backdrop_strength,
+    store_accent_mode, store_background_settings, store_clamped_ui_scale,
+    store_date_time_format_settings, store_devtools_policy, store_font_settings,
+    store_frame_pacing_config, store_loading_feedback, store_motion_settings,
+    store_prompt_decision_store,
+};
+
+use super::builtin_pages::updates::{resolve_download_link_slot, resolve_local_package_inputs};
+use super::declarative::{
+    number_to_json_value, safe_bounds_f64, safe_clamp_f64, sync_declarative_controls_from_store,
+    sync_declarative_inputs_to_store,
+};
+use super::keys::*;
+use super::{SettingsKeyOutcome, SettingsViewConfig};
+
+/// 设置视图强类型动作解码器。
+///
+/// 宿主在事件归约阶段将命中的 `action_key` 传入 [`Self::decode`]，
+/// 即可直接获取强类型 [`SettingsEvent`] 并调用 [`super::event::apply_event`] 更新状态。
+#[derive(Copy, Clone, Debug, Default)]
+pub struct SettingsActionDecoder;
+
+impl SettingsActionDecoder {
+    /// 判断指定 `action_key` 是否属于支持连续拖拽实时预览的设置页交互控件（如滑块、色盘）。
+    #[must_use]
+    pub const fn is_draggable_control_key(action_key: u64) -> bool {
+        matches!(
+            action_key,
+            SETTINGS_SLIDER_CORNER_N_KEY
+                | SETTINGS_SLIDER_OUTLINE_WIDTH_KEY
+                | SETTINGS_SLIDER_OUTLINE_GAP_KEY
+                | SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY
+                | SETTINGS_SLIDER_LOADING_DELAY_KEY
+                | SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY
+                | SETTINGS_ACCENT_COLOR_PICKER_KEY
+        )
+    }
+
+    /// 从 [`AppContext`] 同步设置视图内文本输入框（搜索框、Hex 颜色输入框、路径与代理输入框）
+    /// 的最新编辑值到 `view_state`（统一通过 [`SettingsRegistry::module_contains_builtin`] 识别单模块与复合模块）。
+    pub fn sync_text_inputs(
+        ctx: &AppContext,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+    ) {
+        if view_state.search_clear_pending {
+            ctx.set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, String::new());
+            view_state.search_clear_pending = false;
+        } else if let Some(query) = ctx.text_input_value(SETTINGS_SEARCH_INPUT_KEY) {
+            if view_state.search_query != query {
+                view_state.search_query = query;
+                let has_query = !view_state.search_query.trim().is_empty();
+                view_state.search_dropdown_open = has_query;
+                view_state.search_highlighted_index = has_query.then_some(0);
+            }
+        }
+
+        let has_appearance = registry
+            .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Appearance);
+        let has_background = registry
+            .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Background);
+        let has_network = registry
+            .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Network);
+        let has_updates = registry
+            .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Updates);
+        let has_prompts_and_behavior = registry.module_contains_builtin(
+            &view_state.active_module,
+            BuiltinSettingsModule::PromptsAndBehavior,
+        );
+
+        if has_appearance {
+            let mut accent_hex_changed = false;
+            if let Some(hex) = ctx.text_input_value(SETTINGS_ACCENT_HEX_INPUT_KEY) {
+                if view_state.hex_input != hex {
+                    view_state.hex_input = hex;
+                    accent_hex_changed = true;
+                }
+            }
+            if accent_hex_changed {
+                if let Some(rgb) = parse_hex_rgb(&view_state.hex_input) {
+                    let mut store = ctx.state_store_mut();
+                    let picker = store.entry::<ColorPickerState>(SETTINGS_ACCENT_COLOR_PICKER_KEY);
+                    if picker.active().is_none() {
+                        picker.set_color(Color::from_hex(rgb));
+                    }
+                }
+            } else {
+                let picker_rgb = ctx
+                    .state_store()
+                    .get::<ColorPickerState>(SETTINGS_ACCENT_COLOR_PICKER_KEY)
+                    .map(|picker| color_to_hex_rgb(picker.color()));
+                if let Some(rgb) = picker_rgb {
+                    let formatted = format_hex_rgb(rgb);
+                    if view_state.hex_input != formatted {
+                        view_state.hex_input = formatted.clone();
+                        ctx.set_text_input_value(SETTINGS_ACCENT_HEX_INPUT_KEY, formatted);
+                    }
+                }
+            }
+            if let Some(n) = ctx.slider_value(SETTINGS_SLIDER_CORNER_N_KEY) {
+                view_state.corner_custom_n_input = n;
+            }
+            if let Some(width) = ctx.slider_value(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY) {
+                view_state.outline_primary_width_input = width;
+            }
+            if let Some(gap) = ctx.slider_value(SETTINGS_SLIDER_OUTLINE_GAP_KEY) {
+                view_state.outline_outset_gap_input = gap;
+            }
+            if let Some(tab_width) = ctx.slider_value(SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY) {
+                view_state.tab_fixed_width_input = if tab_width.is_finite() {
+                    tab_width.clamp(MIN_TAB_FIXED_WIDTH, MAX_TAB_FIXED_WIDTH)
+                } else {
+                    DEFAULT_TAB_FIXED_WIDTH
+                };
+            }
+        }
+        if has_background {
+            if let Some(hex) = ctx.text_input_value(SETTINGS_BG_HEX_INPUT_KEY) {
+                if view_state.bg_hex_input != hex {
+                    view_state.bg_hex_input = hex;
+                }
+            }
+            if let Some(path) = ctx.path_picker_value(SETTINGS_BG_PICTURE_PICKER_KEY) {
+                if view_state.background_picture_path_input != path {
+                    view_state.background_picture_path_input = path;
+                }
+            }
+            if let Some(folder) = ctx.path_picker_value(SETTINGS_BG_SLIDESHOW_PICKER_KEY) {
+                if view_state.background_slideshow_folder_input != folder {
+                    view_state.background_slideshow_folder_input = folder;
+                }
+            }
+            if let Some(video) = ctx.path_picker_value(SETTINGS_BG_VIDEO_PICKER_KEY) {
+                if view_state.background_video_path_input != video {
+                    view_state.background_video_path_input = video;
+                }
+            }
+            if let Some(strength) = ctx.slider_value(SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY) {
+                view_state.backdrop_strength_input = sanitize_backdrop_strength(strength);
+            }
+        }
+        if has_network {
+            if let Some(host) = ctx.text_input_value(SETTINGS_PROXY_HOST_INPUT_KEY) {
+                if view_state.proxy_host_input != host {
+                    view_state.proxy_host_input = host;
+                }
+            }
+            if let Some(port) = ctx.text_input_value(SETTINGS_PROXY_PORT_INPUT_KEY) {
+                if view_state.proxy_port_input != port {
+                    view_state.proxy_port_input = port;
+                }
+            }
+            if let Some(bypass) = ctx.text_input_value(SETTINGS_PROXY_BYPASS_INPUT_KEY) {
+                if view_state.proxy_bypass_input != bypass {
+                    view_state.proxy_bypass_input = bypass;
+                }
+            }
+        }
+        if has_updates {
+            if let Some(path) = ctx.path_picker_value(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY) {
+                if view_state.local_package_path_input != path {
+                    view_state.local_package_path_input = path;
+                }
+            }
+            if let Some(sha256) = ctx.text_input_value(SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY) {
+                if view_state.local_package_sha256_input != sha256 {
+                    view_state.local_package_sha256_input = sha256;
+                }
+            }
+        }
+        if has_prompts_and_behavior {
+            if let Some(delay_f32) = ctx.slider_value(SETTINGS_SLIDER_LOADING_DELAY_KEY) {
+                let snapped = if delay_f32.is_finite() {
+                    let step = LOADING_DELAY_UI_STEP_MS as f32;
+                    let steps = (delay_f32.clamp(0.0, MAX_LOADING_DELAY_UI_MS as f32) / step)
+                        .round() as u32;
+                    (steps * LOADING_DELAY_UI_STEP_MS).min(MAX_LOADING_DELAY_UI_MS)
+                } else {
+                    unbound_theme::DEFAULT_LOADING_FEEDBACK_DELAY_MS
+                };
+                view_state.loading_delay_ms_input = snapped;
+            }
+        }
+        if registry
+            .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Storage)
+        {
+            if let Some(cache_dir) = ctx.text_input_value(SETTINGS_STORAGE_CACHE_DIR_INPUT_KEY)
+                && view_state.storage_cache_dir_input != cache_dir
+            {
+                view_state.storage_cache_dir_input = cache_dir;
+            }
+            if let Some(custom_root) = ctx.text_input_value(SETTINGS_STORAGE_CUSTOM_ROOT_INPUT_KEY)
+                && view_state.storage_custom_root_input != custom_root
+            {
+                view_state.storage_custom_root_input = custom_root;
+            }
+        }
+        if registry
+            .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Shortcuts)
+            && let Some(query) = ctx.text_input_value(SETTINGS_SHORTCUTS_SEARCH_INPUT_KEY)
+            && view_state.shortcuts_search_input != query
+        {
+            view_state.shortcuts_search_input = query.clone();
+            view_state.shortcuts_runtime.search_query = query;
+        }
+        if registry.module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Mcp) {
+            if let Some(host) = ctx.text_input_value(SETTINGS_MCP_BIND_HOST_INPUT_KEY)
+                && view_state.mcp_bind_host_input != host
+            {
+                view_state.mcp_bind_host_input = host;
+            }
+            if let Some(port) = ctx.text_input_value(SETTINGS_MCP_PORT_INPUT_KEY)
+                && view_state.mcp_port_input != port
+            {
+                view_state.mcp_port_input = port;
+            }
+            if let Some(hosts) = ctx.text_input_value(SETTINGS_MCP_ALLOWED_HOSTS_INPUT_KEY)
+                && view_state.mcp_allowed_hosts_input != hosts
+            {
+                view_state.mcp_allowed_hosts_input = hosts;
+            }
+            if let Some(origins) = ctx.text_input_value(SETTINGS_MCP_ALLOWED_ORIGINS_INPUT_KEY)
+                && view_state.mcp_allowed_origins_input != origins
+            {
+                view_state.mcp_allowed_origins_input = origins;
+            }
+        }
+        let default_cfg = SettingsViewConfig::default();
+        let _ =
+            SettingsSidebarReorderOps::sync_inline_rename(ctx, view_state, registry, &default_cfg);
+    }
+
+    /// 双向同步每条镜像规则的名称、匹配域名与目标地址输入框到 `SettingsStore`（支持实时预览与编辑保真）。
+    pub fn sync_mirror_rule_inputs(
+        ctx: &AppContext,
+        _state: &mut SettingsStore,
+        view_state: &mut SettingsViewState,
+    ) {
+        let mut active_ids = std::collections::BTreeSet::new();
+        for rule in &mut view_state.network_draft.mirror_rules {
+            active_ids.insert(rule.id.clone());
+            let name_key = settings_mirror_rule_name_input_key(&rule.id);
+            let hosts_key = settings_mirror_rule_hosts_input_key(&rule.id);
+            let target_key = settings_mirror_rule_target_input_key(&rule.id);
+            let seeded = view_state.mirror_hosts_inputs.contains_key(&rule.id);
+
+            if !seeded || ctx.text_input_value(name_key).is_none() {
+                ctx.set_text_input_value(name_key, rule.name.clone());
+            } else if let Some(val) = ctx.text_input_value(name_key) {
+                if val != rule.name {
+                    rule.name = val;
+                    view_state.network_draft.is_dirty = true;
+                    view_state.network_save_error = None;
+                }
+            }
+
+            if !seeded || ctx.text_input_value(hosts_key).is_none() {
+                let joined = rule.source_hosts.join(", ");
+                ctx.set_text_input_value(hosts_key, joined.clone());
+                view_state
+                    .mirror_hosts_inputs
+                    .insert(rule.id.clone(), joined);
+            } else if let Some(val) = ctx.text_input_value(hosts_key) {
+                let prev = view_state
+                    .mirror_hosts_inputs
+                    .get(&rule.id)
+                    .cloned()
+                    .unwrap_or_else(|| rule.source_hosts.join(", "));
+                if val != prev {
+                    view_state
+                        .mirror_hosts_inputs
+                        .insert(rule.id.clone(), val.clone());
+                    rule.source_hosts = parse_mirror_hosts_csv(&val);
+                    view_state.network_draft.is_dirty = true;
+                    view_state.network_save_error = None;
+                }
+            }
+
+            if !seeded || ctx.text_input_value(target_key).is_none() {
+                ctx.set_text_input_value(target_key, rule.target.clone());
+            } else if let Some(val) = ctx.text_input_value(target_key) {
+                if val != rule.target {
+                    rule.target = val;
+                    view_state.network_draft.is_dirty = true;
+                    view_state.network_save_error = None;
+                }
+            }
+        }
+        view_state
+            .mirror_hosts_inputs
+            .retain(|id, _| active_ids.contains(id));
+    }
+
+    /// 消费新建镜像规则产生的待聚焦目标键，并向 [`AppContext`] 发起聚焦与滚动可见请求。
+    pub fn apply_pending_mirror_focus(
+        ctx: &mut AppContext,
+        view_state: &mut SettingsViewState,
+    ) -> Option<u64> {
+        let key = view_state.pending_mirror_focus_key.take()?;
+        ctx.request_focus = Some((key, unbound_input::FocusCause::Programmatic));
+        ctx.request_bring_into_view(key);
+        Some(key)
+    }
+
+    /// 执行声明式表单控件与 [`SettingsStore`] 的双向同步：
+    /// 1. 仅当 `store.revision()` 变化时，将最新设置值投影至 `AppContext` 声明式控件；
+    /// 2. 读取用户在声明式控件上的编辑值并写回 `SettingsStore`（自动递增 `revision`），返回变更事件列表。
+    pub fn sync_declarative_store(
+        ctx: &AppContext,
+        store: &mut SettingsStore,
+        view_state: &mut SettingsViewState,
+    ) -> Vec<SettingsEvent> {
+        let _ = sync_declarative_controls_from_store(ctx, store, view_state);
+        sync_declarative_inputs_to_store(ctx, store, view_state)
+    }
+
+    /// 消费搜索命中产生的待展开父折叠卡与待滚动定位目标，向 [`AppContext`] 发起 `request_bring_into_view`。
+    pub fn apply_pending_scroll_target(
+        ctx: &mut AppContext,
+        view_state: &mut SettingsViewState,
+    ) -> Option<u64> {
+        if let Some(section_id) = view_state.take_pending_expand_section() {
+            view_state.expanded_sections.insert(section_id);
+        }
+        let item_id = view_state.take_pending_scroll_target()?;
+        let key = declarative_item_card_key(&item_id);
+        ctx.request_bring_into_view(key);
+        Some(key)
+    }
+
+    /// 将应用事件归约至镜像规则正交可重排容器，并在重排提交时返回 [`SettingsEvent::MirrorRuleReordered`]。
+    pub fn handle_mirror_reorder_event(
+        _store: &SettingsStore,
+        view_state: &mut SettingsViewState,
+        event: &unbound_app::AppEvent,
+        ctx: &mut AppContext,
+    ) -> Option<SettingsEvent> {
+        let entries: Vec<(u64, &str, bool)> = view_state
+            .network_draft
+            .mirror_rules
+            .iter()
+            .enumerate()
+            .map(|(idx, rule)| {
+                let id = mirror_rule_key_hash(&rule.id);
+                let expanded =
+                    view_state.is_section_expanded(&mirror_rule_section_key(&rule.id, idx));
+                (id, rule.name.as_str(), expanded)
+            })
+            .collect();
+        let metas: Vec<ReorderableItemMeta<'_>> = entries
+            .iter()
+            .map(|(id, label, expanded)| ReorderableItemMeta::new(*id, label, *expanded))
+            .collect();
+        let outcome = reduce_reorderable_list_event(
+            SETTINGS_MIRROR_RULES_LIST_KEY,
+            &mut view_state.mirror_reorder,
+            &metas,
+            event,
+            ctx,
+        )?;
+        outcome.moved.map(|mv| SettingsEvent::MirrorRuleReordered {
+            from: mv.from_index,
+            to: mv.to_index,
+        })
+    }
+
+    /// 处理设置搜索框聚焦时的键盘导航事件（`ArrowDown` / `ArrowUp` 切换高亮、`Enter` 跳转、`Esc` 清空）。
+    #[must_use]
+    pub fn handle_key_event(
+        key: AppKey,
+        modifiers: Modifiers,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        ctx: &AppContext,
+        locale: Locale,
+    ) -> SettingsKeyOutcome {
+        Self::handle_key_event_with_max_results(
+            key,
+            modifiers,
+            view_state,
+            registry,
+            ctx,
+            locale,
+            DEFAULT_SETTINGS_MAX_SEARCH_RESULTS,
+        )
+    }
+
+    /// 结合运行期 [`SettingsStore`] 处理设置搜索框聚焦时的键盘导航事件。
+    #[must_use]
+    pub fn handle_key_event_for_state(
+        key: AppKey,
+        modifiers: Modifiers,
+        store: &SettingsStore,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        ctx: &AppContext,
+        locale: Locale,
+    ) -> SettingsKeyOutcome {
+        Self::handle_key_event_for_state_with_max_results(
+            key,
+            modifiers,
+            store,
+            view_state,
+            registry,
+            ctx,
+            locale,
+            DEFAULT_SETTINGS_MAX_SEARCH_RESULTS,
+        )
+    }
+
+    /// 结合运行期 [`SettingsStore`] 并指定最大搜索联想条数处理设置搜索框键盘事件。
+    #[must_use]
+    #[expect(clippy::too_many_arguments)]
+    pub fn handle_key_event_for_state_with_max_results(
+        key: AppKey,
+        modifiers: Modifiers,
+        store: &SettingsStore,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        ctx: &AppContext,
+        locale: Locale,
+        max_results: usize,
+    ) -> SettingsKeyOutcome {
+        Self::handle_key_event_internal(
+            key,
+            modifiers,
+            Some(store),
+            view_state,
+            registry,
+            ctx,
+            locale,
+            max_results,
+        )
+    }
+
+    /// 指定最大搜索联想条数处理设置搜索框键盘事件（`ArrowDown` / `ArrowUp` / `Enter` / `Esc`）。
+    #[must_use]
+    pub fn handle_key_event_with_max_results(
+        key: AppKey,
+        modifiers: Modifiers,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        ctx: &AppContext,
+        locale: Locale,
+        max_results: usize,
+    ) -> SettingsKeyOutcome {
+        Self::handle_key_event_internal(
+            key,
+            modifiers,
+            None,
+            view_state,
+            registry,
+            ctx,
+            locale,
+            max_results,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn handle_key_event_internal(
+        key: AppKey,
+        modifiers: Modifiers,
+        store: Option<&SettingsStore>,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        ctx: &AppContext,
+        locale: Locale,
+        max_results: usize,
+    ) -> SettingsKeyOutcome {
+        if key == AppKey::Escape
+            && view_state.sidebar_reorder.is_any_drag_active()
+            && SettingsSidebarReorderOps::cancel_active_drags(ctx, view_state)
+        {
+            return SettingsKeyOutcome::Consumed;
+        }
+        if key == AppKey::Escape && view_state.sidebar_reorder.context_menu.is_open() {
+            view_state.sidebar_reorder.close_context_menu();
+            return SettingsKeyOutcome::Consumed;
+        }
+        if !registry.search_enabled()
+            || ctx.focused_raw() != Some(SETTINGS_SEARCH_INPUT_KEY)
+            || modifiers.ctrl
+            || modifiers.alt
+            || modifiers.meta
+        {
+            return SettingsKeyOutcome::Ignored;
+        }
+
+        if !view_state.search_clear_pending {
+            if let Some(query) = ctx.text_input_value(SETTINGS_SEARCH_INPUT_KEY) {
+                if view_state.search_query != query {
+                    view_state.search_query = query;
+                    let has_query = !view_state.search_query.trim().is_empty();
+                    view_state.search_dropdown_open = has_query;
+                    view_state.search_highlighted_index = has_query.then_some(0);
+                }
+            }
+        }
+
+        match key {
+            AppKey::Escape => {
+                if view_state.search_query.is_empty() && !view_state.search_dropdown_open {
+                    return SettingsKeyOutcome::Ignored;
+                }
+                view_state.clear_search();
+                ctx.set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, String::new());
+                view_state.search_clear_pending = false;
+                SettingsKeyOutcome::Consumed
+            }
+            AppKey::Down => {
+                if view_state.search_query.trim().is_empty() {
+                    return SettingsKeyOutcome::Ignored;
+                }
+                let hits = match store {
+                    Some(s) => SettingsSearchIndex::search_with_store(
+                        registry,
+                        s,
+                        Some(view_state),
+                        &view_state.search_query,
+                        locale,
+                        max_results.max(1),
+                    ),
+                    None => SettingsSearchIndex::search_for_state(
+                        registry,
+                        view_state,
+                        &view_state.search_query,
+                        locale,
+                        max_results.max(1),
+                    ),
+                };
+                if hits.is_empty() {
+                    return SettingsKeyOutcome::Ignored;
+                }
+                view_state.search_dropdown_open = true;
+                view_state.search_highlighted_index = match view_state.search_highlighted_index {
+                    Some(idx) => Some((idx + 1) % hits.len()),
+                    None => Some(0),
+                };
+                SettingsKeyOutcome::Consumed
+            }
+            AppKey::Up => {
+                if view_state.search_query.trim().is_empty() {
+                    return SettingsKeyOutcome::Ignored;
+                }
+                let hits = match store {
+                    Some(s) => SettingsSearchIndex::search_with_store(
+                        registry,
+                        s,
+                        Some(view_state),
+                        &view_state.search_query,
+                        locale,
+                        max_results.max(1),
+                    ),
+                    None => SettingsSearchIndex::search_for_state(
+                        registry,
+                        view_state,
+                        &view_state.search_query,
+                        locale,
+                        max_results.max(1),
+                    ),
+                };
+                if hits.is_empty() {
+                    return SettingsKeyOutcome::Ignored;
+                }
+                view_state.search_dropdown_open = true;
+                view_state.search_highlighted_index = match view_state.search_highlighted_index {
+                    Some(0) | None => Some(hits.len() - 1),
+                    Some(idx) => Some(idx.min(hits.len() - 1) - 1),
+                };
+                SettingsKeyOutcome::Consumed
+            }
+            AppKey::Enter => {
+                if view_state.search_query.trim().is_empty() {
+                    return SettingsKeyOutcome::Ignored;
+                }
+                let hits = match store {
+                    Some(s) => SettingsSearchIndex::search_with_store(
+                        registry,
+                        s,
+                        Some(view_state),
+                        &view_state.search_query,
+                        locale,
+                        max_results.max(1),
+                    ),
+                    None => SettingsSearchIndex::search_for_state(
+                        registry,
+                        view_state,
+                        &view_state.search_query,
+                        locale,
+                        max_results.max(1),
+                    ),
+                };
+                if hits.is_empty() {
+                    return SettingsKeyOutcome::Ignored;
+                }
+                let idx = view_state
+                    .search_highlighted_index
+                    .unwrap_or(0)
+                    .min(hits.len() - 1);
+                let hit = &hits[idx];
+                let intent = view_state.navigate_to_hit(hit);
+                ctx.set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, String::new());
+                view_state.search_clear_pending = false;
+                let ev = match intent {
+                    SettingsNavigationIntent::OpenExternalPopup { .. } => {
+                        SettingsEvent::NavigationIntent(intent)
+                    }
+                    SettingsNavigationIntent::NavigateSettingsPage {
+                        module_id,
+                        subpage_id,
+                        ..
+                    } => SettingsEvent::ModuleNavigated {
+                        module_id,
+                        subpage_id,
+                    },
+                };
+                SettingsKeyOutcome::Event(ev)
+            }
+            _ => SettingsKeyOutcome::Ignored,
+        }
+    }
+
+    /// 处理设置侧边栏排序与内联重命名的键盘按键（含 `Esc` 拖拽回滚、菜单关闭、内联重命名 `Enter`/`Esc`）。
+    #[must_use]
+    pub fn handle_reorder_key_event(
+        key: AppKey,
+        modifiers: Modifiers,
+        ctx: &AppContext,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        config: &SettingsViewConfig<'_>,
+    ) -> SettingsKeyOutcome {
+        let out = SettingsSidebarReorderOps::handle_key_event(
+            key, modifiers, ctx, view_state, registry, config,
+        );
+        SettingsSidebarReorderOps::sync_cached_overlays(ctx, view_state, config);
+        out
+    }
+
+    /// 处理由 `REORDER_MOVE_{UP,DOWN,TOP,BOTTOM}` 命令分发的侧边栏/底栏/镜像规则键盘重排。
+    #[must_use]
+    pub fn handle_reorder_command(
+        command_id: &str,
+        ctx: &AppContext,
+        store: &SettingsStore,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        config: &SettingsViewConfig<'_>,
+    ) -> SidebarReorderOutcome {
+        let _ = store;
+        let out = SettingsSidebarReorderOps::handle_reorder_command(
+            ctx, view_state, registry, config, command_id,
+        );
+        SettingsSidebarReorderOps::sync_cached_overlays(ctx, view_state, config);
+        out
+    }
+
+    /// 处理侧边栏与镜像规则列表指针按下事件（开启 `4dp` 延迟拖拽会话，未超阈值抬起保持原点击切页/展开语义）。
+    #[must_use]
+    pub fn handle_reorder_pointer_down(
+        hit_key: u64,
+        pos: Vec2,
+        ctx: &AppContext,
+        _store: &SettingsStore,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        config: &SettingsViewConfig<'_>,
+    ) -> SidebarReorderOutcome {
+        SettingsSidebarReorderOps::handle_pointer_down(
+            ctx,
+            view_state,
+            registry,
+            config,
+            Some(hit_key),
+            pos,
+        )
+    }
+
+    /// 处理侧边栏与镜像规则列表指针移动事件（`4dp` 阈值激活、`25%-50%-25%` 落点判定、`24dp` 边缘自动滚动与零脏标 Preview）。
+    #[must_use]
+    pub fn handle_reorder_pointer_move(
+        pos: Vec2,
+        ctx: &AppContext,
+        store: &SettingsStore,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        config: &SettingsViewConfig<'_>,
+        dt_secs: f32,
+    ) -> SidebarReorderOutcome {
+        let _ = store;
+        let out = SettingsSidebarReorderOps::handle_pointer_move(
+            ctx, view_state, registry, config, pos, dt_secs,
+        );
+        SettingsSidebarReorderOps::sync_cached_overlays(ctx, view_state, config);
+        out
+    }
+
+    /// 处理侧边栏与镜像规则列表指针抬起事件（唯一 Commit 点：提交排序覆盖层或发射 `MirrorRuleReordered`）。
+    #[must_use]
+    pub fn handle_reorder_pointer_up(
+        pos: Vec2,
+        ctx: &AppContext,
+        store: &SettingsStore,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        config: &SettingsViewConfig<'_>,
+    ) -> SidebarReorderOutcome {
+        let _ = store;
+        let out =
+            SettingsSidebarReorderOps::handle_pointer_up(ctx, view_state, registry, config, pos);
+        SettingsSidebarReorderOps::sync_cached_overlays(ctx, view_state, config);
+        out
+    }
+
+    /// 将设置视图内控件点击产生的 `action_key` 解码为强类型 [`SettingsEvent`]。
+    ///
+    /// 若 `action_key` 属于导航/搜索命中或返回面包屑操作，将同步更新 `view_state`
+    /// 并返回对应的 [`SettingsEvent::ModuleNavigated`]。
+    #[must_use]
+    pub fn decode(
+        action_key: u64,
+        store: &SettingsStore,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+    ) -> Option<SettingsEvent> {
+        Self::decode_with_locale(action_key, store, view_state, registry, Locale::EnUs)
+    }
+
+    /// 解码设置系统内置 `Select` 下拉菜单选项键（`select_option_key(select_key, idx)`）。
+    fn decode_select_option(
+        action_key: u64,
+        store: &SettingsStore,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+    ) -> Option<SettingsEvent> {
+        let match_idx = |select_key: u64, len: usize| -> Option<usize> {
+            (0..len).find(|&idx| select_option_key(select_key, idx) == action_key)
+        };
+        if let Some(idx) = match_idx(SETTINGS_SELECT_THEME_KEY, 4) {
+            let pref = match idx {
+                0 => ThemePreference::System,
+                1 => ThemePreference::Light,
+                2 => ThemePreference::Dark,
+                3 => ThemePreference::HighContrast,
+                _ => return None,
+            };
+            return Some(SettingsEvent::ThemeChanged(pref));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_SURFACE_STYLE_KEY, 4) {
+            let style = match idx {
+                0 => SurfaceStyle::Acrylic,
+                1 => SurfaceStyle::Solid,
+                2 => SurfaceStyle::Translucent,
+                3 => SurfaceStyle::Flat,
+                _ => return None,
+            };
+            return Some(SettingsEvent::SurfaceStyleChanged(style));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_CORNER_PRESET_KEY, 5) {
+            let preset = match idx {
+                0 => CornerPreset::Sharp,
+                1 => CornerPreset::CssRound,
+                2 => CornerPreset::XiaomiAlive,
+                3 => CornerPreset::IosSquircle,
+                4 => CornerPreset::Custom,
+                _ => return None,
+            };
+            return Some(SettingsEvent::CornerPresetChanged(preset));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_CORNER_SCALE_KEY, 4) {
+            let scale = match idx {
+                0 => CornerRadiusScale::None,
+                1 => CornerRadiusScale::Compact,
+                2 => CornerRadiusScale::Standard,
+                3 => CornerRadiusScale::Generous,
+                _ => return None,
+            };
+            return Some(SettingsEvent::CornerRadiusScaleChanged(scale));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_FOCUS_POLICY_KEY, 2) {
+            let policy = match idx {
+                0 => FocusVisualPolicy::Auto,
+                1 => FocusVisualPolicy::Always,
+                _ => return None,
+            };
+            return Some(SettingsEvent::FocusVisualPolicyChanged(policy));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_TAB_WIDTH_MODE_KEY, 2) {
+            let mode = match idx {
+                0 => TabWidthModePreference::Adaptive,
+                1 => TabWidthModePreference::Fixed,
+                _ => return None,
+            };
+            return Some(SettingsEvent::TabWidthModeChanged(mode));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_BACKDROP_KEY, 4) {
+            let kind = match idx {
+                0 => BackdropPreferenceKind::Mica,
+                1 => BackdropPreferenceKind::Tabbed,
+                2 => BackdropPreferenceKind::Acrylic,
+                3 => BackdropPreferenceKind::None,
+                _ => return None,
+            };
+            return Some(SettingsEvent::BackdropChanged(kind));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_ACCENT_MODE_KEY, 2) {
+            return if idx == 0 {
+                Some(SettingsEvent::AccentModeChanged(AccentMode::System))
+            } else {
+                let fallback_rgb = match store_accent_mode(store) {
+                    AccentMode::Custom(rgb) => rgb,
+                    _ => store
+                        .builtin()
+                        .appearance
+                        .recent_accent_colors
+                        .first()
+                        .copied()
+                        .unwrap_or(crate::state::DEFAULT_FALLBACK_ACCENT_RGB),
+                };
+                Some(SettingsEvent::AccentModeChanged(AccentMode::Custom(
+                    fallback_rgb,
+                )))
+            };
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_MODE_KEY, 5) {
+            let mode = match idx {
+                0 => BackgroundMode::FollowDesktop,
+                1 => BackgroundMode::Picture,
+                2 => BackgroundMode::SolidColor,
+                3 => BackgroundMode::Slideshow,
+                4 => BackgroundMode::Video,
+                _ => return None,
+            };
+            let mut bg = store_background_settings(store);
+            bg.mode = mode;
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_FIT_KEY, 6) {
+            let fit = match idx {
+                0 => BackgroundFit::Fill,
+                1 => BackgroundFit::Fit,
+                2 => BackgroundFit::Stretch,
+                3 => BackgroundFit::Tile,
+                4 => BackgroundFit::Center,
+                5 => BackgroundFit::Span,
+                _ => return None,
+            };
+            let mut bg = store_background_settings(store);
+            bg.fit = fit;
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_OPACITY_KEY, BG_OPACITY_PRESETS.len()) {
+            let mut bg = store_background_settings(store);
+            bg.opacity = BG_OPACITY_PRESETS[idx];
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_BLUR_KEY, BG_BLUR_PRESETS.len()) {
+            let mut bg = store_background_settings(store);
+            bg.blur_strength = BG_BLUR_PRESETS[idx];
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_SCRIM_KEY, BG_SCRIM_PRESETS.len()) {
+            let mut bg = store_background_settings(store);
+            bg.scrim_strength = BG_SCRIM_PRESETS[idx];
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_SLIDESHOW_INTERVAL_KEY,
+            SLIDESHOW_INTERVAL_PRESETS.len(),
+        ) {
+            let mut bg = store_background_settings(store);
+            bg.slideshow_interval_secs = SLIDESHOW_INTERVAL_PRESETS[idx].0;
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_UI_SCALE_KEY,
+            UI_SCALE_DROPDOWN_PRESETS.len(),
+        ) {
+            return Some(SettingsEvent::UiScaleChanged(
+                UI_SCALE_DROPDOWN_PRESETS[idx],
+            ));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_UI_FONT_KEY, UI_FONT_PRESETS.len()) {
+            let mut font = store_font_settings(store);
+            font.ui_font_family = UI_FONT_PRESETS[idx].map(str::to_owned);
+            return Some(SettingsEvent::FontChanged(font));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_MONO_FONT_KEY, MONO_FONT_PRESETS.len()) {
+            let mut font = store_font_settings(store);
+            font.mono_font_family = MONO_FONT_PRESETS[idx].map(str::to_owned);
+            return Some(SettingsEvent::FontChanged(font));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_FONT_SCALE_KEY, FONT_SCALE_PRESETS.len()) {
+            let mut font = store_font_settings(store);
+            font.font_scale = FONT_SCALE_PRESETS[idx];
+            return Some(SettingsEvent::FontChanged(font));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_BASE_FRAME_CAP_KEY,
+            BASE_FRAME_RATE_CAP_PRESETS.len(),
+        ) {
+            let mut pacing = store_frame_pacing_config(store);
+            pacing.base_cap = BASE_FRAME_RATE_CAP_PRESETS[idx];
+            return Some(SettingsEvent::FramePacingChanged(pacing));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY,
+            INTERACTIVE_FRAME_RATE_CAP_PRESETS.len(),
+        ) {
+            let mut pacing = store_frame_pacing_config(store);
+            pacing.interactive_cap = INTERACTIVE_FRAME_RATE_CAP_PRESETS[idx];
+            return Some(SettingsEvent::FramePacingChanged(pacing));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_PRESENT_SYNC_MODE_KEY,
+            PRESENT_SYNC_MODE_PRESETS.len(),
+        ) {
+            let mut pacing = store_frame_pacing_config(store);
+            pacing.present_sync_mode = PRESENT_SYNC_MODE_PRESETS[idx];
+            return Some(SettingsEvent::FramePacingChanged(pacing));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_UNFOCUSED_IDLE_FPS_KEY,
+            UNFOCUSED_IDLE_FPS_PRESETS.len(),
+        ) {
+            let mut pacing = store_frame_pacing_config(store);
+            pacing.unfocused_idle_fps = UNFOCUSED_IDLE_FPS_PRESETS[idx];
+            return Some(SettingsEvent::FramePacingChanged(pacing));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_LOCALE_KEY, registry.locales().len()) {
+            let option = registry.locales().get(idx)?;
+            return Some(SettingsEvent::LocaleChanged(option.tag.clone()));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_DATE_TIME_REGION_KEY,
+            DateTimeRegionPolicy::ALL.len(),
+        ) {
+            let mut dt = store_date_time_format_settings(store);
+            dt.region_policy = DateTimeRegionPolicy::from_index(idx);
+            return Some(SettingsEvent::DateTimeFormatChanged(dt));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_DATE_FORMAT_KEY,
+            DateFormatPreference::ALL.len(),
+        ) {
+            let mut dt = store_date_time_format_settings(store);
+            dt.date_format = DateFormatPreference::from_index(idx);
+            return Some(SettingsEvent::DateTimeFormatChanged(dt));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_CLOCK_FORMAT_KEY,
+            TimeClockPreference::ALL.len(),
+        ) {
+            let mut dt = store_date_time_format_settings(store);
+            dt.clock_format = TimeClockPreference::from_index(idx);
+            return Some(SettingsEvent::DateTimeFormatChanged(dt));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_SECONDS_DISPLAY_KEY,
+            TimeSecondsPreference::ALL.len(),
+        ) {
+            let mut dt = store_date_time_format_settings(store);
+            dt.seconds_display = TimeSecondsPreference::from_index(idx);
+            return Some(SettingsEvent::DateTimeFormatChanged(dt));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_ANIM_SPEED_KEY,
+            ANIMATION_SPEED_PRESETS.len(),
+        ) {
+            let mut motion = store_motion_settings(store);
+            motion.animation_speed = ANIMATION_SPEED_PRESETS[idx];
+            return Some(SettingsEvent::MotionChanged(motion));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_REDUCED_MOTION_KEY, 3) {
+            let mode = match idx {
+                0 => ReducedMotionMode::FollowSystem,
+                1 => ReducedMotionMode::AlwaysOn,
+                2 => ReducedMotionMode::AlwaysOff,
+                _ => return None,
+            };
+            let mut motion = store_motion_settings(store);
+            motion.reduced_motion = mode;
+            return Some(SettingsEvent::MotionChanged(motion));
+        }
+        for category in unbound_anim::MotionCategory::ALL {
+            if let Some(idx) = match_idx(
+                settings_motion_category_speed_key(category),
+                ANIMATION_SPEED_PRESETS.len() + 1,
+            ) {
+                let mut motion = store_motion_settings(store);
+                motion.categories.get_mut(category).speed_scale = if idx == 0 {
+                    None
+                } else {
+                    Some(ANIMATION_SPEED_PRESETS[idx - 1])
+                };
+                return Some(SettingsEvent::MotionChanged(motion));
+            }
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_NETWORK_PROFILE_KEY, 2) {
+            let mode = match idx {
+                0 => NetworkProfileMode::Shared,
+                1 => NetworkProfileMode::AppOverride,
+                _ => return None,
+            };
+            return Some(SettingsEvent::NetworkProfileModeChanged(mode));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_PROXY_MODE_KEY, 3) {
+            let mode = match idx {
+                0 => ProxyMode::Auto,
+                1 => ProxyMode::Manual,
+                2 => ProxyMode::Direct,
+                _ => return None,
+            };
+            let mut draft = view_state.network_draft.clone();
+            draft.proxy.mode = mode;
+            draft.is_dirty = true;
+            return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_MIRROR_ROUTING_KEY, 3) {
+            let mode = match idx {
+                0 => MirrorRoutingMode::Auto,
+                1 => MirrorRoutingMode::DirectOnly,
+                2 => MirrorRoutingMode::MirrorFirst,
+                _ => return None,
+            };
+            let mut draft = view_state.network_draft.clone();
+            draft.mirror_routing_mode = mode;
+            draft.is_dirty = true;
+            return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
+        }
+        let presets = MirrorRuleView::multi_source_presets();
+        if let Some(idx) = match_idx(SETTINGS_SELECT_MIRROR_PRESET_KEY, presets.len()) {
+            let preset = &presets[idx];
+            let mut draft = view_state.network_draft.clone();
+            let inserted_idx = draft.add_mirror_rule_from_preset(preset);
+            draft.is_dirty = true;
+            if let Some(added) = draft.mirror_rules.get(inserted_idx) {
+                let sec_key = mirror_rule_section_key(&added.id, inserted_idx);
+                view_state.expanded_sections.insert(sec_key);
+                view_state.pending_mirror_focus_key =
+                    Some(settings_mirror_rule_target_input_key(&added.id));
+            }
+            view_state.network_save_error = None;
+            return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
+        }
+        for (idx, existing_rule) in view_state.network_draft.mirror_rules.iter().enumerate() {
+            let mode_idx = match_idx(
+                settings_mirror_rule_mode_select_key_for_id(&existing_rule.id),
+                3,
+            )
+            .or_else(|| match_idx(settings_mirror_rule_mode_select_key(idx), 3));
+            if let Some(mode_idx) = mode_idx {
+                let mut draft = view_state.network_draft.clone();
+                let rule = draft.mirror_rules.get_mut(idx)?;
+                rule.mode = match mode_idx {
+                    1 => MirrorRewriteMode::HostReplace,
+                    2 => MirrorRewriteMode::PathTemplate,
+                    _ => MirrorRewriteMode::PrefixWrap,
+                };
+                draft.is_dirty = true;
+                view_state.network_save_error = None;
+                return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
+            }
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_PROXY_PROTOCOL_KEY, 3) {
+            let protocol = match idx {
+                0 => ProxyProtocol::Http,
+                1 => ProxyProtocol::Https,
+                2 => ProxyProtocol::Socks5,
+                _ => return None,
+            };
+            let mut draft = view_state.network_draft.clone();
+            draft.proxy.protocol = protocol;
+            draft.is_dirty = true;
+            return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_NETWORK_TIMEOUT_KEY,
+            NETWORK_TIMEOUT_PRESETS.len(),
+        ) {
+            let secs = *NETWORK_TIMEOUT_PRESETS.get(idx)?;
+            let mut draft = view_state.network_draft.clone();
+            draft.proxy.timeout_secs = secs;
+            draft.is_dirty = true;
+            return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_UPDATE_CHANNEL_KEY, 3) {
+            let channel = match idx {
+                0 => UpdateChannel::Stable,
+                1 => UpdateChannel::Beta,
+                2 => UpdateChannel::Nightly,
+                _ => return None,
+            };
+            return Some(SettingsEvent::UpdateSettingsChanged {
+                channel,
+                auto_check: view_state.updates_runtime.auto_check,
+                apply_on_exit: view_state.updates_runtime.apply_on_exit,
+            });
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_WINDOW_CLOSE_KEY, 3) {
+            let action = match idx {
+                0 => None,
+                1 => Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY.to_owned()),
+                2 => Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT.to_owned()),
+                _ => return None,
+            };
+            return Some(SettingsEvent::WindowCloseBehaviorChanged(action));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_DEVTOOLS_POLICY_KEY, 3) {
+            let policy = match idx {
+                0 => DevToolsPolicy::Enabled,
+                1 => DevToolsPolicy::HotkeyOnly,
+                2 => DevToolsPolicy::Disabled,
+                _ => return None,
+            };
+            return Some(SettingsEvent::DevToolsPolicyChanged(policy));
+        }
+        let prompt_reg = registry.prompt_decisions();
+        let merged_decisions =
+            store_prompt_decision_store(store, &view_state.session_prompt_decisions);
+        let generic_entries = merged_decisions.generic_list_entries(prompt_reg);
+        for (row_idx, rec) in generic_entries.iter().enumerate() {
+            if let Some(desc) = prompt_reg.get(&rec.prompt_id) {
+                if desc.actions.is_empty() {
+                    continue;
+                }
+                let select_key = settings_prompt_decision_select_key(row_idx);
+                if let Some(opt_idx) = match_idx(select_key, desc.actions.len() + 1) {
+                    if let Some(action) = desc.actions.get(opt_idx) {
+                        return Some(SettingsEvent::PromptDecisionChanged {
+                            prompt_id: rec.prompt_id.clone(),
+                            action_id: action.action_id.clone(),
+                            scope: desc.scope,
+                        });
+                    }
+                    return Some(SettingsEvent::PromptDecisionForgotten(
+                        rec.prompt_id.clone(),
+                    ));
+                }
+            }
+        }
+        for def in store.schema().iter() {
+            if let ControlSpec::Select { options } = &def.control_spec {
+                let ctrl_key = declarative_control_key(&def.id);
+                if let Some(opt_idx) = match_idx(ctrl_key, options.len())
+                    && let Some(opt) = options.get(opt_idx)
+                {
+                    return Some(SettingsEvent::DeclarativeValueChanged {
+                        key: def.id.clone(),
+                        value: Value::String(opt.value.clone()),
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    /// 指定当前界面语言执行解码（确保搜索命中排序与界面展示严格一致）。
+    #[must_use]
+    pub fn decode_with_locale(
+        action_key: u64,
+        store: &SettingsStore,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        locale: Locale,
+    ) -> Option<SettingsEvent> {
+        if action_key == SETTINGS_EXPANDER_ACCENT_KEY {
+            view_state.toggle_section("appearance.accent");
+            return None;
+        }
+        if action_key == SETTINGS_EXPANDER_CORNER_KEY {
+            view_state.toggle_section("appearance.corner_system");
+            return None;
+        }
+        if action_key == SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY {
+            view_state.toggle_section("appearance.outline_focus");
+            return None;
+        }
+        if action_key == SETTINGS_EXPANDER_ANIMATIONS_KEY {
+            view_state.toggle_section("appearance.animations");
+            return None;
+        }
+        if action_key == SETTINGS_EXPANDER_FRAME_PACING_KEY {
+            view_state.toggle_section("display.frame_pacing");
+            return None;
+        }
+        if action_key == SETTINGS_SLIDER_CORNER_N_KEY {
+            return Some(SettingsEvent::CornerCustomNChanged(
+                view_state.corner_custom_n_input,
+            ));
+        }
+        if action_key == SETTINGS_SLIDER_OUTLINE_WIDTH_KEY {
+            return Some(SettingsEvent::OutlinePrimaryWidthChanged(
+                view_state.outline_primary_width_input,
+            ));
+        }
+        if action_key == SETTINGS_SLIDER_OUTLINE_GAP_KEY {
+            return Some(SettingsEvent::OutlineOutsetGapChanged(
+                view_state.outline_outset_gap_input,
+            ));
+        }
+        if action_key == SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY {
+            return Some(SettingsEvent::BackdropStrengthChanged(
+                sanitize_backdrop_strength(view_state.backdrop_strength_input),
+            ));
+        }
+        if action_key == SETTINGS_SLIDER_LOADING_DELAY_KEY {
+            let mut next = store_loading_feedback(store);
+            next.delay_ms = view_state
+                .loading_delay_ms_input
+                .min(MAX_LOADING_DELAY_UI_MS);
+            return Some(SettingsEvent::LoadingFeedbackChanged(next.normalized()));
+        }
+        if action_key == SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY {
+            return Some(SettingsEvent::TabFixedWidthChanged(
+                view_state.tab_fixed_width_input,
+            ));
+        }
+        if action_key == SETTINGS_ACCENT_COLOR_PICKER_KEY {
+            let rgb = parse_hex_rgb(&view_state.hex_input)?;
+            view_state.hex_input = format_hex_rgb(rgb);
+            return Some(SettingsEvent::AccentModeChanged(AccentMode::Custom(rgb)));
+        }
+        if action_key == SETTINGS_NAV_DRAWER_TOGGLE_KEY {
+            view_state.nav_drawer_open = !view_state.nav_drawer_open;
+            return None;
+        }
+        if action_key == SETTINGS_NAV_DRAWER_SCRIM_KEY {
+            view_state.nav_drawer_open = false;
+            return None;
+        }
+        if action_key == SETTINGS_EXPANDER_RELEASE_NOTES_KEY {
+            let next = !view_state.updates_runtime.release_notes_expanded;
+            return Some(SettingsEvent::UpdateReleaseNotesToggled(next));
+        }
+        if action_key == SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY {
+            let next = !view_state
+                .updates_runtime
+                .effective_manual_download_expanded();
+            return Some(SettingsEvent::UpdateManualDownloadToggled(next));
+        }
+        if action_key == SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY {
+            let next = !view_state.updates_runtime.local_package_expanded;
+            return Some(SettingsEvent::UpdateLocalPackageToggled(next));
+        }
+        if action_key == PathPickerDesc::browse_key(SETTINGS_BG_PICTURE_PICKER_KEY) {
+            return Some(SettingsEvent::BrowsePictureRequested);
+        }
+        if action_key == PathPickerDesc::input_key(SETTINGS_BG_PICTURE_PICKER_KEY) {
+            let trimmed = view_state.background_picture_path_input.trim();
+            let mut bg = store_background_settings(store);
+            bg.mode = BackgroundMode::Picture;
+            if trimmed.is_empty() {
+                bg.picture_path = None;
+            } else {
+                bg.picture_path = Some(trimmed.to_owned());
+                bg.push_recent_picture(trimmed.to_owned());
+            }
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if action_key == PathPickerDesc::browse_key(SETTINGS_BG_SLIDESHOW_PICKER_KEY) {
+            return Some(SettingsEvent::BrowseSlideshowFolderRequested);
+        }
+        if action_key == PathPickerDesc::input_key(SETTINGS_BG_SLIDESHOW_PICKER_KEY) {
+            let trimmed = view_state.background_slideshow_folder_input.trim();
+            let mut bg = store_background_settings(store);
+            bg.mode = BackgroundMode::Slideshow;
+            bg.slideshow_folder = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if action_key == PathPickerDesc::browse_key(SETTINGS_BG_VIDEO_PICKER_KEY) {
+            return Some(SettingsEvent::BrowseVideoRequested);
+        }
+        if action_key == PathPickerDesc::input_key(SETTINGS_BG_VIDEO_PICKER_KEY) {
+            let trimmed = view_state.background_video_path_input.trim();
+            let mut bg = store_background_settings(store);
+            bg.mode = BackgroundMode::Video;
+            bg.video_path = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if action_key == PathPickerDesc::browse_key(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY) {
+            return Some(SettingsEvent::UpdateBrowseLocalPackageRequested);
+        }
+        if action_key == PathPickerDesc::input_key(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY) {
+            return Some(SettingsEvent::UpdateLocalPackagePathChanged(
+                view_state.local_package_path_input.clone(),
+            ));
+        }
+        if action_key == SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY {
+            return Some(SettingsEvent::UpdateLocalPackageSha256Changed(
+                view_state.local_package_sha256_input.clone(),
+            ));
+        }
+        if let Some(ev) = Self::decode_select_option(action_key, store, view_state, registry) {
+            return Some(ev);
+        }
+        if action_key == SETTINGS_UNKNOWN_FIELDS_ACK_KEY
+            || action_key == unbound_app::mix_key(SETTINGS_UNKNOWN_FIELDS_ACK_KEY, 0x1)
+        {
+            return Some(SettingsEvent::UnknownFieldsAcknowledged);
+        }
+        if action_key == SETTINGS_RESET_CONFIRM_CANCEL_KEY {
+            return Some(SettingsEvent::ModalClosed);
+        }
+        if action_key == SETTINGS_RESET_CONFIRM_OK_KEY {
+            if let Some(domain) = view_state.reset_confirm_domain() {
+                return Some(SettingsEvent::ResetDomainConfirmed(domain.to_owned()));
+            }
+            if view_state.is_reset_all_confirm_open() {
+                return Some(SettingsEvent::ResetAllConfirmed);
+            }
+            return None;
+        }
+        if !view_state.search_query.trim().is_empty() {
+            let hits = SettingsSearchIndex::search_with_store(
+                registry,
+                store,
+                Some(view_state),
+                &view_state.search_query,
+                locale,
+                usize::MAX,
+            );
+            if let Some(hit_idx) = (0..hits.len()).find(|&idx| {
+                input_dropdown_row_node(SETTINGS_SEARCH_DROPDOWN_KEY, idx) == action_key
+            }) {
+                let hit = &hits[hit_idx];
+                let intent = view_state.navigate_to_hit(hit);
+                return Some(match intent {
+                    SettingsNavigationIntent::OpenExternalPopup { .. } => {
+                        SettingsEvent::NavigationIntent(intent)
+                    }
+                    SettingsNavigationIntent::NavigateSettingsPage {
+                        module_id,
+                        subpage_id,
+                        ..
+                    } => SettingsEvent::ModuleNavigated {
+                        module_id,
+                        subpage_id,
+                    },
+                });
+            }
+        }
+        if !view_state.subpage_stack.is_empty() {
+            if let Some(seg_idx) = (0..view_state.subpage_stack.len()).find(|&idx| {
+                win11_breadcrumb_segment_key(SETTINGS_BREADCRUMB_HEADER_KEY, idx) == action_key
+            }) {
+                view_state.navigate_to_breadcrumb(seg_idx);
+                return Some(SettingsEvent::ModuleNavigated {
+                    module_id: view_state.active_module.clone(),
+                    subpage_id: view_state.current_subpage().map(str::to_owned),
+                });
+            }
+        }
+        let (kind, payload) = decode_action_key(action_key)?;
+        match kind {
+            KIND_NAV_MODULE => {
+                let module = registry.modules().get(payload as usize)?;
+                if !SettingsRegistry::is_module_visible(module, Some(view_state)) {
+                    return None;
+                }
+                view_state.navigate_to(module.id.clone(), None);
+                view_state.highlighted_item_id = None;
+                Some(SettingsEvent::ModuleNavigated {
+                    module_id: module.id.clone(),
+                    subpage_id: None,
+                })
+            }
+            KIND_SEARCH_HIT => {
+                let hits = SettingsSearchIndex::search_with_store(
+                    registry,
+                    store,
+                    Some(view_state),
+                    &view_state.search_query,
+                    locale,
+                    DEFAULT_SETTINGS_MAX_SEARCH_RESULTS.max((payload as usize).saturating_add(1)),
+                );
+                let hit = hits.get(payload as usize)?;
+                let intent = view_state.navigate_to_hit(hit);
+                Some(match intent {
+                    SettingsNavigationIntent::OpenExternalPopup { .. } => {
+                        SettingsEvent::NavigationIntent(intent)
+                    }
+                    SettingsNavigationIntent::NavigateSettingsPage {
+                        module_id,
+                        subpage_id,
+                        ..
+                    } => SettingsEvent::ModuleNavigated {
+                        module_id,
+                        subpage_id,
+                    },
+                })
+            }
+            KIND_NAV_BACK => {
+                view_state.pop_subpage();
+                Some(SettingsEvent::ModuleNavigated {
+                    module_id: view_state.active_module.clone(),
+                    subpage_id: view_state.current_subpage().map(str::to_owned),
+                })
+            }
+            KIND_THEME_PREF => {
+                let pref = match payload {
+                    0 => ThemePreference::System,
+                    1 => ThemePreference::Light,
+                    2 => ThemePreference::Dark,
+                    3 => ThemePreference::HighContrast,
+                    _ => return None,
+                };
+                Some(SettingsEvent::ThemeChanged(pref))
+            }
+            KIND_SURFACE_STYLE => {
+                let style = match payload {
+                    0 => SurfaceStyle::Acrylic,
+                    1 => SurfaceStyle::Solid,
+                    2 => SurfaceStyle::Translucent,
+                    3 => SurfaceStyle::Flat,
+                    _ => return None,
+                };
+                Some(SettingsEvent::SurfaceStyleChanged(style))
+            }
+            KIND_OUTLINE_WIDTH_PRESET => {
+                let width = *OUTLINE_PRIMARY_WIDTH_PRESETS.get(payload as usize)?;
+                view_state.outline_primary_width_input = width;
+                Some(SettingsEvent::OutlinePrimaryWidthChanged(width))
+            }
+            KIND_OUTLINE_GAP_PRESET => {
+                let gap = *OUTLINE_OUTSET_GAP_PRESETS.get(payload as usize)?;
+                view_state.outline_outset_gap_input = gap;
+                Some(SettingsEvent::OutlineOutsetGapChanged(gap))
+            }
+            KIND_BACKDROP => {
+                let backdrop = match payload {
+                    0 => BackdropPreferenceKind::Mica,
+                    1 => BackdropPreferenceKind::Tabbed,
+                    2 => BackdropPreferenceKind::Acrylic,
+                    3 => BackdropPreferenceKind::None,
+                    _ => return None,
+                };
+                Some(SettingsEvent::BackdropChanged(backdrop))
+            }
+            KIND_ACCENT_SYSTEM => Some(SettingsEvent::AccentModeChanged(AccentMode::System)),
+            KIND_ACCENT_BRAND => {
+                let brand = *AccentBrand::ALL.get(payload as usize)?;
+                Some(SettingsEvent::AccentModeChanged(AccentMode::Brand(brand)))
+            }
+            KIND_ACCENT_PALETTE => {
+                let rgb = *WIN11_ACCENT_PALETTE.get(payload as usize)?;
+                view_state.hex_input = format_hex_rgb(rgb);
+                Some(SettingsEvent::AccentModeChanged(AccentMode::Custom(rgb)))
+            }
+            KIND_ACCENT_RECENT => {
+                let rgb = *store
+                    .builtin()
+                    .appearance
+                    .recent_accent_colors
+                    .get(payload as usize)?;
+                view_state.hex_input = format_hex_rgb(rgb);
+                Some(SettingsEvent::AccentModeChanged(AccentMode::Custom(rgb)))
+            }
+            KIND_ACCENT_HEX_APPLY => {
+                let rgb = parse_hex_rgb(&view_state.hex_input)?;
+                view_state.hex_input = format_hex_rgb(rgb);
+                Some(SettingsEvent::AccentModeChanged(AccentMode::Custom(rgb)))
+            }
+            KIND_TITLE_BAR_ACCENT => Some(SettingsEvent::ShowAccentOnTitleBarChanged(
+                !store.builtin().appearance.title_bar_accent,
+            )),
+            KIND_BG_MODE => {
+                let mode = match payload {
+                    0 => BackgroundMode::FollowDesktop,
+                    1 => BackgroundMode::Picture,
+                    2 => BackgroundMode::SolidColor,
+                    3 => BackgroundMode::Slideshow,
+                    4 => BackgroundMode::Video,
+                    _ => return None,
+                };
+                let mut bg = store_background_settings(store);
+                bg.mode = mode;
+                Some(SettingsEvent::BackgroundChanged(bg))
+            }
+            KIND_BG_BROWSE_PICTURE => Some(SettingsEvent::BrowsePictureRequested),
+            KIND_BG_RECENT_PICTURE => {
+                let mut bg = store_background_settings(store);
+                let path = bg.recent_pictures.get(payload as usize)?.clone();
+                bg.mode = BackgroundMode::Picture;
+                bg.picture_path = Some(path.clone());
+                bg.push_recent_picture(path);
+                Some(SettingsEvent::BackgroundChanged(bg))
+            }
+            KIND_BG_FIT => {
+                let fit = match payload {
+                    0 => BackgroundFit::Fill,
+                    1 => BackgroundFit::Fit,
+                    2 => BackgroundFit::Stretch,
+                    3 => BackgroundFit::Tile,
+                    4 => BackgroundFit::Center,
+                    5 => BackgroundFit::Span,
+                    _ => return None,
+                };
+                let mut bg = store_background_settings(store);
+                bg.fit = fit;
+                Some(SettingsEvent::BackgroundChanged(bg))
+            }
+            KIND_BG_OPACITY_PRESET => {
+                let opacity = *BG_OPACITY_PRESETS.get(payload as usize)?;
+                let mut bg = store_background_settings(store);
+                bg.opacity = opacity;
+                Some(SettingsEvent::BackgroundChanged(bg))
+            }
+            KIND_BG_BLUR_PRESET => {
+                let blur = *BG_BLUR_PRESETS.get(payload as usize)?;
+                let mut bg = store_background_settings(store);
+                bg.blur_strength = blur;
+                Some(SettingsEvent::BackgroundChanged(bg))
+            }
+            KIND_BG_SCRIM_PRESET => {
+                let scrim = *BG_SCRIM_PRESETS.get(payload as usize)?;
+                let mut bg = store_background_settings(store);
+                bg.scrim_strength = scrim;
+                Some(SettingsEvent::BackgroundChanged(bg))
+            }
+            KIND_BG_SOLID_PALETTE => {
+                let rgb = *WIN11_SOLID_BACKGROUND_PALETTE.get(payload as usize)?;
+                let mut bg = store_background_settings(store);
+                bg.mode = BackgroundMode::SolidColor;
+                bg.solid_color = rgb;
+                view_state.bg_hex_input = format_hex_rgb(rgb);
+                Some(SettingsEvent::BackgroundChanged(bg))
+            }
+            KIND_BG_SOLID_HEX_APPLY => {
+                let rgb = parse_hex_rgb(&view_state.bg_hex_input)?;
+                let mut bg = store_background_settings(store);
+                bg.mode = BackgroundMode::SolidColor;
+                bg.solid_color = rgb;
+                view_state.bg_hex_input = format_hex_rgb(rgb);
+                Some(SettingsEvent::BackgroundChanged(bg))
+            }
+            KIND_BG_BROWSE_FOLDER => Some(SettingsEvent::BrowseSlideshowFolderRequested),
+            KIND_BG_BROWSE_VIDEO => Some(SettingsEvent::BrowseVideoRequested),
+            KIND_BG_SLIDESHOW_INTERVAL => {
+                let (secs, _) = *SLIDESHOW_INTERVAL_PRESETS.get(payload as usize)?;
+                let mut bg = store_background_settings(store);
+                bg.slideshow_interval_secs = secs;
+                Some(SettingsEvent::BackgroundChanged(bg))
+            }
+            KIND_BG_SLIDESHOW_SHUFFLE => {
+                let mut bg = store_background_settings(store);
+                bg.slideshow_shuffle = !bg.slideshow_shuffle;
+                Some(SettingsEvent::BackgroundChanged(bg))
+            }
+            KIND_UI_SCALE_STEP => {
+                let current = store_clamped_ui_scale(store);
+                let next = match payload {
+                    0 => {
+                        let stepped = step_ui_scale(current, -1);
+                        if (stepped - current).abs() < 1e-4 {
+                            (current - 0.25).clamp(MIN_APP_ZOOM, MAX_APP_ZOOM)
+                        } else {
+                            stepped
+                        }
+                    }
+                    1 => {
+                        let stepped = step_ui_scale(current, 1);
+                        if (stepped - current).abs() < 1e-4 {
+                            (current + 0.25).clamp(MIN_APP_ZOOM, MAX_APP_ZOOM)
+                        } else {
+                            stepped
+                        }
+                    }
+                    _ => return None,
+                };
+                Some(SettingsEvent::UiScaleChanged(next))
+            }
+            KIND_UI_SCALE_PRESET => {
+                let scale = *UI_SCALE_PRESETS.get(payload as usize)?;
+                Some(SettingsEvent::UiScaleChanged(scale))
+            }
+            KIND_UI_FONT_PRESET => {
+                let family = *UI_FONT_PRESETS.get(payload as usize)?;
+                let mut font = store_font_settings(store);
+                font.ui_font_family = family.map(str::to_owned);
+                Some(SettingsEvent::FontChanged(font))
+            }
+            KIND_MONO_FONT_PRESET => {
+                let family = *MONO_FONT_PRESETS.get(payload as usize)?;
+                let mut font = store_font_settings(store);
+                font.mono_font_family = family.map(str::to_owned);
+                Some(SettingsEvent::FontChanged(font))
+            }
+            KIND_FONT_SCALE_PRESET => {
+                let scale = *FONT_SCALE_PRESETS.get(payload as usize)?;
+                let mut font = store_font_settings(store);
+                font.font_scale = scale;
+                Some(SettingsEvent::FontChanged(font))
+            }
+            KIND_LOW_LATENCY_INTERACTION => {
+                let mut pacing = store_frame_pacing_config(store);
+                pacing.low_latency_interaction = !pacing.low_latency_interaction;
+                Some(SettingsEvent::FramePacingChanged(pacing))
+            }
+            KIND_LOCALE_SELECT => {
+                let option = registry.locales().get(payload as usize)?;
+                Some(SettingsEvent::LocaleChanged(option.tag.clone()))
+            }
+            KIND_ANIM_SPEED_PRESET => {
+                let speed = *ANIMATION_SPEED_PRESETS.get(payload as usize)?;
+                let mut motion = store_motion_settings(store);
+                motion.animation_speed = speed;
+                Some(SettingsEvent::MotionChanged(motion))
+            }
+            KIND_REDUCED_MOTION => {
+                let mode = match payload {
+                    0 => ReducedMotionMode::FollowSystem,
+                    1 => ReducedMotionMode::AlwaysOn,
+                    2 => ReducedMotionMode::AlwaysOff,
+                    _ => return None,
+                };
+                let mut motion = store_motion_settings(store);
+                motion.reduced_motion = mode;
+                Some(SettingsEvent::MotionChanged(motion))
+            }
+            KIND_ANIMATIONS_MASTER => {
+                let mut motion = store_motion_settings(store);
+                motion.enabled = !motion.enabled;
+                Some(SettingsEvent::MotionChanged(motion))
+            }
+            KIND_MOTION_CATEGORY_TOGGLE => {
+                let category = unbound_anim::MotionCategory::ALL
+                    .get(payload as usize)
+                    .copied()?;
+                let mut motion = store_motion_settings(store);
+                let cat = motion.categories.get_mut(category);
+                cat.enabled = !cat.enabled;
+                Some(SettingsEvent::MotionChanged(motion))
+            }
+            KIND_UPDATE_CHECK => Some(SettingsEvent::UpdateCheckRequested),
+            KIND_UPDATE_DOWNLOAD => Some(SettingsEvent::UpdateDownloadRequested),
+            KIND_UPDATE_PAUSE => Some(SettingsEvent::UpdatePauseRequested),
+            KIND_UPDATE_RESUME => Some(SettingsEvent::UpdateResumeRequested),
+            KIND_UPDATE_CANCEL => Some(SettingsEvent::UpdateCancelRequested),
+            KIND_UPDATE_RESTART => Some(SettingsEvent::UpdateRestartNowRequested),
+            KIND_UPDATE_COPY_LINK => {
+                resolve_download_link_slot(&view_state.updates_runtime.download_links, payload)
+                    .map(SettingsEvent::UpdateCopyDownloadLinkRequested)
+            }
+            KIND_UPDATE_OPEN_LINK => {
+                resolve_download_link_slot(&view_state.updates_runtime.download_links, payload)
+                    .map(SettingsEvent::UpdateOpenDownloadLinkRequested)
+            }
+            KIND_UPDATE_INSTALL_LOCAL_PACKAGE => {
+                let (path, expected_sha256) = resolve_local_package_inputs(store, view_state);
+                if path.is_empty() {
+                    None
+                } else {
+                    Some(SettingsEvent::UpdateInstallLocalPackageRequested {
+                        path,
+                        expected_sha256,
+                    })
+                }
+            }
+            KIND_UPDATE_AUTO_CHECK => Some(SettingsEvent::UpdateSettingsChanged {
+                channel: view_state.updates_runtime.channel.clone(),
+                auto_check: !view_state.updates_runtime.auto_check,
+                apply_on_exit: view_state.updates_runtime.apply_on_exit,
+            }),
+            KIND_UPDATE_APPLY_ON_EXIT => Some(SettingsEvent::UpdateSettingsChanged {
+                channel: view_state.updates_runtime.channel.clone(),
+                auto_check: view_state.updates_runtime.auto_check,
+                apply_on_exit: !view_state.updates_runtime.apply_on_exit,
+            }),
+            KIND_UPDATE_OPEN_NETWORK => {
+                let target = SettingsModuleId::Builtin(BuiltinSettingsModule::Network);
+                view_state.navigate_to(target.clone(), None);
+                Some(SettingsEvent::ModuleNavigated {
+                    module_id: target,
+                    subpage_id: None,
+                })
+            }
+            KIND_NETWORK_SAVE => {
+                let errs = view_state.network_draft.validate_mirror_rules_for_save();
+                if let Some((idx, err)) = errs.first() {
+                    let rule_name = view_state
+                        .network_draft
+                        .mirror_rules
+                        .get(*idx)
+                        .map_or("Rule", |r| r.name.as_str());
+                    view_state.network_save_error = Some(format!("{rule_name}: {}", err.message));
+                    if let Some(rule) = view_state.network_draft.mirror_rules.get(*idx) {
+                        view_state
+                            .expanded_sections
+                            .insert(mirror_rule_section_key(&rule.id, *idx));
+                        view_state.pending_mirror_focus_key =
+                            Some(settings_mirror_rule_target_input_key(&rule.id));
+                    }
+                    None
+                } else {
+                    view_state.network_save_error = None;
+                    Some(SettingsEvent::NetworkSaveRequested)
+                }
+            }
+            KIND_NETWORK_DISCARD => {
+                view_state.network_save_error = None;
+                view_state.last_deleted_mirror_rule = None;
+                view_state.mirror_hosts_inputs.clear();
+                Some(SettingsEvent::NetworkDiscardDraftRequested)
+            }
+            KIND_NETWORK_IMPORT => Some(SettingsEvent::NetworkImportProfileRequested),
+            KIND_NETWORK_EXPORT => Some(SettingsEvent::NetworkExportProfileRequested),
+            KIND_NETWORK_DETECT_PROXY => Some(SettingsEvent::NetworkDetectSystemProxyRequested),
+            KIND_NETWORK_TEST_CONN => Some(SettingsEvent::NetworkTestConnectivityRequested),
+            KIND_NETWORK_PROBE_ALL => Some(SettingsEvent::NetworkProbeMirrorsRequested),
+            KIND_NETWORK_SORT_LATENCY => Some(SettingsEvent::MirrorRulesSortedByLatency),
+            KIND_NETWORK_RESTORE_BUILTIN_MIRRORS => {
+                view_state.network_save_error = None;
+                view_state.mirror_hosts_inputs.clear();
+                Some(SettingsEvent::NetworkRestoreBuiltinMirrorsRequested)
+            }
+            KIND_NETWORK_ADD_SKELETON => {
+                let mut draft = view_state.network_draft.clone();
+                let inserted_idx = draft.mirror_rules.len();
+                draft.add_common_source_skeleton(
+                    format!("Mirror Rule #{}", draft.mirror_rules.len() + 1),
+                    vec![
+                        "github.com".to_owned(),
+                        "objects.githubusercontent.com".to_owned(),
+                    ],
+                );
+                draft.is_dirty = true;
+                if let Some(added) = draft.mirror_rules.get(inserted_idx) {
+                    view_state
+                        .expanded_sections
+                        .insert(mirror_rule_section_key(&added.id, inserted_idx));
+                    view_state.pending_mirror_focus_key =
+                        Some(settings_mirror_rule_target_input_key(&added.id));
+                }
+                view_state.network_save_error = None;
+                Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+            }
+            KIND_NETWORK_APPLY_PROXY_TEXT => {
+                let mut draft = view_state.network_draft.clone();
+                let raw_host = view_state.proxy_host_input.trim();
+                if let Some((h, p_str)) = raw_host.rsplit_once(':') {
+                    if let Ok(parsed_port) = p_str.parse::<u16>() {
+                        draft.proxy.host = h.trim().to_owned();
+                        draft.proxy.port = parsed_port;
+                        view_state.proxy_host_input = draft.proxy.host.clone();
+                        view_state.proxy_port_input = parsed_port.to_string();
+                    } else {
+                        draft.proxy.host = raw_host.to_owned();
+                    }
+                } else {
+                    draft.proxy.host = raw_host.to_owned();
+                }
+                if let Ok(parsed_port) = view_state.proxy_port_input.trim().parse::<u16>() {
+                    draft.proxy.port = parsed_port;
+                }
+                let bypass_entries: Vec<String> = view_state
+                    .proxy_bypass_input
+                    .split([',', ';'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                if !bypass_entries.is_empty() {
+                    draft.proxy.bypass_list = bypass_entries;
+                }
+                draft.is_dirty = true;
+                Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+            }
+            KIND_MIRROR_TOGGLE_ENABLED => {
+                let idx = payload as usize;
+                let mut draft = view_state.network_draft.clone();
+                let rule = draft.mirror_rules.get_mut(idx)?;
+                rule.enabled = !rule.enabled;
+                draft.is_dirty = true;
+                Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+            }
+            KIND_MIRROR_TOGGLE_MODE => {
+                let idx = payload as usize;
+                let mut draft = view_state.network_draft.clone();
+                let rule = draft.mirror_rules.get_mut(idx)?;
+                rule.mode = match rule.mode {
+                    MirrorRewriteMode::PrefixWrap => MirrorRewriteMode::HostReplace,
+                    MirrorRewriteMode::HostReplace => MirrorRewriteMode::PathTemplate,
+                    MirrorRewriteMode::PathTemplate => MirrorRewriteMode::PrefixWrap,
+                };
+                draft.is_dirty = true;
+                view_state.network_save_error = None;
+                Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+            }
+            KIND_MIRROR_TOGGLE_BYPASS => {
+                let idx = payload as usize;
+                let mut draft = view_state.network_draft.clone();
+                let rule = draft.mirror_rules.get_mut(idx)?;
+                rule.bypass_proxy = !rule.bypass_proxy;
+                draft.is_dirty = true;
+                Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+            }
+            KIND_MIRROR_TOGGLE_FALLBACK => {
+                let idx = payload as usize;
+                let mut draft = view_state.network_draft.clone();
+                let rule = draft.mirror_rules.get_mut(idx)?;
+                rule.fallback_to_origin = !rule.fallback_to_origin;
+                draft.is_dirty = true;
+                Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+            }
+            KIND_MIRROR_PROBE_ONE => {
+                let rule = view_state
+                    .network_draft
+                    .mirror_rules
+                    .get(payload as usize)?;
+                Some(SettingsEvent::NetworkProbeSingleMirrorRequested(
+                    rule.id.clone(),
+                ))
+            }
+            KIND_MIRROR_REMOVE => {
+                let idx = payload as usize;
+                if idx >= view_state.network_draft.mirror_rules.len() {
+                    return None;
+                }
+                let mut draft = view_state.network_draft.clone();
+                let removed = draft.mirror_rules.remove(idx);
+                draft.renumber_mirror_priorities();
+                draft.is_dirty = true;
+                view_state.last_deleted_mirror_rule = Some((idx, removed));
+                view_state.network_save_error = None;
+                Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+            }
+            KIND_MIRROR_UNDO_REMOVE => {
+                let (idx, restored) = view_state.last_deleted_mirror_rule.take()?;
+                let mut draft = view_state.network_draft.clone();
+                let insert_at = idx.min(draft.mirror_rules.len());
+                let restored_id = restored.id.clone();
+                draft.mirror_rules.insert(insert_at, restored);
+                draft.renumber_mirror_priorities();
+                draft.is_dirty = true;
+                view_state.mirror_hosts_inputs.remove(&restored_id);
+                view_state
+                    .expanded_sections
+                    .insert(mirror_rule_section_key(&restored_id, insert_at));
+                view_state.network_save_error = None;
+                Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+            }
+            KIND_MIRROR_TOGGLE_EXPANDED => {
+                let idx = payload as usize;
+                let rule = view_state.network_draft.mirror_rules.get(idx)?;
+                let section_key = mirror_rule_section_key(&rule.id, idx);
+                view_state.toggle_section(section_key);
+                None
+            }
+            KIND_MIRROR_TOGGLE_EXPANDED_ID => {
+                let (idx, rule) = view_state
+                    .network_draft
+                    .mirror_rules
+                    .iter()
+                    .enumerate()
+                    .find(|(_, r)| (mirror_rule_key_hash(&r.id) & 0xFFFF_FFFF) as u32 == payload)?;
+                let section_key = mirror_rule_section_key(&rule.id, idx);
+                view_state.toggle_section(section_key);
+                None
+            }
+            KIND_PROMPT_DECISION_CLEAR_ONE => {
+                let prompt_reg = registry.prompt_decisions();
+                let entries =
+                    store_prompt_decision_store(store, &view_state.session_prompt_decisions)
+                        .generic_list_entries(prompt_reg);
+                let rec = entries.get(payload as usize)?;
+                Some(SettingsEvent::PromptDecisionForgotten(
+                    rec.prompt_id.clone(),
+                ))
+            }
+            KIND_PROMPT_DECISION_CLEAR_ALL => {
+                let prompt_reg = registry.prompt_decisions();
+                let prompt_ids: Vec<String> =
+                    store_prompt_decision_store(store, &view_state.session_prompt_decisions)
+                        .generic_list_entries(prompt_reg)
+                        .into_iter()
+                        .map(|rec| rec.prompt_id)
+                        .collect();
+                if prompt_ids.is_empty() {
+                    None
+                } else {
+                    Some(SettingsEvent::PromptDecisionsCleared { prompt_ids })
+                }
+            }
+            KIND_DEVTOOLS_OPEN => {
+                if store_devtools_policy(store) == DevToolsPolicy::Disabled {
+                    None
+                } else {
+                    Some(SettingsEvent::DevToolsOpenRequested)
+                }
+            }
+            KIND_INSTALL_ARTIFACT_REFRESH => {
+                if !view_state.install_artifacts.is_available()
+                    || view_state.install_artifacts.phase.is_busy()
+                {
+                    return None;
+                }
+                Some(SettingsEvent::InstallArtifactRefresh)
+            }
+            KIND_INSTALL_ARTIFACT_TOGGLE => {
+                if !view_state.install_artifacts.is_available()
+                    || view_state.install_artifacts.is_read_only()
+                    || view_state.install_artifacts.phase.is_busy()
+                {
+                    return None;
+                }
+                let artifact = view_state
+                    .install_artifacts
+                    .artifacts
+                    .get(payload as usize)?;
+                if !artifact.is_toggleable()
+                    || view_state.install_artifacts.is_artifact_busy(&artifact.id)
+                {
+                    return None;
+                }
+                let next_enabled = !view_state
+                    .install_artifacts
+                    .effective_toggle_checked(artifact);
+                Some(SettingsEvent::InstallArtifactSetEnabled {
+                    id: artifact.id.clone(),
+                    enabled: next_enabled,
+                })
+            }
+            KIND_INSTALL_ARTIFACT_REPAIR => {
+                if !view_state.install_artifacts.is_available()
+                    || view_state.install_artifacts.is_read_only()
+                    || view_state.install_artifacts.phase.is_busy()
+                {
+                    return None;
+                }
+                let artifact = view_state
+                    .install_artifacts
+                    .artifacts
+                    .get(payload as usize)?;
+                if !artifact.can_repair()
+                    || view_state.install_artifacts.is_artifact_busy(&artifact.id)
+                {
+                    return None;
+                }
+                Some(SettingsEvent::InstallArtifactRepair {
+                    id: artifact.id.clone(),
+                })
+            }
+            KIND_INSTALL_ARTIFACT_APPLY_BATCH => {
+                if !view_state.install_artifacts.is_available()
+                    || view_state.install_artifacts.is_read_only()
+                    || view_state.install_artifacts.phase.is_busy()
+                {
+                    return None;
+                }
+                let operations = view_state.install_artifacts.pending_operations_vec();
+                if operations.is_empty() {
+                    return None;
+                }
+                Some(SettingsEvent::InstallArtifactApplyBatch { operations })
+            }
+            KIND_INSTALL_ARTIFACT_DISCARD_PENDING => view_state
+                .install_artifacts
+                .has_pending_changes()
+                .then_some(SettingsEvent::InstallArtifactDiscardPending),
+            KIND_RESET_MODULE => {
+                let module = *BuiltinSettingsModule::ALL.get(payload as usize)?;
+                Some(SettingsEvent::ResetRequested(Some(module)))
+            }
+            KIND_RESET_ALL => Some(SettingsEvent::ResetRequested(None)),
+            KIND_HEADER_ACTION => match payload {
+                2 => Some(SettingsEvent::ExportSettingsRequested),
+                3 => Some(SettingsEvent::ImportSettingsRequested),
+                4 => Some(SettingsEvent::ResetDomainRequested(
+                    view_state.active_module.id_str().to_owned(),
+                )),
+                5 => Some(SettingsEvent::ResetAllRequested),
+                _ => None,
+            },
+            KIND_SOFT_RESTART => match payload {
+                1 => Some(SettingsEvent::SoftRestartRequested),
+                2 => Some(SettingsEvent::SoftRestartDeferred),
+                3 => Some(SettingsEvent::SoftRestartRevertRequested),
+                4 => Some(SettingsEvent::SoftRestartApplied),
+                _ => None,
+            },
+            KIND_DECLARATIVE_TOGGLE => {
+                let def = store
+                    .schema()
+                    .iter()
+                    .find(|d| declarative_setting_hash(&d.id) == payload)?;
+                let current = store
+                    .get_value(&def.id)
+                    .unwrap_or_else(|| def.default_value.clone())
+                    .as_bool()
+                    .unwrap_or(false);
+                Some(SettingsEvent::DeclarativeValueChanged {
+                    key: def.id.clone(),
+                    value: Value::Bool(!current),
+                })
+            }
+            KIND_DECLARATIVE_RESET_ITEM => {
+                let def = store
+                    .schema()
+                    .iter()
+                    .find(|d| declarative_setting_hash(&d.id) == payload)?;
+                Some(SettingsEvent::DeclarativeItemResetRequested(def.id.clone()))
+            }
+            KIND_DECLARATIVE_NUMBER_DEC | KIND_DECLARATIVE_NUMBER_INC => {
+                let def = store
+                    .schema()
+                    .iter()
+                    .find(|d| declarative_setting_hash(&d.id) == payload)?;
+                let ControlSpec::NumberInput { min, max, step, .. } = &def.control_spec else {
+                    return None;
+                };
+                let (lo, hi) = safe_bounds_f64(*min, *max);
+                let step_val = if step.is_finite() && *step > 0.0 {
+                    *step
+                } else {
+                    1.0
+                };
+                let current = store
+                    .get_value(&def.id)
+                    .unwrap_or_else(|| def.default_value.clone());
+                let raw = current
+                    .as_f64()
+                    .or_else(|| current.as_i64().map(|v| v as f64))
+                    .or_else(|| current.as_u64().map(|v| v as f64))
+                    .unwrap_or(lo);
+                let next = if kind == KIND_DECLARATIVE_NUMBER_DEC {
+                    safe_clamp_f64(raw - step_val, lo, hi)
+                } else {
+                    safe_clamp_f64(raw + step_val, lo, hi)
+                };
+                Some(SettingsEvent::DeclarativeValueChanged {
+                    key: def.id.clone(),
+                    value: number_to_json_value(next, def.value_type),
+                })
+            }
+            KIND_DECLARATIVE_EXPANDER => {
+                let section = store.schema().iter().find_map(|def| match &def.surface {
+                    SettingSurface::SettingsPage {
+                        section_id: Some(sec),
+                        ..
+                    } if declarative_setting_hash(sec) == payload => Some(sec.clone()),
+                    _ => None,
+                })?;
+                view_state.toggle_section(section);
+                None
+            }
+            KIND_DECLARATIVE_ACTION => {
+                let def = store
+                    .schema()
+                    .iter()
+                    .find(|d| declarative_setting_hash(&d.id) == payload)?;
+                Some(SettingsEvent::DeclarativeActionTriggered {
+                    key: def.id.clone(),
+                })
+            }
+            _ => None,
+        }
+    }
+}
