@@ -13,6 +13,7 @@ use unbound_theme::Token;
 use crate::duotone::DuotonePreset;
 use crate::fluent::FluentIcon;
 use crate::fluent_color::FluentColorIcon;
+use crate::rig::CustomIconRig;
 
 /// 内置矢量图标视觉变体。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -1299,10 +1300,14 @@ pub enum IconSource {
     Image(ImageIconSource),
     /// 6. 分层 / 双色语义图标（2+ 图层独立着色，零重光栅化）。
     Layered(LayeredIconSource),
+    /// 6b. 内置双色语义预设图标（保留一等双色身份以复用专属 Rig 与默认差异化动效，静止态展开为双色图层）。
+    Duotone(DuotonePreset),
     /// 7. 平台原生系统图标（Windows 运行时按需提取 + 非 Windows 确定性回退）。
     System(SystemIconSource),
     /// 8. 动态 / 状态矢量图标（支持 `reduced_motion` 降级）。
     Animated(AnimatedIconSource),
+    /// 9. 受限声明式自定义多图层刚体 Rig 图标（静止态按 `progress = 0.0` 求值，运动期由控制器逐层求值并硬钳制）。
+    Rig(Arc<CustomIconRig>),
 }
 
 impl IconSource {
@@ -1330,10 +1335,16 @@ impl IconSource {
         Self::FluentColor(icon)
     }
 
-    /// 构造内置 Win11 菜单/导航风格双色预设图标。
+    /// 构造内置 Win11 菜单/导航风格双色预设图标（保留一等 [`DuotonePreset`] 身份）。
     #[must_use]
-    pub fn duotone(preset: DuotonePreset) -> Self {
-        Self::Layered(preset.to_layered_source())
+    pub const fn duotone(preset: DuotonePreset) -> Self {
+        Self::Duotone(preset)
+    }
+
+    /// 构造受限声明式自定义多图层刚体 Rig 图标。
+    #[must_use]
+    pub fn rig(rig: impl Into<Arc<CustomIconRig>>) -> Self {
+        Self::Rig(rig.into())
     }
 
     /// 构造自定义双色分层图标。
@@ -1394,5 +1405,17 @@ impl From<FluentColorIcon> for IconSource {
 impl From<DuotonePreset> for IconSource {
     fn from(preset: DuotonePreset) -> Self {
         Self::duotone(preset)
+    }
+}
+
+impl From<CustomIconRig> for IconSource {
+    fn from(rig: CustomIconRig) -> Self {
+        Self::rig(rig)
+    }
+}
+
+impl From<Arc<CustomIconRig>> for IconSource {
+    fn from(rig: Arc<CustomIconRig>) -> Self {
+        Self::Rig(rig)
     }
 }

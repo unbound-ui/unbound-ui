@@ -28,9 +28,12 @@ pub use raster::{
     unpremultiply_rgba8,
 };
 pub use rig::{
-    CustomIconRig, CustomIconRigLayer, IconMotionRig, LayeredRigSpec, RIG_BELL, RIG_DELETE,
-    RIG_SEARCH, RIG_SETTINGS, RIG_SORT, RIG_SORT_ASC, RIG_SORT_DESC, RIG_VIEW_BOX_20,
-    RigLayerMotion, RigLayerPathSpec, RigLayerSpec, RigWaveform,
+    CustomIconRig, CustomIconRigLayer, IconMotionRig, LayeredRigSpec, MAX_KEYFRAMES, RIG_BELL,
+    RIG_CUT, RIG_DELETE, RIG_DOWNLOAD, RIG_FILTER, RIG_FIT_TO_SCREEN, RIG_FULLSCREEN, RIG_GROUP,
+    RIG_LAYERS, RIG_LOCK, RIG_PIN, RIG_SEARCH, RIG_SETTINGS, RIG_SHIELD, RIG_SLIDERS, RIG_SORT,
+    RIG_SORT_ASC, RIG_SORT_DESC, RIG_SPARKLES, RIG_SUN, RIG_UNLOCK, RIG_UPLOAD, RIG_VIEW_BOX_20,
+    RIG_VOLUME, RIG_VOLUME_MUTE, RIG_ZOOM_IN, RIG_ZOOM_OUT, RigKeyframe, RigLayerMotion,
+    RigLayerPathSpec, RigLayerSample, RigLayerSpec, RigWaveform,
 };
 pub use types::{
     AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, FillRule, FontIconFamily,

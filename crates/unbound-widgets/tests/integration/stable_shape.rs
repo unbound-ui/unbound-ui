@@ -723,3 +723,310 @@ fn notice_family_copy_button_keeps_24_state_and_copied_stable_shape() {
         );
     }
 }
+
+#[test]
+fn seven_core_interactive_widgets_expose_icon_motion_override_m3_cap_and_stable_shape() {
+    use unbound_anim::{IconMotionOverride, IconMotionProfile, IconMotionTier, RotationDirection};
+    use unbound_icons::{
+        CustomIconRig, CustomIconRigLayer, DuotonePreset, FluentIcon, IconAtlas, PathIconSource,
+        RIG_VIEW_BOX_20, RigLayerMotion,
+    };
+    use unbound_math::Rect;
+    use unbound_text::{GlyphCache, TextEngine};
+    use unbound_widgets::app_bar::{AppBarButtonDesc, emit_app_bar_button};
+    use unbound_widgets::button::{ButtonDesc, emit_button};
+    use unbound_widgets::navigation_view::{
+        NavigationViewDesc, NavigationViewItem, NavigationViewMenuItem,
+        NavigationViewPaneDisplayMode, NavigationViewState, emit_navigation_view,
+    };
+    use unbound_widgets::shell::{IconButtonDesc, WidgetIcon, emit_icon_button};
+    use unbound_widgets::split_button::{SplitButtonDesc, SplitButtonState, emit_split_button};
+    use unbound_widgets::toggle_button::{ToggleButtonDesc, ToggleButtonState, emit_toggle_button};
+    use unbound_widgets::toolbar::{
+        ToolbarDesc, ToolbarItem, ToolbarState, ToolbarTokens, emit_toolbar_item,
+    };
+    use unbound_widgets::{IconEmitContext, TextCtx};
+
+    let custom_rig = CustomIconRig::builder().with_layer(
+        CustomIconRigLayer::from_path(
+            PathIconSource::new("M4 10H16", RIG_VIEW_BOX_20).with_stroke(1.5),
+        )
+        .with_motion(RigLayerMotion::new().with_rotation_deg(15.0)),
+    );
+    let custom_override = IconMotionOverride::Profile(IconMotionProfile::Spin {
+        direction: RotationDirection::Clockwise,
+    });
+    let rect = Rect::new(0.0, 0.0, 120.0, 36.0);
+    let sq = Rect::new(0.0, 0.0, 36.0, 36.0);
+    let all_states = states();
+    let mut atlas = IconAtlas::new();
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+
+    // 1. ButtonDesc：支持 .with_icon_motion(...)，标准按钮槽位上限 M3，24 态 Stable Shape 恒定。
+    let mut counts = Vec::new();
+    for icon in [
+        WidgetIcon::duotone_source(DuotonePreset::Delete),
+        WidgetIcon::custom_rig(custom_rig.clone()),
+    ] {
+        let mut per_icon_counts = Vec::new();
+        for &st in &all_states {
+            let desc = ButtonDesc::new(rect, "Action")
+                .with_widget_icon(icon.clone())
+                .with_icon_motion(custom_override);
+            let mut out = emit_button(101, &desc, st, &mut []);
+            assert_eq!(out.icons.len(), 1);
+            let binding = out.icons[0]
+                .motion_slot
+                .expect("ButtonDesc icon must carry motion binding");
+            assert_eq!(
+                binding.slot.max_tier(),
+                if st.disabled {
+                    IconMotionTier::M0
+                } else {
+                    IconMotionTier::M3
+                }
+            );
+            assert_eq!(
+                binding.override_mode,
+                if st.disabled {
+                    IconMotionOverride::Disabled
+                } else {
+                    custom_override
+                }
+            );
+            IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+                &mut out,
+                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+            );
+            per_icon_counts.push(out.primitives.len());
+        }
+        assert!(per_icon_counts.windows(2).all(|w| w[0] == w[1]));
+        counts.push(per_icon_counts[0]);
+    }
+    assert!(counts[0] > 0 && counts[1] > 0);
+
+    // 2. IconButtonDesc：支持 .with_icon_motion(...)，标准 36px 按钮槽位 M3，24 态恒定。
+    let mut ib_counts = Vec::new();
+    for &st in &all_states {
+        let desc = IconButtonDesc::new(WidgetIcon::custom_rig(custom_rig.clone()), "Custom")
+            .with_rect(sq)
+            .with_icon_motion(custom_override);
+        let mut out = emit_icon_button(102, &desc, st);
+        assert_eq!(out.icons.len(), 1);
+        let binding = out.icons[0]
+            .motion_slot
+            .expect("IconButtonDesc must carry motion binding");
+        assert_eq!(
+            binding.slot.max_tier(),
+            if st.disabled {
+                IconMotionTier::M0
+            } else {
+                IconMotionTier::M3
+            }
+        );
+        assert_eq!(
+            binding.override_mode,
+            if st.disabled {
+                IconMotionOverride::Disabled
+            } else {
+                custom_override
+            }
+        );
+        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+            &mut out,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
+        ib_counts.push(out.primitives.len());
+    }
+    assert!(ib_counts.windows(2).all(|w| w[0] == w[1]));
+
+    // 3. ToggleButtonDesc：支持 .with_icon_motion(...)，槽位 M3。
+    let mut tb_counts = Vec::new();
+    let toggle_state = ToggleButtonState::new(false);
+    for &st in &all_states {
+        let desc = ToggleButtonDesc::new(rect, "Pin", false)
+            .with_icon(WidgetIcon::duotone_source(DuotonePreset::Pin))
+            .with_icon_motion(custom_override);
+        let mut out = emit_toggle_button(103, &desc, &toggle_state, st);
+        assert_eq!(out.icons.len(), 1);
+        let binding = out.icons[0]
+            .motion_slot
+            .expect("ToggleButtonDesc must carry motion binding");
+        assert_eq!(
+            binding.slot.max_tier(),
+            if st.disabled {
+                IconMotionTier::M0
+            } else {
+                IconMotionTier::M3
+            }
+        );
+        assert_eq!(
+            binding.override_mode,
+            if st.disabled {
+                IconMotionOverride::Disabled
+            } else {
+                custom_override
+            }
+        );
+        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+            &mut out,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
+        tb_counts.push(out.primitives.len());
+    }
+    assert!(tb_counts.windows(2).all(|w| w[0] == w[1]));
+
+    // 4. SplitButtonDesc：支持 .with_icon_motion(...)，主图标槽位 M3。
+    let mut sb_counts = Vec::new();
+    let split_state = SplitButtonState::new();
+    for &st in &all_states {
+        let desc = SplitButtonDesc::new(rect, "Save")
+            .with_icon(WidgetIcon::duotone_source(DuotonePreset::Sort))
+            .with_icon_motion(custom_override);
+        let mut out = emit_split_button(104, &desc, &split_state, st);
+        let main_binding = out.icons[0]
+            .motion_slot
+            .expect("SplitButtonDesc main icon must carry motion binding");
+        assert_eq!(
+            main_binding.slot.max_tier(),
+            if st.disabled {
+                IconMotionTier::M0
+            } else {
+                IconMotionTier::M3
+            }
+        );
+        assert_eq!(
+            main_binding.override_mode,
+            if st.disabled {
+                IconMotionOverride::Disabled
+            } else {
+                custom_override
+            }
+        );
+        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+            &mut out,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
+        sb_counts.push(out.primitives.len());
+    }
+    assert!(sb_counts.windows(2).all(|w| w[0] == w[1]));
+
+    // 5. AppBarButtonDesc：支持 .with_icon_motion(...)，槽位 M3。
+    let mut ab_counts = Vec::new();
+    for &st in &all_states {
+        let desc = AppBarButtonDesc::new(Rect::new(0.0, 0.0, 68.0, 48.0), "Sync")
+            .with_icon(FluentIcon::Refresh)
+            .with_icon_motion(custom_override);
+        let mut out = emit_app_bar_button(105, &desc, st, &mut []);
+        assert_eq!(out.icons.len(), 1);
+        let binding = out.icons[0]
+            .motion_slot
+            .expect("AppBarButtonDesc must carry motion binding");
+        assert_eq!(
+            binding.slot.max_tier(),
+            if st.disabled {
+                IconMotionTier::M0
+            } else {
+                IconMotionTier::M3
+            }
+        );
+        assert_eq!(
+            binding.override_mode,
+            if st.disabled {
+                IconMotionOverride::Disabled
+            } else {
+                custom_override
+            }
+        );
+        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+            &mut out,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
+        ab_counts.push(out.primitives.len());
+    }
+    assert!(ab_counts.windows(2).all(|w| w[0] == w[1]));
+
+    // 6. ToolbarItem：支持 .with_icon_motion(...)，槽位 M3。
+    let tb_desc = ToolbarDesc::new(
+        Rect::new(0.0, 0.0, 320.0, 40.0),
+        vec![
+            ToolbarItem::button(1, "Refresh")
+                .with_icon(FluentIcon::Refresh)
+                .with_icon_motion(custom_override),
+        ],
+    );
+    let tb_layout = tb_desc.layout();
+    let tb_rect = tb_layout.rects[0].expect("toolbar item rect");
+    let tb_state = ToolbarState::new();
+    let tb_tokens = ToolbarTokens::standard();
+    let mut ti_counts = Vec::new();
+    for &st in &all_states {
+        let mut out = emit_toolbar_item(&tb_desc, &tb_state, 0, tb_rect, st, &[], tb_tokens);
+        assert_eq!(out.icons.len(), 1);
+        let binding = out.icons[0]
+            .motion_slot
+            .expect("ToolbarItem must carry motion binding");
+        assert_eq!(
+            binding.slot.max_tier(),
+            if st.disabled {
+                IconMotionTier::M0
+            } else {
+                IconMotionTier::M3
+            }
+        );
+        assert_eq!(
+            binding.override_mode,
+            if st.disabled {
+                IconMotionOverride::Disabled
+            } else {
+                custom_override
+            }
+        );
+        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+            &mut out,
+            &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+        );
+        ti_counts.push(out.primitives.len());
+    }
+    assert!(ti_counts.windows(2).all(|w| w[0] == w[1]));
+
+    // 7. NavigationViewItem：支持 .with_icon_motion(...) 并向导航项图标透传。
+    let nav_desc = NavigationViewDesc::new(
+        Rect::new(0.0, 0.0, 260.0, 320.0),
+        vec![NavigationViewMenuItem::Item(
+            NavigationViewItem::new(1, "Home")
+                .with_icon(FluentIcon::Home)
+                .with_icon_motion(custom_override),
+        )],
+    )
+    .pane_display_mode(NavigationViewPaneDisplayMode::Left);
+    let mut tctx = TextCtx {
+        engine: &mut engine,
+        cache: &mut cache,
+        atlas_clock: 1,
+        raster_scale: 1.0,
+        caret_blink_visible: true,
+    };
+    let nav_state = NavigationViewState::default();
+    let nav_out = emit_navigation_view(
+        107,
+        &nav_desc,
+        ControlState::default(),
+        &nav_state,
+        &mut tctx,
+    );
+    let nav_home = nav_out
+        .output
+        .icons
+        .iter()
+        .find(|ic| {
+            ic.motion_slot
+                .is_some_and(|b| b.override_mode == custom_override)
+        })
+        .expect("NavigationViewItem must propagate icon_motion override");
+    assert_eq!(
+        nav_home.motion_slot.unwrap().slot.max_tier(),
+        IconMotionTier::M3
+    );
+}

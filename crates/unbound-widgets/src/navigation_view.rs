@@ -399,6 +399,8 @@ pub struct NavigationViewItem {
     pub shortcut_command: Option<CommandId>,
     /// 可选排序持久化稳定键（未显式设置时确定性回退为 `"item:{id}"`）。
     pub persist_id: Option<String>,
+    /// 图标交互微动效覆写模式（默认 [`IconMotionOverride::Default`]）。
+    pub icon_motion: IconMotionOverride,
 }
 
 impl NavigationViewItem {
@@ -417,6 +419,7 @@ impl NavigationViewItem {
             tooltip_shortcut: None,
             shortcut_command: None,
             persist_id: None,
+            icon_motion: IconMotionOverride::Default,
         }
     }
 
@@ -437,6 +440,13 @@ impl NavigationViewItem {
     #[must_use]
     pub fn with_icon(mut self, icon: impl Into<NavigationViewIcon>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    /// 覆写导航项前置图标的交互微动效模式（默认 [`IconMotionOverride::Default`]）。
+    #[must_use]
+    pub const fn with_icon_motion(mut self, icon_motion: IconMotionOverride) -> Self {
+        self.icon_motion = icon_motion;
         self
     }
 
@@ -5781,6 +5791,7 @@ fn emit_navigation_row(
                 item.id,
                 &item.content,
                 item.icon.as_ref(),
+                item.icon_motion,
                 item.info_badge.as_deref(),
                 *depth,
                 item.has_children() || row.is_user_group,
@@ -5806,6 +5817,7 @@ fn emit_navigation_row(
                 item.id,
                 &item.content,
                 item.icon.as_ref(),
+                item.icon_motion,
                 item.info_badge.as_deref(),
                 0,
                 false,
@@ -5833,6 +5845,7 @@ fn emit_navigation_row(
                 NAVIGATION_VIEW_SETTINGS_ID,
                 "Settings",
                 Some(&settings_icon),
+                IconMotionOverride::Default,
                 None,
                 0,
                 false,
@@ -5884,6 +5897,7 @@ fn emit_interactive_nav_item(
     item_id: u64,
     label: &str,
     icon: Option<&NavigationViewIcon>,
+    icon_motion: IconMotionOverride,
     badge: Option<&str>,
     depth: usize,
     has_children: bool,
@@ -5963,7 +5977,7 @@ fn emit_interactive_nav_item(
                         EnterDelayToken::Micro,
                         disabled,
                         selected,
-                        IconMotionOverride::Default,
+                        icon_motion,
                     )),
                 );
             }
@@ -5988,7 +6002,7 @@ fn emit_interactive_nav_item(
                             EnterDelayToken::Micro,
                             disabled,
                             selected,
-                            IconMotionOverride::Default,
+                            icon_motion,
                         )),
                     );
                 } else {
@@ -6012,7 +6026,7 @@ fn emit_interactive_nav_item(
                     EnterDelayToken::Micro,
                     disabled,
                     selected,
-                    IconMotionOverride::Default,
+                    icon_motion,
                 );
                 push_widget_icon_command_with_motion(
                     widget_icon,

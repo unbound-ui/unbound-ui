@@ -7,6 +7,8 @@
 //! 3. **统一图标管线**：图标意图统一以 [`IconDrawCommand`] 写入 `WidgetOutput::icons`，由宿主经
 //!    共享 `IconAtlas` 与 [`crate::IconEmitContext`] 按 1:1 物理像素光栅化（ADR-0078）。
 
+use std::sync::Arc;
+
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_anim::{
@@ -16,8 +18,8 @@ use unbound_anim::{
 };
 use unbound_gpu::data::{GpuPayload, PrimType, SubElement};
 use unbound_icons::{
-    AnimatedIconPreset, DuotonePreset, FluentColorIcon, FluentIcon, IconImageData, IconMotionRig,
-    IconRenderOptions, IconSource,
+    AnimatedIconPreset, CustomIconRig, DuotonePreset, FluentColorIcon, FluentIcon, IconImageData,
+    IconMotionRig, IconRenderOptions, IconSource,
 };
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
@@ -60,8 +62,14 @@ impl WidgetIcon {
 
     /// 以内置双色语义预设构造 [`IconSource`] 形式的统一图标。
     #[must_use]
-    pub fn duotone_source(preset: DuotonePreset) -> Self {
+    pub const fn duotone_source(preset: DuotonePreset) -> Self {
         Self::Source(IconSource::duotone(preset))
+    }
+
+    /// 以受限声明式自定义多图层刚体 [`CustomIconRig`] 构造统一图标。
+    #[must_use]
+    pub fn custom_rig(rig: impl Into<Arc<CustomIconRig>>) -> Self {
+        Self::Source(IconSource::rig(rig))
     }
 
     /// 以外部 Bindless 纹理句柄或槽位号构造统一图标。
@@ -120,6 +128,18 @@ impl From<FluentColorIcon> for WidgetIcon {
 impl From<DuotonePreset> for WidgetIcon {
     fn from(preset: DuotonePreset) -> Self {
         Self::duotone_source(preset)
+    }
+}
+
+impl From<CustomIconRig> for WidgetIcon {
+    fn from(rig: CustomIconRig) -> Self {
+        Self::custom_rig(rig)
+    }
+}
+
+impl From<Arc<CustomIconRig>> for WidgetIcon {
+    fn from(rig: Arc<CustomIconRig>) -> Self {
+        Self::custom_rig(rig)
     }
 }
 
@@ -195,21 +215,55 @@ pub fn push_widget_icon_command(
     );
 }
 
-/// 判断图标源是否命中精选 M3 悬停动作 Rig（Tier B 刚体拆层或 Tier C 眨眼/轻弹，不含 M4 持续循环）。
+/// 判断图标源是否命中悬停单次旋转类解析 Rig（`Refresh`/`RotateCw`/`Sync`，按 `PlayOnce` 播一圈，严禁 M4 悬停循环）。
+#[must_use]
+pub const fn is_hover_one_shot_spin_rig(source: &IconSource) -> bool {
+    match source {
+        IconSource::Fluent { icon: fluent, .. } => matches!(
+            fluent.motion_rig(),
+            Some(IconMotionRig::Analytic(
+                AnimatedIconPreset::RefreshSpin | AnimatedIconPreset::SyncSpin
+            ))
+        ),
+        IconSource::Duotone(preset) => matches!(
+            preset.motion_rig(),
+            Some(IconMotionRig::Analytic(
+                AnimatedIconPreset::RefreshSpin | AnimatedIconPreset::SyncSpin
+            ))
+        ),
+        _ => false,
+    }
+}
+
+/// 判断图标源是否命中精选 M3 悬停动作 Rig（Tier B 刚体拆层、自定义 Rig、双色预设 Rig 或悬停单次旋转/眨眼/轻弹，不含 M4 持续循环）。
 #[must_use]
 pub const fn is_m3_hover_motion_rig(source: &IconSource) -> bool {
-    let IconSource::Fluent { icon: fluent, .. } = source else {
-        return false;
-    };
-    matches!(
-        fluent.motion_rig(),
-        Some(IconMotionRig::Layered(_))
-            | Some(IconMotionRig::Analytic(
-                AnimatedIconPreset::EyeBlink { .. }
-                    | AnimatedIconPreset::StarPop
-                    | AnimatedIconPreset::HeartBeat,
-            ))
-    )
+    match source {
+        IconSource::Rig(_) => true,
+        IconSource::Fluent { icon: fluent, .. } => matches!(
+            fluent.motion_rig(),
+            Some(IconMotionRig::Layered(_))
+                | Some(IconMotionRig::Analytic(
+                    AnimatedIconPreset::EyeBlink { .. }
+                        | AnimatedIconPreset::StarPop
+                        | AnimatedIconPreset::HeartBeat
+                        | AnimatedIconPreset::RefreshSpin
+                        | AnimatedIconPreset::SyncSpin,
+                ))
+        ),
+        IconSource::Duotone(preset) => matches!(
+            preset.motion_rig(),
+            Some(IconMotionRig::Layered(_))
+                | Some(IconMotionRig::Analytic(
+                    AnimatedIconPreset::EyeBlink { .. }
+                        | AnimatedIconPreset::StarPop
+                        | AnimatedIconPreset::HeartBeat
+                        | AnimatedIconPreset::RefreshSpin
+                        | AnimatedIconPreset::SyncSpin,
+                ))
+        ),
+        _ => false,
+    }
 }
 
 /// 构造受 `disabled` 抑制的静默 M0 绑定（保持槽位存在以满足 Stable Shape）。
@@ -260,7 +314,7 @@ pub const fn icon_motion_m1_dense(
     }
 }
 
-/// 为独立功能按钮/顶层导航/内嵌按钮构造 M2 绑定，命中精选动作 Rig 时自动升级 M3。
+/// 为标准交互按钮/顶层导航/内嵌按钮构造 M3 封顶绑定（未命中 Rig 且走默认 `Lift` 时按 M2 幅度求值）。
 #[must_use]
 pub const fn icon_motion_action(
     slot_id: u16,
@@ -279,28 +333,65 @@ pub const fn icon_motion_action(
     } else {
         OneShotTrigger::HoverEnter
     };
+    let is_custom_rig = matches!(source, IconSource::Rig(_));
+    let is_hover_spin = is_hover_one_shot_spin_rig(source);
     let is_m3 = is_m3_hover_motion_rig(source);
-    let tier = if is_m3 {
-        IconMotionTier::M3
+    let (playback, duration, easing) = if is_custom_rig || is_hover_spin {
+        (
+            OneShotPlayback::PlayOnce,
+            DurationToken::Medium,
+            EasingToken::FastOutSlowIn,
+        )
+    } else if is_m3 {
+        (
+            OneShotPlayback::PingPong,
+            DurationToken::Short,
+            EasingToken::FastOutSlowIn,
+        )
+    } else if matches!(override_mode, IconMotionOverride::Default) {
+        let default_profile = match source {
+            IconSource::Fluent { icon, .. } => Some(icon.default_motion_profile()),
+            IconSource::Duotone(preset) => Some(preset.default_motion_profile()),
+            _ => None,
+        };
+        match default_profile {
+            Some(profile) => match profile.default_spec() {
+                IconMotionSpec::OneShot {
+                    playback,
+                    duration,
+                    easing,
+                    ..
+                } => (playback, duration, easing),
+                _ => (
+                    OneShotPlayback::PingPong,
+                    DurationToken::Quick,
+                    EasingToken::FastOutSlowIn,
+                ),
+            },
+            None => (
+                OneShotPlayback::PingPong,
+                DurationToken::Quick,
+                EasingToken::FastOutSlowIn,
+            ),
+        }
     } else {
-        IconMotionTier::M2
-    };
-    let duration = if is_m3 {
-        DurationToken::Short
-    } else {
-        DurationToken::Quick
+        (
+            OneShotPlayback::PingPong,
+            DurationToken::Quick,
+            EasingToken::FastOutSlowIn,
+        )
     };
     let spec = IconMotionSpec::OneShot {
         category: MotionCategory::Decorative,
         trigger,
-        playback: OneShotPlayback::PingPong,
+        playback,
         duration,
-        easing: EasingToken::FastOutSlowIn,
+        easing,
         enter_delay,
         cooldown: CooldownToken::Standard,
         interrupt: InterruptPolicy::FinishCurrent,
     };
-    let binding = IconMotionBinding::new(slot_id, IconMotionSlot::new(tier), spec)
+    let binding = IconMotionBinding::new(slot_id, IconMotionSlot::new(IconMotionTier::M3), spec)
         .with_override(override_mode);
     match trigger_node {
         Some(node) => binding.with_trigger_node(node),
@@ -556,6 +647,8 @@ pub struct IconButtonDesc {
     pub background: Token,
     /// 绘制深度。
     pub z: u16,
+    /// 图标交互微动效覆写模式（默认 [`IconMotionOverride::Default`]）。
+    pub icon_motion: IconMotionOverride,
 }
 
 impl IconButtonDesc {
@@ -571,6 +664,7 @@ impl IconButtonDesc {
             radius: 4.0,
             background: Token::CARD_BG,
             z: 702,
+            icon_motion: IconMotionOverride::Default,
         }
     }
 
@@ -599,6 +693,13 @@ impl IconButtonDesc {
     #[must_use]
     pub const fn radius(mut self, radius: f32) -> Self {
         self.radius = radius;
+        self
+    }
+
+    /// 覆写图标交互微动效模式（默认 [`IconMotionOverride::Default`]）。
+    #[must_use]
+    pub const fn with_icon_motion(mut self, icon_motion: IconMotionOverride) -> Self {
+        self.icon_motion = icon_motion;
         self
     }
 }
@@ -642,7 +743,7 @@ pub fn emit_icon_button(node: u64, desc: &IconButtonDesc, control: ControlState)
         EnterDelayToken::Micro,
         control.disabled,
         active_selected,
-        IconMotionOverride::Default,
+        desc.icon_motion,
     );
     push_widget_icon_command_with_motion(
         &desc.icon,
@@ -1853,33 +1954,86 @@ mod tests {
         };
 
         let rect = Rect::new(0.0, 0.0, 32.0, 32.0);
-        // 1. 普通功能按钮默认 M2，精选动作图标自动命中 motion_rig() 升级 M3
-        let normal_desc = IconButtonDesc::new(FluentIcon::Home, "Home").with_rect(rect);
+        // 1. 标准交互按钮统一 M3 封顶，默认按 `default_motion_profile()` 派生生命周期
+        let normal_desc = IconButtonDesc::new(FluentIcon::MoreHorizontal, "More").with_rect(rect);
         let normal_out = emit_icon_button(1, &normal_desc, ControlState::default());
         let normal_binding = normal_out.icons[0]
             .motion_slot
-            .expect("normal IconButton must carry M2 binding");
-        assert_eq!(normal_binding.max_tier(), IconMotionTier::M2);
+            .expect("normal IconButton must carry M3 binding");
+        assert_eq!(normal_binding.max_tier(), IconMotionTier::M3);
         assert!(matches!(
             normal_binding.spec,
             IconMotionSpec::OneShot {
                 trigger: OneShotTrigger::HoverEnter,
+                playback: OneShotPlayback::PingPong,
                 ..
             }
         ));
+
+        // Home 默认走 Bounce（首尾归零单程包络 -> PlayOnce），RotateCcw 默认走 Spin CCW（PlayOnce）
+        for icon in [FluentIcon::Home, FluentIcon::RotateCcw] {
+            let desc = IconButtonDesc::new(icon, "Action").with_rect(rect);
+            let out = emit_icon_button(11, &desc, ControlState::default());
+            let binding = out.icons[0].motion_slot.expect("default profile binding");
+            assert_eq!(binding.max_tier(), IconMotionTier::M3);
+            assert!(matches!(
+                binding.spec,
+                IconMotionSpec::OneShot {
+                    trigger: OneShotTrigger::HoverEnter,
+                    playback: OneShotPlayback::PlayOnce,
+                    ..
+                }
+            ));
+        }
 
         let settings_desc = IconButtonDesc::new(FluentIcon::Settings, "Settings").with_rect(rect);
         let settings_out = emit_icon_button(2, &settings_desc, ControlState::default());
         let settings_binding = settings_out.icons[0]
             .motion_slot
-            .expect("Settings IconButton must auto-upgrade to M3 rig");
+            .expect("Settings IconButton must carry M3 rig binding");
         assert_eq!(settings_binding.max_tier(), IconMotionTier::M3);
 
-        // Refresh 属于 M4 加载类 rig，普通悬停按钮不得自动升级为 M4 或悬停循环
-        let refresh_desc = IconButtonDesc::new(FluentIcon::Refresh, "Refresh").with_rect(rect);
-        let refresh_out = emit_icon_button(3, &refresh_desc, ControlState::default());
-        let refresh_binding = refresh_out.icons[0].motion_slot.expect("Refresh binding");
-        assert_eq!(refresh_binding.max_tier(), IconMotionTier::M2);
+        // Refresh / RotateCw / Sync 放行悬停单次旋转（M3 OneShot::PlayOnce），仍严禁升级为 M4 悬停循环
+        for spin_icon in [FluentIcon::Refresh, FluentIcon::RotateCw, FluentIcon::Sync] {
+            let spin_src = IconSource::fluent(spin_icon);
+            assert!(is_m3_hover_motion_rig(&spin_src));
+            assert!(is_hover_one_shot_spin_rig(&spin_src));
+            let refresh_desc = IconButtonDesc::new(spin_icon, "Refresh").with_rect(rect);
+            let refresh_out = emit_icon_button(3, &refresh_desc, ControlState::default());
+            let refresh_binding = refresh_out.icons[0].motion_slot.expect("Refresh binding");
+            assert_eq!(refresh_binding.max_tier(), IconMotionTier::M3);
+            assert!(matches!(
+                refresh_binding.spec,
+                IconMotionSpec::OneShot {
+                    trigger: OneShotTrigger::HoverEnter,
+                    playback: OneShotPlayback::PlayOnce,
+                    ..
+                }
+            ));
+        }
+
+        // DuotonePreset 与 CustomIconRig 均放行 M3 悬停 Rig 判定
+        assert!(is_m3_hover_motion_rig(&IconSource::duotone(
+            DuotonePreset::Sort
+        )));
+        let custom_rig =
+            CustomIconRig::builder().with_layer(unbound_icons::CustomIconRigLayer::from_path(
+                unbound_icons::PathIconSource::new("M4 10H16", unbound_icons::RIG_VIEW_BOX_20)
+                    .with_stroke(1.5),
+            ));
+        assert!(is_m3_hover_motion_rig(&IconSource::rig(custom_rig.clone())));
+        let rig_desc =
+            IconButtonDesc::new(WidgetIcon::custom_rig(custom_rig), "Custom").with_rect(rect);
+        let rig_out = emit_icon_button(30, &rig_desc, ControlState::default());
+        let rig_binding = rig_out.icons[0].motion_slot.expect("CustomRig binding");
+        assert_eq!(rig_binding.max_tier(), IconMotionTier::M3);
+        assert!(matches!(
+            rig_binding.spec,
+            IconMotionSpec::OneShot {
+                playback: OneShotPlayback::PlayOnce,
+                ..
+            }
+        ));
 
         // 2. selected == true 抑制重复悬停入场，保留 Press 触感
         let selected_state = ControlState {
@@ -1964,7 +2118,7 @@ mod tests {
             IconMotionTier::M0
         );
 
-        // R5: SettingsCard 左侧图标硬锁 M0，右侧跳转箭头 M2
+        // R5: SettingsCard 左侧图标硬锁 M0，右侧跳转箭头走标准交互槽位 M3 封顶
         let card_desc = crate::settings_card::SettingsCardDesc::new(
             Rect::new(0.0, 0.0, 320.0, 64.0),
             "Appearance",
@@ -1983,7 +2137,7 @@ mod tests {
         assert!(card_out.icons[0].motion_slot.is_none());
         assert_eq!(
             card_out.icons[1].motion_slot.unwrap().max_tier(),
-            IconMotionTier::M2
+            IconMotionTier::M3
         );
 
         // R6: PathPickerDropZone disabled 强制归零 M0

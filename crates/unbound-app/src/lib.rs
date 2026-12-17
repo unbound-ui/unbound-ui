@@ -257,7 +257,10 @@ pub use state_store::{
     MountPhase, MountPolicy, MountPolicyController, MountSyncOutcome, ScopedFreeze,
     WINDOW_OCCLUSION_FREEZE_SCOPE_ID,
 };
-pub use unbound_anim::{IconMotionOverride, IconMotionTier, MotionPolicy, SemanticIconMotion};
+pub use unbound_anim::{
+    FlipAxis, IconMotionOverride, IconMotionProfile, IconMotionTier, MotionPolicy, NudgeDirection,
+    RotationDirection, RotationExemption, SemanticIconMotion,
+};
 pub use unbound_platform::{WindowRegion, WindowRegionPoint, WindowRegionRect, WindowRegionShape};
 pub use unbound_theme::{LoadingFeedbackPolicy, LoadingFeedbackSettings};
 pub use unbound_widgets::{

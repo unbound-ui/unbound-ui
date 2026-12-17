@@ -17,13 +17,14 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_anim::{
     IconHoverBudgetManager, IconMotionEvent, IconMotionOverride, IconMotionSample,
     IconMotionSlotKey, IconMotionSpec, IconMotionTier, MotionCategory, MotionPolicy,
-    OneShotTrigger,
+    OneShotPlayback, OneShotTrigger, RotationExemption,
 };
 use unbound_gpu::data::{GpuTransform, TRANSFORM_ANIMATED_BIT, TRANSFORM_INDEX_MASK};
 use unbound_icons::{
-    AnimatedIconPreset, AnimatedIconSource, IconLayerTransform, IconMotionRig, IconSource,
-    LayeredIconSource,
+    AnimatedIconPreset, AnimatedIconSource, CustomIconRig, IconLayerColor, IconLayerTransform,
+    IconMotionRig, IconSource, LayeredIconSource, RigWaveform,
 };
+use unbound_theme::Token;
 
 /// 次级状态形变通道（双通道复合图标，如密码框眼睛斜杠）使用的稳定槽位高位掩码。
 const SECONDARY_SLOT_BIT: u16 = 0x8000;
@@ -384,6 +385,9 @@ impl IconMotionController {
             let eff_spec = match binding.override_mode {
                 IconMotionOverride::Disabled => None,
                 IconMotionOverride::Default => binding.slot.clamp_spec(binding.spec),
+                IconMotionOverride::Profile(profile) => {
+                    binding.slot.clamp_spec(profile.default_spec())
+                }
                 IconMotionOverride::Preset(preset) => {
                     binding.slot.clamp_spec(preset.default_spec())
                 }
@@ -430,9 +434,9 @@ impl IconMotionController {
                 .secondary_spec
                 .and_then(|sec| match binding.override_mode {
                     IconMotionOverride::Disabled => None,
-                    IconMotionOverride::Default | IconMotionOverride::Preset(_) => {
-                        binding.slot.clamp_spec(sec)
-                    }
+                    IconMotionOverride::Default
+                    | IconMotionOverride::Profile(_)
+                    | IconMotionOverride::Preset(_) => binding.slot.clamp_spec(sec),
                 });
             let sec_key =
                 IconMotionSlotKey::new(owner_node_key, binding.slot_id ^ SECONDARY_SLOT_BIT);
@@ -651,76 +655,119 @@ impl IconMotionController {
                 continue;
             }
 
-            // Tier C（原生 `IconSource::Animated`）：就地写 progress 与 reduced_motion，不新增 GpuTransform。
-            if let IconSource::Animated(ref mut anim) = cmd.source {
-                anim.progress = outcome.progress;
-                if let Some((sec_spec, sec_out)) = sec_outcome {
-                    if let AnimatedIconPreset::EyeBlink {
-                        ref mut slash_progress,
-                    } = anim.preset
-                    {
-                        *slash_progress = sec_out.progress;
-                    }
-                    anim.reduced_motion =
-                        disabled || effective_policy.should_snap_for(sec_spec.category(), false);
-                } else {
-                    anim.reduced_motion = reduced_motion;
-                }
-                cmd.transform_idx = 0;
-                continue;
-            }
-
-            // M3+ 槽位查询 `FluentIcon::motion_rig()` 分发 Tier B 或 Tier C；M1/M2 自动平滑降级 Tier A。
+            let active_profile = match binding.override_mode {
+                IconMotionOverride::Profile(profile) => Some(profile),
+                IconMotionOverride::Default
+                | IconMotionOverride::Disabled
+                | IconMotionOverride::Preset(_) => None,
+            };
             let max_tier = binding.slot.max_tier();
-            if (max_tier as u8) >= (IconMotionTier::M3 as u8)
-                && let IconSource::Fluent { icon, .. } = cmd.source
-                && let Some(rig) = icon.motion_rig()
-            {
-                match rig {
-                    IconMotionRig::Analytic(preset) => {
-                        cmd.source = IconSource::Animated(
-                            AnimatedIconSource::new(preset, outcome.progress)
-                                .with_reduced_motion(reduced_motion),
-                        );
-                        cmd.transform_idx = 0;
-                        continue;
-                    }
-                    IconMotionRig::Layered(rig_spec) => {
-                        let is_state_morph = matches!(eff_spec, IconMotionSpec::StateMorph { .. });
-                        let layered = evaluate_clamped_layered_rig(
-                            rig_spec,
-                            outcome.progress,
-                            cmd.rect.width().min(cmd.rect.height()),
-                            max_tier,
-                            is_state_morph,
-                        );
-                        cmd.source = IconSource::Layered(layered);
-                        // 若父容器有变换，为子层合成提供父变换索引；否则保持 0，由 IconEmitContext 按需仅给动层压入变换。
-                        if let Some(parent) = parent_transform {
-                            if transforms.is_empty() {
-                                transforms.push(GpuTransform::IDENTITY);
-                            }
-                            let idx = u32::try_from(transforms.len())
-                                .unwrap_or(TRANSFORM_INDEX_MASK)
-                                & TRANSFORM_INDEX_MASK;
-                            transforms.push(GpuTransform::from_affine(parent));
-                            cmd.transform_idx = if any_animating {
-                                idx | TRANSFORM_ANIMATED_BIT
-                            } else {
-                                idx
-                            };
-                        } else {
-                            cmd.transform_idx = 0;
+
+            if active_profile.is_none() {
+                // Tier C（原生 `IconSource::Animated`）：就地写 progress 与 reduced_motion，不新增 GpuTransform。
+                if let IconSource::Animated(ref mut anim) = cmd.source {
+                    anim.progress = outcome.progress;
+                    if let Some((sec_spec, sec_out)) = sec_outcome {
+                        if let AnimatedIconPreset::EyeBlink {
+                            ref mut slash_progress,
+                        } = anim.preset
+                        {
+                            *slash_progress = sec_out.progress;
                         }
-                        continue;
+                        anim.reduced_motion = disabled
+                            || effective_policy.should_snap_for(sec_spec.category(), false);
+                    } else {
+                        anim.reduced_motion = reduced_motion;
+                    }
+                    cmd.transform_idx = 0;
+                    continue;
+                }
+
+                // 自定义多图层刚体 Rig（`IconSource::Rig`）：逐层求值刚体变换与 `opacity_mul` 并施加 `max_tier`/`RotationExemption` 硬钳制。
+                if let IconSource::Rig(ref rig) = cmd.source {
+                    let exemption = RotationExemption::for_spec_and_profile(eff_spec, None);
+                    let layered = evaluate_clamped_custom_rig(
+                        rig,
+                        outcome.progress,
+                        cmd.rect.width().min(cmd.rect.height()),
+                        max_tier,
+                        eff_spec,
+                        exemption,
+                    );
+                    cmd.source = IconSource::Layered(layered);
+                    cmd.transform_idx = push_parent_transform_if_needed(
+                        transforms,
+                        parent_transform,
+                        any_animating,
+                    );
+                    continue;
+                }
+
+                // M3+ 槽位查询 `FluentIcon::motion_rig()` / `DuotonePreset::motion_rig()` 分发 Tier B 或 Tier C；M1/M2 自动平滑降级 Tier A。
+                if (max_tier as u8) >= (IconMotionTier::M3 as u8) {
+                    let rig_dispatch = match cmd.source {
+                        IconSource::Fluent { icon, .. } => icon.motion_rig().map(|r| (r, false)),
+                        IconSource::Duotone(preset) => preset.motion_rig().map(|r| (r, true)),
+                        _ => None,
+                    };
+                    if let Some((rig, is_duotone)) = rig_dispatch {
+                        match rig {
+                            IconMotionRig::Analytic(preset) => {
+                                cmd.source = IconSource::Animated(
+                                    AnimatedIconSource::new(preset, outcome.progress)
+                                        .with_reduced_motion(reduced_motion),
+                                );
+                                cmd.transform_idx = 0;
+                                continue;
+                            }
+                            IconMotionRig::Layered(rig_spec) => {
+                                let exemption =
+                                    RotationExemption::for_spec_and_profile(eff_spec, None);
+                                let mut layered = evaluate_clamped_layered_rig(
+                                    rig_spec,
+                                    outcome.progress,
+                                    cmd.rect.width().min(cmd.rect.height()),
+                                    max_tier,
+                                    eff_spec,
+                                    exemption,
+                                );
+                                if is_duotone {
+                                    apply_duotone_rig_colors(&mut layered, rig_spec);
+                                }
+                                cmd.source = IconSource::Layered(layered);
+                                cmd.transform_idx = push_parent_transform_if_needed(
+                                    transforms,
+                                    parent_transform,
+                                    any_animating,
+                                );
+                                continue;
+                            }
+                        }
                     }
                 }
             }
 
-            // Tier A：经槽位 `max_tier` 硬钳制后压入 1 条组合 `GpuTransform` 写回 `cmd.transform_idx`。
-            let is_state_morph = matches!(eff_spec, IconMotionSpec::StateMorph { .. });
-            let sample = evaluate_tier_a_sample(eff_spec, max_tier, outcome.progress);
-            let clamped = max_tier.clamp_sample(sample, is_state_morph);
+            // Tier A：优先按显式 `IconMotionProfile` 求值；`Default` + `OneShot` 未命中专属 Rig（或降级 M1/M2）时
+            // 自动路由至 `FluentIcon` / `DuotonePreset` 各自的 `default_motion_profile()`，经槽位 `max_tier` 与 `RotationExemption` 硬钳制后压入 `GpuTransform`。
+            let resolved_profile = active_profile.or_else(|| {
+                if matches!(binding.override_mode, IconMotionOverride::Default)
+                    && matches!(eff_spec, IconMotionSpec::OneShot { .. })
+                {
+                    match cmd.source {
+                        IconSource::Fluent { icon, .. } => Some(icon.default_motion_profile()),
+                        IconSource::Duotone(preset) => Some(preset.default_motion_profile()),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            });
+            let exemption = RotationExemption::for_spec_and_profile(eff_spec, resolved_profile);
+            let sample = match resolved_profile {
+                Some(profile) => profile.evaluate(outcome.progress, max_tier),
+                None => evaluate_tier_a_sample(eff_spec, max_tier, outcome.progress),
+            };
+            let clamped = max_tier.clamp_sample(sample, exemption);
             if is_sample_identity(clamped) {
                 cmd.transform_idx = 0;
                 continue;
@@ -834,34 +881,152 @@ impl IconMotionController {
     }
 }
 
-/// 将 Tier B 刚体拆层在指定进度下求值，并对每层 `IconLayerTransform` 施加槽位 `max_tier` 硬钳制。
+/// 若父容器有变换，为子层合成提供父变换索引；否则保持 0，由 `IconEmitContext` 按需仅给动层压入变换。
+fn push_parent_transform_if_needed(
+    transforms: &mut Vec<GpuTransform>,
+    parent_transform: Option<Affine2>,
+    any_animating: bool,
+) -> u32 {
+    if let Some(parent) = parent_transform {
+        if transforms.is_empty() {
+            transforms.push(GpuTransform::IDENTITY);
+        }
+        let idx =
+            u32::try_from(transforms.len()).unwrap_or(TRANSFORM_INDEX_MASK) & TRANSFORM_INDEX_MASK;
+        transforms.push(GpuTransform::from_affine(parent));
+        if any_animating {
+            idx | TRANSFORM_ANIMATED_BIT
+        } else {
+            idx
+        }
+    } else {
+        0
+    }
+}
+
+/// 将单个子层的动态刚体变换按槽位 `max_tier` 与 `RotationExemption` 执行硬钳制。
+fn clamp_layer_transform(
+    transform: IconLayerTransform,
+    side: f32,
+    max_tier: IconMotionTier,
+    exemption: RotationExemption,
+) -> IconLayerTransform {
+    if transform.is_identity() {
+        return IconLayerTransform::IDENTITY;
+    }
+    let delta_dp = Vec2::new(transform.translate.x * side, transform.translate.y * side);
+    let clamped_dp = max_tier.clamp_translate_dp(delta_dp);
+    let clamped = IconLayerTransform {
+        translate: Vec2::new(clamped_dp.x / side, clamped_dp.y / side),
+        rotation_rad: max_tier.clamp_rotation_rad(transform.rotation_rad, exemption),
+        scale_xy: max_tier.clamp_scale_xy(transform.scale_xy),
+        pivot: transform.pivot,
+    };
+    if clamped.is_identity() {
+        IconLayerTransform::IDENTITY
+    } else {
+        clamped
+    }
+}
+
+/// 计算 Rig 单个子层的最终旋转豁免：仅在 `OneShot::PlayOnce` 且波形为 `FullSpin` 时放行 `Full360`。
+fn resolve_layer_rotation_exemption(
+    spec: IconMotionSpec,
+    waveform: RigWaveform,
+    base_exemption: RotationExemption,
+) -> RotationExemption {
+    let is_play_once = matches!(
+        spec,
+        IconMotionSpec::OneShot {
+            playback: OneShotPlayback::PlayOnce,
+            ..
+        }
+    );
+    if is_play_once && waveform == RigWaveform::FullSpin {
+        base_exemption.max(RotationExemption::Full360)
+    } else {
+        base_exemption
+    }
+}
+
+/// 将 Tier B 刚体拆层在指定进度下求值，并对每层 `IconLayerTransform` 施加槽位 `max_tier` 与 `RotationExemption` 硬钳制。
 fn evaluate_clamped_layered_rig(
     rig_spec: &'static unbound_icons::LayeredRigSpec,
     progress: f32,
     icon_side_dp: f32,
     max_tier: IconMotionTier,
-    state_morph_exempt: bool,
+    spec: IconMotionSpec,
+    base_exemption: RotationExemption,
 ) -> LayeredIconSource {
     let mut layered = rig_spec.to_layered_source(progress);
     let side = icon_side_dp.max(1.0);
-    for layer in &mut layered.layers {
-        if layer.transform.is_identity() {
-            continue;
-        }
-        let delta_dp = Vec2::new(
-            layer.transform.translate.x * side,
-            layer.transform.translate.y * side,
-        );
-        let clamped_dp = max_tier.clamp_translate_dp(delta_dp);
-        layer.transform = IconLayerTransform {
-            translate: Vec2::new(clamped_dp.x / side, clamped_dp.y / side),
-            rotation_rad: max_tier
-                .clamp_rotation_rad(layer.transform.rotation_rad, state_morph_exempt),
-            scale_xy: max_tier.clamp_scale_xy(layer.transform.scale_xy),
-            pivot: layer.transform.pivot,
-        };
+    for (layer, spec_layer) in layered.layers.iter_mut().zip(rig_spec.layers.iter()) {
+        let layer_exemption =
+            resolve_layer_rotation_exemption(spec, spec_layer.motion.waveform, base_exemption);
+        layer.transform = clamp_layer_transform(layer.transform, side, max_tier, layer_exemption);
     }
     layered
+}
+
+/// 将自定义 [`CustomIconRig`] 在指定进度下求值（保持静态 `offset`/`scale` 零变更），
+/// 并逐子层执行槽位 `max_tier` 与 `RotationExemption` 硬钳制。
+fn evaluate_clamped_custom_rig(
+    rig: &CustomIconRig,
+    progress: f32,
+    icon_side_dp: f32,
+    max_tier: IconMotionTier,
+    spec: IconMotionSpec,
+    base_exemption: RotationExemption,
+) -> LayeredIconSource {
+    let mut layered = rig.evaluate(progress);
+    let side = icon_side_dp.max(1.0);
+    for (layer, spec_layer) in layered.layers.iter_mut().zip(rig.layers().iter()) {
+        let layer_exemption =
+            resolve_layer_rotation_exemption(spec, spec_layer.motion.waveform, base_exemption);
+        layer.transform = clamp_layer_transform(layer.transform, side, max_tier, layer_exemption);
+    }
+    layered
+}
+
+/// 为 `IconSource::Duotone` 命中的 Tier B 拆层保留对称且与静态双色布局一致的 `ICON_PRIMARY` / `ICON_ACCENT` 语义着色。
+fn apply_duotone_rig_colors(
+    layered: &mut LayeredIconSource,
+    rig_spec: &'static unbound_icons::LayeredRigSpec,
+) {
+    if layered.layers.len() < 2 {
+        return;
+    }
+    let has_static_layer = rig_spec.layers.iter().any(|l| l.motion.is_static());
+    for (idx, (layer, spec_layer)) in layered
+        .layers
+        .iter_mut()
+        .zip(rig_spec.layers.iter())
+        .enumerate()
+    {
+        let is_primary = if has_static_layer {
+            spec_layer.motion.is_static()
+        } else {
+            match rig_spec.id {
+                // 剪刀：双刃为主色，双指环为强调色（对齐 DuotonePreset::Cut 静态布局）
+                "cut" => matches!(spec_layer.name, "blade_left" | "blade_right"),
+                // 全屏：主对角双角为主色，副对角双角为强调色（对齐 DuotonePreset::Fullscreen 静态布局）
+                "fullscreen" => matches!(spec_layer.name, "corner_tl" | "corner_br"),
+                // 过滤漏斗：漏斗双层为主色，滤滴为强调色（对齐 DuotonePreset::Filter 静态布局）
+                "filter" => matches!(spec_layer.name, "funnel_top" | "funnel_mid"),
+                // 放大镜：手柄为主色，镜圈为强调色（对齐 DuotonePreset::Search 静态布局）
+                "search" => spec_layer.name == "handle",
+                // 单向排序：三横杠为主色，方向箭头为强调色
+                "sort_asc" | "sort_desc" => spec_layer.name.starts_with("bar_"),
+                // 其余双层全动 Rig（如 sort/bell/shield/sparkles）：首层主色、次层强调色
+                _ => idx == 0,
+            }
+        };
+        layer.color = if is_primary {
+            IconLayerColor::Token(Token::ICON_PRIMARY)
+        } else {
+            IconLayerColor::Token(Token::ICON_ACCENT)
+        };
+    }
 }
 
 /// 为 Tier A 整体仿射微动效按三族规范与档位求值未钳制几何采样（随后统一过 `max_tier.clamp_sample`）。
@@ -1329,6 +1494,75 @@ mod tests {
         assert_ne!(
             asc_resting, desc_resting,
             "sorted ascending and descending states must remain visually distinct at rest"
+        );
+    }
+
+    #[test]
+    fn apply_duotone_rig_colors_preserves_symmetric_grouping_for_all_dynamic_rigs() {
+        use unbound_icons::{RIG_CUT, RIG_FILTER, RIG_FULLSCREEN, RIG_SEARCH};
+
+        let mut cut = RIG_CUT.to_layered_source(0.5);
+        apply_duotone_rig_colors(&mut cut, &RIG_CUT);
+        assert_eq!(
+            cut.layers[0].color,
+            IconLayerColor::Token(Token::ICON_ACCENT)
+        );
+        assert_eq!(
+            cut.layers[1].color,
+            IconLayerColor::Token(Token::ICON_ACCENT)
+        );
+        assert_eq!(
+            cut.layers[2].color,
+            IconLayerColor::Token(Token::ICON_PRIMARY)
+        );
+        assert_eq!(
+            cut.layers[3].color,
+            IconLayerColor::Token(Token::ICON_PRIMARY)
+        );
+
+        let mut fs = RIG_FULLSCREEN.to_layered_source(0.5);
+        apply_duotone_rig_colors(&mut fs, &RIG_FULLSCREEN);
+        assert_eq!(
+            fs.layers[0].color,
+            IconLayerColor::Token(Token::ICON_PRIMARY)
+        );
+        assert_eq!(
+            fs.layers[1].color,
+            IconLayerColor::Token(Token::ICON_ACCENT)
+        );
+        assert_eq!(
+            fs.layers[2].color,
+            IconLayerColor::Token(Token::ICON_PRIMARY)
+        );
+        assert_eq!(
+            fs.layers[3].color,
+            IconLayerColor::Token(Token::ICON_ACCENT)
+        );
+
+        let mut filter = RIG_FILTER.to_layered_source(0.5);
+        apply_duotone_rig_colors(&mut filter, &RIG_FILTER);
+        assert_eq!(
+            filter.layers[0].color,
+            IconLayerColor::Token(Token::ICON_PRIMARY)
+        );
+        assert_eq!(
+            filter.layers[1].color,
+            IconLayerColor::Token(Token::ICON_PRIMARY)
+        );
+        assert_eq!(
+            filter.layers[2].color,
+            IconLayerColor::Token(Token::ICON_ACCENT)
+        );
+
+        let mut search = RIG_SEARCH.to_layered_source(0.5);
+        apply_duotone_rig_colors(&mut search, &RIG_SEARCH);
+        assert_eq!(
+            search.layers[0].color,
+            IconLayerColor::Token(Token::ICON_ACCENT)
+        );
+        assert_eq!(
+            search.layers[1].color,
+            IconLayerColor::Token(Token::ICON_PRIMARY)
         );
     }
 }

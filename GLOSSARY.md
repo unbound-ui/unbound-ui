@@ -1093,7 +1093,7 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 ## 统一图标系统与物理像素光栅化（ADR-0078）
 
 **统一图标源（IconSource）**：
-覆盖 8 大主流图标形态（`FluentIcon` 内置语义矢量、`SvgIconSource`、`PathIconSource`、`SymbolIconSource` / `FontIconSource`、`BitmapIconSource` / `ImageIconSource`、`LayeredIconSource` / `DuotonePreset`、`SystemIconSource`、`AnimatedIconSource`）的单一权威数据抽象（ADR-0078）。所有控件统一通过单槽位 `WidgetIcon::Source(IconSource)` 与 `UiCanvas::icon` / `icon_with_options` 消费，彻底取代旧硬编码 `ShellIcon`、`IconId`/`IconPack` 及占位图标实现。
+覆盖全部主流图标形态（`FluentIcon` 内置语义矢量、`FluentColorIcon`、`SvgIconSource`、`PathIconSource`、`SymbolIconSource` / `FontIconSource`、`BitmapIconSource` / `ImageIconSource`、`LayeredIconSource`、一等双色 `IconSource::Duotone(DuotonePreset)`、`SystemIconSource`、`AnimatedIconSource` 及一等自定义多部件刚体 `IconSource::Rig(Arc<CustomIconRig>)`）的单一权威数据抽象（ADR-0078 / ADR-0134）。所有控件统一通过单槽位 `WidgetIcon::Source(IconSource)` 与 `UiCanvas::icon` / `icon_with_options` 消费，彻底取代旧硬编码 `ShellIcon`、`IconId`/`IconPack` 及占位图标实现。
 *避免使用*：硬编码 `ShellIcon`、控件双图标字段（`shell_icon` + `widget_icon`）、占位图标控件
 
 **物理像素图标图集（IconAtlas）**：
@@ -1905,7 +1905,15 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 
 ## IconMotionOverride
 
-可交互控件对外暴露的收窄图标动效覆写枚举（`Default` / `Disabled` / `Preset(SemanticIconMotion)`），允许业务侧按需禁用或选用语义预设，同时始终受槽位 `IconMotionSlot::max_tier` 裁切。它不提供裸布尔开关、自由幅度参数或无界循环配置。
+可交互控件对外经 `.with_icon_motion(...)` 暴露的收窄纯 `Copy` 图标动效覆写枚举（`Default` / `Disabled` / `Profile(IconMotionProfile)` / `Preset(SemanticIconMotion)`），允许业务侧按需禁用或选用 Tier A 通用几何预设/语义预设，同时始终受槽位 `IconMotionSlot::max_tier` 裁切。它不承载 `Arc<CustomIconRig>`（资产侧由 `IconSource::Rig` 正交承载），也不提供裸布尔开关、自由幅度参数或无界循环配置；M0 锁死模块严禁暴露该字段。
+
+## IconMotionProfile
+
+定义于 `unbound-anim` 的纯数据 `Copy` Tier A 通用几何动作预设族（与触发生命周期 `IconMotionSpec` 正交解耦，见 `ADR-0134`），涵盖 `Lift`、`Bounce`、`Spin { direction }`、`HalfTurn { direction }`、`QuarterTurn { direction }`、`Wiggle`、`Nudge { direction }`、`Flip { axis }` 与 `PulseScale`（配合 `RotationDirection`、`NudgeDirection`、`FlipAxis`）。全仓 179 个 `FluentIcon` 与 46 个 `DuotonePreset` 均经零堆分配 `const fn default_motion_profile()` 自动路由至语义匹配的预设，未命中专属 Rig 时消除“千篇一律上浮”。
+
+## RotationExemption
+
+定义于 `unbound-anim` 的结构化旋转角度豁免枚举（`None` / `Quarter90` / `Half180` / `Full360`，见 `ADR-0134`），取代早期布尔 `state_morph_exempt`。M0/M1 槽位恒定锁死 `0°`；M2/M3 常规非旋转动作维持 `12°`/`25°` 硬钳制；仅对 `StateMorph` 及显式旋转类 `OneShot::PlayOnce`（`QuarterTurn` / `HalfTurn` / `Spin`）放行对应角度，严禁全局放宽角度上限或允许悬停无限循环。
 
 ## IconMotionSpec
 
@@ -1925,7 +1933,19 @@ Tier B 多部件刚体图标在 `IconLayer` 上的归一化动态刚体变换（
 
 ## CustomIconRig
 
-经 `crates/unbound-ui` Facade 向业务侧受限开放的声明式多图层刚体图标动效描述符，仅允许通过静态子层与有限波形参数定义 Tier B 刚体轨迹，且无条件接受槽位 `IconMotionTier` 硬钳制与 `MotionPolicy` 短路。它不开放任意回调闭包、无界循环或 Tier C 底层图元直写入口。
+经 `crates/unbound-ui` Facade 向业务侧开放的高上限纯声明式多图层刚体图标动效描述符（`MAX_LAYERS = 8`），通过 `IconSource::Rig(Arc<CustomIconRig>)` / `WidgetIcon::custom_rig(...)` 作为资产侧一等挂点接入渲染与控制器主链。支持 8 种闭式 `RigWaveform`（`Linear`/`PingPong`/`DampedSwing`/`BackOut`/`Spring`/`SquashStretch`/`Pulse`/`FullSpin`）、每层最多 `MAX_KEYFRAMES = 6` 帧有界关键帧轨道（`RigKeyframe`）、动态 `opacity_mul ∈ [0.0, 1.0]` 与链式 Builder API（`CustomIconRig::builder()`），保持完整 `PartialEq` 与 `OneShot` 首尾归零契约，无条件接受槽位 `IconMotionTier` 与 `RotationExemption` 运行期硬钳制，不开放任意回调闭包、无界循环或 Tier C 底层图元直写入口。
+
+## RigKeyframe
+
+`CustomIconRig` / `RigLayerMotion` 有界关键帧轨道（`MAX_KEYFRAMES = 6`）中的单个纯数据 `Copy` 关键帧，声明归一化时间戳 `t ∈ [0.0, 1.0]`、相对平移 `translate`、旋转弧度 `rotation_rad`、缩放 `scale_xy`、动态不透明度乘子 `opacity_mul ∈ [0.0, 1.0]` 及段间 `EasingToken`。运动期 `opacity_mul` 直接乘入 `IconLayer::opacity`，全程 0 行 GLSL 改动、0 次图集重光栅化。
+
+## IconSource::Duotone
+
+`IconSource` 的一等主题双色预设变体（承载 `DuotonePreset`，见 `ADR-0134`），取代早期立即擦除为匿名 `LayeredIconSource` 的路径。静止态展开为双层 R8 掩码并保留 `ICON_PRIMARY` / `ICON_ACCENT` 语义着色（切换主题零重光栅化），运动期直查 `DuotonePreset::motion_rig()` 与 `default_motion_profile()`，使 46 项双色预设自动同源复用多部件 Tier B Rig 与语义差异化动效。
+
+## IconSource::Rig
+
+`IconSource` 的一等自定义多部件刚体 Rig 变体（承载 `Arc<CustomIconRig>`，见 `ADR-0134`），构成与控件侧 `IconMotionOverride` 正交的资产侧动效挂点。静止态按 `progress = 0.0` 求值并保持 `transform_idx == 0` 1:1 像素对齐，运动期由 `IconMotionController` 逐层求值并执行槽位 `max_tier` 与 `MotionPolicy` 硬钳制。
 
 ## IconMotionController
 

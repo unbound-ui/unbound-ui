@@ -151,22 +151,23 @@ pub use unbound_app::{
     EXTERNAL_DRAG_PROBE_BUDGET, EXTERNAL_DRAG_PROBE_MAX_ITEMS, Edges, ExitingLayoutItem,
     ExternalDragHudContext, ExternalDragHudOverride, ExternalDragProbeCoordinator,
     ExternalDragProbeHandle, ExternalDragProbeSnapshot, ExternalPathKind, ExternalPathProbeEntry,
-    F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel,
-    FocusVisualPolicy, FocusVisualState, IconMotionOverride, IconMotionTier, IdleReclaimCallback,
-    InterruptCallback, LaunchMode, LaunchOptions, LayoutDirection, LayoutEnterHint,
-    LayoutItemSnapshot, LayoutItemTransform, LayoutTransitionAxis, LayoutTransitionConfig,
-    LayoutTransitionKind, LayoutTransitionOptions, LayoutTransitionState,
+    F6Result, FlipAxis, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel,
+    FocusVisualPolicy, FocusVisualState, IconMotionOverride, IconMotionProfile, IconMotionTier,
+    IdleReclaimCallback, InterruptCallback, LaunchMode, LaunchOptions, LayoutDirection,
+    LayoutEnterHint, LayoutItemSnapshot, LayoutItemTransform, LayoutTransitionAxis,
+    LayoutTransitionConfig, LayoutTransitionKind, LayoutTransitionOptions, LayoutTransitionState,
     LayoutTransitionStepResult, Live, MANAGED_EXTERNAL_DRAG_HUD_KEY, MAX_ANIMATED_ITEMS,
-    MAX_STAGGER_SECS, MotionCategory, MotionPolicy, OFFSCREEN_SLIDE_DISTANCE_DP,
+    MAX_STAGGER_SECS, MotionCategory, MotionPolicy, NudgeDirection, OFFSCREEN_SLIDE_DISTANCE_DP,
     OperationSilenceGuard, PathPickerDialogOptions, PathPickerDropEvaluation,
     PathPickerDropOutcome, PathPickerDropTargetInfo, PathPickerDropTargetSnapshot,
     PathPickerDropTargetsHandle, PathPickerOverlayLayer, ResourceKey, ResourceLease,
     ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry, ResourceTelemetrySnapshot, Role,
-    RovingPolicy, ScopeId, SemanticIconMotion, SemanticIntent, SemanticRegion, SemanticRegionSpace,
-    StandardAlertDialog, StandardModal, TabNavigationMode, TextInputMode, TextOverflow, Toggled,
-    WrappedTextDesc, app_args, build_external_drop_hint_from_payload, drag_hud_labels,
-    evaluate_path_picker_drop, hit_test_path_picker_targets, is_headless_requested, launch_options,
-    path_picker_labels, strip_framework_args,
+    RotationDirection, RotationExemption, RovingPolicy, ScopeId, SemanticIconMotion,
+    SemanticIntent, SemanticRegion, SemanticRegionSpace, StandardAlertDialog, StandardModal,
+    TabNavigationMode, TextInputMode, TextOverflow, Toggled, WrappedTextDesc, app_args,
+    build_external_drop_hint_from_payload, drag_hud_labels, evaluate_path_picker_drop,
+    hit_test_path_picker_targets, is_headless_requested, launch_options, path_picker_labels,
+    strip_framework_args,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{
@@ -175,9 +176,9 @@ pub use unbound_icons::{
     FontIconLayer, FontIconSource, IconAtlas, IconAtlasFormat, IconAtlasSlot, IconAtlasStats,
     IconAtlasUpload, IconCacheKey, IconImageData, IconLayer, IconLayerColor, IconLayerSource,
     IconLayerTransform, IconObjectFit, IconRasterMode, IconRenderOptions, IconSource, IconVariant,
-    ImageIconSource, LayeredIconSource, LineCap, LineJoin, PathIconSource, PathPaint,
-    RigLayerMotion, RigWaveform, StockIconId, SvgColorMode, SvgData, SvgIconSource, Symbol,
-    SymbolIconSource, SystemIconKind, SystemIconSource,
+    ImageIconSource, LayeredIconSource, LineCap, LineJoin, MAX_KEYFRAMES, PathIconSource,
+    PathPaint, RigKeyframe, RigLayerMotion, RigLayerSample, RigWaveform, StockIconId, SvgColorMode,
+    SvgData, SvgIconSource, Symbol, SymbolIconSource, SystemIconKind, SystemIconSource,
 };
 pub use unbound_math::{Rect, RectAnchor, Vec2, clamp_safe, clamp_safe_f64};
 pub use unbound_platform::crash_guard;
@@ -688,14 +689,9 @@ mod a11y_facade_tests {
                 variant: super::IconVariant::Regular,
             },
             super::IconLayerColor::Foreground,
-            super::RigLayerMotion {
-                waveform: super::RigWaveform::PingPong,
-                pivot: super::Vec2::new(0.5, 0.5),
-                translate_peak: super::Vec2::ZERO,
-                rotation_peak_rad: 0.2,
-                scale_delta_peak: super::Vec2::ZERO,
-                phase_offset: 0.0,
-            },
+            super::RigLayerMotion::STATIC
+                .with_rotation_rad(0.2)
+                .with_waveform(super::RigWaveform::PingPong),
         )]);
         let layered = rig.evaluate(0.5);
         assert_eq!(layered.layers.len(), 1);

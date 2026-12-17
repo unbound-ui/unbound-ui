@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Static anti-regression gate for icon hover/interaction motion hygiene (#1918 / #1924).
+"""Static anti-regression gate for icon hover/interaction motion hygiene (#1918 / #1924 / #1966).
 
 Guards `crates/unbound-widgets/src/`, `crates/unbound-app/src/`, and
 `crates/unbound-anim/src/` against regressions in icon motion discipline:
 1. No hardcoded millisecond/second `Duration::from_*` in icon motion code
    (must use `DurationToken` / `EnterDelayToken` / `DwellToken` / `CooldownToken`).
 2. M0 hard-locked widget modules (window controls, popup close buttons, static
-   severity/status badges, hostless primitive icons) must NEVER attach non-M0
-   `motion_slot` bindings or expose `IconMotionOverride` / `IconMotionSpec` fields.
+   severity/status badges, hostless primitive icons) and M0 hard-locked types
+   in mixed modules (`MenuItem`, `MenuItemRenderRow`, `ShellIconDesc`) must NEVER
+   attach non-M0 `motion_slot` bindings or expose `icon_motion` / `.with_icon_motion`
+   / `IconMotionOverride` / `IconMotionSpec` / `IconMotionProfile` fields or builders.
 3. M4 (`IconMotionTier::M4` / `ActiveStateLoop` / `ActiveSpin`) must NEVER bind
    hover triggers (`HoverEnter` / `HoverDwell` / `HoverDwellLoop`).
 4. Icon motion call sites must NEVER bypass explicit `MotionPolicy` injection via
@@ -33,7 +35,7 @@ SCAN_DIRS = [
     ROOT / "crates" / "unbound-anim" / "src",
 ]
 
-# M0 hard-locked widget modules per frozen 67-widget inventory (grill-1917.md).
+# M0 hard-locked widget modules per frozen 67-widget inventory (grill-1917.md / #1966).
 M0_LOCKED_FILES: tuple[str, ...] = (
     # R8: window controls & popup close buttons
     "crates/unbound-widgets/src/title_bar.rs",
@@ -59,16 +61,46 @@ M0_LOCKED_FILES: tuple[str, ...] = (
     "crates/unbound-widgets/src/tab_actions_flyout.rs",
 )
 
+# M0 hard-locked struct/impl types residing in mixed modules that also define
+# interactive controls (e.g. `shell.rs` defines both `ShellIconDesc` and `IconButtonDesc`).
+M0_LOCKED_TYPES: dict[str, tuple[str, ...]] = {
+    "crates/unbound-widgets/src/menu.rs": ("MenuItem", "MenuItemRenderRow"),
+    "crates/unbound-widgets/src/shell.rs": ("ShellIconDesc",),
+}
+
 ESCAPE_MARKER = "icon-motion-hygiene-ok"
 
 CFG_TEST_RE = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 
 ICON_MOTION_CONTEXT_RE = re.compile(
     r"\b(?:IconMotionSpec|IconMotionBinding|IconMotionSlot|IconMotionTier|"
-    r"SemanticIconMotion|icon_motion_|with_motion_slot)\b"
+    r"IconMotionProfile|IconMotionOverride|SemanticIconMotion|icon_motion_|"
+    r"with_motion_slot|with_icon_motion)\b"
 )
 HARDCODED_DURATION_RE = re.compile(
     r"\bDuration::from_(?:millis|secs_f32|secs_f64|micros)\s*\("
+)
+
+M0_FORBIDDEN_API_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"\bpub\s+[a-zA-Z0-9_]+\s*:\s*(?:Option<\s*)?"
+            r"(?:IconMotionOverride|IconMotionSpec|IconMotionTier|IconMotionSlot|IconMotionProfile)\b"
+        ),
+        "M0 hard-locked module/type must not expose icon motion config fields in Desc API",
+    ),
+    (
+        re.compile(r"\bpub\s+icon_motion\s*:"),
+        "M0 hard-locked module/type must not expose `icon_motion` override field",
+    ),
+    (
+        re.compile(r"\bfn\s+with_icon_motion\s*\("),
+        "M0 hard-locked module/type must not expose `.with_icon_motion(...)` builder",
+    ),
+    (
+        re.compile(r"\.with_icon_motion\s*\("),
+        "M0 hard-locked module/type must not attach `.with_icon_motion(...)`",
+    ),
 )
 
 M0_FORBIDDEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -83,13 +115,7 @@ M0_FORBIDDEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         "M0 hard-locked module must not construct non-M0 icon motion bindings",
     ),
-    (
-        re.compile(
-            r"\bpub\s+[a-zA-Z0-9_]+\s*:\s*(?:Option<\s*)?"
-            r"(?:IconMotionOverride|IconMotionSpec|IconMotionTier|IconMotionSlot)\b"
-        ),
-        "M0 hard-locked module must not expose icon motion config fields in Desc API",
-    ),
+    *M0_FORBIDDEN_API_PATTERNS,
 )
 
 M4_MARKER_RE = re.compile(
@@ -165,16 +191,61 @@ def prod_lines(text: str) -> list[tuple[int, str, str]]:
     return result
 
 
+def build_locked_type_header_re(type_names: tuple[str, ...]) -> re.Pattern[str]:
+    joined = "|".join(re.escape(name) for name in type_names)
+    return re.compile(
+        rf"\b(?:pub(?:\s*\([^)]*\))?\s+struct\s+(?:{joined})\b|"
+        rf"impl(?:<[^>]*>)?\s+(?:[A-Za-z0-9_:]+\s+for\s+)?(?:{joined})\b)"
+    )
+
+
 def scan_text(rel_path: str, text: str) -> list[tuple[int, str, str]]:
     """Scan a single Rust source file and return `(line_no, message, snippet)` list."""
     entries = prod_lines(text)
     raw_lines = text.splitlines()
     violations: list[tuple[int, str, str]] = []
-    is_m0_locked = rel_path.replace("\\", "/") in M0_LOCKED_FILES
-    is_anim_core = rel_path.replace("\\", "/").endswith("crates/unbound-anim/src/icon_motion.rs")
+    norm_path = rel_path.replace("\\", "/")
+    is_m0_locked = norm_path in M0_LOCKED_FILES
+    locked_types = M0_LOCKED_TYPES.get(norm_path, ())
+    locked_type_re = build_locked_type_header_re(locked_types) if locked_types else None
+    is_anim_core = norm_path.endswith("crates/unbound-anim/src/icon_motion.rs")
+
+    in_locked_type_block = False
+    pending_locked_type_brace = False
+    locked_type_brace_depth = 0
 
     for i, (line_no, raw, clean) in enumerate(entries):
-        if not clean.strip() or has_escape_marker(raw_lines, line_no - 1):
+        if not clean.strip():
+            continue
+
+        # Track M0 locked struct/impl scopes even if a line carries an escape marker.
+        if locked_type_re is not None:
+            opens = clean.count("{")
+            closes = clean.count("}")
+            if not in_locked_type_block and not pending_locked_type_brace:
+                if locked_type_re.search(clean):
+                    if opens > closes:
+                        in_locked_type_block = True
+                        locked_type_brace_depth = opens - closes
+                    elif opens == 0 and ";" not in clean:
+                        pending_locked_type_brace = True
+            elif pending_locked_type_brace:
+                if opens > 0:
+                    in_locked_type_block = True
+                    pending_locked_type_brace = False
+                    locked_type_brace_depth = opens - closes
+                    if locked_type_brace_depth <= 0:
+                        in_locked_type_block = False
+                        locked_type_brace_depth = 0
+                elif ";" in clean:
+                    pending_locked_type_brace = False
+            elif in_locked_type_block:
+                locked_type_brace_depth += opens - closes
+
+        if has_escape_marker(raw_lines, line_no - 1):
+            if in_locked_type_block and locked_type_brace_depth <= 0:
+                in_locked_type_block = False
+                locked_type_brace_depth = 0
             continue
 
         # Rule 1: No hardcoded Duration::from_* in icon motion context
@@ -190,11 +261,22 @@ def scan_text(rel_path: str, text: str) -> list[tuple[int, str, str]]:
                     )
                 )
 
-        # Rule 2: M0 hard-locked modules must not bind non-M0 motion or expose config fields.
+        # Rule 2A: M0 hard-locked modules must not bind non-M0 motion or expose config fields/builders.
         if is_m0_locked:
             for pattern, reason in M0_FORBIDDEN_PATTERNS:
                 if pattern.search(clean):
                     violations.append((line_no, reason, raw.strip()))
+
+        # Rule 2B: M0 hard-locked types inside mixed modules (e.g. MenuItem, ShellIconDesc)
+        # must never expose `icon_motion` / `.with_icon_motion` or attach `.with_motion_slot`.
+        if in_locked_type_block:
+            for pattern, reason in M0_FORBIDDEN_PATTERNS:
+                if pattern.search(clean):
+                    violations.append((line_no, reason, raw.strip()))
+
+        if in_locked_type_block and locked_type_brace_depth <= 0:
+            in_locked_type_block = False
+            locked_type_brace_depth = 0
 
         # Rule 3: M4 ActiveStateLoop must never bind hover triggers.
         if not is_anim_core and M4_MARKER_RE.search(clean):
@@ -254,7 +336,70 @@ def run_self_test() -> int:
                 pub icon_motion: IconMotionOverride,
             }
             """,
+            2,
+        ),
+        (
+            "bad_m0_locked_title_bar_builder",
+            "crates/unbound-widgets/src/title_bar.rs",
+            """
+            impl TitleBarDesc {
+                pub const fn with_icon_motion(mut self, m: IconMotionOverride) -> Self {
+                    self
+                }
+            }
+            """,
             1,
+        ),
+        (
+            "bad_m0_locked_menu_item_field",
+            "crates/unbound-widgets/src/menu.rs",
+            """
+            pub struct MenuItem {
+                pub icon_motion: IconMotionOverride,
+            }
+            """,
+            2,
+        ),
+        (
+            "bad_m0_locked_menu_item_builder",
+            "crates/unbound-widgets/src/menu.rs",
+            """
+            impl MenuItem {
+                pub fn with_icon_motion(mut self, mode: IconMotionOverride) -> Self {
+                    self
+                }
+            }
+            """,
+            1,
+        ),
+        (
+            "bad_m0_locked_shell_icon_desc_field",
+            "crates/unbound-widgets/src/shell.rs",
+            """
+            pub struct ShellIconDesc {
+                pub icon_motion: IconMotionOverride,
+            }
+            """,
+            2,
+        ),
+        (
+            "good_shell_icon_button_desc_allowed",
+            "crates/unbound-widgets/src/shell.rs",
+            """
+            pub struct ShellIconDesc {
+                pub icon: FluentIcon,
+            }
+            pub struct IconButtonDesc {
+                pub icon_motion: IconMotionOverride,
+            }
+            impl IconButtonDesc {
+                pub const fn with_icon_motion(mut self, mode: IconMotionOverride) -> Self {
+                    self.icon_motion = mode;
+                    self
+                }
+            }
+            """,
+            0,
         ),
         (
             "bad_m4_hover_trigger",

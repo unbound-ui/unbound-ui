@@ -30,6 +30,8 @@ pub struct SplitButtonDesc {
     pub variant: ButtonVariant,
     pub radius: f32,
     pub disabled: bool,
+    /// 图标交互微动效覆写模式（默认 [`IconMotionOverride::Default`]）。
+    pub icon_motion: IconMotionOverride,
 }
 
 impl SplitButtonDesc {
@@ -45,6 +47,7 @@ impl SplitButtonDesc {
             // WinUI SplitButton CornerRadius = ControlCornerRadius = 4。
             radius: 4.0,
             disabled: false,
+            icon_motion: IconMotionOverride::Default,
         }
     }
 
@@ -69,6 +72,13 @@ impl SplitButtonDesc {
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// 覆写前置图标的交互微动效模式（默认 [`IconMotionOverride::Default`]）。
+    #[must_use]
+    pub const fn with_icon_motion(mut self, icon_motion: IconMotionOverride) -> Self {
+        self.icon_motion = icon_motion;
         self
     }
 }
@@ -298,7 +308,7 @@ pub fn emit_split_button_with_glyphs(
             EnterDelayToken::None,
             disabled,
             control.selected,
-            IconMotionOverride::Default,
+            desc.icon_motion,
         );
         push_widget_icon_command_with_motion(
             &desc.icon,

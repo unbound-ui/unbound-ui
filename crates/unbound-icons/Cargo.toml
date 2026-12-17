@@ -15,6 +15,7 @@ png.workspace = true
 resvg.workspace = true
 rustc-hash.workspace = true
 tiny-skia.workspace = true
+unbound-anim.workspace = true
 unbound-math.workspace = true
 unbound-theme.workspace = true
 unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }

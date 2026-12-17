@@ -41,6 +41,8 @@ pub struct AppBarButtonDesc {
     pub disabled: bool,
     /// 绘制顺序键。
     pub z: u16,
+    /// 图标交互微动效覆写模式（默认 [`IconMotionOverride::Default`]）。
+    pub icon_motion: IconMotionOverride,
 }
 
 impl AppBarButtonDesc {
@@ -54,6 +56,7 @@ impl AppBarButtonDesc {
             radius: APP_BAR_RADIUS,
             disabled: false,
             z: 730,
+            icon_motion: IconMotionOverride::Default,
         }
     }
 
@@ -68,6 +71,13 @@ impl AppBarButtonDesc {
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// 覆写图标交互微动效模式（默认 [`IconMotionOverride::Default`]）。
+    #[must_use]
+    pub const fn with_icon_motion(mut self, icon_motion: IconMotionOverride) -> Self {
+        self.icon_motion = icon_motion;
         self
     }
 }
@@ -89,6 +99,8 @@ pub struct AppBarToggleButtonDesc {
     pub disabled: bool,
     /// 绘制顺序键。
     pub z: u16,
+    /// 图标交互微动效覆写模式（默认 [`IconMotionOverride::Default`]）。
+    pub icon_motion: IconMotionOverride,
 }
 
 impl AppBarToggleButtonDesc {
@@ -103,6 +115,7 @@ impl AppBarToggleButtonDesc {
             radius: APP_BAR_RADIUS,
             disabled: false,
             z: 731,
+            icon_motion: IconMotionOverride::Default,
         }
     }
 
@@ -124,6 +137,13 @@ impl AppBarToggleButtonDesc {
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// 覆写图标交互微动效模式（默认 [`IconMotionOverride::Default`]）。
+    #[must_use]
+    pub const fn with_icon_motion(mut self, icon_motion: IconMotionOverride) -> Self {
+        self.icon_motion = icon_motion;
         self
     }
 }
@@ -201,7 +221,7 @@ pub fn emit_app_bar_button(
             EnterDelayToken::Micro,
             disabled,
             control.selected,
-            IconMotionOverride::Default,
+            desc.icon_motion,
         );
         push_widget_icon_command_with_motion(
             &desc.icon,
@@ -315,7 +335,7 @@ pub fn emit_app_bar_toggle_button(
             EnterDelayToken::Micro,
             disabled,
             checked,
-            IconMotionOverride::Default,
+            desc.icon_motion,
         );
         push_widget_icon_command_with_motion(
             &desc.icon,

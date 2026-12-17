@@ -6,18 +6,21 @@ use std::sync::Arc;
 use crate::widgets::{self, ButtonVariant};
 use accesskit::Role;
 use unbound_anim::{
-    CategoryMotionPolicy, IconMotionSlot, IconMotionTier, MAX_CONCURRENT_HOVER_ICONS,
-    MotionCategory, MotionPolicy, SemanticIconMotion,
+    CategoryMotionPolicy, EasingToken, EnterDelayToken, FlipAxis, IconMotionOverride,
+    IconMotionProfile, IconMotionSlot, IconMotionTier, MAX_CONCURRENT_HOVER_ICONS, MotionCategory,
+    MotionPolicy, NudgeDirection, RotationDirection, SemanticIconMotion,
 };
 use unbound_icons::{
-    AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, DuotonePreset, DuotonePresetCategory,
-    FluentColorCategory, FluentColorIcon, FluentIcon, FluentIconCategory, FontIconSource,
-    IconImageData, IconLayerColor, IconObjectFit, IconRenderOptions, IconSource, IconVariant,
-    ImageIconSource, PathIconSource, PathPaint, StockIconId, SvgIconSource, Symbol,
+    AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, CustomIconRig, CustomIconRigLayer,
+    DuotonePreset, DuotonePresetCategory, FluentColorCategory, FluentColorIcon, FluentIcon,
+    FluentIconCategory, FontIconSource, IconImageData, IconLayerColor, IconObjectFit,
+    IconRenderOptions, IconSource, IconVariant, ImageIconSource, PathIconSource, PathPaint,
+    RIG_VIEW_BOX_20, RigKeyframe, RigLayerMotion, RigWaveform, StockIconId, SvgIconSource, Symbol,
     SymbolIconSource, SystemIconSource,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
+use unbound_widgets::shell::icon_motion_action;
 use unbound_widgets::{AppBarButtonDesc, IconMotionBinding, emit_app_bar_button};
 
 /// `PageId::Icons`「Icon Motion（图标交互微动效）」专题卡片索引（ADR-0134）。
@@ -40,6 +43,10 @@ pub const PART_POLICY_DECORATIVE: u16 = 56;
 pub const PART_POLICY_MOVEMENT: u16 = 57;
 pub const PART_DAMAGE_TOGGLE: u16 = 60;
 pub const PART_TABLE_ROW_ACTION_BASE: u16 = 100;
+pub const PART_TIER_A_PROFILE_BASE: u16 = 200;
+pub const PART_TIER_B_EXTRA_BASE: u16 = 220;
+pub const PART_DUOTONE_MOTION_BASE: u16 = 250;
+pub const PART_CUSTOM_RIG: u16 = 270;
 
 /// 根据专题区 4 个旋钮构造实时生效的 `MotionPolicy`（支持 `1.0x / 0.25x / 0.05x` 慢放与分类开关）。
 #[must_use]
@@ -286,18 +293,20 @@ canvas.control_output(node, &out);"#,
         DemoKind::Icons { section: 9 },
     )
     .with_height(740.0),
-    // 11. Icon Motion（图标交互微动效：M0-M4 克制矩阵、Tier A/B/C 梯队墙、50 行防扫过压测与 F12 脏区）
+    // 11. Icon Motion（图标交互微动效：M0-M4 克制矩阵、Tier A 预设族、扩编 Tier B Rig、双色动效与自定义 Rig）
     ExampleDef::new(
-        "11. Icon Motion (M0-M4 Restraint, Tier A/B/C Rigs & 50-Row Stress)",
-        "End-to-end showcase of ADR-0134 icon micro-interactions: M0-M4 restraint matrix, Tier A/B/C rendering wall with 8 core built-in rigs (1.0x / 0.25x / 0.05x slow-motion), 50-row virtual table anti-sweep stress test (active hover cap <= 4), live reduced_motion / Decorative / Movement switches, and F12 GPU Damage overlay.",
+        "11. Icon Motion (Tier A Profiles, Expanded Tier B Rigs, Duotone & CustomIconRig)",
+        "End-to-end showcase of ADR-0134 icon micro-interactions: M0-M4 restraint matrix, Tier A motion profiles (Spin/Turn/Nudge/Flip/Wiggle/Bounce/Pulse), upgraded Sort & 18 featured Tier B multi-part rigs (out of 26 built-in), first-class DuotonePreset motion, CustomIconRig builder (keyframes + opacity_mul), 50-row anti-sweep stress test (cap <= 4), and F12 GPU Damage overlay.",
         &["unbound-anim", "unbound-icons", "unbound-widgets", "unbound-app"],
-        r#"let binding = IconMotionBinding::new(
-    0,
-    IconMotionSlot::new(IconMotionTier::M3),
-    SemanticIconMotion::SemanticRig.default_spec(),
-);
-canvas.icon_with_motion(node, rect, &IconSource::fluent(FluentIcon::Bell), opts, binding);"#,
-        "5 interactive comparison panels covering M0-M4 restraint, Tier A/B/C 8 core rigs with slow-motion, 50-row virtual table concurrency cap <= 4, accessibility policy switches, and F12 GPU Damage overlay.",
+        r#"let rig = CustomIconRig::builder()
+    .with_layer(CustomIconRigLayer::from_path(frame).with_motion(
+        RigLayerMotion::new()
+            .with_keyframe(RigKeyframe::at(0.35).with_opacity_mul(0.28).with_uniform_scale(1.08))
+            .with_keyframe(RigKeyframe::at(1.0)),
+    ));
+let src = IconSource::Rig(Arc::new(rig));
+let duo = IconSource::Duotone(DuotonePreset::Filter);"#,
+        "5 interactive panels covering M0-M4 restraint, Tier A profiles, expanded Tier B rigs, DuotonePreset motion, CustomIconRig builder sample, 50-row virtual table concurrency cap <= 4, policy switches, and F12 GPU Damage overlay.",
         &[
             KnobSpec::segmented("Speed", &["1.0x", "0.25x", "0.05x"], 0),
             KnobSpec::toggle("Reduced Motion", false),
@@ -306,7 +315,7 @@ canvas.icon_with_motion(node, rect, &IconSource::fluent(FluentIcon::Bell), opts,
         ],
         DemoKind::Icons { section: 10 },
     )
-    .with_height(1060.0),
+    .with_height(1330.0),
 ];
 
 const SVG_DEMO_MONO: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg>"#;
@@ -1361,6 +1370,88 @@ fn draw_section_duotone_catalog(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
+/// 使用 `CustomIconRig` 链式 Builder 编排的高表现力 3 层自定义信标图标样例（多段关键帧 + 动态 `opacity_mul`）。
+fn custom_showcase_beacon_rig() -> CustomIconRig {
+    let frame_path = PathIconSource::new(
+        "M10 2.4 L16.6 6.2 L16.6 13.8 L10 17.6 L3.4 13.8 L3.4 6.2 Z",
+        RIG_VIEW_BOX_20,
+    )
+    .with_stroke(1.5);
+    let core_path = PathIconSource::new("M10 5.8 L14.2 10 L10 14.2 L5.8 10 Z", RIG_VIEW_BOX_20);
+    let halo_path = PathIconSource::new(
+        "M10 1.4 A8.6 8.6 0 1 0 10 18.6 A8.6 8.6 0 1 0 10 1.4",
+        RIG_VIEW_BOX_20,
+    )
+    .with_stroke(1.2);
+
+    CustomIconRig::builder()
+        .with_layer(
+            CustomIconRigLayer::from_path(frame_path)
+                .with_color(IconLayerColor::Foreground)
+                .with_motion(
+                    RigLayerMotion::new()
+                        .with_waveform(RigWaveform::BackOut)
+                        .with_keyframe(RigKeyframe::at(0.0).with_easing(EasingToken::FastOutSlowIn))
+                        .with_keyframe(
+                            RigKeyframe::at(0.45)
+                                .with_translate(Vec2::new(0.0, -0.05))
+                                .with_uniform_scale(1.04)
+                                .with_easing(EasingToken::FastOutSlowIn),
+                        )
+                        .with_keyframe(RigKeyframe::at(1.0)),
+                ),
+        )
+        .with_layer(
+            CustomIconRigLayer::from_path(core_path)
+                .with_color(IconLayerColor::Accent)
+                .with_motion(
+                    RigLayerMotion::new()
+                        .with_waveform(RigWaveform::Spring)
+                        .with_keyframe(RigKeyframe::at(0.0).with_easing(EasingToken::FastOutSlowIn))
+                        .with_keyframe(
+                            RigKeyframe::at(0.30)
+                                .with_rotation_deg(18.0)
+                                .with_uniform_scale(1.08)
+                                .with_easing(EasingToken::FastOutSlowIn),
+                        )
+                        .with_keyframe(
+                            RigKeyframe::at(0.70)
+                                .with_rotation_deg(-12.0)
+                                .with_uniform_scale(0.96)
+                                .with_easing(EasingToken::FastOutSlowIn),
+                        )
+                        .with_keyframe(RigKeyframe::at(1.0)),
+                ),
+        )
+        .with_layer(
+            CustomIconRigLayer::from_path(halo_path)
+                .with_color(IconLayerColor::AccentSoft)
+                .with_opacity(0.85)
+                .with_motion(
+                    RigLayerMotion::new()
+                        .with_waveform(RigWaveform::Pulse)
+                        .with_keyframe(
+                            RigKeyframe::at(0.0)
+                                .with_opacity_mul(1.0)
+                                .with_easing(EasingToken::FastOutSlowIn),
+                        )
+                        .with_keyframe(
+                            RigKeyframe::at(0.35)
+                                .with_uniform_scale(1.08)
+                                .with_opacity_mul(0.28)
+                                .with_easing(EasingToken::FastOutSlowIn),
+                        )
+                        .with_keyframe(
+                            RigKeyframe::at(0.72)
+                                .with_uniform_scale(0.98)
+                                .with_opacity_mul(0.85)
+                                .with_easing(EasingToken::FastOutSlowIn),
+                        )
+                        .with_keyframe(RigKeyframe::at(1.0).with_opacity_mul(1.0)),
+                ),
+        )
+}
+
 fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
     let pal = ctx.canvas.palette;
     let rect = ctx.rect;
@@ -1558,17 +1649,17 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
     y += p1.size.y + 10.0;
 
     // -----------------------------------------------------------------------
-    // 2. Tier A / Tier B / Tier C 渲染梯队墙（8 个核心专属 Rig + 双标杆 + 慢放）
+    // 2. Tier A 预设族、强化排序与扩编 Tier B Rig、一等双色动效与 CustomIconRig 专题墙
     // -----------------------------------------------------------------------
-    let p2 = Rect::new(x, y, w, 250.0);
+    let p2 = Rect::new(x, y, w, 516.0);
     ctx.canvas
         .rect(p2, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
     ctx.canvas.text(
         &format!(
             "{}  [Speed: {speed_label}]",
             ctx.state.locale.pick(
-                "2. Tier A / B / C Rendering Wall — 8 Core Rigs, Benchmarks & Tier A Fallback",
-                "2. Tier A / B / C 渲染梯队墙 — 首批 8 个核心专属 Rig、标杆控件与 Tier A 降级对照",
+                "2. Tier A Profiles, Expanded Tier B Rigs, Duotone Motion & CustomIconRig",
+                "2. Tier A 通用预设族、扩编 Tier B 多部件 Rig、一等双色动效与自定义 Rig 专题墙",
             )
         ),
         Rect::new(
@@ -1583,9 +1674,9 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    // Row 2A: Tier B (5 multi-part rigid rigs, 0 re-rasterization)
+    // Row 2A: Tier A 通用动作预设族（旋转/轻推/翻转/摇摆/弹性/脉冲）
     ctx.canvas.text(
-        "Tier B (5 Rigid Layered Rigs · 0 Re-rasterization · 0 GLSL):",
+        "Tier A Profiles (Spin / QuarterTurn / HalfTurn / Nudge / Flip / Wiggle / Bounce / PulseScale):",
         Rect::new(
             p2.origin.x + 12.0,
             p2.origin.y + 30.0,
@@ -1597,8 +1688,146 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         AlignX::Start,
         AlignY::Center,
     );
-    let tb_icons: [(&str, FluentIcon, u16, bool); 5] = [
-        ("Sort (click)", FluentIcon::Sort, PART_BENCH_SORT, true),
+    let ta_profiles: [(&str, FluentIcon, IconMotionProfile); 9] = [
+        (
+            "Spin CW",
+            FluentIcon::RotateCw,
+            IconMotionProfile::Spin {
+                direction: RotationDirection::Clockwise,
+            },
+        ),
+        (
+            "Spin CCW",
+            FluentIcon::RotateCcw,
+            IconMotionProfile::Spin {
+                direction: RotationDirection::CounterClockwise,
+            },
+        ),
+        (
+            "Turn 90",
+            FluentIcon::Redo,
+            IconMotionProfile::QuarterTurn {
+                direction: RotationDirection::Clockwise,
+            },
+        ),
+        (
+            "Turn 180",
+            FluentIcon::Refresh,
+            IconMotionProfile::HalfTurn {
+                direction: RotationDirection::Clockwise,
+            },
+        ),
+        (
+            "Nudge ->",
+            FluentIcon::ArrowRight,
+            IconMotionProfile::Nudge {
+                direction: NudgeDirection::Right,
+            },
+        ),
+        (
+            "Flip H",
+            FluentIcon::FlipHorizontal,
+            IconMotionProfile::Flip {
+                axis: FlipAxis::Horizontal,
+            },
+        ),
+        ("Wiggle", FluentIcon::Edit, IconMotionProfile::Wiggle),
+        ("Bounce", FluentIcon::Play, IconMotionProfile::Bounce),
+        ("Pulse", FluentIcon::Heart, IconMotionProfile::PulseScale),
+    ];
+    let ta_gap = 6.0;
+    let ta_w = ((p2.size.x - 24.0 - ta_gap * 8.0) / 9.0).max(58.0);
+    for (idx, (label, icon, profile)) in ta_profiles.iter().enumerate() {
+        let cell = Rect::new(
+            p2.origin.x + 12.0 + idx as f32 * (ta_w + ta_gap),
+            p2.origin.y + 48.0,
+            ta_w,
+            60.0,
+        );
+        let node = ctx.control(
+            PART_TIER_A_PROFILE_BASE + idx as u16,
+            cell,
+            Role::Button,
+            label,
+            false,
+        );
+        let hovered = ctx.canvas.hovered(node);
+        ctx.canvas.rect(
+            cell,
+            6.0,
+            if hovered {
+                pal.primary_soft
+            } else {
+                pal.card_bg
+            },
+            pal.card_border,
+            1.0,
+            0.0,
+        );
+        let icon_r = Rect::new(
+            cell.origin.x + (cell.size.x - 20.0) * 0.5,
+            cell.origin.y + 8.0,
+            20.0,
+            20.0,
+        );
+        let binding = IconMotionBinding::new(
+            0,
+            IconMotionSlot::new(IconMotionTier::M3),
+            profile.default_spec(),
+        )
+        .with_override(IconMotionOverride::Profile(*profile));
+        ctx.canvas.icon_with_motion(
+            node,
+            icon_r,
+            &IconSource::fluent(*icon),
+            IconRenderOptions::new(if hovered {
+                Token::ACCENT
+            } else {
+                Token::TEXT_PRIMARY
+            })
+            .with_size(18.0)
+            .with_reduced_motion(reduced_motion),
+            binding,
+        );
+        if st.damage_overlay && hovered {
+            ctx.canvas.stroke(icon_r.inflate(2.0), 4.0, pal.danger, 1.5);
+        }
+        ctx.canvas.text(
+            label,
+            Rect::new(
+                cell.origin.x + 2.0,
+                cell.origin.y + 36.0,
+                cell.size.x - 4.0,
+                16.0,
+            ),
+            9.5,
+            pal.text,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+
+    // Row 2B: 强化排序与扩编 Tier B 多部件刚体 Rig（2 行 × 9 项，0 重光栅化）
+    ctx.canvas.text(
+        "Tier B Expanded Multi-Part Rigs (Upgraded Sort + Filter/Sliders/Lock/Shield/Zoom/Volume/Sparkles/Transfer/Pin/Cut/Layers):",
+        Rect::new(
+            p2.origin.x + 12.0,
+            p2.origin.y + 116.0,
+            p2.size.x - 24.0,
+            16.0,
+        ),
+        10.5,
+        pal.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+    let sort_icon = match st.sort_dir {
+        1 => FluentIcon::SortAsc,
+        2 => FluentIcon::SortDesc,
+        _ => FluentIcon::Sort,
+    };
+    let tb_icons: [(&str, FluentIcon, u16, bool); 18] = [
+        ("Sort", sort_icon, PART_BENCH_SORT, true),
         ("Bell", FluentIcon::Bell, PART_TIER_B_BASE, false),
         ("Delete", FluentIcon::Delete, PART_TIER_B_BASE + 1, false),
         ("Search", FluentIcon::Search, PART_TIER_B_BASE + 2, false),
@@ -1608,14 +1837,76 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             PART_TIER_B_BASE + 3,
             false,
         ),
+        ("Filter", FluentIcon::Filter, PART_TIER_B_EXTRA_BASE, false),
+        (
+            "Sliders",
+            FluentIcon::Sliders,
+            PART_TIER_B_EXTRA_BASE + 1,
+            false,
+        ),
+        ("Lock", FluentIcon::Lock, PART_TIER_B_EXTRA_BASE + 2, false),
+        (
+            "Unlock",
+            FluentIcon::Unlock,
+            PART_TIER_B_EXTRA_BASE + 3,
+            false,
+        ),
+        (
+            "Shield",
+            FluentIcon::Shield,
+            PART_TIER_B_EXTRA_BASE + 4,
+            false,
+        ),
+        (
+            "Fullscr",
+            FluentIcon::Fullscreen,
+            PART_TIER_B_EXTRA_BASE + 5,
+            false,
+        ),
+        (
+            "ZoomIn",
+            FluentIcon::ZoomIn,
+            PART_TIER_B_EXTRA_BASE + 6,
+            false,
+        ),
+        (
+            "Volume",
+            FluentIcon::Volume,
+            PART_TIER_B_EXTRA_BASE + 7,
+            false,
+        ),
+        (
+            "Sparkles",
+            FluentIcon::Sparkles,
+            PART_TIER_B_EXTRA_BASE + 8,
+            false,
+        ),
+        (
+            "Download",
+            FluentIcon::Download,
+            PART_TIER_B_EXTRA_BASE + 9,
+            false,
+        ),
+        ("Pin", FluentIcon::Pin, PART_TIER_B_EXTRA_BASE + 10, false),
+        ("Cut", FluentIcon::Cut, PART_TIER_B_EXTRA_BASE + 11, false),
+        (
+            "Layers",
+            FluentIcon::Layers,
+            PART_TIER_B_EXTRA_BASE + 12,
+            false,
+        ),
     ];
-    let tb_w = ((p2.size.x - 24.0 - 32.0) / 5.0).max(70.0);
+    let tb_cols = 9usize;
+    let tb_gap = 6.0;
+    let tb_w = ((p2.size.x - 24.0 - tb_gap * (tb_cols as f32 - 1.0)) / tb_cols as f32).max(58.0);
     for (idx, (label, icon, part, is_sort)) in tb_icons.iter().enumerate() {
+        let col = idx % tb_cols;
+        let row = idx / tb_cols;
         let cell = Rect::new(
-            p2.origin.x + 12.0 + idx as f32 * (tb_w + 8.0),
-            p2.origin.y + 50.0,
+            p2.origin.x + 12.0 + col as f32 * (tb_w + tb_gap),
+            p2.origin.y + 136.0 + row as f32 * 66.0,
             tb_w,
-            66.0,
+            60.0,
         );
         let node = ctx.control(
             *part,
@@ -1638,10 +1929,10 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             0.0,
         );
         let icon_r = Rect::new(
-            cell.origin.x + (cell.size.x - 22.0) * 0.5,
+            cell.origin.x + (cell.size.x - 20.0) * 0.5,
             cell.origin.y + 8.0,
-            22.0,
-            22.0,
+            20.0,
+            20.0,
         );
         let binding = if *is_sort {
             IconMotionBinding::new(
@@ -1670,7 +1961,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             } else {
                 Token::TEXT_PRIMARY
             })
-            .with_size(20.0)
+            .with_size(18.0)
             .with_reduced_motion(reduced_motion),
             binding,
         );
@@ -1681,7 +1972,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             match st.sort_dir {
                 1 => "Sort: Asc",
                 2 => "Sort: Desc",
-                _ => "Sort: None",
+                _ => "Sort (clk)",
             }
         } else {
             *label
@@ -1689,24 +1980,226 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.text(
             sub_text,
             Rect::new(
-                cell.origin.x + 4.0,
-                cell.origin.y + 38.0,
-                cell.size.x - 8.0,
-                18.0,
+                cell.origin.x + 2.0,
+                cell.origin.y + 36.0,
+                cell.size.x - 4.0,
+                16.0,
             ),
-            10.5,
+            9.5,
             pal.text,
             AlignX::Center,
             AlignY::Center,
         );
     }
 
-    // Row 2B: Tier C (3 Analytic Vector Rigs: PasswordBox Eye, Copy->Check, Rating Star) + Tier A Fallback
+    // Row 2C: 一等 DuotonePreset 双色动效 + CustomIconRig 链式 Builder 样例（多段关键帧 + opacity_mul）
+    ctx.canvas.text(
+        "First-Class DuotonePreset Motion (IconSource::Duotone) & CustomIconRig Builder (Keyframes + opacity_mul):",
+        Rect::new(
+            p2.origin.x + 12.0,
+            p2.origin.y + 272.0,
+            p2.size.x - 24.0,
+            16.0,
+        ),
+        10.5,
+        pal.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+    let duo_y = p2.origin.y + 292.0;
+    let duo_h = 90.0;
+    let duo_area_w = (p2.size.x - 24.0 - 12.0) * 0.64;
+    let custom_x = p2.origin.x + 12.0 + duo_area_w + 12.0;
+    let custom_w = (p2.size.x - 24.0 - duo_area_w - 12.0).max(160.0);
+
+    let duo_items: [(&str, DuotonePreset); 6] = [
+        ("Sort", DuotonePreset::Sort),
+        ("Filter", DuotonePreset::Filter),
+        ("Sliders", DuotonePreset::Properties),
+        ("Fullscr", DuotonePreset::Fullscreen),
+        ("ZoomIn", DuotonePreset::ZoomIn),
+        ("Refresh", DuotonePreset::Refresh),
+    ];
+    let duo_gap = 6.0;
+    let duo_cell_w = ((duo_area_w - duo_gap * 5.0) / 6.0).max(58.0);
+    for (idx, (label, preset)) in duo_items.iter().enumerate() {
+        let cell = Rect::new(
+            p2.origin.x + 12.0 + idx as f32 * (duo_cell_w + duo_gap),
+            duo_y,
+            duo_cell_w,
+            duo_h,
+        );
+        let node = ctx.control(
+            PART_DUOTONE_MOTION_BASE + idx as u16,
+            cell,
+            Role::Button,
+            label,
+            false,
+        );
+        let hovered = ctx.canvas.hovered(node);
+        ctx.canvas.rect(
+            cell,
+            6.0,
+            if hovered {
+                pal.primary_soft
+            } else {
+                pal.card_bg
+            },
+            pal.card_border,
+            1.0,
+            0.0,
+        );
+        let icon_r = Rect::new(
+            cell.origin.x + (cell.size.x - 24.0) * 0.5,
+            cell.origin.y + 14.0,
+            24.0,
+            24.0,
+        );
+        let duotone_src = IconSource::Duotone(*preset);
+        let binding = icon_motion_action(
+            0,
+            &duotone_src,
+            None,
+            EnterDelayToken::Micro,
+            false,
+            false,
+            IconMotionOverride::Default,
+        );
+        ctx.canvas.icon_with_motion(
+            node,
+            icon_r,
+            &duotone_src,
+            IconRenderOptions::new(Token::ICON_PRIMARY)
+                .with_accent(Token::ICON_ACCENT)
+                .with_size(22.0)
+                .with_reduced_motion(reduced_motion),
+            binding,
+        );
+        if st.damage_overlay && hovered {
+            ctx.canvas.stroke(icon_r.inflate(2.0), 4.0, pal.danger, 1.5);
+        }
+        ctx.canvas.text(
+            label,
+            Rect::new(
+                cell.origin.x + 2.0,
+                cell.origin.y + 46.0,
+                cell.size.x - 4.0,
+                16.0,
+            ),
+            10.0,
+            pal.text,
+            AlignX::Center,
+            AlignY::Center,
+        );
+        ctx.canvas.text(
+            "Duotone",
+            Rect::new(
+                cell.origin.x + 2.0,
+                cell.origin.y + 66.0,
+                cell.size.x - 4.0,
+                14.0,
+            ),
+            9.0,
+            pal.text_muted,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+
+    // Featured CustomIconRig card (chained Builder + multi-segment keyframes + opacity_mul)
+    {
+        let card = Rect::new(custom_x, duo_y, custom_w, duo_h);
+        let node = ctx.control(
+            PART_CUSTOM_RIG,
+            card,
+            Role::Button,
+            "CustomIconRig Beacon",
+            false,
+        );
+        let hovered = ctx.canvas.hovered(node);
+        ctx.canvas.rect(
+            card,
+            6.0,
+            if hovered {
+                pal.primary_soft
+            } else {
+                pal.card_bg
+            },
+            pal.card_border,
+            1.0,
+            0.0,
+        );
+        let icon_r = Rect::new(card.origin.x + 14.0, card.origin.y + 27.0, 36.0, 36.0);
+        let custom_src = IconSource::Rig(Arc::new(custom_showcase_beacon_rig()));
+        let binding = icon_motion_action(
+            0,
+            &custom_src,
+            None,
+            EnterDelayToken::Micro,
+            false,
+            false,
+            IconMotionOverride::Default,
+        );
+        ctx.canvas.icon_with_motion(
+            node,
+            icon_r,
+            &custom_src,
+            IconRenderOptions::new(Token::ICON_PRIMARY)
+                .with_accent(Token::ICON_ACCENT)
+                .with_size(32.0)
+                .with_reduced_motion(reduced_motion),
+            binding,
+        );
+        if st.damage_overlay && hovered {
+            ctx.canvas.stroke(icon_r.inflate(2.0), 4.0, pal.danger, 1.5);
+        }
+        ctx.canvas.text(
+            "CustomIconRig (Builder)",
+            Rect::new(
+                card.origin.x + 58.0,
+                card.origin.y + 14.0,
+                (card.size.x - 66.0).max(80.0),
+                18.0,
+            ),
+            11.0,
+            pal.text,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        ctx.canvas.text(
+            "3 layers · 4 keyframes · opacity_mul",
+            Rect::new(
+                card.origin.x + 58.0,
+                card.origin.y + 38.0,
+                (card.size.x - 66.0).max(80.0),
+                16.0,
+            ),
+            9.5,
+            pal.text_muted,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        ctx.canvas.text(
+            "Hover: 0 GLSL · 0 re-raster · M3 clamp",
+            Rect::new(
+                card.origin.x + 58.0,
+                card.origin.y + 58.0,
+                (card.size.x - 66.0).max(80.0),
+                16.0,
+            ),
+            9.5,
+            pal.text_muted,
+            AlignX::Start,
+            AlignY::Center,
+        );
+    }
+
+    // Row 2D: Tier C (3 Analytic Vector Rigs: PasswordBox Eye, Copy->Check, Rating Star) + Tier A Fallback
     ctx.canvas.text(
         "Tier C (3 Analytic Vector Morphs · Stable Shape) & Tier A (Whole-Icon Affine Fallback):",
         Rect::new(
             p2.origin.x + 12.0,
-            p2.origin.y + 126.0,
+            p2.origin.y + 392.0,
             p2.size.x - 24.0,
             16.0,
         ),
@@ -1716,7 +2209,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
     let tc_w = ((p2.size.x - 24.0 - 24.0) / 4.0).max(90.0);
-    let tc_y = p2.origin.y + 146.0;
+    let tc_y = p2.origin.y + 412.0;
     let tc_h = 90.0;
 
     // 2B-1: PasswordBox Eye/EyeOff benchmark
@@ -2650,6 +3143,20 @@ mod tests {
         assert!(!policy_reduced.category(MotionCategory::Decorative).enabled);
         assert!(policy_reduced.category(MotionCategory::Movement).enabled);
 
+        // 验证自定义 CustomIconRig Builder 样例具备 3 层、首尾归零恒等与动态 opacity_mul 调制。
+        let beacon = custom_showcase_beacon_rig();
+        assert_eq!(beacon.layers().len(), 3);
+        let at_start = beacon.evaluate(0.0);
+        let at_mid = beacon.evaluate(0.35);
+        let at_end = beacon.evaluate(1.0);
+        assert!((at_start.layers[2].opacity - 0.85).abs() < 1e-4);
+        assert!(
+            at_mid.layers[2].opacity < 0.40,
+            "dynamic opacity_mul keyframe at t=0.35 should attenuate halo opacity, got {}",
+            at_mid.layers[2].opacity
+        );
+        assert!((at_end.layers[2].opacity - 0.85).abs() < 1e-4);
+
         let (scene, _images, glyphs) =
             render_icons_section(ICON_MOTION_SECTION as u8, &[0.0, 0.0, 1.0, 1.0], false);
         assert!(
@@ -2657,8 +3164,8 @@ mod tests {
             "Icon Motion showcase section must emit primitives for all 5 interactive panels"
         );
         assert!(
-            glyphs >= 15,
-            "Icon Motion showcase section should emit icons across M0-M4, Tier A/B/C wall, and 50-row table"
+            glyphs >= 40,
+            "Icon Motion showcase section should emit icons across M0-M4, Tier A profiles, expanded Tier B rigs, Duotone, CustomIconRig, and 50-row table (got {glyphs})"
         );
     }
 }

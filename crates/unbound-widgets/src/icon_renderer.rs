@@ -285,7 +285,8 @@ impl<'a> IconEmitContext<'a> {
         }
         // `IconSource::Animated` 与绑定动效槽位的图标在 `opacity <= 0.0` 下仍发射透明占位图元，
         // 严格保持 `(primitives.len(), payloads.len())` 恒定（Stable Shape 不变量）。
-        let keep_placeholder = preserve_stable_shape || matches!(source, IconSource::Animated(_));
+        let keep_placeholder =
+            preserve_stable_shape || matches!(source, IconSource::Animated(_) | IconSource::Rig(_));
         if options.opacity <= 0.0 && !keep_placeholder {
             return;
         }
@@ -405,6 +406,42 @@ impl<'a> IconEmitContext<'a> {
                     payloads,
                 );
                 // 子层已在内部各自写回合成后的 `transform_idx`（或静止态继承父 `transform_idx`），直接返回。
+                return;
+            }
+            IconSource::Duotone(preset) => {
+                let layered = preset.to_layered_source();
+                emit_layered_icon_source(
+                    &layered,
+                    target,
+                    options,
+                    self.scale,
+                    self.atlas,
+                    self.high_contrast,
+                    transform_idx,
+                    transforms,
+                    direct_rgba,
+                    &mut self.symbol_shaper,
+                    primitives,
+                    payloads,
+                );
+                return;
+            }
+            IconSource::Rig(rig) => {
+                let layered = rig.evaluate(0.0);
+                emit_layered_icon_source(
+                    &layered,
+                    target,
+                    options,
+                    self.scale,
+                    self.atlas,
+                    self.high_contrast,
+                    transform_idx,
+                    transforms,
+                    direct_rgba,
+                    &mut self.symbol_shaper,
+                    primitives,
+                    payloads,
+                );
                 return;
             }
             IconSource::System(sys) => {
@@ -3329,5 +3366,141 @@ mod tests {
             final_stats.r8_entries, 2,
             "each Tier B sub-part must occupy strictly 1 IconCacheKey"
         );
+    }
+
+    #[test]
+    fn custom_rig_and_duotone_preserve_sub_rect_zero_reraster_and_apply_opacity_mul() {
+        use crate::{IconDrawCommand, IconEmitContext};
+        use unbound_gpu::data::{GpuTransform, TRANSFORM_ANIMATED_BIT};
+        use unbound_icons::{
+            CustomIconRig, CustomIconRigLayer, DuotonePreset, IconLayerColor, PathIconSource,
+            RIG_VIEW_BOX_20, RigKeyframe, RigLayerMotion,
+        };
+        use unbound_math::Vec2;
+
+        let mut atlas = IconAtlas::new();
+        let rect = Rect::new(10.0, 10.0, 24.0, 24.0);
+
+        // 1. IconSource::Duotone 在静止态直接渲染为双色 Glyph 且 transform_idx == 0。
+        atlas.begin_frame(1);
+        let mut d_cmds = vec![IconDrawCommand::centered(
+            IconSource::duotone(DuotonePreset::Delete),
+            rect,
+            16.0,
+            IconRenderOptions::default(),
+        )];
+        let mut transforms = vec![GpuTransform::IDENTITY];
+        let mut prims = Vec::new();
+        let mut payloads = Vec::new();
+        IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
+            &mut d_cmds,
+            &mut transforms,
+            &mut prims,
+            &mut payloads,
+        );
+        assert_eq!(prims.len(), 2);
+        assert_eq!(transforms.len(), 1);
+        assert!(prims.iter().all(|p| p.transform_idx == 0));
+
+        // 2. IconSource::Rig 在静止态与运动态下 sub_rect 零变更、0 次重光栅化，且 opacity_mul 透传到图元透明度。
+        let bar = PathIconSource::new("M4 10H16", RIG_VIEW_BOX_20).with_stroke(1.5);
+        let dot = PathIconSource::new("M10 4V16", RIG_VIEW_BOX_20).with_stroke(1.5);
+        let rig = CustomIconRig::builder()
+            .with_layer(
+                CustomIconRigLayer::from_path(bar)
+                    .with_color(IconLayerColor::Foreground)
+                    .with_motion(
+                        RigLayerMotion::new().with_keyframe(
+                            RigKeyframe::at(0.5)
+                                .with_translate(Vec2::new(0.0, -0.08))
+                                .with_opacity_mul(0.5),
+                        ),
+                    ),
+            )
+            .with_layer(CustomIconRigLayer::from_path(dot).with_color(IconLayerColor::Accent));
+
+        atlas.begin_frame(2);
+        let mut r_cmds = vec![IconDrawCommand::centered(
+            IconSource::rig(rig.clone()),
+            rect,
+            16.0,
+            IconRenderOptions::default(),
+        )];
+        let mut transforms = vec![GpuTransform::IDENTITY];
+        prims.clear();
+        payloads.clear();
+        IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
+            &mut r_cmds,
+            &mut transforms,
+            &mut prims,
+            &mut payloads,
+        );
+        assert_eq!(prims.len(), 2);
+        assert_eq!(transforms.len(), 1);
+        assert!(prims.iter().all(|p| p.transform_idx == 0));
+        let rest_rects: Vec<([f32; 2], [f32; 2])> =
+            prims.iter().map(|p| (p.local_pos, p.size)).collect();
+        let rest_opacity = prims[0].opacity();
+        let rasters_after_rest = atlas.stats().rasterizations;
+
+        // 运动中段（p=0.5）：opacity_mul=0.5 生效，sub_rect 保持完全一致，0 次新增光栅化。
+        atlas.begin_frame(3);
+        let mut mid_cmds = vec![IconDrawCommand::centered(
+            IconSource::Layered(rig.evaluate(0.5)),
+            rect,
+            16.0,
+            IconRenderOptions::default(),
+        )];
+        let mut mid_transforms = vec![GpuTransform::IDENTITY];
+        let mut mid_prims = Vec::new();
+        let mut mid_payloads = Vec::new();
+        IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
+            &mut mid_cmds,
+            &mut mid_transforms,
+            &mut mid_prims,
+            &mut mid_payloads,
+        );
+        assert_eq!(mid_prims.len(), 2);
+        let mid_rects: Vec<([f32; 2], [f32; 2])> =
+            mid_prims.iter().map(|p| (p.local_pos, p.size)).collect();
+        assert_eq!(
+            mid_rects, rest_rects,
+            "CustomIconRig motion must never mutate sub_rect"
+        );
+        assert!(
+            (mid_prims[0].opacity() - rest_opacity * 0.5).abs() < 0.02,
+            "opacity_mul=0.5 must scale GPU primitive alpha, got {} vs {}",
+            mid_prims[0].opacity(),
+            rest_opacity
+        );
+        assert_ne!(mid_prims[0].transform_idx & TRANSFORM_ANIMATED_BIT, 0);
+        assert_eq!(mid_prims[1].transform_idx, 0);
+        assert_eq!(
+            atlas.stats().rasterizations,
+            rasters_after_rest,
+            "CustomIconRig motion must cause 0 IconAtlas re-rasterizations"
+        );
+
+        // 运动终点（p=1.0）：归零 transform_idx == 0 且恢复静止不透明度。
+        atlas.begin_frame(4);
+        let mut end_cmds = vec![IconDrawCommand::centered(
+            IconSource::Layered(rig.evaluate(1.0)),
+            rect,
+            16.0,
+            IconRenderOptions::default(),
+        )];
+        let mut end_transforms = vec![GpuTransform::IDENTITY];
+        let mut end_prims = Vec::new();
+        let mut end_payloads = Vec::new();
+        IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
+            &mut end_cmds,
+            &mut end_transforms,
+            &mut end_prims,
+            &mut end_payloads,
+        );
+        assert_eq!(end_prims.len(), 2);
+        assert_eq!(end_transforms.len(), 1);
+        assert!(end_prims.iter().all(|p| p.transform_idx == 0));
+        assert!((end_prims[0].opacity() - rest_opacity).abs() < 0.02);
     }
 }
