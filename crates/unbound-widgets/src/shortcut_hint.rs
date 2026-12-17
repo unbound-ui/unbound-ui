@@ -21,8 +21,9 @@ use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::kbd::{
-    emit_kbd_with_shaper, emit_kbd_with_text_ctx, KbdContent, KbdDesc, KbdSize,
-    KbdVariant, CONTROL_RADIUS,
+    CONTROL_RADIUS, KbdContent, KbdDesc, KbdSize, KbdVariant, center_glyphs_in_rect,
+    emit_kbd_with_shaper, emit_kbd_with_text_ctx, glyphs_visual_bounds,
+    measure_text_width_with_ctx,
 };
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined};
 use crate::{ControlState, WidgetOutput};
@@ -168,8 +169,7 @@ impl ShortcutHintDesc {
     /// 从 [`EffectiveBinding`] 构建快捷键提示描述符（已解绑时返回 `None`）。
     #[must_use]
     pub fn from_effective_binding(rect: Rect, binding: &EffectiveBinding) -> Option<Self> {
-        ShortcutDisplaySpec::from_effective_binding(binding)
-            .map(|spec| Self::from_spec(rect, spec))
+        ShortcutDisplaySpec::from_effective_binding(binding).map(|spec| Self::from_spec(rect, spec))
     }
 
     /// 从 [`CommandRegistry`] 与 [`KeymapOverrides`] 动态求值构建描述符（未注册或已解绑返回 `None`）。
@@ -246,6 +246,49 @@ impl ShortcutHintDesc {
 
     /// 按 `available_width` 与可选 [`TextCtx`] 计算防回环四级降级布局。
     pub fn compute_layout(&self, mut text_ctx: Option<&mut TextCtx<'_>>) -> ShortcutHintLayout {
+        let size = self.size;
+        let mut measure = |text: &str, font_size: f32, weight: u16| -> f32 {
+            if let Some(ctx) = text_ctx.as_deref_mut() {
+                measure_text_width_with_ctx(ctx, text, font_size, weight)
+            } else {
+                let scale = if size.font_size() > 0.0 {
+                    font_size / size.font_size()
+                } else {
+                    1.0
+                };
+                size.estimate_text_width(text) * scale
+            }
+        };
+        self.compute_layout_with_measurer(&mut measure)
+    }
+
+    /// 通过外部字形塑形回调实测字形包围盒宽度，计算防回环四级降级布局。
+    pub fn compute_layout_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
+        &self,
+        shape: &mut F,
+    ) -> ShortcutHintLayout {
+        let size = self.size;
+        let mut measure = |text: &str, font_size: f32, _weight: u16| -> f32 {
+            let quads = shape(text, Vec2::ZERO, font_size);
+            glyphs_visual_bounds(&quads)
+                .map(|b| b.width())
+                .filter(|&w| w > 0.0)
+                .unwrap_or_else(|| {
+                    let scale = if size.font_size() > 0.0 {
+                        font_size / size.font_size()
+                    } else {
+                        1.0
+                    };
+                    size.estimate_text_width(text) * scale
+                })
+        };
+        self.compute_layout_with_measurer(&mut measure)
+    }
+
+    fn compute_layout_with_measurer<M: FnMut(&str, f32, u16) -> f32>(
+        &self,
+        measure: &mut M,
+    ) -> ShortcutHintLayout {
         if self.spec.is_empty() {
             return ShortcutHintLayout {
                 level: ShortcutHintDegradeLevel::Hidden,
@@ -258,31 +301,31 @@ impl ShortcutHintDesc {
         }
 
         let Some(limit) = self.available_width.filter(|w| w.is_finite() && *w >= 0.0) else {
-            return self.layout_for(
+            return self.layout_for_with_measurer(
                 ShortcutHintDegradeLevel::Full,
                 self.dialect,
                 &self.spec,
-                text_ctx,
+                measure,
             );
         };
 
         // 第 1 级：完整方言展示。
-        let full = self.layout_for(
+        let full = self.layout_for_with_measurer(
             ShortcutHintDegradeLevel::Full,
             self.dialect,
             &self.spec,
-            text_ctx.as_deref_mut(),
+            measure,
         );
         if full.bounds.width() <= limit {
             return full;
         }
 
         // 第 2 级：紧凑符号方言。
-        let compact = self.layout_for(
+        let compact = self.layout_for_with_measurer(
             ShortcutHintDegradeLevel::CompactSymbols,
             KeyDisplayDialect::CompactSymbols,
             &self.spec,
-            text_ctx.as_deref_mut(),
+            measure,
         );
         if compact.bounds.width() <= limit {
             return compact;
@@ -290,11 +333,11 @@ impl ShortcutHintDesc {
 
         // 第 3 级：仅保留主绑定分支（裁掉备选分支）。
         let primary_spec = self.spec.primary_only();
-        let primary = self.layout_for(
+        let primary = self.layout_for_with_measurer(
             ShortcutHintDegradeLevel::PrimaryOnly,
             KeyDisplayDialect::CompactSymbols,
             &primary_spec,
-            text_ctx,
+            measure,
         );
         if primary.bounds.width() <= limit || self.overflow_policy == OverflowPolicy::Visible {
             return primary;
@@ -311,12 +354,12 @@ impl ShortcutHintDesc {
         }
     }
 
-    fn layout_for(
+    fn layout_for_with_measurer<M: FnMut(&str, f32, u16) -> f32>(
         &self,
         level: ShortcutHintDegradeLevel,
         dialect: KeyDisplayDialect,
         spec: &ShortcutDisplaySpec,
-        mut text_ctx: Option<&mut TextCtx<'_>>,
+        measure: &mut M,
     ) -> ShortcutHintLayout {
         let mut caps = Vec::new();
         let mut connectors = Vec::new();
@@ -348,11 +391,7 @@ impl ShortcutHintDesc {
             PHASE_BADGE_PAD_X
         };
 
-        let or_w = if let Some(ctx) = text_ctx.as_deref_mut() {
-            ctx.measure_line("or", self.size.font_size(), 400).x
-        } else {
-            2.0 * self.size.char_width()
-        };
+        let or_w = measure("or", self.size.font_size(), 400);
 
         for (b_idx, branch) in spec.branches.iter().enumerate() {
             if b_idx > 0 {
@@ -379,19 +418,14 @@ impl ShortcutHintDesc {
                             x += compact_cap_gap;
                         } else {
                             x += combo_gap;
-                            connectors.push(ConnectorItem::Plus(Rect::new(
-                                x, origin_y, plus_w, h,
-                            )));
+                            connectors.push(ConnectorItem::Plus(Rect::new(x, origin_y, plus_w, h)));
                             x += plus_w + combo_gap;
                         }
                     }
 
                     let content = KbdContent::from_token(token, dialect);
-                    let cap_w = content.measure_width_for_variant(
-                        self.size,
-                        self.variant,
-                        text_ctx.as_deref_mut(),
-                    );
+                    let cap_w =
+                        content.measure_width_for_variant_with(self.size, self.variant, measure);
                     let cap_rect = Rect::new(x, origin_y, cap_w, h);
                     let cap_desc = KbdDesc {
                         rect: cap_rect,
@@ -410,11 +444,7 @@ impl ShortcutHintDesc {
         if let Some(badge) = spec.non_default_phase_badge() {
             let badge_font = (self.size.font_size() - 1.5).max(9.0);
             let badge_weight = if is_plain { 400 } else { 500 };
-            let text_w = if let Some(ctx) = text_ctx {
-                ctx.measure_line(badge, badge_font, badge_weight).x
-            } else {
-                badge.chars().count() as f32 * (self.size.char_width() * 0.85)
-            };
+            let text_w = measure(badge, badge_font, badge_weight);
             let badge_w = text_w + badge_pad_x * 2.0;
             x += COMBO_GAP;
             connectors.push(ConnectorItem::PhaseBadge {
@@ -501,7 +531,7 @@ pub fn emit_shortcut_hint_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
     state: ControlState,
     mut shape: F,
 ) -> WidgetOutput {
-    let layout = desc.compute_layout(None);
+    let layout = desc.compute_layout_with_shaper(&mut shape);
     if layout.is_hidden() {
         return WidgetOutput {
             hit: None,
@@ -617,10 +647,20 @@ fn emit_connectors<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             }
             ConnectorItem::OrText(r) => {
                 let quads = if let Some(ctx) = text_ctx.as_deref_mut() {
-                    ctx.shape_line("or", *r, size.font_size(), 400, AlignX::Center, AlignY::Middle)
+                    let mut q = ctx.shape_line(
+                        "or",
+                        *r,
+                        size.font_size(),
+                        400,
+                        AlignX::Center,
+                        AlignY::Middle,
+                    );
+                    center_glyphs_in_rect(&mut q, *r);
+                    q
                 } else if let Some(shape) = shaper.as_deref_mut() {
-                    let y = r.origin.y + ((r.height() - size.font_size()) * 0.5).max(0.0);
-                    shape("or", Vec2::new(r.origin.x, y), size.font_size())
+                    let mut q = shape("or", Vec2::ZERO, size.font_size());
+                    center_glyphs_in_rect(&mut q, *r);
+                    q
                 } else {
                     Vec::new()
                 };
@@ -643,23 +683,21 @@ fn emit_connectors<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
                 }
                 let badge_font = (size.font_size() - 1.5).max(9.0);
                 let badge_weight = if is_plain { 400 } else { 500 };
-                let badge_pad = if is_plain {
-                    PLAIN_PHASE_BADGE_PAD_X
-                } else {
-                    PHASE_BADGE_PAD_X
-                };
                 let quads = if let Some(ctx) = text_ctx.as_deref_mut() {
-                    ctx.shape_line(
+                    let mut q = ctx.shape_line(
                         label,
                         *rect,
                         badge_font,
                         badge_weight,
                         AlignX::Center,
                         AlignY::Middle,
-                    )
+                    );
+                    center_glyphs_in_rect(&mut q, *rect);
+                    q
                 } else if let Some(shape) = shaper.as_deref_mut() {
-                    let y = rect.origin.y + ((rect.height() - badge_font) * 0.5).max(0.0);
-                    shape(label, Vec2::new(rect.origin.x + badge_pad, y), badge_font)
+                    let mut q = shape(label, Vec2::ZERO, badge_font);
+                    center_glyphs_in_rect(&mut q, *rect);
+                    q
                 } else {
                     Vec::new()
                 };
@@ -742,5 +780,158 @@ mod tests {
             .with_available_width(Some(8.0))
             .compute_layout(None);
         assert_eq!(hidden.level, ShortcutHintDegradeLevel::Hidden);
+    }
+
+    #[test]
+    fn shaper_path_expands_wide_caps_and_centers_or_and_phase_badge() {
+        use unbound_gpu::data::PrimType;
+        use unbound_input::{KeyCapTokenIr, ShortcutBranchIr, ShortcutStepIr, TriggerPhase};
+
+        let mut mock_shaper = |text: &str, origin: Vec2, font_size: f32| -> Vec<GlyphQuad> {
+            let line_h = (font_size * 1.4).round();
+            let glyph_h = font_size * 0.76;
+            let top_y = origin.y + line_h * 0.8 - glyph_h;
+            let mut cursor_x = origin.x;
+            let mut quads = Vec::new();
+            for ch in text.chars() {
+                let adv = if crate::kbd::is_east_asian_wide(ch) {
+                    font_size * 1.25
+                } else if ch.is_ascii() {
+                    font_size * 0.52
+                } else {
+                    font_size * 0.8
+                };
+                quads.push(GlyphQuad {
+                    rect: Rect::new(cursor_x, top_y, adv, glyph_h),
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                    layer: 0,
+                    color: false,
+                    msdf: false,
+                    phase: 0,
+                });
+                cursor_x += adv;
+            }
+            quads
+        };
+
+        // 构造包含 CJK 宽键帽、备选分支 `or` 与 `Hold` 阶段徽章的组合规格。
+        let spec = ShortcutDisplaySpec {
+            branches: vec![
+                ShortcutBranchIr {
+                    steps: vec![ShortcutStepIr {
+                        tokens: vec![
+                            KeyCapTokenIr::Keyboard("Ctrl".to_owned()),
+                            KeyCapTokenIr::Keyboard("任意字符".to_owned()), // lang-ok: CJK wide keycap layout fixture
+                        ],
+                    }],
+                },
+                ShortcutBranchIr {
+                    steps: vec![ShortcutStepIr {
+                        tokens: vec![KeyCapTokenIr::Keyboard("F2".to_owned())],
+                    }],
+                },
+            ],
+            phase: Some(TriggerPhase::Hold),
+        };
+        let desc =
+            ShortcutHintDesc::from_spec(Rect::new(10.0, 20.0, 400.0, KbdSize::Xs.height()), spec)
+                .with_dialect(KeyDisplayDialect::Windows)
+                .with_size(KbdSize::Xs);
+
+        let out =
+            emit_shortcut_hint_with_shaper(42, &desc, ControlState::default(), &mut mock_shaper);
+
+        // 收集键帽主体矩形（每个键帽 2 个 RoundedRect 取第 2 个，最后 1 个单 RoundedRect 是 PhaseBadge）。
+        let rounded: Vec<_> = out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::RoundedRect)
+            .collect();
+        // 3 个键帽 * 2 + 1 个 PhaseBadge = 7 个 RoundedRect。
+        assert_eq!(rounded.len(), 7);
+        let cap_rects = [
+            Rect::new(
+                rounded[1].local_pos[0],
+                rounded[1].local_pos[1],
+                rounded[1].size[0],
+                rounded[1].size[1],
+            ),
+            Rect::new(
+                rounded[3].local_pos[0],
+                rounded[3].local_pos[1],
+                rounded[3].size[0],
+                rounded[3].size[1],
+            ),
+            Rect::new(
+                rounded[5].local_pos[0],
+                rounded[5].local_pos[1],
+                rounded[5].size[0],
+                rounded[5].size[1],
+            ),
+        ];
+        let badge_rect = Rect::new(
+            rounded[6].local_pos[0],
+            rounded[6].local_pos[1],
+            rounded[6].size[0],
+            rounded[6].size[1],
+        );
+
+        // 相邻键帽及 PhaseBadge 均不可重叠。
+        assert!(cap_rects[0].max().x < cap_rects[1].origin.x);
+        assert!(cap_rects[1].max().x < cap_rects[2].origin.x);
+        assert!(cap_rects[2].max().x < badge_rect.origin.x);
+
+        // 宽键帽必须按实测 4 * 10.5 * 1.25 = 52.5 + 8 = 60.5 扩宽。
+        let expected_cjk_cap_w =
+            4.0 * KbdSize::Xs.font_size() * 1.25 + KbdSize::Xs.padding_x() * 2.0;
+        assert!(
+            cap_rects[1].width() >= expected_cjk_cap_w - 0.1,
+            "CJK cap width {} must expand to measured >= {expected_cjk_cap_w}",
+            cap_rects[1].width()
+        );
+
+        // 所有字形在垂直方向上均应与对应容器中心对齐（零下沉）。
+        let row_cy = 20.0 + KbdSize::Xs.height() * 0.5;
+        let glyph_prims: Vec<_> = out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Glyph)
+            .collect();
+        assert!(!glyph_prims.is_empty());
+        for g in &glyph_prims {
+            let g_cy = g.local_pos[1] + g.size[1] * 0.5;
+            assert!(
+                (g_cy - row_cy).abs() <= 0.6,
+                "glyph at x={} vertical center {g_cy} drifted from row center {row_cy}",
+                g.local_pos[0]
+            );
+        }
+
+        // PhaseBadge 内部字形必须水平与垂直居中且不越出 badge_rect。
+        let badge_glyphs: Vec<_> = glyph_prims
+            .iter()
+            .filter(|g| g.local_pos[0] >= badge_rect.origin.x - 1.0)
+            .collect();
+        assert!(!badge_glyphs.is_empty(), "PhaseBadge must emit glyphs");
+        let b_min_x = badge_glyphs
+            .iter()
+            .map(|g| g.local_pos[0])
+            .fold(f32::INFINITY, f32::min);
+        let b_max_x = badge_glyphs
+            .iter()
+            .map(|g| g.local_pos[0] + g.size[0])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let b_cx = (b_min_x + b_max_x) * 0.5;
+        let rect_cx = badge_rect.origin.x + badge_rect.width() * 0.5;
+        assert!(
+            b_min_x >= badge_rect.origin.x - 0.5 && b_max_x <= badge_rect.max().x + 0.5,
+            "PhaseBadge glyphs [{b_min_x}, {b_max_x}] overflowed badge_rect [{}, {}]",
+            badge_rect.origin.x,
+            badge_rect.max().x
+        );
+        assert!(
+            (b_cx - rect_cx).abs() <= 0.5,
+            "PhaseBadge glyph_cx={b_cx} != rect_cx={rect_cx}"
+        );
     }
 }

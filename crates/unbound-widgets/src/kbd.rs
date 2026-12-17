@@ -9,8 +9,7 @@
 
 use unbound_a11y::A11yNode;
 use unbound_input::{
-    KeyCapTokenIr, KeyDisplayDialect, MouseButton, ShortcutStepIr,
-    WheelDirection,
+    KeyCapTokenIr, KeyDisplayDialect, MouseButton, ShortcutStepIr, WheelDirection,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -88,12 +87,66 @@ impl KbdSize {
         }
     }
 
+    /// 估算 CJK / East Asian Wide 全角字符的单字符宽度（逻辑像素，无 `TextCtx` 时的回退测宽）。
+    #[must_use]
+    pub const fn wide_char_width(self) -> f32 {
+        match self {
+            Self::Xs => 11.0,
+            Self::Sm => 11.5,
+            Self::Md => 12.6,
+        }
+    }
+
+    /// 估算单行文本的逻辑像素宽度（区分 ASCII 半角与 CJK / East Asian Wide 全角字符）。
+    #[must_use]
+    pub fn estimate_text_width(self, text: &str) -> f32 {
+        estimate_text_width(text, self.char_width(), self.wide_char_width())
+    }
+
     /// 估算文本键帽整体宽度（保证 `>= min_width()` 且绝不截断内部字符）。
     #[must_use]
     pub fn measure_key_width(self, label: &str) -> f32 {
-        let chars = label.chars().count() as f32;
-        (chars * self.char_width() + self.padding_x() * 2.0).max(self.min_width())
+        (self.estimate_text_width(label) + self.padding_x() * 2.0).max(self.min_width())
     }
+}
+
+/// 判断字符是否属于 CJK / East Asian Wide 全角宽字符区间。
+#[must_use]
+pub(crate) const fn is_east_asian_wide(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x1100..=0x115F
+            | 0x2329..=0x232A
+            | 0x2E80..=0x303E
+            | 0x3040..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xA960..=0xA97F
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF01..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
+            | 0x20000..=0x2FFFD
+            | 0x30000..=0x3FFFD
+    )
+}
+
+/// 统一无 `TextCtx` 时的回退测宽估算器：按半角/全角区分步进宽度。
+#[must_use]
+pub(crate) fn estimate_text_width(text: &str, ascii_width: f32, wide_width: f32) -> f32 {
+    text.chars()
+        .map(|ch| {
+            if is_east_asian_wide(ch) {
+                wide_width
+            } else {
+                ascii_width
+            }
+        })
+        .sum()
 }
 
 /// 按键帽视觉变体。
@@ -118,12 +171,7 @@ impl KbdVariant {
     pub const fn resolve_tokens(self, disabled: bool) -> (Token, Token, Token, Token) {
         if disabled {
             return match self {
-                Self::Plain => (
-                    Token::NONE,
-                    Token::NONE,
-                    Token::NONE,
-                    Token::TEXT_DISABLED,
-                ),
+                Self::Plain => (Token::NONE, Token::NONE, Token::NONE, Token::TEXT_DISABLED),
                 Self::Subtle | Self::Outline => (
                     Token::CONTROL_DISABLED_BG,
                     Token::CONTROL_DISABLED_BORDER,
@@ -163,12 +211,7 @@ impl KbdVariant {
                 Token::NONE,
                 Token::SURFACE,
             ),
-            Self::Plain => (
-                Token::NONE,
-                Token::NONE,
-                Token::NONE,
-                Token::TEXT_SECONDARY,
-            ),
+            Self::Plain => (Token::NONE, Token::NONE, Token::NONE, Token::TEXT_SECONDARY),
         }
     }
 }
@@ -248,9 +291,9 @@ impl KbdContent {
                 return 0.0;
             }
             if let Some(ctx) = text_ctx {
-                ctx.measure_line(text, size.font_size(), weight).x
+                measure_text_width_with_ctx(ctx, text, size.font_size(), weight)
             } else {
-                text.chars().count() as f32 * size.char_width()
+                size.estimate_text_width(text)
             }
         };
 
@@ -281,8 +324,50 @@ impl KbdContent {
         variant: KbdVariant,
         text_ctx: Option<&mut TextCtx<'_>>,
     ) -> f32 {
-        let weight = if variant == KbdVariant::Plain { 400 } else { 500 };
+        let weight = if variant == KbdVariant::Plain {
+            400
+        } else {
+            500
+        };
         let inner_w = self.measure_inner_width(size, weight, text_ctx);
+        if variant == KbdVariant::Plain {
+            inner_w.max(1.0)
+        } else {
+            (inner_w + size.padding_x() * 2.0).max(size.min_width())
+        }
+    }
+
+    /// 使用外部测宽回调按指定变体测量内容在指定尺寸下的推荐宽度。
+    pub(crate) fn measure_width_for_variant_with<F: FnMut(&str, f32, u16) -> f32>(
+        &self,
+        size: KbdSize,
+        variant: KbdVariant,
+        measure_text: &mut F,
+    ) -> f32 {
+        let weight = if variant == KbdVariant::Plain {
+            400
+        } else {
+            500
+        };
+        let font_size = size.font_size();
+        let inner_w = match self {
+            Self::Text(text) => {
+                if text.is_empty() {
+                    0.0
+                } else {
+                    measure_text(text, font_size, weight)
+                }
+            }
+            Self::Mouse { action_label, .. } | Self::Wheel { action_label, .. } => {
+                if let Some(action) = action_label.as_deref().filter(|s| !s.is_empty()) {
+                    MICRO_ICON_WIDTH
+                        + MICRO_ICON_ACTION_GAP
+                        + measure_text(action, font_size, weight)
+                } else {
+                    MICRO_ICON_WIDTH
+                }
+            }
+        };
         if variant == KbdVariant::Plain {
             inner_w.max(1.0)
         } else {
@@ -414,11 +499,42 @@ pub fn emit_kbd_with_text_ctx(
     state: ControlState,
     text_ctx: Option<&mut TextCtx<'_>>,
 ) -> WidgetOutput {
+    let mut effective_desc = desc.clone();
     let glyphs = match text_ctx {
-        Some(ctx) => shape_kbd_content_with_ctx(desc, ctx),
+        Some(ctx) => shape_kbd_content_with_ctx(&mut effective_desc, ctx),
         None => Vec::new(),
     };
-    emit_kbd_inner(desc, state, &glyphs)
+    emit_kbd_inner(&effective_desc, state, &glyphs)
+}
+
+/// 使用 [`TextCtx`] 实测单行文本宽度：取排版 advance 宽与真实字形包围盒宽的较大值，
+/// 防止字形光栅化外扩或悬垂导致键帽胶囊右边界被突破。
+pub(crate) fn measure_text_width_with_ctx(
+    ctx: &mut TextCtx<'_>,
+    text: &str,
+    font_size: f32,
+    weight: u16,
+) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let advance_w = ctx.measure_line(text, font_size, weight).x;
+    let probe_rect = Rect::new(
+        0.0,
+        0.0,
+        (advance_w + font_size * 2.0).max(64.0),
+        (font_size * 2.0).max(24.0),
+    );
+    let quads = ctx.shape_line(
+        text,
+        probe_rect,
+        font_size,
+        weight,
+        AlignX::Left,
+        AlignY::Top,
+    );
+    let ink_w = glyphs_visual_bounds(&quads).map_or(0.0, |b| b.width());
+    advance_w.max(ink_w)
 }
 
 /// 通过外部字形塑形回调发射单个按键帽（零私有图集）。
@@ -429,67 +545,183 @@ pub fn emit_kbd_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     state: ControlState,
     mut shape: F,
 ) -> WidgetOutput {
-    let glyphs = shape_kbd_content_with_shaper(desc, &mut shape);
-    emit_kbd_inner(desc, state, &glyphs)
+    let mut effective_desc = desc.clone();
+    let glyphs = shape_kbd_content_with_shaper(&mut effective_desc, &mut shape);
+    emit_kbd_inner(&effective_desc, state, &glyphs)
 }
 
-fn shape_kbd_content_with_ctx(desc: &KbdDesc, ctx: &mut TextCtx<'_>) -> Vec<GlyphQuad> {
-    let r = desc.rect;
+/// 计算一组字形图元的实际视觉墨水包围盒。
+#[must_use]
+pub(crate) fn glyphs_visual_bounds(quads: &[GlyphQuad]) -> Option<Rect> {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for q in quads {
+        let x0 = q.rect.origin.x;
+        let y0 = q.rect.origin.y;
+        let x1 = x0 + q.rect.size.x.max(0.0);
+        let y1 = y0 + q.rect.size.y.max(0.0);
+        if x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite() {
+            min_x = min_x.min(x0);
+            min_y = min_y.min(y0);
+            max_x = max_x.max(x1);
+            max_y = max_y.max(y1);
+        }
+    }
+    if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
+        Some(Rect::new(
+            min_x,
+            min_y,
+            (max_x - min_x).max(0.0),
+            (max_y - min_y).max(0.0),
+        ))
+    } else {
+        None
+    }
+}
+
+/// 将字形集合按其实际视觉包围盒平移，使水平与垂直几何中心精确对齐 `target` 中心。
+pub(crate) fn center_glyphs_in_rect(quads: &mut [GlyphQuad], target: Rect) {
+    let Some(bounds) = glyphs_visual_bounds(quads) else {
+        return;
+    };
+    let target_cx = target.origin.x + target.width() * 0.5;
+    let target_cy = target.origin.y + target.height() * 0.5;
+    let bounds_cx = bounds.origin.x + bounds.width() * 0.5;
+    let bounds_cy = bounds.origin.y + bounds.height() * 0.5;
+    let dx = target_cx - bounds_cx;
+    let dy = target_cy - bounds_cy;
+    for q in quads {
+        q.rect.origin.x += dx;
+        q.rect.origin.y += dy;
+    }
+}
+
+/// 将字形集合水平左对齐到 `left_x`、垂直几何中心对齐 `target` 中心。
+pub(crate) fn align_glyphs_left_middle(quads: &mut [GlyphQuad], left_x: f32, target: Rect) {
+    let Some(bounds) = glyphs_visual_bounds(quads) else {
+        return;
+    };
+    let target_cy = target.origin.y + target.height() * 0.5;
+    let bounds_cy = bounds.origin.y + bounds.height() * 0.5;
+    let dx = left_x - bounds.origin.x;
+    let dy = target_cy - bounds_cy;
+    for q in quads {
+        q.rect.origin.x += dx;
+        q.rect.origin.y += dy;
+    }
+}
+
+fn ensure_cap_width_for_ink(desc: &mut KbdDesc, ink_width: f32, has_micro_icon: bool) {
+    let is_plain = desc.variant == KbdVariant::Plain;
+    let pad_x = if is_plain { 0.0 } else { desc.size.padding_x() };
+    let inner_w = if has_micro_icon {
+        MICRO_ICON_WIDTH + MICRO_ICON_ACTION_GAP + ink_width
+    } else {
+        ink_width
+    };
+    let required_w = if is_plain {
+        inner_w.max(1.0)
+    } else {
+        (inner_w + pad_x * 2.0).max(desc.size.min_width())
+    };
+    if required_w > desc.rect.size.x {
+        desc.rect.size.x = required_w;
+    }
+}
+
+fn shape_kbd_content_with_ctx(desc: &mut KbdDesc, ctx: &mut TextCtx<'_>) -> Vec<GlyphQuad> {
     let font_size = desc.size.font_size();
     let is_plain = desc.variant == KbdVariant::Plain;
     let pad_x = if is_plain { 0.0 } else { desc.size.padding_x() };
     let weight = if is_plain { 400 } else { 500 };
-    match &desc.content {
+    match desc.content.clone() {
         KbdContent::Text(label) => {
             if label.is_empty() {
-                Vec::new()
-            } else {
-                ctx.shape_line(label, r, font_size, weight, AlignX::Center, AlignY::Middle)
+                return Vec::new();
             }
+            // 与 `shaper` 路径对齐：即便调用方传入零宽/零高探针 `Rect`，也先以最小尺寸完成塑形，
+            // 再由 `ensure_cap_width_for_ink` 按实测墨水宽度自动扩宽。
+            let shape_rect = Rect::new(
+                desc.rect.origin.x,
+                desc.rect.origin.y,
+                desc.rect.width().max(desc.size.min_width()).max(1.0),
+                desc.rect.height().max(desc.size.height()).max(1.0),
+            );
+            let mut quads = ctx.shape_line(
+                &label,
+                shape_rect,
+                font_size,
+                weight,
+                AlignX::Center,
+                AlignY::Middle,
+            );
+            if let Some(bounds) = glyphs_visual_bounds(&quads) {
+                ensure_cap_width_for_ink(desc, bounds.width(), false);
+            }
+            center_glyphs_in_rect(&mut quads, desc.rect);
+            quads
         }
         KbdContent::Mouse { action_label, .. } | KbdContent::Wheel { action_label, .. } => {
-            if let Some(action) = action_label {
-                let text_x = r.origin.x + pad_x + MICRO_ICON_WIDTH + MICRO_ICON_ACTION_GAP;
-                let text_w = (r.max().x - pad_x - text_x).max(0.0);
-                let text_rect = Rect::new(text_x, r.origin.y, text_w, r.height());
-                ctx.shape_line(action, text_rect, font_size, weight, AlignX::Left, AlignY::Middle)
-            } else {
-                Vec::new()
+            let Some(action) = action_label.filter(|s| !s.is_empty()) else {
+                return Vec::new();
+            };
+            let text_x = desc.rect.origin.x + pad_x + MICRO_ICON_WIDTH + MICRO_ICON_ACTION_GAP;
+            let text_w = (desc.rect.max().x - pad_x - text_x).max(font_size * 2.0);
+            let text_h = desc.rect.height().max(desc.size.height()).max(1.0);
+            let text_rect = Rect::new(text_x, desc.rect.origin.y, text_w, text_h);
+            let mut quads = ctx.shape_line(
+                &action,
+                text_rect,
+                font_size,
+                weight,
+                AlignX::Left,
+                AlignY::Middle,
+            );
+            if let Some(bounds) = glyphs_visual_bounds(&quads) {
+                ensure_cap_width_for_ink(desc, bounds.width(), true);
             }
+            let left_x = desc.rect.origin.x + pad_x + MICRO_ICON_WIDTH + MICRO_ICON_ACTION_GAP;
+            align_glyphs_left_middle(&mut quads, left_x, desc.rect);
+            quads
         }
     }
 }
 
 fn shape_kbd_content_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
-    desc: &KbdDesc,
+    desc: &mut KbdDesc,
     shape: &mut F,
 ) -> Vec<GlyphQuad> {
-    let r = desc.rect;
     let font_size = desc.size.font_size();
     let pad_x = if desc.variant == KbdVariant::Plain {
         0.0
     } else {
         desc.size.padding_x()
     };
-    match &desc.content {
+    match desc.content.clone() {
         KbdContent::Text(label) => {
             if label.is_empty() {
-                Vec::new()
-            } else {
-                let est_w = (label.chars().count() as f32 * desc.size.char_width()).min(r.width());
-                let x = r.origin.x + ((r.width() - est_w) * 0.5).max(0.0);
-                let y = r.origin.y + ((r.height() - font_size) * 0.5).max(0.0);
-                shape(label, Vec2::new(x, y), font_size)
+                return Vec::new();
             }
+            let mut quads = shape(&label, Vec2::ZERO, font_size);
+            if let Some(bounds) = glyphs_visual_bounds(&quads) {
+                ensure_cap_width_for_ink(desc, bounds.width(), false);
+            }
+            center_glyphs_in_rect(&mut quads, desc.rect);
+            quads
         }
         KbdContent::Mouse { action_label, .. } | KbdContent::Wheel { action_label, .. } => {
-            if let Some(action) = action_label {
-                let x = r.origin.x + pad_x + MICRO_ICON_WIDTH + MICRO_ICON_ACTION_GAP;
-                let y = r.origin.y + ((r.height() - font_size) * 0.5).max(0.0);
-                shape(action, Vec2::new(x, y), font_size)
-            } else {
-                Vec::new()
+            let Some(action) = action_label.filter(|s| !s.is_empty()) else {
+                return Vec::new();
+            };
+            let mut quads = shape(&action, Vec2::ZERO, font_size);
+            if let Some(bounds) = glyphs_visual_bounds(&quads) {
+                ensure_cap_width_for_ink(desc, bounds.width(), true);
             }
+            let left_x = desc.rect.origin.x + pad_x + MICRO_ICON_WIDTH + MICRO_ICON_ACTION_GAP;
+            align_glyphs_left_middle(&mut quads, left_x, desc.rect);
+            quads
         }
     }
 }
@@ -566,12 +798,7 @@ fn emit_kbd_inner(desc: &KbdDesc, state: ControlState, glyphs: &[GlyphQuad]) -> 
     }
 }
 
-fn micro_icon_rect(
-    cap_rect: Rect,
-    size: KbdSize,
-    variant: KbdVariant,
-    has_action: bool,
-) -> Rect {
+fn micro_icon_rect(cap_rect: Rect, size: KbdSize, variant: KbdVariant, has_action: bool) -> Rect {
     let icon_h = (cap_rect.height() - 4.0).clamp(10.0, 14.0);
     let icon_w = MICRO_ICON_WIDTH;
     let pad_x = if variant == KbdVariant::Plain {
@@ -606,16 +833,39 @@ fn emit_mouse_micro_glyph(
     let mid_x = body_x + body_w * 0.5;
 
     let highlight_rect = match button {
-        MouseButton::Left => Rect::new(body_x + 1.0, body_y + 1.0, body_w * 0.5 - 1.5, split_y - body_y - 1.5),
-        MouseButton::Right => Rect::new(mid_x + 0.5, body_y + 1.0, body_w * 0.5 - 1.5, split_y - body_y - 1.5),
-        MouseButton::Middle => Rect::new(mid_x - 1.5, body_y + 1.5, 3.0, (split_y - body_y - 2.5).max(2.0)),
+        MouseButton::Left => Rect::new(
+            body_x + 1.0,
+            body_y + 1.0,
+            body_w * 0.5 - 1.5,
+            split_y - body_y - 1.5,
+        ),
+        MouseButton::Right => Rect::new(
+            mid_x + 0.5,
+            body_y + 1.0,
+            body_w * 0.5 - 1.5,
+            split_y - body_y - 1.5,
+        ),
+        MouseButton::Middle => Rect::new(
+            mid_x - 1.5,
+            body_y + 1.5,
+            3.0,
+            (split_y - body_y - 2.5).max(2.0),
+        ),
         MouseButton::X1 => Rect::new(body_x - 1.0, body_y + body_h * 0.52, 2.5, body_h * 0.24),
         MouseButton::X2 => Rect::new(body_x - 1.0, body_y + body_h * 0.30, 2.5, body_h * 0.24),
         MouseButton::Other(_) => Rect::new(body_x + 2.0, split_y + 2.0, body_w - 4.0, body_h * 0.3),
     };
 
     primitives.push(surface(highlight_rect, 0.0, color, z));
-    primitives.push(outlined(body, CONTROL_RADIUS, Token::NONE, color, 1.1, 0.0, z));
+    primitives.push(outlined(
+        body,
+        CONTROL_RADIUS,
+        Token::NONE,
+        color,
+        1.1,
+        0.0,
+        z,
+    ));
     curve_stroke(
         [body_x + 1.0, split_y],
         [body_x + body_w - 1.0, split_y],
@@ -664,24 +914,120 @@ fn emit_wheel_micro_glyph(
     let arm = (half_w.min(half_h) * 0.55).max(2.0);
     match direction {
         WheelDirection::Up => {
-            curve_stroke([cx, cy + arm], [cx, cy - arm], 1.1, color, z, primitives, payloads);
-            curve_stroke([cx - arm * 0.7, cy - arm * 0.2], [cx, cy - arm], 1.1, color, z, primitives, payloads);
-            curve_stroke([cx + arm * 0.7, cy - arm * 0.2], [cx, cy - arm], 1.1, color, z, primitives, payloads);
+            curve_stroke(
+                [cx, cy + arm],
+                [cx, cy - arm],
+                1.1,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
+            curve_stroke(
+                [cx - arm * 0.7, cy - arm * 0.2],
+                [cx, cy - arm],
+                1.1,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
+            curve_stroke(
+                [cx + arm * 0.7, cy - arm * 0.2],
+                [cx, cy - arm],
+                1.1,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
         }
         WheelDirection::Down => {
-            curve_stroke([cx, cy - arm], [cx, cy + arm], 1.1, color, z, primitives, payloads);
-            curve_stroke([cx - arm * 0.7, cy + arm * 0.2], [cx, cy + arm], 1.1, color, z, primitives, payloads);
-            curve_stroke([cx + arm * 0.7, cy + arm * 0.2], [cx, cy + arm], 1.1, color, z, primitives, payloads);
+            curve_stroke(
+                [cx, cy - arm],
+                [cx, cy + arm],
+                1.1,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
+            curve_stroke(
+                [cx - arm * 0.7, cy + arm * 0.2],
+                [cx, cy + arm],
+                1.1,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
+            curve_stroke(
+                [cx + arm * 0.7, cy + arm * 0.2],
+                [cx, cy + arm],
+                1.1,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
         }
         WheelDirection::Left => {
-            curve_stroke([cx + arm, cy], [cx - arm, cy], 1.1, color, z, primitives, payloads);
-            curve_stroke([cx - arm * 0.2, cy - arm * 0.7], [cx - arm, cy], 1.1, color, z, primitives, payloads);
-            curve_stroke([cx - arm * 0.2, cy + arm * 0.7], [cx - arm, cy], 1.1, color, z, primitives, payloads);
+            curve_stroke(
+                [cx + arm, cy],
+                [cx - arm, cy],
+                1.1,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
+            curve_stroke(
+                [cx - arm * 0.2, cy - arm * 0.7],
+                [cx - arm, cy],
+                1.1,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
+            curve_stroke(
+                [cx - arm * 0.2, cy + arm * 0.7],
+                [cx - arm, cy],
+                1.1,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
         }
         WheelDirection::Right => {
-            curve_stroke([cx - arm, cy], [cx + arm, cy], 1.1, color, z, primitives, payloads);
-            curve_stroke([cx + arm * 0.2, cy - arm * 0.7], [cx + arm, cy], 1.1, color, z, primitives, payloads);
-            curve_stroke([cx + arm * 0.2, cy + arm * 0.7], [cx + arm, cy], 1.1, color, z, primitives, payloads);
+            curve_stroke(
+                [cx - arm, cy],
+                [cx + arm, cy],
+                1.1,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
+            curve_stroke(
+                [cx + arm * 0.2, cy - arm * 0.7],
+                [cx + arm, cy],
+                1.1,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
+            curve_stroke(
+                [cx + arm * 0.2, cy + arm * 0.7],
+                [cx + arm, cy],
+                1.1,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
         }
     }
 }
@@ -777,12 +1123,12 @@ impl KbdChordDesc {
         let sep_w = if self.separator.is_empty() {
             0.0
         } else {
-            self.separator.chars().count() as f32 * self.size.char_width() + self.gap * 2.0
+            self.size.estimate_text_width(&self.separator) + self.gap * 2.0
         };
         let mut x = self.origin.x;
         for (idx, key) in self.keys.iter().enumerate() {
             let w = if self.variant == KbdVariant::Plain {
-                (key.chars().count() as f32 * self.size.char_width()).max(1.0)
+                self.size.estimate_text_width(key).max(1.0)
             } else {
                 self.size.measure_key_width(key)
             };
@@ -918,7 +1264,9 @@ mod tests {
         assert_eq!(normalize_key_label("p"), "P");
         assert_eq!(normalize_key_label("f12"), "F12");
 
-        let chord = unbound_input::InputChord::character('p').with_ctrl().with_shift();
+        let chord = unbound_input::InputChord::character('p')
+            .with_ctrl()
+            .with_shift();
         let spec = unbound_input::ShortcutDisplaySpec::from_chord(chord);
         let desc = KbdChordDesc::from_step(
             Vec2::new(10.0, 10.0),
@@ -941,8 +1289,8 @@ mod tests {
         assert_eq!(single_out.a11y.as_ref().unwrap().label, "Esc");
         assert_eq!(single_out.primitives.len(), 2);
 
-        let chord = KbdChordDesc::from_keys(Vec2::new(16.0, 48.0), &["ctrl", "k"])
-            .with_size(KbdSize::Md);
+        let chord =
+            KbdChordDesc::from_keys(Vec2::new(16.0, 48.0), &["ctrl", "k"]).with_size(KbdSize::Md);
         let chord_out = emit_kbd_chord(2, &chord, ControlState::default(), &[]);
         assert_eq!(chord_out.a11y.as_ref().unwrap().label, "Ctrl+K");
         // 2 个键帽（各 2 图元）+ 1 个 `+` 分隔符（2 线段）= 6 图元。
@@ -1002,8 +1350,8 @@ mod tests {
             (Token::NONE, Token::NONE, Token::NONE, Token::TEXT_DISABLED)
         );
 
-        let plain_single =
-            KbdDesc::sized_at(Vec2::new(16.0, 16.0), "esc", KbdSize::Xs).with_variant(KbdVariant::Plain);
+        let plain_single = KbdDesc::sized_at(Vec2::new(16.0, 16.0), "esc", KbdSize::Xs)
+            .with_variant(KbdVariant::Plain);
         let plain_chord = KbdChordDesc::from_keys(Vec2::new(16.0, 48.0), &["ctrl", "s"])
             .with_size(KbdSize::Xs)
             .with_variant(KbdVariant::Plain);
@@ -1026,9 +1374,172 @@ mod tests {
                         };
                         assert_eq!(emit_kbd(10, &plain_single, st, &[]).primitives.len(), 0);
                         // 仅包含 1 个 `+` 分隔符的 2 条线段。
-                        assert_eq!(emit_kbd_chord(11, &plain_chord, st, &[]).primitives.len(), 2);
+                        assert_eq!(
+                            emit_kbd_chord(11, &plain_chord, st, &[]).primitives.len(),
+                            2
+                        );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn fallback_width_accounts_for_cjk_and_fullwidth_characters() {
+        let cjk = "任意字符"; // lang-ok: CJK wide keycap measurement fixture
+        let mixed = "Ctrl+任意"; // lang-ok: mixed ASCII and CJK keycap fixture
+        let fullwidth = "ＡＢＣＤ"; // lang-ok: fullwidth Latin measurement fixture
+        let ascii_four = "Ctrl";
+
+        for size in [KbdSize::Xs, KbdSize::Sm, KbdSize::Md] {
+            let ascii_w = size.measure_key_width(ascii_four);
+            let cjk_w = size.measure_key_width(cjk);
+            let fullwidth_w = size.measure_key_width(fullwidth);
+
+            // 4 个全角汉字/全角字母的估算宽度必须显著大于 4 个 ASCII 半角字符，
+            // 且至少容纳 4 * font_size + 2 * padding_x，避免宽字符越出胶囊右边界。
+            let min_expected_cjk = 4.0 * size.font_size() + size.padding_x() * 2.0;
+            assert!(
+                cjk_w > ascii_w + 12.0 && cjk_w >= min_expected_cjk,
+                "{size:?}: CJK width {cjk_w} must exceed ASCII {ascii_w} and >= {min_expected_cjk}"
+            );
+            assert!(
+                fullwidth_w >= min_expected_cjk,
+                "{size:?}: fullwidth width {fullwidth_w} must be >= {min_expected_cjk}"
+            );
+
+            // KbdContent::measure_width(_, None) 必须与 KbdSize::measure_key_width 一致。
+            let content_w = KbdContent::Text(cjk.to_owned()).measure_width(size, None);
+            assert!(
+                (content_w - cjk_w).abs() < 0.01,
+                "{size:?}: KbdContent fallback width {content_w} must match measure_key_width {cjk_w}"
+            );
+
+            // 混合字符串宽度大于纯 ASCII 等字符数。
+            let mixed_w = size.measure_key_width(mixed);
+            assert!(
+                mixed_w > size.measure_key_width("Ctrl+AB"),
+                "{size:?}: mixed width {mixed_w} must exceed same-length ASCII"
+            );
+
+            // KbdChordDesc::keycap_rects 在 Subtle 与 Plain 下均需按宽字符分配且不重叠。
+            let chord = KbdChordDesc::from_keys(Vec2::ZERO, &["Ctrl", cjk]).with_size(size);
+            let rects = chord.keycap_rects();
+            assert_eq!(rects.len(), 2);
+            assert!(rects[1].width() >= min_expected_cjk);
+            assert!(rects[0].max().x < rects[1].origin.x);
+
+            let plain_chord = chord.with_variant(KbdVariant::Plain);
+            let plain_rects = plain_chord.keycap_rects();
+            assert_eq!(plain_rects.len(), 2);
+            assert!(plain_rects[1].width() >= 4.0 * size.font_size());
+            assert!(plain_rects[0].max().x < plain_rects[1].origin.x);
+        }
+    }
+
+    #[test]
+    fn shaper_path_expands_for_real_glyph_bounds_and_centers_horizontally_and_vertically() {
+        use unbound_gpu::data::PrimType;
+
+        // 模拟真实 TextSystem::shape_line：origin 为 1.4*font_size 行盒顶边，
+        // 字形基线落在 +0.8*line_height，且宽字符故意大于回退估算以验证实测扩宽。
+        let mut mock_shaper = |text: &str, origin: Vec2, font_size: f32| -> Vec<GlyphQuad> {
+            let line_h = (font_size * 1.4).round();
+            let glyph_h = font_size * 0.76;
+            let baseline_y = origin.y + line_h * 0.8;
+            let top_y = baseline_y - glyph_h;
+            let mut cursor_x = origin.x;
+            let mut quads = Vec::new();
+            for ch in text.chars() {
+                let adv = if is_east_asian_wide(ch) {
+                    font_size * 1.2
+                } else if ch.is_ascii() {
+                    font_size * 0.52
+                } else {
+                    font_size * 0.8
+                };
+                quads.push(GlyphQuad {
+                    rect: Rect::new(cursor_x, top_y, adv, glyph_h),
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                    layer: 0,
+                    color: false,
+                    msdf: false,
+                    phase: 0,
+                });
+                cursor_x += adv;
+            }
+            quads
+        };
+
+        let samples = [
+            "Ctrl",
+            "Backspace",
+            "↑",
+            "任意字符",  // lang-ok: CJK wide keycap centering fixture
+            "Ctrl+任意", // lang-ok: mixed ASCII and CJK keycap centering fixture
+        ];
+
+        for size in [KbdSize::Xs, KbdSize::Sm, KbdSize::Md] {
+            for label in samples {
+                let desc = KbdDesc::sized_at(Vec2::new(20.0, 14.0), label, size);
+                let out = emit_kbd_with_shaper(1, &desc, ControlState::default(), &mut mock_shaper);
+
+                // 第 2 个 RoundedRect（z + 1）是键帽主体外框。
+                let cap_prim = out
+                    .primitives
+                    .iter()
+                    .filter(|p| p.prim_type() == PrimType::RoundedRect)
+                    .nth(1)
+                    .expect("boxed Kbd must emit body RoundedRect");
+                let cap_x = cap_prim.local_pos[0];
+                let cap_y = cap_prim.local_pos[1];
+                let cap_w = cap_prim.size[0];
+                let cap_h = cap_prim.size[1];
+
+                let mut min_x = f32::INFINITY;
+                let mut min_y = f32::INFINITY;
+                let mut max_x = f32::NEG_INFINITY;
+                let mut max_y = f32::NEG_INFINITY;
+                for p in out
+                    .primitives
+                    .iter()
+                    .filter(|p| p.prim_type() == PrimType::Glyph)
+                {
+                    min_x = min_x.min(p.local_pos[0]);
+                    min_y = min_y.min(p.local_pos[1]);
+                    max_x = max_x.max(p.local_pos[0] + p.size[0]);
+                    max_y = max_y.max(p.local_pos[1] + p.size[1]);
+                }
+                assert!(min_x.is_finite(), "label '{label}' must emit glyphs");
+                let ink_w = max_x - min_x;
+                assert!(
+                    cap_w >= ink_w + size.padding_x() * 2.0 - 0.05,
+                    "{size:?} '{label}': cap_w={cap_w} < ink_w={ink_w} + 2*pad"
+                );
+                assert!(
+                    min_x >= cap_x + size.padding_x() - 0.5
+                        && max_x <= cap_x + cap_w - size.padding_x() + 0.5,
+                    "{size:?} '{label}': glyph X [{min_x}, {max_x}] overflowed cap [{cap_x}, {}]",
+                    cap_x + cap_w
+                );
+                assert!(
+                    min_y >= cap_y - 0.5 && max_y <= cap_y + cap_h + 0.5,
+                    "{size:?} '{label}': glyph Y [{min_y}, {max_y}] overflowed cap [{cap_y}, {}]",
+                    cap_y + cap_h
+                );
+
+                let glyph_cx = (min_x + max_x) * 0.5;
+                let glyph_cy = (min_y + max_y) * 0.5;
+                let cap_cx = cap_x + cap_w * 0.5;
+                let cap_cy = cap_y + cap_h * 0.5;
+                assert!(
+                    (glyph_cx - cap_cx).abs() <= 0.5,
+                    "{size:?} '{label}': glyph_cx={glyph_cx} != cap_cx={cap_cx}"
+                );
+                assert!(
+                    (glyph_cy - cap_cy).abs() <= 0.5,
+                    "{size:?} '{label}': glyph_cy={glyph_cy} != cap_cy={cap_cy}"
+                );
             }
         }
     }

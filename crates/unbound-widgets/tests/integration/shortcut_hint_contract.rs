@@ -619,3 +619,266 @@ fn issue_694_menu_shortcut_hint_rebases_glyph_payload_indices_after_labels() {
         }
     });
 }
+
+#[test]
+fn issue_2080_kbd_and_shortcut_hint_dual_path_cjk_zero_overflow_and_geometric_centering() {
+    use unbound_input::{KeyCapTokenIr, ShortcutBranchIr, ShortcutDisplaySpec, ShortcutStepIr};
+    use unbound_text::TextStyle;
+    use unbound_widgets::kbd::{CONTROL_RADIUS, emit_kbd_with_shaper};
+    use unbound_widgets::shortcut_hint::emit_shortcut_hint_with_shaper;
+
+    let samples = [
+        "Ctrl",
+        "Backspace",
+        "↑",
+        "任意字符",  // lang-ok: CJK wide keycap dual-path contract fixture
+        "Ctrl+任意", // lang-ok: mixed ASCII and CJK dual-path contract fixture
+    ];
+
+    let assert_cap_and_glyphs = |path_tag: &str, size: KbdSize, label: &str, out: &WidgetOutput| {
+        assert!(out.hit.is_none(), "{path_tag}: Kbd must be hit-transparent");
+        assert!(!out.focusable, "{path_tag}: Kbd must not be focusable");
+
+        let cap_prim = out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::RoundedRect)
+            .nth(1)
+            .expect("boxed Kbd must emit body RoundedRect");
+        let cap_x = cap_prim.local_pos[0];
+        let cap_y = cap_prim.local_pos[1];
+        let cap_w = cap_prim.size[0];
+        let cap_h = cap_prim.size[1];
+
+        // ADR-0101: min_width >= height, corner radius == CONTROL_RADIUS (4.0)
+        assert!(
+            cap_w >= size.height() - 0.01,
+            "{path_tag} {size:?} '{label}': cap_w={cap_w} < height={}",
+            size.height()
+        );
+        assert!(
+            (cap_prim.radii()[0] - CONTROL_RADIUS).abs() < 0.01,
+            "{path_tag} {size:?} '{label}': corner radius {} != {CONTROL_RADIUS}",
+            cap_prim.radii()[0]
+        );
+
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for p in out
+            .primitives
+            .iter()
+            .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+        {
+            min_x = min_x.min(p.local_pos[0]);
+            min_y = min_y.min(p.local_pos[1]);
+            max_x = max_x.max(p.local_pos[0] + p.size[0]);
+            max_y = max_y.max(p.local_pos[1] + p.size[1]);
+        }
+        assert!(
+            min_x.is_finite(),
+            "{path_tag} {size:?} '{label}': must emit glyphs"
+        );
+        let ink_w = max_x - min_x;
+        let pad_x = size.padding_x();
+        assert!(
+            cap_w >= ink_w + pad_x * 2.0 - 0.5,
+            "{path_tag} {size:?} '{label}': cap_w={cap_w} < ink_w={ink_w} + 2*pad={}",
+            pad_x * 2.0
+        );
+        assert!(
+            min_x >= cap_x + pad_x - 0.6 && max_x <= cap_x + cap_w - pad_x + 0.6,
+            "{path_tag} {size:?} '{label}': glyph X [{min_x}, {max_x}] overflowed padded cap [{}, {}]",
+            cap_x + pad_x,
+            cap_x + cap_w - pad_x
+        );
+        assert!(
+            min_y >= cap_y - 0.6 && max_y <= cap_y + cap_h + 0.6,
+            "{path_tag} {size:?} '{label}': glyph Y [{min_y}, {max_y}] overflowed cap [{cap_y}, {}]",
+            cap_y + cap_h
+        );
+
+        let glyph_cx = (min_x + max_x) * 0.5;
+        let glyph_cy = (min_y + max_y) * 0.5;
+        let cap_cx = cap_x + cap_w * 0.5;
+        let cap_cy = cap_y + cap_h * 0.5;
+        assert!(
+            (glyph_cx - cap_cx).abs() <= 0.6,
+            "{path_tag} {size:?} '{label}': glyph_cx={glyph_cx} != cap_cx={cap_cx}"
+        );
+        assert!(
+            (glyph_cy - cap_cy).abs() <= 0.6,
+            "{path_tag} {size:?} '{label}': glyph_cy={glyph_cy} != cap_cy={cap_cy}"
+        );
+    };
+
+    // 1. TextCtx 路径：单键帽 + 组合快捷键
+    with_text_ctx(|ctx| {
+        for size in [KbdSize::Xs, KbdSize::Sm, KbdSize::Md] {
+            for label in samples {
+                let content = KbdContent::Text(label.to_owned());
+                let w = content.measure_width(size, Some(ctx));
+                let desc = KbdDesc::new(Rect::new(16.0, 12.0, w, size.height()), label)
+                    .with_size(size)
+                    .with_content(content);
+                let out = emit_kbd_with_text_ctx(2080, &desc, ControlState::default(), Some(ctx));
+                assert_cap_and_glyphs("TextCtx", size, label, &out);
+            }
+        }
+
+        let spec = ShortcutDisplaySpec {
+            branches: vec![
+                ShortcutBranchIr {
+                    steps: vec![ShortcutStepIr {
+                        tokens: vec![
+                            KeyCapTokenIr::Keyboard("Ctrl".to_owned()),
+                            KeyCapTokenIr::Keyboard("任意字符".to_owned()), // lang-ok: CJK wide shortcut contract fixture
+                        ],
+                    }],
+                },
+                ShortcutBranchIr {
+                    steps: vec![ShortcutStepIr {
+                        tokens: vec![KeyCapTokenIr::Keyboard("↑".to_owned())],
+                    }],
+                },
+            ],
+            phase: Some(TriggerPhase::Hold),
+        };
+        let hint_desc = ShortcutHintDesc::from_spec(
+            Rect::new(12.0, 18.0, 420.0, KbdSize::Xs.height()),
+            spec.clone(),
+        )
+        .with_dialect(KeyDisplayDialect::Windows)
+        .with_size(KbdSize::Xs);
+
+        let hint_layout = hint_desc.compute_layout(Some(ctx));
+        assert_eq!(hint_layout.caps.len(), 3);
+        for pair in hint_layout.caps.windows(2) {
+            assert!(
+                pair[0].rect.max().x < pair[1].rect.origin.x,
+                "TextCtx ShortcutHint caps must not overlap"
+            );
+        }
+        let hint_out = emit_shortcut_hint(2081, &hint_desc, ControlState::default(), Some(ctx));
+        assert!(hint_out.hit.is_none() && !hint_out.focusable);
+        let row_cy = 18.0 + KbdSize::Xs.height() * 0.5;
+        let glyph_prims: Vec<_> = hint_out
+            .primitives
+            .iter()
+            .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+            .collect();
+        assert!(!glyph_prims.is_empty());
+        // 验证每个键帽内的字形组整体垂直与水平居中。
+        for cap in &hint_layout.caps {
+            let cap_glyphs: Vec<_> = glyph_prims
+                .iter()
+                .filter(|g| {
+                    g.local_pos[0] >= cap.rect.origin.x - 1.0
+                        && g.local_pos[0] + g.size[0] <= cap.rect.max().x + 1.0
+                })
+                .collect();
+            assert!(!cap_glyphs.is_empty(), "cap '{}' must have glyphs", cap.key);
+            let min_y = cap_glyphs
+                .iter()
+                .map(|g| g.local_pos[1])
+                .fold(f32::INFINITY, f32::min);
+            let max_y = cap_glyphs
+                .iter()
+                .map(|g| g.local_pos[1] + g.size[1])
+                .fold(f32::NEG_INFINITY, f32::max);
+            let cy = (min_y + max_y) * 0.5;
+            assert!(
+                (cy - row_cy).abs() <= 0.6,
+                "TextCtx cap '{}' glyph_cy={cy} drifted from row_cy={row_cy}",
+                cap.key
+            );
+        }
+    });
+
+    // 2. Shaper 路径（使用真实 TextEngine + GlyphCache 模拟 TextSystem::shape_line）
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut real_shaper = |text: &str, origin: Vec2, font_size: f32| {
+        let style = TextStyle::sized(font_size);
+        let shaped = engine.shape(text, &style);
+        cache.quads_for(&mut engine, &shaped, origin, 500, false)
+    };
+
+    for size in [KbdSize::Xs, KbdSize::Sm, KbdSize::Md] {
+        for label in samples {
+            let desc = KbdDesc::sized_at(Vec2::new(16.0, 12.0), label, size);
+            let out = emit_kbd_with_shaper(2082, &desc, ControlState::default(), &mut real_shaper);
+            assert_cap_and_glyphs("Shaper", size, label, &out);
+        }
+    }
+
+    let spec = ShortcutDisplaySpec {
+        branches: vec![
+            ShortcutBranchIr {
+                steps: vec![ShortcutStepIr {
+                    tokens: vec![
+                        KeyCapTokenIr::Keyboard("Ctrl".to_owned()),
+                        KeyCapTokenIr::Keyboard("任意字符".to_owned()), // lang-ok: CJK wide shaper contract fixture
+                    ],
+                }],
+            },
+            ShortcutBranchIr {
+                steps: vec![ShortcutStepIr {
+                    tokens: vec![KeyCapTokenIr::Keyboard("↑".to_owned())],
+                }],
+            },
+        ],
+        phase: Some(TriggerPhase::Hold),
+    };
+    let hint_desc =
+        ShortcutHintDesc::from_spec(Rect::new(12.0, 18.0, 420.0, KbdSize::Xs.height()), spec)
+            .with_dialect(KeyDisplayDialect::Windows)
+            .with_size(KbdSize::Xs);
+    let hint_layout = hint_desc.compute_layout_with_shaper(&mut real_shaper);
+    assert_eq!(hint_layout.caps.len(), 3);
+    for pair in hint_layout.caps.windows(2) {
+        assert!(
+            pair[0].rect.max().x < pair[1].rect.origin.x,
+            "Shaper ShortcutHint caps must not overlap"
+        );
+    }
+    let hint_out =
+        emit_shortcut_hint_with_shaper(2083, &hint_desc, ControlState::default(), &mut real_shaper);
+    assert!(hint_out.hit.is_none() && !hint_out.focusable);
+    let row_cy = 18.0 + KbdSize::Xs.height() * 0.5;
+    let glyph_prims: Vec<_> = hint_out
+        .primitives
+        .iter()
+        .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+        .collect();
+    assert!(!glyph_prims.is_empty());
+    for cap in &hint_layout.caps {
+        let cap_glyphs: Vec<_> = glyph_prims
+            .iter()
+            .filter(|g| {
+                g.local_pos[0] >= cap.rect.origin.x - 1.0
+                    && g.local_pos[0] + g.size[0] <= cap.rect.max().x + 1.0
+            })
+            .collect();
+        assert!(
+            !cap_glyphs.is_empty(),
+            "Shaper cap '{}' must have glyphs",
+            cap.key
+        );
+        let min_y = cap_glyphs
+            .iter()
+            .map(|g| g.local_pos[1])
+            .fold(f32::INFINITY, f32::min);
+        let max_y = cap_glyphs
+            .iter()
+            .map(|g| g.local_pos[1] + g.size[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let cy = (min_y + max_y) * 0.5;
+        assert!(
+            (cy - row_cy).abs() <= 0.6,
+            "Shaper cap '{}' glyph_cy={cy} drifted from row_cy={row_cy}",
+            cap.key
+        );
+    }
+}

@@ -77,6 +77,7 @@ CONVERGED_CORE_OVERLAY_FILES: tuple[str, ...] = (
     "crates/unbound-widgets/src/date_range_picker.rs",
     "crates/unbound-widgets/src/preset_number_input.rs",
     "crates/unbound-widgets/src/shortcut_bar.rs",
+    "crates/unbound-widgets/src/shortcut_hint_popover.rs",
     "crates/unbound-widgets/src/toolbar.rs",
     "crates/unbound-widgets/src/performance_monitor/mod.rs",
     "crates/unbound-widgets/src/performance_monitor/status_bar_item.rs",

@@ -38,6 +38,7 @@ pub mod procedural_grid;
 pub mod reorder;
 pub mod search_box;
 pub mod shell;
+pub mod shortcut_hint_popover;
 #[cfg(feature = "parity-fixtures")]
 pub mod slot_fixture;
 pub mod snapshot;
@@ -933,6 +934,20 @@ pub use kbd::{
 pub use shortcut_hint::{
     OverflowPolicy, ShortcutHintDegradeLevel, ShortcutHintDesc, ShortcutHintLayout,
     emit_shortcut_hint, emit_shortcut_hint_with_shaper,
+};
+pub use shortcut_hint_popover::{
+    SHORTCUT_HINT_POPOVER_BODY_FONT_SIZE, SHORTCUT_HINT_POPOVER_DESCRIPTION_LINE_HEIGHT,
+    SHORTCUT_HINT_POPOVER_DIVIDER_GAP, SHORTCUT_HINT_POPOVER_DIVIDER_HEIGHT,
+    SHORTCUT_HINT_POPOVER_MAX_WIDTH, SHORTCUT_HINT_POPOVER_MIN_WIDTH,
+    SHORTCUT_HINT_POPOVER_NESTED_SHADOW, SHORTCUT_HINT_POPOVER_PADDING,
+    SHORTCUT_HINT_POPOVER_ROW_GAP, SHORTCUT_HINT_POPOVER_ROW_HEIGHT,
+    SHORTCUT_HINT_POPOVER_TITLE_FONT_SIZE, SHORTCUT_HINT_POPOVER_TITLE_HEIGHT,
+    SHORTCUT_HINT_POPOVER_TRIGGER_ICON_SIZE, SHORTCUT_HINT_POPOVER_TRIGGER_RADIUS,
+    ShortcutHintItem, ShortcutHintPopoverDesc, ShortcutHintPopoverLayout,
+    ShortcutHintPopoverRowLayout, ShortcutHintPopoverState, compute_shortcut_hint_popover_layout,
+    compute_shortcut_hint_popover_layout_with_shaper,
+    emit_shortcut_hint_popover_into_overlay_with_shaper, emit_shortcut_hint_popover_with_shaper,
+    emit_shortcut_hint_popover_with_text_ctx, shortcut_hint_popover_overlay_key,
 };
 
 pub use constrained_box::{
