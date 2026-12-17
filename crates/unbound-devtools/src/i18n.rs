@@ -195,6 +195,32 @@ pub struct DevToolsStrings {
     pub menu_expand_recursively: &'static str,
     /// 右键菜单：折叠子节点。
     pub menu_collapse_children: &'static str,
+    /// 通用树右键菜单：展开当前节点。
+    pub menu_tree_expand_node: &'static str,
+    /// 通用树右键菜单：折叠当前节点。
+    pub menu_tree_collapse_node: &'static str,
+    /// 通用树右键菜单：展开同级节点。
+    pub menu_tree_expand_siblings: &'static str,
+    /// 通用树右键菜单：折叠同级节点。
+    pub menu_tree_collapse_siblings: &'static str,
+    /// 通用树右键菜单：展开子树。
+    pub menu_tree_expand_subtree: &'static str,
+    /// 通用树右键菜单：折叠子树。
+    pub menu_tree_collapse_subtree: &'static str,
+    /// 通用树右键菜单：全部展开。
+    pub menu_tree_expand_all: &'static str,
+    /// 通用树右键菜单：全部折叠。
+    pub menu_tree_collapse_all: &'static str,
+    /// 通用树右键菜单：展开到指定深度（二级子菜单父项）。
+    pub menu_tree_expand_to_depth: &'static str,
+    /// 通用树右键菜单：深度级别前缀。
+    pub menu_tree_depth_level_prefix: &'static str,
+    /// 通用树右键菜单：最深层溢出后缀。
+    pub menu_tree_depth_deepest_suffix: &'static str,
+    /// Frame 事件树右键菜单：复制事件名称。
+    pub menu_frame_copy_event_name: &'static str,
+    /// Frame 事件树右键菜单：复制事件摘要。
+    pub menu_frame_copy_event_summary: &'static str,
     /// 右键菜单：滚动到视图中。
     pub menu_scroll_into_view: &'static str,
     /// 右键菜单：在画布中高亮定位。
@@ -430,6 +456,10 @@ pub struct DevToolsStrings {
     pub tooltip_target_window: &'static str,
     /// 工具提示：关闭 DevTools。
     pub tooltip_close: &'static str,
+    /// 工具提示：顶栏 `+` 面板勾选菜单按钮。
+    pub tooltip_panel_add: &'static str,
+    /// 工具提示：关闭单个顶层面板标签页。
+    pub tooltip_panel_close: &'static str,
     /// 工具提示：上一个搜索匹配。
     pub tooltip_search_prev: &'static str,
     /// 工具提示：下一个搜索匹配。
@@ -939,6 +969,19 @@ impl DevToolsStrings {
         menu_copy_summary: "Copy Diagnostic Summary",
         menu_expand_recursively: "Expand Recursively",
         menu_collapse_children: "Collapse Children",
+        menu_tree_expand_node: "Expand",
+        menu_tree_collapse_node: "Collapse",
+        menu_tree_expand_siblings: "Expand Siblings",
+        menu_tree_collapse_siblings: "Collapse Siblings",
+        menu_tree_expand_subtree: "Expand Subtree",
+        menu_tree_collapse_subtree: "Collapse Subtree",
+        menu_tree_expand_all: "Expand All",
+        menu_tree_collapse_all: "Collapse All",
+        menu_tree_expand_to_depth: "Expand to Depth",
+        menu_tree_depth_level_prefix: "Depth ",
+        menu_tree_depth_deepest_suffix: " (Deepest)",
+        menu_frame_copy_event_name: "Copy Event Name",
+        menu_frame_copy_event_summary: "Copy Event Summary",
         menu_scroll_into_view: "Scroll into View",
         menu_reveal_in_canvas: "Reveal in Canvas",
         menu_hide_element: "Hide element (H)",
@@ -1056,6 +1099,8 @@ impl DevToolsStrings {
         tooltip_dock: "Dock side",
         tooltip_target_window: "Select target window",
         tooltip_close: "Close (F12)",
+        tooltip_panel_add: "Show or hide panels",
+        tooltip_panel_close: "Close panel",
         tooltip_search_prev: "Previous match (Shift+Enter)",
         tooltip_search_next: "Next match (Enter)",
         tooltip_search_clear: "Clear filter",
@@ -1372,6 +1417,19 @@ impl DevToolsStrings {
         menu_copy_summary: "复制诊断摘要",
         menu_expand_recursively: "递归展开子树",
         menu_collapse_children: "折叠子节点",
+        menu_tree_expand_node: "展开",
+        menu_tree_collapse_node: "折叠",
+        menu_tree_expand_siblings: "展开同级",
+        menu_tree_collapse_siblings: "折叠同级",
+        menu_tree_expand_subtree: "展开子树",
+        menu_tree_collapse_subtree: "折叠子树",
+        menu_tree_expand_all: "全部展开",
+        menu_tree_collapse_all: "全部折叠",
+        menu_tree_expand_to_depth: "展开到指定深度",
+        menu_tree_depth_level_prefix: "深度 ",
+        menu_tree_depth_deepest_suffix: "（最深）",
+        menu_frame_copy_event_name: "复制事件名称",
+        menu_frame_copy_event_summary: "复制事件摘要",
         menu_scroll_into_view: "滚动到视图中",
         menu_reveal_in_canvas: "在画布中高亮",
         menu_hide_element: "隐藏元素 (H)",
@@ -1489,6 +1547,8 @@ impl DevToolsStrings {
         tooltip_dock: "停靠位置",
         tooltip_target_window: "选择目标窗口",
         tooltip_close: "关闭 (F12)",
+        tooltip_panel_add: "显示或隐藏面板",
+        tooltip_panel_close: "关闭面板",
         tooltip_search_prev: "上一个匹配 (Shift+Enter)",
         tooltip_search_next: "下一个匹配 (Enter)",
         tooltip_search_clear: "清除过滤",
@@ -1725,6 +1785,36 @@ impl DevToolsStrings {
         tex_hdr_gamma: "伽马",
         tex_reset: "重置",
     };
+
+    /// 将通用 [`unbound_widgets::TreeContextMenuLabel`] 映射为当前语言的菜单文案。
+    #[must_use]
+    pub fn tree_context_menu_label(&self, label: unbound_widgets::TreeContextMenuLabel) -> String {
+        use unbound_widgets::TreeContextMenuLabel;
+        match label {
+            TreeContextMenuLabel::ExpandNode => self.menu_tree_expand_node.to_owned(),
+            TreeContextMenuLabel::CollapseNode => self.menu_tree_collapse_node.to_owned(),
+            TreeContextMenuLabel::ExpandSiblings => self.menu_tree_expand_siblings.to_owned(),
+            TreeContextMenuLabel::CollapseSiblings => self.menu_tree_collapse_siblings.to_owned(),
+            TreeContextMenuLabel::ExpandSubtree => self.menu_tree_expand_subtree.to_owned(),
+            TreeContextMenuLabel::CollapseSubtree => self.menu_tree_collapse_subtree.to_owned(),
+            TreeContextMenuLabel::ExpandAll => self.menu_tree_expand_all.to_owned(),
+            TreeContextMenuLabel::CollapseAll => self.menu_tree_collapse_all.to_owned(),
+            TreeContextMenuLabel::ExpandToDepthSubmenu => self.menu_tree_expand_to_depth.to_owned(),
+            TreeContextMenuLabel::DepthLevel {
+                depth,
+                is_deepest_overflow,
+            } => {
+                if is_deepest_overflow {
+                    format!(
+                        "{}{depth}{}",
+                        self.menu_tree_depth_level_prefix, self.menu_tree_depth_deepest_suffix
+                    )
+                } else {
+                    format!("{}{depth}", self.menu_tree_depth_level_prefix)
+                }
+            }
+        }
+    }
 
     /// 根据面板语言返回对应的静态本地化文案表引用。
     #[must_use]

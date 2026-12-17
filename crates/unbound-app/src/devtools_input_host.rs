@@ -25,9 +25,10 @@ use unbound_devtools::{
     VramExportFormat, VramSelection, VramSortBy, VramViewMode, VramVisibleRowKind,
     compute_panel_layout, decode_devtools_key, devtools_capture_pass_row_key,
     devtools_capture_primitive_row_key, devtools_console_row_key, devtools_dock_option_key,
-    devtools_event_row_key, devtools_target_window_item_key, devtools_tree_row_key,
-    devtools_vram_category_option_key, devtools_vram_channel_key, devtools_vram_row_key,
-    devtools_vram_sort_column_key, exploded_filter_menu_controls, exploded_overflow_menu_controls,
+    devtools_event_row_key, devtools_panel_add_button_key, devtools_panel_add_menu_item_key,
+    devtools_target_window_item_key, devtools_tree_row_key, devtools_vram_category_option_key,
+    devtools_vram_channel_key, devtools_vram_row_key, devtools_vram_sort_column_key,
+    exploded_filter_menu_controls, exploded_overflow_menu_controls,
     format_vram_resource_display_name, is_devtools_focus_id, is_devtools_text_input_focus_id,
     is_exploded_hud_focus_id, resolve_vram_visible_rows, vram_category_label, vram_props_area_rect,
 };
@@ -64,6 +65,8 @@ pub enum DevToolsOverlayMenuKind {
     DockMenu,
     /// 工具栏多窗口目标选择下拉菜单。
     TargetWindowMenu,
+    /// 顶栏末位 `+` 按钮弹出的面板显隐勾选菜单。
+    PanelAddMenu,
     /// VRAM 分类筛选下拉菜单。
     VramCategoryDropdown,
     /// VRAM 排序字段下拉菜单。
@@ -72,6 +75,8 @@ pub enum DevToolsOverlayMenuKind {
     VramChannelDropdown,
     /// VRAM 上下文菜单（资源行 / 纹理预览画布 / 属性卡）。
     VramContextMenu,
+    /// Frame 事件树级联右键菜单。
+    FrameContextMenu,
     /// 3D 爆炸视图 HUD 过滤弹出菜单。
     ExplodedFilterMenu,
     /// 3D 爆炸视图 HUD 溢出弹出菜单。
@@ -87,7 +92,9 @@ impl DevToolsOverlayMenuKind {
             | Self::PerformanceContextMenu
             | Self::ConsoleContextMenu
             | Self::VramContextMenu
+            | Self::FrameContextMenu
             | Self::ShortcutsOverlay
+            | Self::PanelAddMenu
             | Self::ExplodedFilterMenu
             | Self::ExplodedOverflowMenu => OverlayKeyboardSessionKind::Menu,
             Self::DockMenu
@@ -109,8 +116,10 @@ impl DevToolsOverlayMenuKind {
             | Self::VramSortDropdown
             | Self::VramChannelDropdown
             | Self::VramContextMenu => Some(DevToolsPanel::Vram),
+            Self::FrameContextMenu => Some(DevToolsPanel::Frame),
             Self::DockMenu
             | Self::TargetWindowMenu
+            | Self::PanelAddMenu
             | Self::ShortcutsOverlay
             | Self::ExplodedFilterMenu
             | Self::ExplodedOverflowMenu => None,
@@ -152,6 +161,7 @@ fn close_all_devtools_menus(dt: &mut unbound_devtools::DevToolsState) {
     dt.shortcuts_overlay_open = false;
     dt.dock_menu_open = false;
     dt.target_menu_open = false;
+    dt.panel_add_menu_open = false;
     dt.vram.category_dropdown_open = false;
     dt.vram.sort_dropdown_open = false;
     dt.vram.channel_dropdown_open = false;
@@ -178,12 +188,17 @@ fn detect_open_devtools_menu(
                 | DevToolsContextTarget::VramPreviewCanvas
                 | DevToolsContextTarget::VramPropertiesCard,
             ) => Some(DevToolsOverlayMenuKind::VramContextMenu),
+            Some(DevToolsContextTarget::FrameEvent { .. }) => {
+                Some(DevToolsOverlayMenuKind::FrameContextMenu)
+            }
             _ => Some(DevToolsOverlayMenuKind::ElementsContextMenu),
         }
     } else if dt.dock_menu_open {
         Some(DevToolsOverlayMenuKind::DockMenu)
     } else if dt.target_menu_open && !dt.target_windows.is_empty() {
         Some(DevToolsOverlayMenuKind::TargetWindowMenu)
+    } else if dt.panel_add_menu_open {
+        Some(DevToolsOverlayMenuKind::PanelAddMenu)
     } else if dt.vram.category_dropdown_open {
         Some(DevToolsOverlayMenuKind::VramCategoryDropdown)
     } else if dt.vram.sort_dropdown_open {
@@ -535,7 +550,8 @@ impl<A: Application> AppRuntime<A> {
             DevToolsOverlayMenuKind::ElementsContextMenu
             | DevToolsOverlayMenuKind::PerformanceContextMenu
             | DevToolsOverlayMenuKind::ConsoleContextMenu
-            | DevToolsOverlayMenuKind::VramContextMenu => {
+            | DevToolsOverlayMenuKind::VramContextMenu
+            | DevToolsOverlayMenuKind::FrameContextMenu => {
                 let enabled: Vec<bool> = dt.context_menu.items.iter().map(|i| i.enabled).collect();
                 let init = dt
                     .context_menu
@@ -556,6 +572,20 @@ impl<A: Application> AppRuntime<A> {
                 let init = active_id
                     .and_then(|id| dt.target_windows.iter().position(|w| w.id == id))
                     .or_else(|| (!enabled.is_empty()).then_some(0));
+                (enabled, init)
+            }
+            DevToolsOverlayMenuKind::PanelAddMenu => {
+                let open_panels = dt.normalized_open_panels();
+                let sole_panel = (open_panels.len() <= 1).then_some(open_panels[0]);
+                let enabled: Vec<bool> = DevToolsPanel::ALL
+                    .iter()
+                    .map(|&p| sole_panel != Some(p))
+                    .collect();
+                let init = DevToolsPanel::ALL
+                    .iter()
+                    .position(|&p| p == dt.active_panel)
+                    .filter(|&i| enabled.get(i).copied().unwrap_or(false))
+                    .or_else(|| enabled.iter().position(|&ok| ok));
                 (enabled, init)
             }
             DevToolsOverlayMenuKind::VramCategoryDropdown => {
@@ -634,7 +664,8 @@ impl<A: Application> AppRuntime<A> {
             DevToolsOverlayMenuKind::ElementsContextMenu
             | DevToolsOverlayMenuKind::PerformanceContextMenu
             | DevToolsOverlayMenuKind::ConsoleContextMenu
-            | DevToolsOverlayMenuKind::VramContextMenu => {
+            | DevToolsOverlayMenuKind::VramContextMenu
+            | DevToolsOverlayMenuKind::FrameContextMenu => {
                 dt.context_menu.hovered_index = highlighted;
             }
             DevToolsOverlayMenuKind::ShortcutsOverlay => {}
@@ -647,6 +678,11 @@ impl<A: Application> AppRuntime<A> {
                 dt.hovered_key = highlighted
                     .filter(|&idx| idx < dt.target_windows.len())
                     .map(devtools_target_window_item_key);
+            }
+            DevToolsOverlayMenuKind::PanelAddMenu => {
+                dt.hovered_key = highlighted
+                    .and_then(|idx| DevToolsPanel::ALL.get(idx).copied())
+                    .map(devtools_panel_add_menu_item_key);
             }
             DevToolsOverlayMenuKind::VramCategoryDropdown => {
                 dt.hovered_key = highlighted.and_then(|idx| {
@@ -876,6 +912,8 @@ impl<A: Application> AppRuntime<A> {
                 key,
                 AppKey::Up
                     | AppKey::Down
+                    | AppKey::Left
+                    | AppKey::Right
                     | AppKey::Home
                     | AppKey::End
                     | AppKey::Enter
@@ -914,7 +952,81 @@ impl<A: Application> AppRuntime<A> {
                 self.restore_devtools_overlay_return_focus(session.menu_kind, session.return_focus);
                 Some((self.mark_devtools_paint(), true))
             }
+            AppKey::Right => {
+                let is_ctx = matches!(
+                    session.menu_kind,
+                    DevToolsOverlayMenuKind::ElementsContextMenu
+                        | DevToolsOverlayMenuKind::PerformanceContextMenu
+                        | DevToolsOverlayMenuKind::ConsoleContextMenu
+                        | DevToolsOverlayMenuKind::VramContextMenu
+                        | DevToolsOverlayMenuKind::FrameContextMenu
+                );
+                if is_ctx
+                    && let Some(idx) = session.highlighted_index
+                    && self
+                        .inspector
+                        .devtools()
+                        .context_menu
+                        .items
+                        .get(idx)
+                        .is_some_and(|item| item.enabled && item.has_submenu())
+                {
+                    let dt = self.inspector.devtools_mut();
+                    dt.context_menu.open_submenu(idx);
+                    dt.context_menu.submenu_hovered_index = dt
+                        .context_menu
+                        .items
+                        .get(idx)
+                        .and_then(|p| p.submenu.iter().position(|c| c.enabled));
+                    return Some((self.mark_devtools_paint(), true));
+                }
+                Some((DirtyFlags::NONE, true))
+            }
+            AppKey::Left => {
+                if self
+                    .inspector
+                    .devtools()
+                    .context_menu
+                    .open_submenu_logical_index
+                    .is_some()
+                {
+                    self.inspector.devtools_mut().context_menu.close_submenu();
+                    return Some((self.mark_devtools_paint(), true));
+                }
+                Some((DirtyFlags::NONE, true))
+            }
             AppKey::Down | AppKey::Up | AppKey::Home | AppKey::End => {
+                // 若二级级联子菜单处于展开态，方向键导航子菜单项而非根菜单项。
+                if let Some(parent_idx) = self
+                    .inspector
+                    .devtools()
+                    .context_menu
+                    .open_submenu_logical_index
+                    && let Some(sub_items) = self
+                        .inspector
+                        .devtools()
+                        .context_menu
+                        .items
+                        .get(parent_idx)
+                        .map(|p| &p.submenu)
+                    && !sub_items.is_empty()
+                {
+                    let sub_enabled: Vec<bool> = sub_items.iter().map(|c| c.enabled).collect();
+                    let cur_sub = self.inspector.devtools().context_menu.submenu_hovered_index;
+                    let next_sub = match key {
+                        AppKey::Down => step_enabled_index(&sub_enabled, cur_sub, 1),
+                        AppKey::Up => step_enabled_index(&sub_enabled, cur_sub, -1),
+                        AppKey::Home => sub_enabled.iter().position(|&ok| ok),
+                        AppKey::End => sub_enabled.iter().rposition(|&ok| ok),
+                        _ => cur_sub,
+                    };
+                    self.inspector
+                        .devtools_mut()
+                        .context_menu
+                        .submenu_hovered_index = next_sub;
+                    return Some((self.mark_devtools_paint(), true));
+                }
+
                 let (enabled, _) = self.devtools_menu_item_meta(session.menu_kind);
                 let next_idx = match key {
                     AppKey::Down => step_enabled_index(&enabled, session.highlighted_index, 1),
@@ -939,6 +1051,31 @@ impl<A: Application> AppRuntime<A> {
                 if self.frame_count <= session.opened_frame_id {
                     return Some((DirtyFlags::NONE, true));
                 }
+                // 若二级级联子菜单已展开且高亮有效子项，直接执行子菜单动作并关闭菜单归还焦点。
+                if let Some(parent_idx) = self
+                    .inspector
+                    .devtools()
+                    .context_menu
+                    .open_submenu_logical_index
+                    && let Some(sub_idx) =
+                        self.inspector.devtools().context_menu.submenu_hovered_index
+                    && let Some(sub_act) = self
+                        .inspector
+                        .devtools()
+                        .context_menu
+                        .items
+                        .get(parent_idx)
+                        .and_then(|p| p.submenu.get(sub_idx))
+                        .filter(|c| c.enabled)
+                        .map(|c| c.action)
+                {
+                    let return_focus = session.return_focus;
+                    self.devtools_overlay_session = None;
+                    self.execute_devtools_context_action(sub_act);
+                    self.inspector.devtools_mut().close_context_menu();
+                    self.restore_devtools_overlay_return_focus(session.menu_kind, return_focus);
+                    return Some((self.mark_devtools_paint(), true));
+                }
                 let (enabled, _) = self.devtools_menu_item_meta(session.menu_kind);
                 let Some(idx) = session
                     .highlighted_index
@@ -946,6 +1083,31 @@ impl<A: Application> AppRuntime<A> {
                 else {
                     return Some((DirtyFlags::NONE, true));
                 };
+                // 若根菜单高亮项拥有二级子菜单，Enter/Space 展开该子菜单并聚焦首项，而非关闭菜单。
+                if matches!(
+                    session.menu_kind,
+                    DevToolsOverlayMenuKind::ElementsContextMenu
+                        | DevToolsOverlayMenuKind::PerformanceContextMenu
+                        | DevToolsOverlayMenuKind::ConsoleContextMenu
+                        | DevToolsOverlayMenuKind::VramContextMenu
+                        | DevToolsOverlayMenuKind::FrameContextMenu
+                ) && self
+                    .inspector
+                    .devtools()
+                    .context_menu
+                    .items
+                    .get(idx)
+                    .is_some_and(|item| item.enabled && item.has_submenu())
+                {
+                    let dt = self.inspector.devtools_mut();
+                    dt.context_menu.open_submenu(idx);
+                    dt.context_menu.submenu_hovered_index = dt
+                        .context_menu
+                        .items
+                        .get(idx)
+                        .and_then(|p| p.submenu.iter().position(|c| c.enabled));
+                    return Some((self.mark_devtools_paint(), true));
+                }
 
                 let return_focus = session.return_focus;
                 let viewport = self.full_viewport;
@@ -1014,6 +1176,23 @@ impl<A: Application> AppRuntime<A> {
                             self.inspector.devtools_mut().target_menu_open = false;
                         }
                     }
+                    DevToolsOverlayMenuKind::PanelAddMenu => {
+                        if let Some(&panel) = DevToolsPanel::ALL.get(idx) {
+                            flags = flags.merge(self.handle_devtools_action(
+                                DevToolsAction::TogglePanelVisible(panel),
+                                viewport,
+                            ));
+                        } else {
+                            self.inspector.devtools_mut().panel_add_menu_open = false;
+                        }
+                        if return_focus.is_none() {
+                            self.set_devtools_focus(
+                                Some(FocusId::new(devtools_panel_add_button_key())),
+                                FocusCause::Keyboard,
+                            );
+                            should_restore_focus = false;
+                        }
+                    }
                     DevToolsOverlayMenuKind::VramCategoryDropdown => {
                         let cat = if idx == 0 {
                             None
@@ -1045,7 +1224,8 @@ impl<A: Application> AppRuntime<A> {
                             self.inspector.devtools_mut().vram.channel_dropdown_open = false;
                         }
                     }
-                    DevToolsOverlayMenuKind::VramContextMenu => {
+                    DevToolsOverlayMenuKind::VramContextMenu
+                    | DevToolsOverlayMenuKind::FrameContextMenu => {
                         let action = self
                             .inspector
                             .devtools()
@@ -1985,7 +2165,7 @@ impl<A: Application> AppRuntime<A> {
                 && !modifiers.shift
                 && matches!(key, AppKey::Character('[') | AppKey::Character(']'))
             {
-                let panels = DevToolsPanel::ALL;
+                let panels = self.inspector.devtools().normalized_open_panels();
                 let cur_idx = panels.iter().position(|&p| p == active_panel).unwrap_or(0);
                 let next_idx = if key == AppKey::Character('[') {
                     (cur_idx + panels.len() - 1) % panels.len()
@@ -2374,6 +2554,11 @@ impl<A: Application> AppRuntime<A> {
         let target = decode_devtools_key(focused_id.raw())?;
         let action = match (active_panel, target) {
             (_, DevToolsHitTarget::PanelTab(panel)) => Some(DevToolsAction::SelectPanel(panel)),
+            (_, DevToolsHitTarget::PanelTabClose(panel)) => Some(DevToolsAction::ClosePanel(panel)),
+            (_, DevToolsHitTarget::PanelAddButton) => Some(DevToolsAction::TogglePanelAddMenu),
+            (_, DevToolsHitTarget::PanelAddMenuItem(panel)) => {
+                Some(DevToolsAction::TogglePanelVisible(panel))
+            }
             (DevToolsPanel::Elements, DevToolsHitTarget::Tab(tab)) => {
                 Some(DevToolsAction::SelectTab(tab))
             }
@@ -3139,14 +3324,28 @@ impl<A: Application> AppRuntime<A> {
         if let Some(cause) = focus_cause {
             self.set_devtools_focus(Some(DEVTOOLS_VRAM_LIST_FOCUS_ID), cause);
         }
-        self.inspector.devtools_mut().open_vram_row_context_menu(
-            row_idx,
-            kind,
-            anchor,
-            can_expand,
-            can_export_png,
-            has_category,
-        );
+        if is_tree && let Some(snapshot) = self.inspector.last_snapshot().cloned() {
+            self.inspector
+                .devtools_mut()
+                .open_vram_row_context_menu_with_tree(
+                    &snapshot,
+                    row_idx,
+                    kind,
+                    anchor,
+                    can_expand,
+                    can_export_png,
+                    has_category,
+                );
+        } else {
+            self.inspector.devtools_mut().open_vram_row_context_menu(
+                row_idx,
+                kind,
+                anchor,
+                can_expand,
+                can_export_png,
+                has_category,
+            );
+        }
         self.sync_devtools_overlay_session();
         self.sync_vram_active_descendant();
         self.mark_devtools_paint()

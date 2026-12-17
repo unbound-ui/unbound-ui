@@ -208,7 +208,7 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 
 * **`FocusPayload`（无头焦点合流载荷）**：检查视图合流适配器与各面板合流入口返回并强制消费的 `#[must_use]` 纯数据结构（`crates/unbound-devtools/src/widget_adapter.rs`），封装当帧声明式焦点发射指令 `focus_emits: Vec<FocusEmit>` 与焦点视觉规格 `focus_visuals: Vec<DevToolsFocusVisualEntry>`。它在 `DEBUG_LAYER`（停靠态）与 `DevToolsUndockedFrame`（独立窗）阶段直接回放至无头 `FocusTree` 并驱动无头 Focus Adorner Pass 发射双层 `SubElement::FocusRing`，全程不写入宿主 `UiWorld`。
 
-* **`DevToolsOverlaySession`（检查视图浮层键盘会话）**：`crates/unbound-app/src/devtools_input_host.rs` 中独立于宿主 `OverlayManager` 与 `UiWorld` 的轻量 Step 2.5 浮层键盘状态机，复用 `OverlayKeyboardSessionKind`、`EscapePolicy`、首帧惯性抑制（`opened_frame_id`）与单槽 `Return-Focus` 契约，统一驱动停靠态与独立窗的 12 类 `DevToolsOverlayMenuKind`（4 面板右键菜单、外壳 `?` 速查浮层、停靠/目标窗口下拉、VRAM 分类/排序/通道下拉及 3D HUD 过滤/溢出菜单），并在切面板与热切换时自动剪枝 `Return-Focus Stack`。
+* **`DevToolsOverlaySession`（检查视图浮层键盘会话）**：`crates/unbound-app/src/devtools_input_host.rs` 中独立于宿主 `OverlayManager` 与 `UiWorld` 的轻量 Step 2.5 浮层键盘状态机，复用 `OverlayKeyboardSessionKind`、`EscapePolicy`、首帧惯性抑制（`opened_frame_id`）与单槽 `Return-Focus` 契约，统一驱动停靠态与独立窗的 13 类 `DevToolsOverlayMenuKind`（5 面板右键菜单、外壳 `?` 速查浮层、停靠/目标窗口/顶栏 `+` 面板勾选下拉、VRAM 分类/排序/通道下拉及 3D HUD 过滤/溢出菜单），并在切面板与热切换时自动剪枝 `Return-Focus Stack`。
 
 * **检查视图 `F6` 地标与快捷键作用域（DevTools Landmarks & Scoped Shortcuts）**：框架级检查视图按大区划分的 `F6` 顶层地标（DevTools 根作用域 `DEVTOOLS_FOCUS_SCOPE_ID`、Elements 树/详情分区、Performance 子视图与列表区、VRAM 树表/预览画布/属性卡三地标 `DEVTOOLS_VRAM_{LIST,PREVIEW,PROPS}_LANDMARK_SCOPE_ID`、Console 列表区、3D 爆炸视图双胶囊 HUD `EXPLODED_HUD_FOCUS_SCOPE_ID` 以及 `!click_through` 下的 `F9` 独立性能监测器 `PERF_MONITOR_FOCUS_SCOPE_ID`）与单键/组合键隔离边界：跨面板组合键统一走跨平台 `PrimaryMod`（`Ctrl`/`Meta`），`Space` 仅在 `VramPreviewCanvas`（`ActivationPolicy::Custom`）触发冻结/解冻，裸 `R`/`[`/`]`/`S` 仅限 3D 爆炸视口/HUD 作用域，`PrimaryMod+R` 仅限聚焦 DevTools 且当前面板支持刷新时触发，严格保证全面板零串扰与宿主零污染。
 
@@ -1231,8 +1231,16 @@ Layer 2（`unbound-ui::settings::controller`）提供的设置生命周期编排
 ## DevTools 性能套件、显存拓扑与单帧渲染解剖（ADR-0080）
 
 **DevTools 顶层面板（DevTools Panel）**：
-内置 UI DevTools 顶部工具栏的一级功能页签体系（当前包含 `Elements` 元素检查与 `Performance` 性能剖析），支持在停靠与独立窗口模式下统一切换并与控制面远程导航联动；与 `F9` 独立轻量性能浮层正交共存。
-*避免使用*：把 Performance 塞进 Elements 详情子 Tab、用 F12 替代 F9 浮层
+内置 UI DevTools 顶部工具栏的一级功能页签体系（包含 `Elements`、`Console`、`Performance`、`Frame`、`VRAM`），由原生 `Tabs` 组件（`TabViewStyle::Standard` + `Adaptive` 宽度模式）与末位 `+` 面板勾选菜单（`DevToolsOverlayMenuKind::PanelAddMenu`）统一驱动，强制至少保留 1 个可见面板并支持窄屏水平滚轮滚动；与 `F9` 独立轻量性能浮层正交共存（ADR-0139）。
+*避免使用*：把 Performance 塞进 Elements 详情子 Tab、手写平行顶栏 Tab 矩形、用 F12 替代 F9 浮层
+
+**节点屏幕几何（`NodeScreenGeometry`）**：
+DevTools 在布局完成后沿祖先链累加 `ScrollView` 偏移并求嵌套视口裁剪交集计算出的节点屏幕空间真源（含屏幕矩形 `world_rect` 与可见裁剪矩形 `visible_clip`），用于驱动 `Elements` 穿透滚动容器的精准拾取与盒模型裁剪高亮；完全滚出视口时跳过绘制。它不是 `UiWorld` 内静态未偏移的局部 `LayoutRect`（ADR-0139）。
+*避免使用*：直接用未叠加 `ScrollView` 偏移的 `LayoutRect` 做拾取或悬浮高亮
+
+**DevTools 布局快照（`DevToolsLayoutSnapshot`）**：
+框架暴露给宿主的纯数据内存布局快照，除停靠方位、面板尺寸、分栏比例、详情子页签与叠加层开关外，还包含 `open_panels: Vec<DevToolsPanel>` 与 `active_panel: DevToolsPanel`（提供 `Default` 实现零破坏兼容下游），严格遵循 `ADR-0062` 零磁盘 I/O 约束，由宿主按需持久化（ADR-0077 / ADR-0139）。
+*避免使用*：在 `unbound-devtools` 内直接读写磁盘配置文件
 
 **三档按需采集态（TelemetryMode）**：
 性能采集器按活跃消费者与录制会话自动跃迁的三档运行状态：`Off`（无消费者，零 GPU 时间戳与零 OS 探测）、`Live`（任一消费者激活，开启非阻塞实时遥测与节流内存采样）与 `Recording`（显式录制会话，累加区间帧样本、掉帧尖峰与按需拓扑/单帧快照）。

@@ -411,17 +411,20 @@ fn dropdown_and_context_menu_use_opaque_overlay_bg_without_unresolved_surfaces()
                     label: "复制节点键".to_owned(),
                     enabled: true,
                     separator_before: false,
+                    submenu: Vec::new(),
                 },
                 DevToolsContextMenuItem {
                     action: DevToolsContextAction::CopyTreePath,
                     label: "滚动到可视区".to_owned(),
                     enabled: true,
                     separator_before: true,
+                    submenu: Vec::new(),
                 },
             ],
             hovered_index: Some(0),
             menu_rect: Rect::ZERO,
             item_rects: Vec::new(),
+            ..DevToolsContextMenuState::default()
         };
 
         let ctx_out = emit_devtools_panel(&snapshot, &ctx_state);
