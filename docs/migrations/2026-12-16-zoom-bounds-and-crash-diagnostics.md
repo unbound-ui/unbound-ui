@@ -9,7 +9,7 @@ crates:
   - unbound-app
   - unbound-ui
 adrs:
-  - ADR-0136
+  - ADR-0137
 summary: 统一运行时 effective_scale 上限至 [0.5, 4.0] 与逻辑视口 >= 1.0dp 保底，新增安全钳制原语 clamp_safe、Win32 FFI 全量防展开与可选 crash_guard、原子 GPU 阶段面包屑及无锁 FrameFlightRecorder 黑匣子并经 unbound-ui 门面统一导出。
 verification:
   - cargo check --workspace

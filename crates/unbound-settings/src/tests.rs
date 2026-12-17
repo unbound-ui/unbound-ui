@@ -395,6 +395,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
                 mono_font_family: Some("Cascadia Code".to_owned()),
                 font_scale: 1.1,
             },
+            frame_pacing: unbound_platform::FramePacingConfig::default(),
         },
         language: super::LanguageSettings {
             locale_tag: "ja-JP".to_owned(),

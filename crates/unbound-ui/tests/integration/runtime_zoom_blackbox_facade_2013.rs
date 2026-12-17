@@ -1,4 +1,4 @@
-//! 工单 `#2013`（父 Spec `#2009` / ADR-0136）`unbound-ui` Facade 集成测试：
+//! 工单 `#2013`（父 Spec `#2009` / ADR-0137）`unbound-ui` Facade 集成测试：
 //!
 //! 1. 验证 Facade `TextSystem::begin_frame` 每帧推进 `atlas_clock` 并同步至 `text_ctx(scale)`，
 //!    覆盖高缩放切档（`1.0x -> 2.0x -> 3.5x -> 4.0x`）；

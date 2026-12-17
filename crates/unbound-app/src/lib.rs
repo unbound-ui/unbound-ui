@@ -597,6 +597,7 @@ pub use unbound_asset::{
     AtlasPageId, CompressedPixelFormat, CompressedTextureError, CompressedTexturePayload,
     UploadPacingBudget,
 };
+pub use unbound_gpu::PresentSyncMode;
 pub use unbound_gpu::device::{
     CompressedTextureBackend, CompressedTextureCapabilities, GpuVramTelemetry,
     VramBudgetAvailability,
@@ -613,8 +614,10 @@ pub use unbound_input::{
     TextInputMode, builtin_commands,
 };
 pub use unbound_platform::{
-    HostMemoryTelemetry, MainLoopGpuRecoveryGuard, MainLoopHeartbeat, MainLoopHeartbeatSnapshot,
-    MainLoopPhase, SystemSessionEvent, WindowBackdropMaterial, WindowCornerPreference,
+    FramePacingConfig, FramePacingTelemetry, FrameRateCap, HostMemoryTelemetry,
+    InteractiveFrameRateCap, MainLoopGpuRecoveryGuard, MainLoopHeartbeat,
+    MainLoopHeartbeatSnapshot, MainLoopPhase, SystemSessionEvent, WindowBackdropMaterial,
+    WindowCornerPreference,
 };
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_widgets::ergonomics::{
@@ -2326,6 +2329,62 @@ enum ItemReorderDragRequest {
     Cancel,
 }
 
+/// `SceneDiff::Identical` 短路跳过 GPU 呈现的判定输入（供单窗、多窗与门面运行器共用）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PresentShortCircuitInput {
+    /// 本帧场景 Diff 是否与上一帧完全一致。
+    pub diff_identical: bool,
+    /// 首帧是否已经成功提交上屏。
+    pub first_frame_presented: bool,
+    /// 本帧是否刚重建过 Swapchain 或 Swapchain 仍处于脏态。
+    pub swapchain_recreated_or_dirty: bool,
+    /// 上一帧是否因丢帧/异常未能上屏。
+    pub frame_dropped: bool,
+    /// 本帧是否发生辅助缓冲/变换/裁剪/负载/检查器参数变更。
+    pub aux_changed: bool,
+    /// 本帧是否上传了新的主题 LUT。
+    pub theme_changed: bool,
+    /// 本帧是否发生了纹理模糊回填。
+    pub blur_backfilled: bool,
+    /// 本帧是否存在待上传图集、自定义视口、视频表面等 GPU 资源操作。
+    pub has_gpu_resource_or_atlas_ops: bool,
+    /// 当前是否处于延迟显窗/延迟隐窗或启动画面覆盖态。
+    pub has_pending_window_transition_or_splash: bool,
+    /// 当前是否存在待执行的 GPU 渲染帧捕获请求。
+    pub has_pending_render_capture: bool,
+}
+
+/// 判定本帧是否可以安全短路跳过 `swapchain.acquire_outcome -> render -> present`。
+///
+/// 仅当 `SceneDiff::Identical` 且无首帧待显、Swapchain 重建、丢帧补绘、辅助数据/主题变更、
+/// 纹理模糊回填、GPU 资源/图集上传、延迟显隐/启动画面或渲染帧捕获请求时返回 `true`。
+#[must_use]
+pub const fn should_short_circuit_identical_present(input: PresentShortCircuitInput) -> bool {
+    input.diff_identical
+        && input.first_frame_presented
+        && !input.swapchain_recreated_or_dirty
+        && !input.frame_dropped
+        && !input.aux_changed
+        && !input.theme_changed
+        && !input.blur_backfilled
+        && !input.has_gpu_resource_or_atlas_ops
+        && !input.has_pending_window_transition_or_splash
+        && !input.has_pending_render_capture
+}
+
+#[inline]
+const fn default_frame_pacing_telemetry() -> unbound_platform::FramePacingTelemetry {
+    unbound_platform::FramePacingTelemetry {
+        display_refresh_hz: unbound_platform::DEFAULT_DISPLAY_REFRESH_HZ,
+        effective_cap_hz: Some(unbound_platform::DEFAULT_DISPLAY_REFRESH_HZ),
+        throttle_state: unbound_platform::RenderThrottleState::Active,
+        present_sync_mode: unbound_gpu::PresentSyncMode::Auto,
+        actual_present_mode: None,
+        interactive_boost_active: false,
+        measured_present_fps: 0.0,
+    }
+}
+
 #[derive(Clone)]
 pub struct AppContext {
     /// 当前视口尺寸。
@@ -2339,6 +2398,14 @@ pub struct AppContext {
     pub follow_system_theme: bool,
     /// 当前只读性能快照（由运行时每帧同步，下游只读消费）。
     performance_snapshot: PerformanceSnapshot,
+    /// 当前生效或最近请求的帧率节拍与呈现同步配置。
+    frame_pacing_config: unbound_platform::FramePacingConfig,
+    /// 应用通过 [`Self::set_frame_pacing_config`] 排队等待运行器同步的帧率节拍配置变更。
+    pending_frame_pacing_config: Option<unbound_platform::FramePacingConfig>,
+    /// 应用通过 [`Self::notify_interactive`] 排队的主动交互低延迟声明标志。
+    pending_interactive_notify: bool,
+    /// 当前窗口只读帧率节拍遥测快照（由运行器每帧同步，下游只读消费）。
+    frame_pacing_telemetry: unbound_platform::FramePacingTelemetry,
     /// 待同步回运行时的自定义性能指标变更队列。
     pending_custom_metrics: Vec<(String, String, Option<String>)>,
     /// 是否请求清空自定义性能指标。
@@ -2626,6 +2693,64 @@ impl core::fmt::Debug for AppContext {
 }
 
 impl AppContext {
+    /// 运行期更新双预算帧率节拍与呈现同步配置。
+    ///
+    /// 若 `present_sync_mode` 发生变化，运行器将于下一帧触发干净的 Swapchain 重建；
+    /// 其余参数变更零重建即时生效。
+    pub fn set_frame_pacing_config(&mut self, config: unbound_platform::FramePacingConfig) {
+        self.frame_pacing_config = config;
+        self.pending_frame_pacing_config = Some(config);
+    }
+
+    /// 返回当前生效或最近请求的帧率节拍配置。
+    #[must_use]
+    pub const fn frame_pacing_config(&self) -> unbound_platform::FramePacingConfig {
+        self.frame_pacing_config
+    }
+
+    /// 显式声明当前正处于延迟敏感的主动交互态（如画布平移、惯性首段等）。
+    ///
+    /// 运行器将其同步至当前窗口的 `FramePacer::note_interaction(now)`，刷新低延迟交互短尾窗口。
+    pub fn notify_interactive(&mut self) {
+        self.pending_interactive_notify = true;
+    }
+
+    /// 返回当前窗口只读帧率节拍遥测快照。
+    #[must_use]
+    pub const fn frame_pacing_telemetry(&self) -> unbound_platform::FramePacingTelemetry {
+        self.frame_pacing_telemetry
+    }
+
+    /// 取出应用排队的帧率节拍配置变更（由运行器消费）。
+    pub(crate) fn take_pending_frame_pacing_config(
+        &mut self,
+    ) -> Option<unbound_platform::FramePacingConfig> {
+        self.pending_frame_pacing_config.take()
+    }
+
+    /// 取出并重置应用排队的主动交互声明标志（由运行器消费）。
+    pub(crate) fn take_pending_interactive_notify(&mut self) -> bool {
+        core::mem::take(&mut self.pending_interactive_notify)
+    }
+
+    /// 将当前窗口的实时帧率节拍遥测快照单向同步至应用上下文。
+    pub(crate) fn sync_frame_pacing_telemetry(
+        &mut self,
+        telemetry: unbound_platform::FramePacingTelemetry,
+    ) {
+        self.frame_pacing_telemetry = telemetry;
+    }
+
+    /// 窗口初始化时同步初始帧率节拍配置镜像（不覆写应用在初始化期已排队的新配置）。
+    pub(crate) fn sync_initial_frame_pacing_config(
+        &mut self,
+        config: unbound_platform::FramePacingConfig,
+    ) {
+        if self.pending_frame_pacing_config.is_none() {
+            self.frame_pacing_config = config;
+        }
+    }
+
     /// 设置当前活跃的 2D 画布世界相机（供 `PassLayer::Canvas` 使用）。
     pub fn set_canvas_camera(&mut self, camera: Option<CanvasCamera2D>) {
         self.canvas_camera = camera;
@@ -2678,6 +2803,10 @@ impl AppContext {
             theme: ThemeKind::Dark,
             follow_system_theme: true,
             performance_snapshot: PerformanceSnapshot::default(),
+            frame_pacing_config: unbound_platform::FramePacingConfig::default(),
+            pending_frame_pacing_config: None,
+            pending_interactive_notify: false,
+            frame_pacing_telemetry: default_frame_pacing_telemetry(),
             pending_custom_metrics: Vec::new(),
             pending_clear_custom_metrics: false,
             pending_perf_visible: None,
@@ -4035,7 +4164,7 @@ impl AppContext {
         self.pending_clear_custom_metrics = true;
     }
 
-    /// 当前生效的物理/逻辑总缩放比例（`os_scale * ui_scale`，统一钳制在 `[0.5, 4.0]`，ADR-0136）。
+    /// 当前生效的物理/逻辑总缩放比例（`os_scale * ui_scale`，统一钳制在 `[0.5, 4.0]`，ADR-0137）。
     ///
     /// 布局在逻辑单位（`(physical_viewport / effective_scale).max(1.0)`）下求解，
     /// 字形光栅化与 GPU 相机再按 `effective_scale` 映射回物理像素。
@@ -12632,7 +12761,8 @@ impl<'a> ViewBuilder<'a> {
                 .padding(unbound_abi::Edges::all(18.0))
                 .gap(12.0)
                 .radius(8.0)
-                .flags(NodeFlags::CLIP);
+                .flags(NodeFlags::CLIP)
+                .stop_pointer_bubble();
             overlay.focus_scope(
                 FocusScope::new(modal_scope_id).with_navigation(TabNavigationMode::Cycle),
                 |vb| {
@@ -21995,7 +22125,11 @@ impl<A: Application> AppRuntime<A> {
             self.mark(DirtyFlags::PAINT);
             return DirtyFlags::PAINT;
         }
-        let mut flags = DirtyFlags::PAINT;
+        let mut flags = if exploded_hover_changed {
+            DirtyFlags::PAINT
+        } else {
+            DirtyFlags::NONE
+        };
         if !self.shortcut_engine.bindings().is_empty() && !self.ctx.ime_preedit_active {
             let locked_pt = self
                 .locked_pointer_target
@@ -22016,13 +22150,18 @@ impl<A: Application> AppRuntime<A> {
                 }
                 let _ = self.router.cancel();
                 self.sync_router_context();
-                flags = flags.merge(
+                flags = flags.merge(DirtyFlags::PAINT).merge(
                     self.dispatch_shortcut_matches_with_pointer(matches, locked_pt.as_ref()),
                 );
                 self.mark(flags);
                 return flags;
             }
         }
+        let prev_hovered = self.ctx.hovered;
+        let prev_hovered_ancestors = self.ctx.hovered_ancestors.clone();
+        let prev_cursor = self.ctx.cursor;
+        let prev_pressed = self.ctx.pressed;
+        let prev_cursor_override = self.app_cursor_override;
         let event = if exploded_resolved {
             self.router.pointer_move_resolved(pos, effective_pos)
         } else {
@@ -22031,7 +22170,7 @@ impl<A: Application> AppRuntime<A> {
         if self.router.pointer().capture().is_none() && !self.popup_resize_session.is_dragging() {
             self.app_cursor_override = None;
         }
-        // Sync router hover state to `ctx` so `reduce_pointer` and rendering see the latest hover target.
+        // 同步路由器悬停态至 `ctx`，确保 `reduce_pointer` 与渲染层读取最新悬停目标。
         self.sync_router_context();
         let synced_cursor = self.ctx.cursor;
         if let Some(event) = event {
@@ -22041,6 +22180,15 @@ impl<A: Application> AppRuntime<A> {
         }
         if self.ctx.cursor != synced_cursor {
             self.app_cursor_override = Some(self.ctx.cursor);
+        }
+        if self.ctx.hovered != prev_hovered
+            || self.ctx.hovered_ancestors != prev_hovered_ancestors
+            || self.ctx.cursor != prev_cursor
+            || self.ctx.pressed != prev_pressed
+            || self.app_cursor_override != prev_cursor_override
+            || (self.inspector.enabled() && self.inspector.devtools().pick_mode.is_active())
+        {
+            flags = flags.merge(DirtyFlags::PAINT);
         }
         let hovered_with_rect = self.router.hover().and_then(|node| {
             let rect = self.widget_rect(node).or_else(|| {

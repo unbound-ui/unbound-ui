@@ -741,7 +741,7 @@ impl Window {
         }
     }
 
-    /// 获取窗口所在显示器的垂直刷新率（Hz）；非 Windows 平台或查询失败时返回 `None`。
+    /// 获取窗口所在显示器的垂直刷新率（Hz，已钳制至 `24.0..=1000.0`，查询失败时兜底 `60.0`）。
     #[must_use]
     pub fn refresh_rate_hz(&self) -> Option<f32> {
         #[cfg(windows)]
@@ -750,7 +750,7 @@ impl Window {
         }
         #[cfg(not(windows))]
         {
-            None
+            Some(crate::pacing::DEFAULT_DISPLAY_REFRESH_HZ)
         }
     }
 
@@ -1294,9 +1294,10 @@ pub(crate) mod win32 {
 
     use ::windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
     use ::windows::Win32::Graphics::Gdi::{
-        ALTERNATE, ClientToScreen, CombineRgn, CreatePolygonRgn, CreateRectRgn, DeleteObject,
-        EnumDisplayMonitors, GetDC, GetDeviceCaps, GetMonitorInfoW, HDC, HGDIOBJ, HMONITOR, HRGN,
-        InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RGN_OR,
+        ALTERNATE, ClientToScreen, CombineRgn, CreatePolygonRgn, CreateRectRgn, DEVMODEW,
+        DeleteObject, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetDC,
+        GetDeviceCaps, GetMonitorInfoW, HDC, HGDIOBJ, HMONITOR, HRGN, InvalidateRect,
+        MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromWindow, RGN_OR,
         ReleaseDC, SetWindowRgn, VREFRESH,
     };
     use ::windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
@@ -1337,19 +1338,51 @@ pub(crate) mod win32 {
         HWND(raw as *mut c_void)
     }
 
-    /// 查询窗口所在显示器的垂直刷新率（Hz）；驱动上报无效值时返回 `None`。
+    /// 查询窗口所在显示器的垂直刷新率（Hz），钳制至 `24.0..=1000.0 Hz`（兜底 `60.0 Hz`）。
+    ///
+    /// 优先通过 `MonitorFromWindow` + `GetMonitorInfoW(MONITORINFOEXW)` +
+    /// `EnumDisplaySettingsW(ENUM_CURRENT_SETTINGS)` 精确读取当前窗口所在屏幕刷新率，
+    /// 避免多屏异构刷新率下 `GetDeviceCaps(VREFRESH)` 退化为主屏数值。
     pub(crate) fn refresh_rate_hz(hwnd: isize) -> Option<f32> {
+        let hwnd = hwnd_from_isize(hwnd);
+        // SAFETY: `MonitorFromWindow` / `GetMonitorInfoW` / `EnumDisplaySettingsW` 均为只读查询，
+        // `MONITORINFOEXW` 与 `DEVMODEW` 已正确填写结构体字节尺寸。
         unsafe {
-            let hwnd = hwnd_from_isize(hwnd);
-            let hdc = GetDC(Some(hwnd));
-            if hdc.is_invalid() {
-                return None;
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if !monitor.0.is_null() {
+                let mut mi = MONITORINFOEXW::default();
+                mi.monitorInfo.cbSize = core::mem::size_of::<MONITORINFOEXW>() as u32;
+                let mi_ptr = &raw mut mi.monitorInfo;
+                if GetMonitorInfoW(monitor, mi_ptr).as_bool() {
+                    let mut devmode = DEVMODEW {
+                        dmSize: core::mem::size_of::<DEVMODEW>() as u16,
+                        ..DEVMODEW::default()
+                    };
+                    if EnumDisplaySettingsW(
+                        PCWSTR(mi.szDevice.as_ptr()),
+                        ENUM_CURRENT_SETTINGS,
+                        &mut devmode,
+                    )
+                    .as_bool()
+                    {
+                        if let Some(hz) = crate::pacing::clamp_display_refresh_hz(
+                            devmode.dmDisplayFrequency as f32,
+                        ) {
+                            return Some(hz);
+                        }
+                    }
+                }
             }
-            let hz = GetDeviceCaps(Some(hdc), VREFRESH);
-            let _ = ReleaseDC(Some(hwnd), hdc);
-            // 部分驱动返回 0 或 1 表示刷新率未知，此时交由调用方使用默认值。
-            (hz > 1).then_some(hz as f32)
+            let hdc = GetDC(Some(hwnd));
+            if !hdc.is_invalid() {
+                let hz = GetDeviceCaps(Some(hdc), VREFRESH);
+                let _ = ReleaseDC(Some(hwnd), hdc);
+                if let Some(clamped) = crate::pacing::clamp_display_refresh_hz(hz as f32) {
+                    return Some(clamped);
+                }
+            }
         }
+        Some(crate::pacing::DEFAULT_DISPLAY_REFRESH_HZ)
     }
 
     pub(crate) fn client_size(hwnd: isize) -> PhysicalSize {

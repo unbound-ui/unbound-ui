@@ -16,6 +16,7 @@ mod edge_vertical_tabs_and_workspaces;
 mod flyout_resize;
 mod form_binding;
 mod form_validation;
+mod frame_pacing_runtime;
 mod gesture_session;
 #[cfg(feature = "control-plane")]
 mod headless_launch;

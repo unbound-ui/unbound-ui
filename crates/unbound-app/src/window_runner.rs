@@ -387,8 +387,11 @@ impl TrayMenuWindowSurface {
             .create_vulkan_surface(&gpu)
             .map_err(|err| format!("tray menu surface creation failed: {err:?}"))?;
         let composite_alpha = resolve_composite_alpha(SurfaceAlpha::PreMultiplied, &surface, &gpu);
-        let present = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false)
-            .with_composite_alpha(composite_alpha);
+        let present = PresentConfig::from_sync_mode(
+            &gpu.enabled_device_extensions,
+            unbound_gpu::PresentSyncMode::Auto,
+        )
+        .with_composite_alpha(composite_alpha);
         let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
             Ok(sc) => sc,
             Err(err) => {
@@ -464,9 +467,9 @@ impl TrayMenuWindowSurface {
                 &self.surface,
                 &self.renderer.gpu,
             );
-            let present = PresentConfig::from_capabilities(
+            let present = PresentConfig::from_sync_mode(
                 &self.renderer.gpu.enabled_device_extensions,
-                false,
+                unbound_gpu::PresentSyncMode::Auto,
             )
             .with_composite_alpha(composite_alpha);
             self.swapchain
@@ -1142,7 +1145,7 @@ impl<A: Application> WindowedRunner<A> {
     /// 而 `SURFACE` 清屏为白色。在写入真正的 `ThemeLut` 之前，整窗就是一片
     /// 纯白：图元确实绘制了，但颜色全透明。showcase 自行上传 LUT，通用运行器
     /// 必须为每个示例做同样的事，并在设备重建后重新上传。
-    fn sync_theme(&mut self, window: &NativeWindow) {
+    fn sync_theme(&mut self, window: &NativeWindow) -> bool {
         let (key, sys_accent, transition_cfg) = {
             let ctx = self.runtime.context();
             let sys_accent = ctx.resolved_system_accent();
@@ -1153,7 +1156,7 @@ impl<A: Application> WindowedRunner<A> {
             )
         };
         if self.renderer.is_none() {
-            return;
+            return false;
         }
         let policy = self.runtime.motion_policy();
         let _ = self
@@ -1173,6 +1176,43 @@ impl<A: Application> WindowedRunner<A> {
             window.request_redraw();
         }
         self.sync_open_tray_menu_appearance(outcome.lut_updated);
+        outcome.lut_updated
+    }
+
+    /// 探测并同步当前窗口所在显示器刷新率至专属 `FramePacer` 与应用遥测快照。
+    fn sync_window_refresh_rate(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        now: Instant,
+    ) {
+        let hz = unbound_platform::resolve_display_refresh_hz(window.refresh_rate_hz());
+        state.pacer.set_display_refresh_hz(hz);
+        self.runtime
+            .context_mut()
+            .sync_frame_pacing_telemetry(state.pacer.telemetry(now));
+    }
+
+    /// 排空应用上下文排队的帧率配置变更与主动交互声明，并回填最新遥测快照。
+    fn sync_frame_pacing_from_context(&mut self, state: &mut PlatformState, now: Instant) {
+        let pending_cfg = self
+            .runtime
+            .context_mut()
+            .take_pending_frame_pacing_config();
+        let interactive = self.runtime.context_mut().take_pending_interactive_notify();
+        let actual_mode = self.swapchain.as_ref().map(Swapchain::present_mode);
+        if unbound_platform::apply_frame_pacing_context_sync(
+            &mut state.pacer,
+            pending_cfg,
+            interactive,
+            actual_mode,
+            now,
+        ) {
+            self.swapchain_dirty = true;
+        }
+        self.runtime
+            .context_mut()
+            .sync_frame_pacing_telemetry(state.pacer.telemetry(now));
     }
 
     /// 无渲染器依赖地刷新内部 `theme_driver` 状态（供主窗隐藏态下自绘托盘菜单读取最新主题与强调色）。
@@ -2474,7 +2514,12 @@ impl<A: Application> WindowedRunner<A> {
                 window.set_dwm_frame_extension_disabled(true);
             }
             let composite_alpha = resolve_composite_alpha(requested_alpha, &surface, &gpu);
-            let present = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false)
+            let sync_mode = self
+                .runtime
+                .context()
+                .frame_pacing_config()
+                .present_sync_mode;
+            let present = PresentConfig::from_sync_mode(&gpu.enabled_device_extensions, sync_mode)
                 .with_composite_alpha(composite_alpha);
             let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
                 Ok(sc) => sc,
@@ -2816,6 +2861,12 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             state.pacer.request_immediate(now);
             window.request_redraw();
         }
+        let resumed_now = Instant::now();
+        self.sync_window_refresh_rate(state, window, resumed_now);
+        self.runtime
+            .context_mut()
+            .sync_initial_frame_pacing_config(state.pacer.pacing_config());
+        self.sync_frame_pacing_from_context(state, resumed_now);
         self.sync_live_window_geometry(window);
         let os_scale = self.sync_os_scale(window);
         let size = window.inner_size();
@@ -2896,7 +2947,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         let composite_alpha = resolve_composite_alpha(self.surface_alpha, &surface, &gpu);
         self.runtime
             .set_premultiplied_surface(composite_alpha == CompositeAlphaMode::PreMultiplied);
-        let present = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false)
+        let sync_mode = state.pacer.pacing_config().present_sync_mode;
+        let present = PresentConfig::from_sync_mode(&gpu.enabled_device_extensions, sync_mode)
             .with_composite_alpha(composite_alpha);
         let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
             Ok(swapchain) => swapchain,
@@ -2912,6 +2964,12 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             }
         };
 
+        state
+            .pacer
+            .set_actual_present_mode(Some(swapchain.present_mode()));
+        self.runtime
+            .context_mut()
+            .sync_frame_pacing_telemetry(state.pacer.telemetry(Instant::now()));
         let device_extensions = gpu.enabled_device_extensions.clone();
         let swapchain_format = swapchain.format();
         let mut renderer = match Renderer::new_shared_with_format(
@@ -3404,12 +3462,16 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 window.request_redraw();
             }
             PlatformEvent::DisplayTopologyChanged => {
+                let now = Instant::now();
+                self.sync_window_refresh_rate(state, window, now);
                 let _ = self.runtime.notify_display_topology_changed();
-                window.request_redraw();
+                state.pacer.request_frame(now);
             }
             PlatformEvent::MonitorChanged { monitor_id } => {
+                let now = Instant::now();
+                self.sync_window_refresh_rate(state, window, now);
                 let _ = self.runtime.notify_monitor_changed(monitor_id);
-                window.request_redraw();
+                state.pacer.request_frame(now);
             }
             PlatformEvent::VirtualDesktopChanged => {
                 let _ = self.runtime.notify_virtual_desktop_changed();
@@ -3595,13 +3657,15 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 .runtime
                 .render_captures_mut()
                 .take_pending_redraw_request();
-        if (self.runtime.dirty() != crate::DirtyFlags::NONE && !state.pacer.is_suspended())
-            || capture_one_shot_redraw
-            || self.deferred_reveal.is_pending()
-            || self.deferred_hide.is_pending()
-        {
-            state.pacer.request_immediate(Instant::now());
+        let event_now = Instant::now();
+        self.sync_frame_pacing_from_context(state, event_now);
+        if self.deferred_reveal.is_pending() || self.deferred_hide.is_pending() {
+            state.pacer.request_immediate(event_now);
             window.request_redraw();
+        } else if (self.runtime.dirty() != crate::DirtyFlags::NONE && !state.pacer.is_suspended())
+            || capture_one_shot_redraw
+        {
+            state.pacer.note_dirty();
         }
 
         Flow::Continue
@@ -3773,7 +3837,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         // 1. 在构建场景与求解布局*之前*先检查并重建交换链（对齐 `Showcase::frame_impl`）：
         //    驱动决定交换链图像的真实呈现尺寸，提前重建可确保本帧直接按最终新尺寸布局与渲染，
         //    杜绝“先按旧视口排版一帧、渲染阶段才发现视口不一致”的单帧滞后与反复重排。
+        self.sync_frame_pacing_from_context(state, now);
         let settled = state.poll_resize(now);
+        let mut swapchain_recreated_this_frame = false;
         if self.swapchain_dirty || settled.is_some() || self.committed_request != (width, height) {
             if let (Some(renderer), Some(swapchain), Some(surface)) =
                 (&mut self.renderer, &mut self.swapchain, &self.surface)
@@ -3782,9 +3848,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 // 保持同一取值，否则驱动会按新方式重配表面、后景在重建瞬间被盖住。
                 let composite_alpha =
                     resolve_composite_alpha(self.surface_alpha, surface, &renderer.gpu);
-                let present = PresentConfig::from_capabilities(
+                let sync_mode = state.pacer.pacing_config().present_sync_mode;
+                let present = PresentConfig::from_sync_mode(
                     &renderer.gpu.enabled_device_extensions,
-                    false,
+                    sync_mode,
                 )
                 .with_composite_alpha(composite_alpha);
                 crate::crash::GLOBAL_FLIGHT_RECORDER
@@ -3803,6 +3870,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     }
                     return Flow::Continue;
                 }
+                swapchain_recreated_this_frame = true;
+                state
+                    .pacer
+                    .set_actual_present_mode(Some(swapchain.present_mode()));
                 self.runtime.set_premultiplied_surface(
                     composite_alpha == CompositeAlphaMode::PreMultiplied,
                 );
@@ -3889,8 +3960,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             return Flow::Exit;
         }
 
+        self.sync_frame_pacing_from_context(state, Instant::now());
         // `reduce` 可能改动 `ctx.theme`，每帧检查 4 KiB LUT 是否需要上传。
-        self.sync_theme(window);
+        let theme_changed = self.sync_theme(window);
         self.sync_appearance(window);
 
         let mut wait_device_lost = false;
@@ -3987,7 +4059,23 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 }
             }
         }
-        if let Some(renderer) = &mut self.renderer {
+        let short_circuit_present =
+            crate::should_short_circuit_identical_present(crate::PresentShortCircuitInput {
+                diff_identical: matches!(report.diff, crate::SceneDiff::Identical),
+                first_frame_presented: self.first_frame_presented,
+                swapchain_recreated_or_dirty: swapchain_recreated_this_frame
+                    || self.swapchain_dirty,
+                frame_dropped: self.frame_dropped,
+                aux_changed: report.aux_changed,
+                theme_changed,
+                blur_backfilled,
+                has_gpu_resource_or_atlas_ops: has_gpu_resource_ops
+                    || !report.atlas_uploads.is_empty(),
+                has_pending_window_transition_or_splash: self.deferred_reveal.is_pending()
+                    || self.deferred_hide.is_pending(),
+                has_pending_render_capture: self.runtime.render_captures().is_armed(),
+            });
+        if !short_circuit_present && let Some(renderer) = &mut self.renderer {
             if let Some(swapchain) = &mut self.swapchain {
                 match swapchain.acquire_outcome(1_000_000_000) {
                     Ok(AcquireOutcome::Ready { image, suboptimal }) => {
@@ -4269,7 +4357,11 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                 self.software_surface_committed = true;
                             }
                         }
-                        state.pacer.on_present(Instant::now());
+                        let presented_at = Instant::now();
+                        state.pacer.on_present(presented_at);
+                        self.runtime
+                            .context_mut()
+                            .sync_frame_pacing_telemetry(state.pacer.telemetry(presented_at));
                         self.gpu_recovery_breaker.record_healthy_frame();
                     }
                     Ok(AcquireOutcome::OutOfDate) => {
@@ -4296,6 +4388,12 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     }
                 }
             }
+        } else if short_circuit_present {
+            let skipped_at = Instant::now();
+            state.pacer.on_skipped_present(skipped_at);
+            self.runtime
+                .context_mut()
+                .sync_frame_pacing_telemetry(state.pacer.telemetry(skipped_at));
         }
 
         // 新帧成功 present 后立即显窗；若因无交换链/渲染器、OutOfDate 或呈现失败未能 present，

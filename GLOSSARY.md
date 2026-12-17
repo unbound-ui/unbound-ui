@@ -297,8 +297,28 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 ## 帧率与节流
 
 **可见性驱动节流（Visibility-Driven Throttling）**：
-窗口渲染节流仅由真实可见性决定：窗口最小化、隐藏，或在 Win32 下经 Z 序遮挡检测判定 100% 被覆盖、在 Wayland 下合成器挂起帧回调时进入 `Suspended` 停绘节能；失焦但仍对用户可见的窗口默认维持正常帧率上限与按需重绘，不自动降帧。
-*避免使用*：后台降帧、失焦限帧
+窗口渲染节流仅由真实可见性决定：窗口最小化、隐藏，或在 Win32 下经 Z 序遮挡检测判定 100% 被覆盖、在 Wayland 下合成器挂起帧回调时进入 `Suspended` 停绘节能；失焦但仍对用户可见的窗口默认维持正常帧率上限与按需重绘，不自动降帧（仅当用户显式配置 `unfocused_idle_fps` 且超过空闲宽限期时才进入失焦降帧）。
+*避免使用*：无条件后台降帧
+
+**双预算帧率节拍（Dual-Budget Frame Pacing）**：
+`FramePacer` 实行的两套正交帧率预算机制（详见 ADR-0136）：常规渲染与连续动画遵循 `Base Cap`（默认 `FrameRateCap::MatchDisplay`，对齐窗口所在显示器刷新率），主动交互期间在短尾窗口内叠加 `Interactive Cap`（默认 `FollowInputWithCap(240)`）且保证有效交互上限永不低于常规上限，兼顾低功耗与跟手度。
+*避免使用*：单上限硬锁帧、全局 60 FPS 写死
+
+**主动交互低延迟窗口（Interactive Boost Window）**：
+仅在按键按下拖拽、指针捕获期间移动、滚轮/缩放手势、鼠标点击与键盘按键首帧，以及应用显式调用 `AppContext::notify_interactive()` 时开启的短尾高刷窗口（默认 `150 ms` 衰减回落 `Base Cap`）；普通无按键悬停（hover `CursorMoved`）绝不触发该窗口，防止高回报率鼠标空晃拉高功耗。
+*避免使用*：悬停加速、鼠标移动即满帧
+
+**跨帧输入合并（Cross-Frame Input Coalescing）**：
+在有效帧间隔尚未到期期间，事件循环持续排空并合并高频指针/输入事件至最新状态并置位 `pending_frame = true`，待 `FramePacer::should_render(now)` 到期时一次性渲染最新态上屏；它既防止 1000 Hz+ 外设突破帧率上限，又通过 `pending_frame` 守住尾帧必达不变量，绝不丢弃最终位置。
+*避免使用*：丢弃多余鼠标事件、无门控立即重绘
+
+**呈现同步模式（PresentSyncMode）**：
+面向交换链与呈现管线的三档同步策略：`Auto`（默认，`FifoLatestReady → Mailbox → Fifo`，无撕裂且常规/交互预算切换零 Swapchain 重建）、`StrictVSync`（强制 `VK_PRESENT_MODE_FIFO_KHR` 并在支持时启用 `VK_KHR_present_wait`，由硬件 VSync 钳制有效帧率不超过显示器刷新率）与 `LowLatencyTearing`（优先 `VK_PRESENT_MODE_IMMEDIATE_KHR`，显式允许撕裂以换取极致低延迟）。
+*避免使用*：布尔 `vsync` 开关、交互起手重建交换链
+
+**对齐显示器刷新率（`FrameRateCap::MatchDisplay`）**：
+默认常规帧率上限策略，由平台后端按窗口实时探测其当前所在显示器的刷新率（Win32 走 `MonitorFromWindow` + `EnumDisplaySettingsW`，Wayland 走 `wl_output`，X11 走 RandR，统一钳制至 `24.0..=1000.0 Hz`），并在建窗、`MonitorChanged` 与 `DisplayTopologyChanged` 时自动同步至窗口专属 `FramePacer`，取代固定 `120 Hz` 或主屏硬编码上限。
+*避免使用*：硬编码 `REFRESH_120`、主屏全局刷新率
 
 ## 滚动与能力边界
 

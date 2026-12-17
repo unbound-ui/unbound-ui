@@ -905,7 +905,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 }
 
 // ============================================================================
-// 无锁帧飞行记录仪（ADR-0136）：固定 `#[repr(C)]` 布局、零堆分配与 Seqlock 原子同步
+// 无锁帧飞行记录仪（ADR-0137）：固定 `#[repr(C)]` 布局、零堆分配与 Seqlock 原子同步
 // ============================================================================
 
 /// 黑匣子快照二进制魔数（ASCII `"UBFR"` 小端编码）。
@@ -1376,7 +1376,7 @@ fn load_bytes<const N: usize>(src: &[AtomicU8; N]) -> [u8; N] {
     out
 }
 
-/// 进程级无锁帧飞行记录仪（ADR-0136）。
+/// 进程级无锁帧飞行记录仪（ADR-0137）。
 ///
 /// 全字段采用纯原子存储 + Seqlock 偶数序列号保护，读写路径**零堆分配、零互斥锁**，
 /// 适用于主循环高频更新、First-Chance VEH / Dump 线程无锁采样与跨进程共享内存同步。
@@ -1473,8 +1473,37 @@ impl FrameFlightRecorder {
         self.seq.fetch_add(1, Ordering::Release);
     }
 
+    fn try_with_seqlock(&self, max_spins: usize, update: impl FnOnce(&Self)) -> bool {
+        for _ in 0..max_spins {
+            let cur = self.seq.load(Ordering::Relaxed);
+            if (cur & 1) != 0 {
+                core::hint::spin_loop();
+                continue;
+            }
+            if self
+                .seq
+                .compare_exchange_weak(
+                    cur,
+                    cur.wrapping_add(1),
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                core::sync::atomic::fence(Ordering::Release);
+                update(self);
+                self.seq.fetch_add(1, Ordering::Release);
+                return true;
+            }
+        }
+        false
+    }
+
     /// 帧入口批量刷新帧号、阶段、缩放、逻辑/物理视口与 DevTools 态（零堆分配）。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "flat primitive arguments keep the hot frame-loop flight update zero-overhead"
+    )]
     pub fn record_frame_state(
         &self,
         frame_number: u64,
@@ -1541,16 +1570,24 @@ impl FrameFlightRecorder {
         });
     }
 
-    /// 记录被拦截的 FFI 回调 panic 回调名称与累计次数（零堆分配）。
+    /// 记录被拦截的 FFI 回调 panic 回调名称与累计次数（零堆分配，有界自旋防死锁）。
     pub fn record_ffi_panic(&self, callback_name: &str, total_count: u64) {
-        self.with_seqlock(|rec| {
+        const MAX_FFI_PANIC_WRITE_SPINS: usize = 64;
+        if !self.try_with_seqlock(MAX_FFI_PANIC_WRITE_SPINS, |rec| {
             rec.ffi_panic_count.store(total_count, Ordering::Relaxed);
             store_utf8_prefix(
                 callback_name,
                 &rec.last_ffi_callback,
                 &rec.last_ffi_callback_len,
             );
-        });
+        }) {
+            self.ffi_panic_count.store(total_count, Ordering::Relaxed);
+            store_utf8_prefix(
+                callback_name,
+                &self.last_ffi_callback,
+                &self.last_ffi_callback_len,
+            );
+        }
     }
 
     /// 返回当前记录仪已写入的最新帧号。

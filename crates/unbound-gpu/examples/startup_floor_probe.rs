@@ -588,7 +588,10 @@ fn run_win32_windowed_probe(
             &surface,
             args.width,
             args.height,
-            &PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false),
+            &PresentConfig::from_sync_mode(
+                &gpu.enabled_device_extensions,
+                unbound_gpu::PresentSyncMode::Auto,
+            ),
         )?;
         let acquired = swapchain.acquire(u64::MAX)?;
 
