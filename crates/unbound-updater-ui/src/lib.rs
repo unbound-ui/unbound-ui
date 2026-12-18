@@ -4,6 +4,7 @@
 //! 本 crate 重导出 `unbound-updater` 全部公开类型，便于宿主应用一站式接入更新引擎与设置中心。
 
 pub mod runtime;
+pub mod staging_hygiene;
 
 pub use runtime::{
     AppUpdaterConfig, AppUpdaterRuntime, BridgeEventOutcome, BridgeHostAction,
@@ -12,5 +13,13 @@ pub use runtime::{
     format_updater_timestamp_with, map_delta_metrics, map_download_links, map_install_capability,
     network_settings_to_profile, profile_to_network_settings, project_badge_snapshot,
     project_banner_snapshot,
+};
+pub use staging_hygiene::{
+    DOWNLOADS_ROOT_DIR_NAME, OrphanCleanupReport, STAGED_META_FILE_NAME,
+    STAGED_META_SCHEMA_VERSION, STAGING_ROOT_DIR_NAME, StagedCleanupReport, StagedInvalidReason,
+    StagedMeta, StagedValidationOutcome, UPDATER_LOCK_FILE_NAME, UpdaterLockError,
+    UpdaterProcessLock, ValidatedStagedUpdate, cleanup_invalid_staged_update,
+    cleanup_orphan_version_dirs, validate_and_cleanup_staged_update, validate_staged_update,
+    validate_staged_update_now,
 };
 pub use unbound_updater::*;
