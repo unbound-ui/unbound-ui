@@ -3211,6 +3211,18 @@ pub fn intersect_clip_nodes(outer: &GpuClipNode, inner: &GpuClipNode) -> GpuClip
 /// 收集器还为每个控件记录其拥有的图元半开区间。该映射使*局部*重绘成为可能：
 /// 悬停若仅改变五个图元，只需重写 `primitives[start..end]` 并上传这些字节，而非重传整个场景。
 #[derive(Default)]
+/// 当帧经 [`SurfaceChrome::resolve`] 解析的浮层主底板审计记录（供 `OverlayStackAudit` 校验无幽灵透明底板）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct OverlaySurfaceAuditRecord {
+    /// 所属节点键。
+    pub node: u64,
+    /// 浮层主底板矩形。
+    pub rect: Rect,
+    /// `SurfaceChrome::resolve` 解析后的主底板原始填充不透明度（不含外层动效倍率）。
+    pub resolved_fill_opacity: f32,
+}
+
+#[derive(Default)]
 pub struct SceneCollector {
     /// 按绘制顺序排列的图元（在 `finalize_canvas_layer` 之后头部包含 `canvas_primitive_count` 个画布图元）。
     pub primitives: Vec<GpuPrimitiveInstance>,
@@ -3301,6 +3313,8 @@ pub struct SceneCollector {
     overlay_z_alloc: FxHashMap<u64, u16>,
     /// 本帧 `ZBand::WindowOverlay` 下一个分配槽位序号（步进 128，上限 `WINDOW_OVERLAY_MAX - 127`）。
     next_window_overlay_slot: u16,
+    /// 当帧经 `SurfaceChrome::resolve` 解析的浮层主底板审计记录（供 `OverlayStackAudit` 校验无幽灵透明底板）。
+    pub overlay_surface_audits: Vec<OverlaySurfaceAuditRecord>,
     /// 本帧 `ZBand::Popup` 下一个分配槽位序号。
     next_popup_slot: u16,
     /// 本帧 `ZBand::Modal` 下一个分配槽位序号。
@@ -3937,6 +3951,7 @@ impl SceneCollector {
         self.overlay_z_floor = 0;
         self.overlay_z_alloc.clear();
         self.next_window_overlay_slot = 0;
+        self.overlay_surface_audits.clear();
         self.next_popup_slot = 0;
         self.next_modal_slot = 0;
         self.next_topmost_slot = 0;
@@ -4849,6 +4864,26 @@ impl SceneCollector {
                     chrome.node = owner_key;
                 }
                 let resolved = chrome.resolve(self.surface_context);
+                if chrome.role == SurfaceRole::Overlay
+                    && chrome.rect.width() > 0.0
+                    && chrome.rect.height() > 0.0
+                    && let Some(bg) = resolved.primitives.iter().find(|p| {
+                        p.prim_type() == unbound_gpu::PrimType::RoundedRect
+                            && p.fill_token_or_uv != 0
+                    })
+                {
+                    let visible_in_clip = self
+                        .clip_stack
+                        .last()
+                        .is_none_or(|entry| chrome.rect.intersects(&entry.bounds));
+                    if visible_in_clip {
+                        self.overlay_surface_audits.push(OverlaySurfaceAuditRecord {
+                            node: chrome.node,
+                            rect: chrome.rect,
+                            resolved_fill_opacity: bg.opacity(),
+                        });
+                    }
+                }
                 for primitive in resolved.primitives {
                     self.finalize_and_push_primitive(
                         primitive,
@@ -5207,6 +5242,19 @@ impl SceneCollector {
                 chrome.node = overlay.key;
             }
             let resolved = chrome.resolve(self.surface_context);
+            if chrome.role == SurfaceRole::Overlay
+                && chrome.rect.width() > 0.0
+                && chrome.rect.height() > 0.0
+                && let Some(bg) = resolved.primitives.iter().find(|p| {
+                    p.prim_type() == unbound_gpu::PrimType::RoundedRect && p.fill_token_or_uv != 0
+                })
+            {
+                self.overlay_surface_audits.push(OverlaySurfaceAuditRecord {
+                    node: chrome.node,
+                    rect: chrome.rect,
+                    resolved_fill_opacity: bg.opacity(),
+                });
+            }
             if !resolved.primitives.is_empty() {
                 let mut merged =
                     Vec::with_capacity(resolved.primitives.len() + overlay.primitives.len());

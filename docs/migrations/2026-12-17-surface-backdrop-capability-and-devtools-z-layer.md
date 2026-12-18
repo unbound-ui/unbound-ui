@@ -6,12 +6,13 @@ crates:
   - unbound-devtools
   - unbound-app
   - unbound-ui
-adrs: []
+adrs:
+  - 0126
 summary: 为 SurfaceContext 增加背板能力位 supports_backdrop（默认 false）实现无背板通道亚克力自动降级实色，移除已废弃的 acrylic_surface_primitives，为 DevTools 引入强类型单调 DevToolsZLayer 阶梯并透传宿主真实 SurfaceContext。
 verification:
   - cargo clippy --no-deps -p unbound-widgets -p unbound-devtools -p unbound-app -p unbound-ui -p showcase --bin showcase -- -D warnings
   - cargo nextest run -p unbound-widgets -p unbound-devtools
-  - cargo nextest run -p unbound-app --lib --tests -E 'test(surface_material) | test(devtools)'
+  - cargo nextest run -p unbound-app --lib --tests
 ---
 
 ## 变更摘要
@@ -30,6 +31,11 @@ verification:
 - **`unbound-app` — 主管线启背板、辅助浮层透传真实主题并降级实色**：
   - `AppContext::surface_context()` 显式设置 `supports_backdrop: true`，保证主窗口正常亚克力毛玻璃不受影响；
   - Docked/Undocked DevTools、Exploded HUD、Inspector 标牌/面板与 Tray 菜单均透传宿主真实 `SurfaceContext` 且关闭 `supports_backdrop: false`。
+
+- **浮层原子 Z 包络、锚点抬升与 `OverlayStackAudit` 帧审计（#2198 / #2199）**：
+  - `FlyoutBatchInput` 新增 `anchor_effective_z: Option<u16>`，浮层域（`z_base >= PORTAL_Z_BASE`）所有偏移收敛在 `[z_base, z_base + 63]`，带锚点弹层自动高于锚点有效 Z + 128 且最低落入 `ZBand::POPUP_BASE`；
+  - 新增 `OverlayStackAudit` / `OverlayAuditKind` / `OverlayAuditViolation` / `audit_overlay_stack` 与 `AppRuntime::last_frame_overlay_audit()`，`HeadlessTestHarness` 默认启用每帧 4 条浮层硬不变量断言（可通过 `with_overlay_stack_audit(false)` 按需关闭）；
+  - `scripts/check_overlay_hygiene.py` 新增 `dropped-backdrop-resolve`、`flyout-window-overlay-downgrade` 与 `devtools-raw-z-offset` 三条静态门禁规则。
 
 ## 迁移步骤
 

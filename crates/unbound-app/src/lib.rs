@@ -471,7 +471,10 @@ pub use telemetry::{
     ResourceTelemetrySampler, ResourceTelemetrySnapshot, VramLedgerSnapshot, collect_ram_ledger,
     sample_process_ram,
 };
-pub use testing::{HeadlessTestHarness, InteractionDriver, KeyboardA11yHarness};
+pub use testing::{
+    HeadlessTestHarness, InteractionDriver, KeyboardA11yHarness, OverlayAuditKind,
+    OverlayAuditViolation, OverlayStackAudit, audit_overlay_stack,
+};
 #[cfg(feature = "offscreen")]
 pub use testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use theme_driver::{
@@ -19609,6 +19612,8 @@ pub struct AppRuntime<A: Application> {
     only_builtin_anim_dirty: bool,
     /// 上一帧 `layout_pending` 是否实际执行了 Taffy 布局求解。
     last_frame_ran_layout: bool,
+    /// 最近一帧的浮层栈帧级不变量审计报告（ADR-0126 / #2199）。
+    last_overlay_audit: crate::testing::OverlayStackAudit,
     /// 最近一帧自动推导出的物理像素脏区（`None` 表示全帧回退）。
     last_damage_rect: Option<unbound_gpu::damage::DamageRect>,
     /// 最近一帧命中的 CPU 重建快路径分级。
@@ -20102,6 +20107,7 @@ impl<A: Application> AppRuntime<A> {
             retained_anim_slots: Vec::new(),
             only_builtin_anim_dirty: false,
             last_frame_ran_layout: false,
+            last_overlay_audit: crate::testing::OverlayStackAudit::default(),
             last_damage_rect: None,
             last_cpu_redraw_tier: CpuRedrawTier::Skipped,
             tier1_zero_layout_frames: 0,
@@ -24239,6 +24245,12 @@ impl<A: Application> AppRuntime<A> {
     pub fn invalidate_paint(&mut self) {
         self.dirty = self.dirty.merge(DirtyFlags::PAINT);
         self.only_builtin_anim_dirty = false;
+    }
+
+    /// 返回最近一帧的浮层栈帧级不变量审计报告（ADR-0126 / #2199）。
+    #[must_use]
+    pub fn last_frame_overlay_audit(&self) -> &crate::testing::OverlayStackAudit {
+        &self.last_overlay_audit
     }
 
     /// 返回最近一帧自动推导出的物理像素脏区（`None` 表示全帧回退）。
@@ -30063,6 +30075,23 @@ impl<A: Application> AppRuntime<A> {
         self.sync_overlay_context();
         self.sync_mounted_widgets_context();
         self.sync_layout_parents_context();
+
+        // 帧末执行 `OverlayStackAudit` 4 条浮层硬不变量审计，调试构建输出结构化告警（ADR-0126 / #2199）。
+        let overlay_audit = crate::testing::audit_overlay_stack(self);
+        #[cfg(debug_assertions)]
+        if !overlay_audit.is_clean() {
+            for violation in overlay_audit.violations() {
+                tracing::warn!(
+                    target: "unbound_app::overlay_audit",
+                    kind = ?violation.kind,
+                    overlay_key = violation.overlay_key,
+                    node_key = violation.node_key,
+                    detail = %violation.detail,
+                    "overlay stack frame invariant violation"
+                );
+            }
+        }
+        self.last_overlay_audit = overlay_audit;
 
         // 仅图元*索引指向*的表决定切片修补（slice patch）能否修复图元池。
         // 负载变更（字形、渐变）通过 `aux_changed` 单独上传，因此在文本字段中
@@ -48430,7 +48459,8 @@ mod tests {
             island_bd.z < bg_max_z
                 && bg_max_z > unbound_abi::ZBand::FLOW_MAX
                 && bg_max_z <= btn_text_min_z
-                && btn_text_min_z < caption_min_z
+                && btn_text_min_z <= caption_min_z
+                && caption_min_z <= island_bd.z.saturating_add(63)
                 && caption_min_z < unbound_abi::ZBand::POPUP_BASE,
             "floating surface child z hierarchy must stay unflattened: backdrop={}, btn_bg={}, btn_text={}, caption={}",
             island_bd.z,

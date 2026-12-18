@@ -645,16 +645,16 @@ fn custom_viewport_depth_floor_holds_at_deep_nesting_saturation_boundary() {
     let (_, ancestor_z, _) = hit_info(&rt, DEEP_ANCESTOR_KEY);
     let (_, vp_z, vp_bounds) = hit_info(&rt, DEEP_VP_KEY);
 
-    // 70 层嵌套已触发 base_depth_z = 480 上限，子视口保底 481 仍严格压过饱和祖先。
+    // 70 层嵌套在浮层域原子包络内触发 +52（4 + 48）上限，子视口保底 +53 仍严格压过饱和祖先。
     assert_eq!(
         ancestor_z,
-        u32::from(WINDOW_CONTENT_OVERLAY_Z_BASE + 480),
-        "70-level ancestor must saturate at z_base + 480"
+        u32::from(WINDOW_CONTENT_OVERLAY_Z_BASE + 52),
+        "70-level portal ancestor must saturate at z_base + 52"
     );
     assert_eq!(
         vp_z,
-        u32::from(WINDOW_CONTENT_OVERLAY_Z_BASE + 481),
-        "child CustomViewport must floor at z_base + 481 to beat saturated ancestor"
+        u32::from(WINDOW_CONTENT_OVERLAY_Z_BASE + 53),
+        "child CustomViewport must floor at z_base + 53 to beat saturated portal ancestor"
     );
     assert_eq!(
         rt.router().pick(vp_bounds.center()).map(|r| r.node),

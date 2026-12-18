@@ -773,3 +773,304 @@ fn anchored_flyout_inside_high_z_host_auto_lifts_and_receives_click() {
         hit_node
     );
 }
+
+/// #2199 回归 ①②：高 Z 宿主（z=2_980）锚定弹层（含误传 `WindowOverlay` 钳制）与多并发
+/// `WindowOverlay`/`FloatingChrome` 在 `HeadlessTestHarness` 默认硬门禁下全部通过
+/// `OverlayStackAudit` 4 条不变量，且选项中心经 `router.pick` 精确命中。
+#[test]
+fn overlay_stack_audit_passes_high_z_host_anchored_flyout_and_window_overlays() {
+    const HIGH_Z_HOST: u64 = 0x2199_1001;
+    const ANCHOR_BTN: u64 = 0x2199_1002;
+    const ANCHORED_FLYOUT: u64 = 0x2199_1003;
+    const POPUP_ITEM_BTN: u64 = 0x2199_1004;
+    const WIN_OVERLAY_A: u64 = 0x2199_1005;
+    const WIN_OVERLAY_B: u64 = 0x2199_1006;
+
+    struct RegressionMatrixApp;
+
+    impl Application for RegressionMatrixApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let host_desc = RawNodeDesc::container()
+                .column()
+                .absolute()
+                .bounds(40.0, 40.0, 260.0, 180.0)
+                .z_index(2_980)
+                .portal_root()
+                .flags(NodeFlags::INTERACTIVE)
+                .fill_token(u32::from(Token::SURFACE_RAISED.raw()));
+            ui.container(HIGH_Z_HOST, host_desc, |host| {
+                host.button(ANCHOR_BTN, unbound_widgets::ButtonDesc::label("Trigger"));
+            });
+
+            ui.flyout_simple(
+                ANCHORED_FLYOUT,
+                unbound_app::FlyoutDesc::anchored(
+                    ANCHOR_BTN,
+                    unbound_widgets::Placement::BottomStart,
+                )
+                .with_kind(unbound_widgets::overlay::OverlayKind::WindowOverlay)
+                .with_width(unbound_app::FlyoutExtent::fixed(180.0))
+                .with_height(unbound_app::FlyoutExtent::fixed(72.0)),
+                |popup| {
+                    popup.button(
+                        POPUP_ITEM_BTN,
+                        unbound_widgets::ButtonDesc::label("Action Item"),
+                    );
+                },
+            );
+
+            ui.flyout_simple(
+                WIN_OVERLAY_A,
+                unbound_app::FlyoutDesc::floating_at(Vec2::new(360.0, 40.0))
+                    .with_kind(unbound_widgets::overlay::OverlayKind::WindowOverlay)
+                    .with_width(unbound_app::FlyoutExtent::fixed(160.0))
+                    .with_height(unbound_app::FlyoutExtent::fixed(64.0)),
+                |ov| {
+                    ov.text(0x2199_1011, "Window Overlay A", TextStyle::default());
+                },
+            );
+
+            ui.flyout_simple(
+                WIN_OVERLAY_B,
+                unbound_app::FlyoutDesc::floating_at(Vec2::new(360.0, 130.0))
+                    .with_kind(unbound_widgets::overlay::OverlayKind::FloatingChrome)
+                    .with_width(unbound_app::FlyoutExtent::fixed(160.0))
+                    .with_height(unbound_app::FlyoutExtent::fixed(64.0)),
+                |ov| {
+                    ov.text(0x2199_1012, "Floating Chrome B", TextStyle::default());
+                },
+            );
+        }
+    }
+
+    let mut harness = unbound_app::HeadlessTestHarness::new(RegressionMatrixApp, 720, 480);
+    harness.runtime_mut().set_theme(ThemeKind::Dark);
+    harness
+        .runtime_mut()
+        .context_mut()
+        .set_surface_style(unbound_theme::SurfaceStyle::Acrylic);
+    // 默认开启 `enforce_overlay_stack_audit`，帧末自动硬断言 4 条不变量。
+    let _ = harness.step_frame(1.0 / 60.0);
+    assert!(harness.overlay_stack_audit().is_clean());
+
+    let rt = harness.runtime();
+    let z_a = rt
+        .scene()
+        .backdrops
+        .iter()
+        .find(|b| b.node == WIN_OVERLAY_A)
+        .expect("WIN_OVERLAY_A backdrop")
+        .z;
+    let z_b = rt
+        .scene()
+        .backdrops
+        .iter()
+        .find(|b| b.node == WIN_OVERLAY_B)
+        .expect("WIN_OVERLAY_B backdrop")
+        .z;
+    assert!(
+        z_a >= ZBand::WINDOW_OVERLAY_BASE
+            && z_b >= z_a + 128
+            && z_b <= ZBand::WINDOW_OVERLAY_MAX - 127,
+        "concurrent WindowOverlay/FloatingChrome must step monotonically by 128 within window overlay band: z_a={z_a}, z_b={z_b}"
+    );
+
+    let item_hit = rt
+        .router()
+        .regions()
+        .iter()
+        .find(|r| r.node == POPUP_ITEM_BTN)
+        .expect("POPUP_ITEM_BTN hit region");
+    assert_eq!(
+        rt.router().pick(item_hit.bounds.center()).map(|r| r.node),
+        Some(POPUP_ITEM_BTN),
+        "anchored flyout item center must pick POPUP_ITEM_BTN cleanly"
+    );
+}
+
+/// #2199 回归 ③：DevTools（含 Frame 面板）右上角停靠下拉菜单在 Acrylic 主题下自动降级为
+/// 实色 `Token::OVERLAY_BG`（`opacity == 1.0`）、Z 高于子下拉菜单，且各停靠选项中心经
+/// `router.pick` 精确命中。
+#[test]
+fn devtools_frame_panel_dock_dropdown_solid_and_clickable_via_headless_runtime() {
+    struct SimpleHostApp;
+
+    impl Application for SimpleHostApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.text(0x2199_2001, "Host App", TextStyle::default());
+        }
+    }
+
+    let mut harness = unbound_app::HeadlessTestHarness::new(SimpleHostApp, 1280, 800);
+    harness.runtime_mut().set_theme(ThemeKind::Dark);
+    harness
+        .runtime_mut()
+        .context_mut()
+        .set_surface_style(unbound_theme::SurfaceStyle::Acrylic);
+    assert!(harness.runtime_mut().toggle_devtools());
+    {
+        let dt = harness.runtime_mut().devtools_state_mut();
+        dt.active_panel = unbound_devtools::DevToolsPanel::Frame;
+        dt.dock_menu_open = true;
+    }
+    let _ = harness.step_frame(1.0 / 60.0);
+    assert!(harness.overlay_stack_audit().is_clean());
+
+    let rt = harness.runtime();
+    let dock_menu_key = unbound_devtools::devtools_dock_menu_key();
+    let dock_menu_hit = rt
+        .router()
+        .regions()
+        .iter()
+        .find(|r| r.node == dock_menu_key)
+        .expect("DevTools dock menu hit region");
+    let dock_rect = dock_menu_hit.bounds;
+
+    let dock_bg = rt
+        .scene()
+        .primitives
+        .iter()
+        .find(|p| {
+            p.prim_type() == unbound_gpu::PrimType::RoundedRect
+                && (p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())
+                    || p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw()))
+                && p.depth_u16() >= unbound_devtools::DevToolsZLayer::ToolbarDropdown.z()
+                && (p.size[0] - dock_rect.width()).abs() <= 2.0
+                && (p.size[1] - dock_rect.height()).abs() <= 2.0
+        })
+        .expect("DevTools dock menu solid OVERLAY_BG surface primitive");
+    assert!(
+        dock_bg.opacity() >= 0.999,
+        "DevTools dock menu under Acrylic with supports_backdrop=false must degrade to solid opacity 1.0, got {}",
+        dock_bg.opacity()
+    );
+    assert!(
+        dock_bg.depth_u16() >= unbound_devtools::DevToolsZLayer::ToolbarDropdown.z(),
+        "DevTools dock menu z={} must be >= ToolbarDropdown ({})",
+        dock_bg.depth_u16(),
+        unbound_devtools::DevToolsZLayer::ToolbarDropdown.z()
+    );
+    assert!(
+        unbound_devtools::DevToolsZLayer::ToolbarDropdown.z()
+            > unbound_devtools::DevToolsZLayer::SubDropdown.z()
+    );
+
+    for side in [
+        unbound_devtools::DevToolsDockSide::Right,
+        unbound_devtools::DevToolsDockSide::Bottom,
+        unbound_devtools::DevToolsDockSide::Left,
+        unbound_devtools::DevToolsDockSide::Undocked,
+    ] {
+        let opt_key = unbound_devtools::devtools_dock_option_key(side);
+        let opt_hit = rt
+            .router()
+            .regions()
+            .iter()
+            .find(|r| r.node == opt_key)
+            .expect("DevTools dock option hit region");
+        let picked = rt.router().pick(opt_hit.bounds.center()).map(|r| r.node);
+        assert_eq!(
+            picked,
+            Some(opt_key),
+            "DevTools dock option {side:?} center {:?} must pick self, got {picked:?}",
+            opt_hit.bounds.center()
+        );
+    }
+}
+
+/// #2199 回归 ④：Exploded View HUD 与 Inspector 在 Acrylic 模式下（`supports_backdrop = false`）
+/// 全部降级实色且不产生任何幽灵透明底板，通过 `HeadlessTestHarness` 默认 `OverlayStackAudit`。
+#[test]
+fn exploded_hud_and_inspector_under_acrylic_emit_no_ghost_surfaces() {
+    struct LayeredApp;
+
+    impl Application for LayeredApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                0x2199_3001,
+                RawNodeDesc::container()
+                    .column()
+                    .fill_token(u32::from(Token::SURFACE.raw())),
+                |col| {
+                    col.button(
+                        0x2199_3002,
+                        unbound_widgets::ButtonDesc::label("Inspect Me"),
+                    );
+                },
+            );
+        }
+    }
+
+    let mut harness = unbound_app::HeadlessTestHarness::new(LayeredApp, 1024, 720);
+    harness.runtime_mut().set_theme(ThemeKind::Dark);
+    harness
+        .runtime_mut()
+        .context_mut()
+        .set_surface_style(unbound_theme::SurfaceStyle::Acrylic);
+
+    // 1. 开启 Inspector 叠加层并步进帧：通过 OverlayStackAudit 零幽灵透明底板门禁。
+    assert!(harness.runtime_mut().toggle_inspector());
+    let _ = harness.step_frame(1.0 / 60.0);
+    assert!(harness.overlay_stack_audit().is_clean());
+    assert!(!harness.runtime_mut().toggle_inspector());
+
+    // 2. 开启 Exploded View HUD（需先激活 DevTools）并步进帧：通过 OverlayStackAudit。
+    assert!(harness.runtime_mut().toggle_devtools());
+    harness.runtime_mut().set_exploded_view_enabled(true);
+    let _ = harness.step_frame(1.0 / 60.0);
+    assert!(harness.overlay_stack_audit().is_clean());
+    assert!(
+        harness
+            .runtime()
+            .scene()
+            .overlay_surface_audits
+            .iter()
+            .all(|rec| rec.resolved_fill_opacity >= 0.5
+                || harness
+                    .runtime()
+                    .scene()
+                    .backdrops
+                    .iter()
+                    .any(|b| b.node == rec.node)),
+        "no Exploded HUD / DevTools overlay surface may emit fill_opacity < 0.5 without BackdropRequest"
+    );
+}

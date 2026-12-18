@@ -4255,7 +4255,9 @@ fn emit_case(
                 if chrome.node == 0 {
                     chrome.node = NODE;
                 }
-                resolved_prims.extend(chrome.resolve(surface_ctx).primitives);
+                let resolved = chrome.resolve(surface_ctx);
+                debug_assert!(resolved.backdrop.is_none());
+                resolved_prims.extend(resolved.primitives);
             }
             resolved_prims.append(&mut out.primitives);
             out.primitives = resolved_prims;

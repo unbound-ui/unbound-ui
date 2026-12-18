@@ -1955,7 +1955,7 @@ fn modal_scrim_card_hit_and_z_order_invariants() {
                 .copied()
                 .expect("scrim must emit BoxSurface primitive");
             let scrim_prim_z = rt.scene().primitives[scrim_span.0 as usize].depth_u16();
-            assert_eq!(scrim_prim_z, 50_000);
+            assert_eq!(scrim_prim_z, 50_001);
 
             let scrim_hit = rt
                 .router()
@@ -1963,7 +1963,7 @@ fn modal_scrim_card_hit_and_z_order_invariants() {
                 .iter()
                 .find(|r| r.node == SCRIM_KEY || r.node == scrim_key)
                 .expect("scrim must emit HitRegion");
-            assert_eq!(scrim_hit.z, 50_000);
+            assert_eq!(scrim_hit.z, 50_001);
 
             // 2. 卡片 SurfaceChrome 抬升至 50_010，且使用不透明零模糊 SurfaceRole::Dialog。
             let card_span = rt
@@ -1973,7 +1973,7 @@ fn modal_scrim_card_hit_and_z_order_invariants() {
                 .expect("modal card must emit SurfaceChrome primitive");
             let card_prim = &rt.scene().primitives[card_span.0 as usize];
             let card_surface_z = card_prim.depth_u16();
-            assert_eq!(card_surface_z, 50_010);
+            assert_eq!(card_surface_z, 50_002);
             assert!(
                 (card_prim.opacity() - 1.0).abs() < 1e-5,
                 "modal card must be opaque (fill_opacity == 1.0) in both Light/Dark themes"
@@ -1991,9 +1991,10 @@ fn modal_scrim_card_hit_and_z_order_invariants() {
                 .find(|r| r.node == CARD_KEY)
                 .expect("modal card must emit HitRegion");
             assert!(
-                card_hit.z >= 50_011,
-                "card_hit_z ({}) must be >= 50_011",
-                card_hit.z
+                card_hit.z >= u32::from(card_surface_z),
+                "card_hit_z ({}) must be >= card_surface_z ({})",
+                card_hit.z,
+                card_surface_z
             );
 
             let child_span = rt
