@@ -7,7 +7,7 @@
 
 use accesskit::{Role, Toggled};
 use unbound_a11y::{A11yAction, A11yNode};
-use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_icons::{AnimatedIconPreset, FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
     CommandId, CommandRegistry, CursorKind, HitRegion, KeyDisplayDialect, KeymapOverrides,
@@ -21,7 +21,7 @@ use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
 use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::icon_renderer::IconDrawCommand;
 use crate::kbd::{KbdSize, KbdVariant};
-use crate::overlay::{OverlayEntry, OverlayMotionKind};
+use crate::overlay::{NestedHoverPopoverState, OverlayEntry, OverlayMotionKind};
 use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::scroll::{
     ScrollBarDesc, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
@@ -31,6 +31,7 @@ use crate::shell::{
     push_widget_icon_command_with_motion,
 };
 use crate::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint};
+use crate::shortcut_hint_popover::emit_shortcut_hint_popover_into_output_with_text_ctx;
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
 
@@ -97,6 +98,19 @@ pub const MENU_QUICK_ACTION_ICON_SIZE: f32 = 18.0;
 pub const MENU_QUICK_ACTION_LABEL_SIZE: f32 = 12.0;
 /// 顶部快捷操作按钮最小逻辑宽度（逻辑像素）。
 pub const MENU_QUICK_ACTION_MIN_WIDTH: f32 = 60.0;
+/// 菜单底部可选页脚配置（直接复用 [`crate::input_dropdown::InputDropdownFooter`] 的 Fluent 2 规范与底栏收敛语义）。
+pub type MenuFooter = crate::input_dropdown::InputDropdownFooter;
+/// 菜单底部页脚内容高度（逻辑像素，不含顶部 `1px` 分隔线）。
+pub const MENU_FOOTER_HEIGHT: f32 = crate::input_dropdown::INPUT_DROPDOWN_FOOTER_HEIGHT;
+/// 菜单底部页脚顶部 `1px` 分隔线高度（逻辑像素）。
+pub const MENU_FOOTER_DIVIDER_HEIGHT: f32 =
+    crate::input_dropdown::INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT;
+/// 菜单底部页脚右下角键盘图标触发热区边长（`28×28` 逻辑像素）。
+pub const MENU_FOOTER_KEYBOARD_BUTTON_SIZE: f32 =
+    crate::input_dropdown::INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE;
+/// 菜单底部页脚兜底说明文案字号（`12px`）。
+pub const MENU_FOOTER_CAPTION_FONT_SIZE: f32 =
+    crate::input_dropdown::INPUT_DROPDOWN_CAPTION_FONT_SIZE;
 /// 菜单嵌入式滑块行默认高度（`52px`：上半行 24px 标签与尾标 + 下半行 28px 轨道与拇指）。
 pub const MENU_SLIDER_ITEM_HEIGHT: f32 = 52.0;
 /// 菜单嵌入式滑块上半行标签区高度（`24px`）。
@@ -192,6 +206,18 @@ pub const fn menu_item_node(menu_key: u64, index: usize) -> u64 {
 #[must_use]
 pub const fn menu_quick_action_node(menu_key: u64, index: usize) -> u64 {
     menu_key ^ 0x5155_4943_4B00_0000u64 ^ (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 7
+}
+
+/// 为菜单底部页脚右下角键盘图标触发按钮派生稳定子节点键。
+#[must_use]
+pub const fn menu_footer_keyboard_node(menu_key: u64) -> u64 {
+    menu_key ^ 0x4D46_4F4F_5445_5201u64
+}
+
+/// 为菜单底部页脚二级快捷键悬停弹窗派生稳定浮层节点键。
+#[must_use]
+pub const fn menu_footer_shortcut_popover_key(menu_key: u64) -> u64 {
+    menu_key ^ 0x4D46_4F4F_5445_5202u64
 }
 
 /// 为级联子菜单面板生成确定性节点键（`path` 为空时返回根面板键 `menu_key`）。
@@ -1259,6 +1285,8 @@ pub struct MenuDesc {
     pub surface_override: Option<SurfaceOverride>,
     /// 菜单入场动效语义（默认 [`OverlayMotionKind::None`]，保证一级右键菜单与系统托盘菜单 0ms 瞬显）。
     pub motion: OverlayMotionKind,
+    /// 可选底部页脚配置（默认 `None`，保持无页脚菜单 0 额外图元与零布局开销）。
+    pub footer: Option<MenuFooter>,
 }
 
 impl MenuDesc {
@@ -1278,6 +1306,7 @@ impl MenuDesc {
             backdrop_blur: MENU_BACKDROP_BLUR,
             surface_override: None,
             motion: OverlayMotionKind::None,
+            footer: None,
         }
     }
 
@@ -1298,7 +1327,22 @@ impl MenuDesc {
             backdrop_blur: MENU_BACKDROP_BLUR,
             surface_override: None,
             motion: OverlayMotionKind::None,
+            footer: None,
         }
+    }
+
+    /// 配置底部可选页脚（含顶部 `1px` 分隔线、`36dp` 栏高与右下角快捷键悬停提示）。
+    #[must_use]
+    pub fn with_footer(mut self, footer: MenuFooter) -> Self {
+        self.footer = Some(footer);
+        self
+    }
+
+    /// 以 `Option` 形式配置或清除底部可选页脚。
+    #[must_use]
+    pub fn with_footer_opt(mut self, footer: Option<MenuFooter>) -> Self {
+        self.footer = footer;
+        self
     }
 
     /// 配置顶部横向图文快捷操作栏按钮列表。
@@ -1465,7 +1509,7 @@ impl MenuDesc {
         point: unbound_math::Vec2,
         offset: unbound_math::Vec2,
     ) -> Option<usize> {
-        if !self.rect.contains_point(point) || self.quick_actions.is_empty() {
+        if !self.list_viewport_rect().contains_point(point) || self.quick_actions.is_empty() {
             return None;
         }
         let adjusted = unbound_math::Vec2::new(point.x, point.y + offset.y);
@@ -1475,11 +1519,84 @@ impl MenuDesc {
         })
     }
 
-    /// 所有行所需的总高度（含上下内边距、顶部快捷操作栏与分隔线行高）。
+    /// 返回底部页脚栏（含顶部 `1px` 分隔线）占用的总高度；无激活页脚时为 `0.0`。
     #[must_use]
-    pub fn content_height(&self) -> f32 {
+    pub fn footer_height(&self) -> f32 {
+        if self.footer.as_ref().is_some_and(MenuFooter::is_active) {
+            MENU_FOOTER_DIVIDER_HEIGHT + MENU_FOOTER_HEIGHT
+        } else {
+            0.0
+        }
+    }
+
+    /// 返回底部页脚顶部 `1px` 分隔线矩形（无激活页脚时返回 `None`）。
+    #[must_use]
+    pub fn footer_divider_rect(&self) -> Option<Rect> {
+        if !self.footer.as_ref().is_some_and(MenuFooter::is_active) {
+            return None;
+        }
+        let divider_y = (self.rect.max().y - MENU_FOOTER_HEIGHT - MENU_FOOTER_DIVIDER_HEIGHT)
+            .max(self.rect.origin.y);
+        Some(Rect::new(
+            self.rect.origin.x,
+            divider_y,
+            self.rect.width(),
+            MENU_FOOTER_DIVIDER_HEIGHT,
+        ))
+    }
+
+    /// 返回底部页脚内容区域矩形（`36dp` 高，不含顶部 `1px` 分隔线；无激活页脚时返回 `None`）。
+    #[must_use]
+    pub fn footer_rect(&self) -> Option<Rect> {
+        let divider = self.footer_divider_rect()?;
+        let y = divider.max().y;
+        let h = (self.rect.max().y - y).clamp(0.0, MENU_FOOTER_HEIGHT);
+        Some(Rect::new(self.rect.origin.x, y, self.rect.width(), h))
+    }
+
+    /// 返回底部页脚右下角 `28×28` 快捷键悬停触发图标按钮热区（无激活页脚或 `shortcuts` 为空时返回 `None`）。
+    #[must_use]
+    pub fn footer_keyboard_rect(&self) -> Option<Rect> {
+        let footer = self.footer.as_ref().filter(|f| f.is_active())?;
+        if footer.shortcuts.is_empty() {
+            return None;
+        }
+        let footer_rect = self.footer_rect()?;
+        if footer_rect.width() <= 0.0 || footer_rect.height() <= 0.0 {
+            return None;
+        }
+        let btn = MENU_FOOTER_KEYBOARD_BUTTON_SIZE;
+        Some(Rect::new(
+            (footer_rect.max().x - btn - 6.0).max(footer_rect.origin.x + 4.0),
+            footer_rect.origin.y + (footer_rect.height() - btn) * 0.5,
+            btn,
+            btn,
+        ))
+    }
+
+    /// 返回菜单列表区（不含底部固定页脚与顶部分隔线）的视口裁剪矩形。
+    #[must_use]
+    pub fn list_viewport_rect(&self) -> Rect {
+        let footer_h = self.footer_height();
+        Rect::new(
+            self.rect.origin.x,
+            self.rect.origin.y,
+            self.rect.width(),
+            (self.rect.height() - footer_h).max(0.0),
+        )
+    }
+
+    /// 返回菜单列表区（不含底部固定页脚）的总内容高度。
+    #[must_use]
+    pub fn list_content_height(&self) -> f32 {
         let rows_h: f32 = self.items.iter().map(|item| self.row_height(item)).sum();
         self.panel_padding * 2.0 + self.quick_bar_height() + rows_h
+    }
+
+    /// 所有行所需的总高度（含上下内边距、顶部快捷操作栏、分隔线行高与底部页脚高度）。
+    #[must_use]
+    pub fn content_height(&self) -> f32 {
+        self.list_content_height() + self.footer_height()
     }
 
     /// 按锚点与视口自适应定位菜单，并同步记录 `viewport` 与溢出滚动需求。
@@ -1492,7 +1609,9 @@ impl MenuDesc {
     ) -> bool {
         let content_h = self.content_height();
         let width = self.rect.width().max(1.0);
-        let min_h = (self.item_height * 3.0 + self.panel_padding * 2.0).min(content_h);
+        let min_h =
+            (self.item_height * 3.0 + self.panel_padding * 2.0 + self.footer_height())
+                .min(content_h);
         let placed = crate::overlay::place_adaptive_popup(
             anchor,
             unbound_math::Vec2::new(width, content_h),
@@ -1545,7 +1664,7 @@ impl MenuDesc {
             self.rect = Rect::new(self.rect.origin.x, y, self.rect.width(), content_h);
             return false;
         }
-        let min_h = self.item_height.min(content_h);
+        let min_h = (self.item_height + self.footer_height()).min(content_h);
         if avail_above > avail_below && avail_above >= min_h {
             let h = avail_above.min(content_h);
             let y = (self.rect.origin.y - h).max(safe_top);
@@ -1604,7 +1723,7 @@ impl MenuDesc {
         point: unbound_math::Vec2,
         offset: unbound_math::Vec2,
     ) -> Option<usize> {
-        if !self.rect.contains_point(point) {
+        if !self.list_viewport_rect().contains_point(point) {
             return None;
         }
         let local_y =
@@ -1907,7 +2026,8 @@ impl MenuState {
     ///
     /// 返回行是否超出裁剪后的菜单高度。
     pub fn ensure_scroll(&mut self, desc: &MenuDesc) -> bool {
-        let overflow = desc.content_height() > desc.rect.height() + f32::EPSILON;
+        let list_vp = desc.list_viewport_rect();
+        let overflow = desc.list_content_height() > list_vp.height() + f32::EPSILON;
         if overflow {
             self.scroll.get_or_insert_with(ScrollState::new);
         } else {
@@ -1924,12 +2044,13 @@ impl MenuState {
             .map_or(unbound_math::Vec2::ZERO, ScrollState::offset)
     }
 
-    /// 按 `delta` 滚动打开的菜单，并限制在内容范围内。
+    /// 按 `delta` 滚动打开的菜单，并限制在列表视口内容范围内（严格隔离底部页脚）。
     pub fn scroll_by(&mut self, desc: &MenuDesc, delta: unbound_math::Vec2) {
         self.ensure_scroll(desc);
+        let list_vp = desc.list_viewport_rect();
         let view = ScrollViewDesc::new(
-            desc.rect,
-            unbound_math::Vec2::new(desc.rect.width(), desc.content_height()),
+            list_vp,
+            unbound_math::Vec2::new(list_vp.width(), desc.list_content_height()),
         );
         if let Some(scroll) = self.scroll.as_mut() {
             scroll.scroll_by(&view, delta);
@@ -1948,11 +2069,12 @@ impl MenuState {
         self.scrollbar_drag.is_some()
     }
 
-    /// 构造菜单面板右缘对应的垂直按需叠加滚动条描述符。
+    /// 构造菜单面板右缘对应的垂直按需叠加滚动条描述符（轨道严格裁剪在页脚分隔线之上）。
     #[must_use]
     pub fn scrollbar_desc(&self, desc: &MenuDesc) -> ScrollBarDesc {
+        let list_vp = desc.list_viewport_rect();
         let mut bar =
-            ScrollBarDesc::vertical(desc.rect, desc.content_height(), self.scroll_offset().y);
+            ScrollBarDesc::vertical(list_vp, desc.list_content_height(), self.scroll_offset().y);
         bar.z = desc.z.saturating_add(2);
         bar.layer = MENU_LAYER;
         bar.hovered = self.scrollbar_hovered;
@@ -1962,15 +2084,16 @@ impl MenuState {
 
     /// 归约作用于溢出菜单垂直叠加滚动条的指针手势（滑块拖拽与点击轨道翻页）。
     pub fn reduce_scrollbar_pointer(&mut self, desc: &MenuDesc, event: ScrollPointerEvent) -> bool {
-        let overflow = desc.content_height() > desc.rect.height() + f32::EPSILON;
+        let list_vp = desc.list_viewport_rect();
+        let overflow = desc.list_content_height() > list_vp.height() + f32::EPSILON;
         if !overflow {
             self.scrollbar_drag = None;
             return false;
         }
         self.ensure_scroll(desc);
         let view = ScrollViewDesc::new(
-            desc.rect,
-            unbound_math::Vec2::new(desc.rect.width(), desc.content_height()),
+            list_vp,
+            unbound_math::Vec2::new(list_vp.width(), desc.list_content_height()),
         );
         match event {
             ScrollPointerEvent::Press(pos) => {
@@ -2692,9 +2815,30 @@ pub fn emit_menu_with_rows_and_quick_actions(
     }
 
     // 面板外描边已由 `SurfaceChrome::overlay` 按当前 `SurfaceContext` 统一发射。
-    // 仅当菜单内容高度超出视口可用高度时发射按需叠加滚动条；常规短菜单保持 0 滚动条图元。
-    let overflow = desc.content_height() > desc.rect.height() + f32::EPSILON;
+    // 仅当菜单列表内容高度超出列表视口可用高度时启用列表视口裁剪与按需叠加滚动条；常规短菜单保持 0 额外开销。
+    let list_viewport = desc.list_viewport_rect();
+    let overflow = desc.list_content_height() > list_viewport.height() + f32::EPSILON;
     if overflow {
+        let list_clip_idx = out.push_clip(GpuClipNode::from_aabb(list_viewport.to_min_max_array()));
+        for prim in &mut primitives {
+            if prim.clip_idx == CLIP_NONE {
+                prim.clip_idx = list_clip_idx;
+            }
+        }
+        for cmd in &mut out.icons {
+            if cmd.clip_idx == CLIP_NONE {
+                cmd.clip_idx = list_clip_idx;
+            }
+        }
+        out.sub_hits.retain_mut(|hit| {
+            let clipped = hit.bounds.intersect(&list_viewport);
+            if !clipped.is_empty() {
+                hit.bounds = clipped;
+                true
+            } else {
+                false
+            }
+        });
         let mut bar = state.scrollbar_desc(desc);
         bar.hovered = bar.hovered
             || (!control.disabled
@@ -2761,7 +2905,7 @@ pub fn emit_menu_with_text_ctx(
     )
 }
 
-/// 发射含顶部横向图文快捷操作栏的完整菜单并执行统一窄空间仲裁。
+/// 发射含顶部横向图文快捷操作栏的完整菜单并执行统一窄空间仲裁（旧签名零破坏兼容，透传 `footer_popover = None`）。
 #[must_use]
 #[expect(clippy::too_many_arguments)]
 pub fn emit_menu_with_quick_actions_text_ctx(
@@ -2774,6 +2918,39 @@ pub fn emit_menu_with_quick_actions_text_ctx(
     quick_action_phases: &[PointerPhase],
     label_font_size: f32,
     text_ctx: &mut TextCtx<'_>,
+) -> (WidgetOutput, OverlayEntry) {
+    emit_menu_with_quick_actions_and_footer_text_ctx(
+        node,
+        anchor_node,
+        desc,
+        state,
+        control,
+        row_phases,
+        quick_action_phases,
+        label_font_size,
+        text_ctx,
+        None,
+    )
+}
+
+/// 发射含顶部横向图文快捷操作栏与可选底部页脚的完整菜单并执行统一窄空间仲裁。
+///
+/// 当 `desc.footer` 为激活态且包含快捷键列表时，通过 `footer_popover` 驱动右下角 `28×28`
+/// 键盘图标触发按钮与二级 [`crate::ShortcutHintPopoverDesc`] 嵌套浮层；
+/// 传入 `None` 时仍以休眠态绘制页脚与静态图标（不展开二级弹窗）。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn emit_menu_with_quick_actions_and_footer_text_ctx(
+    node: u64,
+    anchor_node: u64,
+    desc: &MenuDesc,
+    state: &MenuState,
+    control: ControlState,
+    row_phases: &[PointerPhase],
+    quick_action_phases: &[PointerPhase],
+    label_font_size: f32,
+    text_ctx: &mut TextCtx<'_>,
+    footer_popover: Option<&mut NestedHoverPopoverState>,
 ) -> (WidgetOutput, OverlayEntry) {
     let label_inset_x = desc.label_inset_x();
     let offset = state.scroll_offset();
@@ -2969,12 +3146,17 @@ pub fn emit_menu_with_quick_actions_text_ctx(
         &render_rows,
         &quick_renders,
     );
+    let list_clip_idx = if !out.clips.is_empty() {
+        Some(0u32)
+    } else {
+        None
+    };
     for (idx, hint_opt) in row_hints.into_iter().enumerate() {
         let Some(hint_desc) = hint_opt else {
             continue;
         };
         let item_disabled = control.disabled || desc.items[idx].disabled;
-        let hint_out = emit_shortcut_hint(
+        let mut hint_out = emit_shortcut_hint(
             menu_item_node(node, idx),
             &hint_desc,
             ControlState {
@@ -2983,7 +3165,105 @@ pub fn emit_menu_with_quick_actions_text_ctx(
             },
             Some(text_ctx),
         );
+        if let Some(clip_idx) = list_clip_idx {
+            for prim in &mut hint_out.primitives {
+                if prim.clip_idx == CLIP_NONE {
+                    prim.clip_idx = clip_idx;
+                }
+            }
+            for cmd in &mut hint_out.icons {
+                if cmd.clip_idx == CLIP_NONE {
+                    cmd.clip_idx = clip_idx;
+                }
+            }
+        }
         out.append_child_primitives(hint_out);
+    }
+
+    // 底部可选页脚（默认 `None` 时 0 额外图元；与顶部列表裁剪严格隔离）。
+    if let Some(footer) = desc.footer.as_ref().filter(|f| f.is_active()) {
+        if let Some(divider_rect) = desc.footer_divider_rect() {
+            out.primitives
+                .push(surface(divider_rect, 0.0, Token::DIVIDER, row_z));
+        }
+
+        if let Some(kb_rect) = desc.footer_keyboard_rect() {
+            let viewport = desc.viewport.unwrap_or(desc.rect);
+            let popover_desc = footer.to_shortcut_popover_desc(kb_rect, viewport);
+            let trigger_key = menu_footer_keyboard_node(node);
+            let popover_key = menu_footer_shortcut_popover_key(node);
+            if let Some(popover_state) = footer_popover {
+                emit_shortcut_hint_popover_into_output_with_text_ctx(
+                    trigger_key,
+                    popover_key,
+                    &popover_desc,
+                    popover_state,
+                    MENU_LAYER,
+                    row_z,
+                    &mut out,
+                    Some(text_ctx),
+                );
+            } else {
+                let mut idle_state = NestedHoverPopoverState::new();
+                emit_shortcut_hint_popover_into_output_with_text_ctx(
+                    trigger_key,
+                    popover_key,
+                    &popover_desc,
+                    &mut idle_state,
+                    MENU_LAYER,
+                    row_z,
+                    &mut out,
+                    Some(text_ctx),
+                );
+            }
+        } else {
+            if let Some(popover_state) = footer_popover {
+                popover_state.close();
+            }
+            // 仅当 `shortcuts` 为空时，在底栏左侧截断兜底绘制 `caption`。
+            if let (Some(footer_rect), Some(caption)) = (
+                desc.footer_rect(),
+                footer
+                    .caption
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+            ) {
+                let caption_w = (footer_rect.width() - 24.0).max(0.0);
+                if caption_w > 0.0 {
+                    let caption_rect = Rect::new(
+                        footer_rect.origin.x + 12.0,
+                        footer_rect.origin.y,
+                        caption_w,
+                        footer_rect.height(),
+                    );
+                    let cap_glyphs = text_ctx.shape_line_ellipsized(
+                        caption,
+                        caption_rect,
+                        MENU_FOOTER_CAPTION_FONT_SIZE,
+                        400,
+                        AlignX::Left,
+                        AlignY::Middle,
+                    );
+                    if !cap_glyphs.is_empty() {
+                        let fg = if control.disabled {
+                            Token::TEXT_DISABLED
+                        } else {
+                            Token::TEXT_SECONDARY
+                        };
+                        glyphs(
+                            &cap_glyphs,
+                            fg,
+                            row_z,
+                            &mut out.primitives,
+                            &mut out.payloads,
+                        );
+                    }
+                }
+            }
+        }
+    } else if let Some(popover_state) = footer_popover {
+        popover_state.close();
     }
 
     (out, entry)
@@ -4415,5 +4695,274 @@ mod tests {
 
         let fade = ctx.with_motion(OverlayMotionKind::Fade);
         assert_eq!(fade.motion, OverlayMotionKind::Fade);
+    }
+
+    fn make_test_text_ctx() -> (unbound_text::TextEngine, unbound_text::GlyphCache) {
+        (
+            unbound_text::TextEngine::new(),
+            unbound_text::GlyphCache::new(),
+        )
+    }
+
+    #[test]
+    fn menu_footer_none_has_zero_overhead_and_preserves_primitive_count() {
+        let items = vec![
+            MenuItem::action("Open").with_id("open"),
+            MenuItem::action("Rename").with_id("rename"),
+        ];
+        let mut desc = MenuDesc::context_menu(Rect::new(20.0, 20.0, 220.0, 0.0), items);
+        let h = desc.content_height();
+        desc.rect.size.y = h;
+        assert_eq!(desc.footer_height(), 0.0);
+        assert!(desc.footer_rect().is_none());
+        assert!(desc.footer_keyboard_rect().is_none());
+
+        let state = MenuState::new();
+        let (mut eng, mut cache) = make_test_text_ctx();
+        let mut tctx = TextCtx {
+            engine: &mut eng,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let (out_legacy, _) = emit_menu_with_quick_actions_text_ctx(
+            501,
+            1,
+            &desc,
+            &state,
+            ControlState::default(),
+            &[],
+            &[],
+            14.0,
+            &mut tctx,
+        );
+        let mut pop_state = NestedHoverPopoverState::new();
+        pop_state.open = true;
+        let (out_new, _) = emit_menu_with_quick_actions_and_footer_text_ctx(
+            501,
+            1,
+            &desc,
+            &state,
+            ControlState::default(),
+            &[],
+            &[],
+            14.0,
+            &mut tctx,
+            Some(&mut pop_state),
+        );
+        assert_eq!(out_legacy.primitives.len(), out_new.primitives.len());
+        assert!(out_new.overlays.is_empty());
+        assert!(
+            !pop_state.open,
+            "missing footer must close stale popover state"
+        );
+    }
+
+    #[test]
+    fn menu_footer_geometry_scroll_isolation_and_hit_clipping() {
+        let items: Vec<MenuItem> = (0..10)
+            .map(|i| MenuItem::action(format!("Action {i}")).with_id(format!("act.{i}")))
+            .collect();
+        let footer = MenuFooter::new()
+            .with_shortcut_popover_title("Menu Shortcuts")
+            .with_shortcuts(vec![crate::ShortcutHintItem::new("Open", "Enter")]);
+        let mut desc = MenuDesc::context_menu(Rect::new(10.0, 10.0, 220.0, 180.0), items)
+            .with_footer(footer);
+        desc.viewport = Some(Rect::new(0.0, 0.0, 800.0, 600.0));
+
+        assert!((desc.footer_height() - 37.0).abs() < 0.01);
+        let divider = desc.footer_divider_rect().expect("footer divider");
+        let footer_rect = desc.footer_rect().expect("footer rect");
+        let kb_rect = desc.footer_keyboard_rect().expect("keyboard button rect");
+        let list_vp = desc.list_viewport_rect();
+
+        assert!((divider.height() - 1.0).abs() < 0.01);
+        assert!((footer_rect.height() - 36.0).abs() < 0.01);
+        assert!((list_vp.max().y - divider.origin.y).abs() < 0.01);
+        assert!((kb_rect.width() - 28.0).abs() < 0.01);
+        assert!((kb_rect.height() - 28.0).abs() < 0.01);
+        assert!((footer_rect.max().x - kb_rect.max().x - 6.0).abs() < 0.01);
+
+        // 命中测试严格隔离在页脚分隔线之上。
+        assert!(desc.item_at(divider.center()).is_none());
+        assert!(desc.item_at(footer_rect.center()).is_none());
+        assert!(desc.item_at(kb_rect.center()).is_none());
+
+        // 滚动与叠加滚动条轨道均严格约束在列表视口内，不覆盖页脚。
+        let mut state = MenuState::new();
+        assert!(state.ensure_scroll(&desc));
+        state.scroll_by(&desc, unbound_math::Vec2::new(0.0, 10_000.0));
+        let expected_max_scroll = desc.list_content_height() - list_vp.height();
+        assert!((state.scroll_offset().y - expected_max_scroll).abs() < 0.5);
+        let bar = state.scrollbar_desc(&desc);
+        assert!(
+            bar.track_rect().max().y <= divider.origin.y + 0.01,
+            "scrollbar track must stay strictly above footer divider"
+        );
+
+        let (mut eng, mut cache) = make_test_text_ctx();
+        let mut tctx = TextCtx {
+            engine: &mut eng,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let mut pop_state = NestedHoverPopoverState::new();
+        let (out, _) = emit_menu_with_quick_actions_and_footer_text_ctx(
+            502,
+            1,
+            &desc,
+            &state,
+            ControlState::default(),
+            &[],
+            &[],
+            14.0,
+            &mut tctx,
+            Some(&mut pop_state),
+        );
+        assert_eq!(out.clips.len(), 1);
+        // 页脚分隔线与触发底板图元不受列表视口裁剪。
+        assert!(
+            out.primitives
+                .iter()
+                .any(|p| p.clip_idx == CLIP_NONE
+                    && p.fill_token_or_uv == u32::from(Token::DIVIDER.raw())
+                    && (p.local_pos[1] - divider.origin.y).abs() < 0.5),
+            "footer divider must remain unclipped"
+        );
+        // 菜单项子热区不得越过页脚分隔线。
+        for hit in &out.sub_hits {
+            if hit.node == menu_footer_keyboard_node(502) {
+                assert_eq!(hit.bounds, kb_rect);
+            } else {
+                assert!(
+                    hit.bounds.max().y <= divider.origin.y + 0.01,
+                    "item/scrollbar sub-hit must not overlap footer"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn menu_footer_convergence_semantics_and_constant_trigger_slot() {
+        let items = vec![
+            MenuItem::action("Expand All").with_id("expand"),
+            MenuItem::action("Collapse All").with_id("collapse"),
+        ];
+        let footer = MenuFooter::new()
+            .with_caption("Fallback caption converged into popover")
+            .with_shortcut_popover_title("Panel Shortcuts")
+            .with_shortcuts(vec![
+                crate::ShortcutHintItem::new("Solo / Invert", "Alt+Left Click"),
+                crate::ShortcutHintItem::new("Expand / Collapse", "Enter / Space"),
+            ]);
+        let mut desc =
+            MenuDesc::context_menu(Rect::new(40.0, 40.0, 240.0, 0.0), items.clone())
+                .with_footer(footer);
+        desc.rect.size.y = desc.content_height();
+        desc.viewport = Some(Rect::new(0.0, 0.0, 960.0, 640.0));
+
+        let state = MenuState::new();
+        let (mut eng, mut cache) = make_test_text_ctx();
+        let mut tctx = TextCtx {
+            engine: &mut eng,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        let mut pop_state = NestedHoverPopoverState::new();
+        let (out_idle, _) = emit_menu_with_quick_actions_and_footer_text_ctx(
+            503,
+            1,
+            &desc,
+            &state,
+            ControlState::default(),
+            &[],
+            &[],
+            14.0,
+            &mut tctx,
+            Some(&mut pop_state),
+        );
+        assert!(out_idle.overlays.is_empty());
+        let kb_rect = desc.footer_keyboard_rect().expect("kb rect");
+        let footer_rect = desc.footer_rect().expect("footer rect");
+        // 有快捷键时底栏不绘制 caption 字形。
+        let footer_glyphs = out_idle
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Glyph && p.local_pos[1] >= footer_rect.origin.y)
+            .count();
+        assert_eq!(footer_glyphs, 0);
+
+        // 悬停键盘图标展开二级弹窗：一级菜单图元数量严格恒定（1 槽位 Token::NONE -> Token::HOVER）。
+        assert!(pop_state.update_pointer(kb_rect.center(), 1000));
+        assert!(pop_state.open);
+        let (out_open, _) = emit_menu_with_quick_actions_and_footer_text_ctx(
+            503,
+            1,
+            &desc,
+            &state,
+            ControlState::default(),
+            &[],
+            &[],
+            14.0,
+            &mut tctx,
+            Some(&mut pop_state),
+        );
+        assert_eq!(
+            out_idle.primitives.len(),
+            out_open.primitives.len(),
+            "hovering footer keyboard trigger must preserve constant primary primitive count"
+        );
+        assert_eq!(out_open.overlays.len(), 1);
+        assert_eq!(out_open.overlays[0].nested_level, 1);
+        assert_eq!(
+            out_open.overlays[0].key,
+            menu_footer_shortcut_popover_key(503)
+        );
+        assert!(
+            out_open.overlays[0].surface_chrome.is_some(),
+            "nested shortcut popover must use SurfaceChrome::overlay"
+        );
+
+        // 无快捷键时：底栏左侧兜底绘制 caption，且不生成键盘热区。
+        let caption_only = MenuFooter::new().with_caption("Caption only hint");
+        let mut cap_desc =
+            MenuDesc::context_menu(Rect::new(40.0, 40.0, 240.0, 0.0), items).with_footer(caption_only);
+        cap_desc.rect.size.y = cap_desc.content_height();
+        assert!(cap_desc.footer_keyboard_rect().is_none());
+        let cap_footer_rect = cap_desc.footer_rect().expect("cap footer rect");
+        let (out_cap, _) = emit_menu_with_quick_actions_and_footer_text_ctx(
+            504,
+            1,
+            &cap_desc,
+            &state,
+            ControlState::default(),
+            &[],
+            &[],
+            14.0,
+            &mut tctx,
+            Some(&mut pop_state),
+        );
+        assert!(!pop_state.open);
+        assert!(out_cap.overlays.is_empty());
+        assert!(
+            !out_cap
+                .sub_hits
+                .iter()
+                .any(|h| h.node == menu_footer_keyboard_node(504))
+        );
+        assert!(
+            out_cap
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::Glyph
+                    && p.local_pos[1] >= cap_footer_rect.origin.y),
+            "caption-only footer should render fallback caption glyphs"
+        );
     }
 }

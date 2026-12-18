@@ -170,8 +170,8 @@ pub use unbound_widgets::panel_stack::{
     PANEL_STACK_MENU_RESET_ORDER, PanelSizing, PanelStackDensity, PanelStackHeaderAction,
     PanelStackHeaderState, PanelStackHeaderWidget, PanelStackItem, PanelStackLabels,
     PanelStackMenuAction, PanelStackMenuContext, PanelStackPointerOutcome, PanelStackState,
-    PanelStackVariant, build_panel_stack_context_menu, emit_panel_stack_header,
-    is_panel_stack_dragging, parse_panel_reorder_command,
+    PanelStackVariant, build_panel_stack_context_menu, build_panel_stack_context_menu_footer,
+    emit_panel_stack_header, is_panel_stack_dragging, parse_panel_reorder_command,
 };
 pub use welcome::{
     DEFAULT_WELCOME_MAX_WIDTH_STANDALONE, DEFAULT_WELCOME_MAX_WIDTH_TAB,
@@ -264,12 +264,14 @@ pub use unbound_widgets::{
     AcrylicPreset, CONTROL_RADIUS, ControlState, IconDrawCommand, IconEmitContext,
     InputDropdownDesc, InputDropdownFooter, InputDropdownItem, InputDropdownLayout,
     InputDropdownShortcutItem, InputDropdownState, InputDropdownStyle, KbdChordDesc, KbdContent,
-    KbdDesc, KbdSize, KbdVariant, NestedHoverPopoverState, OverflowPolicy, OverlayElevationTier,
-    Placement, PointerPhase, ResolvedSurfaceChrome, SHORTCUT_HINT_POPOVER_BODY_FONT_SIZE,
-    SHORTCUT_HINT_POPOVER_DESCRIPTION_LINE_HEIGHT, SHORTCUT_HINT_POPOVER_DIVIDER_GAP,
-    SHORTCUT_HINT_POPOVER_DIVIDER_HEIGHT, SHORTCUT_HINT_POPOVER_MAX_WIDTH,
-    SHORTCUT_HINT_POPOVER_MIN_WIDTH, SHORTCUT_HINT_POPOVER_NESTED_SHADOW,
-    SHORTCUT_HINT_POPOVER_PADDING, SHORTCUT_HINT_POPOVER_ROW_GAP, SHORTCUT_HINT_POPOVER_ROW_HEIGHT,
+    KbdDesc, KbdSize, KbdVariant, MENU_FOOTER_CAPTION_FONT_SIZE, MENU_FOOTER_DIVIDER_HEIGHT,
+    MENU_FOOTER_HEIGHT, MENU_FOOTER_KEYBOARD_BUTTON_SIZE, MenuFooter, NestedHoverPopoverState,
+    OverflowPolicy, OverlayElevationTier, Placement, PointerPhase, ResolvedSurfaceChrome,
+    SHORTCUT_HINT_POPOVER_BODY_FONT_SIZE, SHORTCUT_HINT_POPOVER_DESCRIPTION_LINE_HEIGHT,
+    SHORTCUT_HINT_POPOVER_DIVIDER_GAP, SHORTCUT_HINT_POPOVER_DIVIDER_HEIGHT,
+    SHORTCUT_HINT_POPOVER_MAX_WIDTH, SHORTCUT_HINT_POPOVER_MIN_WIDTH,
+    SHORTCUT_HINT_POPOVER_NESTED_SHADOW, SHORTCUT_HINT_POPOVER_PADDING,
+    SHORTCUT_HINT_POPOVER_ROW_GAP, SHORTCUT_HINT_POPOVER_ROW_HEIGHT,
     SHORTCUT_HINT_POPOVER_TITLE_FONT_SIZE, SHORTCUT_HINT_POPOVER_TITLE_HEIGHT,
     SHORTCUT_HINT_POPOVER_TRIGGER_ICON_SIZE, SHORTCUT_HINT_POPOVER_TRIGGER_RADIUS,
     ShortcutHintDegradeLevel, ShortcutHintDesc, ShortcutHintItem, ShortcutHintLayout,
@@ -279,10 +281,12 @@ pub use unbound_widgets::{
     ToggleSplitPart, WidgetIcon, WidgetOutput, compute_input_dropdown_layout,
     compute_shortcut_hint_popover_layout, compute_shortcut_hint_popover_layout_with_shaper,
     emit_input_dropdown, emit_input_dropdown_with_shaper, emit_kbd, emit_kbd_chord,
-    emit_kbd_with_shaper, emit_kbd_with_text_ctx, emit_shortcut_hint,
+    emit_kbd_with_shaper, emit_kbd_with_text_ctx, emit_menu_with_quick_actions_and_footer_text_ctx,
+    emit_shortcut_hint, emit_shortcut_hint_popover_into_output_with_text_ctx,
     emit_shortcut_hint_popover_into_overlay_with_shaper, emit_shortcut_hint_popover_with_shaper,
     emit_shortcut_hint_popover_with_text_ctx, emit_shortcut_hint_with_shaper,
-    emit_toggle_split_button, normalize_key_label, render_toggle_split_button_with_part_states,
+    emit_toggle_split_button, menu_footer_keyboard_node, menu_footer_shortcut_popover_key,
+    normalize_key_label, render_toggle_split_button_with_part_states,
     shortcut_hint_popover_overlay_key, toggle_split_dropdown_node, toggle_split_main_node,
 };
 pub use unbound_widgets::{
@@ -910,6 +914,24 @@ mod a11y_facade_tests {
         let _ = emit_shortcut_hint_popover_with_text_ctx(1, &desc, &mut state, None);
         let _ = emit_shortcut_hint_popover_with_shaper(1, &desc, &mut state, |_, _, _| Vec::new());
         assert_ne!(shortcut_hint_popover_overlay_key(1), 1);
+        let menu_footer: super::MenuFooter = super::MenuFooter::new()
+            .with_shortcut_popover_title("Shortcuts")
+            .with_shortcuts(vec![ShortcutHintItem::new("Solo", "Alt+Left Click")]);
+        assert!(menu_footer.is_active());
+        let ps_labels = super::PanelStackLabels::default();
+        let ps_ctx = super::PanelStackMenuContext {
+            target_panel_id: "layers".to_owned(),
+            is_expanded: true,
+            exclusive_mode: false,
+            allow_reorder: true,
+            has_custom_order: false,
+        };
+        let ps_footer = super::build_panel_stack_context_menu_footer(&ps_ctx, &ps_labels);
+        assert_eq!(ps_footer.shortcuts.len(), 3);
+        assert_ne!(
+            super::menu_footer_keyboard_node(42),
+            super::menu_footer_shortcut_popover_key(42)
+        );
         let _kbd_fn = emit_kbd;
         let _hint_fn = emit_shortcut_hint;
         let _ = (

@@ -1251,6 +1251,80 @@ pub fn emit_shortcut_hint_popover_into_overlay_with_shaper<F>(
     }
 }
 
+/// 将快捷键提示触发图标按钮内嵌发射至既有宿主 [`WidgetOutput`]（`TextCtx` 实测路径，供 [`crate::MenuDesc`] 页脚复用），
+/// 并在展开态向 `out.overlays` 推入 [`OverlaySurface::nested_popover`]（或一级 `popover`）。
+///
+/// 触发按钮底板固定保留 1 个圆角矩形槽位（悬停或展开填 [`Token::HOVER`]，休眠填 [`Token::NONE`]），
+/// 确保状态切换不改变宿主一级图元数量（`stable_shape` 24 态契约）。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "embedded trigger and nested shortcut popover emitter targeting WidgetOutput"
+)]
+pub fn emit_shortcut_hint_popover_into_output_with_text_ctx(
+    trigger_key: u64,
+    popover_key: u64,
+    desc: &ShortcutHintPopoverDesc,
+    state: &mut ShortcutHintPopoverState,
+    hit_layer: u8,
+    base_z: u16,
+    out: &mut WidgetOutput,
+    mut text_ctx: Option<&mut TextCtx<'_>>,
+) {
+    if desc.trigger_rect.is_empty() || !desc.has_content() {
+        state.close();
+        return;
+    }
+
+    let layout = compute_shortcut_hint_popover_layout_inner(
+        desc,
+        text_ctx.as_deref_mut(),
+        None::<&mut fn(&str, Vec2, f32) -> Vec<GlyphQuad>>,
+    );
+    state.set_geometry(desc.trigger_rect, layout.popover_rect);
+
+    let trigger_fill = if state.hover_on_trigger || state.open {
+        Token::HOVER
+    } else {
+        Token::NONE
+    };
+    out.primitives.push(surface(
+        desc.trigger_rect,
+        SHORTCUT_HINT_POPOVER_TRIGGER_RADIUS,
+        trigger_fill,
+        base_z,
+    ));
+    let icon_z = base_z.saturating_add(1);
+    out.icons
+        .push(build_trigger_icon_command(trigger_key, desc, state, icon_z));
+    out.with_sub_control(
+        trigger_key,
+        HitRegion::new(trigger_key, hit_layer, u32::from(icon_z), desc.trigger_rect)
+            .with_shape(Shape::Rounded {
+                radii: [SHORTCUT_HINT_POPOVER_TRIGGER_RADIUS; 4],
+                corner_n: 2.0,
+            })
+            .with_cursor(CursorKind::Pointer),
+        A11yNode::new(
+            Role::Button,
+            desc.accessible_name.clone(),
+            desc.trigger_rect,
+        )
+        .clickable(),
+        true,
+    );
+
+    if state.open && !layout.popover_rect.is_empty() {
+        let pop_surface = build_popover_surface(
+            popover_key,
+            desc,
+            &layout,
+            text_ctx,
+            None::<&mut fn(&str, Vec2, f32) -> Vec<GlyphQuad>>,
+        );
+        out.overlays.push(pop_surface);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

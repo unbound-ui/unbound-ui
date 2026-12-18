@@ -162,8 +162,9 @@ impl<A: Application> AppRuntime<A> {
                 .unwrap_or_else(|| Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y));
             let anchor_pos = self.last_right_click_pos.unwrap_or(desc.rect.origin);
             let natural_size = Vec2::new(desc.rect.size.x, desc.content_height());
-            let min_h = (unbound_widgets::CONTEXT_MENU_ITEM_HEIGHT * 3.0 + 8.0)
-                .min(natural_size.y.max(0.0));
+            let min_h =
+                (unbound_widgets::CONTEXT_MENU_ITEM_HEIGHT * 3.0 + 8.0 + desc.footer_height())
+                    .min(natural_size.y.max(0.0));
             let placed = unbound_widgets::place_adaptive_popup(
                 Rect::new(anchor_pos.x, anchor_pos.y, 0.0, 0.0),
                 natural_size,
@@ -256,7 +257,27 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.hovered,
             self.ctx.pressed,
         );
-        let (mut out, _) = unbound_widgets::menu::emit_menu_with_quick_actions_text_ctx(
+        if self
+            .context_menu_hover_sessions
+            .get(owner_key)
+            .is_some_and(|prev| *prev != *session_token)
+        {
+            self.context_menu_hover_popovers.remove(owner_key);
+        }
+        self.context_menu_hover_sessions
+            .insert(*owner_key, *session_token);
+        let has_footer_popover = desc.footer.as_ref().is_some_and(|f| f.is_active())
+            && desc.footer_keyboard_rect().is_some();
+        let mut footer_popover = if has_footer_popover {
+            self.context_menu_hover_popovers
+                .get(owner_key)
+                .copied()
+                .unwrap_or_default()
+        } else {
+            self.context_menu_hover_popovers.remove(owner_key);
+            unbound_widgets::NestedHoverPopoverState::new()
+        };
+        let (mut out, _) = unbound_widgets::menu::emit_menu_with_quick_actions_and_footer_text_ctx(
             entry.key,
             *anchor_key,
             &desc,
@@ -266,7 +287,12 @@ impl<A: Application> AppRuntime<A> {
             &quick_action_phases,
             unbound_theme::typography::font_size::BODY,
             &mut text_ctx,
+            has_footer_popover.then_some(&mut footer_popover),
         );
+        if has_footer_popover {
+            self.context_menu_hover_popovers
+                .insert(*owner_key, footer_popover);
+        }
         if out.a11y.is_none() {
             out.a11y = Some(A11yNode::new(Role::Menu, "ContextMenu", desc.rect));
         }
@@ -533,6 +559,8 @@ impl<A: Application> AppRuntime<A> {
             levels,
             inspect_item_index,
             inspect_origin,
+            has_footer_popover,
+            footer_popover,
         });
     }
 

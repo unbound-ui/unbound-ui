@@ -19131,6 +19131,10 @@ struct ActiveContextMenu {
     inspect_item_index: Option<usize>,
     /// 触发该上下文菜单时的逻辑坐标（点击「Inspect Element」时据此拾取原目标元素）。
     inspect_origin: Vec2,
+    /// 当前根菜单是否包含带快捷键悬停弹窗的活跃页脚。
+    has_footer_popover: bool,
+    /// 当前根菜单页脚快捷键悬停弹窗状态快照（与 `context_menu_hover_popovers` 同步）。
+    footer_popover: unbound_widgets::NestedHoverPopoverState,
 }
 
 /// 负责事件归约与场景 diff 的应用运行时。
@@ -19648,6 +19652,10 @@ pub struct AppRuntime<A: Application> {
     active_search_boxes: Vec<ActiveSearchBoxOverlay>,
     address_bar_hover_popovers: FxHashMap<u64, unbound_widgets::NestedHoverPopoverState>,
     search_box_hover_popovers: FxHashMap<u64, unbound_widgets::NestedHoverPopoverState>,
+    /// 上下文菜单根面板页脚快捷键悬停弹窗状态（按 `owner_key` 索引）。
+    context_menu_hover_popovers: FxHashMap<u64, unbound_widgets::NestedHoverPopoverState>,
+    /// 上下文菜单根面板最近一次同步的会话令牌（用于同键替换会话时重置旧悬停弹窗）。
+    context_menu_hover_sessions: FxHashMap<u64, unbound_widgets::SessionToken>,
     /// 本帧内已关闭但尚未触发下一帧重建的 `Select` 弹层容器键集合，防止浮层查询返回陈旧状态。
     dismissed_select_popups: FxHashSet<u64>,
     /// 本帧已挂载的上下文菜单项与级联子菜单面板表，用于悬停展开与点击反解。
@@ -20022,6 +20030,8 @@ impl<A: Application> AppRuntime<A> {
             active_search_boxes: Vec::new(),
             address_bar_hover_popovers: FxHashMap::default(),
             search_box_hover_popovers: FxHashMap::default(),
+            context_menu_hover_popovers: FxHashMap::default(),
+            context_menu_hover_sessions: FxHashMap::default(),
             dismissed_select_popups: FxHashSet::default(),
             active_context_menus: Vec::new(),
             builtin_text_context_menu: None,
@@ -21816,8 +21826,15 @@ impl<A: Application> AppRuntime<A> {
                     .iter()
                     .map(|sb| &sb.shortcut_popover),
             )
+            .chain(
+                self.active_context_menus
+                    .iter()
+                    .filter(|menu| menu.has_footer_popover)
+                    .map(|menu| &menu.footer_popover),
+            )
             .chain(self.address_bar_hover_popovers.values())
             .chain(self.search_box_hover_popovers.values())
+            .chain(self.context_menu_hover_popovers.values())
             .filter(|state| state.open)
             .filter_map(|state| state.close_deadline_ms)
             .min()
@@ -22077,6 +22094,24 @@ impl<A: Application> AppRuntime<A> {
                 }
                 sb.shortcut_popover = synced;
             } else if sb.shortcut_popover.tick(now_ms) {
+                changed = true;
+            }
+        }
+        for state in self.context_menu_hover_popovers.values_mut() {
+            if state.tick(now_ms) {
+                changed = true;
+            }
+        }
+        for menu in &mut self.active_context_menus {
+            if !menu.has_footer_popover {
+                continue;
+            }
+            if let Some(&synced) = self.context_menu_hover_popovers.get(&menu.owner_key) {
+                if menu.footer_popover.open != synced.open {
+                    changed = true;
+                }
+                menu.footer_popover = synced;
+            } else if menu.footer_popover.tick(now_ms) {
                 changed = true;
             }
         }
@@ -23320,6 +23355,31 @@ impl<A: Application> AppRuntime<A> {
         !self.active_context_menus.is_empty()
     }
 
+    /// 只读查询指定上下文菜单本帧已解析的根菜单描述符快照。
+    #[must_use]
+    pub fn context_menu_desc(&self, owner_key: u64) -> Option<&unbound_widgets::MenuDesc> {
+        self.active_context_menus
+            .iter()
+            .rev()
+            .find(|menu| menu.owner_key == owner_key)
+            .map(|menu| &menu.desc)
+    }
+
+    /// 只读查询指定上下文菜单页脚快捷键悬停弹窗的状态快照。
+    #[must_use]
+    pub fn context_menu_hover_popover(
+        &self,
+        owner_key: u64,
+    ) -> Option<unbound_widgets::NestedHoverPopoverState> {
+        self.context_menu_hover_popovers.get(&owner_key).copied()
+    }
+
+    /// 只读查询当前运行时驻留的上下文菜单页脚悬停弹窗状态条目总数（用于零孤儿断言）。
+    #[must_use]
+    pub fn context_menu_hover_popover_count(&self) -> usize {
+        self.context_menu_hover_popovers.len()
+    }
+
     fn now_ms(&self) -> u64 {
         millis(Duration::from_secs_f64(self.time.max(0.0)))
     }
@@ -24297,6 +24357,29 @@ impl<A: Application> AppRuntime<A> {
             self.search_box_hover_popovers
                 .insert(sb.box_key, sb.shortcut_popover);
         }
+        for menu in &mut self.active_context_menus {
+            if !menu.has_footer_popover {
+                continue;
+            }
+            let was_open = menu.footer_popover.open;
+            if menu.footer_popover.update_pointer(host_pos, now_ms)
+                || menu.footer_popover.tick(now_ms)
+            {
+                nested_hover_changed = true;
+            }
+            // 悬停页脚键盘图标展开快捷键弹窗时主动折叠当前级联子菜单，避免双二级浮层遮挡。
+            if menu.footer_popover.open
+                && (!was_open || menu.footer_popover.close_deadline_ms.is_none())
+                && self
+                    .context_menu_submenu_paths
+                    .remove(&menu.owner_key)
+                    .is_some()
+            {
+                nested_hover_changed = true;
+            }
+            self.context_menu_hover_popovers
+                .insert(menu.owner_key, menu.footer_popover);
+        }
         if nested_hover_changed {
             self.force_rebuild = true;
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -24797,6 +24880,8 @@ impl<A: Application> AppRuntime<A> {
                 for &node in &closed_nodes {
                     self.context_menu_submenu_paths.remove(&node);
                     self.context_menu_lazy_dispatched.remove(&node);
+                    self.context_menu_hover_popovers.remove(&node);
+                    self.context_menu_hover_sessions.remove(&node);
                     if self.active_context_menu_tooltip_overlay == Some(node) {
                         self.active_context_menu_tooltip_overlay = None;
                     }
@@ -26026,6 +26111,8 @@ impl<A: Application> AppRuntime<A> {
         self.context_menu_submenu_paths.remove(&node);
         self.context_menu_lazy_dispatched.remove(&node);
         self.context_menu_runtime_states.remove(&node);
+        self.context_menu_hover_popovers.remove(&node);
+        self.context_menu_hover_sessions.remove(&node);
         if self
             .active_context_menu_slider_drag
             .as_ref()
@@ -30524,9 +30611,11 @@ impl<A: Application> AppRuntime<A> {
                 let composed = unbound_widgets::build_panel_stack_context_menu(
                     &menu_ctx, &ps.labels, host_items,
                 );
+                let footer =
+                    unbound_widgets::build_panel_stack_context_menu_footer(&menu_ctx, &ps.labels);
                 if ps
                     .context_menu
-                    .open(pos, node, return_focus, composed)
+                    .open_with_footer(pos, node, return_focus, composed, Some(footer))
                     .is_some()
                 {
                     ps.context_menu_target_panel = Some(panel_id);
@@ -32935,6 +33024,8 @@ impl<A: Application> AppRuntime<A> {
                     for &node in &closed_overlays {
                         self.context_menu_submenu_paths.remove(&node);
                         self.context_menu_lazy_dispatched.remove(&node);
+                        self.context_menu_hover_popovers.remove(&node);
+                        self.context_menu_hover_sessions.remove(&node);
                     }
                     self.sync_overlay_context();
                     extra_flags = extra_flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -33116,10 +33207,25 @@ impl<A: Application> AppRuntime<A> {
         if !top.kind.light_dismiss() {
             return false;
         }
+        let target_overlay = top.node;
+        if self.active_context_menus.iter().any(|menu| {
+            menu.owner_key == target_overlay
+                && menu.footer_popover.open
+                && menu.footer_popover.contains_point(pos)
+        }) {
+            return true;
+        }
         let Some(hit) = self.router.pick(pos) else {
             return false;
         };
-        let target_overlay = top.node;
+        if self.active_context_menus.iter().any(|menu| {
+            menu.owner_key == target_overlay
+                && (hit.node == unbound_widgets::menu_footer_keyboard_node(menu.root_panel_key)
+                    || hit.node
+                        == unbound_widgets::menu_footer_shortcut_popover_key(menu.root_panel_key))
+        }) {
+            return true;
+        }
         let lookup_key = self.hit_owners.get(&hit.node).copied().unwrap_or(hit.node);
         if hit.node == target_overlay || lookup_key == target_overlay {
             return true;
@@ -34715,6 +34821,8 @@ impl<A: Application> AppRuntime<A> {
                     self.suppress_next_double_click = true;
                     self.context_menu_submenu_paths.remove(&menu_owner_key);
                     self.context_menu_lazy_dispatched.remove(&menu_owner_key);
+                    self.context_menu_hover_popovers.remove(&menu_owner_key);
+                    self.context_menu_hover_sessions.remove(&menu_owner_key);
                     let did_close = self.overlays.close(
                         menu_owner_key,
                         &mut self.focus,
@@ -34785,6 +34893,8 @@ impl<A: Application> AppRuntime<A> {
                         if let Some(origin) = inspect_origin {
                             self.context_menu_submenu_paths.remove(&menu_owner_key);
                             self.context_menu_lazy_dispatched.remove(&menu_owner_key);
+                            self.context_menu_hover_popovers.remove(&menu_owner_key);
+                            self.context_menu_hover_sessions.remove(&menu_owner_key);
                             let did_close = self.overlays.close(
                                 menu_owner_key,
                                 &mut self.focus,
@@ -34809,6 +34919,16 @@ impl<A: Application> AppRuntime<A> {
                     if has_submenu {
                         self.context_menu_submenu_paths
                             .insert(menu_owner_key, item_path);
+                        if let Some(popover) =
+                            self.context_menu_hover_popovers.get_mut(&menu_owner_key)
+                        {
+                            popover.close();
+                        }
+                        for menu in &mut self.active_context_menus {
+                            if menu.owner_key == menu_owner_key {
+                                menu.footer_popover.close();
+                            }
+                        }
                         self.force_rebuild = true;
                         let mut dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
                         if needs_lazy_load {
@@ -34829,6 +34949,8 @@ impl<A: Application> AppRuntime<A> {
                         false
                     } else {
                         self.context_menu_submenu_paths.remove(&menu_owner_key);
+                        self.context_menu_hover_popovers.remove(&menu_owner_key);
+                        self.context_menu_hover_sessions.remove(&menu_owner_key);
                         let did_close = self.overlays.close(
                             menu_owner_key,
                             &mut self.focus,
@@ -35059,10 +35181,17 @@ impl<A: Application> AppRuntime<A> {
             })
     }
 
-    /// 判断节点键是否属于当前活跃上下文菜单的归属根或级联面板边界。
+    /// 判断节点键是否属于当前活跃上下文菜单的归属根、级联面板、页脚触发键或快捷键悬停弹窗边界。
     fn is_active_context_menu_boundary(&self, key: u64) -> bool {
         self.active_context_menus.iter().any(|menu| {
-            menu.owner_key == key || menu.levels.iter().any(|level| level.panel_key == key)
+            menu.owner_key == key
+                || menu.levels.iter().any(|level| level.panel_key == key)
+                || (menu.has_footer_popover
+                    && (key == unbound_widgets::menu_footer_keyboard_node(menu.root_panel_key)
+                        || key
+                            == unbound_widgets::menu_footer_shortcut_popover_key(
+                                menu.root_panel_key,
+                            )))
         })
     }
 
@@ -35778,6 +35907,8 @@ impl<A: Application> AppRuntime<A> {
         }
         for &node in &closed {
             self.context_menu_submenu_paths.remove(&node);
+            self.context_menu_hover_popovers.remove(&node);
+            self.context_menu_hover_sessions.remove(&node);
             if self
                 .active_context_menu_slider_drag
                 .as_ref()
@@ -35915,6 +36046,14 @@ impl<A: Application> AppRuntime<A> {
                 self.context_menu_submenu_paths.remove(&owner_key);
             } else {
                 self.context_menu_submenu_paths.insert(owner_key, next_path);
+                if let Some(popover) = self.context_menu_hover_popovers.get_mut(&owner_key) {
+                    popover.close();
+                }
+                for menu in &mut self.active_context_menus {
+                    if menu.owner_key == owner_key {
+                        menu.footer_popover.close();
+                    }
+                }
             }
             let _ = self.dismiss_managed_tooltip(false);
             self.managed_tooltip.last_hidden_ms = None;

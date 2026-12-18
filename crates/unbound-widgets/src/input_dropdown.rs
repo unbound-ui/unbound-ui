@@ -83,6 +83,8 @@ pub struct InputDropdownFooter {
     pub shortcut_popover_title: Option<String>,
     /// 二级快捷键悬停弹层说明文案（自动折行展示于标题与快捷键列表之间）。
     pub shortcut_popover_description: Option<String>,
+    /// 右侧快捷键图标触发按钮与弹窗的可选无障碍名称（为空时回退默认 `"Keyboard shortcuts"`）。
+    pub shortcut_trigger_accessible_name: Option<String>,
 }
 
 impl Default for InputDropdownFooter {
@@ -101,6 +103,7 @@ impl InputDropdownFooter {
             shortcuts: Vec::new(),
             shortcut_popover_title: None,
             shortcut_popover_description: None,
+            shortcut_trigger_accessible_name: None,
         }
     }
 
@@ -139,6 +142,13 @@ impl InputDropdownFooter {
         self
     }
 
+    /// 设置右侧快捷键图标触发按钮与弹窗的无障碍名称。
+    #[must_use]
+    pub fn with_shortcut_trigger_accessible_name(mut self, name: impl Into<String>) -> Self {
+        self.shortcut_trigger_accessible_name = Some(name.into());
+        self
+    }
+
     /// 解析悬停弹窗最终展示的说明文案：`shortcut_popover_description.or(caption)`。
     #[must_use]
     pub fn effective_shortcut_popover_description(&self) -> Option<&str> {
@@ -161,14 +171,23 @@ impl InputDropdownFooter {
         trigger_rect: Rect,
         viewport_rect: Rect,
     ) -> ShortcutHintPopoverDesc {
-        ShortcutHintPopoverDesc::new(trigger_rect, viewport_rect)
+        let mut desc = ShortcutHintPopoverDesc::new(trigger_rect, viewport_rect)
             .with_nested(true)
             .with_title_opt(self.shortcut_popover_title.clone())
             .with_description_opt(
                 self.effective_shortcut_popover_description()
                     .map(str::to_owned),
             )
-            .with_items(self.shortcuts.clone())
+            .with_items(self.shortcuts.clone());
+        if let Some(name) = self
+            .shortcut_trigger_accessible_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            desc = desc.with_accessible_name(name);
+        }
+        desc
     }
 
     /// 判断当前 Footer 是否处于激活展示状态。

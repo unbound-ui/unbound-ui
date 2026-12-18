@@ -253,3 +253,69 @@ fn input_dropdown_footer_hides_caption_when_shortcuts_present_and_moves_it_to_po
         "popover description should emit glyphs for converged caption text"
     );
 }
+
+#[test]
+fn embedded_widget_output_text_ctx_emitter_preserves_constant_slot_and_nested_overlay() {
+    use unbound_widgets::{
+        WidgetOutput, emit_shortcut_hint_popover_into_output_with_text_ctx, menu::MENU_LAYER,
+    };
+
+    let trigger_rect = Rect::new(210.0, 220.0, 28.0, 28.0);
+    let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+    let desc = ShortcutHintPopoverDesc::new(trigger_rect, viewport)
+        .with_nested(true)
+        .with_title("Panel Stack Shortcuts")
+        .with_description("Use keyboard or modifier clicks on panel headers.")
+        .with_items(vec![
+            ShortcutHintItem::new("Solo / Invert", "Alt+Left Click"),
+            ShortcutHintItem::new("Expand / Collapse", "Enter / Space"),
+        ]);
+
+    let mut state = ShortcutHintPopoverState::new();
+    let mut out_idle = WidgetOutput::default();
+    emit_shortcut_hint_popover_into_output_with_text_ctx(
+        901,
+        902,
+        &desc,
+        &mut state,
+        MENU_LAYER,
+        10,
+        &mut out_idle,
+        None,
+    );
+    assert_eq!(out_idle.primitives.len(), 1);
+    assert_eq!(out_idle.icons.len(), 1);
+    assert_eq!(out_idle.sub_hits.len(), 1);
+    assert_eq!(out_idle.overlays.len(), 0);
+    assert_eq!(
+        out_idle.primitives[0].fill_token_or_uv,
+        u32::from(Token::NONE.raw())
+    );
+
+    assert!(state.update_pointer(trigger_rect.center(), 1000));
+    assert!(state.open);
+    let mut out_open = WidgetOutput::default();
+    emit_shortcut_hint_popover_into_output_with_text_ctx(
+        901,
+        902,
+        &desc,
+        &mut state,
+        MENU_LAYER,
+        10,
+        &mut out_open,
+        None,
+    );
+    assert_eq!(
+        out_open.primitives.len(),
+        out_idle.primitives.len(),
+        "embedded trigger button must keep constant 1-slot primitive count"
+    );
+    assert_eq!(
+        out_open.primitives[0].fill_token_or_uv,
+        u32::from(Token::HOVER.raw())
+    );
+    assert_eq!(out_open.overlays.len(), 1);
+    assert_eq!(out_open.overlays[0].key, 902);
+    assert_eq!(out_open.overlays[0].nested_level, 1);
+    assert!(out_open.overlays[0].surface_chrome.is_some());
+}
