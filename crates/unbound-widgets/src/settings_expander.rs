@@ -640,7 +640,7 @@ pub fn shape_and_emit_settings_expander(
         }
         None
     };
-    // 1b. 悬停态 1px 顶边高光（深色 #353535）与底边抬升阴影（浅色 #CCCCCC）；
+    // 1b. 顶边高光与底边占位图元（顶边保持 opacity = 0.0，不再绘制可见 1px 浮雕高光线）；
     // 始终发射以保持 24 态 `stable_shape` 图元数严格恒定。
     let top_inset = r.min(header_r.width() * 0.5);
     let top_w = (header_r.width() - top_inset * 2.0).max(0.0);
@@ -650,10 +650,9 @@ pub fn shape_and_emit_settings_expander(
         Token::CARD_BORDER_HOVER_TOP,
         z + 1,
     );
-    // 顶边与折叠态底边叠画在外框基描边之上，采用残差 alpha（顶 0.50 / 底 0.67）防止双层过黑；
-    // 展开态头卡底边为独立内部分隔线（下方无外框底边叠加），保持 1.0（ADR-0128 / #1984）。
-    top_highlight.z_and_opacity =
-        GpuPrimitiveInstance::pack_z_opacity(z + 1, hover_edge_opacity * 0.50);
+    // 顶边占位固定 opacity = 0.0（仅维持 24 态 `stable_shape` 图元数恒定，不再绘制可见 1px 浮雕高光线）；
+    // 展开态头卡底边作为独立内部分隔线仍保留（ADR-0128 / #1984）。
+    top_highlight.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, 0.0);
     primitives.push(top_highlight);
     let bottom_inset = if is_open {
         1.0f32.min(header_r.width() * 0.5)

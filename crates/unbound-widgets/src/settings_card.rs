@@ -827,7 +827,7 @@ pub fn emit_settings_card(
     if border_token != Token::CARD_BORDER {
         chrome = chrome.with_border_token(border_token);
     }
-    // 1b. 悬停态 1px 顶边高光（深色 #353535）与底边抬升阴影（浅色 #CCCCCC）；
+    // 1b. 顶边与底边 0 透明度占位图元（不再绘制可见 1px 浮雕高光线）；
     // 始终发射以保持 24 态 `stable_shape` 图元数严格恒定。
     let edge_inset = desc.corner_radius.min(rect.width() * 0.5);
     let edge_w = (rect.width() - edge_inset * 2.0).max(0.0);
@@ -837,7 +837,7 @@ pub fn emit_settings_card(
         Token::CARD_BORDER_HOVER_TOP,
         z + 1,
     );
-    top_highlight.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, hover_edge_opacity);
+    top_highlight.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, 0.0);
     primitives.push(top_highlight);
     let mut bottom_accent = surface(
         Rect::new(
@@ -1293,7 +1293,7 @@ mod tests {
             u32::from(Token::CARD_BORDER_HOVER.raw())
         );
 
-        // 顶边 1px 高光与底边 1px 阴影仅在 Hovered 态点亮（opacity = 1.0）。
+        // 顶边与底边保留 0 透明度占位图元以维持 24 态 stable_shape，不再绘制可见 1px 浮雕高光线。
         assert_eq!(
             hovered.primitives[0].fill_token_or_uv,
             u32::from(Token::CARD_BORDER_HOVER_TOP.raw())

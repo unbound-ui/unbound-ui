@@ -623,8 +623,8 @@ fn assert_overlay_four_style_contract(
     );
     assert_eq!(
         acrylic.primitives.len(),
-        2,
-        "{label}: Acrylic style must emit base + 1px top highlight"
+        1,
+        "{label}: Acrylic style must emit base without 1px top highlight"
     );
     assert_ne!(
         acrylic.primitives[0].shadow_blur, 0,
@@ -641,8 +641,8 @@ fn assert_overlay_four_style_contract(
     );
     assert_eq!(
         translucent.primitives.len(),
-        2,
-        "{label}: Translucent style must keep 1px top highlight"
+        1,
+        "{label}: Translucent style must not emit 1px top highlight"
     );
     assert_ne!(
         translucent.primitives[0].shadow_blur, 0,

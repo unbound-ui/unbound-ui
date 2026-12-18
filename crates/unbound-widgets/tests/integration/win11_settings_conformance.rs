@@ -333,12 +333,15 @@ fn settings_expander_header_hover_zero_size_delta_borders_stable_shape_and_smoot
         pressed_bg.border_token_or_tex,
         u32::from(Token::CARD_BORDER_HOVER.raw())
     );
-    assert!(
-        hovered
-            .primitives
-            .iter()
-            .any(|p| p.fill_token_or_uv == u32::from(Token::CARD_BORDER_HOVER_TOP.raw())),
-        "hovered header must emit CARD_BORDER_HOVER_TOP rim highlight"
+    let top_highlight = hovered
+        .primitives
+        .iter()
+        .find(|p| p.fill_token_or_uv == u32::from(Token::CARD_BORDER_HOVER_TOP.raw()))
+        .expect("hovered header must retain CARD_BORDER_HOVER_TOP placeholder for stable_shape");
+    assert_eq!(
+        top_highlight.z_and_opacity & 0xFFFF,
+        0,
+        "CARD_BORDER_HOVER_TOP placeholder must keep opacity == 0.0 (no visible 1px top highlight)"
     );
     assert!(
         hovered

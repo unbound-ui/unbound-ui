@@ -3,7 +3,7 @@
 //! 控件层只需声明自身语义角色（`Card` / `Panel` / `Overlay` / `Dialog`）、几何矩形、圆角、
 //! 海拔阴影、深度键与可选的局部 [`SurfaceOverride`] 逃生舱；由 [`SceneCollector`]
 //! 与运行时结合当前 [`SurfaceContext`]（`ThemeKind` + `SurfaceStyle` + 只读系统透明策略）
-//! 一次性解析并产出填充、描边、1px 顶部微高光、海拔阴影与按需的 [`BackdropRequest`]。
+//! 一次性解析并产出填充、描边、海拔阴影与按需的 [`BackdropRequest`]。
 
 use smallvec::SmallVec;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
@@ -97,7 +97,7 @@ pub struct SurfaceChrome {
 pub struct ResolvedSurfaceChrome {
     /// 最终生效的物理表面配方。
     pub recipe: SurfaceRecipe,
-    /// 解析产出的底板图元（主表面 + 可选 1px 顶部微高光条带）。
+    /// 解析产出的底板图元（主表面）。
     pub primitives: SmallVec<[GpuPrimitiveInstance; 2]>,
     /// 按需产出的应用内亚克力背板模糊请求（非模糊角色或非亚克力风格时为 `None`）。
     pub backdrop: Option<BackdropRequest>,
@@ -288,35 +288,6 @@ impl SurfaceChrome {
             (recipe.fill_opacity.clamp(0.0, 1.0) * opacity).clamp(0.0, 1.0),
         );
         primitives.push(base);
-
-        // `Acrylic` / `Translucent` 风格下的 `Overlay` / `Panel` 附加 1px 顶部微高光描边，提升浮层边缘层次感。
-        if recipe.top_highlight_token != Token::NONE {
-            let inset_left = resolved_corner.radii[0].max(0.0);
-            let inset_right = resolved_corner.radii[1].max(0.0);
-            let highlight_w = (self.rect.size.x - inset_left - inset_right).max(0.0);
-            if highlight_w > 0.0 {
-                let highlight_rect = Rect::new(
-                    self.rect.origin.x + inset_left,
-                    self.rect.origin.y,
-                    highlight_w,
-                    1.0,
-                );
-                let mut highlight = instance(
-                    highlight_rect,
-                    [0.0; 4],
-                    recipe.top_highlight_token,
-                    Token::NONE,
-                    0.0,
-                    0.0,
-                    PrimType::RoundedRect,
-                    SubElement::Border,
-                    self.z,
-                );
-                highlight.set_corner_n(resolved_corner.corner_n);
-                highlight.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(self.z, opacity);
-                primitives.push(highlight);
-            }
-        }
 
         if let Some(preset) = recipe.acrylic_preset {
             if let Some(mut req) = BackdropRequest::acrylic(self.node, self.rect, preset) {

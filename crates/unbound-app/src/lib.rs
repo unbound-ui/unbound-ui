@@ -33935,8 +33935,28 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
             }
-            let mut surviving: Vec<(usize, usize, usize, bool)> = Vec::new();
-            for &(overlay_key, overlay_node, start, end) in overlay_pending_ranges {
+            let mut owner: Vec<Option<usize>> = vec![None; slots.len()];
+            let mut range_order: Vec<usize> = (0..overlay_pending_ranges.len()).collect();
+            // 嵌套浮层（如卡片/抽屉内的 Tooltip）先推入且跨度更短：先由外层写入、再由内层覆盖归属，
+            // 防止外层 overlay range 吞并内层 Tooltip 导致其被外层裁剪框裁切并丢失顶层 Z 序。
+            range_order.sort_by_key(|&ri| {
+                let (_, _, s, e) = overlay_pending_ranges[ri];
+                (
+                    core::cmp::Reverse(e.saturating_sub(s)),
+                    core::cmp::Reverse(ri),
+                )
+            });
+            for ri in range_order {
+                let (_, _, start, end) = overlay_pending_ranges[ri];
+                let end = end.min(owner.len());
+                for slot_owner in owner.iter_mut().take(end).skip(start) {
+                    *slot_owner = Some(ri);
+                }
+            }
+            let mut surviving: Vec<(usize, usize, usize, usize, bool)> = Vec::new();
+            for (ri, &(overlay_key, overlay_node, start, end)) in
+                overlay_pending_ranges.iter().enumerate()
+            {
                 if let Some(order) = self
                     .overlays
                     .stack()
@@ -33948,7 +33968,7 @@ impl<A: Application> AppRuntime<A> {
                         self.overlays.stack().entries().get(order).is_some_and(|e| {
                             e.kind == unbound_widgets::overlay::OverlayKind::Tooltip
                         });
-                    surviving.push((order, start, end.min(slots.len()), is_tooltip));
+                    surviving.push((order, ri, start, end.min(slots.len()), is_tooltip));
                 } else {
                     self.seen_keys.remove(&overlay_key);
                     self.node_keys.remove(&overlay_key);
@@ -33957,10 +33977,13 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
             }
-            surviving.sort_by_key(|&(order, _, _, _)| order);
-            for (_, start, end, is_tooltip) in surviving {
-                for slot in slots.iter_mut().take(end).skip(start) {
-                    if let Some(item) = slot.take() {
+            surviving.sort_by_key(|&(order, _, _, _, _)| order);
+            for (_, ri, start, end, is_tooltip) in surviving {
+                for idx in start..end {
+                    if owner[idx] != Some(ri) {
+                        continue;
+                    }
+                    if let Some(item) = slots[idx].take() {
                         if is_tooltip {
                             self.tooltip_pending_indices.insert(base_pending.len());
                         }
@@ -50558,6 +50581,82 @@ mod tests {
             .filter_map(GpuPayload::image_compare_diff_idx)
             .collect();
         assert_eq!(indices, vec![0, 1]);
+    }
+
+    #[test]
+    fn nested_tooltip_range_inside_outer_overlay_is_not_swallowed_and_keeps_top_z() {
+        use unbound_widgets::overlay::{OverlayEntry, OverlayKind};
+
+        struct EmptyApp;
+        impl Application for EmptyApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), _: &mut ViewBuilder<'_>) {}
+        }
+
+        let mut rt = AppRuntime::new(EmptyApp, Vec2::new(800.0, 600.0));
+        let outer_key = 0x7100_0001u64;
+        let tooltip_key = 0x7100_0002u64;
+        let anchor_key = 0x7100_0003u64;
+        let outer_node = rt.world.root();
+        let tooltip_node = rt.world.root();
+        let outer_z = ViewBuilder::overlay_layer_z(OverlayKind::FloatingChrome, 0);
+        let tooltip_z = ViewBuilder::overlay_layer_z(OverlayKind::Tooltip, 0);
+
+        rt.seen_keys.insert(anchor_key);
+        rt.seen_keys.insert(outer_key);
+        rt.seen_keys.insert(tooltip_key);
+        rt.overlays.open_declared(
+            OverlayEntry::floating_chrome(outer_key, Rect::new(0.0, 0.0, 240.0, 120.0)),
+            &mut rt.focus,
+        );
+        rt.overlays.open_declared(
+            OverlayEntry::tooltip(tooltip_key, anchor_key, Rect::new(40.0, 12.0, 120.0, 28.0)),
+            &mut rt.focus,
+        );
+
+        let make_item = |key: u64, node: NodeId, z_base: u16| PendingWidget {
+            key,
+            node,
+            spec: WidgetSpec::TitleBarSlotShield,
+            z_base,
+            depth_z: 0,
+        };
+        rt.pending = vec![
+            make_item(0x9001, outer_node, outer_z),
+            make_item(0x9002, tooltip_node, tooltip_z),
+            make_item(0x9003, outer_node, outer_z),
+        ];
+
+        let mut declared = FxHashSet::default();
+        declared.insert(outer_key);
+        declared.insert(tooltip_key);
+        // 内层 Tooltip 短区间先推入（[1, 2)），外层区间后推入并包裹内层（[0, 3)）。
+        let overlay_pending_ranges = [
+            (tooltip_key, tooltip_node, 1usize, 2usize),
+            (outer_key, outer_node, 0usize, 3usize),
+        ];
+
+        rt.finalize_declared_overlays(&declared, &overlay_pending_ranges, &[]);
+
+        let ordered_keys: Vec<u64> = rt.pending.iter().map(|p| p.key).collect();
+        assert_eq!(
+            ordered_keys,
+            vec![0x9001, 0x9003, 0x9002],
+            "inner tooltip slot must not be swallowed by outer overlay range and must move to tail"
+        );
+        assert!(
+            rt.tooltip_pending_indices.len() == 1 && rt.tooltip_pending_indices.contains(&2),
+            "only the reordered tooltip slot at tail must be tagged in tooltip_pending_indices"
+        );
+        assert!(
+            rt.pending[2].z_base > rt.pending[0].z_base
+                && rt.pending[2].z_base > rt.pending[1].z_base,
+            "tooltip slot must keep higher Tooltip layer Z than outer overlay slots"
+        );
     }
 }
 

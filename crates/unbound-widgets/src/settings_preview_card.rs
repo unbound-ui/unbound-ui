@@ -1020,7 +1020,7 @@ fn emit_theme_foreground_layers(
         payloads,
     );
 
-    // 10. 微型应用窗口顶部 1px 微高光描边（仅 Acrylic 有效透明态可见，体现毛玻璃高光质感）
+    // 10. 微型应用窗口顶部占位图元（全矩阵 top_highlight_token == Token::NONE，固定 opacity = 0.0 以维持图元索引契约）
     let top_highlight_alpha = if card_recipe.top_highlight_token != Token::NONE {
         match theme_kind {
             ThemeKind::Light => 0.65,
