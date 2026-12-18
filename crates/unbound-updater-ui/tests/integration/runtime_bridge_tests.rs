@@ -424,6 +424,7 @@ fn full_download_stage_commit_restart_and_exit_handoff_lifecycle() {
             &SettingsEvent::UpdateSettingsChanged {
                 channel: UpdateChannel::Stable,
                 auto_check: true,
+                auto_download: false,
                 apply_on_exit: false,
             },
             &mut store,
@@ -1575,7 +1576,7 @@ fn channel_switch_discovers_preview_release_and_skips_unready_platform_assets_si
     );
 
     // 2. 切换至 Preview 通道：应发现资产齐备的 v2.0.0-rc.1
-    runtime.update_preferences(UpdateChannel::Preview, true, true);
+    runtime.update_preferences(UpdateChannel::Preview, true, false, true);
     assert!(runtime.check_for_updates());
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
     bridge.sync(&mut view_state);

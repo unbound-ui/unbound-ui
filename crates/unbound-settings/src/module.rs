@@ -3010,6 +3010,32 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
                         "退出时应用",
                     ],
                 ),
+                builtin_item(
+                    module,
+                    "updates.auto_download",
+                    five_locale(
+                        "Automatically download updates",
+                        "自动下载更新",
+                        "自動下載更新",
+                        "更新を自動的にダウンロードする",
+                        "자동으로 업데이트 다운로드",
+                    ),
+                    five_locale(
+                        "Download available updates silently in the background without interrupting your work",
+                        "发现新版本后在后台静默下载并暂存，不打断当前工作",
+                        "發現新版本後在背景靜默下載並暫存，不打斷目前工作",
+                        "作業を妨げずに新しい更新をバックグラウンドで静かにダウンロードします",
+                        "작업을 방해하지 않고 백그라운드에서 새 업데이트를 조용히 다운로드합니다",
+                    ),
+                    &[
+                        "auto download",
+                        "background download",
+                        "silent download",
+                        "自动下载",
+                        "后台下载",
+                        "静默下载",
+                    ],
+                ),
             ],
         },
         BuiltinSettingsModule::PromptsAndBehavior => SettingsModuleDescriptor {

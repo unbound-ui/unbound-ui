@@ -193,12 +193,14 @@ pub enum SettingsEvent {
     LoadingFeedbackChanged(LoadingFeedbackSettings),
 
     // ── 更新模块：纯内存归约变体 ──
-    /// 变更更新偏好配置（发布通道、自动检查开关、退出时自动应用）。
+    /// 变更更新偏好配置（发布通道、自动检查开关、后台自动下载开关、退出时自动应用）。
     UpdateSettingsChanged {
         /// 目标发布通道。
         channel: UpdateChannel,
         /// 是否自动检查更新。
         auto_check: bool,
+        /// 发现新版本后是否在后台静默自动下载更新包。
+        auto_download: bool,
         /// 暂存就绪后是否在退出时自动交接更新。
         apply_on_exit: bool,
     },
@@ -1315,11 +1317,13 @@ pub fn apply_event(
         SettingsEvent::UpdateSettingsChanged {
             channel,
             auto_check,
+            auto_download,
             apply_on_exit,
         } => {
-            store_set_update_settings(store, channel, *auto_check, *apply_on_exit);
+            store_set_update_settings(store, channel, *auto_check, *auto_download, *apply_on_exit);
             view_state.updates_runtime.channel = channel.clone();
             view_state.updates_runtime.auto_check = *auto_check;
+            view_state.updates_runtime.auto_download = *auto_download;
             view_state.updates_runtime.apply_on_exit = *apply_on_exit;
         }
         SettingsEvent::UpdateReleaseNotesToggled(expanded) => {

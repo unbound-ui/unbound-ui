@@ -1464,6 +1464,21 @@ pub fn build_showcase_i18n(locale: Locale) -> I18nBundle {
             "更新状态 — 点击查看更新说明",
         ),
         (
+            "tooltip.update_downloading_bg",
+            "Downloading update in background — click to review",
+            "正在后台下载更新 — 点击查看进度",
+        ),
+        (
+            "tooltip.update_downloading",
+            "Downloading update — click to review",
+            "正在下载更新 — 点击查看进度",
+        ),
+        (
+            "tooltip.update_ready",
+            "Update ready — click to restart",
+            "更新已就绪 — 点击重启安装",
+        ),
+        (
             "tooltip.theme.cycle_light",
             "Theme: Light (click for Dark)",
             "主题：浅色（点击切换为深色）",

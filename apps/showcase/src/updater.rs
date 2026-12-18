@@ -13,7 +13,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use unbound_settings::{SettingsEvent, SettingsStore, SettingsViewState};
+use unbound_settings::{SettingsEvent, SettingsStore, SettingsViewState, UpdatePhaseState};
 use unbound_updater_ui::{
     AppUpdaterConfig, AppUpdaterRuntime, BridgeEventOutcome, BridgeHostAction,
     ExternalUpdaterLaunchPlan, UpdateBannerSnapshot, UpdateSettingsBridge,
@@ -91,7 +91,7 @@ impl ShowcaseUpdater {
                 SHOWCASE_EXTERNAL_UPDATER_BIN,
             )
             .with_ed25519_public_key_hex(option_env!("UNBOUND_RELEASE_ED25519_PUBLIC_KEY_HEX"))
-            .with_lifecycle_flags(false, true);
+            .with_lifecycle_flags(false, false, true);
             UpdateSettingsBridge::from_config(fallback)
                 .expect("fallback AppUpdaterConfig should initialize")
         });
@@ -212,9 +212,11 @@ impl ShowcaseUpdater {
 
     /// 返回当前主壳层全局 `UpdateBanner` 的纯视图状态（若已收起或 `Hidden` 返回 `None`）。
     ///
-    /// 「仅发现可用更新」不是需要打断用户的阶段：该阶段由侧边栏 `UpdateStatusBadge` 的
-    /// 克制提示接管，全宽横幅只在用户已发起下载、更新包就绪待重启或更新失败等
-    /// 需要行动的阶段出现（ADR-0121）。
+    /// 遵循 ADR-0121 视觉克制分层：
+    /// - 「仅发现可用更新」、后台静默自动下载/校验/暂存期及后台静默失败均由侧边栏
+    ///   `UpdateStatusBadge` 接管，全宽横幅保持隐藏；
+    /// - 仅在用户主动发起下载、更新包就绪待重启（`ReadyToRestart`）或前台更新失败等
+    ///   需要行动的阶段呈现全宽横幅。
     #[must_use]
     pub fn active_banner_state(&self) -> Option<UpdateBannerState> {
         let snapshot = self.bridge.banner_snapshot();
@@ -228,24 +230,98 @@ impl ShowcaseUpdater {
         banner_snapshot_to_widget_state(&snapshot)
     }
 
+    /// 返回当前是否正在执行后台静默自动下载（含退避等待期）。
+    #[must_use]
+    pub fn is_background_download(&self) -> bool {
+        self.bridge.is_background_download()
+    }
+
     /// 返回当前主壳层侧边栏/顶栏 `UpdateStatusBadge` 的纯视图状态。
     #[must_use]
     pub fn active_badge_state(&self, anim_phase: f32) -> UpdateStatusBadgeState {
         badge_snapshot_to_widget_state(&self.bridge.badge_snapshot(), anim_phase)
     }
 
-    /// 返回当前可用更新提示的版本标签（非「可用更新」阶段返回 `None`）。
+    /// 返回当前可用更新提示的版本标签（覆盖正常 `Available` 与后台静默失败降级后的 `AvailableDot`）。
     ///
     /// 供侧边栏 `UpdateStatusBadge` 的悬停 Tooltip 展示具体版本，避免用户在只看到
     /// 一枚小圆点时无从判断这条提示到底意味着什么。返回值复用 [`format_version_tag`]，
     /// 与横幅保持同一种 `vX.Y.Z` 写法，禁止在调用方二次拼接前缀。
     #[must_use]
     pub fn available_version_tag(&self) -> Option<String> {
-        match self.bridge.banner_snapshot() {
-            UpdateBannerSnapshot::Available { target_version, .. } => {
+        match self.bridge.badge_snapshot() {
+            UpdateStatusBadgeSnapshot::AvailableDot { target_version } => {
                 Some(format_version_tag(&target_version))
             }
             _ => None,
+        }
+    }
+
+    /// 根据当前徽标快照、运行时阶段与本地化文案构造侧边栏更新徽标悬停 Tooltip（ADR-0121）。
+    ///
+    /// - `AvailableDot`（含后台静默失败降级）：展示 `vX.Y.Z · <available>`；
+    /// - `Progress`（含后台自动下载与前台手动下载）：清晰呈现目标版本与实时百分比；
+    /// - `ReadyToRestart`：展示 `vX.Y.Z · <ready_to_restart>`；
+    /// - 其它阶段回退为通用提示文案。
+    #[must_use]
+    pub fn badge_tooltip_text(
+        &self,
+        phase: &UpdatePhaseState,
+        labels: UpdateBadgeTooltipLabels<'_>,
+    ) -> String {
+        match self.bridge.badge_snapshot() {
+            UpdateStatusBadgeSnapshot::AvailableDot { target_version } => {
+                let tag = format_version_tag(&target_version);
+                let tag_opt = (!tag.is_empty()).then_some(tag.as_str());
+                update_hint_tooltip_text(tag_opt, labels.available, labels.generic)
+            }
+            UpdateStatusBadgeSnapshot::Progress {
+                progress_percent, ..
+            } => {
+                let raw_version = match phase {
+                    UpdatePhaseState::Downloading { target_version, .. }
+                    | UpdatePhaseState::Paused { target_version, .. }
+                    | UpdatePhaseState::Verifying { target_version }
+                    | UpdatePhaseState::Staging { target_version } => target_version.as_str(),
+                    _ => "",
+                };
+                let tag = format_version_tag(raw_version);
+                let base_label = if self.bridge.is_background_download() {
+                    labels.downloading_background
+                } else {
+                    labels.downloading_manual
+                };
+                match (tag.is_empty(), progress_percent) {
+                    (false, Some(pct)) => format!("{tag} · {base_label} ({pct}%)"),
+                    (false, None) => format!("{tag} · {base_label}"),
+                    (true, Some(pct)) => format!("{base_label} ({pct}%)"),
+                    (true, None) => base_label.to_owned(),
+                }
+            }
+            UpdateStatusBadgeSnapshot::ReadyToRestart { .. } => {
+                let raw_version = match self.bridge.banner_snapshot() {
+                    UpdateBannerSnapshot::ReadyToRestart { target_version, .. } => target_version,
+                    _ => match phase {
+                        UpdatePhaseState::ReadyToRestart { target_version, .. } => {
+                            target_version.clone()
+                        }
+                        _ => self
+                            .runtime()
+                            .staged_ready()
+                            .map(|record| record.target_version)
+                            .unwrap_or_default(),
+                    },
+                };
+                let tag = format_version_tag(&raw_version);
+                if tag.is_empty() {
+                    labels.ready_to_restart.to_owned()
+                } else {
+                    format!("{tag} · {}", labels.ready_to_restart)
+                }
+            }
+            UpdateStatusBadgeSnapshot::None | UpdateStatusBadgeSnapshot::Error => {
+                labels.generic.to_owned()
+            }
         }
     }
 
@@ -489,6 +565,21 @@ fn format_version_tag(version: &str) -> String {
     } else {
         format!("v{trimmed}")
     }
+}
+
+/// 侧边栏更新提示徽标悬停 Tooltip 所需的本地化文案槽位（ADR-0121）。
+#[derive(Debug, Clone, Copy)]
+pub struct UpdateBadgeTooltipLabels<'a> {
+    /// 发现可用更新（或后台静默失败降级回小圆点）时的提示文案。
+    pub available: &'a str,
+    /// 后台静默自动下载进行中的提示文案。
+    pub downloading_background: &'a str,
+    /// 前台手动下载进行中的提示文案。
+    pub downloading_manual: &'a str,
+    /// 更新已就绪待重启时的提示文案。
+    pub ready_to_restart: &'a str,
+    /// 其它阶段回退的通用提示文案。
+    pub generic: &'a str,
 }
 
 /// 构造更新提示徽标的悬停 Tooltip 文案。

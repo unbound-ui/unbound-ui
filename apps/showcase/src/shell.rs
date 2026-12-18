@@ -8179,17 +8179,21 @@ fn shell_update_badge_rect(layout: &ShellLayout, nav_layout: &NavigationViewLayo
         })
 }
 
-/// 构造更新提示徽标的悬停 Tooltip 文案：版本标签与徽标状态同源头（更新运行时快照），
-/// 避免「圆点已亮但 Tooltip 还是通用文案」的时序窗口。
+/// 构造更新提示徽标的悬停 Tooltip 文案：版本标签、后台下载进度与徽标状态同源头
+/// （更新运行时快照），覆盖可用更新、后台自动下载百分比、静默失败降级与就绪态（ADR-0121）。
 fn shell_update_badge_tooltip_text(
     updater: &crate::updater::ShowcaseUpdater,
     state: &GalleryState,
 ) -> String {
-    let version_tag = updater.available_version_tag();
-    crate::updater::update_hint_tooltip_text(
-        version_tag.as_deref(),
-        state.t("tooltip.update_available"),
-        state.t("tooltip.update_badge"),
+    updater.badge_tooltip_text(
+        &state.settings_controller.view_state().updates_runtime.phase,
+        crate::updater::UpdateBadgeTooltipLabels {
+            available: state.t("tooltip.update_available"),
+            downloading_background: state.t("tooltip.update_downloading_bg"),
+            downloading_manual: state.t("tooltip.update_downloading"),
+            ready_to_restart: state.t("tooltip.update_ready"),
+            generic: state.t("tooltip.update_badge"),
+        },
     )
 }
 

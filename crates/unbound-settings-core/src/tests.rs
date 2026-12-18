@@ -933,8 +933,8 @@ fn builtin_schema_five_locales_completeness_gate() {
     let reg = crate::default_builtin_schema();
     assert_eq!(
         reg.len(),
-        29,
-        "default_builtin_schema() expected 29 SettingDefinitions"
+        30,
+        "default_builtin_schema() expected 30 SettingDefinitions"
     );
 
     let mut select_option_count = 0usize;
@@ -1043,6 +1043,71 @@ fn select_option_serde_is_backward_compatible_and_roundtrips_disabled_reason() {
             .map(|t| t.resolve_tag("zh-CN")),
         Some("Requires hardware support (zh-CN)")
     );
+}
+
+#[test]
+fn updates_section_auto_download_defaults_deserializes_and_resets_to_false() {
+    // 1. 默认值安全关闭，与 auto_check / apply_on_exit 保持正交。
+    let defaults = crate::UpdatesSection::default();
+    assert!(defaults.auto_check);
+    assert!(!defaults.auto_download);
+    assert!(defaults.apply_on_exit);
+
+    // 2. 旧版配置缺失 auto_download 字段时无感反序列化为 false，且旧 beta 渠道迁移为 Preview。
+    let legacy_section: crate::UpdatesSection =
+        serde_json::from_str(r#"{"channel":"beta","auto_check":false,"apply_on_exit":false}"#)
+            .expect("legacy UpdatesSection JSON must deserialize");
+    assert_eq!(legacy_section.channel, crate::UpdateChannel::Preview);
+    assert!(!legacy_section.auto_check);
+    assert!(!legacy_section.auto_download);
+    assert!(!legacy_section.apply_on_exit);
+
+    // 3. 完整 SettingsStore 旧快照缺失 auto_download 字段时反序列化为 false，且域/模块重置归零。
+    let incoming = json!({
+        "schema_version": 1,
+        "updates": {
+            "channel": "nightly",
+            "auto_check": false,
+            "apply_on_exit": true
+        }
+    });
+    let pipeline = MigrationPipeline::new(1);
+    let mut outcome = SettingsStore::from_json_value_with_migrations(incoming, &pipeline)
+        .expect("legacy SettingsStore JSON must load");
+    let store = &mut outcome.store;
+    assert!(!store.unknown_fields().has_unknown_fields());
+    assert_eq!(
+        store.builtin().updates.channel,
+        crate::UpdateChannel::Preview
+    );
+    assert!(!store.builtin().updates.auto_check);
+    assert!(!store.builtin().updates.auto_download);
+    assert!(store.builtin().updates.apply_on_exit);
+
+    store
+        .set_value("updates.auto_download", json!(true))
+        .expect("updates.auto_download toggle should update");
+    assert!(store.builtin().updates.auto_download);
+    assert!(!store.builtin().updates.auto_check);
+
+    let _ = store
+        .reset(&ResetLevel::Domain {
+            domain: "updates".to_owned(),
+        })
+        .expect("domain reset for updates must succeed");
+    assert!(!store.builtin().updates.auto_download);
+    assert_eq!(
+        store.builtin().updates.channel,
+        crate::UpdateChannel::Stable
+    );
+
+    let _ = store.update_builtin(BuiltinModuleId::Updates, |b| {
+        b.updates.auto_download = true;
+        b.reset_module(BuiltinModuleId::Updates);
+    });
+    assert!(!store.builtin().updates.auto_download);
+    assert!(store.builtin().updates.auto_check);
+    assert!(store.builtin().updates.apply_on_exit);
 }
 
 #[test]

@@ -11,7 +11,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use showcase::pages::settings::build_showcase_settings_registry;
 use showcase::shell::{GalleryApp, Interaction};
@@ -20,12 +21,14 @@ use showcase::target::{self, Target};
 use showcase::tray::build_showcase_icon_source;
 use showcase::updater::{
     SHOWCASE_APP_NAME, SHOWCASE_EXTERNAL_UPDATER_BIN, SHOWCASE_RELEASE_REPO, ShowcaseUpdater,
-    update_hint_tooltip_text,
+    UpdateBadgeTooltipLabels, update_hint_tooltip_text,
 };
 use unbound_app::AppRuntime;
 use unbound_math::Vec2;
 use unbound_platform::{TrayIconSource, TrayStatus};
-use unbound_settings::{BuiltinSettingsModule, SettingsEvent, SettingsModuleId, UpdatePhaseState};
+use unbound_settings::{
+    BuiltinSettingsModule, SettingsEvent, SettingsModuleId, UpdateChannel, UpdatePhaseState,
+};
 use unbound_updater_core::{PackManifestOptions, pack_manifest};
 use unbound_updater_ui::{
     AppUpdaterConfig, ArtifactFetcher, DetectedSystemProxy, DownloadChunkCallback,
@@ -265,7 +268,7 @@ fn build_test_updater(
     )
     .with_paths(app_dir, updates_dir, relaunch_exe)
     .with_install_capability(InstallCapability::WritableUserOrPortable)
-    .with_lifecycle_flags(auto_check, true);
+    .with_lifecycle_flags(auto_check, false, true);
     config.target_platform = Some(platform.to_owned());
     config.app_network_profile_path = Some(temp.path().join("network-profile.toml"));
 
@@ -683,5 +686,601 @@ fn showcase_updater_restart_entrypoints_enqueue_exit_app_and_multi_window_galler
         launched_mw.lock().unwrap().len(),
         1,
         "multi-window ShowcaseWindowApp::Gallery must trigger apply_on_exit handoff via on_app_exit"
+    );
+}
+
+struct ControlledAutoDownloadFetcher {
+    urls: BTreeMap<String, Vec<u8>>,
+    pause_gate: Option<Arc<AtomicBool>>,
+    entered_download: Option<Arc<AtomicBool>>,
+    fail_asset_downloads: bool,
+}
+
+impl ArtifactFetcher for ControlledAutoDownloadFetcher {
+    fn fetch_bytes(
+        &self,
+        url: &str,
+        cancel_flag: Option<Arc<AtomicBool>>,
+        mut on_chunk: Option<DownloadChunkCallback<'_>>,
+    ) -> UpdaterResult<HttpDownloadResponse> {
+        if cancel_flag
+            .as_deref()
+            .is_some_and(|f| f.load(Ordering::Relaxed))
+        {
+            return Err(UpdaterError::Cancelled);
+        }
+        let Some(bytes) = self.urls.get(url) else {
+            return Err(UpdaterError::network(
+                format!("404 not found: {url}"),
+                Some(404),
+            ));
+        };
+
+        let is_metadata = url.ends_with(".json") || url.contains("/releases?");
+        if !is_metadata {
+            if self.fail_asset_downloads {
+                return Err(UpdaterError::network(
+                    format!("simulated transient network failure for {url}"),
+                    Some(503),
+                ));
+            }
+            if let Some(cb) = on_chunk.as_mut() {
+                let half = (bytes.len() as u64 / 2).max(1);
+                cb(half, Some(bytes.len() as u64), None);
+            }
+            if let Some(ref entered) = self.entered_download {
+                entered.store(true, Ordering::Release);
+            }
+            if let Some(ref gate) = self.pause_gate {
+                while gate.load(Ordering::Acquire) {
+                    if cancel_flag
+                        .as_deref()
+                        .is_some_and(|f| f.load(Ordering::Relaxed))
+                    {
+                        return Err(UpdaterError::Cancelled);
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+            }
+            if cancel_flag
+                .as_deref()
+                .is_some_and(|f| f.load(Ordering::Relaxed))
+            {
+                return Err(UpdaterError::Cancelled);
+            }
+        }
+
+        if let Some(cb) = on_chunk.as_mut() {
+            cb(bytes.len() as u64, Some(bytes.len() as u64), None);
+        }
+        Ok(HttpDownloadResponse {
+            bytes: bytes.clone(),
+            status_code: 200,
+            final_url: url.to_string(),
+            active_mirror_name: None,
+            etag: None,
+        })
+    }
+}
+
+struct ControlledAutoDownloadBackend {
+    urls: BTreeMap<String, Vec<u8>>,
+    launched: Arc<Mutex<Vec<ExternalUpdaterLaunchPlan>>>,
+    pause_gate: Option<Arc<AtomicBool>>,
+    entered_download: Option<Arc<AtomicBool>>,
+    fail_asset_downloads: bool,
+}
+
+impl UpdaterBackend for ControlledAutoDownloadBackend {
+    fn build_fetcher(
+        &self,
+        _profile: &SharedNetworkProfile,
+        _user_agent: &str,
+    ) -> UpdaterResult<Arc<dyn ArtifactFetcher>> {
+        Ok(Arc::new(ControlledAutoDownloadFetcher {
+            urls: self.urls.clone(),
+            pause_gate: self.pause_gate.clone(),
+            entered_download: self.entered_download.clone(),
+            fail_asset_downloads: self.fail_asset_downloads,
+        }))
+    }
+
+    fn probe_mirror(
+        &self,
+        _profile: &SharedNetworkProfile,
+        _user_agent: &str,
+        rule: &UrlMirrorRule,
+    ) -> MirrorProbeResult {
+        MirrorProbeResult {
+            rule_id: rule.id.clone(),
+            probed_url: rule.target.clone(),
+            reachable: true,
+            latency_ms: Some(28),
+            status_code: Some(200),
+            method_used: "HEAD",
+            band: MirrorLatencyBand::Fast,
+            error: None,
+        }
+    }
+
+    fn test_connectivity(
+        &self,
+        _profile: &SharedNetworkProfile,
+        _user_agent: &str,
+        _probe_url: &str,
+    ) -> Result<String, String> {
+        Ok(String::from("Reachable via stub (HTTP 200, 12 ms)"))
+    }
+
+    fn detect_system_proxy(&self) -> DetectedSystemProxy {
+        DetectedSystemProxy::default()
+    }
+
+    fn fetch_rules_document(
+        &self,
+        _profile: &SharedNetworkProfile,
+        _user_agent: &str,
+        _url: &str,
+    ) -> UpdaterResult<String> {
+        Ok(String::new())
+    }
+
+    fn process_launcher(&self) -> Arc<dyn ProcessLauncher> {
+        Arc::new(RecordingLauncher {
+            launched: Arc::clone(&self.launched),
+        })
+    }
+}
+
+fn build_controlled_auto_download_updater(
+    temp: &TempDir,
+    target_version: &str,
+    auto_check: bool,
+    auto_download: bool,
+    pause_gate: Option<Arc<AtomicBool>>,
+    entered_download: Option<Arc<AtomicBool>>,
+    fail_asset_downloads: bool,
+) -> (ShowcaseUpdater, Arc<Mutex<Vec<ExternalUpdaterLaunchPlan>>>) {
+    let app_dir = temp.path().join("app");
+    let updates_dir = temp.path().join("updates");
+    let pkg_src_dir = temp.path().join("pkg-src");
+    let pack_out_dir = temp.path().join("pack-out");
+    fs::create_dir_all(&app_dir).unwrap();
+    fs::create_dir_all(&updates_dir).unwrap();
+    fs::create_dir_all(&pkg_src_dir).unwrap();
+    fs::create_dir_all(&pack_out_dir).unwrap();
+
+    let exe_name = if cfg!(windows) {
+        "showcase.exe"
+    } else {
+        "showcase"
+    };
+    let relaunch_exe = app_dir.join(exe_name);
+    fs::write(&relaunch_exe, b"old-showcase-binary").unwrap();
+    fs::write(
+        app_dir.join(SHOWCASE_EXTERNAL_UPDATER_BIN),
+        b"fake-showcase-updater-binary",
+    )
+    .unwrap();
+    fs::write(
+        pkg_src_dir.join(exe_name),
+        format!("new-showcase-binary-v{target_version}").as_bytes(),
+    )
+    .unwrap();
+
+    let platform = "linux-x64";
+    let tag_name = format!("v{target_version}");
+    let base_url =
+        format!("https://github.com/{SHOWCASE_RELEASE_REPO}/releases/download/{tag_name}");
+    let manifest_name = format!("update-manifest-{platform}.json");
+    let out_manifest = pack_out_dir.join(&manifest_name);
+    let _pack_report = pack_manifest(&PackManifestOptions {
+        root_dir: pkg_src_dir,
+        version: target_version.to_owned(),
+        channel: String::from("stable"),
+        platform: platform.to_owned(),
+        asset_base_url: base_url.clone(),
+        published_at: Some(String::from("2026-12-18T00:00:00Z")),
+        immutable_components: Vec::new(),
+        delta_targets: Vec::new(),
+        prev_manifests: Vec::new(),
+        prev_dirs: Vec::new(),
+        patch_threshold: 0.70,
+        compression: String::from("none"),
+        out_dir: pack_out_dir.clone(),
+        out_manifest,
+        full_package: Some(unbound_updater_core::FullPackage {
+            url: format!("{base_url}/showcase-{platform}.tar.gz"),
+            sha256: unbound_updater_core::sha256_hex(b"full-showcase-pkg"),
+            size: 4096,
+            compression: String::from("tar.gz"),
+        }),
+    })
+    .expect("pack test release manifest");
+
+    let mut urls = BTreeMap::new();
+    let releases_json = format!(
+        r#"[{{"tag_name":"{tag_name}","draft":false,"prerelease":false,"assets":[{{"name":"{manifest_name}","browser_download_url":"{base_url}/{manifest_name}","size":256}}]}}]"#
+    );
+    urls.insert(
+        format!("https://api.github.com/repos/{SHOWCASE_RELEASE_REPO}/releases?per_page=20"),
+        releases_json.into_bytes(),
+    );
+    for entry in fs::read_dir(&pack_out_dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_file() {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            urls.insert(format!("{base_url}/{name}"), fs::read(&path).unwrap());
+        }
+    }
+
+    let launched = Arc::new(Mutex::new(Vec::new()));
+    let backend = Arc::new(ControlledAutoDownloadBackend {
+        urls,
+        launched: Arc::clone(&launched),
+        pause_gate,
+        entered_download,
+        fail_asset_downloads,
+    });
+
+    let mut config = AppUpdaterConfig::new(
+        SHOWCASE_RELEASE_REPO,
+        SHOWCASE_APP_NAME,
+        "0.1.0",
+        SHOWCASE_EXTERNAL_UPDATER_BIN,
+    )
+    .with_paths(app_dir, updates_dir, relaunch_exe)
+    .with_install_capability(InstallCapability::WritableUserOrPortable)
+    .with_lifecycle_flags(auto_check, auto_download, true)
+    .with_auto_download_retry_delays(vec![Duration::from_millis(1)]);
+    config.target_platform = Some(platform.to_owned());
+    config.app_network_profile_path = Some(temp.path().join("network-profile.toml"));
+
+    let updater =
+        ShowcaseUpdater::with_backend(config, backend).expect("create controlled ShowcaseUpdater");
+    (updater, launched)
+}
+
+const TEST_BADGE_TOOLTIP_LABELS: UpdateBadgeTooltipLabels<'static> = UpdateBadgeTooltipLabels {
+    available: "Update available — click to review",
+    downloading_background: "Downloading update in background — click to review",
+    downloading_manual: "Downloading update — click to review",
+    ready_to_restart: "Update ready — click to restart",
+    generic: "Update status — click to review",
+};
+
+#[test]
+fn default_config_disables_auto_download_and_stays_available_until_user_acts() {
+    assert!(
+        !ShowcaseUpdater::default_config().auto_download,
+        "ShowcaseUpdater::default_config() must default auto_download to false"
+    );
+
+    let temp = TempDir::new("default-auto-download-off");
+    let (updater, _launched) =
+        build_controlled_auto_download_updater(&temp, "9.10.0", false, false, None, None, false);
+
+    let mut app = GalleryApp::new();
+    app.set_updater(updater);
+
+    assert!(
+        !app.state
+            .settings_controller
+            .view_state()
+            .updates_runtime
+            .auto_download,
+        "synced Updates view state must start with auto_download == false"
+    );
+
+    {
+        let (store, view_state, _) = app.state.settings_controller.parts_mut();
+        let _ = app.updater.handle_settings_event(
+            &SettingsEvent::UpdateCheckRequested,
+            store,
+            view_state,
+        );
+    }
+    assert!(
+        app.updater.runtime().wait_for_idle(Duration::from_secs(5)),
+        "check_for_updates should settle"
+    );
+    let _ = app
+        .updater
+        .sync_to_settings(app.state.settings_controller.view_state_mut());
+
+    assert!(matches!(
+        app.state
+            .settings_controller
+            .view_state()
+            .updates_runtime
+            .phase,
+        UpdatePhaseState::Available {
+            ref target_version,
+            ..
+        } if target_version == "9.10.0"
+    ));
+    assert!(!app.updater.is_background_download());
+    assert!(app.updater.active_banner_state().is_none());
+    assert_eq!(
+        app.updater.active_badge_state(0.0),
+        UpdateStatusBadgeState::AvailableDot
+    );
+}
+
+#[test]
+fn background_auto_download_suppresses_banner_shows_progress_badge_tooltip_and_promotes_ready_banner()
+ {
+    let temp = TempDir::new("bg-autodl-layering");
+    let pause_gate = Arc::new(AtomicBool::new(true));
+    let entered_download = Arc::new(AtomicBool::new(false));
+    let (updater, _launched) = build_controlled_auto_download_updater(
+        &temp,
+        "9.11.0",
+        false,
+        true,
+        Some(Arc::clone(&pause_gate)),
+        Some(Arc::clone(&entered_download)),
+        false,
+    );
+
+    let mut app = GalleryApp::new();
+    app.set_updater(updater);
+
+    // 1. 触发检查，命中新版本后因 auto_download == true 自动进入后台静默下载
+    {
+        let (store, view_state, _) = app.state.settings_controller.parts_mut();
+        let _ = app.updater.handle_settings_event(
+            &SettingsEvent::UpdateCheckRequested,
+            store,
+            view_state,
+        );
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !entered_download.load(Ordering::Acquire) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        entered_download.load(Ordering::Acquire),
+        "auto_download should enter background asset download"
+    );
+    let _ = app
+        .updater
+        .sync_to_settings(app.state.settings_controller.view_state_mut());
+
+    // 2. ADR-0121 后台自动下载分层断言：横幅必须隐藏，侧栏展示轻量 Progress 徽标与版本+百分比 Tooltip
+    assert!(
+        app.updater.is_background_download(),
+        "runtime should report active background auto-download"
+    );
+    assert!(
+        app.updater.active_banner_state().is_none(),
+        "ADR-0121: background auto-download must suppress the full-width banner"
+    );
+    assert!(matches!(
+        app.updater.active_badge_state(0.25),
+        UpdateStatusBadgeState::Downloading { .. }
+    ));
+
+    let tooltip = app.updater.badge_tooltip_text(
+        &app.state
+            .settings_controller
+            .view_state()
+            .updates_runtime
+            .phase,
+        TEST_BADGE_TOOLTIP_LABELS,
+    );
+    assert!(
+        tooltip.contains("v9.11.0"),
+        "background progress tooltip must include version tag, got: {tooltip}"
+    );
+    assert!(
+        tooltip.contains(TEST_BADGE_TOOLTIP_LABELS.downloading_background),
+        "background progress tooltip must use background download label, got: {tooltip}"
+    );
+    assert!(
+        tooltip.contains('%'),
+        "background progress tooltip must include download percentage, got: {tooltip}"
+    );
+
+    // 3. 重建壳层场景：仅侧栏徽标进入命中区，横幅主按钮不得出现
+    app.rebuild((1280.0, 800.0), Interaction::default());
+    let banner_primary_node = update_banner_primary_node(target::id(Target::ShellUpdateBanner));
+    let badge_node = target::id(Target::ShellUpdateBadge);
+    assert!(
+        !app.regions.iter().any(|r| r.node == banner_primary_node),
+        "background auto-download must not lay out full-width banner action buttons"
+    );
+    assert!(
+        app.regions.iter().any(|r| r.node == badge_node),
+        "sidebar UpdateStatusBadge must remain hittable during background auto-download"
+    );
+
+    // 4. 放行下载直至 ReadyToRestart：全宽横幅与成功色徽标同时放行
+    pause_gate.store(false, Ordering::Release);
+    assert!(
+        app.updater.runtime().wait_for_idle(Duration::from_secs(5)),
+        "background auto-download should finish staging"
+    );
+    let _ = app
+        .updater
+        .sync_to_settings(app.state.settings_controller.view_state_mut());
+
+    assert!(matches!(
+        app.state
+            .settings_controller
+            .view_state()
+            .updates_runtime
+            .phase,
+        UpdatePhaseState::ReadyToRestart {
+            ref target_version,
+            ..
+        } if target_version == "9.11.0"
+    ));
+    assert!(matches!(
+        app.updater.active_banner_state(),
+        Some(UpdateBannerState::ReadyToRestart { ref version }) if version == "v9.11.0"
+    ));
+    assert_eq!(
+        app.updater.active_badge_state(0.0),
+        UpdateStatusBadgeState::ReadyToRestart
+    );
+    let ready_tooltip = app.updater.badge_tooltip_text(
+        &app.state
+            .settings_controller
+            .view_state()
+            .updates_runtime
+            .phase,
+        TEST_BADGE_TOOLTIP_LABELS,
+    );
+    assert_eq!(ready_tooltip, "v9.11.0 · Update ready — click to restart");
+}
+
+#[test]
+fn background_auto_download_silent_failure_downgrades_badge_to_available_dot_with_version_tooltip()
+{
+    let temp = TempDir::new("bg-autodl-silent-fail");
+    let (updater, _launched) =
+        build_controlled_auto_download_updater(&temp, "9.12.0", false, true, None, None, true);
+
+    let mut app = GalleryApp::new();
+    app.set_updater(updater);
+
+    {
+        let (store, view_state, _) = app.state.settings_controller.parts_mut();
+        let _ = app.updater.handle_settings_event(
+            &SettingsEvent::UpdateCheckRequested,
+            store,
+            view_state,
+        );
+    }
+    assert!(
+        app.updater.runtime().wait_for_idle(Duration::from_secs(5)),
+        "background auto-download retries should settle"
+    );
+    let _ = app
+        .updater
+        .sync_to_settings(app.state.settings_controller.view_state_mut());
+
+    // 静默失败：不弹全宽错误横幅，侧栏降级回克制的 AvailableDot（绝非红点 Failed），Tooltip 仍展示版本号
+    assert!(
+        app.updater.active_banner_state().is_none(),
+        "silent background auto-download failure must keep banner hidden"
+    );
+    assert_eq!(
+        app.updater.active_badge_state(0.0),
+        UpdateStatusBadgeState::AvailableDot,
+        "silent background failure must downgrade badge to AvailableDot instead of Failed"
+    );
+    assert_eq!(
+        app.updater.available_version_tag().as_deref(),
+        Some("v9.12.0"),
+        "downgraded AvailableDot must preserve target version tag for tooltip"
+    );
+    let tooltip = app.updater.badge_tooltip_text(
+        &app.state
+            .settings_controller
+            .view_state()
+            .updates_runtime
+            .phase,
+        TEST_BADGE_TOOLTIP_LABELS,
+    );
+    assert_eq!(tooltip, "v9.12.0 · Update available — click to review");
+}
+
+#[test]
+fn auto_download_dynamic_toggle_and_settings_reset_sync_runtime_preferences() {
+    let temp = TempDir::new("bg-autodl-toggle-reset");
+    let (updater, _launched) =
+        build_controlled_auto_download_updater(&temp, "9.13.0", false, false, None, None, false);
+
+    let mut app = GalleryApp::new();
+    app.set_updater(updater);
+
+    // 1. auto_download == false 时检查仅停留在 Available
+    {
+        let (store, view_state, _) = app.state.settings_controller.parts_mut();
+        let _ = app.updater.handle_settings_event(
+            &SettingsEvent::UpdateCheckRequested,
+            store,
+            view_state,
+        );
+    }
+    assert!(app.updater.runtime().wait_for_idle(Duration::from_secs(5)));
+    let _ = app
+        .updater
+        .sync_to_settings(app.state.settings_controller.view_state_mut());
+    assert!(matches!(
+        app.state
+            .settings_controller
+            .view_state()
+            .updates_runtime
+            .phase,
+        UpdatePhaseState::Available {
+            ref target_version,
+            ..
+        } if target_version == "9.13.0"
+    ));
+
+    // 2. 在 Available 态动态开启 auto_download -> 立即拉起后台自动下载并推进至 ReadyToRestart
+    {
+        let (store, view_state, _) = app.state.settings_controller.parts_mut();
+        let _ = app.updater.handle_settings_event(
+            &SettingsEvent::UpdateSettingsChanged {
+                channel: UpdateChannel::Stable,
+                auto_check: false,
+                auto_download: true,
+                apply_on_exit: true,
+            },
+            store,
+            view_state,
+        );
+    }
+    assert!(
+        app.updater.runtime().wait_for_idle(Duration::from_secs(5)),
+        "enabling auto_download from Available should auto-stage update"
+    );
+    let _ = app
+        .updater
+        .sync_to_settings(app.state.settings_controller.view_state_mut());
+    assert!(
+        app.state
+            .settings_controller
+            .view_state()
+            .updates_runtime
+            .auto_download
+    );
+    assert!(matches!(
+        app.state
+            .settings_controller
+            .view_state()
+            .updates_runtime
+            .phase,
+        UpdatePhaseState::ReadyToRestart {
+            ref target_version,
+            ..
+        } if target_version == "9.13.0"
+    ));
+
+    // 3. 触发 Updates 模块重置：auto_download 同步复位回 false 并回推至运行时
+    {
+        let (store, view_state, _) = app.state.settings_controller.parts_mut();
+        let _ = app.updater.handle_settings_event(
+            &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Updates)),
+            store,
+            view_state,
+        );
+    }
+    let _ = app
+        .updater
+        .sync_to_settings(app.state.settings_controller.view_state_mut());
+    assert!(
+        !app.state
+            .settings_controller
+            .view_state()
+            .updates_runtime
+            .auto_download,
+        "resetting Updates module must sync auto_download == false back to runtime"
     );
 }

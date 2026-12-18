@@ -67,6 +67,7 @@ pub(crate) const KIND_UPDATE_RESUME: u16 = 0x0088;
 pub(crate) const KIND_UPDATE_COPY_LINK: u16 = 0x0089;
 pub(crate) const KIND_UPDATE_OPEN_LINK: u16 = 0x008A;
 pub(crate) const KIND_UPDATE_INSTALL_LOCAL_PACKAGE: u16 = 0x008B;
+pub(crate) const KIND_UPDATE_AUTO_DOWNLOAD: u16 = 0x008C;
 pub(crate) const KIND_NETWORK_SAVE: u16 = 0x0090;
 pub(crate) const KIND_NETWORK_DISCARD: u16 = 0x0091;
 pub(crate) const KIND_NETWORK_IMPORT: u16 = 0x0092;
