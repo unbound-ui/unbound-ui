@@ -965,8 +965,8 @@ pub struct FlyoutTierAssignment {
 }
 
 /// 为一组活跃浮层计算非重叠同级 `split_z` 合批分配方案：
-/// - 无 `parent_overlay` 嵌套且同属 `Popover | Menu` 的同级浮层，若屏幕 AABB 互不相交，
-///   通过贪心着色共享同一 `tier_rank` 与同一 `split_z`；
+/// - 无 `parent_overlay` 嵌套且同属 `Popover | Menu` 或同属 `FloatingChrome | WindowOverlay`
+///   的同级浮层，若屏幕 AABB 互不相交，通过贪心着色共享同一 `tier_rank` 与同一 `split_z`；
 /// - 屏幕 AABB 相交或存在 `parent_overlay` 嵌套关系时，递增至更高的 `tier_rank` 与 `split_z`，
 ///   确保视觉遮挡顺序与嵌套模糊语义完全正确。
 #[must_use]
@@ -989,9 +989,9 @@ pub fn assign_non_overlapping_flyout_tiers_with_floor(
     const MODAL_SUBBAND_MAX: u16 = ZBand::MODAL_MAX.saturating_sub(FLYOUT_LAYER_STRIDE);
     const TOPMOST_SUBBAND_MAX: u16 = ZBand::TOP_MOST_TOOLTIP_MAX;
 
-    // 每个同级 popup tier 占用的屏幕矩形列表，用于 O(M) 贪心不相交合批。
+    // 每个同级 popup / window_overlay tier 占用的屏幕矩形列表，用于 O(M) 贪心不相交合批。
     let mut popup_tier_rects: Vec<Vec<Rect>> = Vec::new();
-    let mut window_overlay_idx: usize = 0;
+    let mut window_overlay_tier_rects: Vec<Vec<Rect>> = Vec::new();
     let mut assigned_by_key: FxHashMap<u64, FlyoutTierAssignment> = FxHashMap::default();
     let mut result = Vec::with_capacity(inputs.len());
 
@@ -1064,7 +1064,30 @@ pub fn assign_non_overlapping_flyout_tiers_with_floor(
             item.kind,
             OverlayKind::FloatingChrome | OverlayKind::WindowOverlay
         ) {
-            let step = u16::try_from(window_overlay_idx).unwrap_or(u16::MAX);
+            // 无父级嵌套的同级悬浮面：屏幕 AABB 互不相交时共享同一 `split_z` 分段，
+            // 避免多枚互不遮挡的 HUD 悬浮岛各自占用一个 GPU 后景切分层而触发 `MAX_BACKDROP_TIERS` 降级。
+            let mut chosen_tier = None;
+            for (tier_idx, rects) in window_overlay_tier_rects.iter().enumerate() {
+                if !rects
+                    .iter()
+                    .any(|existing| existing.intersects(&item.bounds))
+                {
+                    chosen_tier = Some(tier_idx);
+                    break;
+                }
+            }
+            let tier_rank = match chosen_tier {
+                Some(t) => {
+                    window_overlay_tier_rects[t].push(item.bounds);
+                    t
+                }
+                None => {
+                    let t = window_overlay_tier_rects.len();
+                    window_overlay_tier_rects.push(vec![item.bounds]);
+                    t
+                }
+            };
+            let step = u16::try_from(tier_rank).unwrap_or(u16::MAX);
             let floor_base = window_content_overlay_z.map_or(ZBand::WINDOW_OVERLAY_BASE, |wco_z| {
                 ZBand::WINDOW_OVERLAY_BASE.max(wco_z.saturating_add(WINDOW_OVERLAY_LAYER_STRIDE))
             });
@@ -1074,11 +1097,10 @@ pub fn assign_non_overlapping_flyout_tiers_with_floor(
             let batched_z = floor_base
                 .saturating_add(step.saturating_mul(WINDOW_OVERLAY_LAYER_STRIDE))
                 .min(effective_cap);
-            window_overlay_idx = window_overlay_idx.saturating_add(1);
             FlyoutTierAssignment {
                 key: item.key,
                 batched_z,
-                tier_rank: 0,
+                tier_rank,
             }
         } else {
             let batched_z = ViewBuilder::overlay_layer_z(item.kind, idx);
@@ -2234,5 +2256,69 @@ mod tests {
         // 即使直接传入超过 WINDOW_CONTENT_OVERLAY_Z_MAX 的极端值，也不反向截断至 <= wco_z。
         let extreme = assign_non_overlapping_flyout_tiers_with_floor(&inputs, Some(9_800));
         assert!(extreme[0].batched_z >= 9_800 + WINDOW_OVERLAY_LAYER_STRIDE);
+    }
+
+    #[test]
+    fn five_disjoint_floating_chrome_islands_share_single_backdrop_tier() {
+        let inputs = [
+            FlyoutBatchInput {
+                key: 300,
+                bounds: Rect::new(16.0, 16.0, 220.0, 48.0),
+                kind: OverlayKind::FloatingChrome,
+                parent_overlay: None,
+                anchor_effective_z: None,
+            },
+            FlyoutBatchInput {
+                key: 301,
+                bounds: Rect::new(500.0, 16.0, 240.0, 44.0),
+                kind: OverlayKind::FloatingChrome,
+                parent_overlay: None,
+                anchor_effective_z: None,
+            },
+            FlyoutBatchInput {
+                key: 302,
+                bounds: Rect::new(1020.0, 16.0, 220.0, 48.0),
+                kind: OverlayKind::FloatingChrome,
+                parent_overlay: None,
+                anchor_effective_z: None,
+            },
+            FlyoutBatchInput {
+                key: 303,
+                bounds: Rect::new(16.0, 620.0, 260.0, 64.0),
+                kind: OverlayKind::FloatingChrome,
+                parent_overlay: None,
+                anchor_effective_z: None,
+            },
+            FlyoutBatchInput {
+                key: 304,
+                bounds: Rect::new(1000.0, 600.0, 240.0, 84.0),
+                kind: OverlayKind::WindowOverlay,
+                parent_overlay: None,
+                anchor_effective_z: None,
+            },
+        ];
+
+        let assigned = assign_non_overlapping_flyout_tiers_with_floor(&inputs, None);
+        assert_eq!(assigned.len(), 5);
+        for item in &assigned {
+            assert_eq!(item.batched_z, ZBand::WINDOW_OVERLAY_BASE);
+            assert_eq!(item.tier_rank, 0);
+        }
+
+        // 与第 1 个悬浮岛重叠的第 6 个悬浮岛必须递增至 tier 1。
+        let mut with_overlap = inputs.to_vec();
+        with_overlap.push(FlyoutBatchInput {
+            key: 305,
+            bounds: Rect::new(32.0, 24.0, 200.0, 60.0),
+            kind: OverlayKind::FloatingChrome,
+            parent_overlay: None,
+            anchor_effective_z: None,
+        });
+        let assigned_overlap = assign_non_overlapping_flyout_tiers_with_floor(&with_overlap, None);
+        assert_eq!(assigned_overlap[5].tier_rank, 1);
+        assert_eq!(
+            assigned_overlap[5].batched_z,
+            ZBand::WINDOW_OVERLAY_BASE + WINDOW_OVERLAY_LAYER_STRIDE
+        );
     }
 }
