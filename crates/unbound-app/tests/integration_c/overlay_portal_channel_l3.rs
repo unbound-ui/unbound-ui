@@ -456,21 +456,39 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
         .expect("popup flyout backdrop");
     assert_eq!(popup_backdrop.z, ZBand::POPUP_BASE);
 
-    // 1. 所有越界图元均被严格钳制在 WINDOW_OVERLAY_MAX (9_999)，绝不越过 POPUP_BASE。
-    for key in [OVERFLOW_TEXT, OVERFLOW_EXT] {
+    // 1. F1 浮层域紧致原子包络生效后，z_base=9_600 下的文本稳定收敛在 [9_600, 9_663] 内不再越界；
+    // 显式注入大偏移的 OVERFLOW_EXT (+500) 仍由带上限守卫严格钳制在 WINDOW_OVERLAY_MAX (9_999)。
+    {
         let span = rt
             .scene()
             .node_spans
-            .get(&key)
+            .get(&OVERFLOW_TEXT)
             .copied()
-            .unwrap_or_else(|| panic!("missing span for {key:#x}"));
+            .expect("missing span for OVERFLOW_TEXT");
+        let prims = &rt.scene().primitives[span.0 as usize..span.1 as usize];
+        assert!(!prims.is_empty());
+        for prim in prims {
+            let z = prim.depth_u16();
+            assert!(
+                (9_600..=9_663).contains(&z),
+                "overlay text must stay within compact atomic envelope [9600, 9663], got {z}"
+            );
+        }
+    }
+    {
+        let span = rt
+            .scene()
+            .node_spans
+            .get(&OVERFLOW_EXT)
+            .copied()
+            .expect("missing span for OVERFLOW_EXT");
         let prims = &rt.scene().primitives[span.0 as usize..span.1 as usize];
         assert!(!prims.is_empty());
         for prim in prims {
             assert_eq!(
                 prim.depth_u16(),
                 ZBand::WINDOW_OVERLAY_MAX,
-                "overflowing primitive for {key:#x} must be clamped to WINDOW_OVERLAY_MAX"
+                "overflowing primitive for OVERFLOW_EXT must be clamped to WINDOW_OVERLAY_MAX"
             );
         }
     }
@@ -495,14 +513,8 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
     // 3. 诊断守卫必须准确捕获越界记录（含图元、背板与命中热区）。
     let overflows = rt.last_frame_z_band_overflows();
     assert!(
-        overflows.iter().any(|r| {
-            r.key == OVERFLOW_TEXT
-                && r.band == ZBand::WindowOverlay
-                && r.z_base == 9_600
-                && r.attempted_z == 9_600 + 705
-                && r.clamped_z == ZBand::WINDOW_OVERLAY_MAX
-        }),
-        "expected overflow record for Text(+705), got {overflows:?}"
+        !overflows.iter().any(|r| r.key == OVERFLOW_TEXT),
+        "compact overlay text must not trigger ZBand overflow, got {overflows:?}"
     );
     assert!(
         overflows.iter().any(|r| {
@@ -550,5 +562,214 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
                 && r.clamped_z == ZBand::WINDOW_OVERLAY_MAX
         }),
         "expected overflow record for ViewBuilder::request_backdrop, got {overflows:?}"
+    );
+}
+
+#[test]
+fn overlay_atomic_z_envelope_keeps_text_above_container_within_63_offset() {
+    const FLYOUT_KEY: u64 = 0x2198_0001;
+    const INNER_CARD: u64 = 0x2198_0002;
+    const INNER_TEXT: u64 = 0x2198_0003;
+    const INNER_BTN: u64 = 0x2198_0004;
+
+    struct EnvelopeApp;
+
+    impl Application for EnvelopeApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.flyout_simple(
+                FLYOUT_KEY,
+                unbound_app::FlyoutDesc::floating(Vec2::new(60.0, 60.0), 280.0)
+                    .with_height(unbound_app::FlyoutExtent::fixed(180.0))
+                    .with_kind(unbound_widgets::overlay::OverlayKind::Popover)
+                    .with_scroll(unbound_app::FlyoutScrollBody::None)
+                    .with_motion(unbound_widgets::OverlayMotionKind::None),
+                |popup| {
+                    let card_desc = RawNodeDesc::container()
+                        .column()
+                        .size(240.0, 120.0)
+                        .padding(unbound_abi::Edges::all(8.0))
+                        .fill_token(u32::from(Token::SURFACE_RAISED.raw()));
+                    popup.container(INNER_CARD, card_desc, |card| {
+                        card.text_primary(INNER_TEXT, "Atomic Envelope Label", 14.0, 600);
+                        card.button(INNER_BTN, unbound_widgets::ButtonDesc::label("Confirm"));
+                    });
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(EnvelopeApp, Vec2::new(640.0, 420.0));
+    rt.set_theme(ThemeKind::Dark);
+    rt.frame(1.0 / 60.0);
+
+    let surface_span = rt
+        .scene()
+        .node_spans
+        .get(&FLYOUT_KEY)
+        .copied()
+        .expect("flyout surface span");
+    let min_surface_z = rt.scene().primitives[surface_span.0 as usize..surface_span.1 as usize]
+        .iter()
+        .map(|p| p.depth_u16())
+        .min()
+        .expect("flyout surface primitives");
+    assert!(min_surface_z >= ZBand::POPUP_BASE);
+
+    let card_surface_key = INNER_CARD
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(1);
+    let card_span = rt
+        .scene()
+        .node_spans
+        .get(&card_surface_key)
+        .copied()
+        .expect("inner card surface span");
+    let max_card_z = rt.scene().primitives[card_span.0 as usize..card_span.1 as usize]
+        .iter()
+        .map(|p| p.depth_u16())
+        .max()
+        .expect("inner card primitives");
+
+    let text_span = rt
+        .scene()
+        .node_spans
+        .get(&INNER_TEXT)
+        .copied()
+        .expect("inner text span");
+    let text_prims = &rt.scene().primitives[text_span.0 as usize..text_span.1 as usize];
+    assert!(!text_prims.is_empty());
+    let min_text_z = text_prims.iter().map(|p| p.depth_u16()).min().unwrap();
+    let max_text_z = text_prims.iter().map(|p| p.depth_u16()).max().unwrap();
+
+    assert!(
+        max_text_z.saturating_sub(min_surface_z) <= 63,
+        "text z={max_text_z} exceeded 63-unit envelope above surface z={min_surface_z}"
+    );
+    assert!(
+        min_text_z > max_card_z,
+        "text z={min_text_z} must be strictly above containing card z={max_card_z}"
+    );
+
+    let btn_span = rt
+        .scene()
+        .node_spans
+        .get(&INNER_BTN)
+        .copied()
+        .expect("inner button span");
+    for prim in &rt.scene().primitives[btn_span.0 as usize..btn_span.1 as usize] {
+        let z = prim.depth_u16();
+        assert!(
+            z > max_card_z && z.saturating_sub(min_surface_z) <= 63,
+            "button z={z} must stay inside compact [surface, surface+63] envelope above card z={max_card_z}"
+        );
+    }
+}
+
+#[test]
+fn anchored_flyout_inside_high_z_host_auto_lifts_and_receives_click() {
+    const HIGH_Z_HOST: u64 = 0x2198_1001;
+    const ANCHOR_BTN: u64 = 0x2198_1002;
+    const ANCHORED_FLYOUT: u64 = 0x2198_1003;
+    const POPUP_ACTION_BTN: u64 = 0x2198_1004;
+
+    struct HighZAnchorApp;
+
+    impl Application for HighZAnchorApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            // 1. 高 Z 宿主容器（z=2_980），内部放置锚点触发按钮。
+            let host_desc = RawNodeDesc::container()
+                .column()
+                .absolute()
+                .bounds(40.0, 40.0, 260.0, 180.0)
+                .z_index(2_980)
+                .portal_root()
+                .flags(NodeFlags::INTERACTIVE)
+                .fill_token(u32::from(Token::SURFACE_RAISED.raw()));
+            ui.container(HIGH_Z_HOST, host_desc, |host| {
+                host.button(ANCHOR_BTN, unbound_widgets::ButtonDesc::label("Open Menu"));
+            });
+
+            // 2. 锚定到高 Z 宿主内按钮的 Flyout（故意传 WindowOverlay 测试自动钳制 + 抬升）。
+            ui.flyout_simple(
+                ANCHORED_FLYOUT,
+                unbound_app::FlyoutDesc::anchored(
+                    ANCHOR_BTN,
+                    unbound_widgets::Placement::BottomStart,
+                )
+                .with_kind(unbound_widgets::overlay::OverlayKind::WindowOverlay)
+                .with_width(unbound_app::FlyoutExtent::fixed(180.0))
+                .with_height(unbound_app::FlyoutExtent::fixed(80.0)),
+                |popup| {
+                    popup.button(
+                        POPUP_ACTION_BTN,
+                        unbound_widgets::ButtonDesc::label("Click Me"),
+                    );
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(HighZAnchorApp, Vec2::new(640.0, 420.0));
+    rt.set_theme(ThemeKind::Dark);
+    rt.frame(1.0 / 60.0);
+
+    let flyout_bd = rt
+        .scene()
+        .backdrops
+        .iter()
+        .find(|b| b.node == ANCHORED_FLYOUT)
+        .expect("anchored flyout backdrop");
+    assert!(
+        flyout_bd.z >= ZBand::POPUP_BASE,
+        "anchored flyout must land at >= POPUP_BASE (10_000), got {}",
+        flyout_bd.z
+    );
+
+    // 验证弹层内按钮命中热区高于高 Z 宿主且可精确点击命中。
+    let btn_hit = rt
+        .router()
+        .regions()
+        .iter()
+        .find(|r| r.node == POPUP_ACTION_BTN)
+        .expect("popup action button hit region");
+    assert!(
+        btn_hit.z >= u32::from(ZBand::POPUP_BASE),
+        "popup action button hit z={} must be >= POPUP_BASE",
+        btn_hit.z
+    );
+    let center = btn_hit.bounds.center();
+    let hit_node = rt.router().pick(center).map(|r| r.node);
+    assert_eq!(
+        hit_node,
+        Some(POPUP_ACTION_BTN),
+        "click at popup action button center {:?} must hit POPUP_ACTION_BTN, got {:?}",
+        center,
+        hit_node
     );
 }

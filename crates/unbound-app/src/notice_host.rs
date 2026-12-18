@@ -1717,6 +1717,7 @@ impl ViewBuilder<'_> {
                                         node: scope_node,
                                         spec: WidgetSpec::OpacityScopeBegin { opacity },
                                         z_base: scope_z_base,
+                                        depth_z: crate::container_depth_z_offset(scope_z_base, 0),
                                     });
                                 }
                                 render_slot(
@@ -1731,6 +1732,7 @@ impl ViewBuilder<'_> {
                                         node: scope_node,
                                         spec: WidgetSpec::OpacityScopeEnd,
                                         z_base: scope_z_base,
+                                        depth_z: crate::container_depth_z_offset(scope_z_base, 0),
                                     });
                                 }
                             });

@@ -705,3 +705,32 @@ fn hover_preview_and_tooltip_respect_topmost_subband_total_order() {
     assert!(z_tip > z_hp && z_tip > z_toast);
     assert!(z_hp > z_mod && z_mod > z_pop && z_pop > z_win && z_win > ZBand::FLOW_MAX);
 }
+
+#[test]
+fn window_overlay_and_floating_chrome_step_monotonically_by_128_and_clamp_to_9872() {
+    let mut collector = SceneCollector::new(1);
+    let r = Rect::new(16.0, 16.0, 200.0, 100.0);
+    let mut out = WidgetOutput::default();
+    for i in 0u64..80 {
+        let key = 50_000 + i;
+        if i % 2 == 0 {
+            out.overlays.push(OverlaySurface::window_overlay(key, r));
+        } else {
+            out.overlays.push(OverlaySurface::floating_chrome(key, r));
+        }
+    }
+    collector.push(50_000, out);
+
+    let z0 = collector.allocated_overlay_z(50_000).expect("slot 0");
+    let z1 = collector.allocated_overlay_z(50_001).expect("slot 1");
+    let z2 = collector.allocated_overlay_z(50_002).expect("slot 2");
+    assert_eq!(z0, ZBand::WINDOW_OVERLAY_BASE);
+    assert_eq!(z1, ZBand::WINDOW_OVERLAY_BASE + 128);
+    assert_eq!(z2, ZBand::WINDOW_OVERLAY_BASE + 256);
+
+    let max_allowed = ZBand::WINDOW_OVERLAY_MAX - 127;
+    assert_eq!(max_allowed, 9_872);
+    let z_last = collector.allocated_overlay_z(50_079).expect("slot 79");
+    assert_eq!(z_last, max_allowed);
+    assert!(z_last + 63 <= ZBand::WINDOW_OVERLAY_MAX);
+}

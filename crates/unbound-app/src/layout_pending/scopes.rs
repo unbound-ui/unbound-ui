@@ -50,7 +50,12 @@ impl<A: Application> AppRuntime<A> {
             .unwrap_or(rect);
         let mut scroll_desc = unbound_widgets::ScrollViewDesc::new(rect, content_size);
         scroll_desc.axis = *axis;
-        scroll_desc.z = entry.z_base.saturating_add(740);
+        let scrollbar_offset: u16 = if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+            56
+        } else {
+            740
+        };
+        scroll_desc.z = entry.z_base.saturating_add(scrollbar_offset);
         scroll_desc.scrollbar_visibility = *scrollbar_visibility;
         scroll_desc.scrollbar_style = *scrollbar_style;
         scroll_desc.scrollbar_width = scrollbar_style.hit_width.max(1.0);
@@ -191,7 +196,13 @@ impl<A: Application> AppRuntime<A> {
         } else {
             unbound_widgets::scroll::SCROLL_LAYER
         };
-        let sb_z = entry.z_base.saturating_add(740);
+        let sb_z = entry
+            .z_base
+            .saturating_add(if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+                56
+            } else {
+                740
+            });
         let area = LogicalViewportArea {
             id: *viewport_key,
             viewport: rect,

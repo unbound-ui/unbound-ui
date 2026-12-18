@@ -3299,6 +3299,8 @@ pub struct SceneCollector {
     overlay_z_floor: u16,
     /// 本帧已分配的 `overlay.key -> overlay_z` 映射表（确保同浮层跨步发射共享基准 Z）。
     overlay_z_alloc: FxHashMap<u64, u16>,
+    /// 本帧 `ZBand::WindowOverlay` 下一个分配槽位序号（步进 128，上限 `WINDOW_OVERLAY_MAX - 127`）。
+    next_window_overlay_slot: u16,
     /// 本帧 `ZBand::Popup` 下一个分配槽位序号。
     next_popup_slot: u16,
     /// 本帧 `ZBand::Modal` 下一个分配槽位序号。
@@ -3934,6 +3936,7 @@ impl SceneCollector {
         self.viewport = None;
         self.overlay_z_floor = 0;
         self.overlay_z_alloc.clear();
+        self.next_window_overlay_slot = 0;
         self.next_popup_slot = 0;
         self.next_modal_slot = 0;
         self.next_topmost_slot = 0;
@@ -5064,7 +5067,16 @@ impl SceneCollector {
         }
         let z = match kind {
             crate::overlay::OverlayKind::FloatingChrome
-            | crate::overlay::OverlayKind::WindowOverlay => unbound_abi::ZBand::WINDOW_OVERLAY_BASE,
+            | crate::overlay::OverlayKind::WindowOverlay => {
+                const WINDOW_OVERLAY_STRIDE: u16 = 128;
+                const WINDOW_OVERLAY_SUBBAND_MAX: u16 = unbound_abi::ZBand::WINDOW_OVERLAY_MAX
+                    .saturating_sub(WINDOW_OVERLAY_STRIDE - 1);
+                let slot = self.next_window_overlay_slot;
+                self.next_window_overlay_slot = self.next_window_overlay_slot.saturating_add(1);
+                unbound_abi::ZBand::WINDOW_OVERLAY_BASE
+                    .saturating_add(slot.saturating_mul(WINDOW_OVERLAY_STRIDE))
+                    .min(WINDOW_OVERLAY_SUBBAND_MAX)
+            }
             crate::overlay::OverlayKind::Menu | crate::overlay::OverlayKind::Popover
                 if nested_level > 0 =>
             {

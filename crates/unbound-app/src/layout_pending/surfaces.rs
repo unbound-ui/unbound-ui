@@ -455,7 +455,15 @@ impl<A: Application> AppRuntime<A> {
             *marquee_rect,
             rect,
             accent,
-            f32::from(entry.z_base.saturating_add(745)),
+            f32::from(
+                entry
+                    .z_base
+                    .saturating_add(if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+                        58
+                    } else {
+                        745
+                    }),
+            ),
         );
     }
 

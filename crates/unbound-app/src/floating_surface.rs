@@ -624,6 +624,7 @@ impl ViewBuilder<'_> {
             node: overlay_node,
             spec: WidgetSpec::SurfaceChrome(chrome),
             z_base: initial_z,
+            depth_z: crate::container_depth_z_offset(initial_z, self.depth.saturating_sub(1)),
         });
 
         self.parent = overlay_node;
@@ -637,6 +638,7 @@ impl ViewBuilder<'_> {
                 node: overlay_node,
                 spec: WidgetSpec::OpacityScopeBegin { opacity },
                 z_base: initial_z,
+                depth_z: crate::container_depth_z_offset(initial_z, self.depth.saturating_sub(1)),
             });
         }
         build(self);
@@ -646,6 +648,7 @@ impl ViewBuilder<'_> {
                 node: overlay_node,
                 spec: WidgetSpec::OpacityScopeEnd,
                 z_base: initial_z,
+                depth_z: crate::container_depth_z_offset(initial_z, self.depth.saturating_sub(1)),
             });
         }
         self.overlay_primary_cta_scope = cta_scope_saved;

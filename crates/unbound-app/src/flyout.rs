@@ -504,6 +504,8 @@ pub struct FlyoutDesc {
     pub resizable: Option<ResizableSpec>,
     /// 入退场语义动效类型（默认随 `kind` 自动推导，供 `reduced_motion` 退化与动效管线挂接）。
     pub motion: OverlayMotionKind,
+    /// 记录是否因锚定模式误传 `WindowOverlay`/`FloatingChrome` 而被运行期强制钳制回 `Popover`（供调试告警）。
+    pub(crate) anchored_window_overlay_clamped: bool,
 }
 
 impl FlyoutDesc {
@@ -531,6 +533,7 @@ impl FlyoutDesc {
             auto_focus_on_open: true,
             resizable: None,
             motion: OverlayMotionKind::PopupSlide,
+            anchored_window_overlay_clamped: false,
         }
     }
 
@@ -569,6 +572,7 @@ impl FlyoutDesc {
             auto_focus_on_open: true,
             resizable: None,
             motion: OverlayMotionKind::PopupSlide,
+            anchored_window_overlay_clamped: false,
         }
     }
 
@@ -682,8 +686,19 @@ impl FlyoutDesc {
     /// 显式通过 [`Self::with_auto_focus_on_open`] 覆写的值将被保留。
     #[must_use]
     pub const fn with_kind(mut self, kind: OverlayKind) -> Self {
+        // 锚定弹层禁止降档至主窗浮层带（`WindowOverlay`/`FloatingChrome`），运行期强制钳制回 `Popover`。
+        let effective_kind = if matches!(self.placement, FlyoutPlacement::Anchored { .. })
+            && matches!(
+                kind,
+                OverlayKind::WindowOverlay | OverlayKind::FloatingChrome
+            ) {
+            self.anchored_window_overlay_clamped = true;
+            OverlayKind::Popover
+        } else {
+            kind
+        };
         if self.auto_focus_on_open == Self::default_auto_focus_for_kind(self.kind) {
-            self.auto_focus_on_open = Self::default_auto_focus_for_kind(kind);
+            self.auto_focus_on_open = Self::default_auto_focus_for_kind(effective_kind);
         }
         if matches!(
             (self.motion, OverlayMotionKind::default_for_kind(self.kind)),
@@ -696,9 +711,9 @@ impl FlyoutDesc {
                     OverlayMotionKind::DrawerSlide
                 )
         ) {
-            self.motion = OverlayMotionKind::default_for_kind(kind);
+            self.motion = OverlayMotionKind::default_for_kind(effective_kind);
         }
-        self.kind = kind;
+        self.kind = effective_kind;
         self
     }
 
@@ -925,6 +940,8 @@ pub struct FlyoutBatchInput {
     pub kind: OverlayKind,
     /// 可选父级浮层节点键（有父级时禁止与父级合并至同一 `split_z`）。
     pub parent_overlay: Option<u64>,
+    /// 可选锚点宿主最高有效 Z（带锚点弹层必须至少落入 `POPUP_BASE` 且严格高于 `anchor_effective_z + 128`）。
+    pub anchor_effective_z: Option<u16>,
 }
 
 /// 非重叠同级 `Flyout` `split_z` 合批分配结果。
@@ -953,13 +970,20 @@ pub fn assign_non_overlapping_flyout_tiers(
     const MODAL_SUBBAND_MAX: u16 = ZBand::MODAL_MAX.saturating_sub(FLYOUT_LAYER_STRIDE);
     const TOPMOST_SUBBAND_MAX: u16 = ZBand::TOP_MOST_TOOLTIP_MAX;
 
+    const WINDOW_OVERLAY_SUBBAND_MAX: u16 =
+        ZBand::WINDOW_OVERLAY_MAX.saturating_sub(FLYOUT_LAYER_STRIDE - 1);
+
     // 每个同级 popup tier 占用的屏幕矩形列表，用于 O(M) 贪心不相交合批。
     let mut popup_tier_rects: Vec<Vec<Rect>> = Vec::new();
+    let mut window_overlay_idx: usize = 0;
     let mut assigned_by_key: FxHashMap<u64, FlyoutTierAssignment> = FxHashMap::default();
     let mut result = Vec::with_capacity(inputs.len());
 
     for (idx, item) in inputs.iter().enumerate() {
-        let assignment = if let Some(parent_key) = item.parent_overlay {
+        let anchor_floor = item
+            .anchor_effective_z
+            .map(|anchor_z| ZBand::POPUP_BASE.max(anchor_z.saturating_add(FLYOUT_LAYER_STRIDE)));
+        let mut assignment = if let Some(parent_key) = item.parent_overlay {
             // 有父级浮层：严格位于父级之上至少一个步进，不与父级合批。
             let (parent_z, parent_rank) = assigned_by_key
                 .get(&parent_key)
@@ -971,7 +995,7 @@ pub fn assign_non_overlapping_flyout_tiers(
                 OverlayKind::Modal => MODAL_SUBBAND_MAX,
                 OverlayKind::Popover | OverlayKind::Menu => POPUP_SUBBAND_MAX,
                 OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => {
-                    ZBand::WINDOW_OVERLAY_BASE
+                    WINDOW_OVERLAY_SUBBAND_MAX
                 }
             };
             let batched_z = parent_z
@@ -1006,13 +1030,30 @@ pub fn assign_non_overlapping_flyout_tiers(
                 }
             };
             let tier_u16 = u16::try_from(tier_rank).unwrap_or(40).min(40);
-            let batched_z = ZBand::POPUP_BASE
+            let base = anchor_floor.unwrap_or(ZBand::POPUP_BASE);
+            let max_z = if base > ZBand::POPUP_BASE {
+                TOPMOST_SUBBAND_MAX
+            } else {
+                POPUP_SUBBAND_MAX
+            };
+            let batched_z = base
                 .saturating_add(tier_u16.saturating_mul(FLYOUT_LAYER_STRIDE))
-                .min(POPUP_SUBBAND_MAX);
+                .min(max_z);
             FlyoutTierAssignment {
                 key: item.key,
                 batched_z,
                 tier_rank,
+            }
+        } else if matches!(
+            item.kind,
+            OverlayKind::FloatingChrome | OverlayKind::WindowOverlay
+        ) {
+            let batched_z = ViewBuilder::overlay_layer_z(item.kind, window_overlay_idx);
+            window_overlay_idx = window_overlay_idx.saturating_add(1);
+            FlyoutTierAssignment {
+                key: item.key,
+                batched_z,
+                tier_rank: 0,
             }
         } else {
             let batched_z = ViewBuilder::overlay_layer_z(item.kind, idx);
@@ -1022,6 +1063,11 @@ pub fn assign_non_overlapping_flyout_tiers(
                 tier_rank: 0,
             }
         };
+
+        // 带锚点弹层强制满足 `batched_z >= max(band_base, POPUP_BASE, anchor_effective_z + 128)`。
+        if let Some(floor) = anchor_floor {
+            assignment.batched_z = assignment.batched_z.max(floor).min(TOPMOST_SUBBAND_MAX);
+        }
 
         assigned_by_key.insert(item.key, assignment);
         result.push(assignment);
@@ -1224,7 +1270,7 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
                 );
 
                 let viewport_depth_z =
-                    (80u16.saturating_add(self.ui.depth.saturating_mul(6))).min(480);
+                    crate::container_depth_z_offset(self.flyout_z, self.ui.depth);
                 self.ui.pending.push(PendingWidget {
                     key: effective_scroll_key,
                     node: scroll_node,
@@ -1240,6 +1286,10 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
                         scrollbar_host_node: Some(self.flyout_node),
                     })),
                     z_base: self.flyout_z,
+                    depth_z: crate::container_depth_z_offset(
+                        self.flyout_z,
+                        self.ui.depth.saturating_sub(1),
+                    ),
                 });
 
                 self.ui.parent = content_node;
@@ -1253,6 +1303,10 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
                     node: scroll_node,
                     spec: WidgetSpec::ScrollScopeEnd,
                     z_base: self.flyout_z,
+                    depth_z: crate::container_depth_z_offset(
+                        self.flyout_z,
+                        self.ui.depth.saturating_sub(1),
+                    ),
                 });
                 self.ui.parent = parent_saved;
             }
@@ -1348,7 +1402,7 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
         };
 
         let window = FixedRowVirtualWindow::new(prev_rect, row_height, total_rows, scroll_y);
-        let scroll_z = self.flyout_z.saturating_add(740);
+        let scroll_z = self.flyout_z.saturating_add(56);
         let area = ScrollableArea::vertical(
             effective_scroll_key,
             prev_rect,
@@ -1421,10 +1475,27 @@ impl<'a> ViewBuilder<'a> {
     pub fn flyout(
         &mut self,
         key: u64,
-        desc: FlyoutDesc,
+        mut desc: FlyoutDesc,
         build: impl FnOnce(&mut FlyoutSlots<'_, 'a>),
     ) -> NodeId {
         let effective_key = self.scoped_key(key);
+        // 防御直接改写公开字段 `desc.kind` 的锚定浮层，确保运行期统一钳制回 `Popover` 并在调试期告警。
+        if matches!(desc.placement, FlyoutPlacement::Anchored { .. }) {
+            if matches!(
+                desc.kind,
+                OverlayKind::WindowOverlay | OverlayKind::FloatingChrome
+            ) {
+                desc.kind = OverlayKind::Popover;
+                desc.anchored_window_overlay_clamped = true;
+            }
+            if desc.anchored_window_overlay_clamped {
+                #[cfg(debug_assertions)]
+                tracing::warn!(
+                    overlay_key = effective_key,
+                    "Anchored flyout requested WindowOverlay/FloatingChrome kind; clamped to OverlayKind::Popover"
+                );
+            }
+        }
         self.declared_overlays.insert(effective_key);
         if self.overlays.is_dismissed(effective_key) {
             return self.world.root();
@@ -1601,6 +1672,7 @@ impl<'a> ViewBuilder<'a> {
                     edge: unbound_anim::SlideEdge::FromTop,
                 },
                 z_base: initial_z,
+                depth_z: crate::container_depth_z_offset(initial_z, self.depth.saturating_sub(1)),
             });
         }
         // 先插入 `SurfaceChrome::overlay` 底板，确保其位于全部子内容之前发射。
@@ -1615,6 +1687,7 @@ impl<'a> ViewBuilder<'a> {
             node: overlay_node,
             spec: WidgetSpec::SurfaceChrome(chrome),
             z_base: initial_z,
+            depth_z: crate::container_depth_z_offset(initial_z, self.depth.saturating_sub(1)),
         });
 
         self.parent = overlay_node;
@@ -1633,6 +1706,7 @@ impl<'a> ViewBuilder<'a> {
                 node: overlay_node,
                 spec: WidgetSpec::FocusScopeBegin(scope),
                 z_base: initial_z,
+                depth_z: crate::container_depth_z_offset(initial_z, self.depth.saturating_sub(1)),
             });
         }
         let cta_scope_saved = self
@@ -1661,6 +1735,7 @@ impl<'a> ViewBuilder<'a> {
                 node: overlay_node,
                 spec: WidgetSpec::FocusScopeEnd,
                 z_base: initial_z,
+                depth_z: crate::container_depth_z_offset(initial_z, self.depth.saturating_sub(1)),
             });
         }
         if use_popup_slide {
@@ -1672,6 +1747,7 @@ impl<'a> ViewBuilder<'a> {
                 node: overlay_node,
                 spec: WidgetSpec::PopupSlideScopeEnd,
                 z_base: initial_z,
+                depth_z: crate::container_depth_z_offset(initial_z, self.depth.saturating_sub(1)),
             });
         }
         let pending_end = self.pending.len();
@@ -1807,18 +1883,21 @@ mod tests {
                 bounds: Rect::new(20.0, 20.0, 240.0, 200.0),
                 kind: OverlayKind::Popover,
                 parent_overlay: None,
+                anchor_effective_z: None,
             },
             FlyoutBatchInput {
                 key: 2,
                 bounds: Rect::new(400.0, 20.0, 240.0, 200.0),
                 kind: OverlayKind::Popover,
                 parent_overlay: None,
+                anchor_effective_z: None,
             },
             FlyoutBatchInput {
                 key: 3,
                 bounds: Rect::new(800.0, 20.0, 240.0, 200.0),
                 kind: OverlayKind::Menu,
                 parent_overlay: None,
+                anchor_effective_z: None,
             },
         ];
 
@@ -1838,6 +1917,7 @@ mod tests {
                 bounds: Rect::new(100.0, 100.0, 260.0, 220.0),
                 kind: OverlayKind::Popover,
                 parent_overlay: None,
+                anchor_effective_z: None,
             },
             // 与 key=10 重叠 -> 必须递增至 tier 1。
             FlyoutBatchInput {
@@ -1845,6 +1925,7 @@ mod tests {
                 bounds: Rect::new(200.0, 150.0, 260.0, 220.0),
                 kind: OverlayKind::Popover,
                 parent_overlay: None,
+                anchor_effective_z: None,
             },
             // 嵌套在 key=10 之下，即使几何不重叠也必须位于父级之上。
             FlyoutBatchInput {
@@ -1852,6 +1933,7 @@ mod tests {
                 bounds: Rect::new(700.0, 100.0, 180.0, 140.0),
                 kind: OverlayKind::Menu,
                 parent_overlay: Some(10),
+                anchor_effective_z: None,
             },
         ];
 
@@ -1995,5 +2077,69 @@ mod tests {
         // FlyoutDesc::floating_at(origin) 保持默认宽封顶 + 高自适应。
         let floating_at = FlyoutDesc::floating_at(Vec2::new(16.0, 20.0));
         assert_eq!(floating_at.sizing, FlyoutSizing::default());
+    }
+
+    #[test]
+    fn anchored_flyout_with_window_overlay_or_floating_chrome_clamps_to_popover() {
+        let clamped_win =
+            FlyoutDesc::anchored(42, Placement::BottomStart).with_kind(OverlayKind::WindowOverlay);
+        assert_eq!(clamped_win.kind, OverlayKind::Popover);
+        assert!(clamped_win.anchored_window_overlay_clamped);
+        assert!(clamped_win.auto_focus_on_open);
+
+        let clamped_chrome =
+            FlyoutDesc::anchored(42, Placement::BottomStart).with_kind(OverlayKind::FloatingChrome);
+        assert_eq!(clamped_chrome.kind, OverlayKind::Popover);
+        assert!(clamped_chrome.anchored_window_overlay_clamped);
+
+        // 自由定位浮层允许保留 WindowOverlay / FloatingChrome。
+        let floating_win =
+            FlyoutDesc::floating_at(Vec2::new(20.0, 20.0)).with_kind(OverlayKind::WindowOverlay);
+        assert_eq!(floating_win.kind, OverlayKind::WindowOverlay);
+        assert!(!floating_win.anchored_window_overlay_clamped);
+    }
+
+    #[test]
+    fn assign_tiers_lifts_anchored_flyouts_above_high_z_host_and_steps_window_overlays() {
+        let inputs = [
+            FlyoutBatchInput {
+                key: 100,
+                bounds: Rect::new(10.0, 10.0, 200.0, 120.0),
+                kind: OverlayKind::WindowOverlay,
+                parent_overlay: None,
+                anchor_effective_z: None,
+            },
+            FlyoutBatchInput {
+                key: 101,
+                bounds: Rect::new(30.0, 30.0, 200.0, 120.0),
+                kind: OverlayKind::FloatingChrome,
+                parent_overlay: None,
+                anchor_effective_z: None,
+            },
+            // 锚定在高 Z 宿主（z=2_980）内的弹层：最低落入 POPUP_BASE (10_000)。
+            FlyoutBatchInput {
+                key: 102,
+                bounds: Rect::new(50.0, 50.0, 180.0, 100.0),
+                kind: OverlayKind::Popover,
+                parent_overlay: None,
+                anchor_effective_z: Some(2_980),
+            },
+            // 锚定在 Modal (z=50_000) 内的弹层：自动抬升至 >= 50_128。
+            FlyoutBatchInput {
+                key: 103,
+                bounds: Rect::new(60.0, 60.0, 180.0, 100.0),
+                kind: OverlayKind::Popover,
+                parent_overlay: None,
+                anchor_effective_z: Some(50_000),
+            },
+        ];
+
+        let assigned = assign_non_overlapping_flyout_tiers(&inputs);
+        assert_eq!(assigned[0].batched_z, ZBand::WINDOW_OVERLAY_BASE);
+        assert_eq!(assigned[1].batched_z, ZBand::WINDOW_OVERLAY_BASE + 128);
+        assert!(assigned[2].batched_z >= ZBand::POPUP_BASE);
+        assert!(assigned[2].batched_z >= 2_980 + 128);
+        assert!(assigned[3].batched_z >= 50_000 + 128);
+        assert!(assigned[3].batched_z > assigned[2].batched_z);
     }
 }

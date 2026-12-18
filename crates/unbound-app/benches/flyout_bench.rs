@@ -97,36 +97,42 @@ fn bench_single_flyout_placement_and_batching(c: &mut Criterion) {
             bounds: Rect::new(24.0, 64.0, 240.0, 180.0),
             kind: OverlayKind::Popover,
             parent_overlay: None,
+            anchor_effective_z: None,
         },
         FlyoutBatchInput {
             key: 2,
             bounds: Rect::new(300.0, 64.0, 240.0, 180.0),
             kind: OverlayKind::Popover,
             parent_overlay: None,
+            anchor_effective_z: None,
         },
         FlyoutBatchInput {
             key: 3,
             bounds: Rect::new(580.0, 64.0, 240.0, 180.0),
             kind: OverlayKind::Menu,
             parent_overlay: None,
+            anchor_effective_z: None,
         },
         FlyoutBatchInput {
             key: 4,
             bounds: Rect::new(860.0, 64.0, 240.0, 180.0),
             kind: OverlayKind::Popover,
             parent_overlay: None,
+            anchor_effective_z: None,
         },
         FlyoutBatchInput {
             key: 5,
             bounds: Rect::new(140.0, 120.0, 240.0, 180.0),
             kind: OverlayKind::Popover,
             parent_overlay: Some(1),
+            anchor_effective_z: None,
         },
         FlyoutBatchInput {
             key: 6,
             bounds: Rect::new(420.0, 140.0, 240.0, 180.0),
             kind: OverlayKind::Menu,
             parent_overlay: Some(2),
+            anchor_effective_z: None,
         },
     ];
 

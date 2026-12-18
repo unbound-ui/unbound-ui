@@ -2103,7 +2103,8 @@ impl<'a> ViewBuilder<'a> {
         border_width: f32,
         surface_override: Option<unbound_widgets::SurfaceOverride>,
     ) -> u16 {
-        let card_z = self.z_base.saturating_add(10);
+        // 浮层域原子包络：scrim=+1，模态卡片底板=+2，内部容器=+4..=52，确保卡片底板不反压子控件。
+        let card_z = self.z_base.saturating_add(2);
         let chrome = unbound_widgets::SurfaceChrome::new(role, Rect::ZERO, card_z)
             .with_node(effective_card_key)
             .with_radius(radius)
@@ -2130,6 +2131,7 @@ impl<'a> ViewBuilder<'a> {
                 node: card_node,
                 spec: crate::WidgetSpec::SurfaceChrome(chrome),
                 z_base: card_z,
+                depth_z: crate::container_depth_z_offset(card_z, 0),
             },
         );
         card_z
