@@ -877,7 +877,7 @@ pub struct PendingShieldLiveSync {
     pub active: Option<bool>,
     /// 待同步至目标原生窗口的缩略图占位视觉规格。
     pub iconic_spec: Option<IconicPlaceholderSpec>,
-    /// 跨窗激活护盾且目标窗口处于后台/不可见/遮挡/最小化态时，是否同步施加 Cloak 与净帧门控。
+    /// 跨窗切换护盾激活态（激活，或从激活/Iconic 态失活）且目标窗口处于后台/不可见/遮挡/最小化态时，是否同步施加 Cloak 与净帧门控。
     pub cloak_and_mark_needs_clean_present: bool,
     /// 是否执行零延迟同步 Cloak 瞬隐（`HideTargetAfterImmediateCloak`）。
     pub immediate_cloak_hide: bool,

@@ -25,7 +25,10 @@
 3. **轻量纯 CPU Iconic 占位缩略图契约（遵循 ADR-0062 零磁盘 I/O）**：
    - 新增 `IconicPlaceholderSpec`、`IconicPlaceholderEmblem`（`None` / `ShieldOutline` / `PadlockOutline`）、`IconicPlaceholderBitmap` 与有界内存缓存 `IconicPlaceholderCache`（上限 `MAX_ICONIC_CACHE_ENTRIES`）。
    - 处理 `WM_DWMSENDICONICTHUMBNAIL`（按 Win32 `HIWORD=max_width / LOWORD=max_height` 解码并限幅）与 `WM_DWMSENDICONICLIVEPREVIEWBITMAP`，由纯 CPU 抗锯齿 BGRA 绘制管线生成顶向下 32-bit DIB 位图提交 DWM 后立即 `DeleteObject` 释放 GDI 句柄，严禁同步磁盘 I/O。
-   - 仅在护盾激活态开启 `DWMWA_FORCE_ICONIC_REPRESENTATION`；解除护盾后自动关闭，恢复系统原生任务栏与 `Alt+Tab` 实时缩略图。
+   - 仅在护盾激活态或待净帧/隐身过渡期开启并维持 `DWMWA_FORCE_ICONIC_REPRESENTATION`，解除护盾时严格遵守三条硬不变量：
+     1. **待净帧/隐身过渡期延迟撤除**：当窗口仍处于 `needs_clean_present_before_uncloak`、`is_dwm_cloaked` 或 `requires_cloak_before_reveal` 过渡期时，停用护盾仅更新 `active = false`，不得提前关闭 Iconic 占位，必须延迟至干净帧呈像（或极端清屏兜底帧呈像）并解除 Cloak 时由单窗与多窗显现收口路径自动关闭；
+     2. **不可见/遮挡/挂起态失活自动补挂净帧门控**：当护盾从激活态（或已启用 Iconic 占位态）切换为停用态且窗口处于不可见、最小化、遮挡或渲染挂起态时，自动同步施加 `DWMWA_CLOAK = TRUE` 与 `needs_clean_present_before_uncloak = true`（非最小化遮挡路径武装 `SwapchainFlushOnShield` 多缓冲清零，最小化/隐藏路径武装单帧净帧门控）并保持 Iconic 占位（必要时触发 `DwmInvalidateIconicBitmaps`），直至窗口恢复完成干净帧呈像并解除 Cloak 后再自动撤除；
+     3. **前台正常可见失活与普通窗口零介入**：当窗口前台正常可见、未最小化、未遮挡、未 Cloak 且无待净帧门控时，停用护盾立即关闭 Iconic 占位并请求重绘以恢复系统原生实时缩略图；未启用护盾的普通窗口保持零 Cloak、零 Iconic 接管与零额外延迟。
 
 4. **`Cloak-Before-Reveal`、多缓冲清零（`SwapchainFlushOnShield`）与纯色清屏兜底**：
    - `unbound-app` 新增 `WindowContentShieldState`、`SwapchainFlushMode`、`ShieldRevealFallbackOutcome` 及 `DEFAULT_SHIELD_REVEAL_TIMEOUT_MS`（`160ms`）、`DEFAULT_DEFERRED_MINIMIZE_TIMEOUT_MS`（`80ms`），并扩展 `DeferredRevealState` 与 `DeferredHideState`（`DeferredHideTarget::{Hide, Minimize}`）。

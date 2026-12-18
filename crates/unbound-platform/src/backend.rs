@@ -87,22 +87,49 @@ pub fn apply_content_shield_live_sync(
         window.set_iconic_placeholder_spec(spec);
     }
     if let Some(active) = sync.active {
-        let _ = window.set_iconic_representation(active, sync.iconic_spec);
+        let iconic_was_enabled = window.is_iconic_representation_enabled();
+        let was_active_or_iconic = iconic_was_enabled || sync.cloak_and_mark_needs_clean_present;
+        let inactive_or_obscured = sync.cloak_and_mark_needs_clean_present
+            || !state.visible
+            || state.minimized
+            || state.occluded
+            || state.pacer.is_suspended()
+            || window.is_minimized();
+        let mut touched_shield = false;
+
         if active {
+            touched_shield = true;
+            let _ = window.set_iconic_representation(true, sync.iconic_spec);
             let _ = window.invalidate_iconic_bitmaps();
-            let inactive_or_obscured = sync.cloak_and_mark_needs_clean_present
-                || !state.visible
-                || state.minimized
-                || state.occluded
-                || state.pacer.is_suspended()
-                || window.is_minimized();
             if inactive_or_obscured {
                 window.set_dwm_cloaked(true);
                 window.set_needs_clean_present_before_uncloak(true);
             }
+        } else if was_active_or_iconic && inactive_or_obscured {
+            // 不变量 2：不可见/遮挡/挂起态从已激活或 Iconic 态失活时，自动补挂 Cloak 与待净帧门控并保持 Iconic 占位。
+            touched_shield = true;
+            window.set_dwm_cloaked(true);
+            window.set_needs_clean_present_before_uncloak(true);
+            if iconic_was_enabled {
+                let _ = window.invalidate_iconic_bitmaps();
+            }
+        } else if window.needs_clean_present_before_uncloak()
+            || window.is_dwm_cloaked()
+            || sync.immediate_cloak_hide
+            || sync.arm_cloaked_reveal.is_some()
+        {
+            // 不变量 1：待净帧门控或隐身过渡期内禁止提前撤除 Iconic，延迟至干净帧呈像并解除 Cloak 后自动关闭。
+            touched_shield = was_active_or_iconic && !sync.immediate_cloak_hide;
+        } else if iconic_was_enabled {
+            // 不变量 3：前台正常可见、未隐身且无待净帧门控时正常撤除 Iconic 占位并请求重绘。
+            touched_shield = true;
+            let _ = window.set_iconic_representation(false, None);
         }
-        state.pacer.request_immediate(now);
-        window.request_redraw();
+
+        if touched_shield && !sync.immediate_cloak_hide {
+            state.pacer.request_immediate(now);
+            window.request_redraw();
+        }
     }
     if sync.immediate_cloak_hide {
         window.set_dwm_cloaked(true);

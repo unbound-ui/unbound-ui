@@ -55,6 +55,28 @@ impl NativeWindow {
         }
     }
 
+    /// 构造无原生句柄的离线测试窗口桩（仅用于跨 crate 状态机单元测试）。
+    #[doc(hidden)]
+    #[must_use]
+    pub fn new_headless_stub() -> Self {
+        use std::sync::atomic::{AtomicBool, AtomicU32};
+        use std::sync::{Arc, Mutex};
+
+        use crate::win32_window::Win32WindowGeometryControl;
+
+        Self::from_win32(Win32Window::new(
+            0,
+            0,
+            false,
+            Arc::new(AtomicU32::new(CursorIcon::Default.to_u32())),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(Win32WindowGeometryControl::default())),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        ))
+    }
+
     /// 从 Wayland 窗口句柄构造跨平台句柄。
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
     #[must_use]
@@ -1217,5 +1239,201 @@ mod tests {
             },
         );
         assert!(redraw_flag.load(Ordering::Acquire));
+    }
+
+    fn make_test_win32_window() -> (NativeWindow, Arc<AtomicBool>) {
+        let redraw_flag = Arc::new(AtomicBool::new(false));
+        let win = NativeWindow::from_win32(Win32Window::new(
+            0,
+            0,
+            false,
+            Arc::new(AtomicU32::new(CursorIcon::Default.to_u32())),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(Win32WindowGeometryControl::default())),
+            Arc::clone(&redraw_flag),
+            Arc::new(AtomicBool::new(false)),
+        ));
+        (win, redraw_flag)
+    }
+
+    #[test]
+    fn content_shield_live_sync_defers_iconic_disable_while_cloaked_or_pending_clean_present() {
+        use std::sync::atomic::Ordering;
+
+        let (win, redraw_flag) = make_test_win32_window();
+        let cfg = crate::window::WindowConfig::default();
+        let mut state = crate::PlatformState::new(
+            &cfg,
+            crate::Extent::new(1280, 720),
+            crate::PresentWaitPolicy::from_extensions(&[]),
+        );
+        let spec = IconicPlaceholderSpec::solid([18, 22, 28, 255]);
+
+        // 1. 激活护盾并进入 Cloak / 待净帧过渡态。
+        assert!(!win.set_iconic_representation(true, Some(spec)));
+        assert!(win.is_iconic_representation_enabled());
+        win.set_dwm_cloaked(true);
+        win.set_needs_clean_present_before_uncloak(true);
+        redraw_flag.store(false, Ordering::Release);
+
+        // 2. 不变量 1：处于待净帧门控或隐身态时，收到 active = Some(false) 不得提前关闭 Iconic 占位。
+        crate::backend::apply_content_shield_live_sync(
+            &win,
+            &mut state,
+            &crate::content_shield::PendingShieldLiveSync {
+                active: Some(false),
+                ..Default::default()
+            },
+        );
+        assert!(
+            win.is_iconic_representation_enabled(),
+            "Iconic representation must stay enabled while cloaked or pending clean present"
+        );
+        assert!(win.is_dwm_cloaked());
+        assert!(win.needs_clean_present_before_uncloak());
+        assert!(redraw_flag.load(Ordering::Acquire));
+
+        // 3. 即使仅置位 needs_clean_present_before_uncloak（未置位 cloaked），也必须延迟撤除 Iconic。
+        win.set_dwm_cloaked(false);
+        assert!(win.needs_clean_present_before_uncloak());
+        crate::backend::apply_content_shield_live_sync(
+            &win,
+            &mut state,
+            &crate::content_shield::PendingShieldLiveSync {
+                active: Some(false),
+                ..Default::default()
+            },
+        );
+        assert!(win.is_iconic_representation_enabled());
+
+        // 4. 即使尚未 Cloak，若同批 sync 携带 arm_cloaked_reveal，同样必须延迟撤除 Iconic。
+        win.set_needs_clean_present_before_uncloak(false);
+        crate::backend::apply_content_shield_live_sync(
+            &win,
+            &mut state,
+            &crate::content_shield::PendingShieldLiveSync {
+                active: Some(false),
+                arm_cloaked_reveal: Some(false),
+                ..Default::default()
+            },
+        );
+        assert!(win.is_iconic_representation_enabled());
+        assert!(win.is_dwm_cloaked());
+        assert!(win.needs_clean_present_before_uncloak());
+
+        // 5. 同批携带 immediate_cloak_hide 且 active = Some(false) 时，不额外触发重绘并保持 Cloak/Iconic。
+        redraw_flag.store(false, Ordering::Release);
+        crate::backend::apply_content_shield_live_sync(
+            &win,
+            &mut state,
+            &crate::content_shield::PendingShieldLiveSync {
+                active: Some(false),
+                immediate_cloak_hide: true,
+                ..Default::default()
+            },
+        );
+        assert!(!redraw_flag.load(Ordering::Acquire));
+        assert!(win.is_dwm_cloaked());
+        assert!(win.is_iconic_representation_enabled());
+    }
+
+    #[test]
+    fn content_shield_live_sync_deactivation_while_obscured_arms_cloak_and_keeps_iconic() {
+        let (win, _redraw_flag) = make_test_win32_window();
+        let cfg = crate::window::WindowConfig::default();
+        let mut state = crate::PlatformState::new(
+            &cfg,
+            crate::Extent::new(1280, 720),
+            crate::PresentWaitPolicy::from_extensions(&[]),
+        );
+        let spec = IconicPlaceholderSpec::solid([20, 24, 30, 255]);
+
+        // 前台启用护盾（尚未 Cloak）。
+        crate::backend::apply_content_shield_live_sync(
+            &win,
+            &mut state,
+            &crate::content_shield::PendingShieldLiveSync {
+                active: Some(true),
+                iconic_spec: Some(spec),
+                ..Default::default()
+            },
+        );
+        assert!(win.is_iconic_representation_enabled());
+        assert!(!win.is_dwm_cloaked());
+        assert!(!win.needs_clean_present_before_uncloak());
+
+        // 窗口进入遮挡/挂起态后收到失活指令（不变量 2）：自动补挂 Cloak 与待净帧门控，保持 Iconic 占位。
+        state.occluded = true;
+        state.pacer.set_occluded(true);
+        crate::backend::apply_content_shield_live_sync(
+            &win,
+            &mut state,
+            &crate::content_shield::PendingShieldLiveSync {
+                active: Some(false),
+                ..Default::default()
+            },
+        );
+        assert!(win.is_dwm_cloaked());
+        assert!(win.needs_clean_present_before_uncloak());
+        assert!(
+            win.is_iconic_representation_enabled(),
+            "Iconic representation must remain enabled until uncloak after obscured deactivation"
+        );
+    }
+
+    #[test]
+    fn content_shield_live_sync_foreground_deactivation_and_ordinary_window_zero_intrusion() {
+        use std::sync::atomic::Ordering;
+
+        // 1. 不变量 3：前台正常可见、未遮挡、未 Cloak 且无待净帧门控时，失活正常关闭 Iconic 并请求重绘。
+        let (win, redraw_flag) = make_test_win32_window();
+        let cfg = crate::window::WindowConfig::default();
+        let mut state = crate::PlatformState::new(
+            &cfg,
+            crate::Extent::new(1280, 720),
+            crate::PresentWaitPolicy::from_extensions(&[]),
+        );
+        let spec = IconicPlaceholderSpec::solid([16, 20, 24, 255]);
+        let _ = win.set_iconic_representation(true, Some(spec));
+        redraw_flag.store(false, Ordering::Release);
+
+        crate::backend::apply_content_shield_live_sync(
+            &win,
+            &mut state,
+            &crate::content_shield::PendingShieldLiveSync {
+                active: Some(false),
+                ..Default::default()
+            },
+        );
+        assert!(!win.is_iconic_representation_enabled());
+        assert!(!win.is_dwm_cloaked());
+        assert!(!win.needs_clean_present_before_uncloak());
+        assert!(redraw_flag.load(Ordering::Acquire));
+
+        // 2. 普通未启用护盾窗口即使处于最小化/遮挡/隐藏态，收到 active = Some(false) 也保持零 Cloak、零 Iconic 与零重绘介入。
+        let (ordinary_win, ordinary_redraw) = make_test_win32_window();
+        let mut hidden_state = crate::PlatformState::new(
+            &cfg,
+            crate::Extent::new(1280, 720),
+            crate::PresentWaitPolicy::from_extensions(&[]),
+        );
+        hidden_state.visible = false;
+        hidden_state.minimized = true;
+        hidden_state.occluded = true;
+        hidden_state.pacer.set_visible(false);
+
+        crate::backend::apply_content_shield_live_sync(
+            &ordinary_win,
+            &mut hidden_state,
+            &crate::content_shield::PendingShieldLiveSync {
+                active: Some(false),
+                ..Default::default()
+            },
+        );
+        assert!(!ordinary_win.is_dwm_cloaked());
+        assert!(!ordinary_win.needs_clean_present_before_uncloak());
+        assert!(!ordinary_win.is_iconic_representation_enabled());
+        assert!(!ordinary_redraw.load(Ordering::Acquire));
     }
 }
