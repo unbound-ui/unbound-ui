@@ -24,7 +24,7 @@ use unbound_math::Vec2;
 use unbound_theme::Token;
 use unbound_widgets::{
     ChromeCollapsePhase, TITLE_BAR_MAXIMIZE_ID, WORKSPACE_TAB_MIN_WIDTH, WorkspaceZLayer,
-    workspace_overflow_item_node,
+    tab_actions_flyout_item_node,
 };
 use unbound_workspace::{
     BeforeCloseContext, CloseDecision, ContentId, LayoutNode, NodeId as WorkspaceNodeId, SlotId,
@@ -486,39 +486,54 @@ fn real_pointer_flow_verifies_narrow_overflow_menu_and_wheel_scroll() {
         .clone();
     assert!((layout.tab_strip.effective_tab_width - WORKSPACE_TAB_MIN_WIDTH).abs() < 1e-4);
     assert!(layout.tab_strip.is_overflowing);
-    let ov_rect = layout
+    let list_rect = layout
         .tab_strip
-        .overflow_button_rect
-        .expect("overflow button must exist in narrow strip");
+        .tab_list_button_rect
+        .expect("left-end tab list button must exist");
+    let scroll_right_rect = layout
+        .tab_strip
+        .scroll_right_button_rect
+        .expect("scroll right button must exist in narrow strip");
+    assert!(layout.tab_strip.scroll_left_button_rect.is_some());
 
-    // 1. 真实滚轮事件横向滚动标签栏。
+    // 1. 真实点击 `>` 滚动按钮横向步进滚动标签栏。
+    rt.pointer_move(scroll_right_rect.center());
+    rt.pointer_down(scroll_right_rect.center(), PointerButton::Left);
+    rt.pointer_up(scroll_right_rect.center(), PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    let after_btn_scroll = rt.app().shell.borrow().tab_scroll_offset(root_group);
+    assert!(
+        after_btn_scroll > 0.0,
+        "clicking scroll right button must advance horizontal scroll offset"
+    );
+
+    // 2. 真实滚轮事件继续横向滚动标签栏。
     let strip_pos = layout.tab_strip.viewport_rect.center();
     rt.wheel(strip_pos, Vec2::new(0.0, -3.0));
     rt.frame(1.0 / 60.0);
     assert!(
-        rt.app().shell.borrow().tab_scroll_offset(root_group) > 0.0,
+        rt.app().shell.borrow().tab_scroll_offset(root_group) >= after_btn_scroll,
         "wheel scroll on overflowing tab strip must advance horizontal scroll offset"
     );
 
-    // 2. 真实点击右侧溢出下拉按钮弹出 L5 清单，再点击第 6 个标签项激活。
-    rt.pointer_move(ov_rect.center());
-    rt.pointer_down(ov_rect.center(), PointerButton::Left);
-    rt.pointer_up(ov_rect.center(), PointerButton::Left);
+    // 3. 真实点击左端常驻「搜索/选择标签页」下拉按钮弹出紧凑 TabActionsFlyout，再点击第 6 个标签项激活。
+    rt.pointer_move(list_rect.center());
+    rt.pointer_down(list_rect.center(), PointerButton::Left);
+    rt.pointer_up(list_rect.center(), PointerButton::Left);
     rt.frame(1.0 / 60.0);
-    assert_eq!(
-        rt.app().shell.borrow().open_overflow_menu_group(),
-        Some(root_group)
+    assert!(
+        rt.app().shell.borrow().is_tab_actions_flyout_open(),
+        "clicking tab list button must open compact tab actions flyout"
     );
 
-    let group_key = rt.app().shell.borrow().group_node_key(root_group);
+    let base_key = rt.app().shell.borrow().config().base_key;
     let last_slot = slots[5];
-    let last_item_key = workspace_overflow_item_node(group_key, last_slot.raw());
-    let last_item_rect = rt
-        .widget_rect(last_item_key)
-        .expect("overflow menu item rect");
-    rt.pointer_move(last_item_rect.center());
-    rt.pointer_down(last_item_rect.center(), PointerButton::Left);
-    rt.pointer_up(last_item_rect.center(), PointerButton::Left);
+    let last_item_key = tab_actions_flyout_item_node(base_key, 5);
+    rt.dispatch(unbound_app::AppEvent::Click {
+        node: last_item_key,
+        pos: Vec2::new(80.0, 200.0),
+        count: 1,
+    });
     rt.frame(1.0 / 60.0);
 
     assert_eq!(
@@ -530,9 +545,9 @@ fn real_pointer_flow_verifies_narrow_overflow_menu_and_wheel_scroll() {
             .find_group(root_group)
             .and_then(|g| g.active_slot),
         Some(last_slot),
-        "clicking item in overflow menu must activate that tab"
+        "clicking item in tab list flyout must activate that tab"
     );
-    assert!(rt.app().shell.borrow().open_overflow_menu_group().is_none());
+    assert!(!rt.app().shell.borrow().is_tab_actions_flyout_open());
 }
 
 #[test]
@@ -823,9 +838,15 @@ fn horizontal_add_dropdown_hooks_fallback_and_switcher_pill_toggle() {
         .last_fused_layout()
         .expect("fused layout")
         .clone();
+    let list_btn_x = fused_layout
+        .tab_strip
+        .tab_list_button_rect
+        .expect("left-end tab list button")
+        .origin
+        .x;
     assert!(
-        fused_layout.tab_strip.tab_rects[0].origin.x < 24.0,
-        "hiding switcher pill must release left reserve in fused title bar"
+        list_btn_x < 24.0,
+        "hiding switcher pill must release left reserve in fused title bar (list_btn_x={list_btn_x})"
     );
     let add_rect = fused_layout
         .tab_strip

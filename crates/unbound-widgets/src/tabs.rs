@@ -41,7 +41,7 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 pub const TAB_WIDTH: f32 = 140.0;
 
 /// 自适应模式下单个标签页的最小宽度（WinUI `TabViewItemMinWidth = 100`）。
-pub const TAB_MIN_WIDTH: f32 = 100.0;
+pub const TAB_MIN_WIDTH: f32 = 140.0;
 
 /// 自适应模式下单个标签页的最大宽度（WinUI `TabViewItemMaxWidth = 240`）。
 pub const TAB_MAX_WIDTH: f32 = 240.0;

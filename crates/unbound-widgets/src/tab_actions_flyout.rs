@@ -346,6 +346,12 @@ pub struct TabActionsFlyoutState {
     pub highlighted_row: Option<usize>,
     /// 结果列表垂直滚动偏移量（逻辑像素）。
     pub scroll_y: f32,
+    /// 紧凑下拉列表模式：空查询时仅展示当前标签组已打开标签，输入查询词后自动展开全量检索。
+    pub tab_list_only_when_empty: bool,
+    /// 紧凑下拉列表模式绑定的目标标签组 ID（为空时展示全部组）。
+    pub tab_list_group_id: Option<u64>,
+    /// 可选锚定矩形覆写（用于紧贴左端「搜索/选择标签」按钮展开）。
+    pub anchor_override: Option<Rect>,
 }
 
 impl Default for TabActionsFlyoutState {
@@ -363,10 +369,13 @@ impl TabActionsFlyoutState {
             search: SearchBoxState::new(),
             highlighted_row: None,
             scroll_y: 0.0,
+            tab_list_only_when_empty: false,
+            tab_list_group_id: None,
+            anchor_override: None,
         }
     }
 
-    /// 打开浮层并聚焦搜索输入框。
+    /// 打开浮层并聚焦搜索输入框（完整 `Ctrl+Shift+A` 模式）。
     pub fn open_and_focus(&mut self) {
         self.open = true;
         self.search.focused = true;
@@ -374,6 +383,24 @@ impl TabActionsFlyoutState {
         self.search.search_bar_expanded = true;
         self.scroll_y = 0.0;
         self.highlighted_row = None;
+        self.tab_list_only_when_empty = false;
+        self.tab_list_group_id = None;
+        self.anchor_override = None;
+    }
+
+    /// 以紧凑标签列表下拉模式打开并锚定至指定按钮矩形。
+    ///
+    /// 空查询时仅展示 `group_id` 内已打开标签；开始输入后自动展开最近关闭与其他工作空间。
+    pub fn open_tab_list_anchored(&mut self, anchor_rect: Rect, group_id: u64) {
+        self.open = true;
+        self.search.focused = true;
+        self.search.open = true;
+        self.search.search_bar_expanded = true;
+        self.scroll_y = 0.0;
+        self.highlighted_row = None;
+        self.tab_list_only_when_empty = true;
+        self.tab_list_group_id = Some(group_id);
+        self.anchor_override = Some(anchor_rect);
     }
 
     /// 关闭浮层并重置临时检索状态。
@@ -385,6 +412,9 @@ impl TabActionsFlyoutState {
         self.search.cache.invalidate();
         self.highlighted_row = None;
         self.scroll_y = 0.0;
+        self.tab_list_only_when_empty = false;
+        self.tab_list_group_id = None;
+        self.anchor_override = None;
     }
 
     /// 转发输入事件给底层 `SearchBox` 状态机（含完整 `TextEditState` / IME / 四段式 `Esc`）。
@@ -429,6 +459,19 @@ impl TabActionsFlyoutState {
         let trimmed = self.search.query().trim();
         let matcher = SearchMatcher::with_config(SearchConfig::new());
         let mut rows = Vec::new();
+
+        // 紧凑下拉模式且查询为空：仅展示当前标签组全部已打开标签（无分组冗余标题）。
+        if self.tab_list_only_when_empty && trimmed.is_empty() {
+            let scoped: Vec<OpenTabFlyoutEntry> = open_tabs
+                .iter()
+                .filter(|entry| {
+                    self.tab_list_group_id
+                        .is_none_or(|gid| entry.group_id == gid)
+                })
+                .cloned()
+                .collect();
+            return match_open_tabs(&scoped, "", &matcher);
+        }
 
         // 1. 当前窗口/当前工作空间已打开标签（最高优先级）。
         let open_rows = match_open_tabs(open_tabs, trimmed, &matcher);
@@ -689,7 +732,7 @@ impl TabActionsFlyoutWidget {
     pub fn compute_geometry(&self, row_count: usize) -> TabActionsFlyoutGeometry {
         let top_actions = self.top_actions();
         let top_h = top_actions.len() as f32 * TAB_ACTIONS_ROW_HEIGHT;
-        let divider_h = 9.0_f32;
+        let divider_h = if top_actions.is_empty() { 0.0_f32 } else { 9.0_f32 };
         let search_h = TAB_ACTIONS_SEARCH_HEIGHT;
         let list_natural_h = if row_count == 0 {
             TAB_ACTIONS_RESULT_ROW_HEIGHT
@@ -727,7 +770,11 @@ impl TabActionsFlyoutWidget {
             cursor_y += TAB_ACTIONS_ROW_HEIGHT;
         }
 
-        let divider_rect = Rect::new(inner_x + 4.0, cursor_y + 4.0, (inner_w - 8.0).max(0.0), 1.0);
+        let divider_rect = if divider_h > 0.0 {
+            Rect::new(inner_x + 4.0, cursor_y + 4.0, (inner_w - 8.0).max(0.0), 1.0)
+        } else {
+            Rect::new(inner_x, cursor_y, 0.0, 0.0)
+        };
         cursor_y += divider_h;
 
         let search_rect = Rect::new(inner_x, cursor_y, inner_w, search_h);
@@ -747,6 +794,9 @@ impl TabActionsFlyoutWidget {
     }
 
     fn top_actions(&self) -> Vec<TabActionsTopAction> {
+        if self.state.tab_list_only_when_empty && self.state.search.query().trim().is_empty() {
+            return Vec::new();
+        }
         let mut actions = vec![TabActionsTopAction::ToggleVerticalTabs];
         if self.can_organize_tabs {
             actions.push(TabActionsTopAction::OrganizeTabs);
@@ -922,10 +972,12 @@ impl UiWidget for TabActionsFlyoutWidget {
             ));
         }
 
-        // 3. 分割线。
-        overlay
-            .primitives
-            .push(surface(geom.divider_rect, 0.0, Token::DIVIDER, 1));
+        // 3. 分割线（紧凑下拉模式无顶区动作时跳过绘制）。
+        if geom.divider_rect.size.y > 0.0 {
+            overlay
+                .primitives
+                .push(surface(geom.divider_rect, 0.0, Token::DIVIDER, 1));
+        }
 
         // 4. 搜索区：直接复用 SearchBox（InlineFilter）承载输入、IME 组合态与清空按钮。
         let search_node = tab_actions_flyout_search_node(self.base_key);

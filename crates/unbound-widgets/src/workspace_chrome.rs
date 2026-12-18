@@ -74,7 +74,7 @@ pub const WORKSPACE_Z_TITLE_BAR_CONTROLS: u16 = TITLE_BAR_CAPTION_Z;
 /// L5：模态弹窗、右键菜单、溢出下拉清单与工具提示的基准 Z 值（对齐 `ZBand::Popup` 区间）。
 pub const WORKSPACE_Z_MODAL_POPUP: u16 = unbound_abi::ZBand::POPUP_BASE + 6000;
 
-/// 窄分屏下标签栏单标签最小宽度钳制值（100dp）。
+/// 窄分屏下标签栏单标签最小宽度钳制值（140dp）。
 pub const WORKSPACE_TAB_MIN_WIDTH: f32 = TAB_MIN_WIDTH;
 
 /// 标签栏单标签最大宽度钳制值（240dp）。
@@ -103,6 +103,12 @@ pub const WORKSPACE_OVERFLOW_BUTTON_WIDTH: f32 = 28.0;
 
 /// 溢出下拉清单触发按钮高度（逻辑像素）。
 pub const WORKSPACE_OVERFLOW_BUTTON_HEIGHT: f32 = 28.0;
+
+/// 左端常驻「搜索/选择标签页」下拉按钮宽度（逻辑像素）。
+pub const WORKSPACE_TAB_LIST_BUTTON_WIDTH: f32 = 28.0;
+
+/// 溢出态左右横向滚动 `<` / `>` 按钮宽度（逻辑像素，对齐 Windows Terminal 紧凑样式）。
+pub const WORKSPACE_SCROLL_BUTTON_WIDTH: f32 = 24.0;
 
 /// 融合态“+”新建标签按钮宽度（逻辑像素）。
 pub const WORKSPACE_ADD_BUTTON_WIDTH: f32 = 28.0;
@@ -610,10 +616,28 @@ pub const fn workspace_tab_close_node(group_key: u64, slot_id: u64) -> u64 {
     group_key ^ 0x5753_5458_0000_0000u64 ^ slot_id.wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 0x22
 }
 
-/// 工作区标签栏右侧溢出下拉清单触发按钮的确定性节点键。
+/// 工作区标签栏左端常驻「搜索/选择标签页」下拉按钮的确定性节点键。
+#[must_use]
+pub const fn workspace_tab_list_node(group_key: u64) -> u64 {
+    group_key ^ 0x5753_4F56_0000_0033u64
+}
+
+/// 工作区标签栏溢出态左侧 `<` 横向滚动按钮的确定性节点键。
+#[must_use]
+pub const fn workspace_tab_scroll_left_node(group_key: u64) -> u64 {
+    group_key ^ 0x5753_534C_0000_0034u64
+}
+
+/// 工作区标签栏溢出态右侧 `>` 横向滚动按钮的确定性节点键。
+#[must_use]
+pub const fn workspace_tab_scroll_right_node(group_key: u64) -> u64 {
+    group_key ^ 0x5753_5352_0000_0035u64
+}
+
+/// 兼容旧名：工作区标签栏「搜索/选择标签页」下拉按钮的确定性节点键。
 #[must_use]
 pub const fn workspace_tab_overflow_node(group_key: u64) -> u64 {
-    group_key ^ 0x5753_4F56_0000_0033u64
+    workspace_tab_list_node(group_key)
 }
 
 /// 工作区标签栏末尾 `+` 新建标签按钮的确定性节点键。
@@ -768,7 +792,13 @@ pub struct WorkspaceTabStripLayout {
     pub color_group_bars: Vec<(Rect, [u8; 4])>,
     /// 最后一个固定标签与第一个普通标签之间的垂直分隔线矩形（无分区边界或不可见时为 `None`）。
     pub pinned_divider_rect: Option<Rect>,
-    /// 右侧溢出下拉清单触发钮矩形（仅在 `is_overflowing` 为真时存在）。
+    /// 左端常驻「搜索/选择标签页」下拉按钮矩形（默认开启 `show_tab_list_button` 时存在）。
+    pub tab_list_button_rect: Option<Rect>,
+    /// 溢出态左侧 `<` 横向滚动按钮矩形（仅在 `is_overflowing` 为真时存在）。
+    pub scroll_left_button_rect: Option<Rect>,
+    /// 溢出态右侧 `>` 横向滚动按钮矩形（仅在 `is_overflowing` 为真时存在）。
+    pub scroll_right_button_rect: Option<Rect>,
+    /// 兼容旧字段：现已合入 `tab_list_button_rect`（始终为 `None`）。
     pub overflow_button_rect: Option<Rect>,
     /// 末尾 `+` 新建标签按钮矩形（仅在允许新建时存在）。
     pub add_button_rect: Option<Rect>,
@@ -787,6 +817,12 @@ pub enum WorkspaceTabStripHit {
     TabCard { index: usize, slot_id: u64 },
     /// 命中标签色彩组折叠胶囊头（单击切换折叠/展开）。
     ColorGroupHeader { color_group_id: u64 },
+    /// 命中左端常驻「搜索/选择标签页」下拉按钮。
+    TabListButton,
+    /// 命中溢出态左侧 `<` 横向滚动按钮。
+    ScrollLeftButton,
+    /// 命中溢出态右侧 `>` 横向滚动按钮。
+    ScrollRightButton,
     /// 命中右侧溢出下拉清单触发钮。
     OverflowButton,
     /// 命中 `+` 新建标签按钮。
@@ -851,7 +887,8 @@ impl WorkspaceTabStripLayout {
         } else {
             0.0
         };
-        let avail_without_overflow = (bounds.size.x - add_reserve).max(0.0);
+        let tab_list_reserve = WORKSPACE_TAB_LIST_BUTTON_WIDTH + WORKSPACE_STRIP_BUTTON_GAP;
+        let avail_without_overflow = (bounds.size.x - tab_list_reserve - add_reserve).max(0.0);
         let count = items.len();
         let pinned_count = items.iter().filter(|item| item.pinned).count();
 
@@ -928,13 +965,20 @@ impl WorkspaceTabStripLayout {
             + headers_total_w
             + visible_regular_count as f32 * required_regular_min_w;
         let is_overflowing = count > 0 && min_total > avail_without_overflow + 0.5;
-        let overflow_reserve = if is_overflowing {
-            WORKSPACE_OVERFLOW_BUTTON_WIDTH + WORKSPACE_STRIP_BUTTON_GAP
+        let scroll_left_reserve = if is_overflowing {
+            WORKSPACE_SCROLL_BUTTON_WIDTH + 2.0
+        } else {
+            0.0
+        };
+        let scroll_right_reserve = if is_overflowing {
+            WORKSPACE_SCROLL_BUTTON_WIDTH + 2.0
         } else {
             0.0
         };
 
-        let viewport_w = (bounds.size.x - add_reserve - overflow_reserve).max(0.0);
+        let viewport_w =
+            (bounds.size.x - tab_list_reserve - scroll_left_reserve - scroll_right_reserve - add_reserve)
+                .max(0.0);
         let regular_avail_w =
             (viewport_w - pinned_count as f32 * pinned_w - divider_w - headers_total_w).max(0.0);
         let effective_tab_width = if visible_regular_count == 0 {
@@ -967,13 +1011,14 @@ impl WorkspaceTabStripLayout {
         let card_y = bounds.origin.y + top_inset;
         let card_h = (bounds.size.y - top_inset).max(0.0);
 
-        let viewport_rect = Rect::new(bounds.origin.x, card_y, viewport_w, card_h);
+        let viewport_origin_x = bounds.origin.x + tab_list_reserve + scroll_left_reserve;
+        let viewport_rect = Rect::new(viewport_origin_x, card_y, viewport_w, card_h);
         let mut tab_rects = Vec::with_capacity(count);
         let mut close_rects = Vec::with_capacity(count);
         let mut color_group_headers = Vec::with_capacity(color_runs.len());
         let mut pinned_divider_rect = None;
         let mut active_reveal_scroll_x = clamped_scroll;
-        let mut x_cursor = bounds.origin.x - clamped_scroll;
+        let mut x_cursor = viewport_origin_x - clamped_scroll;
         let mut next_run_idx = 0usize;
 
         let pill_h = (card_h - 8.0).clamp(18.0, 24.0).min(card_h);
@@ -1003,7 +1048,7 @@ impl WorkspaceTabStripLayout {
                 !item.pinned && item.color_group.as_ref().is_some_and(|cg| cg.collapsed);
             if collapsed_member {
                 if item.active {
-                    let content_left = x_cursor - bounds.origin.x + clamped_scroll;
+                    let content_left = x_cursor - viewport_origin_x + clamped_scroll;
                     active_reveal_scroll_x = if max_scroll_x <= 0.0 {
                         0.0
                     } else if content_left < clamped_scroll {
@@ -1022,7 +1067,7 @@ impl WorkspaceTabStripLayout {
                 } else {
                     effective_tab_width
                 };
-                let content_left = x_cursor - bounds.origin.x + clamped_scroll;
+                let content_left = x_cursor - viewport_origin_x + clamped_scroll;
                 let content_right = content_left + item_w;
                 if item.active {
                     active_reveal_scroll_x = if max_scroll_x <= 0.0 {
@@ -1074,23 +1119,43 @@ impl WorkspaceTabStripLayout {
 
         // 非溢出时，右侧辅助按钮紧跟最后一张标签卡片，腾出右侧大片空白给标题栏拖动带；
         // 溢出时，溢出下拉按钮与 `+` 按钮停靠于标签条可视区右沿。
-        let mut cursor_x = if is_overflowing {
-            viewport_rect.max().x
-        } else {
-            bounds.origin.x + total_content_width.min(viewport_w)
-        };
-
         let btn_h = WORKSPACE_OVERFLOW_BUTTON_HEIGHT.min(card_h.max(1.0));
         let btn_y = card_y + (card_h - btn_h) * 0.5;
 
-        let overflow_button_rect = if is_overflowing {
-            cursor_x += WORKSPACE_STRIP_BUTTON_GAP;
-            let r = Rect::new(cursor_x, btn_y, WORKSPACE_OVERFLOW_BUTTON_WIDTH, btn_h);
-            cursor_x += WORKSPACE_OVERFLOW_BUTTON_WIDTH;
+        let tab_list_button_rect = Some(Rect::new(
+            bounds.origin.x,
+            btn_y,
+            WORKSPACE_TAB_LIST_BUTTON_WIDTH,
+            btn_h,
+        ));
+
+        let scroll_left_button_rect = if is_overflowing {
+            Some(Rect::new(
+                bounds.origin.x + tab_list_reserve,
+                btn_y,
+                WORKSPACE_SCROLL_BUTTON_WIDTH,
+                btn_h,
+            ))
+        } else {
+            None
+        };
+
+        let mut cursor_x = if is_overflowing {
+            viewport_rect.max().x
+        } else {
+            viewport_rect.origin.x + total_content_width.min(viewport_w)
+        };
+
+        let scroll_right_button_rect = if is_overflowing {
+            cursor_x += 2.0;
+            let r = Rect::new(cursor_x, btn_y, WORKSPACE_SCROLL_BUTTON_WIDTH, btn_h);
+            cursor_x += WORKSPACE_SCROLL_BUTTON_WIDTH;
             Some(r)
         } else {
             None
         };
+
+        let overflow_button_rect = None;
 
         let add_button_rect = if allow_add {
             cursor_x += WORKSPACE_STRIP_BUTTON_GAP;
@@ -1159,6 +1224,9 @@ impl WorkspaceTabStripLayout {
             color_group_headers,
             color_group_bars,
             pinned_divider_rect,
+            tab_list_button_rect,
+            scroll_left_button_rect,
+            scroll_right_button_rect,
             overflow_button_rect,
             add_button_rect,
             add_dropdown_button_rect,
@@ -1173,6 +1241,21 @@ impl WorkspaceTabStripLayout {
         items: &[WorkspaceTabVisualItem],
         pos: Vec2,
     ) -> Option<WorkspaceTabStripHit> {
+        if let Some(tl) = self.tab_list_button_rect {
+            if tl.contains_point(pos) {
+                return Some(WorkspaceTabStripHit::TabListButton);
+            }
+        }
+        if let Some(sl) = self.scroll_left_button_rect {
+            if sl.contains_point(pos) {
+                return Some(WorkspaceTabStripHit::ScrollLeftButton);
+            }
+        }
+        if let Some(sr) = self.scroll_right_button_rect {
+            if sr.contains_point(pos) {
+                return Some(WorkspaceTabStripHit::ScrollRightButton);
+            }
+        }
         if let Some(ov) = self.overflow_button_rect {
             if ov.contains_point(pos) {
                 return Some(WorkspaceTabStripHit::OverflowButton);
@@ -1231,6 +1314,32 @@ impl WorkspaceTabStripLayout {
             -wheel_delta.y
         };
         (self.scroll_x + primary * 40.0).clamp(0.0, self.max_scroll_x)
+    }
+
+    /// 是否可向左滚动。
+    #[must_use]
+    pub fn can_scroll_left(&self) -> bool {
+        self.is_overflowing && self.scroll_x > 0.5
+    }
+
+    /// 是否可向右滚动。
+    #[must_use]
+    pub fn can_scroll_right(&self) -> bool {
+        self.is_overflowing && self.scroll_x < self.max_scroll_x - 0.5
+    }
+
+    /// 向左步进滚动一个标签宽度。
+    #[must_use]
+    pub fn step_scroll_left(&self) -> f32 {
+        let step = self.effective_tab_width.max(40.0);
+        (self.scroll_x - step).clamp(0.0, self.max_scroll_x)
+    }
+
+    /// 向右步进滚动一个标签宽度。
+    #[must_use]
+    pub fn step_scroll_right(&self) -> f32 {
+        let step = self.effective_tab_width.max(40.0);
+        (self.scroll_x + step).clamp(0.0, self.max_scroll_x)
     }
 }
 
@@ -2199,33 +2308,109 @@ impl UiWidget for WorkspaceTabStripWidget {
             out.primitives.push(div_prim);
         }
 
-        // 右侧溢出下拉清单触发钮（仅在窄分屏溢出时发射，复用共享 4px 全圆角图标按钮原语）。
-        if let Some(ov_rect) = strip_layout.overflow_button_rect {
-            let ov_key = workspace_tab_overflow_node(self.group_key);
-            let ov_z = base_z.saturating_add(35);
-            let ov_icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
-            let ov_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
-                node: ov_key,
-                rect: ov_rect,
-                icon: &ov_icon,
+        // 左端常驻「搜索/选择标签页」下拉按钮（使用 Search 图标与右侧 `+ | v` 明确区分）。
+        if let Some(tl_rect) = strip_layout.tab_list_button_rect {
+            let tl_key = workspace_tab_list_node(self.group_key);
+            let tl_z = base_z.saturating_add(35);
+            let tl_icon = WidgetIcon::fluent(FluentIcon::Search);
+            let tl_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                node: tl_key,
+                rect: tl_rect,
+                icon: &tl_icon,
                 icon_size: 12.0,
-                accessible_name: "More tabs",
-                control: self.action_control_state(ov_key),
+                accessible_name: "Search tabs",
+                control: self.action_control_state(tl_key),
                 toggled: false,
-                z: ov_z,
+                z: tl_z,
                 hit_layer,
                 opacity,
                 motion_slot: 0,
-                trigger_node: Some(ov_key),
+                trigger_node: Some(tl_key),
                 icon_color: Some(Token::TEXT_PRIMARY),
             });
-            if let Some(hit) = ov_out.hit.clone() {
+            if let Some(hit) = tl_out.hit.clone() {
                 out.sub_hits.push(hit);
             }
-            if let Some(a11y) = ov_out.a11y.clone() {
-                out.sub_a11y.push((ov_key, a11y));
+            if let Some(a11y) = tl_out.a11y.clone() {
+                out.sub_a11y.push((tl_key, a11y));
             }
-            out.append_child_primitives(ov_out);
+            out.append_child_primitives(tl_out);
+        }
+
+        // 溢出态左侧 `<` 横向滚动按钮（边界时置灰禁用但保留占位防抖动）。
+        if let Some(sl_rect) = strip_layout.scroll_left_button_rect {
+            let sl_key = workspace_tab_scroll_left_node(self.group_key);
+            let sl_z = base_z.saturating_add(35);
+            let sl_icon = WidgetIcon::fluent(FluentIcon::ChevronLeft);
+            let mut sl_ctrl = self.action_control_state(sl_key);
+            let can_left = strip_layout.can_scroll_left();
+            sl_ctrl.disabled = sl_ctrl.disabled || !can_left;
+            let sl_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                node: sl_key,
+                rect: sl_rect,
+                icon: &sl_icon,
+                icon_size: 12.0,
+                accessible_name: "Scroll tabs left",
+                control: sl_ctrl,
+                toggled: false,
+                z: sl_z,
+                hit_layer,
+                opacity: if can_left { opacity } else { opacity * 0.45 },
+                motion_slot: 0,
+                trigger_node: Some(sl_key),
+                icon_color: Some(if can_left {
+                    Token::TEXT_PRIMARY
+                } else {
+                    Token::TEXT_SECONDARY
+                }),
+            });
+            if can_left {
+                if let Some(hit) = sl_out.hit.clone() {
+                    out.sub_hits.push(hit);
+                }
+            }
+            if let Some(a11y) = sl_out.a11y.clone() {
+                out.sub_a11y.push((sl_key, a11y));
+            }
+            out.append_child_primitives(sl_out);
+        }
+
+        // 溢出态右侧 `>` 横向滚动按钮（边界时置灰禁用但保留占位防抖动）。
+        if let Some(sr_rect) = strip_layout.scroll_right_button_rect {
+            let sr_key = workspace_tab_scroll_right_node(self.group_key);
+            let sr_z = base_z.saturating_add(35);
+            let sr_icon = WidgetIcon::fluent(FluentIcon::ChevronRight);
+            let mut sr_ctrl = self.action_control_state(sr_key);
+            let can_right = strip_layout.can_scroll_right();
+            sr_ctrl.disabled = sr_ctrl.disabled || !can_right;
+            let sr_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                node: sr_key,
+                rect: sr_rect,
+                icon: &sr_icon,
+                icon_size: 12.0,
+                accessible_name: "Scroll tabs right",
+                control: sr_ctrl,
+                toggled: false,
+                z: sr_z,
+                hit_layer,
+                opacity: if can_right { opacity } else { opacity * 0.45 },
+                motion_slot: 0,
+                trigger_node: Some(sr_key),
+                icon_color: Some(if can_right {
+                    Token::TEXT_PRIMARY
+                } else {
+                    Token::TEXT_SECONDARY
+                }),
+            });
+            if can_right {
+                if let Some(hit) = sr_out.hit.clone() {
+                    out.sub_hits.push(hit);
+                }
+            }
+            if let Some(a11y) = sr_out.a11y.clone() {
+                out.sub_a11y.push((sr_key, a11y));
+            }
+            out.append_child_primitives(sr_out);
         }
 
         // 末尾 `+` 新建标签按钮（常态无实框，复用共享 4px 全圆角图标按钮原语与 FluentIcon::Plus）。
@@ -3381,8 +3566,14 @@ mod tests {
         );
         assert!((layout.effective_tab_width - WORKSPACE_TAB_MIN_WIDTH).abs() < 1e-4);
         assert!(layout.is_overflowing);
-        assert!(layout.overflow_button_rect.is_some());
+        assert!(layout.tab_list_button_rect.is_some());
+        assert!(layout.scroll_left_button_rect.is_some());
+        assert!(layout.scroll_right_button_rect.is_some());
+        assert!(!layout.can_scroll_left());
+        assert!(layout.can_scroll_right());
         assert!(layout.max_scroll_x > 0.0);
+        let step_r = layout.step_scroll_right();
+        assert!(step_r > 0.0 && step_r <= layout.max_scroll_x);
         let scrolled = layout.apply_wheel_scroll(Vec2::new(0.0, -3.0));
         assert!(scrolled > 0.0 && scrolled <= layout.max_scroll_x);
     }
@@ -3967,7 +4158,7 @@ mod tests {
 
         // 320dp 窄分屏：viewport_w = 320 - 32(+) - 32(overflow) = 256 >= 140，普通标签严格锁定 140dp。
         let layout = WorkspaceTabStripLayout::compute(
-            Rect::new(0.0, 0.0, 320.0, 36.0),
+            Rect::new(0.0, 0.0, 360.0, 36.0),
             &items,
             0.0,
             fixed_sizing,
@@ -3976,7 +4167,9 @@ mod tests {
             false,
         );
         assert!(layout.is_overflowing);
-        assert!(layout.overflow_button_rect.is_some());
+        assert!(layout.tab_list_button_rect.is_some());
+        assert!(layout.scroll_left_button_rect.is_some());
+        assert!(layout.scroll_right_button_rect.is_some());
         assert!((layout.effective_tab_width - 140.0).abs() < 1e-4);
         assert!((layout.tab_rects[0].size.x - WORKSPACE_PINNED_TAB_WIDTH).abs() < 1e-4);
         assert!((layout.tab_rects[1].size.x - 140.0).abs() < 1e-4);
@@ -3984,7 +4177,7 @@ mod tests {
 
         // 超窄视口（viewport_w < fixed_width）：普通标签钳制为 viewport_w，Pinned 保持紧凑宽度。
         let ultra_narrow = WorkspaceTabStripLayout::compute(
-            Rect::new(0.0, 0.0, 150.0, 36.0),
+            Rect::new(0.0, 0.0, 200.0, 36.0),
             &items,
             0.0,
             fixed_sizing,
@@ -4415,7 +4608,14 @@ mod tests {
             (no_pill.tab_strip.bounds.origin.x - 8.0).abs() < 1e-4,
             "fused layout must reserve at least TAB_SHELL_LEFT_INSET (8.0)"
         );
-        assert!((no_pill.tab_strip.tab_rects[0].origin.x - 8.0).abs() < 1e-4);
+        let list_btn = no_pill.tab_strip.tab_list_button_rect.expect("left-end tab list button");
+        assert!((list_btn.origin.x - 8.0).abs() < 1e-4);
+        assert!(
+            (no_pill.tab_strip.tab_rects[0].origin.x
+                - (8.0 + WORKSPACE_TAB_LIST_BUTTON_WIDTH + WORKSPACE_STRIP_BUTTON_GAP))
+                .abs()
+                < 1e-4
+        );
         assert!((no_pill.tab_strip.tab_rects[0].origin.y - 10.0).abs() < 1e-4);
         assert!((no_pill.tab_strip.tab_rects[0].size.y - 38.0).abs() < 1e-4);
 

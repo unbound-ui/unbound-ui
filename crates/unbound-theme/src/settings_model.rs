@@ -801,7 +801,7 @@ pub const MIN_TAB_FIXED_WIDTH: f32 = 100.0;
 pub const MAX_TAB_FIXED_WIDTH: f32 = 280.0;
 
 /// 自适应模式下单个标签的默认最小宽度（逻辑像素）。
-pub const DEFAULT_TAB_MIN_WIDTH: f32 = 100.0;
+pub const DEFAULT_TAB_MIN_WIDTH: f32 = 140.0;
 
 /// 自适应模式下单个标签的默认最大宽度（逻辑像素）。
 pub const DEFAULT_TAB_MAX_WIDTH: f32 = 240.0;
@@ -830,7 +830,7 @@ pub struct TabSizingSettings {
     pub mode: TabWidthModePreference,
     /// 固定宽度模式下的目标标签宽度（逻辑像素，默认 `140.0`，合法区间 `100.0..=280.0`）。
     pub fixed_width: f32,
-    /// 自适应模式下的单个标签最小宽度（逻辑像素，默认 `100.0`）。
+    /// 自适应模式下的单个标签最小宽度（逻辑像素，默认 `140.0`）。
     pub min_width: f32,
     /// 自适应模式下的单个标签最大宽度（逻辑像素，默认 `240.0`）。
     pub max_width: f32,
