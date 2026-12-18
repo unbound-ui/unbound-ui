@@ -54,6 +54,7 @@ fn main() {
         "procedural_grid",
         "reorder",
         "search_box",
+        "selection_indicator",
         "shell",
         "shell_chrome_tabs",
         "shortcut_hint_popover",

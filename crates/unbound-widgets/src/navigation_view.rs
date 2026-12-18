@@ -101,13 +101,16 @@ pub const NAVIGATION_VIEW_OVERLAY_SHADOW_BLUR: f32 = 6.0;
 pub const NAVIGATION_VIEW_HEADER_HEIGHT: f32 = 52.0;
 
 /// 左侧选中指示条宽度（对齐 WinUI `NavigationViewSelectionIndicatorWidth` = 3）。
-pub const NAVIGATION_VIEW_INDICATOR_WIDTH: f32 = 3.0;
+pub const NAVIGATION_VIEW_INDICATOR_WIDTH: f32 =
+    crate::selection_indicator::SELECTION_INDICATOR_WIDTH;
 
 /// 左侧选中指示条高度（对齐 WinUI `NavigationViewSelectionIndicatorHeight` = 16）。
-pub const NAVIGATION_VIEW_INDICATOR_HEIGHT: f32 = 16.0;
+pub const NAVIGATION_VIEW_INDICATOR_HEIGHT: f32 =
+    crate::selection_indicator::SELECTION_INDICATOR_HEIGHT;
 
 /// 选中指示条胶囊圆角（对齐 WinUI `NavigationViewSelectionIndicatorRadius` = 1.5）。
-pub const NAVIGATION_VIEW_INDICATOR_RADIUS: f32 = 1.5;
+pub const NAVIGATION_VIEW_INDICATOR_RADIUS: f32 =
+    crate::selection_indicator::SELECTION_INDICATOR_RADIUS;
 
 /// 顶部模式底边水平选中指示条宽度。
 pub const NAVIGATION_VIEW_TOP_INDICATOR_WIDTH: f32 = 16.0;
@@ -4958,8 +4961,10 @@ pub fn emit_navigation_view(
             );
             if item_disabled {
                 // WinUI 禁用态仍保留强调条，但压到约 30% 不透明度。
-                indicator.z_and_opacity =
-                    GpuPrimitiveInstance::pack_z_opacity(indicator.depth_u16(), 0.30);
+                indicator.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+                    indicator.depth_u16(),
+                    crate::selection_indicator::SELECTION_INDICATOR_OPACITY_DISABLED,
+                );
             }
             let in_main_menu = !layout.is_top && is_main_menu;
             if in_main_menu && let Some(clip_idx) = menu_clip_idx {
@@ -4973,7 +4978,10 @@ pub fn emit_navigation_view(
                 Token::PRIMARY,
                 active_z + 2,
             );
-            hidden.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(hidden.depth_u16(), 0.0);
+            hidden.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+                hidden.depth_u16(),
+                crate::selection_indicator::SELECTION_INDICATOR_OPACITY_HIDDEN,
+            );
             (hidden, false)
         }
     };

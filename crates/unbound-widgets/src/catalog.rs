@@ -80,6 +80,7 @@ pub const DECORATIVE_PRIMITIVE_MODULES: &[&str] = &[
     "marquee",
     "procedural_grid",
     "ruler",
+    "selection_indicator",
     "shell_chrome_tabs",
     "skeleton",
     "slot_fixture",
@@ -5469,7 +5470,7 @@ mod interactive_tests {
 
     #[test]
     fn decorative_primitive_whitelist_contains_exact_eleven_sorted_modules() {
-        assert_eq!(DECORATIVE_PRIMITIVE_MODULES.len(), 12);
+        assert_eq!(DECORATIVE_PRIMITIVE_MODULES.len(), 13);
         assert!(DECORATIVE_PRIMITIVE_MODULES.windows(2).all(|w| w[0] < w[1]));
         for module in [
             "docking_overlay",
@@ -5479,6 +5480,7 @@ mod interactive_tests {
             "marquee",
             "procedural_grid",
             "ruler",
+            "selection_indicator",
             "shell_chrome_tabs",
             "skeleton",
             "slot_fixture",

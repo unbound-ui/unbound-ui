@@ -65,9 +65,9 @@ Win11 Fluent 不使用多档死板的实色灰，而是通过**在后景（云�
    - `TextBox`、`NumberBox`、`AutoSuggestBox`、`ComboBox (Editable)` 以及自有的 `PinInput`、`HotkeyInput`、`AddressBar (Editing)`：
    - **未聚焦（Rest/Hover）**：四周 `1px` `CONTROL_STROKE`，底边叠加 `1px` 较深的 `OUTLINE_STRONG`。
    - **聚焦态（Focused）**：背景切换为实白/深黑 `INPUT_BG`，底部绘制 **`2.0 px` 高的 `Token::PRIMARY` 强调色底边**（随圆角内缩），不绘制外扩虚线框。
-4. **导航与列表项的“左侧选中胶囊条（Selection Pill）”规律**：
-   - `NavigationView`（`Sidebar` / `NavigationRail`）、`ListView`、`SelectorBar` 以及自有的 `Dock` 侧栏、`PropertyGrid` 激活行、`TimelineTrack` 选中轨：
-   - 选中项左侧垂直居中绘制 **`3.0 px` 宽、`16.0 px` 高、圆角 `1.5 px` 的 `Token::PRIMARY` 胶囊条**；按下瞬间高度可微缩至 `10.0 px` 以提供弹性反馈。
+4. **导航与列表项的“左侧选中胶囊条（Selection Pill）”规律（单一真相源：`crates/unbound-widgets/src/selection_indicator.rs`）**：
+   - `NavigationView`（`Sidebar` / `NavigationRail`）、`Select`、`Combobox`、`AutoComplete`、`SearchBox`、`AddressBar`、`Menu`、`ListBox`、`CommandPalette`、`TabActionsFlyout`、`TreeTable`、`GenericDataTable`、`PropertyGrid`、`WorkspaceSpacesFlyout` 等全仓纵向选择/列表/数据视图：
+   - 统一经 `crates/unbound-widgets/src/selection_indicator.rs`（`push_selection_indicator` / `push_selection_indicator_at`）以**恒定单图元槽位**发射：宽 **`3.0 px`**、标准高 **`16.0 px`**（矮行钳制 `min(target, (row_h - 8.0).max(6.0).min(row_h))`）、圆角 **`1.5 px`**、默认左内边距 **`2.0 px`**；填充恒定绑定 `Token::PRIMARY`（可见 `1.0` / 禁用选中 `0.30` / 隐藏 `0.0`），选中行底色收敛为 `Token::NAV_SELECTED`，纯悬停永不点亮竖条；按下且未减弱动效时垂直居中微缩至 `10.0 px`。
 5. **键盘焦点环（Focus Visual）**：
    - 非文本输入类控件通过 Tab 键聚焦时，在控件边界外扩 `3.0 px` 处绘制 `2.0 px` 宽、圆角 `radius + 2.0` 的 `Token::FOCUS_RING` 外框。
 
@@ -169,10 +169,11 @@ Win11 Fluent 不使用多档死板的实色灰，而是通过**在后景（云�
   * 可调尺寸浮层通过 `ResizableSpec` 声明 `UiStateScope::{Ephemeral, Scoped, Session, Persistent}`（框架层零磁盘 I/O）。
 
 ### 3. 导航与选择条选中胶囊条（Selection Pill Indicator）
-* **适用控件**：`NavigationView`（侧边栏项）、`ListView`（列表行）、`SelectorBar`（水平选择条）、`Dock`（活动面板标签）。
-* **几何规范**：固定为 **宽 `3.0 px`、高 `16.0 px`、全圆角 `1.5 px`**。
-* **对齐与布局**：沿选中项边缘居中对齐（纵向列表居左内缩 `3.0 px`，横向选择条沿底边居中），按下反馈时高度可微缩至 `10.0 px`。
-* **色彩映射**：激活态恒为 `Token::PRIMARY` 强调色；禁用态换为 `Token::TEXT_DISABLED`。
+* **单一真相源**：`crates/unbound-widgets/src/selection_indicator.rs`（常量 `SELECTION_INDICATOR_*`、状态 `SelectionIndicatorState`、恒定单图元槽位原语 `push_selection_indicator` / `push_selection_indicator_at`）。严禁在各控件内重复手写竖条尺寸、圆角或条件 `if` 分支 `push`。
+* **适用控件**：全仓纵向选择/列表/数据视图（`NavigationView`、`Select`、`Combobox`、`AutoComplete`、`SearchBox`、`AddressBar`、`Menu(selected)`、`ListBox`、`CommandPalette`、`TabActionsFlyout`、`TreeTable`、`GenericDataTable`、`PropertyGrid`、`WorkspaceSpacesFlyout`）及横向 `SelectorBar` / `Dock` 活动标签。
+* **几何规范**：固定为 **宽 `3.0 px`、标准高 `16.0 px`、全圆角 `1.5 px`**；矮行自动按 `min(target, (row_h - 8.0).max(6.0).min(row_h))` 安全钳制不越界。
+* **对齐与布局**：纵向列表默认距行左缘 `2.0 px`（`SELECTION_INDICATOR_INSET_X`，`NavigationView` 深度缩进走 `_at` 重载），垂直居中；按下且非禁用且未开启减弱动效时高度微缩至 `10.0 px`（`reduced_motion = true` 退化为恒定 `16.0 px`）。
+* **色彩与透明度映射**：填充恒定绑定 `Token::PRIMARY`，透明度三档分层为可见 `1.0`、禁用且已选中 `0.30`、隐藏 `0.0`（恒定槽位保活）；选中行底色统一收敛为 `Token::NAV_SELECTED`，纯鼠标悬停仅铺 `Token::HOVER` 绝不点亮竖条。
 
 ---
 
@@ -253,7 +254,7 @@ Windows 11 Fluent 体系的核心特征是窗口后景材质的多样性。控�
 3. **专业数据编辑与属性检视同化（PropertyGrid / SchemaForm / QueryBuilder / TreeTable）**：
    - 分组折叠头：对齐 `Expander`，左侧展开 Chevron 图标，右侧辅助标签字号 `12.0 px`（`TEXT_SECONDARY`）；
    - 键值编辑单元：属性行高固定 `36.0 px`，内嵌的数值输入、颜色选择、下拉枚举零二次封装，直接内联 `NumberBox`、`ColorPicker`、`ComboBox` 基准原型；
-   - 选中行指示：激活行背景铺 `Token::CONTROL_FILL` 薄纱，左侧边界内缩 `3.0 px` 绘制 `3.0 × 16.0 px` `PRIMARY` 胶囊条。
+   - 选中行指示：激活行背景铺 `Token::NAV_SELECTED` 浅底，经 `selection_indicator.rs` 在左侧边界内缩 `2.0 px` 恒定发射 `3.0 × 16.0 px`（`r=1.5`）`Token::PRIMARY` 胶囊条。
 4. **扩展输入与导航同化（PinInput / HotkeyInput / AddressBar / ShortcutBar）**：
    - 单元格外形：单格输入槽位固定高度 `32.0 px`、圆角 `4.0 px`、背景 `Token::CONTROL_FILL`；
    - 聚焦反馈：聚焦单元格四周不出现外扩实线框，而是在槽位底边呈现 **`2.0 px` 强调色 `Token::PRIMARY` 底边线**（与 `TextBox` 聚焦底边完全一致）；

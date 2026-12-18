@@ -18,6 +18,7 @@ use crate::marquee::{MarqueeMode, MarqueeSession, rects_strictly_intersect};
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::scroll::{ScrollBarDesc, ScrollPointerEvent, emit_scrollbar};
 use crate::search_box::SearchBoxState;
+use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicator};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 const LAYER: u8 = 1;
@@ -1157,7 +1158,7 @@ pub fn emit_generic_data_table(
     glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
     let mut primitives =
-        Vec::with_capacity(4 + desc.columns.len() + desc.visible_row_slots + glyphs.len());
+        Vec::with_capacity(4 + desc.columns.len() + desc.visible_row_slots * 3 + glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len());
     let r = desc.rect;
     let z = desc.z;
@@ -1200,8 +1201,8 @@ pub fn emit_generic_data_table(
         None
     };
 
-    // 固定数量的虚拟化可视行槽位（保证 24 态恒定图元数）
-    for slot_idx in 0..desc.visible_row_slots {
+    // 复用行槽位几何与选中判定，避免行底板循环与指示条循环重复计算。
+    let row_slot_geom = |slot_idx: usize| {
         let logical_idx = first_row + slot_idx;
         let ry = header_r.max().y + slot_idx as f32 * desc.row_height;
         let row_r = Rect::new(
@@ -1211,8 +1212,14 @@ pub fn emit_generic_data_table(
             desc.row_height,
         );
         let is_selected = logical_idx < visible_len && state.selected_rows.contains(&logical_idx);
+        (logical_idx, row_r, is_selected)
+    };
+
+    // 固定数量的虚拟化可视行槽位（保证 24 态恒定图元数）
+    for slot_idx in 0..desc.visible_row_slots {
+        let (logical_idx, row_r, is_selected) = row_slot_geom(slot_idx);
         let fill = if is_selected {
-            Token::SELECTION
+            Token::NAV_SELECTED
         } else if hovered_row == Some(logical_idx) {
             Token::HOVER
         } else if slot_idx % 2 == 1 {
@@ -1229,6 +1236,17 @@ pub fn emit_generic_data_table(
             Token::DIVIDER,
             z + 2,
         ));
+    }
+    // 恒定选中指示条槽位（紧随行底与格线之后发射，保持既有行背景槽位索引稳定）
+    for slot_idx in 0..desc.visible_row_slots {
+        let (_, row_r, is_selected) = row_slot_geom(slot_idx);
+        // 表格状态不跟踪单行按压态，传 pressed = false 避免按压非选中行误微缩已选行竖条。
+        push_selection_indicator(
+            &mut primitives,
+            row_r,
+            SelectionIndicatorState::new(is_selected, false, control.disabled, false),
+            z + 2,
+        );
     }
 
     // 底部汇总统计栏（Summary Footer）
@@ -1765,5 +1783,106 @@ mod tests {
             2_000,
         );
         assert_eq!(hit, Some(40), "First slot must hit logical row 40");
+    }
+
+    #[test]
+    fn generic_data_table_emits_constant_selection_indicator_and_nav_selected() {
+        use crate::selection_indicator::{
+            SELECTION_INDICATOR_HEIGHT, SELECTION_INDICATOR_INSET_X,
+            SELECTION_INDICATOR_OPACITY_DISABLED, SELECTION_INDICATOR_RADIUS,
+            SELECTION_INDICATOR_WIDTH,
+        };
+
+        let cols = vec![
+            DataColumnSpec::new("id", "ID", 80.0),
+            DataColumnSpec::new("name", "Name", 160.0),
+        ];
+        let rows = vec![
+            vec!["1".into(), "Alpha".into()],
+            vec!["2".into(), "Beta".into()],
+            vec!["3".into(), "Gamma".into()],
+        ];
+        let rect = Rect::new(10.0, 20.0, 320.0, 200.0);
+        let desc = GenericDataTableDesc::new(rect, cols, 4).with_rows(rows);
+
+        let empty_state = GenericDataTableState::new();
+        let mut selected_state = GenericDataTableState::new();
+        selected_state.selected_rows.push(1);
+        selected_state.focused_row = Some(2);
+
+        let unselected_out =
+            emit_generic_data_table(88, &desc, &empty_state, ControlState::default(), &[]);
+        let selected_out = emit_generic_data_table(
+            88,
+            &desc,
+            &selected_state,
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &[],
+        );
+        let disabled_out = emit_generic_data_table(
+            88,
+            &desc,
+            &selected_state,
+            ControlState {
+                disabled: true,
+                ..ControlState::default()
+            },
+            &[],
+        );
+
+        assert_eq!(
+            unselected_out.primitives.len(),
+            selected_out.primitives.len(),
+            "selected and unselected states must keep constant primitive count"
+        );
+        assert_eq!(selected_out.primitives.len(), disabled_out.primitives.len());
+
+        // 选中行底色由 Token::SELECTION 收敛为 Token::NAV_SELECTED。
+        assert!(
+            selected_out
+                .primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::NAV_SELECTED.raw()))
+        );
+        assert!(
+            !selected_out
+                .primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::SELECTION.raw()))
+        );
+
+        // 4 个可见行槽位各自发射 1 个恒定指示条槽位，仅选中行可见（纯悬停焦点行不点亮）。
+        let indicators: Vec<_> = selected_out
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+                    && (p.size[0] - SELECTION_INDICATOR_WIDTH).abs() < 1e-4
+                    && (p.radii()[0] - SELECTION_INDICATOR_RADIUS).abs() < 1e-4
+            })
+            .collect();
+        assert_eq!(indicators.len(), 4);
+        let visible: Vec<_> = indicators.iter().filter(|p| p.opacity() > 0.5).collect();
+        assert_eq!(visible.len(), 1);
+        assert!((visible[0].size[1] - SELECTION_INDICATOR_HEIGHT).abs() < 1e-4);
+        let expected_x = rect.origin.x + 2.0 + SELECTION_INDICATOR_INSET_X;
+        assert!((visible[0].local_pos[0] - expected_x).abs() < 1e-4);
+
+        let disabled_visible: Vec<_> = disabled_out
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+                    && (p.size[0] - SELECTION_INDICATOR_WIDTH).abs() < 1e-4
+                    && p.opacity() > 0.0
+            })
+            .collect();
+        assert_eq!(disabled_visible.len(), 1);
+        assert!(
+            (disabled_visible[0].opacity() - SELECTION_INDICATOR_OPACITY_DISABLED).abs() < 0.02
+        );
     }
 }

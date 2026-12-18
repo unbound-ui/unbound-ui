@@ -10,6 +10,7 @@ use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_theme::Token;
 
 use crate::primitive::{glyphs, outlined, surface};
+use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicator};
 use crate::switch::CONTROL_LAYER;
 use crate::{
     ControlState, OverlayElevationTier, OverlaySurface, PointerPhase, SurfaceChrome, WidgetOutput,
@@ -521,8 +522,9 @@ pub fn emit_autocomplete_with_suggestions(
             let Some(label) = desc.suggestions.get(idx) else {
                 continue;
             };
-            let row_fill = if highlighted == Some(idx) {
-                Token::SELECTION
+            let is_highlighted = highlighted == Some(idx);
+            let row_fill = if is_highlighted {
+                Token::NAV_SELECTED
             } else {
                 // ListViewItem 的静息底色是透明，让浮层底色透出来。
                 Token::NONE
@@ -531,6 +533,12 @@ pub fn emit_autocomplete_with_suggestions(
                 .primitives
                 // ListViewItem 圆角 = ControlCornerRadius = 4。
                 .push(surface(row_r, 4.0, row_fill, 1));
+            push_selection_indicator(
+                &mut overlay.primitives,
+                row_r,
+                SelectionIndicatorState::new(is_highlighted, false, state.disabled, false),
+                2,
+            );
             let key = autocomplete_option_node(node, idx);
             overlay.with_sub_control(
                 key,
@@ -618,11 +626,27 @@ mod tests {
             chrome.elevation_shadow,
             OverlayElevationTier::Menu.shadow_radius()
         );
-        assert_eq!(ov.primitives.len(), 2);
+        // 每行固定 1 个底板 + 1 个恒定槽位左侧选中指示条（2 行 × 2 = 4）。
+        assert_eq!(ov.primitives.len(), 4);
         assert_eq!(
             crate::f16::unpack_radii(ov.primitives[0].corner_radii),
             [4.0; 4]
         );
+        assert_eq!(
+            ov.primitives[0].fill_token_or_uv,
+            u32::from(Token::NAV_SELECTED.raw())
+        );
+        assert_eq!(
+            ov.primitives[1].fill_token_or_uv,
+            u32::from(Token::PRIMARY.raw())
+        );
+        assert!((ov.primitives[1].opacity() - 1.0).abs() < 0.01);
+        assert!((ov.primitives[1].size[0] - 3.0).abs() < 1e-4);
+        assert_eq!(
+            ov.primitives[2].fill_token_or_uv,
+            u32::from(Token::NONE.raw())
+        );
+        assert_eq!(ov.primitives[3].opacity(), 0.0);
 
         // 验证四档 SurfaceStyle 解析与顶部微高光响应。
         let acrylic = chrome.resolve(crate::SurfaceContext::default().with_supports_backdrop(true));

@@ -9382,12 +9382,11 @@ fn emit_showcase_search_overlay(
             0.0
         };
     if footer_h > 0.0 {
+        // 浮层底板与描边由 `overlay.surface_chrome` 持有（不在 `overlay.primitives[0..2]`）；
+        // 此处仅扩展 `surface_chrome.rect`，避免误拉伸首行选中底板与 3×16px 左侧指示条覆盖第二行。
         overlay.bounds.size.y += footer_h;
-        if let Some(bg) = overlay.primitives.get_mut(0) {
-            bg.size[1] += footer_h;
-        }
-        if let Some(border) = overlay.primitives.get_mut(1) {
-            border.size[1] += footer_h;
+        if let Some(chrome) = overlay.surface_chrome.as_mut() {
+            chrome.rect.size.y += footer_h;
         }
         let footer_rect = Rect::new(
             orig_bounds.origin.x,

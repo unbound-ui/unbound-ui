@@ -26,6 +26,9 @@ use crate::reorder::{
     reconcile_linear, sanitize_linear_overlay,
 };
 use crate::scroll::PersistKey;
+use crate::selection_indicator::{
+    SELECTION_INDICATOR_WIDTH, SelectionIndicatorState, push_selection_indicator,
+};
 use crate::shortcut_hint::{
     emit_shortcut_hint, emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc,
 };
@@ -35,7 +38,7 @@ use crate::{ControlState, FocusEmit, PointerPhase, WidgetOutput};
 /// 标准行高。
 pub const LIST_BOX_ROW_HEIGHT: f32 = 32.0;
 /// 选中指示条宽度。
-pub const LIST_BOX_INDICATOR: f32 = 3.0;
+pub const LIST_BOX_INDICATOR: f32 = SELECTION_INDICATOR_WIDTH;
 /// 控件圆角。
 pub const LIST_BOX_RADIUS: f32 = 4.0;
 /// 窄行宽仲裁时左侧行文案保留的最小可读宽度（逻辑像素）。
@@ -620,11 +623,12 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         };
         let selected = desc.selected == Some(index);
         let row_hovered = desc.hovered == Some(index);
+        let row_pressed = pressed && !disabled && (row_hovered || desc.hovered.is_none());
         let fill = if disabled {
             Token::CONTROL_DISABLED_BG
         } else if selected {
-            Token::PRIMARY_SOFT
-        } else if pressed && (row_hovered || desc.hovered.is_none()) {
+            Token::NAV_SELECTED
+        } else if row_pressed {
             Token::PRESSED
         } else if row_hovered || hovered {
             Token::HOVER
@@ -632,17 +636,12 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             Token::NONE
         };
         primitives.push(surface(row, 0.0, fill, z + 1));
-        let indicator = Rect::new(row.origin.x, row.origin.y, LIST_BOX_INDICATOR, row.height());
-        primitives.push(surface(
-            indicator,
-            0.0,
-            if selected && !disabled {
-                Token::PRIMARY
-            } else {
-                Token::NONE
-            },
+        push_selection_indicator(
+            &mut primitives,
+            row,
+            SelectionIndicatorState::new(selected, row_pressed, disabled, false),
             z + 2,
-        ));
+        );
 
         if let Some(spec) = desc.shortcut_for_row(index).filter(|s| !s.is_empty()) {
             let avail_w = desc.row_shortcut_available_width(index);
@@ -1523,9 +1522,32 @@ mod tests {
     fn the_selected_row_draws_a_primary_indicator() {
         let d = desc();
         let output = emit_list_box(1, &d, ControlState::default(), &mut []);
-        // 外框 1 个图元，随后每行 2 个；选中行是第 2 行，其指示条位于下标 4。
-        let indicator = output.primitives[4].fill_token_or_uv as u16;
-        assert_eq!(indicator, Token::PRIMARY.raw());
+        // 外框 1 个图元，随后每行 2 个；选中行是第 2 行，底色位于下标 3、指示条位于下标 4。
+        assert_eq!(output.primitives[3].fill_token_or_uv as u16, Token::NAV_SELECTED.raw());
+        let indicator = output.primitives[4];
+        assert_eq!(indicator.prim_type(), unbound_gpu::data::PrimType::RoundedRect);
+        assert_eq!(indicator.fill_token_or_uv as u16, Token::PRIMARY.raw());
+        assert!((indicator.size[0] - 3.0).abs() < 0.01);
+        assert!((indicator.size[1] - 16.0).abs() < 0.01);
+        assert!((indicator.local_pos[0] - 2.0).abs() < 0.01);
+        assert!((indicator.local_pos[1] - 40.0).abs() < 0.01);
+        assert!((indicator.opacity() - 1.0).abs() < 0.01);
+        // 未选中行指示条恒定槽位不可见
+        assert_eq!(output.primitives[2].opacity(), 0.0);
+
+        // 禁用态选中行指示条降透明度至 0.30 且保持 16px 高度
+        let disabled_out = emit_list_box(
+            1,
+            &d,
+            ControlState {
+                disabled: true,
+                phase: PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+            &mut [],
+        );
+        assert!((disabled_out.primitives[4].opacity() - 0.30).abs() < 0.02);
+        assert!((disabled_out.primitives[4].size[1] - 16.0).abs() < 0.01);
     }
 
     #[test]

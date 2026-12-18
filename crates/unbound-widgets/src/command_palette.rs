@@ -6,7 +6,6 @@
 use accesskit::Role;
 use rustc_hash::FxHashMap;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{
     parse_shortcut_str, CommandId, CommandMeta, CommandRegistry, CursorKind, EffectiveBinding,
     HitRegion, InputSequence, KeyDisplayDialect, KeymapOverrides, Shape, ShortcutDisplaySpec,
@@ -19,7 +18,8 @@ use unbound_theme::Token;
 use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::menu::arbitrate_row_shortcut;
-use crate::primitive::{glyphs, instance, outlined, surface};
+use crate::primitive::{glyphs, outlined, surface};
+use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicator};
 use crate::search_box::SearchBoxState;
 use crate::shortcut_hint::emit_shortcut_hint;
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride};
@@ -42,8 +42,6 @@ const PALETTE_RADIUS: f32 = 8.0;
 const INPUT_RADIUS: f32 = 4.0;
 /// 结果行圆角。对齐 WinUI `ListViewItemCornerRadius = 4` / `ControlCornerRadius = 4`。
 const ROW_RADIUS: f32 = 4.0;
-/// 高亮行左侧强调条宽度（沿用本组件既有的行标记语义）。
-const ROW_MARKER_WIDTH: f32 = 3.0;
 
 /// 面板中的单条命令。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -719,9 +717,9 @@ impl CommandPaletteTokens {
             // 搜索框底色对齐 WinUI `ControlFillColorDefault`（AutoSuggestBox）。
             input: Token::CONTROL_FILL,
             row: Token::NONE,
-            row_selected: Token::PRIMARY_SOFT,
+            row_selected: Token::NAV_SELECTED,
             text: Token::TEXT_PRIMARY,
-            text_selected: Token::PRIMARY,
+            text_selected: Token::TEXT_PRIMARY,
             hint: Token::TEXT_SECONDARY,
             focus_ring: Token::FOCUS_RING,
         }
@@ -837,23 +835,13 @@ pub fn emit_command_row(
         0.0,
         desc.z,
     ));
-    // 高亮标记槽位始终存在，仅用不透明度切换，保证各状态图元数恒定。
-    let mut marker = instance(
-        Rect::new(rect.origin.x, rect.origin.y, ROW_MARKER_WIDTH, rect.size.y),
-        [0.0; 4],
-        tokens.text_selected,
-        Token::NONE,
-        0.0,
-        0.0,
-        PrimType::Line,
-        SubElement::Content,
+    // 高亮标记槽位始终存在，通过共享原语恒定发射 1 个 3×16px 胶囊图元，保证各状态图元数恒定。
+    push_selection_indicator(
+        &mut primitives,
+        rect,
+        SelectionIndicatorState::from_control(highlighted, control, false),
         desc.z,
     );
-    marker.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
-        marker.depth_u16(),
-        if highlighted { 1.0 } else { 0.0 },
-    );
-    primitives.push(marker);
     glyphs(
         label,
         if highlighted {
@@ -1274,5 +1262,62 @@ mod tests {
         locked_col.set_surface_context(crate::SurfaceContext::default().with_supports_backdrop(true));
         locked_col.push(12, locked);
         assert!(locked_col.backdrops.is_empty());
+    }
+
+    #[test]
+    fn highlighted_row_uses_fluent2_selection_indicator_and_nav_selected_tokens() {
+        use unbound_gpu::data::PrimType;
+
+        let tokens = CommandPaletteTokens::standard();
+        assert_eq!(tokens.row_selected, Token::NAV_SELECTED);
+        assert_eq!(tokens.text_selected, Token::TEXT_PRIMARY);
+
+        let desc = CommandPaletteDesc::new(Rect::new(100.0, 60.0, 560.0, 260.0));
+        let mut st = state();
+        st.selected = 0;
+
+        let row0 = emit_command_row(&desc, &st, 0, ControlState::default(), &[], &[], tokens);
+        let row1 = emit_command_row(&desc, &st, 1, ControlState::default(), &[], &[], tokens);
+        assert_eq!(row0.primitives.len(), row1.primitives.len());
+
+        // Highlighted row: NAV_SELECTED bg + 3x16 RoundedRect PRIMARY pill at x+2.0
+        assert_eq!(row0.primitives[0].fill_token_or_uv, u32::from(Token::NAV_SELECTED.raw()));
+        let ind0 = row0.primitives[1];
+        assert_eq!(ind0.prim_type(), PrimType::RoundedRect);
+        assert_eq!(ind0.fill_token_or_uv, u32::from(Token::PRIMARY.raw()));
+        assert!((ind0.size[0] - 3.0).abs() < 0.01);
+        assert!((ind0.size[1] - 16.0).abs() < 0.01);
+        assert!((ind0.opacity() - 1.0).abs() < 0.01);
+
+        // Pressed highlighted row shrinks pill to 10px
+        let row0_pressed = emit_command_row(
+            &desc,
+            &st,
+            0,
+            ControlState {
+                phase: PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+            &[],
+            &[],
+            tokens,
+        );
+        assert!((row0_pressed.primitives[1].size[1] - 10.0).abs() < 0.01);
+
+        // Unhighlighted hovered row: HOVER bg + hidden indicator (opacity 0.0)
+        let row1_hover = emit_command_row(
+            &desc,
+            &st,
+            1,
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &[],
+            &[],
+            tokens,
+        );
+        assert_eq!(row1_hover.primitives[0].fill_token_or_uv, u32::from(Token::HOVER.raw()));
+        assert_eq!(row1_hover.primitives[1].opacity(), 0.0);
     }
 }

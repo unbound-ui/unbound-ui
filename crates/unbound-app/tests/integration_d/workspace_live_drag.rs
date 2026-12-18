@@ -1423,7 +1423,9 @@ fn workspace_shell_multi_window_host_bridge_emits_commands_and_syncs_workspace()
         shell: RefCell::new(shell_a),
         delegate: RefCell::new(TestDelegate),
     };
-    let mut rt_a = AppRuntime::new(app_a, Vec2::new(800.0, 500.0));
+    // os_scale = 2.0 时物理尺寸 1600×1000 对应逻辑视口 800×500（与下方 bounds_a 一致），
+    // 确保融合标签栏有足够空间同时容纳两个标签并命中 slots_a[0]。
+    let mut rt_a = AppRuntime::new(app_a, Vec2::new(1600.0, 1000.0));
     rt_a.context_mut().os_scale = 2.0;
     rt_a.frame(0.0);
 

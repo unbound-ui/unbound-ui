@@ -500,7 +500,7 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
     use unbound_gpu::data::PrimType;
     use unbound_theme::{SurfaceStyle, ThemeKind};
     use unbound_widgets::button::{ButtonDesc, emit_button};
-    use unbound_widgets::overlay::{ACRYLIC_OVERLAY_RADIUS, AcrylicPreset};
+    use unbound_widgets::overlay::ACRYLIC_OVERLAY_RADIUS;
     use unbound_widgets::{
         AnnotatedScrollBarDesc, MediaTransportControlsDesc, MediaTransportControlsState,
         MinimapDesc, MinimapState, OverlayElevationTier, PerfStatusBarItemDesc,

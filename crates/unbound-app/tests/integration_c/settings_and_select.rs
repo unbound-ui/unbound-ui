@@ -1528,3 +1528,200 @@ fn select_popup_slide_in_animation_does_not_offset_option_hit_region() {
     assert_eq!(*rt.state(), 2);
     assert_eq!(rt.select_controlled_rollback_count(), 0);
 }
+
+#[test]
+fn select_popup_renders_fluent2_selection_indicator_and_zero_text_shift() {
+    const ROOT_KEY: u64 = 0x2223_1000;
+    const SELECT_KEY: u64 = 0x2223_1001;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Pick {
+        Choose(usize),
+    }
+
+    struct IndicatorSelectApp {
+        disabled_selected: bool,
+    }
+
+    impl Application for IndicatorSelectApp {
+        type State = usize;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            0
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if matches!(event, AppEvent::Click { .. })
+                && !ctx.is_widget_consumed()
+                && let Some(Pick::Choose(idx)) = event.action::<Pick>(ctx)
+            {
+                *state = idx;
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container()
+                    .column()
+                    .size(480.0, 360.0)
+                    .padding(unbound_abi::Edges::all(24.0)),
+                |ui| {
+                    let mut desc = SelectDesc::new(
+                        unbound_math::Rect::new(0.0, 0.0, 220.0, 32.0),
+                        vec!["Alpha".to_owned(), "Beta".to_owned(), "Gamma".to_owned()],
+                    )
+                    .selected(*state);
+                    if self.disabled_selected {
+                        desc = desc.with_disabled_option_reason(0, "Locked option");
+                    }
+                    ui.select_action(SELECT_KEY, desc, Pick::Choose);
+                },
+            );
+        }
+    }
+
+    let find_pill = |prims: &[unbound_gpu::data::GpuPrimitiveInstance]| {
+        prims
+            .iter()
+            .find(|p| {
+                p.prim_type() == unbound_gpu::data::PrimType::RoundedRect
+                    && p.fill_token_or_uv == u32::from(unbound_theme::Token::PRIMARY.raw())
+                    && (p.size[0] - unbound_widgets::SELECTION_INDICATOR_WIDTH).abs() < 0.05
+            })
+            .copied()
+    };
+
+    let min_glyph_x = |prims: &[unbound_gpu::data::GpuPrimitiveInstance]| {
+        prims
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p.prim_type(),
+                    unbound_gpu::data::PrimType::Glyph | unbound_gpu::data::PrimType::GlyphColor
+                )
+            })
+            .map(|p| p.local_pos[0])
+            .fold(f32::INFINITY, f32::min)
+    };
+
+    // 1. 正常展开：选中项使用 NAV_SELECTED 底色与可见 3x16 主题色胶囊条；未选项恒定槽位但 opacity = 0.0。
+    let mut rt = AppRuntime::new(
+        IndicatorSelectApp {
+            disabled_selected: false,
+        },
+        Vec2::new(480.0, 360.0),
+    );
+    rt.set_motion_policy(unbound_anim::MotionPolicy::reduced());
+    let _ = rt.frame(0.016);
+    let trigger_rect = rt.widget_rect(SELECT_KEY).expect("trigger rect");
+    let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.300);
+
+    let opt0_key = unbound_app::select_option_key(SELECT_KEY, 0);
+    let opt1_key = unbound_app::select_option_key(SELECT_KEY, 1);
+    let opt1_rect = rt.widget_rect(opt1_key).expect("option 1 rect");
+
+    let (s0, e0) = rt.scene().node_spans[&opt0_key];
+    let opt0_prims = &rt.scene().primitives[s0 as usize..e0 as usize];
+    assert_eq!(
+        opt0_prims[0].fill_token_or_uv,
+        u32::from(unbound_theme::Token::NAV_SELECTED.raw()),
+        "selected option fill must converge to Token::NAV_SELECTED"
+    );
+    let pill0 =
+        find_pill(opt0_prims).expect("selected option must contain left indicator primitive");
+    assert!((pill0.opacity() - 1.0).abs() < 0.02);
+    assert!((pill0.size[1] - unbound_widgets::SELECTION_INDICATOR_HEIGHT).abs() < 0.05);
+
+    let (s1, e1) = rt.scene().node_spans[&opt1_key];
+    let opt1_prims = &rt.scene().primitives[s1 as usize..e1 as usize];
+    let pill1_idle = find_pill(opt1_prims)
+        .expect("unselected option must keep constant indicator primitive slot");
+    assert_eq!(
+        pill1_idle.opacity(),
+        0.0,
+        "unselected option indicator must be hidden"
+    );
+    let opt1_glyph_x_unselected = min_glyph_x(opt1_prims);
+    assert!(
+        opt1_glyph_x_unselected.is_finite()
+            && opt1_glyph_x_unselected
+                >= opt1_rect.origin.x + unbound_widgets::select::SELECT_TEXT_INSET - 1.0,
+        "option label left edge must respect SELECT_TEXT_INSET"
+    );
+
+    // 2. 纯鼠标悬停在未选选项上：仅铺设悬停浅底，绝不点亮主题色竖条。
+    let _ = rt.pointer_move(opt1_rect.center());
+    let _ = rt.frame(0.016);
+    let (s1_hov, e1_hov) = rt.scene().node_spans[&opt1_key];
+    let opt1_hov_prims = &rt.scene().primitives[s1_hov as usize..e1_hov as usize];
+    assert_eq!(
+        opt1_hov_prims[0].fill_token_or_uv,
+        u32::from(unbound_theme::Token::CONTROL_HOVER.raw()),
+        "pure hover on unselected option should show hover surface"
+    );
+    let pill1_hov = find_pill(opt1_hov_prims)
+        .expect("hovered unselected option must retain constant indicator slot");
+    assert_eq!(
+        pill1_hov.opacity(),
+        0.0,
+        "pure mouse hover must never light up accent indicator"
+    );
+
+    // 3. 点击选中选项 1 后重新展开：选项 1 文本水平坐标零跳动，且指示条切换至选项 1。
+    let _ = rt.pointer_down(opt1_rect.center(), PointerButton::Left);
+    let _ = rt.pointer_up(opt1_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert_eq!(*rt.state(), 1);
+
+    let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.300);
+    let (s1_sel, e1_sel) = rt.scene().node_spans[&opt1_key];
+    let opt1_sel_prims = &rt.scene().primitives[s1_sel as usize..e1_sel as usize];
+    let opt1_glyph_x_selected = min_glyph_x(opt1_sel_prims);
+    assert!(
+        (opt1_glyph_x_unselected - opt1_glyph_x_selected).abs() < 1e-3,
+        "toggling selection must not shift option label horizontally: unselected={opt1_glyph_x_unselected}, selected={opt1_glyph_x_selected}"
+    );
+    let pill1_sel =
+        find_pill(opt1_sel_prims).expect("newly selected option must display indicator");
+    assert!((pill1_sel.opacity() - 1.0).abs() < 0.02);
+
+    // 4. 禁用且已选中的选项：保留 NAV_SELECTED 底色与 0.30 降透明度指示条。
+    let mut rt_disabled = AppRuntime::new(
+        IndicatorSelectApp {
+            disabled_selected: true,
+        },
+        Vec2::new(480.0, 360.0),
+    );
+    rt_disabled.set_motion_policy(unbound_anim::MotionPolicy::reduced());
+    let _ = rt_disabled.frame(0.016);
+    let trig_d = rt_disabled.widget_rect(SELECT_KEY).expect("trigger rect");
+    let _ = rt_disabled.pointer_down(trig_d.center(), PointerButton::Left);
+    let _ = rt_disabled.pointer_up(trig_d.center(), PointerButton::Left);
+    let _ = rt_disabled.frame(0.300);
+
+    let (sd0, ed0) = rt_disabled.scene().node_spans[&opt0_key];
+    let d0_prims = &rt_disabled.scene().primitives[sd0 as usize..ed0 as usize];
+    assert_eq!(
+        d0_prims[0].fill_token_or_uv,
+        u32::from(unbound_theme::Token::NAV_SELECTED.raw()),
+        "disabled selected option must retain NAV_SELECTED background"
+    );
+    let pill_d0 = find_pill(d0_prims).expect("disabled selected option must retain indicator");
+    assert!(
+        (pill_d0.opacity() - unbound_widgets::SELECTION_INDICATOR_OPACITY_DISABLED).abs() < 0.02,
+        "disabled selected option indicator opacity must be reduced to 0.30, got {}",
+        pill_d0.opacity()
+    );
+}

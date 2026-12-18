@@ -17924,7 +17924,7 @@ impl<'a> ViewBuilder<'a> {
 
                             let tokens = if is_disabled {
                                 let static_fill = if is_selected {
-                                    unbound_theme::Token::HOVER
+                                    unbound_theme::Token::NAV_SELECTED
                                 } else {
                                     unbound_theme::Token::NONE
                                 };
@@ -17940,7 +17940,7 @@ impl<'a> ViewBuilder<'a> {
                                 }
                             } else if is_selected {
                                 unbound_widgets::ButtonTokens {
-                                    fill: unbound_theme::Token::HOVER,
+                                    fill: unbound_theme::Token::NAV_SELECTED,
                                     fill_hover: unbound_theme::Token::HOVER,
                                     fill_pressed: unbound_theme::Token::PRESSED,
                                     fill_disabled: unbound_theme::Token::NONE,
@@ -17966,6 +17966,7 @@ impl<'a> ViewBuilder<'a> {
                                 .variant(unbound_widgets::ButtonVariant::Subtle)
                                 .left_align()
                                 .selected(is_selected)
+                                .with_selection_indicator(true)
                                 .with_font_size(14.0)
                                 .with_label_inset(unbound_widgets::select::SELECT_TEXT_INSET)
                                 .with_tokens(tokens);

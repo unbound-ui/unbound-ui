@@ -26,7 +26,8 @@ use unbound_theme::Token;
 use crate::icon_renderer::IconDrawCommand;
 use crate::input_dropdown::{
     InputDropdownFooter, compute_input_dropdown_footer_height,
-    emit_input_dropdown_footer_and_popover_with_shaper, emit_input_dropdown_row_highlight,
+    emit_input_dropdown_footer_and_popover_with_shaper,
+    emit_input_dropdown_row_highlight_with_indicator,
 };
 use crate::kbd::{KbdDesc, KbdSize, emit_kbd};
 use crate::overlay::{
@@ -36,6 +37,7 @@ use crate::overlay::{
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
+use crate::selection_indicator::SelectionIndicatorState;
 use crate::shell::{icon_motion_action, icon_motion_m1_dense};
 use crate::surface_chrome::SurfaceChrome;
 use crate::switch::CONTROL_LAYER;
@@ -2335,9 +2337,17 @@ fn emit_dropdown_overlay<F>(
         }
 
         let is_highlighted = state.highlighted_index == Some(idx);
-        emit_input_dropdown_row_highlight(&mut overlay, row_rect, is_highlighted, false, false, 1);
+        emit_input_dropdown_row_highlight_with_indicator(
+            &mut overlay,
+            row_rect,
+            is_highlighted,
+            false,
+            false,
+            SelectionIndicatorState::new(is_highlighted, false, entry.item.disabled, false),
+            1,
+        );
 
-        let mut text_left = row_rect.origin.x + 8.0;
+        let mut text_left = row_rect.origin.x + 10.0;
         if desc.selection_mode == SearchSelectionMode::Multiple
             && entry.item.kind == SearchItemKind::Normal
         {
@@ -2634,5 +2644,66 @@ mod input_dropdown_integration_tests {
         assert!((ov.snapshot.items[0].rect.height() - 40.0).abs() < 1e-3);
         assert!(!ov.snapshot.items[0].visible);
         assert!(ov.snapshot.items[1].visible);
+    }
+
+    #[test]
+    fn dropdown_emits_single_primary_indicator_pill_at_standard_height() {
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let desc = SearchBoxDesc::new(Rect::new(40.0, 16.0, 360.0, 32.0))
+            .with_items(vec![
+                SearchItem::new("a", "StaggeredLayout"),
+                SearchItem::new("b", "LottieVisualSource"),
+                SearchItem::new("c", "ScrollViewer"),
+            ])
+            .with_mode(SearchBoxMode::DropdownSuggest);
+        let mut state = SearchBoxState {
+            open: true,
+            highlighted_index: Some(0),
+            ..SearchBoxState::default()
+        };
+        let out = emit_search_box(
+            0x4455,
+            &desc,
+            &mut state,
+            ControlState {
+                focused: true,
+                ..ControlState::default()
+            },
+            viewport,
+            &SearchBoxVisual::default(),
+        );
+        assert_eq!(out.overlays.len(), 1);
+        let ov = &out.overlays[0];
+        assert!(
+            ov.surface_chrome.is_some(),
+            "popup background and border must live on surface_chrome so primitives[0..2] stay row 0"
+        );
+        let indicators: Vec<_> = ov
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.prim_type() == unbound_gpu::data::PrimType::RoundedRect
+                    && (p.size[0] - crate::selection_indicator::SELECTION_INDICATOR_WIDTH).abs()
+                        < 1e-4
+                    && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+            })
+            .collect();
+        assert_eq!(
+            indicators.len(),
+            3,
+            "every visible row emits 1 constant slot"
+        );
+        let visible: Vec<_> = indicators.iter().filter(|p| p.opacity() > 0.5).collect();
+        assert_eq!(
+            visible.len(),
+            1,
+            "at most 1 transient suggestion row may display the accent indicator pill"
+        );
+        assert!(
+            (visible[0].size[1] - crate::selection_indicator::SELECTION_INDICATOR_HEIGHT).abs()
+                < 1e-4,
+            "active row indicator height must remain 16px, got {}",
+            visible[0].size[1]
+        );
     }
 }

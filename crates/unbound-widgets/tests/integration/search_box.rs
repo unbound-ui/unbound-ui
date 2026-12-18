@@ -1088,3 +1088,64 @@ fn adaptive_popup_height_expands_without_hard_cap_and_anchors_acrylic_flush_scro
     );
     assert!(short_out.scroll_areas[0].content_size.y > short_out.scroll_areas[0].viewport.height());
 }
+
+#[test]
+fn dropdown_selection_indicator_uses_constant_slot_and_10px_content_inset() {
+    use unbound_icons::FluentIcon;
+    use unbound_theme::Token;
+
+    let items = vec![
+        SearchItem::new("open", "Open File").with_leading_icon(FluentIcon::Folder),
+        SearchItem::new("save", "Save File").with_leading_icon(FluentIcon::Save),
+    ];
+    let desc = SearchBoxDesc::new(base_rect())
+        .with_mode(SearchBoxMode::DropdownSuggest)
+        .with_show_leading_icons(true)
+        .with_items(items);
+    let mut state = SearchBoxState::new();
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::FocusGained { now_ms: 100 },
+    );
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::ClickTrigger { now_ms: 120 },
+    );
+
+    let out_initial = emit_default(&desc, &mut state);
+    let ov0 = &out_initial.overlays[0];
+    let prim_count_initial = ov0.primitives.len();
+
+    let visible_pills: Vec<_> = ov0
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+                && (p.size[0] - 3.0).abs() < 1e-4
+                && p.opacity() > 0.5
+        })
+        .collect();
+    assert_eq!(visible_pills.len(), 1);
+    assert!(
+        ov0.primitives
+            .iter()
+            .any(|p| p.fill_token_or_uv == u32::from(Token::NAV_SELECTED.raw()))
+    );
+
+    // 验证前置图标左缘距行左缘为 10px（与 x+2..5 的 3px 指示条留有 5px 呼吸间距）。
+    let row_origin_x = ov0.primitives[0].local_pos[0];
+    let first_icon_x = ov0.icons[0].rect.origin.x;
+    assert!(
+        (first_icon_x - (row_origin_x + 10.0)).abs() < 1e-3,
+        "expected leading content inset 10px from row left ({}), got {}",
+        row_origin_x + 10.0,
+        first_icon_x
+    );
+
+    // 切换高亮到下一项后，图元总数严格恒定（Stable Shape）。
+    reduce_search_box(&desc, &mut state, &key(SearchBoxKey::ArrowDown));
+    let out_moved = emit_default(&desc, &mut state);
+    assert_eq!(out_moved.overlays[0].primitives.len(), prim_count_initial);
+}

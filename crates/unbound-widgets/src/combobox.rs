@@ -20,6 +20,7 @@ use crate::overlay::{
 };
 use crate::primitive::{chevron_down_strokes, glyphs as emit_glyphs, outlined, surface};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
+use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicator};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
@@ -1163,21 +1164,30 @@ pub fn emit_combobox_popup_with_placement(
         .saturating_add(visible_limit)
         .min(state.filtered.len());
 
+    let indicator_anchor = state.selected.or(state.highlighted);
     for pos in first_visible..last_visible {
         let index = state.filtered[pos];
         let item = &desc.items[index];
         let y = list_viewport.origin.y + pos as f32 * COMBO_ROW - scroll_y;
         let rect = Rect::new(list_viewport.origin.x, y, list_viewport.size.x, COMBO_ROW);
-        let fill = if state.highlighted == Some(index) {
+        let is_indicator_row = indicator_anchor == Some(index);
+        let is_temp_highlighted = state.highlighted == Some(index) && !is_indicator_row;
+        let fill = if is_indicator_row {
             Token::NAV_SELECTED
-        } else if hovered == Some(index) {
-            Token::NAV_HOVER
+        } else if is_temp_highlighted || hovered == Some(index) {
+            Token::HOVER
         } else {
             Token::NONE
         };
         overlay
             .primitives
             .push(surface(rect, COMBO_ITEM_RADIUS, fill, 1));
+        push_selection_indicator(
+            &mut overlay.primitives,
+            rect,
+            SelectionIndicatorState::new(is_indicator_row, false, item.disabled, false),
+            2,
+        );
         if item.disabled {
             overlay.primitives.push(surface(
                 Rect::new(
@@ -1407,14 +1417,14 @@ mod tests {
         assert!(output.overlays[0].surface_chrome.is_some());
         assert_eq!(
             output.overlays[0].primitives.len(),
-            state.filtered().len(),
-            "one row surface per visible match"
+            state.filtered().len() * 2,
+            "one row surface + one constant selection indicator slot per visible match"
         );
         assert_eq!(output.overlays[0].a11y[0].1.role, Role::ListBox);
         let mut collector = crate::SceneCollector::new(0);
         collector.push(1, output);
-        // 面板底板 + 1px 顶部微高光（#2000）+ 每个可见选项行。
-        assert_eq!(collector.primitives.len(), 2 + state.filtered().len());
+        // 面板底板 + 1px 顶部微高光（#2000）+ 每个可见选项行（底板 + 恒定指示条槽位）。
+        assert_eq!(collector.primitives.len(), 2 + state.filtered().len() * 2);
         assert_eq!(collector.backdrops.len(), 1);
     }
 
@@ -1691,5 +1701,51 @@ mod tests {
             disabled_with_reason.disabled_reason(),
             Some("Display does not support tearing")
         );
+    }
+
+    #[test]
+    fn popup_anchors_selection_indicator_on_selected_and_distinguishes_temp_highlight() {
+        let desc = desc();
+        let mut state = ComboboxState::new(&desc);
+        state.open(&desc);
+        let popup = Rect::new(10.0, 50.0, 200.0, 4.0 * COMBO_ROW + COMBO_PADDING * 2.0);
+
+        // 1. 无持久 selected 时，指示条与 NAV_SELECTED 回退锚定到键盘 highlighted(0)，纯 hover(2) 仅铺 HOVER。
+        let fallback_out = emit_combobox_popup(&desc, &state, popup, Some(2), &mut []);
+        let prims = &fallback_out.overlays[0].primitives;
+        assert_eq!(prims.len(), state.filtered().len() * 2);
+        assert_eq!(
+            prims[0].fill_token_or_uv,
+            u32::from(Token::NAV_SELECTED.raw())
+        );
+        assert_eq!(prims[1].fill_token_or_uv, u32::from(Token::PRIMARY.raw()));
+        assert!((prims[1].opacity() - 1.0).abs() < 0.01);
+        assert!((prims[1].size[0] - 3.0).abs() < 1e-4);
+        assert!((prims[1].size[1] - 16.0).abs() < 1e-4);
+        // 纯 hover 行（index 2 -> prims[4], prims[5]）：仅 HOVER 底色，不亮竖条
+        assert_eq!(prims[4].fill_token_or_uv, u32::from(Token::HOVER.raw()));
+        assert_eq!(prims[5].opacity(), 0.0);
+
+        // 2. 确认选中第 0 项后重新展开并键盘移动到第 1 项：
+        // 指示条与 NAV_SELECTED 必须锚定在持久 selected(0)，临时 highlighted(1) 仅铺 HOVER 且不亮竖条。
+        let _ = state.key(&desc, ComboboxKey::Enter);
+        assert_eq!(state.selected(), Some(0));
+        state.set_query(&desc, "");
+        state.open(&desc);
+        let _ = state.key(&desc, ComboboxKey::Down);
+        assert_eq!(state.highlighted(), Some(1));
+
+        let split_out = emit_combobox_popup(&desc, &state, popup, Some(2), &mut []);
+        let sp = &split_out.overlays[0].primitives;
+        assert_eq!(sp.len(), state.filtered().len() * 2);
+        // 持久选中项 0：NAV_SELECTED + 可见指示条
+        assert_eq!(sp[0].fill_token_or_uv, u32::from(Token::NAV_SELECTED.raw()));
+        assert!((sp[1].opacity() - 1.0).abs() < 0.01);
+        // 键盘临时高亮项 1：仅 HOVER 底色，指示条隐藏
+        assert_eq!(sp[2].fill_token_or_uv, u32::from(Token::HOVER.raw()));
+        assert_eq!(sp[3].opacity(), 0.0);
+        // 纯鼠标悬停项 2：仅 HOVER 底色，指示条隐藏
+        assert_eq!(sp[4].fill_token_or_uv, u32::from(Token::HOVER.raw()));
+        assert_eq!(sp[5].opacity(), 0.0);
     }
 }
