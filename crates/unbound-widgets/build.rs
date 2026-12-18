@@ -53,6 +53,7 @@ fn main() {
         "reorder",
         "search_box",
         "shell",
+        "shell_chrome_tabs",
         "shortcut_hint_popover",
         "slot_fixture",
         "snapshot",
