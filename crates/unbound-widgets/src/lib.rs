@@ -959,6 +959,7 @@ pub use shortcut_hint_popover::{
     ShortcutHintItem, ShortcutHintPopoverDesc, ShortcutHintPopoverLayout,
     ShortcutHintPopoverRowLayout, ShortcutHintPopoverState, compute_shortcut_hint_popover_layout,
     compute_shortcut_hint_popover_layout_with_shaper,
+    emit_shortcut_hint_popover_into_output_with_text_ctx,
     emit_shortcut_hint_popover_into_overlay_with_shaper, emit_shortcut_hint_popover_with_shaper,
     emit_shortcut_hint_popover_with_text_ctx, shortcut_hint_popover_overlay_key,
 };
@@ -1351,17 +1352,20 @@ pub use marquee::{
 };
 pub use masonry::{AspectRatioBoxDesc, MasonryDesc, MasonryItem, emit_masonry};
 pub use menu::{
-    CONTEXT_MENU_ITEM_HEIGHT, MENU_ACRYLIC_SURFACE_OPACITY, MENU_BACKDROP_BLUR, MENU_ICON_SIZE,
-    MENU_ITEM_HEIGHT, MENU_ITEM_RADIUS, MENU_PANEL_PADDING, MENU_QUICK_ACTION_ICON_SIZE,
-    MENU_QUICK_ACTION_LABEL_SIZE, MENU_QUICK_ACTION_MIN_WIDTH, MENU_QUICK_BAR_HEIGHT, MENU_RADIUS,
-    MENU_SEPARATOR_HEIGHT, MENU_SLIDER_HEADER_HEIGHT, MENU_SLIDER_ITEM_HEIGHT,
-    MENU_SLIDER_MIN_WIDTH, MENU_SLIDER_THUMB_DOT, MENU_SLIDER_THUMB_SIZE, MENU_SLIDER_TRACK_HEIGHT,
-    MenuDesc, MenuItem, MenuItemId, MenuItemRenderRow, MenuQuickAction, MenuQuickActionRender,
+    CONTEXT_MENU_ITEM_HEIGHT, MENU_ACRYLIC_SURFACE_OPACITY, MENU_BACKDROP_BLUR,
+    MENU_FOOTER_CAPTION_FONT_SIZE, MENU_FOOTER_DIVIDER_HEIGHT, MENU_FOOTER_HEIGHT,
+    MENU_FOOTER_KEYBOARD_BUTTON_SIZE, MENU_ICON_SIZE, MENU_ITEM_HEIGHT, MENU_ITEM_RADIUS,
+    MENU_PANEL_PADDING, MENU_QUICK_ACTION_ICON_SIZE, MENU_QUICK_ACTION_LABEL_SIZE,
+    MENU_QUICK_ACTION_MIN_WIDTH, MENU_QUICK_BAR_HEIGHT, MENU_RADIUS, MENU_SEPARATOR_HEIGHT,
+    MENU_SLIDER_HEADER_HEIGHT, MENU_SLIDER_ITEM_HEIGHT, MENU_SLIDER_MIN_WIDTH,
+    MENU_SLIDER_THUMB_DOT, MENU_SLIDER_THUMB_SIZE, MENU_SLIDER_TRACK_HEIGHT, MenuDesc, MenuFooter,
+    MenuItem, MenuItemId, MenuItemRenderRow, MenuQuickAction, MenuQuickActionRender,
     MenuSliderSpec, MenuState, MenuWidget, SegmentOption, emit_menu,
-    emit_menu_with_quick_actions_text_ctx, emit_menu_with_rows,
-    emit_menu_with_rows_and_quick_actions, find_menu_item_by_id, find_menu_item_by_path,
-    find_menu_item_by_path_mut, find_menu_item_path_by_id, measure_menu_width, menu_item_node,
-    menu_quick_action_node, place_submenu_rect, sanitize_menu_separators,
+    emit_menu_with_quick_actions_and_footer_text_ctx, emit_menu_with_quick_actions_text_ctx,
+    emit_menu_with_rows, emit_menu_with_rows_and_quick_actions, find_menu_item_by_id,
+    find_menu_item_by_path, find_menu_item_by_path_mut, find_menu_item_path_by_id,
+    measure_menu_width, menu_footer_keyboard_node, menu_footer_shortcut_popover_key,
+    menu_item_node, menu_quick_action_node, place_submenu_rect, sanitize_menu_separators,
     set_menu_item_checked_by_id, set_menu_item_segment_by_id, set_menu_item_slider_value_by_id,
     submenu_panel_node,
 };
@@ -1463,8 +1467,8 @@ pub use panel_stack::{
     PANEL_STACK_MENU_RESET_ORDER, PanelSizing, PanelStackDensity, PanelStackHeaderAction,
     PanelStackHeaderState, PanelStackHeaderWidget, PanelStackItem, PanelStackLabels,
     PanelStackMenuAction, PanelStackMenuContext, PanelStackPointerOutcome, PanelStackState,
-    PanelStackVariant, build_panel_stack_context_menu, emit_panel_stack_header,
-    is_panel_stack_dragging, parse_panel_reorder_command,
+    PanelStackVariant, build_panel_stack_context_menu, build_panel_stack_context_menu_footer,
+    emit_panel_stack_header, is_panel_stack_dragging, parse_panel_reorder_command,
 };
 pub use pin_input::{PinInputDesc, PinInputState, emit_pin_input};
 pub use popconfirm::{PopconfirmDesc, emit_popconfirm};

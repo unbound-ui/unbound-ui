@@ -828,19 +828,19 @@ fn parse_single_token(raw: &str) -> Result<KeyCapTokenIr, ShortcutParseError> {
     };
 
     match head.to_ascii_lowercase().as_str() {
-        "mouse-left" | "mouseleft" => {
+        "mouse-left" | "mouseleft" | "left click" | "left-click" => {
             return Ok(KeyCapTokenIr::Mouse {
                 button: MouseButton::Left,
                 action_label,
             });
         }
-        "mouse-right" | "mouseright" => {
+        "mouse-right" | "mouseright" | "right click" | "right-click" => {
             return Ok(KeyCapTokenIr::Mouse {
                 button: MouseButton::Right,
                 action_label,
             });
         }
-        "mouse-middle" | "mousemiddle" => {
+        "mouse-middle" | "mousemiddle" | "middle click" | "middle-click" => {
             return Ok(KeyCapTokenIr::Mouse {
                 button: MouseButton::Middle,
                 action_label,
@@ -910,10 +910,16 @@ fn is_mouse_or_wheel_prefix(prefix: &str) -> bool {
         prefix.trim().to_ascii_lowercase().as_str(),
         "mouse-left"
             | "mouseleft"
+            | "left click"
+            | "left-click"
             | "mouse-right"
             | "mouseright"
+            | "right click"
+            | "right-click"
             | "mouse-middle"
             | "mousemiddle"
+            | "middle click"
+            | "middle-click"
             | "mouse-back"
             | "mouse-x1"
             | "mousex1"
@@ -1035,5 +1041,22 @@ mod tests {
             parse_shortcut_str(&"a".repeat(600)),
             Err(ShortcutParseError::TooLong { .. })
         ));
+    }
+
+    #[test]
+    fn parse_shortcut_supports_mouse_click_aliases_as_vector_mouse_tokens() {
+        let spec = parse_shortcut_str("Alt+Left Click").expect("Alt+Left Click");
+        assert_eq!(spec.branches.len(), 1);
+        assert_eq!(spec.branches[0].steps.len(), 1);
+        assert_eq!(
+            spec.branches[0].steps[0].tokens,
+            vec![
+                KeyCapTokenIr::Keyboard("Alt".to_owned()),
+                KeyCapTokenIr::Mouse {
+                    button: MouseButton::Left,
+                    action_label: None,
+                },
+            ]
+        );
     }
 }

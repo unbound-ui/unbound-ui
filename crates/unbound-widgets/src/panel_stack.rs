@@ -35,7 +35,8 @@ use crate::ergonomics::{
     WidgetReduceCtx, WidgetReduceOutcome, WidgetTickOutcome,
 };
 use crate::icon_renderer::IconDrawCommand;
-use crate::menu::MenuItem;
+use crate::menu::{MenuFooter, MenuItem};
+use crate::shortcut_hint_popover::ShortcutHintItem;
 use crate::primitive::{glyphs, outlined, surface};
 use crate::reorder::{
     DragFinish, DragPhase, DragUpdate, DropPlacement, LinearDropPosition, LinearOrderOverlay,
@@ -323,6 +324,18 @@ pub struct PanelStackLabels {
     pub a11y_collapsed: String,
     /// 键盘重排 `LiveRegion` 播报模板（支持 `{title}`、`{position}`、`{total}` 占位符）。
     pub a11y_moved_template: String,
+    /// 右键菜单页脚快捷键提示弹窗标题。
+    pub shortcut_popover_title: String,
+    /// 右键菜单页脚快捷键提示弹窗简短说明。
+    pub shortcut_popover_description: String,
+    /// 右键菜单页脚快捷键项：独奏 / 反转（`Alt+Left Click`）。
+    pub shortcut_solo_invert: String,
+    /// 右键菜单页脚快捷键项：展开 / 折叠（`Enter / Space`）。
+    pub shortcut_toggle_expand: String,
+    /// 右键菜单页脚快捷键项：上移 / 下移排序（`Alt+Up / Alt+Down`）。
+    pub shortcut_reorder: String,
+    /// 右键菜单页脚键盘图标触发按钮与弹窗的无障碍名称。
+    pub shortcut_trigger_accessible_name: String,
 }
 
 impl Default for PanelStackLabels {
@@ -335,6 +348,13 @@ impl Default for PanelStackLabels {
             a11y_expanded: "Expanded".to_owned(),
             a11y_collapsed: "Collapsed".to_owned(),
             a11y_moved_template: "Moved {title} to position {position} of {total}".to_owned(),
+            shortcut_popover_title: "Panel Stack Shortcuts".to_owned(),
+            shortcut_popover_description:
+                "Use keyboard or modifier clicks on panel headers for quick control.".to_owned(),
+            shortcut_solo_invert: "Solo / Invert".to_owned(),
+            shortcut_toggle_expand: "Expand / Collapse".to_owned(),
+            shortcut_reorder: "Move Panel Up / Down".to_owned(),
+            shortcut_trigger_accessible_name: "Panel stack keyboard shortcuts".to_owned(),
         }
     }
 }
@@ -467,6 +487,34 @@ pub fn build_panel_stack_context_menu(
     });
 
     composer.compose(ctx)
+}
+
+/// 构造面板栈标题栏右键上下文菜单的默认底部页脚（右下角快捷键悬停提示）。
+///
+/// 固定输出核心交互快捷键：
+/// 1. 独奏 / 反转：`Alt+Left Click`；
+/// 2. 展开 / 折叠：`Enter / Space`；
+/// 3. 上移 / 下移排序：`Alt+Up / Alt+Down`（仅当 `ctx.allow_reorder == true` 时显示）。
+#[must_use]
+pub fn build_panel_stack_context_menu_footer(
+    ctx: &PanelStackMenuContext,
+    labels: &PanelStackLabels,
+) -> MenuFooter {
+    let mut shortcuts = vec![
+        ShortcutHintItem::new(labels.shortcut_solo_invert.clone(), "Alt+Left Click"),
+        ShortcutHintItem::new(labels.shortcut_toggle_expand.clone(), "Enter / Space"),
+    ];
+    if ctx.allow_reorder {
+        shortcuts.push(ShortcutHintItem::new(
+            labels.shortcut_reorder.clone(),
+            "Alt+Up / Alt+Down",
+        ));
+    }
+    MenuFooter::new()
+        .with_shortcut_popover_title(labels.shortcut_popover_title.clone())
+        .with_shortcut_popover_description(labels.shortcut_popover_description.clone())
+        .with_shortcut_trigger_accessible_name(labels.shortcut_trigger_accessible_name.clone())
+        .with_shortcuts(shortcuts)
 }
 
 /// 标题栏指针释放后的终态仲裁结果。
@@ -2289,5 +2337,100 @@ mod tests {
             vec!["outline", "properties", "layers"]
         );
         assert!(!state.is_dirty());
+    }
+
+    #[test]
+    fn panel_stack_context_menu_footer_respects_allow_reorder_and_parses_keycaps() {
+        use unbound_input::{KeyCapTokenIr, MouseButton};
+
+        let labels = PanelStackLabels::default();
+        let ctx_reorder = PanelStackMenuContext {
+            target_panel_id: "outline".to_owned(),
+            is_expanded: true,
+            exclusive_mode: false,
+            has_custom_order: false,
+            allow_reorder: true,
+        };
+        let footer_full = build_panel_stack_context_menu_footer(&ctx_reorder, &labels);
+        assert!(footer_full.is_active());
+        assert_eq!(
+            footer_full.shortcut_popover_title.as_deref(),
+            Some(labels.shortcut_popover_title.as_str())
+        );
+        assert_eq!(
+            footer_full.effective_shortcut_popover_description(),
+            Some(labels.shortcut_popover_description.as_str())
+        );
+        assert_eq!(
+            footer_full.shortcut_trigger_accessible_name.as_deref(),
+            Some(labels.shortcut_trigger_accessible_name.as_str())
+        );
+        assert_eq!(footer_full.shortcuts.len(), 3);
+
+        // 1. "Alt+Left Click" 必须解析出鼠标左键矢量微图元（禁止回退纯文本键帽）。
+        let solo_spec = footer_full.shortcuts[0]
+            .display_spec()
+            .expect("Alt+Left Click spec");
+        assert_eq!(solo_spec.branches.len(), 1);
+        assert_eq!(solo_spec.branches[0].steps.len(), 1);
+        assert_eq!(
+            solo_spec.branches[0].steps[0].tokens,
+            vec![
+                KeyCapTokenIr::Keyboard("Alt".to_owned()),
+                KeyCapTokenIr::Mouse {
+                    button: MouseButton::Left,
+                    action_label: None,
+                },
+            ]
+        );
+
+        // 2. "Enter / Space" 必须解析为两条独立键盘分支。
+        let toggle_spec = footer_full.shortcuts[1]
+            .display_spec()
+            .expect("Enter / Space spec");
+        assert_eq!(toggle_spec.branches.len(), 2);
+        assert_eq!(
+            toggle_spec.branches[0].steps[0].tokens,
+            vec![KeyCapTokenIr::Keyboard("Enter".to_owned())]
+        );
+        assert_eq!(
+            toggle_spec.branches[1].steps[0].tokens,
+            vec![KeyCapTokenIr::Keyboard("Space".to_owned())]
+        );
+
+        // 3. "Alt+Up / Alt+Down" 必须解析为两条含方向键的组合分支。
+        let reorder_spec = footer_full.shortcuts[2]
+            .display_spec()
+            .expect("Alt+Up / Alt+Down spec");
+        assert_eq!(reorder_spec.branches.len(), 2);
+        assert_eq!(
+            reorder_spec.branches[0].steps[0].tokens,
+            vec![
+                KeyCapTokenIr::Keyboard("Alt".to_owned()),
+                KeyCapTokenIr::Keyboard("ArrowUp".to_owned()),
+            ]
+        );
+        assert_eq!(
+            reorder_spec.branches[1].steps[0].tokens,
+            vec![
+                KeyCapTokenIr::Keyboard("Alt".to_owned()),
+                KeyCapTokenIr::Keyboard("ArrowDown".to_owned()),
+            ]
+        );
+
+        // allow_reorder == false 时自动隐藏排序快捷键，仅保留前 2 条。
+        let ctx_fixed = PanelStackMenuContext {
+            allow_reorder: false,
+            ..ctx_reorder
+        };
+        let footer_fixed = build_panel_stack_context_menu_footer(&ctx_fixed, &labels);
+        assert_eq!(footer_fixed.shortcuts.len(), 2);
+
+        // 透传至 ShortcutHintPopoverDesc 后保持本地化无障碍名称。
+        let pop_desc = footer_full.to_shortcut_popover_desc(
+            Rect::new(200.0, 200.0, 28.0, 28.0),
+            Rect::new(0.0, 0.0, 800.0, 600.0),
+        );
+        assert_eq!(pop_desc.accessible_name, labels.shortcut_trigger_accessible_name);
     }
 }
