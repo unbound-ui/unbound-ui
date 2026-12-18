@@ -10,27 +10,20 @@
 use core::fmt;
 use std::sync::Arc;
 
-use accesskit::Role;
-use unbound_a11y::{A11yAction, A11yNode};
-use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{CursorKind, HitRegion};
+use unbound_input::CursorKind;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::ergonomics::{TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
-use crate::primitive::{instance, outlined, surface};
+use crate::primitive::outlined;
 use crate::scroll::ScrollAxis;
+pub use crate::splitter_bar::{SPLIT_DIVIDER, SPLIT_HANDLE, SplitGripStyle};
+use crate::splitter_bar::{
+    SplitterBarDesc, SplitterBarState, SplitterBarTokens, SplitterLineAlign, emit_splitter_bar,
+    splitter_cursor,
+};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, PointerPhase, WidgetOutput};
-
-/// 分隔条的可交互厚度（逻辑像素）。
-///
-/// 视觉上只画 1px–2px 分隔线，其余宽度全部让给指针命中（6px–8px）：
-/// 1px 的线抓不住，但也不该把分隔条画成粗条。
-pub const SPLIT_HANDLE: f32 = 8.0;
-
-/// 分隔线静态视觉厚度（逻辑像素）。
-pub const SPLIT_DIVIDER: f32 = 1.0;
+use crate::{ControlState, WidgetOutput};
 
 /// 展开态面板宽度（WinUI `SplitViewOpenPaneThemeLength = 320`）。
 pub const SPLIT_OPEN_PANE: f32 = 320.0;
@@ -102,16 +95,6 @@ pub struct SplitPaneDesc {
     pub grip_style: SplitGripStyle,
     /// 绘制顺序键。
     pub z: u16,
-}
-
-/// 分隔条中央抓手视觉样式。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum SplitGripStyle {
-    /// 传统三圆点抓手（向后兼容默认）。
-    #[default]
-    Dots,
-    /// WinUI 3 / Community Toolkit `GridSplitter` 单一圆角胶囊抓手（4×24px）。
-    Pill,
 }
 
 impl SplitPaneDesc {
@@ -236,11 +219,7 @@ impl SplitPaneDesc {
     /// 该分割面板使用的分隔条光标。
     #[must_use]
     pub fn cursor(&self) -> CursorKind {
-        if self.is_horizontal() {
-            CursorKind::ResizeEastWest
-        } else {
-            CursorKind::ResizeNorthSouth
-        }
+        splitter_cursor(self.axis)
     }
 
     /// 等分磁吸像素阈值（`handle_size * 2.0`）。
@@ -641,6 +620,18 @@ impl SplitPaneTokens {
     }
 }
 
+impl From<SplitPaneTokens> for SplitterBarTokens {
+    fn from(tokens: SplitPaneTokens) -> Self {
+        Self {
+            track: tokens.track,
+            track_active: tokens.track_active,
+            grip: tokens.grip,
+            grip_active: tokens.grip_active,
+            focus_ring: tokens.focus_ring,
+        }
+    }
+}
+
 /// 输出分隔条：轨道、抓手与调整尺寸命中区域。
 ///
 /// 本函数不绘制两个面板；调用方自行在 [`SplitLayout::first`] 与 [`SplitLayout::second`] 内绘制内容。
@@ -668,7 +659,7 @@ pub fn emit_split_pane_with_gutter(
     draw_split_pane_with_gutter(node, desc, state, control, tokens, gutter_override)
 }
 
-/// 输出分隔条内部实现。
+/// 输出分隔条内部实现：统一委托至唯一分割条原语 [`emit_splitter_bar`] 发射图元、热区与 `A11yNode(Role::Splitter)`。
 #[must_use]
 fn draw_split_pane_with_gutter(
     node: u64,
@@ -683,153 +674,24 @@ fn draw_split_pane_with_gutter(
         layout.gutter = gutter;
     }
     let interactive_gutter = desc.interactive_gutter(layout.gutter);
-    let disabled = control.disabled;
-    let active = matches!(control.phase, PointerPhase::Hovered | PointerPhase::Pressed)
-        || state.dragging
-        || state.snapped;
-
-    let track = if disabled {
-        Token::CONTROL_DISABLED_BG
-    } else if active {
-        tokens.track_active
-    } else {
-        tokens.track
-    };
-    let grip_color = if disabled {
-        Token::CONTROL_DISABLED_BORDER
-    } else if active {
-        tokens.grip_active
-    } else {
-        tokens.grip
-    };
-
-    let mut primitives = Vec::with_capacity(5);
-    // 静态绘制 1px–2px 视觉细线；悬停/拖拽高亮至 2px，磁吸态高亮至 3px 主题色。
-    let base_divider = desc.divider_size.clamp(1.0, 2.0).min(desc.handle_size);
-    let divider_thickness = if disabled {
-        base_divider
-    } else if state.dragging && state.snapped {
-        3.0_f32.min(desc.handle_size).max(base_divider)
-    } else if active {
-        base_divider.max(2.0).min(desc.handle_size)
-    } else {
-        base_divider
-    };
-    let divider = if desc.is_horizontal() {
-        Rect::new(
-            interactive_gutter.origin.x + (interactive_gutter.size.x - divider_thickness) * 0.5,
-            interactive_gutter.origin.y,
-            divider_thickness,
-            interactive_gutter.size.y,
-        )
-    } else {
-        Rect::new(
-            interactive_gutter.origin.x,
-            interactive_gutter.origin.y + (interactive_gutter.size.y - divider_thickness) * 0.5,
-            interactive_gutter.size.x,
-            divider_thickness,
-        )
-    };
-    if desc.show_divider && divider.width() > 0.0 && divider.height() > 0.0 {
-        primitives.push(surface(divider, 0.0, track, desc.z));
-    }
-
-    let (cx, cy) = (
-        interactive_gutter.origin.x + interactive_gutter.size.x * 0.5,
-        interactive_gutter.origin.y + interactive_gutter.size.y * 0.5,
-    );
-    match desc.grip_style {
-        SplitGripStyle::Pill => {
-            let (pw, ph) = if desc.is_horizontal() {
-                (4.0, 24.0_f32.min(interactive_gutter.size.y))
-            } else {
-                (24.0_f32.min(interactive_gutter.size.x), 4.0)
-            };
-            if pw > 0.0 && ph > 0.0 {
-                let pill_r = Rect::new(cx - pw * 0.5, cy - ph * 0.5, pw, ph);
-                primitives.push(surface(pill_r, 2.0, grip_color, desc.z));
-            }
-        }
-        SplitGripStyle::Dots => {
-            // 沿分隔条的三个圆点无需字形即可提供拖拽视觉提示。
-            let dot = (desc.handle_size * 0.22).clamp(1.0, 2.5);
-            for offset in [-1.0f32, 0.0, 1.0] {
-                let centre = if desc.is_horizontal() {
-                    Vec2::new(cx, cy + offset * dot * 3.0)
-                } else {
-                    Vec2::new(cx + offset * dot * 3.0, cy)
-                };
-                if desc.is_horizontal() && interactive_gutter.size.y < dot * 9.0 {
-                    continue;
-                }
-                if !desc.is_horizontal() && interactive_gutter.size.x < dot * 9.0 {
-                    continue;
-                }
-                primitives.push(dot_primitive(centre, dot, grip_color, desc.z));
-            }
-        }
-    }
-
-    // 焦点环始终输出；聚焦仅改变其不透明度。
-    let focus_visual = (control.focus_visible)
-        .then(|| crate::FocusVisualSpec::standard(interactive_gutter, 2.0));
-
-    let hit = (!disabled && interactive_gutter.width() > 0.0 && interactive_gutter.height() > 0.0)
-        .then(|| {
-            HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), interactive_gutter)
-                .with_cursor(desc.cursor())
-        });
     let percent = (state.effective_ratio(desc) * 100.0).round();
-    let mut a11y = A11yNode::new(Role::Splitter, "Split pane divider", interactive_gutter)
-        .clickable()
-        .disabled(disabled)
-        .with_numeric_value(f64::from(percent))
-        .with_numeric_range(0.0, 100.0, Some(5.0));
-    if !disabled {
-        a11y.actions.insert(A11yAction::Increment);
-        a11y.actions.insert(A11yAction::Decrement);
-    }
-    a11y.value = format!("{percent:.0}%");
-
-    let mut out = WidgetOutput {
-        primitives,
-        payloads: Vec::<GpuPayload>::new(),
-        hit,
-        a11y: Some(a11y),
-        focusable: !disabled,
-        focus_visual,
-        ..Default::default()
+    let bar_desc = SplitterBarDesc::new(interactive_gutter, desc.axis)
+        .with_align(SplitterLineAlign::Center)
+        .with_grip_style(desc.grip_style)
+        .with_idle_visible(true)
+        .with_show_divider(desc.show_divider)
+        .with_divider_size(desc.divider_size)
+        .with_hit_layer(CONTROL_LAYER)
+        .with_z(desc.z)
+        .with_a11y_label("Split pane divider")
+        .with_numeric_range(f64::from(percent), 0.0, 100.0, Some(5.0))
+        .with_value_text(format!("{percent:.0}%"));
+    let bar_state = SplitterBarState {
+        dragging: state.dragging,
+        snapped: state.dragging && state.snapped,
+        drag_origin: state.drag_origin,
     };
-    if out.focusable {
-        out.push_focus_node(
-            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
-                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
-        );
-    }
-    out
-}
-
-/// 小型圆形抓手圆点。
-fn dot_primitive(centre: Vec2, radius: f32, color: Token, z: u16) -> GpuPrimitiveInstance {
-    let dot = Rect::new(
-        centre.x - radius,
-        centre.y - radius,
-        radius * 2.0,
-        radius * 2.0,
-    );
-    let mut primitive = instance(
-        dot,
-        [radius; 4],
-        color,
-        Token::NONE,
-        0.0,
-        0.0,
-        PrimType::RoundedRect,
-        SubElement::Content,
-        z,
-    );
-    primitive.border_token_or_tex = Token::NONE.raw() as u32;
-    primitive
+    emit_splitter_bar(node, &bar_desc, bar_state, control, tokens.into())
 }
 
 /// 若调用方希望由分割面板绘制背景，则输出两个面板的底色。
@@ -1259,7 +1121,10 @@ impl UiWidget for SplitPane {
 
 #[cfg(test)]
 mod tests {
+    use accesskit::Role;
+
     use super::*;
+    use crate::PointerPhase;
 
     fn desc() -> SplitPaneDesc {
         SplitPaneDesc::horizontal(Rect::new(0.0, 0.0, 500.0, 300.0))

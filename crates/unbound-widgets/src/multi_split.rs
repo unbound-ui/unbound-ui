@@ -5,22 +5,35 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
 use crate::primitive::{outlined, surface};
 use crate::scroll::ScrollAxis;
-use crate::{ControlState, WidgetOutput};
+use crate::splitter_bar::{
+    SPLIT_DIVIDER, SPLIT_HANDLE, SplitGripStyle, SplitterBarDesc, SplitterBarState,
+    SplitterBarTokens, SplitterLineAlign, emit_splitter_bar, splitter_cursor,
+};
+use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 分隔槽的可交互带宽（逻辑像素）。
-///
-/// 视觉上只画 1px–2px 细线，其余宽度全部让给指针命中（6px–8px），避免把分隔槽画成粗条。
-pub const MULTI_SPLIT_GUTTER_SIZE: f32 = 8.0;
+/// 分隔槽的可交互带宽（逻辑像素），统一对齐 [`SPLIT_HANDLE`]。
+pub const MULTI_SPLIT_GUTTER_SIZE: f32 = SPLIT_HANDLE;
 
-/// 分隔线静态视觉厚度（逻辑像素）。
-pub const MULTI_SPLIT_DIVIDER_SIZE: f32 = 1.0;
+/// 分隔线静态视觉厚度（逻辑像素），统一对齐 [`SPLIT_DIVIDER`]。
+pub const MULTI_SPLIT_DIVIDER_SIZE: f32 = SPLIT_DIVIDER;
+
+/// 为多重分割容器的第 `gutter_index` 根分隔条派生稳定的子命中与无障碍节点键。
+#[must_use]
+pub const fn multi_split_gutter_node(node: u64, gutter_index: usize) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(
+            (gutter_index as u64)
+                .wrapping_add(1)
+                .wrapping_mul(0x517C_C1B7_2722_0A95),
+        )
+}
 
 /// 相邻两栏局部比例默认最小钳制值。
 pub const MULTI_SPLIT_DEFAULT_MIN_RATIO: f32 = 0.20;
@@ -515,10 +528,11 @@ pub fn emit_multi_split(
     out.primitives
         .push(surface(rect, desc.radius, Token::NONE, z));
 
-    // 2. 任意 N - 1 条分隔槽（消除硬编码 0..2），视觉 1~2px 细线，悬停/拖拽/磁吸高亮 2~3px 主题色。
+    // 2. 任意 N - 1 条分隔槽统一委托至唯一分割条原语 `emit_splitter_bar`，
+    // 每根分隔槽携带独立 `sub_hits`、`sub_a11y` 与 `Dots` 抓手。
+    let weights = state.resolved_weights(desc);
     let gutters = state.gutter_rects(desc);
     let gutter_count = gutters.len();
-    let base_divider = desc.divider_size.clamp(1.0, 2.0).min(desc.gutter_size);
 
     for (g_idx, gutter_rect) in gutters.into_iter().enumerate() {
         let interactive = desc.interactive_gutter(gutter_rect);
@@ -528,44 +542,62 @@ pub fn emit_multi_split(
         let is_dragging = !control.disabled && state.dragging_gutter == Some(g_idx);
         let is_snapped = is_dragging && state.snapped_gutter == Some(g_idx);
         let is_hovered = !control.disabled && state.hovered_gutter == Some(g_idx);
-        let active = is_dragging || is_hovered;
-
-        let gutter_tok = if control.disabled {
-            Token::CONTROL_DISABLED_BORDER
-        } else if active {
-            Token::PRIMARY
+        let pair_sum = weights
+            .get(g_idx)
+            .zip(weights.get(g_idx + 1))
+            .map_or(1.0, |(&a, &b)| a + b);
+        let local_ratio = if pair_sum > 1e-6 {
+            weights.get(g_idx).copied().unwrap_or(0.5) / pair_sum
         } else {
-            Token::DIVIDER
+            0.5
         };
-        let thickness = if control.disabled {
-            base_divider
-        } else if is_snapped {
-            3.0_f32.min(desc.gutter_size).max(base_divider)
-        } else if active {
-            base_divider.max(2.0).min(desc.gutter_size)
-        } else {
-            base_divider
-        };
-
-        let divider_r = if desc.is_horizontal() {
-            Rect::new(
-                interactive.center().x - thickness * 0.5,
-                interactive.origin.y,
-                thickness,
-                interactive.size.y,
-            )
-        } else {
-            Rect::new(
-                interactive.origin.x,
-                interactive.center().y - thickness * 0.5,
-                interactive.size.x,
-                thickness,
-            )
-        };
-
+        let local_percent = (local_ratio * 100.0).round();
         let z_offset = (g_idx as u16).min(100);
-        out.primitives
-            .push(surface(divider_r, 0.0, gutter_tok, z + 1 + z_offset));
+        let gutter_key = multi_split_gutter_node(node, g_idx);
+
+        let bar_desc = SplitterBarDesc::new(interactive, desc.axis)
+            .with_align(SplitterLineAlign::Center)
+            .with_grip_style(SplitGripStyle::Dots)
+            .with_idle_visible(true)
+            .with_divider_size(desc.divider_size)
+            .with_hit_layer(BUTTON_LAYER)
+            .with_z(z + 1 + z_offset)
+            .with_a11y_label(format!("Split pane divider {}", g_idx + 1))
+            .with_numeric_range(f64::from(local_percent), 0.0, 100.0, Some(5.0))
+            .with_value_text(format!("{local_percent:.0}%"));
+        let bar_state = SplitterBarState {
+            dragging: is_dragging,
+            snapped: is_snapped,
+            drag_origin: None,
+        };
+        let bar_control = ControlState {
+            phase: if is_dragging {
+                PointerPhase::Pressed
+            } else if is_hovered {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            },
+            focused: false,
+            focus_visible: false,
+            disabled: control.disabled,
+            selected: false,
+        };
+        let bar_out = emit_splitter_bar(
+            gutter_key,
+            &bar_desc,
+            bar_state,
+            bar_control,
+            SplitterBarTokens::standard(),
+        );
+        out.primitives.extend(bar_out.primitives);
+        if let Some(sub_hit) = bar_out.hit {
+            out.sub_hits.push(sub_hit);
+        }
+        if let Some(sub_a11y) = bar_out.a11y {
+            out.sub_a11y.push((gutter_key, sub_a11y));
+        }
+        out.focus_emits.extend(bar_out.focus_emits);
     }
 
     let overlay_z = z + 1 + (gutter_count as u16).min(100);
@@ -590,11 +622,7 @@ pub fn emit_multi_split(
         out.focus_visual = Some(crate::FocusVisualSpec::standard(rect, desc.radius));
     }
 
-    let cursor = if desc.is_horizontal() {
-        CursorKind::ResizeEastWest
-    } else {
-        CursorKind::ResizeNorthSouth
-    };
+    let cursor = splitter_cursor(desc.axis);
     out.hit = (!control.disabled).then(|| {
         HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
             .with_shape(Shape::Rounded {
@@ -628,8 +656,10 @@ mod tests {
             assert_eq!(gutters.len(), n - 1);
 
             let out = emit_multi_split(1, &desc, &state, ControlState::default());
-            // 1 背景 + (n - 1) 分隔线 + 1 轮廓线。
-            assert_eq!(out.primitives.len(), n + 1);
+            // 1 背景 + (n - 1) × (1 分隔线 + 3 圆点抓手) + 1 轮廓线。
+            assert_eq!(out.primitives.len(), 1 + (n - 1) * 4 + 1);
+            assert_eq!(out.sub_hits.len(), n - 1);
+            assert_eq!(out.sub_a11y.len(), n - 1);
         }
     }
 

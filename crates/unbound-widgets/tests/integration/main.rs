@@ -52,6 +52,7 @@ mod slice_3_parity;
 mod slice_4_parity;
 mod slider_keyboard_and_range;
 mod slot_fixtures;
+mod splitter_bar_contract;
 mod stable_shape;
 mod switch_spring;
 mod symbol_font_fallback;
