@@ -1854,11 +1854,9 @@ impl FluentIcon {
                     direction: RotationDirection::Clockwise,
                 }
             }
-            Self::RotateCcw | Self::ResetView | Self::History => {
-                IconMotionProfile::Spin {
-                    direction: RotationDirection::CounterClockwise,
-                }
-            }
+            Self::RotateCcw | Self::ResetView | Self::History => IconMotionProfile::Spin {
+                direction: RotationDirection::CounterClockwise,
+            },
             Self::Settings
             | Self::Sun
             | Self::Clock

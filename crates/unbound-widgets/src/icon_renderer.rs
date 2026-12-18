@@ -2360,7 +2360,12 @@ mod tests {
         let rect = Rect::new(0.0, 0.0, 20.0, 20.0);
 
         for (preset, expected_start_deg, expected_sweep_deg, expected_r) in [
-            (AnimatedIconPreset::RefreshSpin, 11.5_f32, 315.3_f32, 6.5_f32),
+            (
+                AnimatedIconPreset::RefreshSpin,
+                11.5_f32,
+                315.3_f32,
+                6.5_f32,
+            ),
             (AnimatedIconPreset::SyncSpin, -142.8_f32, 110.3_f32, 6.0_f32),
         ] {
             let mut p0_prims = Vec::new();
