@@ -20,12 +20,14 @@ pub mod bits {
     /// 4 位管线变体。
     pub const VARIANT_SHIFT: u32 = 36;
     pub const VARIANT_MASK: u64 = 0xf << VARIANT_SHIFT;
-    /// 28 位拓扑 Z 序（约 2.68 亿层）。
-    pub const Z_SHIFT: u32 = 8;
-    pub const Z_MASK: u64 = 0x0fff_ffff << Z_SHIFT;
-    /// 8 位子元素顺序。
-    pub const SUB_MASK: u64 = 0xff;
-    pub const MAX_Z: u32 = 0x0fff_ffff;
+    /// 16 位拓扑 `z16` 序（位 `[35..20]`，与 `cull.comp` 单一布局对齐）。
+    pub const Z_SHIFT: u32 = 20;
+    pub const Z_MASK: u64 = 0xffff << Z_SHIFT;
+    /// 3 位子元素顺序（位 `[19..17]`，有效范围 `0..=7`）。
+    pub const SUB_SHIFT: u32 = 17;
+    pub const SUB_MASK: u64 = 0x7 << SUB_SHIFT;
+    pub const MAX_Z: u32 = 0xffff;
+    pub const MAX_SUB: u8 = 0x7;
     pub const MAX_BARRIER: u16 = 0xffff;
     pub const MAX_VARIANT: u8 = 0x0f;
     /// `cull.comp` 16 位 Z 序偏移（位 `[35..20]`）。
@@ -45,21 +47,28 @@ pub mod bits {
 pub struct SortKey(pub u64);
 
 impl SortKey {
-    /// 构建排序键，将各字段钳制到对应位宽内。
+    /// 构建与 `cull.comp` 一致的 16 位 `z16` 排序键：
+    /// `[layer 8 | barrier 16 | variant 4 | z16 16 | sub 3 | order 17]`。
     #[must_use]
     pub const fn new(layer: u8, barrier: u16, variant: u8, z: u32, sub: u8) -> Self {
+        debug_assert!(sub <= bits::MAX_SUB, "sub must fit in 3 bits (0..=7)");
         let z = if z > bits::MAX_Z { bits::MAX_Z } else { z };
         let variant = if variant > bits::MAX_VARIANT {
             bits::MAX_VARIANT
         } else {
             variant
         };
+        let sub = if sub > bits::MAX_SUB {
+            bits::MAX_SUB
+        } else {
+            sub
+        };
         Self(
             ((layer as u64) << bits::PASS_SHIFT)
                 | (((barrier as u64) & bits::MAX_BARRIER as u64) << bits::BARRIER_SHIFT)
                 | ((variant as u64) << bits::VARIANT_SHIFT)
                 | ((z as u64) << bits::Z_SHIFT)
-                | (sub as u64),
+                | ((sub as u64) << bits::SUB_SHIFT),
         )
     }
 
@@ -123,7 +132,7 @@ impl SortKey {
     #[inline]
     #[must_use]
     pub const fn sub(self) -> u8 {
-        (self.0 & bits::SUB_MASK) as u8
+        ((self.0 & bits::SUB_MASK) >> bits::SUB_SHIFT) as u8
     }
 
     /// 替换 Z 序同时保留其余字段。
@@ -229,23 +238,31 @@ mod tests {
 
     #[test]
     fn fields_round_trip_at_their_extremes() {
-        let k = SortKey::new(255, 0xffff, 0x0f, bits::MAX_Z, 255);
+        let k = SortKey::new(255, 0xffff, 0x0f, bits::MAX_Z, bits::MAX_SUB);
         assert_eq!(k.layer(), 255);
         assert_eq!(k.barrier(), 0xffff);
         assert_eq!(k.variant(), 0x0f);
         assert_eq!(k.z(), bits::MAX_Z);
-        assert_eq!(k.sub(), 255);
-        assert_eq!(k.raw(), u64::MAX);
+        assert_eq!(k.sub(), bits::MAX_SUB);
+        assert_eq!(k.raw(), !(bits::CULL_ORDER_MASK as u64));
     }
 
     #[test]
     fn fields_do_not_bleed_into_each_other() {
-        let k = SortKey::new(2, 0x1234, 3, 0x0abc_def0, 5);
+        let k = SortKey::new(2, 0x1234, 3, 0xabcd, 5);
         assert_eq!(k.layer(), 2);
         assert_eq!(k.barrier(), 0x1234);
         assert_eq!(k.variant(), 3);
-        assert_eq!(k.z(), 0x0abc_def0);
+        assert_eq!(k.z(), 0xabcd);
         assert_eq!(k.sub(), 5);
+    }
+
+    #[test]
+    fn new_matches_from_cull_with_zero_order() {
+        let a = SortKey::new(PassLayer::Ui as u8, 0, 0, 12_345, SubElement::Content as u8);
+        let prefix = (PassLayer::Ui as u64) << bits::PASS_SHIFT;
+        let b = SortKey::from_cull(prefix, 12_345, SubElement::Content, 0);
+        assert_eq!(a, b);
     }
 
     #[test]
