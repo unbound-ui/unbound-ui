@@ -24,7 +24,7 @@ pub fn collect_backdrops_for_theme(
     transparency_enabled: bool,
 ) -> Vec<BackdropRequest> {
     let tint_token = palette.color(Token::ACRYLIC_TINT_TRANSIENT);
-    backdrops
+    let mut collected = backdrops
         .iter()
         .filter_map(|b| {
             let has_override = b.tint_color.is_some()
@@ -83,7 +83,21 @@ pub fn collect_backdrops_for_theme(
                 },
             })
         })
-        .collect()
+        .collect::<Vec<_>>();
+    // 兜底守卫：即使调用方绕过 `SceneCollector::enforce_backdrop_tier_budget`，
+    // 上传阶段也严禁把超出 `MAX_BACKDROP_TIERS` 的更高 `split_z` 送入 GPU 分段合批。
+    let mut distinct_pos_z: Vec<u16> = collected
+        .iter()
+        .map(|req| req.split_z)
+        .filter(|&z| z > 0)
+        .collect();
+    distinct_pos_z.sort_unstable();
+    distinct_pos_z.dedup();
+    if distinct_pos_z.len() > unbound_gpu::MAX_BACKDROP_TIERS {
+        let max_allowed_z = distinct_pos_z[unbound_gpu::MAX_BACKDROP_TIERS - 1];
+        collected.retain(|req| req.split_z <= max_allowed_z);
+    }
+    collected
 }
 
 /// 收集需要模糊背景的浮层请求，并换算为物理像素（默认使用 Win11 深色主题与开启透明效果）。
@@ -252,5 +266,30 @@ mod tests {
         assert_eq!(gpu_reqs.len(), 2);
         assert!((gpu_reqs[0].fade_opacity - 1.0).abs() < 1e-6);
         assert!((gpu_reqs[1].fade_opacity - 0.35).abs() < 1e-6);
+    }
+
+    #[test]
+    fn collect_backdrops_caps_distinct_positive_split_z_at_max_tiers() {
+        let ctx = unbound_widgets::SurfaceContext::default().with_supports_backdrop(true);
+        let z_list = [100u16, 200, 300, 1200, 1200, 1400, 1600, 0];
+        let widget_reqs: Vec<WidgetBackdrop> = z_list
+            .into_iter()
+            .enumerate()
+            .map(|(i, z)| {
+                unbound_widgets::SurfaceChrome::overlay(
+                    Rect::new(i as f32 * 20.0, 10.0, 120.0, 80.0),
+                    z,
+                )
+                .with_node(20 + i as u64)
+                .resolve(ctx)
+                .backdrop
+                .expect("acrylic backdrop request")
+            })
+            .collect();
+        let gpu_reqs = collect_backdrops(&widget_reqs, 1.0);
+        // 保留最低 4 个正 split_z（含同层两条 z=1200）及 split_z=0，丢弃超限高层 1400 与 1600。
+        let mut split_zs: Vec<u16> = gpu_reqs.iter().map(|r| r.split_z).collect();
+        split_zs.sort_unstable();
+        assert_eq!(split_zs, vec![0, 100, 200, 300, 1200, 1200]);
     }
 }

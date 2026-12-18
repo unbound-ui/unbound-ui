@@ -29443,6 +29443,9 @@ impl<A: Application> AppRuntime<A> {
         }
         self.collect_path_picker_drop_targets();
         self.sync_performance_commands_from_ctx();
+        // 帧末收口多段后景切分上限（ADR-0069）：同帧去重 `split_z` 超过 `MAX_BACKDROP_TIERS = 4` 时，
+        // 将超限高层的亚克力表面自动降级为不透明 `Solid` 实底，严禁合并进低层 `tiers[3]` 提前合成。
+        let _ = self.collector.enforce_backdrop_tier_budget();
         // 观察者效应硬隔离：在注入 DevTools 高亮、停靠面板与 F9 浮层之前冻结纯宿主场景基线，
         // 确保诊断覆盖层绝不污染宿主图元数、字形数、`DevToolsSnapshot` 与 `FrameCaptureSnapshot`。
         let host_ui_primitive_count = self.collector.primitives.len();

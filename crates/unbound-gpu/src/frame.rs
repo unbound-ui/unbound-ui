@@ -4096,11 +4096,9 @@ impl Renderer {
                 // `BackdropComposite` 完成后、且在 `BackdropComposite(split_z >= cutoff)` 与
                 // `UiPass(z >= cutoff)` 执行之前插入预浮层 ROI Blit。
                 let mut prev_z = 0u32;
-                let last_backdrop_tier = (tier_count > 0).then(|| tiers[tier_count - 1]);
                 for (idx, &split_z) in split_points[..split_count].iter().enumerate() {
                     let is_first = idx == 0;
                     let has_backdrop_tier = tiers[..tier_count].contains(&split_z);
-                    let is_last_tier = last_backdrop_tier == Some(split_z);
                     let pass_index = self.record_cull_sort_indirect(
                         cmd,
                         scene,
@@ -4174,7 +4172,6 @@ impl Renderer {
                             (active_graphics.backdrop_erase, active_graphics.backdrop),
                             frame_slot,
                             split_z,
-                            is_last_tier,
                         )?;
                         self.end_capture_scope(cmd, frame_slot, bd_scope);
                     }
@@ -4252,7 +4249,6 @@ impl Renderer {
                         (active_graphics.backdrop_erase, active_graphics.backdrop),
                         frame_slot,
                         0,
-                        false,
                     )?;
                     self.end_capture_scope(cmd, frame_slot, bd0_scope);
                 }
@@ -5191,8 +5187,7 @@ impl Renderer {
         )
     }
 
-    /// 仅为匹配指定 `tier_z` 分段的背板请求执行模糊与两 Pass 合成；
-    /// 当 `include_above_tier` 为 true 时，一并收纳超出 [`MAX_BACKDROP_TIERS`] 上限的更高 `split_z` 请求。
+    /// 仅为精确匹配指定 `tier_z` 分段的背板请求执行模糊与两 Pass 合成（严禁吸收更高 `split_z` 超限请求）。
     #[allow(clippy::too_many_arguments)]
     fn record_backdrop_for_tier(
         &mut self,
@@ -5201,7 +5196,6 @@ impl Renderer {
         backdrop_pipelines: (vk::Pipeline, vk::Pipeline),
         frame_slot: usize,
         tier_z: u16,
-        include_above_tier: bool,
     ) -> Result<(), GpuError> {
         let fallback_target = match self.external_color {
             Some((image, view, w, h)) => (w, h, image, view),
@@ -5231,7 +5225,6 @@ impl Renderer {
             self.frame_index,
             self.frames.len() as u32,
             tier_z,
-            include_above_tier,
         )
     }
 
