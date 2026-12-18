@@ -501,12 +501,14 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 Token::NONE
             };
             overlay.primitives.push(surface(row_rect, 6.0, row_bg, 1));
+            // 空间列表不跟踪单行按压态，传 pressed = false 避免按压非活动行误微缩活动行竖条。
             push_selection_indicator(
                 &mut overlay.primitives,
                 row_rect,
-                SelectionIndicatorState::from_control(
+                SelectionIndicatorState::new(
                     entry.is_active_in_current_window,
-                    control,
+                    false,
+                    control.disabled,
                     false,
                 ),
                 2,
@@ -1250,7 +1252,7 @@ mod tests {
         assert_eq!(
             out_a.overlays[0].primitives.len(),
             out_b.overlays[0].primitives.len(),
-            "切换活动空间行必须保持图元槽位总数恒定"
+            "switching active space row must keep total primitive slot count constant"
         );
         assert!(
             overlay
@@ -1271,10 +1273,14 @@ mod tests {
         assert_eq!(
             indicators.len(),
             2,
-            "每个可见空间行都必须发射恒定指示条槽位"
+            "each visible space row must emit a constant indicator slot"
         );
         let visible: Vec<_> = indicators.iter().filter(|p| p.opacity() > 0.5).collect();
-        assert_eq!(visible.len(), 1, "仅活动空间行点亮指示条，悬停行不得点亮");
+        assert_eq!(
+            visible.len(),
+            1,
+            "only active space row may show indicator; hovered row must stay hidden"
+        );
         assert!((visible[0].size[1] - SELECTION_INDICATOR_HEIGHT).abs() < 1e-4);
 
         // 保留右侧 FluentIcon::Check 语义补充。
@@ -1296,7 +1302,7 @@ mod tests {
         for dot in dots {
             assert!(
                 dot.local_pos[0] - pill_right >= 4.0 - 1e-4,
-                "左侧圆点与指示条间距不足 4px: {}",
+                "leading dot clearance from indicator is less than 4px: {}",
                 dot.local_pos[0] - pill_right
             );
         }

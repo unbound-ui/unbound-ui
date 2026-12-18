@@ -64,6 +64,9 @@ pub struct SelectionIndicatorState {
     /// 当前行是否处于禁用态（禁用且可见时压低至 `0.30` 不透明度并抑制按压微缩）。
     pub disabled: bool,
     /// 是否启用减弱动效（为 `true` 时按压不收缩，退化为恒定标准高度）。
+    ///
+    /// 当前无态控件发射器经由 [`ControlState`] 尚未透传全局 `MotionPolicy::reduced_motion`，
+    /// 因此原语层先以显式布尔参数固定契约，调用方在无策略上下文时默认传 `false`。
     pub reduced_motion: bool,
 }
 
@@ -322,7 +325,7 @@ mod tests {
         assert!((disabled_pressed.opacity() - 0.30).abs() < 0.01);
         assert!(
             (disabled_pressed.size[1] - 16.0).abs() < 1e-4,
-            "禁用态不得触发按压微缩"
+            "disabled state must not trigger press shrink"
         );
 
         let hidden = selection_indicator_primitive(row, SelectionIndicatorState::hidden(), 12);
@@ -349,7 +352,11 @@ mod tests {
                             ),
                             8,
                         );
-                        assert_eq!(prims.len(), 1, "任意状态组合必须严格发射 1 个图元槽位");
+                        assert_eq!(
+                            prims.len(),
+                            1,
+                            "every state combination must emit exactly 1 primitive slot"
+                        );
                     }
                 }
             }

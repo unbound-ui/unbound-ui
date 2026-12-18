@@ -598,10 +598,11 @@ pub fn emit_property_grid(
             },
             desc.z + 1,
         ));
+        // 属性网格不跟踪单行按压态，传 pressed = false 避免按压非选中行误微缩已选行竖条。
         push_selection_indicator(
             &mut primitives,
             row.rect,
-            SelectionIndicatorState::from_control(is_selected, control, false),
+            SelectionIndicatorState::new(is_selected, false, control.disabled, false),
             desc.z + 3,
         );
         primitives.push(line(
@@ -620,7 +621,7 @@ pub fn emit_property_grid(
             .and_then(|section| section.rows.get(row.row))
         {
             if property.is_modified() {
-                // 左移至 +8.0px，确保与左侧 x+2..5px 选中指示条保持 >= 3.0px 净空。
+                // 右移至 +8.0px，确保与左侧 x+2..5px 选中指示条保持 >= 3.0px 净空。
                 let dot = Rect::new(
                     row.label_rect.origin.x + 8.0,
                     row.label_rect.origin.y + (row.label_rect.size.y - 5.0) * 0.5,
@@ -952,7 +953,7 @@ mod tests {
         assert_eq!(
             unselected_out.primitives.len(),
             selected_out.primitives.len(),
-            "选中行背景与指示条均须走恒定图元槽位"
+            "selected row background and indicator must both use constant primitive slots"
         );
 
         assert!(
@@ -974,7 +975,7 @@ mod tests {
         assert_eq!(
             indicators.len(),
             3,
-            "3 个可见属性行必须各有 1 个恒定指示条槽位"
+            "each of the 3 visible property rows must emit 1 constant indicator slot"
         );
         let visible_indicators: Vec<_> = indicators.iter().filter(|p| p.opacity() > 0.5).collect();
         assert_eq!(visible_indicators.len(), 1);
@@ -992,7 +993,7 @@ mod tests {
         let pill_right = visible_indicators[0].local_pos[0] + visible_indicators[0].size[0];
         assert!(
             modified_dot.local_pos[0] - pill_right >= 3.0 - 1e-4,
-            "修改状态圆点与左侧竖条净空不足 3px: {}",
+            "modified dot clearance from left indicator is less than 3px: {}",
             modified_dot.local_pos[0] - pill_right
         );
     }

@@ -1611,7 +1611,7 @@ mod tests {
                         && (p.size[0] - 3.0).abs() < 0.01
                 })
                 .copied()
-                .expect("开启 show_selection_indicator 时必须恒定发射 1 个指示条槽位")
+                .expect("show_selection_indicator must always emit 1 constant indicator slot")
         };
 
         let out_unselected = emit_button(1, &unselected, ControlState::default(), &mut []);
@@ -1695,7 +1695,7 @@ mod tests {
         assert!((q_unselected[0].rect.origin.x - 34.0).abs() < 1e-4);
         assert!(
             (q_unselected[0].rect.origin.x - q_selected[0].rect.origin.x).abs() < 1e-4,
-            "切换选中态不得引起标签水平位移"
+            "toggling selection state must not shift label horizontally"
         );
 
         // 过小 label_inset 在开启指示条时自动钳制至 >= 11px
@@ -1705,7 +1705,7 @@ mod tests {
         let _ = emit_button(1, &tight, ControlState::default(), &mut q_tight);
         assert!(
             q_tight[0].rect.origin.x >= 20.0 + 11.0 - 1e-4,
-            "开启选中指示条时左缩进不得小于 11px"
+            "label inset must be at least 11px when selection indicator is enabled"
         );
     }
 

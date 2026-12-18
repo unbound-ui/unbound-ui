@@ -599,10 +599,11 @@ pub fn emit_tree_table_with_glyphs(
         };
 
         out.primitives.push(surface(row_rect, 0.0, row_bg, z + 3));
+        // 树表不跟踪单行按压态，传 pressed = false 避免按压非选中行误微缩已选行竖条。
         push_selection_indicator(
             &mut out.primitives,
             row_rect,
-            SelectionIndicatorState::from_control(is_selected, control, false),
+            SelectionIndicatorState::new(is_selected, false, control.disabled, false),
             z + 4,
         );
     }
@@ -1000,7 +1001,7 @@ mod tests {
         assert_eq!(
             unselected.primitives.len(),
             selected.primitives.len(),
-            "选中与未选中必须保持恒定图元数"
+            "selected and unselected states must keep constant primitive count"
         );
         assert_eq!(selected.primitives.len(), disabled_selected.primitives.len());
 
@@ -1033,7 +1034,7 @@ mod tests {
         let depth0_chevron_left = rect.origin.x + 12.0 - 3.5;
         assert!(
             depth0_chevron_left - pill_right >= 3.5 - 1e-4,
-            "第 0 级展开箭头与竖条净空不足 3.5px: {}",
+            "depth-0 chevron clearance from indicator is less than 3.5px: {}",
             depth0_chevron_left - pill_right
         );
 

@@ -1201,8 +1201,8 @@ pub fn emit_generic_data_table(
         None
     };
 
-    // 固定数量的虚拟化可视行槽位（保证 24 态恒定图元数）
-    for slot_idx in 0..desc.visible_row_slots {
+    // 复用行槽位几何与选中判定，避免行底板循环与指示条循环重复计算。
+    let row_slot_geom = |slot_idx: usize| {
         let logical_idx = first_row + slot_idx;
         let ry = header_r.max().y + slot_idx as f32 * desc.row_height;
         let row_r = Rect::new(
@@ -1212,6 +1212,12 @@ pub fn emit_generic_data_table(
             desc.row_height,
         );
         let is_selected = logical_idx < visible_len && state.selected_rows.contains(&logical_idx);
+        (logical_idx, row_r, is_selected)
+    };
+
+    // 固定数量的虚拟化可视行槽位（保证 24 态恒定图元数）
+    for slot_idx in 0..desc.visible_row_slots {
+        let (logical_idx, row_r, is_selected) = row_slot_geom(slot_idx);
         let fill = if is_selected {
             Token::NAV_SELECTED
         } else if hovered_row == Some(logical_idx) {
@@ -1233,19 +1239,12 @@ pub fn emit_generic_data_table(
     }
     // 恒定选中指示条槽位（紧随行底与格线之后发射，保持既有行背景槽位索引稳定）
     for slot_idx in 0..desc.visible_row_slots {
-        let logical_idx = first_row + slot_idx;
-        let ry = header_r.max().y + slot_idx as f32 * desc.row_height;
-        let row_r = Rect::new(
-            r.origin.x + 2.0,
-            ry,
-            (r.size.x - 4.0).max(1.0),
-            desc.row_height,
-        );
-        let is_selected = logical_idx < visible_len && state.selected_rows.contains(&logical_idx);
+        let (_, row_r, is_selected) = row_slot_geom(slot_idx);
+        // 表格状态不跟踪单行按压态，传 pressed = false 避免按压非选中行误微缩已选行竖条。
         push_selection_indicator(
             &mut primitives,
             row_r,
-            SelectionIndicatorState::from_control(is_selected, control, false),
+            SelectionIndicatorState::new(is_selected, false, control.disabled, false),
             z + 2,
         );
     }
@@ -1837,7 +1836,7 @@ mod tests {
         assert_eq!(
             unselected_out.primitives.len(),
             selected_out.primitives.len(),
-            "选中与未选中必须保持恒定图元数"
+            "selected and unselected states must keep constant primitive count"
         );
         assert_eq!(selected_out.primitives.len(), disabled_out.primitives.len());
 

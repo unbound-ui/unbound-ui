@@ -1635,22 +1635,28 @@ fn select_popup_renders_fluent2_selection_indicator_and_zero_text_shift() {
     assert_eq!(
         opt0_prims[0].fill_token_or_uv,
         u32::from(unbound_theme::Token::NAV_SELECTED.raw()),
-        "选中选项底色必须收敛至 Token::NAV_SELECTED"
+        "selected option fill must converge to Token::NAV_SELECTED"
     );
-    let pill0 = find_pill(opt0_prims).expect("选中选项必须包含左侧指示条图元");
+    let pill0 =
+        find_pill(opt0_prims).expect("selected option must contain left indicator primitive");
     assert!((pill0.opacity() - 1.0).abs() < 0.02);
     assert!((pill0.size[1] - unbound_widgets::SELECTION_INDICATOR_HEIGHT).abs() < 0.05);
 
     let (s1, e1) = rt.scene().node_spans[&opt1_key];
     let opt1_prims = &rt.scene().primitives[s1 as usize..e1 as usize];
-    let pill1_idle = find_pill(opt1_prims).expect("未选选项必须保持恒定指示条图元槽位");
-    assert_eq!(pill1_idle.opacity(), 0.0, "未选选项指示条必须隐藏");
+    let pill1_idle = find_pill(opt1_prims)
+        .expect("unselected option must keep constant indicator primitive slot");
+    assert_eq!(
+        pill1_idle.opacity(),
+        0.0,
+        "unselected option indicator must be hidden"
+    );
     let opt1_glyph_x_unselected = min_glyph_x(opt1_prims);
     assert!(
         opt1_glyph_x_unselected.is_finite()
             && opt1_glyph_x_unselected
                 >= opt1_rect.origin.x + unbound_widgets::select::SELECT_TEXT_INSET - 1.0,
-        "选项文本左边缘必须尊重 SELECT_TEXT_INSET"
+        "option label left edge must respect SELECT_TEXT_INSET"
     );
 
     // 2. 纯鼠标悬停在未选选项上：仅铺设悬停浅底，绝不点亮主题色竖条。
@@ -1661,10 +1667,15 @@ fn select_popup_renders_fluent2_selection_indicator_and_zero_text_shift() {
     assert_eq!(
         opt1_hov_prims[0].fill_token_or_uv,
         u32::from(unbound_theme::Token::CONTROL_HOVER.raw()),
-        "纯悬停未选选项应显示悬停浅底"
+        "pure hover on unselected option should show hover surface"
     );
-    let pill1_hov = find_pill(opt1_hov_prims).expect("悬停未选选项仍应保有恒定槽位");
-    assert_eq!(pill1_hov.opacity(), 0.0, "纯鼠标悬停严禁点亮主题色指示条");
+    let pill1_hov = find_pill(opt1_hov_prims)
+        .expect("hovered unselected option must retain constant indicator slot");
+    assert_eq!(
+        pill1_hov.opacity(),
+        0.0,
+        "pure mouse hover must never light up accent indicator"
+    );
 
     // 3. 点击选中选项 1 后重新展开：选项 1 文本水平坐标零跳动，且指示条切换至选项 1。
     let _ = rt.pointer_down(opt1_rect.center(), PointerButton::Left);
@@ -1680,9 +1691,10 @@ fn select_popup_renders_fluent2_selection_indicator_and_zero_text_shift() {
     let opt1_glyph_x_selected = min_glyph_x(opt1_sel_prims);
     assert!(
         (opt1_glyph_x_unselected - opt1_glyph_x_selected).abs() < 1e-3,
-        "切换选中态不得导致选项文本横向跳动: unselected={opt1_glyph_x_unselected}, selected={opt1_glyph_x_selected}"
+        "toggling selection must not shift option label horizontally: unselected={opt1_glyph_x_unselected}, selected={opt1_glyph_x_selected}"
     );
-    let pill1_sel = find_pill(opt1_sel_prims).expect("新选中项必须显示指示条");
+    let pill1_sel =
+        find_pill(opt1_sel_prims).expect("newly selected option must display indicator");
     assert!((pill1_sel.opacity() - 1.0).abs() < 0.02);
 
     // 4. 禁用且已选中的选项：保留 NAV_SELECTED 底色与 0.30 降透明度指示条。
@@ -1704,12 +1716,12 @@ fn select_popup_renders_fluent2_selection_indicator_and_zero_text_shift() {
     assert_eq!(
         d0_prims[0].fill_token_or_uv,
         u32::from(unbound_theme::Token::NAV_SELECTED.raw()),
-        "禁用且已选中的选项仍应保持 NAV_SELECTED 底色"
+        "disabled selected option must retain NAV_SELECTED background"
     );
-    let pill_d0 = find_pill(d0_prims).expect("禁用且已选中的选项必须保留指示条");
+    let pill_d0 = find_pill(d0_prims).expect("disabled selected option must retain indicator");
     assert!(
         (pill_d0.opacity() - unbound_widgets::SELECTION_INDICATOR_OPACITY_DISABLED).abs() < 0.02,
-        "禁用且已选中的选项指示条不透明度必须压低至 0.30，实际={}",
+        "disabled selected option indicator opacity must be reduced to 0.30, got {}",
         pill_d0.opacity()
     );
 }

@@ -1078,6 +1078,7 @@ impl UiWidget for TabActionsFlyoutWidget {
                             row_rect,
                             row,
                             highlighted == Some(idx),
+                            highlighted.is_some(),
                             entry.color_group.as_ref().map(|cg| cg.rgba),
                             entry.active,
                             None,
@@ -1091,6 +1092,7 @@ impl UiWidget for TabActionsFlyoutWidget {
                             row_rect,
                             row,
                             highlighted == Some(idx),
+                            highlighted.is_some(),
                             None,
                             false,
                             Some(FluentIcon::Undo),
@@ -1104,6 +1106,7 @@ impl UiWidget for TabActionsFlyoutWidget {
                             row_rect,
                             row,
                             highlighted == Some(idx),
+                            highlighted.is_some(),
                             entry.accent_rgba,
                             false,
                             Some(FluentIcon::Layers),
@@ -1141,24 +1144,28 @@ fn emit_result_row(
     row_rect: Rect,
     row: &TabFlyoutRow,
     is_highlighted: bool,
+    has_highlight: bool,
     dot_rgba: Option<[u8; 4]>,
     is_active: bool,
     leading_icon: Option<FluentIcon>,
     text_ctx: &mut TextCtx<'_>,
     overlay: &mut OverlaySurface,
 ) {
-    if is_highlighted || is_active {
-        let fill = if is_highlighted {
-            Token::NAV_SELECTED
-        } else {
-            Token::CONTROL_FILL
-        };
-        overlay.primitives.push(surface(row_rect, 4.0, fill, 1));
-    }
+    // 瞬态列表严格锚定单一活动高亮项；仅在无高亮时回退到当前活动标签，绝不同时亮起两条 PRIMARY 竖条。
+    let show_indicator = is_highlighted || (!has_highlight && is_active);
+    let fill = if show_indicator {
+        Token::NAV_SELECTED
+    } else if is_active {
+        Token::CONTROL_FILL
+    } else {
+        Token::NONE
+    };
+    // 恒定发射行背景槽位（闲置态 Token::NONE），保证键盘高亮切换时图元数量严格恒定。
+    overlay.primitives.push(surface(row_rect, 4.0, fill, 1));
     push_selection_indicator(
         &mut overlay.primitives,
         row_rect,
-        SelectionIndicatorState::new(is_highlighted || is_active, false, false, false),
+        SelectionIndicatorState::new(show_indicator, false, false, false),
         2,
     );
 
@@ -1659,15 +1666,30 @@ mod tests {
                     && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
             })
             .collect();
-        // 3 result rows -> 3 constant indicator slots (2 visible: Active + Highlighted, 1 hidden: Idle)
+        // 3 result rows -> 3 constant indicator slots (only 1 visible: Highlighted; Active keeps subtle fill without a second pill)
         assert_eq!(indicators.len(), 3);
         let visible_count = indicators
             .iter()
             .filter(|p| (p.opacity() - 1.0).abs() < 0.01)
             .count();
         let hidden_count = indicators.iter().filter(|p| p.opacity() == 0.0).count();
-        assert_eq!(visible_count, 2);
-        assert_eq!(hidden_count, 1);
+        assert_eq!(visible_count, 1);
+        assert_eq!(hidden_count, 2);
+
+        // Moving highlight back to the Active row must keep primitive count constant (Stable Shape).
+        widget.state.highlighted_row = Some(1);
+        let out_on_active = widget.emit_laid_out(
+            0x3100,
+            widget.viewport,
+            ControlState::default(),
+            &(),
+            &mut tctx,
+        );
+        assert_eq!(
+            out_on_active.overlays[0].primitives.len(),
+            ov.primitives.len(),
+            "moving highlight across active and non-active rows must keep primitive count constant"
+        );
 
         // Verify leading content starts at row_rect.origin.x + 10.0 (5px clear of indicator right edge x + 2 + 3 = x + 5)
         let indicator_right_x = indicators[0].local_pos[0] + indicators[0].size[0];
