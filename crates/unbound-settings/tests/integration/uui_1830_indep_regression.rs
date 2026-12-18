@@ -366,5 +366,5 @@ fn theme_light_dark_mica_acrylic_and_standard_palette_contracts() {
         true,
     );
     assert!((light_overlay.fill_opacity - 0.08).abs() < 1e-6);
-    assert!((dark_overlay.fill_opacity - 0.38).abs() < 1e-6);
+    assert!((dark_overlay.fill_opacity - 0.12).abs() < 1e-6);
 }

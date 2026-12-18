@@ -344,9 +344,20 @@ mod l3_offscreen_pixel_acceptance {
         }
     }
 
-    fn sample_rgb(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 3] {
+    fn sample_rgba(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
         let idx = ((y * width + x) * 4) as usize;
-        [rgba[idx], rgba[idx + 1], rgba[idx + 2]]
+        [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
+    }
+
+    fn sample_rgb(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 3] {
+        let px = sample_rgba(rgba, width, x, y);
+        [px[0], px[1], px[2]]
+    }
+
+    fn chroma(rgb: [u8; 3]) -> u8 {
+        let max_c = rgb[0].max(rgb[1]).max(rgb[2]);
+        let min_c = rgb[0].min(rgb[1]).min(rgb[2]);
+        max_c - min_c
     }
 
     fn channel_diff(a: [u8; 3], b: [u8; 3]) -> i32 {
@@ -403,6 +414,29 @@ mod l3_offscreen_pixel_acceptance {
             acrylic_ov_l[0] > acrylic_ov_r[0] && acrylic_ov_r[1] > acrylic_ov_l[1],
             "Acrylic Overlay must transmit blurred crimson/cyan backdrop: left={acrylic_ov_l:?}, right={acrylic_ov_r:?}"
         );
+        // ADR-0127 / #2281：高饱和红/青实底（bg_cov = 1.0）暗色 Overlay 量化防透脏色度上限门禁（<= 64，< 25% 满量程）
+        // 与接缝处模糊平滑过渡验证：Lavapipe 实测 fill_opacity = 0.12 下 ov_l=[101,46,51]（色度 55，白字对比度 > 7.5:1 WCAG AAA）、
+        // ov_r=[36,79,31]（色度 48），保留健康克制的环境透色同时严格拦截未收敛透脏回归。
+        let acrylic_ov_seam = sample_rgb(&acrylic.rgba, acrylic.width, 260, 265);
+        let acrylic_ov_seam_l = sample_rgb(&acrylic.rgba, acrylic.width, 256, 265);
+        let acrylic_ov_seam_r = sample_rgb(&acrylic.rgba, acrylic.width, 264, 265);
+        let chroma_l = chroma(acrylic_ov_l);
+        let chroma_r = chroma(acrylic_ov_r);
+        let chroma_seam = chroma(acrylic_ov_seam);
+        let acrylic_seam_step = channel_diff(acrylic_ov_seam_l, acrylic_ov_seam_r);
+        let acrylic_far_step = channel_diff(acrylic_ov_l, acrylic_ov_r);
+        assert!(
+            chroma_l <= 64 && chroma_r <= 64 && chroma_seam <= 64,
+            "Dark Acrylic Overlay over opaque high-saturation red/cyan backdrop must keep chroma <= 64 (ADR-0127 anti-muddy floor): left={acrylic_ov_l:?} ({chroma_l}), right={acrylic_ov_r:?} ({chroma_r}), seam={acrylic_ov_seam:?} ({chroma_seam})"
+        );
+        assert!(
+            acrylic_ov_l[0] >= acrylic_ov_seam[0]
+                && acrylic_ov_seam[0] >= acrylic_ov_r[0]
+                && acrylic_ov_r[1] >= acrylic_ov_seam[1]
+                && acrylic_ov_seam[1] >= acrylic_ov_l[1]
+                && acrylic_seam_step < acrylic_far_step,
+            "Dark Acrylic Overlay must produce smooth blurred transition across red/cyan seam: left={acrylic_ov_l:?}, seam_l={acrylic_ov_seam_l:?}, seam={acrylic_ov_seam:?}, seam_r={acrylic_ov_seam_r:?}, right={acrylic_ov_r:?}"
+        );
 
         // 2. Solid：全不透明实底，红/青底色完全不透出，且保留 Overlay 外沿海拔阴影。
         let solid = render_mode(&mut harness, ThemeKind::Dark, SurfaceStyle::Solid, true);
@@ -444,6 +478,13 @@ mod l3_offscreen_pixel_acceptance {
         assert!(
             channel_diff(trans_ov_l, solid_ov_l) > 8,
             "Translucent pixels must differ measurably from Solid: trans={trans_ov_l:?}, solid={solid_ov_l:?}"
+        );
+        let trans_ov_seam_l = sample_rgb(&translucent.rgba, translucent.width, 256, 265);
+        let trans_ov_seam_r = sample_rgb(&translucent.rgba, translucent.width, 264, 265);
+        let trans_seam_step = channel_diff(trans_ov_seam_l, trans_ov_seam_r);
+        assert!(
+            acrylic_seam_step < trans_seam_step,
+            "Acrylic Overlay blur across red/cyan seam must be strictly smoother than unblurred Translucent: acrylic_seam_step={acrylic_seam_step}, trans_seam_step={trans_seam_step}"
         );
 
         // 4. Flat：0 模糊 Pass，全不透明实色，且 Overlay 外沿零阴影（与浅灰底色一致，显著亮于 Solid 阴影像素）。
@@ -578,6 +619,108 @@ mod l3_offscreen_pixel_acceptance {
         assert!(
             channel_diff(light_px, dark_px) > 150,
             "Light and Dark Acrylic overlays must differ clearly: light={light_px:?}, dark={dark_px:?}"
+        );
+    }
+
+    /// 暗色透明云母窗口（`clear_alpha = 0.0`）双区域对照场景：
+    /// - 左侧：暗色设置页卡片底板（`Token::CARD_BG`）+ 完整 `SurfaceChrome::overlay` 双层合成；
+    /// - 右侧：纯透明窗口清屏（仅 `clear_alpha = 0.0`，无底板图元）+ 完整 `SurfaceChrome::overlay` 双层合成。
+    #[derive(Default)]
+    struct DarkTransparentMicaOverlayApp;
+
+    impl Application for DarkTransparentMicaOverlayApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::default()
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            // 左侧暗色设置页卡片底板（仅覆盖左半区，右侧留出纯透明窗口清屏区）。
+            let mut card_bg_out = WidgetOutput::default();
+            card_bg_out.primitives.push(rect_prim(
+                Rect::new(20.0, 30.0, 220.0, 200.0),
+                Token::CARD_BG,
+                10,
+            ));
+            ui.push(1, card_bg_out);
+
+            // 左侧完整双层 Overlay（Pass 2 后景合成 + UI Pass 前景 base 矩形二次叠加），覆盖在 CARD_BG 上方。
+            let card_overlay = SurfaceChrome::overlay(Rect::new(40.0, 50.0, 180.0, 160.0), 1200)
+                .with_node(20)
+                .with_corner_radii([8.0; 4])
+                .with_shadow(0.0);
+            ui.push(20, WidgetOutput::default().with_surface(card_overlay));
+
+            // 右侧完整双层 Overlay，覆盖在纯 clear_alpha = 0.0 透明窗口空白处（距卡片 > 60px，远超 20px 模糊半径）。
+            let clear_overlay = SurfaceChrome::overlay(Rect::new(300.0, 50.0, 180.0, 160.0), 1200)
+                .with_node(21)
+                .with_corner_radii([8.0; 4])
+                .with_shadow(0.0);
+            ui.push(21, WidgetOutput::default().with_surface(clear_overlay));
+        }
+    }
+
+    #[test]
+    fn l3_offscreen_dark_transparent_mica_overlay_dual_layer_alpha_acceptance() {
+        let mut harness =
+            match OffscreenTestHarness::try_new(DarkTransparentMicaOverlayApp, 520, 260) {
+                Ok(h) => h.with_on_before_render(|rt| {
+                    rt.set_theme(ThemeKind::Dark);
+                    rt.set_backdrop(Some(WindowBackdropMaterial::Tabbed));
+                    rt.set_clear_alpha(0.0);
+                    rt.context_mut().backdrop_active = true;
+                    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+                    rt.context_mut().set_transparency_enabled(true);
+                }),
+                Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+                    eprintln!("skipping L3 dark transparent mica overlay test: {reason}");
+                    return;
+                }
+                Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+            };
+
+        let frame = harness
+            .render_frame(1.0 / 60.0)
+            .expect("render dark transparent mica overlay frame");
+
+        assert_eq!(
+            harness.runtime().scene().backdrops.len(),
+            2,
+            "Dark transparent mica frame with 2 Overlay surfaces must emit 2 Pass 2 backdrop requests"
+        );
+
+        // 验证窗口透明清屏生效（空白处 alpha == 0）且 CARD_BG 为低不透明度半透明卡片。
+        let clear_bg_px = sample_rgba(&frame.rgba, frame.width, 500, 12);
+        assert_eq!(
+            clear_bg_px[3], 0,
+            "Transparent window clear region must have alpha == 0, got {clear_bg_px:?}"
+        );
+        let card_only_px = sample_rgba(&frame.rgba, frame.width, 28, 38);
+        assert!(
+            card_only_px[3] > 0 && card_only_px[3] < 60,
+            "Dark settings CARD_BG outside overlay must remain translucent low-alpha card, got {card_only_px:?}"
+        );
+
+        // 采样两个弹层中心像素：均经历 Pass 2 后景合成 + UI Pass 前景 base 矩形二次叠加。
+        let card_ov_px = sample_rgba(&frame.rgba, frame.width, 130, 130);
+        let clear_ov_px = sample_rgba(&frame.rgba, frame.width, 390, 130);
+
+        // 硬断言最终 Alpha 落在 118..=165（约 0.46..=0.65），显式防止回归至 >= 180（0.70+）的类实底状态。
+        assert!(
+            card_ov_px[3] < 180 && (118..=165).contains(&card_ov_px[3]),
+            "Dark Acrylic Overlay over transparent CARD_BG must land in alpha 118..=165 (never >= 180 near-solid), got {card_ov_px:?}"
+        );
+        assert!(
+            clear_ov_px[3] < 180 && (118..=165).contains(&clear_ov_px[3]),
+            "Dark Acrylic Overlay over pure transparent clear_alpha=0.0 must land in alpha 118..=165 (never >= 180 near-solid), got {clear_ov_px:?}"
         );
     }
 }
