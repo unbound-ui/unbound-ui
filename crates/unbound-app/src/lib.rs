@@ -10536,16 +10536,12 @@ impl<'a> ViewBuilder<'a> {
         spec: unbound_abi::LayerSpec,
         build: impl FnOnce(&mut Self),
     ) -> NodeId {
-        let packed = unbound_abi::pack_layer_z(
-            spec.tier,
-            0,
-            spec.local_slot,
-            u16::from(spec.local_offset),
-        )
-        .unwrap_or_else(|err| {
-            debug_assert!(false, "{err}");
-            unbound_abi::PackedZ(spec.tier.max())
-        });
+        let packed =
+            unbound_abi::pack_layer_z(spec.tier, 0, spec.local_slot, u16::from(spec.local_offset))
+                .unwrap_or_else(|err| {
+                    debug_assert!(false, "{err}");
+                    unbound_abi::PackedZ(spec.tier.max())
+                });
         let desc = RawNodeDesc::container().z_index(i32::from(packed.raw()));
         self.container(key, desc, build)
     }

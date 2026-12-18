@@ -179,16 +179,26 @@ const _: () = {
     assert!(LayerTier::TRANSIENT_POPUP_MAX < LayerTier::MODAL_STACK_BASE);
     assert!(LayerTier::MODAL_STACK_MAX < LayerTier::TOP_MOST_BASE);
 
-    assert!(LayerTier::PAGE_CHROME_STRIDE * LayerTier::PAGE_CHROME_MAX_GENERATIONS as u16
-        == LayerTier::PAGE_CHROME_MAX - LayerTier::PAGE_CHROME_BASE + 1);
-    assert!(LayerTier::IMMERSIVE_STAGE_STRIDE * LayerTier::IMMERSIVE_STAGE_MAX_GENERATIONS as u16
-        == LayerTier::IMMERSIVE_STAGE_MAX - LayerTier::IMMERSIVE_STAGE_BASE + 1);
-    assert!(LayerTier::GLOBAL_ISLAND_STRIDE * LayerTier::GLOBAL_ISLAND_MAX_GENERATIONS as u16
-        == LayerTier::GLOBAL_ISLAND_MAX - LayerTier::GLOBAL_ISLAND_BASE + 1);
-    assert!(LayerTier::TRANSIENT_POPUP_STRIDE * LayerTier::TRANSIENT_POPUP_MAX_GENERATIONS as u16
-        == LayerTier::TRANSIENT_POPUP_MAX - LayerTier::TRANSIENT_POPUP_BASE + 1);
-    assert!(LayerTier::MODAL_STACK_STRIDE * LayerTier::MODAL_STACK_MAX_GENERATIONS as u16
-        == LayerTier::MODAL_STACK_MAX - LayerTier::MODAL_STACK_BASE + 1);
+    assert!(
+        LayerTier::PAGE_CHROME_STRIDE * LayerTier::PAGE_CHROME_MAX_GENERATIONS as u16
+            == LayerTier::PAGE_CHROME_MAX - LayerTier::PAGE_CHROME_BASE + 1
+    );
+    assert!(
+        LayerTier::IMMERSIVE_STAGE_STRIDE * LayerTier::IMMERSIVE_STAGE_MAX_GENERATIONS as u16
+            == LayerTier::IMMERSIVE_STAGE_MAX - LayerTier::IMMERSIVE_STAGE_BASE + 1
+    );
+    assert!(
+        LayerTier::GLOBAL_ISLAND_STRIDE * LayerTier::GLOBAL_ISLAND_MAX_GENERATIONS as u16
+            == LayerTier::GLOBAL_ISLAND_MAX - LayerTier::GLOBAL_ISLAND_BASE + 1
+    );
+    assert!(
+        LayerTier::TRANSIENT_POPUP_STRIDE * LayerTier::TRANSIENT_POPUP_MAX_GENERATIONS as u16
+            == LayerTier::TRANSIENT_POPUP_MAX - LayerTier::TRANSIENT_POPUP_BASE + 1
+    );
+    assert!(
+        LayerTier::MODAL_STACK_STRIDE * LayerTier::MODAL_STACK_MAX_GENERATIONS as u16
+            == LayerTier::MODAL_STACK_MAX - LayerTier::MODAL_STACK_BASE + 1
+    );
 
     assert!(
         LayerTier::STAGE_CHROME_OFFSET + LayerTier::STAGE_CHROME_LEN
@@ -411,8 +421,8 @@ pub const fn pack_layer_z(
                     max_offset: slot_len - 1,
                 });
             }
-            let gen_base = LayerTier::MODAL_STACK_BASE
-                + (generation as u16) * LayerTier::MODAL_STACK_STRIDE;
+            let gen_base =
+                LayerTier::MODAL_STACK_BASE + (generation as u16) * LayerTier::MODAL_STACK_STRIDE;
             Ok(PackedZ(gen_base + slot_off + local_offset))
         }
         LayerTier::TopMost => {
@@ -531,7 +541,10 @@ pub const fn decode_layer_z(packed: PackedZ) -> DecodedLayerZ {
             let generation = (rel / LayerTier::MODAL_STACK_STRIDE) as u8;
             let in_gen = rel % LayerTier::MODAL_STACK_STRIDE;
             let (slot, local_offset) = if in_gen < LayerTier::MODAL_BODY_OFFSET {
-                (LocalSlot::Backdrop, in_gen - LayerTier::MODAL_BACKDROP_OFFSET)
+                (
+                    LocalSlot::Backdrop,
+                    in_gen - LayerTier::MODAL_BACKDROP_OFFSET,
+                )
             } else if in_gen < LayerTier::MODAL_OWNED_POPUP_OFFSET {
                 (LocalSlot::Body, in_gen - LayerTier::MODAL_BODY_OFFSET)
             } else if in_gen < LayerTier::MODAL_OWNED_HOVER_OFFSET {
