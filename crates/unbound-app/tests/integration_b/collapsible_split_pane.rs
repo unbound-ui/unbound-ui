@@ -62,6 +62,7 @@ struct DeclarativeSplitApp {
     second_mounted: Arc<AtomicBool>,
     settled_log: Arc<Mutex<Vec<bool>>>,
     last_view_transitioning: Arc<AtomicBool>,
+    on_handle_double_click: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl DeclarativeSplitApp {
@@ -81,7 +82,13 @@ impl DeclarativeSplitApp {
             second_mounted: Arc::new(AtomicBool::new(false)),
             settled_log: Arc::new(Mutex::new(Vec::new())),
             last_view_transitioning: Arc::new(AtomicBool::new(false)),
+            on_handle_double_click: None,
         }
+    }
+
+    fn with_handle_double_click(mut self, cb: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_handle_double_click = Some(Arc::new(cb));
+        self
     }
 
     fn with_appear_on_mount(mut self, appear: bool) -> Self {
@@ -138,7 +145,7 @@ impl Application for DeclarativeSplitApp {
         first_mounted.store(false, Ordering::Relaxed);
         second_mounted.store(false, Ordering::Relaxed);
 
-        let split = if state.horizontal {
+        let mut split = if state.horizontal {
             SplitPane::horizontal()
         } else {
             SplitPane::vertical()
@@ -149,6 +156,10 @@ impl Application for DeclarativeSplitApp {
             *shared_ratio.lock().expect("lock") = r;
             commit_log.lock().expect("lock").push(r);
         });
+        if let Some(cb) = &self.on_handle_double_click {
+            let cb = Arc::clone(cb);
+            split = split.on_handle_double_click(move || cb());
+        }
 
         let options = CollapsiblePaneOptions::new()
             .with_appear_on_mount(state.appear_on_mount)
@@ -785,4 +796,102 @@ fn tree_view_loading_policy_inheritance_discrete_wake_and_skeleton_cancel() {
     );
     step_frame(&mut rt, 1.0 / 60.0);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
+}
+
+#[test]
+fn collapsible_split_pane_forwards_handle_double_click_and_preserves_default_reset() {
+    use std::sync::atomic::AtomicU32;
+
+    // 1. 未设置自定义回调时，可折叠分栏展开静息态双击分隔条保持复位至 0.5 的默认行为。
+    let default_app = DeclarativeSplitApp::new(SplitSide::First, true, 0.35, true);
+    let default_ratio = Arc::clone(&default_app.shared_ratio);
+    let default_commits = Arc::clone(&default_app.commit_log);
+    let mut default_rt = AppRuntime::new(default_app, Vec2::new(1000.0, 600.0));
+    default_rt.frame(0.0);
+
+    let default_center = default_rt.widget_rect(SPACER_KEY).expect("spacer").center();
+    default_rt.pointer_move(default_center);
+    default_rt.pointer_down(default_center, PointerButton::Left);
+    default_rt.pointer_up(default_center, PointerButton::Left);
+    default_rt.frame(0.05);
+    default_rt.pointer_down(default_center, PointerButton::Left);
+    default_rt.pointer_up(default_center, PointerButton::Left);
+    default_rt.frame(1.0 / 60.0);
+
+    assert!(
+        (*default_ratio.lock().expect("lock") - 0.5).abs() < 1e-4,
+        "default collapsible_split_pane double-click must reset ratio to 0.5"
+    );
+    assert_eq!(default_commits.lock().expect("lock").len(), 1);
+
+    // 2. 设置自定义双击回调后，展开静息态经由 split_pane_with 完整透传并跳过 0.5 复位。
+    let expanded_calls = Arc::new(AtomicU32::new(0));
+    let expanded_calls_c = Arc::clone(&expanded_calls);
+    let expanded_app = DeclarativeSplitApp::new(SplitSide::First, true, 0.35, true)
+        .with_handle_double_click(move || {
+            expanded_calls_c.fetch_add(1, Ordering::Relaxed);
+        });
+    let expanded_ratio = Arc::clone(&expanded_app.shared_ratio);
+    let expanded_commits = Arc::clone(&expanded_app.commit_log);
+    let mut expanded_rt = AppRuntime::new(expanded_app, Vec2::new(1000.0, 600.0));
+    expanded_rt.frame(0.0);
+
+    let expanded_center = expanded_rt
+        .widget_rect(SPACER_KEY)
+        .expect("expanded spacer")
+        .center();
+    expanded_rt.pointer_move(expanded_center);
+    expanded_rt.pointer_down(expanded_center, PointerButton::Left);
+    expanded_rt.pointer_up(expanded_center, PointerButton::Left);
+    expanded_rt.frame(0.05);
+    expanded_rt.pointer_down(expanded_center, PointerButton::Left);
+    expanded_rt.pointer_up(expanded_center, PointerButton::Left);
+    expanded_rt.frame(1.0 / 60.0);
+
+    assert_eq!(
+        expanded_calls.load(Ordering::Relaxed),
+        1,
+        "expanded collapsible_split_pane must forward on_handle_double_click"
+    );
+    assert!(
+        (*expanded_ratio.lock().expect("lock") - 0.35).abs() < 1e-4,
+        "custom double-click on expanded collapsible_split_pane must not reset ratio to 0.5"
+    );
+    assert!(expanded_commits.lock().expect("lock").is_empty());
+
+    // 3. 紧凑折叠态（collapsed_extent > 0.0，走 with_gutter_rect 分支）同样完整透传双击回调。
+    let compact_calls = Arc::new(AtomicU32::new(0));
+    let compact_calls_c = Arc::clone(&compact_calls);
+    let compact_app = DeclarativeSplitApp::new(SplitSide::First, true, 0.35, false)
+        .with_collapsed_extent(48.0)
+        .with_handle_double_click(move || {
+            compact_calls_c.fetch_add(1, Ordering::Relaxed);
+        });
+    let compact_ratio = Arc::clone(&compact_app.shared_ratio);
+    let compact_commits = Arc::clone(&compact_app.commit_log);
+    let mut compact_rt = AppRuntime::new(compact_app, Vec2::new(1000.0, 600.0));
+    compact_rt.frame(0.0);
+
+    let compact_center = compact_rt
+        .widget_rect(SPACER_KEY)
+        .expect("compact spacer")
+        .center();
+    compact_rt.pointer_move(compact_center);
+    compact_rt.pointer_down(compact_center, PointerButton::Left);
+    compact_rt.pointer_up(compact_center, PointerButton::Left);
+    compact_rt.frame(0.05);
+    compact_rt.pointer_down(compact_center, PointerButton::Left);
+    compact_rt.pointer_up(compact_center, PointerButton::Left);
+    compact_rt.frame(1.0 / 60.0);
+
+    assert_eq!(
+        compact_calls.load(Ordering::Relaxed),
+        1,
+        "compact collapsible_split_pane must forward on_handle_double_click via gutter_rect branch"
+    );
+    assert!(
+        (*compact_ratio.lock().expect("lock") - 0.35).abs() < 1e-4,
+        "custom double-click on compact collapsible_split_pane must not reset ratio to 0.5"
+    );
+    assert!(compact_commits.lock().expect("lock").is_empty());
 }
