@@ -620,11 +620,13 @@ fn updates_and_network_views_render_progress_card_infobar_manual_links_and_local
     assert!(rt.widget_rect(k_apply_exit).is_some());
     let ro_strings = crate::SettingsStrings::for_locale(unbound_app::i18n::Locale::EnUs);
     assert!(
-        rt.semantics().contains_text(ro_strings.updates_readonly_hint),
+        rt.semantics()
+            .contains_text(ro_strings.updates_readonly_hint),
         "ManagedReadOnly must surface updates_readonly_hint in semantics"
     );
     assert!(
-        rt.semantics().contains_text(ro_strings.updates_auto_download_label),
+        rt.semantics()
+            .contains_text(ro_strings.updates_auto_download_label),
         "Updates page must surface updates_auto_download_label in semantics"
     );
 

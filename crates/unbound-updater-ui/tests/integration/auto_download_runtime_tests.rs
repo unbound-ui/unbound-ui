@@ -100,6 +100,12 @@ impl ArtifactFetcher for ControlledFetcher {
                     thread::sleep(Duration::from_millis(2));
                 }
             }
+            if cancel_flag
+                .as_deref()
+                .is_some_and(|f| f.load(Ordering::Relaxed))
+            {
+                return Err(UpdaterError::Cancelled);
+            }
             let mode = self.fault_mode.lock().unwrap().clone();
             match mode {
                 AssetFaultMode::None => {}
@@ -495,6 +501,7 @@ fn bounded_retry_backoff_silent_failure_permanent_error_and_manual_retry() {
     cfg.target_platform = Some(String::from("linux-x64"));
     cfg.manifest_url_override = Some(manifest_url.clone());
     cfg.app_network_profile_path = Some(tmp.path().join("net-retry.toml"));
+    cfg.max_concurrent_downloads = 1;
 
     let rt = Arc::new(AppUpdaterRuntime::with_backend(cfg, Arc::clone(&backend) as _).unwrap());
     let bridge = UpdateSettingsBridge::new(Arc::clone(&rt));
@@ -547,7 +554,7 @@ fn bounded_retry_backoff_silent_failure_permanent_error_and_manual_retry() {
     // 2. 永久错误（签名校验失败）：0 次退避重试（仅 1 次尝试，retry_count == 0）。
     let perm_updates = tmp.path().join("updates-perm");
     fs::create_dir_all(&perm_updates).unwrap();
-    let mut perm_backend = ControlledBackend::new(urls);
+    let perm_backend = ControlledBackend::new(urls);
     perm_backend.set_fault(AssetFaultMode::PermanentSignature);
     let perm_backend = Arc::new(perm_backend);
 
@@ -563,6 +570,7 @@ fn bounded_retry_backoff_silent_failure_permanent_error_and_manual_retry() {
     perm_cfg.target_platform = Some(String::from("linux-x64"));
     perm_cfg.manifest_url_override = Some(manifest_url);
     perm_cfg.app_network_profile_path = Some(tmp.path().join("net-perm.toml"));
+    perm_cfg.max_concurrent_downloads = 1;
 
     let perm_rt = Arc::new(
         AppUpdaterRuntime::with_backend(perm_cfg, Arc::clone(&perm_backend) as _).unwrap(),
@@ -692,7 +700,11 @@ fn shadow_fallback_v1_1_chase_v1_2_fail_cancel_inflight_handoff_and_atomic_upgra
         .on_exit()
         .expect("on_exit should succeed")
         .expect("on_exit should launch v1.1.0 handoff");
-    assert!(exit_plan.args.iter().any(|arg| arg.contains("1.1.0")), "expected v1.1.0 handoff args, got: {:?}", exit_plan.args);
+    assert!(
+        exit_plan.args.iter().any(|arg| arg.contains("1.1.0")),
+        "expected v1.1.0 handoff args, got: {:?}",
+        exit_plan.args
+    );
     assert_eq!(backend.launched_plans().len(), 1);
 
     // 6. 放行 1.2.0 完成：原子切换至 1.2.0 并持锁清理 1.1.0 旧 staging 与 downloads 目录
@@ -802,7 +814,8 @@ fn cold_start_hydration_and_pre_handoff_revalidation_cleanup_tampered_staging() 
     cfg3.manifest_url_override = Some(manifest_url);
     cfg3.app_network_profile_path = Some(tmp.path().join("net-h3.toml"));
 
-    let rt3 = AppUpdaterRuntime::with_backend(cfg3, Arc::new(ControlledBackend::new(urls))).unwrap();
+    let rt3 =
+        AppUpdaterRuntime::with_backend(cfg3, Arc::new(ControlledBackend::new(urls))).unwrap();
     assert!(rt3.staged_ready().is_none());
     assert_eq!(rt3.banner_snapshot(), UpdateBannerSnapshot::Hidden);
     assert!(!PendingUpdateHandoff::file_path(&updates_dir).exists());
@@ -921,9 +934,8 @@ fn dynamic_toggle_channel_switch_interruptible_backoff_reset_and_managed_readonl
     dyn_cfg.manifest_url_override = Some(manifest_url.clone());
     dyn_cfg.app_network_profile_path = Some(tmp.path().join("net-dyn.toml"));
 
-    let dyn_rt = Arc::new(
-        AppUpdaterRuntime::with_backend(dyn_cfg, Arc::clone(&dyn_backend) as _).unwrap(),
-    );
+    let dyn_rt =
+        Arc::new(AppUpdaterRuntime::with_backend(dyn_cfg, Arc::clone(&dyn_backend) as _).unwrap());
     let dyn_bridge = UpdateSettingsBridge::new(Arc::clone(&dyn_rt));
     let mut store = SettingsStore::new();
     let mut view_state = SettingsViewState::default();
@@ -1082,12 +1094,21 @@ fn p1_1_lock_contended_skips_destructive_cleanup_on_startup_handoff_and_channel_
     let external_lock = UpdaterProcessLock::try_acquire(&updates_dir).expect("acquire lock");
 
     // 3. 实例 B 冷启动水合：拿锁失败仅只读校验，绝不删除磁盘暂存文件。
-    let rt_b = AppUpdaterRuntime::with_backend(make_cfg("net-b.toml"), Arc::clone(&backend) as _)
-        .unwrap();
+    let rt_b =
+        AppUpdaterRuntime::with_backend(make_cfg("net-b.toml"), Arc::clone(&backend) as _).unwrap();
     assert!(rt_b.staged_ready().is_none());
-    assert!(pending_path.is_file(), "startup must not delete pending-update.json while locked");
-    assert!(meta_path.is_file(), "startup must not delete staged-meta.json while locked");
-    assert!(staging_v11.is_dir(), "startup must not delete staging dir while locked");
+    assert!(
+        pending_path.is_file(),
+        "startup must not delete pending-update.json while locked"
+    );
+    assert!(
+        meta_path.is_file(),
+        "startup must not delete staged-meta.json while locked"
+    );
+    assert!(
+        staging_v11.is_dir(),
+        "startup must not delete staging dir while locked"
+    );
 
     // 4. 实例 B commit_and_restart：拿锁失败报错避让，绝不删除磁盘暂存文件。
     let commit_err = rt_b.commit_and_restart().unwrap_err();
@@ -1148,7 +1169,9 @@ fn p1_2_staged_meta_write_failure_atomically_rolls_back_pending_handoff_v1_1() {
     assert!(rt.maybe_trigger_startup_auto_check());
     assert!(rt.wait_for_idle(Duration::from_secs(5)));
     assert_eq!(
-        rt.staged_ready().as_ref().map(|s| s.target_version.as_str()),
+        rt.staged_ready()
+            .as_ref()
+            .map(|s| s.target_version.as_str()),
         Some("1.1.0")
     );
     assert_eq!(
@@ -1175,7 +1198,9 @@ fn p1_2_staged_meta_write_failure_atomically_rolls_back_pending_handoff_v1_1() {
 
     // 3. 验证内存与磁盘 100% 一致回滚到 v1.1.0，且失败的 staging/1.2.0 已清理
     assert_eq!(
-        rt.staged_ready().as_ref().map(|s| s.target_version.as_str()),
+        rt.staged_ready()
+            .as_ref()
+            .map(|s| s.target_version.as_str()),
         Some("1.1.0")
     );
     assert_eq!(
@@ -1251,7 +1276,10 @@ fn p1_3_channel_switch_cancels_active_manual_download_and_cleans_orphans() {
     // 2. 在手动下载在途期间切换更新渠道：必须取消手动下载、等待锁释放并持锁清理孤儿目录
     rt.update_preferences(UpdateChannel::Preview, true, false, true);
     assert!(rt.wait_for_idle(Duration::from_secs(2)));
-    assert!(!orphan_staging.exists(), "orphan staging dir must be cleaned");
+    assert!(
+        !orphan_staging.exists(),
+        "orphan staging dir must be cleaned"
+    );
     assert!(
         !orphan_downloads.exists(),
         "orphan downloads dir must be cleaned"

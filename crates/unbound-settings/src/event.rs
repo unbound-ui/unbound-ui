@@ -1320,13 +1320,7 @@ pub fn apply_event(
             auto_download,
             apply_on_exit,
         } => {
-            store_set_update_settings(
-                store,
-                channel,
-                *auto_check,
-                *auto_download,
-                *apply_on_exit,
-            );
+            store_set_update_settings(store, channel, *auto_check, *auto_download, *apply_on_exit);
             view_state.updates_runtime.channel = channel.clone();
             view_state.updates_runtime.auto_check = *auto_check;
             view_state.updates_runtime.auto_download = *auto_download;

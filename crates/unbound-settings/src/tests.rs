@@ -1121,12 +1121,12 @@ fn network_and_updates_modules_state_reduction_search_and_trimming() {
 
 #[test]
 fn updates_auto_download_decode_orthogonality_managed_readonly_and_search() {
+    use super::UpdateChannel;
     use super::state::UpdateInstallCapability;
     use super::view::keys::{
         KIND_UPDATE_APPLY_ON_EXIT, KIND_UPDATE_AUTO_CHECK, KIND_UPDATE_AUTO_DOWNLOAD,
     };
     use super::view::{SettingsActionDecoder, encode_action_key};
-    use super::UpdateChannel;
 
     let mut state = SettingsStore::default();
     let mut view_state = SettingsViewState::default();
@@ -1223,7 +1223,6 @@ fn updates_auto_download_decode_orthogonality_managed_readonly_and_search() {
         zh_hits.iter().any(|h| h.item_id == "updates.auto_download"),
         "expected updates.auto_download hit in Chinese search: {zh_hits:?}"
     );
-
 }
 
 #[test]

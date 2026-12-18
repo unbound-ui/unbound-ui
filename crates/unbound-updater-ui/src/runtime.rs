@@ -39,8 +39,8 @@ use unbound_updater::engine::{
 use unbound_updater::error::{UpdaterError, UpdaterResult};
 use unbound_updater::handoff::{
     ExternalUpdaterLaunchPlan, InstallCapability, PendingUpdateHandoff, ProcessLauncher,
-    SystemProcessLauncher, cleanup_legacy_updater_artifacts, current_unix_secs,
-    detect_install_capability,
+    SystemProcessLauncher, cleanup_legacy_updater_artifacts, commit_and_launch_updater,
+    current_unix_secs, detect_install_capability,
 };
 use unbound_updater::local_package::{LocalPackageStageRequest, LocalPackageVerificationLevel};
 use unbound_updater::network::{
@@ -58,8 +58,8 @@ use unbound_updater::progress::{
 
 use crate::staging_hygiene::{
     StagedMeta, StagedValidationOutcome, UpdaterLockError, UpdaterProcessLock,
-    cleanup_invalid_staged_update, cleanup_orphan_version_dirs,
-    validate_and_cleanup_staged_update, validate_staged_update,
+    cleanup_invalid_staged_update, cleanup_orphan_version_dirs, validate_and_cleanup_staged_update,
+    validate_staged_update,
 };
 
 /// 默认只读受管安装目录的外部更新提示文案。
@@ -153,7 +153,10 @@ impl std::fmt::Debug for AppUpdaterConfig {
             .field("updates_dir", &self.updates_dir)
             .field("auto_check", &self.auto_check)
             .field("auto_download", &self.auto_download)
-            .field("auto_download_retry_delays", &self.auto_download_retry_delays)
+            .field(
+                "auto_download_retry_delays",
+                &self.auto_download_retry_delays,
+            )
             .field("apply_on_exit", &self.apply_on_exit)
             .finish_non_exhaustive()
     }
@@ -499,6 +502,7 @@ fn project_banner_snapshot_with_context(
         && matches!(
             updates.phase,
             UpdatePhaseState::Checking
+                | UpdatePhaseState::Available { .. }
                 | UpdatePhaseState::Downloading { .. }
                 | UpdatePhaseState::Verifying { .. }
                 | UpdatePhaseState::Staging { .. }
@@ -1331,101 +1335,68 @@ impl AppUpdaterRuntime {
                 }
             };
 
-            let chain_auto_download: Option<(u64, u64, UpdateChannel, String)> =
-                match coordinator.check_incremental_update(fetcher.as_ref(), &req, None) {
-                    Ok(summary) => {
-                        let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                        // 若检查期间用户切换了通道，放弃过期检查结果避免串味。
-                        if guard.updates.channel != check_channel {
-                            None
-                        } else {
-                            guard.suppress_failure_alert = false;
-                            guard.silent_failure_fallback_version = None;
-                            let delta = map_delta_metrics(&summary.delta);
-                            guard.updates.download_links =
-                                map_download_links(&summary.download_links);
-                            guard.updates.active_delta = Some(delta);
-                            let formatted_published_at =
-                                format_updater_timestamp(&summary.published_at);
-                            if !formatted_published_at.is_empty() {
-                                guard.updates.last_checked_display =
-                                    Some(formatted_published_at.clone());
-                            }
-                            guard.active_target_version = Some(summary.target_version.clone());
+            let chain_auto_download: Option<(u64, u64, UpdateChannel, String)> = match coordinator
+                .check_incremental_update(fetcher.as_ref(), &req, None)
+            {
+                Ok(summary) => {
+                    let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    // 若检查期间用户切换了通道，放弃过期检查结果避免串味。
+                    if guard.updates.channel != check_channel {
+                        None
+                    } else {
+                        guard.suppress_failure_alert = false;
+                        guard.silent_failure_fallback_version = None;
+                        let delta = map_delta_metrics(&summary.delta);
+                        guard.updates.download_links = map_download_links(&summary.download_links);
+                        guard.updates.active_delta = Some(delta);
+                        let formatted_published_at =
+                            format_updater_timestamp(&summary.published_at);
+                        if !formatted_published_at.is_empty() {
+                            guard.updates.last_checked_display =
+                                Some(formatted_published_at.clone());
+                        }
+                        guard.active_target_version = Some(summary.target_version.clone());
 
-                            let mut should_auto_download: Option<(
-                                u64,
-                                u64,
-                                UpdateChannel,
-                                String,
-                            )> = None;
+                        let mut should_auto_download: Option<(u64, u64, UpdateChannel, String)> =
+                            None;
 
-                            if !summary.update_available {
-                                if let Some(staged) = guard.staged_ready.clone() {
-                                    guard.updates.phase = UpdatePhaseState::ReadyToRestart {
-                                        target_version: staged.target_version,
-                                        requires_elevation: staged.requires_elevation,
-                                    };
-                                } else {
-                                    guard.updates.phase =
-                                        if capability == InstallCapability::ManagedReadOnly {
-                                            UpdatePhaseState::ExternallyManaged {
-                                                manager_hint: managed_hint,
-                                            }
-                                        } else {
-                                            UpdatePhaseState::UpToDate
-                                        };
-                                }
-                            } else if capability == InstallCapability::ManagedReadOnly {
-                                guard.updates.phase = UpdatePhaseState::ExternallyManaged {
-                                    manager_hint: managed_hint,
+                        if !summary.update_available {
+                            if let Some(staged) = guard.staged_ready.clone() {
+                                guard.updates.phase = UpdatePhaseState::ReadyToRestart {
+                                    target_version: staged.target_version,
+                                    requires_elevation: staged.requires_elevation,
                                 };
-                                guard.updates.manual_download_expanded = Some(true);
-                            } else if let Some(staged) = guard
-                                .staged_ready
-                                .clone()
-                                .filter(|s| s.channel == check_channel)
-                            {
-                                // 已存在有效影子保底 staged_ready：同版本或更旧直接复用 ReadyToRestart，绝不重复下载。
-                                if !is_strictly_newer_version(
-                                    &summary.target_version,
-                                    &staged.target_version,
-                                ) {
-                                    guard.active_target_version =
-                                        Some(staged.target_version.clone());
-                                    guard.updates.phase = UpdatePhaseState::ReadyToRestart {
-                                        target_version: staged.target_version,
-                                        requires_elevation: staged.requires_elevation,
-                                    };
-                                } else {
-                                    let suppressed = guard
-                                        .dismissed_auto_download_version
-                                        .as_deref()
-                                        == Some(summary.target_version.as_str())
-                                        || guard.retry_exhausted_version.as_deref()
-                                            == Some(summary.target_version.as_str());
-                                    if guard.updates.auto_download && !suppressed {
-                                        guard.is_background_download = true;
-                                        guard.bg_cancel_restore_available = false;
-                                        guard.active_download_gen =
-                                            guard.active_download_gen.wrapping_add(1);
-                                        let backoff_gen = guard.backoff_generation;
-                                        let worker_gen = guard.active_download_gen;
-                                        should_auto_download = Some((
-                                            backoff_gen,
-                                            worker_gen,
-                                            check_channel.clone(),
-                                            summary.target_version.clone(),
-                                        ));
-                                    }
-                                    // 保底阶段维持 ReadyToRestart(v1.1)，直到追新 v1.2 下载进度接管或原子切换完成。
-                                    guard.updates.phase = UpdatePhaseState::ReadyToRestart {
-                                        target_version: staged.target_version,
-                                        requires_elevation: staged.requires_elevation,
-                                    };
-                                }
                             } else {
-                                guard.updates.phase = build_available_phase(&summary);
+                                guard.updates.phase =
+                                    if capability == InstallCapability::ManagedReadOnly {
+                                        UpdatePhaseState::ExternallyManaged {
+                                            manager_hint: managed_hint,
+                                        }
+                                    } else {
+                                        UpdatePhaseState::UpToDate
+                                    };
+                            }
+                        } else if capability == InstallCapability::ManagedReadOnly {
+                            guard.updates.phase = UpdatePhaseState::ExternallyManaged {
+                                manager_hint: managed_hint,
+                            };
+                            guard.updates.manual_download_expanded = Some(true);
+                        } else if let Some(staged) = guard
+                            .staged_ready
+                            .clone()
+                            .filter(|s| s.channel == check_channel)
+                        {
+                            // 已存在有效影子保底 staged_ready：同版本或更旧直接复用 ReadyToRestart，绝不重复下载。
+                            if !is_strictly_newer_version(
+                                &summary.target_version,
+                                &staged.target_version,
+                            ) {
+                                guard.active_target_version = Some(staged.target_version.clone());
+                                guard.updates.phase = UpdatePhaseState::ReadyToRestart {
+                                    target_version: staged.target_version,
+                                    requires_elevation: staged.requires_elevation,
+                                };
+                            } else {
                                 let suppressed = guard.dismissed_auto_download_version.as_deref()
                                     == Some(summary.target_version.as_str())
                                     || guard.retry_exhausted_version.as_deref()
@@ -1444,40 +1415,66 @@ impl AppUpdaterRuntime {
                                         summary.target_version.clone(),
                                     ));
                                 }
-                            }
-
-                            guard.last_check = Some(summary);
-                            should_auto_download
-                        }
-                    }
-                    Err(err) if err.is_not_found() => {
-                        let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                        if guard.updates.channel == check_channel {
-                            guard.suppress_failure_alert = false;
-                            guard.silent_failure_fallback_version = None;
-                            if let Some(staged) = guard.staged_ready.clone() {
+                                // 保底阶段维持 ReadyToRestart(v1.1)，直到追新 v1.2 下载进度接管或原子切换完成。
                                 guard.updates.phase = UpdatePhaseState::ReadyToRestart {
                                     target_version: staged.target_version,
                                     requires_elevation: staged.requires_elevation,
                                 };
-                            } else {
-                                guard.updates.phase =
-                                    if capability == InstallCapability::ManagedReadOnly {
-                                        UpdatePhaseState::ExternallyManaged {
-                                            manager_hint: managed_hint,
-                                        }
-                                    } else {
-                                        UpdatePhaseState::UpToDate
-                                    };
+                            }
+                        } else {
+                            guard.updates.phase = build_available_phase(&summary);
+                            let suppressed = guard.dismissed_auto_download_version.as_deref()
+                                == Some(summary.target_version.as_str())
+                                || guard.retry_exhausted_version.as_deref()
+                                    == Some(summary.target_version.as_str());
+                            if guard.updates.auto_download && !suppressed {
+                                guard.is_background_download = true;
+                                guard.bg_cancel_restore_available = false;
+                                guard.active_download_gen =
+                                    guard.active_download_gen.wrapping_add(1);
+                                let backoff_gen = guard.backoff_generation;
+                                let worker_gen = guard.active_download_gen;
+                                should_auto_download = Some((
+                                    backoff_gen,
+                                    worker_gen,
+                                    check_channel.clone(),
+                                    summary.target_version.clone(),
+                                ));
                             }
                         }
-                        None
+
+                        guard.last_check = Some(summary);
+                        should_auto_download
                     }
-                    Err(err) => {
-                        handle_check_failure(&shared, &coordinator, &err, is_background_check);
-                        None
+                }
+                Err(err) if err.is_not_found() => {
+                    let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    if guard.updates.channel == check_channel {
+                        guard.suppress_failure_alert = false;
+                        guard.silent_failure_fallback_version = None;
+                        if let Some(staged) = guard.staged_ready.clone() {
+                            guard.updates.phase = UpdatePhaseState::ReadyToRestart {
+                                target_version: staged.target_version,
+                                requires_elevation: staged.requires_elevation,
+                            };
+                        } else {
+                            guard.updates.phase =
+                                if capability == InstallCapability::ManagedReadOnly {
+                                    UpdatePhaseState::ExternallyManaged {
+                                        manager_hint: managed_hint,
+                                    }
+                                } else {
+                                    UpdatePhaseState::UpToDate
+                                };
+                        }
                     }
-                };
+                    None
+                }
+                Err(err) => {
+                    handle_check_failure(&shared, &coordinator, &err, is_background_check);
+                    None
+                }
+            };
             notify_wake(&wake);
 
             // 若满足自动下载条件，在同一工作线程内无缝衔接后台下载与有界退避，消除 wait_for_idle 竞态空隙。
@@ -1809,13 +1806,7 @@ impl AppUpdaterRuntime {
                             guard.staged_ready = None;
                         }
                         record_runtime_failure_with_context(
-                            &shared,
-                            &meta_err,
-                            false,
-                            false,
-                            0,
-                            None,
-                            None,
+                            &shared, &meta_err, false, false, 0, None, None,
                         );
                         notify_wake(&wake);
                         return;
@@ -1925,8 +1916,8 @@ impl AppUpdaterRuntime {
         );
         let lock_acquired = maybe_lock.is_some();
         drop(maybe_lock);
-        match outcome {
-            StagedValidationOutcome::Valid(_) => {}
+        let validated = match outcome {
+            StagedValidationOutcome::Valid(validated) => validated,
             StagedValidationOutcome::NonePending => {
                 let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
                 guard.staged_ready = None;
@@ -1956,10 +1947,11 @@ impl AppUpdaterRuntime {
                 };
                 return Err(UpdaterError::Handoff(msg));
             }
-        }
+        };
 
         let launcher = self.backend.process_launcher();
-        self.coordinator.commit_and_restart(
+        commit_and_launch_updater(
+            &validated.handoff,
             &updates_dir,
             launcher.as_ref(),
             Some(self.install_capability),
@@ -2515,18 +2507,18 @@ impl AppUpdaterRuntime {
                 guard.last_check = None;
                 guard.active_target_version = None;
                 guard.staged_ready = None;
-                guard.updates.phase = if self.install_capability == InstallCapability::ManagedReadOnly
-                {
-                    UpdatePhaseState::ExternallyManaged {
-                        manager_hint: self
-                            .config
-                            .managed_readonly_hint
-                            .clone()
-                            .unwrap_or_else(|| String::from(DEFAULT_MANAGED_READONLY_HINT)),
-                    }
-                } else {
-                    UpdatePhaseState::Idle
-                };
+                guard.updates.phase =
+                    if self.install_capability == InstallCapability::ManagedReadOnly {
+                        UpdatePhaseState::ExternallyManaged {
+                            manager_hint: self
+                                .config
+                                .managed_readonly_hint
+                                .clone()
+                                .unwrap_or_else(|| String::from(DEFAULT_MANAGED_READONLY_HINT)),
+                        }
+                    } else {
+                        UpdatePhaseState::Idle
+                    };
             } else if prev_auto_download && !auto_download {
                 if guard.is_background_download || guard.waiting_for_retry_backoff {
                     guard.backoff_generation = guard.backoff_generation.wrapping_add(1);
@@ -2589,8 +2581,35 @@ impl AppUpdaterRuntime {
         }
     }
 
+    /// 当底层 [`UpdateCoordinator`] 已进入下载阶段但首个分块回调尚未到达时，
+    /// 及时将 `Checking` / `Available` 过渡态推进至 `Downloading`，避免首字节前残留陈旧投影。
+    fn sync_active_downloading_from_coordinator(&self) {
+        if let CoordinatorPhase::Downloading { target_version, .. } = self.coordinator.phase() {
+            let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            if matches!(
+                guard.updates.phase,
+                UpdatePhaseState::Checking | UpdatePhaseState::Available { .. }
+            ) {
+                let total_bytes = guard.updates.active_delta.map(|d| d.download_bytes);
+                guard.active_target_version = Some(target_version.clone());
+                guard.suppress_failure_alert = false;
+                guard.silent_failure_fallback_version = None;
+                guard.updates.phase = UpdatePhaseState::Downloading {
+                    target_version,
+                    downloaded_bytes: 0,
+                    total_bytes,
+                    bytes_per_sec: 0,
+                    progress_percent: Some(0),
+                    stage_detail: String::from("downloading"),
+                    active_mirror_name: guard.active_mirror_name.clone(),
+                };
+            }
+        }
+    }
+
     /// 将运行时权威状态投影同步至 [`SettingsViewState`]（保留用户尚未保存的网络草稿编辑）。
     pub fn sync_to_settings(&self, view_state: &mut SettingsViewState) {
+        self.sync_active_downloading_from_coordinator();
         let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
 
         // 同步更新状态（保留用户 UI 折叠与输入框缓冲状态）
@@ -2634,6 +2653,7 @@ impl AppUpdaterRuntime {
     /// 获取当前面向 `UpdateBanner` 的纯数据状态快照。
     #[must_use]
     pub fn banner_snapshot(&self) -> UpdateBannerSnapshot {
+        self.sync_active_downloading_from_coordinator();
         let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         project_banner_snapshot_with_context(
             &guard.updates,
@@ -2646,6 +2666,7 @@ impl AppUpdaterRuntime {
     /// 获取当前面向 `UpdateStatusBadge` 的纯数据状态快照。
     #[must_use]
     pub fn badge_snapshot(&self) -> UpdateStatusBadgeSnapshot {
+        self.sync_active_downloading_from_coordinator();
         let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         project_badge_snapshot_with_context(
             &guard.updates,
@@ -3120,9 +3141,7 @@ impl UpdateSettingsBridge {
                 self.runtime.sync_to_settings(view_state);
                 BridgeEventOutcome::Handled
             }
-            SettingsEvent::DeclarativeItemResetRequested(key)
-                if key.starts_with("updates.") =>
-            {
+            SettingsEvent::DeclarativeItemResetRequested(key) if key.starts_with("updates.") => {
                 apply_event(store, view_state, event);
                 let updates = &store.builtin().updates;
                 self.runtime.update_preferences(
@@ -3671,8 +3690,12 @@ fn run_download_worker(ctx: DownloadWorkerContext) {
                     && attempt < ctx.retry_delays.len()
                 {
                     let delay = ctx.retry_delays[attempt];
-                    let interrupted =
-                        wait_interruptible_backoff(&ctx.shared, &ctx.retry_cvar, ctx.expected_gen, delay);
+                    let interrupted = wait_interruptible_backoff(
+                        &ctx.shared,
+                        &ctx.retry_cvar,
+                        ctx.expected_gen,
+                        delay,
+                    );
                     if interrupted {
                         let should_wake = {
                             let mut guard =

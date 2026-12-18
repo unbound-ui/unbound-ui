@@ -4996,7 +4996,7 @@ mod tests {
             Locale::KoKr,
         ] {
             let s = SettingsStrings::for_locale(locale);
-            let entries: [(&str, &str, &str); 164] = [
+            let entries: [(&str, &str, &str); 167] = [
                 (
                     "mcp_transport_disabled",
                     s.mcp_transport_disabled,

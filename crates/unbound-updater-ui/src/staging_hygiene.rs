@@ -25,9 +25,7 @@ use unbound_updater::handoff::{
     DEFAULT_HANDOFF_TTL_SECS, HANDOFF_SCHEMA_VERSION, PendingUpdateHandoff, current_unix_secs,
 };
 use unbound_updater::network::write_file_atomic_private;
-use unbound_updater_core::{
-    SemVer, StagedTransactionManifest as CoreStagedTransactionManifest,
-};
+use unbound_updater_core::{SemVer, StagedTransactionManifest as CoreStagedTransactionManifest};
 
 /// 跨进程非阻塞独占文件锁默认文件名（位于 `updates/.updater.lock`）。
 pub const UPDATER_LOCK_FILE_NAME: &str = ".updater.lock";
@@ -403,12 +401,8 @@ impl StagedMeta {
     /// 以 fail-closed 策略读取并严格校验 `updates/staged-meta.json`。
     pub fn load_strict(updates_dir: &Path) -> Result<Self, String> {
         let path = Self::file_path(updates_dir);
-        let raw = fs::read_to_string(&path).map_err(|err| {
-            format!(
-                "failed to read staged metadata `{}`: {err}",
-                path.display()
-            )
-        })?;
+        let raw = fs::read_to_string(&path)
+            .map_err(|err| format!("failed to read staged metadata `{}`: {err}", path.display()))?;
         Self::from_json_str(&raw)
     }
 
@@ -586,7 +580,11 @@ impl fmt::Display for StagedInvalidReason {
                 "staged-meta version `{meta_version}` does not match handoff version `{handoff_version}`"
             ),
             Self::MissingCorePath { role, path } => {
-                write!(f, "missing core staged path `{role}` at `{}`", path.display())
+                write!(
+                    f,
+                    "missing core staged path `{role}` at `{}`",
+                    path.display()
+                )
             }
             Self::CorruptedStagedManifest(msg) => {
                 write!(f, "corrupted staged manifest.json: {msg}")
@@ -975,7 +973,8 @@ pub fn validate_and_cleanup_staged_update(
     );
     let cleanup = match &outcome {
         StagedValidationOutcome::Invalid { reason, handoff } => {
-            let also_remove_downloads = matches!(reason, StagedInvalidReason::AlreadyApplied { .. });
+            let also_remove_downloads =
+                matches!(reason, StagedInvalidReason::AlreadyApplied { .. });
             Some(cleanup_invalid_staged_update(
                 updates_dir,
                 handoff.as_ref(),

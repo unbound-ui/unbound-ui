@@ -1054,10 +1054,9 @@ fn updates_section_auto_download_defaults_deserializes_and_resets_to_false() {
     assert!(defaults.apply_on_exit);
 
     // 2. 旧版配置缺失 auto_download 字段时无感反序列化为 false，且旧 beta 渠道迁移为 Preview。
-    let legacy_section: crate::UpdatesSection = serde_json::from_str(
-        r#"{"channel":"beta","auto_check":false,"apply_on_exit":false}"#,
-    )
-    .expect("legacy UpdatesSection JSON must deserialize");
+    let legacy_section: crate::UpdatesSection =
+        serde_json::from_str(r#"{"channel":"beta","auto_check":false,"apply_on_exit":false}"#)
+            .expect("legacy UpdatesSection JSON must deserialize");
     assert_eq!(legacy_section.channel, crate::UpdateChannel::Preview);
     assert!(!legacy_section.auto_check);
     assert!(!legacy_section.auto_download);
@@ -1072,12 +1071,15 @@ fn updates_section_auto_download_defaults_deserializes_and_resets_to_false() {
             "apply_on_exit": true
         }
     });
-    let pipeline = MigrationPipeline::new();
+    let pipeline = MigrationPipeline::new(1);
     let mut outcome = SettingsStore::from_json_value_with_migrations(incoming, &pipeline)
         .expect("legacy SettingsStore JSON must load");
     let store = &mut outcome.store;
     assert!(!store.unknown_fields().has_unknown_fields());
-    assert_eq!(store.builtin().updates.channel, crate::UpdateChannel::Preview);
+    assert_eq!(
+        store.builtin().updates.channel,
+        crate::UpdateChannel::Preview
+    );
     assert!(!store.builtin().updates.auto_check);
     assert!(!store.builtin().updates.auto_download);
     assert!(store.builtin().updates.apply_on_exit);
@@ -1094,14 +1096,15 @@ fn updates_section_auto_download_defaults_deserializes_and_resets_to_false() {
         })
         .expect("domain reset for updates must succeed");
     assert!(!store.builtin().updates.auto_download);
-    assert_eq!(store.builtin().updates.channel, crate::UpdateChannel::Stable);
+    assert_eq!(
+        store.builtin().updates.channel,
+        crate::UpdateChannel::Stable
+    );
 
-    let _ = store
-        .update_builtin(BuiltinModuleId::Updates, |b| {
-            b.updates.auto_download = true;
-            b.reset_module(BuiltinModuleId::Updates);
-        })
-        .expect("module reset for Updates must succeed");
+    let _ = store.update_builtin(BuiltinModuleId::Updates, |b| {
+        b.updates.auto_download = true;
+        b.reset_module(BuiltinModuleId::Updates);
+    });
     assert!(!store.builtin().updates.auto_download);
     assert!(store.builtin().updates.auto_check);
     assert!(store.builtin().updates.apply_on_exit);

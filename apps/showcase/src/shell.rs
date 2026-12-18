@@ -8186,11 +8186,7 @@ fn shell_update_badge_tooltip_text(
     state: &GalleryState,
 ) -> String {
     updater.badge_tooltip_text(
-        &state
-            .settings_controller
-            .view_state()
-            .updates_runtime
-            .phase,
+        &state.settings_controller.view_state().updates_runtime.phase,
         crate::updater::UpdateBadgeTooltipLabels {
             available: state.t("tooltip.update_available"),
             downloading_background: state.t("tooltip.update_downloading_bg"),

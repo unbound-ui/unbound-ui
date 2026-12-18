@@ -237,7 +237,11 @@ fn staged_meta_atomic_roundtrip_and_strict_parsing() {
     sizes.insert(String::from("app.bin"), 4096);
     sizes.insert(String::from("assets/sub \"quoted\"/file\\1.dat"), 128);
 
-    let meta = StagedMeta::new(&UpdateChannel::Custom(String::from("canary")), "2.1.0-rc.1", sizes);
+    let meta = StagedMeta::new(
+        &UpdateChannel::Custom(String::from("canary")),
+        "2.1.0-rc.1",
+        sizes,
+    );
     let saved_path = meta
         .persist_atomic(&updates_dir)
         .expect("persist staged-meta.json atomically");
@@ -285,8 +289,12 @@ fn validator_returns_none_pending_when_handoff_absent() {
     let updates_dir = dir.path().join("updates");
     fs::create_dir_all(&updates_dir).expect("create updates dir");
 
-    let (outcome, cleanup) =
-        validate_and_cleanup_staged_update(&updates_dir, "1.0.0", &UpdateChannel::Stable, FIXED_NOW_SECS);
+    let (outcome, cleanup) = validate_and_cleanup_staged_update(
+        &updates_dir,
+        "1.0.0",
+        &UpdateChannel::Stable,
+        FIXED_NOW_SECS,
+    );
     assert_eq!(outcome, StagedValidationOutcome::NonePending);
     assert!(cleanup.is_none());
 }
@@ -421,7 +429,7 @@ fn validator_fails_closed_on_missing_or_mismatched_channel_metadata() {
     assert!(cleanup_missing.expect("cleanup report").removed_staging_dir);
     assert!(!PendingUpdateHandoff::file_path(&fixture_missing.updates_dir).exists());
 
-    // 场景 B：渠道不匹配（暂存为 Stable，当前期望 Beta）
+    // 场景 B：渠道不匹配（暂存为 Stable，当前期望 Preview）
     let dir_channel = TestDir::new("channel-mismatch");
     let fixture_channel = create_valid_staged_fixture(
         dir_channel.path(),
@@ -444,7 +452,7 @@ fn validator_fails_closed_on_missing_or_mismatched_channel_metadata() {
                 ref actual_channel,
             },
             ..
-        } if expected_channel == "beta" && actual_channel == "stable"
+        } if expected_channel == "preview" && actual_channel == "stable"
     ));
     assert!(cleanup_channel.expect("cleanup report").removed_staged_meta);
     assert!(!fixture_channel.staging_dir.exists());
@@ -498,7 +506,10 @@ fn validator_rejects_missing_core_paths() {
     assert!(matches!(
         outcome_staging,
         StagedValidationOutcome::Invalid {
-            reason: StagedInvalidReason::MissingCorePath { role: "staging_dir", .. },
+            reason: StagedInvalidReason::MissingCorePath {
+                role: "staging_dir",
+                ..
+            },
             ..
         }
     ));
@@ -522,7 +533,10 @@ fn validator_rejects_missing_core_paths() {
     assert!(matches!(
         outcome_manifest,
         StagedValidationOutcome::Invalid {
-            reason: StagedInvalidReason::MissingCorePath { role: "staged_manifest_path", .. },
+            reason: StagedInvalidReason::MissingCorePath {
+                role: "staged_manifest_path",
+                ..
+            },
             ..
         }
     ));
@@ -546,7 +560,10 @@ fn validator_rejects_missing_core_paths() {
     assert!(matches!(
         outcome_bin,
         StagedValidationOutcome::Invalid {
-            reason: StagedInvalidReason::MissingCorePath { role: "updater_binary", .. },
+            reason: StagedInvalidReason::MissingCorePath {
+                role: "updater_binary",
+                ..
+            },
             ..
         }
     ));

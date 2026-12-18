@@ -689,7 +689,6 @@ fn showcase_updater_restart_entrypoints_enqueue_exit_app_and_multi_window_galler
     );
 }
 
-
 struct ControlledAutoDownloadFetcher {
     urls: BTreeMap<String, Vec<u8>>,
     pause_gate: Option<Arc<AtomicBool>>,
@@ -717,8 +716,8 @@ impl ArtifactFetcher for ControlledAutoDownloadFetcher {
             ));
         };
 
-        let is_manifest = url.ends_with(".json");
-        if !is_manifest {
+        let is_metadata = url.ends_with(".json") || url.contains("/releases?");
+        if !is_metadata {
             if self.fail_asset_downloads {
                 return Err(UpdaterError::network(
                     format!("simulated transient network failure for {url}"),
@@ -743,6 +742,12 @@ impl ArtifactFetcher for ControlledAutoDownloadFetcher {
                     thread::sleep(Duration::from_millis(2));
                 }
             }
+            if cancel_flag
+                .as_deref()
+                .is_some_and(|f| f.load(Ordering::Relaxed))
+            {
+                return Err(UpdaterError::Cancelled);
+            }
         }
 
         if let Some(cb) = on_chunk.as_mut() {
@@ -753,6 +758,7 @@ impl ArtifactFetcher for ControlledAutoDownloadFetcher {
             status_code: 200,
             final_url: url.to_string(),
             active_mirror_name: None,
+            etag: None,
         })
     }
 }
@@ -863,8 +869,11 @@ fn build_controlled_auto_download_updater(
     .unwrap();
 
     let platform = "linux-x64";
-    let base_url = format!("https://github.com/{SHOWCASE_RELEASE_REPO}/releases/latest/download");
-    let out_manifest = pack_out_dir.join(format!("update-manifest-{platform}.json"));
+    let tag_name = format!("v{target_version}");
+    let base_url =
+        format!("https://github.com/{SHOWCASE_RELEASE_REPO}/releases/download/{tag_name}");
+    let manifest_name = format!("update-manifest-{platform}.json");
+    let out_manifest = pack_out_dir.join(&manifest_name);
     let _pack_report = pack_manifest(&PackManifestOptions {
         root_dir: pkg_src_dir,
         version: target_version.to_owned(),
@@ -890,6 +899,13 @@ fn build_controlled_auto_download_updater(
     .expect("pack test release manifest");
 
     let mut urls = BTreeMap::new();
+    let releases_json = format!(
+        r#"[{{"tag_name":"{tag_name}","draft":false,"prerelease":false,"assets":[{{"name":"{manifest_name}","browser_download_url":"{base_url}/{manifest_name}","size":256}}]}}]"#
+    );
+    urls.insert(
+        format!("https://api.github.com/repos/{SHOWCASE_RELEASE_REPO}/releases?per_page=20"),
+        releases_json.into_bytes(),
+    );
     for entry in fs::read_dir(&pack_out_dir).unwrap() {
         let entry = entry.unwrap();
         let path = entry.path();
@@ -994,7 +1010,7 @@ fn default_config_disables_auto_download_and_stays_available_until_user_acts() {
 
 #[test]
 fn background_auto_download_suppresses_banner_shows_progress_badge_tooltip_and_promotes_ready_banner()
-{
+ {
     let temp = TempDir::new("bg-autodl-layering");
     let pause_gate = Arc::new(AtomicBool::new(true));
     let entered_download = Arc::new(AtomicBool::new(false));
@@ -1118,10 +1134,7 @@ fn background_auto_download_suppresses_banner_shows_progress_badge_tooltip_and_p
             .phase,
         TEST_BADGE_TOOLTIP_LABELS,
     );
-    assert_eq!(
-        ready_tooltip,
-        "v9.11.0 · Update ready — click to restart"
-    );
+    assert_eq!(ready_tooltip, "v9.11.0 · Update ready — click to restart");
 }
 
 #[test]

@@ -202,9 +202,7 @@ fn render_updates_more_options_section(
     let is_read_only = upd.install_capability == UpdateInstallCapability::ManagedReadOnly
         || matches!(upd.phase, UpdatePhaseState::ExternallyManaged { .. });
     let readonly_desc = match &upd.phase {
-        UpdatePhaseState::ExternallyManaged { manager_hint }
-            if !manager_hint.trim().is_empty() =>
-        {
+        UpdatePhaseState::ExternallyManaged { manager_hint } if !manager_hint.trim().is_empty() => {
             manager_hint.as_str()
         }
         _ => strings.updates_readonly_hint,
