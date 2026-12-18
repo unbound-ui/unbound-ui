@@ -14,7 +14,8 @@ use accesskit::{Live, Role};
 use unbound_a11y::{A11yAction, A11yNode};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
-    CursorKind, FocusId, FocusNode, FocusScope, HitRegion, ScopeId, Shape, TextInputMode,
+    CursorKind, FocusId, FocusNode, FocusScope, HitRegion, KeyCapTokenIr, ScopeId, Shape,
+    ShortcutBranchIr, ShortcutDisplaySpec, ShortcutStepIr, TextInputMode, parse_shortcut_str,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::search::{
@@ -29,7 +30,7 @@ use crate::input_dropdown::{
     emit_input_dropdown_footer_and_popover_with_shaper,
     emit_input_dropdown_row_highlight_with_indicator,
 };
-use crate::kbd::{KbdDesc, KbdSize, emit_kbd};
+use crate::kbd::{KbdDesc, KbdSize, KbdVariant, emit_kbd};
 use crate::overlay::{
     ACRYLIC_OVERLAY_SHADOW, NestedHoverPopoverState, PlacedPopup, Placement,
     TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
@@ -39,6 +40,7 @@ use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::selection_indicator::SelectionIndicatorState;
 use crate::shell::{icon_motion_action, icon_motion_m1_dense};
+use crate::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint_with_shaper};
 use crate::surface_chrome::SurfaceChrome;
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
@@ -771,8 +773,18 @@ impl SearchBoxDesc {
         let left_pad = ICON_SLOT_WIDTH;
         let right_pad = if has_text && !disabled {
             CLEAR_BUTTON_SIZE + 10.0
-        } else if let Some(badge) = self.shortcut_badge.as_deref() {
-            KbdSize::Sm.measure_key_width(badge) + 12.0
+        } else if let Some(spec) = self
+            .shortcut_badge
+            .as_deref()
+            .and_then(resolve_search_shortcut_spec)
+        {
+            ShortcutHintDesc::from_spec(Rect::ZERO, spec)
+                .with_size(KbdSize::Sm)
+                .with_variant(KbdVariant::Plain)
+                .compute_layout(None)
+                .bounds
+                .width()
+                + 12.0
         } else {
             10.0
         };
@@ -1946,6 +1958,33 @@ pub fn emit_search_box(
     })
 }
 
+fn resolve_search_shortcut_spec(badge: &str) -> Option<ShortcutDisplaySpec> {
+    let trimmed = badge.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(spec) = parse_shortcut_str(trimmed)
+        && !spec.is_empty()
+    {
+        return Some(spec);
+    }
+    let tokens: Vec<KeyCapTokenIr> = trimmed
+        .split('+')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| KeyCapTokenIr::Keyboard(part.to_owned()))
+        .collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    Some(ShortcutDisplaySpec::from_branches(
+        vec![ShortcutBranchIr {
+            steps: vec![ShortcutStepIr { tokens }],
+        }],
+        None,
+    ))
+}
+
 /// 发射完整搜索框，并通过 `shape` 回调为下拉 Footer 说明文案与二级快捷键浮层塑形真实文本字形。
 #[must_use]
 pub fn emit_search_box_with_shaper<F>(
@@ -1955,7 +1994,7 @@ pub fn emit_search_box_with_shaper<F>(
     control: ControlState,
     viewport: Rect,
     visual: &SearchBoxVisual<'_>,
-    shape: F,
+    mut shape: F,
 ) -> WidgetOutput
 where
     F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
@@ -2185,22 +2224,60 @@ where
             A11yNode::new(Role::Button, "Clear search", clear_rect).clickable(),
             true,
         );
-    } else if let Some(badge) = desc.shortcut_badge.as_deref() {
-        // 查询为空且配置了快捷键徽章时在右侧渲染 KbdDesc。
-        let kbd_size = KbdSize::Sm;
-        let kbd_w = kbd_size.measure_key_width(badge);
-        let kbd_h = kbd_size.height();
-        let kbd_rect = Rect::new(
-            (desc.rect.max().x - kbd_w - 6.0).max(desc.rect.origin.x + ICON_SLOT_WIDTH),
-            desc.rect.origin.y + (desc.rect.height() - kbd_h) * 0.5,
-            kbd_w,
-            kbd_h,
-        );
-        let kbd_desc = KbdDesc::new(kbd_rect, badge).with_size(kbd_size);
+    } else if let Some(badge) = desc.shortcut_badge.as_deref()
+        && let Some(spec) = resolve_search_shortcut_spec(badge)
+    {
+        // 查询为空且配置了快捷键提示时在右侧统一走 `ShortcutHint`（`Plain`, `Sm`）渲染。
         let kbd_start = out.primitives.len();
-        let kbd_out = emit_kbd(node, &kbd_desc, control, visual.shortcut_glyphs);
-        out.extend(kbd_out);
-        // 将快捷键徽章图元绑定至搜索框外轮廓圆角裁剪节点（corner_clip_idx = 0），防止窄视口溢出并满足全局字形裁剪不变量。
+        let hint_h = KbdSize::Sm.height();
+        let hint_y = desc.rect.origin.y + (desc.rect.height() - hint_h) * 0.5;
+        let max_avail_w = (desc.rect.width() - ICON_SLOT_WIDTH - 12.0).max(0.0);
+        if visual.shortcut_glyphs.is_empty() {
+            let mut hint_desc = ShortcutHintDesc::from_spec(
+                Rect::new(
+                    desc.rect.origin.x + ICON_SLOT_WIDTH,
+                    hint_y,
+                    max_avail_w,
+                    hint_h,
+                ),
+                spec,
+            )
+            .with_size(KbdSize::Sm)
+            .with_variant(KbdVariant::Plain)
+            .with_available_width(Some(max_avail_w))
+            .with_overflow_policy(OverflowPolicy::Hide)
+            .with_z(desc.z.saturating_add(1));
+            let layout = hint_desc.compute_layout_with_shaper(&mut shape);
+            if !layout.is_hidden() {
+                let hint_w = layout.bounds.width();
+                let hint_x =
+                    (desc.rect.max().x - hint_w - 6.0).max(desc.rect.origin.x + ICON_SLOT_WIDTH);
+                hint_desc.rect = Rect::new(hint_x, hint_y, hint_w, hint_h);
+                let hint_out = emit_shortcut_hint_with_shaper(
+                    node ^ 0x5342_0005,
+                    &hint_desc,
+                    control,
+                    &mut shape,
+                );
+                out.append_child_primitives(hint_out);
+            }
+        } else {
+            // 兼容旧调用方预塑形 `visual.shortcut_glyphs` 路径（同样以 `Plain` 零键帽底板渲染）。
+            let kbd_size = KbdSize::Sm;
+            let kbd_w = kbd_size.measure_key_width(badge);
+            let kbd_rect = Rect::new(
+                (desc.rect.max().x - kbd_w - 6.0).max(desc.rect.origin.x + ICON_SLOT_WIDTH),
+                hint_y,
+                kbd_w,
+                hint_h,
+            );
+            let kbd_desc = KbdDesc::new(kbd_rect, badge)
+                .with_size(kbd_size)
+                .with_variant(KbdVariant::Plain);
+            let kbd_out = emit_kbd(node, &kbd_desc, control, visual.shortcut_glyphs);
+            out.extend(kbd_out);
+        }
+        // 将快捷键提示图元绑定至搜索框外轮廓圆角裁剪节点（corner_clip_idx = 0），防止窄视口溢出并满足全局字形裁剪不变量。
         for prim in &mut out.primitives[kbd_start..] {
             if prim.clip_idx == unbound_gpu::CLIP_NONE {
                 prim.clip_idx = 0;

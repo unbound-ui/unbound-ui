@@ -128,7 +128,7 @@ pub struct ShortcutHintDesc {
     pub dialect: KeyDisplayDialect,
     /// 键帽尺寸档位（默认 [`KbdSize::Sm`]）。
     pub size: KbdSize,
-    /// 键帽视觉变体（默认 [`KbdVariant::Subtle`]）。
+    /// 键帽视觉变体（默认 [`KbdVariant::Plain`]）。
     pub variant: KbdVariant,
     /// 容器注入的最大可用宽度（`None` 表示不限制宽度，直接走 `Full`）。
     pub available_width: Option<f32>,
@@ -147,7 +147,7 @@ impl ShortcutHintDesc {
             spec,
             dialect: KeyDisplayDialect::host_default(),
             size: KbdSize::Sm,
-            variant: KbdVariant::Subtle,
+            variant: KbdVariant::Plain,
             available_width: None,
             overflow_policy: OverflowPolicy::Hide,
             z: 20,
@@ -503,7 +503,7 @@ pub fn emit_shortcut_hint(
         desc.size,
         desc.variant,
         desc.z,
-        state.disabled,
+        state,
         text_ctx,
         None::<&mut fn(&str, Vec2, f32) -> Vec<GlyphQuad>>,
         &mut primitives,
@@ -560,7 +560,7 @@ pub fn emit_shortcut_hint_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
         desc.size,
         desc.variant,
         desc.z,
-        state.disabled,
+        state,
         None,
         Some(&mut shape),
         &mut primitives,
@@ -586,14 +586,17 @@ fn emit_connectors<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     size: KbdSize,
     variant: KbdVariant,
     z: u16,
-    disabled: bool,
+    state: ControlState,
     mut text_ctx: Option<&mut TextCtx<'_>>,
     mut shaper: Option<&mut F>,
     primitives: &mut Vec<unbound_gpu::data::GpuPrimitiveInstance>,
     payloads: &mut Vec<unbound_gpu::data::GpuPayload>,
 ) {
+    let disabled = state.disabled;
     let weak_color = if disabled {
         Token::TEXT_DISABLED
+    } else if variant == KbdVariant::Plain && state.focused {
+        Token::TEXT_PRIMARY
     } else {
         Token::TEXT_SECONDARY
     };
@@ -749,8 +752,8 @@ mod tests {
         let desc = ShortcutHintDesc::parse(Rect::new(0.0, 0.0, 240.0, 18.0), "Ctrl+Shift+P / F2")
             .expect("valid shortcut")
             .with_dialect(KeyDisplayDialect::Windows)
-            .with_size(KbdSize::Xs)
-            .with_variant(KbdVariant::Plain);
+            .with_size(KbdSize::Xs);
+        assert_eq!(desc.variant, KbdVariant::Plain);
 
         let full = desc.compute_layout(None);
         assert_eq!(full.level, ShortcutHintDegradeLevel::Full);
@@ -836,7 +839,8 @@ mod tests {
         let desc =
             ShortcutHintDesc::from_spec(Rect::new(10.0, 20.0, 400.0, KbdSize::Xs.height()), spec)
                 .with_dialect(KeyDisplayDialect::Windows)
-                .with_size(KbdSize::Xs);
+                .with_size(KbdSize::Xs)
+                .with_variant(KbdVariant::Subtle);
 
         let out =
             emit_shortcut_hint_with_shaper(42, &desc, ControlState::default(), &mut mock_shaper);

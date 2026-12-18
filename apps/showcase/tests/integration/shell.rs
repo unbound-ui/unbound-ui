@@ -3497,20 +3497,19 @@ fn tooltip_demo_page_uses_win11_shell_and_renders_plain_and_rich_content_bilingu
         }),
         "rich demo tooltip shell must resolve through unified overlay chrome (FLYOUT_STROKE + 4.0px radius)"
     );
-    let (kbd_fill, kbd_border, _, _) =
-        unbound_widgets::kbd::KbdVariant::Outline.resolve_tokens(false);
     assert!(
-        tip_prims.iter().any(|p| {
-            p.fill_token_or_uv == u32::from(kbd_fill.raw())
-                && p.border_token_or_tex == u32::from(kbd_border.raw())
+        !tip_prims.iter().any(|p| {
+            p.prim_type() == unbound_gpu::PrimType::RoundedRect
+                && p.border_token_or_tex == u32::from(Token::CONTROL_STROKE.raw())
         }),
-        "rich demo tooltip must render Kbd keycap badge primitives"
+        "rich demo tooltip shortcut must use Plain variant without keycap RoundedRect boxes"
     );
     assert!(
-        tip_prims
-            .iter()
-            .any(|p| p.fill_token_or_uv == u32::from(Token::TEXT_SECONDARY.raw())),
-        "rich demo tooltip must render secondary description line glyphs"
+        tip_prims.iter().any(|p| {
+            p.prim_type() == unbound_gpu::PrimType::Glyph
+                && p.fill_token_or_uv == u32::from(Token::TEXT_SECONDARY.raw())
+        }),
+        "rich demo tooltip must render Plain shortcut and secondary description glyphs"
     );
 
     // 3. 切换为简体中文后，富内容标题、正文与方位标签同步切换为中文（非英文调试名）。
@@ -5295,4 +5294,129 @@ fn showcase_overlays_use_official_primitives_z_bands_and_ordered_escape() {
         Modifiers::default(),
     );
     assert!(!app.state.demo.modal_open);
+}
+
+/// 展厅搜索框与编辑器上下文菜单快捷键统一 `Plain` 与右侧列左对齐契约（#2268）。
+#[test]
+fn editor_menu_and_search_box_render_plain_shortcuts_with_left_aligned_column() {
+    use unbound_gpu::PrimType;
+    use unbound_theme::Token;
+
+    let mut app = app();
+    app.rebuild(VIEWPORT);
+
+    // 1. 空搜索框右侧 `Ctrl+K` 快捷键提示走 `ShortcutHint`（`Plain`）：无键帽 `RoundedRect`，含 `TEXT_SECONDARY` 字形与 `+` 矢量连接符。
+    let search_node = target::id(Target::Search);
+    let search_rect = rect_of(&app, search_node);
+    let (s_start, s_end) = app
+        .node_spans()
+        .get(&search_node)
+        .copied()
+        .expect("search box must record primitive span");
+    let search_prims = &app.scene.primitives[s_start as usize..s_end as usize];
+    let right_half_x = search_rect.origin.x + search_rect.size.x * 0.5;
+    assert!(
+        !search_prims.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.local_pos[0] >= right_half_x
+                && p.border_token_or_tex == u32::from(Token::CONTROL_STROKE.raw())
+        }),
+        "search box Plain shortcut must not emit CONTROL_STROKE keycap RoundedRect"
+    );
+    assert!(
+        search_prims.iter().any(|p| {
+            p.prim_type() == PrimType::Curve
+                && p.local_pos[0] >= right_half_x
+                && p.fill_token_or_uv == u32::from(Token::TEXT_SECONDARY.raw())
+        }),
+        "search box Plain shortcut must emit TEXT_SECONDARY '+' connector curve"
+    );
+    assert!(
+        search_prims.iter().any(|p| {
+            p.prim_type() == PrimType::Glyph
+                && p.local_pos[0] >= right_half_x
+                && p.fill_token_or_uv == u32::from(Token::TEXT_SECONDARY.raw())
+        }),
+        "search box Plain shortcut must emit TEXT_SECONDARY glyphs"
+    );
+
+    // 2. 编辑器上下文菜单全部快捷键走 `Plain` 且右侧快捷键列严格左对齐。
+    let mut app = search_with_text("abc");
+    app.key(
+        &PlatformKey::Character("a".to_string()),
+        Modifiers {
+            control: true,
+            ..Default::default()
+        },
+    );
+    app.runtime.context().clipboard_set("xyz");
+    app.rebuild(VIEWPORT);
+    assert_eq!(
+        app.state.search.edit.selected_text(),
+        Some("abc"),
+        "Ctrl+A must keep all text selected before opening editor menu"
+    );
+    let prim_count_before_menu = app.scene.primitives.len();
+
+    let anchor = rect_of(&app, target::id(Target::Search)).center();
+    app.open_editor_menu(Target::Search, anchor, true);
+    app.rebuild(VIEWPORT);
+    assert!(app.editor_menu_open());
+    assert_eq!(
+        app.state.search.edit.selected_text(),
+        Some("abc"),
+        "opening editor menu on selection must preserve selection so Cut/Copy stay enabled"
+    );
+
+    // `Canvas::control_output_with_prim_start` 会用递增的 `self.next_z()` 覆写 `output.primitives` 深度，
+    // 而不保留 `MenuDesc::new` 的 `desc.z = 905`；而 `draw_editor_menu` 在 `App::rebuild` 尾部于
+    // `emit_showcase_search_overlay` 与 `draw_top_bar_dropdowns` 之后绘制（此时 `tooltip_hover` 为 `None`），
+    // 因此直接取打开菜单前后的 `scene.primitives` 尾部增量即可精准隔离编辑器菜单全部图元，排除搜索下拉浮层干扰。
+    assert!(
+        app.scene.primitives.len() > prim_count_before_menu,
+        "editor context menu must append primitives to scene"
+    );
+    let menu_prims = &app.scene.primitives[prim_count_before_menu..];
+    let item_rects: Vec<Rect> = [0u8, 1, 2, 4]
+        .into_iter()
+        .map(|idx| rect_of(&app, target::id(Target::EditorMenuItem(idx))))
+        .collect();
+    assert!(
+        !menu_prims.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.border_token_or_tex == u32::from(Token::CONTROL_STROKE.raw())
+                && item_rects.iter().any(|r| {
+                    p.local_pos[0] >= r.origin.x
+                        && p.local_pos[0] <= r.max().x
+                        && p.local_pos[1] >= r.origin.y
+                        && p.local_pos[1] <= r.max().y
+                })
+        }),
+        "editor context menu shortcuts must use Plain variant without CONTROL_STROKE keycap boxes"
+    );
+
+    let mut shortcut_xs = Vec::new();
+    for r in &item_rects {
+        let min_x = menu_prims
+            .iter()
+            .filter(|p| {
+                p.prim_type() == PrimType::Glyph
+                    && p.fill_token_or_uv == u32::from(Token::TEXT_SECONDARY.raw())
+                    && p.local_pos[0] >= r.origin.x + r.size.x * 0.5
+                    && p.local_pos[0] <= r.max().x
+                    && p.local_pos[1] >= r.origin.y
+                    && p.local_pos[1] <= r.max().y
+            })
+            .map(|p| p.local_pos[0])
+            .reduce(f32::min)
+            .expect("each enabled editor menu row must emit Plain TEXT_SECONDARY shortcut glyphs");
+        shortcut_xs.push(min_x);
+    }
+    let first_x = shortcut_xs[0];
+    for (idx, x) in shortcut_xs.iter().enumerate() {
+        assert!(
+            (*x - first_x).abs() < 0.05,
+            "editor menu row #{idx} shortcut column origin.x must align with row #0: {shortcut_xs:?}"
+        );
+    }
 }

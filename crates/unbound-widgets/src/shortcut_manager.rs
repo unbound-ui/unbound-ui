@@ -19,7 +19,7 @@ use unbound_theme::Token;
 use crate::hotkey_input::HotkeyInputState;
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::primitive::{glyphs, outlined, surface};
-use crate::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint_with_shaper};
+use crate::shortcut_hint::emit_shortcut_hint_with_shaper;
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, reduce_text_input,
@@ -957,6 +957,15 @@ where
     // 6. 命令列表行（受面板底部边界约束）
     let all_effective = registry.resolve_effective_bindings(overrides);
     let filtered = state.filtered_bindings(registry, overrides);
+    let aligned_shortcut_col_w = crate::menu::measure_shortcut_column_width(
+        filtered
+            .iter()
+            .filter_map(ShortcutDisplaySpec::from_effective_binding),
+        desc.dialect,
+        KbdSize::Sm,
+        KbdVariant::Plain,
+        None,
+    );
     let max_y = desc.rect.max().y - PADDING;
 
     for (idx, eff) in filtered.iter().take(desc.max_visible_rows).enumerate() {
@@ -1007,26 +1016,23 @@ where
         let (title_right_x, keycap_text) = if let Some(spec) =
             ShortcutDisplaySpec::from_effective_binding(eff)
         {
-            let hint_h = KbdSize::Sm.height();
-            let hint_y = row_r.origin.y + (row_r.height() - hint_h) * 0.5;
-            let mut hint_desc = ShortcutHintDesc::from_spec(
-                Rect::new(row_r.origin.x, hint_y, hint_avail_w, hint_h),
-                spec.clone(),
-            )
-            .with_variant(KbdVariant::Outline)
-            .with_size(KbdSize::Sm)
-            .with_dialect(desc.dialect)
-            .with_available_width(Some(hint_avail_w))
-            .with_overflow_policy(OverflowPolicy::Hide)
-            .with_z(desc.z + 2);
-            let layout = hint_desc.compute_layout(None);
-            let a11y_text = spec.a11y_label(layout.dialect);
-            if layout.is_hidden() {
-                (reset_r.origin.x - 8.0, a11y_text)
-            } else {
-                let hint_x = (reset_r.origin.x - 8.0 - layout.bounds.width())
+            let hint_weight = KbdVariant::Plain.font_weight();
+            if let Some(slot) = crate::menu::resolve_trailing_shortcut_slot(
+                &spec,
+                desc.dialect,
+                KbdSize::Sm,
+                hint_avail_w,
+                (aligned_shortcut_col_w > 0.0).then_some(aligned_shortcut_col_w),
+                desc.z + 2,
+                None,
+            ) {
+                let a11y_text = spec.a11y_label(slot.dialect);
+                let hint_h = KbdSize::Sm.height();
+                let hint_y = row_r.origin.y + (row_r.height() - hint_h) * 0.5;
+                let hint_x = (reset_r.origin.x - 8.0 - slot.slot_width)
                     .max(row_r.origin.x + 8.0 + min_title_w + 8.0);
-                hint_desc.rect = Rect::new(hint_x, hint_y, layout.bounds.width(), hint_h);
+                let mut hint_desc = slot.hint_desc;
+                hint_desc.rect = Rect::new(hint_x, hint_y, slot.hint_width, hint_h);
                 if has_hard_conflict {
                     primitives.push(outlined(
                         hint_desc.rect.inflate(2.0),
@@ -1048,7 +1054,7 @@ where
                             text,
                             Rect::new(pos.x, pos.y, 240.0, font_size + 4.0),
                             font_size,
-                            500,
+                            hint_weight,
                             AlignX::Left,
                             AlignY::Top,
                         )
@@ -1064,6 +1070,8 @@ where
                 }
                 payloads.extend(hint_out.payloads);
                 (hint_x - 8.0, a11y_text)
+            } else {
+                (reset_r.origin.x - 8.0, spec.a11y_label(desc.dialect))
             }
         } else {
             // 仅在 ShortcutManager 内部保留未绑定占位（"Unbound"）。

@@ -17,7 +17,7 @@ use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::kbd::{KbdSize, KbdVariant};
-use crate::menu::arbitrate_row_shortcut;
+use crate::menu::{arbitrate_row_shortcut_aligned, measure_shortcut_column_width};
 use crate::primitive::{glyphs, outlined, surface};
 use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicator};
 use crate::search_box::SearchBoxState;
@@ -682,6 +682,27 @@ impl CommandPaletteState {
             ((clamped / row_h).floor().max(0.0) as usize).min(results.len().saturating_sub(cap));
         results.into_iter().skip(start).take(cap).collect()
     }
+
+    /// 计算当前过滤全集（`self.results()`）的右侧快捷键共享列宽（`KbdSize::Sm` + `KbdVariant::Plain`）。
+    ///
+    /// 基于完整过滤集而非 `visible_results` 视口切片求最大值，确保上下滚动时快捷键列宽稳定不抖动；
+    /// 帧级循环可先调用一次本方法，再经 [`emit_command_row_with_text_ctx_aligned`] 下传至各可见行以避免逐行重复测宽。
+    #[must_use]
+    pub fn shortcut_column_width(&self, text_ctx: Option<&mut TextCtx<'_>>) -> f32 {
+        let dialect = KeyDisplayDialect::host_default();
+        let results = self.results();
+        measure_shortcut_column_width(
+            results.iter().filter_map(|&idx| {
+                self.commands
+                    .get(idx)
+                    .and_then(Command::effective_shortcut_spec)
+            }),
+            dialect,
+            KbdSize::Sm,
+            KbdVariant::Plain,
+            text_ctx,
+        )
+    }
 }
 
 /// 命令面板绘制使用的颜色槽位。
@@ -888,7 +909,11 @@ pub fn emit_command_row(
     }
 }
 
-/// 发射单条命令面板结果行，并自动执行窄空间仲裁、主文案省略 `…` 与 `ShortcutHint`（`Subtle`）渲染。
+/// 发射单条命令面板结果行，并自动执行窄空间仲裁、主文案省略 `…` 与 `ShortcutHint`（`Plain` + 共享列左对齐）渲染。
+///
+/// 内部按完整过滤集 `state.results()` 计算共享快捷键列宽以杜绝滚动抖动；
+/// 若在同一帧循环绘制多行，建议先调用 [`CommandPaletteState::shortcut_column_width`] 单次测宽，
+/// 再传给 [`emit_command_row_with_text_ctx_aligned`] 避免逐行重复测宽。
 #[must_use]
 pub fn emit_command_row_with_text_ctx(
     desc: &CommandPaletteDesc,
@@ -897,6 +922,36 @@ pub fn emit_command_row_with_text_ctx(
     control: ControlState,
     label_font_size: f32,
     tokens: CommandPaletteTokens,
+    text_ctx: &mut TextCtx<'_>,
+) -> WidgetOutput {
+    let aligned_shortcut_col_w = state.shortcut_column_width(Some(text_ctx));
+    emit_command_row_with_text_ctx_aligned(
+        desc,
+        state,
+        visible_index,
+        control,
+        label_font_size,
+        tokens,
+        (aligned_shortcut_col_w > 0.0).then_some(aligned_shortcut_col_w),
+        text_ctx,
+    )
+}
+
+/// 使用外部帧级预计算的共享快捷键列宽发射单条命令面板结果行。
+///
+/// - `aligned_shortcut_col_w`: 推荐由 [`CommandPaletteState::shortcut_column_width`] 基于过滤全集单次测得；
+///   传入 `Some(w)`（且 `w > 0.0`）时复用该列宽左对齐，避免逐行重复测宽与滚动列宽抖动；
+///   传入 `None` 时回退为单行右对齐。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn emit_command_row_with_text_ctx_aligned(
+    desc: &CommandPaletteDesc,
+    state: &CommandPaletteState,
+    visible_index: usize,
+    control: ControlState,
+    label_font_size: f32,
+    tokens: CommandPaletteTokens,
+    aligned_shortcut_col_w: Option<f32>,
     text_ctx: &mut TextCtx<'_>,
 ) -> WidgetOutput {
     let results = state.visible_results(desc);
@@ -914,18 +969,20 @@ pub fn emit_command_row_with_text_ctx(
     let content_left = rect.origin.x + 12.0;
     let content_right = (rect.max().x - 12.0).max(content_left);
     let full_label_w = text_ctx.measure_line(&command.title, label_font_size, 400).x;
+    let dialect = KeyDisplayDialect::host_default();
     let spec = command.effective_shortcut_spec();
-    let arb = arbitrate_row_shortcut(
+    let arb = arbitrate_row_shortcut_aligned(
         content_left,
         content_right,
         rect.origin.y,
         rect.size.y,
         full_label_w,
         spec.as_ref(),
-        KeyDisplayDialect::host_default(),
+        dialect,
         KbdSize::Sm,
-        KbdVariant::Subtle,
+        KbdVariant::Plain,
         desc.z.saturating_add(1),
+        aligned_shortcut_col_w.filter(|w| *w > 0.0),
         Some(text_ctx),
     );
 

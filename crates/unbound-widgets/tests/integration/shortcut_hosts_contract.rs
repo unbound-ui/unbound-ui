@@ -13,6 +13,7 @@ use unbound_widgets::button::ButtonDesc;
 use unbound_widgets::canvas_toolbar::{CanvasTool, CanvasToolbarDesc};
 use unbound_widgets::command_palette::{
     CommandPaletteDesc, CommandPaletteState, CommandPaletteTokens, emit_command_row_with_text_ctx,
+    emit_command_row_with_text_ctx_aligned,
 };
 use unbound_widgets::hotkey_input::{HotkeyInputDesc, emit_hotkey_input_with_text_ctx};
 use unbound_widgets::list_box::{
@@ -23,6 +24,9 @@ use unbound_widgets::menu::{
     arbitrate_row_shortcut, emit_menu_with_text_ctx,
 };
 use unbound_widgets::navigation_view::NavigationViewItem;
+use unbound_widgets::search_box::{
+    SearchBoxDesc, SearchBoxState, SearchBoxVisual, emit_search_box_with_shaper,
+};
 use unbound_widgets::shortcut_bar::{
     ShortcutBarDesc, ShortcutBarStage, ShortcutBarState, ShortcutEntry, ShortcutItemMode,
     emit_shortcut_bar_with_state,
@@ -762,9 +766,20 @@ fn issue_552_hotkey_input_from_sequence_multi_step_and_mouse_wheel_keycaps() {
         assert_primitives_within_rect(&out.primitives, desc.rect, "hotkey_input multi-step");
         let caps = keycap_rects(&out.primitives, desc.rect.size.x);
         assert!(
-            caps.len() >= 6,
-            "3-step chord with modifiers + mouse + wheel should emit >= 6 keycaps, got {}",
-            caps.len()
+            caps.is_empty(),
+            "HotkeyInput must render Plain shortcuts without keycap boxes, got {caps:?}"
+        );
+        let secondary_glyphs = out
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.prim_type() == PrimType::Glyph
+                    && p.fill_token_or_uv == u32::from(unbound_theme::Token::TEXT_SECONDARY.raw())
+            })
+            .count();
+        assert!(
+            secondary_glyphs >= 4,
+            "3-step Plain chord must emit TEXT_SECONDARY glyphs, got {secondary_glyphs}"
         );
         assert!(out.a11y.is_some());
     });
@@ -1034,4 +1049,338 @@ fn issue_553_shortcut_bar_from_registry_ignores_unbound_commands() {
         desc.entries.iter().all(|e| e.id() != "test.bar.unbound"),
         "unbound command must be ignored by ShortcutBarDesc::from_registry"
     );
+}
+
+// ============================================================================
+// #2267: 全仓宿主 Plain 统一与多行右侧快捷键列左对齐契约
+// ============================================================================
+
+fn leftmost_secondary_glyph_x(primitives: &[GpuPrimitiveInstance], min_x: f32) -> Option<f32> {
+    primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::Glyph
+                && p.fill_token_or_uv == u32::from(unbound_theme::Token::TEXT_SECONDARY.raw())
+                && p.local_pos[0] >= min_x
+        })
+        .map(|p| p.local_pos[0])
+        .reduce(f32::min)
+}
+
+#[test]
+fn issue_2267_multi_row_hosts_align_plain_shortcut_column_left_edges() {
+    let short_spec = parse_shortcut_str("Ctrl+,").expect("valid short shortcut");
+    let long_spec = parse_shortcut_str("Ctrl+Shift+P").expect("valid long shortcut");
+
+    with_text_ctx(|ctx| {
+        // 1. CommandPalette: 基于 results() 过滤全集共享列宽，长短快捷键起始 X 严格对齐且滚动不抖动。
+        let mut registry = CommandRegistry::new();
+        registry.register(
+            CommandMeta::new("test.align.settings", "Open Settings", "General")
+                .with_default_binding(DefaultBinding::press(
+                    InputChord::character(',').with_ctrl(),
+                )),
+        );
+        registry.register(
+            CommandMeta::new("test.align.palette", "Show Command Palette", "General")
+                .with_default_binding(DefaultBinding::press(
+                    InputChord::character('p').with_ctrl().with_shift(),
+                )),
+        );
+        let overrides = KeymapOverrides::new();
+        let cp_state = CommandPaletteState::from_registry(&registry, &overrides);
+        let cp_desc = CommandPaletteDesc::new(Rect::new(0.0, 0.0, 420.0, 160.0));
+        let cp_row0 = emit_command_row_with_text_ctx(
+            &cp_desc,
+            &cp_state,
+            0,
+            ControlState::default(),
+            13.0,
+            CommandPaletteTokens::standard(),
+            ctx,
+        );
+        let cp_row1 = emit_command_row_with_text_ctx(
+            &cp_desc,
+            &cp_state,
+            1,
+            ControlState::default(),
+            13.0,
+            CommandPaletteTokens::standard(),
+            ctx,
+        );
+        assert!(keycap_rects(&cp_row0.primitives, 420.0).is_empty());
+        assert!(keycap_rects(&cp_row1.primitives, 420.0).is_empty());
+        let cp_x0 = leftmost_secondary_glyph_x(&cp_row0.primitives, 200.0)
+            .expect("command palette row 0 shortcut glyphs");
+        let cp_x1 = leftmost_secondary_glyph_x(&cp_row1.primitives, 200.0)
+            .expect("command palette row 1 shortcut glyphs");
+        assert!(
+            (cp_x0 - cp_x1).abs() <= 0.5,
+            "CommandPalette shortcut column left edge must align: row0={cp_x0:.2} vs row1={cp_x1:.2}"
+        );
+
+        // 1b. CommandPalette 滚动不抖动：最长快捷键滚出可见视口后，其余行的快捷键列起始 X 必须严格不变。
+        let mut scroll_registry = CommandRegistry::new();
+        scroll_registry.register(
+            CommandMeta::new("test.scroll.0", "Run Long Action", "General").with_default_binding(
+                DefaultBinding::press(
+                    InputChord::character('p')
+                        .with_ctrl()
+                        .with_alt()
+                        .with_shift(),
+                ),
+            ),
+        );
+        scroll_registry.register(
+            CommandMeta::new("test.scroll.1", "Open Settings", "General").with_default_binding(
+                DefaultBinding::press(InputChord::character(',').with_ctrl()),
+            ),
+        );
+        scroll_registry.register(
+            CommandMeta::new("test.scroll.2", "Open File", "General").with_default_binding(
+                DefaultBinding::press(InputChord::character('o').with_ctrl()),
+            ),
+        );
+        scroll_registry.register(
+            CommandMeta::new("test.scroll.3", "Save File", "General").with_default_binding(
+                DefaultBinding::press(InputChord::character('s').with_ctrl()),
+            ),
+        );
+        let mut scroll_state = CommandPaletteState::from_registry(&scroll_registry, &overrides);
+        let mut scroll_desc = CommandPaletteDesc::new(Rect::new(0.0, 0.0, 420.0, 124.0));
+        scroll_desc.max_rows = 2;
+        assert_eq!(scroll_state.visible_results(&scroll_desc), vec![0, 1]);
+        let col_w_top = scroll_state.shortcut_column_width(Some(ctx));
+        let top_row1 = emit_command_row_with_text_ctx_aligned(
+            &scroll_desc,
+            &scroll_state,
+            1,
+            ControlState::default(),
+            13.0,
+            CommandPaletteTokens::standard(),
+            (col_w_top > 0.0).then_some(col_w_top),
+            ctx,
+        );
+        let top_x_short = leftmost_secondary_glyph_x(&top_row1.primitives, 200.0)
+            .expect("top viewport short shortcut glyphs");
+        scroll_state.set_scroll_y(&scroll_desc, scroll_desc.row_height * 2.0);
+        let scrolled_visible = scroll_state.visible_results(&scroll_desc);
+        assert!(
+            !scrolled_visible.contains(&0),
+            "longest shortcut row must scroll out of viewport: visible={scrolled_visible:?}"
+        );
+        let col_w_scrolled = scroll_state.shortcut_column_width(Some(ctx));
+        assert!(
+            (col_w_top - col_w_scrolled).abs() <= 0.5,
+            "CommandPalette shortcut_column_width must not jitter on scroll: top={col_w_top:.2} vs scrolled={col_w_scrolled:.2}"
+        );
+        let scrolled_row0 = emit_command_row_with_text_ctx(
+            &scroll_desc,
+            &scroll_state,
+            0,
+            ControlState::default(),
+            13.0,
+            CommandPaletteTokens::standard(),
+            ctx,
+        );
+        let scrolled_x_short = leftmost_secondary_glyph_x(&scrolled_row0.primitives, 200.0)
+            .expect("scrolled viewport short shortcut glyphs");
+        assert!(
+            (top_x_short - scrolled_x_short).abs() <= 0.5,
+            "CommandPalette shortcut column left edge must not jitter on scroll: top={top_x_short:.2} vs scrolled={scrolled_x_short:.2}"
+        );
+
+        // 2. ListBox: 仅遍历已配置快捷键全集求 col_w，长短快捷键列左对齐且无键帽框。
+        let lb_desc = ListBoxDesc::from_items(
+            Rect::new(0.0, 0.0, 320.0, LIST_BOX_ROW_HEIGHT * 2.0),
+            [
+                ListBoxItem::new("Settings").with_shortcut(Some(short_spec.clone())),
+                ListBoxItem::new("Command Palette").with_shortcut(Some(long_spec.clone())),
+            ],
+        );
+        let lb_out =
+            emit_list_box_with_text_ctx(1, &lb_desc, ControlState::default(), &mut [], Some(ctx));
+        assert!(keycap_rects(&lb_out.primitives, 320.0).is_empty());
+        let row0_rect = lb_desc.row_rect(0).expect("row 0");
+        let row1_rect = lb_desc.row_rect(1).expect("row 1");
+        let lb_x0 = lb_out
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.prim_type() == PrimType::Glyph
+                    && p.fill_token_or_uv == u32::from(unbound_theme::Token::TEXT_SECONDARY.raw())
+                    && p.local_pos[1] >= row0_rect.origin.y
+                    && p.local_pos[1] < row0_rect.max().y
+            })
+            .map(|p| p.local_pos[0])
+            .reduce(f32::min)
+            .expect("list_box row 0 shortcut glyphs");
+        let lb_x1 = lb_out
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.prim_type() == PrimType::Glyph
+                    && p.fill_token_or_uv == u32::from(unbound_theme::Token::TEXT_SECONDARY.raw())
+                    && p.local_pos[1] >= row1_rect.origin.y
+                    && p.local_pos[1] < row1_rect.max().y
+            })
+            .map(|p| p.local_pos[0])
+            .reduce(f32::min)
+            .expect("list_box row 1 shortcut glyphs");
+        assert!(
+            (lb_x0 - lb_x1).abs() <= 0.5,
+            "ListBox shortcut column left edge must align: row0={lb_x0:.2} vs row1={lb_x1:.2}"
+        );
+
+        // 3. TreeView: 传入 shortcut_column_width 时长短快捷键列左对齐且无键帽框。
+        let tree_desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 320.0, TREE_ROW * 2.0));
+        let col_w = unbound_widgets::menu::measure_shortcut_column_width(
+            [&short_spec, &long_spec],
+            tree_desc.shortcut_dialect,
+            KbdSize::Xs,
+            KbdVariant::Plain,
+            Some(ctx),
+        );
+        let mk_row = |id: u64, y: f32| TreeViewRow {
+            row: TreeRow {
+                id,
+                logical_id: id,
+                depth: 0,
+                has_children: false,
+                expanded: false,
+                is_loaded: true,
+                is_loading: false,
+            },
+            item: id as usize,
+            rect: Rect::new(0.0, y, 320.0, TREE_ROW),
+        };
+        let tv_row0 = mk_row(1, 0.0);
+        let tv_row1 = mk_row(2, TREE_ROW);
+        let tv_out0 = emit_tree_row_with_options_and_text_ctx(
+            &tree_desc,
+            &tv_row0,
+            TreeRowIcon::None,
+            TreeRowOptions::new()
+                .with_shortcut(Some(short_spec.clone()))
+                .with_shortcut_column_width(Some(col_w)),
+            false,
+            ControlState::default(),
+            &[],
+            TreeViewTokens::standard(),
+            Some(ctx),
+        );
+        let tv_out1 = emit_tree_row_with_options_and_text_ctx(
+            &tree_desc,
+            &tv_row1,
+            TreeRowIcon::None,
+            TreeRowOptions::new()
+                .with_shortcut(Some(long_spec.clone()))
+                .with_shortcut_column_width(Some(col_w)),
+            false,
+            ControlState::default(),
+            &[],
+            TreeViewTokens::standard(),
+            Some(ctx),
+        );
+        assert!(keycap_rects(&tv_out0.primitives, 320.0).is_empty());
+        assert!(keycap_rects(&tv_out1.primitives, 320.0).is_empty());
+        let tv_x0 = leftmost_secondary_glyph_x(&tv_out0.primitives, 120.0)
+            .expect("tree_view row 0 shortcut glyphs");
+        let tv_x1 = leftmost_secondary_glyph_x(&tv_out1.primitives, 120.0)
+            .expect("tree_view row 1 shortcut glyphs");
+        assert!(
+            (tv_x0 - tv_x1).abs() <= 0.5,
+            "TreeView shortcut column left edge must align: row0={tv_x0:.2} vs row1={tv_x1:.2}"
+        );
+    });
+}
+
+#[test]
+fn issue_2267_shortcut_bar_focused_contrast_and_search_box_plain_contract() {
+    with_text_ctx(|ctx| {
+        // 1. ShortcutBar 聚焦项使用 Plain（TEXT_PRIMARY 升级），聚焦浮层使用 Fluent 2 SURFACE_RAISED + CONTROL_STROKE。
+        let rect = Rect::new(0.0, 0.0, 480.0, 32.0);
+        let desc = ShortcutBarDesc::new(
+            rect,
+            vec![
+                ShortcutEntry::new("save", "Save", "Ctrl+S"),
+                ShortcutEntry::new("find", "Find", "Ctrl+F"),
+            ],
+        );
+        let state = ShortcutBarState {
+            focused_entry: Some(0),
+            ..ShortcutBarState::default()
+        };
+        let out = emit_shortcut_bar_with_state(
+            1,
+            &desc,
+            ControlState {
+                focused: true,
+                focus_visible: true,
+                ..ControlState::default()
+            },
+            &state,
+            Some(ctx),
+        );
+        assert!(
+            keycap_rects(&out.primitives, rect.width()).is_empty(),
+            "ShortcutBar must emit Plain shortcuts without keycap boxes even when focused"
+        );
+        assert!(
+            !out.primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(unbound_theme::Token::ON_SURFACE.raw())),
+            "ShortcutBar focused item must not emit dark ON_SURFACE Inverted fill"
+        );
+        assert_eq!(out.overlays.len(), 1);
+        let tip = &out.overlays[0];
+        assert_eq!(
+            tip.primitives[0].fill_token_or_uv,
+            u32::from(unbound_theme::Token::SURFACE_RAISED.raw())
+        );
+        assert_eq!(
+            tip.primitives[0].border_token_or_tex,
+            u32::from(unbound_theme::Token::CONTROL_STROKE.raw())
+        );
+        assert!(
+            !tip.primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(unbound_theme::Token::ON_SURFACE.raw())),
+            "ShortcutBar focused tooltip must not use dark ON_SURFACE fill"
+        );
+
+        // 2. SearchBox 尾置快捷键提示统一走 ShortcutHint(Plain, Sm)，无单胶囊底板。
+        let sb_rect = Rect::new(0.0, 0.0, 280.0, 32.0);
+        let sb_desc = SearchBoxDesc::new(sb_rect).with_shortcut_badge(Some("Ctrl+K".to_owned()));
+        let mut sb_state = SearchBoxState::new();
+        let sb_out = emit_search_box_with_shaper(
+            2,
+            &sb_desc,
+            &mut sb_state,
+            ControlState::default(),
+            Rect::new(0.0, 0.0, 1280.0, 720.0),
+            &SearchBoxVisual::default(),
+            |text, pos, font_size| {
+                ctx.shape_line(
+                    text,
+                    Rect::new(pos.x, pos.y, 160.0, font_size + 4.0),
+                    font_size,
+                    400,
+                    AlignX::Left,
+                    AlignY::Top,
+                )
+            },
+        );
+        assert!(
+            keycap_rects(&sb_out.primitives, sb_rect.width()).is_empty(),
+            "SearchBox shortcut badge must render as Plain ShortcutHint without keycap box"
+        );
+        assert!(
+            sb_out.primitives.iter().any(|p| {
+                p.prim_type() == PrimType::Glyph
+                    && p.fill_token_or_uv == u32::from(unbound_theme::Token::TEXT_SECONDARY.raw())
+            }),
+            "SearchBox Plain ShortcutHint must emit TEXT_SECONDARY glyphs"
+        );
+    });
 }

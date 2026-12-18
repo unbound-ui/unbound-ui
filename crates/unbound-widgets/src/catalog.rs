@@ -5401,6 +5401,7 @@ pub fn _register_text_ctx_emitters() {
     let _ = crate::menu::emit_menu_with_quick_actions_text_ctx;
     let _ = crate::menu::emit_menu_with_quick_actions_and_footer_text_ctx;
     let _ = crate::command_palette::emit_command_row_with_text_ctx;
+    let _ = crate::command_palette::emit_command_row_with_text_ctx_aligned;
     let _ = crate::list_box::emit_list_box_with_text_ctx;
     let _ = crate::tree_view::emit_tree_background;
     let _ = crate::tree_view::emit_tree_background_with_state;

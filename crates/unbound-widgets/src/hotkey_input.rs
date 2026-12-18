@@ -393,7 +393,7 @@ impl HotkeyInputDesc {
     }
 }
 
-/// 发射快捷键录制器（内部键帽槽位基于 `ShortcutHint` + `KbdVariant::Outline` 渲染）。
+/// 发射快捷键录制器（已绑定态内部基于 `ShortcutHint` + `KbdVariant::Plain` 渲染，空态/录制态由外框表达状态语义）。
 #[must_use]
 pub fn emit_hotkey_input(
     node: u64,
@@ -456,7 +456,7 @@ pub fn emit_hotkey_input_with_text_ctx(
         let hint_y = desc.rect.origin.y + (desc.rect.height() - hint_h) * 0.5;
         let hint_desc =
             ShortcutHintDesc::from_spec(Rect::new(slot_x, hint_y, slot_w, hint_h), spec.clone())
-                .with_variant(KbdVariant::Outline)
+                .with_variant(KbdVariant::Plain)
                 .with_size(KbdSize::Sm)
                 .with_dialect(desc.dialect)
                 .with_available_width(Some(slot_w))
@@ -475,25 +475,7 @@ pub fn emit_hotkey_input_with_text_ctx(
         );
         spec.a11y_label(desc.dialect)
     } else {
-        let capsule_r = Rect::new(
-            slot_x,
-            desc.rect.origin.y + 4.0,
-            slot_w,
-            (desc.rect.height() - 8.0).max(12.0),
-        );
-        primitives.push(outlined(
-            capsule_r,
-            4.0,
-            Token::CONTROL_FILL,
-            if desc.recording {
-                Token::PRIMARY
-            } else {
-                Token::CONTROL_STROKE
-            },
-            1.0,
-            0.0,
-            desc.z + 1,
-        ));
+        // 空态/录制态不绘制多余内嵌胶囊，由外层输入框边框（PRIMARY 录制 / CONTROL_STROKE 空态）承担状态语义。
         if !label_glyphs.is_empty() {
             glyphs(
                 label_glyphs,
@@ -634,8 +616,26 @@ mod tests {
         let rect = Rect::new(20.0, 20.0, 200.0, 32.0);
         let desc = HotkeyInputDesc::new(rect, "Ctrl+K");
         let out = emit_hotkey_input(1, &desc, ControlState::default(), &[]);
-        // 1 外框 + ShortcutHint(Ctrl+K: 2 键帽*2 + 2 '+' 笔画) + 1 状态点 = 8 个图元。
-        assert_eq!(out.primitives.len(), 8);
+        // Plain 变体无键帽底板：1 外框 + ShortcutHint(Ctrl+K: 2 '+' 笔画) + 1 状态点 = 4 个图元。
+        assert_eq!(out.primitives.len(), 4);
+
+        // 空态与录制态均无多余内嵌胶囊（仅 1 外框 + 1 状态点 = 2 个图元），边框由外框承担状态语义。
+        let empty_desc = HotkeyInputDesc::new(rect, "");
+        let empty_out = emit_hotkey_input(1, &empty_desc, ControlState::default(), &[]);
+        assert_eq!(empty_out.primitives.len(), 2);
+        assert_eq!(
+            empty_out.primitives[0].border_token_or_tex,
+            u32::from(Token::CONTROL_STROKE.raw())
+        );
+
+        let mut rec_desc = HotkeyInputDesc::new(rect, "Press shortcut...");
+        rec_desc.recording = true;
+        let rec_out = emit_hotkey_input(1, &rec_desc, ControlState::default(), &[]);
+        assert_eq!(rec_out.primitives.len(), 2);
+        assert_eq!(
+            rec_out.primitives[0].border_token_or_tex,
+            u32::from(Token::PRIMARY.raw())
+        );
 
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
         let mut frame = FrameBuilder::new(viewport);
@@ -665,8 +665,8 @@ mod tests {
             .with_phase(TriggerPhase::Hold)
             .with_dialect(KeyDisplayDialect::Windows);
         let wide_out = emit_hotkey_input(1, &wide, ControlState::default(), &[]);
-        // 包含多步序列、滚轮微图元与 Hold 阶段徽章。
-        assert!(wide_out.primitives.len() > 9);
+        // Plain 变体无键帽底板，仍包含外框、多步连接符、滚轮微图元与状态点。
+        assert!(wide_out.primitives.len() >= 6);
 
         // 窄宽度下触发紧凑降级（隐藏 '+' 连接符，图元数减少）。
         let narrow = HotkeyInputDesc::from_sequence(Rect::new(0.0, 0.0, 96.0, 32.0), seq)

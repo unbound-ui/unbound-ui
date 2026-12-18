@@ -824,7 +824,7 @@ fn tooltip_page(ctx: &mut DemoCtx<'_, '_>) {
                 let probe_hint = ShortcutHintDesc::parse(Rect::ZERO, &raw_shortcut)
                     .unwrap_or_else(|_| ShortcutHintDesc::default_parity(Rect::ZERO))
                     .with_size(KbdSize::Xs)
-                    .with_variant(KbdVariant::Outline);
+                    .with_variant(KbdVariant::Plain);
                 let hint_bounds = probe_hint.compute_layout(None).bounds;
                 let title_w = ctx.canvas.labels.measure(title, TOOLTIP_FONT_SIZE).x;
                 let row1_w = icon_size + icon_gap + title_w + kbd_gap + hint_bounds.width();
@@ -907,7 +907,7 @@ fn tooltip_page(ctx: &mut DemoCtx<'_, '_>) {
                             probe_hint.spec.clone(),
                         )
                         .with_size(KbdSize::Xs)
-                        .with_variant(KbdVariant::Outline)
+                        .with_variant(KbdVariant::Plain)
                         .with_available_width(Some((content_rect.max().x - text_x).max(0.0)))
                         .with_overflow_policy(OverflowPolicy::Hide)
                         .with_z(content_z);

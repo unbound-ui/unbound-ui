@@ -181,7 +181,7 @@ pub struct ShortcutHintPopoverDesc {
     pub placement: Placement,
     /// 键帽尺寸档位（默认 [`KbdSize::Xs`]）。
     pub kbd_size: KbdSize,
-    /// 键帽视觉变体（默认 [`KbdVariant::Subtle`]）。
+    /// 键帽视觉变体（默认 [`KbdVariant::Plain`]）。
     pub kbd_variant: KbdVariant,
     /// 触发按钮图标（默认 [`FluentIcon::Keyboard`]）。
     pub trigger_icon: FluentIcon,
@@ -203,7 +203,7 @@ impl ShortcutHintPopoverDesc {
             items: Vec::new(),
             placement: Placement::TopEnd,
             kbd_size: KbdSize::Xs,
-            kbd_variant: KbdVariant::Subtle,
+            kbd_variant: KbdVariant::Plain,
             trigger_icon: FluentIcon::Keyboard,
             nested: false,
             accessible_name: "Keyboard shortcuts".to_owned(),
@@ -643,8 +643,9 @@ where
         )
     });
 
+    let mut row_label_widths = Vec::with_capacity(desc.items.len());
     let mut row_hint_widths = Vec::with_capacity(desc.items.len());
-    let mut max_row_w = 0.0f32;
+    let mut shared_col_w = 0.0f32;
     for item in &desc.items {
         let label_w = measure_text_dual(
             &item.label,
@@ -660,9 +661,14 @@ where
             &mut text_ctx,
             &mut shaper,
         );
+        row_label_widths.push(label_w);
         row_hint_widths.push(hint_w);
+        shared_col_w = shared_col_w.max(hint_w);
+    }
+    let mut max_row_w = 0.0f32;
+    for (&label_w, &hint_w) in row_label_widths.iter().zip(row_hint_widths.iter()) {
         let row_w = if hint_w > 0.0 {
-            label_w + SHORTCUT_HINT_POPOVER_ROW_GAP + hint_w
+            label_w + SHORTCUT_HINT_POPOVER_ROW_GAP + shared_col_w
         } else {
             label_w
         };
@@ -809,12 +815,22 @@ where
             SHORTCUT_HINT_POPOVER_ROW_HEIGHT,
         );
         let raw_hint_w = row_hint_widths.get(idx).copied().unwrap_or(0.0);
-        let max_hint_w = if row_rect.width() > SHORTCUT_HINT_POPOVER_ROW_GAP + 24.0 {
-            raw_hint_w.min(row_rect.width() - SHORTCUT_HINT_POPOVER_ROW_GAP - 24.0)
+        let max_slot_w = if row_rect.width() > SHORTCUT_HINT_POPOVER_ROW_GAP + 24.0 {
+            (row_rect.width() - SHORTCUT_HINT_POPOVER_ROW_GAP - 24.0).max(0.0)
         } else {
-            raw_hint_w.min(row_rect.width())
+            row_rect.width().max(0.0)
         };
-        let hint_x = (row_rect.max().x - max_hint_w).max(row_rect.origin.x);
+        let col_w = shared_col_w.min(max_slot_w);
+        let max_hint_w = if raw_hint_w > 0.0 {
+            raw_hint_w.min(col_w)
+        } else {
+            0.0
+        };
+        let hint_x = if max_hint_w > 0.0 {
+            (row_rect.max().x - col_w).max(row_rect.origin.x)
+        } else {
+            row_rect.max().x
+        };
         let hint_y = row_rect.origin.y + (row_rect.height() - hint_h).max(0.0) * 0.5;
         let hint_rect = Rect::new(hint_x, hint_y, max_hint_w.max(0.0), hint_h);
         let label_w = if max_hint_w > 0.0 {
@@ -976,7 +992,7 @@ where
             .push(surface(div_rect, 0.0, Token::DIVIDER, 2));
     }
 
-    // 3. 快捷键行（左动作说明 Token::TEXT_PRIMARY + 右对齐 Kbd 键帽）。
+    // 3. 快捷键行（左动作说明 Token::TEXT_PRIMARY + 右侧列左对齐 Plain 快捷键）。
     for (idx, (item, row)) in desc.items.iter().zip(layout.rows.iter()).enumerate() {
         if !item.label.is_empty() && row.label_rect.width() > 0.0 {
             let label_glyphs = shape_ellipsized_line(

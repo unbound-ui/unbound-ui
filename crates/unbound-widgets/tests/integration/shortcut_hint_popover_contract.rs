@@ -319,3 +319,38 @@ fn embedded_widget_output_text_ctx_emitter_preserves_constant_slot_and_nested_ov
     assert_eq!(out_open.overlays[0].nested_level, 1);
     assert!(out_open.overlays[0].surface_chrome.is_some());
 }
+
+#[test]
+fn issue_2267_shortcut_hint_popover_defaults_plain_and_aligns_shortcut_column_left() {
+    let trigger = Rect::new(360.0, 360.0, 28.0, 28.0);
+    let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+    let desc = ShortcutHintPopoverDesc::new(trigger, viewport)
+        .with_title("Keyboard shortcuts")
+        .with_items(vec![
+            ShortcutHintItem::new("Settings", "Ctrl+,"),
+            ShortcutHintItem::new("Command Palette", "Ctrl+Shift+P"),
+            ShortcutHintItem::new("Quick Open", "Ctrl+P"),
+        ]);
+
+    assert_eq!(desc.kbd_variant, unbound_widgets::kbd::KbdVariant::Plain);
+
+    let layout =
+        compute_shortcut_hint_popover_layout_with_shaper(&desc, &mut mock_cjk_aware_shaper);
+    assert_eq!(layout.rows.len(), 3);
+    let col_x = layout.rows[0].hint_rect.origin.x;
+    for (idx, row) in layout.rows.iter().enumerate() {
+        assert!(
+            (row.hint_rect.origin.x - col_x).abs() < 0.01,
+            "row {idx} hint_rect.origin.x ({:.2}) must equal shared column x ({col_x:.2})",
+            row.hint_rect.origin.x
+        );
+        assert!(
+            row.label_rect.max().x + SHORTCUT_HINT_POPOVER_ROW_GAP <= row.hint_rect.origin.x + 0.5,
+            "row {idx} label overlapped aligned shortcut column"
+        );
+        assert!(
+            row.hint_rect.max().x <= layout.popover_rect.max().x + 0.5,
+            "row {idx} hint exceeded popover right edge"
+        );
+    }
+}

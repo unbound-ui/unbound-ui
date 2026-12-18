@@ -16,18 +16,19 @@ use unbound_a11y::SemanticIntent;
 use unbound_abi::{Dim, Edges, Justify, NodeFlags, RawNodeDesc};
 use unbound_icons::FluentIcon;
 use unbound_input::commands::builtin_contexts;
-use unbound_input::{FocusCause, FocusScope, PointerButton, ScopeId};
+use unbound_input::{FocusCause, FocusScope, KeyDisplayDialect, PointerButton, ScopeId};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::OverlayElevationTier;
 pub use unbound_theme::SectionDensity;
 use unbound_widgets::divider::DividerDesc;
 use unbound_widgets::kbd::{KbdSize, KbdVariant};
 use unbound_widgets::menu::{
-    MENU_ITEM_HEIGHT, MENU_LABEL_SHORTCUT_GAP, MENU_MIN_LABEL_WIDTH, MENU_RADIUS, MenuItem,
+    MENU_ITEM_HEIGHT, MENU_RADIUS, MenuItem, arbitrate_row_shortcut_aligned,
+    measure_shortcut_column_width,
 };
 use unbound_widgets::overlay::OverlayEntry;
 use unbound_widgets::overlay::{PlacedPopup, Placement, place_adaptive_popup};
-use unbound_widgets::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint};
+use unbound_widgets::shortcut_hint::{ShortcutHintDesc, emit_shortcut_hint};
 use unbound_widgets::{
     ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ControlState, REORDER_HANDLE_INSET_X,
     REORDER_HANDLE_SLOT_HEIGHT, REORDER_HANDLE_SLOT_WIDTH, ReorderDirection, ReorderGhostBarWidget,
@@ -3741,6 +3742,19 @@ impl<'a> ViewBuilder<'a> {
             return None;
         }
 
+        let dialect = KeyDisplayDialect::host_default();
+        let shortcut_col_w = measure_shortcut_column_width(
+            items
+                .iter()
+                .filter(|item| !item.separator && !item.disabled)
+                .filter_map(|item| item.effective_shortcut_spec()),
+            dialect,
+            KbdSize::Xs,
+            KbdVariant::Plain,
+            None,
+        );
+        let aligned_col_w = (shortcut_col_w > 0.0).then_some(shortcut_col_w);
+
         let mut est_width = OVERFLOW_POPUP_MIN_WIDTH;
         for item in items {
             if item.separator {
@@ -3751,13 +3765,9 @@ impl<'a> ViewBuilder<'a> {
                 .chars()
                 .map(|c| if c.is_ascii() { 8.0 } else { 14.5 })
                 .sum();
-            let shortcut_w: f32 = if let Some(spec) = item.effective_shortcut_spec() {
-                let layout = ShortcutHintDesc::from_spec(Rect::ZERO, spec)
-                    .with_size(KbdSize::Xs)
-                    .with_variant(KbdVariant::Plain)
-                    .compute_layout(None);
-                16.0 + layout.bounds.width()
-            } else if !item.shortcut.is_empty() {
+            let shortcut_w: f32 = if !item.disabled && item.effective_shortcut_spec().is_some() {
+                16.0 + shortcut_col_w
+            } else if !item.disabled && !item.shortcut.is_empty() {
                 16.0 + item
                     .shortcut
                     .chars()
@@ -3929,7 +3939,33 @@ impl<'a> ViewBuilder<'a> {
                                     }
                                 };
 
-                                let mut btn = ButtonDesc::label(item.label.clone())
+                                let shortcut_spec = item.effective_shortcut_spec();
+                                let content_left = OVERFLOW_ITEM_INSET_X + 12.0;
+                                let content_right =
+                                    (popup_width - OVERFLOW_ITEM_INSET_X - 12.0).max(content_left);
+                                let full_label_w: f32 = item
+                                    .label
+                                    .chars()
+                                    .map(|c| if c.is_ascii() { 8.0 } else { 14.5 })
+                                    .sum();
+                                let arb = arbitrate_row_shortcut_aligned(
+                                    content_left,
+                                    content_right,
+                                    0.0,
+                                    MENU_ITEM_HEIGHT,
+                                    full_label_w,
+                                    shortcut_spec.as_ref(),
+                                    dialect,
+                                    KbdSize::Xs,
+                                    KbdVariant::Plain,
+                                    0,
+                                    aligned_col_w,
+                                    None,
+                                );
+                                let display_label =
+                                    ellipsize_overflow_menu_label(&item.label, arb.label_max_width);
+
+                                let mut btn = ButtonDesc::label(display_label)
                                     .variant(ButtonVariant::Subtle)
                                     .left_align()
                                     .selected(is_selected)
@@ -3956,7 +3992,6 @@ impl<'a> ViewBuilder<'a> {
                                 );
                                 row_desc.flex_shrink = 0.0;
                                 let item_box_key = mix_key(popup_key, (idx as u64) + 1);
-                                let shortcut_spec = item.effective_shortcut_spec();
                                 popup.container(item_box_key, row_desc, |row| {
                                     let mut item_layout = RawNodeDesc::container();
                                     item_layout.width = Dim::percent(100.0);
@@ -3964,40 +3999,22 @@ impl<'a> ViewBuilder<'a> {
                                         Dim::px(MENU_ITEM_HEIGHT - 2.0 * OVERFLOW_ITEM_INSET_Y);
                                     let shortcut_hint_z = btn.z.saturating_add(2);
                                     row.add_with_layout(item_key, item_layout, btn);
-                                    if let Some(spec) = shortcut_spec {
-                                        let content_span =
-                                            (popup_width - 2.0 * OVERFLOW_ITEM_INSET_X - 24.0)
-                                                .max(0.0);
-                                        let hint_avail = (content_span
-                                            - MENU_MIN_LABEL_WIDTH
-                                            - MENU_LABEL_SHORTCUT_GAP)
-                                            .max(0.0);
-                                        let hint_desc =
-                                            ShortcutHintDesc::from_spec(Rect::ZERO, spec)
-                                                .with_size(KbdSize::Xs)
-                                                .with_variant(KbdVariant::Plain)
-                                                .with_overflow_policy(OverflowPolicy::Hide)
-                                                .with_available_width(Some(hint_avail))
-                                                .with_z(shortcut_hint_z);
-                                        let hint_layout = hint_desc.compute_layout(None);
-                                        if !hint_layout.is_hidden() {
-                                            let hint_w = hint_layout.bounds.width();
-                                            let hint_h = KbdSize::Xs.height();
-                                            let hint_x = (popup_width
-                                                - OVERFLOW_ITEM_INSET_X
-                                                - 12.0
-                                                - hint_w)
-                                                .max(0.0);
-                                            let hint_y = (MENU_ITEM_HEIGHT - hint_h) * 0.5;
-                                            let hint_node_layout = RawNodeDesc::container()
-                                                .absolute()
-                                                .bounds(hint_x, hint_y, hint_w, hint_h);
-                                            row.add_with_layout(
-                                                mix_key(item_key, 0x5c07),
-                                                hint_node_layout,
-                                                OverflowShortcutHintWidget(hint_desc),
+                                    if let Some(mut hint_desc) = arb.shortcut_hint {
+                                        hint_desc.z = shortcut_hint_z;
+                                        let slot_w = (content_right - hint_desc.rect.origin.x)
+                                            .max(hint_desc.rect.size.x);
+                                        let hint_node_layout =
+                                            RawNodeDesc::container().absolute().bounds(
+                                                hint_desc.rect.origin.x,
+                                                hint_desc.rect.origin.y,
+                                                slot_w,
+                                                hint_desc.rect.size.y,
                                             );
-                                        }
+                                        row.add_with_layout(
+                                            mix_key(item_key, 0x5c07),
+                                            hint_node_layout,
+                                            OverflowShortcutHintWidget(hint_desc),
+                                        );
                                     }
                                 });
                             }
@@ -4009,6 +4026,34 @@ impl<'a> ViewBuilder<'a> {
 
         Some(popup_node)
     }
+}
+
+/// 在溢出菜单主文案超过仲裁可读宽度时按字符估算尾端省略，保证与右侧统一快捷键列永不重叠。
+fn ellipsize_overflow_menu_label(text: &str, max_w: f32) -> String {
+    if max_w <= 0.0 || text.is_empty() {
+        return String::new();
+    }
+    let char_w = |c: char| if c.is_ascii() { 8.0 } else { 14.5 };
+    let total_w: f32 = text.chars().map(char_w).sum();
+    if total_w <= max_w {
+        return text.to_owned();
+    }
+    let ellipsis_w = 10.0;
+    if max_w <= ellipsis_w {
+        return "…".to_owned();
+    }
+    let mut acc = 0.0;
+    let mut out = String::new();
+    for ch in text.chars() {
+        let w = char_w(ch);
+        if acc + w + ellipsis_w > max_w {
+            break;
+        }
+        out.push(ch);
+        acc += w;
+    }
+    out.push('…');
+    out
 }
 
 /// 溢出菜单行尾快捷键提示声明式适配器（委托至 [`emit_shortcut_hint`]，无热区穿透点击）。
@@ -5259,6 +5304,70 @@ mod tests {
             btn_rect.max().x <= card_rect.max().x - 1.0 + 0.5,
             "trailing button must remain inside card right edge"
         );
+        crate::testing::assert_headless_layout_invariants(&rt);
+    }
+
+    #[test]
+    fn overflow_menu_popup_aligns_plain_shortcuts_in_left_aligned_right_column() {
+        const TRIGGER_KEY: u64 = 0x9050_0001;
+
+        struct OverflowShortcutAlignApp;
+        impl Application for OverflowShortcutAlignApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let items = vec![
+                    MenuItem::action("Preferences").with_shortcut("Ctrl+,"),
+                    MenuItem::action("Command Palette").with_shortcut("Ctrl+Shift+P"),
+                    MenuItem::action(
+                        "Extremely long overflow menu item label that exceeds popup max width",
+                    )
+                    .with_shortcut("Ctrl+K"),
+                ];
+                ui.overflow_menu_popup(
+                    TRIGGER_KEY,
+                    Rect::new(260.0, 20.0, 28.0, 28.0),
+                    Vec2::new(640.0, 480.0),
+                    &items,
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(OverflowShortcutAlignApp, Vec2::new(640.0, 480.0));
+        let _ = rt.frame(0.0);
+
+        let popup_rect = rt
+            .widget_rect(overflow_menu_popup_key(TRIGGER_KEY))
+            .expect("overflow menu popup rect");
+        let hint0 = rt
+            .widget_rect(mix_key(overflow_menu_item_key(TRIGGER_KEY, 0), 0x5c07))
+            .expect("short shortcut hint rect");
+        let hint1 = rt
+            .widget_rect(mix_key(overflow_menu_item_key(TRIGGER_KEY, 1), 0x5c07))
+            .expect("long shortcut hint rect");
+        let hint2 = rt
+            .widget_rect(mix_key(overflow_menu_item_key(TRIGGER_KEY, 2), 0x5c07))
+            .expect("overflow label shortcut hint rect");
+
+        assert!(
+            (hint0.origin.x - hint1.origin.x).abs() < 0.05
+                && (hint1.origin.x - hint2.origin.x).abs() < 0.05,
+            "all overflow menu shortcuts must share identical left-aligned column origin.x: {hint0:?}, {hint1:?}, {hint2:?}"
+        );
+        for (idx, h) in [hint0, hint1, hint2].into_iter().enumerate() {
+            assert!(
+                h.max().x <= popup_rect.max().x + 0.5,
+                "shortcut hint #{idx} must stay within popup right edge: {h:?} vs {popup_rect:?}"
+            );
+        }
         crate::testing::assert_headless_layout_invariants(&rt);
     }
 }

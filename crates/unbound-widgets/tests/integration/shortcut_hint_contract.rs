@@ -344,10 +344,11 @@ fn q4_q8_q10_shortcut_hint_four_stage_degradation_and_no_overflow_or_overlap() {
     let base_rect = Rect::new(origin.x, origin.y, 600.0, KbdSize::Sm.height());
 
     with_text_ctx(|ctx| {
-        // 先测量完整宽度
+        // 先测量完整宽度（本测试显式验证 Subtle 键帽盒体不压扁与 4 级渐进降级）
         let full_desc = ShortcutHintDesc::from_spec(base_rect, spec.clone())
             .with_dialect(KeyDisplayDialect::Windows)
-            .with_size(KbdSize::Sm);
+            .with_size(KbdSize::Sm)
+            .with_variant(KbdVariant::Subtle);
         let full_layout = full_desc.compute_layout(Some(ctx));
         assert_eq!(full_layout.level, ShortcutHintDegradeLevel::Full);
         let full_width = full_layout.bounds.size.x;
@@ -364,6 +365,7 @@ fn q4_q8_q10_shortcut_hint_four_stage_degradation_and_no_overflow_or_overlap() {
             )
             .with_dialect(KeyDisplayDialect::Windows)
             .with_size(KbdSize::Sm)
+            .with_variant(KbdVariant::Subtle)
             .with_available_width(Some(w))
             .with_overflow_policy(OverflowPolicy::Hide);
 
@@ -881,4 +883,318 @@ fn issue_2080_kbd_and_shortcut_hint_dual_path_cjk_zero_overflow_and_geometric_ce
             cap.key
         );
     }
+}
+
+#[test]
+fn issue_2266_shortcut_hint_defaults_to_plain_while_kbd_stays_subtle_and_plain_focus_upgrades_foreground()
+ {
+    use unbound_theme::Token;
+    use unbound_widgets::PointerPhase;
+
+    // 1. 底层原子键帽原语维持 Subtle 默认，ShortcutHint 默认切换为 Plain。
+    assert_eq!(KbdVariant::default(), KbdVariant::Subtle);
+    let default_kbd = KbdDesc::new(Rect::new(0.0, 0.0, 28.0, KbdSize::Sm.height()), "K");
+    assert_eq!(default_kbd.variant, KbdVariant::Subtle);
+
+    let spec = parse_shortcut_str("Ctrl+Shift+P").expect("shortcut should parse");
+    let default_hint = ShortcutHintDesc::from_spec(
+        Rect::new(12.0, 8.0, 240.0, KbdSize::Xs.height()),
+        spec.clone(),
+    )
+    .with_dialect(KeyDisplayDialect::Windows)
+    .with_size(KbdSize::Xs);
+    assert_eq!(default_hint.variant, KbdVariant::Plain);
+    let parsed_hint =
+        ShortcutHintDesc::parse(Rect::new(12.0, 8.0, 240.0, KbdSize::Xs.height()), "Ctrl+,")
+            .expect("Ctrl+, should parse");
+    assert_eq!(parsed_hint.variant, KbdVariant::Plain);
+
+    with_text_ctx(|ctx| {
+        // 2. Plain 单键帽在 24 态下图元数恒定，且 `!disabled && focused` 升级前景至 TEXT_PRIMARY。
+        let plain_kbd = KbdDesc::sized_at(Vec2::new(12.0, 8.0), "Ctrl", KbdSize::Xs)
+            .with_variant(KbdVariant::Plain);
+        let idle_kbd_out =
+            emit_kbd_with_text_ctx(2266, &plain_kbd, ControlState::default(), Some(ctx));
+        let expected_kbd_count = idle_kbd_out.primitives.len();
+        assert!(expected_kbd_count > 0);
+
+        let idle_hint_out =
+            emit_shortcut_hint(2267, &default_hint, ControlState::default(), Some(ctx));
+        let expected_hint_count = idle_hint_out.primitives.len();
+        assert!(expected_hint_count > 0);
+        assert!(
+            !idle_hint_out
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::RoundedRect),
+            "default Plain ShortcutHint must emit zero RoundedRect keycap boxes"
+        );
+
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let st = ControlState {
+                            phase,
+                            focused,
+                            focus_visible: focused,
+                            disabled,
+                            selected,
+                        };
+                        let expected_fg = if disabled {
+                            u32::from(Token::TEXT_DISABLED.raw())
+                        } else if focused {
+                            u32::from(Token::TEXT_PRIMARY.raw())
+                        } else {
+                            u32::from(Token::TEXT_SECONDARY.raw())
+                        };
+
+                        let kbd_out = emit_kbd_with_text_ctx(2266, &plain_kbd, st, Some(ctx));
+                        assert_eq!(
+                            kbd_out.primitives.len(),
+                            expected_kbd_count,
+                            "Plain Kbd primitive count must stay constant in state {st:?}"
+                        );
+                        assert!(
+                            !kbd_out
+                                .primitives
+                                .iter()
+                                .any(|p| p.prim_type() == PrimType::RoundedRect),
+                            "Plain Kbd must emit zero RoundedRect in state {st:?}"
+                        );
+                        for prim in kbd_out
+                            .primitives
+                            .iter()
+                            .filter(|p| p.prim_type() == PrimType::Glyph)
+                        {
+                            assert_eq!(
+                                prim.fill_token_or_uv, expected_fg,
+                                "Plain Kbd glyph color mismatch in state {st:?}"
+                            );
+                        }
+
+                        let hint_out = emit_shortcut_hint(2267, &default_hint, st, Some(ctx));
+                        assert_eq!(
+                            hint_out.primitives.len(),
+                            expected_hint_count,
+                            "default Plain ShortcutHint primitive count must stay constant in state {st:?}"
+                        );
+                        assert!(
+                            !hint_out
+                                .primitives
+                                .iter()
+                                .any(|p| p.prim_type() == PrimType::RoundedRect),
+                            "default Plain ShortcutHint must stay box-free in state {st:?}"
+                        );
+                        for prim in hint_out
+                            .primitives
+                            .iter()
+                            .filter(|p| p.prim_type() == PrimType::Glyph)
+                        {
+                            assert_eq!(
+                                prim.fill_token_or_uv, expected_fg,
+                                "default Plain ShortcutHint glyph color mismatch in state {st:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn issue_2266_multi_row_menu_aligns_shortcut_column_left_and_isolates_narrow_hide() {
+    use unbound_theme::Token;
+    use unbound_widgets::PointerPhase;
+    use unbound_widgets::menu::{
+        MENU_LABEL_SHORTCUT_GAP, MENU_MIN_LABEL_WIDTH, MenuDesc, MenuItem, MenuState,
+        arbitrate_row_shortcut_aligned, emit_menu_with_text_ctx, measure_shortcut_column_width,
+    };
+
+    let short_spec = parse_shortcut_str("Ctrl+,").expect("Ctrl+, should parse");
+    let mid_spec = parse_shortcut_str("F2").expect("F2 should parse");
+    let long_spec = parse_shortcut_str("Ctrl+Shift+P").expect("Ctrl+Shift+P should parse");
+
+    with_text_ctx(|ctx| {
+        let col_w = measure_shortcut_column_width(
+            [&short_spec, &mid_spec, &long_spec],
+            KeyDisplayDialect::Windows,
+            KbdSize::Xs,
+            KbdVariant::Plain,
+            Some(ctx),
+        );
+        assert!(col_w > 0.0);
+
+        let content_left = 18.0;
+        let content_right = 280.0;
+        let arbs: Vec<_> = [
+            (&short_spec, 56.0_f32, 0.0_f32),
+            (&mid_spec, 44.0_f32, 32.0_f32),
+            (&long_spec, 118.0_f32, 64.0_f32),
+        ]
+        .into_iter()
+        .map(|(spec, label_w, row_y)| {
+            arbitrate_row_shortcut_aligned(
+                content_left,
+                content_right,
+                row_y,
+                32.0,
+                label_w,
+                Some(spec),
+                KeyDisplayDialect::Windows,
+                KbdSize::Xs,
+                KbdVariant::Plain,
+                10,
+                Some(col_w),
+                Some(ctx),
+            )
+        })
+        .collect();
+
+        let hints: Vec<_> = arbs
+            .iter()
+            .map(|a| a.shortcut_hint.as_ref().expect("wide row hint visible"))
+            .collect();
+        let expected_x = hints[0].rect.origin.x;
+        for (arb, hint) in arbs.iter().zip(hints.iter()) {
+            assert_eq!(
+                hint.rect.origin.x, expected_x,
+                "all rows in the same menu must share identical shortcut column origin.x"
+            );
+            assert!(
+                content_left + arb.label_max_width + MENU_LABEL_SHORTCUT_GAP
+                    <= hint.rect.origin.x + 0.01,
+                "label must never overlap aligned shortcut column"
+            );
+            assert!(
+                hint.rect.max().x <= content_right + 0.01,
+                "shortcut hint must never overflow content_right"
+            );
+        }
+
+        // 极窄容器：超长多步快捷键触发单行隐藏并回收全宽，同列短快捷键保持对齐起点不受影响。
+        let chord_spec = parse_shortcut_str("Ctrl+K, Ctrl+S").expect("Ctrl+K, Ctrl+S should parse");
+        let mid_compact_w = ShortcutHintDesc::from_spec(Rect::ZERO, mid_spec.clone())
+            .with_dialect(KeyDisplayDialect::CompactSymbols)
+            .with_size(KbdSize::Xs)
+            .with_variant(KbdVariant::Plain)
+            .compute_layout(Some(ctx))
+            .bounds
+            .width();
+        let chord_compact_w = ShortcutHintDesc::from_spec(Rect::ZERO, chord_spec.clone())
+            .with_dialect(KeyDisplayDialect::CompactSymbols)
+            .with_size(KbdSize::Xs)
+            .with_variant(KbdVariant::Plain)
+            .compute_layout(Some(ctx))
+            .bounds
+            .width();
+        assert!(chord_compact_w > mid_compact_w + 4.0);
+        let slot_cap = (mid_compact_w + chord_compact_w) * 0.5;
+        let narrow_col_w = measure_shortcut_column_width(
+            [&mid_spec, &chord_spec],
+            KeyDisplayDialect::Windows,
+            KbdSize::Xs,
+            KbdVariant::Plain,
+            Some(ctx),
+        );
+        let narrow_right = content_left + MENU_MIN_LABEL_WIDTH + MENU_LABEL_SHORTCUT_GAP + slot_cap;
+        let narrow_mid = arbitrate_row_shortcut_aligned(
+            content_left,
+            narrow_right,
+            0.0,
+            32.0,
+            44.0,
+            Some(&mid_spec),
+            KeyDisplayDialect::Windows,
+            KbdSize::Xs,
+            KbdVariant::Plain,
+            10,
+            Some(narrow_col_w),
+            Some(ctx),
+        );
+        let narrow_long = arbitrate_row_shortcut_aligned(
+            content_left,
+            narrow_right,
+            32.0,
+            32.0,
+            118.0,
+            Some(&chord_spec),
+            KeyDisplayDialect::Windows,
+            KbdSize::Xs,
+            KbdVariant::Plain,
+            10,
+            Some(narrow_col_w),
+            Some(ctx),
+        );
+        assert!(
+            narrow_long.shortcut_hint.is_none(),
+            "long shortcut must hide in ultra-narrow clamped slot"
+        );
+        assert!(
+            (narrow_long.label_max_width - (narrow_right - content_left)).abs() < 0.01,
+            "hidden row must reclaim full content span for label"
+        );
+        let narrow_mid_hint = narrow_mid
+            .shortcut_hint
+            .expect("short F2 hint should remain visible in narrow slot");
+        assert!(
+            (narrow_mid_hint.rect.origin.x - (narrow_right - slot_cap)).abs() < 0.01,
+            "remaining visible row must stay anchored at clamped col_x"
+        );
+        assert!(narrow_mid_hint.rect.max().x <= narrow_right + 0.01);
+
+        // 端到端 Menu 发射验证：不同长度快捷键（Ctrl+, vs Ctrl+Shift+P）左侧首字形严格对齐。
+        let items = vec![
+            MenuItem::action("Settings").with_shortcut("Ctrl+,"),
+            MenuItem::action("Command Palette").with_shortcut("Ctrl+Shift+P"),
+        ];
+        let desc = MenuDesc::context_menu(Rect::new(0.0, 0.0, 280.0, 96.0), items);
+        let state = MenuState::new();
+        let phases = vec![PointerPhase::Idle; 2];
+        let (out, _) = emit_menu_with_text_ctx(
+            2268,
+            2269,
+            &desc,
+            &state,
+            ControlState::default(),
+            &phases,
+            14.0,
+            ctx,
+        );
+        let sec_token = u32::from(Token::TEXT_SECONDARY.raw());
+        let row0_rect = desc.item_rect(0);
+        let row1_rect = desc.item_rect(1);
+        let row0_sc_x = out
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.prim_type() == PrimType::Glyph
+                    && p.fill_token_or_uv == sec_token
+                    && p.local_pos[1] >= row0_rect.origin.y
+                    && p.local_pos[1] < row0_rect.max().y
+            })
+            .map(|p| p.local_pos[0])
+            .fold(f32::INFINITY, f32::min);
+        let row1_sc_x = out
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.prim_type() == PrimType::Glyph
+                    && p.fill_token_or_uv == sec_token
+                    && p.local_pos[1] >= row1_rect.origin.y
+                    && p.local_pos[1] < row1_rect.max().y
+            })
+            .map(|p| p.local_pos[0])
+            .fold(f32::INFINITY, f32::min);
+        assert!(row0_sc_x.is_finite() && row1_sc_x.is_finite());
+        assert!(
+            (row0_sc_x - row1_sc_x).abs() <= 0.6,
+            "Menu shortcut rows must left-align: row0={row0_sc_x}, row1={row1_sc_x}"
+        );
+    });
 }

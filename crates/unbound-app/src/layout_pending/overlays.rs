@@ -715,6 +715,8 @@ impl<A: Application> AppRuntime<A> {
         let cp_capture_ghosts = self.layout_transitions.should_capture_ghosts(entry.key);
         let cp_scope_origin = desc.list_rect().origin;
 
+        let shortcut_col_w = effective_state.shortcut_column_width(Some(&mut text_ctx));
+        let aligned_shortcut_col_w = (shortcut_col_w > 0.0).then_some(shortcut_col_w);
         let visible = effective_state.visible_results(&desc);
         for (vis_idx, cmd_idx) in visible.into_iter().enumerate() {
             if let Some(cmd) = effective_state.commands.get(cmd_idx) {
@@ -743,15 +745,17 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
                 let row_prims_start = self.collector.primitives.len();
-                let row_out = unbound_widgets::command_palette::emit_command_row_with_text_ctx(
-                    &desc,
-                    &effective_state,
-                    vis_idx,
-                    state,
-                    unbound_theme::typography::font_size::BODY,
-                    tokens,
-                    &mut text_ctx,
-                );
+                let row_out =
+                    unbound_widgets::command_palette::emit_command_row_with_text_ctx_aligned(
+                        &desc,
+                        &effective_state,
+                        vis_idx,
+                        state,
+                        unbound_theme::typography::font_size::BODY,
+                        tokens,
+                        aligned_shortcut_col_w,
+                        &mut text_ctx,
+                    );
                 push_resolved_widget_output_with_owner(
                     &mut self.collector,
                     mix_key(entry.key, cmd.id),

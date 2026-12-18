@@ -166,6 +166,15 @@ pub enum KbdVariant {
 }
 
 impl KbdVariant {
+    /// 返回该视觉变体使用的默认字重（`Plain` 为常规 `400`，其余键帽变体为中等 `500`）。
+    #[must_use]
+    pub const fn font_weight(self) -> u16 {
+        match self {
+            Self::Plain => 400,
+            Self::Subtle | Self::Outline | Self::Solid | Self::Inverted => 500,
+        }
+    }
+
     /// 解析 `(fill, border, lip, text)` 主题令牌。
     #[must_use]
     pub const fn resolve_tokens(self, disabled: bool) -> (Token, Token, Token, Token) {
@@ -324,11 +333,7 @@ impl KbdContent {
         variant: KbdVariant,
         text_ctx: Option<&mut TextCtx<'_>>,
     ) -> f32 {
-        let weight = if variant == KbdVariant::Plain {
-            400
-        } else {
-            500
-        };
+        let weight = variant.font_weight();
         let inner_w = self.measure_inner_width(size, weight, text_ctx);
         if variant == KbdVariant::Plain {
             inner_w.max(1.0)
@@ -344,11 +349,7 @@ impl KbdContent {
         variant: KbdVariant,
         measure_text: &mut F,
     ) -> f32 {
-        let weight = if variant == KbdVariant::Plain {
-            400
-        } else {
-            500
-        };
+        let weight = variant.font_weight();
         let font_size = size.font_size();
         let inner_w = match self {
             Self::Text(text) => {
@@ -635,7 +636,7 @@ fn shape_kbd_content_with_ctx(desc: &mut KbdDesc, ctx: &mut TextCtx<'_>) -> Vec<
     let font_size = desc.size.font_size();
     let is_plain = desc.variant == KbdVariant::Plain;
     let pad_x = if is_plain { 0.0 } else { desc.size.padding_x() };
-    let weight = if is_plain { 400 } else { 500 };
+    let weight = desc.variant.font_weight();
     match desc.content.clone() {
         KbdContent::Text(label) => {
             if label.is_empty() {
@@ -738,7 +739,10 @@ fn emit_kbd_inner(desc: &KbdDesc, state: ControlState, glyphs: &[GlyphQuad]) -> 
     let mut primitives = Vec::with_capacity(box_count + micro_count + glyphs.len());
     let mut payloads = Vec::with_capacity(micro_count + glyphs.len());
 
-    let (fill, border, lip_color, text_color) = desc.variant.resolve_tokens(state.disabled);
+    let (fill, border, lip_color, mut text_color) = desc.variant.resolve_tokens(state.disabled);
+    if desc.variant == KbdVariant::Plain && !state.disabled && state.focused {
+        text_color = Token::TEXT_PRIMARY;
+    }
 
     if has_box {
         // 底部 1px 唇边槽位（Subtle/Outline/Inverted 扁平态取 Token::NONE 透明占位，
@@ -1197,7 +1201,10 @@ pub fn emit_kbd_chord(
     let mut primitives = Vec::with_capacity(box_prims + sep_rects.len() * 2 + glyphs.len());
     let mut payloads = Vec::with_capacity(sep_rects.len() * 2 + glyphs.len());
 
-    let (fill, border, lip_color, text_color) = desc.variant.resolve_tokens(state.disabled);
+    let (fill, border, lip_color, mut text_color) = desc.variant.resolve_tokens(state.disabled);
+    if desc.variant == KbdVariant::Plain && !state.disabled && state.focused {
+        text_color = Token::TEXT_PRIMARY;
+    }
 
     if has_box {
         for r in &rects {
@@ -1210,6 +1217,8 @@ pub fn emit_kbd_chord(
     // 绘制组合键分隔符（默认 `+` 十字微线段，24 态下数量恒定）。
     let sep_color = if state.disabled {
         Token::TEXT_DISABLED
+    } else if desc.variant == KbdVariant::Plain && state.focused {
+        Token::TEXT_PRIMARY
     } else {
         Token::TEXT_SECONDARY
     };
@@ -1382,6 +1391,47 @@ mod tests {
                 }
             }
         }
+
+        // Plain 变体在非禁用聚焦态升级前景至 TEXT_PRIMARY，禁用态仍维持 TEXT_DISABLED，图元数恒定。
+        let sample_glyph = [GlyphQuad {
+            rect: Rect::new(16.0, 18.0, 6.0, 10.0),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            layer: 0,
+            color: false,
+            msdf: false,
+            phase: 0,
+        }];
+        let idle_out = emit_kbd(12, &plain_single, ControlState::default(), &sample_glyph);
+        assert_eq!(idle_out.primitives.len(), 1);
+        assert_eq!(
+            idle_out.primitives[0].fill_token_or_uv,
+            u32::from(Token::TEXT_SECONDARY.raw())
+        );
+
+        let focused_state = ControlState {
+            focused: true,
+            focus_visible: true,
+            ..ControlState::default()
+        };
+        let focused_out = emit_kbd(12, &plain_single, focused_state, &sample_glyph);
+        assert_eq!(focused_out.primitives.len(), 1);
+        assert_eq!(
+            focused_out.primitives[0].fill_token_or_uv,
+            u32::from(Token::TEXT_PRIMARY.raw())
+        );
+
+        let disabled_focused_state = ControlState {
+            focused: true,
+            focus_visible: true,
+            disabled: true,
+            ..ControlState::default()
+        };
+        let disabled_out = emit_kbd(12, &plain_single, disabled_focused_state, &sample_glyph);
+        assert_eq!(disabled_out.primitives.len(), 1);
+        assert_eq!(
+            disabled_out.primitives[0].fill_token_or_uv,
+            u32::from(Token::TEXT_DISABLED.raw())
+        );
     }
 
     #[test]

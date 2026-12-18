@@ -15,7 +15,7 @@ use unbound_widgets::app_bar_element_container::{
 use unbound_widgets::command_bar_flyout::{CommandBarFlyoutDesc, emit_command_bar_flyout};
 use unbound_widgets::command_palette::{
     COMMAND_INPUT, COMMAND_ROW, Command, CommandPaletteDesc, CommandPaletteState,
-    CommandPaletteTokens, emit_command_palette, emit_command_row_with_text_ctx,
+    CommandPaletteTokens, emit_command_palette, emit_command_row_with_text_ctx_aligned,
 };
 use unbound_widgets::context_menu::ContextMenuState;
 use unbound_widgets::kbd::{KbdSize, KbdVariant};
@@ -122,7 +122,7 @@ const KNOBS_SHORTCUT_BAR: &[KnobSpec] = &[
 const KNOBS_SHORTCUT_HINT: &[KnobSpec] = &[
     KnobSpec::segmented("Dialect", &["Windows", "macOS"], 0),
     KnobSpec::segmented("Size", &["Xs", "Sm", "Md"], 1),
-    KnobSpec::segmented("Variant", &["Subtle", "Outline", "Solid"], 0),
+    KnobSpec::segmented("Variant", &["Plain", "Subtle", "Outline", "Solid"], 0),
     KnobSpec::slider("Avail Width", 40.0, 320.0, 10.0, 260.0, "px"),
 ];
 
@@ -1305,14 +1305,17 @@ fn render_command_palette(
             })
             .collect();
         let mut text_ctx = ctx.canvas.text_ctx(1);
+        let shortcut_col_w = palette.shortcut_column_width(Some(&mut text_ctx));
+        let aligned_shortcut_col_w = (shortcut_col_w > 0.0).then_some(shortcut_col_w);
         for (vis_idx, &(row_node, row_ctrl)) in row_ctrls.iter().enumerate() {
-            let row_out = emit_command_row_with_text_ctx(
+            let row_out = emit_command_row_with_text_ctx_aligned(
                 &desc,
                 &palette,
                 vis_idx,
                 row_ctrl,
                 13.0,
                 tokens,
+                aligned_shortcut_col_w,
                 &mut text_ctx,
             );
             if let Some(mut hit) = row_out.hit.clone() {
@@ -1451,9 +1454,10 @@ fn render_shortcut_hint(
         _ => KbdSize::Sm,
     };
     let variant = match knob_usize(ctx, 2) {
-        1 => KbdVariant::Outline,
-        2 => KbdVariant::Solid,
-        _ => KbdVariant::Subtle,
+        1 => KbdVariant::Subtle,
+        2 => KbdVariant::Outline,
+        3 => KbdVariant::Solid,
+        _ => KbdVariant::Plain,
     };
     let avail_w = ctx.knob(3).clamp(40.0, 320.0).min(stage.size.x);
 

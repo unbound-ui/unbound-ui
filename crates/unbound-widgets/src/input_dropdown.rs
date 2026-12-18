@@ -1360,20 +1360,29 @@ mod tests {
         assert_eq!(out.overlays[1].nested_level, 1);
         assert!(viewport.contains_rect(&out.overlays[1].bounds));
         assert!(state.owns_point(out.overlays[1].bounds.center()));
-        // 迁移至 ShortcutHint(Subtle) 后，不再渲染 ShortcutKeyVisual 的 2px CONTROL_STROKE_STRONG 黑色底托。
+        // 迁移至 ShortcutHint(Plain) 后，既无 3D 底托也无 CONTROL_STROKE 键帽描边。
+        assert_eq!(
+            desc.footer
+                .as_ref()
+                .expect("footer")
+                .to_shortcut_popover_desc(state.footer_keyboard_rect, viewport)
+                .kbd_variant,
+            crate::kbd::KbdVariant::Plain,
+            "InputDropdown shortcut popover must default to Plain variant"
+        );
         assert!(
             !out.overlays[1]
                 .primitives
                 .iter()
                 .any(|p| p.fill_token_or_uv == u32::from(Token::CONTROL_STROKE_STRONG.raw())),
-            "InputDropdown shortcut popover must use flat ShortcutHint without CONTROL_STROKE_STRONG 3D base"
+            "InputDropdown shortcut popover must use Plain ShortcutHint without CONTROL_STROKE_STRONG 3D base"
         );
         assert!(
-            out.overlays[1]
+            !out.overlays[1]
                 .primitives
                 .iter()
                 .any(|p| p.border_token_or_tex == u32::from(Token::CONTROL_STROKE.raw())),
-            "InputDropdown shortcut popover must emit flat Subtle keycaps with CONTROL_STROKE border"
+            "InputDropdown shortcut popover must emit Plain shortcuts without CONTROL_STROKE keycap borders"
         );
     }
 
