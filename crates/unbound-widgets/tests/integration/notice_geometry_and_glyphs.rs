@@ -555,10 +555,12 @@ fn multi_anchor_stack_layout_supports_top_center_bottom_center_and_corners() {
 
 #[test]
 fn cjk_12px_single_line_notice_keeps_all_glyphs_across_all_variants() {
-    assert!(
-        NOTICE_BODY_LINE_HEIGHT >= 18.0,
-        "NOTICE_BODY_LINE_HEIGHT ({NOTICE_BODY_LINE_HEIGHT}) must be >= 18.0dp for 12px CJK glyphs"
-    );
+    const {
+        assert!(
+            NOTICE_BODY_LINE_HEIGHT >= 18.0,
+            "NOTICE_BODY_LINE_HEIGHT must be >= 18.0dp for 12px CJK glyphs"
+        );
+    }
 
     // 1. StandardCard & SystemBannerCard: 12px CJK single-line body must keep zero dropped glyphs
     //    even when glyph quad bounds slightly exceed `body_rect` by 1–2px vertically.
