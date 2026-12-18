@@ -9,19 +9,22 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use accesskit::Role;
 use rustc_hash::FxHashMap;
-use unbound_a11y::Semantics;
+use unbound_a11y::{A11yAction, Semantics};
 use unbound_app::{
     AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, Locale, ViewBuilder,
     WindowBackdropMaterial, WindowCommand,
 };
 use unbound_gpu::atlas::{AtlasKind, AtlasUpload};
 use unbound_icons::FluentIcon;
-use unbound_input::{CursorKind, HitRegion, PointerButton};
+use unbound_input::{HitRegion, PointerButton};
 use unbound_math::Rect;
 use unbound_platform::WindowConfig;
 use unbound_theme::ThemeKind;
+use unbound_widgets::{
+    SPLIT_HANDLE, SplitGripStyle, SplitterBarDesc, SplitterBarState, SplitterBarTokens,
+    SplitterLineAlign, emit_splitter_bar,
+};
 use unbound_workspace::{
     AllowAllCloseHook, ClosedTabHistory, ContentId, SlotId, SwitchSpaceInPlaceOutcome,
     TabGroupColor, TabSlotKind, WindowId as WorkspaceWindowId, Workspace, WorkspacePolicy,
@@ -43,6 +46,16 @@ const STAGE_PAD: f32 = 16.0;
 const MAX_EVENT_LOG: usize = 8;
 /// 跨窗协作广播消息保留上限。
 const MAX_COLLAB_MESSAGES: usize = 16;
+/// Docking 舞台分屏比例下限。
+const DOCK_SPLIT_MIN_RATIO: f32 = 0.25;
+/// Docking 舞台分屏比例上限。
+const DOCK_SPLIT_MAX_RATIO: f32 = 0.75;
+/// Docking 舞台默认等分比例。
+const DOCK_SPLIT_DEFAULT_RATIO: f32 = 0.5;
+/// Docking 分隔条键盘与无障碍步进比例（与 `5%` 步长对齐）。
+const DOCK_SPLIT_STEP_RATIO: f32 = 0.05;
+/// Docking 分隔条等分磁吸像素阈值（与 `SplitPaneDesc::snap_threshold_px` 一致）。
+const DOCK_SPLIT_SNAP_THRESHOLD_PX: f32 = SPLIT_HANDLE * 2.0;
 
 /// 旗舰独立演示窗口类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -563,7 +576,8 @@ const TAG_WB_SPACE: u32 = 21;
 const TAG_WB_TAB: u32 = 22;
 const TAG_WB_TAB_CLOSE: u32 = 23;
 
-const NODE_DOCK_SPLITTER: u64 = demo_node(30, 1);
+/// Docking 舞台中轴分隔条稳定控件节点 ID。
+pub const NODE_DOCK_SPLITTER: u64 = demo_node(30, 1);
 const NODE_DOCK_TEAR_OUT: u64 = demo_node(30, 2);
 const NODE_DOCK_RETURN: u64 = demo_node(30, 3);
 const TAG_DOCK_ZONE: u32 = 31;
@@ -605,6 +619,8 @@ pub struct StandaloneDemoApp {
     last_viewport: (f32, f32),
     effective_scale: f32,
     dragging_splitter: bool,
+    splitter_snapped: bool,
+    splitter_drag_origin: Option<f32>,
     splitter_track: Rect,
     detached_tab: Option<TransferredTab>,
     is_detached_window: bool,
@@ -667,6 +683,8 @@ impl StandaloneDemoApp {
             last_viewport: (1024.0, 680.0),
             effective_scale: 1.0,
             dragging_splitter: false,
+            splitter_snapped: false,
+            splitter_drag_origin: None,
             splitter_track: Rect::new(320.0, 120.0, 640.0, 420.0),
             is_detached_window: request.initial_tab.is_some(),
             detached_tab: request.initial_tab,
@@ -740,6 +758,36 @@ impl StandaloneDemoApp {
         self.dock_split_ratio
     }
 
+    /// 返回 Docking 中轴分隔条当前是否处于等分磁吸状态。
+    #[must_use]
+    pub const fn dock_splitter_snapped(&self) -> bool {
+        self.dragging_splitter && self.splitter_snapped
+    }
+
+    /// 返回最新一帧构建的命中热区列表（供集成测试与检查使用）。
+    #[must_use]
+    pub fn regions(&self) -> &[HitRegion] {
+        &self.regions
+    }
+
+    /// 返回最新一帧构建的无障碍语义树（供集成测试与检查使用）。
+    #[must_use]
+    pub const fn semantics(&self) -> &Semantics {
+        &self.semantics
+    }
+
+    /// 返回最新一帧构建的场景图元集合（供集成测试与检查使用）。
+    #[must_use]
+    pub const fn scene(&self) -> &Gallery {
+        &self.scene
+    }
+
+    /// 返回指定控件节点在最新一帧场景中的图元跨度 `[start, end)`。
+    #[must_use]
+    pub fn node_span(&self, node: u64) -> Option<(u32, u32)> {
+        self.node_spans.get(&node).copied()
+    }
+
     /// 返回 Docking 当前停靠预览热区。
     #[must_use]
     pub const fn dock_preview_zone(&self) -> DockPreviewZone {
@@ -806,7 +854,10 @@ impl StandaloneDemoApp {
                 self.dock_right_tabs = right;
                 self.dock_active_left = 0;
                 self.dock_active_right = 0;
-                self.dock_split_ratio = 0.5;
+                self.dock_split_ratio = DOCK_SPLIT_DEFAULT_RATIO;
+                self.dragging_splitter = false;
+                self.splitter_snapped = false;
+                self.splitter_drag_origin = None;
                 self.dock_preview_zone = DockPreviewZone::Right;
             }
             StandaloneDemoKind::WindowChrome => {
@@ -1138,12 +1189,46 @@ impl StandaloneDemoApp {
     }
 
     fn update_splitter_from_x(&mut self, pointer_x: f32) {
-        let width = self.splitter_track.size.x.max(1.0);
-        let ratio = ((pointer_x - self.splitter_track.origin.x) / width).clamp(0.25, 0.75);
-        if (ratio - self.dock_split_ratio).abs() > 0.002 {
+        let length = (self.splitter_track.size.x - SPLIT_HANDLE).max(1.0);
+        let center_offset = pointer_x - self.splitter_track.origin.x - SPLIT_HANDLE * 0.5;
+        let clamped = (center_offset / length).clamp(DOCK_SPLIT_MIN_RATIO, DOCK_SPLIT_MAX_RATIO);
+        let dist_px = (clamped - DOCK_SPLIT_DEFAULT_RATIO).abs() * length;
+        let (ratio, snapped) = if dist_px <= DOCK_SPLIT_SNAP_THRESHOLD_PX {
+            (DOCK_SPLIT_DEFAULT_RATIO, true)
+        } else {
+            (clamped, false)
+        };
+        self.splitter_snapped = snapped;
+        if (ratio - self.dock_split_ratio).abs() > 0.002 || snapped {
             self.dock_split_ratio = ratio;
             self.complete_step(0);
         }
+    }
+
+    fn reset_dock_splitter(&mut self) {
+        self.dock_split_ratio = DOCK_SPLIT_DEFAULT_RATIO;
+        self.dragging_splitter = false;
+        self.splitter_snapped = false;
+        self.splitter_drag_origin = None;
+        self.complete_step(0);
+        self.push_log("Splitter reset -> 50% / 50%");
+    }
+
+    fn nudge_dock_splitter(&mut self, delta_ratio: f32) -> bool {
+        let next =
+            (self.dock_split_ratio + delta_ratio).clamp(DOCK_SPLIT_MIN_RATIO, DOCK_SPLIT_MAX_RATIO);
+        if (next - self.dock_split_ratio).abs() <= f32::EPSILON {
+            return false;
+        }
+        self.dock_split_ratio = next;
+        self.splitter_snapped = false;
+        self.complete_step(0);
+        self.push_log(format!(
+            "Splitter -> {:.0}% / {:.0}%",
+            self.dock_split_ratio * 100.0,
+            (1.0 - self.dock_split_ratio) * 100.0
+        ));
+        true
     }
 
     fn rebuild_scene(&mut self, viewport: (f32, f32), view: &mut ViewBuilder<'_>) {
@@ -2066,7 +2151,7 @@ impl StandaloneDemoApp {
             (stage.max().y - y).max(180.0),
         );
         self.splitter_track = panes_rect;
-        let splitter_w = 10.0;
+        let splitter_w = SPLIT_HANDLE;
         let left_w = ((panes_rect.size.x - splitter_w) * self.dock_split_ratio).max(140.0);
         let right_x = panes_rect.origin.x + left_w + splitter_w;
         let right_w = (panes_rect.max().x - right_x).max(140.0);
@@ -2152,35 +2237,35 @@ impl StandaloneDemoApp {
             AlignY::Center,
         );
 
-        // 中轴可拖拽分隔条
-        let splitter_visual = canvas.visual(NODE_DOCK_SPLITTER, false);
-        let splitter_color = if self.dragging_splitter || splitter_visual.is_hovered() {
-            pal.primary
-        } else {
-            pal.divider
+        // 中轴可拖拽分隔条：统一委托至官方 emit_splitter_bar（8.0px 热区、Center 对齐、Dots 抓手）
+        let percent = (self.dock_split_ratio * 100.0).round();
+        let splitter_desc = SplitterBarDesc::horizontal(splitter_rect)
+            .with_align(SplitterLineAlign::Center)
+            .with_grip_style(SplitGripStyle::Dots)
+            .with_idle_visible(true)
+            .with_z(canvas.z())
+            .with_a11y_label("Resize Split Panes")
+            .with_numeric_range(
+                f64::from(percent),
+                f64::from(DOCK_SPLIT_MIN_RATIO * 100.0),
+                f64::from(DOCK_SPLIT_MAX_RATIO * 100.0),
+                Some(f64::from(DOCK_SPLIT_STEP_RATIO * 100.0)),
+            )
+            .with_value_text(format!("{percent:.0}%"));
+        let splitter_state = SplitterBarState {
+            dragging: self.dragging_splitter,
+            snapped: self.dragging_splitter && self.splitter_snapped,
+            drag_origin: self.splitter_drag_origin,
         };
-        canvas.rect(
-            Rect::new(
-                splitter_rect.origin.x + 3.0,
-                splitter_rect.origin.y + 12.0,
-                4.0,
-                (splitter_rect.size.y - 24.0).max(20.0),
-            ),
-            2.0,
-            splitter_color,
-            0,
-            0.0,
-            0.0,
-        );
-        canvas.control(
+        let splitter_control = canvas.control_state(NODE_DOCK_SPLITTER, false, false);
+        let splitter_out = emit_splitter_bar(
             NODE_DOCK_SPLITTER,
-            splitter_rect,
-            Role::Splitter,
-            "Resize Split Panes",
-            CursorKind::ResizeEastWest,
-            false,
-            false,
+            &splitter_desc,
+            splitter_state,
+            splitter_control,
+            SplitterBarTokens::standard(),
         );
+        canvas.control_output(NODE_DOCK_SPLITTER, &splitter_out);
 
         // 右窗格 + 停靠热区可视化预览覆层
         canvas.rect(right_pane, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
@@ -2414,7 +2499,10 @@ impl Application for StandaloneDemoApp {
                 dirty = DirtyFlags::LAYOUT;
             }
             AppEvent::DoubleClick { node, pos } => {
-                if node == 0 && pos.y < TITLE_BAR_H {
+                if node == NODE_DOCK_SPLITTER && self.kind == StandaloneDemoKind::Docking {
+                    self.reset_dock_splitter();
+                    dirty = DirtyFlags::LAYOUT;
+                } else if node == 0 && pos.y < TITLE_BAR_H {
                     self.window_maximized = !self.window_maximized;
                     ctx.push_window_command(WindowCommand::ToggleMaximize);
                     if self.kind == StandaloneDemoKind::WindowChrome {
@@ -2428,12 +2516,17 @@ impl Application for StandaloneDemoApp {
                 pos,
                 target,
                 button,
-                ..
+                click_count,
             } => {
                 if button == PointerButton::Left {
                     if target == Some(NODE_DOCK_SPLITTER) {
-                        self.dragging_splitter = true;
-                        self.update_splitter_from_x(pos.x);
+                        if click_count >= 2 {
+                            self.reset_dock_splitter();
+                        } else {
+                            self.dragging_splitter = true;
+                            self.splitter_drag_origin = Some(pos.x);
+                            self.update_splitter_from_x(pos.x);
+                        }
                         dirty = DirtyFlags::LAYOUT;
                     } else if target.is_none() && pos.y < TITLE_BAR_H {
                         ctx.push_window_command(WindowCommand::StartDrag);
@@ -2462,6 +2555,8 @@ impl Application for StandaloneDemoApp {
             } => {
                 if self.dragging_splitter {
                     self.dragging_splitter = false;
+                    self.splitter_snapped = false;
+                    self.splitter_drag_origin = None;
                     self.push_log(format!(
                         "Splitter -> {:.0}% / {:.0}%",
                         self.dock_split_ratio * 100.0,
@@ -2503,6 +2598,39 @@ impl Application for StandaloneDemoApp {
                             self.complete_step(3);
                             self.push_log("Shortcut: Topology Redo");
                             dirty = DirtyFlags::LAYOUT;
+                        }
+                        _ => {}
+                    }
+                } else if self.kind == StandaloneDemoKind::Docking
+                    && ctx.focused_raw() == Some(NODE_DOCK_SPLITTER)
+                {
+                    match key {
+                        AppKey::Left => {
+                            if self.nudge_dock_splitter(-DOCK_SPLIT_STEP_RATIO) {
+                                dirty = DirtyFlags::LAYOUT;
+                            }
+                        }
+                        AppKey::Right => {
+                            if self.nudge_dock_splitter(DOCK_SPLIT_STEP_RATIO) {
+                                dirty = DirtyFlags::LAYOUT;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            AppEvent::A11y { target, action, .. } => {
+                if self.kind == StandaloneDemoKind::Docking && target == NODE_DOCK_SPLITTER {
+                    match action {
+                        A11yAction::Increment => {
+                            if self.nudge_dock_splitter(DOCK_SPLIT_STEP_RATIO) {
+                                dirty = DirtyFlags::LAYOUT;
+                            }
+                        }
+                        A11yAction::Decrement => {
+                            if self.nudge_dock_splitter(-DOCK_SPLIT_STEP_RATIO) {
+                                dirty = DirtyFlags::LAYOUT;
+                            }
                         }
                         _ => {}
                     }
