@@ -12,6 +12,7 @@ mod custom_viewport_offscreen;
 mod frame_plan;
 mod gallery;
 mod i18n_regression;
+mod path_picker_demo;
 mod runtime_migration;
 mod settings_declarative;
 mod shell;

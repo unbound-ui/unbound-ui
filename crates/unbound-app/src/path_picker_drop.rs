@@ -16,9 +16,9 @@ use unbound_widgets::overlay::OverlayKind;
 use unbound_widgets::{
     PathPickerDropRejection, PathPickerLabels, PathPickerMode, path_matches_accept_extensions,
 };
-use unbound_workspace::DropEffect;
+use unbound_workspace::{DragEntryKind, DragPayloadSummary, DropAcceptance, DropEffect};
 
-use crate::external_drag_probe::{ExternalDragProbeSnapshot, ExternalPathKind};
+use crate::external_drag_probe::ExternalDragProbeSnapshot;
 
 /// `PathPicker` 所属的浮层或模态层级归属快照。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -127,6 +127,18 @@ impl PathPickerDropEvaluation {
             Self::Accept(_) | Self::OptimisticAccept(_) => None,
         }
     }
+
+    /// 映射为跨层统一的 [`DropAcceptance`]（供阶段 1 `Standby` 前置兼容过滤使用）。
+    #[must_use]
+    pub fn acceptance(&self, mode: PathPickerMode, labels: &PathPickerLabels) -> DropAcceptance {
+        match self {
+            Self::Accept(_) => DropAcceptance::Compatible,
+            Self::OptimisticAccept(_) => DropAcceptance::Optimistic,
+            Self::Reject(reason) => {
+                DropAcceptance::Incompatible(labels.format_drop_rejection(mode, reason))
+            }
+        }
+    }
 }
 
 /// 框架级 `PathPicker` 外部 Drop 路由执行的最终结果回执。
@@ -180,13 +192,13 @@ pub fn evaluate_path_picker_drop(
 
     match mode {
         PathPickerMode::Directory => match snapshot.kind_of(path) {
-            ExternalPathKind::Directory => PathPickerDropEvaluation::Accept(path.clone()),
-            ExternalPathKind::File | ExternalPathKind::Symlink | ExternalPathKind::Unknown => {
+            DragEntryKind::Directory => PathPickerDropEvaluation::Accept(path.clone()),
+            DragEntryKind::File | DragEntryKind::Symlink | DragEntryKind::Unknown => {
                 PathPickerDropEvaluation::Reject(PathPickerDropRejection::RequiresDirectory)
             }
         },
         PathPickerMode::File | PathPickerMode::SaveFile => match snapshot.kind_of(path) {
-            ExternalPathKind::File => {
+            DragEntryKind::File => {
                 if path_matches_accept_extensions(path, accept_extensions) {
                     PathPickerDropEvaluation::Accept(path.clone())
                 } else {
@@ -195,10 +207,40 @@ pub fn evaluate_path_picker_drop(
                     ))
                 }
             }
-            ExternalPathKind::Directory | ExternalPathKind::Symlink | ExternalPathKind::Unknown => {
+            DragEntryKind::Directory | DragEntryKind::Symlink | DragEntryKind::Unknown => {
                 PathPickerDropEvaluation::Reject(PathPickerDropRejection::RequiresFile)
             }
         },
+    }
+}
+
+/// 基于统一 [`DragPayloadSummary`] 评估载荷是否可投放至指定 `PathPicker`（零磁盘 I/O）。
+///
+/// 统一服务 OS 外部拖入（异步探测快照回填）与进程内数据拖拽（0-ms 精确类型声明）：
+/// 1. 仅接受本地路径（`files` 非空且非提权通用悬停态），拒绝虚拟文件、文本、URL、图片；
+/// 2. 严格拒绝多选（`files.len() > 1 || total_count > 1`），绝不静默截断；
+/// 3. OS 后台异步探测未完成（`probe_pending == true`）时乐观返回 [`PathPickerDropEvaluation::OptimisticAccept`]；
+/// 4. 探测完成或进程内已标注类型时严格校验 `PathPickerMode` 与 `accept_extensions` 白名单。
+#[must_use]
+pub fn evaluate_path_picker_drop_summary(
+    mode: PathPickerMode,
+    accept_extensions: &[String],
+    summary: &DragPayloadSummary,
+) -> PathPickerDropEvaluation {
+    match unbound_widgets::evaluate_path_picker_payload_compatibility(
+        mode,
+        accept_extensions,
+        summary,
+    ) {
+        unbound_widgets::PathPickerPayloadCompatibility::Compatible(path) => {
+            PathPickerDropEvaluation::Accept(path.to_path_buf())
+        }
+        unbound_widgets::PathPickerPayloadCompatibility::Optimistic(path) => {
+            PathPickerDropEvaluation::OptimisticAccept(path.to_path_buf())
+        }
+        unbound_widgets::PathPickerPayloadCompatibility::Incompatible(reason) => {
+            PathPickerDropEvaluation::Reject(reason)
+        }
     }
 }
 
@@ -344,16 +386,6 @@ pub(crate) struct RegisteredPathPickerMeta {
     pub labels: PathPickerLabels,
 }
 
-/// 构建阶段传给 `ViewBuilder` 的外部拖拽只读上下文快照（用于双阶段变形判定）。
-#[derive(Clone, Debug)]
-pub(crate) struct PathPickerExternalDragContext {
-    pub payload: PlatformDragPayload,
-    pub elevated_mode: bool,
-    pub probe_snapshot: Option<ExternalDragProbeSnapshot>,
-    pub hovered_target_root: Option<u64>,
-    pub blocked_roots: Vec<u64>,
-}
-
 /// 极速 Drop 竞态下挂起等待后台异步探测完成的 `PathPicker` 延迟回填请求。
 #[derive(Clone, Debug)]
 pub(crate) struct PendingPathPickerDrop {
@@ -368,7 +400,7 @@ mod tests {
     use crate::external_drag_probe::ExternalPathProbeEntry;
     use unbound_platform::{PlatformImagePayload, PlatformVirtualFileDescriptor};
 
-    fn completed_snapshot(entries: Vec<(PathBuf, ExternalPathKind)>) -> ExternalDragProbeSnapshot {
+    fn completed_snapshot(entries: Vec<(PathBuf, DragEntryKind)>) -> ExternalDragProbeSnapshot {
         let mut directory_count = 0;
         let mut file_count = 0;
         let mut unknown_count = 0;
@@ -376,9 +408,9 @@ mod tests {
             .into_iter()
             .map(|(path, kind)| {
                 match kind {
-                    ExternalPathKind::Directory => directory_count += 1,
-                    ExternalPathKind::File => file_count += 1,
-                    ExternalPathKind::Symlink | ExternalPathKind::Unknown => unknown_count += 1,
+                    DragEntryKind::Directory => directory_count += 1,
+                    DragEntryKind::File => file_count += 1,
+                    DragEntryKind::Symlink | DragEntryKind::Unknown => unknown_count += 1,
                 }
                 ExternalPathProbeEntry { path, kind }
             })
@@ -469,8 +501,8 @@ mod tests {
             PathPickerDropEvaluation::OptimisticAccept(file.clone())
         );
 
-        let snap_file = completed_snapshot(vec![(file.clone(), ExternalPathKind::File)]);
-        let snap_dir = completed_snapshot(vec![(dir.clone(), ExternalPathKind::Directory)]);
+        let snap_file = completed_snapshot(vec![(file.clone(), DragEntryKind::File)]);
+        let snap_dir = completed_snapshot(vec![(dir.clone(), DragEntryKind::Directory)]);
 
         // Directory 仅收目录、拒文件（不隐式取父目录）。
         assert_eq!(

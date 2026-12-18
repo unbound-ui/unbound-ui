@@ -1754,10 +1754,13 @@ pub use path_picker::{
     PATH_PICKER_DROP_SUMMARY_MIN_WIDTH, PATH_PICKER_DROP_TWO_LINE_MIN_HEIGHT,
     PATH_PICKER_EXPANDED_BREAKPOINT, PATH_PICKER_GAP, PathPickerDesc, PathPickerDropRejection,
     PathPickerDropVisualState, PathPickerDropZoneDesc, PathPickerLabels, PathPickerMode,
-    PathPickerStandbyOutlineDesc, PathValidationError, PathValidationStatus,
-    append_subdir_if_missing, emit_path_picker_drop_zone, emit_path_picker_standby_outline,
-    evaluate_path_status, format_extension_list, normalize_accept_extensions, normalize_path_input,
-    path_matches_accept_extensions, resolve_path_picker_compact, validate_path,
+    PathPickerPayloadCompatibility, PathPickerStandbyOutlineDesc, PathValidationError,
+    PathValidationOptions, PathValidationStatus, append_subdir_if_missing,
+    emit_path_picker_drop_zone, emit_path_picker_standby_outline,
+    evaluate_path_picker_payload_compatibility, evaluate_path_status,
+    evaluate_path_status_with_options, format_extension_list, normalize_accept_extensions,
+    normalize_path_input, path_matches_accept_extensions, resolve_path_picker_compact,
+    validate_path, validate_path_with_options,
 };
 pub use radio_buttons::{
     RadioButtonsDesc, emit_radio_buttons, emit_radio_buttons_with_shaper, reduce_radio_buttons_key,

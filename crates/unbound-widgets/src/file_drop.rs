@@ -17,14 +17,17 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 use unbound_workspace::{
-    DragGuardSession, DragPayload, DragTypeId, DropCommitGrant, DropContext, DropEffect,
-    DropResponse, DropSafetyClass, DropTarget, DropTargetId,
-    negotiate_drop_target, resolve_file_drop_effect,
+    DragGuardSession, DragPayload, DragPayloadSummary, DragTypeId, DropAcceptance, DropCommitGrant,
+    DropContext, DropEffect, DropResponse, DropSafetyClass, DropTarget, DropTargetId,
+    GlobalDragState, negotiate_drop_target, resolve_file_drop_effect,
 };
 
 use crate::primitive::{glyphs as emit_glyphs, instance, surface};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, WidgetOutput};
+use crate::{
+    AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+    WidgetReduceCtx, WidgetReduceOutcome,
+};
 
 /// 虚线轮廓的内边距。
 pub const DROP_INSET: f32 = 8.0;
@@ -88,6 +91,26 @@ impl FileDropDesc {
         self.safety = safety;
         self
     }
+
+    /// 基于统一只读 [`DragPayloadSummary`] 判定当前文件拖放区对载荷的语义兼容性（零磁盘 I/O）。
+    #[must_use]
+    pub fn evaluate_drag_acceptance(&self, summary: &DragPayloadSummary) -> DropAcceptance {
+        if self.disabled {
+            return DropAcceptance::Incompatible("Drop zone is disabled".to_owned());
+        }
+        if summary.elevated_mode || summary.files.is_empty() {
+            return DropAcceptance::Incompatible(
+                "Only local files or folders are supported".to_owned(),
+            );
+        }
+        if !self.accept_multiple && (summary.files.len() > 1 || summary.total_count > 1) {
+            return DropAcceptance::Incompatible("Only a single file is accepted".to_owned());
+        }
+        if summary.probe_pending {
+            return DropAcceptance::Optimistic;
+        }
+        DropAcceptance::Compatible
+    }
 }
 
 const FILE_DROP_ACCEPTED_TYPES: &[DragTypeId] = &[DragTypeId::Files];
@@ -142,6 +165,7 @@ impl DropTarget for FileDropDesc {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileDropState {
     hovered: bool,
+    standby: bool,
     payload: Option<u64>,
 }
 
@@ -158,10 +182,43 @@ impl FileDropState {
         self.hovered
     }
 
+    /// 是否处于全局兼容数据拖拽触发的阶段 1 主动引导高亮态。
+    #[must_use]
+    pub const fn is_standby(&self) -> bool {
+        self.standby
+    }
+
     /// 当前悬停的载荷（若有）。
     #[must_use]
     pub fn payload(&self) -> Option<u64> {
         self.payload
+    }
+
+    /// 消费单一事实源 [`GlobalDragState`] 同步阶段 1 主动引导高亮态（零磁盘 I/O）。
+    ///
+    /// - 仅当全局处于 `ActiveDragKind::DataDrag`（含 `DragGuardPhase::Arming`）且未被模态阻断、
+    ///   且载荷满足 `Compatible` / `Optimistic` 时自动亮起引导高亮态；
+    /// - 已知不兼容或非 `DataDrag`（标签/窗口/分屏/框选/重排）期间强制保持静默；
+    /// - 返回引导高亮态是否发生变化。
+    pub fn sync_global_drag_state(
+        &mut self,
+        desc: &FileDropDesc,
+        global_drag: &GlobalDragState,
+        blocked_by_modal: bool,
+    ) -> bool {
+        let next_standby = if desc.disabled
+            || blocked_by_modal
+            || !global_drag.allows_data_drop_guidance()
+        {
+            false
+        } else {
+            global_drag
+                .payload()
+                .is_some_and(|summary| desc.evaluate_drag_acceptance(summary).allows_standby())
+        };
+        let changed = self.standby != next_standby;
+        self.standby = next_standby;
+        changed
     }
 
     /// 根据操作系统拖拽更新悬停状态。
@@ -299,14 +356,15 @@ pub fn emit_file_drop(
     let mut primitives = Vec::new();
     let mut payloads = Vec::with_capacity(glyphs.len());
 
-    // 接受态（携带兼容载荷的拖拽悬停）才点亮 `PRIMARY_SOFT`；
-    // 普通指针悬停只是 WinUI `ListViewItemBackgroundPointerOver` 级别的 HOVER 薄纱。
+    // 接受态（携带兼容载荷的拖拽悬停）点亮 `PRIMARY_SOFT`；
+    // 全局数据拖拽阶段 1 引导态（`state.standby`）抬升至 `HOVER` 并点亮强调色虚线边框与文案。
     let accept = state.hovered;
+    let standby = !accept && state.standby;
     let fill = if control.disabled {
         Token::CONTROL_DISABLED_BG
     } else if accept {
         Token::PRIMARY_SOFT
-    } else if control.phase == crate::PointerPhase::Hovered {
+    } else if standby || control.phase == crate::PointerPhase::Hovered {
         Token::HOVER
     } else {
         Token::SURFACE_SUNKEN
@@ -314,10 +372,10 @@ pub fn emit_file_drop(
     primitives.push(surface(rect, DROP_RADIUS, fill, desc.z));
 
     let inner = rect.inflate(-DROP_INSET);
-    // 默认描边对齐 WinUI `ControlStrokeColorDefault`（CONTROL_STROKE），接受态/聚焦态转强调色。
+    // 默认描边对齐 WinUI `ControlStrokeColorDefault`（CONTROL_STROKE），接受态/引导态/聚焦态转强调色。
     let mark = if control.disabled {
         Token::CONTROL_DISABLED_BORDER
-    } else if accept || control.focused {
+    } else if accept || standby || control.focused {
         Token::PRIMARY
     } else {
         Token::CONTROL_STROKE
@@ -363,7 +421,7 @@ pub fn emit_file_drop(
         glyphs,
         if control.disabled {
             Token::TEXT_DISABLED
-        } else if state.hovered {
+        } else if accept || standby {
             Token::PRIMARY
         } else {
             Token::TEXT_SECONDARY
@@ -404,6 +462,53 @@ pub fn emit_file_drop(
 #[must_use]
 pub fn drop_point(rect: Rect) -> Vec2 {
     rect.center()
+}
+
+impl UiWidget for FileDropDesc {
+    type State = FileDropState;
+
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        _event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        WidgetReduceOutcome::default()
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(180.0), self.rect.height().max(80.0))
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut laid_out = self.clone();
+        laid_out.rect = rect;
+        let text = if !self.hint.is_empty() {
+            self.hint.as_str()
+        } else {
+            self.label.as_str()
+        };
+        let mut glyphs = if text.is_empty() {
+            Vec::new()
+        } else {
+            let text_rect = Rect::new(
+                rect.origin.x + DROP_INSET,
+                rect.center().y + 12.0,
+                (rect.size.x - DROP_INSET * 2.0).max(0.0),
+                20.0,
+            );
+            text_ctx.shape_line(text, text_rect, 13.0, 400, AlignX::Center, AlignY::Middle)
+        };
+        emit_file_drop(node, &laid_out, state, control, &mut glyphs)
+    }
 }
 
 #[cfg(test)]
@@ -562,5 +667,114 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "{counts:?}"
         );
+    }
+
+    #[test]
+    fn global_drag_state_drives_standby_highlight_with_semantic_filter_and_isolation() {
+        use unbound_workspace::{
+            ActiveDragKind, DragGuardPhase, DragPathEntry, NodeId, SlotId, WindowId,
+        };
+
+        let mut single_desc = desc();
+        single_desc.accept_multiple = false;
+        let multi_desc = desc();
+        let mut state = FileDropState::new();
+
+        let make_drag = |payload: DragPayloadSummary, phase: DragGuardPhase| GlobalDragState {
+            kind: ActiveDragKind::DataDrag {
+                source_window: Some(WindowId::new(0)),
+                is_external: false,
+            },
+            generation: 1,
+            payload: Some(payload),
+            guard_phase: phase,
+            ..GlobalDragState::new()
+        };
+
+        // 1. Arming 态单文件拖拽：兼容立即亮起 standby，虚线描边切为 PRIMARY 且图元数恒定。
+        let single_file = make_drag(
+            DragPayloadSummary::from_files([DragPathEntry::file(r"Z:\a.png")]),
+            DragGuardPhase::Arming,
+        );
+        assert!(state.sync_global_drag_state(&single_desc, &single_file, false));
+        assert!(state.is_standby());
+        let idle_out = emit_file_drop(4, &single_desc, &FileDropState::new(), ControlState::default(), &mut []);
+        let standby_out = emit_file_drop(4, &single_desc, &state, ControlState::default(), &mut []);
+        assert_eq!(idle_out.primitives.len(), standby_out.primitives.len());
+        assert_eq!(standby_out.primitives[0].fill_token_or_uv, u32::from(Token::HOVER.raw()));
+        assert_eq!(standby_out.primitives[1].fill_token_or_uv, u32::from(Token::PRIMARY.raw()));
+
+        // 2. OS 异步探测未完成前（Optimistic）自动亮起引导高亮态。
+        let pending_drag = make_drag(
+            DragPayloadSummary::from_files([DragPathEntry::unknown(r"Z:\pending")])
+                .with_probe_pending(true),
+            DragGuardPhase::Armed,
+        );
+        assert_eq!(
+            single_desc.evaluate_drag_acceptance(pending_drag.payload().unwrap()),
+            DropAcceptance::Optimistic
+        );
+        state.sync_global_drag_state(&single_desc, &pending_drag, false);
+        assert!(state.is_standby());
+
+        // 3. 多选对单文件 FileDrop 已知不兼容保持静默，对多文件 FileDrop 兼容亮起。
+        let multi_files = make_drag(
+            DragPayloadSummary::from_files([
+                DragPathEntry::file(r"Z:\a.png"),
+                DragPathEntry::file(r"Z:\b.png"),
+            ]),
+            DragGuardPhase::Armed,
+        );
+        assert!(state.sync_global_drag_state(&single_desc, &multi_files, false));
+        assert!(!state.is_standby());
+        assert!(state.sync_global_drag_state(&multi_desc, &multi_files, false));
+        assert!(state.is_standby());
+
+        // 4. 非文件载荷与模态阻断保持静默。
+        let custom_drag = make_drag(
+            DragPayloadSummary::new().with_custom_namespace("app.asset/material"),
+            DragGuardPhase::Armed,
+        );
+        assert!(state.sync_global_drag_state(&multi_desc, &custom_drag, false));
+        assert!(!state.is_standby());
+        state.sync_global_drag_state(&multi_desc, &single_file, true);
+        assert!(!state.is_standby());
+
+        // 5. 非 DataDrag（TabDrag / WindowDrag / SplitResizeDrag / MarqueeSelect / ItemReorder）绝对静默。
+        for non_data_kind in [
+            ActiveDragKind::TabDrag {
+                source_window: WindowId::new(0),
+                slot_id: SlotId::new(1),
+                duplicate: false,
+            },
+            ActiveDragKind::WindowDrag {
+                source_window: WindowId::new(0),
+                dockable: true,
+            },
+            ActiveDragKind::SplitResizeDrag {
+                window_id: WindowId::new(0),
+                split_id: NodeId::new(1),
+                divider_index: 0,
+            },
+            ActiveDragKind::MarqueeSelect {
+                window_id: WindowId::new(0),
+                region_id: 1,
+            },
+            ActiveDragKind::ItemReorder {
+                window_id: WindowId::new(0),
+                list_id: 1,
+                item_id: 2,
+            },
+        ] {
+            let non_data = GlobalDragState {
+                kind: non_data_kind,
+                payload: Some(DragPayloadSummary::from_files([DragPathEntry::file(
+                    r"Z:\a.png",
+                )])),
+                ..GlobalDragState::new()
+            };
+            state.sync_global_drag_state(&multi_desc, &non_data, false);
+            assert!(!state.is_standby());
+        }
     }
 }

@@ -358,6 +358,7 @@ fn eleven_demo_pages_switch_semantics_to_chinese() {
         PageId::Flex,
         PageId::Assets,
         PageId::Settings,
+        PageId::PathPicker,
         PageId::Systems,
         PageId::Components,
     ] {

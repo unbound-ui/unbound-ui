@@ -1307,6 +1307,8 @@ pub struct GalleryState {
     pub custom_viewport: CustomViewportDemoState,
     /// 展厅过滤网格（组件目录 Hub、图标目录）的 ADR-0129 FLIP 布局过渡控制器。
     pub list_transitions: core::cell::RefCell<crate::list_transitions::ShowcaseListTransitions>,
+    /// 路径选择器与全局拖拽引导演示页状态。
+    pub path_picker_demo: crate::pages::path_picker::PathPickerDemoState,
     /// 每次状态变更时递增，使窗口可跳过完全相同的帧。
     pub revision: u64,
     /// 将演示动画重建节流到约 30 Hz 的累加器。
@@ -1387,6 +1389,7 @@ impl Default for GalleryState {
             list_transitions: core::cell::RefCell::new(
                 crate::list_transitions::ShowcaseListTransitions::new(),
             ),
+            path_picker_demo: crate::pages::path_picker::PathPickerDemoState::default(),
             revision: 1,
             animation_clock: 0.0,
         }

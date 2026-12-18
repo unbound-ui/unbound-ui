@@ -550,6 +550,14 @@ enum PendingContextOp {
     SetLoadingFeedbackPolicy(unbound_theme::LoadingFeedbackPolicy),
     ApplyLoadingFeedbackSettings(unbound_theme::LoadingFeedbackSettings),
     SetSingleClickCooldownMs(u32),
+    BeginDataDrag(unbound_workspace::DragPayloadSummary),
+    UpdateDataDrag {
+        summary: Option<unbound_workspace::DragPayloadSummary>,
+        cursor: Option<Vec2>,
+        effect: Option<unbound_workspace::DropEffect>,
+    },
+    EndDataDrag,
+    CancelDataDrag,
 }
 
 /// 传递给业务应用的只读/交互上下文。
@@ -589,6 +597,8 @@ pub struct AppContext {
     pending_frame_pacing_config: Option<FramePacingConfig>,
     pending_interactive_notify: bool,
     frame_pacing_telemetry: FramePacingTelemetry,
+    global_drag_state: unbound_workspace::GlobalDragState,
+    last_drag_consumed_by_widget: bool,
     pending_ops: Vec<PendingContextOp>,
     wake: WakeHandle,
 }
@@ -634,6 +644,111 @@ impl AppContext {
     #[must_use]
     pub const fn frame_pacing_telemetry(&self) -> FramePacingTelemetry {
         self.frame_pacing_telemetry
+    }
+
+    /// 零拷贝只读访问当前窗口单一事实源的全局拖拽状态快照。
+    #[must_use]
+    pub const fn global_drag_state(&self) -> &unbound_workspace::GlobalDragState {
+        &self.global_drag_state
+    }
+
+    /// 查询最近一次数据拖拽（OS 外部或应用内）是否已被框架内置控件（如 `PathPicker`）消费。
+    #[must_use]
+    pub const fn last_drag_consumed_by_widget(&self) -> bool {
+        self.last_drag_consumed_by_widget
+    }
+
+    /// 开启进程内数据拖拽会话并写入结构化只读载荷摘要（零磁盘 I/O）。
+    ///
+    /// 若已有其他活跃拖拽会话占据仲裁槽位则返回 [`unbound_workspace::DragConflict`]。
+    pub fn begin_data_drag(
+        &mut self,
+        summary: unbound_workspace::DragPayloadSummary,
+    ) -> Result<(), unbound_workspace::DragConflict> {
+        let requested = unbound_workspace::ActiveDragKind::DataDrag {
+            source_window: Some(unbound_workspace::WindowId::new(0)),
+            is_external: false,
+        };
+        if self.global_drag_state.kind.is_active() {
+            return Err(unbound_workspace::DragConflict {
+                active: self.global_drag_state.kind,
+                requested,
+            });
+        }
+        self.global_drag_state.kind = requested;
+        self.global_drag_state.generation = self.global_drag_state.generation.saturating_add(1);
+        self.global_drag_state.payload = Some(summary.clone());
+        self.global_drag_state.cursor = Some([self.cursor.x, self.cursor.y]);
+        self.global_drag_state.effect = unbound_workspace::DropEffect::Copy;
+        self.global_drag_state.guard_phase = unbound_workspace::DragGuardPhase::Arming;
+        self.global_drag_state.hovered_target = None;
+        self.dirty = true;
+        self.pending_ops
+            .push(PendingContextOp::BeginDataDrag(summary));
+        Ok(())
+    }
+
+    /// 更新当前活跃进程内数据拖拽的载荷摘要、光标位置或投放效果。
+    pub fn update_data_drag(
+        &mut self,
+        summary: Option<unbound_workspace::DragPayloadSummary>,
+        cursor: Option<Vec2>,
+        effect: Option<unbound_workspace::DropEffect>,
+    ) -> bool {
+        if !self.global_drag_state.is_in_app_data_drag() {
+            return false;
+        }
+        if let Some(ref next_summary) = summary {
+            self.global_drag_state.payload = Some(next_summary.clone());
+        }
+        if let Some(pos) = cursor {
+            self.global_drag_state.cursor = Some([pos.x, pos.y]);
+        }
+        if let Some(eff) = effect {
+            self.global_drag_state.effect = eff;
+        }
+        self.global_drag_state.generation = self.global_drag_state.generation.saturating_add(1);
+        self.dirty = true;
+        self.pending_ops.push(PendingContextOp::UpdateDataDrag {
+            summary,
+            cursor,
+            effect,
+        });
+        true
+    }
+
+    /// 正常结束当前活跃的进程内数据拖拽会话。
+    pub fn end_data_drag(&mut self) -> bool {
+        if !self.global_drag_state.is_in_app_data_drag() {
+            return false;
+        }
+        self.global_drag_state.kind = unbound_workspace::ActiveDragKind::None;
+        self.global_drag_state.generation = self.global_drag_state.generation.saturating_add(1);
+        self.global_drag_state.payload = None;
+        self.global_drag_state.cursor = None;
+        self.global_drag_state.effect = unbound_workspace::DropEffect::None;
+        self.global_drag_state.guard_phase = unbound_workspace::DragGuardPhase::Idle;
+        self.global_drag_state.hovered_target = None;
+        self.dirty = true;
+        self.pending_ops.push(PendingContextOp::EndDataDrag);
+        true
+    }
+
+    /// 立即取消当前活跃的数据拖拽会话。
+    pub fn cancel_data_drag(&mut self) -> bool {
+        if !self.global_drag_state.is_data_drag() {
+            return false;
+        }
+        self.global_drag_state.kind = unbound_workspace::ActiveDragKind::None;
+        self.global_drag_state.generation = self.global_drag_state.generation.saturating_add(1);
+        self.global_drag_state.payload = None;
+        self.global_drag_state.cursor = None;
+        self.global_drag_state.effect = unbound_workspace::DropEffect::None;
+        self.global_drag_state.guard_phase = unbound_workspace::DragGuardPhase::Idle;
+        self.global_drag_state.hovered_target = None;
+        self.dirty = true;
+        self.pending_ops.push(PendingContextOp::CancelDataDrag);
+        true
     }
 
     /// 取出应用排队的帧率节拍配置变更（由运行器或适配器消费）。
@@ -1397,6 +1512,8 @@ impl AppContext {
             frame_pacing_telemetry: default_facade_frame_pacing_telemetry(
                 FramePacingConfig::default(),
             ),
+            global_drag_state: unbound_workspace::GlobalDragState::new(),
+            last_drag_consumed_by_widget: false,
             pending_ops: Vec::new(),
             wake: WakeHandle::new(),
         }
@@ -4685,6 +4802,8 @@ fn run_app_headless<A: UnboundApp>(
         pending_frame_pacing_config: None,
         pending_interactive_notify: false,
         frame_pacing_telemetry: default_facade_frame_pacing_telemetry(config.frame_pacing),
+        global_drag_state: unbound_workspace::GlobalDragState::new(),
+        last_drag_consumed_by_widget: false,
         pending_ops: Vec::new(),
         wake,
     };
@@ -5015,6 +5134,8 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         pending_frame_pacing_config: None,
         pending_interactive_notify: false,
         frame_pacing_telemetry: default_facade_frame_pacing_telemetry(config.frame_pacing),
+        global_drag_state: unbound_workspace::GlobalDragState::new(),
+        last_drag_consumed_by_widget: false,
         pending_ops: Vec::new(),
         wake,
     };
@@ -5176,6 +5297,8 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
             frame_pacing_telemetry: default_facade_frame_pacing_telemetry(
                 FramePacingConfig::default(),
             ),
+            global_drag_state: unbound_workspace::GlobalDragState::new(),
+            last_drag_consumed_by_widget: false,
             pending_ops: Vec::new(),
             wake: WakeHandle::new(),
         };
@@ -5244,6 +5367,8 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
         self.ui_ctx.frame_pacing_config = rt_ctx.frame_pacing_config();
         self.ui_ctx
             .sync_frame_pacing_telemetry(rt_ctx.frame_pacing_telemetry());
+        self.ui_ctx.global_drag_state = rt_ctx.global_drag_state().clone();
+        self.ui_ctx.last_drag_consumed_by_widget = rt_ctx.last_drag_consumed_by_widget();
     }
 
     fn flush_pending_ops_to_runtime(&mut self, rt_ctx: &mut RuntimeAppContext) -> bool {
@@ -5336,6 +5461,22 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
                 PendingContextOp::SetSingleClickCooldownMs(cooldown_ms) => {
                     rt_ctx.set_single_click_cooldown_ms(cooldown_ms);
                 }
+                PendingContextOp::BeginDataDrag(summary) => {
+                    let _ = rt_ctx.begin_data_drag(summary);
+                }
+                PendingContextOp::UpdateDataDrag {
+                    summary,
+                    cursor,
+                    effect,
+                } => {
+                    let _ = rt_ctx.update_data_drag(summary, cursor, effect);
+                }
+                PendingContextOp::EndDataDrag => {
+                    let _ = rt_ctx.end_data_drag();
+                }
+                PendingContextOp::CancelDataDrag => {
+                    let _ = rt_ctx.cancel_data_drag();
+                }
             }
         }
         self.sync_from_runtime_ctx(rt_ctx);
@@ -5384,6 +5525,7 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
     fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
         self.ui_ctx.viewport = Rect::new(0.0, 0.0, view.ctx.viewport.x, view.ctx.viewport.y);
         self.ui_ctx.theme = view.ctx.theme;
+        self.ui_ctx.global_drag_state = view.global_drag_state().clone();
         self.ui_ctx.layout_direction = view.ctx.direction;
         if view.ctx.title_bar_height() > 0.0 || view.ctx.caption_buttons_width() > 0.0 {
             self.ui_ctx.title_bar_height = view.ctx.title_bar_height();
@@ -5442,6 +5584,7 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
     ) -> bool {
         self.ui_ctx.viewport = Rect::new(0.0, 0.0, view.ctx.viewport.x, view.ctx.viewport.y);
         self.ui_ctx.theme = view.ctx.theme;
+        self.ui_ctx.global_drag_state = view.global_drag_state().clone();
         self.ui_ctx.ui_scale = frame.scale;
         let scale = view.ctx.effective_scale;
         let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
@@ -5550,6 +5693,8 @@ mod tests {
             frame_pacing_telemetry: default_facade_frame_pacing_telemetry(
                 FramePacingConfig::default(),
             ),
+            global_drag_state: unbound_workspace::GlobalDragState::new(),
+            last_drag_consumed_by_widget: false,
             pending_ops: Vec::new(),
             wake: WakeHandle::new(),
         };
@@ -5909,6 +6054,8 @@ mod tests {
             frame_pacing_telemetry: default_facade_frame_pacing_telemetry(
                 FramePacingConfig::default(),
             ),
+            global_drag_state: unbound_workspace::GlobalDragState::new(),
+            last_drag_consumed_by_widget: false,
             pending_ops: Vec::new(),
             wake: WakeHandle::new(),
         };

@@ -329,7 +329,16 @@ impl Application for GalleryApp {
             }
             AppEvent::PointerUp { pos, button, .. } => {
                 if button == PointerButton::Left {
-                    self.pointer_up(pos);
+                    if self.state.active_page == PageId::PathPicker
+                        && crate::pages::path_picker::handle_path_picker_pointer_up(
+                            pos,
+                            &mut self.state,
+                            ctx,
+                        )
+                    {
+                    } else {
+                        self.pointer_up(pos);
+                    }
                 }
             }
             // 释放仅结束拖拽；运行时会单独上报点击，且仅当按压从未转为拖拽时才上报。
@@ -361,8 +370,14 @@ impl Application for GalleryApp {
                             }
                         }
                     }
-                } else if self.handle_custom_viewport_hud_click(node, ctx) {
-                } else {
+                } else if !(self.state.active_page == PageId::PathPicker
+                    && crate::pages::path_picker::handle_path_picker_click(
+                        node,
+                        &mut self.state,
+                        ctx,
+                    ))
+                    && !self.handle_custom_viewport_hud_click(node, ctx)
+                {
                     self.click(node, pos);
                 }
                 // 上下文菜单的剪切/复制/粘贴由点击触发，必须在此同步排空
@@ -374,9 +389,16 @@ impl Application for GalleryApp {
             // （滚动条抓取、滑块、画布平移、框选、卡片重排）会像越过阈值前一样继续跟随指针。
             //
             //
-            AppEvent::DragStart { node, pos, .. } | AppEvent::Drag { node, pos, .. } => {
-                let handled = self.state.active_page == PageId::Settings
-                    && match crate::pages::settings::handle_settings_drag(
+            AppEvent::DragStart { node, pos, .. } => {
+                let handled = if self.state.active_page == PageId::PathPicker {
+                    crate::pages::path_picker::handle_path_picker_drag_start(
+                        node,
+                        pos,
+                        &mut self.state,
+                        ctx,
+                    )
+                } else if self.state.active_page == PageId::Settings {
+                    match crate::pages::settings::handle_settings_drag(
                         node,
                         &mut self.state,
                         ctx,
@@ -393,7 +415,43 @@ impl Application for GalleryApp {
                             true
                         }
                         crate::pages::settings::SettingsClickOutcome::NotHandled => false,
-                    };
+                    }
+                } else {
+                    false
+                };
+                if !handled {
+                    self.pointer_move(pos);
+                }
+            }
+            AppEvent::Drag { node, pos, .. } => {
+                let handled = if self.state.active_page == PageId::PathPicker
+                    && crate::pages::path_picker::handle_path_picker_drag_move(
+                        pos,
+                        &mut self.state,
+                        ctx,
+                    ) {
+                    true
+                } else {
+                    self.state.active_page == PageId::Settings
+                        && match crate::pages::settings::handle_settings_drag(
+                            node,
+                            &mut self.state,
+                            ctx,
+                            &mut self.updater,
+                            &self.install_artifacts,
+                        ) {
+                            crate::pages::settings::SettingsClickOutcome::Handled => {
+                                self.sync_backdrop_plan();
+                                true
+                            }
+                            crate::pages::settings::SettingsClickOutcome::HostAction(action) => {
+                                self.sync_backdrop_plan();
+                                self.handle_updater_host_action(action, ctx);
+                                true
+                            }
+                            crate::pages::settings::SettingsClickOutcome::NotHandled => false,
+                        }
+                };
                 if !handled {
                     self.pointer_move(pos);
                 }
@@ -441,7 +499,14 @@ impl Application for GalleryApp {
             } => {
                 self.set_alt_held(modifiers.alt);
                 if pressed {
-                    if modifiers.ctrl && matches!(key, AppKey::Character('n' | 'N')) {
+                    if matches!(key, AppKey::Escape)
+                        && self.state.active_page == PageId::PathPicker
+                        && crate::pages::path_picker::handle_path_picker_cancel(
+                            &mut self.state,
+                            ctx,
+                        )
+                    {
+                    } else if modifiers.ctrl && matches!(key, AppKey::Character('n' | 'N')) {
                         self.request_standalone_demo(StandaloneDemoKind::MultiWindow);
                     } else {
                         let key = platform_key(key);
@@ -581,6 +646,10 @@ impl Application for GalleryApp {
                 }
             }
             AppEvent::PointerCancel { .. } | AppEvent::WindowFocused(false) => {
+                if self.state.active_page == PageId::PathPicker {
+                    let _ =
+                        crate::pages::path_picker::handle_path_picker_cancel(&mut self.state, ctx);
+                }
                 let policy = self.effective_icon_motion_policy();
                 if self.icon_motions.on_hard_suppress_all(policy) {
                     self.sync_icon_motion_telemetry();
@@ -594,6 +663,9 @@ impl Application for GalleryApp {
 
         // 当处于模块化设置页时，同步设置视图内搜索框与 Hex 颜色输入框的实时缓冲文本，
         // 并在切页进入「安装」模块时触发防抖的后台刷新。
+        if self.state.active_page == PageId::PathPicker {
+            let _ = crate::pages::path_picker::sync_path_picker_inputs(ctx, &mut self.state);
+        }
         if self.state.active_page == PageId::Settings {
             let _ = crate::pages::settings::sync_settings_text_inputs(ctx, &mut self.state);
             if !self.install_artifacts_preview_locked {
@@ -858,6 +930,17 @@ impl Application for GalleryApp {
                 view,
                 self.layout.content,
                 &mut self.state,
+            );
+        }
+        // 当激活路径选择器与全局拖拽引导页时，通过 ViewBuilder 声明式渲染真实 PathPicker 与拖放闭环。
+        if self.state.active_page == PageId::PathPicker
+            && self.layout.content.size.x > 0.0
+            && self.layout.content.size.y > 0.0
+        {
+            crate::pages::path_picker::render_path_picker_page(
+                view,
+                self.layout.content,
+                &self.state,
             );
         }
 

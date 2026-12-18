@@ -30,6 +30,7 @@ use crate::{
     WidgetReduceCtx, WidgetReduceOutcome,
 };
 use unbound_anim::{EnterDelayToken, IconMotionOverride};
+use unbound_workspace::{DragEntryKind, DragPayloadSummary, DropAcceptance, GlobalDragState};
 
 /// 紧凑浏览按钮（`...`）的默认宽度（逻辑像素）。
 pub const PATH_PICKER_BROWSE_BUTTON_WIDTH: f32 = 32.0;
@@ -70,6 +71,16 @@ pub enum PathValidationError {
     TrailingDotOrSpace,
     /// 路径分段命中 Windows 保留设备名（如 `CON`、`PRN`、`AUX`、`NUL`、`COM1`..`LPT9`）。
     ReservedDeviceName(String),
+    /// Windows 盘符路径缺少根分隔符（如 `Z:`、`Z:foo`）。
+    IncompleteDrivePath,
+    /// UNC 网络路径缺少服务器名或共享名（如 `\\`、`\\server`）。
+    IncompleteUncPath,
+    /// 当前要求绝对路径，但输入为相对路径或裸字符串（如 `"asdfgh"`、`./rel`）。
+    NotAbsolute,
+    /// 文件/保存文件模式下路径以路径分隔符（`/` 或 `\`）结尾。
+    TrailingSeparatorForFile,
+    /// 文件/保存文件模式下扩展名不在 `accept_extensions` 白名单内。
+    UnsupportedExtension(Vec<String>),
 }
 
 impl PathValidationError {
@@ -135,6 +146,16 @@ pub struct PathPickerLabels {
     pub error_trailing_dot_or_space: String,
     /// 校验错误：命中保留设备名，支持 `{name}` 占位符（默认 `"Path contains reserved device name '{name}'"`）。
     pub error_reserved_device_name: String,
+    /// 校验错误：Windows 盘符缺少根分隔符（默认 `"Drive path must include a root separator (e.g. C:\\)"`）。
+    pub error_incomplete_drive_path: String,
+    /// 校验错误：UNC 网络路径缺少服务器或共享名（默认 `"Network path must include server and share name (e.g. \\\\server\\share)"`）。
+    pub error_incomplete_unc_path: String,
+    /// 校验错误：要求绝对路径但输入为相对路径或裸字符串（默认 `"Please enter a full path (e.g. C:\\folder or /path)"`）。
+    pub error_not_absolute: String,
+    /// 校验错误：文件模式路径以分隔符结尾（默认 `"File path cannot end with a path separator"`）。
+    pub error_trailing_separator_for_file: String,
+    /// 校验错误：文件扩展名不在白名单内，支持 `{extensions}` 占位符（默认 `"Unsupported file extension ({extensions})"`）。
+    pub error_unsupported_extension: String,
     /// 拖放待命引导：目录模式（默认 `"Drop a folder here"`）。
     pub drop_standby_directory: String,
     /// 拖放待命引导：文件模式（默认 `"Drop a file here"`）。
@@ -175,6 +196,15 @@ impl Default for PathPickerLabels {
             error_trailing_dot_or_space: "Path segment cannot end with a space or period"
                 .to_owned(),
             error_reserved_device_name: "Path contains reserved device name '{name}'".to_owned(),
+            error_incomplete_drive_path: "Drive path must include a root separator (e.g. C:\\)"
+                .to_owned(),
+            error_incomplete_unc_path:
+                "Network path must include server and share name (e.g. \\\\server\\share)"
+                    .to_owned(),
+            error_not_absolute: "Please enter a full path (e.g. C:\\folder or /path)".to_owned(),
+            error_trailing_separator_for_file: "File path cannot end with a path separator"
+                .to_owned(),
+            error_unsupported_extension: "Unsupported file extension ({extensions})".to_owned(),
             drop_standby_directory: "Drop a folder here".to_owned(),
             drop_standby_file: "Drop a file here".to_owned(),
             drop_standby_save_file: "Drop a file here".to_owned(),
@@ -214,6 +244,17 @@ impl PathPickerLabels {
             PathValidationError::TrailingDotOrSpace => self.error_trailing_dot_or_space.clone(),
             PathValidationError::ReservedDeviceName(name) => {
                 self.error_reserved_device_name.replace("{name}", name)
+            }
+            PathValidationError::IncompleteDrivePath => self.error_incomplete_drive_path.clone(),
+            PathValidationError::IncompleteUncPath => self.error_incomplete_unc_path.clone(),
+            PathValidationError::NotAbsolute => self.error_not_absolute.clone(),
+            PathValidationError::TrailingSeparatorForFile => {
+                self.error_trailing_separator_for_file.clone()
+            }
+            PathValidationError::UnsupportedExtension(exts) => {
+                let formatted = format_extension_list(exts);
+                self.error_unsupported_extension
+                    .replace("{extensions}", &formatted)
             }
         }
     }
@@ -355,21 +396,69 @@ fn has_windows_drive_prefix(path: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
-/// 跨平台静态路径合法性校验（零磁盘 I/O）。
+/// 静态路径校验规则配置（零磁盘 I/O）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathValidationOptions<'a> {
+    /// 目标选择模式（`File` / `SaveFile` 会拒绝末尾路径分隔符并校验 `accept_extensions`）。
+    pub mode: PathPickerMode,
+    /// 是否要求绝对路径前缀（`X:\`、`X:/`、`/`、`~/` 或 `\\server\share`，默认 `true`）。
+    pub require_absolute: bool,
+    /// 允许的文件扩展名白名单（归一化小写无前导点，空切片表示不限）。
+    pub accept_extensions: &'a [String],
+}
+
+impl Default for PathValidationOptions<'static> {
+    fn default() -> Self {
+        Self {
+            mode: PathPickerMode::Directory,
+            require_absolute: true,
+            accept_extensions: &[],
+        }
+    }
+}
+
+impl PathValidationOptions<'static> {
+    /// 构造仅执行通用语法与结构校验（不强制绝对路径、不限扩展名）的配置。
+    #[must_use]
+    pub const fn syntax_only() -> Self {
+        Self {
+            mode: PathPickerMode::Directory,
+            require_absolute: false,
+            accept_extensions: &[],
+        }
+    }
+}
+
+/// 判断已去除首尾空白的路径是否具备合法绝对路径前缀（`X:\`、`X:/`、`/`、`~/`、`~\` 或 `\\server\share`）。
+fn has_absolute_path_structure(trimmed: &str) -> bool {
+    (has_windows_drive_prefix(trimmed) && matches!(trimmed.as_bytes().get(2), Some(b'\\' | b'/')))
+        || trimmed.starts_with(r"\\")
+        || trimmed.starts_with('/')
+        || trimmed.starts_with("~/")
+        || trimmed.starts_with(r"~\")
+}
+
+/// 跨平台静态路径合法性校验（零磁盘 I/O，按 [`PathValidationOptions`] 执行模式与结构规则）。
 ///
 /// 校验规则涵盖：
 /// 1. 拒绝空路径与纯空白路径；
 /// 2. 拒绝 ASCII 控制字符与 NUL 字节（`< 0x20`）；
 /// 3. 拒绝跨平台非法字符（`<`, `>`, `"`, `|`, `?`, `*`）以及非盘符位置的冒号 `:`；
-/// 4. 拒绝分段末尾带空格或点号（保留 `.` 与 `..` 相对导航分段）；
-/// 5. 拒绝 Windows 保留设备名（`CON`/`PRN`/`AUX`/`NUL`/`COM1..9`/`LPT1..9`）。
-pub fn validate_path(path: &str) -> Result<(), PathValidationError> {
+/// 4. 拒绝不完整 Windows 盘符（如 `Z:`、`Z:foo` 缺少根分隔符）与不完整 UNC（如 `\\`、`\\server` 缺少共享名）；
+/// 5. 开启 `require_absolute` 时要求绝对路径前缀（`X:\`、`X:/`、`/`、`~/`、`\\server\share`）；
+/// 6. 拒绝分段末尾带空格或点号（保留 `.` 与 `..` 相对导航分段）与 Windows 保留设备名；
+/// 7. `File` / `SaveFile` 模式拒绝末尾路径分隔符（`/`、`\`）并校验 `accept_extensions` 白名单。
+pub fn validate_path_with_options(
+    path: &str,
+    options: &PathValidationOptions<'_>,
+) -> Result<(), PathValidationError> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err(PathValidationError::Empty);
     }
 
-    let rest = if has_windows_drive_prefix(trimmed) {
+    let has_drive = has_windows_drive_prefix(trimmed);
+    let rest = if has_drive {
         trimmed.get(2..).unwrap_or(trimmed)
     } else {
         trimmed
@@ -382,6 +471,23 @@ pub fn validate_path(path: &str) -> Result<(), PathValidationError> {
         if matches!(ch, '<' | '>' | '"' | '|' | '?' | '*' | ':') {
             return Err(PathValidationError::InvalidCharacter(ch));
         }
+    }
+
+    if has_drive && !matches!(trimmed.as_bytes().get(2), Some(b'\\' | b'/')) {
+        return Err(PathValidationError::IncompleteDrivePath);
+    }
+
+    if let Some(unc_rest) = trimmed.strip_prefix(r"\\") {
+        let mut parts = unc_rest.split(['\\', '/']);
+        let server = parts.next().unwrap_or("");
+        let share = parts.next().unwrap_or("");
+        if server.is_empty() || share.is_empty() {
+            return Err(PathValidationError::IncompleteUncPath);
+        }
+    }
+
+    if options.require_absolute && !has_absolute_path_structure(trimmed) {
+        return Err(PathValidationError::NotAbsolute);
     }
 
     for segment in rest.split(['/', '\\']) {
@@ -399,17 +505,47 @@ pub fn validate_path(path: &str) -> Result<(), PathValidationError> {
         }
     }
 
+    if matches!(
+        options.mode,
+        PathPickerMode::File | PathPickerMode::SaveFile
+    ) {
+        if trimmed.ends_with('/') || trimmed.ends_with('\\') {
+            return Err(PathValidationError::TrailingSeparatorForFile);
+        }
+        if !options.accept_extensions.is_empty()
+            && !path_matches_accept_extensions(Path::new(trimmed), options.accept_extensions)
+        {
+            return Err(PathValidationError::UnsupportedExtension(
+                options.accept_extensions.to_vec(),
+            ));
+        }
+    }
+
     Ok(())
+}
+
+/// 跨平台静态路径合法性校验（零磁盘 I/O，通用语法与不完整盘符/UNC 校验）。
+pub fn validate_path(path: &str) -> Result<(), PathValidationError> {
+    validate_path_with_options(path, &PathValidationOptions::syntax_only())
+}
+
+/// 结合 [`PathValidationOptions`] 校验路径并返回结构化 [`PathValidationStatus`]。
+#[must_use]
+pub fn evaluate_path_status_with_options(
+    path: &str,
+    options: &PathValidationOptions<'_>,
+) -> PathValidationStatus {
+    match validate_path_with_options(path, options) {
+        Ok(()) => PathValidationStatus::Valid,
+        Err(PathValidationError::Empty) => PathValidationStatus::Empty,
+        Err(err) => PathValidationStatus::Invalid(err),
+    }
 }
 
 /// 校验路径并返回结构化 [`PathValidationStatus`]。
 #[must_use]
 pub fn evaluate_path_status(path: &str) -> PathValidationStatus {
-    match validate_path(path) {
-        Ok(()) => PathValidationStatus::Valid,
-        Err(PathValidationError::Empty) => PathValidationStatus::Empty,
-        Err(err) => PathValidationStatus::Invalid(err),
-    }
+    evaluate_path_status_with_options(path, &PathValidationOptions::syntax_only())
 }
 
 /// 规范化粘贴或提交的路径文本（零磁盘 I/O）。
@@ -520,6 +656,8 @@ pub struct PathPickerDesc {
     pub auto_validate: bool,
     /// 是否允许空路径通过静态校验（默认 `false`，适用于可选路径字段）。
     pub allow_empty: bool,
+    /// 是否要求输入具备绝对路径结构前缀（默认 `true`，拦截 `"asdfgh"` 等裸乱码；可通过 `.with_allow_relative(true)` 放行相对路径）。
+    pub require_absolute: bool,
     /// 是否始终为底部辅助/校验文案保留单行占位高度（默认 `false`）。
     pub reserve_helper_height: bool,
     /// 外部显式指定的校验视觉态（为 [`ValidationState::None`] 且开启 `auto_validate` 时自动推导）。
@@ -568,6 +706,7 @@ impl PathPickerDesc {
             read_only: false,
             auto_validate: true,
             allow_empty: false,
+            require_absolute: true,
             reserve_helper_height: false,
             validation: ValidationState::None,
             error_text: None,
@@ -654,6 +793,20 @@ impl PathPickerDesc {
     #[must_use]
     pub const fn with_allow_empty(mut self, allow_empty: bool) -> Self {
         self.allow_empty = allow_empty;
+        self
+    }
+
+    /// 设置是否显式放行相对路径（默认 `false`，即默认要求绝对路径结构以拦截裸乱码字符串）。
+    #[must_use]
+    pub const fn with_allow_relative(mut self, allow_relative: bool) -> Self {
+        self.require_absolute = !allow_relative;
+        self
+    }
+
+    /// 设置是否要求绝对路径结构（默认 `true`）。
+    #[must_use]
+    pub const fn with_require_absolute(mut self, require_absolute: bool) -> Self {
+        self.require_absolute = require_absolute;
         self
     }
 
@@ -811,6 +964,79 @@ impl PathPickerDesc {
         path_matches_accept_extensions(path, &self.accept_extensions)
     }
 
+    /// 基于统一只读 [`DragPayloadSummary`] 判定当前 `PathPicker` 对拖拽载荷的语义兼容性（零磁盘 I/O）。
+    ///
+    /// - `Compatible`：明确满足单选、本地路径、目录/文件类型与扩展名白名单约束；
+    /// - `Optimistic`：OS 外部异步探盘尚未完成（`probe_pending == true`），阶段 1 先行亮起引导态；
+    /// - `Incompatible(reason)`：已知不兼容（多选、非本地载荷、类型不符、扩展名不符或控件禁放），
+    ///   阶段 1 保持静默，仅光标悬停其上时再显式展示拒绝原因。
+    #[must_use]
+    pub fn evaluate_drag_acceptance(&self, summary: &DragPayloadSummary) -> DropAcceptance {
+        if !self.accepts_external_drop() {
+            return DropAcceptance::Incompatible("Drop is disabled".to_owned());
+        }
+        match evaluate_path_picker_payload_compatibility(
+            self.mode,
+            &self.accept_extensions,
+            summary,
+        ) {
+            PathPickerPayloadCompatibility::Optimistic(_) => DropAcceptance::Optimistic,
+            PathPickerPayloadCompatibility::Compatible(_) => DropAcceptance::Compatible,
+            PathPickerPayloadCompatibility::Incompatible(rejection) => {
+                DropAcceptance::Incompatible(
+                    self.labels.format_drop_rejection(self.mode, &rejection),
+                )
+            }
+        }
+    }
+
+    /// 基于全局拖拽状态快照解析当前 `PathPicker` 应呈现的双阶段拖放视觉态（零磁盘 I/O）。
+    ///
+    /// - 仅在 `ActiveDragKind::DataDrag`（含 `DragGuardPhase::Arming` 起拖即亮）且未被模态阻断时响应；
+    /// - 阶段 1：`Compatible` / `Optimistic` 切换至 [`PathPickerDropVisualState::Standby`]，
+    ///   已知不兼容保持静默 [`PathPickerDropVisualState::Normal`]；
+    /// - 阶段 2（光标悬停命中）：兼容/乐观切换 [`PathPickerDropVisualState::HoverAccept`]，
+    ///   不兼容切换 [`PathPickerDropVisualState::HoverReject`] 明确告知拒绝原因；
+    /// - 非 `DataDrag`（标签/窗口/分屏/框选/重排）绝对静默。
+    #[must_use]
+    pub fn resolve_drop_visual_state(
+        &self,
+        global_drag: &GlobalDragState,
+        is_hovered_target: bool,
+        blocked_by_modal: bool,
+    ) -> PathPickerDropVisualState {
+        if !self.accepts_external_drop()
+            || blocked_by_modal
+            || !global_drag.allows_data_drop_guidance()
+        {
+            return PathPickerDropVisualState::Normal;
+        }
+        let Some(summary) = global_drag.payload() else {
+            return PathPickerDropVisualState::Normal;
+        };
+        match evaluate_path_picker_payload_compatibility(
+            self.mode,
+            &self.accept_extensions,
+            summary,
+        ) {
+            PathPickerPayloadCompatibility::Compatible(_)
+            | PathPickerPayloadCompatibility::Optimistic(_) => {
+                if is_hovered_target {
+                    PathPickerDropVisualState::HoverAccept
+                } else {
+                    PathPickerDropVisualState::Standby
+                }
+            }
+            PathPickerPayloadCompatibility::Incompatible(reason) => {
+                if is_hovered_target {
+                    PathPickerDropVisualState::HoverReject(reason)
+                } else {
+                    PathPickerDropVisualState::Normal
+                }
+            }
+        }
+    }
+
     /// 派生拖放区变形分支的确定性子节点键。
     #[must_use]
     pub const fn drop_zone_key(root_key: u64) -> u64 {
@@ -886,6 +1112,12 @@ impl PathPickerDesc {
         root_key ^ 0x5041_5448_484C
     }
 
+    /// 派生无辅助槽模式下聚焦/悬停自动锚定校验错误气泡的确定性子节点键。
+    #[must_use]
+    pub const fn validation_tooltip_key(root_key: u64) -> u64 {
+        root_key ^ 0x5041_5448_5654
+    }
+
     /// 返回当前生效的浏览按钮悬停提示与无障碍名称。
     #[must_use]
     pub fn effective_browse_tooltip(&self) -> &str {
@@ -922,7 +1154,12 @@ impl PathPickerDesc {
         }
 
         if self.auto_validate {
-            let status = evaluate_path_status(current_text);
+            let options = PathValidationOptions {
+                mode: self.mode,
+                require_absolute: self.require_absolute,
+                accept_extensions: &self.accept_extensions,
+            };
+            let status = evaluate_path_status_with_options(current_text, &options);
             if matches!(status, PathValidationStatus::Empty) && self.allow_empty {
                 return (ValidationState::None, self.helper_text.clone());
             }
@@ -943,7 +1180,8 @@ impl PathPickerDesc {
         let (validation, _) = self.effective_validation(current_text);
         let mut input = TextInputDesc::text(current_text)
             .with_placeholder(self.placeholder.clone())
-            .with_validation(validation);
+            .with_validation(validation)
+            .with_validation_icon(true);
         input.rect = Rect::new(0.0, 0.0, 240.0, INPUT_HEIGHT);
         input.disabled = self.disabled;
         input.read_only = self.read_only;
@@ -1121,18 +1359,83 @@ pub fn format_extension_list(extensions: &[String]) -> String {
     }
 }
 
+/// 单一事实源的 `PathPicker` 拖拽载荷兼容性评估结果（零磁盘 I/O）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathPickerPayloadCompatibility<'a> {
+    /// 确认兼容，携带唯一合法本地路径引用。
+    Compatible(&'a Path),
+    /// OS 后台异步探盘尚未完成（`probe_pending == true`），乐观放行并携带唯一本地路径引用。
+    Optimistic(&'a Path),
+    /// 明确不兼容，携带结构化拒绝原因。
+    Incompatible(PathPickerDropRejection),
+}
+
+/// 基于统一 [`DragPayloadSummary`] 评估载荷是否兼容指定 `PathPickerMode` 与扩展名白名单（零磁盘 I/O）。
+///
+/// 统一服务阶段 1/2 视觉引导（[`PathPickerDesc::evaluate_drag_acceptance`] /
+/// [`PathPickerDesc::resolve_drop_visual_state`]）与运行时投放裁决，消除双份逻辑漂移。
+#[must_use]
+pub fn evaluate_path_picker_payload_compatibility<'a>(
+    mode: PathPickerMode,
+    accept_extensions: &[String],
+    summary: &'a DragPayloadSummary,
+) -> PathPickerPayloadCompatibility<'a> {
+    if summary.elevated_mode || summary.files.is_empty() {
+        return PathPickerPayloadCompatibility::Incompatible(
+            PathPickerDropRejection::NonLocalPayload,
+        );
+    }
+    if summary.files.len() > 1 || summary.total_count > 1 {
+        return PathPickerPayloadCompatibility::Incompatible(
+            PathPickerDropRejection::MultipleItems,
+        );
+    }
+    let entry = &summary.files[0];
+    if summary.probe_pending {
+        return PathPickerPayloadCompatibility::Optimistic(entry.path.as_path());
+    }
+    match mode {
+        PathPickerMode::Directory => match entry.kind {
+            DragEntryKind::Directory => {
+                PathPickerPayloadCompatibility::Compatible(entry.path.as_path())
+            }
+            DragEntryKind::File | DragEntryKind::Symlink | DragEntryKind::Unknown => {
+                PathPickerPayloadCompatibility::Incompatible(
+                    PathPickerDropRejection::RequiresDirectory,
+                )
+            }
+        },
+        PathPickerMode::File | PathPickerMode::SaveFile => match entry.kind {
+            DragEntryKind::File => {
+                if path_matches_accept_extensions(&entry.path, accept_extensions) {
+                    PathPickerPayloadCompatibility::Compatible(entry.path.as_path())
+                } else {
+                    PathPickerPayloadCompatibility::Incompatible(
+                        PathPickerDropRejection::UnsupportedExtension(accept_extensions.to_vec()),
+                    )
+                }
+            }
+            DragEntryKind::Directory | DragEntryKind::Symlink | DragEntryKind::Unknown => {
+                PathPickerPayloadCompatibility::Incompatible(PathPickerDropRejection::RequiresFile)
+            }
+        },
+    }
+}
+
 /// 判断本地路径是否满足扩展名白名单（零磁盘 I/O，不区分大小写，支持 `.tar.gz` 等复合后缀）。
 #[must_use]
 pub fn path_matches_accept_extensions(path: &Path, accept_extensions: &[String]) -> bool {
     if accept_extensions.is_empty() {
         return true;
     }
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let single_ext = path
+    // 跨平台提取末段文件名（兼容 Linux 上校验 Windows `\` 路径）。
+    let raw_name = path
+        .to_str()
+        .and_then(|s| s.rsplit(['/', '\\']).next())
+        .or_else(|| path.file_name().and_then(|n| n.to_str()))
+        .unwrap_or_default();
+    let file_name = raw_name.to_ascii_lowercase();
+    let single_ext = Path::new(raw_name)
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
@@ -2239,5 +2542,272 @@ mod tests {
         assert_eq!(alias.description.as_deref(), Some("Output folder"));
         assert!(!alias.drop_enabled);
         assert!(!alias.accepts_external_drop());
+    }
+
+    #[test]
+    fn path_picker_prefilters_standby_by_payload_acceptance_and_silences_non_data_drags() {
+        use unbound_workspace::{
+            ActiveDragKind, DragGuardPhase, DragPathEntry, NodeId, SlotId, WindowId,
+        };
+
+        let dir_picker = PathPickerDesc::directory(r"C:\Work");
+        let png_picker = PathPickerDesc::file(r"C:\Work\a.png").with_accept_extensions(["png"]);
+
+        let make_drag =
+            |payload: DragPayloadSummary, guard_phase: DragGuardPhase| GlobalDragState {
+                kind: ActiveDragKind::DataDrag {
+                    source_window: Some(WindowId::new(0)),
+                    is_external: false,
+                },
+                generation: 1,
+                payload: Some(payload),
+                guard_phase,
+                ..GlobalDragState::new()
+            };
+
+        // 1. Arming 态起拖即亮：目录载荷令目录框立即进入 Standby，文件框保持 Normal，悬停时才 HoverReject。
+        let dir_drag = make_drag(
+            DragPayloadSummary::from_directory(r"Z:\Assets\refs"),
+            DragGuardPhase::Arming,
+        );
+        assert_eq!(
+            dir_picker.evaluate_drag_acceptance(dir_drag.payload().unwrap()),
+            DropAcceptance::Compatible
+        );
+        assert_eq!(
+            dir_picker.resolve_drop_visual_state(&dir_drag, false, false),
+            PathPickerDropVisualState::Standby
+        );
+        assert_eq!(
+            dir_picker.resolve_drop_visual_state(&dir_drag, true, false),
+            PathPickerDropVisualState::HoverAccept
+        );
+        assert!(
+            png_picker
+                .evaluate_drag_acceptance(dir_drag.payload().unwrap())
+                .is_incompatible()
+        );
+        assert_eq!(
+            png_picker.resolve_drop_visual_state(&dir_drag, false, false),
+            PathPickerDropVisualState::Normal
+        );
+        assert_eq!(
+            png_picker.resolve_drop_visual_state(&dir_drag, true, false),
+            PathPickerDropVisualState::HoverReject(PathPickerDropRejection::RequiresFile)
+        );
+
+        // 2. OS 异步探盘未完成前返回 Optimistic，阶段 1 乐观进入 Standby。
+        let pending_drag = make_drag(
+            DragPayloadSummary::from_files([DragPathEntry::unknown(r"Z:\pending_item")])
+                .with_probe_pending(true),
+            DragGuardPhase::Armed,
+        );
+        assert_eq!(
+            dir_picker.evaluate_drag_acceptance(pending_drag.payload().unwrap()),
+            DropAcceptance::Optimistic
+        );
+        assert_eq!(
+            dir_picker.resolve_drop_visual_state(&pending_drag, false, false),
+            PathPickerDropVisualState::Standby
+        );
+
+        // 3. 多选、非文件载荷与扩展名不符：阶段 1 全部保持 Normal，悬停返回对应 HoverReject。
+        let multi_drag = make_drag(
+            DragPayloadSummary::from_files([
+                DragPathEntry::file(r"Z:\a.png"),
+                DragPathEntry::file(r"Z:\b.png"),
+            ]),
+            DragGuardPhase::Armed,
+        );
+        assert_eq!(
+            png_picker.resolve_drop_visual_state(&multi_drag, false, false),
+            PathPickerDropVisualState::Normal
+        );
+        assert_eq!(
+            png_picker.resolve_drop_visual_state(&multi_drag, true, false),
+            PathPickerDropVisualState::HoverReject(PathPickerDropRejection::MultipleItems)
+        );
+
+        let wrong_ext_drag = make_drag(
+            DragPayloadSummary::from_files([DragPathEntry::file(r"Z:\notes.txt")]),
+            DragGuardPhase::Armed,
+        );
+        assert_eq!(
+            png_picker.resolve_drop_visual_state(&wrong_ext_drag, false, false),
+            PathPickerDropVisualState::Normal
+        );
+        assert_eq!(
+            png_picker.resolve_drop_visual_state(&wrong_ext_drag, true, false),
+            PathPickerDropVisualState::HoverReject(PathPickerDropRejection::UnsupportedExtension(
+                vec!["png".to_owned()]
+            ))
+        );
+
+        let non_file_drag = make_drag(
+            DragPayloadSummary::new().with_custom_namespace("app.asset/tag"),
+            DragGuardPhase::Armed,
+        );
+        assert_eq!(
+            dir_picker.resolve_drop_visual_state(&non_file_drag, false, false),
+            PathPickerDropVisualState::Normal
+        );
+        assert_eq!(
+            dir_picker.resolve_drop_visual_state(&non_file_drag, true, false),
+            PathPickerDropVisualState::HoverReject(PathPickerDropRejection::NonLocalPayload)
+        );
+
+        // 4. 模态阻断与 5 类非 DataDrag 拖拽一律绝对静默。
+        assert_eq!(
+            dir_picker.resolve_drop_visual_state(&dir_drag, true, true),
+            PathPickerDropVisualState::Normal
+        );
+        for non_data_kind in [
+            ActiveDragKind::TabDrag {
+                source_window: WindowId::new(0),
+                slot_id: SlotId::new(1),
+                duplicate: false,
+            },
+            ActiveDragKind::WindowDrag {
+                source_window: WindowId::new(0),
+                dockable: true,
+            },
+            ActiveDragKind::SplitResizeDrag {
+                window_id: WindowId::new(0),
+                split_id: NodeId::new(1),
+                divider_index: 0,
+            },
+            ActiveDragKind::MarqueeSelect {
+                window_id: WindowId::new(0),
+                region_id: 1,
+            },
+            ActiveDragKind::ItemReorder {
+                window_id: WindowId::new(0),
+                list_id: 1,
+                item_id: 2,
+            },
+        ] {
+            let state = GlobalDragState {
+                kind: non_data_kind,
+                payload: Some(DragPayloadSummary::from_directory(r"Z:\Assets\refs")),
+                ..GlobalDragState::new()
+            };
+            assert_eq!(
+                dir_picker.resolve_drop_visual_state(&state, false, false),
+                PathPickerDropVisualState::Normal
+            );
+            assert_eq!(
+                dir_picker.resolve_drop_visual_state(&state, true, false),
+                PathPickerDropVisualState::Normal
+            );
+        }
+    }
+
+    #[test]
+    fn enhanced_static_validation_rejects_incomplete_drive_unc_bare_text_and_file_constraints() {
+        // 1. 不完整 Windows 盘符与不完整 UNC（即使在 syntax_only 下也拒绝）。
+        assert_eq!(
+            validate_path("Z:"),
+            Err(PathValidationError::IncompleteDrivePath)
+        );
+        assert_eq!(
+            validate_path("Z:foo"),
+            Err(PathValidationError::IncompleteDrivePath)
+        );
+        assert_eq!(
+            validate_path(r"\\"),
+            Err(PathValidationError::IncompleteUncPath)
+        );
+        assert_eq!(
+            validate_path(r"\\server"),
+            Err(PathValidationError::IncompleteUncPath)
+        );
+        assert_eq!(
+            validate_path(r"\\server\"),
+            Err(PathValidationError::IncompleteUncPath)
+        );
+        assert_eq!(validate_path(r"\\server\share"), Ok(()));
+        assert_eq!(validate_path(r"Z:\"), Ok(()));
+        assert_eq!(validate_path("Z:/"), Ok(()));
+
+        // 2. PathPickerDesc 默认 require_absolute: true，拦截裸乱码与相对路径。
+        let dir_picker = PathPickerDesc::directory("");
+        assert!(dir_picker.require_absolute);
+        for bad in [
+            "asdfgh",
+            "12345",
+            "./relative/path",
+            "../parent/dir",
+            "foo/bar",
+        ] {
+            let (state, msg) = dir_picker.effective_validation(bad);
+            assert_eq!(state, ValidationState::Error, "expected error for {bad:?}");
+            assert!(msg.is_some());
+        }
+        for good in [
+            r"C:\",
+            "D:/Games/Sandbox",
+            "/usr/local/share",
+            "~/Documents",
+            r"~\Documents",
+            r"\\server\share\folder",
+        ] {
+            let (state, _) = dir_picker.effective_validation(good);
+            assert_eq!(state, ValidationState::None, "expected valid for {good:?}");
+        }
+
+        // 3. `.with_allow_relative(true)` 显式放行相对路径，但仍拦截不完整盘符与不完整 UNC。
+        let rel_picker = PathPickerDesc::directory("").with_allow_relative(true);
+        assert!(!rel_picker.require_absolute);
+        assert_eq!(
+            rel_picker.effective_validation("./relative/path").0,
+            ValidationState::None
+        );
+        assert_eq!(
+            rel_picker.effective_validation("../parent/dir").0,
+            ValidationState::None
+        );
+        assert_eq!(
+            rel_picker.effective_validation("Z:").0,
+            ValidationState::Error
+        );
+        assert_eq!(
+            rel_picker.effective_validation(r"\\server").0,
+            ValidationState::Error
+        );
+
+        // 4. File / SaveFile 模式拒绝末尾分隔符并校验 accept_extensions 白名单。
+        for mode in [PathPickerMode::File, PathPickerMode::SaveFile] {
+            let file_picker = PathPickerDesc::new("")
+                .with_mode(mode)
+                .with_accept_extensions(["png", ".tar.gz"]);
+            assert_eq!(
+                file_picker.effective_validation(r"C:\Images\").0,
+                ValidationState::Error
+            );
+            assert_eq!(
+                file_picker.effective_validation("/tmp/dir/").0,
+                ValidationState::Error
+            );
+            let (ext_state, ext_msg) = file_picker.effective_validation(r"C:\Images\photo.jpg");
+            assert_eq!(ext_state, ValidationState::Error);
+            assert!(
+                ext_msg
+                    .as_deref()
+                    .is_some_and(|m| m.contains(".png") && m.contains(".tar.gz"))
+            );
+            assert_eq!(
+                file_picker.effective_validation(r"C:\Images\photo.PNG").0,
+                ValidationState::None
+            );
+            assert_eq!(
+                file_picker.effective_validation("/tmp/release.tar.gz").0,
+                ValidationState::None
+            );
+        }
+
+        // 5. PathPickerDesc 生成的 TextInputDesc 默认启用尾部单色校验状态图标。
+        let input_desc = dir_picker.text_input_desc("asdfgh");
+        assert!(input_desc.show_validation_icon);
+        assert_eq!(input_desc.validation, ValidationState::Error);
     }
 }

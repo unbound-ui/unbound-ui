@@ -18,6 +18,7 @@ mod form_binding;
 mod form_validation;
 mod frame_pacing_runtime;
 mod gesture_session;
+mod global_drag_state_contract;
 #[cfg(feature = "control-plane")]
 mod headless_launch;
 mod icon_motion_runtime;

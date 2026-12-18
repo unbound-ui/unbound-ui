@@ -19,6 +19,7 @@ pub mod input;
 pub mod layout;
 pub mod motion;
 pub mod parity_report;
+pub mod path_picker;
 pub mod settings;
 pub mod systems;
 pub mod text_render;
@@ -122,6 +123,7 @@ impl CategoryId {
                 PageId::Toggles,
                 PageId::Sliders,
                 PageId::TextField,
+                PageId::PathPicker,
             ],
             Self::Layout => &[PageId::Flex, PageId::Overlays, PageId::DragDrop],
             Self::Collections => &[PageId::ListView, PageId::Assets],
@@ -296,10 +298,12 @@ pub enum PageId {
     Icons,
     /// 统一超椭圆圆角系统专题页：覆盖数学对比、全局联动墙与粗描边/阴影/裁剪放大检视。
     Corners,
+    /// 路径选择器与全局拖拽引导交互演示页。
+    PathPicker,
 }
 
 impl PageId {
-    pub const ALL: [PageId; 30] = [
+    pub const ALL: [PageId; 31] = [
         PageId::Home,
         PageId::Colors,
         PageId::Typography,
@@ -330,6 +334,7 @@ impl PageId {
         PageId::Backdrop,
         PageId::Icons,
         PageId::Corners,
+        PageId::PathPicker,
     ];
 
     #[must_use]
@@ -366,6 +371,7 @@ impl PageId {
             Self::Backdrop => 27,
             Self::Icons => 28,
             Self::Corners => 29,
+            Self::PathPicker => 30,
         }
     }
 
@@ -386,7 +392,9 @@ impl PageId {
             | Self::Vector
             | Self::Icons
             | Self::Corners => CategoryId::Design,
-            Self::Buttons | Self::Toggles | Self::Sliders | Self::TextField => CategoryId::Basic,
+            Self::Buttons | Self::Toggles | Self::Sliders | Self::TextField | Self::PathPicker => {
+                CategoryId::Basic
+            }
             Self::Flex | Self::Overlays | Self::DragDrop => CategoryId::Layout,
             Self::ListView | Self::Assets => CategoryId::Collections,
             Self::Viewport | Self::Marquee | Self::Undo => CategoryId::Canvas,
@@ -417,6 +425,7 @@ impl PageId {
             Self::Toggles => input::TOGGLES_INFO,
             Self::Sliders => input::SLIDERS_INFO,
             Self::TextField => input::TEXT_INFO,
+            Self::PathPicker => path_picker::PATH_PICKER_INFO,
             Self::Flex => layout::FLEX_INFO,
             Self::Overlays => layout::OVERLAYS_INFO,
             Self::DragDrop => layout::DRAG_INFO,
@@ -506,6 +515,11 @@ impl PageId {
                 "文本输入与拼音检索",
                 "文本输入框",
                 "带光标闪烁、拖拽选区、IME 预编辑候选条以及全量汉字拼音/双拼实时过滤沙盒的文本表面。",
+            ),
+            Self::PathPicker => (
+                "路径选择器与全局拖拽引导",
+                "路径选择器",
+                "零磁盘 I/O 静态路径校验、零抖动聚焦错误气泡，以及单源 GlobalDragState 语义过滤引导与 DragGuardSession 安全投放闭环。",
             ),
             Self::Flex => (
                 "弹性布局与盒模型沙盒",
@@ -623,6 +637,7 @@ impl PageId {
             Self::Toggles => input::TOGGLE_EXAMPLES,
             Self::Sliders => input::SLIDER_EXAMPLES,
             Self::TextField => input::TEXT_EXAMPLES,
+            Self::PathPicker => path_picker::PATH_PICKER_EXAMPLES,
             Self::Flex => layout::FLEX_EXAMPLES,
             Self::Overlays => layout::OVERLAY_EXAMPLES,
             Self::DragDrop => layout::DRAG_EXAMPLES,
@@ -662,6 +677,7 @@ impl PageId {
             Self::Toggles => "开关 复选框 单选 分段器",
             Self::Sliders => "滑块 进度条 磁吸 区间",
             Self::TextField => "文本输入框 选区 输入法 拼音双拼检索",
+            Self::PathPicker => "路径选择器 文件夹 文件 拖放 拖拽 校验 相对路径 绝对路径 扩展名",
             Self::Flex => "弹性布局 盒模型 网格",
             Self::Overlays => "浮层 模态框 抽屉 提示框",
             Self::DragDrop => "拖拽 拖放 列表排序",

@@ -237,7 +237,9 @@ impl Scrollbar {
 
 /// 计算内容区外层最大纵向滚动距离；锁屏检视台模板与模块化设置页禁用外层滚动。
 fn content_max_scroll(layout: &ShellLayout, page: &PageLayout) -> f32 {
-    if page.template == PageTemplate::Inspector || page.page == PageId::Settings {
+    if page.template == PageTemplate::Inspector
+        || matches!(page.page, PageId::Settings | PageId::PathPicker)
+    {
         return 0.0;
     }
     (page.content_height - layout.content.size.y + 48.0).max(0.0)
@@ -7372,6 +7374,7 @@ const fn nav_page_icon(page: PageId) -> FluentIcon {
         PageId::Components => FluentIcon::ChevronDown,
         PageId::Telemetry => FluentIcon::Chart,
         PageId::Settings => FluentIcon::Settings,
+        PageId::PathPicker => FluentIcon::Folder,
         _ => match page.category() {
             CategoryId::Design => FluentIcon::Layers,
             CategoryId::Components => FluentIcon::Grid,
@@ -8182,7 +8185,7 @@ fn draw_page(
     layout: &ShellLayout,
     page: &PageLayout,
 ) {
-    if state.active_page == PageId::Settings {
+    if matches!(state.active_page, PageId::Settings | PageId::PathPicker) {
         return;
     }
     let palette = *canvas.palette;

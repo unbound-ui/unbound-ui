@@ -87,6 +87,12 @@ const INNER_BUTTON_MARGIN: f32 = 4.0;
 pub const TEXT_INPUT_CLIP_IDX: u32 = 1;
 /// 水平滚动时为 1.5px 光标预留的右侧余量，防止光标贴边时被文本裁剪区切半。
 const CARET_SCROLL_MARGIN: f32 = 2.0;
+/// 尾部单色校验状态图标的光学尺寸（逻辑像素）。
+const VALIDATION_ICON_SIZE: f32 = 16.0;
+/// 尾部单色校验状态图标距输入框右缘的内边距（逻辑像素）。
+const VALIDATION_ICON_RIGHT_PADDING: f32 = 8.0;
+/// 尾部单色校验状态图标与左侧文本裁剪区之间的水平间隔（逻辑像素）。
+const VALIDATION_ICON_TEXT_GAP: f32 = 6.0;
 
 /// 文本输入框可识别的用户操作。
 ///
@@ -252,6 +258,8 @@ pub struct TextInputDesc {
     pub text_align: AlignX,
     /// 无边框内嵌模式：隐藏自身背景、描边、底边强调条与外扩焦点环，便于嵌入自定义圆角容器。
     pub borderless: bool,
+    /// 是否在存在校验错误或警告时于输入框尾部内嵌单色状态图标（严守 ADR-0078，零布局偏移）。
+    pub show_validation_icon: bool,
 }
 
 impl TextInputDesc {
@@ -277,6 +285,7 @@ impl TextInputDesc {
             font_size: TEXT_INPUT_FONT_SIZE,
             text_align: AlignX::Left,
             borderless: false,
+            show_validation_icon: false,
         }
     }
 
@@ -291,6 +300,13 @@ impl TextInputDesc {
     #[must_use]
     pub const fn borderless(mut self, borderless: bool) -> Self {
         self.borderless = borderless;
+        self
+    }
+
+    /// 启用或关闭尾部单色校验状态图标（`Error` / `Warning` 时自动内嵌显示并避让文本裁剪区）。
+    #[must_use]
+    pub const fn with_validation_icon(mut self, show: bool) -> Self {
+        self.show_validation_icon = show;
         self
     }
 
@@ -446,18 +462,60 @@ impl TextInputDesc {
         self.text_content_rect_for(false, self.disabled)
     }
 
+    /// 计算尾部单色校验状态图标的布局矩形；无校验状态或未开启时返回 `None`。
+    #[must_use]
+    pub fn validation_icon_rect(&self) -> Option<Rect> {
+        self.validation_icon_rect_for(false, self.disabled)
+    }
+
+    /// 结合当前文本非空态与禁用态计算尾部单色校验状态图标矩形。
+    #[must_use]
+    pub fn validation_icon_rect_for(&self, has_text: bool, disabled: bool) -> Option<Rect> {
+        if !self.show_validation_icon
+            || self.validation == ValidationState::None
+            || self.borderless
+        {
+            return None;
+        }
+        let has_trailing_button =
+            self.copyable || (self.clearable && has_text && !disabled && !self.read_only);
+        let right_edge = if has_trailing_button {
+            self.rect.max().x
+                - INNER_BUTTON_MARGIN * 2.0
+                - INNER_BUTTON_WIDTH
+                - VALIDATION_ICON_TEXT_GAP
+        } else {
+            self.rect.max().x - VALIDATION_ICON_RIGHT_PADDING
+        };
+        let x = (right_edge - VALIDATION_ICON_SIZE).max(self.rect.origin.x);
+        let y = self.rect.origin.y + (self.rect.height() - VALIDATION_ICON_SIZE) * 0.5;
+        Some(Rect::new(x, y, VALIDATION_ICON_SIZE, VALIDATION_ICON_SIZE))
+    }
+
     /// 结合当前文本非空态与禁用态计算文本内容区矩形。
     ///
-    /// 当开启 `copyable`，或开启 `clearable` 且当前存在可清除文本时，右侧统一扣除内嵌按钮占位宽。
+    /// 当开启 `copyable`，或开启 `clearable` 且当前存在可清除文本时，右侧统一扣除内嵌按钮占位宽；
+    /// 当开启 `show_validation_icon` 且存在校验错误/警告时，同步为尾部单色状态图标预留空间。
     #[must_use]
     pub fn text_content_rect_for(&self, has_text: bool, disabled: bool) -> Rect {
         let pad_x = text_input_horizontal_padding(self.rect.width());
         let has_trailing_button =
             self.copyable || (self.clearable && has_text && !disabled && !self.read_only);
-        let right_inset = if has_trailing_button {
-            INNER_BUTTON_WIDTH + INNER_BUTTON_MARGIN * 2.0
-        } else {
-            pad_x
+        let has_validation_icon = self.show_validation_icon
+            && self.validation != ValidationState::None
+            && !self.borderless;
+        let right_inset = match (has_trailing_button, has_validation_icon) {
+            (true, true) => {
+                INNER_BUTTON_WIDTH
+                    + INNER_BUTTON_MARGIN * 2.0
+                    + VALIDATION_ICON_SIZE
+                    + VALIDATION_ICON_TEXT_GAP * 2.0
+            }
+            (true, false) => INNER_BUTTON_WIDTH + INNER_BUTTON_MARGIN * 2.0,
+            (false, true) => {
+                VALIDATION_ICON_RIGHT_PADDING + VALIDATION_ICON_SIZE + VALIDATION_ICON_TEXT_GAP
+            }
+            (false, false) => pad_x,
         };
         Rect::new(
             self.rect.origin.x + pad_x,
@@ -1375,15 +1433,18 @@ pub fn emit_text_input(
     clips.push(GpuClipNode::from_aabb(text_clip_rect.to_min_max_array()));
 
     // 聚焦态底部 2px 强调条（`TextControlBorderThemeThicknessFocused = 1,1,1,2`）。
-    // 始终写入图元池，仅调整不透明度，避免聚焦时重建图元索引。
+    // 聚焦且处于 `ValidationState::Error` / `Warning` 时保留高对比语义色底条，不再隐藏；
+    // 始终写入图元池，仅调整令牌与不透明度，避免聚焦时重建图元索引。
+    let focus_bar_token = match desc.validation {
+        ValidationState::None => Token::PRIMARY,
+        ValidationState::Error => Token::INPUT_BORDER_ERROR,
+        ValidationState::Warning => Token::INPUT_BORDER_WARNING,
+    };
     primitives.push(focus_underline_clipped(
         rect,
         z,
-        if !desc.borderless
-            && state.focused
-            && !state.disabled
-            && desc.validation == ValidationState::None
-        {
+        focus_bar_token,
+        if !desc.borderless && state.focused && !state.disabled {
             1.0
         } else {
             0.0
@@ -1620,10 +1681,30 @@ pub fn emit_text_input(
         unbound_input::TextInputMode::None
     };
 
+    let mut icons = Vec::new();
+    if let Some(icon_rect) = desc.validation_icon_rect_for(!edit.text().is_empty(), state.disabled)
+    {
+        let (icon, color) = match desc.validation {
+            ValidationState::Error => (unbound_icons::FluentIcon::Error, Token::ERROR),
+            ValidationState::Warning => (unbound_icons::FluentIcon::Warning, Token::WARNING),
+            ValidationState::None => unreachable!(),
+        };
+        crate::shell::push_widget_icon_command(
+            &crate::shell::WidgetIcon::fluent(icon),
+            icon_rect,
+            VALIDATION_ICON_SIZE,
+            color,
+            state.disabled,
+            z.saturating_add(1),
+            &mut icons,
+        );
+    }
+
     let mut out = WidgetOutput {
         primitives,
         payloads,
         clips,
+        icons,
         hit,
         a11y: Some(a11y),
         focusable: !effective_disabled,
@@ -1688,6 +1769,7 @@ pub(crate) fn rounded_clip_node(rect: Rect, radius: f32) -> GpuClipNode {
 pub(crate) fn focus_underline_clipped(
     rect: Rect,
     z: u16,
+    fill_token: Token,
     opacity: f32,
     clip_idx: u32,
 ) -> GpuPrimitiveInstance {
@@ -1699,7 +1781,7 @@ pub(crate) fn focus_underline_clipped(
             FOCUS_BAR_HEIGHT,
         ),
         [0.0; 4],
-        Token::PRIMARY,
+        fill_token,
         Token::NONE,
         0.0,
         0.0,
@@ -2423,5 +2505,119 @@ mod tests {
             u32::from(Token::CONTROL_STROKE.raw())
         );
         assert_eq!(bg.border_width(), 1.0);
+    }
+
+    #[test]
+    fn focused_error_and_warning_keep_2px_semantic_bottom_bar() {
+        let edit = TextEditState::with_text("bad");
+        let focused = ControlState {
+            focused: true,
+            ..ControlState::default()
+        };
+
+        for (validation, expected_token) in [
+            (ValidationState::Error, Token::INPUT_BORDER_ERROR),
+            (ValidationState::Warning, Token::INPUT_BORDER_WARNING),
+        ] {
+            let d = desc().with_validation(validation);
+            let out = emit_text_input(
+                1,
+                &d,
+                focused,
+                &edit,
+                &TextInputVisual::default(),
+                &mut [],
+            );
+            // 1=focus_underline，聚焦校验态保留 2px 语义强调底条且图元总数不变。
+            assert_eq!(out.primitives.len(), 6);
+            let bar = &out.primitives[1];
+            assert_eq!(bar.size[1], FOCUS_BAR_HEIGHT);
+            assert_eq!(bar.fill_token_or_uv, u32::from(expected_token.raw()));
+            assert_eq!(bar.opacity(), 1.0);
+
+            // 失焦或禁用时隐藏 2px 强调底条。
+            let unfocused_out = emit_text_input(
+                1,
+                &d,
+                ControlState::default(),
+                &edit,
+                &TextInputVisual::default(),
+                &mut [],
+            );
+            assert_eq!(unfocused_out.primitives[1].opacity(), 0.0);
+        }
+    }
+
+    #[test]
+    fn trailing_validation_icon_emits_monochrome_icon_and_reserves_text_clip_width() {
+        let edit = TextEditState::with_text("invalid-path");
+        let plain = desc().with_validation_icon(true);
+        let err = desc()
+            .with_validation(ValidationState::Error)
+            .with_validation_icon(true);
+        let warn = desc()
+            .with_validation(ValidationState::Warning)
+            .with_validation_icon(true);
+
+        let plain_clip = plain.text_content_rect_for(true, false);
+        let err_clip = err.text_content_rect_for(true, false);
+        assert!(
+            err_clip.width() < plain_clip.width(),
+            "validation icon must narrow text clip rect to prevent overlap"
+        );
+        let icon_rect = err.validation_icon_rect().expect("error icon rect");
+        assert!(
+            err_clip.max().x <= icon_rect.origin.x,
+            "text clip right edge ({}) must not overlap icon left edge ({})",
+            err_clip.max().x,
+            icon_rect.origin.x
+        );
+
+        let out_plain = emit_text_input(
+            1,
+            &plain,
+            ControlState::default(),
+            &edit,
+            &TextInputVisual::default(),
+            &mut [],
+        );
+        assert!(out_plain.icons.is_empty());
+
+        let out_err = emit_text_input(
+            1,
+            &err,
+            ControlState::default(),
+            &edit,
+            &TextInputVisual::default(),
+            &mut [],
+        );
+        assert_eq!(out_err.primitives.len(), out_plain.primitives.len());
+        assert_eq!(out_err.icons.len(), 1);
+        assert_eq!(out_err.icons[0].options.color, Token::ERROR);
+        assert!(matches!(
+            out_err.icons[0].source,
+            unbound_icons::IconSource::Fluent {
+                icon: unbound_icons::FluentIcon::Error,
+                ..
+            }
+        ));
+
+        let out_warn = emit_text_input(
+            1,
+            &warn,
+            ControlState::default(),
+            &edit,
+            &TextInputVisual::default(),
+            &mut [],
+        );
+        assert_eq!(out_warn.icons.len(), 1);
+        assert_eq!(out_warn.icons[0].options.color, Token::WARNING);
+        assert!(matches!(
+            out_warn.icons[0].source,
+            unbound_icons::IconSource::Fluent {
+                icon: unbound_icons::FluentIcon::Warning,
+                ..
+            }
+        ));
     }
 }
