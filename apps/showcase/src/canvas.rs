@@ -2167,7 +2167,9 @@ mod tests {
         let mut scene = Gallery::new();
         let mut labels = Labels::new();
         let palette = palette();
-        let mut canvas = canvas(&mut scene, &mut labels, &palette);
+        let mut canvas = canvas(&mut scene, &mut labels, &palette).with_surface_context(
+            unbound_widgets::SurfaceContext::default().with_supports_backdrop(true),
+        );
         let anchor = Rect::new(120.0, 140.0, 80.0, 28.0);
         let viewport = canvas.viewport;
         let desc = TooltipDesc::rich(anchor, viewport, Vec2::new(140.0, 32.0))

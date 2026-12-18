@@ -901,7 +901,7 @@ pub fn emit_media_progress_bar(
         primitives.push(surface(fill_rect, track_radius, fill_token, desc.z + 2));
     }
 
-    // 4. 悬停/擦洗指示线与缩略图预览槽位（缩略图预览外框统一经由 `SurfaceChrome::overlay` 解析）。
+    // 4. 悬停/擦洗指示线与缩略图预览槽位（常规流兼容：`SurfaceChrome::panel`，ADR-0126 / #2227）。
     let mut surfaces = smallvec::SmallVec::new();
     if let Some(preview_ratio) = state.scrub_ratio.or(state.hover_ratio) {
         let preview_opacity = if control.disabled { 0.0 } else { 1.0 };
@@ -931,7 +931,7 @@ pub fn emit_media_progress_bar(
                 state.thumbnail_preview_rect(track, eff_preview_size, bounds)
             {
                 surfaces.push(
-                    SurfaceChrome::overlay(preview_rect, desc.z + 5)
+                    SurfaceChrome::panel(preview_rect, desc.z + 5)
                         .with_node(node)
                         .with_radius(ACRYLIC_OVERLAY_RADIUS)
                         .with_elevation(OverlayElevationTier::Tooltip)
@@ -1865,10 +1865,10 @@ pub fn emit_media_transport_controls(
     let primitives = Vec::with_capacity(32 + text_glyphs.len());
     let payloads = Vec::with_capacity(16 + text_glyphs.len());
 
-    // 1. 控制条悬浮表面背景统一经由 `SurfaceChrome::overlay` 解析（8dp 圆角、0 外扩投影）。
+    // 1. 控制条悬浮表面背景统一经由 `SurfaceChrome::panel` 解析（8dp 圆角、0 外扩投影，兼容常规流 `< PORTAL_Z_BASE`）。
     let mut surfaces = smallvec::SmallVec::new();
     surfaces.push(
-        SurfaceChrome::overlay(desc.rect, desc.z)
+        SurfaceChrome::panel(desc.rect, desc.z)
             .with_node(node)
             .with_radius(TRANSPORT_RADIUS)
             .with_shadow(0.0),
@@ -2624,7 +2624,7 @@ mod tests {
         let out = emit_media_progress_bar(42, &desc, &state, idle(), &[]);
         assert!(out.hit.is_some());
         assert!(out.a11y.is_some());
-        // 轨道 + 缓冲 + 进度 + 悬停线 + 拇指外盘 + 拇指内芯 = 6 个图元，缩略图预览外框经 `SurfaceChrome::overlay` 发射。
+        // 轨道 + 缓冲 + 进度 + 悬停线 + 拇指外盘 + 拇指内芯 = 6 个图元，缩略图预览外框经 `SurfaceChrome::panel` 发射。
         assert!(out.primitives.len() >= 6);
         assert_eq!(out.surfaces.len(), 1);
         assert_eq!(out.surfaces[0].corner_radii, [ACRYLIC_OVERLAY_RADIUS; 4]);
