@@ -2075,7 +2075,11 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
             *self.frame_dropped = true;
             *self.swapchain_dirty = true;
             self.runtime.invalidate();
-            if self.content_shield.requires_cloak_before_reveal()
+            let can_reveal_now = self.residency.is_visible()
+                && !pacer.is_minimized()
+                && window.is_none_or(|w| !w.is_minimized());
+            if can_reveal_now
+                && self.content_shield.requires_cloak_before_reveal()
                 && !self.deferred_reveal.is_pending()
             {
                 if let Some(window) = window {
@@ -2286,11 +2290,17 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
             window.set_visible_no_activate(true);
             if was_cloak_mode {
                 window.set_dwm_cloaked(false);
+                if !self.content_shield.is_active() && window.is_iconic_representation_enabled() {
+                    let _ = window.set_iconic_representation(false, None);
+                }
             }
         } else {
             window.set_visible(true);
             if was_cloak_mode {
                 window.set_dwm_cloaked(false);
+                if !self.content_shield.is_active() && window.is_iconic_representation_enabled() {
+                    let _ = window.set_iconic_representation(false, None);
+                }
             }
             if action.activate_foreground {
                 window.activate_foreground();
@@ -3368,14 +3378,26 @@ mod tests {
             }
         );
 
-        // 2. 即使此时 pacer 进入挂起态（is_suspended() == true），高优先级护盾重绘通道仍可绕过节流。
+        // 2. 锁屏静默态下不得开启高优先级忙等重绘，维持 0-FPS 休眠。
+        assert!(
+            !lifecycle.has_high_priority_redraw_channel(),
+            "SessionLocked dormant state must not enable high-priority busy redraw"
+        );
+
+        // 3. 收到 SessionUnlocked 进入 CloakBeforeReveal 后，即使 pacer 处于挂起态，高优先级重绘通道也必须绕过节流。
+        assert!(lifecycle.apply_system_session_event_with_buffer_count(
+            &mut pacer,
+            unbound_platform::SystemSessionEvent::SessionUnlocked,
+            3,
+            None,
+        ));
         pacer.set_visible(false);
         assert!(pacer.is_suspended());
         assert!(lifecycle.has_high_priority_redraw_channel());
         let (skip, _resumed) = lifecycle.should_skip_frame_for_throttle(&pacer);
         assert!(
             !skip,
-            "护盾净帧冲刷态必须绕过 pacer.is_suspended()，不得被节流跳过"
+            "shield clean-present flush must bypass pacer.is_suspended() without throttling"
         );
     }
 
@@ -3445,7 +3467,11 @@ mod tests {
         assert!(!lifecycle.apply_minimized_event(&mut pacer, true, None));
         assert!(pacer.is_minimized());
         assert!(lifecycle.content_shield.is_cloaked());
-        assert!(lifecycle.content_shield.needs_clean_present_before_uncloak());
+        assert!(
+            lifecycle
+                .content_shield
+                .needs_clean_present_before_uncloak()
+        );
 
         // 2. 最小化期间收到锁屏解锁或电源唤醒：严禁提前武装 160ms reveal_deadline 或 deferred_reveal。
         let _ = lifecycle.apply_system_session_event_with_buffer_count(
@@ -3475,7 +3501,11 @@ mod tests {
             "minimized window must not arm deferred_reveal on SessionUnlocked/PowerResumed"
         );
         assert!(lifecycle.content_shield.is_cloaked());
-        assert!(lifecycle.content_shield.needs_clean_present_before_uncloak());
+        assert!(
+            lifecycle
+                .content_shield
+                .needs_clean_present_before_uncloak()
+        );
 
         // 3. 真正从任务栏恢复（Minimized(false)）时才进入 CloakBeforeReveal。
         assert!(lifecycle.apply_minimized_event(&mut pacer, false, None));
@@ -3522,7 +3552,11 @@ mod tests {
         );
         assert!(cloaked);
         assert!(lifecycle.content_shield.is_cloaked());
-        assert!(lifecycle.content_shield.needs_clean_present_before_uncloak());
+        assert!(
+            lifecycle
+                .content_shield
+                .needs_clean_present_before_uncloak()
+        );
         assert!(*lifecycle.swapchain_dirty);
         assert_eq!(
             lifecycle.content_shield.pending_flush_mode(),
