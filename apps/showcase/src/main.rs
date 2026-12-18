@@ -2276,10 +2276,13 @@ fn main() {
     };
 
     unbound_app::crash::install_panic_hook(
-        unbound_app::crash::CrashReportConfig::new("unbound-showcase", env!("SHOWCASE_APP_VERSION"))
-            .with_interactive_dialog(matches!(&command, Command::Gallery(_)))
-            .with_copy_to_clipboard(true)
-            .with_issue_url("https://github.com/unbound-ui/unbound-ui/issues/new"),
+        unbound_app::crash::CrashReportConfig::new(
+            "unbound-showcase",
+            env!("SHOWCASE_APP_VERSION"),
+        )
+        .with_interactive_dialog(matches!(&command, Command::Gallery(_)))
+        .with_copy_to_clipboard(true)
+        .with_issue_url("https://github.com/unbound-ui/unbound-ui/issues/new"),
     );
 
     match command {
