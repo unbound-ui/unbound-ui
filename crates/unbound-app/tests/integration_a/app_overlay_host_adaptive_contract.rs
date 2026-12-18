@@ -18,8 +18,9 @@ use unbound_math::{Rect, Vec2};
 use unbound_widgets::{
     Command, CommandPaletteDesc, CommandPaletteState, ContextMenuState, InputDropdownFooter,
     InputDropdownShortcutItem, MenuDesc, MenuItem, Placement, ScrollbarAxis, SearchBoxDesc,
-    SearchBoxMode, SearchBoxState, SearchItem, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
-    TabActionsFlyoutState, TabActionsFlyoutWidget, tab_actions_flyout_overlay_node, workspace_tab_list_node,
+    SearchBoxMode, SearchBoxState, SearchItem, TOOLTIP_VIEWPORT_MARGIN, TabActionsFlyoutState,
+    TabActionsFlyoutWidget, place_adaptive_popup, tab_actions_flyout_overlay_node,
+    workspace_tab_list_node,
 };
 use unbound_workspace::{ContentId, WindowId, Workspace, WorkspacePolicy};
 
@@ -162,7 +163,11 @@ fn workspace_shell_overflow_dropdown_three_tier_viewport_contract() {
             external_space_tabs: Vec::new(),
         };
         let rows = state.resolve_rows(&widget.open_tabs, &[], &[]);
-        assert_eq!(rows.len(), tab_count, "empty query in compact mode shows only open tabs");
+        assert_eq!(
+            rows.len(),
+            tab_count,
+            "empty query in compact mode shows only open tabs"
+        );
         widget.compute_geometry(rows.len())
     };
 

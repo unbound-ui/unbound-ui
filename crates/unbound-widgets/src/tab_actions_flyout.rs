@@ -732,7 +732,11 @@ impl TabActionsFlyoutWidget {
     pub fn compute_geometry(&self, row_count: usize) -> TabActionsFlyoutGeometry {
         let top_actions = self.top_actions();
         let top_h = top_actions.len() as f32 * TAB_ACTIONS_ROW_HEIGHT;
-        let divider_h = if top_actions.is_empty() { 0.0_f32 } else { 9.0_f32 };
+        let divider_h = if top_actions.is_empty() {
+            0.0_f32
+        } else {
+            9.0_f32
+        };
         let search_h = TAB_ACTIONS_SEARCH_HEIGHT;
         let list_natural_h = if row_count == 0 {
             TAB_ACTIONS_RESULT_ROW_HEIGHT
