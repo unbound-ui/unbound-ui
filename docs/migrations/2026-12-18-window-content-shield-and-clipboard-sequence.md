@@ -6,7 +6,7 @@ crates:
   - unbound-app
   - unbound-ui
 adrs:
-  - "0144"
+  - "0145"
   - "0092"
   - "0062"
 summary: 新增通用窗口内容护盾体系（DWMWA_CLOAK 隐身显现 Cloak-Before-Reveal、系统事件同步护盾、多缓冲清零 SwapchainFlushOnShield、DWM_CLOAKED_APP 遮挡区分、纯 CPU Iconic 占位缩略图、MinimizeAfterCleanPresent 与多窗统一门控），并在 unbound-ui 门面层完整透出全部护盾接口与 SystemClipboard::sequence_number() 查询。

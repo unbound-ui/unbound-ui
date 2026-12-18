@@ -1792,6 +1792,9 @@ pub(crate) fn try_present_solid_clear_color_frame(
     if width == 0 || height == 0 {
         return false;
     }
+    if renderer.wait_for_previous_frame().is_err() {
+        return false;
+    }
     let Ok(unbound_gpu::surface::AcquireOutcome::Ready { image, .. }) =
         swapchain.acquire_outcome(100_000_000)
     else {
@@ -1855,12 +1858,86 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
         (false, false)
     }
 
+    /// 切换内容护盾激活态（可选同步 Iconic 占位规格），统一单窗与多窗路径：
+    /// - 当 `active == true` 且窗口处于不可见/最小化/遮挡/挂起态时，立即同步 Cloak、
+    ///   置位 `needs_clean_present_before_uncloak`，非最小化路径武装多缓冲强制清零并置位 `swapchain_dirty = true`；
+    /// - 全量失效运行时并触发高优先级立即重绘。
+    ///
+    /// 返回是否命中了后台/遮挡/挂起态同步 Cloak 路径（供多窗跨窗同步队列透传至原生层）。
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn apply_content_shield_active(
+        &mut self,
+        active: bool,
+        iconic_placeholder: Option<unbound_platform::IconicPlaceholderSpec>,
+        swapchain_image_count: u32,
+        minimized: bool,
+        occluded: bool,
+        pacer_suspended: bool,
+        pacer: Option<&mut FramePacer>,
+        extra_pacer: Option<&mut FramePacer>,
+        window: Option<&NativeWindow>,
+    ) -> bool {
+        let _ = self.content_shield.set_active(active);
+        if let Some(spec) = iconic_placeholder {
+            self.content_shield.set_iconic_spec(spec);
+            if let Some(window) = window {
+                window.set_iconic_placeholder_spec(spec);
+            }
+        }
+        if let Some(window) = window {
+            let _ = window.set_iconic_representation(
+                active,
+                active.then_some(self.content_shield.iconic_spec()),
+            );
+        }
+        let mut cloaked_inactive_or_obscured = false;
+        if active {
+            if let Some(window) = window {
+                window.invalidate_iconic_bitmaps();
+            }
+            let is_minimized = minimized || window.is_some_and(NativeWindow::is_minimized);
+            let inactive_or_obscured = !self.residency.is_visible()
+                || is_minimized
+                || occluded
+                || *self.was_suspended
+                || pacer_suspended;
+            if inactive_or_obscured {
+                cloaked_inactive_or_obscured = true;
+                self.content_shield.set_cloaked(true);
+                if let Some(window) = window {
+                    window.set_dwm_cloaked(true);
+                    window.set_needs_clean_present_before_uncloak(true);
+                }
+                if !is_minimized {
+                    self.content_shield
+                        .arm_non_minimized_flush(swapchain_image_count);
+                    *self.swapchain_dirty = true;
+                } else {
+                    self.content_shield.arm_single_clean_present();
+                }
+            }
+        }
+        let now = Instant::now();
+        self.runtime.invalidate();
+        if let Some(pacer) = pacer {
+            pacer.request_immediate(now);
+        }
+        if let Some(extra) = extra_pacer {
+            extra.request_immediate(now);
+        }
+        if let Some(window) = window {
+            window.request_redraw();
+        }
+        cloaked_inactive_or_obscured
+    }
+
     /// 带真实交换链图像数（`Surface::image_count()`）的操作系统会话事件处理入口。
     pub(crate) fn apply_system_session_event_with_buffer_count(
         &mut self,
         pacer: &mut FramePacer,
         event: SystemSessionEvent,
         swapchain_image_count: u32,
+        window: Option<&NativeWindow>,
     ) -> bool {
         let now = Instant::now();
         let flags = self.runtime.notify_system_session_event(event);
@@ -1871,6 +1948,10 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
             SystemSessionEvent::SessionLocked => {
                 if self.content_shield.is_active() || policy.cloak_on_session_lock {
                     self.content_shield.set_cloaked(true);
+                    if let Some(window) = window {
+                        window.set_dwm_cloaked(true);
+                        window.set_needs_clean_present_before_uncloak(true);
+                    }
                     self.content_shield
                         .arm_non_minimized_flush(swapchain_image_count);
                     *self.swapchain_dirty = true;
@@ -1880,6 +1961,10 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
             SystemSessionEvent::PowerSuspending => {
                 if self.content_shield.is_active() || policy.cloak_on_power_suspend {
                     self.content_shield.set_cloaked(true);
+                    if let Some(window) = window {
+                        window.set_dwm_cloaked(true);
+                        window.set_needs_clean_present_before_uncloak(true);
+                    }
                     self.content_shield
                         .arm_non_minimized_flush(swapchain_image_count);
                     *self.swapchain_dirty = true;
@@ -1887,7 +1972,17 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
                 }
             }
             SystemSessionEvent::SessionUnlocked | SystemSessionEvent::PowerResumed => {
-                if self.content_shield.requires_cloak_before_reveal() {
+                // 仅对当前非最小化且可见的窗口武装 `reveal_deadline` 与 `deferred_reveal`；
+                // 最小化/隐藏窗口继续保持 `cloaked = true` 与 `needs_clean_present_before_uncloak = true`，
+                // 避免在 `0x0` 不可呈现态空转 160ms 后误解除 Cloak。
+                let can_reveal_now = self.residency.is_visible()
+                    && !pacer.is_minimized()
+                    && window.is_none_or(|w| !w.is_minimized());
+                if self.content_shield.requires_cloak_before_reveal() && can_reveal_now {
+                    if let Some(window) = window {
+                        window.set_dwm_cloaked(true);
+                        window.set_needs_clean_present_before_uncloak(true);
+                    }
                     self.content_shield
                         .arm_cloak_before_reveal(now, swapchain_image_count, true);
                     *self.swapchain_dirty = true;
@@ -1898,6 +1993,11 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
             }
             SystemSessionEvent::SessionSwitched => {
                 if self.content_shield.is_active() || policy.cloak_on_session_lock {
+                    self.content_shield.set_cloaked(true);
+                    if let Some(window) = window {
+                        window.set_dwm_cloaked(true);
+                        window.set_needs_clean_present_before_uncloak(true);
+                    }
                     self.content_shield
                         .arm_non_minimized_flush(swapchain_image_count);
                     *self.swapchain_dirty = true;
@@ -1920,6 +2020,7 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
         &mut self,
         pacer: &mut FramePacer,
         minimized: bool,
+        window: Option<&NativeWindow>,
     ) -> bool {
         pacer.set_minimized(minimized);
         let _ = self.runtime.set_window_minimized(minimized);
@@ -1927,6 +2028,10 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
             if self.content_shield.is_active() || self.content_shield.policy().cloak_on_minimize {
                 self.content_shield.set_cloaked(true);
                 self.content_shield.arm_single_clean_present();
+                if let Some(window) = window {
+                    window.set_dwm_cloaked(true);
+                    window.set_needs_clean_present_before_uncloak(true);
+                }
             }
             *self.was_suspended = true;
             false
@@ -1937,6 +2042,10 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
             *self.swapchain_dirty = true;
             self.runtime.invalidate();
             if self.content_shield.requires_cloak_before_reveal() {
+                if let Some(window) = window {
+                    window.set_dwm_cloaked(true);
+                    window.set_needs_clean_present_before_uncloak(true);
+                }
                 self.content_shield.arm_cloak_before_reveal(now, 2, false);
                 let _ = self.deferred_reveal.request_cloaked_reveal(false, true);
             }
@@ -1951,6 +2060,7 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
         &mut self,
         pacer: &mut FramePacer,
         visible: bool,
+        window: Option<&NativeWindow>,
     ) -> bool {
         pacer.set_visible(visible);
         self.residency.set_visible(visible);
@@ -1968,6 +2078,10 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
             if self.content_shield.requires_cloak_before_reveal()
                 && !self.deferred_reveal.is_pending()
             {
+                if let Some(window) = window {
+                    window.set_dwm_cloaked(true);
+                    window.set_needs_clean_present_before_uncloak(true);
+                }
                 let non_min = self.content_shield.needs_swapchain_recreate();
                 self.content_shield.arm_cloak_before_reveal(now, 3, non_min);
                 let _ = self.deferred_reveal.request_cloaked_reveal(false, true);
@@ -1983,7 +2097,12 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
     }
 
     /// 处理窗口遮挡状态切换；解除遮挡时强制全量失效并在非最小化护盾待冲刷时重建交换链并保持 Cloak 门控。
-    pub(crate) fn apply_occluded_event(&mut self, pacer: &mut FramePacer, occluded: bool) -> bool {
+    pub(crate) fn apply_occluded_event(
+        &mut self,
+        pacer: &mut FramePacer,
+        occluded: bool,
+        window: Option<&NativeWindow>,
+    ) -> bool {
         pacer.set_occluded(occluded);
         let _ = self.runtime.set_window_occluded(occluded);
         if occluded {
@@ -1999,6 +2118,10 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
             if self.content_shield.requires_cloak_before_reveal()
                 && !self.deferred_reveal.is_pending()
             {
+                if let Some(window) = window {
+                    window.set_dwm_cloaked(true);
+                    window.set_needs_clean_present_before_uncloak(true);
+                }
                 let non_min = self.content_shield.needs_swapchain_recreate();
                 self.content_shield.arm_cloak_before_reveal(now, 3, non_min);
                 let _ = self.deferred_reveal.request_cloaked_reveal(false, true);
@@ -2099,6 +2222,15 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
             || self.content_shield.requires_cloak_before_reveal();
 
         let action = if fallback {
+            if was_cloak_mode
+                && (window.is_minimized() || {
+                    let size = window.inner_size();
+                    size.width == 0 || size.height == 0
+                })
+            {
+                // 最小化或 0x0 不可呈现态严禁因超时解除 Cloak 或清除净帧门控标记。
+                return None;
+            }
             match self
                 .content_shield
                 .evaluate_fallback(now, unrecoverable_error)
@@ -2116,7 +2248,16 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
                     return None;
                 }
                 crate::ShieldRevealFallbackOutcome::SubmitClearColorThenUncloak => {
-                    let _ = clear_color_fallback();
+                    if !clear_color_fallback() && !unrecoverable_error {
+                        // 清屏帧未实际提交（如表面暂不可呈现）：保持 Cloak 并等待下次重建后重绘。
+                        *self.swapchain_dirty = true;
+                        state.pacer.request_immediate(now);
+                        if let Some(pacer) = local_pacer {
+                            pacer.request_immediate(now);
+                        }
+                        window.request_redraw();
+                        return None;
+                    }
                     self.content_shield.on_clear_color_fallback_presented();
                     window.set_needs_clean_present_before_uncloak(false);
                     self.deferred_reveal.finish_after_clear_color_fallback()?
@@ -2555,12 +2696,12 @@ mod tests {
                 content_shield: &mut content_shield,
                 runtime: &mut runtime,
             };
-            assert!(!lifecycle.apply_minimized_event(&mut pacer, true));
-            assert!(lifecycle.apply_minimized_event(&mut pacer, false));
-            assert!(!lifecycle.apply_visibility_changed_event(&mut pacer, false));
-            assert!(lifecycle.apply_visibility_changed_event(&mut pacer, true));
-            assert!(!lifecycle.apply_occluded_event(&mut pacer, true));
-            assert!(lifecycle.apply_occluded_event(&mut pacer, false));
+            assert!(!lifecycle.apply_minimized_event(&mut pacer, true, None));
+            assert!(lifecycle.apply_minimized_event(&mut pacer, false, None));
+            assert!(!lifecycle.apply_visibility_changed_event(&mut pacer, false, None));
+            assert!(lifecycle.apply_visibility_changed_event(&mut pacer, true, None));
+            assert!(!lifecycle.apply_occluded_event(&mut pacer, true, None));
+            assert!(lifecycle.apply_occluded_event(&mut pacer, false, None));
         }
         assert!(!was_suspended);
         assert!(frame_dropped);
@@ -2619,7 +2760,7 @@ mod tests {
                 content_shield: &mut content_shield,
                 runtime: &mut runtime,
             };
-            assert!(lifecycle.apply_visibility_changed_event(&mut pacer, true));
+            assert!(lifecycle.apply_visibility_changed_event(&mut pacer, true, None));
         }
         assert!(!deferred_hide.is_pending());
 
@@ -3215,6 +3356,7 @@ mod tests {
             &mut pacer,
             unbound_platform::SystemSessionEvent::SessionLocked,
             3,
+            None,
         ));
         assert!(pacer.next_wake(std::time::Instant::now()).is_some());
         assert!(*lifecycle.swapchain_dirty);
@@ -3264,8 +3406,130 @@ mod tests {
         };
 
         // 在 DWMWA_CLOAK = TRUE 掩护下触发的 WS_VISIBLE 回声事件不得提前取消 CloakBeforeReveal。
-        let _ = lifecycle.apply_visibility_changed_event(&mut pacer, true);
+        let _ = lifecycle.apply_visibility_changed_event(&mut pacer, true, None);
         assert!(lifecycle.deferred_reveal.is_pending());
         assert!(lifecycle.deferred_reveal.is_cloak_before_reveal());
+    }
+
+    #[test]
+    fn minimized_session_unlock_and_power_resume_keep_cloak_without_arming_deadline() {
+        let mut pacer = FramePacer::new(Duration::from_millis(16));
+        let mut was_suspended = false;
+        let mut frame_dropped = false;
+        let mut swapchain_dirty = false;
+        let mut residency = crate::WindowResidencyState::new();
+        let mut deferred_reveal = crate::DeferredRevealState::new();
+        let mut deferred_hide = crate::DeferredHideState::new();
+        let mut content_shield = crate::WindowContentShieldState::new();
+        content_shield.set_policy(unbound_platform::WindowContentShieldPolicy {
+            cloak_on_minimize: true,
+            cloak_on_session_lock: true,
+            cloak_on_power_suspend: true,
+            ..unbound_platform::WindowContentShieldPolicy::disabled()
+        });
+        let _ = content_shield.set_active(true);
+        let mut runtime = crate::AppRuntime::new(DummyApp, Vec2::new(800.0, 600.0));
+
+        let mut lifecycle = WindowThrottleLifecycle {
+            was_suspended: &mut was_suspended,
+            frame_dropped: &mut frame_dropped,
+            swapchain_dirty: &mut swapchain_dirty,
+            residency: &mut residency,
+            deferred_reveal: &mut deferred_reveal,
+            deferred_hide: &mut deferred_hide,
+            content_shield: &mut content_shield,
+            runtime: &mut runtime,
+        };
+
+        // 1. 窗口先最小化并进入 Cloak 态。
+        assert!(!lifecycle.apply_minimized_event(&mut pacer, true, None));
+        assert!(pacer.is_minimized());
+        assert!(lifecycle.content_shield.is_cloaked());
+        assert!(lifecycle.content_shield.needs_clean_present_before_uncloak());
+
+        // 2. 最小化期间收到锁屏解锁或电源唤醒：严禁提前武装 160ms reveal_deadline 或 deferred_reveal。
+        let _ = lifecycle.apply_system_session_event_with_buffer_count(
+            &mut pacer,
+            unbound_platform::SystemSessionEvent::SessionLocked,
+            3,
+            None,
+        );
+        let _ = lifecycle.apply_system_session_event_with_buffer_count(
+            &mut pacer,
+            unbound_platform::SystemSessionEvent::SessionUnlocked,
+            3,
+            None,
+        );
+        let _ = lifecycle.apply_system_session_event_with_buffer_count(
+            &mut pacer,
+            unbound_platform::SystemSessionEvent::PowerResumed,
+            3,
+            None,
+        );
+        assert!(
+            lifecycle.content_shield.reveal_deadline().is_none(),
+            "minimized window must not arm reveal_deadline on SessionUnlocked/PowerResumed"
+        );
+        assert!(
+            !lifecycle.deferred_reveal.is_pending(),
+            "minimized window must not arm deferred_reveal on SessionUnlocked/PowerResumed"
+        );
+        assert!(lifecycle.content_shield.is_cloaked());
+        assert!(lifecycle.content_shield.needs_clean_present_before_uncloak());
+
+        // 3. 真正从任务栏恢复（Minimized(false)）时才进入 CloakBeforeReveal。
+        assert!(lifecycle.apply_minimized_event(&mut pacer, false, None));
+        assert!(lifecycle.content_shield.reveal_deadline().is_some());
+        assert!(lifecycle.deferred_reveal.is_pending());
+        assert!(lifecycle.deferred_reveal.is_cloak_before_reveal());
+        assert!(lifecycle.deferred_reveal.is_shield_protected());
+    }
+
+    #[test]
+    fn shared_apply_content_shield_active_obscured_arms_cloak_and_flush() {
+        let mut pacer = FramePacer::new(Duration::from_millis(16));
+        let mut was_suspended = false;
+        let mut frame_dropped = false;
+        let mut swapchain_dirty = false;
+        let mut residency = crate::WindowResidencyState::new();
+        let mut deferred_reveal = crate::DeferredRevealState::new();
+        let mut deferred_hide = crate::DeferredHideState::new();
+        let mut content_shield = crate::WindowContentShieldState::new();
+        let mut runtime = crate::AppRuntime::new(DummyApp, Vec2::new(800.0, 600.0));
+
+        let mut lifecycle = WindowThrottleLifecycle {
+            was_suspended: &mut was_suspended,
+            frame_dropped: &mut frame_dropped,
+            swapchain_dirty: &mut swapchain_dirty,
+            residency: &mut residency,
+            deferred_reveal: &mut deferred_reveal,
+            deferred_hide: &mut deferred_hide,
+            content_shield: &mut content_shield,
+            runtime: &mut runtime,
+        };
+
+        // 后台/遮挡（非最小化）期间激活护盾：必须同步置位 Cloak、swapchain_dirty 与三缓冲冲刷。
+        let cloaked = lifecycle.apply_content_shield_active(
+            true,
+            None,
+            3,
+            false,
+            true,
+            true,
+            Some(&mut pacer),
+            None,
+            None,
+        );
+        assert!(cloaked);
+        assert!(lifecycle.content_shield.is_cloaked());
+        assert!(lifecycle.content_shield.needs_clean_present_before_uncloak());
+        assert!(*lifecycle.swapchain_dirty);
+        assert_eq!(
+            lifecycle.content_shield.pending_flush_mode(),
+            crate::SwapchainFlushMode::RecreateOrFlushAllBuffers {
+                required_clean_presents: 3,
+                completed_clean_presents: 0,
+            }
+        );
     }
 }

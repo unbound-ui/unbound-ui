@@ -2158,20 +2158,20 @@ Fluent 2 风格的垂直可折叠、可拖拽排序面板栈布局组件（`Widg
 位于 `unbound-theme`（槽位 `157..=164`，紧接 `Token::SURFACE_TOP_HIGHLIGHT`）的 8 槽三主题对比度校准泳道调色板语义令牌（见 `ADR-0145`），配套 `Token::dag_lane(usize)` 安全取模访问器。针对 Light、Dark、HighContrast 三套主题的纯色数据底板分别校准亮度与饱和度，严禁直接复用未经高对比度数据底板校准的品牌强调色槽位。
 ## 通用窗口内容护盾（WindowContentShield）
 
-面向承载敏感或受保护视图的桌面窗口提供的严格业务中立、默认零侵入保护体系（见 `ADR-0144`，承接 `ADR-0092` 与 `ADR-0062`）。由 `unbound-platform::content_shield`（`WindowContentShieldPolicy`、`DWMWA_CLOAK` 同步隐身与纯 CPU `IconicPlaceholderSpec` 位图）、`unbound-app`（`WindowContentShieldState`、`Cloak-Before-Reveal`、`SwapchainFlushOnShield`、`MinimizeAfterCleanPresent` 与单/多窗统一门控）以及 `unbound-ui` 门面透出三层协同构成；纯内存零磁盘 I/O，未启用的普通窗口零 Cloak、零 Iconic 接管且零额外帧延迟。
+面向承载敏感或受保护视图的桌面窗口提供的严格业务中立、默认零侵入保护体系（见 `ADR-0145`，承接 `ADR-0092` 与 `ADR-0062`）。由 `unbound-platform::content_shield`（`WindowContentShieldPolicy`、`DWMWA_CLOAK` 同步隐身与纯 CPU `IconicPlaceholderSpec` 位图）、`unbound-app`（`WindowContentShieldState`、`Cloak-Before-Reveal`、`SwapchainFlushOnShield`、`MinimizeAfterCleanPresent` 与单/多窗统一门控）以及 `unbound-ui` 门面透出三层协同构成；纯内存零磁盘 I/O，未启用的普通窗口零 Cloak、零 Iconic 接管且零额外帧延迟。
 
 ## Cloak-Before-Reveal（隐身显现门控）
 
-护盾激活窗口从隐藏、最小化、系统锁屏、电源休眠或后台内容切换恢复显示时的物理零脏帧门控协议（见 `ADR-0144`）：先在 `DWMWA_CLOAK = TRUE` 隐身态保持 `WS_VISIBLE` 与有效客户区尺寸，经高优先级重绘通道绕过 `FramePacer::is_suspended()` 完成干净帧 `present`（非最小化路径同步满足 `SwapchainFlushOnShield` 多缓冲清零）后再解除 Cloak 显现；护盾激活态严禁 `DeferredRevealState::fallback_reveal` 直接放行旧帧，极端异常或超时由纯主题色 `ClearColor` 清屏帧覆写交换链后兜底显现。
+护盾激活窗口从隐藏、最小化、系统锁屏、电源休眠或后台内容切换恢复显示时的物理零脏帧门控协议（见 `ADR-0145`）：先在 `DWMWA_CLOAK = TRUE` 隐身态保持 `WS_VISIBLE` 与有效客户区尺寸，经高优先级重绘通道绕过 `FramePacer::is_suspended()` 完成干净帧 `present`（非最小化路径同步满足 `SwapchainFlushOnShield` 多缓冲清零）后再解除 Cloak 显现；护盾激活态严禁 `DeferredRevealState::fallback_reveal` 直接放行旧帧，极端异常或超时由纯主题色 `ClearColor` 清屏帧覆写交换链后兜底显现。
 
 ## SwapchainFlushOnShield（护盾态多缓冲清零）
 
-针对未经历最小化的锁屏、休眠或后台视图切换恢复路径的多缓冲清零机制（`SwapchainFlushMode`，见 `ADR-0144`）。在 `MAILBOX` 等双缓冲/三缓冲交换链模式下，解除 `DWMWA_CLOAK` 前强制要求重建交换链或连续完成 `Surface::image_count()` 帧干净 `present`，确保全部历史交换链缓冲槽位物理清零而不回显旧像素。
+针对未经历最小化的锁屏、休眠或后台视图切换恢复路径的多缓冲清零机制（`SwapchainFlushMode`，见 `ADR-0145`）。在 `MAILBOX` 等双缓冲/三缓冲交换链模式下，解除 `DWMWA_CLOAK` 前强制要求重建交换链或连续完成 `Surface::image_count()` 帧干净 `present`，确保全部历史交换链缓冲槽位物理清零而不回显旧像素。
 
 ## DWM_CLOAKED_APP 遮挡区分
 
-`unbound-platform` 窗口遮挡探测（`DwmCloakState`、`is_dwm_cloak_occluding_target`、`OcclusionMonitor::evaluate_occlusion_with_cloak_bits`，见 `ADR-0144`）对 Win32 `DWMWA_CLOAKED` 位掩码的归因区分策略：仅将外部系统隐身（`WIN32_DWM_CLOAKED_SHELL` / `WIN32_DWM_CLOAKED_INHERITED`，如虚拟桌面切换）判定为遮挡挂起，而将应用自设隐身（`WIN32_DWM_CLOAKED_APP`）排除在遮挡之外，避免 `Cloak-Before-Reveal` 期间出现渲染挂起死锁。
+`unbound-platform` 窗口遮挡探测（`DwmCloakState`、`is_dwm_cloak_occluding_target`、`OcclusionMonitor::evaluate_occlusion_with_cloak_bits`，见 `ADR-0145`）对 Win32 `DWMWA_CLOAKED` 位掩码的归因区分策略：仅将外部系统隐身（`WIN32_DWM_CLOAKED_SHELL` / `WIN32_DWM_CLOAKED_INHERITED`，如虚拟桌面切换）判定为遮挡挂起，而将应用自设隐身（`WIN32_DWM_CLOAKED_APP`）排除在遮挡之外，避免 `Cloak-Before-Reveal` 期间出现渲染挂起死锁。
 
 ## IconicPlaceholderSpec（Iconic 占位缩略图规格）
 
-护盾激活态下用于替换 Windows 任务栏悬停缩略图与 `Alt+Tab` 实时预览位图的纯 CPU 占位规格（`background_rgba`、`foreground_rgba`、`IconicPlaceholderEmblem::{None, ShieldOutline, PadlockOutline}`，见 `ADR-0144`）。响应 `WM_DWMSENDICONICTHUMBNAIL` 与 `WM_DWMSENDICONICLIVEPREVIEWBITMAP` 时经有界内存缓存 `IconicPlaceholderCache`（零磁盘 I/O）生成 32-bit BGRA 顶向下 DIB 位图提交 DWM 并立即释放 GDI 句柄；解除护盾后自动关闭 `DWMWA_FORCE_ICONIC_REPRESENTATION` 恢复原生实时缩略图。
+护盾激活态下用于替换 Windows 任务栏悬停缩略图与 `Alt+Tab` 实时预览位图的纯 CPU 占位规格（`background_rgba`、`foreground_rgba`、`IconicPlaceholderEmblem::{None, ShieldOutline, PadlockOutline}`，见 `ADR-0145`）。响应 `WM_DWMSENDICONICTHUMBNAIL` 与 `WM_DWMSENDICONICLIVEPREVIEWBITMAP` 时经有界内存缓存 `IconicPlaceholderCache`（零磁盘 I/O）生成 32-bit BGRA 顶向下 DIB 位图提交 DWM 并立即释放 GDI 句柄；解除护盾后自动关闭 `DWMWA_FORCE_ICONIC_REPRESENTATION` 恢复原生实时缩略图。

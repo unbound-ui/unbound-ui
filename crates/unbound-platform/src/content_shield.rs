@@ -864,6 +864,27 @@ pub(crate) mod win32 {
     }
 }
 
+/// 跨窗口定向内容护盾与 `CloakBeforeReveal` 运行期同步载荷。
+///
+/// 由应用层多窗协调器在无目标原生窗口句柄的上下文中记录，并在平台事件循环每轮末尾通过
+/// [`crate::PlatformApp::take_pending_shield_syncs`] 与 [`crate::apply_content_shield_live_sync`]
+/// 立即落地到目标原生窗口，保证静止副窗、浮窗与幽灵窗同样满足 0ms 瞬隐与隐身首帧呈像。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PendingShieldLiveSync {
+    /// 待同步至目标原生窗口的内容护盾策略。
+    pub policy: Option<WindowContentShieldPolicy>,
+    /// 待同步至目标原生窗口的护盾激活态（含缩略图占位同步）。
+    pub active: Option<bool>,
+    /// 待同步至目标原生窗口的缩略图占位视觉规格。
+    pub iconic_spec: Option<IconicPlaceholderSpec>,
+    /// 跨窗激活护盾且目标窗口处于后台/不可见/遮挡/最小化态时，是否同步施加 Cloak 与净帧门控。
+    pub cloak_and_mark_needs_clean_present: bool,
+    /// 是否执行零延迟同步 Cloak 瞬隐（`HideTargetAfterImmediateCloak`）。
+    pub immediate_cloak_hide: bool,
+    /// 是否在目标原生窗口上挂起 `CloakBeforeReveal`（`Some(activate_foreground)`）。
+    pub arm_cloaked_reveal: Option<bool>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

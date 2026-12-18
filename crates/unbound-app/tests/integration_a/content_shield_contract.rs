@@ -364,3 +364,105 @@ fn multi_window_unifies_cloak_before_reveal_for_main_secondary_and_ghost() {
     // 主窗承接 MinimizeRequested 拦截请求。
     assert!(coord.handle_minimize_requested_headless(main_id));
 }
+
+#[test]
+fn platform_app_drains_pending_shield_syncs_and_enforces_obscured_flush_and_shield_invariant() {
+    use unbound_platform::PlatformApp;
+
+    let mut coord = MultiWindowCoordinator::new(WindowConfig::new("Main", 900, 600), || {
+        ShieldContractApp
+    });
+    let main_id = coord.register_headless_window(WindowConfig::new("Main", 900, 600));
+    let sec_id = coord.register_headless_window(WindowConfig::new("Secondary", 640, 480));
+    let _ = main_id;
+
+    // 1. [B1] 静止副窗同步 Cloak 瞬隐后，PlatformApp::take_pending_shield_syncs 必须能立即排空。
+    assert!(coord.hide_target_window_after_immediate_cloak(sec_id));
+    let drained = PlatformApp::take_pending_shield_syncs(&mut coord);
+    let sec_hide = drained
+        .iter()
+        .find(|(id, _)| *id == sec_id)
+        .map(|(_, s)| s)
+        .expect("PlatformApp::take_pending_shield_syncs must yield immediate_cloak_hide");
+    assert!(sec_hide.immediate_cloak_hide);
+    assert!(
+        PlatformApp::take_pending_shield_syncs(&mut coord).is_empty(),
+        "second drain must be empty"
+    );
+
+    // 2. [M2] 即使 active == false，仅因瞬隐进入 Cloak 的副窗复显与激活仍须保持 shield_protected == true。
+    assert!(
+        !coord
+            .registry()
+            .get(sec_id)
+            .expect("secondary window exists")
+            .content_shield()
+            .is_active()
+    );
+    assert!(coord.set_target_window_visible(sec_id, true));
+    let sec_ctx = coord
+        .registry()
+        .get(sec_id)
+        .expect("secondary window exists");
+    assert!(sec_ctx.deferred_reveal().is_cloak_before_reveal());
+    assert!(
+        sec_ctx.deferred_reveal().is_shield_protected(),
+        "set_target_window_visible must keep shield_protected=true in CloakBeforeReveal"
+    );
+    let reveal_syncs = PlatformApp::take_pending_shield_syncs(&mut coord);
+    assert!(
+        reveal_syncs
+            .iter()
+            .any(|(id, s)| *id == sec_id && s.arm_cloaked_reveal == Some(false)),
+        "PlatformApp::take_pending_shield_syncs must yield arm_cloaked_reveal(false)"
+    );
+
+    assert!(coord.hide_target_window_after_immediate_cloak(sec_id));
+    let _ = PlatformApp::take_pending_shield_syncs(&mut coord);
+    assert!(coord.activate_target_window(sec_id));
+    let sec_ctx = coord
+        .registry()
+        .get(sec_id)
+        .expect("secondary window exists");
+    assert!(
+        sec_ctx.deferred_reveal().is_shield_protected(),
+        "activate_target_window must keep shield_protected=true in CloakBeforeReveal"
+    );
+    let act_syncs = PlatformApp::take_pending_shield_syncs(&mut coord);
+    assert!(
+        act_syncs
+            .iter()
+            .any(|(id, s)| *id == sec_id && s.arm_cloaked_reveal == Some(true)),
+        "PlatformApp::take_pending_shield_syncs must yield arm_cloaked_reveal(true)"
+    );
+
+    // 3. [B2 + m4] 隐藏/后台态跨窗激活护盾必须同步置位 Cloak、保守三缓冲冲刷与原生透传标记。
+    assert!(coord.hide_target_window_after_immediate_cloak(sec_id));
+    let _ = PlatformApp::take_pending_shield_syncs(&mut coord);
+    assert!(coord.set_target_content_shield_active(sec_id, true, None));
+    let sec_ctx = coord
+        .registry()
+        .get(sec_id)
+        .expect("secondary window exists");
+    assert!(sec_ctx.content_shield().is_cloaked());
+    assert!(sec_ctx.content_shield().needs_clean_present_before_uncloak());
+    assert_eq!(
+        sec_ctx.content_shield().pending_flush_mode(),
+        SwapchainFlushMode::RecreateOrFlushAllBuffers {
+            required_clean_presents: 3,
+            completed_clean_presents: 0,
+        },
+        "headless multi-window shield activation must conservatively arm 3-buffer flush"
+    );
+    let active_syncs = PlatformApp::take_pending_shield_syncs(&mut coord);
+    let sec_active = active_syncs
+        .iter()
+        .find(|(id, _)| *id == sec_id)
+        .map(|(_, s)| s)
+        .expect("cross-window shield activation must queue PendingShieldLiveSync");
+    assert_eq!(sec_active.active, Some(true));
+    assert!(
+        sec_active.cloak_and_mark_needs_clean_present,
+        "hidden target shield activation must propagate cloak_and_mark_needs_clean_present"
+    );
+}

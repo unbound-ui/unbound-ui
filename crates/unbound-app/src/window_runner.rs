@@ -1334,25 +1334,52 @@ impl<A: Application> WindowedRunner<A> {
             .max(2)
     }
 
-    /// 处理操作系统会话锁定/切换或电源休眠/恢复事件，返回是否应立即请求重绘。
+    /// 处理操作系统会话锁定/切换或电源休眠/恢复事件（同步原生 Cloak 态），返回是否应立即请求重绘。
+    pub(crate) fn apply_system_session_event_on_window(
+        &mut self,
+        state: &mut PlatformState,
+        event: SystemSessionEvent,
+        window: Option<&NativeWindow>,
+    ) -> bool {
+        let image_count = self.swapchain_image_count();
+        self.throttle_lifecycle()
+            .apply_system_session_event_with_buffer_count(
+                &mut state.pacer,
+                event,
+                image_count,
+                window,
+            )
+    }
+
+    /// 处理操作系统会话锁定/切换或电源休眠/恢复事件（无头便捷入口），返回是否应立即请求重绘。
+    #[cfg(test)]
     pub(crate) fn apply_system_session_event(
         &mut self,
         state: &mut PlatformState,
         event: SystemSessionEvent,
     ) -> bool {
-        let image_count = self.swapchain_image_count();
-        self.throttle_lifecycle()
-            .apply_system_session_event_with_buffer_count(&mut state.pacer, event, image_count)
+        self.apply_system_session_event_on_window(state, event, None)
     }
 
-    /// 处理窗口最小化状态切换；恢复可见时强制全量失效并标记交换链重建，返回是否应立即请求重绘。
+    /// 处理窗口最小化状态切换（同步原生 Cloak 态）；恢复可见时强制全量失效并标记交换链重建。
+    pub(crate) fn apply_minimized_event_on_window(
+        &mut self,
+        state: &mut PlatformState,
+        minimized: bool,
+        window: Option<&NativeWindow>,
+    ) -> bool {
+        self.throttle_lifecycle()
+            .apply_minimized_event(&mut state.pacer, minimized, window)
+    }
+
+    /// 处理窗口最小化状态切换（无头便捷入口），返回是否应立即请求重绘。
+    #[cfg(test)]
     pub(crate) fn apply_minimized_event(
         &mut self,
         state: &mut PlatformState,
         minimized: bool,
     ) -> bool {
-        self.throttle_lifecycle()
-            .apply_minimized_event(&mut state.pacer, minimized)
+        self.apply_minimized_event_on_window(state, minimized, None)
     }
 
     /// 结合挂起复显、净帧隐藏/最小化与护盾冲刷状态判断是否应触发防僵尸退出。
@@ -1498,24 +1525,46 @@ impl<A: Application> WindowedRunner<A> {
         )
     }
 
-    /// 处理窗口可见性切换；恢复可见时强制全量失效并标记交换链重建，返回是否应立即请求重绘。
+    /// 处理窗口可见性切换（同步原生 Cloak 态）；恢复可见时强制全量失效并标记交换链重建。
+    pub(crate) fn apply_visibility_changed_event_on_window(
+        &mut self,
+        state: &mut PlatformState,
+        visible: bool,
+        window: Option<&NativeWindow>,
+    ) -> bool {
+        self.throttle_lifecycle()
+            .apply_visibility_changed_event(&mut state.pacer, visible, window)
+    }
+
+    /// 处理窗口可见性切换（无头便捷入口），返回是否应立即请求重绘。
+    #[cfg(test)]
     pub(crate) fn apply_visibility_changed_event(
         &mut self,
         state: &mut PlatformState,
         visible: bool,
     ) -> bool {
-        self.throttle_lifecycle()
-            .apply_visibility_changed_event(&mut state.pacer, visible)
+        self.apply_visibility_changed_event_on_window(state, visible, None)
     }
 
-    /// 处理窗口遮挡状态切换；解除遮挡时强制全量失效，返回是否应立即请求重绘。
+    /// 处理窗口遮挡状态切换（同步原生 Cloak 态）；解除遮挡时强制全量失效，返回是否应立即请求重绘。
+    pub(crate) fn apply_occluded_event_on_window(
+        &mut self,
+        state: &mut PlatformState,
+        occluded: bool,
+        window: Option<&NativeWindow>,
+    ) -> bool {
+        self.throttle_lifecycle()
+            .apply_occluded_event(&mut state.pacer, occluded, window)
+    }
+
+    /// 处理窗口遮挡状态切换（无头便捷入口），返回是否应立即请求重绘。
+    #[cfg(test)]
     pub(crate) fn apply_occluded_event(
         &mut self,
         state: &mut PlatformState,
         occluded: bool,
     ) -> bool {
-        self.throttle_lifecycle()
-            .apply_occluded_event(&mut state.pacer, occluded)
+        self.apply_occluded_event_on_window(state, occluded, None)
     }
 
     /// 排空应用运行时产生的窗口控制命令并执行平台动作。
@@ -1735,38 +1784,19 @@ impl<A: Application> WindowedRunner<A> {
                     active,
                     iconic_placeholder,
                 } => {
-                    let _ = self.content_shield.set_active(active);
-                    if let Some(spec) = iconic_placeholder {
-                        self.content_shield.set_iconic_spec(spec);
-                        window.set_iconic_placeholder_spec(spec);
-                    }
-                    let _ = window.set_iconic_representation(
+                    let image_count = self.swapchain_image_count();
+                    let pacer_suspended = state.pacer.is_suspended();
+                    let _ = self.throttle_lifecycle().apply_content_shield_active(
                         active,
-                        active.then_some(self.content_shield.iconic_spec()),
+                        iconic_placeholder,
+                        image_count,
+                        state.minimized,
+                        state.occluded,
+                        pacer_suspended,
+                        Some(&mut state.pacer),
+                        None,
+                        Some(window),
                     );
-                    if active {
-                        window.invalidate_iconic_bitmaps();
-                        let inactive_or_obscured = !self.residency.is_visible()
-                            || window.is_minimized()
-                            || state.occluded
-                            || self.was_suspended
-                            || state.pacer.is_suspended();
-                        if inactive_or_obscured {
-                            window.set_dwm_cloaked(true);
-                            window.set_needs_clean_present_before_uncloak(true);
-                            self.content_shield.set_cloaked(true);
-                            if !window.is_minimized() {
-                                let count = self.swapchain_image_count();
-                                self.content_shield.arm_non_minimized_flush(count);
-                                self.swapchain_dirty = true;
-                            } else {
-                                self.content_shield.arm_single_clean_present();
-                            }
-                        }
-                    }
-                    self.runtime.invalidate();
-                    state.pacer.request_immediate(Instant::now());
-                    window.request_redraw();
                 }
                 crate::WindowCommand::SetContentShieldIconicSpec(spec) => {
                     self.content_shield.set_iconic_spec(spec);
@@ -3752,7 +3782,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 window.request_redraw();
             }
             PlatformEvent::SystemSession(session) => {
-                if self.apply_system_session_event(state, session) {
+                if self.apply_system_session_event_on_window(state, session, Some(window)) {
                     window.request_redraw();
                 }
             }
@@ -3800,7 +3830,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 state.pacer.note_activity(Instant::now());
             }
             PlatformEvent::Minimized(minimized) => {
-                if self.apply_minimized_event(state, minimized) {
+                if self.apply_minimized_event_on_window(state, minimized, Some(window)) {
                     window.request_redraw();
                 }
                 if minimized && self.deferred_hide.is_pending() {
@@ -3818,12 +3848,12 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 }
             }
             PlatformEvent::VisibilityChanged(visible) => {
-                if self.apply_visibility_changed_event(state, visible) {
+                if self.apply_visibility_changed_event_on_window(state, visible, Some(window)) {
                     window.request_redraw();
                 }
             }
             PlatformEvent::Occluded(occluded) => {
-                if self.apply_occluded_event(state, occluded) {
+                if self.apply_occluded_event_on_window(state, occluded, Some(window)) {
                     window.request_redraw();
                 }
             }
@@ -4092,10 +4122,16 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             }
             return Flow::Continue;
         }
-        if self.should_skip_frame_for_throttle(state) || window.is_minimized() {
+        let is_minimized = window.is_minimized();
+        if self.should_skip_frame_for_throttle(state) || is_minimized {
             #[cfg(feature = "control-plane")]
             self.drain_control_plane();
-            let _ = self.finish_deferred_reveal(state, window, true);
+            let shield_unpresentable = is_minimized
+                && (self.content_shield.requires_cloak_before_reveal()
+                    || self.deferred_reveal.is_cloak_before_reveal());
+            if !shield_unpresentable {
+                let _ = self.finish_deferred_reveal(state, window, true);
+            }
             if self.finish_deferred_hide(state, window, true) && self.should_exit_zombie_now() {
                 self.destroy_vulkan();
                 return Flow::Exit;
@@ -4106,7 +4142,11 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         if size.width == 0 || size.height == 0 {
             #[cfg(feature = "control-plane")]
             self.drain_control_plane();
-            let _ = self.finish_deferred_reveal(state, window, true);
+            let shield_unpresentable = self.content_shield.requires_cloak_before_reveal()
+                || self.deferred_reveal.is_cloak_before_reveal();
+            if !shield_unpresentable {
+                let _ = self.finish_deferred_reveal(state, window, true);
+            }
             if self.finish_deferred_hide(state, window, true) && self.should_exit_zombie_now() {
                 self.destroy_vulkan();
                 return Flow::Exit;

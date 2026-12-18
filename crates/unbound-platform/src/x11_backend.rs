@@ -3570,6 +3570,16 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             }
         }
 
+        for (sync_id, sync) in app.take_pending_shield_syncs() {
+            if let Some(entry) = windows.iter_mut().find(|w| u64::from(w.xid) == sync_id.0) {
+                crate::backend::apply_content_shield_live_sync(
+                    &entry.native_window,
+                    &mut entry.state,
+                    &sync,
+                );
+            }
+        }
+
         // 6. 同步 X11 无激活越界弹出窗（XRandR 工作区夹紧 + ToolTip 鼠标穿透）
         for (pid, pcfg) in app.take_popup_sync_requests() {
             let owner_xid = windows

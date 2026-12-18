@@ -340,12 +340,12 @@ impl<A: Application> WindowContext<A> {
         &mut self.content_shield
     }
 
-    /// 返回当前窗口交换链缓冲槽数量（未建链时按双缓冲下界 `2` 估算）。
+    /// 返回当前窗口交换链缓冲槽数量（无交换链时按 `MAILBOX` 三缓冲上限保守估算为 `3`）。
     #[must_use]
     pub(crate) fn swapchain_image_count(&self) -> u32 {
         self.swapchain
             .as_ref()
-            .map_or(2, Swapchain::image_count)
+            .map_or(3, Swapchain::image_count)
             .max(2)
     }
 
@@ -702,11 +702,12 @@ impl<A: Application> WindowContext<A> {
         skip
     }
 
-    /// 处理操作系统会话锁定/切换或电源休眠/恢复事件，返回是否应立即请求重绘。
-    pub(crate) fn apply_system_session_event(
+    /// 处理操作系统会话锁定/切换或电源休眠/恢复事件（同步原生 Cloak 态），返回是否应立即请求重绘。
+    pub(crate) fn apply_system_session_event_on_window(
         &mut self,
         pacer: &mut FramePacer,
         event: SystemSessionEvent,
+        window: Option<&NativeWindow>,
     ) -> bool {
         let buffer_count = self.swapchain_image_count();
         let needs_redraw = WindowThrottleLifecycle {
@@ -719,16 +720,27 @@ impl<A: Application> WindowContext<A> {
             content_shield: &mut self.content_shield,
             runtime: &mut self.runtime,
         }
-        .apply_system_session_event_with_buffer_count(pacer, event, buffer_count);
+        .apply_system_session_event_with_buffer_count(pacer, event, buffer_count, window);
         self.sync_mirror_from_platform_pacer(pacer);
         needs_redraw
     }
 
-    /// 处理窗口最小化状态切换；恢复可见时吸附主题、强制全量失效并标记交换链重建，返回是否应立即请求重绘。
-    pub(crate) fn apply_minimized_event(
+    /// 处理操作系统会话锁定/切换或电源休眠/恢复事件（无头便捷入口），返回是否应立即请求重绘。
+    #[cfg(test)]
+    pub(crate) fn apply_system_session_event(
+        &mut self,
+        pacer: &mut FramePacer,
+        event: SystemSessionEvent,
+    ) -> bool {
+        self.apply_system_session_event_on_window(pacer, event, None)
+    }
+
+    /// 处理窗口最小化状态切换（同步原生 Cloak 态）；恢复可见时吸附主题、强制全量失效并标记交换链重建。
+    pub(crate) fn apply_minimized_event_on_window(
         &mut self,
         pacer: &mut FramePacer,
         minimized: bool,
+        window: Option<&NativeWindow>,
     ) -> bool {
         let needs_redraw = WindowThrottleLifecycle {
             was_suspended: &mut self.was_suspended,
@@ -740,12 +752,22 @@ impl<A: Application> WindowContext<A> {
             content_shield: &mut self.content_shield,
             runtime: &mut self.runtime,
         }
-        .apply_minimized_event(pacer, minimized);
+        .apply_minimized_event(pacer, minimized, window);
         self.sync_mirror_from_platform_pacer(pacer);
         if needs_redraw {
             self.snap_theme_to_current_context();
         }
         needs_redraw
+    }
+
+    /// 处理窗口最小化状态切换（无头便捷入口），返回是否应立即请求重绘。
+    #[cfg(test)]
+    pub(crate) fn apply_minimized_event(
+        &mut self,
+        pacer: &mut FramePacer,
+        minimized: bool,
+    ) -> bool {
+        self.apply_minimized_event_on_window(pacer, minimized, None)
     }
 
     /// 若当前窗口处于隐藏态（含首帧尚未呈现）或已在等待复显，则挂起延迟复显并立即唤醒一帧渲染。
@@ -904,6 +926,102 @@ impl<A: Application> WindowContext<A> {
         armed
     }
 
+    /// 统一切换内容护盾激活态（含后台/遮挡/挂起态同步 Cloak 与非最小化多缓冲强制清零）。
+    pub(crate) fn apply_content_shield_active(
+        &mut self,
+        active: bool,
+        iconic_placeholder: Option<unbound_platform::IconicPlaceholderSpec>,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+    ) -> bool {
+        let buffer_count = self.swapchain_image_count();
+        let pacer_suspended = state.pacer.is_suspended();
+        let cloaked = WindowThrottleLifecycle {
+            was_suspended: &mut self.was_suspended,
+            frame_dropped: &mut self.frame_dropped,
+            swapchain_dirty: &mut self.swapchain_dirty,
+            residency: &mut self.residency,
+            deferred_reveal: &mut self.deferred_reveal,
+            deferred_hide: &mut self.deferred_hide,
+            content_shield: &mut self.content_shield,
+            runtime: &mut self.runtime,
+        }
+        .apply_content_shield_active(
+            active,
+            iconic_placeholder,
+            buffer_count,
+            state.minimized,
+            state.occluded,
+            pacer_suspended,
+            Some(&mut state.pacer),
+            None,
+            Some(window),
+        );
+        self.sync_mirror_from_platform_pacer(&state.pacer);
+        cloaked
+    }
+
+    /// 无原生窗口句柄的跨窗护盾激活入口：同步内存状态机、非最小化多缓冲清零与即时唤醒标记，
+    /// 返回是否命中后台/遮挡/挂起态同步 Cloak 路径以透传至原生层。
+    pub(crate) fn apply_content_shield_active_headless(
+        &mut self,
+        active: bool,
+        iconic_placeholder: Option<unbound_platform::IconicPlaceholderSpec>,
+    ) -> bool {
+        let buffer_count = self.swapchain_image_count();
+        let pacer_suspended = !self.pacer_visible
+            || (self.pacer_minimized && self.frame_pacing_config.suspend_when_minimized)
+            || (self.pacer_occluded && self.frame_pacing_config.suspend_when_occluded);
+        let cloaked = WindowThrottleLifecycle {
+            was_suspended: &mut self.was_suspended,
+            frame_dropped: &mut self.frame_dropped,
+            swapchain_dirty: &mut self.swapchain_dirty,
+            residency: &mut self.residency,
+            deferred_reveal: &mut self.deferred_reveal,
+            deferred_hide: &mut self.deferred_hide,
+            content_shield: &mut self.content_shield,
+            runtime: &mut self.runtime,
+        }
+        .apply_content_shield_active(
+            active,
+            iconic_placeholder,
+            buffer_count,
+            self.pacer_minimized,
+            self.pacer_occluded,
+            pacer_suspended,
+            None,
+            None,
+            None,
+        );
+        self.note_pending_pacer_immediate();
+        cloaked
+    }
+
+    /// 当净帧最小化降级为立即最小化时，走统一退场收口以同步 Cloak/Iconic 与 `pacer` 休眠状态。
+    pub(crate) fn apply_deferred_minimize_completion(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+    ) {
+        WindowThrottleLifecycle {
+            was_suspended: &mut self.was_suspended,
+            frame_dropped: &mut self.frame_dropped,
+            swapchain_dirty: &mut self.swapchain_dirty,
+            residency: &mut self.residency,
+            deferred_reveal: &mut self.deferred_reveal,
+            deferred_hide: &mut self.deferred_hide,
+            content_shield: &mut self.content_shield,
+            runtime: &mut self.runtime,
+        }
+        .apply_deferred_exit_completion(
+            crate::DeferredHideTarget::Minimize,
+            Some(state),
+            None,
+            Some(window),
+        );
+        self.sync_mirror_from_platform_pacer(&state.pacer);
+    }
+
     /// 零延迟同步 Cloak 瞬隐（`HideAfterImmediateCloak`）：先同步 Cloak 并置位净帧恢复门控，再隐藏窗口并休眠。
     pub(crate) fn apply_immediate_cloak_hide(
         &mut self,
@@ -970,11 +1088,12 @@ impl<A: Application> WindowContext<A> {
         timed_out
     }
 
-    /// 处理窗口可见性切换；恢复可见时吸附主题、强制全量失效并标记交换链重建，返回是否应立即请求重绘。
-    pub(crate) fn apply_visibility_changed_event(
+    /// 处理窗口可见性切换（同步原生 Cloak 态）；恢复可见时吸附主题、强制全量失效并标记交换链重建。
+    pub(crate) fn apply_visibility_changed_event_on_window(
         &mut self,
         pacer: &mut FramePacer,
         visible: bool,
+        window: Option<&NativeWindow>,
     ) -> bool {
         let needs_redraw = WindowThrottleLifecycle {
             was_suspended: &mut self.was_suspended,
@@ -986,7 +1105,7 @@ impl<A: Application> WindowContext<A> {
             content_shield: &mut self.content_shield,
             runtime: &mut self.runtime,
         }
-        .apply_visibility_changed_event(pacer, visible);
+        .apply_visibility_changed_event(pacer, visible, window);
         self.sync_mirror_from_platform_pacer(pacer);
         if needs_redraw {
             self.snap_theme_to_current_context();
@@ -994,8 +1113,23 @@ impl<A: Application> WindowContext<A> {
         needs_redraw
     }
 
-    /// 处理窗口遮挡状态切换；解除遮挡时吸附主题并强制全量失效，返回是否应立即请求重绘。
-    pub(crate) fn apply_occluded_event(&mut self, pacer: &mut FramePacer, occluded: bool) -> bool {
+    /// 处理窗口可见性切换（无头便捷入口），返回是否应立即请求重绘。
+    #[cfg(test)]
+    pub(crate) fn apply_visibility_changed_event(
+        &mut self,
+        pacer: &mut FramePacer,
+        visible: bool,
+    ) -> bool {
+        self.apply_visibility_changed_event_on_window(pacer, visible, None)
+    }
+
+    /// 处理窗口遮挡状态切换（同步原生 Cloak 态）；解除遮挡时吸附主题并强制全量失效。
+    pub(crate) fn apply_occluded_event_on_window(
+        &mut self,
+        pacer: &mut FramePacer,
+        occluded: bool,
+        window: Option<&NativeWindow>,
+    ) -> bool {
         let needs_redraw = WindowThrottleLifecycle {
             was_suspended: &mut self.was_suspended,
             frame_dropped: &mut self.frame_dropped,
@@ -1006,12 +1140,18 @@ impl<A: Application> WindowContext<A> {
             content_shield: &mut self.content_shield,
             runtime: &mut self.runtime,
         }
-        .apply_occluded_event(pacer, occluded);
+        .apply_occluded_event(pacer, occluded, window);
         self.sync_mirror_from_platform_pacer(pacer);
         if needs_redraw {
             self.snap_theme_to_current_context();
         }
         needs_redraw
+    }
+
+    /// 处理窗口遮挡状态切换（无头便捷入口），返回是否应立即请求重绘。
+    #[cfg(test)]
+    pub(crate) fn apply_occluded_event(&mut self, pacer: &mut FramePacer, occluded: bool) -> bool {
+        self.apply_occluded_event_on_window(pacer, occluded, None)
     }
 
     /// 同步 `PlatformEvent::Resized` 携带的最大化状态、物理视口、外框与非最大化常规外框。
@@ -1648,23 +1788,7 @@ pub struct DragProxyCompositePayload {
     pub opacity: f32,
 }
 
-/// 跨窗口定向内容护盾与 Cloak-Before-Reveal 运行期同步载荷。
-///
-/// 由协调器在无原生窗口句柄上下文中记录，并在目标窗口事件循环或帧尾统一落地至原生平台，
-/// 保证副窗、浮窗与 `WindowRole::Ghost` 幽灵窗与主窗共用同一套护盾与瞬隐门控。
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct PendingShieldLiveSync {
-    /// 待同步至目标原生窗口的内容护盾策略。
-    pub policy: Option<unbound_platform::WindowContentShieldPolicy>,
-    /// 待同步至目标原生窗口的护盾激活态（含缩略图占位同步）。
-    pub active: Option<bool>,
-    /// 待同步至目标原生窗口的缩略图占位视觉规格。
-    pub iconic_spec: Option<unbound_platform::IconicPlaceholderSpec>,
-    /// 是否执行零延迟同步 Cloak 瞬隐（`HideTargetAfterImmediateCloak`）。
-    pub immediate_cloak_hide: bool,
-    /// 是否在目标原生窗口上挂起 `CloakBeforeReveal`（`Some(activate_foreground)`）。
-    pub arm_cloaked_reveal: Option<bool>,
-}
+pub use unbound_platform::PendingShieldLiveSync;
 
 pub struct MultiWindowCoordinator<A: Application> {
     registry: WindowRegistry<Box<WindowContext<A>>>,
@@ -4761,19 +4885,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 ctx.content_shield.set_policy(policy);
                 window.set_content_shield_policy(policy);
             }
-            if let Some(spec) = sync.iconic_spec {
+            if let Some(active) = sync.active {
+                let _ = ctx.apply_content_shield_active(active, sync.iconic_spec, state, window);
+            } else if let Some(spec) = sync.iconic_spec {
                 ctx.content_shield.set_iconic_spec(spec);
                 window.set_iconic_placeholder_spec(spec);
-            }
-            if let Some(active) = sync.active {
-                let _ = ctx.content_shield.set_active(active);
-                let _ = window.set_iconic_representation(
-                    active,
-                    active.then_some(ctx.content_shield.iconic_spec()),
-                );
-                if active {
-                    window.invalidate_iconic_bitmaps();
-                }
             }
             if sync.immediate_cloak_hide {
                 ctx.apply_immediate_cloak_hide(state, window);
@@ -4873,7 +4989,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
                 let _ = target_ctx
                     .deferred_reveal
-                    .request_cloaked_reveal(false, target_ctx.content_shield.is_active());
+                    .request_cloaked_reveal(false, true);
                 target_ctx.set_pacer_visible(true);
                 target_ctx.set_pacer_occluded(false);
                 target_ctx.set_pacer_minimized(false);
@@ -4975,15 +5091,18 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let Some(target_ctx) = self.registry.get_mut(target) else {
             return false;
         };
-        if let Some(spec) = iconic_placeholder {
-            target_ctx.content_shield.set_iconic_spec(spec);
-        }
-        let _ = target_ctx.content_shield.set_active(active);
+        let cloaked_inactive_or_obscured =
+            target_ctx.apply_content_shield_active_headless(active, iconic_placeholder);
+        let resolved_spec = iconic_placeholder
+            .or_else(|| active.then_some(target_ctx.content_shield.iconic_spec()));
         let entry = self.pending_shield_syncs.entry(target).or_default();
-        if let Some(spec) = iconic_placeholder {
+        if let Some(spec) = resolved_spec {
             entry.iconic_spec = Some(spec);
         }
         entry.active = Some(active);
+        if cloaked_inactive_or_obscured {
+            entry.cloak_and_mark_needs_clean_present = true;
+        }
         true
     }
 
@@ -5168,7 +5287,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
             let _ = target_ctx
                 .deferred_reveal
-                .request_cloaked_reveal(true, target_ctx.content_shield.is_active());
+                .request_cloaked_reveal(true, true);
             target_ctx.set_pacer_visible(true);
             target_ctx.set_pacer_occluded(false);
             target_ctx.set_pacer_minimized(false);
@@ -6611,7 +6730,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     }
                     WindowCommand::MinimizeAfterCleanPresent => {
                         if !ctx.arm_deferred_minimize(state, window) {
-                            window.set_minimized(true);
+                            ctx.apply_deferred_minimize_completion(state, window);
                         }
                     }
                     WindowCommand::HideAfterImmediateCloak => {
@@ -6628,18 +6747,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         active,
                         iconic_placeholder,
                     } => {
-                        if let Some(spec) = iconic_placeholder {
-                            ctx.content_shield.set_iconic_spec(spec);
-                            window.set_iconic_placeholder_spec(spec);
-                        }
-                        let _ = ctx.content_shield.set_active(active);
-                        let _ = window.set_iconic_representation(
+                        let _ = ctx.apply_content_shield_active(
                             active,
-                            active.then_some(ctx.content_shield.iconic_spec()),
+                            iconic_placeholder,
+                            state,
+                            window,
                         );
-                        if active {
-                            window.invalidate_iconic_bitmaps();
-                        }
                     }
                     WindowCommand::SetContentShieldIconicSpec(spec) => {
                         ctx.content_shield.set_iconic_spec(spec);
@@ -7995,6 +8108,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         MultiWindowCoordinator::take_pending_floating_syncs(self)
     }
 
+    fn take_pending_shield_syncs(&mut self) -> Vec<(WindowId, PendingShieldLiveSync)> {
+        MultiWindowCoordinator::take_pending_shield_syncs(self)
+    }
+
     fn take_pending_window_activations(&mut self) -> Vec<WindowId> {
         MultiWindowCoordinator::take_pending_window_activations(self)
     }
@@ -8492,7 +8609,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 window.request_redraw();
             }
             PlatformEvent::SystemSession(session) => {
-                if ctx.apply_system_session_event(&mut state.pacer, session) {
+                if ctx.apply_system_session_event_on_window(&mut state.pacer, session, Some(window))
+                {
                     window.request_redraw();
                 }
             }
@@ -8573,14 +8691,14 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     || ctx.content_shield.is_active()
                 {
                     if !ctx.arm_deferred_minimize(state, window) {
-                        window.set_minimized(true);
+                        ctx.apply_deferred_minimize_completion(state, window);
                     }
                 } else {
                     window.set_minimized(true);
                 }
             }
             PlatformEvent::Minimized(minimized) => {
-                if ctx.apply_minimized_event(&mut state.pacer, minimized) {
+                if ctx.apply_minimized_event_on_window(&mut state.pacer, minimized, Some(window)) {
                     window.request_redraw();
                 }
                 if minimized
@@ -8593,12 +8711,16 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
             PlatformEvent::VisibilityChanged(visible) => {
                 visibility_changed = Some(visible);
-                if ctx.apply_visibility_changed_event(&mut state.pacer, visible) {
+                if ctx.apply_visibility_changed_event_on_window(
+                    &mut state.pacer,
+                    visible,
+                    Some(window),
+                ) {
                     window.request_redraw();
                 }
             }
             PlatformEvent::Occluded(occluded) => {
-                if ctx.apply_occluded_event(&mut state.pacer, occluded) {
+                if ctx.apply_occluded_event_on_window(&mut state.pacer, occluded, Some(window)) {
                     window.request_redraw();
                 }
             }
@@ -8970,13 +9092,19 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return Flow::Continue;
         };
         ctx.flush_pending_to_platform_pacer(&mut state.pacer, Instant::now());
-        if ctx.should_skip_frame_for_throttle_with_pacer(&state.pacer) || window.is_minimized() {
-            if window.is_minimized() {
+        let is_minimized = window.is_minimized();
+        if ctx.should_skip_frame_for_throttle_with_pacer(&state.pacer) || is_minimized {
+            let shield_unpresentable = is_minimized
+                && (ctx.content_shield.requires_cloak_before_reveal()
+                    || ctx.deferred_reveal.is_cloak_before_reveal());
+            if is_minimized {
                 state.pacer.set_minimized(true);
                 ctx.sync_mirror_from_platform_pacer(&state.pacer);
             }
             state.pacer.set_animating(false);
-            self.flush_deferred_reveal_fallback(id, state, window);
+            if !shield_unpresentable {
+                self.flush_deferred_reveal_fallback(id, state, window);
+            }
             if self.flush_deferred_hide_fallback(id, state, window)
                 && self.should_exit_windowless_now()
             {
@@ -8986,8 +9114,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         let size = window.inner_size();
         if size.width == 0 || size.height == 0 {
+            let shield_unpresentable = ctx.content_shield.requires_cloak_before_reveal()
+                || ctx.deferred_reveal.is_cloak_before_reveal();
             state.pacer.set_animating(false);
-            self.flush_deferred_reveal_fallback(id, state, window);
+            if !shield_unpresentable {
+                self.flush_deferred_reveal_fallback(id, state, window);
+            }
             if self.flush_deferred_hide_fallback(id, state, window)
                 && self.should_exit_windowless_now()
             {
