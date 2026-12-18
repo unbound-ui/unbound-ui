@@ -1067,12 +1067,12 @@ fn network_and_updates_modules_state_reduction_search_and_trimming() {
         &mut state,
         &mut view_state,
         &SettingsEvent::UpdateSettingsChanged {
-            channel: UpdateChannel::Beta,
+            channel: UpdateChannel::Preview,
             auto_check: false,
             apply_on_exit: false,
         },
     );
-    assert_eq!(view_state.updates_runtime.channel, UpdateChannel::Beta);
+    assert_eq!(view_state.updates_runtime.channel, UpdateChannel::Preview);
     assert!(!view_state.updates_runtime.auto_check);
     assert!(!view_state.updates_runtime.apply_on_exit);
 
@@ -1095,7 +1095,7 @@ fn network_and_updates_modules_state_reduction_search_and_trimming() {
         &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Network)),
     );
     assert!(view_state.network_draft.mirror_rules.is_empty());
-    assert_eq!(view_state.updates_runtime.channel, UpdateChannel::Beta);
+    assert_eq!(view_state.updates_runtime.channel, UpdateChannel::Preview);
 }
 
 #[test]
@@ -1192,7 +1192,7 @@ fn settings_action_decoder_decodes_network_and_updates_controls() {
     assert!(matches!(
         ev_chan,
         Some(SettingsEvent::UpdateSettingsChanged {
-            channel: UpdateChannel::Beta,
+            channel: UpdateChannel::Preview,
             ..
         })
     ));

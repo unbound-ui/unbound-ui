@@ -62,6 +62,7 @@ struct MemoryFetcher {
     urls: BTreeMap<String, Vec<u8>>,
     pause_gate: Option<Arc<AtomicBool>>,
     entered_download: Option<Arc<AtomicBool>>,
+    forced_network_error: Option<String>,
 }
 
 impl ArtifactFetcher for MemoryFetcher {
@@ -93,6 +94,9 @@ impl ArtifactFetcher for MemoryFetcher {
                 thread::sleep(Duration::from_millis(5));
             }
         }
+        if let Some(ref msg) = self.forced_network_error {
+            return Err(UpdaterError::network(format!("{msg}: {url}"), Some(503)));
+        }
         let Some(bytes) = self.urls.get(url) else {
             return Err(UpdaterError::network(
                 format!("404 not found: {url}"),
@@ -107,6 +111,7 @@ impl ArtifactFetcher for MemoryFetcher {
             status_code: 200,
             final_url: url.to_string(),
             active_mirror_name: None,
+            etag: None,
         })
     }
 }
@@ -129,6 +134,7 @@ struct FakeBackend {
     entered_download: Option<Arc<AtomicBool>>,
     probe_latencies: BTreeMap<String, Result<u32, String>>,
     rules_doc: Option<String>,
+    forced_network_error: Option<String>,
 }
 
 impl FakeBackend {
@@ -140,7 +146,14 @@ impl FakeBackend {
             entered_download: None,
             probe_latencies: BTreeMap::new(),
             rules_doc: None,
+            forced_network_error: None,
         }
+    }
+
+    fn with_network_error(msg: impl Into<String>) -> Self {
+        let mut backend = Self::new(BTreeMap::new());
+        backend.forced_network_error = Some(msg.into());
+        backend
     }
 
     fn launched_plans(&self) -> Vec<ExternalUpdaterLaunchPlan> {
@@ -158,6 +171,7 @@ impl UpdaterBackend for FakeBackend {
             urls: self.urls.clone(),
             pause_gate: self.pause_gate.clone(),
             entered_download: self.entered_download.clone(),
+            forced_network_error: self.forced_network_error.clone(),
         }))
     }
 
@@ -836,8 +850,10 @@ fn startup_auto_check_failure_suppresses_global_banner_and_badge_while_preservin
     config.target_platform = Some(String::from("linux-x64"));
     config.app_network_profile_path = Some(tmp.path().join("app-net.toml"));
 
-    // 空 URL 映射表：检查更新必然触发网络 404 失败
-    let backend = Arc::new(FakeBackend::new(BTreeMap::new()));
+    // 模拟真实上游网络故障（HTTP 503）：检查更新应进入 Failed（区别于 404 资产未就绪的静默 UpToDate）
+    let backend = Arc::new(FakeBackend::with_network_error(
+        "upstream 503 service unavailable",
+    ));
     let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, backend).unwrap());
     let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
     let mut store = SettingsStore::new();
@@ -1007,7 +1023,7 @@ fn mirror_probe_routes_manifest_url_only_when_valid_and_matching_rule() {
     fs::create_dir_all(&updates_dir).unwrap();
 
     let expected_manifest_url = String::from(
-        "https://github.com/unbound-ui/unbound-ui/releases/latest/download/update-manifest-linux-x64.json",
+        "https://github.com/unbound-ui/unbound-ui/releases/update-manifest-linux-x64.json",
     );
 
     let mut config =
@@ -1447,5 +1463,160 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
             .find(|r| r.id == added.id)
             .map(|r| r.mode),
         Some(unbound_settings::MirrorRewriteMode::HostReplace)
+    );
+}
+
+#[test]
+fn channel_switch_discovers_preview_release_and_skips_unready_platform_assets_silently() {
+    let tmp = TempDir::new("channel-discovery-and-unready");
+    let app_dir = tmp.path().join("app");
+    let updates_dir = tmp.path().join("updates");
+    let pkg_src_dir = tmp.path().join("pkg-src");
+    let pack_out_dir = tmp.path().join("pack-out");
+    fs::create_dir_all(&app_dir).unwrap();
+    fs::create_dir_all(&updates_dir).unwrap();
+    fs::create_dir_all(&pkg_src_dir).unwrap();
+    fs::create_dir_all(&pack_out_dir).unwrap();
+
+    let relaunch_exe = app_dir.join("demo-app");
+    fs::write(&relaunch_exe, b"demo-v1").unwrap();
+    fs::write(app_dir.join("demo-updater"), b"updater-bin").unwrap();
+    fs::write(pkg_src_dir.join("demo-app"), b"demo-v2-preview").unwrap();
+
+    let repo = "unbound-ui/unbound-ui";
+    let platform = "linux-x64";
+    let preview_base = format!("https://github.com/{repo}/releases/download/v2.0.0-rc.1");
+    let manifest_name = format!("update-manifest-{platform}.json");
+    let out_manifest = pack_out_dir.join(&manifest_name);
+    let _ = pack_manifest(&PackManifestOptions {
+        root_dir: pkg_src_dir,
+        version: String::from("2.0.0-rc.1"),
+        channel: String::from("preview"),
+        platform: platform.to_owned(),
+        asset_base_url: preview_base.clone(),
+        published_at: Some(String::from("2026-12-18T00:00:00Z")),
+        immutable_components: Vec::new(),
+        delta_targets: Vec::new(),
+        prev_manifests: Vec::new(),
+        prev_dirs: Vec::new(),
+        patch_threshold: 0.70,
+        compression: String::from("none"),
+        out_dir: pack_out_dir.clone(),
+        out_manifest,
+        full_package: None,
+    })
+    .unwrap();
+
+    // 构造 GitHub Releases API 响应：
+    // - v2.1.0（stable）仅上传了 windows-x64 资产，linux-x64 尚未就绪
+    // - v2.0.0-rc.1（prerelease）已上传 linux-x64 清单资产
+    let releases_json = format!(
+        r#"[
+            {{
+                "tag_name": "v2.1.0",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    {{
+                        "name": "update-manifest-windows-x64.json",
+                        "browser_download_url": "https://github.com/{repo}/releases/download/v2.1.0/update-manifest-windows-x64.json",
+                        "size": 128
+                    }}
+                ]
+            }},
+            {{
+                "tag_name": "v2.0.0-rc.1",
+                "draft": false,
+                "prerelease": true,
+                "assets": [
+                    {{
+                        "name": "{manifest_name}",
+                        "browser_download_url": "{preview_base}/{manifest_name}",
+                        "size": 256
+                    }}
+                ]
+            }}
+        ]"#
+    );
+
+    let mut urls = BTreeMap::new();
+    urls.insert(
+        format!("https://api.github.com/repos/{repo}/releases?per_page=20"),
+        releases_json.into_bytes(),
+    );
+    for entry in fs::read_dir(&pack_out_dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_file() {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            urls.insert(format!("{preview_base}/{name}"), fs::read(&path).unwrap());
+        }
+    }
+
+    let mut config = AppUpdaterConfig::new(repo, "demo-app", "1.0.0", "demo-updater")
+        .with_paths(app_dir, updates_dir, relaunch_exe)
+        .with_install_capability(InstallCapability::WritableUserOrPortable);
+    config.target_platform = Some(platform.to_owned());
+    config.app_network_profile_path = Some(tmp.path().join("app-net.toml"));
+
+    let backend = Arc::new(FakeBackend::new(urls));
+    let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, backend).unwrap());
+    let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
+
+    // 1. Stable 通道：v2.1.0 的 linux-x64 资产尚未就绪，应静默返回 UpToDate 而非 Failed
+    assert!(runtime.check_for_updates());
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+    let mut view_state = SettingsViewState::default();
+    bridge.sync(&mut view_state);
+    assert_eq!(
+        view_state.updates_runtime.phase,
+        UpdatePhaseState::UpToDate,
+        "unready platform asset on Stable must silently report UpToDate"
+    );
+
+    // 2. 切换至 Preview 通道：应发现资产齐备的 v2.0.0-rc.1
+    runtime.update_preferences(UpdateChannel::Preview, true, true);
+    assert!(runtime.check_for_updates());
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+    bridge.sync(&mut view_state);
+    assert!(matches!(
+        view_state.updates_runtime.phase,
+        UpdatePhaseState::Available { ref target_version, .. } if target_version == "2.0.0-rc.1"
+    ));
+}
+
+#[test]
+fn manifest_404_silently_reports_up_to_date_without_network_error() {
+    let tmp = TempDir::new("manifest-404-up-to-date");
+    let app_dir = tmp.path().join("app");
+    let updates_dir = tmp.path().join("updates");
+    fs::create_dir_all(&app_dir).unwrap();
+    fs::create_dir_all(&updates_dir).unwrap();
+    let relaunch_exe = app_dir.join("demo-app");
+    fs::write(&relaunch_exe, b"demo-v1").unwrap();
+
+    let mut config =
+        AppUpdaterConfig::new("unbound-ui/unbound-ui", "demo-app", "1.0.0", "demo-updater")
+            .with_paths(app_dir, updates_dir, relaunch_exe)
+            .with_install_capability(InstallCapability::WritableUserOrPortable);
+    config.target_platform = Some(String::from("linux-x64"));
+    config.manifest_url_override = Some(String::from(
+        "https://github.com/unbound-ui/unbound-ui/releases/download/v2.0.0/update-manifest-linux-x64.json",
+    ));
+    config.app_network_profile_path = Some(tmp.path().join("app-net.toml"));
+
+    // 空 URL 映射表会返回 HTTP 404
+    let backend = Arc::new(FakeBackend::new(BTreeMap::new()));
+    let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, backend).unwrap());
+    let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
+
+    assert!(runtime.check_for_updates());
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+    let mut view_state = SettingsViewState::default();
+    bridge.sync(&mut view_state);
+    assert_eq!(
+        view_state.updates_runtime.phase,
+        UpdatePhaseState::UpToDate,
+        "HTTP 404 on manifest must silently report UpToDate"
     );
 }

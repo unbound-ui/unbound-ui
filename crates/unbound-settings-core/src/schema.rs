@@ -1250,14 +1250,13 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
             ControlSpec::Select {
                 options: vec![
                     SelectOption::new("stable", t::opt_channel_stable()),
-                    SelectOption::new("beta", t::opt_channel_beta()),
-                    SelectOption::new("nightly", t::opt_channel_nightly()),
+                    SelectOption::new("preview", t::opt_channel_preview()),
                 ],
             },
         )
         .with_description(desc)
         .with_constraint(ValueConstraint::EnumValues {
-            allowed: vec!["stable".to_owned(), "beta".to_owned(), "nightly".to_owned()],
+            allowed: vec!["stable".to_owned(), "preview".to_owned()],
         }),
     );
 
