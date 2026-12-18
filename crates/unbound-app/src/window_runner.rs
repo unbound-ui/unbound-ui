@@ -2324,28 +2324,19 @@ impl<A: Application> WindowedRunner<A> {
                     active,
                     iconic_placeholder,
                 } => {
-                    let _ = self.content_shield.set_active(active);
-                    if let Some(spec) = iconic_placeholder {
-                        self.content_shield.set_iconic_spec(spec);
-                    }
-                    if active
-                        && (!self.residency.is_visible()
-                            || state.minimized
-                            || state.occluded
-                            || self.was_suspended
-                            || state.pacer.is_suspended())
-                    {
-                        self.content_shield.set_cloaked(true);
-                        if !state.minimized {
-                            let count = self.swapchain_image_count();
-                            self.content_shield.arm_non_minimized_flush(count);
-                            self.swapchain_dirty = true;
-                        } else {
-                            self.content_shield.arm_single_clean_present();
-                        }
-                    }
-                    self.runtime.invalidate();
-                    state.pacer.request_immediate(Instant::now());
+                    let image_count = self.swapchain_image_count();
+                    let pacer_suspended = state.pacer.is_suspended();
+                    let _ = self.throttle_lifecycle().apply_content_shield_active(
+                        active,
+                        iconic_placeholder,
+                        image_count,
+                        state.minimized,
+                        state.occluded,
+                        pacer_suspended,
+                        Some(&mut state.pacer),
+                        None,
+                        None,
+                    );
                 }
                 crate::WindowCommand::SetContentShieldIconicSpec(spec) => {
                     self.content_shield.set_iconic_spec(spec);

@@ -470,3 +470,88 @@ fn platform_app_drains_pending_shield_syncs_and_enforces_obscured_flush_and_shie
         "hidden target shield activation must propagate cloak_and_mark_needs_clean_present"
     );
 }
+
+#[test]
+fn multi_window_hidden_deactivation_arms_cloak_and_preserves_zero_intrusion() {
+    use unbound_platform::PlatformApp;
+
+    let (mut coord, _main_id) = make_coordinator();
+    let sec_id = WindowId(2);
+    let ordinary_id = WindowId(3);
+    coord.register_headless_window(sec_id, make_window_config("Secondary", 640, 480, true));
+    coord.register_headless_window(ordinary_id, make_window_config("Ordinary", 640, 480, false));
+
+    // 1. 副窗先激活护盾，再切换至隐藏态后失活（不变量 2：隐藏路径补挂 Cloak + 单帧净帧门控，并透传原生同步）。
+    assert!(coord.set_target_content_shield_active(sec_id, true, None));
+    let _ = PlatformApp::take_pending_shield_syncs(&mut coord);
+    assert!(coord.set_target_window_visible(sec_id, false));
+    let _ = PlatformApp::take_pending_shield_syncs(&mut coord);
+
+    assert!(coord.set_target_content_shield_active(sec_id, false, None));
+    let sec_ctx = coord
+        .registry()
+        .get(sec_id)
+        .expect("secondary window exists");
+    assert!(!sec_ctx.content_shield().is_active());
+    assert!(sec_ctx.content_shield().is_cloaked());
+    assert!(
+        sec_ctx
+            .content_shield()
+            .needs_clean_present_before_uncloak()
+    );
+    assert_eq!(
+        sec_ctx.content_shield().pending_flush_mode(),
+        SwapchainFlushMode::SingleCleanPresent
+    );
+
+    let syncs = PlatformApp::take_pending_shield_syncs(&mut coord);
+    let sec_sync = syncs
+        .iter()
+        .find(|(id, _)| *id == sec_id)
+        .map(|(_, s)| s)
+        .expect("deactivating hidden shielded window must queue PendingShieldLiveSync");
+    assert_eq!(sec_sync.active, Some(false));
+    assert!(
+        sec_sync.cloak_and_mark_needs_clean_present,
+        "hidden deactivation must propagate cloak_and_mark_needs_clean_present"
+    );
+
+    // 2. 失活后的隐藏副窗恢复显示时仍须走 CloakBeforeReveal，直到干净帧呈像后解除 Cloak。
+    assert!(coord.set_target_window_visible(sec_id, true));
+    let sec_ctx = coord
+        .registry()
+        .get(sec_id)
+        .expect("secondary window exists");
+    assert!(sec_ctx.deferred_reveal().is_cloak_before_reveal());
+    assert!(sec_ctx.deferred_reveal().is_shield_protected());
+
+    // 3. 普通未启用护盾窗口在隐藏态收到失活指令，保持零 Cloak、零净帧门控与零透传。
+    assert!(coord.set_target_content_shield_active(ordinary_id, false, None));
+    let ord_ctx = coord
+        .registry()
+        .get(ordinary_id)
+        .expect("ordinary window exists");
+    assert!(!ord_ctx.content_shield().is_active());
+    assert!(!ord_ctx.content_shield().is_cloaked());
+    assert!(
+        !ord_ctx
+            .content_shield()
+            .needs_clean_present_before_uncloak()
+    );
+    assert_eq!(
+        ord_ctx.content_shield().pending_flush_mode(),
+        SwapchainFlushMode::None
+    );
+    assert!(
+        !ord_ctx.has_pending_pacer_immediate(),
+        "ordinary window deactivation must not wake pacer_pending_immediate"
+    );
+    let ord_syncs = PlatformApp::take_pending_shield_syncs(&mut coord);
+    let ord_sync = ord_syncs
+        .iter()
+        .find(|(id, _)| *id == ordinary_id)
+        .map(|(_, s)| s)
+        .expect("ordinary deactivation sync entry exists");
+    assert_eq!(ord_sync.active, Some(false));
+    assert!(!ord_sync.cloak_and_mark_needs_clean_present);
+}

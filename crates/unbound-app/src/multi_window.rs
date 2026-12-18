@@ -622,6 +622,12 @@ impl<A: Application> WindowContext<A> {
         self.pacer_pending_immediate = true;
     }
 
+    /// 返回是否已排入待同步至底层节拍器的即时重绘唤醒标记。
+    #[must_use]
+    pub const fn has_pending_pacer_immediate(&self) -> bool {
+        self.pacer_pending_immediate
+    }
+
     /// 标记跨窗或离屏路径请求的常规帧唤醒（在目标窗口下一次平台回调中落地到 `state.pacer`）。
     pub(crate) fn note_pending_pacer_frame(&mut self) {
         self.pacer_pending_frame = true;
@@ -941,7 +947,7 @@ impl<A: Application> WindowContext<A> {
     ) -> bool {
         let buffer_count = self.swapchain_image_count();
         let pacer_suspended = state.pacer.is_suspended();
-        let cloaked = WindowThrottleLifecycle {
+        let outcome = WindowThrottleLifecycle {
             was_suspended: &mut self.was_suspended,
             frame_dropped: &mut self.frame_dropped,
             swapchain_dirty: &mut self.swapchain_dirty,
@@ -963,7 +969,7 @@ impl<A: Application> WindowContext<A> {
             Some(window),
         );
         self.sync_mirror_from_platform_pacer(&state.pacer);
-        cloaked
+        outcome.cloaked_inactive_or_obscured
     }
 
     /// 无原生窗口句柄的跨窗护盾激活入口：同步内存状态机、非最小化多缓冲清零与即时唤醒标记，
@@ -977,7 +983,7 @@ impl<A: Application> WindowContext<A> {
         let pacer_suspended = !self.pacer_visible
             || (self.pacer_minimized && self.frame_pacing_config.suspend_when_minimized)
             || (self.pacer_occluded && self.frame_pacing_config.suspend_when_occluded);
-        let cloaked = WindowThrottleLifecycle {
+        let outcome = WindowThrottleLifecycle {
             was_suspended: &mut self.was_suspended,
             frame_dropped: &mut self.frame_dropped,
             swapchain_dirty: &mut self.swapchain_dirty,
@@ -998,8 +1004,10 @@ impl<A: Application> WindowContext<A> {
             None,
             None,
         );
-        self.note_pending_pacer_immediate();
-        cloaked
+        if outcome.touched_shield {
+            self.note_pending_pacer_immediate();
+        }
+        outcome.cloaked_inactive_or_obscured
     }
 
     /// 当净帧最小化降级为立即最小化时，走统一退场收口以同步 Cloak/Iconic 与 `pacer` 休眠状态。
@@ -4896,6 +4904,14 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 window.set_content_shield_policy(policy);
             }
             if let Some(active) = sync.active {
+                if sync.cloak_and_mark_needs_clean_present
+                    || sync.immediate_cloak_hide
+                    || sync.arm_cloaked_reveal.is_some()
+                {
+                    ctx.content_shield.set_cloaked(true);
+                    window.set_dwm_cloaked(true);
+                    window.set_needs_clean_present_before_uncloak(true);
+                }
                 let _ = ctx.apply_content_shield_active(active, sync.iconic_spec, state, window);
             } else if let Some(spec) = sync.iconic_spec {
                 ctx.content_shield.set_iconic_spec(spec);

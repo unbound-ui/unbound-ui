@@ -2576,7 +2576,11 @@ impl<A: UnboundApp> RunnerHost<A> {
     }
 
     /// 将高层 [`AppContext`] 排队的原生窗口几何、约束与后景材质意图直接派发至底层 [`PlatformWindow`]。
-    fn flush_window_ops(&mut self, window: &unbound_platform::NativeWindow) {
+    fn flush_window_ops(
+        &mut self,
+        state: &mut PlatformState,
+        window: &unbound_platform::NativeWindow,
+    ) {
         if let Some(pref) = self.ctx.take_pending_corner_preference() {
             let _ = window.set_corner_preference(pref);
         }
@@ -2635,16 +2639,93 @@ impl<A: UnboundApp> RunnerHost<A> {
                     window.set_content_shield_policy(policy);
                 }
                 PendingContextOp::SetContentShieldIconicSpec(spec) => {
+                    self.content_shield.set_iconic_spec(spec);
                     window.set_iconic_placeholder_spec(spec);
+                    if self.content_shield.is_active() {
+                        let _ = window.invalidate_iconic_bitmaps();
+                    }
                 }
                 PendingContextOp::SetContentShieldActive {
                     active,
                     iconic_placeholder,
                 } => {
+                    let was_active = self.content_shield.is_active();
+                    let iconic_was_enabled = window.is_iconic_representation_enabled();
+                    if window.needs_clean_present_before_uncloak() {
+                        self.content_shield
+                            .set_needs_clean_present_before_uncloak(true);
+                    }
+                    if window.is_dwm_cloaked() {
+                        self.content_shield.set_cloaked(true);
+                    }
                     let _ = self.content_shield.set_active(active);
-                    let _ = window.set_iconic_representation(active, iconic_placeholder);
+                    if let Some(spec) = iconic_placeholder {
+                        self.content_shield.set_iconic_spec(spec);
+                        window.set_iconic_placeholder_spec(spec);
+                    }
+
+                    let is_minimized = state.minimized || window.is_minimized();
+                    let is_hidden = !state.visible;
+                    let inactive_or_obscured =
+                        is_hidden || is_minimized || state.occluded || state.pacer.is_suspended();
+                    let image_count = self
+                        .gpu
+                        .as_ref()
+                        .and_then(|g| g.swapchain.as_ref())
+                        .map_or(3, |sc| sc.image_count());
+                    let mut touched_shield = false;
+
                     if active {
+                        touched_shield = true;
+                        let _ = window.set_iconic_representation(
+                            true,
+                            Some(self.content_shield.iconic_spec()),
+                        );
                         let _ = window.invalidate_iconic_bitmaps();
+                        if inactive_or_obscured {
+                            self.content_shield.set_cloaked(true);
+                            window.set_dwm_cloaked(true);
+                            window.set_needs_clean_present_before_uncloak(true);
+                            if !is_minimized {
+                                self.content_shield.arm_non_minimized_flush(image_count);
+                                self.swapchain_dirty = true;
+                            } else {
+                                self.content_shield.arm_single_clean_present();
+                            }
+                        }
+                    } else if (was_active || iconic_was_enabled) && inactive_or_obscured {
+                        // 不变量 2：不可见/遮挡/挂起态失活自动补挂 Cloak 与待净帧门控，并保持 Iconic 占位。
+                        touched_shield = true;
+                        self.content_shield.set_cloaked(true);
+                        window.set_dwm_cloaked(true);
+                        window.set_needs_clean_present_before_uncloak(true);
+                        if iconic_was_enabled {
+                            let _ = window.invalidate_iconic_bitmaps();
+                        }
+                        if !is_minimized && !is_hidden {
+                            self.content_shield.arm_non_minimized_flush(image_count);
+                            self.swapchain_dirty = true;
+                        } else {
+                            self.content_shield.arm_single_clean_present();
+                        }
+                    } else if self.content_shield.requires_cloak_before_reveal()
+                        || window.needs_clean_present_before_uncloak()
+                        || window.is_dwm_cloaked()
+                    {
+                        // 不变量 1：待净帧或隐身过渡期内延迟撤除 Iconic，待干净帧呈像并解除 Cloak 后自动关闭。
+                        touched_shield = was_active || iconic_was_enabled;
+                    } else if was_active || iconic_was_enabled {
+                        // 不变量 3：前台正常可见、未隐身且无待净帧门控时正常关闭 Iconic 占位并请求重绘。
+                        touched_shield = true;
+                        if iconic_was_enabled {
+                            let _ = window.set_iconic_representation(false, None);
+                        }
+                    }
+
+                    if touched_shield {
+                        self.ctx.dirty = true;
+                        state.pacer.request_immediate(Instant::now());
+                        window.request_redraw();
                     }
                 }
                 PendingContextOp::SetBackdrop(pref) => {
@@ -4207,13 +4288,17 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             }
             PlatformEvent::Minimized(minimized) => {
                 if minimized {
-                    if window.is_dwm_cloaked() || self.content_shield.policy().cloak_on_minimize {
+                    if window.is_dwm_cloaked()
+                        || self.content_shield.is_active()
+                        || self.content_shield.policy().cloak_on_minimize
+                    {
                         self.content_shield.set_cloaked(true);
                         self.content_shield.arm_single_clean_present();
                         window.set_dwm_cloaked(true);
                         window.set_needs_clean_present_before_uncloak(true);
                     }
                 } else if window.is_dwm_cloaked()
+                    || window.needs_clean_present_before_uncloak()
                     || self.content_shield.requires_cloak_before_reveal()
                 {
                     let image_count = self
@@ -4234,6 +4319,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 if !occluded
                     && !window.is_minimized()
                     && (window.is_dwm_cloaked()
+                        || window.needs_clean_present_before_uncloak()
                         || self.content_shield.requires_cloak_before_reveal())
                 {
                     let image_count = self
@@ -4275,6 +4361,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                     | unbound_platform::SystemSessionEvent::PowerResumed => {
                         if !window.is_minimized()
                             && (window.is_dwm_cloaked()
+                                || window.needs_clean_present_before_uncloak()
                                 || self.content_shield.requires_cloak_before_reveal())
                         {
                             let image_count = self
@@ -4449,7 +4536,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                         return Flow::Continue;
                     }
                     self.app.on_click(&mut self.ctx, pos.x, pos.y);
-                    self.flush_window_ops(window);
+                    self.flush_window_ops(state, window);
                     self.sync_frame_pacing_from_context(state, Instant::now());
                     if self.ctx.dirty {
                         state.pacer.note_dirty();
@@ -4568,7 +4655,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                         return Flow::Continue;
                     }
                     self.app.on_key(&mut self.ctx, &key, self.modifiers, repeat);
-                    self.flush_window_ops(window);
+                    self.flush_window_ops(state, window);
                     self.sync_frame_pacing_from_context(state, Instant::now());
                     if self.ctx.dirty {
                         state.pacer.note_dirty();
@@ -4605,7 +4692,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
 
         // 让应用同步检查后台线程推送的脏状态（非阻塞）。
         self.app.poll_updates(&mut self.ctx);
-        self.flush_window_ops(window);
+        self.flush_window_ops(state, window);
 
         let now = Instant::now();
         self.sync_frame_pacing_from_context(state, now);
@@ -4957,7 +5044,12 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         }
 
         let presented_at = Instant::now();
-        if window.is_dwm_cloaked() || self.content_shield.requires_high_priority_redraw() {
+        if window.is_dwm_cloaked()
+            || window.needs_clean_present_before_uncloak()
+            || self.content_shield.is_cloaked()
+            || self.content_shield.needs_clean_present_before_uncloak()
+            || self.content_shield.requires_high_priority_redraw()
+        {
             if self
                 .content_shield
                 .on_clean_frame_presented(swapchain_recreated_this_frame)
