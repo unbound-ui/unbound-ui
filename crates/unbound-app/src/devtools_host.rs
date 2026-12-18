@@ -25,6 +25,21 @@ pub(crate) use unbound_devtools::{
     DEVTOOLS_STYLE_FILTER_FOCUS_ID, DEVTOOLS_VRAM_SEARCH_FOCUS_ID,
 };
 
+/// DevTools 聚焦分割条的规范导航键语义（由 `devtools_input_host` 从输入层转译而来）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DevToolsSplitterKey {
+    /// 复位默认尺寸或分割比（`Home` / `Enter` 且未按 `Shift`）。
+    Reset,
+    /// 向左调节。
+    Left,
+    /// 向右调节。
+    Right,
+    /// 向上调节。
+    Up,
+    /// 向下调节。
+    Down,
+}
+
 impl<A: Application> AppRuntime<A> {
     /// 独立 DevTools 窗口当前是否允许启用平台 IME。
     #[must_use]
@@ -5204,12 +5219,12 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 处理焦点位于 DevTools 外边缘或内部分割条时的方向键微调与 `Home`/`Enter` 复位。
+    /// 处理焦点位于 DevTools 外边缘或内部分割条时的规范导航键微调与复位。
     pub(crate) fn handle_devtools_splitter_key(
         &mut self,
         focused_id: FocusId,
-        key: AppKey,
-        modifiers: Modifiers,
+        key: DevToolsSplitterKey,
+        coarse: bool,
     ) -> Option<DirtyFlags> {
         let target = unbound_devtools::decode_devtools_key(focused_id.raw())?;
         if !matches!(
@@ -5221,7 +5236,7 @@ impl<A: Application> AppRuntime<A> {
         ) {
             return None;
         }
-        if matches!(key, AppKey::Home | AppKey::Enter) && !modifiers.shift {
+        if key == DevToolsSplitterKey::Reset {
             if self.reset_devtools_splitter(target) {
                 let flags = if matches!(target, unbound_devtools::DevToolsHitTarget::ResizeHandle) {
                     self.mark_devtools_paint() | DirtyFlags::LAYOUT
@@ -5236,18 +5251,18 @@ impl<A: Application> AppRuntime<A> {
             unbound_devtools::DevToolsHitTarget::ResizeHandle => {
                 match self.inspector.devtools().dock {
                     unbound_devtools::DevToolsDockSide::Right => match key {
-                        AppKey::Left => Some(1),
-                        AppKey::Right => Some(-1),
+                        DevToolsSplitterKey::Left => Some(1),
+                        DevToolsSplitterKey::Right => Some(-1),
                         _ => None,
                     },
                     unbound_devtools::DevToolsDockSide::Left => match key {
-                        AppKey::Right => Some(1),
-                        AppKey::Left => Some(-1),
+                        DevToolsSplitterKey::Right => Some(1),
+                        DevToolsSplitterKey::Left => Some(-1),
                         _ => None,
                     },
                     unbound_devtools::DevToolsDockSide::Bottom => match key {
-                        AppKey::Up => Some(1),
-                        AppKey::Down => Some(-1),
+                        DevToolsSplitterKey::Up => Some(1),
+                        DevToolsSplitterKey::Down => Some(-1),
                         _ => None,
                     },
                     unbound_devtools::DevToolsDockSide::Undocked => None,
@@ -5264,31 +5279,31 @@ impl<A: Application> AppRuntime<A> {
                 };
                 if horizontal_split {
                     match key {
-                        AppKey::Left => Some(-1),
-                        AppKey::Right => Some(1),
+                        DevToolsSplitterKey::Left => Some(-1),
+                        DevToolsSplitterKey::Right => Some(1),
                         _ => None,
                     }
                 } else {
                     match key {
-                        AppKey::Up => Some(-1),
-                        AppKey::Down => Some(1),
+                        DevToolsSplitterKey::Up => Some(-1),
+                        DevToolsSplitterKey::Down => Some(1),
                         _ => None,
                     }
                 }
             }
             unbound_devtools::DevToolsHitTarget::FrameLeftSplitter => match key {
-                AppKey::Left => Some(-1),
-                AppKey::Right => Some(1),
+                DevToolsSplitterKey::Left => Some(-1),
+                DevToolsSplitterKey::Right => Some(1),
                 _ => None,
             },
             unbound_devtools::DevToolsHitTarget::FrameRightSplitter => match key {
-                AppKey::Left => Some(1),
-                AppKey::Right => Some(-1),
+                DevToolsSplitterKey::Left => Some(1),
+                DevToolsSplitterKey::Right => Some(-1),
                 _ => None,
             },
             _ => None,
         }?;
-        if self.step_devtools_splitter(target, direction, modifiers.shift) {
+        if self.step_devtools_splitter(target, direction, coarse) {
             let flags = if matches!(target, unbound_devtools::DevToolsHitTarget::ResizeHandle) {
                 self.mark_devtools_paint() | DirtyFlags::LAYOUT
             } else {

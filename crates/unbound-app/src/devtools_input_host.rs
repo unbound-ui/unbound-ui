@@ -37,6 +37,7 @@ use unbound_input::{EscapePolicy, F6Result, FocusCause, FocusId, FocusManager, F
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{TextInputDesc, TextInputEvent, reduce_text_input};
 
+use crate::devtools_host::DevToolsSplitterKey;
 use crate::input_arbiter::InputArbiter;
 use crate::overlay_manager::OverlayKeyboardSessionKind;
 use crate::{AppKey, AppRuntime, Application, DirtyFlags, ImeUpdate, Modifiers};
@@ -1932,7 +1933,18 @@ impl<A: Application> AppRuntime<A> {
             && panel_focused
             && no_ctrl_alt_meta
             && let Some(focused_id) = focus_target
-            && let Some(flags) = self.handle_devtools_splitter_key(focused_id, key, modifiers)
+            && let Some(splitter_key) = match key {
+                AppKey::Home | AppKey::Enter if !modifiers.shift => {
+                    Some(DevToolsSplitterKey::Reset)
+                }
+                AppKey::Left => Some(DevToolsSplitterKey::Left),
+                AppKey::Right => Some(DevToolsSplitterKey::Right),
+                AppKey::Up => Some(DevToolsSplitterKey::Up),
+                AppKey::Down => Some(DevToolsSplitterKey::Down),
+                _ => None,
+            }
+            && let Some(flags) =
+                self.handle_devtools_splitter_key(focused_id, splitter_key, modifiers.shift)
         {
             return Some((flags, true));
         }
