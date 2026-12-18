@@ -15,7 +15,7 @@ use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform,
     ImageChannelMask, PrimFlags, PrimType, SubElement,
 };
-use unbound_gpu::{GpuInspectorParams, ViewportId};
+use unbound_gpu::{CompareDiffParams, GpuCompareDiffParams, GpuInspectorParams, ViewportId};
 use unbound_icons::{IconAtlas, IconRenderOptions, IconSource};
 use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::{CornerContext, Token};
@@ -56,6 +56,7 @@ pub struct UiCanvas<'a> {
     pub(crate) clips: Vec<GpuClipNode>,
     pub(crate) payloads: Vec<GpuPayload>,
     pub(crate) inspector_params: Vec<GpuInspectorParams>,
+    pub(crate) compare_diff_params: Vec<GpuCompareDiffParams>,
     pub(crate) backdrops: Vec<BackdropRequest>,
     pub(crate) semantic_regions: Vec<unbound_app::SemanticRegion>,
     pub(crate) custom_viewports: Vec<CanvasCustomViewport>,
@@ -95,6 +96,7 @@ impl<'a> UiCanvas<'a> {
             clips: Vec::new(),
             payloads: Vec::new(),
             inspector_params: Vec::new(),
+            compare_diff_params: Vec::new(),
             backdrops: Vec::new(),
             semantic_regions: Vec::new(),
             custom_viewports: Vec::new(),
@@ -517,6 +519,57 @@ impl<'a> UiCanvas<'a> {
         self.primitives.push(prim);
     }
 
+    /// 向当前画布追加一条 64B GPU 双纹理对比差值参数并返回其索引（ADR-0144）。
+    pub fn push_compare_diff_params(&mut self, params: GpuCompareDiffParams) -> u32 {
+        let idx = u32::try_from(self.compare_diff_params.len()).unwrap_or(u32::MAX);
+        self.compare_diff_params.push(params);
+        idx
+    }
+
+    /// 在指定逻辑矩形内以零拷贝双 Bindless 槽位绘制视觉对比差值图像（ADR-0144）。
+    pub fn image_with_compare_diff(
+        &mut self,
+        rect: Rect,
+        primary_slot: u32,
+        secondary_slot: u32,
+        params: &CompareDiffParams,
+        radius: f32,
+        opacity: f32,
+    ) {
+        let alpha = opacity.clamp(0.0, 1.0);
+        if alpha <= 0.0 || rect.size.x <= 0.0 || rect.size.y <= 0.0 {
+            return;
+        }
+        let z = self.alloc_depth();
+        let cmp_idx = self.push_compare_diff_params(params.to_gpu_params(secondary_slot));
+        let payload_idx = self.payloads.len() as u32;
+        self.payloads.push(
+            GpuPayload::image_with_channel([0.0, 0.0], [1.0, 1.0], ImageChannelMask::Rgba, true)
+                .with_compare_diff_idx(cmp_idx),
+        );
+        let mut prim = GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [rect.origin.x, rect.origin.y],
+            size: [rect.size.x, rect.size.y],
+            corner_radii: f16::pack_radii([radius.max(0.0); 4]),
+            border_width: 0,
+            shadow_blur: 0,
+            transform_idx: 0,
+            clip_idx: self.current_clip(),
+            fill_token_or_uv: u32::from(Token::NONE.raw()),
+            border_token_or_tex: primary_slot,
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                PrimType::Image,
+                BlendMode::Normal,
+                PrimFlags::with_sub(SubElement::Content, PrimFlags::EMPTY).bits(),
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(z, alpha),
+            extra_payload_idx: payload_idx,
+        };
+        self.apply_corner_to_prim(&mut prim);
+        self.primitives.push(prim);
+    }
+
     /// 在指定逻辑矩形内挂载一个领域无关的外部 GPU 视口容器。
     ///
     /// 自动解析已提交的 Bindless 纹理槽位（未绑定时渲染占位表面），并向宿主登记本帧的
@@ -872,6 +925,7 @@ impl<'a> UiCanvas<'a> {
         WidgetOutput,
         Vec<BackdropRequest>,
         Vec<CanvasCustomViewport>,
+        Vec<GpuCompareDiffParams>,
     ) {
         let primitives = if self.custom_viewports.is_empty() {
             self.primitives
@@ -895,7 +949,12 @@ impl<'a> UiCanvas<'a> {
             inspector_params: self.inspector_params,
             ..Default::default()
         };
-        (out, self.backdrops, self.custom_viewports)
+        (
+            out,
+            self.backdrops,
+            self.custom_viewports,
+            self.compare_diff_params,
+        )
     }
 
     /// 将当前画布收集到的内容打包为 `ZBand::TopMost` 顶层浮层 [`WidgetOutput`]（供 `draw_scale_osd` 自定义外观使用）。

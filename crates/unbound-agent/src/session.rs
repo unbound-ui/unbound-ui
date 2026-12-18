@@ -389,7 +389,9 @@ impl<'a, A: Application> AgentSession<'a, A> {
         let report = self.advance();
         let ctx = self.runtime.context().clone();
         source.sync(&ctx, &report.atlas_uploads).ok()?;
-        source.render(self.runtime.scene()).ok()?;
+        source
+            .render_with_compare_diff(self.runtime.scene(), self.runtime.compare_diff_params())
+            .ok()?;
         let frame = source.capture()?;
         self.frame = Some(frame.clone());
         Some(frame)

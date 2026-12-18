@@ -23,6 +23,52 @@ use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_widgets::WidgetOutput;
 
+/// 将 [`crate::CompareDiffBinding`] 解析为真实 Bindless 副槽位并打包 64B `GpuCompareDiffParams`。
+///
+/// - 副源为外部纹理时查询活跃槽位与线性浮点标记；
+/// - 副源为视频表面时标记该表面本帧可见（防止离屏 LRU 驱逐）并查询活跃槽位；
+/// - 任一副源句柄无效、未上传首帧、被驱逐或已释放时返回 `None`，调用方自动安全降级跳过对比标志；
+/// - 主/副任一源为线性浮点纹理时自动启用线性差值口径并标注对应线性源标志。
+fn resolve_compare_diff_binding(
+    asset_hub: &mut crate::AssetHub,
+    frame_count: u64,
+    binding: crate::CompareDiffBinding,
+    primary_is_linear_float: bool,
+) -> Option<unbound_gpu::GpuCompareDiffParams> {
+    let (second_slot, second_is_linear_float) = match binding.secondary {
+        crate::CompareSecondarySource::ExternalTexture(handle) => {
+            let (slot, _, _) = asset_hub.external_texture_slot(handle)?;
+            let is_linear = asset_hub.external_texture_is_linear_float(handle);
+            (slot, is_linear)
+        }
+        crate::CompareSecondarySource::VideoSurface(handle) => {
+            asset_hub.mark_video_surface_visible(handle, frame_count);
+            let (slot, _, _) = asset_hub.video_surface_slot(handle)?;
+            (slot, false)
+        }
+    };
+    let mut params = binding.params;
+    if primary_is_linear_float {
+        params.primary_linear_source = true;
+        params.linear_diff_space = true;
+    }
+    if second_is_linear_float {
+        params.second_linear_source = true;
+        params.linear_diff_space = true;
+    }
+    Some(params.to_gpu_params(second_slot))
+}
+
+#[inline]
+fn push_compare_diff_entry(
+    entries: &mut Vec<unbound_gpu::GpuCompareDiffParams>,
+    params: unbound_gpu::GpuCompareDiffParams,
+) -> u32 {
+    let idx = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+    entries.push(params);
+    idx
+}
+
 impl<A: Application> AppRuntime<A> {
     /// 发射图像控件（支持平铺大纹理与非平铺标准图像路径）。
     #[inline(never)]
@@ -221,6 +267,31 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }
                 }
+                if let Some(binding) = ext.compare_diff
+                    && self.collector.primitives[prim_start..]
+                        .iter()
+                        .any(|prim| prim.prim_type() == PrimType::Image)
+                    && let Some(gpu_params) = resolve_compare_diff_binding(
+                        &mut self.asset_hub,
+                        self.frame_count,
+                        binding,
+                        is_linear_float,
+                    )
+                {
+                    let cmp_idx =
+                        push_compare_diff_entry(&mut self.compare_diff_params, gpu_params);
+                    for prim in &self.collector.primitives[prim_start..] {
+                        if prim.prim_type() == PrimType::Image {
+                            if let Some(payload) = self
+                                .collector
+                                .payloads
+                                .get_mut(prim.extra_payload_idx as usize)
+                            {
+                                *payload = payload.with_compare_diff_idx(cmp_idx);
+                            }
+                        }
+                    }
+                }
                 if !ext.blur.is_passthrough() {
                     if let Some((src_slot, _, _)) = resolved_slot {
                         let blur_key = unbound_gpu::TextureBlurSourceKey::full_with_radius(
@@ -267,6 +338,30 @@ impl<A: Application> AppRuntime<A> {
                         if is_hardware_srgb {
                             *payload = payload.with_image_linear_source(true);
                         }
+                    }
+                }
+            }
+        }
+        if display_slot.is_some()
+            && let Some(binding) = ext.compare_diff
+            && out
+                .primitives
+                .iter()
+                .any(|primitive| primitive.prim_type() == PrimType::Image)
+            && let Some(gpu_params) = resolve_compare_diff_binding(
+                &mut self.asset_hub,
+                self.frame_count,
+                binding,
+                is_linear_float,
+            )
+        {
+            let cmp_idx = push_compare_diff_entry(&mut self.compare_diff_params, gpu_params);
+            for primitive in &out.primitives {
+                if primitive.prim_type() == PrimType::Image {
+                    if let Some(payload) =
+                        out.payloads.get_mut(primitive.extra_payload_idx as usize)
+                    {
+                        *payload = payload.with_compare_diff_idx(cmp_idx);
                     }
                 }
             }
@@ -490,6 +585,31 @@ impl<A: Application> AppRuntime<A> {
                 };
                 let prim_start = self.collector.primitives.len();
                 self.collector.push_tiled_image(entry.key, &tiled_desc);
+                if let Some(binding) = desc.compare_diff
+                    && self.collector.primitives[prim_start..]
+                        .iter()
+                        .any(|prim| prim.prim_type() == PrimType::Image)
+                    && let Some(gpu_params) = resolve_compare_diff_binding(
+                        &mut self.asset_hub,
+                        self.frame_count,
+                        binding,
+                        false,
+                    )
+                {
+                    let cmp_idx =
+                        push_compare_diff_entry(&mut self.compare_diff_params, gpu_params);
+                    for prim in &self.collector.primitives[prim_start..] {
+                        if prim.prim_type() == PrimType::Image {
+                            if let Some(payload) = self
+                                .collector
+                                .payloads
+                                .get_mut(prim.extra_payload_idx as usize)
+                            {
+                                *payload = payload.with_compare_diff_idx(cmp_idx);
+                            }
+                        }
+                    }
+                }
                 if !desc.blur.is_passthrough() {
                     let blur_key =
                         unbound_gpu::TextureBlurSourceKey::full_with_radius(slot, desc.blur.radius);
@@ -531,7 +651,33 @@ impl<A: Application> AppRuntime<A> {
             if let Some(alt) = &desc.alt {
                 img.alt = alt.clone();
             }
-            unbound_widgets::emit_image_with_assets(entry.key, &img, state, &self.asset_hub)
+            let mut img_out =
+                unbound_widgets::emit_image_with_assets(entry.key, &img, state, &self.asset_hub);
+            if let Some(binding) = desc.compare_diff
+                && img_out
+                    .primitives
+                    .iter()
+                    .any(|primitive| primitive.prim_type() == PrimType::Image)
+                && let Some(gpu_params) = resolve_compare_diff_binding(
+                    &mut self.asset_hub,
+                    self.frame_count,
+                    binding,
+                    false,
+                )
+            {
+                let cmp_idx = push_compare_diff_entry(&mut self.compare_diff_params, gpu_params);
+                for primitive in &img_out.primitives {
+                    if primitive.prim_type() == PrimType::Image {
+                        if let Some(payload) = img_out
+                            .payloads
+                            .get_mut(primitive.extra_payload_idx as usize)
+                        {
+                            *payload = payload.with_compare_diff_idx(cmp_idx);
+                        }
+                    }
+                }
+            }
+            img_out
         } else {
             // 无效句柄、首帧未到、被驱逐或已释放时发射受控圆角占位图元，绝不采样未初始化槽位。
             let mut primitives = Vec::with_capacity(2);
