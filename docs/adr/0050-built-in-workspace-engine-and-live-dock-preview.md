@@ -40,7 +40,7 @@
 
 - `unbound-workspace` 保持纯逻辑零渲染依赖，所有拓扑、嵌套、无预览实时试停靠、递归重映射与关闭历史不变量均可在毫秒级单测中完备覆盖。
 - 所有分屏拖动、壳层融合、Z 序不穿透短路与无预览实时停靠测试遵循三层防假绿验收口径（L1/L2 纯逻辑单测、多窗虚拟桌面夹具对抗测试及 L3.5 真实桌面像素级非空白校验），严禁手工伪造目标节点 `AppEvent::Drag` 绕过命中链路。
-- 关联规格追踪：Ref #373, #1137, #1448。
+- 关联规格追踪：Ref #373, #1137, #1448, #2256（`WorkspaceShell` N 路分屏与 `SplitPane` / `MultiSplit` 统一收口至唯一分割条原语 `SplitterBar` / `emit_splitter_bar`，删除私有 `MultiSplitGutterWidget` 并接入 `scripts/check_splitter_hygiene.py` 静态门禁）。
 
 ## 修订说明（Spec #1448）
 

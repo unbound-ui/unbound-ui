@@ -278,6 +278,7 @@ pub use unbound_widgets::inline_badge_strip::{
     InlineBadgeStripLayout, emit_inline_badge_strip, inline_badge_overflow_node,
     measure_inline_badge_strip,
 };
+pub use unbound_widgets::multi_split;
 pub use unbound_widgets::path_picker::{
     PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_COMPACT_BREAKPOINT,
     PATH_PICKER_DROP_SUMMARY_MIN_WIDTH, PATH_PICKER_DROP_TWO_LINE_MIN_HEIGHT,
@@ -289,6 +290,8 @@ pub use unbound_widgets::path_picker::{
     normalize_accept_extensions, normalize_path_input, path_matches_accept_extensions,
     resolve_path_picker_compact, validate_path, validate_path_with_options,
 };
+pub use unbound_widgets::split_pane;
+pub use unbound_widgets::splitter_bar;
 pub use unbound_widgets::title_bar::{
     TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TitleBarBackdropMode, TitleBarChrome, TitleBarDesc,
     TitleBarHeight, WindowCaptionButton, WindowCaptionButtons, WindowCaptionKind,
@@ -329,6 +332,15 @@ pub use unbound_widgets::{
     COPY_BUTTON_TEXT_INSET, COPY_BUTTON_TEXT_INSET_WITH_CLOSE, COPY_BUTTON_VISUAL_SIZE,
     CopyButtonDesc, CopyButtonEmphasis, copy_gutter_rect, copy_hit_rect, copy_text_column_rect,
     copy_visual_rect,
+};
+pub use unbound_widgets::{
+    MULTI_SPLIT_DIVIDER_SIZE, MULTI_SPLIT_GUTTER_SIZE, MultiSplitDesc, MultiSplitState,
+    SPLIT_DEFAULT_MAX_RATIO, SPLIT_DEFAULT_MIN_PANE_EXTENT, SPLIT_DEFAULT_MIN_RATIO, SPLIT_DIVIDER,
+    SPLIT_HANDLE, SPLIT_MIN_PANE, SPLIT_OPEN_PANE, SplitGripStyle, SplitKey, SplitLayout,
+    SplitPane, SplitPaneDesc, SplitPaneState, SplitPaneTokens, SplitSide, SplitterBar,
+    SplitterBarDesc, SplitterBarState, SplitterBarTokens, SplitterLineAlign, emit_multi_split,
+    emit_split_pane, emit_split_pane_panes, emit_split_pane_with_gutter, emit_splitter_bar,
+    multi_split_gutter_node, reduce_split_key, splitter_cursor,
 };
 pub use unbound_widgets::{
     OutlineWidthRole, OutsetOutlineSpec, build_focus_adorner_primitives,

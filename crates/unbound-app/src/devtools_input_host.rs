@@ -37,6 +37,7 @@ use unbound_input::{EscapePolicy, F6Result, FocusCause, FocusId, FocusManager, F
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{TextInputDesc, TextInputEvent, reduce_text_input};
 
+use crate::devtools_host::DevToolsSplitterKey;
 use crate::input_arbiter::InputArbiter;
 use crate::overlay_manager::OverlayKeyboardSessionKind;
 use crate::{AppKey, AppRuntime, Application, DirtyFlags, ImeUpdate, Modifiers};
@@ -1926,6 +1927,27 @@ impl<A: Application> AppRuntime<A> {
 
         let active_panel = self.inspector.devtools().active_panel;
         let no_ctrl_alt_meta = !modifiers.ctrl && !modifiers.alt && !modifiers.meta;
+
+        // ── Step 4（聚焦分割条微调）：方向键增减宽/高或分割比、Home/Enter 复位默认值 ──
+        if pressed
+            && panel_focused
+            && no_ctrl_alt_meta
+            && let Some(focused_id) = focus_target
+            && let Some(splitter_key) = match key {
+                AppKey::Home | AppKey::Enter if !modifiers.shift => {
+                    Some(DevToolsSplitterKey::Reset)
+                }
+                AppKey::Left => Some(DevToolsSplitterKey::Left),
+                AppKey::Right => Some(DevToolsSplitterKey::Right),
+                AppKey::Up => Some(DevToolsSplitterKey::Up),
+                AppKey::Down => Some(DevToolsSplitterKey::Down),
+                _ => None,
+            }
+            && let Some(flags) =
+                self.handle_devtools_splitter_key(focused_id, splitter_key, modifiers.shift)
+        {
+            return Some((flags, true));
+        }
 
         // ── Step 4（聚焦控件激活）：Space / Enter 激活当前聚焦的子 Tab、伪状态、筛选芯片或按钮 ──
         if pressed

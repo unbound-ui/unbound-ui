@@ -47,11 +47,11 @@ use unbound_widgets::tree_view::{
 };
 use unbound_widgets::{
     BadgeDesc, ButtonDesc, ControlState, FocusEmit, FocusVisualSpec, MenuDesc, MenuState,
-    OverlayEntry, PointerPhase, SelectDesc, SelectState, TabsDesc, TabsState, TabsTokens,
-    TextEditState, TextInputDesc, TextInputVisual, ToastEntry, ToggleButtonDesc, ToggleButtonState,
-    TooltipDesc, WidgetOutput, emit_badge, emit_menu, emit_tabs_strip,
-    emit_tabs_with_control_states, emit_text_input, emit_toast, emit_toggle_button,
-    emit_toggle_button_with_glyphs, emit_tooltip,
+    OverlayEntry, PointerPhase, SelectDesc, SelectState, SplitterBarDesc, SplitterBarState,
+    SplitterBarTokens, TabsDesc, TabsState, TabsTokens, TextEditState, TextInputDesc,
+    TextInputVisual, ToastEntry, ToggleButtonDesc, ToggleButtonState, TooltipDesc, WidgetOutput,
+    emit_badge, emit_menu, emit_splitter_bar, emit_tabs_strip, emit_tabs_with_control_states,
+    emit_text_input, emit_toast, emit_toggle_button, emit_toggle_button_with_glyphs, emit_tooltip,
 };
 
 use super::emit::{DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX};
@@ -851,6 +851,22 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.target.transforms.extend(child.transforms);
         self.target.icons.extend(child.icons);
         focus_payload
+    }
+
+    /// 发射唯一分割条原语 `emit_splitter_bar` 并合流至 DevTools 输出（含 `Role::Splitter` 无障碍节点）。
+    pub fn emit_splitter_bar(
+        &mut self,
+        node: u64,
+        desc: &SplitterBarDesc,
+        state: SplitterBarState,
+        control: ControlState,
+        z_base: u16,
+    ) -> FocusPayload {
+        let mut out = emit_splitter_bar(node, desc, state, control, SplitterBarTokens::standard());
+        if let Some(a11y) = out.a11y.take() {
+            out.sub_a11y.push((node, a11y));
+        }
+        self.merge_output(out, z_base)
     }
 
     /// 发射框架原生 `Button` 并合流至 DevTools 输出。

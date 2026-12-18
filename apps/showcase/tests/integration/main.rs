@@ -18,6 +18,7 @@ mod runtime_migration;
 mod settings_declarative;
 mod shell;
 mod showcase_audit_regression;
+mod splitter_bar;
 mod surface_overlap;
 mod text_render;
 mod theme;

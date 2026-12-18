@@ -304,6 +304,11 @@ check-drag-guard-hygiene:
     @python3 scripts/check_drag_guard_hygiene.py --self-test
     @python3 scripts/check_drag_guard_hygiene.py
 
+# 校验分割条 Resize 光标白名单与旧手写分割条防回潮静态门禁（零编译门禁，Spec #2256 / #2261）
+check-splitter-hygiene:
+    @python3 scripts/check_splitter_hygiene.py --self-test
+    @python3 scripts/check_splitter_hygiene.py
+
 # 校验单背景控件单图元描边防回退静态门禁（零编译门禁，PR #2109）
 check-single-primitive-stroke:
     @python3 scripts/check_single_primitive_stroke.py --self-test
@@ -392,6 +397,7 @@ gate-check:
     @just check-settings-i18n-and-layout-hygiene
     @just check-showcase-visual-hygiene
     @just check-drag-guard-hygiene
+    @just check-splitter-hygiene
     @just check-single-primitive-stroke
     @just check-adr-refs
     @just check-list-transition-hygiene

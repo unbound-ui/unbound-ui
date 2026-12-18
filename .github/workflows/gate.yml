@@ -235,6 +235,12 @@ jobs:
           python3 scripts/check_drag_guard_hygiene.py --self-test
           python3 scripts/check_drag_guard_hygiene.py
 
+      - name: 校验分割条 Resize 光标白名单防回潮静态门禁
+        if: steps.changes.outputs.code_changed == 'true'
+        run: |
+          python3 scripts/check_splitter_hygiene.py --self-test
+          python3 scripts/check_splitter_hygiene.py
+
       - name: 校验单背景控件单图元描边防回退静态门禁
         if: steps.changes.outputs.code_changed == 'true'
         run: |

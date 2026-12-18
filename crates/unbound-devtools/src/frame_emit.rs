@@ -22,20 +22,20 @@ use unbound_theme::Token;
 use unbound_widgets::badge::BadgeVariant;
 use unbound_widgets::button::ButtonVariant;
 use unbound_widgets::ergonomics::{AlignX, AlignY};
-use unbound_widgets::primitive::{outlined, surface};
-use unbound_widgets::scroll::{ScrollPersistence, ScrollableArea};
+use unbound_widgets::primitive::outlined;
+use unbound_widgets::scroll::{ScrollAxis, ScrollPersistence, ScrollableArea};
 use unbound_widgets::{
     BadgeDesc, ButtonDesc, ControlState, FocusVisualMargin, FocusVisualSpec, PointerPhase,
-    Severity, TextEditState, TextInputDesc, TextInputVisual, ToastEntry, ToastSpring, TreeRowIcon,
-    TreeRowOptions, TreeViewTokens, WidgetOutput,
+    SPLIT_HANDLE, Severity, TextEditState, TextInputDesc, TextInputVisual, ToastEntry, ToastSpring,
+    TreeRowIcon, TreeRowOptions, TreeViewTokens, WidgetOutput,
 };
 
 use super::emit::{
     DevToolsPanelLayout, DevToolsPanelOutput, DevToolsZLayer, SpanTextEmitter, TOOLBAR_HEIGHT,
-    emit_kv_row, emit_native_badge, emit_native_button, emit_native_button_with_tokens,
-    emit_native_text_input, emit_native_toast, emit_native_tooltip, emit_toolbar_active_dropdown,
-    emit_toolbar_dropdown_list_with_enabled, emit_top_panel_toolbar, push_fluent_icon,
-    push_rgba_rect, soft_primary_button_tokens,
+    emit_dock_resize_splitter, emit_internal_splitter, emit_kv_row, emit_native_badge,
+    emit_native_button, emit_native_button_with_tokens, emit_native_text_input, emit_native_toast,
+    emit_native_tooltip, emit_toolbar_active_dropdown, emit_toolbar_dropdown_list_with_enabled,
+    emit_top_panel_toolbar, push_fluent_icon, push_rgba_rect, soft_primary_button_tokens,
 };
 use super::i18n::DevToolsStrings;
 use super::perf_emit::format_bytes;
@@ -48,9 +48,11 @@ use super::{
     DEVTOOLS_FRAME_CANVAS_FOCUS_ID, DEVTOOLS_FRAME_CANVAS_LANDMARK_SCOPE_ID,
     DEVTOOLS_FRAME_EVENTS_FOCUS_ID, DEVTOOLS_FRAME_EVENTS_LANDMARK_SCOPE_ID,
     DEVTOOLS_FRAME_INSPECTOR_FOCUS_ID, DEVTOOLS_FRAME_INSPECTOR_LANDMARK_SCOPE_ID,
-    DEVTOOLS_FRAME_SEARCH_FOCUS_ID, DevToolsDockSide, DevToolsPickMode, DevToolsSnapshot,
-    DevToolsSpanSection, DevToolsState, FrameCompareTarget, FrameInspectorTab,
-    FrameNarrowDrawerTab, VramChannelFilter, devtools_frame_capture_inspect_key,
+    DEVTOOLS_FRAME_MAX_LEFT_SPLIT_RATIO, DEVTOOLS_FRAME_MAX_RIGHT_SPLIT_RATIO,
+    DEVTOOLS_FRAME_MIN_LEFT_SPLIT_RATIO, DEVTOOLS_FRAME_MIN_RIGHT_SPLIT_RATIO,
+    DEVTOOLS_FRAME_SEARCH_FOCUS_ID, DEVTOOLS_SPLITTER_KEYBOARD_STEP_RATIO, DevToolsDockSide,
+    DevToolsPickMode, DevToolsSnapshot, DevToolsSpanSection, DevToolsState, FrameCompareTarget,
+    FrameInspectorTab, FrameNarrowDrawerTab, VramChannelFilter, devtools_frame_capture_inspect_key,
     devtools_frame_capture_timing_key, devtools_frame_channel_dropdown_key,
     devtools_frame_channel_key, devtools_frame_channel_menu_key, devtools_frame_checkerboard_key,
     devtools_frame_compare_handle_key, devtools_frame_compare_slot_b_key,
@@ -73,7 +75,7 @@ use super::{
     devtools_frame_step_next_key, devtools_frame_step_prev_key, devtools_frame_tex_canvas_key,
     devtools_frame_tex_fit_key, devtools_frame_tex_more_menu_key,
     devtools_frame_tex_more_popup_key, devtools_frame_tex_one_to_one_key, devtools_frame_toast_key,
-    devtools_frame_unpin_rt_key, devtools_panel_key, devtools_resize_handle_key,
+    devtools_frame_unpin_rt_key, devtools_panel_key,
 };
 
 /// 宽屏三栏响应式断点（逻辑像素）。
@@ -87,7 +89,6 @@ const FRAME_STEPPER_HEIGHT: f32 = 28.0;
 const FRAME_TAB_BAR_HEIGHT: f32 = 28.0;
 const FRAME_SEARCH_HEIGHT: f32 = 28.0;
 const FRAME_EVENT_ROW_HEIGHT: f32 = 24.0;
-const FRAME_SPLITTER_THICKNESS: f32 = 5.0;
 
 /// `Frame` 面板三档响应式布局档位。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -193,7 +194,11 @@ pub fn frame_texture_inspector_keys() -> TextureInspectorKeys {
 #[must_use]
 pub fn compute_frame_shell_layout(viewport: Vec2, state: &DevToolsState) -> DevToolsPanelLayout {
     let panel_rect = state.panel_rect(viewport);
-    let handle_thickness = 5.0;
+    let handle_thickness = match state.dock {
+        DevToolsDockSide::Right | DevToolsDockSide::Left => SPLIT_HANDLE.min(panel_rect.size.x),
+        DevToolsDockSide::Bottom => SPLIT_HANDLE.min(panel_rect.size.y),
+        DevToolsDockSide::Undocked => 0.0,
+    };
     let resize_handle_rect = match state.dock {
         DevToolsDockSide::Right => Rect::new(
             panel_rect.origin.x,
@@ -297,16 +302,15 @@ pub fn compute_frame_panel_layout(
         FrameLayoutTier::Wide => {
             let left_w = (rem_rect.size.x * state.frame.left_split_ratio).clamp(220.0, 360.0);
             let right_w = (rem_rect.size.x * state.frame.right_split_ratio).clamp(260.0, 420.0);
-            let center_w =
-                (rem_rect.size.x - left_w - right_w - FRAME_SPLITTER_THICKNESS * 2.0).max(160.0);
+            let center_w = (rem_rect.size.x - left_w - right_w - SPLIT_HANDLE * 2.0).max(160.0);
             let actual_right_w =
-                (rem_rect.size.x - left_w - center_w - FRAME_SPLITTER_THICKNESS * 2.0).max(120.0);
+                (rem_rect.size.x - left_w - center_w - SPLIT_HANDLE * 2.0).max(120.0);
 
             layout.events_rect = Rect::new(rem_rect.origin.x, rem_rect.origin.y, left_w, rem_h);
             layout.left_splitter_rect = Rect::new(
                 layout.events_rect.max().x,
                 rem_rect.origin.y,
-                FRAME_SPLITTER_THICKNESS,
+                SPLIT_HANDLE,
                 rem_h,
             );
             layout.canvas_pane_rect = Rect::new(
@@ -318,7 +322,7 @@ pub fn compute_frame_panel_layout(
             layout.right_splitter_rect = Rect::new(
                 layout.canvas_pane_rect.max().x,
                 rem_rect.origin.y,
-                FRAME_SPLITTER_THICKNESS,
+                SPLIT_HANDLE,
                 rem_h,
             );
             let right_x = layout.right_splitter_rect.max().x;
@@ -335,14 +339,14 @@ pub fn compute_frame_panel_layout(
         FrameLayoutTier::Medium => {
             let right_w = (rem_rect.size.x * state.frame.right_split_ratio.max(0.36))
                 .clamp(240.0, (rem_rect.size.x * 0.48).max(240.0));
-            let left_w = (rem_rect.size.x - right_w - FRAME_SPLITTER_THICKNESS).max(160.0);
+            let left_w = (rem_rect.size.x - right_w - SPLIT_HANDLE).max(160.0);
 
             layout.canvas_pane_rect =
                 Rect::new(rem_rect.origin.x, rem_rect.origin.y, left_w, rem_h);
             layout.right_splitter_rect = Rect::new(
                 layout.canvas_pane_rect.max().x,
                 rem_rect.origin.y,
-                FRAME_SPLITTER_THICKNESS,
+                SPLIT_HANDLE,
                 rem_h,
             );
             let right_x = layout.right_splitter_rect.max().x;
@@ -476,23 +480,8 @@ pub(super) fn emit_frame_panel(
         shell.panel_rect,
     ));
 
-    // 抽屉外边缘拖拽柄。
-    if shell.resize_handle_rect.size.x > 0.0 && shell.resize_handle_rect.size.y > 0.0 {
-        let cursor = match state.dock {
-            DevToolsDockSide::Right | DevToolsDockSide::Left => CursorKind::ResizeEastWest,
-            DevToolsDockSide::Bottom => CursorKind::ResizeNorthSouth,
-            DevToolsDockSide::Undocked => CursorKind::Default,
-        };
-        out.sub_hits.push(
-            HitRegion::new(
-                devtools_resize_handle_key(),
-                DEBUG_LAYER,
-                u32::from(z_handle),
-                shell.resize_handle_rect,
-            )
-            .with_cursor(cursor),
-        );
-    }
+    // 抽屉外边缘拖拽柄（统一经 emit_splitter_bar 渲染）。
+    emit_dock_resize_splitter(&shell, state, z_handle, &mut out, &mut emitter);
 
     // 2. 顶部统一 5-Tab 工具栏。
     let toolbar_anchors = emit_top_panel_toolbar(
@@ -549,44 +538,41 @@ pub(super) fn emit_frame_panel(
         );
     }
 
-    // 分隔拖拽条热区。
-    if frame_layout.left_splitter_rect.size.x > 0.0 && frame_layout.left_splitter_rect.size.y > 0.0
-    {
-        out.primitives.push(surface(
-            frame_layout.left_splitter_rect,
-            0.0,
-            Token::DIVIDER,
-            z_chrome,
-        ));
-        out.sub_hits.push(
-            HitRegion::new(
-                devtools_frame_left_splitter_key(),
-                DEBUG_LAYER,
-                u32::from(z_handle),
-                frame_layout.left_splitter_rect,
-            )
-            .with_cursor(CursorKind::ResizeEastWest),
-        );
-    }
-    if frame_layout.right_splitter_rect.size.x > 0.0
-        && frame_layout.right_splitter_rect.size.y > 0.0
-    {
-        out.primitives.push(surface(
-            frame_layout.right_splitter_rect,
-            0.0,
-            Token::DIVIDER,
-            z_chrome,
-        ));
-        out.sub_hits.push(
-            HitRegion::new(
-                devtools_frame_right_splitter_key(),
-                DEBUG_LAYER,
-                u32::from(z_handle),
-                frame_layout.right_splitter_rect,
-            )
-            .with_cursor(CursorKind::ResizeEastWest),
-        );
-    }
+    // Frame 左/右双内部分割条（统一经 emit_splitter_bar 渲染）。
+    emit_internal_splitter(
+        devtools_frame_left_splitter_key(),
+        frame_layout.left_splitter_rect,
+        ScrollAxis::Horizontal,
+        state.hovered_key == Some(devtools_frame_left_splitter_key()),
+        state.frame_left_splitting,
+        "Frame events and canvas splitter",
+        (
+            f64::from(state.frame.left_split_ratio * 100.0),
+            f64::from(DEVTOOLS_FRAME_MIN_LEFT_SPLIT_RATIO * 100.0),
+            f64::from(DEVTOOLS_FRAME_MAX_LEFT_SPLIT_RATIO * 100.0),
+            Some(f64::from(DEVTOOLS_SPLITTER_KEYBOARD_STEP_RATIO * 100.0)),
+        ),
+        z_handle,
+        &mut out,
+        &mut emitter,
+    );
+    emit_internal_splitter(
+        devtools_frame_right_splitter_key(),
+        frame_layout.right_splitter_rect,
+        ScrollAxis::Horizontal,
+        state.hovered_key == Some(devtools_frame_right_splitter_key()),
+        state.frame_right_splitting,
+        "Frame canvas and inspector splitter",
+        (
+            f64::from(state.frame.right_split_ratio * 100.0),
+            f64::from(DEVTOOLS_FRAME_MIN_RIGHT_SPLIT_RATIO * 100.0),
+            f64::from(DEVTOOLS_FRAME_MAX_RIGHT_SPLIT_RATIO * 100.0),
+            Some(f64::from(DEVTOOLS_SPLITTER_KEYBOARD_STEP_RATIO * 100.0)),
+        ),
+        z_handle,
+        &mut out,
+        &mut emitter,
+    );
 
     // 6. 中央/主共享纹理检视器（全开 TextureInspectorCaps::FRAME + F6 画布地标）。
     let has_canvas_landmark =

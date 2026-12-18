@@ -62,7 +62,7 @@
 
 | 档位（`DragGuardProfile`） | 覆盖场景 | 防误触策略与边界 |
 |---|---|---|
-| `DirectManipulation` | `SplitPane`、`Slider`、`ScrollBar`、`ColumnHeaderBar`、`Marquee`、画布平移缩放、文本框选 | **0ms 豁免延迟**，仅接入 `DragSessionArbitrator` 互斥防串台 |
+| `DirectManipulation` | `SplitterBar`、`SplitPane`、`Slider`、`ScrollBar`、`ColumnHeaderBar`、`Marquee`、画布平移缩放、文本框选 | **0ms 豁免延迟**，仅接入 `DragSessionArbitrator` 互斥防串台 |
 | `WorkspaceTopology` | `TabDrag`、`WindowDrag` | 严格维持 `ADR-0067` 独立真窗视觉与 `36dp / 80ms / 12dp` 滞回，仅对齐全局仲裁与 `Esc` 取消 |
 | `LayoutReorder` | `ItemReorder`（导航树根重排、收藏重排、`ReorderableList`、列头/工具栏重排） | 轻量防误触：`6.0dp` 起拖 + `120ms` 意图时长 + `14.0dp` 原点取消 + 强制 `Esc` 取消 |
 | `DataPayload` | 进程内文件、资产与数据载荷拖拽 | 完整四层防护（`8.0dp` + `220ms/16.0dp` + 目标切换防抖/分级停留 + 原点/自落取消） |

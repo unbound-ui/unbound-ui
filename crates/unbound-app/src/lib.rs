@@ -38141,8 +38141,14 @@ impl<A: Application> AppRuntime<A> {
                     self.ctx.pressed_ancestors.clear();
                     self.ctx.cursor = match dock {
                         unbound_devtools::DevToolsDockSide::Right
-                        | unbound_devtools::DevToolsDockSide::Left => CursorKind::ResizeEastWest,
-                        unbound_devtools::DevToolsDockSide::Bottom => CursorKind::ResizeNorthSouth,
+                        | unbound_devtools::DevToolsDockSide::Left => {
+                            unbound_widgets::splitter_cursor(
+                                unbound_widgets::ScrollAxis::Horizontal,
+                            )
+                        }
+                        unbound_devtools::DevToolsDockSide::Bottom => {
+                            unbound_widgets::splitter_cursor(unbound_widgets::ScrollAxis::Vertical)
+                        }
                         unbound_devtools::DevToolsDockSide::Undocked => CursorKind::Default,
                     };
                     return;
@@ -38152,11 +38158,19 @@ impl<A: Application> AppRuntime<A> {
                     self.ctx.hovered_ancestors.clear();
                     self.ctx.pressed = None;
                     self.ctx.pressed_ancestors.clear();
-                    self.ctx.cursor = if dock.is_horizontal_split() {
-                        CursorKind::ResizeEastWest
+                    let active_panel = self.inspector.devtools().active_panel;
+                    let horizontal_split = if active_panel == unbound_devtools::DevToolsPanel::Vram
+                    {
+                        let layout = self.devtools_layout();
+                        layout.splitter_rect.size.x <= layout.splitter_rect.size.y
                     } else {
-                        CursorKind::ResizeNorthSouth
+                        dock.is_horizontal_split()
                     };
+                    self.ctx.cursor = unbound_widgets::splitter_cursor(if horizontal_split {
+                        unbound_widgets::ScrollAxis::Horizontal
+                    } else {
+                        unbound_widgets::ScrollAxis::Vertical
+                    });
                     return;
                 }
                 if self

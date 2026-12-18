@@ -471,6 +471,28 @@ pub const DEVTOOLS_DEFAULT_SPLIT_RATIO: f32 = 0.52;
 pub const DEVTOOLS_MIN_SPLIT_RATIO: f32 = 0.2;
 /// 分割比例上限。
 pub const DEVTOOLS_MAX_SPLIT_RATIO: f32 = 0.8;
+/// VRAM 列表与预览区默认分割比例。
+pub const DEVTOOLS_VRAM_DEFAULT_SPLIT_RATIO: f32 = 0.48;
+/// Frame 面板左分割条（Event 树 / 画布）默认比例。
+pub const DEVTOOLS_FRAME_DEFAULT_LEFT_SPLIT_RATIO: f32 = 0.26;
+/// Frame 面板右分割条（画布 / 检查器）默认比例。
+pub const DEVTOOLS_FRAME_DEFAULT_RIGHT_SPLIT_RATIO: f32 = 0.28;
+/// Frame 面板左分割条最小比例。
+pub const DEVTOOLS_FRAME_MIN_LEFT_SPLIT_RATIO: f32 = 0.18;
+/// Frame 面板左分割条最大比例。
+pub const DEVTOOLS_FRAME_MAX_LEFT_SPLIT_RATIO: f32 = 0.45;
+/// Frame 面板右分割条最小比例。
+pub const DEVTOOLS_FRAME_MIN_RIGHT_SPLIT_RATIO: f32 = 0.22;
+/// Frame 面板右分割条最大比例。
+pub const DEVTOOLS_FRAME_MAX_RIGHT_SPLIT_RATIO: f32 = 0.50;
+/// 抽屉外边缘键盘/无障碍单次调节步长（逻辑像素）。
+pub const DEVTOOLS_RESIZE_KEYBOARD_STEP_PX: f32 = 24.0;
+/// 抽屉外边缘 Shift 细调步长（逻辑像素）。
+pub const DEVTOOLS_RESIZE_KEYBOARD_FINE_STEP_PX: f32 = 8.0;
+/// 内部分割条键盘/无障碍单次调节比例步长。
+pub const DEVTOOLS_SPLITTER_KEYBOARD_STEP_RATIO: f32 = 0.04;
+/// 内部分割条 Shift 细调比例步长。
+pub const DEVTOOLS_SPLITTER_KEYBOARD_FINE_STEP_RATIO: f32 = 0.01;
 /// 性能页签环形历史默认保留帧数。
 pub const DEVTOOLS_PERF_HISTORY_CAPACITY: usize = 120;
 
@@ -5231,6 +5253,14 @@ pub struct DevToolsState {
     pub console_last_seen_seq: u64,
     /// 是否正在拖拽调整抽屉尺寸。
     pub resizing: bool,
+    /// 是否正在拖拽 Elements / VRAM 内部分割条。
+    pub splitting: bool,
+    /// 是否正在拖拽 Frame 面板左分割条。
+    pub frame_left_splitting: bool,
+    /// 是否正在拖拽 Frame 面板右分割条。
+    pub frame_right_splitting: bool,
+    /// 最近一次分割条或外边缘手柄左键点击记录 `(target_key, timestamp_ms)`，用于双击复位默认值。
+    pub last_splitter_click: Option<(u64, u64)>,
     /// 历史兼容字段：顶层视口切分后停靠面板始终从 `y = 0.0` 起铺满，`panel_rect` 不再应用此避让偏移。
     pub top_inset: f32,
     /// 最近一次已复制到剪贴板的源码位置（用于界面反馈）。
@@ -5339,6 +5369,10 @@ impl DevToolsState {
             shortcuts_overlay_open: false,
             console_last_seen_seq: 0,
             resizing: false,
+            splitting: false,
+            frame_left_splitting: false,
+            frame_right_splitting: false,
+            last_splitter_click: None,
             top_inset: 0.0,
             last_copied_source: None,
             last_copied_summary: None,
@@ -6487,7 +6521,7 @@ impl DevToolsState {
                 self.search_focused = false;
                 self.style_filter_focused = false;
                 self.console_search_focused = false;
-                self.resizing = false;
+                self.clear_splitter_drags();
                 self.dock_menu_open = false;
                 self.target_menu_open = false;
                 self.hovered_tree_key = None;
@@ -7238,6 +7272,58 @@ impl DevToolsState {
         if ratio.is_finite() {
             self.split_ratio = ratio.clamp(DEVTOOLS_MIN_SPLIT_RATIO, DEVTOOLS_MAX_SPLIT_RATIO);
         }
+    }
+
+    /// 返回当前停靠边对应的默认抽屉宽度或高度（逻辑像素）。
+    #[must_use]
+    pub const fn default_panel_size(&self) -> f32 {
+        match self.dock {
+            DevToolsDockSide::Right => DEVTOOLS_DEFAULT_RIGHT_WIDTH,
+            DevToolsDockSide::Left => DEVTOOLS_DEFAULT_LEFT_WIDTH,
+            DevToolsDockSide::Bottom => DEVTOOLS_DEFAULT_BOTTOM_HEIGHT,
+            DevToolsDockSide::Undocked => DEVTOOLS_DEFAULT_RIGHT_WIDTH,
+        }
+    }
+
+    /// 将停靠抽屉尺寸复位为当前停靠边默认值，并按视口安全钳制。
+    pub fn reset_panel_size(&mut self, viewport: Vec2) {
+        self.panel_size = self.default_panel_size();
+        self.panel_size = self.clamped_panel_size(viewport);
+    }
+
+    /// 将 Elements 内部分割比复位为默认值。
+    pub fn reset_split_ratio(&mut self) {
+        self.split_ratio = DEVTOOLS_DEFAULT_SPLIT_RATIO;
+    }
+
+    /// 按合法范围钳制并更新 VRAM 列表/预览分隔比例。
+    pub fn set_vram_split_ratio(&mut self, ratio: f32) {
+        if ratio.is_finite() {
+            self.vram.split_ratio = ratio.clamp(DEVTOOLS_MIN_SPLIT_RATIO, DEVTOOLS_MAX_SPLIT_RATIO);
+        }
+    }
+
+    /// 将 VRAM 列表/预览分隔比例复位为默认值。
+    pub fn reset_vram_split_ratio(&mut self) {
+        self.vram.split_ratio = DEVTOOLS_VRAM_DEFAULT_SPLIT_RATIO;
+    }
+
+    /// 将 Frame 左分割条比例复位为默认值。
+    pub fn reset_frame_left_split_ratio(&mut self) {
+        self.frame.left_split_ratio = DEVTOOLS_FRAME_DEFAULT_LEFT_SPLIT_RATIO;
+    }
+
+    /// 将 Frame 右分割条比例复位为默认值。
+    pub fn reset_frame_right_split_ratio(&mut self) {
+        self.frame.right_split_ratio = DEVTOOLS_FRAME_DEFAULT_RIGHT_SPLIT_RATIO;
+    }
+
+    /// 清理所有外边缘与内部分割条的活跃拖拽高亮标志。
+    pub fn clear_splitter_drags(&mut self) {
+        self.resizing = false;
+        self.splitting = false;
+        self.frame_left_splitting = false;
+        self.frame_right_splitting = false;
     }
 
     /// 触发短暂的复制成功反馈轻提示（使用当前语言对应的 `"Copied"` / `"已复制"` 文案）。

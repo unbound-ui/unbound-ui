@@ -1338,7 +1338,8 @@ fn workspace_shell_standalone_live_tab_drag_zero_ghost_zero_hud_and_real_scale_f
         shell: RefCell::new(shell),
         delegate: RefCell::new(TestDelegate),
     };
-    let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
+    // os_scale = 1.5 时物理尺寸 1500×900 对应逻辑视口 1000×600，确保 140dp 最小标签宽与左端搜索/滚动按钮下 3 张标签完整可见。
+    let mut rt = AppRuntime::new(app, Vec2::new(1500.0, 900.0));
     rt.context_mut().os_scale = 1.5;
     rt.frame(0.0);
 
@@ -2857,7 +2858,7 @@ fn spec_1970_split_narrow_pane_tab_width_adaptive_fixed_pinned_and_hit_snapshot_
     use unbound_widgets::{WorkspaceTabStripLayout, WorkspaceTabVisualItem};
     use unbound_workspace::{BaselineHitSnapshot, SnapshotTabWidthMode};
 
-    // 构造 2 路窄分屏工作区（600dp 宽窗 -> 左右各约 296dp 窄窗格），左窗格含 1 个 Pinned + 3 个普通标签。
+    // 构造 2 路窄分屏工作区（720dp 宽窗 -> 左右各约 356dp 窄窗格），左窗格含 1 个 Pinned + 3 个普通标签。
     let win_id = WorkspaceWindowId::new(1);
     let mut ws = Workspace::new(win_id, true, ContentId::new(1), WorkspacePolicy::default());
     let left_gid = ws.focused_group_id();
@@ -2876,7 +2877,7 @@ fn spec_1970_split_narrow_pane_tab_width_adaptive_fixed_pinned_and_hit_snapshot_
         .split_group(left_gid, SplitDirection::Right, ContentId::new(5))
         .expect("split right");
 
-    let window_bounds = LayoutRect::new(0.0, 0.0, 600.0, 480.0);
+    let window_bounds = LayoutRect::new(0.0, 0.0, 720.0, 480.0);
     let mut host = MultiWindowWorkspaceHost::new(
         win_id,
         ws,

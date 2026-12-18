@@ -48,6 +48,7 @@ pub mod shortcut_hint_popover;
 pub mod slot_fixture;
 pub mod snapshot;
 pub mod soft_wrap;
+pub mod splitter_bar;
 pub mod surface_chrome;
 pub mod surface_fill;
 pub mod tab_actions_flyout;
@@ -328,9 +329,9 @@ pub use vertical_tab_strip::{
     VERTICAL_STRIP_DEFAULT_WIDTH, VERTICAL_STRIP_DIVIDER_HEIGHT, VERTICAL_STRIP_FLYOUT_BLUR,
     VERTICAL_STRIP_HEADER_HEIGHT, VERTICAL_STRIP_HOVER_CLOSE_DELAY_MS,
     VERTICAL_STRIP_HOVER_OPEN_DELAY_MS, VERTICAL_STRIP_MAX_WIDTH, VERTICAL_STRIP_MIN_WIDTH,
-    VERTICAL_STRIP_RESIZE_HANDLE_WIDTH, VERTICAL_TAB_ROW_GAP, VERTICAL_TAB_ROW_HEIGHT,
-    VerticalColorGroupHeaderControls, VerticalTabStripHoverState, VerticalTabStripLayout,
-    VerticalTabStripWidget, vertical_tab_flyout_overlay_node, vertical_tab_footer_action_node,
+    VERTICAL_TAB_ROW_GAP, VERTICAL_TAB_ROW_HEIGHT, VerticalColorGroupHeaderControls,
+    VerticalTabStripHoverState, VerticalTabStripLayout, VerticalTabStripWidget,
+    vertical_tab_flyout_overlay_node, vertical_tab_footer_action_node,
     vertical_tab_header_action_node, vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node,
     vertical_tab_scroll_area_node,
 };
@@ -1421,7 +1422,10 @@ pub use modal::{
     DraggableModalState, ModalDesc, ModalFocus, ModalOutput, ModalSizePreset, ModalWidget,
     emit_modal,
 };
-pub use multi_split::{MULTI_SPLIT_GUTTER_SIZE, MultiSplitDesc, MultiSplitState, emit_multi_split};
+pub use multi_split::{
+    MULTI_SPLIT_DIVIDER_SIZE, MULTI_SPLIT_GUTTER_SIZE, MultiSplitDesc, MultiSplitState,
+    emit_multi_split, multi_split_gutter_node,
+};
 pub use navigation_view::{
     NAVIGATION_VIEW_BACK_BUTTON_ID, NAVIGATION_VIEW_BADGE_HEIGHT, NAVIGATION_VIEW_BADGE_WIDTH,
     NAVIGATION_VIEW_CHILD_INDENT, NAVIGATION_VIEW_COMPACT_PANE_LENGTH,
@@ -1607,8 +1611,14 @@ pub use split_button::{
     emit_split_button_with_glyphs,
 };
 pub use split_pane::{
-    SplitKey, SplitLayout, SplitPane, SplitPaneDesc, SplitPaneState, SplitPaneTokens, SplitSide,
-    emit_split_pane, emit_split_pane_panes, reduce_split_key,
+    SPLIT_DEFAULT_MAX_RATIO, SPLIT_DEFAULT_MIN_PANE_EXTENT, SPLIT_DEFAULT_MIN_RATIO,
+    SPLIT_MIN_PANE, SPLIT_OPEN_PANE, SplitKey, SplitLayout, SplitPane, SplitPaneDesc,
+    SplitPaneState, SplitPaneTokens, SplitSide, emit_split_pane, emit_split_pane_panes,
+    emit_split_pane_with_gutter, reduce_split_key,
+};
+pub use splitter_bar::{
+    SPLIT_DIVIDER, SPLIT_HANDLE, SplitGripStyle, SplitterBar, SplitterBarDesc, SplitterBarState,
+    SplitterBarTokens, SplitterLineAlign, emit_splitter_bar, splitter_cursor,
 };
 pub use stepper::{StepItem, StepStatus, StepperDesc, StepperOrientation, emit_stepper};
 pub use switch::{CONTROL_LAYER, SwitchDesc, SwitchLayout, SwitchTokens};

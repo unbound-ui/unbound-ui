@@ -25,6 +25,21 @@ pub(crate) use unbound_devtools::{
     DEVTOOLS_STYLE_FILTER_FOCUS_ID, DEVTOOLS_VRAM_SEARCH_FOCUS_ID,
 };
 
+/// DevTools 聚焦分割条的规范导航键语义（由 `devtools_input_host` 从输入层转译而来）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DevToolsSplitterKey {
+    /// 复位默认尺寸或分割比（`Home` / `Enter` 且未按 `Shift`）。
+    Reset,
+    /// 向左调节。
+    Left,
+    /// 向右调节。
+    Right,
+    /// 向上调节。
+    Up,
+    /// 向下调节。
+    Down,
+}
+
 impl<A: Application> AppRuntime<A> {
     /// 独立 DevTools 窗口当前是否允许启用平台 IME。
     #[must_use]
@@ -977,8 +992,12 @@ impl<A: Application> AppRuntime<A> {
                 dt.panel_size = dt.clamped_panel_size(viewport);
                 self.ctx.cursor = match dock {
                     unbound_devtools::DevToolsDockSide::Right
-                    | unbound_devtools::DevToolsDockSide::Left => CursorKind::ResizeEastWest,
-                    unbound_devtools::DevToolsDockSide::Bottom => CursorKind::ResizeNorthSouth,
+                    | unbound_devtools::DevToolsDockSide::Left => {
+                        unbound_widgets::splitter_cursor(unbound_widgets::ScrollAxis::Horizontal)
+                    }
+                    unbound_devtools::DevToolsDockSide::Bottom => {
+                        unbound_widgets::splitter_cursor(unbound_widgets::ScrollAxis::Vertical)
+                    }
                     unbound_devtools::DevToolsDockSide::Undocked => CursorKind::Default,
                 };
                 let _ = self.sync_devtools_content_viewport();
@@ -986,27 +1005,52 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // 2. 正在拖拽树区与详情区之间的分隔条调整 `split_ratio`（钳制在 0.2..=0.8）。
+        // 2. 正在拖拽 Elements（树/详情）或 VRAM（列表/预览）内部分割条调整分割比（钳制在 0.2..=0.8）。
         if docked {
             if let Some((origin, start_ratio)) = self.inspector.splitter_drag_origin() {
                 let layout = self.devtools_layout();
-                let dock = self.inspector.devtools().dock;
-                let next_ratio = if dock.is_horizontal_split() {
-                    let avail_w = (layout.tree_rect.size.x + layout.detail_rect.size.x).max(1.0);
-                    start_ratio + (pos.x - origin.x) / avail_w
+                let active_panel = self.inspector.devtools().active_panel;
+                if active_panel == unbound_devtools::DevToolsPanel::Vram {
+                    let horizontal_split =
+                        layout.splitter_rect.size.x <= layout.splitter_rect.size.y;
+                    let next_ratio = if horizontal_split {
+                        let avail_w =
+                            (layout.tree_rect.size.x + layout.detail_rect.size.x).max(1.0);
+                        start_ratio + (pos.x - origin.x) / avail_w
+                    } else {
+                        let avail_h =
+                            (layout.tree_rect.size.y + layout.detail_rect.size.y).max(1.0);
+                        start_ratio + (pos.y - origin.y) / avail_h
+                    };
+                    self.inspector
+                        .devtools_mut()
+                        .set_vram_split_ratio(next_ratio);
+                    self.ctx.cursor = unbound_widgets::splitter_cursor(if horizontal_split {
+                        unbound_widgets::ScrollAxis::Horizontal
+                    } else {
+                        unbound_widgets::ScrollAxis::Vertical
+                    });
                 } else {
-                    let avail_h = (layout.tree_rect.size.y
-                        + layout.tab_bar_rect.size.y
-                        + layout.detail_rect.size.y)
-                        .max(1.0);
-                    start_ratio + (pos.y - origin.y) / avail_h
-                };
-                self.inspector.devtools_mut().set_split_ratio(next_ratio);
-                self.ctx.cursor = if dock.is_horizontal_split() {
-                    CursorKind::ResizeEastWest
-                } else {
-                    CursorKind::ResizeNorthSouth
-                };
+                    let dock = self.inspector.devtools().dock;
+                    let next_ratio = if dock.is_horizontal_split() {
+                        let avail_w =
+                            (layout.tree_rect.size.x + layout.detail_rect.size.x).max(1.0);
+                        start_ratio + (pos.x - origin.x) / avail_w
+                    } else {
+                        let avail_h = (layout.tree_rect.size.y
+                            + layout.tab_bar_rect.size.y
+                            + layout.detail_rect.size.y)
+                            .max(1.0);
+                        start_ratio + (pos.y - origin.y) / avail_h
+                    };
+                    self.inspector.devtools_mut().set_split_ratio(next_ratio);
+                    self.ctx.cursor =
+                        unbound_widgets::splitter_cursor(if dock.is_horizontal_split() {
+                            unbound_widgets::ScrollAxis::Horizontal
+                        } else {
+                            unbound_widgets::ScrollAxis::Vertical
+                        });
+                }
                 return Some(self.mark_devtools_paint());
             }
         }
@@ -1071,7 +1115,8 @@ impl<A: Application> AppRuntime<A> {
                         unbound_devtools::DevToolsAction::FrameSetLeftSplitRatio(next_ratio),
                         viewport,
                     );
-                    self.ctx.cursor = CursorKind::ResizeEastWest;
+                    self.ctx.cursor =
+                        unbound_widgets::splitter_cursor(unbound_widgets::ScrollAxis::Horizontal);
                     return Some(self.mark_devtools_paint());
                 }
             }
@@ -1087,7 +1132,8 @@ impl<A: Application> AppRuntime<A> {
                         unbound_devtools::DevToolsAction::FrameSetRightSplitRatio(next_ratio),
                         viewport,
                     );
-                    self.ctx.cursor = CursorKind::ResizeEastWest;
+                    self.ctx.cursor =
+                        unbound_widgets::splitter_cursor(unbound_widgets::ScrollAxis::Horizontal);
                     return Some(self.mark_devtools_paint());
                 }
             }
@@ -2199,17 +2245,40 @@ impl<A: Application> AppRuntime<A> {
             }
             Some(unbound_devtools::DevToolsHitTarget::ResizeHandle) => {
                 if self.inspector.devtools().dock.is_docked() {
-                    let start_size = self.inspector.devtools().clamped_panel_size(viewport);
-                    self.inspector.devtools_mut().resizing = true;
-                    self.inspector
-                        .set_resize_drag_origin(Some((pos, start_size)));
+                    let key = unbound_devtools::devtools_resize_handle_key();
+                    self.set_devtools_focus(Some(FocusId::new(key)), FocusCause::Pointer);
+                    if self.record_splitter_click_is_double(key) {
+                        let _ = self.reset_devtools_splitter(
+                            unbound_devtools::DevToolsHitTarget::ResizeHandle,
+                        );
+                    } else {
+                        let start_size = self.inspector.devtools().clamped_panel_size(viewport);
+                        self.inspector.devtools_mut().resizing = true;
+                        self.inspector
+                            .set_resize_drag_origin(Some((pos, start_size)));
+                    }
                     changed = true;
                 }
             }
             Some(unbound_devtools::DevToolsHitTarget::SplitterHandle) => {
-                let start_ratio = self.inspector.devtools().split_ratio;
-                self.inspector
-                    .set_splitter_drag_origin(Some((pos, start_ratio)));
+                let key = unbound_devtools::devtools_splitter_handle_key();
+                self.set_devtools_focus(Some(FocusId::new(key)), FocusCause::Pointer);
+                if self.record_splitter_click_is_double(key) {
+                    let _ = self.reset_devtools_splitter(
+                        unbound_devtools::DevToolsHitTarget::SplitterHandle,
+                    );
+                } else {
+                    let start_ratio = if self.inspector.devtools().active_panel
+                        == unbound_devtools::DevToolsPanel::Vram
+                    {
+                        self.inspector.devtools().vram.split_ratio
+                    } else {
+                        self.inspector.devtools().split_ratio
+                    };
+                    self.inspector.devtools_mut().splitting = true;
+                    self.inspector
+                        .set_splitter_drag_origin(Some((pos, start_ratio)));
+                }
                 changed = true;
             }
             Some(unbound_devtools::DevToolsHitTarget::Tab(tab)) => {
@@ -3068,15 +3137,33 @@ impl<A: Application> AppRuntime<A> {
                 changed = true;
             }
             Some(unbound_devtools::DevToolsHitTarget::FrameLeftSplitter) => {
-                let ratio = self.inspector.devtools().frame.left_split_ratio;
-                self.inspector
-                    .set_frame_left_splitter_drag(Some((pos, ratio)));
+                let key = unbound_devtools::devtools_frame_left_splitter_key();
+                self.set_devtools_focus(Some(FocusId::new(key)), FocusCause::Pointer);
+                if self.record_splitter_click_is_double(key) {
+                    let _ = self.reset_devtools_splitter(
+                        unbound_devtools::DevToolsHitTarget::FrameLeftSplitter,
+                    );
+                } else {
+                    let ratio = self.inspector.devtools().frame.left_split_ratio;
+                    self.inspector.devtools_mut().frame_left_splitting = true;
+                    self.inspector
+                        .set_frame_left_splitter_drag(Some((pos, ratio)));
+                }
                 changed = true;
             }
             Some(unbound_devtools::DevToolsHitTarget::FrameRightSplitter) => {
-                let ratio = self.inspector.devtools().frame.right_split_ratio;
-                self.inspector
-                    .set_frame_right_splitter_drag(Some((pos, ratio)));
+                let key = unbound_devtools::devtools_frame_right_splitter_key();
+                self.set_devtools_focus(Some(FocusId::new(key)), FocusCause::Pointer);
+                if self.record_splitter_click_is_double(key) {
+                    let _ = self.reset_devtools_splitter(
+                        unbound_devtools::DevToolsHitTarget::FrameRightSplitter,
+                    );
+                } else {
+                    let ratio = self.inspector.devtools().frame.right_split_ratio;
+                    self.inspector.devtools_mut().frame_right_splitting = true;
+                    self.inspector
+                        .set_frame_right_splitter_drag(Some((pos, ratio)));
+                }
                 changed = true;
             }
             Some(unbound_devtools::DevToolsHitTarget::FrameEventRow(event_id)) => {
@@ -4208,6 +4295,7 @@ impl<A: Application> AppRuntime<A> {
         {
             self.ctx.pointer = host_pos;
             self.inspector.cancel_drags();
+            self.inspector.devtools_mut().clear_splitter_drags();
             let _ = self.inspector.take_panel_swallow_next_up(button);
             return Some(self.mark_devtools_paint());
         }
@@ -4535,7 +4623,7 @@ impl<A: Application> AppRuntime<A> {
             &mut payloads,
             &mut inspector_params,
         );
-        self.sync_undocked_devtools_semantics(&undocked_regions);
+        self.sync_undocked_devtools_semantics(&undocked_regions, &merged.sub_a11y);
         self.devtools_undocked_focused_rect = merged.focused_rect;
         self.sync_devtools_focus_mirrors();
         self.devtools_undocked_router.set_regions(undocked_regions);
@@ -4610,7 +4698,11 @@ impl<A: Application> AppRuntime<A> {
 
     /// 在独立 DevTools 窗口中以全窗 `devtools_viewport` 发射面板图元并将面板热区注册至独立路由器。
     /// 将独立 DevTools 窗口当前帧的交互热区与焦点态增量同步至 `devtools_undocked_semantics`。
-    fn sync_undocked_devtools_semantics(&mut self, regions: &[unbound_input::HitRegion]) {
+    fn sync_undocked_devtools_semantics(
+        &mut self,
+        regions: &[unbound_input::HitRegion],
+        sub_a11y: &[(u64, unbound_a11y::A11yNode)],
+    ) {
         self.devtools_undocked_semantics.begin_frame(ROOT);
         if self.devtools_undocked_semantics.get(ROOT).is_none() {
             self.devtools_undocked_semantics.upsert(
@@ -4623,6 +4715,15 @@ impl<A: Application> AppRuntime<A> {
         for region in regions {
             let key = region.node;
             if key == 0 || key == ROOT || !seen.insert(key) {
+                continue;
+            }
+            if let Some((_, emitted)) = sub_a11y.iter().rev().find(|(k, _)| *k == key) {
+                let mut node = emitted.clone();
+                node.bounds = region.bounds;
+                node.focusable = true;
+                node.actions.insert(A11yAction::Focus);
+                self.devtools_undocked_semantics.upsert(key, node);
+                children.push(key);
                 continue;
             }
             let Some(decoded) = unbound_devtools::decode_devtools_key(key) else {
@@ -4650,6 +4751,15 @@ impl<A: Application> AppRuntime<A> {
                 unbound_devtools::DevToolsHitTarget::VramRow(_)
                 | unbound_devtools::DevToolsHitTarget::FrameEventRow(_) => {
                     (Role::TreeItem, true, base_actions)
+                }
+                unbound_devtools::DevToolsHitTarget::ResizeHandle
+                | unbound_devtools::DevToolsHitTarget::SplitterHandle
+                | unbound_devtools::DevToolsHitTarget::FrameLeftSplitter
+                | unbound_devtools::DevToolsHitTarget::FrameRightSplitter => {
+                    let mut split_actions = base_actions;
+                    split_actions.insert(A11yAction::Increment);
+                    split_actions.insert(A11yAction::Decrement);
+                    (Role::Splitter, true, split_actions)
                 }
                 unbound_devtools::DevToolsHitTarget::Panel => {
                     (Role::GenericContainer, false, A11yActions::NONE)
@@ -4835,6 +4945,20 @@ impl<A: Application> AppRuntime<A> {
             unbound_devtools::DevToolsHitTarget::FrameJumpElementButton(_) => {
                 strings.frame_jump_elements.to_owned()
             }
+            unbound_devtools::DevToolsHitTarget::ResizeHandle => "Resize DevTools panel".to_owned(),
+            unbound_devtools::DevToolsHitTarget::SplitterHandle => {
+                if self.inspector.devtools().active_panel == unbound_devtools::DevToolsPanel::Vram {
+                    "VRAM list and preview splitter".to_owned()
+                } else {
+                    "Elements tree and details splitter".to_owned()
+                }
+            }
+            unbound_devtools::DevToolsHitTarget::FrameLeftSplitter => {
+                "Frame events and canvas splitter".to_owned()
+            }
+            unbound_devtools::DevToolsHitTarget::FrameRightSplitter => {
+                "Frame canvas and inspector splitter".to_owned()
+            }
             unbound_devtools::DevToolsHitTarget::CloseButton => strings.close.to_owned(),
             unbound_devtools::DevToolsHitTarget::PickButton => strings.pick.to_owned(),
             _ => "DevTools Control".to_owned(),
@@ -4940,7 +5064,254 @@ impl<A: Application> AppRuntime<A> {
                 );
                 moved || pressed || released
             }
+            A11yAction::Increment => self.handle_devtools_splitter_a11y_action(target, action),
+            A11yAction::Decrement => self.handle_devtools_splitter_a11y_action(target, action),
             _ => false,
+        }
+    }
+
+    /// 记录分割条/外边缘手柄左键点击时间，并在 350ms 窗口内判定是否为双击。
+    fn record_splitter_click_is_double(&mut self, key: u64) -> bool {
+        let now_ms = self.now_ms();
+        let is_double =
+            self.inspector
+                .devtools()
+                .last_splitter_click
+                .is_some_and(|(prev_key, prev_ms)| {
+                    prev_key == key && now_ms.saturating_sub(prev_ms) <= 350
+                });
+        self.inspector.devtools_mut().last_splitter_click =
+            if is_double { None } else { Some((key, now_ms)) };
+        is_double
+    }
+
+    /// 将指定 DevTools 外边缘或内部分割条复位到默认宽/高或默认分割比。
+    pub fn reset_devtools_splitter(&mut self, target: unbound_devtools::DevToolsHitTarget) -> bool {
+        let viewport = self.full_viewport;
+        match target {
+            unbound_devtools::DevToolsHitTarget::ResizeHandle => {
+                if !self.inspector.devtools().dock.is_docked() {
+                    return false;
+                }
+                self.inspector.devtools_mut().reset_panel_size(viewport);
+                let _ = self.sync_devtools_content_viewport();
+                let paint_flags = self.mark_devtools_paint();
+                self.dirty |= paint_flags | DirtyFlags::LAYOUT;
+                true
+            }
+            unbound_devtools::DevToolsHitTarget::SplitterHandle => {
+                if self.inspector.devtools().active_panel == unbound_devtools::DevToolsPanel::Vram {
+                    self.inspector.devtools_mut().reset_vram_split_ratio();
+                } else {
+                    self.inspector.devtools_mut().reset_split_ratio();
+                }
+                let _ = self.mark_devtools_paint();
+                true
+            }
+            unbound_devtools::DevToolsHitTarget::FrameLeftSplitter => {
+                self.inspector.devtools_mut().reset_frame_left_split_ratio();
+                let _ = self.mark_devtools_paint();
+                true
+            }
+            unbound_devtools::DevToolsHitTarget::FrameRightSplitter => {
+                self.inspector
+                    .devtools_mut()
+                    .reset_frame_right_split_ratio();
+                let _ = self.mark_devtools_paint();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 按方向增量步进调节 DevTools 外边缘或内部分割条（供键盘与 A11y `Increment`/`Decrement` 共用）。
+    pub fn step_devtools_splitter(
+        &mut self,
+        target: unbound_devtools::DevToolsHitTarget,
+        direction: i32,
+        fine: bool,
+    ) -> bool {
+        if direction == 0 {
+            return false;
+        }
+        let sign = if direction > 0 { 1.0_f32 } else { -1.0_f32 };
+        let viewport = self.full_viewport;
+        match target {
+            unbound_devtools::DevToolsHitTarget::ResizeHandle => {
+                if !self.inspector.devtools().dock.is_docked() {
+                    return false;
+                }
+                let step = if fine {
+                    unbound_devtools::DEVTOOLS_RESIZE_KEYBOARD_FINE_STEP_PX
+                } else {
+                    unbound_devtools::DEVTOOLS_RESIZE_KEYBOARD_STEP_PX
+                };
+                let dt = self.inspector.devtools_mut();
+                dt.panel_size = dt.clamped_panel_size(viewport) + sign * step;
+                dt.panel_size = dt.clamped_panel_size(viewport);
+                let _ = self.sync_devtools_content_viewport();
+                let paint_flags = self.mark_devtools_paint();
+                self.dirty |= paint_flags | DirtyFlags::LAYOUT;
+                true
+            }
+            unbound_devtools::DevToolsHitTarget::SplitterHandle => {
+                let step = if fine {
+                    unbound_devtools::DEVTOOLS_SPLITTER_KEYBOARD_FINE_STEP_RATIO
+                } else {
+                    unbound_devtools::DEVTOOLS_SPLITTER_KEYBOARD_STEP_RATIO
+                };
+                let dt = self.inspector.devtools_mut();
+                if dt.active_panel == unbound_devtools::DevToolsPanel::Vram {
+                    let next = dt.vram.split_ratio + sign * step;
+                    dt.set_vram_split_ratio(next);
+                } else {
+                    let next = dt.split_ratio + sign * step;
+                    dt.set_split_ratio(next);
+                }
+                let _ = self.mark_devtools_paint();
+                true
+            }
+            unbound_devtools::DevToolsHitTarget::FrameLeftSplitter => {
+                let step = if fine {
+                    unbound_devtools::DEVTOOLS_SPLITTER_KEYBOARD_FINE_STEP_RATIO
+                } else {
+                    unbound_devtools::DEVTOOLS_SPLITTER_KEYBOARD_STEP_RATIO
+                };
+                let next = self.inspector.devtools().frame.left_split_ratio + sign * step;
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameSetLeftSplitRatio(next),
+                    viewport,
+                );
+                let _ = self.mark_devtools_paint();
+                true
+            }
+            unbound_devtools::DevToolsHitTarget::FrameRightSplitter => {
+                let step = if fine {
+                    unbound_devtools::DEVTOOLS_SPLITTER_KEYBOARD_FINE_STEP_RATIO
+                } else {
+                    unbound_devtools::DEVTOOLS_SPLITTER_KEYBOARD_STEP_RATIO
+                };
+                let next = self.inspector.devtools().frame.right_split_ratio + sign * step;
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameSetRightSplitRatio(next),
+                    viewport,
+                );
+                let _ = self.mark_devtools_paint();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 统一处理针对 DevTools 外边缘与内部分割条的无障碍 `Increment` / `Decrement` 动作。
+    pub fn handle_devtools_splitter_a11y_action(
+        &mut self,
+        target: u64,
+        action: A11yAction,
+    ) -> bool {
+        let Some(decoded) = unbound_devtools::decode_devtools_key(target) else {
+            return false;
+        };
+        match action {
+            A11yAction::Increment => self.step_devtools_splitter(decoded, 1, false),
+            A11yAction::Decrement => self.step_devtools_splitter(decoded, -1, false),
+            _ => false,
+        }
+    }
+
+    /// 处理焦点位于 DevTools 外边缘或内部分割条时的规范导航键微调与复位。
+    pub(crate) fn handle_devtools_splitter_key(
+        &mut self,
+        focused_id: FocusId,
+        key: DevToolsSplitterKey,
+        coarse: bool,
+    ) -> Option<DirtyFlags> {
+        let target = unbound_devtools::decode_devtools_key(focused_id.raw())?;
+        if !matches!(
+            target,
+            unbound_devtools::DevToolsHitTarget::ResizeHandle
+                | unbound_devtools::DevToolsHitTarget::SplitterHandle
+                | unbound_devtools::DevToolsHitTarget::FrameLeftSplitter
+                | unbound_devtools::DevToolsHitTarget::FrameRightSplitter
+        ) {
+            return None;
+        }
+        if key == DevToolsSplitterKey::Reset {
+            if self.reset_devtools_splitter(target) {
+                let flags = if matches!(target, unbound_devtools::DevToolsHitTarget::ResizeHandle) {
+                    self.mark_devtools_paint() | DirtyFlags::LAYOUT
+                } else {
+                    self.mark_devtools_paint()
+                };
+                return Some(flags);
+            }
+            return None;
+        }
+        let direction = match target {
+            unbound_devtools::DevToolsHitTarget::ResizeHandle => {
+                match self.inspector.devtools().dock {
+                    unbound_devtools::DevToolsDockSide::Right => match key {
+                        DevToolsSplitterKey::Left => Some(1),
+                        DevToolsSplitterKey::Right => Some(-1),
+                        _ => None,
+                    },
+                    unbound_devtools::DevToolsDockSide::Left => match key {
+                        DevToolsSplitterKey::Right => Some(1),
+                        DevToolsSplitterKey::Left => Some(-1),
+                        _ => None,
+                    },
+                    unbound_devtools::DevToolsDockSide::Bottom => match key {
+                        DevToolsSplitterKey::Up => Some(1),
+                        DevToolsSplitterKey::Down => Some(-1),
+                        _ => None,
+                    },
+                    unbound_devtools::DevToolsDockSide::Undocked => None,
+                }
+            }
+            unbound_devtools::DevToolsHitTarget::SplitterHandle => {
+                let horizontal_split = if self.inspector.devtools().active_panel
+                    == unbound_devtools::DevToolsPanel::Vram
+                {
+                    let layout = self.devtools_layout();
+                    layout.splitter_rect.size.x <= layout.splitter_rect.size.y
+                } else {
+                    self.inspector.devtools().dock.is_horizontal_split()
+                };
+                if horizontal_split {
+                    match key {
+                        DevToolsSplitterKey::Left => Some(-1),
+                        DevToolsSplitterKey::Right => Some(1),
+                        _ => None,
+                    }
+                } else {
+                    match key {
+                        DevToolsSplitterKey::Up => Some(-1),
+                        DevToolsSplitterKey::Down => Some(1),
+                        _ => None,
+                    }
+                }
+            }
+            unbound_devtools::DevToolsHitTarget::FrameLeftSplitter => match key {
+                DevToolsSplitterKey::Left => Some(-1),
+                DevToolsSplitterKey::Right => Some(1),
+                _ => None,
+            },
+            unbound_devtools::DevToolsHitTarget::FrameRightSplitter => match key {
+                DevToolsSplitterKey::Left => Some(1),
+                DevToolsSplitterKey::Right => Some(-1),
+                _ => None,
+            },
+            _ => None,
+        }?;
+        if self.step_devtools_splitter(target, direction, coarse) {
+            let flags = if matches!(target, unbound_devtools::DevToolsHitTarget::ResizeHandle) {
+                self.mark_devtools_paint() | DirtyFlags::LAYOUT
+            } else {
+                self.mark_devtools_paint()
+            };
+            Some(flags)
+        } else {
+            None
         }
     }
 
@@ -4988,9 +5359,29 @@ impl<A: Application> AppRuntime<A> {
                 self.devtools_undocked_router.set_last_position(pos);
 
                 if let Some((origin, start_ratio)) = self.inspector.splitter_drag_origin() {
-                    let avail_w = (layout.tree_rect.size.x + layout.detail_rect.size.x).max(1.0);
-                    let next_ratio = start_ratio + (pos.x - origin.x) / avail_w;
-                    self.inspector.devtools_mut().set_split_ratio(next_ratio);
+                    if self.inspector.devtools().active_panel
+                        == unbound_devtools::DevToolsPanel::Vram
+                    {
+                        let horizontal_split =
+                            layout.splitter_rect.size.x <= layout.splitter_rect.size.y;
+                        let next_ratio = if horizontal_split {
+                            let avail_w =
+                                (layout.tree_rect.size.x + layout.detail_rect.size.x).max(1.0);
+                            start_ratio + (pos.x - origin.x) / avail_w
+                        } else {
+                            let avail_h =
+                                (layout.tree_rect.size.y + layout.detail_rect.size.y).max(1.0);
+                            start_ratio + (pos.y - origin.y) / avail_h
+                        };
+                        self.inspector
+                            .devtools_mut()
+                            .set_vram_split_ratio(next_ratio);
+                    } else {
+                        let avail_w =
+                            (layout.tree_rect.size.x + layout.detail_rect.size.x).max(1.0);
+                        let next_ratio = start_ratio + (pos.x - origin.x) / avail_w;
+                        self.inspector.devtools_mut().set_split_ratio(next_ratio);
+                    }
                     return true;
                 }
                 if self.inspector.is_dragging_scrollbar() {
@@ -5115,6 +5506,7 @@ impl<A: Application> AppRuntime<A> {
                             || self.inspector.is_dragging_frame_control())
                     {
                         self.inspector.cancel_drags();
+                        self.inspector.devtools_mut().clear_splitter_drags();
                         return true;
                     }
                     if ptr_btn == PointerButton::Left
@@ -5710,6 +6102,8 @@ pub(crate) struct MergedDevToolsPanel {
     pub(crate) context_submenu_rect: Option<Rect>,
     pub(crate) context_submenu_item_rects: Vec<Rect>,
     pub(crate) scroll_areas: Vec<unbound_widgets::scroll::ScrollableArea>,
+    /// 面板子控件发射的无障碍节点（如 `emit_splitter_bar` 产出的 `Role::Splitter`）。
+    pub(crate) sub_a11y: Vec<(u64, unbound_a11y::A11yNode)>,
     /// 本帧聚焦 DevTools 节点的逻辑矩形（供平台层同步 `set_ime_cursor_area`）。
     pub(crate) focused_rect: Option<Rect>,
 }
@@ -5895,6 +6289,7 @@ pub(crate) fn merge_devtools_panel_output(
         context_submenu_rect: panel_out.context_submenu_rect,
         context_submenu_item_rects: panel_out.context_submenu_item_rects,
         scroll_areas: panel_out.output.scroll_areas.into_vec(),
+        sub_a11y: panel_out.output.sub_a11y.into_vec(),
         focused_rect,
     }
 }

@@ -40,15 +40,16 @@ use unbound_widgets::primitive::{
     glyphs as emit_glyphs, glyphs_colored, instance, outlined, surface,
 };
 use unbound_widgets::scroll::{
-    ScrollBarDesc, ScrollbarAxis, scrollbar_thumb_node, scrollbar_track_node,
+    ScrollAxis, ScrollBarDesc, ScrollbarAxis, scrollbar_thumb_node, scrollbar_track_node,
 };
 use unbound_widgets::surface_chrome::SurfaceContext;
 use unbound_widgets::{
-    BadgeDesc, ButtonDesc, ControlState, IconDrawCommand, MenuState, PointerPhase,
-    ScrollPersistence, ScrollableArea, TabItem, TabStripAction, TabViewStyle, TabWidthMode,
-    TabsDesc, TabsState, TabsTokens, TextEditState, TextInputDesc, TextInputVisual,
-    ToggleButtonDesc, ToggleButtonState, TreeRowBadge, TreeRowIcon, TreeRowLabelSpan,
-    TreeRowOptions, TreeRowStatusDot, TreeViewTokens, WidgetOutput, tree_row_label_x_with_scroll,
+    BadgeDesc, ButtonDesc, ControlState, IconDrawCommand, MenuState, PointerPhase, SPLIT_HANDLE,
+    ScrollPersistence, ScrollableArea, SplitGripStyle, SplitterBarDesc, SplitterBarState,
+    SplitterLineAlign, TabItem, TabStripAction, TabViewStyle, TabWidthMode, TabsDesc, TabsState,
+    TabsTokens, TextEditState, TextInputDesc, TextInputVisual, ToggleButtonDesc, ToggleButtonState,
+    TreeRowBadge, TreeRowIcon, TreeRowLabelSpan, TreeRowOptions, TreeRowStatusDot, TreeViewTokens,
+    WidgetOutput, tree_row_label_x_with_scroll,
 };
 
 use super::console_emit::{
@@ -63,8 +64,10 @@ use super::widget_adapter::{
     estimate_headless_text_width, measure_text_line, shape_text_line,
 };
 use super::{
-    BoxModelMetrics, DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DevToolsContextMenuState,
-    DevToolsDockSide, DevToolsEventFilter, DevToolsNodeItem, DevToolsPanel, DevToolsSelectableSpan,
+    BoxModelMetrics, DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_BOTTOM_HEIGHT, DEVTOOLS_MIN_LEFT_WIDTH,
+    DEVTOOLS_MIN_RIGHT_WIDTH, DEVTOOLS_MIN_SPLIT_RATIO, DEVTOOLS_RESIZE_KEYBOARD_STEP_PX,
+    DEVTOOLS_SPLITTER_KEYBOARD_STEP_RATIO, DevToolsContextMenuState, DevToolsDockSide,
+    DevToolsEventFilter, DevToolsNodeItem, DevToolsPanel, DevToolsSelectableSpan,
     DevToolsSelectedDetail, DevToolsSnapshot, DevToolsSpanSection, DevToolsState, DevToolsStrings,
     DevToolsTab, DevToolsTextSelection, ExplodedZBand, PseudoStateKind, StylePropertyGroup,
     ancestor_chain_indices, devtools_breadcrumb_node_key, devtools_clear_overrides_key,
@@ -157,8 +160,6 @@ impl DevToolsZLayer {
     }
 }
 
-/// 抽屉边缘拖拽缩放手柄厚度（逻辑像素）。
-const RESIZE_HANDLE_THICKNESS: f32 = 6.0;
 /// 顶部工具栏统一恒定高度（逻辑像素，四面板 Elements / Console / Performance / VRAM 统一为 36px）。
 pub const DEVTOOLS_TOOLBAR_HEIGHT: f32 = 36.0;
 /// 顶部工具栏高度（逻辑像素，模块内部别名）。
@@ -167,9 +168,6 @@ pub(super) const TOOLBAR_HEIGHT: f32 = DEVTOOLS_TOOLBAR_HEIGHT;
 const SEARCH_BAR_HEIGHT: f32 = 32.0;
 /// 工具栏下拉菜单单行高度（逻辑像素）。
 const DROPDOWN_ITEM_H: f32 = 28.0;
-/// 工具栏下拉菜单上下内边距（逻辑像素）。
-/// 树区与详情区之间的分隔拖拽条厚度（逻辑像素）。
-const SPLITTER_THICKNESS: f32 = 6.0;
 /// 详情区标签栏高度（逻辑像素）。
 const TAB_BAR_HEIGHT: f32 = 28.0;
 const BREADCRUMB_BAR_HEIGHT: f32 = 24.0;
@@ -598,7 +596,7 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
     ) {
         let (resize_handle_rect, inner_x, inner_y, inner_w, inner_h) = match state.dock {
             DevToolsDockSide::Right => {
-                let handle_w = RESIZE_HANDLE_THICKNESS.min(panel_rect.size.x);
+                let handle_w = SPLIT_HANDLE.min(panel_rect.size.x);
                 (
                     Rect::new(
                         panel_rect.origin.x,
@@ -613,7 +611,7 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
                 )
             }
             DevToolsDockSide::Left => {
-                let handle_w = RESIZE_HANDLE_THICKNESS.min(panel_rect.size.x);
+                let handle_w = SPLIT_HANDLE.min(panel_rect.size.x);
                 let inner_w = (panel_rect.size.x - handle_w).max(0.0);
                 (
                     Rect::new(
@@ -629,7 +627,7 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
                 )
             }
             DevToolsDockSide::Bottom => {
-                let handle_h = RESIZE_HANDLE_THICKNESS.min(panel_rect.size.y);
+                let handle_h = SPLIT_HANDLE.min(panel_rect.size.y);
                 (
                     Rect::new(
                         panel_rect.origin.x,
@@ -682,7 +680,7 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
 
     match state.dock {
         DevToolsDockSide::Right | DevToolsDockSide::Left => {
-            let handle_w = RESIZE_HANDLE_THICKNESS.min(panel_rect.size.x);
+            let handle_w = SPLIT_HANDLE.min(panel_rect.size.x);
             let (resize_handle_rect, inner_x, inner_w) = if state.dock == DevToolsDockSide::Right {
                 (
                     Rect::new(
@@ -724,7 +722,7 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
             let breadcrumb_rect =
                 Rect::new(inner_x, bottom_y - breadcrumb_h, inner_w, breadcrumb_h);
             let body_h = (avail_after_search - breadcrumb_h).max(0.0);
-            let splitter_h = SPLITTER_THICKNESS.min(body_h);
+            let splitter_h = SPLIT_HANDLE.min(body_h);
             let split_avail_h = (body_h - splitter_h).max(0.0);
             let tree_h = (split_avail_h * split_ratio)
                 .round()
@@ -758,7 +756,7 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
         }
         DevToolsDockSide::Bottom | DevToolsDockSide::Undocked => {
             let (resize_handle_rect, handle_h) = if state.dock == DevToolsDockSide::Bottom {
-                let h = RESIZE_HANDLE_THICKNESS.min(panel_rect.size.y);
+                let h = SPLIT_HANDLE.min(panel_rect.size.y);
                 (
                     Rect::new(
                         panel_rect.origin.x,
@@ -788,7 +786,7 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
                 breadcrumb_h,
             );
             let body_h = (avail_after_toolbar - breadcrumb_h).max(0.0);
-            let splitter_w = SPLITTER_THICKNESS.min(panel_rect.size.x);
+            let splitter_w = SPLIT_HANDLE.min(panel_rect.size.x);
             let split_avail_w = (panel_rect.size.x - splitter_w).max(0.0);
             let left_w = (split_avail_w * split_ratio)
                 .round()
@@ -1177,8 +1175,8 @@ fn emit_devtools_panel_inner(
         .with_cursor(CursorKind::Default),
     );
 
-    // 2. 边缘拖拽调宽/调高手柄（Undocked 模式下不发射）。
-    emit_resize_handle(&layout, state, z_handle, &mut out);
+    // 2. 边缘拖拽调宽/调高手柄（Undocked 模式下不发射，统一经 emit_splitter_bar 渲染）。
+    emit_dock_resize_splitter(&layout, state, z_handle, &mut out, &mut emitter);
 
     // 3. 顶部工具栏（Pick + 顶层 Elements / Performance Tab + 右侧工具图标组 + Close）。
     let mut tooltip_targets: Vec<(u64, Rect, &'static str)> = Vec::new();
@@ -1536,7 +1534,27 @@ fn emit_devtools_panel_inner(
     }
 
     // 7. 树区与详情区分隔拖拽手柄。
-    emit_splitter(&layout, state, z_handle, &mut out);
+    emit_internal_splitter(
+        devtools_splitter_handle_key(),
+        layout.splitter_rect,
+        if state.dock.is_horizontal_split() {
+            ScrollAxis::Horizontal
+        } else {
+            ScrollAxis::Vertical
+        },
+        state.hovered_key == Some(devtools_splitter_handle_key()),
+        state.splitting,
+        "Elements tree and details splitter",
+        (
+            f64::from(state.split_ratio * 100.0),
+            f64::from(DEVTOOLS_MIN_SPLIT_RATIO * 100.0),
+            f64::from(DEVTOOLS_MAX_SPLIT_RATIO * 100.0),
+            Some(f64::from(DEVTOOLS_SPLITTER_KEYBOARD_STEP_RATIO * 100.0)),
+        ),
+        z_handle,
+        &mut out,
+        &mut emitter,
+    );
 
     // 8. 详情区 3 个 Tab 按钮。
     emit_tab_bar(
@@ -2721,60 +2739,134 @@ fn emit_box_model_highlight(
     }
 }
 
-/// 发射抽屉边缘缩放手柄及其视觉指示条（`Undocked` 模式下跳过）。
-fn emit_resize_handle(
+/// 通过唯一原语 `emit_splitter_bar` 发射抽屉外边缘拖拽柄（贴边对齐、无抓手、`idle_visible = true`）。
+///
+/// 覆盖 Elements / Performance / Console / Frame / VRAM 全部 5 类面板；`Undocked` 模式下跳过。
+pub(super) fn emit_dock_resize_splitter(
     layout: &DevToolsPanelLayout,
     state: &DevToolsState,
     z: u16,
     out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let rect = layout.resize_handle_rect;
     if rect.size.x <= 0.0 || rect.size.y <= 0.0 || state.dock == DevToolsDockSide::Undocked {
         return;
     }
-    let bar_token = if state.resizing {
-        Token::PRIMARY
-    } else {
-        Token::DIVIDER
-    };
-    let (visual_rect, cursor) = match state.dock {
+    let (axis, align, value_now, value_min) = match state.dock {
         DevToolsDockSide::Right => (
-            Rect::new(
-                rect.origin.x,
-                rect.origin.y,
-                2.0_f32.min(rect.size.x),
-                rect.size.y,
-            ),
-            CursorKind::ResizeEastWest,
+            ScrollAxis::Horizontal,
+            SplitterLineAlign::StartEdge,
+            f64::from(layout.panel_rect.size.x),
+            f64::from(DEVTOOLS_MIN_RIGHT_WIDTH),
         ),
-        DevToolsDockSide::Left => {
-            let w = 2.0_f32.min(rect.size.x);
-            (
-                Rect::new(rect.max().x - w, rect.origin.y, w, rect.size.y),
-                CursorKind::ResizeEastWest,
-            )
-        }
+        DevToolsDockSide::Left => (
+            ScrollAxis::Horizontal,
+            SplitterLineAlign::EndEdge,
+            f64::from(layout.panel_rect.size.x),
+            f64::from(DEVTOOLS_MIN_LEFT_WIDTH),
+        ),
         DevToolsDockSide::Bottom => (
-            Rect::new(
-                rect.origin.x,
-                rect.origin.y,
-                rect.size.x,
-                2.0_f32.min(rect.size.y),
-            ),
-            CursorKind::ResizeNorthSouth,
+            ScrollAxis::Vertical,
+            SplitterLineAlign::StartEdge,
+            f64::from(layout.panel_rect.size.y),
+            f64::from(DEVTOOLS_MIN_BOTTOM_HEIGHT),
         ),
         DevToolsDockSide::Undocked => return,
     };
-    out.primitives.push(surface(visual_rect, 0.0, bar_token, z));
-    out.sub_hits.push(
-        HitRegion::new(
-            devtools_resize_handle_key(),
-            DEBUG_LAYER,
-            u32::from(z),
-            rect,
+    let value_max = (value_now * 2.0).max(value_min + 400.0);
+    let key = devtools_resize_handle_key();
+    let hovered = state.hovered_key == Some(key);
+    let phase = if state.resizing {
+        PointerPhase::Pressed
+    } else if hovered {
+        PointerPhase::Hovered
+    } else {
+        PointerPhase::Idle
+    };
+    let desc = SplitterBarDesc::new(rect, axis)
+        .with_align(align)
+        .with_grip_style(SplitGripStyle::None)
+        .with_idle_visible(true)
+        .with_hit_layer(DEBUG_LAYER)
+        .with_z(z)
+        .with_a11y_label("Resize DevTools panel")
+        .with_numeric_range(
+            value_now,
+            value_min,
+            value_max,
+            Some(f64::from(DEVTOOLS_RESIZE_KEYBOARD_STEP_PX)),
         )
-        .with_cursor(cursor),
-    );
+        .with_value_text(format!("{:.0} px", value_now.round()));
+    let bar_state = SplitterBarState {
+        dragging: state.resizing,
+        snapped: false,
+        drag_origin: None,
+    };
+    let control = ControlState {
+        phase,
+        focus_visible: true,
+        ..ControlState::default()
+    };
+    let fp = {
+        let surface_ctx = emitter.surface_context();
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut(), surface_ctx);
+        adapter.emit_splitter_bar(key, &desc, bar_state, control, z)
+    };
+    emitter.focus_payload.extend(fp);
+}
+
+/// 通过唯一原语 `emit_splitter_bar` 发射面板内部分割条（`Center` 对齐、`Dots` 抓手、`idle_visible = true`）。
+///
+/// 覆盖 Elements（树/详情）、VRAM（列表/预览）与 Frame（左/右双分割条）。
+#[expect(clippy::too_many_arguments)]
+pub(super) fn emit_internal_splitter(
+    key: u64,
+    rect: Rect,
+    axis: ScrollAxis,
+    hovered: bool,
+    dragging: bool,
+    a11y_label: &str,
+    numeric_range: (f64, f64, f64, Option<f64>),
+    z: u16,
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
+) {
+    if rect.size.x <= 0.0 || rect.size.y <= 0.0 {
+        return;
+    }
+    let phase = if dragging {
+        PointerPhase::Pressed
+    } else if hovered {
+        PointerPhase::Hovered
+    } else {
+        PointerPhase::Idle
+    };
+    let (value_now, value_min, value_max, value_step) = numeric_range;
+    let desc = SplitterBarDesc::new(rect, axis)
+        .with_align(SplitterLineAlign::Center)
+        .with_grip_style(SplitGripStyle::Dots)
+        .with_idle_visible(true)
+        .with_hit_layer(DEBUG_LAYER)
+        .with_z(z)
+        .with_a11y_label(a11y_label)
+        .with_numeric_range(value_now, value_min, value_max, value_step);
+    let bar_state = SplitterBarState {
+        dragging,
+        snapped: false,
+        drag_origin: None,
+    };
+    let control = ControlState {
+        phase,
+        focus_visible: true,
+        ..ControlState::default()
+    };
+    let fp = {
+        let surface_ctx = emitter.surface_context();
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut(), surface_ctx);
+        adapter.emit_splitter_bar(key, &desc, bar_state, control, z)
+    };
+    emitter.focus_payload.extend(fp);
 }
 
 /// 向 `WidgetOutput::icons` 发射一枚按光学尺寸居中的 `FluentIcon` 延迟绘制指令。
@@ -4833,57 +4925,6 @@ fn format_tree_row_label(node: &DevToolsNodeItem) -> String {
         let short = truncate_ascii_or_chars(&node.label, 24);
         format!("{} \"{}\"  {}x{}", node.tag, short, w, h)
     }
-}
-
-/// 发射树区与详情区之间的分隔拖拽条。
-fn emit_splitter(
-    layout: &DevToolsPanelLayout,
-    state: &DevToolsState,
-    z: u16,
-    out: &mut WidgetOutput,
-) {
-    let rect = layout.splitter_rect;
-    if rect.size.x <= 0.0 || rect.size.y <= 0.0 {
-        return;
-    }
-    out.primitives.push(surface(rect, 0.0, Token::DIVIDER, z));
-
-    let (grip_rect, cursor) = if !state.dock.is_horizontal_split() {
-        let gw = 28.0_f32.min(rect.size.x * 0.5);
-        let gh = 2.0_f32.min(rect.size.y);
-        (
-            Rect::new(
-                rect.origin.x + (rect.size.x - gw) * 0.5,
-                rect.origin.y + (rect.size.y - gh) * 0.5,
-                gw,
-                gh,
-            ),
-            CursorKind::ResizeNorthSouth,
-        )
-    } else {
-        let gw = 2.0_f32.min(rect.size.x);
-        let gh = 28.0_f32.min(rect.size.y * 0.5);
-        (
-            Rect::new(
-                rect.origin.x + (rect.size.x - gw) * 0.5,
-                rect.origin.y + (rect.size.y - gh) * 0.5,
-                gw,
-                gh,
-            ),
-            CursorKind::ResizeEastWest,
-        )
-    };
-    out.primitives
-        .push(surface(grip_rect, 1.0, Token::OUTLINE_STRONG, z + 1));
-    out.sub_hits.push(
-        HitRegion::new(
-            devtools_splitter_handle_key(),
-            DEBUG_LAYER,
-            u32::from(z + 1),
-            rect,
-        )
-        .with_cursor(cursor),
-    );
 }
 
 /// 发射详情区 3 个标签页切换按钮（Styles / A11y / Events）。
