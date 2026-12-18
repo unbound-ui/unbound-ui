@@ -12,11 +12,12 @@
 use std::sync::Arc;
 
 use unbound_app::{
-    AppContext, collect_backdrops_for_theme, scene_upload, sync_scene_inspector_params,
+    AppContext, collect_backdrops_for_theme, scene_upload, sync_scene_compare_diff_params,
+    sync_scene_inspector_params,
 };
 use unbound_gpu::atlas::{AtlasSet, AtlasUpload};
 use unbound_gpu::device::{Gpu, create_headless_gpu};
-use unbound_gpu::{Camera, GpuError, Renderer};
+use unbound_gpu::{Camera, GpuCompareDiffParams, GpuError, Renderer};
 use unbound_math::{Color, Vec2};
 use unbound_theme::{Palette, ThemeKind, ThemeSet, ThemeState};
 use unbound_widgets::SceneCollector;
@@ -215,11 +216,23 @@ impl OffscreenPixelSource {
         Ok(())
     }
 
-    /// 渲染场景到离屏目标。
+    /// 渲染场景到离屏目标（无双纹理对比参数时自动清空对比槽位）。
     ///
     /// # Errors
     /// 透传 GPU 渲染错误。
     pub fn render(&mut self, scene: &SceneCollector) -> Result<(), GpuError> {
+        self.render_with_compare_diff(scene, &[])
+    }
+
+    /// 渲染场景及本帧 64B GPU 双纹理对比差值参数到离屏目标（ADR-0144）。
+    ///
+    /// # Errors
+    /// 透传 GPU 渲染错误。
+    pub fn render_with_compare_diff(
+        &mut self,
+        scene: &SceneCollector,
+        compare_diff_params: &[GpuCompareDiffParams],
+    ) -> Result<(), GpuError> {
         let backdrops = collect_backdrops_for_theme(
             &scene.backdrops,
             self.scale,
@@ -232,6 +245,7 @@ impl OffscreenPixelSource {
         self.generation = self.generation.wrapping_add(1).max(1);
         let upload = scene_upload(scene, &backdrops, camera, self.generation, &[], false);
         sync_scene_inspector_params(&mut self.renderer, scene);
+        sync_scene_compare_diff_params(&mut self.renderer, compare_diff_params);
         self.renderer.render(&upload)?;
         Ok(())
     }

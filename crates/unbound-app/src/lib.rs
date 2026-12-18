@@ -431,7 +431,7 @@ pub use scale_osd::{
 };
 pub use scene_upload::{
     collect_backdrops, collect_backdrops_for_theme, scene_upload, scene_upload_with_canvas_camera,
-    sync_scene_inspector_params,
+    sync_scene_compare_diff_params, sync_scene_inspector_params,
 };
 pub use scheduler::{AppWaker, TimerQueue, TimerRequest, TimerToken};
 pub use settings::{
@@ -625,9 +625,11 @@ pub use unbound_gpu::device::{
     VramBudgetAvailability,
 };
 pub use unbound_gpu::{
-    ExternalTextureAddressMode, ExternalTextureFilter, ExternalTextureFormat, HdrAlphaMode,
+    CompareColorMap, CompareDiffOp, CompareDiffParams, CompareMode, ExternalTextureAddressMode,
+    ExternalTextureFilter, ExternalTextureFormat, GpuCompareDiffParams, HdrAlphaMode,
     HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp,
-    ImageChannelMask, ManagedExternalTextureDesc, TextureAddressMode, VideoUploadTier,
+    IMAGE_FLAG_COMPARE_DIFF, ImageChannelMask, ManagedExternalTextureDesc, TextureAddressMode,
+    VideoUploadTier, evaluate_compare_texels,
 };
 pub use unbound_input::commands::builtin_contexts;
 pub use unbound_input::{
@@ -6169,6 +6171,38 @@ struct TreeViewScrollSync {
 ///
 /// 控件在第二遍发射，待布局引擎解析出其矩形后再绘制；
 /// 控件本身从不猜测自身几何。
+/// 双纹理视觉对比管线的统一副源句柄（ADR-0144）。
+///
+/// 同时覆盖外部静态/HDR 纹理（[`ExternalTextureHandle`]）与托管视频表面
+/// （[`VideoSurfaceHandle`]），在场景发射阶段统一解析为 Bindless `second_texture_slot`。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CompareSecondarySource {
+    /// 外部托管纹理（含 SDR/RGBA8/线性浮点/HDR 纹理）。
+    ExternalTexture(ExternalTextureHandle),
+    /// 托管实时视频表面（按当前可见帧自动解析活跃 GPU 槽位）。
+    VideoSurface(VideoSurfaceHandle),
+}
+
+/// 挂载在 [`ExternalTextureDesc`] 与 [`VideoSurfaceDesc`] 上的双纹理对比绑定配置（ADR-0144）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct CompareDiffBinding {
+    /// 对比副源（外部纹理或视频表面）。
+    pub secondary: CompareSecondarySource,
+    /// 双纹理对比与像素差值高层参数。
+    pub params: unbound_gpu::CompareDiffParams,
+}
+
+impl CompareDiffBinding {
+    /// 使用指定副源与对比参数构造双纹理对比绑定。
+    #[must_use]
+    pub const fn new(
+        secondary: CompareSecondarySource,
+        params: unbound_gpu::CompareDiffParams,
+    ) -> Self {
+        Self { secondary, params }
+    }
+}
+
 /// Descriptor for an externally-managed RGBA8 texture image widget supporting
 /// normalized `sample_uv`, pixel-space `crop_rect`, and 2D rotation/flip transforms.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -6221,6 +6255,8 @@ pub struct ExternalTextureDesc {
     pub blur: unbound_gpu::TextureBlurParams,
     /// 可选 64B 扩展 HDR 检视参数（曝光、色调映射、通道隔离、法线重建与异常诊断，默认 `None`）。
     pub hdr_inspector: Option<unbound_gpu::HdrInspectorParams>,
+    /// 可选 64B GPU 双纹理对比差值绑定（ADR-0144，默认 `None`）。
+    pub compare_diff: Option<CompareDiffBinding>,
 }
 
 impl ExternalTextureDesc {
@@ -6256,6 +6292,7 @@ impl ExternalTextureDesc {
             opacity: 1.0,
             blur: unbound_gpu::TextureBlurParams::NONE,
             hdr_inspector: None,
+            compare_diff: None,
         }
     }
 
@@ -6460,6 +6497,24 @@ impl ExternalTextureDesc {
     #[must_use]
     pub const fn hdr_inspector(mut self, params: Option<unbound_gpu::HdrInspectorParams>) -> Self {
         self.hdr_inspector = params;
+        self
+    }
+
+    /// 绑定 64B GPU 双纹理对比副源与参数（ADR-0144）。
+    #[must_use]
+    pub const fn with_compare_diff(
+        mut self,
+        secondary: CompareSecondarySource,
+        params: unbound_gpu::CompareDiffParams,
+    ) -> Self {
+        self.compare_diff = Some(CompareDiffBinding { secondary, params });
+        self
+    }
+
+    /// 设置可选 64B GPU 双纹理对比绑定（传入 `None` 关闭对比通道）。
+    #[must_use]
+    pub const fn compare_diff(mut self, binding: Option<CompareDiffBinding>) -> Self {
+        self.compare_diff = binding;
         self
     }
 
@@ -7743,6 +7798,7 @@ impl ActiveContentAnimations {
 
 pub struct ViewBuilder<'a> {
     collector: &'a mut SceneCollector,
+    compare_diff_params: &'a mut Vec<unbound_gpu::GpuCompareDiffParams>,
     /// 不可变帧上下文。
     pub ctx: ViewContext,
     world: &'a mut UiWorld,
@@ -8153,6 +8209,35 @@ impl<'a> ViewBuilder<'a> {
             scale,
             self.ctx.theme == ThemeKind::HighContrast,
         );
+    }
+
+    /// 追加带 64B 双纹理对比参数表的控件输出（自动重定位 `compare_diff_idx` 索引，ADR-0144）。
+    pub fn push_with_compare_diff(
+        &mut self,
+        key: u64,
+        mut output: WidgetOutput,
+        compare_diff_params: Vec<unbound_gpu::GpuCompareDiffParams>,
+    ) {
+        if !compare_diff_params.is_empty() {
+            let compare_base = u32::try_from(self.compare_diff_params.len()).unwrap_or(u32::MAX);
+            if compare_base != 0 {
+                for payload in &mut output.payloads {
+                    if let Some(idx) = payload.image_compare_diff_idx() {
+                        *payload = payload.with_compare_diff_idx(idx.saturating_add(compare_base));
+                    }
+                }
+                for overlay in &mut output.overlays {
+                    for payload in &mut overlay.payloads {
+                        if let Some(idx) = payload.image_compare_diff_idx() {
+                            *payload =
+                                payload.with_compare_diff_idx(idx.saturating_add(compare_base));
+                        }
+                    }
+                }
+            }
+            self.compare_diff_params.extend(compare_diff_params);
+        }
+        self.push(key, output);
     }
 
     /// 追加控件的输出。
@@ -19230,6 +19315,8 @@ pub struct AppRuntime<A: Application> {
     previous_primitives: Vec<GpuPrimitiveInstance>,
     previous_payloads: Vec<GpuPayload>,
     previous_inspector_params: Vec<unbound_gpu::GpuInspectorParams>,
+    compare_diff_params: Vec<unbound_gpu::GpuCompareDiffParams>,
+    previous_compare_diff_params: Vec<unbound_gpu::GpuCompareDiffParams>,
     previous_transforms: Vec<GpuTransform>,
     previous_clips: Vec<GpuClipNode>,
     diff: SceneDiff,
@@ -19744,6 +19831,8 @@ impl<A: Application> AppRuntime<A> {
             previous_primitives: Vec::new(),
             previous_payloads: Vec::new(),
             previous_inspector_params: Vec::new(),
+            compare_diff_params: Vec::new(),
+            previous_compare_diff_params: Vec::new(),
             previous_transforms: Vec::new(),
             previous_clips: Vec::new(),
             diff: SceneDiff::Whole,
@@ -23594,6 +23683,17 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub fn scene(&self) -> &SceneCollector {
         &self.collector
+    }
+
+    /// 返回本帧收集的 64B GPU 双纹理对比差值参数列表（ADR-0144）。
+    #[must_use]
+    pub fn compare_diff_params(&self) -> &[unbound_gpu::GpuCompareDiffParams] {
+        &self.compare_diff_params
+    }
+
+    /// 将本帧 64B GPU 双纹理对比差值参数同步至渲染器（空表时显式清空，ADR-0144）。
+    pub fn sync_renderer_compare_diff_params(&self, renderer: &mut unbound_gpu::Renderer) {
+        crate::sync_scene_compare_diff_params(renderer, &self.compare_diff_params);
     }
 
     /// 拆借只读场景收集器与可变渲染捕获仓库，供渲染主循环在零拷贝构造 `SceneUpload` 的同时驱动状态机。
@@ -28267,6 +28367,7 @@ impl<A: Application> AppRuntime<A> {
             self.pointer_target_contexts.clear();
             self.asset_hub.begin_bc7_view_pass();
             self.collector.begin_frame(ROOT);
+            self.compare_diff_params.clear();
             self.collector
                 .set_surface_context(self.ctx.surface_context());
             self.collector
@@ -28383,6 +28484,7 @@ impl<A: Application> AppRuntime<A> {
             self.active_content_animations.borrow_mut().clear();
             let mut view = ViewBuilder {
                 collector: &mut self.collector,
+                compare_diff_params: &mut self.compare_diff_params,
                 ctx: view_ctx,
                 world: &mut self.world,
                 assets: &mut self.asset_hub,
@@ -29690,9 +29792,12 @@ impl<A: Application> AppRuntime<A> {
         let structure_changed = clips_changed;
         let inspector_params_changed =
             self.collector.inspector_params != self.previous_inspector_params;
+        let compare_diff_params_changed =
+            self.compare_diff_params != self.previous_compare_diff_params;
         let aux_changed = self.collector.payloads != self.previous_payloads
             || transforms_changed
-            || inspector_params_changed;
+            || inspector_params_changed
+            || compare_diff_params_changed;
         let phys_vp = self.ctx.physical_viewport();
         let phys_w = phys_vp.x.max(1.0).round() as u32;
         let phys_h = phys_vp.y.max(1.0).round() as u32;
@@ -29711,7 +29816,7 @@ impl<A: Application> AppRuntime<A> {
         );
         let diff = diff_with_damage.diff;
         let dirty_in_place = self.asset_hub.take_dirty_in_place_external_handles();
-        let mut damage_rect = if inspector_params_changed {
+        let mut damage_rect = if inspector_params_changed || compare_diff_params_changed {
             None
         } else {
             diff_with_damage.damage
@@ -29724,7 +29829,14 @@ impl<A: Application> AppRuntime<A> {
                 if let Some((slot, _, _)) = self.asset_hub.external_texture_slot(handle) {
                     for prim in &self.collector.primitives {
                         if (prim.prim_type_and_flags & 0xFF) == unbound_gpu::PrimType::Image as u32
-                            && prim.border_token_or_tex == slot
+                            && (prim.border_token_or_tex == slot
+                                || self
+                                    .collector
+                                    .payloads
+                                    .get(prim.extra_payload_idx as usize)
+                                    .and_then(GpuPayload::image_compare_diff_idx)
+                                    .and_then(|idx| self.compare_diff_params.get(idx as usize))
+                                    .is_some_and(|p| p.second_texture_slot == slot))
                         {
                             let rect = primitive_screen_damage_rect(
                                 prim,
@@ -29757,6 +29869,9 @@ impl<A: Application> AppRuntime<A> {
         self.previous_inspector_params.clear();
         self.previous_inspector_params
             .extend_from_slice(&self.collector.inspector_params);
+        self.previous_compare_diff_params.clear();
+        self.previous_compare_diff_params
+            .extend_from_slice(&self.compare_diff_params);
         self.previous_transforms.clear();
         self.previous_transforms
             .extend_from_slice(&self.collector.transforms);
@@ -49511,6 +49626,230 @@ mod tests {
             analytic_shadow_count, 2,
             "both filled and shadow-only BoxSurface containers must emit analytic RoundedRect shadows"
         );
+    }
+
+    #[test]
+    fn compare_secondary_source_cross_media_binding_degradation_and_dirty_sync() {
+        #[derive(Default)]
+        struct CompareAppState {
+            ext_a: Option<ExternalTextureHandle>,
+            ext_b: Option<ExternalTextureHandle>,
+            video_a: Option<VideoSurfaceHandle>,
+            video_b: Option<VideoSurfaceHandle>,
+            ext_binding: Option<CompareDiffBinding>,
+            video_binding: Option<CompareDiffBinding>,
+        }
+
+        struct CompareApp;
+        impl Application for CompareApp {
+            type State = CompareAppState;
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+                CompareAppState::default()
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    0x2188_0001,
+                    RawNodeDesc::container().size(640.0, 480.0),
+                    |ui| {
+                        if let Some(ext_a) = state.ext_a {
+                            let desc = ExternalTextureDesc::sharp(
+                                ext_a,
+                                Vec2::new(240.0, 160.0),
+                                unbound_widgets::ObjectFit::Contain,
+                            )
+                            .compare_diff(state.ext_binding);
+                            ui.image_external_with(0x2188_0002, desc);
+                        }
+                        if let Some(video_a) = state.video_a {
+                            let desc = VideoSurfaceDesc::new(video_a, Vec2::new(240.0, 160.0))
+                                .compare_diff(state.video_binding);
+                            ui.video_surface(0x2188_0003, desc);
+                        }
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(CompareApp, Vec2::new(640.0, 480.0));
+        let ext_a =
+            rt.asset_hub_mut()
+                .upload_external_rgba8(16, 16, true, vec![200u8; 16 * 16 * 4]);
+        let ext_b = rt
+            .asset_hub_mut()
+            .upload_external_rgba8(16, 16, true, vec![64u8; 16 * 16 * 4]);
+        let video_a = rt.asset_hub_mut().create_video_surface();
+        let video_b = rt.asset_hub_mut().create_video_surface();
+        rt.asset_hub_mut()
+            .commit_external_texture_slot(ext_a, Ok(31));
+        rt.asset_hub_mut()
+            .commit_external_texture_slot(ext_b, Ok(32));
+        let _ = rt.asset_hub_mut().commit_video_surface_slot(
+            video_a,
+            41,
+            320,
+            180,
+            unbound_asset::VideoPixelFormat::Nv12,
+            320 * 180 * 4,
+        );
+        let _ = rt.asset_hub_mut().commit_video_surface_slot(
+            video_b,
+            42,
+            320,
+            180,
+            unbound_asset::VideoPixelFormat::Nv12,
+            320 * 180 * 4,
+        );
+
+        let params_diff = CompareDiffParams {
+            mode: CompareMode::Diff,
+            diff_op: CompareDiffOp::Abs,
+            color_map: CompareColorMap::Turbo,
+            gain_ev: 2.0,
+            ..CompareDiffParams::default()
+        };
+        let params_wipe = CompareDiffParams {
+            mode: CompareMode::Wipe,
+            split_or_alpha: 0.35,
+            ..CompareDiffParams::default()
+        };
+
+        rt.state_mut().ext_a = Some(ext_a);
+        rt.state_mut().ext_b = Some(ext_b);
+        rt.state_mut().video_a = Some(video_a);
+        rt.state_mut().video_b = Some(video_b);
+        // 静图 vs 视频 + 视频 vs 静图 跨态绑定。
+        rt.state_mut().ext_binding = Some(CompareDiffBinding::new(
+            CompareSecondarySource::VideoSurface(video_b),
+            params_diff,
+        ));
+        rt.state_mut().video_binding = Some(CompareDiffBinding::new(
+            CompareSecondarySource::ExternalTexture(ext_b),
+            params_wipe,
+        ));
+
+        let _ = rt.frame(1.0 / 60.0);
+        assert_eq!(rt.compare_diff_params().len(), 2);
+        assert_eq!(rt.compare_diff_params()[0], params_diff.to_gpu_params(42));
+        assert_eq!(rt.compare_diff_params()[1], params_wipe.to_gpu_params(32));
+        let cmp_indices: Vec<u32> = rt
+            .scene()
+            .payloads
+            .iter()
+            .filter_map(GpuPayload::image_compare_diff_idx)
+            .collect();
+        assert_eq!(cmp_indices, vec![0, 1]);
+
+        // 参数不变时无额外脏区；仅修改对比参数（gain_ev）必须触发 aux_changed 与整帧重绘（damage_rect == None）。
+        rt.dirty |= DirtyFlags::PAINT;
+        let stable_report = rt.frame(1.0 / 60.0);
+        assert!(!stable_report.aux_changed);
+
+        let mut updated_diff = params_diff;
+        updated_diff.gain_ev = 4.0;
+        rt.state_mut().ext_binding = Some(CompareDiffBinding::new(
+            CompareSecondarySource::VideoSurface(video_b),
+            updated_diff,
+        ));
+        rt.dirty |= DirtyFlags::PAINT;
+        let dirty_report = rt.frame(1.0 / 60.0);
+        assert!(dirty_report.aux_changed);
+        assert!(dirty_report.damage_rect.is_none());
+        assert_eq!(rt.compare_diff_params()[0], updated_diff.to_gpu_params(42));
+
+        // 副源句柄无效或已释放时安全降级：跳过 IMAGE_FLAG_COMPARE_DIFF，零 panic、零野槽位引用。
+        rt.asset_hub_mut().release_external_texture(ext_b);
+        rt.state_mut().ext_binding = Some(CompareDiffBinding::new(
+            CompareSecondarySource::ExternalTexture(ExternalTextureHandle(999_999)),
+            params_diff,
+        ));
+        rt.state_mut().video_binding = Some(CompareDiffBinding::new(
+            CompareSecondarySource::ExternalTexture(ext_b),
+            params_wipe,
+        ));
+        rt.dirty |= DirtyFlags::PAINT;
+        let degraded_report = rt.frame(1.0 / 60.0);
+        assert!(degraded_report.aux_changed);
+        assert!(rt.compare_diff_params().is_empty());
+        assert!(
+            rt.scene()
+                .payloads
+                .iter()
+                .all(|payload| !payload.image_has_compare_diff())
+        );
+    }
+
+    #[test]
+    fn view_builder_push_with_compare_diff_rebases_indices() {
+        struct RebaseApp;
+        impl Application for RebaseApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let p0 = CompareDiffParams::default().to_gpu_params(10);
+                let p1 = CompareDiffParams {
+                    mode: CompareMode::Blend,
+                    split_or_alpha: 0.25,
+                    ..CompareDiffParams::default()
+                }
+                .to_gpu_params(20);
+
+                let mut out_a = unbound_widgets::WidgetOutput::default();
+                out_a.payloads.push(
+                    GpuPayload::image_with_channel(
+                        [0.0, 0.0],
+                        [1.0, 1.0],
+                        ImageChannelMask::Rgba,
+                        true,
+                    )
+                    .with_compare_diff_idx(0),
+                );
+                ui.push_with_compare_diff(0x2188_1001, out_a, vec![p0]);
+
+                let mut out_b = unbound_widgets::WidgetOutput::default();
+                out_b.payloads.push(
+                    GpuPayload::image_with_channel(
+                        [0.0, 0.0],
+                        [1.0, 1.0],
+                        ImageChannelMask::Rgba,
+                        true,
+                    )
+                    .with_compare_diff_idx(0),
+                );
+                ui.push_with_compare_diff(0x2188_1002, out_b, vec![p1]);
+            }
+        }
+
+        let mut rt = AppRuntime::new(RebaseApp, Vec2::new(320.0, 240.0));
+        let _ = rt.frame(1.0 / 60.0);
+        assert_eq!(rt.compare_diff_params().len(), 2);
+        assert_eq!(rt.compare_diff_params()[0].second_texture_slot, 10);
+        assert_eq!(rt.compare_diff_params()[1].second_texture_slot, 20);
+        let indices: Vec<u32> = rt
+            .scene()
+            .payloads
+            .iter()
+            .filter_map(GpuPayload::image_compare_diff_idx)
+            .collect();
+        assert_eq!(indices, vec![0, 1]);
     }
 }
 

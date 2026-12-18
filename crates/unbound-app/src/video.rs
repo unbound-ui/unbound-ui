@@ -169,6 +169,8 @@ pub struct VideoSurfaceDesc {
     pub tiling_viewport: Option<Rect>,
     /// 可选亚像素浮点基准瓦片矩形（相对父容器原点），绕过布局整数取整以消除平铺缩放抖动。
     pub tile_rect: Option<Rect>,
+    /// 可选 64B GPU 双纹理对比差值绑定（ADR-0144，默认 `None`）。
+    pub compare_diff: Option<crate::CompareDiffBinding>,
 }
 
 impl VideoSurfaceDesc {
@@ -198,6 +200,7 @@ impl VideoSurfaceDesc {
             tiling_mode: unbound_widgets::TilingMode::None,
             tiling_viewport: None,
             tile_rect: None,
+            compare_diff: None,
         }
     }
 
@@ -360,6 +363,24 @@ impl VideoSurfaceDesc {
     pub const fn with_blur_darken(mut self, alpha: f32, color: [u8; 4]) -> Self {
         self.blur.darken_alpha = alpha;
         self.blur.darken_color = color;
+        self
+    }
+
+    /// 绑定 64B GPU 双纹理对比副源与参数（ADR-0144）。
+    #[must_use]
+    pub const fn with_compare_diff(
+        mut self,
+        secondary: crate::CompareSecondarySource,
+        params: unbound_gpu::CompareDiffParams,
+    ) -> Self {
+        self.compare_diff = Some(crate::CompareDiffBinding { secondary, params });
+        self
+    }
+
+    /// 设置可选 64B GPU 双纹理对比绑定（传入 `None` 关闭对比通道）。
+    #[must_use]
+    pub const fn compare_diff(mut self, binding: Option<crate::CompareDiffBinding>) -> Self {
+        self.compare_diff = binding;
         self
     }
 }

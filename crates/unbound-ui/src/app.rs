@@ -2003,6 +2003,7 @@ struct BuiltFrameScene {
     clips: Vec<GpuClipNode>,
     payloads: Vec<GpuPayload>,
     inspector_params: Vec<GpuInspectorParams>,
+    compare_diff_params: Vec<unbound_gpu::GpuCompareDiffParams>,
     backdrops: Vec<BackdropRequest>,
     custom_viewports: Vec<CanvasCustomViewport>,
 }
@@ -2096,6 +2097,7 @@ struct RunnerHost<A: UnboundApp> {
     previous_clips: Vec<unbound_gpu::GpuClipNode>,
     previous_payloads: Vec<unbound_gpu::GpuPayload>,
     previous_inspector_params: Vec<unbound_gpu::GpuInspectorParams>,
+    previous_compare_diff_params: Vec<unbound_gpu::GpuCompareDiffParams>,
     swapchain_dirty: bool,
     last_title_press: Option<(Instant, Vec2)>,
     modifiers: Modifiers,
@@ -2699,6 +2701,7 @@ impl<A: UnboundApp> RunnerHost<A> {
             clips: canvas.clips,
             payloads: canvas.payloads,
             inspector_params: canvas.inspector_params,
+            compare_diff_params: canvas.compare_diff_params,
             backdrops: canvas.backdrops,
             custom_viewports: canvas.custom_viewports,
         }
@@ -3409,6 +3412,7 @@ impl<A: UnboundApp> RunnerHost<A> {
             } else {
                 renderer.write_inspector_params(&scene_data.inspector_params);
             }
+            unbound_app::sync_scene_compare_diff_params(renderer, &scene_data.compare_diff_params);
             renderer
                 .render(&upload)
                 .map_err(|err| format!("offscreen render failed: {err}"))?;
@@ -4450,6 +4454,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             clips,
             mut payloads,
             inspector_params,
+            compare_diff_params,
             backdrops,
             custom_viewports,
         } = {
@@ -4506,8 +4511,11 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         let transforms_changed = transforms != self.previous_transforms;
         let structure_changed = clips != self.previous_clips;
         let inspector_changed = inspector_params != self.previous_inspector_params;
-        let aux_changed =
-            payloads != self.previous_payloads || transforms_changed || inspector_changed;
+        let compare_diff_changed = compare_diff_params != self.previous_compare_diff_params;
+        let aux_changed = payloads != self.previous_payloads
+            || transforms_changed
+            || inspector_changed
+            || compare_diff_changed;
         let force_whole = self.scene_generation == 0
             || swapchain_recreated_this_frame
             || self.swapchain_dirty
@@ -4593,7 +4601,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         } else {
             diff_res.diff.ranges()
         };
-        let frame_damage = if bumps_gen || inspector_changed {
+        let frame_damage = if bumps_gen || inspector_changed || compare_diff_changed {
             None
         } else {
             diff_res.damage
@@ -4619,6 +4627,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         } else {
             renderer.write_inspector_params(&inspector_params);
         }
+        unbound_app::sync_scene_compare_diff_params(renderer, &compare_diff_params);
         let present_damage =
             match renderer.render_into_swapchain_ring(&upload, swapchain, &image, frame_damage) {
                 Ok((_, dmg)) => dmg,
@@ -4640,6 +4649,9 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         self.previous_inspector_params.clear();
         self.previous_inspector_params
             .extend_from_slice(&inspector_params);
+        self.previous_compare_diff_params.clear();
+        self.previous_compare_diff_params
+            .extend_from_slice(&compare_diff_params);
 
         match swapchain.present_outcome_with_damage(
             &renderer.gpu,
@@ -5179,6 +5191,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         previous_clips: Vec::new(),
         previous_payloads: Vec::new(),
         previous_inspector_params: Vec::new(),
+        previous_compare_diff_params: Vec::new(),
         swapchain_dirty: false,
         last_title_press: None,
         modifiers: Modifiers::default(),
@@ -5538,8 +5551,8 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
         let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
             .with_high_contrast(self.ui_ctx.theme == ThemeKind::HighContrast);
         self.app.draw(&self.ui_ctx, &mut canvas);
-        let (out, backdrops, custom_viewports) = canvas.into_widget_output();
-        view.push(FACADE_CONTENT_NODE_KEY, out);
+        let (out, backdrops, custom_viewports, compare_diff_params) = canvas.into_widget_output();
+        view.push_with_compare_diff(FACADE_CONTENT_NODE_KEY, out, compare_diff_params);
         for req in backdrops {
             view.request_backdrop(req);
         }
