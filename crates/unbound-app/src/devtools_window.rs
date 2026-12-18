@@ -452,6 +452,7 @@ impl DevToolsWindowSurface {
             self.renderer
                 .write_inspector_params(&frame.inspector_params);
         }
+        self.renderer.clear_compare_diff_params();
         if !frame.atlas_uploads.is_empty() {
             self.atlases
                 .upload_batch(&self.renderer.gpu, &frame.atlas_uploads)

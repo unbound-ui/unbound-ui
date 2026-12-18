@@ -4,6 +4,7 @@
 //! to avoid 16 GiB Linux OOMs during rustc codegen while keeping link count minimal.
 
 mod atomic_window_bounds;
+mod compare_diff_binding;
 mod console_capture_and_devtools;
 mod context_menu_system;
 #[cfg(feature = "control-plane")]

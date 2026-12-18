@@ -9033,6 +9033,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             Vec::new()
                         };
                         ctx.runtime.sync_renderer_exploded_view(renderer);
+                        ctx.runtime.sync_renderer_compare_diff_params(renderer);
                         let pending_roi_ticket =
                             ctx.runtime.prepare_post_frame_roi_capture(renderer);
                         let (scene_data, render_captures) =
@@ -9079,6 +9080,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             };
                             if showing_only {
                                 renderer.clear_inspector_params();
+                                renderer.clear_compare_diff_params();
                                 renderer.set_exploded_view(None);
                             } else {
                                 crate::sync_scene_inspector_params(renderer, scene_data);

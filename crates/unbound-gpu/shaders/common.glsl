@@ -85,6 +85,38 @@
 #define IMAGE_FLAG_INSPECTOR_PARAMS   (1u << 12)
 #define IMAGE_FLAG_SUBRECT_TILE       (1u << 14)
 #define IMAGE_FLAG_EXTENDED_INSPECTOR (1u << 15)
+#define IMAGE_FLAG_COMPARE_DIFF       (1u << 16)
+
+// 64B 双纹理视觉对比差值枚举与标志位（镜像 Rust `unbound_gpu::data` / `compare_diff`）。
+#define COMPARE_MODE_WIPE         0u
+#define COMPARE_MODE_BLEND        1u
+#define COMPARE_MODE_BLINK        2u
+#define COMPARE_MODE_CHECKERBOARD 3u
+#define COMPARE_MODE_DIFF         4u
+
+#define COMPARE_DIFF_OP_SIGNED    0u
+#define COMPARE_DIFF_OP_ABS       1u
+#define COMPARE_DIFF_OP_SQUARED   2u
+#define COMPARE_DIFF_OP_REL_ABS   3u
+#define COMPARE_DIFF_OP_TOLERANCE 4u
+
+#define COMPARE_COLORMAP_GRAYSCALE       0u
+#define COMPARE_COLORMAP_POS_NEG         1u
+#define COMPARE_COLORMAP_TURBO           2u
+#define COMPARE_COLORMAP_FALSE_COLOR_LOG 3u
+
+#define COMPARE_FLAG_LINEAR_DIFF_SPACE    (1u << 0)
+#define COMPARE_FLAG_SWAP_DIRECTION       (1u << 1)
+#define COMPARE_FLAG_COLORBLIND_SAFE      (1u << 2)
+#define COMPARE_FLAG_ALPHA_CHECKERBOARD   (1u << 3)
+#define COMPARE_FLAG_VERTICAL_WIPE        (1u << 4)
+#define COMPARE_FLAG_SECOND_LINEAR_SOURCE (1u << 5)
+#define COMPARE_FLAG_PRIMARY_LINEAR_SOURCE (1u << 6)
+
+#define COMPARE_REL_EPSILON         1.0e-4
+#define COMPARE_ALPHA_CHECKER_LIGHT 0.78
+#define COMPARE_ALPHA_CHECKER_DARK  0.52
+#define COMPARE_ALPHA_CHECKER_CELL_PX 8.0
 
 // 64B 扩展检视参数枚举与标志位（镜像 Rust `unbound_gpu::data`）。
 #define INSPECTOR_TONEMAP_LINEAR              0u
@@ -220,6 +252,27 @@ struct InspectorParams {
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer InspectorParamsBuf {
     InspectorParams items[];
+};
+
+// 64B 双纹理视觉对比差值参数块（与 Rust `GpuCompareDiffParams` 严格同布局）。
+struct CompareDiffParams {
+    uint  second_texture_slot; //  0
+    uint  mode;                //  4
+    uint  diff_op;             //  8
+    uint  color_map;           // 12
+    vec2  second_uv0;          // 16
+    vec2  second_uv1;          // 24
+    vec2  align_offset_uv;     // 32
+    float gain;                // 40
+    float split_or_alpha;      // 44
+    float threshold;           // 48
+    float checker_size;        // 52
+    uint  channel_mode;        // 56
+    uint  flags;               // 60
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer CompareDiffParamsBuf {
+    CompareDiffParams items[];
 };
 
 // 帧内所有管线共用的 Push Constant 块。

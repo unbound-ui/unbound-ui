@@ -662,6 +662,385 @@ vec4 evaluate_extended_inspector(vec4 sampled, vec4 raw_texel, InspectorParams e
     return vec4(out_linear, out_a);
 }
 
+
+// ---------------------------------------------------------------------------
+// 双 Bindless 纹理视觉对比与像素差值管线（与 Rust `evaluate_compare_texels` 100% 数学一致）
+// ---------------------------------------------------------------------------
+
+float compare_sanitize_finite(float v) {
+    return (isnan(v) || isinf(v)) ? 0.0 : v;
+}
+
+float compare_sanitize_alpha(float v) {
+    return (isnan(v) || isinf(v)) ? 0.0 : clamp(v, 0.0, 1.0);
+}
+
+float compare_linear_to_srgb_ch(float v) {
+    if (isnan(v) || isinf(v) || v <= 0.0) {
+        return 0.0;
+    }
+    if (v >= 1.0) {
+        return 1.0;
+    }
+    return (v <= 0.0031308) ? (12.92 * v) : (1.055 * pow(v, 1.0 / 2.4) - 0.055);
+}
+
+vec3 compare_linear_to_srgb(vec3 c) {
+    return vec3(
+        compare_linear_to_srgb_ch(c.r),
+        compare_linear_to_srgb_ch(c.g),
+        compare_linear_to_srgb_ch(c.b)
+    );
+}
+
+float compare_rec709_luma(vec3 rgb) {
+    return 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+}
+
+vec4 compare_normalize_source_rgba(vec4 raw, bool source_is_linear, bool linear_diff_space) {
+    float r = compare_sanitize_finite(raw.r);
+    float g = compare_sanitize_finite(raw.g);
+    float b = compare_sanitize_finite(raw.b);
+    float a = compare_sanitize_alpha(raw.a);
+    if (linear_diff_space) {
+        if (source_is_linear) {
+            return vec4(r, g, b, a);
+        }
+        return vec4(hdr_safe_srgb_to_linear(vec3(r, g, b)), a);
+    }
+    if (source_is_linear) {
+        return vec4(compare_linear_to_srgb(vec3(r, g, b)), a);
+    }
+    return vec4(clamp(vec3(r, g, b), vec3(0.0), vec3(1.0)), a);
+}
+
+vec4 compare_display_channel_isolated(vec4 rgba, bool linear_space, uint channel_mode) {
+    vec3 rgb = linear_space
+        ? compare_linear_to_srgb(rgba.rgb)
+        : clamp(rgba.rgb, vec3(0.0), vec3(1.0));
+    float a = clamp(rgba.a, 0.0, 1.0);
+    if (channel_mode == INSPECTOR_CHANNEL_RGBA) {
+        return vec4(rgb, a);
+    }
+    if (channel_mode == INSPECTOR_CHANNEL_RGB) {
+        return vec4(rgb, 1.0);
+    }
+    if (channel_mode == INSPECTOR_CHANNEL_RED) {
+        return vec4(vec3(rgb.r), 1.0);
+    }
+    if (channel_mode == INSPECTOR_CHANNEL_GREEN) {
+        return vec4(vec3(rgb.g), 1.0);
+    }
+    if (channel_mode == INSPECTOR_CHANNEL_BLUE) {
+        return vec4(vec3(rgb.b), 1.0);
+    }
+    if (channel_mode == INSPECTOR_CHANNEL_ALPHA) {
+        return vec4(vec3(a), 1.0);
+    }
+    float l = clamp(compare_rec709_luma(rgb), 0.0, 1.0);
+    return vec4(vec3(l), 1.0);
+}
+
+vec3 compare_turbo_colormap(float t) {
+    float x = (isnan(t) || isinf(t)) ? 0.0 : clamp(t, 0.0, 1.0);
+    float x2 = x * x;
+    float x3 = x2 * x;
+    float x4 = x2 * x2;
+    float x5 = x4 * x;
+    float r = clamp(
+        0.13572138 + 4.6153926 * x - 42.660324 * x2 + 132.13109 * x3
+            - 152.9424 * x4 + 59.28638 * x5,
+        0.0,
+        1.0
+    );
+    float g = clamp(
+        0.09140261 + 2.1941884 * x + 4.8429666 * x2 - 14.185033 * x3
+            + 4.2772985 * x4 + 2.829566 * x5,
+        0.0,
+        1.0
+    );
+    float b = clamp(
+        0.1066733 + 12.641946 * x - 60.582047 * x2 + 110.36277 * x3
+            - 89.90311 * x4 + 27.34825 * x5,
+        0.0,
+        1.0
+    );
+    return vec3(r, g, b);
+}
+
+vec3 compare_false_color_log_colormap(float magnitude) {
+    if (isnan(magnitude) || isinf(magnitude) || magnitude <= 1.0e-6) {
+        return vec3(0.0);
+    }
+    const float MIN_LOG2 = -12.0;
+    const float MAX_LOG2 = 6.0;
+    float t = clamp((log2(magnitude) - MIN_LOG2) / (MAX_LOG2 - MIN_LOG2), 0.0, 1.0);
+
+    // 6 段高对比停靠色：深靛 → 蓝 → 青 → 黄 → 红 → 白。
+    const vec3 STOPS[6] = vec3[6](
+        vec3(0.08, 0.02, 0.28),
+        vec3(0.05, 0.25, 0.85),
+        vec3(0.0, 0.80, 0.90),
+        vec3(0.98, 0.90, 0.12),
+        vec3(0.95, 0.15, 0.08),
+        vec3(1.0, 1.0, 1.0)
+    );
+    float scaled = t * 5.0;
+    int idx = clamp(int(floor(scaled)), 0, 4);
+    float frac = clamp(scaled - float(idx), 0.0, 1.0);
+    return mix(STOPS[idx], STOPS[idx + 1], frac);
+}
+
+float compare_rel_abs(float va, float vb) {
+    return abs(va - vb) / (max(abs(va), abs(vb)) + COMPARE_REL_EPSILON);
+}
+
+// 返回 vec4(signed_diff, abs_diff, squared_diff, rel_abs_diff)。
+vec4 compare_channel_diff_metrics(vec4 a, vec4 b, uint channel_mode, bool swap_direction) {
+    vec4 dv = swap_direction ? (b - a) : (a - b);
+    if (channel_mode == INSPECTOR_CHANNEL_RGBA) {
+        float s = (dv.r + dv.g + dv.b + dv.a) * 0.25;
+        float ab = max(max(abs(dv.r), abs(dv.g)), max(abs(dv.b), abs(dv.a)));
+        float sq = dot(dv, dv) * 0.25;
+        float rl = max(
+            max(compare_rel_abs(a.r, b.r), compare_rel_abs(a.g, b.g)),
+            max(compare_rel_abs(a.b, b.b), compare_rel_abs(a.a, b.a))
+        );
+        return vec4(s, ab, sq, rl);
+    }
+    if (channel_mode == INSPECTOR_CHANNEL_RGB) {
+        float s = (dv.r + dv.g + dv.b) / 3.0;
+        float ab = max(max(abs(dv.r), abs(dv.g)), abs(dv.b));
+        float sq = dot(dv.rgb, dv.rgb) / 3.0;
+        float rl = max(
+            max(compare_rel_abs(a.r, b.r), compare_rel_abs(a.g, b.g)),
+            compare_rel_abs(a.b, b.b)
+        );
+        return vec4(s, ab, sq, rl);
+    }
+    if (channel_mode == INSPECTOR_CHANNEL_RED) {
+        float d = dv.r;
+        return vec4(d, abs(d), d * d, compare_rel_abs(a.r, b.r));
+    }
+    if (channel_mode == INSPECTOR_CHANNEL_GREEN) {
+        float d = dv.g;
+        return vec4(d, abs(d), d * d, compare_rel_abs(a.g, b.g));
+    }
+    if (channel_mode == INSPECTOR_CHANNEL_BLUE) {
+        float d = dv.b;
+        return vec4(d, abs(d), d * d, compare_rel_abs(a.b, b.b));
+    }
+    if (channel_mode == INSPECTOR_CHANNEL_ALPHA) {
+        float d = dv.a;
+        return vec4(d, abs(d), d * d, compare_rel_abs(a.a, b.a));
+    }
+    float la = compare_rec709_luma(a.rgb);
+    float lb = compare_rec709_luma(b.rgb);
+    float d = swap_direction ? (lb - la) : (la - lb);
+    return vec4(d, abs(d), d * d, compare_rel_abs(la, lb));
+}
+
+vec3 compare_apply_color_map(
+    float signed_val,
+    float magnitude,
+    uint diff_op,
+    uint color_map,
+    bool colorblind_safe
+) {
+    if (color_map == COMPARE_COLORMAP_GRAYSCALE) {
+        if (diff_op == COMPARE_DIFF_OP_SIGNED) {
+            float v = clamp(0.5 + 0.5 * clamp(signed_val, -1.0, 1.0), 0.0, 1.0);
+            return vec3(v);
+        }
+        return vec3(clamp(magnitude, 0.0, 1.0));
+    }
+    if (color_map == COMPARE_COLORMAP_POS_NEG) {
+        float s = clamp(signed_val, -1.0, 1.0);
+        if (colorblind_safe) {
+            if (s >= 0.0) {
+                return vec3(0.0, 0.45 * s, 0.90 * s);
+            }
+            float n = -s;
+            return vec3(0.95 * n, 0.50 * n, 0.0);
+        }
+        if (s >= 0.0) {
+            return vec3(0.0, s, 0.0);
+        }
+        return vec3(-s, 0.0, 0.0);
+    }
+    if (color_map == COMPARE_COLORMAP_TURBO) {
+        return compare_turbo_colormap(magnitude);
+    }
+    return compare_false_color_log_colormap(magnitude);
+}
+
+// 返回显示域 sRGB [0.0, 1.0] RGBA（与 Rust `evaluate_compare_texels` 严格对齐）。
+vec4 evaluate_compare_diff(
+    vec4 primary_rgba,
+    vec4 second_rgba,
+    vec2 local_uv,
+    vec2 frag_xy,
+    CompareDiffParams cmp
+) {
+    bool linear_diff_space = (cmp.flags & COMPARE_FLAG_LINEAR_DIFF_SPACE) != 0u;
+    bool swap_direction = (cmp.flags & COMPARE_FLAG_SWAP_DIRECTION) != 0u;
+    bool colorblind_safe = (cmp.flags & COMPARE_FLAG_COLORBLIND_SAFE) != 0u;
+    bool alpha_checkerboard = (cmp.flags & COMPARE_FLAG_ALPHA_CHECKERBOARD) != 0u;
+    bool vertical_wipe = (cmp.flags & COMPARE_FLAG_VERTICAL_WIPE) != 0u;
+    bool second_linear_source = (cmp.flags & COMPARE_FLAG_SECOND_LINEAR_SOURCE) != 0u;
+    bool primary_linear_source = (cmp.flags & COMPARE_FLAG_PRIMARY_LINEAR_SOURCE) != 0u;
+
+    vec4 a = compare_normalize_source_rgba(primary_rgba, primary_linear_source, linear_diff_space);
+    vec4 b = compare_normalize_source_rgba(second_rgba, second_linear_source, linear_diff_space);
+
+    if (cmp.mode == COMPARE_MODE_WIPE) {
+        float split = (isnan(cmp.split_or_alpha) || isinf(cmp.split_or_alpha))
+            ? 0.5
+            : clamp(cmp.split_or_alpha, 0.0, 1.0);
+        float coord = vertical_wipe ? local_uv.y : local_uv.x;
+        vec4 chosen = (coord < split) ? a : b;
+        return compare_display_channel_isolated(chosen, linear_diff_space, cmp.channel_mode);
+    }
+    if (cmp.mode == COMPARE_MODE_BLEND) {
+        float t = (isnan(cmp.split_or_alpha) || isinf(cmp.split_or_alpha))
+            ? 0.5
+            : clamp(cmp.split_or_alpha, 0.0, 1.0);
+        vec4 blended = mix(a, b, t);
+        return compare_display_channel_isolated(blended, linear_diff_space, cmp.channel_mode);
+    }
+    if (cmp.mode == COMPARE_MODE_BLINK) {
+        bool show_a = isnan(cmp.split_or_alpha) || isinf(cmp.split_or_alpha) || cmp.split_or_alpha < 0.5;
+        vec4 chosen = show_a ? a : b;
+        return compare_display_channel_isolated(chosen, linear_diff_space, cmp.channel_mode);
+    }
+    if (cmp.mode == COMPARE_MODE_CHECKERBOARD) {
+        float cell = (!isnan(cmp.checker_size) && !isinf(cmp.checker_size) && cmp.checker_size >= 1.0)
+            ? cmp.checker_size
+            : 1.0;
+        int cx = int(floor(frag_xy.x / cell));
+        int cy = int(floor(frag_xy.y / cell));
+        bool pick_a = ((cx + cy) & 1) == 0;
+        vec4 chosen = pick_a ? a : b;
+        return compare_display_channel_isolated(chosen, linear_diff_space, cmp.channel_mode);
+    }
+
+    vec4 metrics = compare_channel_diff_metrics(a, b, cmp.channel_mode, swap_direction);
+    float gain = (!isnan(cmp.gain) && !isinf(cmp.gain) && cmp.gain > 0.0) ? cmp.gain : 1.0;
+    float threshold = (!isnan(cmp.threshold) && !isinf(cmp.threshold) && cmp.threshold > 0.0)
+        ? cmp.threshold
+        : 0.0;
+
+    float signed_val = 0.0;
+    float magnitude = 0.0;
+    if (cmp.diff_op == COMPARE_DIFF_OP_SIGNED) {
+        signed_val = metrics.x * gain;
+        magnitude = abs(signed_val);
+    } else if (cmp.diff_op == COMPARE_DIFF_OP_ABS) {
+        magnitude = metrics.y * gain;
+        signed_val = magnitude;
+    } else if (cmp.diff_op == COMPARE_DIFF_OP_SQUARED) {
+        magnitude = metrics.z * gain;
+        signed_val = magnitude;
+    } else if (cmp.diff_op == COMPARE_DIFF_OP_REL_ABS) {
+        magnitude = metrics.w * gain;
+        signed_val = magnitude;
+    } else {
+        if (metrics.y <= threshold) {
+            signed_val = 0.0;
+            magnitude = 0.0;
+        } else {
+            signed_val = (metrics.x < 0.0) ? -1.0 : 1.0;
+            magnitude = 1.0;
+        }
+    }
+
+    vec3 rgb = compare_apply_color_map(
+        signed_val,
+        magnitude,
+        cmp.diff_op,
+        cmp.color_map,
+        colorblind_safe
+    );
+
+    // 独立 Alpha 差异模式叠加棋盘格底，使透明差异与零差异在视觉上清晰可辨。
+    if (cmp.channel_mode == INSPECTOR_CHANNEL_ALPHA && alpha_checkerboard) {
+        int cx = int(floor(frag_xy.x / COMPARE_ALPHA_CHECKER_CELL_PX));
+        int cy = int(floor(frag_xy.y / COMPARE_ALPHA_CHECKER_CELL_PX));
+        float bg = (((cx + cy) & 1) == 0)
+            ? COMPARE_ALPHA_CHECKER_LIGHT
+            : COMPARE_ALPHA_CHECKER_DARK;
+        float weight = clamp(magnitude, 0.0, 1.0);
+        rgb = mix(vec3(bg), rgb, weight);
+    }
+
+    return vec4(rgb, 1.0);
+}
+
+// 双纹理对比与 64B 扩展检视管线正交共存路径：输出适配硬件 `*_SRGB` 交换链的线性 RGBA。
+vec4 evaluate_compare_with_inspector(
+    vec4 primary_rgba,
+    vec4 second_rgba,
+    vec4 primary_raw,
+    vec4 second_raw,
+    vec2 local_uv,
+    vec2 frag_xy,
+    CompareDiffParams cmp,
+    InspectorParams ext
+) {
+    InspectorParams ext_adj = ext;
+    ext_adj.flags &= ~INSPECTOR_FLAG_SOURCE_SRGB;
+
+    if (cmp.mode == COMPARE_MODE_DIFF) {
+        vec4 cmp_srgb = evaluate_compare_diff(primary_rgba, second_rgba, local_uv, frag_xy, cmp);
+        vec4 cmp_lin = vec4(hdr_safe_srgb_to_linear(cmp_srgb.rgb), cmp_srgb.a);
+        return evaluate_extended_inspector(cmp_lin, cmp_lin, ext_adj, frag_xy);
+    }
+
+    bool linear_diff_space = (cmp.flags & COMPARE_FLAG_LINEAR_DIFF_SPACE) != 0u;
+    bool vertical_wipe = (cmp.flags & COMPARE_FLAG_VERTICAL_WIPE) != 0u;
+    bool second_linear_source = (cmp.flags & COMPARE_FLAG_SECOND_LINEAR_SOURCE) != 0u;
+    bool primary_linear_source = (cmp.flags & COMPARE_FLAG_PRIMARY_LINEAR_SOURCE) != 0u;
+
+    vec4 a = compare_normalize_source_rgba(primary_rgba, primary_linear_source, linear_diff_space);
+    vec4 b = compare_normalize_source_rgba(second_rgba, second_linear_source, linear_diff_space);
+
+    vec4 chosen;
+    vec4 chosen_raw;
+    if (cmp.mode == COMPARE_MODE_WIPE) {
+        float split = (isnan(cmp.split_or_alpha) || isinf(cmp.split_or_alpha))
+            ? 0.5
+            : clamp(cmp.split_or_alpha, 0.0, 1.0);
+        float coord = vertical_wipe ? local_uv.y : local_uv.x;
+        bool pick_a = coord < split;
+        chosen = pick_a ? a : b;
+        chosen_raw = pick_a ? primary_raw : second_raw;
+    } else if (cmp.mode == COMPARE_MODE_BLEND) {
+        float t = (isnan(cmp.split_or_alpha) || isinf(cmp.split_or_alpha))
+            ? 0.5
+            : clamp(cmp.split_or_alpha, 0.0, 1.0);
+        chosen = mix(a, b, t);
+        chosen_raw = mix(primary_raw, second_raw, t);
+    } else if (cmp.mode == COMPARE_MODE_BLINK) {
+        bool pick_a = isnan(cmp.split_or_alpha) || isinf(cmp.split_or_alpha) || cmp.split_or_alpha < 0.5;
+        chosen = pick_a ? a : b;
+        chosen_raw = pick_a ? primary_raw : second_raw;
+    } else {
+        float cell = (!isnan(cmp.checker_size) && !isinf(cmp.checker_size) && cmp.checker_size >= 1.0)
+            ? cmp.checker_size
+            : 1.0;
+        int cx = int(floor(frag_xy.x / cell));
+        int cy = int(floor(frag_xy.y / cell));
+        bool pick_a = ((cx + cy) & 1) == 0;
+        chosen = pick_a ? a : b;
+        chosen_raw = pick_a ? primary_raw : second_raw;
+    }
+
+    vec4 chosen_lin = linear_diff_space
+        ? chosen
+        : vec4(hdr_safe_srgb_to_linear(chosen.rgb), chosen.a);
+    return evaluate_extended_inspector(chosen_lin, chosen_raw, ext_adj, frag_xy);
+}
+
 void main() {
     uint type_flags = v_tokens.z;
     uint prim_type = type_flags & 0xFFu;
@@ -774,6 +1153,9 @@ void main() {
         bool extended_inspector = is_bitmap_image
             && (pl.flags & IMAGE_FLAG_EXTENDED_INSPECTOR) != 0u
             && pc.scratch_bda5 != 0ul;
+        bool compare_diff = is_bitmap_image
+            && (pl.flags & IMAGE_FLAG_COMPARE_DIFF) != 0u
+            && pc.scratch_bda4 != 0ul;
         // 仅对旧 bit 12 互斥，与新 bit 15 扩展检视参数通道完全正交共存。
         bool subrect_tile = is_bitmap_image && !inspector_params && (pl.flags & IMAGE_FLAG_SUBRECT_TILE) != 0u;
         uint address_mode = (pl.flags >> IMAGE_ADDRESS_MODE_SHIFT) & IMAGE_ADDRESS_MODE_MASK;
@@ -813,7 +1195,10 @@ void main() {
         } else {
             vec4 t;
             vec4 raw_texel = vec4(0.0);
+            vec4 second_t = vec4(0.0);
+            vec4 second_raw_texel = vec4(0.0);
             InspectorParams ext_params;
+            CompareDiffParams cmp_params;
             bool linear_input = (pl.flags & IMAGE_FLAG_LINEAR_INPUT) != 0u;
             if (is_bitmap_image) {
                 uint filter_mode = (pl.flags >> IMAGE_FILTER_SHIFT) & IMAGE_FILTER_MASK;
@@ -840,7 +1225,7 @@ void main() {
                     tile_grid_dy,
                     explicit_mip,
                     mip_level,
-                    linear_input || extended_inspector
+                    linear_input || extended_inspector || compare_diff
                 );
                 if (extended_inspector && (ext_params.flags & INSPECTOR_FLAG_DIAG_ENABLED) != 0u) {
                     raw_texel = sample_image_raw_texel(
@@ -857,6 +1242,50 @@ void main() {
                     );
                 } else {
                     raw_texel = t;
+                }
+                if (compare_diff) {
+                    cmp_params = CompareDiffParamsBuf(pc.scratch_bda4).items[pl.pad2];
+                    vec2 second_uv = cmp_params.second_uv0
+                        + (cmp_params.second_uv1 - cmp_params.second_uv0) * tile
+                        + cmp_params.align_offset_uv;
+                    bool second_in_bounds = !isnan(second_uv.x) && !isinf(second_uv.x)
+                        && !isnan(second_uv.y) && !isinf(second_uv.y)
+                        && second_uv.x >= 0.0 && second_uv.x <= 1.0
+                        && second_uv.y >= 0.0 && second_uv.y <= 1.0;
+                    vec2 clamped_second_uv = clamp(second_uv, vec2(0.0), vec2(1.0));
+                    vec4 sampled_second = sample_image_filtered(
+                        cmp_params.second_texture_slot,
+                        clamped_second_uv,
+                        vec2(0.0),
+                        vec2(1.0),
+                        filter_mode,
+                        true,
+                        IMAGE_ADDRESS_CLAMP_TO_EDGE,
+                        false,
+                        vec2(0.0),
+                        vec2(0.0),
+                        explicit_mip,
+                        mip_level,
+                        true
+                    );
+                    second_t = second_in_bounds ? sampled_second : vec4(0.0);
+                    if (extended_inspector && (ext_params.flags & INSPECTOR_FLAG_DIAG_ENABLED) != 0u) {
+                        vec4 fetched_second = sample_image_raw_texel(
+                            cmp_params.second_texture_slot,
+                            clamped_second_uv,
+                            vec2(0.0),
+                            vec2(1.0),
+                            IMAGE_ADDRESS_CLAMP_TO_EDGE,
+                            false,
+                            vec2(0.0),
+                            vec2(0.0),
+                            explicit_mip,
+                            mip_level
+                        );
+                        second_raw_texel = second_in_bounds ? fetched_second : vec4(0.0);
+                    } else {
+                        second_raw_texel = second_t;
+                    }
                 }
             } else {
                 t = texture(u_atlas_rgba[nonuniformEXT(layer)], uv);
@@ -885,7 +1314,32 @@ void main() {
                 bool disable_alpha = (pl.flags & IMAGE_FLAG_DISABLE_ALPHA) != 0u;
                 bool linear_source = (pl.flags & IMAGE_FLAG_LINEAR_SOURCE) != 0u;
                 vec3 lin = (linear_input || linear_source) ? t.rgb : srgb_to_linear(t.rgb);
-                if (extended_inspector) {
+                if (compare_diff) {
+                    if (extended_inspector) {
+                        vec4 cmp_out = evaluate_compare_with_inspector(
+                            t,
+                            second_t,
+                            raw_texel,
+                            second_raw_texel,
+                            tile,
+                            gl_FragCoord.xy,
+                            cmp_params,
+                            ext_params
+                        );
+                        texel = cmp_out.rgb * tint;
+                        tex_a = cmp_out.a;
+                    } else {
+                        vec4 cmp_srgb = evaluate_compare_diff(
+                            t,
+                            second_t,
+                            tile,
+                            gl_FragCoord.xy,
+                            cmp_params
+                        );
+                        texel = hdr_safe_srgb_to_linear(cmp_srgb.rgb) * tint;
+                        tex_a = cmp_srgb.a;
+                    }
+                } else if (extended_inspector) {
                     vec4 ext_out = evaluate_extended_inspector(t, raw_texel, ext_params, gl_FragCoord.xy);
                     texel = ext_out.rgb * tint;
                     tex_a = ext_out.a;

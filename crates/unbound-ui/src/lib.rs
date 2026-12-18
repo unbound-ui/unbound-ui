@@ -319,10 +319,12 @@ pub use unbound_widgets::{
 };
 
 pub use unbound_app::{
-    CustomLayoutEmitContext, CustomViewportFrameEntry, ExternalTextureAddressMode,
-    ExternalTextureFilter, ExternalTextureFormat, HdrAlphaMode, HdrChannelMode,
-    HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp,
-    ManagedExternalTextureDesc, TextureAddressMode, ViewportId,
+    CompareColorMap, CompareDiffBinding, CompareDiffOp, CompareDiffParams, CompareMode,
+    CompareSecondarySource, CustomLayoutEmitContext, CustomViewportFrameEntry,
+    ExternalTextureAddressMode, ExternalTextureFilter, ExternalTextureFormat, GpuCompareDiffParams,
+    HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode,
+    HdrToneMapOp, IMAGE_FLAG_COMPARE_DIFF, ManagedExternalTextureDesc, TextureAddressMode,
+    ViewportId, evaluate_compare_texels, sync_scene_compare_diff_params,
 };
 pub use unbound_devtools::{
     ConsoleLevel, ConsoleSource, ConsoleSourceFilter, DevToolsConsoleEntry, DevToolsConsoleStats,
@@ -541,6 +543,54 @@ mod reexport_tests {
             16.0,
         );
         assert_eq!(clamped, Some(Vec2::new(400.0, 300.0)));
+    }
+
+    #[test]
+    fn facade_reexports_compare_diff_types_and_canvas_passthrough() {
+        use super::{
+            CompareColorMap, CompareDiffBinding, CompareDiffOp, CompareDiffParams, CompareMode,
+            CompareSecondarySource, GpuCompareDiffParams, IMAGE_FLAG_COMPARE_DIFF, TextSystem,
+            UiCanvas, evaluate_compare_texels,
+        };
+        let params = CompareDiffParams {
+            mode: CompareMode::Diff,
+            diff_op: CompareDiffOp::Abs,
+            color_map: CompareColorMap::Turbo,
+            ..CompareDiffParams::default()
+        };
+        let gpu_params: GpuCompareDiffParams = params.to_gpu_params(12);
+        assert_eq!(gpu_params.second_texture_slot, 12);
+        let _eval = evaluate_compare_texels(
+            [1.0, 0.0, 0.0, 1.0],
+            Some([0.0, 0.0, 0.0, 1.0]),
+            [0.5, 0.5],
+            [10.0, 10.0],
+            &params,
+        );
+        let _binding = CompareDiffBinding::new(
+            CompareSecondarySource::ExternalTexture(unbound_app::ExternalTextureHandle(1)),
+            params,
+        );
+        let mut text = TextSystem::new();
+        let mut icon_atlas = unbound_icons::IconAtlas::new();
+        let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.0);
+        canvas.image_with_compare_diff(
+            unbound_math::Rect::new(0.0, 0.0, 128.0, 128.0),
+            7,
+            12,
+            &params,
+            4.0,
+            1.0,
+        );
+        let (out, _, _, cmp) = canvas.into_widget_output();
+        assert_eq!(cmp.len(), 1);
+        assert_eq!(cmp[0], gpu_params);
+        assert_eq!(out.payloads.len(), 1);
+        assert_eq!(
+            out.payloads[0].flags & IMAGE_FLAG_COMPARE_DIFF,
+            IMAGE_FLAG_COMPARE_DIFF
+        );
+        assert_eq!(out.payloads[0].image_compare_diff_idx(), Some(0));
     }
 
     #[test]

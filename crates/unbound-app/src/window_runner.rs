@@ -247,6 +247,7 @@ pub(crate) fn capture_runtime_offscreen_rgba<A: Application>(
         true,
     );
     crate::sync_scene_inspector_params(renderer, scene_data);
+    runtime.sync_renderer_compare_diff_params(renderer);
     runtime.sync_renderer_exploded_view(renderer);
     renderer.set_clear_alpha(clear_alpha);
     renderer
@@ -519,6 +520,7 @@ impl TrayMenuWindowSurface {
                     canvas_primitive_count: 0,
                 };
                 self.renderer.clear_inspector_params();
+                self.renderer.clear_compare_diff_params();
                 self.renderer.set_clear_alpha(0.0);
                 let present_damage = match self.renderer.render_into_swapchain_ring(
                     &scene,
@@ -4192,6 +4194,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                             Vec::new()
                         };
                         self.runtime.sync_renderer_exploded_view(renderer);
+                        self.runtime.sync_renderer_compare_diff_params(renderer);
                         let pending_roi_ticket =
                             self.runtime.prepare_post_frame_roi_capture(renderer);
                         let (scene_data, render_captures) =

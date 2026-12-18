@@ -115,6 +115,20 @@ pub fn sync_scene_inspector_params(
     }
 }
 
+/// 将本帧 64B GPU 双纹理对比差值参数表同步至 GPU 渲染器（ADR-0144）。
+///
+/// 无对比参数时显式清空渲染器槽位，确保前一帧的对比参数不会跨帧残留。
+pub fn sync_scene_compare_diff_params(
+    renderer: &mut Renderer,
+    params: &[unbound_gpu::GpuCompareDiffParams],
+) {
+    if params.is_empty() {
+        renderer.clear_compare_diff_params();
+    } else {
+        renderer.write_compare_diff_params(params);
+    }
+}
+
 /// 由场景收集器构造 GPU 上传描述。
 ///
 /// `backdrops` 由调用方持有：[`SceneUpload`] 借用它，因此它不能是本函数
