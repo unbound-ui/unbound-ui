@@ -2140,3 +2140,18 @@ Fluent 2 风格的垂直可折叠、可拖拽排序面板栈布局组件（`Widg
 ## 全框架三类通用控件尺寸契约（Control Family Sizing Contract）
 
 固化于 `unbound-widgets` 与 `fluent-control-design` 的通用控件族尺寸治理规范（见 `ADR-0142`），按「外部布局显式宽 > 描述符显式宽 > 设置右侧槽位默认标准宽 > 控件通用内置策略」四层严格优先级执行（显式窄宽不被内容 `.max()` 撑破）：① **编辑/数值/只读容器型**（`TextInput` `200px`、`ReadOnlyInput` `220px`、`NumberInput` `120px`、`Slider` `160px`）严禁随当前值动态缩放；② **离散选项型**（`Select`、`Combobox`、`Switch`）基于全量候选集真实文本测量决定宽度（`Select`/`Combobox` 采用 `FitLongestClamped [140.0, 260.0]`、统一 `32px` 高度、触发器窄宽省略不压盖箭头，并与弹层宽度解耦且靠右触发优先右缘对齐向左延展防越界）；③ **动作按钮型**（`Button`、`ToggleButton`、`SplitButton`）保持内容自适应与最小宽下限。
+
+## 影子保底就绪态（`staged_ready`）
+
+`AppUpdaterRuntime` 在内存中独立于当前临时 UI 阶段维护的已校验暂存记录（记录目标版本号、提权需求与发布渠道），用于在已有 `v1.1` 就绪待重启期间支持后台静默追新 `v1.2` 而绝不提前破坏指向 `v1.1` 的 `pending-update.json`；仅当 `v1.2` 全量校验并原子覆写暂存契约后才升级切换并清理旧版目录，若追新失败、取消或开关关闭则无损回退展示 `ReadyToRestart(v1.1)`。
+*避免使用*：双份 `pending-update.json`、就绪后冻结追新
+
+## 静默后台自动下载（Background Auto-Download）
+
+由用户显式开启 `auto_download`（默认 `false`）后在发现新版本时自动拉起的非打断式后台下载通道（见 `ADR-0121`）：在下载、校验与暂存期间抑制主工作区全宽 `UpdateBanner`，仅通过侧边栏轻量 `Progress` 徽标及悬停 Tooltip 呈现目标版本与百分比；遇可恢复网络错执行会话级有界可中断退避重试，失败耗尽后无 `staged_ready` 保底时静默降级回 `AvailableDot` 并在设置页 `Updates` 保留手动重试入口，就绪进入 `ReadyToRestart` 后再放行全宽横幅。
+*避免使用*：静默强更、后台弹横幅下载
+
+## 同源暂存完整性复验（Unified Staged Integrity Verification）
+
+由 Layer 2 `unbound-updater-ui` 封装并在「冷启动水合」与「重启/退出交接前（`commit_and_restart` / `on_exit`）」双调用点强制复用的同一份 5 步毫秒级暂存校验器：依次核验 `pending-update.json` 解析与 7 天 TTL、语义化版本严格大于当前版本、伴生 `staged-meta.json` 渠道与版本强一致（fail-closed）、核心暂存路径存在以及 `manifest.json` 声明文件存在且字节尺寸匹配；任一步失败即清理失效暂存与 `staged_ready` 防止半成品交接，最终覆写前的全量 SHA-256 校验仍由外部更新器事务兜底。
+*避免使用*：启动全量 SHA-256 扫盘、仅启动校验
