@@ -2731,6 +2731,9 @@ impl<A: Application> WindowedRunner<A> {
             crate::crash::record_breadcrumb(frame, "gpu_recovery", "abort_rtss_layer_conflict");
             return Err((summary, detail));
         }
+        if let Some(renderer) = self.renderer.as_ref() {
+            renderer.gpu.mark_device_lost();
+        }
         self.devtools_window_pending = false;
         if let Some(mut devtools_surface) = self.devtools_window.take() {
             devtools_surface.wait_all_in_flight_and_unbind_preview();
@@ -2757,94 +2760,103 @@ impl<A: Application> WindowedRunner<A> {
         self.tray_menu_shown = false;
         self.tray_menu_last_rect = None;
         self.tray_menu_dirty = false;
-        // 所有 Vulkan 对象都没有 `Drop`：过去直接置 `None` 会泄漏全部句柄。
-        // 尤其是旧 `VkSurfaceKHR` 仍绑定在 HWND 上，导致第一次重建就报
-        // `ERROR_NATIVE_WINDOW_IN_USE_KHR`。必须先销毁子对象，再让持有设备的
-        // renderer 拆除设备本身。
+        // 先销毁子对象（严禁对失活设备调用 `wait_idle()`），并将最后一份 `Arc<Gpu>` 交给
+        // `run_gpu_recovery_gate` 在独立后台线程中受 2.0s 超时门控执行免等待销毁。
         self.invalidate_gpu_state_for_device_lost();
         let renderer = self.renderer.take();
         let swapchain = self.swapchain.take();
         let surface = self.surface.take();
         self.atlases = None;
-        if let Some(renderer) = renderer {
-            renderer.gpu.wait_idle();
+        let old_gpu = if let Some(renderer) = renderer {
+            let gpu = Arc::clone(&renderer.gpu);
+            gpu.mark_device_lost();
             if let Some(swapchain) = swapchain {
-                swapchain.destroy(&renderer.gpu);
+                swapchain.destroy(&gpu);
             }
             if let Some(surface) = surface {
-                surface.destroy(&renderer.gpu);
+                surface.destroy(&gpu);
             }
             renderer.destroy();
-        }
-
-        let instance_extensions = match window_instance_extensions(window) {
-            Ok(extensions) => extensions,
-            Err(error) => {
-                log::error!("[unbound-app] GPU recovery cannot continue: {error}");
-                return Ok(());
-            }
+            Some(gpu)
+        } else {
+            None
         };
 
         let size = window.inner_size();
         let (width, height) = (size.width.max(1), size.height.max(1));
         let policy = crate::multi_window::conservative_recovery_policy();
         let requested_alpha = self.surface_alpha;
-        let device_config =
-            crate::multi_window::conservative_recovery_gpu_config(instance_extensions, None);
+        let sync_mode = self
+            .runtime
+            .context()
+            .frame_pacing_config()
+            .present_sync_mode;
 
-        let recovered = recover_with(policy, || {
-            let gpu = Gpu::new(device_config.clone())?;
-            let surface = match window.create_vulkan_surface(&gpu) {
-                Ok(s) => s,
-                Err(err) => {
-                    gpu.destroy();
-                    return Err(err);
-                }
-            };
-            if gpu.is_software_rasterizer() {
-                window.set_dwm_frame_extension_disabled(true);
-            }
-            let composite_alpha = resolve_composite_alpha(requested_alpha, &surface, &gpu);
-            let sync_mode = self
-                .runtime
-                .context()
-                .frame_pacing_config()
-                .present_sync_mode;
-            let present = PresentConfig::from_sync_mode(&gpu.enabled_device_extensions, sync_mode)
-                .with_composite_alpha(composite_alpha);
-            let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
-                Ok(sc) => sc,
-                Err(err) => {
-                    surface.destroy(&gpu);
-                    gpu.destroy();
-                    return Err(err);
-                }
-            };
-            let mut renderer = match Renderer::new(gpu, width, height) {
-                Ok(r) => r,
-                Err(err) => {
-                    return Err(err);
-                }
-            };
-            let atlases = match AtlasSet::new(&renderer.gpu, 64) {
-                Ok(a) => Arc::new(a),
-                Err(err) => {
-                    swapchain.destroy(&renderer.gpu);
-                    surface.destroy(&renderer.gpu);
-                    renderer.destroy();
-                    return Err(err);
-                }
-            };
-            if let Err(err) = renderer.install_atlases(atlases.clone()) {
-                drop(atlases);
-                swapchain.destroy(&renderer.gpu);
-                surface.destroy(&renderer.gpu);
-                renderer.destroy();
-                return Err(err);
-            }
-            let premultiplied = composite_alpha == CompositeAlphaMode::PreMultiplied;
-            Ok((renderer, swapchain, surface, atlases, premultiplied))
-        });
+        let recovered = crate::multi_window::run_gpu_recovery_gate(
+            old_gpu,
+            false,
+            |owned| {
+                owned.destroy_after_device_lost();
+            },
+            || {
+                let instance_extensions = window_instance_extensions(window)
+                    .map_err(|error| format!("GPU recovery cannot continue: {error}"))?;
+                let device_config = crate::multi_window::conservative_recovery_gpu_config(
+                    instance_extensions,
+                    None,
+                );
+                recover_with(policy, || {
+                    let gpu = Gpu::new(device_config.clone())?;
+                    let surface = match window.create_vulkan_surface(&gpu) {
+                        Ok(s) => s,
+                        Err(err) => {
+                            gpu.destroy();
+                            return Err(err);
+                        }
+                    };
+                    if gpu.is_software_rasterizer() {
+                        window.set_dwm_frame_extension_disabled(true);
+                    }
+                    let composite_alpha = resolve_composite_alpha(requested_alpha, &surface, &gpu);
+                    let present =
+                        PresentConfig::from_sync_mode(&gpu.enabled_device_extensions, sync_mode)
+                            .with_composite_alpha(composite_alpha);
+                    let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
+                        Ok(sc) => sc,
+                        Err(err) => {
+                            surface.destroy(&gpu);
+                            gpu.destroy();
+                            return Err(err);
+                        }
+                    };
+                    let mut renderer = match Renderer::new(gpu, width, height) {
+                        Ok(r) => r,
+                        Err(err) => {
+                            return Err(err);
+                        }
+                    };
+                    let atlases = match AtlasSet::new(&renderer.gpu, 64) {
+                        Ok(a) => Arc::new(a),
+                        Err(err) => {
+                            swapchain.destroy(&renderer.gpu);
+                            surface.destroy(&renderer.gpu);
+                            renderer.destroy();
+                            return Err(err);
+                        }
+                    };
+                    if let Err(err) = renderer.install_atlases(atlases.clone()) {
+                        drop(atlases);
+                        swapchain.destroy(&renderer.gpu);
+                        surface.destroy(&renderer.gpu);
+                        renderer.destroy();
+                        return Err(err);
+                    }
+                    let premultiplied = composite_alpha == CompositeAlphaMode::PreMultiplied;
+                    Ok((renderer, swapchain, surface, atlases, premultiplied))
+                })
+                .map_err(|e| format!("{e:?}"))
+            },
+        );
 
         match recovered {
             Ok(((mut renderer, swapchain, surface, atlases, premultiplied), attempts)) => {
@@ -2886,8 +2898,20 @@ impl<A: Application> WindowedRunner<A> {
                 self.runtime.request_full_rebuild();
                 window.request_redraw();
             }
-            Err(e) => {
-                log::error!("[unbound-app] GPU recovery failed: {e:?}");
+            Err(crate::multi_window::SharedGpuRecoveryError::UnrecoverableCircuitBreaker {
+                summary,
+                detail,
+            }) => {
+                log::error!("[unbound-app] {summary} ({detail})");
+                crate::crash::record_breadcrumb(
+                    self.runtime.frame_count(),
+                    "gpu_recovery",
+                    "circuit_breaker_aborted",
+                );
+                return Err((summary, detail));
+            }
+            Err(crate::multi_window::SharedGpuRecoveryError::RecoverableFailed(err)) => {
+                log::error!("[unbound-app] GPU recovery failed: {err}");
             }
         }
         Ok(())

@@ -1218,6 +1218,8 @@ pub struct Gpu {
     pipeline_cache_save_lock: std::sync::Mutex<()>,
     /// 标记设备是否已执行销毁，保证显式 `destroy` 与 `Drop` 路径均幂等。
     destroyed: std::sync::atomic::AtomicBool,
+    /// 标记设备是否已进入 `VK_ERROR_DEVICE_LOST` 失活态；失活后跳过全部同步等待与管线缓存落盘。
+    device_lost: std::sync::atomic::AtomicBool,
     pub config: GpuConfig,
     /// 设备的共享句柄，传递给生命周期可能长于 `Gpu` 的对象（如图集）。
     pub lifetime: DeviceLifetime,
@@ -2499,6 +2501,7 @@ impl Gpu {
             pipeline_cache_hit,
             pipeline_cache_save_lock: std::sync::Mutex::new(()),
             destroyed: std::sync::atomic::AtomicBool::new(false),
+            device_lost: std::sync::atomic::AtomicBool::new(false),
             config,
             lifetime,
         })
@@ -3006,6 +3009,9 @@ impl Gpu {
     /// # Errors
     /// 透传 Vulkan 围栏等待错误（含设备丢失）。
     pub fn wait_for_fences(&self, fences: &[vk::Fence]) -> Result<(), GpuError> {
+        if self.is_device_lost() || self.is_destroyed() {
+            return Err(GpuError::DeviceLost);
+        }
         if fences.is_empty() {
             return Ok(());
         }
@@ -3024,6 +3030,9 @@ impl Gpu {
     /// 的队列引用全部退役（避免 `VUID-vkDestroySemaphore-semaphore-05149` 与
     /// `VUID-vkDestroySwapchainKHR-swapchain-01282`），又避免阻塞专用传输队列。
     pub fn wait_graphics_queue_idle(&self) {
+        if self.is_device_lost() || self.is_destroyed() {
+            return;
+        }
         let _queue_guard = self.lock_graphics_queue();
         // SAFETY: 持 `graphics_queue_lock` 满足 `vkQueueWaitIdle` 的队列外部同步要求。
         unsafe {
@@ -3033,6 +3042,9 @@ impl Gpu {
 
     /// 阻塞等待整个设备空闲。
     pub fn wait_idle(&self) {
+        if self.is_device_lost() || self.is_destroyed() {
+            return;
+        }
         let _queue_guard = self.lock_graphics_queue();
         // SAFETY: 设备存活且已持图形队列互斥锁满足队列外部同步约束。
         unsafe {
@@ -3071,6 +3083,9 @@ impl Gpu {
     /// # Errors
     /// 透传 Vulkan 读取或磁盘写入错误。
     pub fn flush_pipeline_cache(&self) -> Result<bool, GpuError> {
+        if self.is_device_lost() {
+            return Ok(false);
+        }
         let Some(path) = self.pipeline_cache_path.as_deref() else {
             return Ok(false);
         };
@@ -3105,43 +3120,103 @@ impl Gpu {
         })
     }
 
-    /// 内部幂等销毁逻辑：确保显式 [`Self::destroy`] 与 `Arc<Gpu>` 末尾 `Drop` 均只销毁一次。
-    fn destroy_inner(&mut self) {
-        if self.destroyed.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        // 在使设备句柄失效前尝试将最新管线缓存原子落盘（静默忽略磁盘 I/O 错误）。
-        let _ = self.flush_pipeline_cache();
-        // 生命周期可能长于 `Gpu` 的对象（如图集）在此之后不得再触碰设备，
-        // 因此在销毁设备句柄前先使共享状态失效。
-        self.lifetime.invalidate();
-        // SAFETY: 本方法至多执行一次，且在此前无其他存活引用或外部提交正在使用设备。
-        unsafe {
-            let _ = self.device.device_wait_idle();
-            if self.pipeline_cache != vk::PipelineCache::null() {
-                self.device
-                    .destroy_pipeline_cache(self.pipeline_cache, None);
-            }
-            for f in &self.frames {
-                self.device.destroy_fence(f.in_flight, None);
-            }
-            self.device.destroy_semaphore(self.timeline.semaphore, None);
-            self.device.destroy_command_pool(self.command_pool, None);
-            self.device.destroy_device(None);
-            if let Some((utils, messenger)) = self.debug.take() {
-                utils.destroy_debug_utils_messenger(messenger, None);
-            }
-            self.instance.destroy_instance(None);
-        }
+    /// 内部幂等销毁逻辑：确保显式 [`Self::destroy`]、[`Self::destroy_after_device_lost`]
+    /// 与 `Arc<Gpu>` 末尾 `Drop` 均只销毁一次。
+    fn destroy_inner(&mut self, mode: GpuDestroyMode) {
+        let destroyed = &self.destroyed;
+        let device_lost = &self.device_lost;
+        let pipeline_cache = self.pipeline_cache;
+        let pipeline_cache_key = self.pipeline_cache_key;
+        let pipeline_cache_path = self.pipeline_cache_path.as_deref();
+        let pipeline_cache_save_lock = &self.pipeline_cache_save_lock;
+        let lifetime = &self.lifetime;
+        let device = &self.device;
+        let frames = &self.frames;
+        let timeline_semaphore = self.timeline.semaphore;
+        let command_pool = self.command_pool;
+        let debug = &mut self.debug;
+        let instance = &self.instance;
+
+        execute_gpu_destroy_sequence(
+            destroyed,
+            device_lost,
+            mode,
+            || {
+                // 在使设备句柄失效前尝试将最新管线缓存原子落盘（静默忽略磁盘 I/O 错误）。
+                if let Some(path) = pipeline_cache_path
+                    && pipeline_cache != vk::PipelineCache::null()
+                    && lifetime.is_alive()
+                {
+                    let _save_guard = pipeline_cache_save_lock
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    // SAFETY: 设备存活且 `pipeline_cache` 为有效管线缓存句柄。
+                    if let Ok(data) = unsafe { device.get_pipeline_cache_data(pipeline_cache) }
+                        && !data.is_empty()
+                    {
+                        let _ = crate::pipeline_cache::save_pipeline_cache_blob(
+                            path,
+                            &pipeline_cache_key,
+                            &data,
+                        );
+                    }
+                }
+            },
+            || {
+                // 生命周期可能长于 `Gpu` 的对象（如图集）在此之后不得再触碰设备，
+                // 因此在销毁设备句柄前先使共享状态失效。
+                lifetime.invalidate();
+            },
+            || {
+                // SAFETY: 正常关闭路径中设备仍存活且无其他活跃提交。
+                unsafe {
+                    let _ = device.device_wait_idle();
+                }
+            },
+            || {
+                // SAFETY: 本方法至多执行一次，且在此前无其他存活引用或外部提交正在使用设备。
+                unsafe {
+                    if pipeline_cache != vk::PipelineCache::null() {
+                        device.destroy_pipeline_cache(pipeline_cache, None);
+                    }
+                    for f in frames {
+                        device.destroy_fence(f.in_flight, None);
+                    }
+                    device.destroy_semaphore(timeline_semaphore, None);
+                    device.destroy_command_pool(command_pool, None);
+                    device.destroy_device(None);
+                    if let Some((utils, messenger)) = debug.take() {
+                        utils.destroy_debug_utils_messenger(messenger, None);
+                    }
+                    instance.destroy_instance(None);
+                }
+            },
+        );
+    }
+
+    /// 标记当前设备已进入 `VK_ERROR_DEVICE_LOST` 失活态。
+    ///
+    /// 标记后，所有同步等待（`wait_idle`、`wait_graphics_queue_idle`、`wait_for_fences`）
+    /// 与管线缓存落盘（`flush_pipeline_cache`）均立即短路跳过，且后续销毁或 `Drop`
+    /// 将按失活销毁契约执行，防止驱动对失活 `VkDevice` 触发同步阻塞。
+    pub fn mark_device_lost(&self) {
+        self.device_lost.store(true, Ordering::Release);
+    }
+
+    /// 返回当前设备是否已被标记为 `VK_ERROR_DEVICE_LOST` 失活态。
+    #[must_use]
+    pub fn is_device_lost(&self) -> bool {
+        self.device_lost.load(Ordering::Acquire)
     }
 
     /// 在检测到不可安全销毁的设备丢失（如 `RTSSVkLayer64.dll` 注入态触发 `VK_ERROR_DEVICE_LOST`）后，
     /// 放弃对失活 Vulkan 设备与表面句柄的显式销毁，防止 `vkDestroySurfaceKHR`/`vkDestroyDevice`
     /// 经由驱动层在 `NtGdiDdDDIDestroyAllocation2` 陷入不可中断内核态死锁。
     ///
-    /// 调用后会将 `destroyed` 标记置为 `true` 并失效 `lifetime`，后续 `Drop` 将跳过全部 Vulkan 销毁调用，
-    /// 交由操作系统在进程退出时统一回收句柄。
+    /// 调用后会将 `destroyed` 与 `device_lost` 标记均置为 `true` 并失效 `lifetime`，
+    /// 后续 `Drop` 将跳过全部 Vulkan 销毁调用，交由操作系统在进程退出时统一回收句柄。
     pub fn abandon_after_device_lost(&self) {
+        self.device_lost.store(true, Ordering::Release);
         self.destroyed.store(true, Ordering::Release);
         self.lifetime.invalidate();
     }
@@ -3152,10 +3227,57 @@ impl Gpu {
         self.destroyed.load(Ordering::Acquire)
     }
 
-    /// 销毁全部设备资源。可安全显式调用；若经 `Arc<Gpu>` 共享，则在最后引用释放时自动触发。
+    /// 销毁全部设备资源（正常关闭路径）。可安全显式调用；若经 `Arc<Gpu>` 共享，则在最后引用释放时自动触发。
     pub fn destroy(mut self) {
-        self.destroy_inner();
+        self.destroy_inner(GpuDestroyMode::Normal);
     }
+
+    /// 在非 RTSS `VK_ERROR_DEVICE_LOST` 恢复路径下执行免等待失活销毁。
+    ///
+    /// 与正常关闭 [`Self::destroy`] 不同，本接口严格跳过 `flush_pipeline_cache()` 与
+    /// `device_wait_idle()`，直接失效 `lifetime` 并释放底层 Vulkan 句柄，避免对失活
+    /// `VkDevice` 触发驱动同步阻塞。
+    pub fn destroy_after_device_lost(mut self) {
+        self.destroy_inner(GpuDestroyMode::AfterDeviceLost);
+    }
+}
+
+/// `Gpu` 设备销毁模式：区分正常关闭与非 RTSS `DeviceLost` 后的失活销毁路径。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuDestroyMode {
+    /// 正常关闭：执行 `flush_pipeline_cache()`、`device_wait_idle()` 与全量 Vulkan 资源销毁。
+    Normal,
+    /// 失活销毁：严格跳过 `flush_pipeline_cache()` 与 `device_wait_idle()`，直接释放 Vulkan 句柄。
+    AfterDeviceLost,
+}
+
+/// 统一驱动 `Gpu` 销毁步骤的幂等状态机（供 `Gpu::destroy_inner` 与单元测试共用）。
+fn execute_gpu_destroy_sequence(
+    destroyed: &std::sync::atomic::AtomicBool,
+    device_lost: &std::sync::atomic::AtomicBool,
+    mode: GpuDestroyMode,
+    flush_pipeline_cache: impl FnOnce(),
+    invalidate_lifetime: impl FnOnce(),
+    device_wait_idle: impl FnOnce(),
+    destroy_handles: impl FnOnce(),
+) -> bool {
+    if mode == GpuDestroyMode::AfterDeviceLost {
+        device_lost.store(true, Ordering::Release);
+    }
+    if destroyed.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    let skip_sync_and_cache =
+        mode == GpuDestroyMode::AfterDeviceLost || device_lost.load(Ordering::Acquire);
+    if !skip_sync_and_cache {
+        flush_pipeline_cache();
+    }
+    invalidate_lifetime();
+    if !skip_sync_and_cache {
+        device_wait_idle();
+    }
+    destroy_handles();
+    true
 }
 
 /// Windows 上 RTSS Vulkan 隐式层（`RTSSVkLayer64.json`）声明的官方禁用环境变量名。
@@ -3214,7 +3336,7 @@ fn disable_rtss_vulkan_layer_by_default() {}
 
 impl Drop for Gpu {
     fn drop(&mut self) {
-        self.destroy_inner();
+        self.destroy_inner(GpuDestroyMode::Normal);
     }
 }
 
@@ -4437,5 +4559,111 @@ mod tests {
                 None => std::env::remove_var(RTSS_LAYER_DISABLE_ENV_VAR),
             }
         }
+    }
+
+    #[test]
+    fn gpu_destroy_sequence_normal_flushes_cache_waits_idle_and_is_idempotent() {
+        let destroyed = std::sync::atomic::AtomicBool::new(false);
+        let device_lost = std::sync::atomic::AtomicBool::new(false);
+        let steps = std::cell::RefCell::new(Vec::new());
+
+        let ran = execute_gpu_destroy_sequence(
+            &destroyed,
+            &device_lost,
+            GpuDestroyMode::Normal,
+            || steps.borrow_mut().push("flush_pipeline_cache"),
+            || steps.borrow_mut().push("invalidate_lifetime"),
+            || steps.borrow_mut().push("device_wait_idle"),
+            || steps.borrow_mut().push("destroy_handles"),
+        );
+        assert!(ran);
+        assert!(destroyed.load(Ordering::Acquire));
+        assert!(!device_lost.load(Ordering::Acquire));
+        assert_eq!(
+            *steps.borrow(),
+            vec![
+                "flush_pipeline_cache",
+                "invalidate_lifetime",
+                "device_wait_idle",
+                "destroy_handles",
+            ]
+        );
+
+        // 幂等二次调用不得重复触发任何步骤。
+        let ran_again = execute_gpu_destroy_sequence(
+            &destroyed,
+            &device_lost,
+            GpuDestroyMode::Normal,
+            || steps.borrow_mut().push("flush_again"),
+            || steps.borrow_mut().push("invalidate_again"),
+            || steps.borrow_mut().push("wait_again"),
+            || steps.borrow_mut().push("destroy_again"),
+        );
+        assert!(!ran_again);
+        assert_eq!(steps.borrow().len(), 4);
+    }
+
+    #[test]
+    fn gpu_destroy_sequence_after_device_lost_skips_flush_and_wait_idle() {
+        let destroyed = std::sync::atomic::AtomicBool::new(false);
+        let device_lost = std::sync::atomic::AtomicBool::new(false);
+        let steps = std::cell::RefCell::new(Vec::new());
+
+        let ran = execute_gpu_destroy_sequence(
+            &destroyed,
+            &device_lost,
+            GpuDestroyMode::AfterDeviceLost,
+            || steps.borrow_mut().push("flush_pipeline_cache"),
+            || steps.borrow_mut().push("invalidate_lifetime"),
+            || steps.borrow_mut().push("device_wait_idle"),
+            || steps.borrow_mut().push("destroy_handles"),
+        );
+        assert!(ran);
+        assert!(destroyed.load(Ordering::Acquire));
+        assert!(device_lost.load(Ordering::Acquire));
+        assert_eq!(
+            *steps.borrow(),
+            vec!["invalidate_lifetime", "destroy_handles"]
+        );
+    }
+
+    #[test]
+    fn gpu_destroy_sequence_respects_pre_marked_device_lost_and_abandoned_state() {
+        // 1. 先 mark_device_lost 后触发 Drop（GpuDestroyMode::Normal）：同样跳过落盘与等待。
+        let destroyed = std::sync::atomic::AtomicBool::new(false);
+        let device_lost = std::sync::atomic::AtomicBool::new(true);
+        let steps = std::cell::RefCell::new(Vec::new());
+
+        let ran = execute_gpu_destroy_sequence(
+            &destroyed,
+            &device_lost,
+            GpuDestroyMode::Normal,
+            || steps.borrow_mut().push("flush_pipeline_cache"),
+            || steps.borrow_mut().push("invalidate_lifetime"),
+            || steps.borrow_mut().push("device_wait_idle"),
+            || steps.borrow_mut().push("destroy_handles"),
+        );
+        assert!(ran);
+        assert_eq!(
+            *steps.borrow(),
+            vec!["invalidate_lifetime", "destroy_handles"]
+        );
+
+        // 2. 已 abandon_after_device_lost（destroyed == true）：不触发任何 Vulkan 句柄销毁。
+        let abandoned_destroyed = std::sync::atomic::AtomicBool::new(true);
+        let abandoned_lost = std::sync::atomic::AtomicBool::new(true);
+        let abandoned_steps = std::cell::RefCell::new(Vec::new());
+
+        let ran_abandoned = execute_gpu_destroy_sequence(
+            &abandoned_destroyed,
+            &abandoned_lost,
+            GpuDestroyMode::AfterDeviceLost,
+            || abandoned_steps.borrow_mut().push("flush_pipeline_cache"),
+            || abandoned_steps.borrow_mut().push("invalidate_lifetime"),
+            || abandoned_steps.borrow_mut().push("device_wait_idle"),
+            || abandoned_steps.borrow_mut().push("destroy_handles"),
+        );
+        assert!(!ran_abandoned);
+        assert!(abandoned_steps.borrow().is_empty());
     }
 }
