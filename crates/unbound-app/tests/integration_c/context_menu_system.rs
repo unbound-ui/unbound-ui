@@ -1513,6 +1513,7 @@ struct FooterMenuState {
     service: ContextMenuService,
     activated_count: usize,
     bg_clicks: usize,
+    host_mounted: bool,
 }
 
 struct FooterMenuApp {
@@ -1568,14 +1569,17 @@ impl Application for FooterMenuApp {
             service,
             activated_count: 0,
             bg_clicks: 0,
+            host_mounted: true,
         }
     }
 
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder) {
         view.button(FOOTER_ANCHOR_KEY, ButtonDesc::label("Background"));
         let viewport = view.viewport_rect();
-        if let Some(desc) = state.service.current_desc(220.0, 320.0, viewport) {
-            view.context_menu(FOOTER_MENU_KEY, desc, state.service.state());
+        if state.host_mounted {
+            if let Some(desc) = state.service.current_desc(220.0, 320.0, viewport) {
+                view.context_menu(FOOTER_MENU_KEY, desc, state.service.state());
+            }
         }
     }
 
@@ -1611,6 +1615,10 @@ impl Application for FooterMenuApp {
                     None,
                     vec![MenuItem::action("Plain").with_id("plain")],
                 );
+                EventOutcome::stopping(DirtyFlags::ALL)
+            }
+            AppEvent::Text { text } if text == "__unmount_host__" => {
+                state.host_mounted = false;
                 EventOutcome::stopping(DirtyFlags::ALL)
             }
             _ => EventOutcome::new(DirtyFlags::NONE),
@@ -1674,9 +1682,10 @@ fn context_menu_footer_hover_bridge_grace_and_boundary_clicks() {
     assert!(on_popover.open);
     assert_eq!(on_popover.close_deadline_ms, None);
 
-    // 3. 点击二级弹窗内部、页脚键盘图标与页脚底栏空白处：均不关闭菜单也不激活任何菜单项。
+    // 3. 点击二级弹窗内部、6dp 桥接走廊、页脚键盘图标与页脚底栏空白处：均不关闭菜单也不激活任何菜单项。
     for pt in [
         opened.popover_rect.center(),
+        bridge.center(),
         kb_rect.center(),
         Vec2::new(footer_rect.origin.x + 12.0, footer_rect.center().y),
     ] {
@@ -1888,6 +1897,33 @@ fn context_menu_footer_cleanup_on_click_outside_activation_and_replace() {
         rt_rep.context_menu_hover_popover_count(),
         0,
         "replacing with footer-less session must clear previous hover popover"
+    );
+
+    // 4. 宿主卸载（HostGone，不再声明菜单）时必须清理悬停弹窗状态，零孤儿残留。
+    let mut rt_gone = AppRuntime::new(
+        FooterMenuApp::new(Vec2::new(260.0, 140.0)),
+        Vec2::new(900.0, 640.0),
+    );
+    rt_gone.frame(0.0);
+    let kb_rect = rt_gone
+        .context_menu_desc(FOOTER_MENU_KEY)
+        .expect("host-gone desc")
+        .footer_keyboard_rect()
+        .expect("kb");
+    rt_gone.pointer_move(kb_rect.center());
+    rt_gone.frame(1.0 / 60.0);
+    assert!(
+        rt_gone
+            .context_menu_hover_popover(FOOTER_MENU_KEY)
+            .is_some_and(|s| s.open),
+        "popover must be open before host unmount"
+    );
+    let _ = rt_gone.text("__unmount_host__");
+    rt_gone.frame(1.0 / 60.0);
+    assert_eq!(
+        rt_gone.context_menu_hover_popover_count(),
+        0,
+        "unmounting context menu host (HostGone) must leave zero orphan hover popovers"
     );
 }
 

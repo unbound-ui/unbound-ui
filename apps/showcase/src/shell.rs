@@ -2634,6 +2634,17 @@ impl GalleryApp {
             self.state.bump();
         }
         let tooltip_pending = self.tooltip.delay().is_some() && !self.tooltip.visible();
+        let menu_hover_popover_changed = if self.menu.is_open() {
+            let now_ms = self.clock_ms();
+            self.editor_menu_hover_popover.tick(now_ms)
+        } else {
+            false
+        };
+        if menu_hover_popover_changed {
+            self.state.bump();
+        }
+        let menu_hover_popover_pending =
+            self.menu.is_open() && self.editor_menu_hover_popover.close_deadline_ms.is_some();
         if !self.is_tab_view_active() {
             self.state.sandbox.tab_hover_preview_enabled.set(false);
             self.state.sandbox.tab_hover_preview_card_node.set(None);
@@ -2688,6 +2699,7 @@ impl GalleryApp {
             || demo_moving
             || curtain_moving
             || tooltip_changed
+            || menu_hover_popover_changed
             || tab_preview_transition.needs_repaint();
         if nav_moving
             || content_moving
@@ -2701,6 +2713,7 @@ impl GalleryApp {
         let any_moving = layout_moving
             || content_moving
             || tooltip_pending
+            || menu_hover_popover_pending
             || tab_preview_transition.needs_tick
             || custom_vp_moving
             || icon_motion_moving;

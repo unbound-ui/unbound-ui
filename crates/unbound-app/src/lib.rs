@@ -33207,16 +33207,22 @@ impl<A: Application> AppRuntime<A> {
         if !top.kind.light_dismiss() {
             return false;
         }
+        let target_overlay = top.node;
+        if self.active_context_menus.iter().any(|menu| {
+            menu.owner_key == target_overlay
+                && menu.footer_popover.open
+                && menu.footer_popover.contains_point(pos)
+        }) {
+            return true;
+        }
         let Some(hit) = self.router.pick(pos) else {
             return false;
         };
-        let target_overlay = top.node;
         if self.active_context_menus.iter().any(|menu| {
             menu.owner_key == target_overlay
                 && (hit.node == unbound_widgets::menu_footer_keyboard_node(menu.root_panel_key)
                     || hit.node
-                        == unbound_widgets::menu_footer_shortcut_popover_key(menu.root_panel_key)
-                    || (menu.footer_popover.open && menu.footer_popover.contains_point(pos)))
+                        == unbound_widgets::menu_footer_shortcut_popover_key(menu.root_panel_key))
         }) {
             return true;
         }
@@ -34913,6 +34919,16 @@ impl<A: Application> AppRuntime<A> {
                     if has_submenu {
                         self.context_menu_submenu_paths
                             .insert(menu_owner_key, item_path);
+                        if let Some(popover) =
+                            self.context_menu_hover_popovers.get_mut(&menu_owner_key)
+                        {
+                            popover.close();
+                        }
+                        for menu in &mut self.active_context_menus {
+                            if menu.owner_key == menu_owner_key {
+                                menu.footer_popover.close();
+                            }
+                        }
                         self.force_rebuild = true;
                         let mut dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
                         if needs_lazy_load {
