@@ -1050,11 +1050,11 @@ fn dialogs_overlay_and_popup_use_official_overlay_chrome_without_deprecated_popu
     );
     assert!(
         !dialogs_src.contains("Token::OVERLAY_BG"),
-        "dialogs_and_overlays.rs must use SurfaceChrome::overlay instead of handwritten Token::OVERLAY_BG"
+        "dialogs_and_overlays.rs must use SurfaceChrome::panel instead of handwritten Token::OVERLAY_BG"
     );
     assert!(
-        dialogs_src.contains("SurfaceChrome::overlay("),
-        "dialogs_and_overlays.rs Overlay demo must emit SurfaceChrome::overlay"
+        dialogs_src.contains("SurfaceChrome::panel("),
+        "dialogs_and_overlays.rs Overlay demo must emit SurfaceChrome::panel in normal flow (< PORTAL_Z_BASE)"
     );
     assert!(
         !parity_src.contains("PopupDesc") && !parity_src.contains("emit_popup_with_shaper"),

@@ -603,7 +603,7 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
         OverlayElevationTier::Tooltip.shadow_radius()
     );
 
-    // 4. MediaTransportControls 控制条与缩略图预览槽位均收敛至 SurfaceChrome::overlay。
+    // 4. MediaTransportControls 控制条与缩略图预览槽位均收敛至 SurfaceChrome::panel（兼容常规流 `< PORTAL_Z_BASE`）。
     let mtc_desc = MediaTransportControlsDesc::new(Rect::new(40.0, 560.0, 640.0, 88.0));
     let mut mtc_state = MediaTransportControlsState::new(120.0);
     mtc_state
