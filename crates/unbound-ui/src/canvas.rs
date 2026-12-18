@@ -66,6 +66,7 @@ pub struct UiCanvas<'a> {
     scale: f32,
     high_contrast: bool,
     corner_context: CornerContext,
+    surface_context: unbound_widgets::SurfaceContext,
     animation_requested: bool,
     discrete_wake_in: Option<Duration>,
     elapsed_secs: f64,
@@ -106,6 +107,8 @@ impl<'a> UiCanvas<'a> {
             scale: if scale > 0.0 { scale } else { 1.0 },
             high_contrast: false,
             corner_context: CornerContext::default(),
+            surface_context: unbound_widgets::SurfaceContext::default()
+                .with_supports_backdrop(true),
             animation_requested: false,
             discrete_wake_in: None,
             elapsed_secs: 0.0,
@@ -134,6 +137,18 @@ impl<'a> UiCanvas<'a> {
     #[must_use]
     pub const fn with_corner_context(mut self, corner: CornerContext) -> Self {
         self.corner_context = corner;
+        self.surface_context.corner = corner;
+        self
+    }
+
+    /// 配置当前画布的表面材质解析上下文（同步更新 `corner_context`）。
+    #[must_use]
+    pub const fn with_surface_context(
+        mut self,
+        surface_context: unbound_widgets::SurfaceContext,
+    ) -> Self {
+        self.corner_context = surface_context.corner;
+        self.surface_context = surface_context;
         self
     }
 
@@ -813,8 +828,7 @@ impl<'a> UiCanvas<'a> {
 
         let base_z = self.alloc_depth();
         let mut max_z = base_z;
-        let surface_ctx =
-            unbound_widgets::SurfaceContext::default().with_corner(self.corner_context);
+        let surface_ctx = self.surface_context.with_corner(self.corner_context);
         for chrome in output.surfaces {
             let resolved = chrome.resolve(surface_ctx);
             if let Some(mut req) = resolved.backdrop {

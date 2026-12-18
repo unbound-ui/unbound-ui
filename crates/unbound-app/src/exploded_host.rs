@@ -1326,6 +1326,7 @@ impl<A: Application> AppRuntime<A> {
             host_content_vp,
             &self.exploded_view.hud,
             &mut text_ctx,
+            self.ctx.surface_context().with_supports_backdrop(false),
         );
         crate::resolve_widget_output_icons(
             &mut hud_out.output,

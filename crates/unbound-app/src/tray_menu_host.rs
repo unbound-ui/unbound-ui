@@ -305,6 +305,7 @@ pub const fn resolve_tray_surface_context(
         style: resolved_style,
         system_transparency_enabled: app_surface_ctx.system_transparency_enabled,
         corner: app_surface_ctx.corner,
+        supports_backdrop: false,
     }
 }
 
@@ -1018,7 +1019,8 @@ impl TrayCustomMenuHost {
                     chrome.node = TRAY_MENU_NODE_KEY;
                 }
                 chrome.elevation_shadow = 0.0;
-                let resolved = chrome.resolve(tray_surface_ctx);
+                let resolved = chrome.resolve(tray_surface_ctx.with_supports_backdrop(false));
+                debug_assert!(resolved.backdrop.is_none());
                 surface_primitives.extend(resolved.primitives);
             }
             if !surface_primitives.is_empty() {

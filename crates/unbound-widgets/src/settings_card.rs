@@ -1142,6 +1142,7 @@ mod tests {
             style: SurfaceStyle::Acrylic,
             system_transparency_enabled: true,
             corner: unbound_theme::CornerContext::default(),
+            supports_backdrop: true,
         });
         acrylic.push(10, out.clone());
         assert!(acrylic.backdrops.is_empty());
@@ -1160,18 +1161,21 @@ mod tests {
                 style: SurfaceStyle::Solid,
                 system_transparency_enabled: true,
                 corner: unbound_theme::CornerContext::default(),
+                supports_backdrop: true,
             },
             SurfaceContext {
                 theme: ThemeKind::Dark,
                 style: SurfaceStyle::Flat,
                 system_transparency_enabled: true,
                 corner: unbound_theme::CornerContext::default(),
+                supports_backdrop: true,
             },
             SurfaceContext {
                 theme: ThemeKind::HighContrast,
                 style: SurfaceStyle::Acrylic,
                 system_transparency_enabled: true,
                 corner: unbound_theme::CornerContext::default(),
+                supports_backdrop: true,
             },
         ] {
             let mut collector = SceneCollector::new(0);
@@ -1185,7 +1189,7 @@ mod tests {
         let locked = desc.with_surface_override(SurfaceOverride::Style(SurfaceStyle::Solid));
         let locked_out = emit_settings_card(11, &locked, ControlState::default(), &[], &[], &[]);
         let mut locked_col = SceneCollector::new(0);
-        locked_col.set_surface_context(SurfaceContext::default());
+        locked_col.set_surface_context(SurfaceContext::default().with_supports_backdrop(true));
         locked_col.push(11, locked_out);
         assert!(locked_col.backdrops.is_empty());
         assert_eq!(locked_col.primitives[0].opacity(), 1.0);

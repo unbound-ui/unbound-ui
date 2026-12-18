@@ -425,7 +425,7 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
                     10_600,
                 )
                 .with_node(OVERFLOW_DIRECT_BACKDROP)
-                .resolve(unbound_widgets::SurfaceContext::default())
+                .resolve(unbound_widgets::SurfaceContext::default().with_supports_backdrop(true))
                 .backdrop
                 .expect("valid direct backdrop");
                 ov.request_backdrop(direct_req);

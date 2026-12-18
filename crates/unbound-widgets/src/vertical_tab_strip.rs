@@ -2462,7 +2462,7 @@ mod tests {
             .expect("hover flyout must attach SurfaceChrome::overlay");
         assert!(
             chrome
-                .resolve(crate::SurfaceContext::default())
+                .resolve(crate::SurfaceContext::default().with_supports_backdrop(true))
                 .backdrop
                 .is_some()
         );
@@ -2968,7 +2968,9 @@ mod tests {
             assert!((chrome.rect.size.x - 240.0).abs() < 0.01);
 
             let mut acrylic = crate::SceneCollector::default();
-            acrylic.set_surface_context(crate::surface_chrome::SurfaceContext::default());
+            acrylic.set_surface_context(
+                crate::surface_chrome::SurfaceContext::default().with_supports_backdrop(true),
+            );
             acrylic.push(403, out);
             assert_eq!(
                 acrylic.backdrops.len(),
@@ -3283,6 +3285,7 @@ mod tests {
             theme: ThemeKind::Dark,
             style: SurfaceStyle::Acrylic,
             system_transparency_enabled: true,
+            supports_backdrop: true,
             ..SurfaceContext::default()
         });
         acrylic.push(9010, wrap_overlay());

@@ -693,7 +693,7 @@ fn flyout_and_menu_flyout_normal_and_disabled_states() {
         );
         let chrome = flyout.output.surfaces[0];
         assert_eq!(chrome.role, SurfaceRole::Overlay);
-        let resolved = chrome.resolve(SurfaceContext::default());
+        let resolved = chrome.resolve(SurfaceContext::default().with_supports_backdrop(true));
         assert!(
             !resolved.primitives.is_empty(),
             "SurfaceChrome::overlay must resolve into surface primitives"

@@ -42,6 +42,7 @@ use unbound_widgets::primitive::{
 use unbound_widgets::scroll::{
     ScrollBarDesc, ScrollbarAxis, scrollbar_thumb_node, scrollbar_track_node,
 };
+use unbound_widgets::surface_chrome::SurfaceContext;
 use unbound_widgets::{
     BadgeDesc, ButtonDesc, ControlState, IconDrawCommand, MenuState, PointerPhase,
     ScrollPersistence, ScrollableArea, TabItem, TabStripAction, TabViewStyle, TabWidthMode,
@@ -94,6 +95,67 @@ pub const DEVTOOLS_HIGHLIGHT_Z_MAX: u16 = 65_199;
 pub const DEVTOOLS_PANEL_Z_BASE: u16 = 65_200;
 /// DevTools 交互面板最大深度。
 pub const DEVTOOLS_PANEL_Z_MAX: u16 = 65_535;
+
+/// DevTools 面板强类型单调递增 Z 阶梯枚举（全部映射在 `DEVTOOLS_PANEL_Z_BASE..=DEVTOOLS_PANEL_Z_MAX`）。
+///
+/// 彻底取代分散在各面板中的手写 `z_handle + N` 魔法偏移，从类型层面消除顶栏下拉与子面板下拉层级倒挂，
+/// 同时为 `DEVTOOLS_PANEL_Z_MAX - 1..=DEVTOOLS_PANEL_Z_MAX` 的双层 FocusRing 保留顶部余量。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DevToolsZLayer {
+    /// 面板主底板背景（`65_200`）。
+    PanelBg,
+    /// 可滚动内容区图元与文本（`65_216`）。
+    Content,
+    /// 顶栏、子工具栏与面包屑等面板 Chrome（`65_240`）。
+    Chrome,
+    /// 抽屉边缘缩放手柄与窗格分隔拖拽柄（`65_264`）。
+    Handle,
+    /// 面板内部子下拉菜单（如 Frame 历史/通道/对比菜单、VRAM 分类/排序/通道菜单，`65_296`）。
+    SubDropdown,
+    /// 顶部工具栏主下拉菜单（停靠方向、多窗口目标、`+` 面板开关，`65_328`）。
+    ToolbarDropdown,
+    /// DevTools 独立上下文右键菜单及级联子菜单（`65_360`）。
+    ContextMenu,
+    /// 快捷键速查浮层（`65_392`）。
+    ShortcutsOverlay,
+    /// 非阻断 Toast 轻提示（`65_424`）。
+    Toast,
+    /// 悬停 Tooltip（`65_456`，严格低于 `65_534..=65_535` 的 FocusRing）。
+    Tooltip,
+}
+
+impl DevToolsZLayer {
+    /// 按严格递增顺序排列的全部 DevTools Z 阶梯。
+    pub const ALL: [Self; 10] = [
+        Self::PanelBg,
+        Self::Content,
+        Self::Chrome,
+        Self::Handle,
+        Self::SubDropdown,
+        Self::ToolbarDropdown,
+        Self::ContextMenu,
+        Self::ShortcutsOverlay,
+        Self::Toast,
+        Self::Tooltip,
+    ];
+
+    /// 返回该阶梯对应的稳定绘制深度（严格落入 `DEVTOOLS_PANEL_Z_BASE..=DEVTOOLS_PANEL_Z_MAX`）。
+    #[must_use]
+    pub const fn z(self) -> u16 {
+        match self {
+            Self::PanelBg => DEVTOOLS_PANEL_Z_BASE,
+            Self::Content => DEVTOOLS_PANEL_Z_BASE + 16,
+            Self::Chrome => DEVTOOLS_PANEL_Z_BASE + 40,
+            Self::Handle => DEVTOOLS_PANEL_Z_BASE + 64,
+            Self::SubDropdown => DEVTOOLS_PANEL_Z_BASE + 96,
+            Self::ToolbarDropdown => DEVTOOLS_PANEL_Z_BASE + 128,
+            Self::ContextMenu => DEVTOOLS_PANEL_Z_BASE + 160,
+            Self::ShortcutsOverlay => DEVTOOLS_PANEL_Z_BASE + 192,
+            Self::Toast => DEVTOOLS_PANEL_Z_BASE + 224,
+            Self::Tooltip => DEVTOOLS_PANEL_Z_BASE + 256,
+        }
+    }
+}
 
 /// 抽屉边缘拖拽缩放手柄厚度（逻辑像素）。
 const RESIZE_HANDLE_THICKNESS: f32 = 6.0;
@@ -998,11 +1060,26 @@ pub fn emit_devtools_panel(
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
 ) -> DevToolsPanelOutput {
-    let emitter = SpanTextEmitter::headless(state.text_selection);
+    emit_devtools_panel_with_surface_context(
+        snapshot,
+        state,
+        SurfaceContext::default().with_supports_backdrop(false),
+    )
+}
+
+/// 无头/主题矩阵入口：按显式宿主 [`SurfaceContext`] 发射 DevTools 交互面板（强制 `supports_backdrop = false`）。
+#[must_use]
+pub fn emit_devtools_panel_with_surface_context(
+    snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
+    surface_ctx: SurfaceContext,
+) -> DevToolsPanelOutput {
+    let emitter = SpanTextEmitter::headless(state.text_selection)
+        .with_surface_context(surface_ctx.with_supports_backdrop(false));
     emit_devtools_panel_inner(snapshot, state, emitter)
 }
 
-/// 生产主入口：直通框架 [`TextCtx`] 完整发射 DevTools 可交互面板。
+/// 生产主入口：直通框架 [`TextCtx`] 与宿主真实 [`SurfaceContext`] 完整发射 DevTools 可交互面板。
 ///
 /// 所有文本均通过 [`TextCtx::shape_line`] 与 [`TextCtx::measure_line`] 排版，彻底消除手工偏移；
 /// 所有热区强制落入 [`DEBUG_LAYER`]（`255`）与 [`super::DEVTOOLS_KEY_BASE`] 命名空间，
@@ -1011,8 +1088,10 @@ pub fn emit_devtools_panel_with_text_ctx(
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
     text_ctx: &mut TextCtx<'_>,
+    surface_ctx: SurfaceContext,
 ) -> DevToolsPanelOutput {
-    let emitter = SpanTextEmitter::with_text_ctx(state.text_selection, text_ctx);
+    let emitter = SpanTextEmitter::with_text_ctx(state.text_selection, text_ctx)
+        .with_surface_context(surface_ctx.with_supports_backdrop(false));
     emit_devtools_panel_inner(snapshot, state, emitter)
 }
 
@@ -1071,12 +1150,12 @@ fn emit_devtools_panel_inner(
         return emit_frame_panel(snapshot, state, emitter, DEVTOOLS_PANEL_Z_BASE);
     }
 
-    let z_bg = DEVTOOLS_PANEL_Z_BASE;
-    let z_chrome = DEVTOOLS_PANEL_Z_BASE + 8;
-    let z_chrome_text = DEVTOOLS_PANEL_Z_BASE + 12;
-    let z_content = DEVTOOLS_PANEL_Z_BASE + 20;
-    let z_content_text = DEVTOOLS_PANEL_Z_BASE + 24;
-    let z_handle = DEVTOOLS_PANEL_Z_BASE + 36;
+    let z_bg = DevToolsZLayer::PanelBg.z();
+    let z_content = DevToolsZLayer::Content.z();
+    let z_content_text = z_content + 4;
+    let z_chrome = DevToolsZLayer::Chrome.z();
+    let z_chrome_text = z_chrome + 4;
+    let z_handle = DevToolsZLayer::Handle.z();
 
     // 1. 面板主背景卡片与外框，外加兜底容器热区拦截穿透点击。
     out.primitives.push(outlined(
@@ -1169,7 +1248,7 @@ fn emit_devtools_panel_inner(
             state,
             toolbar_anchors,
             snapshot.viewport,
-            z_handle + 14,
+            DevToolsZLayer::ToolbarDropdown.z(),
             &mut out,
             &mut emitter,
         );
@@ -1183,7 +1262,7 @@ fn emit_devtools_panel_inner(
             emit_context_menu(
                 &state.context_menu,
                 snapshot.viewport,
-                z_handle + 24,
+                DevToolsZLayer::ContextMenu.z(),
                 &mut out,
                 &mut emitter,
             )
@@ -1204,7 +1283,7 @@ fn emit_devtools_panel_inner(
                 anchor_rect,
                 label,
                 layout.panel_rect,
-                z_handle + 30,
+                DevToolsZLayer::Tooltip.z(),
                 &mut out,
                 &mut emitter,
             );
@@ -1214,7 +1293,7 @@ fn emit_devtools_panel_inner(
             emit_shortcuts_overlay(
                 state,
                 layout.panel_rect,
-                z_handle + 26,
+                DevToolsZLayer::ShortcutsOverlay.z(),
                 &mut out,
                 &mut emitter,
             );
@@ -1316,7 +1395,7 @@ fn emit_devtools_panel_inner(
             state,
             toolbar_anchors,
             snapshot.viewport,
-            z_handle + 14,
+            DevToolsZLayer::ToolbarDropdown.z(),
             &mut out,
             &mut emitter,
         );
@@ -1330,7 +1409,7 @@ fn emit_devtools_panel_inner(
             emit_context_menu(
                 &state.context_menu,
                 snapshot.viewport,
-                z_handle + 24,
+                DevToolsZLayer::ContextMenu.z(),
                 &mut out,
                 &mut emitter,
             )
@@ -1342,7 +1421,7 @@ fn emit_devtools_panel_inner(
             emit_shortcuts_overlay(
                 state,
                 layout.panel_rect,
-                z_handle + 26,
+                DevToolsZLayer::ShortcutsOverlay.z(),
                 &mut out,
                 &mut emitter,
             );
@@ -1362,7 +1441,7 @@ fn emit_devtools_panel_inner(
                 anchor_rect,
                 label,
                 layout.panel_rect,
-                z_handle + 30,
+                DevToolsZLayer::Tooltip.z(),
                 &mut out,
                 &mut emitter,
             );
@@ -1511,17 +1590,17 @@ fn emit_devtools_panel_inner(
         &mut emitter,
     );
 
-    // 12. 工具栏停靠模式、多窗口目标选择器与 `+` 面板勾选下拉菜单（z_handle + 14）。
+    // 12. 工具栏停靠模式、多窗口目标选择器与 `+` 面板勾选下拉菜单。
     emit_toolbar_active_dropdown(
         state,
         toolbar_anchors,
         snapshot.viewport,
-        z_handle + 14,
+        DevToolsZLayer::ToolbarDropdown.z(),
         &mut out,
         &mut emitter,
     );
 
-    // 13. DevTools 独立右键菜单（位于 DEBUG_LAYER 顶层 z_handle + 24，自动做视口边界夹紧）。
+    // 13. DevTools 独立右键菜单（位于 DEBUG_LAYER 顶层，自动做视口边界夹紧）。
     let (
         context_menu_rect,
         context_menu_item_rects,
@@ -1531,7 +1610,7 @@ fn emit_devtools_panel_inner(
         emit_context_menu(
             &state.context_menu,
             snapshot.viewport,
-            z_handle + 24,
+            DevToolsZLayer::ContextMenu.z(),
             &mut out,
             &mut emitter,
         )
@@ -1543,7 +1622,7 @@ fn emit_devtools_panel_inner(
         emit_shortcuts_overlay(
             state,
             layout.panel_rect,
-            z_handle + 26,
+            DevToolsZLayer::ShortcutsOverlay.z(),
             &mut out,
             &mut emitter,
         );
@@ -1564,7 +1643,7 @@ fn emit_devtools_panel_inner(
             anchor_rect,
             label,
             layout.panel_rect,
-            z_handle + 30,
+            DevToolsZLayer::Tooltip.z(),
             &mut out,
             &mut emitter,
         );
@@ -2787,7 +2866,8 @@ pub(super) fn emit_native_button(
         )
     };
     let fp = {
-        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        let surface_ctx = emitter.surface_context();
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut(), surface_ctx);
         adapter.emit_button_with_glyphs(key, desc, state, &mut glyphs, z_base, hit_clip)
     };
     emitter.focus_payload.extend(fp);
@@ -2826,7 +2906,8 @@ pub(super) fn emit_native_button_with_tokens(
         )
     };
     let fp = {
-        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        let surface_ctx = emitter.surface_context();
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut(), surface_ctx);
         adapter.emit_button_with_tokens_and_glyphs(
             key,
             desc,
@@ -2869,7 +2950,8 @@ pub(super) fn emit_native_toggle_button(
     };
     let toggle_state = ToggleButtonState::new(pressed);
     let fp = {
-        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        let surface_ctx = emitter.surface_context();
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut(), surface_ctx);
         adapter.emit_toggle_button_with_glyphs(
             key,
             desc,
@@ -2906,7 +2988,8 @@ pub(super) fn emit_native_badge(
         )
     };
     let fp = {
-        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        let surface_ctx = emitter.surface_context();
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut(), surface_ctx);
         adapter.emit_badge_with_glyphs(desc, &glyphs, z_base)
     };
     emitter.focus_payload.extend(fp);
@@ -2942,7 +3025,8 @@ pub(super) fn emit_native_text_input(
         )
     };
     let fp = {
-        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        let surface_ctx = emitter.surface_context();
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut(), surface_ctx);
         adapter.emit_text_input_with_glyphs(
             key,
             desc,
@@ -2986,7 +3070,8 @@ pub(super) fn emit_native_toast(
         )
     };
     let fp = {
-        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        let surface_ctx = emitter.surface_context();
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut(), surface_ctx);
         adapter.emit_toast_with_glyphs(node, entry, rect, &glyphs, ControlState::default(), z_base)
     };
     emitter.focus_payload.extend(fp);
@@ -3033,7 +3118,8 @@ pub(super) fn emit_native_tooltip(
             .with_max_width(max_bubble_w);
     let layout = desc.layout();
     let tip_fp = {
-        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        let surface_ctx = emitter.surface_context();
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut(), surface_ctx);
         let (_entry, fp) = adapter.emit_tooltip(
             tooltip_node,
             anchor_key,
@@ -3739,7 +3825,8 @@ fn emit_toolbar(
         ..ControlState::default()
     };
     let tabs_fp = if emitter.text_ctx_mut().is_some() {
-        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        let surface_ctx = emitter.surface_context();
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut(), surface_ctx);
         adapter.emit_panel_tabs(
             devtools_panel_tabs_strip_key(),
             &tabs_desc,
@@ -3771,7 +3858,8 @@ fn emit_toolbar(
             z_bg + 2,
         )
     } else {
-        let mut adapter = DevToolsWidgetAdapter::new(out, None);
+        let surface_ctx = emitter.surface_context();
+        let mut adapter = DevToolsWidgetAdapter::new(out, None, surface_ctx);
         adapter.emit_panel_tabs_with_shaper(
             devtools_panel_tabs_strip_key(),
             &tabs_desc,
@@ -4156,7 +4244,8 @@ pub(super) fn emit_toolbar_dropdown_list_with_enabled(
         })
         .collect();
     let menu_fp = {
-        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        let surface_ctx = emitter.surface_context();
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut(), surface_ctx);
         let (_entry, fp) = adapter.emit_menu_with_rows_and_keys(
             bg_key,
             bg_key,
@@ -4493,7 +4582,8 @@ fn emit_tree_pane(
     };
 
     let tree_fp = {
-        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        let surface_ctx = emitter.surface_context();
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut(), surface_ctx);
         adapter.emit_tree_view(
             devtools_tree_scroll_key(),
             &desc,
@@ -4838,7 +4928,8 @@ fn emit_tab_bar(
     strip_tokens.tab = Token::NONE;
     strip_tokens.indicator = Token::PRIMARY;
     let tabs_fp = {
-        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        let surface_ctx = emitter.surface_context();
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut(), surface_ctx);
         adapter.emit_tabs_strip(
             &strip_desc,
             &TabsState::new(active_idx),
@@ -6690,6 +6781,7 @@ pub(super) struct SpanTextEmitter<'a, 't> {
     pub(super) spans: Vec<DevToolsSelectableSpan>,
     pub(super) focus_payload: FocusPayload,
     selection: Option<DevToolsTextSelection>,
+    surface_ctx: SurfaceContext,
     backend: TextBackend<'a, 't>,
 }
 
@@ -6703,6 +6795,7 @@ impl<'a, 't> SpanTextEmitter<'a, 't> {
             spans: Vec::new(),
             focus_payload: FocusPayload::new(),
             selection,
+            surface_ctx: SurfaceContext::default().with_supports_backdrop(false),
             backend: TextBackend::TextCtx(text_ctx),
         }
     }
@@ -6713,6 +6806,7 @@ impl<'a, 't> SpanTextEmitter<'a, 't> {
             spans: Vec::new(),
             focus_payload: FocusPayload::new(),
             selection,
+            surface_ctx: SurfaceContext::default().with_supports_backdrop(false),
             backend: TextBackend::Headless,
         }
     }
@@ -6726,8 +6820,21 @@ impl<'a, 't> SpanTextEmitter<'a, 't> {
             spans: Vec::new(),
             focus_payload: FocusPayload::new(),
             selection,
+            surface_ctx: SurfaceContext::default().with_supports_backdrop(false),
             backend: TextBackend::Shaper(shaper),
         }
+    }
+
+    /// 绑定宿主透传的 [`SurfaceContext`]（强制关闭 `supports_backdrop`）。
+    pub(super) const fn with_surface_context(mut self, surface_ctx: SurfaceContext) -> Self {
+        self.surface_ctx = surface_ctx.with_supports_backdrop(false);
+        self
+    }
+
+    /// 返回当前 DevTools 发射帧生效的 [`SurfaceContext`]。
+    #[must_use]
+    pub(super) const fn surface_context(&self) -> SurfaceContext {
+        self.surface_ctx
     }
 
     /// 测量单行文本逻辑宽度（优先调用真实 [`TextCtx::measure_line`]，无头回退至 CJK 双宽感知估算）。
@@ -7392,7 +7499,8 @@ pub(super) fn emit_context_menu(
     }
 
     let ctx_fp = {
-        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        let surface_ctx = emitter.surface_context();
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut(), surface_ctx);
         if let Some((ref sub_desc, ref sub_state, ref sub_glyphs, ref sub_keys)) = sub_bundle {
             let sub_rows: Vec<MenuItemRenderRow<'_>> = sub_desc
                 .items
@@ -8687,6 +8795,82 @@ mod tests {
     }
 
     #[test]
+    fn devtools_z_layer_is_strictly_monotonic_and_within_panel_band() {
+        use super::DevToolsZLayer;
+        for pair in DevToolsZLayer::ALL.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "enum ordering must be strictly monotonic: {:?} < {:?}",
+                pair[0],
+                pair[1]
+            );
+            assert!(
+                pair[0].z() < pair[1].z(),
+                "Z mapping must be strictly monotonic: {:?} ({}) < {:?} ({})",
+                pair[0],
+                pair[0].z(),
+                pair[1],
+                pair[1].z()
+            );
+        }
+        for layer in DevToolsZLayer::ALL {
+            let z = layer.z();
+            assert!(
+                (DEVTOOLS_PANEL_Z_BASE..DEVTOOLS_PANEL_Z_MAX.saturating_sub(1)).contains(&z),
+                "DevToolsZLayer::{layer:?} ({z}) must sit below FocusRing in DEVTOOLS_PANEL_Z_BASE..DEVTOOLS_PANEL_Z_MAX-1"
+            );
+        }
+    }
+
+    #[test]
+    fn frame_panel_dock_dropdown_z_strictly_exceeds_sub_dropdown_z() {
+        use super::{DevToolsZLayer, emit_devtools_panel_with_surface_context};
+        use unbound_widgets::SurfaceContext;
+        let mut snapshot = make_rich_snapshot(4);
+        snapshot.viewport = Vec2::new(1280.0, 800.0);
+        let mut state = DevToolsState::new();
+        state.open = true;
+        state.dock = DevToolsDockSide::Right;
+        state.active_panel = DevToolsPanel::Frame;
+        state.dock_menu_open = true;
+        state.frame.texture.channel_dropdown_open = true;
+
+        let emitted = emit_devtools_panel_with_surface_context(
+            &snapshot,
+            &state,
+            SurfaceContext {
+                theme: ThemeKind::Light,
+                style: unbound_widgets::surface_chrome::SurfaceStyle::Acrylic,
+                system_transparency_enabled: true,
+                supports_backdrop: true,
+                ..SurfaceContext::default()
+            },
+        );
+        let dock_menu_rect = find_hit_rect(&emitted, devtools_dock_menu_key());
+        let dock_bg = emitted
+            .output
+            .primitives
+            .iter()
+            .find(|p| prim_matches_rect(p, dock_menu_rect))
+            .expect("Frame panel dock dropdown must emit opaque background primitive");
+        assert_eq!(
+            dock_bg.fill_token_or_uv,
+            u32::from(Token::ACRYLIC_FALLBACK.raw())
+        );
+        assert_eq!(dock_bg.opacity(), 1.0);
+        assert!(
+            dock_bg.depth_u16() >= DevToolsZLayer::ToolbarDropdown.z(),
+            "dock dropdown Z ({}) must be >= ToolbarDropdown ({})",
+            dock_bg.depth_u16(),
+            DevToolsZLayer::ToolbarDropdown.z()
+        );
+        assert!(
+            DevToolsZLayer::ToolbarDropdown.z() > DevToolsZLayer::SubDropdown.z(),
+            "ToolbarDropdown must strictly exceed SubDropdown"
+        );
+    }
+
+    #[test]
     fn dock_dropdown_menu_adapts_to_theme_overlay_bg_and_emits_check_and_side_icons() {
         let snapshot = make_rich_snapshot(4);
         let mut state = DevToolsState::new();
@@ -8709,8 +8893,13 @@ mod tests {
         );
         assert_eq!(
             menu_bg.fill_token_or_uv,
-            u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw()),
-            "dock dropdown background must resolve via standard SurfaceChrome::overlay"
+            u32::from(Token::ACRYLIC_FALLBACK.raw()),
+            "dock dropdown background must degrade to opaque solid ACRYLIC_FALLBACK when supports_backdrop is false"
+        );
+        assert_eq!(
+            menu_bg.opacity(),
+            1.0,
+            "dock dropdown background must be fully opaque (no 8% ghost translucent fill)"
         );
 
         // 明/暗两套主题解析 Token::OVERLAY_BG 必须产出不同底色。

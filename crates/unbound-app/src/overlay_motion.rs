@@ -432,7 +432,9 @@ mod tests {
                 c.push(0x3002, out);
                 let req = unbound_widgets::SurfaceChrome::overlay(panel_rect, 0)
                     .with_node(0x3002)
-                    .resolve(unbound_widgets::SurfaceContext::default())
+                    .resolve(
+                        unbound_widgets::SurfaceContext::default().with_supports_backdrop(true),
+                    )
                     .backdrop
                     .expect("valid");
                 c.push_backdrop(req);

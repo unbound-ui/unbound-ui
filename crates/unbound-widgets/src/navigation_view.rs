@@ -4577,7 +4577,9 @@ pub fn emit_navigation_view(
             .with_radius(NAVIGATION_VIEW_CONTENT_CORNER_RADIUS)
             .with_shadow(NAVIGATION_VIEW_OVERLAY_SHADOW_BLUR)
             .with_override_opt(desc.surface_override);
-        backdrop = panel_chrome.resolve(SurfaceContext::default()).backdrop;
+        backdrop = panel_chrome
+            .resolve(SurfaceContext::default().with_supports_backdrop(true))
+            .backdrop;
         out.surfaces.push(panel_chrome);
         z + 22
     } else {
@@ -7131,7 +7133,7 @@ mod tests {
         assert!(left_out.output.surfaces.is_empty());
 
         let mut left_col = crate::SceneCollector::new(0);
-        left_col.set_surface_context(crate::SurfaceContext::default());
+        left_col.set_surface_context(crate::SurfaceContext::default().with_supports_backdrop(true));
         left_col.push(90, left_out.output);
         assert!(left_col.backdrops.is_empty());
 
@@ -7153,7 +7155,7 @@ mod tests {
         assert!(compact_closed_out.output.surfaces.is_empty());
 
         let mut compact_closed_col = crate::SceneCollector::new(0);
-        compact_closed_col.set_surface_context(crate::SurfaceContext::default());
+        compact_closed_col.set_surface_context(crate::SurfaceContext::default().with_supports_backdrop(true));
         compact_closed_col.push(92, compact_closed_out.output);
         assert!(compact_closed_col.backdrops.is_empty());
 
@@ -7168,7 +7170,7 @@ mod tests {
         assert!(top_out.output.surfaces.is_empty());
 
         let mut top_col = crate::SceneCollector::new(0);
-        top_col.set_surface_context(crate::SurfaceContext::default());
+        top_col.set_surface_context(crate::SurfaceContext::default().with_supports_backdrop(true));
         top_col.push(94, top_out.output);
         assert!(top_col.backdrops.is_empty());
 
@@ -7190,7 +7192,7 @@ mod tests {
         );
 
         let mut override_col = crate::SceneCollector::new(0);
-        override_col.set_surface_context(crate::SurfaceContext::default());
+        override_col.set_surface_context(crate::SurfaceContext::default().with_supports_backdrop(true));
         override_col.push(93, override_out.output);
         assert!(override_col.backdrops.is_empty());
         assert_eq!(override_col.primitives[0].opacity(), 1.0);
@@ -7219,7 +7221,7 @@ mod tests {
         );
 
         let mut acrylic_col = crate::SceneCollector::new(0);
-        acrylic_col.set_surface_context(crate::SurfaceContext::default());
+        acrylic_col.set_surface_context(crate::SurfaceContext::default().with_supports_backdrop(true));
         acrylic_col.push(91, compact_out.output.clone());
         assert_eq!(acrylic_col.backdrops.len(), 1);
         assert_eq!(
@@ -7233,6 +7235,7 @@ mod tests {
             style: crate::SurfaceStyle::Flat,
             system_transparency_enabled: true,
             corner: unbound_theme::CornerContext::default(),
+            supports_backdrop: true,
         });
         flat_col.push(91, compact_out.output);
         assert!(flat_col.backdrops.is_empty());
@@ -7668,6 +7671,7 @@ mod tests {
                     theme: ThemeKind::Dark,
                     style: SurfaceStyle::Acrylic,
                     system_transparency_enabled: true,
+                    supports_backdrop: true,
                     ..SurfaceContext::default()
                 });
                 acrylic.push(node_key, wrap_overlay());

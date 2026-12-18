@@ -1474,8 +1474,7 @@ pub use overlay::{
     OverlayEscapeFilter, OverlayGroupId, OverlayHub, OverlayHubEntry, OverlayKind,
     OverlayLayerKind, OverlayMotionKind, OverlayPaddingPreset, OverlayStack, POPUP_GAP,
     PlacedPopup, Placement, PopupPlacement, ResolvedOverlayMotion, TOOLTIP_VIEWPORT_MARGIN,
-    acrylic_surface_primitives, nested_hover_bridge_rect, place_adaptive_popup, place_combo_popup,
-    place_tooltip_in_window,
+    nested_hover_bridge_rect, place_adaptive_popup, place_combo_popup, place_tooltip_in_window,
 };
 pub use pagination::{
     PAGINATION_MAX_PAGE_SLOTS, PAGINATION_SLOT_GAP, PAGINATION_SLOT_PAD, PAGINATION_TOTAL_SLOTS,
@@ -3661,6 +3660,7 @@ impl SceneCollector {
     pub fn new(root: u64) -> Self {
         Self {
             semantics: Semantics::new(root),
+            surface_context: SurfaceContext::default().with_supports_backdrop(true),
             ..Self::default()
         }
     }

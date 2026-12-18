@@ -27,11 +27,12 @@ use unbound_text::search::{SearchField, SearchMatcher};
 use unbound_theme::Token;
 
 use super::emit::{
-    DevToolsPanelLayout, DevToolsPanelOutput, SpanTextEmitter, TOOLBAR_HEIGHT, ToolbarEmitAnchors,
-    emit_kv_row, emit_native_badge, emit_native_button, emit_native_button_with_tokens,
-    emit_native_text_input, emit_native_toast, emit_native_toggle_button, emit_native_tooltip,
-    emit_toolbar_active_dropdown, emit_toolbar_dropdown_list_with_enabled, push_fluent_icon,
-    push_rgba_rect, soft_primary_button_tokens,
+    DevToolsPanelLayout, DevToolsPanelOutput, DevToolsZLayer, SpanTextEmitter, TOOLBAR_HEIGHT,
+    ToolbarEmitAnchors, emit_kv_row, emit_native_badge, emit_native_button,
+    emit_native_button_with_tokens, emit_native_text_input, emit_native_toast,
+    emit_native_toggle_button, emit_native_tooltip, emit_toolbar_active_dropdown,
+    emit_toolbar_dropdown_list_with_enabled, push_fluent_icon, push_rgba_rect,
+    soft_primary_button_tokens,
 };
 use super::i18n::DevToolsStrings;
 use super::perf_emit::{emit_tlsf_block_map, format_bytes};
@@ -1469,7 +1470,7 @@ pub(super) fn emit_vram_panel(
             state,
             toolbar_anchors,
             snapshot.viewport,
-            z_handle + 14,
+            DevToolsZLayer::ToolbarDropdown.z(),
             &mut out,
             &mut emitter,
         );
@@ -1482,7 +1483,7 @@ pub(super) fn emit_vram_panel(
             total_resource_count,
             state.hovered_key,
             strings,
-            z_handle + 14,
+            DevToolsZLayer::SubDropdown.z(),
             &mut out,
             &mut emitter,
         );
@@ -1494,7 +1495,7 @@ pub(super) fn emit_vram_panel(
             state.vram.sort_by,
             state.hovered_key,
             strings,
-            z_handle + 14,
+            DevToolsZLayer::SubDropdown.z(),
             &mut out,
             &mut emitter,
         );
@@ -1508,7 +1509,7 @@ pub(super) fn emit_vram_panel(
             state.vram.channel,
             selected_is_r8,
             state.hovered_key,
-            z_handle + 14,
+            DevToolsZLayer::SubDropdown.z(),
             &mut out,
             &mut emitter,
         );
@@ -1524,7 +1525,7 @@ pub(super) fn emit_vram_panel(
         super::emit::emit_context_menu(
             &state.context_menu,
             snapshot.viewport,
-            z_handle + 22,
+            DevToolsZLayer::ContextMenu.z(),
             &mut out,
             &mut emitter,
         )
@@ -1538,7 +1539,13 @@ pub(super) fn emit_vram_panel(
     } else {
         layout.detail_rect
     };
-    emit_vram_toast(toast_bounds, state, z_handle + 28, &mut out, &mut emitter);
+    emit_vram_toast(
+        toast_bounds,
+        state,
+        DevToolsZLayer::Toast.z(),
+        &mut out,
+        &mut emitter,
+    );
 
     // 7. 悬停 Tooltip（含堆叠条悬停分段 Tooltip）。
     if !state.dock_menu_open
@@ -1557,7 +1564,7 @@ pub(super) fn emit_vram_panel(
             anchor_rect,
             label,
             layout.panel_rect,
-            z_handle + 30,
+            DevToolsZLayer::Tooltip.z(),
             &mut out,
             &mut emitter,
         );
@@ -2740,8 +2747,9 @@ fn emit_vram_list_pane(
                 }
             }
         };
+        let surface_ctx = emitter.surface_context();
         let tree_fp = if let Some(ctx) = emitter.text_ctx_mut() {
-            let mut adapter = DevToolsWidgetAdapter::new(out, Some(ctx));
+            let mut adapter = DevToolsWidgetAdapter::new(out, Some(ctx), surface_ctx);
             adapter.emit_tree_view(
                 devtools_vram_list_scroll_key(),
                 &desc,
@@ -2753,7 +2761,7 @@ fn emit_vram_list_pane(
                 build_vram_row,
             )
         } else {
-            let mut adapter = DevToolsWidgetAdapter::new(out, None);
+            let mut adapter = DevToolsWidgetAdapter::new(out, None, surface_ctx);
             adapter.emit_tree_view_with_shaper(
                 devtools_vram_list_scroll_key(),
                 &desc,
@@ -5022,8 +5030,8 @@ mod tests {
             .iter()
             .flat_map(|ov| ov.primitives.iter())
             .find(|p| {
-                p.fill_token_or_uv == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
-                    && (p.opacity() - 0.38).abs() < 0.01
+                p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                    && (p.opacity() - 1.0).abs() < 0.01
                     && p.size[0] >= 80.0
                     && p.size[1] >= 24.0
             })

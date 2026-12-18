@@ -1237,6 +1237,7 @@ mod tests {
             style: SurfaceStyle::Acrylic,
             system_transparency_enabled: true,
             corner: unbound_theme::CornerContext::default(),
+            supports_backdrop: true,
         });
         collector.push(20, out);
         assert!(collector.backdrops.is_empty());
@@ -1246,7 +1247,7 @@ mod tests {
         let locked_out =
             shape_and_emit_settings_expander(21, &locked, ControlState::default(), &mut text_ctx);
         let mut locked_col = SceneCollector::new(0);
-        locked_col.set_surface_context(SurfaceContext::default());
+        locked_col.set_surface_context(SurfaceContext::default().with_supports_backdrop(true));
         locked_col.push(21, locked_out);
         assert!(locked_col.backdrops.is_empty());
         assert_eq!(locked_col.primitives[0].opacity(), 1.0);

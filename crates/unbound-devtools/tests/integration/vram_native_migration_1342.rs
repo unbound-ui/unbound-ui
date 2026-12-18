@@ -314,9 +314,9 @@ fn vram_dropdown_menus_are_native_opaque_overlays_with_zero_unmaterialized_surfa
     ));
     assert!(
         out_cat.output.primitives.iter().any(|p| p.fill_token_or_uv
-            == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
+            == u32::from(Token::ACRYLIC_FALLBACK.raw())
             && !prim_has_direct_rgba(p)
-            && (p.opacity() - 0.38).abs() < 0.01),
+            && (p.opacity() - 1.0).abs() < 0.01),
         "category dropdown must emit SurfaceChrome::overlay background"
     );
 
@@ -332,9 +332,9 @@ fn vram_dropdown_menus_are_native_opaque_overlays_with_zero_unmaterialized_surfa
     ));
     assert!(
         out_sort.output.primitives.iter().any(|p| p.fill_token_or_uv
-            == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
+            == u32::from(Token::ACRYLIC_FALLBACK.raw())
             && !prim_has_direct_rgba(p)
-            && (p.opacity() - 0.38).abs() < 0.01),
+            && (p.opacity() - 1.0).abs() < 0.01),
         "sort dropdown must emit SurfaceChrome::overlay background"
     );
 
@@ -352,9 +352,9 @@ fn vram_dropdown_menus_are_native_opaque_overlays_with_zero_unmaterialized_surfa
     ));
     assert!(
         out_ch.output.primitives.iter().any(|p| p.fill_token_or_uv
-            == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
+            == u32::from(Token::ACRYLIC_FALLBACK.raw())
             && !prim_has_direct_rgba(p)
-            && (p.opacity() - 0.38).abs() < 0.01),
+            && (p.opacity() - 1.0).abs() < 0.01),
         "channel dropdown must emit SurfaceChrome::overlay background"
     );
 }
@@ -397,9 +397,9 @@ fn export_png_toast_is_native_and_strictly_anchored_inside_right_preview_canvas(
         .iter()
         .flat_map(|ov| ov.primitives.iter())
         .find(|p| {
-            p.fill_token_or_uv == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
+            p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
                 && !prim_has_direct_rgba(p)
-                && (p.opacity() - 0.38).abs() < 0.01
+                && (p.opacity() - 1.0).abs() < 0.01
                 && p.size[0] >= 80.0
                 && p.size[1] >= 24.0
         })

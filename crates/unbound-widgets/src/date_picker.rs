@@ -2830,7 +2830,7 @@ mod tests {
         );
         assert!(
             chrome
-                .resolve(crate::SurfaceContext::default())
+                .resolve(crate::SurfaceContext::default().with_supports_backdrop(true))
                 .backdrop
                 .is_some()
         );

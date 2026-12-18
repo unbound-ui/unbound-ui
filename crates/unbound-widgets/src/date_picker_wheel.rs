@@ -1221,7 +1221,7 @@ mod tests {
             OverlayElevationTier::Flyout.shadow_radius()
         );
 
-        let acrylic = chrome.resolve(crate::SurfaceContext::default());
+        let acrylic = chrome.resolve(crate::SurfaceContext::default().with_supports_backdrop(true));
         assert!(acrylic.backdrop.is_some());
         assert_eq!(acrylic.primitives.len(), 2);
         assert_ne!(acrylic.primitives[0].shadow_blur, 0);

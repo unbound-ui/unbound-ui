@@ -780,7 +780,7 @@ mod tests {
             [4.0; 4]
         );
 
-        let acrylic = chrome.resolve(crate::SurfaceContext::default());
+        let acrylic = chrome.resolve(crate::SurfaceContext::default().with_supports_backdrop(true));
         assert!(acrylic.backdrop.is_some());
         assert_eq!(acrylic.primitives.len(), 2);
 

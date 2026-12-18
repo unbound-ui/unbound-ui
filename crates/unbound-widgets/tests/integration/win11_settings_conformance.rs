@@ -300,13 +300,13 @@ fn settings_expander_header_hover_zero_size_delta_borders_stable_shape_and_smoot
     });
 
     let idle_bg = idle.surfaces[0]
-        .resolve(SurfaceContext::default())
+        .resolve(SurfaceContext::default().with_supports_backdrop(true))
         .primitives[0];
     let hovered_bg = hovered.surfaces[0]
-        .resolve(SurfaceContext::default())
+        .resolve(SurfaceContext::default().with_supports_backdrop(true))
         .primitives[0];
     let pressed_bg = pressed.surfaces[0]
-        .resolve(SurfaceContext::default())
+        .resolve(SurfaceContext::default().with_supports_backdrop(true))
         .primitives[0];
 
     assert_eq!(
@@ -760,7 +760,7 @@ fn settings_expander_expanded_outer_border_locked_and_pressed_state_contract() {
         ("pressed", &pressed),
     ] {
         let outer = out.surfaces[0]
-            .resolve(SurfaceContext::default())
+            .resolve(SurfaceContext::default().with_supports_backdrop(true))
             .primitives[0];
         assert_eq!(
             outer.fill_token_or_uv,
@@ -774,7 +774,7 @@ fn settings_expander_expanded_outer_border_locked_and_pressed_state_contract() {
         );
         // 展开体恒定消费 EXPANDER_CONTENT_BG，零闪烁变化。
         let body = out.surfaces[2]
-            .resolve(SurfaceContext::default())
+            .resolve(SurfaceContext::default().with_supports_backdrop(true))
             .primitives[0];
         assert_eq!(
             body.fill_token_or_uv,
@@ -785,13 +785,13 @@ fn settings_expander_expanded_outer_border_locked_and_pressed_state_contract() {
 
     // 2. 展开态头卡在 Idle/Hovered/Pressed 下严格区分 CARD_BG / CARD_BG_HOVER / CARD_BG_PRESSED。
     let header_idle = idle.surfaces[1]
-        .resolve(SurfaceContext::default())
+        .resolve(SurfaceContext::default().with_supports_backdrop(true))
         .primitives[0];
     let header_hover = hovered.surfaces[1]
-        .resolve(SurfaceContext::default())
+        .resolve(SurfaceContext::default().with_supports_backdrop(true))
         .primitives[0];
     let header_pressed = pressed.surfaces[1]
-        .resolve(SurfaceContext::default())
+        .resolve(SurfaceContext::default().with_supports_backdrop(true))
         .primitives[0];
     assert_eq!(
         header_idle.fill_token_or_uv,

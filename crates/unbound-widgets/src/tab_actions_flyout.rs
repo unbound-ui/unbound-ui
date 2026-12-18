@@ -1536,6 +1536,7 @@ mod tests {
             theme: ThemeKind::Dark,
             style: SurfaceStyle::Acrylic,
             system_transparency_enabled: true,
+            supports_backdrop: true,
             ..SurfaceContext::default()
         });
         acrylic.push(0x3000, out.clone());

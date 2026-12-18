@@ -962,7 +962,7 @@ impl PerformanceMonitorDesc {
     #[must_use]
     pub fn backdrop_request(&self, node: u64) -> Option<BackdropRequest> {
         self.surface_chrome(node)
-            .resolve(SurfaceContext::default())
+            .resolve(SurfaceContext::default().with_supports_backdrop(true))
             .backdrop
     }
 }

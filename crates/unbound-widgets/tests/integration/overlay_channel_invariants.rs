@@ -89,7 +89,7 @@ fn overlay_surface_escapes_clip_elevates_z_portal_hit_opacity_transform_and_back
     ov.hits.push(HitRegion::new(9001, 0, 1, popup_rect));
     ov.backdrop = unbound_widgets::SurfaceChrome::overlay(popup_rect, 0)
         .with_node(overlay_key)
-        .resolve(unbound_widgets::SurfaceContext::default())
+        .resolve(unbound_widgets::SurfaceContext::default().with_supports_backdrop(true))
         .backdrop;
 
     let mut out = WidgetOutput::default();
@@ -500,9 +500,7 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
     use unbound_gpu::data::PrimType;
     use unbound_theme::{SurfaceStyle, ThemeKind};
     use unbound_widgets::button::{ButtonDesc, emit_button};
-    use unbound_widgets::overlay::{
-        ACRYLIC_OVERLAY_RADIUS, AcrylicPreset, acrylic_surface_primitives,
-    };
+    use unbound_widgets::overlay::{ACRYLIC_OVERLAY_RADIUS, AcrylicPreset};
     use unbound_widgets::{
         AnnotatedScrollBarDesc, MediaTransportControlsDesc, MediaTransportControlsState,
         MinimapDesc, MinimapState, OverlayElevationTier, PerfStatusBarItemDesc,
@@ -623,21 +621,7 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
     mtc_flat.push(9104, mtc_out);
     assert!(mtc_flat.backdrops.is_empty());
 
-    // 5. 旧式亚克力辅助函数、Button、Minimap 与 PixelInspector 均彻底消除 PrimType::Shadow。
-    let legacy_prims = acrylic_surface_primitives(
-        Rect::new(0.0, 0.0, 180.0, 96.0),
-        ACRYLIC_OVERLAY_RADIUS,
-        10,
-        AcrylicPreset::Transient,
-        OverlayElevationTier::Island.shadow_radius(),
-    );
-    assert!(!legacy_prims.is_empty());
-    assert!(
-        legacy_prims
-            .iter()
-            .all(|p| p.prim_type() != PrimType::Shadow)
-    );
-
+    // 5. Button、Minimap 与 PixelInspector 均彻底消除 PrimType::Shadow。
     let btn_desc = ButtonDesc::label("Action").with_shadow(6.0);
     let btn_out = emit_button(9105, &btn_desc, ControlState::default(), &mut []);
     assert!(

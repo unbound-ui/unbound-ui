@@ -72,7 +72,9 @@ impl Application for Counter {
             if let Some(request) =
                 unbound_widgets::SurfaceChrome::overlay(Rect::new(20.0, 20.0, 240.0, 80.0), 0)
                     .with_node(BUTTON)
-                    .resolve(unbound_widgets::SurfaceContext::default())
+                    .resolve(
+                        unbound_widgets::SurfaceContext::default().with_supports_backdrop(true),
+                    )
                     .backdrop
             {
                 view.request_backdrop(request);

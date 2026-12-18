@@ -823,6 +823,23 @@ impl Inspector {
         host_offset: Vec2,
         scale: f32,
     ) -> unbound_widgets::WidgetOutput {
+        self.emit_frame_highlight_overlay_with_surface_context(
+            snapshot,
+            host_offset,
+            scale,
+            SurfaceContext::default().with_supports_backdrop(false),
+        )
+    }
+
+    /// 结合宿主真实 [`SurfaceContext`] 发射 `Frame` 与 `PickMode::Pixel` 专属的零热区主视口高亮叠层。
+    #[must_use]
+    pub fn emit_frame_highlight_overlay_with_surface_context(
+        &self,
+        snapshot: &DevToolsSnapshot,
+        host_offset: Vec2,
+        scale: f32,
+        surface_ctx: SurfaceContext,
+    ) -> unbound_widgets::WidgetOutput {
         let mut out = unbound_widgets::WidgetOutput::default();
         if !self.enabled || !self.is_frame_highlight_exclusive() {
             return out;
@@ -970,8 +987,9 @@ impl Inspector {
                 .with_border_token(Token::ACCENT)
                 .with_border_width(1.0)
                 .with_opacity(0.92);
-                out.primitives
-                    .extend(badge_chrome.resolve(SurfaceContext::default()).primitives);
+                let resolved = badge_chrome.resolve(surface_ctx.with_supports_backdrop(false));
+                debug_assert!(resolved.backdrop.is_none());
+                out.primitives.extend(resolved.primitives);
             }
         }
 
@@ -2928,7 +2946,9 @@ fn push_panel(
     let panel_chrome = SurfaceChrome::overlay(panel, INSPECTOR_PANEL_Z_BASE)
         .with_radius(0.0)
         .with_elevation(OverlayElevationTier::Island);
-    out.extend(panel_chrome.resolve(surface_ctx).primitives);
+    let resolved = panel_chrome.resolve(surface_ctx.with_supports_backdrop(false));
+    debug_assert!(resolved.backdrop.is_none());
+    out.extend(resolved.primitives);
     out.push(zone(
         Rect::new(x, 0.0, width, PANEL_HEADER),
         Token::ACCENT,
@@ -3892,6 +3912,7 @@ mod tests {
                 style: unbound_theme::SurfaceStyle::Acrylic,
                 system_transparency_enabled: true,
                 corner: unbound_theme::CornerContext::default(),
+                supports_backdrop: true,
             },
         );
         let flat_scene = inspector.emit_with_surface_context(
@@ -3901,6 +3922,7 @@ mod tests {
                 style: unbound_theme::SurfaceStyle::Flat,
                 system_transparency_enabled: true,
                 corner: unbound_theme::CornerContext::default(),
+                supports_backdrop: true,
             },
         );
 
@@ -3912,8 +3934,9 @@ mod tests {
                 .all(|p| (INSPECTOR_PANEL_Z_BASE..=INSPECTOR_Z).contains(&p.depth_u16())),
             "all inspector primitives must remain within ZBand::TopMost"
         );
-        // `SurfaceChrome::overlay` 在 Flat 风格下自动归零阴影，在 Acrylic 下保留 Island 海拔阴影。
+        // `SurfaceChrome::overlay` 在 Flat 风格下自动归零阴影，在 Acrylic 无背板通道降级 Solid 后仍保留 Island 海拔阴影与不透明底。
         assert_ne!(acrylic_scene.primitives[0].shadow_blur, 0);
+        assert_eq!(acrylic_scene.primitives[0].opacity(), 1.0);
         assert_eq!(flat_scene.primitives[0].shadow_blur, 0);
     }
 

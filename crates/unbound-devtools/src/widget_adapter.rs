@@ -494,13 +494,17 @@ pub struct DevToolsWidgetAdapter<'a, 't> {
 }
 
 impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
-    /// 以真实 [`TextCtx`] 构造适配器，所有文本测量与塑形直通框架引擎。
+    /// 以真实 [`TextCtx`] 与宿主 [`SurfaceContext`] 构造适配器（强制关闭背板模糊请求，杜绝幽灵透明底）。
     #[must_use]
-    pub fn with_text_ctx(target: &'a mut WidgetOutput, text_ctx: &'a mut TextCtx<'t>) -> Self {
+    pub fn with_text_ctx(
+        target: &'a mut WidgetOutput,
+        text_ctx: &'a mut TextCtx<'t>,
+        surface_ctx: SurfaceContext,
+    ) -> Self {
         Self {
             target,
             text_ctx: Some(text_ctx),
-            surface_ctx: SurfaceContext::default(),
+            surface_ctx: surface_ctx.with_supports_backdrop(false),
         }
     }
 
@@ -510,24 +514,28 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         Self {
             target,
             text_ctx: None,
-            surface_ctx: SurfaceContext::default(),
+            surface_ctx: SurfaceContext::default().with_supports_backdrop(false),
         }
     }
 
-    /// 从可选 [`TextCtx`] 构造适配器。
+    /// 从可选 [`TextCtx`] 与宿主 [`SurfaceContext`] 构造适配器（强制 `supports_backdrop = false`）。
     #[must_use]
-    pub fn new(target: &'a mut WidgetOutput, text_ctx: Option<&'a mut TextCtx<'t>>) -> Self {
+    pub fn new(
+        target: &'a mut WidgetOutput,
+        text_ctx: Option<&'a mut TextCtx<'t>>,
+        surface_ctx: SurfaceContext,
+    ) -> Self {
         Self {
             target,
             text_ctx,
-            surface_ctx: SurfaceContext::default(),
+            surface_ctx: surface_ctx.with_supports_backdrop(false),
         }
     }
 
-    /// 设置当前表面材质解析上下文（响应主题模式、[`SurfaceStyle`] 与系统透明策略）。
+    /// 设置当前表面材质解析上下文（响应主题模式、[`SurfaceStyle`] 与系统透明策略，并强制 `supports_backdrop = false`）。
     #[must_use]
     pub fn with_surface_context(mut self, surface_ctx: SurfaceContext) -> Self {
-        self.surface_ctx = surface_ctx;
+        self.surface_ctx = surface_ctx.with_supports_backdrop(false);
         self
     }
 
@@ -652,7 +660,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         let payload_base = u32::try_from(self.target.payloads.len()).unwrap_or(u32::MAX);
         let clip_base = u32::try_from(self.target.clips.len()).unwrap_or(CLIP_NONE - 1);
         let transform_base = u32::try_from(self.target.transforms.len()).unwrap_or(u32::MAX);
-        let surface_ctx = self.surface_ctx;
+        let surface_ctx = self.surface_ctx.with_supports_backdrop(false);
 
         let raw_min_z = child
             .primitives
@@ -666,6 +674,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         let mut materialized_surfaces = Vec::new();
         for sc in child.surfaces.drain(..) {
             let resolved = sc.resolve(surface_ctx);
+            debug_assert!(resolved.backdrop.is_none());
             for mut prim in resolved.primitives {
                 let mapped_z = map_devtools_panel_z(base_z, prim.depth_u16(), raw_min_z);
                 prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(mapped_z, prim.opacity());
@@ -786,6 +795,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             }
             if let Some(sc) = ov_surface {
                 let resolved = sc.resolve(surface_ctx);
+                debug_assert!(resolved.backdrop.is_none());
                 let mut bg = Vec::with_capacity(resolved.primitives.len());
                 for mut prim in resolved.primitives {
                     let mapped_z = map_devtools_panel_z(overlay_z_base, prim.depth_u16(), ov_min_z);
@@ -2076,15 +2086,22 @@ mod tests {
                 ThemeKind::Dark,
                 SurfaceStyle::Acrylic,
                 true,
-                Token::ACRYLIC_TINT_TRANSIENT,
-                0.38_f32,
+                Token::ACRYLIC_FALLBACK,
+                1.0_f32,
             ),
             (
                 ThemeKind::Light,
                 SurfaceStyle::Acrylic,
                 true,
-                Token::ACRYLIC_TINT_TRANSIENT,
-                0.08_f32,
+                Token::ACRYLIC_FALLBACK,
+                1.0_f32,
+            ),
+            (
+                ThemeKind::Dark,
+                SurfaceStyle::Translucent,
+                true,
+                Token::ACRYLIC_FALLBACK,
+                0.82_f32,
             ),
             (
                 ThemeKind::Dark,

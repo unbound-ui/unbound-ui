@@ -615,7 +615,8 @@ fn assert_overlay_four_style_contract(
         "{label}: elevation shadow must match {expected_tier:?}"
     );
 
-    let acrylic = chrome.resolve(unbound_widgets::SurfaceContext::default());
+    let acrylic =
+        chrome.resolve(unbound_widgets::SurfaceContext::default().with_supports_backdrop(true));
     assert!(
         acrylic.backdrop.is_some(),
         "{label}: Acrylic style must emit backdrop request"

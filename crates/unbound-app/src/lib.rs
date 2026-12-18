@@ -4453,7 +4453,7 @@ impl AppContext {
         self.pending_corner_preference.take()
     }
 
-    /// 构造当前帧的表面材质解析上下文（ADR-0085，同步携带当前 [`unbound_theme::CornerContext`]）。
+    /// 构造当前帧的表面材质解析上下文（ADR-0085，主 `SceneCollector` 管线显式启用 `supports_backdrop = true`）。
     #[must_use]
     pub const fn surface_context(&self) -> unbound_widgets::SurfaceContext {
         unbound_widgets::SurfaceContext {
@@ -4461,6 +4461,7 @@ impl AppContext {
             style: self.surface_style,
             system_transparency_enabled: self.transparency_enabled,
             corner: self.corner_context(),
+            supports_backdrop: true,
         }
     }
 
@@ -20139,7 +20140,8 @@ impl<A: Application> AppRuntime<A> {
             applied_ui_font_family: None,
             applied_mono_font_family: None,
             applied_font_scale: 1.0,
-            applied_surface_context: unbound_widgets::SurfaceContext::default(),
+            applied_surface_context: unbound_widgets::SurfaceContext::default()
+                .with_supports_backdrop(true),
             semantic_intents: FxHashMap::default(),
             semantic_regions: Vec::new(),
             form_bindings: FormBindingStore::new(),
@@ -29645,9 +29647,14 @@ impl<A: Application> AppRuntime<A> {
                 //    - 爆炸视图激活时拆分 3D 盒模型（尾部注入 3D 段）与 2D 投影标签（留 2D 叠加段）；
                 //    - 常规 2D Elements / PickMode::Element 绘四层盒模型。
                 if self.inspector.is_frame_highlight_exclusive() {
-                    let highlight_out =
-                        self.inspector
-                            .emit_frame_highlight_overlay(&snapshot, host_offset, scale);
+                    let highlight_out = self
+                        .inspector
+                        .emit_frame_highlight_overlay_with_surface_context(
+                            &snapshot,
+                            host_offset,
+                            scale,
+                            self.ctx.surface_context().with_supports_backdrop(false),
+                        );
                     let hl_payload_base = self.collector.payloads.len() as u32;
                     self.collector.payloads.extend(highlight_out.payloads);
                     for mut prim in highlight_out.primitives {
@@ -29759,6 +29766,7 @@ impl<A: Application> AppRuntime<A> {
                         &snapshot,
                         self.inspector.devtools(),
                         &mut text_ctx,
+                        self.ctx.surface_context().with_supports_backdrop(false),
                     );
                     resolve_widget_output_icons(
                         &mut panel_out.output,
@@ -48246,7 +48254,9 @@ mod tests {
                             10_500,
                         )
                         .with_node(OVERFLOW_BD_KEY)
-                        .resolve(unbound_widgets::SurfaceContext::default())
+                        .resolve(
+                            unbound_widgets::SurfaceContext::default().with_supports_backdrop(true),
+                        )
                         .backdrop
                         .expect("valid backdrop");
                         island.request_backdrop(req);

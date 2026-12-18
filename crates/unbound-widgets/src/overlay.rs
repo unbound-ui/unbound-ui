@@ -684,34 +684,6 @@ impl BackdropRequest {
     }
 }
 
-/// 生成标准的 Win11 亚克力浮层底板图元序列（经由 [`crate::surface_chrome::SurfaceChrome::overlay`] 解析）。
-///
-/// 保留兼容入口并彻底收敛手写 `PrimType::Shadow`：当 `preset` 为 [`AcrylicPreset::Solid`] 时通过
-/// [`unbound_theme::SurfaceOverride::Style`] 锁定纯色回退，否则按默认亚克力表面上下文解析底板、
-/// 1px 顶部微高光与内置解析阴影；新控件应直接声明 [`crate::surface_chrome::SurfaceChrome::overlay`]。
-#[must_use]
-pub fn acrylic_surface_primitives(
-    rect: Rect,
-    radius: f32,
-    z: u16,
-    preset: AcrylicPreset,
-    shadow_blur: f32,
-) -> Vec<unbound_gpu::GpuPrimitiveInstance> {
-    let mut chrome = crate::surface_chrome::SurfaceChrome::overlay(rect, z)
-        .with_radius(radius)
-        .with_shadow(shadow_blur);
-    if matches!(preset, AcrylicPreset::Solid) {
-        chrome = chrome.with_override(unbound_theme::SurfaceOverride::Style(
-            unbound_theme::SurfaceStyle::Solid,
-        ));
-    }
-    chrome
-        .resolve(crate::surface_chrome::SurfaceContext::default())
-        .primitives
-        .into_iter()
-        .collect()
-}
-
 /// 锚定亚克力浮层壳默认模糊半径（逻辑像素，ADR-0069）。
 pub const ANCHORED_FLYOUT_DEFAULT_BLUR: f32 = 16.0;
 
@@ -3674,6 +3646,7 @@ mod tests {
                     style: SurfaceStyle::Acrylic,
                     system_transparency_enabled: true,
                     corner: unbound_theme::CornerContext::default(),
+                    supports_backdrop: true,
                 },
                 None,
             );
@@ -3713,6 +3686,7 @@ mod tests {
                     style: SurfaceStyle::Solid,
                     system_transparency_enabled: true,
                     corner: unbound_theme::CornerContext::default(),
+                    supports_backdrop: true,
                 },
                 None,
             );
@@ -3736,6 +3710,7 @@ mod tests {
                     style: SurfaceStyle::Translucent,
                     system_transparency_enabled: true,
                     corner: unbound_theme::CornerContext::default(),
+                    supports_backdrop: true,
                 },
                 None,
             );
@@ -3770,6 +3745,7 @@ mod tests {
                     style: SurfaceStyle::Flat,
                     system_transparency_enabled: true,
                     corner: unbound_theme::CornerContext::default(),
+                    supports_backdrop: true,
                 },
                 None,
             );
@@ -3804,6 +3780,7 @@ mod tests {
                     style: SurfaceStyle::Acrylic,
                     system_transparency_enabled: true,
                     corner: unbound_theme::CornerContext::default(),
+                    supports_backdrop: true,
                 },
             ),
             (
@@ -3813,6 +3790,7 @@ mod tests {
                     style: SurfaceStyle::Acrylic,
                     system_transparency_enabled: false,
                     corner: unbound_theme::CornerContext::default(),
+                    supports_backdrop: true,
                 },
             ),
         ];
@@ -3844,12 +3822,14 @@ mod tests {
             style: SurfaceStyle::Acrylic,
             system_transparency_enabled: true,
             corner: unbound_theme::CornerContext::default(),
+            supports_backdrop: true,
         };
         let hc_ctx = crate::surface_chrome::SurfaceContext {
             theme: ThemeKind::HighContrast,
             style: SurfaceStyle::Acrylic,
             system_transparency_enabled: true,
             corner: unbound_theme::CornerContext::default(),
+            supports_backdrop: true,
         };
 
         for kind in ALL_OVERLAY_CASES {

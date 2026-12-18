@@ -434,14 +434,20 @@ fn exploded_hud_surfaces_follow_official_overlay_chrome_and_elevation_tiers() {
         (
             ThemeKind::Dark,
             SurfaceStyle::Acrylic,
-            Token::ACRYLIC_TINT_TRANSIENT,
-            0.38_f32,
+            Token::ACRYLIC_FALLBACK,
+            1.0_f32,
         ),
         (
             ThemeKind::Light,
             SurfaceStyle::Acrylic,
-            Token::ACRYLIC_TINT_TRANSIENT,
-            0.08_f32,
+            Token::ACRYLIC_FALLBACK,
+            1.0_f32,
+        ),
+        (
+            ThemeKind::Dark,
+            SurfaceStyle::Translucent,
+            Token::ACRYLIC_FALLBACK,
+            0.82_f32,
         ),
         (
             ThemeKind::Dark,

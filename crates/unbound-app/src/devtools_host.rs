@@ -4498,6 +4498,7 @@ impl<A: Application> AppRuntime<A> {
             &snapshot,
             self.inspector.devtools(),
             &mut text_ctx,
+            self.ctx.surface_context().with_supports_backdrop(false),
         );
         let mut panel_transforms = vec![unbound_gpu::GpuTransform::IDENTITY];
         crate::resolve_widget_output_icons(
