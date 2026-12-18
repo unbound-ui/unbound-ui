@@ -226,14 +226,25 @@ pub use unbound_icons::{
     SvgData, SvgIconSource, Symbol, SymbolIconSource, SystemIconKind, SystemIconSource,
 };
 pub use unbound_math::{Color, Rect, RectAnchor, Vec2, clamp_safe, clamp_safe_f64};
+pub use unbound_platform::content_shield;
 pub use unbound_platform::crash_guard;
 pub use unbound_platform::window::{Modifiers, PlatformKey};
 pub use unbound_platform::{
-    FramePacingConfig, FramePacingTelemetry, FrameRateCap, InteractiveFrameRateCap, MonitorBounds,
-    ScreenRect, TopologyAnchorKind, TopologySolveRequest, TopologySolveResult,
-    WindowCornerPreference, WindowIcon, WindowIconFrame, enumerate_monitors,
+    ClipboardError, ClipboardProvider, ContentShieldSyncDecision, ContentShieldTrigger,
+    DEFAULT_ICONIC_LIVE_PREVIEW_SIZE, DwmCloakState, FramePacingConfig, FramePacingTelemetry,
+    FrameRateCap, IconicPlaceholderBitmap, IconicPlaceholderCache, IconicPlaceholderEmblem,
+    IconicPlaceholderSpec, InteractiveFrameRateCap, MAX_ICONIC_BITMAP_DIMENSION,
+    MAX_ICONIC_CACHE_ENTRIES, MemoryClipboard, MonitorBounds, ScreenRect, SystemClipboard,
+    TopologyAnchorKind, TopologySolveRequest, TopologySolveResult, WIN32_DWM_CLOAKED_APP,
+    WIN32_DWM_CLOAKED_INHERITED, WIN32_DWM_CLOAKED_SHELL, WIN32_WM_DWMSENDICONICLIVEPREVIEWBITMAP,
+    WIN32_WM_DWMSENDICONICTHUMBNAIL, WindowContentShieldControl, WindowContentShieldPolicy,
+    WindowCornerPreference, WindowIcon, WindowIconFrame, WindowId, clamp_iconic_bitmap_size,
+    decode_dwm_iconic_thumbnail_max_size, enumerate_monitors, evaluate_content_shield_trigger,
+    invalidate_window_iconic_bitmaps, is_dwm_cloak_occluding_target,
     is_rect_contained_in_work_areas, maximal_work_area_rects, normalize_locale_tag,
-    solve_window_topology, system_locale_tag, system_preferred_locales,
+    query_window_dwm_cloak_state, render_iconic_placeholder_bgra, set_window_dwm_cloaked,
+    set_window_iconic_representation, solve_window_topology, system_locale_tag,
+    system_preferred_locales,
 };
 pub use unbound_text::{
     FieldMatch, PinyinConfig, PinyinMatch, PinyinMatcher, QueryCache, SearchCache, SearchConfig,
@@ -469,7 +480,12 @@ pub use unbound_app::{
     collapsible_split_spacer_key, compute_collapsible_side_pane_geometry,
     compute_collapsible_split_geometry, step_tree_view_animations_dirty,
 };
-pub use unbound_app::{DragCancelReason, DragWatchdog};
+pub use unbound_app::{
+    DEFAULT_DEFERRED_MINIMIZE_TIMEOUT_MS, DEFAULT_SHIELD_REVEAL_TIMEOUT_MS, DeferredHideState,
+    DeferredHideTarget, DeferredRevealState, DragCancelReason, DragWatchdog,
+    MultiWindowCoordinator, PendingShieldLiveSync, ShieldRevealFallbackOutcome, SwapchainFlushMode,
+    WindowCommand, WindowContentShieldState,
+};
 pub use unbound_app::{
     LoadingGateState, LoadingPlaceholder, LoadingTierPolicy, PageTransitionFrame,
     PageTransitionState, SkeletonDesc, TransitionMode,
@@ -879,6 +895,76 @@ mod reexport_tests {
         let grant: super::DropCommitGrant = verdict.into_grant().expect("must issue grant");
         assert_eq!(grant.target_id(), super::DropTargetId::new(1));
         assert_eq!(arb.force_cancel(), super::ActiveDragKind::None);
+    }
+
+    #[test]
+    fn facade_reexports_content_shield_and_clipboard_sequence_number() {
+        let policy = super::WindowContentShieldPolicy {
+            cloak_on_minimize: true,
+            cloak_on_session_lock: true,
+            cloak_on_power_suspend: true,
+            intercept_nc_minimize_button: true,
+            enable_iconic_placeholder_on_trigger: true,
+        };
+        assert!(policy.is_any_enabled());
+
+        let decision = super::evaluate_content_shield_trigger(
+            policy,
+            super::ContentShieldTrigger::SessionLocked,
+        );
+        assert!(decision.apply_cloak);
+        assert!(decision.mark_needs_clean_present);
+        assert!(decision.activate_iconic_placeholder);
+
+        let cloak_state = super::DwmCloakState::from_raw_bits(super::WIN32_DWM_CLOAKED_APP);
+        assert!(cloak_state.is_app_only_cloaked());
+        assert!(!super::is_dwm_cloak_occluding_target(
+            super::WIN32_DWM_CLOAKED_APP
+        ));
+        assert!(super::is_dwm_cloak_occluding_target(
+            super::WIN32_DWM_CLOAKED_SHELL
+        ));
+
+        let spec = super::IconicPlaceholderSpec::new(
+            [0x1E, 0x20, 0x24, 0xFF],
+            [0xB8, 0xBC, 0xC4, 0xFF],
+            super::IconicPlaceholderEmblem::ShieldOutline,
+        );
+        let bitmap = super::render_iconic_placeholder_bgra(spec, 64, 48);
+        assert_eq!((bitmap.width, bitmap.height), (64, 48));
+
+        let mut shield = super::WindowContentShieldState::default();
+        shield.set_policy(policy);
+        assert!(shield.policy().cloak_on_minimize);
+        assert_eq!(super::DEFAULT_SHIELD_REVEAL_TIMEOUT_MS, 160);
+        assert_eq!(super::DEFAULT_DEFERRED_MINIMIZE_TIMEOUT_MS, 80);
+
+        let mut hide = super::DeferredHideState::default();
+        assert_eq!(
+            super::DeferredHideTarget::Minimize,
+            super::DeferredHideTarget::Minimize
+        );
+        assert!(hide.request_minimize(true, std::time::Instant::now()));
+        assert!(hide.is_pending());
+
+        let _flush = super::SwapchainFlushMode::SingleCleanPresent;
+        let _fallback = super::ShieldRevealFallbackOutcome::SubmitClearColorThenUncloak;
+        let _reveal = super::DeferredRevealState::default();
+        let _cmd = super::WindowCommand::MinimizeAfterCleanPresent;
+        let _target_cmd = super::WindowCommand::HideTargetAfterImmediateCloak {
+            target: super::WindowId(1),
+        };
+        fn _assert_coordinator_shield_api<A: unbound_app::Application>() {
+            let _: fn(&mut super::MultiWindowCoordinator<A>, super::WindowId) -> bool =
+                super::MultiWindowCoordinator::<A>::hide_target_window_after_immediate_cloak;
+            let _: fn(
+                &mut super::MultiWindowCoordinator<A>,
+            ) -> Vec<(super::WindowId, super::PendingShieldLiveSync)> =
+                super::MultiWindowCoordinator::<A>::take_pending_shield_syncs;
+        }
+
+        // 验证系统剪贴板序列号静态查询在门面层可直接访问。
+        let _seq: u64 = super::SystemClipboard::sequence_number();
     }
 }
 
