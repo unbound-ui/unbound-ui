@@ -197,7 +197,10 @@ pub const fn shell_chrome_text_style(
 
 /// 发射单个 `ShellChrome` 标签卡片底面图元（单图元 `RoundedRect`，支持可选高亮描边）。
 #[must_use]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared ShellChrome primitive helper passes explicit layout args directly"
+)]
 pub fn emit_shell_chrome_tab_card_surface(
     rect: Rect,
     active: bool,
@@ -353,7 +356,10 @@ pub fn emit_shell_chrome_close_glyph(
 }
 
 /// 发射共享标签关闭按钮图元：恒定 1 个 `4px` 圆角五态悬停/按压底框 + 2 条居中 `×` 解析交叉描边。
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared ShellChrome primitive helper passes explicit layout args directly"
+)]
 pub fn emit_shell_chrome_close_button_primitives(
     close_rect: Rect,
     phase: PointerPhase,

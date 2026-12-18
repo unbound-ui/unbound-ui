@@ -3190,7 +3190,12 @@ pub fn estimate_panel_tabs_rect(toolbar_rect: Rect, state: &DevToolsState) -> Re
     if cur_x + sep_pad * 2.0 + 1.0 < left_limit {
         cur_x += sep_pad * 2.0 + 1.0;
     }
-    Rect::new(cur_x, toolbar_rect.origin.y, (left_limit - cur_x).max(0.0), toolbar_rect.size.y)
+    Rect::new(
+        cur_x,
+        toolbar_rect.origin.y,
+        (left_limit - cur_x).max(0.0),
+        toolbar_rect.size.y,
+    )
 }
 
 /// 构建 DevTools 顶部面板栏的原生 [`TabsDesc`]（供渲染与水平滚轮溢出计算共享同一真源）。
@@ -3608,7 +3613,12 @@ fn emit_toolbar(
     // 3. 原生组件化顶层面板 Tab 栏（经由 DevToolsWidgetAdapter::emit_panel_tabs 复用 tabs.rs：
     //    紧凑 TabViewStyle::ShellChrome + shell_bottom_divider + Adaptive 自适应宽度 + 36px 零膨胀 + 末位 `+` 菜单 + 水平溢出滚轮）。
     let avail_tabs = (left_limit - cur_x).max(0.0);
-    let panel_tabs_rect = Rect::new(cur_x, toolbar_rect.origin.y, avail_tabs, toolbar_rect.size.y);
+    let panel_tabs_rect = Rect::new(
+        cur_x,
+        toolbar_rect.origin.y,
+        avail_tabs,
+        toolbar_rect.size.y,
+    );
     // 工具栏底边 1px DIVIDER 仅覆盖标签区左右两侧，标签区内部由 shell_bottom_divider 绕过激活卡片与外凹角无缝衔接。
     let divider_y = toolbar_rect.max().y - 1.0;
     if panel_tabs_rect.size.x <= 2.0 {
@@ -9087,7 +9097,10 @@ mod tests {
                 max_width: 144.0,
             }
         );
-        assert_eq!(narrow_desc.style, unbound_widgets::TabViewStyle::ShellChrome);
+        assert_eq!(
+            narrow_desc.style,
+            unbound_widgets::TabViewStyle::ShellChrome
+        );
         assert!(narrow_desc.shell_bottom_divider);
         assert_eq!(wide_desc.style, unbound_widgets::TabViewStyle::ShellChrome);
         assert!(wide_desc.shell_bottom_divider);
@@ -9202,7 +9215,7 @@ mod tests {
                     "secondary detail Pivot tab bar must keep Token::HEADER_BG strip"
                 );
                 for tab in DevToolsTab::ALL {
-                    let tab_hit = find_hit_rect(&emitted, devtools_tab_key(tab));
+                    let tab_hit = find_hit_rect(&emitted, crate::devtools_tab_key(tab));
                     assert!(
                         tab_hit.size.x > 0.0 && tab_hit.size.y > 0.0,
                         "secondary Pivot tab {tab:?} must keep valid hit rect"
