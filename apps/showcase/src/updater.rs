@@ -91,7 +91,7 @@ impl ShowcaseUpdater {
                 SHOWCASE_EXTERNAL_UPDATER_BIN,
             )
             .with_ed25519_public_key_hex(option_env!("UNBOUND_RELEASE_ED25519_PUBLIC_KEY_HEX"))
-            .with_lifecycle_flags(false, true);
+            .with_lifecycle_flags(false, false, true);
             UpdateSettingsBridge::from_config(fallback)
                 .expect("fallback AppUpdaterConfig should initialize")
         });
