@@ -3920,7 +3920,14 @@ pub fn draw_category_hub(
             }
         };
         entry_keys.push(key);
-        crate::list_transitions::push_grid_item(&mut flip_snapshot, key, local_rect);
+        let world_y = y + local_rect.origin.y;
+        let item_visible = world_y + HUB_CARD_H >= visible_top && world_y <= visible_bottom;
+        crate::list_transitions::push_grid_item_with_visibility(
+            &mut flip_snapshot,
+            key,
+            local_rect,
+            item_visible,
+        );
     }
     let category_epoch = state
         .active_category

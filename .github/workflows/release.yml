@@ -54,6 +54,12 @@ jobs:
       stage_dir_name: unbound-showcase
       skip_default_archive: true
       upload_installers: false
+      stamp_cargo_version: false
+      cache_workspace_crates: true
+      cargo_profile_release_lto: "off"
+      cargo_profile_release_codegen_units: "32"
+      cargo_profile_release_debug: "0"
+      cargo_profile_release_strip: "true"
       delta_enabled: true
       delta_window: 3
       delta_patch_threshold: "0.70"

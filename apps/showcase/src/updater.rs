@@ -69,9 +69,10 @@ impl ShowcaseUpdater {
         AppUpdaterConfig::new(
             SHOWCASE_RELEASE_REPO,
             SHOWCASE_APP_NAME,
-            env!("CARGO_PKG_VERSION"),
+            env!("SHOWCASE_APP_VERSION"),
             SHOWCASE_EXTERNAL_UPDATER_BIN,
         )
+        .with_ed25519_public_key_hex(option_env!("UNBOUND_RELEASE_ED25519_PUBLIC_KEY_HEX"))
     }
 
     /// 使用默认生产后端构造 Showcase 实时更新控制器。
@@ -86,9 +87,10 @@ impl ShowcaseUpdater {
             let fallback = AppUpdaterConfig::new(
                 SHOWCASE_RELEASE_REPO,
                 SHOWCASE_APP_NAME,
-                env!("CARGO_PKG_VERSION"),
+                env!("SHOWCASE_APP_VERSION"),
                 SHOWCASE_EXTERNAL_UPDATER_BIN,
             )
+            .with_ed25519_public_key_hex(option_env!("UNBOUND_RELEASE_ED25519_PUBLIC_KEY_HEX"))
             .with_lifecycle_flags(false, true);
             UpdateSettingsBridge::from_config(fallback)
                 .expect("fallback AppUpdaterConfig should initialize")

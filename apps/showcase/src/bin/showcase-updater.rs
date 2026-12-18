@@ -12,6 +12,6 @@ use unbound_updater_core::external_updater::{ExternalUpdaterOptions, run_cli};
 fn main() -> ExitCode {
     run_cli(ExternalUpdaterOptions::new(
         "showcase-updater",
-        env!("CARGO_PKG_VERSION"),
+        env!("SHOWCASE_APP_VERSION"),
     ))
 }
