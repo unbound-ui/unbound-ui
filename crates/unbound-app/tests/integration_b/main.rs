@@ -32,5 +32,6 @@ mod standard_dialogs_contract;
 mod surface_material_l3;
 mod surface_material_system;
 mod surface_overlay_contract;
+mod tree_view_horizontal_scroll;
 mod uui_1755_outline_focus_runtime;
 mod workspace_window_shell;

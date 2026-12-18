@@ -3207,6 +3207,15 @@ impl AppContext {
         self.layout_widget_rects.borrow().get(&key).copied()
     }
 
+    /// 查询指定树形视图中某可见行在最近一次标签塑形时是否发生文本截断（省略或视口裁剪）。
+    #[must_use]
+    pub fn is_tree_row_label_truncated(&self, tree_key: u64, row_key: u64) -> bool {
+        self.widget_state
+            .borrow()
+            .get::<TreeViewScrollSync>(tree_key)
+            .is_some_and(|sync| sync.truncated_row_labels.contains(&row_key))
+    }
+
     #[must_use]
     pub fn is_scrollbar_hovered(&self, key: u64) -> bool {
         let areas = self.scroll_areas.borrow();
@@ -6159,10 +6168,14 @@ pub struct TreeViewSkeletonRowSnapshot {
 /// 跟踪上次与运行时 [`unbound_widgets::ScrollState`] 对齐的纵向偏移，
 /// 仅在滚轮/滚动条相对上次同步发生增量变化时才同步到 [`unbound_widgets::TreeViewState`]，
 /// 防止每帧用旧滚轮值覆盖调用方通过 `scroll_by` / `scroll_to_row` 设置的程序化滚动。
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct TreeViewScrollSync {
+    /// 上次同步完成时 `ScrollState.offset().x` 的快照值。
+    last_wheel_x: f32,
     /// 上次同步完成时 `ScrollState.offset().y` 的快照值。
     last_wheel_y: f32,
+    /// 上一帧树形视图可见行中标签被截断（省略或视口裁剪）的行键集合。
+    truncated_row_labels: FxHashSet<u64>,
 }
 
 /// 声明式视图放置在布局树中的控件。
@@ -7061,8 +7074,12 @@ pub struct ScrollScopeBeginSpec {
 pub struct TreeViewSpec {
     /// 树形视图描述符。
     pub desc: unbound_widgets::TreeViewDesc,
+    /// 本帧水平滚动偏移（逻辑像素）。
+    pub scroll_x: f32,
     /// 本帧滚动偏移（逻辑像素）。
     pub scroll_y: f32,
+    /// 扁平化总内容宽度（逻辑像素；未开启水平滚动时为 `0.0`）。
+    pub content_width: f32,
     /// 扁平化总内容高度（逻辑像素）。
     pub content_height: f32,
     /// 当前指针悬停的单行出现键。
@@ -8210,6 +8227,16 @@ impl<'a> ViewBuilder<'a> {
             .rev()
             .find(|area| area.id == effective_key)
             .map_or(Vec2::ZERO, |area| area.to_scroll_view_desc().max_offset())
+    }
+
+    /// 查询指定树形视图中某可见行在最近一次标签塑形时是否发生文本截断（省略或视口裁剪）。
+    #[must_use]
+    pub fn is_tree_row_label_truncated(&self, tree_key: u64, row_key: u64) -> bool {
+        let effective_key = self.scoped_key(tree_key);
+        self.widget_state
+            .borrow()
+            .get::<TreeViewScrollSync>(effective_key)
+            .is_some_and(|sync| sync.truncated_row_labels.contains(&row_key))
     }
 
     /// 查询指定滚动区域当前是否正处于滚动条滑块拖拽态。
@@ -12006,36 +12033,67 @@ impl<'a> ViewBuilder<'a> {
                 );
             }
         }
-        // 仅当运行时 `ScrollState.offset().y` 相对上次同步水位发生变化时，
-        // 才将滚轮/滚动条增量同步到 `TreeViewState`，避免覆盖调用方通过 `scroll_by` / `scroll_to_row` 设置的程序化滚动。
+        // 仅当运行时 `ScrollState.offset()` 相对上次同步水位发生变化时，
+        // 才将二维滚轮/`Shift+Wheel`/滚动条增量同步到 `TreeViewState`，
+        // 避免覆盖调用方通过 `scroll_by` / `scroll_to_row` / `ensure_row_horizontally_visible` 设置的程序化滚动。
         {
             let mut store = self.widget_state.borrow_mut();
-            let wheel_y = store
+            let wheel_offset = store
                 .get::<unbound_widgets::ScrollState>(effective_key)
-                .map(|s| s.offset().y);
-            let last_wheel_y = store
-                .use_state::<TreeViewScrollSync>(effective_key)
-                .last_wheel_y;
-            if let Some(wy) = wheel_y {
-                let delta_y = wy - last_wheel_y;
-                if delta_y.abs() > 0.01 {
-                    // 使用含独立分区分隔行在内的完整内容高度，防止拖拽滑块到底部时被错误截断。
+                .map(unbound_widgets::ScrollState::offset);
+            let (last_wheel_x, last_wheel_y, prev_truncated) = {
+                let sync = store.use_state::<TreeViewScrollSync>(effective_key);
+                (
+                    sync.last_wheel_x,
+                    sync.last_wheel_y,
+                    sync.truncated_row_labels.clone(),
+                )
+            };
+            state.replace_truncated_row_labels(prev_truncated);
+            if let Some(wheel) = wheel_offset {
+                let delta_x: f32 = if desc.horizontal_scroll {
+                    wheel.x - last_wheel_x
+                } else {
+                    0.0
+                };
+                let delta_y = wheel.y - last_wheel_y;
+                if delta_x.abs() > 0.01 || delta_y.abs() > 0.01 {
+                    // 使用含独立分区分隔行在内的完整内容尺寸，防止拖拽滑块到底部/右端时被错误截断。
                     let full_content_h = state.content_height_with_row_height(desc.row_height);
-                    let s_desc = unbound_widgets::ScrollViewDesc::new(
+                    let full_content_w = if desc.horizontal_scroll {
+                        state.content_width_for_desc(&query_desc)
+                    } else {
+                        query_desc.rect.size.x
+                    };
+                    let mut s_desc = unbound_widgets::ScrollViewDesc::new(
                         query_desc.rect,
-                        Vec2::new(query_desc.rect.size.x, full_content_h),
+                        Vec2::new(full_content_w, full_content_h),
                     );
+                    if desc.horizontal_scroll {
+                        s_desc.axis = unbound_widgets::ScrollAxis::Both;
+                    }
+                    let target_x = if desc.horizontal_scroll {
+                        state.scroll_offset_x() + delta_x
+                    } else {
+                        0.0
+                    };
                     let target_y = state.scroll_offset() + delta_y;
-                    state.scroll.jump_to(&s_desc, Vec2::new(0.0, target_y));
-                    let synced_y = state.scroll_offset();
+                    state.scroll.jump_to(&s_desc, Vec2::new(target_x, target_y));
+                    let synced = state.scroll_offset_xy();
+                    let synced_x = if desc.horizontal_scroll {
+                        synced.x
+                    } else {
+                        0.0
+                    };
+                    let synced_y = synced.y;
                     if let Some(scroll_state) =
                         store.get_mut::<unbound_widgets::ScrollState>(effective_key)
                     {
-                        scroll_state.jump_to(&s_desc, Vec2::new(0.0, synced_y));
+                        scroll_state.jump_to(&s_desc, Vec2::new(synced_x, synced_y));
                     }
-                    store
-                        .use_state::<TreeViewScrollSync>(effective_key)
-                        .last_wheel_y = synced_y;
+                    let sync = store.use_state::<TreeViewScrollSync>(effective_key);
+                    sync.last_wheel_x = synced_x;
+                    sync.last_wheel_y = synced_y;
                 }
             }
         }
@@ -12051,8 +12109,6 @@ impl<'a> ViewBuilder<'a> {
                 anims.record_discrete_wake_ms(ms);
             }
         }
-        let scroll_y = state.scroll_offset();
-        let content_height = state.content_height_with_row_height(desc.row_height);
         let hovered_row = state.hovered_row();
         let rows = state
             .rows(&query_desc)
@@ -12077,6 +12133,20 @@ impl<'a> ViewBuilder<'a> {
                 }
             })
             .collect();
+        // 在 `state.rows(&query_desc)` 刷新缩进策略缓存与消费首帧 `pending_reveal` 后再采样滚动偏移与内容尺寸，
+        // 避免首帧虚拟探测视口宽度污染 `content_width` 或遗漏刚触发的水平定位偏移。
+        let scroll_x = if desc.horizontal_scroll {
+            state.scroll_offset_x()
+        } else {
+            0.0
+        };
+        let scroll_y = state.scroll_offset();
+        let content_width = if desc.horizontal_scroll {
+            state.content_width()
+        } else {
+            0.0
+        };
+        let content_height = state.content_height_with_row_height(desc.row_height);
         let has_active_subtree_transitions = state.has_active_subtree_transitions();
         let subtree_transition_settle_revision = state.subtree_transition_settle_revision();
         let collapsing_rows = state
@@ -12132,7 +12202,9 @@ impl<'a> ViewBuilder<'a> {
             node_desc,
             WidgetSpec::TreeView(Box::new(TreeViewSpec {
                 desc,
+                scroll_x,
                 scroll_y,
+                content_width,
                 content_height,
                 hovered_row,
                 rows,
@@ -23092,6 +23164,15 @@ impl<A: Application> AppRuntime<A> {
         if let Some(binding) = self.snapshot_cache_pool.as_ref() {
             binding.pool().on_device_recovered();
         }
+    }
+
+    /// 查询指定树形视图中某可见行在最近一次标签塑形时是否发生文本截断（省略或视口裁剪）。
+    #[must_use]
+    pub fn is_tree_row_label_truncated(&self, tree_key: u64, row_key: u64) -> bool {
+        self.widget_state
+            .borrow()
+            .get::<TreeViewScrollSync>(tree_key)
+            .is_some_and(|sync| sync.truncated_row_labels.contains(&row_key))
     }
 
     /// 判断指定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。

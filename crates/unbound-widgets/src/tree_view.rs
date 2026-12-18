@@ -1114,6 +1114,8 @@ pub struct TreeViewState {
     row_status_dots: FxHashMap<u64, Vec<TreeRowStatusDot>>,
     /// 按 `occurrence_key` 索引的多色分段标签表。
     row_label_spans: FxHashMap<u64, Vec<TreeRowLabelSpan>>,
+    /// 最近一次运行时标签塑形记录的发生截断（省略或视口裁剪）的可见行键集合。
+    truncated_row_labels: FxHashSet<u64>,
 }
 
 impl TreeViewState {
@@ -1174,6 +1176,7 @@ impl TreeViewState {
             row_secondary_texts: FxHashMap::default(),
             row_status_dots: FxHashMap::default(),
             row_label_spans: FxHashMap::default(),
+            truncated_row_labels: FxHashSet::default(),
         }
     }
 
@@ -2997,6 +3000,32 @@ impl TreeViewState {
         self.recompute_max_row_width();
     }
 
+    /// 查询指定行在最近一次标签塑形中是否发生文本截断（省略号截断或水平滚动视口裁剪）。
+    #[must_use]
+    pub fn is_row_label_truncated(&self, occurrence_key: u64) -> bool {
+        self.truncated_row_labels.contains(&occurrence_key)
+    }
+
+    /// 更新单行标签的截断状态标记。
+    pub fn set_row_label_truncated(&mut self, occurrence_key: u64, truncated: bool) {
+        if truncated {
+            self.truncated_row_labels.insert(occurrence_key);
+        } else {
+            self.truncated_row_labels.remove(&occurrence_key);
+        }
+    }
+
+    /// 用本帧塑形结果整体替换已记录的截断行键集合。
+    pub fn replace_truncated_row_labels(&mut self, rows: impl IntoIterator<Item = u64>) {
+        self.truncated_row_labels.clear();
+        self.truncated_row_labels.extend(rows);
+    }
+
+    /// 清空已记录的行标签截断状态。
+    pub fn clear_truncated_row_labels(&mut self) {
+        self.truncated_row_labels.clear();
+    }
+
     /// 显式设置水平内容宽度下限（逻辑像素）。
     pub fn set_content_width(&mut self, width: f32) {
         self.explicit_content_width = if width.is_finite() {
@@ -3903,7 +3932,7 @@ impl TreeViewState {
         occurrence_key: u64,
         behavior: ScrollBehavior,
     ) -> bool {
-        if !desc.horizontal_scroll || desc.rect.size.x <= 0.0 {
+        if !desc.horizontal_scroll || !desc.rect.size.x.is_finite() || desc.rect.size.x <= 0.0 {
             return false;
         }
         let Some(row) = self.order.iter().copied().find(|r| r.id == occurrence_key) else {
@@ -9319,5 +9348,24 @@ mod tests {
         // 立即模式直接回到 0.0
         assert!(state.ensure_row_horizontally_visible(&desc, 1, ScrollBehavior::Instant));
         assert!((state.scroll_offset_x() - 0.0).abs() < 1e-4);
+
+        // 6. NaN / Inf 视口宽防御：必须安全返回 false 且不污染滚动状态
+        let mut nan_desc = desc.clone();
+        nan_desc.rect.size.x = f32::NAN;
+        assert!(!state.ensure_row_horizontally_visible(&nan_desc, 2, ScrollBehavior::Instant));
+        assert!((state.scroll_offset_x() - 0.0).abs() < 1e-4);
+        nan_desc.rect.size.x = f32::INFINITY;
+        assert!(!state.ensure_row_horizontally_visible(&nan_desc, 2, ScrollBehavior::Instant));
+
+        // 7. 行标签截断状态查询与批量替换
+        assert!(!state.is_row_label_truncated(1));
+        state.set_row_label_truncated(1, true);
+        assert!(state.is_row_label_truncated(1));
+        state.replace_truncated_row_labels([2, 3]);
+        assert!(!state.is_row_label_truncated(1));
+        assert!(state.is_row_label_truncated(2));
+        assert!(state.is_row_label_truncated(3));
+        state.clear_truncated_row_labels();
+        assert!(!state.is_row_label_truncated(2));
     }
 }
