@@ -11,6 +11,15 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../assets/icons/unbound-ui.ico");
     println!("cargo:rerun-if-changed=../../assets/icons/unbound-ui.svg");
+    println!("cargo:rerun-if-env-changed=RELEASE_VERSION");
+
+    // 优先使用发版流水线注入的 RELEASE_VERSION，避免修改根 Cargo.toml 击穿工作区编译缓存。
+    let version = env::var("RELEASE_VERSION")
+        .ok()
+        .map(|raw| raw.trim().trim_start_matches(['v', 'V']).to_string())
+        .filter(|ver| !ver.is_empty())
+        .unwrap_or_else(|| env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| String::from("0.1.0")));
+    println!("cargo:rustc-env=SHOWCASE_APP_VERSION={version}");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -39,7 +48,6 @@ fn main() {
         return;
     }
 
-    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| String::from("0.1.0"));
     let (major, minor, patch) = parse_semver_triple(&version);
     let rc_content = render_rc_script(&icon_path, &version, major, minor, patch);
     let rc_path = out_dir.join("showcase.rc");
