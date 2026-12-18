@@ -2,6 +2,7 @@
 
 use unbound_gpu::data::PrimType;
 use unbound_math::{Rect, Vec2};
+use unbound_text::GlyphQuad;
 use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
 use unbound_widgets::dag_table::SelectionMode;
 use unbound_widgets::elided_text::{ELLIPSIS, ElideMode};
@@ -13,8 +14,9 @@ use unbound_widgets::{
     DagTableRow, DagTableState, EdgeStyle, INLINE_BADGE_DEFAULT_MAX_COLUMN_RATIO,
     INLINE_BADGE_DEFAULT_MAX_WIDTH, InlineBadgeItem, InlineBadgeStripDesc, LaneColorSlot,
     LaneIndex, PersistKey, RowEmphasis, ScrollPersistence, SelectionModifiers,
-    dag_lane_resize_node, emit_dag_table, emit_inline_badge_strip, inline_badge_overflow_node,
-    measure_inline_badge_strip, merge_passthrough_runs, recommended_lane_column_width,
+    dag_lane_resize_node, dag_row_node, emit_dag_table, emit_inline_badge_strip,
+    inline_badge_overflow_node, measure_inline_badge_strip, merge_passthrough_runs,
+    recommended_lane_column_width,
 };
 
 /// 等宽模拟文本测量器（每字符 7.0 逻辑像素），提供稳定可重复的几何测试基线。
@@ -216,6 +218,156 @@ fn dag_table_single_scroll_host_zero_misalignment_and_explicit_persistence() {
         out.surfaces[0].surface_override,
         Some(SurfaceOverride::Style(SurfaceStyle::Solid))
     );
+
+    // 真实半行滚动与吸顶裁剪硬断言：
+    // 视口主体高 120px（3.75 行）容纳 7 行数据，向下滚动非整行 delta_y = 13.5px 后：
+    // 1) 可见行屏幕 Y 坐标精确平移 `before_y - after_y == delta_y`；
+    // 2) 主体行装饰图元与单元格字形均绑定 `body_rect()` 裁剪节点；
+    // 3) 所有注册行 `HitRegion` 严格落于 `body_rect()` 内（绝不侵入固定表头或溢出表底）。
+    let scroll_desc = DagTableDesc::new(
+        Rect::new(10.0, 20.0, 900.0, 152.0), // 表头 32px + 主体 120px
+        vec![
+            ColumnSpec::new("Summary", 420.0),
+            ColumnSpec::new("Owner", 160.0),
+        ],
+        persistence,
+    );
+    let body = scroll_desc.body_rect();
+    let header = scroll_desc.header_rect();
+    let sample_glyph = [GlyphQuad {
+        rect: Rect::new(120.0, body.origin.y + 8.0, 10.0, 14.0),
+        uv: [0.0, 0.0, 0.5, 0.5],
+        layer: 0,
+        msdf: false,
+        color: false,
+        phase: 0,
+    }];
+    let rows_with_glyphs: Vec<DagTableRow<'_>> = layout_res
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(index, layout)| DagTableRow {
+            index,
+            layout,
+            emphasis: RowEmphasis::Normal,
+            cell_glyphs: &sample_glyph,
+        })
+        .collect();
+
+    let mut scroll_state = DagTableState::new();
+    let _ = scroll_state.jump_to_offset_f64(&scroll_desc, layout_res.rows.len(), 0.0);
+    let before_y = scroll_desc
+        .row_rect(1, scroll_state.scroll_y_f64())
+        .origin
+        .y;
+    let before_out = emit_dag_table(
+        778,
+        &scroll_desc,
+        &scroll_state,
+        layout_res.rows.len(),
+        layout_res.max_lanes,
+        &rows_with_glyphs,
+        &[],
+        ControlState::default(),
+    );
+
+    let delta_y = 13.5_f64;
+    let _ = scroll_state.scroll_by_f64(&scroll_desc, layout_res.rows.len(), delta_y);
+    let after_y = scroll_desc
+        .row_rect(1, scroll_state.scroll_y_f64())
+        .origin
+        .y;
+    assert!(
+        (f64::from(before_y - after_y) - delta_y).abs() < 1e-3,
+        "row 1 screen Y delta mismatch: before={before_y}, after={after_y}, expected delta={delta_y}"
+    );
+
+    let after_out = emit_dag_table(
+        778,
+        &scroll_desc,
+        &scroll_state,
+        layout_res.rows.len(),
+        layout_res.max_lanes,
+        &rows_with_glyphs,
+        &[],
+        ControlState::default(),
+    );
+
+    // 验证行 1 在发射的 `HitRegion` 中同样精确平移 delta_y。
+    let row1_key = dag_row_node(778, 1);
+    let before_row1_hit = before_out
+        .sub_hits
+        .iter()
+        .find(|hit| hit.node == row1_key)
+        .expect("row 1 hit before scroll");
+    let after_row1_hit = after_out
+        .sub_hits
+        .iter()
+        .find(|hit| hit.node == row1_key)
+        .expect("row 1 hit after scroll");
+    assert!(
+        (f64::from(before_row1_hit.bounds.origin.y - after_row1_hit.bounds.origin.y) - delta_y)
+            .abs()
+            < 1e-3,
+        "row 1 hit Y delta mismatch: before={}, after={}",
+        before_row1_hit.bounds.origin.y,
+        after_row1_hit.bounds.origin.y
+    );
+
+    // 验证存在等于 `body_rect()` 的裁剪节点，且全部主体行装饰图元与单元格字形均绑定该裁剪节点。
+    let expected_body_aabb = body.to_min_max_array();
+    let body_clip_idx = after_out
+        .clips
+        .iter()
+        .position(|clip| clip.aabb_clip == expected_body_aabb)
+        .expect("expected body_rect clip node") as u32;
+    let glyph_prims: Vec<_> = after_out
+        .primitives
+        .iter()
+        .filter(|p| p.prim_type() == PrimType::Glyph)
+        .collect();
+    assert!(!glyph_prims.is_empty());
+    for prim in glyph_prims {
+        assert_eq!(prim.clip_idx, body_clip_idx);
+    }
+    let clipped_row_chrome_count = after_out
+        .primitives
+        .iter()
+        .filter(|p| p.clip_idx == body_clip_idx && p.prim_type() == PrimType::RoundedRect)
+        .count();
+    assert!(
+        clipped_row_chrome_count >= 4 * 4,
+        "expected visible row chrome primitives bound to body_clip_idx, got {clipped_row_chrome_count}"
+    );
+
+    // 验证所有注册的行 `HitRegion` 严格落于 `body_rect()` 内且不侵入 `header_rect()`。
+    let mut row_hit_count = 0usize;
+    for row_idx in 0..layout_res.rows.len() {
+        let key = dag_row_node(778, row_idx);
+        if let Some(hit) = after_out.sub_hits.iter().find(|h| h.node == key) {
+            row_hit_count += 1;
+            assert!(
+                hit.bounds.origin.y >= body.origin.y && hit.bounds.origin.y >= header.max().y,
+                "row {row_idx} hit intruded into header: {:?}",
+                hit.bounds
+            );
+            assert!(
+                hit.bounds.max().y <= body.max().y,
+                "row {row_idx} hit overflowed body bottom: {:?}",
+                hit.bounds
+            );
+            assert!(hit.bounds.size.y > 0.0);
+        }
+    }
+    assert!(row_hit_count >= 4);
+    // 第 0 行经半行滚动后被裁剪为可见残片，顶边严格对齐 body.origin.y 且高度小于完整行高。
+    let row0_hit = after_out
+        .sub_hits
+        .iter()
+        .find(|h| h.node == dag_row_node(778, 0))
+        .expect("row 0 clipped hit");
+    assert!((row0_hit.bounds.origin.y - body.origin.y).abs() < 1e-3);
+    assert!(row0_hit.bounds.size.y < DAG_ROW_HEIGHT_BALANCED);
 }
 
 #[test]

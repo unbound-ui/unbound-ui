@@ -1172,6 +1172,20 @@ fn emit_node_glyph(
     }
 }
 
+/// 计算两个矩形的交集；无有效正面积重叠时返回 `None`。
+#[inline]
+fn intersect_rect(a: Rect, b: Rect) -> Option<Rect> {
+    let min_x = a.origin.x.max(b.origin.x);
+    let min_y = a.origin.y.max(b.origin.y);
+    let max_x = a.max().x.min(b.max().x);
+    let max_y = a.max().y.min(b.max().y);
+    if max_x <= min_x || max_y <= min_y {
+        None
+    } else {
+        Some(Rect::new(min_x, min_y, max_x - min_x, max_y - min_y))
+    }
+}
+
 /// 发射单滚动宿主虚拟化泳道表格（含纯色底板、固定表头、Stable Shape 行装饰、裁剪后的泳道解析矢量图元、
 /// 叠加滚动条、显式 [`ScrollPersistence`] 可滚动区域与完整无障碍树）。
 #[must_use]
@@ -1228,8 +1242,11 @@ pub fn emit_dag_table(
 
     // 注册第 0 列冻结泳道列内裁剪节点，确保超宽泳道安全裁切不溢出到数据列。
     let lane_clip_idx = out.push_clip(GpuClipNode::from_aabb(lane_body_rect.to_min_max_array()));
+    // 注册主体视口裁剪节点，确保半行滚动时行装饰与单元格文本绝不越界覆绘固定表头或溢出表底。
+    let body_clip_idx = out.push_clip(GpuClipNode::from_aabb(body.to_min_max_array()));
 
     // 1. 发射每行 Stable Shape 恒定 4 槽行级装饰图元（底板 + 状态叠层 + 左侧选中条 + 1px 底线）与数据字形。
+    let body_prim_start = out.primitives.len();
     for row in rows {
         let row_rect = desc.row_rect(row.index, state.scroll_y_f64());
         if row_rect.max().y <= body.origin.y || row_rect.origin.y >= body.max().y {
@@ -1289,6 +1306,9 @@ pub fn emit_dag_table(
             &mut out.primitives,
             &mut out.payloads,
         );
+    }
+    for prim in &mut out.primitives[body_prim_start..] {
+        prim.clip_idx = body_clip_idx;
     }
 
     // 2. 发射第 0 列泳道解析矢量连线与节点（全部绑定至 `lane_clip_idx` 实现列内安全裁切）。
@@ -1641,20 +1661,21 @@ pub fn emit_dag_table(
             false,
         );
 
-        // 各可见行子命中区与语义节点。
+        // 各可见行子命中区与语义节点（严格与 `body_rect()` 求交裁剪，防止半行滚动侵入固定表头或表底）。
         for row in rows {
             let row_rect = desc.row_rect(row.index, state.scroll_y_f64());
-            if row_rect.max().y <= body.origin.y || row_rect.origin.y >= body.max().y {
+            let Some(clipped_row) = intersect_rect(row_rect, body) else {
                 continue;
-            }
+            };
             let r_key = dag_row_node(node, row.index);
-            let mut row_a11y = A11yNode::new(Role::Row, format!("Row {}", row.index + 1), row_rect)
-                .clickable()
-                .with_position_in_set(row.index + 1, total_rows.max(1));
+            let mut row_a11y =
+                A11yNode::new(Role::Row, format!("Row {}", row.index + 1), clipped_row)
+                    .clickable()
+                    .with_position_in_set(row.index + 1, total_rows.max(1));
             row_a11y.selected = state.is_selected(row.layout.id);
             out.with_sub_control(
                 r_key,
-                HitRegion::new(r_key, CONTROL_LAYER, u32::from(desc.z) + 5, row_rect)
+                HitRegion::new(r_key, CONTROL_LAYER, u32::from(desc.z) + 5, clipped_row)
                     .with_cursor(CursorKind::Pointer),
                 row_a11y,
                 false,
