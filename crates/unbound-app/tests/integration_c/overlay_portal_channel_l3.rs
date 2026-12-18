@@ -1383,3 +1383,330 @@ fn l2_window_content_overlay_media_clamped_below_floating_surface() {
         "non-portal SurfaceChrome card z={card_min_z} must preserve container surface_z (> 0, <= 680)"
     );
 }
+
+/// #2230 复合叠层场景：`WindowContentOverlay` 内含高饱和 `Image` / `ExternalImage` / `Video`，
+/// 同帧叠加 2 个重叠 `FloatingSurface` + 2 个重叠 `Flyout` + 1 个 `StandardModal`（共 5 层并发亚克力 Backdrop）。
+mod composite_wco_five_backdrop_regression {
+    use super::*;
+    use std::collections::BTreeSet;
+    use unbound_app::{
+        FloatingSurfaceDesc, FlyoutDesc, FlyoutExtent, ModalSizePreset, StandardModal,
+        VideoSurfaceDesc, VideoSurfaceHandle, WINDOW_CONTENT_OVERLAY_Z_BASE,
+        WindowContentOverlayDesc,
+    };
+    use unbound_asset::{VideoColorSpace, VideoFramePayload, VideoPixelFormat};
+    use unbound_gpu::MAX_BACKDROP_TIERS;
+    use unbound_theme::SurfaceStyle;
+    use unbound_widgets::{ImageDesc, ObjectFit, OverlayKind};
+
+    const WCO_KEY: u64 = 0x2230_5001;
+    const WCO_ROW: u64 = 0x2230_5002;
+    const WCO_IMG: u64 = 0x2230_5003;
+    const WCO_EXT_IMG: u64 = 0x2230_5004;
+    const WCO_VIDEO: u64 = 0x2230_5005;
+
+    const FLOAT_A_KEY: u64 = 0x2230_5101;
+    const FLOAT_A_TEXT: u64 = 0x2230_5102;
+    const FLOAT_B_KEY: u64 = 0x2230_5111;
+    const FLOAT_B_TEXT: u64 = 0x2230_5112;
+
+    const FLYOUT_A_KEY: u64 = 0x2230_5201;
+    const FLYOUT_A_TEXT: u64 = 0x2230_5202;
+    const FLYOUT_B_KEY: u64 = 0x2230_5211;
+    const FLYOUT_B_TEXT: u64 = 0x2230_5212;
+
+    const MODAL_KEY: u64 = 0x2230_5301;
+    const MODAL_TEXT: u64 = 0x2230_5302;
+
+    #[derive(Default)]
+    struct CompositeFiveBackdropApp {
+        yellow_ext: Option<ExternalTextureHandle>,
+        video_handle: Option<VideoSurfaceHandle>,
+    }
+
+    impl CompositeFiveBackdropApp {
+        fn ensure_media_uploaded(rt: &mut AppRuntime<Self>) {
+            if rt.application().yellow_ext.is_none() {
+                let mut rgba = Vec::with_capacity(64 * 64 * 4);
+                for _ in 0..(64 * 64) {
+                    rgba.extend_from_slice(&[255, 220, 20, 255]);
+                }
+                let handle = rt.asset_hub_mut().upload_external_rgba8(64, 64, true, rgba);
+                rt.application_mut().yellow_ext = Some(handle);
+                rt.invalidate();
+            }
+            if rt.application().video_handle.is_none() {
+                let vh = rt.asset_hub_mut().create_video_surface();
+                let bytes = VideoPixelFormat::Nv12.estimated_source_vram_bytes(64, 64) as usize;
+                let frame = VideoFramePayload::from_nv12(
+                    64,
+                    64,
+                    VideoColorSpace::bt709_limited(),
+                    0,
+                    vec![220u8; bytes],
+                )
+                .expect("valid nv12 frame");
+                rt.asset_hub_mut()
+                    .submit_video_frame(vh, frame)
+                    .expect("submit video frame");
+                rt.application_mut().video_handle = Some(vh);
+                rt.invalidate();
+            }
+        }
+    }
+
+    impl Application for CompositeFiveBackdropApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let yellow_ext = self.yellow_ext;
+            let video_handle = self.video_handle;
+
+            // 1. 全窗 WindowContentOverlay（z_base = 1020），内部并排铺满高饱和 Image / ExternalImage / Video。
+            let wco = WindowContentOverlayDesc::new(WCO_KEY)
+                .full_window()
+                .opaque_occludes_background(true);
+            let _ = ui.window_content_overlay(wco, |ov, bounds| {
+                let row = RawNodeDesc::container()
+                    .row()
+                    .width(Dim::px(bounds.width().max(1.0)))
+                    .height(Dim::px(bounds.height().max(1.0)))
+                    .fill_rgba([240, 30, 30, 255]);
+                ov.container(WCO_ROW, row, |r| {
+                    let img_desc = ImageDesc::new(
+                        Rect::new(0.0, 0.0, 300.0, 600.0),
+                        Vec2::new(300.0, 600.0),
+                        0,
+                    );
+                    r.image(WCO_IMG, img_desc);
+
+                    let ext_handle = yellow_ext.unwrap_or(ExternalTextureHandle(77));
+                    r.image_external(
+                        WCO_EXT_IMG,
+                        ext_handle,
+                        Vec2::new(300.0, 600.0),
+                        ObjectFit::Fill,
+                    );
+
+                    if let Some(vh) = video_handle {
+                        r.video_surface(
+                            WCO_VIDEO,
+                            VideoSurfaceDesc::new(vh, Vec2::new(300.0, 600.0)),
+                        );
+                    }
+                });
+            });
+
+            // 2. 第 1 / 2 层 Backdrop：两个轻微重叠的亚克力 FloatingSurface（强制拆出 2 个不同 WindowOverlay split_z）。
+            let float_a = FloatingSurfaceDesc::new(Vec2::new(30.0, 30.0))
+                .with_width(FlyoutExtent::fixed(240.0))
+                .with_height(FlyoutExtent::fixed(130.0));
+            ui.floating_surface(FLOAT_A_KEY, float_a, |fs| {
+                fs.text_primary(FLOAT_A_TEXT, "Float A", 13.0, 500);
+            });
+
+            let float_b = FloatingSurfaceDesc::new(Vec2::new(240.0, 40.0))
+                .with_width(FlyoutExtent::fixed(280.0))
+                .with_height(FlyoutExtent::fixed(130.0));
+            ui.floating_surface(FLOAT_B_KEY, float_b, |fs| {
+                fs.text_primary(FLOAT_B_TEXT, "Float B", 13.0, 500);
+            });
+
+            // 3. 第 3 / 4 层 Backdrop：两个轻微重叠的亚克力 Flyout（强制拆出 2 个不同 Popup split_z）。
+            let flyout_a = FlyoutDesc::floating_at(Vec2::new(340.0, 430.0))
+                .with_kind(OverlayKind::Popover)
+                .with_width(FlyoutExtent::fixed(240.0))
+                .with_height(FlyoutExtent::fixed(130.0));
+            let _ = ui.flyout(FLYOUT_A_KEY, flyout_a, |fl| {
+                fl.body(|v| {
+                    v.text_primary(FLYOUT_A_TEXT, "Flyout A", 13.0, 500);
+                });
+            });
+
+            let flyout_b = FlyoutDesc::floating_at(Vec2::new(550.0, 440.0))
+                .with_kind(OverlayKind::Popover)
+                .with_width(FlyoutExtent::fixed(260.0))
+                .with_height(FlyoutExtent::fixed(130.0));
+            let _ = ui.flyout(FLYOUT_B_KEY, flyout_b, |fl| {
+                fl.body(|v| {
+                    v.text_primary(FLYOUT_B_TEXT, "Flyout B", 13.0, 500);
+                });
+            });
+
+            // 4. 第 5 层并发 Backdrop：StandardModal（ZBand::Modal），触发 MAX_BACKDROP_TIERS=4 自动降级为不透明 Solid 实底。
+            let modal = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm).title("Modal Layer");
+            let _ = ui.modal(modal, |body| {
+                body.text_primary(MODAL_TEXT, "Modal Content", 13.0, 400);
+            });
+        }
+    }
+
+    #[test]
+    fn l2_composite_wco_media_and_five_backdrop_overlays_pass_audit_and_ordering() {
+        let mut rt = AppRuntime::new(CompositeFiveBackdropApp::default(), Vec2::new(900.0, 600.0));
+        rt.set_theme(ThemeKind::Dark);
+        rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+        CompositeFiveBackdropApp::ensure_media_uploaded(&mut rt);
+        rt.frame(1.0 / 60.0);
+
+        // 1. 7 项浮层栈帧审计全部零违例。
+        rt.last_frame_overlay_audit().assert_clean();
+
+        // 2. 去重正值 BackdropRequest split_z 严守 MAX_BACKDROP_TIERS = 4。
+        let distinct_z: BTreeSet<u16> = rt
+            .scene()
+            .backdrops
+            .iter()
+            .filter(|b| b.z > 0)
+            .map(|b| b.z)
+            .collect();
+        assert_eq!(
+            distinct_z.len(),
+            MAX_BACKDROP_TIERS,
+            "5 concurrent acrylic overlays must retain exactly MAX_BACKDROP_TIERS={MAX_BACKDROP_TIERS} backdrop splits, got {distinct_z:?}"
+        );
+
+        // 3. WindowContentOverlay 内媒体全部钳制在 [1020, 1083]，严格低于所有上层浮层底板。
+        let span_range = |key: u64| -> (u16, u16) {
+            let (s, e) = rt.scene().node_spans[&key];
+            let sl = &rt.scene().primitives[s as usize..e as usize];
+            let min_z = sl.iter().map(|p| p.depth_u16()).min().expect("min z");
+            let max_z = sl.iter().map(|p| p.depth_u16()).max().expect("max z");
+            (min_z, max_z)
+        };
+        let wco_base = WINDOW_CONTENT_OVERLAY_Z_BASE;
+        let mut wco_max = 0u16;
+        for media_key in [WCO_IMG, WCO_EXT_IMG, WCO_VIDEO] {
+            let (lo, hi) = span_range(media_key);
+            assert!(
+                lo >= wco_base && hi <= wco_base + 63,
+                "WCO media {media_key:#x} range [{lo}, {hi}] escaped [{wco_base}, {}]",
+                wco_base + 63
+            );
+            wco_max = wco_max.max(hi);
+        }
+
+        let (float_a_min, _) = span_range(FLOAT_A_KEY);
+        let (float_b_min, _) = span_range(FLOAT_B_KEY);
+        let (flyout_a_min, _) = span_range(FLYOUT_A_KEY);
+        let (flyout_b_min, _) = span_range(FLYOUT_B_KEY);
+        assert!(
+            wco_max < float_a_min,
+            "WCO max {wco_max} must be < Float A {float_a_min}"
+        );
+        assert!(
+            float_a_min < float_b_min,
+            "Float A {float_a_min} must be < Float B {float_b_min}"
+        );
+        assert!(
+            float_b_min < flyout_a_min,
+            "Float B {float_b_min} must be < Flyout A {flyout_a_min}"
+        );
+        assert!(
+            flyout_a_min < flyout_b_min,
+            "Flyout A {flyout_a_min} must be < Flyout B {flyout_b_min}"
+        );
+    }
+
+    #[cfg(feature = "offscreen-test")]
+    #[test]
+    fn l3_offscreen_composite_wco_media_and_five_backdrop_overlays_preserve_backgrounds() {
+        use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness};
+
+        let mut harness =
+            match OffscreenTestHarness::try_new(CompositeFiveBackdropApp::default(), 900, 600) {
+                Ok(h) => h.with_on_before_render(|rt| {
+                    rt.set_theme(ThemeKind::Dark);
+                    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+                    CompositeFiveBackdropApp::ensure_media_uploaded(rt);
+                }),
+                Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+                    eprintln!("skipping L3 composite overlay pixel test: {reason}");
+                    return;
+                }
+                Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+            };
+
+        // 首帧挂载全部浮层并启动入场动效，次帧推进 0.5s 令 PopupSlide / ModalScale 进入稳态再做像素断言。
+        let _ = harness
+            .render_frame(1.0 / 60.0)
+            .expect("render initial composite WCO + 5-backdrop overlay frame");
+        let frame = harness
+            .render_frame(0.5)
+            .expect("render steady-state composite WCO + 5-backdrop overlay scene");
+        harness.runtime().last_frame_overlay_audit().assert_clean();
+
+        let sample = |x: u32, y: u32| -> [u8; 3] {
+            let idx = ((y * frame.width + x) * 4) as usize;
+            [frame.rgba[idx], frame.rgba[idx + 1], frame.rgba[idx + 2]]
+        };
+
+        // 1. 参照点：WindowContentOverlay 中未被浮层面板遮挡的亮黄色 ExternalImage 区域 (450, 18)
+        //    （受 StandardModal 全窗半透明暗幕调制后仍呈高饱和黄色，如 [187, 160, 11]）。
+        let ref_yellow = sample(450, 18);
+        assert!(
+            ref_yellow[0] > 150
+                && ref_yellow[1] > 130
+                && ref_yellow[2] < 50
+                && i32::from(ref_yellow[0]) - i32::from(ref_yellow[2]) > 120,
+            "reference WCO yellow ExternalImage at (450, 18) must remain saturated yellow under modal scrim, got {ref_yellow:?}"
+        );
+
+        let entry_bounds = |key: u64| -> Rect {
+            harness
+                .runtime()
+                .overlays()
+                .stack()
+                .entries()
+                .iter()
+                .find(|e| e.node == key)
+                .unwrap_or_else(|| panic!("overlay entry {key:#x} missing from OverlayStack"))
+                .bounds
+        };
+
+        // 2. FloatingSurface B 非文字背景区域（右下角内侧，避开左上角文字），正下方是亮黄色 ExternalImage。
+        //    必须呈现深色亚克力底板而非被底层亮黄色直接覆盖（R 通道与黄蓝色差显著低于暴露媒体）。
+        let float_b_bounds = entry_bounds(FLOAT_B_KEY);
+        let fbx = (float_b_bounds.max().x - 24.0).clamp(310.0, 590.0).round() as u32;
+        let fby = (float_b_bounds.max().y - 16.0).round() as u32;
+        let float_b_bg = sample(fbx, fby);
+        assert!(
+            float_b_bg[0] < ref_yellow[0].saturating_sub(40)
+                && i32::from(float_b_bg[0]) - i32::from(float_b_bg[2]) < 90,
+            "WCO yellow media bled through FloatingSurface B background at ({fbx}, {fby}) bounds={float_b_bounds:?}: bg={float_b_bg:?}, ref={ref_yellow:?}"
+        );
+
+        // 3. Flyout A 非文字背景区域（右下角内侧，避开左上角文字），正下方是亮黄色 ExternalImage。
+        let flyout_a_bounds = entry_bounds(FLYOUT_A_KEY);
+        let fax = (flyout_a_bounds.max().x - 24.0).clamp(310.0, 590.0).round() as u32;
+        let fay = (flyout_a_bounds.max().y - 16.0).round() as u32;
+        let flyout_a_bg = sample(fax, fay);
+        assert!(
+            flyout_a_bg[0] < ref_yellow[0].saturating_sub(40)
+                && i32::from(flyout_a_bg[0]) - i32::from(flyout_a_bg[2]) < 90,
+            "WCO yellow media bled through Flyout A background at ({fax}, {fay}) bounds={flyout_a_bounds:?}: bg={flyout_a_bg:?}, ref={ref_yellow:?}"
+        );
+
+        // 4. StandardModal（第 5 层并发 Backdrop，自动降级为不透明 Solid ACRYLIC_FALLBACK）
+        //    非文字背景区域（模态框右下角内侧避开标题与正文），正下方是亮黄色 ExternalImage。
+        let modal_bounds = entry_bounds(MODAL_KEY);
+        let mx = (modal_bounds.max().x - 24.0).round() as u32;
+        let my = (modal_bounds.max().y - 24.0).round() as u32;
+        let modal_bg = sample(mx, my);
+        assert!(
+            modal_bg[0] < 110 && modal_bg[1] < 110 && modal_bg[2] < 110,
+            "5th-tier StandardModal degraded solid background at ({mx}, {my}) bounds={modal_bounds:?} must stay opaque dark (no yellow/mid-layer bleed), got {modal_bg:?}"
+        );
+    }
+}

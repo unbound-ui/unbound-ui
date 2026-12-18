@@ -112,3 +112,13 @@
 - **帧级 `OverlayStackAudit` 审计器与静态门禁扩展（#2199）**：
   - `AppRuntime::frame` 帧末自动执行 `OverlayStackAudit` 校验四条硬不变量：（1）原子 Z 包络（`max_prim_z / max_text_z / max_hit_z <= min_surface_z + 63`、文本严格高于父容器、`min_hit_z >= min_surface_z`）；（2）锚点压制（`surface_z > anchor_effective_z` 且 `hit_z > anchor_effective_z`）；（3）无幽灵透明底板（`SurfaceChrome::overlay` 主底板 `resolved_fill_opacity < 0.5` 当且仅当同帧存在配对 `BackdropRequest`）；（4）展开态菜单启用项中心点经 `router.pick` 精确命中自身。调试构建自动输出 `tracing::warn!`，`HeadlessTestHarness` 默认开启硬断言门禁（`with_overlay_stack_audit` 可切换）。
   - `scripts/check_overlay_hygiene.py` 新增 3 条全局零违例规则：`dropped-backdrop-resolve`（拦截 `.resolve(...).primitives` 丢弃 `backdrop`）、`flyout-window-overlay-downgrade`（拦截 `FlyoutDesc::anchored(...).with_kind(WindowOverlay | FloatingChrome)`）、`devtools-raw-z-offset`（拦截 `crates/unbound-devtools/src/` 手写 `z_handle + <literal>`）。
+
+## 后续修订注记（#2227 / #2228 / #2229 / #2230）
+
+- **全发射器 `ZResolver` 收口与取消预烘焙绝对 `z`（#2228）**：`layout_pending` 全部发射器统一接入 `ZResolver`，浮层域图元严格约束在 `[z_base, z_base + 63]`；容器 `BoxSurface` / `BoxOutline` / `InteractiveHit` 改为存储相对偏移 `local_z_offset` 并在布局后发射阶段统一解析，彻底废除手工反推重基准补丁；`WORKSPACE_Z_WINDOW_CONTENT_OVERLAY` 对齐至 `WINDOW_CONTENT_OVERLAY_Z_BASE = 1020`，`FloatingSurface` 在 `WindowContentOverlay` 激活时基线抬升至 `z_index + 128` 以上；修复非 Portal 容器 `emit_surface_chrome` 覆写 `z = 0` 的缺陷。
+- **多段后景超限安全降级（#2229）**：同帧去重正值 `split_z` 超过 `MAX_BACKDROP_TIERS = 4` 时，超限高层自动降级为不透明 `Solid`（`Token::ACRYLIC_FALLBACK`）实底随对应高层 `UiPass` 绘制，严禁合并入 `tiers[3]` 提前合成。
+- **三重防回归门禁与架构边界（#2230）**：
+  - `OverlayStackAudit` 扩展至 7 条帧级硬不变量：纳入 `WindowContentOverlay` 子树原子包络审计，新增 `CrossLayerPenetration`（常规流/`WindowContentOverlay` 的 `max_z` 严格小于上层活跃 `FloatingSurface`/`Popup`/`Modal`/`TopMost` 的 `min_surface_z`）、`BackdropSplitAlignment`（去重正值 `split_z <= MAX_BACKDROP_TIERS` 且与主底板 `z` 对齐）及 `FlowSurfaceChromeOverlay`（硬拦截 `< PORTAL_Z_BASE` 常规流挂载 `SurfaceChrome::overlay`）；
+  - `scripts/check_overlay_hygiene.py` 新增规则 12（`flow-surface-chrome-overlay`）与规则 13（`layout-pending-raw-z-offset`），在零编译静态门禁层封堵常规流误挂 `SurfaceChrome::overlay` 与 `layout_pending` 裸线性 Z 偏移；
+  - `OffscreenTestHarness` 补齐 `WindowContentOverlay`（含高饱和 `Image` / `ExternalImage` / `Video`）叠加 5 层并发亚克力浮层（`FloatingSurface` / `Flyout` / `StandardModal`）的 L3 离屏 Vulkan 背景像素断言；
+  - GPU 64-bit `PassLayer` 物理分层延后至独立后续架构里程碑，本轮不改动常规流媒体 `690` / 文本 `705` 的历史深度模型。

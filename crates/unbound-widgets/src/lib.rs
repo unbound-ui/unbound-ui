@@ -3227,6 +3227,8 @@ pub struct OverlaySurfaceAuditRecord {
     pub rect: Rect,
     /// `SurfaceChrome::resolve` 解析后的主底板原始填充不透明度（不含外层动效倍率）。
     pub resolved_fill_opacity: f32,
+    /// 主底板最终解析绘制深度 `z`（用于校验常规流 `< PORTAL_Z_BASE` 禁挂及 `BackdropRequest.z` 对齐）。
+    pub z: u16,
 }
 
 /// 将多个控件的输出收集到同一帧中。
@@ -4997,6 +4999,7 @@ impl SceneCollector {
                             node: chrome.node,
                             rect: chrome.rect,
                             resolved_fill_opacity: bg.opacity(),
+                            z: bg.depth_u16(),
                         });
                     }
                 }
@@ -5021,6 +5024,20 @@ impl SceneCollector {
                         payload_base,
                         &mut max_z,
                     );
+                }
+                if let Some(idx) = audit_idx {
+                    let slice = if is_canvas {
+                        &self.canvas_primitives[prim_start..prim_start + prim_count]
+                    } else {
+                        &self.primitives[prim_start..prim_start + prim_count]
+                    };
+                    if let Some(emitted_bg) = slice.iter().find(|p| {
+                        p.prim_type() == unbound_gpu::PrimType::RoundedRect
+                            && p.fill_token_or_uv != 0
+                    }) && let Some(rec) = self.overlay_surface_audits.get_mut(idx)
+                    {
+                        rec.z = emitted_bg.depth_u16();
+                    }
                 }
                 if let Some(backdrop) = resolved.backdrop {
                     let prev_bd_len = self.backdrops.len();
@@ -5397,11 +5414,17 @@ impl SceneCollector {
                     p.prim_type() == unbound_gpu::PrimType::RoundedRect && p.fill_token_or_uv != 0
                 })
             {
+                let abs_bg_z = self.clamp_z_for_base(
+                    overlay.key,
+                    overlay_z,
+                    overlay_z.saturating_add(bg.depth_u16()),
+                );
                 audit_idx = Some(self.overlay_surface_audits.len());
                 self.overlay_surface_audits.push(OverlaySurfaceAuditRecord {
                     node: chrome.node,
                     rect: chrome.rect,
                     resolved_fill_opacity: bg.opacity(),
+                    z: abs_bg_z,
                 });
             }
             let resolved_prim_count = resolved.primitives.len();

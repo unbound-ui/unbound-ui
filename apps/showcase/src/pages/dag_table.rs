@@ -807,7 +807,7 @@ pub fn draw_dag_table_page(canvas: &mut Canvas<'_>, state: &GalleryState, conten
     let icon_box = Rect::new(inner_x, y + 2.0, 32.0, 32.0);
     canvas.rect(
         icon_box,
-        6.0,
+        4.0,
         palette.card_bg,
         palette.card_border,
         1.0,
@@ -1209,7 +1209,7 @@ pub fn draw_dag_table_page(canvas: &mut Canvas<'_>, state: &GalleryState, conten
     let log_rect = Rect::new(inner_x, log_y, inner_w, footer_h);
     canvas.rect(
         log_rect,
-        6.0,
+        8.0,
         palette.card_bg,
         palette.card_border,
         1.0,
@@ -1247,7 +1247,7 @@ pub fn draw_dag_table_page(canvas: &mut Canvas<'_>, state: &GalleryState, conten
                 (inner_w - 24.0).max(1.0),
                 18.0,
             ),
-            11.0,
+            12.0,
             palette.text_muted,
             AlignX::Start,
             AlignY::Center,

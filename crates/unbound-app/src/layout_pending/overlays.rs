@@ -1,6 +1,7 @@
 //! 气泡框、工具提示外壳、右键上下文菜单与全局命令面板的延迟发射逻辑。
 
 use super::EmitCtx;
+use super::z_resolver::ZResolver;
 use crate::ActiveContextMenu;
 use crate::ActiveContextMenuItemMeta;
 use crate::ActiveContextMenuLevel;
@@ -145,7 +146,10 @@ impl<A: Application> AppRuntime<A> {
             caret_blink_visible: true,
         };
         let mut desc = desc.clone();
-        desc.z = entry.z_base.saturating_add(desc.z.min(100));
+        desc.z = ZResolver::resolve_container_element(
+            entry.z_base,
+            desc.z.min(ZResolver::ENVELOPE_MAX_OFFSET),
+        );
         let mut inspect_item_index = desc.items.iter().position(|item| {
             item.id
                 .as_ref()
@@ -625,7 +629,10 @@ impl<A: Application> AppRuntime<A> {
         let default_tip_z =
             crate::ViewBuilder::overlay_layer_z(unbound_widgets::overlay::OverlayKind::Tooltip, 0);
         let tip_z_base = default_tip_z.max(min_owner_z.saturating_add(10));
-        tip_desc.z = tip_z_base.saturating_add(tip_desc.z.min(100));
+        tip_desc.z = ZResolver::resolve_container_element(
+            tip_z_base,
+            tip_desc.z.min(ZResolver::ENVELOPE_MAX_OFFSET),
+        );
         let bounds = tip_desc.rect();
         let (mut tip_out, _) = tip_desc.render_with_text_ctx(
             tip_key,
@@ -676,7 +683,10 @@ impl<A: Application> AppRuntime<A> {
             caret_blink_visible: true,
         };
         let mut desc = desc.clone();
-        desc.z = entry.z_base.saturating_add(desc.z.min(100));
+        desc.z = ZResolver::resolve_container_element(
+            entry.z_base,
+            desc.z.min(ZResolver::ENVELOPE_MAX_OFFSET),
+        );
         let tokens = unbound_widgets::CommandPaletteTokens::standard();
         let mut out = unbound_widgets::emit_command_palette(&desc, cp_state, tokens);
         if out.a11y.is_none() {

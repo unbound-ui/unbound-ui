@@ -1715,7 +1715,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
             let mut out = WidgetOutput::default();
             out.surfaces.push(
-                SurfaceChrome::overlay(placed.rect, 895)
+                SurfaceChrome::panel(placed.rect, 895)
                     .with_node(node)
                     .with_radius(8.0)
                     .with_elevation(OverlayElevationTier::Flyout)

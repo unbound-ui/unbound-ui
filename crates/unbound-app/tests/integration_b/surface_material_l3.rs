@@ -93,7 +93,7 @@ impl Application for DeepNestedBackdropsApp {
             let key = NESTED_SURFACE_BASE_KEY + idx as u64;
             let inset = (idx as f32) * 20.0;
             let rect = Rect::new(40.0 + inset, 40.0 + inset, 300.0, 180.0);
-            let chrome = if idx < 2 {
+            let chrome = if z < unbound_abi::PORTAL_Z_BASE as u16 {
                 SurfaceChrome::panel(rect, z).with_node(key)
             } else {
                 SurfaceChrome::overlay(rect, z).with_node(key)

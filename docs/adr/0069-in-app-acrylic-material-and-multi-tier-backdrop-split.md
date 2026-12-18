@@ -36,8 +36,13 @@
 
 ## Consequences
 
-- **单层零额外开销，多层物理正确**：普通单浮层帧仅产生 1 个 `split_z` 分段，与既有两趟绘制保持相同 Pass 数；嵌套浮层最多拆分为 4 段，超出上限时合并至末段以守住帧预算。
+- **单层零额外开销，多层物理正确**：普通单浮层帧仅产生 1 个 `split_z` 分段，与既有两趟绘制保持相同 Pass 数；嵌套浮层最多拆分为 `MAX_BACKDROP_TIERS = 4` 段，超出上限时超限高层严禁合并至第 4 段（避免提前合成导致高层背景被中间层图元覆盖），改为自动降级为不透明 `Solid`（`Token::ACRYLIC_FALLBACK`）实底随对应高层 `UiPass` 绘制。
 - **透明底零漏字与零硬件特性门禁**：两 Pass 擦除+预乘合成在同一动态渲染 Pass 内完成，彻底杜绝透明/DWM 背景下未模糊 `SHARP_DST` 透射，且不引入 `dualSrcBlend` 特性要求。
 - **物理参数与主题解耦**：`unbound-gpu::BackdropRequest` 仅持有物理材质参数（色调、不透明度、明度混合、噪点、饱和度、模糊半径与圆角），全零时严格兼容旧纯模糊行为；`unbound-theme` 负责深/浅/高对比度配色与 `AcrylicPreset`（`Transient` / `Pane` / `Solid`）映射。
 - **主窗视口优先 GPU 合成与禁止静态原生弹窗降级**：凡留在主窗 GPU 管线内联绘制的 `Flyout` 与瞬态浮层，未设显式 `surface_override` 时默认继承全局材质（深色主题默认应用内亚克力），**禁止仅凭 `prefer_native_popup` 声明位对主窗内联绘制浮层做静态降级**。仅当浮层真正脱离主窗进入独立 OS 原生子窗渲染、后景分层秩达到 `MAX_FLYOUT_BACKDROP_TIERS` 上限、处于拖拽/缩放过渡帧，或命中高对比度/透明效果关闭等无障碍降级时，才自动切换为 `SurfaceStyle::Translucent` / `Token::ACRYLIC_FALLBACK` 回退底板；显式 `surface_override` 始终保持最高优先级。
 - **与窗口后景边界清晰**：窗口级桌面合成/壁纸后景继续归属 `unbound-backdrop`（术语“窗口后景”），应用内浮层与面板的实时下层模糊归属本体系（术语“应用内亚克力”），两者互不混淆。
+
+## 后续修订注记（#2227 / #2229 / #2230）
+
+- **`MAX_BACKDROP_TIERS = 4` 超限高层安全降级替代错位合批**：当同帧去重正值 `split_z` 数量超过 `MAX_BACKDROP_TIERS = 4` 时，`SceneCollector::enforce_backdrop_tier_budget` 与 `collect_backdrops_for_theme` / `plan_backdrop_tiers` 严禁将第 5+ 层 `BackdropRequest` 合并进低层 `tiers[3]` 提前合成；改为剔除超限高层 `BackdropRequest` 并将对应 `SurfaceChrome` 主底板自动降级为不透明实底（`Token::ACRYLIC_FALLBACK`、`opacity = 1.0`），同步刷新 `OverlaySurfaceAuditRecord` 以保持零幽灵透明底板与零错位遮挡。
+- **审计与离屏像素守卫**：`OverlayStackAudit` 新增 `BackdropSplitAlignment` 不变量（校验去重正值 `split_z <= MAX_BACKDROP_TIERS` 且与所属主底板 `z` 严格一致），并在 `OffscreenTestHarness` 中以 5 层并发亚克力浮层复合场景做 L3 离屏 Vulkan 背景像素回归断言。

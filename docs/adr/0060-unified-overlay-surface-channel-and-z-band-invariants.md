@@ -45,3 +45,9 @@
 - `WidgetOutput` 增加空默认为零开销的 `overlays` 字段，所有既有无弹层控件无需修改即可完全兼容；
 - 宿主侧依赖 `address_bar_sub_node` 与 `address_bar_owns_node` 的既有事件路由保持向后兼容，升级后自动获得防遮挡、防裁切与防点穿保护；
 - 未来任何新增控件只要将弹层写入 `WidgetOutput::overlays`，即可自动满足全部层级、裁剪、命中与背板切分不变量，不再依赖人工记忆 Z 常量。
+
+## 后续修订注记（#2227 / #2228 / #2229 / #2230）
+
+- **单一深度真相源 `ZResolver` 全发射器收口**：`unbound-app` 布局后发射管线（`media`、`surfaces`、`canvas`、`address_bar`、`navigation`、`text`、`controls`、`overlays`、`scopes`）全部收口至 `layout_pending::z_resolver::ZResolver`。凡处于浮层域（`z_base >= PORTAL_Z_BASE (1000)`）的全部图元均严格钳制在 `[z_base, z_base + 63]` 原子包络内，彻底消除 `WindowContentOverlay(1020) + Image(690) = 1710` 等裸线性越界；容器派生图元（`BoxSurface`、`BoxOutline`、`InteractiveHit`）取消构建期预烘焙绝对 `z`，改为仅存储相对偏移 `local_z_offset` 并在布局后发射阶段统一解析。
+- **`WindowContentOverlay` 单一常量与 `FloatingSurface` 基线避让**：`WORKSPACE_Z_WINDOW_CONTENT_OVERLAY` 统一对齐至 `WINDOW_CONTENT_OVERLAY_Z_BASE = 1020`，彻底消除 `660` / `1020` 双常量分裂；`WindowContentOverlay` 正式纳入 `OverlayStack` 与 `OverlayStackAudit` 视野，在其激活时非重叠浮层分层算法将 `FloatingSurface`（`OverlayKind::FloatingChrome`）起始基线抬升至 `window_content_overlay.z_index + 128` 以上。
+- **GPU 64-bit `PassLayer` 物理分层延后决策**：启用 `SortKey` 高 8 位 `PassLayer` 硬件物理分层与按 `(PassLayer, split_z)` 重写多 Pass 调度涉及渲染器全链路改造，本轮明确延后至独立后续架构里程碑；当前以 `ZResolver` 原子包络、运行期 7 项 `OverlayStackAudit` 帧审计、静态 `check_overlay_hygiene` 门禁及 L3 离屏背景像素断言作为跨层防穿透保障。

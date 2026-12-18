@@ -177,6 +177,24 @@ FLYOUT_WINDOW_OVERLAY_DOWNGRADE_RE = re.compile(
 # 规则 11（#2199）：拦截 `crates/unbound-devtools/src/` 中手写 `z_handle + <literal>`（必须走 `DevToolsZLayer`）。
 DEVTOOLS_RAW_Z_OFFSET_RE = re.compile(r"\bz_handle\s*\+\s*\d+")
 
+# 规则 12（#2230）：拦截常规流（`< PORTAL_Z_BASE`）节点挂载 `SurfaceChrome::overlay`：
+# - 匹配 `SurfaceChrome::overlay(<rect>, <1..999>)`（`0` 为 `OverlaySurface` 局部相对深度，合法；`1..=999` 为常规流 Z 域，硬拦截）；
+# - 匹配 `SurfaceChrome::overlay(<rect>, ...ZBand::FLOW...)` 或常规流 `WORKSPACE_Z_*`（`WORKSPACE_Z_WINDOW_CONTENT_OVERLAY` 除外）。
+FLOW_SURFACE_CHROME_OVERLAY_LITERAL_RE = re.compile(
+    r"\bSurfaceChrome::overlay\s*\([^;{}()]*?,\s*(0[xX][0-9a-fA-F_]+|\d[\d_]*)(?:u16|i32|usize)?\s*\)",
+    re.DOTALL,
+)
+FLOW_SURFACE_CHROME_OVERLAY_CONST_RE = re.compile(
+    r"\bSurfaceChrome::overlay\s*\([^;{}()]*?,\s*[^;{}()]*?\b(?:ZBand::FLOW[A-Z0-9_]*|WORKSPACE_Z_(?!WINDOW_CONTENT_OVERLAY\b)[A-Z0-9_]+)\b",
+    re.DOTALL,
+)
+
+# 规则 13（#2230）：拦截 `crates/unbound-app/src/layout_pending/`（`z_resolver.rs` 之外）对 `entry.z_base` 做裸线性 Z 偏移。
+LAYOUT_PENDING_RAW_Z_ADD_RE = re.compile(r"\bentry\.z_base\s*\+")
+LAYOUT_PENDING_RAW_Z_SAT_ADD_RE = re.compile(
+    r"\bentry\.z_base\.saturating_add\s*\(\s*(?:desc\.z\b|(?:[6-9]\d|\d{3,})(?:u16|u32|i32)?\b)"
+)
+
 
 @dataclass(frozen=True)
 class LegacyExemption:
@@ -432,6 +450,24 @@ def scan_text(rel_posix: str, text: str) -> list[Violation]:
                 )
             )
 
+        # 规则 13（layout_pending 发射器）：严禁在 `z_resolver.rs` 之外对 `entry.z_base` 做裸线性 Z 偏移。
+        if (
+            rel_posix.startswith("crates/unbound-app/src/layout_pending/")
+            and rel_posix != "crates/unbound-app/src/layout_pending/z_resolver.rs"
+            and (
+                LAYOUT_PENDING_RAW_Z_ADD_RE.search(code)
+                or LAYOUT_PENDING_RAW_Z_SAT_ADD_RE.search(code)
+            )
+        ):
+            violations.append(
+                Violation(
+                    idx + 1,
+                    "layout-pending-raw-z-offset",
+                    "raw linear Z offset on `entry.z_base` outside `z_resolver.rs` (route through `ZResolver` to enforce `[z_base, z_base + 63]`)",
+                    stripped,
+                )
+            )
+
     # 规则 8（全局）：禁止浮层/抽屉关闭按钮使用纯文本标签（须使用 `FluentIcon::Close`），支持跨行调用匹配。
     joined_with_strings = "\n".join(clean_lines_with_strings)
     for match in TEXT_CLOSE_BUTTON_RE.finditer(joined_with_strings):
@@ -467,6 +503,31 @@ def scan_text(rel_posix: str, text: str) -> list[Violation]:
                 line_no,
                 "flyout-window-overlay-downgrade",
                 "`FlyoutDesc::anchored(...)` must not use `OverlayKind::WindowOverlay` or `FloatingChrome` (use `Popover` / `Menu`)",
+                lines[line_no - 1].strip(),
+            )
+        )
+
+    # 规则 12（全局）：拦截常规流（`< PORTAL_Z_BASE`）节点挂载 `SurfaceChrome::overlay`。
+    for match in FLOW_SURFACE_CHROME_OVERLAY_LITERAL_RE.finditer(joined_code):
+        raw_val = match.group(1).replace("_", "")
+        z_val = int(raw_val, 0)
+        if 0 < z_val < 1000:
+            line_no = joined_code.count("\n", 0, match.start()) + 1
+            violations.append(
+                Violation(
+                    line_no,
+                    "flow-surface-chrome-overlay",
+                    f"`SurfaceChrome::overlay` mounted with normal-flow z={z_val} (< PORTAL_Z_BASE=1000); use `SurfaceChrome::panel/card` in normal flow or mount inside a Portal (`>= 1000`)",
+                    lines[line_no - 1].strip(),
+                )
+            )
+    for match in FLOW_SURFACE_CHROME_OVERLAY_CONST_RE.finditer(joined_code):
+        line_no = joined_code.count("\n", 0, match.start()) + 1
+        violations.append(
+            Violation(
+                line_no,
+                "flow-surface-chrome-overlay",
+                "`SurfaceChrome::overlay` mounted with a normal-flow Z constant (`< PORTAL_Z_BASE`); use `SurfaceChrome::panel/card` or Portal ZBand",
                 lines[line_no - 1].strip(),
             )
         )
@@ -777,7 +838,41 @@ fn emit_panel(z_handle: u16) {
     hits_other = scan_text("crates/unbound-app/src/other.rs", sample_dt_z)
     assert len(hits_other) == 0, f"Non-devtools crate must not trigger devtools-raw-z-offset, got {hits_other}"
 
-    print("check_overlay_hygiene self-tests: OK (16/16 passed).")
+    # 17. 规则 `flow-surface-chrome-overlay`：拦截常规流字面量 `1..=999` 与常规流常量，放行 `0`（OverlaySurface 局部 Z）与 `>= 1000`。
+    sample_flow_overlay = """
+fn build_surfaces(rect: Rect) {
+    let _bad1 = SurfaceChrome::overlay(rect, 895);
+    let _bad2 = SurfaceChrome::overlay(rect, 300u16);
+    let _bad3 = SurfaceChrome::overlay(rect, ZBand::FLOW_MAX);
+    let _bad4 = SurfaceChrome::overlay(rect, WORKSPACE_Z_SIDEBAR);
+    let _good1 = SurfaceChrome::overlay(rect, 0);
+    let _good2 = SurfaceChrome::overlay(rect, 1020);
+    let _good3 = SurfaceChrome::overlay(rect, WORKSPACE_Z_WINDOW_CONTENT_OVERLAY);
+    let _good4 = SurfaceChrome::panel(rect, 895);
+}
+"""
+    hits_flow = scan_text("apps/showcase/src/pages/sample.rs", sample_flow_overlay)
+    assert len(hits_flow) == 4 and all(h.rule_id == "flow-surface-chrome-overlay" for h in hits_flow), (
+        f"Expected 4 flow-surface-chrome-overlay violations, got {hits_flow}"
+    )
+
+    # 18. 规则 `layout-pending-raw-z-offset`：拦截 `layout_pending`（非 `z_resolver.rs`）裸线性 Z 偏移，放行 `z_resolver.rs`。
+    sample_raw_z = """
+fn emit_media(entry: &PendingWidget, desc: &ImageDesc) {
+    let _bad1 = entry.z_base + 690;
+    let _bad2 = entry.z_base.saturating_add(desc.z);
+    let _bad3 = entry.z_base.saturating_add(100);
+    let _good = ZResolver::resolve_leaf(entry.z_base, entry.depth_z, desc.z);
+}
+"""
+    hits_lp_bad = scan_text("crates/unbound-app/src/layout_pending/media.rs", sample_raw_z)
+    assert len(hits_lp_bad) == 3 and all(h.rule_id == "layout-pending-raw-z-offset" for h in hits_lp_bad), (
+        f"Expected 3 layout-pending-raw-z-offset violations, got {hits_lp_bad}"
+    )
+    hits_lp_ok = scan_text("crates/unbound-app/src/layout_pending/z_resolver.rs", sample_raw_z)
+    assert len(hits_lp_ok) == 0, f"z_resolver.rs must be exempt, got {hits_lp_ok}"
+
+    print("check_overlay_hygiene self-tests: OK (18/18 passed).")
     return 0
 
 
