@@ -1160,3 +1160,531 @@ fn notice_host_respects_categorized_motion_policy_and_syncs_suppress_and_custom_
         "clicking dismissing suppress_row must not record suppression"
     );
 }
+
+// ============================================================================
+// ADR-0149：指针手势强吸收、Z 序感知轻退与 Toast 不抢焦回归契约测试（#2290）
+// ============================================================================
+
+const ABSORB_HOST_KEY: u64 = 0x2290_0001;
+const ABSORB_ADDR_BAR_KEY: u64 = 0x2290_0002;
+const ABSORB_UNDER_BTN_KEY: u64 = 0x2290_0003;
+const ABSORB_OUTSIDE_BTN_KEY: u64 = 0x2290_0004;
+const ABSORB_MODAL_KEY: u64 = 0x2290_0005;
+const ABSORB_MODAL_BTN_KEY: u64 = 0x2290_0006;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RecordedHostEvent {
+    PointerDown(Option<u64>),
+    PointerUp(Option<u64>),
+    DragStart(u64),
+    Drag(u64),
+    DragEnd(u64),
+    Click(u64),
+    DoubleClick(u64),
+    OverlayDismissed(u64),
+}
+
+struct GestureAbsorptionTestState {
+    manager: RefCell<NoticeManager>,
+    config: NoticeHostConfig,
+    address_bar_state: unbound_widgets::AddressBarState,
+    mount_address_bar: bool,
+    mount_modal_over_address_bar: bool,
+    recorded_events: RefCell<Vec<RecordedHostEvent>>,
+    last_output: RefCell<NoticeHostOutput>,
+    all_events: RefCell<Vec<NoticeHostEvent>>,
+}
+
+struct GestureAbsorptionTestApp;
+
+impl GestureAbsorptionTestApp {
+    fn address_bar_desc() -> unbound_widgets::AddressBarDesc {
+        unbound_widgets::AddressBarDesc::new(
+            Rect::new(260.0, 16.0, 500.0, 36.0),
+            vec!["Workspace".into(), "Projects".into()],
+        )
+        .with_history_paths(vec!["/Workspace/Projects".into(), "/Workspace/Docs".into()])
+    }
+}
+
+impl Application for GestureAbsorptionTestApp {
+    type State = GestureAbsorptionTestState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        GestureAbsorptionTestState {
+            manager: RefCell::new(NoticeManager::new()),
+            config: NoticeHostConfig::new(),
+            address_bar_state: unbound_widgets::AddressBarState::new(),
+            mount_address_bar: true,
+            mount_modal_over_address_bar: false,
+            recorded_events: RefCell::new(Vec::new()),
+            last_output: RefCell::new(NoticeHostOutput::default()),
+            all_events: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::PointerDown { target, .. } => {
+                state
+                    .recorded_events
+                    .borrow_mut()
+                    .push(RecordedHostEvent::PointerDown(target));
+            }
+            AppEvent::PointerUp { target, .. } => {
+                state
+                    .recorded_events
+                    .borrow_mut()
+                    .push(RecordedHostEvent::PointerUp(target));
+            }
+            AppEvent::DragStart { node, .. } => {
+                state
+                    .recorded_events
+                    .borrow_mut()
+                    .push(RecordedHostEvent::DragStart(node));
+            }
+            AppEvent::Drag { node, .. } => {
+                state
+                    .recorded_events
+                    .borrow_mut()
+                    .push(RecordedHostEvent::Drag(node));
+            }
+            AppEvent::DragEnd { node, .. } => {
+                state
+                    .recorded_events
+                    .borrow_mut()
+                    .push(RecordedHostEvent::DragEnd(node));
+            }
+            AppEvent::Click { node, .. } => {
+                state
+                    .recorded_events
+                    .borrow_mut()
+                    .push(RecordedHostEvent::Click(node));
+            }
+            AppEvent::DoubleClick { node, .. } => {
+                state
+                    .recorded_events
+                    .borrow_mut()
+                    .push(RecordedHostEvent::DoubleClick(node));
+            }
+            AppEvent::OverlayDismissed { node } => {
+                state
+                    .recorded_events
+                    .borrow_mut()
+                    .push(RecordedHostEvent::OverlayDismissed(node));
+                if node == ABSORB_ADDR_BAR_KEY {
+                    state.address_bar_state.cancel_edit();
+                }
+            }
+            _ => {}
+        }
+        EventOutcome::new(DirtyFlags::ALL)
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        if state.mount_address_bar {
+            ui.address_bar(
+                ABSORB_ADDR_BAR_KEY,
+                Self::address_bar_desc(),
+                &state.address_bar_state,
+            );
+        }
+        // 放置在 TopCenter 通知下方以验证重叠拦截与退场放行。
+        ui.button(
+            ABSORB_UNDER_BTN_KEY,
+            ButtonDesc::new(Rect::new(340.0, 20.0, 320.0, 56.0), "Underlying Button"),
+        );
+        // 放置在远离通知区的独立按钮以验证取消/失焦后的常规点击恢复。
+        ui.button(
+            ABSORB_OUTSIDE_BTN_KEY,
+            ButtonDesc::new(Rect::new(40.0, 520.0, 160.0, 36.0), "Outside Button"),
+        );
+
+        let mut manager = state.manager.borrow_mut();
+        let out = ui.notice_host(ABSORB_HOST_KEY, &mut manager, state.config.clone());
+        state.all_events.borrow_mut().extend(out.events.clone());
+        *state.last_output.borrow_mut() = out;
+        drop(manager);
+
+        if state.mount_modal_over_address_bar {
+            let modal_rect = Rect::new(260.0, 10.0, 500.0, 200.0);
+            let modal_entry = unbound_widgets::overlay::OverlayEntry::modal(
+                ABSORB_MODAL_KEY,
+                modal_rect,
+                unbound_input::ScopeId::from_raw(ABSORB_MODAL_KEY),
+            );
+            ui.overlay_layer(ABSORB_MODAL_KEY, modal_entry, |modal| {
+                modal.button(
+                    ABSORB_MODAL_BTN_KEY,
+                    ButtonDesc::new(Rect::new(280.0, 20.0, 200.0, 32.0), "Modal Action"),
+                );
+            });
+        }
+    }
+}
+
+fn pointer_click_at(rt: &mut AppRuntime<GestureAbsorptionTestApp>, pos: Vec2) {
+    let _ = rt.pointer_move(pos);
+    let _ = rt.pointer_down(pos, PointerButton::Left);
+    let _ = rt.pointer_up(pos, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn notice_host_overlap_absorbs_all_pointer_events_and_prevents_address_bar_clickthrough() {
+    let mut rt = AppRuntime::new(GestureAbsorptionTestApp, Vec2::new(1024.0, 720.0));
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    rt.set_motion_policy(unbound_anim::MotionPolicy::disabled());
+
+    {
+        let mut mgr = rt.state().manager.borrow_mut();
+        mgr.push(
+            NoticeEntry::system_banner(101, "Sync Ready", "All files synchronized cleanly.")
+                .with_anchor(RectAnchor::TopCenter)
+                .with_copyable(true)
+                .with_dismissible(true)
+                .with_action(NoticeAction::new("inspect", "Inspect")),
+        );
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    let item_key = notice_host_item_key(ABSORB_HOST_KEY, 101);
+    let card_rect = rt.widget_rect(item_key).expect("notice card rect");
+    let entry = rt.state().manager.borrow().entry(101).unwrap().clone();
+    let layout = layout_notice_card(&entry, card_rect, false);
+
+    // 1. 点击通知复制按钮：剪贴板生效，宿主零收到指针/点击事件，底层地址栏保持关闭。
+    rt.state().recorded_events.borrow_mut().clear();
+    rt.context_mut().clipboard_set("");
+    let copy_pos = layout.copy_rect.expect("copy button rect").center();
+    pointer_click_at(&mut rt, copy_pos);
+    assert!(
+        rt.context()
+            .clipboard_get()
+            .as_deref()
+            .is_some_and(|s| s.contains("Sync Ready")),
+        "copy button must copy notice text to clipboard"
+    );
+    assert!(
+        rt.state().recorded_events.borrow().is_empty(),
+        "host reduce must receive zero pointer/click events on notice copy click: {:?}",
+        rt.state().recorded_events.borrow()
+    );
+    assert!(!rt.state().address_bar_state.editing);
+
+    // 2. 双击通知卡片留白区：宿主零收到 PointerDown/Up/Click/DoubleClick。
+    rt.state().recorded_events.borrow_mut().clear();
+    let blank_pos = Vec2::new(card_rect.origin.x + 8.0, card_rect.origin.y + 8.0);
+    pointer_click_at(&mut rt, blank_pos);
+    pointer_click_at(&mut rt, blank_pos);
+    assert!(
+        rt.state().recorded_events.borrow().is_empty(),
+        "host reduce must receive zero events when double-clicking notice blank area: {:?}",
+        rt.state().recorded_events.borrow()
+    );
+
+    // 3. 点击通知动作按钮：动作回调触发且宿主零收到指针/点击事件。
+    rt.state().recorded_events.borrow_mut().clear();
+    let action_pos = layout.actions[0].rect.center();
+    pointer_click_at(&mut rt, action_pos);
+    assert!(
+        rt.state()
+            .all_events
+            .borrow()
+            .contains(&NoticeHostEvent::ActionInvoked {
+                notice_id: 101,
+                action_id: String::from("inspect"),
+            }),
+        "notice action button must emit ActionInvoked"
+    );
+    assert!(
+        rt.state().recorded_events.borrow().is_empty(),
+        "host reduce must receive zero events on notice action click: {:?}",
+        rt.state().recorded_events.borrow()
+    );
+
+    // 4. 点击通知关闭按钮：通知关闭且宿主零收到指针/点击事件。
+    rt.state().recorded_events.borrow_mut().clear();
+    let close_pos = layout.close_rect.expect("close button rect").center();
+    pointer_click_at(&mut rt, close_pos);
+    assert!(
+        rt.state()
+            .all_events
+            .borrow()
+            .contains(&NoticeHostEvent::Dismissed { notice_id: 101 }),
+        "notice close button must emit Dismissed"
+    );
+    assert!(
+        rt.state().recorded_events.borrow().is_empty(),
+        "host reduce must receive zero events on notice close click: {:?}",
+        rt.state().recorded_events.borrow()
+    );
+}
+
+#[test]
+fn notice_host_click_preserves_focused_open_address_bar_and_higher_modal_dismisses() {
+    let mut rt = AppRuntime::new(GestureAbsorptionTestApp, Vec2::new(1024.0, 720.0));
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    rt.set_motion_policy(unbound_anim::MotionPolicy::disabled());
+
+    // 先将地址栏置为编辑展开态并获取键盘焦点。
+    rt.state_mut().address_bar_state.editing = true;
+    rt.state_mut().address_bar_state.dropdown_open = true;
+    rt.state_mut().address_bar_state.edit_buffer = String::from("/Workspace/Projects");
+    {
+        let mut mgr = rt.state().manager.borrow_mut();
+        mgr.push(
+            NoticeEntry::system_banner(201, "Top Overlap", "Overlaps the address bar")
+                .with_anchor(RectAnchor::TopCenter)
+                .with_copyable(true),
+        );
+        mgr.push(
+            NoticeEntry::standard_card(202, "Corner Non-Overlap", "Far from address bar")
+                .with_anchor(RectAnchor::BottomRight)
+                .with_copyable(true),
+        );
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    rt.focus_node(Some(ABSORB_ADDR_BAR_KEY));
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(rt.context().focused_raw(), Some(ABSORB_ADDR_BAR_KEY));
+
+    // 1. 点击重叠的 TopCenter 通知复制按钮：不失焦、不关闭地址栏下拉。
+    rt.state().recorded_events.borrow_mut().clear();
+    rt.context_mut().clipboard_set("");
+    let top_item_key = notice_host_item_key(ABSORB_HOST_KEY, 201);
+    let top_rect = rt.widget_rect(top_item_key).expect("top notice rect");
+    let top_entry = rt.state().manager.borrow().entry(201).unwrap().clone();
+    let top_copy_pos = layout_notice_card(&top_entry, top_rect, false)
+        .copy_rect
+        .expect("top copy rect")
+        .center();
+    pointer_click_at(&mut rt, top_copy_pos);
+    assert!(
+        rt.context()
+            .clipboard_get()
+            .as_deref()
+            .is_some_and(|s| s.contains("Top Overlap"))
+    );
+    assert_eq!(
+        rt.context().focused_raw(),
+        Some(ABSORB_ADDR_BAR_KEY),
+        "clicking overlapping Toast must not steal or blur AddressBar focus"
+    );
+    assert!(
+        rt.state().address_bar_state.editing && rt.state().address_bar_state.dropdown_open,
+        "clicking overlapping Toast must not dismiss open AddressBar"
+    );
+    assert!(
+        !rt.state()
+            .recorded_events
+            .borrow()
+            .contains(&RecordedHostEvent::OverlayDismissed(ABSORB_ADDR_BAR_KEY))
+    );
+
+    // 2. 点击非重叠的 BottomRight 通知复制按钮：同样不失焦、不关闭地址栏下拉。
+    rt.state().recorded_events.borrow_mut().clear();
+    rt.context_mut().clipboard_set("");
+    let corner_item_key = notice_host_item_key(ABSORB_HOST_KEY, 202);
+    let corner_rect = rt.widget_rect(corner_item_key).expect("corner notice rect");
+    let corner_entry = rt.state().manager.borrow().entry(202).unwrap().clone();
+    let corner_copy_pos = layout_notice_card(&corner_entry, corner_rect, false)
+        .copy_rect
+        .expect("corner copy rect")
+        .center();
+    pointer_click_at(&mut rt, corner_copy_pos);
+    assert!(
+        rt.context()
+            .clipboard_get()
+            .as_deref()
+            .is_some_and(|s| s.contains("Corner Non-Overlap"))
+    );
+    assert_eq!(
+        rt.context().focused_raw(),
+        Some(ABSORB_ADDR_BAR_KEY),
+        "clicking non-overlapping Toast must not blur AddressBar focus"
+    );
+    assert!(
+        rt.state().address_bar_state.editing && rt.state().address_bar_state.dropdown_open,
+        "clicking non-overlapping Toast must not dismiss open AddressBar"
+    );
+
+    // 3. 挂载更高 Z 档非 Toast 浮层（Modal）覆盖地址栏 bar_rect：
+    // 点击落在 bar_rect 几何投影内但命中 Modal 时，不得误判为 inside_bar == true，应轻退地址栏。
+    rt.state().manager.borrow_mut().clear();
+    rt.state_mut().mount_modal_over_address_bar = true;
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    rt.state().recorded_events.borrow_mut().clear();
+    let modal_overlap_pos = Vec2::new(320.0, 30.0);
+    pointer_click_at(&mut rt, modal_overlap_pos);
+    assert!(
+        rt.state()
+            .recorded_events
+            .borrow()
+            .contains(&RecordedHostEvent::OverlayDismissed(ABSORB_ADDR_BAR_KEY)),
+        "clicking higher-Z Modal overlapping bar_rect must dismiss underlying AddressBar"
+    );
+}
+
+#[test]
+fn notice_host_dismissing_card_passes_pointer_through_to_underlying_button() {
+    let mut rt = AppRuntime::new(GestureAbsorptionTestApp, Vec2::new(1024.0, 720.0));
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    rt.set_motion_policy(unbound_anim::MotionPolicy::normal());
+    rt.state_mut().mount_address_bar = false;
+
+    {
+        let mut mgr = rt.state().manager.borrow_mut();
+        mgr.set_exit_duration(Duration::from_millis(200));
+        mgr.push(
+            NoticeEntry::system_banner(301, "Fading Banner", "Will pass through while dismissing")
+                .with_anchor(RectAnchor::TopCenter),
+        );
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 触发退场并推进至半程（is_dismissing() == true）。
+    assert!(rt.state().manager.borrow_mut().dismiss(301));
+    let _ = rt
+        .state()
+        .manager
+        .borrow_mut()
+        .tick(Duration::from_millis(100));
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state()
+            .manager
+            .borrow()
+            .entry(301)
+            .is_some_and(NoticeEntry::is_dismissing)
+    );
+
+    // 点击被退场通知覆盖的底层按钮：放行底层交互。
+    rt.state().recorded_events.borrow_mut().clear();
+    let btn_center = rt
+        .widget_rect(ABSORB_UNDER_BTN_KEY)
+        .expect("underlying button rect")
+        .center();
+    pointer_click_at(&mut rt, btn_center);
+    assert!(
+        rt.state()
+            .recorded_events
+            .borrow()
+            .contains(&RecordedHostEvent::Click(ABSORB_UNDER_BTN_KEY)),
+        "dismissing notice must pass pointer clicks through to underlying button: {:?}",
+        rt.state().recorded_events.borrow()
+    );
+}
+
+#[test]
+fn notice_host_body_drag_selection_absorbs_full_gesture_without_host_leak() {
+    let mut rt = AppRuntime::new(GestureAbsorptionTestApp, Vec2::new(1024.0, 720.0));
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    rt.set_motion_policy(unbound_anim::MotionPolicy::disabled());
+
+    {
+        let mut mgr = rt.state().manager.borrow_mut();
+        mgr.push(
+            NoticeEntry::system_banner(
+                401,
+                "Selectable Notice",
+                "Drag across this diagnostic text",
+            )
+            .with_anchor(RectAnchor::TopCenter)
+            .with_copyable(true),
+        );
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    let item_key = notice_host_item_key(ABSORB_HOST_KEY, 401);
+    let rect = rt.widget_rect(item_key).expect("notice card rect");
+    let start = Vec2::new(rect.origin.x + 56.0, rect.origin.y + rect.height() * 0.45);
+    let mid = Vec2::new(rect.origin.x + 110.0, rect.origin.y + rect.height() * 0.45);
+    let end = Vec2::new(rect.origin.x + 170.0, rect.origin.y + rect.height() * 0.45);
+
+    rt.state().recorded_events.borrow_mut().clear();
+    let _ = rt.pointer_move(start);
+    let _ = rt.pointer_down(start, PointerButton::Left);
+    let _ = rt.pointer_move(mid);
+    let _ = rt.pointer_move(end);
+    let _ = rt.pointer_up(end, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+
+    assert!(
+        rt.widget_selected_text(item_key)
+            .is_some_and(|text| !text.is_empty()),
+        "dragging across notice body must select text"
+    );
+    assert!(
+        rt.state().recorded_events.borrow().is_empty(),
+        "drag selection gesture on notice must leak zero events to host reduce: {:?}",
+        rt.state().recorded_events.borrow()
+    );
+}
+
+#[test]
+fn pointer_gesture_absorption_resets_cleanly_on_cancel_and_window_focus_loss() {
+    let mut rt = AppRuntime::new(GestureAbsorptionTestApp, Vec2::new(1024.0, 720.0));
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    rt.set_motion_policy(unbound_anim::MotionPolicy::disabled());
+
+    {
+        let mut mgr = rt.state().manager.borrow_mut();
+        mgr.push(
+            NoticeEntry::system_banner(501, "Cancel Test", "Press then cancel")
+                .with_anchor(RectAnchor::TopCenter)
+                .with_copyable(true),
+        );
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    let item_key = notice_host_item_key(ABSORB_HOST_KEY, 501);
+    let card_center = rt.widget_rect(item_key).expect("notice card rect").center();
+    let outside_btn_center = rt
+        .widget_rect(ABSORB_OUTSIDE_BTN_KEY)
+        .expect("outside button rect")
+        .center();
+
+    // 1. 按下强吸收通知后触发 cancel_pointer：吸收态彻底清零，随后点击普通按钮正常送达。
+    let _ = rt.pointer_move(card_center);
+    let _ = rt.pointer_down(card_center, PointerButton::Left);
+    let _ = rt.cancel_pointer();
+    rt.state().recorded_events.borrow_mut().clear();
+    pointer_click_at(&mut rt, outside_btn_center);
+    assert!(
+        rt.state()
+            .recorded_events
+            .borrow()
+            .contains(&RecordedHostEvent::Click(ABSORB_OUTSIDE_BTN_KEY)),
+        "click after cancel_pointer must reach outside button: {:?}",
+        rt.state().recorded_events.borrow()
+    );
+
+    // 2. 按下强吸收通知后窗口失焦再复焦：吸收态彻底清零，随后点击普通按钮正常送达。
+    let _ = rt.pointer_move(card_center);
+    let _ = rt.pointer_down(card_center, PointerButton::Left);
+    let _ = rt.set_window_focused(false);
+    let _ = rt.set_window_focused(true);
+    rt.state().recorded_events.borrow_mut().clear();
+    pointer_click_at(&mut rt, outside_btn_center);
+    assert!(
+        rt.state()
+            .recorded_events
+            .borrow()
+            .contains(&RecordedHostEvent::Click(ABSORB_OUTSIDE_BTN_KEY)),
+        "click after window focus loss must reach outside button: {:?}",
+        rt.state().recorded_events.borrow()
+    );
+}

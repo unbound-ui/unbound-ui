@@ -19788,6 +19788,179 @@ impl<'a, A: Application> BeforeRenderContext<'a, A> {
     }
 }
 
+/// 统一指针手势吸收状态机。
+///
+/// 收编控件级强吸收活跃手势（`WidgetReduceOutcome::absorbed()`）以及运行时内置交互
+/// （弹层缩放、上下文菜单滑块、滚动条等）的孤儿 `Click` / `DoubleClick` / `DragEnd` 抑制标志，
+/// 并通过单一 [`Self::reset`] 生命周期入口确保在取消、失焦与新手势起点彻底清零。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PointerGestureAbsorption {
+    /// 当前由自闭环控件强吸收的活跃指针手势 `(owner_key, button)`。
+    active_widget: Option<(u64, PointerButton)>,
+    /// 控件强吸收手势释放后抑制紧随的 `DragEnd`。
+    widget_drag_end: bool,
+    /// 控件强吸收手势释放后抑制紧随的 `Click`。
+    widget_click: bool,
+    /// 控件强吸收手势释放后抑制紧随的 `DoubleClick`。
+    widget_double_click: bool,
+    /// 抑制紧随弹窗缩放手柄按压/释放后的 `Click` 事件冒泡至卡片或遮罩层。
+    popup_resize_click: bool,
+    /// 刚完成嵌入式滑块指针释放时抑制紧随其后的合成 `Click`，避免误发 `ContextMenuAction`。
+    context_menu_slider_click: bool,
+    /// 抑制紧随滚动条按压释放后的孤儿 `Click` 事件，防止误触滚动条下方控件。
+    scrollbar_click: bool,
+    /// 抑制紧随滚动条按压/释放后的孤儿 `DoubleClick` 事件，防止误触滚动条下方控件。
+    scrollbar_double_click: bool,
+    /// 抑制紧随已消费菜单/弹层或失配点击后的孤儿 `DoubleClick` 事件。
+    next_double_click: bool,
+}
+
+impl PointerGestureAbsorption {
+    /// 单一生命周期复位入口：彻底清零全部控件强吸收态与点击/双击抑制标志。
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// 记录控件级强吸收活跃手势起点。
+    fn begin_widget(&mut self, owner_key: u64, button: PointerButton) {
+        self.active_widget = Some((owner_key, button));
+        self.widget_drag_end = false;
+        self.widget_click = false;
+        self.widget_double_click = false;
+    }
+
+    /// 返回当前是否持有活跃的控件级强吸收手势。
+    const fn is_active(&self) -> bool {
+        self.active_widget.is_some()
+    }
+
+    /// 返回当前活跃强吸收控件的主键（供不携带按钮字段的 `PointerEvent::Drag` 路由）。
+    const fn active_widget_owner(&self) -> Option<u64> {
+        match self.active_widget {
+            Some((owner, _)) => Some(owner),
+            None => None,
+        }
+    }
+
+    /// 若当前活跃强吸收手势匹配指定按键，返回原托管控件主键。
+    fn active_widget_for_button(&self, button: PointerButton) -> Option<u64> {
+        self.active_widget
+            .and_then(|(owner, active_btn)| (active_btn == button).then_some(owner))
+    }
+
+    /// 结束控件强吸收手势的 `PointerUp` 阶段：交出原控件主键并武装紧随的
+    /// `DragEnd` / `Click` / `DoubleClick` 吸收守卫（避免 `Up` 过早清零导致 `Click` 泄漏）。
+    fn finish_widget_up(&mut self, button: PointerButton) -> Option<u64> {
+        let (owner, active_btn) = self.active_widget?;
+        if active_btn != button {
+            return None;
+        }
+        self.active_widget = None;
+        self.widget_drag_end = true;
+        self.widget_click = true;
+        self.widget_double_click = true;
+        Some(owner)
+    }
+
+    /// 单次 `pointer_up` 批次（含 `Up` / `DragEnd` / `Click` / `DoubleClick`）派发完毕后收尾清理。
+    fn finish_pointer_up_cycle(&mut self, button: PointerButton) {
+        if self.active_widget.is_some_and(|(_, btn)| btn == button) {
+            self.active_widget = None;
+        }
+        self.widget_drag_end = false;
+        self.widget_click = false;
+        self.widget_double_click = false;
+    }
+
+    /// 消费控件强吸收手势释放后的 `DragEnd` 抑制标记。
+    fn take_widget_drag_end(&mut self) -> bool {
+        core::mem::take(&mut self.widget_drag_end)
+    }
+
+    /// 消费控件强吸收手势释放后的 `Click` 抑制标记。
+    fn take_widget_click(&mut self) -> bool {
+        core::mem::take(&mut self.widget_click)
+    }
+
+    /// 标记弹窗缩放手柄按压/释放后的 `Click` 抑制。
+    fn suppress_popup_resize(&mut self, also_double_click: bool) {
+        self.popup_resize_click = true;
+        if also_double_click {
+            self.next_double_click = true;
+        }
+    }
+
+    /// 清除弹窗缩放手柄 `Click` 抑制（用于 `Esc` 或弹层卸载定向清理）。
+    fn clear_popup_resize(&mut self) {
+        self.popup_resize_click = false;
+    }
+
+    /// 消费弹窗缩放手柄 `Click` 抑制标记。
+    fn take_popup_resize_click(&mut self) -> bool {
+        core::mem::take(&mut self.popup_resize_click)
+    }
+
+    /// 标记上下文菜单滑块释放后的 `Click` 与 `DoubleClick` 抑制。
+    fn suppress_context_menu_slider(&mut self) {
+        self.context_menu_slider_click = true;
+        self.next_double_click = true;
+    }
+
+    /// 清除上下文菜单滑块 `Click` 抑制（用于菜单关闭定向清理）。
+    fn clear_context_menu_slider(&mut self) {
+        self.context_menu_slider_click = false;
+    }
+
+    /// 消费上下文菜单滑块 `Click` 抑制标记，并维持后续 `DoubleClick` 抑制。
+    fn take_context_menu_slider_click(&mut self) -> bool {
+        if core::mem::take(&mut self.context_menu_slider_click) {
+            self.next_double_click = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 标记滚动条交互后的 `Click` 与 `DoubleClick` 抑制。
+    fn suppress_scrollbar(&mut self) {
+        self.scrollbar_click = true;
+        self.scrollbar_double_click = true;
+    }
+
+    /// 查询滚动条 `Click` 抑制标记是否处于激活态。
+    const fn is_scrollbar_click_suppressed(&self) -> bool {
+        self.scrollbar_click
+    }
+
+    /// 在 `DragEnd` 路径中清除滚动条 `Click` 抑制标记。
+    fn clear_scrollbar_click(&mut self) {
+        self.scrollbar_click = false;
+    }
+
+    /// 消费滚动条 `Click` 抑制标记，并维持后续 `DoubleClick` 抑制。
+    fn take_scrollbar_click(&mut self) -> bool {
+        if core::mem::take(&mut self.scrollbar_click) {
+            self.scrollbar_double_click = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 标记抑制紧随其后的孤儿 `DoubleClick`。
+    fn suppress_double_click(&mut self) {
+        self.next_double_click = true;
+    }
+
+    /// 消费任意来源的 `DoubleClick` 抑制标记（非短路清零全部双击抑制位）。
+    fn take_double_click_suppression(&mut self) -> bool {
+        let widget = core::mem::take(&mut self.widget_double_click);
+        let scrollbar = core::mem::take(&mut self.scrollbar_double_click);
+        let next = core::mem::take(&mut self.next_double_click);
+        widget || scrollbar || next
+    }
+}
+
 pub struct AppRuntime<A: Application> {
     app: A,
     state: Box<A::State>,
@@ -20072,8 +20245,8 @@ pub struct AppRuntime<A: Application> {
     active_modal_resize_drag: bool,
     /// 本次弹窗缩放拖拽是否已实际发生指针位移（区分纯点击与真实拖拽提交）。
     popup_resize_drag_moved: bool,
-    /// 抑制紧随弹窗缩放手柄按压/释放后的 `Click` 事件冒泡至卡片或遮罩层。
-    suppress_popup_resize_click: bool,
+    /// 统一指针手势吸收状态机（控件强吸收与内置交互点击/双击抑制）。
+    pointer_gesture_absorption: PointerGestureAbsorption,
     auto_scroll: Option<AutoScrollSession>,
     auto_scroll_disabled: FxHashSet<u64>,
     edge_autoscroll: Option<EdgeAutoScrollLease>,
@@ -20101,12 +20274,6 @@ pub struct AppRuntime<A: Application> {
     drag_proxy_content: Option<DragProxyContent>,
     /// 本次左键按下是否已被运行时滚动条交互（滑块拖拽或轨道翻页/跳转）接管。
     scrollbar_press_consumed: bool,
-    /// 抑制紧随滚动条按压释放后的孤儿 `Click` 事件，防止误触滚动条下方控件。
-    suppress_scrollbar_click: bool,
-    /// 抑制紧随滚动条按压/释放后的孤儿 `DoubleClick` 事件，防止误触滚动条下方控件。
-    suppress_scrollbar_double_click: bool,
-    /// 抑制紧随已消费菜单/弹层或失配点击后的孤儿 `DoubleClick` 事件。
-    suppress_next_double_click: bool,
     last_pointer_down_stopped: bool,
     /// 最近一次 `PointerDown` 触发 `Propagation::Stop`（含内置控件消费）的节点键。
     last_pointer_down_stopped_node: Option<u64>,
@@ -20180,8 +20347,6 @@ pub struct AppRuntime<A: Application> {
     context_menu_submenu_paths: FxHashMap<u64, Vec<usize>>,
     /// 当前正在拖拽的上下文菜单嵌入式滑块捕获会话（拖拽期间阻止外点关闭）。
     active_context_menu_slider_drag: Option<ActiveContextMenuSliderDrag>,
-    /// 刚完成嵌入式滑块指针释放时抑制紧随其后的合成 `Click`，避免误发 `ContextMenuAction`。
-    suppress_context_menu_slider_click: bool,
     context_menu_lazy_dispatched: FxHashMap<
         u64,
         (
@@ -20490,7 +20655,7 @@ impl<A: Application> AppRuntime<A> {
             registered_resizable_modals: Vec::new(),
             active_modal_resize_drag: false,
             popup_resize_drag_moved: false,
-            suppress_popup_resize_click: false,
+            pointer_gesture_absorption: PointerGestureAbsorption::default(),
             auto_scroll: None,
             auto_scroll_disabled: FxHashSet::default(),
             edge_autoscroll: None,
@@ -20509,9 +20674,6 @@ impl<A: Application> AppRuntime<A> {
             active_managed_external_drag_hud_carrier: None,
             drag_proxy_content: None,
             scrollbar_press_consumed: false,
-            suppress_scrollbar_click: false,
-            suppress_scrollbar_double_click: false,
-            suppress_next_double_click: false,
             last_pointer_down_stopped: false,
             last_pointer_down_stopped_node: None,
             last_click_consumed_target: None,
@@ -20554,7 +20716,6 @@ impl<A: Application> AppRuntime<A> {
             active_context_menu_tooltip_overlay: None,
             context_menu_submenu_paths: FxHashMap::default(),
             active_context_menu_slider_drag: None,
-            suppress_context_menu_slider_click: false,
             context_menu_lazy_dispatched: FxHashMap::default(),
             window_screen_origin: (0, 0),
             last_moved_pos: None,
@@ -22674,6 +22835,60 @@ impl<A: Application> AppRuntime<A> {
             .registered_anchors
             .contains_key(&owner)
             .then_some(owner)
+    }
+
+    /// 解析命中节点所属最顶层可见浮层的 `(overlay_node, kind, effective_z)`。
+    fn resolve_node_overlay_info(
+        &self,
+        node: u64,
+    ) -> Option<(u64, unbound_widgets::overlay::OverlayKind, u16)> {
+        let entries = self.overlays.stack().entries();
+        entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| !entry.anchor_clipped)
+            .filter(|(_, entry)| {
+                entry.node == node || self.is_key_in_overlay_subtree(node, entry.node)
+            })
+            .map(|(idx, entry)| {
+                (
+                    entry.node,
+                    entry.kind,
+                    ViewBuilder::effective_overlay_z(entries, idx),
+                )
+            })
+            .max_by_key(|(_, _, z)| *z)
+    }
+
+    /// 判断节点是否位于 `OverlayKind::Toast` 非阻断浮层子树内。
+    fn is_node_in_toast_overlay(&self, node: u64) -> bool {
+        self.resolve_node_overlay_info(node)
+            .is_some_and(|(_, kind, _)| kind == unbound_widgets::overlay::OverlayKind::Toast)
+    }
+
+    /// 判断目标控件（及其自属浮层键）是否被更高 Z 序的非 Toast 浮层遮挡。
+    fn is_occluded_by_higher_non_toast_overlay(
+        &self,
+        top_hit_overlay: Option<(u64, unbound_widgets::overlay::OverlayKind, u16)>,
+        control_key: u64,
+        own_overlay_keys: &[u64],
+    ) -> bool {
+        let Some((hit_overlay_node, hit_kind, hit_z)) = top_hit_overlay else {
+            return false;
+        };
+        if hit_kind == unbound_widgets::overlay::OverlayKind::Toast {
+            return false;
+        }
+        if own_overlay_keys.contains(&hit_overlay_node)
+            || control_key == hit_overlay_node
+            || self.is_key_in_overlay_subtree(control_key, hit_overlay_node)
+        {
+            return false;
+        }
+        let control_z = self
+            .resolve_node_overlay_info(control_key)
+            .map_or(0, |(_, _, z)| z);
+        hit_z > control_z
     }
 
     fn is_key_in_overlay_subtree(&self, key: u64, overlay_node: u64) -> bool {
@@ -25365,7 +25580,7 @@ impl<A: Application> AppRuntime<A> {
                 if hit_anchor {
                     self.ctx.pointer = pos;
                     self.suppress_pointer_up_button = Some(button);
-                    self.suppress_next_double_click = true;
+                    self.pointer_gesture_absorption.suppress_double_click();
                     self.mark(flags);
                     return flags;
                 }
@@ -25428,7 +25643,7 @@ impl<A: Application> AppRuntime<A> {
                     }
                     _ => {}
                 }
-                self.suppress_next_double_click = true;
+                self.pointer_gesture_absorption.suppress_double_click();
                 self.force_rebuild = true;
                 let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
                 self.mark(dirty);
@@ -25443,10 +25658,34 @@ impl<A: Application> AppRuntime<A> {
         if self.dismiss_managed_tooltip(false) {
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
+        // 前置轻退 Z 序感知：先解析顶层命中节点所属浮层类型与有效 Z 序。
+        // 命中 `OverlayKind::Toast` 时跳过底层外部几何轻退；命中更高 Z 档非 Toast 浮层时
+        // 禁止将几何投影误判为命中底层控件（ADR-0149）。
+        let top_hit_node = if exploded_resolved {
+            self.router
+                .pick_resolved(exploded_host_pos)
+                .map(|hit| hit.node)
+        } else {
+            self.router.pick(effective_pos).map(|hit| hit.node)
+        };
+        let top_hit_overlay = top_hit_node.and_then(|node| self.resolve_node_overlay_info(node));
+        let top_hit_is_toast = top_hit_overlay
+            .is_some_and(|(_, kind, _)| kind == unbound_widgets::overlay::OverlayKind::Toast);
         let mut select_popup_hit = false;
-        if button == PointerButton::Left && !self.active_select_popups.is_empty() {
+        if !top_hit_is_toast
+            && button == PointerButton::Left
+            && !self.active_select_popups.is_empty()
+        {
             let host_pos = self.to_host_pointer(pos);
             let in_any = self.active_select_popups.iter().any(|p| {
+                let popup_key = select_popup_key(p.select_key);
+                if self.is_occluded_by_higher_non_toast_overlay(
+                    top_hit_overlay,
+                    p.select_key,
+                    &[popup_key],
+                ) {
+                    return false;
+                }
                 p.bounds.contains_point(host_pos)
                     || self
                         .widget_rect(p.select_key)
@@ -25506,19 +25745,43 @@ impl<A: Application> AppRuntime<A> {
                 return flags;
             }
         }
-        if !self.active_address_bars.is_empty() || !self.active_search_boxes.is_empty() {
+        if !top_hit_is_toast
+            && (!self.active_address_bars.is_empty() || !self.active_search_boxes.is_empty())
+        {
             let host_pos = self.to_host_pointer(pos);
             let mut dismissed_nodes: Vec<u64> = Vec::new();
             let mut should_blur = false;
-            for bar in &mut self.active_address_bars {
+            let bar_occluded: Vec<bool> = self
+                .active_address_bars
+                .iter()
+                .map(|bar| {
+                    let bdd_key =
+                        unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(bar.bar_key);
+                    let own_overlays = [
+                        unbound_widgets::address_bar_dropdown_overlay_key(bar.bar_key),
+                        bdd_key,
+                        unbound_widgets::input_dropdown_shortcut_popover_key(bar.bar_key),
+                        unbound_widgets::input_dropdown_shortcut_popover_key(bdd_key),
+                    ];
+                    self.is_occluded_by_higher_non_toast_overlay(
+                        top_hit_overlay,
+                        bar.bar_key,
+                        &own_overlays,
+                    )
+                })
+                .collect();
+            for (bar, occluded) in self.active_address_bars.iter_mut().zip(bar_occluded) {
                 if !bar.active {
                     continue;
                 }
-                let inside_bar = !bar.bar_rect.is_empty() && bar.bar_rect.contains_point(host_pos);
-                let inside_dd =
-                    !bar.dropdown_rect.is_empty() && bar.dropdown_rect.contains_point(host_pos);
-                let inside_nested =
-                    bar.shortcut_popover.open && bar.shortcut_popover.contains_point(host_pos);
+                let inside_bar =
+                    !occluded && !bar.bar_rect.is_empty() && bar.bar_rect.contains_point(host_pos);
+                let inside_dd = !occluded
+                    && !bar.dropdown_rect.is_empty()
+                    && bar.dropdown_rect.contains_point(host_pos);
+                let inside_nested = !occluded
+                    && bar.shortcut_popover.open
+                    && bar.shortcut_popover.contains_point(host_pos);
                 if inside_bar || inside_dd || inside_nested {
                     continue;
                 }
@@ -25544,12 +25807,32 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
             }
+            let sb_occluded: Vec<bool> = self
+                .active_search_boxes
+                .iter()
+                .map(|sb| {
+                    let own_overlays = [unbound_widgets::input_dropdown_shortcut_popover_key(
+                        sb.box_key,
+                    )];
+                    self.is_occluded_by_higher_non_toast_overlay(
+                        top_hit_overlay,
+                        sb.box_key,
+                        &own_overlays,
+                    )
+                })
+                .collect();
+            let mut sb_idx = 0usize;
             self.active_search_boxes.retain(|sb| {
-                let inside_box = !sb.box_rect.is_empty() && sb.box_rect.contains_point(host_pos);
-                let inside_dd =
-                    !sb.dropdown_rect.is_empty() && sb.dropdown_rect.contains_point(host_pos);
-                let inside_nested =
-                    sb.shortcut_popover.open && sb.shortcut_popover.contains_point(host_pos);
+                let occluded = sb_occluded.get(sb_idx).copied().unwrap_or(false);
+                sb_idx += 1;
+                let inside_box =
+                    !occluded && !sb.box_rect.is_empty() && sb.box_rect.contains_point(host_pos);
+                let inside_dd = !occluded
+                    && !sb.dropdown_rect.is_empty()
+                    && sb.dropdown_rect.contains_point(host_pos);
+                let inside_nested = !occluded
+                    && sb.shortcut_popover.open
+                    && sb.shortcut_popover.contains_point(host_pos);
                 if inside_box || inside_dd || inside_nested {
                     return true;
                 }
@@ -25577,6 +25860,7 @@ impl<A: Application> AppRuntime<A> {
         }
         if button == PointerButton::Left
             && !select_popup_hit
+            && !top_hit_is_toast
             && self.active_context_menu_slider_drag.is_none()
             && !self.pointer_hits_top_light_dismiss_overlay_subtree(effective_pos)
         {
@@ -26059,6 +26343,8 @@ impl<A: Application> AppRuntime<A> {
         for event in events {
             flags = flags.merge(self.reduce_pointer(event));
         }
+        self.pointer_gesture_absorption
+            .finish_pointer_up_cycle(button);
         if self.ctx.cursor != synced_cursor {
             self.app_cursor_override = Some(self.ctx.cursor);
         }
@@ -26818,7 +27104,7 @@ impl<A: Application> AppRuntime<A> {
             self.active_flyout_resize_drag = None;
             self.active_modal_resize_drag = false;
             self.popup_resize_drag_moved = false;
-            self.suppress_popup_resize_click = false;
+            self.pointer_gesture_absorption.clear_popup_resize();
         }
         self.context_menu_submenu_paths.remove(&node);
         self.context_menu_lazy_dispatched.remove(&node);
@@ -26832,7 +27118,7 @@ impl<A: Application> AppRuntime<A> {
         {
             self.active_flyout_resize_drag = None;
             self.active_context_menu_slider_drag = None;
-            self.suppress_context_menu_slider_click = false;
+            self.pointer_gesture_absorption.clear_context_menu_slider();
             let _ = self.router.cancel();
         }
         self.registered_address_bar_overlays.remove(&node);
@@ -33744,6 +34030,7 @@ impl<A: Application> AppRuntime<A> {
                 crate::exploded_view::ExplodedCameraGesture::None
             )
             || self.exploded_view.hud_dragging_z_slider
+            || self.pointer_gesture_absorption.is_active()
     }
 
     /// 同步原生窗口激活聚焦状态，并在变化时向应用派发 [`AppEvent::WindowFocused`] 与触发重绘。
@@ -33816,6 +34103,9 @@ impl<A: Application> AppRuntime<A> {
                 self.ctx.ime_preedit_active = false;
                 if !self.outbound_drag_active && self.has_active_pointer_interaction() {
                     return self.cancel_pointer();
+                }
+                if !self.outbound_drag_active {
+                    self.pointer_gesture_absorption.reset();
                 }
                 let _ = self.cancel_external_drag_session();
                 self.clear_edge_autoscroll();
@@ -34904,10 +35194,57 @@ impl<A: Application> AppRuntime<A> {
             self.active_flyout_resize_drag = None;
             self.active_modal_resize_drag = false;
             self.popup_resize_drag_moved = false;
-            self.suppress_popup_resize_click = false;
+            self.pointer_gesture_absorption.clear_popup_resize();
             let _ = self.cancel_popup_resize();
             let _ = self.router.cancel();
         }
+    }
+
+    /// 将控件强吸收活跃手势的 `PointerDrag` / `PointerUp` 事件直接路由给原托管控件，
+    /// 完成内部状态清理与剪贴板/表单同步，同时跳过 `Application::reduce`。
+    fn reduce_absorbed_widget_event(
+        &mut self,
+        owner_key: u64,
+        raw_target: Option<u64>,
+        w_evt: unbound_widgets::WidgetInputEvent,
+        rebuild_on_change: bool,
+    ) -> DirtyFlags {
+        let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() else {
+            return DirtyFlags::NONE;
+        };
+        let sub_key = raw_target.filter(|&k| k != owner_key);
+        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
+            .with_sub_key(sub_key)
+            .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64)
+            .with_modifiers(self.current_pointer_modifiers());
+        let mut store = self.widget_state.borrow_mut();
+        let reduce_outcome = widget.reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store);
+        let pending_copy =
+            Self::take_widget_pending_clipboard_copy(widget.as_ref(), owner_key, &mut store);
+        drop(store);
+        if let Some(copy_text) = pending_copy {
+            self.ctx.clipboard_set(&copy_text);
+        }
+        let mut dirty = DirtyFlags::NONE;
+        if reduce_outcome.consumed || reduce_outcome.absorb_gesture {
+            let is_split_pane = self
+                .widget_state
+                .borrow()
+                .get::<unbound_widgets::SplitPaneState>(owner_key)
+                .is_some();
+            if rebuild_on_change || is_split_pane {
+                self.force_rebuild = true;
+                dirty = dirty.merge(DirtyFlags::ALL);
+            } else if self.sync_form_binding(owner_key) {
+                dirty = dirty.merge(DirtyFlags::ALL);
+            } else {
+                dirty = dirty.merge(DirtyFlags::PAINT);
+            }
+        }
+        if dirty != DirtyFlags::NONE {
+            self.mark(dirty);
+        }
+        dirty
     }
 
     fn reduce_pointer(&mut self, event: PointerEvent) -> DirtyFlags {
@@ -34918,13 +35255,9 @@ impl<A: Application> AppRuntime<A> {
                 button,
                 click_count,
             } => {
+                self.pointer_gesture_absorption.reset();
                 if button == PointerButton::Left {
                     self.scrollbar_press_consumed = false;
-                    self.suppress_scrollbar_click = false;
-                    self.suppress_scrollbar_double_click = false;
-                    self.suppress_next_double_click = false;
-                    self.suppress_context_menu_slider_click = false;
-                    self.suppress_popup_resize_click = false;
                     self.last_click_consumed_target = None;
                     if let Some(node) = target
                         && let Some((modal_idx, handle)) = self.find_resizable_modal_handle(node)
@@ -34937,8 +35270,7 @@ impl<A: Application> AppRuntime<A> {
                             if modal.spec.double_click_reset {
                                 let _ = self.reset_popup_size(modal.overlay_key, &modal.spec);
                             }
-                            self.suppress_popup_resize_click = true;
-                            self.suppress_next_double_click = true;
+                            self.pointer_gesture_absorption.suppress_popup_resize(true);
                             let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                             self.mark(dirty);
                             return dirty;
@@ -34966,8 +35298,7 @@ impl<A: Application> AppRuntime<A> {
                                     let _ = self.reset_popup_size(overlay_key, &spec);
                                 }
                                 self.active_flyout_resize_drag = None;
-                                self.suppress_popup_resize_click = true;
-                                self.suppress_next_double_click = true;
+                                self.pointer_gesture_absorption.suppress_popup_resize(true);
                             } else {
                                 let _ = self.begin_popup_resize(
                                     overlay_key,
@@ -35019,7 +35350,7 @@ impl<A: Application> AppRuntime<A> {
                                 );
                             }
                             self.sync_focus_context();
-                            self.suppress_next_double_click = true;
+                            self.pointer_gesture_absorption.suppress_double_click();
                             self.last_pointer_down_target = None;
                             self.last_pointer_down_path.clear();
                             self.force_rebuild = true;
@@ -35037,8 +35368,7 @@ impl<A: Application> AppRuntime<A> {
                     }
                     if self.current_modifiers.shift && self.try_jump_scrollbar_track(position) {
                         self.scrollbar_press_consumed = true;
-                        self.suppress_scrollbar_click = true;
-                        self.suppress_scrollbar_double_click = true;
+                        self.pointer_gesture_absorption.suppress_scrollbar();
                         self.last_pointer_down_target = None;
                         self.active_split_drag = None;
                         self.last_pointer_down_path.clear();
@@ -35078,8 +35408,7 @@ impl<A: Application> AppRuntime<A> {
                                 self.scroll_persistence
                                     .record_live_logical_ratio(area.id, ratio);
                                 self.scrollbar_press_consumed = true;
-                                self.suppress_scrollbar_click = true;
-                                self.suppress_scrollbar_double_click = true;
+                                self.pointer_gesture_absorption.suppress_scrollbar();
                                 self.last_pointer_down_target = None;
                                 self.active_split_drag = None;
                                 self.last_pointer_down_path.clear();
@@ -35160,8 +35489,7 @@ impl<A: Application> AppRuntime<A> {
                             if handled {
                                 self.scroll_persistence.cancel_on_user_interrupt(area.id);
                                 self.scrollbar_press_consumed = true;
-                                self.suppress_scrollbar_click = true;
-                                self.suppress_scrollbar_double_click = true;
+                                self.pointer_gesture_absorption.suppress_scrollbar();
                                 self.last_pointer_down_target = None;
                                 self.active_split_drag = None;
                                 self.last_pointer_down_path.clear();
@@ -35270,6 +35598,17 @@ impl<A: Application> AppRuntime<A> {
                 if let Some(dirty) = self.try_drag_active_scrollbar(position) {
                     return dirty;
                 }
+                if let Some(owner_key) = self
+                    .pointer_gesture_absorption
+                    .active_widget_for_button(button)
+                {
+                    return self.reduce_absorbed_widget_event(
+                        owner_key,
+                        Some(target),
+                        unbound_widgets::WidgetInputEvent::PointerDrag { pos: position },
+                        false,
+                    );
+                }
                 let effective_target = self.active_split_drag.unwrap_or(target);
                 self.dispatch(AppEvent::DragStart {
                     node: effective_target,
@@ -35294,6 +35633,14 @@ impl<A: Application> AppRuntime<A> {
                 if let Some(dirty) = self.try_drag_active_scrollbar(position) {
                     return dirty;
                 }
+                if let Some(owner_key) = self.pointer_gesture_absorption.active_widget_owner() {
+                    return self.reduce_absorbed_widget_event(
+                        owner_key,
+                        Some(target),
+                        unbound_widgets::WidgetInputEvent::PointerDrag { pos: position },
+                        false,
+                    );
+                }
                 let effective_target = self.active_split_drag.unwrap_or(target);
                 self.dispatch(AppEvent::Drag {
                     node: effective_target,
@@ -35316,12 +35663,17 @@ impl<A: Application> AppRuntime<A> {
                 if button == PointerButton::Left && self.active_context_menu_slider_drag.is_some() {
                     return DirtyFlags::NONE;
                 }
+                if self.pointer_gesture_absorption.take_widget_drag_end() {
+                    return DirtyFlags::NONE;
+                }
                 if button == PointerButton::Left
                     && (self.scrollbar_press_consumed
-                        || self.suppress_scrollbar_click
+                        || self
+                            .pointer_gesture_absorption
+                            .is_scrollbar_click_suppressed()
                         || self.is_any_scrollbar_dragging())
                 {
-                    self.suppress_scrollbar_click = false;
+                    self.pointer_gesture_absorption.clear_scrollbar_click();
                     return DirtyFlags::NONE;
                 }
                 if button == PointerButton::Left && !self.active_select_popups.is_empty() {
@@ -35388,7 +35740,7 @@ impl<A: Application> AppRuntime<A> {
                         } else {
                             let _ = self.cancel_popup_resize();
                         }
-                        self.suppress_popup_resize_click = true;
+                        self.pointer_gesture_absorption.suppress_popup_resize(false);
                         self.last_pointer_down_target = None;
                         self.last_pointer_down_path.clear();
                         let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -35402,8 +35754,8 @@ impl<A: Application> AppRuntime<A> {
                             &drag.path,
                             value,
                         );
-                        self.suppress_context_menu_slider_click = true;
-                        self.suppress_next_double_click = true;
+                        self.pointer_gesture_absorption
+                            .suppress_context_menu_slider();
                         self.last_pointer_down_target = None;
                         self.last_pointer_down_path.clear();
                         self.force_rebuild = true;
@@ -35443,8 +35795,7 @@ impl<A: Application> AppRuntime<A> {
                     }
                     let press_consumed = core::mem::take(&mut self.scrollbar_press_consumed);
                     if scroll_released || press_consumed {
-                        self.suppress_scrollbar_click = true;
-                        self.suppress_scrollbar_double_click = true;
+                        self.pointer_gesture_absorption.suppress_scrollbar();
                         self.last_pointer_down_target = None;
                         self.active_split_drag = None;
                         self.last_pointer_down_path.clear();
@@ -35453,6 +35804,32 @@ impl<A: Application> AppRuntime<A> {
                         self.mark(dirty);
                         return dirty;
                     }
+                }
+                if let Some(owner_key) = self.pointer_gesture_absorption.finish_widget_up(button) {
+                    let mut dirty = DirtyFlags::NONE;
+                    if let Some(target_key) = target {
+                        let target_released = self
+                            .icon_motions
+                            .on_node_release(target_key, self.ctx.motion_policy);
+                        let others_released =
+                            self.icon_motions.on_release_all(self.ctx.motion_policy);
+                        if target_released || others_released {
+                            dirty = dirty.merge(DirtyFlags::PAINT);
+                        }
+                    } else if self.icon_motions.on_release_all(self.ctx.motion_policy) {
+                        dirty = dirty.merge(DirtyFlags::PAINT);
+                    }
+                    self.last_pointer_down_target = None;
+                    self.last_pointer_down_path.clear();
+                    return dirty.merge(self.reduce_absorbed_widget_event(
+                        owner_key,
+                        target,
+                        unbound_widgets::WidgetInputEvent::PointerUp {
+                            pos: position,
+                            button,
+                        },
+                        true,
+                    ));
                 }
                 let split_drag_target = if button == PointerButton::Left {
                     self.active_split_drag.take()
@@ -35529,22 +35906,15 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 count,
             } => {
-                if core::mem::take(&mut self.suppress_popup_resize_click)
+                if self.pointer_gesture_absorption.take_widget_click()
+                    || self.pointer_gesture_absorption.take_popup_resize_click()
                     || self.resolve_resizable_flyout_handle(target).is_some()
                     || self.find_resizable_modal_handle(target).is_some()
+                    || self
+                        .pointer_gesture_absorption
+                        .take_context_menu_slider_click()
+                    || self.pointer_gesture_absorption.take_scrollbar_click()
                 {
-                    self.last_pointer_down_target = None;
-                    self.last_pointer_down_path.clear();
-                    return DirtyFlags::NONE;
-                }
-                if core::mem::take(&mut self.suppress_context_menu_slider_click) {
-                    self.suppress_next_double_click = true;
-                    self.last_pointer_down_target = None;
-                    self.last_pointer_down_path.clear();
-                    return DirtyFlags::NONE;
-                }
-                if core::mem::take(&mut self.suppress_scrollbar_click) {
-                    self.suppress_scrollbar_double_click = true;
                     self.last_pointer_down_target = None;
                     self.last_pointer_down_path.clear();
                     return DirtyFlags::NONE;
@@ -35555,7 +35925,7 @@ impl<A: Application> AppRuntime<A> {
                 self.last_pointer_down_target = None;
                 self.last_pointer_down_path.clear();
                 if !down_matches {
-                    self.suppress_next_double_click = true;
+                    self.pointer_gesture_absorption.suppress_double_click();
                     return DirtyFlags::NONE;
                 }
                 self.last_left_click_target = Some(target);
@@ -35592,7 +35962,7 @@ impl<A: Application> AppRuntime<A> {
                 if let Some((menu_owner_key, item_id)) =
                     self.resolve_context_menu_quick_action(target)
                 {
-                    self.suppress_next_double_click = true;
+                    self.pointer_gesture_absorption.suppress_double_click();
                     self.context_menu_submenu_paths.remove(&menu_owner_key);
                     self.context_menu_lazy_dispatched.remove(&menu_owner_key);
                     self.context_menu_hover_popovers.remove(&menu_owner_key);
@@ -35636,7 +36006,7 @@ impl<A: Application> AppRuntime<A> {
                     item_id,
                 )) = self.resolve_context_menu_item_path(target)
                 {
-                    self.suppress_next_double_click = true;
+                    self.pointer_gesture_absorption.suppress_double_click();
                     if menu_owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY && item_path.len() == 1 {
                         if let Some(menu) = self.builtin_text_context_menu.take() {
                             match item_path[0] {
@@ -35769,8 +36139,9 @@ impl<A: Application> AppRuntime<A> {
                 dirty
             }
             PointerEvent::DoubleClick { target, position } => {
-                let suppressed = core::mem::take(&mut self.suppress_scrollbar_double_click)
-                    || core::mem::take(&mut self.suppress_next_double_click);
+                let suppressed = self
+                    .pointer_gesture_absorption
+                    .take_double_click_suppression();
                 if let Some((overlay_key, _, spec, _, _)) =
                     self.resolve_resizable_flyout_handle(target)
                 {
@@ -35840,12 +36211,9 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn cleanup_internal_pointer_drags(&mut self) -> DirtyFlags {
+        self.pointer_gesture_absorption.reset();
         self.scrollbar_press_consumed = false;
-        self.suppress_scrollbar_click = false;
-        self.suppress_scrollbar_double_click = false;
-        self.suppress_next_double_click = false;
         self.active_context_menu_slider_drag = None;
-        self.suppress_context_menu_slider_click = false;
         self.last_pointer_down_stopped_node = None;
         self.last_click_consumed_target = None;
         self.last_pointer_down_target = None;
@@ -35863,7 +36231,6 @@ impl<A: Application> AppRuntime<A> {
         self.active_flyout_resize_drag = None;
         self.active_modal_resize_drag = false;
         self.popup_resize_drag_moved = false;
-        self.suppress_popup_resize_click = false;
         let mut dirty = DirtyFlags::NONE;
         if self.popup_resize_session.cancel_drag().is_some() {
             self.app_cursor_override = None;
@@ -36689,7 +37056,7 @@ impl<A: Application> AppRuntime<A> {
                 .is_some_and(|drag| drag.menu_owner_key == node)
             {
                 self.active_context_menu_slider_drag = None;
-                self.suppress_context_menu_slider_click = false;
+                self.pointer_gesture_absorption.clear_context_menu_slider();
             }
             let _ = self.dispatch(AppEvent::OverlayDismissed { node });
         }
@@ -37296,6 +37663,7 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.pointer_propagation_stopped = false;
         let mut widget_dirty = DirtyFlags::NONE;
         let mut widget_consumed = false;
+        let mut widget_gesture_absorbed = false;
         let mut ime_absorbed = false;
         let mut nav_context_menu_absorbed = false;
         let mut select_disabled_absorbed = false;
@@ -37499,10 +37867,14 @@ impl<A: Application> AppRuntime<A> {
                     })
                     .unwrap_or(*target_key);
                 let focus_fid = FocusId::new(focus_target);
+                let in_toast_overlay = self.is_node_in_toast_overlay(*target_key);
                 let tree = self.collector.focus_tree();
                 let blocked_by_modal_trap = self.focus.active_modal_scope().is_some()
                     && !self.focus.is_allowed_by_trap(tree, focus_fid);
-                if tree.is_focusable(focus_fid) {
+                // 遵循 ADR-0131 / ADR-0149：`OverlayKind::Toast` 非阻断通道禁止抢焦，
+                // 且点击 Toast 内不可聚焦区域时禁止触发 `focus.blur()`。
+                if in_toast_overlay {
+                } else if tree.is_focusable(focus_fid) {
                     // 强制校验模态焦点陷阱，彻底封堵指针点击穿透模态陷阱。
                     if !blocked_by_modal_trap {
                         let prev_visual = self.focus.visual_active();
@@ -37584,7 +37956,8 @@ impl<A: Application> AppRuntime<A> {
                                     &reduce_ctx,
                                     &mut store,
                                 );
-                                let changed = reduce_outcome.consumed;
+                                let changed =
+                                    reduce_outcome.consumed || reduce_outcome.absorb_gesture;
                                 let pending_copy = Self::take_widget_pending_clipboard_copy(
                                     widget.as_ref(),
                                     owner_key,
@@ -37594,13 +37967,18 @@ impl<A: Application> AppRuntime<A> {
                                 if let Some(copy_text) = pending_copy {
                                     self.ctx.clipboard_set(&copy_text);
                                 }
+                                if reduce_outcome.absorb_gesture {
+                                    self.pointer_gesture_absorption
+                                        .begin_widget(owner_key, *button);
+                                    widget_gesture_absorbed = true;
+                                }
                                 if changed {
                                     let is_split_pane = self
                                         .widget_state
                                         .borrow()
                                         .get::<unbound_widgets::SplitPaneState>(owner_key)
                                         .is_some();
-                                    if is_split_pane {
+                                    if reduce_outcome.absorb_gesture || is_split_pane {
                                         self.force_rebuild = true;
                                         widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                                     } else if self.sync_form_binding(owner_key) {
@@ -38151,9 +38529,13 @@ impl<A: Application> AppRuntime<A> {
             } else {
                 EventOutcome::new(widget_dirty)
             }
-        } else if escape_absorbed || nav_context_menu_absorbed || select_disabled_absorbed {
-            // 已被内部控件或运行时托管弹层消费的 `Escape`、`NavigationView` 排序右键菜单
-            // 或被拦截的下拉禁用选项点击立即吸收，防止继续冒泡或派发宿主 Action。
+        } else if widget_gesture_absorbed
+            || escape_absorbed
+            || nav_context_menu_absorbed
+            || select_disabled_absorbed
+        {
+            // 已被自闭环控件强吸收的指针手势、内部控件消费的 `Escape`、`NavigationView`
+            // 排序右键菜单或被拦截的下拉禁用选项点击立即吸收，跳过 `Application::reduce` 并阻断冒泡。
             EventOutcome::stopping(widget_dirty)
         } else {
             self.app.reduce(&mut self.state, event, &mut self.ctx)
