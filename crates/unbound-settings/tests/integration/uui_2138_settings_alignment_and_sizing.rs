@@ -96,10 +96,7 @@ fn builtin_appearance_page_keeps_17px_cards_45px_expanders_and_select_width() {
     // SettingsExpander header rows keep the 45px inset (28px left of ordinary 17px cards).
     let expected_chevron_offset =
         geo::SETTINGS_TRAILING_EXPANDER_INSET - geo::SETTINGS_TRAILING_INSET;
-    for (name, rect) in [
-        ("accent_mode", accent_rect),
-        ("corner_preset", corner_rect),
-    ] {
+    for (name, rect) in [("accent_mode", accent_rect), ("corner_preset", corner_rect)] {
         assert!(
             ((surface_rect.max().x - rect.max().x) - expected_chevron_offset).abs() <= 1.0,
             "{name} trailing right edge ({:.2}) must be {expected_chevron_offset:.1}px left of surface_style ({:.2})",
