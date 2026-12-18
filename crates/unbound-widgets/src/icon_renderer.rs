@@ -1783,10 +1783,12 @@ pub fn emit_animated_icon_source(
 
     match anim.preset {
         AnimatedIconPreset::RefreshSpin => {
+            // 与静态 FluentIcon::Refresh / RotateCw（20×20 viewBox，r=6.5，弧尾 +11.5° -> 箭头 -33.2°/326.8°）严格对齐，
+            // 避免悬停启动或收尾切回静态 SVG 时出现约 91.8° 的瞬时跳变。
             let angle = p * std::f32::consts::TAU;
-            let r = side * 0.34;
-            let sweep = 275.0_f32.to_radians();
-            let base = -40.0_f32.to_radians() + angle;
+            let r = side * 0.325;
+            let sweep = 315.3_f32.to_radians();
+            let base = 11.5_f32.to_radians() + angle;
             arc_stroke(
                 [cx, cy],
                 r,
@@ -1812,10 +1814,12 @@ pub fn emit_animated_icon_source(
             );
         }
         AnimatedIconPreset::SyncSpin => {
+            // 与静态 FluentIcon::Sync（20×20 viewBox，r=6.0，顶弧 -142.8° -> -32.5°，扫描角 110.3°）严格对齐，
+            // 避免起止切回静态 SVG 时出现 12.5° 角度及半径跳变。
             let angle = p * std::f32::consts::TAU;
-            let r = side * 0.33;
-            let sweep = 125.0_f32.to_radians();
-            let base_top = -145.0_f32.to_radians() + angle;
+            let r = side * 0.30;
+            let sweep = 110.3_f32.to_radians();
+            let base_top = -142.8_f32.to_radians() + angle;
             for offset in [0.0_f32, std::f32::consts::PI] {
                 let start = base_top + offset;
                 arc_stroke(
@@ -1912,8 +1916,9 @@ pub fn emit_animated_icon_source(
             );
         }
         AnimatedIconPreset::MenuToBack => {
-            let hw = side * 0.30;
-            let dy = side * 0.20;
+            // 与静态 FluentIcon::Menu（M3 5.5H17M3 10H17M3 14.5H17）静止尺寸严格对齐。
+            let hw = side * 0.35;
+            let dy = side * 0.225;
             let top_l = [cx - hw, cy - dy * (1.0 - p)];
             let top_r = [cx + hw * (1.0 - p * 0.75), cy - dy];
             let mid_l = [cx - hw, cy];
@@ -2057,17 +2062,18 @@ pub fn emit_animated_icon_source(
         AnimatedIconPreset::StarPop => {
             // 恒定 10 条解析描边（20x20 归一化五角星顶点常量 + <= 8% 弹性微缩放，严格零贴点）。
             apply_uniform_opacity = false;
+            // 与静态 FluentIcon::Star 顶点坐标严格对齐，消除悬停起止瞬间的轻微缩放跳变。
             const STAR_VERTICES: [[f32; 2]; 10] = [
-                [10.0, 2.5],
-                [12.2, 7.0],
-                [17.1, 7.7],
-                [13.6, 11.2],
-                [14.4, 16.1],
-                [10.0, 13.8],
-                [5.6, 16.1],
-                [6.4, 11.2],
-                [2.9, 7.7],
-                [7.8, 7.0],
+                [10.0, 3.2],
+                [12.1, 7.5],
+                [16.8, 8.2],
+                [13.4, 11.5],
+                [14.2, 16.2],
+                [10.0, 14.0],
+                [5.8, 16.2],
+                [6.6, 11.5],
+                [3.2, 8.2],
+                [7.9, 7.5],
             ];
             let pop_scale = if p <= 0.0 || p >= 1.0 {
                 1.0
@@ -2346,6 +2352,83 @@ mod tests {
             "16px SyncSpin stroke should stay crisp near 1.36px (got {})",
             small_payloads[0].line_width
         );
+    }
+
+    #[test]
+    fn spin_presets_align_with_static_fluent_geometry_and_return_to_origin() {
+        let mut atlas = IconAtlas::new();
+        let rect = Rect::new(0.0, 0.0, 20.0, 20.0);
+
+        for (preset, expected_start_deg, expected_sweep_deg, expected_r) in [
+            (
+                AnimatedIconPreset::RefreshSpin,
+                11.5_f32,
+                315.3_f32,
+                6.5_f32,
+            ),
+            (AnimatedIconPreset::SyncSpin, -142.8_f32, 110.3_f32, 6.0_f32),
+        ] {
+            let mut p0_prims = Vec::new();
+            let mut p0_payloads = Vec::new();
+            emit_icon_source(
+                &IconSource::animated(preset, 0.0),
+                rect,
+                IconRenderOptions::default(),
+                1.0,
+                &mut atlas,
+                None,
+                &mut p0_prims,
+                &mut p0_payloads,
+            );
+            let mut p1_prims = Vec::new();
+            let mut p1_payloads = Vec::new();
+            emit_icon_source(
+                &IconSource::animated(preset, 1.0),
+                rect,
+                IconRenderOptions::default(),
+                1.0,
+                &mut atlas,
+                None,
+                &mut p1_prims,
+                &mut p1_payloads,
+            );
+            let arc0 = p0_prims
+                .iter()
+                .find(|p| (p.prim_type_and_flags & 0xFFFF) == PrimType::Arc as u32)
+                .expect("arc primitive at p=0");
+            let arc1 = p1_prims
+                .iter()
+                .find(|p| (p.prim_type_and_flags & 0xFFFF) == PrimType::Arc as u32)
+                .expect("arc primitive at p=1");
+            let pl0 = p0_payloads[arc0.extra_payload_idx as usize];
+            let pl1 = p1_payloads[arc1.extra_payload_idx as usize];
+
+            let start0 = pl0.p2[0] - pl0.p2[1];
+            let sweep0 = pl0.p2[1] * 2.0;
+            let start1 = pl1.p2[0] - pl1.p2[1];
+            // 半径与扫描角与静态 SVG 一致
+            assert!(
+                (pl0.p1[0] - expected_r).abs() < 0.05,
+                "{preset:?} radius mismatch: got {}, expected {expected_r}",
+                pl0.p1[0]
+            );
+            assert!(
+                (sweep0.to_degrees() - expected_sweep_deg).abs() < 0.2,
+                "{preset:?} sweep mismatch: got {} deg, expected {expected_sweep_deg} deg",
+                sweep0.to_degrees()
+            );
+            assert!(
+                (start0.to_degrees() - expected_start_deg).abs() < 0.2,
+                "{preset:?} start angle mismatch: got {} deg, expected {expected_start_deg} deg",
+                start0.to_degrees()
+            );
+            // p=1.0 转满 360° 精确回到起点（mod TAU == 0）
+            let delta = (start1 - start0 - std::f32::consts::TAU).abs();
+            assert!(
+                delta < 1e-4,
+                "{preset:?} must complete exact 360deg rotation from p=0 to p=1 (delta={delta})"
+            );
+        }
     }
 
     #[test]
