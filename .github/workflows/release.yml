@@ -41,7 +41,8 @@ permissions:
 jobs:
   release:
     uses: pengjiaxusz/pengj-templates/.github/workflows/release-manual-reusable.yml@main
-    secrets: inherit
+    secrets:
+      RELEASE_ED25519_PRIVATE_KEY_HEX: ${{ secrets.RELEASE_ED25519_PRIVATE_KEY_HEX }}
     with:
       tag_name: ${{ inputs.tag_name }}
       target_ref: ${{ inputs.target_ref }}
