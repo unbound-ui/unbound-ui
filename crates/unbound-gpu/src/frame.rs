@@ -32,8 +32,9 @@ use crate::custom_pass::{
 };
 use crate::custom_viewport::CustomViewportManager;
 use crate::data::{
-    BlendMode, CLIP_NONE, FramePushConstants, GpuClipNode, GpuInspectorParams, GpuPayload,
-    GpuPrimitiveInstance, GpuScatterPatch, GpuTransform, PassLayer, PrimType, PushConstants,
+    BlendMode, CLIP_NONE, FramePushConstants, GpuClipNode, GpuCompareDiffParams,
+    GpuInspectorParams, GpuPayload, GpuPrimitiveInstance, GpuScatterPatch, GpuTransform, PassLayer,
+    PrimType, PushConstants,
 };
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Buffer, CompressedTextureCapabilities, FrameSync, Gpu, GpuError, MemoryKind};
@@ -750,6 +751,16 @@ pub struct Renderer {
     inspector_params_generation: u64,
     /// 各在飞帧槽位已刷入的扩展检视参数代次。
     inspector_params_slot_generations: Vec<u64>,
+    /// 双纹理对比差值参数按在飞帧槽位隔离的宿主可见 BDA 缓冲（懒分配并支持动态扩容）。
+    compare_diff_params_buffer: Option<Buffer>,
+    /// 单个双纹理对比差值参数槽位的对齐字节步长。
+    compare_diff_params_slot_stride: u64,
+    /// CPU 侧暂存的当前帧双纹理对比差值参数列表（索引与 `GpuPayload::_reserved[2]` 一一对应）。
+    compare_diff_params_entries: Vec<GpuCompareDiffParams>,
+    /// 双纹理对比差值参数写入代次；每次更新递增。
+    compare_diff_params_generation: u64,
+    /// 各在飞帧槽位已刷入的双纹理对比差值参数代次。
+    compare_diff_params_slot_generations: Vec<u64>,
     /// 按 `frames_in_flight` 隔离的 128 槽动态 GPU 时间戳查询池（ADR-0116）。
     timing: Option<crate::timing::DynamicTimestampPool>,
     /// 常驻观测模式（`Off` / `TimingOnly` / `Inspect`）。
@@ -1439,6 +1450,11 @@ impl Renderer {
             inspector_params_entries: Vec::new(),
             inspector_params_generation: 0,
             inspector_params_slot_generations: vec![0; lut_slot_count],
+            compare_diff_params_buffer: None,
+            compare_diff_params_slot_stride: 0,
+            compare_diff_params_entries: Vec::new(),
+            compare_diff_params_generation: 0,
+            compare_diff_params_slot_generations: vec![0; lut_slot_count],
             exploded_view: None,
             exploded_params_buffer: None,
             exploded_params_slot_stride: 0,
@@ -1731,6 +1747,114 @@ impl Renderer {
             }
         }
         self.inspector_params_slot_generations[slot] = self.inspector_params_generation;
+        Ok(())
+    }
+
+    /// 整体写入当前帧的 64B 双纹理对比差值参数列表（经 `PushConstants::scratch_bda4` BDA 通道传递）。
+    ///
+    /// 传入空切片等价于清空对比差值参数，后续图形 Pass 的 `scratch_bda4` 将置 `0`。
+    pub fn write_compare_diff_params(&mut self, params: &[GpuCompareDiffParams]) {
+        self.compare_diff_params_entries.clear();
+        self.compare_diff_params_entries.extend_from_slice(params);
+        self.compare_diff_params_generation =
+            self.compare_diff_params_generation.saturating_add(1).max(1);
+    }
+
+    /// 向当前帧双纹理对比差值参数缓冲追加一条 64B 参数记录并返回对应的 `compare_diff_idx`。
+    #[must_use]
+    pub fn push_compare_diff_params(&mut self, params: GpuCompareDiffParams) -> u32 {
+        let idx = self.compare_diff_params_entries.len() as u32;
+        self.compare_diff_params_entries.push(params);
+        self.compare_diff_params_generation =
+            self.compare_diff_params_generation.saturating_add(1).max(1);
+        idx
+    }
+
+    /// 清空当前帧的双纹理对比差值参数列表（图形 Pass 的 `scratch_bda4` 回归 `0`）。
+    pub fn clear_compare_diff_params(&mut self) {
+        if self.compare_diff_params_entries.is_empty() {
+            return;
+        }
+        self.compare_diff_params_entries.clear();
+        self.compare_diff_params_generation =
+            self.compare_diff_params_generation.saturating_add(1).max(1);
+    }
+
+    /// 返回指定在飞帧槽位对应的双纹理对比差值参数 BDA 物理地址（无有效参数时返回 `0`）。
+    #[must_use]
+    pub fn compare_diff_params_address_for_slot(&self, frame_slot: usize) -> u64 {
+        if self.compare_diff_params_entries.is_empty() {
+            return 0;
+        }
+        let Some(buf) = &self.compare_diff_params_buffer else {
+            return 0;
+        };
+        let slot = frame_slot % self.compare_diff_params_slot_generations.len().max(1);
+        buf.address + (slot as u64) * self.compare_diff_params_slot_stride
+    }
+
+    /// 将最新双纹理对比差值参数刷入已退役的 `frame_slot` 槽位（按需懒分配或动态扩容，旧缓冲延迟回收）。
+    fn sync_compare_diff_params_slot(&mut self, frame_slot: usize) -> Result<(), GpuError> {
+        let slot_count = self.compare_diff_params_slot_generations.len().max(1);
+        let slot = frame_slot % slot_count;
+        if self.compare_diff_params_slot_generations[slot] == self.compare_diff_params_generation {
+            return Ok(());
+        }
+        if self.compare_diff_params_entries.is_empty() {
+            self.compare_diff_params_slot_generations[slot] = self.compare_diff_params_generation;
+            return Ok(());
+        }
+
+        let raw_bytes = self
+            .compare_diff_params_entries
+            .len()
+            .saturating_mul(GpuCompareDiffParams::STRIDE) as u64;
+        let align = self
+            .gpu
+            .properties
+            .limits
+            .min_storage_buffer_offset_alignment
+            .max(self.gpu.properties.limits.non_coherent_atom_size)
+            .max(16);
+        let needed_stride = align_up(raw_bytes.max(GpuCompareDiffParams::STRIDE as u64), align);
+
+        if self.compare_diff_params_buffer.is_none()
+            || needed_stride > self.compare_diff_params_slot_stride
+        {
+            let grown_stride = align_up(needed_stride.next_power_of_two().max(4096), align);
+            let total_bytes = grown_stride.saturating_mul(slot_count as u64);
+            let new_buf = self.gpu.create_buffer(
+                total_bytes,
+                vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+                MemoryKind::HostVisible,
+                "compare-diff-params",
+            )?;
+            if let Some(old_buf) = self.compare_diff_params_buffer.replace(new_buf) {
+                let frames_in_flight = self.frames.len().max(1) as u32;
+                self.deferred_ring_destroys
+                    .defer(self.frame_index, frames_in_flight, old_buf);
+            }
+            self.compare_diff_params_slot_stride = grown_stride;
+            // 缓冲重建后所有槽位均需重新刷写。
+            self.compare_diff_params_slot_generations.fill(0);
+        }
+
+        let offset = (slot as u64) * self.compare_diff_params_slot_stride;
+        let bytes = bytemuck::cast_slice(&self.compare_diff_params_entries);
+        let flush_len =
+            align_up(bytes.len() as u64, align).min(self.compare_diff_params_slot_stride);
+        if let Some(buf) = &self.compare_diff_params_buffer {
+            // SAFETY: `compare_diff_params_buffer` 为宿主可见映射缓冲，目标槽位已通过围栏退役，
+            // 且 `bytes.len() <= compare_diff_params_slot_stride`。
+            unsafe {
+                let ptr = buf.host_ptr(offset).ok_or_else(|| {
+                    GpuError::Allocation("compare diff params buffer not mapped".into())
+                })?;
+                core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+                self.gpu.flush(buf, offset, flush_len);
+            }
+        }
+        self.compare_diff_params_slot_generations[slot] = self.compare_diff_params_generation;
         Ok(())
     }
 
@@ -2800,6 +2924,7 @@ impl Renderer {
             });
         self.sync_lut_slot(frame_slot)?;
         self.sync_inspector_params_slot(frame_slot)?;
+        self.sync_compare_diff_params_slot(frame_slot)?;
         self.pipelines.sync_atlas_bindings(&self.gpu);
         {
             let gpu = &self.gpu;
@@ -9523,10 +9648,11 @@ impl Renderer {
             min_depth: 0.0,
             max_depth: 1.0,
         };
-        let pc = PushConstants::from_frame_with_exploded(
+        let pc = PushConstants::from_frame_with_exploded_and_compare(
             self.frame_constants_for_pass(scene, frame_slot, camera, prim_start),
             exploded_params_bda,
             self.inspector_params_address_for_slot(frame_slot),
+            self.compare_diff_params_address_for_slot(frame_slot),
         );
         // SAFETY: 处于录制状态，管线、描述符集与间接命令缓冲均由本渲染器持有且有效。
         unsafe {
@@ -9619,9 +9745,10 @@ impl Renderer {
                 crate::damage::DamageRect::to_vk_rect2d,
             )
         });
-        let pc = PushConstants::from_frame_with_inspector(
+        let pc = PushConstants::from_frame_with_inspector_and_compare(
             self.frame_constants_for_pass(scene, frame_slot, camera, prim_start),
             self.inspector_params_address_for_slot(frame_slot),
+            self.compare_diff_params_address_for_slot(frame_slot),
         );
 
         // SAFETY: 处于录制状态；所有句柄均存活且归 `self` 所有。
@@ -10876,7 +11003,7 @@ impl Renderer {
                     } else {
                         frozen.camera
                     };
-                    let pc = PushConstants::from_frame_with_inspector(
+                    let pc = PushConstants::from_frame_with_inspector_and_compare(
                         FramePushConstants {
                             primitives_bda: prim_buf.address,
                             transforms_bda: tf_buf.address,
@@ -10890,6 +11017,7 @@ impl Renderer {
                             dpi_scale: active_cam.dpi_scale,
                         },
                         self.inspector_params_address_for_slot(slot),
+                        self.compare_diff_params_address_for_slot(slot),
                     );
 
                     let load_att = [vk::RenderingAttachmentInfo::default()
@@ -11133,6 +11261,9 @@ impl Renderer {
             }
             this.backdrop_blur.destroy_blur_targets(&this.gpu);
             if let Some(buf) = &this.inspector_params_buffer {
+                this.gpu.destroy_buffer(buf);
+            }
+            if let Some(buf) = &this.compare_diff_params_buffer {
                 this.gpu.destroy_buffer(buf);
             }
             if let Some(buf) = &this.indirect_readback_buffer {
@@ -14520,5 +14651,63 @@ mod tests {
             offscreen.src_stage_mask,
             vk::PipelineStageFlags2::TOP_OF_PIPE
         );
+    }
+
+    #[test]
+    fn compare_diff_params_slot_bda_lifecycle_and_zero_on_empty() {
+        let Some(gpu) = crate::device::try_headless_gpu(32 << 20, 16 << 20) else {
+            return;
+        };
+        let Ok(mut renderer) = Renderer::new(gpu, 64, 64) else {
+            return;
+        };
+
+        // 初始空列表时图形 Pass 的 scratch_bda4 必须为 0。
+        assert_eq!(renderer.compare_diff_params_address_for_slot(0), 0);
+        assert_eq!(renderer.compare_diff_params_address_for_slot(1), 0);
+
+        // 追加条目并刷入槽位后应返回非零 16B 对齐 BDA。
+        let p0 = crate::compare_diff::CompareDiffParams::default().to_gpu_params(48);
+        let p1 = crate::compare_diff::CompareDiffParams {
+            gain_ev: 2.0,
+            ..Default::default()
+        }
+        .to_gpu_params(49);
+        assert_eq!(renderer.push_compare_diff_params(p0), 0);
+        assert_eq!(renderer.push_compare_diff_params(p1), 1);
+        renderer
+            .sync_compare_diff_params_slot(0)
+            .expect("sync compare diff slot 0");
+        let bda0 = renderer.compare_diff_params_address_for_slot(0);
+        assert_ne!(bda0, 0);
+        assert_eq!(bda0 % 16, 0);
+
+        // 整体写入覆盖后，不同在飞帧槽位地址按步长隔离且非零。
+        renderer.write_compare_diff_params(&[p1]);
+        renderer
+            .sync_compare_diff_params_slot(1)
+            .expect("sync compare diff slot 1");
+        let bda1 = renderer.compare_diff_params_address_for_slot(1);
+        assert_ne!(bda1, 0);
+        assert_eq!(bda1 % 16, 0);
+        if renderer.compare_diff_params_slot_generations.len() > 1 {
+            assert_ne!(bda0, bda1);
+        }
+
+        // 清空后图形 Pass 的 scratch_bda4 立即回归 0。
+        renderer.clear_compare_diff_params();
+        assert_eq!(renderer.compare_diff_params_address_for_slot(0), 0);
+        assert_eq!(renderer.compare_diff_params_address_for_slot(1), 0);
+
+        // 传入空切片同样等价于清空。
+        renderer.write_compare_diff_params(&[p0]);
+        renderer
+            .sync_compare_diff_params_slot(0)
+            .expect("sync after re-write");
+        assert_ne!(renderer.compare_diff_params_address_for_slot(0), 0);
+        renderer.write_compare_diff_params(&[]);
+        assert_eq!(renderer.compare_diff_params_address_for_slot(0), 0);
+
+        renderer.destroy();
     }
 }
