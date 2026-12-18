@@ -503,7 +503,7 @@ fn update_hero_zero_layout_shift_and_list_archetype_geometry_match_phase1() {
         Edges::ltrb(
             geo::SETTINGS_ROW_ICON_INSET,
             12.0,
-            geo::SETTINGS_TRAILING_EXPANDER_INSET,
+            geo::SETTINGS_TRAILING_INSET,
             12.0
         )
     );
@@ -755,11 +755,9 @@ fn win11_settings_reorderable_expander_with_text_inputs_conformance() {
 }
 
 #[test]
-fn settings_container_unified_45px_alignment_dual_state_and_escape_hatch() {
+fn settings_cards_keep_17px_trailing_inset_while_expander_and_drill_in_keep_45px() {
     use unbound_abi::{Dim, RawNodeDesc};
-    use unbound_app::{
-        EventOutcome, SettingsCard, SettingsListItemCard, SettingsTrailingAlignment,
-    };
+    use unbound_app::{EventOutcome, SettingsCard, SettingsListItemCard};
     use unbound_math::Rect;
     use unbound_theme::typography::geometry as geo;
     use unbound_widgets::{
@@ -787,14 +785,10 @@ fn settings_container_unified_45px_alignment_dual_state_and_escape_hatch() {
     const DRILL_CTRL_KEY: u64 = 0x5200_0071;
     const REORDER_LIST_KEY: u64 = 0x5200_0080;
     const REORDER_CTRL_KEY: u64 = 0x5200_0081;
-    const ESCAPE_CARD_KEY: u64 = 0x5200_0090;
-    const ESCAPE_CTRL_KEY: u64 = 0x5200_0091;
     const COMPACT_CARD_KEY: u64 = 0x5200_00A0;
     const COMPACT_ROW_KEY: u64 = 0x5200_00A1;
     const STANDALONE_CARD_KEY: u64 = 0x5200_00B0;
     const STANDALONE_CTRL_KEY: u64 = 0x5200_00B1;
-    const FORCE45_CARD_KEY: u64 = 0x5200_00C0;
-    const FORCE45_CTRL_KEY: u64 = 0x5200_00C1;
 
     struct AlignState {
         reorder: ReorderableListController,
@@ -817,12 +811,12 @@ fn settings_container_unified_45px_alignment_dual_state_and_escape_hatch() {
         fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
             ui.col_stretch(0x5200_0000, 12.0, |root| {
                 root.settings_page(PAGE_KEY, |page| {
-                    page.section(SEC_KEY, "Unified Alignment", |sec| {
+                    page.section(SEC_KEY, "Trailing Inset", |sec| {
                         sec.card(
                             CARD_KEY,
                             SettingsIconSlot::ExplicitlyIconless,
                             "Standard Card",
-                            "Aligned to 45px inside container",
+                            "Keeps 17px inside container",
                             |r, _| {
                                 r.select(
                                     CARD_CTRL_KEY,
@@ -834,7 +828,7 @@ fn settings_container_unified_45px_alignment_dual_state_and_escape_hatch() {
                             TOGGLE_KEY,
                             SettingsIconSlot::ExplicitlyIconless,
                             "Toggle Card",
-                            "Aligned to 45px inside container",
+                            "Keeps 17px inside container",
                             |r, _| {
                                 r.switch(TOGGLE_CTRL_KEY, SwitchDesc::new(Rect::ZERO, ""));
                             },
@@ -843,7 +837,7 @@ fn settings_container_unified_45px_alignment_dual_state_and_escape_hatch() {
                             FULL_KEY,
                             SettingsIconSlot::ExplicitlyIconless,
                             "Full Width Card",
-                            "Second row aligns to 45px inside container",
+                            "Second row keeps 17px inside container",
                             |r, _| {
                                 r.button(FULL_ACT_KEY, ButtonDesc::label("Action"));
                             },
@@ -874,7 +868,7 @@ fn settings_container_unified_45px_alignment_dual_state_and_escape_hatch() {
                             EXP_KEY,
                             SettingsIconSlot::ExplicitlyIconless,
                             "Expander",
-                            "Header and body aligned to 45px",
+                            "Header and body keep 45px for chevron",
                             true,
                             |hdr| {
                                 hdr.switch(EXP_HDR_CTRL_KEY, SwitchDesc::new(Rect::ZERO, ""));
@@ -889,7 +883,7 @@ fn settings_container_unified_45px_alignment_dual_state_and_escape_hatch() {
                             DRILL_KEY,
                             SettingsIconSlot::ExplicitlyIconless,
                             "Drill In",
-                            "Inline control aligned to 45px",
+                            "Inline control keeps 45px for chevron",
                             |r, _| {
                                 r.switch(DRILL_CTRL_KEY, SwitchDesc::new(Rect::ZERO, ""));
                             },
@@ -899,7 +893,7 @@ fn settings_container_unified_45px_alignment_dual_state_and_escape_hatch() {
                                 101,
                                 SettingsIconSlot::ExplicitlyIconless,
                                 "Reorder Card",
-                                "Aligned to 45px",
+                                "Keeps 17px",
                                 |r, _| {
                                     r.unscoped(|u| {
                                         u.switch(REORDER_CTRL_KEY, SwitchDesc::new(Rect::ZERO, ""));
@@ -907,21 +901,6 @@ fn settings_container_unified_45px_alignment_dual_state_and_escape_hatch() {
                                 },
                             );
                         });
-                        // Escape hatch: Standalone17 inside container.
-                        sec.with_trailing_alignment(
-                            SettingsTrailingAlignment::Standalone17,
-                            |escaped| {
-                                escaped.card(
-                                    ESCAPE_CARD_KEY,
-                                    SettingsIconSlot::ExplicitlyIconless,
-                                    "Escaped Card",
-                                    "Forced 17px",
-                                    |r, _| {
-                                        r.switch(ESCAPE_CTRL_KEY, SwitchDesc::new(Rect::ZERO, ""));
-                                    },
-                                );
-                            },
-                        );
                         // Compact density inside container stays 16px.
                         sec.custom_row(COMPACT_CARD_KEY, |u| {
                             let mut compact = SettingsCard::new_compact(u, COMPACT_CARD_KEY);
@@ -943,14 +922,6 @@ fn settings_container_unified_45px_alignment_dual_state_and_escape_hatch() {
                         },
                     );
                 });
-
-                // Standalone settings_card with explicit Unified45 override -> 45px.
-                root.settings_card(FORCE45_CARD_KEY, |card| {
-                    card.set_trailing_alignment(SettingsTrailingAlignment::Unified45);
-                    card.row(0x5200_00C2, "Forced 45px", "Explicit override", |r, _| {
-                        r.switch(FORCE45_CTRL_KEY, SwitchDesc::new(Rect::ZERO, ""));
-                    });
-                });
             });
         }
     }
@@ -960,7 +931,8 @@ fn settings_container_unified_45px_alignment_dual_state_and_escape_hatch() {
     let rt = harness.runtime();
 
     let card_rect = rt.widget_rect(CARD_KEY).expect("card rect");
-    let expected_right = card_rect.max().x - geo::SETTINGS_TRAILING_EXPANDER_INSET;
+    let expected_plain_right = card_rect.max().x - geo::SETTINGS_TRAILING_INSET;
+    let expected_chevron_right = card_rect.max().x - geo::SETTINGS_TRAILING_EXPANDER_INSET;
 
     for (name, ctrl_key) in [
         ("card", CARD_CTRL_KEY),
@@ -968,44 +940,35 @@ fn settings_container_unified_45px_alignment_dual_state_and_escape_hatch() {
         ("full_width_action", FULL_ACT_KEY),
         ("full_width_body", FULL_BODY_KEY),
         ("list_item_card", LIST_CTRL_KEY),
+        ("reorderable_card", REORDER_CTRL_KEY),
+    ] {
+        let r = rt.widget_rect(ctrl_key).expect(name);
+        assert!(
+            (r.max().x - expected_plain_right).abs() <= 1.5,
+            "{name} trailing right edge {:.2} must align with card_right - 17.0 ({expected_plain_right:.2})",
+            r.max().x
+        );
+    }
+
+    for (name, ctrl_key) in [
         ("expander_header", EXP_HDR_CTRL_KEY),
         ("expander_subrow", EXP_SUB_CTRL_KEY),
         ("drill_in_card", DRILL_CTRL_KEY),
     ] {
         let r = rt.widget_rect(ctrl_key).expect(name);
         assert!(
-            (r.max().x - expected_right).abs() <= 1.5,
-            "{name} trailing right edge {:.2} must align with card_right - 45.0 ({expected_right:.2})",
+            (r.max().x - expected_chevron_right).abs() <= 1.5,
+            "{name} trailing right edge {:.2} must align with card_right - 45.0 ({expected_chevron_right:.2})",
             r.max().x
         );
     }
 
-    // Reorderable card trailing control must also align to expected_right (45px inset).
-    let reorder_ctrl_rect = rt.widget_rect(REORDER_CTRL_KEY).expect("reorderable ctrl");
-    assert!(
-        (reorder_ctrl_rect.max().x - expected_right).abs() <= 1.5,
-        "reorderable card trailing right edge {:.2} must align with card_right - 45.0 ({expected_right:.2})",
-        reorder_ctrl_rect.max().x
-    );
-
-    // custom_row inside card_surface in container uses 45.0px right padding.
+    // custom_row inside card_surface in container uses 17.0px right padding.
     let custom_node = rt
         .world()
         .get(rt.world().find_key(CUSTOM_ROW_KEY).expect("custom row"))
         .unwrap();
-    assert_eq!(
-        custom_node.desc.padding.right,
-        geo::SETTINGS_TRAILING_EXPANDER_INSET
-    );
-
-    // Escape hatch Standalone17 inside container -> 17.0px.
-    let escape_card_rect = rt.widget_rect(ESCAPE_CARD_KEY).expect("escape card");
-    let escape_ctrl_rect = rt.widget_rect(ESCAPE_CTRL_KEY).expect("escape ctrl");
-    assert!(
-        (escape_card_rect.max().x - escape_ctrl_rect.max().x - geo::SETTINGS_TRAILING_INSET).abs()
-            <= 1.5,
-        "Standalone17 escape hatch must place trailing control at 17px inset"
-    );
+    assert_eq!(custom_node.desc.padding.right, geo::SETTINGS_TRAILING_INSET);
 
     // Compact density inside container -> 16.0px.
     let compact_node = rt
@@ -1028,18 +991,6 @@ fn settings_container_unified_45px_alignment_dual_state_and_escape_hatch() {
             .abs()
             <= 1.5,
         "standalone settings_card outside container must keep 17px inset"
-    );
-
-    // Standalone card with Unified45 override -> 45.0px.
-    let force45_card_rect = rt.widget_rect(FORCE45_CARD_KEY).expect("force45 card");
-    let force45_ctrl_rect = rt.widget_rect(FORCE45_CTRL_KEY).expect("force45 ctrl");
-    assert!(
-        (force45_card_rect.max().x
-            - force45_ctrl_rect.max().x
-            - geo::SETTINGS_TRAILING_EXPANDER_INSET)
-            .abs()
-            <= 1.5,
-        "Unified45 override outside container must align trailing control to 45px inset"
     );
 
     // Narrow viewport (< 440px) reflow -> 16.0px.

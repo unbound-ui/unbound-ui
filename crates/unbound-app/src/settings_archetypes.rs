@@ -281,8 +281,6 @@ pub struct SettingsListItemCard {
     pub more_button_key: Option<u64>,
     /// 是否显示搜索定位强调色边框。
     pub highlighted: bool,
-    /// 右侧控件对齐策略覆写（默认 [`crate::settings::SettingsTrailingAlignment::Inherit`]）。
-    pub trailing_alignment: crate::settings::SettingsTrailingAlignment,
 }
 
 impl SettingsListItemCard {
@@ -300,7 +298,6 @@ impl SettingsListItemCard {
             trailing_summary: String::new(),
             more_button_key: None,
             highlighted: false,
-            trailing_alignment: crate::settings::SettingsTrailingAlignment::Inherit,
         }
     }
 
@@ -322,16 +319,6 @@ impl SettingsListItemCard {
     #[must_use]
     pub const fn with_highlighted(mut self, highlighted: bool) -> Self {
         self.highlighted = highlighted;
-        self
-    }
-
-    /// 显式覆写当前列表项卡片的右侧对齐策略（默认 [`crate::settings::SettingsTrailingAlignment::Inherit`]）。
-    #[must_use]
-    pub const fn with_trailing_alignment(
-        mut self,
-        alignment: crate::settings::SettingsTrailingAlignment,
-    ) -> Self {
-        self.trailing_alignment = alignment;
         self
     }
 }
@@ -791,7 +778,7 @@ impl<'a> ViewBuilder<'a> {
         let right_inset = if available_width < crate::settings::SETTINGS_CARD_COMPACT_THRESHOLD {
             16.0
         } else {
-            self.resolved_settings_trailing_inset(desc.trailing_alignment)
+            geo::SETTINGS_TRAILING_INSET
         };
         let mut card_desc = RawNodeDesc::container()
             .row()
