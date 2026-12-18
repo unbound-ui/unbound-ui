@@ -2135,7 +2135,7 @@ Fluent 2 风格的垂直可折叠、可拖拽排序面板栈布局组件（`Widg
 
 ## 全框架三类通用控件尺寸契约（Control Family Sizing Contract）
 
-固化于 `unbound-widgets` 与 `fluent-control-design` 的通用控件族尺寸治理规范（见 `ADR-0142`），按「外部布局显式宽 > 描述符显式宽 > 设置右侧槽位默认标准宽 > 控件通用内置策略」四层严格优先级执行（显式窄宽不被内容 `.max()` 撑破）：① **编辑/数值/只读容器型**（`TextInput` `200px`、`ReadOnlyInput` `220px`、`NumberInput` `120px`、`Slider` `160px`）严禁随当前值动态缩放；② **离散选项型**（`Select`、`Combobox`、`Switch`）基于全量候选集真实文本测量决定宽度（`Select`/`Combobox` 采用 `FitLongestClamped [140.0, 260.0]`、统一 `32px` 高度、触发器窄宽省略不压盖箭头，并与弹层宽度解耦且靠右触发优先右缘对齐向左延展防越界）；③ **动作按钮型**（`Button`、`ToggleButton`、`SplitButton`）保持内容自适应与最小宽下限。
+固化于 `unbound-widgets` 与 `ui-design` L1 的通用控件族尺寸治理规范（见 `ADR-0142`），按「外部布局显式宽 > 描述符显式宽 > 设置右侧槽位默认标准宽 > 控件通用内置策略」四层严格优先级执行（显式窄宽不被内容 `.max()` 撑破）：① **编辑/数值/只读容器型**（`TextInput` `200px`、`ReadOnlyInput` `220px`、`NumberInput` `120px`、`Slider` `160px`）严禁随当前值动态缩放；② **离散选项型**（`Select`、`Combobox`、`Switch`）基于全量候选集真实文本测量决定宽度（`Select`/`Combobox` 采用 `FitLongestClamped [140.0, 260.0]`、统一 `32px` 高度、触发器窄宽省略不压盖箭头，并与弹层宽度解耦且靠右触发优先右缘对齐向左延展防越界）；③ **动作按钮型**（`Button`、`ToggleButton`、`SplitButton`）保持内容自适应与最小宽下限。
 
 ## 影子保底就绪态（`staged_ready`）
 

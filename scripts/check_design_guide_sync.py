@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static drift-prevention check for `.agents/skills/unbound-ui-design-guide/`.
+"""Static drift-prevention check for `.agents/skills/ui-design/references/L3-unbound-ui/`.
 
 Validates:
 1. `SKILL.md` stays within the 80-line lightweight router budget.
@@ -19,8 +19,8 @@ import re
 import sys
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-SKILL_DIR = REPO_ROOT / ".agents" / "skills" / "unbound-ui-design-guide"
-SKILL_MD = SKILL_DIR / "SKILL.md"
+SKILL_DIR = REPO_ROOT / ".agents" / "skills" / "ui-design" / "references" / "L3-unbound-ui"
+SKILL_MD = SKILL_DIR / "unbound-ui-design-guide.md"
 REFERENCES_DIR = SKILL_DIR / "references"
 CONTROL_SELECTION_MD = REFERENCES_DIR / "control-selection.md"
 VISUAL_RESTRAINT_MD = REFERENCES_DIR / "visual-restraint-and-badges.md"
@@ -28,7 +28,9 @@ SETTINGS_PATTERNS_MD = (
     REPO_ROOT
     / ".agents"
     / "skills"
-    / "win11-settings-design"
+    / "ui-design"
+    / "references"
+    / "L2-scenarios"
     / "references"
     / "component-patterns.md"
 )
@@ -214,7 +216,7 @@ def main() -> int:
     check_control_names(errors)
 
     if errors:
-        print("unbound-ui-design-guide sync check FAILED:", file=sys.stderr)
+        print("ui-design (L3-unbound-ui) sync check FAILED:", file=sys.stderr)
         for err in errors:
             print(f"  - {err}", file=sys.stderr)
         return 1
@@ -223,7 +225,7 @@ def main() -> int:
     skill_lines = len(SKILL_MD.read_text(encoding="utf-8").splitlines())
     ref_count = len(list(REFERENCES_DIR.glob("*.md")))
     print(
-        f"unbound-ui-design-guide sync check PASSED "
+        f"ui-design (L3-unbound-ui) sync check PASSED "
         f"(SKILL.md: {skill_lines}/{MAX_SKILL_LINES} lines; "
         f"references routed: {ref_count}; "
         f"canonical.rs controls indexed: {canonical_count})."

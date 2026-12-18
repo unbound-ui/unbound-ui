@@ -6,7 +6,7 @@ description: >-
 
 # WinUI 3 像素对照（Parity）编写与调优规范
 
-本技能约束所有 `ReferenceBacked` 控件的 Parity 配方编写、代表性用例设计、双端镜像一致性与像素调优闭环，与 `fluent-control-design`（管视觉 Token、24 态 `Stable Shape` 与 `WidgetCapabilities`）职责正交。详细模板、T1 归类终态与 CI 命令见 [REFERENCE.md](REFERENCE.md)。
+本技能约束所有 `ReferenceBacked` 控件的 Parity 配方编写、代表性用例设计、双端镜像一致性与像素调优闭环，与 `ui-design` L1（`.agents/skills/ui-design/references/L1-fluent-style/`，管视觉 Token、24 态 `Stable Shape` 与 `WidgetCapabilities`）职责正交。详细模板、T1 归类终态与 CI 命令见 [REFERENCE.md](REFERENCE.md)。
 
 ## 四条不可违背的铁律
 

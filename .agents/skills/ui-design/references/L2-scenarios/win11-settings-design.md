@@ -1,9 +1,3 @@
----
-name: win11-settings-design
-description: >-
-  Windows 11（24H2 / Build 26100）设置界面的像素级设计规范、组件选型决策树、明暗交互状态机与四层图标边界权威真相源。当设计、实现、改造或评审任何设置页面、设置卡片（SettingsCard / SettingsExpander）、应用/扩展列表页、更新状态页或检查设置 UI 与 Win11 原生一致性时必须加载本技能。
----
-
 # Windows 11 设置界面像素级设计规范（Win11 Settings Design）
 
 本技能基于 Windows 11 24H2 设置壳层（Build `26100.33828`，`96 DPI / 100%` 缩放，明/暗双主题 UIA 树 + 逐像素边缘扫描）的全部 5 份实测调查报告沉淀而成，是 `unbound-ui` 设置系统（Phase 2 及后续所有设置页开发与验收）的**唯一像素级真相源**。
@@ -118,7 +112,7 @@ description: >-
 
 ## 主题参考文档（按需深读）
 
-- [布局与几何度量（layout-metrics.md）](references/layout-metrics.md)：卡片尺寸、`3px/5px` 间距真相、分节节奏、设置容器统一 `45px` 右对齐（独立卡 `17px`）与右侧槽位标准宽阶梯、单外框展开体与 `1px` 硬边分隔线、设置侧栏 `12px` 对称边距与头部齐平及明暗色值总表。
+- [布局与几何度量（layout-metrics.md）](references/layout-metrics.md)：卡片尺寸、`3px/5px` 间距真相、分节节奏、右侧双基线（普通卡 `17px` / 折叠卡与展开子行 `45px`）与右侧槽位标准宽阶梯、单外框展开体与 `1px` 硬边分隔线、设置侧栏 `12px` 对称边距与头部齐平及明暗色值总表。
 - [交互状态与微行为（interaction-states.md）](references/interaction-states.md)：浅/深双主题 `Rest -> Hover -> Pressed` 亮度矩阵、折叠卡头 `0×0px` 与描边点亮、祖先悬停冒泡、`ToggleSwitch` 几何与零裁剪。
 - [组件选型与反模式（component-patterns.md）](references/component-patterns.md)：6 类核心卡片模式、复合热区切分规则与禁用反模式清单。
 - [四层图标与槽位规范（iconography.md）](references/iconography.md)：全彩色 / 单色+状态徽章 / 单色线框 / 无图标决策矩阵、色值与精确槽位像素。

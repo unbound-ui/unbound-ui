@@ -2,7 +2,7 @@
 //!
 //! 基于 [`unbound_settings_core::SettingDefinition`] 与 [`ControlSpec`] 自动渲染标准 Win11 Fluent 2
 //! 控件（`ToggleSwitch`、`Select`、`Slider`、`NumberInput`、`TextInput`/`SecretInput`、`ColorPicker`、
-//! `PathPicker`、`KeybindingRecorder` 与 `Custom` 钩子），严格遵守 `win11-settings-design` 几何与双主题
+//! `PathPicker`、`KeybindingRecorder` 与 `Custom` 钩子），严格遵守 `ui-design` L2（`win11-settings-design`） 几何与双主题
 //! 令牌规范、非默认指示与单项重置交互、以及 ADR-0062 零磁盘 I/O 红线。
 
 use std::collections::BTreeMap;

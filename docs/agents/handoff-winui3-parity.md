@@ -10,7 +10,7 @@
 | **架构决策记录** | `docs/adr/0008-batched-roi-parity-and-control-taxonomy.md`<br>`docs/adr/0015-dynamic-multi-control-parity-pages.md` | 记录状态拼版分片切图、ROI 四重门禁、双端指纹缓存；ADR 0015 阐明瞬态采集载体与切片独立产物解耦、2D 流式装箱（FFDH）、用例指纹增量前置过滤，正式取代 ADR 0008 关于图集坐标漂移的历史顾虑 |
 | **系统架构文档** | `docs/architecture/03-扩展系统（subsystems）/无头验证与展台（verification-and-showcase）.md` | 按五段式无代码符号规范更新架构图与说明，纳入状态拼版与有效对比区像素差分闭环 |
 | **三合一控件清单** | `docs/winui3-control-inventory.md` | 完整梳理现有 **109 个目录组件**：包含 52 个 WinUI 3 基准对齐控件规范名映射、14 个 Community Toolkit 对齐控件、**18 个核心缺失必补（P0/P1）+ 6 个选补（P2）控件**，以及 **43 个 Unbound 自有独有控件** |
-| **Fluent 设计规律技能** | `.agents/skills/fluent-control-design/SKILL.md`<br>`.agents/skills/fluent-control-design/REFERENCE.md` | 沉淀 WinUI 3 的薄纱表面阶梯（sRGB vs 线性 alpha 反解）、微描边/底边强调线、尺寸圆角阶梯、四态单源状态机与弹簧规律，并提供自有独有控件迁移巡检表 |
+| **Fluent 设计规律技能** | `.agents/skills/ui-design/references/L1-fluent-style/fluent-control-design.md`<br>`.agents/skills/ui-design/references/L1-fluent-style/REFERENCE.md` | 沉淀 WinUI 3 的薄纱表面阶梯（sRGB vs 线性 alpha 反解）、微描边/底边强调线、尺寸圆角阶梯、四态单源状态机与弹簧规律，并提供自有独有控件迁移巡检表 |
 | **WinUI 3 参考截图宿主** | `tools/winui-reference/Catalog.cs`<br>`tools/winui-reference/CaptureWindow.xaml.cs`<br>`tools/winui-reference/README.md` | 支持动态拼版页与 2D 流式装箱（FFDH 算法）、1920×1080 DIP 视口溢出安全分页与单窗口就地清空复用；装箱前用例指纹增量前置过滤与毫秒级全缓存跳过；自动按 `controlBounds + 16 DIP` 出血切出独立紧凑单图与 JSON；支持 `--save-sheet` 输出 `page_{index}_{theme}_{backdrop}_sheet.png` 总览大图及索引 JSON |
 | **Unbound 像素差分引擎** | `apps/showcase/src/parity.rs`<br>`apps/showcase/src/png_diff.rs`<br>`apps/showcase/src/pages/parity_report.rs`<br>`apps/showcase/src/main.rs` | 引入 `ParitySession` 全局复用单 Vulkan 设备/渲染器/字形图集实例；新增 FNV-1a 64-bit 控件源码与调色板哈希缓存；将色差统计裁剪至 `union(reference_bbox, ours_bbox, controlBounds) + 2px` 的有效对比区（ROI），并执行四重门禁（包围盒、固有尺寸、ROI mean/p95、显著色差像素占比 `≤ 2%`） |
 
@@ -66,10 +66,10 @@ gh issue create `
 ### 3.1 建议使用的技能（Suggested Skills）
 
 下一位接手执行具体控件对齐、缺失控件实现或自有组件风格巡检的 Agent，应按阶段调用以下技能：
-1. `fluent-control-design`（`.agents/skills/fluent-control-design/SKILL.md`）：在校准基准控件、回填设计规律或巡检 43 个自有独有组件时**必读**。
+1. `ui-design` L1（`.agents/skills/ui-design/references/L1-fluent-style/fluent-control-design.md`）：在校准基准控件、回填设计规律或巡检 43 个自有独有组件时**必读**。
 2. `domain-modeling`（`.agents/skills/domain-modeling/SKILL.md`）：当新增后景材质联动或调整组件边界时同步维护 `GLOSSARY.md` 与 `docs/adr/`。
 3. `tdd`（`.agents/skills/tdd/SKILL.md`）与 `bque`（`.agents/skills/bque/SKILL.md`）：遵循先写测试（含 24 态 `stable_shape` 测试与 ROI 像素差分断言）并通过 `just check` / `just test` 验证。
-4. `write-a-skill` / `skill-updater`：当新一批控件校准完毕、发现新的 WinUI 3 视觉/交互规律时，将其补充进 `.agents/skills/fluent-control-design/REFERENCE.md`。
+4. `write-a-skill` / `skill-updater`：当新一批控件校准完毕、发现新的 WinUI 3 视觉/交互规律时，将其补充进 `.agents/skills/ui-design/references/L1-fluent-style/REFERENCE.md`。
 
 ### 3.2 后续四步推进路线图
 
@@ -82,7 +82,7 @@ gh issue create `
    - 优先补齐 P0 缺失控件（`HyperlinkButton`、`RepeatButton`、`DropDownButton`、`ToggleSplitButton`、`PasswordBox`、三列 `DatePicker`、`CalendarDatePicker`）；
    - 待云母工作彻底完工后，在 `--batch` 中开启 `--backdrop all`（覆盖 `solid`、`mica`、`mica_alt`、`acrylic` 四种合成底板）。
 4. **第四步（总结规律并全量巡检 43 个 Unbound 自有独有控件）**：
-   - 将校准过程中提炼的所有 Token、描边、圆角、动效规律固化到 `.agents/skills/fluent-control-design/REFERENCE.md`；
+   - 将校准过程中提炼的所有 Token、描边、圆角、动效规律固化到 `.agents/skills/ui-design/references/L1-fluent-style/REFERENCE.md`；
    - 对照清单第五节，将这套规律逐一应用到 `NodeGraph`、`CurveEditor`、`TimelineTrack`、`Dock`、`CommandPalette` 等 43 个自有独有组件上，实现全框架视觉与交互高度统一。
 
 

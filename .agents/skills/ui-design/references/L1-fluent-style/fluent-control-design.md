@@ -1,9 +1,3 @@
----
-name: fluent-control-design
-description: >-
-  总结并应用 Windows 11 (WinUI 3) Fluent 控件的外观与交互行为规律。当校准 WinUI 3 基准对齐控件、将已验证的设计规律沉淀为规范，或将 Fluent 风格与交互一致性迁移到 Unbound 自有独有组件时使用。
----
-
 # WinUI 3 Fluent 控件设计规律（外观与行为）
 
 > **规范状态**：**终版固化（Finalized）**<br/>
@@ -74,11 +68,11 @@ description: >-
 
 ### 阶段 D：Windows 11 设置页设计规范索引
 
-Windows 11 设置界面的全部实测像素度量、分节与卡片间距、折叠展开体几何、双主题悬停亮度方向、祖先悬停冒泡、四层图标着色边界、组件选型决策树及页面范式，已独立沉淀为权威技能 **[`win11-settings-design`](../win11-settings-design/SKILL.md)**（基于 Win11 24H2 / Build 26100 逐像素调查报告 `#1044`–`#1048` 汇总）。
+Windows 11 设置界面的全部实测像素度量、分节与卡片间距、折叠展开体几何、双主题悬停亮度方向、祖先悬停冒泡、四层图标着色边界、组件选型决策树及页面范式，已独立沉淀为权威技能 **[`win11-settings-design`](../L2-scenarios/win11-settings-design.md)**（基于 Win11 24H2 / Build 26100 逐像素调查报告 `#1044`–`#1048` 汇总）。
 
 所有设置页面与设置容器开发必须遵守以下分工：
 
-- **设置页布局、交互微行为、图标分层与组件选型**：以 [`win11-settings-design`](../win11-settings-design/SKILL.md) 为唯一真相源，严禁在业务侧手写裸卡片间距、隐式空白图标缩进或文字“展开”按钮。
+- **设置页布局、交互微行为、图标分层与组件选型**：以 [`win11-settings-design`](../L2-scenarios/win11-settings-design.md) 为唯一真相源，严禁在业务侧手写裸卡片间距、隐式空白图标缩进或文字“展开”按钮。
 - **通用 WinUI 3 控件 Token、`Stable Shape`、浮层硬门禁与能力边界门禁**：仍以本技能阶段 A–C 及 [REFERENCE.md](./REFERENCE.md) 为准。
 - **响应式壳层与缩放标度**：统一消费框架设置页脚手架与侧栏导航（窄窗自动折叠，可读列限宽 `1000px`），界面缩放保持 `100% ~ 350%` 9 档（禁止低于 `100%`）。
 

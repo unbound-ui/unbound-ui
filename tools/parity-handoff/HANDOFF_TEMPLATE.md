@@ -132,7 +132,7 @@ parity_bundle/
 | 文本栅格化 | `crates/unbound-text/src/directwrite.rs`、`glyph.rs`、`shaping.rs`、`atlas.rs` |
 | 参考宿主 | `tools/winui-reference/Catalog.cs`、`CaptureWindow.xaml(.cs)` |
 | 门禁与统计 | `apps/showcase/src/png_diff.rs` |
-| Fluent 设计规律 | `.agents/skills/fluent-control-design/REFERENCE.md`（亦见 `docs/agents/handoff-winui3-parity.md`） |
+| Fluent 设计规律 | `.agents/skills/ui-design/references/L1-fluent-style/REFERENCE.md`（亦见 `docs/agents/handoff-winui3-parity.md`） |
 
 ### 6.2 建议顺序
 

@@ -1,9 +1,3 @@
----
-name: unbound-ui-design-guide
-description: >-
-  面向下游桌面应用的 unbound-ui 界面组装与「何时用什么（When-to-Use）」设计决策总入口。当在业务应用中规划页面骨架、选择密度档位（Compact / Balanced / Spacious）、按交互意图从目录控件中选型、设计浮层与悬浮 Chrome 或核对材质与间距时触发。不用于框架内部造控件与 24 态门禁（见 fluent-control-design），也不替代设置页像素级契约（见 win11-settings-design）。
----
-
 # unbound-ui 下游设计决策指南（When-to-Use）
 
 本技能是下游应用消费 `unbound-ui` 时的**组装与选型总路由**。严禁一次性全量加载所有文档——先定密度档位，再按当前任务场景**只读 1–2 个分片**。
