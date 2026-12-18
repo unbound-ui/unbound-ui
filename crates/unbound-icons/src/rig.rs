@@ -2083,7 +2083,7 @@ impl DuotonePreset {
         }
     }
 
-    /// 编译期零堆分配全量语义差异化默认 Tier A 动效预设（覆盖全部 46 个 `DuotonePreset`）。
+    /// 编译期零堆分配全量语义差异化默认 Tier A 动效预设（覆盖全部 47 个 `DuotonePreset`）。
     #[must_use]
     pub const fn default_motion_profile(self) -> IconMotionProfile {
         match self {
@@ -2137,7 +2137,8 @@ impl DuotonePreset {
             | Self::Minimap
             | Self::HiddenItems
             | Self::NewAdd
-            | Self::NewFolder => IconMotionProfile::PulseScale,
+            | Self::NewFolder
+            | Self::Star => IconMotionProfile::PulseScale,
 
             // ── 警示 / 剪辑摇摆类 ──
             Self::Delete
@@ -2692,6 +2693,11 @@ mod tests {
         assert!(DuotonePreset::Search.motion_rig().is_some());
         assert!(DuotonePreset::Loupe.motion_rig().is_some());
         assert!(DuotonePreset::NavigationPane.motion_rig().is_none());
+        assert!(DuotonePreset::Star.motion_rig().is_none());
+        assert_eq!(
+            DuotonePreset::Star.default_motion_profile(),
+            unbound_anim::IconMotionProfile::PulseScale
+        );
 
         let path = PathIconSource::new("M4 10H16", RIG_VIEW_BOX_20).with_stroke(1.5);
         let rig = CustomIconRig::builder().with_layer(CustomIconRigLayer::from_path(path));
@@ -2855,7 +2861,7 @@ mod tests {
     }
 
     #[test]
-    fn all_179_fluent_icons_and_46_duotone_presets_have_const_semantic_default_routing() {
+    fn all_179_fluent_icons_and_47_duotone_presets_have_const_semantic_default_routing() {
         use std::collections::HashSet;
 
         use unbound_anim::{FlipAxis, IconMotionProfile, NudgeDirection, RotationDirection};
@@ -2863,7 +2869,7 @@ mod tests {
         use crate::duotone::DuotonePreset;
 
         assert_eq!(FluentIcon::ALL.len(), 180);
-        assert_eq!(DuotonePreset::ALL.len(), 46);
+        assert_eq!(DuotonePreset::ALL.len(), 47);
 
         // 验证 default_motion_profile() 为零堆分配 const fn
         const ROTATE_CCW_PROFILE: IconMotionProfile =
@@ -2946,7 +2952,7 @@ mod tests {
             IconMotionProfile::Wiggle
         );
 
-        // 统计全部 46 个 DuotonePreset 的语义差异化与同源 Rig 复用
+        // 统计全部 47 个 DuotonePreset 的语义差异化与同源 Rig 复用
         let mut duotone_profiles = HashSet::new();
         let mut duotone_rig_count = 0usize;
         for &preset in DuotonePreset::ALL {
@@ -2961,7 +2967,7 @@ mod tests {
         );
         assert!(
             duotone_profiles.len() >= 8,
-            "expected rich semantic profile diversity across 46 DuotonePresets, got {}",
+            "expected rich semantic profile diversity across 47 DuotonePresets, got {}",
             duotone_profiles.len()
         );
         for shared in [

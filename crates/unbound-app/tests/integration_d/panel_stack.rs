@@ -49,6 +49,7 @@ struct TestState {
 struct PanelStackTestApp {
     scope: UiStateScope,
     variant: PanelStackVariant,
+    show_dividers: bool,
     sizing_mode: SizingMode,
     allow_reorder: bool,
 }
@@ -64,6 +65,7 @@ impl PanelStackTestApp {
         Self {
             scope,
             variant: PanelStackVariant::Sidebar,
+            show_dividers: true,
             sizing_mode: SizingMode::Hybrid,
             allow_reorder: true,
         }
@@ -76,6 +78,11 @@ impl PanelStackTestApp {
 
     fn with_variant(mut self, variant: PanelStackVariant) -> Self {
         self.variant = variant;
+        self
+    }
+
+    fn with_dividers(mut self, show_dividers: bool) -> Self {
+        self.show_dividers = show_dividers;
         self
     }
 
@@ -134,6 +141,7 @@ impl Application for PanelStackTestApp {
             ScrollPersistence::Persist(PersistKey::new("test.panel_stack.scroll")),
         )
         .with_variant(self.variant)
+        .with_dividers(self.show_dividers)
         .with_density(PanelStackDensity::Balanced)
         .with_allow_reorder(self.allow_reorder)
         .with_on_context_menu_items(|_ctx| {
@@ -1143,5 +1151,119 @@ fn panel_stack_headers_emit_zero_a11y_missing_semantics_diagnostics() {
     assert!(
         all_diags.is_empty(),
         "PanelStack default layout must produce zero inspect diagnostics, got: {all_diags:?}"
+    );
+}
+
+#[test]
+fn sidebar_show_dividers_toggle_switches_between_1px_rule_and_4px_group_spacing() {
+    // 1. 默认 show_dividers = true：Sidebar 变体在非末面板底部绘制 1px DividerDesc::rule()，面板项紧邻无 4px 间距。
+    let rt_with_div = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.dividers_default_on",
+        ))),
+        Vec2::new(360.0, 600.0),
+    );
+    let alpha_div_key = unbound_app::mix_key(panel_stack_item_key(STACK_KEY, "alpha"), 0xD171_0001);
+    let beta_div_key = unbound_app::mix_key(panel_stack_item_key(STACK_KEY, "beta"), 0xD171_0001);
+    let gamma_div_key = unbound_app::mix_key(panel_stack_item_key(STACK_KEY, "gamma"), 0xD171_0001);
+
+    let alpha_div_rect = rt_with_div
+        .widget_rect(alpha_div_key)
+        .expect("default Sidebar must emit 1px divider below alpha");
+    assert!((alpha_div_rect.height() - 1.0).abs() < 0.1);
+    assert!(
+        rt_with_div.widget_rect(beta_div_key).is_some(),
+        "default Sidebar must emit 1px divider below beta"
+    );
+    assert!(
+        rt_with_div.widget_rect(gamma_div_key).is_none(),
+        "last panel gamma must never emit trailing divider"
+    );
+    let alpha_item_on = rt_with_div
+        .widget_rect(panel_stack_item_key(STACK_KEY, "alpha"))
+        .expect("alpha item rect");
+    let beta_item_on = rt_with_div
+        .widget_rect(panel_stack_item_key(STACK_KEY, "beta"))
+        .expect("beta item rect");
+    assert!(
+        (beta_item_on.origin.y - alpha_item_on.max().y).abs() < 0.5,
+        "default Sidebar with dividers must have 0px inter-panel gap, got {}",
+        beta_item_on.origin.y - alpha_item_on.max().y
+    );
+
+    let beta_body_on = rt_with_div
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
+        .expect("beta body slot with dividers");
+    let gamma_body_on = rt_with_div
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "gamma"))
+        .expect("gamma body slot with dividers");
+
+    // 2. show_dividers = false：跳过 1px 分割线绘制，改以精确 4px 组间垂直呼吸间距替代，且高度求解精确扣除 2 * 4px = 8px。
+    let mut rt_no_div = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.dividers_off",
+        )))
+        .with_dividers(false),
+        Vec2::new(360.0, 600.0),
+    );
+    assert!(
+        rt_no_div.widget_rect(alpha_div_key).is_none(),
+        "show_dividers = false must skip 1px divider below alpha"
+    );
+    assert!(
+        rt_no_div.widget_rect(beta_div_key).is_none(),
+        "show_dividers = false must skip 1px divider below beta"
+    );
+
+    let alpha_item_off = rt_no_div
+        .widget_rect(panel_stack_item_key(STACK_KEY, "alpha"))
+        .expect("alpha item rect without dividers");
+    let beta_item_off = rt_no_div
+        .widget_rect(panel_stack_item_key(STACK_KEY, "beta"))
+        .expect("beta item rect without dividers");
+    let gamma_item_off = rt_no_div
+        .widget_rect(panel_stack_item_key(STACK_KEY, "gamma"))
+        .expect("gamma item rect without dividers");
+    let beta_body_off = rt_no_div
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
+        .expect("beta body slot without dividers");
+    let gamma_body_off = rt_no_div
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "gamma"))
+        .expect("gamma body slot without dividers");
+
+    assert!(
+        (beta_item_off.origin.y - alpha_item_off.max().y - 4.0).abs() < 0.5,
+        "show_dividers = false must separate alpha and beta by 4px, got {}",
+        beta_item_off.origin.y - alpha_item_off.max().y
+    );
+    assert!(
+        (gamma_item_off.origin.y - beta_item_off.max().y - 4.0).abs() < 0.5,
+        "show_dividers = false must separate beta and gamma by 4px, got {}",
+        gamma_item_off.origin.y - beta_item_off.max().y
+    );
+    // Flex 求解器必须精确扣除 2 * 4px = 8px 组间间距：总 Flex 高度差严格为 8.0px。
+    let flex_sum_on = beta_body_on.height() + gamma_body_on.height();
+    let flex_sum_off = beta_body_off.height() + gamma_body_off.height();
+    assert!(
+        ((flex_sum_on - flex_sum_off) - 8.0).abs() < 0.5,
+        "Flex height budget must deduct exact 8px (2 * 4px) gap: on={flex_sum_on}, off={flex_sum_off}"
+    );
+
+    // 折叠 alpha 后（无 Intrinsic 首次测量差），三面板总底边须精确贴合 600px 视口（零滚动高度偏移）。
+    let alpha_hdr_off = rt_no_div
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("alpha header rect");
+    click_at(
+        &mut rt_no_div,
+        rect_center(alpha_hdr_off),
+        PointerButton::Left,
+    );
+    let gamma_after_collapse = rt_no_div
+        .widget_rect(panel_stack_item_key(STACK_KEY, "gamma"))
+        .expect("gamma item rect after collapsing alpha");
+    assert!(
+        (gamma_after_collapse.max().y - 600.0).abs() < 0.5,
+        "collapsed alpha + Flex layout with 4px spacing must fit 600px viewport exactly, bottom={}",
+        gamma_after_collapse.max().y
     );
 }

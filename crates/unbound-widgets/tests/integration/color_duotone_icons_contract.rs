@@ -308,6 +308,7 @@ fn direct_color_protects_fluent_color_duotone_presets_and_three_slot_semantic_sv
         (DuotonePreset::Copy, Token::ICON_ACCENT),
         (DuotonePreset::FolderAccent, Token::ICON_ACCENT_SOFT),
         (DuotonePreset::HiddenItems, Token::ICON_ACCENT),
+        (DuotonePreset::Star, Token::ICON_ACCENT),
     ] {
         let mut d_cmds = vec![
             IconDrawCommand::centered(
@@ -343,8 +344,8 @@ fn direct_color_protects_fluent_color_duotone_presets_and_three_slot_semantic_sv
             prims[1].fill_token_or_uv,
             expected_layer1_token.index() as u32
         );
-        // HiddenItems 的第 0 层为 IconLayerColor::Secondary，同样绝不被污染。
-        if preset == DuotonePreset::HiddenItems {
+        // HiddenItems 与 Star 的第 0 层为 IconLayerColor::Secondary，同样绝不被污染。
+        if matches!(preset, DuotonePreset::HiddenItems | DuotonePreset::Star) {
             assert_eq!(prims[0].prim_type_and_flags & direct_flag, 0);
             assert_eq!(
                 prims[0].fill_token_or_uv,

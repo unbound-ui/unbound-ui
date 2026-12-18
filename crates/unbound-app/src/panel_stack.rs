@@ -32,6 +32,9 @@ use crate::{ViewBuilder, mix_key};
 /// 边缘自动滚动触发热区宽度（24dp，ADR-0141）。
 pub const PANEL_STACK_EDGE_AUTOSCROLL_MARGIN_DP: f32 = 24.0;
 
+/// `Sidebar` 变体关闭分割线（`show_dividers = false`）时面板之间的垂直呼吸间距（逻辑像素）。
+pub const PANEL_STACK_SIDEBAR_GAP: f32 = 4.0;
+
 const MASK_SCROLL: u64 = 0x5053_5F53_4352_0001;
 const MASK_ITEM: u64 = 0x5053_5F49_5445_0002;
 const MASK_HEADER_ROW: u64 = 0x5053_5F48_524F_0003;
@@ -146,6 +149,12 @@ pub struct PanelStackConfig {
     pub scroll_persistence: ScrollPersistence,
     /// Fluent 2 表面变体（默认 [`PanelStackVariant::Sidebar`]）。
     pub variant: PanelStackVariant,
+    /// 是否在 `Sidebar` 变体面板之间绘制整宽 `1px` 水平分割线（默认 `true` 保持向后兼容）。
+    ///
+    /// 设为 `false` 时，[`PanelStackVariant::Sidebar`] 跳过 `1px` 分割线绘制，改以 `4px`
+    /// 组间垂直呼吸间距替代并同步计入 [`compute_panel_stack_layout`] 高度求解；
+    /// [`PanelStackVariant::Card`] 变体本身使用卡片间距，不受此开关影响。
+    pub show_dividers: bool,
     /// 三档信息密度（默认 [`PanelStackDensity::Balanced`]）。
     pub density: PanelStackDensity,
     /// 标题栏拖拽抓手显隐策略（默认 [`DragHandleVisibility::OnHover`]）。
@@ -166,6 +175,7 @@ impl fmt::Debug for PanelStackConfig {
             .field("scope", &self.scope)
             .field("scroll_persistence", &self.scroll_persistence)
             .field("variant", &self.variant)
+            .field("show_dividers", &self.show_dividers)
             .field("density", &self.density)
             .field("drag_handle_visibility", &self.drag_handle_visibility)
             .field("allow_reorder", &self.allow_reorder)
@@ -190,6 +200,7 @@ impl PanelStackConfig {
             scope,
             scroll_persistence,
             variant: PanelStackVariant::Sidebar,
+            show_dividers: true,
             density: PanelStackDensity::Balanced,
             drag_handle_visibility: DragHandleVisibility::OnHover,
             allow_reorder: true,
@@ -204,6 +215,36 @@ impl PanelStackConfig {
     pub const fn with_variant(mut self, variant: PanelStackVariant) -> Self {
         self.variant = variant;
         self
+    }
+
+    /// 设置是否在 `Sidebar` 变体面板之间绘制整宽 `1px` 水平分割线（默认 `true`）。
+    ///
+    /// 设为 `false` 时，[`PanelStackVariant::Sidebar`] 跳过 `1px` `DividerDesc::rule()` 绘制，
+    /// 改以 `4px`（[`PANEL_STACK_SIDEBAR_GAP`]）组间垂直呼吸间距替代，并同步精确计入
+    /// [`compute_panel_stack_layout`] 高度求解，确保折叠/展开与滚动高度零偏移。
+    #[must_use]
+    pub const fn with_dividers(mut self, show_dividers: bool) -> Self {
+        self.show_dividers = show_dividers;
+        self
+    }
+
+    /// 计算当前配置下面板项之间的有效垂直间距（逻辑像素）。
+    ///
+    /// - [`PanelStackVariant::Card`]：始终返回 [`unbound_widgets::PANEL_STACK_CARD_GAP`]（`4.0`）；
+    /// - [`PanelStackVariant::Sidebar`] 且 `show_dividers == true`：返回 `0.0`（由 `1px` 分割线紧邻分隔）；
+    /// - [`PanelStackVariant::Sidebar`] 且 `show_dividers == false`：返回 [`PANEL_STACK_SIDEBAR_GAP`]（`4.0`）。
+    #[must_use]
+    pub const fn effective_panel_gap(&self) -> f32 {
+        match self.variant {
+            PanelStackVariant::Card => unbound_widgets::PANEL_STACK_CARD_GAP,
+            PanelStackVariant::Sidebar => {
+                if self.show_dividers {
+                    0.0
+                } else {
+                    PANEL_STACK_SIDEBAR_GAP
+                }
+            }
+        }
     }
 
     /// 设置三档信息密度（`Compact` / `Balanced` / `Spacious`）。
@@ -867,6 +908,76 @@ mod tests {
             PanelBodySlotHeight::Fixed {
                 slot_height: 60.0,
                 target_height: 120.0,
+            }
+        );
+    }
+
+    #[test]
+    fn panel_stack_config_show_dividers_defaults_true_and_maps_sidebar_gap_to_4px() {
+        let default_cfg =
+            PanelStackConfig::new(UiStateScope::Ephemeral, ScrollPersistence::Ephemeral);
+        assert!(default_cfg.show_dividers);
+        assert_eq!(default_cfg.effective_panel_gap(), 0.0);
+
+        let no_div_cfg = default_cfg.with_dividers(false);
+        assert!(!no_div_cfg.show_dividers);
+        assert_eq!(no_div_cfg.effective_panel_gap(), PANEL_STACK_SIDEBAR_GAP);
+        assert_eq!(no_div_cfg.effective_panel_gap(), 4.0);
+
+        let card_cfg = PanelStackConfig::new(UiStateScope::Ephemeral, ScrollPersistence::Ephemeral)
+            .with_variant(PanelStackVariant::Card)
+            .with_dividers(false);
+        assert_eq!(
+            card_cfg.effective_panel_gap(),
+            unbound_widgets::PANEL_STACK_CARD_GAP
+        );
+    }
+
+    #[test]
+    fn sidebar_without_dividers_accounts_for_4px_group_gaps_in_height_solver() {
+        let panels = vec![
+            PanelLayoutInput {
+                id: "nav".to_owned(),
+                sizing: PanelSizing::flex_weighted(1.0, 80.0),
+                progress: 1.0,
+                should_build_body: true,
+                measured_body_height: None,
+            },
+            PanelLayoutInput {
+                id: "smart".to_owned(),
+                sizing: PanelSizing::intrinsic(),
+                progress: 0.0,
+                should_build_body: false,
+                measured_body_height: Some(60.0),
+            },
+            PanelLayoutInput {
+                id: "fav".to_owned(),
+                sizing: PanelSizing::intrinsic(),
+                progress: 0.0,
+                should_build_body: false,
+                measured_body_height: Some(60.0),
+            },
+        ];
+
+        // 3 个面板共有 2 处 4px 组间呼吸间距（共 8px）：
+        // viewport = 400, headers = 3 * 32 = 96, gaps = 2 * 4 = 8 -> flex 剩余 = 296
+        let plan_no_div = compute_panel_stack_layout(400.0, 32.0, PANEL_STACK_SIDEBAR_GAP, &panels);
+        assert!(!plan_no_div.overflows_viewport);
+        assert_eq!(
+            plan_no_div.body_heights[0],
+            PanelBodySlotHeight::Fixed {
+                slot_height: 296.0,
+                target_height: 296.0,
+            }
+        );
+
+        // 对比默认有分割线（gap = 0.0）：flex 剩余 = 304，严格保持向后兼容
+        let plan_with_div = compute_panel_stack_layout(400.0, 32.0, 0.0, &panels);
+        assert_eq!(
+            plan_with_div.body_heights[0],
+            PanelBodySlotHeight::Fixed {
+                slot_height: 304.0,
+                target_height: 304.0,
             }
         );
     }

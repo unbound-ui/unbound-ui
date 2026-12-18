@@ -88,8 +88,8 @@ mod tests {
     }
 
     #[test]
-    fn all_46_duotone_presets_use_icon_semantic_tokens_and_rasterize_non_empty() {
-        assert_eq!(DuotonePreset::ALL.len(), 46);
+    fn all_47_duotone_presets_use_icon_semantic_tokens_and_rasterize_non_empty() {
+        assert_eq!(DuotonePreset::ALL.len(), 47);
         let mut names = HashSet::new();
         for &preset in DuotonePreset::ALL {
             assert!(
@@ -119,6 +119,20 @@ mod tests {
                 assert!(non_zero > 0, "{preset:?} layer {idx} produced empty mask");
             }
         }
+
+        // 专项校验 DuotonePreset::Star 双层语义着色（Secondary 外框 + ICON_ACCENT 星心，零硬编码色）
+        let star = DuotonePreset::Star.to_layered_source();
+        assert_eq!(star.layers.len(), 2);
+        assert_eq!(star.layers[0].color, IconLayerColor::Secondary);
+        assert_eq!(
+            star.layers[1].color,
+            IconLayerColor::Token(Token::ICON_ACCENT)
+        );
+        assert_eq!(DuotonePreset::Star.name(), "Star");
+        assert_eq!(
+            DuotonePreset::Star.category(),
+            DuotonePresetCategory::ViewerAndMedia
+        );
     }
 
     #[test]
