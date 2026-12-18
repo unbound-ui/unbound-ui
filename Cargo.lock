@@ -3128,6 +3128,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "unbound-dag-layout"
+version = "0.1.0"
+dependencies = [
+ "rustc-hash",
+ "smallvec",
+ "unbound-workspace-hack",
+]
+
+[[package]]
 name = "unbound-devtools"
 version = "0.1.0"
 dependencies = [

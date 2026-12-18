@@ -1,0 +1,24 @@
+[package]
+name = "unbound-dag-layout"
+description = "Zero-UI pure Rust streaming lane layout engine for directed acyclic graphs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+rustc-hash.workspace = true
+smallvec.workspace = true
+unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
+
+[lints.cargo]
+unused_dependencies = "allow"
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+string_slice = "deny"

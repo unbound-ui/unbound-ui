@@ -9,6 +9,7 @@ members = [
     "crates/unbound-text",
     "crates/unbound-world",
     "crates/unbound-layout",
+    "crates/unbound-dag-layout",
     "crates/unbound-anim",
     "crates/unbound-canvas",
     "crates/unbound-input",
@@ -58,6 +59,7 @@ unbound-icons = { path = "crates/unbound-icons" }
 unbound-text = { path = "crates/unbound-text" }
 unbound-world = { path = "crates/unbound-world" }
 unbound-layout = { path = "crates/unbound-layout" }
+unbound-dag-layout = { path = "crates/unbound-dag-layout" }
 unbound-anim = { path = "crates/unbound-anim" }
 unbound-canvas = { path = "crates/unbound-canvas" }
 unbound-input = { path = "crates/unbound-input" }
