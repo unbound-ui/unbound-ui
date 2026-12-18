@@ -562,7 +562,8 @@ mod tests {
                         let recipe =
                             SurfaceRecipe::resolve(theme, style, role, system_transparency);
                         assert_eq!(
-                            recipe.top_highlight_token, Token::NONE,
+                            recipe.top_highlight_token,
+                            Token::NONE,
                             "top highlight bevel must remain disabled for theme={theme:?}, style={style:?}, role={role:?}, trans={system_transparency}"
                         );
                     }

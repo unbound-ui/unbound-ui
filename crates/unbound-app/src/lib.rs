@@ -33942,7 +33942,10 @@ impl<A: Application> AppRuntime<A> {
             // 防止外层 overlay range 吞并内层 Tooltip 导致其被外层裁剪框裁切并丢失顶层 Z 序。
             range_order.sort_by_key(|&ri| {
                 let (_, _, s, e) = overlay_pending_ranges[ri];
-                (core::cmp::Reverse(e.saturating_sub(s)), core::cmp::Reverse(ri))
+                (
+                    core::cmp::Reverse(e.saturating_sub(s)),
+                    core::cmp::Reverse(ri),
+                )
             });
             for ri in range_order {
                 let (_, _, start, end) = overlay_pending_ranges[ri];

@@ -209,10 +209,7 @@ fn surface_override_locks_card_against_global_style_switches() {
         .with_override(SurfaceOverride::Style(SurfaceStyle::Translucent))
         .resolve(rt.context().surface_context());
     assert!(resolved_translucent.backdrop.is_none());
-    assert_eq!(
-        resolved_translucent.recipe.top_highlight_token,
-        Token::NONE
-    );
+    assert_eq!(resolved_translucent.recipe.top_highlight_token, Token::NONE);
 
     rt.set_theme(ThemeKind::HighContrast);
     let resolved_hc = SurfaceChrome::overlay(Rect::new(0.0, 0.0, 120.0, 60.0), 100)
