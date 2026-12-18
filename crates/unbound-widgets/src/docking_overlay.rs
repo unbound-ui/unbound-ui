@@ -489,18 +489,6 @@ pub fn emit_drag_proxy_with_text(
         .with_border_width(PREVIEW_BORDER_WIDTH)
         .with_shadow(ACRYLIC_OVERLAY_SHADOW);
 
-    // 1b. 1px 顶部微高光条带，强化 Fluent 毛玻璃浮层顶边层次感。
-    let edge_inset = ACRYLIC_OVERLAY_RADIUS.min(rect.size.x * 0.5);
-    let edge_w = (rect.size.x - edge_inset * 2.0).max(0.0);
-    if edge_w > 0.0 {
-        primitives.push(surface(
-            Rect::new(rect.origin.x + edge_inset, rect.origin.y, edge_w, 1.0),
-            0.0,
-            Token::CARD_BORDER_HOVER_TOP,
-            z,
-        ));
-    }
-
     // 左侧 3px 状态强调条，区分允许/禁止/分离语义。
     let bar_inset = 6.0_f32.min((rect.size.y - 2.0).max(0.0) * 0.5);
     let bar_rect = Rect::new(

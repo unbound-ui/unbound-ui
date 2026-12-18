@@ -211,7 +211,7 @@ fn surface_override_locks_card_against_global_style_switches() {
     assert!(resolved_translucent.backdrop.is_none());
     assert_eq!(
         resolved_translucent.recipe.top_highlight_token,
-        Token::SURFACE_TOP_HIGHLIGHT
+        Token::NONE
     );
 
     rt.set_theme(ThemeKind::HighContrast);

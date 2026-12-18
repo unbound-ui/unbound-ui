@@ -33936,8 +33936,25 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
             }
-            let mut surviving: Vec<(usize, usize, usize, bool)> = Vec::new();
-            for &(overlay_key, overlay_node, start, end) in overlay_pending_ranges {
+            let mut owner: Vec<Option<usize>> = vec![None; slots.len()];
+            let mut range_order: Vec<usize> = (0..overlay_pending_ranges.len()).collect();
+            // 嵌套浮层（如卡片/抽屉内的 Tooltip）先推入且跨度更短：先由外层写入、再由内层覆盖归属，
+            // 防止外层 overlay range 吞并内层 Tooltip 导致其被外层裁剪框裁切并丢失顶层 Z 序。
+            range_order.sort_by_key(|&ri| {
+                let (_, _, s, e) = overlay_pending_ranges[ri];
+                (core::cmp::Reverse(e.saturating_sub(s)), core::cmp::Reverse(ri))
+            });
+            for ri in range_order {
+                let (_, _, start, end) = overlay_pending_ranges[ri];
+                let end = end.min(owner.len());
+                for slot_owner in owner.iter_mut().take(end).skip(start) {
+                    *slot_owner = Some(ri);
+                }
+            }
+            let mut surviving: Vec<(usize, usize, usize, usize, bool)> = Vec::new();
+            for (ri, &(overlay_key, overlay_node, start, end)) in
+                overlay_pending_ranges.iter().enumerate()
+            {
                 if let Some(order) = self
                     .overlays
                     .stack()
@@ -33949,7 +33966,7 @@ impl<A: Application> AppRuntime<A> {
                         self.overlays.stack().entries().get(order).is_some_and(|e| {
                             e.kind == unbound_widgets::overlay::OverlayKind::Tooltip
                         });
-                    surviving.push((order, start, end.min(slots.len()), is_tooltip));
+                    surviving.push((order, ri, start, end.min(slots.len()), is_tooltip));
                 } else {
                     self.seen_keys.remove(&overlay_key);
                     self.node_keys.remove(&overlay_key);
@@ -33958,10 +33975,13 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
             }
-            surviving.sort_by_key(|&(order, _, _, _)| order);
-            for (_, start, end, is_tooltip) in surviving {
-                for slot in slots.iter_mut().take(end).skip(start) {
-                    if let Some(item) = slot.take() {
+            surviving.sort_by_key(|&(order, _, _, _, _)| order);
+            for (_, ri, start, end, is_tooltip) in surviving {
+                for idx in start..end {
+                    if owner[idx] != Some(ri) {
+                        continue;
+                    }
+                    if let Some(item) = slots[idx].take() {
                         if is_tooltip {
                             self.tooltip_pending_indices.insert(base_pending.len());
                         }

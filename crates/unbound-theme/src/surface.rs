@@ -201,7 +201,7 @@ impl SurfaceRecipe {
                 fill_opacity: if is_light { 0.08 } else { 0.38 },
                 border_token: Token::FLYOUT_STROKE,
                 border_width: 1.0,
-                top_highlight_token: Token::SURFACE_TOP_HIGHLIGHT,
+                top_highlight_token: Token::NONE,
                 shadow_scale: 1.0,
                 acrylic_preset: Some(AcrylicPreset::Transient),
                 blur_radius: Some(AcrylicPreset::Transient.default_blur()),
@@ -211,7 +211,7 @@ impl SurfaceRecipe {
                 fill_opacity: if is_light { 0.36 } else { 0.32 },
                 border_token: Token::FLYOUT_STROKE,
                 border_width: 1.0,
-                top_highlight_token: Token::SURFACE_TOP_HIGHLIGHT,
+                top_highlight_token: Token::NONE,
                 shadow_scale: 1.0,
                 acrylic_preset: Some(AcrylicPreset::Pane),
                 blur_radius: Some(AcrylicPreset::Pane.default_blur()),
@@ -263,7 +263,7 @@ impl SurfaceRecipe {
                 fill_opacity: if is_light { 0.84 } else { 0.82 },
                 border_token: Token::FLYOUT_STROKE,
                 border_width: 1.0,
-                top_highlight_token: Token::SURFACE_TOP_HIGHLIGHT,
+                top_highlight_token: Token::NONE,
                 shadow_scale: 1.0,
                 acrylic_preset: None,
                 blur_radius: None,
@@ -273,7 +273,7 @@ impl SurfaceRecipe {
                 fill_opacity: if is_light { 0.80 } else { 0.76 },
                 border_token: Token::CARD_BORDER,
                 border_width: 1.0,
-                top_highlight_token: Token::SURFACE_TOP_HIGHLIGHT,
+                top_highlight_token: Token::NONE,
                 shadow_scale: 1.0,
                 acrylic_preset: None,
                 blur_radius: None,
@@ -561,18 +561,9 @@ mod tests {
                     for system_transparency in [true, false] {
                         let recipe =
                             SurfaceRecipe::resolve(theme, style, role, system_transparency);
-                        let should_highlight = system_transparency
-                            && !matches!(theme, ThemeKind::HighContrast)
-                            && matches!(style, SurfaceStyle::Acrylic | SurfaceStyle::Translucent)
-                            && matches!(role, SurfaceRole::Overlay | SurfaceRole::Panel);
-                        let expected = if should_highlight {
-                            Token::SURFACE_TOP_HIGHLIGHT
-                        } else {
-                            Token::NONE
-                        };
                         assert_eq!(
-                            recipe.top_highlight_token, expected,
-                            "mismatch for theme={theme:?}, style={style:?}, role={role:?}, trans={system_transparency}"
+                            recipe.top_highlight_token, Token::NONE,
+                            "top highlight bevel must remain disabled for theme={theme:?}, style={style:?}, role={role:?}, trans={system_transparency}"
                         );
                     }
                 }

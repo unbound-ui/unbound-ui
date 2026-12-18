@@ -837,7 +837,7 @@ pub fn emit_settings_card(
         Token::CARD_BORDER_HOVER_TOP,
         z + 1,
     );
-    top_highlight.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, hover_edge_opacity);
+    top_highlight.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, 0.0);
     primitives.push(top_highlight);
     let mut bottom_accent = surface(
         Rect::new(
