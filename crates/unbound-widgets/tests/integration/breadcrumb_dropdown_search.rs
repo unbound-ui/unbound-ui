@@ -426,3 +426,55 @@ fn backspace_auto_hides_two_stage_escape_and_close_resets_transient_state() {
     assert_eq!(state.breadcrumb_dropdown_search_query(), "");
     assert!(!state.breadcrumb_dropdown_shortcut_popover.open);
 }
+
+#[test]
+fn breadcrumb_dropdown_anchors_selection_indicator_on_current_and_keeps_temp_highlight_subtle() {
+    let mut items = sample_breadcrumb_items();
+    items[1] = items[1].clone().with_current(true);
+    let desc = AddressBarDesc::with_path_segments(
+        Rect::new(0.0, 0.0, 680.0, ADDRESS_BAR_HEIGHT),
+        "C:/Work",
+        vec![
+            PathSegment::new("This PC", "virtual://this-pc").with_subfolders(true),
+            PathSegment::new("Work", "C:/Work").with_subfolders(true),
+        ],
+    )
+    .with_breadcrumb_dropdown_items(items)
+    .with_viewport(Rect::new(0.0, 0.0, 1280.0, 720.0));
+
+    let mut state = AddressBarState::new();
+    state.open_breadcrumb_dropdown(BreadcrumbDropdownAnchor::Segment(1));
+    // 键盘移动到非当前目录项（index 0）作为临时高亮。
+    state.breadcrumb_dropdown_highlighted = Some(0);
+
+    let out = emit_address_bar_chrome(91, &desc, &state, ControlState::default());
+    let ov = &out.overlays[0];
+
+    let visible_pills: Vec<_> = ov
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+                && (p.size[0] - 3.0).abs() < 1e-4
+                && p.opacity() > 0.5
+        })
+        .collect();
+    assert_eq!(
+        visible_pills.len(),
+        1,
+        "only the persistent is_current row should show a visible selection indicator pill"
+    );
+
+    let nav_selected_rows = ov
+        .primitives
+        .iter()
+        .filter(|p| p.fill_token_or_uv == u32::from(Token::NAV_SELECTED.raw()))
+        .count();
+    let hover_rows = ov
+        .primitives
+        .iter()
+        .filter(|p| p.fill_token_or_uv == u32::from(Token::HOVER.raw()))
+        .count();
+    assert_eq!(nav_selected_rows, 1);
+    assert_eq!(hover_rows, 1);
+}

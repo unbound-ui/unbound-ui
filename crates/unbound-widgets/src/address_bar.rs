@@ -22,7 +22,7 @@ use crate::input_dropdown::{
     INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT, INPUT_DROPDOWN_FOOTER_HEIGHT,
     INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE, InputDropdownFooter, compute_input_dropdown_footer_height,
     compute_shortcut_popover_rect, emit_input_dropdown_footer_and_popover_with_shaper,
-    emit_input_dropdown_row_highlight, input_dropdown_keyboard_node,
+    emit_input_dropdown_row_highlight_with_indicator, input_dropdown_keyboard_node,
     input_dropdown_shortcut_popover_key,
 };
 use crate::overlay::{ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, NestedHoverPopoverState};
@@ -33,6 +33,7 @@ use crate::search_box::{
     SearchBoxState, SearchHistoryEntry, SearchItem, SearchSelectionMode, SearchSource,
     build_search_row_rich_text, reduce_search_box,
 };
+use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicator};
 use crate::shell::{
     WidgetIcon, icon_motion_action, icon_motion_state_morph, push_icon_badge_command,
     push_widget_icon_command, push_widget_icon_command_with_opacity,
@@ -5823,18 +5824,24 @@ where
                 .breadcrumb_dropdown_items
                 .iter()
                 .any(|item| item.widget_icon != WidgetIcon::None);
+            let bdd_has_current = desc
+                .breadcrumb_dropdown_items
+                .iter()
+                .any(|item| item.is_current);
             for &(item_idx, row_r) in &bdd.visible_items {
                 let item_kind = AddressBarHitKind::BreadcrumbDropdownItem(item_idx);
                 let bdd_item = desc.breadcrumb_dropdown_items.get(item_idx);
                 let is_current = bdd_item.is_some_and(|item| item.is_current);
-                let row_fill = if state.pressed_hit == Some(item_kind)
+                let is_pressed = state.pressed_hit == Some(item_kind)
                     || (state.hovered_hit == Some(item_kind)
-                        && control.phase == PointerPhase::Pressed)
-                {
+                        && control.phase == PointerPhase::Pressed);
+                let is_highlighted = state.breadcrumb_dropdown_highlighted == Some(item_idx);
+                let is_indicator_row = is_current || (!bdd_has_current && is_highlighted);
+                let row_fill = if is_pressed {
                     Token::PRESSED
-                } else if state.breadcrumb_dropdown_highlighted == Some(item_idx) || is_current {
-                    Token::SELECTION
-                } else if state.hovered_hit == Some(item_kind) {
+                } else if is_indicator_row {
+                    Token::NAV_SELECTED
+                } else if is_highlighted || state.hovered_hit == Some(item_kind) {
                     Token::HOVER
                 } else {
                     Token::NONE
@@ -5859,6 +5866,17 @@ where
                     tint.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(1, 0.10);
                     overlay.primitives.push(tint);
                 }
+                push_selection_indicator(
+                    &mut overlay.primitives,
+                    row_r,
+                    SelectionIndicatorState::new(
+                        is_indicator_row,
+                        is_pressed,
+                        control.disabled,
+                        false,
+                    ),
+                    2,
+                );
                 if let Some(item) = bdd_item {
                     let row_layout = compute_dropdown_row_content_layout(
                         row_r,
@@ -6104,14 +6122,20 @@ where
                             && control.phase == PointerPhase::Pressed);
                     let is_selected = state.dropdown_highlighted == Some(idx);
                     let is_hovered = state.hovered_hit == Some(item_kind);
-                    // 复用 InputDropdown 统一 Fluent 2 样式（4px 胶囊 + 左侧 3px 强调竖条），
-                    // 并在结构化条目显式携带前置/尾随图标或叠标时按行布局发射图标。
-                    emit_input_dropdown_row_highlight(
+                    // 复用 InputDropdown 统一 Fluent 2 样式（4px 胶囊 + 恒定单槽位左侧 3px 选中指示条，
+                    // 纯悬停仅铺浅底不点亮竖条），并在结构化条目显式携带前置/尾随图标或叠标时按行布局发射图标。
+                    emit_input_dropdown_row_highlight_with_indicator(
                         &mut overlay,
                         row_r,
                         is_selected,
                         is_hovered,
                         is_pressed,
+                        SelectionIndicatorState::new(
+                            is_selected,
+                            is_pressed,
+                            control.disabled,
+                            false,
+                        ),
                         1,
                     );
                     if let Some(item) = structured_items.and_then(|list| list.get(idx)) {

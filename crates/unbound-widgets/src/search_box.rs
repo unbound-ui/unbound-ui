@@ -26,7 +26,8 @@ use unbound_theme::Token;
 use crate::icon_renderer::IconDrawCommand;
 use crate::input_dropdown::{
     InputDropdownFooter, compute_input_dropdown_footer_height,
-    emit_input_dropdown_footer_and_popover_with_shaper, emit_input_dropdown_row_highlight,
+    emit_input_dropdown_footer_and_popover_with_shaper,
+    emit_input_dropdown_row_highlight_with_indicator,
 };
 use crate::kbd::{KbdDesc, KbdSize, emit_kbd};
 use crate::overlay::{
@@ -36,6 +37,7 @@ use crate::overlay::{
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
+use crate::selection_indicator::SelectionIndicatorState;
 use crate::shell::{icon_motion_action, icon_motion_m1_dense};
 use crate::surface_chrome::SurfaceChrome;
 use crate::switch::CONTROL_LAYER;
@@ -2335,9 +2337,17 @@ fn emit_dropdown_overlay<F>(
         }
 
         let is_highlighted = state.highlighted_index == Some(idx);
-        emit_input_dropdown_row_highlight(&mut overlay, row_rect, is_highlighted, false, false, 1);
+        emit_input_dropdown_row_highlight_with_indicator(
+            &mut overlay,
+            row_rect,
+            is_highlighted,
+            false,
+            false,
+            SelectionIndicatorState::new(is_highlighted, false, entry.item.disabled, false),
+            1,
+        );
 
-        let mut text_left = row_rect.origin.x + 8.0;
+        let mut text_left = row_rect.origin.x + 10.0;
         if desc.selection_mode == SearchSelectionMode::Multiple
             && entry.item.kind == SearchItemKind::Normal
         {

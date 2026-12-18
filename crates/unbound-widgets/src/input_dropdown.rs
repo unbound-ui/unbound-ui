@@ -26,6 +26,10 @@ use crate::overlay::{
     place_adaptive_popup,
 };
 use crate::primitive::{glyphs as emit_glyphs, surface};
+use crate::selection_indicator::{
+    SELECTION_INDICATOR_HEIGHT, SELECTION_INDICATOR_RADIUS, SELECTION_INDICATOR_WIDTH,
+    SelectionIndicatorState, push_selection_indicator,
+};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::shortcut_hint_popover::{
     ShortcutHintItem, ShortcutHintPopoverDesc, compute_shortcut_hint_popover_layout,
@@ -47,12 +51,12 @@ pub const INPUT_DROPDOWN_DEFAULT_ROW_HEIGHT: f32 = 36.0;
 pub const INPUT_DROPDOWN_PADDING: f32 = 4.0;
 /// 行内高亮胶囊圆角半径（逻辑像素，对齐 WinUI `ControlCornerRadius = 4`）。
 pub const INPUT_DROPDOWN_ROW_RADIUS: f32 = 4.0;
-/// 左侧强调竖条宽度（逻辑像素）。
-pub const INPUT_DROPDOWN_INDICATOR_WIDTH: f32 = 3.0;
-/// 左侧强调竖条高度（逻辑像素）。
-pub const INPUT_DROPDOWN_INDICATOR_HEIGHT: f32 = 16.0;
-/// 左侧强调竖条圆角半径（逻辑像素）。
-pub const INPUT_DROPDOWN_INDICATOR_RADIUS: f32 = 1.5;
+/// 左侧强调竖条宽度（逻辑像素，复用于 [`crate::selection_indicator`] 单一真相源）。
+pub const INPUT_DROPDOWN_INDICATOR_WIDTH: f32 = SELECTION_INDICATOR_WIDTH;
+/// 左侧强调竖条高度（逻辑像素，复用于 [`crate::selection_indicator`] 单一真相源）。
+pub const INPUT_DROPDOWN_INDICATOR_HEIGHT: f32 = SELECTION_INDICATOR_HEIGHT;
+/// 左侧强调竖条圆角半径（逻辑像素，复用于 [`crate::selection_indicator`] 单一真相源）。
+pub const INPUT_DROPDOWN_INDICATOR_RADIUS: f32 = SELECTION_INDICATOR_RADIUS;
 /// 底部 Footer 栏高度（逻辑像素，不含顶部 1px 分隔线）。
 pub const INPUT_DROPDOWN_FOOTER_HEIGHT: f32 = 36.0;
 /// 底部 Footer 顶部 1px 分隔线高度（逻辑像素）。
@@ -896,7 +900,10 @@ pub const fn input_dropdown_row_node(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x4944_1000 + index as u64)
 }
 
-/// 为共享下拉列表单行发射 Win11 Fluent 2 胶囊底板与左侧 3px 强调竖条。
+/// 为共享下拉列表单行发射 Win11 Fluent 2 胶囊底板与恒定单槽位左侧 3px 选中指示条。
+///
+/// 纯鼠标悬停（`hovered && !selected`）仅铺设 [`Token::HOVER`] 浅底，绝不点亮左侧主题色竖条；
+/// 指示条严格委托 [`push_selection_indicator`] 恒定发射 1 个图元槽位（支持按压微缩与禁用态）。
 ///
 /// 供 [`emit_input_dropdown_with_shaper`]、`AddressBar` 与 `SearchBox` 统一复用。
 pub fn emit_input_dropdown_row_highlight(
@@ -907,11 +914,34 @@ pub fn emit_input_dropdown_row_highlight(
     pressed: bool,
     z: u16,
 ) {
-    let row_fill = if pressed {
+    emit_input_dropdown_row_highlight_with_indicator(
+        overlay,
+        row_rect,
+        selected,
+        hovered,
+        pressed,
+        SelectionIndicatorState::new(selected, pressed, false, false),
+        z,
+    );
+}
+
+/// 为共享下拉列表单行发射胶囊底板与显式状态控制的恒定单槽位左侧选中指示条。
+///
+/// 支持调用方显式透传禁用态（`0.30` 不透明度并抑制按压微缩）与减弱动效标志。
+pub fn emit_input_dropdown_row_highlight_with_indicator(
+    overlay: &mut OverlaySurface,
+    row_rect: Rect,
+    selected: bool,
+    hovered: bool,
+    pressed: bool,
+    indicator: SelectionIndicatorState,
+    z: u16,
+) {
+    let row_fill = if pressed && !indicator.disabled {
         Token::PRESSED
     } else if selected {
         Token::NAV_SELECTED
-    } else if hovered {
+    } else if hovered && !indicator.disabled {
         Token::HOVER
     } else {
         Token::NONE
@@ -919,21 +949,12 @@ pub fn emit_input_dropdown_row_highlight(
     overlay
         .primitives
         .push(surface(row_rect, INPUT_DROPDOWN_ROW_RADIUS, row_fill, z));
-    if selected || hovered {
-        let ind_h = INPUT_DROPDOWN_INDICATOR_HEIGHT.min(row_rect.height().max(0.0));
-        let ind_rect = Rect::new(
-            row_rect.origin.x + 2.0,
-            row_rect.origin.y + (row_rect.height() - ind_h) * 0.5,
-            INPUT_DROPDOWN_INDICATOR_WIDTH,
-            ind_h,
-        );
-        overlay.primitives.push(surface(
-            ind_rect,
-            INPUT_DROPDOWN_INDICATOR_RADIUS,
-            Token::PRIMARY,
-            z.saturating_add(1),
-        ));
-    }
+    push_selection_indicator(
+        &mut overlay.primitives,
+        row_rect,
+        indicator,
+        z.saturating_add(1),
+    );
 }
 
 /// 在一级下拉 [`OverlaySurface`] 底部发射 Win11 Fluent 2 Footer 栏，
@@ -1129,14 +1150,16 @@ where
         if !vwin.is_row_visible(row_rect) {
             continue;
         }
-        let is_selected = item.enabled && effective_selected == Some(idx);
+        let is_selected_item = effective_selected == Some(idx);
+        let is_selected = item.enabled && is_selected_item;
         let is_hovered = item.enabled && effective_hovered == Some(idx);
-        emit_input_dropdown_row_highlight(
+        emit_input_dropdown_row_highlight_with_indicator(
             &mut overlay,
             row_rect,
-            is_selected,
+            is_selected_item,
             is_hovered,
             false,
+            SelectionIndicatorState::new(is_selected_item, false, !item.enabled, false),
             1,
         );
 
@@ -1604,5 +1627,63 @@ mod tests {
         assert!(!kernel.reconcile(true, Some(&snap_open), 2, false, policy));
         assert!(kernel.was_suppressed());
         assert!(!kernel.is_animating());
+    }
+
+    #[test]
+    fn row_highlight_suppresses_hover_pill_and_keeps_constant_slot_with_pressed_and_disabled() {
+        let row = Rect::new(10.0, 20.0, 220.0, 32.0);
+        let new_ov = || OverlaySurface::popover(1, Rect::new(0.0, 0.0, 240.0, 100.0));
+
+        // 1. 纯悬停：仅铺 Token::HOVER，不点亮左侧主题色竖条（opacity == 0.0）
+        let mut hover_ov = new_ov();
+        emit_input_dropdown_row_highlight(&mut hover_ov, row, false, true, false, 1);
+        assert_eq!(hover_ov.primitives.len(), 2);
+        assert_eq!(
+            hover_ov.primitives[0].fill_token_or_uv,
+            u32::from(Token::HOVER.raw())
+        );
+        assert_eq!(
+            hover_ov.primitives[1].fill_token_or_uv,
+            u32::from(Token::PRIMARY.raw())
+        );
+        assert_eq!(hover_ov.primitives[1].opacity(), 0.0);
+
+        // 2. 选中态：Token::NAV_SELECTED + 3x16px 可见指示条
+        let mut sel_ov = new_ov();
+        emit_input_dropdown_row_highlight(&mut sel_ov, row, true, false, false, 1);
+        assert_eq!(sel_ov.primitives.len(), 2);
+        assert_eq!(
+            sel_ov.primitives[0].fill_token_or_uv,
+            u32::from(Token::NAV_SELECTED.raw())
+        );
+        assert!((sel_ov.primitives[1].opacity() - 1.0).abs() < 0.01);
+        assert!((sel_ov.primitives[1].size[0] - 3.0).abs() < 1e-4);
+        assert!((sel_ov.primitives[1].size[1] - 16.0).abs() < 1e-4);
+
+        // 3. 选中按压态：触发 16 -> 10px 微缩
+        let mut pressed_ov = new_ov();
+        emit_input_dropdown_row_highlight(&mut pressed_ov, row, true, true, true, 1);
+        assert_eq!(pressed_ov.primitives.len(), 2);
+        assert!((pressed_ov.primitives[1].opacity() - 1.0).abs() < 0.01);
+        assert!((pressed_ov.primitives[1].size[1] - 10.0).abs() < 1e-4);
+
+        // 4. 禁用且选中态：0.30 不透明度且抑制按压微缩
+        let mut disabled_ov = new_ov();
+        emit_input_dropdown_row_highlight_with_indicator(
+            &mut disabled_ov,
+            row,
+            true,
+            true,
+            true,
+            SelectionIndicatorState::new(true, true, true, false),
+            1,
+        );
+        assert_eq!(disabled_ov.primitives.len(), 2);
+        assert_eq!(
+            disabled_ov.primitives[0].fill_token_or_uv,
+            u32::from(Token::NAV_SELECTED.raw())
+        );
+        assert!((disabled_ov.primitives[1].opacity() - 0.30).abs() < 0.01);
+        assert!((disabled_ov.primitives[1].size[1] - 16.0).abs() < 1e-4);
     }
 }
