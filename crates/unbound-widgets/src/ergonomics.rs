@@ -1351,10 +1351,11 @@ impl UiWidget for ButtonDesc {
             0.0
         };
         let (text_rect, align_x) = if desc.left_align {
-            let inset_left = if desc.active_selected && desc.show_selection_indicator {
-                11.0
+            let inset_left = if desc.show_selection_indicator {
+                desc.label_inset
+                    .max(crate::selection_indicator::SELECTION_INDICATOR_MIN_TEXT_INSET)
             } else {
-                9.0
+                desc.label_inset.max(0.0)
             };
             let avail_w = (rect.width() - inset_left - 6.0 - icon_extra - chevron_extra).max(0.0);
             (

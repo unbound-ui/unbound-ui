@@ -39,6 +39,7 @@ pub mod primitive;
 pub mod procedural_grid;
 pub mod reorder;
 pub mod search_box;
+pub mod selection_indicator;
 pub mod shell;
 pub mod shell_chrome_tabs;
 pub mod shortcut_hint_popover;
@@ -65,6 +66,17 @@ pub use layout_transition::{
     WidgetLayoutTransitionSnapshot, stable_layout_item_key, stable_layout_item_key_u64,
     stable_layout_item_keys_from_labels, stable_layout_row_keys_from_cells,
     to_container_local_rect,
+};
+
+pub use selection_indicator::{
+    SELECTION_INDICATOR_HEIGHT, SELECTION_INDICATOR_INSET_X, SELECTION_INDICATOR_MIN_HEIGHT,
+    SELECTION_INDICATOR_MIN_TEXT_INSET, SELECTION_INDICATOR_OPACITY_DISABLED,
+    SELECTION_INDICATOR_OPACITY_HIDDEN, SELECTION_INDICATOR_OPACITY_VISIBLE,
+    SELECTION_INDICATOR_PRESSED_HEIGHT, SELECTION_INDICATOR_RADIUS,
+    SELECTION_INDICATOR_VERTICAL_MARGIN, SELECTION_INDICATOR_WIDTH, SelectionIndicatorState,
+    push_selection_indicator, push_selection_indicator_at, selection_indicator_height,
+    selection_indicator_primitive, selection_indicator_primitive_at, selection_indicator_rect,
+    selection_indicator_rect_at,
 };
 
 pub use snapshot::{

@@ -906,8 +906,14 @@ pub fn emit_button_with_tokens(
     if desc.dropdown_chevron {
         content_width += BUTTON_DROPDOWN_CHEVRON_SIZE + chevron_gap;
     }
+    let effective_label_inset = if desc.show_selection_indicator {
+        desc.label_inset
+            .max(crate::selection_indicator::SELECTION_INDICATOR_MIN_TEXT_INSET)
+    } else {
+        desc.label_inset
+    };
     let mut cursor = if desc.left_align {
-        rect.origin.x + desc.label_inset
+        rect.origin.x + effective_label_inset
     } else {
         rect.center().x - content_width * 0.5
     };
@@ -1096,30 +1102,21 @@ pub fn emit_button_with_tokens(
         primitives.push(bottom_accent);
     }
 
-    if desc.active_selected && desc.show_selection_indicator {
-        // Win11 导航项左侧垂直指示条：3px 宽 × 16px 高（超矮容器按比例收缩）。
-        let bar_h = if rect.size.y >= 20.0 {
-            16.0
-        } else {
-            (rect.size.y * 0.6).clamp(6.0, 16.0)
-        };
-        let bar_rect = Rect::new(
-            rect.origin.x + 2.0,
-            rect.origin.y + (rect.size.y - bar_h) * 0.5,
-            3.0,
-            bar_h,
+    if desc.show_selection_indicator {
+        // 恒定 1 图元槽位：通过不透明度控制显隐，确保选中态与 24 态图元数恒定，
+        // 同时支持按下 16px -> 10px 微缩与禁用态 0.30 不透明度。
+        let indicator_state = crate::selection_indicator::SelectionIndicatorState::new(
+            desc.active_selected,
+            matches!(state.phase, PointerPhase::Pressed),
+            blocked,
+            false,
         );
-        primitives.push(instance(
-            bar_rect,
-            [1.5; 4],
-            Token::PRIMARY,
-            Token::NONE,
-            0.0,
-            0.0,
-            PrimType::RoundedRect,
-            SubElement::Border,
+        crate::selection_indicator::push_selection_indicator(
+            &mut primitives,
+            rect,
+            indicator_state,
             z,
-        ));
+        );
     }
 
     // 5. 焦点环：外扩描边，位于最顶层。它始终被发射——聚焦仅改变其不透明度——
@@ -1569,12 +1566,13 @@ mod tests {
 
     #[test]
     fn left_aligned_selected_button_omits_left_accent_bar_unless_opted_in() {
-        let has_left_accent_bar = |d: &ButtonDesc| {
+        let has_visible_left_accent_bar = |d: &ButtonDesc| {
             let out = emit_button(1, d, ControlState::default(), &mut []);
             out.primitives.iter().any(|p| {
                 p.prim_type() == PrimType::RoundedRect
                     && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
                     && (p.size[0] - 3.0).abs() < 0.01
+                    && p.opacity() > 0.01
             })
         };
 
@@ -1583,18 +1581,132 @@ mod tests {
             .with_variant(ButtonVariant::Subtle)
             .left_align()
             .selected(true);
-        assert!(!has_left_accent_bar(&plain));
+        assert!(!has_visible_left_accent_bar(&plain));
 
         // 显式开启指示条或导航/列表项预设仍保留左侧 3px 强调条
-        assert!(has_left_accent_bar(
+        assert!(has_visible_left_accent_bar(
             &plain.clone().with_selection_indicator(true)
         ));
         let mut nav = ButtonDesc::nav_item("Home", true);
         nav.rect = Rect::new(0.0, 0.0, 160.0, 32.0);
-        assert!(has_left_accent_bar(&nav));
+        assert!(has_visible_left_accent_bar(&nav));
         let mut item = ButtonDesc::list_item("Item", true);
         item.rect = Rect::new(0.0, 0.0, 160.0, 32.0);
-        assert!(has_left_accent_bar(&item));
+        assert!(has_visible_left_accent_bar(&item));
+    }
+
+    #[test]
+    fn selection_indicator_uses_constant_slot_pressed_shrink_and_disabled_opacity() {
+        let mut unselected = ButtonDesc::list_item("Item", false);
+        unselected.rect = Rect::new(0.0, 0.0, 160.0, 32.0);
+        let mut selected = ButtonDesc::list_item("Item", true);
+        selected.rect = Rect::new(0.0, 0.0, 160.0, 32.0);
+
+        let find_bar = |out: &WidgetOutput| {
+            out.primitives
+                .iter()
+                .find(|p| {
+                    p.prim_type() == PrimType::RoundedRect
+                        && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+                        && (p.size[0] - 3.0).abs() < 0.01
+                })
+                .copied()
+                .expect("开启 show_selection_indicator 时必须恒定发射 1 个指示条槽位")
+        };
+
+        let out_unselected = emit_button(1, &unselected, ControlState::default(), &mut []);
+        let out_hovered = emit_button(
+            1,
+            &unselected,
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &mut [],
+        );
+        let out_selected = emit_button(1, &selected, ControlState::default(), &mut []);
+        let out_pressed = emit_button(
+            1,
+            &selected,
+            ControlState {
+                phase: PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+            &mut [],
+        );
+        let out_disabled = emit_button(
+            1,
+            &selected,
+            ControlState {
+                disabled: true,
+                ..ControlState::default()
+            },
+            &mut [],
+        );
+
+        // 恒定图元数量：未选 / 悬停 / 选中 / 按下 / 禁用完全一致
+        assert_eq!(out_unselected.primitives.len(), out_selected.primitives.len());
+        assert_eq!(out_hovered.primitives.len(), out_selected.primitives.len());
+        assert_eq!(out_pressed.primitives.len(), out_selected.primitives.len());
+        assert_eq!(out_disabled.primitives.len(), out_selected.primitives.len());
+
+        // 未选与纯悬停：槽位存在但不透明度为 0.0
+        assert_eq!(find_bar(&out_unselected).opacity(), 0.0);
+        assert_eq!(find_bar(&out_hovered).opacity(), 0.0);
+
+        // 选中静息：3x16、opacity = 1.0
+        let bar_selected = find_bar(&out_selected);
+        assert!((bar_selected.opacity() - 1.0).abs() < 0.01);
+        assert!((bar_selected.size[1] - 16.0).abs() < 0.01);
+
+        // 选中按下：收缩至 10px 且垂直居中
+        let bar_pressed = find_bar(&out_pressed);
+        assert!((bar_pressed.opacity() - 1.0).abs() < 0.01);
+        assert!((bar_pressed.size[1] - 10.0).abs() < 0.01);
+        assert!((bar_pressed.local_pos[1] - 11.0).abs() < 0.01);
+
+        // 选中禁用：压低至 0.30 不透明度且保持 16px 不收缩
+        let bar_disabled = find_bar(&out_disabled);
+        assert!((bar_disabled.opacity() - 0.30).abs() < 0.02);
+        assert!((bar_disabled.size[1] - 16.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn selection_indicator_preserves_constant_label_inset_without_horizontal_jump() {
+        let mut unselected = ButtonDesc::list_item("Option", false).with_label_inset(14.0);
+        unselected.rect = Rect::new(20.0, 10.0, 180.0, 32.0);
+        let mut selected = ButtonDesc::list_item("Option", true).with_label_inset(14.0);
+        selected.rect = Rect::new(20.0, 10.0, 180.0, 32.0);
+
+        let sample_quad = || {
+            vec![GlyphQuad {
+                rect: Rect::new(0.0, 0.0, 40.0, 14.0),
+                uv: [0.0, 0.0, 1.0, 1.0],
+                layer: 0,
+                msdf: false,
+                color: false,
+                phase: 0,
+            }]
+        };
+        let mut q_unselected = sample_quad();
+        let mut q_selected = sample_quad();
+        let _ = emit_button(1, &unselected, ControlState::default(), &mut q_unselected);
+        let _ = emit_button(1, &selected, ControlState::default(), &mut q_selected);
+        assert!((q_unselected[0].rect.origin.x - 34.0).abs() < 1e-4);
+        assert!(
+            (q_unselected[0].rect.origin.x - q_selected[0].rect.origin.x).abs() < 1e-4,
+            "切换选中态不得引起标签水平位移"
+        );
+
+        // 过小 label_inset 在开启指示条时自动钳制至 >= 11px
+        let mut tight = ButtonDesc::list_item("Option", false).with_label_inset(6.0);
+        tight.rect = Rect::new(20.0, 10.0, 180.0, 32.0);
+        let mut q_tight = sample_quad();
+        let _ = emit_button(1, &tight, ControlState::default(), &mut q_tight);
+        assert!(
+            q_tight[0].rect.origin.x >= 20.0 + 11.0 - 1e-4,
+            "开启选中指示条时左缩进不得小于 11px"
+        );
     }
 
     #[test]
