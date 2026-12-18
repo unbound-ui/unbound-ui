@@ -46,7 +46,7 @@ use crate::workspace_chrome::{
     workspace_tab_close_node,
 };
 use crate::{
-    AlignX, AlignY, ControlState, OverlaySurface, PointerPhase, TextCtx, UiWidget,
+    AlignX, AlignY, ControlState, FocusVisualSpec, OverlaySurface, PointerPhase, TextCtx, UiWidget,
     WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 use unbound_anim::{EnterDelayToken, IconMotionOverride};
@@ -1028,6 +1028,7 @@ impl VerticalTabStripWidget {
         hits: &mut Vec<HitRegion>,
         a11y_children: &mut Vec<(u64, A11yNode)>,
         focus_order: &mut Vec<u64>,
+        focus_visual: &mut Option<FocusVisualSpec>,
     ) {
         let opacity = self.opacity.clamp(0.0, 1.0);
 
@@ -2052,6 +2053,9 @@ impl VerticalTabStripWidget {
             if splitter_out.focusable {
                 focus_order.push(resize_key);
             }
+            if let Some(fv) = splitter_out.focus_visual {
+                *focus_visual = Some(fv);
+            }
         }
     }
 }
@@ -2104,6 +2108,7 @@ impl UiWidget for VerticalTabStripWidget {
         let mut hits = Vec::new();
         let mut a11y_children = Vec::new();
         let mut focus_order = Vec::new();
+        let mut focus_visual = None;
         let z = self.z;
         let opacity = self.opacity.clamp(0.0, 1.0);
 
@@ -2133,6 +2138,7 @@ impl UiWidget for VerticalTabStripWidget {
             &mut hits,
             &mut a11y_children,
             &mut focus_order,
+            &mut focus_visual,
         );
 
         let mut strip_a11y = A11yNode::new(Role::TabList, "Vertical tabs", rect)
@@ -2153,6 +2159,7 @@ impl UiWidget for VerticalTabStripWidget {
             a11y: Some(strip_a11y),
             sub_hits: hits.into(),
             sub_a11y: a11y_children.into(),
+            focus_visual,
             ..Default::default()
         };
         let strip_scope = FocusScope::new(ScopeId::from_raw(self.group_key))
@@ -2195,6 +2202,7 @@ impl UiWidget for VerticalTabStripWidget {
             let mut ov_hits = Vec::new();
             let mut ov_a11y = Vec::new();
             let mut ov_focus = Vec::new();
+            let mut ov_focus_visual = None;
 
             self.emit_strip_contents(
                 ui_ctx,
@@ -2207,6 +2215,7 @@ impl UiWidget for VerticalTabStripWidget {
                 &mut ov_hits,
                 &mut ov_a11y,
                 &mut ov_focus,
+                &mut ov_focus_visual,
             );
 
             let mut overlay = OverlaySurface::popover(flyout_key, flyout_rect);
@@ -2215,6 +2224,7 @@ impl UiWidget for VerticalTabStripWidget {
             overlay.icons = ov_icons;
             overlay.hits = ov_hits.into();
             overlay.a11y = ov_a11y.into();
+            overlay.focus_visual = ov_focus_visual;
             let flyout_scope = FocusScope::new(ScopeId::from_raw(flyout_key))
                 .with_navigation(TabNavigationMode::Once)
                 .with_roving(RovingPolicy::linear(RovingOrientation::Vertical, true));

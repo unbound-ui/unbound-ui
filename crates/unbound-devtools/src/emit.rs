@@ -168,7 +168,6 @@ pub(super) const TOOLBAR_HEIGHT: f32 = DEVTOOLS_TOOLBAR_HEIGHT;
 const SEARCH_BAR_HEIGHT: f32 = 32.0;
 /// 工具栏下拉菜单单行高度（逻辑像素）。
 const DROPDOWN_ITEM_H: f32 = 28.0;
-/// 工具栏下拉菜单上下内边距（逻辑像素）。
 /// 详情区标签栏高度（逻辑像素）。
 const TAB_BAR_HEIGHT: f32 = 28.0;
 const BREADCRUMB_BAR_HEIGHT: f32 = 24.0;

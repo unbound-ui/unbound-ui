@@ -11,7 +11,7 @@ use unbound_devtools::{
     devtools_frame_left_splitter_key, devtools_frame_right_splitter_key,
     devtools_resize_handle_key, devtools_splitter_handle_key,
 };
-use unbound_input::{FocusId, PointerButton};
+use unbound_input::{CursorKind, FocusId, PointerButton};
 use unbound_math::Vec2;
 
 const VIEWPORT: Vec2 = Vec2::new(1400.0, 860.0);
@@ -334,4 +334,33 @@ fn undocked_devtools_semantics_exposes_splitter_role_and_handles_increment_decre
     assert!(rt.devtools_state().split_ratio > before);
     assert!(rt.handle_undocked_devtools_a11y_action(splitter_key, A11yAction::Decrement, None));
     assert!((rt.devtools_state().split_ratio - before).abs() < 1e-4);
+}
+
+#[test]
+fn vram_wide_docked_right_splitter_drag_keeps_east_west_cursor() {
+    let mut rt = new_runtime(DevToolsPanel::Vram, DevToolsDockSide::Right);
+    rt.devtools_state_mut().panel_size = 860.0;
+    let _ = rt.frame(1.0 / 60.0);
+
+    let splitter_rect = rt
+        .inspector()
+        .last_panel_layout()
+        .expect("vram layout missing")
+        .splitter_rect;
+    assert!(
+        splitter_rect.size.x < splitter_rect.size.y,
+        "wide VRAM panel (>=720px) must lay out a vertical splitter bar, got {:?}",
+        splitter_rect
+    );
+    let center = splitter_rect.center();
+    let _ = rt.pointer_move(center);
+    let _ = rt.pointer_down(center, PointerButton::Left);
+    let _ = rt.pointer_move(Vec2::new(center.x + 24.0, center.y));
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.cursor(),
+        CursorKind::ResizeEastWest,
+        "dragging wide VRAM vertical splitter while docked Right must keep ResizeEastWest cursor"
+    );
+    let _ = rt.pointer_up(Vec2::new(center.x + 24.0, center.y), PointerButton::Left);
 }

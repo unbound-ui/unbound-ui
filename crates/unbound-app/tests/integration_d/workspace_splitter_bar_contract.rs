@@ -5,11 +5,11 @@ use std::cell::RefCell;
 use accesskit::Role;
 use unbound_a11y::A11yAction;
 use unbound_app::{
-    AppContext, AppEvent, AppRuntime, Application, EventOutcome, ViewBuilder,
+    AppContext, AppEvent, AppKey, AppRuntime, Application, EventOutcome, Modifiers, ViewBuilder,
     WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceShellConfig, WorkspaceTabMeta,
     WorkspaceWindowShell,
 };
-use unbound_input::{CursorKind, PointerButton};
+use unbound_input::{CursorKind, FocusId, PointerButton};
 use unbound_math::Vec2;
 use unbound_theme::Token;
 use unbound_widgets::{
@@ -337,5 +337,142 @@ fn workspace_vertical_tab_strip_splitter_hover_drag_double_click_reset_and_a11y(
     assert!(
         (reset_w - VERTICAL_STRIP_DEFAULT_WIDTH).abs() < 1e-3,
         "double-click on vertical strip resize edge must reset width to {VERTICAL_STRIP_DEFAULT_WIDTH}, got {reset_w}"
+    );
+}
+
+#[test]
+fn vertical_tab_strip_resize_edge_supports_focus_ring_keyboard_a11y_and_drag_arbitration() {
+    let policy = WorkspacePolicy {
+        vertical_tabs: true,
+        vertical_strip_pinned: true,
+        ..WorkspacePolicy::default()
+    };
+    let (ws, g1) = make_single_group_workspace(policy);
+    let mut rt = AppRuntime::new(
+        ShellHarnessApp::new(ws, WorkspaceShellConfig::default()),
+        Vec2::new(1000.0, 600.0),
+    );
+    rt.frame(1.0 / 60.0);
+
+    let group_key = rt.app().shell.borrow().group_node_key(g1);
+    let resize_key = vertical_tab_resize_edge_node(group_key);
+
+    // 1. 聚焦垂直标签栏右边缘分割条后，验证键盘方向键微调、Shift 粗调与 A11y Increment/Decrement。
+    rt.a11y(resize_key, A11yAction::Focus, None);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.focus().focused(), Some(FocusId::new(resize_key)));
+
+    let base_w = rt
+        .app()
+        .shell
+        .borrow()
+        .workspace()
+        .policy()
+        .clamped_vertical_strip_width_dp();
+    rt.key(AppKey::Right, true, Modifiers::default());
+    rt.frame(1.0 / 60.0);
+    let after_right = rt
+        .app()
+        .shell
+        .borrow()
+        .workspace()
+        .policy()
+        .clamped_vertical_strip_width_dp();
+    assert!(
+        (after_right - (base_w + 8.0)).abs() < 1e-3,
+        "ArrowRight should widen vertical strip by 8dp, got {after_right}"
+    );
+
+    rt.key(AppKey::Left, true, Modifiers::default());
+    rt.frame(1.0 / 60.0);
+    let after_left = rt
+        .app()
+        .shell
+        .borrow()
+        .workspace()
+        .policy()
+        .clamped_vertical_strip_width_dp();
+    assert!(
+        (after_left - base_w).abs() < 1e-3,
+        "ArrowLeft should narrow vertical strip back to {base_w}, got {after_left}"
+    );
+
+    rt.a11y(resize_key, A11yAction::Increment, None);
+    rt.frame(1.0 / 60.0);
+    let after_inc = rt
+        .app()
+        .shell
+        .borrow()
+        .workspace()
+        .policy()
+        .clamped_vertical_strip_width_dp();
+    assert!(
+        (after_inc - (base_w + 8.0)).abs() < 1e-3,
+        "A11yAction::Increment should widen vertical strip by 8dp, got {after_inc}"
+    );
+
+    rt.a11y(resize_key, A11yAction::Decrement, None);
+    rt.frame(1.0 / 60.0);
+    let after_dec = rt
+        .app()
+        .shell
+        .borrow()
+        .workspace()
+        .policy()
+        .clamped_vertical_strip_width_dp();
+    assert!(
+        (after_dec - base_w).abs() < 1e-3,
+        "A11yAction::Decrement should restore vertical strip to {base_w}, got {after_dec}"
+    );
+
+    // 2. 验证拖拽启动接入 drag_coordinator 仲裁，失焦时回滚宽度并释放仲裁器。
+    let edge_pt = Vec2::new(base_w - SPLIT_HANDLE * 0.5, 220.0);
+    rt.pointer_move(edge_pt);
+    rt.pointer_down(edge_pt, PointerButton::Left);
+    assert!(
+        rt.app()
+            .shell
+            .borrow()
+            .drag_coordinator()
+            .lock()
+            .expect("drag coordinator lock")
+            .active_drag_kind()
+            .is_active(),
+        "vertical tab strip resize drag must register with drag_coordinator"
+    );
+    rt.pointer_move(Vec2::new(edge_pt.x + 40.0, edge_pt.y));
+    rt.frame(1.0 / 60.0);
+    let dragged_w = rt
+        .app()
+        .shell
+        .borrow()
+        .workspace()
+        .policy()
+        .clamped_vertical_strip_width_dp();
+    assert!(dragged_w > base_w + 30.0);
+
+    rt.dispatch(AppEvent::WindowFocused(false));
+    rt.frame(1.0 / 60.0);
+    let rolled_back_w = rt
+        .app()
+        .shell
+        .borrow()
+        .workspace()
+        .policy()
+        .clamped_vertical_strip_width_dp();
+    assert!(
+        (rolled_back_w - base_w).abs() < 1e-3,
+        "window focus loss must roll back vertical strip width to {base_w}, got {rolled_back_w}"
+    );
+    assert!(
+        !rt.app()
+            .shell
+            .borrow()
+            .drag_coordinator()
+            .lock()
+            .expect("drag coordinator lock")
+            .active_drag_kind()
+            .is_active(),
+        "window focus loss must release drag_coordinator"
     );
 }

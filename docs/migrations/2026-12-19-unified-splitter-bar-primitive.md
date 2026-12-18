@@ -24,7 +24,9 @@ verification:
   - cargo check -p showcase --bin showcase
   - cargo nextest run --no-tests=fail -p unbound-widgets -E 'test(splitter_bar) | test(split_pane) | test(stable_shape)'
   - cargo nextest run --no-tests=fail -p unbound-devtools -E 'test(splitter_unification)'
+  - cargo nextest run --no-tests=fail -p unbound-app --test integration_c -E 'test(devtools_splitter_host_2259)'
   - cargo nextest run --no-tests=fail -p unbound-app --test integration_d -E 'test(workspace_splitter_bar) | test(devtools_inspector)'
+  - cargo nextest run --no-tests=fail -p showcase --test integration -E 'test(splitter_bar)'
 ---
 
 ## 变更摘要

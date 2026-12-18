@@ -11,8 +11,10 @@ Enforces two zero-compile anti-regression invariants across `crates/` and `apps/
    `SplitterBar` / `emit_splitter_bar`.
 2. `legacy-handwritten-splitter`: zero residual or reintroduced legacy
    handwritten splitter constants/types/functions (`RESIZE_HANDLE_THICKNESS`,
-   `SPLITTER_THICKNESS`, `VERTICAL_STRIP_RESIZE_HANDLE_WIDTH`,
-   `MultiSplitGutterWidget`, `emit_resize_handle`) in production Rust code.
+   `SPLITTER_THICKNESS`, `FRAME_SPLITTER_THICKNESS`,
+   `VRAM_RESIZE_HANDLE_THICKNESS`, `VRAM_SPLITTER_THICKNESS`,
+   `VERTICAL_STRIP_RESIZE_HANDLE_WIDTH`, `MultiSplitGutterWidget`,
+   `emit_resize_handle`) in production Rust code.
 
 Exemption policy:
 - Comments (`//`, nested `/* ... */`), strings, multiline strings, and Rust raw
@@ -76,6 +78,9 @@ LEGACY_SPLITTER_SYMBOL_RE = re.compile(
     r"\b(?:"
     r"RESIZE_HANDLE_THICKNESS"
     r"|SPLITTER_THICKNESS"
+    r"|FRAME_SPLITTER_THICKNESS"
+    r"|VRAM_RESIZE_HANDLE_THICKNESS"
+    r"|VRAM_SPLITTER_THICKNESS"
     r"|VERTICAL_STRIP_RESIZE_HANDLE_WIDTH"
     r"|MultiSplitGutterWidget"
     r"|emit_resize_handle"
@@ -380,12 +385,15 @@ def run_self_test() -> int:
     legacy_code = (
         "const RESIZE_HANDLE_THICKNESS: f32 = 6.0;\n"
         "const SPLITTER_THICKNESS: f32 = 4.0;\n"
+        "const FRAME_SPLITTER_THICKNESS: f32 = 5.0;\n"
+        "const VRAM_RESIZE_HANDLE_THICKNESS: f32 = 6.0;\n"
+        "const VRAM_SPLITTER_THICKNESS: f32 = 5.0;\n"
         "pub const VERTICAL_STRIP_RESIZE_HANDLE_WIDTH: f32 = 6.0;\n"
         "struct MultiSplitGutterWidget;\n"
         "fn emit_resize_handle() {}\n"
     )
     legacy_res = check_file("crates/unbound-widgets/src/splitter_bar.rs", legacy_code)
-    assert len(legacy_res) == 5 and all(
+    assert len(legacy_res) == 8 and all(
         v.rule_id == "legacy-handwritten-splitter" for v in legacy_res
     ), legacy_res
 

@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use accesskit::Role;
 use rustc_hash::FxHashMap;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_abi::{Align, Dim, Edges, Justify, NodeCursorIcon, NodeFlags, RawNodeDesc};
 use unbound_input::{CursorKind, HitRegion, PointerButton, builtin_commands};
 use unbound_math::{Rect, Vec2};
@@ -39,29 +39,30 @@ use unbound_widgets::{
     TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT,
     TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow,
     TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget, VERTICAL_STRIP_COLLAPSED_WIDTH,
-    VERTICAL_STRIP_DEFAULT_WIDTH, VerticalTabStripHoverState, VerticalTabStripLayout,
-    VerticalTabStripWidget, WORKSPACE_PINNED_TAB_WIDTH, WidgetOutput, WindowCaptionButtons,
-    WorkspaceContentOverlayScrim, WorkspaceDockingPreviewMotionState, WorkspaceDockingPreviewSpec,
-    WorkspaceDockingPreviewWidget, WorkspacePaneFrameWidget, WorkspaceSpaceEditMode,
-    WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget,
-    WorkspaceTabColorGroupTag, WorkspaceTabStripLayout, WorkspaceTabStripWidget,
-    WorkspaceTabVisualItem, WorkspaceZLayer, collect_recently_closed_entries,
-    compute_fused_title_bar_layout, format_unnamed_nested_title, tab_actions_flyout_action_node,
-    tab_actions_flyout_item_node, tab_actions_flyout_overlay_node, tab_actions_flyout_scroll_node,
-    tab_actions_flyout_search_node, vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node,
-    vertical_tab_scroll_area_node, workspace_color_group_add_node, workspace_color_group_edit_node,
-    workspace_color_group_editor_close_group_node, workspace_color_group_editor_input_node,
-    workspace_color_group_editor_overlay_node, workspace_color_group_editor_swatch_node,
-    workspace_color_group_editor_ungroup_node, workspace_color_group_header_node,
-    workspace_overflow_item_node, workspace_spaces_flyout_cancel_node,
-    workspace_spaces_flyout_color_node, workspace_spaces_flyout_delete_node,
-    workspace_spaces_flyout_edit_node, workspace_spaces_flyout_icon_node,
-    workspace_spaces_flyout_item_node, workspace_spaces_flyout_name_input_node,
-    workspace_spaces_flyout_new_space_node, workspace_spaces_flyout_new_win_node,
-    workspace_spaces_flyout_overlay_node, workspace_spaces_flyout_save_node,
-    workspace_spaces_flyout_scroll_node, workspace_tab_add_dropdown_node, workspace_tab_add_node,
-    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_list_node,
-    workspace_tab_overflow_node, workspace_tab_scroll_left_node, workspace_tab_scroll_right_node,
+    VERTICAL_STRIP_DEFAULT_WIDTH, VERTICAL_STRIP_MAX_WIDTH, VERTICAL_STRIP_MIN_WIDTH,
+    VerticalTabStripHoverState, VerticalTabStripLayout, VerticalTabStripWidget,
+    WORKSPACE_PINNED_TAB_WIDTH, WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim,
+    WorkspaceDockingPreviewMotionState, WorkspaceDockingPreviewSpec, WorkspaceDockingPreviewWidget,
+    WorkspacePaneFrameWidget, WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry,
+    WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget, WorkspaceTabColorGroupTag,
+    WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
+    collect_recently_closed_entries, compute_fused_title_bar_layout, format_unnamed_nested_title,
+    tab_actions_flyout_action_node, tab_actions_flyout_item_node, tab_actions_flyout_overlay_node,
+    tab_actions_flyout_scroll_node, tab_actions_flyout_search_node, vertical_tab_pin_toggle_node,
+    vertical_tab_resize_edge_node, vertical_tab_scroll_area_node, workspace_color_group_add_node,
+    workspace_color_group_edit_node, workspace_color_group_editor_close_group_node,
+    workspace_color_group_editor_input_node, workspace_color_group_editor_overlay_node,
+    workspace_color_group_editor_swatch_node, workspace_color_group_editor_ungroup_node,
+    workspace_color_group_header_node, workspace_overflow_item_node,
+    workspace_spaces_flyout_cancel_node, workspace_spaces_flyout_color_node,
+    workspace_spaces_flyout_delete_node, workspace_spaces_flyout_edit_node,
+    workspace_spaces_flyout_icon_node, workspace_spaces_flyout_item_node,
+    workspace_spaces_flyout_name_input_node, workspace_spaces_flyout_new_space_node,
+    workspace_spaces_flyout_new_win_node, workspace_spaces_flyout_overlay_node,
+    workspace_spaces_flyout_save_node, workspace_spaces_flyout_scroll_node,
+    workspace_tab_add_dropdown_node, workspace_tab_add_node, workspace_tab_card_node,
+    workspace_tab_close_node, workspace_tab_list_node, workspace_tab_overflow_node,
+    workspace_tab_scroll_left_node, workspace_tab_scroll_right_node,
 };
 use unbound_workspace::{
     BatchCloseScope, BatchRestoreItemPlan, CloseTabOutcome, ClosedEntry, ClosedTabCapturePolicy,
@@ -1116,7 +1117,7 @@ impl WorkspaceWindowShell {
                 self.slow_drag_baseline_slots.clear();
                 self.group_merge_preview = None;
                 self.vertical_hover_state.force_close();
-                self.vertical_resize_drag = None;
+                let _ = self.finish_vertical_resize_drag();
                 self.overflow_menu_group = None;
                 let _ = self
                     .context_menu
@@ -1724,7 +1725,7 @@ impl WorkspaceWindowShell {
     /// 一键切换垂直/水平标签栏布局。
     pub fn toggle_vertical_tabs(&mut self) -> bool {
         self.vertical_hover_state.force_close();
-        self.vertical_resize_drag = None;
+        let _ = self.finish_vertical_resize_drag();
         self.workspace.toggle_vertical_tabs()
     }
 
@@ -1882,20 +1883,21 @@ impl WorkspaceWindowShell {
                 let cleared_close = self.hovered_close_slot.take().is_some();
                 let cleared_v_resize_hover =
                     core::mem::take(&mut self.hovered_vertical_resize_edge);
-                let cleared_v_resize_drag = self.vertical_resize_drag.take().is_some();
+                let had_v_resize_drag = self.vertical_resize_drag.is_some();
                 if cleared_pressed
                     || cleared_hovered
                     || cleared_close
                     || cleared_v_resize_hover
-                    || cleared_v_resize_drag
+                    || had_v_resize_drag
                 {
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
                 if self.tab_drag.is_some()
                     || self.docking_overlay_active
                     || self.multi_split_gutter_drag.is_some()
+                    || had_v_resize_drag
                 {
-                    let reason = if self.multi_split_gutter_drag.is_some() {
+                    let reason = if self.multi_split_gutter_drag.is_some() || had_v_resize_drag {
                         DragCancelReason::SplitResizeFocusLost
                     } else {
                         DragCancelReason::CaptureLost
@@ -1906,10 +1908,7 @@ impl WorkspaceWindowShell {
             }
             AppEvent::DragStart { pos, .. } | AppEvent::Drag { pos, .. } => {
                 self.last_pointer_pos = Some(*pos);
-                if let Some((start_x, start_w)) = self.vertical_resize_drag {
-                    let delta_x = pos.x - start_x;
-                    self.workspace
-                        .set_vertical_strip_width_dp(start_w + delta_x);
+                if self.update_vertical_resize_drag(pos.x) {
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     return outcome;
@@ -1937,7 +1936,7 @@ impl WorkspaceWindowShell {
                 if self.pressed_tab_strip_node.take().is_some() {
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
-                let resize_done = self.vertical_resize_drag.take().is_some();
+                let resize_done = self.finish_vertical_resize_drag();
                 if resize_done
                     || self.finish_multi_split_gutter_drag()
                     || self.commit_shell_tab_drag(delegate)
@@ -1987,10 +1986,7 @@ impl WorkspaceWindowShell {
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
 
-                if let Some((start_x, start_w)) = self.vertical_resize_drag {
-                    let delta_x = pos.x - start_x;
-                    self.workspace
-                        .set_vertical_strip_width_dp(start_w + delta_x);
+                if self.update_vertical_resize_drag(pos.x) {
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     return outcome;
@@ -2147,19 +2143,32 @@ impl WorkspaceWindowShell {
                     let v_group_key = self.group_node_key(self.workspace.focused_group_id());
                     if hit_node == vertical_tab_resize_edge_node(v_group_key) {
                         if *click_count >= 2 {
-                            self.vertical_resize_drag = None;
+                            let _ = self.finish_vertical_resize_drag();
                             self.workspace
                                 .set_vertical_strip_width_dp(VERTICAL_STRIP_DEFAULT_WIDTH);
                             outcome.handled = true;
                             outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                             return outcome;
                         }
-                        self.vertical_resize_drag = Some((
-                            pos.x,
-                            self.workspace.policy().clamped_vertical_strip_width_dp(),
-                        ));
-                        outcome.handled = true;
-                        outcome.dirty |= DirtyFlags::PAINT;
+                        let start_w = self.workspace.policy().clamped_vertical_strip_width_dp();
+                        let acquired = match self.drag_coordinator.lock() {
+                            Ok(mut coord) => coord
+                                .begin_split_resize(
+                                    self.workspace.window_id(),
+                                    self.workspace.focused_group_id(),
+                                    usize::MAX,
+                                    vec![f64::from(start_w)],
+                                    self.clock_ms,
+                                    self.window_scale_factor.max(1.0),
+                                )
+                                .is_ok(),
+                            Err(_) => true,
+                        };
+                        if acquired {
+                            self.vertical_resize_drag = Some((pos.x, start_w));
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::PAINT;
+                        }
                         return outcome;
                     }
                 }
@@ -2220,7 +2229,7 @@ impl WorkspaceWindowShell {
                 if self.pressed_tab_strip_node.take().is_some() {
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
-                let resize_done = self.vertical_resize_drag.take().is_some();
+                let resize_done = self.finish_vertical_resize_drag();
                 if resize_done
                     || self.finish_multi_split_gutter_drag()
                     || self.commit_shell_tab_drag(delegate)
@@ -2245,7 +2254,7 @@ impl WorkspaceWindowShell {
                     {
                         let v_group_key = self.group_node_key(self.workspace.focused_group_id());
                         if *node == vertical_tab_resize_edge_node(v_group_key) {
-                            self.vertical_resize_drag = None;
+                            let _ = self.finish_vertical_resize_drag();
                             self.workspace
                                 .set_vertical_strip_width_dp(VERTICAL_STRIP_DEFAULT_WIDTH);
                             outcome.handled = true;
@@ -2828,6 +2837,25 @@ impl WorkspaceWindowShell {
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     return outcome;
                 }
+                builtin_commands::NAV_LEFT | builtin_commands::NAV_RIGHT
+                    if !self.is_underlying_interaction_blocked()
+                        && self.workspace.policy().vertical_tabs
+                        && self.workspace.policy().vertical_strip_pinned =>
+                {
+                    let v_group_key = self.group_node_key(self.workspace.focused_group_id());
+                    let resize_key = vertical_tab_resize_edge_node(v_group_key);
+                    if target.or_else(|| ctx.focused_raw()) == Some(resize_key) {
+                        let delta = if id.as_str() == builtin_commands::NAV_LEFT {
+                            -8.0
+                        } else {
+                            8.0
+                        };
+                        self.nudge_vertical_strip_width(delta);
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                }
                 builtin_commands::TEXT_SELECT_ALL => {
                     if let Some(editor) = self.color_group_editor.as_mut()
                         && editor.title_edit.is_editing()
@@ -3157,6 +3185,49 @@ impl WorkspaceWindowShell {
                     }
                 }
 
+                // 垂直标签栏右边缘分割条聚焦时的键盘方向键微调、端点跳转与复位。
+                if *pressed
+                    && !self.is_underlying_interaction_blocked()
+                    && self.workspace.policy().vertical_tabs
+                    && self.workspace.policy().vertical_strip_pinned
+                {
+                    let v_group_key = self.group_node_key(self.workspace.focused_group_id());
+                    if ctx.focused_raw() == Some(vertical_tab_resize_edge_node(v_group_key)) {
+                        let step = if modifiers.shift { 32.0 } else { 8.0 };
+                        let handled = match key {
+                            AppKey::Left => {
+                                self.nudge_vertical_strip_width(-step);
+                                true
+                            }
+                            AppKey::Right => {
+                                self.nudge_vertical_strip_width(step);
+                                true
+                            }
+                            AppKey::Home => {
+                                self.workspace
+                                    .set_vertical_strip_width_dp(VERTICAL_STRIP_MIN_WIDTH);
+                                true
+                            }
+                            AppKey::End => {
+                                self.workspace
+                                    .set_vertical_strip_width_dp(VERTICAL_STRIP_MAX_WIDTH);
+                                true
+                            }
+                            AppKey::Enter | AppKey::Space => {
+                                self.workspace
+                                    .set_vertical_strip_width_dp(VERTICAL_STRIP_DEFAULT_WIDTH);
+                                true
+                            }
+                            _ => false,
+                        };
+                        if handled {
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                    }
+                }
+
                 // 活跃 Tab 拖拽中的方向键层级步进与修饰键（Ctrl/Alt）实时刷新。
                 if let Some(session) = self.tab_drag
                     && session.dragging
@@ -3252,6 +3323,31 @@ impl WorkspaceWindowShell {
                             editor.title_edit.draft_mut().insert(&clean, 64);
                             outcome.handled = true;
                             outcome.dirty |= DirtyFlags::PAINT;
+                        }
+                    }
+                }
+            }
+            AppEvent::A11y { target, action, .. } => {
+                if !self.is_underlying_interaction_blocked()
+                    && self.workspace.policy().vertical_tabs
+                    && self.workspace.policy().vertical_strip_pinned
+                {
+                    let v_group_key = self.group_node_key(self.workspace.focused_group_id());
+                    if *target == vertical_tab_resize_edge_node(v_group_key) {
+                        match action {
+                            A11yAction::Increment => {
+                                self.nudge_vertical_strip_width(8.0);
+                                outcome.handled = true;
+                                outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                                return outcome;
+                            }
+                            A11yAction::Decrement => {
+                                self.nudge_vertical_strip_width(-8.0);
+                                outcome.handled = true;
+                                outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                                return outcome;
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -4597,26 +4693,26 @@ impl WorkspaceWindowShell {
                         let commits_dbl = Arc::clone(&self.pending_split_commits);
                         let split_id = split.id;
                         bar = bar.on_double_click(move || {
-                            commits_dbl.lock().expect("split commit lock").push(
-                                PendingSplitCommit {
+                            if let Ok(mut commits) = commits_dbl.lock() {
+                                commits.push(PendingSplitCommit {
                                     split_id,
                                     divider_index: idx,
                                     new_first_ratio: 0.5,
-                                },
-                            );
+                                });
+                            }
                         });
                         let commits_nudge = Arc::clone(&self.pending_split_commits);
                         bar = bar.on_nudge(move |step_px| {
                             let delta_w = f64::from(step_px / usable_extent.max(1.0));
                             let next_ratio = ((pair_first + delta_w) / pair_sum)
                                 .clamp(f64::from(min_ratio), f64::from(max_ratio));
-                            commits_nudge.lock().expect("split commit lock").push(
-                                PendingSplitCommit {
+                            if let Ok(mut commits) = commits_nudge.lock() {
+                                commits.push(PendingSplitCommit {
                                     split_id,
                                     divider_index: idx,
                                     new_first_ratio: next_ratio,
-                                },
-                            );
+                                });
+                            }
                         });
                     }
                     split_ui.add_with_layout(gutter_key, gutter_desc, bar);
@@ -6047,6 +6143,10 @@ impl WorkspaceWindowShell {
         self.live_drag_nest_anchor = None;
         self.live_drag_slot_pinned = false;
         self.live_drag_slot_singleton = false;
+        if let Some((_, start_w)) = self.vertical_resize_drag.take() {
+            // 失焦/取消时立即回滚垂直标签栏宽度。
+            self.workspace.set_vertical_strip_width_dp(start_w);
+        }
         if let Some(gutter) = self.multi_split_gutter_drag.take() {
             // 失焦/取消时立即回滚 N 路分屏权重。
             if let Some(split) = self.workspace.root().find_split(gutter.split_id) {
@@ -6171,6 +6271,37 @@ impl WorkspaceWindowShell {
         } else {
             false
         }
+    }
+
+    fn update_vertical_resize_drag(&mut self, pointer_x: f32) -> bool {
+        let Some((start_x, start_w)) = self.vertical_resize_drag else {
+            return false;
+        };
+        let delta_x = pointer_x - start_x;
+        self.workspace
+            .set_vertical_strip_width_dp(start_w + delta_x);
+        let next_w = self.workspace.policy().clamped_vertical_strip_width_dp();
+        if let Ok(mut coord) = self.drag_coordinator.lock() {
+            coord.update_split_resize(vec![f64::from(next_w)]);
+        }
+        true
+    }
+
+    fn finish_vertical_resize_drag(&mut self) -> bool {
+        if self.vertical_resize_drag.take().is_some() {
+            if let Ok(mut coord) = self.drag_coordinator.lock() {
+                let _ = coord.commit_split_resize();
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn nudge_vertical_strip_width(&mut self, delta_dp: f32) {
+        let current = self.workspace.policy().clamped_vertical_strip_width_dp();
+        self.workspace
+            .set_vertical_strip_width_dp(current + delta_dp);
     }
 
     fn resolve_multi_split_gutter_node(&self, node: u64) -> Option<(WorkspaceNodeId, usize)> {
