@@ -3499,6 +3499,7 @@ dependencies = [
  "unbound-anim",
  "unbound-asset",
  "unbound-canvas",
+ "unbound-dag-layout",
  "unbound-gpu",
  "unbound-headless",
  "unbound-icons",

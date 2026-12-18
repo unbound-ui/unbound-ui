@@ -13,6 +13,7 @@ mod code_editor_and_hex_view;
 mod color_duotone_icons_contract;
 mod console_and_codeblock;
 mod control_sizing_contract;
+mod dag_table_and_badge_strip;
 mod default_background_audit;
 mod drag_hud_and_tree_drop_target_regression;
 mod fluent_conformance;
