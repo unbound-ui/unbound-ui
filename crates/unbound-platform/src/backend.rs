@@ -70,6 +70,74 @@ pub fn apply_floating_live_sync(window: &NativeWindow, sync: crate::floating::Fl
     }
 }
 
+/// 将跨窗口内容护盾与 `CloakBeforeReveal` 运行期同步载荷立即落地至目标原生窗口与节拍器状态。
+///
+/// 在事件泵每轮末尾由平台后端与 [`apply_floating_live_sync`] 一同派发，确保静止/挂起的副窗与
+/// 幽灵窗在无 OS 输入事件时也能立即完成 0ms 同步 Cloak 瞬隐或解除挂起进入隐身首帧呈像。
+pub fn apply_content_shield_live_sync(
+    window: &NativeWindow,
+    state: &mut PlatformState,
+    sync: &crate::content_shield::PendingShieldLiveSync,
+) {
+    let now = Instant::now();
+    if let Some(policy) = sync.policy {
+        window.set_content_shield_policy(policy);
+    }
+    if let Some(spec) = sync.iconic_spec {
+        window.set_iconic_placeholder_spec(spec);
+    }
+    if let Some(active) = sync.active {
+        let _ = window.set_iconic_representation(active, sync.iconic_spec);
+        if active {
+            let _ = window.invalidate_iconic_bitmaps();
+            let inactive_or_obscured = sync.cloak_and_mark_needs_clean_present
+                || !state.visible
+                || state.minimized
+                || state.occluded
+                || state.pacer.is_suspended()
+                || window.is_minimized();
+            if inactive_or_obscured {
+                window.set_dwm_cloaked(true);
+                window.set_needs_clean_present_before_uncloak(true);
+            }
+        }
+        state.pacer.request_immediate(now);
+        window.request_redraw();
+    }
+    if sync.immediate_cloak_hide {
+        window.set_dwm_cloaked(true);
+        window.set_needs_clean_present_before_uncloak(true);
+        if sync.active == Some(true)
+            || window
+                .content_shield_policy()
+                .enable_iconic_placeholder_on_trigger
+        {
+            let _ = window.set_iconic_representation(true, sync.iconic_spec);
+            let _ = window.invalidate_iconic_bitmaps();
+        }
+        window.set_visible(false);
+        state.visible = false;
+        state.pacer.set_visible(false);
+        state.pacer.set_animating(false);
+        state.occlusion.set_visible(false);
+    } else if sync.arm_cloaked_reveal.is_some() {
+        window.set_dwm_cloaked(true);
+        window.set_needs_clean_present_before_uncloak(true);
+        if !state.visible || state.minimized || window.is_minimized() {
+            window.set_visible_no_activate(true);
+        }
+        state.visible = true;
+        state.occluded = false;
+        state.minimized = false;
+        state.pacer.set_visible(true);
+        state.pacer.set_occluded(false);
+        state.pacer.set_minimized(false);
+        state.occlusion.set_visible(true);
+        state.pacer.request_immediate(now);
+        window.request_redraw();
+    }
+}
+
 pub trait PlatformApp {
     /// 窗口已就绪，应用可创建渲染器。
     fn resumed(&mut self, state: &mut PlatformState, window: &NativeWindow);
@@ -142,6 +210,16 @@ pub trait PlatformApp {
     fn take_pending_floating_syncs(
         &mut self,
     ) -> Vec<(crate::windows::WindowId, crate::floating::FloatingLiveSync)> {
+        Vec::new()
+    }
+
+    /// 排空本轮事件泵末尾需要跨窗口同步到目标原生窗口的内容护盾与 `CloakBeforeReveal` 状态。
+    fn take_pending_shield_syncs(
+        &mut self,
+    ) -> Vec<(
+        crate::windows::WindowId,
+        crate::content_shield::PendingShieldLiveSync,
+    )> {
         Vec::new()
     }
 
@@ -4476,6 +4554,14 @@ mod win32 {
                     {
                         entry.state.pacer.request_frame(Instant::now());
                     }
+                }
+            }
+            for (sync_id, sync) in app.take_pending_shield_syncs() {
+                if let Some(entry) = windows
+                    .iter_mut()
+                    .find(|e| crate::windows::WindowId(e.window.raw_win32_hwnd() as u64) == sync_id)
+                {
+                    apply_content_shield_live_sync(&entry.window, &mut entry.state, &sync);
                 }
             }
             for activate_id in app.take_pending_window_activations() {

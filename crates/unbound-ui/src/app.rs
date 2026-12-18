@@ -2593,6 +2593,12 @@ impl<A: UnboundApp> RunnerHost<A> {
                 PendingContextOp::SetCornerPreference(pref) => {
                     let _ = window.set_corner_preference(pref);
                 }
+                PendingContextOp::HideWindowAfterPresent => {
+                    window.set_visible(false);
+                }
+                PendingContextOp::MinimizeWindowAfterPresent => {
+                    window.set_minimized(true);
+                }
                 PendingContextOp::HideWindowAfterImmediateCloak => {
                     window.set_dwm_cloaked(true);
                     window.set_needs_clean_present_before_uncloak(true);
@@ -2603,7 +2609,6 @@ impl<A: UnboundApp> RunnerHost<A> {
                 }
                 PendingContextOp::SetContentShieldIconicSpec(spec) => {
                     window.set_iconic_placeholder_spec(spec);
-                    let _ = window.invalidate_iconic_bitmaps();
                 }
                 PendingContextOp::SetContentShieldActive {
                     active,
