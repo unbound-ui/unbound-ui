@@ -28,11 +28,11 @@ use unbound_theme::Token;
 
 use super::emit::{
     DevToolsPanelLayout, DevToolsPanelOutput, DevToolsZLayer, SpanTextEmitter, TOOLBAR_HEIGHT,
-    ToolbarEmitAnchors, emit_kv_row, emit_native_badge, emit_native_button,
-    emit_native_button_with_tokens, emit_native_text_input, emit_native_toast,
-    emit_native_toggle_button, emit_native_tooltip, emit_toolbar_active_dropdown,
-    emit_toolbar_dropdown_list_with_enabled, push_fluent_icon, push_rgba_rect,
-    soft_primary_button_tokens,
+    ToolbarEmitAnchors, emit_dock_resize_splitter, emit_internal_splitter, emit_kv_row,
+    emit_native_badge, emit_native_button, emit_native_button_with_tokens, emit_native_text_input,
+    emit_native_toast, emit_native_toggle_button, emit_native_tooltip,
+    emit_toolbar_active_dropdown, emit_toolbar_dropdown_list_with_enabled, push_fluent_icon,
+    push_rgba_rect, soft_primary_button_tokens,
 };
 use super::i18n::DevToolsStrings;
 use super::perf_emit::{emit_tlsf_block_map, format_bytes};
@@ -46,13 +46,14 @@ use super::tree_bridge::{
 };
 use super::widget_adapter::{DevToolsTreeRowSpec, DevToolsWidgetAdapter, ellipsize_text_line};
 use super::{
-    DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DEVTOOLS_VRAM_LIST_FOCUS_ID,
+    DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DEVTOOLS_SPLITTER_KEYBOARD_STEP_RATIO,
+    DEVTOOLS_VRAM_DEFAULT_SPLIT_RATIO, DEVTOOLS_VRAM_LIST_FOCUS_ID,
     DEVTOOLS_VRAM_LIST_LANDMARK_SCOPE_ID, DEVTOOLS_VRAM_PREVIEW_CANVAS_FOCUS_ID,
     DEVTOOLS_VRAM_PREVIEW_LANDMARK_SCOPE_ID, DEVTOOLS_VRAM_PROPS_FOCUS_ID,
     DEVTOOLS_VRAM_PROPS_LANDMARK_SCOPE_ID, DEVTOOLS_VRAM_TOOLBAR_SCOPE_ID, DevToolsDockSide,
     DevToolsSpanSection, DevToolsState, VramChannelFilter, VramExportFormat, VramExportState,
     VramInspectorState, VramSelection, VramSortBy, VramSortOrder, VramViewMode,
-    devtools_splitter_handle_key, devtools_vram_category_clear_key,
+    devtools_resize_handle_key, devtools_splitter_handle_key, devtools_vram_category_clear_key,
     devtools_vram_category_dropdown_key, devtools_vram_category_menu_key,
     devtools_vram_category_option_key, devtools_vram_channel_dropdown_key,
     devtools_vram_channel_key, devtools_vram_channel_menu_key, devtools_vram_checkerboard_key,
@@ -72,12 +73,12 @@ use unbound_widgets::badge::BadgeVariant;
 use unbound_widgets::button::ButtonVariant;
 use unbound_widgets::ergonomics::{AlignX, AlignY};
 use unbound_widgets::primitive::{outlined, surface};
-use unbound_widgets::scroll::{ScrollPersistence, ScrollableArea};
+use unbound_widgets::scroll::{ScrollAxis, ScrollPersistence, ScrollableArea};
 use unbound_widgets::toast::ToastSpring;
 use unbound_widgets::{
     BadgeDesc, ButtonDesc, ControlState, FocusEmit, FocusVisualMargin, FocusVisualSpec,
-    PointerPhase, TextInputDesc, TextInputVisual, ToastEntry, ToggleButtonDesc, TreeRowBadge,
-    TreeRowIcon, TreeRowOptions, TreeViewTokens, WidgetOutput,
+    PointerPhase, SPLIT_HANDLE, TextInputDesc, TextInputVisual, ToastEntry, ToggleButtonDesc,
+    TreeRowBadge, TreeRowIcon, TreeRowOptions, TreeViewTokens, WidgetOutput,
 };
 
 /// 12 类显存资源标准调色板（按 [`VramCategory::ALL`] 索引顺序一一对应）。
@@ -105,8 +106,6 @@ pub const VRAM_PAGE_SOFT_CAP: usize = 512;
 /// 预览区图集子项叠加框线每帧发射硬上限（超限后显示溢出角标提示）。
 pub const VRAM_MAX_OVERLAY_BOUNDS: usize = 512;
 
-const VRAM_RESIZE_HANDLE_THICKNESS: f32 = 4.0;
-const VRAM_SPLITTER_THICKNESS: f32 = 4.0;
 const VRAM_RESPONSIVE_BREAKPOINT: f32 = 720.0;
 const VRAM_OVERVIEW_WRAP_WIDTH: f32 = 540.0;
 const VRAM_CONTROLS_WRAP_WIDTH: f32 = 620.0;
@@ -624,7 +623,7 @@ pub(super) fn compute_vram_panel_layout(
 
     let (resize_handle_rect, inner_x, inner_y, inner_w, inner_h) = match state.dock {
         DevToolsDockSide::Right => {
-            let handle_w = VRAM_RESIZE_HANDLE_THICKNESS.min(panel_rect.size.x);
+            let handle_w = SPLIT_HANDLE.min(panel_rect.size.x);
             (
                 Rect::new(
                     panel_rect.origin.x,
@@ -639,7 +638,7 @@ pub(super) fn compute_vram_panel_layout(
             )
         }
         DevToolsDockSide::Left => {
-            let handle_w = VRAM_RESIZE_HANDLE_THICKNESS.min(panel_rect.size.x);
+            let handle_w = SPLIT_HANDLE.min(panel_rect.size.x);
             let inner_w = (panel_rect.size.x - handle_w).max(0.0);
             (
                 Rect::new(
@@ -655,7 +654,7 @@ pub(super) fn compute_vram_panel_layout(
             )
         }
         DevToolsDockSide::Bottom => {
-            let handle_h = VRAM_RESIZE_HANDLE_THICKNESS.min(panel_rect.size.y);
+            let handle_h = SPLIT_HANDLE.min(panel_rect.size.y);
             (
                 Rect::new(
                     panel_rect.origin.x,
@@ -704,11 +703,11 @@ pub(super) fn compute_vram_panel_layout(
             .split_ratio
             .clamp(DEVTOOLS_MIN_SPLIT_RATIO, DEVTOOLS_MAX_SPLIT_RATIO)
     } else {
-        0.48
+        DEVTOOLS_VRAM_DEFAULT_SPLIT_RATIO
     };
 
     let (tree_rect, splitter_rect, detail_rect) = if inner_w >= VRAM_RESPONSIVE_BREAKPOINT {
-        let split_w = VRAM_SPLITTER_THICKNESS.min(inner_w);
+        let split_w = SPLIT_HANDLE.min(inner_w);
         let avail_w = (inner_w - split_w).max(0.0);
         let left_w = (avail_w * split_ratio).round().clamp(0.0, avail_w);
         let right_w = (avail_w - left_w).max(0.0);
@@ -718,7 +717,7 @@ pub(super) fn compute_vram_panel_layout(
             Rect::new(inner_x + left_w + split_w, cur_y, right_w, rem_h),
         )
     } else {
-        let split_h = VRAM_SPLITTER_THICKNESS.min(rem_h);
+        let split_h = SPLIT_HANDLE.min(rem_h);
         let avail_h = (rem_h - split_h).max(0.0);
         let top_h = (avail_h * split_ratio).round().clamp(0.0, avail_h);
         let bot_h = (avail_h - top_h).max(0.0);
@@ -1232,6 +1231,12 @@ pub(super) fn emit_vram_panel(
     let strings = DevToolsStrings::for_locale(state.locale);
     let mut local_tooltips: Vec<(u64, Rect, &'static str)> = toolbar_tooltips.to_vec();
 
+    // 兜底补齐 VRAM 面板停靠外边缘拖拽热区与视觉条（若调用方尚未提前发射）。
+    let resize_key = devtools_resize_handle_key();
+    if !out.sub_hits.iter().any(|h| h.node == resize_key) {
+        emit_dock_resize_splitter(layout, state, z_handle, &mut out, &mut emitter);
+    }
+
     // 1. 顶部总览区 + VRAM 工具栏。
     let overview_h = if layout.panel_rect.size.x >= VRAM_OVERVIEW_WRAP_WIDTH {
         VRAM_OVERVIEW_HEIGHT_WIDE
@@ -1396,23 +1401,37 @@ pub(super) fn emit_vram_panel(
             ));
     }
 
-    // 3. 分隔条。
+    // 3. 内部分割条（列表/预览区，统一经 emit_splitter_bar 渲染）。
     if layout.splitter_rect.size.x > 0.0 && layout.splitter_rect.size.y > 0.0 {
-        out.primitives
-            .push(surface(layout.splitter_rect, 0.0, Token::DIVIDER, z_handle));
-        let cursor = if layout.panel_rect.size.x >= VRAM_RESPONSIVE_BREAKPOINT {
-            CursorKind::ResizeEastWest
+        let axis = if layout.splitter_rect.size.x <= layout.splitter_rect.size.y {
+            ScrollAxis::Horizontal
         } else {
-            CursorKind::ResizeNorthSouth
+            ScrollAxis::Vertical
         };
-        out.sub_hits.push(
-            HitRegion::new(
-                devtools_splitter_handle_key(),
-                DEBUG_LAYER,
-                u32::from(z_handle),
-                layout.splitter_rect,
-            )
-            .with_cursor(cursor),
+        let split_ratio = if state.vram.split_ratio.is_finite() {
+            state
+                .vram
+                .split_ratio
+                .clamp(DEVTOOLS_MIN_SPLIT_RATIO, DEVTOOLS_MAX_SPLIT_RATIO)
+        } else {
+            DEVTOOLS_VRAM_DEFAULT_SPLIT_RATIO
+        };
+        emit_internal_splitter(
+            devtools_splitter_handle_key(),
+            layout.splitter_rect,
+            axis,
+            state.hovered_key == Some(devtools_splitter_handle_key()),
+            state.splitting,
+            "VRAM list and preview splitter",
+            (
+                f64::from(split_ratio * 100.0),
+                f64::from(DEVTOOLS_MIN_SPLIT_RATIO * 100.0),
+                f64::from(DEVTOOLS_MAX_SPLIT_RATIO * 100.0),
+                Some(f64::from(DEVTOOLS_SPLITTER_KEYBOARD_STEP_RATIO * 100.0)),
+            ),
+            z_handle,
+            &mut out,
+            &mut emitter,
         );
     }
 

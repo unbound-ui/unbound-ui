@@ -1927,6 +1927,16 @@ impl<A: Application> AppRuntime<A> {
         let active_panel = self.inspector.devtools().active_panel;
         let no_ctrl_alt_meta = !modifiers.ctrl && !modifiers.alt && !modifiers.meta;
 
+        // ── Step 4（聚焦分割条微调）：方向键增减宽/高或分割比、Home/Enter 复位默认值 ──
+        if pressed
+            && panel_focused
+            && no_ctrl_alt_meta
+            && let Some(focused_id) = focus_target
+            && let Some(flags) = self.handle_devtools_splitter_key(focused_id, key, modifiers)
+        {
+            return Some((flags, true));
+        }
+
         // ── Step 4（聚焦控件激活）：Space / Enter 激活当前聚焦的子 Tab、伪状态、筛选芯片或按钮 ──
         if pressed
             && panel_focused

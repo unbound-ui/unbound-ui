@@ -15,6 +15,7 @@ mod devtools_a11y_full_matrix_1608;
 mod devtools_focus_a11y_gates;
 #[cfg(feature = "offscreen-test")]
 mod devtools_inspector_l3;
+mod devtools_splitter_host_2259;
 mod devtools_vram_focus_input;
 mod devtools_vram_suite;
 mod exploded_view_1606;
