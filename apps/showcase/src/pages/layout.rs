@@ -2159,8 +2159,7 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
     use unbound_app::{PanelBodySlotHeight, PanelLayoutInput, compute_panel_stack_layout};
     use unbound_theme::Token;
     use unbound_widgets::panel_stack::{
-        DragHandleVisibility, PANEL_STACK_CARD_GAP, PanelStackHeaderWidget, PanelStackVariant,
-        emit_panel_stack_header,
+        PANEL_STACK_CARD_GAP, PanelStackHeaderWidget, PanelStackVariant, emit_panel_stack_header,
     };
     use unbound_widgets::reorder::DropPlacement;
 
@@ -2297,9 +2296,10 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
             );
         }
 
-        // 标题栏物理分槽：右侧为计数徽章 + `+` 按钮，左侧为独立折叠/拖拽主热区。
+        // 标题栏物理分槽：整行底板完整包住左侧主热区与右侧计数徽章 / `+` 按钮。
         let trailing_count = demo.trailing_count(&item.id);
         let trailing_w = if trailing_count.is_some() { 64.0 } else { 0.0 };
+        let hdr_row_r = Rect::new(stack_x, cursor_y, stack_w, header_h);
         let hdr_main_r = Rect::new(
             stack_x,
             cursor_y,
@@ -2307,15 +2307,41 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
             header_h,
         );
         let hdr_node = ctx.part(PANEL_STACK_HEADER_BASE + idx as u16);
+        let add_node = ctx.part(PANEL_STACK_TRAILING_ADD_BASE + idx as u16);
         let hdr_state = ctx.canvas.control_state(hdr_node, false, expanded);
+        let add_state = ctx.canvas.control_state(add_node, false, false);
         let is_dragging_this =
             dragging_source.as_deref() == Some(item.id.as_str()) && demo.stack.drag.is_dragging();
+        let row_pressed =
+            is_dragging_this || matches!(hdr_state.phase, unbound_widgets::PointerPhase::Pressed);
+        let row_hovered = matches!(hdr_state.phase, unbound_widgets::PointerPhase::Hovered)
+            || (trailing_count.is_some()
+                && matches!(
+                    add_state.phase,
+                    unbound_widgets::PointerPhase::Hovered | unbound_widgets::PointerPhase::Pressed
+                ));
+        if row_pressed || row_hovered {
+            let fill = if row_pressed {
+                palette.nav_selected
+            } else {
+                palette.nav_hover
+            };
+            let border = if is_dragging_this { palette.primary } else { 0 };
+            ctx.canvas.rect(
+                hdr_row_r,
+                unbound_widgets::PANEL_STACK_CORNER_RADIUS,
+                fill,
+                border,
+                if is_dragging_this { 1.0 } else { 0.0 },
+                0.0,
+            );
+        }
         let desc = PanelStackHeaderWidget::from_item(item, expanded)
             .with_density(density)
             .with_variant(variant)
             .with_dragging(is_dragging_this)
-            .with_drag_handle_visibility(DragHandleVisibility::Always)
             .with_card_chrome(false)
+            .with_surface_bg(false)
             .with_bottom_divider(false)
             .with_position_in_set(idx + 1, ordered.len());
         let title_x = hdr_main_r.origin.x + density.horizontal_padding() + 40.0;
@@ -2359,7 +2385,6 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
                 22.0,
                 20.0,
             );
-            let add_node = ctx.part(PANEL_STACK_TRAILING_ADD_BASE + idx as u16);
             widgets::button(
                 ctx.canvas,
                 add_node,

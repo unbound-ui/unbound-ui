@@ -18,7 +18,8 @@ use unbound_app::{
     ActiveDragKind, AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags,
     EventOutcome, Modifiers, PersistedUiStateSnapshot, ViewBuilder, panel_stack_body_slot_key,
     panel_stack_context_menu_key, panel_stack_ghost_overlay_key, panel_stack_header_main_key,
-    panel_stack_insertion_line_key, panel_stack_item_key, panel_stack_scroll_key,
+    panel_stack_header_row_key, panel_stack_header_trailing_key, panel_stack_insertion_line_key,
+    panel_stack_item_key, panel_stack_scroll_key,
 };
 use unbound_input::PointerButton;
 use unbound_widgets::{
@@ -908,8 +909,15 @@ fn panel_stack_context_menu_mounts_default_footer_and_preserves_across_exclusive
         .expect("PanelStack context menu must mount default MenuFooter");
     assert_eq!(
         footer.shortcuts.len(),
-        3,
-        "allow_reorder=true must expose 3 shortcut hints"
+        4,
+        "allow_reorder=true must expose 4 shortcut hints including drag-header reorder"
+    );
+    assert!(
+        footer
+            .shortcuts
+            .iter()
+            .any(|s| s.chord == "mouse-left:Drag"),
+        "allow_reorder=true footer must include mouse-left:Drag hint"
     );
 
     // 悬停页脚键盘图标展开快捷键提示弹窗。
@@ -947,8 +955,8 @@ fn panel_stack_context_menu_mounts_default_footer_and_preserves_across_exclusive
         .expect("patch_items must preserve PanelStack context menu footer");
     assert_eq!(
         footer_after.shortcuts.len(),
-        3,
-        "preserved footer must retain all 3 shortcut hints"
+        4,
+        "preserved footer must retain all 4 shortcut hints"
     );
 
     // 2. allow_reorder = false 时默认挂载 2 条快捷键页脚。
@@ -979,5 +987,140 @@ fn panel_stack_context_menu_mounts_default_footer_and_preserves_across_exclusive
         footer_no_reorder.shortcuts.len(),
         2,
         "allow_reorder=false must expose 2 shortcut hints"
+    );
+}
+
+#[test]
+fn panel_stack_chevron_rotates_ninety_degrees_when_expanded_and_resets_on_collapse() {
+    let mut rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.chevron_rotation",
+        ))),
+        Vec2::new(360.0, 600.0),
+    );
+    // 切换为常规动效策略以验证状态切换后的稳态与平滑旋转。
+    rt.set_motion_policy(MotionPolicy::normal());
+    let _ = rt.frame(0.016);
+
+    let alpha_hdr = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("alpha header rect");
+
+    let chevron_rotation_deg = |rt: &AppRuntime<PanelStackTestApp>, hdr: Rect| -> Option<f32> {
+        let chevron_probe_max_x = hdr.origin.x + 32.0;
+        let prim = rt.host_primitives().iter().find(|p| {
+            p.size[0] >= 8.0
+                && p.size[0] <= 20.0
+                && p.size[1] >= 8.0
+                && p.size[1] <= 20.0
+                && p.local_pos[0] >= hdr.origin.x - 1.0
+                && p.local_pos[0] + p.size[0] <= chevron_probe_max_x
+                && p.local_pos[1] >= hdr.origin.y - 1.0
+                && p.local_pos[1] + p.size[1] <= hdr.max().y + 1.0
+        })?;
+        let idx = (prim.transform_idx & unbound_gpu::data::TRANSFORM_INDEX_MASK) as usize;
+        if idx == 0 {
+            return Some(0.0);
+        }
+        let tf = rt.scene().transforms.get(idx)?;
+        Some(tf.linear[1].atan2(tf.linear[0]).to_degrees())
+    };
+
+    // 1. 初始展开态：chevron 必须顺时针旋转至 +90°（朝下 v）。
+    let initial_deg = chevron_rotation_deg(&rt, alpha_hdr)
+        .expect("expanded PanelStack chevron quad must be emitted");
+    assert!(
+        (initial_deg - 90.0).abs() < 1.5,
+        "expanded chevron must point down (+90 deg), got {initial_deg} deg"
+    );
+
+    // 2. 点击标题栏折叠：收敛后 chevron 回到 0°（朝右 >）。
+    click_at(&mut rt, rect_center(alpha_hdr), PointerButton::Left);
+    for _ in 0..45 {
+        let _ = rt.frame(0.016);
+    }
+    let collapsed_hdr = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("collapsed alpha header rect");
+    let collapsed_deg = chevron_rotation_deg(&rt, collapsed_hdr)
+        .expect("collapsed PanelStack chevron quad must be emitted");
+    assert!(
+        collapsed_deg.abs() < 1.5,
+        "collapsed chevron must return to 0 deg (>), got {collapsed_deg} deg"
+    );
+
+    // 3. 再次点击展开：收敛后重新回到 +90°（朝下 v）。
+    click_at(&mut rt, rect_center(collapsed_hdr), PointerButton::Left);
+    for _ in 0..45 {
+        let _ = rt.frame(0.016);
+    }
+    let reexpanded_hdr = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("re-expanded alpha header rect");
+    let final_deg = chevron_rotation_deg(&rt, reexpanded_hdr)
+        .expect("re-expanded chevron must carry +90 deg GpuTransform");
+    assert!(
+        (final_deg - 90.0).abs() < 1.5,
+        "re-expanded chevron must point down (+90 deg), got {final_deg} deg"
+    );
+}
+
+#[test]
+fn panel_stack_header_hover_backdrop_covers_trailing_controls_without_bleed_through() {
+    let mut rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.header_hover_full_row",
+        ))),
+        Vec2::new(360.0, 600.0),
+    );
+
+    let row_rect = rt
+        .widget_rect(panel_stack_header_row_key(STACK_KEY, "alpha"))
+        .expect("alpha header row rect");
+    let main_rect = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("alpha header main rect");
+    let trailing_rect = rt
+        .widget_rect(panel_stack_header_trailing_key(STACK_KEY, "alpha"))
+        .expect("alpha header trailing rect");
+    let trailing_btn_rect = rt
+        .widget_rect(TRAILING_BTN_KEY)
+        .expect("trailing + button rect");
+
+    // 整行 header_row 必须完整包住左侧主热区与右侧 trailing 动作按钮。
+    assert!(row_rect.width() > main_rect.width() + 20.0);
+    assert!(trailing_rect.max().x <= row_rect.max().x + 0.5);
+    assert!(trailing_btn_rect.max().x <= row_rect.max().x + 0.5);
+
+    let has_full_row_hover_backdrop = |rt: &AppRuntime<PanelStackTestApp>| -> bool {
+        rt.host_primitives().iter().any(|p| {
+            (p.local_pos[0] - row_rect.origin.x).abs() < 1.0
+                && (p.local_pos[1] - row_rect.origin.y).abs() < 1.0
+                && (p.size[0] - row_rect.width()).abs() < 1.0
+                && (p.size[1] - row_rect.height()).abs() < 1.0
+                && p.corner_radii[0] > 0
+        })
+    };
+
+    // 1. 悬停左侧主热区时，整行悬停底板必须覆盖整行全宽（含 trailing 区域）。
+    let _ = rt.pointer_move(rect_center(main_rect));
+    let _ = rt.frame(0.016);
+    assert!(
+        has_full_row_hover_backdrop(&rt),
+        "hovering header_main must render full-row rounded hover backdrop covering trailing controls"
+    );
+
+    // 2. 悬停右侧 `+` 按钮时，整行悬停底板依然覆盖全宽，且点击 `+` 不误触折叠。
+    let _ = rt.pointer_move(rect_center(trailing_btn_rect));
+    let _ = rt.frame(0.016);
+    assert!(
+        has_full_row_hover_backdrop(&rt),
+        "hovering trailing + button must keep full-row rounded hover backdrop active"
+    );
+    click_at(&mut rt, rect_center(trailing_btn_rect), PointerButton::Left);
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+            .is_some(),
+        "clicking trailing + button must NOT collapse alpha panel"
     );
 }

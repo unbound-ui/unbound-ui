@@ -1189,6 +1189,7 @@ impl PanelStackLabels {
                     .to_owned(),
                 shortcut_solo_invert: "独奏 / 反转".to_owned(),
                 shortcut_toggle_expand: "展开 / 折叠".to_owned(),
+                shortcut_drag_reorder: "拖拽标题栏排序".to_owned(),
                 shortcut_reorder: "上移 / 下移排序".to_owned(),
                 shortcut_trigger_accessible_name: "面板栈快捷键提示".to_owned(),
             },
@@ -1205,6 +1206,7 @@ impl PanelStackLabels {
                     .to_owned(),
                 shortcut_solo_invert: "獨奏 / 反轉".to_owned(),
                 shortcut_toggle_expand: "展開 / 摺疊".to_owned(),
+                shortcut_drag_reorder: "拖曳標題列排序".to_owned(),
                 shortcut_reorder: "上移 / 下移排序".to_owned(),
                 shortcut_trigger_accessible_name: "面板堆疊快捷鍵提示".to_owned(),
             },
@@ -1222,6 +1224,7 @@ impl PanelStackLabels {
                         .to_owned(),
                 shortcut_solo_invert: "ソロ / 反転".to_owned(),
                 shortcut_toggle_expand: "展開 / 折りたたみ".to_owned(),
+                shortcut_drag_reorder: "ヘッダーをドラッグして並べ替え".to_owned(),
                 shortcut_reorder: "パネルを上下に移動".to_owned(),
                 shortcut_trigger_accessible_name: "パネルスタックのキーボードショートカット"
                     .to_owned(),
@@ -1241,6 +1244,7 @@ impl PanelStackLabels {
                         .to_owned(),
                 shortcut_solo_invert: "솔로 / 반전".to_owned(),
                 shortcut_toggle_expand: "펼치기 / 접기".to_owned(),
+                shortcut_drag_reorder: "헤더를 드래그하여 순서 변경".to_owned(),
                 shortcut_reorder: "패널 위 / 아래로 이동".to_owned(),
                 shortcut_trigger_accessible_name: "패널 스택 키보드 단축키".to_owned(),
             },
@@ -1259,6 +1263,7 @@ impl PanelStackLabels {
                         .to_owned(),
                 shortcut_solo_invert: "Solo / Umkehren".to_owned(),
                 shortcut_toggle_expand: "Erweitern / Reduzieren".to_owned(),
+                shortcut_drag_reorder: "Kopfzeile zum Sortieren ziehen".to_owned(),
                 shortcut_reorder: "Panel nach oben / unten verschieben".to_owned(),
                 shortcut_trigger_accessible_name: "Tastenkürzel für Panel-Stapel".to_owned(),
             },
@@ -1277,6 +1282,7 @@ impl PanelStackLabels {
                         .to_owned(),
                 shortcut_solo_invert: "Solo / Inverser".to_owned(),
                 shortcut_toggle_expand: "Développer / Réduire".to_owned(),
+                shortcut_drag_reorder: "Glisser l'en-tête pour réorganiser".to_owned(),
                 shortcut_reorder: "Déplacer le panneau vers le haut / bas".to_owned(),
                 shortcut_trigger_accessible_name: "Raccourcis clavier de la pile de panneaux"
                     .to_owned(),
@@ -1365,6 +1371,7 @@ mod tests {
             assert!(!ps.shortcut_popover_description.is_empty());
             assert!(!ps.shortcut_solo_invert.is_empty());
             assert!(!ps.shortcut_toggle_expand.is_empty());
+            assert!(!ps.shortcut_drag_reorder.is_empty());
             assert!(!ps.shortcut_reorder.is_empty());
             assert!(!ps.shortcut_trigger_accessible_name.is_empty());
         }
