@@ -4841,6 +4841,15 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
+    /// 重置独立 DevTools 窗口的无障碍语义树与初始化游标。
+    ///
+    /// 独立 DevTools 原生窗口（及其 Win32 UIA / Linux AT-SPI 适配器）销毁、重建、
+    /// 停靠模式切换或跨宿主迁移时必须调用，确保下一次新建独立窗口首帧必然产出
+    /// 带 `tree: Some(...)` 的完整根快照。
+    pub fn reset_undocked_devtools_accessibility(&mut self) {
+        self.devtools_undocked_semantics.reset(ROOT);
+    }
+
     /// 取出独立 DevTools 窗口待推送给平台无障碍栈的增量 `TreeUpdate`（出口按 DPI 缩放并回填根标题）。
     pub fn take_devtools_accessibility_update(
         &mut self,

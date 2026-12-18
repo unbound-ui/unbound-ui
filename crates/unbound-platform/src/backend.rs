@@ -3842,7 +3842,9 @@ mod win32 {
             .with_popup_id(popup_id)
             .with_content_shield(content_shield),
         );
-        let a11y = Some(PlatformA11y::for_win32(hwnd.0 as isize));
+        // 轻量原生弹出窗的语义已由宿主树 `overlay.a11y` 统一承载，且主循环不泵弹出窗无障碍，
+        // 此处不单独挂载 Win32 UIA，避免在 `ShowWindow` 之后误触发 `UiaProvider::new skipped` 告警。
+        let a11y = None;
         let popup_win_cfg = WindowConfig {
             title: String::new(),
             width: rect.width.max(1),

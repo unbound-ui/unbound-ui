@@ -486,3 +486,110 @@ fn interactive_canvas_draw_list_emits_default_a11y_and_respects_override() {
         "interactive CanvasDrawList must not trigger a11y_missing_semantics, got: {gaps:?}"
     );
 }
+
+#[test]
+fn undocked_devtools_dock_close_and_reset_cycles_always_emit_full_root_tree() {
+    use unbound_devtools::DevToolsDockSide;
+
+    struct MinimalDevToolsApp;
+    impl Application for MinimalDevToolsApp {
+        type State = ();
+        fn init(&mut self, _: &mut AppContext) -> Self::State {}
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _: &Self::State, view: &mut ViewBuilder<'_>) {
+            view.button(
+                0xD001,
+                ButtonDesc::new(Rect::new(0.0, 0.0, 120.0, 28.0), "Hello"),
+            );
+        }
+    }
+
+    // 校验每次独立 DevTools 窗口首帧导出均满足 accesskit_consumer::Tree::new 完整根树契约。
+    fn assert_valid_initial_root_update(update: &accesskit::TreeUpdate, expected_title: &str) {
+        let tree_info = update
+            .tree
+            .as_ref()
+            .expect("first update after undocked lifecycle reset must carry tree: Some(...)");
+        assert_eq!(tree_info.root, accesskit::NodeId(ROOT));
+        assert!(
+            update.nodes.len() > 1,
+            "initial undocked DevTools tree must contain interactive controls, got {} nodes",
+            update.nodes.len()
+        );
+        let root_node = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == accesskit::NodeId(ROOT))
+            .map(|(_, node)| node)
+            .expect("root node ROOT(1) must be present in initial TreeUpdate");
+        assert_eq!(root_node.role(), Role::Window);
+        assert_eq!(root_node.label(), Some(expected_title));
+        assert!(
+            update.nodes.iter().any(|(id, _)| *id == update.focus),
+            "focus node {:?} must be present in initial TreeUpdate",
+            update.focus
+        );
+        for child_id in root_node.children() {
+            assert!(
+                update.nodes.iter().any(|(id, _)| id == child_id),
+                "child node {child_id:?} referenced by root must exist in initial TreeUpdate"
+            );
+        }
+    }
+
+    let viewport = Vec2::new(960.0, 640.0);
+    let mut rt = AppRuntime::new(MinimalDevToolsApp, viewport);
+    rt.inspector.set_enabled(true);
+    rt.frame(1.0 / 60.0);
+
+    let mut text_engine = unbound_text::TextEngine::new();
+    let mut glyph_cache = unbound_text::GlyphCache::new();
+
+    // 第 1 轮：停靠 → 独立窗口，首帧必须产出完整根树。
+    rt.transition_devtools_dock_mode(DevToolsDockSide::Undocked, viewport);
+    let _ = rt.render_undocked_devtools_frame(viewport, 1.0, &mut text_engine, &mut glyph_cache);
+    let first = rt
+        .take_devtools_accessibility_update(1.0, "DevTools - Cycle 1", (960.0, 640.0))
+        .expect("cycle 1 must emit initial TreeUpdate");
+    assert_valid_initial_root_update(&first, "DevTools - Cycle 1");
+
+    // 同一窗口生命周期内的后续无变化帧应为增量态（None 或 tree: None）。
+    let _ = rt.render_undocked_devtools_frame(viewport, 1.0, &mut text_engine, &mut glyph_cache);
+    if let Some(incremental) =
+        rt.take_devtools_accessibility_update(1.0, "DevTools - Cycle 1", (960.0, 640.0))
+    {
+        assert!(
+            incremental.tree.is_none(),
+            "subsequent frame in same undocked window must remain incremental"
+        );
+    }
+
+    // 第 2 轮：独立 → 停靠 → 再次独立，新窗口首帧必须重新产出 tree: Some(...) 完整根树。
+    rt.transition_devtools_dock_mode(DevToolsDockSide::Right, viewport);
+    rt.transition_devtools_dock_mode(DevToolsDockSide::Undocked, viewport);
+    let _ = rt.render_undocked_devtools_frame(viewport, 1.0, &mut text_engine, &mut glyph_cache);
+    let second = rt
+        .take_devtools_accessibility_update(1.0, "DevTools - Cycle 2", (960.0, 640.0))
+        .expect("cycle 2 after dock round-trip must emit full initial TreeUpdate");
+    assert_valid_initial_root_update(&second, "DevTools - Cycle 2");
+
+    // 第 3 轮：关闭清理后重新打开独立窗口，首帧必须再次产出 tree: Some(...)。
+    rt.cleanup_devtools_on_close();
+    rt.inspector.set_enabled(true);
+    rt.devtools_state_mut().dock = DevToolsDockSide::Undocked;
+    let _ = rt.render_undocked_devtools_frame(viewport, 1.0, &mut text_engine, &mut glyph_cache);
+    let third = rt
+        .take_devtools_accessibility_update(1.0, "DevTools - Cycle 3", (960.0, 640.0))
+        .expect("cycle 3 after close/reopen must emit full initial TreeUpdate");
+    assert_valid_initial_root_update(&third, "DevTools - Cycle 3");
+
+    // 第 4 轮：模拟多窗口/单窗口宿主关闭或跨宿主迁移时调用 reset_undocked_devtools_accessibility。
+    rt.reset_undocked_devtools_accessibility();
+    let _ = rt.render_undocked_devtools_frame(viewport, 1.0, &mut text_engine, &mut glyph_cache);
+    let fourth = rt
+        .take_devtools_accessibility_update(1.0, "DevTools - Cycle 4", (960.0, 640.0))
+        .expect("cycle 4 after explicit reset must emit full initial TreeUpdate");
+    assert_valid_initial_root_update(&fourth, "DevTools - Cycle 4");
+}

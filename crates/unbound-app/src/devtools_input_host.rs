@@ -1665,6 +1665,9 @@ impl<A: Application> AppRuntime<A> {
             .cancel_all_search_compositions();
         let _ = self.clear_pressed_key_session();
 
+        // 停靠与独立态互切意味着独立原生窗口及其无障碍适配器重建或销毁，重置独立语义树游标。
+        self.reset_undocked_devtools_accessibility();
+
         // 原子清栈：清理宿主中归属 DevTools 的恢复栈条目与独立窗全部恢复栈/陷阱。
         self.focus
             .retain_return_focus(|entry| entry.overlay_scope != DEVTOOLS_FOCUS_SCOPE_ID);
@@ -1724,6 +1727,7 @@ impl<A: Application> AppRuntime<A> {
         }
         let _ = self.devtools_undocked_focus.blur();
         self.devtools_undocked_focus_tree.clear();
+        self.reset_undocked_devtools_accessibility();
         self.devtools_docked_focused_rect = None;
         self.devtools_undocked_focused_rect = None;
         self.sync_devtools_focus_mirrors();

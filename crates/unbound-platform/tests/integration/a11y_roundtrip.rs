@@ -333,3 +333,177 @@ fn win32_subclassing_adapter_attaches_before_show_and_activates_on_wm_getobject(
         let _ = DestroyWindow(hwnd);
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn win32_uia_provider_tolerates_tree_none_and_repeated_recreation() {
+    use std::sync::mpsc::channel;
+
+    use accesskit::{Node, NodeId, Role, TreeId, TreeUpdate};
+    use unbound_platform::uia_win32::UiaProvider;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, SendMessageW, WINDOW_EX_STYLE, WM_GETOBJECT,
+        WS_OVERLAPPEDWINDOW,
+    };
+    use windows::core::w;
+
+    const UIA_ROOT_OBJECT_ID: isize = -25;
+
+    // 模拟独立 DevTools 窗口反复创建、激活、收到增量 tree: None、销毁的完整多轮生命周期。
+    for round in 0..3_u64 {
+        // SAFETY: 使用系统内置 STATIC 类创建隐藏测试窗口并在本轮结束前显式销毁。
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("UIA Recreate Probe"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                320,
+                240,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("CreateWindowExW must succeed for hidden probe window");
+
+        let (tx, _rx) = channel();
+        let ak_hwnd = accesskit_windows::HWND(hwnd.0);
+        let mut provider =
+            UiaProvider::new(ak_hwnd, tx).expect("UiaProvider::new must succeed before ShowWindow");
+
+        // 1. 激活前 update_if_active 必须严格惰性，不得提前执行闭包。
+        let mut called_before_activation = false;
+        assert!(
+            !provider.update_if_active(|| {
+                called_before_activation = true;
+                None
+            }),
+            "round {round}: update_if_active must not consume before WM_GETOBJECT"
+        );
+        assert!(
+            !called_before_activation,
+            "round {round}: closure must not be evaluated before activation"
+        );
+
+        // 2. 触发 WM_GETOBJECT 激活：request_initial_tree 会返回 ROOT(1) 占位树完成建树。
+        // SAFETY: 向当前线程创建的有效测试句柄同步投递 WM_GETOBJECT。
+        unsafe {
+            let _ = SendMessageW(
+                hwnd,
+                WM_GETOBJECT,
+                Some(WPARAM(0)),
+                Some(LPARAM(UIA_ROOT_OBJECT_ID)),
+            );
+        }
+        assert!(
+            provider.is_activated(),
+            "round {round}: WM_GETOBJECT must activate UiaProvider"
+        );
+
+        // 3. 激活后即便上游直接发来 tree: None 的增量更新，也绝不能触发 Tree::new panic。
+        let stale_incremental = TreeUpdate {
+            nodes: vec![(NodeId(1), Node::new(Role::Window))],
+            tree: None,
+            tree_id: TreeId::ROOT,
+            focus: NodeId(1),
+        };
+        assert!(provider.update_if_active(|| Some(stale_incremental)));
+
+        // 4. 闭包返回 None 时必须安全跳过且返回 false。
+        assert!(!provider.update_if_active(|| None));
+
+        // 5. 随后推送真实完整树与增量更新也应正常通过。
+        let mut tree = semantics();
+        let full = tree
+            .take_accessibility_update(1.0, "UIA Recreate Probe", (320.0, 240.0))
+            .expect("initial full tree must exist");
+        provider.update(full);
+
+        drop(provider);
+        // SAFETY: 销毁本轮创建的临时原生窗口句柄。
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn win32_a11y_publish_with_is_lazy_before_activation_and_tolerates_tree_none() {
+    use accesskit::{Node, NodeId, Role, TreeId, TreeUpdate};
+    use unbound_platform::Win32A11y;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, SendMessageW, WINDOW_EX_STYLE, WM_GETOBJECT,
+        WS_OVERLAPPEDWINDOW,
+    };
+    use windows::core::w;
+
+    const UIA_ROOT_OBJECT_ID: isize = -25;
+
+    // SAFETY: 使用系统内置 STATIC 类创建隐藏测试窗口并在测试结束前显式销毁。
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!("Win32A11y Lazy Probe"),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            320,
+            240,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+    .expect("CreateWindowExW must succeed for hidden probe window");
+
+    let mut a11y = Win32A11y::new(hwnd.0 as isize);
+
+    // 激活前 publish_with 不得求值闭包，也不递增发布计数。
+    let mut called = false;
+    assert!(!a11y.publish_with(|| {
+        called = true;
+        None
+    }));
+    assert!(!called, "publish_with must be lazy before WM_GETOBJECT");
+    assert_eq!(a11y.published(), 0);
+
+    // 触发 WM_GETOBJECT 激活。
+    // SAFETY: 向当前线程创建的有效测试句柄同步投递 WM_GETOBJECT。
+    unsafe {
+        let _ = SendMessageW(
+            hwnd,
+            WM_GETOBJECT,
+            Some(WPARAM(0)),
+            Some(LPARAM(UIA_ROOT_OBJECT_ID)),
+        );
+    }
+
+    // 激活后若闭包返回 None，不递增 published。
+    assert!(!a11y.publish_with(|| None));
+    assert_eq!(a11y.published(), 0);
+
+    // 激活后发送 tree: None 增量不 panic，且正确递增 published。
+    let incremental = TreeUpdate {
+        nodes: vec![(NodeId(1), Node::new(Role::Window))],
+        tree: None,
+        tree_id: TreeId::ROOT,
+        focus: NodeId(1),
+    };
+    assert!(a11y.publish_with(|| Some(incremental)));
+    assert_eq!(a11y.published(), 1);
+
+    drop(a11y);
+    // SAFETY: 销毁测试创建的临时原生窗口句柄。
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+}
