@@ -612,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn dark_acrylic_overlay_raises_fill_opacity_while_preserving_light_and_fallbacks() {
+    fn dark_acrylic_overlay_calibrates_fill_opacity_while_preserving_light_and_fallbacks() {
         let dark_overlay = SurfaceRecipe::resolve(
             ThemeKind::Dark,
             SurfaceStyle::Acrylic,
