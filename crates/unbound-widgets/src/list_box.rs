@@ -30,7 +30,7 @@ use crate::selection_indicator::{
     SELECTION_INDICATOR_WIDTH, SelectionIndicatorState, push_selection_indicator,
 };
 use crate::shortcut_hint::{
-    emit_shortcut_hint, emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc,
+    emit_shortcut_hint, emit_shortcut_hint_with_shaper,
 };
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, FocusEmit, PointerPhase, WidgetOutput};
@@ -373,8 +373,26 @@ impl ListBoxDesc {
         (inner_w - reserved_label - LIST_BOX_SHORTCUT_GAP).max(0.0)
     }
 
-    /// 计算第 `index` 行左侧文案的最大可用宽度（若存在未隐藏的行尾快捷键提示则自动扣减其宽度）。
-    pub fn row_label_max_width(&self, index: usize, text_ctx: Option<&mut TextCtx<'_>>) -> f32 {
+    /// 测量已配置快捷键全集的共享自然列宽（`O(|shortcuts|)`，独立于滚动窗口以避免列宽抖动）。
+    #[must_use]
+    pub fn shortcut_column_width(&self, text_ctx: Option<&mut TextCtx<'_>>) -> f32 {
+        crate::menu::measure_shortcut_column_width(
+            self.item_shortcuts
+                .iter()
+                .filter_map(|s| s.as_ref().filter(|spec| !spec.is_empty())),
+            self.shortcut_dialect,
+            KbdSize::Xs,
+            KbdVariant::Plain,
+            text_ctx,
+        )
+    }
+
+    /// 计算第 `index` 行左侧文案的最大可用宽度（若存在未隐藏的行尾快捷键提示则按统一列宽扣减）。
+    pub fn row_label_max_width(
+        &self,
+        index: usize,
+        mut text_ctx: Option<&mut TextCtx<'_>>,
+    ) -> f32 {
         let Some(row) = self.row_rect(index) else {
             return 0.0;
         };
@@ -384,20 +402,18 @@ impl ListBoxDesc {
             return inner_w;
         };
         let avail_w = self.row_shortcut_available_width(index);
-        let hint_desc = ShortcutHintDesc::from_spec(
-            Rect::new(0.0, 0.0, avail_w, KbdSize::Xs.height()),
-            spec.clone(),
-        )
-        .with_variant(KbdVariant::Subtle)
-        .with_size(KbdSize::Xs)
-        .with_overflow_policy(OverflowPolicy::Hide)
-        .with_dialect(self.shortcut_dialect)
-        .with_available_width(Some(avail_w));
-        let layout = hint_desc.compute_layout(text_ctx);
-        if layout.is_hidden() {
-            inner_w
-        } else {
-            (inner_w - layout.bounds.width() - LIST_BOX_SHORTCUT_GAP).max(0.0)
+        let raw_col_w = self.shortcut_column_width(text_ctx.as_deref_mut());
+        match crate::menu::resolve_trailing_shortcut_slot(
+            spec,
+            self.shortcut_dialect,
+            KbdSize::Xs,
+            avail_w,
+            (raw_col_w > 0.0).then_some(raw_col_w),
+            0,
+            text_ctx,
+        ) {
+            None => inner_w,
+            Some(slot) => (inner_w - slot.slot_width - LIST_BOX_SHORTCUT_GAP).max(0.0),
         }
     }
 }
@@ -617,6 +633,8 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         z,
     ));
 
+    let raw_shortcut_col_w = desc.shortcut_column_width(text_ctx.as_deref_mut());
+
     for index in 0..desc.items.len() {
         let Some(row) = desc.row_rect(index) else {
             continue;
@@ -645,23 +663,21 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
 
         if let Some(spec) = desc.shortcut_for_row(index).filter(|s| !s.is_empty()) {
             let avail_w = desc.row_shortcut_available_width(index);
-            let hint_h = KbdSize::Xs.height();
-            let hint_y = row.origin.y + (row.height() - hint_h) * 0.5;
-            let mut hint_desc = ShortcutHintDesc::from_spec(
-                Rect::new(row.origin.x, hint_y, avail_w, hint_h),
-                spec.clone(),
-            )
-            .with_variant(KbdVariant::Subtle)
-            .with_size(KbdSize::Xs)
-            .with_overflow_policy(OverflowPolicy::Hide)
-            .with_dialect(desc.shortcut_dialect)
-            .with_available_width(Some(avail_w))
-            .with_z(z + 3);
-            let layout = hint_desc.compute_layout(text_ctx.as_deref_mut());
-            if !layout.is_hidden() {
-                let hint_x = (row.max().x - LIST_BOX_SHORTCUT_RIGHT_INSET - layout.bounds.width())
+            if let Some(slot) = crate::menu::resolve_trailing_shortcut_slot(
+                spec,
+                desc.shortcut_dialect,
+                KbdSize::Xs,
+                avail_w,
+                (raw_shortcut_col_w > 0.0).then_some(raw_shortcut_col_w),
+                z + 3,
+                text_ctx.as_deref_mut(),
+            ) {
+                let hint_h = KbdSize::Xs.height();
+                let hint_y = row.origin.y + (row.height() - hint_h) * 0.5;
+                let hint_x = (row.max().x - LIST_BOX_SHORTCUT_RIGHT_INSET - slot.slot_width)
                     .max(row.origin.x + LIST_BOX_LABEL_LEFT_INSET);
-                hint_desc.rect = Rect::new(hint_x, hint_y, layout.bounds.width(), hint_h);
+                let mut hint_desc = slot.hint_desc;
+                hint_desc.rect = Rect::new(hint_x, hint_y, slot.hint_width, hint_h);
                 let hint_state = ControlState {
                     disabled,
                     ..ControlState::default()
@@ -1592,7 +1608,7 @@ mod tests {
     }
 
     #[test]
-    fn row_shortcut_hint_uses_subtle_xs_and_hides_in_narrow_rows() {
+    fn row_shortcut_hint_uses_plain_xs_and_hides_in_narrow_rows() {
         let spec = unbound_input::parse_shortcut_str("Ctrl+Shift+P").expect("valid shortcut");
         let wide = ListBoxDesc::from_items(
             Rect::new(0.0, 0.0, 260.0, 64.0),
@@ -1602,8 +1618,17 @@ mod tests {
             ],
         );
         let wide_out = emit_list_box(1, &wide, ControlState::default(), &mut []);
-        // 1 外框 + 2*(2 行图元) + 1 焦点环 = 6 个基础图元，附加快捷键提示后必然大于 6。
-        assert!(wide_out.primitives.len() > 6);
+        // Plain 变体无键帽底板，1 外框 + 2*(2 行图元) = 5 基础图元，Ctrl+Shift+P 含 4 条 '+' 矢量线 -> 9 个图元。
+        assert_eq!(wide_out.primitives.len(), 9);
+        assert!(
+            wide_out
+                .primitives
+                .iter()
+                .filter(|p| p.prim_type() == unbound_gpu::data::PrimType::RoundedRect)
+                .count()
+                == 5,
+            "Plain list_box shortcut hint must emit zero keycap RoundedRect primitives"
+        );
 
         // 窄行宽下先保障左侧最小可读宽度，剩余宽度不足时按 OverflowPolicy::Hide 整组隐藏。
         let narrow = ListBoxDesc::from_items(

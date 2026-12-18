@@ -7267,7 +7267,7 @@ impl UiWidget for crate::hotkey_input::HotkeyInputDesc {
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let hint_w = if let Some(spec) = self.resolve_display_spec() {
             crate::shortcut_hint::ShortcutHintDesc::from_spec(Rect::ZERO, spec)
-                .with_variant(crate::kbd::KbdVariant::Outline)
+                .with_variant(crate::kbd::KbdVariant::Plain)
                 .with_size(crate::kbd::KbdSize::Sm)
                 .with_dialect(self.dialect)
                 .compute_layout(Some(text_ctx))
@@ -10351,31 +10351,6 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
         } else {
             None
         };
-        let shortcut_glyphs = if !has_text {
-            if let Some(badge) = desc.shortcut_badge.as_deref() {
-                let kbd_size = crate::kbd::KbdSize::Sm;
-                let kbd_w = kbd_size.measure_key_width(badge);
-                let kbd_h = kbd_size.height();
-                let kbd_rect = Rect::new(
-                    (rect.max().x - kbd_w - 6.0).max(text_r.origin.x),
-                    rect.origin.y + (rect.height() - kbd_h) * 0.5,
-                    kbd_w,
-                    kbd_h,
-                );
-                text_ctx.shape_line(
-                    badge,
-                    kbd_rect,
-                    kbd_size.font_size(),
-                    500,
-                    AlignX::Center,
-                    AlignY::Middle,
-                )
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
-        };
         let visual = crate::search_box::SearchBoxVisual {
             text_visual: TextInputVisual {
                 caret: Rect::new(caret_x, caret_y, 1.5, caret_h),
@@ -10387,7 +10362,7 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
                     && (emit_state.edit.preedit().is_some() || text_ctx.caret_blink_visible),
             },
             input_glyphs: &input_glyphs,
-            shortcut_glyphs: &shortcut_glyphs,
+            shortcut_glyphs: &[],
             ..crate::search_box::SearchBoxVisual::default()
         };
         let viewport = desc

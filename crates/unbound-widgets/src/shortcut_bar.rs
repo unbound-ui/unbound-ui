@@ -805,13 +805,11 @@ impl ShortcutBarDesc {
                 ShortcutItemMode::Compact => KeyDisplayDialect::CompactSymbols,
             };
             let hint_origin_rect = Rect::new(x, cap_y, m.hint_w, cap_h);
-            let mut hint_desc = ShortcutHintDesc::from_spec(hint_origin_rect, entry.spec.clone())
+            let hint_desc = ShortcutHintDesc::from_spec(hint_origin_rect, entry.spec.clone())
                 .with_dialect(dialect)
                 .with_size(kbd_size)
+                .with_variant(KbdVariant::Plain)
                 .with_z(self.z + 1);
-            if entry.disabled {
-                hint_desc = hint_desc.with_variant(KbdVariant::Outline);
-            }
             let hint_layout = hint_desc.compute_layout(None);
             let lbl_x = x
                 + m.hint_w
@@ -1215,10 +1213,7 @@ fn emit_shortcut_bar_inner(
         let item_focused = !item_disabled && state.focused_entry == Some(item.entry_index);
         let item_hovered = !item_disabled && state.hovered_entry == Some(item.entry_index);
 
-        let mut hint_desc = item.hint_desc.clone();
-        if item_focused {
-            hint_desc = hint_desc.with_variant(KbdVariant::Inverted);
-        }
+        let hint_desc = item.hint_desc.clone().with_variant(KbdVariant::Plain);
         let item_control = ControlState {
             phase: if item_hovered {
                 PointerPhase::Hovered
@@ -1676,7 +1671,7 @@ fn build_focused_tooltip_overlay(
     let hint_probe = ShortcutHintDesc::from_spec(Rect::ZERO, entry.spec.clone())
         .with_dialect(desc.dialect)
         .with_size(KbdSize::Sm)
-        .with_variant(KbdVariant::Inverted);
+        .with_variant(KbdVariant::Plain);
     let hint_w = hint_probe
         .compute_layout(text_ctx.as_deref_mut())
         .bounds
@@ -1702,12 +1697,12 @@ fn build_focused_tooltip_overlay(
 
     let overlay_key = node ^ 0x5342_5450_0001;
     let mut overlay = OverlaySurface::tooltip(overlay_key, tip_rect);
-    // 反色提示底板：使用 `Token::ON_SURFACE` 填充 + `Token::OUTLINE_STRONG` 描边，圆角 `4.0`。
+    // 标准 Fluent 2 浮层底板：使用 `Token::SURFACE_RAISED` 填充 + `Token::CONTROL_STROKE` 描边，圆角 `4.0`。
     overlay.primitives.push(outlined(
         tip_rect,
         BAR_RADIUS,
-        Token::ON_SURFACE,
-        Token::OUTLINE_STRONG,
+        Token::SURFACE_RAISED, // overlay-hygiene-ok: 轻量 Tooltip 浮层底板
+        Token::CONTROL_STROKE,
         1.0,
         0.0,
         0,
@@ -1722,7 +1717,7 @@ fn build_focused_tooltip_overlay(
     let hint_desc = ShortcutHintDesc::from_spec(hint_rect, entry.spec.clone())
         .with_dialect(desc.dialect)
         .with_size(KbdSize::Sm)
-        .with_variant(KbdVariant::Inverted)
+        .with_variant(KbdVariant::Plain)
         .with_z(1);
     let hint_out = emit_shortcut_hint(
         overlay_key ^ 0x10,
@@ -1755,7 +1750,7 @@ fn build_focused_tooltip_overlay(
             );
             emit_glyphs(
                 &shaped,
-                Token::SURFACE,
+                Token::TEXT_PRIMARY,
                 2,
                 &mut overlay.primitives,
                 &mut overlay.payloads,
@@ -2083,7 +2078,11 @@ mod tests {
         );
         assert_eq!(
             out_tip.overlays[0].primitives[0].fill_token_or_uv,
-            u32::from(Token::ON_SURFACE.raw())
+            u32::from(Token::SURFACE_RAISED.raw())
+        );
+        assert_eq!(
+            out_tip.overlays[0].primitives[0].border_token_or_tex,
+            u32::from(Token::CONTROL_STROKE.raw())
         );
 
         // Esc 关闭单项聚焦提示。

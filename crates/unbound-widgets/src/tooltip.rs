@@ -304,7 +304,7 @@ pub struct TooltipDesc {
     pub shortcut_dialect: KeyDisplayDialect,
     /// 快捷键键帽尺寸（默认 [`KbdSize::Xs`]）。
     pub shortcut_size: KbdSize,
-    /// 快捷键键帽视觉变体（默认 [`KbdVariant::Outline`]）。
+    /// 快捷键键帽视觉变体（默认 [`KbdVariant::Plain`]）。
     pub shortcut_variant: KbdVariant,
 }
 
@@ -327,7 +327,7 @@ impl TooltipDesc {
             shortcut: None,
             shortcut_dialect: KeyDisplayDialect::host_default(),
             shortcut_size: KbdSize::Xs,
-            shortcut_variant: KbdVariant::Outline,
+            shortcut_variant: KbdVariant::Plain,
         }
     }
 
@@ -363,7 +363,7 @@ impl TooltipDesc {
             shortcut: None,
             shortcut_dialect: KeyDisplayDialect::host_default(),
             shortcut_size: KbdSize::Xs,
-            shortcut_variant: KbdVariant::Outline,
+            shortcut_variant: KbdVariant::Plain,
         }
     }
 
@@ -390,7 +390,7 @@ impl TooltipDesc {
             shortcut: None,
             shortcut_dialect: KeyDisplayDialect::host_default(),
             shortcut_size: KbdSize::Xs,
-            shortcut_variant: KbdVariant::Outline,
+            shortcut_variant: KbdVariant::Plain,
         };
         desc.size = desc.outer_size_for_content(content_size);
         desc
@@ -450,7 +450,7 @@ impl TooltipDesc {
         self
     }
 
-    /// 设置快捷键键帽视觉变体（默认 [`KbdVariant::Outline`]）。
+    /// 设置快捷键键帽视觉变体（默认 [`KbdVariant::Plain`]）。
     #[must_use]
     pub const fn with_shortcut_variant(mut self, variant: KbdVariant) -> Self {
         self.shortcut_variant = variant;
@@ -1706,7 +1706,7 @@ mod tests {
             .with_shortcut_dialect(KeyDisplayDialect::Windows)
             .with_shortcut_str("Ctrl+Shift+P");
 
-        assert_eq!(d.shortcut_variant, KbdVariant::Outline);
+        assert_eq!(d.shortcut_variant, KbdVariant::Plain);
         assert_eq!(d.shortcut_size, KbdSize::Xs);
         assert!(d.size.x <= TOOLTIP_MAX_WIDTH);
 

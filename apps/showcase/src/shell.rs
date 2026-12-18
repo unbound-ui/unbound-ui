@@ -38,8 +38,8 @@ use unbound_widgets::{
     SearchBoxVisual, SearchItem, SearchItemKind, ThemeModeToggleDesc, WidgetCatalogId,
     WidgetOutput, WindowCaptionButtonControlStates, WindowCaptionButtons,
     WindowCaptionButtonsLayout, WindowCaptionFrameHitContract, build_search_row_rich_text,
-    emit_search_box, emit_theme_mode_toggle, emit_window_caption_buttons, reduce_search_box,
-    search_box_clear_node, search_box_scroll_node,
+    emit_search_box_with_shaper, emit_theme_mode_toggle, emit_window_caption_buttons,
+    reduce_search_box, search_box_clear_node, search_box_scroll_node,
 };
 
 use crate::canvas::{AlignX, AlignY, Canvas, RangeZone};
@@ -6914,8 +6914,9 @@ fn draw_editor_menu(
     use unbound_input::KeyDisplayDialect;
     use unbound_widgets::kbd::{KbdSize, KbdVariant};
     use unbound_widgets::menu::{
-        MENU_LAYER, MENU_PANEL_PADDING, MenuItemRenderRow, MenuState, arbitrate_row_shortcut,
-        emit_menu_with_rows, menu_item_node,
+        MENU_LAYER, MENU_PANEL_PADDING, MenuItemRenderRow, MenuState,
+        arbitrate_row_shortcut_aligned, emit_menu_with_rows, measure_shortcut_column_width,
+        menu_item_node,
     };
     use unbound_widgets::shortcut_hint::{ShortcutHintDesc, emit_shortcut_hint_with_shaper};
 
@@ -6925,6 +6926,20 @@ fn draw_editor_menu(
     let highlighted = *highlighted;
     let row_z = desc.z.saturating_add(1);
     let dialect = KeyDisplayDialect::host_default();
+    let shortcut_col_w = {
+        let mut text_ctx = canvas.text_ctx(1);
+        measure_shortcut_column_width(
+            desc.items
+                .iter()
+                .filter(|item| !item.separator)
+                .filter_map(|item| item.effective_shortcut_spec()),
+            dialect,
+            KbdSize::Xs,
+            KbdVariant::Plain,
+            Some(&mut text_ctx),
+        )
+    };
+    let aligned_col_w = (shortcut_col_w > 0.0).then_some(shortcut_col_w);
     let mut shaped_labels: Vec<Vec<unbound_text::GlyphQuad>> = Vec::with_capacity(desc.items.len());
     let mut row_hints: Vec<Option<ShortcutHintDesc>> = Vec::with_capacity(desc.items.len());
     let mut phases: Vec<unbound_widgets::PointerPhase> = Vec::with_capacity(desc.items.len());
@@ -6940,19 +6955,23 @@ fn draw_editor_menu(
         let content_right = (row.max().x - MENU_PANEL_PADDING - 10.0).max(content_left);
         let full_label_w = canvas.labels.metrics(&item.label, 11.5).width;
         let spec = item.effective_shortcut_spec();
-        let arb = arbitrate_row_shortcut(
-            content_left,
-            content_right,
-            row.origin.y,
-            row.size.y,
-            full_label_w,
-            spec.as_ref(),
-            dialect,
-            KbdSize::Xs,
-            KbdVariant::Subtle,
-            row_z,
-            None,
-        );
+        let arb = {
+            let mut text_ctx = canvas.text_ctx(1);
+            arbitrate_row_shortcut_aligned(
+                content_left,
+                content_right,
+                row.origin.y,
+                row.size.y,
+                full_label_w,
+                spec.as_ref(),
+                dialect,
+                KbdSize::Xs,
+                KbdVariant::Plain,
+                row_z,
+                aligned_col_w,
+                Some(&mut text_ctx),
+            )
+        };
         let fitted_label =
             ellipsize_menu_label(canvas.labels, &item.label, 12.0, arb.label_max_width);
         let (label_quads, _) = if fitted_label.is_empty() {
@@ -7017,8 +7036,7 @@ fn draw_editor_menu(
             },
             |text, origin, size| canvas.labels.layout(text, origin, size),
         );
-        output.primitives.extend(hint_out.primitives);
-        output.payloads.extend(hint_out.payloads);
+        output.append_child_primitives(hint_out);
     }
     if let Some(footer) = desc.footer.as_ref().filter(|f| f.is_active()) {
         if let Some(divider_rect) = desc.footer_divider_rect() {
@@ -9157,33 +9175,6 @@ fn emit_showcase_search_box(
     let preedit_rect =
         crate::editor::preedit_underline(canvas.labels, &state.search.edit, font_size, text_rect);
 
-    let shortcut_glyphs = if text.is_empty() {
-        if let Some(badge) = desc.shortcut_badge.as_deref() {
-            let kbd_size = unbound_widgets::KbdSize::Sm;
-            let kbd_w = kbd_size.measure_key_width(badge);
-            let kbd_h = kbd_size.height();
-            let kbd_rect = Rect::new(
-                (desc.rect.max().x - kbd_w - 6.0).max(desc.rect.origin.x + 28.0),
-                desc.rect.origin.y + (desc.rect.height() - kbd_h) * 0.5,
-                kbd_w,
-                kbd_h,
-            );
-            canvas
-                .layout_text(
-                    badge,
-                    kbd_rect,
-                    kbd_size.font_size(),
-                    AlignX::Center,
-                    AlignY::Center,
-                )
-                .0
-        } else {
-            Vec::new()
-        }
-    } else {
-        Vec::new()
-    };
-
     let mut row_colored_glyphs: Vec<Vec<ColoredGlyphQuad>> = Vec::new();
     let mut row_decorations: Vec<Vec<SpanDecoration>> = Vec::new();
     if desc.mode == SearchBoxMode::DropdownSuggest && state.search.open {
@@ -9259,20 +9250,21 @@ fn emit_showcase_search_box(
         },
         input_glyphs: &input_glyphs,
         ghost_glyphs: &[],
-        shortcut_glyphs: &shortcut_glyphs,
+        shortcut_glyphs: &[],
         validation_glyphs: &[],
         row_colored_glyphs: &row_colored_glyphs,
         row_decorations: &row_decorations,
     };
 
     let control = canvas.control_state(search_node, desc.disabled, false);
-    let mut output = emit_search_box(
+    let mut output = emit_search_box_with_shaper(
         search_node,
         desc,
         &mut state.search.inner,
         control,
         viewport,
         &visual,
+        |text, origin, size| canvas.labels.layout(text, origin, size),
     );
     let overlays = core::mem::take(&mut output.overlays);
     let scroll_areas = core::mem::take(&mut output.scroll_areas);

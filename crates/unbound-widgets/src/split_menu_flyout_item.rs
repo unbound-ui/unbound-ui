@@ -14,7 +14,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::kbd::{KbdSize, KbdVariant};
-use crate::menu::arbitrate_row_shortcut;
+use crate::menu::arbitrate_row_shortcut_aligned;
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, instance, surface};
 use crate::shortcut_hint::emit_shortcut_hint_with_shaper;
 use crate::switch::CONTROL_LAYER;
@@ -44,6 +44,8 @@ pub struct SplitMenuFlyoutItemDesc {
     pub label: String,
     /// 主操作区右侧、竖分隔线左侧的可选快捷键提示规格。
     pub shortcut: Option<ShortcutDisplaySpec>,
+    /// 可选多行统一右侧快捷键列宽（`Some(w)` 时按统一列左对齐起绘，`None` 回退单行右对齐）。
+    pub shortcut_column_width: Option<f32>,
     /// 基础绘制顺序键。
     pub z: f32,
 }
@@ -56,6 +58,7 @@ impl SplitMenuFlyoutItemDesc {
             rect,
             label: label.into(),
             shortcut: None,
+            shortcut_column_width: None,
             z: 100.0,
         }
     }
@@ -71,6 +74,13 @@ impl SplitMenuFlyoutItemDesc {
     #[must_use]
     pub fn with_shortcut_str(mut self, raw: &str) -> Self {
         self.shortcut = parse_shortcut_str(raw).ok().filter(|spec| !spec.is_empty());
+        self
+    }
+
+    /// 设置多行容器共享的右侧快捷键统一列宽（`Some(w)` 时左对齐至统一列起点）。
+    #[must_use]
+    pub const fn with_shortcut_column_width(mut self, width: Option<f32>) -> Self {
+        self.shortcut_column_width = width;
         self
     }
 
@@ -234,7 +244,7 @@ pub fn emit_split_menu_flyout_item_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<
     let content_left = main_rect.origin.x + LABEL_PADDING_X;
     let content_right = (main_rect.max().x - LABEL_PADDING_X).max(content_left);
     let est_label_w = desc.label.chars().count() as f32 * 7.6;
-    let arb = arbitrate_row_shortcut(
+    let arb = arbitrate_row_shortcut_aligned(
         content_left,
         content_right,
         main_rect.origin.y,
@@ -245,6 +255,7 @@ pub fn emit_split_menu_flyout_item_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<
         KbdSize::Xs,
         KbdVariant::Plain,
         content_z,
+        desc.shortcut_column_width,
         None,
     );
 
@@ -442,5 +453,88 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn shared_shortcut_column_width_left_aligns_split_menu_rows() {
+        use unbound_gpu::data::PrimType;
+        use unbound_input::KeyDisplayDialect;
+        use unbound_math::Vec2;
+        use unbound_text::GlyphQuad;
+
+        use crate::kbd::{KbdSize, KbdVariant};
+        use crate::menu::measure_shortcut_column_width;
+        use crate::split_menu_flyout_item::emit_split_menu_flyout_item_with_shaper;
+
+        let short_desc =
+            SplitMenuFlyoutItemDesc::new(Rect::new(0.0, 0.0, 280.0, 36.0), "Settings")
+                .with_shortcut_str("Ctrl+,");
+        let long_desc =
+            SplitMenuFlyoutItemDesc::new(Rect::new(0.0, 36.0, 280.0, 36.0), "Command Palette")
+                .with_shortcut_str("Ctrl+Shift+P");
+
+        let col_w = measure_shortcut_column_width(
+            [&short_desc, &long_desc]
+                .into_iter()
+                .filter_map(|d| d.shortcut.as_ref()),
+            KeyDisplayDialect::host_default(),
+            KbdSize::Xs,
+            KbdVariant::Plain,
+            None,
+        );
+        let short_desc = short_desc.with_shortcut_column_width(Some(col_w));
+        let long_desc = long_desc.with_shortcut_column_width(Some(col_w));
+
+        let mut mock_shaper = |text: &str, origin: Vec2, font_size: f32| -> Vec<GlyphQuad> {
+            let mut x = origin.x;
+            text.chars()
+                .map(|_| {
+                    let adv = font_size * 0.55;
+                    let q = GlyphQuad {
+                        rect: Rect::new(x, origin.y, adv, font_size * 0.75),
+                        uv: [0.0, 0.0, 1.0, 1.0],
+                        layer: 0,
+                        color: false,
+                        msdf: false,
+                        phase: 0,
+                    };
+                    x += adv;
+                    q
+                })
+                .collect()
+        };
+
+        let out_short = emit_split_menu_flyout_item_with_shaper(
+            10,
+            &short_desc,
+            ControlState::default(),
+            &mut mock_shaper,
+        );
+        let out_long = emit_split_menu_flyout_item_with_shaper(
+            11,
+            &long_desc,
+            ControlState::default(),
+            &mut mock_shaper,
+        );
+
+        let sec_token = u32::from(unbound_theme::Token::TEXT_SECONDARY.raw());
+        let short_min_x = out_short
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Glyph && p.fill_token_or_uv == sec_token)
+            .map(|p| p.local_pos[0])
+            .fold(f32::INFINITY, f32::min);
+        let long_min_x = out_long
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Glyph && p.fill_token_or_uv == sec_token)
+            .map(|p| p.local_pos[0])
+            .fold(f32::INFINITY, f32::min);
+
+        assert!(short_min_x.is_finite() && long_min_x.is_finite());
+        assert!(
+            (short_min_x - long_min_x).abs() <= 0.5,
+            "aligned SplitMenuFlyoutItem rows must share shortcut start X: {short_min_x} vs {long_min_x}"
+        );
     }
 }

@@ -132,8 +132,43 @@ pub struct RowShortcutArbitration {
     pub shortcut_hint: Option<ShortcutHintDesc>,
 }
 
+/// 测量多行容器候选快捷键集合的自然最大列宽（逻辑像素）。
+///
+/// 按 `Full` 完整宽度逐项测量非空 [`ShortcutDisplaySpec`] 并取最大值；
+/// 若集合中无任何非空快捷键，返回 `0.0`。供多行菜单、命令面板、列表与树视图等宿主
+/// 配合 [`arbitrate_row_shortcut_aligned`] 实现右侧快捷键列整体左对齐并消除滚动抖动。
+#[must_use]
+pub fn measure_shortcut_column_width<I, S>(
+    specs: I,
+    dialect: KeyDisplayDialect,
+    size: KbdSize,
+    variant: KbdVariant,
+    mut text_ctx: Option<&mut TextCtx<'_>>,
+) -> f32
+where
+    I: IntoIterator<Item = S>,
+    S: std::borrow::Borrow<ShortcutDisplaySpec>,
+{
+    let mut max_w = 0.0_f32;
+    for spec in specs {
+        let spec = spec.borrow();
+        if spec.is_empty() {
+            continue;
+        }
+        let layout = ShortcutHintDesc::from_spec(Rect::ZERO, spec.clone())
+            .with_dialect(dialect)
+            .with_size(size)
+            .with_variant(variant)
+            .compute_layout(text_ctx.as_deref_mut());
+        max_w = max_w.max(layout.bounds.width());
+    }
+    max_w
+}
+
 /// 统一窄空间仲裁：先为左侧主文案预留最小可读宽度，再将剩余 `available_width`
 /// 注入右侧 `ShortcutHint` 触发四级渐进降级至隐藏，确保主文案与快捷键永不重叠。
+///
+/// 等价于以 `aligned_column_width = None` 调用 [`arbitrate_row_shortcut_aligned`]（单行右对齐）。
 #[must_use]
 #[expect(clippy::too_many_arguments)]
 pub fn arbitrate_row_shortcut(
@@ -149,6 +184,46 @@ pub fn arbitrate_row_shortcut(
     z: u16,
     text_ctx: Option<&mut TextCtx<'_>>,
 ) -> RowShortcutArbitration {
+    arbitrate_row_shortcut_aligned(
+        content_left,
+        content_right,
+        row_y,
+        row_height,
+        full_label_width,
+        spec,
+        dialect,
+        size,
+        variant,
+        z,
+        None,
+        text_ctx,
+    )
+}
+
+/// 支持可选右侧统一列宽左对齐的窄空间行级快捷键仲裁。
+///
+/// - 当 `aligned_column_width` 为 `Some(raw_col_w)`（且 `raw_col_w > 0.0`）时：
+///   将列宽钳制至容器允许的最大槽宽 `max_slot_w = (total_span - min_label_floor - gap).max(0.0)`，
+///   在统一列起点 `col_x = content_right - col_w` 左对齐起绘，并以 `available_width = Some(col_w)`
+///   执行四级渐进降级；若单行触发 `OverflowPolicy::Hide`，仅该行隐藏并回收整行标签宽度，
+///   不破坏同列其他行的对齐起点。
+/// - 当 `aligned_column_width` 为 `None` 时：回退为单行右对齐。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn arbitrate_row_shortcut_aligned(
+    content_left: f32,
+    content_right: f32,
+    row_y: f32,
+    row_height: f32,
+    full_label_width: f32,
+    spec: Option<&ShortcutDisplaySpec>,
+    dialect: KeyDisplayDialect,
+    size: KbdSize,
+    variant: KbdVariant,
+    z: u16,
+    aligned_column_width: Option<f32>,
+    text_ctx: Option<&mut TextCtx<'_>>,
+) -> RowShortcutArbitration {
     let total_span = (content_right - content_left).max(0.0);
     let Some(spec) = spec.filter(|s| !s.is_empty()) else {
         return RowShortcutArbitration {
@@ -157,10 +232,22 @@ pub fn arbitrate_row_shortcut(
         };
     };
 
-    let min_label = MENU_MIN_LABEL_WIDTH
-        .min(full_label_width.max(0.0))
-        .min(total_span);
-    let shortcut_avail = (total_span - min_label - MENU_LABEL_SHORTCUT_GAP).max(0.0);
+    let (shortcut_avail, aligned_col_w) =
+        match aligned_column_width.filter(|w| w.is_finite() && *w > 0.0) {
+            Some(raw_col_w) => {
+                let min_label_floor = MENU_MIN_LABEL_WIDTH.min(total_span);
+                let max_slot_w = (total_span - min_label_floor - MENU_LABEL_SHORTCUT_GAP).max(0.0);
+                let col_w = raw_col_w.min(max_slot_w);
+                (col_w, Some(col_w))
+            }
+            None => {
+                let min_label = MENU_MIN_LABEL_WIDTH
+                    .min(full_label_width.max(0.0))
+                    .min(total_span);
+                let avail = (total_span - min_label - MENU_LABEL_SHORTCUT_GAP).max(0.0);
+                (avail, None)
+            }
+        };
 
     let probe = ShortcutHintDesc::from_spec(
         Rect::new(0.0, row_y, shortcut_avail, size.height()),
@@ -183,7 +270,14 @@ pub fn arbitrate_row_shortcut(
 
     let hint_w = layout.bounds.width();
     let hint_h = size.height();
-    let hint_x = (content_right - hint_w).max(content_left + min_label + MENU_LABEL_SHORTCUT_GAP);
+    let hint_x = if let Some(col_w) = aligned_col_w {
+        (content_right - col_w).max(content_left)
+    } else {
+        let min_label = MENU_MIN_LABEL_WIDTH
+            .min(full_label_width.max(0.0))
+            .min(total_span);
+        (content_right - hint_w).max(content_left + min_label + MENU_LABEL_SHORTCUT_GAP)
+    };
     let hint_y = row_y + (row_height - hint_h).max(0.0) * 0.5;
     let mut hint = probe;
     hint.rect = Rect::new(hint_x, hint_y, hint_w, hint_h);
@@ -193,6 +287,55 @@ pub fn arbitrate_row_shortcut(
         label_max_width,
         shortcut_hint: Some(hint),
     }
+}
+
+/// 行尾 `Plain` 快捷键槽位探测结果（供多行容器共享列宽钳制与左对齐起点计算）。
+pub(crate) struct TrailingShortcutSlot {
+    pub(crate) hint_desc: ShortcutHintDesc,
+    pub(crate) slot_width: f32,
+    pub(crate) hint_width: f32,
+    pub(crate) dialect: KeyDisplayDialect,
+}
+
+/// 按可选共享列宽探测行尾 `Plain` 快捷键槽位（钳制至 `avail_w` 并执行 `OverflowPolicy::Hide` 降级）。
+///
+/// 若当前行在 `avail_w` 下触发隐藏则返回 `None`；否则返回可直接定位于 `right_edge - slot_width` 的槽位信息。
+#[must_use]
+pub(crate) fn resolve_trailing_shortcut_slot(
+    spec: &ShortcutDisplaySpec,
+    dialect: KeyDisplayDialect,
+    size: KbdSize,
+    avail_w: f32,
+    aligned_column_width: Option<f32>,
+    z: u16,
+    text_ctx: Option<&mut TextCtx<'_>>,
+) -> Option<TrailingShortcutSlot> {
+    let aligned_col_w = aligned_column_width
+        .filter(|w| w.is_finite() && *w > 0.0)
+        .map(|w| w.min(avail_w));
+    let effective_avail_w = aligned_col_w.unwrap_or(avail_w);
+    let hint_desc = ShortcutHintDesc::from_spec(
+        Rect::new(0.0, 0.0, effective_avail_w, size.height()),
+        spec.clone(),
+    )
+    .with_variant(KbdVariant::Plain)
+    .with_size(size)
+    .with_overflow_policy(OverflowPolicy::Hide)
+    .with_dialect(dialect)
+    .with_available_width(Some(effective_avail_w))
+    .with_z(z);
+    let layout = hint_desc.compute_layout(text_ctx);
+    if layout.is_hidden() {
+        return None;
+    }
+    let hint_width = layout.bounds.width();
+    let slot_width = aligned_col_w.unwrap_or(hint_width);
+    Some(TrailingShortcutSlot {
+        hint_desc,
+        slot_width,
+        hint_width,
+        dialect: layout.dialect,
+    })
 }
 
 /// 为菜单项生成确定性子热区节点键。
@@ -323,6 +466,19 @@ pub fn measure_menu_width(items: &[MenuItem], min_width: f32, max_width: f32) ->
         0.0
     };
     let base_horizontal = MENU_PANEL_PADDING * 2.0 + 24.0 + indicator_advance + icon_advance;
+    let max_shortcut_w = measure_shortcut_column_width(
+        items.iter().filter_map(|item| {
+            if item.separator || item.slider.is_some() || item.is_switch || item.has_submenu() {
+                None
+            } else {
+                item.effective_shortcut_spec()
+            }
+        }),
+        KeyDisplayDialect::host_default(),
+        KbdSize::Xs,
+        KbdVariant::Plain,
+        None,
+    );
 
     let mut width = min_w;
     for item in items {
@@ -345,12 +501,8 @@ pub fn measure_menu_width(items: &[MenuItem], min_width: f32, max_width: f32) ->
             MENU_SWITCH_PILL_WIDTH + MENU_SWITCH_PILL_GAP
         } else if item.has_submenu() {
             28.0
-        } else if let Some(spec) = item.effective_shortcut_spec() {
-            let layout = ShortcutHintDesc::from_spec(Rect::ZERO, spec)
-                .with_size(KbdSize::Xs)
-                .with_variant(KbdVariant::Plain)
-                .compute_layout(None);
-            24.0 + layout.bounds.width()
+        } else if item.effective_shortcut_spec().is_some() {
+            24.0 + max_shortcut_w
         } else if !item.shortcut.is_empty() {
             let sc_w: f32 = item
                 .shortcut
@@ -2958,6 +3110,21 @@ pub fn emit_menu_with_quick_actions_and_footer_text_ctx(
     let row_z = desc.z.saturating_add(1);
     let dialect = KeyDisplayDialect::host_default();
 
+    let aligned_shortcut_col_w = measure_shortcut_column_width(
+        desc.items.iter().filter_map(|item| {
+            if item.separator || item.slider.is_some() || item.is_switch || item.has_submenu() {
+                None
+            } else {
+                item.effective_shortcut_spec()
+            }
+        }),
+        dialect,
+        KbdSize::Xs,
+        KbdVariant::Plain,
+        Some(text_ctx),
+    );
+    let aligned_shortcut_col = (aligned_shortcut_col_w > 0.0).then_some(aligned_shortcut_col_w);
+
     let mut shaped_labels: Vec<Vec<GlyphQuad>> = Vec::with_capacity(desc.items.len());
     let mut shaped_trailing: Vec<Vec<GlyphQuad>> = Vec::with_capacity(desc.items.len());
     let mut row_hints: Vec<Option<ShortcutHintDesc>> = Vec::with_capacity(desc.items.len());
@@ -3040,7 +3207,7 @@ pub fn emit_menu_with_quick_actions_and_footer_text_ctx(
             item.effective_shortcut_spec()
         };
         let full_label_w = text_ctx.measure_line(&item.label, label_font_size, 400).x;
-        let arb = arbitrate_row_shortcut(
+        let arb = arbitrate_row_shortcut_aligned(
             label_left,
             content_right,
             row_rect.origin.y,
@@ -3051,6 +3218,7 @@ pub fn emit_menu_with_quick_actions_and_footer_text_ctx(
             KbdSize::Xs,
             KbdVariant::Plain,
             row_z,
+            aligned_shortcut_col,
             Some(text_ctx),
         );
 
@@ -3779,6 +3947,131 @@ mod tests {
         );
         assert!(narrow.shortcut_hint.is_none());
         assert_eq!(narrow.label_max_width, 76.0);
+    }
+
+    #[test]
+    fn menu_aligned_shortcut_column_left_aligns_different_lengths_and_isolates_hide() {
+        let short_item = MenuItem::action("Settings").with_shortcut("Ctrl+,");
+        let long_item = MenuItem::action("Command Palette").with_shortcut("Ctrl+Shift+P");
+        let short_spec = short_item.effective_shortcut_spec().expect("short spec");
+        let long_spec = long_item.effective_shortcut_spec().expect("long spec");
+
+        let col_w = measure_shortcut_column_width(
+            [&short_spec, &long_spec],
+            KeyDisplayDialect::Windows,
+            KbdSize::Xs,
+            KbdVariant::Plain,
+            None,
+        );
+        assert!(col_w > 0.0);
+
+        let content_left = 14.0;
+        let content_right = 260.0;
+        let short_arb = arbitrate_row_shortcut_aligned(
+            content_left,
+            content_right,
+            0.0,
+            32.0,
+            56.0,
+            Some(&short_spec),
+            KeyDisplayDialect::Windows,
+            KbdSize::Xs,
+            KbdVariant::Plain,
+            10,
+            Some(col_w),
+            None,
+        );
+        let long_arb = arbitrate_row_shortcut_aligned(
+            content_left,
+            content_right,
+            32.0,
+            32.0,
+            120.0,
+            Some(&long_spec),
+            KeyDisplayDialect::Windows,
+            KbdSize::Xs,
+            KbdVariant::Plain,
+            10,
+            Some(col_w),
+            None,
+        );
+        let short_hint = short_arb.shortcut_hint.expect("short hint visible");
+        let long_hint = long_arb.shortcut_hint.expect("long hint visible");
+        assert_eq!(short_hint.rect.origin.x, long_hint.rect.origin.x);
+        assert!(
+            content_left + short_arb.label_max_width + MENU_LABEL_SHORTCUT_GAP
+                <= short_hint.rect.origin.x + 0.01
+        );
+        assert!(long_hint.rect.max().x <= content_right + 0.01);
+
+        // 极窄容器：超长快捷键被独立隐藏并回收整行标签宽度，短快捷键仍保持统一列起点。
+        let f2_spec = MenuItem::action("Rename")
+            .with_shortcut("F2")
+            .effective_shortcut_spec()
+            .expect("F2 spec");
+        let chord_spec = MenuItem::action("Save All")
+            .with_shortcut("Ctrl+K, Ctrl+S")
+            .effective_shortcut_spec()
+            .expect("chord spec");
+        let f2_w = ShortcutHintDesc::from_spec(Rect::ZERO, f2_spec.clone())
+            .with_dialect(KeyDisplayDialect::CompactSymbols)
+            .with_size(KbdSize::Xs)
+            .with_variant(KbdVariant::Plain)
+            .compute_layout(None)
+            .bounds
+            .width();
+        let chord_compact_w = ShortcutHintDesc::from_spec(Rect::ZERO, chord_spec.clone())
+            .with_dialect(KeyDisplayDialect::CompactSymbols)
+            .with_size(KbdSize::Xs)
+            .with_variant(KbdVariant::Plain)
+            .compute_layout(None)
+            .bounds
+            .width();
+        assert!(chord_compact_w > f2_w + 4.0);
+        let slot_cap = (f2_w + chord_compact_w) * 0.5;
+        let narrow_col_w = measure_shortcut_column_width(
+            [&f2_spec, &chord_spec],
+            KeyDisplayDialect::Windows,
+            KbdSize::Xs,
+            KbdVariant::Plain,
+            None,
+        );
+        let narrow_right = content_left + MENU_MIN_LABEL_WIDTH + MENU_LABEL_SHORTCUT_GAP + slot_cap;
+        let narrow_short = arbitrate_row_shortcut_aligned(
+            content_left,
+            narrow_right,
+            0.0,
+            32.0,
+            56.0,
+            Some(&f2_spec),
+            KeyDisplayDialect::Windows,
+            KbdSize::Xs,
+            KbdVariant::Plain,
+            10,
+            Some(narrow_col_w),
+            None,
+        );
+        let narrow_long = arbitrate_row_shortcut_aligned(
+            content_left,
+            narrow_right,
+            32.0,
+            32.0,
+            120.0,
+            Some(&chord_spec),
+            KeyDisplayDialect::Windows,
+            KbdSize::Xs,
+            KbdVariant::Plain,
+            10,
+            Some(narrow_col_w),
+            None,
+        );
+        assert!(narrow_long.shortcut_hint.is_none());
+        assert!((narrow_long.label_max_width - (narrow_right - content_left)).abs() < 0.01);
+        let ns_hint = narrow_short
+            .shortcut_hint
+            .expect("short F2 hint must stay visible in narrow slot");
+        assert!((ns_hint.rect.origin.x - (narrow_right - slot_cap)).abs() < 0.01);
+        assert!(ns_hint.rect.max().x <= narrow_right + 0.01);
     }
 
     #[test]

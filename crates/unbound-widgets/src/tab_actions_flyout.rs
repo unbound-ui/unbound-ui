@@ -17,8 +17,8 @@ use unbound_gpu::data::{
 };
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
-    CommandId, CommandRegistry, CursorKind, HitRegion, InputChord, KeymapOverrides, PORTAL_LAYER,
-    builtin_commands,
+    CommandId, CommandRegistry, CursorKind, HitRegion, InputChord, KeyDisplayDialect,
+    KeymapOverrides, PORTAL_LAYER, ShortcutDisplaySpec, builtin_commands,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::search::{
@@ -29,6 +29,8 @@ use unbound_theme::Token;
 use unbound_workspace::{ClosedEntry, ClosedTabHistory};
 
 use crate::icon_renderer::IconDrawCommand;
+use crate::kbd::{KbdSize, KbdVariant};
+use crate::menu::{arbitrate_row_shortcut_aligned, measure_shortcut_column_width};
 use crate::overlay::{
     AnchoredFlyoutFrame, AnchoredFlyoutStyle, FixedRowVirtualWindow, OverlayPaddingPreset,
     Placement,
@@ -40,7 +42,7 @@ use crate::search_box::{
     SearchBoxOutcome, SearchBoxState, SearchBoxVisual, emit_search_box, reduce_search_box,
 };
 use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicator};
-use crate::shortcut_hint::{ShortcutHintDesc, emit_shortcut_hint};
+use crate::shortcut_hint::emit_shortcut_hint;
 use crate::surface_chrome::OverlayElevationTier;
 use crate::text_input::TextInputVisual;
 use crate::workspace_chrome::WorkspaceTabColorGroupTag;
@@ -875,6 +877,35 @@ impl UiWidget for TabActionsFlyoutWidget {
         // 2. 顶区操作条目（ToggleVerticalTabs + ShortcutHint / 可选 OrganizeTabs / ManageWorkspaces）。
         let registry = CommandRegistry::with_builtin_defaults();
         let overrides = KeymapOverrides::new();
+        let dialect = KeyDisplayDialect::host_default();
+        let top_action_spec = |action: TabActionsTopAction| -> Option<ShortcutDisplaySpec> {
+            if action == TabActionsTopAction::ToggleVerticalTabs {
+                registry
+                    .effective_binding_for(
+                        &CommandId::new(builtin_commands::TAB_TOGGLE_VERTICAL),
+                        &overrides,
+                    )
+                    .and_then(|eff| ShortcutDisplaySpec::from_effective_binding(&eff))
+                    .or_else(|| {
+                        Some(ShortcutDisplaySpec::from_chord(
+                            InputChord::character(',').with_ctrl().with_shift(),
+                        ))
+                    })
+            } else {
+                None
+            }
+        };
+        let aligned_shortcut_col_w = measure_shortcut_column_width(
+            geom.action_rects
+                .iter()
+                .filter_map(|(action, _)| top_action_spec(*action)),
+            dialect,
+            KbdSize::Xs,
+            KbdVariant::Plain,
+            Some(text_ctx),
+        );
+        let aligned_shortcut_col = (aligned_shortcut_col_w > 0.0).then_some(aligned_shortcut_col_w);
+
         for (action, row_r) in &geom.action_rects {
             let act_key = tab_actions_flyout_action_node(self.base_key, *action);
             let label = match action {
@@ -907,15 +938,28 @@ impl UiWidget for TabActionsFlyoutWidget {
                 IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(2),
             ));
 
-            let shortcut_reserve = if *action == TabActionsTopAction::ToggleVerticalTabs {
-                92.0
-            } else {
-                12.0
-            };
-            let label_rect = Rect::new(
-                icon_rect.max().x + 8.0,
+            let content_left = icon_rect.max().x + 8.0;
+            let content_right = (row_r.max().x - 8.0).max(content_left);
+            let full_label_w = text_ctx.measure_line(label, 13.0, 500).x;
+            let spec = top_action_spec(*action);
+            let arb = arbitrate_row_shortcut_aligned(
+                content_left,
+                content_right,
                 row_r.origin.y,
-                (row_r.size.x - 32.0 - shortcut_reserve).max(40.0),
+                row_r.size.y,
+                full_label_w,
+                spec.as_ref(),
+                dialect,
+                KbdSize::Xs,
+                KbdVariant::Plain,
+                2,
+                aligned_shortcut_col,
+                Some(text_ctx),
+            );
+            let label_rect = Rect::new(
+                content_left,
+                row_r.origin.y,
+                arb.label_max_width,
                 row_r.size.y,
             );
             let shaped = text_ctx.shape_line_ellipsized(
@@ -934,27 +978,7 @@ impl UiWidget for TabActionsFlyoutWidget {
                 &mut overlay.payloads,
             );
 
-            if *action == TabActionsTopAction::ToggleVerticalTabs {
-                let hint_rect = Rect::new(
-                    row_r.max().x - 90.0,
-                    row_r.origin.y + 4.0,
-                    82.0,
-                    row_r.size.y - 8.0,
-                );
-                let hint_desc = registry
-                    .effective_binding_for(
-                        &CommandId::new(builtin_commands::TAB_TOGGLE_VERTICAL),
-                        &overrides,
-                    )
-                    .and_then(|eff| ShortcutHintDesc::from_effective_binding(hint_rect, &eff))
-                    .unwrap_or_else(|| {
-                        ShortcutHintDesc::from_chord(
-                            hint_rect,
-                            InputChord::character(',').with_ctrl().with_shift(),
-                        )
-                    })
-                    .with_available_width(Some(82.0))
-                    .with_z(2);
+            if let Some(hint_desc) = arb.shortcut_hint {
                 let hint_out = emit_shortcut_hint(
                     act_key ^ 0x4849_4E54,
                     &hint_desc,

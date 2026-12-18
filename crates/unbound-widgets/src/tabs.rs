@@ -2638,11 +2638,11 @@ mod tests {
         assert_eq!(medium.effective_tab_width(), 150.0);
         assert!(!medium.is_overflowing());
 
-        // 窄容器：6 个标签触底 100px 并开启水平溢出滚动，`+` 按钮停靠可视区右沿。
+        // 窄容器：6 个标签触底 140px 并开启水平溢出滚动，`+` 按钮停靠可视区右沿。
         let narrow = shell_desc(436.0 + TAB_SHELL_LEFT_INSET, 6);
         assert_eq!(narrow.effective_tab_width(), TAB_MIN_WIDTH);
         assert!(narrow.is_overflowing());
-        assert_eq!(narrow.max_scroll(), 200.0);
+        assert_eq!(narrow.max_scroll(), 6.0 * TAB_MIN_WIDTH - 400.0);
         let docked_add = narrow.add_rect().expect("addable");
         assert_eq!(
             docked_add.origin.x,

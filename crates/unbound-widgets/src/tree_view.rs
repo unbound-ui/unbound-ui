@@ -39,7 +39,7 @@ use crate::scroll::{
 };
 use crate::shell::{WidgetIcon, icon_motion_m1_dense, push_icon_badge_command, push_widget_icon_command_with_opacity};
 use crate::shortcut_hint::{
-    OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint, emit_shortcut_hint_with_shaper,
+    emit_shortcut_hint, emit_shortcut_hint_with_shaper,
 };
 use crate::skeleton::{
     LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingRevealMode, SkeletonDesc,
@@ -285,6 +285,8 @@ pub struct TreeRowOptions {
     pub hide_expand_chevron: bool,
     /// Optional trailing shortcut hint specification.
     pub shortcut: Option<ShortcutDisplaySpec>,
+    /// 可选右侧快捷键统一列宽（逻辑像素）；传入时按列左对齐，未传时回退单行右对齐。
+    pub shortcut_column_width: Option<f32>,
     /// Whether this row is the active context-menu target.
     pub context_target: bool,
     /// 是否为当前拖拽投放命中的单行目标（与选中态、普通悬停态视觉解耦）。
@@ -331,6 +333,7 @@ impl TreeRowOptions {
             trailing_icon: None,
             hide_expand_chevron: false,
             shortcut: None,
+            shortcut_column_width: None,
             context_target: false,
             drop_target: false,
             opacity: 1.0,
@@ -374,6 +377,13 @@ impl TreeRowOptions {
     #[must_use]
     pub fn with_shortcut(mut self, shortcut: Option<ShortcutDisplaySpec>) -> Self {
         self.shortcut = shortcut;
+        self
+    }
+
+    /// 配置多行树视图共享的右侧快捷键列宽（逻辑像素；`Some` 时统一列左对齐，`None` 回退单行右对齐）。
+    #[must_use]
+    pub const fn with_shortcut_column_width(mut self, width: Option<f32>) -> Self {
+        self.shortcut_column_width = width;
         self
     }
 
@@ -1593,6 +1603,22 @@ impl TreeViewState {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// 测量已注册树行快捷键全集的自然最大列宽（逻辑像素，用于配合 [`TreeRowOptions::with_shortcut_column_width`] 实现右侧列左对齐）。
+    #[must_use]
+    pub fn shortcut_column_width(
+        &self,
+        dialect: KeyDisplayDialect,
+        text_ctx: Option<&mut TextCtx<'_>>,
+    ) -> f32 {
+        crate::menu::measure_shortcut_column_width(
+            self.row_shortcuts.values().filter(|s| !s.is_empty()),
+            dialect,
+            KbdSize::Xs,
+            KbdVariant::Plain,
+            text_ctx,
+        )
+    }
+
     /// Collect all per-row display options for `occurrence_key`.
     #[must_use]
     pub fn row_options(&self, occurrence_key: u64) -> TreeRowOptions {
@@ -1600,6 +1626,7 @@ impl TreeViewState {
             trailing_icon: self.row_trailing_icon(occurrence_key),
             hide_expand_chevron: self.is_row_expand_chevron_hidden(occurrence_key),
             shortcut: self.row_shortcut(occurrence_key).cloned(),
+            shortcut_column_width: None,
             context_target: self.context_target == Some(occurrence_key),
             drop_target: self.drop_target == Some(occurrence_key),
             opacity: self.row_opacity(occurrence_key),
@@ -4566,20 +4593,17 @@ pub fn tree_row_label_max_width_with_options(
         return total_avail;
     };
     let avail_w = tree_row_shortcut_available_width(desc, depth, has_icon, has_trailing);
-    let hint_desc = ShortcutHintDesc::from_spec(
-        Rect::new(0.0, 0.0, avail_w, KbdSize::Xs.height()),
-        spec.clone(),
-    )
-    .with_variant(KbdVariant::Subtle)
-    .with_size(KbdSize::Xs)
-    .with_overflow_policy(OverflowPolicy::Hide)
-    .with_dialect(desc.shortcut_dialect)
-    .with_available_width(Some(avail_w));
-    let layout = hint_desc.compute_layout(text_ctx);
-    if layout.is_hidden() {
-        total_avail
-    } else {
-        (total_avail - layout.bounds.width() - TREE_SHORTCUT_GAP).max(0.0)
+    match crate::menu::resolve_trailing_shortcut_slot(
+        spec,
+        desc.shortcut_dialect,
+        KbdSize::Xs,
+        avail_w,
+        options.shortcut_column_width,
+        0,
+        text_ctx,
+    ) {
+        None => total_avail,
+        Some(slot) => (total_avail - slot.slot_width - TREE_SHORTCUT_GAP).max(0.0),
     }
 }
 
@@ -5037,20 +5061,17 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         let has_trailing = options.trailing_icon.is_some();
         let avail_w =
             tree_row_shortcut_available_width(desc, row.row.depth, has_icon, has_trailing);
-        let hint_h = KbdSize::Xs.height();
-        let hint_y = rect.origin.y + (rect.size.y - hint_h) * 0.5;
-        let mut hint_desc = ShortcutHintDesc::from_spec(
-            Rect::new(rect.origin.x, hint_y, avail_w, hint_h),
-            spec.clone(),
-        )
-        .with_variant(KbdVariant::Subtle)
-        .with_size(KbdSize::Xs)
-        .with_overflow_policy(OverflowPolicy::Hide)
-        .with_dialect(desc.shortcut_dialect)
-        .with_available_width(Some(avail_w))
-        .with_z(row_z);
-        let layout = hint_desc.compute_layout(text_ctx.as_deref_mut());
-        if !layout.is_hidden() {
+        if let Some(slot) = crate::menu::resolve_trailing_shortcut_slot(
+            spec,
+            desc.shortcut_dialect,
+            KbdSize::Xs,
+            avail_w,
+            options.shortcut_column_width,
+            row_z,
+            text_ctx.as_deref_mut(),
+        ) {
+            let hint_h = KbdSize::Xs.height();
+            let hint_y = rect.origin.y + (rect.size.y - hint_h) * 0.5;
             let right_edge = rect.max().x
                 - if has_trailing {
                     TREE_TRAILING_ICON_INSET + TREE_TRAILING_ICON_SIZE + TREE_ICON_GAP
@@ -5058,14 +5079,16 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
                     TREE_TRAILING_ICON_INSET
                 };
             let label_x = tree_row_label_x(desc, row.row.depth, has_icon);
-            let hint_x = (right_edge - layout.bounds.width()).max(label_x);
-            hint_desc.rect = Rect::new(hint_x, hint_y, layout.bounds.width(), hint_h);
+            let slot_w = slot.slot_width;
+            let hint_x = (right_edge - slot_w).max(label_x);
+            let mut hint_desc = slot.hint_desc;
+            hint_desc.rect = Rect::new(hint_x, hint_y, slot.hint_width, hint_h);
             let hint_state = ControlState {
                 disabled,
                 ..ControlState::default()
             };
             let hint_node = row.row.id ^ 0x5452_4545_0002;
-            shortcut_right_used = layout.bounds.width() + TREE_SHORTCUT_GAP;
+            shortcut_right_used = slot_w + TREE_SHORTCUT_GAP;
             let mut hint_out = if let Some(shape_fn) = shaper.as_deref_mut() {
                 emit_shortcut_hint_with_shaper(hint_node, &hint_desc, hint_state, shape_fn)
             } else {
@@ -5084,7 +5107,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
                 hint_out.primitives,
                 hint_out.payloads,
             );
-            shortcut_a11y = spec.a11y_label(layout.dialect);
+            shortcut_a11y = spec.a11y_label(slot.dialect);
         }
     }
 
