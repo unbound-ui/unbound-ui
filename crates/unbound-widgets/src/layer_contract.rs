@@ -175,7 +175,10 @@ mod tests {
     #[test]
     fn owner_scope_elevates_modal_child_and_applies_one_frame_grace() {
         let modal_gen2 = OwnerScope::new(LayerTier::ModalStack, 2);
-        let alive = [(100u64, modal_gen2), (200u64, OwnerScope::new(LayerTier::GlobalIsland, 0))];
+        let alive = [
+            (100u64, modal_gen2),
+            (200u64, OwnerScope::new(LayerTier::GlobalIsland, 0)),
+        ];
 
         // 命中模态祖先：自动抬升并继承代际 2。
         assert_eq!(
@@ -188,7 +191,12 @@ mod tests {
             OwnerScopeResolution::Resolved(OwnerScope::new(LayerTier::TransientPopup, 0))
         );
         // 跨帧 diff 瞬态找不到锚点：宽限 1 帧保留上一帧归属。
-        let grace = resolve_owner_scope(Some(999), LayerTier::TransientPopup, Some(modal_gen2), &alive);
+        let grace = resolve_owner_scope(
+            Some(999),
+            LayerTier::TransientPopup,
+            Some(modal_gen2),
+            &alive,
+        );
         assert_eq!(grace, OwnerScopeResolution::GraceFallback(modal_gen2));
         assert!(grace.is_grace_fallback());
     }
@@ -205,7 +213,8 @@ mod tests {
 
     #[test]
     fn barrier_inert_respects_packed_z_and_notice_host_bypass() {
-        let modal_backdrop = pack_layer_z(LayerTier::ModalStack, 0, LocalSlot::Backdrop, 0).expect("valid");
+        let modal_backdrop =
+            pack_layer_z(LayerTier::ModalStack, 0, LocalSlot::Backdrop, 0).expect("valid");
         let modal_body = pack_layer_z(LayerTier::ModalStack, 0, LocalSlot::Body, 1).expect("valid");
         let island = pack_layer_z(LayerTier::GlobalIsland, 0, LocalSlot::Body, 0).expect("valid");
         let notice = pack_layer_z(LayerTier::TopMost, 0, LocalSlot::NoticeHost, 0).expect("valid");
