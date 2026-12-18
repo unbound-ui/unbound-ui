@@ -750,8 +750,8 @@ impl UiWidget for CopyButtonDesc {
         _ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
         match event {
-            // 按压即消费，避免冒泡到宿主卡片触发选中或拖拽。
-            WidgetInputEvent::PointerDown { .. } => WidgetReduceOutcome::consumed(),
+            // 按压即强吸收，自闭环完成复制手势，避免冒泡到宿主触发选中或点击穿透。
+            WidgetInputEvent::PointerDown { .. } => WidgetReduceOutcome::absorbed(),
             WidgetInputEvent::PointerUp { .. } => {
                 state.mark_copied();
                 WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })
@@ -1680,7 +1680,7 @@ mod tests {
             },
             &ctx,
         );
-        assert!(down.consumed);
+        assert_eq!(down, WidgetReduceOutcome::absorbed());
         assert!(!state.is_copied());
 
         let up = desc.reduce(
