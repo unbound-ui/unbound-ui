@@ -1551,11 +1551,8 @@ mod tests {
         };
         use unbound_icons::{AnimatedIconPreset, IconMotionRig};
 
-        // 1. Copy / Check 均命中修债后的 Tier C CheckmarkDraw Rig
-        assert_eq!(
-            FluentIcon::Copy.motion_rig(),
-            Some(IconMotionRig::Analytic(AnimatedIconPreset::CheckmarkDraw))
-        );
+        // 1. Copy 不绑定 CheckmarkDraw（悬停回退默认 Bounce），仅点击切换为 Check 后触发 Tier C CheckmarkDraw Rig
+        assert_eq!(FluentIcon::Copy.motion_rig(), None);
         assert_eq!(
             FluentIcon::Check.motion_rig(),
             Some(IconMotionRig::Analytic(AnimatedIconPreset::CheckmarkDraw))

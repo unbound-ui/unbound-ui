@@ -1822,9 +1822,8 @@ impl FluentIcon {
             Self::EyeOff => Some(IconMotionRig::Analytic(AnimatedIconPreset::EyeBlink {
                 slash_progress: 1.0,
             })),
-            Self::Copy | Self::Check => {
-                Some(IconMotionRig::Analytic(AnimatedIconPreset::CheckmarkDraw))
-            }
+            // Copy 悬停不得提前绘制对勾，交由 default_motion_profile() 走 Bounce；仅 Check 在点击态触发 CheckmarkDraw。
+            Self::Check => Some(IconMotionRig::Analytic(AnimatedIconPreset::CheckmarkDraw)),
             Self::Star | Self::StarFilled => {
                 Some(IconMotionRig::Analytic(AnimatedIconPreset::StarPop))
             }
@@ -2290,10 +2289,7 @@ mod tests {
             FluentIcon::Settings.motion_rig(),
             Some(IconMotionRig::Layered(&RIG_SETTINGS))
         );
-        assert_eq!(
-            FluentIcon::Copy.motion_rig(),
-            Some(IconMotionRig::Analytic(AnimatedIconPreset::CheckmarkDraw))
-        );
+        assert_eq!(FluentIcon::Copy.motion_rig(), None);
         assert_eq!(
             FluentIcon::Check.motion_rig(),
             Some(IconMotionRig::Analytic(AnimatedIconPreset::CheckmarkDraw))
