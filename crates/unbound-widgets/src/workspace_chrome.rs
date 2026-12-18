@@ -755,6 +755,8 @@ pub struct WorkspaceTabStripLayout {
     pub is_overflowing: bool,
     /// 钳制后的实际横向滚动偏移。
     pub scroll_x: f32,
+    /// 使当前激活标签完整落入可视区所需的横向滚动偏移（未溢出或已完全可见时等于 `scroll_x`）。
+    pub active_reveal_scroll_x: f32,
     /// 每个标签的可见裁剪卡片矩形（不可见或折叠隐藏时宽为 0）。
     pub tab_rects: Vec<Rect>,
     /// 每个标签的独立 `×` 关闭钮矩形（无关闭钮或空间不足时为 `None`）。
@@ -969,6 +971,7 @@ impl WorkspaceTabStripLayout {
         let mut close_rects = Vec::with_capacity(count);
         let mut color_group_headers = Vec::with_capacity(color_runs.len());
         let mut pinned_divider_rect = None;
+        let mut active_reveal_scroll_x = clamped_scroll;
         let mut x_cursor = bounds.origin.x - clamped_scroll;
         let mut next_run_idx = 0usize;
 
@@ -998,6 +1001,18 @@ impl WorkspaceTabStripLayout {
             let collapsed_member =
                 !item.pinned && item.color_group.as_ref().is_some_and(|cg| cg.collapsed);
             if collapsed_member {
+                if item.active {
+                    let content_left = x_cursor - bounds.origin.x + clamped_scroll;
+                    active_reveal_scroll_x = if max_scroll_x <= 0.0 {
+                        0.0
+                    } else if content_left < clamped_scroll {
+                        content_left.clamp(0.0, max_scroll_x)
+                    } else if content_left > clamped_scroll + viewport_w {
+                        (content_left - viewport_w).clamp(0.0, max_scroll_x)
+                    } else {
+                        clamped_scroll
+                    };
+                }
                 tab_rects.push(Rect::new(x_cursor, card_y, 0.0, card_h));
                 close_rects.push(None);
             } else {
@@ -1006,6 +1021,19 @@ impl WorkspaceTabStripLayout {
                 } else {
                     effective_tab_width
                 };
+                let content_left = x_cursor - bounds.origin.x + clamped_scroll;
+                let content_right = content_left + item_w;
+                if item.active {
+                    active_reveal_scroll_x = if max_scroll_x <= 0.0 {
+                        0.0
+                    } else if item_w >= viewport_w || content_left < clamped_scroll {
+                        content_left.clamp(0.0, max_scroll_x)
+                    } else if content_right > clamped_scroll + viewport_w {
+                        (content_right - viewport_w).clamp(0.0, max_scroll_x)
+                    } else {
+                        clamped_scroll
+                    };
+                }
                 let raw = Rect::new(x_cursor, card_y, item_w, card_h);
                 x_cursor += item_w;
 
@@ -1124,6 +1152,7 @@ impl WorkspaceTabStripLayout {
             max_scroll_x,
             is_overflowing,
             scroll_x: clamped_scroll,
+            active_reveal_scroll_x,
             tab_rects,
             close_rects,
             color_group_headers,
@@ -4573,5 +4602,65 @@ mod tests {
             .expect("embedded active tab must use CHROME_SURFACE");
         assert!((embedded_active.local_pos[1] - 4.0).abs() < 1e-4);
         assert!((embedded_active.size[1] - 32.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn tab_strip_layout_computes_exact_active_reveal_scroll_x() {
+        let make_items = |active_idx: usize| -> Vec<WorkspaceTabVisualItem> {
+            (0..16)
+                .map(|i| {
+                    let mut item = WorkspaceTabVisualItem::new((i + 1) as u64, format!("Tab {i}"));
+                    item.active = i == active_idx;
+                    item
+                })
+                .collect()
+        };
+        let bounds = Rect::new(0.0, 0.0, 640.0, 36.0);
+        let sizing = TabSizingSettings::default();
+
+        // 1. 激活标签位于右侧溢出区：active_reveal_scroll_x 将其完整拉入可视区。
+        let items_right = make_items(12);
+        let initial =
+            WorkspaceTabStripLayout::compute(bounds, &items_right, 0.0, sizing, true, false, false);
+        assert!(initial.is_overflowing);
+        assert_eq!(initial.tab_rects[12].size.x, 0.0);
+        assert!(initial.active_reveal_scroll_x > 0.0);
+        let revealed_right = WorkspaceTabStripLayout::compute(
+            bounds,
+            &items_right,
+            initial.active_reveal_scroll_x,
+            sizing,
+            true,
+            false,
+            false,
+        );
+        assert!(
+            (revealed_right.tab_rects[12].size.x - revealed_right.effective_tab_width).abs() < 0.5
+        );
+
+        // 2. 切回首项标签（位于左侧溢出区）：active_reveal_scroll_x 回卷至 0.0。
+        let items_left = make_items(0);
+        let back_left = WorkspaceTabStripLayout::compute(
+            bounds,
+            &items_left,
+            initial.active_reveal_scroll_x,
+            sizing,
+            true,
+            false,
+            false,
+        );
+        assert_eq!(back_left.active_reveal_scroll_x, 0.0);
+        let revealed_left = WorkspaceTabStripLayout::compute(
+            bounds,
+            &items_left,
+            back_left.active_reveal_scroll_x,
+            sizing,
+            true,
+            false,
+            false,
+        );
+        assert!(
+            (revealed_left.tab_rects[0].size.x - revealed_left.effective_tab_width).abs() < 0.5
+        );
     }
 }

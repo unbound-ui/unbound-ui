@@ -559,6 +559,8 @@ pub struct WorkspaceWindowShell {
     hover_preview_suppressed_override: bool,
     overflow_menu_group: Option<WorkspaceNodeId>,
     tab_scroll_offsets: FxHashMap<WorkspaceNodeId, f32>,
+    /// 各标签组上次渲染时的激活槽位快照（用于检测激活切换并自动将激活标签滚入可视区）。
+    last_active_slots: FxHashMap<WorkspaceNodeId, Option<SlotId>>,
     last_pointer_pos: Option<Vec2>,
     last_clock_secs: Option<f64>,
     last_viewport: Rect,
@@ -679,6 +681,7 @@ impl WorkspaceWindowShell {
             hover_preview_suppressed_override: false,
             overflow_menu_group: None,
             tab_scroll_offsets: FxHashMap::default(),
+            last_active_slots: FxHashMap::default(),
             last_pointer_pos: None,
             last_clock_secs: None,
             last_viewport: Rect::new(0.0, 0.0, 1280.0, 800.0),
@@ -3777,7 +3780,7 @@ impl WorkspaceWindowShell {
                         let group_key = self.group_node_key(root_group.id);
                         let strip_key = self.tab_strip_node_key(root_group.id);
                         let items = self.build_tab_items(root_group, delegate);
-                        let scroll_x = self.tab_scroll_offset(root_group.id);
+                        let mut scroll_x = self.tab_scroll_offset(root_group.id);
                         let bar_rect =
                             Rect::new(0.0, 0.0, viewport.width().max(1.0), effective_bar_h);
                         let left_reserve = if self.config.show_workspace_switcher_pill {
@@ -3786,7 +3789,7 @@ impl WorkspaceWindowShell {
                             0.0
                         };
                         let tab_sizing = self.config.tab_sizing.sanitized();
-                        let fused_layout = compute_fused_title_bar_layout(
+                        let mut fused_layout = compute_fused_title_bar_layout(
                             bar_rect,
                             &items,
                             scroll_x,
@@ -3796,6 +3799,27 @@ impl WorkspaceWindowShell {
                             left_reserve,
                             caption.total_width(),
                         );
+                        let active_changed = self.last_active_slots.get(&root_group.id).copied()
+                            != Some(root_group.active_slot);
+                        if active_changed {
+                            self.last_active_slots
+                                .insert(root_group.id, root_group.active_slot);
+                            let reveal_x = fused_layout.tab_strip.active_reveal_scroll_x;
+                            if (reveal_x - scroll_x).abs() > 0.5 {
+                                scroll_x = reveal_x;
+                                self.tab_scroll_offsets.insert(root_group.id, scroll_x);
+                                fused_layout = compute_fused_title_bar_layout(
+                                    bar_rect,
+                                    &items,
+                                    scroll_x,
+                                    tab_sizing,
+                                    self.config.allow_add_tab,
+                                    self.config.show_add_dropdown,
+                                    left_reserve,
+                                    caption.total_width(),
+                                );
+                            }
+                        }
                         self.record_add_anchors(
                             root_group.id,
                             fused_layout.tab_strip.add_button_rect,
@@ -4561,7 +4585,7 @@ impl WorkspaceWindowShell {
                 // 非融合态：发射窗格内嵌标签栏（支持 100..=240dp 钳制、横向滚动与右侧溢出清单）。
                 if !omit_horizontal_strip {
                     let items = self.build_tab_items(group, delegate);
-                    let scroll_x = self.tab_scroll_offset(group.id);
+                    let mut scroll_x = self.tab_scroll_offset(group.id);
                     let strip_rect = Rect::new(
                         bounds.origin.x,
                         bounds.origin.y,
@@ -4570,7 +4594,7 @@ impl WorkspaceWindowShell {
                     );
                     self.strip_rects.insert(group.id, strip_rect);
                     let tab_sizing = self.config.tab_sizing.sanitized();
-                    let emb_layout = WorkspaceTabStripLayout::compute(
+                    let mut emb_layout = WorkspaceTabStripLayout::compute(
                         strip_rect,
                         &items,
                         scroll_x,
@@ -4579,6 +4603,25 @@ impl WorkspaceWindowShell {
                         self.config.show_add_dropdown,
                         false,
                     );
+                    let active_changed =
+                        self.last_active_slots.get(&group.id).copied() != Some(group.active_slot);
+                    if active_changed {
+                        self.last_active_slots.insert(group.id, group.active_slot);
+                        let reveal_x = emb_layout.active_reveal_scroll_x;
+                        if (reveal_x - scroll_x).abs() > 0.5 {
+                            scroll_x = reveal_x;
+                            self.tab_scroll_offsets.insert(group.id, scroll_x);
+                            emb_layout = WorkspaceTabStripLayout::compute(
+                                strip_rect,
+                                &items,
+                                scroll_x,
+                                tab_sizing,
+                                self.config.allow_add_tab,
+                                self.config.show_add_dropdown,
+                                false,
+                            );
+                        }
+                    }
                     self.record_add_anchors(
                         group.id,
                         emb_layout.add_button_rect,
@@ -5421,6 +5464,7 @@ impl WorkspaceWindowShell {
     }
 
     fn scroll_tab_into_view(&mut self, group_id: WorkspaceNodeId, slot_id: SlotId) {
+        self.last_active_slots.remove(&group_id);
         let Some(group) = self.workspace.root().find_group(group_id) else {
             return;
         };
@@ -8281,5 +8325,115 @@ mod tests {
             &mut delegate,
         );
         assert_eq!(shell.pressed_tab_strip_node, None);
+    }
+
+    #[test]
+    fn workspace_shell_auto_reveals_active_tab_on_overflow_and_preserves_manual_scroll() {
+        use crate::{AppRuntime, Application};
+
+        #[derive(Default)]
+        struct DriveState {
+            activate: Option<(WorkspaceNodeId, SlotId)>,
+            manual_scroll: Option<(WorkspaceNodeId, f32)>,
+        }
+
+        struct AutoRevealHostApp {
+            shell: WorkspaceWindowShell,
+            delegate: TestDelegate,
+        }
+
+        impl Application for AutoRevealHostApp {
+            type State = DriveState;
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                DriveState::default()
+            }
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                let out = self.shell.handle_event(&event, ctx, &mut self.delegate);
+                EventOutcome::new(out.dirty)
+            }
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                if let Some((gid, sid)) = state.activate {
+                    let _ = self.shell.workspace_mut().activate_tab(gid, sid);
+                }
+                if let Some((gid, scroll)) = state.manual_scroll {
+                    self.shell.tab_scroll_offsets.insert(gid, scroll);
+                }
+                self.shell.render(ui, &mut self.delegate);
+            }
+        }
+
+        let mut ws = Workspace::new(
+            WorkspaceWindowId::new(1),
+            true,
+            ContentId::new(1),
+            WorkspacePolicy::default(),
+        );
+        let gid = ws.focused_group_id();
+        let mut slots = vec![ws.root().find_group(gid).unwrap().slots[0].id];
+        for id in 2..=16 {
+            let sid = ws.add_tab(gid, ContentId::new(id), false).unwrap();
+            slots.push(sid);
+        }
+
+        let mut cfg = WorkspaceShellConfig::default();
+        cfg.enable_shell_fusion = true;
+        cfg.allow_add_tab = true;
+        cfg.show_add_dropdown = true;
+        let shell = WorkspaceWindowShell::new(ws, cfg);
+        let mut rt = AppRuntime::new(
+            AutoRevealHostApp {
+                shell,
+                delegate: TestDelegate::new(),
+            },
+            Vec2::new(1440.0, 900.0),
+        );
+
+        let assert_active_tab_in_semantics = |rt: &AppRuntime<AutoRevealHostApp>, label: &str| {
+            let found = rt
+                .semantics()
+                .iter()
+                .any(|(_, n)| n.role == Role::Tab && n.selected && n.label == label);
+            assert!(found, "激活标签 `{label}` 必须在语义树中可见且带选中态");
+        };
+
+        // 1. 首次渲染：第 16 个激活标签位于溢出区，壳层自动将其滚入可视区。
+        rt.invalidate();
+        let _ = rt.frame(0.016);
+        let layout_end = rt.app().shell.last_fused_layout().expect("fused layout");
+        assert!(layout_end.tab_strip.is_overflowing);
+        assert!(rt.app().shell.tab_scroll_offset(gid) > 0.0);
+        assert!(layout_end.tab_strip.tab_rects[15].size.x >= 99.0);
+        assert_active_tab_in_semantics(&rt, "Tab 16");
+
+        // 2. 切回第 1 个标签：壳层自动回卷至 0.0，确保首项完整可见。
+        rt.state_mut().activate = Some((gid, slots[0]));
+        rt.state_mut().manual_scroll = None;
+        rt.invalidate();
+        let _ = rt.frame(0.016);
+        assert_eq!(rt.app().shell.tab_scroll_offset(gid), 0.0);
+        let layout_start = rt.app().shell.last_fused_layout().expect("fused layout");
+        assert!(layout_start.tab_strip.tab_rects[0].size.x >= 99.0);
+        assert_active_tab_in_semantics(&rt, "Tab 1");
+
+        // 3. 激活标签未变化时，用户手动滚轮滚动偏移应被保留，不被渲染回拉。
+        rt.state_mut().activate = None;
+        rt.state_mut().manual_scroll = Some((gid, 120.0));
+        rt.invalidate();
+        let _ = rt.frame(0.016);
+        assert!((rt.app().shell.tab_scroll_offset(gid) - 120.0).abs() < 0.5);
+
+        // 4. 切换到第 13 个标签（索引 12）：自动滚入可视区。
+        rt.state_mut().activate = Some((gid, slots[12]));
+        rt.state_mut().manual_scroll = None;
+        rt.invalidate();
+        let _ = rt.frame(0.016);
+        let layout_mid = rt.app().shell.last_fused_layout().expect("fused layout");
+        assert!(layout_mid.tab_strip.tab_rects[12].size.x >= 99.0);
+        assert_active_tab_in_semantics(&rt, "Tab 13");
     }
 }
