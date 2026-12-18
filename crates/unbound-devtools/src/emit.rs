@@ -3190,12 +3190,7 @@ pub fn estimate_panel_tabs_rect(toolbar_rect: Rect, state: &DevToolsState) -> Re
     if cur_x + sep_pad * 2.0 + 1.0 < left_limit {
         cur_x += sep_pad * 2.0 + 1.0;
     }
-    Rect::new(
-        cur_x,
-        toolbar_rect.origin.y + 1.0,
-        (left_limit - cur_x).max(0.0),
-        (toolbar_rect.size.y - 2.0).max(0.0),
-    )
+    Rect::new(cur_x, toolbar_rect.origin.y, (left_limit - cur_x).max(0.0), toolbar_rect.size.y)
 }
 
 /// 构建 DevTools 顶部面板栏的原生 [`TabsDesc`]（供渲染与水平滚轮溢出计算共享同一真源）。
@@ -3249,7 +3244,8 @@ pub fn build_panel_tabs_desc(
         .collect();
     let mut desc = TabsDesc::new(tabs_rect, &[])
         .with_items(items)
-        .with_style(TabViewStyle::Standard)
+        .with_style(TabViewStyle::ShellChrome)
+        .with_shell_bottom_divider(true)
         .with_width_mode(TabWidthMode::Adaptive {
             min_width,
             max_width: 144.0,
@@ -3298,20 +3294,9 @@ fn emit_toolbar(
         return ToolbarEmitAnchors::default();
     }
 
-    // 顶栏底板（SURFACE_RAISED）与底边 1px 分隔线。
+    // 顶栏底板（SURFACE_SUNKEN），使紧凑 ShellChrome 激活标签卡片在亮/暗色模式下均有清晰阶梯对比。
     out.primitives
-        .push(surface(*toolbar_rect, 0.0, Token::SURFACE_RAISED, z_bg));
-    out.primitives.push(surface(
-        Rect::new(
-            toolbar_rect.origin.x,
-            toolbar_rect.max().y - 1.0,
-            toolbar_rect.size.x,
-            1.0,
-        ),
-        0.0,
-        Token::DIVIDER,
-        z_bg + 1,
-    ));
+        .push(surface(*toolbar_rect, 0.0, Token::SURFACE_SUNKEN, z_bg));
 
     let strings = DevToolsStrings::for_locale(state.locale);
     let ultra_narrow = toolbar_rect.size.x < 280.0;
@@ -3621,14 +3606,39 @@ fn emit_toolbar(
     }
 
     // 3. 原生组件化顶层面板 Tab 栏（经由 DevToolsWidgetAdapter::emit_panel_tabs 复用 tabs.rs：
-    //    TabViewStyle::Standard + Adaptive 自适应宽度 + 36px 零膨胀 + 末位 `+` 菜单 + 水平溢出滚轮）。
+    //    紧凑 TabViewStyle::ShellChrome + shell_bottom_divider + Adaptive 自适应宽度 + 36px 零膨胀 + 末位 `+` 菜单 + 水平溢出滚轮）。
     let avail_tabs = (left_limit - cur_x).max(0.0);
-    let panel_tabs_rect = Rect::new(
-        cur_x,
-        toolbar_rect.origin.y + 1.0,
-        avail_tabs,
-        (toolbar_rect.size.y - 2.0).max(0.0),
-    );
+    let panel_tabs_rect = Rect::new(cur_x, toolbar_rect.origin.y, avail_tabs, toolbar_rect.size.y);
+    // 工具栏底边 1px DIVIDER 仅覆盖标签区左右两侧，标签区内部由 shell_bottom_divider 绕过激活卡片与外凹角无缝衔接。
+    let divider_y = toolbar_rect.max().y - 1.0;
+    if panel_tabs_rect.size.x <= 2.0 {
+        out.primitives.push(surface(
+            Rect::new(toolbar_rect.origin.x, divider_y, toolbar_rect.size.x, 1.0),
+            0.0,
+            Token::DIVIDER,
+            z_bg + 1,
+        ));
+    } else {
+        let left_div_w = (panel_tabs_rect.origin.x - toolbar_rect.origin.x).max(0.0);
+        if left_div_w > 0.0 {
+            out.primitives.push(surface(
+                Rect::new(toolbar_rect.origin.x, divider_y, left_div_w, 1.0),
+                0.0,
+                Token::DIVIDER,
+                z_bg + 1,
+            ));
+        }
+        let right_div_x = panel_tabs_rect.max().x;
+        let right_div_w = (toolbar_rect.max().x - right_div_x).max(0.0);
+        if right_div_w > 0.0 {
+            out.primitives.push(surface(
+                Rect::new(right_div_x, divider_y, right_div_w, 1.0),
+                0.0,
+                Token::DIVIDER,
+                z_bg + 1,
+            ));
+        }
+    }
     let unread_err = snapshot.console_stats.unread_error_count;
     let unread_warn = snapshot.console_stats.unread_warn_count;
     let console_badge_count = if unread_err > 0 {
@@ -3663,7 +3673,7 @@ fn emit_toolbar(
     tabs_state.scroll_x = tabs_state.scroll_x.clamp(0.0, tabs_desc.max_scroll());
     if !open_panels.is_empty() {
         let raw_r = tabs_desc.raw_tab_rect(tabs_state.active, tabs_state.scroll_x);
-        let strip_left = tabs_desc.rect.origin.x;
+        let strip_left = tabs_desc.raw_tab_rect(0, 0.0).origin.x;
         let strip_right = strip_left + tabs_desc.strip_width();
         if raw_r.max().x > strip_right {
             tabs_state.scroll_x = (tabs_state.scroll_x + (raw_r.max().x - strip_right))
@@ -9077,8 +9087,129 @@ mod tests {
                 max_width: 144.0,
             }
         );
+        assert_eq!(narrow_desc.style, unbound_widgets::TabViewStyle::ShellChrome);
+        assert!(narrow_desc.shell_bottom_divider);
+        assert_eq!(wide_desc.style, unbound_widgets::TabViewStyle::ShellChrome);
+        assert!(wide_desc.shell_bottom_divider);
+        assert!((wide_tabs_rect.origin.y - wide_toolbar.origin.y).abs() < 1e-3);
+        assert!((wide_tabs_rect.size.y - wide_toolbar.size.y).abs() < 1e-3);
         assert_eq!(wide_desc.items.len(), 5);
         assert!(wide_desc.addable);
+    }
+
+    #[test]
+    fn panel_tabs_shell_chrome_sunken_toolbar_non_piercing_divider_and_pivot_preserved() {
+        use crate::DevToolsAction;
+
+        let snapshot = make_rich_snapshot(6);
+        let vp = snapshot.viewport;
+        let mut state = DevToolsState::new();
+        state.open = true;
+        state.panel_size = 760.0;
+
+        let sunken_raw = u32::from(Token::SURFACE_SUNKEN.raw());
+        let chrome_raw = u32::from(Token::CHROME_SURFACE.raw());
+        let divider_raw = u32::from(Token::DIVIDER.raw());
+        let header_raw = u32::from(Token::HEADER_BG.raw());
+
+        for active_panel in [DevToolsPanel::Elements, DevToolsPanel::Console] {
+            state.apply_action(DevToolsAction::SelectPanel(active_panel), vp);
+            let emitted = emit_devtools_panel(&snapshot, &state);
+            let toolbar_rect = emitted.layout.toolbar_rect;
+            assert!((toolbar_rect.size.y - super::TOOLBAR_HEIGHT).abs() < 1e-3);
+
+            // 1. 顶栏底板使用 SURFACE_SUNKEN。
+            let has_sunken_toolbar = emitted.output.primitives.iter().any(|p| {
+                prim_matches_rect(p, toolbar_rect)
+                    && !prim_has_direct_rgba_fill(p)
+                    && p.fill_token_or_uv == sunken_raw
+            });
+            assert!(
+                has_sunken_toolbar,
+                "toolbar background for {active_panel:?} must use Token::SURFACE_SUNKEN"
+            );
+
+            // 2. 激活标签卡片高度为 32px（36px - 4px 紧凑顶留白），底边贴齐 toolbar_rect.max().y，且底面为 CHROME_SURFACE。
+            let active_tab_rect = find_hit_rect(&emitted, devtools_panel_tab_key(active_panel));
+            assert!(
+                (active_tab_rect.size.y - 32.0).abs() < 1e-3,
+                "compact ShellChrome active tab height must be 32px, got {}",
+                active_tab_rect.size.y
+            );
+            assert!(
+                (active_tab_rect.max().y - toolbar_rect.max().y).abs() < 1e-3,
+                "active ShellChrome tab must align flush with toolbar bottom"
+            );
+            let has_active_chrome_surface = emitted.output.primitives.iter().any(|p| {
+                prim_matches_rect(p, active_tab_rect)
+                    && !prim_has_direct_rgba_fill(p)
+                    && p.fill_token_or_uv == chrome_raw
+                    && p.opacity() > 0.5
+            });
+            assert!(
+                has_active_chrome_surface,
+                "active ShellChrome tab for {active_panel:?} must emit Token::CHROME_SURFACE card"
+            );
+
+            // 3. 底边 1px DIVIDER 在工具栏左右两侧补齐，且任何可见底线均不穿过激活标签卡片或其左右 8px 外凹角。
+            let divider_y = toolbar_rect.max().y - 1.0;
+            let visible_bottom_dividers: Vec<Rect> = emitted
+                .output
+                .primitives
+                .iter()
+                .filter(|p| {
+                    !prim_has_direct_rgba_fill(p)
+                        && p.fill_token_or_uv == divider_raw
+                        && p.opacity() > 0.5
+                        && (p.local_pos[1] - divider_y).abs() < 0.5
+                        && (p.size[1] - 1.0).abs() < 0.5
+                        && p.size[0] > 0.5
+                })
+                .map(prim_rect)
+                .collect();
+            assert!(
+                visible_bottom_dividers
+                    .iter()
+                    .any(|r| (r.origin.x - toolbar_rect.origin.x).abs() < 0.5),
+                "left toolbar bottom divider segment must start at toolbar left edge"
+            );
+            assert!(
+                visible_bottom_dividers
+                    .iter()
+                    .any(|r| (r.max().x - toolbar_rect.max().x).abs() < 0.5),
+                "right toolbar bottom divider segment must reach toolbar right edge"
+            );
+            let flare_left = active_tab_rect.origin.x - 8.0;
+            let flare_right = active_tab_rect.max().x + 8.0;
+            for r in &visible_bottom_dividers {
+                let overlaps_active_span =
+                    r.origin.x < flare_right - 0.5 && r.max().x > flare_left + 0.5;
+                assert!(
+                    !overlaps_active_span,
+                    "bottom 1px DIVIDER {r:?} must not pierce active tab + 8px concave flares ({flare_left}..{flare_right}) for {active_panel:?}"
+                );
+            }
+
+            // 4. Elements 详情区底部二级 Pivot 标签栏（「样式 / 无障碍 / 事件」）行为与样式零回归。
+            if active_panel == DevToolsPanel::Elements {
+                let has_pivot_header = emitted.output.primitives.iter().any(|p| {
+                    prim_matches_rect(p, emitted.layout.tab_bar_rect)
+                        && !prim_has_direct_rgba_fill(p)
+                        && p.fill_token_or_uv == header_raw
+                });
+                assert!(
+                    has_pivot_header,
+                    "secondary detail Pivot tab bar must keep Token::HEADER_BG strip"
+                );
+                for tab in DevToolsTab::ALL {
+                    let tab_hit = find_hit_rect(&emitted, devtools_tab_key(tab));
+                    assert!(
+                        tab_hit.size.x > 0.0 && tab_hit.size.y > 0.0,
+                        "secondary Pivot tab {tab:?} must keep valid hit rect"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
