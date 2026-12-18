@@ -24,7 +24,13 @@ use crate::primitive::{
     curve_stroke, glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline,
     surface,
 };
-use crate::shell::{WidgetIcon, icon_badge_rect};
+use crate::shell::{WidgetIcon, icon_badge_rect, push_widget_icon_command_with_opacity};
+use crate::shell_chrome_tabs::{
+    SHELL_CHROME_ICON_LABEL_GAP, SHELL_CHROME_ICON_LEFT_INSET, SHELL_CHROME_ICON_SIZE,
+    SHELL_CHROME_LEFT_INSET, ShellChromeTabTokens, emit_shell_chrome_close_button_primitives,
+    emit_shell_chrome_concave_flares, emit_shell_chrome_tab_card_surface,
+    emit_shell_chrome_tab_divider, shell_chrome_attached_top_inset, shell_chrome_text_style,
+};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride};
 use crate::tab_strip_actions::{
     TAB_STRIP_ACTION_DIVIDER_GAP, TAB_STRIP_ACTION_DIVIDER_H, TAB_STRIP_ACTION_DIVIDER_W,
@@ -952,11 +958,9 @@ impl WorkspaceTabStripLayout {
         let max_scroll_x = (total_content_width - viewport_w).max(0.0);
         let clamped_scroll = scroll_x.clamp(0.0, max_scroll_x);
 
-        let top_inset = if fused_style {
-            (bounds.size.y - 38.0).clamp(0.0, 10.0)
-        } else {
-            2.0_f32.min(bounds.size.y * 0.1)
-        };
+        // 融合态（48dp -> 10px 顶留白）与分屏内嵌态（36dp -> 4px 紧凑顶留白）同源消费共享 ShellChrome 留白算法。
+        let _ = fused_style;
+        let top_inset = shell_chrome_attached_top_inset(bounds.size.y);
         let card_y = bounds.origin.y + top_inset;
         let card_h = (bounds.size.y - top_inset).max(0.0);
 
@@ -1242,7 +1246,7 @@ pub fn compute_fused_title_bar_layout(
     );
 
     let left_pad = left_reserved_width
-        .max(0.0)
+        .max(SHELL_CHROME_LEFT_INSET)
         .min((total_w - caption_w).max(0.0));
     let remaining_after_caption = (total_w - caption_w - left_pad).max(0.0);
     let min_drag = TITLE_BAR_MIN_DRAG_WIDTH.min(remaining_after_caption);
@@ -1425,7 +1429,7 @@ impl WorkspaceTabStripWidget {
         self
     }
 
-    /// 注入操作按钮的悬停/按压/键盘焦点节点键，驱动共享 4px 图标按钮五态反馈。
+    /// 注入标签卡片、关闭按钮及操作按钮的悬停/按压/键盘焦点节点键，驱动五态交互反馈。
     #[must_use]
     pub const fn with_action_pointer_state(
         mut self,
@@ -1439,16 +1443,35 @@ impl WorkspaceTabStripWidget {
         self
     }
 
-    /// 按节点键解析当前标签栏操作按钮的五态 [`ControlState`]。
+    /// 注入标签栏任意子热区（标签卡片、`×` 关闭按钮及尾随动作按钮）的指针与焦点节点键。
     #[must_use]
-    fn action_control_state(&self, action_key: u64) -> ControlState {
-        let phase = if self.pressed_action_node == Some(action_key) {
+    pub const fn with_pointer_state(
+        self,
+        hovered_node: Option<u64>,
+        pressed_node: Option<u64>,
+        focused_node: Option<u64>,
+    ) -> Self {
+        self.with_action_pointer_state(hovered_node, pressed_node, focused_node)
+    }
+
+    /// 按子热区节点键解析当前指针交互阶段（阻塞态强制回落为 `Idle`）。
+    #[must_use]
+    fn node_pointer_phase(&self, target_key: u64) -> PointerPhase {
+        if self.interaction_blocked {
+            PointerPhase::Idle
+        } else if self.pressed_action_node == Some(target_key) {
             PointerPhase::Pressed
-        } else if self.hovered_action_node == Some(action_key) {
+        } else if self.hovered_action_node == Some(target_key) {
             PointerPhase::Hovered
         } else {
             PointerPhase::Idle
-        };
+        }
+    }
+
+    /// 按节点键解析当前标签栏操作按钮的五态 [`ControlState`]。
+    #[must_use]
+    fn action_control_state(&self, action_key: u64) -> ControlState {
+        let phase = self.node_pointer_phase(action_key);
         let focused = self.focused_action_node == Some(action_key);
         ControlState {
             phase,
@@ -1469,7 +1492,8 @@ impl WorkspaceTabStripWidget {
     }
 }
 
-/// 在关闭按钮热区内绘制居中的 `×` 交叉几何字形（替代空方框）。
+/// 在关闭按钮热区内绘制居中的 `×` 交叉几何字形（委托共享 `ShellChrome` 视觉内核）。
+#[cfg(test)]
 fn emit_tab_close_glyph(
     close_rect: Rect,
     color: Token,
@@ -1478,26 +1502,9 @@ fn emit_tab_close_glyph(
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<unbound_gpu::data::GpuPayload>,
 ) {
-    let cx = close_rect.origin.x + close_rect.size.x * 0.5;
-    let cy = close_rect.origin.y + close_rect.size.y * 0.5;
-    let min_dim = close_rect.size.x.min(close_rect.size.y);
-    let half_span = (8.0_f32.min((min_dim - 6.0).max(3.5)).max(3.5)) * 0.5;
-    let thickness = 1.4;
-    for (start, end) in [
-        (
-            [cx - half_span, cy - half_span],
-            [cx + half_span, cy + half_span],
-        ),
-        (
-            [cx + half_span, cy - half_span],
-            [cx - half_span, cy + half_span],
-        ),
-    ] {
-        curve_stroke(start, end, thickness, color, z, primitives, payloads);
-        if let Some(prim) = primitives.last_mut() {
-            prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
-        }
-    }
+    crate::shell_chrome_tabs::emit_shell_chrome_close_glyph(
+        close_rect, color, z, opacity, primitives, payloads,
+    );
 }
 
 /// 在固定标签左侧绘制紧凑图钉几何标识。
@@ -1812,44 +1819,64 @@ impl UiWidget for WorkspaceTabStripWidget {
             ));
         }
 
-        // 逐项发射 Tab 卡片与独立 `×` 关闭钮热区。
+        // 逐项发射共享 ShellChrome 视觉语言的 Tab 卡片、外凹圆角、相邻竖线与独立 `×` 关闭钮热区。
+        let chrome_tokens = ShellChromeTabTokens::attached();
         for (index, item) in self.items.iter().enumerate() {
             let card_rect = strip_layout.tab_rects[index];
             if card_rect.size.x <= 0.5 || card_rect.size.y <= 0.5 {
                 continue;
             }
             let card_key = workspace_tab_card_node(self.group_key, item.slot_id);
-            let card_bg = if item.active {
-                Token::WORKSPACE_SURFACE
-            } else {
-                // 非活跃标签卡为非浮层工作区壳层元素，使用标准表面令牌避免误用浮层令牌。
-                Token::SURFACE
-            };
-            let radii = if self.fused_style {
-                [TAB_SHELL_CORNER_RADIUS, TAB_SHELL_CORNER_RADIUS, 0.0, 0.0]
-            } else {
-                [4.0, 4.0, 0.0, 0.0]
-            };
+            let card_phase = self.node_pointer_phase(card_key);
             let (card_border, card_border_w) = if let Some(highlight) = item.border_highlight {
                 (highlight, 1.5)
-            } else if item.active {
-                (Token::DIVIDER, 1.0)
             } else {
                 (Token::NONE, 0.0)
             };
-            let mut card_prim = instance(
+            out.primitives.push(emit_shell_chrome_tab_card_surface(
                 card_rect,
-                radii,
-                card_bg,
+                item.active,
+                false,
+                card_phase,
+                chrome_tokens,
                 card_border,
                 card_border_w,
-                0.0,
-                PrimType::RoundedRect,
-                SubElement::Background,
                 card_z,
-            );
-            card_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(card_z, opacity);
-            out.primitives.push(card_prim);
+                opacity,
+            ));
+
+            // 相邻非激活标签间 1×16px DIVIDER 竖线（紧邻激活/悬停/按压标签或固定分隔线时透明占位）。
+            let next_visible_idx =
+                ((index + 1)..self.items.len()).find(|&ni| strip_layout.tab_rects[ni].size.x > 0.5);
+            let next_active_or_hot = next_visible_idx.is_some_and(|ni| {
+                let next_item = &self.items[ni];
+                let next_key = workspace_tab_card_node(self.group_key, next_item.slot_id);
+                next_item.active || self.node_pointer_phase(next_key) != PointerPhase::Idle
+            });
+            let is_pinned_boundary = strip_layout.pinned_divider_rect.is_some()
+                && item.pinned
+                && self.items.get(index + 1).is_some_and(|n| !n.pinned);
+            let show_divider = !item.active
+                && card_phase == PointerPhase::Idle
+                && next_visible_idx.is_some()
+                && !next_active_or_hot
+                && !is_pinned_boundary;
+            out.primitives.push(emit_shell_chrome_tab_divider(
+                card_rect,
+                show_divider,
+                chrome_tokens.divider,
+                card_z,
+                opacity,
+            ));
+
+            // 激活标签底部左右 8px 解析外凹圆角（非激活态透明占位以维持 24 态图元数恒定）。
+            out.primitives.extend(emit_shell_chrome_concave_flares(
+                card_rect,
+                item.active,
+                chrome_tokens.active_fill,
+                card_z,
+                opacity,
+            ));
 
             // 慢拖成组 400ms 目标预览色环轮廓。
             if let Some((preview_slot, preview_rgba)) = self.group_merge_preview
@@ -1884,11 +1911,16 @@ impl UiWidget for WorkspaceTabStripWidget {
                 out.primitives.push(nested_bar);
             }
 
-            // 左侧前置装饰槽：固定图钉标识 / 嵌套工作台图标 / 未保存修改圆点。
+            // 左侧前置装饰槽：固定图钉标识 / 嵌套工作台图标 / 未保存修改圆点 / 16×16 WidgetIcon。
             let card_cy = card_rect.origin.y + card_rect.size.y * 0.5;
-            let mut content_left = card_rect.origin.x + if item.pinned { 7.0 } else { 9.0 };
+            let mut content_left = card_rect.origin.x
+                + if item.pinned {
+                    7.0
+                } else {
+                    SHELL_CHROME_ICON_LEFT_INSET
+                };
             let mut content_right = strip_layout.close_rects[index]
-                .map_or(card_rect.max().x - 7.0, |c| c.origin.x - 4.0);
+                .map_or(card_rect.max().x - 8.0, |c| c.origin.x - 4.0);
 
             if item.pinned && card_rect.size.x >= 20.0 {
                 let pin_token = if item.active {
@@ -1985,21 +2017,48 @@ impl UiWidget for WorkspaceTabStripWidget {
                 }
             }
 
+            let (text_token, font_size, font_weight) =
+                shell_chrome_text_style(item.active, self.interaction_blocked, chrome_tokens);
             let item_opacity = (opacity * item.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
-            if let Some((badge_icon, badge_color)) = item.icon_badge {
-                let anchor_rect = Rect::new(
-                    card_rect.origin.x + 6.0,
-                    card_rect.origin.y + (card_rect.size.y - 16.0).max(0.0) * 0.5,
-                    16.0_f32.min(card_rect.size.x.max(0.0)),
-                    16.0_f32.min(card_rect.size.y.max(0.0)),
+
+            // 前置 16×16 WidgetIcon 槽位（与 TabsDesc(ShellChrome) 同源渲染）。
+            let mut icon_anchor_rect = None;
+            if item.icon != WidgetIcon::None
+                && content_left + SHELL_CHROME_ICON_SIZE <= content_right
+                && card_rect.size.y >= SHELL_CHROME_ICON_SIZE
+            {
+                let icon_rect = Rect::new(
+                    content_left,
+                    card_rect.origin.y + (card_rect.size.y - SHELL_CHROME_ICON_SIZE) * 0.5,
+                    SHELL_CHROME_ICON_SIZE,
+                    SHELL_CHROME_ICON_SIZE,
                 );
+                push_widget_icon_command_with_opacity(
+                    &item.icon,
+                    icon_rect,
+                    SHELL_CHROME_ICON_SIZE,
+                    text_token,
+                    item_opacity,
+                    self.interaction_blocked,
+                    text_z,
+                    &mut out.icons,
+                );
+                icon_anchor_rect = Some(icon_rect);
+                content_left += SHELL_CHROME_ICON_SIZE + SHELL_CHROME_ICON_LABEL_GAP;
+            }
+
+            if let Some((badge_icon, badge_color)) = item.icon_badge {
+                let anchor_rect = icon_anchor_rect.unwrap_or_else(|| {
+                    Rect::new(
+                        card_rect.origin.x + 6.0,
+                        card_rect.origin.y + (card_rect.size.y - 16.0).max(0.0) * 0.5,
+                        16.0_f32.min(card_rect.size.x.max(0.0)),
+                        16.0_f32.min(card_rect.size.y.max(0.0)),
+                    )
+                });
                 let badge_rect = icon_badge_rect(anchor_rect);
                 if badge_rect.width() > 0.0 && badge_rect.height() > 0.0 {
-                    let color = badge_color.unwrap_or(if item.active {
-                        Token::TEXT_PRIMARY
-                    } else {
-                        Token::TEXT_SECONDARY
-                    });
+                    let color = badge_color.unwrap_or(text_token);
                     out.icons.push(IconDrawCommand::centered(
                         IconSource::fluent(badge_icon),
                         badge_rect,
@@ -2012,7 +2071,7 @@ impl UiWidget for WorkspaceTabStripWidget {
                 }
             }
 
-            // Tab title label.
+            // Tab title label（共享 BODY 14.0px、激活 600 / 非激活 400 字重）。
             let label_rect = Rect::new(
                 content_left,
                 card_rect.origin.y,
@@ -2020,16 +2079,11 @@ impl UiWidget for WorkspaceTabStripWidget {
                 card_rect.size.y,
             );
             if label_rect.size.x > 4.0 {
-                let text_token = if item.active {
-                    Token::TEXT_PRIMARY
-                } else {
-                    Token::TEXT_SECONDARY
-                };
                 let shaped = text_ctx.shape_line_ellipsized(
                     &item.title,
                     label_rect,
-                    12.0,
-                    500,
+                    font_size,
+                    font_weight,
                     AlignX::Left,
                     AlignY::Middle,
                 );
@@ -2065,16 +2119,21 @@ impl UiWidget for WorkspaceTabStripWidget {
             ));
 
             // 独立 `×` 关闭钮：热区 Z 值高于 Tab 卡片主体，保证悬停/按下 `×` 严格屏蔽 Tab 起拖；
-            // 使用双交叉几何描边绘制清晰 `×` 字形，彻底替代旧版空方框。
+            // 复用共享 ShellChrome 4px 圆角五态悬停/按压底框与双交叉解析 `×` 字形。
             if let Some(close_rect) = strip_layout.close_rects[index] {
                 let close_key = workspace_tab_close_node(self.group_key, item.slot_id);
-                let close_token = if item.active {
-                    Token::TEXT_PRIMARY
+                let close_phase = self.node_pointer_phase(close_key);
+                let close_token = if self.interaction_blocked {
+                    chrome_tokens.text_disabled
+                } else if item.active || close_phase != PointerPhase::Idle {
+                    chrome_tokens.close_fg
                 } else {
-                    Token::TEXT_SECONDARY
+                    chrome_tokens.close_fg_inactive
                 };
-                emit_tab_close_glyph(
+                emit_shell_chrome_close_button_primitives(
                     close_rect,
+                    close_phase,
+                    self.interaction_blocked,
                     close_token,
                     close_z.saturating_add(1),
                     opacity,
@@ -2300,7 +2359,8 @@ impl UiWidget for WorkspacePaneFrameWidget {
             }
             out.surfaces.push(chrome);
         }
-        // 动态聚焦选框在静态结构边外侧纯外扩绘制（直角 0.0 保持直角），非聚焦态透明以维持图元数恒定。
+        // 动态聚焦选框仅在分屏或嵌套态显示，单窗格顶层透明占位以消除标签栏下沿贯穿蓝线并守住恒定图元数。
+        let show_focus_outline = self.focused && (self.is_split || self.nesting_depth > 0);
         let outline_idx = out.primitives.len();
         out.primitives.push(outset_outline(
             rect,
@@ -2308,7 +2368,7 @@ impl UiWidget for WorkspacePaneFrameWidget {
             metrics.focus_border_token,
             1.5,
             0.0,
-            if self.focused { 1.0 } else { 0.0 },
+            if show_focus_outline { 1.0 } else { 0.0 },
             self.z.saturating_add(1),
         ));
         out.record_outset_outline(crate::OutsetOutlineSpec::uniform(
@@ -3794,7 +3854,7 @@ mod tests {
         };
         let rect = Rect::new(0.0, 0.0, 640.0, 480.0);
 
-        // 单窗格 depth == 0：不发射全幅面板底板，不触发 AcrylicPreset::Pane 模糊，仅保留聚焦外扩选框。
+        // 单窗格 depth == 0：不发射全幅面板底板，聚焦外扩选框透明占位（opacity = 0.0）消除顶层蓝线。
         let single_out = WorkspacePaneFrameWidget::new(0, true).emit_laid_out(
             90,
             rect,
@@ -3805,7 +3865,18 @@ mod tests {
         assert!(single_out.surfaces.is_empty());
         assert_eq!(single_out.primitives.len(), 1);
         assert_eq!(single_out.primitives[0].prim_type(), PrimType::Stroke);
-        assert!((single_out.primitives[0].opacity() - 1.0).abs() < 0.01);
+        assert_eq!(single_out.primitives[0].opacity(), 0.0);
+
+        // 嵌套 depth == 1 聚焦态（即便未显式分屏）：聚焦外扩选框应可见（opacity = 1.0）。
+        let nested_focused = WorkspacePaneFrameWidget::new(1, true).emit_laid_out(
+            92,
+            rect,
+            ControlState::default(),
+            &(),
+            &mut ctx,
+        );
+        assert_eq!(nested_focused.primitives.len(), 1);
+        assert!((nested_focused.primitives[0].opacity() - 1.0).abs() < 0.01);
 
         let mut single_col = crate::SceneCollector::new(0);
         single_col.set_surface_context(crate::SurfaceContext::default());
@@ -4032,7 +4103,7 @@ mod tests {
             caret_blink_visible: true,
         };
 
-        // 1. 非活跃标签卡保持非浮层合规底面（Token::SURFACE，不误用浮层令牌）。
+        // 1. 内嵌工作区标签条遵循共享 ShellChrome 视觉：激活卡用 CHROME_SURFACE，非激活卡透明（Token::NONE）。
         let mut active_tab = WorkspaceTabVisualItem::new(1, "Active");
         active_tab.active = true;
         let tab_strip = WorkspaceTabStripWidget::embedded(
@@ -4050,8 +4121,16 @@ mod tests {
             strip_out
                 .primitives
                 .iter()
-                .any(|p| p.fill_token_or_uv == u32::from(Token::SURFACE.raw())),
-            "inactive tab card must use non-overlay Token::SURFACE"
+                .any(|p| p.fill_token_or_uv == u32::from(Token::CHROME_SURFACE.raw())),
+            "active tab card must use shared ShellChrome Token::CHROME_SURFACE"
+        );
+        assert!(
+            strip_out
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::RoundedRect
+                    && p.fill_token_or_uv == u32::from(Token::NONE.raw())),
+            "inactive tab card must remain transparent Token::NONE"
         );
         assert!(
             strip_out
@@ -4280,5 +4359,216 @@ mod tests {
             fused_prim_counts.windows(2).all(|w| w[0] == w[1]),
             "horizontal add dropdown must maintain stable primitive count across states: {fused_prim_counts:?}"
         );
+    }
+
+    #[test]
+    fn fused_layout_enforces_shell_left_inset_when_left_reserved_is_zero() {
+        let items = vec![
+            WorkspaceTabVisualItem::new(1, "Alpha"),
+            WorkspaceTabVisualItem::new(2, "Beta"),
+        ];
+        let bar = Rect::new(0.0, 0.0, 960.0, TITLE_BAR_FUSED_HEIGHT);
+        let no_pill = compute_fused_title_bar_layout(
+            bar,
+            &items,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            138.0,
+        );
+        assert!(
+            (no_pill.tab_strip.bounds.origin.x - 8.0).abs() < 1e-4,
+            "fused layout must reserve at least TAB_SHELL_LEFT_INSET (8.0)"
+        );
+        assert!((no_pill.tab_strip.tab_rects[0].origin.x - 8.0).abs() < 1e-4);
+        assert!((no_pill.tab_strip.tab_rects[0].origin.y - 10.0).abs() < 1e-4);
+        assert!((no_pill.tab_strip.tab_rects[0].size.y - 38.0).abs() < 1e-4);
+
+        let with_pill = compute_fused_title_bar_layout(
+            bar,
+            &items,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            120.0,
+            138.0,
+        );
+        assert!((with_pill.tab_strip.bounds.origin.x - 120.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn workspace_tab_strip_consumes_shared_shell_chrome_visuals_icons_and_pointer_states() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        let mut active = WorkspaceTabVisualItem::new(1, "Editor");
+        active.active = true;
+        active.icon = WidgetIcon::fluent(FluentIcon::Documents);
+        let mut second = WorkspaceTabVisualItem::new(2, "Console");
+        second.icon = WidgetIcon::fluent(FluentIcon::Terminal);
+        let third = WorkspaceTabVisualItem::new(3, "Logs");
+        let items = vec![active, second, third];
+
+        let group_key = 0x7788u64;
+        let second_card_key = workspace_tab_card_node(group_key, 2);
+        let second_close_key = workspace_tab_close_node(group_key, 2);
+        let bar_rect = Rect::new(0.0, 0.0, 960.0, TITLE_BAR_FUSED_HEIGHT);
+
+        let idle_out = WorkspaceTabStripWidget::fused(group_key, items.clone(), 138.0, 99)
+            .emit_laid_out(1, bar_rect, ControlState::default(), &(), &mut ctx);
+        let hover_card_out = WorkspaceTabStripWidget::fused(group_key, items.clone(), 138.0, 99)
+            .with_pointer_state(Some(second_card_key), None, None)
+            .emit_laid_out(1, bar_rect, ControlState::default(), &(), &mut ctx);
+        let press_card_out = WorkspaceTabStripWidget::fused(group_key, items.clone(), 138.0, 99)
+            .with_pointer_state(Some(second_card_key), Some(second_card_key), None)
+            .emit_laid_out(1, bar_rect, ControlState::default(), &(), &mut ctx);
+        let hover_close_out = WorkspaceTabStripWidget::fused(group_key, items.clone(), 138.0, 99)
+            .with_pointer_state(Some(second_close_key), None, None)
+            .emit_laid_out(1, bar_rect, ControlState::default(), &(), &mut ctx);
+        let press_close_out = WorkspaceTabStripWidget::fused(group_key, items.clone(), 138.0, 99)
+            .with_pointer_state(Some(second_close_key), Some(second_close_key), None)
+            .emit_laid_out(1, bar_rect, ControlState::default(), &(), &mut ctx);
+
+        // 恒定图元数不变量：悬停/按压卡片与关闭钮均不得增删图元数量。
+        let expected_prims = idle_out.primitives.len();
+        assert_eq!(hover_card_out.primitives.len(), expected_prims);
+        assert_eq!(press_card_out.primitives.len(), expected_prims);
+        assert_eq!(hover_close_out.primitives.len(), expected_prims);
+        assert_eq!(press_close_out.primitives.len(), expected_prims);
+
+        // 融合态底板 HEADER_BG、激活卡片 CHROME_SURFACE + [8,8,0,0] + 无默认边框 + 2 个可见外凹圆角。
+        assert_eq!(
+            idle_out.primitives[0].fill_token_or_uv,
+            u32::from(Token::HEADER_BG.raw())
+        );
+        let active_card = idle_out
+            .primitives
+            .iter()
+            .find(|p| {
+                p.prim_type() == PrimType::RoundedRect
+                    && p.fill_token_or_uv == u32::from(Token::CHROME_SURFACE.raw())
+            })
+            .expect("active fused tab must use CHROME_SURFACE");
+        assert_eq!(active_card.radii(), [8.0, 8.0, 0.0, 0.0]);
+        assert_eq!(
+            active_card.border_token_or_tex,
+            u32::from(Token::NONE.raw())
+        );
+
+        let visible_flares = idle_out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::ConcaveCorner && p.opacity() > 0.5)
+            .count();
+        assert_eq!(
+            visible_flares, 2,
+            "only active tab emits 2 visible concave flares"
+        );
+
+        // 相邻非激活标签（2 与 3）之间应存在 1 条可见 1×16px DIVIDER 竖线。
+        let visible_dividers = idle_out
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.prim_type() == PrimType::Line
+                    && p.fill_token_or_uv == u32::from(Token::DIVIDER.raw())
+                    && p.opacity() > 0.5
+                    && (p.size[0] - 1.0).abs() < 0.01
+                    && (p.size[1] - 16.0).abs() < 0.01
+            })
+            .count();
+        assert_eq!(visible_dividers, 1);
+
+        // 前置 WidgetIcon 被正确渲染为 IconDrawCommand。
+        assert!(idle_out.icons.iter().any(|ic| matches!(
+            ic.source,
+            IconSource::Fluent {
+                icon: FluentIcon::Documents,
+                ..
+            }
+        )));
+        assert!(idle_out.icons.iter().any(|ic| matches!(
+            ic.source,
+            IconSource::Fluent {
+                icon: FluentIcon::Terminal,
+                ..
+            }
+        )));
+
+        // 非激活标签悬停态 NAV_HOVER、按压态 PRESSED。
+        assert!(hover_card_out.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == u32::from(Token::NAV_HOVER.raw())
+        }));
+        assert!(press_card_out.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == u32::from(Token::PRESSED.raw())
+        }));
+
+        // 关闭按钮悬停/按压态独立呈现 4px 圆角 HOVER/PRESSED 底框，不串扰标签卡片。
+        assert!(hover_close_out.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == u32::from(Token::HOVER.raw())
+                && p.radii() == [4.0; 4]
+        }));
+        assert!(
+            hover_close_out
+                .primitives
+                .iter()
+                .all(|p| { p.fill_token_or_uv != u32::from(Token::NAV_HOVER.raw()) })
+        );
+        assert!(press_close_out.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == u32::from(Token::PRESSED.raw())
+                && p.radii() == [4.0; 4]
+                && (p.size[0] - TAB_CLOSE_HIT_SIZE).abs() < 0.01
+        }));
+
+        // 关闭按钮热区 Z 序严格高于标签卡片主体。
+        let card_hit = idle_out
+            .sub_hits
+            .iter()
+            .find(|h| h.node == second_card_key)
+            .expect("tab card hit");
+        let close_hit = idle_out
+            .sub_hits
+            .iter()
+            .find(|h| h.node == second_close_key)
+            .expect("tab close hit");
+        assert!(close_hit.z > card_hit.z);
+
+        // 分屏内嵌态（36dp）：保留 SURFACE_SUNKEN 条底板 + 紧凑 4px 顶留白（32px 卡片高）+ 共享 ShellChrome 视觉。
+        let embedded_rect = Rect::new(0.0, 0.0, 640.0, 36.0);
+        let embedded_out = WorkspaceTabStripWidget::embedded(group_key, items).emit_laid_out(
+            2,
+            embedded_rect,
+            ControlState::default(),
+            &(),
+            &mut ctx,
+        );
+        assert_eq!(
+            embedded_out.primitives[0].fill_token_or_uv,
+            u32::from(Token::SURFACE_SUNKEN.raw())
+        );
+        let embedded_active = embedded_out
+            .primitives
+            .iter()
+            .find(|p| {
+                p.prim_type() == PrimType::RoundedRect
+                    && p.fill_token_or_uv == u32::from(Token::CHROME_SURFACE.raw())
+            })
+            .expect("embedded active tab must use CHROME_SURFACE");
+        assert!((embedded_active.local_pos[1] - 4.0).abs() < 1e-4);
+        assert!((embedded_active.size[1] - 32.0).abs() < 1e-4);
     }
 }

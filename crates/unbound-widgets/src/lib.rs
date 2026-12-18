@@ -38,6 +38,7 @@ pub mod procedural_grid;
 pub mod reorder;
 pub mod search_box;
 pub mod shell;
+pub mod shell_chrome_tabs;
 pub mod shortcut_hint_popover;
 #[cfg(feature = "parity-fixtures")]
 pub mod slot_fixture;
@@ -205,6 +206,18 @@ pub use shell::{
     ShellIconDesc, WidgetIcon, emit_brand_badge, emit_feature_card, emit_hero_backdrop,
     emit_icon_button, icon_badge_rect, push_icon_badge_command, push_widget_icon_command,
     push_widget_icon_command_with_opacity,
+};
+pub use shell_chrome_tabs::{
+    SHELL_CHROME_ACTIVE_FONT_WEIGHT, SHELL_CHROME_CLOSE_GLYPH_SIZE, SHELL_CHROME_CLOSE_HIT_SIZE,
+    SHELL_CHROME_CLOSE_RADIUS, SHELL_CHROME_COMPACT_MIN_TOP_INSET, SHELL_CHROME_CORNER_RADIUS,
+    SHELL_CHROME_DIVIDER_HEIGHT, SHELL_CHROME_DIVIDER_WIDTH, SHELL_CHROME_FONT_SIZE,
+    SHELL_CHROME_ICON_LABEL_GAP, SHELL_CHROME_ICON_LEFT_INSET, SHELL_CHROME_ICON_SIZE,
+    SHELL_CHROME_INACTIVE_FONT_WEIGHT, SHELL_CHROME_INACTIVE_RADIUS, SHELL_CHROME_ITEM_HEIGHT,
+    SHELL_CHROME_LEFT_INSET, SHELL_CHROME_TOP_INSET, ShellChromeTabTokens,
+    emit_shell_chrome_close_button_primitives, emit_shell_chrome_close_glyph,
+    emit_shell_chrome_concave_flares, emit_shell_chrome_tab_card_surface,
+    emit_shell_chrome_tab_divider, shell_chrome_attached_top_inset, shell_chrome_card_fill,
+    shell_chrome_card_radii, shell_chrome_text_style,
 };
 pub use surface_chrome::{
     OverlayElevationTier, ResolvedSurfaceChrome, SurfaceChrome, SurfaceContext, SurfaceOverride,

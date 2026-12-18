@@ -2,7 +2,7 @@
 
 - **状态**：已接受（Accepted）
 - **日期**：2026-12-17
-- **关联工单**：`#2041`（子工单 `#2042`、`#2043`、`#2044`、`#2045`）
+- **关联工单**：`#2041`（子工单 `#2042`、`#2043`、`#2044`、`#2045`）；`#2170`（子工单 `#2173` 紧凑 `ShellChrome` 顶栏升级）
 - **关联 ADR**：
   - **重申与延续**：`ADR-0024`（`TreeView` 默认 `Standard (36px)` 行高契约）、`ADR-0062`（框架零磁盘 I/O 与 `ScrollPersistence::Ephemeral`）、`ADR-0071`（静止零空转与按需重绘）、`ADR-0074` / `ADR-0075` / `ADR-0077` / `ADR-0080`（`UiWorld` 零污染、`DEBUG_LAYER` 与 `DEVTOOLS_KEY_BASE` 键空间隔离）、`ADR-0078`（单色 `FluentIcon` 边界）
 
@@ -32,9 +32,10 @@
 - **紧凑密度（`TreeViewDensity::Dense`）**：为 DevTools 提供 `22px` 紧凑行高、`14px` 缩进步长与水平内容宽度量，接入统一 `ScrollableArea` 双轴滚动与 `reveal_node`（展开祖先链并自动滚动至视口内）。
 - **级联右键菜单**：通过 `DevToolsWidgetAdapter` 统一发射 `Elements` / `VRAM` / `Frame` 树形行与级联上下文子菜单，全部命中热区、无障碍节点与焦点指令确定性重映射至 `DEVTOOLS_KEY_BASE` 与 `DEBUG_LAYER`。
 
-### 2.3 顶栏面板条迁移至 `tabs.rs` 与 `+` 面板勾选菜单（`#2045`）
+### 2.3 顶栏面板条迁移至 `tabs.rs` 紧凑 `ShellChrome` 与 `+` 面板勾选菜单（`#2045` / `#2173`）
 
-- **单源组件迁移**：通过 `DevToolsWidgetAdapter::emit_panel_tabs` 将 DevTools 顶栏迁移至 `unbound_widgets::tabs`（`TabViewStyle::Standard` + `TabWidthMode::Adaptive { min_width: 72.0, max_width: 144.0 }`，工具栏宽度 `< 280px` 时收紧至 `min_width: 56.0`），锁定 `DEVTOOLS_TOOLBAR_HEIGHT = 36.0` 零高度膨胀；保留 `Console` 未读错误/告警角标（窄屏优雅降级）与顶栏横向/纵向滚轮水平溢出滚动。暂不开 Tab 拖拽重排。
+- **单源组件迁移与紧凑 `ShellChrome` 契约**：通过 `DevToolsWidgetAdapter::emit_panel_tabs` 将 DevTools 顶栏迁移至 `unbound_widgets::tabs`（`TabViewStyle::ShellChrome` + `with_shell_bottom_divider(true)` + `TabWidthMode::Adaptive { min_width: 72.0, max_width: 144.0 }`，工具栏宽度 `< 280px` 时收紧至 `min_width: 56.0`），锁定 `DEVTOOLS_TOOLBAR_HEIGHT = 36.0` 零高度膨胀；紧凑高度下保留 `4.0px` 顶部留白（激活卡片高 `32.0px`）并与顶栏底边贴齐；保留 `Console` 未读错误/告警角标（窄屏优雅降级）与顶栏横向/纵向滚轮水平溢出滚动。暂不开 Tab 拖拽重排。
+- **底板对比度、底线衔接与二级 Pivot 边界**：DevTools 顶部工具栏底板采用 `Token::SURFACE_SUNKEN`，确保亮/暗色模式下 `Token::CHROME_SURFACE` 激活标签卡片均有清晰视觉阶梯；`panel_tabs_rect` 纵向占满 `toolbar_rect.origin.y .. toolbar_rect.max().y`，工具栏在标签区左右两侧补齐 `1px Token::DIVIDER` 底线并与标签区内部 `shell_bottom_divider` 无缝衔接，绕过激活标签与左右 `8px` 外凹圆角避免底线贯穿或外凹角悬空。详情区底部二级 Pivot 标签栏（「样式 / 无障碍 / 事件」）保持下划线式不变。
 - **最少 1 面板不变量与关闭回退**：`DevToolsState::open_panels` 维护当前打开的顶层面板有序集合，至少保留 1 个可见面板；仅剩 1 项时隐藏该 Tab 的关闭按钮（`closable = false`）并在 `+` 菜单中置灰禁选；关闭当前激活面板时自动切换至相邻存活面板（优先右侧同索引，否则左侧）。
 - **末位 `+` 菜单与双窗键盘闭环**：末位 `+` 按钮接入 `DevToolsOverlayMenuKind::PanelAddMenu`，弹出原生勾选 `MenuDesc` 列出全部 5 个面板（含单色 `FluentIcon` 与勾选态），纳入 `close_all_devtools_menus`、点击外部关闭及停靠/独立双窗键盘会话闭环（`↑`/`↓`/`Enter`/`Esc` 与焦点归还）；`PrimaryMod+[` / `]` 仅在当前打开面板间循环。
 - **键空间与容器热区隔离**：`emit_panel_tabs` 将 `tab_item_node`、`tab_close_node`、`tab_add_node` 在 `sub_hits`、`sub_a11y`、`a11y.active_descendant` 与 `focus_emits` 中全部确定性重映射至 `DEVTOOLS_KEY_BASE`，并显式清除容器兜底热区 `out.hit = None`。

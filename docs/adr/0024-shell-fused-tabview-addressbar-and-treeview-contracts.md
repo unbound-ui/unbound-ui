@@ -68,6 +68,12 @@
      - `Movement` 关 + `SurfaceFade` 开时，展开瞬切空间位移并仅保留 `120ms` 淡入、折叠直接瞬切；`SurfaceFade` 关 + `Movement` 开时，保留高度裁切与平滑让位并取消淡入淡出；两者均关或 `reduced_motion == true` 时 `0ms` 瞬切；
      - 废弃并直接移除 `step_tree_view_chevron_dirty`，统一替换为 `step_tree_view_animations_dirty`（零兼容层），在一处步进箭头旋转、子树展开/折叠过渡与懒加载骨架门控，仅在产生视觉变化时返回 `DirtyFlags::PAINT` 并配合 `next_discrete_wake_ms()` 守卫 0-FPS 静止契约。
 
+7. **共享 `ShellChrome` 视觉真值源、单窗格聚焦外框抑制与 `Standard` 指示条契约（Spec `#2170` / `#2171` / `#2172` / `#2173`）**：
+   - **唯一视觉真值源（`shell_chrome_tabs.rs`）**：在 `unbound-widgets` 内抽取 `shell_chrome_tabs` 作为 `TabViewStyle::ShellChrome`（`tabs.rs`）与 `WorkspaceTabStripWidget`（`workspace_chrome.rs` 融合态 `48dp` 及分屏内嵌态 `36dp`）的共享视觉内核，统一冻结卡片底面（`CHROME_SURFACE` / `NONE` / `NAV_HOVER` / `PRESSED`）、顶部 `8px` 圆角（`[8, 8, 0, 0]`）、底部左右 `8px` 解析外凹圆角（`concave_corner_with_opacity`）、默认无四周硬描边、相邻非激活标签间 `1×16px Token::DIVIDER` 竖线、前置 `16×16` `WidgetIcon` 槽位、带 `4px` 圆角悬停/按压底框的 `24×24` 关闭按钮、`BODY (14.0px)` 激活 `600`/非激活 `400` 字重，以及 `SHELL_CHROME_LEFT_INSET = 8.0` 首标签左留白。
+   - **双档高度垂直留白契约（`shell_chrome_attached_top_inset`）**：标准融合态（`48dp`）精确保持 `10.0px` 顶留白 + `38.0px` 卡片高度零像素变化；紧凑高度（如 `36dp` 分屏内嵌标签条与 `ADR-0139` 2.3 节 DevTools 顶栏）保留 `4.0px` 顶留白 + `32.0px` 卡片高度并贴底对齐，配合 `with_shell_bottom_divider(true)` 绕过激活卡片与外凹角绘制 `1px DIVIDER`。
+   - **工作区单标签交互态与单窗格顶层聚焦外框抑制**：`WorkspaceTabStripWidget` 与 `WorkspaceWindowShell` 透传单标签卡片本体与单关闭按钮独立 `Hovered` / `Pressed` 态（关闭钮热区 Z 序严格高于卡片本体）并完整透传标签图标；`WorkspacePaneFrameWidget::emit_laid_out` 仅在分屏或嵌套态（`focused && (is_split || nesting_depth > 0)`）点亮 `focus_border_token` 外扩聚焦框，单窗格顶层（`nesting_depth == 0 && !is_split`）置 `opacity = 0.0` 以抑制底部贯穿蓝线，同时维持 24 态恒定图元槽位。
+   - **`TabViewStyle::Standard` 渲染与排版修复**：`Standard` 模式底部 `2px Token::PRIMARY` 选中指示条抬升至 `desc.z.saturating_add(1)` 消除同 Z 不透明底板遮挡；含图标或关闭钮时标签文字采用左对齐（纯文字 Pivot 保持居中），关闭钮统一补齐 `4px` 圆角悬停/按压底框。
+
 ## 后果
 
 - 任何使用 `unbound-ui` 的桌面文件管理器或多标签工作台均可直接通过标准 `ViewBuilder` API 组装出与 Windows 11 资源管理器视觉及交互一致的三层壳层（融合标签标题栏 → 双模地址/搜索栏 → 紧凑 `CommandBar` + 虚拟化导航树）与原生密度上下文菜单，无需在应用层自建绕行控件。

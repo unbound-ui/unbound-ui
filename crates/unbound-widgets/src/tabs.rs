@@ -17,11 +17,16 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::frame::{NavigationTransitionInfo, infer_horizontal_transition};
-use crate::primitive::{
-    concave_corner_with_opacity, curve_stroke, glyphs_with_opacity, instance, outlined,
-    outset_outline_radii, surface,
-};
+use crate::primitive::{glyphs_with_opacity, instance, outset_outline_radii, surface};
 use crate::shell::{WidgetIcon, push_icon_badge_command, push_widget_icon_command_with_opacity};
+use crate::shell_chrome_tabs::{
+    SHELL_CHROME_ACTIVE_FONT_WEIGHT, SHELL_CHROME_CLOSE_GLYPH_SIZE, SHELL_CHROME_CLOSE_HIT_SIZE,
+    SHELL_CHROME_CORNER_RADIUS, SHELL_CHROME_FONT_SIZE, SHELL_CHROME_INACTIVE_FONT_WEIGHT,
+    SHELL_CHROME_INACTIVE_RADIUS, SHELL_CHROME_ITEM_HEIGHT, SHELL_CHROME_LEFT_INSET,
+    SHELL_CHROME_TOP_INSET, ShellChromeTabTokens, emit_shell_chrome_close_button_primitives,
+    emit_shell_chrome_concave_flares, emit_shell_chrome_tab_card_surface,
+    emit_shell_chrome_tab_divider, shell_chrome_attached_top_inset, shell_chrome_card_radii,
+};
 use crate::switch::CONTROL_LAYER;
 use crate::tab_strip_actions::{
     TAB_STRIP_ACTION_BUTTON_WIDTH, TAB_STRIP_ACTION_DIVIDER_GAP, TAB_STRIP_ACTION_DIVIDER_H,
@@ -45,25 +50,25 @@ pub const TAB_MAX_WIDTH: f32 = 240.0;
 pub const TAB_STRIP_HEIGHT: f32 = 48.0;
 
 /// 标签页标准圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
-const TAB_RADIUS: f32 = 4.0;
+const TAB_RADIUS: f32 = SHELL_CHROME_INACTIVE_RADIUS;
 
 /// 壳层融合态选中标签顶部圆角半径（对齐 WinUI `OverlayCornerRadius = 8`）。
-pub const TAB_SHELL_CORNER_RADIUS: f32 = 8.0;
+pub const TAB_SHELL_CORNER_RADIUS: f32 = SHELL_CHROME_CORNER_RADIUS;
 
 /// 壳层融合态标签卡片高度（对齐 Win11 原生 `36–38px` 尺度，取 `38px`）。
-pub const TAB_SHELL_ITEM_HEIGHT: f32 = 38.0;
+pub const TAB_SHELL_ITEM_HEIGHT: f32 = SHELL_CHROME_ITEM_HEIGHT;
 
 /// 壳层融合态顶部留白（`48px` 融合标题栏减去 `38px` 标签卡片高度 = `10px`）。
-pub const TAB_SHELL_TOP_INSET: f32 = 10.0;
+pub const TAB_SHELL_TOP_INSET: f32 = SHELL_CHROME_TOP_INSET;
 
 /// 壳层融合态首个标签左侧留白（不小于外凹圆角半径 `8px`，防止首标签左外凹角被左边界裁切）。
-pub const TAB_SHELL_LEFT_INSET: f32 = TAB_SHELL_CORNER_RADIUS;
+pub const TAB_SHELL_LEFT_INSET: f32 = SHELL_CHROME_LEFT_INSET;
 
 /// 关闭按钮图标宽度（对齐 Win11 标签页 `12px` 关闭叉号尺度）。
-pub const TAB_CLOSE: f32 = 12.0;
+pub const TAB_CLOSE: f32 = SHELL_CHROME_CLOSE_GLYPH_SIZE;
 
 /// 壳层融合态关闭按钮独立命中盒边长（24×24，内部居中 12×12 关闭叉号图标）。
-pub const TAB_CLOSE_HIT_SIZE: f32 = 24.0;
+pub const TAB_CLOSE_HIT_SIZE: f32 = SHELL_CHROME_CLOSE_HIT_SIZE;
 
 /// 壳层融合态“+”新增按钮宽度（32×28，圆角 4px）。
 pub const TAB_ADD_WIDTH: f32 = 32.0;
@@ -671,8 +676,7 @@ impl TabsDesc {
                 (top, bottom)
             }
             TabViewStyle::ShellChrome => {
-                let top =
-                    (self.rect.size.y - TAB_SHELL_ITEM_HEIGHT).clamp(0.0, TAB_SHELL_TOP_INSET);
+                let top = shell_chrome_attached_top_inset(self.rect.size.y);
                 (top, 0.0)
             }
         }
@@ -1470,8 +1474,15 @@ impl TabsTokens {
     /// Win11 壳层融合态配色集（激活标签与底部外凹圆角共享半透明云母叠加层 [`Token::CHROME_SURFACE`]）。
     #[must_use]
     pub fn shell_chrome() -> Self {
+        let shared = ShellChromeTabTokens::attached();
         Self {
-            tab_active: Token::CHROME_SURFACE,
+            tab: shared.inactive_fill,
+            tab_hover: shared.hover_fill,
+            tab_active: shared.active_fill,
+            tab_text: shared.text_inactive,
+            tab_text_active: shared.text_active,
+            close: shared.close_fg,
+            close_hover: shared.close_fg,
             ..Self::standard()
         }
     }
@@ -1479,8 +1490,9 @@ impl TabsTokens {
     /// Win11 壳层融合态「无底部横带」独立浮起配色集（激活标签采用与窗口底色 [`Token::SURFACE`] 明确区分的 [`Token::SURFACE_RAISED`]）。
     #[must_use]
     pub fn shell_chrome_detached() -> Self {
+        let shared = ShellChromeTabTokens::detached();
         Self {
-            tab_active: Token::SURFACE_RAISED,
+            tab_active: shared.active_fill,
             ..Self::shell_chrome()
         }
     }
@@ -1523,11 +1535,12 @@ pub fn emit_tabs_strip(desc: &TabsDesc, state: &TabsState, tokens: TabsTokens) -
                 desc.z,
             ));
             if desc.count() > 0 {
+                // 抬升至 `desc.z + 1`，避免被同 Z 序 `emit_tab` 不透明激活底板覆盖（#2171）。
                 primitives.push(surface(
                     state.indicator_rect(desc),
                     1.0,
                     tokens.indicator,
-                    desc.z,
+                    desc.z.saturating_add(1),
                 ));
             }
         }
@@ -1643,40 +1656,29 @@ pub fn emit_tab(
         }
         TabViewStyle::ShellChrome => {
             let detached = desc.shell_detached_chrome;
-            let radii = if active {
-                if detached {
-                    [TAB_SHELL_CORNER_RADIUS; 4]
-                } else {
-                    [TAB_SHELL_CORNER_RADIUS, TAB_SHELL_CORNER_RADIUS, 0.0, 0.0]
-                }
-            } else {
-                [TAB_RADIUS; 4]
-            };
+            let radii = shell_chrome_card_radii(active, detached);
             let active_fill = if detached && tokens.tab_active == Token::CHROME_SURFACE {
                 Token::SURFACE_RAISED
             } else {
                 tokens.tab_active
             };
-            let fill = if active {
-                active_fill
-            } else if control.phase == PointerPhase::Pressed {
-                Token::PRESSED
-            } else if control.phase == PointerPhase::Hovered {
-                tokens.tab_hover
-            } else {
-                tokens.tab
+            let shared_tokens = ShellChromeTabTokens {
+                active_fill,
+                inactive_fill: tokens.tab,
+                hover_fill: tokens.tab_hover,
+                ..ShellChromeTabTokens::attached()
             };
-            // 1. 标签卡片底板（attached 选中态顶圆角 8px + 底直角 0px；detached 无横带模式四角 8px 独立浮起）。
-            primitives.push(instance(
+            // 1. 标签卡片底板（共享 ShellChrome 视觉内核：attached 顶圆角 8px + 底直角 0px；detached 四角 8px）。
+            primitives.push(emit_shell_chrome_tab_card_surface(
                 rect,
-                radii,
-                fill,
+                active,
+                detached,
+                control.phase,
+                shared_tokens,
                 Token::NONE,
                 0.0,
-                0.0,
-                PrimType::RoundedRect,
-                SubElement::Background,
                 desc.z,
+                1.0,
             ));
             // 2~4. 选中态顶/左/右 1px CARD_BORDER 描边（无底边），非选中态透明度 0 保持图元数恒定。
             let border_opacity = if active && desc.shell_active_border {
@@ -1746,55 +1748,21 @@ pub fn emit_tab(
                 && control.phase == PointerPhase::Idle
                 && index + 1 < desc.count()
                 && index + 1 != active_idx;
-            let div_h = 16.0f32.min(rect.size.y);
-            let mut divider = instance(
-                Rect::new(
-                    (rect.max().x - 1.0).max(rect.origin.x),
-                    rect.origin.y + (rect.size.y - div_h) * 0.5,
-                    1.0,
-                    div_h,
-                ),
-                [0.0; 4],
-                Token::DIVIDER,
-                Token::NONE,
-                0.0,
-                0.0,
-                PrimType::Line,
-                SubElement::Background,
+            primitives.push(emit_shell_chrome_tab_divider(
+                rect,
+                show_divider,
+                shared_tokens.divider,
                 desc.z,
-            );
-            divider.z_and_opacity =
-                GpuPrimitiveInstance::pack_z_opacity(desc.z, if show_divider { 1.0 } else { 0.0 });
-            primitives.push(divider);
+                1.0,
+            ));
 
             // 6~7. 左右底部外凹圆角（始终发射以保持 24 态图元数恒定，非激活态与无横带模式不透明度置 0）。
-            let flare_r = TAB_SHELL_CORNER_RADIUS;
-            let flare_opacity = if active && !detached { 1.0 } else { 0.0 };
-            let flare_token = if flare_opacity > 0.0 {
-                active_fill
-            } else {
-                Token::NONE
-            };
-            primitives.push(concave_corner_with_opacity(
-                Rect::new(
-                    rect.origin.x - flare_r,
-                    rect.max().y - flare_r,
-                    flare_r,
-                    flare_r,
-                ),
-                [0.0, 0.0],
-                flare_r,
-                flare_token,
-                flare_opacity,
+            primitives.extend(emit_shell_chrome_concave_flares(
+                rect,
+                active && !detached,
+                active_fill,
                 desc.z,
-            ));
-            primitives.push(concave_corner_with_opacity(
-                Rect::new(rect.max().x, rect.max().y - flare_r, flare_r, flare_r),
-                [flare_r, 0.0],
-                flare_r,
-                flare_token,
-                flare_opacity,
-                desc.z,
+                1.0,
             ));
 
             radii
@@ -1918,69 +1886,17 @@ pub fn emit_tab_close(
     };
     let mut primitives = Vec::with_capacity(4);
     let mut payloads = Vec::with_capacity(2);
-    let close_z = match desc.style {
-        TabViewStyle::Standard => desc.z,
-        TabViewStyle::ShellChrome => desc.z.saturating_add(1),
-    };
-
-    if desc.style == TabViewStyle::ShellChrome {
-        let bg = if disabled {
-            Token::NONE
-        } else if control.phase == PointerPhase::Pressed {
-            Token::PRESSED
-        } else if control.phase == PointerPhase::Hovered {
-            Token::HOVER
-        } else {
-            Token::NONE
-        };
-        primitives.push(outlined(
-            rect,
-            TAB_RADIUS,
-            bg,
-            Token::NONE,
-            0.0,
-            0.0,
-            close_z,
-        ));
-    }
-
-    let glyph_rect = match desc.style {
-        TabViewStyle::Standard => rect,
-        TabViewStyle::ShellChrome => {
-            let icon_size = TAB_CLOSE.min(rect.size.x).min(rect.size.y);
-            Rect::new(
-                rect.origin.x + (rect.size.x - icon_size) * 0.5,
-                rect.origin.y + (rect.size.y - icon_size) * 0.5,
-                icon_size,
-                icon_size,
-            )
-        }
-    };
-    // Win11 标准 `12×12` 关闭叉号图标盒内对角线跨度取 `8.0px`（落在 `8.0..=9.0px` 区间），
-    // 兼顾 100% 与高 DPI 下的锐利度。
-    let span = 8.0f32.min(glyph_rect.size.x - 2.0).max(4.0);
-    let inset = (glyph_rect.size.x - span) * 0.5;
-    let thickness = 1.4;
-    for (start, end) in [
-        (
-            [glyph_rect.origin.x + inset, glyph_rect.origin.y + inset],
-            [glyph_rect.max().x - inset, glyph_rect.max().y - inset],
-        ),
-        (
-            [glyph_rect.max().x - inset, glyph_rect.origin.y + inset],
-            [glyph_rect.origin.x + inset, glyph_rect.max().y - inset],
-        ),
-    ] {
-        curve_stroke(
-            start,
-            end,
-            thickness,
-            color,
-            close_z,
-            &mut primitives,
-            &mut payloads,
-        );
-    }
+    let close_z = desc.z.saturating_add(1);
+    emit_shell_chrome_close_button_primitives(
+        rect,
+        control.phase,
+        disabled,
+        color,
+        close_z,
+        1.0,
+        &mut primitives,
+        &mut payloads,
+    );
     let focus_visual = (control.focus_visible).then(|| crate::FocusVisualSpec::standard(rect, 3.0));
 
     let hit = (!disabled).then(|| {
@@ -2273,10 +2189,7 @@ pub fn emit_tabs_with_action_control_states(
         tabs_focus_scope(node)
             .with_shortcut_context(unbound_input::commands::builtin_contexts::TAB_VIEW),
     );
-    let align_x = match desc.style {
-        TabViewStyle::Standard => crate::ergonomics::AlignX::Center,
-        TabViewStyle::ShellChrome => crate::ergonomics::AlignX::Left,
-    };
+
     let active_idx = st.active_index(desc);
     let base_z = u32::from(desc.z);
     let close_hit_z = base_z.saturating_add(1);
@@ -2306,13 +2219,23 @@ pub fn emit_tabs_with_action_control_states(
         }
         shell_content_right = shell_content_right.max(tab_r.max().x);
         let label_r = desc.label_rect(idx, st.scroll_x);
+        let has_icon = desc.icon_rect(idx, st.scroll_x).is_some();
+        let has_close = desc.close_rect(idx, st.scroll_x).is_some();
+        let align_x = match desc.style {
+            TabViewStyle::Standard if !has_icon && !has_close => crate::ergonomics::AlignX::Center,
+            TabViewStyle::Standard | TabViewStyle::ShellChrome => crate::ergonomics::AlignX::Left,
+        };
         let title = &desc.items[idx].title;
         let glyphs = if label_r.width() > 0.0 {
             text_ctx.shape_line_ellipsized(
                 title,
                 label_r,
-                unbound_theme::typography::font_size::BODY,
-                if idx == active_idx { 600 } else { 400 },
+                SHELL_CHROME_FONT_SIZE,
+                if idx == active_idx {
+                    SHELL_CHROME_ACTIVE_FONT_WEIGHT
+                } else {
+                    SHELL_CHROME_INACTIVE_FONT_WEIGHT
+                },
                 align_x,
                 crate::ergonomics::AlignY::Middle,
             )
@@ -4073,6 +3996,178 @@ mod tests {
                 id: PANEL_ACTION_ID,
                 anchor: panel_r,
             })
+        );
+    }
+
+    #[test]
+    fn shell_chrome_compact_36px_preserves_4px_top_inset_and_48px_zero_regression() {
+        let standard_48 = TabsDesc::new(Rect::new(0.0, 0.0, 600.0, 48.0), &["One", "Two"])
+            .with_style(TabViewStyle::ShellChrome);
+        let tab48 = standard_48.tab_rect(0, 0.0);
+        assert!((tab48.origin.x - 8.0).abs() < 1e-4);
+        assert!((tab48.origin.y - 10.0).abs() < 1e-4);
+        assert!((tab48.size.y - 38.0).abs() < 1e-4);
+
+        let compact_36 = TabsDesc::new(Rect::new(0.0, 0.0, 600.0, 36.0), &["Elements", "Console"])
+            .with_style(TabViewStyle::ShellChrome);
+        let tab36 = compact_36.tab_rect(0, 0.0);
+        assert!((tab36.origin.x - 8.0).abs() < 1e-4);
+        assert!((tab36.origin.y - 4.0).abs() < 1e-4);
+        assert!((tab36.size.y - 32.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn standard_tabs_indicator_z_exceeds_tab_surface_and_close_has_4px_hover_pressed_box() {
+        let desc = TabsDesc::new(Rect::new(0.0, 0.0, 480.0, 36.0), &["One", "Two"]);
+        let mut state = TabsState::new(0);
+        state.snap(&desc);
+        let tokens = TabsTokens::standard();
+
+        let strip = emit_tabs_strip(&desc, &state, tokens);
+        assert_eq!(strip.primitives.len(), 3);
+        let indicator = strip.primitives[2];
+        assert_eq!(indicator.fill_token_or_uv, u32::from(tokens.indicator.raw()));
+
+        let active_tab = emit_tab(&desc, &state, 0, ControlState::default(), &[], tokens);
+        let tab_bg = active_tab.primitives[0];
+        assert!(
+            indicator.depth_u16() > tab_bg.depth_u16(),
+            "Standard indicator z ({}) must exceed active tab surface z ({})",
+            indicator.depth_u16(),
+            tab_bg.depth_u16()
+        );
+
+        let idle_close = emit_tab_close(77, &desc, &state, 0, ControlState::default(), tokens);
+        let hover_close = emit_tab_close(
+            77,
+            &desc,
+            &state,
+            0,
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            tokens,
+        );
+        let pressed_close = emit_tab_close(
+            77,
+            &desc,
+            &state,
+            0,
+            ControlState {
+                phase: PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+            tokens,
+        );
+        assert_eq!(idle_close.primitives.len(), 3);
+        assert_eq!(hover_close.primitives.len(), 3);
+        assert_eq!(pressed_close.primitives.len(), 3);
+        assert_eq!(idle_close.primitives[0].radii(), [4.0; 4]);
+        assert_eq!(
+            idle_close.primitives[0].fill_token_or_uv,
+            u32::from(Token::NONE.raw())
+        );
+        assert_eq!(
+            hover_close.primitives[0].fill_token_or_uv,
+            u32::from(Token::HOVER.raw())
+        );
+        assert_eq!(
+            pressed_close.primitives[0].fill_token_or_uv,
+            u32::from(Token::PRESSED.raw())
+        );
+    }
+
+    #[test]
+    fn standard_tabs_align_left_with_icon_or_close_and_center_when_text_only() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = crate::ergonomics::TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        // 纯文字不可关闭 Standard 标签保持居中对齐。
+        let mut text_only =
+            TabsDesc::new(Rect::new(0.0, 0.0, 240.0, 36.0), &["A"]).with_tab_width(240.0);
+        text_only.closable = false;
+        let state = TabsState::new(0);
+        let label_r_plain = text_only.label_rect(0, 0.0);
+        let out_plain = emit_tabs_with_action_control_states(
+            10,
+            &text_only,
+            &state,
+            &mut text_ctx,
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+        );
+        let plain_glyph_x = out_plain
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Glyph)
+            .map(|p| p.local_pos[0])
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            plain_glyph_x > label_r_plain.origin.x + 60.0,
+            "text-only Standard tab must stay centered, got x={plain_glyph_x} in {label_r_plain:?}"
+        );
+
+        // 含关闭按钮的 Standard 标签文字改为左对齐。
+        let mut closable =
+            TabsDesc::new(Rect::new(0.0, 0.0, 240.0, 36.0), &["A"]).with_tab_width(240.0);
+        closable.closable = true;
+        let label_r_close = closable.label_rect(0, 0.0);
+        let out_close = emit_tabs_with_action_control_states(
+            11,
+            &closable,
+            &state,
+            &mut text_ctx,
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+        );
+        let close_glyph_x = out_close
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Glyph)
+            .map(|p| p.local_pos[0])
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            (close_glyph_x - label_r_close.origin.x).abs() < 16.0,
+            "closable Standard tab must left-align, got x={close_glyph_x} vs left={}",
+            label_r_close.origin.x
+        );
+
+        // 含前置图标且不可关闭的 Standard 标签文字也改为左对齐。
+        let mut with_icon =
+            TabsDesc::new(Rect::new(0.0, 0.0, 240.0, 36.0), &["A"]).with_tab_width(240.0);
+        with_icon.closable = false;
+        with_icon.items[0].icon = Some(FluentIcon::Home);
+        with_icon.items[0].closable = false;
+        let label_r_icon = with_icon.label_rect(0, 0.0);
+        let out_icon = emit_tabs_with_action_control_states(
+            12,
+            &with_icon,
+            &state,
+            &mut text_ctx,
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+        );
+        let icon_glyph_x = out_icon
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Glyph)
+            .map(|p| p.local_pos[0])
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            (icon_glyph_x - label_r_icon.origin.x).abs() < 16.0,
+            "icon Standard tab must left-align, got x={icon_glyph_x} vs left={}",
+            label_r_icon.origin.x
         );
     }
 }

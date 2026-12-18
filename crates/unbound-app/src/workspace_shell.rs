@@ -609,10 +609,10 @@ pub struct WorkspaceWindowShell {
     hovered_vertical_slot_id: Option<u64>,
     /// 垂直标签栏当前指针是否悬停在 `+ New Tab` 按钮上。
     hovered_vertical_add_button: bool,
-    /// 当前指针悬停的标签栏操作按钮节点键（供水平/垂直 `+` / `v` / 溢出按钮五态反馈）。
-    hovered_action_node: Option<u64>,
-    /// 当前指针按下的标签栏操作按钮节点键。
-    pressed_action_node: Option<u64>,
+    /// 当前指针悬停的标签栏子热区节点键（覆盖标签卡片、`×` 关闭按钮及 `+` / `v` / 溢出动作钮）。
+    hovered_tab_strip_node: Option<u64>,
+    /// 当前指针按下的标签栏子热区节点键（覆盖标签卡片、`×` 关闭按钮及 `+` / `v` / 溢出动作钮）。
+    pressed_tab_strip_node: Option<u64>,
     /// 垂直标签栏当前指针是否悬停在右上角固定/取消固定图钉按钮上。
     hovered_vertical_pin_button: bool,
     /// 垂直标签栏当前指针悬停的色彩组 ID。
@@ -708,8 +708,8 @@ impl WorkspaceWindowShell {
             vertical_hover_state: VerticalTabStripHoverState::new(),
             hovered_vertical_slot_id: None,
             hovered_vertical_add_button: false,
-            hovered_action_node: None,
-            pressed_action_node: None,
+            hovered_tab_strip_node: None,
+            pressed_tab_strip_node: None,
             hovered_vertical_pin_button: false,
             hovered_vertical_color_group_id: None,
             slow_drag_group_sm: None,
@@ -1944,6 +1944,12 @@ impl WorkspaceWindowShell {
                 }
             }
             AppEvent::WindowFocused(false) | AppEvent::PointerCancel { .. } => {
+                let cleared_pressed = self.pressed_tab_strip_node.take().is_some();
+                let cleared_hovered = self.hovered_tab_strip_node.take().is_some();
+                let cleared_close = self.hovered_close_slot.take().is_some();
+                if cleared_pressed || cleared_hovered || cleared_close {
+                    outcome.dirty |= DirtyFlags::PAINT;
+                }
                 if self.tab_drag.is_some()
                     || self.docking_overlay_active
                     || self.multi_split_gutter_drag.is_some()
@@ -1979,6 +1985,9 @@ impl WorkspaceWindowShell {
                 button: PointerButton::Left,
                 ..
             } => {
+                if self.pressed_tab_strip_node.take().is_some() {
+                    outcome.dirty |= DirtyFlags::PAINT;
+                }
                 if self.finish_multi_split_gutter_drag() || self.commit_shell_tab_drag(delegate) {
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -1999,7 +2008,8 @@ impl WorkspaceWindowShell {
                     .is_some();
                 let v_group_key = self.group_node_key(self.workspace.focused_group_id());
                 let next_v_pin = *hovered == Some(vertical_tab_pin_toggle_node(v_group_key));
-                let next_action_hover = hovered.filter(|node| self.is_tab_strip_action_node(*node));
+                let next_tab_strip_hover =
+                    hovered.filter(|node| self.is_tab_strip_pointer_node(*node));
                 let next_v_cg = hovered
                     .and_then(|node| {
                         self.resolve_color_group_header_node(node)
@@ -2009,13 +2019,13 @@ impl WorkspaceWindowShell {
                     .map(|(_, cg_id)| cg_id.raw());
                 if next_v_slot != self.hovered_vertical_slot_id
                     || next_v_add != self.hovered_vertical_add_button
-                    || next_action_hover != self.hovered_action_node
+                    || next_tab_strip_hover != self.hovered_tab_strip_node
                     || next_v_pin != self.hovered_vertical_pin_button
                     || next_v_cg != self.hovered_vertical_color_group_id
                 {
                     self.hovered_vertical_slot_id = next_v_slot;
                     self.hovered_vertical_add_button = next_v_add;
-                    self.hovered_action_node = next_action_hover;
+                    self.hovered_tab_strip_node = next_tab_strip_hover;
                     self.hovered_vertical_pin_button = next_v_pin;
                     self.hovered_vertical_color_group_id = next_v_cg;
                     outcome.dirty |= DirtyFlags::PAINT;
@@ -2104,6 +2114,11 @@ impl WorkspaceWindowShell {
 
                 // L3 内容覆盖层或 L5 模态框激活时，强制阻断底层工作区 Tab 起拖与切换。
                 if self.is_underlying_interaction_blocked() {
+                    let cleared_pressed = self.pressed_tab_strip_node.take().is_some();
+                    let cleared_hovered = self.hovered_tab_strip_node.take().is_some();
+                    if cleared_pressed || cleared_hovered {
+                        outcome.dirty |= DirtyFlags::PAINT;
+                    }
                     self.cancel_shell_drag(DragCancelReason::CaptureLost);
                     if hit_node == WORKSPACE_CONTENT_OVERLAY_NODE_KEY {
                         outcome.handled = true;
@@ -2111,10 +2126,10 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                if self.is_tab_strip_action_node(hit_node)
-                    && self.pressed_action_node != Some(hit_node)
-                {
-                    self.pressed_action_node = Some(hit_node);
+                let next_pressed_node =
+                    self.is_tab_strip_pointer_node(hit_node).then_some(hit_node);
+                if self.pressed_tab_strip_node != next_pressed_node {
+                    self.pressed_tab_strip_node = next_pressed_node;
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
 
@@ -2226,7 +2241,7 @@ impl WorkspaceWindowShell {
                 button: PointerButton::Left,
                 ..
             } => {
-                if self.pressed_action_node.take().is_some() {
+                if self.pressed_tab_strip_node.take().is_some() {
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
                 let resize_done = self.vertical_resize_drag.take().is_some();
@@ -3430,8 +3445,10 @@ impl WorkspaceWindowShell {
                                 let mut v_widget = VerticalTabStripWidget::new(group_key, items)
                                     .with_add_dropdown(self.config.show_add_dropdown)
                                     .with_action_pointer_state(
-                                        self.hovered_action_node,
-                                        self.pressed_action_node,
+                                        self.hovered_tab_strip_node
+                                            .filter(|n| self.is_tab_strip_action_node(*n)),
+                                        self.pressed_tab_strip_node
+                                            .filter(|n| self.is_tab_strip_action_node(*n)),
                                         focused_raw,
                                     );
                                 v_widget.scroll_y = scroll_y;
@@ -3670,8 +3687,10 @@ impl WorkspaceWindowShell {
                                 let mut v_widget = VerticalTabStripWidget::new(group_key, items)
                                     .with_add_dropdown(self.config.show_add_dropdown)
                                     .with_action_pointer_state(
-                                        self.hovered_action_node,
-                                        self.pressed_action_node,
+                                        self.hovered_tab_strip_node
+                                            .filter(|n| self.is_tab_strip_action_node(*n)),
+                                        self.pressed_tab_strip_node
+                                            .filter(|n| self.is_tab_strip_action_node(*n)),
                                         focused_raw,
                                     );
                                 v_widget.scroll_y = scroll_y;
@@ -3821,9 +3840,9 @@ impl WorkspaceWindowShell {
                                 TITLE_BAR_DRAG_ID,
                             )
                             .with_add_dropdown(self.config.show_add_dropdown)
-                            .with_action_pointer_state(
-                                self.hovered_action_node,
-                                self.pressed_action_node,
+                            .with_pointer_state(
+                                self.hovered_tab_strip_node,
+                                self.pressed_tab_strip_node,
                                 focused_raw,
                             );
                             strip_widget.scroll_x = scroll_x;
@@ -4569,9 +4588,9 @@ impl WorkspaceWindowShell {
 
                     let mut strip_widget = WorkspaceTabStripWidget::embedded(group_key, items)
                         .with_add_dropdown(self.config.show_add_dropdown)
-                        .with_action_pointer_state(
-                            self.hovered_action_node,
-                            self.pressed_action_node,
+                        .with_pointer_state(
+                            self.hovered_tab_strip_node,
+                            self.pressed_tab_strip_node,
                             pane_ui.ctx.focused,
                         );
                     strip_widget.scroll_x = scroll_x;
@@ -4852,6 +4871,7 @@ impl WorkspaceWindowShell {
                 match &slot.kind {
                     TabSlotKind::Page(cid) => {
                         let meta = delegate.tab_meta(*cid);
+                        let icon = meta.resolved_widget_icon();
                         WorkspaceTabVisualItem {
                             slot_id: slot.id.raw(),
                             title: slot.custom_title.clone().unwrap_or(meta.title),
@@ -4863,7 +4883,7 @@ impl WorkspaceWindowShell {
                             badge: meta.badge,
                             color_group,
                             opacity: 1.0,
-                            icon: unbound_widgets::WidgetIcon::None,
+                            icon,
                             icon_badge: None,
                             border_highlight: None,
                         }
@@ -5326,6 +5346,12 @@ impl WorkspaceWindowShell {
         self.resolve_add_button_node(node).is_some()
             || self.resolve_add_dropdown_button_node(node).is_some()
             || self.resolve_overflow_button_node(node).is_some()
+    }
+
+    fn is_tab_strip_pointer_node(&self, node: u64) -> bool {
+        self.is_tab_strip_action_node(node)
+            || self.resolve_tab_card_node(node).is_some()
+            || self.resolve_close_node(node).is_some()
     }
 
     fn record_add_anchors(
@@ -8091,5 +8117,169 @@ mod tests {
                 window_id: shell.workspace().window_id(),
             })
         );
+    }
+
+    #[test]
+    fn build_tab_items_passes_through_widget_icon_with_fluent_icon_fallback() {
+        struct IconDelegate;
+        impl WorkspaceDelegate for IconDelegate {
+            fn tab_meta(&self, content_id: ContentId) -> WorkspaceTabMeta {
+                match content_id.raw() {
+                    101 => WorkspaceTabMeta::new("WidgetIconOnly").with_widget_icon(
+                        unbound_widgets::WidgetIcon::fluent(unbound_icons::FluentIcon::Documents),
+                    ),
+                    102 => WorkspaceTabMeta::new("FallbackIcon")
+                        .with_icon(unbound_icons::FluentIcon::Terminal),
+                    103 => WorkspaceTabMeta::new("WidgetIconWins")
+                        .with_icon(unbound_icons::FluentIcon::Home)
+                        .with_widget_icon(unbound_widgets::WidgetIcon::fluent(
+                            unbound_icons::FluentIcon::Settings,
+                        )),
+                    _ => WorkspaceTabMeta::new("Plain"),
+                }
+            }
+
+            fn render_content(
+                &mut self,
+                _content_id: ContentId,
+                _ctx: &WorkspaceContentRenderContext,
+                _ui: &mut ViewBuilder<'_>,
+            ) {
+            }
+        }
+
+        let (shell, gid, _) = make_shell_with_tabs(4);
+        let group = shell.workspace().root().find_group(gid).expect("group");
+        let items = shell.build_tab_items(group, &IconDelegate);
+        assert_eq!(items.len(), 4);
+        assert_eq!(
+            items[0].icon,
+            unbound_widgets::WidgetIcon::fluent(unbound_icons::FluentIcon::Documents)
+        );
+        assert_eq!(
+            items[1].icon,
+            unbound_widgets::WidgetIcon::fluent(unbound_icons::FluentIcon::Terminal)
+        );
+        assert_eq!(
+            items[2].icon,
+            unbound_widgets::WidgetIcon::fluent(unbound_icons::FluentIcon::Settings)
+        );
+        assert_eq!(items[3].icon, unbound_widgets::WidgetIcon::None);
+    }
+
+    #[test]
+    fn pointer_state_tracks_tab_cards_close_buttons_and_clears_on_release_or_cancel() {
+        let (mut shell, gid, slots) = make_shell_with_tabs(2);
+        let mut delegate = TestDelegate::new();
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        let group_key = shell.group_node_key(gid);
+        let card1 = workspace_tab_card_node(group_key, slots[1].raw());
+        let close1 = workspace_tab_close_node(group_key, slots[1].raw());
+        let add_btn = workspace_tab_add_node(group_key);
+
+        // 1. 悬停非激活标签卡片：记录悬停节点并标脏重绘。
+        let out = shell.handle_event(
+            &AppEvent::PointerMove {
+                pos: Vec2::new(180.0, 20.0),
+                hovered: Some(card1),
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert_eq!(shell.hovered_tab_strip_node, Some(card1));
+        assert!(out.dirty.contains(DirtyFlags::PAINT));
+
+        // 2. 按下非激活标签卡片：记录按压节点并开启潜在拖拽会话。
+        let out = shell.handle_event(
+            &AppEvent::PointerDown {
+                pos: Vec2::new(180.0, 20.0),
+                target: Some(card1),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert_eq!(shell.pressed_tab_strip_node, Some(card1));
+        assert!(shell.tab_drag.is_some());
+        assert!(out.dirty.contains(DirtyFlags::PAINT));
+
+        // 3. 松开左键：清除按压态。
+        let out = shell.handle_event(
+            &AppEvent::PointerUp {
+                pos: Vec2::new(180.0, 20.0),
+                target: Some(card1),
+                button: PointerButton::Left,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert_eq!(shell.pressed_tab_strip_node, None);
+        assert!(out.dirty.contains(DirtyFlags::PAINT));
+
+        // 4. 移动并按下关闭按钮：独立跟踪关闭钮悬停/按压态，且绝不启动 tab_drag。
+        let _ = shell.handle_event(
+            &AppEvent::PointerMove {
+                pos: Vec2::new(220.0, 20.0),
+                hovered: Some(close1),
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert_eq!(shell.hovered_tab_strip_node, Some(close1));
+        assert_eq!(shell.hovered_close_slot(), Some((gid, slots[1])));
+
+        let out = shell.handle_event(
+            &AppEvent::PointerDown {
+                pos: Vec2::new(220.0, 20.0),
+                target: Some(close1),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert_eq!(shell.pressed_tab_strip_node, Some(close1));
+        assert!(shell.tab_drag.is_none());
+        assert!(out.dirty.contains(DirtyFlags::PAINT));
+
+        // 5. 失焦 / PointerCancel 清除残留悬停与按压态。
+        let out = shell.handle_event(&AppEvent::WindowFocused(false), &mut ctx, &mut delegate);
+        assert_eq!(shell.hovered_tab_strip_node, None);
+        assert_eq!(shell.pressed_tab_strip_node, None);
+        assert_eq!(shell.hovered_close_slot(), None);
+        assert!(out.dirty.contains(DirtyFlags::PAINT));
+
+        // 6. 动作按钮（+）继续正常记录悬停与按压态，DragEnd 亦会清理按压态。
+        let _ = shell.handle_event(
+            &AppEvent::PointerMove {
+                pos: Vec2::new(300.0, 20.0),
+                hovered: Some(add_btn),
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let _ = shell.handle_event(
+            &AppEvent::PointerDown {
+                pos: Vec2::new(300.0, 20.0),
+                target: Some(add_btn),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert_eq!(shell.hovered_tab_strip_node, Some(add_btn));
+        assert_eq!(shell.pressed_tab_strip_node, Some(add_btn));
+        let _ = shell.handle_event(
+            &AppEvent::DragEnd {
+                node: add_btn,
+                pos: Vec2::new(300.0, 20.0),
+                button: PointerButton::Left,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert_eq!(shell.pressed_tab_strip_node, None);
     }
 }
