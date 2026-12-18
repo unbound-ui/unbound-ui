@@ -92,6 +92,19 @@ impl WorkspaceTabMeta {
         self.dirty = dirty;
         self
     }
+
+    /// 解析最终用于标签渲染的统一图标槽：
+    /// 优先返回非空 `widget_icon`，为空时回退 `icon` 转换的矢量图标。
+    #[must_use]
+    pub fn resolved_widget_icon(&self) -> WidgetIcon {
+        if self.widget_icon != WidgetIcon::None {
+            self.widget_icon.clone()
+        } else if let Some(icon) = self.icon {
+            WidgetIcon::fluent(icon)
+        } else {
+            WidgetIcon::None
+        }
+    }
 }
 
 /// 渲染单个工作区页面内容时传递给 [`WorkspaceDelegate::render_content`] 的上下文。

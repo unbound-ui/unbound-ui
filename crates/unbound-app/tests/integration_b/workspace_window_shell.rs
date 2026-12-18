@@ -962,3 +962,457 @@ fn horizontal_add_dropdown_hooks_fallback_and_switcher_pill_toggle() {
         assert!(!recorded.dropdown_actions[0].1.is_vertical_tabs);
     }
 }
+
+#[test]
+fn fused_and_split_embedded_tabs_render_widget_icon_and_fluent_icon_fallback() {
+    use unbound_gpu::PrimType;
+    use unbound_icons::FluentIcon;
+    use unbound_math::Rect;
+    use unbound_widgets::WidgetIcon;
+
+    struct IconShellDelegate;
+
+    impl WorkspaceDelegate for IconShellDelegate {
+        fn tab_meta(&self, content_id: ContentId) -> WorkspaceTabMeta {
+            match content_id.raw() {
+                1 => WorkspaceTabMeta::new("Editor")
+                    .with_widget_icon(WidgetIcon::fluent(FluentIcon::Documents)),
+                2 | 5 => WorkspaceTabMeta::new("Console").with_icon(FluentIcon::Terminal),
+                3 => WorkspaceTabMeta::new("Settings")
+                    .with_icon(FluentIcon::Home)
+                    .with_widget_icon(WidgetIcon::fluent(FluentIcon::Settings)),
+                _ => WorkspaceTabMeta::new("Plain"),
+            }
+        }
+
+        fn render_content(
+            &mut self,
+            _content_id: ContentId,
+            ctx: &WorkspaceContentRenderContext,
+            ui: &mut ViewBuilder<'_>,
+        ) {
+            let mut desc = RawNodeDesc::container()
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0))
+                .flags(NodeFlags::CLIP);
+            desc.min_width = Dim::px(0.0);
+            desc.min_height = Dim::px(0.0);
+            ui.container(ctx.mount_key ^ 0x4, desc, |_| {});
+        }
+    }
+
+    struct IconShellApp {
+        shell: std::cell::RefCell<WorkspaceWindowShell>,
+        delegate: std::cell::RefCell<IconShellDelegate>,
+    }
+
+    impl Application for IconShellApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            let mut shell = self.shell.borrow_mut();
+            let mut delegate = self.delegate.borrow_mut();
+            shell
+                .handle_event(&event, ctx, &mut *delegate)
+                .into_event_outcome()
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let mut shell = self.shell.borrow_mut();
+            let mut delegate = self.delegate.borrow_mut();
+            shell.render(ui, &mut *delegate);
+        }
+    }
+
+    let has_leading_16px_icon = |primitives: &[unbound_gpu::GpuPrimitiveInstance],
+                                 tab_rect: Rect| {
+        primitives.iter().any(|p| {
+            (p.prim_type() == PrimType::Glyph || p.prim_type() == PrimType::Image)
+                && p.opacity() > 0.5
+                && p.local_pos[0] >= tab_rect.origin.x
+                && p.local_pos[0] <= tab_rect.origin.x + 24.0
+                && p.local_pos[1] >= tab_rect.origin.y
+                && p.local_pos[1] + p.size[1] <= tab_rect.max().y + 1.0
+                && (p.size[0] - 16.0).abs() <= 2.5
+                && (p.size[1] - 16.0).abs() <= 2.5
+        })
+    };
+
+    let mut ws = Workspace::new(
+        WindowId::new(1),
+        true,
+        ContentId::new(1),
+        WorkspacePolicy::default(),
+    );
+    let root_group = ws.root().first_group_id().expect("root group");
+    let _ = ws
+        .add_tab(root_group, ContentId::new(2), false)
+        .expect("add tab 2");
+    let _ = ws
+        .add_tab(root_group, ContentId::new(3), false)
+        .expect("add tab 3");
+    let _ = ws
+        .add_tab(root_group, ContentId::new(4), false)
+        .expect("add tab 4");
+
+    let app = IconShellApp {
+        shell: std::cell::RefCell::new(WorkspaceWindowShell::new(
+            ws,
+            WorkspaceShellConfig::default(),
+        )),
+        delegate: std::cell::RefCell::new(IconShellDelegate),
+    };
+    let mut rt = AppRuntime::new(app, Vec2::new(1100.0, 640.0));
+    rt.frame(0.0);
+
+    // 1. 融合态：前 3 个含图标标签均发射前置 16×16 图标图元，第 4 个无图标标签不发射。
+    let fused_layout = rt
+        .app()
+        .shell
+        .borrow()
+        .last_fused_layout()
+        .expect("fused layout")
+        .clone();
+    assert!(rt.app().shell.borrow().is_shell_fused());
+    let scene_prims = &rt.scene().primitives;
+    assert!(
+        has_leading_16px_icon(scene_prims, fused_layout.tab_strip.tab_rects[0]),
+        "fused tab with meta.widget_icon must render leading 16px icon"
+    );
+    assert!(
+        has_leading_16px_icon(scene_prims, fused_layout.tab_strip.tab_rects[1]),
+        "fused tab with meta.icon fallback must render leading 16px icon"
+    );
+    assert!(
+        has_leading_16px_icon(scene_prims, fused_layout.tab_strip.tab_rects[2]),
+        "fused tab with both widget_icon and icon must render leading 16px icon"
+    );
+    assert!(
+        !has_leading_16px_icon(scene_prims, fused_layout.tab_strip.tab_rects[3]),
+        "plain fused tab without icon must not render a 16px leading icon"
+    );
+
+    // 2. 分屏内嵌态：拆分为左右两窗格后，内嵌标签栏同样完整渲染前置图标。
+    let (right_group, _, _) = rt
+        .app()
+        .shell
+        .borrow_mut()
+        .workspace_mut()
+        .split_group(root_group, SplitDirection::Right, ContentId::new(5))
+        .expect("split group");
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.app().shell.borrow().is_shell_fused());
+
+    let right_strip_key = rt.app().shell.borrow().tab_strip_node_key(right_group);
+    let embedded_strip_rect = rt
+        .widget_rect(right_strip_key)
+        .expect("right split group strip rect");
+    let right_embedded_has_icon = rt.scene().primitives.iter().any(|p| {
+        (p.prim_type() == PrimType::Glyph || p.prim_type() == PrimType::Image)
+            && p.opacity() > 0.5
+            && p.local_pos[0] >= embedded_strip_rect.origin.x
+            && p.local_pos[0] <= embedded_strip_rect.origin.x + 48.0
+            && p.local_pos[1] >= embedded_strip_rect.origin.y
+            && p.local_pos[1] + p.size[1] <= embedded_strip_rect.max().y + 1.0
+            && (p.size[0] - 16.0).abs() <= 2.5
+            && (p.size[1] - 16.0).abs() <= 2.5
+    });
+    assert!(
+        right_embedded_has_icon,
+        "split embedded tab strip must also render delegated tab icons"
+    );
+}
+
+#[test]
+fn tab_card_and_close_button_hover_press_states_are_independent_and_close_blocks_drag() {
+    use unbound_gpu::PrimType;
+    use unbound_math::Rect;
+    use unbound_widgets::WorkspaceTabStripLayout;
+
+    let rect_matches = |p: &unbound_gpu::GpuPrimitiveInstance, r: Rect| -> bool {
+        (p.local_pos[0] - r.origin.x).abs() <= 1.5
+            && (p.local_pos[1] - r.origin.y).abs() <= 1.5
+            && (p.size[0] - r.size.x).abs() <= 1.5
+            && (p.size[1] - r.size.y).abs() <= 1.5
+    };
+    let has_card_token = |prims: &[unbound_gpu::GpuPrimitiveInstance], r: Rect, tok: Token| {
+        prims.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == u32::from(tok.raw())
+                && p.opacity() > 0.5
+                && rect_matches(p, r)
+        })
+    };
+    let has_close_token = |prims: &[unbound_gpu::GpuPrimitiveInstance], r: Rect, tok: Token| {
+        prims.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == u32::from(tok.raw())
+                && p.radii() == [4.0; 4]
+                && p.opacity() > 0.5
+                && rect_matches(p, r)
+        })
+    };
+
+    let mut ws = Workspace::new(
+        WindowId::new(1),
+        true,
+        ContentId::new(1),
+        WorkspacePolicy::default(),
+    );
+    let root_group = ws.root().first_group_id().expect("root group");
+    let slot1 = ws.root().find_group(root_group).expect("group").slots[0].id;
+    let slot2 = ws
+        .add_tab(root_group, ContentId::new(2), false)
+        .expect("add tab 2");
+    let _slot3 = ws
+        .add_tab(root_group, ContentId::new(3), false)
+        .expect("add tab 3");
+    ws.activate_tab(root_group, slot1).expect("activate slot 1");
+
+    let (app, _, _) = RefCellShellApp::new(ws, WorkspaceShellConfig::default());
+    let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
+    rt.frame(0.0);
+
+    let fused_layout = rt
+        .app()
+        .shell
+        .borrow()
+        .last_fused_layout()
+        .expect("fused layout")
+        .clone();
+    let active_card_rect = fused_layout.tab_strip.tab_rects[0];
+    let active_close_rect = fused_layout.tab_strip.close_rects[0].expect("active close rect");
+    let inactive_card_rect = fused_layout.tab_strip.tab_rects[1];
+    let inactive_close_rect = fused_layout.tab_strip.close_rects[1].expect("inactive close rect");
+    let third_card_rect = fused_layout.tab_strip.tab_rects[2];
+
+    let inactive_body_pt = Vec2::new(
+        inactive_card_rect.origin.x + 28.0,
+        inactive_card_rect.center().y,
+    );
+    let active_body_pt = Vec2::new(
+        active_card_rect.origin.x + 28.0,
+        active_card_rect.center().y,
+    );
+
+    // 1. 静息态：无悬停/按压态残留。
+    assert!(!has_card_token(
+        &rt.scene().primitives,
+        inactive_card_rect,
+        Token::NAV_HOVER
+    ));
+    assert!(!has_close_token(
+        &rt.scene().primitives,
+        inactive_close_rect,
+        Token::HOVER
+    ));
+
+    // 2. 悬停非激活标签本体：仅该卡片呈 NAV_HOVER，关闭钮与兄弟卡片不串扰。
+    rt.pointer_move(inactive_body_pt);
+    rt.frame(1.0 / 60.0);
+    assert!(has_card_token(
+        &rt.scene().primitives,
+        inactive_card_rect,
+        Token::NAV_HOVER
+    ));
+    assert!(!has_card_token(
+        &rt.scene().primitives,
+        third_card_rect,
+        Token::NAV_HOVER
+    ));
+    assert!(!has_close_token(
+        &rt.scene().primitives,
+        inactive_close_rect,
+        Token::HOVER
+    ));
+
+    // 3. 按下非激活标签本体：仅该卡片呈 PRESSED，关闭钮不串扰；松手清除按压态。
+    rt.pointer_down(inactive_body_pt, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    assert!(has_card_token(
+        &rt.scene().primitives,
+        inactive_card_rect,
+        Token::PRESSED
+    ));
+    assert!(!has_close_token(
+        &rt.scene().primitives,
+        inactive_close_rect,
+        Token::PRESSED
+    ));
+    rt.pointer_up(inactive_body_pt, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    assert!(!has_card_token(
+        &rt.scene().primitives,
+        inactive_card_rect,
+        Token::PRESSED
+    ));
+
+    // 重新激活 slot1 以便继续验证激活卡片与非激活关闭钮。
+    rt.app()
+        .shell
+        .borrow_mut()
+        .workspace_mut()
+        .activate_tab(root_group, slot1)
+        .expect("reactivate slot 1");
+    rt.frame(1.0 / 60.0);
+
+    // 4. 悬停激活标签本体：激活卡片保持 CHROME_SURFACE，关闭钮不误亮。
+    rt.pointer_move(active_body_pt);
+    rt.frame(1.0 / 60.0);
+    assert!(has_card_token(
+        &rt.scene().primitives,
+        active_card_rect,
+        Token::CHROME_SURFACE
+    ));
+    assert!(!has_close_token(
+        &rt.scene().primitives,
+        active_close_rect,
+        Token::HOVER
+    ));
+
+    // 5. 悬停与按下非激活标签关闭按钮：仅关闭钮亮 HOVER/PRESSED，底层卡片不串扰且拖动绝不起拖。
+    let close_pt = inactive_close_rect.center();
+    rt.pointer_move(close_pt);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.app().shell.borrow().hovered_close_slot(),
+        Some((root_group, slot2))
+    );
+    assert!(has_close_token(
+        &rt.scene().primitives,
+        inactive_close_rect,
+        Token::HOVER
+    ));
+    assert!(!has_card_token(
+        &rt.scene().primitives,
+        inactive_card_rect,
+        Token::NAV_HOVER
+    ));
+
+    rt.pointer_down(close_pt, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    assert!(has_close_token(
+        &rt.scene().primitives,
+        inactive_close_rect,
+        Token::PRESSED
+    ));
+    assert!(!has_card_token(
+        &rt.scene().primitives,
+        inactive_card_rect,
+        Token::PRESSED
+    ));
+    rt.pointer_move(Vec2::new(close_pt.x + 24.0, close_pt.y));
+    assert!(
+        rt.app().shell.borrow().active_tab_drag().is_none(),
+        "dragging from close button must never initiate tab drag"
+    );
+    rt.pointer_up(
+        Vec2::new(close_pt.x + 24.0, close_pt.y),
+        PointerButton::Left,
+    );
+    rt.frame(1.0 / 60.0);
+
+    // 6. 单击关闭按钮：正常关闭 slot2。
+    rt.pointer_move(close_pt);
+    rt.pointer_down(close_pt, PointerButton::Left);
+    rt.pointer_up(close_pt, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.app()
+            .shell
+            .borrow()
+            .workspace()
+            .root()
+            .find_group(root_group)
+            .expect("group")
+            .slots
+            .len(),
+        2
+    );
+
+    // 7. 分屏内嵌态：同样验证单标签卡片与关闭钮独立悬停/按压态。
+    let (_right_group, _, _) = rt
+        .app()
+        .shell
+        .borrow_mut()
+        .workspace_mut()
+        .split_group(root_group, SplitDirection::Right, ContentId::new(10))
+        .expect("split group");
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.app().shell.borrow().is_shell_fused());
+
+    let left_strip_key = rt.app().shell.borrow().tab_strip_node_key(root_group);
+    let left_strip_rect = rt.widget_rect(left_strip_key).expect("left strip rect");
+    let left_items: Vec<_> = {
+        let shell = rt.app().shell.borrow();
+        let group = shell
+            .workspace()
+            .root()
+            .find_group(root_group)
+            .expect("left group");
+        group
+            .slots
+            .iter()
+            .map(|slot| {
+                let mut item = unbound_widgets::WorkspaceTabVisualItem::new(
+                    slot.id.raw(),
+                    format!("Tab {}", slot.id.raw()),
+                );
+                item.active = group.active_slot == Some(slot.id);
+                item.closable = true;
+                item
+            })
+            .collect()
+    };
+    let emb_layout = WorkspaceTabStripLayout::compute(
+        left_strip_rect,
+        &left_items,
+        0.0,
+        WorkspaceShellConfig::default().tab_sizing.sanitized(),
+        true,
+        false,
+        false,
+    );
+    let emb_inactive_rect = emb_layout.tab_rects[1];
+    let emb_inactive_close_rect = emb_layout.close_rects[1].expect("embedded close rect");
+
+    let emb_body_pt = Vec2::new(
+        emb_inactive_rect.origin.x + 24.0,
+        emb_inactive_rect.center().y,
+    );
+    rt.pointer_move(emb_body_pt);
+    rt.frame(1.0 / 60.0);
+    assert!(has_card_token(
+        &rt.scene().primitives,
+        emb_inactive_rect,
+        Token::NAV_HOVER
+    ));
+    assert!(!has_close_token(
+        &rt.scene().primitives,
+        emb_inactive_close_rect,
+        Token::HOVER
+    ));
+
+    let emb_close_pt = emb_inactive_close_rect.center();
+    rt.pointer_move(emb_close_pt);
+    rt.frame(1.0 / 60.0);
+    assert!(has_close_token(
+        &rt.scene().primitives,
+        emb_inactive_close_rect,
+        Token::HOVER
+    ));
+    assert!(!has_card_token(
+        &rt.scene().primitives,
+        emb_inactive_rect,
+        Token::NAV_HOVER
+    ));
+}
