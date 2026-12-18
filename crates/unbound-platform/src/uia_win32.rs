@@ -21,25 +21,29 @@ use accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate};
 use accesskit_windows::{HWND, SubclassingAdapter};
 use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 
+use crate::a11y_win32::{ensure_initial_tree_info, initial_placeholder_tree};
+
 /// UIA 的激活处理器。
 ///
-/// 窗口刚创建时语义树还不存在，因此这里**不**凭空造一棵占位树：
-/// AccessKit 允许首次激活返回 `None`，随后由第一次 `update_if_active`
-/// 送出**完整树**。我们的语义树导出正是这么做的——首帧带 `tree`，
-/// 之后才是增量。
+/// 对齐 Linux 端（`a11y_linux.rs`）契约：在辅助技术通过 `WM_GETOBJECT` 激活瞬间，
+/// 返回与运行时 `ROOT(1)` 对齐的最小占位树 `Some(initial_placeholder_tree())`，
+/// 使 `accesskit_windows::Adapter` 立即完成 `accesskit_consumer::Tree` 根初始化，
+/// 杜绝后续任何 `tree: None` 增量更新触发 `TreeUpdate::tree must be Some` panic。
 ///
-/// 这里还兼职做一件关键的事：**记录辅助技术接入的时刻**。
-/// 接入之前，适配器不消费任何更新；那时的发布会被丢弃，还会把
-/// 「完整树」从语义树上摘走，等接入时只剩一截残缺的增量。
+/// 同时记录辅助技术接入的时刻：接入之前适配器不消费任何更新，避免提前把
+/// 首帧完整树从语义树上摘走。
 struct UiaActivation {
     /// 辅助技术是否已经接入。
     activated: Arc<AtomicBool>,
+    /// 底层 `accesskit_consumer::Tree` 是否已完成根初始化。
+    tree_initialized: Arc<AtomicBool>,
 }
 
 impl ActivationHandler for UiaActivation {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
         self.activated.store(true, Ordering::Release);
-        None
+        self.tree_initialized.store(true, Ordering::Release);
+        Some(initial_placeholder_tree())
     }
 }
 
@@ -63,6 +67,8 @@ pub struct UiaProvider {
     adapter: SubclassingAdapter,
     /// 辅助技术是否已经接入。与 [`UiaActivation`] 共享同一份状态。
     activated: Arc<AtomicBool>,
+    /// 底层 `accesskit_consumer::Tree` 是否已完成根初始化。
+    tree_initialized: Arc<AtomicBool>,
 }
 
 impl UiaProvider {
@@ -82,14 +88,20 @@ impl UiaProvider {
             return None;
         }
         let activated = Arc::new(AtomicBool::new(false));
+        let tree_initialized = Arc::new(AtomicBool::new(false));
         let adapter = SubclassingAdapter::new(
             hwnd,
             UiaActivation {
                 activated: Arc::clone(&activated),
+                tree_initialized: Arc::clone(&tree_initialized),
             },
             UiaActionHandler { sender },
         );
-        Some(Self { adapter, activated })
+        Some(Self {
+            adapter,
+            activated,
+            tree_initialized,
+        })
     }
 
     /// 辅助技术是否已经接入。
@@ -102,13 +114,31 @@ impl UiaProvider {
         self.activated.load(Ordering::Acquire)
     }
 
+    /// 仅在 UIA 适配器确认处于活跃态且上游产出真实更新时，向 `SubclassingAdapter` 提交语义树更新。
+    ///
+    /// 辅助技术激活前不求值闭包，避免提前摘走首帧 `tree: Some(...)`；空闲帧闭包返回 `None`
+    /// 时直接短路返回 `false`，绝不伪造空增量或丢弃 `QueuedEvents`。
+    pub fn update_if_active(&mut self, update: impl FnOnce() -> Option<TreeUpdate>) -> bool {
+        if !self.is_activated() {
+            return false;
+        }
+        let Some(mut sanitized) = update() else {
+            return false;
+        };
+        ensure_initial_tree_info(&mut sanitized, &self.tree_initialized);
+        if let Some(events) = self.adapter.update_if_active(move || sanitized) {
+            events.raise();
+            true
+        } else {
+            false
+        }
+    }
+
     /// 发布语义树更新。
     ///
     /// 更新只有在 UIA **真正被激活**时才会被应用：没人在听的时候，
     /// 一棵几百节点的树不值得每帧构造。
     pub fn update(&mut self, update: TreeUpdate) {
-        if let Some(events) = self.adapter.update_if_active(move || update) {
-            events.raise();
-        }
+        let _ = self.update_if_active(move || Some(update));
     }
 }

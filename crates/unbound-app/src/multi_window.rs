@@ -4519,6 +4519,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 surf.wait_all_in_flight_and_unbind_preview();
                 if let Some(old_ctx) = self.registry.get_mut(old_host) {
                     old_ctx.runtime.inspector_mut().close();
+                    old_ctx.runtime.reset_undocked_devtools_accessibility();
                 }
                 // 若新目标原本已绑定独立 DevTools 窗口，先销毁旧窗口避免重复。
                 if let Some(mut existing) = self.devtools_windows.remove(&new_host) {
@@ -4536,6 +4537,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     new_ctx.runtime.devtools_state_mut().dock =
                         unbound_devtools::DevToolsDockSide::Undocked;
                     new_ctx.runtime.inspector_mut().set_enabled(true);
+                    new_ctx.runtime.reset_undocked_devtools_accessibility();
                     new_ctx
                         .runtime
                         .set_devtools_target_windows(targets.clone(), new_host.0);
@@ -4574,6 +4576,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
                 surf.destroy();
                 self.pending_window_close_requests.push(dt_wid);
+            }
+            if let Some(ctx) = self.registry.get_mut(host_id) {
+                ctx.runtime.reset_undocked_devtools_accessibility();
             }
         }
         self.pending_devtools_creations.retain(|host_id| {
@@ -5975,7 +5980,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
         self.devtools_window_to_target.clear();
         self.pending_devtools_creations.clear();
-        for (_, mut surf) in self.devtools_windows.drain() {
+        for (host_id, mut surf) in self.devtools_windows.drain() {
             surf.wait_all_in_flight_and_unbind_preview();
             let dt_wid = surf.window_id();
             #[cfg(feature = "control-plane")]
@@ -5984,6 +5989,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
             surf.destroy();
             self.pending_window_close_requests.push(dt_wid);
+            if let Some(host_ctx) = self.registry.get_mut(host_id) {
+                host_ctx.runtime.reset_undocked_devtools_accessibility();
+            }
         }
 
         if let Some(tray_surface) = self.tray_menu_surface.take() {
@@ -6056,7 +6064,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
         self.devtools_window_to_target.clear();
         self.pending_devtools_creations.clear();
-        for (_, surf) in self.devtools_windows.drain() {
+        for (host_id, surf) in self.devtools_windows.drain() {
             let dt_wid = surf.window_id();
             #[cfg(feature = "control-plane")]
             if let Some(ref gw) = self.control_gateway {
@@ -6065,6 +6073,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
             // 失活表面严禁调用 `vkDestroySurfaceKHR`，仅脱离托管并请求关窗。
             std::mem::forget(surf);
             self.pending_window_close_requests.push(dt_wid);
+            if let Some(host_ctx) = self.registry.get_mut(host_id) {
+                host_ctx.runtime.reset_undocked_devtools_accessibility();
+            }
         }
 
         if let Some(tray_surface) = self.tray_menu_surface.take() {
@@ -7995,6 +8006,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             let dt_wid = devtools_surface.window_id();
                             self.devtools_windows.insert(host_id, devtools_surface);
                             self.devtools_window_to_target.insert(dt_wid, host_id);
+                            if let Some(host_ctx) = self.registry.get_mut(host_id) {
+                                host_ctx.runtime.reset_undocked_devtools_accessibility();
+                            }
                             #[cfg(feature = "control-plane")]
                             if let Some(ref gw) = self.control_gateway {
                                 gw.bind_undocked_devtools_host(dt_wid.0, host_id.0);
@@ -8078,6 +8092,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 gw.unbind_undocked_devtools_host(id.0);
             }
             if let Some(host_ctx) = self.registry.get_mut(host_id) {
+                host_ctx.runtime.reset_undocked_devtools_accessibility();
                 if host_ctx.runtime.devtools_wants_undocked_window() {
                     host_ctx.runtime.inspector_mut().close();
                     host_ctx.note_pending_pacer_activity();

@@ -2565,6 +2565,7 @@ impl<A: Application> WindowedRunner<A> {
                 }
                 surf.destroy();
                 self.pending_devtools_close = Some(wid);
+                self.runtime.reset_undocked_devtools_accessibility();
             }
         }
     }
@@ -2581,6 +2582,7 @@ impl<A: Application> WindowedRunner<A> {
             }
             devtools_surface.destroy();
             self.pending_devtools_close = Some(wid);
+            self.runtime.reset_undocked_devtools_accessibility();
         }
         if let Some(tray_surface) = self.tray_menu_surface.take() {
             tray_surface.destroy();
@@ -2704,6 +2706,7 @@ impl<A: Application> WindowedRunner<A> {
                 }
                 std::mem::forget(devtools_surface);
                 self.pending_devtools_close = Some(wid);
+                self.runtime.reset_undocked_devtools_accessibility();
             }
             self.runtime.clear_bound_frame_preview_slots();
             if let Some(tray_surface) = self.tray_menu_surface.take() {
@@ -2747,6 +2750,7 @@ impl<A: Application> WindowedRunner<A> {
             }
             devtools_surface.destroy();
             self.pending_devtools_close = Some(wid);
+            self.runtime.reset_undocked_devtools_accessibility();
         }
         self.runtime.clear_bound_frame_preview_slots();
         if let Some(tray_surface) = self.tray_menu_surface.take() {
@@ -3113,6 +3117,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     Ok(devtools_surface) => {
                         let dt_wid = devtools_surface.window_id().0;
                         self.devtools_window = Some(devtools_surface);
+                        self.runtime.reset_undocked_devtools_accessibility();
                         #[cfg(feature = "control-plane")]
                         if let Some(gw) = self.control_gateway.as_ref() {
                             gw.bind_undocked_devtools_host(dt_wid, 1);
@@ -4823,6 +4828,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 surf.destroy();
             }
             self.devtools_window_pending = false;
+            self.runtime.reset_undocked_devtools_accessibility();
             if self.runtime.devtools_wants_undocked_window() {
                 self.runtime.inspector_mut().close();
             }
