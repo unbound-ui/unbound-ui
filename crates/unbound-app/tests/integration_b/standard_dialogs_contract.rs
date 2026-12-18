@@ -2774,8 +2774,9 @@ fn resizable_standard_modal_handles_derive_z_within_modal_band() {
         "modal resize handle z={handle_z} must stay inside ZBand::Modal"
     );
     assert!(
-        handle_z >= ZBand::MODAL_BASE.saturating_add(ZBand::FLOW_MAX),
-        "modal resize handle z={handle_z} must sit at sub-portal top above modal card content"
+        handle_z >= ZBand::MODAL_BASE.saturating_add(52)
+            && handle_z <= ZBand::MODAL_BASE.saturating_add(63),
+        "modal resize handle z={handle_z} must sit at atomic envelope top (+52..=+63) above modal card content"
     );
     assert!(
         rt.last_frame_z_band_overflows().is_empty(),

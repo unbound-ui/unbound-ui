@@ -9247,16 +9247,18 @@ impl<'a> ViewBuilder<'a> {
             0
         };
         let base_depth_z = container_depth_z_offset(next_z_base, self.depth);
-        // 显式 sub-portal `z_index`（`1..PORTAL_Z_BASE`）叠加在同深度基准之上并钳制至 `ZBand::FLOW_MAX`，
-        // 避免同深度子节点设置的 `z_index(1 / 2 / 40)` 被 `base_depth_z` 裁平为等价深度，
-        // 同时保证常规流节点绝不越界进入 `PORTAL_Z_BASE`。
-        let depth_z = base_depth_z
-            .saturating_add(sub_portal_z)
-            .min(ZBand::FLOW_MAX);
-        // 非交互容器的命中阻断屏障与 `BoxSurface` 背景表面必须封顶于 `680`
-        // （严格高于基础媒体/内容层 `500`，同时严格低于 `700..=720` 前景交互控件带、`705` 文本层与 `1000` 门户层），
-        // 避免显式 sub-portal `z_index` 容器被压低到基础媒体层之下或反向压过其内部子交互控件与子文本。
-        let surface_depth_z = depth_z.min(680);
+        // 浮层域（`next_z_base >= PORTAL_Z_BASE`）内子容器的显式 sub-portal `z_index`
+        // 严格钳制在原子包络容器上界 `52`（`4 + 48`），防止击穿 `[z_base, z_base + 63]` 并反压内部子文本；
+        // 主内容树（`next_z_base < PORTAL_Z_BASE`）保持 `ZBand::FLOW_MAX` / `680` 原有契约零扰动。
+        let (depth_z, surface_depth_z) = if i32::from(next_z_base) >= PORTAL_Z_BASE {
+            let clamped = base_depth_z.saturating_add(sub_portal_z).min(52);
+            (clamped, clamped)
+        } else {
+            let d = base_depth_z
+                .saturating_add(sub_portal_z)
+                .min(ZBand::FLOW_MAX);
+            (d, d.min(680))
+        };
         let has_clip = desc.has(NodeFlags::CLIP);
         let clip_kind = if desc.has(NodeFlags::SCROLL_X) || desc.has(NodeFlags::SCROLL_Y) {
             unbound_widgets::ClipKind::ScrollViewport
@@ -9377,7 +9379,12 @@ impl<'a> ViewBuilder<'a> {
         let parent = core::mem::replace(&mut self.parent, node);
         let prev_depth = self.depth;
         let prev_z_base = self.z_base;
-        self.depth = self.depth.saturating_add(1);
+        let min_child_depth = if i32::from(next_z_base) >= PORTAL_Z_BASE && sub_portal_z > 0 {
+            depth_z.saturating_sub(4).div_ceil(2).saturating_add(1)
+        } else {
+            0
+        };
+        self.depth = self.depth.saturating_add(1).max(min_child_depth);
         self.z_base = next_z_base;
         build(self);
         if has_clip {

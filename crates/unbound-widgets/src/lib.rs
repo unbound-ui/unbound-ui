@@ -3206,13 +3206,8 @@ pub fn intersect_clip_nodes(outer: &GpuClipNode, inner: &GpuClipNode) -> GpuClip
     node
 }
 
-/// 将多个控件的输出收集到同一帧中。
-///
-/// 收集器还为每个控件记录其拥有的图元半开区间。该映射使*局部*重绘成为可能：
-/// 悬停若仅改变五个图元，只需重写 `primitives[start..end]` 并上传这些字节，而非重传整个场景。
-#[derive(Default)]
 /// 当帧经 [`SurfaceChrome::resolve`] 解析的浮层主底板审计记录（供 `OverlayStackAudit` 校验无幽灵透明底板）。
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct OverlaySurfaceAuditRecord {
     /// 所属节点键。
     pub node: u64,
@@ -3222,6 +3217,10 @@ pub struct OverlaySurfaceAuditRecord {
     pub resolved_fill_opacity: f32,
 }
 
+/// 将多个控件的输出收集到同一帧中。
+///
+/// 收集器还为每个控件记录其拥有的图元半开区间。该映射使*局部*重绘成为可能：
+/// 悬停若仅改变五个图元，只需重写 `primitives[start..end]` 并上传这些字节，而非重传整个场景。
 #[derive(Default)]
 pub struct SceneCollector {
     /// 按绘制顺序排列的图元（在 `finalize_canvas_layer` 之后头部包含 `canvas_primitive_count` 个画布图元）。

@@ -204,6 +204,7 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
         // 收集归属该浮层的全部命中区域（含 `Menu` 的 `sub_hits` 子菜单项），计算 min_hit_z。
         let mut overlay_hits = Vec::new();
         let mut min_hit_z: Option<u32> = None;
+        let mut max_hit_z: Option<(u32, u64)> = None;
         for region in regions {
             let owned = hit_owner_map.get(&region.node).copied() == Some(overlay_key)
                 || subtree_keys.contains(&region.node)
@@ -215,13 +216,17 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
             if owned {
                 overlay_hits.push(region);
                 min_hit_z = Some(min_hit_z.map_or(region.z, |cur| cur.min(region.z)));
+                if max_hit_z.is_none_or(|(cur, _)| region.z > cur) {
+                    max_hit_z = Some((region.z, region.node));
+                }
             }
         }
 
         // ── 不变量 1：原子 Z 包络（仅审计已落地到浮层域的可见浮层） ─────────────
         if min_surface_z != u16::MAX && min_surface_z >= portal_base && !entry.bounds.is_empty() {
-            // 构建 `NodeId -> max BoxSurface Z` 映射，用于验证文本高于所属容器背景。
+            // 构建 `NodeId -> max BoxSurface Z` 映射，并同步追踪同浮层子树全量图元上界 `max_prim_z`。
             let mut container_surface_z: FxHashMap<NodeId, u16> = FxHashMap::default();
+            let mut max_prim_z: Option<(u16, u64)> = None;
             for &id in &subtree_nodes {
                 if let Some(&k) = node_to_key.get(&id) {
                     let surf_key = container_box_surface_key(k);
@@ -231,6 +236,9 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
                             .and_then(|sl| sl.iter().map(|p| p.depth_u16()).max())
                     {
                         container_surface_z.insert(id, max_z);
+                        if max_prim_z.is_none_or(|(cur, _)| max_z > cur) {
+                            max_prim_z = Some((max_z, k));
+                        }
                     }
                 }
             }
@@ -248,8 +256,11 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
                 };
                 let mut node_min_text_z: Option<u16> = None;
                 for prim in slice {
+                    let z = prim.depth_u16();
+                    if max_prim_z.is_none_or(|(cur, _)| z > cur) {
+                        max_prim_z = Some((z, k));
+                    }
                     if matches!(prim.prim_type(), PrimType::Glyph | PrimType::GlyphColor) {
-                        let z = prim.depth_u16();
                         node_min_text_z = Some(node_min_text_z.map_or(z, |cur| cur.min(z)));
                         if max_text_z.is_none_or(|(cur, _)| z > cur) {
                             max_text_z = Some((z, k));
@@ -289,6 +300,20 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
                 });
             }
 
+            if let Some((prim_z, prim_key)) = max_prim_z
+                && prim_z.saturating_sub(min_surface_z) > 63
+            {
+                violations.push(OverlayAuditViolation {
+                    kind: OverlayAuditKind::AtomicZEnvelope,
+                    overlay_key,
+                    node_key: prim_key,
+                    detail: format!(
+                        "max_prim_z ({prim_z}) - min_surface_z ({min_surface_z}) = {} > 63",
+                        prim_z.saturating_sub(min_surface_z)
+                    ),
+                });
+            }
+
             if let Some(hit_z) = min_hit_z
                 && hit_z < u32::from(min_surface_z)
             {
@@ -297,6 +322,20 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
                     overlay_key,
                     node_key: overlay_key,
                     detail: format!("min_hit_z ({hit_z}) < min_surface_z ({min_surface_z})"),
+                });
+            }
+
+            if let Some((hit_z, hit_key)) = max_hit_z
+                && hit_z > u32::from(min_surface_z.saturating_add(63))
+            {
+                violations.push(OverlayAuditViolation {
+                    kind: OverlayAuditKind::AtomicZEnvelope,
+                    overlay_key,
+                    node_key: hit_key,
+                    detail: format!(
+                        "max_hit_z ({hit_z}) - min_surface_z ({min_surface_z}) = {} > 63",
+                        hit_z.saturating_sub(u32::from(min_surface_z))
+                    ),
                 });
             }
         }

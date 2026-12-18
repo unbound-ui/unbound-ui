@@ -404,12 +404,18 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
                     )
                     .with_z(500),
                 );
-                let hit_desc = RawNodeDesc::container()
-                    .size(120.0, 32.0)
-                    .z_index(500)
-                    .flags(NodeFlags::INTERACTIVE)
-                    .fill_token(u32::from(Token::SURFACE.raw()));
-                ov.container(OVERFLOW_HIT, hit_desc, |_| {});
+                ov.push(
+                    OVERFLOW_HIT,
+                    unbound_widgets::WidgetOutput {
+                        hit: Some(unbound_input::HitRegion::new(
+                            OVERFLOW_HIT,
+                            unbound_input::PORTAL_LAYER,
+                            9_600 + 500,
+                            Rect::new(20.0, 20.0, 120.0, 32.0),
+                        )),
+                        ..unbound_widgets::WidgetOutput::default()
+                    },
+                );
 
                 let chrome = unbound_widgets::SurfaceChrome::overlay(
                     Rect::new(20.0, 20.0, 120.0, 60.0),
@@ -1072,5 +1078,107 @@ fn exploded_hud_and_inspector_under_acrylic_emit_no_ghost_surfaces() {
                     .iter()
                     .any(|b| b.node == rec.node)),
         "no Exploded HUD / DevTools overlay surface may emit fill_opacity < 0.5 without BackdropRequest"
+    );
+}
+
+/// #2207 Review 回归：浮层域（`z_base >= PORTAL_Z_BASE`）内子容器设置显式 sub-portal `z_index`
+/// （例如 `z_index(120)`）时，`depth_z` 与 `surface_depth_z` 必须钳制在 `+52` 以内，
+/// 严禁击穿 `[z_base, z_base + 63]` 原子包络或反压内部子文本，且通过 `OverlayStackAudit`。
+#[test]
+fn portal_child_sub_portal_z_index_clamped_within_atomic_envelope() {
+    const FLYOUT_KEY: u64 = 0x2207_4001;
+    const SUB_Z_CONTAINER: u64 = 0x2207_4002;
+    const INNER_TEXT: u64 = 0x2207_4003;
+
+    struct PortalSubZApp;
+
+    impl Application for PortalSubZApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.flyout_simple(
+                FLYOUT_KEY,
+                unbound_app::FlyoutDesc::floating_at(Vec2::new(80.0, 80.0))
+                    .with_width(unbound_app::FlyoutExtent::fixed(220.0))
+                    .with_height(unbound_app::FlyoutExtent::fixed(96.0)),
+                |popup| {
+                    // 显式设置较大 sub-portal z_index(120)，验证浮层域内自动钳制至 +52。
+                    let sub_desc = RawNodeDesc::container()
+                        .column()
+                        .z_index(120)
+                        .flags(NodeFlags::INTERACTIVE)
+                        .fill_token(u32::from(Token::SURFACE_RAISED.raw()));
+                    popup.container(SUB_Z_CONTAINER, sub_desc, |inner| {
+                        inner.text(INNER_TEXT, "Clamped Text", TextStyle::default());
+                    });
+                },
+            );
+        }
+    }
+
+    let mut harness = unbound_app::HeadlessTestHarness::new(PortalSubZApp, 640, 420);
+    harness.runtime_mut().set_theme(ThemeKind::Dark);
+    let _ = harness.step_frame(1.0 / 60.0);
+    assert!(harness.overlay_stack_audit().is_clean());
+
+    let rt = harness.runtime();
+    let flyout_span = rt
+        .scene()
+        .node_spans
+        .get(&FLYOUT_KEY)
+        .copied()
+        .expect("flyout surface span");
+    let base_z = rt.scene().primitives[flyout_span.0 as usize..flyout_span.1 as usize]
+        .iter()
+        .map(|p| p.depth_u16())
+        .min()
+        .expect("flyout base z");
+
+    let surf_key = SUB_Z_CONTAINER
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(1);
+    let surf_span = rt
+        .scene()
+        .node_spans
+        .get(&surf_key)
+        .copied()
+        .expect("sub-z container BoxSurface span");
+    let surf_max_z = rt.scene().primitives[surf_span.0 as usize..surf_span.1 as usize]
+        .iter()
+        .map(|p| p.depth_u16())
+        .max()
+        .expect("sub-z container BoxSurface z");
+
+    let text_span = rt
+        .scene()
+        .node_spans
+        .get(&INNER_TEXT)
+        .copied()
+        .expect("inner text span");
+    let text_min_z = rt.scene().primitives[text_span.0 as usize..text_span.1 as usize]
+        .iter()
+        .map(|p| p.depth_u16())
+        .min()
+        .expect("inner text z");
+
+    assert!(
+        surf_max_z <= base_z.saturating_add(52),
+        "sub-portal container z={surf_max_z} must be clamped to <= base_z+52 ({})",
+        base_z.saturating_add(52)
+    );
+    assert!(
+        text_min_z > surf_max_z && text_min_z <= base_z.saturating_add(63),
+        "inner text z={text_min_z} must sit strictly above sub-portal container z={surf_max_z} and within +63 envelope"
     );
 }
