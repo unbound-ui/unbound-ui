@@ -1,3 +1,23 @@
+---
+id: 2026-12-19-remove-top-highlight-and-nested-tooltip-clip
+kind: behavioral
+crates:
+  - unbound-theme
+  - unbound-widgets
+  - unbound-app
+adrs:
+  - "0085"
+  - "0128"
+summary: 移除全局浮层/面板/卡片顶部 1px 浮雕高光线（保留 0 透明度占位维持 24 态 stable_shape），清理 SurfaceChrome 死分支并收紧 conformance 断言，同时修复嵌套 Tooltip 被外层 overlay_pending_ranges 吞并裁剪的问题并补充回归单测。
+verification:
+  - cargo clippy --no-deps -p unbound-theme -p unbound-widgets -p unbound-app --lib --tests -- -D warnings
+  - cargo nextest run -p unbound-theme --lib -E 'test(surface)'
+  - cargo nextest run -p unbound-widgets --lib -E 'test(settings_card) | test(surface_chrome)'
+  - cargo nextest run -p unbound-widgets --test integration win11_settings_conformance
+  - cargo nextest run -p unbound-app --lib -E 'test(nested_tooltip_range_inside_outer_overlay_is_not_swallowed_and_keeps_top_z)'
+  - cargo nextest run -p unbound-app --test integration_b surface_material_system
+---
+
 # 2026-12-19 移除全局浮层/面板/卡片顶部 1px 浮雕高光线并修复嵌套 Tooltip 裁剪
 
 ## 变更概要

@@ -827,7 +827,7 @@ pub fn emit_settings_card(
     if border_token != Token::CARD_BORDER {
         chrome = chrome.with_border_token(border_token);
     }
-    // 1b. 悬停态 1px 顶边高光（深色 #353535）与底边抬升阴影（浅色 #CCCCCC）；
+    // 1b. 顶边与底边 0 透明度占位图元（不再绘制可见 1px 浮雕高光线）；
     // 始终发射以保持 24 态 `stable_shape` 图元数严格恒定。
     let edge_inset = desc.corner_radius.min(rect.width() * 0.5);
     let edge_w = (rect.width() - edge_inset * 2.0).max(0.0);
