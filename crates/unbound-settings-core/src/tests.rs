@@ -959,8 +959,8 @@ fn builtin_schema_five_locales_completeness_gate() {
     }
 
     assert_eq!(
-        select_option_count, 21,
-        "default_builtin_schema() expected 21 SelectOptions across all Select definitions"
+        select_option_count, 20,
+        "default_builtin_schema() expected 20 SelectOptions across all Select definitions"
     );
 
     // 显式抽检 MCP 四项在 zh-CN 下均返回本地化译文而非英文默认值。
@@ -1043,4 +1043,21 @@ fn select_option_serde_is_backward_compatible_and_roundtrips_disabled_reason() {
             .map(|t| t.resolve_tag("zh-CN")),
         Some("Requires hardware support (zh-CN)")
     );
+}
+
+#[test]
+fn update_channel_deserializes_legacy_aliases_to_preview() {
+    use crate::model::{UpdateChannel, UpdatesSection};
+
+    let stable: UpdatesSection = serde_json::from_value(json!({ "channel": "stable" })).unwrap();
+    assert_eq!(stable.channel, UpdateChannel::Stable);
+
+    for legacy in ["preview", "beta", "nightly", "prerelease"] {
+        let parsed: UpdatesSection = serde_json::from_value(json!({ "channel": legacy })).unwrap();
+        assert_eq!(
+            parsed.channel,
+            UpdateChannel::Preview,
+            "legacy channel {legacy} must migrate seamlessly to Preview"
+        );
+    }
 }

@@ -813,10 +813,8 @@ pub struct SettingsStrings {
     pub updates_channel_label: &'static str,
     /// 发布通道：稳定版。
     pub updates_channel_stable: &'static str,
-    /// 发布通道：测试版。
-    pub updates_channel_beta: &'static str,
-    /// 发布通道：每日构建。
-    pub updates_channel_nightly: &'static str,
+    /// 发布通道：预览版。
+    pub updates_channel_preview: &'static str,
     /// 自动检查更新开关标题。
     pub updates_auto_check_label: &'static str,
     /// 退出时自动应用更新开关标题。
@@ -1741,8 +1739,7 @@ impl SettingsStrings {
         updates_more_options_section: "More options",
         updates_channel_label: "Release channel",
         updates_channel_stable: "Stable",
-        updates_channel_beta: "Beta",
-        updates_channel_nightly: "Nightly",
+        updates_channel_preview: "Preview",
         updates_auto_check_label: "Automatically check for updates",
         updates_apply_on_exit_label: "Apply staged update when closing app",
         updates_status_paused: "Download paused",
@@ -2359,8 +2356,7 @@ impl SettingsStrings {
         updates_more_options_section: "更多选项",
         updates_channel_label: "发布通道",
         updates_channel_stable: "稳定版 (Stable)",
-        updates_channel_beta: "测试版 (Beta)",
-        updates_channel_nightly: "每日构建 (Nightly)",
+        updates_channel_preview: "预览版 (Preview)",
         updates_auto_check_label: "自动检查更新",
         updates_apply_on_exit_label: "退出应用时自动应用已就绪更新",
         updates_status_paused: "下载已暂停",
@@ -2977,8 +2973,7 @@ impl SettingsStrings {
         updates_more_options_section: "更多選項",
         updates_channel_label: "發佈通道",
         updates_channel_stable: "穩定版 (Stable)",
-        updates_channel_beta: "測試版 (Beta)",
-        updates_channel_nightly: "每日建置 (Nightly)",
+        updates_channel_preview: "預覽版 (Preview)",
         updates_auto_check_label: "自動檢查更新",
         updates_apply_on_exit_label: "結束應用程式時自動套用已就緒更新",
         updates_status_paused: "下載已暫停",
@@ -3595,8 +3590,7 @@ impl SettingsStrings {
         updates_more_options_section: "その他のオプション",
         updates_channel_label: "リリースチャネル",
         updates_channel_stable: "安定版 (Stable)",
-        updates_channel_beta: "ベータ版 (Beta)",
-        updates_channel_nightly: "ナイトリー (Nightly)",
+        updates_channel_preview: "プレビュー版 (Preview)",
         updates_auto_check_label: "更新を自動的に確認する",
         updates_apply_on_exit_label: "アプリ終了時に準備済みの更新を適用する",
         updates_status_paused: "ダウンロードを一時停止しました",
@@ -4213,8 +4207,7 @@ impl SettingsStrings {
         updates_more_options_section: "추가 옵션",
         updates_channel_label: "릴리스 채널",
         updates_channel_stable: "안정판 (Stable)",
-        updates_channel_beta: "베타 (Beta)",
-        updates_channel_nightly: "나이틀리 (Nightly)",
+        updates_channel_preview: "미리 보기 (Preview)",
         updates_auto_check_label: "자동으로 업데이트 확인",
         updates_apply_on_exit_label: "앱 종료 시 준비된 업데이트 적용",
         updates_status_paused: "다운로드 일시 중지됨",

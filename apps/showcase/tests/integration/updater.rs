@@ -97,6 +97,7 @@ impl ArtifactFetcher for MemoryFetcher {
             status_code: 200,
             final_url: url.to_string(),
             active_mirror_name: None,
+            etag: None,
         })
     }
 }
@@ -204,8 +205,11 @@ fn build_test_updater(
 
     fs::write(pkg_src_dir.join(exe_name), b"new-showcase-binary-v9.9.0").unwrap();
     let platform = "linux-x64";
-    let base_url = format!("https://github.com/{SHOWCASE_RELEASE_REPO}/releases/latest/download");
-    let out_manifest = pack_out_dir.join(format!("update-manifest-{platform}.json"));
+    let tag_name = format!("v{target_version}");
+    let base_url =
+        format!("https://github.com/{SHOWCASE_RELEASE_REPO}/releases/download/{tag_name}");
+    let manifest_name = format!("update-manifest-{platform}.json");
+    let out_manifest = pack_out_dir.join(&manifest_name);
     let _pack_report = pack_manifest(&PackManifestOptions {
         root_dir: pkg_src_dir,
         version: target_version.to_owned(),
@@ -231,6 +235,13 @@ fn build_test_updater(
     .expect("pack test release manifest");
 
     let mut urls = BTreeMap::new();
+    let releases_json = format!(
+        r#"[{{"tag_name":"{tag_name}","draft":false,"prerelease":false,"assets":[{{"name":"{manifest_name}","browser_download_url":"{base_url}/{manifest_name}","size":256}}]}}]"#
+    );
+    urls.insert(
+        format!("https://api.github.com/repos/{SHOWCASE_RELEASE_REPO}/releases?per_page=20"),
+        releases_json.into_bytes(),
+    );
     for entry in fs::read_dir(&pack_out_dir).unwrap() {
         let entry = entry.unwrap();
         let path = entry.path();
