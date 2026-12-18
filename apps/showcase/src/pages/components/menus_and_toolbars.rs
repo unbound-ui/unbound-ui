@@ -704,7 +704,7 @@ fn render_context_menu(
     footer_popover.open = show_footer && !control.disabled && (popover_knob_open || kb_hovered);
 
     let mut text_ctx = ctx.canvas.text_ctx(1);
-    let (mut out, _) = emit_menu_with_quick_actions_and_footer_text_ctx(
+    let (out, _) = emit_menu_with_quick_actions_and_footer_text_ctx(
         node,
         node,
         &placed,
@@ -716,7 +716,6 @@ fn render_context_menu(
         &mut text_ctx,
         show_footer.then_some(&mut footer_popover),
     );
-    out.flatten_overlays_for_preview();
     ctx.canvas.widget_output(id, node, &out);
 }
 
