@@ -1124,3 +1124,24 @@ fn panel_stack_header_hover_backdrop_covers_trailing_controls_without_bleed_thro
         "clicking trailing + button must NOT collapse alpha panel"
     );
 }
+
+#[test]
+fn panel_stack_headers_emit_zero_a11y_missing_semantics_diagnostics() {
+    let rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.zero_a11y_gaps",
+        ))),
+        Vec2::new(360.0, 600.0),
+    );
+
+    let gaps = rt.inspect_a11y_gaps();
+    assert!(
+        gaps.is_empty(),
+        "PanelStack header rows and controls must not emit a11y_missing_semantics diagnostics, got: {gaps:?}"
+    );
+    let all_diags = rt.inspect_all_diagnostics();
+    assert!(
+        all_diags.is_empty(),
+        "PanelStack default layout must produce zero inspect diagnostics, got: {all_diags:?}"
+    );
+}
