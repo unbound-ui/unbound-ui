@@ -865,6 +865,33 @@ pub const WIN32_SIZE_MINIMIZED: u32 = 1;
 /// Win32 `WM_SIZE` 尺寸类型常量：`SIZE_MAXIMIZED`。
 pub const WIN32_SIZE_MAXIMIZED: u32 = 2;
 
+/// Win32 非客户区最小化按钮（`HTMINBUTTON`）释放后的处置动作。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Win32NcMinButtonAction {
+    /// 透传给 `DefWindowProcW`（系统原生装饰窗口）。
+    PassThrough,
+    /// 直接调用 `ShowWindow(SW_MINIMIZE)`（未启用内容护盾的普通无边框窗口，保持零回归）。
+    DirectMinimize,
+    /// 收口至受控最小化事件路径，推入 `PlatformEvent::MinimizeRequested` 供上层净帧后最小化。
+    EmitMinimizeRequested,
+}
+
+/// 判定 Win32 `WM_NCLBUTTONUP(HTMINBUTTON)` 的路由策略。
+#[must_use]
+pub const fn resolve_win32_nc_min_button_action(
+    decorations: bool,
+    policy: crate::content_shield::WindowContentShieldPolicy,
+) -> Win32NcMinButtonAction {
+    if decorations {
+        return Win32NcMinButtonAction::PassThrough;
+    }
+    if policy.should_intercept_nc_minimize() {
+        Win32NcMinButtonAction::EmitMinimizeRequested
+    } else {
+        Win32NcMinButtonAction::DirectMinimize
+    }
+}
+
 /// 将 Win32 `WM_WTSSESSION_CHANGE` 的 `wParam` 分类为统一的 [`crate::window::SystemSessionEvent`]。
 ///
 /// 零 OS 依赖纯 Rust 分类器；未关心的会话通知（如连接/登录/远控变更）返回 `None`。
@@ -1691,6 +1718,8 @@ mod win32 {
         no_activate: bool,
         /// 与 `Window` 共享的逻辑 min/max 约束与跨 DPI 一次性防覆写守卫。
         geometry_control: Arc<std::sync::Mutex<crate::win32_window::Win32WindowGeometryControl>>,
+        /// 与 `Window` 共享的内容护盾策略、Cloak 状态与 Iconic 占位位图缓存。
+        content_shield: Arc<std::sync::Mutex<crate::content_shield::WindowContentShieldControl>>,
         /// 原生装饰窗口的非客户区边框增量（用于 `WM_GETMINMAXINFO` 保证客户区最小/最大尺寸准确）。
         frame_extra_w: std::cell::Cell<i32>,
         frame_extra_h: std::cell::Cell<i32>,
@@ -1789,6 +1818,71 @@ mod win32 {
     /// 探测指定 Win32 窗口是否处于最小化、`DWMWA_CLOAKED` 或被上方至多 64 层不透明窗口完全遮挡。
     fn probe_window_occluded(hwnd: HWND) -> bool {
         crate::overlay_host::probe_hwnd_occluded(hwnd.0 as isize)
+    }
+
+    /// 在 `WndProc` 同步消息回调内执行自动内容护盾策略（仅对显式启用策略的窗口生效）。
+    fn apply_sync_content_shield_trigger(
+        hwnd: HWND,
+        content_shield: &std::sync::Mutex<crate::content_shield::WindowContentShieldControl>,
+        trigger: crate::content_shield::ContentShieldTrigger,
+    ) {
+        let decision = match content_shield.lock() {
+            Ok(mut ctrl) => ctrl.apply_sync_trigger(trigger),
+            Err(_) => return,
+        };
+        if !decision.is_active() {
+            return;
+        }
+        let hwnd_raw = hwnd.0 as isize;
+        if decision.apply_cloak {
+            let _ = crate::content_shield::set_window_dwm_cloaked(hwnd_raw, true);
+        }
+        if decision.activate_iconic_placeholder {
+            let _ = crate::content_shield::set_window_iconic_representation(hwnd_raw, true);
+        }
+    }
+
+    /// 处理 `WM_DWMSENDICONICTHUMBNAIL` 与 `WM_DWMSENDICONICLIVEPREVIEWBITMAP`：
+    /// 仅在窗口启用 Iconic 自定义占位时从纯内存缓存获取或轻量光栅化 BGRA 位图并提交 DWM。
+    fn handle_dwm_iconic_bitmap_request(
+        hwnd: HWND,
+        content_shield: &std::sync::Mutex<crate::content_shield::WindowContentShieldControl>,
+        is_live_preview: bool,
+        lparam: LPARAM,
+    ) -> bool {
+        let (target_w, target_h) = if is_live_preview {
+            let mut rc = RECT::default();
+            if unsafe { GetClientRect(hwnd, &mut rc) }.is_ok()
+                && rc.right > rc.left
+                && rc.bottom > rc.top
+            {
+                ((rc.right - rc.left) as u32, (rc.bottom - rc.top) as u32)
+            } else {
+                crate::content_shield::DEFAULT_ICONIC_LIVE_PREVIEW_SIZE
+            }
+        } else {
+            crate::content_shield::decode_dwm_iconic_thumbnail_max_size(lparam.0)
+        };
+
+        let bitmap = {
+            let Ok(mut ctrl) = content_shield.lock() else {
+                return false;
+            };
+            if !ctrl.iconic_representation_enabled {
+                return false;
+            }
+            let spec = ctrl.iconic_spec;
+            ctrl.iconic_cache
+                .get_or_render(spec, target_w, target_h)
+                .clone()
+        };
+
+        if is_live_preview {
+            let _ = crate::content_shield::win32::submit_iconic_live_preview(hwnd, &bitmap);
+        } else {
+            let _ = crate::content_shield::win32::submit_iconic_thumbnail(hwnd, &bitmap);
+        }
+        true
     }
 
     /// 判定当前是否应由嵌入式子窗口独占键盘与 `WM_IME_*` 消息。
@@ -2045,9 +2139,28 @@ mod win32 {
                     let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
                     return LRESULT(0);
                 }
-                if !data.decorations && ht == HTMINBUTTON {
-                    let _ = unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
-                    return LRESULT(0);
+                if ht == HTMINBUTTON {
+                    let policy = data
+                        .content_shield
+                        .lock()
+                        .map(|ctrl| ctrl.policy)
+                        .unwrap_or_default();
+                    match super::resolve_win32_nc_min_button_action(data.decorations, policy) {
+                        super::Win32NcMinButtonAction::EmitMinimizeRequested => {
+                            data.events
+                                .borrow_mut()
+                                .push(PlatformEvent::MinimizeRequested);
+                            let _ = unsafe {
+                                PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0))
+                            };
+                            return LRESULT(0);
+                        }
+                        super::Win32NcMinButtonAction::DirectMinimize => {
+                            let _ = unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+                            return LRESULT(0);
+                        }
+                        super::Win32NcMinButtonAction::PassThrough => {}
+                    }
                 }
                 if !data.decorations && ht == HTMAXBUTTON {
                     let cmd = if unsafe { IsZoomed(hwnd) }.as_bool() {
@@ -2146,6 +2259,11 @@ mod win32 {
                 data.minimized.set(minimized_state);
                 match transition {
                     super::Win32SizeTransition::EnteredMinimized => {
+                        apply_sync_content_shield_trigger(
+                            hwnd,
+                            &data.content_shield,
+                            crate::content_shield::ContentShieldTrigger::Minimized,
+                        );
                         let _ =
                             unsafe { PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0)) };
                     }
@@ -2181,6 +2299,13 @@ mod win32 {
             }
             WM_WTSSESSION_CHANGE => {
                 if let Some(session_event) = super::classify_wts_session_change(wparam.0) {
+                    if session_event == crate::window::SystemSessionEvent::SessionLocked {
+                        apply_sync_content_shield_trigger(
+                            hwnd,
+                            &data.content_shield,
+                            crate::content_shield::ContentShieldTrigger::SessionLocked,
+                        );
+                    }
                     push_coalesced_event(
                         &mut data.events.borrow_mut(),
                         PlatformEvent::SystemSession(session_event),
@@ -2191,6 +2316,13 @@ mod win32 {
             }
             WM_POWERBROADCAST => {
                 if let Some(power_event) = super::classify_power_broadcast(wparam.0) {
+                    if power_event == crate::window::SystemSessionEvent::PowerSuspending {
+                        apply_sync_content_shield_trigger(
+                            hwnd,
+                            &data.content_shield,
+                            crate::content_shield::ContentShieldTrigger::PowerSuspending,
+                        );
+                    }
                     push_coalesced_event(
                         &mut data.events.borrow_mut(),
                         PlatformEvent::SystemSession(power_event),
@@ -2199,6 +2331,18 @@ mod win32 {
                 }
                 // Win32 规范要求应用程序对 WM_POWERBROADCAST 返回 TRUE(1) 以允许电源状态转换。
                 LRESULT(1)
+            }
+            crate::content_shield::WIN32_WM_DWMSENDICONICTHUMBNAIL => {
+                if handle_dwm_iconic_bitmap_request(hwnd, &data.content_shield, false, lparam) {
+                    return LRESULT(0);
+                }
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            crate::content_shield::WIN32_WM_DWMSENDICONICLIVEPREVIEWBITMAP => {
+                if handle_dwm_iconic_bitmap_request(hwnd, &data.content_shield, true, lparam) {
+                    return LRESULT(0);
+                }
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_MOVE => {
                 // `WM_MOVE` 的 lParam 是客户区左上角的屏幕物理坐标，本身不改变窗口尺寸与内部布局。
@@ -3120,6 +3264,9 @@ mod win32 {
                 ),
             ),
         ));
+        let content_shield = Arc::new(std::sync::Mutex::new(
+            crate::content_shield::WindowContentShieldControl::default(),
+        ));
         let user_data = Rc::new(WindowUserData {
             decorations: config.decorations,
             resizable: config.resizable,
@@ -3129,6 +3276,7 @@ mod win32 {
                 config.floating_policy.no_activate,
             ),
             geometry_control: Arc::clone(&geometry_control),
+            content_shield: Arc::clone(&content_shield),
             frame_extra_w: std::cell::Cell::new(0),
             frame_extra_h: std::cell::Cell::new(0),
             cursor: Arc::clone(&cursor),
@@ -3348,17 +3496,20 @@ mod win32 {
         // 清空隐藏定位阶段产生的中间尺寸消息，使应用在 resumed 时直接读取最终稳定尺寸。
         user_data.events.borrow_mut().clear();
 
-        let window = NativeWindow::from_win32(Window::new(
-            hwnd.0 as isize,
-            hinstance.0 as isize,
-            config.decorations,
-            cursor,
-            click_through,
-            fullscreen,
-            geometry_control,
-            redraw_requested,
-            destroyed,
-        ));
+        let window = NativeWindow::from_win32(
+            Window::new(
+                hwnd.0 as isize,
+                hinstance.0 as isize,
+                config.decorations,
+                cursor,
+                click_through,
+                fullscreen,
+                geometry_control,
+                redraw_requested,
+                destroyed,
+            )
+            .with_content_shield(content_shield),
+        );
         // AccessKit SubclassingAdapter 必须在 ShowWindow 之前完成窗口子类化（否则 IsWindowVisible
         // 为真会导致 WM_GETOBJECT 永久失效），且其惰性激活在辅助技术接入前几乎零开销，故不纳入延迟列表。
         let a11y = super::should_attach_win32_a11y_before_show(config)
@@ -3526,12 +3677,16 @@ mod win32 {
         let geometry_control = Arc::new(std::sync::Mutex::new(
             crate::win32_window::Win32WindowGeometryControl::default(),
         ));
+        let content_shield = Arc::new(std::sync::Mutex::new(
+            crate::content_shield::WindowContentShieldControl::default(),
+        ));
         let user_data = Rc::new(WindowUserData {
             decorations: false,
             resizable: false,
             is_popup: true,
             no_activate: true,
             geometry_control: Arc::clone(&geometry_control),
+            content_shield: Arc::clone(&content_shield),
             frame_extra_w: std::cell::Cell::new(0),
             frame_extra_h: std::cell::Cell::new(0),
             cursor: Arc::clone(&cursor),
@@ -3606,7 +3761,8 @@ mod win32 {
                 redraw_requested,
                 destroyed,
             )
-            .with_popup_id(popup_id),
+            .with_popup_id(popup_id)
+            .with_content_shield(content_shield),
         );
         let a11y = Some(PlatformA11y::for_win32(hwnd.0 as isize));
         let popup_win_cfg = WindowConfig {
@@ -4716,6 +4872,43 @@ mod style_tests {
                 PlatformEvent::SystemSession(SystemSessionEvent::PowerSuspending),
                 PlatformEvent::Minimized(false),
             ]
+        );
+    }
+
+    #[test]
+    fn nc_min_button_routes_to_controlled_event_only_when_shield_policy_requests_it() {
+        use crate::content_shield::WindowContentShieldPolicy;
+
+        let disabled = WindowContentShieldPolicy::disabled();
+        assert_eq!(
+            resolve_win32_nc_min_button_action(true, disabled),
+            Win32NcMinButtonAction::PassThrough
+        );
+        assert_eq!(
+            resolve_win32_nc_min_button_action(false, disabled),
+            Win32NcMinButtonAction::DirectMinimize
+        );
+
+        let intercept_only = WindowContentShieldPolicy {
+            intercept_nc_minimize_button: true,
+            ..WindowContentShieldPolicy::disabled()
+        };
+        assert_eq!(
+            resolve_win32_nc_min_button_action(false, intercept_only),
+            Win32NcMinButtonAction::EmitMinimizeRequested
+        );
+
+        let cloak_on_min = WindowContentShieldPolicy {
+            cloak_on_minimize: true,
+            ..WindowContentShieldPolicy::disabled()
+        };
+        assert_eq!(
+            resolve_win32_nc_min_button_action(false, cloak_on_min),
+            Win32NcMinButtonAction::EmitMinimizeRequested
+        );
+        assert_eq!(
+            resolve_win32_nc_min_button_action(true, cloak_on_min),
+            Win32NcMinButtonAction::PassThrough
         );
     }
 

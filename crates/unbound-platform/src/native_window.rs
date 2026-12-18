@@ -11,6 +11,7 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
 
+use crate::content_shield::{DwmCloakState, IconicPlaceholderSpec, WindowContentShieldPolicy};
 use crate::floating::{FloatingWindowCapabilities, MonitorBounds, MonitorWorkArea};
 use crate::win32_frame::{
     FrameHitMetrics, WindowBackdropMaterial, clear_window_accent_tint,
@@ -855,6 +856,140 @@ impl NativeWindow {
         }
     }
 
+    /// 切换窗口的 `DWMWA_CLOAK` 视觉隐身状态（非 Windows 平台安全无操作并返回 `false`）。
+    pub fn set_dwm_cloaked(&self, cloaked: bool) -> bool {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.set_dwm_cloaked(cloaked),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {
+                let _ = cloaked;
+                false
+            }
+        }
+    }
+
+    /// 查询窗口当前是否由框架施加了 `DWMWA_CLOAK` 隐身标记（非 Windows 平台返回 `false`）。
+    #[must_use]
+    pub fn is_dwm_cloaked(&self) -> bool {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.is_dwm_cloaked(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => false,
+        }
+    }
+
+    /// 查询窗口当前的 `DWMWA_CLOAKED` 归因状态（非 Windows 平台返回默认全 `false`）。
+    #[must_use]
+    pub fn query_dwm_cloak_state(&self) -> DwmCloakState {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.query_dwm_cloak_state(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => DwmCloakState::default(),
+        }
+    }
+
+    /// 设置窗口的自动内容护盾触发策略（非 Windows 平台安全无操作）。
+    pub fn set_content_shield_policy(&self, policy: WindowContentShieldPolicy) {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.set_content_shield_policy(policy),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {
+                let _ = policy;
+            }
+        }
+    }
+
+    /// 读取当前生效的自动内容护盾触发策略（非 Windows 平台返回默认关闭策略）。
+    #[must_use]
+    pub fn content_shield_policy(&self) -> WindowContentShieldPolicy {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.content_shield_policy(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {
+                WindowContentShieldPolicy::disabled()
+            }
+        }
+    }
+
+    /// 查询窗口是否已被标记为「解除 Cloak 前必须先完成干净帧呈像」。
+    #[must_use]
+    pub fn needs_clean_present_before_uncloak(&self) -> bool {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.needs_clean_present_before_uncloak(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => false,
+        }
+    }
+
+    /// 显式置位或清除「解除 Cloak 前必须先完成干净帧呈像」标记（非 Windows 平台安全无操作）。
+    pub fn set_needs_clean_present_before_uncloak(&self, needs: bool) {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.set_needs_clean_present_before_uncloak(needs),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {
+                let _ = needs;
+            }
+        }
+    }
+
+    /// 启用或停用窗口的 DWM Iconic 自定义占位缩略图接管（非 Windows 平台安全无操作并返回 `false`）。
+    pub fn set_iconic_representation(
+        &self,
+        enabled: bool,
+        spec: Option<IconicPlaceholderSpec>,
+    ) -> bool {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.set_iconic_representation(enabled, spec),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {
+                let _ = (enabled, spec);
+                false
+            }
+        }
+    }
+
+    /// 查询窗口当前是否启用了 DWM Iconic 自定义占位缩略图（非 Windows 平台返回 `false`）。
+    #[must_use]
+    pub fn is_iconic_representation_enabled(&self) -> bool {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.is_iconic_representation_enabled(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => false,
+        }
+    }
+
+    /// 更新 Iconic 占位缩略图外观规格（非 Windows 平台安全无操作）。
+    pub fn set_iconic_placeholder_spec(&self, spec: IconicPlaceholderSpec) {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.set_iconic_placeholder_spec(spec),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {
+                let _ = spec;
+            }
+        }
+    }
+
+    /// 读取当前配置的 Iconic 占位缩略图外观规格（非 Windows 平台返回默认规格）。
+    #[must_use]
+    pub fn iconic_placeholder_spec(&self) -> IconicPlaceholderSpec {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.iconic_placeholder_spec(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {
+                IconicPlaceholderSpec::default()
+            }
+        }
+    }
+
+    /// 主动通知 DWM 失效窗口的 Iconic 缩略图与实时预览位图缓存（非 Windows 平台安全无操作并返回 `false`）。
+    pub fn invalidate_iconic_bitmaps(&self) -> bool {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.invalidate_iconic_bitmaps(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => false,
+        }
+    }
+
     /// 基于当前窗口的跨平台 `raw-window-handle` 句柄创建 Vulkan 呈现表面。
     ///
     /// # Errors
@@ -953,6 +1088,43 @@ mod tests {
         assert!(win.is_click_through());
         win.set_click_through(false);
         assert!(!win.is_click_through());
+
+        // 内容护盾原语在无头与非 Windows 环境下状态机一致且安全降级。
+        assert!(!win.is_dwm_cloaked());
+        assert!(!win.needs_clean_present_before_uncloak());
+        assert!(!win.is_iconic_representation_enabled());
+        assert_eq!(
+            win.content_shield_policy(),
+            WindowContentShieldPolicy::disabled()
+        );
+        assert_eq!(win.query_dwm_cloak_state(), DwmCloakState::default());
+
+        let policy = WindowContentShieldPolicy {
+            cloak_on_minimize: true,
+            cloak_on_session_lock: true,
+            cloak_on_power_suspend: true,
+            intercept_nc_minimize_button: true,
+            enable_iconic_placeholder_on_trigger: true,
+        };
+        win.set_content_shield_policy(policy);
+        assert_eq!(win.content_shield_policy(), policy);
+
+        assert!(!win.set_dwm_cloaked(true));
+        assert!(win.is_dwm_cloaked());
+        win.set_needs_clean_present_before_uncloak(true);
+        assert!(win.needs_clean_present_before_uncloak());
+        win.set_needs_clean_present_before_uncloak(false);
+        assert!(!win.needs_clean_present_before_uncloak());
+        assert!(!win.set_dwm_cloaked(false));
+        assert!(!win.is_dwm_cloaked());
+
+        let spec = IconicPlaceholderSpec::solid([16, 20, 24, 255]);
+        assert!(!win.set_iconic_representation(true, Some(spec)));
+        assert!(win.is_iconic_representation_enabled());
+        assert_eq!(win.iconic_placeholder_spec(), spec);
+        assert!(!win.invalidate_iconic_bitmaps());
+        assert!(!win.set_iconic_representation(false, None));
+        assert!(!win.is_iconic_representation_enabled());
     }
 
     #[test]

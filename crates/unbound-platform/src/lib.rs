@@ -25,6 +25,7 @@ pub mod a11y_win32;
 pub mod backend;
 pub mod child_window_host;
 pub mod clipboard;
+pub mod content_shield;
 pub mod crash_guard;
 pub mod custom_cursor;
 pub mod dialogs;
@@ -81,8 +82,9 @@ pub use backend::{
     WIN32_PBT_APMRESUMESUSPEND, WIN32_PBT_APMSUSPEND, WIN32_SIZE_MAXIMIZED, WIN32_SIZE_MINIMIZED,
     WIN32_SIZE_RESTORED, WIN32_WTS_CONSOLE_DISCONNECT, WIN32_WTS_REMOTE_DISCONNECT,
     WIN32_WTS_SESSION_LOCK, WIN32_WTS_SESSION_LOGOFF, WIN32_WTS_SESSION_UNLOCK,
-    Win32SizeTransition, apply_floating_live_sync, classify_power_broadcast,
-    classify_wts_session_change, enqueue_win32_size_event, is_alt_space_sys_command,
+    Win32NcMinButtonAction, Win32SizeTransition, apply_floating_live_sync,
+    classify_power_broadcast, classify_wts_session_change, enqueue_win32_size_event,
+    is_alt_space_sys_command, resolve_win32_nc_min_button_action,
     should_check_locale_format_for_message, should_suppress_mouse_leave,
     should_swallow_sys_command, should_swallow_sys_key_up, update_cached_date_time_format,
 };
@@ -106,6 +108,17 @@ pub use clipboard::{
     encode_rgba_to_png, has_win32_extended_path_prefix, is_headless_clipboard_loopback_enabled,
     normalize_win32_cf_hdrop_path, register_clipboard_paste_completed_callback,
     set_headless_clipboard_injected_error, set_headless_clipboard_loopback,
+};
+pub use content_shield::{
+    ContentShieldSyncDecision, ContentShieldTrigger, DEFAULT_ICONIC_LIVE_PREVIEW_SIZE,
+    DwmCloakState, IconicPlaceholderBitmap, IconicPlaceholderCache, IconicPlaceholderEmblem,
+    IconicPlaceholderSpec, MAX_ICONIC_BITMAP_DIMENSION, MAX_ICONIC_CACHE_ENTRIES,
+    WIN32_DWM_CLOAKED_APP, WIN32_DWM_CLOAKED_INHERITED, WIN32_DWM_CLOAKED_SHELL,
+    WIN32_WM_DWMSENDICONICLIVEPREVIEWBITMAP, WIN32_WM_DWMSENDICONICTHUMBNAIL,
+    WindowContentShieldControl, WindowContentShieldPolicy, clamp_iconic_bitmap_size,
+    decode_dwm_iconic_thumbnail_max_size, evaluate_content_shield_trigger,
+    invalidate_window_iconic_bitmaps, is_dwm_cloak_occluding_target, query_window_dwm_cloak_state,
+    render_iconic_placeholder_bgra, set_window_dwm_cloaked, set_window_iconic_representation,
 };
 pub use crash_guard::{
     CrashContextSnapshot, CrashGuardConfig, CrashGuardStatus, CrashNotifyFn, CrashReentrancyGate,
