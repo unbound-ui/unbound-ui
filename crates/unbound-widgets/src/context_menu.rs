@@ -12,7 +12,7 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 
 use crate::menu::{
-    MENU_PANEL_PADDING, MENU_QUICK_ACTION_MIN_WIDTH, MenuDesc, MenuItem, MenuItemId,
+    MENU_PANEL_PADDING, MENU_QUICK_ACTION_MIN_WIDTH, MenuDesc, MenuFooter, MenuItem, MenuItemId,
     MenuQuickAction, MenuState, find_menu_item_by_id, find_menu_item_by_path,
     find_menu_item_by_path_mut, measure_menu_width, menu_item_node, sanitize_menu_separators,
     set_menu_item_checked_by_id, set_menu_item_segment_by_id,
@@ -123,6 +123,8 @@ pub struct ContextMenuService {
     state: ContextMenuState,
     /// 可选的局部表面材质覆写（ADR-0085；透传至生成的 [`MenuDesc`]）。
     surface_override: Option<SurfaceOverride>,
+    /// 当前会话可选的底部页脚（透传至 [`MenuDesc`]，`patch_items` / `patch_submenu` 保活，`dismiss` 清空）。
+    footer: Option<MenuFooter>,
 }
 
 impl ContextMenuService {
@@ -191,6 +193,17 @@ impl ContextMenuService {
         &self.items
     }
 
+    /// 只读访问当前会话配置的可选底部页脚。
+    #[must_use]
+    pub const fn footer(&self) -> Option<&MenuFooter> {
+        self.footer.as_ref()
+    }
+
+    /// 设置或清除当前上下文菜单会话的可选底部页脚。
+    pub fn set_footer(&mut self, footer: Option<MenuFooter>) {
+        self.footer = footer;
+    }
+
     /// 打开或原子替换当前上下文菜单会话。
     ///
     /// 若清理分隔符后没有任何非分隔项，返回 `None` 且不改变原状态与令牌。
@@ -227,9 +240,26 @@ impl ContextMenuService {
         self.open = true;
         self.quick_actions = quick_actions;
         self.items = cleaned;
+        self.footer = None;
         self.state.open_at(anchor, target, return_focus);
         self.state.set_session_token(self.session_token);
         Some(self.session_token)
+    }
+
+    /// 打开或原子替换带可选底部页脚的上下文菜单会话。
+    ///
+    /// 若清理分隔符后没有任何非分隔项，返回 `None` 且不改变原状态、页脚与令牌。
+    pub fn open_with_footer(
+        &mut self,
+        anchor: Vec2,
+        target: u64,
+        return_focus: Option<u64>,
+        items: Vec<MenuItem>,
+        footer: Option<MenuFooter>,
+    ) -> Option<SessionToken> {
+        let token = self.open(anchor, target, return_focus, items)?;
+        self.footer = footer;
+        Some(token)
     }
 
     /// 围绕触发控件矩形按指定 [`Placement`] 打开或原子替换上下文菜单会话（自动视口防裁切）。
@@ -255,6 +285,7 @@ impl ContextMenuService {
         self.open = true;
         self.quick_actions = Vec::new();
         self.items = cleaned;
+        self.footer = None;
         self.state
             .open_anchored(anchor_rect, placement, target, return_focus);
         self.state.set_session_token(self.session_token);
@@ -297,6 +328,7 @@ impl ContextMenuService {
         self.last_dismiss_reason = Some(reason);
         self.quick_actions.clear();
         self.items.clear();
+        self.footer = None;
         let close = match reason {
             ContextMenuDismissReason::Escape => ContextClose::Escape,
             ContextMenuDismissReason::Activated => ContextClose::Selection,
@@ -456,7 +488,8 @@ impl ContextMenuService {
         }
         let mut base =
             MenuDesc::context_menu(Rect::new(0.0, 0.0, min_width, 0.0), self.items.clone())
-                .with_quick_actions(self.quick_actions.clone());
+                .with_quick_actions(self.quick_actions.clone())
+                .with_footer_opt(self.footer.clone());
         base.surface_override = self.surface_override;
         Some(
             self.state
@@ -976,10 +1009,20 @@ impl ContextMenuState {
     ///   绝不从光标下方突然翻转到上方导致误点。
     #[must_use]
     pub fn place(&self, size: Vec2, viewport: Rect) -> Rect {
+        self.place_with_min_height(
+            size,
+            crate::menu::CONTEXT_MENU_ITEM_HEIGHT * 3.0 + 8.0,
+            viewport,
+        )
+    }
+
+    /// 将指定尺寸的菜单放置在锚点旁，并显式指定自适应折叠的最小保底高度（例如计入页脚高度）。
+    #[must_use]
+    pub fn place_with_min_height(&self, size: Vec2, min_height: f32, viewport: Rect) -> Rect {
         if let Some(anchor_rect) = self.anchor_rect {
             let width = size.x.max(0.0).min(viewport.size.x.max(0.0));
             let natural_h = size.y.max(0.0);
-            let min_h = (crate::menu::CONTEXT_MENU_ITEM_HEIGHT * 3.0 + 8.0).min(natural_h);
+            let min_h = min_height.max(0.0).min(natural_h);
             return place_adaptive_popup(
                 anchor_rect,
                 Vec2::new(width, natural_h),
@@ -1089,7 +1132,8 @@ impl ContextMenuState {
     #[must_use]
     pub fn desc_at(&self, mut desc: MenuDesc, viewport: Rect) -> MenuDesc {
         let size = Vec2::new(desc.rect.size.x, desc.content_height());
-        desc.rect = self.place(size, viewport);
+        let min_h = crate::menu::CONTEXT_MENU_ITEM_HEIGHT * 3.0 + 8.0 + desc.footer_height();
+        desc.rect = self.place_with_min_height(size, min_h, viewport);
         desc.viewport = Some(viewport);
         desc
     }
@@ -1120,7 +1164,8 @@ impl ContextMenuState {
             width = width.max(qa_min_w).clamp(min_w, max_w);
         }
         let size = Vec2::new(width, desc.content_height());
-        desc.rect = self.place(size, viewport);
+        let min_h = crate::menu::CONTEXT_MENU_ITEM_HEIGHT * 3.0 + 8.0 + desc.footer_height();
+        desc.rect = self.place_with_min_height(size, min_h, viewport);
         desc.viewport = Some(viewport);
         desc
     }
@@ -1855,5 +1900,75 @@ mod tests {
             "wide ASCII quick label must expand cell width: cell={}, measured={measured_wide_w}",
             wide_cell.width()
         );
+    }
+
+    #[test]
+    fn service_footer_lifecycle_preserves_across_patch_and_clears_on_dismiss() {
+        let mut svc = ContextMenuService::new();
+        let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+
+        // 传统 open 默认无页脚。
+        let t0 = svc
+            .open(
+                Vec2::new(100.0, 100.0),
+                1,
+                None,
+                vec![MenuItem::action("Open").with_id("open")],
+            )
+            .expect("open");
+        assert!(svc.footer().is_none());
+        let desc0 = svc.current_desc(180.0, 320.0, viewport).expect("desc0");
+        assert!(desc0.footer.is_none());
+        assert_eq!(desc0.footer_height(), 0.0);
+
+        // set_footer 动态挂载页脚并自动透传至 current_desc。
+        let footer = MenuFooter::new()
+            .with_shortcut_popover_title("Shortcuts")
+            .with_shortcuts(vec![crate::ShortcutHintItem::new("Open", "Enter")]);
+        svc.set_footer(Some(footer.clone()));
+        assert_eq!(svc.footer(), Some(&footer));
+        let desc1 = svc.current_desc(180.0, 320.0, viewport).expect("desc1");
+        assert_eq!(desc1.footer.as_ref(), Some(&footer));
+        assert!((desc1.footer_height() - 37.0).abs() < 0.01);
+
+        // open_with_footer 打开新会话并挂载页脚。
+        let t1 = svc
+            .open_with_footer(
+                Vec2::new(120.0, 120.0),
+                2,
+                None,
+                vec![
+                    MenuItem::action("Group")
+                        .with_id("group")
+                        .with_submenu(vec![MenuItem::action("Sub 1").with_id("sub.1")]),
+                    MenuItem::switch("exclusive", "Single-Expand Mode", false),
+                ],
+                Some(footer.clone()),
+            )
+            .expect("open_with_footer");
+        assert_ne!(t1, t0);
+        assert_eq!(svc.footer(), Some(&footer));
+
+        // patch_items 与 patch_submenu 原地修补期间保活 footer。
+        assert!(svc.patch_items(
+            t1,
+            vec![
+                MenuItem::action("Group")
+                    .with_id("group")
+                    .with_submenu(vec![MenuItem::action("Sub 1").with_id("sub.1")]),
+                MenuItem::switch("exclusive", "Single-Expand Mode", true),
+            ],
+        ));
+        assert_eq!(svc.footer(), Some(&footer));
+        assert!(svc.patch_submenu(
+            t1,
+            &MenuItemId::new("group"),
+            vec![MenuItem::action("Sub 2").with_id("sub.2")],
+        ));
+        assert_eq!(svc.footer(), Some(&footer));
+
+        // dismiss 同步清空 footer。
+        assert_eq!(svc.dismiss(ContextMenuDismissReason::Escape), Some(t1));
+        assert!(svc.footer().is_none());
     }
 }

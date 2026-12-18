@@ -229,13 +229,11 @@ fn render_updates_more_options_section(
                 |right, _| {
                     let options = vec![
                         strings.updates_channel_stable.to_owned(),
-                        strings.updates_channel_beta.to_owned(),
-                        strings.updates_channel_nightly.to_owned(),
+                        strings.updates_channel_preview.to_owned(),
                     ];
                     let selected = match upd.channel {
                         UpdateChannel::Stable => 0,
-                        UpdateChannel::Beta => 1,
-                        UpdateChannel::Nightly => 2,
+                        UpdateChannel::Preview => 1,
                         UpdateChannel::Custom(_) => 0,
                     };
                     let mut desc = SelectDesc::new(Rect::ZERO, options);
@@ -246,8 +244,7 @@ fn render_updates_more_options_section(
                     right.unscoped(|ui| {
                         ui.select_action(SETTINGS_SELECT_UPDATE_CHANNEL_KEY, desc, move |idx| {
                             let channel = match idx {
-                                1 => UpdateChannel::Beta,
-                                2 => UpdateChannel::Nightly,
+                                1 => UpdateChannel::Preview,
                                 _ => UpdateChannel::Stable,
                             };
                             SettingsEvent::UpdateSettingsChanged {

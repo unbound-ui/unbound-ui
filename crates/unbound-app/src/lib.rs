@@ -431,7 +431,7 @@ pub use scale_osd::{
 };
 pub use scene_upload::{
     collect_backdrops, collect_backdrops_for_theme, scene_upload, scene_upload_with_canvas_camera,
-    sync_scene_inspector_params,
+    sync_scene_compare_diff_params, sync_scene_inspector_params,
 };
 pub use scheduler::{AppWaker, TimerQueue, TimerRequest, TimerToken};
 pub use settings::{
@@ -625,9 +625,11 @@ pub use unbound_gpu::device::{
     VramBudgetAvailability,
 };
 pub use unbound_gpu::{
-    ExternalTextureAddressMode, ExternalTextureFilter, ExternalTextureFormat, HdrAlphaMode,
+    CompareColorMap, CompareDiffOp, CompareDiffParams, CompareMode, ExternalTextureAddressMode,
+    ExternalTextureFilter, ExternalTextureFormat, GpuCompareDiffParams, HdrAlphaMode,
     HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp,
-    ImageChannelMask, ManagedExternalTextureDesc, TextureAddressMode, VideoUploadTier,
+    IMAGE_FLAG_COMPARE_DIFF, ImageChannelMask, ManagedExternalTextureDesc, TextureAddressMode,
+    VideoUploadTier, evaluate_compare_texels,
 };
 pub use unbound_input::commands::builtin_contexts;
 pub use unbound_input::{
@@ -6182,6 +6184,38 @@ struct TreeViewScrollSync {
 ///
 /// 控件在第二遍发射，待布局引擎解析出其矩形后再绘制；
 /// 控件本身从不猜测自身几何。
+/// 双纹理视觉对比管线的统一副源句柄（ADR-0144）。
+///
+/// 同时覆盖外部静态/HDR 纹理（[`ExternalTextureHandle`]）与托管视频表面
+/// （[`VideoSurfaceHandle`]），在场景发射阶段统一解析为 Bindless `second_texture_slot`。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CompareSecondarySource {
+    /// 外部托管纹理（含 SDR/RGBA8/线性浮点/HDR 纹理）。
+    ExternalTexture(ExternalTextureHandle),
+    /// 托管实时视频表面（按当前可见帧自动解析活跃 GPU 槽位）。
+    VideoSurface(VideoSurfaceHandle),
+}
+
+/// 挂载在 [`ExternalTextureDesc`] 与 [`VideoSurfaceDesc`] 上的双纹理对比绑定配置（ADR-0144）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct CompareDiffBinding {
+    /// 对比副源（外部纹理或视频表面）。
+    pub secondary: CompareSecondarySource,
+    /// 双纹理对比与像素差值高层参数。
+    pub params: unbound_gpu::CompareDiffParams,
+}
+
+impl CompareDiffBinding {
+    /// 使用指定副源与对比参数构造双纹理对比绑定。
+    #[must_use]
+    pub const fn new(
+        secondary: CompareSecondarySource,
+        params: unbound_gpu::CompareDiffParams,
+    ) -> Self {
+        Self { secondary, params }
+    }
+}
+
 /// Descriptor for an externally-managed RGBA8 texture image widget supporting
 /// normalized `sample_uv`, pixel-space `crop_rect`, and 2D rotation/flip transforms.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -6234,6 +6268,8 @@ pub struct ExternalTextureDesc {
     pub blur: unbound_gpu::TextureBlurParams,
     /// 可选 64B 扩展 HDR 检视参数（曝光、色调映射、通道隔离、法线重建与异常诊断，默认 `None`）。
     pub hdr_inspector: Option<unbound_gpu::HdrInspectorParams>,
+    /// 可选 64B GPU 双纹理对比差值绑定（ADR-0144，默认 `None`）。
+    pub compare_diff: Option<CompareDiffBinding>,
 }
 
 impl ExternalTextureDesc {
@@ -6269,6 +6305,7 @@ impl ExternalTextureDesc {
             opacity: 1.0,
             blur: unbound_gpu::TextureBlurParams::NONE,
             hdr_inspector: None,
+            compare_diff: None,
         }
     }
 
@@ -6473,6 +6510,24 @@ impl ExternalTextureDesc {
     #[must_use]
     pub const fn hdr_inspector(mut self, params: Option<unbound_gpu::HdrInspectorParams>) -> Self {
         self.hdr_inspector = params;
+        self
+    }
+
+    /// 绑定 64B GPU 双纹理对比副源与参数（ADR-0144）。
+    #[must_use]
+    pub const fn with_compare_diff(
+        mut self,
+        secondary: CompareSecondarySource,
+        params: unbound_gpu::CompareDiffParams,
+    ) -> Self {
+        self.compare_diff = Some(CompareDiffBinding { secondary, params });
+        self
+    }
+
+    /// 设置可选 64B GPU 双纹理对比绑定（传入 `None` 关闭对比通道）。
+    #[must_use]
+    pub const fn compare_diff(mut self, binding: Option<CompareDiffBinding>) -> Self {
+        self.compare_diff = binding;
         self
     }
 
@@ -7760,6 +7815,7 @@ impl ActiveContentAnimations {
 
 pub struct ViewBuilder<'a> {
     collector: &'a mut SceneCollector,
+    compare_diff_params: &'a mut Vec<unbound_gpu::GpuCompareDiffParams>,
     /// 不可变帧上下文。
     pub ctx: ViewContext,
     world: &'a mut UiWorld,
@@ -8170,6 +8226,35 @@ impl<'a> ViewBuilder<'a> {
             scale,
             self.ctx.theme == ThemeKind::HighContrast,
         );
+    }
+
+    /// 追加带 64B 双纹理对比参数表的控件输出（自动重定位 `compare_diff_idx` 索引，ADR-0144）。
+    pub fn push_with_compare_diff(
+        &mut self,
+        key: u64,
+        mut output: WidgetOutput,
+        compare_diff_params: Vec<unbound_gpu::GpuCompareDiffParams>,
+    ) {
+        if !compare_diff_params.is_empty() {
+            let compare_base = u32::try_from(self.compare_diff_params.len()).unwrap_or(u32::MAX);
+            if compare_base != 0 {
+                for payload in &mut output.payloads {
+                    if let Some(idx) = payload.image_compare_diff_idx() {
+                        *payload = payload.with_compare_diff_idx(idx.saturating_add(compare_base));
+                    }
+                }
+                for overlay in &mut output.overlays {
+                    for payload in &mut overlay.payloads {
+                        if let Some(idx) = payload.image_compare_diff_idx() {
+                            *payload =
+                                payload.with_compare_diff_idx(idx.saturating_add(compare_base));
+                        }
+                    }
+                }
+            }
+            self.compare_diff_params.extend(compare_diff_params);
+        }
+        self.push(key, output);
     }
 
     /// 追加控件的输出。
@@ -14135,14 +14220,49 @@ impl<'a> ViewBuilder<'a> {
                         let card_z = stack.z_base;
 
                         let item_node = stack.container(item_raw_key, item_desc, |panel_ui| {
-                            // 标题栏物理分槽 Row：左主热区 + 右独立 trailing 槽位，右键绑定整行。
+                            // 标题栏物理分槽 Row：整行承载统一圆角悬停/按压/拖拽底板（完整包住左侧主热区与右侧 trailing 徽标/动作按钮），
+                            // 同时右侧 trailing 独立交互控件仍可单独悬停与点击，不误触折叠或拖拽。
+                            let eff_header_row = panel_ui.scoped_key(header_row_raw_key);
+                            let eff_header_main = panel_ui.scoped_key(header_main_raw_key);
+                            let row_hovered = panel_ui.ctx.is_hovered(eff_header_row);
+                            let row_pressed =
+                                snap.is_drag_source || panel_ui.ctx.is_pressed(eff_header_main);
+                            let row_bg_token = match variant {
+                                unbound_widgets::PanelStackVariant::Sidebar => {
+                                    if row_pressed {
+                                        unbound_theme::Token::PRESSED
+                                    } else if row_hovered {
+                                        unbound_theme::Token::HOVER
+                                    } else {
+                                        unbound_theme::Token::NONE
+                                    }
+                                }
+                                unbound_widgets::PanelStackVariant::Card => {
+                                    if row_pressed {
+                                        unbound_theme::Token::CARD_BG_PRESSED
+                                    } else if row_hovered {
+                                        unbound_theme::Token::CARD_BG_HOVER
+                                    } else {
+                                        unbound_theme::Token::NONE
+                                    }
+                                }
+                            };
                             let mut row_desc = RawNodeDesc::container()
                                 .row()
                                 .align(unbound_abi::Align::Center)
                                 .width(Dim::percent(100.0))
                                 .height(Dim::px(header_height))
-                                .flags(NodeFlags::INTERACTIVE);
+                                .radius(unbound_widgets::PANEL_STACK_CORNER_RADIUS)
+                                .flags(NodeFlags::INTERACTIVE)
+                                .receive_ancestor_hover();
                             row_desc.flex_shrink = 0.0;
+                            if row_bg_token != unbound_theme::Token::NONE {
+                                row_desc = row_desc.fill_token(u32::from(row_bg_token.raw()));
+                            }
+                            if snap.is_drag_source {
+                                row_desc = row_desc
+                                    .border(u32::from(unbound_theme::Token::ACCENT.raw()), 1.0);
+                            }
 
                             panel_ui.container(header_row_raw_key, row_desc, |row| {
                                 let mut main_desc = RawNodeDesc::container()
@@ -14161,6 +14281,7 @@ impl<'a> ViewBuilder<'a> {
                                     .with_variant(variant)
                                     .with_drag_handle_visibility(drag_handle_visibility)
                                     .with_card_chrome(false)
+                                    .with_surface_bg(false)
                                     .with_bottom_divider(false)
                                     .with_position_in_set(slot_idx + 1, total_panels);
                                 if allow_reorder && entry.item.draggable {
@@ -19131,6 +19252,10 @@ struct ActiveContextMenu {
     inspect_item_index: Option<usize>,
     /// 触发该上下文菜单时的逻辑坐标（点击「Inspect Element」时据此拾取原目标元素）。
     inspect_origin: Vec2,
+    /// 当前根菜单是否包含带快捷键悬停弹窗的活跃页脚。
+    has_footer_popover: bool,
+    /// 当前根菜单页脚快捷键悬停弹窗状态快照（与 `context_menu_hover_popovers` 同步）。
+    footer_popover: unbound_widgets::NestedHoverPopoverState,
 }
 
 /// 负责事件归约与场景 diff 的应用运行时。
@@ -19302,6 +19427,8 @@ pub struct AppRuntime<A: Application> {
     previous_primitives: Vec<GpuPrimitiveInstance>,
     previous_payloads: Vec<GpuPayload>,
     previous_inspector_params: Vec<unbound_gpu::GpuInspectorParams>,
+    compare_diff_params: Vec<unbound_gpu::GpuCompareDiffParams>,
+    previous_compare_diff_params: Vec<unbound_gpu::GpuCompareDiffParams>,
     previous_transforms: Vec<GpuTransform>,
     previous_clips: Vec<GpuClipNode>,
     diff: SceneDiff,
@@ -19648,6 +19775,10 @@ pub struct AppRuntime<A: Application> {
     active_search_boxes: Vec<ActiveSearchBoxOverlay>,
     address_bar_hover_popovers: FxHashMap<u64, unbound_widgets::NestedHoverPopoverState>,
     search_box_hover_popovers: FxHashMap<u64, unbound_widgets::NestedHoverPopoverState>,
+    /// 上下文菜单根面板页脚快捷键悬停弹窗状态（按 `owner_key` 索引）。
+    context_menu_hover_popovers: FxHashMap<u64, unbound_widgets::NestedHoverPopoverState>,
+    /// 上下文菜单根面板最近一次同步的会话令牌（用于同键替换会话时重置旧悬停弹窗）。
+    context_menu_hover_sessions: FxHashMap<u64, unbound_widgets::SessionToken>,
     /// 本帧内已关闭但尚未触发下一帧重建的 `Select` 弹层容器键集合，防止浮层查询返回陈旧状态。
     dismissed_select_popups: FxHashSet<u64>,
     /// 本帧已挂载的上下文菜单项与级联子菜单面板表，用于悬停展开与点击反解。
@@ -19816,6 +19947,8 @@ impl<A: Application> AppRuntime<A> {
             previous_primitives: Vec::new(),
             previous_payloads: Vec::new(),
             previous_inspector_params: Vec::new(),
+            compare_diff_params: Vec::new(),
+            previous_compare_diff_params: Vec::new(),
             previous_transforms: Vec::new(),
             previous_clips: Vec::new(),
             diff: SceneDiff::Whole,
@@ -20022,6 +20155,8 @@ impl<A: Application> AppRuntime<A> {
             active_search_boxes: Vec::new(),
             address_bar_hover_popovers: FxHashMap::default(),
             search_box_hover_popovers: FxHashMap::default(),
+            context_menu_hover_popovers: FxHashMap::default(),
+            context_menu_hover_sessions: FxHashMap::default(),
             dismissed_select_popups: FxHashSet::default(),
             active_context_menus: Vec::new(),
             builtin_text_context_menu: None,
@@ -21816,8 +21951,15 @@ impl<A: Application> AppRuntime<A> {
                     .iter()
                     .map(|sb| &sb.shortcut_popover),
             )
+            .chain(
+                self.active_context_menus
+                    .iter()
+                    .filter(|menu| menu.has_footer_popover)
+                    .map(|menu| &menu.footer_popover),
+            )
             .chain(self.address_bar_hover_popovers.values())
             .chain(self.search_box_hover_popovers.values())
+            .chain(self.context_menu_hover_popovers.values())
             .filter(|state| state.open)
             .filter_map(|state| state.close_deadline_ms)
             .min()
@@ -22077,6 +22219,24 @@ impl<A: Application> AppRuntime<A> {
                 }
                 sb.shortcut_popover = synced;
             } else if sb.shortcut_popover.tick(now_ms) {
+                changed = true;
+            }
+        }
+        for state in self.context_menu_hover_popovers.values_mut() {
+            if state.tick(now_ms) {
+                changed = true;
+            }
+        }
+        for menu in &mut self.active_context_menus {
+            if !menu.has_footer_popover {
+                continue;
+            }
+            if let Some(&synced) = self.context_menu_hover_popovers.get(&menu.owner_key) {
+                if menu.footer_popover.open != synced.open {
+                    changed = true;
+                }
+                menu.footer_popover = synced;
+            } else if menu.footer_popover.tick(now_ms) {
                 changed = true;
             }
         }
@@ -23320,6 +23480,31 @@ impl<A: Application> AppRuntime<A> {
         !self.active_context_menus.is_empty()
     }
 
+    /// 只读查询指定上下文菜单本帧已解析的根菜单描述符快照。
+    #[must_use]
+    pub fn context_menu_desc(&self, owner_key: u64) -> Option<&unbound_widgets::MenuDesc> {
+        self.active_context_menus
+            .iter()
+            .rev()
+            .find(|menu| menu.owner_key == owner_key)
+            .map(|menu| &menu.desc)
+    }
+
+    /// 只读查询指定上下文菜单页脚快捷键悬停弹窗的状态快照。
+    #[must_use]
+    pub fn context_menu_hover_popover(
+        &self,
+        owner_key: u64,
+    ) -> Option<unbound_widgets::NestedHoverPopoverState> {
+        self.context_menu_hover_popovers.get(&owner_key).copied()
+    }
+
+    /// 只读查询当前运行时驻留的上下文菜单页脚悬停弹窗状态条目总数（用于零孤儿断言）。
+    #[must_use]
+    pub fn context_menu_hover_popover_count(&self) -> usize {
+        self.context_menu_hover_popovers.len()
+    }
+
     fn now_ms(&self) -> u64 {
         millis(Duration::from_secs_f64(self.time.max(0.0)))
     }
@@ -23675,6 +23860,17 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub fn scene(&self) -> &SceneCollector {
         &self.collector
+    }
+
+    /// 返回本帧收集的 64B GPU 双纹理对比差值参数列表（ADR-0144）。
+    #[must_use]
+    pub fn compare_diff_params(&self) -> &[unbound_gpu::GpuCompareDiffParams] {
+        &self.compare_diff_params
+    }
+
+    /// 将本帧 64B GPU 双纹理对比差值参数同步至渲染器（空表时显式清空，ADR-0144）。
+    pub fn sync_renderer_compare_diff_params(&self, renderer: &mut unbound_gpu::Renderer) {
+        crate::sync_scene_compare_diff_params(renderer, &self.compare_diff_params);
     }
 
     /// 拆借只读场景收集器与可变渲染捕获仓库，供渲染主循环在零拷贝构造 `SceneUpload` 的同时驱动状态机。
@@ -24297,6 +24493,29 @@ impl<A: Application> AppRuntime<A> {
             self.search_box_hover_popovers
                 .insert(sb.box_key, sb.shortcut_popover);
         }
+        for menu in &mut self.active_context_menus {
+            if !menu.has_footer_popover {
+                continue;
+            }
+            let was_open = menu.footer_popover.open;
+            if menu.footer_popover.update_pointer(host_pos, now_ms)
+                || menu.footer_popover.tick(now_ms)
+            {
+                nested_hover_changed = true;
+            }
+            // 悬停页脚键盘图标展开快捷键弹窗时主动折叠当前级联子菜单，避免双二级浮层遮挡。
+            if menu.footer_popover.open
+                && (!was_open || menu.footer_popover.close_deadline_ms.is_none())
+                && self
+                    .context_menu_submenu_paths
+                    .remove(&menu.owner_key)
+                    .is_some()
+            {
+                nested_hover_changed = true;
+            }
+            self.context_menu_hover_popovers
+                .insert(menu.owner_key, menu.footer_popover);
+        }
         if nested_hover_changed {
             self.force_rebuild = true;
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -24797,6 +25016,8 @@ impl<A: Application> AppRuntime<A> {
                 for &node in &closed_nodes {
                     self.context_menu_submenu_paths.remove(&node);
                     self.context_menu_lazy_dispatched.remove(&node);
+                    self.context_menu_hover_popovers.remove(&node);
+                    self.context_menu_hover_sessions.remove(&node);
                     if self.active_context_menu_tooltip_overlay == Some(node) {
                         self.active_context_menu_tooltip_overlay = None;
                     }
@@ -26026,6 +26247,8 @@ impl<A: Application> AppRuntime<A> {
         self.context_menu_submenu_paths.remove(&node);
         self.context_menu_lazy_dispatched.remove(&node);
         self.context_menu_runtime_states.remove(&node);
+        self.context_menu_hover_popovers.remove(&node);
+        self.context_menu_hover_sessions.remove(&node);
         if self
             .active_context_menu_slider_drag
             .as_ref()
@@ -28348,6 +28571,7 @@ impl<A: Application> AppRuntime<A> {
             self.pointer_target_contexts.clear();
             self.asset_hub.begin_bc7_view_pass();
             self.collector.begin_frame(ROOT);
+            self.compare_diff_params.clear();
             self.collector
                 .set_surface_context(self.ctx.surface_context());
             self.collector
@@ -28464,6 +28688,7 @@ impl<A: Application> AppRuntime<A> {
             self.active_content_animations.borrow_mut().clear();
             let mut view = ViewBuilder {
                 collector: &mut self.collector,
+                compare_diff_params: &mut self.compare_diff_params,
                 ctx: view_ctx,
                 world: &mut self.world,
                 assets: &mut self.asset_hub,
@@ -29771,9 +29996,12 @@ impl<A: Application> AppRuntime<A> {
         let structure_changed = clips_changed;
         let inspector_params_changed =
             self.collector.inspector_params != self.previous_inspector_params;
+        let compare_diff_params_changed =
+            self.compare_diff_params != self.previous_compare_diff_params;
         let aux_changed = self.collector.payloads != self.previous_payloads
             || transforms_changed
-            || inspector_params_changed;
+            || inspector_params_changed
+            || compare_diff_params_changed;
         let phys_vp = self.ctx.physical_viewport();
         let phys_w = phys_vp.x.max(1.0).round() as u32;
         let phys_h = phys_vp.y.max(1.0).round() as u32;
@@ -29792,7 +30020,7 @@ impl<A: Application> AppRuntime<A> {
         );
         let diff = diff_with_damage.diff;
         let dirty_in_place = self.asset_hub.take_dirty_in_place_external_handles();
-        let mut damage_rect = if inspector_params_changed {
+        let mut damage_rect = if inspector_params_changed || compare_diff_params_changed {
             None
         } else {
             diff_with_damage.damage
@@ -29805,7 +30033,14 @@ impl<A: Application> AppRuntime<A> {
                 if let Some((slot, _, _)) = self.asset_hub.external_texture_slot(handle) {
                     for prim in &self.collector.primitives {
                         if (prim.prim_type_and_flags & 0xFF) == unbound_gpu::PrimType::Image as u32
-                            && prim.border_token_or_tex == slot
+                            && (prim.border_token_or_tex == slot
+                                || self
+                                    .collector
+                                    .payloads
+                                    .get(prim.extra_payload_idx as usize)
+                                    .and_then(GpuPayload::image_compare_diff_idx)
+                                    .and_then(|idx| self.compare_diff_params.get(idx as usize))
+                                    .is_some_and(|p| p.second_texture_slot == slot))
                         {
                             let rect = primitive_screen_damage_rect(
                                 prim,
@@ -29838,6 +30073,9 @@ impl<A: Application> AppRuntime<A> {
         self.previous_inspector_params.clear();
         self.previous_inspector_params
             .extend_from_slice(&self.collector.inspector_params);
+        self.previous_compare_diff_params.clear();
+        self.previous_compare_diff_params
+            .extend_from_slice(&self.compare_diff_params);
         self.previous_transforms.clear();
         self.previous_transforms
             .extend_from_slice(&self.collector.transforms);
@@ -30524,9 +30762,11 @@ impl<A: Application> AppRuntime<A> {
                 let composed = unbound_widgets::build_panel_stack_context_menu(
                     &menu_ctx, &ps.labels, host_items,
                 );
+                let footer =
+                    unbound_widgets::build_panel_stack_context_menu_footer(&menu_ctx, &ps.labels);
                 if ps
                     .context_menu
-                    .open(pos, node, return_focus, composed)
+                    .open_with_footer(pos, node, return_focus, composed, Some(footer))
                     .is_some()
                 {
                     ps.context_menu_target_panel = Some(panel_id);
@@ -32935,6 +33175,8 @@ impl<A: Application> AppRuntime<A> {
                     for &node in &closed_overlays {
                         self.context_menu_submenu_paths.remove(&node);
                         self.context_menu_lazy_dispatched.remove(&node);
+                        self.context_menu_hover_popovers.remove(&node);
+                        self.context_menu_hover_sessions.remove(&node);
                     }
                     self.sync_overlay_context();
                     extra_flags = extra_flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -33116,10 +33358,25 @@ impl<A: Application> AppRuntime<A> {
         if !top.kind.light_dismiss() {
             return false;
         }
+        let target_overlay = top.node;
+        if self.active_context_menus.iter().any(|menu| {
+            menu.owner_key == target_overlay
+                && menu.footer_popover.open
+                && menu.footer_popover.contains_point(pos)
+        }) {
+            return true;
+        }
         let Some(hit) = self.router.pick(pos) else {
             return false;
         };
-        let target_overlay = top.node;
+        if self.active_context_menus.iter().any(|menu| {
+            menu.owner_key == target_overlay
+                && (hit.node == unbound_widgets::menu_footer_keyboard_node(menu.root_panel_key)
+                    || hit.node
+                        == unbound_widgets::menu_footer_shortcut_popover_key(menu.root_panel_key))
+        }) {
+            return true;
+        }
         let lookup_key = self.hit_owners.get(&hit.node).copied().unwrap_or(hit.node);
         if hit.node == target_overlay || lookup_key == target_overlay {
             return true;
@@ -34715,6 +34972,8 @@ impl<A: Application> AppRuntime<A> {
                     self.suppress_next_double_click = true;
                     self.context_menu_submenu_paths.remove(&menu_owner_key);
                     self.context_menu_lazy_dispatched.remove(&menu_owner_key);
+                    self.context_menu_hover_popovers.remove(&menu_owner_key);
+                    self.context_menu_hover_sessions.remove(&menu_owner_key);
                     let did_close = self.overlays.close(
                         menu_owner_key,
                         &mut self.focus,
@@ -34785,6 +35044,8 @@ impl<A: Application> AppRuntime<A> {
                         if let Some(origin) = inspect_origin {
                             self.context_menu_submenu_paths.remove(&menu_owner_key);
                             self.context_menu_lazy_dispatched.remove(&menu_owner_key);
+                            self.context_menu_hover_popovers.remove(&menu_owner_key);
+                            self.context_menu_hover_sessions.remove(&menu_owner_key);
                             let did_close = self.overlays.close(
                                 menu_owner_key,
                                 &mut self.focus,
@@ -34809,6 +35070,16 @@ impl<A: Application> AppRuntime<A> {
                     if has_submenu {
                         self.context_menu_submenu_paths
                             .insert(menu_owner_key, item_path);
+                        if let Some(popover) =
+                            self.context_menu_hover_popovers.get_mut(&menu_owner_key)
+                        {
+                            popover.close();
+                        }
+                        for menu in &mut self.active_context_menus {
+                            if menu.owner_key == menu_owner_key {
+                                menu.footer_popover.close();
+                            }
+                        }
                         self.force_rebuild = true;
                         let mut dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
                         if needs_lazy_load {
@@ -34829,6 +35100,8 @@ impl<A: Application> AppRuntime<A> {
                         false
                     } else {
                         self.context_menu_submenu_paths.remove(&menu_owner_key);
+                        self.context_menu_hover_popovers.remove(&menu_owner_key);
+                        self.context_menu_hover_sessions.remove(&menu_owner_key);
                         let did_close = self.overlays.close(
                             menu_owner_key,
                             &mut self.focus,
@@ -35059,10 +35332,17 @@ impl<A: Application> AppRuntime<A> {
             })
     }
 
-    /// 判断节点键是否属于当前活跃上下文菜单的归属根或级联面板边界。
+    /// 判断节点键是否属于当前活跃上下文菜单的归属根、级联面板、页脚触发键或快捷键悬停弹窗边界。
     fn is_active_context_menu_boundary(&self, key: u64) -> bool {
         self.active_context_menus.iter().any(|menu| {
-            menu.owner_key == key || menu.levels.iter().any(|level| level.panel_key == key)
+            menu.owner_key == key
+                || menu.levels.iter().any(|level| level.panel_key == key)
+                || (menu.has_footer_popover
+                    && (key == unbound_widgets::menu_footer_keyboard_node(menu.root_panel_key)
+                        || key
+                            == unbound_widgets::menu_footer_shortcut_popover_key(
+                                menu.root_panel_key,
+                            )))
         })
     }
 
@@ -35778,6 +36058,8 @@ impl<A: Application> AppRuntime<A> {
         }
         for &node in &closed {
             self.context_menu_submenu_paths.remove(&node);
+            self.context_menu_hover_popovers.remove(&node);
+            self.context_menu_hover_sessions.remove(&node);
             if self
                 .active_context_menu_slider_drag
                 .as_ref()
@@ -35915,6 +36197,14 @@ impl<A: Application> AppRuntime<A> {
                 self.context_menu_submenu_paths.remove(&owner_key);
             } else {
                 self.context_menu_submenu_paths.insert(owner_key, next_path);
+                if let Some(popover) = self.context_menu_hover_popovers.get_mut(&owner_key) {
+                    popover.close();
+                }
+                for menu in &mut self.active_context_menus {
+                    if menu.owner_key == owner_key {
+                        menu.footer_popover.close();
+                    }
+                }
             }
             let _ = self.dismiss_managed_tooltip(false);
             self.managed_tooltip.last_hidden_ms = None;
@@ -49592,6 +49882,230 @@ mod tests {
             analytic_shadow_count, 2,
             "both filled and shadow-only BoxSurface containers must emit analytic RoundedRect shadows"
         );
+    }
+
+    #[test]
+    fn compare_secondary_source_cross_media_binding_degradation_and_dirty_sync() {
+        #[derive(Default)]
+        struct CompareAppState {
+            ext_a: Option<ExternalTextureHandle>,
+            ext_b: Option<ExternalTextureHandle>,
+            video_a: Option<VideoSurfaceHandle>,
+            video_b: Option<VideoSurfaceHandle>,
+            ext_binding: Option<CompareDiffBinding>,
+            video_binding: Option<CompareDiffBinding>,
+        }
+
+        struct CompareApp;
+        impl Application for CompareApp {
+            type State = CompareAppState;
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+                CompareAppState::default()
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    0x2188_0001,
+                    RawNodeDesc::container().size(640.0, 480.0),
+                    |ui| {
+                        if let Some(ext_a) = state.ext_a {
+                            let desc = ExternalTextureDesc::sharp(
+                                ext_a,
+                                Vec2::new(240.0, 160.0),
+                                unbound_widgets::ObjectFit::Contain,
+                            )
+                            .compare_diff(state.ext_binding);
+                            ui.image_external_with(0x2188_0002, desc);
+                        }
+                        if let Some(video_a) = state.video_a {
+                            let desc = VideoSurfaceDesc::new(video_a, Vec2::new(240.0, 160.0))
+                                .compare_diff(state.video_binding);
+                            ui.video_surface(0x2188_0003, desc);
+                        }
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(CompareApp, Vec2::new(640.0, 480.0));
+        let ext_a =
+            rt.asset_hub_mut()
+                .upload_external_rgba8(16, 16, true, vec![200u8; 16 * 16 * 4]);
+        let ext_b = rt
+            .asset_hub_mut()
+            .upload_external_rgba8(16, 16, true, vec![64u8; 16 * 16 * 4]);
+        let video_a = rt.asset_hub_mut().create_video_surface();
+        let video_b = rt.asset_hub_mut().create_video_surface();
+        rt.asset_hub_mut()
+            .commit_external_texture_slot(ext_a, Ok(31));
+        rt.asset_hub_mut()
+            .commit_external_texture_slot(ext_b, Ok(32));
+        let _ = rt.asset_hub_mut().commit_video_surface_slot(
+            video_a,
+            41,
+            320,
+            180,
+            unbound_asset::VideoPixelFormat::Nv12,
+            320 * 180 * 4,
+        );
+        let _ = rt.asset_hub_mut().commit_video_surface_slot(
+            video_b,
+            42,
+            320,
+            180,
+            unbound_asset::VideoPixelFormat::Nv12,
+            320 * 180 * 4,
+        );
+
+        let params_diff = CompareDiffParams {
+            mode: CompareMode::Diff,
+            diff_op: CompareDiffOp::Abs,
+            color_map: CompareColorMap::Turbo,
+            gain_ev: 2.0,
+            ..CompareDiffParams::default()
+        };
+        let params_wipe = CompareDiffParams {
+            mode: CompareMode::Wipe,
+            split_or_alpha: 0.35,
+            ..CompareDiffParams::default()
+        };
+
+        rt.state_mut().ext_a = Some(ext_a);
+        rt.state_mut().ext_b = Some(ext_b);
+        rt.state_mut().video_a = Some(video_a);
+        rt.state_mut().video_b = Some(video_b);
+        // 静图 vs 视频 + 视频 vs 静图 跨态绑定。
+        rt.state_mut().ext_binding = Some(CompareDiffBinding::new(
+            CompareSecondarySource::VideoSurface(video_b),
+            params_diff,
+        ));
+        rt.state_mut().video_binding = Some(CompareDiffBinding::new(
+            CompareSecondarySource::ExternalTexture(ext_b),
+            params_wipe,
+        ));
+
+        let _ = rt.frame(1.0 / 60.0);
+        assert_eq!(rt.compare_diff_params().len(), 2);
+        assert_eq!(rt.compare_diff_params()[0], params_diff.to_gpu_params(42));
+        assert_eq!(rt.compare_diff_params()[1], params_wipe.to_gpu_params(32));
+        let cmp_indices: Vec<u32> = rt
+            .scene()
+            .payloads
+            .iter()
+            .filter_map(GpuPayload::image_compare_diff_idx)
+            .collect();
+        assert_eq!(cmp_indices, vec![0, 1]);
+
+        // 参数不变时无额外脏区；仅修改对比参数（gain_ev）必须触发 aux_changed 与整帧重绘（damage_rect == None）。
+        rt.dirty |= DirtyFlags::PAINT;
+        let stable_report = rt.frame(1.0 / 60.0);
+        assert!(!stable_report.aux_changed);
+
+        let mut updated_diff = params_diff;
+        updated_diff.gain_ev = 4.0;
+        rt.state_mut().ext_binding = Some(CompareDiffBinding::new(
+            CompareSecondarySource::VideoSurface(video_b),
+            updated_diff,
+        ));
+        rt.dirty |= DirtyFlags::PAINT;
+        let dirty_report = rt.frame(1.0 / 60.0);
+        assert!(dirty_report.aux_changed);
+        assert!(dirty_report.damage_rect.is_none());
+        assert_eq!(rt.compare_diff_params()[0], updated_diff.to_gpu_params(42));
+
+        // 副源句柄无效或已释放时安全降级：跳过 IMAGE_FLAG_COMPARE_DIFF，零 panic、零野槽位引用。
+        rt.asset_hub_mut().release_external_texture(ext_b);
+        rt.state_mut().ext_binding = Some(CompareDiffBinding::new(
+            CompareSecondarySource::ExternalTexture(ExternalTextureHandle(999_999)),
+            params_diff,
+        ));
+        rt.state_mut().video_binding = Some(CompareDiffBinding::new(
+            CompareSecondarySource::ExternalTexture(ext_b),
+            params_wipe,
+        ));
+        rt.dirty |= DirtyFlags::PAINT;
+        let degraded_report = rt.frame(1.0 / 60.0);
+        assert!(degraded_report.aux_changed);
+        assert!(rt.compare_diff_params().is_empty());
+        assert!(
+            rt.scene()
+                .payloads
+                .iter()
+                .all(|payload| !payload.image_has_compare_diff())
+        );
+    }
+
+    #[test]
+    fn view_builder_push_with_compare_diff_rebases_indices() {
+        struct RebaseApp;
+        impl Application for RebaseApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let p0 = CompareDiffParams::default().to_gpu_params(10);
+                let p1 = CompareDiffParams {
+                    mode: CompareMode::Blend,
+                    split_or_alpha: 0.25,
+                    ..CompareDiffParams::default()
+                }
+                .to_gpu_params(20);
+
+                let mut out_a = unbound_widgets::WidgetOutput::default();
+                out_a.payloads.push(
+                    GpuPayload::image_with_channel(
+                        [0.0, 0.0],
+                        [1.0, 1.0],
+                        ImageChannelMask::Rgba,
+                        true,
+                    )
+                    .with_compare_diff_idx(0),
+                );
+                ui.push_with_compare_diff(0x2188_1001, out_a, vec![p0]);
+
+                let mut out_b = unbound_widgets::WidgetOutput::default();
+                out_b.payloads.push(
+                    GpuPayload::image_with_channel(
+                        [0.0, 0.0],
+                        [1.0, 1.0],
+                        ImageChannelMask::Rgba,
+                        true,
+                    )
+                    .with_compare_diff_idx(0),
+                );
+                ui.push_with_compare_diff(0x2188_1002, out_b, vec![p1]);
+            }
+        }
+
+        let mut rt = AppRuntime::new(RebaseApp, Vec2::new(320.0, 240.0));
+        let _ = rt.frame(1.0 / 60.0);
+        assert_eq!(rt.compare_diff_params().len(), 2);
+        assert_eq!(rt.compare_diff_params()[0].second_texture_slot, 10);
+        assert_eq!(rt.compare_diff_params()[1].second_texture_slot, 20);
+        let indices: Vec<u32> = rt
+            .scene()
+            .payloads
+            .iter()
+            .filter_map(GpuPayload::image_compare_diff_idx)
+            .collect();
+        assert_eq!(indices, vec![0, 1]);
     }
 }
 

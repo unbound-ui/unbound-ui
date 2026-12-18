@@ -959,8 +959,8 @@ fn builtin_schema_five_locales_completeness_gate() {
     }
 
     assert_eq!(
-        select_option_count, 21,
-        "default_builtin_schema() expected 21 SelectOptions across all Select definitions"
+        select_option_count, 20,
+        "default_builtin_schema() expected 20 SelectOptions across all Select definitions"
     );
 
     // 显式抽检 MCP 四项在 zh-CN 下均返回本地化译文而非英文默认值。
@@ -1053,12 +1053,12 @@ fn updates_section_auto_download_defaults_deserializes_and_resets_to_false() {
     assert!(!defaults.auto_download);
     assert!(defaults.apply_on_exit);
 
-    // 2. 旧版配置缺失 auto_download 字段时无感反序列化为 false。
+    // 2. 旧版配置缺失 auto_download 字段时无感反序列化为 false，且旧 beta 渠道迁移为 Preview。
     let legacy_section: crate::UpdatesSection = serde_json::from_str(
         r#"{"channel":"beta","auto_check":false,"apply_on_exit":false}"#,
     )
     .expect("legacy UpdatesSection JSON must deserialize");
-    assert_eq!(legacy_section.channel, crate::UpdateChannel::Beta);
+    assert_eq!(legacy_section.channel, crate::UpdateChannel::Preview);
     assert!(!legacy_section.auto_check);
     assert!(!legacy_section.auto_download);
     assert!(!legacy_section.apply_on_exit);
@@ -1077,7 +1077,7 @@ fn updates_section_auto_download_defaults_deserializes_and_resets_to_false() {
         .expect("legacy SettingsStore JSON must load");
     let store = &mut outcome.store;
     assert!(!store.unknown_fields().has_unknown_fields());
-    assert_eq!(store.builtin().updates.channel, crate::UpdateChannel::Nightly);
+    assert_eq!(store.builtin().updates.channel, crate::UpdateChannel::Preview);
     assert!(!store.builtin().updates.auto_check);
     assert!(!store.builtin().updates.auto_download);
     assert!(store.builtin().updates.apply_on_exit);
@@ -1105,4 +1105,21 @@ fn updates_section_auto_download_defaults_deserializes_and_resets_to_false() {
     assert!(!store.builtin().updates.auto_download);
     assert!(store.builtin().updates.auto_check);
     assert!(store.builtin().updates.apply_on_exit);
+}
+
+#[test]
+fn update_channel_deserializes_legacy_aliases_to_preview() {
+    use crate::model::{UpdateChannel, UpdatesSection};
+
+    let stable: UpdatesSection = serde_json::from_value(json!({ "channel": "stable" })).unwrap();
+    assert_eq!(stable.channel, UpdateChannel::Stable);
+
+    for legacy in ["preview", "beta", "nightly", "prerelease"] {
+        let parsed: UpdatesSection = serde_json::from_value(json!({ "channel": legacy })).unwrap();
+        assert_eq!(
+            parsed.channel,
+            UpdateChannel::Preview,
+            "legacy channel {legacy} must migrate seamlessly to Preview"
+        );
+    }
 }

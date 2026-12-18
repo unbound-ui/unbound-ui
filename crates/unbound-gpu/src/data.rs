@@ -735,6 +735,14 @@ pub const IMAGE_FLAG_SUBRECT_TILE: u32 = 1 << 14;
 /// 与 [`IMAGE_FLAG_SUBRECT_TILE`]（第 14 位）完全正交，可同时启用以在子区平铺模式下执行 HDR 9 步检视管线。
 pub const IMAGE_FLAG_EXTENDED_INSPECTOR: u32 = 1 << 15;
 
+/// [`GpuPayload::flags`] 第 16 位：置位时启用 64B GPU 双纹理视觉对比差值通道
+/// （`_reserved[2]` 存放 `compare_diff_idx`，通过 `PushConstants::scratch_bda4` 指向的
+/// [`GpuCompareDiffParams`] 缓冲索引）。
+///
+/// 与 [`IMAGE_FLAG_EXTENDED_INSPECTOR`]（第 15 位）、[`IMAGE_FLAG_SUBRECT_TILE`]（第 14 位）
+/// 及 [`IMAGE_FLAG_INSPECTOR_PARAMS`]（第 12 位）按位完全正交，可任意顺序组合共存。
+pub const IMAGE_FLAG_COMPARE_DIFF: u32 = 1 << 16;
+
 /// 扩展检视器色调映射算子枚举常量：直接线性截断 `[0, 1]`。
 pub const INSPECTOR_TONEMAP_LINEAR: u32 = 0;
 /// 扩展检视器色调映射算子枚举常量：ACES Filmic（Narkowicz 拟合曲线）。
@@ -833,6 +841,95 @@ pub struct GpuInspectorParams {
 
 impl GpuInspectorParams {
     /// 单个扩展检视参数条目的字节步长（64B）。
+    pub const STRIDE: usize = core::mem::size_of::<Self>();
+}
+
+/// 双纹理对比模式常量：卷帘分割（Wipe）。
+pub const COMPARE_MODE_WIPE: u32 = 0;
+/// 双纹理对比模式常量：洋葱皮线性叠加混合（Blend）。
+pub const COMPARE_MODE_BLEND: u32 = 1;
+/// 双纹理对比模式常量：闪烁切换（Blink）。
+pub const COMPARE_MODE_BLINK: u32 = 2;
+/// 双纹理对比模式常量：棋盘格交错对比（Checkerboard）。
+pub const COMPARE_MODE_CHECKERBOARD: u32 = 3;
+/// 双纹理对比模式常量：像素差值可视化（Diff）。
+pub const COMPARE_MODE_DIFF: u32 = 4;
+
+/// 像素差值算子常量：有符号差值（`A - B` 或翻转后 `B - A`）。
+pub const COMPARE_DIFF_OP_SIGNED: u32 = 0;
+/// 像素差值算子常量：绝对差值（`|A - B|`）。
+pub const COMPARE_DIFF_OP_ABS: u32 = 1;
+/// 像素差值算子常量：平方差值（`(A - B)^2`）。
+pub const COMPARE_DIFF_OP_SQUARED: u32 = 2;
+/// 像素差值算子常量：相对绝对差值（`|A - B| / (max(|A|, |B|) + eps)`）。
+pub const COMPARE_DIFF_OP_REL_ABS: u32 = 3;
+/// 像素差值算子常量：容差阈值高亮（`|A - B| <= threshold` 归零，超限高亮）。
+pub const COMPARE_DIFF_OP_TOLERANCE: u32 = 4;
+
+/// 差值视觉映射常量：灰度（Grayscale）。
+pub const COMPARE_COLORMAP_GRAYSCALE: u32 = 0;
+/// 差值视觉映射常量：正负双极（PosNeg，默认绿/红，支持蓝/橙色盲友好切换）。
+pub const COMPARE_COLORMAP_POS_NEG: u32 = 1;
+/// 差值视觉映射常量：Turbo 感知平滑热力图。
+pub const COMPARE_COLORMAP_TURBO: u32 = 2;
+/// 差值视觉映射常量：HDR 对数假彩（FalseColorLog）。
+pub const COMPARE_COLORMAP_FALSE_COLOR_LOG: u32 = 3;
+
+/// [`GpuCompareDiffParams::flags`] 第 0 位：在线性浮点空间计算差值（默认 0 为双 SDR 感知 sRGB 码值空间）。
+pub const COMPARE_FLAG_LINEAR_DIFF_SPACE: u32 = 1 << 0;
+/// [`GpuCompareDiffParams::flags`] 第 1 位：翻转差值方向（`Signed` 算子切换为 `B - A`）。
+pub const COMPARE_FLAG_SWAP_DIRECTION: u32 = 1 << 1;
+/// [`GpuCompareDiffParams::flags`] 第 2 位：`PosNeg` 双极映射切换为蓝/橙色盲友好配色。
+pub const COMPARE_FLAG_COLORBLIND_SAFE: u32 = 1 << 2;
+/// [`GpuCompareDiffParams::flags`] 第 3 位：独立 Alpha 差异叠加棋盘格背景。
+pub const COMPARE_FLAG_ALPHA_CHECKERBOARD: u32 = 1 << 3;
+/// [`GpuCompareDiffParams::flags`] 第 4 位：卷帘模式切换为垂直上下分割（默认水平左右分割）。
+pub const COMPARE_FLAG_VERTICAL_WIPE: u32 = 1 << 4;
+/// [`GpuCompareDiffParams::flags`] 第 5 位：副纹理采样源为线性浮点空间。
+pub const COMPARE_FLAG_SECOND_LINEAR_SOURCE: u32 = 1 << 5;
+/// [`GpuCompareDiffParams::flags`] 第 6 位：主纹理采样源为线性浮点空间。
+pub const COMPARE_FLAG_PRIMARY_LINEAR_SOURCE: u32 = 1 << 6;
+
+/// 64 字节 GPU 双纹理视觉对比差值参数块（经 `PushConstants::scratch_bda4` 物理设备地址按索引读取）。
+///
+/// 与着色器 `std430` `struct CompareDiffParams` 逐字段严格对齐（总长 64B、16B 对齐、零隐式填充），
+/// 复刻 [`GpuInspectorParams`] 的帧级 BDA 扩展范式，不扩容 128B [`PushConstants`]。
+#[repr(C, align(16))]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct GpuCompareDiffParams {
+    /// 副纹理 Bindless 槽位（覆盖外部纹理与视频表面统一采样数组）。
+    pub second_texture_slot: u32,
+    /// 对比模式（[`COMPARE_MODE_WIPE`]..=[`COMPARE_MODE_DIFF`]）。
+    pub mode: u32,
+    /// 像素差值算子（[`COMPARE_DIFF_OP_SIGNED`]..=[`COMPARE_DIFF_OP_TOLERANCE`]）。
+    pub diff_op: u32,
+    /// 差值视觉映射（[`COMPARE_COLORMAP_GRAYSCALE`]..=[`COMPARE_COLORMAP_FALSE_COLOR_LOG`]）。
+    pub color_map: u32,
+    /// 副源采样 UV 起点 `(u0, v0)`。
+    pub second_uv0: [f32; 2],
+    /// 副源采样 UV 终点 `(u1, v1)`。
+    pub second_uv1: [f32; 2],
+    /// 副源 B 路亚像素对齐偏移 `(du, dv)`。
+    pub align_offset_uv: [f32; 2],
+    /// 差值指数增益线性乘数（由 `[0, +8] EV` 映射为 `2^EV`，默认 `1.0`）。
+    pub gain: f32,
+    /// 卷帘位置 / 混合权重 / 闪烁相位（`[0.0, 1.0]`）。
+    pub split_or_alpha: f32,
+    /// 容差算子判定阈值（`>= 0.0`）。
+    pub threshold: f32,
+    /// 棋盘格对比模式单元格边长（像素，`>= 1.0`）。
+    pub checker_size: f32,
+    /// 7 态通道隔离模式（复用 `INSPECTOR_CHANNEL_RGBA`..=`INSPECTOR_CHANNEL_LUMA`）。
+    pub channel_mode: u32,
+    /// 布尔开关位掩码（`COMPARE_FLAG_*`）。
+    pub flags: u32,
+}
+
+const _: () = assert!(core::mem::size_of::<GpuCompareDiffParams>() == 64);
+const _: () = assert!(core::mem::align_of::<GpuCompareDiffParams>() == 16);
+
+impl GpuCompareDiffParams {
+    /// 单个双纹理对比差值参数条目的字节步长（64B）。
     pub const STRIDE: usize = core::mem::size_of::<Self>();
 }
 
@@ -1470,6 +1567,38 @@ impl GpuPayload {
         }
     }
 
+    /// 为图像载荷绑定 64B 双纹理对比差值参数索引，将 `idx` 写入 `_reserved[2]`（`pad2`）
+    /// 并置位 [`IMAGE_FLAG_COMPARE_DIFF`]。
+    ///
+    /// 本方法绝不触碰 `_reserved[0]` / `_reserved[1]`、`p2`/`line_width`/`extra` 或其他标志位，
+    /// 与 [`Self::with_extended_inspector_idx`]、[`Self::with_image_subrect_tiling`] 及
+    /// [`Self::with_image_inspector_params`] 100% 正交共存。
+    #[inline]
+    #[must_use]
+    pub const fn with_compare_diff_idx(mut self, idx: u32) -> Self {
+        self.flags |= IMAGE_FLAG_COMPARE_DIFF;
+        self._reserved[2] = idx;
+        self
+    }
+
+    /// 判断图像载荷是否启用了 64B 双纹理对比差值通道（第 16 位）。
+    #[inline]
+    #[must_use]
+    pub const fn image_has_compare_diff(&self) -> bool {
+        (self.flags & IMAGE_FLAG_COMPARE_DIFF) != 0
+    }
+
+    /// 若图像载荷启用了 64B 双纹理对比差值通道，则返回其缓冲索引 `compare_diff_idx`。
+    #[inline]
+    #[must_use]
+    pub const fn image_compare_diff_idx(&self) -> Option<u32> {
+        if (self.flags & IMAGE_FLAG_COMPARE_DIFF) != 0 {
+            Some(self._reserved[2])
+        } else {
+            None
+        }
+    }
+
     /// 构造程序化 SDF 网格载荷（次网格与主网格两级间距、线宽及颜色打包在同一 48B 载荷中）。
     #[must_use]
     #[allow(clippy::too_many_arguments)]
@@ -1689,6 +1818,41 @@ impl PushConstants {
         Self {
             frame,
             scratch_bda: exploded_params_bda,
+            scratch_bda5: inspector_params_bda,
+            ..Default::default()
+        }
+    }
+
+    /// 构建包含帧前缀、双纹理对比参数 BDA（`scratch_bda4`，偏移 112）与扩展检视参数 BDA
+    /// （`scratch_bda5`，偏移 120）的图形 Pass Push Constant 块，保持 128B 总尺寸零扩容。
+    #[must_use]
+    pub fn from_frame_with_inspector_and_compare(
+        frame: FramePushConstants,
+        inspector_params_bda: u64,
+        compare_diff_params_bda: u64,
+    ) -> Self {
+        Self {
+            frame,
+            scratch_bda4: compare_diff_params_bda,
+            scratch_bda5: inspector_params_bda,
+            ..Default::default()
+        }
+    }
+
+    /// 构建包含帧前缀、爆炸视图 3D 参数 BDA（`scratch_bda`）、双纹理对比参数 BDA
+    /// （`scratch_bda4`，偏移 112）与扩展检视参数 BDA（`scratch_bda5`，偏移 120）的图形 Pass
+    /// Push Constant 块，保持 128B 总尺寸零扩容。
+    #[must_use]
+    pub fn from_frame_with_exploded_and_compare(
+        frame: FramePushConstants,
+        exploded_params_bda: u64,
+        inspector_params_bda: u64,
+        compare_diff_params_bda: u64,
+    ) -> Self {
+        Self {
+            frame,
+            scratch_bda: exploded_params_bda,
+            scratch_bda4: compare_diff_params_bda,
             scratch_bda5: inspector_params_bda,
             ..Default::default()
         }
@@ -2115,6 +2279,7 @@ mod tests {
         assert_eq!(offset_of!(PushConstants, block_count), 80);
         assert_eq!(offset_of!(PushConstants, aux), 84);
         assert_eq!(offset_of!(PushConstants, scratch_bda), 88);
+        assert_eq!(offset_of!(PushConstants, scratch_bda4), 112);
         assert_eq!(offset_of!(PushConstants, scratch_bda5), 120);
     }
 
@@ -2192,6 +2357,98 @@ mod tests {
         assert!(ext_then_tile.image_has_extended_inspector());
         assert_eq!(ext_then_tile.image_extended_inspector_idx(), Some(42));
         assert!(!ext_then_tile.image_has_inspector_params());
+    }
+
+    #[test]
+    fn gpu_compare_diff_params_is_64_bytes_aligned_16_with_locked_offsets() {
+        assert_eq!(size_of::<GpuCompareDiffParams>(), 64);
+        assert_eq!(align_of::<GpuCompareDiffParams>(), 16);
+        assert_eq!(GpuCompareDiffParams::STRIDE, 64);
+        assert_eq!(offset_of!(GpuCompareDiffParams, second_texture_slot), 0);
+        assert_eq!(offset_of!(GpuCompareDiffParams, mode), 4);
+        assert_eq!(offset_of!(GpuCompareDiffParams, diff_op), 8);
+        assert_eq!(offset_of!(GpuCompareDiffParams, color_map), 12);
+        assert_eq!(offset_of!(GpuCompareDiffParams, second_uv0), 16);
+        assert_eq!(offset_of!(GpuCompareDiffParams, second_uv1), 24);
+        assert_eq!(offset_of!(GpuCompareDiffParams, align_offset_uv), 32);
+        assert_eq!(offset_of!(GpuCompareDiffParams, gain), 40);
+        assert_eq!(offset_of!(GpuCompareDiffParams, split_or_alpha), 44);
+        assert_eq!(offset_of!(GpuCompareDiffParams, threshold), 48);
+        assert_eq!(offset_of!(GpuCompareDiffParams, checker_size), 52);
+        assert_eq!(offset_of!(GpuCompareDiffParams, channel_mode), 56);
+        assert_eq!(offset_of!(GpuCompareDiffParams, flags), 60);
+
+        let pc = PushConstants::from_frame_with_inspector_and_compare(
+            FramePushConstants::default(),
+            0xDEAD_BEEF_CAFE_0000,
+            0x1234_5678_9ABC_0000,
+        );
+        assert_eq!(pc.scratch_bda4, 0x1234_5678_9ABC_0000);
+        assert_eq!(pc.scratch_bda5, 0xDEAD_BEEF_CAFE_0000);
+
+        let pc_ex = PushConstants::from_frame_with_exploded_and_compare(
+            FramePushConstants::default(),
+            0xAAAA_BBBB_CCCC_0000,
+            0xDEAD_BEEF_CAFE_0000,
+            0x1234_5678_9ABC_0000,
+        );
+        assert_eq!(pc_ex.scratch_bda, 0xAAAA_BBBB_CCCC_0000);
+        assert_eq!(pc_ex.scratch_bda4, 0x1234_5678_9ABC_0000);
+        assert_eq!(pc_ex.scratch_bda5, 0xDEAD_BEEF_CAFE_0000);
+    }
+
+    #[test]
+    fn compare_diff_flag_and_payload_slot_are_orthogonal_to_all_existing_image_flags() {
+        assert_eq!(IMAGE_FLAG_COMPARE_DIFF, 1 << 16);
+        let existing_mask = IMAGE_CHANNEL_MASK
+            | IMAGE_FLAG_DISABLE_ALPHA
+            | IMAGE_FILTER_MASK
+            | IMAGE_FLAG_HALO_UV
+            | IMAGE_FLAG_ROTATE_CCW90
+            | IMAGE_ADDRESS_MODE_MASK
+            | IMAGE_FLAG_LINEAR_INPUT
+            | IMAGE_FLAG_INSPECTOR_PARAMS
+            | IMAGE_FLAG_LINEAR_SOURCE
+            | IMAGE_FLAG_SUBRECT_TILE
+            | IMAGE_FLAG_EXTENDED_INSPECTOR;
+        assert_eq!(IMAGE_FLAG_COMPARE_DIFF & existing_mask, 0);
+
+        // 同时启用旧检视参数（_reserved[0]）、扩展检视（_reserved[1]）与双纹理对比（_reserved[2]）。
+        let combined = GpuPayload::image_sampled(
+            [0.0, 0.0],
+            [1.0, 1.0],
+            ImageChannelMask::Rgba,
+            true,
+            ExternalTextureFilter::Bilinear,
+            false,
+        )
+        .with_image_inspector_params(-1.0, 2.0, 0.5, 2.2, 3.0)
+        .with_extended_inspector_idx(11)
+        .with_compare_diff_idx(29);
+        assert!(combined.image_has_inspector_params());
+        assert_eq!(combined._reserved[0], 3.0_f32.to_bits());
+        assert_eq!(combined.image_extended_inspector_idx(), Some(11));
+        assert!(combined.image_has_compare_diff());
+        assert_eq!(combined.image_compare_diff_idx(), Some(29));
+
+        // 组合平铺 + 扩展检视 + 双纹理对比：三标志位互不覆盖。
+        let triple = GpuPayload::image_sampled(
+            [0.1, 0.2],
+            [0.8, 0.9],
+            ImageChannelMask::Rgba,
+            true,
+            ExternalTextureFilter::Bicubic,
+            false,
+        )
+        .with_compare_diff_idx(5)
+        .with_image_subrect_tiling([0.0, 0.0], [2.0, 2.0])
+        .with_extended_inspector_idx(9);
+        assert_eq!(
+            triple.image_subrect_tiling(),
+            Some(([0.0, 0.0], [2.0, 2.0]))
+        );
+        assert_eq!(triple.image_extended_inspector_idx(), Some(9));
+        assert_eq!(triple.image_compare_diff_idx(), Some(5));
     }
 
     #[test]

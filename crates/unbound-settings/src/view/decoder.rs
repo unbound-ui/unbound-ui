@@ -1115,11 +1115,10 @@ impl SettingsActionDecoder {
             draft.is_dirty = true;
             return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
         }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_UPDATE_CHANNEL_KEY, 3) {
+        if let Some(idx) = match_idx(SETTINGS_SELECT_UPDATE_CHANNEL_KEY, 2) {
             let channel = match idx {
                 0 => UpdateChannel::Stable,
-                1 => UpdateChannel::Beta,
-                2 => UpdateChannel::Nightly,
+                1 => UpdateChannel::Preview,
                 _ => return None,
             };
             return Some(SettingsEvent::UpdateSettingsChanged {

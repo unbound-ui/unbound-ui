@@ -1711,10 +1711,15 @@ pub enum UpdateChannel {
     /// 稳定版通道（默认）。
     #[default]
     Stable,
-    /// 测试版通道。
-    Beta,
-    /// 每日构建通道。
-    Nightly,
+    /// 预览版通道（兼容存量 `Beta` / `Nightly` / `beta` / `nightly` / `prerelease`）。
+    #[serde(
+        alias = "Beta",
+        alias = "Nightly",
+        alias = "beta",
+        alias = "nightly",
+        alias = "prerelease"
+    )]
+    Preview,
     /// 宿主自定义发布通道。
     Custom(String),
 }
@@ -1725,8 +1730,7 @@ impl UpdateChannel {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Stable => "stable",
-            Self::Beta => "beta",
-            Self::Nightly => "nightly",
+            Self::Preview => "preview",
             Self::Custom(name) => name.as_str(),
         }
     }
@@ -3026,8 +3030,7 @@ pub fn store_set_loading_feedback(store: &mut SettingsStore, lf: LoadingFeedback
 pub fn core_update_channel_to_ui(ch: CoreUpdateChannel) -> UpdateChannel {
     match ch {
         CoreUpdateChannel::Stable => UpdateChannel::Stable,
-        CoreUpdateChannel::Beta => UpdateChannel::Beta,
-        CoreUpdateChannel::Nightly => UpdateChannel::Nightly,
+        CoreUpdateChannel::Preview => UpdateChannel::Preview,
     }
 }
 
@@ -3036,8 +3039,7 @@ pub fn core_update_channel_to_ui(ch: CoreUpdateChannel) -> UpdateChannel {
 pub fn ui_update_channel_to_core(ch: &UpdateChannel) -> CoreUpdateChannel {
     match ch {
         UpdateChannel::Stable => CoreUpdateChannel::Stable,
-        UpdateChannel::Beta => CoreUpdateChannel::Beta,
-        UpdateChannel::Nightly | UpdateChannel::Custom(_) => CoreUpdateChannel::Nightly,
+        UpdateChannel::Preview | UpdateChannel::Custom(_) => CoreUpdateChannel::Preview,
     }
 }
 

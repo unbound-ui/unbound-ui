@@ -27,6 +27,7 @@ unbound-canvas.workspace = true
 unbound-vector.workspace = true
 unbound-icons.workspace = true
 unbound-workspace = { workspace = true }
+unbound-dag-layout = { workspace = true }
 accesskit.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true

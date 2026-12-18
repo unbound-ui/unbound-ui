@@ -433,7 +433,7 @@ fn validator_fails_closed_on_missing_or_mismatched_channel_metadata() {
     let (outcome_channel, cleanup_channel) = validate_and_cleanup_staged_update(
         &fixture_channel.updates_dir,
         "1.1.0",
-        &UpdateChannel::Beta,
+        &UpdateChannel::Preview,
         FIXED_NOW_SECS + 10,
     );
     assert!(matches!(

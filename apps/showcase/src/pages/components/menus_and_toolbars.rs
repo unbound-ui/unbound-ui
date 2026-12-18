@@ -20,7 +20,9 @@ use unbound_widgets::command_palette::{
 use unbound_widgets::context_menu::ContextMenuState;
 use unbound_widgets::kbd::{KbdSize, KbdVariant};
 use unbound_widgets::menu::{
-    MenuDesc, MenuItem, MenuState, emit_menu_with_text_ctx, menu_item_node,
+    MenuDesc, MenuFooter, MenuItem, MenuState, emit_menu_with_quick_actions_and_footer_text_ctx,
+    emit_menu_with_text_ctx, menu_footer_keyboard_node, menu_footer_shortcut_popover_key,
+    menu_item_node,
 };
 use unbound_widgets::menubar::{
     MENUBAR_HEIGHT, MenuBarDesc, MenuBarItem, MenuBarState, MenuBarTokens, emit_menubar,
@@ -43,6 +45,7 @@ use unbound_widgets::toolbar::{
     emit_toolbar_item, emit_toolbar_overflow, emit_toolbar_overflow_menu,
 };
 use unbound_widgets::{ControlState, IconDrawCommand, PointerPhase, WidgetCatalogId, WidgetIcon};
+use unbound_widgets::{NestedHoverPopoverState, ShortcutHintItem};
 
 use crate::canvas::{AlignX, AlignY};
 use crate::pages::{DemoCtx, KnobSpec};
@@ -63,6 +66,8 @@ const KNOBS_CONTEXT_MENU: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
     KnobSpec::segmented("Density", &["Standard", "Win11 Acrylic"], 1),
     KnobSpec::segmented("Anchor", &["TopLeft", "BottomRight"], 0),
+    KnobSpec::toggle("Shortcut Footer", true),
+    KnobSpec::toggle("Shortcut Popover", false),
 ];
 
 const KNOBS_COMMAND_BAR: &[KnobSpec] = &[
@@ -196,8 +201,14 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
         WidgetCatalogId::ContextMenu => Some(
             "let mut ctx_menu = ContextMenuState::new();\n\
              ctx_menu.open_at(anchor, target_node, None);\n\
-             let placed = ctx_menu.desc_at_auto_width(MenuDesc::context_menu(rect, items), 200.0, 260.0, viewport);\n\
-             let (out, _overlay) = emit_menu_with_text_ctx(node, node, &placed, &ctx_menu.menu, ctrl, &row_phases, 13.0, &mut text_ctx);",
+             let footer = MenuFooter::new()\n\
+                 .with_shortcut_popover_title(\"Shortcuts\")\n\
+                 .with_shortcuts(vec![ShortcutHintItem::new(\"Format Document\", \"Shift+Alt+F\")]);\n\
+             let desc = MenuDesc::context_menu(rect, items).with_footer(footer);\n\
+             let placed = ctx_menu.desc_at_auto_width(desc, 200.0, 260.0, viewport);\n\
+             let (out, _overlay) = emit_menu_with_quick_actions_and_footer_text_ctx(\n\
+                 node, node, &placed, &ctx_menu.menu, ctrl, &row_phases, &[], 13.0, &mut text_ctx, Some(&mut footer_popover),\n\
+             );",
         ),
         WidgetCatalogId::CommandBar => Some(
             "let desc = ToolbarDesc::new(rect, vec![\n\
@@ -631,6 +642,8 @@ fn render_context_menu(
     let disabled = ctx.knob_on(0);
     let density = knob_usize(ctx, 1);
     let anchor_corner = knob_usize(ctx, 2);
+    let show_footer = ctx.knob_on(3);
+    let popover_knob_open = ctx.knob_on(4);
 
     let items = vec![
         MenuItem::action("Cut").with_shortcut("Ctrl+X"),
@@ -641,11 +654,25 @@ fn render_context_menu(
         MenuItem::action("Inspect Element").with_shortcut("F12"),
     ];
     let base_rect = Rect::new(stage.origin.x, stage.origin.y, 240.0, 0.0);
-    let raw_desc = if density == 0 {
+    let mut raw_desc = if density == 0 {
         MenuDesc::new(base_rect, items)
     } else {
         MenuDesc::context_menu(base_rect, items)
     };
+    if show_footer {
+        raw_desc = raw_desc.with_footer(
+            MenuFooter::new()
+                .with_shortcut_popover_title("Context Menu Shortcuts")
+                .with_shortcut_popover_description(
+                    "Hover the keyboard icon to inspect available shortcuts without closing the menu.",
+                )
+                .with_shortcuts(vec![
+                    ShortcutHintItem::new("Format document", "Shift+Alt+F"),
+                    ShortcutHintItem::new("Quick copy", "Ctrl+C"),
+                    ShortcutHintItem::new("Inspect element", "F12"),
+                ]),
+        );
+    }
 
     let anchor = if anchor_corner == 0 {
         Vec2::new(stage.origin.x + 10.0, stage.origin.y + 10.0)
@@ -671,18 +698,24 @@ fn render_context_menu(
         .map(|idx| row_pointer_phase(ctx, menu_item_node(node, idx), control.disabled))
         .collect();
 
+    let kb_hovered = ctx.canvas.hovered(menu_footer_keyboard_node(node))
+        || ctx.canvas.hovered(menu_footer_shortcut_popover_key(node));
+    let mut footer_popover = NestedHoverPopoverState::new();
+    footer_popover.open = show_footer && !control.disabled && (popover_knob_open || kb_hovered);
+
     let mut text_ctx = ctx.canvas.text_ctx(1);
-    let (mut out, _) = emit_menu_with_text_ctx(
+    let (out, _) = emit_menu_with_quick_actions_and_footer_text_ctx(
         node,
         node,
         &placed,
         &context.menu,
         control,
         &row_phases,
+        &[],
         13.0,
         &mut text_ctx,
+        show_footer.then_some(&mut footer_popover),
     );
-    out.flatten_overlays_for_preview();
     ctx.canvas.widget_output(id, node, &out);
 }
 

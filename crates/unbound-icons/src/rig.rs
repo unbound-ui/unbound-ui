@@ -1841,7 +1841,7 @@ impl FluentIcon {
         }
     }
 
-    /// 编译期零堆分配全量语义差异化默认 Tier A 动效预设（覆盖全部 179 个 `FluentIcon`）。
+    /// 编译期零堆分配全量语义差异化默认 Tier A 动效预设（覆盖全部 180 个 `FluentIcon`）。
     ///
     /// 两级路由约定：优先命中 [`Self::motion_rig`]（M3 槽位），未命中或降级 M1/M2 时
     /// 由此函数提供精准贴合图标语义的 [`IconMotionProfile`]，彻底消除“千篇一律上浮”。
@@ -1974,7 +1974,8 @@ impl FluentIcon {
             | Self::Ungroup
             | Self::SelectAll
             | Self::Volume
-            | Self::Accessibility => IconMotionProfile::PulseScale,
+            | Self::Accessibility
+            | Self::GitBranch => IconMotionProfile::PulseScale,
 
             // ── 提示 / 警示 / 剪辑摇摆（Wiggle）──
             Self::Bell
@@ -2862,7 +2863,7 @@ mod tests {
 
         use crate::duotone::DuotonePreset;
 
-        assert_eq!(FluentIcon::ALL.len(), 179);
+        assert_eq!(FluentIcon::ALL.len(), 180);
         assert_eq!(DuotonePreset::ALL.len(), 46);
 
         // 验证 default_motion_profile() 为零堆分配 const fn

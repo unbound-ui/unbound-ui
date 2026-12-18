@@ -1184,6 +1184,14 @@ impl PanelStackLabels {
                 a11y_expanded: "已展开".to_owned(),
                 a11y_collapsed: "已折叠".to_owned(),
                 a11y_moved_template: "已将 {title} 移至第 {position}/{total} 位".to_owned(),
+                shortcut_popover_title: "面板栈快捷键".to_owned(),
+                shortcut_popover_description: "在面板标题栏使用快捷键或修饰键点击以快速操作。"
+                    .to_owned(),
+                shortcut_solo_invert: "独奏 / 反转".to_owned(),
+                shortcut_toggle_expand: "展开 / 折叠".to_owned(),
+                shortcut_drag_reorder: "拖拽标题栏排序".to_owned(),
+                shortcut_reorder: "上移 / 下移排序".to_owned(),
+                shortcut_trigger_accessible_name: "面板栈快捷键提示".to_owned(),
             },
             Locale::ZhTw => Self {
                 expand_all: "全部展開".to_owned(),
@@ -1193,6 +1201,14 @@ impl PanelStackLabels {
                 a11y_expanded: "已展開".to_owned(),
                 a11y_collapsed: "已摺疊".to_owned(),
                 a11y_moved_template: "已將 {title} 移至第 {position}/{total} 位".to_owned(),
+                shortcut_popover_title: "面板堆疊快捷鍵".to_owned(),
+                shortcut_popover_description: "在面板標題列使用快捷鍵或修飾鍵點擊以快速操作。"
+                    .to_owned(),
+                shortcut_solo_invert: "獨奏 / 反轉".to_owned(),
+                shortcut_toggle_expand: "展開 / 摺疊".to_owned(),
+                shortcut_drag_reorder: "拖曳標題列排序".to_owned(),
+                shortcut_reorder: "上移 / 下移排序".to_owned(),
+                shortcut_trigger_accessible_name: "面板堆疊快捷鍵提示".to_owned(),
             },
             Locale::JaJp => Self {
                 expand_all: "すべて展開".to_owned(),
@@ -1202,6 +1218,16 @@ impl PanelStackLabels {
                 a11y_expanded: "展開済み".to_owned(),
                 a11y_collapsed: "折りたたみ済み".to_owned(),
                 a11y_moved_template: "{title} を {position}/{total} 番目に移動しました".to_owned(),
+                shortcut_popover_title: "パネルスタックのショートカット".to_owned(),
+                shortcut_popover_description:
+                    "パネルヘッダーでキーボードや修飾クリックを使って素早く操作できます。"
+                        .to_owned(),
+                shortcut_solo_invert: "ソロ / 反転".to_owned(),
+                shortcut_toggle_expand: "展開 / 折りたたみ".to_owned(),
+                shortcut_drag_reorder: "ヘッダーをドラッグして並べ替え".to_owned(),
+                shortcut_reorder: "パネルを上下に移動".to_owned(),
+                shortcut_trigger_accessible_name: "パネルスタックのキーボードショートカット"
+                    .to_owned(),
             },
             Locale::KoKr => Self {
                 expand_all: "모두 펼치기".to_owned(),
@@ -1212,6 +1238,15 @@ impl PanelStackLabels {
                 a11y_collapsed: "접힘".to_owned(),
                 a11y_moved_template: "{title}을(를) {position}/{total} 위치로 이동했습니다"
                     .to_owned(),
+                shortcut_popover_title: "패널 스택 단축키".to_owned(),
+                shortcut_popover_description:
+                    "패널 헤더에서 키보드 또는 보조 키 클릭으로 빠르게 조작할 수 있습니다."
+                        .to_owned(),
+                shortcut_solo_invert: "솔로 / 반전".to_owned(),
+                shortcut_toggle_expand: "펼치기 / 접기".to_owned(),
+                shortcut_drag_reorder: "헤더를 드래그하여 순서 변경".to_owned(),
+                shortcut_reorder: "패널 위 / 아래로 이동".to_owned(),
+                shortcut_trigger_accessible_name: "패널 스택 키보드 단축키".to_owned(),
             },
             Locale::DeDe => Self {
                 expand_all: "Alle erweitern".to_owned(),
@@ -1222,6 +1257,15 @@ impl PanelStackLabels {
                 a11y_collapsed: "Reduziert".to_owned(),
                 a11y_moved_template: "{title} auf Position {position} von {total} verschoben"
                     .to_owned(),
+                shortcut_popover_title: "Panel-Stapel-Tastenkürzel".to_owned(),
+                shortcut_popover_description:
+                    "Nutzen Sie Tastenkürzel oder Modifikatorklicks auf Panel-Kopfzeilen zur Schnellsteuerung."
+                        .to_owned(),
+                shortcut_solo_invert: "Solo / Umkehren".to_owned(),
+                shortcut_toggle_expand: "Erweitern / Reduzieren".to_owned(),
+                shortcut_drag_reorder: "Kopfzeile zum Sortieren ziehen".to_owned(),
+                shortcut_reorder: "Panel nach oben / unten verschieben".to_owned(),
+                shortcut_trigger_accessible_name: "Tastenkürzel für Panel-Stapel".to_owned(),
             },
             Locale::FrFr => Self {
                 expand_all: "Tout développer".to_owned(),
@@ -1231,6 +1275,16 @@ impl PanelStackLabels {
                 a11y_expanded: "Développé".to_owned(),
                 a11y_collapsed: "Réduit".to_owned(),
                 a11y_moved_template: "{title} déplacé en position {position} sur {total}"
+                    .to_owned(),
+                shortcut_popover_title: "Raccourcis de la pile de panneaux".to_owned(),
+                shortcut_popover_description:
+                    "Utilisez le clavier ou les clics modifiés sur les en-têtes pour un contrôle rapide."
+                        .to_owned(),
+                shortcut_solo_invert: "Solo / Inverser".to_owned(),
+                shortcut_toggle_expand: "Développer / Réduire".to_owned(),
+                shortcut_drag_reorder: "Glisser l'en-tête pour réorganiser".to_owned(),
+                shortcut_reorder: "Déplacer le panneau vers le haut / bas".to_owned(),
+                shortcut_trigger_accessible_name: "Raccourcis clavier de la pile de panneaux"
                     .to_owned(),
             },
         }
@@ -1313,6 +1367,13 @@ mod tests {
             assert!(ps.a11y_moved_template.contains("{title}"));
             assert!(ps.a11y_moved_template.contains("{position}"));
             assert!(ps.a11y_moved_template.contains("{total}"));
+            assert!(!ps.shortcut_popover_title.is_empty());
+            assert!(!ps.shortcut_popover_description.is_empty());
+            assert!(!ps.shortcut_solo_invert.is_empty());
+            assert!(!ps.shortcut_toggle_expand.is_empty());
+            assert!(!ps.shortcut_drag_reorder.is_empty());
+            assert!(!ps.shortcut_reorder.is_empty());
+            assert!(!ps.shortcut_trigger_accessible_name.is_empty());
         }
 
         // 默认英语表与 Default 严格一致

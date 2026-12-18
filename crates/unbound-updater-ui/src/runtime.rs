@@ -28,6 +28,7 @@ use unbound_settings::{
     UpdateInstallCapability, UpdatePhaseState, UpdateSettingsState, UpdateVerificationLevel,
     apply_event, format_rfc3339_local_with, global_date_time_format, store_sync_network_section,
 };
+use unbound_updater::ReleaseChannel;
 use unbound_updater::signature::Ed25519ManifestVerifier;
 
 use unbound_updater::engine::{
@@ -108,7 +109,7 @@ pub struct AppUpdaterConfig {
     pub updates_dir: Option<PathBuf>,
     /// 可选重拉主程序路径覆盖（缺省取 `std::env::current_exe()`）。
     pub relaunch_exe: Option<PathBuf>,
-    /// 可选发布资产基址覆盖（缺省为 `https://github.com/<repo>/releases/latest/download`）。
+    /// 可选发布资产基址覆盖（未设置时通过 GitHub Releases 资产就绪发现动态解析目标 Tag 资产基址）。
     pub asset_base_url_override: Option<String>,
     /// 可选显式清单 URL 覆盖（便于自定义发布端点或离线测试）。
     pub manifest_url_override: Option<String>,
@@ -331,16 +332,29 @@ impl AppUpdaterConfig {
         format!("{os}-{arch}")
     }
 
-    /// 推导发布资产基址 URL。
+    /// 推导发布资产基址 URL（显式覆盖时返回自定义基址，否则返回仓库 Releases 根地址，
+    /// 实际发布 Tag 资产基址由 `unbound-updater` 的资产就绪发现动态解析）。
     #[must_use]
     pub fn resolved_asset_base_url(&self) -> String {
         if let Some(ref explicit) = self.asset_base_url_override {
             return explicit.clone();
         }
         format!(
-            "https://github.com/{}/releases/latest/download",
+            "https://github.com/{}/releases",
             self.repo.trim_matches('/')
         )
+    }
+
+    /// 推导用于 GitHub Releases 资产就绪发现的 `owner/repo` 标识。
+    ///
+    /// 若已显式配置 `asset_base_url_override` 或 `manifest_url_override`，返回 `None` 以尊重自定义源。
+    #[must_use]
+    pub fn resolved_github_repo(&self) -> Option<String> {
+        if self.asset_base_url_override.is_some() || self.manifest_url_override.is_some() {
+            return None;
+        }
+        let trimmed = self.repo.trim().trim_matches('/');
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
     }
 
     /// 推导 HTTP User-Agent。
@@ -1333,8 +1347,10 @@ impl AppUpdaterRuntime {
                             guard.updates.active_delta = Some(delta);
                             let formatted_published_at =
                                 format_updater_timestamp(&summary.published_at);
-                            guard.updates.last_checked_display =
-                                Some(formatted_published_at.clone());
+                            if !formatted_published_at.is_empty() {
+                                guard.updates.last_checked_display =
+                                    Some(formatted_published_at.clone());
+                            }
                             guard.active_target_version = Some(summary.target_version.clone());
 
                             let mut should_auto_download: Option<(
@@ -1433,6 +1449,29 @@ impl AppUpdaterRuntime {
                             guard.last_check = Some(summary);
                             should_auto_download
                         }
+                    }
+                    Err(err) if err.is_not_found() => {
+                        let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                        if guard.updates.channel == check_channel {
+                            guard.suppress_failure_alert = false;
+                            guard.silent_failure_fallback_version = None;
+                            if let Some(staged) = guard.staged_ready.clone() {
+                                guard.updates.phase = UpdatePhaseState::ReadyToRestart {
+                                    target_version: staged.target_version,
+                                    requires_elevation: staged.requires_elevation,
+                                };
+                            } else {
+                                guard.updates.phase =
+                                    if capability == InstallCapability::ManagedReadOnly {
+                                        UpdatePhaseState::ExternallyManaged {
+                                            manager_hint: managed_hint,
+                                        }
+                                    } else {
+                                        UpdatePhaseState::UpToDate
+                                    };
+                            }
+                        }
+                        None
                     }
                     Err(err) => {
                         handle_check_failure(&shared, &coordinator, &err, is_background_check);
@@ -2628,6 +2667,10 @@ impl AppUpdaterRuntime {
     }
 
     fn build_incremental_request(&self) -> IncrementalUpdateRequest {
+        let channel = {
+            let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            map_update_channel_to_release_channel(&guard.updates.channel)
+        };
         IncrementalUpdateRequest {
             target_platform: self.config.resolved_target_platform(),
             asset_base_url: self.config.resolved_asset_base_url(),
@@ -2641,6 +2684,8 @@ impl AppUpdaterRuntime {
             full_package_fallback: None,
             max_concurrent_downloads: self.config.max_concurrent_downloads,
             max_connections_per_file: self.config.max_connections_per_file,
+            github_repo: self.config.resolved_github_repo(),
+            channel,
         }
     }
 }
@@ -3985,6 +4030,13 @@ fn sync_phase_from_coordinator(
     }
 }
 
+fn map_update_channel_to_release_channel(channel: &UpdateChannel) -> ReleaseChannel {
+    match channel {
+        UpdateChannel::Stable => ReleaseChannel::Stable,
+        UpdateChannel::Preview | UpdateChannel::Custom(_) => ReleaseChannel::Preview,
+    }
+}
+
 fn record_runtime_failure_with_context(
     shared: &Arc<Mutex<RuntimeSharedState>>,
     err: &UpdaterError,
@@ -4309,5 +4361,41 @@ mod tests {
             "not-a-date"
         );
         assert_eq!(format_updater_timestamp_with(&resolved, ""), "");
+    }
+
+    #[test]
+    fn build_incremental_request_reads_channel_and_repo_without_latest_download_hardcode() {
+        let tmp = std::env::temp_dir().join(format!(
+            "unbound-updater-channel-req-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let cfg = AppUpdaterConfig::new("unbound-ui/unbound-ui", "App", "1.0.0", "app-updater")
+            .with_paths(tmp.clone(), tmp.join("updates"), tmp.join("app"));
+        let runtime = AppUpdaterRuntime::new(cfg).unwrap();
+
+        let stable_req = runtime.build_incremental_request();
+        assert_eq!(stable_req.channel, ReleaseChannel::Stable);
+        assert_eq!(
+            stable_req.github_repo.as_deref(),
+            Some("unbound-ui/unbound-ui")
+        );
+        assert!(
+            !stable_req.asset_base_url.contains("latest/download"),
+            "must not hardcode /releases/latest/download: {}",
+            stable_req.asset_base_url
+        );
+
+        runtime.update_preferences(UpdateChannel::Preview, true, false, true);
+        let preview_req = runtime.build_incremental_request();
+        assert_eq!(preview_req.channel, ReleaseChannel::Preview);
+        assert_eq!(
+            preview_req.github_repo.as_deref(),
+            Some("unbound-ui/unbound-ui")
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -350,6 +350,15 @@ pub fn dark() -> Palette {
         // ---- 骨架屏专用不透明中性灰阶（在 #191919 与 #202020 暗底上均柔和可辨） ----
         (Token::SKELETON_BASE, c(46, 46, 46, 255)),
         (Token::SKELETON_SHIMMER, c(62, 62, 62, 255)),
+        // ---- DAG 泳道调色板（8 槽，深色底板降饱和防眩光）----
+        (Token::DAG_LANE_0, c(102, 178, 255, 255)),
+        (Token::DAG_LANE_1, c(78, 206, 196, 255)),
+        (Token::DAG_LANE_2, c(240, 172, 84, 255)),
+        (Token::DAG_LANE_3, c(192, 146, 242, 255)),
+        (Token::DAG_LANE_4, c(104, 206, 136, 255)),
+        (Token::DAG_LANE_5, c(242, 128, 168, 255)),
+        (Token::DAG_LANE_6, c(144, 164, 248, 255)),
+        (Token::DAG_LANE_7, c(244, 142, 110, 255)),
     ];
     entries.extend(swatch_ramp(true));
     Palette::new(ThemeKind::Dark, &entries)
@@ -563,6 +572,15 @@ pub fn light() -> Palette {
         // ---- 骨架屏专用不透明中性灰阶（对齐 Fluent 2 colorNeutralStencil1/2） ----
         (Token::SKELETON_BASE, c(230, 230, 230, 255)),
         (Token::SKELETON_SHIMMER, c(245, 245, 245, 255)),
+        // ---- DAG 泳道调色板（8 槽，浅色纯白/微灰底板对比度校准）----
+        (Token::DAG_LANE_0, c(0, 103, 192, 255)),
+        (Token::DAG_LANE_1, c(0, 122, 118, 255)),
+        (Token::DAG_LANE_2, c(176, 92, 0, 255)),
+        (Token::DAG_LANE_3, c(128, 68, 178, 255)),
+        (Token::DAG_LANE_4, c(22, 126, 62, 255)),
+        (Token::DAG_LANE_5, c(186, 45, 98, 255)),
+        (Token::DAG_LANE_6, c(68, 84, 186, 255)),
+        (Token::DAG_LANE_7, c(194, 65, 36, 255)),
     ];
     entries.extend(swatch_ramp(false));
     Palette::new(ThemeKind::Light, &entries)

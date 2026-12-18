@@ -2155,3 +2155,19 @@ Fluent 2 风格的垂直可折叠、可拖拽排序面板栈布局组件（`Widg
 
 由 Layer 2 `unbound-updater-ui` 封装并在「冷启动水合」与「重启/退出交接前（`commit_and_restart` / `on_exit`）」双调用点强制复用的同一份 5 步毫秒级暂存校验器：依次核验 `pending-update.json` 解析与 7 天 TTL、语义化版本严格大于当前版本、伴生 `staged-meta.json` 渠道与版本强一致（fail-closed）、核心暂存路径存在以及 `manifest.json` 声明文件存在且字节尺寸匹配；任一步失败即清理失效暂存与 `staged_ready` 防止半成品交接，最终覆写前的全量 SHA-256 校验仍由外部更新器事务兜底。
 *避免使用*：启动全量 SHA-256 扫盘、仅启动校验
+
+## unbound-dag-layout
+
+零 UI、零 GPU、零文本依赖的独立纯 Rust 流式 DAG 拓扑泳道布局库（`crates/unbound-dag-layout`，见 `ADR-0145`），仅允许依赖标准库、`smallvec` 与 `rustc-hash`，面向后台工作线程十万级节点无阻塞预计算。提供 `DagLayoutEngine::push_batch` 单遍流式增量推进与紧凑行级切片 `DagRowLayout`，并由 `unbound-widgets` 与 `unbound-ui` Facade 统一重导出。**职责区分**：与 `unbound-graph`（仅服务于 `unbound-gpu` 的 GPU 渲染图与离屏纹理池）完全正交，严禁将拓扑泳道布局算法放入 `unbound-graph`。
+
+## DagTable
+
+单滚动宿主虚拟化泳道表格组件（`crates/unbound-widgets/src/dag_table.rs`，并由 `unbound-ui` 重导出，见 `ADR-0145`）。由单一 `FixedVirtualList`（`f64` 高精度偏移）与 `ScrollState`（显式 `ScrollPersistence`，遵循 `ADR-0062`）统一驱动第 0 列独立冻结泳道列与多列数据，物理消除跨列滚动错位；支持 Balanced（`32px`）/ Compact（`28px`）双密度、`min(viewport/3, 240px)` 自动推荐列宽封顶与拖拽调宽、纯色底板（`SurfaceStyle::Solid`）、解析矢量连线与直通竖线纵向游程合并、高对比度 `2.5px` + `DagNodeGlyph` 双编码，以及以稳定 `DagNodeId` 为主键的 6 类解耦事件。每行维持恒定 4 槽行级装饰图元，严格契合 `crates/unbound-gpu/src/diff.rs`（`ADR-0107` GPU 帧间图元差分与局部脏区裁剪；注意该 `diff.rs` 为 GPU 帧差分引擎，与文本差异对比无关）。
+
+## InlineBadgeStrip
+
+领域无关的行内多徽标溢出折叠原语（`crates/unbound-widgets/src/inline_badge_strip.rs`，并由 `unbound-ui` 重导出，见 `ADR-0145`），采用纯测量（`measure_inline_badge_strip`）与发射（`emit_inline_badge_strip`）分离架构。复用 `BadgeDesc::tag` 克制短标签视觉（`4px` 圆角、中性柔底、`1px` 细描边、`16px` 高度上限、可选前导泳道色圆点），执行单枚 `140px` 尾部/中部省略与主列 `<= 45%` 宽度预算封顶，超出时按 `priority` 降序保留高优先级标签并将余项折叠为尾部 `+N` 中性计数胶囊及 `inline_badge_overflow_node` 子命中锚点。
+
+## DAG_LANE_0..=7
+
+位于 `unbound-theme`（槽位 `157..=164`，紧接 `Token::SURFACE_TOP_HIGHLIGHT`）的 8 槽三主题对比度校准泳道调色板语义令牌（见 `ADR-0145`），配套 `Token::dag_lane(usize)` 安全取模访问器。针对 Light、Dark、HighContrast 三套主题的纯色数据底板分别校准亮度与饱和度，严禁直接复用未经高对比度数据底板校准的品牌强调色槽位。

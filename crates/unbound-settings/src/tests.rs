@@ -1070,13 +1070,13 @@ fn network_and_updates_modules_state_reduction_search_and_trimming() {
         &mut state,
         &mut view_state,
         &SettingsEvent::UpdateSettingsChanged {
-            channel: UpdateChannel::Beta,
+            channel: UpdateChannel::Preview,
             auto_check: false,
             auto_download: true,
             apply_on_exit: false,
         },
     );
-    assert_eq!(view_state.updates_runtime.channel, UpdateChannel::Beta);
+    assert_eq!(view_state.updates_runtime.channel, UpdateChannel::Preview);
     assert!(!view_state.updates_runtime.auto_check);
     assert!(view_state.updates_runtime.auto_download);
     assert!(!view_state.updates_runtime.apply_on_exit);
@@ -1103,7 +1103,7 @@ fn network_and_updates_modules_state_reduction_search_and_trimming() {
         &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Network)),
     );
     assert!(view_state.network_draft.mirror_rules.is_empty());
-    assert_eq!(view_state.updates_runtime.channel, UpdateChannel::Beta);
+    assert_eq!(view_state.updates_runtime.channel, UpdateChannel::Preview);
     assert!(view_state.updates_runtime.auto_download);
 
     // 重置 Updates 模块必须将 auto_download 复原为 false。
@@ -1223,6 +1223,7 @@ fn updates_auto_download_decode_orthogonality_managed_readonly_and_search() {
         zh_hits.iter().any(|h| h.item_id == "updates.auto_download"),
         "expected updates.auto_download hit in Chinese search: {zh_hits:?}"
     );
+
 }
 
 #[test]
@@ -1319,7 +1320,7 @@ fn settings_action_decoder_decodes_network_and_updates_controls() {
     assert!(matches!(
         ev_chan,
         Some(SettingsEvent::UpdateSettingsChanged {
-            channel: UpdateChannel::Beta,
+            channel: UpdateChannel::Preview,
             ..
         })
     ));

@@ -170,8 +170,8 @@ pub use unbound_widgets::panel_stack::{
     PANEL_STACK_MENU_RESET_ORDER, PanelSizing, PanelStackDensity, PanelStackHeaderAction,
     PanelStackHeaderState, PanelStackHeaderWidget, PanelStackItem, PanelStackLabels,
     PanelStackMenuAction, PanelStackMenuContext, PanelStackPointerOutcome, PanelStackState,
-    PanelStackVariant, build_panel_stack_context_menu, emit_panel_stack_header,
-    is_panel_stack_dragging, parse_panel_reorder_command,
+    PanelStackVariant, build_panel_stack_context_menu, build_panel_stack_context_menu_footer,
+    emit_panel_stack_header, is_panel_stack_dragging, parse_panel_reorder_command,
 };
 pub use welcome::{
     DEFAULT_WELCOME_MAX_WIDTH_STANDALONE, DEFAULT_WELCOME_MAX_WIDTH_TAB,
@@ -209,6 +209,11 @@ pub use unbound_app::{
     evaluate_path_picker_drop, hit_test_path_picker_targets, is_headless_requested, launch_options,
     path_picker_labels, strip_framework_args,
 };
+pub use unbound_dag_layout;
+pub use unbound_dag_layout::{
+    DEFAULT_PALETTE_SLOTS, DagEdgeSegment, DagInputNode, DagLayoutEngine, DagLayoutResult,
+    DagNodeGlyph, DagNodeId, DagOpenTail, DagRowLayout, EdgeStyle, LaneColorSlot, LaneIndex,
+};
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{
     AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, CustomIconRig, CustomIconRigLayer,
@@ -243,6 +248,25 @@ pub use unbound_theme::{
     OutlineMetrics, OutlineSettings, Palette, ResolvedCorner, ThemeKind, ThemeLut, ThemeSet,
     ThemeState, Token, WindowCornerTier,
 };
+pub use unbound_widgets::dag_table;
+pub use unbound_widgets::dag_table::{
+    DAG_LANE_COLUMN_AUTO_MAX_WIDTH, DAG_LANE_COLUMN_MIN_WIDTH, DAG_LANE_COLUMN_PADDING_X,
+    DAG_LANE_PITCH_BALANCED, DAG_LANE_PITCH_COMPACT, DAG_NODE_RADIUS_STANDARD,
+    DAG_ROW_CHROME_PRIMITIVE_COUNT, DAG_ROW_HEIGHT_BALANCED, DAG_ROW_HEIGHT_COMPACT,
+    DAG_STROKE_WIDTH_HIGH_CONTRAST, DAG_STROKE_WIDTH_STANDARD, DagTableDensity, DagTableDesc,
+    DagTableEvent, DagTableRow, DagTableState, MergedPassThroughRun, RowEmphasis,
+    SelectionMode as DagSelectionMode, SelectionModifiers, dag_lane_resize_node, dag_row_node,
+    emit_dag_table, merge_passthrough_runs, recommended_lane_column_width,
+};
+pub use unbound_widgets::inline_badge_strip;
+pub use unbound_widgets::inline_badge_strip::{
+    INLINE_BADGE_DEFAULT_GAP, INLINE_BADGE_DEFAULT_MAX_COLUMN_RATIO,
+    INLINE_BADGE_DEFAULT_MAX_WIDTH, INLINE_BADGE_DOT_GAP, INLINE_BADGE_DOT_SIZE,
+    INLINE_BADGE_HEIGHT, INLINE_BADGE_HORIZONTAL_PADDING, INLINE_BADGE_OVERFLOW_HIT_MASK,
+    InlineBadgeItem, InlineBadgeOverflow, InlineBadgePlaced, InlineBadgeStripDesc,
+    InlineBadgeStripLayout, emit_inline_badge_strip, inline_badge_overflow_node,
+    measure_inline_badge_strip,
+};
 pub use unbound_widgets::path_picker::{
     PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_COMPACT_BREAKPOINT,
     PATH_PICKER_DROP_SUMMARY_MIN_WIDTH, PATH_PICKER_DROP_TWO_LINE_MIN_HEIGHT,
@@ -264,12 +288,14 @@ pub use unbound_widgets::{
     AcrylicPreset, CONTROL_RADIUS, ControlState, IconDrawCommand, IconEmitContext,
     InputDropdownDesc, InputDropdownFooter, InputDropdownItem, InputDropdownLayout,
     InputDropdownShortcutItem, InputDropdownState, InputDropdownStyle, KbdChordDesc, KbdContent,
-    KbdDesc, KbdSize, KbdVariant, NestedHoverPopoverState, OverflowPolicy, OverlayElevationTier,
-    Placement, PointerPhase, ResolvedSurfaceChrome, SHORTCUT_HINT_POPOVER_BODY_FONT_SIZE,
-    SHORTCUT_HINT_POPOVER_DESCRIPTION_LINE_HEIGHT, SHORTCUT_HINT_POPOVER_DIVIDER_GAP,
-    SHORTCUT_HINT_POPOVER_DIVIDER_HEIGHT, SHORTCUT_HINT_POPOVER_MAX_WIDTH,
-    SHORTCUT_HINT_POPOVER_MIN_WIDTH, SHORTCUT_HINT_POPOVER_NESTED_SHADOW,
-    SHORTCUT_HINT_POPOVER_PADDING, SHORTCUT_HINT_POPOVER_ROW_GAP, SHORTCUT_HINT_POPOVER_ROW_HEIGHT,
+    KbdDesc, KbdSize, KbdVariant, MENU_FOOTER_CAPTION_FONT_SIZE, MENU_FOOTER_DIVIDER_HEIGHT,
+    MENU_FOOTER_HEIGHT, MENU_FOOTER_KEYBOARD_BUTTON_SIZE, MenuFooter, NestedHoverPopoverState,
+    OverflowPolicy, OverlayElevationTier, Placement, PointerPhase, ResolvedSurfaceChrome,
+    SHORTCUT_HINT_POPOVER_BODY_FONT_SIZE, SHORTCUT_HINT_POPOVER_DESCRIPTION_LINE_HEIGHT,
+    SHORTCUT_HINT_POPOVER_DIVIDER_GAP, SHORTCUT_HINT_POPOVER_DIVIDER_HEIGHT,
+    SHORTCUT_HINT_POPOVER_MAX_WIDTH, SHORTCUT_HINT_POPOVER_MIN_WIDTH,
+    SHORTCUT_HINT_POPOVER_NESTED_SHADOW, SHORTCUT_HINT_POPOVER_PADDING,
+    SHORTCUT_HINT_POPOVER_ROW_GAP, SHORTCUT_HINT_POPOVER_ROW_HEIGHT,
     SHORTCUT_HINT_POPOVER_TITLE_FONT_SIZE, SHORTCUT_HINT_POPOVER_TITLE_HEIGHT,
     SHORTCUT_HINT_POPOVER_TRIGGER_ICON_SIZE, SHORTCUT_HINT_POPOVER_TRIGGER_RADIUS,
     ShortcutHintDegradeLevel, ShortcutHintDesc, ShortcutHintItem, ShortcutHintLayout,
@@ -279,10 +305,12 @@ pub use unbound_widgets::{
     ToggleSplitPart, WidgetIcon, WidgetOutput, compute_input_dropdown_layout,
     compute_shortcut_hint_popover_layout, compute_shortcut_hint_popover_layout_with_shaper,
     emit_input_dropdown, emit_input_dropdown_with_shaper, emit_kbd, emit_kbd_chord,
-    emit_kbd_with_shaper, emit_kbd_with_text_ctx, emit_shortcut_hint,
+    emit_kbd_with_shaper, emit_kbd_with_text_ctx, emit_menu_with_quick_actions_and_footer_text_ctx,
+    emit_shortcut_hint, emit_shortcut_hint_popover_into_output_with_text_ctx,
     emit_shortcut_hint_popover_into_overlay_with_shaper, emit_shortcut_hint_popover_with_shaper,
     emit_shortcut_hint_popover_with_text_ctx, emit_shortcut_hint_with_shaper,
-    emit_toggle_split_button, normalize_key_label, render_toggle_split_button_with_part_states,
+    emit_toggle_split_button, menu_footer_keyboard_node, menu_footer_shortcut_popover_key,
+    normalize_key_label, render_toggle_split_button_with_part_states,
     shortcut_hint_popover_overlay_key, toggle_split_dropdown_node, toggle_split_main_node,
 };
 pub use unbound_widgets::{
@@ -315,10 +343,12 @@ pub use unbound_widgets::{
 };
 
 pub use unbound_app::{
-    CustomLayoutEmitContext, CustomViewportFrameEntry, ExternalTextureAddressMode,
-    ExternalTextureFilter, ExternalTextureFormat, HdrAlphaMode, HdrChannelMode,
-    HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp,
-    ManagedExternalTextureDesc, TextureAddressMode, ViewportId,
+    CompareColorMap, CompareDiffBinding, CompareDiffOp, CompareDiffParams, CompareMode,
+    CompareSecondarySource, CustomLayoutEmitContext, CustomViewportFrameEntry,
+    ExternalTextureAddressMode, ExternalTextureFilter, ExternalTextureFormat, GpuCompareDiffParams,
+    HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode,
+    HdrToneMapOp, IMAGE_FLAG_COMPARE_DIFF, ManagedExternalTextureDesc, TextureAddressMode,
+    ViewportId, evaluate_compare_texels, sync_scene_compare_diff_params,
 };
 pub use unbound_devtools::{
     ConsoleLevel, ConsoleSource, ConsoleSourceFilter, DevToolsConsoleEntry, DevToolsConsoleStats,
@@ -537,6 +567,54 @@ mod reexport_tests {
             16.0,
         );
         assert_eq!(clamped, Some(Vec2::new(400.0, 300.0)));
+    }
+
+    #[test]
+    fn facade_reexports_compare_diff_types_and_canvas_passthrough() {
+        use super::{
+            CompareColorMap, CompareDiffBinding, CompareDiffOp, CompareDiffParams, CompareMode,
+            CompareSecondarySource, GpuCompareDiffParams, IMAGE_FLAG_COMPARE_DIFF, TextSystem,
+            UiCanvas, evaluate_compare_texels,
+        };
+        let params = CompareDiffParams {
+            mode: CompareMode::Diff,
+            diff_op: CompareDiffOp::Abs,
+            color_map: CompareColorMap::Turbo,
+            ..CompareDiffParams::default()
+        };
+        let gpu_params: GpuCompareDiffParams = params.to_gpu_params(12);
+        assert_eq!(gpu_params.second_texture_slot, 12);
+        let _eval = evaluate_compare_texels(
+            [1.0, 0.0, 0.0, 1.0],
+            Some([0.0, 0.0, 0.0, 1.0]),
+            [0.5, 0.5],
+            [10.0, 10.0],
+            &params,
+        );
+        let _binding = CompareDiffBinding::new(
+            CompareSecondarySource::ExternalTexture(unbound_app::ExternalTextureHandle(1)),
+            params,
+        );
+        let mut text = TextSystem::new();
+        let mut icon_atlas = unbound_icons::IconAtlas::new();
+        let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.0);
+        canvas.image_with_compare_diff(
+            unbound_math::Rect::new(0.0, 0.0, 128.0, 128.0),
+            7,
+            12,
+            &params,
+            4.0,
+            1.0,
+        );
+        let (out, _, _, cmp) = canvas.into_widget_output();
+        assert_eq!(cmp.len(), 1);
+        assert_eq!(cmp[0], gpu_params);
+        assert_eq!(out.payloads.len(), 1);
+        assert_eq!(
+            out.payloads[0].flags & IMAGE_FLAG_COMPARE_DIFF,
+            IMAGE_FLAG_COMPARE_DIFF
+        );
+        assert_eq!(out.payloads[0].image_compare_diff_idx(), Some(0));
     }
 
     #[test]
@@ -910,6 +988,24 @@ mod a11y_facade_tests {
         let _ = emit_shortcut_hint_popover_with_text_ctx(1, &desc, &mut state, None);
         let _ = emit_shortcut_hint_popover_with_shaper(1, &desc, &mut state, |_, _, _| Vec::new());
         assert_ne!(shortcut_hint_popover_overlay_key(1), 1);
+        let menu_footer: super::MenuFooter = super::MenuFooter::new()
+            .with_shortcut_popover_title("Shortcuts")
+            .with_shortcuts(vec![ShortcutHintItem::new("Solo", "Alt+Left Click")]);
+        assert!(menu_footer.is_active());
+        let ps_labels = super::PanelStackLabels::default();
+        let ps_ctx = super::PanelStackMenuContext {
+            target_panel_id: "layers".to_owned(),
+            is_expanded: true,
+            exclusive_mode: false,
+            allow_reorder: true,
+            has_custom_order: false,
+        };
+        let ps_footer = super::build_panel_stack_context_menu_footer(&ps_ctx, &ps_labels);
+        assert_eq!(ps_footer.shortcuts.len(), 4);
+        assert_ne!(
+            super::menu_footer_keyboard_node(42),
+            super::menu_footer_shortcut_popover_key(42)
+        );
         let _kbd_fn = emit_kbd;
         let _hint_fn = emit_shortcut_hint;
         let _ = (
@@ -922,5 +1018,106 @@ mod a11y_facade_tests {
                 .display_spec()
                 .map(|spec| ShortcutHintDesc::from_spec(Rect::ZERO, spec)),
         );
+    }
+
+    #[test]
+    fn facade_reexports_dag_layout_table_badge_strip_and_git_branch_icon() {
+        use super::{
+            ControlState, DAG_LANE_COLUMN_AUTO_MAX_WIDTH, DAG_ROW_HEIGHT_BALANCED,
+            DAG_ROW_HEIGHT_COMPACT, DEFAULT_PALETTE_SLOTS, DagInputNode, DagLayoutEngine,
+            DagNodeGlyph, DagNodeId, DagSelectionMode, DagTableDensity, DagTableDesc, DagTableRow,
+            DagTableState, EdgeStyle, FluentIcon, INLINE_BADGE_DEFAULT_MAX_WIDTH, InlineBadgeItem,
+            InlineBadgeStripDesc, LaneColorSlot, Rect, RowEmphasis, SelectionModifiers, Token,
+            dag_lane_resize_node, dag_row_node, emit_dag_table, emit_inline_badge_strip,
+            inline_badge_overflow_node, measure_inline_badge_strip, merge_passthrough_runs,
+            recommended_lane_column_width, unbound_dag_layout,
+        };
+        use unbound_widgets::{ColumnSpec, ScrollPersistence};
+
+        assert_eq!(
+            DEFAULT_PALETTE_SLOTS,
+            unbound_dag_layout::DEFAULT_PALETTE_SLOTS
+        );
+        assert_eq!(Token::dag_lane(0), Token::DAG_LANE_0);
+        assert_eq!(Token::dag_lane(7), Token::DAG_LANE_7);
+        assert_eq!(FluentIcon::GitBranch, unbound_icons::FluentIcon::GitBranch);
+
+        let mut engine = DagLayoutEngine::new();
+        let parents_10 = [DagNodeId(9)];
+        engine.push_batch(&[
+            DagInputNode::new(DagNodeId(10), &parents_10)
+                .with_glyph(DagNodeGlyph::DoubleRing)
+                .with_edge_style(EdgeStyle::Solid),
+            DagInputNode::new(DagNodeId(9), &[]),
+        ]);
+        assert_eq!(engine.rows().len(), 2);
+
+        let rect = Rect::new(0.0, 0.0, 640.0, 240.0);
+        let desc = DagTableDesc::new(
+            rect,
+            vec![ColumnSpec::new("Summary", 360.0)],
+            ScrollPersistence::Ephemeral,
+        )
+        .with_density(DagTableDensity::Balanced)
+        .with_selection_mode(DagSelectionMode::Extended);
+        assert!((desc.row_height() - DAG_ROW_HEIGHT_BALANCED).abs() < f32::EPSILON);
+        assert!(
+            (DagTableDensity::Compact.row_height() - DAG_ROW_HEIGHT_COMPACT).abs() < f32::EPSILON
+        );
+        assert!(
+            recommended_lane_column_width(12, DagTableDensity::Balanced, 900.0)
+                <= DAG_LANE_COLUMN_AUTO_MAX_WIDTH
+        );
+
+        let mut table_state = DagTableState::new();
+        let ids = [DagNodeId(10), DagNodeId(9)];
+        let events = table_state.click_row(
+            &ids,
+            0,
+            SelectionModifiers::NONE,
+            DagSelectionMode::Extended,
+        );
+        assert!(!events.is_empty());
+
+        let rows: Vec<DagTableRow<'_>> = engine
+            .rows()
+            .iter()
+            .enumerate()
+            .map(|(index, layout)| DagTableRow {
+                index,
+                layout,
+                emphasis: RowEmphasis::Normal,
+                cell_glyphs: &[],
+            })
+            .collect();
+        let _runs = merge_passthrough_runs(&rows);
+        let out = emit_dag_table(
+            0xD001,
+            &desc,
+            &table_state,
+            rows.len(),
+            engine.max_lanes(),
+            &rows,
+            &[],
+            ControlState::default(),
+        );
+        assert!(!out.primitives.is_empty());
+        assert_ne!(dag_lane_resize_node(0xD001), 0xD001);
+        assert_ne!(dag_row_node(0xD001, 0), 0xD001);
+
+        let strip_desc = InlineBadgeStripDesc::new(
+            Rect::new(0.0, 0.0, 320.0, 32.0),
+            vec![
+                InlineBadgeItem::new("release-v2")
+                    .with_priority(10)
+                    .with_lane_dot(LaneColorSlot(0)),
+                InlineBadgeItem::new("pipeline-long-stage-name-for-elision").with_priority(5),
+            ],
+        );
+        assert!((strip_desc.max_badge_width - INLINE_BADGE_DEFAULT_MAX_WIDTH).abs() < f32::EPSILON);
+        let strip_layout = measure_inline_badge_strip(&strip_desc, |s| s.len() as f32 * 6.5);
+        let strip_out = emit_inline_badge_strip(0xD002, &strip_desc, &strip_layout, &[], &[]);
+        assert!(!strip_out.primitives.is_empty());
+        assert_ne!(inline_badge_overflow_node(0xD002), 0xD002);
     }
 }

@@ -142,6 +142,7 @@ impl ArtifactFetcher for ControlledFetcher {
             status_code: 200,
             final_url: url.to_string(),
             active_mirror_name: self.mirror_name.clone(),
+            etag: None,
         })
     }
 }
@@ -943,7 +944,7 @@ fn dynamic_toggle_channel_switch_interruptible_backoff_reset_and_managed_readonl
     );
 
     // 3. 切换渠道：失效并清理旧通道 pending-update.json / staged-meta.json / staging 并归位 Idle
-    dyn_rt.update_preferences(UpdateChannel::Beta, true, false, true);
+    dyn_rt.update_preferences(UpdateChannel::Preview, true, false, true);
     assert!(dyn_rt.staged_ready().is_none());
     assert!(!PendingUpdateHandoff::file_path(&updates_dir).exists());
     assert!(!StagedMeta::file_path(&updates_dir).exists());
@@ -959,7 +960,7 @@ fn dynamic_toggle_channel_switch_interruptible_backoff_reset_and_managed_readonl
     assert_eq!(
         dyn_bridge.handle_event(
             &SettingsEvent::UpdateSettingsChanged {
-                channel: UpdateChannel::Beta,
+                channel: UpdateChannel::Preview,
                 auto_check: true,
                 auto_download: true,
                 apply_on_exit: false,
@@ -995,7 +996,7 @@ fn dynamic_toggle_channel_switch_interruptible_backoff_reset_and_managed_readonl
     // 再次改成非默认后走 ResetAllConfirmed
     dyn_bridge.handle_event(
         &SettingsEvent::UpdateSettingsChanged {
-            channel: UpdateChannel::Nightly,
+            channel: UpdateChannel::Preview,
             auto_check: false,
             auto_download: true,
             apply_on_exit: false,
@@ -1107,7 +1108,7 @@ fn p1_1_lock_contended_skips_destructive_cleanup_on_startup_handoff_and_channel_
     assert!(staging_v11.is_dir());
 
     // 6. 实例 B 切换渠道：拿锁失败静默跳过清理，绝不删除磁盘暂存文件。
-    rt_b.update_preferences(UpdateChannel::Beta, true, false, true);
+    rt_b.update_preferences(UpdateChannel::Preview, true, false, true);
     assert!(pending_path.is_file());
     assert!(meta_path.is_file());
     assert!(staging_v11.is_dir());
@@ -1248,7 +1249,7 @@ fn p1_3_channel_switch_cancels_active_manual_download_and_cleans_orphans() {
     assert!(wait_until(&entered_manual, Duration::from_secs(5)));
 
     // 2. 在手动下载在途期间切换更新渠道：必须取消手动下载、等待锁释放并持锁清理孤儿目录
-    rt.update_preferences(UpdateChannel::Beta, true, false, true);
+    rt.update_preferences(UpdateChannel::Preview, true, false, true);
     assert!(rt.wait_for_idle(Duration::from_secs(2)));
     assert!(!orphan_staging.exists(), "orphan staging dir must be cleaned");
     assert!(
@@ -1258,7 +1259,7 @@ fn p1_3_channel_switch_cancels_active_manual_download_and_cleans_orphans() {
 
     // 3. 确认旧手动下载回调未覆盖 Idle 状态
     bridge.sync(&mut view_state);
-    assert_eq!(view_state.updates_runtime.channel, UpdateChannel::Beta);
+    assert_eq!(view_state.updates_runtime.channel, UpdateChannel::Preview);
     assert_eq!(view_state.updates_runtime.phase, UpdatePhaseState::Idle);
     assert_eq!(bridge.banner_snapshot(), UpdateBannerSnapshot::Hidden);
 }

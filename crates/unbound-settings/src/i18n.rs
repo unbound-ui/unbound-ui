@@ -813,10 +813,8 @@ pub struct SettingsStrings {
     pub updates_channel_label: &'static str,
     /// 发布通道：稳定版。
     pub updates_channel_stable: &'static str,
-    /// 发布通道：测试版。
-    pub updates_channel_beta: &'static str,
-    /// 发布通道：每日构建。
-    pub updates_channel_nightly: &'static str,
+    /// 发布通道：预览版。
+    pub updates_channel_preview: &'static str,
     /// 自动检查更新开关标题。
     pub updates_auto_check_label: &'static str,
     /// 后台自动下载更新开关标题。
@@ -1745,8 +1743,7 @@ impl SettingsStrings {
         updates_more_options_section: "More options",
         updates_channel_label: "Release channel",
         updates_channel_stable: "Stable",
-        updates_channel_beta: "Beta",
-        updates_channel_nightly: "Nightly",
+        updates_channel_preview: "Preview",
         updates_auto_check_label: "Automatically check for updates",
         updates_auto_download_label: "Automatically download updates",
         updates_auto_download_desc: "Download available updates silently in the background without interrupting your work",
@@ -2365,8 +2362,7 @@ impl SettingsStrings {
         updates_more_options_section: "更多选项",
         updates_channel_label: "发布通道",
         updates_channel_stable: "稳定版 (Stable)",
-        updates_channel_beta: "测试版 (Beta)",
-        updates_channel_nightly: "每日构建 (Nightly)",
+        updates_channel_preview: "预览版 (Preview)",
         updates_auto_check_label: "自动检查更新",
         updates_auto_download_label: "自动下载更新",
         updates_auto_download_desc: "发现新版本后在后台静默下载并暂存，不打断当前工作",
@@ -2985,8 +2981,7 @@ impl SettingsStrings {
         updates_more_options_section: "更多選項",
         updates_channel_label: "發佈通道",
         updates_channel_stable: "穩定版 (Stable)",
-        updates_channel_beta: "測試版 (Beta)",
-        updates_channel_nightly: "每日建置 (Nightly)",
+        updates_channel_preview: "預覽版 (Preview)",
         updates_auto_check_label: "自動檢查更新",
         updates_auto_download_label: "自動下載更新",
         updates_auto_download_desc: "發現新版本後在背景靜默下載並暫存，不打斷目前工作",
@@ -3605,8 +3600,7 @@ impl SettingsStrings {
         updates_more_options_section: "その他のオプション",
         updates_channel_label: "リリースチャネル",
         updates_channel_stable: "安定版 (Stable)",
-        updates_channel_beta: "ベータ版 (Beta)",
-        updates_channel_nightly: "ナイトリー (Nightly)",
+        updates_channel_preview: "プレビュー版 (Preview)",
         updates_auto_check_label: "更新を自動的に確認する",
         updates_auto_download_label: "更新を自動的にダウンロードする",
         updates_auto_download_desc: "作業を妨げずに新しい更新をバックグラウンドで静かにダウンロードします",
@@ -4225,8 +4219,7 @@ impl SettingsStrings {
         updates_more_options_section: "추가 옵션",
         updates_channel_label: "릴리스 채널",
         updates_channel_stable: "안정판 (Stable)",
-        updates_channel_beta: "베타 (Beta)",
-        updates_channel_nightly: "나이틀리 (Nightly)",
+        updates_channel_preview: "미리 보기 (Preview)",
         updates_auto_check_label: "자동으로 업데이트 확인",
         updates_auto_download_label: "자동으로 업데이트 다운로드",
         updates_auto_download_desc: "작업을 방해하지 않고 백그라운드에서 새 업데이트를 조용히 다운로드합니다",

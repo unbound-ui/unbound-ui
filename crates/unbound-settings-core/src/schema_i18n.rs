@@ -722,18 +722,8 @@ pub(crate) fn opt_channel_stable() -> LocalizedText {
     opt("Stable", "稳定版", "穩定版", "安定版", "안정 버전")
 }
 
-pub(crate) fn opt_channel_beta() -> LocalizedText {
-    opt("Beta", "测试版", "測試版", "ベータ版", "베타 버전")
-}
-
-pub(crate) fn opt_channel_nightly() -> LocalizedText {
-    opt(
-        "Nightly",
-        "每夜版",
-        "每夜版",
-        "ナイトリー版",
-        "나이틀리 버전",
-    )
+pub(crate) fn opt_channel_preview() -> LocalizedText {
+    opt("Preview", "预览版", "預覽版", "プレビュー版", "미리 보기")
 }
 
 pub(crate) fn updates_auto_download() -> (LocalizedText, LocalizedText) {

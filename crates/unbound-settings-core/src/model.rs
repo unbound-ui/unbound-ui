@@ -685,10 +685,9 @@ pub enum UpdateChannel {
     /// 稳定版通道。
     #[default]
     Stable,
-    /// 测试版通道。
-    Beta,
-    /// 每夜构建通道。
-    Nightly,
+    /// 预览版通道（兼容存量 `beta` / `nightly` / `prerelease` 配置无缝迁移）。
+    #[serde(alias = "beta", alias = "nightly", alias = "prerelease")]
+    Preview,
 }
 
 /// 应用更新设置段（既有模块 8）。

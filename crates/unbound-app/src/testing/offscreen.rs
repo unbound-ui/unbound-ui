@@ -814,6 +814,8 @@ impl<A: Application> OffscreenTestHarness<A> {
                 self.runtime.context().theme,
             );
             self.runtime.sync_renderer_exploded_view(&mut renderer);
+            self.runtime
+                .sync_renderer_compare_diff_params(&mut renderer);
             let dirty_ranges = if bumps_gen {
                 &[][..]
             } else {
@@ -2074,6 +2076,7 @@ impl OffscreenSurface {
             let caps = crate::appearance::AppearanceCaps::new(Some(26100), true, true);
             let _ = appearance.set_intent(runtime.backdrop_intent(), caps, runtime.context().theme);
             crate::sync_scene_inspector_params(&mut renderer, scene_data);
+            runtime.sync_renderer_compare_diff_params(&mut renderer);
             runtime.sync_renderer_exploded_view(&mut renderer);
             renderer.set_clear_alpha(appearance.applied_clear_alpha());
             renderer.render(&scene).map_err(|e| e.to_string())?;

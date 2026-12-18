@@ -20,6 +20,7 @@ pub mod avoidance;
 pub mod canonical;
 pub mod catalog;
 pub mod column_header_bar;
+pub mod dag_table;
 pub mod diff;
 pub mod docking_overlay;
 pub mod drag_hud;
@@ -27,6 +28,7 @@ pub mod draw_list;
 pub mod ergonomics;
 pub mod i18n;
 pub mod icon_renderer;
+pub mod inline_badge_strip;
 pub mod input_dropdown;
 pub mod inventory;
 pub mod layout_transition;
@@ -150,6 +152,15 @@ pub use column_header_bar::{
     ColumnResizeDrag, column_header_sub_node, compute_column_header_layout, emit_column_header_bar,
     emit_column_header_bar_chrome, emit_column_header_bar_text_layer,
 };
+pub use dag_table::{
+    DAG_LANE_COLUMN_AUTO_MAX_WIDTH, DAG_LANE_COLUMN_MIN_WIDTH, DAG_LANE_COLUMN_PADDING_X,
+    DAG_LANE_PITCH_BALANCED, DAG_LANE_PITCH_COMPACT, DAG_NODE_RADIUS_STANDARD,
+    DAG_ROW_CHROME_PRIMITIVE_COUNT, DAG_ROW_HEIGHT_BALANCED, DAG_ROW_HEIGHT_COMPACT,
+    DAG_STROKE_WIDTH_HIGH_CONTRAST, DAG_STROKE_WIDTH_STANDARD, DagTableDensity, DagTableDesc,
+    DagTableEvent, DagTableRow, DagTableState, MergedPassThroughRun, RowEmphasis,
+    SelectionMode as DagSelectionMode, SelectionModifiers, dag_lane_resize_node, dag_row_node,
+    emit_dag_table, merge_passthrough_runs, recommended_lane_column_width,
+};
 pub use drag_hud::{
     DRAG_COMPOSITE_CURSOR_OFFSET, DRAG_COMPOSITE_HUD_GAP_DP, DRAG_COMPOSITE_HUD_MAX_GAP_DP,
     DRAG_COMPOSITE_HUD_MIN_GAP_DP, DRAG_COMPOSITE_SHADOW_PAD_DP, DRAG_COUNT_BADGE_GAP_DP,
@@ -176,6 +187,14 @@ pub use icon_renderer::{
     IconDrawCommand, IconEmitContext, IconMotionBinding, SymbolShaper, SystemIconExtractor,
     emit_animated_icon_source, emit_icon_source, emit_icon_source_with_shaper,
     snap_icon_rect_to_physical_pixels,
+};
+pub use inline_badge_strip::{
+    INLINE_BADGE_DEFAULT_GAP, INLINE_BADGE_DEFAULT_MAX_COLUMN_RATIO,
+    INLINE_BADGE_DEFAULT_MAX_WIDTH, INLINE_BADGE_DOT_GAP, INLINE_BADGE_DOT_SIZE,
+    INLINE_BADGE_HEIGHT, INLINE_BADGE_HORIZONTAL_PADDING, INLINE_BADGE_OVERFLOW_HIT_MASK,
+    InlineBadgeItem, InlineBadgeOverflow, InlineBadgePlaced, InlineBadgeStripDesc,
+    InlineBadgeStripLayout, emit_inline_badge_strip, inline_badge_overflow_node,
+    measure_inline_badge_strip,
 };
 pub use primitive::{
     OutlineWidthRole, OutsetOutlineSpec, concentric_outset_radii, concentric_outset_radius,
@@ -262,6 +281,10 @@ pub use title_bar::{
     WindowCaptionButtonControlStates, WindowCaptionButtonEntry, WindowCaptionButtons,
     WindowCaptionButtonsLayout, WindowCaptionButtonsOutput, WindowCaptionFrameHitContract,
     WindowCaptionKind, WindowCaptionLabels, emit_window_caption_buttons,
+};
+pub use unbound_dag_layout::{
+    DEFAULT_PALETTE_SLOTS, DagEdgeSegment, DagInputNode, DagLayoutEngine, DagLayoutResult,
+    DagNodeGlyph, DagNodeId, DagOpenTail, DagRowLayout, EdgeStyle, LaneColorSlot, LaneIndex,
 };
 pub use unbound_gpu::{
     HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode,
@@ -959,6 +982,7 @@ pub use shortcut_hint_popover::{
     ShortcutHintItem, ShortcutHintPopoverDesc, ShortcutHintPopoverLayout,
     ShortcutHintPopoverRowLayout, ShortcutHintPopoverState, compute_shortcut_hint_popover_layout,
     compute_shortcut_hint_popover_layout_with_shaper,
+    emit_shortcut_hint_popover_into_output_with_text_ctx,
     emit_shortcut_hint_popover_into_overlay_with_shaper, emit_shortcut_hint_popover_with_shaper,
     emit_shortcut_hint_popover_with_text_ctx, shortcut_hint_popover_overlay_key,
 };
@@ -1351,17 +1375,20 @@ pub use marquee::{
 };
 pub use masonry::{AspectRatioBoxDesc, MasonryDesc, MasonryItem, emit_masonry};
 pub use menu::{
-    CONTEXT_MENU_ITEM_HEIGHT, MENU_ACRYLIC_SURFACE_OPACITY, MENU_BACKDROP_BLUR, MENU_ICON_SIZE,
-    MENU_ITEM_HEIGHT, MENU_ITEM_RADIUS, MENU_PANEL_PADDING, MENU_QUICK_ACTION_ICON_SIZE,
-    MENU_QUICK_ACTION_LABEL_SIZE, MENU_QUICK_ACTION_MIN_WIDTH, MENU_QUICK_BAR_HEIGHT, MENU_RADIUS,
-    MENU_SEPARATOR_HEIGHT, MENU_SLIDER_HEADER_HEIGHT, MENU_SLIDER_ITEM_HEIGHT,
-    MENU_SLIDER_MIN_WIDTH, MENU_SLIDER_THUMB_DOT, MENU_SLIDER_THUMB_SIZE, MENU_SLIDER_TRACK_HEIGHT,
-    MenuDesc, MenuItem, MenuItemId, MenuItemRenderRow, MenuQuickAction, MenuQuickActionRender,
+    CONTEXT_MENU_ITEM_HEIGHT, MENU_ACRYLIC_SURFACE_OPACITY, MENU_BACKDROP_BLUR,
+    MENU_FOOTER_CAPTION_FONT_SIZE, MENU_FOOTER_DIVIDER_HEIGHT, MENU_FOOTER_HEIGHT,
+    MENU_FOOTER_KEYBOARD_BUTTON_SIZE, MENU_ICON_SIZE, MENU_ITEM_HEIGHT, MENU_ITEM_RADIUS,
+    MENU_PANEL_PADDING, MENU_QUICK_ACTION_ICON_SIZE, MENU_QUICK_ACTION_LABEL_SIZE,
+    MENU_QUICK_ACTION_MIN_WIDTH, MENU_QUICK_BAR_HEIGHT, MENU_RADIUS, MENU_SEPARATOR_HEIGHT,
+    MENU_SLIDER_HEADER_HEIGHT, MENU_SLIDER_ITEM_HEIGHT, MENU_SLIDER_MIN_WIDTH,
+    MENU_SLIDER_THUMB_DOT, MENU_SLIDER_THUMB_SIZE, MENU_SLIDER_TRACK_HEIGHT, MenuDesc, MenuFooter,
+    MenuItem, MenuItemId, MenuItemRenderRow, MenuQuickAction, MenuQuickActionRender,
     MenuSliderSpec, MenuState, MenuWidget, SegmentOption, emit_menu,
-    emit_menu_with_quick_actions_text_ctx, emit_menu_with_rows,
-    emit_menu_with_rows_and_quick_actions, find_menu_item_by_id, find_menu_item_by_path,
-    find_menu_item_by_path_mut, find_menu_item_path_by_id, measure_menu_width, menu_item_node,
-    menu_quick_action_node, place_submenu_rect, sanitize_menu_separators,
+    emit_menu_with_quick_actions_and_footer_text_ctx, emit_menu_with_quick_actions_text_ctx,
+    emit_menu_with_rows, emit_menu_with_rows_and_quick_actions, find_menu_item_by_id,
+    find_menu_item_by_path, find_menu_item_by_path_mut, find_menu_item_path_by_id,
+    measure_menu_width, menu_footer_keyboard_node, menu_footer_shortcut_popover_key,
+    menu_item_node, menu_quick_action_node, place_submenu_rect, sanitize_menu_separators,
     set_menu_item_checked_by_id, set_menu_item_segment_by_id, set_menu_item_slider_value_by_id,
     submenu_panel_node,
 };
@@ -1463,8 +1490,8 @@ pub use panel_stack::{
     PANEL_STACK_MENU_RESET_ORDER, PanelSizing, PanelStackDensity, PanelStackHeaderAction,
     PanelStackHeaderState, PanelStackHeaderWidget, PanelStackItem, PanelStackLabels,
     PanelStackMenuAction, PanelStackMenuContext, PanelStackPointerOutcome, PanelStackState,
-    PanelStackVariant, build_panel_stack_context_menu, emit_panel_stack_header,
-    is_panel_stack_dragging, parse_panel_reorder_command,
+    PanelStackVariant, build_panel_stack_context_menu, build_panel_stack_context_menu_footer,
+    emit_panel_stack_header, is_panel_stack_dragging, parse_panel_reorder_command,
 };
 pub use pin_input::{PinInputDesc, PinInputState, emit_pin_input};
 pub use popconfirm::{PopconfirmDesc, emit_popconfirm};
