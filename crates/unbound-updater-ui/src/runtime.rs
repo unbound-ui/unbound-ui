@@ -360,10 +360,13 @@ impl AppUpdaterConfig {
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     }
 
-    /// 推导 HTTP User-Agent。
+    /// 推导符合 RFC 9110 可见 ASCII 规范的 HTTP User-Agent。
     #[must_use]
     pub fn user_agent(&self) -> String {
-        format!("{}/{}", self.app_name, self.current_version)
+        unbound_updater::sanitize_http_user_agent(&format!(
+            "{}/{}",
+            self.app_name, self.current_version
+        ))
     }
 
     /// 推导应用安装根目录。
@@ -4420,5 +4423,24 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn app_updater_config_user_agent_sanitizes_non_ascii_app_name() {
+        let chahu = AppUpdaterConfig::new(
+            "ChahuProject/chahu-releases",
+            "茶壶渲染调试器",
+            "0.1.0",
+            "chahu-updater.exe",
+        );
+        assert_eq!(chahu.user_agent(), "unbound-updater/0.1.0");
+
+        let dunting = AppUpdaterConfig::new(
+            "DuntingProject/dunting-releases",
+            "Dunting",
+            "0.1.67",
+            "dunting-updater.exe",
+        );
+        assert_eq!(dunting.user_agent(), "Dunting/0.1.67");
     }
 }
