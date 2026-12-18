@@ -93,7 +93,7 @@ impl Application for DeepNestedBackdropsApp {
             let key = NESTED_SURFACE_BASE_KEY + idx as u64;
             let inset = (idx as f32) * 20.0;
             let rect = Rect::new(40.0 + inset, 40.0 + inset, 300.0, 180.0);
-            let chrome = if idx < 2 {
+            let chrome = if z < unbound_abi::PORTAL_Z_BASE as u16 {
                 SurfaceChrome::panel(rect, z).with_node(key)
             } else {
                 SurfaceChrome::overlay(rect, z).with_node(key)
@@ -146,8 +146,9 @@ fn l2_nested_surfaces_respect_max_backdrop_tiers_budget() {
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.frame(0.016);
 
-    // 6 个不同 z 的 Panel/Overlay 表面均发出 BackdropRequest；GPU 渲染器按 MAX_BACKDROP_TIERS=4 截断分层。
-    assert_eq!(rt.scene().backdrops.len(), 6);
+    // 6 个不同 z 的 Panel/Overlay 表面仅保留最低 MAX_BACKDROP_TIERS=4 层的 BackdropRequest，
+    // 超限高层（z = 1400, 1600）严禁合入 tiers[3]=1200，而是自动降级为不透明 Solid 实底。
+    assert_eq!(rt.scene().backdrops.len(), MAX_BACKDROP_TIERS);
     let distinct_z: BTreeSet<u16> = rt
         .scene()
         .backdrops
@@ -155,10 +156,45 @@ fn l2_nested_surfaces_respect_max_backdrop_tiers_budget() {
         .filter(|b| b.z > 0)
         .map(|b| b.z)
         .collect();
-    assert_eq!(distinct_z.len(), 6);
-    let capped_tiers: Vec<u16> = distinct_z.into_iter().take(MAX_BACKDROP_TIERS).collect();
-    assert_eq!(capped_tiers.len(), MAX_BACKDROP_TIERS);
-    assert_eq!(capped_tiers, vec![100, 200, 300, 1200]);
+    assert_eq!(distinct_z.len(), MAX_BACKDROP_TIERS);
+    assert_eq!(
+        distinct_z.into_iter().collect::<Vec<u16>>(),
+        vec![100, 200, 300, 1200]
+    );
+
+    // 校验 GPU 规划统计不会将超限高层合并进第 4 段。
+    let gpu_backdrops = unbound_app::collect_backdrops(&rt.scene().backdrops, 1.0);
+    let stats = unbound_gpu::plan_frame_backdrop_stats(&gpu_backdrops, 640, 420);
+    assert_eq!(stats.tier_count as usize, MAX_BACKDROP_TIERS);
+    assert_eq!(stats.composite_count as usize, MAX_BACKDROP_TIERS);
+
+    // 校验超限高层（idx = 4, 5，对应 z = 1400, 1600）在图元流中以不透明 Solid 实底完整绘制，
+    // 保留原始尺寸、圆角与描边，且通过运行期 OverlayStackAudit 无幽灵透明底板告警。
+    for (idx, expected_z) in [(4usize, 1400u16), (5usize, 1600u16)] {
+        let key = NESTED_SURFACE_BASE_KEY + idx as u64;
+        let (start, end) = rt.scene().node_spans[&key];
+        assert!(end > start, "downgraded surface {key} must emit primitives");
+        let base = rt.scene().primitives[start as usize];
+        assert_eq!(base.depth_u16(), expected_z);
+        assert_eq!(
+            base.fill_token_or_uv,
+            u32::from(unbound_theme::Token::ACRYLIC_FALLBACK.raw()),
+            "overflow surface at z={expected_z} must degrade to ACRYLIC_FALLBACK"
+        );
+        assert!(
+            (base.opacity() - 1.0).abs() < 1e-3,
+            "overflow surface at z={expected_z} must be opaque solid, got {}",
+            base.opacity()
+        );
+        let inset = (idx as f32) * 20.0;
+        assert_eq!(base.local_pos, [40.0 + inset, 40.0 + inset]);
+        assert_eq!(base.size, [300.0, 180.0]);
+        assert!(base.border_width > 0);
+    }
+    assert!(
+        unbound_app::testing::audit_overlay_stack(&rt).is_clean(),
+        "downgraded overflow overlay surfaces must pass OverlayStackAudit cleanly"
+    );
 
     // 切到 Solid / Translucent / Flat 后，全部 6 个嵌套表面均 0 模糊 Pass。
     for style in [
@@ -171,6 +207,43 @@ fn l2_nested_surfaces_respect_max_backdrop_tiers_budget() {
         assert!(
             rt.scene().backdrops.is_empty(),
             "nested surfaces must emit 0 backdrop blurs under {style:?}"
+        );
+    }
+}
+
+#[test]
+fn l2_five_concurrent_acrylic_overlays_downgrade_top_layer_across_themes() {
+    for theme in [
+        unbound_theme::ThemeKind::Light,
+        unbound_theme::ThemeKind::Dark,
+    ] {
+        let mut rt = AppRuntime::new(DeepNestedBackdropsApp, Vec2::new(640.0, 420.0));
+        rt.set_theme(theme);
+        rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+        rt.frame(0.016);
+
+        assert_eq!(
+            rt.scene().backdrops.len(),
+            MAX_BACKDROP_TIERS,
+            "theme={theme:?} must keep exactly MAX_BACKDROP_TIERS backdrops"
+        );
+        assert!(
+            rt.scene().backdrops.iter().all(|b| b.z <= 1200),
+            "theme={theme:?} must not emit overflow backdrop requests above tiers[3]"
+        );
+        // 顶层超限表面（z=1600）在浅色与深色主题下都必须是 1.0 不透明实底。
+        let top_key = NESTED_SURFACE_BASE_KEY + 5;
+        let (s, _) = rt.scene().node_spans[&top_key];
+        let top_base = rt.scene().primitives[s as usize];
+        assert_eq!(top_base.depth_u16(), 1600);
+        assert!((top_base.opacity() - 1.0).abs() < 1e-3);
+        assert_eq!(
+            top_base.fill_token_or_uv,
+            u32::from(unbound_theme::Token::ACRYLIC_FALLBACK.raw())
+        );
+        assert!(
+            unbound_app::testing::audit_overlay_stack(&rt).is_clean(),
+            "theme={theme:?} must pass OverlayStackAudit with zero ghost surfaces"
         );
     }
 }

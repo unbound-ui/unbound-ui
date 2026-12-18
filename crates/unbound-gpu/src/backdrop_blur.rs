@@ -15,7 +15,7 @@ use crate::pipeline::Pipelines;
 use crate::texture_blur::{KawasePassKind, TextureBlurPlan, TextureBlurSourceKey};
 use crate::video::VideoSurfaceManager;
 
-/// 单帧多段后景切分的安全上限（超出时将更高 `split_z` 请求合并到末段）。
+/// 单帧多段后景切分的安全上限（超出时严禁将更高 `split_z` 合并到末段，超限高层由上层降级为实底绘制）。
 pub const MAX_BACKDROP_TIERS: usize = 4;
 
 /// 应用内亚克力单轮 Dual-Kawase 金字塔的最大降采样级数（最高 1/32，覆盖 4K 高 DPI）。
@@ -249,20 +249,13 @@ pub struct BackdropBlurStats {
     pub composite_count: u32,
 }
 
-/// 判断背板请求是否命中指定的 `tier_z` 分段规则。
+/// 判断背板请求是否精确命中指定的 `tier_z` 分段。
+///
+/// 严禁将超出 [`MAX_BACKDROP_TIERS`] 的更高 `split_z` 请求合并进低层末段提前合成，
+/// 避免中间层图元覆盖高层毛玻璃背景（ADR-0069）。
 #[inline]
-const fn backdrop_matches_tier(
-    request: &BackdropRequest,
-    tier_z: u16,
-    include_above_tier: bool,
-) -> bool {
-    if tier_z == 0 {
-        request.split_z == 0
-    } else if include_above_tier {
-        request.split_z >= tier_z
-    } else {
-        request.split_z == tier_z
-    }
+const fn backdrop_matches_tier(request: &BackdropRequest, tier_z: u16) -> bool {
+    request.split_z == tier_z
 }
 
 fn plan_backdrop_pyramids_filtered(
@@ -301,16 +294,17 @@ fn plan_backdrop_pyramids_filtered(
 ///
 /// 同 `tier_z` 内具有相同 `(levels, offset_bits)` 的请求归并到同一分组，仅计算 1 次全屏金字塔，
 /// 并按原始提交顺序各自执行轻量 `composite_backdrop` 裁剪合成，确保零视觉差异。
+/// 仅精确匹配 `request.split_z == tier_z`；`_include_above_tier` 为兼容历史签名保留且不再吸收超限高层请求。
 #[must_use]
 pub fn plan_tier_backdrop_pyramids(
     backdrops: &[BackdropRequest],
     width: u32,
     height: u32,
     tier_z: u16,
-    include_above_tier: bool,
+    _include_above_tier: bool,
 ) -> TierBackdropPyramidPlan {
     plan_backdrop_pyramids_filtered(backdrops, width, height, |request| {
-        backdrop_matches_tier(request, tier_z, include_above_tier)
+        backdrop_matches_tier(request, tier_z)
     })
 }
 
@@ -337,9 +331,8 @@ pub fn plan_frame_backdrop_stats(
     let mut stats = BackdropBlurStats::default();
     let (tiers, tier_count) = backdrop_overlay_split_tiers(backdrops);
     if tier_count > 0 {
-        for (idx, &tier_z) in tiers[..tier_count].iter().enumerate() {
-            let is_last_tier = idx + 1 == tier_count;
-            let plan = plan_tier_backdrop_pyramids(backdrops, width, height, tier_z, is_last_tier);
+        for &tier_z in &tiers[..tier_count] {
+            let plan = plan_tier_backdrop_pyramids(backdrops, width, height, tier_z, false);
             if !plan.is_empty() {
                 stats.tier_count = stats.tier_count.saturating_add(1);
                 stats.kawase_pyramid_count = stats
@@ -1608,8 +1601,7 @@ impl BackdropBlurPipeline {
         )
     }
 
-    /// 仅为匹配指定 `tier_z` 分段的背板请求执行模糊与合成；
-    /// 当 `include_above_tier` 为 true 时，一并收纳超出 [`MAX_BACKDROP_TIERS`] 上限的更高 `split_z` 请求。
+    /// 仅为精确匹配指定 `tier_z` 分段的背板请求执行模糊与合成（严禁吸收更高 `split_z` 超限请求）。
     ///
     /// 同 `tier_z` 内按 `(levels, offset_bits)` 复用全屏 Dual-Kawase 金字塔，
     /// 每个唯一参数分组仅计算 1 次全屏模糊，随后各请求按原始顺序执行轻量 `composite_backdrop`。
@@ -1628,7 +1620,6 @@ impl BackdropBlurPipeline {
         frame_index: u64,
         frames_in_flight: u32,
         tier_z: u16,
-        include_above_tier: bool,
     ) -> Result<(), GpuError> {
         if backdrops.is_empty() {
             return Ok(());
@@ -1638,8 +1629,7 @@ impl BackdropBlurPipeline {
         else {
             return Ok(());
         };
-        let plan =
-            plan_tier_backdrop_pyramids(backdrops, width, height, tier_z, include_above_tier);
+        let plan = plan_tier_backdrop_pyramids(backdrops, width, height, tier_z, false);
         self.record_planned_tier_backdrops(
             gpu,
             pipelines,
@@ -2662,8 +2652,8 @@ mod tests {
             }
         );
 
-        // 超出 MAX_BACKDROP_TIERS 的第 5 层被末段 `include_above_tier = true` 吸收，
-        // 若与第 4 层同半径则在末段共享同一金字塔。
+        // 超出 MAX_BACKDROP_TIERS 的第 5/6 层严禁被末段 tiers[3] 提前吸收合成，
+        // 即使调用方传入 true 亦严格只匹配 split_z == 1300，避免中间层图元覆盖高层毛玻璃。
         let overflow_tiers = [
             BackdropRequest {
                 radius: 20.0,
@@ -2690,11 +2680,16 @@ mod tests {
                 split_z: 1400,
                 ..Default::default()
             },
+            BackdropRequest {
+                radius: 20.0,
+                split_z: 1500,
+                ..Default::default()
+            },
         ];
         let last_tier_plan = plan_tier_backdrop_pyramids(&overflow_tiers, 1920, 1080, 1300, true);
         assert_eq!(last_tier_plan.pyramid_count(), 1);
-        assert_eq!(last_tier_plan.composite_count(), 2);
-        assert_eq!(last_tier_plan.groups[0].request_indices, vec![3, 4]);
+        assert_eq!(last_tier_plan.composite_count(), 1);
+        assert_eq!(last_tier_plan.groups[0].request_indices, vec![3]);
 
         let overflow_stats = plan_frame_backdrop_stats(&overflow_tiers, 1920, 1080);
         assert_eq!(
@@ -2702,7 +2697,7 @@ mod tests {
             BackdropBlurStats {
                 tier_count: MAX_BACKDROP_TIERS as u32,
                 kawase_pyramid_count: MAX_BACKDROP_TIERS as u32,
-                composite_count: 5,
+                composite_count: MAX_BACKDROP_TIERS as u32,
             }
         );
     }

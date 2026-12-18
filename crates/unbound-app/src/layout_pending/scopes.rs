@@ -1,6 +1,7 @@
 //! 滚动裁剪作用域发射以及帧末滚动区与浮层收尾逻辑。
 
 use super::EmitCtx;
+use super::ZResolver;
 use crate::AppEvent;
 use crate::AppRuntime;
 use crate::Application;
@@ -50,12 +51,7 @@ impl<A: Application> AppRuntime<A> {
             .unwrap_or(rect);
         let mut scroll_desc = unbound_widgets::ScrollViewDesc::new(rect, content_size);
         scroll_desc.axis = *axis;
-        let scrollbar_offset: u16 = if i32::from(entry.z_base) >= PORTAL_Z_BASE {
-            56
-        } else {
-            740
-        };
-        scroll_desc.z = entry.z_base.saturating_add(scrollbar_offset);
+        scroll_desc.z = ZResolver::resolve_scrollbar(entry.z_base);
         scroll_desc.scrollbar_visibility = *scrollbar_visibility;
         scroll_desc.scrollbar_style = *scrollbar_style;
         scroll_desc.scrollbar_width = scrollbar_style.hit_width.max(1.0);
@@ -156,7 +152,10 @@ impl<A: Application> AppRuntime<A> {
         // 视口命中热区按树深度对齐至 `entry.z_base + viewport_depth_z`（80..=480），
         // 严格高于外层有表面容器（如 `Flyout`）的背景拦截热区，
         // 同时严格低于内部子容器、按钮/输入框（+700..720）与滚动条（+740）。
-        let viewport_hit_z = u32::from(entry.z_base.saturating_add(*viewport_depth_z));
+        let viewport_hit_z = u32::from(ZResolver::resolve_container_element(
+            entry.z_base,
+            *viewport_depth_z,
+        ));
         if let Some(hit) = sv_out.output.hit.as_mut() {
             hit.z = viewport_hit_z;
             if i32::from(entry.z_base) >= PORTAL_Z_BASE {
@@ -196,13 +195,7 @@ impl<A: Application> AppRuntime<A> {
         } else {
             unbound_widgets::scroll::SCROLL_LAYER
         };
-        let sb_z = entry
-            .z_base
-            .saturating_add(if i32::from(entry.z_base) >= PORTAL_Z_BASE {
-                56
-            } else {
-                740
-            });
+        let sb_z = ZResolver::resolve_scrollbar(entry.z_base);
         let area = LogicalViewportArea {
             id: *viewport_key,
             viewport: rect,
@@ -244,7 +237,10 @@ impl<A: Application> AppRuntime<A> {
         self.logical_viewports.push(area);
 
         // 注册视口本身命中热区，使滚轮与命中路径能解析到虚拟视口节点。
-        let viewport_hit_z = u32::from(entry.z_base.saturating_add(*viewport_depth_z));
+        let viewport_hit_z = u32::from(ZResolver::resolve_container_element(
+            entry.z_base,
+            *viewport_depth_z,
+        ));
         let vp_out = unbound_widgets::WidgetOutput {
             hit: Some(unbound_input::HitRegion::new(
                 *viewport_key,

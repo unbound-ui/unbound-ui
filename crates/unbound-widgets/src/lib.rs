@@ -3227,6 +3227,8 @@ pub struct OverlaySurfaceAuditRecord {
     pub rect: Rect,
     /// `SurfaceChrome::resolve` 解析后的主底板原始填充不透明度（不含外层动效倍率）。
     pub resolved_fill_opacity: f32,
+    /// 主底板最终解析绘制深度 `z`（用于校验常规流 `< PORTAL_Z_BASE` 禁挂及 `BackdropRequest.z` 对齐）。
+    pub z: u16,
 }
 
 /// 将多个控件的输出收集到同一帧中。
@@ -3296,6 +3298,8 @@ pub struct SceneCollector {
     pub node_spans: FxHashMap<u64, (u32, u32)>,
     /// 本帧浮层产生的背景模糊请求。
     pub backdrops: Vec<crate::overlay::BackdropRequest>,
+    /// 本帧由 `SurfaceChrome` 产出并与 `backdrops` 绑定的前景底板槽位，供超限自动降级使用。
+    backdrop_surface_bindings: Vec<BackdropSurfaceBinding>,
     /// 当前帧表面材质解析上下文（ADR-0085，由宿主每帧同步）。
     surface_context: SurfaceContext,
     /// 当前帧全局圆角解析上下文（由宿主每帧同步，收集阶段自动作用于图元、裁剪、背板与命中热区）。
@@ -3338,6 +3342,30 @@ pub struct SceneCollector {
     active_z_guard: Option<(u16, unbound_abi::ZBand)>,
     /// 本帧被 `ZBand` 上界守卫捕获并钳制的越界诊断记录。
     z_band_overflows: Vec<ZBandOverflowRecord>,
+}
+
+/// 记录由 `SurfaceChrome` 产出并与 `backdrops` 绑定的前景底板图元槽位，
+/// 供帧末同帧去重 `split_z` 超出 `MAX_BACKDROP_TIERS` 时原地将超限高层安全降级为不透明实底。
+#[derive(Copy, Clone, Debug)]
+struct BackdropSurfaceBinding {
+    /// 主底板图元在 `primitives`（或 `canvas_primitives`）中的索引。
+    base_primitive_idx: usize,
+    /// 可选 1px 顶部微高光图元索引（降级为 `Solid` 时隐藏）。
+    highlight_primitive_idx: Option<usize>,
+    /// 对应 `overlay_surface_audits` 审计记录索引（降级时同步刷新 `resolved_fill_opacity`）。
+    audit_idx: Option<usize>,
+    /// 图元是否位于 `canvas_primitives`。
+    is_canvas: bool,
+    /// 表面语义角色（决定 `Solid` 回退填充令牌：`Overlay -> ACRYLIC_FALLBACK`，`Panel -> SURFACE_RAISED`）。
+    role: SurfaceRole,
+    /// 调用方是否显式指定了 `fill_override`（保留自定义填充令牌，仅恢复实底不透明度）。
+    has_fill_override: bool,
+    /// 表面自身淡入淡出透明度（不含 `recipe.fill_opacity` 与外层作用域缩放，用于刷新审计记录）。
+    chrome_opacity: f32,
+    /// 叠加上下文不透明度作用域后的最终基础透明度（不含 `recipe.fill_opacity` 衰减）。
+    effective_opacity: f32,
+    /// 对应 `BackdropRequest` 在 `SceneCollector::backdrops` 中的索引。
+    backdrop_idx: usize,
 }
 
 /// 裁剪作用域栈条目：记录裁剪表索引、屏幕空间有效视觉边界、命中测试有效裁剪边界及裁剪语义类别。
@@ -3952,6 +3980,7 @@ impl SceneCollector {
         self.scroll_areas.clear();
         self.node_spans.clear();
         self.backdrops.clear();
+        self.backdrop_surface_bindings.clear();
         self.clip_stack.clear();
         self.top_scroll_clip = None;
         self.focus_adorner_spans.clear();
@@ -4673,10 +4702,86 @@ impl SceneCollector {
         for (key, span) in self.canvas_node_spans.drain() {
             self.node_spans.insert(key, span);
         }
+        let canvas_offset = canvas_count as usize;
+        for binding in &mut self.backdrop_surface_bindings {
+            if binding.is_canvas {
+                binding.is_canvas = false;
+            } else {
+                binding.base_primitive_idx =
+                    binding.base_primitive_idx.saturating_add(canvas_offset);
+                if let Some(hl_idx) = binding.highlight_primitive_idx.as_mut() {
+                    *hl_idx = hl_idx.saturating_add(canvas_offset);
+                }
+            }
+        }
         let mut combined = core::mem::take(&mut self.canvas_primitives);
         combined.append(&mut self.primitives);
         self.primitives = combined;
         canvas_count
+    }
+
+    /// 校验并执行单帧多段后景切分上限（`MAX_BACKDROP_TIERS = 4`，ADR-0069）。
+    ///
+    /// 当本帧去重后的正 `split_z` 数量不超过 `MAX_BACKDROP_TIERS` 时零开销直接返回 `0`；
+    /// 超出上限时严禁把更高 `split_z` 的 `BackdropRequest` 合并进第 4 段 `tiers[3]` 提前合成，
+    /// 而是原地将超限高层对应的 `SurfaceChrome` 底板降级为 `SurfaceStyle::Solid` 不透明实底
+    /// （完整保留尺寸、圆角、描边、阴影与深度 `z`），并移除超限 `BackdropRequest`，返回被降级的请求条数。
+    pub fn enforce_backdrop_tier_budget(&mut self) -> usize {
+        let mut distinct_pos_z: Vec<u16> = self
+            .backdrops
+            .iter()
+            .map(|b| b.z)
+            .filter(|&z| z > 0)
+            .collect();
+        distinct_pos_z.sort_unstable();
+        distinct_pos_z.dedup();
+        if distinct_pos_z.len() <= unbound_gpu::MAX_BACKDROP_TIERS {
+            return 0;
+        }
+        let max_allowed_z = distinct_pos_z[unbound_gpu::MAX_BACKDROP_TIERS - 1];
+        for binding in self.backdrop_surface_bindings.drain(..) {
+            let is_overflow = self
+                .backdrops
+                .get(binding.backdrop_idx)
+                .is_some_and(|b| b.z > max_allowed_z);
+            if !is_overflow {
+                continue;
+            }
+            let fallback = unbound_theme::SurfaceRecipe::resolve(
+                self.surface_context.theme,
+                SurfaceStyle::Solid,
+                binding.role,
+                self.surface_context.system_transparency_enabled,
+            );
+            let new_opacity = (fallback.fill_opacity * binding.effective_opacity).clamp(0.0, 1.0);
+            let target_prims = if binding.is_canvas {
+                &mut self.canvas_primitives
+            } else {
+                &mut self.primitives
+            };
+            if let Some(base) = target_prims.get_mut(binding.base_primitive_idx) {
+                if !binding.has_fill_override {
+                    base.fill_token_or_uv = u32::from(fallback.fill_token.raw());
+                }
+                let z = base.depth_u16();
+                base.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, new_opacity);
+            }
+            if let Some(hl_idx) = binding.highlight_primitive_idx
+                && let Some(hl) = target_prims.get_mut(hl_idx)
+            {
+                let z = hl.depth_u16();
+                hl.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, 0.0);
+            }
+            if let Some(audit_idx) = binding.audit_idx
+                && let Some(audit) = self.overlay_surface_audits.get_mut(audit_idx)
+            {
+                audit.resolved_fill_opacity =
+                    (fallback.fill_opacity * binding.chrome_opacity).clamp(0.0, 1.0);
+            }
+        }
+        let before = self.backdrops.len();
+        self.backdrops.retain(|b| b.z <= max_allowed_z);
+        before.saturating_sub(self.backdrops.len())
     }
 
     /// 追加控件输出，并默认将热区归属到 `key` 自身。
@@ -4875,6 +4980,7 @@ impl SceneCollector {
                     chrome.node = owner_key;
                 }
                 let resolved = chrome.resolve(self.surface_context);
+                let mut audit_idx = None;
                 if chrome.role == SurfaceRole::Overlay
                     && chrome.rect.width() > 0.0
                     && chrome.rect.height() > 0.0
@@ -4888,13 +4994,21 @@ impl SceneCollector {
                         .last()
                         .is_none_or(|entry| chrome.rect.intersects(&entry.bounds));
                     if visible_in_clip {
+                        audit_idx = Some(self.overlay_surface_audits.len());
                         self.overlay_surface_audits.push(OverlaySurfaceAuditRecord {
                             node: chrome.node,
                             rect: chrome.rect,
                             resolved_fill_opacity: bg.opacity(),
+                            z: bg.depth_u16(),
                         });
                     }
                 }
+                let prim_start = if is_canvas {
+                    self.canvas_primitives.len()
+                } else {
+                    self.primitives.len()
+                };
+                let prim_count = resolved.primitives.len();
                 for primitive in resolved.primitives {
                     self.finalize_and_push_primitive(
                         primitive,
@@ -4911,8 +5025,46 @@ impl SceneCollector {
                         &mut max_z,
                     );
                 }
+                if let Some(idx) = audit_idx {
+                    let slice = if is_canvas {
+                        &self.canvas_primitives[prim_start..prim_start + prim_count]
+                    } else {
+                        &self.primitives[prim_start..prim_start + prim_count]
+                    };
+                    if let Some(emitted_bg) = slice.iter().find(|p| {
+                        p.prim_type() == unbound_gpu::PrimType::RoundedRect
+                            && p.fill_token_or_uv != 0
+                    }) && let Some(rec) = self.overlay_surface_audits.get_mut(idx)
+                    {
+                        rec.z = emitted_bg.depth_u16();
+                    }
+                }
                 if let Some(backdrop) = resolved.backdrop {
+                    let prev_bd_len = self.backdrops.len();
                     self.push_resolved_backdrop(backdrop);
+                    if self.backdrops.len() > prev_bd_len && prim_count > 0 {
+                        let chrome_opacity = if chrome.opacity.is_finite() {
+                            chrome.opacity.clamp(0.0, 1.0)
+                        } else {
+                            1.0
+                        };
+                        let effective_opacity = if scale_opacity {
+                            (chrome_opacity * active_opacity).clamp(0.0, 1.0)
+                        } else {
+                            chrome_opacity
+                        };
+                        self.backdrop_surface_bindings.push(BackdropSurfaceBinding {
+                            base_primitive_idx: prim_start,
+                            highlight_primitive_idx: (prim_count > 1).then_some(prim_start + 1),
+                            audit_idx,
+                            is_canvas,
+                            role: chrome.role,
+                            has_fill_override: chrome.fill_override.is_some(),
+                            chrome_opacity,
+                            effective_opacity,
+                            backdrop_idx: prev_bd_len,
+                        });
+                    }
                 }
             }
         }
@@ -5248,11 +5400,13 @@ impl SceneCollector {
             apply_corner_to_primitive(primitive, self.corner_context);
         }
 
+        let mut overlay_chrome_meta: Option<(usize, Option<usize>, SurfaceRole, bool, f32)> = None;
         if let Some(mut chrome) = overlay.surface_chrome.take() {
             if chrome.node == 0 {
                 chrome.node = overlay.key;
             }
             let resolved = chrome.resolve(self.surface_context);
+            let mut audit_idx = None;
             if chrome.role == SurfaceRole::Overlay
                 && chrome.rect.width() > 0.0
                 && chrome.rect.height() > 0.0
@@ -5260,21 +5414,42 @@ impl SceneCollector {
                     p.prim_type() == unbound_gpu::PrimType::RoundedRect && p.fill_token_or_uv != 0
                 })
             {
+                let abs_bg_z = self.clamp_z_for_base(
+                    overlay.key,
+                    overlay_z,
+                    overlay_z.saturating_add(bg.depth_u16()),
+                );
+                audit_idx = Some(self.overlay_surface_audits.len());
                 self.overlay_surface_audits.push(OverlaySurfaceAuditRecord {
                     node: chrome.node,
                     rect: chrome.rect,
                     resolved_fill_opacity: bg.opacity(),
+                    z: abs_bg_z,
                 });
             }
+            let resolved_prim_count = resolved.primitives.len();
             if !resolved.primitives.is_empty() {
-                let mut merged =
-                    Vec::with_capacity(resolved.primitives.len() + overlay.primitives.len());
+                let mut merged = Vec::with_capacity(resolved_prim_count + overlay.primitives.len());
                 merged.extend(resolved.primitives);
                 merged.extend(overlay.primitives);
                 overlay.primitives = merged;
             }
-            if overlay.backdrop.is_none() {
+            if overlay.backdrop.is_none() && resolved.backdrop.is_some() {
                 overlay.backdrop = resolved.backdrop;
+                if resolved_prim_count > 0 {
+                    let chrome_opacity = if chrome.opacity.is_finite() {
+                        chrome.opacity.clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    overlay_chrome_meta = Some((
+                        resolved_prim_count,
+                        audit_idx,
+                        chrome.role,
+                        chrome.fill_override.is_some(),
+                        chrome_opacity,
+                    ));
+                }
             }
         }
 
@@ -5364,6 +5539,7 @@ impl SceneCollector {
                     primitive.extra_payload_idx.saturating_add(payload_base);
             }
         }
+        let overlay_prim_start = self.primitives.len();
         self.primitives.extend(overlay.primitives);
         self.payloads.extend(overlay.payloads);
         if self.focus_visual_policy != FocusVisualPolicy::Never {
@@ -5470,7 +5646,28 @@ impl SceneCollector {
                     backdrop.opacity = (backdrop.opacity * visual_opacity).clamp(0.0, 1.0);
                 }
                 backdrop.z = self.clamp_z_for_base(overlay.key, overlay_z, overlay_z);
+                let bd_idx = self.backdrops.len();
                 self.backdrops.push(backdrop);
+                if let Some((prim_count, audit_idx, role, has_fill_override, chrome_opacity)) =
+                    overlay_chrome_meta
+                {
+                    let effective_opacity = if visual_opacity < 0.9999 {
+                        (chrome_opacity * visual_opacity).clamp(0.0, 1.0)
+                    } else {
+                        chrome_opacity
+                    };
+                    self.backdrop_surface_bindings.push(BackdropSurfaceBinding {
+                        base_primitive_idx: overlay_prim_start,
+                        highlight_primitive_idx: (prim_count > 1).then_some(overlay_prim_start + 1),
+                        audit_idx,
+                        is_canvas: false,
+                        role,
+                        has_fill_override,
+                        chrome_opacity,
+                        effective_opacity,
+                        backdrop_idx: bd_idx,
+                    });
+                }
             }
         }
 
@@ -7550,5 +7747,155 @@ mod tests {
             Rect::new(80.0, 120.0, 200.0, 148.0)
         );
         assert!((collector.backdrops[0].opacity - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn enforce_backdrop_tier_budget_downgrades_overflow_high_surfaces_to_solid() {
+        let mut collector = SceneCollector::new(1);
+        collector.set_surface_context(SurfaceContext {
+            theme: unbound_theme::ThemeKind::Light,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+            supports_backdrop: true,
+            ..SurfaceContext::default()
+        });
+
+        // 故意乱序推入 6 个不同 z 的亚克力表面（含 Panel 与 Overlay），验证按升序保留最低 4 层、降级更高 2 层。
+        let specs = [
+            (
+                60u64,
+                SurfaceRole::Overlay,
+                1600u16,
+                Rect::new(60.0, 60.0, 220.0, 140.0),
+                12.0_f32,
+            ),
+            (
+                10u64,
+                SurfaceRole::Panel,
+                100u16,
+                Rect::new(10.0, 10.0, 200.0, 120.0),
+                8.0_f32,
+            ),
+            (
+                50u64,
+                SurfaceRole::Overlay,
+                1400u16,
+                Rect::new(50.0, 50.0, 210.0, 130.0),
+                10.0_f32,
+            ),
+            (
+                20u64,
+                SurfaceRole::Panel,
+                200u16,
+                Rect::new(20.0, 20.0, 200.0, 120.0),
+                8.0_f32,
+            ),
+            (
+                40u64,
+                SurfaceRole::Overlay,
+                1200u16,
+                Rect::new(40.0, 40.0, 200.0, 120.0),
+                8.0_f32,
+            ),
+            (
+                30u64,
+                SurfaceRole::Overlay,
+                300u16,
+                Rect::new(30.0, 30.0, 200.0, 120.0),
+                8.0_f32,
+            ),
+        ];
+        for (node, role, z, rect, radius) in specs {
+            let chrome = SurfaceChrome::new(role, rect, z)
+                .with_node(node)
+                .with_radius(radius)
+                .with_border_width(2.0);
+            collector.push(node, WidgetOutput::default().with_surface(chrome));
+        }
+
+        // 记录降级前的圆角与描边编码，校验降级为 Solid 后几何、圆角与描边 100% 保留。
+        let before_50 = collector.primitives[collector.node_spans[&50u64].0 as usize];
+        let before_60 = collector.primitives[collector.node_spans[&60u64].0 as usize];
+        assert_ne!(before_50.corner_radii, [0; 4]);
+        assert_ne!(before_60.corner_radii, [0; 4]);
+        assert_ne!(before_50.border_width, 0);
+        assert_ne!(before_60.border_width, 0);
+
+        let downgraded = collector.enforce_backdrop_tier_budget();
+        assert_eq!(downgraded, 2);
+        assert_eq!(collector.backdrops.len(), unbound_gpu::MAX_BACKDROP_TIERS);
+        let mut kept_z: Vec<u16> = collector.backdrops.iter().map(|b| b.z).collect();
+        kept_z.sort_unstable();
+        assert_eq!(kept_z, vec![100, 200, 300, 1200]);
+
+        // 超限高层（z = 1400, 1600）已降级为不透明 Solid，保留尺寸、圆角、描边与深度 z。
+        for (node, expected_z, expected_rect, before_prim) in [
+            (
+                50u64,
+                1400u16,
+                Rect::new(50.0, 50.0, 210.0, 130.0),
+                before_50,
+            ),
+            (
+                60u64,
+                1600u16,
+                Rect::new(60.0, 60.0, 220.0, 140.0),
+                before_60,
+            ),
+        ] {
+            let (s, e) = collector.node_spans[&node];
+            let base = collector.primitives[s as usize];
+            assert_eq!(base.depth_u16(), expected_z);
+            assert_eq!(
+                base.fill_token_or_uv,
+                u32::from(Token::ACRYLIC_FALLBACK.raw())
+            );
+            assert!((base.opacity() - 1.0).abs() < 1e-3);
+            assert_eq!(
+                base.local_pos,
+                [expected_rect.origin.x, expected_rect.origin.y]
+            );
+            assert_eq!(base.size, [expected_rect.size.x, expected_rect.size.y]);
+            assert_eq!(base.corner_radii, before_prim.corner_radii);
+            assert_eq!(base.border_width, before_prim.border_width);
+            assert_eq!(base.border_token_or_tex, before_prim.border_token_or_tex);
+            // 降级为 Solid 后顶部 1px 亚克力高光条透明度归零。
+            if e - s > 1 {
+                assert_eq!(collector.primitives[s as usize + 1].opacity(), 0.0);
+            }
+            let audit = collector
+                .overlay_surface_audits
+                .iter()
+                .find(|a| a.node == node)
+                .expect("overlay audit record");
+            assert!((audit.resolved_fill_opacity - 1.0).abs() < 1e-3);
+        }
+
+        // 未超限低层（z = 1200）保持原亚克力前景透明度不变。
+        let (s40, _) = collector.node_spans[&40u64];
+        let base40 = collector.primitives[s40 as usize];
+        assert_eq!(
+            base40.fill_token_or_uv,
+            u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
+        );
+        assert!(base40.opacity() < 0.5);
+
+        // 幂等性：再次调用必须返回 0。
+        assert_eq!(collector.enforce_backdrop_tier_budget(), 0);
+    }
+
+    #[test]
+    fn enforce_backdrop_tier_budget_is_noop_when_distinct_tiers_within_limit() {
+        let mut collector = SceneCollector::new(1);
+        collector.set_surface_context(SurfaceContext::default().with_supports_backdrop(true));
+        // 6 个表面共享 4 个去重 split_z：不应发生任何降级。
+        for (idx, z) in [100u16, 100, 200, 300, 1200, 1200].into_iter().enumerate() {
+            let node = 100 + idx as u64;
+            let chrome = SurfaceChrome::overlay(Rect::new(idx as f32 * 40.0, 20.0, 120.0, 80.0), z)
+                .with_node(node);
+            collector.push(node, WidgetOutput::default().with_surface(chrome));
+        }
+        assert_eq!(collector.enforce_backdrop_tier_budget(), 0);
+        assert_eq!(collector.backdrops.len(), 6);
     }
 }

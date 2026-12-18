@@ -8,15 +8,14 @@
 //!   布局求解与绘制命令提交，并屏蔽底层工作区滚轮、拖放与未映射键盘事件穿透；
 //! - 当 `opaque_occludes_background == false` 时，正常透出底层工作区。
 
-use unbound_abi::PORTAL_Z_BASE;
 use unbound_math::{Rect, Vec2};
-use unbound_widgets::TITLE_BAR_HEIGHT;
+use unbound_widgets::{TITLE_BAR_HEIGHT, WORKSPACE_Z_WINDOW_CONTENT_OVERLAY};
 
-/// 窗口级内容覆盖层的默认基准 Z 值。
+/// 窗口级内容覆盖层的默认基准 Z 值（与 [`WORKSPACE_Z_WINDOW_CONTENT_OVERLAY`] 保持单一真相源 `1020`）。
 ///
-/// 位于 `PORTAL_Z_BASE` 之上以压过普通工作区与标题栏，同时低于弹窗/菜单/模态层
-/// （`PORTAL_Z_BASE + 100`），使覆盖层内弹出的菜单或对话框仍保持在最顶层。
-pub const WINDOW_CONTENT_OVERLAY_Z_BASE: u16 = (PORTAL_Z_BASE as u16).saturating_add(20);
+/// 位于 `PORTAL_Z_BASE` 之上以压过普通工作区，同时低于上层避让后的 `FloatingSurface`
+/// （`z_index + 128`）与弹窗/菜单/模态层，使覆盖层内弹出的浮层或对话框始终保持在最顶层。
+pub const WINDOW_CONTENT_OVERLAY_Z_BASE: u16 = WORKSPACE_Z_WINDOW_CONTENT_OVERLAY;
 
 /// 窗口级不透明覆盖层遮蔽底层工作区时使用的 [`crate::WidgetStateStore`] 作用域冻结 ID。
 ///
@@ -679,5 +678,42 @@ mod tests {
         assert!(!store.is_scope_frozen(WINDOW_CONTENT_OVERLAY_FREEZE_SCOPE_ID));
         assert!(store.is_scope_frozen(BACKGROUND_TAB_SCOPE));
         assert_eq!(store.get::<u32>(BACKGROUND_TAB_KEY), Some(&123));
+    }
+
+    #[test]
+    fn window_content_overlay_z_base_is_single_source_and_registered_in_overlay_stack() {
+        assert_eq!(
+            super::WINDOW_CONTENT_OVERLAY_Z_BASE,
+            unbound_widgets::WORKSPACE_Z_WINDOW_CONTENT_OVERLAY
+        );
+        assert_eq!(super::WINDOW_CONTENT_OVERLAY_Z_BASE, 1020);
+
+        let build_counter = Rc::new(Cell::new(0));
+        let app = OverlayHarnessApp {
+            initial: HarnessState {
+                overlay: Some(WindowContentOverlayDesc::new(OVERLAY_KEY).below_title_bar()),
+                two_step_order: false,
+                workspace_wheel_hits: 0,
+                workspace_key_hits: 0,
+                workspace_file_drop_hits: 0,
+                dismissed_nodes: Vec::new(),
+            },
+            workspace_build_counter: Rc::clone(&build_counter),
+        };
+        let mut runtime = AppRuntime::new(app, Vec2::new(1000.0, 700.0));
+        let _ = runtime.frame(1.0 / 60.0);
+
+        let entry = runtime
+            .overlays()
+            .stack()
+            .entries()
+            .iter()
+            .find(|e| e.node == OVERLAY_KEY)
+            .expect("WindowContentOverlay must be registered in OverlayStack");
+        assert_eq!(entry.kind, unbound_widgets::OverlayKind::WindowOverlay);
+        assert_eq!(
+            runtime.window_content_overlay().active().map(|a| a.z_index),
+            Some(1020)
+        );
     }
 }

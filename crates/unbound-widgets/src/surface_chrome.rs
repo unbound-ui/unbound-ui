@@ -228,6 +228,7 @@ impl SurfaceChrome {
     }
 
     /// 结合当前运行时 [`SurfaceContext`] 解析最终图元与背板模糊请求。
+    #[must_use = "resolved surface primitives and backdrop request must be submitted to SceneCollector"]
     pub fn resolve(&self, ctx: SurfaceContext) -> ResolvedSurfaceChrome {
         let mut recipe = SurfaceRecipe::resolve_with_override(
             ctx.theme,

@@ -1,6 +1,7 @@
 //! 图像、外部纹理、视频表面与 3D 视口控件的延迟发射逻辑。
 
 use super::EmitCtx;
+use super::ZResolver;
 use crate::AppRuntime;
 use crate::Application;
 use crate::ImageEmitCtx;
@@ -90,7 +91,7 @@ impl<A: Application> AppRuntime<A> {
         if rect.width() > 0.0 && rect.height() > 0.0 {
             desc.rect = rect;
         }
-        desc.z = entry.z_base.saturating_add(desc.z);
+        desc.z = ZResolver::resolve_leaf_with_headroom(entry.z_base, entry.depth_z, desc.z, 1);
         if desc.tiling_mode != unbound_widgets::TilingMode::None {
             let resolved = match desc.source {
                 unbound_widgets::ImageSource::AtlasLayer {
@@ -251,7 +252,7 @@ impl<A: Application> AppRuntime<A> {
                     filter: ext.filter,
                     pre_rotated_cw90: false,
                     opacity: ext.opacity.clamp(0.0, 1.0),
-                    z: entry.z_base.saturating_add(ext.z),
+                    z: ZResolver::resolve_leaf(entry.z_base, entry.depth_z, ext.z),
                     hdr_inspector: ext.hdr_inspector,
                 };
                 let prim_start = self.collector.primitives.len();
@@ -322,7 +323,7 @@ impl<A: Application> AppRuntime<A> {
         desc.filter = ext.filter;
         desc.interactive = ext.interactive;
         desc.sample_uv = sample_uv;
-        desc.z = entry.z_base.saturating_add(ext.z);
+        desc.z = ZResolver::resolve_leaf_with_headroom(entry.z_base, entry.depth_z, ext.z, 1);
         desc.hdr_inspector = ext.hdr_inspector;
         let mut out =
             unbound_widgets::emit_image_with_assets(entry.key, &desc, state, &self.asset_hub);
@@ -481,7 +482,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         let mut desc = desc.clone();
-        desc.z = entry.z_base.saturating_add(desc.z);
+        desc.z = ZResolver::resolve_leaf_with_headroom(entry.z_base, entry.depth_z, desc.z, 4);
         let output = unbound_widgets::render_settings_preview_card_with_assets(
             &desc,
             rect,
@@ -532,7 +533,7 @@ impl<A: Application> AppRuntime<A> {
         self.asset_hub
             .mark_video_surface_visible(desc.handle, self.frame_count);
         let alpha = desc.opacity.clamp(0.0, 1.0);
-        let z = entry.z_base.saturating_add(desc.z);
+        let z = ZResolver::resolve_leaf_with_headroom(entry.z_base, entry.depth_z, desc.z, 1);
         if desc.tiling_mode != unbound_widgets::TilingMode::None {
             if let Some((slot, w, h)) = self.asset_hub.video_surface_slot(desc.handle) {
                 let display_slot = if !desc.blur.is_passthrough() {
@@ -871,7 +872,7 @@ impl<A: Application> AppRuntime<A> {
                 consume_wheel: *consume_wheel,
                 cursor: *cursor,
                 alt: alt.as_str(),
-                z: entry.z_base.saturating_add(*z).min(band_max),
+                z: ZResolver::resolve_custom_viewport(entry.z_base, *z, band_max),
             };
             let mut out =
                 unbound_widgets::emit_custom_viewport(entry.key, rect, &resolved_desc, state);
@@ -930,7 +931,8 @@ impl<A: Application> AppRuntime<A> {
         };
         let raster_scale = ctx.raster_scale;
         let band_max = crate::z_band_for_base(entry.z_base).max();
-        let effective_z_base = entry.z_base.saturating_add(*z_offset).min(band_max);
+        let effective_z_base =
+            ZResolver::resolve_custom_layout_z_base(entry.z_base, *z_offset, band_max);
         let emit_ctx = CustomLayoutEmitContext {
             key: entry.key,
             rect: ctx.rect,

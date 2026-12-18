@@ -1039,8 +1039,8 @@ fn l2_multi_window_arbitrator_ghost_routing_and_six_layer_z_occlusion() {
         WORKSPACE_Z_PANE,
         WORKSPACE_Z_FUSED_TAB_STRIP,
         WORKSPACE_Z_DOCKING_OVERLAY,
-        WORKSPACE_Z_WINDOW_CONTENT_OVERLAY,
         WORKSPACE_Z_TITLE_BAR_CONTROLS,
+        WORKSPACE_Z_WINDOW_CONTENT_OVERLAY,
         WORKSPACE_Z_MODAL_POPUP,
     ];
     for pair in z_layers.windows(2) {

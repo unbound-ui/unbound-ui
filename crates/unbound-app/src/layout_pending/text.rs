@@ -1,6 +1,7 @@
 //! 行内文本、彩色富文本行与自动换行段落的延迟发射逻辑。
 
 use super::EmitCtx;
+use super::ZResolver;
 use crate::AppRuntime;
 use crate::Application;
 use crate::PendingWidget;
@@ -9,24 +10,13 @@ use crate::WidgetSpec;
 use crate::push_resolved_widget_output;
 use crate::scale_text_style;
 use unbound_a11y::A11yNode;
-use unbound_abi::PORTAL_Z_BASE;
 use unbound_math::Rect;
 use unbound_widgets::WidgetOutput;
 
-/// 主内容树（`z_base < PORTAL_Z_BASE`）历史文本层偏移，保持常规画布深度体系零扰动。
-const MAIN_TREE_TEXT_Z_OFFSET: u16 = 705;
-
-/// 解析文本图元最终绘制深度：
-/// - 浮层域（`z_base >= PORTAL_Z_BASE`）：紧贴所属容器 `z_base + depth_z + 1`（`5..=53`），严格收敛在 `[z_base, z_base + 63]`；
-/// - 主内容树（`z_base < PORTAL_Z_BASE`）：沿用历史 `MAIN_TREE_TEXT_Z_OFFSET` 偏移。
+/// 经由单一真相源 [`ZResolver`] 解析文本图元最终绘制深度。
 #[inline]
 const fn resolve_text_z(z_base: u16, depth_z: u16) -> u16 {
-    if z_base >= PORTAL_Z_BASE as u16 {
-        let clamped_depth = if depth_z > 52 { 52 } else { depth_z };
-        z_base.saturating_add(clamped_depth.saturating_add(1))
-    } else {
-        z_base.saturating_add(MAIN_TREE_TEXT_Z_OFFSET)
-    }
+    ZResolver::resolve_text(z_base, depth_z)
 }
 
 impl<A: Application> AppRuntime<A> {

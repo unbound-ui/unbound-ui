@@ -1,6 +1,7 @@
 //! 双模路径地址栏及其下拉/补全/历史弹层的延迟发射逻辑。
 
 use super::EmitCtx;
+use super::ZResolver;
 use crate::AppRuntime;
 use crate::Application;
 use crate::PendingWidget;
@@ -80,7 +81,7 @@ impl<A: Application> AppRuntime<A> {
                 self.ctx.viewport.y,
             ));
         }
-        desc.z = entry.z_base.saturating_add(desc.z);
+        desc.z = ZResolver::resolve_leaf_with_headroom(entry.z_base, entry.depth_z, desc.z, 5);
         for seg in &mut desc.segments {
             seg.widget_icon =
                 resolve_widget_icon(&self.asset_hub, core::mem::take(&mut seg.widget_icon));

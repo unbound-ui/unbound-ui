@@ -61,11 +61,12 @@ pub const WORKSPACE_Z_FUSED_TAB_STRIP: u16 = 520;
 /// L2：停靠预览叠加层（`DockingOverlay`）的基准 Z 值。
 pub const WORKSPACE_Z_DOCKING_OVERLAY: u16 = 620;
 
-/// L3：窗口级全幅内容覆盖层（`WindowContentOverlay`）的基准 Z 值。
+/// L4：窗口级全幅内容覆盖层（`WindowContentOverlay`）的基准 Z 值。
 ///
-/// 严格位于 `L0`/`L1`/`L2` 之上、`L4` 窗口控制钮（`704`）之下：
-/// 激活时自动屏蔽底层分屏分隔条与标签页拖拽，同时保证右上角 L1 窗口控制按钮始终可点。
-pub const WORKSPACE_Z_WINDOW_CONTENT_OVERLAY: u16 = 660;
+/// 与 `WINDOW_CONTENT_OVERLAY_Z_BASE` 统一对齐至单一真相源（`PORTAL_Z_BASE + 20 = 1020`），
+/// 严格落入 `ZBand::WindowOverlay` 浮层域并彻底消除 `660` 与 `1020` 双常量分裂。
+pub const WORKSPACE_Z_WINDOW_CONTENT_OVERLAY: u16 =
+    (unbound_abi::PORTAL_Z_BASE as u16).saturating_add(20);
 
 /// L4：标题栏 L1 系统控制按钮（最小化 / 最大化 / 关闭）的基准 Z 值（与 `TITLE_BAR_CAPTION_Z` 对齐）。
 pub const WORKSPACE_Z_TITLE_BAR_CONTROLS: u16 = TITLE_BAR_CAPTION_Z;
@@ -127,7 +128,7 @@ pub const DEFAULT_CHROME_SLIDE_IN_MS: u64 = 160;
 /// 窗口标准 6 级 Z 序插槽枚举。
 ///
 /// 严格固化以下递增顺序：
-/// `WorkspacePane < FusedTabStrip < DockingOverlay < WindowContentOverlay < TitleBarControls < ModalPopup`。
+/// `WorkspacePane < FusedTabStrip < DockingOverlay < TitleBarControls < WindowContentOverlay < ModalPopup`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WorkspaceZLayer {
     /// L0：工作区窗格、分屏分隔条与内嵌标签栏。
@@ -136,10 +137,10 @@ pub enum WorkspaceZLayer {
     FusedTabStrip = 1,
     /// L2：停靠预览叠加层（`DockingOverlay`）。
     DockingOverlay = 2,
-    /// L3：窗口级内容覆盖层（`WindowContentOverlay`）。
-    WindowContentOverlay = 3,
-    /// L4：标题栏 L1 系统控制钮（最小化 / 最大化 / 关闭）。
-    TitleBarControls = 4,
+    /// L3：标题栏 L1 系统控制钮（最小化 / 最大化 / 关闭）。
+    TitleBarControls = 3,
+    /// L4：窗口级内容覆盖层（`WindowContentOverlay`，对齐 `1020` Portal 浮层域）。
+    WindowContentOverlay = 4,
     /// L5：模态弹窗、上下文菜单、溢出清单与 Tooltip。
     ModalPopup = 5,
 }
@@ -150,8 +151,8 @@ impl WorkspaceZLayer {
         Self::WorkspacePane,
         Self::FusedTabStrip,
         Self::DockingOverlay,
-        Self::WindowContentOverlay,
         Self::TitleBarControls,
+        Self::WindowContentOverlay,
         Self::ModalPopup,
     ];
 

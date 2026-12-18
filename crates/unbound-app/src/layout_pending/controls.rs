@@ -1,6 +1,7 @@
 //! 标准控件族与声明式 `UiWidget` 的延迟发射逻辑。
 
 use super::EmitCtx;
+use super::z_resolver::ZResolver;
 use super::{apply_z_base, apply_z_base_with_depth};
 use crate::AppRuntime;
 use crate::Application;
@@ -668,7 +669,7 @@ impl<A: Application> AppRuntime<A> {
             // `window_content_overlay`（`z_base >= PORTAL_Z_BASE`）内时，若再与 `z_base`
             // 相加会跃升至 `1680` 并反向盖死同层 `InteractiveHit` 容器（`z_base + 80..=480`）。
             // 此处将其锚定在 `z_base + 1`（紧贴覆盖层底层遮罩之上、严守所有子交互容器之下）。
-            let scrim_z = entry.z_base.saturating_add(1);
+            let scrim_z = ZResolver::resolve_container_element(entry.z_base, 1);
             for prim in &mut output.primitives {
                 let op = prim.opacity();
                 prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(scrim_z, op);

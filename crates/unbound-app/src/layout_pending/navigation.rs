@@ -1,6 +1,7 @@
 //! 虚拟树形视图、可调宽表头与停靠面板树的延迟发射逻辑。
 
 use super::EmitCtx;
+use super::ZResolver;
 use crate::AppRuntime;
 use crate::Application;
 use crate::PendingWidget;
@@ -145,7 +146,7 @@ impl<A: Application> AppRuntime<A> {
         if rect.width() > 0.0 && rect.height() > 0.0 {
             desc.rect = rect;
         }
-        desc.z = entry.z_base.saturating_add(desc.z);
+        desc.z = ZResolver::resolve_leaf_with_headroom(entry.z_base, entry.depth_z, desc.z, 5);
         let tokens = if desc.navigation_pane {
             unbound_widgets::TreeViewTokens::navigation_pane()
         } else {
@@ -679,7 +680,7 @@ impl<A: Application> AppRuntime<A> {
         if desc.scroll_x == 0.0 && header_state.scroll_x > 0.0 {
             desc.scroll_x = header_state.scroll_x;
         }
-        desc.z = entry.z_base.saturating_add(desc.z);
+        desc.z = ZResolver::resolve_leaf_with_headroom(entry.z_base, entry.depth_z, desc.z, 5);
 
         let resolve_sub_hit =
             |target: Option<u64>| -> Option<unbound_widgets::ColumnHeaderHitKind> {
