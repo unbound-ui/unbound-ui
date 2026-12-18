@@ -318,6 +318,7 @@ pub enum FluentIcon {
     Masonry,
     LayoutRow,
     LayoutColumn,
+    GitBranch,
 }
 
 impl FluentIcon {
@@ -502,6 +503,7 @@ impl FluentIcon {
         Self::Masonry,
         Self::LayoutRow,
         Self::LayoutColumn,
+        Self::GitBranch,
     ];
 
     /// 返回 Rust 枚举变体名（供 Showcase 搜索与一键复制）。
@@ -687,6 +689,7 @@ impl FluentIcon {
             Self::Masonry => "Masonry",
             Self::LayoutRow => "LayoutRow",
             Self::LayoutColumn => "LayoutColumn",
+            Self::GitBranch => "GitBranch",
         }
     }
 
@@ -849,7 +852,8 @@ impl FluentIcon {
             | Self::Display
             | Self::Wifi
             | Self::Bluetooth
-            | Self::Accessibility => FluentIconCategory::System,
+            | Self::Accessibility
+            | Self::GitBranch => FluentIconCategory::System,
 
             Self::Grid
             | Self::List
@@ -1509,6 +1513,10 @@ impl FluentIcon {
             ),
             Self::LayoutColumn => FluentGlyphSpec::stroke(
                 "M4.5 3.5H15.5V6.5H4.5ZM4.5 8.5H15.5V11.5H4.5ZM4.5 13.5H15.5V16.5H4.5Z",
+                None,
+            ),
+            Self::GitBranch => FluentGlyphSpec::stroke(
+                "M6 3A2.25 2.25 0 1 0 6 7.5A2.25 2.25 0 1 0 6 3ZM6 12.5A2.25 2.25 0 1 0 6 17A2.25 2.25 0 1 0 6 12.5ZM14 5A2.25 2.25 0 1 0 14 9.5A2.25 2.25 0 1 0 14 5ZM6 7.5V12.5M14 9.5C14 11.6 11.8 12.5 8.25 12.5H6",
                 None,
             ),
         }

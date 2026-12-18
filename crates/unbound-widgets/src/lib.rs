@@ -20,6 +20,7 @@ pub mod avoidance;
 pub mod canonical;
 pub mod catalog;
 pub mod column_header_bar;
+pub mod dag_table;
 pub mod diff;
 pub mod docking_overlay;
 pub mod drag_hud;
@@ -27,6 +28,7 @@ pub mod draw_list;
 pub mod ergonomics;
 pub mod i18n;
 pub mod icon_renderer;
+pub mod inline_badge_strip;
 pub mod input_dropdown;
 pub mod inventory;
 pub mod layout_transition;
@@ -150,6 +152,15 @@ pub use column_header_bar::{
     ColumnResizeDrag, column_header_sub_node, compute_column_header_layout, emit_column_header_bar,
     emit_column_header_bar_chrome, emit_column_header_bar_text_layer,
 };
+pub use dag_table::{
+    DAG_LANE_COLUMN_AUTO_MAX_WIDTH, DAG_LANE_COLUMN_MIN_WIDTH, DAG_LANE_COLUMN_PADDING_X,
+    DAG_LANE_PITCH_BALANCED, DAG_LANE_PITCH_COMPACT, DAG_NODE_RADIUS_STANDARD,
+    DAG_ROW_CHROME_PRIMITIVE_COUNT, DAG_ROW_HEIGHT_BALANCED, DAG_ROW_HEIGHT_COMPACT,
+    DAG_STROKE_WIDTH_HIGH_CONTRAST, DAG_STROKE_WIDTH_STANDARD, DagTableDensity, DagTableDesc,
+    DagTableEvent, DagTableRow, DagTableState, MergedPassThroughRun, RowEmphasis,
+    SelectionMode as DagSelectionMode, SelectionModifiers, dag_lane_resize_node, dag_row_node,
+    emit_dag_table, merge_passthrough_runs, recommended_lane_column_width,
+};
 pub use drag_hud::{
     DRAG_COMPOSITE_CURSOR_OFFSET, DRAG_COMPOSITE_HUD_GAP_DP, DRAG_COMPOSITE_HUD_MAX_GAP_DP,
     DRAG_COMPOSITE_HUD_MIN_GAP_DP, DRAG_COMPOSITE_SHADOW_PAD_DP, DRAG_COUNT_BADGE_GAP_DP,
@@ -176,6 +187,14 @@ pub use icon_renderer::{
     IconDrawCommand, IconEmitContext, IconMotionBinding, SymbolShaper, SystemIconExtractor,
     emit_animated_icon_source, emit_icon_source, emit_icon_source_with_shaper,
     snap_icon_rect_to_physical_pixels,
+};
+pub use inline_badge_strip::{
+    INLINE_BADGE_DEFAULT_GAP, INLINE_BADGE_DEFAULT_MAX_COLUMN_RATIO,
+    INLINE_BADGE_DEFAULT_MAX_WIDTH, INLINE_BADGE_DOT_GAP, INLINE_BADGE_DOT_SIZE,
+    INLINE_BADGE_HEIGHT, INLINE_BADGE_HORIZONTAL_PADDING, INLINE_BADGE_OVERFLOW_HIT_MASK,
+    InlineBadgeItem, InlineBadgeOverflow, InlineBadgePlaced, InlineBadgeStripDesc,
+    InlineBadgeStripLayout, emit_inline_badge_strip, inline_badge_overflow_node,
+    measure_inline_badge_strip,
 };
 pub use primitive::{
     OutlineWidthRole, OutsetOutlineSpec, concentric_outset_radii, concentric_outset_radius,
@@ -262,6 +281,10 @@ pub use title_bar::{
     WindowCaptionButtonControlStates, WindowCaptionButtonEntry, WindowCaptionButtons,
     WindowCaptionButtonsLayout, WindowCaptionButtonsOutput, WindowCaptionFrameHitContract,
     WindowCaptionKind, WindowCaptionLabels, emit_window_caption_buttons,
+};
+pub use unbound_dag_layout::{
+    DEFAULT_PALETTE_SLOTS, DagEdgeSegment, DagInputNode, DagLayoutEngine, DagLayoutResult,
+    DagNodeGlyph, DagNodeId, DagOpenTail, DagRowLayout, EdgeStyle, LaneColorSlot, LaneIndex,
 };
 pub use unbound_gpu::{
     HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode,

@@ -3128,6 +3128,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "unbound-dag-layout"
+version = "0.1.0"
+dependencies = [
+ "rustc-hash",
+ "smallvec",
+ "unbound-workspace-hack",
+]
+
+[[package]]
 name = "unbound-devtools"
 version = "0.1.0"
 dependencies = [
@@ -3491,6 +3500,7 @@ dependencies = [
  "unbound-anim",
  "unbound-asset",
  "unbound-canvas",
+ "unbound-dag-layout",
  "unbound-gpu",
  "unbound-headless",
  "unbound-icons",

@@ -532,6 +532,40 @@ impl Token {
     /// 浮层与面板表面顶部 `1px` 微高光描边颜色（深色约 8% 白薄纱、浅色约 70% 白薄纱、高对比度关闭）。
     pub const SURFACE_TOP_HIGHLIGHT: Self = Self(156);
 
+    // ---- DAG 泳道调色板（157..=164，三主题对比度与色觉校准）----------------
+
+    /// DAG 泳道第 0 槽颜色（主干蓝）。
+    pub const DAG_LANE_0: Self = Self(157);
+    /// DAG 泳道第 1 槽颜色（青绿）。
+    pub const DAG_LANE_1: Self = Self(158);
+    /// DAG 泳道第 2 槽颜色（琥珀橙）。
+    pub const DAG_LANE_2: Self = Self(159);
+    /// DAG 泳道第 3 槽颜色（紫罗兰）。
+    pub const DAG_LANE_3: Self = Self(160);
+    /// DAG 泳道第 4 槽颜色（翠绿）。
+    pub const DAG_LANE_4: Self = Self(161);
+    /// DAG 泳道第 5 槽颜色（玫瑰红）。
+    pub const DAG_LANE_5: Self = Self(162);
+    /// DAG 泳道第 6 槽颜色（靛蓝）。
+    pub const DAG_LANE_6: Self = Self(163);
+    /// DAG 泳道第 7 槽颜色（珊瑚橘红）。
+    pub const DAG_LANE_7: Self = Self(164);
+
+    /// 按泳道序号对 8 取模返回对应的三主题自适应 DAG 泳道调色板令牌。
+    #[must_use]
+    pub const fn dag_lane(index: usize) -> Self {
+        match index % 8 {
+            0 => Self::DAG_LANE_0,
+            1 => Self::DAG_LANE_1,
+            2 => Self::DAG_LANE_2,
+            3 => Self::DAG_LANE_3,
+            4 => Self::DAG_LANE_4,
+            5 => Self::DAG_LANE_5,
+            6 => Self::DAG_LANE_6,
+            _ => Self::DAG_LANE_7,
+        }
+    }
+
     /// 按 0..=15 索引返回对应的主题自适应 ANSI 16 色令牌（按位掩码 `idx & 0x0F` 安全收敛）。
     #[must_use]
     pub const fn ansi16(idx: u8) -> Self {
@@ -719,6 +753,14 @@ impl Token {
             Self::SKELETON_BASE => Some("SKELETON_BASE"),
             Self::SKELETON_SHIMMER => Some("SKELETON_SHIMMER"),
             Self::SURFACE_TOP_HIGHLIGHT => Some("SURFACE_TOP_HIGHLIGHT"),
+            Self::DAG_LANE_0 => Some("DAG_LANE_0"),
+            Self::DAG_LANE_1 => Some("DAG_LANE_1"),
+            Self::DAG_LANE_2 => Some("DAG_LANE_2"),
+            Self::DAG_LANE_3 => Some("DAG_LANE_3"),
+            Self::DAG_LANE_4 => Some("DAG_LANE_4"),
+            Self::DAG_LANE_5 => Some("DAG_LANE_5"),
+            Self::DAG_LANE_6 => Some("DAG_LANE_6"),
+            Self::DAG_LANE_7 => Some("DAG_LANE_7"),
             _ => None,
         }
     }
@@ -731,7 +773,7 @@ impl Token {
 ///
 /// [`Token::NONE`] 不在此列表中：它是引擎保留槽位，而非语义颜色。
 ///
-pub const TOKENS: [Token; 154] = [
+pub const TOKENS: [Token; 162] = [
     Token::SURFACE,
     Token::SURFACE_RAISED,
     Token::SURFACE_SUNKEN,
@@ -886,6 +928,14 @@ pub const TOKENS: [Token; 154] = [
     Token::SKELETON_BASE,
     Token::SKELETON_SHIMMER,
     Token::SURFACE_TOP_HIGHLIGHT,
+    Token::DAG_LANE_0,
+    Token::DAG_LANE_1,
+    Token::DAG_LANE_2,
+    Token::DAG_LANE_3,
+    Token::DAG_LANE_4,
+    Token::DAG_LANE_5,
+    Token::DAG_LANE_6,
+    Token::DAG_LANE_7,
 ];
 
 /// 当前激活的主题。
@@ -1321,6 +1371,14 @@ impl ThemeSet {
                     Token::SKELETON_SHIMMER,
                     Color::from_srgb8(245, 245, 245, 255),
                 ),
+                (Token::DAG_LANE_0, Color::from_srgb8(0, 103, 192, 255)),
+                (Token::DAG_LANE_1, Color::from_srgb8(0, 122, 118, 255)),
+                (Token::DAG_LANE_2, Color::from_srgb8(176, 92, 0, 255)),
+                (Token::DAG_LANE_3, Color::from_srgb8(128, 68, 178, 255)),
+                (Token::DAG_LANE_4, Color::from_srgb8(22, 126, 62, 255)),
+                (Token::DAG_LANE_5, Color::from_srgb8(186, 45, 98, 255)),
+                (Token::DAG_LANE_6, Color::from_srgb8(68, 84, 186, 255)),
+                (Token::DAG_LANE_7, Color::from_srgb8(194, 65, 36, 255)),
             ],
         );
 
@@ -1625,6 +1683,14 @@ impl ThemeSet {
                 (Token::ICON_ACCENT_SOFT, Color::from_srgb8(96, 165, 250, 72)),
                 (Token::SKELETON_BASE, Color::from_srgb8(46, 46, 46, 255)),
                 (Token::SKELETON_SHIMMER, Color::from_srgb8(62, 62, 62, 255)),
+                (Token::DAG_LANE_0, Color::from_srgb8(102, 178, 255, 255)),
+                (Token::DAG_LANE_1, Color::from_srgb8(78, 206, 196, 255)),
+                (Token::DAG_LANE_2, Color::from_srgb8(240, 172, 84, 255)),
+                (Token::DAG_LANE_3, Color::from_srgb8(192, 146, 242, 255)),
+                (Token::DAG_LANE_4, Color::from_srgb8(104, 206, 136, 255)),
+                (Token::DAG_LANE_5, Color::from_srgb8(242, 128, 168, 255)),
+                (Token::DAG_LANE_6, Color::from_srgb8(144, 164, 248, 255)),
+                (Token::DAG_LANE_7, Color::from_srgb8(244, 142, 110, 255)),
             ],
         );
 
@@ -1862,6 +1928,14 @@ impl ThemeSet {
             (Token::ICON_ACCENT_SOFT, Color::from_srgb8(0, 96, 120, 255)),
             (Token::SKELETON_BASE, Color::from_srgb8(38, 38, 38, 255)),
             (Token::SKELETON_SHIMMER, Color::from_srgb8(72, 72, 72, 255)),
+            (Token::DAG_LANE_0, Color::from_srgb8(80, 212, 255, 255)),
+            (Token::DAG_LANE_1, Color::from_srgb8(64, 240, 216, 255)),
+            (Token::DAG_LANE_2, Color::from_srgb8(255, 214, 64, 255)),
+            (Token::DAG_LANE_3, Color::from_srgb8(216, 164, 255, 255)),
+            (Token::DAG_LANE_4, Color::from_srgb8(112, 242, 136, 255)),
+            (Token::DAG_LANE_5, Color::from_srgb8(255, 138, 196, 255)),
+            (Token::DAG_LANE_6, Color::from_srgb8(168, 196, 255, 255)),
+            (Token::DAG_LANE_7, Color::from_srgb8(255, 164, 112, 255)),
         ];
         for (idx, brand) in AccentBrand::ALL.iter().enumerate() {
             high_contrast_entries.push((Token::accent_swatch(idx), brand.light_ramp().0));
@@ -2898,5 +2972,89 @@ mod tests {
             dark_mica.color(Token::SURFACE_TOP_HIGHLIGHT),
             Color::from_srgb8(255, 255, 255, 20)
         );
+    }
+
+    #[test]
+    fn dag_lane_tokens_occupy_157_to_164_with_tri_theme_contrast_and_opacity() {
+        let expected = [
+            (Token::DAG_LANE_0, 157u16, "DAG_LANE_0"),
+            (Token::DAG_LANE_1, 158u16, "DAG_LANE_1"),
+            (Token::DAG_LANE_2, 159u16, "DAG_LANE_2"),
+            (Token::DAG_LANE_3, 160u16, "DAG_LANE_3"),
+            (Token::DAG_LANE_4, 161u16, "DAG_LANE_4"),
+            (Token::DAG_LANE_5, 162u16, "DAG_LANE_5"),
+            (Token::DAG_LANE_6, 163u16, "DAG_LANE_6"),
+            (Token::DAG_LANE_7, 164u16, "DAG_LANE_7"),
+        ];
+
+        for (idx, &(tok, raw, name)) in expected.iter().enumerate() {
+            assert_eq!(tok.raw(), raw);
+            assert_eq!(Token::new(raw), tok);
+            assert_eq!(tok.name(), Some(name));
+            assert!(TOKENS.contains(&tok), "{name} must be registered in TOKENS");
+            assert_eq!(Token::dag_lane(idx), tok);
+            assert_eq!(Token::dag_lane(idx + 8), tok);
+            assert_eq!(Token::dag_lane(idx + 64), tok);
+        }
+
+        let wcag_ratio = |a: Color, b: Color| -> f32 {
+            let la = a.luminance();
+            let lb = b.luminance();
+            let hi = la.max(lb);
+            let lo = la.min(lb);
+            (hi + 0.05) / (lo + 0.05)
+        };
+
+        for set in [ThemeSet::default_set(), ThemeSet::standard()] {
+            let light = set.palette(ThemeKind::Light);
+            let dark = set.palette(ThemeKind::Dark);
+            let hc = set.palette(ThemeKind::HighContrast);
+
+            let light_bg = light.color(Token::SURFACE);
+            let dark_bg = dark.color(Token::SURFACE);
+            let hc_bg = hc.color(Token::SURFACE);
+
+            for &(tok, _, name) in &expected {
+                let lc = light.color(tok);
+                let dc = dark.color(tok);
+                let hcc = hc.color(tok);
+
+                // 三主题下全部 8 槽必须有限且完全不透明。
+                for (kind, col) in [
+                    (ThemeKind::Light, lc),
+                    (ThemeKind::Dark, dc),
+                    (ThemeKind::HighContrast, hcc),
+                ] {
+                    assert!(col.is_finite(), "{name} in {kind:?} must be finite");
+                    assert_eq!(col.a, 1.0, "{name} in {kind:?} must be fully opaque");
+                }
+
+                // Light 在纯白与数据底板上均满足 >= 3.0:1 图形对比度。
+                let light_vs_white = wcag_ratio(lc, Color::WHITE);
+                let light_vs_bg = wcag_ratio(lc, light_bg);
+                assert!(
+                    light_vs_white >= 3.0 && light_vs_bg >= 3.0,
+                    "Light {name} contrast too low: vs_white={light_vs_white:.2}, vs_surface={light_vs_bg:.2}"
+                );
+
+                // Dark 在数据底板上满足 >= 4.5:1 对比度，且感知亮度高于 Light 档位。
+                let dark_vs_bg = wcag_ratio(dc, dark_bg);
+                assert!(
+                    dark_vs_bg >= 4.5,
+                    "Dark {name} contrast too low: vs_surface={dark_vs_bg:.2}"
+                );
+                assert!(
+                    dc.luminance_perceptual() > lc.luminance_perceptual(),
+                    "Dark {name} must be brighter than Light {name}"
+                );
+
+                // HighContrast 在纯黑底板上满足 >= 7.0:1 AAA 级高对比度。
+                let hc_vs_bg = wcag_ratio(hcc, hc_bg);
+                assert!(
+                    hc_vs_bg >= 7.0,
+                    "HighContrast {name} contrast too low: vs_surface={hc_vs_bg:.2}"
+                );
+            }
+        }
     }
 }

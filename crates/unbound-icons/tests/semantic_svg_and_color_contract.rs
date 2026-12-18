@@ -239,3 +239,40 @@ fn fluent_settings_uses_continuous_closed_gear_contour_and_diverges_from_sun() {
         FluentIcon::Settings
     );
 }
+
+#[test]
+fn fluent_git_branch_obeys_monochrome_20x20_stroke_and_raster_contract() {
+    use unbound_icons::FluentIconCategory;
+
+    assert!(FluentIcon::ALL.contains(&FluentIcon::GitBranch));
+    assert_eq!(FluentIcon::GitBranch.name(), "GitBranch");
+    assert_eq!(
+        FluentIcon::from_name("GitBranch"),
+        Some(FluentIcon::GitBranch)
+    );
+    assert_eq!(FluentIcon::GitBranch.category(), FluentIconCategory::System);
+
+    let spec = FluentIcon::GitBranch.spec();
+    assert_eq!(spec.view_box, 20.0);
+    assert!(spec.regular_stroke);
+    assert!(spec.regular_d.contains('A') && spec.regular_d.contains('C'));
+
+    for variant in [IconVariant::Regular, IconVariant::Filled] {
+        let svg = FluentIcon::GitBranch.to_svg(variant);
+        assert!(svg.contains(r#"viewBox="0 0 20 20""#));
+        assert!(svg.contains(r#"fill="none""#));
+        if variant == IconVariant::Regular {
+            assert!(svg.contains(r#"stroke-width="1.5""#));
+        }
+
+        for size in [16u32, 20u32, 24u32] {
+            let mask = rasterize_svg_r8(&svg, size, size)
+                .expect("FluentIcon::GitBranch must rasterize cleanly");
+            let non_zero = mask.iter().filter(|&&a| a > 0).count();
+            assert!(
+                non_zero > size as usize,
+                "FluentIcon::GitBranch ({variant:?}) at {size}px should produce visible coverage, got {non_zero}"
+            );
+        }
+    }
+}

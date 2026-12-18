@@ -10,6 +10,7 @@ pub mod canvas;
 pub mod collections;
 pub mod components;
 pub mod corners;
+pub mod dag_table;
 pub mod design;
 pub mod fonts;
 pub mod home;
@@ -126,7 +127,7 @@ impl CategoryId {
                 PageId::PathPicker,
             ],
             Self::Layout => &[PageId::Flex, PageId::Overlays, PageId::DragDrop],
-            Self::Collections => &[PageId::ListView, PageId::Assets],
+            Self::Collections => &[PageId::ListView, PageId::Assets, PageId::DagTable],
             Self::Canvas => &[PageId::Viewport, PageId::Marquee, PageId::Undo],
             Self::Motion => &[PageId::Springs, PageId::A11y, PageId::Telemetry],
             Self::Components => &[PageId::Components],
@@ -300,10 +301,12 @@ pub enum PageId {
     Corners,
     /// 路径选择器与全局拖拽引导交互演示页。
     PathPicker,
+    /// 通用 DAG 泳道表格与行内多徽标折叠条交互演示页。
+    DagTable,
 }
 
 impl PageId {
-    pub const ALL: [PageId; 31] = [
+    pub const ALL: [PageId; 32] = [
         PageId::Home,
         PageId::Colors,
         PageId::Typography,
@@ -335,6 +338,7 @@ impl PageId {
         PageId::Icons,
         PageId::Corners,
         PageId::PathPicker,
+        PageId::DagTable,
     ];
 
     #[must_use]
@@ -372,6 +376,7 @@ impl PageId {
             Self::Icons => 28,
             Self::Corners => 29,
             Self::PathPicker => 30,
+            Self::DagTable => 31,
         }
     }
 
@@ -396,7 +401,7 @@ impl PageId {
                 CategoryId::Basic
             }
             Self::Flex | Self::Overlays | Self::DragDrop => CategoryId::Layout,
-            Self::ListView | Self::Assets => CategoryId::Collections,
+            Self::ListView | Self::Assets | Self::DagTable => CategoryId::Collections,
             Self::Viewport | Self::Marquee | Self::Undo => CategoryId::Canvas,
             Self::Springs | Self::A11y | Self::Telemetry => CategoryId::Motion,
             Self::Components => CategoryId::Components,
@@ -431,6 +436,7 @@ impl PageId {
             Self::DragDrop => layout::DRAG_INFO,
             Self::ListView => collections::LIST_INFO,
             Self::Assets => collections::ASSETS_INFO,
+            Self::DagTable => dag_table::DAG_TABLE_INFO,
             Self::Viewport => canvas::VIEWPORT_INFO,
             Self::Marquee => canvas::MARQUEE_INFO,
             Self::Undo => canvas::UNDO_INFO,
@@ -546,6 +552,11 @@ impl PageId {
                 "流式资产网格",
                 "后台异步 PNG 解码、环形暂存缓冲上传与渐进式纹理切换，加载期间界面保持满帧响应。",
             ),
+            Self::DagTable => (
+                "DAG 泳道表格与行内多徽标折叠条",
+                "DAG 泳道表格",
+                "单滚动宿主虚拟化泳道表格：独立冻结可调宽泳道列、解析贝塞尔曲线、140px 行内多徽标省略与 +N 溢出折叠，以及 6 类解耦交互事件。",
+            ),
             Self::Viewport => (
                 "无限画布与四叉树剔除",
                 "视口与四叉树",
@@ -643,6 +654,7 @@ impl PageId {
             Self::DragDrop => layout::DRAG_EXAMPLES,
             Self::ListView => collections::LIST_EXAMPLES,
             Self::Assets => collections::ASSET_EXAMPLES,
+            Self::DagTable => dag_table::DAG_TABLE_EXAMPLES,
             Self::Viewport => canvas::VIEWPORT_EXAMPLES,
             Self::Marquee => canvas::MARQUEE_EXAMPLES,
             Self::Undo => canvas::UNDO_EXAMPLES,
@@ -683,6 +695,7 @@ impl PageId {
             Self::DragDrop => "拖拽 拖放 列表排序",
             Self::ListView => "虚拟列表 大数据滚动",
             Self::Assets => "资产网格 缩略图 材质球 着色器",
+            Self::DagTable => "泳道图 拓扑 流水线 徽标折叠 虚拟表格 dag lane table badge strip",
             Self::Viewport => "无限画布 视口 四叉树",
             Self::Marquee => "框选 对齐吸附",
             Self::Undo => "撤销 重做 历史栈",
@@ -913,6 +926,8 @@ impl KnobSpec {
             "Points" => "数据点数",
             "Position" => "位置",
             "Rows" => "行数",
+            "Shortcut Footer" => "快捷键页脚",
+            "Shortcut Popover" => "快捷键浮层",
             "Show Diagnostics" => "显示诊断信息",
             "Width" => "宽度",
             "Align" => "对齐方式",
