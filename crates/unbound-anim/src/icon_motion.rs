@@ -2113,11 +2113,16 @@ impl IconMotionState {
                     return;
                 }
                 IconMotionEvent::Press if trigger != OneShotTrigger::Press => {
-                    self.phase = IconMotionPhase::Idle;
+                    // FinishCurrent 策略下点击不应强行打断正在进行的悬停单次旋转/动作，避免半途闪回原点。
+                    if interrupt != InterruptPolicy::FinishCurrent {
+                        self.phase = IconMotionPhase::Idle;
+                    }
                     return;
                 }
                 IconMotionEvent::Release if trigger != OneShotTrigger::Release => {
-                    self.phase = IconMotionPhase::Idle;
+                    if interrupt != InterruptPolicy::FinishCurrent {
+                        self.phase = IconMotionPhase::Idle;
+                    }
                     return;
                 }
                 _ => {}
@@ -3913,5 +3918,46 @@ mod tests {
             "ActiveSpin at 0.6s should be at phase 0.5 (1.2s/cycle), got {}",
             half.progress
         );
+    }
+
+    #[test]
+    fn hover_one_shot_finish_current_survives_click_without_snapping() {
+        let spec = IconMotionProfile::Spin {
+            direction: RotationDirection::Clockwise,
+        }
+        .default_spec();
+        let mut slot = IconMotionState::new(spec);
+        let policy = MotionPolicy::default();
+        let cat = MotionCategory::Decorative;
+        let t0 = Instant::now();
+
+        let _ = slot.handle_event(IconMotionEvent::HoverEnter, t0, policy, cat);
+        let t_fire = t0 + Duration::from_millis(60);
+        let _ = slot.step(0.06, t_fire, policy, cat);
+        let mid = slot.step(0.15, t_fire + Duration::from_millis(150), policy, cat);
+        assert!(mid.is_animating && mid.progress > 0.0);
+
+        // 点击不应把正在顺畅旋转的 FinishCurrent 悬停动画瞬间归零闪断
+        let after_press = slot.handle_event(
+            IconMotionEvent::Press,
+            t_fire + Duration::from_millis(160),
+            policy,
+            cat,
+        );
+        assert!(after_press.is_animating);
+        assert!(after_press.progress >= mid.progress);
+
+        let after_release = slot.handle_event(
+            IconMotionEvent::Release,
+            t_fire + Duration::from_millis(200),
+            policy,
+            cat,
+        );
+        assert!(after_release.is_animating);
+
+        // 完整播完剩余周期后平滑归零停表
+        let done = slot.step(0.5, t_fire + Duration::from_millis(700), policy, cat);
+        assert!(!done.is_animating);
+        assert_eq!(done.progress, 0.0);
     }
 }
