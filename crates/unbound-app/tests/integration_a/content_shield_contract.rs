@@ -76,7 +76,7 @@ fn ordinary_window_has_zero_cloak_and_zero_extra_delay() {
     assert!(!reveal.is_shield_protected());
     let action = reveal
         .fallback_reveal()
-        .expect("普通窗口在无护盾保护下应允许常规 fallback_reveal");
+        .expect("ordinary unshielded window must allow regular fallback_reveal");
     assert!(action.activate_foreground);
 
     // 多窗协调器：未启用护盾的副窗与 Ghost 窗保持零 Cloak 零延迟直通路径。
@@ -100,7 +100,7 @@ fn ordinary_window_has_zero_cloak_and_zero_extra_delay() {
     let shield_syncs = coord.take_pending_shield_syncs();
     assert!(
         shield_syncs.is_empty(),
-        "普通未启用护盾的窗口不得触发任何 Cloak/Shield 同步"
+        "ordinary unshielded window must not emit any cloak or shield sync"
     );
 
     let float_syncs = coord.take_pending_floating_syncs();
@@ -108,13 +108,13 @@ fn ordinary_window_has_zero_cloak_and_zero_extra_delay() {
         .iter()
         .find(|(id, _)| *id == sec_id)
         .map(|(_, s)| s)
-        .expect("普通副窗应保留直通 FloatingLiveSync");
+        .expect("ordinary secondary window must keep direct FloatingLiveSync");
     assert_eq!(sec_sync.visible, Some(true));
     let ghost_sync = float_syncs
         .iter()
         .find(|(id, _)| *id == ghost_id)
         .map(|(_, s)| s)
-        .expect("普通 Ghost 窗应保留直通 FloatingLiveSync");
+        .expect("ordinary ghost window must keep direct FloatingLiveSync");
     assert_eq!(ghost_sync.visible, Some(true));
 }
 
@@ -133,7 +133,7 @@ fn deferred_reveal_forbids_dirty_fallback_when_shield_protected() {
     // 仅允许在提交纯主题色 ClearColor 清屏帧之后完成解除 Cloak。
     let action = reveal
         .finish_after_clear_color_fallback()
-        .expect("ClearColor 清屏帧提交后应完成复显动作");
+        .expect("reveal action must complete after ClearColor fallback present");
     assert!(action.activate_foreground);
     assert!(!reveal.is_pending());
     assert!(!reveal.is_cloak_before_reveal());
@@ -264,7 +264,7 @@ fn multi_window_unifies_cloak_before_reveal_for_main_secondary_and_ghost() {
         let main_ctx = coord
             .registry_mut()
             .get_mut(main_id)
-            .expect("主窗应存在于注册表");
+            .expect("primary window must exist in registry");
         main_ctx
             .runtime
             .context_mut()
@@ -299,7 +299,10 @@ fn multi_window_unifies_cloak_before_reveal_for_main_secondary_and_ghost() {
 
     // 校验副窗与幽灵窗均已进入同步 Cloak 瞬隐态。
     for target in [sec_id, ghost_id] {
-        let ctx = coord.registry().get(target).expect("目标窗口应存在");
+        let ctx = coord
+            .registry()
+            .get(target)
+            .expect("target window must exist in registry");
         assert!(!ctx.residency().is_visible());
         assert!(ctx.content_shield().is_cloaked());
         assert!(ctx.content_shield().needs_clean_present_before_uncloak());
@@ -310,7 +313,7 @@ fn multi_window_unifies_cloak_before_reveal_for_main_secondary_and_ghost() {
             .iter()
             .find(|(id, _)| *id == target)
             .map(|(_, s)| s)
-            .expect("目标窗口应产生 PendingShieldLiveSync");
+            .expect("target window must emit PendingShieldLiveSync");
         assert!(entry.immediate_cloak_hide);
     }
     let _ = coord.take_pending_floating_syncs();
@@ -325,10 +328,10 @@ fn multi_window_unifies_cloak_before_reveal_for_main_secondary_and_ghost() {
             .iter()
             .find(|(id, _)| *id == target)
             .map(|(_, s)| s)
-            .expect("护盾态复显应排入重绘请求");
+            .expect("shielded reveal must enqueue a redraw request");
         assert_eq!(
             sync.visible, None,
-            "护盾态副窗/幽灵窗严禁通过 FloatingLiveSync::visible=Some(true) 绕过 CloakBeforeReveal"
+            "shielded secondary/ghost window must not bypass CloakBeforeReveal via FloatingLiveSync::visible=Some(true)"
         );
         assert!(sync.request_redraw);
     }
@@ -339,7 +342,7 @@ fn multi_window_unifies_cloak_before_reveal_for_main_secondary_and_ghost() {
             .iter()
             .find(|(id, _)| *id == target)
             .map(|(_, s)| s)
-            .expect("护盾态复显应排入 arm_cloaked_reveal");
+            .expect("shielded reveal must enqueue arm_cloaked_reveal");
         assert_eq!(sync.arm_cloaked_reveal, Some(false));
     }
 
@@ -351,14 +354,14 @@ fn multi_window_unifies_cloak_before_reveal_for_main_secondary_and_ghost() {
     assert!(coord.activate_target_window(sec_id));
     assert!(
         coord.take_pending_window_activations().is_empty(),
-        "护盾隐藏副窗在净帧呈现前不得直接激活置顶"
+        "shielded hidden secondary window must not activate foreground before clean present"
     );
     let act_syncs = coord.take_pending_shield_syncs();
     let sec_act = act_syncs
         .iter()
         .find(|(id, _)| *id == sec_id)
         .map(|(_, s)| s)
-        .expect("护盾副窗激活应排入 arm_cloaked_reveal(true)");
+        .expect("shielded secondary window activation must enqueue arm_cloaked_reveal(true)");
     assert_eq!(sec_act.arm_cloaked_reveal, Some(true));
 
     // 主窗承接 MinimizeRequested 拦截请求。
@@ -369,12 +372,9 @@ fn multi_window_unifies_cloak_before_reveal_for_main_secondary_and_ghost() {
 fn platform_app_drains_pending_shield_syncs_and_enforces_obscured_flush_and_shield_invariant() {
     use unbound_platform::PlatformApp;
 
-    let mut coord = MultiWindowCoordinator::new(WindowConfig::new("Main", 900, 600), || {
-        ShieldContractApp
-    });
-    let main_id = coord.register_headless_window(WindowConfig::new("Main", 900, 600));
-    let sec_id = coord.register_headless_window(WindowConfig::new("Secondary", 640, 480));
-    let _ = main_id;
+    let (mut coord, _main_id) = make_coordinator();
+    let sec_id = WindowId(2);
+    coord.register_headless_window(sec_id, make_window_config("Secondary", 640, 480, true));
 
     // 1. [B1] 静止副窗同步 Cloak 瞬隐后，PlatformApp::take_pending_shield_syncs 必须能立即排空。
     assert!(coord.hide_target_window_after_immediate_cloak(sec_id));
@@ -445,7 +445,11 @@ fn platform_app_drains_pending_shield_syncs_and_enforces_obscured_flush_and_shie
         .get(sec_id)
         .expect("secondary window exists");
     assert!(sec_ctx.content_shield().is_cloaked());
-    assert!(sec_ctx.content_shield().needs_clean_present_before_uncloak());
+    assert!(
+        sec_ctx
+            .content_shield()
+            .needs_clean_present_before_uncloak()
+    );
     assert_eq!(
         sec_ctx.content_shield().pending_flush_mode(),
         SwapchainFlushMode::RecreateOrFlushAllBuffers {

@@ -166,13 +166,13 @@ impl WindowContentShieldState {
         self.active || self.needs_clean_present_before_uncloak || self.cloaked
     }
 
-    /// 返回当前是否处于护盾净帧等待或交换链多缓冲冲刷态，需要高优先级安全重绘通道绕过 `pacer.is_suspended()`。
+    /// 返回当前是否处于护盾显现净帧等待或交换链多缓冲冲刷周期，需要高优先级重绘通道绕过 `pacer.is_suspended()`。
+    ///
+    /// 仅在真正进入 `CloakBeforeReveal` 显现流程（`reveal_deadline.is_some()`）时返回 `true`，
+    /// 确保最小化、隐藏、锁屏或后台遮挡静默态维持 0-FPS 休眠，不触发事件循环空转。
     #[must_use]
     pub const fn requires_high_priority_redraw(&self) -> bool {
         self.reveal_deadline.is_some()
-            || (self.cloaked
-                && (self.needs_clean_present_before_uncloak
-                    || !matches!(self.pending_swapchain_flush, SwapchainFlushMode::None)))
     }
 
     /// 返回当前的交换链多缓冲清零门控模式。
@@ -439,5 +439,35 @@ mod tests {
                 completed_clean_presents: 0,
             }
         );
+    }
+    #[test]
+    fn dormant_cloaked_states_do_not_require_high_priority_redraw() {
+        let mut state = WindowContentShieldState::new();
+        state.set_active(true);
+
+        state.on_immediate_cloak_hide();
+        assert!(state.is_cloaked());
+        assert!(state.needs_clean_present_before_uncloak());
+        assert!(
+            !state.requires_high_priority_redraw(),
+            "hidden cloaked window must remain 0-FPS idle until reveal is armed"
+        );
+
+        state.set_cloaked(true);
+        state.arm_non_minimized_flush(3);
+        assert!(
+            !state.requires_high_priority_redraw(),
+            "locked/minimized cloaked window must remain 0-FPS idle until reveal is armed"
+        );
+
+        state.set_cloaked(true);
+        state.arm_single_clean_present();
+        assert!(
+            !state.requires_high_priority_redraw(),
+            "obscured shielded window must remain 0-FPS idle until unoccluded/revealed"
+        );
+
+        state.arm_cloak_before_reveal(Instant::now(), 3, true);
+        assert!(state.requires_high_priority_redraw());
     }
 }

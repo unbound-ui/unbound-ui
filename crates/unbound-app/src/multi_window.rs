@@ -335,6 +335,11 @@ impl<A: Application> WindowContext<A> {
         &self.content_shield
     }
 
+    /// 返回当前窗口延迟显现门控状态（只读）。
+    pub const fn deferred_reveal(&self) -> &crate::DeferredRevealState {
+        &self.deferred_reveal
+    }
+
     /// 返回当前窗口的内容护盾状态机可变引用。
     pub fn content_shield_mut(&mut self) -> &mut crate::WindowContentShieldState {
         &mut self.content_shield
@@ -5506,10 +5511,22 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     if !visible {
                         handled_close_or_hide = true;
                     }
+                    let mut immediate_cloak_hide = false;
+                    let mut armed_cloaked_reveal = false;
                     if let Some(ctx) = self.registry.get_mut(source_id) {
                         let _ = ctx.deferred_hide.cancel();
                         if !visible {
                             let _ = ctx.deferred_reveal.cancel();
+                            if ctx.content_shield.is_active() {
+                                ctx.content_shield.on_immediate_cloak_hide();
+                                immediate_cloak_hide = true;
+                            }
+                        } else if ctx.content_shield.requires_cloak_before_reveal() {
+                            let non_min = ctx.content_shield.needs_swapchain_recreate();
+                            ctx.content_shield
+                                .arm_cloak_before_reveal(Instant::now(), 3, non_min);
+                            let _ = ctx.deferred_reveal.request_cloaked_reveal(false, true);
+                            armed_cloaked_reveal = true;
                         }
                         ctx.set_pacer_visible(visible);
                         ctx.residency.set_visible(visible);
@@ -5520,6 +5537,17 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         } else {
                             ctx.was_suspended = true;
                         }
+                    }
+                    if immediate_cloak_hide {
+                        self.pending_shield_syncs
+                            .entry(source_id)
+                            .or_default()
+                            .immediate_cloak_hide = true;
+                    } else if armed_cloaked_reveal {
+                        self.pending_shield_syncs
+                            .entry(source_id)
+                            .or_default()
+                            .arm_cloaked_reveal = Some(false);
                     }
                     self.registry.set_visible(source_id, visible);
                 }
@@ -6706,6 +6734,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         } else {
                             let _ = ctx.deferred_reveal.cancel();
                             let _ = ctx.deferred_hide.cancel();
+                            if ctx.content_shield.is_active() {
+                                ctx.content_shield.on_immediate_cloak_hide();
+                                window.set_dwm_cloaked(true);
+                                window.set_needs_clean_present_before_uncloak(true);
+                            }
                             window.set_visible(false);
                             state.pacer.set_visible(false);
                             ctx.sync_mirror_from_platform_pacer(&state.pacer);

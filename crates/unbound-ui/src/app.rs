@@ -2212,6 +2212,8 @@ struct RunnerHost<A: UnboundApp> {
     previous_inspector_params: Vec<unbound_gpu::GpuInspectorParams>,
     previous_compare_diff_params: Vec<unbound_gpu::GpuCompareDiffParams>,
     swapchain_dirty: bool,
+    content_shield: unbound_app::WindowContentShieldState,
+    deferred_hide: unbound_app::DeferredHideState,
     last_title_press: Option<(Instant, Vec2)>,
     modifiers: Modifiers,
     started_at: Instant,
@@ -2594,17 +2596,30 @@ impl<A: UnboundApp> RunnerHost<A> {
                     let _ = window.set_corner_preference(pref);
                 }
                 PendingContextOp::HideWindowAfterPresent => {
-                    window.set_visible(false);
+                    if self.deferred_hide.request_hide(true, Instant::now()) {
+                        self.ctx.dirty = true;
+                        window.request_redraw();
+                    } else {
+                        window.set_visible(false);
+                    }
                 }
                 PendingContextOp::MinimizeWindowAfterPresent => {
-                    window.set_minimized(true);
+                    if self.deferred_hide.request_minimize(true, Instant::now()) {
+                        self.ctx.dirty = true;
+                        window.request_redraw();
+                    } else {
+                        window.set_minimized(true);
+                    }
                 }
                 PendingContextOp::HideWindowAfterImmediateCloak => {
+                    let _ = self.deferred_hide.cancel();
+                    self.content_shield.on_immediate_cloak_hide();
                     window.set_dwm_cloaked(true);
                     window.set_needs_clean_present_before_uncloak(true);
                     window.set_visible(false);
                 }
                 PendingContextOp::SetContentShieldPolicy(policy) => {
+                    self.content_shield.set_policy(policy);
                     window.set_content_shield_policy(policy);
                 }
                 PendingContextOp::SetContentShieldIconicSpec(spec) => {
@@ -2614,6 +2629,7 @@ impl<A: UnboundApp> RunnerHost<A> {
                     active,
                     iconic_placeholder,
                 } => {
+                    let _ = self.content_shield.set_active(active);
                     let _ = window.set_iconic_representation(active, iconic_placeholder);
                     if active {
                         let _ = window.invalidate_iconic_bitmaps();
@@ -4167,7 +4183,105 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 }
                 Flow::Continue
             }
-            PlatformEvent::SystemSession(_) => Flow::Continue,
+            PlatformEvent::MinimizeRequested => {
+                if self.deferred_hide.request_minimize(true, Instant::now()) {
+                    self.ctx.dirty = true;
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                } else {
+                    window.set_minimized(true);
+                }
+                Flow::Continue
+            }
+            PlatformEvent::Minimized(minimized) => {
+                if minimized {
+                    if window.is_dwm_cloaked() || self.content_shield.policy().cloak_on_minimize {
+                        self.content_shield.set_cloaked(true);
+                        self.content_shield.arm_single_clean_present();
+                        window.set_dwm_cloaked(true);
+                        window.set_needs_clean_present_before_uncloak(true);
+                    }
+                } else if window.is_dwm_cloaked()
+                    || self.content_shield.requires_cloak_before_reveal()
+                {
+                    let image_count = self
+                        .gpu
+                        .as_ref()
+                        .and_then(|g| g.swapchain.as_ref())
+                        .map_or(3, |sc| sc.image_count());
+                    let now = Instant::now();
+                    self.content_shield
+                        .arm_cloak_before_reveal(now, image_count, false);
+                    self.ctx.dirty = true;
+                    state.pacer.request_immediate(now);
+                    window.request_redraw();
+                }
+                Flow::Continue
+            }
+            PlatformEvent::Occluded(occluded) => {
+                if !occluded
+                    && !window.is_minimized()
+                    && (window.is_dwm_cloaked()
+                        || self.content_shield.requires_cloak_before_reveal())
+                {
+                    let image_count = self
+                        .gpu
+                        .as_ref()
+                        .and_then(|g| g.swapchain.as_ref())
+                        .map_or(3, |sc| sc.image_count());
+                    let now = Instant::now();
+                    let non_min = self.content_shield.needs_swapchain_recreate();
+                    self.content_shield
+                        .arm_cloak_before_reveal(now, image_count, non_min);
+                    if self.content_shield.needs_swapchain_recreate() {
+                        self.swapchain_dirty = true;
+                    }
+                    self.ctx.dirty = true;
+                    state.pacer.request_immediate(now);
+                    window.request_redraw();
+                }
+                Flow::Continue
+            }
+            PlatformEvent::SystemSession(ev) => {
+                match ev {
+                    unbound_platform::SystemSessionEvent::SessionLocked
+                    | unbound_platform::SystemSessionEvent::SessionSwitched
+                    | unbound_platform::SystemSessionEvent::PowerSuspending => {
+                        if window.is_dwm_cloaked()
+                            || self.content_shield.policy().cloak_on_session_lock
+                            || self.content_shield.policy().cloak_on_power_suspend
+                            || self.content_shield.is_active()
+                        {
+                            self.content_shield.set_cloaked(true);
+                            self.content_shield.arm_non_minimized_flush(3);
+                            window.set_dwm_cloaked(true);
+                            window.set_needs_clean_present_before_uncloak(true);
+                            self.swapchain_dirty = true;
+                        }
+                    }
+                    unbound_platform::SystemSessionEvent::SessionUnlocked
+                    | unbound_platform::SystemSessionEvent::PowerResumed => {
+                        if !window.is_minimized()
+                            && (window.is_dwm_cloaked()
+                                || self.content_shield.requires_cloak_before_reveal())
+                        {
+                            let image_count = self
+                                .gpu
+                                .as_ref()
+                                .and_then(|g| g.swapchain.as_ref())
+                                .map_or(3, |sc| sc.image_count());
+                            let now = Instant::now();
+                            self.content_shield
+                                .arm_cloak_before_reveal(now, image_count, true);
+                            self.swapchain_dirty = true;
+                            self.ctx.dirty = true;
+                            state.pacer.request_immediate(now);
+                            window.request_redraw();
+                        }
+                    }
+                }
+                Flow::Continue
+            }
             PlatformEvent::DisplayTopologyChanged | PlatformEvent::MonitorChanged { .. } => {
                 let now = Instant::now();
                 self.sync_window_refresh_rate(state, window, now);
@@ -4525,6 +4639,8 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             && !self.swapchain_dirty
             && !self.splash.is_active()
             && !self.ctx.is_scale_osd_animating()
+            && !self.content_shield.requires_high_priority_redraw()
+            && !self.deferred_hide.is_pending()
             && !state.pacer.should_render(now)
         {
             return Flow::Continue;
@@ -4829,6 +4945,28 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         }
 
         let presented_at = Instant::now();
+        if window.is_dwm_cloaked() || self.content_shield.requires_high_priority_redraw() {
+            if self
+                .content_shield
+                .on_clean_frame_presented(swapchain_recreated_this_frame)
+            {
+                window.set_needs_clean_present_before_uncloak(false);
+                window.set_dwm_cloaked(false);
+                if !self.content_shield.is_active() && window.is_iconic_representation_enabled() {
+                    let _ = window.set_iconic_representation(false, None);
+                }
+            } else {
+                self.ctx.dirty = true;
+                state.pacer.request_immediate(presented_at);
+                window.request_redraw();
+            }
+        }
+        if let Some(target) = self.deferred_hide.on_frame_presented_target() {
+            match target {
+                unbound_app::DeferredHideTarget::Hide => window.set_visible(false),
+                unbound_app::DeferredHideTarget::Minimize => window.set_minimized(true),
+            }
+        }
         state.pacer.on_present(presented_at);
         self.sync_frame_pacing_from_context(state, presented_at);
 
@@ -5332,6 +5470,8 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         previous_inspector_params: Vec::new(),
         previous_compare_diff_params: Vec::new(),
         swapchain_dirty: false,
+        content_shield: unbound_app::WindowContentShieldState::new(),
+        deferred_hide: unbound_app::DeferredHideState::new(),
         last_title_press: None,
         modifiers: Modifiers::default(),
         started_at: Instant::now(),
