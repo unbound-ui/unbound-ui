@@ -64,6 +64,18 @@ pub const TREE_ROW_DENSE: f32 = 24.0;
 /// 每层缩进深度的水平缩进量。对齐 `TreeViewItem::UpdateIndentation`（depth × 16）。
 pub const TREE_INDENT: f32 = 16.0;
 
+/// 封顶压缩缩进策略保持标准线性缩进的最大深度（`0..=6` 层每层全额 `base_indent`）。
+pub const TREE_INDENT_COMPRESS_LINEAR_MAX_DEPTH: u16 = 6;
+
+/// 封顶压缩缩进策略停止增长并触发深度徽章的封顶深度阈值（`>14` 层封顶并显示 `L<depth>`）。
+pub const TREE_INDENT_COMPRESS_CAP_DEPTH: u16 = 14;
+
+/// 深度徽章与后续图标/标签槽之间的水平间距（逻辑像素）。
+const TREE_DEPTH_BADGE_GAP: f32 = 4.0;
+
+/// 单行可见缩进参考线的常数级上限，防止极端深度或极小缩进触发线性内存预分配。
+const TREE_MAX_VISIBLE_INDENT_GUIDES: usize = 128;
+
 /// 视口周围保持存活的额外行数。
 pub const TREE_OVERSCAN: f32 = 1.0;
 
@@ -510,6 +522,126 @@ impl TreeViewDensity {
     }
 }
 
+/// 树形视图深层级缩进策略。
+///
+/// 默认为 [`Self::Linear`]，保持既有行为 100% 向后兼容；
+/// [`Self::CappedCompressed`] 在浅层保持线性层级感、中层阶梯衰减、超深层封顶并渲染紧凑深度徽章 `L<depth>`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TreeIndentPolicy {
+    /// 纯线性缩进：`depth * base_indent`（默认，向后兼容）。
+    #[default]
+    Linear,
+    /// 封顶压缩缩进：`0..=6` 层全额线性、`7..=14` 层阶梯衰减递增、`>14` 层封顶（默认 `16px` 下封顶 `152px`，位于 `144–160px` 区间）并渲染紧凑深度徽章 `L<depth>`。
+    CappedCompressed,
+}
+
+impl TreeIndentPolicy {
+    /// 按当前策略计算指定深度对应的水平缩进像素值（严格 O(1) 无溢出）。
+    #[must_use]
+    pub fn indent_px(self, depth: u16, base_indent: f32) -> f32 {
+        let base = if base_indent.is_finite() {
+            base_indent.max(0.0)
+        } else {
+            0.0
+        };
+        match self {
+            Self::Linear => f32::from(depth) * base,
+            Self::CappedCompressed => {
+                // 0..=6 层每层 1.0x（默认 16px -> 96px）
+                // 7..=10 层每层 0.5x（默认 8px -> 128px）
+                // 11..=14 层每层 0.375x（默认 6px -> 152px，位于 144..=160px 区间）
+                // >14 层封顶恒定为 9.5x（默认 152px）
+                let d = depth.min(TREE_INDENT_COMPRESS_CAP_DEPTH);
+                let tier1 = d.min(TREE_INDENT_COMPRESS_LINEAR_MAX_DEPTH);
+                let tier2 = d.saturating_sub(TREE_INDENT_COMPRESS_LINEAR_MAX_DEPTH).min(4);
+                let tier3 = d.saturating_sub(10);
+                (f32::from(tier1) + f32::from(tier2) * 0.5 + f32::from(tier3) * 0.375) * base
+            }
+        }
+    }
+
+    /// 判断指定深度是否需要渲染紧凑深度徽章 `L<depth>`。
+    #[must_use]
+    pub const fn shows_depth_badge(self, depth: u16) -> bool {
+        matches!(self, Self::CappedCompressed) && depth > TREE_INDENT_COMPRESS_CAP_DEPTH
+    }
+
+    /// 返回指定深度对应的紧凑深度徽章文案（如 `"L15"`、`"L16380"`），无需徽章时返回 `None`。
+    #[must_use]
+    pub fn depth_badge_text(self, depth: u16) -> Option<String> {
+        self.shows_depth_badge(depth)
+            .then(|| format!("L{depth}"))
+    }
+
+    /// 估算深度徽章胶囊的渲染宽度（未触发徽章时返回 `0.0`）。
+    #[must_use]
+    pub fn depth_badge_width(self, depth: u16) -> f32 {
+        if !self.shows_depth_badge(depth) {
+            return 0.0;
+        }
+        let digits = if depth >= 10_000 {
+            5
+        } else if depth >= 1_000 {
+            4
+        } else if depth >= 100 {
+            3
+        } else {
+            2
+        };
+        let char_count = 1 + digits;
+        let badge_font = TREE_FONT_SIZE_DENSE.min(unbound_theme::typography::font_size::MICRO);
+        let pad_x = 4.0f32;
+        (char_count as f32 * (badge_font * 0.62) + pad_x * 2.0).max(22.0)
+    }
+
+    /// 返回深度徽章占用宽度与右侧间距之和（未触发徽章时恒为 `0.0`）。
+    #[must_use]
+    fn depth_badge_reserve(self, depth: u16) -> f32 {
+        let w = self.depth_badge_width(depth);
+        if w > 0.0 {
+            w + TREE_DEPTH_BADGE_GAP
+        } else {
+            0.0
+        }
+    }
+}
+
+/// 判断字符是否属于东亚 CJK / 全角 / 常见宽字形区间。
+#[must_use]
+fn is_wide_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3040..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA960..=0xA97F
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
+            | 0x20000..=0x3FFFF
+    )
+}
+
+/// 估算混合 ASCII 与 CJK 全角文本的逻辑渲染宽度（宽字符按 `1.0 * font_size`，常规字符按 `0.58 * font_size`）。
+#[must_use]
+fn estimate_text_width(text: &str, font_size: f32) -> f32 {
+    let mut width = 0.0f32;
+    for ch in text.chars() {
+        width += if is_wide_char(ch) {
+            font_size
+        } else {
+            font_size * 0.58
+        };
+    }
+    width
+}
+
 /// 树形视图离散交互事件。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TreeViewEvent {
@@ -574,6 +706,8 @@ pub struct TreeViewDesc {
     pub drop_target: Option<u64>,
     /// 是否启用可选水平滚动（默认 `false`，关闭时 100% 保持原垂直滚动与像素布局）。
     pub horizontal_scroll: bool,
+    /// 深层级缩进策略（默认 [`TreeIndentPolicy::Linear`]，保持 100% 向后兼容）。
+    pub indent_policy: TreeIndentPolicy,
 }
 
 impl TreeViewDesc {
@@ -628,6 +762,7 @@ impl TreeViewDesc {
             shortcut_dialect: KeyDisplayDialect::host_default(),
             drop_target: None,
             horizontal_scroll: false,
+            indent_policy: TreeIndentPolicy::Linear,
         }
     }
 
@@ -664,6 +799,19 @@ impl TreeViewDesc {
     pub const fn with_horizontal_scroll(mut self, enabled: bool) -> Self {
         self.horizontal_scroll = enabled;
         self
+    }
+
+    /// 配置深层级缩进策略（默认 [`TreeIndentPolicy::Linear`]）。
+    #[must_use]
+    pub const fn with_indent_policy(mut self, policy: TreeIndentPolicy) -> Self {
+        self.indent_policy = policy;
+        self
+    }
+
+    /// 按当前描述符缩进策略计算指定深度对应的水平缩进像素值。
+    #[must_use]
+    pub fn indent_for_depth(&self, depth: u16) -> f32 {
+        self.indent_policy.indent_px(depth, self.indent)
     }
 
     /// 启用或关闭 Windows 11 导航窗格预设风格。
@@ -942,10 +1090,14 @@ pub struct TreeViewState {
     horizontal_scroll_enabled: bool,
     /// 最近一次布局使用的每层缩进量（用于水平自动定位估算）。
     cached_indent: f32,
+    /// 最近一次布局使用的深层级缩进策略。
+    cached_indent_policy: TreeIndentPolicy,
     /// 按 `occurrence_key` 索引的可选精确行内容宽度表（供水平滚动精确测宽）。
     row_widths: FxHashMap<u64, f32>,
     /// 最近一次 `rebuild` 计算出的内容最大行宽缓存（无深度截断）。
     cached_max_row_width: f32,
+    /// 行文本/图标/徽章等宽度影响属性自上次统计后是否发生变化。
+    row_width_dirty: bool,
     /// 调用方显式指定的最小内容宽度下限（逻辑像素）。
     explicit_content_width: f32,
     /// 指针是否悬停在水平叠加滚动条热区上。
@@ -1010,8 +1162,10 @@ impl TreeViewState {
             viewport_width: 0.0,
             horizontal_scroll_enabled: false,
             cached_indent: TREE_INDENT,
+            cached_indent_policy: TreeIndentPolicy::Linear,
             row_widths: FxHashMap::default(),
             cached_max_row_width: 0.0,
+            row_width_dirty: false,
             explicit_content_width: 0.0,
             h_scrollbar_hovered: false,
             h_scrollbar_drag: None,
@@ -1041,6 +1195,7 @@ impl TreeViewState {
         } else {
             self.row_icons.insert(occurrence_key, icon);
         }
+        self.row_width_dirty = true;
     }
 
     /// 查询指定出现键的行前置图标。
@@ -1059,6 +1214,7 @@ impl TreeViewState {
         } else {
             self.row_trailing_icons.remove(&occurrence_key);
         }
+        self.row_width_dirty = true;
     }
 
     /// 查询指定行的右侧尾缀图标。
@@ -1365,6 +1521,7 @@ impl TreeViewState {
         } else {
             self.row_trailing_badges.remove(&occurrence_key);
         }
+        self.row_width_dirty = true;
     }
 
     /// 查询指定行的行尾语义徽标胶囊。
@@ -1386,6 +1543,7 @@ impl TreeViewState {
         } else {
             self.row_secondary_texts.remove(&occurrence_key);
         }
+        self.row_width_dirty = true;
     }
 
     /// 查询指定行的行尾副文本与颜色令牌。
@@ -1403,6 +1561,7 @@ impl TreeViewState {
         } else {
             self.row_status_dots.insert(occurrence_key, dots);
         }
+        self.row_width_dirty = true;
     }
 
     /// 查询指定行的辅助状态圆点切片。
@@ -1420,6 +1579,7 @@ impl TreeViewState {
         } else {
             self.row_label_spans.insert(occurrence_key, spans);
         }
+        self.row_width_dirty = true;
     }
 
     /// 查询指定行的多色分段标签切片。
@@ -1462,6 +1622,7 @@ impl TreeViewState {
     /// 为指定行设置显示标签文本。
     pub fn set_row_label(&mut self, id: u64, label: impl Into<String>) {
         self.row_labels.insert(id, label.into());
+        self.row_width_dirty = true;
     }
 
     /// 查询指定行的显示标签文本。
@@ -1473,6 +1634,7 @@ impl TreeViewState {
     /// 清空全部已注册的行显示标签。
     pub fn clear_row_labels(&mut self) {
         self.row_labels.clear();
+        self.row_width_dirty = true;
     }
 
     /// 重建扁平化行的前置分隔线前缀和表，使分隔线计数与首行定位维持 O(1) / O(log N)。
@@ -2749,38 +2911,47 @@ impl TreeViewState {
 
 
 
-    /// 估算单行在给定缩进下的内容宽度（无任何深度上限截断）。
-    fn estimate_row_width_with_indent(&self, row: TreeRow, indent: f32) -> f32 {
+    /// 估算单行在给定缩进与缩进策略下的内容宽度（覆盖 CJK 全角宽字符并优先采用显式行宽缓存）。
+    fn estimate_row_width_with_policy(
+        &self,
+        row: TreeRow,
+        indent: f32,
+        policy: TreeIndentPolicy,
+    ) -> f32 {
         if let Some(&w) = self.row_widths.get(&row.id) {
             return w.max(0.0);
         }
         let has_icon = self.row_icons.contains_key(&row.id);
-        let base = f32::from(row.depth) * indent
+        let base = policy.indent_px(row.depth, indent)
             + 32.0
+            + policy.depth_badge_reserve(row.depth)
             + if has_icon {
                 TREE_ICON_SIZE + TREE_ICON_GAP
             } else {
                 0.0
             };
-        let char_w = if self.row_height() <= TREE_ROW_DENSE + 0.5 {
-            TREE_FONT_SIZE_DENSE * 0.58
+        let font_size = if self.row_height() <= TREE_ROW_DENSE + 0.5 {
+            TREE_FONT_SIZE_DENSE
         } else {
-            TREE_FONT_SIZE * 0.58
+            TREE_FONT_SIZE
         };
         let label_w = if let Some(spans) = self.row_label_spans.get(&row.id) {
-            let chars: usize = spans.iter().map(|s| s.text.chars().count()).sum();
-            (chars as f32 * char_w).max(TREE_MIN_LABEL_WIDTH)
+            let estimated: f32 = spans
+                .iter()
+                .map(|s| estimate_text_width(&s.text, font_size))
+                .sum();
+            estimated.max(TREE_MIN_LABEL_WIDTH)
         } else if let Some(label) = self.row_labels.get(&row.id) {
-            (label.chars().count() as f32 * char_w).max(TREE_MIN_LABEL_WIDTH)
+            estimate_text_width(label, font_size).max(TREE_MIN_LABEL_WIDTH)
         } else {
             TREE_MIN_LABEL_WIDTH
         };
         let mut trailing_w = 16.0;
         if let Some(badge) = self.row_trailing_badges.get(&row.id) {
-            trailing_w += badge.text.chars().count() as f32 * (TREE_FONT_SIZE_DENSE * 0.58) + 18.0;
+            trailing_w += estimate_text_width(&badge.text, TREE_FONT_SIZE_DENSE) + 18.0;
         }
         if let Some((sec, _)) = self.row_secondary_texts.get(&row.id) {
-            trailing_w += sec.chars().count() as f32 * (TREE_FONT_SIZE_DENSE * 0.58) + 12.0;
+            trailing_w += estimate_text_width(sec, TREE_FONT_SIZE_DENSE) + 12.0;
         }
         if let Some(dots) = self.row_status_dots.get(&row.id) {
             trailing_w += dots.len() as f32 * 10.0 + 4.0;
@@ -2794,14 +2965,16 @@ impl TreeViewState {
     /// 重新统计当前扁平化行集合的最大内容宽度缓存（O(N)，仅在 `rebuild` 或行宽更新时调用）。
     fn recompute_max_row_width(&mut self) {
         let indent = self.cached_indent;
+        let policy = self.cached_indent_policy;
         let mut max_w = 0.0f32;
         for &row in &self.order {
-            let w = self.estimate_row_width_with_indent(row, indent);
+            let w = self.estimate_row_width_with_policy(row, indent, policy);
             if w > max_w {
                 max_w = w;
             }
         }
         self.cached_max_row_width = max_w;
+        self.row_width_dirty = false;
     }
 
     /// 为指定行设置精确测量的内容宽度（用于开启水平滚动时的精确滚动条与偏移钳制）。
@@ -2812,6 +2985,7 @@ impl TreeViewState {
             0.0
         };
         self.row_widths.insert(occurrence_key, w);
+        self.row_width_dirty = true;
         if w > self.cached_max_row_width {
             self.cached_max_row_width = w;
         }
@@ -2835,7 +3009,22 @@ impl TreeViewState {
     /// 当前追踪的最大内容宽度（逻辑像素，无深度截断）。
     #[must_use]
     pub fn content_width(&self) -> f32 {
-        self.cached_max_row_width.max(self.explicit_content_width)
+        let base_w = if self.row_width_dirty {
+            self.order
+                .iter()
+                .copied()
+                .map(|r| {
+                    self.estimate_row_width_with_policy(
+                        r,
+                        self.cached_indent,
+                        self.cached_indent_policy,
+                    )
+                })
+                .fold(0.0f32, f32::max)
+        } else {
+            self.cached_max_row_width
+        };
+        base_w.max(self.explicit_content_width)
     }
 
     /// 在给定描述符下计算有效水平内容宽度（至少不小于视口宽度）。
@@ -2844,13 +3033,16 @@ impl TreeViewState {
         if !desc.horizontal_scroll {
             return desc.rect.size.x;
         }
-        let base_w = if (desc.indent - self.cached_indent).abs() <= f32::EPSILON {
+        let base_w = if !self.row_width_dirty
+            && (desc.indent - self.cached_indent).abs() <= f32::EPSILON
+            && desc.indent_policy == self.cached_indent_policy
+        {
             self.cached_max_row_width
         } else {
             self.order
                 .iter()
                 .copied()
-                .map(|r| self.estimate_row_width_with_indent(r, desc.indent))
+                .map(|r| self.estimate_row_width_with_policy(r, desc.indent, desc.indent_policy))
                 .fold(0.0f32, f32::max)
         };
         base_w.max(self.explicit_content_width).max(desc.rect.size.x)
@@ -3689,15 +3881,80 @@ impl TreeViewState {
         if self.horizontal_scroll_enabled {
             scroll_desc.axis = ScrollAxis::Both;
         }
-        self.apply_reveal_for_row(item, row, rh, self.cached_indent, &scroll_desc, options);
+        self.apply_reveal_for_row(
+            item,
+            row,
+            rh,
+            self.cached_indent,
+            self.cached_indent_policy,
+            &scroll_desc,
+            options,
+        );
     }
 
+    /// 在开启水平滚动时，以最小位移将指定行（`occurrence_key`）的有效水平区段带入水平可视区并钳制至合法边界。
+    ///
+    /// - 未开启 `desc.horizontal_scroll`、视口宽度无效或目标行不可见时，为无操作并返回 `false`；
+    /// - 目标行已处于当前水平可视区内时保持零位移并返回 `false`；
+    /// - 越界时执行最小必要水平位移并钳制至合法滚动区间，发生位移时返回 `true`。
+    pub fn ensure_row_horizontally_visible(
+        &mut self,
+        desc: &TreeViewDesc,
+        occurrence_key: u64,
+        behavior: ScrollBehavior,
+    ) -> bool {
+        if !desc.horizontal_scroll || desc.rect.size.x <= 0.0 {
+            return false;
+        }
+        let Some(row) = self.order.iter().copied().find(|r| r.id == occurrence_key) else {
+            return false;
+        };
+        let scroll_desc = self.effective_scroll_desc(desc);
+        let current = self.scroll.offset();
+        let vp_w = desc.rect.size.x;
+        let row_left = desc.indent_for_depth(row.depth) + 14.0;
+        let desired_left = (row_left - TREE_REVEAL_HORIZONTAL_MARGIN).max(0.0);
+        let row_right = self
+            .estimate_row_width_with_policy(row, desc.indent, desc.indent_policy)
+            .max(row_left + TREE_MIN_LABEL_WIDTH);
+        let span_width = row_right - desired_left;
+
+        let target_x = if span_width <= vp_w {
+            if row_left < current.x {
+                desired_left
+            } else if row_right > current.x + vp_w {
+                row_right - vp_w
+            } else {
+                current.x
+            }
+        } else {
+            let lead_end = (row_left + TREE_MIN_LABEL_WIDTH).min(row_right);
+            if row_left < current.x || lead_end > current.x + vp_w {
+                desired_left
+            } else {
+                current.x
+            }
+        };
+
+        let clamped = scroll_desc.clamp_offset(Vec2::new(target_x, current.y));
+        if (clamped.x - current.x).abs() <= f32::EPSILON {
+            return false;
+        }
+        match behavior {
+            ScrollBehavior::Instant => self.scroll.jump_to(&scroll_desc, clamped),
+            ScrollBehavior::Smooth => self.scroll.scroll_to(&scroll_desc, clamped),
+        }
+        true
+    }
+
+    #[expect(clippy::too_many_arguments)]
     fn apply_reveal_for_row(
         &mut self,
         item: usize,
         row: TreeRow,
         row_height: f32,
         indent: f32,
+        indent_policy: TreeIndentPolicy,
         scroll_desc: &ScrollViewDesc,
         options: TreeRevealOptions,
     ) {
@@ -3719,9 +3976,13 @@ impl TreeViewState {
         };
 
         let target_x = if scroll_desc.axis.horizontal() && scroll_desc.rect.size.x > 0.0 {
-            let chevron_x = f32::from(row.depth) * indent + 14.0;
+            let indent_offset = indent_policy.indent_px(row.depth, indent);
+            let chevron_x = indent_offset + 14.0;
             let desired_left = (chevron_x - TREE_REVEAL_HORIZONTAL_MARGIN).max(0.0);
-            let label_lead_end = f32::from(row.depth) * indent + 32.0 + TREE_MIN_LABEL_WIDTH;
+            let label_lead_end = indent_offset
+                + 32.0
+                + indent_policy.depth_badge_reserve(row.depth)
+                + TREE_MIN_LABEL_WIDTH;
             if chevron_x < current.x + TREE_REVEAL_HORIZONTAL_MARGIN
                 || label_lead_end > current.x + scroll_desc.rect.size.x
             {
@@ -3770,8 +4031,12 @@ impl TreeViewState {
         self.set_viewport_height(desc.rect.size.y);
         self.set_viewport_width(desc.rect.size.x);
         self.horizontal_scroll_enabled = desc.horizontal_scroll;
-        if (self.cached_indent - desc.indent).abs() > f32::EPSILON {
+        if self.row_width_dirty
+            || (self.cached_indent - desc.indent).abs() > f32::EPSILON
+            || self.cached_indent_policy != desc.indent_policy
+        {
             self.cached_indent = desc.indent;
+            self.cached_indent_policy = desc.indent_policy;
             self.recompute_max_row_width();
         }
         if desc.rect.size.x <= 0.0 || desc.rect.size.y <= 0.0 {
@@ -3782,7 +4047,15 @@ impl TreeViewState {
         {
             let row = self.order[item];
             let sd = self.effective_scroll_desc(desc);
-            self.apply_reveal_for_row(item, row, desc.row_height, desc.indent, &sd, pending.options);
+            self.apply_reveal_for_row(
+                item,
+                row,
+                desc.row_height,
+                desc.indent,
+                desc.indent_policy,
+                &sd,
+                pending.options,
+            );
         }
         let scroll_desc = self.effective_scroll_desc(desc);
         let clamped_scroll_y = scroll_desc.clamp_offset(self.scroll.offset()).y;
@@ -4118,10 +4391,74 @@ impl TreeViewTokens {
     }
 }
 
-/// 计算单行文本标签的建议起始 X 坐标（对齐箭头热区与可选 `16×16` 图标槽）。
+/// 计算单行紧凑深度徽章 `L<depth>` 的渲染矩形（位于折叠箭头旁，仅在封顶压缩策略且 `depth > 14` 时返回 `Some`）。
+#[must_use]
+pub fn tree_row_depth_badge_rect(
+    desc: &TreeViewDesc,
+    row_rect: Rect,
+    depth: u16,
+    scroll_x: f32,
+) -> Option<Rect> {
+    if !desc.indent_policy.shows_depth_badge(depth) {
+        return None;
+    }
+    let shift = if desc.horizontal_scroll && scroll_x.is_finite() {
+        scroll_x.max(0.0)
+    } else {
+        0.0
+    };
+    let arrow_x = row_rect.origin.x + desc.indent_for_depth(depth) + 14.0 - shift;
+    let badge_w = desc.indent_policy.depth_badge_width(depth);
+    let badge_h = (row_rect.size.y - 8.0).clamp(14.0, 18.0);
+    let badge_y = row_rect.origin.y + (row_rect.size.y - badge_h) * 0.5;
+    Some(Rect::new(arrow_x + 16.0, badge_y, badge_w, badge_h))
+}
+
+/// 计算单行在当前水平视口内可见的缩进参考线层级区间（严格 O(1) 常数上界）。
+#[must_use]
+fn visible_indent_guide_range(
+    desc: &TreeViewDesc,
+    rect: Rect,
+    depth: u16,
+    scroll_x: f32,
+) -> std::ops::Range<u16> {
+    if !desc.indent_guides || depth == 0 || rect.size.x <= 0.0 {
+        return 0..0;
+    }
+    let indent = desc.indent;
+    if !indent.is_finite() || indent <= 0.0 {
+        return 0..0;
+    }
+    match desc.indent_policy {
+        TreeIndentPolicy::CappedCompressed => {
+            0..depth.min(TREE_INDENT_COMPRESS_CAP_DEPTH)
+        }
+        TreeIndentPolicy::Linear => {
+            let max_depth = usize::from(depth);
+            let min_f = ((scroll_x - indent * 0.5) / indent).floor();
+            let max_f = ((rect.size.x + scroll_x - indent * 0.5) / indent).ceil();
+            if max_f < 0.0 {
+                return 0..0;
+            }
+            let start = if min_f <= 0.0 {
+                0usize
+            } else {
+                (min_f as usize).min(max_depth)
+            };
+            let raw_end = ((max_f.max(0.0) as usize).saturating_add(1)).min(max_depth);
+            let end = raw_end.min(start.saturating_add(TREE_MAX_VISIBLE_INDENT_GUIDES));
+            (start as u16)..(end as u16)
+        }
+    }
+}
+
+/// 计算单行文本标签的建议起始 X 坐标（对齐箭头热区、可选深度徽章与 `16×16` 图标槽）。
 #[must_use]
 pub fn tree_row_label_x(desc: &TreeViewDesc, depth: u16, has_icon: bool) -> f32 {
-    let base = desc.rect.origin.x + f32::from(depth) * desc.indent + 32.0;
+    let base = desc.rect.origin.x
+        + desc.indent_for_depth(depth)
+        + 32.0
+        + desc.indent_policy.depth_badge_reserve(depth);
     if has_icon {
         base + TREE_ICON_SIZE + TREE_ICON_GAP
     } else {
@@ -4359,9 +4696,17 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     shaper: Option<&mut F>,
 ) -> WidgetOutput {
     let disabled = control.disabled;
-    let mut primitives = Vec::with_capacity(10 + label.len() + row.row.depth as usize);
-    let mut payloads = Vec::with_capacity(label.len() + 4);
     let rect = row.rect;
+    // 仅当启用水平滚动时扣除 `scroll_x`；默认 `horizontal_scroll == false` 时恒为 `0.0`，保持零像素回归。
+    let scroll_x = if desc.horizontal_scroll && options.scroll_x.is_finite() {
+        options.scroll_x.max(0.0)
+    } else {
+        0.0
+    };
+    let guide_range = visible_indent_guide_range(desc, rect, row.row.depth, scroll_x);
+    let visible_guide_cap = guide_range.len().min(TREE_MAX_VISIBLE_INDENT_GUIDES);
+    let mut primitives = Vec::with_capacity(12 + label.len() + visible_guide_cap);
+    let mut payloads = Vec::with_capacity(label.len() + 4);
 
     let context_target = !disabled && options.context_target;
     let drop_target = !disabled && (options.drop_target || desc.drop_target == Some(row.row.id));
@@ -4474,19 +4819,14 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         outline_role,
     )];
 
-    // 仅当启用水平滚动时扣除 `scroll_x`；默认 `horizontal_scroll == false` 时恒为 `0.0`，保持零像素回归。
-    let scroll_x = if desc.horizontal_scroll && options.scroll_x.is_finite() {
-        options.scroll_x.max(0.0)
-    } else {
-        0.0
-    };
-
-    // 每个深度层级一条参考线，停在箭头列之前（导航窗格模式下默认关闭）。
+    // 仅遍历并绘制落入当前水平视口范围内的缩进参考线，确保万级深度下严格 O(1)。
     let indent = desc.indent;
     if desc.indent_guides {
-        for level in 0..row.row.depth as usize {
-            let x = rect.origin.x + level as f32 * indent + indent * 0.5 - scroll_x;
-            if desc.horizontal_scroll && (x < rect.origin.x || x > rect.max().x) {
+        for level in guide_range {
+            let level_start = desc.indent_policy.indent_px(level, indent);
+            let level_end = desc.indent_policy.indent_px(level.saturating_add(1), indent);
+            let x = rect.origin.x + (level_start + level_end) * 0.5 - scroll_x;
+            if x < rect.origin.x || x > rect.max().x {
                 continue;
             }
             let guide = Rect::new(x, rect.origin.y, 1.0, rect.size.y);
@@ -4508,7 +4848,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
 
     // ExpandCollapseChevron 左侧 Padding = 14，字形 12 × 12，独立热区 20 × 20。
     let show_chevron = row.row.has_children && !options.hide_expand_chevron;
-    let arrow_x = rect.origin.x + row.row.depth as f32 * indent + 14.0 - scroll_x;
+    let arrow_x = rect.origin.x + desc.indent_for_depth(row.row.depth) + 14.0 - scroll_x;
     let centre = [arrow_x + 6.0, rect.origin.y + rect.size.y * 0.5];
     if show_chevron {
         // 朝右的箭头；展开状态时向下旋转。加载期间调低对比度提示正在拉取。
@@ -4548,9 +4888,60 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         }
     }
 
-    // 16×16 前置行图标槽（位于箭头热区之后、标签文本之前）
+    let mut shaper = shaper;
+    // 封顶压缩缩进策略在深度 > 14 时于折叠箭头旁渲染紧凑深度徽章 `L<depth>`。
+    if let (Some(badge_rect), Some(badge_text)) = (
+        tree_row_depth_badge_rect(desc, rect, row.row.depth, scroll_x),
+        desc.indent_policy.depth_badge_text(row.row.depth),
+    ) && (!desc.horizontal_scroll
+        || (badge_rect.max().x >= rect.origin.x && badge_rect.origin.x <= rect.max().x))
+    {
+        let badge_font_size =
+            TREE_FONT_SIZE_DENSE.min(unbound_theme::typography::font_size::MICRO);
+        let mut pill = surface(badge_rect, badge_rect.size.y * 0.5, Token::HOVER, row_z);
+        pill.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(row_z, row_opacity);
+        primitives.push(pill);
+        let pad_x = 4.0f32;
+        let badge_quads = if let Some(shape_fn) = shaper.as_deref_mut() {
+            shape_fn(
+                &badge_text,
+                Vec2::new(
+                    badge_rect.origin.x + pad_x,
+                    badge_rect.origin.y + (badge_rect.size.y - badge_font_size) * 0.5,
+                ),
+                badge_font_size,
+            )
+        } else if let Some(ctx) = text_ctx.as_deref_mut() {
+            ctx.shape_line(
+                &badge_text,
+                badge_rect,
+                badge_font_size,
+                unbound_theme::typography::weight::REGULAR,
+                AlignX::Center,
+                AlignY::Middle,
+            )
+        } else {
+            Vec::new()
+        };
+        if !badge_quads.is_empty() {
+            glyphs_with_opacity(
+                &badge_quads,
+                if disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::TEXT_SECONDARY
+                },
+                row_opacity,
+                row_z,
+                &mut primitives,
+                &mut payloads,
+            );
+        }
+    }
+
+    // 16×16 前置行图标槽（位于箭头热区与可选深度徽章之后、标签文本之前）
     let icon_rect = Rect::new(
-        arrow_x + 16.0,
+        arrow_x + 16.0 + desc.indent_policy.depth_badge_reserve(row.row.depth),
         rect.origin.y + (rect.size.y - TREE_ICON_SIZE) * 0.5,
         TREE_ICON_SIZE,
         TREE_ICON_SIZE,
@@ -4611,7 +5002,6 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         );
     }
 
-    let mut shaper = shaper;
     let mut shortcut_right_used = 0.0f32;
     let mut shortcut_a11y = String::new();
     if let Some(spec) = options.shortcut.as_ref().filter(|s| !s.is_empty()) {
@@ -5007,9 +5397,9 @@ pub fn emit_tree_skeleton_row(
 ) -> WidgetOutput {
     let row_z = desc.z.saturating_add(1);
     let alpha = opacity.clamp(0.0, 1.0);
-    let arrow_x = row_rect.origin.x + f32::from(depth) * desc.indent + 14.0;
+    let arrow_x = row_rect.origin.x + desc.indent_for_depth(depth) + 14.0;
     let icon_rect = Rect::new(
-        arrow_x + 16.0,
+        arrow_x + 16.0 + desc.indent_policy.depth_badge_reserve(depth),
         row_rect.origin.y + (row_rect.size.y - TREE_ICON_SIZE) * 0.5,
         TREE_ICON_SIZE,
         TREE_ICON_SIZE,
@@ -8629,5 +9019,305 @@ mod tests {
             Some(TreeViewContextAction::ExpandToDepth(16))
         );
     }
-}
 
+    #[test]
+    fn indent_policy_linear_default_zero_regression_and_capped_compressed_curve_with_depth_badge() {
+        assert_eq!(TreeIndentPolicy::default(), TreeIndentPolicy::Linear);
+        let linear_desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, TREE_ROW * 6.0));
+        assert_eq!(linear_desc.indent_policy, TreeIndentPolicy::Linear);
+        assert!((linear_desc.indent_for_depth(0) - 0.0).abs() < 1e-4);
+        assert!((linear_desc.indent_for_depth(20) - 20.0 * TREE_INDENT).abs() < 1e-4);
+        assert!(tree_row_depth_badge_rect(&linear_desc, linear_desc.rect, 20, 0.0).is_none());
+
+        let capped_desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, TREE_ROW * 6.0))
+            .with_indent_policy(TreeIndentPolicy::CappedCompressed);
+
+        // 0..=6 层严格按 16px 线性递增
+        for depth in 0..=6u16 {
+            let expected = f32::from(depth) * TREE_INDENT;
+            assert!(
+                (capped_desc.indent_for_depth(depth) - expected).abs() < 1e-4,
+                "depth {depth} should be linear {expected}, got {}",
+                capped_desc.indent_for_depth(depth)
+            );
+            assert!(
+                tree_row_depth_badge_rect(&capped_desc, capped_desc.rect, depth, 0.0).is_none()
+            );
+        }
+
+        // 7..=14 层阶梯衰减且严格单调递增，步长小于 16px
+        let mut prev = capped_desc.indent_for_depth(6);
+        let mut prev_step = TREE_INDENT;
+        for depth in 7..=14u16 {
+            let cur = capped_desc.indent_for_depth(depth);
+            let step = cur - prev;
+            assert!(step > 0.0, "depth {depth} must increase monotonically");
+            assert!(
+                step < TREE_INDENT,
+                "depth {depth} step ({step}) must decay below linear indent"
+            );
+            assert!(
+                step <= prev_step + 1e-4,
+                "depth {depth} step ({step}) must be non-increasing vs prev ({prev_step})"
+            );
+            assert!(
+                tree_row_depth_badge_rect(&capped_desc, capped_desc.rect, depth, 0.0).is_none()
+            );
+            prev = cur;
+            prev_step = step;
+        }
+
+        // >14 层封顶在 144..=160px 区间内保持恒定
+        let cap = capped_desc.indent_for_depth(14);
+        assert!(
+            (144.0..=160.0).contains(&cap),
+            "capped indent {cap} must be in 144..=160px"
+        );
+        for depth in [15u16, 24, 128, 16_380, u16::MAX] {
+            assert!(
+                (capped_desc.indent_for_depth(depth) - cap).abs() < 1e-4,
+                "depth {depth} must stay capped at {cap}"
+            );
+            assert!(
+                tree_row_depth_badge_rect(&capped_desc, capped_desc.rect, depth, 0.0).is_some(),
+                "depth {depth} must expose a depth badge rect"
+            );
+            assert_eq!(
+                capped_desc.indent_policy.depth_badge_text(depth).as_deref(),
+                Some(format!("L{depth}").as_str())
+            );
+        }
+
+        // 发射验证：depth = 15 与 depth = 16_380 在折叠箭头旁渲染 `L<depth>` 深度徽章
+        for depth in [15u16, 16_380] {
+            let row = TreeViewRow {
+                row: TreeRow::new(u64::from(depth), depth, true),
+                item: 0,
+                rect: Rect::new(0.0, 0.0, 260.0, TREE_ROW),
+            };
+            let mut shaped_texts = Vec::new();
+            let out = emit_tree_row_with_options_and_shaper(
+                &capped_desc,
+                &row,
+                TreeRowIcon::None,
+                TreeRowOptions::new(),
+                false,
+                ControlState::default(),
+                &[],
+                TreeViewTokens::standard(),
+                |text, _origin, _size| {
+                    shaped_texts.push(text.to_owned());
+                    Vec::new()
+                },
+            );
+            assert!(
+                shaped_texts.iter().any(|t| t == &format!("L{depth}")),
+                "expected depth badge text L{depth}, shaped={shaped_texts:?}"
+            );
+            assert!(
+                out.primitives.len() >= 4,
+                "depth badge pill surface should be emitted"
+            );
+        }
+    }
+
+    #[test]
+    fn extreme_depth_o1_allocation_guide_clipping_and_bounded_content_width() {
+        for depth in [16_380u16, u16::MAX] {
+            for policy in [TreeIndentPolicy::Linear, TreeIndentPolicy::CappedCompressed] {
+                for guides in [false, true] {
+                    let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 240.0, TREE_ROW * 4.0))
+                        .with_indent_policy(policy)
+                        .with_indent_guides(guides)
+                        .with_horizontal_scroll(true);
+                    let row = TreeViewRow {
+                        row: TreeRow::new(1, depth, true),
+                        item: 0,
+                        rect: Rect::new(0.0, 0.0, 240.0, TREE_ROW),
+                    };
+                    let out = emit_tree_row_with_options(
+                        &desc,
+                        &row,
+                        TreeRowIcon::None,
+                        TreeRowOptions::new(),
+                        false,
+                        ControlState::default(),
+                        &[],
+                        TreeViewTokens::standard(),
+                    );
+                    assert!(
+                        out.primitives.capacity() <= 256,
+                        "O(1) allocation violated for depth={depth} policy={policy:?} guides={guides}: cap={}",
+                        out.primitives.capacity()
+                    );
+                    assert!(
+                        out.primitives.len() <= 256,
+                        "O(1) primitive count violated for depth={depth} policy={policy:?} guides={guides}: len={}",
+                        out.primitives.len()
+                    );
+                    let guide_xs: Vec<f32> = out
+                        .primitives
+                        .iter()
+                        .filter(|p| p.prim_type() == PrimType::Line)
+                        .map(|p| p.local_pos[0])
+                        .collect();
+                    if !guides {
+                        assert!(guide_xs.is_empty());
+                    } else {
+                        assert!(
+                            guide_xs
+                                .iter()
+                                .all(|&x| x >= row.rect.origin.x && x <= row.rect.max().x),
+                            "all emitted indent guides must be clipped to row viewport"
+                        );
+                    }
+                }
+            }
+
+            // CappedCompressed 下极端深度 content_width_for_desc 具备明确有限上界
+            let roots = [TreeRow::new(1, depth, false)];
+            let mut state = TreeViewState::new(TREE_ROW);
+            state.set_row_label(1, "ExtremeDepthLeaf");
+            state.rebuild(&roots, |_| Vec::new());
+
+            let capped_desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 240.0, TREE_ROW * 4.0))
+                .with_indent_policy(TreeIndentPolicy::CappedCompressed)
+                .with_horizontal_scroll(true);
+            let capped_w = state.content_width_for_desc(&capped_desc);
+            assert!(
+                capped_w.is_finite() && capped_w < 1_000.0,
+                "capped content_width_for_desc at depth {depth} must stay bounded, got {capped_w}"
+            );
+        }
+    }
+
+    #[test]
+    fn cjk_fullwidth_row_width_estimation_and_explicit_width_precedence() {
+        let roots = [TreeRow::new(1, 0, false)];
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 120.0, TREE_ROW * 4.0))
+            .with_horizontal_scroll(true);
+
+        // 1. row_labels：等字符数（16 字符）CJK 全角文本显著宽于 ASCII
+        let ascii_16 = "abcdefghijklmnop";
+        let cjk_16 = "\u{6587}\u{6863}\u{76EE}\u{5F55}\u{6811}\u{5F62}\u{89C6}\u{56FE}\u{6D4B}\u{8BD5}\u{5168}\u{89D2}\u{5B57}\u{7B26}\u{5BBD}\u{5EA6}";
+        assert_eq!(ascii_16.chars().count(), 16);
+        assert_eq!(cjk_16.chars().count(), 16);
+
+        let mut ascii_state = TreeViewState::new(TREE_ROW);
+        ascii_state.set_row_label(1, ascii_16);
+        ascii_state.rebuild(&roots, |_| Vec::new());
+
+        let mut cjk_state = TreeViewState::new(TREE_ROW);
+        cjk_state.set_row_label(1, cjk_16);
+        cjk_state.rebuild(&roots, |_| Vec::new());
+
+        let ascii_w = ascii_state.content_width_for_desc(&desc);
+        let cjk_w = cjk_state.content_width_for_desc(&desc);
+        let expected_delta = 16.0 * TREE_FONT_SIZE * (1.0 - 0.58);
+        assert!(
+            cjk_w > ascii_w + expected_delta * 0.9,
+            "CJK label width ({cjk_w}) should exceed ASCII ({ascii_w}) by ~{expected_delta}"
+        );
+
+        // 2. row_label_spans / trailing_badge / secondary_text 均覆盖 CJK 宽字符
+        let mut span_ascii = TreeViewState::new(TREE_ROW);
+        span_ascii.set_row_label_spans(1, vec![TreeRowLabelSpan::new(ascii_16, Token::TEXT_PRIMARY)]);
+        span_ascii.set_row_trailing_badge(
+            1,
+            Some(TreeRowBadge::new("abcd", Token::TEXT_PRIMARY, Token::HOVER)),
+        );
+        span_ascii.set_row_secondary_text(1, Some("123456"), None);
+        span_ascii.rebuild(&roots, |_| Vec::new());
+
+        let mut span_cjk = TreeViewState::new(TREE_ROW);
+        span_cjk.set_row_label_spans(1, vec![TreeRowLabelSpan::new(cjk_16, Token::TEXT_PRIMARY)]);
+        span_cjk.set_row_trailing_badge(
+            1,
+            Some(TreeRowBadge::new(
+                "\u{5DF2}\u{5B8C}\u{6210}\u{9879}",
+                Token::TEXT_PRIMARY,
+                Token::HOVER,
+            )),
+        );
+        span_cjk.set_row_secondary_text(
+            1,
+            Some("\u{6B21}\u{7EA7}\u{8BF4}\u{660E}\u{6587}\u{672C}"),
+            None,
+        );
+        span_cjk.rebuild(&roots, |_| Vec::new());
+
+        assert!(
+            span_cjk.content_width_for_desc(&desc) > span_ascii.content_width_for_desc(&desc) + 80.0,
+            "CJK spans + badge + secondary text must estimate significantly wider than ASCII"
+        );
+
+        // 3. 显式行宽设置优先覆盖估算值
+        cjk_state.set_row_width(1, 512.0);
+        assert!(
+            (cjk_state.content_width_for_desc(&desc) - 512.0).abs() < 1e-3,
+            "explicit set_row_width must take precedence over estimation"
+        );
+    }
+
+    #[test]
+    fn ensure_row_horizontally_visible_noop_minimal_shift_and_clamping() {
+        let roots = [TreeRow::new(1, 0, true)];
+        let children = |id: u64| -> Vec<TreeRow> {
+            match id {
+                1 => vec![TreeRow::new(2, 6, true)],
+                2 => vec![TreeRow::new(3, 14, false)],
+                _ => Vec::new(),
+            }
+        };
+        let mut state = TreeViewState::new(TREE_ROW);
+        state.set_row_label(1, "Root");
+        state.set_row_label(2, "MidNode");
+        state.set_row_label(3, "DeepLeafNodeName");
+        state.expand_all(&roots, children);
+
+        // 1. 关闭水平滚动时为无操作
+        let disabled_desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 220.0, TREE_ROW * 4.0));
+        assert!(!state.ensure_row_horizontally_visible(
+            &disabled_desc,
+            3,
+            ScrollBehavior::Instant,
+        ));
+        assert!((state.scroll_offset_x() - 0.0).abs() < 1e-4);
+
+        // 2. 开启水平滚动，已完全可见的根节点保持零位移
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 220.0, TREE_ROW * 4.0))
+            .with_horizontal_scroll(true);
+        let _ = state.rows(&desc);
+        assert!(!state.ensure_row_horizontally_visible(&desc, 1, ScrollBehavior::Instant));
+        assert!((state.scroll_offset_x() - 0.0).abs() < 1e-4);
+
+        // 3. 右越界（行宽 <= 视口宽）：最小位移入镜且不超滚
+        state.set_row_width(2, 260.0);
+        state.set_row_width(3, 480.0);
+        assert!(state.ensure_row_horizontally_visible(&desc, 2, ScrollBehavior::Instant));
+        // row 2: row_left = 6*16 + 14 = 110, row_right = 260, vp_w = 220 -> 最小位移 = 260 - 220 = 40
+        assert!(
+            (state.scroll_offset_x() - 40.0).abs() < 1e-3,
+            "expected minimal right shift 40.0, got {}",
+            state.scroll_offset_x()
+        );
+        // 再次调用应零位移
+        assert!(!state.ensure_row_horizontally_visible(&desc, 2, ScrollBehavior::Instant));
+
+        // 4. 目标行深处越界并钳制到 max_scroll_x = 480 - 220 = 260
+        assert!(state.ensure_row_horizontally_visible(&desc, 3, ScrollBehavior::Instant));
+        let max_scroll_x = (state.content_width_for_desc(&desc) - desc.rect.size.x).max(0.0);
+        assert!(
+            state.scroll_offset_x() <= max_scroll_x + 1e-3 && state.scroll_offset_x() > 40.0,
+            "offset {} must be clamped within (40.0, {max_scroll_x}]",
+            state.scroll_offset_x()
+        );
+
+        // 5. 左越界时平滑滚回根节点左侧并钳制至 0.0
+        assert!(state.ensure_row_horizontally_visible(&desc, 1, ScrollBehavior::Smooth));
+        assert!(state.scroll.is_animating());
+        // 立即模式直接回到 0.0
+        assert!(state.ensure_row_horizontally_visible(&desc, 1, ScrollBehavior::Instant));
+        assert!((state.scroll_offset_x() - 0.0).abs() < 1e-4);
+    }
+}

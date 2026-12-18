@@ -464,7 +464,8 @@ pub use unbound_widgets::tab_hover_preview::{
     TabPreviewTier, emit_tab_hover_preview_card,
 };
 pub use unbound_widgets::{
-    AnimatedIconDesc, ProgressDesc, ReorderMenuLabels, SpinnerDesc, TextCtx,
+    AnimatedIconDesc, ProgressDesc, ReorderMenuLabels, SpinnerDesc, TREE_INDENT_COMPRESS_CAP_DEPTH,
+    TREE_INDENT_COMPRESS_LINEAR_MAX_DEPTH, TextCtx, TreeIndentPolicy, tree_row_depth_badge_rect,
 };
 pub use unbound_widgets::{DragFeedbackHudSpec, DragHudLabels};
 pub use unbound_workspace::{
