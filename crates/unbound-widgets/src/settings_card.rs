@@ -1293,7 +1293,7 @@ mod tests {
             u32::from(Token::CARD_BORDER_HOVER.raw())
         );
 
-        // 顶边 1px 高光与底边 1px 阴影仅在 Hovered 态点亮（opacity = 1.0）。
+        // 顶边与底边保留 0 透明度占位图元以维持 24 态 stable_shape，不再绘制可见 1px 浮雕高光线。
         assert_eq!(
             hovered.primitives[0].fill_token_or_uv,
             u32::from(Token::CARD_BORDER_HOVER_TOP.raw())
