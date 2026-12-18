@@ -44,6 +44,8 @@ pub const DEFAULT_FLYOUT_SAFE_MARGIN: f32 = 8.0;
 
 /// 同类浮层叠放 Z 步进（与 `ViewBuilder::overlay_layer_z` 保持一致）。
 pub(crate) const FLYOUT_LAYER_STRIDE: u16 = 1_000;
+/// `WindowOverlay` / `FloatingChrome` 同级堆叠与相对 `WindowContentOverlay` 的最小步进跨度（`>= 128`，覆盖 `[z_base, z_base + 63]` 原子包络）。
+pub(crate) const WINDOW_OVERLAY_LAYER_STRIDE: u16 = 128;
 
 /// 单个维度（宽度或高度）的自适应或固定尺寸规格。
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -964,6 +966,16 @@ pub struct FlyoutTierAssignment {
 pub fn assign_non_overlapping_flyout_tiers(
     inputs: &[FlyoutBatchInput],
 ) -> Vec<FlyoutTierAssignment> {
+    assign_non_overlapping_flyout_tiers_with_floor(inputs, None)
+}
+
+/// 为一组活跃浮层计算非重叠同级 `split_z` 合批分配方案，并在存在激活态 `WindowContentOverlay`
+/// 时将 `FloatingChrome` / `WindowOverlay` 悬浮面的起始基线抬升至 `window_content_overlay_z + 128` 以上。
+#[must_use]
+pub fn assign_non_overlapping_flyout_tiers_with_floor(
+    inputs: &[FlyoutBatchInput],
+    window_content_overlay_z: Option<u16>,
+) -> Vec<FlyoutTierAssignment> {
     use unbound_abi::ZBand;
 
     const POPUP_SUBBAND_MAX: u16 = ZBand::POPUP_MAX.saturating_sub(FLYOUT_LAYER_STRIDE - 1);
@@ -1048,7 +1060,13 @@ pub fn assign_non_overlapping_flyout_tiers(
             item.kind,
             OverlayKind::FloatingChrome | OverlayKind::WindowOverlay
         ) {
-            let batched_z = ViewBuilder::overlay_layer_z(item.kind, window_overlay_idx);
+            let step = u16::try_from(window_overlay_idx).unwrap_or(u16::MAX);
+            let floor_base = window_content_overlay_z.map_or(ZBand::WINDOW_OVERLAY_BASE, |wco_z| {
+                ZBand::WINDOW_OVERLAY_BASE.max(wco_z.saturating_add(WINDOW_OVERLAY_LAYER_STRIDE))
+            });
+            let batched_z = floor_base
+                .saturating_add(step.saturating_mul(WINDOW_OVERLAY_LAYER_STRIDE))
+                .min(WINDOW_OVERLAY_SUBBAND_MAX);
             window_overlay_idx = window_overlay_idx.saturating_add(1);
             FlyoutTierAssignment {
                 key: item.key,
@@ -2141,5 +2159,46 @@ mod tests {
         assert!(assigned[2].batched_z >= 2_980 + 128);
         assert!(assigned[3].batched_z >= 50_000 + 128);
         assert!(assigned[3].batched_z > assigned[2].batched_z);
+    }
+
+    #[test]
+    fn assign_tiers_with_window_content_overlay_lifts_floating_chrome_baseline() {
+        let inputs = [
+            FlyoutBatchInput {
+                key: 200,
+                bounds: Rect::new(10.0, 10.0, 220.0, 140.0),
+                kind: OverlayKind::FloatingChrome,
+                parent_overlay: None,
+                anchor_effective_z: None,
+            },
+            FlyoutBatchInput {
+                key: 201,
+                bounds: Rect::new(40.0, 40.0, 220.0, 140.0),
+                kind: OverlayKind::FloatingChrome,
+                parent_overlay: None,
+                anchor_effective_z: None,
+            },
+            FlyoutBatchInput {
+                key: 202,
+                bounds: Rect::new(300.0, 10.0, 180.0, 100.0),
+                kind: OverlayKind::Popover,
+                parent_overlay: None,
+                anchor_effective_z: None,
+            },
+        ];
+
+        // 存在 WindowContentOverlay (z=1020) 时，FloatingChrome 起始基线抬升至 >= 1020 + 128 = 1148。
+        let lifted = assign_non_overlapping_flyout_tiers_with_floor(&inputs, Some(1_020));
+        assert_eq!(lifted[0].batched_z, 1_020 + WINDOW_OVERLAY_LAYER_STRIDE);
+        assert_eq!(lifted[1].batched_z, 1_020 + WINDOW_OVERLAY_LAYER_STRIDE * 2);
+        assert_eq!(lifted[2].batched_z, ZBand::POPUP_BASE);
+
+        // 无 WindowContentOverlay 时保持原始 WINDOW_OVERLAY_BASE (1000)。
+        let default_assigned = assign_non_overlapping_flyout_tiers_with_floor(&inputs, None);
+        assert_eq!(default_assigned[0].batched_z, ZBand::WINDOW_OVERLAY_BASE);
+        assert_eq!(
+            default_assigned[1].batched_z,
+            ZBand::WINDOW_OVERLAY_BASE + WINDOW_OVERLAY_LAYER_STRIDE
+        );
     }
 }

@@ -4034,11 +4034,12 @@ impl WorkspaceWindowShell {
             // L3：WindowContentOverlay（位于 L0/L1/L2 之上、L4 窗口控制钮之下）
             // ----------------------------------------------------------------
             if self.window_content_overlay_active {
+                let top_inset = effective_bar_h.clamp(0.0, viewport.height().max(0.0));
                 let overlay_rect = Rect::new(
                     0.0,
-                    0.0,
+                    top_inset,
                     viewport.width().max(1.0),
-                    viewport.height().max(1.0),
+                    (viewport.height() - top_inset).max(1.0),
                 );
                 let overlay_container = RawNodeDesc::container()
                     .column()

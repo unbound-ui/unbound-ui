@@ -1,7 +1,7 @@
 //! 画布绘制列表、瓦片直通层、变换 Gizmo 与缩略小地图的延迟发射逻辑。
 
 use super::EmitCtx;
-use super::apply_z_base;
+use super::ZResolver;
 use crate::AppRuntime;
 use crate::Application;
 use crate::ExternalTextureHandle;
@@ -37,8 +37,7 @@ impl<A: Application> AppRuntime<A> {
             raster_scale,
             caret_blink_visible: true,
         };
-        let mut resolved = *desc;
-        resolved.z = entry.z_base.saturating_add(desc.z);
+        let resolved = *desc;
         let active_bounds = preview.map_or(resolved.bounds, |(_, b)| b);
         let size_glyphs = if resolved.show_size {
             let label = format!("{:.0} x {:.0}", active_bounds.size.x, active_bounds.size.y);
@@ -66,7 +65,7 @@ impl<A: Application> AppRuntime<A> {
             .output
             .sub_hits
             .extend(gizmo_out.hits.into_iter().map(|(_, hit)| hit));
-        let output = apply_z_base(gizmo_out.output, entry.z_base);
+        let output = ZResolver::apply_widget_output(gizmo_out.output, entry.z_base, entry.depth_z);
         push_resolved_widget_output(
             &mut self.collector,
             entry.key,
@@ -100,7 +99,7 @@ impl<A: Application> AppRuntime<A> {
         if rect.width() > 0.0 && rect.height() > 0.0 {
             desc.rect = rect;
         }
-        desc.z = entry.z_base.saturating_add(desc.z);
+        desc.z = ZResolver::resolve_leaf_with_headroom(entry.z_base, entry.depth_z, desc.z, 4);
         let mm_state = self
             .widget_state
             .borrow()
@@ -112,6 +111,7 @@ impl<A: Application> AppRuntime<A> {
         if out.hit.is_none() {
             out.hit = Some(hit);
         }
+        ZResolver::ensure_portal_hit_layer(&mut out, entry.z_base);
         if out.a11y.is_none() {
             out.a11y = Some(A11yNode::new(Role::Region, "Minimap", desc.rect));
         }
@@ -151,7 +151,7 @@ impl<A: Application> AppRuntime<A> {
             raster_scale,
             caret_blink_visible: true,
         };
-        let draw_z = entry.z_base.saturating_add(*depth_z);
+        let draw_z = ZResolver::resolve_leaf(entry.z_base, entry.depth_z, *depth_z);
         let needs_asset_resolve = commands.iter().any(|cmd| {
             matches!(
                 cmd,
@@ -355,7 +355,7 @@ impl<A: Application> AppRuntime<A> {
             raster_scale,
             caret_blink_visible: true,
         };
-        let draw_z = entry.z_base.saturating_add(*depth_z);
+        let draw_z = ZResolver::resolve_leaf(entry.z_base, entry.depth_z, *depth_z);
         let mut resolved = Vec::with_capacity(tiles.len());
         for tile in tiles {
             match tile.texture {

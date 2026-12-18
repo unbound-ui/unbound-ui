@@ -462,39 +462,25 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
         .expect("popup flyout backdrop");
     assert_eq!(popup_backdrop.z, ZBand::POPUP_BASE);
 
-    // 1. F1 浮层域紧致原子包络生效后，z_base=9_600 下的文本稳定收敛在 [9_600, 9_663] 内不再越界；
-    // 显式注入大偏移的 OVERFLOW_EXT (+500) 仍由带上限守卫严格钳制在 WINDOW_OVERLAY_MAX (9_999)。
-    {
+    // 1. 浮层域紧致原子包络经 ZResolver 统一收口后，z_base=9_600 下的文本与外部纹理均稳定收敛在
+    // [9_600, 9_663] 内不再越界；仅显式越界的 Backdrop 与 HitRegion 触发带上限守卫钳制到 9_999。
+    for (label, node_key) in [
+        ("overlay text", OVERFLOW_TEXT),
+        ("overlay external image", OVERFLOW_EXT),
+    ] {
         let span = rt
             .scene()
             .node_spans
-            .get(&OVERFLOW_TEXT)
+            .get(&node_key)
             .copied()
-            .expect("missing span for OVERFLOW_TEXT");
+            .unwrap_or_else(|| panic!("missing span for {label}"));
         let prims = &rt.scene().primitives[span.0 as usize..span.1 as usize];
         assert!(!prims.is_empty());
         for prim in prims {
             let z = prim.depth_u16();
             assert!(
                 (9_600..=9_663).contains(&z),
-                "overlay text must stay within compact atomic envelope [9600, 9663], got {z}"
-            );
-        }
-    }
-    {
-        let span = rt
-            .scene()
-            .node_spans
-            .get(&OVERFLOW_EXT)
-            .copied()
-            .expect("missing span for OVERFLOW_EXT");
-        let prims = &rt.scene().primitives[span.0 as usize..span.1 as usize];
-        assert!(!prims.is_empty());
-        for prim in prims {
-            assert_eq!(
-                prim.depth_u16(),
-                ZBand::WINDOW_OVERLAY_MAX,
-                "overflowing primitive for OVERFLOW_EXT must be clamped to WINDOW_OVERLAY_MAX"
+                "{label} must stay within compact atomic envelope [9600, 9663], got {z}"
             );
         }
     }
@@ -522,15 +508,10 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
         !overflows.iter().any(|r| r.key == OVERFLOW_TEXT),
         "compact overlay text must not trigger ZBand overflow, got {overflows:?}"
     );
+    // 经 ZResolver 原子包络收口后，浮层域内的 ExternalTexture(+500) 严格钳制在 [9600, 9655]，不再触发跨带越界。
     assert!(
-        overflows.iter().any(|r| {
-            r.key == OVERFLOW_EXT
-                && r.band == ZBand::WindowOverlay
-                && r.z_base == 9_600
-                && r.attempted_z == 9_600 + 500
-                && r.clamped_z == ZBand::WINDOW_OVERLAY_MAX
-        }),
-        "expected overflow record for ExternalTexture(+500), got {overflows:?}"
+        !overflows.iter().any(|r| r.key == OVERFLOW_EXT),
+        "compact overlay ExternalTexture must not trigger ZBand overflow, got {overflows:?}"
     );
     assert!(
         overflows.iter().any(|r| {
@@ -1180,5 +1161,225 @@ fn portal_child_sub_portal_z_index_clamped_within_atomic_envelope() {
     assert!(
         text_min_z > surf_max_z && text_min_z <= base_z.saturating_add(63),
         "inner text z={text_min_z} must sit strictly above sub-portal container z={surf_max_z} and within +63 envelope"
+    );
+}
+
+/// #2228 L2 回归：
+/// 1. `WindowContentOverlay`（`z=1020`）内部携带 `ExternalImage`、`ProceduralGrid`、`Checkerboard`、
+///    `Text` 与嵌套容器时，所有图元深度严格钳制在 `[1020, 1083]` 原子包络内，杜绝 `1020+690=1710` 跨层击穿；
+/// 2. 同帧挂载两个重叠的 `FloatingSurface`（`OverlayKind::FloatingChrome`）时，起始基线自动抬升至
+///    `>= 1020 + 128 = 1148` 与 `>= 1276`，且 `BoxSurface` / `BoxOutline` / `InteractiveHit` 跟随
+///    `local_z_offset` 正确随合批 `z_base` 同步抬升，彻底覆盖 `WindowContentOverlay` 内媒体；
+/// 3. 非 Portal 卡片容器（`SurfaceChrome::card`）不再将 `chrome.z` 写死为 `0`，而是沿用容器有效 `surface_z`。
+#[test]
+fn l2_window_content_overlay_media_clamped_below_floating_surface() {
+    const CARD_KEY: u64 = 0x2228_0001;
+    const CARD_TEXT_KEY: u64 = 0x2228_0002;
+    const WCO_KEY: u64 = 0x2228_0100;
+    const WCO_INNER_BOX: u64 = 0x2228_0101;
+    const WCO_EXT_IMG: u64 = 0x2228_0102;
+    const WCO_GRID: u64 = 0x2228_0103;
+    const WCO_CHECKER: u64 = 0x2228_0104;
+    const WCO_TEXT: u64 = 0x2228_0105;
+    const FLOAT_A_KEY: u64 = 0x2228_0200;
+    const FLOAT_A_BOX: u64 = 0x2228_0201;
+    const FLOAT_A_TEXT: u64 = 0x2228_0202;
+    const FLOAT_B_KEY: u64 = 0x2228_0300;
+    const FLOAT_B_TEXT: u64 = 0x2228_0301;
+
+    struct OverlayZResolverRegressionApp;
+
+    impl Application for OverlayZResolverRegressionApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            // 非 Portal 普通流式卡片容器，用于验证 SurfaceChrome 保留容器有效 surface_z（而非 0）。
+            let root_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(900.0))
+                .height(Dim::px(600.0))
+                .fill_token(u32::from(Token::SURFACE.raw()));
+            ui.container(0x2228_0000, root_desc, |root| {
+                root.card(
+                    CARD_KEY,
+                    CardDesc::new(Rect::new(0.0, 0.0, 260.0, 120.0)),
+                    |card| {
+                        card.text(CARD_TEXT_KEY, "Flow Card", TextStyle::default());
+                    },
+                );
+            });
+
+            // 窗口级内容覆盖层（关闭背景剔除以在同帧验证非 Portal 卡片与浮层共存）。
+            let wco_desc = WindowContentOverlayDesc::new(WCO_KEY)
+                .below_title_bar()
+                .opaque_occludes_background(false);
+            ui.window_content_overlay(wco_desc, |ov, _bounds| {
+                let inner = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(500.0))
+                    .height(Dim::px(400.0))
+                    .fill_token(u32::from(Token::SURFACE_RAISED.raw()))
+                    .border(u32::from(Token::CARD_BORDER.raw()), 1.0)
+                    .flags(NodeFlags::INTERACTIVE);
+                ov.container(WCO_INNER_BOX, inner, |body| {
+                    body.image_external(
+                        WCO_EXT_IMG,
+                        ExternalTextureHandle(99),
+                        Vec2::new(240.0, 160.0),
+                        unbound_widgets::ObjectFit::Contain,
+                    );
+                    body.procedural_grid(
+                        WCO_GRID,
+                        unbound_widgets::ProceduralGridDesc::new(Rect::new(0.0, 0.0, 160.0, 90.0)),
+                    );
+                    body.checkerboard(
+                        WCO_CHECKER,
+                        unbound_widgets::CheckerboardDesc::new(Rect::new(0.0, 0.0, 120.0, 80.0)),
+                    );
+                    body.text(WCO_TEXT, "Overlay Media Title", TextStyle::default());
+                });
+            });
+
+            // 两个重叠的 FloatingSurface（FloatingChrome）：验证相对 WindowContentOverlay 自动抬升并合批。
+            let float_a = FloatingSurfaceDesc::new(Vec2::new(120.0, 120.0))
+                .with_width(FlyoutExtent::fixed(240.0))
+                .with_height(FlyoutExtent::fixed(120.0));
+            ui.floating_surface(FLOAT_A_KEY, float_a, |fs| {
+                let inner_box = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(200.0))
+                    .height(Dim::px(80.0))
+                    .fill_token(u32::from(Token::SURFACE_RAISED.raw()))
+                    .border(u32::from(Token::CARD_BORDER.raw()), 1.0)
+                    .flags(NodeFlags::INTERACTIVE);
+                fs.container(FLOAT_A_BOX, inner_box, |b| {
+                    b.text(FLOAT_A_TEXT, "Floating Panel A", TextStyle::default());
+                });
+            });
+
+            let float_b = FloatingSurfaceDesc::new(Vec2::new(160.0, 150.0))
+                .with_width(FlyoutExtent::fixed(240.0))
+                .with_height(FlyoutExtent::fixed(120.0));
+            ui.floating_surface(FLOAT_B_KEY, float_b, |fs| {
+                fs.text(FLOAT_B_TEXT, "Floating Panel B", TextStyle::default());
+            });
+        }
+    }
+
+    let mut harness =
+        unbound_app::HeadlessTestHarness::new(OverlayZResolverRegressionApp, 900, 600);
+    harness.runtime_mut().set_theme(ThemeKind::Dark);
+    let _ = harness.step_frame(1.0 / 60.0);
+    assert!(
+        harness.overlay_stack_audit().is_clean(),
+        "OverlayStackAudit must stay clean with WindowContentOverlay + FloatingSurface"
+    );
+
+    let rt = harness.runtime();
+    let scene = rt.scene();
+
+    // 1. WindowContentOverlay 注册在 OverlayStack 中且基准 Z = 1020。
+    assert!(
+        rt.overlays()
+            .stack()
+            .entries()
+            .iter()
+            .any(|e| e.node == WCO_KEY),
+        "WindowContentOverlay must be registered in OverlayStack"
+    );
+    let wco_z = WINDOW_CONTENT_OVERLAY_Z_BASE;
+    assert_eq!(wco_z, 1020);
+
+    // 2. WindowContentOverlay 内部所有媒体、表面与文本均严格钳制在 [1020, 1083]。
+    let span_max_z = |key: u64| -> u16 {
+        let span = scene
+            .node_spans
+            .get(&key)
+            .copied()
+            .unwrap_or_else(|| panic!("missing span for node {key:#x}"));
+        scene.primitives[span.0 as usize..span.1 as usize]
+            .iter()
+            .map(|p| p.depth_u16())
+            .max()
+            .unwrap_or_else(|| panic!("empty primitives for node {key:#x}"))
+    };
+    let span_min_z = |key: u64| -> u16 {
+        let span = scene
+            .node_spans
+            .get(&key)
+            .copied()
+            .unwrap_or_else(|| panic!("missing span for node {key:#x}"));
+        scene.primitives[span.0 as usize..span.1 as usize]
+            .iter()
+            .map(|p| p.depth_u16())
+            .min()
+            .unwrap_or_else(|| panic!("empty primitives for node {key:#x}"))
+    };
+
+    for (label, key) in [
+        ("ExternalImage", WCO_EXT_IMG),
+        ("ProceduralGrid", WCO_GRID),
+        ("Checkerboard", WCO_CHECKER),
+        ("OverlayText", WCO_TEXT),
+    ] {
+        let min_z = span_min_z(key);
+        let max_z = span_max_z(key);
+        assert!(
+            min_z >= wco_z && max_z <= wco_z + 63,
+            "{label} z range [{min_z}, {max_z}] must stay inside [{wco_z}, {}] (no 1710 breakout)",
+            wco_z + 63
+        );
+    }
+
+    // 3. 两个 FloatingSurface 自动抬升至 >= 1020 + 128 = 1148 及 >= 1276，
+    //    且内部 BoxSurface / Text 跟随合批 z_base 同步抬升，严格高于 WindowContentOverlay 媒体。
+    let float_a_min = span_min_z(FLOAT_A_KEY);
+    let float_a_text_min = span_min_z(FLOAT_A_TEXT);
+    let float_b_min = span_min_z(FLOAT_B_KEY);
+    let float_b_text_min = span_min_z(FLOAT_B_TEXT);
+    assert!(
+        float_a_min >= wco_z + 128,
+        "FloatingSurface A z={float_a_min} must be lifted >= {}",
+        wco_z + 128
+    );
+    assert!(
+        float_a_text_min > float_a_min && float_a_text_min <= float_a_min + 63,
+        "FloatingSurface A text z={float_a_text_min} must sit inside A's atomic envelope"
+    );
+    assert!(
+        float_b_min >= float_a_min + 128,
+        "overlapping FloatingSurface B z={float_b_min} must step >= A + 128"
+    );
+    assert!(
+        float_b_text_min > float_b_min && float_b_text_min <= float_b_min + 63,
+        "FloatingSurface B text z={float_b_text_min} must sit inside B's atomic envelope"
+    );
+
+    // 验证 FloatingSurface A 内部容器的 BoxSurface（derived key）也随合批 z_base 同步抬升。
+    let float_a_box_surf = FLOAT_A_BOX
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(1);
+    let float_a_box_surf_z = span_min_z(float_a_box_surf);
+    assert!(
+        float_a_box_surf_z >= float_a_min && float_a_box_surf_z <= float_a_min + 52,
+        "FloatingSurface A inner BoxSurface z={float_a_box_surf_z} must rebase cleanly with entry.z_base={float_a_min}"
+    );
+
+    // 4. 非 Portal 卡片容器的 SurfaceChrome 不再被清零为 0，而是保留容器有效 surface_z (<= 680)。
+    let card_min_z = span_min_z(CARD_KEY);
+    assert!(
+        card_min_z > 0 && card_min_z <= 680,
+        "non-portal SurfaceChrome card z={card_min_z} must preserve container surface_z (> 0, <= 680)"
     );
 }

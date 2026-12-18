@@ -551,7 +551,20 @@ impl ViewBuilder<'_> {
             .overlays
             .open_declared_with_escape(entry, false, self.focus);
 
-        let initial_z = desc.effective_z_base();
+        let mut initial_z = desc.effective_z_base();
+        if desc.z_band == ZBand::WindowOverlay
+            && let Some(active) = self.window_content_overlay.active()
+        {
+            let window_overlay_subband_max = ZBand::WINDOW_OVERLAY_MAX
+                .saturating_sub(crate::flyout::WINDOW_OVERLAY_LAYER_STRIDE - 1);
+            initial_z = initial_z
+                .max(
+                    active
+                        .z_index
+                        .saturating_add(crate::flyout::WINDOW_OVERLAY_LAYER_STRIDE),
+                )
+                .min(window_overlay_subband_max);
+        }
         let margin = if desc.safe_margin.is_finite() && desc.safe_margin >= 0.0 {
             desc.safe_margin
         } else {

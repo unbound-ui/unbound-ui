@@ -14,6 +14,9 @@ mod overlays;
 mod scopes;
 mod surfaces;
 mod text;
+mod z_resolver;
+
+pub(crate) use z_resolver::ZResolver;
 
 use crate::AppRuntime;
 use crate::Application;
@@ -23,7 +26,6 @@ use crate::scale_text_style;
 use rustc_hash::FxHashMap;
 use unbound_abi::PORTAL_Z_BASE;
 use unbound_gpu::data::GpuClipNode;
-use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_layout::LayoutEngine;
 use unbound_layout::LayoutStats;
 use unbound_math::Rect;
@@ -54,118 +56,11 @@ pub(crate) fn apply_z_base(out: WidgetOutput, z_base: u16) -> WidgetOutput {
 /// - 常规 sub-portal（`0 < z_base < PORTAL_Z_BASE`）：维持原有线性叠加；
 /// - 主内容树（`z_base == 0`）：零改动直通。
 pub(crate) fn apply_z_base_with_depth(
-    mut out: WidgetOutput,
+    out: WidgetOutput,
     z_base: u16,
     depth_z: u16,
 ) -> WidgetOutput {
-    if z_base == 0 {
-        return out;
-    }
-    let portal_base = PORTAL_Z_BASE as u16;
-    if z_base >= portal_base {
-        let target_base = z_base.saturating_add(depth_z.min(52).saturating_add(1));
-        let max_widget_z = z_base.saturating_add(55);
-
-        let mut min_prim_z = u16::MAX;
-        for prim in &out.primitives {
-            let z = prim.depth_u16();
-            if z < portal_base {
-                min_prim_z = min_prim_z.min(z);
-            }
-        }
-        for cmd in &out.icons {
-            if cmd.options.z < portal_base {
-                min_prim_z = min_prim_z.min(cmd.options.z);
-            }
-        }
-        for surface in &out.surfaces {
-            if surface.z < portal_base {
-                min_prim_z = min_prim_z.min(surface.z);
-            }
-        }
-        let prim_baseline = if min_prim_z == u16::MAX {
-            0
-        } else {
-            min_prim_z
-        };
-
-        let mut min_hit_z = u32::MAX;
-        if let Some(hit) = out.hit.as_ref()
-            && hit.z < u32::from(portal_base)
-        {
-            min_hit_z = min_hit_z.min(hit.z);
-        }
-        for sub_hit in &out.sub_hits {
-            if sub_hit.z < u32::from(portal_base) {
-                min_hit_z = min_hit_z.min(sub_hit.z);
-            }
-        }
-        let hit_baseline = if min_hit_z == u32::MAX {
-            0
-        } else if min_prim_z != u16::MAX
-            && min_hit_z >= u32::from(prim_baseline)
-            && min_hit_z.saturating_sub(u32::from(prim_baseline)) <= 32
-        {
-            u32::from(prim_baseline)
-        } else {
-            min_hit_z
-        };
-
-        for prim in &mut out.primitives {
-            let z = prim.depth_u16();
-            if z < portal_base {
-                let rel = z.saturating_sub(prim_baseline);
-                let new_z = target_base.saturating_add(rel).min(max_widget_z);
-                let op = prim.opacity();
-                prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(new_z, op);
-            }
-        }
-        for cmd in &mut out.icons {
-            if cmd.options.z < portal_base {
-                let rel = cmd.options.z.saturating_sub(prim_baseline);
-                cmd.options.z = target_base.saturating_add(rel).min(max_widget_z);
-            }
-        }
-        for surface in &mut out.surfaces {
-            if surface.z < portal_base {
-                let rel = surface.z.saturating_sub(prim_baseline);
-                surface.z = target_base.saturating_add(rel).min(max_widget_z);
-            }
-        }
-        if let Some(hit) = out.hit.as_mut() {
-            hit.layer = unbound_input::PORTAL_LAYER;
-            if hit.z < u32::from(portal_base) {
-                let rel = u16::try_from(hit.z.saturating_sub(hit_baseline)).unwrap_or(55);
-                hit.z = u32::from(target_base.saturating_add(rel).min(max_widget_z));
-            }
-        }
-        for sub_hit in &mut out.sub_hits {
-            sub_hit.layer = unbound_input::PORTAL_LAYER;
-            if sub_hit.z < u32::from(portal_base) {
-                let rel = u16::try_from(sub_hit.z.saturating_sub(hit_baseline)).unwrap_or(55);
-                sub_hit.z = u32::from(target_base.saturating_add(rel).min(max_widget_z));
-            }
-        }
-    } else {
-        for prim in &mut out.primitives {
-            let new_z = prim.depth_u16().saturating_add(z_base);
-            let op = prim.opacity();
-            prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(new_z, op);
-        }
-        for cmd in &mut out.icons {
-            cmd.options.z = cmd.options.z.saturating_add(z_base);
-        }
-        for surface in &mut out.surfaces {
-            surface.z = surface.z.saturating_add(z_base);
-        }
-        if let Some(hit) = out.hit.as_mut() {
-            hit.z = hit.z.saturating_add(u32::from(z_base));
-        }
-        for sub_hit in &mut out.sub_hits {
-            sub_hit.z = sub_hit.z.saturating_add(u32::from(z_base));
-        }
-    }
-    out
+    ZResolver::apply_widget_output(out, z_base, depth_z)
 }
 
 /// 布局求解期按父容器可用宽度动态测量的文本节点类型（普通换行段落或自动换行富文本）。

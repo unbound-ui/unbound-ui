@@ -1,6 +1,7 @@
 //! 滚动裁剪作用域发射以及帧末滚动区与浮层收尾逻辑。
 
 use super::EmitCtx;
+use super::ZResolver;
 use crate::AppEvent;
 use crate::AppRuntime;
 use crate::Application;
@@ -50,12 +51,7 @@ impl<A: Application> AppRuntime<A> {
             .unwrap_or(rect);
         let mut scroll_desc = unbound_widgets::ScrollViewDesc::new(rect, content_size);
         scroll_desc.axis = *axis;
-        let scrollbar_offset: u16 = if i32::from(entry.z_base) >= PORTAL_Z_BASE {
-            56
-        } else {
-            740
-        };
-        scroll_desc.z = entry.z_base.saturating_add(scrollbar_offset);
+        scroll_desc.z = ZResolver::resolve_scrollbar(entry.z_base);
         scroll_desc.scrollbar_visibility = *scrollbar_visibility;
         scroll_desc.scrollbar_style = *scrollbar_style;
         scroll_desc.scrollbar_width = scrollbar_style.hit_width.max(1.0);
@@ -196,13 +192,7 @@ impl<A: Application> AppRuntime<A> {
         } else {
             unbound_widgets::scroll::SCROLL_LAYER
         };
-        let sb_z = entry
-            .z_base
-            .saturating_add(if i32::from(entry.z_base) >= PORTAL_Z_BASE {
-                56
-            } else {
-                740
-            });
+        let sb_z = ZResolver::resolve_scrollbar(entry.z_base);
         let area = LogicalViewportArea {
             id: *viewport_key,
             viewport: rect,

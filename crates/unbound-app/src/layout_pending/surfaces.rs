@@ -1,6 +1,7 @@
 //! 程序化表面、容器背板、亚克力模糊、框选叠加层与纯命中区域的延迟发射逻辑。
 
 use super::EmitCtx;
+use super::ZResolver;
 use crate::AppRuntime;
 use crate::Application;
 use crate::PendingWidget;
@@ -36,7 +37,7 @@ impl<A: Application> AppRuntime<A> {
         if desc.rect.width() <= 0.0 || desc.rect.height() <= 0.0 {
             return;
         }
-        desc.z = entry.z_base.saturating_add(desc.z);
+        desc.z = ZResolver::resolve_leaf(entry.z_base, entry.depth_z, desc.z);
         let out = unbound_widgets::emit_procedural_grid(&desc);
         push_resolved_widget_output(
             &mut self.collector,
@@ -73,7 +74,7 @@ impl<A: Application> AppRuntime<A> {
         if desc.rect.width() <= 0.0 || desc.rect.height() <= 0.0 {
             return;
         }
-        desc.z = entry.z_base.saturating_add(desc.z);
+        desc.z = ZResolver::resolve_leaf(entry.z_base, entry.depth_z, desc.z);
         let out = unbound_widgets::emit_gradient_surface(&desc);
         push_resolved_widget_output(
             &mut self.collector,
@@ -110,7 +111,7 @@ impl<A: Application> AppRuntime<A> {
         if desc.rect.width() <= 0.0 || desc.rect.height() <= 0.0 {
             return;
         }
-        desc.z = entry.z_base.saturating_add(desc.z);
+        desc.z = ZResolver::resolve_leaf(entry.z_base, entry.depth_z, desc.z);
         let out = unbound_widgets::emit_checkerboard(&desc);
         push_resolved_widget_output(
             &mut self.collector,
@@ -135,7 +136,7 @@ impl<A: Application> AppRuntime<A> {
             radii,
             shadow_blur,
             opacity,
-            z,
+            local_z_offset,
             hit_scrim,
         } = &entry.spec
         else {
@@ -150,6 +151,7 @@ impl<A: Application> AppRuntime<A> {
             raster_scale,
             caret_blink_visible: true,
         };
+        let z = ZResolver::resolve_container_element(entry.z_base, *local_z_offset);
         if rect.width() > 0.0 && rect.height() > 0.0 {
             let mut primitives = Vec::with_capacity(2);
             let clamped_opacity = opacity.clamp(0.0, 1.0);
@@ -202,9 +204,9 @@ impl<A: Application> AppRuntime<A> {
                     clamped_shadow_blur,
                     PrimType::RoundedRect,
                     SubElement::Shadow,
-                    *z,
+                    z,
                 );
-                shadow.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(*z, clamped_opacity);
+                shadow.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, clamped_opacity);
                 primitives.push(shadow);
             }
             if has_visible_surface {
@@ -231,7 +233,7 @@ impl<A: Application> AppRuntime<A> {
                     surface_shadow,
                     prim_type,
                     sub_elem,
-                    *z,
+                    z,
                 );
                 surface.fill_token_or_uv = if border_only { 0 } else { fill_word };
                 surface.border_token_or_tex = border_word;
@@ -243,14 +245,14 @@ impl<A: Application> AppRuntime<A> {
                         unbound_gpu::PrimFlags::with_sub(sub_elem, extra_flags).bits(),
                     );
                 }
-                surface.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(*z, clamped_opacity);
+                surface.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, clamped_opacity);
                 primitives.push(surface);
             }
             let hit = if *hit_scrim {
                 Some(unbound_input::HitRegion::new(
                     entry.key,
                     2,
-                    u32::from(*z),
+                    u32::from(z),
                     rect,
                 ))
             } else {
@@ -283,7 +285,7 @@ impl<A: Application> AppRuntime<A> {
             offset,
             radii,
             opacity,
-            z,
+            local_z_offset,
         } = &entry.spec
         else {
             return;
@@ -327,6 +329,7 @@ impl<A: Application> AppRuntime<A> {
                 (unbound_gpu::pack_rgba8(rgba), unbound_theme::Token::NONE)
             }
         };
+        let z = ZResolver::resolve_container_element(entry.z_base, *local_z_offset);
         let clamped_opacity = opacity.clamp(0.0, 1.0);
         let mut stroke = unbound_widgets::primitive::instance(
             expanded_rect,
@@ -337,7 +340,7 @@ impl<A: Application> AppRuntime<A> {
             0.0,
             PrimType::Stroke,
             SubElement::Border,
-            *z,
+            z,
         );
         stroke.fill_token_or_uv = 0;
         stroke.border_token_or_tex = border_word;
@@ -348,7 +351,7 @@ impl<A: Application> AppRuntime<A> {
             unbound_gpu::PrimFlags::with_sub(SubElement::Border, extra_flags).bits(),
         );
         stroke.set_corner_n(effective_n);
-        stroke.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(*z, clamped_opacity);
+        stroke.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, clamped_opacity);
         let raster_scale = ctx.raster_scale;
         let mut text_ctx = unbound_widgets::TextCtx {
             engine: &mut self.text_engine,
@@ -377,7 +380,7 @@ impl<A: Application> AppRuntime<A> {
     #[inline(never)]
     pub(super) fn emit_interactive_hit(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::InteractiveHit {
-            z,
+            local_z_offset,
             cursor,
             receive_ancestor_hover,
             block_ancestor_hover,
@@ -397,13 +400,13 @@ impl<A: Application> AppRuntime<A> {
             caret_blink_visible: true,
         };
         if rect.width() > 0.0 && rect.height() > 0.0 {
+            let z = ZResolver::resolve_container_element(entry.z_base, *local_z_offset);
             let hit = Some(
-                if i32::from(entry.z_base) >= PORTAL_Z_BASE {
-                    unbound_input::HitRegion::new(entry.key, 2, u32::from(*z), rect)
+                if ZResolver::is_portal(entry.z_base) {
+                    unbound_input::HitRegion::new(entry.key, 2, u32::from(z), rect)
                         .with_cursor(*cursor)
                 } else {
-                    unbound_input::HitRegion::ui(entry.key, u32::from(*z), rect)
-                        .with_cursor(*cursor)
+                    unbound_input::HitRegion::ui(entry.key, u32::from(z), rect).with_cursor(*cursor)
                 }
                 .with_ancestor_hover(*receive_ancestor_hover)
                 .with_block_ancestor_hover(*block_ancestor_hover),
@@ -455,15 +458,7 @@ impl<A: Application> AppRuntime<A> {
             *marquee_rect,
             rect,
             accent,
-            f32::from(
-                entry
-                    .z_base
-                    .saturating_add(if i32::from(entry.z_base) >= PORTAL_Z_BASE {
-                        58
-                    } else {
-                        745
-                    }),
-            ),
+            f32::from(ZResolver::resolve_marquee(entry.z_base)),
         );
     }
 
@@ -477,7 +472,8 @@ impl<A: Application> AppRuntime<A> {
         }
         let mut chrome = *template;
         chrome.rect = rect;
-        chrome.z = entry.z_base;
+        chrome.z =
+            ZResolver::resolve_surface_chrome(entry.z_base, entry.depth_z, chrome.role, chrome.z);
         if chrome.node == 0 {
             chrome.node = entry.key;
         }

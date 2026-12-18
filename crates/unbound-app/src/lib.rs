@@ -199,7 +199,7 @@ pub use flyout::{
     DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutAvoidanceConfig, FlyoutBatchInput, FlyoutDesc, FlyoutExtent,
     FlyoutPadding, FlyoutPlacement, FlyoutScrollBody, FlyoutSizing, FlyoutSlot, FlyoutSlots,
     FlyoutTierAssignment, FrameExclusionZoneDecl, MAX_FLYOUT_BACKDROP_TIERS,
-    assign_non_overlapping_flyout_tiers,
+    assign_non_overlapping_flyout_tiers, assign_non_overlapping_flyout_tiers_with_floor,
 };
 pub use unbound_theme::OverlayElevationTier;
 pub use unbound_widgets::overlay::{
@@ -7369,7 +7369,7 @@ pub enum WidgetSpec {
         radii: [f32; 4],
         shadow_blur: f32,
         opacity: f32,
-        z: u16,
+        local_z_offset: u16,
         hit_scrim: bool,
     },
     /// Layout-independent outset outline primitive emitted after children and node clip scope.
@@ -7379,7 +7379,7 @@ pub enum WidgetSpec {
         offset: f32,
         radii: [f32; 4],
         opacity: f32,
-        z: u16,
+        local_z_offset: u16,
     },
     /// 四向自定义双色 GPU 渐变表面。
     GradientSurface(unbound_widgets::GradientSurfaceDesc),
@@ -7387,7 +7387,7 @@ pub enum WidgetSpec {
     Checkerboard(unbound_widgets::CheckerboardDesc),
     /// 可交互容器的纯命中区域注册（可同步注册 `NodeFlags::FOCUSABLE` 焦点节点与声明式焦点框）。
     InteractiveHit {
-        z: u16,
+        local_z_offset: u16,
         cursor: CursorKind,
         receive_ancestor_hover: bool,
         block_ancestor_hover: bool,
@@ -7560,14 +7560,7 @@ pub enum WidgetSpec {
 /// - 主内容树（`z_base < PORTAL_Z_BASE`）：保持历史 `(80 + depth * 6).min(480)` 体系零扰动。
 #[must_use]
 pub(crate) const fn container_depth_z_offset(z_base: u16, depth: u16) -> u16 {
-    if z_base >= PORTAL_Z_BASE as u16 {
-        let step = depth.saturating_mul(2);
-        let clamped = if step > 48 { 48 } else { step };
-        4u16.saturating_add(clamped)
-    } else {
-        let raw = 80u16.saturating_add(depth.saturating_mul(6));
-        if raw > 480 { 480 } else { raw }
-    }
+    layout_pending::ZResolver::container_depth_offset(z_base, depth)
 }
 
 #[derive(Clone, Debug)]
@@ -9372,16 +9365,12 @@ impl<'a> ViewBuilder<'a> {
         let emits_interactive_hit =
             (is_interactive || is_focusable || declared_cursor.is_some()) && effective_key != 0;
         if emits_interactive_hit {
-            let hit_z = if is_portal_scrim {
-                next_z_base.saturating_add(1)
-            } else {
-                next_z_base.saturating_add(depth_z)
-            };
+            let hit_local_z = if is_portal_scrim { 1 } else { depth_z };
             self.pending.push(PendingWidget {
                 key: effective_key,
                 node,
                 spec: WidgetSpec::InteractiveHit {
-                    z: hit_z,
+                    local_z_offset: hit_local_z,
                     cursor: declared_cursor.unwrap_or(CursorKind::Pointer),
                     receive_ancestor_hover,
                     block_ancestor_hover: is_portal_barrier,
@@ -9395,7 +9384,6 @@ impl<'a> ViewBuilder<'a> {
             // 具备可见背景表面的容器默认注册不透明命中拦截（保持默认光标），
             // 防止浮层/菜单/面板/卡片漏加 `NodeFlags::INTERACTIVE` 时指针穿透到底层舞台；
             // 纯透明无填充的布局包装容器（`!has_surface`）与显式标注 `NodeFlags::POINTER_THROUGH` 的容器不拦截指针。
-            let hit_z = next_z_base.saturating_add(surface_depth_z);
             let barrier_key = if effective_key != 0 {
                 effective_key
             } else {
@@ -9408,7 +9396,7 @@ impl<'a> ViewBuilder<'a> {
                 key: barrier_key,
                 node,
                 spec: WidgetSpec::InteractiveHit {
-                    z: hit_z,
+                    local_z_offset: surface_depth_z,
                     cursor: CursorKind::Default,
                     receive_ancestor_hover: false,
                     block_ancestor_hover: is_portal_barrier,
@@ -9420,11 +9408,7 @@ impl<'a> ViewBuilder<'a> {
             });
         }
         if has_surface {
-            let surface_z = if is_portal_scrim {
-                next_z_base.saturating_add(1)
-            } else {
-                next_z_base.saturating_add(surface_depth_z)
-            };
+            let surface_local_z = if is_portal_scrim { 1 } else { surface_depth_z };
             self.pending.push(PendingWidget {
                 key: effective_key
                     .wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -9437,7 +9421,7 @@ impl<'a> ViewBuilder<'a> {
                     radii: desc.radius,
                     shadow_blur: desc.shadow_blur,
                     opacity: desc.opacity,
-                    z: surface_z,
+                    local_z_offset: surface_local_z,
                     hit_scrim,
                 },
                 z_base: next_z_base,
@@ -10316,13 +10300,13 @@ impl<'a> ViewBuilder<'a> {
         if desc.outline_width <= 0.0 || !outline_color.is_visible() {
             return;
         }
-        let outline_z = if z_base >= PORTAL_Z_BASE as u16 {
+        let outline_local_z = if z_base >= PORTAL_Z_BASE as u16 {
             let base = container_depth_z_offset(z_base, self.depth);
             let elevated =
                 u16::from(desc.resolved_outline_z_offset() >= unbound_abi::OUTLINE_Z_ELEVATED);
-            z_base.saturating_add(base.saturating_add(elevated))
+            base.saturating_add(elevated)
         } else {
-            z_base.saturating_add(desc.resolved_outline_z_offset())
+            desc.resolved_outline_z_offset()
         };
         self.pending.push(PendingWidget {
             key: effective_key
@@ -10335,7 +10319,7 @@ impl<'a> ViewBuilder<'a> {
                 offset: desc.outline_offset,
                 radii: desc.radius,
                 opacity: desc.opacity,
-                z: outline_z,
+                local_z_offset: outline_local_z,
             },
             z_base,
             depth_z: container_depth_z_offset(z_base, self.depth),
@@ -12053,7 +12037,12 @@ impl<'a> ViewBuilder<'a> {
         let base_depth_z = container_depth_z_offset(self.z_base, self.depth);
         let min_rel_z = base_depth_z.saturating_add(1);
         let band_max = z_band_for_base(self.z_base).max();
-        let max_rel_z = band_max.saturating_sub(1).saturating_sub(self.z_base);
+        let band_rel_max = band_max.saturating_sub(1).saturating_sub(self.z_base);
+        let max_rel_z = if layout_pending::ZResolver::is_portal(self.z_base) {
+            band_rel_max.min(layout_pending::ZResolver::CONTAINER_MAX_DEPTH_OFFSET + 1)
+        } else {
+            band_rel_max
+        };
         requested_z.max(min_rel_z).min(max_rel_z)
     }
 
@@ -12167,16 +12156,18 @@ impl<'a> ViewBuilder<'a> {
                 entry.depth_z = min_depth_z;
             }
             match &mut entry.spec {
-                WidgetSpec::BoxSurface { z, .. }
-                | WidgetSpec::InteractiveHit { z, .. }
-                | WidgetSpec::BoxOutline { z, .. } => {
-                    if *z < surface_floor {
+                WidgetSpec::BoxSurface { local_z_offset, .. }
+                | WidgetSpec::InteractiveHit { local_z_offset, .. }
+                | WidgetSpec::BoxOutline { local_z_offset, .. } => {
+                    let current_abs = z_base.saturating_add(*local_z_offset);
+                    if current_abs < surface_floor {
                         let rel = if z_base >= PORTAL_Z_BASE as u16 {
-                            (z.saturating_sub(z_base).saturating_sub(4) / 2).min(6)
+                            (local_z_offset.saturating_sub(4) / 2).min(6)
                         } else {
-                            (z.saturating_sub(z_base).saturating_sub(80) / 6).min(6)
+                            (local_z_offset.saturating_sub(80) / 6).min(6)
                         };
-                        *z = surface_floor.saturating_add(rel).min(band_max);
+                        let lifted_abs = surface_floor.saturating_add(rel).min(band_max);
+                        *local_z_offset = lifted_abs.saturating_sub(z_base);
                     }
                 }
                 WidgetSpec::Badge(b) => {
@@ -12761,6 +12752,15 @@ impl<'a> ViewBuilder<'a> {
         if self.overlays.is_dismissed(effective_key) {
             return None;
         }
+        let bounds = desc.resolve_bounds(self.ctx.viewport);
+        let overlay_z = desc.z_index.max(WINDOW_CONTENT_OVERLAY_Z_BASE);
+        let overlay_entry =
+            unbound_widgets::overlay::OverlayEntry::window_overlay(effective_key, bounds);
+        let _ = self.overlays.open_declared_with_escape(
+            overlay_entry,
+            desc.escape_dismissible,
+            self.focus,
+        );
         let layer_kind = if desc.escape_dismissible {
             unbound_widgets::overlay::OverlayLayerKind::Transient
         } else {
@@ -12772,8 +12772,6 @@ impl<'a> ViewBuilder<'a> {
             0,
             desc.escape_dismissible,
         );
-        let bounds = desc.resolve_bounds(self.ctx.viewport);
-        let overlay_z = desc.z_index.max(WINDOW_CONTENT_OVERLAY_Z_BASE);
         self.window_content_overlay
             .activate(ActiveWindowContentOverlay {
                 key: effective_key,
@@ -12821,7 +12819,7 @@ impl<'a> ViewBuilder<'a> {
                     radii: [0.0; 4],
                     shadow_blur: 0.0,
                     opacity: 1.0,
-                    z: overlay_z,
+                    local_z_offset: 0,
                     hit_scrim: true,
                 },
                 z_base: overlay_z,
@@ -13616,7 +13614,7 @@ impl<'a> ViewBuilder<'a> {
                 key: effective_key,
                 node: scroll_node,
                 spec: WidgetSpec::InteractiveHit {
-                    z: self.z_base.saturating_add(depth_z),
+                    local_z_offset: depth_z,
                     cursor: CursorKind::Default,
                     receive_ancestor_hover: false,
                     block_ancestor_hover: false,

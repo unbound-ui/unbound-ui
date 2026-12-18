@@ -27,10 +27,11 @@ use unbound_widgets::avoidance::{
 use unbound_widgets::overlay::{OverlayKind, POPUP_GAP, place_adaptive_popup};
 use unbound_world::{NodeId, UiWorld};
 
+use super::ZResolver;
 use crate::flyout::{
     ActiveResizableFlyout, DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutBatchInput, FlyoutExtent,
     FlyoutPlacement, FlyoutSizing, FrameExclusionZoneDecl, PendingFlyoutPlacement,
-    assign_non_overlapping_flyout_tiers, resolve_flyout_surface_override,
+    assign_non_overlapping_flyout_tiers_with_floor, resolve_flyout_surface_override,
 };
 use crate::persistence::AxisDesiredSize;
 use crate::resizable_popup::{
@@ -477,7 +478,14 @@ impl<A: Application> AppRuntime<A> {
         }
 
         // 执行非重叠同级 Flyout `split_z` 合批，并同步回写子树 `z_base` 与超限自动降级策略。
-        let assignments = assign_non_overlapping_flyout_tiers(&batch_inputs);
+        let active_window_content_overlay_z = self
+            .window_content_overlay
+            .active()
+            .map(|active| active.z_index);
+        let assignments = assign_non_overlapping_flyout_tiers_with_floor(
+            &batch_inputs,
+            active_window_content_overlay_z,
+        );
         let mut node_batch_map: FxHashMap<NodeId, (u16, Option<SurfaceOverride>)> =
             FxHashMap::default();
         let mut popup_slide_map: FxHashMap<u64, (Rect, unbound_anim::SlideEdge)> =
@@ -536,9 +544,11 @@ impl<A: Application> AppRuntime<A> {
                         DEFAULT_RESIZE_CORNER_SIZE_DP,
                     ) {
                         let handle_key = handle.handle_node_key(p.overlay_key);
-                        // 浮层域原子 Z 包络内拖拽热区：边 +60、角 +62，严格收拢在 `[z_base, z_base + 63]`。
-                        let z_offset: u16 = if handle.is_corner() { 62 } else { 60 };
-                        let handle_z = u32::from(final_batched_z.saturating_add(z_offset));
+                        // 浮层域原子 Z 包络内拖拽热区：经由单一真相源 `ZResolver` 解析（边 +60、角 +62）。
+                        let handle_z = u32::from(ZResolver::resolve_resize_handle(
+                            final_batched_z,
+                            handle.is_corner(),
+                        ));
                         self.collector.regions.push(
                             unbound_input::HitRegion::new(
                                 handle_key,
@@ -570,7 +580,8 @@ impl<A: Application> AppRuntime<A> {
             else {
                 continue;
             };
-            let prev_z_base = entry.z_base;
+            // `BoxSurface`、`BoxOutline` 与 `InteractiveHit` 仅存相对偏移 `local_z_offset`，
+            // 在发射阶段由 `ZResolver` 结合此处更新后的最终 `entry.z_base` 统一解析，无需手工重基准补丁。
             entry.z_base = batched_z;
             match &mut entry.spec {
                 WidgetSpec::SurfaceChrome(chrome) => {
@@ -586,17 +597,6 @@ impl<A: Application> AppRuntime<A> {
                         *panel_rect = resolved_rect;
                         *edge = resolved_edge;
                     }
-                }
-                // `BoxSurface`、`InteractiveHit` 与 `BoxOutline` 在构建期已预烘焙 `prev_z_base`，
-                // 非重叠 Flyout 合批回写 `z_base` 后必须按相对偏移同步重基准，
-                // 防止容器表面或命中屏障残留旧层深度并反向压过内部子交互控件。
-                WidgetSpec::BoxSurface { z, .. }
-                | WidgetSpec::BoxOutline { z, .. }
-                | WidgetSpec::InteractiveHit { z, .. }
-                    if batched_z != prev_z_base =>
-                {
-                    let offset = z.saturating_sub(prev_z_base);
-                    *z = batched_z.saturating_add(offset);
                 }
                 _ => {}
             }
@@ -718,10 +718,13 @@ impl<A: Application> AppRuntime<A> {
                 WidgetSpec::SurfaceChrome(chrome) => {
                     max_z = max_z.max(chrome.z);
                 }
-                WidgetSpec::BoxSurface { z, .. }
-                | WidgetSpec::BoxOutline { z, .. }
-                | WidgetSpec::InteractiveHit { z, .. } => {
-                    max_z = max_z.max(*z);
+                WidgetSpec::BoxSurface { local_z_offset, .. }
+                | WidgetSpec::BoxOutline { local_z_offset, .. }
+                | WidgetSpec::InteractiveHit { local_z_offset, .. } => {
+                    max_z = max_z.max(ZResolver::resolve_container_element(
+                        entry.z_base,
+                        *local_z_offset,
+                    ));
                 }
                 _ => {}
             }
