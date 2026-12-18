@@ -1842,10 +1842,11 @@ pub enum DragEntryKind {
     Unknown,
 }
 
-/// 从路径字符串中纯内存提取归一化小写、无前导点的扩展名（零磁盘 I/O）。
+/// 从路径字符串中纯内存提取归一化小写、无前导点的扩展名（兼容 POSIX `/` 与 Windows `\`，零磁盘 I/O）。
 #[must_use]
 fn extract_normalized_extension(path: &std::path::Path) -> Option<String> {
-    let ext = path.extension()?.to_str()?;
+    let raw_name = path.to_str()?.rsplit(['/', '\\']).next()?;
+    let ext = std::path::Path::new(raw_name).extension()?.to_str()?;
     let trimmed = ext.trim().trim_start_matches('.');
     if trimmed.is_empty() {
         None
@@ -2213,7 +2214,7 @@ impl DragPayloadSummary {
 
     /// 当前载荷摘要是否为空（不包含任何路径、标准载荷或自定义类型）。
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.total_count == 0
             && self.files.is_empty()
             && !self.has_text
@@ -3206,6 +3207,16 @@ mod tests {
         assert_eq!(dir.extension, None);
         assert!(!dir.matches_extension(&["2"]));
         assert!(dir.matches_extension::<&str>(&[]));
+
+        let win_no_ext = DragPathEntry::file(r"C:\Workspace\v1.2\README");
+        assert_eq!(win_no_ext.kind, DragEntryKind::File);
+        assert_eq!(win_no_ext.extension, None);
+
+        let win_with_ext = DragPathEntry::file(r"C:\Workspace\v1.2\notes.MD");
+        assert_eq!(win_with_ext.extension.as_deref(), Some("md"));
+
+        let win_trailing_sep = DragPathEntry::unknown(r"C:\Workspace\v1.2\");
+        assert_eq!(win_trailing_sep.extension, None);
     }
 
     #[test]

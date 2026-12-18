@@ -1841,10 +1841,12 @@ fn spec_1875_offscreen_live_drag_content_center_quadrant_split_no_insert_line() 
 
     let shared_shell = Arc::new(Mutex::new(Some(shell_b)));
     let shell_for_factory = Arc::clone(&shared_shell);
-    let mut cfg = WindowConfig::default();
-    cfg.title = "Spec1875LiveQuadrantSplit".to_owned();
-    cfg.width = 960;
-    cfg.height = 600;
+    let cfg = WindowConfig {
+        title: "Spec1875LiveQuadrantSplit".to_owned(),
+        width: 960,
+        height: 600,
+        ..WindowConfig::default()
+    };
     let Ok(mut harness) = VirtualDesktopHarness::try_new_offscreen(
         cfg,
         move |_id: PlatformWindowId, _cfg: &WindowConfig| {

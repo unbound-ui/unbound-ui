@@ -1065,6 +1065,19 @@ fn path_picker_and_file_drop_prefilter_standby_by_payload_and_isolate_non_data_d
             rt.active_managed_external_drag_hud_spec().is_none(),
             "external drag HUD must not overlay during {kind:?}"
         );
+        // 提权悬停事件同样必须被 drag_arbitrator 拦截，不得覆写 GlobalDragState 或叠加 HUD。
+        let elevated_flags =
+            rt.notify_elevated_drag_hover(true, Some(dir_rect.center()), (100, 100));
+        assert_eq!(elevated_flags, DirtyFlags::NONE);
+        assert_eq!(
+            rt.global_drag_state().kind,
+            kind,
+            "elevated drag hover must not overwrite GlobalDragState during {kind:?}"
+        );
+        assert!(
+            rt.active_managed_external_drag_hud_spec().is_none(),
+            "elevated drag hover must not overlay HUD during {kind:?}"
+        );
         match kind {
             ActiveDragKind::MarqueeSelect { region_id, .. } => {
                 assert!(rt.finish_marquee_select(region_id));
@@ -1229,4 +1242,96 @@ fn in_app_data_drag_release_on_path_picker_enforces_adr0140_guard_and_consumptio
     let _ = rt.pointer_up(modal_center, PointerButton::Left);
     assert_eq!(rt.state().modal_path, expected_dir);
     assert!(rt.last_data_drag_consumed_by_widget());
+}
+
+#[test]
+fn external_drag_drop_and_cancel_sync_context_last_drag_consumed_by_widget() {
+    let tmp = TestTempDir::new("ext_consumed_sync");
+    let folder = tmp.path().join("SyncedDir");
+    std::fs::create_dir(&folder).expect("create folder");
+
+    let mut rt = AppRuntime::new(DropTestApp, Vec2::new(720.0, 600.0));
+    let _ = rt.step_logic_frame(0.016);
+    let dir_center = rt.widget_rect(KEY_DIR_PICKER).expect("dir rect").center();
+
+    // 1. OS 外部 Drop 命中 PathPicker：运行时与 AppContext 均同步报告 consumed_by_widget == true。
+    let _ = rt.notify_inbound_drag_event(InboundDragEvent {
+        phase: InboundDragPhase::Hover,
+        pos: Some((dir_center.x, dir_center.y)),
+        negotiated_effect: DropEffect::Copy,
+        payload: PlatformDragPayload::from_files(vec![folder.clone()]),
+        ..InboundDragEvent::default()
+    });
+    wait_probe_done(&rt);
+    let (_, consumed_hit) = rt.notify_inbound_drag_event_with_consumption(InboundDragEvent {
+        phase: InboundDragPhase::Drop,
+        pos: Some((dir_center.x, dir_center.y)),
+        negotiated_effect: DropEffect::Copy,
+        payload: PlatformDragPayload::from_files(vec![folder.clone()]),
+        ..InboundDragEvent::default()
+    });
+    assert!(consumed_hit);
+    assert!(rt.context().last_drag_consumed_by_widget());
+
+    // 2. OS 外部 Drop 落在空白区域：AppContext 同步清零为 false，不残留上一次命中结果。
+    let (_, consumed_miss) = rt.notify_inbound_drag_event_with_consumption(InboundDragEvent {
+        phase: InboundDragPhase::Drop,
+        pos: Some((10.0, 580.0)),
+        negotiated_effect: DropEffect::Copy,
+        payload: PlatformDragPayload::from_files(vec![folder.clone()]),
+        ..InboundDragEvent::default()
+    });
+    assert!(!consumed_miss);
+    assert!(!rt.context().last_drag_consumed_by_widget());
+
+    // 3. 悬停命中后取消外部拖拽会话：AppContext 同步清零为 false。
+    let _ = rt.notify_inbound_drag_event(InboundDragEvent {
+        phase: InboundDragPhase::Hover,
+        pos: Some((dir_center.x, dir_center.y)),
+        negotiated_effect: DropEffect::Copy,
+        payload: PlatformDragPayload::from_files(vec![folder]),
+        ..InboundDragEvent::default()
+    });
+    assert!(rt.context().last_drag_consumed_by_widget());
+    let _ = rt.cancel_external_drag_session();
+    assert!(!rt.context().last_drag_consumed_by_widget());
+}
+
+#[test]
+fn in_app_drag_guard_phase_tick_bumps_drag_generation_when_pointer_is_stationary() {
+    use unbound_workspace::{DragGuardPhase, DragPayloadSummary};
+
+    let mut rt = AppRuntime::new(DropTestApp, Vec2::new(720.0, 600.0));
+    let _ = rt.step_logic_frame(0.016);
+
+    let origin = Vec2::new(10.0, 580.0);
+    let _ = rt.pointer_move(origin);
+    rt.begin_data_drag(DragPayloadSummary::from_directory("/tmp/stationary_guard"))
+        .expect("begin stationary drag");
+    // 移出死区进入 Arming 后保持指针完全静止，仅靠帧时钟推进跃迁至 Armed。
+    let _ = rt.pointer_move(Vec2::new(40.0, 580.0));
+    let _ = rt.step_logic_frame(0.016);
+    assert_eq!(rt.global_drag_state().guard_phase, DragGuardPhase::Arming);
+    let gen_before_armed = rt.global_drag_state().generation();
+
+    for _ in 0..20 {
+        let _ = rt.step_logic_frame(0.020);
+        if rt.global_drag_state().guard_phase == DragGuardPhase::Armed {
+            break;
+        }
+    }
+    assert_eq!(rt.global_drag_state().guard_phase, DragGuardPhase::Armed);
+    assert!(
+        rt.global_drag_state().generation() > gen_before_armed,
+        "guard_phase transition via frame tick must bump drag_generation for Memo invalidation"
+    );
+    assert_eq!(
+        rt.context().global_drag_state().generation(),
+        rt.global_drag_state().generation()
+    );
+    assert_eq!(
+        rt.context().global_drag_state().guard_phase,
+        DragGuardPhase::Armed
+    );
+    rt.cancel_data_drag();
 }

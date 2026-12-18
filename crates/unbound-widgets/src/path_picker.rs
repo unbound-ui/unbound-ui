@@ -975,51 +975,18 @@ impl PathPickerDesc {
         if !self.accepts_external_drop() {
             return DropAcceptance::Incompatible("Drop is disabled".to_owned());
         }
-        match self.evaluate_drag_rejection(summary) {
-            Ok(true) => DropAcceptance::Optimistic,
-            Ok(false) => DropAcceptance::Compatible,
-            Err(rejection) => DropAcceptance::Incompatible(
-                self.labels.format_drop_rejection(self.mode, &rejection),
-            ),
-        }
-    }
-
-    /// 内部共享评估：`Ok(true)` 表示乐观兼容，`Ok(false)` 表示明确兼容，`Err(reason)` 表示拒绝。
-    fn evaluate_drag_rejection(
-        &self,
-        summary: &DragPayloadSummary,
-    ) -> Result<bool, PathPickerDropRejection> {
-        if summary.elevated_mode || summary.files.is_empty() {
-            return Err(PathPickerDropRejection::NonLocalPayload);
-        }
-        if summary.files.len() > 1 || summary.total_count > 1 {
-            return Err(PathPickerDropRejection::MultipleItems);
-        }
-        let entry = &summary.files[0];
-        if summary.probe_pending {
-            return Ok(true);
-        }
-        match self.mode {
-            PathPickerMode::Directory => match entry.kind {
-                DragEntryKind::Directory => Ok(false),
-                DragEntryKind::File | DragEntryKind::Symlink | DragEntryKind::Unknown => {
-                    Err(PathPickerDropRejection::RequiresDirectory)
-                }
-            },
-            PathPickerMode::File | PathPickerMode::SaveFile => match entry.kind {
-                DragEntryKind::File => {
-                    if path_matches_accept_extensions(&entry.path, &self.accept_extensions) {
-                        Ok(false)
-                    } else {
-                        Err(PathPickerDropRejection::UnsupportedExtension(
-                            self.accept_extensions.clone(),
-                        ))
-                    }
-                }
-                DragEntryKind::Directory | DragEntryKind::Symlink | DragEntryKind::Unknown => {
-                    Err(PathPickerDropRejection::RequiresFile)
-                }
-            },
+        match evaluate_path_picker_payload_compatibility(
+            self.mode,
+            &self.accept_extensions,
+            summary,
+        ) {
+            PathPickerPayloadCompatibility::Optimistic(_) => DropAcceptance::Optimistic,
+            PathPickerPayloadCompatibility::Compatible(_) => DropAcceptance::Compatible,
+            PathPickerPayloadCompatibility::Incompatible(rejection) => {
+                DropAcceptance::Incompatible(
+                    self.labels.format_drop_rejection(self.mode, &rejection),
+                )
+            }
         }
     }
 
@@ -1047,15 +1014,20 @@ impl PathPickerDesc {
         let Some(summary) = global_drag.payload() else {
             return PathPickerDropVisualState::Normal;
         };
-        match self.evaluate_drag_rejection(summary) {
-            Ok(_) => {
+        match evaluate_path_picker_payload_compatibility(
+            self.mode,
+            &self.accept_extensions,
+            summary,
+        ) {
+            PathPickerPayloadCompatibility::Compatible(_)
+            | PathPickerPayloadCompatibility::Optimistic(_) => {
                 if is_hovered_target {
                     PathPickerDropVisualState::HoverAccept
                 } else {
                     PathPickerDropVisualState::Standby
                 }
             }
-            Err(reason) => {
+            PathPickerPayloadCompatibility::Incompatible(reason) => {
                 if is_hovered_target {
                     PathPickerDropVisualState::HoverReject(reason)
                 } else {
@@ -1384,6 +1356,69 @@ pub fn format_extension_list(extensions: &[String]) -> String {
         "*".to_owned()
     } else {
         parts.join(", ")
+    }
+}
+
+/// 单一事实源的 `PathPicker` 拖拽载荷兼容性评估结果（零磁盘 I/O）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathPickerPayloadCompatibility<'a> {
+    /// 确认兼容，携带唯一合法本地路径引用。
+    Compatible(&'a Path),
+    /// OS 后台异步探盘尚未完成（`probe_pending == true`），乐观放行并携带唯一本地路径引用。
+    Optimistic(&'a Path),
+    /// 明确不兼容，携带结构化拒绝原因。
+    Incompatible(PathPickerDropRejection),
+}
+
+/// 基于统一 [`DragPayloadSummary`] 评估载荷是否兼容指定 `PathPickerMode` 与扩展名白名单（零磁盘 I/O）。
+///
+/// 统一服务阶段 1/2 视觉引导（[`PathPickerDesc::evaluate_drag_acceptance`] /
+/// [`PathPickerDesc::resolve_drop_visual_state`]）与运行时投放裁决，消除双份逻辑漂移。
+#[must_use]
+pub fn evaluate_path_picker_payload_compatibility<'a>(
+    mode: PathPickerMode,
+    accept_extensions: &[String],
+    summary: &'a DragPayloadSummary,
+) -> PathPickerPayloadCompatibility<'a> {
+    if summary.elevated_mode || summary.files.is_empty() {
+        return PathPickerPayloadCompatibility::Incompatible(
+            PathPickerDropRejection::NonLocalPayload,
+        );
+    }
+    if summary.files.len() > 1 || summary.total_count > 1 {
+        return PathPickerPayloadCompatibility::Incompatible(
+            PathPickerDropRejection::MultipleItems,
+        );
+    }
+    let entry = &summary.files[0];
+    if summary.probe_pending {
+        return PathPickerPayloadCompatibility::Optimistic(entry.path.as_path());
+    }
+    match mode {
+        PathPickerMode::Directory => match entry.kind {
+            DragEntryKind::Directory => {
+                PathPickerPayloadCompatibility::Compatible(entry.path.as_path())
+            }
+            DragEntryKind::File | DragEntryKind::Symlink | DragEntryKind::Unknown => {
+                PathPickerPayloadCompatibility::Incompatible(
+                    PathPickerDropRejection::RequiresDirectory,
+                )
+            }
+        },
+        PathPickerMode::File | PathPickerMode::SaveFile => match entry.kind {
+            DragEntryKind::File => {
+                if path_matches_accept_extensions(&entry.path, accept_extensions) {
+                    PathPickerPayloadCompatibility::Compatible(entry.path.as_path())
+                } else {
+                    PathPickerPayloadCompatibility::Incompatible(
+                        PathPickerDropRejection::UnsupportedExtension(accept_extensions.to_vec()),
+                    )
+                }
+            }
+            DragEntryKind::Directory | DragEntryKind::Symlink | DragEntryKind::Unknown => {
+                PathPickerPayloadCompatibility::Incompatible(PathPickerDropRejection::RequiresFile)
+            }
+        },
     }
 }
 

@@ -227,39 +227,20 @@ pub fn evaluate_path_picker_drop_summary(
     accept_extensions: &[String],
     summary: &DragPayloadSummary,
 ) -> PathPickerDropEvaluation {
-    if summary.elevated_mode || summary.files.is_empty() {
-        return PathPickerDropEvaluation::Reject(PathPickerDropRejection::NonLocalPayload);
-    }
-    if summary.files.len() > 1 || summary.total_count > 1 {
-        return PathPickerDropEvaluation::Reject(PathPickerDropRejection::MultipleItems);
-    }
-
-    let entry = &summary.files[0];
-    if summary.probe_pending {
-        return PathPickerDropEvaluation::OptimisticAccept(entry.path.clone());
-    }
-
-    match mode {
-        PathPickerMode::Directory => match entry.kind {
-            DragEntryKind::Directory => PathPickerDropEvaluation::Accept(entry.path.clone()),
-            DragEntryKind::File | DragEntryKind::Symlink | DragEntryKind::Unknown => {
-                PathPickerDropEvaluation::Reject(PathPickerDropRejection::RequiresDirectory)
-            }
-        },
-        PathPickerMode::File | PathPickerMode::SaveFile => match entry.kind {
-            DragEntryKind::File => {
-                if path_matches_accept_extensions(&entry.path, accept_extensions) {
-                    PathPickerDropEvaluation::Accept(entry.path.clone())
-                } else {
-                    PathPickerDropEvaluation::Reject(PathPickerDropRejection::UnsupportedExtension(
-                        accept_extensions.to_vec(),
-                    ))
-                }
-            }
-            DragEntryKind::Directory | DragEntryKind::Symlink | DragEntryKind::Unknown => {
-                PathPickerDropEvaluation::Reject(PathPickerDropRejection::RequiresFile)
-            }
-        },
+    match unbound_widgets::evaluate_path_picker_payload_compatibility(
+        mode,
+        accept_extensions,
+        summary,
+    ) {
+        unbound_widgets::PathPickerPayloadCompatibility::Compatible(path) => {
+            PathPickerDropEvaluation::Accept(path.to_path_buf())
+        }
+        unbound_widgets::PathPickerPayloadCompatibility::Optimistic(path) => {
+            PathPickerDropEvaluation::OptimisticAccept(path.to_path_buf())
+        }
+        unbound_widgets::PathPickerPayloadCompatibility::Incompatible(reason) => {
+            PathPickerDropEvaluation::Reject(reason)
+        }
     }
 }
 

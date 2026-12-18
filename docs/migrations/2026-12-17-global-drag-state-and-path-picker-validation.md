@@ -11,7 +11,7 @@ adrs:
   - ADR-0062
   - ADR-0095
   - ADR-0140
-  - ADR-0142
+  - ADR-0143
 summary: 移除 PathPickerExternalDragContext 并收敛 ExternalPathKind 为 DragEntryKind，新增单源 GlobalDragState 与应用内数据拖拽生命周期 API，并将 PathPicker 静态校验默认开启绝对路径结构检查（提供 with_allow_relative(true) 显式放行）。
 verification:
   - cargo check -p unbound-workspace -p unbound-widgets -p unbound-app -p unbound-ui -p showcase --bin showcase
@@ -23,7 +23,7 @@ verification:
 
 ## 变更摘要
 
-- **单源全局拖拽状态上下文（`ADR-0142`）**：
+- **单源全局拖拽状态上下文（`ADR-0143`）**：
   - 在 `unbound-workspace` 新增 `GlobalDragState`、`DragPayloadSummary`、`DragPathEntry`、`DragEntryKind` 与 `DropAcceptance`，统一承载 OS 外部拖入与进程内数据拖拽的只读状态快照。
   - 在 `unbound_app::AppContext` 与 `unbound_ui::AppContext` 新增 `global_drag_state()`、`begin_data_drag(...)`、`update_data_drag(...)`、`end_data_drag()`、`cancel_data_drag()`；在 `ViewBuilder` 新增 `global_drag_state()`；`ViewContext` 保持 `Copy`，仅新增 `active_drag_kind` 与 `drag_generation` 并纳入 `MemoContextStamp`。
   - **破坏性移除** `PathPickerExternalDragContext`；将 `unbound_app::external_drag_probe::ExternalPathKind` 收敛并重导出为 `unbound_workspace::DragEntryKind`。
@@ -62,7 +62,7 @@ use unbound_workspace::DragEntryKind;
 3. **发起应用内数据拖拽以自动激活 `PathPicker` / `FileDrop` 阶段 1 `Standby` 引导与安全回填**：
 
 ```rust
-use unbound_workspace::{DragPathEntry, DragPayloadSummary};
+use unbound_workspace::DragPayloadSummary;
 
 // 起拖时零 I/O 声明精确条目类型与路径
 let summary = DragPayloadSummary::from_directory("/workspace/assets/references")

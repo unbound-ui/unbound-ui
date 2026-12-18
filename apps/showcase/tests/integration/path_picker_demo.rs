@@ -1,4 +1,4 @@
-//! 展厅 `PageId::PathPicker` 路径校验与全局拖拽引导集成测试（#2148 / ADR-0142）。
+//! 展厅 `PageId::PathPicker` 路径校验与全局拖拽引导集成测试（#2148 / ADR-0143）。
 
 use showcase::pages::PageId;
 use showcase::pages::path_picker::{

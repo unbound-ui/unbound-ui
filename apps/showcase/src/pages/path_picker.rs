@@ -1,4 +1,4 @@
-//! 路径选择器与全局拖拽引导交互演示页（`PageId::PathPicker`，#2148 / ADR-0142）。
+//! 路径选择器与全局拖拽引导交互演示页（`PageId::PathPicker`，#2148 / ADR-0143）。
 //! lang-allow: bilingual path picker showcase page labels; Chinese is the zh-CN half
 //!
 //! 基于真实 `AppRuntime` 与 `ViewBuilder` 声明式管线演示：

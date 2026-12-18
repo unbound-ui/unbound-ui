@@ -370,15 +370,14 @@ impl Application for GalleryApp {
                             }
                         }
                     }
-                } else if self.state.active_page == PageId::PathPicker
+                } else if !(self.state.active_page == PageId::PathPicker
                     && crate::pages::path_picker::handle_path_picker_click(
                         node,
                         &mut self.state,
                         ctx,
-                    )
+                    ))
+                    && !self.handle_custom_viewport_hud_click(node, ctx)
                 {
-                } else if self.handle_custom_viewport_hud_click(node, ctx) {
-                } else {
                     self.click(node, pos);
                 }
                 // 上下文菜单的剪切/复制/粘贴由点击触发，必须在此同步排空

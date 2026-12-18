@@ -21957,7 +21957,7 @@ impl<A: Application> AppRuntime<A> {
     /// 归约后台任务投递的所有结果（含极速外部 Drop 异步探测完成后的 `PathPicker` 延迟回填与悬停 HUD 刷新）。
     pub fn poll_async(&mut self) -> DirtyFlags {
         let mut flags = self.poll_pending_path_picker_drop();
-        if self.managed_external_drag_hud.is_some()
+        if (self.managed_external_drag_hud.is_some() || self.global_drag_state.is_external_drag())
             && let Some(snapshot) = self.external_drag_probe.handle().try_snapshot()
             && snapshot.completed
             && snapshot.generation_id != self.last_seen_external_drag_probe_gen
@@ -26197,6 +26197,12 @@ impl<A: Application> AppRuntime<A> {
             })
     }
 
+    /// 原子同步运行时内部与 `AppContext` 暴露的最近一次拖拽消费状态（覆盖 OS 外部与应用内拖拽）。
+    fn set_last_drag_consumed_by_widget(&mut self, consumed: bool) {
+        self.last_inbound_drag_consumed_by_widget = consumed;
+        self.ctx.last_drag_consumed_by_widget = consumed;
+    }
+
     /// 立即取消当前外部拖拽会话：复位所有 `PathPicker` 激活/DropZone 态并清理异步探测与挂起投放。
     ///
     /// 用于 `DragLeave`、窗外松手、窗口失焦或键盘 `Esc` 取消拖拽。
@@ -26209,7 +26215,7 @@ impl<A: Application> AppRuntime<A> {
         self.external_drag_hover_active = false;
         self.managed_external_drag_hud = None;
         self.pending_path_picker_drop = None;
-        self.last_inbound_drag_consumed_by_widget = false;
+        self.set_last_drag_consumed_by_widget(false);
         self.external_drag_probe.cancel();
         self.path_picker_drop_targets_handle.clear_hover_state();
         if self.global_drag_state.is_external_drag() {
@@ -26428,8 +26434,7 @@ impl<A: Application> AppRuntime<A> {
                 self.external_drag_hover_active = false;
                 self.managed_external_drag_hud = None;
                 self.external_drag_probe.cancel();
-                self.last_inbound_drag_consumed_by_widget = false;
-                self.ctx.last_drag_consumed_by_widget = false;
+                self.set_last_drag_consumed_by_widget(false);
                 self.path_picker_drop_targets_handle.clear_hover_state();
             }
             return DirtyFlags::NONE;
@@ -26464,7 +26469,7 @@ impl<A: Application> AppRuntime<A> {
                         probe_snap.as_ref(),
                         false,
                     );
-                    self.last_inbound_drag_consumed_by_widget = true;
+                    self.set_last_drag_consumed_by_widget(true);
                     self.path_picker_drop_targets_handle.update_hover_state(
                         Some(target.root_key),
                         Some(eval.drop_effect()),
@@ -26472,7 +26477,7 @@ impl<A: Application> AppRuntime<A> {
                         true,
                     );
                 } else {
-                    self.last_inbound_drag_consumed_by_widget = false;
+                    self.set_last_drag_consumed_by_widget(false);
                     self.path_picker_drop_targets_handle
                         .update_hover_state(None, None, None, false);
                 }
@@ -26523,7 +26528,7 @@ impl<A: Application> AppRuntime<A> {
                 }
                 if let Some(target) = hit_picker {
                     self.external_drag_hover_active = false;
-                    self.last_inbound_drag_consumed_by_widget = true;
+                    self.set_last_drag_consumed_by_widget(true);
                     self.path_picker_drop_targets_handle
                         .update_hover_state(None, None, None, true);
                     self.current_modifiers = mods;
@@ -26592,7 +26597,7 @@ impl<A: Application> AppRuntime<A> {
                     self.mark(flags);
                     return flags;
                 }
-                self.last_inbound_drag_consumed_by_widget = false;
+                self.set_last_drag_consumed_by_widget(false);
                 self.path_picker_drop_targets_handle.clear_hover_state();
                 if !event.payload.files.is_empty() {
                     let _ = self.external_drag_probe.on_drop(&event.payload.files);
@@ -26649,8 +26654,10 @@ impl<A: Application> AppRuntime<A> {
         pos: Option<Vec2>,
         cursor_screen: (i32, i32),
     ) -> DirtyFlags {
-        if self.window_content_overlay.blocks_workspace_file_drop() {
-            if !hovering {
+        if self.window_content_overlay.blocks_workspace_file_drop()
+            || !self.drag_arbitrator.allows_file_drop_zone()
+        {
+            if !hovering || !self.drag_arbitrator.allows_file_drop_zone() {
                 self.external_drag_hover_active = false;
                 self.managed_external_drag_hud = None;
             }
@@ -28027,7 +28034,7 @@ impl<A: Application> AppRuntime<A> {
             let next_phase = self.drag_guard.tick(now_ms);
             if next_phase != self.global_drag_state.guard_phase {
                 self.global_drag_state.guard_phase = next_phase;
-                self.ctx.global_drag_state.guard_phase = next_phase;
+                self.bump_global_drag_generation();
             }
         }
         // 界面语言切换会改变东亚字体族（简中 / 繁中 / 日文 / 韩文的汉字字形不同）。
@@ -28297,17 +28304,6 @@ impl<A: Application> AppRuntime<A> {
             self.registered_path_pickers_meta.clear();
             self.path_picker_inputs.clear();
             self.managed_path_pickers.clear();
-            if self.global_drag_state.is_external_drag()
-                && self
-                    .global_drag_state
-                    .payload()
-                    .is_some_and(|summary| summary.probe_pending)
-                && let Some(snapshot) = self.external_drag_probe.handle().try_snapshot()
-                && snapshot.completed
-            {
-                self.last_seen_external_drag_probe_gen = snapshot.generation_id;
-                let _ = self.backfill_external_probe_into_global_drag_state(&snapshot);
-            }
             let blocked_path_picker_roots: Vec<u64> = self
                 .path_picker_drop_targets
                 .iter()
@@ -31249,10 +31245,10 @@ impl<A: Application> AppRuntime<A> {
             source_window: None,
             is_external: true,
         };
-        if self.drag_arbitrator.active() != external_kind {
-            if !self.drag_arbitrator.active().is_active() {
-                let _ = self.drag_arbitrator.try_begin(external_kind);
-            }
+        if self.drag_arbitrator.active() != external_kind
+            && self.drag_arbitrator.try_begin(external_kind).is_err()
+        {
+            return false;
         }
         let now_ms = self.now_ms();
         let pos_f64 = cursor.map_or([0.0, 0.0], |p| [f64::from(p.x), f64::from(p.y)]);
@@ -31444,8 +31440,7 @@ impl<A: Application> AppRuntime<A> {
         }
 
         let _ = self.drag_arbitrator.end(kind);
-        self.last_inbound_drag_consumed_by_widget = consumed_by_widget;
-        self.ctx.last_drag_consumed_by_widget = consumed_by_widget;
+        self.set_last_drag_consumed_by_widget(consumed_by_widget);
         self.path_picker_drop_targets_handle.update_hover_state(
             None,
             None,
@@ -31468,8 +31463,7 @@ impl<A: Application> AppRuntime<A> {
         };
         self.drag_arbitrator.try_begin(kind)?;
         self.exit_auto_scroll();
-        self.last_inbound_drag_consumed_by_widget = false;
-        self.ctx.last_drag_consumed_by_widget = false;
+        self.set_last_drag_consumed_by_widget(false);
         let now_ms = self.now_ms();
         let origin = cursor.map_or(
             [f64::from(self.ctx.pointer.x), f64::from(self.ctx.pointer.y)],
