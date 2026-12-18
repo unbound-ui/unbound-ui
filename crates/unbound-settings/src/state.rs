@@ -1941,6 +1941,8 @@ pub struct UpdateSettingsState {
     pub channel: UpdateChannel,
     /// 启动或后台定期自动检查更新开关（默认 `true`）。
     pub auto_check: bool,
+    /// 发现新版本后在后台静默自动下载更新包（默认 `false`）。
+    pub auto_download: bool,
     /// 暂存就绪后是否在应用正常退出时自动交接应用更新（默认 `true`）。
     pub apply_on_exit: bool,
     /// 当前运行版本号（由宿主注入，不序列化）。
@@ -1989,6 +1991,7 @@ impl Default for UpdateSettingsState {
         Self {
             channel: UpdateChannel::Stable,
             auto_check: true,
+            auto_download: false,
             apply_on_exit: true,
             current_version: String::new(),
             last_checked_display: None,
@@ -3038,17 +3041,19 @@ pub fn ui_update_channel_to_core(ch: &UpdateChannel) -> CoreUpdateChannel {
     }
 }
 
-/// 将应用更新频道与自动检查/退出安装策略写入 [`SettingsStore`]。
+/// 将应用更新频道与自动检查/自动下载/退出安装策略写入 [`SettingsStore`]。
 pub fn store_set_update_settings(
     store: &mut SettingsStore,
     channel: &UpdateChannel,
     auto_check: bool,
+    auto_download: bool,
     apply_on_exit: bool,
 ) {
     let core_channel = ui_update_channel_to_core(channel);
     let _ = store.update_builtin(BuiltinModuleId::Updates, |b| {
         b.updates.channel = core_channel;
         b.updates.auto_check = auto_check;
+        b.updates.auto_download = auto_download;
         b.updates.apply_on_exit = apply_on_exit;
     });
 }

@@ -22,7 +22,7 @@ use crate::state::{
 };
 
 use super::super::keys::*;
-use super::super::overlays::DisabledButtonWidget;
+use super::super::overlays::{DisabledAwareWidget, DisabledButtonWidget};
 use super::super::{SettingsExtensionSlot, SettingsRenderHooks};
 
 fn format_bytes_human(bytes: u64) -> String {
@@ -199,6 +199,23 @@ fn render_updates_more_options_section(
 ) {
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
     let upd = &view_state.updates_runtime;
+    let is_read_only = upd.install_capability == UpdateInstallCapability::ManagedReadOnly
+        || matches!(upd.phase, UpdatePhaseState::ExternallyManaged { .. });
+    let readonly_desc = match &upd.phase {
+        UpdatePhaseState::ExternallyManaged { manager_hint }
+            if !manager_hint.trim().is_empty() =>
+        {
+            manager_hint.as_str()
+        }
+        _ => strings.updates_readonly_hint,
+    };
+    let auto_download_desc = if is_read_only {
+        readonly_desc
+    } else {
+        strings.updates_auto_download_desc
+    };
+    let apply_on_exit_desc = if is_read_only { readonly_desc } else { "" };
+
     page.section(
         mix_key(mod_key, 0x40),
         strings.updates_more_options_section,
@@ -224,6 +241,7 @@ fn render_updates_more_options_section(
                     let mut desc = SelectDesc::new(Rect::ZERO, options);
                     desc.initial_selection = Some(selected);
                     let auto_check = upd.auto_check;
+                    let auto_download = upd.auto_download;
                     let apply_on_exit = upd.apply_on_exit;
                     right.unscoped(|ui| {
                         ui.select_action(SETTINGS_SELECT_UPDATE_CHANNEL_KEY, desc, move |idx| {
@@ -235,6 +253,7 @@ fn render_updates_more_options_section(
                             SettingsEvent::UpdateSettingsChanged {
                                 channel,
                                 auto_check,
+                                auto_download,
                                 apply_on_exit,
                             }
                         });
@@ -253,6 +272,7 @@ fn render_updates_more_options_section(
                     let ev = SettingsEvent::UpdateSettingsChanged {
                         channel: upd.channel.clone(),
                         auto_check: !upd.auto_check,
+                        auto_download: upd.auto_download,
                         apply_on_exit: upd.apply_on_exit,
                     };
                     right.unscoped(|ui| {
@@ -266,25 +286,67 @@ fn render_updates_more_options_section(
                 },
             );
 
+            sec.toggle_card_highlighted(
+                mix_key(mod_key, 0x44),
+                SettingsIconSlot::fluent(FluentIcon::Download),
+                strings.updates_auto_download_label,
+                auto_download_desc,
+                hl("updates.auto_download"),
+                |right, _| {
+                    let k = encode_action_key(KIND_UPDATE_AUTO_DOWNLOAD, 0);
+                    let switch_desc = SwitchDesc::labeled("", upd.auto_download)
+                        .with_state_labels(strings.toggle_on, strings.toggle_off);
+                    right.unscoped(|ui| {
+                        if is_read_only {
+                            ui.add(
+                                k,
+                                DisabledAwareWidget {
+                                    inner: switch_desc,
+                                    disabled: true,
+                                },
+                            );
+                        } else {
+                            let ev = SettingsEvent::UpdateSettingsChanged {
+                                channel: upd.channel.clone(),
+                                auto_check: upd.auto_check,
+                                auto_download: !upd.auto_download,
+                                apply_on_exit: upd.apply_on_exit,
+                            };
+                            ui.bind_action(k, ev);
+                            ui.switch(k, switch_desc);
+                        }
+                    });
+                },
+            );
+
             sec.toggle_card(
                 mix_key(mod_key, 0x43),
                 SettingsIconSlot::fluent(FluentIcon::Rocket),
                 strings.updates_apply_on_exit_label,
-                "",
+                apply_on_exit_desc,
                 |right, _| {
                     let k = encode_action_key(KIND_UPDATE_APPLY_ON_EXIT, 0);
-                    let ev = SettingsEvent::UpdateSettingsChanged {
-                        channel: upd.channel.clone(),
-                        auto_check: upd.auto_check,
-                        apply_on_exit: !upd.apply_on_exit,
-                    };
+                    let switch_desc = SwitchDesc::labeled("", upd.apply_on_exit)
+                        .with_state_labels(strings.toggle_on, strings.toggle_off);
                     right.unscoped(|ui| {
-                        ui.bind_action(k, ev);
-                        ui.switch(
-                            k,
-                            SwitchDesc::labeled("", upd.apply_on_exit)
-                                .with_state_labels(strings.toggle_on, strings.toggle_off),
-                        );
+                        if is_read_only {
+                            ui.add(
+                                k,
+                                DisabledAwareWidget {
+                                    inner: switch_desc,
+                                    disabled: true,
+                                },
+                            );
+                        } else {
+                            let ev = SettingsEvent::UpdateSettingsChanged {
+                                channel: upd.channel.clone(),
+                                auto_check: upd.auto_check,
+                                auto_download: upd.auto_download,
+                                apply_on_exit: !upd.apply_on_exit,
+                            };
+                            ui.bind_action(k, ev);
+                            ui.switch(k, switch_desc);
+                        }
                     });
                 },
             );

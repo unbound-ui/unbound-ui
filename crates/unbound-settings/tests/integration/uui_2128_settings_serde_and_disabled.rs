@@ -594,8 +594,10 @@ fn all_builtin_typed_setters_round_trip_cleanly() {
     assert_eq!(store_loading_feedback(&store), lf.normalized());
 
     // Updates
-    store_set_update_settings(&mut store, &UpdateChannel::Beta, false, true);
+    assert!(!store.builtin().updates.auto_download);
+    store_set_update_settings(&mut store, &UpdateChannel::Beta, false, true, true);
     assert!(!store.builtin().updates.auto_check);
+    assert!(store.builtin().updates.auto_download);
     assert!(store.builtin().updates.apply_on_exit);
 
     assert_eq!(settings_deserialize_error_count(), 0);

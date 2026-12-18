@@ -410,6 +410,7 @@ fn full_download_stage_commit_restart_and_exit_handoff_lifecycle() {
             &SettingsEvent::UpdateSettingsChanged {
                 channel: UpdateChannel::Stable,
                 auto_check: true,
+                auto_download: false,
                 apply_on_exit: false,
             },
             &mut store,

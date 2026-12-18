@@ -600,6 +600,34 @@ fn updates_and_network_views_render_progress_card_infobar_manual_links_and_local
             .is_some()
     );
 
+    // 4b. ManagedReadOnly 权限形态下，auto_download 与 apply_on_exit 开关禁用并显示受管说明，不绑定点击动作。
+    let k_auto_dl = encode_action_key(super::KIND_UPDATE_AUTO_DOWNLOAD, 0);
+    let k_apply_exit = encode_action_key(super::KIND_UPDATE_APPLY_ON_EXIT, 0);
+    assert!(
+        rt.widget_rect(k_auto_dl).is_some(),
+        "Updates page must render auto_download switch"
+    );
+    assert!(
+        rt.widget_rect(k_apply_exit).is_some(),
+        "Updates page must render apply_on_exit switch"
+    );
+    rt.state_mut().1.updates_runtime.install_capability =
+        crate::UpdateInstallCapability::ManagedReadOnly;
+    rt.state_mut().1.updates_runtime.phase = UpdatePhaseState::Idle;
+    rt.request_full_rebuild();
+    let _ = rt.frame(0.064);
+    assert!(rt.widget_rect(k_auto_dl).is_some());
+    assert!(rt.widget_rect(k_apply_exit).is_some());
+    let ro_strings = crate::SettingsStrings::for_locale(unbound_app::i18n::Locale::EnUs);
+    assert!(
+        rt.semantics().contains_text(ro_strings.updates_readonly_hint),
+        "ManagedReadOnly must surface updates_readonly_hint in semantics"
+    );
+    assert!(
+        rt.semantics().contains_text(ro_strings.updates_auto_download_label),
+        "Updates page must surface updates_auto_download_label in semantics"
+    );
+
     // 5. Network module renders Restore built-in presets button.
     let mut rt_net = AppRuntime::new(
         UpdatesUiTestApp {

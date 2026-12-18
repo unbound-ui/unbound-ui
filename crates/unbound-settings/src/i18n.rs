@@ -819,6 +819,10 @@ pub struct SettingsStrings {
     pub updates_channel_nightly: &'static str,
     /// 自动检查更新开关标题。
     pub updates_auto_check_label: &'static str,
+    /// 后台自动下载更新开关标题。
+    pub updates_auto_download_label: &'static str,
+    /// 后台自动下载更新开关说明副标题。
+    pub updates_auto_download_desc: &'static str,
     /// 退出时自动应用更新开关标题。
     pub updates_apply_on_exit_label: &'static str,
     /// 更新状态：下载已暂停。
@@ -1744,6 +1748,8 @@ impl SettingsStrings {
         updates_channel_beta: "Beta",
         updates_channel_nightly: "Nightly",
         updates_auto_check_label: "Automatically check for updates",
+        updates_auto_download_label: "Automatically download updates",
+        updates_auto_download_desc: "Download available updates silently in the background without interrupting your work",
         updates_apply_on_exit_label: "Apply staged update when closing app",
         updates_status_paused: "Download paused",
         updates_status_paused_hint: "Partial download is saved on disk and ready to resume",
@@ -2362,6 +2368,8 @@ impl SettingsStrings {
         updates_channel_beta: "测试版 (Beta)",
         updates_channel_nightly: "每日构建 (Nightly)",
         updates_auto_check_label: "自动检查更新",
+        updates_auto_download_label: "自动下载更新",
+        updates_auto_download_desc: "发现新版本后在后台静默下载并暂存，不打断当前工作",
         updates_apply_on_exit_label: "退出应用时自动应用已就绪更新",
         updates_status_paused: "下载已暂停",
         updates_status_paused_hint: "已保留磁盘断点，可随时恢复继续下载",
@@ -2980,6 +2988,8 @@ impl SettingsStrings {
         updates_channel_beta: "測試版 (Beta)",
         updates_channel_nightly: "每日建置 (Nightly)",
         updates_auto_check_label: "自動檢查更新",
+        updates_auto_download_label: "自動下載更新",
+        updates_auto_download_desc: "發現新版本後在背景靜默下載並暫存，不打斷目前工作",
         updates_apply_on_exit_label: "結束應用程式時自動套用已就緒更新",
         updates_status_paused: "下載已暫停",
         updates_status_paused_hint: "已保留磁碟斷點，可隨時繼續下載",
@@ -3598,6 +3608,8 @@ impl SettingsStrings {
         updates_channel_beta: "ベータ版 (Beta)",
         updates_channel_nightly: "ナイトリー (Nightly)",
         updates_auto_check_label: "更新を自動的に確認する",
+        updates_auto_download_label: "更新を自動的にダウンロードする",
+        updates_auto_download_desc: "作業を妨げずに新しい更新をバックグラウンドで静かにダウンロードします",
         updates_apply_on_exit_label: "アプリ終了時に準備済みの更新を適用する",
         updates_status_paused: "ダウンロードを一時停止しました",
         updates_status_paused_hint: "途中までダウンロードしたデータは保存されており、再開できます",
@@ -4216,6 +4228,8 @@ impl SettingsStrings {
         updates_channel_beta: "베타 (Beta)",
         updates_channel_nightly: "나이틀리 (Nightly)",
         updates_auto_check_label: "자동으로 업데이트 확인",
+        updates_auto_download_label: "자동으로 업데이트 다운로드",
+        updates_auto_download_desc: "작업을 방해하지 않고 백그라운드에서 새 업데이트를 조용히 다운로드합니다",
         updates_apply_on_exit_label: "앱 종료 시 준비된 업데이트 적용",
         updates_status_paused: "다운로드 일시 중지됨",
         updates_status_paused_hint: "부분 다운로드가 디스크에 저장되어 언제든 재개할 수 있습니다",
@@ -5786,6 +5800,21 @@ mod tests {
                 ),
                 ("section_general", s.section_general, en.section_general),
                 ("section_advanced", s.section_advanced, en.section_advanced),
+                (
+                    "updates_auto_download_label",
+                    s.updates_auto_download_label,
+                    en.updates_auto_download_label,
+                ),
+                (
+                    "updates_auto_download_desc",
+                    s.updates_auto_download_desc,
+                    en.updates_auto_download_desc,
+                ),
+                (
+                    "updates_readonly_hint",
+                    s.updates_readonly_hint,
+                    en.updates_readonly_hint,
+                ),
             ];
             for (name, val, en_val) in entries {
                 assert!(
