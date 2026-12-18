@@ -8380,10 +8380,12 @@ mod tests {
             slots.push(sid);
         }
 
-        let mut cfg = WorkspaceShellConfig::default();
-        cfg.enable_shell_fusion = true;
-        cfg.allow_add_tab = true;
-        cfg.show_add_dropdown = true;
+        let cfg = WorkspaceShellConfig {
+            enable_shell_fusion: true,
+            allow_add_tab: true,
+            show_add_dropdown: true,
+            ..Default::default()
+        };
         let shell = WorkspaceWindowShell::new(ws, cfg);
         let mut rt = AppRuntime::new(
             AutoRevealHostApp {
