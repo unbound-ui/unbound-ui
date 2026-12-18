@@ -7,6 +7,7 @@ mod animation_keepalive_regression;
 mod app_overlay_host_adaptive_contract;
 mod bc7_atlas_pipeline;
 mod caret_blink_system;
+mod content_shield_contract;
 #[cfg(feature = "control-plane")]
 mod control_plane;
 mod declarative_ergonomics;

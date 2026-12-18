@@ -644,8 +644,10 @@ pub struct WindowedRunner<A: Application> {
     deferred_reveal: crate::DeferredRevealState,
     /// 软光栅窗口在本次可见周期内是否已完成首次 DWM 重定向表面提交。
     software_surface_committed: bool,
-    /// 净帧隐藏保护（`HideAfterCleanPresent`）：关闭模态弹窗后先提交一帧干净画面，再隐藏窗口并休眠。
+    /// 净帧隐藏保护（`HideAfterCleanPresent` / `MinimizeAfterCleanPresent`）：先提交一帧干净画面，再隐藏或最小化窗口。
     deferred_hide: crate::DeferredHideState,
+    /// 通用窗口内容护盾状态机与 `CloakBeforeReveal` / 多缓冲清零门控。
+    content_shield: crate::WindowContentShieldState,
     /// 已注册的 3D 视口自定义渲染通道工厂集合（建窗初始化与设备恢复后自动重注册）。
     viewport_pass_factories: Vec<crate::window_host_core::RegisteredViewportPassFactory>,
     /// 缓存最近一次同步到原生窗口的 IME 允许状态，仅在变化时下发平台调用。
@@ -800,6 +802,7 @@ impl<A: Application> WindowedRunner<A> {
             deferred_reveal: crate::DeferredRevealState::new(),
             software_surface_committed: false,
             deferred_hide: crate::DeferredHideState::new(),
+            content_shield: crate::WindowContentShieldState::new(),
             viewport_pass_factories: Vec::new(),
             ime_allowed: None,
             ime_cursor_sync: ImeCursorSyncState::new(),
@@ -1110,6 +1113,7 @@ impl<A: Application> WindowedRunner<A> {
             residency: &mut self.residency,
             deferred_reveal: &mut self.deferred_reveal,
             deferred_hide: &mut self.deferred_hide,
+            content_shield: &mut self.content_shield,
             runtime: &mut self.runtime,
         }
     }
@@ -1310,14 +1314,35 @@ impl<A: Application> WindowedRunner<A> {
             .0
     }
 
+    /// 返回当前窗口内容护盾状态机的只读引用。
+    #[must_use]
+    pub fn content_shield(&self) -> &crate::WindowContentShieldState {
+        &self.content_shield
+    }
+
+    /// 返回当前窗口内容护盾状态机的可变引用（供无头集成测试与状态仿真使用）。
+    pub fn content_shield_mut(&mut self) -> &mut crate::WindowContentShieldState {
+        &mut self.content_shield
+    }
+
+    /// 返回当前交换链的图像缓冲数（无交换链时按最保守三缓冲 `3` 估算）。
+    #[must_use]
+    fn swapchain_image_count(&self) -> u32 {
+        self.swapchain
+            .as_ref()
+            .map_or(3, Swapchain::image_count)
+            .max(2)
+    }
+
     /// 处理操作系统会话锁定/切换或电源休眠/恢复事件，返回是否应立即请求重绘。
     pub(crate) fn apply_system_session_event(
         &mut self,
         state: &mut PlatformState,
         event: SystemSessionEvent,
     ) -> bool {
+        let image_count = self.swapchain_image_count();
         self.throttle_lifecycle()
-            .apply_system_session_event(&mut state.pacer, event)
+            .apply_system_session_event_with_buffer_count(&mut state.pacer, event, image_count)
     }
 
     /// 处理窗口最小化状态切换；恢复可见时强制全量失效并标记交换链重建，返回是否应立即请求重绘。
@@ -1330,17 +1355,18 @@ impl<A: Application> WindowedRunner<A> {
             .apply_minimized_event(&mut state.pacer, minimized)
     }
 
-    /// 结合挂起复显与净帧隐藏状态判断是否应因无可见窗口且无存活托盘而触发防僵尸退出。
+    /// 结合挂起复显、净帧隐藏/最小化与护盾冲刷状态判断是否应触发防僵尸退出。
     #[must_use]
     pub(crate) fn should_exit_zombie_now(&self) -> bool {
         !self.deferred_reveal.is_pending()
             && !self.deferred_hide.is_pending()
+            && !self.content_shield.requires_high_priority_redraw()
             && self
                 .residency
                 .should_exit_zombie(self.runtime.has_live_tray())
     }
 
-    /// 若窗口处于隐藏态或已在等待复显，则挂起延迟复显并立即解除节流、标记脏与请求重绘。
+    /// 若窗口处于隐藏态、护盾待净帧态或已在等待复显，则挂起延迟复显（或 `CloakBeforeReveal`）并立即请求重绘。
     fn arm_deferred_reveal(
         &mut self,
         state: &mut PlatformState,
@@ -1348,24 +1374,64 @@ impl<A: Application> WindowedRunner<A> {
         activate_foreground: bool,
     ) -> bool {
         let currently_visible = self.residency.is_visible();
+        let image_count = self.swapchain_image_count();
         self.throttle_lifecycle().arm_deferred_reveal(
             currently_visible,
             activate_foreground,
             &mut state.pacer,
             None,
             window,
+            image_count,
         )
     }
 
-    /// 在新帧成功 `present` 或进入兜底路径时消费挂起复显状态，立刻显示窗口并按需激活到前台。
+    /// 在新帧成功 `present` 或进入兜底路径时推进/消费挂起复显状态。
     fn finish_deferred_reveal(
         &mut self,
         state: &mut PlatformState,
         window: &NativeWindow,
         fallback: bool,
     ) -> Option<crate::DeferredRevealAction> {
-        self.throttle_lifecycle()
-            .finish_deferred_reveal(state, None, window, fallback, false)
+        self.finish_deferred_reveal_with_context(state, window, fallback, false, false)
+    }
+
+    /// 携带交换链重建标记与不可恢复错误标记推进挂起复显状态，极端兜底时先提交 1 帧纯主题色 `ClearColor` 清屏帧再 uncloak。
+    fn finish_deferred_reveal_with_context(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        fallback: bool,
+        swapchain_recreated_this_frame: bool,
+        unrecoverable_error: bool,
+    ) -> Option<crate::DeferredRevealAction> {
+        let clear_alpha = self.appearance.applied_clear_alpha();
+        let renderer = &mut self.renderer;
+        let swapchain = &mut self.swapchain;
+        let mut lifecycle = WindowThrottleLifecycle {
+            was_suspended: &mut self.was_suspended,
+            frame_dropped: &mut self.frame_dropped,
+            swapchain_dirty: &mut self.swapchain_dirty,
+            residency: &mut self.residency,
+            deferred_reveal: &mut self.deferred_reveal,
+            deferred_hide: &mut self.deferred_hide,
+            content_shield: &mut self.content_shield,
+            runtime: &mut self.runtime,
+        };
+        lifecycle.finish_deferred_reveal(
+            state,
+            None,
+            window,
+            fallback,
+            false,
+            swapchain_recreated_this_frame,
+            unrecoverable_error,
+            || match (renderer.as_mut(), swapchain.as_mut()) {
+                (Some(r), Some(sc)) => {
+                    crate::window_host_core::try_present_solid_clear_color_frame(r, sc, clear_alpha)
+                }
+                _ => false,
+            },
+        )
     }
 
     /// 若窗口当前可见或已在等待净帧隐藏，则保持窗口可见并立即驱动一帧无弹窗干净画面重绘。
@@ -1380,26 +1446,56 @@ impl<A: Application> WindowedRunner<A> {
         )
     }
 
-    /// 在干净帧成功 `present` 或进入兜底路径时消费挂起净帧隐藏状态，立刻隐藏窗口并切入休眠态。
+    /// 若窗口当前可见或已在等待净帧最小化，则保持窗口可见并立即驱动一帧干净画面重绘。
+    fn arm_deferred_minimize(&mut self, state: &mut PlatformState, window: &NativeWindow) -> bool {
+        let currently_visible = self.residency.is_visible();
+        self.throttle_lifecycle().arm_deferred_minimize(
+            currently_visible,
+            Instant::now(),
+            &mut state.pacer,
+            None,
+            Some(window),
+        )
+    }
+
+    /// 在干净帧成功 `present` 或进入兜底路径时消费挂起净帧隐藏/最小化状态；仅在目标为 `Hide` 时返回 `true`。
     fn finish_deferred_hide(
         &mut self,
         state: &mut PlatformState,
         window: &NativeWindow,
         fallback: bool,
     ) -> bool {
-        self.throttle_lifecycle()
-            .finish_deferred_hide(state, None, window, fallback)
+        matches!(
+            self.throttle_lifecycle()
+                .finish_deferred_hide(state, None, window, fallback),
+            Some(crate::DeferredHideTarget::Hide)
+        )
     }
 
-    /// 轮询净帧隐藏极短兜底超时；超时后消费挂起态并立即完成隐藏。
+    /// 轮询净帧隐藏/最小化极短兜底超时；超时后消费挂起态并立即完成目标动作，仅在目标为 `Hide` 时返回 `true`。
     fn poll_deferred_hide_timeout(
         &mut self,
         state: &mut PlatformState,
         window: &NativeWindow,
         now: Instant,
     ) -> bool {
-        self.throttle_lifecycle()
-            .poll_deferred_hide_timeout(now, state, None, window)
+        matches!(
+            self.throttle_lifecycle()
+                .poll_deferred_hide_timeout(now, state, None, window),
+            Some(crate::DeferredHideTarget::Hide)
+        )
+    }
+
+    /// 无头模拟处理 `PlatformEvent::MinimizeRequested`（非客户区最小化按钮受控收口）。
+    pub fn handle_minimize_requested_headless(&mut self, state: &mut PlatformState) -> bool {
+        let currently_visible = self.residency.is_visible();
+        self.throttle_lifecycle().arm_deferred_minimize(
+            currently_visible,
+            Instant::now(),
+            &mut state.pacer,
+            None,
+            None,
+        )
     }
 
     /// 处理窗口可见性切换；恢复可见时强制全量失效并标记交换链重建，返回是否应立即请求重绘。
@@ -1591,6 +1687,11 @@ impl<A: Application> WindowedRunner<A> {
                     } else {
                         let _ = self.deferred_reveal.cancel();
                         let _ = self.deferred_hide.cancel();
+                        if self.content_shield.is_active() {
+                            self.content_shield.on_immediate_cloak_hide();
+                            window.set_dwm_cloaked(true);
+                            window.set_needs_clean_present_before_uncloak(true);
+                        }
                         window.set_visible(false);
                         state.pacer.set_visible(false);
                         self.residency.set_visible(false);
@@ -1605,6 +1706,73 @@ impl<A: Application> WindowedRunner<A> {
                         state.pacer.set_visible(false);
                         self.residency.set_visible(false);
                         self.was_suspended = true;
+                    }
+                }
+                crate::WindowCommand::MinimizeAfterCleanPresent => {
+                    if !self.arm_deferred_minimize(state, window) {
+                        self.throttle_lifecycle().apply_deferred_exit_completion(
+                            crate::DeferredHideTarget::Minimize,
+                            Some(state),
+                            None,
+                            Some(window),
+                        );
+                    }
+                }
+                crate::WindowCommand::HideAfterImmediateCloak => {
+                    handled_close_or_hide = true;
+                    explicit_visible = Some(false);
+                    self.throttle_lifecycle().apply_immediate_cloak_hide(
+                        Some(state),
+                        None,
+                        Some(window),
+                    );
+                }
+                crate::WindowCommand::SetContentShieldPolicy(policy) => {
+                    self.content_shield.set_policy(policy);
+                    window.set_content_shield_policy(policy);
+                }
+                crate::WindowCommand::SetContentShieldActive {
+                    active,
+                    iconic_placeholder,
+                } => {
+                    let _ = self.content_shield.set_active(active);
+                    if let Some(spec) = iconic_placeholder {
+                        self.content_shield.set_iconic_spec(spec);
+                        window.set_iconic_placeholder_spec(spec);
+                    }
+                    let _ = window.set_iconic_representation(
+                        active,
+                        active.then_some(self.content_shield.iconic_spec()),
+                    );
+                    if active {
+                        window.invalidate_iconic_bitmaps();
+                        let inactive_or_obscured = !self.residency.is_visible()
+                            || window.is_minimized()
+                            || state.occluded
+                            || self.was_suspended
+                            || state.pacer.is_suspended();
+                        if inactive_or_obscured {
+                            window.set_dwm_cloaked(true);
+                            window.set_needs_clean_present_before_uncloak(true);
+                            self.content_shield.set_cloaked(true);
+                            if !window.is_minimized() {
+                                let count = self.swapchain_image_count();
+                                self.content_shield.arm_non_minimized_flush(count);
+                                self.swapchain_dirty = true;
+                            } else {
+                                self.content_shield.arm_single_clean_present();
+                            }
+                        }
+                    }
+                    self.runtime.invalidate();
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                }
+                crate::WindowCommand::SetContentShieldIconicSpec(spec) => {
+                    self.content_shield.set_iconic_spec(spec);
+                    window.set_iconic_placeholder_spec(spec);
+                    if self.content_shield.is_active() {
+                        window.invalidate_iconic_bitmaps();
                     }
                 }
                 crate::WindowCommand::ActivateForeground => {
@@ -1750,10 +1918,11 @@ impl<A: Application> WindowedRunner<A> {
                 | crate::WindowCommand::CloseDragProxyGhost
                 | crate::WindowCommand::SetTargetOuterPosition { .. }
                 | crate::WindowCommand::SetTargetVisible { .. }
-                | crate::WindowCommand::ActivateTargetWindow { .. } => {
-                    eprintln!(
-                        "[unbound-app] Cross-window drag commands require MultiWindowCoordinator"
-                    );
+                | crate::WindowCommand::ActivateTargetWindow { .. }
+                | crate::WindowCommand::HideTargetAfterImmediateCloak { .. }
+                | crate::WindowCommand::SetTargetContentShieldPolicy { .. }
+                | crate::WindowCommand::SetTargetContentShieldActive { .. } => {
+                    eprintln!("[unbound-app] Cross-window commands require MultiWindowCoordinator");
                 }
             }
         }
@@ -2046,18 +2215,36 @@ impl<A: Application> WindowedRunner<A> {
                 }
                 crate::WindowCommand::SetVisible(visible) => {
                     let _ = self.deferred_hide.cancel();
-                    if !visible {
-                        let _ = self.deferred_reveal.cancel();
-                        handled_close_or_hide = true;
-                    }
-                    state.pacer.set_visible(visible);
-                    self.residency.set_visible(visible);
                     explicit_visible = Some(visible);
                     if visible {
+                        if self.content_shield.requires_cloak_before_reveal() {
+                            let now = Instant::now();
+                            let non_min = self.residency.is_visible()
+                                || self.content_shield.needs_swapchain_recreate();
+                            let count = self.swapchain_image_count();
+                            self.content_shield
+                                .arm_cloak_before_reveal(now, count, non_min);
+                            if self.content_shield.needs_swapchain_recreate() {
+                                self.swapchain_dirty = true;
+                            }
+                            let _ = self.deferred_reveal.request_cloaked_reveal(false, true);
+                        }
+                        state.pacer.set_visible(true);
+                        state.pacer.set_occluded(false);
+                        state.pacer.set_minimized(false);
+                        state.pacer.request_immediate(Instant::now());
+                        self.residency.set_visible(true);
                         self.was_suspended = false;
                         self.frame_dropped = true;
                         self.runtime.invalidate();
                     } else {
+                        let _ = self.deferred_reveal.cancel();
+                        handled_close_or_hide = true;
+                        if self.content_shield.is_active() {
+                            self.content_shield.on_immediate_cloak_hide();
+                        }
+                        state.pacer.set_visible(false);
+                        self.residency.set_visible(false);
                         self.was_suspended = true;
                     }
                 }
@@ -2076,6 +2263,62 @@ impl<A: Application> WindowedRunner<A> {
                         self.residency.set_visible(false);
                         self.was_suspended = true;
                     }
+                }
+                crate::WindowCommand::MinimizeAfterCleanPresent => {
+                    let currently_visible = self.residency.is_visible();
+                    if !self.throttle_lifecycle().arm_deferred_minimize(
+                        currently_visible,
+                        Instant::now(),
+                        &mut state.pacer,
+                        None,
+                        None,
+                    ) {
+                        self.throttle_lifecycle().apply_deferred_exit_completion(
+                            crate::DeferredHideTarget::Minimize,
+                            Some(state),
+                            None,
+                            None,
+                        );
+                    }
+                }
+                crate::WindowCommand::HideAfterImmediateCloak => {
+                    handled_close_or_hide = true;
+                    explicit_visible = Some(false);
+                    self.throttle_lifecycle()
+                        .apply_immediate_cloak_hide(Some(state), None, None);
+                }
+                crate::WindowCommand::SetContentShieldPolicy(policy) => {
+                    self.content_shield.set_policy(policy);
+                }
+                crate::WindowCommand::SetContentShieldActive {
+                    active,
+                    iconic_placeholder,
+                } => {
+                    let _ = self.content_shield.set_active(active);
+                    if let Some(spec) = iconic_placeholder {
+                        self.content_shield.set_iconic_spec(spec);
+                    }
+                    if active
+                        && (!self.residency.is_visible()
+                            || state.minimized
+                            || state.occluded
+                            || self.was_suspended
+                            || state.pacer.is_suspended())
+                    {
+                        self.content_shield.set_cloaked(true);
+                        if !state.minimized {
+                            let count = self.swapchain_image_count();
+                            self.content_shield.arm_non_minimized_flush(count);
+                            self.swapchain_dirty = true;
+                        } else {
+                            self.content_shield.arm_single_clean_present();
+                        }
+                    }
+                    self.runtime.invalidate();
+                    state.pacer.request_immediate(Instant::now());
+                }
+                crate::WindowCommand::SetContentShieldIconicSpec(spec) => {
+                    self.content_shield.set_iconic_spec(spec);
                 }
                 crate::WindowCommand::ActivateForeground => {
                     let _ = self.deferred_hide.cancel();
@@ -2761,7 +3004,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
     }
 
     fn next_wake(&self) -> Option<Instant> {
-        if self.deferred_reveal.is_pending() || self.deferred_hide.is_pending() {
+        if self.deferred_reveal.is_pending()
+            || self.deferred_hide.is_pending()
+            || self.content_shield.requires_high_priority_redraw()
+        {
             return Some(Instant::now());
         }
         self.runtime
@@ -3561,6 +3807,16 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     let _ = self.finish_deferred_hide(state, window, true);
                 }
             }
+            PlatformEvent::MinimizeRequested => {
+                if !self.arm_deferred_minimize(state, window) {
+                    self.throttle_lifecycle().apply_deferred_exit_completion(
+                        crate::DeferredHideTarget::Minimize,
+                        Some(state),
+                        None,
+                        Some(window),
+                    );
+                }
+            }
             PlatformEvent::VisibilityChanged(visible) => {
                 if self.apply_visibility_changed_event(state, visible) {
                     window.request_redraw();
@@ -3687,7 +3943,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 .take_pending_redraw_request();
         let event_now = Instant::now();
         self.sync_frame_pacing_from_context(state, event_now);
-        if self.deferred_reveal.is_pending() || self.deferred_hide.is_pending() {
+        if self.deferred_reveal.is_pending()
+            || self.deferred_hide.is_pending()
+            || self.content_shield.requires_high_priority_redraw()
+        {
             state.pacer.request_immediate(event_now);
             window.request_redraw();
         } else if (self.runtime.dirty() != crate::DirtyFlags::NONE && !state.pacer.is_suspended())
@@ -4006,7 +4265,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             }
         }
         if wait_device_lost {
-            let _ = self.finish_deferred_reveal(state, window, true);
+            let _ = self.finish_deferred_reveal_with_context(state, window, true, false, true);
             let _ = self.finish_deferred_hide(state, window, true);
             return self.recover_gpu_or_trip_breaker(window, "wait_for_previous_frame: DeviceLost");
         }
@@ -4048,7 +4307,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         let blur_backfilled = self.process_texture_blurs(&report.texture_blurs, window);
         if self.sync_custom_viewports(&report.custom_viewports, window) {
             self.frame_dropped = true;
-            let _ = self.finish_deferred_reveal(state, window, true);
+            let _ = self.finish_deferred_reveal_with_context(state, window, true, false, true);
             let _ = self.finish_deferred_hide(state, window, true);
             return self.recover_gpu_or_trip_breaker(window, "sync_custom_viewports: DeviceLost");
         }
@@ -4069,7 +4328,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     eprintln!("[unbound-app] Could not upload atlas glyphs: {error:?}");
                     self.frame_dropped = true;
                     if is_device_lost(&error) {
-                        let _ = self.finish_deferred_reveal(state, window, true);
+                        let _ = self
+                            .finish_deferred_reveal_with_context(state, window, true, false, true);
                         let _ = self.finish_deferred_hide(state, window, true);
                         return self
                             .recover_gpu_or_trip_breaker(window, "atlas_upload_batch: DeviceLost");
@@ -4104,7 +4364,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 has_gpu_resource_or_atlas_ops: has_gpu_resource_ops
                     || !report.atlas_uploads.is_empty(),
                 has_pending_window_transition_or_splash: self.deferred_reveal.is_pending()
-                    || self.deferred_hide.is_pending(),
+                    || self.deferred_hide.is_pending()
+                    || self.content_shield.requires_high_priority_redraw(),
                 has_pending_render_capture: self.runtime.render_captures().is_armed()
                     || self.runtime.has_pending_post_frame_roi_capture_work(),
             });
@@ -4253,7 +4514,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                         eprintln!(
                                             "[unbound-app] GPU device lost during render. Triggering recovery..."
                                         );
-                                        let _ = self.finish_deferred_reveal(state, window, true);
+                                        let _ = self.finish_deferred_reveal_with_context(
+                                            state, window, true, false, true,
+                                        );
                                         let _ = self.finish_deferred_hide(state, window, true);
                                         return self.recover_gpu_or_trip_breaker(
                                             window,
@@ -4346,7 +4609,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                     eprintln!(
                                         "[unbound-app] GPU device lost during present. Triggering recovery..."
                                     );
-                                    let _ = self.finish_deferred_reveal(state, window, true);
+                                    let _ = self.finish_deferred_reveal_with_context(
+                                        state, window, true, false, true,
+                                    );
                                     let _ = self.finish_deferred_hide(state, window, true);
                                     return self.recover_gpu_or_trip_breaker(
                                         window,
@@ -4418,7 +4683,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         eprintln!(
                             "[unbound-app] GPU device lost during acquire. Triggering recovery..."
                         );
-                        let _ = self.finish_deferred_reveal(state, window, true);
+                        let _ = self
+                            .finish_deferred_reveal_with_context(state, window, true, false, true);
                         let _ = self.finish_deferred_hide(state, window, true);
                         return self
                             .recover_gpu_or_trip_breaker(window, "acquire_outcome: DeviceLost");
@@ -4441,7 +4707,13 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         // 新帧成功 present 后立即显窗；若因无交换链/渲染器、OutOfDate 或呈现失败未能 present，
         // 则立刻走兜底路径显窗，绝不允许窗口永久卡在不可见状态。
         if self.deferred_reveal.is_pending() {
-            let _ = self.finish_deferred_reveal(state, window, !frame_presented);
+            let _ = self.finish_deferred_reveal_with_context(
+                state,
+                window,
+                !frame_presented,
+                swapchain_recreated_this_frame,
+                false,
+            );
         }
 
         // 干净帧成功 present 后立即隐藏窗口并休眠；若本帧未能正常 present 则走兜底路径强制完成隐藏。
@@ -5614,5 +5886,88 @@ mod tests {
         let syncs_dark = PlatformApp::take_pending_floating_syncs(&mut runner);
         assert_eq!(syncs_dark.len(), 1);
         assert!(syncs_dark[0].1.request_redraw);
+    }
+
+    #[test]
+    fn content_shield_commands_minimize_requested_and_cloak_reveal_headless() {
+        let config = WindowConfig {
+            title: "ShieldRunner".into(),
+            width: 800,
+            height: 600,
+            visible: true,
+            ..WindowConfig::default()
+        };
+        let mut runner = WindowedRunner::new(DummyApp, &config);
+        let mut state = PlatformState::new(
+            &config,
+            Extent::new(800, 600),
+            PresentWaitPolicy::from_extensions(&[]),
+        );
+
+        let policy = unbound_platform::WindowContentShieldPolicy {
+            cloak_on_minimize: true,
+            cloak_on_session_lock: true,
+            cloak_on_power_suspend: true,
+            intercept_nc_minimize_button: true,
+            enable_iconic_placeholder_on_trigger: true,
+        };
+        let spec = unbound_platform::IconicPlaceholderSpec::new(
+            [0x12, 0x16, 0x1C, 0xFF],
+            [0xEC, 0xF0, 0xF5, 0xFF],
+            unbound_platform::IconicPlaceholderEmblem::ShieldOutline,
+        );
+        runner
+            .runtime
+            .context_mut()
+            .set_content_shield_policy(policy);
+        runner
+            .runtime
+            .context_mut()
+            .set_content_shield_iconic_spec(spec);
+        runner
+            .runtime
+            .context_mut()
+            .set_content_shield_active(true, None);
+        let _ = runner.drain_runtime_commands_headless(&mut state);
+        assert_eq!(runner.content_shield().policy(), policy);
+        assert_eq!(runner.content_shield().iconic_spec(), spec);
+        assert!(runner.content_shield().is_active());
+
+        // 1. 承接 MinimizeRequested：挂起净帧最小化并立即安排唤醒。
+        assert!(runner.handle_minimize_requested_headless(&mut state));
+        assert!(runner.deferred_hide.is_pending_minimize());
+        assert!(runner.next_wake().is_some());
+
+        // 2. 复显/激活取消竞态：ActivateForeground 立即取消挂起的净帧最小化。
+        runner.runtime.context_mut().activate_window_foreground();
+        let _ = runner.drain_runtime_commands_headless(&mut state);
+        assert!(!runner.deferred_hide.is_pending());
+
+        // 3. MinimizeAfterCleanPresent 正常路径：挂起并在干净帧 present 后完成。
+        runner.runtime.context_mut().minimize_window_after_present();
+        let _ = runner.drain_runtime_commands_headless(&mut state);
+        assert!(runner.deferred_hide.is_pending_minimize());
+        assert_eq!(
+            runner.deferred_hide.on_frame_presented_target(),
+            Some(crate::DeferredHideTarget::Minimize)
+        );
+
+        // 4. HideAfterImmediateCloak 零延迟同步 Cloak 瞬隐。
+        runner
+            .runtime
+            .context_mut()
+            .hide_window_after_immediate_cloak();
+        let _ = runner.drain_runtime_commands_headless(&mut state);
+        assert!(!runner.residency.is_visible());
+        assert!(runner.content_shield().is_cloaked());
+        assert!(runner.content_shield().needs_clean_present_before_uncloak());
+
+        // 5. 从瞬隐态恢复可见：必须进入 CloakBeforeReveal 门控。
+        runner.runtime.context_mut().set_window_visible(true);
+        let _ = runner.drain_runtime_commands_headless(&mut state);
+        assert!(runner.deferred_reveal.is_pending());
+        assert!(runner.deferred_reveal.is_cloak_before_reveal());
+        assert!(runner.deferred_reveal.is_shield_protected());
+        assert!(runner.next_wake().is_some());
     }
 }

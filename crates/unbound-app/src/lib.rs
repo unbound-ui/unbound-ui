@@ -92,6 +92,12 @@ pub use unbound_anim::{
     CategoryMotionPolicy, CollapsiblePaneAnimator, CollapsiblePaneTransition, MotionCategory,
 };
 pub mod console_capture;
+pub mod content_shield;
+pub use content_shield::{
+    DEFAULT_DEFERRED_MINIMIZE_TIMEOUT_MS, DEFAULT_SHIELD_REVEAL_TIMEOUT_MS,
+    IconicPlaceholderEmblem, IconicPlaceholderSpec, ShieldRevealFallbackOutcome,
+    SwapchainFlushMode, WindowContentShieldPolicy, WindowContentShieldState,
+};
 pub mod content_transition;
 pub use console_capture as console;
 #[cfg(feature = "control-plane")]
@@ -378,8 +384,8 @@ pub use local_hover::LocalHoverState;
 pub use multi_window::{
     BeforeGpuRecoveryHook, BeforeRenderContextHook, BeforeRenderHook, DragProxyCompositePayload,
     GhostPurpose, MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory,
-    WindowAcquireStrategy, WindowContext, WindowCreatedHook, WindowGeometry, WindowLaunchToken,
-    run_multi_window, run_multi_window_with_config,
+    PendingShieldLiveSync, WindowAcquireStrategy, WindowContext, WindowCreatedHook, WindowGeometry,
+    WindowLaunchToken, run_multi_window, run_multi_window_with_config,
 };
 pub use overlay_manager::OverlayManager;
 pub use panel_stack::{
@@ -4859,6 +4865,49 @@ impl AppContext {
             .push(WindowCommand::HideAfterCleanPresent);
     }
 
+    /// 请求先完成一帧干净画面 `present` 刷新交换链，再最小化当前原生窗口。
+    pub fn minimize_window_after_present(&mut self) {
+        self.pending_window_commands
+            .push(WindowCommand::MinimizeAfterCleanPresent);
+    }
+
+    /// 请求先同步启用 `DWMWA_CLOAK = TRUE` 零延迟视觉隐身并标记下次恢复前强制净帧呈像，再立即隐藏当前窗口。
+    pub fn hide_window_after_immediate_cloak(&mut self) {
+        self.pending_window_commands
+            .push(WindowCommand::HideAfterImmediateCloak);
+    }
+
+    /// 更新当前窗口的自动内容护盾触发策略。
+    pub fn set_content_shield_policy(
+        &mut self,
+        policy: unbound_platform::WindowContentShieldPolicy,
+    ) {
+        self.pending_window_commands
+            .push(WindowCommand::SetContentShieldPolicy(policy));
+    }
+
+    /// 切换当前窗口的内容护盾激活态，并可选同步 Iconic 占位缩略图外观规格。
+    pub fn set_content_shield_active(
+        &mut self,
+        active: bool,
+        iconic_placeholder: Option<unbound_platform::IconicPlaceholderSpec>,
+    ) {
+        self.pending_window_commands
+            .push(WindowCommand::SetContentShieldActive {
+                active,
+                iconic_placeholder,
+            });
+    }
+
+    /// 更新当前窗口内容护盾使用的 Iconic 占位缩略图外观规格。
+    pub fn set_content_shield_iconic_spec(
+        &mut self,
+        spec: unbound_platform::IconicPlaceholderSpec,
+    ) {
+        self.pending_window_commands
+            .push(WindowCommand::SetContentShieldIconicSpec(spec));
+    }
+
     /// 恢复隐藏或最小化的窗口并激活到前台。
     pub fn activate_window_foreground(&mut self) {
         self.pending_window_commands
@@ -5850,6 +5899,37 @@ impl AppContext {
     pub fn set_target_window_visible(&mut self, target: unbound_platform::WindowId, visible: bool) {
         self.pending_window_commands
             .push(WindowCommand::SetTargetVisible { target, visible });
+    }
+
+    /// 请求多窗协调器对指定目标窗口（含主窗、副窗与幽灵窗）执行同步 Cloak 零延迟瞬隐。
+    pub fn hide_target_window_after_immediate_cloak(&mut self, target: unbound_platform::WindowId) {
+        self.pending_window_commands
+            .push(WindowCommand::HideTargetAfterImmediateCloak { target });
+    }
+
+    /// 请求多窗协调器更新指定目标窗口的自动内容护盾触发策略。
+    pub fn set_target_content_shield_policy(
+        &mut self,
+        target: unbound_platform::WindowId,
+        policy: unbound_platform::WindowContentShieldPolicy,
+    ) {
+        self.pending_window_commands
+            .push(WindowCommand::SetTargetContentShieldPolicy { target, policy });
+    }
+
+    /// 请求多窗协调器切换指定目标窗口的内容护盾激活态。
+    pub fn set_target_content_shield_active(
+        &mut self,
+        target: unbound_platform::WindowId,
+        active: bool,
+        iconic_placeholder: Option<unbound_platform::IconicPlaceholderSpec>,
+    ) {
+        self.pending_window_commands
+            .push(WindowCommand::SetTargetContentShieldActive {
+                target,
+                active,
+                iconic_placeholder,
+            });
     }
 
     /// 请求多窗协调器切换指定目标窗口的保捕获视觉隐身状态（绝不触发 `SW_HIDE` 破坏鼠标捕获）。
@@ -18275,6 +18355,8 @@ pub struct DeferredRevealAction {
 pub struct DeferredRevealState {
     pending: bool,
     activate_foreground: bool,
+    cloak_before_reveal: bool,
+    shield_protected: bool,
 }
 
 impl DeferredRevealState {
@@ -18284,13 +18366,27 @@ impl DeferredRevealState {
         Self {
             pending: false,
             activate_foreground: false,
+            cloak_before_reveal: false,
+            shield_protected: false,
         }
     }
 
-    /// 返回当前是否正在等待一帧新画面 `present` 后再显窗。
+    /// 返回当前是否正在等待一帧新画面 `present` 后再显窗或解除 Cloak。
     #[must_use]
     pub const fn is_pending(&self) -> bool {
         self.pending
+    }
+
+    /// 返回当前挂起复显是否处于 `CloakBeforeReveal`（保持 `WS_VISIBLE` + `DWMWA_CLOAK = TRUE`）模式。
+    #[must_use]
+    pub const fn is_cloak_before_reveal(&self) -> bool {
+        self.pending && self.cloak_before_reveal
+    }
+
+    /// 返回当前挂起复显是否受内容护盾保护（保护态严禁普通 `fallback_reveal` 放行未重绘脏帧）。
+    #[must_use]
+    pub const fn is_shield_protected(&self) -> bool {
+        self.pending && self.shield_protected
     }
 
     /// 返回挂起复显完成后是否需要同步激活窗口到前台。
@@ -18311,6 +18407,22 @@ impl DeferredRevealState {
         }
     }
 
+    /// 请求以 `CloakBeforeReveal` 门控显现窗口（允许窗口本就 `WS_VISIBLE` 但处于 `DWMWA_CLOAK = TRUE`）。
+    ///
+    /// 当 `shield_protected == true` 时，[`Self::fallback_reveal`] 将恒返回 `None`，严禁放行未重绘脏帧；
+    /// 仅在干净帧 `present` 或极端兜底提交纯主题色 `ClearColor` 清屏帧后才可消费显现动作。
+    pub fn request_cloaked_reveal(
+        &mut self,
+        activate_foreground: bool,
+        shield_protected: bool,
+    ) -> bool {
+        self.pending = true;
+        self.cloak_before_reveal = true;
+        self.shield_protected |= shield_protected;
+        self.activate_foreground |= activate_foreground;
+        true
+    }
+
     /// 在等待复显期间合并 `WindowCommand::ActivateForeground` 意图；
     /// 若当前处于挂起态则记录并在显窗后执行（返回 `true`），否则返回 `false` 立即激活。
     pub fn note_activate_foreground(&mut self) -> bool {
@@ -18327,10 +18439,12 @@ impl DeferredRevealState {
         let was_pending = self.pending;
         self.pending = false;
         self.activate_foreground = false;
+        self.cloak_before_reveal = false;
+        self.shield_protected = false;
         was_pending
     }
 
-    /// 新画面成功 `present` 后消费挂起复显状态并返回待执行的显窗动作。
+    /// 新画面成功 `present` 后消费挂起复显状态并返回待执行的显窗/解除 Cloak 动作。
     #[must_use]
     pub fn on_frame_presented(&mut self) -> Option<DeferredRevealAction> {
         if !self.pending {
@@ -18341,15 +18455,38 @@ impl DeferredRevealState {
         };
         self.pending = false;
         self.activate_foreground = false;
+        self.cloak_before_reveal = false;
+        self.shield_protected = false;
         Some(action)
     }
 
     /// 当帧因最小化、`0x0` 尺寸、节流跳过或渲染/呈现失败而无法正常 `present` 时，
-    /// 立即消费挂起复显状态并返回兜底显窗动作，确保窗口不会永久停留在不可见状态。
+    /// 对普通未受护盾保护窗口立即消费挂起复显状态并返回兜底显窗动作；
+    /// 若当前受内容护盾保护（`is_shield_protected()`），则严禁放行未重绘脏帧并直接返回 `None`。
     #[must_use]
     pub fn fallback_reveal(&mut self) -> Option<DeferredRevealAction> {
+        if self.shield_protected {
+            return None;
+        }
         self.on_frame_presented()
     }
+
+    /// 护盾激活态在极端渲染失败/超时并向交换链提交纯主题色 `ClearColor` 清屏帧后，
+    /// 消费挂起复显状态并返回待执行的解除 Cloak 动作。
+    #[must_use]
+    pub fn finish_after_clear_color_fallback(&mut self) -> Option<DeferredRevealAction> {
+        self.on_frame_presented()
+    }
+}
+
+/// 净帧隐藏或净帧最小化完成后的最终目标动作（延续 ADR-0092）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DeferredHideTarget {
+    /// 干净帧提交完成后隐藏窗口并休眠（`HideAfterCleanPresent`）。
+    #[default]
+    Hide,
+    /// 干净帧提交完成后最小化窗口（`MinimizeAfterCleanPresent`）。
+    Minimize,
 }
 
 /// 净帧隐藏（`HideAfterCleanPresent`）默认兜底超时上限（毫秒）。
@@ -18357,32 +18494,59 @@ impl DeferredRevealState {
 /// 若在此时限内仍未完成干净帧 `present`，宿主将通过兜底路径强制完成隐藏，防止窗口卡在永久可见态。
 pub const DEFAULT_DEFERRED_HIDE_TIMEOUT_MS: u64 = 80;
 
-/// 窗口在隐藏前等待一帧无弹窗干净画面完成 `present` 的延迟隐藏状态机（`HideAfterCleanPresent`）。
+/// 窗口在隐藏或最小化前等待一帧干净画面完成 `present` 的延迟退场状态机
+/// （`HideAfterCleanPresent` / `MinimizeAfterCleanPresent`）。
 ///
-/// 当应用关闭模态确认弹窗并请求隐藏窗口到托盘（[`WindowCommand::HideAfterCleanPresent`]）时，
-/// 状态机进入挂起态并记录极短兜底截止时间，保持窗口可见并驱动一帧无模态层的干净画面提交交换链，
-/// 待该帧 `present` 完成后再消费隐藏动作执行 `window.set_visible(false)` 与节流/驻留态休眠；
-/// 挂起期间若收到显窗或前台激活请求则立即取消；若遇最小化、`0x0` 尺寸、帧跳过/呈现失败或超时，
-/// 则走兜底路径强制完成隐藏，绝不卡死。
+/// 当应用关闭模态确认弹窗并请求隐藏窗口（[`WindowCommand::HideAfterCleanPresent`]）或请求净帧最小化
+/// （[`WindowCommand::MinimizeAfterCleanPresent`] / `PlatformEvent::MinimizeRequested`）时，
+/// 状态机进入挂起态并记录极短兜底截止时间，保持窗口可见并驱动一帧干净画面提交交换链，
+/// 待该帧 `present` 完成后再消费目标动作；挂起期间若收到显窗或前台激活请求则立即取消；
+/// 若遇最小化、`0x0` 尺寸、帧跳过/呈现失败或超时，则走兜底路径强制完成目标动作，绝不卡死。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct DeferredHideState {
     deadline: Option<std::time::Instant>,
+    target: DeferredHideTarget,
 }
 
 impl DeferredHideState {
-    /// 创建空闲态（无挂起净帧隐藏）的状态机。
+    /// 创建空闲态（无挂起净帧隐藏/最小化）的状态机。
     #[must_use]
     pub const fn new() -> Self {
-        Self { deadline: None }
+        Self {
+            deadline: None,
+            target: DeferredHideTarget::Hide,
+        }
     }
 
-    /// 返回当前是否正在等待一帧无弹窗干净画面 `present` 后再隐藏窗口。
+    /// 返回当前是否正在等待一帧干净画面 `present` 后再隐藏或最小化窗口。
     #[must_use]
     pub const fn is_pending(&self) -> bool {
         self.deadline.is_some()
     }
 
-    /// 返回当前挂起隐藏的兜底超时截止时间（空闲态为 `None`）。
+    /// 返回当前挂起的目标退场动作（空闲态为 `None`）。
+    #[must_use]
+    pub const fn target(&self) -> Option<DeferredHideTarget> {
+        if self.deadline.is_some() {
+            Some(self.target)
+        } else {
+            None
+        }
+    }
+
+    /// 返回当前是否正挂起净帧隐藏（`HideAfterCleanPresent`）。
+    #[must_use]
+    pub const fn is_pending_hide(&self) -> bool {
+        self.deadline.is_some() && matches!(self.target, DeferredHideTarget::Hide)
+    }
+
+    /// 返回当前是否正挂起净帧最小化（`MinimizeAfterCleanPresent`）。
+    #[must_use]
+    pub const fn is_pending_minimize(&self) -> bool {
+        self.deadline.is_some() && matches!(self.target, DeferredHideTarget::Minimize)
+    }
+
+    /// 返回当前挂起隐藏/最小化的兜底超时截止时间（空闲态为 `None`）。
     #[must_use]
     pub const fn deadline(&self) -> Option<std::time::Instant> {
         self.deadline
@@ -18405,6 +18569,40 @@ impl DeferredHideState {
         now: std::time::Instant,
         timeout: std::time::Duration,
     ) -> bool {
+        self.request_target_with_timeout(DeferredHideTarget::Hide, currently_visible, now, timeout)
+    }
+
+    /// 以默认极短超时上限请求净帧最小化（`MinimizeAfterCleanPresent`）。
+    pub fn request_minimize(&mut self, currently_visible: bool, now: std::time::Instant) -> bool {
+        self.request_minimize_with_timeout(
+            currently_visible,
+            now,
+            std::time::Duration::from_millis(DEFAULT_DEFERRED_MINIMIZE_TIMEOUT_MS),
+        )
+    }
+
+    /// 以显式超时上限请求净帧最小化；重复请求不会无限向后推迟既有的兜底截止时间。
+    pub fn request_minimize_with_timeout(
+        &mut self,
+        currently_visible: bool,
+        now: std::time::Instant,
+        timeout: std::time::Duration,
+    ) -> bool {
+        self.request_target_with_timeout(
+            DeferredHideTarget::Minimize,
+            currently_visible,
+            now,
+            timeout,
+        )
+    }
+
+    fn request_target_with_timeout(
+        &mut self,
+        target: DeferredHideTarget,
+        currently_visible: bool,
+        now: std::time::Instant,
+        timeout: std::time::Duration,
+    ) -> bool {
         if !currently_visible && self.deadline.is_none() {
             return false;
         }
@@ -18413,43 +18611,67 @@ impl DeferredHideState {
             Some(existing) => existing.min(next_deadline),
             None => next_deadline,
         });
+        self.target = target;
         true
     }
 
-    /// 取消挂起净帧隐藏状态（例如等待期间收到 `SetVisible(true)`、前台激活或外部显窗），
+    /// 取消挂起净帧隐藏/最小化状态（例如等待期间收到 `SetVisible(true)`、前台激活或外部显窗），
     /// 返回取消前是否处于挂起态。
     pub fn cancel(&mut self) -> bool {
-        self.deadline.take().is_some()
+        let was_pending = self.deadline.take().is_some();
+        self.target = DeferredHideTarget::Hide;
+        was_pending
     }
 
-    /// 干净画面成功 `present` 后消费挂起隐藏状态；返回 `true` 表示调用方应立即隐藏窗口。
+    /// 干净画面成功 `present` 后消费挂起状态并返回目标退场动作。
+    #[must_use]
+    pub fn on_frame_presented_target(&mut self) -> Option<DeferredHideTarget> {
+        let target = self.target;
+        let consumed = self.deadline.take().is_some();
+        self.target = DeferredHideTarget::Hide;
+        consumed.then_some(target)
+    }
+
+    /// 干净画面成功 `present` 后消费挂起隐藏/最小化状态；返回 `true` 表示调用方应立即完成退场。
     #[must_use]
     pub fn on_frame_presented(&mut self) -> bool {
-        self.deadline.take().is_some()
+        self.on_frame_presented_target().is_some()
     }
 
     /// 当帧因最小化、`0x0` 尺寸、节流跳过或渲染/呈现失败而无法正常 `present` 时，
-    /// 立即消费挂起隐藏状态并返回 `true`，确保窗口不会卡在可见态。
+    /// 立即消费挂起状态并返回目标退场动作，确保窗口不会卡死。
     #[must_use]
-    pub fn fallback_hide(&mut self) -> bool {
-        self.deadline.take().is_some()
+    pub fn fallback_target(&mut self) -> Option<DeferredHideTarget> {
+        self.on_frame_presented_target()
     }
 
-    /// 判断当前时刻是否已达到或超过挂起隐藏的兜底截止时间（不消费状态）。
+    /// 当帧因最小化、`0x0` 尺寸、节流跳过或渲染/呈现失败而无法正常 `present` 时，
+    /// 立即消费挂起隐藏/最小化状态并返回 `true`。
+    #[must_use]
+    pub fn fallback_hide(&mut self) -> bool {
+        self.fallback_target().is_some()
+    }
+
+    /// 判断当前时刻是否已达到或超过挂起隐藏/最小化的兜底截止时间（不消费状态）。
     #[must_use]
     pub fn is_timed_out(&self, now: std::time::Instant) -> bool {
         self.deadline.is_some_and(|deadline| now >= deadline)
     }
 
-    /// 轮询兜底超时：若已超时则消费挂起态并返回 `true` 立即执行兜底隐藏，否则返回 `false`。
+    /// 轮询兜底超时：若已超时则消费挂起态并返回目标退场动作，否则返回 `None`。
+    #[must_use]
+    pub fn poll_timeout_target(&mut self, now: std::time::Instant) -> Option<DeferredHideTarget> {
+        if self.is_timed_out(now) {
+            self.on_frame_presented_target()
+        } else {
+            None
+        }
+    }
+
+    /// 轮询兜底超时：若已超时则消费挂起态并返回 `true` 立即执行兜底隐藏/最小化，否则返回 `false`。
     #[must_use]
     pub fn poll_timeout(&mut self, now: std::time::Instant) -> bool {
-        if self.is_timed_out(now) {
-            self.deadline = None;
-            true
-        } else {
-            false
-        }
+        self.poll_timeout_target(now).is_some()
     }
 }
 
@@ -18837,6 +19059,42 @@ pub enum WindowCommand {
     ActivateTargetWindow {
         /// Target window identifier.
         target: unbound_platform::WindowId,
+    },
+    /// 先保持窗口可见并完成一帧干净画面 `present`，再最小化当前原生窗口。
+    MinimizeAfterCleanPresent,
+    /// 先同步启用 `DWMWA_CLOAK = TRUE` 实现零延迟视觉隐身并置位净帧恢复门控，再立即隐藏当前窗口。
+    HideAfterImmediateCloak,
+    /// 对指定目标窗口（含主窗、副窗与幽灵窗）执行同步 Cloak 零延迟瞬隐并置位净帧恢复门控。
+    HideTargetAfterImmediateCloak {
+        /// 目标窗口标识。
+        target: unbound_platform::WindowId,
+    },
+    /// 更新当前窗口的自动内容护盾触发策略。
+    SetContentShieldPolicy(unbound_platform::WindowContentShieldPolicy),
+    /// 切换当前窗口的内容护盾激活态，并可选同步 Iconic 占位缩略图外观规格。
+    SetContentShieldActive {
+        /// 目标护盾激活态。
+        active: bool,
+        /// 可选的 Iconic 占位缩略图外观规格。
+        iconic_placeholder: Option<unbound_platform::IconicPlaceholderSpec>,
+    },
+    /// 更新当前窗口内容护盾使用的 Iconic 占位缩略图外观规格。
+    SetContentShieldIconicSpec(unbound_platform::IconicPlaceholderSpec),
+    /// 更新指定目标窗口（含主窗、副窗与幽灵窗）的自动内容护盾触发策略。
+    SetTargetContentShieldPolicy {
+        /// 目标窗口标识。
+        target: unbound_platform::WindowId,
+        /// 目标自动护盾策略。
+        policy: unbound_platform::WindowContentShieldPolicy,
+    },
+    /// 切换指定目标窗口（含主窗、副窗与幽灵窗）的内容护盾激活态。
+    SetTargetContentShieldActive {
+        /// 目标窗口标识。
+        target: unbound_platform::WindowId,
+        /// 目标护盾激活态。
+        active: bool,
+        /// 可选的 Iconic 占位缩略图外观规格。
+        iconic_placeholder: Option<unbound_platform::IconicPlaceholderSpec>,
     },
 }
 

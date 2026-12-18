@@ -1129,7 +1129,8 @@ fn drain_single_window_control_host_commands<A: Application>(
                 handled_close_or_hide = true;
             }
             crate::WindowCommand::SetVisible(false)
-            | crate::WindowCommand::HideAfterCleanPresent => {
+            | crate::WindowCommand::HideAfterCleanPresent
+            | crate::WindowCommand::HideAfterImmediateCloak => {
                 handled_close_or_hide = true;
             }
             crate::WindowCommand::RequestClose => {

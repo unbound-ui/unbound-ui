@@ -1782,7 +1782,39 @@ impl WindowAppearanceHost<'_> {
     }
 }
 
-/// 每窗节流与延迟显隐（复显/净帧隐藏）生命周期状态机借用视图。
+/// 护盾极端兜底路径：向交换链提交一帧纯主题色 `ClearColor` 清屏帧覆写旧像素缓冲，再允许解除 Cloak。
+pub(crate) fn try_present_solid_clear_color_frame(
+    renderer: &mut Renderer,
+    swapchain: &mut Swapchain,
+    restore_clear_alpha: f32,
+) -> bool {
+    let (width, height) = swapchain.extent();
+    if width == 0 || height == 0 {
+        return false;
+    }
+    let Ok(unbound_gpu::surface::AcquireOutcome::Ready { image, .. }) =
+        swapchain.acquire_outcome(100_000_000)
+    else {
+        return false;
+    };
+    let empty_scene = unbound_gpu::SceneUpload {
+        camera: unbound_gpu::Camera::ui((width as f32, height as f32), 1.0),
+        ..unbound_gpu::SceneUpload::default()
+    };
+    renderer.set_clear_alpha(1.0);
+    let rendered = renderer
+        .render_into_swapchain(&empty_scene, &image, width, height)
+        .is_ok();
+    renderer.set_clear_alpha(restore_clear_alpha);
+    if !rendered {
+        return false;
+    }
+    swapchain
+        .present_outcome_with_damage(&renderer.gpu, image.index, image.render_finished, None)
+        .is_ok()
+}
+
+/// 每窗节流与延迟显隐（复显/净帧隐藏/净帧最小化/内容护盾）生命周期状态机借用视图。
 pub(crate) struct WindowThrottleLifecycle<'a, A: Application> {
     pub(crate) was_suspended: &'a mut bool,
     pub(crate) frame_dropped: &'a mut bool,
@@ -1790,16 +1822,27 @@ pub(crate) struct WindowThrottleLifecycle<'a, A: Application> {
     pub(crate) residency: &'a mut crate::WindowResidencyState,
     pub(crate) deferred_reveal: &'a mut crate::DeferredRevealState,
     pub(crate) deferred_hide: &'a mut crate::DeferredHideState,
+    pub(crate) content_shield: &'a mut crate::WindowContentShieldState,
     pub(crate) runtime: &'a mut AppRuntime<A>,
 }
 
 impl<A: Application> WindowThrottleLifecycle<'_, A> {
+    /// 判断当前是否处于高优先级安全重绘通道（护盾净帧冲刷/显现等待或净帧隐藏/最小化等待），
+    /// 该通道临时绕过 `pacer.is_suspended()` 门控，防止休眠态滞留导致护盾无法完成净帧提交。
+    #[must_use]
+    pub(crate) fn has_high_priority_redraw_channel(&self) -> bool {
+        self.content_shield.requires_high_priority_redraw()
+            || self.deferred_reveal.is_shield_protected()
+            || self.deferred_hide.is_pending()
+    }
+
     /// 判断当前帧是否因窗口最小化或遮挡暂停而应跳过构建与交换链提交。
     ///
-    /// 返回 `(skip, resumed_from_suspend)`：从暂停态恢复可见时自动置位 `frame_dropped`
-    /// 并全量失效运行时，使调用方可按需补齐多窗主题终态吸附等宿主动作。
+    /// 返回 `(skip, resumed_from_suspend)`：
+    /// - 护盾净帧冲刷/显现等待态或净帧隐藏/最小化等待态通过高优先级安全重绘通道绕过 `pacer.is_suspended()`；
+    /// - 从暂停态恢复可见时自动置位 `frame_dropped` 并全量失效运行时。
     pub(crate) fn should_skip_frame_for_throttle(&mut self, pacer: &FramePacer) -> (bool, bool) {
-        if pacer.is_suspended() {
+        if pacer.is_suspended() && !self.has_high_priority_redraw_channel() {
             *self.was_suspended = true;
             return (true, false);
         }
@@ -1812,22 +1855,67 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
         (false, false)
     }
 
-    /// 处理操作系统会话锁定/切换或电源休眠/恢复事件，返回应用层是否请求重绘。
-    pub(crate) fn apply_system_session_event(
+    /// 带真实交换链图像数（`Surface::image_count()`）的操作系统会话事件处理入口。
+    pub(crate) fn apply_system_session_event_with_buffer_count(
         &mut self,
         pacer: &mut FramePacer,
         event: SystemSessionEvent,
+        swapchain_image_count: u32,
     ) -> bool {
+        let now = Instant::now();
         let flags = self.runtime.notify_system_session_event(event);
-        if flags != crate::DirtyFlags::NONE {
-            pacer.note_activity(Instant::now());
+        let policy = self.content_shield.policy();
+        let mut shield_triggered = false;
+
+        match event {
+            SystemSessionEvent::SessionLocked => {
+                if self.content_shield.is_active() || policy.cloak_on_session_lock {
+                    self.content_shield.set_cloaked(true);
+                    self.content_shield
+                        .arm_non_minimized_flush(swapchain_image_count);
+                    *self.swapchain_dirty = true;
+                    shield_triggered = true;
+                }
+            }
+            SystemSessionEvent::PowerSuspending => {
+                if self.content_shield.is_active() || policy.cloak_on_power_suspend {
+                    self.content_shield.set_cloaked(true);
+                    self.content_shield
+                        .arm_non_minimized_flush(swapchain_image_count);
+                    *self.swapchain_dirty = true;
+                    shield_triggered = true;
+                }
+            }
+            SystemSessionEvent::SessionUnlocked | SystemSessionEvent::PowerResumed => {
+                if self.content_shield.requires_cloak_before_reveal() {
+                    self.content_shield
+                        .arm_cloak_before_reveal(now, swapchain_image_count, true);
+                    *self.swapchain_dirty = true;
+                    let _ = self.deferred_reveal.request_cloaked_reveal(false, true);
+                    self.runtime.invalidate();
+                    shield_triggered = true;
+                }
+            }
+            SystemSessionEvent::SessionSwitched => {
+                if self.content_shield.is_active() || policy.cloak_on_session_lock {
+                    self.content_shield
+                        .arm_non_minimized_flush(swapchain_image_count);
+                    *self.swapchain_dirty = true;
+                    shield_triggered = true;
+                }
+            }
+        }
+
+        if flags != crate::DirtyFlags::NONE || shield_triggered {
+            pacer.request_immediate(now);
             true
         } else {
             false
         }
     }
 
-    /// 处理窗口最小化状态切换；恢复可见时强制全量失效并标记交换链重建，返回是否应立即请求重绘。
+    /// 处理窗口最小化状态切换；恢复可见时强制全量失效并标记交换链重建，
+    /// 护盾激活态下保持 Cloak 并挂起 `CloakBeforeReveal`，返回是否应立即请求重绘。
     pub(crate) fn apply_minimized_event(
         &mut self,
         pacer: &mut FramePacer,
@@ -1836,19 +1924,29 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
         pacer.set_minimized(minimized);
         let _ = self.runtime.set_window_minimized(minimized);
         if minimized {
+            if self.content_shield.is_active() || self.content_shield.policy().cloak_on_minimize {
+                self.content_shield.set_cloaked(true);
+                self.content_shield.arm_single_clean_present();
+            }
             *self.was_suspended = true;
             false
         } else {
+            let now = Instant::now();
             *self.was_suspended = false;
             *self.frame_dropped = true;
             *self.swapchain_dirty = true;
             self.runtime.invalidate();
-            pacer.request_immediate(Instant::now());
+            if self.content_shield.requires_cloak_before_reveal() {
+                self.content_shield.arm_cloak_before_reveal(now, 2, false);
+                let _ = self.deferred_reveal.request_cloaked_reveal(false, true);
+            }
+            pacer.request_immediate(now);
             true
         }
     }
 
-    /// 处理窗口可见性切换；恢复可见时取消挂起复显、强制全量失效并标记交换链重建，返回是否应立即请求重绘。
+    /// 处理窗口可见性切换；普通窗口恢复可见时取消挂起复显并强制全量失效，
+    /// `CloakBeforeReveal` 期间收到的 `VisibilityChanged(true)` 回声不得提前取消挂起复显门控。
     pub(crate) fn apply_visibility_changed_event(
         &mut self,
         pacer: &mut FramePacer,
@@ -1858,22 +1956,33 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
         self.residency.set_visible(visible);
         let _ = self.runtime.set_window_visible(visible);
         if visible {
-            let _ = self.deferred_reveal.cancel();
+            let now = Instant::now();
+            if !self.deferred_reveal.is_cloak_before_reveal() {
+                let _ = self.deferred_reveal.cancel();
+            }
             let _ = self.deferred_hide.cancel();
             *self.was_suspended = false;
             *self.frame_dropped = true;
             *self.swapchain_dirty = true;
             self.runtime.invalidate();
-            pacer.request_immediate(Instant::now());
+            if self.content_shield.requires_cloak_before_reveal()
+                && !self.deferred_reveal.is_pending()
+            {
+                let non_min = self.content_shield.needs_swapchain_recreate();
+                self.content_shield.arm_cloak_before_reveal(now, 3, non_min);
+                let _ = self.deferred_reveal.request_cloaked_reveal(false, true);
+            }
+            pacer.request_immediate(now);
             true
         } else {
             let _ = self.deferred_hide.cancel();
+            self.content_shield.cancel_pending_reveal();
             *self.was_suspended = true;
             false
         }
     }
 
-    /// 处理窗口遮挡状态切换；解除遮挡时强制全量失效，返回是否应立即请求重绘。
+    /// 处理窗口遮挡状态切换；解除遮挡时强制全量失效并在非最小化护盾待冲刷时重建交换链并保持 Cloak 门控。
     pub(crate) fn apply_occluded_event(&mut self, pacer: &mut FramePacer, occluded: bool) -> bool {
         pacer.set_occluded(occluded);
         let _ = self.runtime.set_window_occluded(occluded);
@@ -1881,15 +1990,29 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
             *self.was_suspended = true;
             false
         } else {
+            let now = Instant::now();
             *self.was_suspended = false;
             *self.frame_dropped = true;
+            if self.content_shield.needs_swapchain_recreate() {
+                *self.swapchain_dirty = true;
+            }
+            if self.content_shield.requires_cloak_before_reveal()
+                && !self.deferred_reveal.is_pending()
+            {
+                let non_min = self.content_shield.needs_swapchain_recreate();
+                self.content_shield.arm_cloak_before_reveal(now, 3, non_min);
+                let _ = self.deferred_reveal.request_cloaked_reveal(false, true);
+            }
             self.runtime.invalidate();
-            pacer.request_immediate(Instant::now());
+            pacer.request_immediate(now);
             true
         }
     }
 
-    /// 若窗口处于隐藏态或已在等待复显，则挂起延迟复显并立即解除节流、标记脏与请求重绘。
+    /// 挂起延迟复显：
+    /// - 普通未启用护盾窗口维持原有延迟复显行为（零 Cloak、零额外开销）；
+    /// - 护盾激活或 `needs_clean_present_before_uncloak` 为真时进入 `CloakBeforeReveal`：
+    ///   先同步置位 `DWMWA_CLOAK = TRUE`，保持 `WS_VISIBLE` 与有效客户区尺寸，待干净帧呈像后解除 Cloak。
     pub(crate) fn arm_deferred_reveal(
         &mut self,
         currently_visible: bool,
@@ -1897,14 +2020,46 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
         pacer: &mut FramePacer,
         extra_pacer: Option<&mut FramePacer>,
         window: &NativeWindow,
+        swapchain_image_count: u32,
     ) -> bool {
-        if !self
+        if window.needs_clean_present_before_uncloak() {
+            self.content_shield
+                .set_needs_clean_present_before_uncloak(true);
+        }
+        if window.is_dwm_cloaked() {
+            self.content_shield.set_cloaked(true);
+        }
+
+        let now = Instant::now();
+        let use_cloak_before_reveal = self.content_shield.requires_cloak_before_reveal();
+        if use_cloak_before_reveal {
+            let non_minimized_recovery =
+                currently_visible || self.content_shield.needs_swapchain_recreate();
+            window.set_dwm_cloaked(true);
+            window.set_needs_clean_present_before_uncloak(true);
+            self.content_shield.arm_cloak_before_reveal(
+                now,
+                swapchain_image_count,
+                non_minimized_recovery,
+            );
+            if self.content_shield.needs_swapchain_recreate() {
+                *self.swapchain_dirty = true;
+            }
+            let _ = self
+                .deferred_reveal
+                .request_cloaked_reveal(activate_foreground, true);
+            if !currently_visible {
+                // 在 `DWMWA_CLOAK = TRUE` 隐身掩护下先保持 `WS_VISIBLE` 与有效客户区尺寸，
+                // 确保可接收 `WM_PAINT` 并完成干净帧 `present` 后再解除 Cloak。
+                window.set_visible_no_activate(true);
+            }
+        } else if !self
             .deferred_reveal
             .request_show(currently_visible, activate_foreground)
         {
             return false;
         }
-        let now = Instant::now();
+
         pacer.set_visible(true);
         pacer.set_occluded(false);
         pacer.set_minimized(false);
@@ -1922,7 +2077,12 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
         true
     }
 
-    /// 在新帧成功 `present` 或进入兜底路径时消费挂起复显状态，立刻显示窗口并按需激活到前台。
+    /// 在新帧成功 `present` 或进入兜底路径时推进/消费挂起复显状态。
+    ///
+    /// - 护盾激活态下，未满足多缓冲清零（`SwapchainFlushOnShield`）时继续保持 Cloak 并立即请求下一帧；
+    /// - 护盾激活态严禁普通 `fallback_reveal` 放行脏帧；仅在超时或不可恢复渲染失败时先提交 1 帧纯主题色
+    ///   `ClearColor` 清屏帧再解除 Cloak。
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn finish_deferred_reveal(
         &mut self,
         state: &mut PlatformState,
@@ -1930,16 +2090,67 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
         window: &NativeWindow,
         fallback: bool,
         no_activate: bool,
+        swapchain_recreated_this_frame: bool,
+        unrecoverable_error: bool,
+        mut clear_color_fallback: impl FnMut() -> bool,
     ) -> Option<crate::DeferredRevealAction> {
+        let now = Instant::now();
+        let was_cloak_mode = self.deferred_reveal.is_cloak_before_reveal()
+            || self.content_shield.requires_cloak_before_reveal();
+
         let action = if fallback {
-            self.deferred_reveal.fallback_reveal()
+            match self
+                .content_shield
+                .evaluate_fallback(now, unrecoverable_error)
+            {
+                crate::ShieldRevealFallbackOutcome::ImmediateReveal => {
+                    self.deferred_reveal.fallback_reveal()?
+                }
+                crate::ShieldRevealFallbackOutcome::WaitForCleanPresent => {
+                    // 严禁放行未重绘脏帧：保持 Cloak 并持续驱动高优先级重绘。
+                    state.pacer.request_immediate(now);
+                    if let Some(pacer) = local_pacer {
+                        pacer.request_immediate(now);
+                    }
+                    window.request_redraw();
+                    return None;
+                }
+                crate::ShieldRevealFallbackOutcome::SubmitClearColorThenUncloak => {
+                    let _ = clear_color_fallback();
+                    self.content_shield.on_clear_color_fallback_presented();
+                    window.set_needs_clean_present_before_uncloak(false);
+                    self.deferred_reveal.finish_after_clear_color_fallback()?
+                }
+            }
+        } else if was_cloak_mode {
+            if !self
+                .content_shield
+                .on_clean_frame_presented(swapchain_recreated_this_frame)
+            {
+                // 非最小化多缓冲冲刷尚未满 `Surface::image_count()` 帧：保持 Cloak 并立即续绘下一帧。
+                state.pacer.request_immediate(now);
+                if let Some(pacer) = local_pacer {
+                    pacer.request_immediate(now);
+                }
+                window.request_redraw();
+                return None;
+            }
+            window.set_needs_clean_present_before_uncloak(false);
+            self.deferred_reveal.on_frame_presented()?
         } else {
-            self.deferred_reveal.on_frame_presented()
-        }?;
+            self.deferred_reveal.on_frame_presented()?
+        };
+
         if no_activate {
             window.set_visible_no_activate(true);
+            if was_cloak_mode {
+                window.set_dwm_cloaked(false);
+            }
         } else {
             window.set_visible(true);
+            if was_cloak_mode {
+                window.set_dwm_cloaked(false);
+            }
             if action.activate_foreground {
                 window.activate_foreground();
             }
@@ -1973,6 +2184,34 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
         if !self.deferred_hide.request_hide(currently_visible, now) {
             return false;
         }
+        self.wake_for_deferred_exit(now, pacer, extra_pacer, window);
+        true
+    }
+
+    /// 若窗口当前可见或已在等待净帧最小化，则取消挂起复显、挂起净帧最小化并驱动 1 帧干净画面重绘。
+    pub(crate) fn arm_deferred_minimize(
+        &mut self,
+        currently_visible: bool,
+        now: Instant,
+        pacer: &mut FramePacer,
+        extra_pacer: Option<&mut FramePacer>,
+        window: Option<&NativeWindow>,
+    ) -> bool {
+        let _ = self.deferred_reveal.cancel();
+        if !self.deferred_hide.request_minimize(currently_visible, now) {
+            return false;
+        }
+        self.wake_for_deferred_exit(now, pacer, extra_pacer, window);
+        true
+    }
+
+    fn wake_for_deferred_exit(
+        &mut self,
+        now: Instant,
+        pacer: &mut FramePacer,
+        extra_pacer: Option<&mut FramePacer>,
+        window: Option<&NativeWindow>,
+    ) {
         pacer.set_visible(true);
         pacer.set_occluded(false);
         pacer.set_minimized(false);
@@ -1989,17 +2228,31 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
         if let Some(window) = window {
             window.request_redraw();
         }
-        true
     }
 
-    /// 在净帧隐藏状态被消费后，同步执行真实隐藏与节流/驻留态休眠。
-    pub(crate) fn apply_deferred_hide_completion(
+    /// 零延迟同步 Cloak 瞬隐（`HideAfterImmediateCloak`）：先同步 Cloak 并置位净帧恢复门控，再隐藏窗口并休眠。
+    pub(crate) fn apply_immediate_cloak_hide(
         &mut self,
         state: Option<&mut PlatformState>,
         local_pacer: Option<&mut FramePacer>,
         window: Option<&NativeWindow>,
     ) {
+        let _ = self.deferred_reveal.cancel();
+        let _ = self.deferred_hide.cancel();
+        self.content_shield.on_immediate_cloak_hide();
         if let Some(window) = window {
+            window.set_dwm_cloaked(true);
+            window.set_needs_clean_present_before_uncloak(true);
+            if self.content_shield.is_active()
+                || self
+                    .content_shield
+                    .policy()
+                    .enable_iconic_placeholder_on_trigger
+            {
+                let _ =
+                    window.set_iconic_representation(true, Some(self.content_shield.iconic_spec()));
+                window.invalidate_iconic_bitmaps();
+            }
             window.set_visible(false);
         }
         self.residency.set_visible(false);
@@ -2016,39 +2269,121 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
         }
     }
 
-    /// 在干净帧成功 `present` 或进入兜底路径时消费挂起净帧隐藏状态，立刻隐藏窗口并切入休眠态。
+    /// 在净帧隐藏状态被消费后，同步执行真实隐藏与节流/驻留态休眠。
+    #[cfg(test)]
+    pub(crate) fn apply_deferred_hide_completion(
+        &mut self,
+        state: Option<&mut PlatformState>,
+        local_pacer: Option<&mut FramePacer>,
+        window: Option<&NativeWindow>,
+    ) {
+        self.apply_deferred_exit_completion(
+            crate::DeferredHideTarget::Hide,
+            state,
+            local_pacer,
+            window,
+        );
+    }
+
+    /// 按目标退场类型（`Hide` / `Minimize`）同步执行原生隐藏或最小化与节流休眠。
+    pub(crate) fn apply_deferred_exit_completion(
+        &mut self,
+        target: crate::DeferredHideTarget,
+        state: Option<&mut PlatformState>,
+        local_pacer: Option<&mut FramePacer>,
+        window: Option<&NativeWindow>,
+    ) {
+        match target {
+            crate::DeferredHideTarget::Hide => {
+                if let Some(window) = window {
+                    if self.content_shield.is_active() {
+                        window.set_dwm_cloaked(true);
+                        window.set_needs_clean_present_before_uncloak(true);
+                        self.content_shield.on_immediate_cloak_hide();
+                    }
+                    window.set_visible(false);
+                }
+                self.residency.set_visible(false);
+                *self.was_suspended = true;
+                if let Some(pacer) = local_pacer {
+                    pacer.set_visible(false);
+                    pacer.set_animating(false);
+                }
+                if let Some(state) = state {
+                    state.visible = false;
+                    state.pacer.set_visible(false);
+                    state.pacer.set_animating(false);
+                    state.occlusion.set_visible(false);
+                }
+            }
+            crate::DeferredHideTarget::Minimize => {
+                let shield_cloak = self.content_shield.is_active()
+                    || self.content_shield.policy().cloak_on_minimize;
+                if shield_cloak {
+                    self.content_shield.set_cloaked(true);
+                    self.content_shield.arm_single_clean_present();
+                }
+                if let Some(window) = window {
+                    if shield_cloak {
+                        window.set_dwm_cloaked(true);
+                        window.set_needs_clean_present_before_uncloak(true);
+                        if self
+                            .content_shield
+                            .policy()
+                            .enable_iconic_placeholder_on_trigger
+                            || self.content_shield.is_active()
+                        {
+                            let _ = window.set_iconic_representation(
+                                true,
+                                Some(self.content_shield.iconic_spec()),
+                            );
+                            window.invalidate_iconic_bitmaps();
+                        }
+                    }
+                    window.set_minimized(true);
+                }
+                *self.was_suspended = true;
+                if let Some(pacer) = local_pacer {
+                    pacer.set_minimized(true);
+                    pacer.set_animating(false);
+                }
+                if let Some(state) = state {
+                    state.minimized = true;
+                    state.pacer.set_minimized(true);
+                    state.pacer.set_animating(false);
+                }
+            }
+        }
+    }
+
+    /// 在干净帧成功 `present` 或进入兜底路径时消费挂起净帧隐藏/最小化状态，返回消费的目标动作。
     pub(crate) fn finish_deferred_hide(
         &mut self,
         state: &mut PlatformState,
         local_pacer: Option<&mut FramePacer>,
         window: &NativeWindow,
         fallback: bool,
-    ) -> bool {
-        let consumed = if fallback {
-            self.deferred_hide.fallback_hide()
+    ) -> Option<crate::DeferredHideTarget> {
+        let target = if fallback {
+            self.deferred_hide.fallback_target()
         } else {
-            self.deferred_hide.on_frame_presented()
-        };
-        if !consumed {
-            return false;
-        }
-        self.apply_deferred_hide_completion(Some(state), local_pacer, Some(window));
-        true
+            self.deferred_hide.on_frame_presented_target()
+        }?;
+        self.apply_deferred_exit_completion(target, Some(state), local_pacer, Some(window));
+        Some(target)
     }
 
-    /// 轮询净帧隐藏极短兜底超时；若已超时则消费挂起态并立即完成隐藏与休眠。
+    /// 轮询净帧隐藏/最小化极短兜底超时；若已超时则消费挂起态并立即完成目标动作，返回消费的目标动作。
     pub(crate) fn poll_deferred_hide_timeout(
         &mut self,
         now: Instant,
         state: &mut PlatformState,
         local_pacer: Option<&mut FramePacer>,
         window: &NativeWindow,
-    ) -> bool {
-        if !self.deferred_hide.poll_timeout(now) {
-            return false;
-        }
-        self.apply_deferred_hide_completion(Some(state), local_pacer, Some(window));
-        true
+    ) -> Option<crate::DeferredHideTarget> {
+        let target = self.deferred_hide.poll_timeout_target(now)?;
+        self.apply_deferred_exit_completion(target, Some(state), local_pacer, Some(window));
+        Some(target)
     }
 }
 
@@ -2171,6 +2506,7 @@ mod tests {
         residency.set_visible(true);
         let mut deferred_reveal = DeferredRevealState::new();
         let mut deferred_hide = DeferredHideState::new();
+        let mut content_shield = crate::WindowContentShieldState::new();
 
         {
             let mut lifecycle = WindowThrottleLifecycle {
@@ -2180,6 +2516,7 @@ mod tests {
                 residency: &mut residency,
                 deferred_reveal: &mut deferred_reveal,
                 deferred_hide: &mut deferred_hide,
+                content_shield: &mut content_shield,
                 runtime: &mut runtime,
             };
 
@@ -2215,6 +2552,7 @@ mod tests {
                 residency: &mut residency,
                 deferred_reveal: &mut deferred_reveal,
                 deferred_hide: &mut deferred_hide,
+                content_shield: &mut content_shield,
                 runtime: &mut runtime,
             };
             assert!(!lifecycle.apply_minimized_event(&mut pacer, true));
@@ -2243,6 +2581,7 @@ mod tests {
         residency.set_visible(true);
         let mut deferred_reveal = DeferredRevealState::new();
         let mut deferred_hide = DeferredHideState::new();
+        let mut content_shield = crate::WindowContentShieldState::new();
         let now = std::time::Instant::now();
 
         // 挂起净帧隐藏：取消任何挂起复显、保持可见、解除节流并请求重绘。
@@ -2255,6 +2594,7 @@ mod tests {
                 residency: &mut residency,
                 deferred_reveal: &mut deferred_reveal,
                 deferred_hide: &mut deferred_hide,
+                content_shield: &mut content_shield,
                 runtime: &mut runtime,
             };
             assert!(lifecycle.arm_deferred_hide(true, now, &mut pacer, None, None));
@@ -2276,6 +2616,7 @@ mod tests {
                 residency: &mut residency,
                 deferred_reveal: &mut deferred_reveal,
                 deferred_hide: &mut deferred_hide,
+                content_shield: &mut content_shield,
                 runtime: &mut runtime,
             };
             assert!(lifecycle.apply_visibility_changed_event(&mut pacer, true));
@@ -2291,6 +2632,7 @@ mod tests {
                 residency: &mut residency,
                 deferred_reveal: &mut deferred_reveal,
                 deferred_hide: &mut deferred_hide,
+                content_shield: &mut content_shield,
                 runtime: &mut runtime,
             };
             assert!(lifecycle.arm_deferred_hide(true, now, &mut pacer, None, None));
@@ -2835,5 +3177,95 @@ mod tests {
         let active_inf = resolve_frame_anim_dt(f32::INFINITY, true);
         assert!(active_inf.is_finite());
         assert!((active_inf - 0.1).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn system_session_event_wakes_immediately_and_arms_shield_swapchain_flush() {
+        let mut pacer = FramePacer::new(Duration::from_millis(16));
+        pacer.set_visible(true);
+
+        let mut was_suspended = false;
+        let mut frame_dropped = false;
+        let mut swapchain_dirty = false;
+        let mut residency = crate::WindowResidencyState::new();
+        let mut deferred_reveal = crate::DeferredRevealState::new();
+        let mut deferred_hide = crate::DeferredHideState::new();
+        let mut content_shield = crate::WindowContentShieldState::new();
+        content_shield.set_policy(unbound_platform::WindowContentShieldPolicy {
+            cloak_on_session_lock: true,
+            cloak_on_power_suspend: true,
+            ..unbound_platform::WindowContentShieldPolicy::disabled()
+        });
+        let _ = content_shield.set_active(true);
+        let mut runtime = crate::AppRuntime::new(DummyApp, Vec2::new(800.0, 600.0));
+
+        let mut lifecycle = WindowThrottleLifecycle {
+            was_suspended: &mut was_suspended,
+            frame_dropped: &mut frame_dropped,
+            swapchain_dirty: &mut swapchain_dirty,
+            residency: &mut residency,
+            deferred_reveal: &mut deferred_reveal,
+            deferred_hide: &mut deferred_hide,
+            content_shield: &mut content_shield,
+            runtime: &mut runtime,
+        };
+
+        // 1. 会话锁定/恢复：通过 request_immediate 立即唤醒帧节拍器，标记 swapchain_dirty，并武装 3 缓冲冲刷。
+        assert!(lifecycle.apply_system_session_event_with_buffer_count(
+            &mut pacer,
+            unbound_platform::SystemSessionEvent::SessionLocked,
+            3,
+        ));
+        assert!(pacer.next_wake(std::time::Instant::now()).is_some());
+        assert!(*lifecycle.swapchain_dirty);
+        assert_eq!(
+            lifecycle.content_shield.pending_flush_mode(),
+            crate::SwapchainFlushMode::RecreateOrFlushAllBuffers {
+                required_clean_presents: 3,
+                completed_clean_presents: 0,
+            }
+        );
+
+        // 2. 即使此时 pacer 进入挂起态（is_suspended() == true），高优先级护盾重绘通道仍可绕过节流。
+        pacer.set_visible(false);
+        assert!(pacer.is_suspended());
+        assert!(lifecycle.has_high_priority_redraw_channel());
+        let (skip, _resumed) = lifecycle.should_skip_frame_for_throttle(&pacer);
+        assert!(
+            !skip,
+            "护盾净帧冲刷态必须绕过 pacer.is_suspended()，不得被节流跳过"
+        );
+    }
+
+    #[test]
+    fn visibility_changed_echo_does_not_cancel_cloak_before_reveal() {
+        let mut pacer = FramePacer::new(Duration::from_millis(16));
+        let mut was_suspended = false;
+        let mut frame_dropped = false;
+        let mut swapchain_dirty = false;
+        let mut residency = crate::WindowResidencyState::new();
+        let mut deferred_reveal = crate::DeferredRevealState::new();
+        let mut deferred_hide = crate::DeferredHideState::new();
+        let mut content_shield = crate::WindowContentShieldState::new();
+        let _ = content_shield.set_active(true);
+        content_shield.arm_cloak_before_reveal(std::time::Instant::now(), 2, false);
+        assert!(deferred_reveal.request_cloaked_reveal(true, true));
+        let mut runtime = crate::AppRuntime::new(DummyApp, Vec2::new(800.0, 600.0));
+
+        let mut lifecycle = WindowThrottleLifecycle {
+            was_suspended: &mut was_suspended,
+            frame_dropped: &mut frame_dropped,
+            swapchain_dirty: &mut swapchain_dirty,
+            residency: &mut residency,
+            deferred_reveal: &mut deferred_reveal,
+            deferred_hide: &mut deferred_hide,
+            content_shield: &mut content_shield,
+            runtime: &mut runtime,
+        };
+
+        // 在 DWMWA_CLOAK = TRUE 掩护下触发的 WS_VISIBLE 回声事件不得提前取消 CloakBeforeReveal。
+        let _ = lifecycle.apply_visibility_changed_event(&mut pacer, true);
+        assert!(lifecycle.deferred_reveal.is_pending());
+        assert!(lifecycle.deferred_reveal.is_cloak_before_reveal());
     }
 }
