@@ -165,6 +165,7 @@ struct ControlledBackend {
     asset_fetch_count: Arc<AtomicUsize>,
     fault_mode: Arc<Mutex<AssetFaultMode>>,
     mirror_name: Option<String>,
+    fail_staged_meta_write: Arc<AtomicBool>,
 }
 
 impl ControlledBackend {
@@ -177,7 +178,12 @@ impl ControlledBackend {
             asset_fetch_count: Arc::new(AtomicUsize::new(0)),
             fault_mode: Arc::new(Mutex::new(AssetFaultMode::None)),
             mirror_name: None,
+            fail_staged_meta_write: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    fn set_fail_staged_meta_write(&self, fail: bool) {
+        self.fail_staged_meta_write.store(fail, Ordering::Release);
     }
 
     fn swap_urls(&self, next_urls: BTreeMap<String, Vec<u8>>) {
@@ -270,6 +276,21 @@ impl UpdaterBackend for ControlledBackend {
         Arc::new(RecordingLauncher {
             launched: Arc::clone(&self.launched),
         })
+    }
+
+    fn write_staged_meta(
+        &self,
+        updates_dir: &Path,
+        channel: &UpdateChannel,
+        handoff: &PendingUpdateHandoff,
+    ) -> UpdaterResult<StagedMeta> {
+        if self.fail_staged_meta_write.load(Ordering::Acquire) {
+            return Err(UpdaterError::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "injected staged-meta write failure",
+            )));
+        }
+        StagedMeta::write_from_handoff(updates_dir, channel, handoff)
     }
 }
 
@@ -1014,4 +1035,325 @@ fn dynamic_toggle_channel_switch_interruptible_backoff_reset_and_managed_readonl
     assert_eq!(ro_backend.asset_fetches(), 0);
     assert!(ro_rt.commit_and_restart().is_err());
     assert!(ro_rt.on_exit().unwrap().is_none());
+}
+
+#[test]
+fn p1_1_lock_contended_skips_destructive_cleanup_on_startup_handoff_and_channel_switch() {
+    let tmp = TempDir::new("p1-1-lock-contended-cleanup");
+    let (app_dir, updates_dir, relaunch_exe) = setup_app_dirs(tmp.path());
+    let base_url = "https://github.com/unbound-ui/unbound-ui/releases/latest/download";
+    let (manifest_url, urls_v11) = pack_release_version(tmp.path(), "1.1.0", base_url);
+
+    let make_cfg = |profile_name: &str| {
+        let mut cfg =
+            AppUpdaterConfig::new("unbound-ui/unbound-ui", "demo-app", "1.0.0", "demo-updater")
+                .with_paths(app_dir.clone(), updates_dir.clone(), relaunch_exe.clone())
+                .with_install_capability(InstallCapability::WritableUserOrPortable)
+                .with_lifecycle_flags(true, true, true);
+        cfg.target_platform = Some(String::from("linux-x64"));
+        cfg.manifest_url_override = Some(manifest_url.clone());
+        cfg.app_network_profile_path = Some(tmp.path().join(profile_name));
+        cfg
+    };
+
+    // 1. 先完整暂存 v1.1.0
+    let backend = Arc::new(ControlledBackend::new(urls_v11));
+    let rt_setup =
+        AppUpdaterRuntime::with_backend(make_cfg("net-setup.toml"), Arc::clone(&backend) as _)
+            .unwrap();
+    assert!(rt_setup.maybe_trigger_startup_auto_check());
+    assert!(rt_setup.wait_for_idle(Duration::from_secs(5)));
+
+    let pending_path = PendingUpdateHandoff::file_path(&updates_dir);
+    let meta_path = StagedMeta::file_path(&updates_dir);
+    let staging_v11 = updates_dir.join("staging").join("1.1.0");
+    assert!(pending_path.is_file());
+    assert!(meta_path.is_file());
+    assert!(staging_v11.is_dir());
+
+    // 2. 模拟另一实例正处于写入窗口：pending-update.json 已覆写为 1.2.0 而 staged-meta.json 仍为 1.1.0，
+    //    同时另一实例持有 updates/.updater.lock。
+    let mut handoff = PendingUpdateHandoff::load_if_present(&updates_dir)
+        .unwrap()
+        .expect("v1.1.0 handoff must exist");
+    handoff.target_version = String::from("1.2.0");
+    handoff.persist_atomic(&updates_dir).unwrap();
+    let external_lock = UpdaterProcessLock::try_acquire(&updates_dir).expect("acquire lock");
+
+    // 3. 实例 B 冷启动水合：拿锁失败仅只读校验，绝不删除磁盘暂存文件。
+    let rt_b = AppUpdaterRuntime::with_backend(make_cfg("net-b.toml"), Arc::clone(&backend) as _)
+        .unwrap();
+    assert!(rt_b.staged_ready().is_none());
+    assert!(pending_path.is_file(), "startup must not delete pending-update.json while locked");
+    assert!(meta_path.is_file(), "startup must not delete staged-meta.json while locked");
+    assert!(staging_v11.is_dir(), "startup must not delete staging dir while locked");
+
+    // 4. 实例 B commit_and_restart：拿锁失败报错避让，绝不删除磁盘暂存文件。
+    let commit_err = rt_b.commit_and_restart().unwrap_err();
+    assert!(
+        commit_err
+            .to_string()
+            .contains("another instance holds the updater lock"),
+        "unexpected error: {commit_err}"
+    );
+    assert!(pending_path.is_file());
+    assert!(meta_path.is_file());
+    assert!(staging_v11.is_dir());
+
+    // 5. 实例 B on_exit：拿锁失败安全跳过，绝不删除磁盘暂存文件。
+    assert!(rt_b.on_exit().unwrap().is_none());
+    assert!(pending_path.is_file());
+    assert!(meta_path.is_file());
+    assert!(staging_v11.is_dir());
+
+    // 6. 实例 B 切换渠道：拿锁失败静默跳过清理，绝不删除磁盘暂存文件。
+    rt_b.update_preferences(UpdateChannel::Beta, true, false, true);
+    assert!(pending_path.is_file());
+    assert!(meta_path.is_file());
+    assert!(staging_v11.is_dir());
+
+    // 7. 释放外部锁后，再次冷启动或切渠道即可正常持锁清理失效暂存。
+    drop(external_lock);
+    let _rt_after =
+        AppUpdaterRuntime::with_backend(make_cfg("net-after.toml"), Arc::clone(&backend) as _)
+            .unwrap();
+    assert!(!pending_path.exists());
+    assert!(!meta_path.exists());
+}
+
+#[test]
+fn p1_2_staged_meta_write_failure_atomically_rolls_back_pending_handoff_v1_1() {
+    let tmp = TempDir::new("p1-2-meta-rollback");
+    let (app_dir, updates_dir, relaunch_exe) = setup_app_dirs(tmp.path());
+    let base_url = "https://github.com/unbound-ui/unbound-ui/releases/latest/download";
+    let (manifest_url, urls_v11) = pack_release_version(tmp.path(), "1.1.0", base_url);
+    let (_, urls_v12) = pack_release_version(tmp.path(), "1.2.0", base_url);
+
+    let backend = Arc::new(ControlledBackend::new(urls_v11));
+    let mut cfg =
+        AppUpdaterConfig::new("unbound-ui/unbound-ui", "demo-app", "1.0.0", "demo-updater")
+            .with_paths(app_dir, updates_dir.clone(), relaunch_exe)
+            .with_install_capability(InstallCapability::WritableUserOrPortable)
+            .with_lifecycle_flags(true, true, true)
+            .with_auto_download_retry_delays(vec![Duration::from_millis(5)]);
+    cfg.target_platform = Some(String::from("linux-x64"));
+    cfg.manifest_url_override = Some(manifest_url);
+    cfg.app_network_profile_path = Some(tmp.path().join("net-p1-2.toml"));
+
+    let rt = Arc::new(AppUpdaterRuntime::with_backend(cfg, Arc::clone(&backend) as _).unwrap());
+    let bridge = UpdateSettingsBridge::new(Arc::clone(&rt));
+
+    // 1. 先完整暂存 v1.1.0 并确认就绪
+    assert!(rt.maybe_trigger_startup_auto_check());
+    assert!(rt.wait_for_idle(Duration::from_secs(5)));
+    assert_eq!(
+        rt.staged_ready().as_ref().map(|s| s.target_version.as_str()),
+        Some("1.1.0")
+    );
+    assert_eq!(
+        PendingUpdateHandoff::load_if_present(&updates_dir)
+            .unwrap()
+            .expect("v1.1.0 handoff must exist")
+            .target_version,
+        "1.1.0"
+    );
+
+    // 2. 注入 staged-meta.json 落盘失败，切换远端至 v1.2.0 触发后台追新
+    backend.set_fail_staged_meta_write(true);
+    backend.swap_urls(urls_v12);
+    assert!(rt.check_for_updates());
+    // 同步验证 P2-4：已有 staged_ready(v1.1) 时 Checking 态横幅不闪烁隐藏
+    assert_eq!(
+        bridge.banner_snapshot(),
+        UpdateBannerSnapshot::ReadyToRestart {
+            target_version: String::from("1.1.0"),
+            requires_elevation: false,
+        }
+    );
+    assert!(rt.wait_for_idle(Duration::from_secs(5)));
+
+    // 3. 验证内存与磁盘 100% 一致回滚到 v1.1.0，且失败的 staging/1.2.0 已清理
+    assert_eq!(
+        rt.staged_ready().as_ref().map(|s| s.target_version.as_str()),
+        Some("1.1.0")
+    );
+    assert_eq!(
+        bridge.banner_snapshot(),
+        UpdateBannerSnapshot::ReadyToRestart {
+            target_version: String::from("1.1.0"),
+            requires_elevation: false,
+        }
+    );
+    assert_eq!(
+        PendingUpdateHandoff::load_if_present(&updates_dir)
+            .unwrap()
+            .expect("v1.1.0 handoff must remain intact")
+            .target_version,
+        "1.1.0",
+        "pending-update.json must be atomically rolled back to v1.1.0"
+    );
+    assert_eq!(
+        StagedMeta::load_strict(&updates_dir)
+            .unwrap()
+            .target_version,
+        "1.1.0"
+    );
+    assert!(!updates_dir.join("staging").join("1.2.0").exists());
+
+    // 4. 随后执行 commit_and_restart，同源 5 步复验必须无损通过并交接 v1.1.0
+    let plan = rt.commit_and_restart().expect("commit_and_restart v1.1.0");
+    assert!(
+        plan.args.iter().any(|arg| arg.contains("1.1.0")),
+        "expected v1.1.0 handoff args, got: {:?}",
+        plan.args
+    );
+    assert_eq!(backend.launched_plans().len(), 1);
+}
+
+#[test]
+fn p1_3_channel_switch_cancels_active_manual_download_and_cleans_orphans() {
+    let tmp = TempDir::new("p1-3-channel-switch-manual");
+    let (app_dir, updates_dir, relaunch_exe) = setup_app_dirs(tmp.path());
+    let base_url = "https://github.com/unbound-ui/unbound-ui/releases/latest/download";
+    let (manifest_url, urls) = pack_release_version(tmp.path(), "2.0.0", base_url);
+
+    // 预先放置历史孤儿目录
+    let orphan_staging = updates_dir.join("staging").join("0.9.0");
+    let orphan_downloads = updates_dir.join("downloads").join("0.9.0");
+    fs::create_dir_all(&orphan_staging).unwrap();
+    fs::create_dir_all(&orphan_downloads).unwrap();
+
+    let pause_gate = Arc::new(AtomicBool::new(true));
+    let entered_manual = Arc::new(AtomicBool::new(false));
+    let mut backend = ControlledBackend::new(urls);
+    backend.pause_gate = Some(Arc::clone(&pause_gate));
+    backend.entered_download = Some(Arc::clone(&entered_manual));
+    let backend = Arc::new(backend);
+
+    let mut cfg =
+        AppUpdaterConfig::new("unbound-ui/unbound-ui", "demo-app", "1.0.0", "demo-updater")
+            .with_paths(app_dir, updates_dir.clone(), relaunch_exe)
+            .with_install_capability(InstallCapability::WritableUserOrPortable)
+            .with_auto_download(false);
+    cfg.target_platform = Some(String::from("linux-x64"));
+    cfg.manifest_url_override = Some(manifest_url);
+    cfg.app_network_profile_path = Some(tmp.path().join("net-p1-3.toml"));
+
+    let rt = Arc::new(AppUpdaterRuntime::with_backend(cfg, Arc::clone(&backend) as _).unwrap());
+    let bridge = UpdateSettingsBridge::new(Arc::clone(&rt));
+    let mut view_state = SettingsViewState::default();
+
+    // 1. 启动手动下载并确认其已进入下载阶段持有 .updater.lock
+    assert!(rt.download_update());
+    assert!(wait_until(&entered_manual, Duration::from_secs(5)));
+
+    // 2. 在手动下载在途期间切换更新渠道：必须取消手动下载、等待锁释放并持锁清理孤儿目录
+    rt.update_preferences(UpdateChannel::Beta, true, false, true);
+    assert!(rt.wait_for_idle(Duration::from_secs(2)));
+    assert!(!orphan_staging.exists(), "orphan staging dir must be cleaned");
+    assert!(
+        !orphan_downloads.exists(),
+        "orphan downloads dir must be cleaned"
+    );
+
+    // 3. 确认旧手动下载回调未覆盖 Idle 状态
+    bridge.sync(&mut view_state);
+    assert_eq!(view_state.updates_runtime.channel, UpdateChannel::Beta);
+    assert_eq!(view_state.updates_runtime.phase, UpdatePhaseState::Idle);
+    assert_eq!(bridge.banner_snapshot(), UpdateBannerSnapshot::Hidden);
+}
+
+#[test]
+fn p1_4_stale_worker_exit_never_overwrites_new_download_generation_and_declarative_reset_syncs() {
+    let tmp = TempDir::new("p1-4-stale-gen");
+    let (app_dir, updates_dir, relaunch_exe) = setup_app_dirs(tmp.path());
+    let base_url = "https://github.com/unbound-ui/unbound-ui/releases/latest/download";
+    let (manifest_url, urls) = pack_release_version(tmp.path(), "2.0.0", base_url);
+
+    let entered_first_attempt = Arc::new(AtomicBool::new(false));
+    let pause_gate = Arc::new(AtomicBool::new(false));
+    let mut backend = ControlledBackend::new(urls);
+    backend.set_fault(AssetFaultMode::RecoverableNetwork);
+    backend.entered_download = Some(Arc::clone(&entered_first_attempt));
+    backend.pause_gate = Some(Arc::clone(&pause_gate));
+    let backend = Arc::new(backend);
+
+    let mut cfg =
+        AppUpdaterConfig::new("unbound-ui/unbound-ui", "demo-app", "1.0.0", "demo-updater")
+            .with_paths(app_dir, updates_dir, relaunch_exe)
+            .with_install_capability(InstallCapability::WritableUserOrPortable)
+            .with_auto_download(true)
+            // 注入长退避让旧 worker 停在 Condvar 等待区
+            .with_auto_download_retry_delays(vec![Duration::from_secs(30)]);
+    cfg.target_platform = Some(String::from("linux-x64"));
+    cfg.manifest_url_override = Some(manifest_url);
+    cfg.app_network_profile_path = Some(tmp.path().join("net-p1-4.toml"));
+
+    let rt = Arc::new(AppUpdaterRuntime::with_backend(cfg, Arc::clone(&backend) as _).unwrap());
+    let bridge = UpdateSettingsBridge::new(Arc::clone(&rt));
+    let mut store = SettingsStore::new();
+    let mut view_state = SettingsViewState::default();
+
+    // 1. 触发后台自动下载，首次网络失败后进入退避等待
+    assert!(rt.maybe_trigger_startup_auto_check());
+    assert!(wait_until(&entered_first_attempt, Duration::from_secs(5)));
+    // 等旧 worker 退出 coordinator 进入退避等待态（coordinator.is_busy() 变为 false）
+    let wait_deadline = Instant::now() + Duration::from_secs(2);
+    while rt.coordinator().is_busy() && Instant::now() < wait_deadline {
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!rt.coordinator().is_busy());
+
+    // 2. 切换为正常下载并卡住新下载进度，同时立刻关闭 auto_download 并紧接着启动手动下载（新代际 worker）
+    backend.set_fault(AssetFaultMode::None);
+    entered_first_attempt.store(false, Ordering::Release);
+    pause_gate.store(true, Ordering::Release);
+    rt.update_preferences(UpdateChannel::Stable, true, false, true);
+    assert!(rt.download_update());
+    assert!(wait_until(&entered_first_attempt, Duration::from_secs(5)));
+
+    // 给旧退避线程充足时间完成退出路径，确认新下载的 Downloading 态未被覆盖为 Cancelled/Available
+    thread::sleep(Duration::from_millis(30));
+    bridge.sync(&mut view_state);
+    assert!(
+        matches!(
+            view_state.updates_runtime.phase,
+            UpdatePhaseState::Downloading { .. }
+        ),
+        "stale worker exit must not overwrite active manual download phase, got {:?}",
+        view_state.updates_runtime.phase
+    );
+
+    // 3. 放行新手动下载，顺利完成至 ReadyToRestart
+    pause_gate.store(false, Ordering::Release);
+    assert!(rt.wait_for_idle(Duration::from_secs(5)));
+    assert_eq!(
+        bridge.banner_snapshot(),
+        UpdateBannerSnapshot::ReadyToRestart {
+            target_version: String::from("2.0.0"),
+            requires_elevation: false,
+        }
+    );
+
+    // 4. 顺带验证 P2-3：DeclarativeItemResetRequested("updates.auto_download") 回推至 AppUpdaterRuntime
+    bridge.handle_event(
+        &SettingsEvent::UpdateSettingsChanged {
+            channel: UpdateChannel::Stable,
+            auto_check: true,
+            auto_download: true,
+            apply_on_exit: true,
+        },
+        &mut store,
+        &mut view_state,
+    );
+    assert!(view_state.updates_runtime.auto_download);
+    assert_eq!(
+        bridge.handle_event(
+            &SettingsEvent::DeclarativeItemResetRequested(String::from("updates.auto_download")),
+            &mut store,
+            &mut view_state,
+        ),
+        BridgeEventOutcome::Handled
+    );
+    assert!(!view_state.updates_runtime.auto_download);
 }

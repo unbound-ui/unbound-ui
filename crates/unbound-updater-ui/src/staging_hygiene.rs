@@ -1056,9 +1056,7 @@ fn cleanup_children_except(
     };
     for entry in entries.flatten() {
         let file_name = entry.file_name();
-        if let Some(keep) = keep_name
-            && file_name.to_str() == Some(keep)
-        {
+        if keep_name.is_some_and(|keep| file_name.to_str() == Some(keep)) {
             *kept_counter += 1;
             continue;
         }

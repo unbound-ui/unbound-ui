@@ -33,12 +33,13 @@ use unbound_updater::signature::Ed25519ManifestVerifier;
 use unbound_updater::engine::{
     ArtifactFetcher, CoordinatorPhase, DEFAULT_MAX_CONCURRENT_FILES, IncrementalUpdateRequest,
     MAX_CONCURRENT_FILES, MirrorArtifactFetcher, UpdateCheckSummary, UpdateCoordinator,
-    UpdateDeltaMetrics, UpdateDownloadLinks,
+    UpdateDeltaMetrics, UpdateDownloadLinks, version_staging_dir,
 };
 use unbound_updater::error::{UpdaterError, UpdaterResult};
 use unbound_updater::handoff::{
-    ExternalUpdaterLaunchPlan, InstallCapability, ProcessLauncher, SystemProcessLauncher,
-    cleanup_legacy_updater_artifacts, current_unix_secs, detect_install_capability,
+    ExternalUpdaterLaunchPlan, InstallCapability, PendingUpdateHandoff, ProcessLauncher,
+    SystemProcessLauncher, cleanup_legacy_updater_artifacts, current_unix_secs,
+    detect_install_capability,
 };
 use unbound_updater::local_package::{LocalPackageStageRequest, LocalPackageVerificationLevel};
 use unbound_updater::network::{
@@ -48,6 +49,7 @@ use unbound_updater::network::{
     MirrorRuleValidationError, MirrorRuleValidationField, MirrorSourcePreset, NetworkProfileMode,
     NetworkProfileStore, ProxyAuth, ProxyMode, ProxyProtocol, SharedNetworkProfile, UrlMirrorRule,
     detect_system_proxy, format_detected_system_proxy, shared_mirror_race_cache,
+    write_file_atomic_private,
 };
 use unbound_updater::progress::{
     ThrottledProgressReporter, UpdateProgressPhase, UpdateProgressSnapshot,
@@ -56,7 +58,7 @@ use unbound_updater::progress::{
 use crate::staging_hygiene::{
     StagedMeta, StagedValidationOutcome, UpdaterLockError, UpdaterProcessLock,
     cleanup_invalid_staged_update, cleanup_orphan_version_dirs,
-    validate_and_cleanup_staged_update,
+    validate_and_cleanup_staged_update, validate_staged_update,
 };
 
 /// 默认只读受管安装目录的外部更新提示文案。
@@ -498,10 +500,19 @@ fn project_banner_snapshot_with_context(
     }
 
     match &updates.phase {
-        UpdatePhaseState::Idle
-        | UpdatePhaseState::Checking
-        | UpdatePhaseState::UpToDate
-        | UpdatePhaseState::Cancelled => UpdateBannerSnapshot::Hidden,
+        UpdatePhaseState::Checking => {
+            if let Some(staged) = staged_ready {
+                UpdateBannerSnapshot::ReadyToRestart {
+                    target_version: staged.target_version.clone(),
+                    requires_elevation: staged.requires_elevation,
+                }
+            } else {
+                UpdateBannerSnapshot::Hidden
+            }
+        }
+        UpdatePhaseState::Idle | UpdatePhaseState::UpToDate | UpdatePhaseState::Cancelled => {
+            UpdateBannerSnapshot::Hidden
+        }
         UpdatePhaseState::Available {
             target_version,
             delta,
@@ -869,6 +880,17 @@ pub trait UpdaterBackend: Send + Sync {
 
     /// 返回外部更新器进程启动器。
     fn process_launcher(&self) -> Arc<dyn ProcessLauncher>;
+
+    /// 将已暂存交接元数据原子写入 `updates/staged-meta.json`（默认委托 [`StagedMeta::write_from_handoff`]，
+    /// 测试后端可覆写以确定性注入落盘失败并验证原子回滚）。
+    fn write_staged_meta(
+        &self,
+        updates_dir: &Path,
+        channel: &UpdateChannel,
+        handoff: &PendingUpdateHandoff,
+    ) -> UpdaterResult<StagedMeta> {
+        StagedMeta::write_from_handoff(updates_dir, channel, handoff)
+    }
 }
 
 /// 生产环境默认更新后端实现（委托 [`MirrorHttpClient`] 与 [`SystemProcessLauncher`]）。
@@ -1019,6 +1041,7 @@ struct RuntimeSharedState {
     dismissed_auto_download_version: Option<String>,
     retry_exhausted_version: Option<String>,
     backoff_generation: u64,
+    active_download_gen: u64,
     waiting_for_retry_backoff: bool,
     bg_cancel_restore_available: bool,
 }
@@ -1103,8 +1126,10 @@ impl AppUpdaterRuntime {
                     .unwrap_or_else(|| String::from(DEFAULT_MANAGED_READONLY_HINT)),
             };
         } else {
-            // 冷启动同源 5 步快速完整性水合：有效则水合 staged_ready 与 ReadyToRestart，失效自动清理回落 Idle。
-            let (outcome, _cleanup) = validate_and_cleanup_staged_update(
+            // 冷启动同源 5 步快速完整性水合：
+            // 仅在非阻塞获取 `.updater.lock` 成功时执行失效清理与孤儿目录回收；
+            // 拿锁失败（另一实例正在写入窗口）时仅执行只读校验，绝不删除磁盘暂存文件。
+            let (outcome, maybe_lock) = validate_staged_with_optional_lock(
                 &updates_dir,
                 &config.current_version,
                 &config.channel,
@@ -1133,8 +1158,7 @@ impl AppUpdaterRuntime {
                     None
                 }
             };
-            // 启动水合完成后在持锁条件下清理历史孤儿暂存与下载目录。
-            if let Ok(lock) = UpdaterProcessLock::try_acquire(&updates_dir) {
+            if let Some(lock) = maybe_lock {
                 let _ = cleanup_orphan_version_dirs(&lock, &updates_dir, keep_version.as_deref());
             }
         }
@@ -1158,6 +1182,7 @@ impl AppUpdaterRuntime {
             dismissed_auto_download_version: None,
             retry_exhausted_version: None,
             backoff_generation: 0,
+            active_download_gen: 0,
             waiting_for_retry_backoff: false,
             bg_cancel_restore_available: false,
         }));
@@ -1292,7 +1317,7 @@ impl AppUpdaterRuntime {
                 }
             };
 
-            let chain_auto_download: Option<(u64, UpdateChannel, String)> =
+            let chain_auto_download: Option<(u64, u64, UpdateChannel, String)> =
                 match coordinator.check_incremental_update(fetcher.as_ref(), &req, None) {
                     Ok(summary) => {
                         let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1312,8 +1337,12 @@ impl AppUpdaterRuntime {
                                 Some(formatted_published_at.clone());
                             guard.active_target_version = Some(summary.target_version.clone());
 
-                            let mut should_auto_download: Option<(u64, UpdateChannel, String)> =
-                                None;
+                            let mut should_auto_download: Option<(
+                                u64,
+                                u64,
+                                UpdateChannel,
+                                String,
+                            )> = None;
 
                             if !summary.update_available {
                                 if let Some(staged) = guard.staged_ready.clone() {
@@ -1362,9 +1391,13 @@ impl AppUpdaterRuntime {
                                     if guard.updates.auto_download && !suppressed {
                                         guard.is_background_download = true;
                                         guard.bg_cancel_restore_available = false;
+                                        guard.active_download_gen =
+                                            guard.active_download_gen.wrapping_add(1);
                                         let backoff_gen = guard.backoff_generation;
+                                        let worker_gen = guard.active_download_gen;
                                         should_auto_download = Some((
                                             backoff_gen,
+                                            worker_gen,
                                             check_channel.clone(),
                                             summary.target_version.clone(),
                                         ));
@@ -1384,9 +1417,13 @@ impl AppUpdaterRuntime {
                                 if guard.updates.auto_download && !suppressed {
                                     guard.is_background_download = true;
                                     guard.bg_cancel_restore_available = false;
+                                    guard.active_download_gen =
+                                        guard.active_download_gen.wrapping_add(1);
                                     let backoff_gen = guard.backoff_generation;
+                                    let worker_gen = guard.active_download_gen;
                                     should_auto_download = Some((
                                         backoff_gen,
+                                        worker_gen,
                                         check_channel.clone(),
                                         summary.target_version.clone(),
                                     ));
@@ -1405,7 +1442,9 @@ impl AppUpdaterRuntime {
             notify_wake(&wake);
 
             // 若满足自动下载条件，在同一工作线程内无缝衔接后台下载与有界退避，消除 wait_for_idle 竞态空隙。
-            if let Some((expected_gen, expected_channel, target_version)) = chain_auto_download {
+            if let Some((expected_gen, worker_gen, expected_channel, target_version)) =
+                chain_auto_download
+            {
                 run_download_worker(DownloadWorkerContext {
                     coordinator,
                     backend,
@@ -1419,6 +1458,7 @@ impl AppUpdaterRuntime {
                     is_background: true,
                     retry_delays,
                     expected_gen,
+                    worker_gen,
                     expected_channel,
                     target_version_hint: Some(target_version),
                 });
@@ -1458,7 +1498,7 @@ impl AppUpdaterRuntime {
             return false;
         }
 
-        let (expected_gen, expected_channel, target_version_hint) = {
+        let (expected_gen, worker_gen, expected_channel, target_version_hint) = {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             if !is_background {
                 // 用户手动触发/重试：立即中断在途后台退避等待、清零抑制并切回前台显式模式。
@@ -1476,6 +1516,7 @@ impl AppUpdaterRuntime {
                 guard.is_background_download = true;
                 guard.bg_cancel_restore_available = false;
             }
+            guard.active_download_gen = guard.active_download_gen.wrapping_add(1);
             let target_hint = guard
                 .last_check
                 .as_ref()
@@ -1487,6 +1528,7 @@ impl AppUpdaterRuntime {
             }
             (
                 guard.backoff_generation,
+                guard.active_download_gen,
                 guard.updates.channel.clone(),
                 target_hint,
             )
@@ -1522,6 +1564,7 @@ impl AppUpdaterRuntime {
                 is_background,
                 retry_delays,
                 expected_gen,
+                worker_gen,
                 expected_channel,
                 target_version_hint,
             });
@@ -1660,12 +1703,14 @@ impl AppUpdaterRuntime {
         let expected_channel = {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             guard.backoff_generation = guard.backoff_generation.wrapping_add(1);
+            guard.active_download_gen = guard.active_download_gen.wrapping_add(1);
             guard.is_background_download = false;
             guard.updates.channel.clone()
         };
         self.retry_cvar.notify_all();
 
         let coordinator = Arc::clone(&self.coordinator);
+        let backend = Arc::clone(&self.backend);
         let shared = Arc::clone(&self.shared);
         let capability = self.install_capability;
         let wake = self.config.on_wake.clone();
@@ -1701,11 +1746,29 @@ impl AppUpdaterRuntime {
                     return;
                 }
             };
+            let previous_pending_bytes = snapshot_pending_handoff_bytes(&updates_dir);
             match coordinator.stage_local_package(&req, None) {
                 Ok(report) => {
                     if let Err(meta_err) =
-                        StagedMeta::write_from_handoff(&updates_dir, &expected_channel, &report.handoff)
+                        backend.write_staged_meta(&updates_dir, &expected_channel, &report.handoff)
                     {
+                        let preserve_version = {
+                            let guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                            guard
+                                .staged_ready
+                                .as_ref()
+                                .map(|s| s.target_version.clone())
+                        };
+                        let restored = rollback_failed_meta_write(
+                            &updates_dir,
+                            previous_pending_bytes.as_deref(),
+                            &report.handoff,
+                            preserve_version.as_deref(),
+                        );
+                        if !restored {
+                            let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                            guard.staged_ready = None;
+                        }
                         record_runtime_failure_with_context(
                             &shared,
                             &meta_err,
@@ -1773,8 +1836,13 @@ impl AppUpdaterRuntime {
     fn cancel_background_download_for_handoff(&self) {
         let should_cancel = {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-            if guard.is_background_download || guard.waiting_for_retry_backoff {
+            if guard.is_background_download
+                || guard.waiting_for_retry_backoff
+                || self.coordinator.is_busy()
+                || self.inflight_workers.load(Ordering::Acquire) > 0
+            {
                 guard.backoff_generation = guard.backoff_generation.wrapping_add(1);
+                guard.active_download_gen = guard.active_download_gen.wrapping_add(1);
                 guard.is_background_download = false;
                 guard.bg_cancel_restore_available = false;
                 true
@@ -1810,12 +1878,14 @@ impl AppUpdaterRuntime {
             guard.updates.channel.clone()
         };
         let updates_dir = self.config.resolved_updates_dir();
-        let (outcome, _cleanup) = validate_and_cleanup_staged_update(
+        let (outcome, maybe_lock) = validate_staged_with_optional_lock(
             &updates_dir,
             &self.config.current_version,
             &channel,
             current_unix_secs(),
         );
+        let lock_acquired = maybe_lock.is_some();
+        drop(maybe_lock);
         match outcome {
             StagedValidationOutcome::Valid(_) => {}
             StagedValidationOutcome::NonePending => {
@@ -1838,9 +1908,14 @@ impl AppUpdaterRuntime {
                 }
                 drop(guard);
                 notify_wake(&self.config.on_wake);
-                return Err(UpdaterError::Handoff(format!(
-                    "staged update failed integrity check and was cleaned up: {reason}"
-                )));
+                let msg = if lock_acquired {
+                    format!("staged update failed integrity check and was cleaned up: {reason}")
+                } else {
+                    format!(
+                        "staged update failed integrity check while another instance holds the updater lock: {reason}"
+                    )
+                };
+                return Err(UpdaterError::Handoff(msg));
             }
         }
 
@@ -1866,12 +1941,13 @@ impl AppUpdaterRuntime {
         }
 
         let updates_dir = self.config.resolved_updates_dir();
-        let (outcome, _cleanup) = validate_and_cleanup_staged_update(
+        let (outcome, maybe_lock) = validate_staged_with_optional_lock(
             &updates_dir,
             &self.config.current_version,
             &channel,
             current_unix_secs(),
         );
+        drop(maybe_lock);
         match outcome {
             StagedValidationOutcome::Valid(_) => {}
             StagedValidationOutcome::NonePending | StagedValidationOutcome::Invalid { .. } => {
@@ -2368,7 +2444,7 @@ impl AppUpdaterRuntime {
         auto_download: bool,
         apply_on_exit: bool,
     ) {
-        let mut should_cancel_bg_for_channel = false;
+        let mut should_cancel_active_for_channel = false;
         let mut should_cancel_bg_for_toggle_off = false;
         let mut should_trigger_bg_for_toggle_on = false;
         let mut channel_changed = false;
@@ -2386,8 +2462,11 @@ impl AppUpdaterRuntime {
             if prev_channel != channel {
                 channel_changed = true;
                 guard.backoff_generation = guard.backoff_generation.wrapping_add(1);
-                should_cancel_bg_for_channel =
-                    guard.is_background_download || guard.waiting_for_retry_backoff;
+                guard.active_download_gen = guard.active_download_gen.wrapping_add(1);
+                should_cancel_active_for_channel = guard.is_background_download
+                    || guard.waiting_for_retry_backoff
+                    || self.coordinator.is_busy()
+                    || self.inflight_workers.load(Ordering::Acquire) > 0;
                 guard.is_background_download = false;
                 guard.bg_cancel_restore_available = false;
                 guard.dismissed_auto_download_version = None;
@@ -2447,13 +2526,13 @@ impl AppUpdaterRuntime {
 
         if channel_changed {
             self.retry_cvar.notify_all();
-            if should_cancel_bg_for_channel {
+            if should_cancel_active_for_channel || self.coordinator.is_busy() {
                 let _ = self.coordinator.cancel_active();
                 let _ = self.wait_for_idle(Duration::from_secs(2));
             }
             let updates_dir = self.config.resolved_updates_dir();
-            let _ = cleanup_invalid_staged_update(&updates_dir, None, false);
             if let Ok(lock) = UpdaterProcessLock::try_acquire(&updates_dir) {
+                let _ = cleanup_invalid_staged_update(&updates_dir, None, false);
                 let _ = cleanup_orphan_version_dirs(&lock, &updates_dir, None);
             }
             if self.install_capability != InstallCapability::ManagedReadOnly {
@@ -2996,6 +3075,20 @@ impl UpdateSettingsBridge {
                 self.runtime.sync_to_settings(view_state);
                 BridgeEventOutcome::Handled
             }
+            SettingsEvent::DeclarativeItemResetRequested(key)
+                if key.starts_with("updates.") =>
+            {
+                apply_event(store, view_state, event);
+                let updates = &store.builtin().updates;
+                self.runtime.update_preferences(
+                    unbound_settings::state::core_update_channel_to_ui(updates.channel),
+                    updates.auto_check,
+                    updates.auto_download,
+                    updates.apply_on_exit,
+                );
+                self.runtime.sync_to_settings(view_state);
+                BridgeEventOutcome::Handled
+            }
             SettingsEvent::UpdateReleaseNotesToggled(_)
             | SettingsEvent::UpdateManualDownloadToggled(_)
             | SettingsEvent::UpdateLocalPackagePathChanged(_)
@@ -3193,6 +3286,72 @@ impl Drop for WorkerCounterGuard {
     }
 }
 
+/// 在尝试非阻塞获取跨进程锁的前提下执行同源 5 步快速完整性校验：
+/// - 拿锁成功时在持锁状态下执行失效清理，并返回 `(outcome, Some(lock))`；
+/// - 拿锁失败（另一实例正处于写入窗口）时仅执行只读校验，严禁删除任何磁盘文件。
+fn validate_staged_with_optional_lock(
+    updates_dir: &Path,
+    current_version: &str,
+    expected_channel: &UpdateChannel,
+    now_unix_secs: u64,
+) -> (StagedValidationOutcome, Option<UpdaterProcessLock>) {
+    if let Ok(lock) = UpdaterProcessLock::try_acquire(updates_dir) {
+        let (outcome, _cleanup) = validate_and_cleanup_staged_update(
+            updates_dir,
+            current_version,
+            expected_channel,
+            now_unix_secs,
+        );
+        (outcome, Some(lock))
+    } else {
+        let outcome = validate_staged_update(
+            updates_dir,
+            current_version,
+            expected_channel,
+            now_unix_secs,
+        );
+        (outcome, None)
+    }
+}
+
+/// 读取当前 `updates/pending-update.json` 原始字节快照（不存在时返回 `None`），
+/// 供 `StagedMeta::write_from_handoff` 失败时原子回滚恢复旧保底交接文件。
+fn snapshot_pending_handoff_bytes(updates_dir: &Path) -> Option<Vec<u8>> {
+    let path = PendingUpdateHandoff::file_path(updates_dir);
+    std::fs::read(&path).ok()
+}
+
+/// 在 `StagedMeta::write_from_handoff` 失败后，清理本次失败的新版本暂存目录，
+/// 并原子还原旧 `pending-update.json`。
+///
+/// 返回 `true` 表示磁盘状态已与既有 `staged_ready` 保持一致（存在旧快照且还原成功）；
+/// 返回 `false` 表示不存在旧快照或还原失败（调用方应清空内存 `staged_ready` 避免假就绪态）。
+fn rollback_failed_meta_write(
+    updates_dir: &Path,
+    previous_pending_bytes: Option<&[u8]>,
+    failed_handoff: &PendingUpdateHandoff,
+    preserve_version: Option<&str>,
+) -> bool {
+    let should_remove_failed_staging = preserve_version
+        .map(str::trim)
+        .is_none_or(|keep| keep != failed_handoff.target_version.trim());
+    if should_remove_failed_staging {
+        let failed_staging_dir = version_staging_dir(updates_dir, &failed_handoff.target_version);
+        if failed_staging_dir.exists() {
+            let _ = std::fs::remove_dir_all(&failed_staging_dir);
+        }
+    }
+
+    let pending_path = PendingUpdateHandoff::file_path(updates_dir);
+    match previous_pending_bytes {
+        Some(prev_bytes) => write_file_atomic_private(&pending_path, prev_bytes).is_ok(),
+        None => {
+            let _ = std::fs::remove_file(&pending_path);
+            false
+        }
+    }
+}
+
 fn notify_wake(wake: &Option<Arc<dyn Fn() + Send + Sync>>) {
     if let Some(cb) = wake {
         cb();
@@ -3212,6 +3371,7 @@ struct DownloadWorkerContext {
     is_background: bool,
     retry_delays: Vec<Duration>,
     expected_gen: u64,
+    worker_gen: u64,
     expected_channel: UpdateChannel,
     target_version_hint: Option<String>,
 }
@@ -3220,20 +3380,29 @@ fn run_download_worker(ctx: DownloadWorkerContext) {
     let mut attempt: usize = 0;
 
     loop {
-        // 每轮尝试前检查退避代数、开关与通道是否已被外部动作失效。
+        // 每轮尝试前检查退避代数、工作代际、开关与通道是否已被外部动作失效。
         {
             let mut guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
-            let aborted = guard.backoff_generation != ctx.expected_gen
+            let superseded = guard.active_download_gen != ctx.worker_gen;
+            let aborted = superseded
+                || guard.backoff_generation != ctx.expected_gen
                 || guard.updates.channel != ctx.expected_channel
                 || (ctx.is_background && !guard.updates.auto_download);
             if aborted {
-                let restore_avail = std::mem::take(&mut guard.bg_cancel_restore_available);
-                guard.is_background_download = false;
-                if restore_avail {
-                    restore_fallback_or_available_phase(&mut guard);
-                }
+                let should_wake = if superseded {
+                    false
+                } else {
+                    let restore_avail = std::mem::take(&mut guard.bg_cancel_restore_available);
+                    guard.is_background_download = false;
+                    if restore_avail {
+                        restore_fallback_or_available_phase(&mut guard);
+                    }
+                    true
+                };
                 drop(guard);
-                notify_wake(&ctx.wake);
+                if should_wake {
+                    notify_wake(&ctx.wake);
+                }
                 return;
             }
         }
@@ -3244,20 +3413,43 @@ fn run_download_worker(ctx: DownloadWorkerContext) {
             Err(lock_err) => {
                 if ctx.is_background && lock_err.is_locked_by_other_instance() {
                     // 后台自动下载拿锁失败：静默跳过，不报错、不消耗退避次数。
-                    let mut guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
-                    guard.is_background_download = false;
-                    restore_fallback_or_available_phase(&mut guard);
-                    drop(guard);
-                    notify_wake(&ctx.wake);
+                    let should_wake = {
+                        let mut guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                        if guard.active_download_gen != ctx.worker_gen {
+                            false
+                        } else {
+                            guard.is_background_download = false;
+                            restore_fallback_or_available_phase(&mut guard);
+                            true
+                        }
+                    };
+                    if should_wake {
+                        notify_wake(&ctx.wake);
+                    }
                     return;
                 }
                 let err = map_manual_lock_error(lock_err);
-                {
+                let is_current_worker = {
                     let mut guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
-                    guard.is_background_download = false;
+                    if guard.active_download_gen != ctx.worker_gen {
+                        false
+                    } else {
+                        guard.is_background_download = false;
+                        true
+                    }
+                };
+                if is_current_worker {
+                    record_runtime_failure_with_context(
+                        &ctx.shared,
+                        &err,
+                        false,
+                        false,
+                        0,
+                        None,
+                        None,
+                    );
+                    notify_wake(&ctx.wake);
                 }
-                record_runtime_failure_with_context(&ctx.shared, &err, false, false, 0, None, None);
-                notify_wake(&ctx.wake);
                 return;
             }
         };
@@ -3273,18 +3465,20 @@ fn run_download_worker(ctx: DownloadWorkerContext) {
             }
         };
 
-        // 3. 执行增量下载、校验与隔离暂存。
+        // 3. 在上游覆写 pending-update.json 前备份旧字节快照，执行增量下载、校验与隔离暂存。
+        let previous_pending_bytes = snapshot_pending_handoff_bytes(&ctx.req.updates_dir);
         match ctx
             .coordinator
             .stage_incremental_update(fetcher.as_ref(), &ctx.req, None)
         {
             Ok(report) => {
-                // 若下载期间用户已切换通道，放弃旧通道产物不覆写状态。
-                let channel_still_matches = {
+                // 若下载期间用户已切换通道或已被新任务接管，放弃旧产物不覆写状态。
+                let still_active = {
                     let guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
                     guard.updates.channel == ctx.expected_channel
+                        && guard.active_download_gen == ctx.worker_gen
                 };
-                if !channel_still_matches {
+                if !still_active {
                     let _ = cleanup_invalid_staged_update(
                         &ctx.req.updates_dir,
                         Some(&report.handoff),
@@ -3295,12 +3489,32 @@ fn run_download_worker(ctx: DownloadWorkerContext) {
                     return;
                 }
 
-                // 原子落盘 updates/staged-meta.json（含 channel + target_version + file_sizes）。
-                if let Err(meta_err) = StagedMeta::write_from_handoff(
+                // 原子落盘 updates/staged-meta.json（含 channel + target_version + file_sizes）；
+                // 若落盘失败则原子回滚旧 pending-update.json 并清理本次失败暂存目录，维系影子保底磁盘一致性。
+                if let Err(meta_err) = ctx.backend.write_staged_meta(
                     &ctx.req.updates_dir,
                     &ctx.expected_channel,
                     &report.handoff,
                 ) {
+                    let preserve_version = {
+                        let guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                        guard
+                            .staged_ready
+                            .as_ref()
+                            .map(|s| s.target_version.clone())
+                    };
+                    let restored = rollback_failed_meta_write(
+                        &ctx.req.updates_dir,
+                        previous_pending_bytes.as_deref(),
+                        &report.handoff,
+                        preserve_version.as_deref(),
+                    );
+                    if !restored {
+                        let mut guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                        if guard.active_download_gen == ctx.worker_gen {
+                            guard.staged_ready = None;
+                        }
+                    }
                     drop(lock);
                     handle_download_attempt_failure(&ctx, &meta_err, attempt, false, 0, None);
                     notify_wake(&ctx.wake);
@@ -3341,9 +3555,19 @@ fn run_download_worker(ctx: DownloadWorkerContext) {
             }
             Err(UpdaterError::Paused) => {
                 drop(lock);
+                let is_current_worker = {
+                    let guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.active_download_gen == ctx.worker_gen
+                };
+                if !is_current_worker {
+                    return;
+                }
                 sync_phase_from_coordinator(&ctx.shared, &ctx.coordinator);
                 {
                     let mut guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    if guard.active_download_gen != ctx.worker_gen {
+                        return;
+                    }
                     guard.is_background_download = false;
                     guard.bg_cancel_restore_available = false;
                     if let Some(ver) = ctx
@@ -3359,28 +3583,36 @@ fn run_download_worker(ctx: DownloadWorkerContext) {
             }
             Err(UpdaterError::Cancelled) => {
                 drop(lock);
-                {
+                let should_wake = {
                     let mut guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
-                    let restore_avail = std::mem::take(&mut guard.bg_cancel_restore_available);
-                    guard.is_background_download = false;
-                    guard.suppress_failure_alert = false;
-                    guard.silent_failure_fallback_version = None;
-                    if guard.updates.channel != ctx.expected_channel {
-                        // 通道已切换：保留由 update_preferences 设置的 Idle/ExternallyManaged 态。
-                    } else if let Some(staged) = guard.staged_ready.clone() {
-                        // 影子保底不变量：取消追新 v1.2 时无损回退展示 ReadyToRestart(v1.1)。
-                        guard.active_target_version = Some(staged.target_version.clone());
-                        guard.updates.phase = UpdatePhaseState::ReadyToRestart {
-                            target_version: staged.target_version,
-                            requires_elevation: staged.requires_elevation,
-                        };
-                    } else if restore_avail {
-                        restore_fallback_or_available_phase(&mut guard);
+                    if guard.active_download_gen != ctx.worker_gen {
+                        // 已被新启动的下载/暂存任务接管：旧代际线程静默退出，绝不覆写新任务状态。
+                        false
                     } else {
-                        guard.updates.phase = UpdatePhaseState::Cancelled;
+                        let restore_avail = std::mem::take(&mut guard.bg_cancel_restore_available);
+                        guard.is_background_download = false;
+                        guard.suppress_failure_alert = false;
+                        guard.silent_failure_fallback_version = None;
+                        if guard.updates.channel != ctx.expected_channel {
+                            // 通道已切换：保留由 update_preferences 设置的 Idle/ExternallyManaged 态。
+                        } else if let Some(staged) = guard.staged_ready.clone() {
+                            // 影子保底不变量：取消追新 v1.2 时无损回退展示 ReadyToRestart(v1.1)。
+                            guard.active_target_version = Some(staged.target_version.clone());
+                            guard.updates.phase = UpdatePhaseState::ReadyToRestart {
+                                target_version: staged.target_version,
+                                requires_elevation: staged.requires_elevation,
+                            };
+                        } else if restore_avail {
+                            restore_fallback_or_available_phase(&mut guard);
+                        } else {
+                            guard.updates.phase = UpdatePhaseState::Cancelled;
+                        }
+                        true
                     }
+                };
+                if should_wake {
+                    notify_wake(&ctx.wake);
                 }
-                notify_wake(&ctx.wake);
                 return;
             }
             Err(err) => {
@@ -3397,14 +3629,24 @@ fn run_download_worker(ctx: DownloadWorkerContext) {
                     let interrupted =
                         wait_interruptible_backoff(&ctx.shared, &ctx.retry_cvar, ctx.expected_gen, delay);
                     if interrupted {
-                        let mut guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
-                        let restore_avail = std::mem::take(&mut guard.bg_cancel_restore_available);
-                        guard.is_background_download = false;
-                        if restore_avail {
-                            restore_fallback_or_available_phase(&mut guard);
+                        let should_wake = {
+                            let mut guard =
+                                ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                            if guard.active_download_gen != ctx.worker_gen {
+                                false
+                            } else {
+                                let restore_avail =
+                                    std::mem::take(&mut guard.bg_cancel_restore_available);
+                                guard.is_background_download = false;
+                                if restore_avail {
+                                    restore_fallback_or_available_phase(&mut guard);
+                                }
+                                true
+                            }
+                        };
+                        if should_wake {
+                            notify_wake(&ctx.wake);
                         }
-                        drop(guard);
-                        notify_wake(&ctx.wake);
                         return;
                     }
                     attempt += 1;
@@ -3440,6 +3682,9 @@ fn handle_download_attempt_failure(
 
     if ctx.is_background {
         let mut guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.active_download_gen != ctx.worker_gen {
+            return;
+        }
         guard.is_background_download = false;
         guard.bg_cancel_restore_available = false;
         let target_ver = ctx
@@ -3472,11 +3717,17 @@ fn handle_download_attempt_failure(
             target_ver,
         );
     } else {
-        let mirror = {
+        let Some(mirror) = ({
             let mut guard = ctx.shared.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.is_background_download = false;
-            guard.bg_cancel_restore_available = false;
-            coord_mirror_name.or_else(|| guard.active_mirror_name.clone())
+            if guard.active_download_gen != ctx.worker_gen {
+                None
+            } else {
+                guard.is_background_download = false;
+                guard.bg_cancel_restore_available = false;
+                Some(coord_mirror_name.or_else(|| guard.active_mirror_name.clone()))
+            }
+        }) else {
+            return;
         };
         record_runtime_failure_with_context(
             &ctx.shared,
@@ -3499,8 +3750,9 @@ fn handle_check_failure(
     let (_, retry_count, coord_mirror) = extract_coordinator_failure_context(coordinator);
     let fallback_mirror = {
         let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
-        if is_background_check
-            && let Some(staged) = guard.staged_ready.clone()
+        if let Some(staged) = is_background_check
+            .then(|| guard.staged_ready.clone())
+            .flatten()
         {
             guard.suppress_failure_alert = false;
             guard.silent_failure_fallback_version = None;
@@ -3619,9 +3871,7 @@ fn restore_fallback_or_available_phase(guard: &mut RuntimeSharedState) {
             target_version: staged.target_version,
             requires_elevation: staged.requires_elevation,
         };
-    } else if let Some(ref check) = guard.last_check
-        && check.update_available
-    {
+    } else if let Some(check) = guard.last_check.as_ref().filter(|c| c.update_available) {
         guard.active_target_version = Some(check.target_version.clone());
         guard.updates.phase = build_available_phase(check);
     } else {
