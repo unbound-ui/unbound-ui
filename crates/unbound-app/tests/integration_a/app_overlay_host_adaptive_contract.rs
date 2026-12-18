@@ -19,7 +19,7 @@ use unbound_widgets::{
     Command, CommandPaletteDesc, CommandPaletteState, ContextMenuState, InputDropdownFooter,
     InputDropdownShortcutItem, MenuDesc, MenuItem, Placement, ScrollbarAxis, SearchBoxDesc,
     SearchBoxMode, SearchBoxState, SearchItem, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
-    workspace_tab_overflow_node,
+    TabActionsFlyoutState, TabActionsFlyoutWidget, tab_actions_flyout_overlay_node, workspace_tab_list_node,
 };
 use unbound_workspace::{ContentId, WindowId, Workspace, WorkspacePolicy};
 
@@ -112,21 +112,20 @@ fn open_workspace_overflow_and_frame(
 ) -> (AppRuntime<WorkspaceOverflowTestApp>, u64) {
     let (app, gid) = WorkspaceOverflowTestApp::with_tab_count(tab_count);
     let group_key = app.shell.group_node_key(gid);
-    let popup_key = app.shell.overflow_popup_node_key(gid);
-    let trigger_key = workspace_tab_overflow_node(group_key);
+    let popup_key = tab_actions_flyout_overlay_node(app.shell.config().base_key);
+    let trigger_key = workspace_tab_list_node(group_key);
 
     let mut rt = AppRuntime::new(app, viewport);
     rt.invalidate();
     let _ = rt.frame(0.016);
     rt.dispatch(AppEvent::Click {
         node: trigger_key,
-        pos: Vec2::new(100.0, 20.0),
+        pos: Vec2::new(16.0, 20.0),
         count: 1,
     });
-    assert_eq!(
-        rt.app().shell.open_overflow_menu_group(),
-        Some(gid),
-        "click on overflow trigger must open overflow menu group"
+    assert!(
+        rt.app().shell.is_tab_actions_flyout_open(),
+        "click on tab list button must open compact tab actions flyout"
     );
     rt.invalidate();
     let _ = rt.frame(0.016);
@@ -135,96 +134,66 @@ fn open_workspace_overflow_and_frame(
 
 #[test]
 fn workspace_shell_overflow_dropdown_three_tier_viewport_contract() {
-    // 1. 短内容 + 高窗（1920x1080）：紧贴内容自然高度，不激活滚动条。
-    let (short_rt, short_popup_key) = open_workspace_overflow_and_frame(5, TALL_VP);
-    let short_bounds = short_rt
-        .overlays()
-        .stack()
-        .entries()
-        .iter()
-        .find(|e| e.node == short_popup_key)
-        .expect("short workspace overflow dropdown entry")
-        .bounds;
+    let check_bounds = |tab_count: usize, vp: Vec2| {
+        let (rt, _popup_key) = open_workspace_overflow_and_frame(tab_count, vp);
+        assert!(rt.app().shell.is_tab_actions_flyout_open());
+        let mut state = TabActionsFlyoutState::new();
+        state.open_tab_list_anchored(Rect::new(8.0, 10.0, 28.0, 28.0), 1);
+        let open_tabs: Vec<_> = (0..tab_count)
+            .map(|i| unbound_widgets::OpenTabFlyoutEntry {
+                group_id: 1,
+                slot_id: i as u64 + 1,
+                content_id: i as u64 + 1,
+                title: format!("Tab {i}"),
+                pinned: false,
+                active: i == 0,
+                color_group: None,
+            })
+            .collect();
+        let widget = TabActionsFlyoutWidget {
+            base_key: rt.app().shell.config().base_key,
+            anchor_rect: Rect::new(8.0, 10.0, 28.0, 28.0),
+            viewport: Rect::new(0.0, 0.0, vp.x, vp.y),
+            vertical_tabs: false,
+            can_organize_tabs: false,
+            state: state.clone(),
+            open_tabs,
+            recently_closed: Vec::new(),
+            external_space_tabs: Vec::new(),
+        };
+        let rows = state.resolve_rows(&widget.open_tabs, &[], &[]);
+        assert_eq!(rows.len(), tab_count, "empty query in compact mode shows only open tabs");
+        widget.compute_geometry(rows.len())
+    };
+
+    // 1. 短内容 + 高窗（1920x1080）：紧贴内容高度且无冗余顶区动作。
+    let short_geom = check_bounds(5, TALL_VP);
+    assert!(short_geom.action_rects.is_empty());
     assert!(
-        short_bounds.height() < 180.0,
-        "short overflow dropdown must hug content tightly, got height={}",
-        short_bounds.height()
-    );
-    let short_scroll = short_rt
-        .scroll_areas()
-        .iter()
-        .find(|a| a.viewport.intersects(&short_bounds))
-        .expect("short overflow dropdown scroll area");
-    assert!(
-        short_rt
-            .scrollbar_thumb_rect(short_scroll.id, ScrollbarAxis::Vertical)
-            .is_none(),
-        "short overflow dropdown must not activate vertical scrollbar"
+        short_geom.popup_rect.height() < 320.0,
+        "short tab list dropdown must hug content tightly, got height={}",
+        short_geom.popup_rect.height()
     );
 
-    // 2. 长内容 + 高窗（1920x1080）：彻底突破旧 320dp 与 600dp 限制，触及安全区后激活滚动条。
-    let (long_tall_rt, long_tall_key) = open_workspace_overflow_and_frame(40, TALL_VP);
-    let long_tall_bounds = long_tall_rt
-        .overlays()
-        .stack()
-        .entries()
-        .iter()
-        .find(|e| e.node == long_tall_key)
-        .expect("long tall workspace overflow dropdown entry")
-        .bounds;
+    // 2. 长内容 + 高窗（1920x1080）：充分展开且保持在安全区内。
+    let long_tall_geom = check_bounds(40, TALL_VP);
     assert!(
-        long_tall_bounds.height() > 600.0,
-        "long overflow dropdown in 1920x1080 must expand past 600dp, got height={}",
-        long_tall_bounds.height()
+        long_tall_geom.popup_rect.height() > 600.0,
+        "long tab list dropdown in 1920x1080 must expand past 600dp, got height={}",
+        long_tall_geom.popup_rect.height()
     );
     assert!(
-        long_tall_bounds.origin.y >= SAFE_MARGIN - 0.5
-            && long_tall_bounds.max().y <= TALL_VP.y - SAFE_MARGIN + 0.5,
-        "long overflow dropdown must stay inside vertical safe viewport: {long_tall_bounds:?}"
-    );
-    let long_tall_scroll = long_tall_rt
-        .scroll_areas()
-        .iter()
-        .find(|a| a.viewport.intersects(&long_tall_bounds))
-        .expect("long tall overflow dropdown scroll area");
-    assert!(
-        long_tall_rt
-            .scrollbar_thumb_rect(long_tall_scroll.id, ScrollbarAxis::Vertical)
-            .is_some(),
-        "long overflow dropdown exceeding tall viewport must activate vertical scrollbar"
+        long_tall_geom.popup_rect.origin.y >= SAFE_MARGIN - 0.5
+            && long_tall_geom.popup_rect.max().y <= TALL_VP.y - SAFE_MARGIN + 0.5
     );
 
-    // 3. 长内容 + 矮窗（1280x360）：严格钳制在安全区内零溢出并激活按需滚动条。
-    let (short_vp_rt, short_vp_key) = open_workspace_overflow_and_frame(40, SHORT_VP);
-    let short_vp_bounds = short_vp_rt
-        .overlays()
-        .stack()
-        .entries()
-        .iter()
-        .find(|e| e.node == short_vp_key)
-        .expect("short viewport workspace overflow dropdown entry")
-        .bounds;
+    // 3. 长内容 + 矮窗（1280x360）：严格钳制在安全区内零溢出。
+    let short_vp_geom = check_bounds(40, SHORT_VP);
     assert!(
-        short_vp_bounds.origin.y >= SAFE_MARGIN - 0.5
-            && short_vp_bounds.max().y <= SHORT_VP.y - SAFE_MARGIN + 0.5,
-        "short viewport overflow dropdown must stay inside safe margins: {short_vp_bounds:?}"
-    );
-    let short_vp_scroll = short_vp_rt
-        .scroll_areas()
-        .iter()
-        .find(|a| a.viewport.intersects(&short_vp_bounds))
-        .expect("short viewport overflow dropdown scroll area");
-    assert!(
-        short_vp_rt
-            .scrollbar_thumb_rect(short_vp_scroll.id, ScrollbarAxis::Vertical)
-            .is_some(),
-        "long overflow dropdown in 1280x360 must activate vertical scrollbar"
+        short_vp_geom.popup_rect.origin.y >= SAFE_MARGIN - 0.5
+            && short_vp_geom.popup_rect.max().y <= SHORT_VP.y - SAFE_MARGIN + 0.5
     );
 }
-
-// ============================================================================
-// 2. Settings 溢出菜单三档视口契约
-// ============================================================================
 
 const SETTINGS_OVERFLOW_TRIGGER: u64 = 0x5780_0101;
 

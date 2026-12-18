@@ -60,7 +60,8 @@ use unbound_widgets::{
     workspace_spaces_flyout_new_win_node, workspace_spaces_flyout_overlay_node,
     workspace_spaces_flyout_save_node, workspace_spaces_flyout_scroll_node,
     workspace_tab_add_dropdown_node, workspace_tab_add_node, workspace_tab_card_node,
-    workspace_tab_close_node, workspace_tab_overflow_node,
+    workspace_tab_close_node, workspace_tab_list_node, workspace_tab_overflow_node,
+    workspace_tab_scroll_left_node, workspace_tab_scroll_right_node,
 };
 use unbound_workspace::{
     BatchCloseScope, BatchRestoreItemPlan, CloseTabOutcome, ClosedEntry, ClosedTabCapturePolicy,
@@ -2568,13 +2569,55 @@ impl WorkspaceWindowShell {
                     }
                 }
 
-                // 点击右侧溢出下拉清单触发钮：展开/收起清单。
+                // 点击左端常驻「搜索/选择标签页」下拉按钮：展开/收起紧凑标签列表浮层。
                 if let Some(group_id) = self.resolve_overflow_button_node(*node) {
-                    self.overflow_menu_group = if self.overflow_menu_group == Some(group_id) {
-                        None
+                    let same_group = self.tab_actions_flyout.open
+                        && self.tab_actions_flyout.tab_list_only_when_empty
+                        && self.tab_actions_flyout.tab_list_group_id == Some(group_id.raw());
+                    if same_group {
+                        self.tab_actions_flyout.close();
                     } else {
-                        Some(group_id)
-                    };
+                        let strip_r = self
+                            .strip_rects
+                            .get(&group_id)
+                            .copied()
+                            .unwrap_or_else(|| Rect::new(4.0, 4.0, 28.0, 28.0));
+                        let anchor = Rect::new(
+                            strip_r.origin.x,
+                            strip_r.origin.y,
+                            28.0,
+                            strip_r.size.y.max(28.0),
+                        );
+                        self.overflow_menu_group = None;
+                        let _ = self
+                            .context_menu
+                            .dismiss(ContextMenuDismissReason::Replaced);
+                        self.color_group_editor = None;
+                        self.tab_actions_flyout
+                            .open_tab_list_anchored(anchor, group_id.raw());
+                    }
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
+                }
+
+                // 点击溢出态 `<` 横向滚动按钮：向左步进一个标签宽度。
+                if let Some(group_id) = self.resolve_scroll_left_button_node(*node) {
+                    if let Some(layout) = self.compute_strip_layout_for_group(group_id, delegate) {
+                        let next_scroll = layout.step_scroll_left();
+                        self.tab_scroll_offsets.insert(group_id, next_scroll);
+                    }
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
+                }
+
+                // 点击溢出态 `>` 横向滚动按钮：向右步进一个标签宽度。
+                if let Some(group_id) = self.resolve_scroll_right_button_node(*node) {
+                    if let Some(layout) = self.compute_strip_layout_for_group(group_id, delegate) {
+                        let next_scroll = layout.step_scroll_right();
+                        self.tab_scroll_offsets.insert(group_id, next_scroll);
+                    }
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     return outcome;
@@ -4193,7 +4236,9 @@ impl WorkspaceWindowShell {
             // ----------------------------------------------------------------
             if self.tab_actions_flyout.open {
                 let anchor_rect = self
-                    .last_tab_actions_anchor_rect
+                    .tab_actions_flyout
+                    .anchor_override
+                    .or(self.last_tab_actions_anchor_rect)
                     .unwrap_or_else(|| Rect::new(4.0, 4.0, 26.0, 26.0));
                 let open_tabs = self.build_open_tab_flyout_entries(delegate);
                 let recently_closed = collect_recently_closed_entries(&self.closed_history, 16);
@@ -4226,7 +4271,9 @@ impl WorkspaceWindowShell {
             // ----------------------------------------------------------------
             if self.workspace_spaces_flyout.open {
                 let anchor_rect = self
-                    .last_tab_actions_anchor_rect
+                    .tab_actions_flyout
+                    .anchor_override
+                    .or(self.last_tab_actions_anchor_rect)
                     .unwrap_or_else(|| Rect::new(4.0, 4.0, 26.0, 26.0));
                 let spaces = self.build_workspace_space_flyout_entries();
                 let spaces_widget = WorkspaceSpacesFlyoutWidget {
@@ -5084,11 +5131,56 @@ impl WorkspaceWindowShell {
     fn resolve_overflow_button_node(&self, node: u64) -> Option<WorkspaceNodeId> {
         for group_id in self.workspace.root().collect_group_ids() {
             let group_key = self.group_node_key(group_id);
-            if workspace_tab_overflow_node(group_key) == node {
+            if workspace_tab_list_node(group_key) == node
+                || workspace_tab_overflow_node(group_key) == node
+            {
                 return Some(group_id);
             }
         }
         None
+    }
+
+    fn resolve_scroll_left_button_node(&self, node: u64) -> Option<WorkspaceNodeId> {
+        for group_id in self.workspace.root().collect_group_ids() {
+            let group_key = self.group_node_key(group_id);
+            if workspace_tab_scroll_left_node(group_key) == node {
+                return Some(group_id);
+            }
+        }
+        None
+    }
+
+    fn resolve_scroll_right_button_node(&self, node: u64) -> Option<WorkspaceNodeId> {
+        for group_id in self.workspace.root().collect_group_ids() {
+            let group_key = self.group_node_key(group_id);
+            if workspace_tab_scroll_right_node(group_key) == node {
+                return Some(group_id);
+            }
+        }
+        None
+    }
+
+    fn compute_strip_layout_for_group<D: WorkspaceDelegate>(
+        &self,
+        group_id: WorkspaceNodeId,
+        delegate: &D,
+    ) -> Option<WorkspaceTabStripLayout> {
+        let group = self.workspace.root().find_group(group_id)?;
+        let strip_rect = self.strip_rects.get(&group_id).copied()?;
+        let items = self.build_tab_items(group, delegate);
+        let scroll_x = self.tab_scroll_offsets.get(&group_id).copied().unwrap_or(0.0);
+        let fused = self.config.enable_shell_fusion
+            && !self.workspace.policy().vertical_tabs
+            && self.workspace.root().collect_group_ids().len() == 1;
+        Some(WorkspaceTabStripLayout::compute(
+            strip_rect,
+            &items,
+            scroll_x,
+            self.config.tab_sizing,
+            self.config.allow_add_tab,
+            self.config.show_add_dropdown,
+            fused,
+        ))
     }
 
     fn resolve_color_group_header_node(

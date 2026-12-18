@@ -361,7 +361,9 @@ pub use workspace_chrome::{
     workspace_color_group_header_node, workspace_color_group_preset_name,
     workspace_color_group_preset_rgba, workspace_overflow_item_node,
     workspace_tab_add_dropdown_node, workspace_tab_add_node, workspace_tab_card_node,
-    workspace_tab_close_node, workspace_tab_overflow_node,
+    WORKSPACE_SCROLL_BUTTON_WIDTH, WORKSPACE_TAB_LIST_BUTTON_WIDTH,
+    workspace_tab_close_node, workspace_tab_list_node, workspace_tab_overflow_node,
+    workspace_tab_scroll_left_node, workspace_tab_scroll_right_node,
 };
 pub use workspace_spaces_flyout::{
     WORKSPACE_SPACES_EDITOR_HEIGHT, WORKSPACE_SPACES_FLYOUT_BLUR, WORKSPACE_SPACES_FLYOUT_PADDING,

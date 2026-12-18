@@ -28,7 +28,7 @@ use unbound_widgets::{
     ChromeCollapsePhase, DockTokens, TITLE_BAR_MAXIMIZE_ID, WORKSPACE_TAB_MIN_WIDTH,
     WORKSPACE_Z_DOCKING_OVERLAY, WORKSPACE_Z_FUSED_TAB_STRIP, WORKSPACE_Z_MODAL_POPUP,
     WORKSPACE_Z_PANE, WORKSPACE_Z_TITLE_BAR_CONTROLS, WORKSPACE_Z_WINDOW_CONTENT_OVERLAY,
-    WorkspaceZLayer, workspace_overflow_item_node,
+    WorkspaceZLayer, tab_actions_flyout_item_node,
 };
 use unbound_workspace::{
     BatchRestoreItemPlan, CloneOutcome, ClosedEntry, ClosedTabCapturePolicy, ClosedTabHistory,
@@ -708,29 +708,27 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
     rt_narrow.frame(1.0 / 60.0);
     assert!(rt_narrow.app().shell.borrow().tab_scroll_offset(ng) > 0.0);
 
-    let ov_center = fused
+    let list_center = fused
         .tab_strip
-        .overflow_button_rect
-        .expect("overflow button")
+        .tab_list_button_rect
+        .expect("tab list button")
         .center();
-    rt_narrow.pointer_move(ov_center);
-    let _ = rt_narrow.pointer_down(ov_center, PointerButton::Left);
-    let _ = rt_narrow.pointer_up(ov_center, PointerButton::Left);
+    rt_narrow.pointer_move(list_center);
+    let _ = rt_narrow.pointer_down(list_center, PointerButton::Left);
+    let _ = rt_narrow.pointer_up(list_center, PointerButton::Left);
     rt_narrow.frame(1.0 / 60.0);
-    assert_eq!(
-        rt_narrow.app().shell.borrow().open_overflow_menu_group(),
-        Some(ng)
+    assert!(
+        rt_narrow.app().shell.borrow().is_tab_actions_flyout_open(),
+        "clicking tab list button must open compact tab actions flyout"
     );
 
-    let group_key = rt_narrow.app().shell.borrow().group_node_key(ng);
-    let last_item_key = workspace_overflow_item_node(group_key, slots[5].raw());
-    let last_item_center = rt_narrow
-        .widget_rect(last_item_key)
-        .expect("overflow item")
-        .center();
-    rt_narrow.pointer_move(last_item_center);
-    let _ = rt_narrow.pointer_down(last_item_center, PointerButton::Left);
-    let _ = rt_narrow.pointer_up(last_item_center, PointerButton::Left);
+    let base_key = rt_narrow.app().shell.borrow().config().base_key;
+    let last_item_key = tab_actions_flyout_item_node(base_key, 5);
+    rt_narrow.dispatch(unbound_app::AppEvent::Click {
+        node: last_item_key,
+        pos: Vec2::new(80.0, 200.0),
+        count: 1,
+    });
     rt_narrow.frame(1.0 / 60.0);
     assert_eq!(
         rt_narrow
