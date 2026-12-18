@@ -123,8 +123,8 @@ fn a_tall_menu_clamps_to_the_viewport_and_embeds_a_scroll_state() {
     // 表面底板迁入 SurfaceChrome 后，首行高亮胶囊位于索引 0，随滚动偏移一起移动。
     assert_eq!(output.surfaces.len(), 1);
     assert_eq!(output.primitives[0].local_pos[1], -98.0);
-    // 20 行 * 2 + 溢出态按需叠加滚动条 2 个稳定槽位（外框由 SurfaceChrome 解析）。
-    assert_eq!(output.primitives.len(), 42);
+    // 20 行 * 3（背景 + 内容槽 + 选中指示条恒定槽位）+ 溢出态按需叠加滚动条 2 个稳定槽位（外框由 SurfaceChrome 解析）。
+    assert_eq!(output.primitives.len(), 62);
     assert!(output.sub_hits.iter().any(|h| {
         h.node
             == unbound_widgets::scroll::scrollbar_thumb_node(

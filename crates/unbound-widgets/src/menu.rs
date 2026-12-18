@@ -26,6 +26,7 @@ use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::scroll::{
     ScrollBarDesc, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
 };
+use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicator};
 use crate::shell::{
     WidgetIcon, icon_motion_active_loop, icon_motion_m1_dense, push_widget_icon_command,
     push_widget_icon_command_with_motion,
@@ -82,8 +83,6 @@ pub const MENU_BORDER_WIDTH: f32 = 1.0;
 pub const MENU_BACKDROP_BLUR: f32 = crate::overlay::AcrylicPreset::Transient.default_blur();
 /// Win11 菜单亚克力顶层釉面不透明度（真实明度/色调/噪点已由 GPU `backdrop.frag` 合成）。
 pub const MENU_ACRYLIC_SURFACE_OPACITY: f32 = crate::overlay::ACRYLIC_SURFACE_GLAZE_OPACITY;
-/// 下拉框选中项左侧强调条的宽度。
-const MENU_ACCENT_BAR_WIDTH: f32 = 3.0;
 /// 子菜单指示箭头尺寸（`12×12px`）。
 const MENU_SUBMENU_ARROW_SIZE: f32 = 12.0;
 /// 默认预留给左侧主文案的最小可读宽度（逻辑像素）。
@@ -2404,8 +2403,15 @@ pub fn emit_menu_with_rows_and_quick_actions(
         } else {
             state.open_path.first() == Some(&index)
         };
+        // D 类项（普通命令、勾选、单选、开关）严禁点亮左侧选中指示条与静息选态浅底。
+        let show_selection_indicator =
+            item.selected && !item.is_switch && item.checked.is_none() && item.radio.is_none();
         let (pill_fill, pill_visible) = if !selectable {
-            (Token::NONE, false)
+            if show_selection_indicator {
+                (Token::NAV_SELECTED, true)
+            } else {
+                (Token::NONE, false)
+            }
         } else if row_phase == PointerPhase::Pressed {
             (Token::PRESSED, true)
         } else if row_phase == PointerPhase::Hovered || active_row {
@@ -2414,6 +2420,8 @@ pub fn emit_menu_with_rows_and_quick_actions(
             } else {
                 (Token::HOVER, true)
             }
+        } else if show_selection_indicator {
+            (Token::NAV_SELECTED, true)
         } else {
             (Token::NONE, false)
         };
@@ -2731,26 +2739,19 @@ pub fn emit_menu_with_rows_and_quick_actions(
             ));
         }
 
-        // 「当前值」标记：与高亮分开，键盘移到别的行时仍指示已选中的项。
-        if item.selected {
-            let bar_height = (row.size.y * 0.52).clamp(10.0, 16.0);
-            primitives.push(instance(
-                Rect::new(
-                    pill.origin.x + 2.0,
-                    row.origin.y + (row.size.y - bar_height) * 0.5,
-                    MENU_ACCENT_BAR_WIDTH,
-                    bar_height,
-                ),
-                [MENU_ACCENT_BAR_WIDTH * 0.5; 4],
-                Token::PRIMARY,
-                Token::NONE,
-                0.0,
-                0.0,
-                PrimType::RoundedRect,
-                SubElement::Border,
-                row_z,
-            ));
-        }
+        // 「当前值」标记：与高亮分开，键盘移到别的行时仍指示已选中的项；
+        // 恒定通过共享原语发射 1 个图元槽位（不可见态 opacity = 0.0），保障 24 态 Stable Shape 恒定。
+        push_selection_indicator(
+            &mut primitives,
+            pill,
+            SelectionIndicatorState::new(
+                show_selection_indicator,
+                row_phase == PointerPhase::Pressed && !item_disabled,
+                item_disabled,
+                false,
+            ),
+            row_z,
+        );
 
         // 为每个可用非分隔线项注册独立子热区与无障碍节点。
         if selectable {
@@ -3690,9 +3691,9 @@ mod tests {
         let tall_desc = MenuDesc::new(Rect::new(40.0, 40.0, 220.0, 200.0), items);
         let mut tall_state = MenuState::new();
         let idle_out = emit_menu(node, 1, &tall_desc, &tall_state, ControlState::default()).0;
-        // 外框迁入 SurfaceChrome 后：20 行 * 2 + 2 滚动条槽位 = 42，外框 1 条 SurfaceChrome。
+        // 外框迁入 SurfaceChrome 后：20 行 * 3（背景 + 内容槽 + 选中指示条恒定槽位）+ 2 滚动条槽位 = 62。
         assert_eq!(idle_out.surfaces.len(), 1);
-        assert_eq!(idle_out.primitives.len(), 42);
+        assert_eq!(idle_out.primitives.len(), 62);
         let track_hit = idle_out
             .sub_hits
             .iter()
@@ -3707,16 +3708,16 @@ mod tests {
         assert_eq!(thumb_hit.layer, MENU_LAYER);
         assert!(tall_desc.rect.contains_rect(&track_hit.bounds));
         assert!(tall_desc.rect.contains_rect(&thumb_hit.bounds));
-        assert_eq!(idle_out.primitives[40].opacity(), 0.0);
-        assert!((idle_out.primitives[41].size[0] - SCROLLBAR_THUMB_IDLE_WIDTH).abs() < 0.01);
+        assert_eq!(idle_out.primitives[60].opacity(), 0.0);
+        assert!((idle_out.primitives[61].size[0] - SCROLLBAR_THUMB_IDLE_WIDTH).abs() < 0.01);
 
         // 悬停展开为 6px 粗滑块与半透明轨道胶囊，图元总数保持恒定。
         tall_state.set_scrollbar_hovered(true);
         let hovered_out = emit_menu(node, 1, &tall_desc, &tall_state, ControlState::default()).0;
         assert_eq!(hovered_out.surfaces.len(), 1);
-        assert_eq!(hovered_out.primitives.len(), 42);
-        assert!(hovered_out.primitives[40].opacity() > 0.0);
-        assert!((hovered_out.primitives[41].size[0] - SCROLLBAR_THUMB_WIDTH).abs() < 0.01);
+        assert_eq!(hovered_out.primitives.len(), 62);
+        assert!(hovered_out.primitives[60].opacity() > 0.0);
+        assert!((hovered_out.primitives[61].size[0] - SCROLLBAR_THUMB_WIDTH).abs() < 0.01);
 
         // 点击轨道翻页与拖拽滑块。
         let track_click = Vec2::new(track_hit.bounds.center().x, track_hit.bounds.max().y - 4.0);
@@ -4964,5 +4965,83 @@ mod tests {
                     && p.local_pos[1] >= cap_footer_rect.origin.y),
             "caption-only footer should render fallback caption glyphs"
         );
+    }
+
+    #[test]
+    fn menu_selected_item_uses_selection_indicator_and_preserves_d_class_items() {
+        let state = MenuState::new();
+        let rect = Rect::new(40.0, 40.0, 220.0, 0.0);
+
+        let mut unselected_desc = MenuDesc::context_menu(
+            rect,
+            vec![
+                MenuItem::action("Plain Command"),
+                MenuItem::action("Checked Item").checked(true),
+                MenuItem::radio("Radio Item", true),
+                MenuItem::switch("sw_1", "Switch Item", true),
+            ],
+        );
+        unselected_desc.rect.size.y = unselected_desc.content_height();
+        let (d_out, _) = emit_menu(601, 1, &unselected_desc, &state, ControlState::default());
+        let visible_indicators = d_out
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.prim_type() == PrimType::RoundedRect
+                    && (p.size[0] - 3.0).abs() < 0.01
+                    && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+                    && p.opacity() > 0.0
+            })
+            .count();
+        assert_eq!(
+            visible_indicators, 0,
+            "D-class plain/checked/radio/switch items must never light up a left selection indicator"
+        );
+
+        let mut selected_desc = MenuDesc::context_menu(
+            rect,
+            vec![
+                MenuItem::action("Option A").selected(true),
+                MenuItem::action("Option B").selected(true).disabled(),
+                MenuItem::action("Option C"),
+            ],
+        );
+        selected_desc.rect.size.y = selected_desc.content_height();
+        let mut plain_desc = MenuDesc::context_menu(
+            rect,
+            vec![
+                MenuItem::action("Option A"),
+                MenuItem::action("Option B").disabled(),
+                MenuItem::action("Option C"),
+            ],
+        );
+        plain_desc.rect.size.y = plain_desc.content_height();
+
+        let (sel_out, _) = emit_menu(602, 1, &selected_desc, &state, ControlState::default());
+        let (plain_out, _) = emit_menu(602, 1, &plain_desc, &state, ControlState::default());
+        assert_eq!(
+            sel_out.primitives.len(),
+            plain_out.primitives.len(),
+            "selection indicator must occupy a constant 1-primitive slot"
+        );
+
+        // Row 0 (selected, enabled): NAV_SELECTED rest bg + 3x16 PRIMARY pill @ opacity 1.0
+        assert_eq!(sel_out.primitives[0].fill_token_or_uv, u32::from(Token::NAV_SELECTED.raw()));
+        assert!((sel_out.primitives[0].opacity() - 1.0).abs() < 0.01);
+        let row0_ind = sel_out.primitives[2];
+        assert_eq!(row0_ind.prim_type(), PrimType::RoundedRect);
+        assert_eq!(row0_ind.fill_token_or_uv, u32::from(Token::PRIMARY.raw()));
+        assert!((row0_ind.size[0] - 3.0).abs() < 0.01);
+        assert!((row0_ind.size[1] - 16.0).abs() < 0.01);
+        assert!((row0_ind.opacity() - 1.0).abs() < 0.01);
+
+        // Row 1 (selected, disabled): NAV_SELECTED bg + 3x16 PRIMARY pill @ opacity 0.30
+        assert_eq!(sel_out.primitives[3].fill_token_or_uv, u32::from(Token::NAV_SELECTED.raw()));
+        let row1_ind = sel_out.primitives[5];
+        assert_eq!(row1_ind.fill_token_or_uv, u32::from(Token::PRIMARY.raw()));
+        assert!((row1_ind.opacity() - 0.30).abs() < 0.02);
+
+        // Row 2 (unselected): hidden indicator @ opacity 0.0
+        assert_eq!(sel_out.primitives[8].opacity(), 0.0);
     }
 }

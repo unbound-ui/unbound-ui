@@ -39,6 +39,7 @@ use crate::search_box::{
     SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode,
     SearchBoxOutcome, SearchBoxState, SearchBoxVisual, emit_search_box, reduce_search_box,
 };
+use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicator};
 use crate::shortcut_hint::{ShortcutHintDesc, emit_shortcut_hint};
 use crate::surface_chrome::OverlayElevationTier;
 use crate::text_input::TextInputVisual;
@@ -1154,8 +1155,14 @@ fn emit_result_row(
         };
         overlay.primitives.push(surface(row_rect, 4.0, fill, 1));
     }
+    push_selection_indicator(
+        &mut overlay.primitives,
+        row_rect,
+        SelectionIndicatorState::new(is_highlighted || is_active, false, false, false),
+        2,
+    );
 
-    let mut text_left = row_rect.origin.x + 8.0;
+    let mut text_left = row_rect.origin.x + 10.0;
     if let Some(rgba) = dot_rgba {
         let dot_rect = Rect::new(
             text_left,
@@ -1565,5 +1572,118 @@ mod tests {
         hc.push(0x3000, out);
         assert!(hc.backdrops.is_empty());
         assert_eq!(hc.primitives[0].opacity(), 1.0);
+    }
+
+    #[test]
+    fn result_rows_emit_selection_indicator_for_active_and_highlighted_with_10px_text_inset() {
+        let mut state = TabActionsFlyoutState::new();
+        state.open_and_focus();
+        let open_tabs = vec![
+            OpenTabFlyoutEntry {
+                group_id: 1,
+                slot_id: 10,
+                content_id: 100,
+                title: "Active Tab".to_owned(),
+                active: true,
+                pinned: false,
+                color_group: Some(WorkspaceTabColorGroupTag {
+                    color_group_id: 1,
+                    title: "Work".to_owned(),
+                    rgba: [64, 156, 255, 255],
+                    collapsed: false,
+                }),
+            },
+            OpenTabFlyoutEntry {
+                group_id: 1,
+                slot_id: 11,
+                content_id: 101,
+                title: "Highlighted Tab".to_owned(),
+                active: false,
+                pinned: false,
+                color_group: None,
+            },
+            OpenTabFlyoutEntry {
+                group_id: 1,
+                slot_id: 12,
+                content_id: 102,
+                title: "Idle Tab".to_owned(),
+                active: false,
+                pinned: false,
+                color_group: None,
+            },
+        ];
+        let mut widget = TabActionsFlyoutWidget {
+            base_key: 0x3100,
+            anchor_rect: Rect::new(8.0, 8.0, 32.0, 32.0),
+            viewport: Rect::new(0.0, 0.0, 1280.0, 800.0),
+            vertical_tabs: false,
+            can_organize_tabs: false,
+            state,
+            open_tabs,
+            recently_closed: Vec::new(),
+            external_space_tabs: Vec::new(),
+        };
+        let rows = widget.state.resolve_rows(
+            &widget.open_tabs,
+            &widget.recently_closed,
+            &widget.external_space_tabs,
+        );
+        // Move highlight to "Highlighted Tab" (row index 2: 0=header, 1=Active, 2=Highlighted, 3=Idle)
+        widget.state.highlighted_row = Some(2);
+        assert_eq!(widget.state.effective_highlighted_row(&rows), Some(2));
+
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut tctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let out = widget.emit_laid_out(
+            0x3100,
+            widget.viewport,
+            ControlState::default(),
+            &(),
+            &mut tctx,
+        );
+        let ov = &out.overlays[0];
+        let indicators: Vec<_> = ov
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.prim_type() == PrimType::RoundedRect
+                    && (p.size[0] - 3.0).abs() < 0.01
+                    && (p.size[1] - 16.0).abs() < 0.01
+                    && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+            })
+            .collect();
+        // 3 result rows -> 3 constant indicator slots (2 visible: Active + Highlighted, 1 hidden: Idle)
+        assert_eq!(indicators.len(), 3);
+        let visible_count = indicators
+            .iter()
+            .filter(|p| (p.opacity() - 1.0).abs() < 0.01)
+            .count();
+        let hidden_count = indicators.iter().filter(|p| p.opacity() == 0.0).count();
+        assert_eq!(visible_count, 2);
+        assert_eq!(hidden_count, 1);
+
+        // Verify leading content starts at row_rect.origin.x + 10.0 (5px clear of indicator right edge x + 2 + 3 = x + 5)
+        let indicator_right_x = indicators[0].local_pos[0] + indicators[0].size[0];
+        let leading_dot = ov
+            .primitives
+            .iter()
+            .find(|p| {
+                p.prim_type() == PrimType::RoundedRect
+                    && (p.size[0] - 8.0).abs() < 0.01
+                    && (p.size[1] - 8.0).abs() < 0.01
+            })
+            .expect("active tab with color group must emit 8x8 color dot at text_left");
+        assert!(
+            (leading_dot.local_pos[0] - (indicator_right_x + 5.0)).abs() < 0.01,
+            "text_left (x={}) must sit 5px right of indicator right edge ({indicator_right_x})",
+            leading_dot.local_pos[0]
+        );
     }
 }
