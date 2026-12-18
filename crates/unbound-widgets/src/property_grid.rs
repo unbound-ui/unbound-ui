@@ -21,6 +21,7 @@ use unbound_text::search::{SearchField, SearchMatcher};
 use unbound_theme::Token;
 
 use crate::primitive::{glyphs, instance, surface};
+use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicator};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
@@ -549,7 +550,7 @@ impl PropertyGridTokens {
             value: Token::TEXT_PRIMARY,
             modified: Token::PRIMARY,
             rule: Token::DIVIDER,
-            selected: Token::HOVER, // TabularSurfaceRowBackgroundSelected = SubtleFillColorSecondary
+            selected: Token::NAV_SELECTED, // Fluent 2 选中行浅底（ADR-0127）
         }
     }
 }
@@ -565,7 +566,7 @@ pub fn emit_property_grid(
 ) -> WidgetOutput {
     let tokens = PropertyGridTokens::standard();
     let layout = state.layout(desc);
-    let mut primitives = Vec::with_capacity(4 + layout.len() * 3 + row_glyphs.len());
+    let mut primitives = Vec::with_capacity(4 + layout.len() * 5 + row_glyphs.len());
     let mut payloads = Vec::with_capacity(row_glyphs.len());
 
     primitives.push(surface(desc.rect, 0.0, tokens.background, desc.z));
@@ -586,9 +587,23 @@ pub fn emit_property_grid(
             ));
             continue;
         }
-        if state.selected() == Some((row.section, row.row)) {
-            primitives.push(surface(row.rect, 0.0, tokens.selected, desc.z + 1));
-        }
+        let is_selected = state.selected() == Some((row.section, row.row));
+        primitives.push(surface(
+            row.rect,
+            0.0,
+            if is_selected {
+                tokens.selected
+            } else {
+                Token::NONE
+            },
+            desc.z + 1,
+        ));
+        push_selection_indicator(
+            &mut primitives,
+            row.rect,
+            SelectionIndicatorState::from_control(is_selected, control, false),
+            desc.z + 3,
+        );
         primitives.push(line(
             Rect::new(
                 row.rect.origin.x,
@@ -605,8 +620,9 @@ pub fn emit_property_grid(
             .and_then(|section| section.rows.get(row.row))
         {
             if property.is_modified() {
+                // 左移至 +8.0px，确保与左侧 x+2..5px 选中指示条保持 >= 3.0px 净空。
                 let dot = Rect::new(
-                    row.label_rect.origin.x + 6.0,
+                    row.label_rect.origin.x + 8.0,
                     row.label_rect.origin.y + (row.label_rect.size.y - 5.0) * 0.5,
                     5.0,
                     5.0,
@@ -915,5 +931,69 @@ mod tests {
         assert_eq!(by_group.sections.len(), 1);
         assert_eq!(by_group.sections[0].title, "Appearance");
         assert_eq!(by_group.sections[0].rows.len(), 1);
+    }
+
+    #[test]
+    fn property_grid_emits_constant_selection_indicator_and_modified_dot_clearance() {
+        use crate::selection_indicator::{
+            SELECTION_INDICATOR_HEIGHT, SELECTION_INDICATOR_RADIUS, SELECTION_INDICATOR_WIDTH,
+        };
+
+        let desc = desc();
+        let unselected_state = PropertyGridState::new();
+        let mut selected_state = PropertyGridState::new();
+        selected_state.select(0, 1);
+
+        let unselected_out =
+            emit_property_grid(9, &desc, &unselected_state, &[], ControlState::default());
+        let selected_out =
+            emit_property_grid(9, &desc, &selected_state, &[], ControlState::default());
+
+        assert_eq!(
+            unselected_out.primitives.len(),
+            selected_out.primitives.len(),
+            "选中行背景与指示条均须走恒定图元槽位"
+        );
+
+        assert!(
+            selected_out
+                .primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::NAV_SELECTED.raw()))
+        );
+
+        let indicators: Vec<_> = selected_out
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+                    && (p.size[0] - SELECTION_INDICATOR_WIDTH).abs() < 1e-4
+                    && (p.radii()[0] - SELECTION_INDICATOR_RADIUS).abs() < 1e-4
+            })
+            .collect();
+        assert_eq!(
+            indicators.len(),
+            3,
+            "3 个可见属性行必须各有 1 个恒定指示条槽位"
+        );
+        let visible_indicators: Vec<_> = indicators.iter().filter(|p| p.opacity() > 0.5).collect();
+        assert_eq!(visible_indicators.len(), 1);
+        assert!((visible_indicators[0].size[1] - SELECTION_INDICATOR_HEIGHT).abs() < 1e-4);
+
+        let modified_dot = selected_out
+            .primitives
+            .iter()
+            .find(|p| {
+                p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+                    && (p.size[0] - 5.0).abs() < 1e-4
+                    && (p.size[1] - 5.0).abs() < 1e-4
+            })
+            .expect("modified row dot");
+        let pill_right = visible_indicators[0].local_pos[0] + visible_indicators[0].size[0];
+        assert!(
+            modified_dot.local_pos[0] - pill_right >= 3.0 - 1e-4,
+            "修改状态圆点与左侧竖条净空不足 3px: {}",
+            modified_dot.local_pos[0] - pill_right
+        );
     }
 }

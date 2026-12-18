@@ -14,6 +14,7 @@ use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
+use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicator};
 use crate::table::{ColumnSpec, SortDir};
 use crate::tree_search_filter::{TreeFilterMode, TreeSearchFilter};
 use crate::{ControlState, WidgetOutput};
@@ -585,10 +586,12 @@ pub fn emit_tree_table_with_glyphs(
     for row_idx in 0..4 {
         let y = rect.origin.y + header_rect.height() + row_idx as f32 * row_h;
         let row_rect = Rect::new(rect.origin.x, y, rect.width(), row_h.max(0.0));
-        let row_id = desc.rows.get(row_idx).map_or(row_idx as u64, |r| r.id);
-        let is_selected = state.selected == Some(row_id);
+        let is_selected = desc
+            .rows
+            .get(row_idx)
+            .is_some_and(|r| state.selected == Some(r.id));
         let row_bg = if is_selected {
-            Token::HOVER // TabularSurfaceRowBackgroundSelected = SubtleFillColorSecondary
+            Token::NAV_SELECTED // Fluent 2 选中行浅底（ADR-0127）
         } else if row_idx % 2 == 1 {
             Token::CONTROL_FILL // TabularSurfaceRowBackgroundAlternating（约 4% 白色）
         } else {
@@ -596,6 +599,12 @@ pub fn emit_tree_table_with_glyphs(
         };
 
         out.primitives.push(surface(row_rect, 0.0, row_bg, z + 3));
+        push_selection_indicator(
+            &mut out.primitives,
+            row_rect,
+            SelectionIndicatorState::from_control(is_selected, control, false),
+            z + 4,
+        );
     }
 
     if !label_glyphs.is_empty() {
@@ -961,5 +970,86 @@ mod tests {
         assert_eq!(restored.len(), 3);
         assert!(!st.is_expanded(1));
         assert!(st.is_expanded(3));
+    }
+
+    #[test]
+    fn tree_table_emits_constant_selection_indicator_and_nav_selected_with_chevron_clearance() {
+        use crate::selection_indicator::{
+            SELECTION_INDICATOR_HEIGHT, SELECTION_INDICATOR_INSET_X,
+            SELECTION_INDICATOR_OPACITY_DISABLED, SELECTION_INDICATOR_RADIUS,
+            SELECTION_INDICATOR_WIDTH,
+        };
+
+        let rect = Rect::new(20.0, 20.0, 480.0, 180.0);
+        let desc = TreeTableDesc::new(rect, sample_columns()).with_rows(sample_rows());
+
+        let unselected = emit_tree_table(1, &desc, &TreeTableState::new(), ControlState::default());
+        let mut st = TreeTableState::new();
+        st.selected = Some(1);
+        let selected = emit_tree_table(1, &desc, &st, ControlState::default());
+        let disabled_selected = emit_tree_table(
+            1,
+            &desc,
+            &st,
+            ControlState {
+                disabled: true,
+                ..ControlState::default()
+            },
+        );
+
+        assert_eq!(
+            unselected.primitives.len(),
+            selected.primitives.len(),
+            "选中与未选中必须保持恒定图元数"
+        );
+        assert_eq!(selected.primitives.len(), disabled_selected.primitives.len());
+
+        // 选中行底色收敛为 Token::NAV_SELECTED。
+        assert!(selected.primitives.iter().any(|p| {
+            p.fill_token_or_uv == u32::from(Token::NAV_SELECTED.raw())
+                && (p.local_pos[0] - rect.origin.x).abs() < 1e-4
+        }));
+
+        // 4 个固定行槽位对应 4 个 PRIMARY 选中指示条，仅选中行可见。
+        let indicators: Vec<_> = selected
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+                    && (p.size[0] - SELECTION_INDICATOR_WIDTH).abs() < 1e-4
+                    && (p.radii()[0] - SELECTION_INDICATOR_RADIUS).abs() < 1e-4
+            })
+            .collect();
+        assert_eq!(indicators.len(), 4);
+        let visible: Vec<_> = indicators.iter().filter(|p| p.opacity() > 0.5).collect();
+        assert_eq!(visible.len(), 1);
+        assert!((visible[0].size[1] - SELECTION_INDICATOR_HEIGHT).abs() < 1e-4);
+        let pill_right = visible[0].local_pos[0] + visible[0].size[0];
+        assert!(
+            (visible[0].local_pos[0] - (rect.origin.x + SELECTION_INDICATOR_INSET_X)).abs() < 1e-4
+        );
+
+        // 第 0 级展开箭头左缘位于 rect.origin.x + 8.5（cx = x + 12.0，左半宽 3.5），与竖条右缘净空 >= 3.5px。
+        let depth0_chevron_left = rect.origin.x + 12.0 - 3.5;
+        assert!(
+            depth0_chevron_left - pill_right >= 3.5 - 1e-4,
+            "第 0 级展开箭头与竖条净空不足 3.5px: {}",
+            depth0_chevron_left - pill_right
+        );
+
+        // 禁用且选中时指示条不透明度压低至 0.30。
+        let disabled_visible: Vec<_> = disabled_selected
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+                    && (p.size[0] - SELECTION_INDICATOR_WIDTH).abs() < 1e-4
+                    && p.opacity() > 0.0
+            })
+            .collect();
+        assert_eq!(disabled_visible.len(), 1);
+        assert!(
+            (disabled_visible[0].opacity() - SELECTION_INDICATOR_OPACITY_DISABLED).abs() < 0.02
+        );
     }
 }

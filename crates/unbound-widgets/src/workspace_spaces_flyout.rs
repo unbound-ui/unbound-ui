@@ -27,6 +27,7 @@ use crate::overlay::{
     Placement,
 };
 use crate::primitive::{glyphs, outlined, surface};
+use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicator};
 use crate::shell::{icon_motion_action, icon_motion_m1_dense};
 use crate::surface_chrome::OverlayElevationTier;
 use crate::{
@@ -407,7 +408,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
         &self,
         _node: u64,
         _rect: Rect,
-        _control: ControlState,
+        control: ControlState,
         _state: &Self::State,
         text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
@@ -492,17 +493,27 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
 
             let is_highlighted = self.state.highlighted_index == Some(idx)
                 || self.state.hovered_space == Some(entry.id);
-            if entry.is_active_in_current_window || is_highlighted {
-                let row_bg = if entry.is_active_in_current_window {
-                    Token::PRIMARY_SOFT
-                } else {
-                    Token::HOVER
-                };
-                overlay.primitives.push(surface(row_rect, 6.0, row_bg, 1));
-            }
+            let row_bg = if entry.is_active_in_current_window {
+                Token::NAV_SELECTED
+            } else if is_highlighted {
+                Token::HOVER
+            } else {
+                Token::NONE
+            };
+            overlay.primitives.push(surface(row_rect, 6.0, row_bg, 1));
+            push_selection_indicator(
+                &mut overlay.primitives,
+                row_rect,
+                SelectionIndicatorState::from_control(
+                    entry.is_active_in_current_window,
+                    control,
+                    false,
+                ),
+                2,
+            );
 
-            // 左侧强调色圆点 + 图标。
-            let dot_rect = Rect::new(row_rect.origin.x + 8.0, row_rect.origin.y + 14.0, 8.0, 8.0);
+            // 左侧强调色圆点 + 图标（圆点距左侧 x+2..5px 指示条保留 5px >= 4px 净空）。
+            let dot_rect = Rect::new(row_rect.origin.x + 10.0, row_rect.origin.y + 14.0, 8.0, 8.0);
             let dot = surface(
                 dot_rect,
                 4.0,
@@ -512,7 +523,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             overlay.primitives.push(dot);
 
             let icon_rect = Rect::new(
-                row_rect.origin.x + 22.0,
+                row_rect.origin.x + 24.0,
                 row_rect.origin.y + 10.0,
                 16.0,
                 16.0,
@@ -666,7 +677,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             );
 
             // 空间名称文字。
-            let name_x = row_rect.origin.x + 44.0;
+            let name_x = row_rect.origin.x + 46.0;
             let name_w = (tab_count_r.origin.x - 6.0 - name_x).max(24.0);
             let name_r = Rect::new(name_x, row_rect.origin.y, name_w, row_rect.height());
             let shaped_name = text_ctx.shape_line_ellipsized(
@@ -1188,5 +1199,106 @@ mod tests {
         hc.push(0x3100, out);
         assert!(hc.backdrops.is_empty());
         assert_eq!(hc.primitives[0].opacity(), 1.0);
+    }
+
+    #[test]
+    fn flyout_emits_constant_selection_indicator_and_preserves_check_with_left_clearance() {
+        use crate::selection_indicator::{
+            SELECTION_INDICATOR_HEIGHT, SELECTION_INDICATOR_RADIUS, SELECTION_INDICATOR_WIDTH,
+        };
+
+        let mut state = WorkspaceSpacesFlyoutState::new();
+        state.open();
+        state.hovered_space = Some(WorkspaceSpaceId::new(2));
+
+        let spaces_a = sample_entries();
+        let mut spaces_b = sample_entries();
+        spaces_b[0].is_active_in_current_window = false;
+        spaces_b[1].is_active_in_current_window = true;
+
+        let emit = |spaces: Vec<WorkspaceSpaceFlyoutEntry>| {
+            let widget = WorkspaceSpacesFlyoutWidget {
+                base_key: 0x4100,
+                anchor_rect: Rect::new(4.0, 4.0, 26.0, 26.0),
+                viewport: Rect::new(0.0, 0.0, 1280.0, 800.0),
+                dark_mode: true,
+                state: state.clone(),
+                spaces,
+            };
+            let mut engine = unbound_text::TextEngine::new();
+            let mut cache = unbound_text::GlyphCache::new();
+            let mut tctx = TextCtx {
+                engine: &mut engine,
+                cache: &mut cache,
+                atlas_clock: 1,
+                raster_scale: 1.0,
+                caret_blink_visible: true,
+            };
+            widget.emit_laid_out(
+                0x4100,
+                widget.viewport,
+                ControlState::default(),
+                &(),
+                &mut tctx,
+            )
+        };
+
+        let out_a = emit(spaces_a);
+        let out_b = emit(spaces_b);
+        let overlay = &out_a.overlays[0];
+
+        assert_eq!(
+            out_a.overlays[0].primitives.len(),
+            out_b.overlays[0].primitives.len(),
+            "切换活动空间行必须保持图元槽位总数恒定"
+        );
+        assert!(
+            overlay
+                .primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::NAV_SELECTED.raw()))
+        );
+
+        let indicators: Vec<_> = overlay
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+                    && (p.size[0] - SELECTION_INDICATOR_WIDTH).abs() < 1e-4
+                    && (p.radii()[0] - SELECTION_INDICATOR_RADIUS).abs() < 1e-4
+            })
+            .collect();
+        assert_eq!(
+            indicators.len(),
+            2,
+            "每个可见空间行都必须发射恒定指示条槽位"
+        );
+        let visible: Vec<_> = indicators.iter().filter(|p| p.opacity() > 0.5).collect();
+        assert_eq!(visible.len(), 1, "仅活动空间行点亮指示条，悬停行不得点亮");
+        assert!((visible[0].size[1] - SELECTION_INDICATOR_HEIGHT).abs() < 1e-4);
+
+        // 保留右侧 FluentIcon::Check 语义补充。
+        assert!(
+            overlay
+                .icons
+                .iter()
+                .any(|cmd| cmd.source == IconSource::fluent(FluentIcon::Check))
+        );
+
+        // 左侧强调色圆点（8×8）与指示条右缘至少保持 4px 间距。
+        let pill_right = visible[0].local_pos[0] + visible[0].size[0];
+        let dots: Vec<_> = overlay
+            .primitives
+            .iter()
+            .filter(|p| (p.size[0] - 8.0).abs() < 1e-4 && (p.size[1] - 8.0).abs() < 1e-4)
+            .collect();
+        assert_eq!(dots.len(), 2);
+        for dot in dots {
+            assert!(
+                dot.local_pos[0] - pill_right >= 4.0 - 1e-4,
+                "左侧圆点与指示条间距不足 4px: {}",
+                dot.local_pos[0] - pill_right
+            );
+        }
     }
 }
