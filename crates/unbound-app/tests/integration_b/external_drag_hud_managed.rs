@@ -228,6 +228,8 @@ fn set_waker_wires_external_drag_probe_and_poll_async_dirties_stationary_hover()
     let _ = rt.step_logic_frame(0.016);
 
     // 静止悬停：不再发送后续鼠标移动事件。
+    // 注意：此处不提前调用 `step_logic_frame`——`frame()` 开头会自动执行 `poll_async()`，
+    // 若后台探盘线程先于该帧完成，会提前消费当前世代号，导致后续显式 `poll_async()` 幂等返回 `NONE`。
     let _ = rt.notify_inbound_drag_event(InboundDragEvent {
         phase: InboundDragPhase::Hover,
         pos: Some((160.0, 120.0)),
@@ -235,7 +237,6 @@ fn set_waker_wires_external_drag_probe_and_poll_async_dirties_stationary_hover()
         payload: PlatformDragPayload::from_files(vec![folder]),
         ..InboundDragEvent::default()
     });
-    let _ = rt.step_logic_frame(0.016);
 
     let probe = rt.external_drag_probe_handle();
     let start = Instant::now();
@@ -257,6 +258,14 @@ fn set_waker_wires_external_drag_probe_and_poll_async_dirties_stationary_hover()
         dirty.contains(DirtyFlags::LAYOUT) && dirty.contains(DirtyFlags::PAINT),
         "poll_async must mark LAYOUT|PAINT dirty when stationary hover probe completes, got {dirty:?}"
     );
+    // 同一探测世代已被消费，重复调用 `poll_async()` 必须幂等返回 `DirtyFlags::NONE`，避免冗余重绘。
+    assert_eq!(
+        rt.poll_async(),
+        DirtyFlags::NONE,
+        "repeated poll_async for the same completed probe generation must not re-dirty"
+    );
+    let _ = rt.step_logic_frame(0.016);
+    assert_eq!(rt.scene().backdrops.len(), 1);
     let (spec, _) = rt
         .active_managed_external_drag_hud_spec()
         .expect("managed HUD spec must be active");
