@@ -191,9 +191,7 @@ FLOW_SURFACE_CHROME_OVERLAY_CONST_RE = re.compile(
 
 # 规则 13（#2230）：拦截 `crates/unbound-app/src/layout_pending/`（`z_resolver.rs` 之外）对 `entry.z_base` 做裸线性 Z 偏移。
 LAYOUT_PENDING_RAW_Z_ADD_RE = re.compile(r"\bentry\.z_base\s*\+")
-LAYOUT_PENDING_RAW_Z_SAT_ADD_RE = re.compile(
-    r"\bentry\.z_base\.saturating_add\s*\(\s*(?:desc\.z\b|(?:[6-9]\d|\d{3,})(?:u16|u32|i32)?\b)"
-)
+LAYOUT_PENDING_RAW_Z_SAT_ADD_RE = re.compile(r"\bentry\.z_base\.saturating_add\s*\(")
 
 
 @dataclass(frozen=True)

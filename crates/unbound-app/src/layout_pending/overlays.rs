@@ -146,10 +146,7 @@ impl<A: Application> AppRuntime<A> {
             caret_blink_visible: true,
         };
         let mut desc = desc.clone();
-        desc.z = ZResolver::resolve_container_element(
-            entry.z_base,
-            desc.z.min(ZResolver::ENVELOPE_MAX_OFFSET),
-        );
+        desc.z = ZResolver::resolve_overlay_panel_z(entry.z_base, 0, 3);
         let mut inspect_item_index = desc.items.iter().position(|item| {
             item.id
                 .as_ref()
@@ -304,13 +301,13 @@ impl<A: Application> AppRuntime<A> {
         if out.a11y.is_none() {
             out.a11y = Some(A11yNode::new(Role::Menu, "ContextMenu", desc.rect));
         }
+        // `emit_menu` 已基于含 `entry.z_base` 的 `desc.z` 写入 `hit.z` 与 `sub_hit.z`，
+        // 此处仅抬升至 `PORTAL_LAYER`，严禁二次累加 `entry.z_base`。
         if let Some(hit) = out.hit.as_mut() {
             hit.layer = unbound_input::PORTAL_LAYER;
-            hit.z = hit.z.saturating_add(u32::from(entry.z_base));
         }
         for sub_hit in &mut out.sub_hits {
             sub_hit.layer = unbound_input::PORTAL_LAYER;
-            sub_hit.z = sub_hit.z.saturating_add(u32::from(entry.z_base));
         }
         let high_contrast = self.ctx.theme == unbound_theme::ThemeKind::HighContrast;
         if desc.motion == unbound_widgets::OverlayMotionKind::PopupSlide {
@@ -459,7 +456,8 @@ impl<A: Application> AppRuntime<A> {
             sub_desc.rect =
                 unbound_widgets::place_submenu_rect(parent_item_rect, sub_size, viewport_rect);
             sub_desc.viewport = Some(viewport_rect);
-            sub_desc.z = parent_desc.z.saturating_add(4);
+            let submenu_depth = u16::try_from(depth.saturating_add(1)).unwrap_or(u16::MAX);
+            sub_desc.z = ZResolver::resolve_overlay_panel_z(entry.z_base, submenu_depth, 3);
             let panel_key = unbound_widgets::submenu_panel_node(entry.key, &path_prefix);
             let mut sub_state = unbound_widgets::MenuState::new();
             if let Some(&next_idx) = open_submenu_path.get(depth + 1) {
@@ -484,11 +482,9 @@ impl<A: Application> AppRuntime<A> {
             );
             if let Some(hit) = sub_out.hit.as_mut() {
                 hit.layer = unbound_input::PORTAL_LAYER;
-                hit.z = hit.z.saturating_add(u32::from(entry.z_base));
             }
             for sub_hit in &mut sub_out.sub_hits {
                 sub_hit.layer = unbound_input::PORTAL_LAYER;
-                sub_hit.z = sub_hit.z.saturating_add(u32::from(entry.z_base));
             }
             // 二级及更深层级联子菜单默认统一启用 `PopupSlide` + `SlideEdge::FromTop` 滑出动效，
             // 并将面板与子项热区归属至根菜单节点，确保轻关闭不会误判子菜单为外部点击。
@@ -629,10 +625,7 @@ impl<A: Application> AppRuntime<A> {
         let default_tip_z =
             crate::ViewBuilder::overlay_layer_z(unbound_widgets::overlay::OverlayKind::Tooltip, 0);
         let tip_z_base = default_tip_z.max(min_owner_z.saturating_add(10));
-        tip_desc.z = ZResolver::resolve_container_element(
-            tip_z_base,
-            tip_desc.z.min(ZResolver::ENVELOPE_MAX_OFFSET),
-        );
+        tip_desc.z = ZResolver::resolve_overlay_panel_z(tip_z_base, 0, 2);
         let bounds = tip_desc.rect();
         let (mut tip_out, _) = tip_desc.render_with_text_ctx(
             tip_key,
@@ -683,18 +676,18 @@ impl<A: Application> AppRuntime<A> {
             caret_blink_visible: true,
         };
         let mut desc = desc.clone();
-        desc.z = ZResolver::resolve_container_element(
-            entry.z_base,
-            desc.z.min(ZResolver::ENVELOPE_MAX_OFFSET),
-        );
+        desc.z = ZResolver::resolve_overlay_panel_z(entry.z_base, 0, 2);
         let tokens = unbound_widgets::CommandPaletteTokens::standard();
         let mut out = unbound_widgets::emit_command_palette(&desc, cp_state, tokens);
         if out.a11y.is_none() {
             out.a11y = Some(A11yNode::new(Role::Dialog, "CommandPalette", desc.rect));
         }
+        // `emit_command_palette` 已基于含 `entry.z_base` 的 `desc.z` 写入 `hit.z`，仅抬升至 `PORTAL_LAYER`。
         if let Some(hit) = out.hit.as_mut() {
             hit.layer = unbound_input::PORTAL_LAYER;
-            hit.z = hit.z.saturating_add(u32::from(entry.z_base));
+        }
+        for sub_hit in &mut out.sub_hits {
+            sub_hit.layer = unbound_input::PORTAL_LAYER;
         }
         push_resolved_widget_output(
             &mut self.collector,

@@ -12753,7 +12753,10 @@ impl<'a> ViewBuilder<'a> {
             return None;
         }
         let bounds = desc.resolve_bounds(self.ctx.viewport);
-        let overlay_z = desc.z_index.max(WINDOW_CONTENT_OVERLAY_Z_BASE);
+        let overlay_z = desc.z_index.clamp(
+            WINDOW_CONTENT_OVERLAY_Z_BASE,
+            crate::flyout::WINDOW_CONTENT_OVERLAY_Z_MAX,
+        );
         let overlay_entry =
             unbound_widgets::overlay::OverlayEntry::window_overlay(effective_key, bounds);
         let _ = self.overlays.open_declared_with_escape(

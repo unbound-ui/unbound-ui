@@ -555,15 +555,12 @@ impl ViewBuilder<'_> {
         if desc.z_band == ZBand::WindowOverlay
             && let Some(active) = self.window_content_overlay.active()
         {
-            let window_overlay_subband_max = ZBand::WINDOW_OVERLAY_MAX
-                .saturating_sub(crate::flyout::WINDOW_OVERLAY_LAYER_STRIDE - 1);
+            let floor_z = active
+                .z_index
+                .saturating_add(crate::flyout::WINDOW_OVERLAY_LAYER_STRIDE);
             initial_z = initial_z
-                .max(
-                    active
-                        .z_index
-                        .saturating_add(crate::flyout::WINDOW_OVERLAY_LAYER_STRIDE),
-                )
-                .min(window_overlay_subband_max);
+                .max(floor_z)
+                .min(crate::flyout::WINDOW_OVERLAY_SUBBAND_MAX.max(floor_z));
         }
         let margin = if desc.safe_margin.is_finite() && desc.safe_margin >= 0.0 {
             desc.safe_margin

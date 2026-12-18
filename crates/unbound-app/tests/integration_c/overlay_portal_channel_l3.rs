@@ -1710,3 +1710,136 @@ mod composite_wco_five_backdrop_regression {
         );
     }
 }
+
+mod overlay_review_regressions {
+    use super::*;
+    use unbound_app::{FloatingSurfaceDesc, FlyoutExtent, WindowContentOverlayDesc};
+    use unbound_widgets::{
+        CommandPaletteDesc, CommandPaletteState, ContextMenuState, MenuDesc, MenuItem,
+    };
+
+    const WCO_HIGH_KEY: u64 = 0x7100_0001;
+    const FLOAT_HIGH_KEY: u64 = 0x7100_0002;
+    const CTX_MENU_KEY: u64 = 0x7100_0010;
+    const CMD_PALETTE_KEY: u64 = 0x7100_0020;
+
+    struct HighWcoZApp;
+
+    impl Application for HighWcoZApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let mut wco = WindowContentOverlayDesc::new(WCO_HIGH_KEY).full_window();
+            // 故意传入超高 z_index，验证运行期自动封顶且不反向截断 FloatingSurface。
+            wco.z_index = 9_999;
+            let _ = ui.window_content_overlay(wco, |ov, _| {
+                ov.text_primary(0x7100_0003, "High Z WCO", 13.0, 400);
+            });
+            let fs = FloatingSurfaceDesc::new(Vec2::new(40.0, 40.0))
+                .with_width(FlyoutExtent::fixed(200.0))
+                .with_height(FlyoutExtent::fixed(80.0));
+            ui.floating_surface(FLOAT_HIGH_KEY, fs, |v| {
+                v.text_primary(0x7100_0004, "Floating Above High WCO", 13.0, 500);
+            });
+        }
+    }
+
+    #[test]
+    fn high_wco_z_index_clamps_safely_and_keeps_floating_surface_strictly_above() {
+        let mut rt = AppRuntime::new(HighWcoZApp, Vec2::new(800.0, 600.0));
+        rt.frame(1.0 / 60.0);
+        rt.last_frame_overlay_audit().assert_clean();
+
+        let (ws, we) = rt.scene().node_spans[&0x7100_0003];
+        let wco_max = rt.scene().primitives[ws as usize..we as usize]
+            .iter()
+            .map(|p| p.depth_u16())
+            .max()
+            .expect("wco text prim");
+        let (fs, fe) = rt.scene().node_spans[&FLOAT_HIGH_KEY];
+        let float_min = rt.scene().primitives[fs as usize..fe as usize]
+            .iter()
+            .map(|p| p.depth_u16())
+            .min()
+            .expect("floating surface prim");
+        assert!(
+            float_min >= wco_max.saturating_add(64),
+            "FloatingSurface min {float_min} must remain strictly above clamped WCO max {wco_max}"
+        );
+    }
+
+    struct ContextMenuAndCommandPaletteApp;
+
+    impl Application for ContextMenuAndCommandPaletteApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let sub = MenuItem::action("More").with_submenu(vec![
+                MenuItem::action("Sub Item A"),
+                MenuItem::action("Sub Item B"),
+            ]);
+            let menu_desc = MenuDesc::context_menu(
+                Rect::new(40.0, 40.0, 220.0, 120.0),
+                vec![MenuItem::action("Open"), sub],
+            );
+            let mut menu_state = ContextMenuState::new();
+            menu_state.open_at(Vec2::new(40.0, 40.0), 0, None);
+            menu_state.menu.open_path = vec![1];
+            let _ = ui.context_menu(CTX_MENU_KEY, menu_desc, &menu_state);
+
+            let cp_desc = CommandPaletteDesc::new(Rect::new(280.0, 60.0, 360.0, 240.0));
+            let mut cp_state = CommandPaletteState::new(Vec::new());
+            cp_state.open = true;
+            let _ = ui.command_palette(CMD_PALETTE_KEY, cp_desc, &cp_state);
+        }
+    }
+
+    #[test]
+    fn context_menu_submenu_and_command_palette_stay_in_atomic_envelope_without_doubled_hit_z() {
+        let mut rt = AppRuntime::new(ContextMenuAndCommandPaletteApp, Vec2::new(900.0, 600.0));
+        rt.frame(1.0 / 60.0);
+        rt.last_frame_overlay_audit().assert_clean();
+
+        // 验证 ContextMenu、级联子菜单与 CommandPalette 的所有命中区 Z 均未二次叠加 z_base。
+        let portal_hits: Vec<_> = rt
+            .router()
+            .regions()
+            .iter()
+            .filter(|h| h.layer == unbound_input::PORTAL_LAYER)
+            .collect();
+        assert!(
+            !portal_hits.is_empty(),
+            "ContextMenu and CommandPalette must emit PORTAL_LAYER hit regions"
+        );
+        for hit in portal_hits {
+            assert!(
+                hit.z <= u32::from(unbound_abi::ZBand::TOP_MOST_TOOLTIP_MAX),
+                "portal hit region {:?} has doubled/overflowed z={}",
+                hit.node,
+                hit.z
+            );
+        }
+    }
+}

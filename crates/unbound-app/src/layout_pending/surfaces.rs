@@ -487,7 +487,7 @@ impl<A: Application> AppRuntime<A> {
                 unbound_input::HitRegion::new(
                     entry.key,
                     unbound_input::PORTAL_LAYER,
-                    u32::from(entry.z_base.saturating_add(1)),
+                    u32::from(ZResolver::resolve_container_element(entry.z_base, 1)),
                     rect,
                 )
                 .with_shape(unbound_input::Shape::Rounded {

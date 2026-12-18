@@ -44,5 +44,5 @@
 
 ## 后续修订注记（#2227 / #2229 / #2230）
 
-- **`MAX_BACKDROP_TIERS = 4` 超限高层安全降级替代错位合批**：当同帧去重正值 `split_z` 数量超过 `MAX_BACKDROP_TIERS = 4` 时，`SceneCollector::enforce_backdrop_tier_budget` 与 `collect_backdrops_for_theme` / `plan_backdrop_tiers` 严禁将第 5+ 层 `BackdropRequest` 合并进低层 `tiers[3]` 提前合成；改为剔除超限高层 `BackdropRequest` 并将对应 `SurfaceChrome` 主底板自动降级为不透明实底（`Token::ACRYLIC_FALLBACK`、`opacity = 1.0`），同步刷新 `OverlaySurfaceAuditRecord` 以保持零幽灵透明底板与零错位遮挡。
+- **`MAX_BACKDROP_TIERS = 4` 超限高层安全降级替代错位合批**：当同帧去重正值 `split_z` 数量超过 `MAX_BACKDROP_TIERS = 4` 时，`SceneCollector::enforce_backdrop_tier_budget` 与 `collect_backdrops_for_theme` / `plan_tier_backdrop_pyramids` / `backdrop_overlay_split_tiers` 严禁将第 5+ 层 `BackdropRequest` 合并进低层 `tiers[3]` 提前合成；改为剔除超限高层 `BackdropRequest` 并将对应 `SurfaceChrome` 主底板自动降级为不透明实底（`Token::ACRYLIC_FALLBACK`、`opacity = 1.0`），同步刷新 `OverlaySurfaceAuditRecord` 以保持零幽灵透明底板与零错位遮挡。
 - **审计与离屏像素守卫**：`OverlayStackAudit` 新增 `BackdropSplitAlignment` 不变量（校验去重正值 `split_z <= MAX_BACKDROP_TIERS` 且与所属主底板 `z` 严格一致），并在 `OffscreenTestHarness` 中以 5 层并发亚克力浮层复合场景做 L3 离屏 Vulkan 背景像素回归断言。

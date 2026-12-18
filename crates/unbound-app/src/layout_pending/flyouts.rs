@@ -713,7 +713,10 @@ impl<A: Application> AppRuntime<A> {
             found = true;
             max_z = max_z
                 .max(entry.z_base)
-                .max(entry.z_base.saturating_add(entry.depth_z));
+                .max(ZResolver::resolve_container_element(
+                    entry.z_base,
+                    entry.depth_z,
+                ));
             match &entry.spec {
                 WidgetSpec::SurfaceChrome(chrome) => {
                     max_z = max_z.max(chrome.z);

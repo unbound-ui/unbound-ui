@@ -20,13 +20,13 @@ verification:
 ## 变更摘要
 
 - **`unbound-widgets` — 常量对齐、超限后景降级与审计记录扩展（#2228 / #2229 / #2230）**：
-  - `WORKSPACE_Z_WINDOW_CONTENT_OVERLAY` 从 `660` 统一对齐至 `1020`（与 `WINDOW_CONTENT_OVERLAY_Z_BASE` 单一真相源一致）；
+  - `WORKSPACE_Z_WINDOW_CONTENT_OVERLAY` 从 `660` 统一对齐至 `1020`（与 `WINDOW_CONTENT_OVERLAY_Z_BASE` 单一真相源一致）；`WorkspaceZLayer` 同步调整 `TitleBarControls`（`4 -> 3`）与 `WindowContentOverlay`（`3 -> 4`）的判别值与递增序位；
   - `SceneCollector` 新增 `enforce_backdrop_tier_budget(&mut self) -> usize`，当同帧去重正值 `split_z` 超过 `MAX_BACKDROP_TIERS (4)` 时，保留最低 4 层后景切分并将超限高层对应 `SurfaceChrome` 主底板自动降级为不透明 `Solid`（`Token::ACRYLIC_FALLBACK`、`opacity = 1.0`），严禁错位合入 `tiers[3]`；
   - **`OverlaySurfaceAuditRecord` 新增公开字段 `pub z: u16`**（用于运行期校验常规流 `< PORTAL_Z_BASE` 禁挂 `SurfaceChrome::overlay` 与 `BackdropRequest.z` 对齐）。
 - **`unbound-gpu` — 多段后景切分超限安全保护（#2229）**：
-  - `plan_backdrop_tiers` 与 `frame.rs` 不再将超过 `MAX_BACKDROP_TIERS` 的高层 `BackdropRequest` 静默折叠进 `tiers[3]`，配合上游 `SceneCollector::enforce_backdrop_tier_budget` 与 `collect_backdrops_for_theme` 确保高层背景不被中间层图元覆盖。
+  - `plan_tier_backdrop_pyramids`、`plan_frame_backdrop_stats` 与 `frame.rs`（`backdrop_overlay_split_tiers`）不再将超过 `MAX_BACKDROP_TIERS` 的高层 `BackdropRequest` 静默折叠进 `tiers[3]`，配合上游 `SceneCollector::enforce_backdrop_tier_budget` 与 `collect_backdrops_for_theme` 确保高层背景不被中间层图元覆盖。
 - **`unbound-app` — 单一真相源 `ZResolver`、避让抬升与 7 项 `OverlayStackAudit`（#2228 / #2230）**：
-  - 新增 `layout_pending::z_resolver::ZResolver`，全量收口媒体、程序化表面、画布、地址栏、导航、文本与通用控件的深度解析，取消容器构建期预烘焙绝对 `z`，并在 `WindowContentOverlay` 激活时将 `FloatingSurface` 起始基线抬升至 `window_content_overlay.z_index + 128` 以上；修复非 Portal 容器 `emit_surface_chrome` 覆写 `z = 0` 的缺陷；
+  - 新增 `layout_pending::z_resolver::ZResolver`，全量收口媒体、程序化表面、画布、地址栏、导航、文本与通用控件的深度解析，取消容器构建期预烘焙绝对 `z`，新增公开函数 `assign_non_overlapping_flyout_tiers_with_floor` 并在 `WindowContentOverlay` 激活时将 `FloatingSurface` 起始基线抬升至 `window_content_overlay.z_index + 128` 以上（同时对 `WindowContentOverlayDesc.z_index` 施加安全上界约束，防止反向截断）；修复非 Portal 容器 `emit_surface_chrome` 覆写 `z = 0` 的缺陷；
   - `OverlayAuditKind` 新增 `CrossLayerPenetration`、`BackdropSplitAlignment` 与 `FlowSurfaceChromeOverlay` 三个变体；`audit_overlay_stack` 纳入 `WindowContentOverlay` 子树原子包络审计、跨层非穿透校验、多段后景 `split_z` 预算/对齐校验及常规流禁挂 `SurfaceChrome::overlay` 硬拦截；
   - `scripts/check_overlay_hygiene.py` 新增 `flow-surface-chrome-overlay` 与 `layout-pending-raw-z-offset` 两条零编译静态门禁，并在 `OffscreenTestHarness` 补充 `WindowContentOverlay` + 5 层并发 Backdrop 的 L3 离屏背景像素断言。
 

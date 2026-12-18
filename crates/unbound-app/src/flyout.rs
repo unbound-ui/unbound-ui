@@ -46,6 +46,13 @@ pub const DEFAULT_FLYOUT_SAFE_MARGIN: f32 = 8.0;
 pub(crate) const FLYOUT_LAYER_STRIDE: u16 = 1_000;
 /// `WindowOverlay` / `FloatingChrome` 同级堆叠与相对 `WindowContentOverlay` 的最小步进跨度（`>= 128`，覆盖 `[z_base, z_base + 63]` 原子包络）。
 pub(crate) const WINDOW_OVERLAY_LAYER_STRIDE: u16 = 128;
+/// `WindowOverlay` 子带内浮层基线允许的最大起点（为单层 128 步进预留完整尾裕：`9999 - 127 = 9872`）。
+pub(crate) const WINDOW_OVERLAY_SUBBAND_MAX: u16 =
+    unbound_abi::ZBand::WINDOW_OVERLAY_MAX.saturating_sub(WINDOW_OVERLAY_LAYER_STRIDE - 1);
+/// `WindowContentOverlay` 允许的最大基准 Z（确保 `wco_z + 128 <= WINDOW_OVERLAY_SUBBAND_MAX`，
+/// 使 `FloatingSurface` 避让基线始终满足 `>= wco_z + 128` 且绝不发生反向截断）。
+pub(crate) const WINDOW_CONTENT_OVERLAY_Z_MAX: u16 =
+    WINDOW_OVERLAY_SUBBAND_MAX.saturating_sub(WINDOW_OVERLAY_LAYER_STRIDE);
 
 /// 单个维度（宽度或高度）的自适应或固定尺寸规格。
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -982,9 +989,6 @@ pub fn assign_non_overlapping_flyout_tiers_with_floor(
     const MODAL_SUBBAND_MAX: u16 = ZBand::MODAL_MAX.saturating_sub(FLYOUT_LAYER_STRIDE);
     const TOPMOST_SUBBAND_MAX: u16 = ZBand::TOP_MOST_TOOLTIP_MAX;
 
-    const WINDOW_OVERLAY_SUBBAND_MAX: u16 =
-        ZBand::WINDOW_OVERLAY_MAX.saturating_sub(FLYOUT_LAYER_STRIDE - 1);
-
     // 每个同级 popup tier 占用的屏幕矩形列表，用于 O(M) 贪心不相交合批。
     let mut popup_tier_rects: Vec<Vec<Rect>> = Vec::new();
     let mut window_overlay_idx: usize = 0;
@@ -1064,9 +1068,12 @@ pub fn assign_non_overlapping_flyout_tiers_with_floor(
             let floor_base = window_content_overlay_z.map_or(ZBand::WINDOW_OVERLAY_BASE, |wco_z| {
                 ZBand::WINDOW_OVERLAY_BASE.max(wco_z.saturating_add(WINDOW_OVERLAY_LAYER_STRIDE))
             });
+            let effective_cap = WINDOW_OVERLAY_SUBBAND_MAX
+                .max(floor_base)
+                .min(TOPMOST_SUBBAND_MAX);
             let batched_z = floor_base
                 .saturating_add(step.saturating_mul(WINDOW_OVERLAY_LAYER_STRIDE))
-                .min(WINDOW_OVERLAY_SUBBAND_MAX);
+                .min(effective_cap);
             window_overlay_idx = window_overlay_idx.saturating_add(1);
             FlyoutTierAssignment {
                 key: item.key,
@@ -2200,5 +2207,32 @@ mod tests {
             default_assigned[1].batched_z,
             ZBand::WINDOW_OVERLAY_BASE + WINDOW_OVERLAY_LAYER_STRIDE
         );
+    }
+
+    #[test]
+    fn assign_tiers_with_high_wco_z_never_truncates_floating_chrome_below_floor() {
+        let inputs = [FlyoutBatchInput {
+            key: 210,
+            bounds: Rect::new(10.0, 10.0, 220.0, 140.0),
+            kind: OverlayKind::FloatingChrome,
+            parent_overlay: None,
+            anchor_effective_z: None,
+        }];
+
+        // 高于旧 9000 分裂上界但仍在合法上限内的 wco_z（8900 / WINDOW_CONTENT_OVERLAY_Z_MAX=9744）：
+        for wco_z in [8_900u16, WINDOW_CONTENT_OVERLAY_Z_MAX] {
+            let assigned = assign_non_overlapping_flyout_tiers_with_floor(&inputs, Some(wco_z));
+            assert!(
+                assigned[0].batched_z >= wco_z + WINDOW_OVERLAY_LAYER_STRIDE,
+                "wco_z={wco_z} must keep FloatingChrome >= {}, got {}",
+                wco_z + WINDOW_OVERLAY_LAYER_STRIDE,
+                assigned[0].batched_z
+            );
+            assert!(assigned[0].batched_z <= WINDOW_OVERLAY_SUBBAND_MAX);
+        }
+
+        // 即使直接传入超过 WINDOW_CONTENT_OVERLAY_Z_MAX 的极端值，也不反向截断至 <= wco_z。
+        let extreme = assign_non_overlapping_flyout_tiers_with_floor(&inputs, Some(9_800));
+        assert!(extreme[0].batched_z >= 9_800 + WINDOW_OVERLAY_LAYER_STRIDE);
     }
 }

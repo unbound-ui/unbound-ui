@@ -60,6 +60,28 @@ impl ZResolver {
         }
     }
 
+    /// 解析独立浮层面板（`ContextMenu`、`Tooltip`、`CommandPalette` 及其级联子菜单）的基准绘制深度。
+    ///
+    /// - `submenu_depth == 0` 时锚定在 `z_base`（与 `BackdropRequest.z` 对齐）；
+    /// - 级联子菜单按每级 `+4` 递增并预留 `internal_headroom` 净空，确保面板及其内部行/文本/滚动条
+    ///   严格留在 `[z_base, z_base + 63]` 原子包络内。
+    #[inline]
+    #[must_use]
+    pub(crate) const fn resolve_overlay_panel_z(
+        z_base: u16,
+        submenu_depth: u16,
+        internal_headroom: u16,
+    ) -> u16 {
+        let max_panel_offset = Self::ENVELOPE_MAX_OFFSET.saturating_sub(internal_headroom);
+        let raw_offset = submenu_depth.saturating_mul(4);
+        let clamped_offset = if raw_offset > max_panel_offset {
+            max_panel_offset
+        } else {
+            raw_offset
+        };
+        z_base.saturating_add(clamped_offset)
+    }
+
     /// 解析容器派生图元（`BoxSurface`、`BoxOutline`、`InteractiveHit`）的最终绘制/命中深度：
     /// - 浮层域：结合最新 `z_base` 解析相对偏移并严格钳制在 `[z_base, z_base + 63]` 原子包络内；
     /// - 主内容树：保持 `z_base + local_z_offset` 线性语义。
@@ -444,5 +466,17 @@ mod tests {
             ZResolver::resolve_surface_chrome(50_002, 6, SurfaceRole::Card, 0),
             50_008
         );
+    }
+
+    #[test]
+    fn overlay_panel_and_cascaded_submenus_stay_within_envelope_with_headroom() {
+        let base = 10_000u16;
+        assert_eq!(ZResolver::resolve_overlay_panel_z(base, 0, 3), base);
+        assert_eq!(ZResolver::resolve_overlay_panel_z(base, 1, 3), base + 4);
+        assert_eq!(ZResolver::resolve_overlay_panel_z(base, 2, 3), base + 8);
+        // 即使极端深层级联子菜单，加上内部 +3 净空后仍严守 `[base, base + 63]`。
+        let deep = ZResolver::resolve_overlay_panel_z(base, 25, 3);
+        assert_eq!(deep, base + 60);
+        assert!(deep + 3 <= base + ZResolver::ENVELOPE_MAX_OFFSET);
     }
 }
