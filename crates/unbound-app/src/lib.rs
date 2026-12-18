@@ -326,7 +326,7 @@ pub use canvas_camera::{
 };
 pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
 #[cfg(feature = "control-plane")]
-pub use control_plane::GatewayExtensionCallback;
+pub use control_plane::{GatewayExtensionCallback, InspectDiagnostic};
 pub use control_plane_types::{
     CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
 };
@@ -14494,62 +14494,67 @@ impl<'a> ViewBuilder<'a> {
                                     .border(u32::from(unbound_theme::Token::ACCENT.raw()), 1.0);
                             }
 
-                            panel_ui.container(header_row_raw_key, row_desc, |row| {
-                                let mut main_desc = RawNodeDesc::container()
-                                    .flex_grow(1.0)
-                                    .height(Dim::percent(100.0))
-                                    .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE);
-                                main_desc.min_width = Dim::px(0.0);
-                                let header_widget =
-                                    unbound_widgets::PanelStackHeaderWidget::from_item(
-                                        &entry.item,
-                                        snap.expanded,
-                                    )
-                                    .with_allow_reorder(allow_reorder)
-                                    .with_dragging(snap.is_drag_source)
-                                    .with_density(density)
-                                    .with_variant(variant)
-                                    .with_drag_handle_visibility(drag_handle_visibility)
-                                    .with_card_chrome(false)
-                                    .with_surface_bg(false)
-                                    .with_bottom_divider(false)
-                                    .with_position_in_set(slot_idx + 1, total_panels);
-                                if allow_reorder && entry.item.draggable {
-                                    let reorder_scope = FocusScope::new(ScopeId::from_raw(
-                                        mix_key(header_main_raw_key, 0xF0C0_0001),
-                                    ))
-                                    .with_shortcut_context(
-                                        unbound_input::commands::builtin_contexts::REORDERABLE_ITEM,
-                                    );
-                                    row.focus_scope(reorder_scope, |scoped| {
-                                        scoped.add_with_layout(
+                            panel_ui.container_semantic(
+                                header_row_raw_key,
+                                row_desc,
+                                SemanticIntent::new(Role::Group, entry.item.title.clone()),
+                                |row| {
+                                    let mut main_desc = RawNodeDesc::container()
+                                        .flex_grow(1.0)
+                                        .height(Dim::percent(100.0))
+                                        .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE);
+                                    main_desc.min_width = Dim::px(0.0);
+                                    let header_widget =
+                                        unbound_widgets::PanelStackHeaderWidget::from_item(
+                                            &entry.item,
+                                            snap.expanded,
+                                        )
+                                        .with_allow_reorder(allow_reorder)
+                                        .with_dragging(snap.is_drag_source)
+                                        .with_density(density)
+                                        .with_variant(variant)
+                                        .with_drag_handle_visibility(drag_handle_visibility)
+                                        .with_card_chrome(false)
+                                        .with_surface_bg(false)
+                                        .with_bottom_divider(false)
+                                        .with_position_in_set(slot_idx + 1, total_panels);
+                                    if allow_reorder && entry.item.draggable {
+                                        let reorder_scope = FocusScope::new(ScopeId::from_raw(
+                                            mix_key(header_main_raw_key, 0xF0C0_0001),
+                                        ))
+                                        .with_shortcut_context(
+                                            unbound_input::commands::builtin_contexts::REORDERABLE_ITEM,
+                                        );
+                                        row.focus_scope(reorder_scope, |scoped| {
+                                            scoped.add_with_layout(
+                                                header_main_raw_key,
+                                                main_desc,
+                                                header_widget,
+                                            );
+                                        });
+                                    } else {
+                                        row.add_with_layout(
                                             header_main_raw_key,
                                             main_desc,
                                             header_widget,
                                         );
-                                    });
-                                } else {
-                                    row.add_with_layout(
-                                        header_main_raw_key,
-                                        main_desc,
-                                        header_widget,
-                                    );
-                                }
+                                    }
 
-                                if let Some(trailing_fn) = entry.header_trailing {
-                                    let mut trailing_desc = RawNodeDesc::container()
-                                        .row()
-                                        .align(unbound_abi::Align::Center)
-                                        .height(Dim::percent(100.0))
-                                        .gap(4.0);
-                                    trailing_desc.flex_shrink = 0.0;
-                                    row.container(
-                                        header_trailing_raw_key,
-                                        trailing_desc,
-                                        trailing_fn,
-                                    );
-                                }
-                            });
+                                    if let Some(trailing_fn) = entry.header_trailing {
+                                        let mut trailing_desc = RawNodeDesc::container()
+                                            .row()
+                                            .align(unbound_abi::Align::Center)
+                                            .height(Dim::percent(100.0))
+                                            .gap(4.0);
+                                        trailing_desc.flex_shrink = 0.0;
+                                        row.container(
+                                            header_trailing_raw_key,
+                                            trailing_desc,
+                                            trailing_fn,
+                                        );
+                                    }
+                                },
+                            );
 
                             // 内容体槽位：progress < 0.01（Skipped）严格跳过构建 body 闭包。
                             match body_height {
@@ -24169,8 +24174,44 @@ impl<A: Application> AppRuntime<A> {
 
     /// 按需扫描当前帧布局树与语义树，返回所有缺失 `A11yNode` 的可见交互/可聚焦节点诊断。
     #[must_use]
-    pub(crate) fn inspect_a11y_gaps(&self) -> Vec<control_plane::InspectDiagnostic> {
+    pub fn inspect_a11y_gaps(&self) -> Vec<control_plane::InspectDiagnostic> {
         inspector::collect_a11y_gap_diagnostics(&self.world, self.semantics())
+    }
+
+    /// 按需执行当前帧完整体检（`unbound-headless` 7 条几何规则 + `a11y_missing_semantics` 无障碍语义缺口），
+    /// 输出与控制面 `GET /inspect`、`ctl inspect --json` 及 DevTools 布局诊断同构。
+    #[must_use]
+    pub fn inspect_all_diagnostics(&self) -> Vec<control_plane::InspectDiagnostic> {
+        let (_frame, report) = self.inspect_geometry();
+        let mut diagnostics = Self::convert_geometry_diagnostics(&report);
+        diagnostics.extend(self.inspect_a11y_gaps());
+        diagnostics.sort_by(|a, b| a.rule.cmp(&b.rule).then_with(|| a.node.cmp(&b.node)));
+        diagnostics
+    }
+
+    /// 将 `unbound-headless` 几何诊断报告转换为统一 [`control_plane::InspectDiagnostic`] 列表。
+    #[must_use]
+    pub(crate) fn convert_geometry_diagnostics(
+        report: &unbound_headless::Report,
+    ) -> Vec<control_plane::InspectDiagnostic> {
+        report
+            .diagnostics
+            .iter()
+            .map(|diag| control_plane::InspectDiagnostic {
+                rule: diag.rule.name().to_owned(),
+                node: diag.node,
+                source: format!("{}:{}", diag.loc.file, diag.loc.line),
+                path: diag.path.clone(),
+                rect: [
+                    diag.rect.origin.x,
+                    diag.rect.origin.y,
+                    diag.rect.origin.x + diag.rect.size.x,
+                    diag.rect.origin.y + diag.rect.size.y,
+                ],
+                chain: diag.chain.clone(),
+                message: diag.message.clone(),
+            })
+            .collect()
     }
 
     /// 可变访问应用上下文。

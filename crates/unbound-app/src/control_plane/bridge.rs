@@ -39,13 +39,13 @@ use super::protocol::{
     ActionOutcome, ClipboardOutcome, ClipboardRequest, ClockAdvanceOutcome, CommandInfo,
     CursorSnapshot, DevToolsNavigateRequest, DevToolsNavigateResponse, DevToolsPanelTarget,
     DndInjectOutcome, DndInjectSpec, DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec,
-    GestureOutcome, HoverOutcome, HoverRequest, InspectDiagnostic, InspectJson, KeyOutcome,
-    KeyRequest, NodeQuerySpec, NodeSnapshot, PerfDiffAction, PerfDiffRequest, PerfDiffResponse,
-    PerfMemoryResponse, PerfRecordStartResponse, PerfRecordStopResponse, PerfSnapshotResponse,
-    PerfTlsfSummary, PerfVramBudgetDto, PerfVramCategorySummaryDto, PerfVramResourceDto,
-    PerfVramResourcesQuery, PerfVramResourcesResponse, PerfVramStagingBreakdownDto,
-    PerfVramSubItemDto, PerformanceSubViewTarget, ReproStep, ResizeOutcome, ResizeRequest,
-    ScreenshotResult, SemanticActionSpec, TreeSnapshot, WaitConditionSpec, encode_base64,
+    GestureOutcome, HoverOutcome, HoverRequest, InspectJson, KeyOutcome, KeyRequest, NodeQuerySpec,
+    NodeSnapshot, PerfDiffAction, PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse,
+    PerfRecordStartResponse, PerfRecordStopResponse, PerfSnapshotResponse, PerfTlsfSummary,
+    PerfVramBudgetDto, PerfVramCategorySummaryDto, PerfVramResourceDto, PerfVramResourcesQuery,
+    PerfVramResourcesResponse, PerfVramStagingBreakdownDto, PerfVramSubItemDto,
+    PerformanceSubViewTarget, ReproStep, ResizeOutcome, ResizeRequest, ScreenshotResult,
+    SemanticActionSpec, TreeSnapshot, WaitConditionSpec, encode_base64,
 };
 
 use super::render_handlers::{
@@ -1341,24 +1341,7 @@ fn execute_bridge_command<'h, A: Application>(
             let layout_nodes = report.nodes;
             let elapsed_us = report.elapsed_us() as u64;
             let tree = snapshot_tree(runtime.semantics());
-            let mut diagnostics: Vec<InspectDiagnostic> = report
-                .diagnostics
-                .into_iter()
-                .map(|diag| InspectDiagnostic {
-                    rule: diag.rule.name().to_owned(),
-                    node: diag.node,
-                    source: format!("{}:{}", diag.loc.file, diag.loc.line),
-                    path: diag.path,
-                    rect: [
-                        diag.rect.origin.x,
-                        diag.rect.origin.y,
-                        diag.rect.origin.x + diag.rect.size.x,
-                        diag.rect.origin.y + diag.rect.size.y,
-                    ],
-                    chain: diag.chain,
-                    message: diag.message,
-                })
-                .collect();
+            let mut diagnostics = AppRuntime::<A>::convert_geometry_diagnostics(&report);
             diagnostics.extend(runtime.inspect_a11y_gaps());
             diagnostics.sort_by(|a, b| a.rule.cmp(&b.rule).then_with(|| a.node.cmp(&b.node)));
             let clean = diagnostics.is_empty();
