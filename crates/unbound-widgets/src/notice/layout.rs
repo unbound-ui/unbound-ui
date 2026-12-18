@@ -94,7 +94,7 @@ pub const NOTICE_BUTTON_FONT_SIZE: f32 = 12.0;
 /// Title line height in logical pixels.
 pub const NOTICE_TITLE_LINE_HEIGHT: f32 = 18.0;
 /// Body line height in logical pixels.
-pub const NOTICE_BODY_LINE_HEIGHT: f32 = 16.0;
+pub const NOTICE_BODY_LINE_HEIGHT: f32 = 18.0;
 /// Vertical gap between title and body lines.
 pub const NOTICE_TITLE_BODY_GAP: f32 = 2.0;
 /// Fixed height of the Expand / Collapse toggle row.
@@ -1060,8 +1060,9 @@ pub fn notice_entry_selectable_lines(
         let top = layout.body_rect.origin.y + index as f32 * NOTICE_BODY_LINE_HEIGHT;
         if expanded {
             let shifted_top = top - scroll;
-            if shifted_top < layout.body_rect.origin.y - 0.5
-                || shifted_top + NOTICE_BODY_LINE_HEIGHT > layout.body_rect.max().y + 0.5
+            let shifted_bottom = shifted_top + NOTICE_BODY_LINE_HEIGHT;
+            if shifted_bottom <= layout.body_rect.origin.y
+                || shifted_top >= layout.body_rect.max().y
             {
                 continue;
             }

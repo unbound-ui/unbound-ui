@@ -16,7 +16,7 @@
 use accesskit::{Live, Role};
 use smallvec::SmallVec;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::GpuPrimitiveInstance;
+use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
 use unbound_math::{Rect, Vec2};
@@ -309,11 +309,13 @@ impl NoticeWidgetState {
     }
 }
 
-/// Separated glyph buckets guaranteeing that button labels are never clipped by `body_rect`.
+/// Separated glyph buckets guaranteeing that title and button labels are never clipped by `body_rect`.
 #[derive(Clone, Debug, Default)]
 pub struct NoticeGlyphSet {
-    /// Title and scrollable body glyphs (body glyphs are scrolled and clipped to `body_rect`).
-    pub content_glyphs: Vec<GlyphQuad>,
+    /// Title glyphs rendered outside the scrollable `body_rect` clip region with `Token::TEXT_PRIMARY`.
+    pub title_glyphs: Vec<GlyphQuad>,
+    /// Scrollable body glyphs scrolled by `body_scroll_y` and hardware-clipped to `body_rect`.
+    pub body_glyphs: Vec<GlyphQuad>,
     /// Neutral / subtle button glyphs (standard/subtle actions, details, expand) rendered
     /// outside the scrollable `body_rect` clip region with `Token::TEXT_PRIMARY`.
     pub button_glyphs: Vec<GlyphQuad>,
@@ -667,44 +669,77 @@ pub fn emit_notice_with_layout(
         );
     }
 
-    // 7. Pass A: Title and scrollable body glyphs (body glyphs clipped strictly to `body_rect`).
+    // 7. Pass A1: Title glyphs emitted OUTSIDE `body_rect` clip (never scrolled or body-clipped).
     let text_color = if controls.card.disabled {
         Token::TEXT_DISABLED
     } else {
         Token::TEXT_PRIMARY
     };
-    let body_view = layout.body_rect;
-    let body_top = body_view.origin.y;
-    let scroll = if options.expanded {
-        options.body_scroll_y.max(0.0)
-    } else {
-        0.0
-    };
-    let visible_content_glyphs: Vec<GlyphQuad> = glyphs
-        .content_glyphs
-        .iter()
-        .copied()
-        .filter_map(|mut quad| {
-            if body_view.height() > 0.0 && quad.rect.origin.y >= body_top - 0.5 {
-                quad.rect.origin.y -= scroll;
-                if quad.rect.origin.y < body_view.origin.y - 0.5
-                    || quad.rect.max().y > body_view.max().y + 0.5
-                {
-                    return None;
-                }
-            }
-            quad.rect.origin.y += offset_y;
-            Some(quad)
-        })
-        .collect();
-    if !visible_content_glyphs.is_empty() {
+    if !glyphs.title_glyphs.is_empty() {
+        let shifted_title_glyphs: Vec<GlyphQuad> = glyphs
+            .title_glyphs
+            .iter()
+            .copied()
+            .map(|mut quad| {
+                quad.rect.origin.y += offset_y;
+                quad
+            })
+            .collect();
         crate::primitive::glyphs(
-            &visible_content_glyphs,
+            &shifted_title_glyphs,
             text_color,
             2,
             &mut overlay.primitives,
             &mut overlay.payloads,
         );
+    }
+
+    // 7b. Pass A2: Scrollable body glyphs — coarse-cull only completely disjoint quads and
+    // apply pixel-accurate hardware clipping via `OverlaySurface.clips` (`GpuClipNode`).
+    let body_view = layout.body_rect;
+    let scroll = if options.expanded {
+        options.body_scroll_y.max(0.0)
+    } else {
+        0.0
+    };
+    if !glyphs.body_glyphs.is_empty() && body_view.width() > 0.0 && body_view.height() > 0.0 {
+        let visible_body_glyphs: Vec<GlyphQuad> = glyphs
+            .body_glyphs
+            .iter()
+            .copied()
+            .filter_map(|mut quad| {
+                quad.rect.origin.y -= scroll;
+                if quad.rect.max().y <= body_view.origin.y
+                    || quad.rect.origin.y >= body_view.max().y
+                    || quad.rect.max().x <= body_view.origin.x
+                    || quad.rect.origin.x >= body_view.max().x
+                {
+                    return None;
+                }
+                quad.rect.origin.y += offset_y;
+                Some(quad)
+            })
+            .collect();
+        if !visible_body_glyphs.is_empty() {
+            let shifted_body_view = shift_rect(body_view, offset_y);
+            let body_clip_idx = u32::try_from(overlay.clips.len()).unwrap_or(CLIP_NONE - 1);
+            overlay
+                .clips
+                .push(GpuClipNode::from_aabb(shifted_body_view.to_min_max_array()));
+            let body_prim_start = overlay.primitives.len();
+            crate::primitive::glyphs(
+                &visible_body_glyphs,
+                text_color,
+                2,
+                &mut overlay.primitives,
+                &mut overlay.payloads,
+            );
+            if let Some(slice) = overlay.primitives.get_mut(body_prim_start..) {
+                for prim in slice {
+                    prim.clip_idx = body_clip_idx;
+                }
+            }
+        }
     }
 
     // 8. Pass B: Button glyphs (actions, details, expand) emitted OUTSIDE `body_rect` clip!

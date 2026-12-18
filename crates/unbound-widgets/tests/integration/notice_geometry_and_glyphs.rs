@@ -1,14 +1,15 @@
 //! Integration tests for adaptive Fluent 2 notice geometry, multi-action wrapping,
 //! single-primary-CTA restraint, button glyph isolation, and independent sub-control states.
 
-use unbound_gpu::data::{GpuPrimitiveInstance, PrimType};
+use unbound_gpu::data::{CLIP_NONE, GpuPrimitiveInstance, PrimType};
 use unbound_input::PointerButton;
 use unbound_math::{Rect, RectAnchor, Vec2};
 use unbound_text::{GlyphCache, GlyphQuad, TextEngine};
 use unbound_theme::Token;
 use unbound_widgets::{
-    ControlState, NOTICE_COMPACT_PILL_MAX_WIDTH, NOTICE_COMPACT_PILL_MIN_WIDTH, NOTICE_RADIUS,
-    NOTICE_STANDARD_CARD_WIDTH, NOTICE_SYSTEM_BANNER_DEFAULT_WIDTH, NOTICE_SYSTEM_BANNER_MAX_WIDTH,
+    ControlState, NOTICE_BODY_LINE_HEIGHT, NOTICE_COMPACT_PILL_MAX_WIDTH,
+    NOTICE_COMPACT_PILL_MIN_WIDTH, NOTICE_RADIUS, NOTICE_STANDARD_CARD_WIDTH,
+    NOTICE_SYSTEM_BANNER_DEFAULT_WIDTH, NOTICE_SYSTEM_BANNER_MAX_WIDTH,
     NOTICE_SYSTEM_BANNER_MIN_WIDTH, NoticeAction, NoticeActionEmphasis, NoticeControlStates,
     NoticeCustomSlot, NoticeEntry, NoticeGlyphSet, NoticeHitTarget, NoticeRenderOptions,
     NoticeStackLayout, NoticeVariant, PointerPhase, Severity, TOAST_COLLAPSED_MAX_HEIGHT,
@@ -349,7 +350,7 @@ fn button_glyphs_are_isolated_outside_body_clip_and_sub_buttons_keep_independent
 
     // Place button glyphs explicitly OUTSIDE `body_rect` (below `body_rect.max().y`).
     let mut glyph_set = NoticeGlyphSet::default();
-    glyph_set.content_glyphs.push(glyph_at(Rect::new(
+    glyph_set.title_glyphs.push(glyph_at(Rect::new(
         layout.title_rect.origin.x,
         layout.title_rect.origin.y,
         40.0,
@@ -550,4 +551,351 @@ fn multi_anchor_stack_layout_supports_top_center_bottom_center_and_corners() {
     assert!(summary.max().y < bc_slots[1].origin.y);
     let bounds = bottom_center.stack_bounds(&bc_slots).expect("stack_bounds");
     assert!(bounds.width() >= 320.0 - 0.1);
+}
+
+#[test]
+fn cjk_12px_single_line_notice_keeps_all_glyphs_across_all_variants() {
+    assert!(
+        NOTICE_BODY_LINE_HEIGHT >= 18.0,
+        "NOTICE_BODY_LINE_HEIGHT ({NOTICE_BODY_LINE_HEIGHT}) must be >= 18.0dp for 12px CJK glyphs"
+    );
+
+    // 1. StandardCard & SystemBannerCard: 12px CJK single-line body must keep zero dropped glyphs
+    //    even when glyph quad bounds slightly exceed `body_rect` by 1–2px vertically.
+    for variant in [NoticeVariant::StandardCard, NoticeVariant::SystemBannerCard] {
+        let cjk_title = "存储连接提示"; // lang-ok: 12px CJK notice glyph regression fixture
+        let cjk_body = "正在重新建立本地存储连接，请稍候。"; // lang-ok: 12px CJK notice glyph regression fixture
+        let entry = NoticeEntry::new(401, cjk_title, cjk_body)
+            .with_variant(variant)
+            .with_action(NoticeAction::primary("retry", "Retry"));
+
+        let card_w = measure_notice_width(&entry, 1280.0);
+        let card_h = measure_notice_height_with(&entry, card_w, 720.0, false, |t, s| {
+            unbound_widgets::estimate_notice_text_width(t, s)
+        });
+        let card_rect = Rect::new(24.0, 24.0, card_w, card_h);
+        let layout = layout_notice_card(&entry, card_rect, false);
+
+        assert!(
+            layout.body_rect.height() >= NOTICE_BODY_LINE_HEIGHT - 0.01,
+            "{variant:?} single-line body_rect height ({}) must be >= NOTICE_BODY_LINE_HEIGHT ({})",
+            layout.body_rect.height(),
+            NOTICE_BODY_LINE_HEIGHT
+        );
+
+        // Simulate 12px CJK glyph quads taller than `body_rect` by 2px (1px overflow top & bottom).
+        let mut glyph_set = NoticeGlyphSet::default();
+        glyph_set.title_glyphs.push(glyph_at(Rect::new(
+            layout.title_rect.origin.x,
+            layout.title_rect.origin.y,
+            48.0,
+            15.0,
+        )));
+        let oversized_body_quad = Rect::new(
+            layout.body_rect.origin.x,
+            layout.body_rect.origin.y - 1.0,
+            12.0,
+            layout.body_rect.height() + 2.0,
+        );
+        for i in 0..4 {
+            glyph_set.body_glyphs.push(glyph_at(Rect::new(
+                oversized_body_quad.origin.x + i as f32 * 13.0,
+                oversized_body_quad.origin.y,
+                oversized_body_quad.width(),
+                oversized_body_quad.height(),
+            )));
+        }
+        let action0 = layout.actions[0].rect;
+        glyph_set.primary_button_glyphs.push(glyph_at(Rect::new(
+            action0.origin.x + 8.0,
+            action0.origin.y + 8.0,
+            48.0,
+            14.0,
+        )));
+
+        let emitted = emit_notice(
+            410,
+            &entry,
+            card_rect,
+            &glyph_set,
+            ControlState::default(),
+            NoticeRenderOptions::default(),
+        );
+        let overlay = &emitted.output.overlays[0];
+
+        assert_eq!(
+            overlay.clips.len(),
+            1,
+            "{variant:?} must register one OverlaySurface GpuClipNode for body_rect"
+        );
+        assert_eq!(
+            overlay.clips[0].aabb_clip,
+            layout.body_rect.to_min_max_array(),
+            "{variant:?} hardware clip AABB must match body_rect"
+        );
+
+        let glyph_prims: Vec<&GpuPrimitiveInstance> = overlay
+            .primitives
+            .iter()
+            .filter(|p| {
+                matches!(
+                    GpuPrimitiveInstance::unpack_type(p.prim_type_and_flags).0,
+                    PrimType::Glyph
+                )
+            })
+            .collect();
+        assert_eq!(
+            glyph_prims.len(),
+            6,
+            "{variant:?} must preserve 1 title + 4 oversized 12px CJK body + 1 primary button glyph"
+        );
+        let clipped_body_count = glyph_prims.iter().filter(|p| p.clip_idx == 0).count();
+        let unclipped_count = glyph_prims
+            .iter()
+            .filter(|p| p.clip_idx == CLIP_NONE)
+            .count();
+        assert_eq!(
+            clipped_body_count, 4,
+            "{variant:?} all 4 body glyphs must bind to hardware body clip_idx=0"
+        );
+        assert_eq!(
+            unclipped_count, 2,
+            "{variant:?} title and primary button glyphs must remain unclipped (CLIP_NONE)"
+        );
+
+        // End-to-end real TextCtx shaping through UiWidget::emit_laid_out.
+        let (mut engine, mut cache) = make_text_ctx();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let widget_state = entry.initial_state();
+        let widget_out = entry.emit_laid_out(
+            411,
+            card_rect,
+            ControlState::default(),
+            &widget_state,
+            &mut text_ctx,
+        );
+        let widget_overlay = &widget_out.overlays[0];
+        assert!(
+            !widget_overlay.clips.is_empty(),
+            "{variant:?} UiWidget output must carry hardware body clip node"
+        );
+        let body_glyphs_emitted = widget_overlay
+            .primitives
+            .iter()
+            .filter(|p| {
+                matches!(
+                    GpuPrimitiveInstance::unpack_type(p.prim_type_and_flags).0,
+                    PrimType::Glyph
+                ) && p.clip_idx == 0
+            })
+            .count();
+        assert!(
+            body_glyphs_emitted > 0,
+            "{variant:?} real TextCtx shaping must emit non-zero clipped CJK body glyphs"
+        );
+    }
+
+    // 2. CompactPill: CJK title glyphs must survive unclipped with zero drops.
+    let cjk_pill_title = "已保存全部配置"; // lang-ok: CJK CompactPill regression fixture
+    let pill = NoticeEntry::compact_pill(402, cjk_pill_title);
+    let pill_w = measure_notice_width(&pill, 1280.0);
+    let pill_rect = Rect::new(40.0, 40.0, pill_w, 44.0);
+    let pill_layout = layout_notice_card(&pill, pill_rect, false);
+
+    let mut pill_glyphs = NoticeGlyphSet::default();
+    for i in 0..3 {
+        pill_glyphs.title_glyphs.push(glyph_at(Rect::new(
+            pill_layout.title_rect.origin.x + i as f32 * 14.0,
+            pill_layout.title_rect.origin.y,
+            14.0,
+            16.0,
+        )));
+    }
+    let pill_emitted = emit_notice(
+        412,
+        &pill,
+        pill_rect,
+        &pill_glyphs,
+        ControlState::default(),
+        NoticeRenderOptions::default(),
+    );
+    let pill_overlay = &pill_emitted.output.overlays[0];
+    assert!(
+        pill_overlay.clips.is_empty(),
+        "CompactPill without body_rect must not push body clip nodes"
+    );
+    let pill_glyph_prims: Vec<&GpuPrimitiveInstance> = pill_overlay
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                GpuPrimitiveInstance::unpack_type(p.prim_type_and_flags).0,
+                PrimType::Glyph
+            )
+        })
+        .collect();
+    assert_eq!(pill_glyph_prims.len(), 3);
+    assert!(
+        pill_glyph_prims.iter().all(|p| p.clip_idx == CLIP_NONE),
+        "CompactPill title glyphs must stay unclipped (CLIP_NONE)"
+    );
+}
+
+#[test]
+fn expanded_scrolled_notice_hardware_clips_partial_body_glyphs_and_culls_disjoint_lines() {
+    let entry = NoticeEntry::standard_card(
+        420,
+        "Diagnostic log summary",
+        "Line 1 of diagnostic body.\nLine 2 of diagnostic body.\nLine 3 of diagnostic body.\nLine 4 of diagnostic body.\nLine 5 of diagnostic body.\nLine 6 of diagnostic body.",
+    )
+    .with_details("Details")
+    .with_action(NoticeAction::primary("retry", "Retry"))
+    .with_action(NoticeAction::new("dismiss", "Dismiss"));
+
+    let card_rect = Rect::new(30.0, 40.0, 360.0, 180.0);
+    let layout = layout_notice_card(&entry, card_rect, true);
+    let body = layout.body_rect;
+    let expand_rect = layout.expand_rect.expect("expand_rect must exist");
+    let details_rect = layout.details_rect.expect("details_rect must exist");
+    let action0_rect = layout.actions[0].rect;
+    let action1_rect = layout.actions[1].rect;
+
+    let scroll = 24.0_f32;
+    let offset_y = 12.0_f32;
+    let mut glyph_set = NoticeGlyphSet::default();
+
+    // Title glyph (must stay unclipped and unaffected by body_scroll_y).
+    glyph_set.title_glyphs.push(glyph_at(Rect::new(
+        layout.title_rect.origin.x,
+        layout.title_rect.origin.y,
+        40.0,
+        15.0,
+    )));
+
+    // Body glyph 0: completely above `body_rect` after scroll -> MUST be coarse-culled.
+    glyph_set.body_glyphs.push(glyph_at(Rect::new(
+        body.origin.x,
+        body.origin.y,
+        24.0,
+        14.0,
+    )));
+    // Body glyph 1: partially clipped at top edge after scroll (`y = body.origin.y - 6`, `max_y = body.origin.y + 10`) -> MUST survive with hardware clip_idx.
+    glyph_set.body_glyphs.push(glyph_at(Rect::new(
+        body.origin.x,
+        body.origin.y + scroll - 6.0,
+        24.0,
+        16.0,
+    )));
+    // Body glyph 2: fully inside `body_rect` after scroll -> MUST survive with hardware clip_idx.
+    glyph_set.body_glyphs.push(glyph_at(Rect::new(
+        body.origin.x,
+        body.origin.y + scroll + 16.0,
+        24.0,
+        16.0,
+    )));
+    // Body glyph 3: partially clipped at bottom edge after scroll -> MUST survive with hardware clip_idx.
+    glyph_set.body_glyphs.push(glyph_at(Rect::new(
+        body.origin.x,
+        body.max().y + scroll - 6.0,
+        24.0,
+        16.0,
+    )));
+    // Body glyph 4: completely below `body_rect` after scroll -> MUST be coarse-culled.
+    glyph_set.body_glyphs.push(glyph_at(Rect::new(
+        body.origin.x,
+        body.max().y + scroll + 4.0,
+        24.0,
+        16.0,
+    )));
+
+    // All button glyphs (primary, secondary, details, expand) outside body clip.
+    glyph_set.primary_button_glyphs.push(glyph_at(Rect::new(
+        action0_rect.origin.x + 6.0,
+        action0_rect.origin.y + 8.0,
+        28.0,
+        14.0,
+    )));
+    glyph_set.button_glyphs.push(glyph_at(Rect::new(
+        action1_rect.origin.x + 6.0,
+        action1_rect.origin.y + 8.0,
+        28.0,
+        14.0,
+    )));
+    glyph_set.button_glyphs.push(glyph_at(Rect::new(
+        details_rect.origin.x + 4.0,
+        details_rect.origin.y + 4.0,
+        28.0,
+        14.0,
+    )));
+    glyph_set.button_glyphs.push(glyph_at(Rect::new(
+        expand_rect.origin.x + 4.0,
+        expand_rect.origin.y + 4.0,
+        28.0,
+        14.0,
+    )));
+
+    let emitted = emit_notice(
+        421,
+        &entry,
+        card_rect,
+        &glyph_set,
+        ControlState::default(),
+        NoticeRenderOptions {
+            expanded: true,
+            body_scroll_y: scroll,
+            offset_y,
+            ..Default::default()
+        },
+    );
+    let overlay = &emitted.output.overlays[0];
+
+    let expected_clip = Rect::new(
+        body.origin.x,
+        body.origin.y + offset_y,
+        body.width(),
+        body.height(),
+    )
+    .to_min_max_array();
+    assert_eq!(overlay.clips.len(), 1);
+    assert_eq!(
+        overlay.clips[0].aabb_clip, expected_clip,
+        "hardware clip AABB must track body_rect shifted by offset_y"
+    );
+
+    let glyph_prims: Vec<&GpuPrimitiveInstance> = overlay
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                GpuPrimitiveInstance::unpack_type(p.prim_type_and_flags).0,
+                PrimType::Glyph
+            )
+        })
+        .collect();
+
+    // 1 title + 3 surviving body (partial top, middle, partial bottom) + 4 button glyphs = 8
+    assert_eq!(
+        glyph_prims.len(),
+        8,
+        "2 completely disjoint body glyphs must be culled while 3 intersecting body + 1 title + 4 button glyphs survive"
+    );
+    let clipped_body = glyph_prims.iter().filter(|p| p.clip_idx == 0).count();
+    let unclipped = glyph_prims
+        .iter()
+        .filter(|p| p.clip_idx == CLIP_NONE)
+        .count();
+    assert_eq!(
+        clipped_body, 3,
+        "exactly the 3 intersecting body glyphs must bind to hardware clip_idx=0"
+    );
+    assert_eq!(
+        unclipped, 5,
+        "title + 4 button glyphs (primary, secondary, details, expand) must remain unclipped"
+    );
 }

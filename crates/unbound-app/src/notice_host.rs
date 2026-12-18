@@ -616,16 +616,22 @@ impl UiWidget for ManagedNoticeCardWidget {
         };
         let (full_text, lines) =
             notice_entry_selectable_lines(&self.entry, &layout, state.expanded, scroll);
+        let has_title = !self.entry.display_title().is_empty();
         let mut glyph_set = NoticeGlyphSet::default();
-        for line in &lines {
-            glyph_set.content_glyphs.extend(text_ctx.shape_line(
+        for (line_idx, line) in lines.iter().enumerate() {
+            let shaped = text_ctx.shape_line(
                 full_text.get(line.text_range.clone()).unwrap_or(""),
                 line.rect,
                 line.font_size,
                 line.weight,
                 AlignX::Left,
                 AlignY::Middle,
-            ));
+            );
+            if has_title && line_idx == 0 {
+                glyph_set.title_glyphs.extend(shaped);
+            } else {
+                glyph_set.body_glyphs.extend(shaped);
+            }
         }
 
         for action_layout in &layout.actions {
@@ -690,7 +696,6 @@ impl UiWidget for ManagedNoticeCardWidget {
             surface_override: None,
         };
         let body_view = layout.body_rect;
-        let body_top = body_view.origin.y;
         let mut out =
             emit_notice_with_layout(node, &self.entry, layout, &glyph_set, controls, options)
                 .output;
@@ -698,11 +703,15 @@ impl UiWidget for ManagedNoticeCardWidget {
         if self.entry.copyable {
             let shifted_lines: Vec<unbound_widgets::selectable_text::SelectableTextLine> = lines
                 .into_iter()
-                .filter_map(|mut line| {
-                    if body_view.height() > 0.0 && line.rect.origin.y >= body_top - 0.5 {
+                .enumerate()
+                .filter_map(|(line_idx, mut line)| {
+                    if !(has_title && line_idx == 0) {
+                        if body_view.height() <= 0.0 {
+                            return None;
+                        }
                         line.rect.origin.y -= scroll;
-                        if line.rect.origin.y < body_view.origin.y - 0.5
-                            || line.rect.max().y > body_view.max().y + 0.5
+                        if line.rect.max().y <= body_view.origin.y
+                            || line.rect.origin.y >= body_view.max().y
                         {
                             return None;
                         }
