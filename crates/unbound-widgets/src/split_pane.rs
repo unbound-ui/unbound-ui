@@ -880,7 +880,7 @@ pub fn emit_split_pane_panes(
 /// 等分磁吸、双击复位、顶部死区与预览/提交分离回调：
 /// - 静态绘制 `1px–2px` 细线，悬停/拖拽/磁吸高亮 `2px–3px` 主题色，命中热区 `6px–8px`；
 /// - 拖动过程中仅更新临时预览比例并触发 `on_ratio_change`，松手时单次触发 `on_ratio_commit`；
-/// - 双击分隔条一键复位 `0.5` 并触发单次提交。
+/// - 双击分隔条默认一键复位 `0.5` 并触发单次提交；配置 `on_handle_double_click` 后改由自定义回调接管并跳过默认均分复位。
 #[derive(Clone)]
 pub struct SplitPane {
     /// 底层分割面板几何与约束描述符。
@@ -905,6 +905,8 @@ pub struct SplitPane {
     on_ratio_commit: Option<Arc<dyn Fn(f32) + Send + Sync>>,
     /// 分隔条开始拖拽回调（左键按下命中分隔条并进入拖拽态时触发，适合用于过渡动画抢占吸附）。
     on_drag_start: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// 可选分隔条双击自定义回调（默认 `None` 时双击复位至 `0.5`；设置后触发该回调并跳过默认均分复位）。
+    on_handle_double_click: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl fmt::Debug for SplitPane {
@@ -918,6 +920,10 @@ impl fmt::Debug for SplitPane {
             .field("has_on_ratio_change", &self.on_ratio_change.is_some())
             .field("has_on_ratio_commit", &self.on_ratio_commit.is_some())
             .field("has_on_drag_start", &self.on_drag_start.is_some())
+            .field(
+                "has_on_handle_double_click",
+                &self.on_handle_double_click.is_some(),
+            )
             .finish()
     }
 }
@@ -944,6 +950,7 @@ impl SplitPane {
             on_ratio_change: None,
             on_ratio_commit: None,
             on_drag_start: None,
+            on_handle_double_click: None,
         }
     }
 
@@ -1088,6 +1095,13 @@ impl SplitPane {
         self
     }
 
+    /// 注册分隔条双击自定义回调（默认 `None` 时双击复位至 `0.5`；设置后双击分隔条触发该回调并跳过默认均分复位）。
+    #[must_use]
+    pub fn on_handle_double_click(mut self, cb: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_handle_double_click = Some(Arc::new(cb));
+        self
+    }
+
     /// 计算给定状态在目标矩形下的三段布局。
     #[must_use]
     pub fn layout_in(&self, state: &SplitPaneState, rect: Rect) -> SplitLayout {
@@ -1142,6 +1156,7 @@ impl UiWidget for SplitPane {
             let prev_collapsed = state.collapsed;
             let prev_snapped = state.snapped;
             let mut committed: Option<f32> = None;
+            let mut custom_double_clicked = false;
 
             match event {
                 WidgetInputEvent::PointerDown {
@@ -1155,9 +1170,15 @@ impl UiWidget for SplitPane {
                     let hit_gutter = desc.interactive_gutter(base_gutter);
                     if hit_gutter.contains_point(*pos) {
                         if *click_count >= 2 {
-                            let reset_ratio = state.reset_to_equal(&desc);
-                            if (reset_ratio - prev_ratio).abs() > 1e-5 {
-                                committed = Some(reset_ratio);
+                            if let Some(cb) = &self.on_handle_double_click {
+                                state.end_drag();
+                                cb();
+                                custom_double_clicked = true;
+                            } else {
+                                let reset_ratio = state.reset_to_equal(&desc);
+                                if (reset_ratio - prev_ratio).abs() > 1e-5 {
+                                    committed = Some(reset_ratio);
+                                }
                             }
                         } else {
                             state.begin_drag(&desc, *pos);
@@ -1208,6 +1229,7 @@ impl UiWidget for SplitPane {
                 || state.collapsed != prev_collapsed
                 || state.snapped != prev_snapped
                 || committed.is_some()
+                || custom_double_clicked
         };
         WidgetReduceOutcome::from_consumed(consumed)
     }
@@ -1674,5 +1696,153 @@ mod tests {
         let mut disabled_state = disabled.initial_state();
         assert!(!disabled.reduce(&mut disabled_state, rect, &cmd, &crate::WidgetReduceCtx::default()).consumed);
         assert!((disabled_state.ratio - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn on_handle_double_click_overrides_default_reset_while_preserving_drag_and_keyboard() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let rect = Rect::new(0.0, 0.0, 1000.0, 400.0);
+
+        // 1. 未配置自定义回调时，默认行为保持不变：双击复位至 0.5 并触发比例变更与提交回调。
+        let default_changes = Arc::new(AtomicU32::new(0));
+        let default_commits = Arc::new(AtomicU32::new(0));
+        let default_changes_c = Arc::clone(&default_changes);
+        let default_commits_c = Arc::clone(&default_commits);
+        let default_widget = SplitPane::with_rect(rect, ScrollAxis::Horizontal)
+            .with_ratio(0.35)
+            .with_handle_size(6.0)
+            .on_ratio_change(move |_| {
+                default_changes_c.fetch_add(1, Ordering::Relaxed);
+            })
+            .on_ratio_commit(move |_| {
+                default_commits_c.fetch_add(1, Ordering::Relaxed);
+            });
+        assert!(default_widget.on_handle_double_click.is_none());
+        let mut default_state = default_widget.initial_state();
+        let default_gutter_x = default_state.layout(&default_widget.desc).gutter.center().x;
+        let default_outcome = default_widget.reduce(
+            &mut default_state,
+            rect,
+            &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
+                pos: Vec2::new(default_gutter_x, 200.0),
+                click_count: 2,
+                shift: false,
+            },
+            &crate::WidgetReduceCtx::default(),
+        );
+        assert!(default_outcome.consumed);
+        assert!((default_state.ratio - 0.5).abs() < 1e-4);
+        assert_eq!(default_changes.load(Ordering::Relaxed), 1);
+        assert_eq!(default_commits.load(Ordering::Relaxed), 1);
+
+        // 2. 配置自定义双击回调后：双击分隔条仅触发自定义回调并跳过均分复位。
+        let double_click_calls = Arc::new(AtomicU32::new(0));
+        let change_calls = Arc::new(AtomicU32::new(0));
+        let commit_calls = Arc::new(AtomicU32::new(0));
+        let double_click_calls_c = Arc::clone(&double_click_calls);
+        let change_calls_c = Arc::clone(&change_calls);
+        let commit_calls_c = Arc::clone(&commit_calls);
+
+        let widget = SplitPane::with_rect(rect, ScrollAxis::Horizontal)
+            .with_ratio(0.35)
+            .with_handle_size(6.0)
+            .with_top_dead_zone(40.0)
+            .on_ratio_change(move |_| {
+                change_calls_c.fetch_add(1, Ordering::Relaxed);
+            })
+            .on_ratio_commit(move |_| {
+                commit_calls_c.fetch_add(1, Ordering::Relaxed);
+            })
+            .on_handle_double_click(move || {
+                double_click_calls_c.fetch_add(1, Ordering::Relaxed);
+            });
+        let mut state = widget.initial_state();
+        let gutter_x = state.layout(&widget.desc).gutter.center().x;
+
+        // 顶部死区内的双击不触发自定义回调。
+        let dead_zone_outcome = widget.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
+                pos: Vec2::new(gutter_x, 20.0),
+                click_count: 2,
+                shift: false,
+            },
+            &crate::WidgetReduceCtx::default(),
+        );
+        assert!(!dead_zone_outcome.consumed);
+        assert_eq!(double_click_calls.load(Ordering::Relaxed), 0);
+
+        // 有效热区双击触发自定义回调、消费事件，且不进入拖拽、不复位至 0.5、不误触发比例回调。
+        let dbl_outcome = widget.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
+                pos: Vec2::new(gutter_x, 200.0),
+                click_count: 2,
+                shift: false,
+            },
+            &crate::WidgetReduceCtx::default(),
+        );
+        assert!(dbl_outcome.consumed);
+        assert!(!state.dragging);
+        assert!((state.ratio - 0.35).abs() < 1e-4);
+        assert_eq!(double_click_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(change_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(commit_calls.load(Ordering::Relaxed), 0);
+
+        // 3. 单击拖拽仍保持原有预览与松手提交行为，不触发双击回调。
+        let down_outcome = widget.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDown {
+                button: unbound_input::PointerButton::Left,
+                pos: Vec2::new(gutter_x, 200.0),
+                click_count: 1,
+                shift: false,
+            },
+            &crate::WidgetReduceCtx::default(),
+        );
+        assert!(down_outcome.consumed);
+        assert!(state.dragging);
+        let _ = widget.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDrag {
+                pos: Vec2::new(620.0, 200.0),
+            },
+            &crate::WidgetReduceCtx::default(),
+        );
+        let _ = widget.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerUp {
+                button: unbound_input::PointerButton::Left,
+                pos: Vec2::new(620.0, 200.0),
+            },
+            &crate::WidgetReduceCtx::default(),
+        );
+        assert!(!state.dragging);
+        assert!(state.ratio > 0.60);
+        assert_eq!(double_click_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(commit_calls.load(Ordering::Relaxed), 1);
+
+        // 4. 键盘方向键微调仍保持原有行为，不触发双击回调。
+        let ratio_before_key = state.ratio;
+        let cmd = WidgetInputEvent::Command {
+            id: unbound_input::commands::CommandId::new(
+                unbound_input::commands::builtin_commands::NAV_RIGHT,
+            ),
+            phase: unbound_input::TriggerPhase::Press,
+        };
+        let key_outcome = widget.reduce(&mut state, rect, &cmd, &crate::WidgetReduceCtx::default());
+        assert!(key_outcome.consumed);
+        assert!(state.ratio > ratio_before_key);
+        assert_eq!(double_click_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(commit_calls.load(Ordering::Relaxed), 2);
     }
 }

@@ -30,6 +30,7 @@ struct ControlledSplitApp {
     shared_ratio: Arc<Mutex<f32>>,
     preview_log: Arc<Mutex<Vec<f32>>>,
     commit_log: Arc<Mutex<Vec<f32>>>,
+    on_handle_double_click: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// 共享分屏比例与回调日志类型别名。
@@ -52,8 +53,14 @@ impl ControlledSplitApp {
             shared_ratio: Arc::clone(&shared_ratio),
             preview_log: Arc::clone(&preview_log),
             commit_log: Arc::clone(&commit_log),
+            on_handle_double_click: None,
         };
         (app, shared_ratio, preview_log, commit_log)
+    }
+
+    fn with_handle_double_click(mut self, cb: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_handle_double_click = Some(Arc::new(cb));
+        self
     }
 }
 
@@ -92,7 +99,7 @@ impl Application for ControlledSplitApp {
         let commit_log = Arc::clone(&self.commit_log);
         let shared_ratio = Arc::clone(&self.shared_ratio);
 
-        let split = SplitPane::horizontal()
+        let mut split = SplitPane::horizontal()
             .with_ratio(ratio)
             .with_handle_size(self.handle_size)
             .with_top_dead_zone(self.top_dead_zone)
@@ -103,6 +110,10 @@ impl Application for ControlledSplitApp {
                 *shared_ratio.lock().expect("lock") = r;
                 commit_log.lock().expect("lock").push(r);
             });
+        if let Some(cb) = &self.on_handle_double_click {
+            let cb = Arc::clone(cb);
+            split = split.on_handle_double_click(move || cb());
+        }
 
         ui.split_pane_with(
             SPLIT_KEY,
@@ -337,4 +348,79 @@ fn child_focus_arrow_keys_do_not_resize_enclosing_split_pane() {
         commit_log.lock().expect("lock").is_empty(),
         "no SplitPane ratio commit expected when child holds focus"
     );
+}
+
+#[test]
+fn custom_handle_double_click_overrides_default_reset_while_preserving_drag_and_keyboard() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let (app, shared_ratio, preview_log, commit_log) = ControlledSplitApp::new(0.35, 6.0, 0.0);
+    let double_click_calls = Arc::new(AtomicU32::new(0));
+    let double_click_calls_c = Arc::clone(&double_click_calls);
+    let shared_ratio_c = Arc::clone(&shared_ratio);
+    let app = app.with_handle_double_click(move || {
+        double_click_calls_c.fetch_add(1, Ordering::Relaxed);
+        *shared_ratio_c.lock().expect("lock") = 0.28;
+    });
+
+    let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
+    rt.frame(0.0);
+
+    // 1. 真实双击分隔条：触发自定义双击回调并跳过均分 0.5 复位。
+    let center = rt.widget_rect(SPACER_KEY).expect("spacer").center();
+    rt.pointer_move(center);
+    rt.pointer_down(center, PointerButton::Left);
+    rt.pointer_up(center, PointerButton::Left);
+    rt.frame(0.05);
+    rt.pointer_down(center, PointerButton::Left);
+    rt.pointer_up(center, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+
+    assert_eq!(
+        double_click_calls.load(Ordering::Relaxed),
+        1,
+        "custom double-click callback must fire once via split_pane_with"
+    );
+    assert!(
+        commit_log.lock().expect("lock").is_empty(),
+        "custom double-click override must skip default 0.5 reset commit"
+    );
+    assert!(
+        preview_log.lock().expect("lock").is_empty(),
+        "custom double-click override must skip default 0.5 reset preview"
+    );
+    assert!(
+        (*shared_ratio.lock().expect("lock") - 0.28).abs() < 1e-4,
+        "external controlled ratio set by custom callback must not be overwritten with 0.5"
+    );
+    let first_after_dbl = rt.widget_rect(FIRST_KEY).expect("first pane");
+    assert!(
+        (first_after_dbl.width() - 0.28 * 994.0).abs() < 1.5,
+        "layout must reflect custom callback ratio 0.28, got {}",
+        first_after_dbl.width()
+    );
+
+    // 2. 推进 0.6s 结束双击窗口后，单击拖拽仍正常预览与提交，不误触发双击回调。
+    rt.frame(0.6);
+    let drag_start = rt.widget_rect(SPACER_KEY).expect("spacer").center();
+    rt.pointer_move(drag_start);
+    rt.pointer_down(drag_start, PointerButton::Left);
+    rt.pointer_move(Vec2::new(drag_start.x + 20.0, drag_start.y));
+    rt.pointer_move(Vec2::new(640.0, drag_start.y));
+    rt.pointer_up(Vec2::new(640.0, drag_start.y), PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+
+    assert_eq!(double_click_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(commit_log.lock().expect("lock").len(), 1);
+    assert!(*shared_ratio.lock().expect("lock") > 0.60);
+
+    // 3. 分隔条保持焦点时，键盘方向键微调仍正常工作且不误触发双击回调。
+    let ratio_before_key = *shared_ratio.lock().expect("lock");
+    rt.key(AppKey::Right, true, Modifiers::default());
+    rt.frame(1.0 / 60.0);
+    assert!(
+        *shared_ratio.lock().expect("lock") > ratio_before_key,
+        "keyboard arrow nudge must still work when on_handle_double_click is set"
+    );
+    assert_eq!(double_click_calls.load(Ordering::Relaxed), 1);
 }
