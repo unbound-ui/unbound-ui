@@ -47,13 +47,13 @@
 | **展开子行内容左缩进** | **`59 px`**（`x = 403`） | 复选框、单选框、子行标题、属性键统一与头卡标题严格左对齐 | `#1044`, `#1046` |
 | 属性表展开体（`About` / `Ethernet`） | 键列 `dx = 59 px`，值列 `dx = 173 px`（`About`）/ `x = 628`（`Ethernet`，列距 `25 px`），行距 **`25 px`** | `19 px` 字高 + `6 px` 行隙；底部 `Related links` 子带高 `57 px` 并以 `1 px` 线隔开 | `#1044`, `#1046` |
 
-## 5. 右侧统一对齐基线与设置槽位标准控件尺寸（ADR-0142 修订）
+## 5. 右侧双基线与设置槽位标准控件尺寸（ADR-0079 / ADR-0142）
 
-> **容器作用域规则（`ADR-0142`）**：凡进入 `SettingsPage` / `SettingsSection` / `SettingsCardGroup`（含 `reorderable`）作用域的 Standard 密度设置卡片，普通 `SettingsCard`、`SettingsListItemCard` 与带尾随箭头的 `SettingsExpander` / `drill_in_card` 右侧控件统一对齐距卡右 **`45 px`**（`SETTINGS_TRAILING_EXPANDER_INSET`，消除混排 `28 px` 锯齿错位）；容器外独立设置卡保留 **`17 px`**（`SETTINGS_TRAILING_INSET`）；`Compact` 密度与 `< 440 px` 窄屏回流保持 **`16 px`**；极少数特例通过 `SettingsTrailingAlignment::{Inherit, Unified45, Standalone17}` 显式覆写。
+> **双基线规则（`#2264` 恢复）**：Standard 密度宽屏（`>= 440 px`）下，普通 `SettingsCard` 与 `SettingsListItemCard` 统一贴齐距卡右 **`17 px`**（`SETTINGS_TRAILING_INSET`，不再受同页折叠卡影响）；带尾随箭头的 `SettingsExpander` 头部、`drill_in_card` 与展开子行（`in_expander`）保持 **`45 px`**（`SETTINGS_TRAILING_EXPANDER_INSET`）；`Compact` 密度与 `< 440 px` 窄屏回流保持 **`16 px`**。
 
-| 槽位 / 控件 | 尺寸与槽位标准宽（`W × H`） | 容器外独立卡右缘 | 设置布局容器内统一右缘（含普通卡、列表卡、折叠卡与钻入卡） | 溯源 Issue |
+| 槽位 / 控件 | 尺寸与槽位标准宽（`W × H`） | 普通设置卡右缘（独立与容器内一致） | 带尾随箭头卡与展开子行右缘（折叠卡/钻入卡） | 溯源 Issue |
 | --- | --- | --- | --- | --- |
-| **右侧对齐基线** | — | **`R = 1327`**（距卡右 `17 px`） | **`R = 1299`**（距卡右 `45 px`，**统一左移 `28 px`**） | `#1046`, `#2135` |
+| **右侧对齐基线** | — | **`R = 1327`**（距卡右 `17 px`） | **`R = 1299`**（距卡右 `45 px`，**左移 `28 px`**） | `#1046`, `#2264` |
 | 尾随箭头热区（`ExpanderToggleButton`） | **`32 × 32 px`**（字形 `14 × 14 px`） | `x = 1303..1335`（距卡右 `9 px`） | 与左侧内联控件保持 **`4 px`** 间隙（字形间隙 `13 px`），**无垂直分割线** | `#1044`, `#1046` |
 | `ToggleSwitch`（含 `On`/`Off`） | UIA **`72 × 40 px`**；轨道 **`40 × 20 px`** | `x = 1255..1327` | `x = 1227..1299`（标签宽 `Off=20px / On=19px`，间距 `12px`） | `#1045`, `#1046`, `#1048` |
 | `Select` / `ComboBox` | 视觉高 **`32 px`**；设置槽位默认标准宽 **`200 px`**（`SETTINGS_SELECT_WIDTH`）；容器外通用 `FitLongestClamped [140, 260]` | `R = 1327` | `R = 1299`；触发器超宽走省略号且预留箭头安全区；弹层按最长实测项宽度解耦并在靠右触发时向左延展防越界 | `#1046`, `#2135` |

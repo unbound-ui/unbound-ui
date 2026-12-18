@@ -48,7 +48,7 @@ pub use unbound_app::settings::{
     ContentSection, SectionDensity, SectionStack, SettingsCard, SettingsCardDensity,
     SettingsCardGroup, SettingsCardIconPolicy, SettingsExpandableListItem, SettingsExpanderBody,
     SettingsHeroHeader, SettingsIconSlot, SettingsIconSlotWidget, SettingsListItemCard,
-    SettingsListToolbar, SettingsPage, SettingsSection, SettingsTrailingAlignment,
+    SettingsListToolbar, SettingsPage, SettingsSection,
     SettingsUpdateHero, format_settings_metadata,
 };
 pub use unbound_installer_bridge::{

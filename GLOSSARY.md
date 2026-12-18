@@ -2129,10 +2129,6 @@ Fluent 2 风格的垂直可折叠、可拖拽排序面板栈布局组件（`Widg
 
 挂载于 `PersistedUiStateSnapshot::panel_stacks`（`BTreeMap<PersistKey, PersistedPanelStackState>`，保持 `schema_version = 1` 向后兼容，见 `ADR-0141`）的单一强类型面板栈持久化快照。统一承载基于稳定语义键的 `order: LinearOrderOverlay`、`expanded: BTreeMap<String, bool>` 与 `exclusive_mode: bool`，经 `reconcile_linear` 无损调和并在 `UiStateScope` 托管下与脏标/版本号严格同步。
 
-## 设置右侧对齐策略（SettingsTrailingAlignment）
-
-位于 `unbound-app::settings`（并由 `unbound-app::prelude` 重导出）的设置卡片右侧控件对齐覆写枚举（见 `ADR-0142`），包含 `Inherit`（默认，继承外层设置布局容器作用域）、`Unified45`（强制采用 `SETTINGS_TRAILING_EXPANDER_INSET = 45.0px`）与 `Standalone17`（强制采用 `SETTINGS_TRAILING_INSET = 17.0px`）。进入 `SettingsPage` / `SettingsSection` / `SettingsCardGroup`（含 `reorderable`）作用域的 Standard 密度卡片默认自动收敛至 `45.0px` 单一右基线，消除普通设置卡与折叠/钻入卡混排时的 `28px` 锯齿错位；容器外独立卡片保持 `17.0px`，`Compact` 密度与 `< 440px` 窄屏回流保持 `16.0px`。
-
 ## 设置右侧槽位宽度令牌（Settings Trailing Slot Width Tokens）
 
 固化于 `unbound-theme::typography::geometry` 的四项设置卡片右侧槽位语义标准宽度常量（见 `ADR-0142`）：`SETTINGS_SELECT_WIDTH = 200.0`（`SelectDesc` / `ComboboxDesc`）、`SETTINGS_SLIDER_WIDTH = 180.0`（水平 `SliderDesc`）、`SETTINGS_INPUT_WIDTH = 200.0`（`TextInputDesc`）与 `SETTINGS_BUTTON_MIN_WIDTH = 90.0`（带文案 `ButtonDesc` 最小宽下限）。仅在设置卡片右侧控件槽位作用域内且控件未指定外部布局显式宽与描述符显式宽时自动注入，不污染 `full_width_card` 第二行全宽槽位，使同页设置下拉框与输入框左右两缘整齐对齐且零跨行布局耦合。

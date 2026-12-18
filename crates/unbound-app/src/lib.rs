@@ -445,7 +445,7 @@ pub use settings::{
     SectionStack, SettingsCard, SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy,
     SettingsExpandableListItem, SettingsExpanderBody, SettingsHeroHeader, SettingsIconSlot,
     SettingsIconSlotWidget, SettingsListItemCard, SettingsListToolbar, SettingsPage,
-    SettingsSection, SettingsTrailingAlignment, SettingsUpdateHero, format_settings_metadata,
+    SettingsSection, SettingsUpdateHero, format_settings_metadata,
     overflow_menu_item_key, overflow_menu_popup_key, reduce_reorderable_list_event,
     select_option_key, select_popup_key,
 };
@@ -7973,10 +7973,6 @@ pub struct ViewBuilder<'a> {
     /// `Some((overlay_key, primary_seen))` 表示正在构建该浮层子树，第 2 个起 `ButtonVariant::Primary`
     /// 将在运行时自动降级为 `ButtonVariant::Secondary` 并输出 debug 诊断日志。
     overlay_primary_cta_scope: Option<(u64, bool)>,
-    /// 当前是否位于设置布局容器（`SettingsPage` / `SettingsSection` / `SettingsCardGroup` 含 `reorderable`）作用域内的嵌套深度。
-    settings_container_depth: u16,
-    /// 当前作用域的设置卡片右侧对齐覆写策略（默认 [`SettingsTrailingAlignment::Inherit`]）。
-    settings_trailing_alignment_override: SettingsTrailingAlignment,
     /// 当前是否处于设置卡片右侧控件槽位作用域内（仅对未设显式宽的控件注入设置槽位语义标准宽）。
     in_settings_trailing_slot: bool,
     /// 本帧通过 `tooltip_for` / `tooltip_for_with` 声明的托管工具提示锚点表：`anchor_key -> delay_ms`。
@@ -9695,8 +9691,6 @@ impl<'a> ViewBuilder<'a> {
         let saved_key_scope = self.key_scope;
         let saved_in_tooltip = self.in_tooltip_overlay;
         let saved_overlay_cta_scope = self.overlay_primary_cta_scope;
-        let saved_settings_container_depth = self.settings_container_depth;
-        let saved_settings_trailing_alignment = self.settings_trailing_alignment_override;
         let saved_in_settings_trailing_slot = self.in_settings_trailing_slot;
         let saved_pending_len = self.pending.len();
         let saved_ephemeral_len = self.ephemeral_nodes.len();
@@ -9724,8 +9718,6 @@ impl<'a> ViewBuilder<'a> {
                 self.key_scope = saved_key_scope;
                 self.in_tooltip_overlay = saved_in_tooltip;
                 self.overlay_primary_cta_scope = saved_overlay_cta_scope;
-                self.settings_container_depth = saved_settings_container_depth;
-                self.settings_trailing_alignment_override = saved_settings_trailing_alignment;
                 self.in_settings_trailing_slot = saved_in_settings_trailing_slot;
                 self.pending.truncate(saved_pending_len);
                 self.ephemeral_nodes.truncate(saved_ephemeral_len);
@@ -10334,17 +10326,6 @@ impl<'a> ViewBuilder<'a> {
         self.add_with_layout(key, desc, widget)
     }
 
-    /// 在设置布局容器作用域内执行构建闭包（自动启用容器内 `45.0px` 统一右侧对齐，离开作用域自动恢复）。
-    pub(crate) fn with_settings_container_scope<R>(
-        &mut self,
-        build: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        self.settings_container_depth = self.settings_container_depth.saturating_add(1);
-        let out = build(self);
-        self.settings_container_depth = self.settings_container_depth.saturating_sub(1);
-        out
-    }
-
     /// 切换当前是否处于设置卡片右侧控件槽位作用域（用于注入语义标准宽，并在全宽槽位显式关闭）。
     pub(crate) fn with_settings_trailing_slot<R>(
         &mut self,
@@ -10356,49 +10337,6 @@ impl<'a> ViewBuilder<'a> {
         let out = build(self);
         self.in_settings_trailing_slot = prev;
         out
-    }
-
-    /// 在当前子树作用域内显式覆写设置卡片右侧对齐策略（默认 [`SettingsTrailingAlignment::Inherit`]）。
-    pub fn with_settings_trailing_alignment<R>(
-        &mut self,
-        alignment: SettingsTrailingAlignment,
-        build: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        let prev = self.settings_trailing_alignment_override;
-        self.settings_trailing_alignment_override = alignment;
-        let out = build(self);
-        self.settings_trailing_alignment_override = prev;
-        out
-    }
-
-    /// 当前是否处于设置布局容器（`SettingsPage` / `SettingsSection` / `SettingsCardGroup` 含 `reorderable`）作用域内。
-    #[must_use]
-    pub fn in_settings_container(&self) -> bool {
-        self.settings_container_depth > 0
-    }
-
-    /// 解析当前作用域下 `Standard` 密度宽屏设置卡片应采用的右侧内边距（`45.0` 或 `17.0`）。
-    #[must_use]
-    pub fn resolved_settings_trailing_inset(
-        &self,
-        local_override: SettingsTrailingAlignment,
-    ) -> f32 {
-        use unbound_theme::typography::geometry as geo;
-        let effective = match local_override {
-            SettingsTrailingAlignment::Inherit => self.settings_trailing_alignment_override,
-            explicit => explicit,
-        };
-        match effective {
-            SettingsTrailingAlignment::Unified45 => geo::SETTINGS_TRAILING_EXPANDER_INSET,
-            SettingsTrailingAlignment::Standalone17 => geo::SETTINGS_TRAILING_INSET,
-            SettingsTrailingAlignment::Inherit => {
-                if self.settings_container_depth > 0 {
-                    geo::SETTINGS_TRAILING_EXPANDER_INSET
-                } else {
-                    geo::SETTINGS_TRAILING_INSET
-                }
-            }
-        }
     }
 
     /// 添加任意带自定义布局约束的声明式 [`UiWidget`]。
@@ -29228,8 +29166,6 @@ impl<A: Application> AppRuntime<A> {
                 workspace_pending_ranges: &mut workspace_pending_ranges,
                 in_tooltip_overlay: false,
                 overlay_primary_cta_scope: None,
-                settings_container_depth: 0,
-                settings_trailing_alignment_override: SettingsTrailingAlignment::Inherit,
                 in_settings_trailing_slot: false,
                 managed_tooltip_anchors: &mut self.managed_tooltip.registered_anchors,
                 active_managed_tooltip_anchor,

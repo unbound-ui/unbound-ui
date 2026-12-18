@@ -1,10 +1,10 @@
 //! Spec #2135 / #2138 / ADR-0142 contract tests for `unbound-settings`:
-//! 1. Built-in `Appearance` page aligns trailing controls of ordinary `SettingsCard` rows
-//!    and `SettingsExpander` header rows on the unified `45px` right inset and converges
-//!    `SelectDesc` controls to `SETTINGS_SELECT_WIDTH (200.0)`.
+//! 1. Built-in `Appearance` page keeps ordinary `SettingsCard` rows at `17px` right inset,
+//!    keeps `SettingsExpander` header rows at `45px` right inset (offset by the `28px` chevron slot),
+//!    and converges `SelectDesc` controls to `SETTINGS_SELECT_WIDTH (200.0)`.
 //! 2. Declarative `ControlSpec::{Select, Slider, TextInput, SecretInput}` rows naturally
-//!    consume the unified `45px` right inset and semantic trailing slot widths
-//!    (`SETTINGS_SELECT_WIDTH`, `SETTINGS_SLIDER_WIDTH`, `SETTINGS_INPUT_WIDTH`).
+//!    consume the semantic trailing slot widths (`SETTINGS_SELECT_WIDTH`, `SETTINGS_SLIDER_WIDTH`,
+//!    `SETTINGS_INPUT_WIDTH`) on the `17px` ordinary card baseline.
 
 use serde_json::json;
 use unbound_app::i18n::Locale;
@@ -69,7 +69,7 @@ impl Application for BuiltinAppearanceAlignmentApp {
 }
 
 #[test]
-fn builtin_appearance_page_unifies_45px_trailing_alignment_and_select_width() {
+fn builtin_appearance_page_keeps_17px_cards_45px_expanders_and_select_width() {
     let mut rt = AppRuntime::new(BuiltinAppearanceAlignmentApp, Vec2::new(1280.0, 1200.0));
     let _ = rt.frame(1.0 / 60.0);
 
@@ -86,16 +86,23 @@ fn builtin_appearance_page_unifies_45px_trailing_alignment_and_select_width() {
         .widget_rect(SETTINGS_SELECT_TAB_WIDTH_MODE_KEY)
         .expect("tab width mode select rect");
 
-    // Ordinary SettingsCard rows and SettingsExpander header rows must share the exact same
-    // unified 45px trailing right baseline.
+    // Ordinary SettingsCard rows stay at 17px right inset, matching each other.
+    assert!(
+        (tab_width_rect.max().x - surface_rect.max().x).abs() <= 1.0,
+        "tab_width_mode trailing right edge ({:.2}) must match surface_style ({:.2}) on 17px baseline",
+        tab_width_rect.max().x,
+        surface_rect.max().x
+    );
+    // SettingsExpander header rows keep the 45px inset (28px left of ordinary 17px cards).
+    let expected_chevron_offset =
+        geo::SETTINGS_TRAILING_EXPANDER_INSET - geo::SETTINGS_TRAILING_INSET;
     for (name, rect) in [
         ("accent_mode", accent_rect),
         ("corner_preset", corner_rect),
-        ("tab_width_mode", tab_width_rect),
     ] {
         assert!(
-            (rect.max().x - surface_rect.max().x).abs() <= 1.0,
-            "{name} trailing right edge ({:.2}) must match surface_style ({:.2}) on unified 45px baseline",
+            ((surface_rect.max().x - rect.max().x) - expected_chevron_offset).abs() <= 1.0,
+            "{name} trailing right edge ({:.2}) must be {expected_chevron_offset:.1}px left of surface_style ({:.2})",
             rect.max().x,
             surface_rect.max().x
         );
@@ -241,7 +248,7 @@ impl Application for DeclarativeSizingApp {
 }
 
 #[test]
-fn declarative_settings_controls_consume_unified_45px_alignment_and_slot_widths() {
+fn declarative_settings_controls_consume_slot_widths_and_17px_baseline() {
     let mut rt = AppRuntime::new(DeclarativeSizingApp, Vec2::new(1280.0, 960.0));
     let _ = rt.frame(1.0 / 60.0);
 

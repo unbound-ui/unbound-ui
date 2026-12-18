@@ -115,7 +115,7 @@ pub use settings::{
     SettingsPreviewCardDesc, SettingsRegistry, SettingsRenderHooks, SettingsSearchHit,
     SettingsSearchIndex, SettingsSearchResultMode, SettingsSection, SettingsSidebarSurface,
     SettingsSidebarZone, SettingsStrings, SettingsSystem, SettingsSystemBuilder,
-    SettingsTrailingAlignment, SettingsUpdateHero, SettingsViewBuilderExt, SettingsViewConfig,
+    SettingsUpdateHero, SettingsViewBuilderExt, SettingsViewConfig,
     SettingsViewState, ShortcutEntrySnapshot, ShortcutsBridge, ShortcutsRuntimeState,
     ShortcutsSnapshot, SidebarEntry, SidebarFooterItem, SidebarProjection,
     StorageMigrationConflict, StorageMigrationStrategy, SystemDateTimeFormat,

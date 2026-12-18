@@ -1,8 +1,8 @@
 # ADR-0142: 设置布局容器统一 `45px` 右对齐与全框架通用控件族尺寸契约
 
-- **状态**：已接受（Accepted）
-- **日期**：2026-12-17
-- **关联工单**：`#2135`（子工单 `#2136`、`#2137`、`#2138`）
+- **状态**：部分修订（Partially Superseded，2026-12-19 `#2264`）—— §2.1「设置布局容器统一 `45px` 右对齐与 `SettingsTrailingAlignment` 覆写枚举」已移除；§2.2–§2.4 控件宽度优先级、设置右侧槽位语义标准宽与通用控件族尺寸契约继续生效
+- **日期**：2026-12-17（2026-12-19 修订）
+- **关联工单**：`#2135`（子工单 `#2136`、`#2137`、`#2138`），`#2264`
 - **关联 ADR**：
   - **修订与演进**：`ADR-0079`（模块化 Win11 设置系统 —— 修订 Phase 1 右侧 `28px` 双基线条款：进入设置布局容器后的 Standard 密度卡片统一对齐 `45px` 右基线，容器外独立卡片保留 `17px`）
   - **延续与协同**：`ADR-0138`（统一声明式设置系统与 `ControlSpec` 表单映射）、`ADR-0126`（统一浮层 `ZBand` 与防越界定位契约）
@@ -27,7 +27,9 @@
 
 ## 2. 核心架构决策
 
-### 2.1 设置布局容器作用域统一 `45px` 右对齐
+### 2.1 设置布局容器作用域统一 `45px` 右对齐（已于 2026-12-19 `#2264` 撤销）
+
+> **修订说明**：混排普通设置卡与少量折叠卡时，统一左移 `28px` 至 `45px` 会导致普通卡右侧出现明显空隙。现已恢复 `ADR-0079` 原始双基线规则：普通 `SettingsCard` / `SettingsListItemCard` / `custom_row` 在 Standard 密度宽屏下统一保持 `SETTINGS_TRAILING_INSET (17.0px)`；仅 `SettingsExpander` 头部、`drill_in_card` 与展开子行（`in_expander`）保持 `SETTINGS_TRAILING_EXPANDER_INSET (45.0px)`；`SettingsTrailingAlignment` 覆写枚举及容器作用域状态已物理移除。
 
 1. **容器作用域自动传播（`unbound-app`）**：
    - 在 `ViewBuilder` 维护设置布局容器作用域状态（`settings_container_depth`）与对齐覆写状态（`settings_trailing_alignment_override`）。
