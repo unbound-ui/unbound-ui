@@ -1,6 +1,6 @@
 # 图标色彩与分层风格指导（Icon Style Guide）
 
-> **关联规范**：底层统一图标数据模型与物理像素光栅化管线见 `ADR-0078`（`crates/unbound-icons`）；图标交互微动效分级克制体系（M0–M4）、三层渲染梯队与局部重绘契约见 `ADR-0134`（`docs/adr/0134-icon-hover-motion-system-and-restraint-architecture.md`）；Windows 11 设置页专属像素槽位与 L1–L4 细则见 `.agents/skills/win11-settings-design/references/iconography.md`。本文档定义跨场景通用的色彩决策原则、动效克制矩阵与 API 选型约束，供框架控件与下游桌面应用共同遵循。
+> **关联规范**：底层统一图标数据模型与物理像素光栅化管线见 `ADR-0078`（`crates/unbound-icons`）；图标交互微动效分级克制体系（M0–M4）、三层渲染梯队与局部重绘契约见 `ADR-0134`（`docs/adr/0134-icon-hover-motion-system-and-restraint-architecture.md`）；Windows 11 设置页专属像素槽位与 L1–L4 细则见 `.agents/skills/ui-design/references/L2-scenarios/references/iconography.md`。本文档定义跨场景通用的色彩决策原则、动效克制矩阵与 API 选型约束，供框架控件与下游桌面应用共同遵循。
 
 ## 1. 核心原则：默认单色，彩色克制分层
 
@@ -62,5 +62,5 @@
 1. 新增工具栏、菜单、HUD 或普通设置卡图标是否默认使用了 `FluentIcon`（`SvgColorMode::Monochrome`）或一等 `IconSource::Duotone(DuotonePreset)`？
 2. 若使用了 `FluentColorIcon` 或 `SvgColorMode::Multicolor`，其位置是否明确属于 T3（文件/对象实体）或 T4（顶层设置导航轨 / Hero / 品牌）？
 3. 是否避免了在业务代码中硬编码 RGB 颜色覆盖单色图标，而是绑定 `Token::ICON_PRIMARY` / `Token::ICON_ACCENT` / `status.*` 语义令牌？
-4. 设置页卡片是否显式声明了图标槽位（遵守 `win11-settings-design/references/iconography.md` 的 `17px` / `59px` 对齐契约）？
+4. 设置页卡片是否显式声明了图标槽位（遵守 `ui-design/references/L2-scenarios/references/iconography.md` 的 `17px` / `59px` 对齐契约）？
 5. 新增或修改交互图标槽位是否遵循 `ADR-0134` M0–M4 分级（M0 实体/状态/窗口控制/`MenuItem`/`ShellIconDesc` 零暴露 `icon_motion`/`.with_icon_motion`、高密度行操作封顶 M1、标准交互按钮封顶 M3、旋转仅经 `RotationExemption` 有界放行、M4 严禁悬停触发），使用 `DurationToken` 与显式 `MotionPolicy`，并通过 `scripts/check_icon_motion_hygiene.py` 与 `scripts/check_no_dot_stamping.py` 门禁？

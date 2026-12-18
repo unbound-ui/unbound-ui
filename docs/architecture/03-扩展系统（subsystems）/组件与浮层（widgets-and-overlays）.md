@@ -50,7 +50,7 @@ flowchart LR
 - **零编译静态防回退门禁（ADR-0106 / ADR-0126）**：
   - `scripts/check_overlay_hygiene.py` 拦截全仓 `FLOATING_ACRYLIC_Z_BASE` 回流，以及核心已收口运行态浮层模块手写 `Token::OVERLAY_BG` / `Token::SURFACE_RAISED` / 独立 `BackdropRequest`；
   - `scripts/check_popup_adaptive_height.py` 拦截未注册经验高度上限常量与旧非自适应定位原语回流；
-  - `scripts/check_design_guide_sync.py` 守卫 `unbound-ui-design-guide` 路由预算、链接与 `canonical.rs` 控件名同步。
+  - `scripts/check_design_guide_sync.py` 守卫 `ui-design`（L3 `L3-unbound-ui/`） 路由预算、链接与 `canonical.rs` 控件名同步。
 - **目录全覆盖原则**：所有标准组件必须在组件展台中提供可交互演示，不存在未收录的孤立控件；外壳与展厅组合层的积木同样必须在展台中可见，只是以组合场景而非独立目录条目的形式出现。
 - **单行文本必须自带宽度约束**：文本排版只按矩形原点输出字形，既不换行也不裁切；任何把文案放进固定宽度行内的组合控件（如特性卡片的标题/副标题）必须在发射前按可用宽度做省略号截断，否则长文案会压到同一行右侧的装饰图元上。
 - **整栏组件不得内建滚动**：侧边栏只渲染落在自身矩形内的行，放不下的内容由调用方通过调整矩形高度或切换折叠模式处理。内建滚动会让场景形状随滚动位置变化，破坏“只修补变化切片”的前提，也让滚动状态出现两份互相竞争的持有者。

@@ -41,8 +41,8 @@ INTRINSIC_TOLERANCE = 1.0
 # 让交接包自包含：外部 Agent 即使没有仓库读权限，也能拿到设计规律与判定依据。
 REFERENCE_DOCS = (
     ("GLOSSARY.md", "GLOSSARY.md"),
-    (".agents/skills/fluent-control-design/SKILL.md", "fluent-control-design/SKILL.md"),
-    (".agents/skills/fluent-control-design/REFERENCE.md", "fluent-control-design/REFERENCE.md"),
+    (".agents/skills/ui-design/references/L1-fluent-style/fluent-control-design.md", "ui-design/L1-fluent-style/fluent-control-design.md"),
+    (".agents/skills/ui-design/references/L1-fluent-style/REFERENCE.md", "ui-design/L1-fluent-style/REFERENCE.md"),
     ("docs/adr/0008-batched-roi-parity-and-control-taxonomy.md", "adr/0008-batched-roi-parity-and-control-taxonomy.md"),
     ("docs/adr/0009-parity-validity-gate-and-capture-contract.md", "adr/0009-parity-validity-gate-and-capture-contract.md"),
     ("docs/adr/0010-known-aa-edge-exemption.md", "adr/0010-known-aa-edge-exemption.md"),

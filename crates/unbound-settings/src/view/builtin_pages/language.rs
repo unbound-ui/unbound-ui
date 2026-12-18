@@ -189,7 +189,7 @@ pub(super) fn render_language_module(
         mix_key(mod_key, 0x20),
         strings.date_time_section_title,
         |sec| {
-            // 顶部 L4 无图标实时预览摘要卡（严格遵守 win11-settings-design，无空白图标缩进）。
+            // 顶部 L4 无图标实时预览摘要卡（严格遵守 ui-design L2（win11-settings-design），无空白图标缩进）。
             sec.full_width_card(
                 mix_key(mod_key, 0x200),
                 SettingsIconSlot::ExplicitlyIconless,
