@@ -127,6 +127,11 @@ impl ZResolver {
 
     /// 解析叶子控件最终绘制深度，并在浮层域为控件内部派生子图元（如边框、模糊暗化层或内嵌滚动条）
     /// 预留 `headroom` 深度净空，确保全部派生图元严格落在 `[z_base, z_base + 55]` 内。
+    ///
+    /// - 当 `local_z` 处于合法的浮层相对偏移区间 `1..=WIDGET_MAX_OFFSET` 时，保留调用方显式
+    ///   指定的相对叠层序位并钳制到 `WIDGET_MAX_OFFSET - headroom`；
+    /// - 当 `local_z == 0`（未显式指定）或 `local_z > WIDGET_MAX_OFFSET`（如历史常规流默认值 `690`）
+    ///   时，收敛回容器深度 `clamped_depth + 1` 并钳制到 `WIDGET_MAX_OFFSET - headroom`。
     #[inline]
     #[must_use]
     pub(crate) const fn resolve_leaf_with_headroom(
@@ -137,12 +142,16 @@ impl ZResolver {
     ) -> u16 {
         if Self::is_portal(z_base) {
             let max_offset = Self::WIDGET_MAX_OFFSET.saturating_sub(headroom);
-            let clamped_depth = if depth_z > Self::CONTAINER_MAX_DEPTH_OFFSET {
-                Self::CONTAINER_MAX_DEPTH_OFFSET
+            let target_offset = if local_z > 0 && local_z <= Self::WIDGET_MAX_OFFSET {
+                local_z
             } else {
-                depth_z
+                let clamped_depth = if depth_z > Self::CONTAINER_MAX_DEPTH_OFFSET {
+                    Self::CONTAINER_MAX_DEPTH_OFFSET
+                } else {
+                    depth_z
+                };
+                clamped_depth.saturating_add(1)
             };
-            let target_offset = clamped_depth.saturating_add(1);
             let effective_offset = if target_offset > max_offset {
                 max_offset
             } else {
@@ -478,5 +487,28 @@ mod tests {
         let deep = ZResolver::resolve_overlay_panel_z(base, 25, 3);
         assert_eq!(deep, base + 60);
         assert!(deep + 3 <= base + ZResolver::ENVELOPE_MAX_OFFSET);
+    }
+
+    #[test]
+    fn portal_leaf_preserves_explicit_relative_local_z_within_envelope() {
+        let wco_z = 1_020u16;
+
+        // 浮层域内显式指定合法相对偏移（1..=WIDGET_MAX_OFFSET）时，不得被容器深度覆写导致 Z 序反转。
+        let outgoing_z = ZResolver::resolve_leaf_with_headroom(wco_z, 18, 28, 1);
+        let backing_z = ZResolver::resolve_leaf_with_headroom(wco_z, 17, 29, 1);
+        let main_z = ZResolver::resolve_leaf_with_headroom(wco_z, 16, 30, 1);
+        assert_eq!(outgoing_z, 1_048);
+        assert_eq!(backing_z, 1_049);
+        assert_eq!(main_z, 1_050);
+        assert!(outgoing_z < backing_z && backing_z < main_z);
+
+        // 未指定（local_z == 0）仍回退到容器深度 + 1，避免落入容器底板之下。
+        assert_eq!(ZResolver::resolve_leaf_with_headroom(wco_z, 6, 0, 1), 1_027);
+
+        // 处于 WIDGET_MAX_OFFSET 边界的显式 local_z 仍受 headroom 钳制，严守 [z_base, z_base + 55]。
+        assert_eq!(
+            ZResolver::resolve_leaf_with_headroom(wco_z, 4, ZResolver::WIDGET_MAX_OFFSET, 1),
+            wco_z + ZResolver::WIDGET_MAX_OFFSET - 1
+        );
     }
 }
