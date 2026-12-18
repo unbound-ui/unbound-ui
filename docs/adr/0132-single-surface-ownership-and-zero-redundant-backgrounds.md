@@ -46,5 +46,5 @@
 
 ## Consequences
 
-- **正面收益**：消除单窗格多余全屏 `Pane` 模糊与双层同色过绘；爆炸视图图层树仅展示真实可见语义层并对真实叠压输出明确告警；控件 24 态恒定图元数与 Parity 契约 100% 零退化；上下游仓库共享同一套帧级防回归门禁。
+- **正面收益**：消除单窗格多余全屏 `Pane` 模糊与双层同色过绘；爆炸视图图层树仅展示真实可见语义层并对真实叠压输出明确告警；控件 24 态恒定图元数与 Parity 契约 100% 零退化（含统一分割条原语 `SplitterBar` / `emit_splitter_bar` 在 `idle_visible = false` 空闲态以 `Token::NONE` 占位并自动享受 §3 透明占位豁免，见 Spec `#2256`）；上下游仓库共享同一套帧级防回归门禁。
 - **下游协同要求**：下游应用（如 `dunting`）在升级本仓依赖后，应移除地址栏容器 `CHROME_SURFACE` 铺色、切换无横带融合标签模式、在顶层工作区容器确立唯一 `WORKSPACE_SURFACE` 所有权并接入 `assert_frame_no_same_color_surface_overlap` 作为 CI 门禁。

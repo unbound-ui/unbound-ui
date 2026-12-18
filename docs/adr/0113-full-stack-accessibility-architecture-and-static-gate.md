@@ -51,6 +51,6 @@
 
 ## Consequences
 
-- `unbound-ui` 内置控件（除 11 个纯装饰视觉原语外）全面具备非空可读无障碍语义，并由 CI 静态门禁 `scripts/check_a11y_coverage.py` 长期守护零回归。
+- `unbound-ui` 内置控件（除 11 个纯装饰视觉原语外）全面具备非空可读无障碍语义，并由 CI 静态门禁 `scripts/check_a11y_coverage.py` 长期守护零回归；全仓界面分割条统一收口至 `SplitterBar` / `emit_splitter_bar`（Spec `#2256`），强制发射携带数值范围与 `Increment` / `Decrement` 动作的 `Role::Splitter` 节点并由 `scripts/check_splitter_hygiene.py` 防止手写裸分割条回潮。
 - Windows UIA 与 Linux AT-SPI 均实现「惰性零冷启开销 + 帧级最小增量 Diff + DPI 精准物理边界 + 入站动作两级闭环回流」，且多窗与独立 DevTools 窗口均纳入无障碍覆盖。
 - 外部应用可通过 `unbound-ui` Facade 提供的 `container_semantic`、`landmark` 与完整 `SemanticIntent` 构建无盲区的自定义交互界面，并借助 DevTools 实时定位未标注交互节点。
