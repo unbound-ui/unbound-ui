@@ -878,3 +878,106 @@ fn drag_beyond_last_panel_bounds_clamps_to_bottom_and_commits() {
         vec!["beta".to_owned(), "gamma".to_owned(), "alpha".to_owned()]
     );
 }
+
+#[test]
+fn panel_stack_context_menu_mounts_default_footer_and_preserves_across_exclusive_toggle() {
+    // 1. allow_reorder = true 默认挂载 3 条快捷键页脚，且切换 Single-Expand Mode 后完整保活。
+    let mut rt = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.footer_preserve",
+        ))),
+        Vec2::new(420.0, 600.0),
+    );
+    let alpha_hdr = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("alpha header rect");
+    let pos = rect_center(alpha_hdr);
+    let _ = rt.pointer_move(pos);
+    let _ = rt.pointer_down(pos, PointerButton::Right);
+    let _ = rt.pointer_up(pos, PointerButton::Right);
+    let _ = rt.frame(0.016);
+
+    let menu_key = panel_stack_context_menu_key(STACK_KEY);
+    let desc = rt
+        .context_menu_desc(menu_key)
+        .expect("PanelStack context menu must be open")
+        .clone();
+    let footer = desc
+        .footer
+        .as_ref()
+        .expect("PanelStack context menu must mount default MenuFooter");
+    assert_eq!(
+        footer.shortcuts.len(),
+        3,
+        "allow_reorder=true must expose 3 shortcut hints"
+    );
+
+    // 悬停页脚键盘图标展开快捷键提示弹窗。
+    let kb_rect = desc.footer_keyboard_rect().expect("footer keyboard rect");
+    let _ = rt.pointer_move(rect_center(kb_rect));
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.context_menu_hover_popover(menu_key)
+            .is_some_and(|st| st.open),
+        "hovering PanelStack footer keyboard icon must open ShortcutHintPopover"
+    );
+
+    // 定位并点击 Single-Expand Mode 保活开关项：菜单保持开启且页脚 3 条快捷键完整保留。
+    let excl_idx = desc
+        .items
+        .iter()
+        .position(|item| {
+            item.id
+                .as_ref()
+                .is_some_and(|id| id.as_str() == PANEL_STACK_MENU_EXCLUSIVE)
+        })
+        .expect("Single-Expand Mode item");
+    let excl_pos = rect_center(desc.item_rect(excl_idx));
+    let _ = rt.pointer_move(excl_pos);
+    let _ = rt.pointer_down(excl_pos, PointerButton::Left);
+    let _ = rt.pointer_up(excl_pos, PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    let desc_after = rt
+        .context_menu_desc(menu_key)
+        .expect("context menu must stay open after Single-Expand Mode toggle");
+    let footer_after = desc_after
+        .footer
+        .as_ref()
+        .expect("patch_items must preserve PanelStack context menu footer");
+    assert_eq!(
+        footer_after.shortcuts.len(),
+        3,
+        "preserved footer must retain all 3 shortcut hints"
+    );
+
+    // 2. allow_reorder = false 时默认挂载 2 条快捷键页脚。
+    let mut rt_no_reorder = new_runtime(
+        PanelStackTestApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.footer_no_reorder",
+        )))
+        .with_allow_reorder(false),
+        Vec2::new(420.0, 600.0),
+    );
+    let alpha_hdr = rt_no_reorder
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("alpha header rect");
+    let pos = rect_center(alpha_hdr);
+    let _ = rt_no_reorder.pointer_move(pos);
+    let _ = rt_no_reorder.pointer_down(pos, PointerButton::Right);
+    let _ = rt_no_reorder.pointer_up(pos, PointerButton::Right);
+    let _ = rt_no_reorder.frame(0.016);
+
+    let desc_no_reorder = rt_no_reorder
+        .context_menu_desc(menu_key)
+        .expect("no-reorder PanelStack context menu must be open");
+    let footer_no_reorder = desc_no_reorder
+        .footer
+        .as_ref()
+        .expect("no-reorder PanelStack context menu must mount default MenuFooter");
+    assert_eq!(
+        footer_no_reorder.shortcuts.len(),
+        2,
+        "allow_reorder=false must expose 2 shortcut hints"
+    );
+}

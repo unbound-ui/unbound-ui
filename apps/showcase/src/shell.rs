@@ -408,6 +408,8 @@ pub struct GalleryApp {
     menu_owner: Option<EditorId>,
     /// 打开 `PanelStack` 标题栏右键菜单的目标面板 ID。
     panel_stack_menu_target: Option<String>,
+    /// 右键菜单页脚快捷键悬停弹窗状态（零闪烁展开 + 6dp 桥接走廊 + 120ms 宽限期）。
+    editor_menu_hover_popover: unbound_widgets::NestedHoverPopoverState,
     /// 当前是否按住 `Alt` 修饰键（供 `PanelStack` 的 `Alt + Left Click` 独奏/反转使用）。
     alt_held: bool,
     /// 等待宿主执行的剪贴板动作。
@@ -645,6 +647,7 @@ impl GalleryApp {
             menu: unbound_widgets::context_menu::ContextMenuState::default(),
             menu_owner: None,
             panel_stack_menu_target: None,
+            editor_menu_hover_popover: unbound_widgets::NestedHoverPopoverState::new(),
             alt_held: false,
             pending_clipboard: None,
             drag_editor: None,
@@ -1311,7 +1314,11 @@ impl GalleryApp {
             let items = unbound_widgets::panel_stack::build_panel_stack_context_menu(
                 &menu_ctx, &labels, host_items,
             );
-            let desc = MenuDesc::new(Rect::new(0.0, 0.0, 232.0, 0.0), items);
+            let footer = unbound_widgets::panel_stack::build_panel_stack_context_menu_footer(
+                &menu_ctx, &labels,
+            );
+            let desc =
+                MenuDesc::context_menu(Rect::new(0.0, 0.0, 232.0, 0.0), items).with_footer(footer);
             return Some(self.menu.desc_at(desc, self.layout.viewport));
         }
 
@@ -1415,6 +1422,7 @@ impl GalleryApp {
         self.menu.close(reason);
         self.menu_owner = None;
         self.panel_stack_menu_target = None;
+        self.editor_menu_hover_popover.close();
         self.state.bump();
     }
 
@@ -2290,6 +2298,7 @@ impl GalleryApp {
             self.editor_menu_desc()
                 .map(|desc| (desc, self.menu.menu.highlighted))
         } else {
+            self.editor_menu_hover_popover.close();
             None
         };
         self.sync_shell_content_host(nav_desc.pane_display_mode, false);
@@ -2307,6 +2316,7 @@ impl GalleryApp {
             search_overlay_bounds,
             updater,
             updater_badge_phase,
+            editor_menu_hover_popover,
             ..
         } = self;
         labels.set_raster_scale(scale);
@@ -2447,7 +2457,7 @@ impl GalleryApp {
             search_output.overlays.into_iter().next(),
         );
         draw_top_bar_dropdowns(&mut canvas, state, &layout);
-        draw_editor_menu(&mut canvas, editor_menu.as_ref());
+        draw_editor_menu(&mut canvas, editor_menu.as_ref(), editor_menu_hover_popover);
         let tooltip_hover = if !state.search.focused
             && !state.lang_dropdown_open
             && !state.zoom_dropdown_open
@@ -2884,6 +2894,16 @@ impl GalleryApp {
     ///
     pub fn pointer_move(&mut self, position: Vec2) {
         self.pointer = position;
+        if self.menu.is_open() {
+            let now_ms = self.clock_ms();
+            if self
+                .editor_menu_hover_popover
+                .update_pointer(position, now_ms)
+                || self.editor_menu_hover_popover.tick(now_ms)
+            {
+                self.state.bump();
+            }
+        }
         if self.state.search.open {
             let hovered_index = self.last_hover.and_then(decode_search_row_node);
             let desc = self.search_box_desc();
@@ -3102,6 +3122,17 @@ impl GalleryApp {
                 Some(Target::EditorMenuItem(_))
             )
         {
+            let inside_footer_or_popover = self.editor_menu_desc().is_some_and(|desc| {
+                desc.footer_rect()
+                    .is_some_and(|r| r.contains_point(position))
+                    || desc
+                        .footer_keyboard_rect()
+                        .is_some_and(|r| r.contains_point(position))
+            }) || (self.editor_menu_hover_popover.open
+                && self.editor_menu_hover_popover.contains_point(position));
+            if inside_footer_or_popover {
+                return;
+            }
             self.close_editor_menu(unbound_widgets::context_menu::ContextClose::ClickOutside);
             return;
         }
@@ -6859,7 +6890,11 @@ fn ellipsize_menu_label(
     out
 }
 
-fn draw_editor_menu(canvas: &mut Canvas<'_>, paint: Option<&EditorMenuPaint>) {
+fn draw_editor_menu(
+    canvas: &mut Canvas<'_>,
+    paint: Option<&EditorMenuPaint>,
+    footer_popover: &mut unbound_widgets::NestedHoverPopoverState,
+) {
     use unbound_input::KeyDisplayDialect;
     use unbound_widgets::kbd::{KbdSize, KbdVariant};
     use unbound_widgets::menu::{
@@ -6968,6 +7003,37 @@ fn draw_editor_menu(canvas: &mut Canvas<'_>, paint: Option<&EditorMenuPaint>) {
         );
         output.primitives.extend(hint_out.primitives);
         output.payloads.extend(hint_out.payloads);
+    }
+    if let Some(footer) = desc.footer.as_ref().filter(|f| f.is_active()) {
+        if let Some(divider_rect) = desc.footer_divider_rect() {
+            output.primitives.push(unbound_widgets::primitive::surface(
+                divider_rect,
+                0.0,
+                Token::DIVIDER,
+                row_z,
+            ));
+        }
+        if let Some(kb_rect) = desc.footer_keyboard_rect() {
+            let viewport = desc.viewport.unwrap_or(desc.rect);
+            let popover_desc = footer.to_shortcut_popover_desc(kb_rect, viewport);
+            let trigger_key = unbound_widgets::menu_footer_keyboard_node(EDITOR_MENU_NODE);
+            let popover_key = unbound_widgets::menu_footer_shortcut_popover_key(EDITOR_MENU_NODE);
+            let mut text_ctx = canvas.text_ctx(1);
+            unbound_widgets::emit_shortcut_hint_popover_into_output_with_text_ctx(
+                trigger_key,
+                popover_key,
+                &popover_desc,
+                footer_popover,
+                MENU_LAYER,
+                row_z,
+                &mut output,
+                Some(&mut text_ctx),
+            );
+        } else {
+            footer_popover.close();
+        }
+    } else {
+        footer_popover.close();
     }
 
     let mut key_map: rustc_hash::FxHashMap<u64, (u64, bool)> = rustc_hash::FxHashMap::default();

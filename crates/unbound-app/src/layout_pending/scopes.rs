@@ -411,6 +411,8 @@ impl<A: Application> AppRuntime<A> {
         *self.ctx.logical_viewports.borrow_mut() = self.logical_viewports.clone();
         if !self.context_menu_submenu_paths.is_empty()
             || !self.context_menu_lazy_dispatched.is_empty()
+            || !self.context_menu_hover_popovers.is_empty()
+            || !self.context_menu_hover_sessions.is_empty()
         {
             let active_owners: FxHashSet<u64> = self
                 .active_context_menus
@@ -420,6 +422,10 @@ impl<A: Application> AppRuntime<A> {
             self.context_menu_submenu_paths
                 .retain(|owner, _| active_owners.contains(owner));
             self.context_menu_lazy_dispatched
+                .retain(|owner, _| active_owners.contains(owner));
+            self.context_menu_hover_popovers
+                .retain(|owner, _| active_owners.contains(owner));
+            self.context_menu_hover_sessions
                 .retain(|owner, _| active_owners.contains(owner));
         }
     }

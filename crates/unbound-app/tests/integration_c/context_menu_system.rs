@@ -1505,3 +1505,422 @@ fn context_menu_managed_tooltip_pipeline_supports_quick_root_submenu_and_blocks_
     assert_eq!(rt.app().quick_clicks, 0);
     assert_eq!(rt.app().submenu_leaf_clicks, 0);
 }
+
+const FOOTER_MENU_KEY: u64 = 0xC401;
+const FOOTER_ANCHOR_KEY: u64 = 0xA401;
+
+struct FooterMenuState {
+    service: ContextMenuService,
+    activated_count: usize,
+    bg_clicks: usize,
+}
+
+struct FooterMenuApp {
+    initial_anchor: Vec2,
+}
+
+impl FooterMenuApp {
+    fn sample_footer() -> unbound_widgets::MenuFooter {
+        unbound_widgets::MenuFooter::new()
+            .with_shortcut_popover_title("Shortcuts")
+            .with_shortcut_popover_description("Keyboard actions for this menu.")
+            .with_shortcuts(vec![
+                unbound_widgets::ShortcutHintItem::new("Solo / Invert", "Alt+Left Click"),
+                unbound_widgets::ShortcutHintItem::new("Toggle Expand", "Enter / Space"),
+            ])
+    }
+
+    fn sample_items() -> Vec<MenuItem> {
+        vec![
+            MenuItem::action("Open").with_id("item.open"),
+            MenuItem::action("More Actions")
+                .with_id("item.more")
+                .with_submenu(vec![
+                    MenuItem::action("Duplicate").with_id("item.dup"),
+                    MenuItem::action("Archive").with_id("item.archive"),
+                ]),
+            MenuItem::separator(),
+            MenuItem::action("Rename").with_id("item.rename"),
+            MenuItem::action("Delete").with_id("item.delete"),
+        ]
+    }
+
+    fn new(anchor: Vec2) -> Self {
+        Self {
+            initial_anchor: anchor,
+        }
+    }
+}
+
+impl Application for FooterMenuApp {
+    type State = FooterMenuState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        let mut service = ContextMenuService::new();
+        let _ = service.open_with_footer(
+            self.initial_anchor,
+            FOOTER_ANCHOR_KEY,
+            None,
+            Self::sample_items(),
+            Some(Self::sample_footer()),
+        );
+        FooterMenuState {
+            service,
+            activated_count: 0,
+            bg_clicks: 0,
+        }
+    }
+
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder) {
+        view.button(FOOTER_ANCHOR_KEY, ButtonDesc::label("Background"));
+        let viewport = view.viewport_rect();
+        if let Some(desc) = state.service.current_desc(220.0, 320.0, viewport) {
+            view.context_menu(FOOTER_MENU_KEY, desc, state.service.state());
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::Click { node, .. } if node == FOOTER_ANCHOR_KEY => {
+                state.bg_clicks += 1;
+                EventOutcome::stopping(DirtyFlags::PAINT)
+            }
+            AppEvent::ContextMenuAction { menu, path } if menu == FOOTER_MENU_KEY => {
+                let token = state.service.session_token();
+                if state.service.activate_by_path(&path, token).is_some() {
+                    state.activated_count += 1;
+                    return EventOutcome::stopping(DirtyFlags::ALL);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            AppEvent::OverlayDismissed { node } if node == FOOTER_MENU_KEY => {
+                let _ = state
+                    .service
+                    .dismiss(ContextMenuDismissReason::ClickOutside);
+                EventOutcome::new(DirtyFlags::ALL)
+            }
+            AppEvent::Text { text } if text == "__replace__" => {
+                let _ = state.service.open(
+                    Vec2::new(120.0, 120.0),
+                    FOOTER_ANCHOR_KEY,
+                    None,
+                    vec![MenuItem::action("Plain").with_id("plain")],
+                );
+                EventOutcome::stopping(DirtyFlags::ALL)
+            }
+            _ => EventOutcome::new(DirtyFlags::NONE),
+        }
+    }
+}
+
+#[test]
+fn context_menu_footer_hover_bridge_grace_and_boundary_clicks() {
+    let mut rt = AppRuntime::new(
+        FooterMenuApp::new(Vec2::new(260.0, 140.0)),
+        Vec2::new(900.0, 640.0),
+    );
+    rt.frame(0.0);
+
+    let desc = rt
+        .context_menu_desc(FOOTER_MENU_KEY)
+        .expect("root menu desc")
+        .clone();
+    let footer_rect = desc.footer_rect().expect("footer rect");
+    let kb_rect = desc.footer_keyboard_rect().expect("keyboard button rect");
+
+    let initial = rt
+        .context_menu_hover_popover(FOOTER_MENU_KEY)
+        .expect("hover popover state tracked");
+    assert!(!initial.open, "popover must start closed");
+
+    // 1. 悬停页脚键盘图标立即展开二级快捷键弹窗（零闪烁）。
+    rt.pointer_move(kb_rect.center());
+    let opened = rt
+        .context_menu_hover_popover(FOOTER_MENU_KEY)
+        .expect("hover state");
+    assert!(opened.open, "hovering keyboard icon must open popover");
+    rt.frame(1.0 / 60.0);
+    let opened = rt
+        .context_menu_hover_popover(FOOTER_MENU_KEY)
+        .expect("hover state after frame");
+    assert!(opened.open);
+    assert!(
+        !opened.popover_rect.is_empty(),
+        "popover rect must be computed"
+    );
+
+    // 2. 经 6dp 安全桥接走廊移入二级弹窗保持打开且无倒计时。
+    let bridge = unbound_widgets::nested_hover_bridge_rect(kb_rect, opened.popover_rect);
+    assert!(!bridge.is_empty(), "bridge corridor rect must be non-empty");
+    rt.pointer_move(bridge.center());
+    let on_bridge = rt
+        .context_menu_hover_popover(FOOTER_MENU_KEY)
+        .expect("hover state on bridge");
+    assert!(on_bridge.open, "bridge corridor must keep popover open");
+    assert_eq!(
+        on_bridge.close_deadline_ms, None,
+        "bridge corridor must not schedule grace close"
+    );
+
+    rt.pointer_move(opened.popover_rect.center());
+    let on_popover = rt
+        .context_menu_hover_popover(FOOTER_MENU_KEY)
+        .expect("hover state on popover");
+    assert!(on_popover.open);
+    assert_eq!(on_popover.close_deadline_ms, None);
+
+    // 3. 点击二级弹窗内部、页脚键盘图标与页脚底栏空白处：均不关闭菜单也不激活任何菜单项。
+    for pt in [
+        opened.popover_rect.center(),
+        kb_rect.center(),
+        Vec2::new(footer_rect.origin.x + 12.0, footer_rect.center().y),
+    ] {
+        rt.pointer_move(pt);
+        rt.pointer_down(pt, PointerButton::Left);
+        rt.pointer_up(pt, PointerButton::Left);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state().service.is_open() && rt.overlays().stack().contains(FOOTER_MENU_KEY),
+            "clicking footer or shortcut popover must not dismiss root context menu"
+        );
+        assert_eq!(
+            rt.state().activated_count,
+            0,
+            "clicking footer or shortcut popover must not activate any menu item"
+        );
+        assert_eq!(
+            rt.state().bg_clicks,
+            0,
+            "clicking footer or shortcut popover must not leak to background"
+        );
+    }
+
+    // 4. 指针移出安全区后进入 120ms 宽限期，next_wake_in 返回有效唤醒间隔，到期后自动关闭弹窗。
+    rt.pointer_move(kb_rect.center());
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.context_menu_hover_popover(FOOTER_MENU_KEY)
+            .expect("open")
+            .open
+    );
+
+    rt.pointer_move(Vec2::new(20.0, 20.0));
+    let grace = rt
+        .context_menu_hover_popover(FOOTER_MENU_KEY)
+        .expect("grace state");
+    assert!(grace.open, "popover must stay open during 120ms grace");
+    assert!(
+        grace.close_deadline_ms.is_some(),
+        "leaving safe zone must schedule close deadline"
+    );
+    let wake = rt
+        .next_wake_in()
+        .expect("next_wake_in must report grace deadline");
+    assert!(
+        wake <= std::time::Duration::from_millis(
+            unbound_widgets::DEFAULT_NESTED_HOVER_GRACE_MS + 16
+        ),
+        "wake interval must stay within 120ms grace window, got {wake:?}"
+    );
+
+    // 推进时钟跨过 120ms 宽限期，验证轮询自动关闭弹窗且根菜单保持打开。
+    let _ = rt.tick_with_clock(0.016, 0.30);
+    rt.frame(0.0);
+    let after_grace = rt
+        .context_menu_hover_popover(FOOTER_MENU_KEY)
+        .expect("state after grace");
+    assert!(
+        !after_grace.open,
+        "popover must close once 120ms grace expires"
+    );
+    assert!(
+        rt.state().service.is_open(),
+        "grace timeout must keep root context menu open"
+    );
+}
+
+#[test]
+fn context_menu_footer_hover_collapses_submenu_and_escape_closes_all() {
+    let mut rt = AppRuntime::new(
+        FooterMenuApp::new(Vec2::new(260.0, 140.0)),
+        Vec2::new(900.0, 640.0),
+    );
+    rt.frame(0.0);
+
+    let desc = rt
+        .context_menu_desc(FOOTER_MENU_KEY)
+        .expect("root desc")
+        .clone();
+    let kb_rect = desc.footer_keyboard_rect().expect("kb rect");
+
+    // 1. 悬停带级联子菜单的第 1 项，展开子菜单并确认子菜单永不带页脚。
+    rt.pointer_move(desc.item_rect(1).center());
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.context_menu_open_submenu_path(FOOTER_MENU_KEY),
+        Some(&[1usize][..]),
+        "hovering submenu row must open cascading submenu"
+    );
+    assert_eq!(rt.context_menu_level_rects(FOOTER_MENU_KEY).len(), 2);
+
+    // 2. 悬停页脚键盘图标展开快捷键弹窗，同时主动折叠已展开的级联子菜单。
+    rt.pointer_move(kb_rect.center());
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.context_menu_hover_popover(FOOTER_MENU_KEY)
+            .is_some_and(|st| st.open),
+        "hovering keyboard icon must open shortcut popover"
+    );
+    assert_eq!(
+        rt.context_menu_open_submenu_path(FOOTER_MENU_KEY),
+        Some(&[][..]),
+        "opening footer shortcut popover must collapse cascading submenu"
+    );
+    assert_eq!(rt.context_menu_level_rects(FOOTER_MENU_KEY).len(), 1);
+
+    // 3. 按一次 Escape 同时关闭根菜单与二级悬停弹窗，且零孤儿状态残留。
+    let _ = rt.key(
+        unbound_app::AppKey::Escape,
+        true,
+        unbound_app::Modifiers::default(),
+    );
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state().service.is_open(),
+        "single Esc must dismiss root menu even when shortcut popover is open"
+    );
+    assert!(!rt.overlays().stack().contains(FOOTER_MENU_KEY));
+    assert_eq!(
+        rt.context_menu_hover_popover_count(),
+        0,
+        "dismissing menu via Esc must leave zero orphan hover popovers"
+    );
+}
+
+#[test]
+fn context_menu_footer_cleanup_on_click_outside_activation_and_replace() {
+    // 1. 点击外部关闭清理。
+    let mut rt = AppRuntime::new(
+        FooterMenuApp::new(Vec2::new(260.0, 140.0)),
+        Vec2::new(900.0, 640.0),
+    );
+    rt.frame(0.0);
+    let kb_rect = rt
+        .context_menu_desc(FOOTER_MENU_KEY)
+        .expect("desc")
+        .footer_keyboard_rect()
+        .expect("kb");
+    rt.pointer_move(kb_rect.center());
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.context_menu_hover_popover(FOOTER_MENU_KEY)
+            .is_some_and(|s| s.open)
+    );
+
+    let outside = Vec2::new(10.0, 10.0);
+    rt.pointer_move(outside);
+    rt.pointer_down(outside, PointerButton::Left);
+    rt.pointer_up(outside, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state().service.is_open());
+    assert_eq!(
+        rt.context_menu_hover_popover_count(),
+        0,
+        "click-outside dismiss must clear hover popover state"
+    );
+
+    // 2. 激活普通叶子项关闭清理。
+    let mut rt_act = AppRuntime::new(
+        FooterMenuApp::new(Vec2::new(260.0, 140.0)),
+        Vec2::new(900.0, 640.0),
+    );
+    rt_act.frame(0.0);
+    let desc = rt_act
+        .context_menu_desc(FOOTER_MENU_KEY)
+        .expect("activation desc")
+        .clone();
+    rt_act.pointer_move(desc.footer_keyboard_rect().expect("kb").center());
+    rt_act.frame(1.0 / 60.0);
+    assert!(
+        rt_act
+            .context_menu_hover_popover(FOOTER_MENU_KEY)
+            .is_some_and(|s| s.open)
+    );
+    let leaf_pos = desc.item_rect(0).center();
+    rt_act.pointer_move(leaf_pos);
+    rt_act.pointer_down(leaf_pos, PointerButton::Left);
+    rt_act.pointer_up(leaf_pos, PointerButton::Left);
+    rt_act.frame(1.0 / 60.0);
+    assert_eq!(rt_act.state().activated_count, 1);
+    assert!(!rt_act.state().service.is_open());
+    assert_eq!(
+        rt_act.context_menu_hover_popover_count(),
+        0,
+        "activating leaf item must clear hover popover state"
+    );
+
+    // 3. 同键会话替换（Replaced）时必须重置旧悬停弹窗状态。
+    let mut rt_rep = AppRuntime::new(
+        FooterMenuApp::new(Vec2::new(260.0, 140.0)),
+        Vec2::new(900.0, 640.0),
+    );
+    rt_rep.frame(0.0);
+    let kb_rect = rt_rep
+        .context_menu_desc(FOOTER_MENU_KEY)
+        .expect("replace desc")
+        .footer_keyboard_rect()
+        .expect("kb");
+    rt_rep.pointer_move(kb_rect.center());
+    rt_rep.frame(1.0 / 60.0);
+    assert!(
+        rt_rep
+            .context_menu_hover_popover(FOOTER_MENU_KEY)
+            .is_some_and(|s| s.open)
+    );
+    let _ = rt_rep.text("__replace__");
+    rt_rep.frame(1.0 / 60.0);
+    assert_eq!(
+        rt_rep.context_menu_hover_popover_count(),
+        0,
+        "replacing with footer-less session must clear previous hover popover"
+    );
+}
+
+#[test]
+fn context_menu_devtools_inspect_rebalance_preserves_footer_min_height() {
+    let mut rt = AppRuntime::new(
+        FooterMenuApp::new(Vec2::new(240.0, 90.0)),
+        Vec2::new(640.0, 210.0),
+    );
+    rt.set_devtools_policy(unbound_devtools::DevToolsPolicy::Enabled);
+    rt.frame(0.0);
+
+    let desc = rt
+        .context_menu_desc(FOOTER_MENU_KEY)
+        .expect("resolved desc with DevTools Inspect Element");
+    assert!(
+        desc.items.iter().any(|item| {
+            item.id
+                .as_ref()
+                .is_some_and(|id| id.as_str() == unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
+        }),
+        "DevTools must inject Inspect Element item"
+    );
+    let expected_min_h =
+        (CONTEXT_MENU_ITEM_HEIGHT * 3.0 + 8.0 + desc.footer_height()).min(desc.content_height());
+    assert!(
+        desc.rect.height() >= expected_min_h - 0.5,
+        "rebalanced height {} must preserve footer_height() in min_h ({expected_min_h})",
+        desc.rect.height()
+    );
+    let footer_rect = desc.footer_rect().expect("footer rect after rebalance");
+    assert!(
+        footer_rect.max().y <= desc.rect.max().y + 0.5,
+        "footer rect must fit inside rebalanced menu rect"
+    );
+}
