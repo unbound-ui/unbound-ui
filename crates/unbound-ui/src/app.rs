@@ -558,6 +558,25 @@ enum PendingContextOp {
     },
     EndDataDrag,
     CancelDataDrag,
+    HideWindowAfterPresent,
+    MinimizeWindowAfterPresent,
+    HideWindowAfterImmediateCloak,
+    SetContentShieldPolicy(unbound_platform::WindowContentShieldPolicy),
+    SetContentShieldActive {
+        active: bool,
+        iconic_placeholder: Option<unbound_platform::IconicPlaceholderSpec>,
+    },
+    SetContentShieldIconicSpec(unbound_platform::IconicPlaceholderSpec),
+    HideTargetWindowAfterImmediateCloak(unbound_platform::WindowId),
+    SetTargetContentShieldPolicy {
+        target: unbound_platform::WindowId,
+        policy: unbound_platform::WindowContentShieldPolicy,
+    },
+    SetTargetContentShieldActive {
+        target: unbound_platform::WindowId,
+        active: bool,
+        iconic_placeholder: Option<unbound_platform::IconicPlaceholderSpec>,
+    },
 }
 
 /// 传递给业务应用的只读/交互上下文。
@@ -969,6 +988,100 @@ impl AppContext {
             normal_bounds,
         });
         self.dirty = true;
+    }
+
+    /// 请求先渲染 1 帧干净画面并完成 `present` 后再隐藏当前窗口（ADR-0092）。
+    pub fn hide_window_after_present(&mut self) {
+        self.pending_ops
+            .push(PendingContextOp::HideWindowAfterPresent);
+        self.dirty = true;
+    }
+
+    /// 请求先渲染 1 帧干净画面并完成 `present` 后再最小化当前窗口。
+    pub fn minimize_window_after_present(&mut self) {
+        self.pending_ops
+            .push(PendingContextOp::MinimizeWindowAfterPresent);
+        self.dirty = true;
+    }
+
+    /// 立即施加 `DWMWA_CLOAK` 同步隐身并隐藏当前窗口，同时标记下次显现前强制净帧呈像。
+    pub fn hide_window_after_immediate_cloak(&mut self) {
+        self.pending_ops
+            .push(PendingContextOp::HideWindowAfterImmediateCloak);
+        self.dirty = true;
+    }
+
+    /// 更新当前窗口的自动内容护盾策略（纯内存零磁盘 I/O，默认全关闭）。
+    pub fn set_content_shield_policy(
+        &mut self,
+        policy: unbound_platform::WindowContentShieldPolicy,
+    ) {
+        self.pending_ops
+            .push(PendingContextOp::SetContentShieldPolicy(policy));
+    }
+
+    /// 切换当前窗口的内容护盾激活态，并可选附带护盾态 Iconic 占位缩略图规格。
+    pub fn set_content_shield_active(
+        &mut self,
+        active: bool,
+        iconic_placeholder: Option<unbound_platform::IconicPlaceholderSpec>,
+    ) {
+        self.pending_ops
+            .push(PendingContextOp::SetContentShieldActive {
+                active,
+                iconic_placeholder,
+            });
+        self.dirty = true;
+    }
+
+    /// 更新当前窗口的 Iconic 占位缩略图规格并失效旧位图缓存。
+    pub fn set_content_shield_iconic_spec(
+        &mut self,
+        spec: unbound_platform::IconicPlaceholderSpec,
+    ) {
+        self.pending_ops
+            .push(PendingContextOp::SetContentShieldIconicSpec(spec));
+    }
+
+    /// 立即对指定目标窗口施加 `DWMWA_CLOAK` 隐身并隐藏（多窗口场景）。
+    pub fn hide_target_window_after_immediate_cloak(&mut self, target: unbound_platform::WindowId) {
+        self.pending_ops
+            .push(PendingContextOp::HideTargetWindowAfterImmediateCloak(
+                target,
+            ));
+        self.dirty = true;
+    }
+
+    /// 更新指定目标窗口的自动内容护盾策略（多窗口场景）。
+    pub fn set_target_content_shield_policy(
+        &mut self,
+        target: unbound_platform::WindowId,
+        policy: unbound_platform::WindowContentShieldPolicy,
+    ) {
+        self.pending_ops
+            .push(PendingContextOp::SetTargetContentShieldPolicy { target, policy });
+    }
+
+    /// 切换指定目标窗口的内容护盾激活态（多窗口场景）。
+    pub fn set_target_content_shield_active(
+        &mut self,
+        target: unbound_platform::WindowId,
+        active: bool,
+        iconic_placeholder: Option<unbound_platform::IconicPlaceholderSpec>,
+    ) {
+        self.pending_ops
+            .push(PendingContextOp::SetTargetContentShieldActive {
+                target,
+                active,
+                iconic_placeholder,
+            });
+        self.dirty = true;
+    }
+
+    /// 查询操作系统剪贴板当前变更序列号（无副作用轻量只读查询）。
+    #[must_use]
+    pub fn clipboard_sequence_number(&self) -> u64 {
+        SystemClipboard::sequence_number()
     }
 
     /// 当前全局 UI 逻辑缩放比例（默认 `1.0`，范围 `1.0..=3.5`）。
@@ -2479,6 +2592,27 @@ impl<A: UnboundApp> RunnerHost<A> {
                 }
                 PendingContextOp::SetCornerPreference(pref) => {
                     let _ = window.set_corner_preference(pref);
+                }
+                PendingContextOp::HideWindowAfterImmediateCloak => {
+                    window.set_dwm_cloaked(true);
+                    window.set_needs_clean_present_before_uncloak(true);
+                    window.set_visible(false);
+                }
+                PendingContextOp::SetContentShieldPolicy(policy) => {
+                    window.set_content_shield_policy(policy);
+                }
+                PendingContextOp::SetContentShieldIconicSpec(spec) => {
+                    window.set_iconic_placeholder_spec(spec);
+                    let _ = window.invalidate_iconic_bitmaps();
+                }
+                PendingContextOp::SetContentShieldActive {
+                    active,
+                    iconic_placeholder,
+                } => {
+                    let _ = window.set_iconic_representation(active, iconic_placeholder);
+                    if active {
+                        let _ = window.invalidate_iconic_bitmaps();
+                    }
                 }
                 PendingContextOp::SetBackdrop(pref) => {
                     self.backdrop_preference = pref;
@@ -5490,6 +5624,40 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
                 PendingContextOp::CancelDataDrag => {
                     let _ = rt_ctx.cancel_data_drag();
                 }
+                PendingContextOp::HideWindowAfterPresent => {
+                    rt_ctx.hide_window_after_present();
+                }
+                PendingContextOp::MinimizeWindowAfterPresent => {
+                    rt_ctx.minimize_window_after_present();
+                }
+                PendingContextOp::HideWindowAfterImmediateCloak => {
+                    rt_ctx.hide_window_after_immediate_cloak();
+                }
+                PendingContextOp::SetContentShieldPolicy(policy) => {
+                    rt_ctx.set_content_shield_policy(policy);
+                }
+                PendingContextOp::SetContentShieldActive {
+                    active,
+                    iconic_placeholder,
+                } => {
+                    rt_ctx.set_content_shield_active(active, iconic_placeholder);
+                }
+                PendingContextOp::SetContentShieldIconicSpec(spec) => {
+                    rt_ctx.set_content_shield_iconic_spec(spec);
+                }
+                PendingContextOp::HideTargetWindowAfterImmediateCloak(target) => {
+                    rt_ctx.hide_target_window_after_immediate_cloak(target);
+                }
+                PendingContextOp::SetTargetContentShieldPolicy { target, policy } => {
+                    rt_ctx.set_target_content_shield_policy(target, policy);
+                }
+                PendingContextOp::SetTargetContentShieldActive {
+                    target,
+                    active,
+                    iconic_placeholder,
+                } => {
+                    rt_ctx.set_target_content_shield_active(target, active, iconic_placeholder);
+                }
             }
         }
         self.sync_from_runtime_ctx(rt_ctx);
@@ -6222,6 +6390,81 @@ mod tests {
         });
         assert!(!rt.app().ui_context().supports_global_window_positioning());
         assert!(rt.app().ui_context().is_maximized());
+    }
+
+    #[test]
+    fn facade_app_context_forwards_content_shield_commands_and_clipboard_sequence() {
+        let policy = unbound_platform::WindowContentShieldPolicy {
+            cloak_on_minimize: true,
+            cloak_on_session_lock: true,
+            cloak_on_power_suspend: true,
+            intercept_nc_minimize_button: true,
+            enable_iconic_placeholder_on_trigger: true,
+        };
+        let spec = unbound_platform::IconicPlaceholderSpec::new(
+            [0x1A, 0x1C, 0x20, 0xFF],
+            [0xC0, 0xC4, 0xCC, 0xFF],
+            unbound_platform::IconicPlaceholderEmblem::PadlockOutline,
+        );
+        let target = unbound_platform::WindowId(7);
+
+        struct ShieldFacadeApp {
+            policy: unbound_platform::WindowContentShieldPolicy,
+            spec: unbound_platform::IconicPlaceholderSpec,
+            target: unbound_platform::WindowId,
+        }
+        impl UnboundApp for ShieldFacadeApp {
+            fn title(&self) -> &str {
+                "ShieldFacade"
+            }
+            fn poll_updates(&mut self, ctx: &mut AppContext) {
+                let _seq: u64 = ctx.clipboard_sequence_number();
+                ctx.set_content_shield_policy(self.policy);
+                ctx.set_content_shield_iconic_spec(self.spec);
+                ctx.set_content_shield_active(true, Some(self.spec));
+                ctx.minimize_window_after_present();
+                ctx.hide_window_after_present();
+                ctx.hide_window_after_immediate_cloak();
+                ctx.set_target_content_shield_policy(self.target, self.policy);
+                ctx.set_target_content_shield_active(self.target, true, None);
+                ctx.hide_target_window_after_immediate_cloak(self.target);
+            }
+            fn draw(&mut self, _ctx: &AppContext, _canvas: &mut UiCanvas<'_>) {}
+        }
+
+        let adapter = FacadeAppAdapter::new(
+            AppConfig::default(),
+            ShieldFacadeApp {
+                policy,
+                spec,
+                target,
+            },
+        );
+        let mut rt = unbound_app::AppRuntime::new(adapter, Vec2::new(800.0, 600.0));
+        let _ = rt.frame(0.0);
+
+        let cmds = rt.drain_window_commands();
+        assert_eq!(
+            cmds,
+            vec![
+                unbound_app::WindowCommand::SetContentShieldPolicy(policy),
+                unbound_app::WindowCommand::SetContentShieldIconicSpec(spec),
+                unbound_app::WindowCommand::SetContentShieldActive {
+                    active: true,
+                    iconic_placeholder: Some(spec),
+                },
+                unbound_app::WindowCommand::MinimizeAfterCleanPresent,
+                unbound_app::WindowCommand::HideAfterCleanPresent,
+                unbound_app::WindowCommand::HideAfterImmediateCloak,
+                unbound_app::WindowCommand::SetTargetContentShieldPolicy { target, policy },
+                unbound_app::WindowCommand::SetTargetContentShieldActive {
+                    target,
+                    active: true,
+                    iconic_placeholder: None,
+                },
+                unbound_app::WindowCommand::HideTargetAfterImmediateCloak { target },
+            ]
+        );
     }
 
     #[test]
