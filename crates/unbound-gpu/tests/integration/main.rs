@@ -6,6 +6,7 @@
 
 mod backdrop_two_pass_composite;
 mod capture_core_1497;
+mod compare_diff_pipeline;
 mod custom_viewport_pass_v2;
 mod exploded_view_pipeline;
 mod external_texture_inspector;
