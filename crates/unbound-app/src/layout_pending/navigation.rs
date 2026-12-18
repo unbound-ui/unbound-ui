@@ -16,37 +16,98 @@ use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_widgets::ControlState;
 
+/// 树形行标签塑形参数（收拢图标占位、水平滚动偏移与字号，避免参数列表过长）。
+#[derive(Clone, Copy)]
+struct TreeRowLabelShapeParams {
+    has_icon: bool,
+    has_trailing_icon: bool,
+    scroll_x: f32,
+    font_size: f32,
+}
+
+/// 树形行标签塑形结果（携带字形列表与是否发生截断/视口裁剪标记）。
+struct ShapedTreeRowLabel {
+    glyphs: Vec<unbound_text::GlyphQuad>,
+    truncated: bool,
+}
+
 /// 计算并塑形树形行标签文本（供常规可见行与折叠快照行共享，消除重复截断与排版逻辑）。
+///
+/// - 当 `desc.horizontal_scroll` 开启时，按完整文本真实测量宽度塑形并应用 `scroll_x` 水平偏移，
+///   彻底消除深层级节点因容器剩余宽度归零导致的空字形消失；当文本左右边界超出可视视口时标记 `truncated = true`。
+/// - 当 `desc.horizontal_scroll` 关闭时，严格维持既有按容器可用宽度省略号截断行为。
 fn shape_tree_row_label(
     desc: &unbound_widgets::TreeViewDesc,
     row: &unbound_widgets::TreeViewRow,
     raw_label: &str,
-    has_icon: bool,
-    has_trailing_icon: bool,
-    font_size: f32,
+    params: TreeRowLabelShapeParams,
     text_ctx: &mut unbound_widgets::TextCtx<'_>,
-) -> Vec<unbound_text::GlyphQuad> {
-    let label_x = unbound_widgets::tree_row_label_x(desc, row.row.depth, has_icon);
-    let avail_width =
-        unbound_widgets::tree_row_label_max_width(desc, row.row.depth, has_icon, has_trailing_icon);
+) -> ShapedTreeRowLabel {
+    if desc.horizontal_scroll {
+        if raw_label.is_empty() {
+            return ShapedTreeRowLabel {
+                glyphs: Vec::new(),
+                truncated: false,
+            };
+        }
+        let label_x = unbound_widgets::tree_row_label_x_with_scroll(
+            desc,
+            row.row.depth,
+            params.has_icon,
+            params.scroll_x,
+        );
+        let measured_width = text_ctx
+            .measure_line(raw_label, params.font_size, 400)
+            .x
+            .max(0.0);
+        let label_rect = Rect::new(
+            label_x,
+            row.rect.origin.y,
+            measured_width.max(1.0),
+            row.rect.height(),
+        );
+        let glyphs = text_ctx.shape_line(
+            raw_label,
+            label_rect,
+            params.font_size,
+            400,
+            unbound_widgets::AlignX::Left,
+            unbound_widgets::AlignY::Middle,
+        );
+        let truncated = label_x < desc.rect.origin.x - 0.5
+            || label_x + measured_width > desc.rect.max().x + 0.5;
+        return ShapedTreeRowLabel { glyphs, truncated };
+    }
+
+    let label_x = unbound_widgets::tree_row_label_x(desc, row.row.depth, params.has_icon);
+    let avail_width = unbound_widgets::tree_row_label_max_width(
+        desc,
+        row.row.depth,
+        params.has_icon,
+        params.has_trailing_icon,
+    );
     let elided = unbound_widgets::elide_text_with_measure(
         raw_label,
         avail_width,
         unbound_widgets::ElideMode::End,
-        |candidate| text_ctx.measure_line(candidate, font_size, 400).x,
+        |candidate| text_ctx.measure_line(candidate, params.font_size, 400).x,
     );
     let label_rect = Rect::new(label_x, row.rect.origin.y, avail_width, row.rect.height());
-    if avail_width > 0.0 && !elided.display.is_empty() {
+    let glyphs = if avail_width > 0.0 && !elided.display.is_empty() {
         text_ctx.shape_line(
             &elided.display,
             label_rect,
-            font_size,
+            params.font_size,
             400,
             unbound_widgets::AlignX::Left,
             unbound_widgets::AlignY::Middle,
         )
     } else {
         Vec::new()
+    };
+    ShapedTreeRowLabel {
+        glyphs,
+        truncated: elided.was_elided,
     }
 }
 
@@ -59,7 +120,9 @@ impl<A: Application> AppRuntime<A> {
         };
         let crate::TreeViewSpec {
             desc,
+            scroll_x,
             scroll_y,
+            content_width,
             content_height,
             hovered_row,
             rows,
@@ -108,25 +171,53 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
 
-        // 基于最终布局视口钳制有效滚动偏移，并反向对齐运行时 `ScrollState` 与同步水位，
+        // 基于最终布局视口钳制有效二维滚动偏移，并反向对齐运行时 `ScrollState` 与同步水位，
         // 确保程序化滚动与后续滚轮增量从同一基线衔接，同时建立严格对齐视口边界的 GPU 裁剪作用域。
-        let scroll_desc = unbound_widgets::ScrollViewDesc::new(
+        let effective_content_width = if desc.horizontal_scroll {
+            content_width.max(desc.rect.width())
+        } else {
+            desc.rect.width()
+        };
+        let mut scroll_desc = unbound_widgets::ScrollViewDesc::new(
             desc.rect,
-            Vec2::new(desc.rect.width(), *content_height),
+            Vec2::new(effective_content_width, *content_height),
         );
-        let effective_scroll_y = scroll_desc.clamp_offset(Vec2::new(0.0, *scroll_y)).y;
+        if desc.horizontal_scroll {
+            scroll_desc.axis = unbound_widgets::ScrollAxis::Both;
+        }
+        let requested_scroll = Vec2::new(
+            if desc.horizontal_scroll {
+                *scroll_x
+            } else {
+                0.0
+            },
+            *scroll_y,
+        );
+        let effective_scroll = scroll_desc.clamp_offset(requested_scroll);
+        let effective_scroll_x = if desc.horizontal_scroll {
+            effective_scroll.x
+        } else {
+            0.0
+        };
+        let effective_scroll_y = effective_scroll.y;
         {
             let mut store = self.widget_state.borrow_mut();
             let scroll_state = store.use_state_or_init::<unbound_widgets::ScrollState>(
                 entry.key,
                 unbound_widgets::ScrollState::new,
             );
-            if (scroll_state.offset().y - effective_scroll_y).abs() > 0.01 {
-                scroll_state.jump_to(&scroll_desc, Vec2::new(0.0, effective_scroll_y));
+            let cur = scroll_state.offset();
+            if (cur.x - effective_scroll_x).abs() > 0.01
+                || (cur.y - effective_scroll_y).abs() > 0.01
+            {
+                scroll_state.jump_to(
+                    &scroll_desc,
+                    Vec2::new(effective_scroll_x, effective_scroll_y),
+                );
             }
-            store
-                .use_state::<TreeViewScrollSync>(entry.key)
-                .last_wheel_y = effective_scroll_y;
+            let sync = store.use_state::<TreeViewScrollSync>(entry.key);
+            sync.last_wheel_x = effective_scroll_x;
+            sync.last_wheel_y = effective_scroll_y;
         }
         let clip_node = GpuClipNode::from_aabb([
             desc.rect.min().x,
@@ -137,7 +228,8 @@ impl<A: Application> AppRuntime<A> {
         self.collector.push_scroll_clip(clip_node, desc.rect);
 
         // 接入声明式 FLIP 布局过渡：以稳定节点键 `row.row.id` 对账树行位置并自动抑制滚动帧。
-        let tree_scope_origin = desc.rect.origin - Vec2::new(0.0, effective_scroll_y);
+        let tree_scope_origin =
+            desc.rect.origin - Vec2::new(effective_scroll_x, effective_scroll_y);
         let tree_lt_items: Vec<unbound_anim::LayoutItemSnapshot> = rows
             .iter()
             .map(|snap| {
@@ -161,7 +253,7 @@ impl<A: Application> AppRuntime<A> {
         );
         let tree_lt_snapshot = unbound_widgets::layout_transition::WidgetLayoutTransitionSnapshot {
             viewport_rect: desc.rect,
-            scroll_offset: Vec2::new(0.0, effective_scroll_y),
+            scroll_offset: Vec2::new(effective_scroll_x, effective_scroll_y),
             axis: unbound_anim::LayoutTransitionAxis::Vertical,
             items: tree_lt_items,
             suppression: subtree_suppression,
@@ -176,6 +268,7 @@ impl<A: Application> AppRuntime<A> {
 
         let font_size = unbound_widgets::TREE_FONT_SIZE;
         let mut any_row_hovered = false;
+        let mut truncated_row_labels = rustc_hash::FxHashSet::default();
         for snap in rows {
             // 基于布局求解后的最终 `desc.rect` 与独立分区分隔行偏移重算每行世界坐标。
             let row_y = desc.rect.origin.y + snap.y_offset - effective_scroll_y;
@@ -210,15 +303,22 @@ impl<A: Application> AppRuntime<A> {
                 .label
                 .clone()
                 .unwrap_or_else(|| format!("Node {}", row.row.id));
-            let label = shape_tree_row_label(
+            let shaped_label = shape_tree_row_label(
                 &desc,
                 &row,
                 &raw_label,
-                has_icon,
-                snap.options.trailing_icon.is_some(),
-                font_size,
+                TreeRowLabelShapeParams {
+                    has_icon,
+                    has_trailing_icon: snap.options.trailing_icon.is_some(),
+                    scroll_x: effective_scroll_x,
+                    font_size,
+                },
                 &mut text_ctx,
             );
+            if shaped_label.truncated {
+                truncated_row_labels.insert(row.row.id);
+            }
+            let label = shaped_label.glyphs;
             let toggle_key = unbound_widgets::tree_toggle_node(row.row.id);
             // 单行悬停与按压态：将展开箭头子热区 `tree_toggle_node(row.row.id)` 归属到所属行，
             // 避免鼠标移入展开箭头时整行高亮闪烁消失，同时兼容业务层手动设置的 `hovered_row`。
@@ -259,6 +359,7 @@ impl<A: Application> AppRuntime<A> {
                 resolved_icon,
                 snap.options
                     .clone()
+                    .with_scroll_x(effective_scroll_x)
                     .with_context_target(snap.context_target)
                     .with_clip_rect(row_clip),
                 snap.selected,
@@ -324,6 +425,12 @@ impl<A: Application> AppRuntime<A> {
                 );
             }
         }
+        {
+            let mut store = self.widget_state.borrow_mut();
+            store
+                .use_state::<TreeViewScrollSync>(entry.key)
+                .truncated_row_labels = truncated_row_labels;
+        }
         self.layout_transitions.emit_exiting_ghosts(
             entry.key,
             tree_scope_origin,
@@ -347,15 +454,21 @@ impl<A: Application> AppRuntime<A> {
             // 折叠动画期严禁回退 `format!("Node {}", row.row.id)` 裸露 64 位内部哈希 ID；
             // 优先消费快照固化的标签文本，若快照确无标签则安全省略为空文本。
             let label = match snap.label.as_deref() {
-                Some(raw_label) if !raw_label.is_empty() => shape_tree_row_label(
-                    &desc,
-                    &row,
-                    raw_label,
-                    has_icon,
-                    snap.options.trailing_icon.is_some(),
-                    font_size,
-                    &mut text_ctx,
-                ),
+                Some(raw_label) if !raw_label.is_empty() => {
+                    shape_tree_row_label(
+                        &desc,
+                        &row,
+                        raw_label,
+                        TreeRowLabelShapeParams {
+                            has_icon,
+                            has_trailing_icon: snap.options.trailing_icon.is_some(),
+                            scroll_x: effective_scroll_x,
+                            font_size,
+                        },
+                        &mut text_ctx,
+                    )
+                    .glyphs
+                }
                 _ => Vec::new(),
             };
             let clip_rect = Rect::new(
@@ -368,7 +481,10 @@ impl<A: Application> AppRuntime<A> {
                 &desc,
                 &row,
                 resolved_icon,
-                snap.options.clone().with_clip_rect(Some(clip_rect)),
+                snap.options
+                    .clone()
+                    .with_scroll_x(effective_scroll_x)
+                    .with_clip_rect(Some(clip_rect)),
                 false,
                 ControlState::default(),
                 &label,
@@ -424,20 +540,37 @@ impl<A: Application> AppRuntime<A> {
         }
         self.collector.pop_clip();
 
-        // 内容高度超过视口时注册滚轮区域并复用持久化 `ScrollState` 按需显隐右侧细滚动条。
-        if *content_height > desc.rect.height() && desc.rect.height() > 0.0 {
-            self.scroll_areas.push(
+        // 内容高度或（启用水平滚动时的）内容宽度超过视口时注册滚动区域并按需显隐叠加细滚动条；
+        // 未开启 `horizontal_scroll` 时严格保持单轴纵向行为零回归，且显式声明 `ScrollPersistence::Ephemeral`（ADR-0062）。
+        let has_v_overflow = *content_height > desc.rect.height() && desc.rect.height() > 0.0;
+        let has_h_overflow =
+            desc.horizontal_scroll && *content_width > desc.rect.width() && desc.rect.width() > 0.0;
+        if has_v_overflow || has_h_overflow {
+            let area = if has_h_overflow {
+                unbound_widgets::ScrollableArea::both(
+                    entry.key,
+                    desc.rect,
+                    Vec2::new(effective_content_width, *content_height),
+                    unbound_widgets::ScrollPersistence::Ephemeral,
+                )
+            } else {
                 unbound_widgets::ScrollableArea::vertical(
                     entry.key,
                     desc.rect,
                     *content_height,
                     unbound_widgets::ScrollPersistence::Ephemeral,
                 )
-                .with_z(desc.z.saturating_add(5))
-                .with_synthesize_scrollbar(false),
+            };
+            self.scroll_areas.push(
+                area.with_z(desc.z.saturating_add(5))
+                    .with_synthesize_scrollbar(false),
             );
             let mut sb_desc = scroll_desc;
-            sb_desc.axis = unbound_widgets::ScrollAxis::Vertical;
+            sb_desc.axis = if has_h_overflow {
+                unbound_widgets::ScrollAxis::Both
+            } else {
+                unbound_widgets::ScrollAxis::Vertical
+            };
             sb_desc.z = desc.z.saturating_add(5);
             let v_thumb = unbound_widgets::scrollbar_thumb_node(
                 entry.key,
@@ -447,19 +580,40 @@ impl<A: Application> AppRuntime<A> {
                 entry.key,
                 unbound_widgets::ScrollbarAxis::Vertical,
             );
-            let bar_desc = sb_desc.scrollbar_desc(
-                Vec2::new(0.0, effective_scroll_y),
+            let h_thumb = unbound_widgets::scrollbar_thumb_node(
+                entry.key,
+                unbound_widgets::ScrollbarAxis::Horizontal,
+            );
+            let h_track = unbound_widgets::scrollbar_track_node(
+                entry.key,
+                unbound_widgets::ScrollbarAxis::Horizontal,
+            );
+            let v_bar_desc = sb_desc.scrollbar_desc(
+                Vec2::new(effective_scroll_x, effective_scroll_y),
                 unbound_widgets::ScrollbarAxis::Vertical,
             );
-            let pointer_on_tree_bar =
-                bar_desc.is_overflowing() && bar_desc.track_rect().contains_point(self.ctx.pointer);
-            let tree_bar_pressed =
-                self.ctx.pressed == Some(v_thumb) || self.ctx.pressed == Some(v_track);
-            // 仅当指针命中溢出垂直滚动条的轨道或滑块时进入滚动条悬停展开态；
+            let h_bar_desc = sb_desc.scrollbar_desc(
+                Vec2::new(effective_scroll_x, effective_scroll_y),
+                unbound_widgets::ScrollbarAxis::Horizontal,
+            );
+            let pointer_on_v_bar = v_bar_desc.is_overflowing()
+                && v_bar_desc.track_rect().contains_point(self.ctx.pointer);
+            let pointer_on_h_bar = has_h_overflow
+                && h_bar_desc.is_overflowing()
+                && h_bar_desc.track_rect().contains_point(self.ctx.pointer);
+            let tree_bar_pressed = self.ctx.pressed == Some(v_thumb)
+                || self.ctx.pressed == Some(v_track)
+                || (has_h_overflow
+                    && (self.ctx.pressed == Some(h_thumb) || self.ctx.pressed == Some(h_track)));
+            // 仅当指针命中溢出滚动条的轨道或滑块时进入滚动条悬停展开态；
             // 树行与树视口背景悬停仅唤醒 2px 细指示条，不触发轨道胶囊与粗滑块展开。
             let tree_bar_hovered = self.ctx.hovered == Some(v_thumb)
                 || self.ctx.hovered == Some(v_track)
-                || pointer_on_tree_bar;
+                || pointer_on_v_bar
+                || (has_h_overflow
+                    && (self.ctx.hovered == Some(h_thumb)
+                        || self.ctx.hovered == Some(h_track)
+                        || pointer_on_h_bar));
             let tree_area_hovered = any_row_hovered
                 || self.ctx.hovered == Some(entry.key)
                 || tree_bar_hovered
