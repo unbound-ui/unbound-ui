@@ -13,7 +13,7 @@ use unbound_anim::{
     IconMotionOverride, IconMotionProfile, IconMotionSpec, IconMotionTier, MotionPolicy,
     RotationDirection, RotationExemption,
 };
-use unbound_icons::{FluentIcon, IconSource};
+use unbound_icons::{DuotonePreset, FluentIcon, IconSource};
 use unbound_input::commands::{builtin_commands, builtin_contexts};
 use unbound_input::{CommandId, KeyChord, KeyName, PointerButton, TriggerPhase};
 use unbound_math::{Rect, Vec2};
@@ -21,13 +21,14 @@ use unbound_theme::Locale;
 use unbound_widgets::canonical::{ControlClass, OverflowStrategy, ParityCoverage};
 use unbound_widgets::{
     ControlState, DragHandleVisibility, DragUpdate, FocusEmit, LinearOrderOverlay, MenuItem,
-    PANEL_STACK_MENU_COLLAPSE_ALL, PANEL_STACK_MENU_EXCLUSIVE, PANEL_STACK_MENU_EXPAND_ALL,
-    PANEL_STACK_MENU_RESET_ORDER, PanelSizing, PanelStackDensity, PanelStackHeaderAction,
-    PanelStackHeaderState, PanelStackHeaderWidget, PanelStackItem, PanelStackLabels,
-    PanelStackMenuAction, PanelStackPointerOutcome, PanelStackState, PanelStackVariant,
-    PointerModifiers, PointerPhase, ReorderMoveDirection, UiWidget, WidgetCatalogId,
-    WidgetInputEvent, WidgetIntent, WidgetReduceCtx, build_panel_stack_context_menu,
-    emit_panel_stack_header,
+    PANEL_STACK_CHEVRON_SIZE, PANEL_STACK_CORNER_RADIUS, PANEL_STACK_HEADER_BALANCED,
+    PANEL_STACK_ICON_SIZE, PANEL_STACK_MENU_COLLAPSE_ALL, PANEL_STACK_MENU_EXCLUSIVE,
+    PANEL_STACK_MENU_EXPAND_ALL, PANEL_STACK_MENU_RESET_ORDER, PanelSizing, PanelStackDensity,
+    PanelStackHeaderAction, PanelStackHeaderState, PanelStackHeaderWidget, PanelStackItem,
+    PanelStackLabels, PanelStackMenuAction, PanelStackPointerOutcome, PanelStackState,
+    PanelStackVariant, PointerModifiers, PointerPhase, ReorderMoveDirection, UiWidget,
+    WidgetCatalogId, WidgetIcon, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
+    build_panel_stack_context_menu, emit_panel_stack_header,
 };
 
 fn demo_items() -> Vec<PanelStackItem> {
@@ -351,4 +352,50 @@ fn pointer_drag_versus_click_and_motion_policy_convergence() {
     }
     assert_eq!(state.progress(&items[0]), 0.0);
     assert!(!state.should_build_body(&items[0]));
+}
+
+#[test]
+fn header_widget_leading_icon_is_16px_centered_m0_and_preserves_balanced_chrome() {
+    assert_eq!(PANEL_STACK_ICON_SIZE, 16.0);
+    assert_eq!(PANEL_STACK_CHEVRON_SIZE, 12.0);
+    assert_eq!(PANEL_STACK_HEADER_BALANCED, 32.0);
+    assert_eq!(PANEL_STACK_CORNER_RADIUS, 4.0);
+
+    let rect = Rect::new(0.0, 0.0, 260.0, PanelStackDensity::Balanced.header_height());
+    assert_eq!(rect.height(), 32.0);
+
+    let header = PanelStackHeaderWidget::new("favorites", "Favorites", true)
+        .with_density(PanelStackDensity::Balanced)
+        .with_variant(PanelStackVariant::Sidebar)
+        .with_icon(WidgetIcon::duotone_source(DuotonePreset::Star));
+
+    let out = emit_panel_stack_header(88, &header, rect, ControlState::default(), &[]);
+    assert_eq!(out.icons.len(), 2);
+
+    // 第 0 个为 12px 折叠 chevron（M2 Quarter90）
+    let chevron = &out.icons[0];
+    assert_eq!(chevron.source, IconSource::fluent(FluentIcon::ChevronRight));
+    assert_eq!(chevron.options.size, Some(12.0));
+    assert_eq!(chevron.rect.height(), 12.0);
+    assert_eq!(chevron.rect.origin.y, 10.0);
+    assert_eq!(
+        chevron.motion_slot.expect("chevron motion slot").max_tier(),
+        IconMotionTier::M2
+    );
+
+    // 第 1 个为 16px 前置业务图标（DuotonePreset::Star），垂直居中且严格 M0 静默
+    let leading = &out.icons[1];
+    assert_eq!(leading.source, IconSource::duotone(DuotonePreset::Star));
+    assert_eq!(leading.options.size, Some(16.0));
+    assert_eq!(leading.rect.width(), 16.0);
+    assert_eq!(leading.rect.height(), 16.0);
+    assert_eq!(leading.rect.origin.y, (32.0 - 16.0) * 0.5);
+    assert_eq!(leading.rect.origin.x, chevron.rect.max().x + 6.0);
+    assert_eq!(
+        leading
+            .motion_slot
+            .expect("leading icon motion slot")
+            .max_tier(),
+        IconMotionTier::M0
+    );
 }

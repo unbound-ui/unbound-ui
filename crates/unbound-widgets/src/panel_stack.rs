@@ -67,8 +67,8 @@ pub const PANEL_STACK_CARD_GAP: f32 = 4.0;
 /// 标题栏折叠 chevron 图标光学尺寸（逻辑像素）。
 pub const PANEL_STACK_CHEVRON_SIZE: f32 = 12.0;
 
-/// 标题栏可选前置业务图标光学尺寸（逻辑像素）。
-pub const PANEL_STACK_ICON_SIZE: f32 = 14.0;
+/// 标题栏可选前置业务图标光学尺寸（逻辑像素，与命令栏与导航树 16px 图标体系光学对齐）。
+pub const PANEL_STACK_ICON_SIZE: f32 = 16.0;
 
 /// 标题栏悬停拖拽抓手图标光学尺寸（逻辑像素）。
 pub const PANEL_STACK_DRAG_HANDLE_SIZE: f32 = 14.0;
@@ -1655,7 +1655,7 @@ pub fn emit_panel_stack_header(
 
     // 标题栏不再渲染 6 点拖拽抓手图标（整行拖拽排序交互保留，操作提示改由右键菜单快捷键页脚承载）。
 
-    // 可选前置业务图标（单色 T0，严格 M0）。
+    // 可选前置业务图标（支持 T0 单色与 T1 主题双色，严格 M0）。
     if !matches!(desc.icon, WidgetIcon::None) {
         let icon_x = chevron_rect.max().x + 6.0;
         let icon_rect = Rect::new(

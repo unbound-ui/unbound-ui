@@ -14152,10 +14152,8 @@ impl<'a> ViewBuilder<'a> {
         let live_region_raw_key = panel_stack_live_region_key(key);
 
         let header_height = config.density.header_height();
-        let card_gap = match config.variant {
-            unbound_widgets::PanelStackVariant::Sidebar => 0.0,
-            unbound_widgets::PanelStackVariant::Card => unbound_widgets::PANEL_STACK_CARD_GAP,
-        };
+        let show_dividers = config.show_dividers;
+        let panel_gap = config.effective_panel_gap();
         let viewport_rect = self.viewport_rect();
         let viewport_height = self
             .widget_rect(effective_scroll_key)
@@ -14318,7 +14316,7 @@ impl<'a> ViewBuilder<'a> {
         }
 
         let layout_plan =
-            compute_panel_stack_layout(viewport_height, header_height, card_gap, &layout_inputs);
+            compute_panel_stack_layout(viewport_height, header_height, panel_gap, &layout_inputs);
 
         let mut opt_entries: Vec<Option<crate::panel_stack::PanelStackEntry<'_>>> =
             entries.drain(..).map(Some).collect();
@@ -14346,7 +14344,7 @@ impl<'a> ViewBuilder<'a> {
                     .column()
                     .align(unbound_abi::Align::Stretch)
                     .width(Dim::percent(100.0))
-                    .gap(card_gap);
+                    .gap(panel_gap);
                 stack_col_desc.flex_shrink = 0.0;
                 sv.container(key, stack_col_desc, |stack| {
                     for (slot_idx, snap) in display_snapshots.into_iter().enumerate() {
@@ -14544,8 +14542,9 @@ impl<'a> ViewBuilder<'a> {
                                 }
                             }
 
-                            // Sidebar 变体在面板最底部绘整宽 1px Token::DIVIDER，避免 header_trailing 处截断与展开态横线错位。
-                            if !is_card && slot_idx + 1 < total_panels {
+                            // Sidebar 变体在启用分割线时于面板最底部绘整宽 1px Token::DIVIDER；
+                            // 关闭分割线（show_dividers = false）时跳过绘制，由外层 4px 组间垂直呼吸间距替代。
+                            if !is_card && show_dividers && slot_idx + 1 < total_panels {
                                 let div_raw_key = mix_key(item_raw_key, 0xD171_0001);
                                 let mut div_desc = RawNodeDesc::container()
                                     .width(Dim::percent(100.0))

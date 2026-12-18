@@ -74,7 +74,8 @@
 - **三道拖拽隔离边界**：仅标题栏主热区可起手重排，`body` 内拖拽绝不触发面板重排；外部文件拖放活跃时禁止起手或立即零脏标取消重排；`DragPhase::Dragging` 期间独占指针捕获且屏蔽 `body` 悬停/拖放事件。
 - **拖拽浮层与边缘滚动**：复用于顶层 `OverlayManager`（`ZBand::TopMost` + `SurfaceChrome::overlay`）渲染 `ReorderInsertionLineWidget`（`2px Token::ACCENT`）与 `ReorderGhostBarWidget`，按目标面板中线（`50%`）判定 `Before / After` 且不自动展开折叠面板，支持 `24dp` `EdgeAutoScrollLease` 与 `Esc` 零脏标取消。
 - **键盘与无障碍**：每个 `PanelStackHeaderWidget` 注册独立 `FocusNode`，允许重排时激活 `builtin_contexts::REORDERABLE_ITEM`，支持 `Enter`/`Space`、`Alt + Enter`/`Alt + Space` 与 `REORDER_MOVE_{UP,DOWN,TOP,BOTTOM}` 命令重排并输出 `LiveRegion` 播报。
-- **Fluent 2 视觉与动效分级**：提供 `PanelStackVariant::Sidebar`（默认）与 `PanelStackVariant::Card`，以及 `Compact (28px)` / `Balanced (32px)` / `Spacious (40px)` 三档密度；圆角严格锁定 `4px`；折叠 chevron 使用 `IconDrawCommand` 定级 **M2**（`StateMorph` + `RotationExemption::Quarter90`，收敛后 `transform_idx == 0`），拖拽抓手封顶 **M1**（默认 `DragHandleVisibility::OnHover`）。
+- **Fluent 2 视觉与动效分级**：提供 `PanelStackVariant::Sidebar`（默认）与 `PanelStackVariant::Card`，以及 `Compact (28px)` / `Balanced (32px)` / `Spacious (40px)` 三档密度；圆角严格锁定 `4px`；标题栏可选前置业务图标光学尺寸锁定 `16px`（与命令栏/导航树对齐，严格 **M0** 静默），折叠 chevron（`12px`）使用 `IconDrawCommand` 定级 **M2**（`StateMorph` + `RotationExemption::Quarter90`，收敛后 `transform_idx == 0`），拖拽抓手封顶 **M1**（默认 `DragHandleVisibility::OnHover`）。
+- **侧栏分割线增量配置**：`PanelStackConfig::show_dividers: bool`（默认 `true` 保持向后兼容，支持 `.with_dividers(bool)`）；为 `false` 时 `PanelStackVariant::Sidebar` 跳过面板间整宽 `1px` 分割线，改以 `4px` 组间垂直呼吸间距替代并同步计入 `compute_panel_stack_layout` 高度求解。
 
 ---
 

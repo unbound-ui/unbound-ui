@@ -1,6 +1,6 @@
 //! 内置 Win11 菜单、命令栏与查看器风格双色预设（ADR-0078）。
 //!
-//! 所有 46 项预设均由 2 层独立 `20×20` 光学矢量路径组成，默认消费图标专用语义令牌：
+//! 所有 47 项预设均由 2 层独立 `20×20` 光学矢量路径组成，默认消费图标专用语义令牌：
 //! - 主体轮廓层：`Token::ICON_PRIMARY`（或辅助弱化 `IconLayerColor::Secondary`）
 //! - 强调高亮层：`Token::ICON_ACCENT`（或柔和填充面 `IconLayerColor::AccentSoft`）
 //!
@@ -50,7 +50,7 @@ pub enum DuotonePresetCategory {
     LayoutAndPanes,
     /// 命令栏高频动作预设（20 项）。
     CommandBar,
-    /// 查看器、媒体与通用动作预设（18 项）。
+    /// 查看器、媒体与通用动作预设（19 项）。
     ViewerAndMedia,
 }
 
@@ -70,7 +70,7 @@ impl DuotonePresetCategory {
     }
 }
 
-/// Win11 菜单/命令栏/查看器风格内置双色图标预设（共 46 项）。
+/// Win11 菜单/命令栏/查看器风格内置双色图标预设（共 47 项）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DuotonePreset {
     // ── 既有窗格与浏览视图（8 项）──
@@ -133,7 +133,7 @@ pub enum DuotonePreset {
     /// 全选：虚线框外沿 + 强调色内部选中方块。
     SelectAll,
 
-    // ── 查看器 / 媒体 / 通用动作（18 项）──
+    // ── 查看器 / 媒体 / 通用动作（19 项）──
     /// 放大：放大镜镜框与手柄 + 强调色加号。
     ZoomIn,
     /// 缩小：放大镜镜框与手柄 + 强调色减号。
@@ -170,10 +170,12 @@ pub enum DuotonePreset {
     SplitView,
     /// 信息：圆环外框 + 强调色 `i` 符号。
     Info,
+    /// 收藏/星标：次级星形外框 + 强调色星心高亮。
+    Star,
 }
 
 impl DuotonePreset {
-    /// 全部 46 项内置双色预设清单（供 Showcase 与单测遍历）。
+    /// 全部 47 项内置双色预设清单（供 Showcase 与单测遍历）。
     pub const ALL: &'static [Self] = &[
         // 既有 8 项
         Self::NavigationPane,
@@ -205,7 +207,7 @@ impl DuotonePreset {
         Self::EmptyTrash,
         Self::InspectorPane,
         Self::SelectAll,
-        // 查看器 / 媒体 / 通用 18 项
+        // 查看器 / 媒体 / 通用 19 项
         Self::ZoomIn,
         Self::ZoomOut,
         Self::FitToScreen,
@@ -224,6 +226,7 @@ impl DuotonePreset {
         Self::Search,
         Self::SplitView,
         Self::Info,
+        Self::Star,
     ];
 
     /// 返回可读英文预设名。
@@ -276,6 +279,7 @@ impl DuotonePreset {
             Self::Search => "Search",
             Self::SplitView => "SplitView",
             Self::Info => "Info",
+            Self::Star => "Star",
         }
     }
 
@@ -328,7 +332,8 @@ impl DuotonePreset {
             | Self::Tag
             | Self::Search
             | Self::SplitView
-            | Self::Info => DuotonePresetCategory::ViewerAndMedia,
+            | Self::Info
+            | Self::Star => DuotonePresetCategory::ViewerAndMedia,
         }
     }
 
@@ -679,7 +684,7 @@ impl DuotonePreset {
                 ),
             ]),
 
-            // ── 查看器 / 媒体 / 通用动作（18 项）──
+            // ── 查看器 / 媒体 / 通用动作（19 项）──
             Self::ZoomIn => LayeredIconSource::new(vec![
                 IconLayer::new(
                     stroke_layer("M9 3.5A5.5 5.5 0 1 0 9.01 3.5ZM13.2 13.2L17 17", 1.5),
@@ -841,6 +846,21 @@ impl DuotonePreset {
                     PRIMARY_LAYER,
                 ),
                 IconLayer::new(stroke_layer("M10 9.2V13.8M10 6.5V6.8", 1.8), ACCENT_LAYER),
+            ]),
+            Self::Star => LayeredIconSource::new(vec![
+                IconLayer::new(
+                    stroke_layer(
+                        "M10 3.2L12.1 7.5L16.8 8.2L13.4 11.5L14.2 16.2L10 14L5.8 16.2L6.6 11.5L3.2 8.2L7.9 7.5L10 3.2Z",
+                        1.5,
+                    ),
+                    IconLayerColor::Secondary,
+                ),
+                IconLayer::new(
+                    fill_layer(
+                        "M10 6.0L11.2 8.5L13.9 8.9L12.0 10.8L12.4 13.5L10 12.2L7.6 13.5L8.0 10.8L6.1 8.9L8.8 8.5L10 6.0Z",
+                    ),
+                    ACCENT_LAYER,
+                ),
             ]),
         }
     }
